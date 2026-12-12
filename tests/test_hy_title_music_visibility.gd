@@ -1,0 +1,58 @@
+extends SceneTree
+
+var _failures := 0
+const MUSIC_POINT := Vector2i(80, 148)
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _check(yes: bool, label: String) -> void:
+	if not yes:
+		push_error(label)
+		_failures += 1
+
+
+func _run() -> void:
+	# An embedded entry never auto-boots a real game from KOGADO_SR_DIR.
+	var p := preload("res://scenes/main.tscn").instantiate() as KogadoHyMainPlayer
+	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, p):
+		quit(1)
+		return
+	var dir := ProjectSettings.globalize_path("user://title_music_fixture")
+	_check(DirAccess.make_dir_recursive_absolute(dir) == OK, "Cannot create synthetic art folder")
+	var background := Image.create(640, 480, false, Image.FORMAT_RGBA8)
+	background.fill(Color.BLUE)
+	_check(background.save_png(dir.path_join("TitleBack")) == OK, "Cannot write synthetic background")
+	var button := Image.create(143, 72, false, Image.FORMAT_RGBA8)
+	button.fill(Color.WHITE)
+	_check(button.save_png(dir.path_join("TitleMusic")) == OK, "Cannot write synthetic button")
+	p.vfs.mount_directory("SR", dir)
+	p.engine.profile = SrTitleProfile.new()
+
+	p.enter_title()
+	_check(p.framebuffer.surface.image.get_pixelv(MUSIC_POINT) == Color.BLUE, "Fresh title exposes background at hidden Music")
+	_check(p.surface_renderer.hit_test_title(MUSIC_POINT).is_empty(), "Fresh title cannot hit Music")
+	_check(not p.surface_renderer.get_title_action_ids().has("music"), "Fresh title cannot focus Music")
+	_check(p.handle_logical_click(MUSIC_POINT).is_empty(), "Fresh title cannot activate Music")
+	_check(p.surface_renderer.get_title_action_ids().has("ranking") and
+		p.surface_renderer.get_title_action_ids().has("net_rank"), "Unrelated title entries must remain present")
+
+	p.system_data.set_global_flag(0x3C)
+	p.enter_title()
+	_check(p.framebuffer.surface.image.get_pixelv(MUSIC_POINT) == Color.WHITE, "Bit 0x3C shows Music art")
+	_check(p.surface_renderer.hit_test_title(MUSIC_POINT) == "music", "Bit 0x3C enables Music hit")
+	_check(p.surface_renderer.get_title_action_ids().has("music"), "Bit 0x3C enables Music focus")
+	_check(p.handle_logical_click(MUSIC_POINT) == "open_music", "Bit 0x3C enables Music activation")
+
+	p.system_data.set_global_flag(0x3C, false)
+	p.enter_title()
+	_check(p.surface_renderer.hit_test_title(MUSIC_POINT).is_empty(), "Returning after flag clear hides Music again")
+	p.free()
+	DirAccess.remove_absolute(dir.path_join("TitleBack"))
+	DirAccess.remove_absolute(dir.path_join("TitleMusic"))
+	DirAccess.remove_absolute(dir)
+	if _failures == 0:
+		print("[PASS] Title Music art, focus and hit use SRSys visibility bit 0x3C")
+	quit(1 if _failures > 0 else 0)

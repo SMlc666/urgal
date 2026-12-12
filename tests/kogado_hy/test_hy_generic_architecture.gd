@@ -154,7 +154,9 @@ func _init() -> void:
 	# 6. Live Symphonic Rain asset tests (when KOGADO_SR_DIR is set)
 	if not sr_dir.is_empty() and DirAccess.dir_exists_absolute(sr_dir):
 		var player := KogadoHyMainPlayer.new()
-		root.add_child(player)
+		if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, player):
+			quit(1)
+			return
 		var err := player.boot_game(sr_dir)
 		_assert(err == OK, "Live SR boot_game OK")
 		_assert(player.engine.profile.get_game_id() == "symphonic_rain", "Live SR matched SrTitleProfile")

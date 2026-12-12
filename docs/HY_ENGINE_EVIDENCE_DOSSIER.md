@@ -53,6 +53,32 @@ Evidenced by the 7 SR title units (`srdata.c`, `srfunc_sreffect.c`, `vm_opcodes.
 
 ---
 
+### Title Music visibility (verified against SR.exe and the default Wine title)
+
+Title entry at `0x00442DF4` clears the root focused index to `-1` and passes SRSys
+global bit `0x3C` to `THyRGBPanel::SetVisible` for the member at `this+0x64`.
+The title's button table construction at `0x00442C6C` places that member at
+index 3; the published DFM's Tag 3 is `BtnMusic`. The default Wine title's
+Music rectangle matches unmodified title background, not the button atlas.
+The runtime therefore suppresses drawing, hit-testing, and focus enumeration
+for Music when the flag is clear. This evidence does not establish the
+separate Al Fine or Start/SideWin unlock semantics.
+
+### Title Start and SideWin route selection
+
+`TTitleMenu::BtnStartClick` at `0x00442EA8` tests SRSys bit `0x3D`;
+`0x0041EEC0` posts event 0 when clear and event 3 when set. In the original
+title loop (`0x0041FD18`), event 3 shows SideWin and waits for input,
+whereas event 0 leaves the title loop. The main dispatcher table at
+`0x0041FC14` sends event 0 to the call at `0x0041FC42`; `0x004206E4`
+starts the AVG unit with ASCII alias `a01` at `0x00583EAD`
+(`scr0001` in the original game data). Thus a fresh title goes directly to Da
+Capo without requiring another click. Both entry paths are covered by a
+synthetic host test and a private original-asset Slice A regression.
+A fresh Wine run left the title without displaying SideWin, but did not
+successfully reach AVG. The port does not claim parity with native transition
+duration, or change the separate existing Al Fine selection guard.
+
 ## 3. Ported & Remaining Evidenced Subsystems (Tracked Explicitly, Zero Pretense)
 
 1. **`SR%02d.sav` Full `0xE888` × 2 Snapshot Interop (`srdata.c` `FUN_00404d4c`/`FUN_00404de8`, `script_engine.c` `FUN_00424498`/`FUN_0042432c`/`FUN_00424580`)**:

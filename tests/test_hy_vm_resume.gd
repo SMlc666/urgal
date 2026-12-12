@@ -34,11 +34,11 @@ func make_script() -> PackedByteArray:
 	data.encode_u16(56, 2)
 	data[64] = 65 # one two-byte "A\0" name
 	var instructions := PackedByteArray([
-		0x42, 0,                    # 14: first click boundary
+		0x49, 0,                    # 14: first click boundary
 		0x06, 0, 8, 0, 0, 0,       # 16: call target 24, return 22
 		0x0f, 0,                    # 22: halt
 		0x01, 0, 37, 0, 0, 0,      # 24: push 37
-		0x42, 0,                    # 30: save here (next PC 32)
+		0x49, 0,                    # 30: save here (next PC 32)
 		0x2a, 0,                    # 32: register = pop
 		0x0e, 0,                    # 34: return
 	])
@@ -75,6 +75,8 @@ func _initialize() -> void:
 	vm.pending_chars[2] = 11
 	vm.active_bg = 7
 	vm.active_chars[1] = 15
+	vm.message_visible = true
+	vm.novel_mode = false
 	vm.text_speed = 1234
 	vm.looping_bgm_id = 13
 	vm.bgm_volume_pct = 37
@@ -91,6 +93,7 @@ func _initialize() -> void:
 	p.engine.vm = SR01ScriptVM.new()
 	check(p.load_slot(0), "read slot into fresh VM")
 	var resumed := p.engine.vm
+	check(resumed.message_visible and not resumed.novel_mode, "message panel restored")
 	for key in HySaveFormat.CHANNEL_FIELDS.keys() + HySaveFormat.CHANNEL_PAIRS.keys():
 		check(resumed.get(key) == vm.get(key), "restored channel field " + key)
 	check(resumed.pc == 32 and resumed.waiting_click, "PC and click wait")
@@ -109,6 +112,7 @@ func _initialize() -> void:
 	check(resumed.pc == vm.pc and resumed.ret_reg == vm.ret_reg and resumed.halted == vm.halted, "execution parity after two instructions")
 	var blob := p.saves.read_bytes("SR00.sav")
 	var bytes: PackedByteArray = p.engine.codec.call("range_decode", blob.slice(4), HySaveFormat.SLOT_RAW_SIZE)
+	check(bytes[0x13E0] == 0 and bytes[0x13E1] == 1, "message flags independent of background")
 	check(bytes.decode_s32(0x1848) == 1234, "text speed independent of BGM gain")
 	var native := [13, 37, 53, -50, 25, 61, 8, -4, 12, 74, 9, -7, -5, 11, -1, 86]
 	for i in range(native.size()):

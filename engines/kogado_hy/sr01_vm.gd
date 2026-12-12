@@ -36,6 +36,10 @@ var call_stack: Array[int] = []
 # Caller register and stack bounds survive checkpoints alongside the return PC.
 var call_frames: Array[PackedInt32Array] = []
 var stack_base: int = 0
+var script_source: UrgalVFS = null
+# Keyed by frame depth: a relative call can nest inside a named call.
+var _named_callers: Dictionary = {}
+var _popped_cells: Dictionary = {}
 var ret_reg: int = 0
 
 var flags: PackedInt32Array = PackedInt32Array()
@@ -46,6 +50,7 @@ var str_vars: Dictionary = {}
 # Runtime AVG state (mirrors SR.exe globals DAT_005e13b4..DAT_005ee874)
 var halted: bool = false
 var waiting_click: bool = false
+var revealing_text: bool = false # 4359B8 state 5; completion does not need input
 var waiting_choice: bool = false
 var waiting_rhythm: bool = false
 var waiting_map: bool = false
@@ -53,6 +58,8 @@ var pending_song_id: int = -1
 var wait_timer_ms: int = 0
 var active_choices: PackedStringArray = PackedStringArray()
 var novel_mode: bool = false
+var message_visible: bool = false # SR10 +13E1, independent of user hide
+var visibility_yield: bool = false # controller +64; not a click or millisecond delay
 var speaker: String = ""
 var message_buffer: String = ""
 var pending_voice_id: int = -1
@@ -70,6 +77,7 @@ var rain_intensity: int = 100     # 0..255 (exact vm_opcodes.c 0x91..0x98)
 
 # Extended VM state (exact vm_opcodes.c 0x76..0x90)
 var place_id: int = 0
+var place_label_id: int = 0 # +13E8, independent of 0x76/0x77
 var map_enabled: Array[bool] = []
 var bgm_volume_pct: int = 100
 var voice_volume_pct: int = 100
@@ -170,10 +178,13 @@ func reset_execution(func_index: int = 0) -> void:
 	stack.clear()
 	call_stack.clear()
 	call_frames.clear()
+	_named_callers.clear()
+	_popped_cells.clear()
 	stack_base = 0
 	ret_reg = 0
 	halted = false
 	waiting_click = false
+	revealing_text = false
 	waiting_choice = false
 	waiting_rhythm = false
 	waiting_map = false
@@ -181,6 +192,8 @@ func reset_execution(func_index: int = 0) -> void:
 	wait_timer_ms = 0
 	active_choices = PackedStringArray()
 	novel_mode = false
+	message_visible = false
+	visibility_yield = false
 	speaker = ""
 	message_buffer = ""
 	pending_voice_id = -1
@@ -193,6 +206,7 @@ func reset_execution(func_index: int = 0) -> void:
 	rain_level = 0
 	rain_intensity = 100
 	place_id = 0
+	place_label_id = 0
 	for i in range(map_enabled.size()):
 		map_enabled[i] = true
 	text_speed = 100
@@ -218,13 +232,114 @@ func reset_execution(func_index: int = 0) -> void:
 func _pop() -> int:
 	if stack.is_empty():
 		return 0
-	return stack.pop_back()
+	var value: int = stack.pop_back()
+	if not _named_callers.is_empty():
+		# SR's fixed operand array retains popped cells when restoring SP.
+		_popped_cells[stack.size()] = value
+	return value
+
+
+func has_named_call() -> bool:
+	return not _named_callers.is_empty()
+
+
+func _image() -> Dictionary:
+	return {"id": script_id, "checksum": script_checksum, "code": code,
+		"strings": strings, "functions": functions}
+
+
+func _use_image(image: Dictionary) -> void:
+	script_id = image.id
+	script_checksum = image.checksum
+	code = image.code
+	strings = image.strings
+	functions = image.functions
+
+
+func _call_named(return_pc: int) -> bool:
+	# 004255c0: the string index is part of the caller's saved operand depth.
+	if stack.size() <= stack_base or call_frames.size() >= 64 or stack.size() > 256:
+		return false
+	var index := int(stack.back())
+	var target := String(str_vars.get(index & 0x7fffffff, "")) if (index & 0x80000000) else _get_str(index)
+	var separator := target.find("::")
+	var name := target.substr(separator + 2) if separator >= 0 else target
+	var image := _image()
+	if separator > 0:
+		var prefix := target.left(separator).to_lower()
+		if prefix.length() != 7 or not prefix.begins_with("scr"):
+			return false
+		for ch in prefix.substr(3):
+			if ch < "0" or ch > "9":
+				return false
+		var sid := int(prefix.substr(3))
+		if sid != script_id:
+			if script_source == null or not script_source.exists("Script/" + prefix):
+				return false
+			var other := SR01ScriptVM.new()
+			if not other.load_script(script_source.read_bytes("Script/" + prefix)) or other.script_id != sid:
+				return false
+			image = other._image()
+	# 00424edc: use the named function's first opcode, not script entry zero.
+	var entry := -1
+	for fn in image.functions:
+		if fn.name == name and fn.entry_pc + 2 <= fn.end_pc and fn.end_pc <= image.code.size():
+			entry = fn.entry_pc
+			break
+	if entry < 0:
+		return false
+	call_frames.append(PackedInt32Array([script_id, script_checksum, return_pc, stack_base, stack.size(), ret_reg]))
+	call_stack.append(return_pc)
+	_named_callers[call_frames.size()] = _image()
+	ret_reg = 0
+	_pop()
+	_use_image(image)
+	pc = entry
+	return true
+
+
+func _return_named() -> void:
+	# 00425ad8: an optional result is popped only if SP exceeds saved SP.
+	var depth := call_frames.size()
+	var frame: PackedInt32Array = call_frames.pop_back()
+	var value := _pop() if stack.size() > frame[4] else 0
+	_use_image(_named_callers[depth])
+	_named_callers.erase(depth)
+	pc = call_stack.pop_back()
+	stack_base = frame[3]
+	ret_reg = frame[5]
+	while stack.size() < frame[4]:
+		stack.append(int(_popped_cells.get(stack.size(), 0)))
+	while stack.size() > frame[4]:
+		_pop()
+	stack.append(value)
+	if _named_callers.is_empty():
+		_popped_cells.clear()
 
 
 func _get_str(idx: int) -> String:
 	if idx < 0 or idx >= strings.size():
 		return ""
 	return _interpolate(strings[idx])
+
+
+# SR.exe 426264 -> 4276B8 -> 40637C. The renderer replays all rows
+# through the current one (436354); 406088 replaces, not appends to, a row.
+func _position_text(x: int, y: int) -> void:
+	if x < 0 or x >= 26 or y < 0 or y >= 16:
+		return
+	var rows := message_buffer.split("\n")
+	var current := rows.size() - 1
+	var used := 0
+	if current == y:
+		for ch in rows[current]:
+			var cp := ch.unicode_at(0)
+			used += 1 if cp < 128 or (cp >= 0xFF61 and cp <= 0xFF9F) else 2
+	if y < current or (y == current and 2 * x < used):
+		rows.clear()
+	rows.resize(y + 1)
+	rows[y] = "　".repeat(x) # CP932 81 40
+	message_buffer = "\n".join(rows)
 
 
 func _interpolate(s: String) -> String:
@@ -261,7 +376,11 @@ func submit_map_choice(chosen_place_id: int) -> void:
 
 
 func resume_click() -> void:
-	waiting_click = false
+	# Headless VM callers may fast-forward the current paint barrier too.
+	if revealing_text:
+		revealing_text = false
+	else:
+		waiting_click = false
 
 
 func tick_wait(delta_ms: int) -> void:
@@ -362,9 +481,10 @@ func _commit_stage(transition_type: int) -> void:
 
 
 func step() -> bool:
-	if halted or waiting_click or waiting_choice or wait_timer_ms > 0 or pc < 0 or pc + 2 > code.size():
+	if halted or revealing_text or waiting_click or waiting_choice or wait_timer_ms > 0 or pc < 0 or pc + 2 > code.size():
 		return false
 
+	visibility_yield = false
 	var op := code.decode_u16(pc)
 	var imm := 0
 	var next_pc := pc + 2
@@ -395,8 +515,9 @@ func step() -> bool:
 			call_stack.append(next_pc)
 			pc = cur_pc + imm # CALL_REL
 		0x07:
-			var _target := _pop()
-			stack.append(0) # CALL_EXT
+			if not _call_named(next_pc):
+				halted = true
+				vm_halted.emit("CALL_EXT_UNRESOLVED")
 		0x08:
 			if not stack.is_empty(): stack.append(stack.back()) # DUP
 		0x09:
@@ -413,6 +534,8 @@ func step() -> bool:
 			if call_stack.is_empty():
 				halted = true
 				vm_halted.emit("RET")
+			elif _named_callers.has(call_frames.size()):
+				_return_named()
 			else:
 				pc = call_stack.pop_back()
 				if not call_frames.is_empty():
@@ -486,25 +609,35 @@ func step() -> bool:
 			var sidx := _pop()
 			var sc_name := _get_str(sidx)
 			event_log.append({"op": "GOTO_SCENE", "script": sc_name})
-			scene_requested.emit(sc_name)
+			# A synchronous handler may install a new script on this VM.
 			halted = true
-			vm_halted.emit("GOTO_SCENE:" + sc_name)
+			scene_requested.emit(sc_name)
+			if halted:
+				vm_halted.emit("GOTO_SCENE:" + sc_name)
+			return false
 		# Dialogue & Novel Mode (exact vm_opcodes.c 0x40..0x4A)
 		0x40:
 			var sidx := _pop()
 			var txt := _get_str(sidx)
-			if not message_buffer.is_empty() and not message_buffer.ends_with("\n"):
-				message_buffer += "\n"
+			# 00406264 appends to this row. A newline is explicit (0x41).
 			message_buffer += txt
+			message_visible = true # 427324 shows the panel on output
 			dialogue_log.append({"speaker": speaker, "text": txt, "voice_id": pending_voice_id})
+			# 42613C -> 427324 -> 436178 paints; only 4262C0 requests state 3.
+			revealing_text = true
 			dialogue_emitted.emit(speaker, txt)
-			waiting_click = true
 		0x41:
 			message_buffer += "\n"
-		0x42, 0x44, 0x49:
-			waiting_click = true
-		0x43:
+		0x42: # 4261E8 -> 427650 -> 40633C clears without a click wait.
 			message_buffer = ""
+		0x43, 0x44:
+			# 427668/427690 call 4362C0 and yield only on a state change.
+			var show_message := op == 0x43
+			if message_visible != show_message:
+				message_visible = show_message
+				visibility_yield = true
+		0x49:
+			waiting_click = true
 		0x45:
 			var speed := _pop()
 			if speed >= 0 and speed <= 3000:
@@ -516,8 +649,9 @@ func step() -> bool:
 				message_buffer = ""
 				stage_command.emit("NOVEL_MODE", [novel_mode])
 		0x47:
-			var _v1 := _pop()
-			var _v2 := _pop()
+			var row := _pop()
+			var column := _pop()
+			_position_text(column, row)
 		0x48:
 			var ms := _pop()
 			wait_timer_ms = maxi(0, ms)
@@ -652,7 +786,9 @@ func step() -> bool:
 			rain_active = false
 			stage_command.emit("RAIN_OFF", [])
 		0x6C:
-			var _v := _pop()
+			# 004268d8 always stores the word, regardless of ShowPlaceName.
+			place_label_id = _pop()
+			stage_command.emit("PLACE_LABEL", [place_label_id])
 		# Calendar & Clock (exact vm_opcodes.c 0x6D..0x77)
 		0x6D:
 			var mmdd := _pop()
@@ -804,6 +940,11 @@ func run_steps(max_steps: int = 500, auto_click: bool = true, auto_choice: bool 
 				wait_timer_ms = 0
 			else:
 				break
+		if revealing_text:
+			if auto_click:
+				revealing_text = false
+			else:
+				break
 		if waiting_click:
 			if auto_click:
 				waiting_click = false
@@ -827,6 +968,9 @@ func run_steps(max_steps: int = 500, auto_click: bool = true, auto_choice: bool 
 		if not step():
 			break
 		ran += 1
+		# 424A10 exits this dispatch batch; next batch resumes without input.
+		if visibility_yield and not auto_click:
+			break
 	return ran
 
 

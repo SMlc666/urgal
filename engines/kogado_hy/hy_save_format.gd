@@ -235,6 +235,13 @@ static func build_slot(
 		return PackedByteArray()
 	for i in range(stack.size()):
 		snap_a.encode_s32(0x99C + i * 4, stack[i])
+	# 00405b4c decrements SP without erasing the underlying fixed array.
+	# RET can later raise SP back above its current value (00425ad8).
+	var dormant: PackedInt32Array = extra.get("dormant", PackedInt32Array())
+	if stack.size() + dormant.size() > STACK_LIMIT:
+		return PackedByteArray()
+	for i in range(dormant.size()):
+		snap_a.encode_s32(0x99C + (stack.size() + i) * 4, dormant[i])
 	snap_a.encode_s32(0xD9C, int(extra.get("stack_base", 0)))
 	snap_a.encode_s32(0xDA0, stack.size())
 	for i in range(frames.size()):
@@ -267,8 +274,9 @@ static func build_slot(
 		snap_a.encode_s32(0x13B8, 2)
 		snap_a.encode_s32(0x13BC, _native_background(bg_id))
 		snap_a.encode_s32(0x13C0, _native_background(bg_id))
-		snap_a[0x13E0] = 1
-		snap_a[0x13E1] = 1
+	snap_a[0x13E0] = int(bool(extra.get("novel_mode", false)))
+	snap_a[0x13E1] = int(bool(extra.get("message_visible", false)))
+	snap_a.encode_s32(0x13E8, int(extra.get("place_label_id", 0)))
 	if extra.has("pending_bg"):
 		var pending := int(extra.pending_bg)
 		snap_a.encode_s32(0x13C0, _native_background(pending))
@@ -327,6 +335,7 @@ static func parse_slot(codec: Object, blob: PackedByteArray) -> Dictionary:
 	for i in range(depth):
 		stack.append(raw.decode_s32(0x99C + i * 4))
 	var frames: Array[PackedInt32Array] = []
+	var high_water := depth
 	for i in range(count):
 		var frame := PackedInt32Array()
 		for j in range(6):
@@ -334,6 +343,10 @@ static func parse_slot(codec: Object, blob: PackedByteArray) -> Dictionary:
 		if frame[3] < 0 or frame[4] < frame[3] or frame[4] > STACK_LIMIT:
 			return {"ok": false}
 		frames.append(frame)
+		high_water = maxi(high_water, frame[4])
+	var dormant := PackedInt32Array()
+	for i in range(depth, high_water):
+		dormant.append(raw.decode_s32(0x99C + i * 4))
 	var alias_slice := raw.slice(0x95C, 0x95C + 16)
 	var nul := alias_slice.find(0)
 	if nul >= 0:
@@ -362,11 +375,13 @@ static func parse_slot(codec: Object, blob: PackedByteArray) -> Dictionary:
 		"bg_id": raw.decode_s32(0x13BC),
 		"chars": [raw.decode_s32(0x13C4), raw.decode_s32(0x13C8), raw.decode_s32(0x13CC)],
 		"nonzero_flags": nonzero_flags,
-		"vars": values, "stack": stack, "stack_base": base, "frames": frames,
+		"vars": values, "stack": stack, "dormant": dormant, "stack_base": base, "frames": frames,
 		"ret_reg": raw.decode_s32(0x944),
 		"pending_bg": raw.decode_s32(0x13C0),
 		"pending_chars": [raw.decode_s32(0x13D0), raw.decode_s32(0x13D4), raw.decode_s32(0x13D8)],
 		"char_shift": raw.decode_s32(0x13DC),
+		"place_label_id": raw.decode_s32(0x13E8),
+		"novel_mode": raw[0x13E0] != 0, "message_visible": raw[0x13E1] != 0,
 		"screen_fx1": raw[0x13E2] != 0, "screen_fx2": raw[0x13E3] != 0,
 		"rain_active": raw[0x13E4] != 0,
 	}

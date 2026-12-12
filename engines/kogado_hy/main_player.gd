@@ -33,7 +33,7 @@ var audio_mgr: HyAudioManager = HyAudioManager.new()
 
 var app_state: int = AppState.TITLE
 var title_modal: String = ""       # "", "side", "exit"
-var title_hovered: String = "start"
+var title_hovered: String = ""
 var title_pressed: String = ""
 
 # AVG interactive state (Slice A)
@@ -45,6 +45,7 @@ var avg_selected_choice: int = 0
 var avg_visible_chars: float = 0.0
 var avg_anim_accum: float = 0.0
 var avg_anim_tick: int = 0
+var avg_place_tick := -1
 var avg_auto_accum: float = 0.0
 var avg_skip_accum: float = 0.0
 var avg_current_script: String = "scr0001"
@@ -288,8 +289,9 @@ func enter_title() -> void:
 		system_data.save_to_sandbox(engine.codec, saves)
 	app_state = AppState.TITLE
 	title_modal = ""
-	title_hovered = "start"
+	title_hovered = ""
 	title_pressed = ""
+	surface_renderer.title_music_visible = engine.profile.is_title_music_visible(system_data.sys_global_flags)
 	avg_menu_open = false
 	music_sel_playing = false
 	audio_mgr.stop_all()
@@ -319,6 +321,7 @@ func start_new_game(scene_or_script: String = "") -> bool:
 		return false
 	_apply_vm_channel_gains()
 	avg_current_script = String(loaded.get("script_file", target))
+	avg_place_tick = -1
 	app_state = AppState.AVG
 	avg_mes_visible = true
 	avg_menu_open = false
@@ -568,7 +571,16 @@ func _process(delta: float) -> void:
 		avg_rain_time += delta
 		avg_dirty = true
 
-	if engine.vm.wait_timer_ms > 0:
+	if avg_place_tick >= 0:
+		avg_place_tick += 1
+		if config_state.place_show == 0 or avg_place_tick >= HySurfaceRenderer.PLACE_HIDE_TICK:
+			avg_place_tick = -1
+		if avg_place_tick <= 8 or avg_place_tick > 70:
+			avg_dirty = true
+
+	if engine.vm.visibility_yield:
+		_step_vm_until_pause(64)
+	elif engine.vm.wait_timer_ms > 0:
 		engine.vm.tick_wait(int(delta * 1000.0))
 		if engine.vm.wait_timer_ms == 0:
 			_step_vm_until_pause(64)
@@ -578,6 +590,11 @@ func _process(delta: float) -> void:
 		avg_visible_chars = minf(float(total_chars), avg_visible_chars + delta * config_state.get_typewriter_cps())
 		avg_dirty = true
 
+	# Native 4359B8 case 5 returns to dispatch as soon as painting finishes.
+	# Do not charge this frame's reveal time to the newly reached AUTO wait.
+	var completed_reveal := engine.vm.revealing_text and (avg_visible_chars >= float(total_chars) or avg_skip_mode)
+	if completed_reveal:
+		_finish_text_reveal()
 	avg_anim_accum += delta
 	if avg_anim_accum >= 0.05:
 		avg_anim_accum -= 0.05
@@ -585,7 +602,7 @@ func _process(delta: float) -> void:
 		if engine.vm.waiting_click or avg_auto_mode or avg_skip_mode:
 			avg_dirty = true
 
-	if engine.vm.waiting_click and not engine.vm.waiting_choice:
+	if not completed_reveal and engine.vm.waiting_click and not engine.vm.waiting_choice:
 		if avg_skip_mode:
 			avg_skip_accum += delta
 			if avg_skip_accum >= SKIP_ADVANCE_DELAY:
@@ -721,32 +738,7 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 			return "modal_cancel"
 		var hit := surface_renderer.hit_test_title(logical_pos, title_modal)
 		if title_modal == "":
-			match hit:
-				"start":
-					title_modal = "side"
-					title_hovered = "dacapo"
-					surface_renderer.render_title_screen(title_hovered, "", title_modal)
-					return "open_side"
-				"load":
-					open_load_menu(AppState.TITLE)
-					return "open_load"
-				"album":
-					open_album_menu()
-					return "open_album"
-				"music":
-					open_music_mode()
-					return "open_music"
-				"free_play":
-					open_song_select()
-					return "open_song_select"
-				"config":
-					open_config_menu(AppState.TITLE)
-					return "open_config"
-				"exit":
-					title_modal = "exit"
-					title_hovered = "no"
-					surface_renderer.render_title_screen(title_hovered, "", title_modal)
-					return "open_exit"
+			return _activate_title_action(hit)
 		elif title_modal == "side":
 			if hit == "dacapo" or hit == "alfine":
 				if start_side(hit):
@@ -1022,6 +1014,40 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 	return ""
 
 
+## All root-title activations dispatch through the same action path. Ranking
+## routes are not implemented in the port, and do not acquire side effects here.
+func _activate_title_action(action: String) -> String:
+	match action:
+		"start":
+			if engine.profile != null and not engine.profile.should_show_title_side_selector(system_data.sys_global_flags):
+				return "start_dacapo" if start_side("dacapo") else "start_failed"
+			title_modal = "side"
+			title_hovered = "dacapo"
+			surface_renderer.render_title_screen(title_hovered, "", title_modal)
+			return "open_side"
+		"load":
+			open_load_menu(AppState.TITLE)
+			return "open_load"
+		"album":
+			open_album_menu()
+			return "open_album"
+		"music":
+			open_music_mode()
+			return "open_music"
+		"free_play":
+			open_song_select()
+			return "open_song_select"
+		"config":
+			open_config_menu(AppState.TITLE)
+			return "open_config"
+		"exit":
+			title_modal = "exit"
+			title_hovered = "no"
+			surface_renderer.render_title_screen(title_hovered, "", title_modal)
+			return "open_exit"
+	return action
+
+
 func _execute_menu_win_action(action_id: String) -> String:
 	avg_menu_open = false
 	match action_id:
@@ -1054,12 +1080,23 @@ func _execute_menu_win_action(action_id: String) -> String:
 	return "menu_" + action_id
 
 
+func _finish_text_reveal() -> void:
+	avg_visible_chars = float(engine.vm.message_buffer.length())
+	engine.vm.revealing_text = false
+	_step_vm_until_pause(256)
+
+
 func advance_or_confirm() -> void:
 	if app_state != AppState.AVG or engine.vm == null or avg_menu_open:
 		return
 	if engine.vm.waiting_choice:
 		engine.vm.submit_choice(avg_selected_choice)
 		_step_vm_until_pause(256, true)
+		_render_current_state()
+		return
+	if engine.vm.revealing_text:
+		# A reveal press cannot also consume the ensuing 0x49.
+		_finish_text_reveal()
 		_render_current_state()
 		return
 	var total_chars := engine.vm.message_buffer.length()
@@ -1083,15 +1120,21 @@ func _handle_key(keycode: int) -> void:
 			finish_ending()
 		return
 	if app_state == AppState.TITLE:
-		if keycode == KEY_ENTER or keycode == KEY_SPACE or keycode == KEY_Z:
-			if title_modal == "":
-				title_modal = "side"
-				title_hovered = "dacapo"
-				surface_renderer.render_title_screen(title_hovered, "", title_modal)
-			elif title_modal == "side":
-				var chosen_side := title_hovered if (title_hovered == "dacapo" or title_hovered == "alfine") else "dacapo"
-				start_side(chosen_side)
-		elif keycode == KEY_ESCAPE and title_modal != "":
+		if title_modal.is_empty():
+			if keycode == KEY_UP or keycode == KEY_DOWN:
+				var actions := surface_renderer.get_title_action_ids()
+				if not actions.is_empty():
+					var focus := actions.find(title_hovered)
+					var step := 1 if keycode == KEY_DOWN else -1
+					focus = 0 if focus < 0 else clampi(focus + step, 0, actions.size() - 1)
+					title_hovered = actions[focus]
+					surface_renderer.render_title_screen(title_hovered, "", title_modal)
+			elif keycode in [KEY_ENTER, KEY_SPACE, KEY_Z] and surface_renderer.get_title_action_ids().has(title_hovered):
+				_activate_title_action(title_hovered)
+		elif keycode in [KEY_ENTER, KEY_SPACE, KEY_Z] and title_modal == "side":
+			var chosen_side := title_hovered if (title_hovered == "dacapo" or title_hovered == "alfine") else "dacapo"
+			start_side(chosen_side)
+		elif keycode == KEY_ESCAPE:
 			title_modal = ""
 			surface_renderer.render_title_screen(title_hovered, "", title_modal)
 	elif app_state == AppState.AVG:
@@ -1166,7 +1209,7 @@ func build_avg_render_state() -> Dictionary:
 		"bg_id": engine.vm.active_bg if engine.vm != null else -2,
 		"chars": engine.vm.active_chars if engine.vm != null else [-1, -1, -1],
 		"novel_mode": engine.vm.novel_mode if engine.vm != null else false,
-		"mes_visible": avg_mes_visible,
+		"mes_visible": avg_mes_visible and engine.vm != null and engine.vm.message_visible,
 		"message": engine.vm.message_buffer if engine.vm != null else "",
 		"visible_chars": int(avg_visible_chars),
 		"waiting_click": engine.vm.waiting_click if engine.vm != null else false,
@@ -1176,6 +1219,8 @@ func build_avg_render_state() -> Dictionary:
 		"auto_mode": avg_auto_mode,
 		"skip_mode": avg_skip_mode,
 		"anim_tick": avg_anim_tick,
+		"place_label_id": engine.vm.place_label_id if engine.vm != null else 0,
+		"place_tick": avg_place_tick if config_state.place_show != 0 else -1,
 		"date_month": engine.vm.date_month if engine.vm != null else 0,
 		"date_day": engine.vm.date_day if engine.vm != null else 0,
 		"weekday": engine.vm.get_weekday() if engine.vm != null else 0,
@@ -1218,8 +1263,9 @@ func _render_current_state() -> void:
 		extra_ui_renderer.render_ending_frame(ending_elapsed, ending_duration)
 
 
-func _on_vm_dialogue(_speaker: String, _text: String) -> void:
-	avg_visible_chars = 0.0
+func _on_vm_dialogue(_speaker: String, text: String) -> void:
+	# Positioning redraws existing rows immediately; reveal only the appended run.
+	avg_visible_chars = float(maxi(0, engine.vm.message_buffer.length() - text.length())) if engine.vm != null else 0.0
 	if engine.vm != null:
 		system_data.mark_line_read(engine.vm.script_id, maxi(0, engine.vm.dialogue_log.size() - 1))
 	avg_dirty = true
@@ -1231,7 +1277,10 @@ func _on_vm_choice(_choices: PackedStringArray) -> void:
 
 
 func _on_vm_stage(cmd: String, args: Array) -> void:
-	if cmd == "CHARA_COMMIT" and args.size() >= 2:
+	if cmd == "PLACE_LABEL":
+		# 00436f58/00433720: only start when enabled and art exists.
+		avg_place_tick = 0 if config_state.place_show != 0 and vfs.exists(HySurfaceRenderer.place_path(args[0])) else -1
+	elif cmd == "CHARA_COMMIT" and args.size() >= 2:
 		_last_committed_stage_state["chars"] = args[1].duplicate()
 	elif cmd == "STAGE_DRAW" and args.size() >= 3:
 		var next_bg := int(args[0])
@@ -1344,6 +1393,16 @@ func save_slot(slot_idx: int) -> Error:
 	var vm := engine.vm
 	if vm == null or vm.halted or vm.waiting_map or vm.waiting_rhythm or vm.call_stack.size() != vm.call_frames.size():
 		return ERR_UNAVAILABLE
+	# Only cells reachable by a later named return participate in the slot.
+	var dormant := PackedInt32Array()
+	var high_water := vm.stack.size()
+	for depth in vm._named_callers:
+		var frame := vm.call_frames[depth - 1]
+		high_water = maxi(high_water, frame[4])
+	for i in range(vm.stack.size(), high_water):
+		if not vm._popped_cells.has(i):
+			return ERR_INVALID_DATA
+		dormant.append(vm._popped_cells[i])
 	var flags_dict := {}
 	var numeric_flags := {}
 	for fi in range(vm.flags.size()):
@@ -1358,8 +1417,10 @@ func save_slot(slot_idx: int) -> Error:
 		"char_shift": vm._char_shift_mode, "rain_active": vm.rain_active,
 		"screen_fx1": vm.screen_fx1, "screen_fx2": vm.screen_fx2,
 		"ret_reg": vm.ret_reg, "stack": vm.stack, "stack_base": vm.stack_base,
-		"frames": vm.call_frames, "vars": vm.vars,
+		"frames": vm.call_frames, "dormant": dormant, "vars": vm.vars,
 		"line_idx": vm.dialogue_log.size(),
+		"message_visible": vm.message_visible, "novel_mode": vm.novel_mode,
+		"place_label_id": vm.place_label_id,
 	}
 	for key in HySaveFormat.CHANNEL_FIELDS:
 		extra[key] = vm.get(key)
@@ -1372,6 +1433,8 @@ func save_slot(slot_idx: int) -> Error:
 	var state := {
 		"version": 1, "digest": _slot_digest(packed), "selected": avg_selected_choice,
 		"visible": avg_visible_chars, "numeric_flags": numeric_flags,
+		"visibility_yield": vm.visibility_yield, "place_tick": avg_place_tick,
+		"revealing_text": vm.revealing_text,
 		"extra_vars": vm.vars.slice(64),
 		"unset_bg": vm.active_bg == -1, "unset_pending_bg": vm.pending_bg == -1,
 	}
@@ -1461,6 +1524,43 @@ func _read_resume_state(fname: String, raw: PackedByteArray, vm: SR01ScriptVM) -
 	return data
 
 
+func _stage_callers(vm: SR01ScriptVM, parsed: Dictionary) -> bool:
+	# 00424498 checks every script header, not just the innermost image.
+	# Walk outward: CALL_REL cannot have changed the current image.
+	var images := {vm.script_id: vm}
+	var child_id := vm.script_id
+	for i in range(parsed.frames.size() - 1, -1, -1):
+		var frame: PackedInt32Array = parsed.frames[i]
+		var sid := frame[0]
+		if sid <= 0 or sid > 9999:
+			return false
+		if not images.has(sid):
+			var path := "Script/scr%04d" % sid
+			var other := SR01ScriptVM.new()
+			if not vfs.exists(path) or not other.load_script(vfs.read_bytes(path)) or other.script_id != sid:
+				return false
+			images[sid] = other
+		var caller: SR01ScriptVM = images[sid]
+		var ret := frame[2]
+		if (frame[1] & 0xffffffff) != caller.script_checksum or not _valid_resume_pc(caller, ret):
+			return false
+		# Check instruction boundaries too: a CALL_REL immediate can end in 07 00.
+		if ret >= 2 and caller.code.decode_u16(ret - 2) == 7 and _valid_resume_pc(caller, ret - 2):
+			if frame[4] <= frame[3]:
+				return false
+			vm._named_callers[i + 1] = caller._image()
+		elif child_id != sid or ret < 6 or caller.code.decode_u16(ret - 6) != 6 or not _valid_resume_pc(caller, ret - 6):
+			return false
+		child_id = sid
+	for frame: PackedInt32Array in parsed.frames:
+		vm.call_frames.append(frame)
+		vm.call_stack.append(frame[2])
+	if vm.has_named_call():
+		for i in range(parsed.dormant.size()):
+			vm._popped_cells[parsed.stack.size() + i] = parsed.dormant[i]
+	return true
+
+
 func load_slot(slot_idx: int) -> bool:
 	var fname := "SR%02d.sav" % clampi(slot_idx, 0, 99)
 	if not saves.has_file(fname):
@@ -1479,15 +1579,15 @@ func load_slot(slot_idx: int) -> bool:
 	var vm := SR01ScriptVM.new()
 	if not vm.load_script(vfs.read_bytes("Script/" + script_name)) or vm.script_id != sid:
 		return false
+	vm.script_source = vfs
 	if vm.script_checksum != parsed.script_checksum or not _valid_resume_pc(vm, parsed.pc):
 		return false
-	for frame: PackedInt32Array in parsed.frames:
-		# Cross-script calls require an external-call VM; never reinterpret them as local.
-		if frame[0] != sid or (frame[1] & 0xffffffff) != vm.script_checksum or not _valid_resume_pc(vm, frame[2]):
-			return false
-		vm.call_frames.append(frame)
-		vm.call_stack.append(frame[2])
+	if not _stage_callers(vm, parsed):
+		return false
 	vm.pc = parsed.pc
+	vm.message_visible = parsed.message_visible
+	vm.place_label_id = parsed.place_label_id
+	vm.novel_mode = parsed.novel_mode
 	for key in parsed.channels:
 		vm.set(key, parsed.channels[key])
 	vm.stack.assign(parsed.stack)
@@ -1516,7 +1616,13 @@ func load_slot(slot_idx: int) -> bool:
 	if engine.vm != null:
 		vm.sys_flags = engine.vm.sys_flags.duplicate()
 	var state := _read_resume_state(fname, raw, vm)
+	# Native stack words suffice for RET, but not Urgal's pending click/wait.
+	# Do not treat foreign or incomplete named checkpoints as resumable.
+	if vm.has_named_call() and state.is_empty():
+		return false
 	if not state.is_empty():
+		vm.visibility_yield = state.get("visibility_yield", false) == true
+		vm.revealing_text = state.get("revealing_text", false) == true
 		if state.get("unset_bg", false) == true:
 			vm.active_bg = -1
 		if state.get("unset_pending_bg", false) == true:
@@ -1537,6 +1643,8 @@ func load_slot(slot_idx: int) -> bool:
 	_apply_vm_channel_gains()
 	_connect_vm_signals()
 	avg_current_script = script_name
+	var tick: Variant = state.get("place_tick", -1)
+	avg_place_tick = tick if tick is int and tick >= 0 and tick < HySurfaceRenderer.PLACE_HIDE_TICK and config_state.place_show != 0 else -1
 	app_state = AppState.AVG
 	avg_mes_visible = true
 	avg_menu_open = false

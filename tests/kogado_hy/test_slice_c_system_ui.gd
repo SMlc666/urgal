@@ -14,7 +14,9 @@ func _initialize() -> void:
 		return
 
 	var player := KogadoHyMainPlayer.new()
-	root.add_child(player)
+	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, player):
+		quit(1)
+		return
 	assert(player.boot_game(sr_dir) == OK, "Failed to boot Symphonic Rain")
 
 	# 0. Verify ZERO self-implemented Godot Control game UI

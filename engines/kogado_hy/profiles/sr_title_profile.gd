@@ -5,10 +5,14 @@ extends HyTitleProfile
 ## All values below are directly evidenced from SR.exe Ghidra decompilation:
 ##   - Da Capo entry alias: "a01" (&DAT_00583ead @ FUN_004206e4)
 ##   - Al Fine entry alias: "t01" (&DAT_00583eb1 @ FUN_00420814)
-##   - Al Fine unlock global flag bit: 0x3C (60) (FUN_00442df4 -> FUN_00403bec(&DAT_005dcb84, 0x3c))
+##   - Title Music visibility: FUN_00442df4 uses global flag 0x3C to set BtnMusic visible
 ##   - Rhythm 0x7C parameter encoding: song_num = val % 100, mode = val / 100 (gamef_maint.c case 1)
 
-const AL_FINE_UNLOCK_FLAG := 0x3C # 60
+# Existing port-side Al Fine gate; its native parity is separate from the
+# verified BtnMusic visibility check at 0x00442DF4.
+const AL_FINE_UNLOCK_FLAG := 0x3C
+const TITLE_MUSIC_VISIBLE_FLAG := 0x3C
+const TITLE_SIDE_SELECTOR_FLAG := 0x3D
 
 
 func get_game_id() -> String:
@@ -60,6 +64,16 @@ func is_side_unlocked(side_id: String, sys_global_flags: Dictionary) -> bool:
 	if side_id.to_lower() == "alfine":
 		return bool(sys_global_flags.get(AL_FINE_UNLOCK_FLAG, false))
 	return true
+
+
+func should_show_title_side_selector(sys_global_flags: Dictionary) -> bool:
+	# SR.exe BtnStartClick at 0x00442EA8 posts event 0 (direct a01)
+	# when this flag is clear, otherwise event 3 (show SideWin).
+	return bool(sys_global_flags.get(TITLE_SIDE_SELECTOR_FLAG, false))
+
+
+func is_title_music_visible(sys_global_flags: Dictionary) -> bool:
+	return bool(sys_global_flags.get(TITLE_MUSIC_VISIBLE_FLAG, false))
 
 
 func resolve_se_vfs_paths(se_id: int) -> PackedStringArray:

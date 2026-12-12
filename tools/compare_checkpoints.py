@@ -69,9 +69,9 @@ def manifest(path):
     return entries
 
 
-def pixels(left, right):
+def pixels(left, right, diagnostics=None):
     try:
-        from PIL import Image, ImageChops
+        from PIL import Image
     except ImportError as exc:
         raise ValueError("pixel comparison requires Pillow") from exc
 
@@ -91,6 +91,27 @@ def pixels(left, right):
                 return img.copy()  # Keep raw channel values, including hidden RGB under alpha.
 
     a, b = load(left), load(right)
+    if diagnostics is not None:
+        diagnostics["wine_rgb565"] = wine_rgb565(a, b)
+    return pixel_metrics(a, b)
+
+
+def wine_rgb565(reference, candidate):
+    """The reference must already be an expanded 16-bit display capture."""
+    if reference.mode != "RGB" or candidate.mode != "RGB" or reference.size != candidate.size:
+        return {"skipped": "requires two equally sized RGB frames"}
+    # Truncate to 5/6/5 high bits, then replicate high bits into the low positions.
+    rb = [(v & 0xf8) | (v >> 5) for v in range(256)]
+    g = [(v & 0xfc) | (v >> 6) for v in range(256)]
+    lut = rb + g + rb
+    if reference.tobytes() != reference.point(lut).tobytes():
+        return {"skipped": "reference contains values outside bit-replicated RGB565"}
+    return pixel_metrics(reference, candidate.point(lut))
+
+
+def pixel_metrics(a, b):
+    from PIL import ImageChops
+
     shapes = [[*x.size, x.mode] for x in (a, b)]
     if shapes[0] != shapes[1]:
         return {"match": False, "shapes": shapes}
@@ -179,7 +200,7 @@ def state(left, right):
     return {"match": changed == 0, "changed_fields": changed, "first_paths": paths}
 
 
-def compare(reference, candidate):
+def compare(reference, candidate, *, diagnose_wine_rgb565=False):
     left, right = manifest(reference), manifest(candidate)
     report = {"order_matches": list(left) == list(right), "checkpoints": []}
     for key in dict.fromkeys([*left, *right]):
@@ -191,7 +212,11 @@ def compare(reference, candidate):
             if kind not in a or kind not in b:
                 entry[kind] = {"match": False, "missing": "reference" if kind not in a else "candidate"}
                 continue
-            entry[kind] = check(a[kind], b[kind])
+            if kind == "pixels" and diagnose_wine_rgb565:
+                entry["diagnostics"] = {}
+                entry[kind] = pixels(a[kind], b[kind], diagnostics=entry["diagnostics"])
+            else:
+                entry[kind] = check(a[kind], b[kind])
         entry["match"] = all(entry[k]["match"] for k in KINDS if k in entry)
         report["checkpoints"].append(entry)
     report["match"] = report["order_matches"] and all(row["match"] for row in report["checkpoints"])
@@ -202,9 +227,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path)
     parser.add_argument("candidate", type=Path)
+    parser.add_argument("--diagnose-wine-rgb565", action="store_true",
+                        help="also compare an expanded Wine RGB565 reference to a truncated "
+                             "and bit-replicated RGB port (does not affect verdict)")
     args = parser.parse_args()
     try:
-        report = compare(args.reference, args.candidate)
+        report = compare(args.reference, args.candidate,
+                         diagnose_wine_rgb565=args.diagnose_wine_rgb565)
     except (OSError, ValueError, EOFError, wave.Error, RecursionError) as exc:
         print(f"Invalid capture ({type(exc).__name__}): {exc}", file=sys.stderr)
         return 2

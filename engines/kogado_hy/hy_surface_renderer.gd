@@ -9,12 +9,16 @@ extends RefCounted
 
 const WIDTH := HyOriginalLayout.SCREEN_W
 const HEIGHT := HyOriginalLayout.SCREEN_H
+# 00433840: 8 slide-in ticks, 60 hold ticks, 8 slide-out ticks.
+# Switching states consumes a separate dispatch after each countdown.
+const PLACE_HIDE_TICK := 8 + 1 + 60 + 1 + 8 + 1
 
 var vfs: UrgalVFS = null
 var framebuffer: UrgalFramebuffer = null
 var font: HyBitmapFont = null
 var _surface_cache: Dictionary = {} # virtual_path -> UrgalSurface
 var _dfm_modals: Dictionary = {}
+var title_music_visible := true
 var rain_effect: HyRainEffect = HyRainEffect.new()
 var _last_rain_time: float = -1.0
 var _last_bg_surface: UrgalSurface = null
@@ -204,6 +208,23 @@ func _draw_modal_component(component: Dictionary, hovered_id: String, pressed_id
 	framebuffer.surface.blit_alpha(art, src, rect.position)
 
 
+func _visible_title_buttons() -> Array[Dictionary]:
+	if title_music_visible:
+		return HyOriginalLayout.TITLE_BUTTONS
+	var buttons: Array[Dictionary] = []
+	for button in HyOriginalLayout.TITLE_BUTTONS:
+		if button["id"] != "music":
+			buttons.append(button)
+	return buttons
+
+
+func get_title_action_ids() -> PackedStringArray:
+	var actions := PackedStringArray()
+	for button in _visible_title_buttons():
+		actions.append(String(button["id"]))
+	return actions
+
+
 func render_title_screen(hovered_id: String = "", pressed_id: String = "", modal: String = "") -> bool:
 	if framebuffer == null or framebuffer.surface == null:
 		return false
@@ -212,7 +233,7 @@ func render_title_screen(hovered_id: String = "", pressed_id: String = "", modal
 		return false
 	framebuffer.surface.blit_rect(title_bg, Rect2i(0, 0, mini(WIDTH, title_bg.get_width()), mini(HEIGHT, title_bg.get_height())), Vector2i.ZERO)
 
-	for btn in HyOriginalLayout.TITLE_BUTTONS:
+	for btn in _visible_title_buttons():
 		var bid := String(btn["id"])
 		var surf := load_surface(String(btn["res"]))
 		if surf == null:
@@ -255,7 +276,7 @@ func hit_test_title(logical_pos: Vector2i, modal: String = "") -> String:
 				return String(item["id"])
 		return ""
 
-	for btn in HyOriginalLayout.TITLE_BUTTONS:
+	for btn in _visible_title_buttons():
 		var r := get_sprite_block_rect(String(btn["res"]), int(btn["x"]), int(btn["y"]), int(btn["blocks"]))
 		if r.has_point(logical_pos):
 			return String(btn["id"])
@@ -388,6 +409,10 @@ func render_avg_frame(state: Dictionary) -> bool:
 	if hour >= 0 and minute >= 0:
 		_render_time_win(hour, minute)
 
+	var place_tick := int(state.get("place_tick", -1))
+	if place_tick >= 0 and place_tick < PLACE_HIDE_TICK:
+		_render_place_label(int(state.get("place_label_id", 0)), place_tick)
+
 	# 4. TSubWinUnit: NovelWin OR MesWin
 	var novel_mode: bool = bool(state.get("novel_mode", false))
 	var mes_visible: bool = bool(state.get("mes_visible", true))
@@ -489,6 +514,20 @@ func _draw_mes_btn(btn: Dictionary, frame: int) -> void:
 	var s := load_surface(String(btn["res"]))
 	if s != null:
 		blit_sprite_block(s, frame, int(btn["blocks"]), Vector2i(int(btn["x"]), int(btn["y"])))
+
+
+static func place_path(label_id: int) -> String:
+	# 00433720: AvgPlace%02d.png. HyPack exposes the extensionless stem.
+	return "SR/AvgPlace%02d" % label_id
+
+
+func _render_place_label(label_id: int, tick: int) -> void:
+	var art := load_surface(place_path(label_id))
+	if art == null:
+		return
+	var distance := maxi(8 - tick, maxi(0, tick - 70))
+	var x := 65 - (((art.get_width() + 65) * distance) >> 3)
+	framebuffer.surface.blit_alpha(art, Rect2i(0, 0, art.get_width(), art.get_height()), Vector2i(x, 65))
 
 
 func _render_date_win(month: int, day: int, weekday: int) -> void:
