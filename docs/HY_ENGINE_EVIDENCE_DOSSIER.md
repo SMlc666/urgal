@@ -47,7 +47,7 @@ Evidenced by the 7 SR title units (`srdata.c`, `srfunc_sreffect.c`, `vm_opcodes.
 | `0x83` | `0x00426da4` | `SET_RAIN_VOL_PCT(0..100)` (`DAT_005ee860`) | **Dedicated stereo rain pair; no 3D listener emulation** |
 | `0x84` / `0x85` | `0x00426dcc` / `0x00426e30` | `CHARA_SHIFT_RIGHT` / `CHARA_SHIFT_LEFT` (3-slot animated shift) | **PORTED** |
 | `0x86`–`0x89` | `0x00426e9c`–`0x00426f38` | `SCREEN_FX1_ON/OFF` (`DAT_005e13d6`) / `SCREEN_FX2_ON/OFF` (`DAT_005e13d7`) | **PORTED (State + Signal)** |
-| `0x8A`–`0x8F` | `0x00426f6c`–`0x00427080` | `BGM_LOOP` / `BGM_STOP` / `BGM_ONCE` / `BGM_STOP` / `ENV_PLAY` / `ENV_STOP` | **Channel routing and BGM outgoing slot; ENV transitions pending** |
+| `0x8A`–`0x8F` | `0x00426f6c`–`0x00427080` | `BGM_LOOP` / `BGM_STOP` / `BGM_ONCE` / `BGM_STOP` / `ENV_PLAY` / `ENV_STOP` | **Channel routing, BGM outgoing slot and ENV gain transitions** |
 | `0x90` | `0x0042709c` | `UNLOCK_BGM(1..20)` (`SRSys.sav[0x3458 + id] = 1`) | **PORTED** |
 | `0x91`–`0x98` | `0x004270b8`–`0x00427294` | Rain intensity (`0..255`) & 5 tiers (read `0..4`; direct tier write `0..3` × `50`) | **PORTED** |
 
@@ -167,9 +167,24 @@ claiming to have played the corresponding routes.
 
 Godot playback remains non-spatial. Do not use X directly as stereo pan or
 assume a Z convention without the native listener and speaker configuration.
-The existing linear gain curve is not a reproduction of 40E4DC (integer
-percentage to DirectSound hundredths of a dB), nor is the environment
-start-at-zero transition at 4186C0 reproduced.
+Voice and SE retain their linear gain approximation.
+
+### Environment loop transitions
+
+`4265C0/42664C` normalize the explicit start/stop flags; `427008/427080`
+force immediate start and deferred stop respectively. `436804 → 4186C0`
+always loops. A new buffer starts at zero only with a true fade-in flag;
+otherwise it starts at floor(master × ENV percentage / 100). A match on
+file and both raw coordinates cancels a stop without restarting playback.
+`43587D` requests immediate start on restore; no saved playhead is inferred.
+`4189A4` defers release only for a positive gain and true stop flag.
+`41B866…41B96C` moves by two points per tick, applies `40E4B8`, and releases
+at zero only for a stop, not for a script mute.
+
+The original corpus has 34 occurrences of 8E, 28 of 8F, 35 of 5A, and no
+58/59. The private test independently steps scr0001:03C2/0438 and
+scr0112:0A0C/0A76 against the original environment loop. Explicit options
+and rear placement use generated ADP1, not a claim of observed script use.
 
 ### Native save eligibility and resume types
 

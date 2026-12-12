@@ -203,7 +203,7 @@ func _apply_vm_channel_gains() -> void:
 	_set_channel_gain(audio_mgr.voice_player, rear if audio_mgr.voice_placement.rear else config_state.voice_vol, vm.voice_volume_pct if vm else 100)
 	_set_channel_gain(audio_mgr.se_player, rear if audio_mgr.se_placement.rear else config_state.se_vol, vm.se_volume_pct if vm else 100)
 	audio_mgr.set_rain_gain(rear, vm.rain_volume_pct if vm else 100)
-	_set_channel_gain(audio_mgr.env_player, rear if audio_mgr.env_placement.rear else config_state.se_vol, vm.env_volume_pct if vm else 100)
+	audio_mgr.set_env_gain(rear if audio_mgr.env_placement.rear else config_state.se_vol, vm.env_volume_pct if vm else 100)
 
 
 static func _set_channel_gain(channel: AudioStreamPlayer, master: int, pct: int) -> void:
@@ -1850,20 +1850,14 @@ func _restore_slot_audio() -> void:
 	audio_mgr.stop_bgm() # also invalidates late async completions
 	audio_mgr.stop_voice()
 	audio_mgr.stop_se()
-	var env := audio_mgr.env_player
-	var reuse_env: bool = (
-		vm.active_env_id >= 0 and env != null and env.playing
-		and env.stream is AudioStreamWAV and env.stream.loop_mode == AudioStreamWAV.LOOP_FORWARD
-		and audio_mgr.last_env_id == vm.active_env_id and audio_mgr.env_placement.raw == vm.active_env_pair
-	)
-	if not reuse_env:
+	if vm.active_env_id < 0:
 		audio_mgr.stop_env()
 	_apply_vm_channel_gains()
 	if vm.looping_bgm_id >= 0 and not engine.game_dir.is_empty():
 		audio_mgr.play_bgm_file_async(_bgm_path(vm.looping_bgm_id), true, Callable(), true)
-	# 4186C0 keeps an existing matching buffer. A new one starts at zero;
-	# no sample offset is read from the snapshot.
-	if vm.active_env_id >= 0 and not reuse_env:
+	# 43587D passes fade_in=false. A matching buffer cancels a pending
+	# stop; a fresh buffer starts at target gain with no saved playhead.
+	if vm.active_env_id >= 0:
 		audio_mgr.play_env_id(vm.active_env_id, true, vm.active_env_pair)
 	audio_mgr.play_rain_pair(vm.rain_audio_id)
 
@@ -1904,9 +1898,9 @@ func _on_vm_audio(cmd: String, args: Array) -> void:
 			audio_mgr.stop_voice()
 		"ENV_PLAY":
 			if not args.is_empty():
-				audio_mgr.play_env_id(int(args[0]), true, _audio_position_arg(args, 2))
+				audio_mgr.play_env_id(int(args[0]), true, _audio_position_arg(args, 2), args.size() > 1 and bool(args[1]))
 		"ENV_STOP":
-			audio_mgr.stop_env()
+			audio_mgr.stop_env(not args.is_empty() and bool(args[0]))
 
 
 func _on_vm_scene(script_name: String) -> void:

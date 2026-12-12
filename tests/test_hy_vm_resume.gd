@@ -15,7 +15,7 @@ class ResumeMixer extends HyAudioManager:
 	func play_bgm_file_async(path: String, loop: bool = true, _on_ready: Callable = Callable(), _vm_owned: bool = false) -> bool:
 		loops.append([path.get_file(), loop])
 		return true
-	func play_env_id(id: int, loop: bool = true, pair: Vector2i = Vector2i.ZERO) -> AudioStreamWAV:
+	func play_env_id(id: int, loop: bool = true, pair: Vector2i = Vector2i.ZERO, _fade_in: bool = false) -> AudioStreamWAV:
 		loops.append([id, loop, pair])
 		return null # Absent media must not invalidate a valid slot.
 

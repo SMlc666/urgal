@@ -77,7 +77,7 @@ func _run() -> void:
 	check(is_equal_approx(audio.bgm_player.volume_linear, 0.2), "BGM gain and rain independent")
 	check(is_equal_approx(audio.voice_player.volume_linear, 0.4), "voice gain")
 	check(is_equal_approx(audio.se_player.volume_linear, 0.32), "SE gain")
-	check(is_equal_approx(audio.env_player.volume_linear, 0.6), "environment gain")
+	check(is_equal_approx(audio.env_player.volume_db, -16.0), "environment gain")
 	var generation := audio._async_generation
 	audio.stop_bgm()
 	audio._finish_async_bgm("late", "late", AudioStreamWAV.new(), generation, Callable())
@@ -98,6 +98,7 @@ func _run() -> void:
 	audio._finish_async_bgm("ordinary", "ordinary", sample, audio._async_generation, Callable())
 	audio._process(1.0)
 	check(is_equal_approx(audio.bgm_player.volume_linear, 0.408), "non-VM playback retains its linear gain")
+	await _env_fades(player, vm)
 	player.free()
 	await _fade_slots()
 
@@ -109,6 +110,61 @@ func _run() -> void:
 		await create_timer(0.15).timeout # Allow the audio thread to retire stopped streams.
 	print("SR01 audio routes: failures=", failures)
 	quit(1 if failures else 0)
+
+
+class EnvSource extends RefCounted:
+	func has_entry(path: String) -> bool:
+		return path == "012"
+
+	func read_entry(_path: String) -> PackedByteArray:
+		var adp := "414450310000000044ac000001000000".hex_decode()
+		adp.encode_u32(4, 44100)
+		adp.resize(16 + 22050)
+		return adp
+
+
+func _env_fades(p: KogadoHyMainPlayer, vm: SR01ScriptVM) -> void:
+	var a := p.audio_mgr
+	a.reparent(root, false) # Keep the synthetic player out of _ready auto-boot.
+	a.set_process(false)
+	var vfs := UrgalVFS.new()
+	vfs.mount_provider("EvSE", EnvSource.new())
+	a.configure(ClassDB.instantiate("UrgalHyCodec"), vfs)
+	p.config_state.se_vol = 75
+	p.config_state.rear_vol = 41
+	dispatch(vm, 0x5A, [50])
+	dispatch(vm, 0x58, [12, 1])
+	check(a.env_player.playing and is_equal_approx(a.env_player.volume_db, -100.0), "explicit ENV fade-in begins muted")
+	await create_timer(0.08).timeout
+	var original := a.env_player.stream
+	a._process(1.0 / 60.0)
+	check(is_equal_approx(a.env_player.volume_db, -100.0), "ENV waits a full tick")
+	a._process(1.0 / 60.0)
+	check(is_equal_approx(a.env_player.volume_db, -39.2), "ENV first tick")
+	a._process(1.0)
+	check(is_equal_approx(a.env_player.volume_db, -25.2), "ENV integer front target 37")
+	dispatch(vm, 0x59, [1])
+	a._process(1.0 / 30.0)
+	check(a.env_player.playing and is_equal_approx(a.env_player.volume_db, -26.0), "explicit ENV stop ramps down")
+	dispatch(vm, 0x8E, [12])
+	check(a.env_player.stream == original and is_equal_approx(a.env_player.volume_db, -26.0), "matching play cancels stop without restart")
+	a._process(1.0 / 30.0)
+	check(is_equal_approx(a.env_player.volume_db, -25.2), "resume from current gain")
+	dispatch(vm, 0x5B, [0, 1])
+	dispatch(vm, 0x8E, [12])
+	check(a.env_player.stream != original and is_equal_approx(a.env_player.volume_db, -32.0), "new raw pair starts at rear target 20")
+	await create_timer(0.08).timeout
+	dispatch(vm, 0x5A, [0])
+	a._process(1.0)
+	check(a.env_player.playing and is_equal_approx(a.env_player.volume_db, -100.0), "mute alone retains loop")
+	dispatch(vm, 0x8F, [])
+	check(not a.env_player.playing, "muted stop releases immediately")
+	dispatch(vm, 0x5A, [100])
+	dispatch(vm, 0x8E, [12])
+	await create_timer(0.08).timeout
+	dispatch(vm, 0x59, [0])
+	check(not a.env_player.playing, "explicit hard stop")
+	a.reparent(p, false)
 
 
 func _fade_slots() -> void:
@@ -183,6 +239,23 @@ func _real_routes(dir: String) -> void:
 		vm.pc = pc - 6
 		check(vm.step() and vm.step(), "unable to step original command at %x" % pc)
 	check(a.last_env_id == 12 and a.env_player.stream != null, "environment 12")
+	a.set_process(false)
+	var env_loop := a.env_player.stream
+	var previous_pc := vm.pc
+	p.config_state.se_vol = 100
+	p.apply_config()
+	a._process(2.0)
+	await create_timer(0.08).timeout
+	check(vm.code.decode_u16(0x438) == 0x8F, "original scr0001 ENV stop opcode")
+	vm.pc = 0x438
+	check(vm.step() and vm.active_env_id == -1 and a.env_player.playing, "forget saved ENV immediately, retain playback")
+	a._process(49.0 / 30.0)
+	check(a.env_player.stream == env_loop and is_equal_approx(a.env_player.volume_db, -39.2), "actual ENV tick 49")
+	a._process(1.0 / 30.0)
+	check(not a.env_player.playing, "actual ENV tick 50 releases")
+	vm.pc = 0x3bc
+	check(vm.step() and vm.step() and a.env_player.playing and is_zero_approx(a.env_player.volume_db), "original 8E starts at target")
+	vm.pc = previous_pc
 	check(a.last_bgm_path.get_file() == "Track13.bgm" and a.bgm_player.stream != null, "BGM 13")
 	check(a.last_se_id == 45 and a.se_player.stream != null, "SE 45")
 	print("Original channels: ", a.last_bgm_path.get_file(), " / SE ", a.last_se_id, " / env ", a.last_env_id)
@@ -211,14 +284,33 @@ func _real_routes(dir: String) -> void:
 	check(a.bgm_player.playing and a.bgm_player.stream.loop_mode == AudioStreamWAV.LOOP_FORWARD and a.last_bgm_path.get_file() == "Track13.bgm", "real looping Track13 resumed")
 	check(a.env_player.playing and a.env_player.stream.loop_mode == AudioStreamWAV.LOOP_FORWARD and a.last_env_id == 12 and a.env_placement.raw == Vector2i.ZERO, "restore active environment placement")
 	check(vm.pending_env_pair == Vector2i(7, 99) and not a.voice_player.playing and not a.se_player.playing, "keep pending pair, stop transient channels")
-	check(is_equal_approx(a.bgm_player.volume_db, -28.4) and is_equal_approx(a.env_player.volume_linear, 0.37), "restore loop gain sources")
+	check(is_equal_approx(a.bgm_player.volume_db, -28.4) and is_equal_approx(a.env_player.volume_db, -25.2), "restore loop gain sources")
 	var active_env := a.env_player.stream
+	dispatch(vm, 0x8F, [])
+	a._process(1.0 / 30.0)
 	await create_timer(0.08).timeout
 	check(p.load_slot(7) and a.env_player.stream == active_env, "reuse identical active environment")
 	vm = p.engine.vm
+	a._process(1.0)
+	check(a.env_player.playing and is_equal_approx(a.env_player.volume_db, -25.2), "load cancels pending ENV stop")
 	check(a._async_generation != stale_generation, "invalidate pending pre-load BGM")
 	await create_timer(0.08).timeout
-	a.set_process(false)
+	check(vm.load_script(p.vfs.read_bytes("Script/scr0112")), "original ENV gain script")
+	p.config_state.se_vol = 100
+	vm.env_volume_pct = 100
+	p.apply_config()
+	a._process(2.0)
+	for site in [[0xa0c, 30, -0.8, -28.0], [0xa76, 100, -27.2, 0.0]]:
+		var pos := int(site[0])
+		if vm.code.decode_u16(pos) != 0x5A or vm.code.decode_u16(pos - 6) != 1 or vm.code.decode_s32(pos - 4) != site[1]:
+			check(false, "unexpected scr0112 ENV gain site %x" % pos)
+			break
+		vm.pc = pos - 6
+		check(vm.step() and vm.step(), "step original 0x5A")
+		a._process(1.0 / 30.0)
+		check(is_equal_approx(a.env_player.volume_db, site[2]), "first ENV gain tick")
+		a._process(34.0 / 30.0)
+		check(a.env_player.stream == active_env and is_equal_approx(a.env_player.volume_db, site[3]), "35th ENV gain tick, no restart")
 	var active_track := a.bgm_player.stream
 	p.config_state.bgm_vol = 100
 	check(vm.load_script(p.vfs.read_bytes("Script/scr0002")), "original BGM gain script")
@@ -268,6 +360,7 @@ func _real_routes(dir: String) -> void:
 	check(not a._fading_bgm.playing, "explicit immediate stop also drops older tail")
 	dispatch(vm, 0x55, [])
 	dispatch(vm, 0x8F, [])
+	a._process(2.0)
 	check(not a.bgm_player.playing and not a.se_player.playing and not a.env_player.playing, "stop routes")
 	a.stop_all()
 	p.free()
