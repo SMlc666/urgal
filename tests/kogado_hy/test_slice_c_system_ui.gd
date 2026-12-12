@@ -50,6 +50,21 @@ func _initialize() -> void:
 		player.advance_or_confirm()
 	assert(player.engine.vm.dialogue_log.size() >= 3, "Expected >=3 dialogue lines for backlog")
 
+	# The live script can be in native phase 5 here. Exercise the authored
+	# disabled frame against that real reveal, then settle before using Backlog.
+	assert(player.engine.vm.revealing_text, "Fixture must reach active text reveal")
+	assert(player.handle_logical_click(Vector2i(320, 240), MOUSE_BUTTON_RIGHT) == "menu_open")
+	_wait_menu_ticks(player)
+	var transient_menu := player.system_ui_renderer.menu_win
+	assert(transient_menu.get_focus_ids() == PackedStringArray(["skip", "auto", "title", "exit"]))
+	assert(transient_menu.get_paint_rows()[3]["frame"] == 4)
+	assert(player.handle_logical_click(Vector2i(300, 206), MOUSE_BUTTON_LEFT).is_empty())
+	assert(player.handle_logical_click(Vector2i(320, 240), MOUSE_BUTTON_RIGHT) == "menu_close")
+	_wait_menu_ticks(player)
+	player._process(10.0)
+	assert(player.engine.vm.waiting_click and not player.engine.vm.revealing_text, "Fixture must settle into click wait")
+	print("[PASS] Original MenuWin atlases disable Backlog during live text reveal")
+
 	# Right-click opens MenuWin
 	assert(player.handle_logical_click(Vector2i(320, 240), MOUSE_BUTTON_RIGHT) == "menu_open" and player.avg_menu_open, "Right-click must open MenuWin")
 	# Native i=0 starts at (190,100); the previous static layout did not.

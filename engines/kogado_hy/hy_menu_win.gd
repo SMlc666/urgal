@@ -8,6 +8,13 @@ const SLIDE_TICKS := 12
 const FRAME_SECONDS := 1.0 / 30.0 # Port AVG clock; the native equations use ticks.
 const ACTIONS := ["hide", "skip", "auto", "backlog", "save", "load", "config", "title", "exit"]
 
+# Eligibility bits are keyed to original DFM Tags (ACTIONS indices).
+const NO_RUNTIME_RESTRICTIONS := 0
+const BLOCK_SKIP_AUTO := (1 << 1) | (1 << 2)
+const BLOCK_MESSAGE_ACTIONS := (1 << 0) | BLOCK_SKIP_AUTO | (1 << 3)
+const BLOCK_DURING_SCRIPT_PAUSE := (1 << 0) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6)
+
+var _runtime_disabled := NO_RUNTIME_RESTRICTIONS
 var phase := Phase.CLOSED
 var slide_tick := 0
 var hovered_id := ""
@@ -81,7 +88,7 @@ func _descriptor(tag: int, props: Dictionary) -> Dictionary:
 			or normal + focus + selected + down + disabled != blocks:
 		return {}
 	return {
-		"id": ACTIONS[tag], "asset": "SR/" + file.get_basename(), "size": size,
+		"id": ACTIONS[tag], "tag": tag, "asset": "SR/" + file.get_basename(), "size": size,
 		"blocks": blocks, "normal_count": normal, "focus_count": focus,
 		"disabled_index": normal + focus + selected + down if disabled > 0 else 0,
 		"anim_wait": maxi(1, int(props.get("AnimeWait", 1))),
@@ -92,7 +99,8 @@ func _descriptor(tag: int, props: Dictionary) -> Dictionary:
 	}
 
 
-func open(immediate: bool = false) -> void:
+func open(immediate: bool = false, runtime_disabled: int = NO_RUNTIME_RESTRICTIONS) -> void:
+	_runtime_disabled = runtime_disabled
 	phase = Phase.READY if immediate else Phase.OPENING
 	slide_tick = SLIDE_TICKS if immediate else 0
 	hovered_id = ""
@@ -152,12 +160,16 @@ func set_hovered(action: String) -> bool:
 	return true
 
 
+func _is_enabled(row: Dictionary) -> bool:
+	return bool(row["enabled"]) and (_runtime_disabled & (1 << int(row["tag"]))) == 0
+
+
 func get_focus_ids() -> PackedStringArray:
 	var ids := PackedStringArray()
 	if not is_ready():
 		return ids
 	for row in _rows:
-		if bool(row["visible"]) and bool(row["enabled"]):
+		if bool(row["visible"]) and _is_enabled(row):
 			ids.append(String(row["id"]))
 	return ids
 
@@ -177,7 +189,7 @@ func _row_rect(index: int, size: Vector2i) -> Rect2i:
 func _atlas_frame(row: Dictionary) -> int:
 	# Native THyRGBBtn::ChangeState / CallOnAnime: Pat* are counts;
 	# for SR Menu01..09 normal=0, focused=1..3, disabled=4.
-	if not bool(row["enabled"]):
+	if not _is_enabled(row):
 		return int(row["disabled_index"])
 	var count := int(row["focus_count"])
 	if is_ready() and hovered_id == row["id"] and count > 0:
@@ -201,7 +213,7 @@ func get_paint_rows() -> Array[Dictionary]:
 			result.append({
 				"id": row["id"], "asset": row["asset"], "blocks": row["blocks"],
 				"rect": _row_rect(i, row["size"]), "frame": _atlas_frame(row),
-				"interactive": bool(row["enabled"]) and bool(row["mouse_control"]),
+				"interactive": _is_enabled(row) and bool(row["mouse_control"]),
 			})
 	return result
 
