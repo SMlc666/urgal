@@ -31,7 +31,15 @@ func _run() -> void:
 
 func _make(live: bool, profile_dir: String = "") -> KogadoHyMainPlayer:
 	var p := KogadoHyMainPlayer.new()
-	if not Isolation.attach(root, p):
+	# The private runner exports both resource variables. Keep _ready from
+	# booting the original game before this fixture chooses its own source.
+	var had_auto_boot := OS.has_environment("KOGADO_SR_DIR")
+	var auto_boot := OS.get_environment("KOGADO_SR_DIR")
+	OS.unset_environment("KOGADO_SR_DIR")
+	var attached := Isolation.attach(root, p)
+	if had_auto_boot:
+		OS.set_environment("KOGADO_SR_DIR", auto_boot)
+	if not attached:
 		p.free()
 		return null
 	p.framebuffer.set_anchors_preset(Control.PRESET_TOP_LEFT)
