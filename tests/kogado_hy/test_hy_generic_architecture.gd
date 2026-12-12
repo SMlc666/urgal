@@ -197,6 +197,8 @@ func _init() -> void:
 
 		# SR%02d.sav 0xE888 x 2 snapshot structure (FUN_00424498 / FUN_00404d4c)
 		player.start_side("dacapo")
+		if player.engine.vm.dispatch_override and player.engine.vm.revealing_text:
+			player._process(10.0) # first line ignores early advances
 		for _ci in range(3):
 			player.advance_or_confirm()
 		player.save_slot(2)

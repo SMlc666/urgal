@@ -107,6 +107,8 @@ func _real_routes(dir: String) -> void:
 		return
 	var vm := p.engine.vm
 	var a := p.audio_mgr
+	if p.engine.vm.dispatch_override and p.engine.vm.revealing_text:
+		p._process(10.0) # first line ignores early advances
 	for i in range(40):
 		if a.last_voice_id == 1005 or vm.halted:
 			break

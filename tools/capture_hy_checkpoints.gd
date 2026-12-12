@@ -70,7 +70,9 @@ func _fresh(p: KogadoHyMainPlayer) -> bool:
 	if p.app_state != KogadoHyMainPlayer.AppState.AVG or vm.current_scene_alias != "a01" \
 			or vm.dialogue_log.size() != 1 or vm.message_buffer.is_empty():
 		return false
-	if p.avg_visible_chars < vm.message_buffer.length():
+	if vm.revealing_text and vm.dispatch_override:
+		p._process(10.0) # opening ignores advance until the first 0x49
+	elif p.avg_visible_chars < vm.message_buffer.length():
 		p.advance_or_confirm()
 	if not vm.waiting_click or vm.dialogue_log.size() != 1 \
 			or int(p.avg_visible_chars) != vm.message_buffer.length():

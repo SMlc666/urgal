@@ -50,7 +50,10 @@ func _initialize() -> void:
 	var first_line := String(player.engine.vm.dialogue_log[0]["text"])
 	assert(first_line.contains("クリス"), "Unexpected first line: " + first_line)
 	# Reveal full line and verify non-empty pixels drawn in framebuffer
-	player.advance_or_confirm() # completes typewriter
+	player.advance_or_confirm()
+	assert(player.engine.vm.dispatch_override and player.engine.vm.revealing_text, "opening is protected by 0x4A")
+	player._process(10.0)
+	assert(player.engine.vm.waiting_click and not player.engine.vm.dispatch_override, "0x49 clears override")
 	assert(int(player.avg_visible_chars) == player.engine.vm.message_buffer.length(), "Typewriter reveal failed")
 	print("[PASS] 3. Opening dialogue='%s' rasterized via HyBitmapFont (0 Godot Label nodes)" % first_line)
 
