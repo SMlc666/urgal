@@ -38,6 +38,8 @@ var app_state: int = AppState.TITLE:
 		if app_state == AppState.TITLE and value != AppState.TITLE:
 			title_pressed = ""
 			_hide_title_cursor()
+		if app_state == AppState.ALBUM_MENU and value != AppState.ALBUM_MENU:
+			_album_pressed = {}
 		if app_state == AppState.MAP_SELECT and value != AppState.MAP_SELECT:
 			_map_pressed = -1
 		if app_state != value and app_state in [AppState.SAVE_MENU, AppState.LOAD_MENU]:
@@ -46,6 +48,8 @@ var app_state: int = AppState.TITLE:
 			_cancel_config_slider_drag()
 		if app_state == AppState.SONG_SELECT and value != AppState.SONG_SELECT:
 			_clear_song_select_pointer()
+		if app_state == AppState.MUSIC_MODE and value != AppState.MUSIC_MODE:
+			_clear_music_pointer()
 		app_state = value
 var _title_focused := true
 var _owns_title_mouse_mode := false
@@ -124,6 +128,7 @@ var _song_select_pressed := ""
 var _song_select_focused := true
 var _song_select_ticks := 0
 var _song_select_tick_fraction := 0.0
+var _album_pressed := {}
 var album_page: int = 0
 var album_hovered_slot: int = -1
 var album_viewing_cg: int = -1
@@ -134,6 +139,8 @@ var music_sel_repeat_one: bool = false
 var music_sel_repeat_all: bool = false
 var music_sel_elapsed: float = 0.0
 var music_sel_hovered: String = ""
+var _music_pressed: Dictionary = {}
+var _music_focused := true
 var _music_request := 0
 var _music_source: AudioStreamPlayer
 var _music_eof := Callable()
@@ -518,7 +525,39 @@ func open_song_select() -> void:
 	_render_current_state()
 
 
+func _close_album_picture() -> void:
+	# 453530 hides PicturePanel and its thumbnail light together.
+	album_viewing_cg = -1
+	album_viewing_variant = 0
+	album_hovered_slot = -1
+	_render_current_state()
+
+
+func _album_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
+	if mb.canceled or not is_visible_in_tree() or not _title_focused:
+		_album_pressed = {}
+		return
+	if not mb.pressed:
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			var captured := _album_pressed
+			_album_pressed = {}
+			# 4D8800: only a release inside the captured button emits OnClick.
+			if not captured.is_empty() and album_viewing_cg < 0 and extra_ui_renderer.hit_test_album(pos, album_page) == captured:
+				handle_logical_click(pos)
+		return
+	if not _album_pressed.is_empty():
+		return
+	if album_viewing_cg < 0 and mb.button_index == MOUSE_BUTTON_LEFT:
+		var hit := extra_ui_renderer.hit_test_album(pos, album_page)
+		if hit.type in ["page", "exit"]:
+			_album_pressed = hit
+			return
+	# Thumbnail and PicturePanel bind OnMouseDown, not OnClick.
+	handle_logical_click(pos, mb.button_index)
+
+
 func open_album_menu() -> void:
+	_album_pressed = {}
 	album_page = 0
 	album_hovered_slot = -1
 	album_viewing_cg = -1
@@ -532,7 +571,7 @@ func open_music_mode() -> void:
 	music_sel_track = 0
 	music_sel_repeat_one = false
 	music_sel_repeat_all = false
-	music_sel_hovered = ""
+	_clear_music_pointer()
 	_cancel_music_request()
 	app_state = AppState.MUSIC_MODE
 	_render_current_state()
@@ -895,7 +934,11 @@ func _input(event: InputEvent) -> void:
 		_handle_key(ke.keycode)
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
+		if not _album_pressed.is_empty() and (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
+			_album_pressed = {}
 		if (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
+			if not _music_pressed.is_empty():
+				_clear_music_pointer(true)
 			var canceled_scroll := _cancel_save_scroll_drag()
 			if _cancel_config_slider_drag() or canceled_scroll:
 				_render_current_state()
@@ -903,6 +946,9 @@ func _input(event: InputEvent) -> void:
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		var pos := Vector2i(-1, -1) if mb.canceled else framebuffer.screen_to_logical(mb.position)
+		if app_state == AppState.ALBUM_MENU:
+			_album_button(pos, mb)
+			return
 		if app_state == AppState.CONFIG_MENU:
 			if mb.button_index == MOUSE_BUTTON_LEFT:
 				if not _config_slider_capture.is_empty():
@@ -932,6 +978,14 @@ func _input(event: InputEvent) -> void:
 					_song_select_button(pos, mb.pressed)
 			elif mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed and not mb.canceled:
 				enter_title()
+		elif app_state == AppState.MUSIC_MODE:
+			if mb.button_index == MOUSE_BUTTON_LEFT:
+				if mb.canceled:
+					_clear_music_pointer(true)
+				else:
+					_music_button(pos, mb.pressed)
+			elif mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed and not mb.canceled:
+				handle_logical_click(pos, MOUSE_BUTTON_RIGHT)
 		elif app_state == AppState.MAP_EXIT:
 			if mb.button_index == MOUSE_BUTTON_LEFT:
 				_map_exit_button(pos, mb.pressed and not mb.canceled)
@@ -939,6 +993,32 @@ func _input(event: InputEvent) -> void:
 			_map_button(pos, mb.pressed and not mb.canceled)
 		elif mb.pressed and not mb.canceled:
 			handle_logical_click(pos, mb.button_index)
+
+
+func _clear_music_pointer(redraw: bool = false) -> void:
+	var dirty := not _music_pressed.is_empty() or not music_sel_hovered.is_empty()
+	_music_pressed = {}
+	music_sel_hovered = ""
+	if redraw and dirty and app_state == AppState.MUSIC_MODE:
+		_render_current_state()
+
+
+func _music_button(pos: Vector2i, down: bool) -> void:
+	if not _music_focused or not is_visible_in_tree():
+		_clear_music_pointer()
+		return
+	var captured := _music_pressed
+	if (down and not captured.is_empty()) or (not down and captured.is_empty()):
+		return
+	# 451694 assigns the same OnClick to all 19 rows. Keep the row index
+	# as well as the action ID: 4D8800 releases only the captured component.
+	var hit := extra_ui_renderer.hit_test_music_sel(pos)
+	_music_pressed = hit if down and hit.type != "none" else {}
+	music_sel_hovered = String(hit.get("id", ""))
+	if not down and hit == captured:
+		handle_logical_click(pos)
+	else:
+		_render_current_state()
 
 
 func _clear_song_select_pointer() -> bool:
@@ -1062,12 +1142,18 @@ func _keycode_to_musicu_char(ke: InputEventKey) -> String:
 
 
 func _notification(what: int) -> void:
+	if (what in [NOTIFICATION_WM_WINDOW_FOCUS_OUT, NOTIFICATION_WM_MOUSE_EXIT, NOTIFICATION_EXIT_TREE]
+			or (what == NOTIFICATION_VISIBILITY_CHANGED and not is_visible_in_tree())):
+		_album_pressed = {}
 	match what:
 		NOTIFICATION_WM_WINDOW_FOCUS_IN:
 			_title_focused = true
 			_song_select_focused = true
+			_music_focused = true
 		NOTIFICATION_WM_WINDOW_FOCUS_OUT:
 			_song_select_focused = false
+			_music_focused = false
+			_clear_music_pointer(true)
 			_cancel_song_select_pointer()
 			var canceled_scroll := _cancel_save_scroll_drag()
 			if _cancel_config_slider_drag() or canceled_scroll:
@@ -1080,6 +1166,7 @@ func _notification(what: int) -> void:
 			_title_focused = false
 			_hide_title_cursor()
 		NOTIFICATION_WM_MOUSE_EXIT, NOTIFICATION_EXIT_TREE:
+			_clear_music_pointer(what == NOTIFICATION_WM_MOUSE_EXIT)
 			if what == NOTIFICATION_WM_MOUSE_EXIT:
 				_cancel_song_select_pointer()
 			else:
@@ -1092,6 +1179,7 @@ func _notification(what: int) -> void:
 			_hide_title_cursor()
 		NOTIFICATION_VISIBILITY_CHANGED:
 			if not is_visible_in_tree():
+				_clear_music_pointer(true)
 				_clear_song_select_pointer()
 				_cancel_save_scroll_drag()
 				_cancel_config_slider_drag()
@@ -1259,7 +1347,7 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 		if _song_select_pressed.is_empty() and _song_select_focused and is_visible_in_tree():
 			if _set_song_select_hover(extra_ui_renderer.hit_test_song_select(logical_pos)):
 				_render_current_state()
-	elif app_state == AppState.ALBUM_MENU and album_viewing_cg < 0:
+	elif app_state == AppState.ALBUM_MENU and album_viewing_cg < 0 and _album_pressed.is_empty():
 		var ah := extra_ui_renderer.hit_test_album(logical_pos, album_page)
 		var hs := -1
 		if String(ah.get("type", "")) == "thumb" and not extra_ui_renderer.get_album_unlocked_variants(
@@ -1269,6 +1357,8 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 			album_hovered_slot = hs
 			_render_current_state()
 	elif app_state == AppState.MUSIC_MODE:
+		if not _music_pressed.is_empty() or not _music_focused or not is_visible_in_tree():
+			return
 		var mh := extra_ui_renderer.hit_test_music_sel(logical_pos)
 		var hid := String(mh.get("id", "")) if String(mh.get("type", "")) == "action" else ""
 		if hid != music_sel_hovered:
@@ -1512,20 +1602,26 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 		return ""
 
 	elif app_state == AppState.ALBUM_MENU:
+		if not _album_pressed.is_empty() or not Rect2i(0, 0, 640, 480).has_point(logical_pos):
+			return ""
+		# 4D8408/4D4BF0 forward raw mouse buttons, unlike wheel (4D8E38).
+		# Keep the existing right-back shortcut; 453760 just advances on down.
+		if button not in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_MIDDLE, MOUSE_BUTTON_RIGHT]:
+			return ""
 		if album_viewing_cg >= 0:
 			var variants := extra_ui_renderer.get_album_unlocked_variants(album_viewing_cg, system_data.unlocked_cgs)
-			if button == MOUSE_BUTTON_LEFT and album_viewing_variant + 1 < variants.size():
+			if button != MOUSE_BUTTON_RIGHT and album_viewing_variant + 1 < variants.size():
 				album_viewing_variant += 1
 				_render_current_state()
 				return "album_variant_%d" % album_viewing_variant
-			album_viewing_cg = -1
-			album_viewing_variant = 0
-			_render_current_state()
+			_close_album_picture()
 			return "album_close_cg"
 		if button == MOUSE_BUTTON_RIGHT:
 			enter_title()
 			return "album_exit"
 		var ah := extra_ui_renderer.hit_test_album(logical_pos, album_page)
+		if button != MOUSE_BUTTON_LEFT and ah.type != "thumb":
+			return ""
 		match String(ah.get("type", "")):
 			"page":
 				album_page = int(ah.get("page", 0))
@@ -1891,8 +1987,7 @@ func _handle_key(keycode: int) -> void:
 	elif app_state == AppState.ALBUM_MENU:
 		if keycode == KEY_ESCAPE:
 			if album_viewing_cg >= 0:
-				album_viewing_cg = -1
-				_render_current_state()
+				_close_album_picture()
 			else:
 				enter_title()
 	elif app_state == AppState.MUSIC_MODE:
@@ -1963,7 +2058,7 @@ func _render_current_state() -> void:
 	elif app_state == AppState.ALBUM_MENU:
 		extra_ui_renderer.render_album(album_page, album_hovered_slot, album_viewing_cg, system_data.get_good_end_count(), system_data.get_bad_end_count(), avg_anim_tick, system_data.unlocked_cgs, album_viewing_variant)
 	elif app_state == AppState.MUSIC_MODE:
-		extra_ui_renderer.render_music_sel(music_sel_track, music_sel_playing, music_sel_repeat_one, music_sel_repeat_all, music_sel_elapsed, music_sel_hovered)
+		extra_ui_renderer.render_music_sel(music_sel_track, music_sel_playing, music_sel_repeat_one, music_sel_repeat_all, music_sel_elapsed, music_sel_hovered, String(_music_pressed.get("id", "")))
 	elif app_state == AppState.ENDING:
 		extra_ui_renderer.render_ending_frame(ending_elapsed, ending_duration)
 

@@ -17,6 +17,12 @@ class Mixer extends HyAudioManager:
 				_on_ready.call(bgm_player.stream)
 		return true
 
+class PointerFixture extends KogadoHyMainPlayer:
+	func _ready() -> void:
+		# Do not auto-boot the private game in the synthetic art test.
+		_ensure_initialized()
+
+
 class Player extends KogadoHyMainPlayer:
 	func _render_current_state() -> void:
 		pass
@@ -63,8 +69,117 @@ func _geometry() -> void:
 	check(r.hit_test_music_sel(Vector2i(553, 424)).get("id") == "exit", "invalid form uses coherent native fallback")
 
 
+func _mouse(p: KogadoHyMainPlayer, pos: Vector2i, down: bool, canceled: bool = false, button: int = MOUSE_BUTTON_LEFT) -> void:
+	var event := InputEventMouseButton.new()
+	event.button_index = button
+	event.position = pos
+	event.pressed = down
+	event.canceled = canceled
+	p._input(event)
+
+
+func _pointer(p: KogadoHyMainPlayer, live: bool) -> void:
+	p.framebuffer.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	p.framebuffer.size = Vector2(640, 480)
+	var r := p.extra_ui_renderer
+	var next := r._music_action_rect("next").get_center()
+	var prev := r._music_action_rect("prev").get_center()
+	var exit := r._music_action_rect("exit").get_center()
+	var one := r._music_action_rect("repeat_one").get_center()
+	var row := r._music_row_rect(4).get_center()
+	var sibling := r._music_row_rect(5).get_center()
+	var blank := Vector2i(8, 8)
+	if not live:
+		for pair in [["MusicBtnNext", "next", 5], ["MusicBtnExit", "exit", 4], ["MusicBtnOneRep", "repeat_one", 5]]:
+			var size := r._music_action_rect(pair[1]).size
+			var atlas := UrgalSurface.new(size.x, size.y * pair[2], Color.BLACK)
+			for i in range(pair[2]):
+				atlas.image.fill_rect(Rect2i(0, i * size.y, size.x, size.y), [Color.RED, Color.GREEN, Color.BLUE, Color.MAGENTA, Color.YELLOW][i])
+			p.surface_renderer._surface_cache["SR/" + pair[0]] = atlas
+	p.open_music_mode()
+	var image := p.framebuffer.surface.image
+	var rect := r._music_action_rect("next")
+	var normal := image.get_region(rect).get_data()
+	p.handle_logical_move(next)
+	var hover := image.get_region(rect).get_data()
+	_mouse(p, next, true)
+	var pressed := image.get_region(rect).get_data()
+	check(p.music_sel_track == 0 and pressed != normal and pressed != hover, "Next down is visual only")
+	if not live:
+		check(image.get_pixelv(next) == Color.MAGENTA, "transport down uses block three")
+	var motion := InputEventMouseMotion.new()
+	motion.button_mask = MOUSE_BUTTON_MASK_LEFT
+	motion.position = prev
+	p._input(motion)
+	_mouse(p, prev, false)
+	check(p.music_sel_track == 0, "release on sibling transport cancels")
+	_mouse(p, blank, true)
+	_mouse(p, row, false)
+	check(p.music_sel_track == 0, "press on blank cannot acquire a row on release")
+	_mouse(p, row, true)
+	check(p.music_sel_track == 0, "row waits for release")
+	_mouse(p, sibling, false)
+	check(p.music_sel_track == 0, "sibling rows cannot retarget")
+	for outside in [blank, Vector2i(-1, -1)]:
+		_mouse(p, row, true)
+		_mouse(p, outside, false)
+		check(p.music_sel_track == 0, "blank or outside release cannot commit")
+	_mouse(p, next, true)
+	_mouse(p, next, false, true)
+	check(p.music_sel_track == 0, "canceled release cannot commit")
+	_mouse(p, next, true)
+	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT)
+	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
+	_mouse(p, next, false)
+	check(p.music_sel_track == 0, "focus loss clears captured action")
+	_mouse(p, next, true)
+	p.notification(Node.NOTIFICATION_WM_MOUSE_EXIT)
+	_mouse(p, next, false)
+	check(p.music_sel_track == 0, "window exit cancels capture")
+	_mouse(p, next, true)
+	motion.button_mask = 0
+	p._input(motion)
+	_mouse(p, next, false)
+	check(p.music_sel_track == 0, "lost button mask cancels capture")
+	_mouse(p, row, true)
+	_mouse(p, row + Vector2i(1, 0), false)
+	check(p.music_sel_track == 4 and not p.music_sel_playing, "same row release selects silently")
+	_mouse(p, next, true)
+	_mouse(p, next, false)
+	_mouse(p, next, false)
+	check(p.music_sel_track == 5, "matching transport release fires once")
+	_mouse(p, one, true)
+	check(not p.music_sel_repeat_one, "repeat remains off until release")
+	_mouse(p, one, false)
+	check(p.music_sel_repeat_one, "repeat release toggles")
+	var selected := image.get_region(r._music_action_rect("repeat_one")).get_data()
+	_mouse(p, one, true)
+	check(image.get_region(r._music_action_rect("repeat_one")).get_data() == selected, "selected overrides Down")
+	_mouse(p, one, false)
+	_mouse(p, exit, true)
+	check(p.app_state == p.AppState.MUSIC_MODE, "Exit waits for release")
+	if not live:
+		check(image.get_pixelv(exit) == Color.BLUE, "Exit down uses block two")
+	_mouse(p, exit, false)
+	check(p.app_state == p.AppState.TITLE, "Exit commits on matching release")
+	p.open_music_mode()
+	_mouse(p, next, true)
+	_mouse(p, blank, true, false, MOUSE_BUTTON_RIGHT)
+	check(p.app_state == p.AppState.TITLE, "right click still goes back")
+	p.open_music_mode()
+	_mouse(p, next, false)
+	check(p.music_sel_track == 0, "stale release after reopening is inert")
+
+
 func _run() -> void:
 	_geometry()
+	var pointer_player := PointerFixture.new()
+	pointer_player.engine.profile = SrTitleProfile.new()
+	var attached := preload("res://tests/kogado_hy/isolated_player.gd").attach(root, pointer_player)
+	check(attached, "isolated pointer test")
+	if attached:
+		_pointer(pointer_player, false)
+	pointer_player.free()
 	var p := Player.new()
 	p.audio_mgr.free()
 	var mixer := Mixer.new()
@@ -190,8 +305,15 @@ func _real(dir: String) -> void:
 	p.system_data.set_global_flag(0x3C, true)
 	p.enter_title()
 	check(p.handle_logical_click(Vector2i(80, 147)) == "open_music", "title opens Music")
+	_pointer(p, true)
 	p.handle_logical_click(HyOriginalLayout.MSEL_BTN_BACK_RECT.get_center())
-	p.handle_logical_click(HyOriginalLayout.MSEL_BTN_PLAY_RECT.get_center())
+	var play := HyOriginalLayout.MSEL_BTN_PLAY_RECT.get_center()
+	var request := p._music_request
+	_mouse(p, play, true)
+	check(p._music_request == request and not p.music_sel_playing, "Play down must not request audio")
+	_mouse(p, play, false)
+	_mouse(p, play, false)
+	check(p._music_request == request + 1, "Play release requests one source")
 	var a := p.audio_mgr
 	check(a.last_bgm_path.get_file() == "Track30.bgm" and a.bgm_player.playing, "start last row")
 	for mode in ["all", "one", "off"]:

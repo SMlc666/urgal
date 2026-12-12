@@ -495,7 +495,7 @@ func _music_display_pos(id: String, fallback: Vector2i) -> Vector2i:
 	return rect.position
 
 
-func render_music_sel(selected_track: int, is_playing: bool, repeat_one: bool, repeat_all: bool, elapsed_sec: float = 0.0, hovered_id: String = "") -> bool:
+func render_music_sel(selected_track: int, is_playing: bool, repeat_one: bool, repeat_all: bool, elapsed_sec: float = 0.0, hovered_id: String = "", pressed_id: String = "") -> bool:
 	if surface_renderer == null or surface_renderer.framebuffer == null:
 		return false
 	var dst := surface_renderer.framebuffer.surface
@@ -516,14 +516,14 @@ func render_music_sel(selected_track: int, is_playing: bool, repeat_one: bool, r
 	if names != null and names.is_valid():
 		dst.blit_alpha(names, Rect2i(0, 0, names.get_width(), names.get_height()), _music_display_pos("names", HyOriginalLayout.MSEL_NAMES_POS))
 
-	# THyRGBBtn.ChangeState: Selected takes precedence over Focus.
-	_draw_music_button("prev", "MusicBtnBack", 5, hovered_id)
-	_draw_music_button("play", "MusicBtnPlay", 5, hovered_id, is_playing)
-	_draw_music_button("stop", "MusicBtnStop", 5, hovered_id, not is_playing)
-	_draw_music_button("next", "MusicBtnNext", 5, hovered_id)
-	_draw_music_button("repeat_one", "MusicBtnOneRep", 5, hovered_id, repeat_one)
-	_draw_music_button("repeat_all", "MusicBtnAllRep", 5, hovered_id, repeat_all)
-	_draw_music_button("exit", "MusicBtnExit", 4, hovered_id)
+	# THyRGBBtn.ChangeState: Selected takes precedence over Down, then Focus.
+	_draw_music_button("prev", "MusicBtnBack", 5, hovered_id, pressed_id)
+	_draw_music_button("play", "MusicBtnPlay", 5, hovered_id, pressed_id, is_playing)
+	_draw_music_button("stop", "MusicBtnStop", 5, hovered_id, pressed_id, not is_playing)
+	_draw_music_button("next", "MusicBtnNext", 5, hovered_id, pressed_id)
+	_draw_music_button("repeat_one", "MusicBtnOneRep", 5, hovered_id, pressed_id, repeat_one)
+	_draw_music_button("repeat_all", "MusicBtnAllRep", 5, hovered_id, pressed_id, repeat_all)
+	_draw_music_button("exit", "MusicBtnExit", 4, hovered_id, pressed_id)
 
 	# Track number & mm:ss digits (MusicTimeNum 8x140, 10 digits)
 	var tnum := surface_renderer.load_surface("SR/MusicTimeNum")
@@ -543,12 +543,17 @@ func render_music_sel(selected_track: int, is_playing: bool, repeat_one: bool, r
 	return true
 
 
-func _draw_music_button(id: String, default_stem: String, default_blocks: int, hovered_id: String, selected: bool = false) -> void:
+func _draw_music_button(id: String, default_stem: String, default_blocks: int, hovered_id: String, pressed_id: String, selected: bool = false) -> void:
 	var art: Dictionary = _music_button_art.get(id, {})
 	var sprite := surface_renderer.load_surface(art.get("resource", "SR/" + default_stem))
 	var blocks := int(art.get("blocks", default_blocks))
-	surface_renderer.blit_sprite_block(sprite, 2 if selected else (1 if hovered_id == id else 0),
-		blocks, _music_action_rect(id).position)
+	# 4DC2C4: Exit has no PatSelected, so its Down block follows Focus.
+	var frame := 1 if hovered_id == id else 0
+	if pressed_id == id:
+		frame = 2 if id == "exit" else 3
+	if selected:
+		frame = 2
+	surface_renderer.blit_sprite_block(sprite, frame, blocks, _music_action_rect(id).position)
 
 
 func hit_test_music_sel(logical_pos: Vector2i) -> Dictionary:
