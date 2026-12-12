@@ -240,10 +240,13 @@ func hit_test_config(logical_pos: Vector2i) -> Dictionary:
 		var x0 := int(sl["x0"])
 		var x1 := int(sl["x1"])
 		var cy := int(sl["y"])
+		# 447724/447748 and the other volume/opacity callbacks adjust
+		# one percentage point. Speed and AutoSkipWait have distinct units.
+		var step := 1 if sid.ends_with("_vol") or sid == "mes_alpha" else 5
 		if Rect2i(x0 - 15, cy - 7, 13, 14).has_point(logical_pos):
-			return {"type": "slider_step", "id": sid, "delta": -5}
+			return {"type": "slider_step", "id": sid, "delta": -step}
 		if Rect2i(x1 + 3, cy - 7, 13, 14).has_point(logical_pos):
-			return {"type": "slider_step", "id": sid, "delta": 5}
+			return {"type": "slider_step", "id": sid, "delta": step}
 		if Rect2i(x0, cy - 7, x1 - x0 + 1, 14).has_point(logical_pos):
 			return {"type": "slider_set", "id": sid, "value": _config_value_at(sl, logical_pos.x)}
 	return {"type": "none"}
