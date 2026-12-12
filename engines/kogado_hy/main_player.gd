@@ -134,6 +134,9 @@ var music_sel_repeat_one: bool = false
 var music_sel_repeat_all: bool = false
 var music_sel_elapsed: float = 0.0
 var music_sel_hovered: String = ""
+var _music_request := 0
+var _music_source: AudioStreamPlayer
+var _music_eof := Callable()
 
 # Opening & Ending state (SROP.mpg / Cap_Logo + TEndingUnit ED_Credit01..18 + ED_Logo)
 var has_opening_mpg: bool = false
@@ -349,7 +352,7 @@ func enter_title() -> void:
 	title_pressed = ""
 	surface_renderer.title_music_visible = engine.profile.is_title_music_visible(system_data.sys_global_flags)
 	avg_menu_open = false
-	music_sel_playing = false
+	_cancel_music_request()
 	audio_mgr.stop_all()
 	surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
 
@@ -529,8 +532,7 @@ func open_music_mode() -> void:
 	music_sel_repeat_one = false
 	music_sel_repeat_all = false
 	music_sel_hovered = ""
-	music_sel_elapsed = 0.0
-	music_sel_playing = false
+	_cancel_music_request()
 	app_state = AppState.MUSIC_MODE
 	_render_current_state()
 
@@ -548,25 +550,56 @@ func _select_music_row(track_idx: int) -> void:
 		_render_current_state()
 
 
-func play_music_mode_track(track_idx: int) -> bool:
-	music_sel_track = posmod(track_idx, HyOriginalLayout.MSEL_TOTAL_TRACKS)
+func _cancel_music_request() -> void:
+	_music_request += 1
+	if is_instance_valid(_music_source) and _music_source.finished.is_connected(_music_eof):
+		_music_source.finished.disconnect(_music_eof)
+	_music_source = null
+	_music_eof = Callable()
+	music_sel_playing = false
 	music_sel_elapsed = 0.0
-	# 451CE8 → 4513C0 stops before starting the table-selected file.
+
+
+func play_music_mode_track(track_idx: int) -> bool:
+	_cancel_music_request()
+	music_sel_track = posmod(track_idx, HyOriginalLayout.MSEL_TOTAL_TRACKS)
+	# 451CE8 → 4513C0 always plays a non-looping source. The mode at EOF
+	# determines what happens next, including toggles made during playback.
 	audio_mgr.stop_bgm()
 	var bgm_path := _bgm_path(HyOriginalLayout.MSEL_TRACK_IDS[music_sel_track])
 	audio_mgr._ensure_players()
-	if not audio_mgr.bgm_player.finished.is_connected(_on_music_track_finished):
-		audio_mgr.bgm_player.finished.connect(_on_music_track_finished)
-	music_sel_playing = audio_mgr.play_bgm_file_async(bgm_path, music_sel_repeat_one)
+	music_sel_playing = true
+	if not audio_mgr.play_bgm_file_async(bgm_path, false, _on_music_ready.bind(_music_request)):
+		_cancel_music_request()
 	_render_current_state()
 	return music_sel_playing
 
 
-func _on_music_track_finished() -> void:
-	# 451D4C mode 0: a completed track must not leave the cursor in autoplay.
-	if app_state == AppState.MUSIC_MODE and not music_sel_repeat_one and not music_sel_repeat_all:
-		music_sel_playing = false
-		music_sel_elapsed = 0.0
+func _on_music_ready(wav: AudioStreamWAV, request: int) -> void:
+	if request != _music_request or app_state != AppState.MUSIC_MODE:
+		return
+	if wav == null or audio_mgr.bgm_player.stream != wav:
+		_cancel_music_request()
+		_render_current_state()
+		return
+	_music_source = audio_mgr.bgm_player
+	_music_eof = _on_music_track_finished.bind(request, audio_mgr._async_generation)
+	_music_source.finished.connect(_music_eof)
+
+
+func _on_music_track_finished(request: int, generation: int) -> void:
+	if request != _music_request or app_state != AppState.MUSIC_MODE:
+		return
+	if generation != audio_mgr._async_generation or _music_source != audio_mgr.bgm_player:
+		_cancel_music_request()
+		return
+	if _music_source.playing:
+		return # A queued notification must not end a new playback.
+	# 451D4C: mode 1 advances via 451CC8, mode 2 replays this row.
+	if music_sel_repeat_all or music_sel_repeat_one:
+		play_music_mode_track(music_sel_track + (1 if music_sel_repeat_all else 0))
+	else:
+		_cancel_music_request()
 		_render_current_state()
 
 
@@ -1527,9 +1560,8 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 					"play":
 						play_music_mode_track(music_sel_track)
 					"stop":
+						_cancel_music_request()
 						audio_mgr.stop_bgm()
-						music_sel_playing = false
-						music_sel_elapsed = 0.0
 						_render_current_state()
 					"prev":
 						_select_music_row(music_sel_track - 1)
