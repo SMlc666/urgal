@@ -116,6 +116,7 @@ func _run() -> void:
 	player.se_player.stream_paused = true
 	expect(player.se_player.get_stream_playback() != old_se, "Replacement changes playback token")
 	var paused_sample := player._mei_stream_clock.source_cursor
+	var paused_consumed := sink.consumed_until
 	var paused_clock := host.runtime_monotonic_usec()
 	var retained_texture := player.mei_movie_texture
 	await create_timer(0.30).timeout
@@ -132,6 +133,18 @@ func _run() -> void:
 	expect(player.vm.refresh_cooperative_sleep()
 		and not player._mei_open_busy_expired(player._foreground_usec(), 90_000),
 		"Authored sleep and media admission timeouts keep remaining foreground time")
+	# A mixer callback between play() and pause can leave the retained ring
+	# below its adaptive resume watermark. This fixture has no decoder to
+	# refill it. Supply only the missing contiguous PCM after proving the
+	# background interval consumed nothing, before expecting instant resume.
+	while not sink._ready_to_run():
+		if sink.submit_s16le(1, sink.submitted_until, packet) != Pcm.Sink.Submit.ACCEPTED:
+			expect(false, "Fixture can replenish the retained PCM ring")
+			player.free()
+			return
+	expect(sink._playback == pcm_playback and player.mei_audio_player.stream_paused
+		and sink.consumed_until == paused_consumed and player._mei_stream_clock.source_cursor == paused_sample,
+		"Replenishing queued PCM never replaces the paused playback or advances its clock")
 	player.notification(Node.NOTIFICATION_APPLICATION_RESUMED)
 	player.notification(Node.NOTIFICATION_APPLICATION_RESUMED)
 	expect(not player.bgm_player.stream_paused and not right_bgm.stream_paused
