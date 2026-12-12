@@ -231,3 +231,27 @@ instructions without reaching the unknown-opcode handler. This measures
 coverage of the dispatch table, not original-equivalent behavior for every
 case. The playthrough and individual behavioral fixtures measure different
 things and should not be replaced by this inventory.
+
+### Script-owned BGM gain
+
+`426438 → 436538 → 4173A4` (opcode `0x50`) updates the target gain but
+does not immediately set the playback level. `417670` initializes a new
+stream at the integer master × script percentage. `41B72F…41B7C7`
+moves toward the target by two points per native tick; `40E4B8`
+maps 1–99 to (gain − 100) × 0.4 dB and zero to −100 dB. The port
+preserves separate title, music-selection, and rhythm playback paths.
+The private regression checks both original scr0002 gain sites and
+verifies that the same loop is playing through both ramps. The second
+native fading slot for track changes/stops and exact output timing are
+not claimed here.
+
+### Auto-reading delay
+
+The native `AutoSkipWait` field (`5FD110`, `4470C4`) stores milliseconds
+as-is, from 0 to 5,000. The ADV default is 2,000 ms. Config arrows
+(`447C64`, `447C98`) snap to the preceding or following 100-ms boundary.
+On a fresh click wait, `436A94 / 437D95` applies floor(ms × 30 / 1,000)
+with a one-tick minimum. The legacy port mixed units and effectively
+mapped both 2,000 and 5,000 to 4.5 seconds. Untagged old JSON values
+are preserved as literal milliseconds; there is no way to infer whether
+a previous build already overwrote an intended value.

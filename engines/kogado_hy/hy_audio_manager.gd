@@ -71,6 +71,11 @@ var _stream_cache: Dictionary = {} # key -> AudioStreamWAV
 var _stream_cache_order: Array[String] = []
 var _async_thread: Thread = null
 var _async_generation: int = 0
+var _vm_bgm := false
+var _bgm_gain := 100
+var _bgm_target := 100
+var _bgm_ticks := 0.0
+var _ordinary_bgm_linear := 1.0
 
 
 func _ensure_players() -> void:
@@ -341,7 +346,30 @@ func _decode_ms_adpcm_stereo(data: PackedByteArray, block_align: int, coef1: Pac
 	return out
 
 
-func play_bgm_file(path: String, loop: bool = true, max_bytes: int = -1) -> AudioStreamWAV:
+func set_bgm_gain(master: int, pct: int) -> void:
+	# 4173A4 updates only the target. Non-script playback retains its linear mix.
+	_bgm_target = clampi(int(master * pct / 100), 0, 100)
+	_ordinary_bgm_linear = clampf(float(master * pct) / 10000.0, 0.0, 1.0)
+	if not _vm_bgm and bgm_player != null:
+		bgm_player.volume_linear = _ordinary_bgm_linear
+
+
+func _begin_bgm_gain(vm_owned: bool) -> void:
+	_bgm_ticks = 0.0
+	if vm_owned:
+		_bgm_gain = _bgm_target # 417670: new streams start at target, no fade-in.
+		bgm_player.volume_db = _native_gain_db(_bgm_gain)
+	elif _vm_bgm:
+		bgm_player.volume_linear = _ordinary_bgm_linear
+	_vm_bgm = vm_owned
+
+
+static func _native_gain_db(gain: int) -> float:
+	# 40E4B8: hundredths of a decibel, not a linear percentage.
+	return -100.0 if gain <= 0 else (gain - 100) * 0.4
+
+
+func play_bgm_file(path: String, loop: bool = true, max_bytes: int = -1, vm_owned: bool = false) -> AudioStreamWAV:
 	_ensure_players()
 	if not FileAccess.file_exists(path):
 		return null
@@ -358,14 +386,16 @@ func play_bgm_file(path: String, loop: bool = true, max_bytes: int = -1) -> Audi
 		if wav != null:
 			_cache_put(cache_key, wav)
 	if wav != null and bgm_player != null:
+		_async_generation += 1 # Invalidate a late desktop completion on synchronous replacement.
 		last_bgm_path = path
+		_begin_bgm_gain(vm_owned)
 		bgm_player.stream = wav
 		if bgm_player.is_inside_tree():
 			bgm_player.play()
 	return wav
 
 
-func play_bgm_file_async(path: String, loop: bool = true, on_ready: Callable = Callable()) -> bool:
+func play_bgm_file_async(path: String, loop: bool = true, on_ready: Callable = Callable(), vm_owned: bool = false) -> bool:
 	## Decodes full-length BGM / Musicu track on a background Thread on desktop,
 	## or synchronously on headless runners for deterministic automated tests.
 	_ensure_players()
@@ -373,7 +403,7 @@ func play_bgm_file_async(path: String, loop: bool = true, on_ready: Callable = C
 		return false
 	var cache_key := "%s|%d|-1" % [path, 1 if loop else 0]
 	if _stream_cache.has(cache_key) or DisplayServer.get_name() == "headless":
-		var wav := play_bgm_file(path, loop, -1)
+		var wav := play_bgm_file(path, loop, -1, vm_owned)
 		if on_ready.is_valid():
 			on_ready.call(wav)
 		return wav != null
@@ -381,27 +411,28 @@ func play_bgm_file_async(path: String, loop: bool = true, on_ready: Callable = C
 	_async_generation += 1
 	var gen := _async_generation
 	_async_thread = Thread.new()
-	var err := _async_thread.start(_bg_decode_worker.bind(path, loop, cache_key, gen, on_ready))
+	var err := _async_thread.start(_bg_decode_worker.bind(path, loop, cache_key, gen, on_ready, vm_owned))
 	return err == OK
 
 
-func _bg_decode_worker(path: String, loop: bool, cache_key: String, gen: int, on_ready: Callable) -> void:
+func _bg_decode_worker(path: String, loop: bool, cache_key: String, gen: int, on_ready: Callable, vm_owned: bool = false) -> void:
 	var f := FileAccess.open(path, FileAccess.READ)
 	if f == null:
-		call_deferred("_finish_async_bgm", path, cache_key, null, gen, on_ready)
+		call_deferred("_finish_async_bgm", path, cache_key, null, gen, on_ready, vm_owned)
 		return
 	var raw := f.get_buffer(f.get_length())
 	f.close()
 	var wav := decode_audio_bytes(raw, loop)
-	call_deferred("_finish_async_bgm", path, cache_key, wav, gen, on_ready)
+	call_deferred("_finish_async_bgm", path, cache_key, wav, gen, on_ready, vm_owned)
 
 
-func _finish_async_bgm(path: String, cache_key: String, wav: AudioStreamWAV, gen: int, on_ready: Callable) -> void:
+func _finish_async_bgm(path: String, cache_key: String, wav: AudioStreamWAV, gen: int, on_ready: Callable, vm_owned: bool = false) -> void:
 	_join_async_thread()
 	if wav != null:
 		_cache_put(cache_key, wav)
 	if gen == _async_generation and wav != null and bgm_player != null:
 		last_bgm_path = path
+		_begin_bgm_gain(vm_owned)
 		bgm_player.stream = wav
 		if bgm_player.is_inside_tree():
 			bgm_player.play()
@@ -413,6 +444,8 @@ func play_adp1_bgm(adp_bytes: PackedByteArray, loop: bool = true) -> AudioStream
 	_ensure_players()
 	var wav := decode_adp1_to_wav(adp_bytes, loop)
 	if wav != null and bgm_player != null:
+		_async_generation += 1
+		_begin_bgm_gain(false)
 		bgm_player.stream = wav
 		if bgm_player.is_inside_tree():
 			bgm_player.play()
@@ -424,6 +457,7 @@ func stop_bgm() -> void:
 	_async_generation += 1
 	if bgm_player != null:
 		bgm_player.stop()
+		_begin_bgm_gain(false)
 
 
 func _resolve_se_candidates(se_id: int) -> PackedStringArray:
@@ -538,11 +572,18 @@ func set_rain_gain(master: int, pct: int) -> void:
 
 
 func _apply_rain_gain() -> void:
-	# 40E4B8 returns hundredths of a decibel, not a linear percentage.
-	rain_player.volume_db = -100.0 if _rain_gain == 0 else (_rain_gain - 100) * 0.4
+	rain_player.volume_db = _native_gain_db(_rain_gain)
 
 
 func _process(delta: float) -> void:
+	if _vm_bgm:
+		# 41B72F..41B7C7: current channel moves by 2 points per tick.
+		_bgm_ticks += delta * 30.0
+		var elapsed := int(_bgm_ticks)
+		_bgm_ticks -= elapsed
+		if elapsed > 0 and _bgm_gain != _bgm_target:
+			_bgm_gain = int(move_toward(_bgm_gain, _bgm_target, elapsed * 2))
+			bgm_player.volume_db = _native_gain_db(_bgm_gain)
 	if rain_id < 0:
 		return
 	_rain_ticks += delta * 30.0
