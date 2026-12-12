@@ -6,6 +6,7 @@ extends RefCounted
 ## effect, place), and Music Action (main/key vol, auto-play, rank, lyrics, anime, timing).
 
 const CONFIG_FILENAME := "SRConfig.json"
+const AUTO_DELAY_MAX_MS := 5000
 
 # System (calibrated to real SR.exe Option defaults)
 var bgm_vol: int = 70
@@ -83,7 +84,7 @@ func set_slider_value(slider_id: String, val: int) -> void:
 		"rear_vol": rear_vol = clampi(val, 0, 100)
 		"text_speed": text_speed = clampi(val, 1, 100)
 		"mes_alpha": mes_alpha = clampi(val, 0, 100)
-		"auto_delay": auto_delay = clampi(val, 0, 5000)
+		"auto_delay": auto_delay = clampi(val, 0, AUTO_DELAY_MAX_MS)
 		"main_vol": main_vol = clampi(val, 0, 100)
 		"key_vol": key_vol = clampi(val, 0, 100)
 
@@ -123,15 +124,26 @@ func get_typewriter_cps() -> float:
 
 
 func get_auto_advance_delay() -> float:
-	# Maps 1..100 -> 0.5s..4.5s
-	return lerpf(0.5, 4.5, float(clampi(auto_delay, 1, 100)) / 100.0)
+	# 436A94 / 437D95: AutoSkipWait is milliseconds; the native AUTO
+	# dispatcher uses floor(ms * 30 / 1000) with a minimum of one tick.
+	var ticks := maxi(1, floori(float(clampi(auto_delay, 0, AUTO_DELAY_MAX_MS) * 30) / 1000.0))
+	return float(ticks) / 30.0
+
+
+func step_auto_delay(direction: int) -> void:
+	# 447C64 / 447C98: left moves to the preceding 100-ms mark,
+	# right to the next mark, even when a slider click gave a nonmultiple.
+	if direction < 0 and auto_delay > 0:
+		set_slider_value("auto_delay", floori(float(auto_delay - 1) / 100.0) * 100)
+	elif direction > 0 and auto_delay < AUTO_DELAY_MAX_MS:
+		set_slider_value("auto_delay", floori(float(auto_delay + 100) / 100.0) * 100)
 
 
 func to_dict() -> Dictionary:
 	return {
 		"bgm_vol": bgm_vol, "voice_vol": voice_vol, "se_vol": se_vol, "rear_vol": rear_vol,
 		"disp_mode": disp_mode, "fps_mode": fps_mode,
-		"text_speed": text_speed, "mes_alpha": mes_alpha, "auto_delay": auto_delay,
+		"text_speed": text_speed, "mes_alpha": mes_alpha, "auto_delay_ms": auto_delay,
 		"effect_mode": effect_mode, "place_show": place_show,
 		"main_vol": main_vol, "key_vol": key_vol,
 		"auto_adv": auto_adv, "auto_free": auto_free,
@@ -148,7 +160,12 @@ func from_dict(d: Dictionary) -> void:
 	fps_mode = int(d.get("fps_mode", fps_mode))
 	text_speed = clampi(int(d.get("text_speed", text_speed)), 1, 100)
 	mes_alpha = clampi(int(d.get("mes_alpha", mes_alpha)), 0, 100)
-	auto_delay = clampi(int(d.get("auto_delay", auto_delay)), 1, 100)
+	if d.has("auto_delay_ms"):
+		set_slider_value("auto_delay", int(d["auto_delay_ms"]))
+	elif d.has("auto_delay"):
+		# Older files did not tag units. Do not infer a percentage from
+		# the value: small literal millisecond settings are valid.
+		set_slider_value("auto_delay", int(d["auto_delay"]))
 	effect_mode = int(d.get("effect_mode", effect_mode))
 	place_show = int(d.get("place_show", place_show))
 	main_vol = clampi(int(d.get("main_vol", main_vol)), 0, 100)
@@ -203,7 +220,8 @@ func from_sr_ini(ini_text: String) -> void:
 			"AvgAutoMode": auto_adv = 1 if v == "Auto" else 0
 			"UserTextSpeed": text_speed = clampi(int(v), 1, 100)
 			"AutoSkipWait":
-				auto_delay = clampi(int(round((float(int(v)) - 500.0) / 40.0)), 1, 100)
+				if v.is_valid_int():
+					set_slider_value("auto_delay", int(v))
 			"SimpleDisplay": effect_mode = 1 if v == "ON" else 0
 			"ShowPlaceName": place_show = 1 if v == "ON" else 0
 			"VolumeMainPlay": main_vol = clampi(int(v), 0, 100)
@@ -221,7 +239,7 @@ func to_sr_ini() -> String:
 	var fps_s := "NoSync" if fps_mode == 0 else ("30" if fps_mode == 2 else "Full")
 	var rank_s := "Easy" if rank == 0 else ("Hard" if rank == 2 else "Normal")
 	var word_s := "OFF" if word_mode == 2 else ("High" if word_mode == 1 else "Normal")
-	var wait_ms := int(round(get_auto_advance_delay() * 1000.0))
+	var wait_ms := clampi(auto_delay, 0, AUTO_DELAY_MAX_MS)
 	var lines := PackedStringArray([
 		"[SR]",
 		"WindowMode=%s" % ("ON" if disp_mode == 1 else "OFF"),

@@ -193,7 +193,7 @@ func apply_config() -> void:
 func _apply_vm_channel_gains() -> void:
 	var vm := engine.vm
 	# User sliders and script gain are separate; changing one must retain the other.
-	_set_channel_gain(audio_mgr.bgm_player, config_state.bgm_vol, vm.bgm_volume_pct if vm else 100)
+	audio_mgr.set_bgm_gain(config_state.bgm_vol, vm.bgm_volume_pct if vm else 100)
 	# SR.exe 41D058/41D06C stores GameForm+4C8 as VolumeRear. Source Z,
 	# not the channel name, selects it. Environment shares SE's front master.
 	var rear := config_state.rear_vol
@@ -625,6 +625,8 @@ func finish_musicu_session(aborted: bool = false) -> Dictionary:
 func _step_vm_until_pause(max_steps: int = 64, skip_waits: bool = false) -> void:
 	if engine.vm == null:
 		return
+	var previous_vm := engine.vm
+	var waiting_pc := previous_vm.pc if previous_vm.waiting_click else -1
 	for _w in range(8 if skip_waits else 1):
 		engine.vm.run_steps(max_steps, false, false)
 		if not skip_waits or engine.vm.waiting_click or engine.vm.waiting_choice or engine.vm.waiting_rhythm or engine.vm.waiting_map or engine.vm.halted:
@@ -633,6 +635,10 @@ func _step_vm_until_pause(max_steps: int = 64, skip_waits: bool = false) -> void
 			engine.vm.wait_timer_ms = 0
 		else:
 			break
+	# 436A94 starts a new AUTO countdown at each actual click wait;
+	# a player's early manual advance cannot carry elapsed time forward.
+	if engine.vm != null and engine.vm.waiting_click and (engine.vm != previous_vm or engine.vm.pc != waiting_pc):
+		avg_auto_accum = 0.0
 	avg_dirty = true
 
 
@@ -1203,7 +1209,11 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 					return "cfg_" + String(h.get("id", ""))
 			"slider_step":
 				var sid := String(h.get("id", ""))
-				config_state.set_slider_value(sid, config_state.get_slider_value(sid) + int(h.get("delta", 0)))
+				var delta := int(h.get("delta", 0))
+				if sid == "auto_delay":
+					config_state.step_auto_delay(delta)
+				else:
+					config_state.set_slider_value(sid, config_state.get_slider_value(sid) + delta)
 				apply_config()
 				_render_current_state()
 				return "cfg_slider_" + sid
@@ -1791,7 +1801,7 @@ func _restore_slot_audio() -> void:
 		audio_mgr.stop_env()
 	_apply_vm_channel_gains()
 	if vm.looping_bgm_id >= 0 and not engine.game_dir.is_empty():
-		audio_mgr.play_bgm_file_async(_bgm_path(vm.looping_bgm_id), true)
+		audio_mgr.play_bgm_file_async(_bgm_path(vm.looping_bgm_id), true, Callable(), true)
 	# 4186C0 keeps an existing matching buffer. A new one starts at zero;
 	# no sample offset is read from the snapshot.
 	if vm.active_env_id >= 0 and not reuse_env:
@@ -1808,7 +1818,7 @@ func _on_vm_audio(cmd: String, args: Array) -> void:
 				var bgm_id := int(args[0])
 				var bgm_path := _bgm_path(bgm_id)
 				var looped := bool(args[1]) if args.size() > 1 else true
-				if audio_mgr.play_bgm_file_async(bgm_path, looped):
+				if audio_mgr.play_bgm_file_async(bgm_path, looped, Callable(), true):
 					system_data.unlock_bgm(bgm_id)
 		"BGM_STOP":
 			audio_mgr.stop_bgm()
@@ -2279,6 +2289,7 @@ func load_slot(slot_idx: int) -> bool:
 
 	_finish_map_slot_picker()
 	engine.vm = vm
+	avg_auto_accum = 0.0
 	_restore_slot_audio()
 	_connect_vm_signals()
 	avg_current_script = script_name

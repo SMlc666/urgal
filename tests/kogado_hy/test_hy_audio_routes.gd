@@ -82,6 +82,22 @@ func _run() -> void:
 	audio.stop_bgm()
 	audio._finish_async_bgm("late", "late", AudioStreamWAV.new(), generation, Callable())
 	check(audio.bgm_player.stream == null, "late asynchronous completion must not restart stopped BGM")
+	var sample := AudioStreamWAV.new()
+	audio._finish_async_bgm("vm", "vm", sample, audio._async_generation, Callable(), true)
+	check(is_equal_approx(audio.bgm_player.volume_db, -32.0), "VM starts at 80 x 25 percent")
+	dispatch(vm, 0x50, [0])
+	audio._process(1.0 / 60.0)
+	check(is_equal_approx(audio.bgm_player.volume_db, -32.0), "half tick holds gain")
+	audio._process(1.0 / 60.0)
+	check(is_equal_approx(audio.bgm_player.volume_db, -32.8), "second half tick advances gain")
+	audio._process(1.0)
+	check(is_equal_approx(audio.bgm_player.volume_db, -100.0), "zero is native mute")
+	dispatch(vm, 0x50, [51])
+	audio._process(1.0)
+	check(is_equal_approx(audio.bgm_player.volume_db, -24.0), "integer target and clamped overshoot")
+	audio._finish_async_bgm("ordinary", "ordinary", sample, audio._async_generation, Callable())
+	audio._process(1.0)
+	check(is_equal_approx(audio.bgm_player.volume_linear, 0.408), "non-VM playback retains its linear gain")
 	player.free()
 
 	var dir := OS.get_environment("URGAL_SR_DIR")
@@ -153,13 +169,33 @@ func _real_routes(dir: String) -> void:
 	check(a.bgm_player.playing and a.bgm_player.stream.loop_mode == AudioStreamWAV.LOOP_FORWARD and a.last_bgm_path.get_file() == "Track13.bgm", "real looping Track13 resumed")
 	check(a.env_player.playing and a.env_player.stream.loop_mode == AudioStreamWAV.LOOP_FORWARD and a.last_env_id == 12 and a.env_placement.raw == Vector2i.ZERO, "restore active environment placement")
 	check(vm.pending_env_pair == Vector2i(7, 99) and not a.voice_player.playing and not a.se_player.playing, "keep pending pair, stop transient channels")
-	check(is_equal_approx(a.bgm_player.volume_linear, 0.296) and is_equal_approx(a.env_player.volume_linear, 0.37), "restore loop gain sources")
+	check(is_equal_approx(a.bgm_player.volume_db, -28.4) and is_equal_approx(a.env_player.volume_linear, 0.37), "restore loop gain sources")
 	var active_env := a.env_player.stream
 	await create_timer(0.08).timeout
 	check(p.load_slot(7) and a.env_player.stream == active_env, "reuse identical active environment")
 	vm = p.engine.vm
 	check(a._async_generation != stale_generation, "invalidate pending pre-load BGM")
 	await create_timer(0.08).timeout
+	a.set_process(false)
+	var active_track := a.bgm_player.stream
+	p.config_state.bgm_vol = 100
+	check(vm.load_script(p.vfs.read_bytes("Script/scr0002")), "original BGM gain script")
+	vm.bgm_volume_pct = 100
+	p.apply_config()
+	a._process(2.0)
+	for site in [[0x50ac, 50, 0.0, -0.8, -20.0], [0x5156, 100, -20.0, -19.2, 0.0]]:
+		var pos := int(site[0])
+		if vm.code.decode_u16(pos) != 0x50 or vm.code.decode_u16(pos - 6) != 1 or vm.code.decode_s32(pos - 4) != site[1]:
+			check(false, "unexpected scr0002 gain site %x" % pos)
+			break
+		vm.pc = pos - 6
+		check(vm.step() and vm.step() and vm.bgm_volume_pct == site[1], "step original 0x50")
+		check(is_equal_approx(a.bgm_player.volume_db, site[2]), "command only sets target")
+		a._process(1.0 / 30.0)
+		check(is_equal_approx(a.bgm_player.volume_db, site[3]), "first BGM tick")
+		a._process(24.0 / 30.0)
+		check(is_equal_approx(a.bgm_player.volume_db, site[4]), "25th BGM tick")
+		check(a.bgm_player.stream == active_track and a.bgm_player.playing, "same playing loop throughout")
 	dispatch(vm, 0x8B, [])
 	check(not a.bgm_player.playing, "0x8B must stop BGM")
 	dispatch(vm, 0x8C, [13])
