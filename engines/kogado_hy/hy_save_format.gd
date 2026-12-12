@@ -164,9 +164,9 @@ static func _build_default_snapshot() -> PackedByteArray:
 	snap.encode_s32(0xE834, 100) # bgm_vol
 	snap.encode_s32(0xE838, 100)
 	snap.encode_s32(0xE844, 100)
-	snap.encode_s32(0xE850, -1)  # se_id
+	snap.encode_s32(0xE850, -1)  # active_env_id
 	snap.encode_s32(0xE854, 100)
-	snap.encode_s32(0xE868, -1)  # env_id
+	snap.encode_s32(0xE868, -1)  # rain id
 	snap.encode_s32(0xE86C, 100)
 	snap.encode_s32(0xE880, -1)
 	return snap
@@ -184,6 +184,20 @@ static func _native_background(bg: int) -> int:
 
 static func runtime_background(bg: int) -> int:
 	return -2 if bg == 998 else -3 if bg == 999 else bg
+
+
+# SR.exe state base 005DFFF4. 004263F1 persists only looping BGM;
+# 0042660A copies the environment id and its pending pair into active state.
+# E868 belongs to rain, not SE or environment. Leave it at its native default.
+const CHANNEL_FIELDS := {
+	"text_speed": 0x1848, "looping_bgm_id": 0xE830, "bgm_volume_pct": 0xE834,
+	"voice_volume_pct": 0xE838, "se_volume_pct": 0xE844, "active_env_id": 0xE850,
+	"env_volume_pct": 0xE854, "rain_volume_pct": 0xE86C,
+}
+const CHANNEL_PAIRS := {
+	"pending_voice_pair": 0xE83C, "pending_se_pair": 0xE848,
+	"active_env_pair": 0xE858, "pending_env_pair": 0xE860,
+}
 
 
 static func build_slot(
@@ -272,14 +286,14 @@ static func build_slot(
 
 	if extra.has("line_idx"):
 		snap_a.encode_s32(0x14EC, int(extra.get("line_idx", -1)))
-	if extra.has("bgm_volume_pct"):
-		snap_a.encode_s32(0x1848, clampi(int(extra.get("bgm_volume_pct", 100)), 0, 100))
-	if extra.has("bgm_id"):
-		snap_a.encode_s32(0xE830, int(extra.get("bgm_id", -1)))
-	if extra.has("se_id"):
-		snap_a.encode_s32(0xE850, int(extra.get("se_id", -1)))
-	if extra.has("env_id"):
-		snap_a.encode_s32(0xE868, int(extra.get("env_id", -1)))
+	for key in CHANNEL_FIELDS:
+		if extra.has(key):
+			snap_a.encode_s32(CHANNEL_FIELDS[key], int(extra[key]))
+	for key in CHANNEL_PAIRS:
+		if extra.has(key):
+			var pair: Vector2i = extra[key]
+			snap_a.encode_s32(CHANNEL_PAIRS[key], pair.x)
+			snap_a.encode_s32(CHANNEL_PAIRS[key] + 4, pair.y)
 
 	var raw := PackedByteArray()
 	raw.append_array(snap_a)
@@ -325,8 +339,14 @@ static func parse_slot(codec: Object, blob: PackedByteArray) -> Dictionary:
 	if nul >= 0:
 		alias_slice = alias_slice.slice(0, nul)
 	var scene_alias := alias_slice.get_string_from_ascii().strip_edges()
+	var channels := {}
+	for key in CHANNEL_FIELDS:
+		channels[key] = raw.decode_s32(CHANNEL_FIELDS[key])
+	for key in CHANNEL_PAIRS:
+		var offset: int = CHANNEL_PAIRS[key]
+		channels[key] = Vector2i(raw.decode_s32(offset), raw.decode_s32(offset + 4))
 	return {
-		"ok": true,
+		"ok": true, "channels": channels,
 		"raw_size": raw.size(),
 		"compressed_size": blob.size() - 4,
 		"month": raw[0x948],

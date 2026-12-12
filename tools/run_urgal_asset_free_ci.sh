@@ -34,6 +34,7 @@ for test in \
     tests/test_multi_engine_registry.gd \
     tests/test_gdext_hy_codec.gd \
     tests/kogado_hy/test_hy_generic_architecture.gd \
+    tests/kogado_hy/test_hy_audio_routes.gd \
     tests/test_entis_hosted_player.gd \
     tests/kogado_hy/test_hy_standalone_entry.gd \
     tests/test_hy_vm_resume.gd \

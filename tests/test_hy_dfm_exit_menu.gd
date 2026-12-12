@@ -64,6 +64,15 @@ func _run() -> void:
 			"OffsetX": 15, "OffsetY": 11, "SizeX": 40, "SizeY": 22, "Text": "FixtureFrame.png"}),
 		_button("FixtureYes", "ExitBtnYesClick", "FixtureYes.png", 6, Vector2i(7, 5)),
 		_button("FixtureNo", "ExitBtnNoClick", "FixtureNo.png", 18, Vector2i(7, 5)),
+		_node("THyRGBPanel", "SideWin", {"OffsetX": 8, "OffsetY": 9, "Visible": false}),
+		_node("THyRGBPanel", "SideFrame", {"Parent": "SideWin", "Left": 320, "Top": 48,
+			"OffsetX": 100, "OffsetY": 100, "SizeX": 40, "SizeY": 22, "Text": "FixtureFrame.png"}),
+		_node("THyRGBBtn", "FixtureDacapo", {"Parent": "SideFrame", "OnClick": "SideBtnDacapoClick",
+			"Left": 410, "Top": 200, "OffsetX": 5, "OffsetY": 2, "SizeX": 8, "SizeY": 8,
+			"Text": "FixtureSide.png", "NumBlock": 3, "PatFocus": 2, "PatDown": 1}),
+		_node("THyRGBBtn", "FixtureAlfine", {"Parent": "SideFrame", "OnClick": "SideBtnAlfineClick",
+			"Left": 410, "Top": 200, "OffsetX": 22, "OffsetY": 2, "SizeX": 4, "SizeY": 4,
+			"AutoSize": false, "Text": "FixtureSide.png", "NumBlock": 3, "PatFocus": 2, "PatDown": 1}),
 	]))
 	var form := HyDfmLoader.parse_tpf0_bytes(bytes)
 	_expect(form.get("class", "") == "TTitleMenu", "Failed to parse synthetic TPF0")
@@ -75,6 +84,8 @@ func _run() -> void:
 	_write_art(dir + "/FixtureNo", Vector2i(9, 6), [Color.RED, Color.BLUE, Color.GREEN])
 	_write_art(dir + "/ExitYes", Vector2i(46, 22), [Color.RED, Color.BLUE, Color.GREEN])
 	_write_art(dir + "/ExitNo", Vector2i(46, 22), [Color.RED, Color.BLUE, Color.GREEN])
+	_write_art(dir + "/FixtureSide", Vector2i(12, 10), [Color.RED, Color.BLUE, Color.GREEN])
+	_write_art(dir + "/TitleDacapo", Vector2i(98, 24), [Color.RED, Color.BLUE, Color.GREEN])
 	var vfs := UrgalVFS.new()
 	vfs.mount_directory("SR", dir)
 	var framebuffer := UrgalFramebuffer.new()
@@ -98,13 +109,23 @@ func _run() -> void:
 	_expect(renderer.render_title_screen("no", "yes", "exit"), "Render DFM pressed state")
 	_expect(framebuffer.surface.image.get_pixel(24, 20) == Color.BLUE, "DFM PatDown selects frame 1")
 
+	_expect(renderer.render_title_screen("dacapo", "", "side"), "Render authored SideWin")
+	_expect(renderer.hit_test_title(Vector2i(124, 120), "side") == "dacapo", "SideWin defaults to the real sprite frame size, not 8x8")
+	_expect(renderer.hit_test_title(Vector2i(125, 120), "side").is_empty(), "SideWin auto-size stops at the real frame boundary")
+	_expect(renderer.hit_test_title(Vector2i(133, 114), "side") == "alfine", "SideWin routes authored Al Fine input")
+	_expect(renderer.hit_test_title(Vector2i(134, 114), "side").is_empty(), "SideWin explicit AutoSize=false uses authored width")
+	_expect(framebuffer.surface.image.get_pixel(124, 120) == Color.GREEN, "Da Capo paints beyond its designer placeholder")
+	_expect(framebuffer.surface.image.get_pixel(134, 114) == Color.WHITE, "Al Fine art is clipped by its explicit size")
+	_expect(renderer.hit_test_title(Vector2i(300, 220), "side").is_empty(), "Static side geometry does not leak into DFM mode")
+
 	renderer.set_title_form({})
+	_expect(renderer.hit_test_title(Vector2i(300, 220), "side") == "dacapo", "Missing SideWin retains the legacy fallback")
 	_expect(renderer.hit_test_title(Vector2i(300, 250), "exit") == "yes", "Missing form uses the legacy fallback")
 	_expect(renderer.hit_test_title(Vector2i(24, 20), "exit").is_empty(), "Clearing DFM must not retain stale geometry")
 	framebuffer.free()
-	for file in ["TitleBack", "FixtureFrame", "FixtureYes", "FixtureNo", "ExitYes", "ExitNo"]:
+	for file in ["TitleBack", "FixtureFrame", "FixtureYes", "FixtureNo", "ExitYes", "ExitNo", "FixtureSide", "TitleDacapo"]:
 		DirAccess.remove_absolute(dir.path_join(file))
 	DirAccess.remove_absolute(dir)
 	if _failures == 0:
-		print("[PASS] Hy ExitWin DFM draw and hit-test share parsed runtime layout")
+		print("[PASS] Hy title modals share parsed DFM layout for draw and input")
 	quit(0 if _failures == 0 else 1)

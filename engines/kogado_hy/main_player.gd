@@ -154,18 +154,25 @@ func boot_game(sr_dir: String) -> Error:
 
 func apply_config() -> void:
 	audio_mgr._ensure_players()
-	if audio_mgr.bgm_player != null:
-		audio_mgr.bgm_player.volume_db = linear_to_db(maxf(0.0001, float(config_state.bgm_vol) / 100.0))
+	_apply_vm_channel_gains()
 	if audio_mgr.video_player != null:
 		audio_mgr.video_player.volume_db = linear_to_db(maxf(0.0001, float(config_state.bgm_vol) / 100.0))
-	if audio_mgr.voice_player != null:
-		audio_mgr.voice_player.volume_db = linear_to_db(maxf(0.0001, float(config_state.voice_vol) / 100.0))
-	if audio_mgr.se_player != null:
-		audio_mgr.se_player.volume_db = linear_to_db(maxf(0.0001, float(config_state.se_vol) / 100.0))
-	if audio_mgr.env_player != null:
-		audio_mgr.env_player.volume_db = linear_to_db(maxf(0.0001, float(config_state.rear_vol) / 100.0))
 	for kp in audio_mgr.keysound_pool:
 		kp.volume_db = linear_to_db(maxf(0.0001, float(config_state.key_vol) / 100.0))
+
+
+func _apply_vm_channel_gains() -> void:
+	var vm := engine.vm
+	# User sliders and script gain are separate; changing one must retain the other.
+	_set_channel_gain(audio_mgr.bgm_player, config_state.bgm_vol, vm.bgm_volume_pct if vm else 100)
+	_set_channel_gain(audio_mgr.voice_player, config_state.voice_vol, vm.voice_volume_pct if vm else 100)
+	_set_channel_gain(audio_mgr.se_player, config_state.se_vol, vm.se_volume_pct if vm else 100)
+	_set_channel_gain(audio_mgr.env_player, config_state.rear_vol, vm.env_volume_pct if vm else 100)
+
+
+static func _set_channel_gain(channel: AudioStreamPlayer, master: int, pct: int) -> void:
+	if channel != null:
+		channel.volume_linear = clampf(float(master * pct) / 10000.0, 0.0, 1.0)
 
 
 func _connect_vm_signals() -> void:
@@ -310,6 +317,7 @@ func start_new_game(scene_or_script: String = "") -> bool:
 	if loaded.is_empty():
 		push_error("[HyPlayer] Failed to resolve/load scene '%s'" % target)
 		return false
+	_apply_vm_channel_gains()
 	avg_current_script = String(loaded.get("script_file", target))
 	app_state = AppState.AVG
 	avg_mes_visible = true
@@ -1244,15 +1252,15 @@ func _on_vm_audio(cmd: String, args: Array) -> void:
 			if not args.is_empty():
 				var bgm_id := int(args[0])
 				var bgm_path := engine.profile.resolve_bgm_file_path(engine.game_dir, bgm_id) if engine.profile != null else (engine.game_dir + ("/BGM/Track%02d.bgm" % bgm_id))
-				audio_mgr.play_bgm_file_async(bgm_path, true)
-				system_data.unlock_bgm(bgm_id)
+				var looped := bool(args[1]) if args.size() > 1 else true
+				if audio_mgr.play_bgm_file_async(bgm_path, looped):
+					system_data.unlock_bgm(bgm_id)
 		"BGM_STOP":
 			audio_mgr.stop_bgm()
-		"BGM_VOLUME":
-			if not args.is_empty() and audio_mgr.bgm_player != null:
-				var pct := clampf(float(args[0]) / 100.0, 0.0, 1.0)
-				var master := float(config_state.bgm_vol) / 100.0
-				audio_mgr.bgm_player.volume_db = linear_to_db(maxf(0.0001, pct * master))
+		"BGM_VOLUME", "VOICE_VOLUME", "SE_VOLUME", "ENV_VOLUME":
+			_apply_vm_channel_gains()
+		# The original rain channel is independent of ENV. Until rain playback
+		# is implemented, its gain stays in the VM and never mutes BGM.
 		"SE_ONCE":
 			if not args.is_empty():
 				audio_mgr.play_se_id(int(args[0]), false)
@@ -1351,9 +1359,12 @@ func save_slot(slot_idx: int) -> Error:
 		"screen_fx1": vm.screen_fx1, "screen_fx2": vm.screen_fx2,
 		"ret_reg": vm.ret_reg, "stack": vm.stack, "stack_base": vm.stack_base,
 		"frames": vm.call_frames, "vars": vm.vars,
-		"bgm_volume_pct": vm.bgm_volume_pct, "line_idx": vm.dialogue_log.size(),
-		"env_id": audio_mgr.last_env_id, "se_id": audio_mgr.last_se_id,
+		"line_idx": vm.dialogue_log.size(),
 	}
+	for key in HySaveFormat.CHANNEL_FIELDS:
+		extra[key] = vm.get(key)
+	for key in HySaveFormat.CHANNEL_PAIRS:
+		extra[key] = vm.get(key)
 	var packed := HySaveFormat.build_slot(engine.codec, vm.date_month, vm.date_day, vm.time_hour, vm.time_minute, vm.rain_intensity, vm.script_id, vm.pc, flags_dict, extra)
 	if packed.is_empty():
 		return ERR_INVALID_DATA
@@ -1477,6 +1488,8 @@ func load_slot(slot_idx: int) -> bool:
 		vm.call_frames.append(frame)
 		vm.call_stack.append(frame[2])
 	vm.pc = parsed.pc
+	for key in parsed.channels:
+		vm.set(key, parsed.channels[key])
 	vm.stack.assign(parsed.stack)
 	vm.stack_base = parsed.stack_base
 	vm.ret_reg = parsed.ret_reg
@@ -1521,6 +1534,7 @@ func load_slot(slot_idx: int) -> bool:
 			vm.vars[64 + i] = state.extra_vars[i]
 
 	engine.vm = vm
+	_apply_vm_channel_gains()
 	_connect_vm_signals()
 	avg_current_script = script_name
 	app_state = AppState.AVG

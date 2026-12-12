@@ -44,10 +44,10 @@ Evidenced by the 7 SR title units (`srdata.c`, `srfunc_sreffect.c`, `vm_opcodes.
 | `0x7C` | `0x00426c9c` | `MUSICU_START(val)` (`song = val % 100`, `mode = val / 100`, wait mode 4) | **PORTED** |
 | `0x7D` / `0x7E` / `0x7F` | `0x00426cd4`–`0x00426cfc` | `MAP_DISABLE_ALL` / `MAP_ENABLE_ALL` / `MAP_SET(idx, bool)` (`DAT_005ee864[0..15]`) | **PORTED** |
 | `0x81` / `0x82` | `0x00426d54` / `0x00426d7c` | `ADD_DAYS(n)` / `ADD_MINUTES(n)` + HUD refresh | **PORTED** |
-| `0x83` | `0x00426da4` | `SET_BGM_VOL_PCT(0..100)` (`DAT_005ee860`) | **PORTED** |
+| `0x83` | `0x00426da4` | `SET_RAIN_VOL_PCT(0..100)` (`DAT_005ee860`) | **VM state; rain audio pending** |
 | `0x84` / `0x85` | `0x00426dcc` / `0x00426e30` | `CHARA_SHIFT_RIGHT` / `CHARA_SHIFT_LEFT` (3-slot animated shift) | **PORTED** |
 | `0x86`–`0x89` | `0x00426e9c`–`0x00426f38` | `SCREEN_FX1_ON/OFF` (`DAT_005e13d6`) / `SCREEN_FX2_ON/OFF` (`DAT_005e13d7`) | **PORTED (State + Signal)** |
-| `0x8A`–`0x8F` | `0x00426f6c`–`0x00427080` | `SE_PLAY_WAIT` / `SE_STOP_NOW` / `SE_ONCE_WAIT` / `SE_STOP_NOW2` / `ENV_PLAY_WAIT` / `ENV_STOP_NOW` | **PORTED** |
+| `0x8A`–`0x8F` | `0x00426f6c`–`0x00427080` | `BGM_LOOP` / `BGM_STOP` / `BGM_ONCE` / `BGM_STOP` / `ENV_PLAY` / `ENV_STOP` | **Channel routing; transitions pending** |
 | `0x90` | `0x0042709c` | `UNLOCK_BGM(1..20)` (`SRSys.sav[0x3458 + id] = 1`) | **PORTED** |
 | `0x91`–`0x98` | `0x004270b8`–`0x00427294` | Rain intensity (`0..255`) & 4-tier (`0..3` × `50`) get/set/add/sub/step-up/step-down | **PORTED** |
 
@@ -66,3 +66,17 @@ Evidenced by the 7 SR title units (`srdata.c`, `srfunc_sreffect.c`, `vm_opcodes.
    - **VERIFIED & PORTED**: Line-by-line port (`scripts/hy_ending_timeline.gd`) wired into `HyExtraUiRenderer` and `KogadoHyMainPlayer`. Implements Step 0 init, Step 1 `6060`-tick (`0x17AC`) continuous `9,120px` (`0x23A0 = 19 × 480`) scroll of `ED_Credit01..18` + `ED_Logo`, linear `bg_alpha` fade (`0x2140..0x21C0` -> `128..0`), 256 star specks (`#5FAEF7`), 480 golden trail sparks (`#7D6E37`, 8/tick, `r < 30`, life 60), `ED_Phorni` 4-frame ping-pong trajectory with exact PE `.data` constants (`98, 181, 236`), and Step 2 `32`-tick closing hold. Replaces the old fixed 90s slideshow placeholder.
 4. **`Sreffect` Original Rain Particle Loop (`HyRainEffect`, `script_engine.c` `FUN_0042c57c`/`FUN_0042d9d8`/`FUN_0042e0a0`)**:
    - **VERIFIED & PORTED**: Line-by-line port (`scripts/hy_rain_effect.gd`) wired into `HySurfaceRenderer`. Implements 128 raindrops (`x ∈ [0,639]`, `y ∈ [-120,359]`), 2-tick re-randomization, exact `(tier * 64 + 64) / 5` per-layer drop count (`12, 25, 38, 51, 64`), 2-layer depth splitting (indices `0..count-1` behind characters, `64..64+count-1` in front), and `240px` (`0xF0`) vertical streaks with saturated RGB add `0x202020` (`+32` per channel). Replaces the old procedural rain approximation.
+
+### SR01 audio dispatch correction
+
+The dispatch table and downstream filename construction establish channel ownership:
+`0x4B` calls `0043654c` (voice pack + six-digit WAV), `0x54` calls `0043670c`
+(SE), and `0x58/8E` call `00436804` (environment). The latter two use
+`srse%03d.wav` on separate channels. `0x4E/51/8A/8C` call `00436510` →
+`00417670` → `004173b4` (`Track%02d.bgm`); their loop option is independent
+of the other boolean argument. `0x50/53` control the same BGM gain. `0x83`
+instead reaches `00418b60`; the scaled field is consumed at `00418dcd`
+for `rain%02dL.adp` / `rain%02dR.adp`. `0x45` sets a text timing parameter
+used at `00427549`, not the voice ID. Pending signed pairs from `0x4D/57/5B`
+are passed through once. This does **not** establish spatial mixing, transition
+timing, voice skip policy, or a working dedicated rain audio player.

@@ -56,6 +56,7 @@ var novel_mode: bool = false
 var speaker: String = ""
 var message_buffer: String = ""
 var pending_voice_id: int = -1
+var text_speed: int = 100 # SR10 +0x1848; NOT a voice id
 
 # Pending & committed stage state (exact FUN_004276d0 / FUN_004276d8)
 var pending_bg: int = -1          # -1=none, -2=black, -3=white, >=0=srbg###
@@ -71,6 +72,16 @@ var rain_intensity: int = 100     # 0..255 (exact vm_opcodes.c 0x91..0x98)
 var place_id: int = 0
 var map_enabled: Array[bool] = []
 var bgm_volume_pct: int = 100
+var voice_volume_pct: int = 100
+var se_volume_pct: int = 100
+var env_volume_pct: int = 100
+var rain_volume_pct: int = 100
+var looping_bgm_id: int = -1
+var active_env_id: int = -1
+var active_env_pair := Vector2i.ZERO
+var pending_voice_pair := Vector2i.ZERO
+var pending_se_pair := Vector2i.ZERO
+var pending_env_pair := Vector2i.ZERO
 var screen_fx1: bool = false
 var screen_fx2: bool = false
 
@@ -184,7 +195,18 @@ func reset_execution(func_index: int = 0) -> void:
 	place_id = 0
 	for i in range(map_enabled.size()):
 		map_enabled[i] = true
+	text_speed = 100
 	bgm_volume_pct = 100
+	voice_volume_pct = 100
+	se_volume_pct = 100
+	env_volume_pct = 100
+	rain_volume_pct = 100
+	looping_bgm_id = -1
+	active_env_id = -1
+	active_env_pair = Vector2i.ZERO
+	pending_voice_pair = Vector2i.ZERO
+	pending_se_pair = Vector2i.ZERO
+	pending_env_pair = Vector2i.ZERO
 	screen_fx1 = false
 	screen_fx2 = false
 	executed_insns = 0
@@ -484,9 +506,9 @@ func step() -> bool:
 		0x43:
 			message_buffer = ""
 		0x45:
-			var vid := _pop()
-			if vid >= 0 and vid <= 3000:
-				pending_voice_id = vid
+			var speed := _pop()
+			if speed >= 0 and speed <= 3000:
+				text_speed = speed
 		0x46:
 			var nm := _pop() != 0
 			if nm != novel_mode:
@@ -501,45 +523,71 @@ func step() -> bool:
 			wait_timer_ms = maxi(0, ms)
 		0x4A:
 			var _v := _pop()
-		# Audio (exact vm_opcodes.c 0x4B..0x5B)
+		# Audio: the opcode groups follow SR.exe resource routing, not numeric order.
 		0x4B:
-			var bgm_id := _pop()
-			event_log.append({"op": "BGM_PLAY", "id": bgm_id})
-			audio_command.emit("BGM_PLAY", [bgm_id])
-		0x4C:
-			var fade_ms := _pop()
-			audio_command.emit("BGM_STOP", [fade_ms])
-		0x4D:
-			var _a := _pop(); var _b := _pop()
-		0x4E:
-			var loop_flag := _pop(); var se_id := _pop()
-			event_log.append({"op": "SE_LOOP", "id": se_id, "flag": loop_flag})
-			audio_command.emit("SE_LOOP", [se_id, loop_flag != 0])
-		0x4F, 0x52:
-			var fade_ms := _pop()
-			audio_command.emit("SE_STOP", [fade_ms])
-		0x50, 0x53, 0x56, 0x5A:
-			var _v := _pop()
-		0x51:
-			var flag := _pop(); var se_id := _pop()
-			event_log.append({"op": "SE_ONCE", "id": se_id, "flag": flag})
-			audio_command.emit("SE_ONCE", [se_id, flag != 0])
+			pending_voice_id = _pop()
+			event_log.append({"op": "VOICE_PLAY", "id": pending_voice_id})
+			audio_command.emit("VOICE_PLAY", [pending_voice_id, pending_voice_pair])
+			pending_voice_pair = Vector2i.ZERO
+		0x4C, 0x50, 0x53, 0x56, 0x5A, 0x83:
+			var pct := _pop()
+			if pct >= 0 and pct <= 100: # original rejects, rather than clamps
+				match op:
+					0x4C:
+						voice_volume_pct = pct
+						audio_command.emit("VOICE_VOLUME", [pct])
+					0x50, 0x53:
+						bgm_volume_pct = pct
+						audio_command.emit("BGM_VOLUME", [pct])
+					0x56:
+						se_volume_pct = pct
+						audio_command.emit("SE_VOLUME", [pct])
+					0x5A:
+						env_volume_pct = pct
+						audio_command.emit("ENV_VOLUME", [pct])
+					0x83:
+						rain_volume_pct = pct
+						audio_command.emit("RAIN_VOLUME", [pct])
+		0x4D, 0x57, 0x5B:
+			# 00519d10 stores two signed words. The next play consumes the pair.
+			# Preserve it for the mixer without guessing a fade duration or pan law.
+			var second := _pop()
+			var pair := Vector2i(_pop(), second)
+			match op:
+				0x4D: pending_voice_pair = pair
+				0x57: pending_se_pair = pair
+				0x5B: pending_env_pair = pair
+		0x4E, 0x51, 0x8A, 0x8C:
+			# 00436510 takes (track, loop, option). Short forms force option=true.
+			var option := true if op == 0x8A or op == 0x8C else _pop() != 0
+			var track := _pop()
+			var looped := op == 0x4E or op == 0x8A
+			looping_bgm_id = track if looped else -1
+			event_log.append({"op": "BGM_PLAY", "id": track, "loop": looped})
+			audio_command.emit("BGM_PLAY", [track, looped, option])
+		0x4F, 0x52, 0x8B, 0x8D:
+			var option := true if op == 0x8B or op == 0x8D else _pop() != 0
+			looping_bgm_id = -1
+			audio_command.emit("BGM_STOP", [option])
 		0x54:
-			var voice_id := _pop()
-			pending_voice_id = voice_id
-			event_log.append({"op": "VOICE_PLAY", "id": voice_id})
-			audio_command.emit("VOICE_PLAY", [voice_id])
+			var se_id := _pop()
+			event_log.append({"op": "SE_ONCE", "id": se_id})
+			audio_command.emit("SE_ONCE", [se_id, pending_se_pair])
+			pending_se_pair = Vector2i.ZERO
 		0x55:
-			audio_command.emit("VOICE_STOP", [])
-		0x57, 0x5B:
-			var _a := _pop(); var _b := _pop()
-		0x58:
-			var flag := _pop(); var env_id := _pop()
-			event_log.append({"op": "ENV_PLAY", "id": env_id, "flag": flag})
-			audio_command.emit("ENV_PLAY", [env_id, flag != 0])
-		0x59:
-			var fade_ms := _pop()
-			audio_command.emit("ENV_STOP", [fade_ms])
+			audio_command.emit("SE_STOP", [])
+		0x58, 0x8E:
+			var option := false if op == 0x8E else _pop() != 0
+			var env_id := _pop()
+			active_env_id = env_id
+			active_env_pair = pending_env_pair
+			event_log.append({"op": "ENV_PLAY", "id": env_id, "flag": option})
+			audio_command.emit("ENV_PLAY", [env_id, option, pending_env_pair])
+			pending_env_pair = Vector2i.ZERO
+		0x59, 0x8F:
+			var option := true if op == 0x8F else _pop() != 0
+			active_env_id = -1
+			audio_command.emit("ENV_STOP", [option])
 		# Stage & FX (exact vm_opcodes.c 0x5C..0x6C)
 		0x5C:
 			pending_bg = _pop()
@@ -684,9 +732,6 @@ func step() -> bool:
 			var delta_mins := _pop()
 			_add_minutes(delta_mins)
 			stage_command.emit("TIME_SET", [time_hour, time_minute])
-		0x83:
-			bgm_volume_pct = clampi(_pop(), 0, 100)
-			audio_command.emit("BGM_VOLUME", [bgm_volume_pct])
 		0x84:
 			_shift_chars_right()
 		0x85:
@@ -707,24 +752,6 @@ func step() -> bool:
 			var fx_param := _pop()
 			screen_fx2 = false
 			stage_command.emit("SCREEN_FX2", [false, fx_param])
-		0x8A:
-			var se_id := _pop()
-			event_log.append({"op": "SE_LOOP_WAIT", "id": se_id})
-			audio_command.emit("SE_LOOP", [se_id, true])
-		0x8B:
-			audio_command.emit("SE_STOP", [0])
-		0x8C:
-			var se_id := _pop()
-			event_log.append({"op": "SE_ONCE_WAIT", "id": se_id})
-			audio_command.emit("SE_ONCE", [se_id, true])
-		0x8D:
-			audio_command.emit("SE_STOP", [0])
-		0x8E:
-			var env_id := _pop()
-			event_log.append({"op": "ENV_PLAY_WAIT", "id": env_id})
-			audio_command.emit("ENV_PLAY", [env_id, true])
-		0x8F:
-			audio_command.emit("ENV_STOP", [0])
 		0x90:
 			var track_id := _pop()
 			if track_id >= 1 and track_id <= 20:

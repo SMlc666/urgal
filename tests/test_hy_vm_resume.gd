@@ -75,10 +75,24 @@ func _initialize() -> void:
 	vm.pending_chars[2] = 11
 	vm.active_bg = 7
 	vm.active_chars[1] = 15
+	vm.text_speed = 1234
+	vm.looping_bgm_id = 13
+	vm.bgm_volume_pct = 37
+	vm.voice_volume_pct = 53
+	vm.pending_voice_pair = Vector2i(-50, 25)
+	vm.se_volume_pct = 61
+	vm.pending_se_pair = Vector2i(8, -4)
+	vm.active_env_id = 12
+	vm.env_volume_pct = 74
+	vm.active_env_pair = Vector2i(9, -7)
+	vm.pending_env_pair = Vector2i(-5, 11)
+	vm.rain_volume_pct = 86
 	check(p.save_slot(0) == OK, "write slot")
 	p.engine.vm = SR01ScriptVM.new()
 	check(p.load_slot(0), "read slot into fresh VM")
 	var resumed := p.engine.vm
+	for key in HySaveFormat.CHANNEL_FIELDS.keys() + HySaveFormat.CHANNEL_PAIRS.keys():
+		check(resumed.get(key) == vm.get(key), "restored channel field " + key)
 	check(resumed.pc == 32 and resumed.waiting_click, "PC and click wait")
 	check(resumed.executed_insns == 0 or resumed.executed_insns == vm.executed_insns, "no replay of first opcode")
 	check(resumed.rain_intensity == 137 and resumed.rain_level == 2, "rain intensity and level")
@@ -95,6 +109,10 @@ func _initialize() -> void:
 	check(resumed.pc == vm.pc and resumed.ret_reg == vm.ret_reg and resumed.halted == vm.halted, "execution parity after two instructions")
 	var blob := p.saves.read_bytes("SR00.sav")
 	var bytes: PackedByteArray = p.engine.codec.call("range_decode", blob.slice(4), HySaveFormat.SLOT_RAW_SIZE)
+	check(bytes.decode_s32(0x1848) == 1234, "text speed independent of BGM gain")
+	var native := [13, 37, 53, -50, 25, 61, 8, -4, 12, 74, 9, -7, -5, 11, -1, 86]
+	for i in range(native.size()):
+		check(bytes.decode_s32(0xE830 + i * 4) == native[i], "native audio word %d" % i)
 	check(bytes[1] == 16 and bytes[64] == 128 and bytes.decode_s32(0x54) == -12345, "native bitfield and variable offsets")
 	check(bytes.decode_s32(0x99c) == 37 and bytes.decode_s32(0xda0) == 1 and bytes.decode_s32(0x944) == 23, "native operand stack and register offsets")
 	check(bytes.decode_s32(0x13b4) == 1 and bytes.decode_s32(0xdb4 + 8) == 22, "native caller frame")

@@ -1,0 +1,100 @@
+# Private differential checkpoints
+
+This tool compares two recorded runs. It does **not** capture the original game,
+infer a timeline from a screenshot, or prove full compatibility. The public test
+suite generates small synthetic files in temporary directories. Keep private
+captures, manifests and reports **outside the checkout**. Do not publish them
+or store game files in CI artifacts.
+
+## Capture protocol
+
+1. Start both runs with the same title/build, language, sound configuration,
+   resources and fresh isolated save state. Record these and the exact input
+   script, initial cursor position, sample clock origin and platform in private
+   run notes. Do not compare unrelated runs just because they have the same ID.
+2. Establish ordered, game-defined checkpoints, e.g. title after opening skip,
+   first Da Capo text pause after revealing the line, or immediately after
+   reloading that slot in a new process. Record which frame/tick is sampled.
+   For animated states use a common phase, not arbitrary wall-clock delays.
+3. Export the same observed modalities on both sides. Record **only directly
+   observed** state fields that have a common meaning. An unavailable original
+   field is not a zero, and port output is not an original reference.
+4. Write a separate manifest in each private capture directory. Paths are
+   relative to the manifest. IDs must be unique and contain only ASCII letters,
+   digits, dots, underscores or hyphens. At least one observation per ID is
+   required; missing observations or different checkpoint order fail comparison.
+
+```json
+{
+  "version": 1,
+  "checkpoints": [
+    {"id": "title", "pixels": "title.png"},
+    {"id": "first-pause", "pixels": "pause.png", "state": "pause.json"},
+    {"id": "song-0", "pcm": "song-0.wav"}
+  ]
+}
+```
+
+## Comparison rules
+
+- **Pixels**: capture the exact client framebuffer, not a desktop screenshot
+  with borders or cursor. Accept a single truecolor 8-bit PNG (RGB or RGBA,
+  no color key) or 24-bit BMP. Size and mode must match; no scaling, cropping,
+  compositing, color management, alpha removal or orientation correction.
+  Exact channel comparisons include RGB under transparent pixels. Reports
+  include changed pixel count, maximum channel error, mean absolute channel
+  error and a left/top inclusive, right/bottom exclusive bounding box.
+- **PCM**: use uncompressed little-endian signed 16-bit WAV from the same
+  playback event and start sample, in the same channel order. Do not include
+  unrelated OS audio. Rate, channel count and frame count must match exactly.
+  No resampling, shifting, trimming, padding or loudness normalization. Sample
+  deltas are in integer PCM units. First different frame/channel are zero-based.
+- **State**: use a nonempty JSON object, e.g.
+  `{"scene":"a01","pc":22,"call_stack":[],"waiting_click":true}`.
+  Both recording adapters must normalize aliases, units, opcode boundaries,
+  flag keys and indices to the same definitions before comparison. Exclude
+  transient pointer addresses, native struct padding, wall clocks and other
+  host-local metadata. Do not submit process memory dumps. Key order and JSON
+  whitespace are immaterial. Values, scalar types, key sets and array order
+  remain strict. Changes include up to 20 JSON Pointer paths, not values.
+  Never use dialogue text or sensitive identifiers as field names.
+
+## Run
+
+Python 3.10+; PCM/state checks use the standard library. Pixel checks and the
+synthetic tests also require Pillow (`python3 -m pip install Pillow` inside a
+virtual environment, or the distribution's Python Pillow package).
+
+```sh
+python3 -m unittest discover -s tests -p test_compare_checkpoints.py -v
+python3 tools/compare_checkpoints.py \
+    "$PRIVATE/original/manifest.json" "$PRIVATE/port/manifest.json" \
+    > "$PRIVATE/report.json"
+```
+
+Exit 0 means every **recorded** observation matched exactly. Exit 1 means a
+difference (including absent checkpoints or mismatched formats); inspect the
+JSON report. Exit 2 means unusable input or missing dependencies, not an
+observed behavioral difference. Keep original-versus-port runs distinct from
+port-versus-port smoke tests. A measured mismatch remains a mismatch until its
+cause is explained and a new independently captured pair passes.
+
+## Opt-in Hy port captures (Linux)
+
+After importing and building the root project, run
+`bash tools/capture_hy_checkpoints.sh /path/to/SR "$PRIVATE"` with an existing
+private parent directory outside both game and checkout. It creates a new
+private directory and two independent save profiles. The driver loads the
+standalone and launcher scenes and uses the same logical controls, not OS
+mouse injection. The captures are: initial title, title after moving the
+pointer to (620,460), side selection after clicking Start (80,48), and the
+first fully revealed text pause after Da Capo (300,225). No dialogue text
+is stored in state JSON. The pictures themselves remain private game data.
+
+Each manifest contains lossless native RGBA frames and selected semantic
+state. When all frames are opaque, each entry also gets a separate
+`rgb.json` for explicit RGB-only comparison with an RGB video source.
+The generated `port-vs-port.json` tests shared behavior between entries,
+**not** original-game parity. For the latter use an independently recorded
+manifest from the original and include only matching observed modalities in
+both manifests. The driver does not record PCM.

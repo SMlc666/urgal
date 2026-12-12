@@ -101,7 +101,7 @@ func _init() -> void:
 	_push_imm(code, 2); _emit_op(code, 0x81)           # ADD_DAYS(2) -> 12/02
 	_push_imm(code, 2330); _emit_op(code, 0x72)        # TIME 23:30
 	_push_imm(code, 45); _emit_op(code, 0x82)          # ADD_MINUTES(45) -> 12/03 00:15
-	_push_imm(code, 65); _emit_op(code, 0x83)          # SET_BGM_VOL_PCT(65)
+	_push_imm(code, 65); _emit_op(code, 0x83)          # SET_RAIN_VOL_PCT(65)
 	_push_imm(code, 120); _emit_op(code, 0x91)         # RAIN_SET_INTENSITY(120)
 	_push_imm(code, 30); _emit_op(code, 0x95)          # RAIN_ADD(30) -> 150 (tier 3)
 	_emit_op(code, 0x92)                               # RAIN_GET_INTENSITY() -> 150
@@ -115,7 +115,7 @@ func _init() -> void:
 	_assert(vm.place_id == 7, "0x76 SET_PLACE_ID == 7")
 	_assert(not vm.map_enabled[0] and vm.map_enabled[3], "0x7D/0x7F map_enabled[0]=false, [3]=true")
 	_assert(vm.date_month == 12 and vm.date_day == 3 and vm.time_hour == 0 and vm.time_minute == 15, "0x81/0x82 calendar rollover 11/30 23:30 +2d +45m -> 12/03 00:15")
-	_assert(vm.bgm_volume_pct == 65, "0x83 bgm_volume_pct == 65")
+	_assert(vm.rain_volume_pct == 65 and vm.bgm_volume_pct == 100, "0x83 changes rain gain, not BGM")
 	_assert(vm.rain_intensity == 150 and vm.rain_level == 3, "0x91/0x95 rain_intensity=150, tier=3")
 	_assert(vm.stack.size() == 3 and vm.stack[0] == 7 and vm.stack[1] == 150 and vm.stack[2] == 3, "0x77/0x92/0x94 stack pushes exact [7, 150, 3]")
 	_assert(vm.unimplemented_opcodes.has(0xFF), "Unknown opcode 0xFF explicitly tracked")
