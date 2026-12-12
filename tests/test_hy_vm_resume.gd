@@ -134,6 +134,33 @@ func _initialize() -> void:
 	p.saves.write_bytes_atomic("SR00.sav", replacement)
 	check(p.load_slot(0) and p.engine.vm.rain_intensity == 48 and p.engine.vm.message_buffer.is_empty(), "replaced external slot ignores stale companion")
 	check(p.engine.vm.call_stack == [22] and p.engine.vm.stack == [37] and p.engine.vm.vars[4] == -12345, "native-only restore uses original slot data")
+	check(p.engine.vm.waiting_click, "native kind 1 re-enters the click wait")
+	var live := p.engine.vm
+	for sample in [[1, 1], [2, 0], [2, 1], [3, 1], [4, 1], [255, 0]]:
+		var kind := int(sample[0])
+		var snapshot := bytes.duplicate()
+		snapshot[0] = kind
+		snapshot[0xdb1] = sample[1]
+		snapshot[0xe75c] = 65 # first of four 53-byte choice fields
+		snapshot[0xe870 + 3] = 1 # map index 3
+		snapshot.encode_s32(0xe880, 11)
+		var slot_bytes := "SR10".to_ascii_buffer()
+		slot_bytes.append_array(p.engine.codec.call("range_encode", snapshot))
+		p.saves.write_bytes_atomic("SR02.sav", slot_bytes)
+		var info := HySaveFormat.parse_slot(p.engine.codec, slot_bytes)
+		if kind == 255:
+			check(not info.ok, "unknown native kind rejected")
+		else:
+			check(info.ok and info.get("resume_kind") == kind and info.get("pending_result") == bool(sample[1]), "inspect native kind %d pending %d" % sample)
+		check(not p.load_slot(2) and p.engine.vm == live and live.pc == 32 and live.stack == [37], "unsupported kind %d pending %d does not replace or advance VM" % sample)
+	p.engine.vm.waiting_click = false
+	p.engine.vm.waiting_choice = true
+	p.engine.vm.active_choices = PackedStringArray(["A", "B"])
+	p.avg_selected_choice = 1
+	check(p.save_slot(4) == OK and p.load_slot(4) and p.engine.vm.waiting_choice and not p.engine.vm.waiting_click and p.engine.vm.active_choices == PackedStringArray(["A", "B"]) and p.avg_selected_choice == 1, "Urgal companion preserves pending selection")
+	p.engine.vm.submit_choice(1)
+	p.engine.vm.submit_choice(0)
+	check(p.engine.vm.stack == [37, 1], "selection pushes one result only")
 	for bg in [-2, -3, -1]:
 		p.engine.vm.active_bg = bg
 		p.engine.vm.pending_bg = -3 if bg == -2 else -2

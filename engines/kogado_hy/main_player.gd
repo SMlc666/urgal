@@ -1641,6 +1641,10 @@ func load_slot(slot_idx: int) -> bool:
 	var parsed := HySaveFormat.parse_slot(engine.codec, raw)
 	if not bool(parsed.get("ok", false)) or parsed.halted:
 		return false
+	# 435684 waits for an answer (2/3) or injects a rhythm result (4).
+	# Until those native payloads are supported, never step past their PC.
+	if parsed.resume_kind != HySaveFormat.ResumeKind.CLICK or parsed.pending_result:
+		return false
 	var sid := int(parsed.script_id)
 	var script_name := "scr%04d" % sid
 	if sid <= 0 or not vfs.exists("Script/" + script_name):
@@ -1693,7 +1697,9 @@ func load_slot(slot_idx: int) -> bool:
 	# Do not treat foreign or incomplete named checkpoints as resumable.
 	if vm.has_named_call() and state.is_empty():
 		return false
-	if not state.is_empty():
+	if state.is_empty():
+		vm.waiting_click = true # native kind 1 enters AVG dispatcher state 3
+	else:
 		vm.visibility_yield = state.get("visibility_yield", false) == true
 		vm.revealing_text = state.get("revealing_text", false) == true
 		if state.get("unset_bg", false) == true:

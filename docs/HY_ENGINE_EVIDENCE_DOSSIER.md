@@ -168,3 +168,21 @@ assume a Z convention without the native listener and speaker configuration.
 The existing linear gain curve is not a reproduction of 40E4DC (integer
 percentage to DirectSound hundredths of a dB), nor is the environment
 start-at-zero transition at 4186C0 reproduced.
+
+### Native save eligibility and resume types
+
+The AVG controller enables the Save/Load items in states 3 (click wait),
+8 (selection ready), and 11 (map ready), not during reveal, transitions,
+or rhythm playback (`0x4352D4`, `0x4371A0`, `0x437DEC`).
+
+Native snapshot byte +0 is a resume type, not just an occupied-slot flag
+(`0x404F20`, `0x435684`). Type 1 resumes the click wait; types 2 and 3
+rebuild a choice or a map respectively; type 4 resumes with an already
+available rhythm result, not in-song progress. +0xDB1 is a pending
+answer flag, cleared when the original submits exactly one answer.
+
+Only the ordinary native type is imported directly today. Other native
+types are detected and refused without replacing the active VM. Urgal's
+digest-bound companion can still restore its own serialized selection.
+This is not a claim of native cross-executable choice, map, or rhythm
+save compatibility.
