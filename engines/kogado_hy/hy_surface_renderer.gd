@@ -247,7 +247,28 @@ func _draw_title_component(component: Dictionary, hovered_id: String, pressed_id
 	var art_height := int(art.get_height() / blocks)
 	var draw_size := Vector2i(mini(rect.size.x, art.get_width()), mini(rect.size.y, art_height))
 	var src := Rect2i(Vector2i(0, clampi(index, 0, blocks - 1) * art_height), draw_size)
-	framebuffer.surface.blit_alpha(art, src, rect.position)
+	_blit_title_alpha(art.image, src, rect.position)
+
+
+func _blit_title_alpha(art: Image, src: Rect2i, pos: Vector2i) -> void:
+	# THyRGBPanel.Draw -> HyAlphaMask -> RGBAlphaOutChannel32 (004C5554).
+	# The scalar path rounds alpha up to seven bits, then arithmetic-shifts
+	# a signed product. Use it only on Hy title art, not the shared surface.
+	var target := framebuffer.surface.image
+	var clip := Rect2i(pos, src.size).intersection(Rect2i(Vector2i.ZERO, target.get_size()))
+	if not clip.has_area():
+		return
+	var source := art.get_region(Rect2i(src.position + clip.position - pos, clip.size)).get_data()
+	var dest := target.get_region(clip).get_data()
+	for i in range(0, source.size(), 4):
+		var weight := (source[i + 3] + 1) >> 1
+		if weight == 0:
+			continue
+		for channel in range(3):
+			var j := i + channel
+			dest[j] += ((source[j] - dest[j]) * weight) >> 7
+	var result := Image.create_from_data(clip.size.x, clip.size.y, false, Image.FORMAT_RGBA8, dest)
+	target.blit_rect(result, Rect2i(Vector2i.ZERO, clip.size), clip.position)
 
 
 func _title_root_layout() -> Dictionary:
