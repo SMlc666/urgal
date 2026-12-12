@@ -6,6 +6,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    working-directory: apps/entis
+
 jobs:
   rendered-pixels:
     name: Rendered pixels (Godot 4.7, Xvfb + Mesa llvmpipe)
@@ -33,6 +37,8 @@ jobs:
         run: ./godot_port/tools/build_codec_extension.sh
       - name: Verify checkout asset isolation before Godot import
         run: ./godot_port/tests/asset_free_checkout_guard.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+      - name: Prepare Entis with the shared Urgal Core
+        run: python3 ../../tools/prepare_entis.py
       - name: Import project and register native codec extension
         run: |
           "$GODOT_BIN" --headless --editor --path godot_port --import

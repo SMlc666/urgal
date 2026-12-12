@@ -80,6 +80,9 @@ case "$mode" in
     ;;
   --native-codec|--native-codec-sanitized)
     tests=(native_codec native_shading_filter native_save_writer native_numbered_profile native_profile_merge mio_pcm8_playback)
+    if [[ "$mode" == --native-codec ]]; then
+      tests+=(urgal_contract)
+    fi
     ;;
   *)
     usage >&2

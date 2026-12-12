@@ -88,6 +88,8 @@ if [[ "$event_name" != workflow_dispatch ]]; then
           all_markdown=true
           codec_changed=false
           for path in "${changed_paths[@]}"; do
+            # Preserve classification of relocated Entis files in monorepo diffs.
+            path="${path#apps/entis/}"
             case "$path" in
               *.md) ;;
               *) all_markdown=false ;;

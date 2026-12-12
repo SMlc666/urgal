@@ -152,4 +152,13 @@ run_case 'sanitizer loader change selects sanitizers' true true true \
 run_case 'ARM64 codec test-only change selects native codec checks' true true true \
   EVENT_NAME=pull_request PR_BASE_SHA="$codec_asan_loader_sha" PR_HEAD_SHA="$codec_arm_test_sha"
 
-printf 'PASS Runtime CI scope smoke (17 cases)\n'
+git -C "$repo" checkout -q --detach "$codec_arm_test_sha"
+mkdir -p "$repo/apps/entis/godot_port/tools/codec"
+printf 'relocated codec fixture\n' > "$repo/apps/entis/godot_port/tools/codec/CMakeLists.txt"
+git -C "$repo" add apps/entis/godot_port/tools/codec/CMakeLists.txt
+git -C "$repo" commit -qm 'relocated codec change'
+monorepo_codec_sha="$(git -C "$repo" rev-parse HEAD)"
+run_case 'monorepo Entis codec change selects sanitizers' true true true \
+  EVENT_NAME=pull_request PR_BASE_SHA="$codec_arm_test_sha" PR_HEAD_SHA="$monorepo_codec_sha"
+
+printf 'PASS Runtime CI scope smoke (18 cases)\n'

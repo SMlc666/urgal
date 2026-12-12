@@ -17,6 +17,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    working-directory: apps/entis
+
 concurrency:
   group: runtime-ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -125,6 +129,9 @@ jobs:
       - name: Verify checkout asset isolation before any Godot import
         run: ./godot_port/tests/asset_free_checkout_guard.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
 
+      - name: Prepare Entis with the shared Urgal Core
+        run: python3 ../../tools/prepare_entis.py
+
       - name: Test Godot-backed runner failure-safety probes
         run: ./godot_port/tests/native_real_resource_runner_guard_smoke.sh --godot-probes-only
 
@@ -149,7 +156,7 @@ jobs:
             ${{ runner.temp }}/yzk2godot-reference-sources
             ${{ runner.temp }}/yzk2godot-codec-sources
             ${{ runner.temp }}/yzk2godot-codec-build
-          key: codec-v3-${{ runner.os }}-${{ runner.arch }}-arc456834ecf2e5686813802c37efd829310485c57d-godotcpp507ed9d840c01a3c5b2a39af8bb4000bfac30bf5-godot4.7-api4.7-release-yzk_codec-template_release-skiprpath-jobs2-cxx${{ steps.toolchain.outputs.compiler }}-cmake${{ steps.toolchain.outputs.cmake }}-${{ hashFiles('godot_port/tools/codec/**', 'godot_port/tools/yzk_codec.cc', 'godot_port/tools/codec_build_sources.sh', 'godot_port/tools/build_codec_extension.sh') }}
+          key: codec-v3-${{ runner.os }}-${{ runner.arch }}-arc456834ecf2e5686813802c37efd829310485c57d-godotcpp507ed9d840c01a3c5b2a39af8bb4000bfac30bf5-godot4.7-api4.7-release-yzk_codec-template_release-skiprpath-jobs2-cxx${{ steps.toolchain.outputs.compiler }}-cmake${{ steps.toolchain.outputs.cmake }}-${{ hashFiles('apps/entis/godot_port/tools/codec/**', 'apps/entis/godot_port/tools/yzk_codec.cc', 'apps/entis/godot_port/tools/codec_build_sources.sh', 'apps/entis/godot_port/tools/build_codec_extension.sh') }}
 
       - name: Build the in-process codec once from pinned public sources
         run: |
@@ -206,11 +213,14 @@ jobs:
       - name: Verify checkout asset isolation before any Godot import
         run: ./godot_port/tests/asset_free_checkout_guard.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
 
+      - name: Prepare Entis with the shared Urgal Core
+        run: python3 ../../tools/prepare_entis.py
+
       - name: Restore public pinned codec dependencies
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/yzk2godot-sanitized-reference/yzk2godot-codec-sources
-          key: codec-sanitizer-sources-v1-${{ hashFiles('godot_port/tools/codec_build_sources.sh') }}
+          key: codec-sanitizer-sources-v1-${{ hashFiles('apps/entis/godot_port/tools/codec_build_sources.sh') }}
 
       - name: Build a separate instrumented codec and run standalone core tests
         env:

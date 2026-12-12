@@ -4,14 +4,18 @@ on:
   pull_request:
     paths:
       - .github/workflows/codec-arm64-bionic.yml
-      - godot_port/tools/codec/**
-      - godot_port/tools/build_android_codec.sh
-      - godot_port/tests/codec_mei_*_test.cc
-      - godot_port/tests/codec_mei_highway_targets.h
+      - apps/entis/godot_port/tools/codec/**
+      - apps/entis/godot_port/tools/build_android_codec.sh
+      - apps/entis/godot_port/tests/codec_mei_*_test.cc
+      - apps/entis/godot_port/tests/codec_mei_highway_targets.h
   workflow_dispatch:
 
 permissions:
   contents: read
+
+defaults:
+  run:
+    working-directory: apps/entis
 
 concurrency:
   group: codec-arm64-bionic-${{ github.event.pull_request.number || github.ref }}
@@ -78,6 +82,7 @@ jobs:
           path: ${{ runner.temp }}/codec-android-transfer
 
       - name: Execute positive media and verify real Highway vector targets
+        working-directory: ${{ runner.temp }}
         run: |
           set -euo pipefail
           [[ "$(uname -m)" == aarch64 ]]
@@ -129,7 +134,7 @@ jobs:
           ELF_MACHINE: ${{ matrix.machine }}
         run: |
           set -euo pipefail
-          project_dir="$GITHUB_WORKSPACE/godot_port"
+          project_dir="$GITHUB_WORKSPACE/apps/entis/godot_port"
           export YOSUGA_REFERENCE_ROOT="$RUNNER_TEMP/lot-sources"
           source "$project_dir/tools/codec_build_sources.sh"
           args=()
