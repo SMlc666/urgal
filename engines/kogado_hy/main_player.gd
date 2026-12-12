@@ -495,8 +495,10 @@ func finish_musicu_session(aborted: bool = false) -> Dictionary:
 	audio_mgr.stop_bgm()
 
 	if musicu_return_to_avg and engine.vm != null:
-		var passed := bool(summary.get("passed", false)) and not aborted
-		engine.vm.submit_rhythm_result(passed, int(summary.get("score", 0)))
+		# A completed ADV performance returns final gauge even below 40.
+		# Until the native option for a substituted abort result is mapped,
+		# retain zero on abort. High-score persistence uses score separately.
+		engine.vm.submit_rhythm_result(0 if aborted else int(summary.get("gauge", 0)))
 		musicu_return_to_avg = false
 		app_state = AppState.AVG
 		_step_vm_until_pause(256, true)
@@ -1435,6 +1437,37 @@ static func _audio_position_arg(args: Array, index: int) -> Vector2i:
 	return args[index] if index < args.size() and args[index] is Vector2i else Vector2i.ZERO
 
 
+func _bgm_path(id: int) -> String:
+	if engine.profile != null:
+		return engine.profile.resolve_bgm_file_path(engine.game_dir, id)
+	return engine.game_dir.path_join("BGM/Track%02d.bgm" % id)
+
+
+func _restore_slot_audio() -> void:
+	# 420ACA..420B17 resets playback before 4357FE..43587D restores loops.
+	# Commit only after validating the entire slot. Never replay script events,
+	# consume pending placement, or unlock a track just because it was loaded.
+	var vm := engine.vm
+	audio_mgr.stop_bgm() # also invalidates late async completions
+	audio_mgr.stop_voice()
+	audio_mgr.stop_se()
+	var env := audio_mgr.env_player
+	var reuse_env: bool = (
+		vm.active_env_id >= 0 and env != null and env.playing
+		and env.stream is AudioStreamWAV and env.stream.loop_mode == AudioStreamWAV.LOOP_FORWARD
+		and audio_mgr.last_env_id == vm.active_env_id and audio_mgr.env_placement.raw == vm.active_env_pair
+	)
+	if not reuse_env:
+		audio_mgr.stop_env()
+	_apply_vm_channel_gains()
+	if vm.looping_bgm_id >= 0 and not engine.game_dir.is_empty():
+		audio_mgr.play_bgm_file_async(_bgm_path(vm.looping_bgm_id), true)
+	# 4186C0 keeps an existing matching buffer. A new one starts at zero;
+	# no sample offset is read from the snapshot.
+	if vm.active_env_id >= 0 and not reuse_env:
+		audio_mgr.play_env_id(vm.active_env_id, true, vm.active_env_pair)
+
+
 func _on_vm_audio(cmd: String, args: Array) -> void:
 	if cmd in ["VOICE_PLAY", "SE_ONCE"] and _skip_unprotected(): # 43654C / 43670C
 		return
@@ -1442,7 +1475,7 @@ func _on_vm_audio(cmd: String, args: Array) -> void:
 		"BGM_PLAY":
 			if not args.is_empty():
 				var bgm_id := int(args[0])
-				var bgm_path := engine.profile.resolve_bgm_file_path(engine.game_dir, bgm_id) if engine.profile != null else (engine.game_dir + ("/BGM/Track%02d.bgm" % bgm_id))
+				var bgm_path := _bgm_path(bgm_id)
 				var looped := bool(args[1]) if args.size() > 1 else true
 				if audio_mgr.play_bgm_file_async(bgm_path, looped):
 					system_data.unlock_bgm(bgm_id)
@@ -1803,7 +1836,7 @@ func load_slot(slot_idx: int) -> bool:
 			vm.vars[64 + i] = state.extra_vars[i]
 
 	engine.vm = vm
-	_apply_vm_channel_gains()
+	_restore_slot_audio()
 	_connect_vm_signals()
 	avg_current_script = script_name
 	var tick: Variant = state.get("place_tick", -1)

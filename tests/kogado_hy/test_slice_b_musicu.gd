@@ -74,8 +74,18 @@ func _initialize() -> void:
 	# 4. Verify 0x7C AVG -> Musicu -> AVG handback
 	assert(player.start_new_game("scr0001"), "Failed to start AVG scr0001")
 	assert(player.app_state == KogadoHyMainPlayer.AppState.AVG, "Expected AVG state")
-	player.engine.vm.waiting_rhythm = true
-	player.engine.vm.rhythm_triggered.emit(1)
+	var vm := player.engine.vm
+	vm.code = PackedByteArray([0x7C, 0, 0x08, 0, 0x2A, 0, 0x02, 0, 0x49, 0])
+	vm.stack.assign([1])
+	vm.pc = 0
+	vm.halted = false
+	vm.revealing_text = false
+	vm.waiting_click = false
+	vm.waiting_choice = false
+	vm.wait_timer_ms = 0
+	vm.ret_reg = 91
+	vm.flags[0] = 17
+	assert(vm.step() and vm.waiting_rhythm, "Native opcode enters an actual VM wait")
 	assert(player.app_state == KogadoHyMainPlayer.AppState.MUSICU, "Expected 0x7C to enter MUSICU")
 	assert(player.musicu_return_to_avg == true, "Expected musicu_return_to_avg=true")
 	for i in range(15):
@@ -84,11 +94,11 @@ func _initialize() -> void:
 		player.handle_musicu_key(String(n["key"]))
 	var hb := player.finish_musicu_session(false)
 	assert(bool(hb["passed"]) == true, "Expected pass in AVG handback")
-	assert(player.engine.vm.flags[0] == int(hb["score"]), "Expected vm.flags[0] == score")
-	assert(player.engine.vm.ret_reg == 1, "Expected vm.ret_reg == 1")
+	assert(vm.flags[0] == 17, "Music result does not write a VM flag")
+	assert(vm.ret_reg == int(hb["gauge"]), "SR01 0x2A stores the authored final gauge")
 	assert(not player.engine.vm.waiting_rhythm, "Expected waiting_rhythm cleared")
 	assert(player.app_state == KogadoHyMainPlayer.AppState.AVG, "Expected return to AVG state")
-	print("[PASS] 0x7C AVG -> Musicu -> AVG handback verified (flags[0]=%d, ret_reg=%d)" % [player.engine.vm.flags[0], player.engine.vm.ret_reg])
+	print("[PASS] 0x7C AVG -> Musicu -> AVG handback verified (gauge=%d, score=%d)" % [vm.ret_reg, int(hb["score"])])
 
 	print("=== ALL SLICE B MUSICU VERIFICATION TESTS PASSED ===")
 	quit(0)

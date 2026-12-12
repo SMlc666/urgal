@@ -377,12 +377,14 @@ func submit_choice(choice_index: int) -> void:
 	stack.append(choice_index)
 
 
-func submit_rhythm_result(passed: bool, score_val: int) -> void:
+func submit_rhythm_result(final_gauge: int) -> void:
+	if not waiting_rhythm:
+		return
 	waiting_rhythm = false
 	pending_song_id = -1
-	ret_reg = 1 if passed else 0
-	stack.append(ret_reg)
-	flags[0] = score_val
+	# 4358BE reads the scene result at snapshot +E884 and 4249F4 only pushes
+	# it. The following SR01 instructions choose when to update ret_reg.
+	stack.append(clampi(final_gauge, 0, 59))
 
 
 # 42FAE4 / 42FB00 / 42FB1C: only ten MapUnit buttons for sixteen
@@ -511,7 +513,7 @@ func _commit_stage(transition_type: int) -> void:
 
 
 func step() -> bool:
-	if halted or revealing_text or waiting_click or waiting_choice or wait_timer_ms > 0 or pc < 0 or pc + 2 > code.size():
+	if halted or revealing_text or waiting_click or waiting_choice or waiting_rhythm or wait_timer_ms > 0 or pc < 0 or pc + 2 > code.size():
 		return false
 
 	visibility_yield = false
@@ -985,7 +987,7 @@ func run_steps(max_steps: int = 500, auto_click: bool = true, auto_choice: bool 
 				break
 		if waiting_rhythm:
 			if auto_click:
-				submit_rhythm_result(true, 0)
+				submit_rhythm_result(59)
 			else:
 				break
 		if waiting_map:

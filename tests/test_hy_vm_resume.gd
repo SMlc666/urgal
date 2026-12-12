@@ -10,6 +10,15 @@ class TestPlayer extends KogadoHyMainPlayer:
 	func _render_current_state() -> void:
 		pass # Render does not participate in this checkpoint.
 
+class ResumeMixer extends HyAudioManager:
+	var loops := []
+	func play_bgm_file_async(path: String, loop: bool = true, _on_ready: Callable = Callable()) -> bool:
+		loops.append([path.get_file(), loop])
+		return true
+	func play_env_id(id: int, loop: bool = true, pair: Vector2i = Vector2i.ZERO) -> AudioStreamWAV:
+		loops.append([id, loop, pair])
+		return null # Absent media must not invalidate a valid slot.
+
 class Source extends RefCounted:
 	var script_bytes := PackedByteArray()
 	func has_entry(path: String) -> bool:
@@ -50,6 +59,9 @@ func make_script() -> PackedByteArray:
 
 func _initialize() -> void:
 	var p := TestPlayer.new()
+	p.audio_mgr.free()
+	var mixer := ResumeMixer.new()
+	p.audio_mgr = mixer
 	var src := Source.new()
 	src.script_bytes = make_script()
 	p.vfs.mount_provider("Script", src)
@@ -77,6 +89,7 @@ func _initialize() -> void:
 	vm.active_chars[1] = 15
 	vm.message_visible = true
 	vm.novel_mode = false
+	p.engine.game_dir = "user://fixture"
 	vm.text_speed = 1234
 	vm.looping_bgm_id = 13
 	vm.bgm_volume_pct = 37
@@ -93,6 +106,10 @@ func _initialize() -> void:
 	p.engine.vm = SR01ScriptVM.new()
 	check(p.load_slot(0), "read slot into fresh VM")
 	var resumed := p.engine.vm
+	check(mixer.loops == [["Track13.bgm", true], [12, true, Vector2i(9, -7)]], "resume BGM and active ENV, not pending placement")
+	check(not p.system_data.unlocked_bgm.has(13), "restoring does not unlock music")
+	mixer.loops.clear()
+	var generation := mixer._async_generation
 	check(resumed.message_visible and not resumed.novel_mode, "message panel restored")
 	for key in HySaveFormat.CHANNEL_FIELDS.keys() + HySaveFormat.CHANNEL_PAIRS.keys():
 		check(resumed.get(key) == vm.get(key), "restored channel field " + key)
@@ -127,7 +144,10 @@ func _initialize() -> void:
 		invalid.append_array(p.engine.codec.call("range_encode", bad))
 		p.saves.write_bytes_atomic("SR01.sav", invalid)
 		check(not p.load_slot(1) and p.engine.vm == resumed and resumed.pc == 22, "reject invalid +0x%x without replacing live VM" % field)
+	check(mixer.loops.is_empty() and mixer._async_generation == generation, "rejected slots leave mixer untouched")
 	var changed := bytes.duplicate()
+	changed.encode_s32(0xE830, -1)
+	changed.encode_s32(0xE850, -1)
 	changed.encode_s32(0x958, 48)
 	var replacement := "SR10".to_ascii_buffer()
 	replacement.append_array(p.engine.codec.call("range_encode", changed))
@@ -135,6 +155,7 @@ func _initialize() -> void:
 	check(p.load_slot(0) and p.engine.vm.rain_intensity == 48 and p.engine.vm.message_buffer.is_empty(), "replaced external slot ignores stale companion")
 	check(p.engine.vm.call_stack == [22] and p.engine.vm.stack == [37] and p.engine.vm.vars[4] == -12345, "native-only restore uses original slot data")
 	check(p.engine.vm.waiting_click, "native kind 1 re-enters the click wait")
+	check(mixer.loops.is_empty() and mixer._async_generation != generation, "silent native slot cancels old playback without new loops")
 	var live := p.engine.vm
 	for sample in [[1, 1], [2, 0], [2, 1], [3, 1], [4, 1], [255, 0]]:
 		var kind := int(sample[0])
