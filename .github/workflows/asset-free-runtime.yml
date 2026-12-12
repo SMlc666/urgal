@@ -186,6 +186,19 @@ jobs:
       - name: Run production tone and shading pixels on Mesa llvmpipe
         run: ./godot_port/tests/run_tone_pixel_ci.sh
 
+      - name: Verify standalone Android ARM64 resource export (ZIP only, not APK)
+        run: |
+          set -euo pipefail
+          ./godot_port/tests/asset_free_checkout_guard.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          python3 ../../tools/prepare_entis.py --check
+          out="$(mktemp -d "$RUNNER_TEMP/entis-pack.XXXXXX")"
+          pack="$out/resources.zip"
+          timeout 120 "$GODOT_BIN" --headless --audio-driver Dummy --path godot_port --export-pack "Android ARM64" "$pack" 2>&1 | tee "$out/export.log"
+          # Godot can log import failures while still returning zero.
+          if grep -Eiq 'ERROR:|Failed to load script' "$out/export.log"; then exit 1; fi
+          test -s "$pack"
+          python3 godot_port/tests/check_android_pack.py "$pack"
+
   codec-sanitizers:
     name: Codec ASan and UBSan (no game resources)
     needs: [scope, quick-guards]

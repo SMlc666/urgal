@@ -32,6 +32,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends python3-pil xvfb xauth libgl1-mesa-dri libglx-mesa0
           /usr/bin/python3 -m unittest discover -s tests -p test_compare_checkpoints.py
+          /usr/bin/python3 -B apps/entis/godot_port/tests/compare_render_pixels_test.py
       - name: Build native code and run Urgal and Kogado asset-free checks
         run: bash tools/run_urgal_asset_free_ci.sh "$GODOT_BIN"
       - name: Verify Hy title mouse ownership on the X11 display backend
