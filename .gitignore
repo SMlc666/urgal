@@ -1,0 +1,40 @@
+# Godot 4+ caches
+.godot/
+*.import
+*.translation
+
+# Native build outputs
+native/bin/**/*.so
+native/bin/**/*.dll
+native/bin/**/*.dylib
+native/build/
+.xmake/
+build/
+*.o
+*.a
+
+# Never commit copyrighted game data or archives
+*.pak
+*.noa
+*.ypf
+*.arc
+*.adp
+*.ogg
+*.wav
+*.bmp
+*.eri
+*.mei
+*.csx
+*.sav
+*.exe
+*.dll
+games/
+extracted/
+user_data/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+__pycache__/
+*.uid

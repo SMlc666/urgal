@@ -1,0 +1,18 @@
+set_project("urgal_native")
+set_version("0.1.0")
+set_languages("c++20")
+add_rules("mode.debug", "mode.release")
+
+target("urgal_native")
+    set_kind("shared")
+    set_targetdir("bin/linux")
+    add_includedirs("include", "codecs/kogado_hy")
+    add_files("codecs/kogado_hy/hy_codec.cpp", "src/urgal_gdext.cpp")
+    add_cxxflags("-fPIC", "-O3", "-Wall", "-Wextra")
+
+target("test_hy_codec")
+    set_kind("binary")
+    set_targetdir("build")
+    add_includedirs("include", "codecs/kogado_hy")
+    add_files("codecs/kogado_hy/hy_codec.cpp", "tests/test_hy_codec.cpp")
+    add_cxxflags("-O3", "-Wall", "-Wextra")

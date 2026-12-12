@@ -1,0 +1,88 @@
+class_name UrgalEntisGlsEngine
+extends UrgalEngine
+
+## Cotopha / EntisGLS Engine #2 Adapter for Urgal (Core API v1.0).
+## Bridges SMlc666/entis-gls-godot (NOA archive, CSX VM, ERI/MEI/MIO yzk_codec)
+## into Urgal's unified VFS, LayerCompositor, SampleAudioClock, InputBus, and SaveSandbox.
+
+const DEFAULT_WIDTH := 1280
+const DEFAULT_HEIGHT := 800
+
+var detected_noa_files: PackedStringArray = PackedStringArray()
+var detected_csx_files: PackedStringArray = PackedStringArray()
+var has_yzk_codec: bool = false
+
+
+func get_engine_id() -> String:
+	return "entis_gls"
+
+
+func get_engine_name() -> String:
+	return "EntisGLS / Cotopha Engine (entis-gls-godot)"
+
+
+func get_supported_titles() -> PackedStringArray:
+	return PackedStringArray(["Yosuga no Sora (ヨスガノソラ)", "Haruka na Sora (ハルカナソラ)"])
+
+
+func probe_game_dir(dir_path: String) -> Dictionary:
+	var base := dir_path.rstrip("/")
+	var noas := PackedStringArray()
+	var csxs := PackedStringArray()
+	var d := DirAccess.open(base)
+	if d != null:
+		d.list_dir_begin()
+		while true:
+			var fn := d.get_next()
+			if fn == "":
+				break
+			if d.current_is_dir():
+				continue
+			var low := fn.to_lower()
+			if low.ends_with(".noa"):
+				noas.append(fn)
+			elif low.ends_with(".csx"):
+				csxs.append(fn)
+		d.list_dir_end()
+
+	var matched := (noas.size() > 0) or (csxs.size() > 0)
+	var conf := 0.0
+	if noas.size() > 0: conf += 0.65
+	if csxs.size() > 0: conf += 0.35
+	return {
+		"matched": matched,
+		"confidence": minf(1.0, conf),
+		"game_id": "entis_gls_title",
+		"title": "EntisGLS / Cotopha Title",
+		"details": {
+			"noa_count": noas.size(),
+			"csx_count": csxs.size(),
+			"noa_files": noas,
+		},
+	}
+
+
+func boot(p_game_dir: String) -> Error:
+	game_dir = p_game_dir.rstrip("/")
+	var probe := probe_game_dir(game_dir)
+	detected_noa_files = probe["details"].get("noa_files", PackedStringArray())
+	has_yzk_codec = ClassDB.class_exists("YzkCodec") or ClassDB.class_exists("EntisCodec")
+
+	if vfs != null:
+		vfs.clear()
+		vfs.mount_directory("", game_dir, 0)
+	if compositor != null:
+		compositor.configure_resolution(DEFAULT_WIDTH, DEFAULT_HEIGHT)
+	if audio_clock != null:
+		audio_clock.configure(44100, 44100, 0.0)
+
+	is_booted = true
+	return OK
+
+
+func get_runtime_status() -> Dictionary:
+	var base := super.get_runtime_status()
+	base["noa_count"] = detected_noa_files.size()
+	base["has_yzk_codec"] = has_yzk_codec
+	base["resolution"] = Vector2i(DEFAULT_WIDTH, DEFAULT_HEIGHT)
+	return base
