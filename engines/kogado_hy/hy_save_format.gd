@@ -191,11 +191,11 @@ static func runtime_background(bg: int) -> int:
 
 # SR.exe state base 005DFFF4. 004263F1 persists only looping BGM;
 # 0042660A copies the environment id and its pending pair into active state.
-# E868 belongs to rain, not SE or environment. Leave it at its native default.
+# E868 is the selected rain audio pair, not the overlay flag or level.
 const CHANNEL_FIELDS := {
 	"text_speed": 0x1848, "looping_bgm_id": 0xE830, "bgm_volume_pct": 0xE834,
 	"voice_volume_pct": 0xE838, "se_volume_pct": 0xE844, "active_env_id": 0xE850,
-	"env_volume_pct": 0xE854, "rain_volume_pct": 0xE86C,
+	"env_volume_pct": 0xE854, "rain_audio_id": 0xE868, "rain_volume_pct": 0xE86C,
 }
 const CHANNEL_PAIRS := {
 	"pending_voice_pair": 0xE83C, "pending_se_pair": 0xE848,
@@ -274,8 +274,8 @@ static func build_slot(
 	snap_a[0xDB0] = 1 if bool(extra.get("halted", false)) else 0
 
 	var bg_id := int(extra.get("bg_id", -1))
+	snap_a.encode_s32(0x13B8, int(extra.get("place_id", 2 if bg_id != -1 else 0)))
 	if bg_id != -1:
-		snap_a.encode_s32(0x13B8, 2)
 		snap_a.encode_s32(0x13BC, _native_background(bg_id))
 		snap_a.encode_s32(0x13C0, _native_background(bg_id))
 	if extra.has("map_enabled"):
@@ -286,7 +286,6 @@ static func build_slot(
 			return PackedByteArray()
 		snap_a[0] = ResumeKind.MAP
 		snap_a[0xDB1] = 1
-		snap_a.encode_s32(0x13B8, place)
 		# 405524: original stage time variant, independent of place.
 		var period := 2 if hour < 6 or hour >= 19 else 3 if hour < 10 else 1 if hour >= 17 else 0
 		snap_a.encode_s32(0x950, period)

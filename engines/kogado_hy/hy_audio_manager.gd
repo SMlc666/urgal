@@ -1,7 +1,7 @@
 class_name HyAudioManager
 extends Node
 
-## Kogado Hy 4-Channel Audio Subsystem (BGM, SE, Voice, Env + 8-voice Keysound Pool).
+## Kogado Hy Audio Subsystem (BGM, SE, Voice, Env, Rain + 8-voice Keysound Pool).
 ## Decodes OKI MSM6258 (ADP1), Linear PCM RIFF WAVE (0x0001), and Microsoft ADPCM
 ## RIFF WAVE (0x0002) directly into Godot AudioStreamWAV.
 ## Title-specific SE/Voice archive naming is delegated to HyTitleProfile.
@@ -45,6 +45,12 @@ var bgm_player: AudioStreamPlayer = null
 var voice_player: AudioStreamPlayer = null
 var se_player: AudioStreamPlayer = null
 var env_player: AudioStreamPlayer = null
+var rain_player: AudioStreamPlayer = null
+var rain_id := -1
+var _rain_gain := 100
+var _rain_target := 100
+var _rain_ticks := 0.0
+var _rain_stopping := false
 var video_player: AudioStreamPlayer = null
 var _video_playback: AudioStreamGeneratorPlayback = null
 var keysound_pool: Array[AudioStreamPlayer] = []
@@ -81,6 +87,10 @@ func _ensure_players() -> void:
 	env_player = AudioStreamPlayer.new()
 	env_player.name = "EnvPlayer"
 	add_child(env_player)
+
+	rain_player = AudioStreamPlayer.new()
+	rain_player.name = "RainPlayer"
+	add_child(rain_player)
 
 	video_player = AudioStreamPlayer.new()
 	video_player.name = "VideoAudioPlayer"
@@ -514,11 +524,95 @@ func stop_voice() -> void:
 		voice_player.stop()
 
 
+func set_rain_gain(master: int, pct: int) -> void:
+	_rain_target = clampi(int(master * pct / 100), 0, 100)
+
+
+func _apply_rain_gain() -> void:
+	# 40E4B8 returns hundredths of a decibel, not a linear percentage.
+	rain_player.volume_db = -100.0 if _rain_gain == 0 else (_rain_gain - 100) * 0.4
+
+
+func _process(delta: float) -> void:
+	if rain_id < 0:
+		return
+	_rain_ticks += delta * 30.0
+	var ticks := int(_rain_ticks)
+	_rain_ticks -= ticks
+	var target := 0 if _rain_stopping else _rain_target
+	# 41BA54..41BB60 moves by two percentage points per engine tick.
+	if ticks > 0 and _rain_gain != target:
+		_rain_gain = int(move_toward(_rain_gain, target, ticks * 2))
+		_apply_rain_gain()
+	if _rain_stopping and _rain_gain == 0:
+		stop_rain()
+
+
+func stop_rain() -> void:
+	if rain_player != null:
+		rain_player.stop()
+	rain_id = -1
+	_rain_stopping = false
+	_rain_ticks = 0.0
+
+
+func play_rain_pair(id: int) -> void:
+	if id < 0:
+		_rain_stopping = true
+		return
+	if id == rain_id and rain_player != null and rain_player.playing:
+		_rain_stopping = false
+		return
+	stop_rain()
+	if profile == null or vfs == null or codec == null:
+		return
+	var paths := profile.resolve_rain_pair(id)
+	if paths.size() != 2 or not vfs.exists(paths[0]) or not vfs.exists(paths[1]):
+		return
+	var wav := _rain_pair_stream(vfs.read_bytes(paths[0]), vfs.read_bytes(paths[1]))
+	if wav == null:
+		return
+	_ensure_players()
+	rain_id = id
+	_rain_gain = _rain_target
+	_apply_rain_gain()
+	rain_player.stream = wav
+	if rain_player.is_inside_tree():
+		rain_player.play()
+
+
+func _rain_pair_stream(left: PackedByteArray, right: PackedByteArray) -> AudioStreamWAV:
+	# 418B70 requires two mono ADP1 sources. Keep them sample-aligned in
+	# one stereo stream; this is not DirectSound 3D listener emulation.
+	for raw in [left, right]:
+		if raw.size() <= 16 or raw.slice(0, 4).get_string_from_ascii() != "ADP1" or raw.decode_u32(12) != 1:
+			return null
+		if raw.decode_u32(4) != (raw.size() - 16) * 2 or raw.decode_u32(8) != 44100:
+			return null
+	if left.size() != right.size():
+		return null
+	var l: PackedByteArray = codec.call("decode_adp1_pcm", left)
+	var r: PackedByteArray = codec.call("decode_adp1_pcm", right)
+	var frames := left.decode_u32(4)
+	if l.size() != frames * 2 or r.size() != frames * 2:
+		return null
+	var pcm := PackedByteArray()
+	pcm.resize(frames * 4)
+	for i in range(frames):
+		pcm.encode_s16(i * 4, l.decode_s16(i * 2))
+		pcm.encode_s16(i * 4 + 2, r.decode_s16(i * 2))
+	var wav := UrgalMediaDecoder.decode_pcm_to_wav(pcm, 44100, 2)
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	wav.loop_end = frames
+	return wav
+
+
 func stop_all() -> void:
 	stop_bgm()
 	stop_se()
 	stop_voice()
 	stop_env()
+	stop_rain()
 	stop_video_audio_stream()
 
 

@@ -37,19 +37,19 @@ Evidenced by the 7 SR title units (`srdata.c`, `srfunc_sreffect.c`, `vm_opcodes.
 
 | Opcode | `SR.exe` VA | Verified Semantics | Status |
 |---|---|---|---|
-| `0x76` / `0x77` | `0x00426a00` / `0x00426a1c` | `SET_PLACE_ID(id)` / `GET_PLACE_ID()` | **PORTED** |
+| `0x76` / `0x77` | `0x00426a00` / `0x00426a1c` | `SET_PLACE_ID(0..5)` / `GET_PLACE_ID()` | **PORTED** |
 | `0x79` | `0x00426c50` | `ENDING_TRIGGER` (`func_0x0043715c(AvgUnit)`) | **PORTED** |
 | `0x7A` | `0x00426c68` | `PLAY_MOVIE(id)` (`DAT_005ee874 = pop(); func_0x00437170`) | **PORTED** |
 | `0x7B` | `0x00426c94` | `RETURN_TO_TITLE` (`DAT_005e0da4 = 1`) | **PORTED** |
 | `0x7C` | `0x00426c9c` | `MUSICU_START(val)` (`song = val % 100`, `mode = val / 100`, wait mode 4) | **PORTED** |
 | `0x7D` / `0x7E` / `0x7F` | `0x00426cd4`–`0x00426cfc` | `MAP_DISABLE_ALL` / `MAP_ENABLE_ALL` / `MAP_SET(idx, bool)` (`DAT_005ee864[0..15]`) | **PORTED** |
 | `0x81` / `0x82` | `0x00426d54` / `0x00426d7c` | `ADD_DAYS(n)` / `ADD_MINUTES(n)` + HUD refresh | **PORTED** |
-| `0x83` | `0x00426da4` | `SET_RAIN_VOL_PCT(0..100)` (`DAT_005ee860`) | **VM state; rain audio pending** |
+| `0x83` | `0x00426da4` | `SET_RAIN_VOL_PCT(0..100)` (`DAT_005ee860`) | **Dedicated stereo rain pair; no 3D listener emulation** |
 | `0x84` / `0x85` | `0x00426dcc` / `0x00426e30` | `CHARA_SHIFT_RIGHT` / `CHARA_SHIFT_LEFT` (3-slot animated shift) | **PORTED** |
 | `0x86`–`0x89` | `0x00426e9c`–`0x00426f38` | `SCREEN_FX1_ON/OFF` (`DAT_005e13d6`) / `SCREEN_FX2_ON/OFF` (`DAT_005e13d7`) | **PORTED (State + Signal)** |
 | `0x8A`–`0x8F` | `0x00426f6c`–`0x00427080` | `BGM_LOOP` / `BGM_STOP` / `BGM_ONCE` / `BGM_STOP` / `ENV_PLAY` / `ENV_STOP` | **Channel routing; transitions pending** |
 | `0x90` | `0x0042709c` | `UNLOCK_BGM(1..20)` (`SRSys.sav[0x3458 + id] = 1`) | **PORTED** |
-| `0x91`–`0x98` | `0x004270b8`–`0x00427294` | Rain intensity (`0..255`) & 4-tier (`0..3` × `50`) get/set/add/sub/step-up/step-down | **PORTED** |
+| `0x91`–`0x98` | `0x004270b8`–`0x00427294` | Rain intensity (`0..255`) & 5 tiers (read `0..4`; direct tier write `0..3` × `50`) | **PORTED** |
 
 ---
 
@@ -148,7 +148,7 @@ instead reaches `00418b60`; the scaled field is consumed at `00418dcd`
 for `rain%02dL.adp` / `rain%02dR.adp`. `0x45` sets a text timing parameter
 used at `00427549`, not the voice ID. Pending signed pairs from `0x4D/57/5B`
 are passed through once. This does **not** establish spatial mixing, transition
-timing, voice skip policy, or a working dedicated rain audio player.
+timing or voice skip policy.
 
 ### Source placement (native request, not a speaker simulation)
 
@@ -202,3 +202,30 @@ the story route through the first rhythm chart. The import tests use
 reconstructed native slots rather than slots saved by the original
 Windows executable; they do not establish full cross-executable save
 compatibility.
+
+### Dedicated rain audio
+
+`427A2C` runs after stage commit (`427920`) and intensity writes, not on
+`0x76` alone. Only place 2 selects a pair. `405940` caps intensity / 50 at
+4; backgrounds 1000–1997 add 5, while suffixes 998/999 retain the previous
+bank only when already selected. `+E868` stores the zero-based ID, -1 off.
+`418C4B` adds one for the resource name. Opening scr0001 commits 2360 and
+1585, selecting rain03 then rain08 at intensity 100.
+
+All ten SR.pak pairs are ADP1, mono 44100 Hz. `418B70` requires both L and
+R, not the unsuffixed stereo sibling. The port interleaves the decoded pair
+for synchronized stereo playback, not the original DirectSound 3D positions.
+`418DCD` and `41BA54` use VolumeRear × script gain / 100; the update moves
+two points per tick toward the target, then `40E4B8` converts to hundredths
+of a dB. Tests check the target and tick law, not wall-clock or speaker parity.
+
+### Original script opcode inventory
+
+The private suite checks instruction widths and top-level VM dispatch cases
+for every encoded operation in the 185 original scripts. The current resource
+set contains 187 functions, 272,022 encoded instructions, and 95 distinct
+opcodes, all with dispatch cases. Its bounded runtime smoke executed 138,260
+instructions without reaching the unknown-opcode handler. This measures
+coverage of the dispatch table, not original-equivalent behavior for every
+case. The playthrough and individual behavioral fixtures measure different
+things and should not be replaced by this inventory.
