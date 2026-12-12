@@ -332,12 +332,24 @@ static func parse_slot(codec: Object, blob: PackedByteArray) -> Dictionary:
 	if base < 0 or depth < base or depth > STACK_LIMIT or count < 0 or count > FRAME_LIMIT:
 		return {"ok": false}
 	var choices := PackedStringArray()
-	if raw[0] == ResumeKind.CHOICE:
+	var map_enabled: Array[bool] = []
+	if raw[0] in [ResumeKind.CHOICE, ResumeKind.MAP]:
 		# 4BFA30 writes a 24-bit compressed length. range_decode otherwise
 		# supplies zeros after EOF and can return a full-size truncated slot.
 		var n := blob.size()
 		if (blob[n - 3] << 16 | blob[n - 2] << 8 | blob[n - 1]) != n - 4 or raw[0xDB1] > 1:
 			return {"ok": false}
+	if raw[0] == ResumeKind.MAP:
+		# 405904/405914: caller's 76/77 register, not the requested map tag.
+		if raw.decode_s32(0x13B8) < 0 or raw.decode_s32(0x13B8) > 5:
+			return {"ok": false}
+		# 426CD4..426D28 write 16 independent booleans, even for the
+		# six tags with no corresponding button. Keep the raw projection.
+		for i in range(16):
+			if raw[0xE870 + i] > 1:
+				return {"ok": false}
+			map_enabled.append(raw[0xE870 + i] != 0)
+	elif raw[0] == ResumeKind.CHOICE:
 		# 406940 / 435684: four independent, NUL-terminated CP932 rows.
 		for i in range(4):
 			var start := 0xE75C + 53 * i
@@ -385,7 +397,7 @@ static func parse_slot(codec: Object, blob: PackedByteArray) -> Dictionary:
 		channels[key] = Vector2i(raw.decode_s32(offset), raw.decode_s32(offset + 4))
 	return {
 		"ok": true, "channels": channels,
-		"choices": choices,
+		"choices": choices, "map_enabled": map_enabled, "place_id": raw.decode_s32(0x13B8),
 		"resume_kind": raw[0], "pending_result": raw[0xDB1] != 0,
 		"raw_size": raw.size(),
 		"compressed_size": blob.size() - 4,

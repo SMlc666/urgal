@@ -38,18 +38,45 @@ func _initialize() -> void:
 		vm.pc = sample[1]
 		vm.flags.fill(0)
 		vm.flags[72] = 1
-		vm.place_id = 44
+		vm.place_id = 4
 		vm.ret_reg = 73
 		vm.run_steps(80, false, false)
 		var saved_pc := vm.pc
 		check(vm.event_log.back().get("mask", 0) == 1 << 9, "map event preserved tag 9")
 		check(p.app_state == p.AppState.MAP_SELECT and vm.waiting_map and vm.effective_map_mask() == 1 << 9 and vm.stack.is_empty(), "script %d only tag 9" % sample[0])
-		check(p.handle_logical_click(Vector2i(112, 434)) == "map_none" and vm.waiting_map and vm.pc == saved_pc, "disabled pin stays pending")
-		var pt := Vector2i(539, 117)
-		p.handle_logical_move(pt)
-		check(p.map_hovered_place == 9 and p.handle_logical_click(pt) == "map_place_9" and p.app_state == p.AppState.AVG, "actual pin 9 hover and click")
-		check(vm.pc == saved_pc + 6 and vm.ret_reg == 9 and vm.place_id == 44 and vm.stack.is_empty() and not vm.waiting_map, "caller consumed raw tag 9")
+		# Reconstruct native bytes at the real post-MAP PC before submitting.
+		# This is not a save produced by SR.exe or the Urgal writer.
+		var slot := HySaveFormat.build_slot(p.engine.codec, 11, 1, 10, 0, 100, vm.script_id, saved_pc, {72: 1}, {
+			"script_checksum": vm.script_checksum, "ret_reg": vm.ret_reg,
+			"bg_id": vm.active_bg, "pending_bg": vm.pending_bg, "chars": vm.active_chars,
+			"pending_chars": vm.pending_chars})
+		var raw: PackedByteArray = p.engine.codec.call("range_decode", slot.slice(4), HySaveFormat.SLOT_RAW_SIZE)
+		raw[0] = 3
+		raw[0xdb1] = 1
+		raw.encode_s32(0x13b8, 4)
+		for tag in range(16):
+			raw[0xe870 + tag] = int(vm.map_enabled[tag])
+		var blob := "SR10".to_ascii_buffer()
+		blob.append_array(p.engine.codec.call("range_encode", raw))
+		answer(vm, saved_pc)
+		var loaded := p.saves.write_bytes_atomic("SR00.sav", blob) == OK and p.load_slot(0)
+		check(loaded and p.engine.vm != vm and p.engine.vm.pc == saved_pc and p.engine.vm.event_log.is_empty()
+			and p.engine.vm.map_enabled == vm.map_enabled and p.engine.vm.waiting_map and p.engine.vm.ret_reg == 73, "native reconstruction, no MAP replay")
+		if not loaded:
+			continue
+		answer(p.engine.vm, saved_pc)
+	for name in p.saves.list_files():
+		DirAccess.remove_absolute(p.saves.get_file_path(name))
+	DirAccess.remove_absolute(p.saves.get_game_dir())
 	p.framebuffer.free()
 	p.audio_mgr.free()
 	p.free()
 	quit(1 if failures else 0)
+
+
+func answer(vm: SR01ScriptVM, saved_pc: int) -> void:
+	check(p.handle_logical_click(Vector2i(112, 434)) == "map_none" and vm.waiting_map and vm.pc == saved_pc, "disabled pin stays pending")
+	var pt := Vector2i(539, 117)
+	p.handle_logical_move(pt)
+	check(p.map_hovered_place == 9 and p.handle_logical_click(pt) == "map_place_9" and p.app_state == p.AppState.AVG, "actual pin 9 hover and click")
+	check(vm.pc == saved_pc + 6 and vm.ret_reg == 9 and vm.place_id == 4 and vm.stack.is_empty() and not vm.waiting_map, "caller consumed raw tag 9")

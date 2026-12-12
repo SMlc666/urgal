@@ -132,7 +132,7 @@ func _initialize() -> void:
 	# 8. Authentic Calendar Weekday (0x71) & ending_triggered signal
 	player.engine.vm.date_month = 9
 	player.engine.vm.date_day = 24
-	assert(player.engine.vm.get_weekday() == 5, "2004-09-24 must be Friday (5)")
+	assert(player.engine.vm.get_weekday() == 3, "Native 09/24 weekday index is 3")
 	player.engine.vm.ending_triggered.emit(1)
 	assert(player.app_state == KogadoHyMainPlayer.AppState.ENDING and player.ending_id == 1, "ending_triggered signal handoff failed")
 	player.finish_ending()

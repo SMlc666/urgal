@@ -1,0 +1,131 @@
+extends SceneTree
+## Asset-free native MAP import: fabricated SR10 bytes, no Urgal companion.
+class Player extends KogadoHyMainPlayer:
+	var draws := 0
+	func _render_current_state() -> void:
+		if app_state == AppState.MAP_SELECT:
+			draws += 1
+			super._render_current_state()
+
+
+class Source extends RefCounted:
+	var has_pin := false
+
+	func has_entry(path: String) -> bool:
+		return path == "scr0001" or (has_pin and path == "MapPoint")
+
+	func read_entry(path: String) -> PackedByteArray:
+		if path == "MapPoint":
+			return UrgalSurface.new(30, 120, Color.RED).image.save_png_to_buffer()
+		var data := PackedByteArray()
+		data.resize(66)
+		data.encode_u32(0, 0x31305253)
+		data.encode_u32(8, 1)
+		data.encode_u32(12, 0x13579bdf)
+		data.encode_u32(28, 52)
+		data.encode_u32(36, 1)
+		data.encode_u16(56, 2)
+		data[64] = 65
+		# MAP, DUP, SET_RET, POP, GET_RET, GET_PLACE, WAIT.
+		# An immediate ending in 80 00 is not another MAP.
+		var ops := PackedByteArray([0x80, 0, 8, 0, 0x2a, 0, 2, 0, 0x2b, 0, 0x77, 0, 0x49, 0,
+			1, 0, 0, 0, 0x80, 0, 0x49, 0])
+		data.encode_u32(32, 14 + ops.size())
+		data.encode_u32(52, 14 + ops.size())
+		data.encode_u32(60, ops.size())
+		data.append_array(ops)
+		return data
+
+
+var failures := 0
+var p := Player.new()
+
+
+func check(ok: bool, label: String) -> void:
+	print("[", "PASS" if ok else "FAIL", "] ", label)
+	if not ok:
+		failures += 1
+
+
+func encode(raw: PackedByteArray) -> PackedByteArray:
+	var blob := "SR10".to_ascii_buffer()
+	blob.append_array(p.engine.codec.call("range_encode", raw))
+	return blob
+
+
+func rejected(blob: PackedByteArray, label: String) -> void:
+	var old := p.engine.vm
+	var state := p.app_state
+	var draws := p.draws
+	var pos := old.pc
+	check(p.saves.write_bytes_atomic("SR01.sav", blob) == OK and not p.load_slot(1)
+		and p.engine.vm == old and old.pc == pos and p.app_state == state and p.draws == draws, label)
+
+
+func _initialize() -> void:
+	var source := Source.new()
+	p.vfs.mount_provider("Script", source)
+	p.vfs.mount_provider("SR", source)
+	p.saves.configure("hy_native_map_%d" % OS.get_process_id(), "user://regression")
+	p.engine.bind_core(p.vfs, p.clock, null, p.input_bus, p.saves)
+	p.engine.codec = ClassDB.instantiate("UrgalHyCodec")
+	p.engine.vm = SR01ScriptVM.new()
+	p.framebuffer = UrgalFramebuffer.new()
+	p.framebuffer.configure(640, 480)
+	p.surface_renderer.configure(p.vfs, p.framebuffer)
+	p.extra_ui_renderer.configure(p.surface_renderer)
+	var base := HySaveFormat.build_slot(p.engine.codec, 11, 1, 10, 0, 100, 1, 16, {}, {
+		"script_checksum": 0x13579bdf, "stack": [37], "ret_reg": 73,
+		"bg_id": 42, "pending_bg": 55, "chars": [1, 2, 3], "pending_chars": [4, 5, 6],
+		"novel_mode": true, "message_visible": true})
+	var raw: PackedByteArray = p.engine.codec.call("range_decode", base.slice(4), HySaveFormat.SLOT_RAW_SIZE)
+	raw[0] = 3
+	raw[0xdb1] = 1
+	raw.encode_s32(0x13b8, 4)
+	raw[0xe879] = 1
+	raw[0xe87f] = 1
+	var blob := encode(raw)
+	rejected(blob, "missing MapPoint refuses unusable panel")
+	source.has_pin = true
+	var bad := blob.duplicate()
+	bad[0] = 0
+	rejected(bad, "wrong magic")
+	rejected(blob.slice(0, blob.size() - 1), "truncated payload")
+	for pair in [[0xdb1, 0], [0xdb1, 2], [0xdb0, 1], [0xda8, 1], [0xdac, 18], [0xdac, 34],
+			[0xe87f, 2], [0x13b8, 6], [0, 4]]:
+		bad = raw.duplicate()
+		bad[pair[0]] = pair[1]
+		rejected(encode(bad), "reject %04x=%d" % pair)
+	bad = raw.duplicate()
+	bad.encode_s32(0xda0, 256)
+	rejected(encode(bad), "no answer cell")
+	p.map_hovered_place = 5
+	p.map_selected_place = 6
+	var loaded := p.saves.write_bytes_atomic("SR00.sav", blob) == OK and p.load_slot(0)
+	check(loaded, "restore pending native map")
+	if loaded:
+		var vm := p.engine.vm
+		check(p.draws == 1 and p.app_state == p.AppState.MAP_SELECT and p.map_hovered_place == -1
+			and p.map_selected_place == -1 and vm.waiting_map and not vm.waiting_click and not vm.waiting_choice, "enter map once with no stale cursor")
+		check(vm.pc == 16 and vm.event_log.is_empty() and vm.stack == [37] and vm.ret_reg == 73, "no opcode replay")
+		check(vm.map_enabled.size() == 16 and vm.map_enabled.count(true) == 2 and vm.map_enabled[9] and vm.map_enabled[15]
+			and vm.effective_map_mask() == 512, "raw reserved bytes preserved separately from effective mask")
+		check(vm.active_bg == 42 and vm.pending_bg == 55 and vm.active_chars == [1, 2, 3]
+			and vm.pending_chars == [4, 5, 6] and vm.message_visible and vm.novel_mode and vm.place_id == 4, "preserve caller stage and text mode")
+		check(p.save_slot(0) == ERR_UNAVAILABLE and p.saves.read_bytes("SR00.sav") == blob, "map writing still blocked")
+		rejected(encode(bad), "bad slot leaves loaded map pending")
+		check(p.handle_logical_click(Vector2i(112, 434)) == "map_none" and vm.waiting_map, "reject disabled zero")
+		check(p.handle_logical_click(Vector2i(539, 117)) == "map_place_9" and vm.waiting_click and vm.stack == [37, 9, 4]
+			and vm.ret_reg == 9 and not vm.waiting_map and p.app_state == p.AppState.AVG, "raw tag consumed once; GET_PLACE reads caller")
+		vm.submit_map_choice(9)
+		check(vm.stack == [37, 9, 4] and vm.active_bg == 42 and vm.pending_bg == 55, "stale answer cannot affect stage")
+		raw[0xe879] = 0
+		check(p.saves.write_bytes_atomic("SR00.sav", encode(raw)) == OK and p.load_slot(0)
+			and p.engine.vm.map_enabled[15] and not p.engine.vm.map_enabled[0] and p.engine.vm.effective_map_mask() == 1, "reserved-only native mask projects fallback zero")
+	for name in p.saves.list_files():
+		DirAccess.remove_absolute(p.saves.get_file_path(name))
+	DirAccess.remove_absolute(p.saves.get_game_dir())
+	p.framebuffer.free()
+	p.audio_mgr.free()
+	p.free()
+	quit(1 if failures else 0)
