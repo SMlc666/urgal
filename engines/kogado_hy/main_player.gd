@@ -42,6 +42,8 @@ var app_state: int = AppState.TITLE:
 			_map_pressed = -1
 		if app_state != value and app_state in [AppState.SAVE_MENU, AppState.LOAD_MENU]:
 			_cancel_save_scroll_drag()
+		if app_state == AppState.CONFIG_MENU and value != AppState.CONFIG_MENU:
+			_cancel_config_slider_drag()
 		app_state = value
 var _title_focused := true
 var _owns_title_mouse_mode := false
@@ -85,6 +87,7 @@ var save_hovered_id: String = ""
 var _save_scroll_dragging := false
 var save_slots_meta: Array[Dictionary] = []
 var cfg_hovered_id: String = ""
+var _config_slider_capture := ""
 var backlog_scroll: int = 0
 
 # Extra & Map UI state (Slice D: MapUnit, SongSelect, Album, MusicMode)
@@ -417,6 +420,7 @@ func open_config_menu(from_state: int = AppState.TITLE) -> void:
 		return
 	sys_return_state = from_state
 	avg_menu_open = false
+	_cancel_config_slider_drag()
 	cfg_hovered_id = ""
 	_map_config_before = config_state.to_dict() if from_state == AppState.MAP_SELECT else {}
 	app_state = AppState.CONFIG_MENU
@@ -805,13 +809,25 @@ func _input(event: InputEvent) -> void:
 		_handle_key(ke.keycode)
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
-		if _save_scroll_dragging and (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
-			_cancel_save_scroll_drag()
-			_render_current_state()
+		if (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
+			var canceled_scroll := _cancel_save_scroll_drag()
+			if _cancel_config_slider_drag() or canceled_scroll:
+				_render_current_state()
 		handle_logical_move(framebuffer.screen_to_logical(mm.position))
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		var pos := Vector2i(-1, -1) if mb.canceled else framebuffer.screen_to_logical(mb.position)
+		if app_state == AppState.CONFIG_MENU:
+			if mb.button_index == MOUSE_BUTTON_LEFT:
+				if not _config_slider_capture.is_empty():
+					if mb.canceled or not mb.pressed:
+						_cancel_config_slider_drag()
+						_render_current_state()
+					return # Release can't trigger another slider or button.
+				if mb.pressed and not mb.canceled and _start_config_slider_drag(pos):
+					return
+			elif not _config_slider_capture.is_empty() and mb.button_index != MOUSE_BUTTON_RIGHT:
+				return
 		if _in_slot_picker() and mb.button_index == MOUSE_BUTTON_LEFT and _save_scroll_dragging:
 			if mb.canceled or not mb.pressed:
 				_cancel_save_scroll_drag()
@@ -876,7 +892,8 @@ func _notification(what: int) -> void:
 		NOTIFICATION_WM_WINDOW_FOCUS_IN:
 			_title_focused = true
 		NOTIFICATION_WM_WINDOW_FOCUS_OUT:
-			if _cancel_save_scroll_drag():
+			var canceled_scroll := _cancel_save_scroll_drag()
+			if _cancel_config_slider_drag() or canceled_scroll:
 				_render_current_state()
 			if app_state == AppState.MAP_EXIT:
 				_map_exit_button(Vector2i(-1, -1), false)
@@ -887,6 +904,7 @@ func _notification(what: int) -> void:
 			_hide_title_cursor()
 		NOTIFICATION_WM_MOUSE_EXIT, NOTIFICATION_EXIT_TREE:
 			var was_dragging := _cancel_save_scroll_drag()
+			was_dragging = _cancel_config_slider_drag() or was_dragging
 			if was_dragging and what == NOTIFICATION_WM_MOUSE_EXIT:
 				_render_current_state()
 			_cancel_title_press()
@@ -894,6 +912,7 @@ func _notification(what: int) -> void:
 		NOTIFICATION_VISIBILITY_CHANGED:
 			if not is_visible_in_tree():
 				_cancel_save_scroll_drag()
+				_cancel_config_slider_drag()
 				_cancel_title_press()
 				_hide_title_cursor()
 
@@ -958,7 +977,43 @@ func _update_save_scroll_drag(pos: Vector2i) -> void:
 		_render_current_state()
 
 
+func _cancel_config_slider_drag() -> bool:
+	if _config_slider_capture.is_empty():
+		return false
+	_config_slider_capture = ""
+	cfg_hovered_id = ""
+	return true
+
+
+func _start_config_slider_drag(pos: Vector2i) -> bool:
+	var hit := system_ui_renderer.hit_test_config(pos)
+	if hit.get("type") != "slider_set":
+		return false
+	# THyRGBPanel MouseDown captures the originating control (4D87C8);
+	# 4D82E4 translates held movement into that panel's coordinates.
+	_config_slider_capture = String(hit["id"])
+	_update_config_slider_drag(pos)
+	return true
+
+
+func _update_config_slider_drag(pos: Vector2i) -> void:
+	if pos.x < 0 or pos.y < 0:
+		return
+	var sid := _config_slider_capture
+	var val := system_ui_renderer.config_slider_value_at(sid, pos.x)
+	var changed := val >= 0 and val != config_state.get_slider_value(sid)
+	if changed:
+		config_state.set_slider_value(sid, val)
+		apply_config()
+	if changed or cfg_hovered_id != sid:
+		cfg_hovered_id = sid
+		_render_current_state()
+
+
 func handle_logical_move(logical_pos: Vector2i) -> void:
+	if not _config_slider_capture.is_empty():
+		_update_config_slider_drag(logical_pos)
+		return
 	if _save_scroll_dragging:
 		_update_save_scroll_drag(logical_pos)
 		return
@@ -1184,7 +1239,11 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 		if button == MOUSE_BUTTON_RIGHT:
 			close_system_screen()
 			return "cfg_exit"
+		if not _config_slider_capture.is_empty():
+			return ""
 		var h := system_ui_renderer.hit_test_config(logical_pos)
+		if button != MOUSE_BUTTON_LEFT and h.get("type") in ["slider_set", "slider_step"]:
+			return ""
 		match String(h.get("type", "")):
 			"button":
 				var grp := String(h.get("group", ""))
@@ -1818,10 +1877,10 @@ func _on_vm_audio(cmd: String, args: Array) -> void:
 				var bgm_id := int(args[0])
 				var bgm_path := _bgm_path(bgm_id)
 				var looped := bool(args[1]) if args.size() > 1 else true
-				if audio_mgr.play_bgm_file_async(bgm_path, looped, Callable(), true):
+				if audio_mgr.play_vm_bgm(bgm_path, looped, args.size() > 2 and bool(args[2])):
 					system_data.unlock_bgm(bgm_id)
 		"BGM_STOP":
-			audio_mgr.stop_bgm()
+			audio_mgr.stop_vm_bgm(not args.is_empty() and bool(args[0]))
 		"BGM_VOLUME", "VOICE_VOLUME", "SE_VOLUME", "ENV_VOLUME":
 			_apply_vm_channel_gains()
 		"RAIN_PAIR":

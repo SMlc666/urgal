@@ -76,6 +76,8 @@ var _bgm_gain := 100
 var _bgm_target := 100
 var _bgm_ticks := 0.0
 var _ordinary_bgm_linear := 1.0
+var _fading_bgm: AudioStreamPlayer
+var _fading_gain := 0
 
 
 func _ensure_players() -> void:
@@ -84,6 +86,9 @@ func _ensure_players() -> void:
 	bgm_player = AudioStreamPlayer.new()
 	bgm_player.name = "BGMPlayer"
 	add_child(bgm_player)
+	_fading_bgm = AudioStreamPlayer.new()
+	_fading_bgm.name = "BGMPlayerB"
+	add_child(_fading_bgm)
 
 	voice_player = AudioStreamPlayer.new()
 	voice_player.name = "VoicePlayer"
@@ -355,7 +360,10 @@ func set_bgm_gain(master: int, pct: int) -> void:
 
 
 func _begin_bgm_gain(vm_owned: bool) -> void:
-	_bgm_ticks = 0.0
+	if not vm_owned:
+		_release_fading_bgm()
+	if _fading_gain == 0:
+		_bgm_ticks = 0.0
 	if vm_owned:
 		_bgm_gain = _bgm_target # 417670: new streams start at target, no fade-in.
 		bgm_player.volume_db = _native_gain_db(_bgm_gain)
@@ -367,6 +375,42 @@ func _begin_bgm_gain(vm_owned: bool) -> void:
 static func _native_gain_db(gain: int) -> float:
 	# 40E4B8: hundredths of a decibel, not a linear percentage.
 	return -100.0 if gain <= 0 else (gain - 100) * 0.4
+
+
+func _release_fading_bgm() -> void:
+	if _fading_gain > 0:
+		_fading_bgm.stop()
+		_fading_bgm.stream = null
+		_fading_gain = 0
+
+
+func stop_vm_bgm(fade: bool) -> void:
+	# 41782C: an empty current slot leaves the outgoing channel alone.
+	_async_generation += 1
+	if not _vm_bgm:
+		return
+	_release_fading_bgm()
+	if fade and _bgm_gain > 0 and bgm_player.playing:
+		# Swap actual players, not streams: no restart or seek on the old loop.
+		var spare := _fading_bgm
+		_fading_bgm = bgm_player
+		bgm_player = spare
+		_fading_gain = _bgm_gain
+	else:
+		bgm_player.stop()
+		bgm_player.stream = null
+	_vm_bgm = false
+	bgm_player.volume_linear = _ordinary_bgm_linear
+
+
+func play_vm_bgm(path: String, loop: bool, fade: bool) -> bool:
+	# 417670: SR resolves track n to TrackNN.bgm. Repeating the same
+	# track and loop flag leaves playback and any existing tail untouched.
+	if _vm_bgm and path == last_bgm_path and bgm_player.stream is AudioStreamWAV:
+		if (bgm_player.stream.loop_mode == AudioStreamWAV.LOOP_FORWARD) == loop:
+			return true
+	stop_vm_bgm(fade)
+	return play_bgm_file_async(path, loop, Callable(), true)
 
 
 func play_bgm_file(path: String, loop: bool = true, max_bytes: int = -1, vm_owned: bool = false) -> AudioStreamWAV:
@@ -576,14 +620,21 @@ func _apply_rain_gain() -> void:
 
 
 func _process(delta: float) -> void:
-	if _vm_bgm:
+	if _vm_bgm or _fading_gain > 0:
 		# 41B72F..41B7C7: current channel moves by 2 points per tick.
 		_bgm_ticks += delta * 30.0
 		var elapsed := int(_bgm_ticks)
 		_bgm_ticks -= elapsed
-		if elapsed > 0 and _bgm_gain != _bgm_target:
+		if _vm_bgm and elapsed > 0 and _bgm_gain != _bgm_target:
 			_bgm_gain = int(move_toward(_bgm_gain, _bgm_target, elapsed * 2))
 			bgm_player.volume_db = _native_gain_db(_bgm_gain)
+		# 41B7C7..41B85F: one independent outgoing channel, never a fade-in.
+		if _fading_gain > 0:
+			if not _fading_bgm.playing or _fading_gain <= elapsed * 2:
+				_release_fading_bgm()
+			else:
+				_fading_gain -= elapsed * 2
+				_fading_bgm.volume_db = _native_gain_db(_fading_gain)
 	if rain_id < 0:
 		return
 	_rain_ticks += delta * 30.0

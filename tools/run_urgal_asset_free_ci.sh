@@ -43,6 +43,7 @@ for test in \
     tests/kogado_hy/test_hy_rhythm_result.gd \
     tests/kogado_hy/test_hy_reveal_wait.gd \
     tests/kogado_hy/test_hy_config_auto_delay.gd \
+    tests/kogado_hy/test_hy_config_drag.gd \
     tests/kogado_hy/test_hy_dispatch_override.gd \
     tests/kogado_hy/test_hy_weekday.gd \
     tests/kogado_hy/test_hy_place_label.gd \

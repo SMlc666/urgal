@@ -245,10 +245,22 @@ func hit_test_config(logical_pos: Vector2i) -> Dictionary:
 		if Rect2i(x1 + 3, cy - 7, 13, 14).has_point(logical_pos):
 			return {"type": "slider_step", "id": sid, "delta": 5}
 		if Rect2i(x0, cy - 7, x1 - x0 + 1, 14).has_point(logical_pos):
-			var t := clampf(float(logical_pos.x - x0) / float(maxi(1, x1 - x0)), 0.0, 1.0)
-			var val := int(round(lerpf(float(sl["min"]), float(sl["max"]), t)))
-			return {"type": "slider_set", "id": sid, "value": val}
+			return {"type": "slider_set", "id": sid, "value": _config_value_at(sl, logical_pos.x)}
 	return {"type": "none"}
+
+
+func config_slider_value_at(id: String, logical_x: int) -> int:
+	for slider in HyOriginalLayout.CFG_SLIDERS:
+		if slider["id"] == id:
+			return _config_value_at(slider, logical_x)
+	return -1
+
+
+func _config_value_at(slider: Dictionary, logical_x: int) -> int:
+	var x0 := int(slider["x0"])
+	var x1 := int(slider["x1"])
+	var normalized := clampf(float(logical_x - x0) / float(maxi(1, x1 - x0)), 0.0, 1.0)
+	return int(round(lerpf(float(slider["min"]), float(slider["max"]), normalized)))
 
 
 # ==============================================================================

@@ -47,7 +47,7 @@ Evidenced by the 7 SR title units (`srdata.c`, `srfunc_sreffect.c`, `vm_opcodes.
 | `0x83` | `0x00426da4` | `SET_RAIN_VOL_PCT(0..100)` (`DAT_005ee860`) | **Dedicated stereo rain pair; no 3D listener emulation** |
 | `0x84` / `0x85` | `0x00426dcc` / `0x00426e30` | `CHARA_SHIFT_RIGHT` / `CHARA_SHIFT_LEFT` (3-slot animated shift) | **PORTED** |
 | `0x86`–`0x89` | `0x00426e9c`–`0x00426f38` | `SCREEN_FX1_ON/OFF` (`DAT_005e13d6`) / `SCREEN_FX2_ON/OFF` (`DAT_005e13d7`) | **PORTED (State + Signal)** |
-| `0x8A`–`0x8F` | `0x00426f6c`–`0x00427080` | `BGM_LOOP` / `BGM_STOP` / `BGM_ONCE` / `BGM_STOP` / `ENV_PLAY` / `ENV_STOP` | **Channel routing; transitions pending** |
+| `0x8A`–`0x8F` | `0x00426f6c`–`0x00427080` | `BGM_LOOP` / `BGM_STOP` / `BGM_ONCE` / `BGM_STOP` / `ENV_PLAY` / `ENV_STOP` | **Channel routing and BGM outgoing slot; ENV transitions pending** |
 | `0x90` | `0x0042709c` | `UNLOCK_BGM(1..20)` (`SRSys.sav[0x3458 + id] = 1`) | **PORTED** |
 | `0x91`–`0x98` | `0x004270b8`–`0x00427294` | Rain intensity (`0..255`) & 5 tiers (read `0..4`; direct tier write `0..3` × `50`) | **PORTED** |
 
@@ -241,9 +241,20 @@ moves toward the target by two points per native tick; `40E4B8`
 maps 1–99 to (gain − 100) × 0.4 dB and zero to −100 dB. The port
 preserves separate title, music-selection, and rhythm playback paths.
 The private regression checks both original scr0002 gain sites and
-verifies that the same loop is playing through both ramps. The second
-native fading slot for track changes/stops and exact output timing are
-not claimed here.
+verifies that the same loop is playing through both ramps.
+
+### Outgoing BGM slot
+
+`4263BC/426408/426460/42649C` normalize the popped option to nonzero;
+`426F6C/426FA4/426FC0/426FEC` force it on. `417670/41782C` swap the
+current and outgoing players only when the current slot is occupied.
+An enabled transition retains the old player at its current positive
+gain, replacing any older tail. `41B7C7…41B85F` subtracts two points
+per tick and releases the outgoing stream at zero. A new track starts at
+target gain; an identical track and loop flag do not restart playback.
+Tests step original scr0001 (Track13) and scr0106 (Track19) instructions
+independently. This does not claim sample-exact output timing, persistence
+of fade progress, or that these two scripts execute consecutively.
 
 ### Auto-reading delay
 
