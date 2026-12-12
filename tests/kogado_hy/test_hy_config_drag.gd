@@ -62,6 +62,7 @@ func _case(game: String) -> void:
 		_check_authored_callbacks(p.engine.get_dfm_form("TConfigMenu"))
 	p.open_config_menu(p.AppState.TITLE)
 	var cfg := p.config_state
+	_check_percent_arrows(p)
 	for slider in SLIDERS:
 		var id := String(slider[0])
 		var center: Vector2 = slider[2]
@@ -121,6 +122,24 @@ func _case(game: String) -> void:
 	if not game.is_empty():
 		print("Original TConfigMenu has all nine drag callbacks; exercised with original panel assets")
 	p.free()
+
+
+func _check_percent_arrows(p: KogadoHyMainPlayer) -> void:
+	for slider in SLIDERS:
+		var id := String(slider[0])
+		if id in ["text_speed", "auto_delay"]:
+			continue
+		var center: Vector2 = slider[2]
+		var original := p.config_state.get_slider_value(id)
+		for direction in [-1, 1]:
+			var arrow := center + Vector2(66 * direction, 0)
+			for start in [0, 50, 100]:
+				p.config_state.set_slider_value(id, start)
+				_mouse(p, arrow, MOUSE_BUTTON_LEFT)
+				_mouse(p, arrow, MOUSE_BUTTON_LEFT, false)
+				_expect(p.config_state.get_slider_value(id) == clampi(start + direction, 0, 100)
+					and p._config_slider_capture.is_empty(), "%s arrow %d at %d is one bounded step" % [id, direction, start])
+		p.config_state.set_slider_value(id, original)
 
 
 func _check_authored_callbacks(form: Dictionary) -> void:
