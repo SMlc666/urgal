@@ -4,10 +4,10 @@ const Fixture := preload("res://tests/test_hy_map_resume.gd")
 
 class Player extends KogadoHyMainPlayer:
 	var fail_suffix := ""
-	func _write_checkpoint_file(fname: String, packed: PackedByteArray) -> Error:
-		if not fail_suffix.is_empty() and fname.ends_with(fail_suffix):
+	func _replace_checkpoint_file(tmp: String, path: String) -> Error:
+		if not fail_suffix.is_empty() and path.ends_with(fail_suffix):
 			return ERR_FILE_CANT_WRITE
-		return super._write_checkpoint_file(fname, packed)
+		return super._replace_checkpoint_file(tmp, path)
 
 
 var errors := 0
@@ -95,9 +95,10 @@ func _initialize() -> void:
 
 func probe(p: Player) -> void:
 	var file := "SR02.sav"
-	var raw := p.saves.read_bytes(file)
-	var side := p._companion_name(file, raw)
-	var original := p.saves.read_bytes(side)
+	var slot := p.saves.read_bytes(file)
+	var checkpoint := HySaveFormat.unpack_checkpoint(slot)
+	var raw: PackedByteArray = checkpoint.native_slot
+	var original: PackedByteArray = checkpoint.state
 	var bytes: PackedByteArray = p.engine.codec.call("range_decode", raw.slice(4), HySaveFormat.SLOT_RAW_SIZE)
 	check(bytes[0] == 3 and bytes[0xdb1] == 1 and bytes.decode_s32(0xdac) == 16
 		and bytes.decode_s32(0x13b8) == 4 and bytes.decode_s32(0x950) == 1
@@ -106,10 +107,9 @@ func probe(p: Player) -> void:
 	var meta := p.save_slots_meta[2]
 	check(meta.exists and meta.month == 11 and meta.day == 28 and meta.hour == 18 and meta.minute == 15 and meta.script_id == 1, "slot metadata")
 	p.engine.vm.ret_reg = 81
-	for suffix in [".urgal", ".sav"]:
-		p.fail_suffix = suffix
-		check(p.save_slot(2) != OK and p.saves.read_bytes(file) == raw and p.saves.read_bytes(side) == original
-			and DirAccess.get_files_at(ProjectSettings.globalize_path(p.saves.get_game_dir())).size() == 2, "failed %s preserves pair" % suffix)
+	p.fail_suffix = ".sav"
+	check(p.save_slot(2) != OK and p.saves.read_bytes(file) == slot
+		and DirAccess.get_files_at(ProjectSettings.globalize_path(p.saves.get_game_dir())).size() == 1, "failed write preserves single checkpoint")
 	p.fail_suffix = ""
 	var q := player()
 	var prior := q.engine.vm
@@ -117,10 +117,10 @@ func probe(p: Player) -> void:
 			["unset_bg", true], ["version", 2.0], ["str_vars", {0: 7}], ["place_id", 2], ["waiting_click", true], ["map_enabled", [false]], ["preview_visible", 1]]:
 		var invalid: Dictionary = bytes_to_var(original)
 		invalid[pair[0]] = pair[1]
-		check(q.saves.write_bytes_atomic(side, var_to_bytes(invalid)) == OK and not q.load_slot(2)
-			and q.engine.vm == prior and q.app_state == q.AppState.TITLE, "reject invalid companion %s transactionally" % pair[0])
-	var loaded := q.saves.write_bytes_atomic(side, original) == OK and q.load_slot(2)
-	check(loaded, "fresh player loads map pair")
+		check(q.saves.write_bytes_atomic(file, HySaveFormat.pack_checkpoint(raw, var_to_bytes(invalid))) == OK and not q.load_slot(2)
+			and q.engine.vm == prior and q.app_state == q.AppState.TITLE, "reject invalid embedded state %s transactionally" % pair[0])
+	var loaded := q.saves.write_bytes_atomic(file, slot) == OK and q.load_slot(2)
+	check(loaded, "fresh player loads map checkpoint")
 	if loaded:
 		var vm := q.engine.vm
 		check(q.map_hovered_place == 9 and q._map_pressed == -1 and q._map_preview.visible and q._map_preview.tag == 9
@@ -130,12 +130,21 @@ func probe(p: Player) -> void:
 		check(vm.pc == 16 and vm.event_log.is_empty() and vm.ret_reg == 73 and vm.stack == [37] and vm.waiting_map
 			and vm.flags[2] == 17 and vm.vars[110] == -76 and vm.str_vars[3] == "test" and vm.message_buffer == "paused", "native and port state without replay")
 		check(vm.active_bg == 42 and vm.pending_bg == 55 and vm.active_chars == [1, 2, 3] and vm.pending_chars == [4, 5, 6], "caller layers remain independent")
-		q.fail_suffix = ".urgal"
-		check(q.save_slot(2) != OK and q.saves.read_bytes(side) == original, "failed refresh with identical raw bytes preserves companion")
+		q.fail_suffix = ".sav"
+		check(q.save_slot(2) != OK and q.saves.read_bytes(file) == slot, "failed refresh with identical raw bytes preserves checkpoint")
 		q.fail_suffix = ""
-		check(q.save_slot(2) == OK and q.saves.read_bytes(file) == raw and q.saves.read_bytes(side) != original, "same native bytes refresh presentation atomically")
+		check(q.save_slot(2) == OK and HySaveFormat.unpack_checkpoint(q.saves.read_bytes(file)).native_slot == raw and q.saves.read_bytes(file) != slot, "same native bytes refresh presentation atomically")
 		check(q.handle_logical_click(Vector2i(539, 117)) == "map_place_9" and vm.stack == [37, 9, 4]
 			and not vm.submit_map_choice(9), "caller consumes exactly one raw answer")
+	# Recreate the legacy v2 pair. It carries ownership and the fractional
+	# preview tick, unlike a bare native MAP (which remains read-only).
+	var legacy := "SR05.sav"
+	var side := q._companion_name(legacy, raw)
+	check(q.saves.write_bytes_atomic(legacy, raw) == OK and q.saves.write_bytes_atomic(side, original) == OK
+		and q.load_slot(5) and q._map_preview.x == -144 and is_equal_approx(q._map_tick_accum, 0.5)
+		and q.saves.read_bytes(legacy) == raw and q.saves.read_bytes(side) == original, "legacy MAP read without migration")
+	check(q.save_slot(5) == OK and not q.saves.has_file(side) and q.load_slot(5)
+		and q._map_preview.x == -144 and is_equal_approx(q._map_tick_accum, 0.5), "legacy MAP becomes a portable checkpoint on save")
 	p.open_map_select()
 	check(p.save_slot(4) == ERR_UNAVAILABLE, "manually reopening a panel cannot authorize a checkpoint")
 	p.engine.vm.reset_execution()

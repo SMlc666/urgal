@@ -128,7 +128,7 @@ Explicit DFM-disabled/hidden entries are honored.
    - **PORTED & BINARY-VERIFIED**: Native snapshot loading checks two fields that can reject a saved game: `+0xDB0` (`DAT_005e0da4`) is the `halted` flag (`if (DAT_005e0da4 != 0) return 0;`), and `+0xDA8` (`DAT_005e0d9c`) is the 4-byte `scr%04d` header `+12` checksum (`0x306B85E3` for `scr0001`).
    - `HySaveFormat.build_slot()` populates active `+0x0000=1`, `+0x095C` scene alias, `+0x0DA8` header `+12` checksum, `+0x0DB0=0`, `+0x13B8` stage/char sentinels, `+0xE830..+0xE884` audio channels, and a **0 / 59,528 byte-diff** `SnapshotB` matching real `SR00.sav`.
    - **Bare slot text import only (Snapshot A)**: 406088/406198 and 43561A→436354 replay active CP932 rows at +0x14F1 (16 × 53 bytes, inclusive current index +0x1844). +0x13EC is pending reveal, not visible text. 405D90/405E58 use +0x14EC/+0x14F0 for the line ID/read marker; importing does not mark reads.
-   - 404D06, 4064AC/4064D0/4065FC and 4066E4/4067A0 establish the separate 1000 × 53-byte history at +0x184C (+0x1881 is physical row 1), inclusive head/tail +0xE754/+0xE758 modulo 1000. Reject bad bounds, unterminated or undecodable referenced rows. An initialized single empty cell adds no backlog entry. Imported rows precede live dialogue in the existing scroll UI and survive authored scene transitions until a fresh start; only a subsequent explicit Urgal save persists them in the optional digest-bound companion field, never in native row bytes.
+   - 404D06, 4064AC/4064D0/4065FC and 4066E4/4067A0 establish the separate 1000 × 53-byte history at +0x184C (+0x1881 is physical row 1), inclusive head/tail +0xE754/+0xE758 modulo 1000. Reject bad bounds, unterminated or undecodable referenced rows. An initialized single empty cell adds no backlog entry. Imported rows precede live dialogue in the existing scroll UI and survive authored scene transitions until a fresh start; only a subsequent explicit Urgal save persists them in the Urgal resume state, never in native row bytes.
    - **Remaining**: no proof of per-row speaker/voice IDs (426300→43654C consumes a transient voice ID; +0xE838 is volume). No voice replay, mid-reveal reconstruction, native text export or native 17-row layout parity. Tests use fabricated records and reconstructed post-MAP records with real scripts, not a Wine-produced save roundtrip.
 2. **Generic `TPF0` DFM Form Loader (`HyDfmLoader`, 19 `TPF0` forms in `SR.exe`)**:
    - **VERIFIED & PORTED**: Generic Borland Delphi `TPF0` binary stream parser (`scripts/hy_dfm_loader.gd`) integrated into `UrgalKogadoHyEngine.boot()`. Scans any `*.exe` in the game directory and extracts all 19 `SR.exe` forms (`TAlbumMenu`..`TTitleMenu`) with full `THyRGBPanel` / `THyRGBBtn` / `THyRGBNum` / `THyRGBText` component trees and absolute `Rect2i` coordinates.
@@ -206,9 +206,21 @@ Either wait submits one raw index to the next script instruction.
 Inconsistent snapshots and type-4 rhythm snapshots still leave the
 active VM unchanged.
 
-Urgal writes type-3 saves only from a trusted, stable map wait, and
-restores its own map state from a digest-bound companion. A recognized
-standalone native slot is loadable but is not rewritten by the port.
+Urgal writes type-3 checkpoints only from a trusted, stable map wait.
+New Urgal checkpoints keep the familiar `SR%02d.sav` slot name but use a
+versioned Urgal container (`URHY`) for the SR10 payload and Urgal-specific
+resume state together. Copy this one file to carry the slot to another Urgal
+profile with the matching game scripts. Despite the suffix, the container
+is not a save that the original executable can read. Shared unlocks and
+settings are managed separately; loading the slot does not roll them back.
+
+Existing SR10 slots with digest-matched `.urgal` companions still load;
+loading alone rewrites nothing. An explicit Urgal save replaces the slot
+with the new single-file checkpoint. Keep both files until then. With a
+bare native SR10 slot only the evidenced native fields are importable;
+the port does not invent absent Urgal state. A damaged Urgal container
+is rejected, never retried as a bare native slot.
+
 An in-progress mouse press is transient and is never restored. Successful
 loads restore script-owned BGM and environment loops, not playhead position,
 fade progress, or interrupted one-shots.

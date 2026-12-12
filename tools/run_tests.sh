@@ -39,6 +39,8 @@ tests=(
     tests/test_kogado_hy_musicu.gd
     tests/test_sr01_all_185_scripts.gd
     tests/test_hy_resume_live.gd
+    tests/test_hy_single_save_live.gd
+    tests/test_hy_portable_save.gd
     tests/test_hy_external_call_live.gd
     tests/test_hy_map_live.gd
     tests/test_hy_map_menu.gd
@@ -57,7 +59,9 @@ for test in "${tests[@]}"; do
     mkdir -p "$XDG_DATA_HOME"
     log="$run/$name.log"
     if timeout --kill-after=5s 90 "$godot" --headless --audio-driver Dummy --path "$root" --script "res://$test" >"$log" 2>&1 &&
-       ! grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script' "$log"; then
+       ! grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script' "$log" &&
+       { [[ "$test" != tests/test_hy_single_save_live.gd ]] || grep -q '^PASS hy_single_save_live:' "$log"; } &&
+       { [[ "$test" != tests/test_hy_portable_save.gd ]] || grep -q '^PASS hy_portable_save:' "$log"; }; then
         printf '[PASS] %s\n' "$test"
     else
         printf '[FAIL] %s\n' "$test" >&2

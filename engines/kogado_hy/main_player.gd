@@ -2338,13 +2338,6 @@ const RESUME_FIELDS := [
 ]
 
 
-static func _slot_digest(raw: PackedByteArray) -> PackedByteArray:
-	var ctx := HashingContext.new()
-	ctx.start(HashingContext.HASH_SHA256)
-	ctx.update(raw)
-	return ctx.finish()
-
-
 func _map_pin_available() -> bool:
 	var pin := surface_renderer.load_surface("SR/MapPoint")
 	var size := HyOriginalLayout.MAP_POINT_SIZE
@@ -2374,7 +2367,7 @@ func save_slot(slot_idx: int) -> Error:
 	var vm := engine.vm
 	if vm == null or vm.halted or vm.waiting_rhythm or vm.call_stack.size() != vm.call_frames.size():
 		return ERR_UNAVAILABLE
-	if vm.waiting_map and (slot_idx < 0 or slot_idx >= HyOriginalLayout.SAVE_TOTAL_SLOTS or not _can_checkpoint_map(vm)):
+	if slot_idx < 0 or slot_idx >= HyOriginalLayout.SAVE_TOTAL_SLOTS or (vm.waiting_map and not _can_checkpoint_map(vm)):
 		return ERR_UNAVAILABLE
 	# Only cells reachable by a later named return participate in the slot.
 	var dormant := PackedInt32Array()
@@ -2414,9 +2407,9 @@ func save_slot(slot_idx: int) -> Error:
 	var packed := HySaveFormat.build_slot(engine.codec, vm.date_month, vm.date_day, vm.time_hour, vm.time_minute, vm.rain_intensity, vm.script_id, vm.pc, flags_dict, extra)
 	if packed.is_empty():
 		return ERR_INVALID_DATA
-	var fname := "SR%02d.sav" % clampi(slot_idx, 0, 99)
+	var fname := "SR%02d.sav" % slot_idx
 	var state := {
-		"version": 1, "digest": _slot_digest(packed), "selected": avg_selected_choice,
+		"version": 1, "digest": HySaveFormat.slot_digest(packed), "selected": avg_selected_choice,
 		"visible": avg_visible_chars, "numeric_flags": numeric_flags,
 		"visibility_yield": vm.visibility_yield, "place_tick": avg_place_tick,
 		"revealing_text": vm.revealing_text,
@@ -2437,16 +2430,14 @@ func save_slot(slot_idx: int) -> Error:
 		state.tick = _map_tick_accum
 		if not _valid_map_companion(state, vm):
 			return ERR_INVALID_DATA
-	# Publish native bytes last. A failed replacement leaves both old files usable.
+	# Publish once, even when only presentation changed. Loading a legacy
+	# pair is read-only; migrate it only when the user saves over that slot.
+	var checkpoint := HySaveFormat.pack_checkpoint(packed, var_to_bytes(state))
+	if checkpoint.is_empty():
+		return ERR_INVALID_DATA
 	var previous := saves.read_bytes(fname) if saves.has_file(fname) else PackedByteArray()
-	var companion := _companion_name(fname, packed)
-	var err := _write_checkpoint_file(companion, var_to_bytes(state))
-	if err != OK or previous == packed:
-		return err
-	err = _write_checkpoint_file(fname, packed)
-	if err != OK:
-		DirAccess.remove_absolute(saves.get_file_path(companion))
-	elif not previous.is_empty():
+	var err := _write_checkpoint_file(fname, checkpoint)
+	if err == OK and previous.slice(0, 4) == HySaveFormat.SAVE_MAGIC.to_ascii_buffer():
 		var old := _companion_name(fname, previous)
 		if saves.has_file(old):
 			DirAccess.remove_absolute(saves.get_file_path(old))
@@ -2454,13 +2445,14 @@ func save_slot(slot_idx: int) -> Error:
 
 
 static func _companion_name(fname: String, raw: PackedByteArray) -> String:
-	return fname + "." + _slot_digest(raw).hex_encode() + ".urgal"
+	return fname + "." + HySaveFormat.slot_digest(raw).hex_encode() + ".urgal"
 
 
 func _write_checkpoint_file(fname: String, packed: PackedByteArray) -> Error:
 	# Never fall back to truncating an existing slot if replacement fails.
 	var path := saves.get_file_path(fname)
-	var tmp := path + ".tmp"
+	# Concurrent players must not truncate one another's staging file.
+	var tmp := "%s.%d.%d.%d.tmp" % [path, OS.get_process_id(), get_instance_id(), Time.get_ticks_usec()]
 	var file := FileAccess.open(tmp, FileAccess.WRITE)
 	if file == null:
 		return FileAccess.get_open_error()
@@ -2469,12 +2461,16 @@ func _write_checkpoint_file(fname: String, packed: PackedByteArray) -> Error:
 	var err := file.get_error()
 	file.close()
 	if stored and err == OK:
-		err = DirAccess.rename_absolute(tmp, path)
+		err = _replace_checkpoint_file(tmp, path)
 	elif err == OK:
 		err = ERR_FILE_CANT_WRITE
 	if err != OK:
 		DirAccess.remove_absolute(tmp)
 	return err
+
+
+func _replace_checkpoint_file(tmp: String, path: String) -> Error:
+	return DirAccess.rename_absolute(tmp, path)
 
 
 static func _valid_resume_pc(vm: SR01ScriptVM, target: int) -> bool:
@@ -2528,13 +2524,12 @@ static func _valid_map_companion(data: Dictionary, vm: SR01ScriptVM) -> bool:
 	return data.preview_x >= -HyOriginalLayout.MAP_TN_SIZE.x and data.preview_x <= 640
 
 
-func _read_resume_state(fname: String, raw: PackedByteArray, vm: SR01ScriptVM, version: int = 1) -> Dictionary:
-	var companion := _companion_name(fname, raw)
-	if not saves.has_file(companion):
+static func _decode_resume_state(encoded: PackedByteArray, raw: PackedByteArray, vm: SR01ScriptVM, version: int) -> Dictionary:
+	if encoded.is_empty() or encoded.size() > HySaveFormat.MAX_STATE_SIZE:
 		return {}
-	var data: Variant = bytes_to_var(saves.read_bytes(companion))
+	var data: Variant = bytes_to_var(encoded)
 	if not data is Dictionary or not data.get("digest") is PackedByteArray \
-			or data.get("version") != version or data.digest != _slot_digest(raw):
+			or not data.get("version") is int or data.version != version or data.digest != HySaveFormat.slot_digest(raw):
 		return {}
 	for key in RESUME_FIELDS:
 		if typeof(data.get(key)) != typeof(vm.get(key)):
@@ -2543,7 +2538,7 @@ func _read_resume_state(fname: String, raw: PackedByteArray, vm: SR01ScriptVM, v
 		return {}
 	if data.extra_vars.size() != vm.vars.size() - 64 or data.map_enabled.size() != vm.map_enabled.size():
 		return {}
-	if not data.get("selected") is int or not data.get("visible") is float:
+	if not data.get("selected") is int or not data.get("visible") is float or not is_finite(data.visible):
 		return {}
 	for k in data.numeric_flags:
 		if not k is int or k < 0 or k >= vm.flags.size() or not data.numeric_flags[k] is int:
@@ -2602,11 +2597,25 @@ func _stage_callers(vm: SR01ScriptVM, parsed: Dictionary) -> bool:
 
 
 func load_slot(slot_idx: int) -> bool:
-	var fname := "SR%02d.sav" % clampi(slot_idx, 0, 99)
+	if slot_idx < 0 or slot_idx >= HyOriginalLayout.SAVE_TOTAL_SLOTS:
+		return false
+	var fname := "SR%02d.sav" % slot_idx
 	if not saves.has_file(fname):
 		return false
 	var raw := saves.read_bytes(fname)
-	var bare := not saves.has_file(_companion_name(fname, raw))
+	var encoded := PackedByteArray()
+	var bare := false
+	if raw.slice(0, 4) == HySaveFormat.SAVE_MAGIC.to_ascii_buffer():
+		var companion := _companion_name(fname, raw)
+		bare = not saves.has_file(companion)
+		if not bare:
+			encoded = saves.read_bytes(companion)
+	else:
+		var checkpoint := HySaveFormat.unpack_checkpoint(raw)
+		if checkpoint.is_empty():
+			return false
+		raw = checkpoint.native_slot
+		encoded = checkpoint.state
 	var parsed := HySaveFormat.parse_slot(engine.codec, raw, bare)
 	if not bool(parsed.get("ok", false)) or parsed.halted:
 		return false
@@ -2671,12 +2680,12 @@ func load_slot(slot_idx: int) -> bool:
 	# Shared global flags are not rolled back by a slot load.
 	if engine.vm != null:
 		vm.sys_flags = engine.vm.sys_flags.duplicate()
-	var state := _read_resume_state(fname, raw, vm, 2 if native_map else 1)
+	var state := {} if bare else _decode_resume_state(encoded, raw, vm, 2 if native_map else 1)
 	if bare:
 		vm.message_buffer = parsed.native_text.message
 		vm.native_history = parsed.native_text.history
 	elif state.is_empty():
-		# Never silently downgrade a malformed companion to a bare click.
+		# Never downgrade invalid embedded or legacy resume data to a bare click.
 		return false
 	elif state.has("native_history"):
 		vm.native_history = state.native_history
@@ -2692,8 +2701,7 @@ func load_slot(slot_idx: int) -> bool:
 			return false
 		vm.map_enabled.assign(parsed.map_enabled)
 		vm.waiting_map = true
-		# An absent companion is a foreign save. A present invalid one
-		# must not silently degrade into a different checkpoint.
+		# Only a bare SR10 is a foreign save. Require coherent MAP state otherwise.
 		if not bare and not _valid_map_companion(state, vm):
 			return false
 	elif native_choice:

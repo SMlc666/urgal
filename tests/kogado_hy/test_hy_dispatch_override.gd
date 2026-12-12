@@ -77,7 +77,7 @@ func _initialize() -> void:
 	check(vm.revealing_text and vm.pc == 30, "advance does not finish protected reveal")
 	check(p.save_slot(0) == OK, "mid-span save")
 	var blob := p.saves.read_bytes("SR00.sav")
-	var raw: PackedByteArray = p.engine.codec.call("range_decode", blob.slice(4), HySaveFormat.SLOT_RAW_SIZE)
+	var raw: PackedByteArray = p.engine.codec.call("range_decode", HySaveFormat.unpack_checkpoint(blob).native_slot.slice(4), HySaveFormat.SLOT_RAW_SIZE)
 	check(raw[0x13e5] == 1, "native override byte")
 	check(p.load_slot(0) and p.engine.vm.get("dispatch_override") == true and p.engine.vm.revealing_text, "load protected span")
 	vm = p.engine.vm
@@ -91,7 +91,7 @@ func _initialize() -> void:
 	check(vm.waiting_click and vm.get("dispatch_override") == false and vm.pc == 32, "0x49 resets before accepting a click")
 	check(p.save_slot(1) == OK, "save explicit wait")
 	blob = p.saves.read_bytes("SR01.sav")
-	raw = p.engine.codec.call("range_decode", blob.slice(4), HySaveFormat.SLOT_RAW_SIZE)
+	raw = p.engine.codec.call("range_decode", HySaveFormat.unpack_checkpoint(blob).native_slot.slice(4), HySaveFormat.SLOT_RAW_SIZE)
 	check(raw[0x13e5] == 0, "reset reflected in native snapshot")
 	p.advance_or_confirm()
 	check(spy.played == [7, 8] and vm.pc == 50, "ordinary skip suppresses both plays")
