@@ -77,6 +77,10 @@ func _run() -> void:
 		check(mixer.calls == [[row[2], 17, Vector2i(0, 100)], [row[2], 17, Vector2i.ZERO]], "same ID must not retain position")
 		check(is_equal_approx(channel.volume_linear, 0.4 if row[2] == "voice" else 0.6), "ordinary master restored")
 		mixer.calls.clear()
+	p._on_vm_audio("SE_ONCE", [1, 0])
+	p._on_vm_audio("VOICE_PLAY", [1001])
+	p._on_vm_audio("ENV_PLAY", [2, 1])
+	check(mixer.calls == [["se", 1, Vector2i.ZERO], ["voice", 1001, Vector2i.ZERO], ["env", 2, Vector2i.ZERO]], "legacy calls without typed coordinates remain 2D")
 	p.free()
 	var dir := OS.get_environment("URGAL_SR_DIR")
 	if not dir.is_empty():

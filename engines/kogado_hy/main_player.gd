@@ -1324,6 +1324,11 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 	avg_dirty = true
 
 
+static func _audio_position_arg(args: Array, index: int) -> Vector2i:
+	# Older producers may supply integer loop/flag values in these slots.
+	return args[index] if index < args.size() and args[index] is Vector2i else Vector2i.ZERO
+
+
 func _on_vm_audio(cmd: String, args: Array) -> void:
 	if cmd in ["VOICE_PLAY", "SE_ONCE"] and _skip_unprotected(): # 43654C / 43670C
 		return
@@ -1343,7 +1348,7 @@ func _on_vm_audio(cmd: String, args: Array) -> void:
 		# is implemented, its gain stays in the VM and never mutes BGM.
 		"SE_ONCE":
 			if not args.is_empty():
-				audio_mgr.play_se_id(int(args[0]), false, args[1] if args.size() > 1 else Vector2i.ZERO)
+				audio_mgr.play_se_id(int(args[0]), false, _audio_position_arg(args, 1))
 		"SE_LOOP":
 			if not args.is_empty():
 				var loop_f := bool(args[1]) if args.size() > 1 else true
@@ -1353,12 +1358,12 @@ func _on_vm_audio(cmd: String, args: Array) -> void:
 		"VOICE_PLAY":
 			if not args.is_empty():
 				var sid := engine.vm.script_id if engine.vm != null else 1
-				audio_mgr.play_voice_id(int(args[0]), engine.game_dir, sid, null, args[1] if args.size() > 1 else Vector2i.ZERO)
+				audio_mgr.play_voice_id(int(args[0]), engine.game_dir, sid, null, _audio_position_arg(args, 1))
 		"VOICE_STOP":
 			audio_mgr.stop_voice()
 		"ENV_PLAY":
 			if not args.is_empty():
-				audio_mgr.play_env_id(int(args[0]), true, args[2] if args.size() > 2 else Vector2i.ZERO)
+				audio_mgr.play_env_id(int(args[0]), true, _audio_position_arg(args, 2))
 		"ENV_STOP":
 			audio_mgr.stop_env()
 
