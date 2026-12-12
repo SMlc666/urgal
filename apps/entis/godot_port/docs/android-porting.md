@@ -14,6 +14,8 @@ Android 预设导出的是 **ARM64 运行时**，不包含游戏本体、原版�
 
 ## 构建 APK
 
+先在 Urgal 仓库根目录运行 `python3 tools/prepare_entis.py`，然后 `cd apps/entis`。更新共享插件后重新准备，再导入或导出 Godot 项目。
+
 安装匹配的 Godot **4.7** 与 Android 导出模板、Java SDK 和 Android SDK，并按 [Godot Android 导出说明](https://docs.godotengine.org/en/4.7/tutorials/export/exporting_for_android.html) 配置编辑器。原生 codec 构建固定 Android NDK r28b（`28.1.13356709`）和 CMake 3.18+：
 
 ```sh
