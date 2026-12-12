@@ -65,6 +65,10 @@ func _cursor(p: KogadoHyMainPlayer, dir: String) -> void:
 
 
 func _run() -> void:
+	if OS.get_environment("HY_REQUIRE_DISPLAY") == "1" and DisplayServer.get_name() == "headless":
+		push_error("Cursor ownership smoke requires a real display backend")
+		quit(1)
+		return
 	# An embedded entry never auto-boots a real game from KOGADO_SR_DIR.
 	var p := preload("res://scenes/main.tscn").instantiate() as KogadoHyMainPlayer
 	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, p):
