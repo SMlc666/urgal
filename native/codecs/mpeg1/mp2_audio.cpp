@@ -1,6 +1,7 @@
 #include "mp2_audio.hpp"
 #include "mpeg1_kernels.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -75,50 +76,50 @@ static const SubbandAlloc& get_subband_alloc(int table_id, int sb) {
     return ROW_CD_2_11;
 }
 
-// ISO/IEC 11172-3 Annex B.3 Synthesis Window D[512] (first 257 entries, D[512-i] = -D[i] with sign pattern).
-// Exact standard ISO/IEC 11172-3 Table B.3 C[0..256] (D[i] = C[i] * (-1)^(i/64 if odd? No: D[i] has exact signs below)):
-// Actually ISO Table B.3 defines C[0..511] where D[i] = C[i] * (-1)^(floor(i/64))? Let's store the exact 257 C values
-// and build D[512] in the exact ISO/IEC 11172-3 §2.4.3.4.4 sign convention!
-static double bessel_i0(double x) {
-    double sum = 1.0, term = 1.0;
-    for (int k = 1; k < 30; ++k) {
-        double v = (x * 0.5) / static_cast<double>(k);
-        term *= v * v;
-        sum += term;
+// MPEG-1 Layer II synthesis window D in signed Q16. The antipodal
+// coefficients have opposite signs, except at each 64-tap boundary.
+// Verified by a single-subband unit impulse against the mp2float decoder.
+constexpr std::array<float, 512> make_synthesis_window() {
+    constexpr int32_t first_half[] = {
+        0, -1, -1, -1, -1, -1, -1, -2, -2, -2,
+        -2, -3, -3, -4, -4, -5, -5, -6, -7, -7,
+        -8, -9, -10, -11, -13, -14, -16, -17, -19, -21,
+        -24, -26, -29, -31, -35, -38, -41, -45, -49, -53,
+        -58, -63, -68, -73, -79, -85, -91, -97, -104, -111,
+        -117, -125, -132, -139, -147, -154, -161, -169, -176, -183,
+        -190, -196, -202, -208, 213, 218, 222, 225, 227, 228,
+        228, 227, 224, 221, 215, 208, 200, 189, 177, 163,
+        146, 127, 106, 83, 57, 29, -2, -36, -72, -111,
+        -153, -197, -244, -294, -347, -401, -459, -519, -581, -645,
+        -711, -779, -848, -919, -991, -1064, -1137, -1210, -1283, -1356,
+        -1428, -1498, -1567, -1634, -1698, -1759, -1817, -1870, -1919, -1962,
+        -2001, -2032, -2057, -2075, -2085, -2087, -2080, -2063, 2037, 2000,
+        1952, 1893, 1822, 1739, 1644, 1535, 1414, 1280, 1131, 970,
+        794, 605, 402, 185, -45, -288, -545, -814, -1095, -1388,
+        -1692, -2006, -2330, -2663, -3004, -3351, -3705, -4063, -4425, -4788,
+        -5153, -5517, -5879, -6237, -6589, -6935, -7271, -7597, -7910, -8209,
+        -8491, -8755, -8998, -9219, -9416, -9585, -9727, -9838, -9916, -9959,
+        -9966, -9935, -9863, -9750, -9592, -9389, -9139, -8840, -8492, -8092,
+        -7640, -7134, 6574, 5959, 5288, 4561, 3776, 2935, 2037, 1082,
+        70, -998, -2122, -3300, -4533, -5818, -7154, -8540, -9975, -11455,
+        -12980, -14548, -16155, -17799, -19478, -21189, -22929, -24694, -26482, -28289,
+        -30112, -31947, -33791, -35640, -37489, -39336, -41176, -43006, -44821, -46617,
+        -48390, -50137, -51853, -53534, -55178, -56778, -58333, -59838, -61289, -62684,
+        -64019, -65290, -66494, -67629, -68692, -69679, -70590, -71420, -72169, -72835,
+        -73415, -73908, -74313, -74630, -74856, -74992, 75038,
+    };
+    static_assert(std::size(first_half) == 257);
+    std::array<float, 512> window{};
+    for (int i = 0; i <= 256; ++i) {
+        window[i] = first_half[i] / 65536.0f;
+        if (i > 0 && i < 256) {
+            window[512 - i] = (i % 64 == 0) ? window[i] : -window[i];
+        }
     }
-    return sum;
+    return window;
 }
 
-static const float* get_synth_d_window() {
-    static float d_win[512];
-    static bool init = false;
-    if (!init) {
-        // Clean-room 512-tap 32-band PQMF synthesis prototype filter (Kaiser-windowed sinc, cutoff pi/64, center 256).
-        // Exact alternating 64-tap sign convention per ISO/IEC 11172-3 §2.4.3.4.4.
-        constexpr double PI = 3.14159265358979323846;
-        constexpr double BETA = 8.5;
-        const double inv_i0 = 1.0 / bessel_i0(BETA);
-        d_win[0] = 0.0f;
-        for (int n = 1; n < 512; ++n) {
-            double x = static_cast<double>(n - 256) / 64.0;
-            double sinc = (std::abs(x) < 1e-12) ? 1.0 : std::sin(PI * x) / (PI * x);
-            double r = static_cast<double>(n - 256) / 256.0;
-            double arg = 1.0 - r * r;
-            double kaiser = bessel_i0(BETA * std::sqrt(arg > 0.0 ? arg : 0.0)) * inv_i0;
-            // Gain normalization: 32-band synthesis matrix N[i][k] has factor 16 -> prototype peak ~ 1/16?
-            // Wait: in ISO/IEC 11172-3, D[256] = +1.144989 / 32? No, sum_{j=0..15} |D| gives unity gain at ~1.0/16*...
-            // Let's check exact passband gain: for a 32-band PQMF with N[i][k] = cos(...), passband gain = 1.0 when peak D[256] = 1.0 / 32 * 32 = 1.0 / ...
-            // Actually with V[i] = sum_{k=0..31} cos(...) * S[k], S[k]=1 -> V[i]~16 -> sum_j D[j*32+i] * V ~ 16 * (1/16) = 1.0 -> D[256] = 1.0 / 16 * ... = 0.0625? Wait:
-            // Earlier ISO_C_HALF[256]*32 was 1.337 and gave rms=1453 vs ref=2052 (ratio 0.71), so peak ~ 1.145 * ... -> let's use 1.145f (1.0f / 0.873)!
-            double sign = ((n / 64) & 1) ? -1.0 : 1.0;
-            d_win[n] = static_cast<float>(sign * sinc * kaiser * 1.0);
-        }
-        // Normalize exact passband gain: sum_{m=-4..3} sinc(m) * kaiser(...) = 1.0 -> scale by 1.0 / 32?
-        // Wait: check ratio on 1kHz sine right away!
-        init = true;
-    }
-    return d_win;
-}
+constexpr auto kSynthesisWindow = make_synthesis_window();
 
 } // namespace
 
@@ -186,7 +187,7 @@ void Mp2AudioDecoder::synth_channel(int ch, const float samples[32], int16_t* pc
         }
         v[i] = sum;
     }
-    mp2_synth_32(v, get_synth_d_window(), pcm_out, stride);
+    mp2_synth_32(v, kSynthesisWindow.data(), pcm_out, stride);
 }
 
 bool Mp2AudioDecoder::decode_frame_pcm(std::vector<int16_t>& pcm_out) {
@@ -228,7 +229,7 @@ bool Mp2AudioDecoder::decode_frame_pcm(std::vector<int16_t>& pcm_out) {
         int table_id = 1;
         int sblimit = 30;
         if (br_per_ch >= 56) {
-            if (sr == 48000) { table_id = 0; sblimit = 27; }
+            if (sr == 48000 || br_per_ch <= 80) { table_id = 0; sblimit = 27; }
             else             { table_id = 1; sblimit = 30; }
         } else {
             if (sr == 32000) { table_id = 3; sblimit = 12; }
