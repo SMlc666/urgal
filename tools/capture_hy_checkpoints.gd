@@ -51,6 +51,7 @@ func _checkpoint(p: KogadoHyMainPlayer, id: String) -> bool:
 	if p.app_state == KogadoHyMainPlayer.AppState.TITLE:
 		state["modal"] = p.title_modal
 		state["hover"] = p.title_hovered
+		state["pressed"] = p.title_pressed
 	if not _write(id + ".json", state):
 		return false
 	rows.append({"id": id, "pixels": id + ".rgba.png", "state": id + ".json"})
@@ -64,7 +65,20 @@ func _fresh(p: KogadoHyMainPlayer) -> bool:
 	if not _checkpoint(p, "title"):
 		return false
 	p.handle_logical_move(Vector2i(80, 48))
-	if p.handle_logical_click(Vector2i(80, 48)) != "start_dacapo" or not p.title_modal.is_empty():
+	if p.title_hovered != "start" or not _checkpoint(p, "title-start-hover"):
+		return false
+	var rect := p.framebuffer.get_global_rect()
+	var scale := minf(rect.size.x / 640.0, rect.size.y / 480.0)
+	var e := InputEventMouseButton.new()
+	e.position = rect.get_center() + (Vector2(80.5, 48.5) - Vector2(320, 240)) * scale
+	e.button_index = MOUSE_BUTTON_LEFT
+	e.pressed = true
+	p._input(e)
+	if p.title_pressed != "start" or not _checkpoint(p, "title-start-down"):
+		return false
+	e.pressed = false
+	p._input(e)
+	if not p.title_pressed.is_empty() or not p.title_modal.is_empty():
 		return false
 	var vm := p.engine.vm
 	if p.app_state != KogadoHyMainPlayer.AppState.AVG or vm.current_scene_alias != "a01" \

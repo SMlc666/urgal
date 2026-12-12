@@ -49,7 +49,7 @@ func _button(name: String, action: String, position: Vector2i, more: Dictionary 
 	var props := {
 		"Parent": "TitleMenu", "OnClick": action, "Left": 400, "Top": 400,
 		"OffsetX": position.x, "OffsetY": position.y, "SizeX": 8, "SizeY": 8,
-		"Text": "FixtureButton.png", "NumBlock": 3, "PatFocus": 2, "PatDown": 1,
+		"Text": "FixtureButton.png", "NumBlock": 3, "PatFocus": 1, "PatDown": 1,
 	}
 	props.merge(more, true)
 	return _node("THyRGBBtn", name, props)
@@ -60,7 +60,7 @@ func _fixture_form(complete: bool = true) -> Dictionary:
 		_node("THyRGBPanel", "TitleMenuPanel", {"OffsetX": 4, "OffsetY": 7}),
 		_node("THyRGBPanel", "TitleMenu", {"Parent": "TitleMenuPanel", "OffsetX": 13,
 			"OffsetY": 15, "SizeX": 200, "SizeY": 100, "Text": "FixtureBackground.jpg"}),
-		_button("BtnLoad", "BtnLoadClick", Vector2i(7, 10)),
+		_button("BtnLoad", "BtnLoadClick", Vector2i(7, 10), {"PatFocus": 2, "PatDown": 0}),
 		_button("BtnStart", "BtnStartClick", Vector2i(42, 10)),
 		_button("BtnConfig", "BtnConfigClick", Vector2i(72, 10)),
 		_button("BtnMusic", "BtnMusicClick", Vector2i(100, 10), {"Visible": false}),
@@ -87,6 +87,56 @@ func _write_art(path: String, frame_size: Vector2i, colors: Array) -> void:
 	for i in range(colors.size()):
 		image.fill_rect(Rect2i(0, i * frame_size.y, frame_size.x, frame_size.y), colors[i])
 	_check(image.save_png(path) == OK, "Cannot write synthetic art " + path)
+
+
+func _mouse(p: KogadoHyMainPlayer, pos: Vector2, down: bool, canceled: bool = false,
+		button: MouseButton = MOUSE_BUTTON_LEFT) -> void:
+	var e := InputEventMouseButton.new()
+	var rect := p.framebuffer.get_global_rect()
+	var scale := minf(rect.size.x / 640.0, rect.size.y / 480.0)
+	e.position = rect.get_center() + (pos + Vector2(0.5, 0.5) - Vector2(320, 240)) * scale
+	e.button_index = button
+	e.pressed = down
+	e.canceled = canceled
+	p._input(e)
+
+
+func _gestures(p: KogadoHyMainPlayer) -> void:
+	p.system_data.set_global_flag(0x3D)
+	var start := Vector2(60, 33)
+	_mouse(p, start, false)
+	_mouse(p, start, true, false, MOUSE_BUTTON_RIGHT)
+	_check(p.title_pressed.is_empty() and p.title_modal.is_empty(), "Unpaired up and non-left down do not activate")
+	_mouse(p, start, true)
+	_check(p.title_pressed == "start" and p.title_modal.is_empty()
+		and p.framebuffer.surface.image.get_pixel(59, 32) == Color.GREEN, "Down paints frame 2 without activation")
+	p.handle_logical_move(Vector2i(89, 32))
+	_check(p.title_pressed == "start" and p.title_hovered == "start", "Drag cannot transfer capture")
+	_mouse(p, Vector2(89, 32), false)
+	_check(p.app_state == p.AppState.TITLE and p.title_pressed.is_empty() and p.title_modal.is_empty(),
+		"Release over Config activates neither target")
+	_mouse(p, start, true)
+	_mouse(p, start, false, true)
+	_mouse(p, start, false)
+	_check(p.title_pressed.is_empty() and p.title_modal.is_empty(), "Canceled press cannot be replayed")
+	_mouse(p, start, true)
+	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT)
+	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
+	_mouse(p, start, false)
+	_check(p.title_pressed.is_empty() and p.title_modal.is_empty(), "Stale release after focus loss is ignored")
+	_mouse(p, start, true)
+	_mouse(p, Vector2(77, 43), false)
+	_check(p.title_modal.is_empty() and p.title_pressed.is_empty(), "Right edge is exclusive")
+	_mouse(p, start, true)
+	p._handle_key(KEY_DOWN)
+	_mouse(p, start, false)
+	_check(p.title_modal.is_empty() and p.title_pressed.is_empty() and p.title_hovered == "config",
+		"Keyboard focus supersedes a pending mouse gesture")
+	_mouse(p, start, true)
+	_mouse(p, Vector2(76, 43), false)
+	_mouse(p, start, false)
+	_check(p.title_pressed.is_empty() and p.title_modal == "side", "Release inside original button opens prepared SideWin once")
+	p.enter_title()
 
 
 func _run() -> void:
@@ -120,9 +170,10 @@ func _run() -> void:
 	_check(p.framebuffer.surface.image.get_pixel(129, 72) == Color.RED, "Disabled button can remain visible")
 	_check(p.framebuffer.surface.image.get_pixel(177, 102) == Color.CORNFLOWER_BLUE, "Hidden debug timestamp does not render")
 	_check(renderer.render_title_screen("load", "config"), "Render authored hover and press")
-	_check(p.framebuffer.surface.image.get_pixel(24, 32) == Color.GREEN, "Authored PatFocus selects frame 2")
-	_check(p.framebuffer.surface.image.get_pixel(89, 32) == Color.BLUE, "Authored PatDown selects frame 1")
+	_check(p.framebuffer.surface.image.get_pixel(24, 32) == Color.BLUE, "Two focus frames start at frame 1")
+	_check(p.framebuffer.surface.image.get_pixel(89, 32) == Color.GREEN, "Down follows normal and focus frames")
 	_check(p.framebuffer.surface.image.get_pixel(163, 76) == Color.CORNFLOWER_BLUE, "Fixed-size art clips at the same edge as hit")
+	_gestures(p)
 	_check(p.handle_logical_click(Vector2i(65, 72)) == "net_rank" and p.app_state == KogadoHyMainPlayer.AppState.TITLE,
 		"Internet Ranking is preserved as an inactive action")
 	_check(p.handle_logical_click(Vector2i(89, 32)) == "open_config" and p.app_state == KogadoHyMainPlayer.AppState.CONFIG_MENU,
@@ -139,6 +190,8 @@ func _run() -> void:
 		"Incomplete form must use the legacy background")
 	renderer.set_title_form({})
 	_check(renderer.hit_test_title(Vector2i(80, 48)) == "start", "No-EXE fallback must remain actionable")
+	_check(renderer.render_title_screen("start", "start") and p.framebuffer.surface.image.get_pixel(30, 36) == Color.GREEN,
+		"No-EXE fallback down also uses frame 2")
 	p.free()
 	for asset in ["FixtureBackground", "FixtureButton", "TitleBack", "TitleStart"]:
 		DirAccess.remove_absolute(dir.path_join(asset))

@@ -36,6 +36,7 @@ var audio_mgr: HyAudioManager = HyAudioManager.new()
 var app_state: int = AppState.TITLE:
 	set(value):
 		if app_state == AppState.TITLE and value != AppState.TITLE:
+			title_pressed = ""
 			_hide_title_cursor()
 		if app_state == AppState.MAP_SELECT and value != AppState.MAP_SELECT:
 			_map_pressed = -1
@@ -796,13 +797,42 @@ func _input(event: InputEvent) -> void:
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		var pos := Vector2i(-1, -1) if mb.canceled else framebuffer.screen_to_logical(mb.position)
-		if app_state == AppState.MAP_EXIT:
+		if app_state == AppState.TITLE and title_modal.is_empty():
+			if mb.button_index == MOUSE_BUTTON_LEFT:
+				_root_title_button(pos, mb.pressed and not mb.canceled)
+		elif app_state == AppState.MAP_EXIT:
 			if mb.button_index == MOUSE_BUTTON_LEFT:
 				_map_exit_button(pos, mb.pressed and not mb.canceled)
 		elif app_state == AppState.MAP_SELECT and not _menu_owns_input() and mb.button_index == MOUSE_BUTTON_LEFT:
 			_map_button(pos, mb.pressed and not mb.canceled)
 		elif mb.pressed and not mb.canceled:
 			handle_logical_click(pos, mb.button_index)
+
+
+func _cancel_title_press() -> void:
+	if title_pressed.is_empty():
+		return
+	title_pressed = ""
+	title_hovered = ""
+	surface_renderer.render_title_screen()
+
+
+func _root_title_button(pos: Vector2i, down: bool) -> void:
+	# THyRGBPanel.MouseDown/MouseUp (4D8408/4D8800): capture on left
+	# press; only a release inside the captured button invokes OnClick.
+	if not _title_focused or not is_visible_in_tree():
+		_cancel_title_press()
+		return
+	var captured := title_pressed
+	if (down and not captured.is_empty()) or (not down and captured.is_empty()):
+		return # Duplicate press or unpaired release.
+	var hit := surface_renderer.hit_test_title(pos)
+	title_pressed = hit if down else ""
+	title_hovered = hit
+	surface_renderer.render_title_screen(title_hovered, title_pressed)
+	_move_title_cursor(pos)
+	if not down and hit == captured:
+		_activate_title_action(hit)
 
 
 func _keycode_to_musicu_char(ke: InputEventKey) -> String:
@@ -828,12 +858,15 @@ func _notification(what: int) -> void:
 				_map_exit_button(Vector2i(-1, -1), false)
 			if app_state == AppState.MAP_SELECT:
 				_map_button(Vector2i(-1, -1), false)
+			_cancel_title_press()
 			_title_focused = false
 			_hide_title_cursor()
 		NOTIFICATION_WM_MOUSE_EXIT, NOTIFICATION_EXIT_TREE:
+			_cancel_title_press()
 			_hide_title_cursor()
 		NOTIFICATION_VISIBILITY_CHANGED:
 			if not is_visible_in_tree():
+				_cancel_title_press()
 				_hide_title_cursor()
 
 
@@ -884,7 +917,7 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 		extra_ui_renderer.render_ending_frame(ending_elapsed, ending_duration)
 	elif app_state == AppState.TITLE:
 		var hit := surface_renderer.hit_test_title(logical_pos, title_modal)
-		if hit != title_hovered:
+		if title_pressed.is_empty() and hit != title_hovered:
 			title_hovered = hit
 			surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
 		_move_title_cursor(logical_pos)
@@ -976,6 +1009,7 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 			return "modal_cancel"
 		var hit := surface_renderer.hit_test_title(logical_pos, title_modal)
 		if title_modal == "":
+			_cancel_title_press()
 			return _activate_title_action(hit)
 		elif title_modal == "side":
 			if hit == "dacapo" or hit == "alfine":
@@ -1487,6 +1521,9 @@ func _handle_key(keycode: int) -> void:
 		return
 	if app_state == AppState.TITLE:
 		if title_modal.is_empty():
+			if not title_pressed.is_empty() and keycode in [KEY_UP, KEY_DOWN, KEY_ENTER, KEY_SPACE, KEY_Z]:
+				title_pressed = ""
+				surface_renderer.render_title_screen(title_hovered)
 			if keycode == KEY_UP or keycode == KEY_DOWN:
 				var actions := surface_renderer.get_title_action_ids()
 				if not actions.is_empty():
