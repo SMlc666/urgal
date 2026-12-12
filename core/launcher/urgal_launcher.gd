@@ -15,6 +15,7 @@ var save_sandbox: UrgalSaveSandbox = UrgalSaveSandbox.new()
 var compositor: UrgalLayerCompositor = null
 var active_engine: UrgalEngine = null
 var active_player: Control = null
+var _folder_dialog: FileDialog
 var hy_save_root := "user://urgal_launcher_saves"
 
 @onready var status_label: Label = $VBox/StatusLabel
@@ -35,7 +36,26 @@ func _ready() -> void:
 			if DisplayServer.get_name() == "headless":
 				get_tree().quit(1)
 	elif status_label != null:
-		status_label.text = "Urgal Multi-Engine Runtime Ready | Registered Engines: %s\nPass -- --game-dir=/path/to/game to launch." % ", ".join(registry.list_engine_ids())
+		status_label.text = "Urgal Multi-Engine Runtime Ready | Registered Engines: %s\nChoose a game folder or pass -- --game-dir=/path/to/game." % ", ".join(registry.list_engine_ids())
+
+
+func _choose_folder() -> void:
+	if active_engine != null:
+		return
+	if _folder_dialog == null:
+		_folder_dialog = FileDialog.new()
+		_folder_dialog.name = "GameFolder"
+		_folder_dialog.title = "Open game folder"
+		_folder_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		_folder_dialog.file_mode = FileDialog.FILE_MODE_OPEN_DIR
+		_folder_dialog.dir_selected.connect(_open_selected_folder)
+		add_child(_folder_dialog)
+	_folder_dialog.popup_centered_ratio(0.8)
+
+
+func _open_selected_folder(path: String) -> void:
+	if active_engine == null:
+		boot_game_dir(path)
 
 
 func register_builtin_engines() -> void:

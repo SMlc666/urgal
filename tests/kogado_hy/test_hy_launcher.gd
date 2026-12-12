@@ -80,9 +80,13 @@ func _run() -> void:
 	_check(host.hy_save_root == "user://urgal_launcher_saves", "Standalone saves must stay separate")
 	host.hy_save_root = fixture.path_join("fresh")
 	_make_fixture(fixture)
-	var result := host.boot_game_dir(fixture)
+	var choose := host.get_node("VBox/ChooseFolder") as Button
+	choose.pressed.emit()
+	var dialog := host.get_node("GameFolder") as FileDialog
+	dialog.current_dir = fixture
+	dialog.get_ok_button().pressed.emit()
 	var p := host.active_player as KogadoHyMainPlayer
-	_check(result.ok and p != null, "Synthetic Hy packs did not produce a player")
+	_check(not dialog.visible and p != null, "Synthetic Hy folder selection did not produce a player")
 	if p != null:
 		_check(host.active_engine == p.engine and host.vfs == p.vfs and host.input_bus == p.input_bus \
 			and host.audio_clock == p.clock and host.save_sandbox == p.saves, "Launcher must use player's services")
@@ -149,9 +153,15 @@ func _run() -> void:
 	if not sr.is_empty():
 		for cycle in range(2):
 			host.hy_save_root = fixture.path_join("live-%d" % cycle)
-			var live := host.boot_game_dir(sr)
+			if cycle == 0:
+				choose.pressed.emit()
+				dialog.current_dir = sr
+				dialog.get_ok_button().pressed.emit()
+				_check(not dialog.visible, "Chooser must close before entering Hy")
+			else:
+				_check(host.boot_game_dir(sr).ok, "Direct Hy boot failed")
 			p = host.active_player as KogadoHyMainPlayer
-			_check(live.ok and p != null, "Real Hy title boot failed")
+			_check(p != null, "Real Hy title boot failed")
 			if p != null:
 				await process_frame
 				_check(p.engine.game_dir == sr.rstrip("/") and p.app_state == KogadoHyMainPlayer.AppState.TITLE, "Wrong title selection")

@@ -28,3 +28,10 @@ text = "Urgal — Universal Retro Galgame Abstraction Layer (Godot 4.7)"
 [node name="StatusLabel" type="Label" parent="VBox"]
 layout_mode = 2
 text = "Initializing..."
+
+[node name="ChooseFolder" type="Button" parent="VBox"]
+layout_mode = 2
+size_flags_horizontal = 0
+text = "Open game folder…"
+
+[connection signal="pressed" from="VBox/ChooseFolder" to="." method="_choose_folder"]

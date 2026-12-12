@@ -104,15 +104,46 @@ func _run() -> void:
 	_write_fixture(path)
 	var launcher := LAUNCHER.instantiate() as UrgalLauncher
 	root.add_child(launcher)
+	await process_frame
+	var choose := launcher.get_node_or_null("VBox/ChooseFolder") as Button
+	if choose == null or not choose.is_visible_in_tree() or choose.disabled:
+		push_error("No interactive launch path without --game-dir")
+		quit(1)
+		return
+	for pressed in [true, false]:
+		var click := InputEventMouseButton.new()
+		click.button_index = MOUSE_BUTTON_LEFT
+		click.pressed = pressed
+		click.position = choose.get_global_rect().get_center()
+		root.push_input(click, true)
+	var dialog := launcher.get_node_or_null("GameFolder") as FileDialog
+	if dialog == null or not dialog.visible or dialog.file_mode != FileDialog.FILE_MODE_OPEN_DIR \
+			or dialog.access != FileDialog.ACCESS_FILESYSTEM:
+		push_error("Desktop chooser must allow directory selection")
+		quit(1)
+		return
+	dialog.get_cancel_button().pressed.emit()
+	await process_frame
+	_check(not dialog.visible and launcher.active_engine == null, "Cancel must leave the launcher idle")
+	choose.pressed.emit()
+	var empty := game.path_join("empty")
+	DirAccess.make_dir_absolute(empty)
+	dialog.current_dir = empty
+	dialog.get_ok_button().pressed.emit()
+	_check(not dialog.visible and launcher.active_engine == null and choose.is_visible_in_tree() \
+		and launcher.status_label.text.contains("No matching engine"), "Invalid directory must allow retry")
 	# A user can select the system directory containing the entry script.
 	# Loading main alone is insufficient if sibling assets are then invisible.
 	var loose_path := game.path_join("fixture.txt")
 	var loose := FileAccess.open(loose_path, FileAccess.WRITE)
 	loose.store_string("sibling")
 	loose.close()
-	var picked := launcher.boot_game_dir(system + "/")
-	_check(picked.ok, "Selected system folder failed to launch")
-	if picked.ok:
+	choose.pressed.emit()
+	dialog.current_dir = system
+	dialog.get_ok_button().pressed.emit()
+	_check(not dialog.visible and launcher.active_player != null and not choose.is_visible_in_tree(),
+		"Selected system folder failed to launch")
+	if launcher.active_player != null:
 		var selected: Variant = launcher.active_player
 		_check(selected.csx_script_path == path and selected.host.find_loose_game_resource("fixture.txt") == loose_path,
 			"Hosted CSX lost sibling resources after selecting the system folder")
@@ -195,13 +226,17 @@ func _run() -> void:
 	_check(completed != null and not completed.is_booted and launcher.active_player == null \
 		and launcher.active_engine == null and launcher.get_node("VBox").visible, "Return from main must restore chooser")
 	_write_fixture(path)
-	_check(launcher.boot_game_dir(game).ok, "Could not launch after main returned")
+	choose.pressed.emit()
+	dialog.current_dir = game
+	dialog.get_ok_button().pressed.emit()
+	_check(launcher.active_player != null, "Could not launch after main returned")
 	await process_frame
 	await process_frame
 	_check(launcher.active_engine != null and launcher.active_engine.get_runtime_status().running, "New session did not run")
 	launcher.stop_game()
 	DirAccess.remove_absolute(path)
 	launcher.free()
+	DirAccess.remove_absolute(empty)
 	DirAccess.remove_absolute(system)
 	DirAccess.remove_absolute(game)
 	if failures == 0:

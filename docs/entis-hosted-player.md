@@ -28,6 +28,10 @@ This stages the checksum-verified Linux YzkCodec, not the UrgalEntisCodec
 metadata probe. The latter alone cannot decode ERI/MIO/MEI. The asset-free
 test does not require the native Entis codec.
 
+After preparation, run `godot --path .` and use **Open game folder…** to
+choose the desktop game directory. Canceling or picking an unrecognized folder
+leaves the launcher available for another attempt. To launch directly:
+
 ```sh
 godot --path . -- --game-dir=/absolute/path/to/your/game
 ```
