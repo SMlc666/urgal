@@ -73,6 +73,7 @@ func _verify_route(e: UrgalKogadoHyEngine) -> void:
 	var next_scene: Array[String] = []
 	var visits: Array[String] = ["a01"]
 	var supplied_rhythm := false
+	var chose_first_map := false
 	vm.scene_requested.connect(func(target: String) -> void: next_scene.append(target))
 	for _i in range(15000):
 		if not next_scene.is_empty():
@@ -82,11 +83,18 @@ func _verify_route(e: UrgalKogadoHyEngine) -> void:
 				return
 			visits.append(vm.current_scene_alias)
 		if vm.waiting_map:
+			if chose_first_map:
+				_expect(visits == ["a01", "a02", "at01_1", "a03", "al01_2", "a04"]
+					and vm.script_id == 9 and vm.pc == 530 and vm.effective_map_mask() == 296,
+					"authored tag 9 route reaches the next a04 map without replay")
+				print("Opening route through SR17, authored a03 tag 9, and the next a04 map")
+				return
 			_expect(supplied_rhythm and visits == ["a01", "a02", "at01_1", "a03"]
 				and vm.script_id == 8 and vm.pc == 1534 and vm.effective_map_mask() == 808,
 				"first-choice route reaches the authored a03 map")
-			print("Opening route through SR17 and the authored a03 map")
-			return
+			_expect(vm.submit_map_choice(9), "authored tag 9 accepts the player's answer")
+			chose_first_map = true
+			continue
 		if vm.waiting_rhythm:
 			var code := String(e.profile.decode_rhythm_trigger(vm.pending_song_id).get("song_code", ""))
 			if supplied_rhythm or code != "SR17" or not e.load_song(code):

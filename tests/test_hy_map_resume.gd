@@ -113,7 +113,21 @@ func _initialize() -> void:
 		check(vm.active_bg == 42 and vm.pending_bg == 55 and vm.active_chars == [1, 2, 3]
 			and vm.pending_chars == [4, 5, 6] and vm.message_visible and vm.novel_mode and vm.place_id == 4, "preserve caller stage and text mode")
 		check(p.save_slot(0) == ERR_UNAVAILABLE and p.saves.read_bytes("SR00.sav") == blob, "map writing still blocked")
+		var center := Vector2i(539, 117)
+		p.handle_logical_move(center)
+		p._process(1.0 / 30)
+		p._process(1.5 / 30)
+		p._map_button(center, true)
 		rejected(encode(bad), "bad slot leaves loaded map pending")
+		check(p._map_pressed == 9 and p._map_preview.visible and p._map_preview.x == -144,
+			"failed load preserves capture and animation")
+		check(p.load_slot(0) and p.engine.vm != vm, "replace active capture with native map")
+		vm = p.engine.vm
+		check(p._map_pressed == -1 and not p._map_preview.visible and p._map_preview.tag == -1
+			and p._map_tick_accum == 0.0 and p.map_hovered_place == -1 and p.map_selected_place == -1,
+			"successful reload resets capture, preview and fractional tick")
+		check(p._map_button(center, false) == "map_none" and vm.waiting_map and vm.stack == [37],
+			"pre-load release cannot answer restored MAP")
 		check(p.handle_logical_click(Vector2i(112, 434)) == "map_none" and vm.waiting_map, "reject disabled zero")
 		check(p.handle_logical_click(Vector2i(539, 117)) == "map_place_9" and vm.waiting_click and vm.stack == [37, 9, 4]
 			and vm.ret_reg == 9 and not vm.waiting_map and p.app_state == p.AppState.AVG, "raw tag consumed once; GET_PLACE reads caller")
