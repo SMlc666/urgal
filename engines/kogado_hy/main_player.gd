@@ -166,6 +166,7 @@ func boot_game(sr_dir: String) -> Error:
 		return err
 	surface_renderer.set_title_form(engine.get_dfm_form("TTitleMenu"))
 	system_ui_renderer.menu_win.set_form(engine.get_dfm_form("TSubWinUnit"))
+	system_ui_renderer.set_save_form(engine.get_dfm_form("TSaveMenu"))
 	audio_mgr.configure(engine.codec, vfs, engine.profile)
 	if not config_state.load_from_sandbox(saves):
 		config_state.load_from_sr_ini(sr_dir + "/SR.ini")
@@ -938,7 +939,7 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 			avg_dirty = true
 			_render_current_state()
 	elif app_state == AppState.SAVE_MENU or app_state == AppState.LOAD_MENU:
-		var h := system_ui_renderer.hit_test_save_load(logical_pos, save_scroll_top)
+		var h := system_ui_renderer.hit_test_save_load(logical_pos, save_scroll_top, app_state == AppState.SAVE_MENU)
 		var hid := String(h.get("type", ""))
 		if hid != save_hovered_id:
 			save_hovered_id = hid
@@ -1078,7 +1079,7 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 			return "scroll_down"
 		if sys_return_state == AppState.MAP_SELECT and button != MOUSE_BUTTON_LEFT:
 			return "action_noop"
-		var h := system_ui_renderer.hit_test_save_load(logical_pos, save_scroll_top)
+		var h := system_ui_renderer.hit_test_save_load(logical_pos, save_scroll_top, app_state == AppState.SAVE_MENU)
 		match String(h.get("type", "")):
 			"slot":
 				var slot := int(h.get("slot", -1))
