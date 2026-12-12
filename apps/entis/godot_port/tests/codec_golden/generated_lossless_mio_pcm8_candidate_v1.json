@@ -1,0 +1,111 @@
+{
+  "schema": "entis.codec.officially-generated-lossless-mio-variants.v1",
+  "synthetic": true,
+  "oracle_encoder_sha256": "5221a4fd96544923ae24bc91160ec7e1ea7d76851547bce68cfc4a114dfb8e4e",
+  "oracle_decoder": {
+    "id": "entis-erisa-library-1.07e-portable-cpp-audio",
+    "package_url": "https://www.entis.jp/eridev/download/bin/erisa107e.lzh",
+    "package_sha256": "c923f6fb8661d005a76336a997c43598dd09b77155db6eebfc2aa8cb408cb6ad",
+    "executable_sha256": "5b4008321e07dc46518cde91f3b1ce2c855d3c49c15d5b3cce17c2a4b8c2bb29",
+    "compiler": "g++ (Debian 14.2.0-19) 14.2.0",
+    "flags": [
+      "-std=c++20",
+      "-O2",
+      "-march=x86-64",
+      "-mtune=generic",
+      "-ffp-contract=off",
+      "-w",
+      "-fpermissive",
+      "-ffunction-sections",
+      "-fdata-sections",
+      "-D_DISABLE_ESL_NEW"
+    ],
+    "adapter_sha256": {
+      "oracle_mio.cc": "8f85c3ba1a3abcfa3f27fcadd0558c534a5c6fe5cf5b6d4b9d43651b300abcd7",
+      "windows.h": "076546246ce84d0f3fe134d5d3476d759d38c864b66cd9449a53792ea1eb5b3a"
+    }
+  },
+  "generated_bundle_sha256": "13efbe7097aba4ddf9a21d3ca53b1b348fd1e814b5adc4a2cc6ad293b83beff2",
+  "candidate_codec_sha256": "97a6a096c572af350c5bf0d51006e6da22c327ba582ca8bd089ac42ac62e097b",
+  "cases": [
+    {
+      "case": "pcm8-32000-1ch",
+      "channels": 1,
+      "rate": 32000,
+      "source_bits": 8,
+      "frames": 893,
+      "chunk_frames": [
+        127,
+        257,
+        509
+      ],
+      "input_sha256": "20da968d36ddccfb499dec0021de54b0d3314f8891f9bd4bb45df002b84c2905",
+      "official_pcm_sha256": "3689987a2ff8c9c88d9d506562db52e853763bd1c8266e94bc6b2a2ca0cdde15",
+      "status": "native_pcm_exact",
+      "port_pcm_sha256": "3689987a2ff8c9c88d9d506562db52e853763bd1c8266e94bc6b2a2ca0cdde15",
+      "port_bits": 8,
+      "port_frames": 893
+    },
+    {
+      "case": "pcm8-32000-2ch",
+      "channels": 2,
+      "rate": 32000,
+      "source_bits": 8,
+      "frames": 893,
+      "chunk_frames": [
+        127,
+        257,
+        509
+      ],
+      "input_sha256": "5e57f452dc4606711ade6a114de0dcbb9b63ef6df1a820ac169e08acdeb195ed",
+      "official_pcm_sha256": "e6c82ce7860fa1a098cc775437a831c2bcd3edfed260b2e711e0f4fc9dc7cce3",
+      "status": "native_pcm_exact",
+      "port_pcm_sha256": "e6c82ce7860fa1a098cc775437a831c2bcd3edfed260b2e711e0f4fc9dc7cce3",
+      "port_bits": 8,
+      "port_frames": 893
+    },
+    {
+      "case": "pcm16-48000-1ch",
+      "channels": 1,
+      "rate": 48000,
+      "source_bits": 16,
+      "frames": 893,
+      "chunk_frames": [
+        127,
+        257,
+        509
+      ],
+      "input_sha256": "be4bab18381ddde32c54e4e162fe939d43cb9220aec7141220cb43f9a9956e0e",
+      "official_pcm_sha256": "a6ff2f8f05406a10b8884bdc719247b15cb7ed9d008464c2b1140ac61d2460aa",
+      "status": "native_pcm_exact",
+      "port_pcm_sha256": "a6ff2f8f05406a10b8884bdc719247b15cb7ed9d008464c2b1140ac61d2460aa",
+      "port_bits": 16,
+      "port_frames": 893
+    },
+    {
+      "case": "pcm16-48000-2ch",
+      "channels": 2,
+      "rate": 48000,
+      "source_bits": 16,
+      "frames": 893,
+      "chunk_frames": [
+        127,
+        257,
+        509
+      ],
+      "input_sha256": "9992e9e99075197b993366437bf40171076c7a7b54c3d12ddc6074b4696b3b9b",
+      "official_pcm_sha256": "9258538e092a0af0ea21c62e0b64a0d6f025272df67313be5dd42f422406afa4",
+      "status": "native_pcm_exact",
+      "port_pcm_sha256": "9258538e092a0af0ea21c62e0b64a0d6f025272df67313be5dd42f422406afa4",
+      "port_bits": 16,
+      "port_frames": 893
+    }
+  ],
+  "candidate_commit": "76fac989dc34f2ec957138838cf6e08c1a3c4a1a",
+  "candidate_base_commit": "e23b40e98d965c6175854c6f9a64a511fe99d38e",
+  "candidate_playback_adapter_exact_cases": 4,
+  "independent_legacy_real_audio_golden": {
+    "exact_assets": 8,
+    "exact_chunks": 1062
+  }
+}

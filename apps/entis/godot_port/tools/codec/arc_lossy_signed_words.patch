@@ -1,0 +1,30 @@
+--- a/dec/entis/audio/lossy.cc
++++ b/dec/entis/audio/lossy.cc
+@@ -663,8 +663,11 @@
+             for (const auto j : algo::range(all_subband_count))
+             {
+                 const s32 low = *lo_buf++;
+-                const s32 high = *hi_buf++ ^ (low >> 8);
+-                *quantumized_ptr = (low & 0xFF) | (high << 8);
++                const s32 high_byte = *hi_buf++;
++                // The signed planes contain 8-bit values. A negative low
++                // byte complements the high byte before recombination.
++                const s32 high = low < 0 ? -1 - high_byte : high_byte;
++                *quantumized_ptr = static_cast<u8>(low) + high * 256;
+                 quantumized_ptr += degree_width;
+             }
+         }
+@@ -970,8 +973,11 @@
+             for (const auto j : algo::range(all_subband_count))
+             {
+                 const s32 low = *lo_buf++;
+-                const s32 high = *hi_buf++ ^ (low >> 8);
+-                *quantumized_ptr = (low & 0xFF) | (high << 8);
++                const s32 high_byte = *hi_buf++;
++                // The signed planes contain 8-bit values. A negative low
++                // byte complements the high byte before recombination.
++                const s32 high = low < 0 ? -1 - high_byte : high_byte;
++                *quantumized_ptr = static_cast<u8>(low) + high * 256;
+                 quantumized_ptr += degree_width * 2;
+             }
+         }

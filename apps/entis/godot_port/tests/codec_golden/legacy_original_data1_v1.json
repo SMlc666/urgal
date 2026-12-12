@@ -1,0 +1,25 @@
+{
+  "schema": "entis.codec.unmodified-data1-rgba-witness.v1",
+  "inputs": [
+    {
+      "file": "data1.noa",
+      "bytes": 278776268,
+      "sha256": "8956763db9c6e1559d5c19d376c6b6960bf3a629dace4ace90a39e474d88975b"
+    }
+  ],
+  "scope": "unmodified original data1.noa only; exclude active patched data1 and other files",
+  "oracle_eri_sha256": "759996f2670da344c78d8cc52116fa0a8afe77d273773f5edc25e9c8271b98e8",
+  "port_commit": "fa1a442735bc77ac8c0bf4cbe32ec9bd665c7f7d",
+  "port_codec_sha256": "ca1b85f1a2486dad322ffdcb5d1861ff8a06d3759f8e65c2b172710f71aae936",
+  "godot_sha256": "f85bbc6b15e22416c7d797cd60b63286dd67b9cb13498847056c18520ae55a75",
+  "counts": {
+    "exact": 449
+  },
+  "frames": {
+    "total": 1177,
+    "exact": 1177,
+    "rgba": 780
+  },
+  "cases_jsonl_sha256": "120c9083274070d33f3e2b13391920ebe83c26b45b2bee150e0ebbc381eb9589",
+  "seconds": 22
+}

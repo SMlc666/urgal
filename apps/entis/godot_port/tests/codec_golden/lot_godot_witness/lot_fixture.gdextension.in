@@ -1,0 +1,6 @@
+[configuration]
+entry_symbol = "yzk_lot_fixture_witness_init"
+compatibility_minimum = "4.7"
+
+[libraries]
+linux.x86_64 = "res://libyzk_lot_fixture_witness.so"

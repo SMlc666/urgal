@@ -1,0 +1,77 @@
+{
+  "codec_sha256": "5ab0c573f9d17508077dd0f340221d4cecf171b936447a89c7cf7c877b0165aa",
+  "oracle": {
+    "id": "entis-erisa-library-1.07e-portable-cpp-audio",
+    "package_url": "https://www.entis.jp/eridev/download/bin/erisa107e.lzh",
+    "package_sha256": "c923f6fb8661d005a76336a997c43598dd09b77155db6eebfc2aa8cb408cb6ad",
+    "executable_sha256": "5b4008321e07dc46518cde91f3b1ce2c855d3c49c15d5b3cce17c2a4b8c2bb29",
+    "compiler": "g++ (Debian 14.2.0-19) 14.2.0",
+    "flags": [
+      "-std=c++20",
+      "-O2",
+      "-march=x86-64",
+      "-mtune=generic",
+      "-ffp-contract=off",
+      "-w",
+      "-fpermissive",
+      "-ffunction-sections",
+      "-fdata-sections",
+      "-D_DISABLE_ESL_NEW"
+    ],
+    "adapter_sha256": {
+      "oracle_mio.cc": "8f85c3ba1a3abcfa3f27fcadd0558c534a5c6fe5cf5b6d4b9d43651b300abcd7",
+      "windows.h": "076546246ce84d0f3fe134d5d3476d759d38c864b66cd9449a53792ea1eb5b3a"
+    }
+  },
+  "overall": {
+    "exact": 18174
+  },
+  "by_format": {
+    "131840,5,4294967295,2,44100,16": {
+      "exact": 80
+    },
+    "131840,5,4294967295,1,44100,16": {
+      "exact": 18086
+    },
+    "131840,5,4294967295,1,22050,16": {
+      "exact": 8
+    }
+  },
+  "seconds": 294,
+  "complete": true,
+  "cases_jsonl_sha256": "60ed3721cd0c2a9679badd4bdb7ac78fdf0fd75558e2f4dcf59dfe6c2e07f81e",
+  "schema": "entis.codec.complete-mio-sweep-reference.v1",
+  "port_commit": "d10845348397156f5d3074dd1dee748f1ca3300f",
+  "godot_sha256": "f85bbc6b15e22416c7d797cd60b63286dd67b9cb13498847056c18520ae55a75",
+  "source_archives": [
+    {
+      "file": "sound.noa",
+      "bytes": 136832802,
+      "sha256": "166b22277d5398b452241a7502f5e6262de8d28a52d113f3c29673cc7d2a4005"
+    },
+    {
+      "file": "voice.noa",
+      "bytes": 1395834187,
+      "sha256": "b3b39bb227ea60ecffbfcd8812e232a9b72f930ee2103465572955ff899e54e9"
+    }
+  ],
+  "pcm_bytes": 8037244288,
+  "pcm_chunks": 126193,
+  "sample_frames": 3837100277,
+  "by_archive": {
+    "sound.noa": {
+      "inputs": 142,
+      "chunks": 6084,
+      "pcm_bytes": 757134078,
+      "sample_frames": 197045172,
+      "exact_inputs": 142
+    },
+    "voice.noa": {
+      "inputs": 18032,
+      "chunks": 120109,
+      "pcm_bytes": 7280110210,
+      "sample_frames": 3640055105,
+      "exact_inputs": 18032
+    }
+  }
+}

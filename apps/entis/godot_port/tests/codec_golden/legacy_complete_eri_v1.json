@@ -1,0 +1,92 @@
+{
+  "schema": "entis.codec.legacy-complete-eri-reference.v1",
+  "port_commit": "d10845348397156f5d3074dd1dee748f1ca3300f",
+  "source_sdk_archive_sha256": "c923f6fb8661d005a76336a997c43598dd09b77155db6eebfc2aa8cb408cb6ad",
+  "original_inputs": [
+    {
+      "file": "data1.noa",
+      "bytes": 276922837,
+      "sha256": "d324c49ed4a80108f68aabaf7a202ec31d1b8f64075918f136944e72ec919831"
+    },
+    {
+      "file": "data2.noa",
+      "bytes": 329341201,
+      "sha256": "bdcc7836aac58fee447786de84e0ee15ac889822ee268743df06b32ac91e5fab"
+    },
+    {
+      "file": "sound.noa",
+      "bytes": 136832802,
+      "sha256": "166b22277d5398b452241a7502f5e6262de8d28a52d113f3c29673cc7d2a4005"
+    },
+    {
+      "file": "voice.noa",
+      "bytes": 1395834187,
+      "sha256": "b3b39bb227ea60ecffbfcd8812e232a9b72f930ee2103465572955ff899e54e9"
+    },
+    {
+      "file": "system/frame.noa",
+      "bytes": 837083,
+      "sha256": "b6f5ad7bd4067ad65ab764faaf76fb9442e0d01ab5c88807ecb7c6cddf5cf875"
+    },
+    {
+      "file": "system/option.noa",
+      "bytes": 4301859,
+      "sha256": "054d2f6b7583f09f9b728d38a89da7fa0ef5a16cc334dd8fb576dbdffd768310"
+    },
+    {
+      "file": "system/title.noa",
+      "bytes": 322707,
+      "sha256": "b74f4c62f2dd208393552f3cb9b4287af32121c665c1a27ae57d59b1f713fbbc"
+    },
+    {
+      "file": "opening.mei",
+      "bytes": 68446404,
+      "sha256": "9509dc23f0060f0ac98b67a3d7c3331bc0a0efc95450c8e0f311c51c592bf137"
+    }
+  ],
+  "total_assets": 2420,
+  "total_frames": 3148,
+  "total_rgba_frames": 2751,
+  "total_rgb_frames": 397,
+  "distinct_multiframe_assets": 28,
+  "raw": {
+    "codec_sha256": "5ab0c573f9d17508077dd0f340221d4cecf171b936447a89c7cf7c877b0165aa",
+    "oracle_exe_sha256": "135579c446139e2658d898f73f957a616a979a615a25ed29e25405ee3f8c15e4",
+    "counts": {
+      "exact": 2370,
+      "compared": 2370
+    },
+    "frames": {
+      "frames": 3098,
+      "exact_frames": 3098,
+      "rgba_frames": 2701,
+      "rgba_matching": 2701
+    },
+    "by_architecture": {
+      "4294967295": {
+        "exact": 2116
+      },
+      "4294967292": {
+        "exact": 70
+      },
+      "4294967280": {
+        "exact": 184
+      }
+    },
+    "compressed_gaps": 50,
+    "eligible_assets": 2370,
+    "complete_raw_slice": true,
+    "seconds": 60,
+    "evidence_sha256": "a7f547c8346c8b075dd61de09d40d948e4c31eb8af357eddc12855e249494352"
+  },
+  "packed": {
+    "assets": 50,
+    "unpacked_exact": 50,
+    "asset_pixels_exact": 50,
+    "frames": 50,
+    "rgba_frames": 50
+  },
+  "raw_cases_jsonl_sha256": "a7f547c8346c8b075dd61de09d40d948e4c31eb8af357eddc12855e249494352",
+  "packed_cases_jsonl_sha256": "88c3444573790f374c78bf2b7c1517cad39d306c252c11de61b9133524e87ec7",
+  "oracle_noa_sha256": "896d1dc873d310dfa1c34677aab69277f698cead60a57c0cbe9c5f946e562021"
+}

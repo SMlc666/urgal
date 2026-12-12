@@ -1,0 +1,48 @@
+name: Tone shader pixel regression (legacy manual)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rendered-pixels:
+    name: Rendered pixels (Godot 4.7, Xvfb + Mesa llvmpipe)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      YOSUGA_GAME_DIR: ''
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Install native build and Mesa/Xvfb dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential binutils cmake curl git python3 unzip \
+            xvfb xauth libgl1-mesa-dri libglx-mesa0 mesa-utils
+      - name: Install pinned official Godot 4.7
+        run: ./godot_port/tools/install_ci_godot.sh
+      - name: Build the in-process codec from pinned public sources
+        env:
+          YOSUGA_REFERENCE_ROOT: ${{ runner.temp }}/yzk2godot-reference-sources
+          YOSUGA_CODEC_SOURCE_DIR: ${{ runner.temp }}/yzk2godot-codec-sources
+          YOSUGA_CODEC_BUILD_DIR: ${{ runner.temp }}/yzk2godot-codec-build
+          YOSUGA_BUILD_JOBS: '2'
+        run: ./godot_port/tools/build_codec_extension.sh
+      - name: Verify checkout asset isolation before Godot import
+        run: ./godot_port/tests/asset_free_checkout_guard.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+      - name: Import project and register native codec extension
+        run: |
+          "$GODOT_BIN" --headless --editor --path godot_port --import
+      - name: Check patch whitespace and shell syntax
+        run: |
+          git diff --check
+          bash -n godot_port/tests/asset_free_checkout_guard.sh
+          bash -n godot_port/tests/run_tone_pixel_ci.sh
+          bash -n godot_port/tests/tone_pixel_asset_guard_smoke.sh
+      - name: Verify asset-isolation guard fails closed
+        run: ./godot_port/tests/tone_pixel_asset_guard_smoke.sh
+      - name: Run rendered-pixel smoke in three isolated processes
+        run: ./godot_port/tests/run_tone_pixel_ci.sh

@@ -1,0 +1,9 @@
+; Standalone fixture witness project. Not imported by the game's project.
+config_version=5
+
+[application]
+config/name="SDK LOT fixture witness"
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"

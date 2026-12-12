@@ -1,0 +1,255 @@
+{
+  "schema": "entis.codec.input-census.v1",
+  "scope": "active-mount",
+  "inputs": [
+    {
+      "file": "data1.noa",
+      "bytes": 276922837,
+      "sha256": "d324c49ed4a80108f68aabaf7a202ec31d1b8f64075918f136944e72ec919831"
+    },
+    {
+      "file": "data2.noa",
+      "bytes": 329341201,
+      "sha256": "bdcc7836aac58fee447786de84e0ee15ac889822ee268743df06b32ac91e5fab"
+    },
+    {
+      "file": "sound.noa",
+      "bytes": 136832802,
+      "sha256": "166b22277d5398b452241a7502f5e6262de8d28a52d113f3c29673cc7d2a4005"
+    },
+    {
+      "file": "voice.noa",
+      "bytes": 1395834187,
+      "sha256": "b3b39bb227ea60ecffbfcd8812e232a9b72f930ee2103465572955ff899e54e9"
+    },
+    {
+      "file": "system/frame.noa",
+      "bytes": 837083,
+      "sha256": "b6f5ad7bd4067ad65ab764faaf76fb9442e0d01ab5c88807ecb7c6cddf5cf875"
+    },
+    {
+      "file": "system/option.noa",
+      "bytes": 4301859,
+      "sha256": "054d2f6b7583f09f9b728d38a89da7fa0ef5a16cc334dd8fb576dbdffd768310"
+    },
+    {
+      "file": "system/title.noa",
+      "bytes": 322707,
+      "sha256": "b74f4c62f2dd208393552f3cb9b4287af32121c665c1a27ae57d59b1f713fbbc"
+    },
+    {
+      "file": "opening.mei",
+      "bytes": 68446404,
+      "sha256": "9509dc23f0060f0ac98b67a3d7c3331bc0a0efc95450c8e0f311c51c592bf137"
+    }
+  ],
+  "media": {
+    "eri": 2420,
+    "mei": 1,
+    "mio": 18174
+  },
+  "variants": {
+    "mei": [
+      {
+        "file": "opening.mei",
+        "video": {
+          "version": 131584,
+          "transformation": 1,
+          "architecture": 4294967295,
+          "format": 1,
+          "width": 800,
+          "signed_height": -600,
+          "bits": 32,
+          "file_header_version": 131328,
+          "contained_flags": 257,
+          "key_frame_interval": 15,
+          "declared_frames": 2521,
+          "duration_ms": 126000,
+          "external_reference_marker": false,
+          "blocking_degree": 3,
+          "sampling": 262401,
+          "stored_picture_kinds": {
+            "I": 582,
+            "B": 1679,
+            "P": 259
+          },
+          "frame_coding": [
+            {
+              "version": 40,
+              "flags": 0,
+              "encode_type": 1,
+              "bit_count": 8,
+              "occurrences": 582
+            },
+            {
+              "version": 40,
+              "flags": 1,
+              "encode_type": 1,
+              "bit_count": 8,
+              "occurrences": 259
+            },
+            {
+              "version": 40,
+              "flags": 3,
+              "encode_type": 1,
+              "bit_count": 8,
+              "occurrences": 1679
+            }
+          ]
+        },
+        "audio": {
+          "version": 131840,
+          "transformation": 261,
+          "architecture": 4294967295,
+          "channels": 2,
+          "sample_rate": 44100,
+          "blockset_count": 0,
+          "subband_degree": 11,
+          "declared_samples": 5556600,
+          "lapped_degree": 1,
+          "bits": 16,
+          "chunk_count": 835,
+          "chunk_samples_sum": 5556600,
+          "chunk_coding": [
+            {
+              "version": 1,
+              "flags": 0,
+              "reserved": 0,
+              "occurrences": 255
+            },
+            {
+              "version": 1,
+              "flags": 1,
+              "reserved": 0,
+              "occurrences": 580
+            }
+          ]
+        },
+        "stream_sections": {
+          "SoundStm": 835,
+          "ImageFrm": 582,
+          "DiffeFrm": 1938
+        }
+      }
+    ],
+    "eri": [
+      {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 1,
+        "bits": 24,
+        "blocking_degree": 4,
+        "sampling": 0,
+        "inputs": 31
+      },
+      {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 1,
+        "bits": 24,
+        "blocking_degree": 5,
+        "sampling": 0,
+        "inputs": 276
+      },
+      {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 2,
+        "bits": 8,
+        "blocking_degree": 4,
+        "sampling": 0,
+        "inputs": 3
+      },
+      {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 2,
+        "bits": 8,
+        "blocking_degree": 5,
+        "sampling": 0,
+        "inputs": 17
+      },
+      {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 67108865,
+        "bits": 32,
+        "blocking_degree": 3,
+        "sampling": 0,
+        "inputs": 1737
+      },
+      {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 67108865,
+        "bits": 32,
+        "blocking_degree": 4,
+        "sampling": 0,
+        "inputs": 52
+      },
+      {
+        "version": 131584,
+        "transformation": 50462720,
+        "architecture": 4294967280,
+        "format": 67108865,
+        "bits": 32,
+        "blocking_degree": 3,
+        "sampling": 0,
+        "inputs": 184
+      },
+      {
+        "version": 131584,
+        "transformation": 50462720,
+        "architecture": 4294967292,
+        "format": 1,
+        "bits": 32,
+        "blocking_degree": 5,
+        "sampling": 0,
+        "inputs": 70
+      }
+    ],
+    "mio": [
+      {
+        "version": 131840,
+        "transformation": 5,
+        "architecture": 4294967295,
+        "channels": 1,
+        "sample_rate": 22050,
+        "bits": 16,
+        "inputs": 8
+      },
+      {
+        "version": 131840,
+        "transformation": 5,
+        "architecture": 4294967295,
+        "channels": 1,
+        "sample_rate": 44100,
+        "bits": 16,
+        "inputs": 18086
+      },
+      {
+        "version": 131840,
+        "transformation": 5,
+        "architecture": 4294967295,
+        "channels": 2,
+        "sample_rate": 44100,
+        "bits": 16,
+        "inputs": 80
+      }
+    ]
+  },
+  "metadata_gaps": [
+    {
+      "format": "eri",
+      "reason": "compressed archive member; inner scan not performed",
+      "inputs": 50
+    }
+  ],
+  "full_media_parity": false
+}

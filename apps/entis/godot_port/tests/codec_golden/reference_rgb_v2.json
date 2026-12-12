@@ -1,0 +1,1761 @@
+{
+  "schema": "entis.codec.qualified-witness.v2",
+  "oracle": {
+    "id": "official-entis-ericvt-cl-1.02-rgb-only",
+    "package_url": "https://www.entis.jp/eridev/download/bin/ericvt.lzh",
+    "package_sha256": "400d9ad3a22d244f30cca975e656637756e614a01056a7e706fe5e8d96c68497",
+    "executable_sha256": "33b73c65a9ce851c95ee4e89bf791ee2233031f42e68c3ea5257db4ba7cbef4b",
+    "wibo_sha256": "13f86a2d618f0dbe67179d349625345eabf9b46450295cb4c904e49f6aff85af",
+    "qualification": "top-down interleaved RGB8 only, one frame per input; excludes alpha and audio"
+  },
+  "port": {
+    "base_commit": "fb9a3bb14a5974059fb424c10e5d5e2f54e74286",
+    "source_label": "committed",
+    "library_sha256": "06cb01ee931f4c1294439967f793bd49b436e8d47e6a0e9c6e733c90da31b8c2",
+    "godot_sha256": "f85bbc6b15e22416c7d797cd60b63286dd67b9cb13498847056c18520ae55a75"
+  },
+  "evidence": [
+    {
+      "case": "system/frame.noa:6",
+      "input_sha256": "5016568b587a850bdd9977739a6ccac259902faff5b967e8a769789a0efc390a",
+      "input_image": {
+        "version": 131584,
+        "transformation": 50462720,
+        "architecture": 4294967280,
+        "format": 67108865,
+        "width": 56,
+        "signed_height": 21,
+        "bits": 32,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 0,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 3,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 16,
+            "flags": 0,
+            "encode_type": 0,
+            "bit_count": 8,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "no_output",
+      "compared": false,
+      "oracle_exit_code": 0,
+      "port_status": "decoded_rgba",
+      "port_width": 56,
+      "port_height": 21,
+      "port_rgb_sha256": "74441c90a2fffbc84f97b9808201ce2800cf58969411fcd7727a912186241f13"
+    },
+    {
+      "case": "system/option.noa:118",
+      "input_sha256": "f6bb50c579540eb5aa0f1ad4713bb41e814992b96a5387b9dc577c33f918c2b6",
+      "input_image": {
+        "version": 131584,
+        "transformation": 50462720,
+        "architecture": 4294967280,
+        "format": 67108865,
+        "width": 120,
+        "signed_height": 90,
+        "bits": 32,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 0,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 3,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 16,
+            "flags": 0,
+            "encode_type": 0,
+            "bit_count": 8,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "no_output",
+      "compared": false,
+      "oracle_exit_code": 0,
+      "port_status": "decoded_rgba",
+      "port_width": 120,
+      "port_height": 90,
+      "port_rgb_sha256": "682670702e00a5ef722a265d57e73fb6e6be04aac58ad7847552a16b730ea474"
+    },
+    {
+      "case": "system/option.noa:39",
+      "input_sha256": "70f4919b3d70fb895370a306a0a272ca180a79a0186233c1c5cbd8b7e1e6e9b2",
+      "input_image": {
+        "version": 131584,
+        "transformation": 50462720,
+        "architecture": 4294967280,
+        "format": 67108865,
+        "width": 120,
+        "signed_height": 90,
+        "bits": 32,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 0,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 3,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 16,
+            "flags": 0,
+            "encode_type": 0,
+            "bit_count": 8,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "no_output",
+      "compared": false,
+      "oracle_exit_code": 0,
+      "port_status": "decoded_rgba",
+      "port_width": 120,
+      "port_height": 90,
+      "port_rgb_sha256": "4a54ad842bacb92f944f4c461857f969dd6d4bbf65a19040ac6c9b6d3d8da7df"
+    },
+    {
+      "case": "system/option.noa:147",
+      "input_sha256": "d26234342b3f02c1ff029f6d522f86720c3ae01fc6b9f051b18915c7e6c977fe",
+      "input_image": {
+        "version": 131584,
+        "transformation": 50462720,
+        "architecture": 4294967280,
+        "format": 67108865,
+        "width": 510,
+        "signed_height": 462,
+        "bits": 32,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 0,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 3,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 16,
+            "flags": 0,
+            "encode_type": 0,
+            "bit_count": 8,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "no_output",
+      "compared": false,
+      "oracle_exit_code": 0,
+      "port_status": "decoded_rgba",
+      "port_width": 510,
+      "port_height": 462,
+      "port_rgb_sha256": "e20f565349d14ccbd42506532539c777ccebfa3b943ebcb49af9b6c4ab6d3e57"
+    },
+    {
+      "case": "data1.noa:286",
+      "input_sha256": "fc6653c63e3f95c213610fe54d19e156182f7a651c3a11ad8a9286a42cfeed8f",
+      "input_image": {
+        "version": 131584,
+        "transformation": 50462720,
+        "architecture": 4294967292,
+        "format": 1,
+        "width": 800,
+        "signed_height": -600,
+        "bits": 32,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 5,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 8,
+            "flags": 0,
+            "encode_type": 0,
+            "bit_count": 8,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 800,
+      "height": 600,
+      "oracle_bmp_depth": 32,
+      "oracle_rgb_sha256": "d06fac57400a9f4f31cf3d31c5690d80ad92d5cc8c3985adbc9752c1d56be5a9",
+      "port_status": "decoded_rgba",
+      "port_width": 800,
+      "port_height": 600,
+      "port_rgb_sha256": "d06fac57400a9f4f31cf3d31c5690d80ad92d5cc8c3985adbc9752c1d56be5a9",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "d06fac57400a9f4f31cf3d31c5690d80ad92d5cc8c3985adbc9752c1d56be5a9",
+      "equal": true,
+      "pixels": 480000,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:298",
+      "input_sha256": "04f189f537bea1c41ecc725c2b0752f1a9b20ce1b9c77faaa11d3e408becb0f9",
+      "input_image": {
+        "version": 131584,
+        "transformation": 50462720,
+        "architecture": 4294967292,
+        "format": 1,
+        "width": 800,
+        "signed_height": -600,
+        "bits": 32,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 5,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 8,
+            "flags": 0,
+            "encode_type": 0,
+            "bit_count": 8,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 800,
+      "height": 600,
+      "oracle_bmp_depth": 32,
+      "oracle_rgb_sha256": "e3fbd09fb26ec5f1e06606f962af46ca9902c423831e070c857080f1a53d2762",
+      "port_status": "decoded_rgba",
+      "port_width": 800,
+      "port_height": 600,
+      "port_rgb_sha256": "e3fbd09fb26ec5f1e06606f962af46ca9902c423831e070c857080f1a53d2762",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "e3fbd09fb26ec5f1e06606f962af46ca9902c423831e070c857080f1a53d2762",
+      "equal": true,
+      "pixels": 480000,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:252",
+      "input_sha256": "5e1ce1ae20ebd5e380e9ef97c662e8e42f9492076bd41a17b72c6374e9b0b6fa",
+      "input_image": {
+        "version": 131584,
+        "transformation": 50462720,
+        "architecture": 4294967292,
+        "format": 1,
+        "width": 800,
+        "signed_height": -600,
+        "bits": 32,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 5,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 8,
+            "flags": 0,
+            "encode_type": 0,
+            "bit_count": 8,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 800,
+      "height": 600,
+      "oracle_bmp_depth": 32,
+      "oracle_rgb_sha256": "4b181ba6342099c3754934e2b5141b2e618961f0af6d59f93fd168090f4b8b23",
+      "port_status": "decoded_rgba",
+      "port_width": 800,
+      "port_height": 600,
+      "port_rgb_sha256": "4b181ba6342099c3754934e2b5141b2e618961f0af6d59f93fd168090f4b8b23",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "4b181ba6342099c3754934e2b5141b2e618961f0af6d59f93fd168090f4b8b23",
+      "equal": true,
+      "pixels": 480000,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:338",
+      "input_sha256": "6a2131d79413f8a068f32b0ff86b781162b8d11f8c182bd10c9960b53d498c43",
+      "input_image": {
+        "version": 131584,
+        "transformation": 50462720,
+        "architecture": 4294967292,
+        "format": 1,
+        "width": 800,
+        "signed_height": -600,
+        "bits": 32,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 5,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 8,
+            "flags": 0,
+            "encode_type": 0,
+            "bit_count": 8,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 800,
+      "height": 600,
+      "oracle_bmp_depth": 32,
+      "oracle_rgb_sha256": "cb5f38e8ecc7f13c630c89096018a09b27769c1451b49f6e6d8cd7f9f3ddd250",
+      "port_status": "decoded_rgba",
+      "port_width": 800,
+      "port_height": 600,
+      "port_rgb_sha256": "cb5f38e8ecc7f13c630c89096018a09b27769c1451b49f6e6d8cd7f9f3ddd250",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "cb5f38e8ecc7f13c630c89096018a09b27769c1451b49f6e6d8cd7f9f3ddd250",
+      "equal": true,
+      "pixels": 480000,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:288",
+      "input_sha256": "cde1442ff60622c802dc5c326b817a82a206d6e002dd508c1af16203843a33a2",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 1,
+        "width": 120,
+        "signed_height": 90,
+        "bits": 24,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 4,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 120,
+      "height": 90,
+      "oracle_bmp_depth": 24,
+      "oracle_rgb_sha256": "7d9bb47052ded04eb643ecff25374b880d780e5cc04b546de475254fff561558",
+      "port_status": "decoded_rgba",
+      "port_width": 120,
+      "port_height": 90,
+      "port_rgb_sha256": "7d9bb47052ded04eb643ecff25374b880d780e5cc04b546de475254fff561558",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "7d9bb47052ded04eb643ecff25374b880d780e5cc04b546de475254fff561558",
+      "equal": true,
+      "pixels": 10800,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:161",
+      "input_sha256": "49467006b7255e60dbcb7bedda682b4cea93cac07c003d06ca452a20aaa575f3",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 1,
+        "width": 120,
+        "signed_height": 90,
+        "bits": 24,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 4,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 120,
+      "height": 90,
+      "oracle_bmp_depth": 24,
+      "oracle_rgb_sha256": "c90559f767b142c105e30944dba1b7a8cc0a3390bbd1d19e9ef3de0664e73889",
+      "port_status": "decoded_rgba",
+      "port_width": 120,
+      "port_height": 90,
+      "port_rgb_sha256": "c90559f767b142c105e30944dba1b7a8cc0a3390bbd1d19e9ef3de0664e73889",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "c90559f767b142c105e30944dba1b7a8cc0a3390bbd1d19e9ef3de0664e73889",
+      "equal": true,
+      "pixels": 10800,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:284",
+      "input_sha256": "c63ca672c106a15af83529257e73f8550a185fb051d779fc664f12609a2f4b7f",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 1,
+        "width": 120,
+        "signed_height": 90,
+        "bits": 24,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 4,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 120,
+      "height": 90,
+      "oracle_bmp_depth": 24,
+      "oracle_rgb_sha256": "7d772f64cd4f7f39662aa4b4df014572dcfed5b6cae150e687ce159bfdb17243",
+      "port_status": "decoded_rgba",
+      "port_width": 120,
+      "port_height": 90,
+      "port_rgb_sha256": "7d772f64cd4f7f39662aa4b4df014572dcfed5b6cae150e687ce159bfdb17243",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "7d772f64cd4f7f39662aa4b4df014572dcfed5b6cae150e687ce159bfdb17243",
+      "equal": true,
+      "pixels": 10800,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:148",
+      "input_sha256": "3949635cddc7543689fb384fa304a0ae4ebf61b76d657929e2d76ad57be138f0",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 1,
+        "width": 120,
+        "signed_height": 90,
+        "bits": 24,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 4,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 120,
+      "height": 90,
+      "oracle_bmp_depth": 24,
+      "oracle_rgb_sha256": "0bd0949c7e0c07279181cf56aa528b7ba8511a2e835de9fae4b36b7e9d35d9c7",
+      "port_status": "decoded_rgba",
+      "port_width": 120,
+      "port_height": 90,
+      "port_rgb_sha256": "0bd0949c7e0c07279181cf56aa528b7ba8511a2e835de9fae4b36b7e9d35d9c7",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "0bd0949c7e0c07279181cf56aa528b7ba8511a2e835de9fae4b36b7e9d35d9c7",
+      "equal": true,
+      "pixels": 10800,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:116",
+      "input_sha256": "43368c440d448067abc685517aaaff5d337864a8c4be8fa09bcf55d08464cd88",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 1,
+        "width": 800,
+        "signed_height": 600,
+        "bits": 24,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 5,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 800,
+      "height": 600,
+      "oracle_bmp_depth": 24,
+      "oracle_rgb_sha256": "eda525bab6d74d439bd683b578242e87fd3146fc4d631b7c81d9f76dd4d47a2d",
+      "port_status": "decoded_rgba",
+      "port_width": 800,
+      "port_height": 600,
+      "port_rgb_sha256": "eda525bab6d74d439bd683b578242e87fd3146fc4d631b7c81d9f76dd4d47a2d",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "eda525bab6d74d439bd683b578242e87fd3146fc4d631b7c81d9f76dd4d47a2d",
+      "equal": true,
+      "pixels": 480000,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:326",
+      "input_sha256": "75289013166a5652494bd8af70fdb4ce93da6e1819cbd9111b6e77aa3f2914fd",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 1,
+        "width": 800,
+        "signed_height": 600,
+        "bits": 24,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 5,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 800,
+      "height": 600,
+      "oracle_bmp_depth": 24,
+      "oracle_rgb_sha256": "1768a894db6c871a921b6a4527efe357ebe252378834a6f23ecd0b078f1d4231",
+      "port_status": "decoded_rgba",
+      "port_width": 800,
+      "port_height": 600,
+      "port_rgb_sha256": "1768a894db6c871a921b6a4527efe357ebe252378834a6f23ecd0b078f1d4231",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "1768a894db6c871a921b6a4527efe357ebe252378834a6f23ecd0b078f1d4231",
+      "equal": true,
+      "pixels": 480000,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:274",
+      "input_sha256": "bcd32fa6977757b54d0d2c35aec08e009f0cedc93d54c381878811f58e22af49",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 1,
+        "width": 800,
+        "signed_height": 600,
+        "bits": 24,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 5,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 800,
+      "height": 600,
+      "oracle_bmp_depth": 24,
+      "oracle_rgb_sha256": "4233e25f35ae44f90a76d313ed6479fd0a5c313b912ddcacee196ed634d62e87",
+      "port_status": "decoded_rgba",
+      "port_width": 800,
+      "port_height": 600,
+      "port_rgb_sha256": "4233e25f35ae44f90a76d313ed6479fd0a5c313b912ddcacee196ed634d62e87",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "4233e25f35ae44f90a76d313ed6479fd0a5c313b912ddcacee196ed634d62e87",
+      "equal": true,
+      "pixels": 480000,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:98",
+      "input_sha256": "5b1ff3a7a9b94131708d6bf871dde937a3b34cb1815c6dfe917f945f10ae35bf",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 1,
+        "width": 1766,
+        "signed_height": 600,
+        "bits": 24,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 5,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 1766,
+      "height": 600,
+      "oracle_bmp_depth": 24,
+      "oracle_rgb_sha256": "af10912324d37a9b6c3bd136ddf263ea0f13eff0766c32249d10ea3184046ff9",
+      "port_status": "decoded_rgba",
+      "port_width": 1766,
+      "port_height": 600,
+      "port_rgb_sha256": "af10912324d37a9b6c3bd136ddf263ea0f13eff0766c32249d10ea3184046ff9",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "af10912324d37a9b6c3bd136ddf263ea0f13eff0766c32249d10ea3184046ff9",
+      "equal": true,
+      "pixels": 1059600,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:393",
+      "input_sha256": "a28e92331c2b491a7b6b4cd170251e7542f588a800ead2cb7f6e97f59d494d60",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 2,
+        "width": 120,
+        "signed_height": 90,
+        "bits": 8,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 4,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 120,
+      "height": 90,
+      "oracle_bmp_depth": 8,
+      "oracle_rgb_sha256": "6ad11db5e4daace6190dda11f5f627fedd8fd36359464fda8a7f636df7b54905",
+      "port_status": "decoded_rgba",
+      "port_width": 120,
+      "port_height": 90,
+      "port_rgb_sha256": "6ad11db5e4daace6190dda11f5f627fedd8fd36359464fda8a7f636df7b54905",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "6ad11db5e4daace6190dda11f5f627fedd8fd36359464fda8a7f636df7b54905",
+      "equal": true,
+      "pixels": 10800,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:349",
+      "input_sha256": "e4b2407fe20a9fd13acbf83d7bf3333fe185f6944538c2b0a48fbd29acba1362",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 2,
+        "width": 800,
+        "signed_height": 100,
+        "bits": 8,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 4,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 800,
+      "height": 100,
+      "oracle_bmp_depth": 8,
+      "oracle_rgb_sha256": "5cf5d02b76b4924fee8ab6d9ecc70cad5d6a591de7d2d1f272b8918afca3178e",
+      "port_status": "decoded_rgba",
+      "port_width": 800,
+      "port_height": 100,
+      "port_rgb_sha256": "5cf5d02b76b4924fee8ab6d9ecc70cad5d6a591de7d2d1f272b8918afca3178e",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "5cf5d02b76b4924fee8ab6d9ecc70cad5d6a591de7d2d1f272b8918afca3178e",
+      "equal": true,
+      "pixels": 80000,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:350",
+      "input_sha256": "fe18e216453ebf84bd16ce77e54e4083eef37a8a21ba3c61ebd63abaa3fb0409",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 2,
+        "width": 800,
+        "signed_height": 100,
+        "bits": 8,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 4,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 800,
+      "height": 100,
+      "oracle_bmp_depth": 8,
+      "oracle_rgb_sha256": "2412ca758327466df6a9867f7552457c09bd9e71f8d8c83938b8c0a57d84917b",
+      "port_status": "decoded_rgba",
+      "port_width": 800,
+      "port_height": 100,
+      "port_rgb_sha256": "2412ca758327466df6a9867f7552457c09bd9e71f8d8c83938b8c0a57d84917b",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "2412ca758327466df6a9867f7552457c09bd9e71f8d8c83938b8c0a57d84917b",
+      "equal": true,
+      "pixels": 80000,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:441",
+      "input_sha256": "c108964cf1baf223592e5f6adc39e999840da0c4889a95841d48aea4b17383d8",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 2,
+        "width": 800,
+        "signed_height": 600,
+        "bits": 8,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 5,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 800,
+      "height": 600,
+      "oracle_bmp_depth": 8,
+      "oracle_rgb_sha256": "fc86e5647dbbf813e1bd6b6d8bae34e4a5778d9b0181732fba3e45d9ad05f780",
+      "port_status": "decoded_rgba",
+      "port_width": 800,
+      "port_height": 600,
+      "port_rgb_sha256": "fc86e5647dbbf813e1bd6b6d8bae34e4a5778d9b0181732fba3e45d9ad05f780",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "fc86e5647dbbf813e1bd6b6d8bae34e4a5778d9b0181732fba3e45d9ad05f780",
+      "equal": true,
+      "pixels": 480000,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:417",
+      "input_sha256": "40c0b789a2b92dfbdb8637d7411f41cd396a49de591b2f9887f60ffbf4dcb3f2",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 2,
+        "width": 800,
+        "signed_height": 600,
+        "bits": 8,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 5,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 800,
+      "height": 600,
+      "oracle_bmp_depth": 8,
+      "oracle_rgb_sha256": "f59f39d9d1a7370e9a1d46e99fed632927a44b1a63a07578d083bca9a7a4d26e",
+      "port_status": "decoded_rgba",
+      "port_width": 800,
+      "port_height": 600,
+      "port_rgb_sha256": "f59f39d9d1a7370e9a1d46e99fed632927a44b1a63a07578d083bca9a7a4d26e",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "f59f39d9d1a7370e9a1d46e99fed632927a44b1a63a07578d083bca9a7a4d26e",
+      "equal": true,
+      "pixels": 480000,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:444",
+      "input_sha256": "2c05f01d666f1bbaf9f7192ae9add93234f22ab954dcd80968acddf188a86369",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 2,
+        "width": 800,
+        "signed_height": 600,
+        "bits": 8,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 5,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 800,
+      "height": 600,
+      "oracle_bmp_depth": 8,
+      "oracle_rgb_sha256": "dbace9ca7c220ac646bedc4e8993fbc0055cd92914b1553315cb7a38476a22e6",
+      "port_status": "decoded_rgba",
+      "port_width": 800,
+      "port_height": 600,
+      "port_rgb_sha256": "dbace9ca7c220ac646bedc4e8993fbc0055cd92914b1553315cb7a38476a22e6",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "dbace9ca7c220ac646bedc4e8993fbc0055cd92914b1553315cb7a38476a22e6",
+      "equal": true,
+      "pixels": 480000,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:117",
+      "input_sha256": "e9946a80b51756b282930fbb6fd7197c66b5a1df2afb0a3c15492a0982ceff5a",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 2,
+        "width": 800,
+        "signed_height": 600,
+        "bits": 8,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 5,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 800,
+      "height": 600,
+      "oracle_bmp_depth": 8,
+      "oracle_rgb_sha256": "002aee95b725dbfe26d73454928756b9135fec7af543b4430932ffbfb1cdbdd9",
+      "port_status": "decoded_rgba",
+      "port_width": 800,
+      "port_height": 600,
+      "port_rgb_sha256": "002aee95b725dbfe26d73454928756b9135fec7af543b4430932ffbfb1cdbdd9",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "002aee95b725dbfe26d73454928756b9135fec7af543b4430932ffbfb1cdbdd9",
+      "equal": true,
+      "pixels": 480000,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "system/frame.noa:47",
+      "input_sha256": "753c919516921aa613fdfc6717712c51384456ba168f43d7393275a1ac0d9683",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 67108865,
+        "width": 164,
+        "signed_height": 25,
+        "bits": 32,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 0,
+        "declared_frames": 1,
+        "duration_ms": 66,
+        "external_reference_marker": false,
+        "blocking_degree": 3,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 0,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 164,
+      "height": 25,
+      "oracle_bmp_depth": 32,
+      "oracle_rgb_sha256": "b229ef2dbd36e7479ebf65c3c1b0f2041642577ec8ecd06936cfedbbcda40125",
+      "port_status": "decoded_rgba",
+      "port_width": 164,
+      "port_height": 25,
+      "port_rgb_sha256": "b229ef2dbd36e7479ebf65c3c1b0f2041642577ec8ecd06936cfedbbcda40125",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "b229ef2dbd36e7479ebf65c3c1b0f2041642577ec8ecd06936cfedbbcda40125",
+      "equal": true,
+      "pixels": 4100,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data2.noa:200",
+      "input_sha256": "85338245c543ec692c32277778f727d9522a62bca9e8b982a031b9f86be5777d",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 67108865,
+        "width": 403,
+        "signed_height": 522,
+        "bits": 32,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 0,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 3,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 0,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 403,
+      "height": 522,
+      "oracle_bmp_depth": 32,
+      "oracle_rgb_sha256": "415f5b2cac5ff0a8b65b01cace5a9c6c51eb1430b6e7659dd68a353d67d4c54e",
+      "port_status": "decoded_rgba",
+      "port_width": 403,
+      "port_height": 522,
+      "port_rgb_sha256": "415f5b2cac5ff0a8b65b01cace5a9c6c51eb1430b6e7659dd68a353d67d4c54e",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "415f5b2cac5ff0a8b65b01cace5a9c6c51eb1430b6e7659dd68a353d67d4c54e",
+      "equal": true,
+      "pixels": 210366,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data2.noa:16",
+      "input_sha256": "0973893c9bbc4f26a46651effa0ae4a3ace25281dca26015c06d63c69c59120f",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 67108865,
+        "width": 557,
+        "signed_height": 528,
+        "bits": 32,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 0,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 3,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 0,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 557,
+      "height": 528,
+      "oracle_bmp_depth": 32,
+      "oracle_rgb_sha256": "dff38d7e934404dd41e5686365291afcd24041bef3f7e100e1389c93f0663ffa",
+      "port_status": "decoded_rgba",
+      "port_width": 557,
+      "port_height": 528,
+      "port_rgb_sha256": "dff38d7e934404dd41e5686365291afcd24041bef3f7e100e1389c93f0663ffa",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "dff38d7e934404dd41e5686365291afcd24041bef3f7e100e1389c93f0663ffa",
+      "equal": true,
+      "pixels": 294096,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data2.noa:1332",
+      "input_sha256": "5a59e159226d20da1c4db7d9401189762edcc1266a07e2eb5dae2995b636117c",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 67108865,
+        "width": 1014,
+        "signed_height": 723,
+        "bits": 32,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 0,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 3,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 0,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 1014,
+      "height": 723,
+      "oracle_bmp_depth": 32,
+      "oracle_rgb_sha256": "d5ec1789bda5580659bbcf67ba1e4ded8628fd0ae73bc27817687252a09deaeb",
+      "port_status": "decoded_rgba",
+      "port_width": 1014,
+      "port_height": 723,
+      "port_rgb_sha256": "d5ec1789bda5580659bbcf67ba1e4ded8628fd0ae73bc27817687252a09deaeb",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "d5ec1789bda5580659bbcf67ba1e4ded8628fd0ae73bc27817687252a09deaeb",
+      "equal": true,
+      "pixels": 733122,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:407",
+      "input_sha256": "e7319d8b359d57887a157237144d9b055d761a7e4d41e3ef40b00dd12bc267b0",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 67108865,
+        "width": 306,
+        "signed_height": 230,
+        "bits": 32,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 4,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 306,
+      "height": 230,
+      "oracle_bmp_depth": 32,
+      "oracle_rgb_sha256": "24c9aba46b2e802f27173144a7b99f87bc825fdc4d4fae8fb89079a3b4a909a7",
+      "port_status": "decoded_rgba",
+      "port_width": 306,
+      "port_height": 230,
+      "port_rgb_sha256": "24c9aba46b2e802f27173144a7b99f87bc825fdc4d4fae8fb89079a3b4a909a7",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "24c9aba46b2e802f27173144a7b99f87bc825fdc4d4fae8fb89079a3b4a909a7",
+      "equal": true,
+      "pixels": 70380,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:408",
+      "input_sha256": "eda695f0a5ef67c688b55f279adb87c4b30c61e29dd44b5c8b274d9ab9f61685",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 67108865,
+        "width": 306,
+        "signed_height": 230,
+        "bits": 32,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 4,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 306,
+      "height": 230,
+      "oracle_bmp_depth": 32,
+      "oracle_rgb_sha256": "1797d95c3ef8674711599c494b22d58c09c65ed75b7b1d224754529ab0ae5c73",
+      "port_status": "decoded_rgba",
+      "port_width": 306,
+      "port_height": 230,
+      "port_rgb_sha256": "1797d95c3ef8674711599c494b22d58c09c65ed75b7b1d224754529ab0ae5c73",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "1797d95c3ef8674711599c494b22d58c09c65ed75b7b1d224754529ab0ae5c73",
+      "equal": true,
+      "pixels": 70380,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:433",
+      "input_sha256": "6c1ab9f948159a9e90ac576741aaad641f3a53b221d144a3d9a70e1ee9a7845e",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 67108865,
+        "width": 354,
+        "signed_height": 75,
+        "bits": 32,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 4,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 354,
+      "height": 75,
+      "oracle_bmp_depth": 32,
+      "oracle_rgb_sha256": "4511d6d499d4dda746b1d66990d9afdc842a4322dfa718654ab43bcd336bd906",
+      "port_status": "decoded_rgba",
+      "port_width": 354,
+      "port_height": 75,
+      "port_rgb_sha256": "4511d6d499d4dda746b1d66990d9afdc842a4322dfa718654ab43bcd336bd906",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "4511d6d499d4dda746b1d66990d9afdc842a4322dfa718654ab43bcd336bd906",
+      "equal": true,
+      "pixels": 26550,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:402",
+      "input_sha256": "45cf049f6db0dbb88d4c31d3df4b252d7dd6b25a8f55f1f3c60ddb008e496814",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 67108865,
+        "width": 306,
+        "signed_height": 230,
+        "bits": 32,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 1,
+        "duration_ms": 0,
+        "external_reference_marker": false,
+        "blocking_degree": 4,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 1
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 1
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 306,
+      "height": 230,
+      "oracle_bmp_depth": 32,
+      "oracle_rgb_sha256": "120821a08c99b7cd2f35c5b8021ad13307079f1bde87047dc9513276dfab36e4",
+      "port_status": "decoded_rgba",
+      "port_width": 306,
+      "port_height": 230,
+      "port_rgb_sha256": "120821a08c99b7cd2f35c5b8021ad13307079f1bde87047dc9513276dfab36e4",
+      "comparison_scope": "single_frame_rgb",
+      "compared_port_rgb_sha256": "120821a08c99b7cd2f35c5b8021ad13307079f1bde87047dc9513276dfab36e4",
+      "equal": true,
+      "pixels": 70380,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:355",
+      "input_sha256": "2e65a4d26b7d9e46a5d80086ea8bcabeb7f52c7c5ac2a8ba176713ba9bbcb8ad",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 67108865,
+        "width": 167,
+        "signed_height": 310,
+        "bits": 32,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 27,
+        "duration_ms": 1350,
+        "external_reference_marker": false,
+        "blocking_degree": 4,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 27
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 27
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 167,
+      "height": 310,
+      "oracle_bmp_depth": 32,
+      "oracle_rgb_sha256": "63c78d2f11314c888e7397bd6903967775e2ee59a7f0dd4526915f3822099f64",
+      "port_status": "decoded_rgba",
+      "port_width": 167,
+      "port_height": 8370,
+      "port_rgb_sha256": "5cf7450188b5a5e603bca713af53a84fd30dd7c6658aa4587c1ecfd557ff3680",
+      "comparison_scope": "first_frame_rgb_only",
+      "compared_port_rgb_sha256": "63c78d2f11314c888e7397bd6903967775e2ee59a7f0dd4526915f3822099f64",
+      "equal": true,
+      "pixels": 51770,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:364",
+      "input_sha256": "b564736eabdfcc7d55312970925534c9eda704d8b69d3f0ffa238f281cb88b0e",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 67108865,
+        "width": 184,
+        "signed_height": 364,
+        "bits": 32,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 27,
+        "duration_ms": 1350,
+        "external_reference_marker": false,
+        "blocking_degree": 4,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 27
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 27
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 184,
+      "height": 364,
+      "oracle_bmp_depth": 32,
+      "oracle_rgb_sha256": "b9542c1eed5b8f0c88a17892745e46b7b7ef4d88da978df59ec425871fc3616e",
+      "port_status": "decoded_rgba",
+      "port_width": 184,
+      "port_height": 9828,
+      "port_rgb_sha256": "4902be583e0c8ea7ebfc44d272761bd986c346a8479c27c7f39464a9d159d5be",
+      "comparison_scope": "first_frame_rgb_only",
+      "compared_port_rgb_sha256": "b9542c1eed5b8f0c88a17892745e46b7b7ef4d88da978df59ec425871fc3616e",
+      "equal": true,
+      "pixels": 66976,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:376",
+      "input_sha256": "89636ef3aecbda2f9c2208f680a3bfdad7064e66da73f1b4b8cc026cc5785b80",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 67108865,
+        "width": 233,
+        "signed_height": 480,
+        "bits": 32,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 27,
+        "duration_ms": 1350,
+        "external_reference_marker": false,
+        "blocking_degree": 4,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 27
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 27
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 233,
+      "height": 480,
+      "oracle_bmp_depth": 32,
+      "oracle_rgb_sha256": "aca4d0d8756c0a9a257172258468df865043f4e45c54c0ff1f31b95d91c30ef9",
+      "port_status": "decoded_rgba",
+      "port_width": 233,
+      "port_height": 12960,
+      "port_rgb_sha256": "691dffe4be9108c165954f10514405a12193eb3f90f1dc79a66fda6e5c39589e",
+      "comparison_scope": "first_frame_rgb_only",
+      "compared_port_rgb_sha256": "aca4d0d8756c0a9a257172258468df865043f4e45c54c0ff1f31b95d91c30ef9",
+      "equal": true,
+      "pixels": 111840,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    },
+    {
+      "case": "data1.noa:358",
+      "input_sha256": "457f907612c3af04efd6396796afd97534b073065403c85af0a5d8c0286f59ed",
+      "input_image": {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 67108865,
+        "width": 243,
+        "signed_height": 540,
+        "bits": 32,
+        "file_header_version": 131328,
+        "contained_flags": 1,
+        "key_frame_interval": 1,
+        "declared_frames": 27,
+        "duration_ms": 1350,
+        "external_reference_marker": false,
+        "blocking_degree": 4,
+        "sampling": 0,
+        "stored_picture_kinds": {
+          "I": 27
+        },
+        "frame_coding": [
+          {
+            "version": 1,
+            "flags": 0,
+            "encode_type": 1,
+            "bit_count": 0,
+            "occurrences": 27
+          }
+        ]
+      },
+      "oracle_status": "decoded_rgb",
+      "compared": true,
+      "oracle_exit_code": 0,
+      "width": 243,
+      "height": 540,
+      "oracle_bmp_depth": 32,
+      "oracle_rgb_sha256": "e9ca6b6657e51a097db75cb6c7b1c8054b152b726027fadf3ecebd27205915ef",
+      "port_status": "decoded_rgba",
+      "port_width": 243,
+      "port_height": 14580,
+      "port_rgb_sha256": "8b14cc8ba61072a8148df65364670fc81220a3a7b30dc7c837f1ec7cfd6760b1",
+      "comparison_scope": "first_frame_rgb_only",
+      "compared_port_rgb_sha256": "e9ca6b6657e51a097db75cb6c7b1c8054b152b726027fadf3ecebd27205915ef",
+      "equal": true,
+      "pixels": 131220,
+      "differing_pixels": 0,
+      "differing_color_channels": 0,
+      "max_channel_absolute_error": 0
+    }
+  ],
+  "complete_corpus": false
+}

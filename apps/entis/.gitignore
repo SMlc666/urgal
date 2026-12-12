@@ -1,0 +1,32 @@
+# Original game archives and raw Entis assets are local-only.
+*.noa
+*.csx
+*.mei
+*.eri
+*.mio
+
+# Godot generated editor/import cache and local exports.
+**/.godot/
+**/.import/
+/export.cfg
+/exported/
+
+# Local agent/session notes and review artifacts.
+/.pi/
+
+# Local tools and build outputs.
+godot_port/.tools/
+godot_port/tools/bin/linux/
+godot_port/android/libs/
+*.so
+*.dll
+*.dylib
+*.apk
+*.aab
+
+# Local runtime data and logs.
+*.log
+.DS_Store
+
+# Keep the complete local game installation out of every Git commit.
+/缘之空（全cg步兵版）/

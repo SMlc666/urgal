@@ -1,0 +1,42 @@
+class_name UrgalEngineRegistry
+extends RefCounted
+
+var _factories: Dictionary = {}
+
+func register_engine(engine_id: String, factory: Callable) -> void:
+	_factories[engine_id] = factory
+
+func list_engine_ids() -> PackedStringArray:
+	var out := PackedStringArray()
+	for k in _factories.keys():
+		out.append(str(k))
+	out.sort()
+	return out
+
+func create_engine(engine_id: String) -> UrgalEngine:
+	if not _factories.has(engine_id):
+		return null
+	var cb: Callable = _factories[engine_id]
+	return cb.call() as UrgalEngine
+
+func detect_game(game_dir: String) -> Dictionary:
+	var best := {
+		"matched": false, "engine_id": "", "confidence": 0.0,
+		"game_id": "", "title": "", "details": {}, "candidates": []
+	}
+	var candidates: Array = []
+	for eid in list_engine_ids():
+		var eng := create_engine(eid)
+		if eng == null: continue
+		var res := eng.probe_game_dir(game_dir)
+		res["engine_id"] = eid
+		candidates.append(res)
+		if bool(res.get("matched", false)) and float(res.get("confidence", 0.0)) > float(best["confidence"]):
+			best["matched"] = true
+			best["engine_id"] = eid
+			best["confidence"] = float(res.get("confidence", 0.0))
+			best["game_id"] = str(res.get("game_id", eid))
+			best["title"] = str(res.get("title", eng.get_engine_name()))
+			best["details"] = res.get("details", {})
+	best["candidates"] = candidates
+	return best
