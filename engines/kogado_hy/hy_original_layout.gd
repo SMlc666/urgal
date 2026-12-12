@@ -238,20 +238,19 @@ const CFG_BUTTONS: Array = [
 ]
 
 # --- TMapUnit (0x1FC814): Town Map 0x80 (MapFrame + MapPoint + MapTN) ---
-const MAP_TN_POS := Vector2i(232, 173)
+# 42FC50: settled preview positions (no slide animation here).
+const MAP_TN_LEFT := Vector2i(22, 173)
+const MAP_TN_RIGHT := Vector2i(442, 173)
 const MAP_TN_SIZE := Vector2i(176, 136)
 const MAP_POINT_SIZE := Vector2i(30, 30)
-const MAP_POINTS: Array = [
-	{"id": 0, "x": 112, "y": 96,  "label": "Music School"},
-	{"id": 1, "x": 228, "y": 84,  "label": "Practice Room"},
-	{"id": 2, "x": 356, "y": 92,  "label": "Courtyard"},
-	{"id": 3, "x": 492, "y": 118, "label": "Central Square"},
-	{"id": 4, "x": 140, "y": 216, "label": "Chris's Room"},
-	{"id": 5, "x": 484, "y": 236, "label": "Cafe"},
-	{"id": 6, "x": 124, "y": 344, "label": "Park"},
-	{"id": 7, "x": 304, "y": 362, "label": "Station"},
-	{"id": 8, "x": 476, "y": 348, "label": "Shopping Street"},
+# TMapUnit 42F48D overrides DFM design positions. 586E2C has ten
+# (thumbnail, x, y) triples. Array index is the original button Tag.
+const MAP_POINTS: Array[Vector2i] = [
+	Vector2i(97, 419), Vector2i(254, 269), Vector2i(296, 226), Vector2i(360, 343),
+	Vector2i(462, 317), Vector2i(109, 134), Vector2i(67, 125), Vector2i(191, 99),
+	Vector2i(109, 156), Vector2i(524, 102),
 ]
+const MAP_THUMBNAILS: Array[int] = [0, 1, 2, 3, 4, 5, 5, 6, 7, 8]
 
 # --- TSongSelectMenu (0x2062E4): 17-Song Free Play Selector ---
 const SSEL_TITLE_RECT := Rect2i(140, 44, 360, 148)

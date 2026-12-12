@@ -79,6 +79,7 @@ var rain_intensity: int = 100     # 0..255 (exact vm_opcodes.c 0x91..0x98)
 # Extended VM state (exact vm_opcodes.c 0x76..0x90)
 var place_id: int = 0
 var place_label_id: int = 0 # +13E8, independent of 0x76/0x77
+const MAP_TAG_COUNT := 10
 var map_enabled: Array[bool] = []
 var bgm_volume_pct: int = 100
 var voice_volume_pct: int = 100
@@ -109,9 +110,7 @@ func _init() -> void:
 	flags.resize(512)
 	sys_flags.resize(512)
 	vars.resize(512)
-	map_enabled.resize(16)
-	for i in range(16):
-		map_enabled[i] = true
+	map_enabled.resize(16) # 404EF5: all raw bytes initially zero.
 
 
 func load_script(data: PackedByteArray) -> bool:
@@ -209,8 +208,7 @@ func reset_execution(func_index: int = 0) -> void:
 	rain_intensity = 100
 	place_id = 0
 	place_label_id = 0
-	for i in range(map_enabled.size()):
-		map_enabled[i] = true
+	map_enabled.fill(false)
 	text_speed = 100
 	bgm_volume_pct = 100
 	voice_volume_pct = 100
@@ -387,11 +385,24 @@ func submit_rhythm_result(passed: bool, score_val: int) -> void:
 	flags[0] = score_val
 
 
-func submit_map_choice(chosen_place_id: int) -> void:
+# 42FAE4 / 42FB00 / 42FB1C: only ten MapUnit buttons for sixteen
+# snapshot bytes. An empty projection shows tag zero without rewriting the VM.
+func effective_map_mask() -> int:
+	var mask := 0
+	for tag in range(MAP_TAG_COUNT):
+		if map_enabled[tag]:
+			mask |= 1 << tag
+	return mask if mask != 0 else 1
+
+
+func submit_map_choice(tag: int) -> bool:
+	if not waiting_map or tag < 0 or tag >= MAP_TAG_COUNT or (effective_map_mask() & (1 << tag)) == 0:
+		return false
 	waiting_map = false
-	place_id = chosen_place_id
-	ret_reg = chosen_place_id
-	stack.append(chosen_place_id)
+	# 42FEBC -> 42FC48 -> 4249F4: push sender.Tag once, not thumbnail
+	# index. The following script assigns ret_reg; the caller owns place_id.
+	stack.append(tag)
+	return true
 
 
 func resume_click() -> void:
@@ -875,7 +886,7 @@ func step() -> bool:
 				map_enabled[idx] = (enabled_v != 0)
 		0x80:
 			waiting_map = true
-			event_log.append({"op": "MAP"})
+			event_log.append({"op": "MAP", "mask": effective_map_mask()})
 			map_triggered.emit()
 		0x81:
 			var delta_days := _pop()
@@ -978,10 +989,14 @@ func run_steps(max_steps: int = 500, auto_click: bool = true, auto_choice: bool 
 			else:
 				break
 		if waiting_map:
-			if auto_click:
-				submit_map_choice(0)
-			else:
+			if not auto_click:
 				break
+			# Deterministic headless policy, not a native auto-choice.
+			var mask := effective_map_mask()
+			for tag in range(MAP_TAG_COUNT):
+				if mask & (1 << tag):
+					submit_map_choice(tag)
+					break
 		if not step():
 			break
 		ran += 1

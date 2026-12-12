@@ -81,7 +81,7 @@ var backlog_scroll: int = 0
 
 # Extra & Map UI state (Slice D: MapUnit, SongSelect, Album, MusicMode)
 var map_hovered_place: int = -1
-var map_selected_place: int = 0
+var map_selected_place: int = -1
 var song_sel_index: int = 0
 var song_sel_hovered: String = ""
 var album_page: int = 0
@@ -383,10 +383,14 @@ func open_backlog() -> void:
 	_render_current_state()
 
 
+func _map_mask() -> int:
+	return engine.vm.effective_map_mask() if engine.vm != null and engine.vm.waiting_map else 0
+
+
 func open_map_select() -> void:
 	avg_menu_open = false
 	map_hovered_place = -1
-	map_selected_place = 0
+	map_selected_place = -1
 	app_state = AppState.MAP_SELECT
 	_render_current_state()
 
@@ -778,7 +782,7 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 			cfg_hovered_id = hid
 			_render_current_state()
 	elif app_state == AppState.MAP_SELECT:
-		var p := extra_ui_renderer.hit_test_map(logical_pos)
+		var p := extra_ui_renderer.hit_test_map(logical_pos, _map_mask(), map_hovered_place)
 		if p != map_hovered_place:
 			map_hovered_place = p
 			_render_current_state()
@@ -992,11 +996,9 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 			return "backlog_close"
 
 	elif app_state == AppState.MAP_SELECT:
-		var place_id := extra_ui_renderer.hit_test_map(logical_pos)
-		if place_id >= 0:
+		var place_id := extra_ui_renderer.hit_test_map(logical_pos, _map_mask(), map_hovered_place)
+		if button == MOUSE_BUTTON_LEFT and place_id >= 0 and engine.vm.submit_map_choice(place_id):
 			map_selected_place = place_id
-			if engine.vm != null and engine.vm.waiting_map:
-				engine.vm.submit_map_choice(place_id)
 			app_state = AppState.AVG
 			_step_vm_until_pause(256, true)
 			_render_current_state()
@@ -1381,7 +1383,7 @@ func _render_current_state() -> void:
 		surface_renderer.render_avg_frame(build_avg_render_state())
 		system_ui_renderer.render_backlog(engine.vm.dialogue_log if engine.vm != null else [], backlog_scroll)
 	elif app_state == AppState.MAP_SELECT:
-		extra_ui_renderer.render_map(map_hovered_place, map_selected_place)
+		extra_ui_renderer.render_map(_map_mask(), map_hovered_place)
 	elif app_state == AppState.SONG_SELECT:
 		extra_ui_renderer.render_song_select(engine.game_dir, engine.codec, song_sel_index, song_sel_hovered, avg_anim_tick)
 	elif app_state == AppState.ALBUM_MENU:

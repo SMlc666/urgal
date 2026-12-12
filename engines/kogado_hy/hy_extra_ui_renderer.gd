@@ -1,7 +1,7 @@
 class_name HyExtraUiRenderer
 extends RefCounted
 
-## 100% Original-Faithful 640x480 Pixel Renderer & Hit-Tester for Slice D Screens:
+## 640x480 Pixel Renderer & Hit-Tester for Slice D Screens:
 ##   1. TMapUnit (0x1FC814): Town Map 0x80 (MapFrame + MapPoint + MapTN)
 ##   2. TSongSelectMenu (0x2062E4): 17-Song Free Play Selector (SSelBG + songtitle + songdata)
 ##   3. TAlbumMenu (0x1F15B0): 3-Page 5x4 CG Album (AlbumBG1/2 + AlbumEv01..41 + PicturePanel)
@@ -23,11 +23,11 @@ func configure(p_sr: HySurfaceRenderer) -> void:
 # 1. TMapUnit (0x1FC814): Town Map (MapFrame + MapPoint + MapTN)
 # ==============================================================================
 
-func render_map(hovered_place: int = -1, selected_place: int = 0) -> bool:
+func render_map(mask: int, hovered_place: int) -> bool:
 	if surface_renderer == null or surface_renderer.framebuffer == null:
 		return false
 	var dst := surface_renderer.framebuffer.surface
-	# Base town background (EvBG/srbg010 if no scene bg is active)
+	# Existing approximation: native BG 997 resolves base 010 with scene modifiers.
 	var bg := surface_renderer.load_surface("EvBG/srbg010")
 	if bg != null and bg.is_valid():
 		dst.blit_rect(bg, Rect2i(0, 0, mini(640, bg.get_width()), mini(480, bg.get_height())), Vector2i.ZERO)
@@ -39,30 +39,42 @@ func render_map(hovered_place: int = -1, selected_place: int = 0) -> bool:
 	if frame != null and frame.is_valid():
 		dst.blit_alpha(frame, Rect2i(0, 0, frame.get_width(), frame.get_height()), Vector2i.ZERO)
 
-	# 9 interactive MapPoint pins (30x120, NumBlock=4 -> 30x30)
+	# Ten buttons share four frames. 42FB1C opens with no thumbnail.
 	var pin := surface_renderer.load_surface("SR/MapPoint")
 	if pin != null and pin.is_valid():
-		for pt in HyOriginalLayout.MAP_POINTS:
-			var pid := int(pt["id"])
-			var blk := 1 if pid == hovered_place else (2 if pid == selected_place else 0)
-			surface_renderer.blit_sprite_block(pin, blk, 4, Vector2i(int(pt["x"]), int(pt["y"])))
+		for tag in range(HyOriginalLayout.MAP_POINTS.size()):
+			if mask & (1 << tag):
+				surface_renderer.blit_sprite_block(pin, 1 if tag == hovered_place else 0, 4, HyOriginalLayout.MAP_POINTS[tag])
 
-	# Location preview thumbnail TNPanel (176x136 from MapTN 176x1224, NumBlock=9)
-	var active_tn := hovered_place if hovered_place >= 0 else selected_place
-	if active_tn >= 0 and active_tn < 9:
+	# 42FC8C: tags 5 and 6 deliberately share a preview, not a result.
+	if hovered_place >= 0 and hovered_place < HyOriginalLayout.MAP_THUMBNAILS.size() and (mask & (1 << hovered_place)):
 		var tn := surface_renderer.load_surface("SR/MapTN")
 		if tn != null and tn.is_valid():
-			surface_renderer.blit_sprite_block(tn, active_tn, 9, HyOriginalLayout.MAP_TN_POS)
+			var left_pin := HyOriginalLayout.MAP_POINTS[hovered_place].x < 305
+			var preview := HyOriginalLayout.MAP_TN_RIGHT if left_pin else HyOriginalLayout.MAP_TN_LEFT
+			surface_renderer.blit_sprite_block(tn, HyOriginalLayout.MAP_THUMBNAILS[hovered_place], 9, preview)
 
 	surface_renderer.framebuffer.present()
 	return true
 
 
-func hit_test_map(logical_pos: Vector2i) -> int:
-	for pt in HyOriginalLayout.MAP_POINTS:
-		var r := Rect2i(int(pt["x"]), int(pt["y"]), HyOriginalLayout.MAP_POINT_SIZE.x, HyOriginalLayout.MAP_POINT_SIZE.y)
-		if r.has_point(logical_pos):
-			return int(pt["id"])
+func hit_test_map(logical_pos: Vector2i, mask: int, hovered_place: int) -> int:
+	if surface_renderer == null or not mask:
+		return -1
+	var pin := surface_renderer.load_surface("SR/MapPoint")
+	if pin == null or not pin.is_valid():
+		return -1
+	# TMapUnit MouseTrans, 4D7E9C: ignore transparent pixels of the
+	# currently displayed block. In particular, tags 5 and 8 overlap.
+	var size := Vector2i(pin.get_width(), int(pin.get_height() / 4))
+	for tag in range(HyOriginalLayout.MAP_POINTS.size() - 1, -1, -1): # 4D7B6C: topmost first
+		var local := logical_pos - HyOriginalLayout.MAP_POINTS[tag]
+		if not (mask & (1 << tag)) or not Rect2i(Vector2i.ZERO, size).has_point(local):
+			continue
+		if tag == hovered_place:
+			local.y += size.y
+		if pin.image.get_pixelv(local).a > 0.0:
+			return tag
 	return -1
 
 

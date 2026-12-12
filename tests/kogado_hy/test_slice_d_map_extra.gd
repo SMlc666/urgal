@@ -1,6 +1,6 @@
 extends SceneTree
 
-## Slice D Verification: 100% Original-Faithful TMapUnit (0x80), TSongSelectMenu (17 Songs),
+## Slice D Verification: TMapUnit (0x80), TSongSelectMenu (17 Songs),
 ## TAlbumMenu (41 Event CGs), and TMusicSelMenu (20-Track BGM Jukebox) on 640x480 HAL.
 
 func _initialize() -> void:
@@ -55,15 +55,26 @@ func _initialize() -> void:
 
 	# 4. TMapUnit (0x80): AVG -> map_triggered -> MAP_SELECT -> click location pin #3 -> AVG handback
 	assert(player.start_new_game("scr0001"), "Failed to start scr0001")
-	player.engine.vm.waiting_map = true
-	player.engine.vm.map_triggered.emit()
+	# Controlled caller: the script, not the input handler, assigns ret_reg.
+	var vm := player.engine.vm
+	vm.reset_execution()
+	vm.pc = 0
+	vm.code = PackedByteArray([0x7d,0,0x7f,0,0x80,0,8,0,0x2a,0,2,0,0x2b,0,0x49,0])
+	vm.stack.assign([37,3,1])
+	vm.place_id = 44
+	vm.ret_reg = 73
+	vm.run_steps(3, false, false)
 	assert(player.app_state == KogadoHyMainPlayer.AppState.MAP_SELECT, "0x80 must enter MAP_SELECT")
-	# Hover & click pin #3 (Central Square @ 492, 118)
-	player.handle_logical_move(Vector2i(505, 130))
+	# 42F48D: tag 3 at (360,343); tag 9 disabled in this fixture.
+	assert(player.handle_logical_click(Vector2i(539, 117), MOUSE_BUTTON_LEFT) == "map_none" and vm.waiting_map)
+	assert(player.handle_logical_click(Vector2i(375, 358), MOUSE_BUTTON_RIGHT) == "map_none" and vm.waiting_map)
+	assert(player.app_state == KogadoHyMainPlayer.AppState.MAP_SELECT and vm.stack == [37])
+	player.handle_logical_move(Vector2i(375, 358))
 	assert(player.map_hovered_place == 3, "Map pin hover mismatch")
-	var mres := player.handle_logical_click(Vector2i(505, 130), MOUSE_BUTTON_LEFT)
+	var mres := player.handle_logical_click(Vector2i(375, 358), MOUSE_BUTTON_LEFT)
 	assert(mres == "map_place_3" and not player.engine.vm.waiting_map and player.engine.vm.ret_reg == 3 and player.app_state == KogadoHyMainPlayer.AppState.AVG, "0x80 map handback failed: " + mres)
-	print("[PASS] 4. TMapUnit 0x80 AVG -> MapFrame/MapPoint/MapTN -> AVG handback verified (place_id=3)")
+	assert(vm.waiting_click and vm.stack == [37, 3] and vm.place_id == 44, "MAP answer must not change the caller place")
+	print("[PASS] 4. TMapUnit 0x80 AVG -> MAP_SELECT -> script consumed tag 3")
 
 	print("=== ALL SLICE D MAP & EXTRA UI VERIFICATION TESTS PASSED ===")
 	quit(0)

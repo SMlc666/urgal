@@ -46,6 +46,7 @@ for test in \
     tests/kogado_hy/test_hy_standalone_entry.gd \
     tests/test_hy_vm_resume.gd \
     tests/test_hy_choice_resume.gd \
+    tests/test_hy_map_result.gd \
     tests/test_hy_char_commit.gd \
     tests/test_hy_external_call.gd \
     tests/test_hy_dfm_exit_menu.gd \
