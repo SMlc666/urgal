@@ -40,6 +40,8 @@ var app_state: int = AppState.TITLE:
 			_hide_title_cursor()
 		if app_state == AppState.MAP_SELECT and value != AppState.MAP_SELECT:
 			_map_pressed = -1
+		if app_state != value and app_state in [AppState.SAVE_MENU, AppState.LOAD_MENU]:
+			_cancel_save_scroll_drag()
 		app_state = value
 var _title_focused := true
 var _owns_title_mouse_mode := false
@@ -80,6 +82,7 @@ var sys_return_state: int = AppState.TITLE
 var save_scroll_top: int = 0
 var save_selected_slot: int = 0
 var save_hovered_id: String = ""
+var _save_scroll_dragging := false
 var save_slots_meta: Array[Dictionary] = []
 var cfg_hovered_id: String = ""
 var backlog_scroll: int = 0
@@ -166,6 +169,7 @@ func boot_game(sr_dir: String) -> Error:
 		return err
 	surface_renderer.set_title_form(engine.get_dfm_form("TTitleMenu"))
 	system_ui_renderer.menu_win.set_form(engine.get_dfm_form("TSubWinUnit"))
+	system_ui_renderer.set_save_form(engine.get_dfm_form("TSaveMenu"))
 	audio_mgr.configure(engine.codec, vfs, engine.profile)
 	if not config_state.load_from_sandbox(saves):
 		config_state.load_from_sr_ini(sr_dir + "/SR.ini")
@@ -388,6 +392,7 @@ func open_save_menu(from_state: int = AppState.AVG) -> void:
 	refresh_save_slots_meta()
 	if from_state == AppState.MAP_SELECT:
 		_begin_map_slot_picker()
+	_cancel_save_scroll_drag()
 	app_state = AppState.SAVE_MENU
 	_render_current_state()
 
@@ -401,6 +406,7 @@ func open_load_menu(from_state: int = AppState.TITLE) -> void:
 	refresh_save_slots_meta()
 	if from_state == AppState.MAP_SELECT:
 		_begin_map_slot_picker()
+	_cancel_save_scroll_drag()
 	app_state = AppState.LOAD_MENU
 	_render_current_state()
 
@@ -793,10 +799,20 @@ func _input(event: InputEvent) -> void:
 		_handle_key(ke.keycode)
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
+		if _save_scroll_dragging and (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
+			_cancel_save_scroll_drag()
+			_render_current_state()
 		handle_logical_move(framebuffer.screen_to_logical(mm.position))
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		var pos := Vector2i(-1, -1) if mb.canceled else framebuffer.screen_to_logical(mb.position)
+		if _in_slot_picker() and mb.button_index == MOUSE_BUTTON_LEFT and _save_scroll_dragging:
+			if mb.canceled or not mb.pressed:
+				_cancel_save_scroll_drag()
+				_render_current_state()
+			return # Rail release never dispatches another control.
+		elif _in_slot_picker() and mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed and not mb.canceled and _start_save_scroll_drag(pos):
+			return
 		if app_state == AppState.TITLE and title_modal.is_empty():
 			if mb.button_index == MOUSE_BUTTON_LEFT:
 				_root_title_button(pos, mb.pressed and not mb.canceled)
@@ -854,6 +870,8 @@ func _notification(what: int) -> void:
 		NOTIFICATION_WM_WINDOW_FOCUS_IN:
 			_title_focused = true
 		NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+			if _cancel_save_scroll_drag():
+				_render_current_state()
 			if app_state == AppState.MAP_EXIT:
 				_map_exit_button(Vector2i(-1, -1), false)
 			if app_state == AppState.MAP_SELECT:
@@ -862,10 +880,14 @@ func _notification(what: int) -> void:
 			_title_focused = false
 			_hide_title_cursor()
 		NOTIFICATION_WM_MOUSE_EXIT, NOTIFICATION_EXIT_TREE:
+			var was_dragging := _cancel_save_scroll_drag()
+			if was_dragging and what == NOTIFICATION_WM_MOUSE_EXIT:
+				_render_current_state()
 			_cancel_title_press()
 			_hide_title_cursor()
 		NOTIFICATION_VISIBILITY_CHANGED:
 			if not is_visible_in_tree():
+				_cancel_save_scroll_drag()
 				_cancel_title_press()
 				_hide_title_cursor()
 
@@ -899,7 +921,41 @@ func _move_title_cursor(pos: Vector2i) -> void:
 			_hide_title_cursor()
 
 
+func _in_slot_picker() -> bool:
+	return app_state in [AppState.SAVE_MENU, AppState.LOAD_MENU]
+
+
+func _cancel_save_scroll_drag() -> bool:
+	if not _save_scroll_dragging:
+		return false
+	_save_scroll_dragging = false
+	save_hovered_id = ""
+	return true
+
+
+func _start_save_scroll_drag(pos: Vector2i) -> bool:
+	var hit := system_ui_renderer.hit_test_save_load(pos, save_scroll_top, app_state == AppState.SAVE_MENU)
+	if hit.get("type") not in ["scroll_thumb", "scroll_track"]:
+		return false
+	_save_scroll_dragging = true
+	_update_save_scroll_drag(pos)
+	return true
+
+
+func _update_save_scroll_drag(pos: Vector2i) -> void:
+	if pos.x < 0 or pos.y < 0:
+		return # Outside the logical viewport: no spurious jump to the top.
+	var next := system_ui_renderer.save_layout.scroll_top_at_y(pos.y)
+	if next != save_scroll_top or save_hovered_id != "scroll_thumb":
+		save_scroll_top = next
+		save_hovered_id = "scroll_thumb"
+		_render_current_state()
+
+
 func handle_logical_move(logical_pos: Vector2i) -> void:
+	if _save_scroll_dragging:
+		_update_save_scroll_drag(logical_pos)
+		return
 	if app_state == AppState.MAP_EXIT:
 		var hit := surface_renderer.hit_test_map_exit(logical_pos)
 		if not _map_exit_sent and _map_exit_pressed.is_empty() and hit != _map_exit_hover:
@@ -938,7 +994,7 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 			avg_dirty = true
 			_render_current_state()
 	elif app_state == AppState.SAVE_MENU or app_state == AppState.LOAD_MENU:
-		var h := system_ui_renderer.hit_test_save_load(logical_pos, save_scroll_top)
+		var h := system_ui_renderer.hit_test_save_load(logical_pos, save_scroll_top, app_state == AppState.SAVE_MENU)
 		var hid := String(h.get("type", ""))
 		if hid != save_hovered_id:
 			save_hovered_id = hid
@@ -1076,9 +1132,13 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 			save_scroll_top = mini(HyOriginalLayout.SAVE_TOTAL_SLOTS - HyOriginalLayout.SAVE_VISIBLE_ROWS, save_scroll_top + 1)
 			_render_current_state()
 			return "scroll_down"
-		if sys_return_state == AppState.MAP_SELECT and button != MOUSE_BUTTON_LEFT:
+		if _save_scroll_dragging or (sys_return_state == AppState.MAP_SELECT and button != MOUSE_BUTTON_LEFT):
 			return "action_noop"
-		var h := system_ui_renderer.hit_test_save_load(logical_pos, save_scroll_top)
+		if button == MOUSE_BUTTON_LEFT and _start_save_scroll_drag(logical_pos):
+			_cancel_save_scroll_drag() # This entry point represents a complete click.
+			_render_current_state()
+			return "scroll_track"
+		var h := system_ui_renderer.hit_test_save_load(logical_pos, save_scroll_top, app_state == AppState.SAVE_MENU)
 		match String(h.get("type", "")):
 			"slot":
 				var slot := int(h.get("slot", -1))

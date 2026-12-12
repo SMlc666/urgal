@@ -10,6 +10,8 @@ extends RefCounted
 
 const MenuWin := preload("res://engines/kogado_hy/hy_menu_win.gd")
 var menu_win := MenuWin.new()
+const SaveLayout := preload("res://engines/kogado_hy/hy_save_menu_layout.gd")
+var save_layout := SaveLayout.new()
 var surface_renderer: HySurfaceRenderer = null
 var _menu_dim_overlay: UrgalSurface = null
 var _backlog_dim_overlay: UrgalSurface = null
@@ -52,6 +54,11 @@ func hit_test_menu_win(logical_pos: Vector2i) -> String:
 # 2. TSaveMenu (Save / Load 640x480)
 # ==============================================================================
 
+func set_save_form(form: Dictionary) -> void:
+	if surface_renderer != null:
+		save_layout.set_form(form, surface_renderer.load_surface)
+
+
 func render_save_load(is_save_mode: bool, slots_meta: Array[Dictionary], scroll_top: int, selected_slot: int, hovered_id: String = "") -> bool:
 	if surface_renderer == null or surface_renderer.framebuffer == null:
 		return false
@@ -70,9 +77,14 @@ func render_save_load(is_save_mode: bool, slots_meta: Array[Dictionary], scroll_
 		var slot_idx := scroll_top + row
 		if slot_idx < 0 or slot_idx >= HyOriginalLayout.SAVE_TOTAL_SLOTS:
 			continue
-		var ry := HyOriginalLayout.SAVE_LIST_Y0 + row * HyOriginalLayout.SAVE_ROW_H
+		var descriptor := save_layout.rows[row]
+		if not bool(descriptor["visible"]):
+			continue
+		var rect: Rect2i = descriptor["rect"]
+		var rx := rect.position.x
+		var ry := rect.position.y
 		if slot_idx == selected_slot and sel_surf != null and sel_surf.is_valid():
-			dst.blit_alpha(sel_surf, Rect2i(0, 0, sel_surf.get_width(), sel_surf.get_height()), Vector2i(HyOriginalLayout.SAVE_LIST_X, ry + 1))
+			dst.blit_alpha(sel_surf, Rect2i(0, 0, sel_surf.get_width(), sel_surf.get_height()), Vector2i(rx, ry + 1))
 
 		var meta: Dictionary = slots_meta[slot_idx] if slot_idx < slots_meta.size() else {}
 		var has_data := bool(meta.get("exists", false))
@@ -90,9 +102,9 @@ func render_save_load(is_save_mode: bool, slots_meta: Array[Dictionary], scroll_
 			right_txt = String(meta.get("mtime_str", "SCR%04d" % int(meta.get("script_id", 1))))
 		if font != null:
 			var col := Color(0.05, 0.05, 0.08, 1.0)
-			font.draw_text_wrapped(dst, left_txt, Rect2i(HyOriginalLayout.SAVE_LIST_X + 4, ry + 1, HyOriginalLayout.SAVE_INFO_W + 24, 20), col, Color(1, 1, 1, 0.0), 16)
+			font.draw_text_wrapped(dst, left_txt, Rect2i(rx + 4, ry + 1, HyOriginalLayout.SAVE_INFO_W + 24, 20), col, Color(1, 1, 1, 0.0), 16)
 			if not right_txt.is_empty():
-				font.draw_text_wrapped(dst, right_txt, Rect2i(HyOriginalLayout.SAVE_LIST_X + HyOriginalLayout.SAVE_FILE_INFO_OFFSET_X + 10, ry + 4, 118, 16), col, Color(1, 1, 1, 0.0), 12)
+				font.draw_text_wrapped(dst, right_txt, Rect2i(rx + HyOriginalLayout.SAVE_FILE_INFO_OFFSET_X + 10, ry + 4, 118, 16), col, Color(1, 1, 1, 0.0), 12)
 
 	# Scrollbar Up / Bar / Down
 	var up_surf := surface_renderer.load_surface("SR/SaveScrollUp")
@@ -101,40 +113,44 @@ func render_save_load(is_save_mode: bool, slots_meta: Array[Dictionary], scroll_
 	var dn_surf := surface_renderer.load_surface("SR/SaveScrollDown")
 	if dn_surf != null:
 		surface_renderer.blit_sprite_block(dn_surf, 1 if hovered_id == "scroll_down" else 0, 4, HyOriginalLayout.SAVE_DOWN_RECT.position)
-	var bar_surf := surface_renderer.load_surface("SR/SaveScrollBar")
+	var bar_surf := save_layout.rail_atlas(surface_renderer.load_surface)
 	if bar_surf != null:
-		var max_scroll := maxi(1, HyOriginalLayout.SAVE_TOTAL_SLOTS - HyOriginalLayout.SAVE_VISIBLE_ROWS)
-		var travel := HyOriginalLayout.SAVE_SCROLL_BACK_RECT.size.y - HyOriginalLayout.SAVE_SCROLL_BAR_H
-		var thumb_y := HyOriginalLayout.SAVE_SCROLL_BACK_RECT.position.y + int(round(float(scroll_top) * float(travel) / float(max_scroll)))
-		surface_renderer.blit_sprite_block(bar_surf, 0, 2, Vector2i(HyOriginalLayout.SAVE_SCROLL_BACK_RECT.position.x, thumb_y))
+		var thumb := save_layout.thumb_rect(scroll_top)
+		surface_renderer.blit_sprite_block(bar_surf, 1 if hovered_id == "scroll_thumb" else 0, 2, thumb.position)
 
-	# Action button (SaveSaveBtn or SaveLoadBtn) + CloseButton
-	var act_surf := surface_renderer.load_surface("SR/SaveSaveBtn" if is_save_mode else "SR/SaveLoadBtn")
-	if act_surf != null:
-		var can_act := selected_slot >= 0 and selected_slot < slots_meta.size() and (is_save_mode or bool(slots_meta[selected_slot].get("exists", false)))
-		var act_blk := 3 if not can_act else (1 if hovered_id == "action" else 0)
-		surface_renderer.blit_sprite_block(act_surf, act_blk, 4, HyOriginalLayout.SAVE_ACTION_BTN_RECT.position)
-
-	var cls_surf := surface_renderer.load_surface("SR/SaveCloseBtn")
-	if cls_surf != null:
-		surface_renderer.blit_sprite_block(cls_surf, 1 if hovered_id == "close" else 0, 4, HyOriginalLayout.SAVE_CLOSE_BTN_RECT.position)
+	# Draw and hit-test the same mode-selected DFM buttons.
+	var can_act := selected_slot >= 0 and selected_slot < slots_meta.size() and (is_save_mode or bool(slots_meta[selected_slot].get("exists", false)))
+	for action in ["action", "close"]:
+		var button := save_layout.button(action, is_save_mode)
+		if not bool(button["visible"]):
+			continue
+		var rect: Rect2i = button["rect"]
+		var enabled: bool = bool(button["enabled"]) and (action != "action" or can_act)
+		var block := 3 if not enabled else (1 if hovered_id == action else 0)
+		surface_renderer.blit_sprite_block(surface_renderer.load_surface(String(button["asset"])), block, int(button["blocks"]), rect.position)
 
 	surface_renderer.framebuffer.present()
 	return true
 
 
-func hit_test_save_load(logical_pos: Vector2i, scroll_top: int) -> Dictionary:
-	if HyOriginalLayout.SAVE_ACTION_BTN_RECT.has_point(logical_pos):
-		return {"type": "action"}
-	if HyOriginalLayout.SAVE_CLOSE_BTN_RECT.has_point(logical_pos):
-		return {"type": "close"}
+func hit_test_save_load(logical_pos: Vector2i, scroll_top: int, is_save_mode: bool = true) -> Dictionary:
+	for action in ["action", "close"]:
+		var button := save_layout.button(action, is_save_mode)
+		var rect: Rect2i = button["rect"]
+		if bool(button["visible"]) and bool(button["interactive"]) and rect.has_point(logical_pos):
+			return {"type": action}
+	if surface_renderer != null and save_layout.rail_atlas(surface_renderer.load_surface) != null:
+		var rail_hit := save_layout.scroll_hit(logical_pos, scroll_top)
+		if not rail_hit.is_empty():
+			return {"type": rail_hit}
 	if HyOriginalLayout.SAVE_UP_RECT.has_point(logical_pos):
 		return {"type": "scroll_up"}
 	if HyOriginalLayout.SAVE_DOWN_RECT.has_point(logical_pos):
 		return {"type": "scroll_down"}
 	for row in range(HyOriginalLayout.SAVE_VISIBLE_ROWS):
-		var r := Rect2i(HyOriginalLayout.SAVE_LIST_X, HyOriginalLayout.SAVE_LIST_Y0 + row * HyOriginalLayout.SAVE_ROW_H, HyOriginalLayout.SAVE_ROW_W, HyOriginalLayout.SAVE_ROW_H)
-		if r.has_point(logical_pos):
+		var descriptor := save_layout.rows[row]
+		var rect: Rect2i = descriptor["rect"]
+		if bool(descriptor["visible"]) and bool(descriptor["interactive"]) and rect.has_point(logical_pos):
 			return {"type": "slot", "slot": scroll_top + row}
 	return {"type": "none"}
 
