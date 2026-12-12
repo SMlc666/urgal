@@ -59,7 +59,7 @@ func set_save_form(form: Dictionary) -> void:
 		save_layout.set_form(form, surface_renderer.load_surface)
 
 
-func render_save_load(is_save_mode: bool, slots_meta: Array[Dictionary], scroll_top: int, selected_slot: int, hovered_id: String = "") -> bool:
+func render_save_load(is_save_mode: bool, slots_meta: Array[Dictionary], scroll_top: int, selected_slot: int, hovered_id: String = "", pressed_id: String = "") -> bool:
 	if surface_renderer == null or surface_renderer.framebuffer == null:
 		return false
 	var dst := surface_renderer.framebuffer.surface
@@ -109,10 +109,10 @@ func render_save_load(is_save_mode: bool, slots_meta: Array[Dictionary], scroll_
 	# Scrollbar Up / Bar / Down
 	var up_surf := surface_renderer.load_surface("SR/SaveScrollUp")
 	if up_surf != null:
-		surface_renderer.blit_sprite_block(up_surf, 1 if hovered_id == "scroll_up" else 0, 4, HyOriginalLayout.SAVE_UP_RECT.position)
+		surface_renderer.blit_sprite_block(up_surf, 2 if pressed_id == "scroll_up" else (1 if hovered_id == "scroll_up" else 0), 4, HyOriginalLayout.SAVE_UP_RECT.position)
 	var dn_surf := surface_renderer.load_surface("SR/SaveScrollDown")
 	if dn_surf != null:
-		surface_renderer.blit_sprite_block(dn_surf, 1 if hovered_id == "scroll_down" else 0, 4, HyOriginalLayout.SAVE_DOWN_RECT.position)
+		surface_renderer.blit_sprite_block(dn_surf, 2 if pressed_id == "scroll_down" else (1 if hovered_id == "scroll_down" else 0), 4, HyOriginalLayout.SAVE_DOWN_RECT.position)
 	var bar_surf := save_layout.rail_atlas(surface_renderer.load_surface)
 	if bar_surf != null:
 		var thumb := save_layout.thumb_rect(scroll_top)
@@ -126,7 +126,7 @@ func render_save_load(is_save_mode: bool, slots_meta: Array[Dictionary], scroll_
 			continue
 		var rect: Rect2i = button["rect"]
 		var enabled: bool = bool(button["enabled"]) and (action != "action" or can_act)
-		var block := 3 if not enabled else (1 if hovered_id == action else 0)
+		var block := 3 if not enabled else (2 if pressed_id == action else (1 if hovered_id == action else 0))
 		surface_renderer.blit_sprite_block(surface_renderer.load_surface(String(button["asset"])), block, int(button["blocks"]), rect.position)
 
 	surface_renderer.framebuffer.present()

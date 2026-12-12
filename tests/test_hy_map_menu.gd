@@ -160,6 +160,12 @@ func _case(live: bool) -> void:
 
 	_open_action(p, 3)
 	_click(p, SLOT_2)
+	_mouse(p, ACTION, MOUSE_BUTTON_LEFT)
+	check(p.app_state == p.AppState.SAVE_MENU and not p.saves.has_file("SR02.sav"),
+		"pressing Save does not create a slot")
+	_mouse(p, Vector2(410, 340), MOUSE_BUTTON_LEFT, false)
+	check(p.app_state == p.AppState.SAVE_MENU and not p.saves.has_file("SR02.sav"),
+		"releasing over Close cannot write or leave the map picker")
 	_click(p, ACTION)
 	check(p.app_state == p.AppState.MAP_SELECT and vm.waiting_map and p.engine.vm == vm and vm.pc == pc
 		and vm.stack == state and p.saves.has_file("SR02.sav"), "Save returns to same trusted pending map")
