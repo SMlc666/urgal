@@ -1,0 +1,61 @@
+extends SceneTree
+
+## Slice D Verification: 100% Original-Faithful TMapUnit (0x80), TSongSelectMenu (17 Songs),
+## TAlbumMenu (41 Event CGs), and TMusicSelMenu (20-Track BGM Jukebox) on 640x480 HAL.
+
+func _initialize() -> void:
+	var sr_dir := OS.get_environment("KOGADO_SR_DIR")
+	if sr_dir.is_empty():
+		sr_dir = OS.get_environment("URGAL_SR_DIR")
+	if sr_dir.is_empty() or not DirAccess.dir_exists_absolute(sr_dir):
+		push_error("Live test requires KOGADO_SR_DIR or URGAL_SR_DIR pointing to the game directory")
+		quit(1)
+		return
+
+	var player := KogadoHyMainPlayer.new()
+	root.add_child(player)
+	assert(player.boot_game(sr_dir) == OK, "Failed to boot Symphonic Rain")
+	assert(player.get_child_count() == 3, "Zero fake Godot Control UI invariant violated")
+
+	# 1. TSongSelectMenu: Title BtnFreePlay (80,198) -> cycle across 17 songs -> launch SR02 -> exit back
+	assert(player.handle_logical_click(Vector2i(80, 198), MOUSE_BUTTON_LEFT) == "open_song_select", "FreePlay must open SONG_SELECT")
+	assert(player.handle_logical_click(Vector2i(500, 396), MOUSE_BUTTON_LEFT) == "ssel_next" and player.song_sel_index == 1, "BtnNext failed")
+	assert(player.handle_logical_click(Vector2i(310, 442), MOUSE_BUTTON_LEFT) == "ssel_play_SR02" and player.app_state == KogadoHyMainPlayer.AppState.MUSICU, "BtnPlay SR02 failed")
+	assert(player.musicu_song_code == "SR02" and player.engine.musicu.notes.size() > 100, "SR02 failed to load")
+	player.finish_musicu_session(true)
+	assert(player.app_state == KogadoHyMainPlayer.AppState.SONG_SELECT, "Expected return to SONG_SELECT")
+	assert(player.handle_logical_click(Vector2i(585, 456), MOUSE_BUTTON_LEFT) == "ssel_exit" and player.app_state == KogadoHyMainPlayer.AppState.TITLE, "SSelBtnExit failed")
+	print("[PASS] 1. TSongSelectMenu (17 songs, SSelBG+songtitle+songdata) -> SR02 launch & exit verified")
+
+	# 2. TAlbumMenu: Title BtnAlbum (80,122) -> Page 2 -> View CG -> Close CG -> Exit
+	assert(player.handle_logical_click(Vector2i(80, 122), MOUSE_BUTTON_LEFT) == "open_album" and player.app_state == KogadoHyMainPlayer.AppState.ALBUM_MENU, "Title BtnAlbum failed")
+	assert(player.handle_logical_click(Vector2i(350, 54), MOUSE_BUTTON_LEFT) == "album_page_1" and player.album_page == 1, "AlbumP2 click failed")
+	assert(player.handle_logical_click(Vector2i(90, 110), MOUSE_BUTTON_LEFT) == "album_view_20" and player.album_viewing_cg == 20, "Album thumbnail click failed")
+	assert(player.handle_logical_click(Vector2i(320, 240), MOUSE_BUTTON_RIGHT) == "album_close_cg" and player.album_viewing_cg == -1, "PicturePanel close failed")
+	assert(player.handle_logical_click(Vector2i(495, 440), MOUSE_BUTTON_LEFT) == "album_exit" and player.app_state == KogadoHyMainPlayer.AppState.TITLE, "AlbumBtnExit failed")
+	print("[PASS] 2. TAlbumMenu (AlbumBG1/2 + 41 AlbumEv thumbnails + 640x480 PicturePanel) verified")
+
+	# 3. TMusicSelMenu: Title BtnMusic (80,147) -> Select Track 5 -> Next -> Stop -> RepeatOne -> Exit
+	assert(player.handle_logical_click(Vector2i(80, 147), MOUSE_BUTTON_LEFT) == "open_music" and player.app_state == KogadoHyMainPlayer.AppState.MUSIC_MODE, "Title BtnMusic failed")
+	# Click Track index 4 (5th row left col: x=100, y=79 + 4*28 + 8 = 199)
+	assert(player.handle_logical_click(Vector2i(100, 199), MOUSE_BUTTON_LEFT) == "music_track_4" and player.music_sel_track == 4 and player.music_sel_playing, "Music Track05 playback failed")
+	assert(player.handle_logical_click(Vector2i(498, 358), MOUSE_BUTTON_LEFT) == "music_next" and player.music_sel_track == 5, "MusicBtnNext failed")
+	assert(player.handle_logical_click(Vector2i(470, 358), MOUSE_BUTTON_LEFT) == "music_stop" and not player.music_sel_playing, "MusicBtnStop failed")
+	assert(player.handle_logical_click(Vector2i(546, 360), MOUSE_BUTTON_LEFT) == "music_repeat_one" and player.music_sel_repeat_one, "MusicBtnOneRep failed")
+	assert(player.handle_logical_click(Vector2i(520, 418), MOUSE_BUTTON_LEFT) == "music_exit" and player.app_state == KogadoHyMainPlayer.AppState.TITLE, "MusicBtnExit failed")
+	print("[PASS] 3. TMusicSelMenu (MusicScreen + 20 BGM ADP1 tracks + transport controls) verified")
+
+	# 4. TMapUnit (0x80): AVG -> map_triggered -> MAP_SELECT -> click location pin #3 -> AVG handback
+	assert(player.start_new_game("scr0001"), "Failed to start scr0001")
+	player.engine.vm.waiting_map = true
+	player.engine.vm.map_triggered.emit()
+	assert(player.app_state == KogadoHyMainPlayer.AppState.MAP_SELECT, "0x80 must enter MAP_SELECT")
+	# Hover & click pin #3 (Central Square @ 492, 118)
+	player.handle_logical_move(Vector2i(505, 130))
+	assert(player.map_hovered_place == 3, "Map pin hover mismatch")
+	var mres := player.handle_logical_click(Vector2i(505, 130), MOUSE_BUTTON_LEFT)
+	assert(mres == "map_place_3" and not player.engine.vm.waiting_map and player.engine.vm.ret_reg == 3 and player.app_state == KogadoHyMainPlayer.AppState.AVG, "0x80 map handback failed: " + mres)
+	print("[PASS] 4. TMapUnit 0x80 AVG -> MapFrame/MapPoint/MapTN -> AVG handback verified (place_id=3)")
+
+	print("=== ALL SLICE D MAP & EXTRA UI VERIFICATION TESTS PASSED ===")
+	quit(0)

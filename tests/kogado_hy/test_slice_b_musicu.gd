@@ -1,0 +1,92 @@
+extends SceneTree
+
+## Slice B Verification: 100% Original-Faithful Real-Time Musicu Rhythm Game (TMusicUnit).
+## Verifies Title BtnFreePlay -> TSongSelectMenu -> BtnPlay -> SR01 live 235-note QWERTY gameplay,
+## exact 69,497 score, 0..59 groove gauge & Angel Lights, lyric sync, 640x480 pixel rendering,
+## overdue MISS, and 0x7C AVG -> Musicu -> AVG result handback with ZERO fake Godot Control game UI.
+
+func _initialize() -> void:
+	var sr_dir := OS.get_environment("KOGADO_SR_DIR")
+	if sr_dir.is_empty():
+		sr_dir = OS.get_environment("URGAL_SR_DIR")
+	if sr_dir.is_empty() or not DirAccess.dir_exists_absolute(sr_dir):
+		push_error("Live test requires KOGADO_SR_DIR or URGAL_SR_DIR pointing to the game directory")
+		quit(1)
+		return
+
+	var player := KogadoHyMainPlayer.new()
+	root.add_child(player)
+	assert(player.boot_game(sr_dir) == OK, "Failed to boot Symphonic Rain")
+
+	# 0. Verify ZERO self-implemented Godot Control game UI (only Framebuffer, Inspector, AudioMgr)
+	assert(player.get_child_count() == 3, "Expected exactly 3 host children")
+
+	# 1. Title BtnFreePlay (80, 198) -> TSongSelectMenu -> BtnPlay (310, 442) -> MUSICU (SR01)
+	var click_res := player.handle_logical_click(Vector2i(80, 198), MOUSE_BUTTON_LEFT)
+	assert(click_res == "open_song_select" and player.app_state == KogadoHyMainPlayer.AppState.SONG_SELECT, "Expected SONG_SELECT, got: " + click_res)
+	var play_res := player.handle_logical_click(Vector2i(310, 442), MOUSE_BUTTON_LEFT)
+	assert(play_res == "ssel_play_SR01" and player.app_state == KogadoHyMainPlayer.AppState.MUSICU, "Expected MUSICU state, got: " + play_res)
+	assert(player.engine.musicu.song_title == "空の向こうに", "Unexpected song title: " + player.engine.musicu.song_title)
+	assert(player.engine.musicu.notes.size() == 235, "Expected 235 notes in SR01, got: " + str(player.engine.musicu.notes.size()))
+	assert(player.engine.musicu.lyrics.size() == 17, "Expected 17 lyrics in SR01, got: " + str(player.engine.musicu.lyrics.size()))
+	assert(player.musicu_renderer.song_bg_surface != null and player.musicu_renderer.song_bg_surface.get_width() == 640 and player.musicu_renderer.song_bg_surface.get_height() == 300, "Expected 640x300 songbg")
+	assert(player.musicu_keysounds_loaded > 0, "Expected preloaded Key.pak keysounds")
+	assert(player.framebuffer.surface.get_width() == 640 and player.framebuffer.surface.get_height() == 480, "Expected 640x480 framebuffer")
+	print("[PASS] Title BtnFreePlay -> SongSelect -> MUSICU SR01 ('%s', 235 notes, 17 lyrics, %d keysounds)" % [player.engine.musicu.song_title, player.musicu_keysounds_loaded])
+
+	# 2. Play ALL 235 real SR01 notes via live QWERTY handle_musicu_key + verify lyric at 19.0s
+	var lyric_checked := false
+	for i in range(player.engine.musicu.notes.size()):
+		var n: Dictionary = player.engine.musicu.notes[i]
+		var pcm := int(n["pcm_pos"])
+		if not lyric_checked and pcm >= 19 * HyMusicuController.AUDIO_UNITS_PER_SEC:
+			player.engine.musicu.set_clock_pcm(19 * HyMusicuController.AUDIO_UNITS_PER_SEC + 100)
+			assert(player.engine.musicu.active_lyric == "それぞれのかなしみがあって", "Unexpected lyric at 19.0s: " + player.engine.musicu.active_lyric)
+			lyric_checked = true
+		player.engine.musicu.set_clock_pcm(pcm)
+		var res := player.handle_musicu_key(String(n["key"]))
+		assert(bool(res.get("matched", false)), "Note %d key '%s' failed to match" % [i, String(n["key"])])
+		assert(int(res.get("judgment", -1)) == HyMusicuController.Judgment.GREAT, "Note %d expected GREAT" % i)
+
+	assert(lyric_checked, "Never reached 19.0s lyric check")
+	var summary := player.engine.musicu.get_summary()
+	assert(int(summary["score"]) == 69497, "Expected exact SR01 score 69497, got: " + str(summary["score"]))
+	assert(int(summary["gauge"]) == 59, "Expected gauge 59, got: " + str(summary["gauge"]))
+	assert(bool(summary["angel_lights"]) == true, "Expected angel_lights true")
+	assert(int(summary["max_combo"]) == 235, "Expected max_combo 235, got: " + str(summary["max_combo"]))
+	assert(bool(summary["passed"]) == true, "Expected passed true")
+
+	assert(player.musicu_renderer.render_musicu_frame(player.engine.musicu, 12), "Final Musicu frame render failed")
+	player.engine.musicu.set_clock_pcm(player.engine.musicu.duration_pcm)
+	assert(player.engine.musicu.is_finished, "Expected song is_finished after reaching duration_pcm")
+	print("[PASS] Live 235-note SR01 playthrough: score=%d, gauge=%d/59, max_combo=%d, lyric='%s'" % [summary["score"], summary["gauge"], summary["max_combo"], "それぞれのかなしみがあって"])
+
+	# 3. Verify overdue MISS detection (> WIN_BAD decreases gauge by 1)
+	assert(player.start_musicu_session("SR01", false), "Failed to restart SR01")
+	var first_pcm := int(player.engine.musicu.notes[0]["pcm_pos"])
+	var missed := player.engine.musicu.set_clock_pcm(first_pcm + HyMusicuController.WIN_BAD + 100)
+	assert(missed.size() >= 1, "Expected at least 1 overdue MISS")
+	assert(player.engine.musicu.gauge == HyMusicuController.GAUGE_INIT - missed.size(), "Expected gauge drop on MISS")
+	print("[PASS] Overdue MISS detection verified (%d miss, gauge=%d)" % [missed.size(), player.engine.musicu.gauge])
+
+	# 4. Verify 0x7C AVG -> Musicu -> AVG handback
+	assert(player.start_new_game("scr0001"), "Failed to start AVG scr0001")
+	assert(player.app_state == KogadoHyMainPlayer.AppState.AVG, "Expected AVG state")
+	player.engine.vm.waiting_rhythm = true
+	player.engine.vm.rhythm_triggered.emit(1)
+	assert(player.app_state == KogadoHyMainPlayer.AppState.MUSICU, "Expected 0x7C to enter MUSICU")
+	assert(player.musicu_return_to_avg == true, "Expected musicu_return_to_avg=true")
+	for i in range(15):
+		var n: Dictionary = player.engine.musicu.notes[i]
+		player.engine.musicu.set_clock_pcm(int(n["pcm_pos"]))
+		player.handle_musicu_key(String(n["key"]))
+	var hb := player.finish_musicu_session(false)
+	assert(bool(hb["passed"]) == true, "Expected pass in AVG handback")
+	assert(player.engine.vm.flags[0] == int(hb["score"]), "Expected vm.flags[0] == score")
+	assert(player.engine.vm.ret_reg == 1, "Expected vm.ret_reg == 1")
+	assert(not player.engine.vm.waiting_rhythm, "Expected waiting_rhythm cleared")
+	assert(player.app_state == KogadoHyMainPlayer.AppState.AVG, "Expected return to AVG state")
+	print("[PASS] 0x7C AVG -> Musicu -> AVG handback verified (flags[0]=%d, ret_reg=%d)" % [player.engine.vm.flags[0], player.engine.vm.ret_reg])
+
+	print("=== ALL SLICE B MUSICU VERIFICATION TESTS PASSED ===")
+	quit(0)
