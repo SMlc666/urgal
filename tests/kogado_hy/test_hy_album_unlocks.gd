@@ -5,10 +5,12 @@ const FIRST := Vector2i(HyOriginalLayout.ALBUM_THUMB_X0 + 10, HyOriginalLayout.A
 
 class TitleArchive extends RefCounted:
 	func has_entry(key: String) -> bool:
-		return key in ["AlbumTbl.csv", "AlbumEv01"]
+		return key in ["AlbumTbl.csv", "AlbumEv01", "AlbumP1", "AlbumP2"]
 	func read_entry(key: String) -> PackedByteArray:
 		if key == "AlbumTbl.csv":
 			return "#,0,500,501,0,508\n#,1,506\n#,2,510,511,512,513,514,515,516,517,518,519\n#,40,500".to_ascii_buffer()
+		if key in ["AlbumP1", "AlbumP2"]:
+			return UrgalSurface.new(69, 140, Color.MAGENTA).image.save_png_to_buffer()
 		return UrgalSurface.new(106, 80, Color.GREEN).image.save_png_to_buffer()
 
 class EventArchive extends RefCounted:
@@ -31,6 +33,12 @@ func _initialize() -> void:
 	p.vfs.mount_provider("EvBG", EventArchive.new())
 	p.open_album_menu()
 	var img := p.framebuffer.surface.image
+	var hidden := Vector2i(430, 55)
+	check(img.get_pixel(350, 55) == Color.MAGENTA and img.get_pixelv(hidden) == img.get_pixel(400, 55), "No duplicate P2 under the hidden third button")
+	check(p.handle_logical_click(hidden).is_empty() and p.album_page == 0, "Hidden page cannot open from P1")
+	check(p.handle_logical_click(Vector2i(350, 55)) == "album_page_1", "P2 remains selectable")
+	check(p.handle_logical_click(hidden).is_empty() and p.album_page == 1, "Hidden page cannot open from P2")
+	check(p.handle_logical_click(Vector2i(260, 55)) == "album_page_0", "P1 remains selectable")
 	var locked := img.get_pixelv(FIRST)
 	check(locked != Color.GREEN and p.handle_logical_click(FIRST).is_empty(), "Fresh profile must hide and reject locked CG")
 	p.handle_logical_move(FIRST)

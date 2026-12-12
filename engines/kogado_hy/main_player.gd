@@ -194,6 +194,7 @@ func boot_game(sr_dir: String) -> Error:
 	surface_renderer.set_title_form(engine.get_dfm_form("TTitleMenu"))
 	system_ui_renderer.menu_win.set_form(engine.get_dfm_form("TSubWinUnit"))
 	system_ui_renderer.set_save_form(engine.get_dfm_form("TSaveMenu"))
+	extra_ui_renderer.set_music_form(engine.get_dfm_form("TMusicSelMenu"))
 	audio_mgr.configure(engine.codec, vfs, engine.profile)
 	if not config_state.load_from_sandbox(saves):
 		config_state.load_from_sr_ini(sr_dir + "/SR.ini")

@@ -264,11 +264,11 @@ const SONG_CODES: PackedStringArray = [
 	"SR10", "SR12", "SR13", "SR14", "SR15", "SR16", "SR17", "SR18",
 ]
 
-# --- TAlbumMenu (0x1F15B0): 3-Page 5x4 Event CG Gallery ---
+# --- TAlbumMenu (0x1F15B0): 2-Page 5x4 Event CG Gallery ---
+# 4528E4 hides PageBtn3 (+0xB8); 452D28 selects only PageBtn1 and PageBtn2.
 const ALBUM_PAGE_RECTS: Array = [
 	Rect2i(241, 48, 69, 14),
 	Rect2i(325, 48, 69, 14),
-	Rect2i(409, 48, 69, 14),
 ]
 const ALBUM_THUMB_X0 := 39
 const ALBUM_THUMB_Y0 := 73

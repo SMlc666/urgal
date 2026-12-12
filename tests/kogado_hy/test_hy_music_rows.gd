@@ -1,6 +1,5 @@
 extends SceneTree
-## Asset-free TMusicSelMenu input test. Coordinates below exercise the existing
-## hit boxes; they are not evidence for native list geometry.
+## TMusicSelMenu authored geometry, selection and transport checks.
 
 class Mixer extends HyAudioManager:
 	var starts := []
@@ -35,7 +34,37 @@ func _initialize() -> void:
 	call_deferred("_run")
 
 
+func _dfm_node(name: String, kind: String, rect: Rect2i, parent: String = "MusicSelPanel") -> Dictionary:
+	return {"name": name, "class": kind, "props": {"Parent": parent, "Left": 900, "Top": 900,
+		"OffsetX": rect.position.x, "OffsetY": rect.position.y, "SizeX": rect.size.x, "SizeY": rect.size.y}}
+
+
+func _geometry() -> void:
+	var r := HyExtraUiRenderer.new()
+	var nodes := [_dfm_node("MusicSelPanel", "THyRGBPanel", Rect2i(0, 0, 640, 480), ""),
+		_dfm_node("NamesPanel", "THyRGBPanel", Rect2i(7, 25, 200, 300))]
+	var actions := ["BtnEnd", "BtnIxBack", "BtnIxPlay", "BtnStop", "BtnIxFwd", "BtnRepeat", "BtnLoop"]
+	for i in range(actions.size()):
+		nodes.append(_dfm_node(actions[i], "THyRGBBtn", Rect2i(30 + i * 32, 432, 24, 18)))
+	for display in ["NumTrack10", "NumTrack1", "NumMin", "NumSec"]:
+		nodes.append(_dfm_node(display, "THyRGBNum", Rect2i(50, 390, 16, 14)))
+	for i in range(20):
+		nodes.append(_dfm_node("BtnSelBgm%d" % i, "THyRGBBtn", Rect2i(8, 10 + i * 18, 90, 12)))
+	var form := {"class": "TMusicSelMenu", "children": nodes}
+	r.set_music_form(form)
+	check(r.hit_test_music_sel(Vector2i(52, 448)).get("id") == "exit", "DFM action uses its full runtime bounds")
+	check(r.hit_test_music_sel(Vector2i(54, 448)).type == "none", "DFM action right edge is exclusive")
+	check(r.hit_test_music_sel(Vector2i(20, 335)).get("index") == 18, "authored row selected at relocated position")
+	check(r.hit_test_music_sel(Vector2i(20, 353)).type == "none", "twentieth DFM component stays inert")
+	check(r._music_row_rect(18).position == Vector2i(8, 334), "highlight uses same authored row origin as input")
+	check(r._music_display_pos("names", Vector2i.ZERO) == Vector2i(7, 25), "names panel uses runtime offsets")
+	nodes[2].props.Parent = "UnexpectedParent"
+	r.set_music_form(form)
+	check(r.hit_test_music_sel(Vector2i(553, 424)).get("id") == "exit", "invalid form uses coherent native fallback")
+
+
 func _run() -> void:
+	_geometry()
 	var p := Player.new()
 	p.audio_mgr.free()
 	var mixer := Mixer.new()
@@ -131,6 +160,22 @@ func _run() -> void:
 	quit(1 if failures else 0)
 
 
+func _real_repeat_pixels(p: KogadoHyMainPlayer) -> void:
+	var r := p.extra_ui_renderer
+	for id in ["repeat_one", "repeat_all"]:
+		var rect := r._music_action_rect(id)
+		r.render_music_sel(0, false, false, false)
+		var normal := r.surface_renderer.framebuffer.surface.image.get_region(rect).get_data()
+		r.render_music_sel(0, false, false, false, 0.0, id)
+		var hover := r.surface_renderer.framebuffer.surface.image.get_region(rect).get_data()
+		r.render_music_sel(0, false, id == "repeat_one", id == "repeat_all")
+		var selected := r.surface_renderer.framebuffer.surface.image.get_region(rect).get_data()
+		r.render_music_sel(0, false, id == "repeat_one", id == "repeat_all", 0.0, id)
+		var selected_hover := r.surface_renderer.framebuffer.surface.image.get_region(rect).get_data()
+		check(normal != hover, "original repeat atlas visibly changes on hover: " + id)
+		check(hover != selected and selected == selected_hover, "selected atlas takes priority: " + id)
+
+
 func _real(dir: String) -> void:
 	var p := KogadoHyMainPlayer.new()
 	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, p):
@@ -164,6 +209,12 @@ func _real(dir: String) -> void:
 		check(a.last_bgm_path.get_file() == "Track29.bgm" and p.music_sel_track == 0, "wrapped row retained in " + mode)
 		check(a.bgm_player.playing == (mode != "off") and p.music_sel_playing == (mode != "off"), "actual playback state " + mode)
 		print("Music EOF ", mode, ": ", a.last_bgm_path.get_file(), " playing=", a.bgm_player.playing)
-	p.enter_title()
+	_real_repeat_pixels(p)
+	var r := p.extra_ui_renderer
+	check(not r._music_rects.is_empty(), "original embedded form is bound during game boot")
+	check(r._music_action_rect("exit") == Rect2i(494, 411, 60, 14), "original 60x14 autosized return control")
+	check(r.hit_test_music_sel(Vector2i(554, 424)).type == "none", "outside original return control")
+	check(r.hit_test_music_sel(Vector2i(589, 438)).type == "none", "design-only extents are inert")
+	check(p.handle_logical_click(Vector2i(553, 424)) == "music_exit", "return works at original lower-right inside edge")
 	p.free()
 	await create_timer(0.15).timeout

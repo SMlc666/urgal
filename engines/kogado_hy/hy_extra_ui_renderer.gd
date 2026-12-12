@@ -4,7 +4,7 @@ extends RefCounted
 ## 640x480 Pixel Renderer & Hit-Tester for Slice D Screens:
 ##   1. TMapUnit (0x1FC814): Town Map 0x80 (MapFrame + MapPoint + MapTN)
 ##   2. TSongSelectMenu (0x2062E4): 17-Song Free Play Selector (SSelBG + songtitle + songdata)
-##   3. TAlbumMenu (0x1F15B0): 3-Page 5x4 CG Album (AlbumBG1/2 + AlbumEv01..41 + PicturePanel)
+##   3. TAlbumMenu (0x1F15B0): 2-Page 5x4 CG Album (AlbumBG1/2 + AlbumEv01..40 + PicturePanel)
 ##   4. TMusicSelMenu (0x1FD3A0): 19-row BGM Jukebox (MusicScreen + MusicSongName + Transport)
 ## ZERO Godot Control widgets inside the game viewport.
 
@@ -211,7 +211,7 @@ func hit_test_song_select(logical_pos: Vector2i) -> String:
 	return ""
 
 # ==============================================================================
-# 3. TAlbumMenu (0x1F15B0): 3-Page 5x4 CG Album + Full-Screen PicturePanel
+# 3. TAlbumMenu (0x1F15B0): 2-Page 5x4 CG Album + Full-Screen PicturePanel
 # ==============================================================================
 
 
@@ -298,7 +298,7 @@ func render_album(page_idx: int, hovered_slot: int = -1, viewing_cg_idx: int = -
 		surface_renderer.framebuffer.present()
 		return true
 
-	# Grid mode: AlbumBG1 (page 0/2) or AlbumBG2 (page 1)
+	# Grid mode: AlbumBG1 (page 0) or AlbumBG2 (page 1)
 	var bg_name := "SR/AlbumBG2" if page_idx == 1 else "SR/AlbumBG1"
 	var bg := surface_renderer.load_surface(bg_name)
 	if bg != null and bg.is_valid():
@@ -306,11 +306,9 @@ func render_album(page_idx: int, hovered_slot: int = -1, viewing_cg_idx: int = -
 	else:
 		dst.fill_rect(Rect2i(0, 0, 640, 480), Color(0.92, 0.93, 0.95, 1.0))
 
-	# Page buttons P1, P2 (P3 reuses P2 sprite if AlbumP3 not present)
-	for p in range(3):
+	# Drawing and input share the two visible page buttons.
+	for p in range(HyOriginalLayout.ALBUM_PAGE_RECTS.size()):
 		var p_surf := surface_renderer.load_surface("SR/AlbumP%d" % (p + 1))
-		if p_surf == null:
-			p_surf = surface_renderer.load_surface("SR/AlbumP2")
 		if p_surf != null and p_surf.is_valid():
 			var blk := 8 if p == page_idx else 0
 			surface_renderer.blit_sprite_block(p_surf, blk, 10, (HyOriginalLayout.ALBUM_PAGE_RECTS[p] as Rect2i).position)
@@ -358,7 +356,7 @@ func render_album(page_idx: int, hovered_slot: int = -1, viewing_cg_idx: int = -
 func hit_test_album(logical_pos: Vector2i, page_idx: int) -> Dictionary:
 	if HyOriginalLayout.ALBUM_EXIT_RECT.has_point(logical_pos):
 		return {"type": "exit"}
-	for p in range(3):
+	for p in range(HyOriginalLayout.ALBUM_PAGE_RECTS.size()):
 		if (HyOriginalLayout.ALBUM_PAGE_RECTS[p] as Rect2i).has_point(logical_pos):
 			return {"type": "page", "page": p}
 	var base_cg := page_idx * HyOriginalLayout.ALBUM_PER_PAGE
@@ -383,6 +381,120 @@ func hit_test_album(logical_pos: Vector2i, page_idx: int) -> Dictionary:
 # 4. TMusicSelMenu (0x1FD3A0): 19-row BGM Jukebox
 # ==============================================================================
 
+# TMusicSelMenu identifies children with the runtime Parent property. Offset/Size
+# controls art placement and input, not the Delphi designer's Left/Top/Width/Height.
+const MUSIC_DFM_ACTIONS := {
+	"exit": "BtnEnd", "prev": "BtnIxBack", "play": "BtnIxPlay",
+	"stop": "BtnStop", "next": "BtnIxFwd", "repeat_one": "BtnRepeat", "repeat_all": "BtnLoop",
+}
+const MUSIC_DFM_DISPLAYS := {
+	"names": "NamesPanel", "track10": "NumTrack10", "track1": "NumTrack1",
+	"min": "NumMin", "sec": "NumSec",
+}
+const FALLBACK_MUSIC_ACTIONS := {
+	"exit": HyOriginalLayout.MSEL_BTN_EXIT_RECT, "prev": HyOriginalLayout.MSEL_BTN_BACK_RECT,
+	"play": HyOriginalLayout.MSEL_BTN_PLAY_RECT, "stop": HyOriginalLayout.MSEL_BTN_STOP_RECT,
+	"next": HyOriginalLayout.MSEL_BTN_NEXT_RECT, "repeat_one": HyOriginalLayout.MSEL_BTN_ONEREP_RECT,
+	"repeat_all": HyOriginalLayout.MSEL_BTN_ALLREP_RECT,
+}
+var _music_rects: Dictionary = {}
+var _music_button_art: Dictionary = {}
+
+
+func set_music_form(form: Dictionary) -> void:
+	_music_rects = {}
+	_music_button_art = {}
+	if form.get("class", "") != "TMusicSelMenu":
+		return
+	var nodes := {}
+	for child in form.get("children", []):
+		var n := String(child.get("name", ""))
+		if nodes.has(n):
+			return
+		nodes[n] = child
+	var root_node: Dictionary = nodes.get("MusicSelPanel", {})
+	if root_node.get("class", "") != "THyRGBPanel":
+		return
+	var frame := _music_component_rect(root_node.get("props", {}))
+	if frame != Rect2i(0, 0, 640, 480):
+		return
+	var required := MUSIC_DFM_ACTIONS.merged(MUSIC_DFM_DISPLAYS)
+	# The native initializer registers 19 rows, not every Delphi placeholder.
+	for i in range(HyOriginalLayout.MSEL_TOTAL_TRACKS):
+		required["row%d" % i] = "BtnSelBgm%d" % i
+	var parsed := {}
+	var art_specs := {}
+	for id: String in required:
+		var node: Dictionary = nodes.get(required[id], {})
+		var expected_class := "THyRGBBtn"
+		if id == "names":
+			expected_class = "THyRGBPanel"
+		elif MUSIC_DFM_DISPLAYS.has(id):
+			expected_class = "THyRGBNum"
+		if node.get("class", "") != expected_class:
+			return
+		var props: Dictionary = node.get("props", {})
+		if props.get("Parent", "") != "MusicSelPanel":
+			return
+		var rect := _music_component_rect(props)
+		if not rect.has_area() or not frame.encloses(rect):
+			return
+		if MUSIC_DFM_ACTIONS.has(id):
+			var asset := String(props.get("Text", ""))
+			var blocks: Variant = props.get("NumBlock", 0)
+			if not asset.is_empty():
+				if not asset.is_valid_filename() or asset.get_extension().to_lower() != "png" \
+						or typeof(blocks) != TYPE_INT or blocks < 1 or blocks > 32:
+					return
+				art_specs[id] = {"resource": "SR/" + asset, "blocks": int(blocks)}
+			# 4D4EC0: AutoSize uses the loaded atlas width and one tile height.
+			# The Exit component declares 96x28 in the DFM but is 60x14 at runtime.
+			if not art_specs.has(id) or not props.get("AutoSize", true):
+				parsed[id] = rect
+				continue
+			var dimensions: Vector2i = FALLBACK_MUSIC_ACTIONS[id].size
+			if surface_renderer != null:
+				var sprite := surface_renderer.load_surface(art_specs[id].resource)
+				if sprite != null and sprite.is_valid() and sprite.get_height() % int(blocks) == 0:
+					dimensions = Vector2i(sprite.get_width(), int(sprite.get_height() / int(blocks)))
+			rect.size = dimensions
+			if not rect.has_area() or not frame.encloses(rect):
+				return
+		parsed[id] = rect
+	_music_rects = parsed
+	_music_button_art = art_specs
+
+
+func _music_component_rect(props: Dictionary) -> Rect2i:
+	for key in ["OffsetX", "OffsetY", "SizeX", "SizeY"]:
+		if typeof(props.get(key, 0)) != TYPE_INT:
+			return Rect2i()
+	var x := int(props.get("OffsetX", 0))
+	var y := int(props.get("OffsetY", 0))
+	var w := int(props.get("SizeX", 0))
+	var h := int(props.get("SizeY", 0))
+	if mini(x, y) < 0 or maxi(x, w) > 640 or maxi(y, h) > 480:
+		return Rect2i()
+	return Rect2i(x, y, w, h)
+
+
+func _music_row_rect(i: int) -> Rect2i:
+	if not _music_rects.is_empty():
+		return _music_rects["row%d" % i]
+	var x := HyOriginalLayout.MSEL_COL0_X if i < 12 else HyOriginalLayout.MSEL_COL1_X
+	var y := HyOriginalLayout.MSEL_ROW_Y0 + (i if i < 12 else i - 12) * HyOriginalLayout.MSEL_ROW_STEP_Y
+	return Rect2i(x, y, HyOriginalLayout.MSEL_ITEM_W, HyOriginalLayout.MSEL_ITEM_H)
+
+
+func _music_action_rect(id: String) -> Rect2i:
+	return _music_rects.get(id, FALLBACK_MUSIC_ACTIONS[id])
+
+
+func _music_display_pos(id: String, fallback: Vector2i) -> Vector2i:
+	var rect: Rect2i = _music_rects.get(id, Rect2i(fallback, Vector2i.ZERO))
+	return rect.position
+
+
 func render_music_sel(selected_track: int, is_playing: bool, repeat_one: bool, repeat_all: bool, elapsed_sec: float = 0.0, hovered_id: String = "") -> bool:
 	if surface_renderer == null or surface_renderer.framebuffer == null:
 		return false
@@ -397,75 +509,54 @@ func render_music_sel(selected_track: int, is_playing: bool, repeat_one: bool, r
 	var sel_bar := surface_renderer.load_surface("SR/MusicSelect")
 	if sel_bar != null and sel_bar.is_valid():
 		var t_idx := clampi(selected_track, 0, HyOriginalLayout.MSEL_TOTAL_TRACKS - 1)
-		var sx := HyOriginalLayout.MSEL_COL0_X if t_idx < 12 else HyOriginalLayout.MSEL_COL1_X
-		var sy := HyOriginalLayout.MSEL_ROW_Y0 + (t_idx if t_idx < 12 else (t_idx - 12)) * HyOriginalLayout.MSEL_ROW_STEP_Y
-		dst.blit_alpha(sel_bar, Rect2i(0, 0, sel_bar.get_width(), sel_bar.get_height()), Vector2i(sx, sy))
+		dst.blit_alpha(sel_bar, Rect2i(0, 0, sel_bar.get_width(), sel_bar.get_height()), _music_row_rect(t_idx).position)
 
 	# Song names sheet (MusicSongName 544x323 @ 47, 79)
 	var names := surface_renderer.load_surface("SR/MusicSongName")
 	if names != null and names.is_valid():
-		dst.blit_alpha(names, Rect2i(0, 0, names.get_width(), names.get_height()), HyOriginalLayout.MSEL_NAMES_POS)
+		dst.blit_alpha(names, Rect2i(0, 0, names.get_width(), names.get_height()), _music_display_pos("names", HyOriginalLayout.MSEL_NAMES_POS))
 
-	# Transport buttons (5 blocks each: 0=normal, 1=hover, 2=selected)
-	var b_back := surface_renderer.load_surface("SR/MusicBtnBack")
-	if b_back != null:
-		surface_renderer.blit_sprite_block(b_back, 1 if hovered_id == "prev" else 0, 5, HyOriginalLayout.MSEL_BTN_BACK_RECT.position)
-	var b_play := surface_renderer.load_surface("SR/MusicBtnPlay")
-	if b_play != null:
-		surface_renderer.blit_sprite_block(b_play, 2 if is_playing else (1 if hovered_id == "play" else 0), 5, HyOriginalLayout.MSEL_BTN_PLAY_RECT.position)
-	var b_stop := surface_renderer.load_surface("SR/MusicBtnStop")
-	if b_stop != null:
-		surface_renderer.blit_sprite_block(b_stop, 2 if not is_playing else (1 if hovered_id == "stop" else 0), 5, HyOriginalLayout.MSEL_BTN_STOP_RECT.position)
-	var b_next := surface_renderer.load_surface("SR/MusicBtnNext")
-	if b_next != null:
-		surface_renderer.blit_sprite_block(b_next, 1 if hovered_id == "next" else 0, 5, HyOriginalLayout.MSEL_BTN_NEXT_RECT.position)
-	var b_one := surface_renderer.load_surface("SR/MusicBtnOneRep")
-	if b_one != null:
-		surface_renderer.blit_sprite_block(b_one, 2 if repeat_one else 0, 5, HyOriginalLayout.MSEL_BTN_ONEREP_RECT.position)
-	var b_all := surface_renderer.load_surface("SR/MusicBtnAllRep")
-	if b_all != null:
-		surface_renderer.blit_sprite_block(b_all, 2 if repeat_all else 0, 5, HyOriginalLayout.MSEL_BTN_ALLREP_RECT.position)
-	var b_exit := surface_renderer.load_surface("SR/MusicBtnExit")
-	if b_exit != null:
-		surface_renderer.blit_sprite_block(b_exit, 1 if hovered_id == "exit" else 0, 4, HyOriginalLayout.MSEL_BTN_EXIT_RECT.position)
+	# THyRGBBtn.ChangeState: Selected takes precedence over Focus.
+	_draw_music_button("prev", "MusicBtnBack", 5, hovered_id)
+	_draw_music_button("play", "MusicBtnPlay", 5, hovered_id, is_playing)
+	_draw_music_button("stop", "MusicBtnStop", 5, hovered_id, not is_playing)
+	_draw_music_button("next", "MusicBtnNext", 5, hovered_id)
+	_draw_music_button("repeat_one", "MusicBtnOneRep", 5, hovered_id, repeat_one)
+	_draw_music_button("repeat_all", "MusicBtnAllRep", 5, hovered_id, repeat_all)
+	_draw_music_button("exit", "MusicBtnExit", 4, hovered_id)
 
 	# Track number & mm:ss digits (MusicTimeNum 8x140, 10 digits)
 	var tnum := surface_renderer.load_surface("SR/MusicTimeNum")
 	if tnum != null and tnum.is_valid():
 		var disp_track := clampi(selected_track + 1, 1, 99)
-		surface_renderer.blit_sprite_block(tnum, int(disp_track / 10), 10, HyOriginalLayout.MSEL_TRACK10_POS)
-		surface_renderer.blit_sprite_block(tnum, disp_track % 10, 10, HyOriginalLayout.MSEL_TRACK1_POS)
+		surface_renderer.blit_sprite_block(tnum, int(disp_track / 10), 10, _music_display_pos("track10", HyOriginalLayout.MSEL_TRACK10_POS))
+		surface_renderer.blit_sprite_block(tnum, disp_track % 10, 10, _music_display_pos("track1", HyOriginalLayout.MSEL_TRACK1_POS))
 		var sec_total := maxi(0, int(elapsed_sec))
 		var mins := mini(99, int(sec_total / 60))
 		var secs := sec_total % 60
-		surface_renderer.blit_sprite_block(tnum, int(mins / 10), 10, HyOriginalLayout.MSEL_MIN_POS)
-		surface_renderer.blit_sprite_block(tnum, mins % 10, 10, HyOriginalLayout.MSEL_MIN_POS + Vector2i(8, 0))
-		surface_renderer.blit_sprite_block(tnum, int(secs / 10), 10, HyOriginalLayout.MSEL_SEC_POS)
-		surface_renderer.blit_sprite_block(tnum, secs % 10, 10, HyOriginalLayout.MSEL_SEC_POS + Vector2i(8, 0))
+		surface_renderer.blit_sprite_block(tnum, int(mins / 10), 10, _music_display_pos("min", HyOriginalLayout.MSEL_MIN_POS))
+		surface_renderer.blit_sprite_block(tnum, mins % 10, 10, _music_display_pos("min", HyOriginalLayout.MSEL_MIN_POS) + Vector2i(8, 0))
+		surface_renderer.blit_sprite_block(tnum, int(secs / 10), 10, _music_display_pos("sec", HyOriginalLayout.MSEL_SEC_POS))
+		surface_renderer.blit_sprite_block(tnum, secs % 10, 10, _music_display_pos("sec", HyOriginalLayout.MSEL_SEC_POS) + Vector2i(8, 0))
 
 	surface_renderer.framebuffer.present()
 	return true
 
 
+func _draw_music_button(id: String, default_stem: String, default_blocks: int, hovered_id: String, selected: bool = false) -> void:
+	var art: Dictionary = _music_button_art.get(id, {})
+	var sprite := surface_renderer.load_surface(art.get("resource", "SR/" + default_stem))
+	var blocks := int(art.get("blocks", default_blocks))
+	surface_renderer.blit_sprite_block(sprite, 2 if selected else (1 if hovered_id == id else 0),
+		blocks, _music_action_rect(id).position)
+
+
 func hit_test_music_sel(logical_pos: Vector2i) -> Dictionary:
-	if HyOriginalLayout.MSEL_BTN_EXIT_RECT.has_point(logical_pos):
-		return {"type": "action", "id": "exit"}
-	if HyOriginalLayout.MSEL_BTN_BACK_RECT.has_point(logical_pos):
-		return {"type": "action", "id": "prev"}
-	if HyOriginalLayout.MSEL_BTN_PLAY_RECT.has_point(logical_pos):
-		return {"type": "action", "id": "play"}
-	if HyOriginalLayout.MSEL_BTN_STOP_RECT.has_point(logical_pos):
-		return {"type": "action", "id": "stop"}
-	if HyOriginalLayout.MSEL_BTN_NEXT_RECT.has_point(logical_pos):
-		return {"type": "action", "id": "next"}
-	if HyOriginalLayout.MSEL_BTN_ONEREP_RECT.has_point(logical_pos):
-		return {"type": "action", "id": "repeat_one"}
-	if HyOriginalLayout.MSEL_BTN_ALLREP_RECT.has_point(logical_pos):
-		return {"type": "action", "id": "repeat_all"}
+	for id: String in MUSIC_DFM_ACTIONS:
+		if _music_action_rect(id).has_point(logical_pos):
+			return {"type": "action", "id": id}
 	for i in range(HyOriginalLayout.MSEL_TOTAL_TRACKS):
-		var sx := HyOriginalLayout.MSEL_COL0_X if i < 12 else HyOriginalLayout.MSEL_COL1_X
-		var sy := HyOriginalLayout.MSEL_ROW_Y0 + (i if i < 12 else (i - 12)) * HyOriginalLayout.MSEL_ROW_STEP_Y
-		if Rect2i(sx, sy, HyOriginalLayout.MSEL_ITEM_W, HyOriginalLayout.MSEL_ITEM_H).has_point(logical_pos):
+		if _music_row_rect(i).has_point(logical_pos):
 			return {"type": "track", "index": i}
 	return {"type": "none"}
 
