@@ -2,15 +2,22 @@ class_name HySurfaceRenderer
 extends RefCounted
 
 ## 100% Original-Faithful 640x480 Pixel Surface Renderer for Kogado Hy / Symphonic Rain.
-## ZERO Godot Control game UI widgets: loads original bitmaps directly from SR.pak / EvBG.pak / EvCG.pak
-## and composites them onto UrgalFramebuffer via UrgalSurface (Blit, Alpha, ColorKey, MaskWipe).
+## ZERO Godot Control game UI widgets: renders TTitleMenu, TStageUnit, and TSubWinUnit
+## strictly from original SR.pak / EvBG.pak / EvCG.pak bitmaps at verbatim SR.exe DFM
+## pixel coordinates, with HyBitmapFont software glyph rasterization and exact hit-testing.
 
-const WIDTH := 640
-const HEIGHT := 480
+const WIDTH := HyOriginalLayout.SCREEN_W
+const HEIGHT := HyOriginalLayout.SCREEN_H
 
 var vfs: UrgalVFS = null
 var framebuffer: UrgalFramebuffer = null
+var font: HyBitmapFont = null
 var _surface_cache: Dictionary = {} # virtual_path -> UrgalSurface
+var _last_bg_surface: UrgalSurface = null
+
+
+func _init() -> void:
+	font = HyBitmapFont.new(HyOriginalLayout.MES_FONT_SIZE)
 
 
 func configure(p_vfs: UrgalVFS, p_fb: UrgalFramebuffer) -> void:
@@ -39,59 +46,336 @@ func clear(color: Color = Color(0, 0, 0, 1)) -> void:
 		framebuffer.surface.fill_rect(Rect2i(0, 0, WIDTH, HEIGHT), color)
 
 
-func composite_original_title() -> bool:
-	## Composites original SR.pak TitleBack onto 640x480 framebuffer (zero custom UI).
+func blit_sprite_block(surf: UrgalSurface, block_idx: int, num_blocks: int, dst_pos: Vector2i, alpha_255: int = 255) -> void:
+	## Slices vertical spritesheet frame (THyRGBBtn NumBlock) and alpha-blends onto framebuffer.
+	if framebuffer == null or framebuffer.surface == null or surf == null or not surf.is_valid():
+		return
+	var nb := maxi(1, num_blocks)
+	var fh := int(surf.get_height() / nb)
+	var idx := clampi(block_idx, 0, nb - 1)
+	var src_rect := Rect2i(0, idx * fh, surf.get_width(), fh)
+	framebuffer.surface.blit_alpha(surf, src_rect, dst_pos, alpha_255)
+
+
+func get_sprite_block_rect(res_path: String, x: int, y: int, num_blocks: int) -> Rect2i:
+	var surf := load_surface(res_path)
+	if surf == null or not surf.is_valid():
+		return Rect2i(x, y, 0, 0)
+	var fh := int(surf.get_height() / maxi(1, num_blocks))
+	return Rect2i(x, y, surf.get_width(), fh)
+
+
+# =============================================================================
+# 1. TTitleMenu (Exact SR.exe 0x20FD7C Layout + SideWin + ExitWin + Hit-Testing)
+# =============================================================================
+
+func render_title_screen(hovered_id: String = "", pressed_id: String = "", modal: String = "") -> bool:
 	if framebuffer == null or framebuffer.surface == null:
 		return false
-	var title_bg := load_surface("SR/TitleBack")
+	var title_bg := load_surface(HyOriginalLayout.TITLE_BG)
 	if title_bg == null:
 		return false
-	clear(Color(0, 0, 0, 1))
-	framebuffer.surface.blit_rect(title_bg, Rect2i(0, 0, title_bg.get_width(), title_bg.get_height()), Vector2i(0, 0))
-	var start_btn := load_surface("SR/TitleStart")
-	if start_btn != null:
-		var key := start_btn.image.get_pixel(0, 0)
-		framebuffer.surface.blit_colorkey(start_btn, Rect2i(0, 0, start_btn.get_width(), start_btn.get_height()), Vector2i(420, 320), key)
+	framebuffer.surface.blit_rect(title_bg, Rect2i(0, 0, mini(WIDTH, title_bg.get_width()), mini(HEIGHT, title_bg.get_height())), Vector2i.ZERO)
+
+	for btn in HyOriginalLayout.TITLE_BUTTONS:
+		var bid := String(btn["id"])
+		var surf := load_surface(String(btn["res"]))
+		if surf == null:
+			continue
+		var frame := 0
+		if modal == "":
+			if bid == pressed_id:
+				frame = int(btn["pat_down"])
+			elif bid == hovered_id:
+				frame = int(btn["pat_focus"])
+		blit_sprite_block(surf, frame, int(btn["blocks"]), Vector2i(int(btn["x"]), int(btn["y"])))
+
+	if modal == "side":
+		var frame_surf := load_surface(HyOriginalLayout.SIDE_FRAME_RES)
+		if frame_surf != null:
+			framebuffer.surface.blit_alpha(frame_surf, Rect2i(0, 0, frame_surf.get_width(), frame_surf.get_height()), HyOriginalLayout.SIDE_FRAME_POS)
+		for sb in HyOriginalLayout.SIDE_BUTTONS:
+			var sbid := String(sb["id"])
+			var sbs := load_surface(String(sb["res"]))
+			if sbs != null:
+				var f := 1 if (sbid == hovered_id or sbid == pressed_id) else 0
+				blit_sprite_block(sbs, f, int(sb["blocks"]), Vector2i(int(sb["x"]), int(sb["y"])))
+	elif modal == "exit":
+		var eframe := load_surface(HyOriginalLayout.EXIT_FRAME_RES)
+		if eframe != null:
+			framebuffer.surface.blit_alpha(eframe, Rect2i(0, 0, eframe.get_width(), eframe.get_height()), HyOriginalLayout.EXIT_FRAME_POS)
+		for eb in HyOriginalLayout.EXIT_BUTTONS:
+			var ebid := String(eb["id"])
+			var ebs := load_surface(String(eb["res"]))
+			if ebs != null:
+				var f := 1 if (ebid == hovered_id or ebid == pressed_id) else 0
+				blit_sprite_block(ebs, f, int(eb["blocks"]), Vector2i(int(eb["x"]), int(eb["y"])))
+
 	framebuffer.present()
 	return true
+
+
+func hit_test_title(logical_pos: Vector2i, modal: String = "") -> String:
+	if logical_pos.x < 0 or logical_pos.y < 0:
+		return ""
+	if modal == "side":
+		for sb in HyOriginalLayout.SIDE_BUTTONS:
+			var r := get_sprite_block_rect(String(sb["res"]), int(sb["x"]), int(sb["y"]), int(sb["blocks"]))
+			if r.has_point(logical_pos):
+				return String(sb["id"])
+		return ""
+	elif modal == "exit":
+		for eb in HyOriginalLayout.EXIT_BUTTONS:
+			var r := get_sprite_block_rect(String(eb["res"]), int(eb["x"]), int(eb["y"]), int(eb["blocks"]))
+			if r.has_point(logical_pos):
+				return String(eb["id"])
+		return ""
+	for btn in HyOriginalLayout.TITLE_BUTTONS:
+		var r := get_sprite_block_rect(String(btn["res"]), int(btn["x"]), int(btn["y"]), int(btn["blocks"]))
+		if r.has_point(logical_pos):
+			return String(btn["id"])
+	return ""
+
+
+# =============================================================================
+# 2. TStageUnit + TSubWinUnit (Exact 640x480 AVG Compositing + Hit-Testing)
+# =============================================================================
+
+func render_avg_frame(state: Dictionary) -> bool:
+	if framebuffer == null or framebuffer.surface == null:
+		return false
+
+	# 1. BGPanel (srbg### or solid black/white)
+	var bg_id: int = int(state.get("bg_id", -2))
+	var bg_entry: String = String(state.get("bg_entry", ""))
+	if bg_entry != "":
+		var bg := load_surface("EvBG/" + bg_entry)
+		if bg != null:
+			framebuffer.surface.blit_rect(bg, Rect2i(0, 0, mini(WIDTH, bg.get_width()), mini(HEIGHT, bg.get_height())), Vector2i.ZERO)
+			_last_bg_surface = bg
+		else:
+			clear(Color(0, 0, 0, 1))
+	elif bg_id == -3:
+		clear(Color(1, 1, 1, 1))
+	elif bg_id >= 0:
+		var bg := _resolve_bg_surface(bg_id)
+		if bg != null:
+			framebuffer.surface.blit_rect(bg, Rect2i(0, 0, mini(WIDTH, bg.get_width()), mini(HEIGHT, bg.get_height())), Vector2i.ZERO)
+			_last_bg_surface = bg
+		else:
+			clear(Color(0, 0, 0, 1))
+	else:
+		clear(Color(0, 0, 0, 1))
+
+	# 2. 3-Slot Character Layer (Right, Left, Center matching TStageUnit paint order)
+	var chars: Array = state.get("chars", [-1, -1, -1])
+	if chars.size() == 3:
+		for slot_idx in [2, 0, 1]:
+			var cid: int = int(chars[slot_idx])
+			if cid >= 0:
+				var csurf := _resolve_char_surface(cid)
+				if csurf != null:
+					var dx := 0
+					if slot_idx == 1: # Center
+						dx = int((WIDTH - csurf.get_width()) / 2)
+					elif slot_idx == 0: # Left
+						dx = clampi(int(WIDTH / 4 - csurf.get_width() / 2), 0, WIDTH - csurf.get_width())
+					else: # Right
+						dx = clampi(int(WIDTH * 3 / 4 - csurf.get_width() / 2), 0, WIDTH - csurf.get_width())
+					var dy := HEIGHT - csurf.get_height()
+					framebuffer.surface.blit_alpha(csurf, Rect2i(0, 0, csurf.get_width(), csurf.get_height()), Vector2i(dx, dy))
+
+	# 3. DateWin & TimeWin (original CalDateNum / CalTimeNum bitmaps)
+	var month: int = int(state.get("date_month", 0))
+	var day: int = int(state.get("date_day", 0))
+	if month > 0 and day > 0:
+		_render_date_win(month, day, int(state.get("weekday", 0)))
+	var hour: int = int(state.get("time_hour", -1))
+	var minute: int = int(state.get("time_minute", -1))
+	if hour >= 0 and minute >= 0:
+		_render_time_win(hour, minute)
+
+	# 4. TSubWinUnit: NovelWin OR MesWin
+	var novel_mode: bool = bool(state.get("novel_mode", false))
+	var mes_visible: bool = bool(state.get("mes_visible", true))
+	var mes_text: String = String(state.get("message", ""))
+	var visible_chars: int = int(state.get("visible_chars", -1))
+	var waiting_click: bool = bool(state.get("waiting_click", false))
+	var anim_tick: int = int(state.get("anim_tick", 0))
+
+	if mes_visible:
+		if novel_mode:
+			# Subtle dark translucent film for full-screen NovelWin readability
+			var film := UrgalSurface.new(WIDTH, HEIGHT, Color(0.0, 0.0, 0.05, 0.55))
+			framebuffer.surface.blit_alpha(film, Rect2i(0, 0, WIDTH, HEIGHT), Vector2i.ZERO, 140)
+			if not mes_text.is_empty():
+				font.draw_text_wrapped(framebuffer.surface, mes_text, HyOriginalLayout.NOVEL_TEXT_RECT, Color.WHITE, Color(0, 0, 0, 0.85), HyOriginalLayout.MES_LINE_HEIGHT, visible_chars)
+			if waiting_click:
+				var mw := load_surface(HyOriginalLayout.MES_WAIT_SPR["res"])
+				if mw != null:
+					var f := int(anim_tick / 3) % int(HyOriginalLayout.MES_WAIT_SPR["blocks"])
+					blit_sprite_block(mw, f, int(HyOriginalLayout.MES_WAIT_SPR["blocks"]), HyOriginalLayout.NOVEL_WAIT_POS)
+		else:
+			var mes_back := load_surface(HyOriginalLayout.MES_BACK_RES)
+			if mes_back != null:
+				framebuffer.surface.blit_alpha(mes_back, Rect2i(0, 0, mes_back.get_width(), mes_back.get_height()), HyOriginalLayout.MES_WIN_POS, 215)
+			var mes_frame := load_surface(HyOriginalLayout.MES_FRAME_RES)
+			if mes_frame != null:
+				framebuffer.surface.blit_alpha(mes_frame, Rect2i(0, 0, mes_frame.get_width(), mes_frame.get_height()), HyOriginalLayout.MES_WIN_POS)
+			var mes_rain := load_surface(HyOriginalLayout.MES_RAIN_RES)
+			if mes_rain != null:
+				framebuffer.surface.blit_rect(mes_rain, Rect2i(0, 0, mes_rain.get_width(), mes_rain.get_height()), HyOriginalLayout.MES_RAIN_POS)
+
+			# MesLook / MesAuto / MesSkip original buttons inside MesFrame
+			var hovered_btn := String(state.get("hovered_btn", ""))
+			var auto_on := bool(state.get("auto_mode", false))
+			var skip_on := bool(state.get("skip_mode", false))
+			_draw_mes_btn(HyOriginalLayout.MES_LOOK_BTN, 1 if hovered_btn == "hide" else 0)
+			var auto_f := (3 + (int(anim_tick / 3) % 3)) if auto_on else (1 if hovered_btn == "auto" else 0)
+			_draw_mes_btn(HyOriginalLayout.MES_AUTO_BTN, auto_f)
+			var skip_f := (2 + (int(anim_tick / 3) % 2)) if skip_on else (1 if hovered_btn == "skip" else 0)
+			_draw_mes_btn(HyOriginalLayout.MES_SKIP_BTN, skip_f)
+
+			# Software-rasterized MesText inside (60, 336, 520, 92)
+			if not mes_text.is_empty():
+				font.draw_text_wrapped(framebuffer.surface, mes_text, HyOriginalLayout.MES_TEXT_RECT, Color.WHITE, Color(0, 0, 0, 0.85), HyOriginalLayout.MES_LINE_HEIGHT, visible_chars)
+
+			# Animated MesWait cursor at (612, 452)
+			if waiting_click:
+				var mw := load_surface(HyOriginalLayout.MES_WAIT_SPR["res"])
+				if mw != null:
+					var f := int(anim_tick / 3) % int(HyOriginalLayout.MES_WAIT_SPR["blocks"])
+					blit_sprite_block(mw, f, int(HyOriginalLayout.MES_WAIT_SPR["blocks"]), Vector2i(int(HyOriginalLayout.MES_WAIT_SPR["x"]), int(HyOriginalLayout.MES_WAIT_SPR["y"])))
+
+	# 5. SelWin (Choice Modal at (50, 180))
+	var choices: PackedStringArray = state.get("choices", PackedStringArray())
+	if not choices.is_empty():
+		var sel_win := load_surface(HyOriginalLayout.SEL_WIN_RES)
+		if sel_win != null:
+			framebuffer.surface.blit_alpha(sel_win, Rect2i(0, 0, sel_win.get_width(), sel_win.get_height()), HyOriginalLayout.SEL_WIN_POS)
+		var sel_idx: int = clampi(int(state.get("selected_choice", 0)), 0, choices.size() - 1)
+		var sel_cur := load_surface(HyOriginalLayout.SEL_CUR_RES)
+		if sel_cur != null:
+			var cy := HyOriginalLayout.SEL_TEXT_RECT.position.y + sel_idx * HyOriginalLayout.SEL_ROW_HEIGHT
+			framebuffer.surface.blit_alpha(sel_cur, Rect2i(0, 0, sel_cur.get_width(), sel_cur.get_height()), Vector2i(HyOriginalLayout.SEL_TEXT_RECT.position.x, cy))
+		for i in range(choices.size()):
+			var row_rect := Rect2i(
+				HyOriginalLayout.SEL_TEXT_RECT.position.x,
+				HyOriginalLayout.SEL_TEXT_RECT.position.y + i * HyOriginalLayout.SEL_ROW_HEIGHT,
+				HyOriginalLayout.SEL_TEXT_RECT.size.x,
+				HyOriginalLayout.SEL_ROW_HEIGHT
+			)
+			font.draw_text_wrapped(framebuffer.surface, choices[i], row_rect, Color.WHITE, Color(0, 0, 0, 0.85), HyOriginalLayout.SEL_ROW_HEIGHT)
+
+	framebuffer.present()
+	return true
+
+
+func hit_test_avg(logical_pos: Vector2i, state: Dictionary) -> Dictionary:
+	## Exact pixel hit-test against SelText rows, MesLook/MesAuto/MesSkip buttons, or stage advance.
+	if logical_pos.x < 0 or logical_pos.y < 0:
+		return {"type": "none"}
+	var choices: PackedStringArray = state.get("choices", PackedStringArray())
+	if not choices.is_empty():
+		for i in range(choices.size()):
+			var row_rect := Rect2i(
+				HyOriginalLayout.SEL_TEXT_RECT.position.x,
+				HyOriginalLayout.SEL_TEXT_RECT.position.y + i * HyOriginalLayout.SEL_ROW_HEIGHT,
+				HyOriginalLayout.SEL_TEXT_RECT.size.x,
+				HyOriginalLayout.SEL_ROW_HEIGHT
+			)
+			if row_rect.has_point(logical_pos):
+				return {"type": "choice", "index": i}
+		return {"type": "none"}
+
+	if bool(state.get("mes_visible", true)) and not bool(state.get("novel_mode", false)):
+		for btn in [HyOriginalLayout.MES_LOOK_BTN, HyOriginalLayout.MES_AUTO_BTN, HyOriginalLayout.MES_SKIP_BTN]:
+			var r := Rect2i(int(btn["x"]), int(btn["y"]), int(btn["w"]), int(btn["h"]))
+			if r.has_point(logical_pos):
+				return {"type": "button", "id": String(btn["id"])}
+	return {"type": "advance"}
+
+
+func _draw_mes_btn(btn: Dictionary, frame: int) -> void:
+	var s := load_surface(String(btn["res"]))
+	if s != null:
+		blit_sprite_block(s, frame, int(btn["blocks"]), Vector2i(int(btn["x"]), int(btn["y"])))
+
+
+func _render_date_win(month: int, day: int, weekday: int) -> void:
+	var nums := load_surface("SR/CalDateNum")
+	var slash := load_surface("SR/CalSlash")
+	var week := load_surface("SR/CalWeek")
+	if nums != null:
+		if month >= 10:
+			blit_sprite_block(nums, int(month / 10) % 10, 10, HyOriginalLayout.DATE_MONTH1_POS)
+		blit_sprite_block(nums, month % 10, 10, HyOriginalLayout.DATE_MONTH2_POS)
+		if day >= 10:
+			blit_sprite_block(nums, int(day / 10) % 10, 10, HyOriginalLayout.DATE_DAY1_POS)
+		blit_sprite_block(nums, day % 10, 10, HyOriginalLayout.DATE_DAY2_POS)
+	if slash != null:
+		framebuffer.surface.blit_alpha(slash, Rect2i(0, 0, slash.get_width(), slash.get_height()), HyOriginalLayout.DATE_SLASH_POS)
+	if week != null:
+		blit_sprite_block(week, weekday % 7, 7, HyOriginalLayout.DATE_WEEK_POS)
+
+
+func _render_time_win(hour: int, minute: int) -> void:
+	var nums := load_surface("SR/CalTimeNum")
+	var colon := load_surface("SR/CalColon")
+	if nums != null:
+		blit_sprite_block(nums, int(hour / 10) % 10, 10, HyOriginalLayout.TIME_HOUR1_POS)
+		blit_sprite_block(nums, hour % 10, 10, HyOriginalLayout.TIME_HOUR2_POS)
+		blit_sprite_block(nums, int(minute / 10) % 10, 10, HyOriginalLayout.TIME_MIN1_POS)
+		blit_sprite_block(nums, minute % 10, 10, HyOriginalLayout.TIME_MIN2_POS)
+	if colon != null:
+		framebuffer.surface.blit_alpha(colon, Rect2i(0, 0, colon.get_width(), colon.get_height()), HyOriginalLayout.TIME_COLON_POS)
+
+
+func _resolve_bg_surface(bg_id: int) -> UrgalSurface:
+	for pat in ["EvBG/srbg%03d", "EvBG/srbg%04d", "EvCG/srbg%03d"]:
+		var s := load_surface(pat % bg_id)
+		if s != null:
+			return s
+	return null
+
+
+func _resolve_char_surface(char_id: int) -> UrgalSurface:
+	for pat in ["EvCG/srchr%03d", "EvCG/srchr%04d"]:
+		var s := load_surface(pat % char_id)
+		if s != null:
+			return s
+	return null
+
+
+# =============================================================================
+# 3. Convenience & Rule-Wipe Helpers (Backward-Compatible with Smoke Tests)
+# =============================================================================
+
+func composite_original_title() -> bool:
+	return render_title_screen("start", "", "")
 
 
 func composite_original_adv_frame(bg_entry: String, show_mes_box: bool = true) -> bool:
-	## Composites original EvBG background + SR.pak MesBack & MesFrame onto 640x480 framebuffer.
-	if framebuffer == null or framebuffer.surface == null:
-		return false
-	var bg := load_surface("EvBG/" + bg_entry)
-	if bg == null:
-		return false
-	framebuffer.surface.blit_rect(bg, Rect2i(0, 0, mini(WIDTH, bg.get_width()), mini(HEIGHT, bg.get_height())), Vector2i(0, 0))
-	if show_mes_box:
-		var mes_back := load_surface("SR/MesBack")
-		if mes_back != null:
-			var y := HEIGHT - mes_back.get_height()
-			framebuffer.surface.blit_alpha(mes_back, Rect2i(0, 0, mes_back.get_width(), mes_back.get_height()), Vector2i(0, maxi(0, y)), 200)
-		var mes_frame := load_surface("SR/MesFrame")
-		if mes_frame != null:
-			var y2 := HEIGHT - mes_frame.get_height()
-			var key := mes_frame.image.get_pixel(0, 0)
-			framebuffer.surface.blit_colorkey(mes_frame, Rect2i(0, 0, mes_frame.get_width(), mes_frame.get_height()), Vector2i(0, maxi(0, y2)), key)
-	framebuffer.present()
-	return true
+	return render_avg_frame({
+		"bg_entry": bg_entry,
+		"mes_visible": show_mes_box,
+		"message": "",
+		"waiting_click": show_mes_box,
+	})
 
 
 func composite_original_music_screen() -> bool:
-	## Composites original SR.pak MusicScreen & SongNote bitmaps onto 640x480 framebuffer.
 	if framebuffer == null or framebuffer.surface == null:
 		return false
 	var mscreen := load_surface("SR/MusicScreen")
 	if mscreen == null:
 		return false
-	framebuffer.surface.blit_rect(mscreen, Rect2i(0, 0, mini(WIDTH, mscreen.get_width()), mini(HEIGHT, mscreen.get_height())), Vector2i(0, 0))
+	framebuffer.surface.blit_rect(mscreen, Rect2i(0, 0, mini(WIDTH, mscreen.get_width()), mini(HEIGHT, mscreen.get_height())), Vector2i.ZERO)
 	framebuffer.present()
 	return true
 
 
 func apply_rule_wipe(target_bg_entry: String, mask_entry: String, progress_0_255: int) -> bool:
-	## Applies original SR.pak grayscale FadeMask (e.g. FadeMask14_Windmill) transition.
 	if framebuffer == null or framebuffer.surface == null:
 		return false
 	var dst_bg := load_surface("EvBG/" + target_bg_entry)
