@@ -590,6 +590,11 @@ func _process(delta: float) -> void:
 		avg_visible_chars = minf(float(total_chars), avg_visible_chars + delta * config_state.get_typewriter_cps())
 		avg_dirty = true
 
+	# Native 4359B8 case 5 returns to dispatch as soon as painting finishes.
+	# Do not charge this frame's reveal time to the newly reached AUTO wait.
+	var completed_reveal := engine.vm.revealing_text and (avg_visible_chars >= float(total_chars) or avg_skip_mode)
+	if completed_reveal:
+		_finish_text_reveal()
 	avg_anim_accum += delta
 	if avg_anim_accum >= 0.05:
 		avg_anim_accum -= 0.05
@@ -597,7 +602,7 @@ func _process(delta: float) -> void:
 		if engine.vm.waiting_click or avg_auto_mode or avg_skip_mode:
 			avg_dirty = true
 
-	if engine.vm.waiting_click and not engine.vm.waiting_choice:
+	if not completed_reveal and engine.vm.waiting_click and not engine.vm.waiting_choice:
 		if avg_skip_mode:
 			avg_skip_accum += delta
 			if avg_skip_accum >= SKIP_ADVANCE_DELAY:
@@ -1075,12 +1080,23 @@ func _execute_menu_win_action(action_id: String) -> String:
 	return "menu_" + action_id
 
 
+func _finish_text_reveal() -> void:
+	avg_visible_chars = float(engine.vm.message_buffer.length())
+	engine.vm.revealing_text = false
+	_step_vm_until_pause(256)
+
+
 func advance_or_confirm() -> void:
 	if app_state != AppState.AVG or engine.vm == null or avg_menu_open:
 		return
 	if engine.vm.waiting_choice:
 		engine.vm.submit_choice(avg_selected_choice)
 		_step_vm_until_pause(256, true)
+		_render_current_state()
+		return
+	if engine.vm.revealing_text:
+		# A reveal press cannot also consume the ensuing 0x49.
+		_finish_text_reveal()
 		_render_current_state()
 		return
 	var total_chars := engine.vm.message_buffer.length()
@@ -1418,6 +1434,7 @@ func save_slot(slot_idx: int) -> Error:
 		"version": 1, "digest": _slot_digest(packed), "selected": avg_selected_choice,
 		"visible": avg_visible_chars, "numeric_flags": numeric_flags,
 		"visibility_yield": vm.visibility_yield, "place_tick": avg_place_tick,
+		"revealing_text": vm.revealing_text,
 		"extra_vars": vm.vars.slice(64),
 		"unset_bg": vm.active_bg == -1, "unset_pending_bg": vm.pending_bg == -1,
 	}
@@ -1605,6 +1622,7 @@ func load_slot(slot_idx: int) -> bool:
 		return false
 	if not state.is_empty():
 		vm.visibility_yield = state.get("visibility_yield", false) == true
+		vm.revealing_text = state.get("revealing_text", false) == true
 		if state.get("unset_bg", false) == true:
 			vm.active_bg = -1
 		if state.get("unset_pending_bg", false) == true:

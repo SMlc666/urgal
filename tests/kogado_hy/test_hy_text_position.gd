@@ -65,16 +65,16 @@ func _run() -> void:
 			check(live.pc == 0x84 and live.novel_mode and live.message_buffer == "\n".repeat(8) + "　　" + live._get_str(1), "opening placement at 0x7a")
 			check(p.avg_visible_chars == 10.0, "instant layout prefix")
 			p.advance_or_confirm()
-			check(live.pc == 0x84 and p.avg_visible_chars == live.message_buffer.length(), "first click reveals text")
-			for n in range(5):
-				if live.dialogue_log.size() >= 2:
-					break
-				p.advance_or_confirm()
+			check(live.pc == 0x86 and live.waiting_click and p.avg_visible_chars == live.message_buffer.length(), "first click reveals text")
+			p.advance_or_confirm()
 			check(live.pc == 0xac and not live.novel_mode and live.message_buffer == live._get_str(2), "second message at origin")
 			print("Da Capo second message PC: ", live.pc)
 			await create_timer(0.08).timeout
 			p.audio_mgr.stop_all()
 		p.free()
-		await create_timer(0.15).timeout
+		# The audio thread retires stopped WAV playback in real time.
+		var deadline := Time.get_ticks_msec() + 250
+		while Time.get_ticks_msec() < deadline:
+			await process_frame
 	print("SR01 text position: failures=", failures)
 	quit(1 if failures else 0)

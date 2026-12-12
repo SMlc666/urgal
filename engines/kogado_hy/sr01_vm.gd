@@ -50,6 +50,7 @@ var str_vars: Dictionary = {}
 # Runtime AVG state (mirrors SR.exe globals DAT_005e13b4..DAT_005ee874)
 var halted: bool = false
 var waiting_click: bool = false
+var revealing_text: bool = false # 4359B8 state 5; completion does not need input
 var waiting_choice: bool = false
 var waiting_rhythm: bool = false
 var waiting_map: bool = false
@@ -183,6 +184,7 @@ func reset_execution(func_index: int = 0) -> void:
 	ret_reg = 0
 	halted = false
 	waiting_click = false
+	revealing_text = false
 	waiting_choice = false
 	waiting_rhythm = false
 	waiting_map = false
@@ -374,7 +376,11 @@ func submit_map_choice(chosen_place_id: int) -> void:
 
 
 func resume_click() -> void:
-	waiting_click = false
+	# Headless VM callers may fast-forward the current paint barrier too.
+	if revealing_text:
+		revealing_text = false
+	else:
+		waiting_click = false
 
 
 func tick_wait(delta_ms: int) -> void:
@@ -475,7 +481,7 @@ func _commit_stage(transition_type: int) -> void:
 
 
 func step() -> bool:
-	if halted or waiting_click or waiting_choice or wait_timer_ms > 0 or pc < 0 or pc + 2 > code.size():
+	if halted or revealing_text or waiting_click or waiting_choice or wait_timer_ms > 0 or pc < 0 or pc + 2 > code.size():
 		return false
 
 	visibility_yield = false
@@ -617,8 +623,9 @@ func step() -> bool:
 			message_buffer += txt
 			message_visible = true # 427324 shows the panel on output
 			dialogue_log.append({"speaker": speaker, "text": txt, "voice_id": pending_voice_id})
+			# 42613C -> 427324 -> 436178 paints; only 4262C0 requests state 3.
+			revealing_text = true
 			dialogue_emitted.emit(speaker, txt)
-			waiting_click = true
 		0x41:
 			message_buffer += "\n"
 		0x42: # 4261E8 -> 427650 -> 40633C clears without a click wait.
@@ -931,6 +938,11 @@ func run_steps(max_steps: int = 500, auto_click: bool = true, auto_choice: bool 
 		if wait_timer_ms > 0:
 			if auto_click:
 				wait_timer_ms = 0
+			else:
+				break
+		if revealing_text:
+			if auto_click:
+				revealing_text = false
 			else:
 				break
 		if waiting_click:
