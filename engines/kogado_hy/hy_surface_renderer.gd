@@ -29,6 +29,8 @@ var _dfm_modals: Dictionary = {}
 var _dfm_title_root: Dictionary = {}
 var _legacy_title_root: Dictionary = {}
 var title_music_visible := true
+var _title_cursor_pos := Vector2i(-1, -1)
+var _title_under_cursor: Image
 var rain_effect: HyRainEffect = HyRainEffect.new()
 var _last_rain_time: float = -1.0
 var _last_bg_surface: UrgalSurface = null
@@ -309,6 +311,38 @@ func get_title_action_ids() -> PackedStringArray:
 	return actions
 
 
+# The game saves the covered pixels before drawing the cursor, then restores
+# them before reusing the backbuffer. Keep the presented frame capturable.
+func move_title_cursor(pos: Vector2i) -> bool:
+	if _title_cursor_pos == pos:
+		return _title_under_cursor != null
+	if _title_under_cursor != null:
+		framebuffer.surface.image.blit_rect(_title_under_cursor,
+			Rect2i(Vector2i.ZERO, _title_under_cursor.get_size()), _title_cursor_pos)
+		_title_under_cursor = null
+	elif pos == Vector2i(-1, -1):
+		return false
+	_title_cursor_pos = pos
+	_draw_title_cursor()
+	framebuffer.present()
+	return _title_under_cursor != null
+
+
+func _draw_title_cursor() -> void:
+	_title_under_cursor = null
+	if not Rect2i(0, 0, WIDTH, HEIGHT).has_point(_title_cursor_pos):
+		return
+	var art := load_surface("SR/Cursor")
+	if art == null or art.get_width() < 32 or art.get_height() < 32:
+		_title_cursor_pos = Vector2i(-1, -1)
+		return
+	# 00419680 / 0041A782: hotspot (0,0), source x=32*frame. Frame 1
+	# belongs to Internet Ranking, not a pressed title button.
+	var size := Vector2i(32, 32).min(Vector2i(WIDTH, HEIGHT) - _title_cursor_pos)
+	_title_under_cursor = framebuffer.surface.image.get_region(Rect2i(_title_cursor_pos, size))
+	_blit_title_alpha(art.image, Rect2i(Vector2i.ZERO, size), _title_cursor_pos)
+
+
 func render_title_screen(hovered_id: String = "", pressed_id: String = "", modal: String = "") -> bool:
 	if framebuffer == null or framebuffer.surface == null:
 		return false
@@ -335,6 +369,7 @@ func render_title_screen(hovered_id: String = "", pressed_id: String = "", modal
 				if bool(item.get("visible", true)):
 					_draw_title_component(item, hovered_id, pressed_id)
 
+	_draw_title_cursor()
 	framebuffer.present()
 	return true
 

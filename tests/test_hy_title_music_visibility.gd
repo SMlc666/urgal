@@ -14,7 +14,61 @@ func _check(yes: bool, label: String) -> void:
 		_failures += 1
 
 
+func _motion(p: KogadoHyMainPlayer, logical: Vector2) -> void:
+	var rect := p.framebuffer.get_global_rect()
+	var scale_factor := minf(rect.size.x / 640.0, rect.size.y / 480.0)
+	var event := InputEventMouseMotion.new()
+	event.position = rect.get_center() + (logical + Vector2(0.5, 0.5) - Vector2(320, 240)) * scale_factor
+	root.push_input(event, true)
+
+
+func _cursor(p: KogadoHyMainPlayer, dir: String) -> void:
+	var image := p.framebuffer.surface.image
+	var baseline := image.get_data()
+	var previous_mode := Input.mouse_mode
+	_motion(p, Vector2(330, 200))
+	_check(image.get_data() == baseline and Input.mouse_mode == previous_mode,
+		"Missing cursor art must leave the host pointer alone")
+	var art := Image.create(64, 32, false, Image.FORMAT_RGBA8)
+	art.fill(Color.RED)
+	art.fill_rect(Rect2i(0, 0, 32, 32), Color.GREEN)
+	art.set_pixel(0, 0, Color8(255, 0, 0, 127))
+	_check(art.save_png(dir.path_join("Cursor")) == OK, "Cannot write cursor fixture")
+	_motion(p, Vector2(330, 201))
+	_check(image.get_pixel(330, 201).to_rgba32() == 0x7f007fff, "Pointer hotspot or alpha differs")
+	_check(image.get_pixel(361, 232) == Color.GREEN and image.get_pixel(362, 232) == Color.BLUE,
+		"Pointer must use just the left 32x32 tile")
+	if DisplayServer.get_name() != "headless":
+		_check(Input.mouse_mode == Input.MOUSE_MODE_HIDDEN, "OS pointer must not double-render")
+	_motion(p, Vector2(638, 479))
+	_check(image.get_pixel(330, 201) == Color.BLUE and image.get_pixel(639, 479) == Color.GREEN,
+		"Movement within one hover target must restore the old crop and clip the new one")
+	p.enter_title()
+	_check(image.get_pixel(639, 479) == Color.GREEN, "Title redraw must retain cursor")
+	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT)
+	_motion(p, Vector2(360, 240))
+	_check(image.get_data() == baseline and Input.mouse_mode == previous_mode,
+		"Unfocused pointer must be concealed and restore OS mode")
+	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
+	_motion(p, Vector2(360, 240))
+	_check(image.get_pixel(361, 240) == Color.GREEN, "Re-focused pointer should reappear")
+	_motion(p, Vector2(-1, 240))
+	_check(image.get_data() == baseline and Input.mouse_mode == previous_mode, "Letterbox must hide cursor")
+	_motion(p, Vector2(360, 240))
+	p.notification(Node.NOTIFICATION_WM_MOUSE_EXIT)
+	_check(image.get_data() == baseline and Input.mouse_mode == previous_mode, "Window exit must restore pointer")
+	_motion(p, Vector2(360, 240))
+	p.app_state = KogadoHyMainPlayer.AppState.AVG
+	_check(image.get_data() == baseline and Input.mouse_mode == previous_mode, "Pointer leaked into AVG")
+	p.enter_title()
+	_motion(p, Vector2(360, 240))
+
+
 func _run() -> void:
+	if OS.get_environment("HY_REQUIRE_DISPLAY") == "1" and DisplayServer.get_name() == "headless":
+		push_error("Cursor ownership smoke requires a real display backend")
+		quit(1)
+		return
 	# An embedded entry never auto-boots a real game from KOGADO_SR_DIR.
 	var p := preload("res://scenes/main.tscn").instantiate() as KogadoHyMainPlayer
 	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, p):
@@ -59,7 +113,10 @@ func _run() -> void:
 	p.system_data.set_global_flag(0x3C, false)
 	p.enter_title()
 	_check(p.surface_renderer.hit_test_title(MUSIC_POINT).is_empty(), "Returning after flag clear hides Music again")
+	var previous_mode := Input.mouse_mode
+	_cursor(p, dir)
 	p.free()
+	_check(Input.mouse_mode == previous_mode, "Teardown left the OS pointer hidden")
 	DirAccess.remove_absolute(dir.path_join("TitleBack"))
 	DirAccess.remove_absolute(dir.path_join("TitleMusic"))
 	DirAccess.remove_absolute(dir)
