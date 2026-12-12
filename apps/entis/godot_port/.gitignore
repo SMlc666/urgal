@@ -3,5 +3,6 @@
 /tools/bin/linux/
 /android/libs/
 
-# Generated from the monorepo plugin by tools/prepare_entis.py.
+# Generated from the monorepo sources by tools/prepare_entis.py.
 /addons/urgal_core/
+/assets/codepages/

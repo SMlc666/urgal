@@ -79,6 +79,26 @@ A fresh Wine run left the title without displaying SideWin, but did not
 successfully reach AVG. The port does not claim parity with native transition
 duration, or change the separate existing Al Fine selection guard.
 
+### Root title DFM layout
+
+The `TTitleMenu` resource at SR.exe file offset `0x20FD7C` declares
+`TitleMenuPanel → TitleMenu` through runtime `Parent` references, and nine
+buttons parented to `TitleMenu`. The port uses those offsets, artwork names,
+state frames and emitted component order for rendering, pointer hits and
+keyboard focus, rather than the Delphi design-time `Left/Top`. The title
+buttons are 8×8 designer placeholders; real sprites (for example TitleStart,
+147×72 with three vertical states) provide the on-screen dimensions. Explicit
+`AutoSize=false` retains the authored dimensions. Missing or incomplete DFM
+uses the complete legacy layout instead of mixing authored and legacy positions.
+
+Native `BtnRankingClick@0x004430D8` and `BtnNetRankingClick@0x00443140` post events
+6 and 7. The existing port retains the respective labels, hover, focus and hit
+IDs but does not implement either ranking menu or contact a remote service.
+The authored-hidden `ExeTimeText` and `ScrTimeText` are not rendered; no normal
+title witness shows them. The original-asset Slice A compares all framebuffer
+bytes between the authored and fallback title paths under both Music flag
+values. It is not an exact original-executable pixel-parity claim.
+
 ## 3. Ported & Remaining Evidenced Subsystems (Tracked Explicitly, Zero Pretense)
 
 1. **`SR%02d.sav` Full `0xE888` × 2 Snapshot Interop (`srdata.c` `FUN_00404d4c`/`FUN_00404de8`, `script_engine.c` `FUN_00424498`/`FUN_0042432c`/`FUN_00424580`)**:

@@ -6,7 +6,8 @@ import argparse
 
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
-OUTPUT = PROJECT_DIR / "assets" / "codepages" / "cp932.tbl"
+RELATIVE = Path("assets/codepages/cp932.tbl")
+OUTPUT = PROJECT_DIR.parents[2] / RELATIVE
 LEADS = [*range(0x81, 0xA0), *range(0xE0, 0xFD)]
 TRAILS = [*range(0x40, 0x7F), *range(0x80, 0xFD)]
 
@@ -37,6 +38,9 @@ def main() -> None:
     if args.check:
         if not OUTPUT.is_file() or OUTPUT.read_bytes() != table:
             raise SystemExit(f"CP932 table is missing or stale: {OUTPUT}")
+        staged = PROJECT_DIR / RELATIVE
+        if not staged.is_file() or staged.read_bytes() != table:
+            raise SystemExit("Run python3 tools/prepare_entis.py from the Urgal root")
         print(f"Verified {len(table)} bytes at {OUTPUT}")
         return
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)

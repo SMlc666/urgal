@@ -45,6 +45,7 @@ for test in \
     tests/test_hy_char_commit.gd \
     tests/test_hy_external_call.gd \
     tests/test_hy_dfm_exit_menu.gd \
+    tests/test_hy_dfm_root_menu.gd \
     tests/test_hy_title_music_visibility.gd \
     tests/test_hy_title_keyboard.gd \
     tests/kogado_hy/test_hy_launcher.gd \

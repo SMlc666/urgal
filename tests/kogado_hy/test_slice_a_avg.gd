@@ -24,6 +24,7 @@ func _initialize() -> void:
 	assert(player.surface_renderer.hit_test_title(Vector2i(80, 48), "") == "start", "BtnStart hitbox mismatch at (30,36)")
 	assert(player.surface_renderer.hit_test_title(Vector2i(80, 72), "") == "load", "BtnLoad hitbox mismatch at (30,61)")
 	assert(player.surface_renderer.hit_test_title(Vector2i(60, 372), "") == "exit", "BtnExit hitbox mismatch at (30,361)")
+	_verify_authored_title(player)
 	print("[PASS] 1. TTitleMenu exact SR.exe DFM hitboxes verified (BtnStart/BtnLoad/BtnExit)")
 
 	# 2. BtnStart posts event 0 for a fresh title; no SideWin until SRSys 0x3D.
@@ -87,3 +88,31 @@ func _initialize() -> void:
 	player.queue_free()
 	print("[ALL PASS] Slice A Original-Faithful AVG Loop Verified Live in Godot 4.7!")
 	quit(0)
+
+
+func _verify_authored_title(player: KogadoHyMainPlayer) -> void:
+	var form := player.engine.get_dfm_form("TTitleMenu")
+	if form.is_empty():
+		print("[SKIP] No original title DFM available; verifying legacy resource-only route")
+		return
+	var renderer := player.surface_renderer
+	assert(not renderer._dfm_title_root.is_empty(), "Original TTitleMenu must supply all nine authored actions")
+	var music_before := renderer.title_music_visible
+	for music_unlocked: bool in [false, true]:
+		renderer.title_music_visible = music_unlocked
+		for state in [["", ""], ["start", ""], ["music", ""], ["", "exit"]]:
+			renderer.set_title_form(form)
+			assert(renderer.render_title_screen(state[0], state[1]), "Render authored title")
+			var pixels := player.framebuffer.surface.image.get_data()
+			var actions := renderer.get_title_action_ids()
+			renderer.set_title_form({})
+			assert(renderer.render_title_screen(state[0], state[1]), "Render legacy fallback title")
+			assert(player.framebuffer.surface.image.get_data() == pixels, "Authored title and fallback diverged pixel-by-pixel")
+			assert(actions == renderer.get_title_action_ids(), "Authored focus order changed")
+	renderer.title_music_visible = music_before
+	renderer.set_title_form(form)
+	assert(player.handle_logical_click(Vector2i(80, 248)) == "ranking", "Ranking entry must not be dropped")
+	assert(player.handle_logical_click(Vector2i(80, 273)) == "net_rank", "Internet Ranking entry must not be dropped")
+	assert(player.app_state == KogadoHyMainPlayer.AppState.TITLE and player.title_modal.is_empty(),
+		"Unimplemented ranking routes must not change screen or acquire side effects")
+	print("[PASS] Original assets: eight authored title frames equal the legacy fallback; ranking labels and actions retained")
