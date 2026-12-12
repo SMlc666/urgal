@@ -34,7 +34,8 @@ func exists(virtual_path: String) -> bool:
 		if rel == "":
 			continue
 		if m["kind"] == "dir":
-			if FileAccess.file_exists(m["physical_dir"] + "/" + rel):
+			var full_p := UrgalResourcePath.child(m["physical_dir"], rel)
+			if not full_p.is_empty() and FileAccess.file_exists(full_p):
 				return true
 		elif m["kind"] == "provider":
 			var prov: RefCounted = m["provider"]
@@ -49,8 +50,8 @@ func read_bytes(virtual_path: String) -> PackedByteArray:
 		if rel == "":
 			continue
 		if m["kind"] == "dir":
-			var full: String = m["physical_dir"] + "/" + rel
-			if FileAccess.file_exists(full):
+			var full: String = UrgalResourcePath.child(m["physical_dir"], rel)
+			if not full.is_empty() and FileAccess.file_exists(full):
 				return FileAccess.get_file_as_bytes(full)
 		elif m["kind"] == "provider":
 			var prov: RefCounted = m["provider"]

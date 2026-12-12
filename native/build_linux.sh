@@ -5,9 +5,13 @@ mkdir -p "$DIR/bin/linux" "$DIR/build"
 
 echo "[Urgal Native] Compiling liburgal_native.so (C++20, zero-dependency Godot 4.7 GDExtension)..."
 g++ -O3 -std=c++20 -shared -fPIC -fvisibility=hidden -Wall -Wextra \
-    -I"$DIR/include" -I"$DIR/codecs/kogado_hy" -I"$DIR/codecs/entis_gls" \
+    -I"$DIR/include" -I"$DIR/codecs/kogado_hy" -I"$DIR/codecs/entis_gls" -I"$DIR/codecs/mpeg1" \
     "$DIR/codecs/kogado_hy/hy_codec.cpp" \
     "$DIR/codecs/entis_gls/entis_codec.cpp" \
+    "$DIR/codecs/mpeg1/mpeg1_kernels_hwy.cpp" \
+    "$DIR/codecs/mpeg1/mpeg1_video.cpp" \
+    "$DIR/codecs/mpeg1/mp2_audio.cpp" \
+    "$DIR/codecs/mpeg1/mpeg1_decoder.cpp" \
     "$DIR/src/urgal_gdext.cpp" \
     -o "$DIR/bin/linux/liburgal_native.so"
 
@@ -18,5 +22,15 @@ g++ -O3 -std=c++20 -Wall -Wextra \
     "$DIR/tests/test_hy_codec.cpp" \
     -o "$DIR/build/test_hy_codec"
 
+echo "[Urgal Native] Compiling test_mpeg1_codec..."
+g++ -O3 -std=c++20 -Wall -Wextra \
+    -I"$DIR/include" -I"$DIR/codecs/mpeg1" \
+    "$DIR/codecs/mpeg1/mpeg1_kernels_hwy.cpp" \
+    "$DIR/codecs/mpeg1/mpeg1_video.cpp" \
+    "$DIR/codecs/mpeg1/mp2_audio.cpp" \
+    "$DIR/codecs/mpeg1/mpeg1_decoder.cpp" \
+    "$DIR/tests/test_mpeg1_codec.cpp" \
+    -o "$DIR/build/test_mpeg1_codec"
+
 echo "[Urgal Native] Build complete:"
-ls -lh "$DIR/bin/linux/liburgal_native.so" "$DIR/build/test_hy_codec"
+ls -lh "$DIR/bin/linux/liburgal_native.so" "$DIR/build/test_hy_codec" "$DIR/build/test_mpeg1_codec"

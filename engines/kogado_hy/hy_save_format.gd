@@ -16,7 +16,9 @@ static func build_srsys(
 	codec: Object,
 	cg_ids: Array[int],
 	clear_flags: Array[int],
-	read_intervals: Dictionary = {}
+	read_intervals: Dictionary = {},
+	unlocked_bgm: Array[int] = [],
+	high_scores: Dictionary = {}
 ) -> PackedByteArray:
 	var sys_buf := PackedByteArray()
 	sys_buf.resize(SYS_STRUCT_SIZE)
@@ -28,7 +30,26 @@ static func build_srsys(
 	for cg in cg_ids:
 		if cg >= 0 and cg < 128:
 			sys_buf[8 + (cg >> 3)] = sys_buf[8 + (cg >> 3)] | (1 << (cg & 7))
+	# Exact SR.exe 0x00403c80 / 0x004043d4: song code table @ +0x18 (4B each), scores @ +0x418 + rank*0x1000 + slot*16
+	var song_keys := high_scores.keys()
+	song_keys.sort()
+	var slot := 0
+	for sk in song_keys:
+		if slot >= 256:
+			break
+		var code_str := String(sk)
+		var ascii := code_str.to_ascii_buffer()
+		for ci in range(mini(4, ascii.size())):
+			sys_buf[0x18 + slot * 4 + ci] = ascii[ci]
+		var arr: Array = high_scores[sk]
+		for r in range(mini(3, arr.size())):
+			sys_buf.encode_u32(0x418 + r * 0x1000 + slot * 16, maxi(0, int(arr[r])))
+		slot += 1
+	# Exact SR.exe 0x004270b0: sys_buf[0x3458 + track_id] = 1 for track_id in 1..20
 	sys_buf[0x3459] = 1
+	for tid in unlocked_bgm:
+		if tid >= 1 and tid <= 20:
+			sys_buf[0x3458 + tid] = 1
 
 	var rt := _serialize_read_intervals(read_intervals)
 	var raw := PackedByteArray()
@@ -62,6 +83,26 @@ static func parse_srsys(codec: Object, blob: PackedByteArray) -> Dictionary:
 	for i in range(128):
 		if (raw[8 + (i >> 3)] & (1 << (i & 7))) != 0:
 			cg_ids.append(i)
+	var high_scores: Dictionary = {}
+	for slot in range(256):
+		if raw[0x18 + slot * 4] == 0:
+			break
+		var code_bytes := raw.slice(0x18 + slot * 4, 0x18 + slot * 4 + 4)
+		var nul := code_bytes.find(0)
+		if nul >= 0:
+			code_bytes = code_bytes.slice(0, nul)
+		var code_str := code_bytes.get_string_from_ascii()
+		if not code_str.is_empty():
+			var scores := [
+				raw.decode_u32(0x418 + 0 * 0x1000 + slot * 16),
+				raw.decode_u32(0x418 + 1 * 0x1000 + slot * 16),
+				raw.decode_u32(0x418 + 2 * 0x1000 + slot * 16),
+			]
+			high_scores[code_str] = scores
+	var unlocked_bgm: Array[int] = []
+	for tid in range(1, 21):
+		if 0x3458 + tid < raw.size() and raw[0x3458 + tid] != 0:
+			unlocked_bgm.append(tid)
 	var rt := _parse_read_intervals(raw.slice(SYS_STRUCT_SIZE))
 	return {
 		"ok": true,
@@ -69,6 +110,8 @@ static func parse_srsys(codec: Object, blob: PackedByteArray) -> Dictionary:
 		"compressed_size": blob.size() - 8,
 		"clear_flags": clear_flags,
 		"cg_ids": cg_ids,
+		"unlocked_bgm": unlocked_bgm,
+		"high_scores": high_scores,
 		"read_intervals": rt,
 	}
 

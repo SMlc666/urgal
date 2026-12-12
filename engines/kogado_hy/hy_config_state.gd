@@ -1,0 +1,257 @@
+class_name HyConfigState
+extends RefCounted
+
+## Original-faithful Symphonic Rain TConfigMenu settings state + persistence.
+## Stores System (volumes, display, fps), Adventure (text speed, mes opacity, auto delay,
+## effect, place), and Music Action (main/key vol, auto-play, rank, lyrics, anime, timing).
+
+const CONFIG_FILENAME := "SRConfig.json"
+
+# System
+var bgm_vol: int = 80
+var voice_vol: int = 100
+var se_vol: int = 80
+var rear_vol: int = 80
+var disp_mode: int = 1      # 0=Full, 1=Window
+var fps_mode: int = 1       # 0=NoSync, 1=Normal, 2=30fps
+
+# Adventure
+var text_speed: int = 50    # 1..100 (maps to typewriter CPS)
+var mes_alpha: int = 75     # 0..100 (message box opacity)
+var auto_delay: int = 50    # 1..100 (maps to auto-advance delay)
+var effect_mode: int = 0    # 0=Normal, 1=Simple
+var place_show: int = 1     # 1=ON, 0=OFF
+
+# Music Action
+var main_vol: int = 80
+var key_vol: int = 90
+var auto_adv: int = 0       # 1=ON, 0=OFF
+var auto_free: int = 0      # 1=ON, 0=OFF
+var rank: int = 1           # 0=Easy, 1=Normal, 2=Hard
+var word_mode: int = 1      # 0=Normal, 1=Hi-Quality, 2=OFF
+var anime_on: int = 1       # 1=ON, 0=OFF
+var timing_mode: int = 0    # 0=Sound, 1=Timer
+
+
+func reset_system_defaults() -> void:
+	bgm_vol = 80
+	voice_vol = 100
+	se_vol = 80
+	rear_vol = 80
+	disp_mode = 1
+	fps_mode = 1
+
+
+func reset_adv_defaults() -> void:
+	text_speed = 50
+	mes_alpha = 75
+	auto_delay = 50
+	effect_mode = 0
+	place_show = 1
+
+
+func reset_music_defaults() -> void:
+	main_vol = 80
+	key_vol = 90
+	auto_adv = 0
+	auto_free = 0
+	rank = 1
+	word_mode = 1
+	anime_on = 1
+	timing_mode = 0
+
+
+func get_slider_value(slider_id: String) -> int:
+	match slider_id:
+		"bgm_vol": return bgm_vol
+		"voice_vol": return voice_vol
+		"se_vol": return se_vol
+		"rear_vol": return rear_vol
+		"text_speed": return text_speed
+		"mes_alpha": return mes_alpha
+		"auto_delay": return auto_delay
+		"main_vol": return main_vol
+		"key_vol": return key_vol
+	return 0
+
+
+func set_slider_value(slider_id: String, val: int) -> void:
+	match slider_id:
+		"bgm_vol": bgm_vol = clampi(val, 0, 100)
+		"voice_vol": voice_vol = clampi(val, 0, 100)
+		"se_vol": se_vol = clampi(val, 0, 100)
+		"rear_vol": rear_vol = clampi(val, 0, 100)
+		"text_speed": text_speed = clampi(val, 1, 100)
+		"mes_alpha": mes_alpha = clampi(val, 0, 100)
+		"auto_delay": auto_delay = clampi(val, 1, 100)
+		"main_vol": main_vol = clampi(val, 0, 100)
+		"key_vol": key_vol = clampi(val, 0, 100)
+
+
+func get_group_value(group_id: String) -> int:
+	match group_id:
+		"disp": return disp_mode
+		"fps": return fps_mode
+		"effect": return effect_mode
+		"place": return place_show
+		"auto_adv": return auto_adv
+		"auto_free": return auto_free
+		"rank": return rank
+		"word": return word_mode
+		"anime": return anime_on
+		"timing": return timing_mode
+	return -1
+
+
+func set_group_value(group_id: String, val: int) -> void:
+	match group_id:
+		"disp": disp_mode = val
+		"fps": fps_mode = val
+		"effect": effect_mode = val
+		"place": place_show = val
+		"auto_adv": auto_adv = val
+		"auto_free": auto_free = val
+		"rank": rank = val
+		"word": word_mode = val
+		"anime": anime_on = val
+		"timing": timing_mode = val
+
+
+func get_typewriter_cps() -> float:
+	# Maps 1..100 -> 15..160 chars/sec (100 = near instant)
+	return lerpf(15.0, 160.0, float(clampi(text_speed, 1, 100)) / 100.0)
+
+
+func get_auto_advance_delay() -> float:
+	# Maps 1..100 -> 0.5s..4.5s
+	return lerpf(0.5, 4.5, float(clampi(auto_delay, 1, 100)) / 100.0)
+
+
+func to_dict() -> Dictionary:
+	return {
+		"bgm_vol": bgm_vol, "voice_vol": voice_vol, "se_vol": se_vol, "rear_vol": rear_vol,
+		"disp_mode": disp_mode, "fps_mode": fps_mode,
+		"text_speed": text_speed, "mes_alpha": mes_alpha, "auto_delay": auto_delay,
+		"effect_mode": effect_mode, "place_show": place_show,
+		"main_vol": main_vol, "key_vol": key_vol,
+		"auto_adv": auto_adv, "auto_free": auto_free,
+		"rank": rank, "word_mode": word_mode, "anime_on": anime_on, "timing_mode": timing_mode,
+	}
+
+
+func from_dict(d: Dictionary) -> void:
+	bgm_vol = clampi(int(d.get("bgm_vol", bgm_vol)), 0, 100)
+	voice_vol = clampi(int(d.get("voice_vol", voice_vol)), 0, 100)
+	se_vol = clampi(int(d.get("se_vol", se_vol)), 0, 100)
+	rear_vol = clampi(int(d.get("rear_vol", rear_vol)), 0, 100)
+	disp_mode = int(d.get("disp_mode", disp_mode))
+	fps_mode = int(d.get("fps_mode", fps_mode))
+	text_speed = clampi(int(d.get("text_speed", text_speed)), 1, 100)
+	mes_alpha = clampi(int(d.get("mes_alpha", mes_alpha)), 0, 100)
+	auto_delay = clampi(int(d.get("auto_delay", auto_delay)), 1, 100)
+	effect_mode = int(d.get("effect_mode", effect_mode))
+	place_show = int(d.get("place_show", place_show))
+	main_vol = clampi(int(d.get("main_vol", main_vol)), 0, 100)
+	key_vol = clampi(int(d.get("key_vol", key_vol)), 0, 100)
+	auto_adv = int(d.get("auto_adv", auto_adv))
+	auto_free = int(d.get("auto_free", auto_free))
+	rank = int(d.get("rank", rank))
+	word_mode = int(d.get("word_mode", word_mode))
+	anime_on = int(d.get("anime_on", anime_on))
+	timing_mode = int(d.get("timing_mode", timing_mode))
+
+
+func save_to_sandbox(saves: UrgalSaveSandbox) -> Error:
+	if saves == null:
+		return ERR_INVALID_PARAMETER
+	var json_text := JSON.stringify(to_dict())
+	saves.write_bytes_atomic("SR.ini", to_sr_ini().to_ascii_buffer())
+	return saves.write_bytes_atomic(CONFIG_FILENAME, json_text.to_utf8_buffer())
+
+
+func load_from_sandbox(saves: UrgalSaveSandbox) -> bool:
+	if saves == null or not saves.has_file(CONFIG_FILENAME):
+		return false
+	var raw := saves.read_bytes(CONFIG_FILENAME)
+	var parsed: Variant = JSON.parse_string(raw.get_string_from_utf8())
+	if parsed is Dictionary:
+		from_dict(parsed)
+		return true
+	return false
+
+
+func from_sr_ini(ini_text: String) -> void:
+	## Parses verbatim original SR.ini ([SR] section, 19 keys).
+	for raw_line in ini_text.replace("\r", "").split("\n"):
+		var line := raw_line.strip_edges()
+		if line.is_empty() or line.begins_with("[") or line.begins_with(";"):
+			continue
+		var eq := line.find("=")
+		if eq <= 0:
+			continue
+		var k := line.substr(0, eq).strip_edges()
+		var v := line.substr(eq + 1).strip_edges()
+		match k:
+			"WindowMode": disp_mode = 1 if v == "ON" else 0
+			"FPSMode":
+				fps_mode = 0 if v == "NoSync" else (2 if v == "30" else 1)
+			"VolumeBGM": bgm_vol = clampi(int(v), 0, 100)
+			"VolumeVoice": voice_vol = clampi(int(v), 0, 100)
+			"VolumeSE": se_vol = clampi(int(v), 0, 100)
+			"VolumeRear": rear_vol = clampi(int(v), 0, 100)
+			"MesBoxTrans": mes_alpha = clampi(100 - int(v), 0, 100)
+			"AvgAutoMode": auto_adv = 1 if v == "Auto" else 0
+			"UserTextSpeed": text_speed = clampi(int(v), 1, 100)
+			"AutoSkipWait":
+				auto_delay = clampi(int(round((float(int(v)) - 500.0) / 40.0)), 1, 100)
+			"SimpleDisplay": effect_mode = 1 if v == "ON" else 0
+			"ShowPlaceName": place_show = 1 if v == "ON" else 0
+			"VolumeMainPlay": main_vol = clampi(int(v), 0, 100)
+			"VolumeKeyboard": key_vol = clampi(int(v), 0, 100)
+			"MusicRankMode":
+				rank = 0 if v == "Easy" else (2 if v == "Hard" else 1)
+			"MusicAutoMode": auto_free = 1 if v == "Auto" else 0
+			"MusicWordMode":
+				word_mode = 2 if v == "OFF" else (1 if v == "High" else 0)
+			"MusicAnime": anime_on = 1 if v == "ON" else 0
+			"MusicTimingMode": timing_mode = 1 if v == "Timer" else 0
+
+
+func to_sr_ini() -> String:
+	var fps_s := "NoSync" if fps_mode == 0 else ("30" if fps_mode == 2 else "Full")
+	var rank_s := "Easy" if rank == 0 else ("Hard" if rank == 2 else "Normal")
+	var word_s := "OFF" if word_mode == 2 else ("High" if word_mode == 1 else "Normal")
+	var wait_ms := int(round(get_auto_advance_delay() * 1000.0))
+	var lines := PackedStringArray([
+		"[SR]",
+		"WindowMode=%s" % ("ON" if disp_mode == 1 else "OFF"),
+		"FPSMode=%s" % fps_s,
+		"VolumeBGM=%d" % bgm_vol,
+		"VolumeVoice=%d" % voice_vol,
+		"VolumeSE=%d" % se_vol,
+		"VolumeRear=%d" % rear_vol,
+		"MesBoxTrans=%d" % clampi(100 - mes_alpha, 0, 100),
+		"AvgAutoMode=%s" % ("Auto" if auto_adv == 1 else "NoAuto"),
+		"UserTextSpeed=%d" % text_speed,
+		"AutoSkipWait=%d" % wait_ms,
+		"SimpleDisplay=%s" % ("ON" if effect_mode == 1 else "OFF"),
+		"ShowPlaceName=%s" % ("ON" if place_show == 1 else "OFF"),
+		"VolumeMainPlay=%d" % main_vol,
+		"VolumeKeyboard=%d" % key_vol,
+		"MusicRankMode=%s" % rank_s,
+		"MusicAutoMode=%s" % ("Auto" if auto_free == 1 else "NoAuto"),
+		"MusicWordMode=%s" % word_s,
+		"MusicAnime=%s" % ("ON" if anime_on == 1 else "OFF"),
+		"MusicTimingMode=%s" % ("Timer" if timing_mode == 1 else "Wave"),
+	])
+	return "\r\n".join(lines) + "\r\n"
+
+
+func load_from_sr_ini(ini_path: String) -> bool:
+	if not FileAccess.file_exists(ini_path):
+		return false
+	var raw := FileAccess.get_file_as_bytes(ini_path)
+	if raw.is_empty():
+		return false
+	from_sr_ini(raw.get_string_from_ascii())
+	return true

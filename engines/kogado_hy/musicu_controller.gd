@@ -34,6 +34,15 @@ var combo: int = 0
 var max_combo: int = 0
 var counts: Dictionary = {Judgment.GREAT: 0, Judgment.GOOD: 0, Judgment.BAD: 0, Judgment.MISS: 0}
 
+# Real-time playable session state
+var is_playing: bool = false
+var is_finished: bool = false
+var current_pcm_pos: int = 0
+var duration_pcm: int = 0
+var active_lyric: String = ""
+var last_judgment: int = -1
+var hit_lamp_timer: float = 0.0
+
 
 func reset_play_state() -> void:
 	gauge = GAUGE_INIT
@@ -43,6 +52,15 @@ func reset_play_state() -> void:
 	combo = 0
 	max_combo = 0
 	counts = {Judgment.GREAT: 0, Judgment.GOOD: 0, Judgment.BAD: 0, Judgment.MISS: 0}
+	is_playing = false
+	is_finished = false
+	current_pcm_pos = 0
+	active_lyric = ""
+	last_judgment = -1
+	hit_lamp_timer = 0.0
+	for n in notes:
+		n["judged"] = false
+		n["judgment"] = -1
 
 
 func load_chart_bytes(chart_bytes: PackedByteArray, meta_bytes: PackedByteArray = PackedByteArray()) -> bool:
@@ -56,6 +74,7 @@ func load_chart_bytes(chart_bytes: PackedByteArray, meta_bytes: PackedByteArray 
 			song_title = meta_lines[2].strip_edges()
 
 	var text := UrgalCp932Decoder.decode(chart_bytes)
+	var max_pcm := 0
 	for raw_line in text.split("\n"):
 		var line := raw_line.strip_edges()
 		if line.is_empty() or line.begins_with("#"):
@@ -67,11 +86,131 @@ func load_chart_bytes(chart_bytes: PackedByteArray, meta_bytes: PackedByteArray 
 		var sec := float(parts[1].strip_edges())
 		var kind := parts[2].strip_edges()
 		var arg := parts[3].strip_edges()
+		if pcm_pos > max_pcm:
+			max_pcm = pcm_pos
 		if kind == "@":
 			lyrics.append({"pcm_pos": pcm_pos, "sec": sec, "text": arg})
 		else:
-			notes.append({"pcm_pos": pcm_pos, "sec": sec, "keysound": kind, "key": arg, "judged": false})
+			notes.append({
+				"pcm_pos": pcm_pos,
+				"sec": sec,
+				"keysound": kind,
+				"key": arg.to_lower(),
+				"judged": false,
+				"judgment": -1,
+			})
+	duration_pcm = max_pcm + AUDIO_UNITS_PER_SEC * 3
 	return not notes.is_empty()
+
+
+func start_session() -> void:
+	reset_play_state()
+	is_playing = true
+	is_finished = false
+
+
+func advance_clock(delta_sec: float) -> Array[Dictionary]:
+	## Advances real-time sample clock (88,200 units/s), auto-misses overdue notes, updates lyrics.
+	var missed: Array[Dictionary] = []
+	if not is_playing or is_finished:
+		return missed
+
+	current_pcm_pos += int(round(delta_sec * float(AUDIO_UNITS_PER_SEC)))
+	if hit_lamp_timer > 0.0:
+		hit_lamp_timer = maxf(0.0, hit_lamp_timer - delta_sec)
+
+	return _sync_clock_state()
+
+
+func set_clock_pcm(pcm_pos: int) -> Array[Dictionary]:
+	## Jumps/syncs sample clock directly (e.g. from audio stream position or deterministic tests).
+	current_pcm_pos = maxi(0, pcm_pos)
+	if not is_playing or is_finished:
+		return []
+	return _sync_clock_state()
+
+
+func _sync_clock_state() -> Array[Dictionary]:
+	var missed: Array[Dictionary] = []
+	# 1. Auto-miss notes that passed beyond WIN_BAD
+	var all_judged := true
+	for n in notes:
+		if not bool(n["judged"]):
+			if current_pcm_pos - int(n["pcm_pos"]) > WIN_BAD:
+				n["judged"] = true
+				n["judgment"] = Judgment.MISS
+				last_judgment = Judgment.MISS
+				var res := apply_judgment(Judgment.MISS)
+				missed.append(res)
+			else:
+				all_judged = false
+
+	# 2. Update active lyric line
+	active_lyric = ""
+	for ly in lyrics:
+		if int(ly["pcm_pos"]) <= current_pcm_pos:
+			active_lyric = String(ly["text"])
+		else:
+			break
+
+	# 3. Check song completion
+	if all_judged and current_pcm_pos >= duration_pcm:
+		is_playing = false
+		is_finished = true
+
+	return missed
+
+
+func handle_key_press(key_char: String) -> Dictionary:
+	## Judges a live QWERTY key press against the nearest unjudged matching note within WIN_BAD.
+	if not is_playing or is_finished:
+		return {"matched": false}
+	var target := key_char.to_lower()
+	var best_idx := -1
+	var best_abs := WIN_BAD + 1
+	var best_diff := 0
+
+	for i in range(notes.size()):
+		var n := notes[i]
+		if bool(n["judged"]):
+			continue
+		if String(n["key"]) != target:
+			continue
+		var diff := current_pcm_pos - int(n["pcm_pos"])
+		var ad := absi(diff)
+		if ad < best_abs:
+			best_abs = ad
+			best_diff = diff
+			best_idx = i
+
+	if best_idx < 0 or best_abs >= WIN_BAD:
+		return {"matched": false, "key": target}
+
+	var note := notes[best_idx]
+	var j := judge_diff_units(best_diff)
+	note["judged"] = true
+	note["judgment"] = j
+	last_judgment = j
+	if j == Judgment.GREAT or j == Judgment.GOOD:
+		hit_lamp_timer = 0.14
+	var res := apply_judgment(j)
+	res["matched"] = true
+	res["keysound"] = String(note["keysound"])
+	res["key"] = target
+	res["diff_units"] = best_diff
+	return res
+
+
+func get_visible_notes(lookahead_units: int = 264600, lookbehind_units: int = 44100) -> Array[Dictionary]:
+	## Returns notes currently inside the horizontal SheetP scrolling window.
+	var out: Array[Dictionary] = []
+	var min_pcm := current_pcm_pos - lookbehind_units
+	var max_pcm := current_pcm_pos + lookahead_units
+	for n in notes:
+		var p := int(n["pcm_pos"])
+		if p >= min_pcm and p <= max_pcm:
+			out.append(n)
+	return out
 
 
 static func judge_diff_units(diff_units: int) -> int:
@@ -93,8 +232,6 @@ func apply_judgment(j: int) -> Dictionary:
 		combo += 1
 		if combo > max_combo:
 			max_combo = combo
-		# Exact FUN_004410e8: gauge is updated BEFORE/AT scoring check in SR.exe:
-		# Note: SR.exe updates gauge first (gauge = min(59, gauge + 1)), then checks gauge == 59 for +96 bonus!
 		gauge = clampi(gauge + 1, GAUGE_MIN, GAUGE_MAX)
 		pts = streak * 20 + (111 if gauge == GAUGE_MAX else 15)
 	elif j == Judgment.GOOD:
@@ -117,6 +254,7 @@ func apply_judgment(j: int) -> Dictionary:
 		"points": pts,
 		"score": score,
 		"gauge": gauge,
+		"combo": combo,
 		"angel_lights": gauge >= GAUGE_ANGEL_THRESH,
 	}
 

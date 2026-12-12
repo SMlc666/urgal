@@ -1,0 +1,453 @@
+class_name HyExtraUiRenderer
+extends RefCounted
+
+## 100% Original-Faithful 640x480 Pixel Renderer & Hit-Tester for Slice D Screens:
+##   1. TMapUnit (0x1FC814): Town Map 0x80 (MapFrame + MapPoint + MapTN)
+##   2. TSongSelectMenu (0x2062E4): 17-Song Free Play Selector (SSelBG + songtitle + songdata)
+##   3. TAlbumMenu (0x1F15B0): 3-Page 5x4 CG Album (AlbumBG1/2 + AlbumEv01..41 + PicturePanel)
+##   4. TMusicSelMenu (0x1FD3A0): 20-Track BGM Jukebox (MusicScreen + MusicSongName + Transport)
+## ZERO Godot Control widgets inside the game viewport.
+
+var surface_renderer: HySurfaceRenderer = null
+var _song_title_cache: Dictionary = {} # song_code -> UrgalSurface
+var _song_info_cache: Dictionary = {}  # song_code -> UrgalSurface
+var _album_table: Array = []          # parsed verbatim from SR/AlbumTbl.csv
+
+
+func configure(p_sr: HySurfaceRenderer) -> void:
+	surface_renderer = p_sr
+
+
+# ==============================================================================
+# 1. TMapUnit (0x1FC814): Town Map (MapFrame + MapPoint + MapTN)
+# ==============================================================================
+
+func render_map(hovered_place: int = -1, selected_place: int = 0) -> bool:
+	if surface_renderer == null or surface_renderer.framebuffer == null:
+		return false
+	var dst := surface_renderer.framebuffer.surface
+	# Base town background (EvBG/srbg010 if no scene bg is active)
+	var bg := surface_renderer.load_surface("EvBG/srbg010")
+	if bg != null and bg.is_valid():
+		dst.blit_rect(bg, Rect2i(0, 0, mini(640, bg.get_width()), mini(480, bg.get_height())), Vector2i.ZERO)
+	else:
+		dst.fill_rect(Rect2i(0, 0, 640, 480), Color(0.18, 0.24, 0.34, 1.0))
+
+	# Original MapFrame (640x480 border + Piova emblem)
+	var frame := surface_renderer.load_surface("SR/MapFrame")
+	if frame != null and frame.is_valid():
+		dst.blit_alpha(frame, Rect2i(0, 0, frame.get_width(), frame.get_height()), Vector2i.ZERO)
+
+	# 9 interactive MapPoint pins (30x120, NumBlock=4 -> 30x30)
+	var pin := surface_renderer.load_surface("SR/MapPoint")
+	if pin != null and pin.is_valid():
+		for pt in HyOriginalLayout.MAP_POINTS:
+			var pid := int(pt["id"])
+			var blk := 1 if pid == hovered_place else (2 if pid == selected_place else 0)
+			surface_renderer.blit_sprite_block(pin, blk, 4, Vector2i(int(pt["x"]), int(pt["y"])))
+
+	# Location preview thumbnail TNPanel (176x136 from MapTN 176x1224, NumBlock=9)
+	var active_tn := hovered_place if hovered_place >= 0 else selected_place
+	if active_tn >= 0 and active_tn < 9:
+		var tn := surface_renderer.load_surface("SR/MapTN")
+		if tn != null and tn.is_valid():
+			surface_renderer.blit_sprite_block(tn, active_tn, 9, HyOriginalLayout.MAP_TN_POS)
+
+	surface_renderer.framebuffer.present()
+	return true
+
+
+func hit_test_map(logical_pos: Vector2i) -> int:
+	for pt in HyOriginalLayout.MAP_POINTS:
+		var r := Rect2i(int(pt["x"]), int(pt["y"]), HyOriginalLayout.MAP_POINT_SIZE.x, HyOriginalLayout.MAP_POINT_SIZE.y)
+		if r.has_point(logical_pos):
+			return int(pt["id"])
+	return -1
+
+
+# ==============================================================================
+# 2. TSongSelectMenu (0x2062E4): 17-Song Free Play Selector
+# ==============================================================================
+
+func _load_song_card(game_dir: String, codec: Object, song_code: String) -> void:
+	if _song_title_cache.has(song_code):
+		return
+	var pak_path := game_dir + "/Song/" + song_code + "/Song.pak"
+	var prov := HyPackVFSProvider.new()
+	if not prov.open(pak_path, codec):
+		_song_title_cache[song_code] = null
+		_song_info_cache[song_code] = null
+		return
+	var t_raw := prov.read_entry("songtitle")
+	_song_title_cache[song_code] = UrgalSurface.from_bytes(t_raw) if not t_raw.is_empty() else null
+	var d_raw := prov.read_entry("songdata")
+	_song_info_cache[song_code] = UrgalSurface.from_bytes(d_raw) if not d_raw.is_empty() else null
+
+
+func render_song_select(game_dir: String, codec: Object, song_index: int, hovered_id: String = "", anim_tick: int = 0) -> bool:
+	if surface_renderer == null or surface_renderer.framebuffer == null:
+		return false
+	var dst := surface_renderer.framebuffer.surface
+	var bg := surface_renderer.load_surface("SR/SSelBG")
+	if bg != null and bg.is_valid():
+		dst.blit_rect(bg, Rect2i(0, 0, mini(640, bg.get_width()), mini(480, bg.get_height())), Vector2i.ZERO)
+	else:
+		dst.fill_rect(Rect2i(0, 0, 640, 480), Color(0.12, 0.16, 0.24, 1.0))
+
+	var idx := posmod(song_index, HyOriginalLayout.SONG_CODES.size())
+	var code := HyOriginalLayout.SONG_CODES[idx]
+	_load_song_card(game_dir, codec, code)
+
+	# PanelSongTitle (140, 44, 360x148) + SSelFrame overlay
+	var title_s: UrgalSurface = _song_title_cache.get(code, null)
+	if title_s != null and title_s.is_valid():
+		dst.blit_alpha(title_s, Rect2i(0, 0, mini(360, title_s.get_width()), mini(148, title_s.get_height())), HyOriginalLayout.SSEL_TITLE_RECT.position)
+	var sframe := surface_renderer.load_surface("SR/SSelFrame")
+	if sframe != null and sframe.is_valid():
+		dst.blit_alpha(sframe, Rect2i(0, 0, sframe.get_width(), sframe.get_height()), HyOriginalLayout.SSEL_TITLE_RECT.position)
+
+	# PanelSongInfo (193, 218, 254x187)
+	var info_s: UrgalSurface = _song_info_cache.get(code, null)
+	if info_s != null and info_s.is_valid():
+		dst.blit_alpha(info_s, Rect2i(0, 0, mini(254, info_s.get_width()), mini(187, info_s.get_height())), HyOriginalLayout.SSEL_INFO_RECT.position)
+
+	# Buttons: BtnBack (6 blk), BtnNext (6 blk), BtnPlay (6 blk), BtnExit (4 blk)
+	var focus_blk := 1 + ((anim_tick / 4) % 3)
+	var b_back := surface_renderer.load_surface("SR/SSelBtnBack")
+	if b_back != null:
+		surface_renderer.blit_sprite_block(b_back, focus_blk if hovered_id == "back" else 0, 6, HyOriginalLayout.SSEL_BTN_BACK_RECT.position)
+	var b_next := surface_renderer.load_surface("SR/SSelBtnNext")
+	if b_next != null:
+		surface_renderer.blit_sprite_block(b_next, focus_blk if hovered_id == "next" else 0, 6, HyOriginalLayout.SSEL_BTN_NEXT_RECT.position)
+	var b_play := surface_renderer.load_surface("SR/SSelBtnPlay")
+	if b_play != null:
+		surface_renderer.blit_sprite_block(b_play, focus_blk if hovered_id == "play" else 0, 6, HyOriginalLayout.SSEL_BTN_PLAY_RECT.position)
+	var b_exit := surface_renderer.load_surface("SR/SSelBtnExit")
+	if b_exit != null:
+		surface_renderer.blit_sprite_block(b_exit, 1 if hovered_id == "exit" else 0, 4, HyOriginalLayout.SSEL_BTN_EXIT_RECT.position)
+
+	surface_renderer.framebuffer.present()
+	return true
+
+
+func hit_test_song_select(logical_pos: Vector2i) -> String:
+	if HyOriginalLayout.SSEL_BTN_PLAY_RECT.has_point(logical_pos):
+		return "play"
+	if HyOriginalLayout.SSEL_BTN_BACK_RECT.has_point(logical_pos):
+		return "back"
+	if HyOriginalLayout.SSEL_BTN_NEXT_RECT.has_point(logical_pos):
+		return "next"
+	if HyOriginalLayout.SSEL_BTN_EXIT_RECT.has_point(logical_pos):
+		return "exit"
+	return ""
+
+
+# ==============================================================================
+# 3. TAlbumMenu (0x1F15B0): 3-Page 5x4 CG Album + Full-Screen PicturePanel
+# ==============================================================================
+
+
+func ensure_album_table() -> Array:
+	if not _album_table.is_empty():
+		return _album_table
+	if surface_renderer == null or surface_renderer.vfs == null:
+		return _album_table
+	var raw := surface_renderer.vfs.read_bytes("SR/AlbumTbl")
+	if raw.is_empty():
+		return _album_table
+	var text := raw.get_string_from_ascii()
+	for line in text.replace("\r", "").split("\n"):
+		if not line.begins_with("#,"):
+			continue
+		var cols := line.split(",")
+		if cols.size() < 3 or not cols[1].is_valid_int():
+			continue
+		var slot_idx := int(cols[1])
+		var variants: Array[int] = []
+		for ci in range(2, cols.size()):
+			var tok := cols[ci].strip_edges()
+			if tok.is_valid_int():
+				var ev := int(tok)
+				if ev > 0:
+					variants.append(ev)
+		while _album_table.size() <= slot_idx:
+			_album_table.append([])
+		_album_table[slot_idx] = variants
+	return _album_table
+
+
+func get_album_cg_variants(slot_idx: int) -> Array[int]:
+	var tbl := ensure_album_table()
+	if slot_idx >= 0 and slot_idx < tbl.size():
+		var arr: Array = tbl[slot_idx]
+		var out: Array[int] = []
+		for v in arr:
+			out.append(int(v))
+		if not out.is_empty():
+			return out
+	return [500 + maxi(0, slot_idx)]
+
+
+func render_album(page_idx: int, hovered_slot: int = -1, viewing_cg_idx: int = -1, good_ends: int = 0, bad_ends: int = 0, anim_tick: int = 0, unlocked_cgs: Array = [], viewing_variant_idx: int = 0) -> bool:
+	if surface_renderer == null or surface_renderer.framebuffer == null:
+		return false
+	var dst := surface_renderer.framebuffer.surface
+
+	# Full-screen CG preview mode (PicturePanel 640x480)
+	if viewing_cg_idx >= 0:
+		var variants := get_album_cg_variants(viewing_cg_idx)
+		var ev_num := variants[clampi(viewing_variant_idx, 0, variants.size() - 1)]
+		var full_s := surface_renderer.load_surface("EvBG/srbg%03d" % ev_num)
+		if full_s == null or not full_s.is_valid():
+			full_s = surface_renderer.load_surface("SR/AlbumEv%02d" % (viewing_cg_idx + 1))
+		if full_s != null and full_s.is_valid():
+			if full_s.get_width() == 640 and full_s.get_height() == 480:
+				dst.blit_rect(full_s, Rect2i(0, 0, 640, 480), Vector2i.ZERO)
+			else:
+				dst.fill_rect(Rect2i(0, 0, 640, 480), Color(0.05, 0.06, 0.09, 1.0))
+				var cx := int((640 - full_s.get_width()) / 2)
+				var cy := int((480 - full_s.get_height()) / 2)
+				dst.blit_rect(full_s, Rect2i(0, 0, full_s.get_width(), full_s.get_height()), Vector2i(cx, cy))
+		surface_renderer.framebuffer.present()
+		return true
+
+	# Grid mode: AlbumBG1 (page 0/2) or AlbumBG2 (page 1)
+	var bg_name := "SR/AlbumBG2" if page_idx == 1 else "SR/AlbumBG1"
+	var bg := surface_renderer.load_surface(bg_name)
+	if bg != null and bg.is_valid():
+		dst.blit_rect(bg, Rect2i(0, 0, mini(640, bg.get_width()), mini(480, bg.get_height())), Vector2i.ZERO)
+	else:
+		dst.fill_rect(Rect2i(0, 0, 640, 480), Color(0.92, 0.93, 0.95, 1.0))
+
+	# Page buttons P1, P2 (P3 reuses P2 sprite if AlbumP3 not present)
+	for p in range(3):
+		var p_surf := surface_renderer.load_surface("SR/AlbumP%d" % (p + 1))
+		if p_surf == null:
+			p_surf = surface_renderer.load_surface("SR/AlbumP2")
+		if p_surf != null and p_surf.is_valid():
+			var blk := 8 if p == page_idx else 0
+			surface_renderer.blit_sprite_block(p_surf, blk, 10, (HyOriginalLayout.ALBUM_PAGE_RECTS[p] as Rect2i).position)
+
+	# 20 Thumbnails (5x4 grid, 106x80 each)
+	var base_cg := page_idx * HyOriginalLayout.ALBUM_PER_PAGE
+	var hikari := surface_renderer.load_surface("SR/AlbumHikari")
+	for slot in range(HyOriginalLayout.ALBUM_PER_PAGE):
+		var cg_idx := base_cg + slot
+		if cg_idx >= HyOriginalLayout.ALBUM_TOTAL_CGS:
+			break
+		var col := slot % HyOriginalLayout.ALBUM_COLS
+		var row := int(slot / HyOriginalLayout.ALBUM_COLS)
+		var pos := Vector2i(
+			HyOriginalLayout.ALBUM_THUMB_X0 + col * HyOriginalLayout.ALBUM_THUMB_STEP_X,
+			HyOriginalLayout.ALBUM_THUMB_Y0 + row * HyOriginalLayout.ALBUM_THUMB_STEP_Y
+		)
+		var is_unlocked := unlocked_cgs.is_empty() or unlocked_cgs.has(cg_idx)
+		if is_unlocked:
+			var thumb := surface_renderer.load_surface("SR/AlbumEv%02d" % (cg_idx + 1))
+			if thumb != null and thumb.is_valid():
+				dst.blit_rect(thumb, Rect2i(0, 0, mini(HyOriginalLayout.ALBUM_THUMB_W, thumb.get_width()), mini(HyOriginalLayout.ALBUM_THUMB_H, thumb.get_height())), pos)
+			if slot == hovered_slot and hikari != null and hikari.is_valid():
+				surface_renderer.blit_sprite_block(hikari, (anim_tick / 4) % 3, 3, pos)
+		else:
+			dst.fill_rect(Rect2i(pos.x, pos.y, HyOriginalLayout.ALBUM_THUMB_W, HyOriginalLayout.ALBUM_THUMB_H), Color(0.10, 0.12, 0.16, 1.0))
+
+	# Ending counts (AlbumNum 8x100, 10 digits)
+	var anum := surface_renderer.load_surface("SR/AlbumNum")
+	if anum != null and anum.is_valid():
+		surface_renderer.blit_sprite_block(anum, clampi(good_ends, 0, 9), 10, HyOriginalLayout.ALBUM_GOOD_NUM_POS)
+		surface_renderer.blit_sprite_block(anum, 6, 10, HyOriginalLayout.ALBUM_GOOD_MAX_POS)
+		surface_renderer.blit_sprite_block(anum, clampi(bad_ends, 0, 9), 10, HyOriginalLayout.ALBUM_BAD_NUM_POS)
+		surface_renderer.blit_sprite_block(anum, 3, 10, HyOriginalLayout.ALBUM_BAD_MAX_POS)
+
+	# ExitBtn
+	var ex := surface_renderer.load_surface("SR/AlbumBtnExit")
+	if ex != null:
+		surface_renderer.blit_sprite_block(ex, 0, 4, HyOriginalLayout.ALBUM_EXIT_RECT.position)
+
+	surface_renderer.framebuffer.present()
+	return true
+
+
+func hit_test_album(logical_pos: Vector2i, page_idx: int) -> Dictionary:
+	if HyOriginalLayout.ALBUM_EXIT_RECT.has_point(logical_pos):
+		return {"type": "exit"}
+	for p in range(3):
+		if (HyOriginalLayout.ALBUM_PAGE_RECTS[p] as Rect2i).has_point(logical_pos):
+			return {"type": "page", "page": p}
+	var base_cg := page_idx * HyOriginalLayout.ALBUM_PER_PAGE
+	for slot in range(HyOriginalLayout.ALBUM_PER_PAGE):
+		var cg_idx := base_cg + slot
+		if cg_idx >= HyOriginalLayout.ALBUM_TOTAL_CGS:
+			break
+		var col := slot % HyOriginalLayout.ALBUM_COLS
+		var row := int(slot / HyOriginalLayout.ALBUM_COLS)
+		var r := Rect2i(
+			HyOriginalLayout.ALBUM_THUMB_X0 + col * HyOriginalLayout.ALBUM_THUMB_STEP_X,
+			HyOriginalLayout.ALBUM_THUMB_Y0 + row * HyOriginalLayout.ALBUM_THUMB_STEP_Y,
+			HyOriginalLayout.ALBUM_THUMB_W,
+			HyOriginalLayout.ALBUM_THUMB_H
+		)
+		if r.has_point(logical_pos):
+			return {"type": "thumb", "slot": slot, "cg_idx": cg_idx}
+	return {"type": "none"}
+
+
+# ==============================================================================
+# 4. TMusicSelMenu (0x1FD3A0): 20-Track BGM Jukebox
+# ==============================================================================
+
+func render_music_sel(selected_track: int, is_playing: bool, repeat_one: bool, repeat_all: bool, elapsed_sec: float = 0.0, hovered_id: String = "") -> bool:
+	if surface_renderer == null or surface_renderer.framebuffer == null:
+		return false
+	var dst := surface_renderer.framebuffer.surface
+	var bg := surface_renderer.load_surface("SR/MusicScreen")
+	if bg != null and bg.is_valid():
+		dst.blit_rect(bg, Rect2i(0, 0, mini(640, bg.get_width()), mini(480, bg.get_height())), Vector2i.ZERO)
+	else:
+		dst.fill_rect(Rect2i(0, 0, 640, 480), Color(0.10, 0.14, 0.22, 1.0))
+
+	# Highlight bar under selected track (MusicSelect 280x21)
+	var sel_bar := surface_renderer.load_surface("SR/MusicSelect")
+	if sel_bar != null and sel_bar.is_valid():
+		var t_idx := clampi(selected_track, 0, HyOriginalLayout.MSEL_TOTAL_TRACKS - 1)
+		var sx := HyOriginalLayout.MSEL_COL0_X if t_idx < 12 else HyOriginalLayout.MSEL_COL1_X
+		var sy := HyOriginalLayout.MSEL_ROW_Y0 + (t_idx if t_idx < 12 else (t_idx - 12)) * HyOriginalLayout.MSEL_ROW_STEP_Y
+		dst.blit_alpha(sel_bar, Rect2i(0, 0, sel_bar.get_width(), sel_bar.get_height()), Vector2i(sx, sy))
+
+	# Song names sheet (MusicSongName 544x323 @ 47, 79)
+	var names := surface_renderer.load_surface("SR/MusicSongName")
+	if names != null and names.is_valid():
+		dst.blit_alpha(names, Rect2i(0, 0, names.get_width(), names.get_height()), HyOriginalLayout.MSEL_NAMES_POS)
+
+	# Transport buttons (5 blocks each: 0=normal, 1=hover, 2=selected)
+	var b_back := surface_renderer.load_surface("SR/MusicBtnBack")
+	if b_back != null:
+		surface_renderer.blit_sprite_block(b_back, 1 if hovered_id == "prev" else 0, 5, HyOriginalLayout.MSEL_BTN_BACK_RECT.position)
+	var b_play := surface_renderer.load_surface("SR/MusicBtnPlay")
+	if b_play != null:
+		surface_renderer.blit_sprite_block(b_play, 2 if is_playing else (1 if hovered_id == "play" else 0), 5, HyOriginalLayout.MSEL_BTN_PLAY_RECT.position)
+	var b_stop := surface_renderer.load_surface("SR/MusicBtnStop")
+	if b_stop != null:
+		surface_renderer.blit_sprite_block(b_stop, 2 if not is_playing else (1 if hovered_id == "stop" else 0), 5, HyOriginalLayout.MSEL_BTN_STOP_RECT.position)
+	var b_next := surface_renderer.load_surface("SR/MusicBtnNext")
+	if b_next != null:
+		surface_renderer.blit_sprite_block(b_next, 1 if hovered_id == "next" else 0, 5, HyOriginalLayout.MSEL_BTN_NEXT_RECT.position)
+	var b_one := surface_renderer.load_surface("SR/MusicBtnOneRep")
+	if b_one != null:
+		surface_renderer.blit_sprite_block(b_one, 2 if repeat_one else 0, 5, HyOriginalLayout.MSEL_BTN_ONEREP_RECT.position)
+	var b_all := surface_renderer.load_surface("SR/MusicBtnAllRep")
+	if b_all != null:
+		surface_renderer.blit_sprite_block(b_all, 2 if repeat_all else 0, 5, HyOriginalLayout.MSEL_BTN_ALLREP_RECT.position)
+	var b_exit := surface_renderer.load_surface("SR/MusicBtnExit")
+	if b_exit != null:
+		surface_renderer.blit_sprite_block(b_exit, 1 if hovered_id == "exit" else 0, 4, HyOriginalLayout.MSEL_BTN_EXIT_RECT.position)
+
+	# Track number & mm:ss digits (MusicTimeNum 8x140, 10 digits)
+	var tnum := surface_renderer.load_surface("SR/MusicTimeNum")
+	if tnum != null and tnum.is_valid():
+		var disp_track := clampi(selected_track + 1, 1, 99)
+		surface_renderer.blit_sprite_block(tnum, int(disp_track / 10), 10, HyOriginalLayout.MSEL_TRACK10_POS)
+		surface_renderer.blit_sprite_block(tnum, disp_track % 10, 10, HyOriginalLayout.MSEL_TRACK1_POS)
+		var sec_total := maxi(0, int(elapsed_sec))
+		var mins := mini(99, int(sec_total / 60))
+		var secs := sec_total % 60
+		surface_renderer.blit_sprite_block(tnum, int(mins / 10), 10, HyOriginalLayout.MSEL_MIN_POS)
+		surface_renderer.blit_sprite_block(tnum, mins % 10, 10, HyOriginalLayout.MSEL_MIN_POS + Vector2i(8, 0))
+		surface_renderer.blit_sprite_block(tnum, int(secs / 10), 10, HyOriginalLayout.MSEL_SEC_POS)
+		surface_renderer.blit_sprite_block(tnum, secs % 10, 10, HyOriginalLayout.MSEL_SEC_POS + Vector2i(8, 0))
+
+	surface_renderer.framebuffer.present()
+	return true
+
+
+func hit_test_music_sel(logical_pos: Vector2i) -> Dictionary:
+	if HyOriginalLayout.MSEL_BTN_EXIT_RECT.has_point(logical_pos):
+		return {"type": "action", "id": "exit"}
+	if HyOriginalLayout.MSEL_BTN_BACK_RECT.has_point(logical_pos):
+		return {"type": "action", "id": "prev"}
+	if HyOriginalLayout.MSEL_BTN_PLAY_RECT.has_point(logical_pos):
+		return {"type": "action", "id": "play"}
+	if HyOriginalLayout.MSEL_BTN_STOP_RECT.has_point(logical_pos):
+		return {"type": "action", "id": "stop"}
+	if HyOriginalLayout.MSEL_BTN_NEXT_RECT.has_point(logical_pos):
+		return {"type": "action", "id": "next"}
+	if HyOriginalLayout.MSEL_BTN_ONEREP_RECT.has_point(logical_pos):
+		return {"type": "action", "id": "repeat_one"}
+	if HyOriginalLayout.MSEL_BTN_ALLREP_RECT.has_point(logical_pos):
+		return {"type": "action", "id": "repeat_all"}
+	for i in range(HyOriginalLayout.MSEL_TOTAL_TRACKS):
+		var sx := HyOriginalLayout.MSEL_COL0_X if i < 12 else HyOriginalLayout.MSEL_COL1_X
+		var sy := HyOriginalLayout.MSEL_ROW_Y0 + (i if i < 12 else (i - 12)) * HyOriginalLayout.MSEL_ROW_STEP_Y
+		if Rect2i(sx, sy, HyOriginalLayout.MSEL_ITEM_W, HyOriginalLayout.MSEL_ITEM_H).has_point(logical_pos):
+			return {"type": "track", "index": i}
+	return {"type": "none"}
+
+
+# ==============================================================================
+# 5. TEndingUnit (0x1F5108): Original ED_Credit01..18 + ED_Logo Credits Roll
+# ==============================================================================
+
+func render_ending_frame(elapsed_sec: float, duration_sec: float = 90.0) -> bool:
+	if surface_renderer == null or surface_renderer.framebuffer == null:
+		return false
+	var dst := surface_renderer.framebuffer.surface
+	dst.fill_rect(Rect2i(0, 0, 640, 480), Color(0.0, 0.0, 0.0, 1.0))
+
+	# 19 sequential slides: SR/ED_Credit01..18 followed by SR/ED_Logo
+	var total_slides := 19
+	var slide_dur := maxf(0.5, duration_sec / float(total_slides))
+	var slide_idx := clampi(int(elapsed_sec / slide_dur), 0, total_slides - 1)
+	var local_t := fmod(maxf(0.0, elapsed_sec), slide_dur) / slide_dur
+
+	var alpha_f := 1.0
+	if local_t < 0.2:
+		alpha_f = local_t / 0.2
+	elif local_t > 0.8:
+		alpha_f = (1.0 - local_t) / 0.2
+	var alpha_255 := clampi(int(alpha_f * 255.0), 0, 255)
+
+	var res_name := ("SR/ED_Credit%02d" % (slide_idx + 1)) if slide_idx < 18 else "SR/ED_Logo"
+	var surf := surface_renderer.load_surface(res_name)
+	if surf != null and surf.is_valid() and alpha_255 > 0:
+		var cx := int((640 - surf.get_width()) / 2)
+		var cy := int((480 - surf.get_height()) / 2)
+		dst.blit_alpha(surf, Rect2i(0, 0, surf.get_width(), surf.get_height()), Vector2i(cx, cy), alpha_255)
+
+	# Animated 4-frame SR/ED_Phorni (16x64) flying gently across bottom-right
+	var phorni := surface_renderer.load_surface("SR/ED_Phorni")
+	if phorni != null and phorni.is_valid():
+		var p_frame := int(elapsed_sec * 8.0) % 4
+		var px := 580 + int(sin(elapsed_sec * 1.5) * 14.0)
+		var py := 430 + int(cos(elapsed_sec * 2.2) * 8.0)
+		surface_renderer.blit_sprite_block(phorni, p_frame, 4, Vector2i(px, py), 240)
+
+	surface_renderer.framebuffer.present()
+	return true
+
+
+# ==============================================================================
+# 6. Opening Splash / SROP.mpg Companion (Original SR/Cap_Logo)
+# ==============================================================================
+
+func render_opening_frame(elapsed_sec: float, duration_sec: float = 4.0) -> bool:
+	if surface_renderer == null or surface_renderer.framebuffer == null:
+		return false
+	var dst := surface_renderer.framebuffer.surface
+	dst.fill_rect(Rect2i(0, 0, 640, 480), Color(0.0, 0.0, 0.0, 1.0))
+
+	var t := clampf(elapsed_sec / maxf(0.5, duration_sec), 0.0, 1.0)
+	var alpha_f := 1.0
+	if t < 0.25:
+		alpha_f = t / 0.25
+	elif t > 0.75:
+		alpha_f = (1.0 - t) / 0.25
+	var alpha_255 := clampi(int(alpha_f * 255.0), 0, 255)
+
+	var logo := surface_renderer.load_surface("SR/Cap_Logo")
+	if logo != null and logo.is_valid() and alpha_255 > 0:
+		var cx := int((640 - logo.get_width()) / 2)
+		var cy := int((480 - logo.get_height()) / 2)
+		dst.blit_alpha(logo, Rect2i(0, 0, logo.get_width(), logo.get_height()), Vector2i(cx, cy), alpha_255)
+
+	surface_renderer.framebuffer.present()
+	return true
