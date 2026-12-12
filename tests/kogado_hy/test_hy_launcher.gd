@@ -114,7 +114,10 @@ func _run() -> void:
 		var unlocked := HySystemData.new()
 		unlocked.set_global_flag(0x3D, true)
 		_check(unlocked.save_to_sandbox(p.engine.codec, prepared) == OK, "Failed to stage SRSys")
+		p.exit_requested.emit()
 		var prepared_boot := host.boot_game_dir(fixture)
+		await process_frame
+		_check(host.active_player != null, "A deferred exit stopped the replacement player")
 		p = host.active_player as KogadoHyMainPlayer
 		_check(prepared_boot.ok and p != null and p.saves.get_game_dir() == prepared.get_game_dir() \
 			and p.system_data.has_global_flag(0x3D), "Prepared player must load side unlock from its own profile")
@@ -133,7 +136,8 @@ func _run() -> void:
 		_check(not rejected.ok and host.active_player == p and host.active_engine == p.engine and p.engine.is_booted,
 			"Corrupt game must not replace a running player")
 		var previous := p.engine
-		host.stop_game()
+		p.exit_requested.emit()
+		await process_frame
 		_check(not previous.is_booted and not is_instance_valid(p) and host.active_engine == null \
 			and host.get_node("VBox").visible, "Teardown must release the player and restore the chooser")
 	for file in ["SR.pak", "Script.pak"]:

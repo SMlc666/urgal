@@ -26,6 +26,7 @@ var framebuffer: UrgalFramebuffer = null
 var font: HyBitmapFont = null
 var _surface_cache: Dictionary = {} # virtual_path -> UrgalSurface
 var _dfm_modals: Dictionary = {}
+var _map_exit_layout := {}
 var _dfm_title_root: Dictionary = {}
 var _legacy_title_root: Dictionary = {}
 var title_music_visible := true
@@ -113,6 +114,76 @@ func set_title_form(form: Dictionary) -> void:
 		{"SideBtnDacapoClick": "dacapo", "SideBtnAlfineClick": "alfine"}, true)
 	_dfm_modals["exit"] = _parse_title_modal(form, components, "ExitWin", "ExitFrame",
 		{"ExitBtnYesClick": "yes", "ExitBtnNoClick": "no"}, false)
+
+
+# TExitUnit is a separate form, attached to the current game panel by
+# 420923. Unlike TTitleMenu it has no Text: 42EF0C assigns these three assets.
+func prepare_map_exit(form: Dictionary) -> bool:
+	_map_exit_layout = {}
+	var layout := _parse_map_exit(form)
+	if layout.is_empty():
+		layout = {"frame": {"res": HyOriginalLayout.EXIT_FRAME_RES,
+			"rect": Rect2i(HyOriginalLayout.EXIT_FRAME_POS, Vector2i(208, 108))}, "buttons": []}
+		for item in HyOriginalLayout.EXIT_BUTTONS:
+			layout.buttons.append({"id": item.id, "res": item.res, "blocks": 3,
+				"rect": Rect2i(item.x, item.y, 46, 22)})
+	# Never let missing or unusable art create invisible confirmation targets.
+	for item in [layout.frame] + layout.buttons:
+		var art := load_surface(item.res)
+		var rect: Rect2i = item.rect
+		var blocks := int(item.get("blocks", 1))
+		if art == null or not art.is_valid() or art.get_width() != rect.size.x or art.get_height() != rect.size.y * blocks:
+			return false
+		if not art.image.get_region(Rect2i(Vector2i.ZERO, rect.size)).get_used_rect().has_area():
+			return false
+		# THyRGBBtn.ChangeState (4DC2C4): PatFocus and PatDown are counts.
+		item.pat_focus = 1
+		item.pat_down = 2
+	_map_exit_layout = layout
+	return true
+
+
+func _parse_map_exit(form: Dictionary) -> Dictionary:
+	if form.get("class", "") != "TExitUnit":
+		return {}
+	var spec := form.duplicate(true)
+	var nodes := {}
+	for child in spec.get("children", []):
+		var name := String(child.get("name", ""))
+		if nodes.has(name):
+			return {}
+		nodes[name] = child
+		if name in ["ExitFrame", "ExitYes", "ExitNo"]:
+			var props: Dictionary = child.get("props", {})
+			props["Text"] = name + ".png"
+			if name != "ExitFrame" and (props.get("OnClick", "") != name + "Click" or props.get("NumBlock", 1) != 3):
+				return {}
+	var layout := _parse_title_modal(spec, nodes, "ExitWin", "ExitFrame",
+		{"ExitYesClick": "yes", "ExitNoClick": "no"}, false)
+	if layout.is_empty():
+		return {}
+	var frame: Rect2i = layout.frame.rect
+	if not Rect2i(0, 0, WIDTH, HEIGHT).encloses(frame) or not layout.frame.visible or layout.frame.blocks != 1:
+		return {}
+	for button in layout.buttons:
+		if not frame.encloses(button.rect) or not button.visible or not button.interactive or button.blocks != 3:
+			return {}
+	var first: Rect2i = layout.buttons[0].rect
+	return {} if first.intersects(layout.buttons[1].rect) else layout
+
+
+func render_map_exit(hover: String, pressed: String) -> void:
+	_draw_title_component(_map_exit_layout.frame, "", "")
+	for button in _map_exit_layout.buttons:
+		_draw_title_component(button, hover, pressed)
+	framebuffer.present()
+
+
+func hit_test_map_exit(pos: Vector2i) -> String:
+	for button in _map_exit_layout.get("buttons", []):
+		if button.rect.has_point(pos):
+			return button.id
+	return ""
 
 
 func _parse_title_root(form: Dictionary, components: Dictionary) -> Dictionary:
@@ -255,7 +326,7 @@ func _draw_title_component(component: Dictionary, hovered_id: String, pressed_id
 func _blit_title_alpha(art: Image, src: Rect2i, pos: Vector2i) -> void:
 	# THyRGBPanel.Draw -> HyAlphaMask -> RGBAlphaOutChannel32 (004C5554).
 	# The scalar path rounds alpha up to seven bits, then arithmetic-shifts
-	# a signed product. Use it only on Hy title art, not the shared surface.
+	# a signed product. Use it for Hy panels, not the shared surface.
 	var target := framebuffer.surface.image
 	var clip := Rect2i(pos, src.size).intersection(Rect2i(Vector2i.ZERO, target.get_size()))
 	if not clip.has_area():

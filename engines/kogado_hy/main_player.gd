@@ -8,11 +8,13 @@ extends Control
 ## EvCG.pak / Song.pak bitmaps at exact SR.exe DFM coordinates.
 ## External host debugging is isolated in F12 UrgalInspector.
 
+signal exit_requested
+
 enum AppState {
 	OPENING, TITLE, AVG, MUSICU,
 	SAVE_MENU, LOAD_MENU, CONFIG_MENU, BACKLOG,
 	MAP_SELECT, SONG_SELECT, ALBUM_MENU, MUSIC_MODE,
-	ENDING,
+	ENDING, MAP_EXIT,
 }
 
 var framebuffer: UrgalFramebuffer = null
@@ -85,6 +87,9 @@ var backlog_scroll: int = 0
 var map_hovered_place: int = -1
 var map_selected_place: int = -1
 var _map_pressed := -1
+var _map_exit_hover := ""
+var _map_exit_pressed := ""
+var _map_exit_sent := false
 var _map_config_before := {}
 var _map_save_dialog_owner_id := 0
 var _ordinary_slot_picker := Vector2i.ZERO
@@ -432,6 +437,8 @@ func open_map_select() -> void:
 # 4D8408/4D82E4/4D8800: only an opaque left press arms a result.
 # While held, motion belongs to this button, even outside its rectangle.
 func _map_button(pos: Vector2i, pressed: bool) -> String:
+	if app_state != AppState.MAP_SELECT or avg_menu_open:
+		return "map_none"
 	if pressed:
 		if _map_pressed < 0:
 			_map_pressed = extra_ui_renderer.hit_test_map(pos, _map_mask(), map_hovered_place)
@@ -770,7 +777,10 @@ func _input(event: InputEvent) -> void:
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		var pos := Vector2i(-1, -1) if mb.canceled else framebuffer.screen_to_logical(mb.position)
-		if app_state == AppState.MAP_SELECT and not _menu_owns_input() and mb.button_index == MOUSE_BUTTON_LEFT:
+		if app_state == AppState.MAP_EXIT:
+			if mb.button_index == MOUSE_BUTTON_LEFT:
+				_map_exit_button(pos, mb.pressed and not mb.canceled)
+		elif app_state == AppState.MAP_SELECT and not _menu_owns_input() and mb.button_index == MOUSE_BUTTON_LEFT:
 			_map_button(pos, mb.pressed and not mb.canceled)
 		elif mb.pressed and not mb.canceled:
 			handle_logical_click(pos, mb.button_index)
@@ -795,6 +805,8 @@ func _notification(what: int) -> void:
 		NOTIFICATION_WM_WINDOW_FOCUS_IN:
 			_title_focused = true
 		NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+			if app_state == AppState.MAP_EXIT:
+				_map_exit_button(Vector2i(-1, -1), false)
 			if app_state == AppState.MAP_SELECT:
 				_map_button(Vector2i(-1, -1), false)
 			_title_focused = false
@@ -836,6 +848,12 @@ func _move_title_cursor(pos: Vector2i) -> void:
 
 
 func handle_logical_move(logical_pos: Vector2i) -> void:
+	if app_state == AppState.MAP_EXIT:
+		var hit := surface_renderer.hit_test_map_exit(logical_pos)
+		if not _map_exit_sent and _map_exit_pressed.is_empty() and hit != _map_exit_hover:
+			_map_exit_hover = hit
+			_render_current_state()
+		return
 	if _menu_owns_input():
 		if system_ui_renderer.menu_win.set_hovered(system_ui_renderer.hit_test_menu_win(logical_pos)):
 			_render_current_state()
@@ -906,6 +924,11 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 
 
 func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT) -> String:
+	if app_state == AppState.MAP_EXIT:
+		if button != MOUSE_BUTTON_LEFT or not _map_exit_pressed.is_empty():
+			return ""
+		_map_exit_button(logical_pos, true)
+		return _map_exit_button(logical_pos, false)
 	if _menu_owns_input():
 		var menu := system_ui_renderer.menu_win
 		# While sliding, do not fall through to the underlying AVG or map input.
@@ -1288,7 +1311,9 @@ func _open_menu_win() -> void:
 	if app_state == AppState.MAP_SELECT:
 		# Phase 11: Save/Load/Config/Title/Exit. Exit confirmation must
 		# stay on the map, unlike the current AVG-to-title implementation.
-		disabled = HySystemUiRenderer.MenuWin.BLOCK_MESSAGE_ACTIONS | HySystemUiRenderer.MenuWin.BLOCK_EXIT
+		disabled = HySystemUiRenderer.MenuWin.BLOCK_MESSAGE_ACTIONS
+		if not surface_renderer.prepare_map_exit(engine.get_dfm_form("TExitUnit")):
+			disabled |= HySystemUiRenderer.MenuWin.BLOCK_EXIT
 		if not _can_checkpoint_map(engine.vm):
 			disabled |= HySystemUiRenderer.MenuWin.BLOCK_SAVE
 	avg_menu_open = true
@@ -1342,11 +1367,44 @@ func _execute_menu_win_action(action_id: String) -> String:
 		"title":
 			enter_title()
 		"exit":
+			if app_state == AppState.MAP_SELECT:
+				# 435DF1: after MenuWin has closed, show TExitUnit immediately.
+				if _owns_stable_map_wait(engine.vm) and surface_renderer.prepare_map_exit(engine.get_dfm_form("TExitUnit")):
+					_map_exit_hover = ""
+					_map_exit_pressed = ""
+					_map_exit_sent = false
+					app_state = AppState.MAP_EXIT
+				_render_current_state()
+				return "menu_exit"
 			enter_title()
 			title_modal = "exit"
 			title_hovered = "no"
 			_render_current_state()
 	return "menu_" + action_id
+
+
+# 42F1BC/DC -> 437928: No only dismisses the overlay. Yes asks the host
+# to end this session once; never quit an embedding process from the player.
+func _map_exit_button(pos: Vector2i, down: bool) -> String:
+	if app_state != AppState.MAP_EXIT or _map_exit_sent:
+		return ""
+	var hit := surface_renderer.hit_test_map_exit(pos)
+	var armed := _map_exit_pressed
+	if down and not armed.is_empty():
+		return ""
+	_map_exit_hover = hit
+	_map_exit_pressed = hit if down else ""
+	if not down and not armed.is_empty() and hit == armed:
+		if hit == "yes":
+			_map_exit_sent = true
+			_render_current_state()
+			exit_requested.emit()
+			return "exit_confirm"
+		app_state = AppState.MAP_SELECT
+		_render_current_state()
+		return "exit_cancel"
+	_render_current_state()
+	return ""
 
 
 func _finish_text_reveal() -> void:
@@ -1383,6 +1441,8 @@ func advance_or_confirm() -> void:
 
 
 func _handle_key(keycode: int) -> void:
+	if app_state == AppState.MAP_EXIT:
+		return # 43507C: modal depth 2 only routes keys to an active MenuWin.
 	if _menu_owns_input():
 		if keycode == KEY_ESCAPE and system_ui_renderer.menu_win.begin_close():
 			_render_current_state()
@@ -1524,9 +1584,12 @@ func _render_current_state() -> void:
 	elif app_state == AppState.BACKLOG:
 		surface_renderer.render_avg_frame(build_avg_render_state())
 		system_ui_renderer.render_backlog(engine.vm.dialogue_log if engine.vm != null else [], backlog_scroll)
-	elif app_state == AppState.MAP_SELECT:
+	elif app_state in [AppState.MAP_SELECT, AppState.MAP_EXIT]:
 		extra_ui_renderer.render_map(_map_mask(), map_hovered_place, _map_pressed, _map_preview)
-		if avg_menu_open:
+		if app_state == AppState.MAP_EXIT:
+			if not _map_exit_sent:
+				surface_renderer.render_map_exit(_map_exit_hover, _map_exit_pressed)
+		elif avg_menu_open:
 			system_ui_renderer.render_menu_win()
 	elif app_state == AppState.SONG_SELECT:
 		extra_ui_renderer.render_song_select(engine.game_dir, engine.codec, song_sel_index, song_sel_hovered, avg_anim_tick)

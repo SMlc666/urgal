@@ -87,7 +87,14 @@ func _boot_hy(game_dir: String, det: Dictionary) -> Dictionary:
 		player.engine.shutdown()
 		player.free()
 		return _boot_failure(det, err, "Could not load the Hy title or entry script.")
+	# A player must not free itself during input dispatch or stop a successor.
+	player.exit_requested.connect(_hy_exit.bind(player.get_instance_id()), CONNECT_DEFERRED)
 	return _activate(player.engine, player, det)
+
+
+func _hy_exit(player_id: int) -> void:
+	if active_player != null and active_player.get_instance_id() == player_id:
+		stop_game()
 
 
 func _boot_failure(det: Dictionary, err: Error, message: String) -> Dictionary:
