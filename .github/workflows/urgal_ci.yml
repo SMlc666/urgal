@@ -22,6 +22,8 @@ jobs:
           wget -q https://github.com/godotengine/godot/releases/download/4.7-stable/Godot_v4.7-stable_linux.x86_64.zip
           unzip -q Godot_v4.7-stable_linux.x86_64.zip
           chmod +x Godot_v4.7-stable_linux.x86_64
+      - name: Import Godot Project (generate global script class cache)
+        run: ./Godot_v4.7-stable_linux.x86_64 --headless --audio-driver Dummy --editor --path . --quit
       - name: Run Core & Multi-Engine Headless Smoke Tests
         run: |
           ./Godot_v4.7-stable_linux.x86_64 --headless --audio-driver Dummy --path . --script res://tests/test_core_contracts.gd
