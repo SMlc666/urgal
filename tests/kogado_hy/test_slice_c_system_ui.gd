@@ -43,6 +43,8 @@ func _initialize() -> void:
 
 	# 2. Enter AVG scr0001, advance dialogue, open Right-Click MenuWin (Menu01..09) -> Backlog
 	assert(player.start_new_game("scr0001"), "Failed to start scr0001")
+	if player.engine.vm.dispatch_override and player.engine.vm.revealing_text:
+		player._process(10.0) # first line ignores early advances
 	for _i in range(6):
 		player.advance_or_confirm()
 		player.advance_or_confirm()

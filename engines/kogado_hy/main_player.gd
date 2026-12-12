@@ -505,6 +505,19 @@ func _step_vm_until_pause(max_steps: int = 64, skip_waits: bool = false) -> void
 	avg_dirty = true
 
 
+func _skip_unprotected() -> bool:
+	return app_state == AppState.AVG and not avg_menu_open and avg_skip_mode and engine.vm != null and not engine.vm.dispatch_override
+
+
+func _reveal_cps() -> float:
+	if not engine.vm.dispatch_override:
+		return config_state.get_typewriter_cps()
+	# 427549 / 436178: bypass the user multiplier. 431680 and 431528
+	# accumulate 100 units per tick at the AVG 30 Hz timebase (436944).
+	var speed := engine.vm.text_speed
+	return 3000.0 / maxi(1, int(30000 / speed)) if speed > 0 else 0.0
+
+
 func _process(delta: float) -> void:
 	if app_state == AppState.OPENING:
 		opening_elapsed += delta
@@ -562,6 +575,12 @@ func _process(delta: float) -> void:
 	if app_state != AppState.AVG or engine.vm == null or avg_menu_open:
 		return
 
+	if _skip_unprotected(): # 4359B8 only cuts voice and SE, not looping ENV.
+		if audio_mgr.voice_player != null and audio_mgr.voice_player.playing:
+			audio_mgr.stop_voice()
+		if audio_mgr.se_player != null and audio_mgr.se_player.playing:
+			audio_mgr.stop_se()
+
 	if surface_renderer.is_transition_active():
 		avg_transition_elapsed += delta
 		surface_renderer.set_transition_progress(avg_transition_elapsed / maxf(0.05, avg_transition_duration))
@@ -587,12 +606,12 @@ func _process(delta: float) -> void:
 
 	var total_chars := engine.vm.message_buffer.length()
 	if avg_visible_chars < float(total_chars):
-		avg_visible_chars = minf(float(total_chars), avg_visible_chars + delta * config_state.get_typewriter_cps())
+		avg_visible_chars = minf(float(total_chars), avg_visible_chars + delta * _reveal_cps())
 		avg_dirty = true
 
 	# Native 4359B8 case 5 returns to dispatch as soon as painting finishes.
 	# Do not charge this frame's reveal time to the newly reached AUTO wait.
-	var completed_reveal := engine.vm.revealing_text and (avg_visible_chars >= float(total_chars) or avg_skip_mode)
+	var completed_reveal := engine.vm.revealing_text and (avg_visible_chars >= float(total_chars) or _skip_unprotected())
 	if completed_reveal:
 		_finish_text_reveal()
 	avg_anim_accum += delta
@@ -1095,6 +1114,8 @@ func advance_or_confirm() -> void:
 		_render_current_state()
 		return
 	if engine.vm.revealing_text:
+		if engine.vm.dispatch_override: # 4359B8 ignores the transient advance flag.
+			return
 		# A reveal press cannot also consume the ensuing 0x49.
 		_finish_text_reveal()
 		_render_current_state()
@@ -1267,6 +1288,10 @@ func _on_vm_dialogue(_speaker: String, text: String) -> void:
 	# Positioning redraws existing rows immediately; reveal only the appended run.
 	avg_visible_chars = float(maxi(0, engine.vm.message_buffer.length() - text.length())) if engine.vm != null else 0.0
 	if engine.vm != null:
+		# 436178: skip already active at output starts an instant reveal,
+		# unlike skip pressed later. 427549 also handles a leading CP932 8179.
+		if engine.vm.dispatch_override and (avg_skip_mode or engine.vm.text_speed == 0 or text.begins_with("【")):
+			avg_visible_chars = float(engine.vm.message_buffer.length())
 		system_data.mark_line_read(engine.vm.script_id, maxi(0, engine.vm.dialogue_log.size() - 1))
 	avg_dirty = true
 
@@ -1296,6 +1321,8 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 
 
 func _on_vm_audio(cmd: String, args: Array) -> void:
+	if cmd in ["VOICE_PLAY", "SE_ONCE"] and _skip_unprotected(): # 43654C / 43670C
+		return
 	match cmd:
 		"BGM_PLAY":
 			if not args.is_empty():
@@ -1420,7 +1447,7 @@ func save_slot(slot_idx: int) -> Error:
 		"frames": vm.call_frames, "dormant": dormant, "vars": vm.vars,
 		"line_idx": vm.dialogue_log.size(),
 		"message_visible": vm.message_visible, "novel_mode": vm.novel_mode,
-		"place_label_id": vm.place_label_id,
+		"place_label_id": vm.place_label_id, "dispatch_override": vm.dispatch_override,
 	}
 	for key in HySaveFormat.CHANNEL_FIELDS:
 		extra[key] = vm.get(key)
@@ -1587,6 +1614,7 @@ func load_slot(slot_idx: int) -> bool:
 	vm.pc = parsed.pc
 	vm.message_visible = parsed.message_visible
 	vm.place_label_id = parsed.place_label_id
+	vm.dispatch_override = parsed.dispatch_override
 	vm.novel_mode = parsed.novel_mode
 	for key in parsed.channels:
 		vm.set(key, parsed.channels[key])

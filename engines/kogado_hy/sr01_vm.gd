@@ -50,6 +50,7 @@ var str_vars: Dictionary = {}
 # Runtime AVG state (mirrors SR.exe globals DAT_005e13b4..DAT_005ee874)
 var halted: bool = false
 var waiting_click: bool = false
+var dispatch_override: bool = false # SR10 +13E5, set by 4A until 49
 var revealing_text: bool = false # 4359B8 state 5; completion does not need input
 var waiting_choice: bool = false
 var waiting_rhythm: bool = false
@@ -184,6 +185,7 @@ func reset_execution(func_index: int = 0) -> void:
 	ret_reg = 0
 	halted = false
 	waiting_click = false
+	dispatch_override = false
 	revealing_text = false
 	waiting_choice = false
 	waiting_rhythm = false
@@ -637,6 +639,7 @@ func step() -> bool:
 				message_visible = show_message
 				visibility_yield = true
 		0x49:
+			dispatch_override = false # 4262C1 clears before calling 436A48
 			waiting_click = true
 		0x45:
 			var speed := _pop()
@@ -656,7 +659,7 @@ func step() -> bool:
 			var ms := _pop()
 			wait_timer_ms = maxi(0, ms)
 		0x4A:
-			var _v := _pop()
+			dispatch_override = _pop() != 0 # 4262E8
 		# Audio: the opcode groups follow SR.exe resource routing, not numeric order.
 		0x4B:
 			pending_voice_id = _pop()
