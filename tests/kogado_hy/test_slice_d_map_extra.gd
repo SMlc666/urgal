@@ -32,10 +32,13 @@ func _initialize() -> void:
 	# 2. TAlbumMenu: Title BtnAlbum (80,122) -> Page 2 -> View CG -> Close CG -> Exit
 	assert(player.handle_logical_click(Vector2i(80, 122), MOUSE_BUTTON_LEFT) == "open_album" and player.app_state == KogadoHyMainPlayer.AppState.ALBUM_MENU, "Title BtnAlbum failed")
 	assert(player.handle_logical_click(Vector2i(350, 54), MOUSE_BUTTON_LEFT) == "album_page_1" and player.album_page == 1, "AlbumP2 click failed")
-	assert(player.handle_logical_click(Vector2i(90, 110), MOUSE_BUTTON_LEFT) == "album_view_20" and player.album_viewing_cg == 20, "Album thumbnail click failed")
+	assert(player.handle_logical_click(Vector2i(90, 110), MOUSE_BUTTON_LEFT).is_empty(), "Fresh page 2 slot must be locked")
+	var album_row := player.extra_ui_renderer.get_album_cg_variants(20)
+	assert(not album_row.is_empty() and player.system_data.unlock_cg(album_row[0] - 500), "Stage the actual first CG in slot 20")
+	assert(player.handle_logical_click(Vector2i(90, 110), MOUSE_BUTTON_LEFT) == "album_view_20" and player.album_viewing_cg == 20, "Unlocked Album thumbnail click failed")
 	assert(player.handle_logical_click(Vector2i(320, 240), MOUSE_BUTTON_RIGHT) == "album_close_cg" and player.album_viewing_cg == -1, "PicturePanel close failed")
 	assert(player.handle_logical_click(Vector2i(495, 440), MOUSE_BUTTON_LEFT) == "album_exit" and player.app_state == KogadoHyMainPlayer.AppState.TITLE, "AlbumBtnExit failed")
-	print("[PASS] 2. TAlbumMenu (AlbumBG1/2 + 41 AlbumEv thumbnails + 640x480 PicturePanel) verified")
+	print("[PASS] 2. TAlbumMenu (AlbumBG1/2 + authored CG rows + 640x480 PicturePanel) verified")
 
 	# 3. TMusicSelMenu: a fresh title hides BtnMusic until SRSys flag 0x3C.
 	player.system_data.set_global_flag(0x3C, false)
