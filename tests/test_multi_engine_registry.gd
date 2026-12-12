@@ -3,18 +3,38 @@ extends SceneTree
 func _initialize() -> void:
 	print("=== Urgal Multi-Engine Registry & Auto-Detection Test ===")
 	var sr_dir := OS.get_environment("URGAL_SR_DIR")
-	assert(sr_dir != "", "Set URGAL_SR_DIR to Symphonic Rain SR directory")
+	var synthetic_hy := sr_dir.is_empty()
+	if synthetic_hy:
+		# Detection only: no original assets or archive bodies required.
+		sr_dir = OS.get_cache_dir().path_join("urgal_mock_hy_%d" % OS.get_process_id())
+		var err := DirAccess.make_dir_recursive_absolute(sr_dir.path_join("Song"))
+		if err != OK:
+			push_error("Unable to create synthetic Hy probe fixture: %s" % error_string(err))
+			quit(1)
+			return
+		for archive_name in ["Script.pak", "SR.pak"]:
+			var header := FileAccess.open(sr_dir.path_join(archive_name), FileAccess.WRITE)
+			if header == null:
+				push_error("Unable to write synthetic Hy probe archive header")
+				quit(1)
+				return
+			header.store_string("HyPack")
+			header.close()
 
 	var reg := UrgalEngineRegistry.new()
 	reg.register_engine("kogado_hy", func() -> UrgalEngine: return UrgalKogadoHyEngine.new())
 	reg.register_engine("entis_gls", func() -> UrgalEngine: return UrgalEntisGlsEngine.new())
 	assert(reg.list_engine_ids().size() == 2, "Expected 2 registered engines")
 
-	# 1. Detect real Symphonic Rain directory -> kogado_hy (confidence 1.0)
+	# 1. Detect synthetic or original Symphonic Rain directory -> kogado_hy (confidence 1.0)
 	var det_hy := reg.detect_game(sr_dir)
 	assert(bool(det_hy["matched"]) and String(det_hy["engine_id"]) == "kogado_hy", "Failed to auto-detect kogado_hy")
 	assert(float(det_hy["confidence"]) >= 0.99, "Unexpected kogado_hy confidence")
-	print("[PASS] Auto-detected Symphonic Rain -> engine='%s' (conf=%.2f)" % [det_hy["engine_id"], det_hy["confidence"]])
+	print("[PASS] Auto-detected Symphonic Rain (%s) -> engine='%s' (conf=%.2f)" % [
+		"synthetic headers" if synthetic_hy else "original", det_hy["engine_id"], det_hy["confidence"]])
+	if synthetic_hy:
+		for leaf in ["Script.pak", "SR.pak", "Song", ""]:
+			DirAccess.remove_absolute(sr_dir.path_join(leaf) if not leaf.is_empty() else sr_dir)
 
 	# 2. Detect mock EntisGLS directory (*.noa + *.csx) -> entis_gls (confidence 1.0)
 	var mock_entis := OS.get_cache_dir() + "/urgal_mock_entis_game"
