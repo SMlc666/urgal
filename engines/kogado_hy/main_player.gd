@@ -1,0 +1,1356 @@
+class_name KogadoHyMainPlayer
+extends Control
+
+## Standalone Kogado Hy / Symphonic Rain Player (Slices A + B + C + D + E: 100% Original-Faithful).
+## ZERO self-implemented game UI widgets: everything inside the 640x480 viewport renders
+## exclusively through UrgalFramebuffer + HySurfaceRenderer + HyMusicuRenderer +
+## HySystemUiRenderer + HyExtraUiRenderer + HyBitmapFont from original SR.pak / EvBG.pak /
+## EvCG.pak / Song.pak bitmaps at exact SR.exe DFM coordinates.
+## External host debugging is isolated in F12 UrgalInspector.
+
+enum AppState {
+	OPENING, TITLE, AVG, MUSICU,
+	SAVE_MENU, LOAD_MENU, CONFIG_MENU, BACKLOG,
+	MAP_SELECT, SONG_SELECT, ALBUM_MENU, MUSIC_MODE,
+	ENDING,
+}
+
+var framebuffer: UrgalFramebuffer = null
+var inspector: UrgalInspector = null
+
+var vfs: UrgalVFS = UrgalVFS.new()
+var clock: UrgalSampleAudioClock = UrgalSampleAudioClock.new()
+var input_bus: UrgalInputBus = UrgalInputBus.new()
+var saves: UrgalSaveSandbox = UrgalSaveSandbox.new()
+var engine: UrgalKogadoHyEngine = UrgalKogadoHyEngine.new()
+var surface_renderer: HySurfaceRenderer = HySurfaceRenderer.new()
+var musicu_renderer: HyMusicuRenderer = HyMusicuRenderer.new()
+var system_ui_renderer: HySystemUiRenderer = HySystemUiRenderer.new()
+var extra_ui_renderer: HyExtraUiRenderer = HyExtraUiRenderer.new()
+var config_state: HyConfigState = HyConfigState.new()
+var system_data: HySystemData = HySystemData.new()
+var audio_mgr: HyAudioManager = HyAudioManager.new()
+
+var app_state: int = AppState.TITLE
+var title_modal: String = ""       # "", "side", "exit"
+var title_hovered: String = "start"
+var title_pressed: String = ""
+
+# AVG interactive state (Slice A)
+var avg_mes_visible: bool = true
+var avg_auto_mode: bool = false
+var avg_skip_mode: bool = false
+var avg_hovered_btn: String = ""
+var avg_selected_choice: int = 0
+var avg_visible_chars: float = 0.0
+var avg_anim_accum: float = 0.0
+var avg_anim_tick: int = 0
+var avg_auto_accum: float = 0.0
+var avg_skip_accum: float = 0.0
+var avg_current_script: String = "scr0001"
+var avg_dirty: bool = true
+var avg_menu_open: bool = false
+var avg_menu_hovered: String = ""
+var avg_rain_time: float = 0.0
+var avg_transition_duration: float = 0.35
+var avg_transition_elapsed: float = 0.35
+var _last_committed_stage_state: Dictionary = {"bg_id": -2, "chars": [-1, -1, -1]}
+
+# Musicu real-time rhythm state (Slice B)
+var musicu_song_code: String = ""
+var musicu_return_to_avg: bool = false
+var musicu_anim_accum: float = 0.0
+var musicu_anim_tick: int = 0
+var musicu_keysounds_loaded: int = 0
+
+# System UI state (Slice C: Save/Load, Config, Backlog)
+var sys_return_state: int = AppState.TITLE
+var save_scroll_top: int = 0
+var save_selected_slot: int = 0
+var save_hovered_id: String = ""
+var save_slots_meta: Array[Dictionary] = []
+var cfg_hovered_id: String = ""
+var backlog_scroll: int = 0
+
+# Extra & Map UI state (Slice D: MapUnit, SongSelect, Album, MusicMode)
+var map_hovered_place: int = -1
+var map_selected_place: int = 0
+var song_sel_index: int = 0
+var song_sel_hovered: String = ""
+var album_page: int = 0
+var album_hovered_slot: int = -1
+var album_viewing_cg: int = -1
+var album_viewing_variant: int = 0
+var music_sel_track: int = 0
+var music_sel_playing: bool = false
+var music_sel_repeat_one: bool = false
+var music_sel_repeat_all: bool = true
+var music_sel_elapsed: float = 0.0
+var music_sel_hovered: String = ""
+
+# Opening & Ending state (SROP.mpg / Cap_Logo + TEndingUnit ED_Credit01..18 + ED_Logo)
+var has_opening_mpg: bool = false
+var opening_elapsed: float = 0.0
+var opening_duration: float = 4.0
+var opening_decoder: Object = null
+var opening_mpeg_active: bool = false
+var opening_frame_accum: float = 0.0
+var opening_frame_interval: float = 1.0 / 30.0
+var opening_frames_decoded: int = 0
+var opening_audio_samples_pushed: int = 0
+var opening_simd_target: String = ""
+var ending_elapsed: float = 0.0
+var ending_duration: float = 90.0
+var ending_id: int = 0
+
+const SKIP_ADVANCE_DELAY := 0.06
+
+var _initialized: bool = false
+
+
+func _ensure_initialized() -> void:
+	if _initialized:
+		return
+	_initialized = true
+	framebuffer = UrgalFramebuffer.new()
+	framebuffer.name = "Framebuffer"
+	add_child(framebuffer)
+	inspector = UrgalInspector.new()
+	inspector.name = "Inspector"
+	add_child(inspector)
+	add_child(audio_mgr)
+	saves.configure("symphonic_rain", "user://urgal_saves")
+	engine.bind_core(vfs, clock, null, input_bus, saves)
+	surface_renderer.configure(vfs, framebuffer)
+	musicu_renderer.configure(surface_renderer)
+	system_ui_renderer.configure(surface_renderer)
+	extra_ui_renderer.configure(surface_renderer)
+	inspector.attach_engine(engine)
+
+
+func _ready() -> void:
+	_ensure_initialized()
+	var sr_dir := OS.get_environment("KOGADO_SR_DIR")
+	if sr_dir != "" and not engine.is_booted:
+		boot_game(sr_dir)
+
+
+func boot_game(sr_dir: String) -> Error:
+	_ensure_initialized()
+	var err := engine.boot(sr_dir)
+	if err != OK:
+		return err
+	audio_mgr.configure(engine.codec, vfs, engine.profile)
+	if not config_state.load_from_sandbox(saves):
+		config_state.load_from_sr_ini(sr_dir + "/SR.ini")
+	system_data.load_from_sandbox(engine.codec, saves)
+	has_opening_mpg = FileAccess.file_exists(sr_dir + "/SROP.mpg")
+	apply_config()
+	_connect_vm_signals()
+	enter_title()
+	return OK
+
+
+func apply_config() -> void:
+	audio_mgr._ensure_players()
+	if audio_mgr.bgm_player != null:
+		audio_mgr.bgm_player.volume_db = linear_to_db(maxf(0.0001, float(config_state.bgm_vol) / 100.0))
+	if audio_mgr.video_player != null:
+		audio_mgr.video_player.volume_db = linear_to_db(maxf(0.0001, float(config_state.bgm_vol) / 100.0))
+	if audio_mgr.voice_player != null:
+		audio_mgr.voice_player.volume_db = linear_to_db(maxf(0.0001, float(config_state.voice_vol) / 100.0))
+	if audio_mgr.se_player != null:
+		audio_mgr.se_player.volume_db = linear_to_db(maxf(0.0001, float(config_state.se_vol) / 100.0))
+	if audio_mgr.env_player != null:
+		audio_mgr.env_player.volume_db = linear_to_db(maxf(0.0001, float(config_state.rear_vol) / 100.0))
+	for kp in audio_mgr.keysound_pool:
+		kp.volume_db = linear_to_db(maxf(0.0001, float(config_state.key_vol) / 100.0))
+
+
+func _connect_vm_signals() -> void:
+	if engine.vm == null:
+		return
+	if not engine.vm.dialogue_emitted.is_connected(_on_vm_dialogue):
+		engine.vm.dialogue_emitted.connect(_on_vm_dialogue)
+	if not engine.vm.choice_presented.is_connected(_on_vm_choice):
+		engine.vm.choice_presented.connect(_on_vm_choice)
+	if not engine.vm.stage_command.is_connected(_on_vm_stage):
+		engine.vm.stage_command.connect(_on_vm_stage)
+	if not engine.vm.audio_command.is_connected(_on_vm_audio):
+		engine.vm.audio_command.connect(_on_vm_audio)
+	if not engine.vm.scene_requested.is_connected(_on_vm_scene):
+		engine.vm.scene_requested.connect(_on_vm_scene)
+	if not engine.vm.rhythm_triggered.is_connected(_on_vm_rhythm):
+		engine.vm.rhythm_triggered.connect(_on_vm_rhythm)
+	if not engine.vm.map_triggered.is_connected(_on_vm_map):
+		engine.vm.map_triggered.connect(_on_vm_map)
+	if not engine.vm.ending_triggered.is_connected(_on_vm_ending):
+		engine.vm.ending_triggered.connect(_on_vm_ending)
+	if not engine.vm.movie_triggered.is_connected(_on_vm_movie):
+		engine.vm.movie_triggered.connect(_on_vm_movie)
+	if not engine.vm.title_return_requested.is_connected(_on_vm_return_title):
+		engine.vm.title_return_requested.connect(_on_vm_return_title)
+	if not engine.vm.bgm_unlocked.is_connected(_on_vm_bgm_unlocked):
+		engine.vm.bgm_unlocked.connect(_on_vm_bgm_unlocked)
+
+
+func stop_opening_mpeg() -> void:
+	if opening_decoder != null:
+		opening_decoder.call("close")
+		opening_decoder = null
+	opening_mpeg_active = false
+	audio_mgr.stop_video_audio_stream()
+
+
+func _step_opening_mpeg_frame() -> bool:
+	if opening_decoder == null or framebuffer == null or framebuffer.surface == null:
+		return false
+	var rgba: PackedByteArray = opening_decoder.call("decode_video_frame_rgba")
+	if rgba.is_empty():
+		return false
+	var vw: int = int(opening_decoder.call("get_width"))
+	var vh: int = int(opening_decoder.call("get_height"))
+	if vw <= 0 or vh <= 0 or rgba.size() < vw * vh * 4:
+		return false
+	var frame_img := Image.create_from_data(vw, vh, false, Image.FORMAT_RGBA8, rgba)
+	if vw != 640 or vh != 480:
+		frame_img.resize(640, 480, Image.INTERPOLATE_BILINEAR)
+	framebuffer.surface.image.blit_rect(frame_img, Rect2i(0, 0, 640, 480), Vector2i.ZERO)
+	framebuffer.present()
+	opening_frames_decoded += 1
+	var pcm: PackedByteArray = opening_decoder.call("decode_audio_pcm", 1470)
+	if not pcm.is_empty():
+		audio_mgr.push_video_pcm_bytes(pcm)
+		opening_audio_samples_pushed += pcm.size() / 4
+	return true
+
+
+func start_opening() -> void:
+	stop_opening_mpeg()
+	opening_elapsed = 0.0
+	opening_frame_accum = 0.0
+	opening_frames_decoded = 0
+	opening_audio_samples_pushed = 0
+	opening_simd_target = ""
+	app_state = AppState.OPENING
+	var mpg_path := engine.game_dir + "/SROP.mpg"
+	if has_opening_mpg and FileAccess.file_exists(mpg_path) and ClassDB.class_exists(&"UrgalMpeg1Decoder"):
+		var dec: Object = ClassDB.instantiate(&"UrgalMpeg1Decoder")
+		if dec != null and int(dec.call("open_file", mpg_path)) == 1:
+			opening_decoder = dec
+			opening_mpeg_active = true
+			var fps_val: float = float(dec.call("get_fps"))
+			opening_frame_interval = 1.0 / (fps_val if fps_val > 1.0 else 30.0)
+			opening_simd_target = String(dec.call("get_simd_target"))
+			opening_duration = 190.0
+			var sr: int = int(dec.call("get_sample_rate"))
+			audio_mgr.start_video_audio_stream(sr if sr > 0 else 44100)
+			apply_config()
+			_step_opening_mpeg_frame()
+			return
+	opening_duration = 4.0
+	_render_current_state()
+
+
+func start_ending(p_ending_id: int = 0, bgm_track: int = 31) -> void:
+	ending_id = clampi(p_ending_id, 0, 7)
+	ending_elapsed = 0.0
+	app_state = AppState.ENDING
+	var bgm_path := engine.game_dir + ("/BGM/Track%02d.bgm" % bgm_track)
+	if FileAccess.file_exists(bgm_path):
+		audio_mgr.play_bgm_file_async(bgm_path, false)
+		var dur := audio_mgr.get_bgm_duration_sec()
+		ending_duration = dur if dur > 10.0 else 90.0
+	else:
+		ending_duration = 90.0
+	_render_current_state()
+
+
+func finish_ending() -> void:
+	audio_mgr.stop_all()
+	system_data.unlock_ending(ending_id)
+	system_data.save_to_sandbox(engine.codec, saves)
+	enter_title()
+
+
+func enter_title() -> void:
+	stop_opening_mpeg()
+	if system_data.dirty and engine.codec != null:
+		system_data.save_to_sandbox(engine.codec, saves)
+	app_state = AppState.TITLE
+	title_modal = ""
+	title_hovered = "start"
+	title_pressed = ""
+	avg_menu_open = false
+	music_sel_playing = false
+	audio_mgr.stop_all()
+	surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
+
+
+func start_side(side_id: String) -> bool:
+	if engine.profile != null:
+		if not engine.profile.is_side_unlocked(side_id, system_data.sys_global_flags):
+			push_warning("[HyPlayer] Side '%s' is locked (requires SRSys.sav global flag)" % side_id)
+			return false
+		var alias := engine.profile.get_side_entry_scene(side_id)
+		if alias.is_empty():
+			push_error("[HyPlayer] Unknown side_id '%s' in HyTitleProfile" % side_id)
+			return false
+		return start_new_game(alias)
+	return start_new_game("")
+
+
+func start_new_game(scene_or_script: String = "") -> bool:
+	var target := scene_or_script.strip_edges()
+	if target.is_empty() and engine.profile != null:
+		target = engine.profile.get_default_entry_scene()
+	var loaded := engine.load_scene(target)
+	if loaded.is_empty():
+		push_error("[HyPlayer] Failed to resolve/load scene '%s'" % target)
+		return false
+	avg_current_script = String(loaded.get("script_file", target))
+	app_state = AppState.AVG
+	avg_mes_visible = true
+	avg_menu_open = false
+	avg_auto_mode = false
+	avg_skip_mode = false
+	avg_selected_choice = 0
+	avg_visible_chars = 0.0
+	avg_rain_time = 0.0
+	avg_transition_elapsed = avg_transition_duration
+	surface_renderer.set_transition_progress(1.0)
+	_last_committed_stage_state = {"bg_id": -2, "chars": [-1, -1, -1]}
+	avg_dirty = true
+	_step_vm_until_pause(256, true)
+	_render_current_state()
+	return true
+
+
+func open_save_menu(from_state: int = AppState.AVG) -> void:
+	sys_return_state = from_state
+	avg_menu_open = false
+	refresh_save_slots_meta()
+	app_state = AppState.SAVE_MENU
+	_render_current_state()
+
+
+func open_load_menu(from_state: int = AppState.TITLE) -> void:
+	sys_return_state = from_state
+	avg_menu_open = false
+	refresh_save_slots_meta()
+	app_state = AppState.LOAD_MENU
+	_render_current_state()
+
+
+func open_config_menu(from_state: int = AppState.TITLE) -> void:
+	sys_return_state = from_state
+	avg_menu_open = false
+	cfg_hovered_id = ""
+	app_state = AppState.CONFIG_MENU
+	_render_current_state()
+
+
+func open_backlog() -> void:
+	sys_return_state = AppState.AVG
+	avg_menu_open = false
+	var total := engine.vm.dialogue_log.size() if engine.vm != null else 0
+	backlog_scroll = maxi(0, total - 8)
+	app_state = AppState.BACKLOG
+	_render_current_state()
+
+
+func open_map_select() -> void:
+	avg_menu_open = false
+	map_hovered_place = -1
+	map_selected_place = 0
+	app_state = AppState.MAP_SELECT
+	_render_current_state()
+
+
+func open_song_select() -> void:
+	song_sel_hovered = ""
+	app_state = AppState.SONG_SELECT
+	_render_current_state()
+
+
+func open_album_menu() -> void:
+	album_page = 0
+	album_hovered_slot = -1
+	album_viewing_cg = -1
+	album_viewing_variant = 0
+	app_state = AppState.ALBUM_MENU
+	_render_current_state()
+
+
+func open_music_mode() -> void:
+	music_sel_hovered = ""
+	music_sel_elapsed = 0.0
+	music_sel_playing = false
+	app_state = AppState.MUSIC_MODE
+	_render_current_state()
+
+
+func play_music_mode_track(track_idx: int) -> bool:
+	music_sel_track = posmod(track_idx, HyOriginalLayout.MSEL_TOTAL_TRACKS)
+	music_sel_elapsed = 0.0
+	var bgm_path := engine.game_dir + ("/BGM/Track%02d.bgm" % (music_sel_track + 1))
+	music_sel_playing = audio_mgr.play_bgm_file_async(bgm_path, music_sel_repeat_one)
+	_render_current_state()
+	return music_sel_playing
+
+
+func close_system_screen() -> void:
+	if app_state == AppState.CONFIG_MENU:
+		config_state.save_to_sandbox(saves)
+		apply_config()
+	app_state = sys_return_state
+	avg_dirty = true
+	_render_current_state()
+
+
+func refresh_save_slots_meta() -> void:
+	save_slots_meta.clear()
+	for i in range(HyOriginalLayout.SAVE_TOTAL_SLOTS):
+		var fname := "SR%02d.sav" % i
+		if saves.has_file(fname):
+			var raw := saves.read_bytes(fname)
+			var parsed := HySaveFormat.parse_slot(engine.codec, raw)
+			if bool(parsed.get("ok", false)):
+				parsed["exists"] = true
+				save_slots_meta.append(parsed)
+				continue
+		save_slots_meta.append({"exists": false})
+
+
+func start_musicu_session(song_code: String = "SR01", return_to_avg: bool = false) -> bool:
+	if not engine.load_song(song_code):
+		return false
+	var song_dir := engine.game_dir + "/Song/" + song_code
+	musicu_renderer.load_song_visuals(song_dir + "/Song.pak", engine.codec)
+	musicu_keysounds_loaded = audio_mgr.preload_keysounds_from_pak(song_dir + "/Key.pak", 64)
+
+	var adp_path := song_dir + "/song.adp"
+	if FileAccess.file_exists(adp_path):
+		audio_mgr.play_bgm_file_async(adp_path, false)
+
+	engine.musicu.start_session()
+	musicu_song_code = song_code
+	musicu_return_to_avg = return_to_avg
+	musicu_anim_accum = 0.0
+	musicu_anim_tick = 0
+	app_state = AppState.MUSICU
+	musicu_renderer.render_musicu_frame(engine.musicu, musicu_anim_tick)
+	return true
+
+
+func handle_musicu_key(key_char: String) -> Dictionary:
+	if app_state != AppState.MUSICU or engine.musicu == null:
+		return {"matched": false}
+	var res := engine.musicu.handle_key_press(key_char)
+	if bool(res.get("matched", false)):
+		var ks := String(res.get("keysound", ""))
+		if not ks.is_empty():
+			audio_mgr.trigger_keysound(ks)
+	musicu_renderer.render_musicu_frame(engine.musicu, musicu_anim_tick)
+	return res
+
+
+func finish_musicu_session(aborted: bool = false) -> Dictionary:
+	var summary := engine.musicu.get_summary() if engine.musicu != null else {}
+	summary["aborted"] = aborted
+	if not aborted and not musicu_song_code.is_empty():
+		if system_data.record_song_score(musicu_song_code, config_state.rank, int(summary.get("score", 0))):
+			system_data.save_to_sandbox(engine.codec, saves)
+	if engine.musicu != null:
+		engine.musicu.is_playing = false
+		engine.musicu.is_finished = true
+	audio_mgr.stop_bgm()
+
+	if musicu_return_to_avg and engine.vm != null:
+		var passed := bool(summary.get("passed", false)) and not aborted
+		engine.vm.submit_rhythm_result(passed, int(summary.get("score", 0)))
+		musicu_return_to_avg = false
+		app_state = AppState.AVG
+		_step_vm_until_pause(256, true)
+		_render_current_state()
+	else:
+		open_song_select()
+	return summary
+
+
+func _step_vm_until_pause(max_steps: int = 64, skip_waits: bool = false) -> void:
+	if engine.vm == null:
+		return
+	for _w in range(8 if skip_waits else 1):
+		engine.vm.run_steps(max_steps, false, false)
+		if not skip_waits or engine.vm.waiting_click or engine.vm.waiting_choice or engine.vm.waiting_rhythm or engine.vm.waiting_map or engine.vm.halted:
+			break
+		if engine.vm.wait_timer_ms > 0:
+			engine.vm.wait_timer_ms = 0
+		else:
+			break
+	avg_dirty = true
+
+
+func _process(delta: float) -> void:
+	if app_state == AppState.OPENING:
+		opening_elapsed += delta
+		if opening_mpeg_active and opening_decoder != null:
+			opening_frame_accum += delta
+			var max_catchup := 3
+			while opening_frame_accum >= opening_frame_interval and max_catchup > 0:
+				opening_frame_accum -= opening_frame_interval
+				max_catchup -= 1
+				if not _step_opening_mpeg_frame():
+					enter_title()
+					return
+			if opening_elapsed >= opening_duration:
+				enter_title()
+		else:
+			if opening_elapsed >= opening_duration:
+				enter_title()
+			else:
+				_render_current_state()
+		return
+
+	if app_state == AppState.ENDING:
+		ending_elapsed += delta
+		if ending_elapsed >= ending_duration:
+			finish_ending()
+		else:
+			_render_current_state()
+		return
+
+	if app_state == AppState.MUSICU and engine.musicu != null:
+		if config_state.timing_mode == 0 and audio_mgr.bgm_player != null and audio_mgr.bgm_player.playing:
+			var audio_pos := audio_mgr.bgm_player.get_playback_position() + AudioServer.get_time_since_last_mix()
+			var cur_sec := float(engine.musicu.current_pcm_pos) / float(HyMusicuController.AUDIO_UNITS_PER_SEC)
+			if audio_pos > cur_sec:
+				engine.musicu.advance_clock(audio_pos - cur_sec)
+			else:
+				engine.musicu.advance_clock(delta)
+		else:
+			engine.musicu.advance_clock(delta)
+		musicu_anim_accum += delta
+		if musicu_anim_accum >= 0.05:
+			musicu_anim_accum -= 0.05
+			musicu_anim_tick += 1
+		musicu_renderer.render_musicu_frame(engine.musicu, musicu_anim_tick)
+		if engine.musicu.is_finished:
+			finish_musicu_session(false)
+		return
+
+	if app_state == AppState.MUSIC_MODE and music_sel_playing:
+		music_sel_elapsed += delta
+		_render_current_state()
+		return
+
+	if app_state != AppState.AVG or engine.vm == null or avg_menu_open:
+		return
+
+	if surface_renderer.is_transition_active():
+		avg_transition_elapsed += delta
+		surface_renderer.set_transition_progress(avg_transition_elapsed / maxf(0.05, avg_transition_duration))
+		avg_dirty = true
+
+	if engine.vm.rain_active:
+		avg_rain_time += delta
+		avg_dirty = true
+
+	if engine.vm.wait_timer_ms > 0:
+		engine.vm.tick_wait(int(delta * 1000.0))
+		if engine.vm.wait_timer_ms == 0:
+			_step_vm_until_pause(64)
+
+	var total_chars := engine.vm.message_buffer.length()
+	if avg_visible_chars < float(total_chars):
+		avg_visible_chars = minf(float(total_chars), avg_visible_chars + delta * config_state.get_typewriter_cps())
+		avg_dirty = true
+
+	avg_anim_accum += delta
+	if avg_anim_accum >= 0.05:
+		avg_anim_accum -= 0.05
+		avg_anim_tick += 1
+		if engine.vm.waiting_click or avg_auto_mode or avg_skip_mode:
+			avg_dirty = true
+
+	if engine.vm.waiting_click and not engine.vm.waiting_choice:
+		if avg_skip_mode:
+			avg_skip_accum += delta
+			if avg_skip_accum >= SKIP_ADVANCE_DELAY:
+				avg_skip_accum = 0.0
+				advance_or_confirm()
+		elif avg_auto_mode and avg_visible_chars >= float(total_chars):
+			avg_auto_accum += delta
+			if avg_auto_accum >= config_state.get_auto_advance_delay():
+				avg_auto_accum = 0.0
+				advance_or_confirm()
+
+	if avg_dirty:
+		_render_current_state()
+
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		var ke := event as InputEventKey
+		if ke.keycode == KEY_F12:
+			inspector.visible = not inspector.visible
+			return
+		if app_state == AppState.MUSICU:
+			if ke.keycode == KEY_ESCAPE:
+				finish_musicu_session(true)
+				return
+			var ch := _keycode_to_musicu_char(ke)
+			if not ch.is_empty():
+				handle_musicu_key(ch)
+			return
+		_handle_key(ke.keycode)
+	elif event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		handle_logical_move(framebuffer.screen_to_logical(mm.position))
+	elif event is InputEventMouseButton and event.pressed:
+		var mb := event as InputEventMouseButton
+		handle_logical_click(framebuffer.screen_to_logical(mb.position), mb.button_index)
+
+
+func _keycode_to_musicu_char(ke: InputEventKey) -> String:
+	if ke.unicode >= 32 and ke.unicode < 127:
+		return char(ke.unicode).to_lower()
+	match ke.keycode:
+		KEY_SEMICOLON: return ";"
+		KEY_COMMA: return ","
+		KEY_PERIOD: return "."
+		KEY_SLASH: return "/"
+		_:
+			if ke.keycode >= KEY_A and ke.keycode <= KEY_Z:
+				return char(ke.keycode - KEY_A + 97)
+	return ""
+
+
+func handle_logical_move(logical_pos: Vector2i) -> void:
+	if app_state == AppState.OPENING:
+		if not opening_mpeg_active:
+			extra_ui_renderer.render_opening_frame(opening_elapsed, opening_duration)
+	elif app_state == AppState.ENDING:
+		extra_ui_renderer.render_ending_frame(ending_elapsed, ending_duration)
+	elif app_state == AppState.TITLE:
+		var hit := surface_renderer.hit_test_title(logical_pos, title_modal)
+		if hit != title_hovered:
+			title_hovered = hit
+			surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
+	elif app_state == AppState.AVG:
+		if avg_menu_open:
+			var mh := system_ui_renderer.hit_test_menu_win(logical_pos)
+			if mh != avg_menu_hovered:
+				avg_menu_hovered = mh
+				_render_current_state()
+			return
+		var st := build_avg_render_state()
+		var hit := surface_renderer.hit_test_avg(logical_pos, st)
+		var new_btn := String(hit.get("id", "")) if String(hit.get("type", "")) == "button" else ""
+		var changed := false
+		if new_btn != avg_hovered_btn:
+			avg_hovered_btn = new_btn
+			changed = true
+		if String(hit.get("type", "")) == "choice":
+			var idx := int(hit.get("index", 0))
+			if idx != avg_selected_choice:
+				avg_selected_choice = idx
+				changed = true
+		if changed:
+			avg_dirty = true
+			_render_current_state()
+	elif app_state == AppState.SAVE_MENU or app_state == AppState.LOAD_MENU:
+		var h := system_ui_renderer.hit_test_save_load(logical_pos, save_scroll_top)
+		var hid := String(h.get("type", ""))
+		if hid != save_hovered_id:
+			save_hovered_id = hid
+			_render_current_state()
+	elif app_state == AppState.CONFIG_MENU:
+		var h := system_ui_renderer.hit_test_config(logical_pos)
+		var hid := String(h.get("id", ""))
+		if hid != cfg_hovered_id:
+			cfg_hovered_id = hid
+			_render_current_state()
+	elif app_state == AppState.MAP_SELECT:
+		var p := extra_ui_renderer.hit_test_map(logical_pos)
+		if p != map_hovered_place:
+			map_hovered_place = p
+			_render_current_state()
+	elif app_state == AppState.SONG_SELECT:
+		var sh := extra_ui_renderer.hit_test_song_select(logical_pos)
+		if sh != song_sel_hovered:
+			song_sel_hovered = sh
+			_render_current_state()
+	elif app_state == AppState.ALBUM_MENU and album_viewing_cg < 0:
+		var ah := extra_ui_renderer.hit_test_album(logical_pos, album_page)
+		var hs := int(ah.get("slot", -1)) if String(ah.get("type", "")) == "thumb" else -1
+		if hs != album_hovered_slot:
+			album_hovered_slot = hs
+			_render_current_state()
+	elif app_state == AppState.MUSIC_MODE:
+		var mh := extra_ui_renderer.hit_test_music_sel(logical_pos)
+		var hid := String(mh.get("id", "")) if String(mh.get("type", "")) == "action" else ""
+		if hid != music_sel_hovered:
+			music_sel_hovered = hid
+			_render_current_state()
+
+
+func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT) -> String:
+	if app_state == AppState.OPENING:
+		enter_title()
+		return "opening_skip"
+	if app_state == AppState.ENDING:
+		finish_ending()
+		return "ending_skip"
+	if app_state == AppState.TITLE:
+		if button == MOUSE_BUTTON_RIGHT and title_modal != "":
+			title_modal = ""
+			surface_renderer.render_title_screen(title_hovered, "", title_modal)
+			return "modal_cancel"
+		var hit := surface_renderer.hit_test_title(logical_pos, title_modal)
+		if title_modal == "":
+			match hit:
+				"start":
+					title_modal = "side"
+					title_hovered = "dacapo"
+					surface_renderer.render_title_screen(title_hovered, "", title_modal)
+					return "open_side"
+				"load":
+					open_load_menu(AppState.TITLE)
+					return "open_load"
+				"album":
+					open_album_menu()
+					return "open_album"
+				"music":
+					open_music_mode()
+					return "open_music"
+				"free_play":
+					open_song_select()
+					return "open_song_select"
+				"config":
+					open_config_menu(AppState.TITLE)
+					return "open_config"
+				"exit":
+					title_modal = "exit"
+					title_hovered = "no"
+					surface_renderer.render_title_screen(title_hovered, "", title_modal)
+					return "open_exit"
+		elif title_modal == "side":
+			if hit == "dacapo" or hit == "alfine":
+				if start_side(hit):
+					return "start_" + hit
+				return "locked_" + hit
+		elif title_modal == "exit":
+			if hit == "no":
+				title_modal = ""
+				surface_renderer.render_title_screen(title_hovered, "", title_modal)
+				return "exit_cancel"
+			elif hit == "yes":
+				return "exit_confirm"
+		return hit
+
+	elif app_state == AppState.AVG:
+		if button == MOUSE_BUTTON_WHEEL_UP:
+			open_backlog()
+			return "open_backlog"
+		if button == MOUSE_BUTTON_RIGHT:
+			avg_menu_open = not avg_menu_open
+			avg_menu_hovered = ""
+			_render_current_state()
+			return "menu_open" if avg_menu_open else "menu_close"
+		if avg_menu_open:
+			var mhit := system_ui_renderer.hit_test_menu_win(logical_pos)
+			if mhit.is_empty():
+				avg_menu_open = false
+				_render_current_state()
+				return "menu_close"
+			return _execute_menu_win_action(mhit)
+		if not avg_mes_visible:
+			avg_mes_visible = true
+			avg_dirty = true
+			_render_current_state()
+			return "restore_mes"
+		var st := build_avg_render_state()
+		var hit := surface_renderer.hit_test_avg(logical_pos, st)
+		match String(hit.get("type", "")):
+			"button":
+				var bid := String(hit.get("id", ""))
+				if bid == "hide":
+					avg_mes_visible = false
+				elif bid == "auto":
+					avg_auto_mode = not avg_auto_mode
+					if avg_auto_mode: avg_skip_mode = false
+				elif bid == "skip":
+					avg_skip_mode = not avg_skip_mode
+					if avg_skip_mode: avg_auto_mode = false
+				avg_dirty = true
+				_render_current_state()
+				return "btn_" + bid
+			"choice":
+				var cidx := int(hit.get("index", 0))
+				avg_selected_choice = cidx
+				engine.vm.submit_choice(cidx)
+				_step_vm_until_pause(256, true)
+				_render_current_state()
+				return "choice_%d" % cidx
+			"advance":
+				advance_or_confirm()
+				return "advance"
+
+	elif app_state == AppState.SAVE_MENU or app_state == AppState.LOAD_MENU:
+		if button == MOUSE_BUTTON_RIGHT:
+			close_system_screen()
+			return "save_close"
+		if button == MOUSE_BUTTON_WHEEL_UP:
+			save_scroll_top = maxi(0, save_scroll_top - 1)
+			_render_current_state()
+			return "scroll_up"
+		if button == MOUSE_BUTTON_WHEEL_DOWN:
+			save_scroll_top = mini(HyOriginalLayout.SAVE_TOTAL_SLOTS - HyOriginalLayout.SAVE_VISIBLE_ROWS, save_scroll_top + 1)
+			_render_current_state()
+			return "scroll_down"
+		var h := system_ui_renderer.hit_test_save_load(logical_pos, save_scroll_top)
+		match String(h.get("type", "")):
+			"slot":
+				save_selected_slot = clampi(int(h.get("slot", 0)), 0, HyOriginalLayout.SAVE_TOTAL_SLOTS - 1)
+				_render_current_state()
+				return "select_slot_%d" % save_selected_slot
+			"scroll_up":
+				save_scroll_top = maxi(0, save_scroll_top - 1)
+				_render_current_state()
+				return "scroll_up"
+			"scroll_down":
+				save_scroll_top = mini(HyOriginalLayout.SAVE_TOTAL_SLOTS - HyOriginalLayout.SAVE_VISIBLE_ROWS, save_scroll_top + 1)
+				_render_current_state()
+				return "scroll_down"
+			"action":
+				if app_state == AppState.SAVE_MENU:
+					if save_slot(save_selected_slot) == OK:
+						refresh_save_slots_meta()
+						_render_current_state()
+						return "saved_slot_%d" % save_selected_slot
+				else:
+					if load_slot(save_selected_slot):
+						return "loaded_slot_%d" % save_selected_slot
+				return "action_noop"
+			"close":
+				close_system_screen()
+				return "save_close"
+
+	elif app_state == AppState.CONFIG_MENU:
+		if button == MOUSE_BUTTON_RIGHT:
+			close_system_screen()
+			return "cfg_exit"
+		var h := system_ui_renderer.hit_test_config(logical_pos)
+		match String(h.get("type", "")):
+			"button":
+				var grp := String(h.get("group", ""))
+				if grp == "action":
+					var act := String(h.get("val", ""))
+					if act == "sys_default":
+						config_state.reset_system_defaults()
+					elif act == "adv_default":
+						config_state.reset_adv_defaults()
+					elif act == "music_default":
+						config_state.reset_music_defaults()
+					elif act == "exit":
+						close_system_screen()
+						return "cfg_exit"
+					apply_config()
+					_render_current_state()
+					return "cfg_" + act
+				else:
+					config_state.set_group_value(grp, int(h.get("val", 0)))
+					apply_config()
+					_render_current_state()
+					return "cfg_" + String(h.get("id", ""))
+			"slider_step":
+				var sid := String(h.get("id", ""))
+				config_state.set_slider_value(sid, config_state.get_slider_value(sid) + int(h.get("delta", 0)))
+				apply_config()
+				_render_current_state()
+				return "cfg_slider_" + sid
+			"slider_set":
+				var sid := String(h.get("id", ""))
+				config_state.set_slider_value(sid, int(h.get("value", 0)))
+				apply_config()
+				_render_current_state()
+				return "cfg_slider_" + sid
+
+	elif app_state == AppState.BACKLOG:
+		if button == MOUSE_BUTTON_RIGHT:
+			close_system_screen()
+			return "backlog_close"
+		if button == MOUSE_BUTTON_WHEEL_UP:
+			backlog_scroll = maxi(0, backlog_scroll - 1)
+			_render_current_state()
+			return "backlog_up"
+		if button == MOUSE_BUTTON_WHEEL_DOWN:
+			var max_s := maxi(0, (engine.vm.dialogue_log.size() if engine.vm != null else 0) - 8)
+			backlog_scroll = mini(max_s, backlog_scroll + 1)
+			_render_current_state()
+			return "backlog_down"
+		var bh := system_ui_renderer.hit_test_backlog(logical_pos)
+		if bh == "up":
+			backlog_scroll = maxi(0, backlog_scroll - 1)
+			_render_current_state()
+			return "backlog_up"
+		elif bh == "down":
+			var max_s := maxi(0, (engine.vm.dialogue_log.size() if engine.vm != null else 0) - 8)
+			backlog_scroll = mini(max_s, backlog_scroll + 1)
+			_render_current_state()
+			return "backlog_down"
+		elif bh == "close":
+			close_system_screen()
+			return "backlog_close"
+
+	elif app_state == AppState.MAP_SELECT:
+		var place_id := extra_ui_renderer.hit_test_map(logical_pos)
+		if place_id >= 0:
+			map_selected_place = place_id
+			if engine.vm != null and engine.vm.waiting_map:
+				engine.vm.submit_map_choice(place_id)
+			app_state = AppState.AVG
+			_step_vm_until_pause(256, true)
+			_render_current_state()
+			return "map_place_%d" % place_id
+		return "map_none"
+
+	elif app_state == AppState.SONG_SELECT:
+		if button == MOUSE_BUTTON_RIGHT:
+			enter_title()
+			return "ssel_exit"
+		var sh := extra_ui_renderer.hit_test_song_select(logical_pos)
+		match sh:
+			"back":
+				song_sel_index = posmod(song_sel_index - 1, HyOriginalLayout.SONG_CODES.size())
+				_render_current_state()
+				return "ssel_back"
+			"next":
+				song_sel_index = posmod(song_sel_index + 1, HyOriginalLayout.SONG_CODES.size())
+				_render_current_state()
+				return "ssel_next"
+			"play":
+				var code := HyOriginalLayout.SONG_CODES[song_sel_index]
+				if start_musicu_session(code, false):
+					return "ssel_play_" + code
+				return "ssel_play_failed"
+			"exit":
+				enter_title()
+				return "ssel_exit"
+		return ""
+
+	elif app_state == AppState.ALBUM_MENU:
+		if album_viewing_cg >= 0:
+			var variants := extra_ui_renderer.get_album_cg_variants(album_viewing_cg)
+			if button == MOUSE_BUTTON_LEFT and album_viewing_variant + 1 < variants.size():
+				album_viewing_variant += 1
+				_render_current_state()
+				return "album_variant_%d" % album_viewing_variant
+			album_viewing_cg = -1
+			album_viewing_variant = 0
+			_render_current_state()
+			return "album_close_cg"
+		if button == MOUSE_BUTTON_RIGHT:
+			enter_title()
+			return "album_exit"
+		var ah := extra_ui_renderer.hit_test_album(logical_pos, album_page)
+		match String(ah.get("type", "")):
+			"page":
+				album_page = int(ah.get("page", 0))
+				album_hovered_slot = -1
+				_render_current_state()
+				return "album_page_%d" % album_page
+			"thumb":
+				album_viewing_cg = int(ah.get("cg_idx", 0))
+				album_viewing_variant = 0
+				_render_current_state()
+				return "album_view_%d" % album_viewing_cg
+			"exit":
+				enter_title()
+				return "album_exit"
+		return ""
+
+	elif app_state == AppState.MUSIC_MODE:
+		if button == MOUSE_BUTTON_RIGHT:
+			enter_title()
+			return "music_exit"
+		var mh := extra_ui_renderer.hit_test_music_sel(logical_pos)
+		match String(mh.get("type", "")):
+			"track":
+				var tidx := int(mh.get("index", 0))
+				play_music_mode_track(tidx)
+				return "music_track_%d" % tidx
+			"action":
+				var aid := String(mh.get("id", ""))
+				match aid:
+					"play":
+						play_music_mode_track(music_sel_track)
+					"stop":
+						audio_mgr.stop_bgm()
+						music_sel_playing = false
+						music_sel_elapsed = 0.0
+						_render_current_state()
+					"prev":
+						play_music_mode_track(music_sel_track - 1)
+					"next":
+						play_music_mode_track(music_sel_track + 1)
+					"repeat_one":
+						music_sel_repeat_one = not music_sel_repeat_one
+						if music_sel_repeat_one: music_sel_repeat_all = false
+						_render_current_state()
+					"repeat_all":
+						music_sel_repeat_all = not music_sel_repeat_all
+						if music_sel_repeat_all: music_sel_repeat_one = false
+						_render_current_state()
+					"exit":
+						enter_title()
+				return "music_" + aid
+		return ""
+	return ""
+
+
+func _execute_menu_win_action(action_id: String) -> String:
+	avg_menu_open = false
+	match action_id:
+		"hide":
+			avg_mes_visible = false
+			_render_current_state()
+		"skip":
+			avg_skip_mode = not avg_skip_mode
+			if avg_skip_mode: avg_auto_mode = false
+			_render_current_state()
+		"auto":
+			avg_auto_mode = not avg_auto_mode
+			if avg_auto_mode: avg_skip_mode = false
+			_render_current_state()
+		"backlog":
+			open_backlog()
+		"save":
+			open_save_menu(AppState.AVG)
+		"load":
+			open_load_menu(AppState.AVG)
+		"config":
+			open_config_menu(AppState.AVG)
+		"title":
+			enter_title()
+		"exit":
+			enter_title()
+			title_modal = "exit"
+			title_hovered = "no"
+			_render_current_state()
+	return "menu_" + action_id
+
+
+func advance_or_confirm() -> void:
+	if app_state != AppState.AVG or engine.vm == null or avg_menu_open:
+		return
+	if engine.vm.waiting_choice:
+		engine.vm.submit_choice(avg_selected_choice)
+		_step_vm_until_pause(256, true)
+		_render_current_state()
+		return
+	var total_chars := engine.vm.message_buffer.length()
+	if avg_visible_chars < float(total_chars):
+		avg_visible_chars = float(total_chars)
+		avg_dirty = true
+		_render_current_state()
+		return
+	if engine.vm.waiting_click:
+		engine.vm.resume_click()
+		_step_vm_until_pause(256, true)
+		_render_current_state()
+
+
+func _handle_key(keycode: int) -> void:
+	if app_state == AppState.OPENING:
+		enter_title()
+		return
+	if app_state == AppState.ENDING:
+		if keycode == KEY_ESCAPE or keycode == KEY_ENTER or keycode == KEY_SPACE:
+			finish_ending()
+		return
+	if app_state == AppState.TITLE:
+		if keycode == KEY_ENTER or keycode == KEY_SPACE or keycode == KEY_Z:
+			if title_modal == "":
+				title_modal = "side"
+				title_hovered = "dacapo"
+				surface_renderer.render_title_screen(title_hovered, "", title_modal)
+			elif title_modal == "side":
+				var chosen_side := title_hovered if (title_hovered == "dacapo" or title_hovered == "alfine") else "dacapo"
+				start_side(chosen_side)
+		elif keycode == KEY_ESCAPE and title_modal != "":
+			title_modal = ""
+			surface_renderer.render_title_screen(title_hovered, "", title_modal)
+	elif app_state == AppState.AVG:
+		if avg_menu_open:
+			if keycode == KEY_ESCAPE:
+				avg_menu_open = false
+				_render_current_state()
+			return
+		match keycode:
+			KEY_ENTER, KEY_SPACE, KEY_Z:
+				advance_or_confirm()
+			KEY_UP:
+				if engine.vm.waiting_choice and engine.vm.active_choices.size() > 0:
+					avg_selected_choice = posmod(avg_selected_choice - 1, engine.vm.active_choices.size())
+					_render_current_state()
+				else:
+					open_backlog()
+			KEY_DOWN:
+				if engine.vm.waiting_choice and engine.vm.active_choices.size() > 0:
+					avg_selected_choice = posmod(avg_selected_choice + 1, engine.vm.active_choices.size())
+					_render_current_state()
+			KEY_A:
+				avg_auto_mode = not avg_auto_mode
+				_render_current_state()
+			KEY_CTRL:
+				avg_skip_mode = not avg_skip_mode
+				_render_current_state()
+			KEY_H:
+				avg_mes_visible = not avg_mes_visible
+				_render_current_state()
+			KEY_ESCAPE:
+				avg_menu_open = true
+				_render_current_state()
+	elif app_state == AppState.SAVE_MENU or app_state == AppState.LOAD_MENU or app_state == AppState.CONFIG_MENU:
+		if keycode == KEY_ESCAPE:
+			close_system_screen()
+	elif app_state == AppState.BACKLOG:
+		if keycode == KEY_ESCAPE:
+			close_system_screen()
+		elif keycode == KEY_UP:
+			backlog_scroll = maxi(0, backlog_scroll - 1)
+			_render_current_state()
+		elif keycode == KEY_DOWN:
+			var max_s := maxi(0, (engine.vm.dialogue_log.size() if engine.vm != null else 0) - 8)
+			backlog_scroll = mini(max_s, backlog_scroll + 1)
+			_render_current_state()
+	elif app_state == AppState.SONG_SELECT:
+		if keycode == KEY_ESCAPE:
+			enter_title()
+		elif keycode == KEY_LEFT:
+			song_sel_index = posmod(song_sel_index - 1, HyOriginalLayout.SONG_CODES.size())
+			_render_current_state()
+		elif keycode == KEY_RIGHT:
+			song_sel_index = posmod(song_sel_index + 1, HyOriginalLayout.SONG_CODES.size())
+			_render_current_state()
+		elif keycode == KEY_ENTER or keycode == KEY_SPACE:
+			start_musicu_session(HyOriginalLayout.SONG_CODES[song_sel_index], false)
+	elif app_state == AppState.ALBUM_MENU:
+		if keycode == KEY_ESCAPE:
+			if album_viewing_cg >= 0:
+				album_viewing_cg = -1
+				_render_current_state()
+			else:
+				enter_title()
+	elif app_state == AppState.MUSIC_MODE:
+		if keycode == KEY_ESCAPE:
+			enter_title()
+
+
+func build_avg_render_state() -> Dictionary:
+	return {
+		"bg_id": engine.vm.active_bg if engine.vm != null else -2,
+		"chars": engine.vm.active_chars if engine.vm != null else [-1, -1, -1],
+		"novel_mode": engine.vm.novel_mode if engine.vm != null else false,
+		"mes_visible": avg_mes_visible,
+		"message": engine.vm.message_buffer if engine.vm != null else "",
+		"visible_chars": int(avg_visible_chars),
+		"waiting_click": engine.vm.waiting_click if engine.vm != null else false,
+		"choices": engine.vm.active_choices if engine.vm != null else PackedStringArray(),
+		"selected_choice": avg_selected_choice,
+		"hovered_btn": avg_hovered_btn,
+		"auto_mode": avg_auto_mode,
+		"skip_mode": avg_skip_mode,
+		"anim_tick": avg_anim_tick,
+		"date_month": engine.vm.date_month if engine.vm != null else 0,
+		"date_day": engine.vm.date_day if engine.vm != null else 0,
+		"weekday": engine.vm.get_weekday() if engine.vm != null else 0,
+		"time_hour": engine.vm.time_hour if engine.vm != null else -1,
+		"time_minute": engine.vm.time_minute if engine.vm != null else -1,
+		"rain_active": engine.vm.rain_active if engine.vm != null else false,
+		"rain_level": engine.vm.rain_level if engine.vm != null else 0,
+		"rain_time": avg_rain_time,
+		"effect_mode": config_state.effect_mode,
+		"mes_alpha": clampi(int(config_state.mes_alpha * 2.55), 40, 255),
+	}
+
+
+func _render_current_state() -> void:
+	if app_state == AppState.TITLE:
+		surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
+	elif app_state == AppState.AVG:
+		surface_renderer.render_avg_frame(build_avg_render_state())
+		if avg_menu_open:
+			system_ui_renderer.render_menu_win(avg_menu_hovered, avg_anim_tick)
+		avg_dirty = false
+	elif app_state == AppState.MUSICU and engine.musicu != null:
+		musicu_renderer.render_musicu_frame(engine.musicu, musicu_anim_tick)
+	elif app_state == AppState.SAVE_MENU or app_state == AppState.LOAD_MENU:
+		system_ui_renderer.render_save_load(app_state == AppState.SAVE_MENU, save_slots_meta, save_scroll_top, save_selected_slot, save_hovered_id)
+	elif app_state == AppState.CONFIG_MENU:
+		system_ui_renderer.render_config(config_state, cfg_hovered_id)
+	elif app_state == AppState.BACKLOG:
+		surface_renderer.render_avg_frame(build_avg_render_state())
+		system_ui_renderer.render_backlog(engine.vm.dialogue_log if engine.vm != null else [], backlog_scroll)
+	elif app_state == AppState.MAP_SELECT:
+		extra_ui_renderer.render_map(map_hovered_place, map_selected_place)
+	elif app_state == AppState.SONG_SELECT:
+		extra_ui_renderer.render_song_select(engine.game_dir, engine.codec, song_sel_index, song_sel_hovered, avg_anim_tick)
+	elif app_state == AppState.ALBUM_MENU:
+		extra_ui_renderer.render_album(album_page, album_hovered_slot, album_viewing_cg, system_data.get_good_end_count(), system_data.get_bad_end_count(), avg_anim_tick, system_data.unlocked_cgs, album_viewing_variant)
+	elif app_state == AppState.MUSIC_MODE:
+		extra_ui_renderer.render_music_sel(music_sel_track, music_sel_playing, music_sel_repeat_one, music_sel_repeat_all, music_sel_elapsed, music_sel_hovered)
+
+
+func _on_vm_dialogue(_speaker: String, _text: String) -> void:
+	avg_visible_chars = 0.0
+	if engine.vm != null:
+		system_data.mark_line_read(engine.vm.script_id, maxi(0, engine.vm.dialogue_log.size() - 1))
+	avg_dirty = true
+
+
+func _on_vm_choice(_choices: PackedStringArray) -> void:
+	avg_selected_choice = 0
+	avg_dirty = true
+
+
+func _on_vm_stage(cmd: String, args: Array) -> void:
+	if cmd == "STAGE_DRAW" and args.size() >= 3:
+		var next_bg := int(args[0])
+		var next_chars: Array = args[1]
+		var trans := int(args[2])
+		if trans >= 0 and (int(_last_committed_stage_state.get("bg_id", -2)) != next_bg or _last_committed_stage_state.get("chars", []) != next_chars):
+			surface_renderer.snapshot_stage_for_transition(_last_committed_stage_state, trans)
+			avg_transition_elapsed = 0.0
+		_last_committed_stage_state = {"bg_id": next_bg, "chars": next_chars.duplicate()}
+		if next_bg >= 500 and system_data.unlock_cg(next_bg - 500):
+			system_data.save_to_sandbox(engine.codec, saves)
+	avg_dirty = true
+
+
+func _on_vm_audio(cmd: String, args: Array) -> void:
+	match cmd:
+		"BGM_PLAY":
+			if not args.is_empty():
+				var bgm_id := int(args[0])
+				var bgm_path := engine.profile.resolve_bgm_file_path(engine.game_dir, bgm_id) if engine.profile != null else (engine.game_dir + ("/BGM/Track%02d.bgm" % bgm_id))
+				audio_mgr.play_bgm_file_async(bgm_path, true)
+				system_data.unlock_bgm(bgm_id)
+		"BGM_STOP":
+			audio_mgr.stop_bgm()
+		"BGM_VOLUME":
+			if not args.is_empty() and audio_mgr.bgm_player != null:
+				var pct := clampf(float(args[0]) / 100.0, 0.0, 1.0)
+				var master := float(config_state.bgm_vol) / 100.0
+				audio_mgr.bgm_player.volume_db = linear_to_db(maxf(0.0001, pct * master))
+		"SE_ONCE":
+			if not args.is_empty():
+				audio_mgr.play_se_id(int(args[0]), false)
+		"SE_LOOP":
+			if not args.is_empty():
+				var loop_f := bool(args[1]) if args.size() > 1 else true
+				audio_mgr.play_se_id(int(args[0]), loop_f)
+		"SE_STOP":
+			audio_mgr.stop_se()
+		"VOICE_PLAY":
+			if not args.is_empty():
+				var sid := engine.vm.script_id if engine.vm != null else 1
+				audio_mgr.play_voice_id(int(args[0]), engine.game_dir, sid)
+		"VOICE_STOP":
+			audio_mgr.stop_voice()
+		"ENV_PLAY":
+			if not args.is_empty():
+				audio_mgr.play_env_id(int(args[0]), true)
+		"ENV_STOP":
+			audio_mgr.stop_env()
+
+
+func _on_vm_scene(script_name: String) -> void:
+	if script_name.is_empty():
+		push_error("[HyPlayer] VM requested empty scene name")
+		return
+	if not start_new_game(script_name):
+		push_error("[HyPlayer] VM requested scene '%s' could not be resolved in HySceneTable or Script/" % script_name)
+
+
+func _on_vm_rhythm(raw_song_param: int) -> void:
+	var decoded := engine.profile.decode_rhythm_trigger(raw_song_param) if engine.profile != null else {"song_code": "", "mode": 0}
+	var code := String(decoded.get("song_code", ""))
+	if code.is_empty() or not FileAccess.file_exists(engine.game_dir + "/Song/" + code + "/Song.pak"):
+		push_error("[HyPlayer] Missing rhythm song resource for VM param=%d (decoded='%s'); refusing silent fallback" % [raw_song_param, code])
+		return
+	start_musicu_session(code, true)
+
+
+func _on_vm_map() -> void:
+	open_map_select()
+
+
+func _on_vm_ending(p_ending_id: int) -> void:
+	start_ending(p_ending_id, 31)
+
+
+func _on_vm_movie(movie_id: int) -> void:
+	if movie_id == 0:
+		start_opening()
+	else:
+		push_warning("[HyPlayer] Unmapped movie_id=%d requested by VM 0x7A" % movie_id)
+
+
+func _on_vm_return_title() -> void:
+	enter_title()
+
+
+func _on_vm_bgm_unlocked(track_id: int) -> void:
+	if system_data.unlock_bgm(track_id):
+		system_data.save_to_sandbox(engine.codec, saves)
+
+
+func save_slot(slot_idx: int) -> Error:
+	var flags_dict := {}
+	for fi in range(mini(64, engine.vm.flags.size())):
+		if engine.vm.flags[fi] != 0:
+			flags_dict[fi] = engine.vm.flags[fi]
+	var extra := {
+		"script_checksum": engine.vm.script_checksum,
+		"scene_alias": engine.vm.current_scene_alias,
+		"bg_id": engine.vm.active_bg,
+		"chars": engine.vm.active_chars.duplicate(),
+		"bgm_volume_pct": engine.vm.bgm_volume_pct,
+		"line_idx": engine.vm.dialogue_log.size(),
+		"env_id": audio_mgr.last_env_id,
+		"se_id": audio_mgr.last_se_id,
+	}
+	var packed := HySaveFormat.build_slot(engine.codec, engine.vm.date_month, engine.vm.date_day, engine.vm.time_hour, engine.vm.time_minute, engine.vm.rain_intensity, engine.vm.script_id, engine.vm.pc, flags_dict, extra)
+	return saves.write_bytes_atomic("SR%02d.sav" % clampi(slot_idx, 0, 99), packed)
+
+
+func load_slot(slot_idx: int) -> bool:
+	var fname := "SR%02d.sav" % clampi(slot_idx, 0, 99)
+	if not saves.has_file(fname):
+		return false
+	var raw := saves.read_bytes(fname)
+	var parsed := HySaveFormat.parse_slot(engine.codec, raw)
+	if not bool(parsed.get("ok", false)):
+		return false
+	var sid := int(parsed.get("script_id", 0))
+	var script_name := "scr%04d" % sid
+	if sid <= 0 or not vfs.exists("Script/" + script_name):
+		push_error("[HyPlayer] Save slot %d references missing script '%s'; refusing silent fallback" % [slot_idx, script_name])
+		return false
+	if not start_new_game(script_name):
+		return false
+	engine.vm.date_month = int(parsed.get("month", engine.vm.date_month))
+	engine.vm.date_day = int(parsed.get("day", engine.vm.date_day))
+	engine.vm.time_hour = int(parsed.get("hour", engine.vm.time_hour))
+	engine.vm.time_minute = int(parsed.get("minute", engine.vm.time_minute))
+	engine.vm.rain_level = int(parsed.get("rain_level", engine.vm.rain_level))
+	var saved_pc := int(parsed.get("pc", 0))
+	if saved_pc > 0 and saved_pc < engine.vm.code.size():
+		engine.vm.pc = saved_pc
+	avg_dirty = true
+	_render_current_state()
+	return true

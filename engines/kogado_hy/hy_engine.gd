@@ -1,10 +1,14 @@
 class_name UrgalKogadoHyEngine
 extends UrgalEngine
 
-## Kogado Studio Hy Engine Plugin for Urgal (Core API v1.0).
-## Supports Symphonic Rain (2004) and compatible HyPack v3 / SR01 titles.
+## Generic Kogado Studio Hy Engine Plugin for Urgal (Core API v1.0).
+## Detects and mounts any HyPack v3 directory generically, parses binary Script/Scene
+## index tables via HySceneTable, and delegates title-specific rules to HyTitleProfile
+## (e.g., SrTitleProfile for Symphonic Rain).
 
 var codec: Object = null
+var profile: HyTitleProfile = null
+var scene_table: HySceneTable = HySceneTable.new()
 var vm: SR01ScriptVM = null
 var stage: HyStageController = null
 var musicu: HyMusicuController = null
@@ -16,32 +20,78 @@ func get_engine_id() -> String:
 
 
 func get_engine_name() -> String:
-	return "Kogado Hy Engine (Symphonic Rain)"
+	return "Kogado Hy Engine"
 
 
 func get_supported_titles() -> PackedStringArray:
-	return PackedStringArray(["Symphonic Rain (シンフォニック＝レイン)"])
+	var out := PackedStringArray()
+	for p in _registered_profiles():
+		out.append(p.get_title_name())
+	out.append("Generic Kogado HyPack v3 Titles")
+	return out
+
+
+func _registered_profiles() -> Array[HyTitleProfile]:
+	return [SrTitleProfile.new()]
+
+
+static func _is_hypack_file(full_path: String) -> bool:
+	var f := FileAccess.open(full_path, FileAccess.READ)
+	if f == null:
+		return false
+	var hdr := f.get_buffer(6)
+	f.close()
+	return hdr.size() == 6 and hdr.get_string_from_ascii() == "HyPack"
+
+
+static func _scan_hypack_files(dir_path: String) -> PackedStringArray:
+	var found := PackedStringArray()
+	var da := DirAccess.open(dir_path)
+	if da == null:
+		return found
+	da.list_dir_begin()
+	while true:
+		var name := da.get_next()
+		if name.is_empty():
+			break
+		if da.current_is_dir():
+			continue
+		if name.to_lower().ends_with(".pak"):
+			if _is_hypack_file(dir_path.rstrip("/") + "/" + name):
+				found.append(name)
+	da.list_dir_end()
+	found.sort()
+	return found
+
+
+func _select_profile(dir_path: String, detected_paks: PackedStringArray) -> Dictionary:
+	var best_profile: HyTitleProfile = HyTitleProfile.new()
+	var best_conf := 0.0
+	for candidate in _registered_profiles():
+		var c := candidate.matches_game_dir(dir_path, detected_paks)
+		if c > best_conf:
+			best_conf = c
+			best_profile = candidate
+	if best_conf <= 0.0 and not detected_paks.is_empty():
+		best_conf = 0.75
+	return {"profile": best_profile, "confidence": best_conf}
 
 
 func probe_game_dir(dir_path: String) -> Dictionary:
 	var base := dir_path.rstrip("/")
-	var has_script_pak := FileAccess.file_exists(base + "/Script.pak")
-	var has_sr_pak := FileAccess.file_exists(base + "/SR.pak")
-	var has_song_dir := DirAccess.dir_exists_absolute(base + "/Song")
-	var matched := has_script_pak and has_sr_pak
-	var conf := 0.0
-	if has_script_pak: conf += 0.45
-	if has_sr_pak: conf += 0.45
-	if has_song_dir: conf += 0.10
+	var detected_paks := _scan_hypack_files(base)
+	var sel := _select_profile(base, detected_paks)
+	var matched_profile: HyTitleProfile = sel["profile"]
+	var conf: float = float(sel["confidence"])
+	var matched := not detected_paks.is_empty() and conf > 0.0
 	return {
 		"matched": matched,
 		"confidence": conf,
-		"game_id": "symphonic_rain",
-		"title": "Symphonic Rain (Kogado Hy)",
+		"game_id": matched_profile.get_game_id(),
+		"title": matched_profile.get_title_name(),
 		"details": {
-			"Script.pak": has_script_pak,
-			"SR.pak": has_sr_pak,
-			"Song/": has_song_dir,
+			"hypack_count": detected_paks.size(),
+			"hypack_files": detected_paks,
 		},
 	}
 
@@ -52,23 +102,41 @@ func boot(p_game_dir: String) -> Error:
 	if codec == null:
 		return ERR_CANT_CREATE
 
+	var detected_paks := _scan_hypack_files(game_dir)
+	var sel := _select_profile(game_dir, detected_paks)
+	profile = sel["profile"]
+
 	mounted_paks.clear()
+	var mounted_lower: Dictionary = {}
 	if vfs != null:
 		vfs.clear()
 		vfs.mount_directory("", game_dir, 0)
-		for pak_pair in [
-			["Script", "Script.pak"],
-			["SR", "SR.pak"],
-			["EvBG", "EvBG.pak"],
-			["EvCG", "EvCG.pak"],
-			["EvSE", "EvSE.pak"],
-		]:
-			var full_pak: String = game_dir + "/" + str(pak_pair[1])
+		# 1. Mount explicit profile archive aliases first
+		for pak_pair in profile.get_archive_mounts():
+			var mount_prefix := str(pak_pair[0])
+			var pak_name := str(pak_pair[1])
+			var full_pak := game_dir + "/" + pak_name
 			if FileAccess.file_exists(full_pak):
 				var prov := HyPackVFSProvider.new()
 				if prov.open(full_pak, codec):
-					vfs.mount_provider(str(pak_pair[0]), prov, 20)
-					mounted_paks.append(str(pak_pair[1]))
+					vfs.mount_provider(mount_prefix, prov, 20)
+					mounted_paks.append(pak_name)
+					mounted_lower[pak_name.to_lower()] = true
+		# 2. Auto-mount any remaining HyPack v3 *.pak archives by stem
+		for pak_name in detected_paks:
+			if mounted_lower.has(pak_name.to_lower()):
+				continue
+			var stem := pak_name.get_basename()
+			var full_pak := game_dir + "/" + pak_name
+			var prov := HyPackVFSProvider.new()
+			if prov.open(full_pak, codec):
+				vfs.mount_provider(stem, prov, 15)
+				mounted_paks.append(pak_name)
+				mounted_lower[pak_name.to_lower()] = true
+
+	scene_table.clear()
+	if vfs != null and vfs.exists("Script/Scene"):
+		scene_table.parse_bytes(vfs.read_bytes("Script/Scene"))
 
 	if audio_clock != null:
 		audio_clock.configure(44100, HyMusicuController.AUDIO_UNITS_PER_SEC, 0.0)
@@ -79,17 +147,69 @@ func boot(p_game_dir: String) -> Error:
 	vm = SR01ScriptVM.new()
 	musicu = HyMusicuController.new()
 
-	# Load opening script scr0001 if available
-	if vfs != null and vfs.exists("Script/scr0001"):
-		var scr1 := vfs.read_bytes("Script/scr0001")
-		vm.load_script(scr1)
+	# Load default entry scene via HyTitleProfile + HySceneTable (never hardcoded)
+	var entry_alias := profile.get_default_entry_scene()
+	if entry_alias.is_empty() and not scene_table.entries_ordered.is_empty():
+		entry_alias = String(scene_table.entries_ordered[0].get("alias", ""))
+	if not entry_alias.is_empty():
+		load_scene(entry_alias)
 
 	is_booted = true
 	return OK
 
 
+func resolve_scene(alias_or_script: String) -> Dictionary:
+	var key := alias_or_script.strip_edges()
+	if key.is_empty():
+		return {}
+	var rec := scene_table.resolve(key)
+	if not rec.is_empty():
+		return rec
+	if vfs != null and vfs.exists("Script/" + key):
+		return {
+			"alias": key,
+			"script_id": 0,
+			"script_file": key,
+			"start_pc": 0,
+			"month": 0,
+			"day": 0,
+			"hour": -1,
+			"minute": -1,
+		}
+	return {}
+
+
+func load_scene(alias_or_script: String) -> Dictionary:
+	if vfs == null or vm == null:
+		return {}
+	var rec := resolve_scene(alias_or_script)
+	if rec.is_empty():
+		return {}
+	var script_file := String(rec.get("script_file", ""))
+	if script_file.is_empty() or not vfs.exists("Script/" + script_file):
+		return {}
+	var raw := vfs.read_bytes("Script/" + script_file)
+	if not vm.load_script(raw):
+		return {}
+	vm.current_scene_alias = String(rec.get("alias", script_file))
+	var start_pc := int(rec.get("start_pc", 0))
+	if start_pc > 0 and start_pc < vm.code.size():
+		vm.pc = start_pc
+	var m := int(rec.get("month", 0))
+	var d := int(rec.get("day", 0))
+	if m > 0 and d > 0:
+		vm.date_month = m
+		vm.date_day = d
+	var h := int(rec.get("hour", -1))
+	var mn := int(rec.get("minute", -1))
+	if h >= 0 and mn >= 0:
+		vm.time_hour = h
+		vm.time_minute = mn
+	return rec
+
+
 func load_song(song_code: String) -> bool:
-	if codec == null or musicu == null:
+	if codec == null or musicu == null or song_code.is_empty():
 		return false
 	var pak_path := game_dir + "/Song/" + song_code + "/Song.pak"
 	if not FileAccess.file_exists(pak_path):
@@ -108,7 +228,9 @@ func tick(delta_sec: float) -> void:
 
 func get_runtime_status() -> Dictionary:
 	var base := super.get_runtime_status()
+	base["game_id"] = profile.get_game_id() if profile != null else "generic_kogado_hy"
 	base["mounted_paks"] = mounted_paks
+	base["scene_table_entries"] = scene_table.size()
 	base["vm_script_id"] = vm.script_id if vm != null else -1
 	base["vm_strings"] = vm.strings.size() if vm != null else 0
 	return base

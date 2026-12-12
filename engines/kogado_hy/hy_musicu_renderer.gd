@@ -49,17 +49,12 @@ func render_musicu_frame(mc: HyMusicuController, anim_tick: int = 0) -> bool:
 	else:
 		dst.fill_rect(Rect2i(0, 0, 640, 300), Color(0.05, 0.08, 0.14, 1.0))
 
-	# Intro songtitle card inside TitleP (82, 56, 480x188) during first 5 seconds
-	if song_title_surface != null and song_title_surface.is_valid() and mc.current_pcm_pos < HyMusicuController.AUDIO_UNITS_PER_SEC * 5:
-		var tx := HyOriginalLayout.MUSIC_TITLE_RECT.position.x + int((HyOriginalLayout.MUSIC_TITLE_RECT.size.x - song_title_surface.get_width()) / 2)
-		var ty := HyOriginalLayout.MUSIC_TITLE_RECT.position.y + int((HyOriginalLayout.MUSIC_TITLE_RECT.size.y - song_title_surface.get_height()) / 2)
-		dst.blit_alpha(song_title_surface, Rect2i(0, 0, song_title_surface.get_width(), song_title_surface.get_height()), Vector2i(tx, ty))
+	# 2. Stage Frame Borders with exact SR.exe color-key transparency (#FF00FF magenta / #00FF00 green)
+	_blit_sr_colorkey("SR/SongFrameBottom", HyOriginalLayout.MUSIC_FRAME_BOTTOM_POS, Color(0.0, 1.0, 0.0, 1.0))
+	_blit_sr_colorkey("SR/SongFrameLeft", HyOriginalLayout.MUSIC_FRAME_LEFT_POS, Color(1.0, 0.0, 1.0, 1.0))
+	_blit_sr_colorkey("SR/SongFrameRight", HyOriginalLayout.MUSIC_FRAME_RIGHT_POS, Color(1.0, 0.0, 1.0, 1.0))
+	_blit_sr_colorkey("SR/SongFrameTop", HyOriginalLayout.MUSIC_FRAME_TOP_POS, Color(1.0, 0.0, 1.0, 1.0))
 
-	# 2. Stage Frame Borders (FrameBottom, FrameLeft, FrameRight, FrameTop)
-	_blit_sr("SR/SongFrameBottom", HyOriginalLayout.MUSIC_FRAME_BOTTOM_POS)
-	_blit_sr("SR/SongFrameLeft", HyOriginalLayout.MUSIC_FRAME_LEFT_POS)
-	_blit_sr("SR/SongFrameRight", HyOriginalLayout.MUSIC_FRAME_RIGHT_POS)
-	_blit_sr("SR/SongFrameTop", HyOriginalLayout.MUSIC_FRAME_TOP_POS)
 
 	# 3. WordP Lyrics Bar (32, 262, 576x26) via HyBitmapFont
 	if not mc.active_lyric.is_empty() and surface_renderer.font != null:
@@ -74,8 +69,8 @@ func render_musicu_frame(mc: HyMusicuController, anim_tick: int = 0) -> bool:
 	_blit_sr("SR/SongSheet", HyOriginalLayout.MUSIC_SHEET_POS)
 	_render_scrolling_notes(mc)
 
-	# 6. GClef (140, 270) & HitLamp (239, 300)
-	_blit_sr("SR/SongGclef", HyOriginalLayout.MUSIC_GCLEF_POS)
+	# 6. GClef (140, 270) with #00FF00 green color-key & HitLamp (239, 300)
+	_blit_sr_colorkey("SR/SongGclef", HyOriginalLayout.MUSIC_GCLEF_POS, Color(0.0, 1.0, 0.0, 1.0))
 	if mc.hit_lamp_timer > 0.0:
 		_blit_sr("SR/SongHitLamp", HyOriginalLayout.MUSIC_HITLAMP_POS)
 
@@ -87,6 +82,12 @@ func _blit_sr(res_path: String, pos: Vector2i) -> void:
 	var s := surface_renderer.load_surface(res_path)
 	if s != null and s.is_valid():
 		surface_renderer.framebuffer.surface.blit_alpha(s, Rect2i(0, 0, s.get_width(), s.get_height()), pos)
+
+
+func _blit_sr_colorkey(res_path: String, pos: Vector2i, key_color: Color) -> void:
+	var s := surface_renderer.load_surface(res_path)
+	if s != null and s.is_valid():
+		surface_renderer.framebuffer.surface.blit_colorkey(s, Rect2i(0, 0, s.get_width(), s.get_height()), pos, key_color, 0.05)
 
 
 func _render_score_digits(score_val: int) -> void:

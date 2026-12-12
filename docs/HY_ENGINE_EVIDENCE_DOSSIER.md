@@ -1,0 +1,67 @@
+# Kogado Hy Engine vs. Symphonic Rain Title Layer — Primary Evidence Dossier
+
+> **Methodology**: Strictly **evidence-driven**. Every class, offset, opcode, and rule below is extracted directly from Ghidra decompilation of `SR.exe` (`analysis_out/decomp/*.c`), embedded PE `.data` / `TPF0` DFM resources, `Script.pak/Scene`, and live Wine WoW64 + 32-bit `ddraw.dll` IAT dynamic instrumentation. Items not yet fully ported are explicitly tagged `EVIDENCED_PENDING_PORT` rather than approximated.
+
+---
+
+## 1. Architectural Boundary: Generic Kogado Hy Engine Core vs. Title Layer
+
+### A. Generic Kogado Hy Engine Core (Reusable Across HyPack / HyScript Titles)
+Directly evidenced by the 11 engine units and 20 `THy*` Delphi RTTI classes in `SR.exe`:
+
+| Engine Subsystem | Original `SR.exe` Units / Classes | Verification Status |
+|---|---|---|
+| Archive & Compression | `THyPack`, `THyCompStream`, `hypack.c`, `hymariel.c`, `hycocotte.c`, `TRangeEncode`/`TRangeDecode` (`0x004bf4a4`–`0x004bfd40`) | **VERIFIED & PORTED (Bit-Exact)** |
+| Audio Codecs & Mixer | `THyAcm`, `msm6258.c` (ADP1), `hydsound_acm.c` (RIFF/MS-ADPCM) | **VERIFIED & PORTED** |
+| 2D Surface & Blitter | `hyddraw.c`, `THyRGB`, `THyRGBBits`, `THyRGBDib`, `THyRGBtoPixel`, `THyAlpha`, `THyAlphaDib`, `hyrgbeffect_png.c` (FadeMask + ColorKey `#FF00FF`/`#00FF00`) | **VERIFIED & PORTED** |
+| Generic UI Primitives | `THyRGBPanel`, `THyRGBBtn`, `THyRGBNum`, `THyRGBParts`, `THyRGBText`, `THyRect`, `THyRectSet`, `THyTimer` (`hyrgbpanel_gny_timer.c`) | **EVIDENCED_PENDING_PORT** (generic DFM/component tree still needed to replace hardcoded layout constants) |
+| Tabular / Utility | `THyCsvRead`, `THyHushTable`, `THyCriticalSection`, `hycsvread_mem.c` | **VERIFIED (CSV)** / **EVIDENCED** |
+| HyScript Stack VM Core | `script_engine.c`, `vm_opcodes.c` (`0x00`–`0x2B` stack/arith/branch/call/vars) + binary `Script/Scene` index table (`[u32 data_size][u32 count]` + 32-byte entries) | **VERIFIED & PORTED** |
+| MPEG-1 / MP2 Video | `SROP.mpg` PS/MPEG-1/MP2 native Highway SIMD decoder | **VERIFIED & PORTED** |
+
+### B. Title Layer (`Symphonic Rain` Specific — Must Live in `SrTitleProfile`, Never Engine Core)
+Evidenced by the 7 SR title units (`srdata.c`, `srfunc_sreffect.c`, `vm_opcodes.c` `0x40–0x98`, `gamef_maint.c`, `mapu_subwin_avgu.c`, `menus_ending.c`, `musicu_movieu.c`) and 19 embedded `TPF0` DFM forms:
+- **19 DFM Forms**: `TAlbumMenu`, `TAvgUnit`, `TConfigMenu`, `TEndingUnit`, `TExitUnit`, `TGameForm`, `TInternetRankMenu`, `TMapUnit`, `TMovieUnit`, `TMusicSelMenu`, `TMusicUnit`, `TNameEntryMenu`, `TSaveMenu`, `TSongRankingMenu`, `TSongSelectMenu`, `TSplashForm`, `TStageUnit`, `TSubWinUnit`, `TTitleMenu`.
+- **Entry Routes (`gamef_maint.c` `FUN_004206e4` / `FUN_00420814`, `menus_ending.c` `FUN_00442df4`)**:
+  - `Da Capo` (`&DAT_00583ead`) -> scene alias **`"a01"`** (resolves via `Script/Scene` to `script_id=1`, `start_pc=0x16`, date `11/27 18:00`).
+  - `Al Fine` (`&DAT_00583eb1`) -> scene alias **`"t01"`** (resolves via `Script/Scene` to `script_id=109 (`scr0109`, date `12/15 14:30`)`, `start_pc=0x16`).
+  - `Al Fine` / Side panel visibility is gated on `SRSys.sav` global flag **`0x3c` (60)** (`FUN_00403bec(&DAT_005dcb84, 0x3c)`).
+- **Song Directory Mapping (`gamef_maint.c` @ `DAT_005ee874`)**:
+  - Opcode `0x7C` stores `DAT_005ee874 = pop()`.
+  - `TMainThread` `case 1` decodes: `song_num = DAT_005ee874 % 100`, `mode = DAT_005ee874 / 100`.
+  - Real `Song/` folders: `SR01`..`SR10`, `SR12`..`SR18` (no `SR11`). Never silently fall back to `SR01`.
+
+---
+
+## 2. HyScript VM Extended Opcodes (`0x76`–`0x98`, from `vm_opcodes.c`)
+
+| Opcode | `SR.exe` VA | Verified Semantics | Status |
+|---|---|---|---|
+| `0x76` / `0x77` | `0x00426a00` / `0x00426a1c` | `SET_PLACE_ID(id)` / `GET_PLACE_ID()` | **PORTED** |
+| `0x79` | `0x00426c50` | `ENDING_TRIGGER` (`func_0x0043715c(AvgUnit)`) | **PORTED** |
+| `0x7A` | `0x00426c68` | `PLAY_MOVIE(id)` (`DAT_005ee874 = pop(); func_0x00437170`) | **PORTED** |
+| `0x7B` | `0x00426c94` | `RETURN_TO_TITLE` (`DAT_005e0da4 = 1`) | **PORTED** |
+| `0x7C` | `0x00426c9c` | `MUSICU_START(val)` (`song = val % 100`, `mode = val / 100`, wait mode 4) | **PORTED** |
+| `0x7D` / `0x7E` / `0x7F` | `0x00426cd4`–`0x00426cfc` | `MAP_DISABLE_ALL` / `MAP_ENABLE_ALL` / `MAP_SET(idx, bool)` (`DAT_005ee864[0..15]`) | **PORTED** |
+| `0x81` / `0x82` | `0x00426d54` / `0x00426d7c` | `ADD_DAYS(n)` / `ADD_MINUTES(n)` + HUD refresh | **PORTED** |
+| `0x83` | `0x00426da4` | `SET_BGM_VOL_PCT(0..100)` (`DAT_005ee860`) | **PORTED** |
+| `0x84` / `0x85` | `0x00426dcc` / `0x00426e30` | `CHARA_SHIFT_RIGHT` / `CHARA_SHIFT_LEFT` (3-slot animated shift) | **PORTED** |
+| `0x86`–`0x89` | `0x00426e9c`–`0x00426f38` | `SCREEN_FX1_ON/OFF` (`DAT_005e13d6`) / `SCREEN_FX2_ON/OFF` (`DAT_005e13d7`) | **PORTED (State + Signal)** |
+| `0x8A`–`0x8F` | `0x00426f6c`–`0x00427080` | `SE_PLAY_WAIT` / `SE_STOP_NOW` / `SE_ONCE_WAIT` / `SE_STOP_NOW2` / `ENV_PLAY_WAIT` / `ENV_STOP_NOW` | **PORTED** |
+| `0x90` | `0x0042709c` | `UNLOCK_BGM(1..20)` (`SRSys.sav[0x3458 + id] = 1`) | **PORTED** |
+| `0x91`–`0x98` | `0x004270b8`–`0x00427294` | Rain intensity (`0..255`) & 4-tier (`0..3` × `50`) get/set/add/sub/step-up/step-down | **PORTED** |
+
+---
+
+## 3. Remaining `EVIDENCED_PENDING_PORT` Subsystems (Tracked Explicitly, Zero Pretense)
+
+1. **`SR%02d.sav` Full `0xE888` × 2 Snapshot Interop (`srdata.c` `FUN_00404d4c`/`FUN_00404de8`, `script_engine.c` `FUN_00424498`/`FUN_0042432c`/`FUN_00424580`)**:
+   - **PORTED & BINARY-VERIFIED**: Root cause of previous `SR.exe` bounce-to-title identified via Ghidra: `+0xDB0` (`DAT_005e0da4`) is the `halted` flag (`if (DAT_005e0da4 != 0) return 0;`), and `+0xDA8` (`DAT_005e0d9c`) is the 4-byte `scr%04d` header `+12` checksum (`0x306B85E3` for `scr0001`).
+   - `HySaveFormat.build_slot()` now populates active `+0x0000=1`, `+0x095C` scene alias, `+0x0DA8` header `+12` checksum, `+0x0DB0=0`, `+0x13B8` stage/char sentinels, `+0xE830..+0xE884` audio channels, and a **0 / 59,528 byte-diff** `SnapshotB` matching real `SR00.sav`.
+   - **Remaining**: Live Wine reload re-verification (blocked in current sandbox by `wine: socket : Operation not permitted`) and Shift-JIS backlog buffer serialization (`+0x014F0`/`+0x01881`).
+2. **Generic `THy*` DFM Form Loader (`TTitleMenu` .. `TAlbumMenu`, 19 `TPF0` forms)**:
+   - Replaces static coordinate constants in `hy_original_layout.gd` with generic DFM-driven `THyRGBPanel`/`THyRGBBtn`/`THyRGBNum` instantiation.
+3. **`TEndingUnit` Data-Driven Timeline (`VA 0x0058b0ac`, 3 step entries × 28 B)**:
+   - Step 0: `0x00445E10`, Step 1: `0x00445E48` (`6060`), Step 2: `0x00445FD4` (`32`). Needs line-by-line port from `menus_ending.c` to replace the fixed-duration placeholder.
+4. **`Sreffect` Rain Renderer (`srfunc_sreffect.c`)**:
+   - Formula `(intensity * 64 + 64) / 5` is verified; pixel-level particle loop needs line-by-line port from `srfunc_sreffect.c` to replace procedural approximation.

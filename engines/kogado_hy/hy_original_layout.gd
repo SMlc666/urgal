@@ -217,7 +217,7 @@ const CFG_SLIDERS: Array = [
 	{"id": "rear_vol",   "x0": 148, "x1": 262, "y": 137, "min": 0, "max": 100},
 	{"id": "text_speed", "x0": 148, "x1": 262, "y": 297, "min": 1, "max": 100},
 	{"id": "mes_alpha",  "x0": 148, "x1": 262, "y": 353, "min": 0, "max": 100},
-	{"id": "auto_delay", "x0": 148, "x1": 262, "y": 384, "min": 1, "max": 100},
+	{"id": "auto_delay", "x0": 148, "x1": 262, "y": 384, "min": 0, "max": 5000},
 	{"id": "main_vol",   "x0": 468, "x1": 582, "y": 94,  "min": 0, "max": 100},
 	{"id": "key_vol",    "x0": 468, "x1": 582, "y": 111, "min": 0, "max": 100},
 ]
@@ -229,7 +229,7 @@ const CFG_BUTTONS: Array = [
 	{"id": "disp_full",     "x": 118, "y": 156, "col": 0, "half": 0, "group": "disp",   "val": 0},
 	{"id": "disp_window",   "x": 192, "y": 156, "col": 1, "half": 0, "group": "disp",   "val": 1},
 	{"id": "fps_nosync",    "x": 118, "y": 186, "col": 2, "half": 0, "group": "fps",    "val": 0},
-	{"id": "fps_normal",    "x": 192, "y": 186, "col": 4, "half": 0, "group": "fps",    "val": 1},
+	{"id": "fps_normal",    "x": 192, "y": 186, "col": 0, "half": 0, "group": "fps",    "val": 1},
 	{"id": "fps_30",        "x": 266, "y": 186, "col": 3, "half": 0, "group": "fps",    "val": 2},
 	{"id": "adv_default",   "x": 236, "y": 258, "col": 5, "half": 1, "group": "action", "val": "adv_default"},
 	{"id": "fx_normal",     "x": 118, "y": 402, "col": 4, "half": 0, "group": "effect", "val": 0},
