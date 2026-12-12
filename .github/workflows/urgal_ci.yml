@@ -13,15 +13,25 @@ jobs:
       - uses: actions/checkout@v4
       - name: Asset-Free CI Guard
         run: bash tools/asset_free_ci_guard.sh
-      - name: Build C++20 Native GDExtension (Zero-Dependency)
-        run: bash native/build_linux.sh
-      - name: Run C++20 Unit Tests
-        run: ./native/build/test_hy_codec
       - name: Install Godot 4.7-stable
         run: |
           wget -q https://github.com/godotengine/godot/releases/download/4.7-stable/Godot_v4.7-stable_linux.x86_64.zip
           unzip -q Godot_v4.7-stable_linux.x86_64.zip
           chmod +x Godot_v4.7-stable_linux.x86_64
+      # Import must run before the native build: the smoke tests reference
+      # global class_name types (UrgalVFS, UrgalCp932Decoder, ...), which
+      # Godot only resolves after an editor import generates
+      # .godot/global_script_class_cache.cfg -- a fresh checkout has none.
+      # It must also run while liburgal_native.so does not exist yet: with
+      # the GDExtension present, the headless editor aborts (exit 134) on
+      # shutdown. The import only needs the GDScript scan, so doing it
+      # first is both sufficient and clean.
+      - name: Import Godot Project (generate global script class cache)
+        run: ./Godot_v4.7-stable_linux.x86_64 --headless --audio-driver Dummy --editor --path . --quit
+      - name: Build C++20 Native GDExtension (Zero-Dependency)
+        run: bash native/build_linux.sh
+      - name: Run C++20 Unit Tests
+        run: ./native/build/test_hy_codec
       - name: Run Core & Multi-Engine Headless Smoke Tests
         run: |
           ./Godot_v4.7-stable_linux.x86_64 --headless --audio-driver Dummy --path . --script res://tests/test_core_contracts.gd
