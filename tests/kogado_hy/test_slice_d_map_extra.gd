@@ -1,7 +1,7 @@
 extends SceneTree
 
 ## Slice D Verification: TMapUnit (0x80), TSongSelectMenu (17 Songs),
-## TAlbumMenu (41 Event CGs), and TMusicSelMenu (20-Track BGM Jukebox) on 640x480 HAL.
+## TAlbumMenu (40 authored CG rows), and TMusicSelMenu (19-row BGM Jukebox) on 640x480 HAL.
 
 func _initialize() -> void:
 	var sr_dir := OS.get_environment("KOGADO_SR_DIR")
@@ -46,15 +46,23 @@ func _initialize() -> void:
 	assert(player.handle_logical_click(Vector2i(80, 147), MOUSE_BUTTON_LEFT).is_empty(), "Locked title Music must not be clickable")
 	player.system_data.set_global_flag(0x3C, true)
 	player.enter_title()
-	# Title BtnMusic (80,147) -> Select Track 5 -> Next -> Stop -> RepeatOne -> Exit
+	# Title BtnMusic (80,147) -> Select row 4 -> Play -> Next -> Stop -> RepeatOne -> Exit
 	assert(player.handle_logical_click(Vector2i(80, 147), MOUSE_BUTTON_LEFT) == "open_music" and player.app_state == KogadoHyMainPlayer.AppState.MUSIC_MODE, "Title BtnMusic failed")
-	# Click Track index 4 (5th row left col: x=100, y=79 + 4*28 + 8 = 199)
-	assert(player.handle_logical_click(Vector2i(100, 199), MOUSE_BUTTON_LEFT) == "music_track_4" and player.music_sel_track == 4 and player.music_sel_playing, "Music Track05 playback failed")
-	assert(player.handle_logical_click(Vector2i(498, 358), MOUSE_BUTTON_LEFT) == "music_next" and player.music_sel_track == 5, "MusicBtnNext failed")
-	assert(player.handle_logical_click(Vector2i(470, 358), MOUSE_BUTTON_LEFT) == "music_stop" and not player.music_sel_playing, "MusicBtnStop failed")
+	assert(player.handle_logical_click(Vector2i(100, 199)) == "music_track_4" and player.music_sel_track == 4 and not player.music_sel_playing, "Stopped selection must not start audio")
+	assert(player.handle_logical_click(Vector2i(444, 358)) == "music_play" and player.music_sel_playing and player.audio_mgr.last_bgm_path.get_file() == "Track04.bgm", "Play selected native row")
+	assert(player.handle_logical_click(Vector2i(498, 358)) == "music_next" and player.music_sel_track == 5 and player.audio_mgr.last_bgm_path.get_file() == "Track05.bgm", "Next while playing")
+	assert(player.handle_logical_click(Vector2i(470, 358)) == "music_stop" and not player.music_sel_playing, "MusicBtnStop failed")
+	player.handle_logical_click(Vector2i(100, 87))
+	player.handle_logical_click(Vector2i(417, 358))
+	assert(player.music_sel_track == 18 and not player.music_sel_playing, "Stopped previous wraps to last row")
+	player.handle_logical_click(Vector2i(444, 358))
+	assert(player.music_sel_playing and player.audio_mgr.last_bgm_path.get_file() == "Track30.bgm", "Last row decodes original Track30")
+	player.handle_logical_click(Vector2i(498, 358))
+	assert(player.music_sel_playing and player.audio_mgr.last_bgm_path.get_file() == "Track29.bgm", "First row decodes original Track29")
+	player.handle_logical_click(Vector2i(470, 358))
 	assert(player.handle_logical_click(Vector2i(546, 360), MOUSE_BUTTON_LEFT) == "music_repeat_one" and player.music_sel_repeat_one, "MusicBtnOneRep failed")
 	assert(player.handle_logical_click(Vector2i(520, 418), MOUSE_BUTTON_LEFT) == "music_exit" and player.app_state == KogadoHyMainPlayer.AppState.TITLE, "MusicBtnExit failed")
-	print("[PASS] 3. TMusicSelMenu (MusicScreen + 20 BGM ADP1 tracks + transport controls) verified")
+	print("[PASS] 3. TMusicSelMenu (19 rows; original Track04/05/30/29 + transport controls) verified")
 
 	# 4. TMapUnit (0x80): AVG -> map_triggered -> MAP_SELECT -> click location pin #3 -> AVG handback
 	assert(player.start_new_game("scr0001"), "Failed to start scr0001")

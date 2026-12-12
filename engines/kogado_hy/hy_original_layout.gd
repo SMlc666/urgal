@@ -286,7 +286,7 @@ const ALBUM_GOOD_MAX_POS := Vector2i(331, 433)
 const ALBUM_BAD_NUM_POS := Vector2i(315, 453)
 const ALBUM_BAD_MAX_POS := Vector2i(331, 453)
 
-# --- TMusicSelMenu (0x1FD3A0): 20-Track BGM Jukebox ---
+# --- TMusicSelMenu (0x1FD3A0): 19-row BGM Jukebox ---
 const MSEL_NAMES_POS := Vector2i(47, 79)
 const MSEL_COL0_X := 47
 const MSEL_COL1_X := 331
@@ -294,7 +294,9 @@ const MSEL_ROW_Y0 := 79
 const MSEL_ROW_STEP_Y := 28
 const MSEL_ITEM_W := 280
 const MSEL_ITEM_H := 21
-const MSEL_TOTAL_TRACKS := 20
+# 4513C0 indexes 59066C. Only 19 of the design-time buttons are registered.
+const MSEL_TRACK_IDS := [29, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 30]
+const MSEL_TOTAL_TRACKS := 19
 const MSEL_BTN_BACK_RECT := Rect2i(407, 349, 21, 21)
 const MSEL_BTN_PLAY_RECT := Rect2i(434, 349, 21, 21)
 const MSEL_BTN_STOP_RECT := Rect2i(461, 349, 21, 21)

@@ -131,7 +131,7 @@ var album_viewing_variant: int = 0
 var music_sel_track: int = 0
 var music_sel_playing: bool = false
 var music_sel_repeat_one: bool = false
-var music_sel_repeat_all: bool = true
+var music_sel_repeat_all: bool = false
 var music_sel_elapsed: float = 0.0
 var music_sel_hovered: String = ""
 
@@ -524,6 +524,10 @@ func open_album_menu() -> void:
 
 
 func open_music_mode() -> void:
+	# 45156C initializes the cursor, repeat mode and transport independently.
+	music_sel_track = 0
+	music_sel_repeat_one = false
+	music_sel_repeat_all = false
 	music_sel_hovered = ""
 	music_sel_elapsed = 0.0
 	music_sel_playing = false
@@ -531,13 +535,39 @@ func open_music_mode() -> void:
 	_render_current_state()
 
 
+func _select_music_row(track_idx: int) -> void:
+	# 451C54 moves the cursor. 451D4C switches only a currently playing,
+	# different source; selecting an idle row does not press Play.
+	var row := posmod(track_idx, HyOriginalLayout.MSEL_TOTAL_TRACKS)
+	if row == music_sel_track:
+		return
+	if music_sel_playing:
+		play_music_mode_track(row)
+	else:
+		music_sel_track = row
+		_render_current_state()
+
+
 func play_music_mode_track(track_idx: int) -> bool:
 	music_sel_track = posmod(track_idx, HyOriginalLayout.MSEL_TOTAL_TRACKS)
 	music_sel_elapsed = 0.0
-	var bgm_path := engine.game_dir + ("/BGM/Track%02d.bgm" % (music_sel_track + 1))
+	# 451CE8 → 4513C0 stops before starting the table-selected file.
+	audio_mgr.stop_bgm()
+	var bgm_path := _bgm_path(HyOriginalLayout.MSEL_TRACK_IDS[music_sel_track])
+	audio_mgr._ensure_players()
+	if not audio_mgr.bgm_player.finished.is_connected(_on_music_track_finished):
+		audio_mgr.bgm_player.finished.connect(_on_music_track_finished)
 	music_sel_playing = audio_mgr.play_bgm_file_async(bgm_path, music_sel_repeat_one)
 	_render_current_state()
 	return music_sel_playing
+
+
+func _on_music_track_finished() -> void:
+	# 451D4C mode 0: a completed track must not leave the cursor in autoplay.
+	if app_state == AppState.MUSIC_MODE and not music_sel_repeat_one and not music_sel_repeat_all:
+		music_sel_playing = false
+		music_sel_elapsed = 0.0
+		_render_current_state()
 
 
 func close_system_screen() -> void:
@@ -1489,7 +1519,7 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 		match String(mh.get("type", "")):
 			"track":
 				var tidx := int(mh.get("index", 0))
-				play_music_mode_track(tidx)
+				_select_music_row(tidx)
 				return "music_track_%d" % tidx
 			"action":
 				var aid := String(mh.get("id", ""))
@@ -1502,9 +1532,9 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 						music_sel_elapsed = 0.0
 						_render_current_state()
 					"prev":
-						play_music_mode_track(music_sel_track - 1)
+						_select_music_row(music_sel_track - 1)
 					"next":
-						play_music_mode_track(music_sel_track + 1)
+						_select_music_row(music_sel_track + 1)
 					"repeat_one":
 						music_sel_repeat_one = not music_sel_repeat_one
 						if music_sel_repeat_one: music_sel_repeat_all = false

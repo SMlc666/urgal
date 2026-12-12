@@ -247,6 +247,18 @@ coverage of the dispatch table, not original-equivalent behavior for every
 case. The playthrough and individual behavioral fixtures measure different
 things and should not be replaced by this inventory.
 
+### Music menu row selection
+
+`451544/451C54` bound the runtime cursor to 19 rows despite an extra design
+placeholder. `45156C` starts on row 0, stopped, with repeat disabled.
+`451CA8/451CC8` step the cursor modulo 19. Play (`451CE8 → 4513C0`) stops
+the previous track and indexes `59066C`: 29, 1 through 17, 30. The ID feeds
+`417670 → 4173B4` and the `Track%02d.bgm` format at `5818B3` directly.
+`451D4C` distinguishes a changed selection while playing from idle selection.
+Tests exercise all rows with a mixer spy and decode original tracks 04, 05,
+30 and 29 through the title entry in private Slice D. This does not establish
+list geometry, native polling timing, or end-of-track repeat behavior.
+
 ### Script-owned BGM gain
 
 `426438 → 436538 → 4173A4` (opcode `0x50`) updates the target gain but

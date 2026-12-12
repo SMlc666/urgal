@@ -5,7 +5,7 @@ extends RefCounted
 ##   1. TMapUnit (0x1FC814): Town Map 0x80 (MapFrame + MapPoint + MapTN)
 ##   2. TSongSelectMenu (0x2062E4): 17-Song Free Play Selector (SSelBG + songtitle + songdata)
 ##   3. TAlbumMenu (0x1F15B0): 3-Page 5x4 CG Album (AlbumBG1/2 + AlbumEv01..41 + PicturePanel)
-##   4. TMusicSelMenu (0x1FD3A0): 20-Track BGM Jukebox (MusicScreen + MusicSongName + Transport)
+##   4. TMusicSelMenu (0x1FD3A0): 19-row BGM Jukebox (MusicScreen + MusicSongName + Transport)
 ## ZERO Godot Control widgets inside the game viewport.
 
 var surface_renderer: HySurfaceRenderer = null
@@ -380,7 +380,7 @@ func hit_test_album(logical_pos: Vector2i, page_idx: int) -> Dictionary:
 
 
 # ==============================================================================
-# 4. TMusicSelMenu (0x1FD3A0): 20-Track BGM Jukebox
+# 4. TMusicSelMenu (0x1FD3A0): 19-row BGM Jukebox
 # ==============================================================================
 
 func render_music_sel(selected_track: int, is_playing: bool, repeat_one: bool, repeat_all: bool, elapsed_sec: float = 0.0, hovered_id: String = "") -> bool:
