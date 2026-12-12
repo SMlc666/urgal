@@ -45,6 +45,10 @@ var bgm_player: AudioStreamPlayer = null
 var voice_player: AudioStreamPlayer = null
 var se_player: AudioStreamPlayer = null
 var env_player: AudioStreamPlayer = null
+var _env_gain := 100
+var _env_target := 100
+var _env_ticks := 0.0
+var _env_stopping := false
 var rain_player: AudioStreamPlayer = null
 var rain_id := -1
 var _rain_gain := 100
@@ -542,8 +546,20 @@ func stop_se() -> void:
 		se_player.stop()
 
 
-func play_env_id(env_id: int, loop: bool = true, pair: Vector2i = Vector2i.ZERO) -> AudioStreamWAV:
+func set_env_gain(master: int, pct: int) -> void:
+	_env_target = clampi(int(master * pct / 100), 0, 100)
+	if env_player != null and not env_player.playing:
+		env_player.volume_db = _native_gain_db(_env_target)
+
+
+func play_env_id(env_id: int, loop: bool = true, pair: Vector2i = Vector2i.ZERO, fade_in: bool = false) -> AudioStreamWAV:
 	_ensure_players()
+	# 4186C0 compares the file and both raw coordinates, not the clamped position.
+	if loop and env_player.playing and env_id == last_env_id and pair == env_placement.raw:
+		if env_player.stream is AudioStreamWAV and env_player.stream.loop_mode == AudioStreamWAV.LOOP_FORWARD:
+			_env_stopping = false
+			return env_player.stream
+	stop_env()
 	if vfs == null or env_id <= 0:
 		return null
 	var raw := PackedByteArray()
@@ -558,15 +574,40 @@ func play_env_id(env_id: int, loop: bool = true, pair: Vector2i = Vector2i.ZERO)
 		last_env_id = env_id
 		env_placement = SourcePlacement.new(pair)
 		placement_changed.emit()
+		_env_gain = 0 if fade_in else _env_target
+		env_player.volume_db = _native_gain_db(_env_gain)
 		env_player.stream = wav
 		if env_player.is_inside_tree():
 			env_player.play()
 	return wav
 
 
-func stop_env() -> void:
+func stop_env(fade: bool = false) -> void:
+	# 4189A4: only positive gain can defer release.
+	if fade and _env_gain > 0 and env_player != null and env_player.playing:
+		_env_stopping = true
+		return
+	_env_stopping = false
+	_env_ticks = 0.0
 	if env_player != null:
 		env_player.stop()
+		env_player.stream = null
+
+
+func _tick_env(delta: float) -> void:
+	if env_player == null or not env_player.playing:
+		return
+	# 41B866..41B96C: muting the target is distinct from stopping the buffer.
+	_env_ticks += delta * 30.0
+	var ticks := int(_env_ticks)
+	_env_ticks -= ticks
+	var target := 0 if _env_stopping else _env_target
+	if ticks > 0 and target != _env_gain:
+		_env_gain = int(move_toward(_env_gain, target, ticks * 2))
+		if _env_stopping and _env_gain == 0:
+			stop_env()
+		else:
+			env_player.volume_db = _native_gain_db(_env_gain)
 
 
 func play_voice_id(voice_id: int, game_dir: String, script_id: int = 1, p_profile: HyTitleProfile = null, pair: Vector2i = Vector2i.ZERO) -> AudioStreamWAV:
@@ -620,6 +661,7 @@ func _apply_rain_gain() -> void:
 
 
 func _process(delta: float) -> void:
+	_tick_env(delta)
 	if _vm_bgm or _fading_gain > 0:
 		# 41B72F..41B7C7: current channel moves by 2 points per tick.
 		_bgm_ticks += delta * 30.0

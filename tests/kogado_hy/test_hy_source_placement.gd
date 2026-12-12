@@ -36,7 +36,7 @@ class MixerSpy extends HyAudioManager:
 		calls.append(["se", id, pair])
 		return null
 
-	func play_env_id(id: int, _loop: bool = true, pair: Vector2i = Vector2i.ZERO) -> AudioStreamWAV:
+	func play_env_id(id: int, _loop: bool = true, pair: Vector2i = Vector2i.ZERO, _fade_in: bool = false) -> AudioStreamWAV:
 		env_placement = SourcePlacement.new(pair)
 		placement_changed.emit()
 		calls.append(["env", id, pair])
@@ -72,10 +72,10 @@ func _run() -> void:
 		dispatch(vm, row[1], [17])
 		p.apply_config()
 		var channel: AudioStreamPlayer = mixer.get(row[2] + "_player")
-		check(is_equal_approx(channel.volume_linear, 0.1 if row[2] == "voice" else 0.2), "rear master and script gain")
+		check(is_equal_approx(channel.volume_db, -32.0) if row[2] == "env" else is_equal_approx(channel.volume_linear, 0.1 if row[2] == "voice" else 0.2), "rear master and script gain")
 		dispatch(vm, row[1], [17])
 		check(mixer.calls == [[row[2], 17, Vector2i(0, 100)], [row[2], 17, Vector2i.ZERO]], "same ID must not retain position")
-		check(is_equal_approx(channel.volume_linear, 0.4 if row[2] == "voice" else 0.6), "ordinary master restored")
+		check(is_equal_approx(channel.volume_db, -16.0) if row[2] == "env" else is_equal_approx(channel.volume_linear, 0.4 if row[2] == "voice" else 0.6), "ordinary master restored")
 		mixer.calls.clear()
 	p._on_vm_audio("SE_ONCE", [1, 0])
 	p._on_vm_audio("VOICE_PLAY", [1001])
