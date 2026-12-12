@@ -35,6 +35,7 @@ for test in \
     tests/test_gdext_hy_codec.gd \
     tests/kogado_hy/test_hy_generic_architecture.gd \
     tests/kogado_hy/test_hy_audio_routes.gd \
+    tests/kogado_hy/test_hy_source_placement.gd \
     tests/kogado_hy/test_hy_text_position.gd \
     tests/kogado_hy/test_hy_message_visibility.gd \
     tests/kogado_hy/test_hy_reveal_wait.gd \
