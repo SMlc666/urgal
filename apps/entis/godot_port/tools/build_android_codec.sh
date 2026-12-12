@@ -41,7 +41,11 @@ case "${YOSUGA_CODEC_HIGHWAY:-1}" in
   *) echo 'YOSUGA_CODEC_HIGHWAY must be 0 or 1.' >&2; exit 2 ;;
 esac
 
-abis=(arm64-v8a armeabi-v7a x86_64)
+case "${YOSUGA_ANDROID_ARM64_ONLY:-0}" in
+  0) abis=(arm64-v8a armeabi-v7a x86_64) ;;
+  1) abis=(arm64-v8a) ;;
+  *) echo 'YOSUGA_ANDROID_ARM64_ONLY must be 0 or 1.' >&2; exit 2 ;;
+esac
 for abi in "${abis[@]}"; do
   build_dir="$build_root/$abi"
   echo "===> Building codec GDExtension for $abi (Highway: $highway)"
