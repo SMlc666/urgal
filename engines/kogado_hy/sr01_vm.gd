@@ -13,6 +13,7 @@ signal audio_command(cmd: String, args: Array)
 signal scene_requested(script_name: String)
 signal rhythm_triggered(song_id: int)
 signal map_triggered()
+signal ending_triggered(ending_id: int)
 signal vm_halted(reason: String)
 
 const IMM32_OPCODES: Array[int] = [0x01, 0x03, 0x04, 0x05, 0x06]
@@ -36,6 +37,9 @@ var str_vars: Dictionary = {}
 var halted: bool = false
 var waiting_click: bool = false
 var waiting_choice: bool = false
+var waiting_rhythm: bool = false
+var waiting_map: bool = false
+var pending_song_id: int = -1
 var wait_timer_ms: int = 0
 var active_choices: PackedStringArray = PackedStringArray()
 var novel_mode: bool = false
@@ -135,6 +139,9 @@ func reset_execution(func_index: int = 0) -> void:
 	halted = false
 	waiting_click = false
 	waiting_choice = false
+	waiting_rhythm = false
+	waiting_map = false
+	pending_song_id = -1
 	wait_timer_ms = 0
 	active_choices = PackedStringArray()
 	novel_mode = false
@@ -184,9 +191,17 @@ func submit_choice(choice_index: int) -> void:
 
 
 func submit_rhythm_result(passed: bool, score_val: int) -> void:
+	waiting_rhythm = false
+	pending_song_id = -1
 	ret_reg = 1 if passed else 0
 	stack.append(ret_reg)
 	flags[0] = score_val
+
+
+func submit_map_choice(place_id: int) -> void:
+	waiting_map = false
+	ret_reg = place_id
+	stack.append(place_id)
 
 
 func resume_click() -> void:
@@ -498,7 +513,7 @@ func step() -> bool:
 		0x6E: stack.append(date_month * 100 + date_day)
 		0x6F: stack.append(date_month)
 		0x70: stack.append(date_day)
-		0x71: stack.append(0)
+		0x71: stack.append(get_weekday())
 		0x72:
 			var hhmm := _pop()
 			time_hour = int(hhmm / 100)
@@ -526,15 +541,16 @@ func step() -> bool:
 		0x7A: var _v7a := _pop()
 		0x7C:
 			var sid := _pop()
+			waiting_rhythm = true
+			pending_song_id = sid
 			event_log.append({"op": "MUSICU", "song_id": sid})
 			rhythm_triggered.emit(sid)
-			stack.append(0)
 		0x7F:
 			var _a := _pop(); var _b := _pop()
 		0x80:
+			waiting_map = true
 			event_log.append({"op": "MAP"})
 			map_triggered.emit()
-			stack.append(0)
 		0x81, 0x82, 0x83, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x8C, 0x8E, 0x90, 0x91, 0x93, 0x95, 0x96, 0x97, 0x98:
 			var _v := _pop()
 		0x92, 0x94:
@@ -562,7 +578,30 @@ func run_steps(max_steps: int = 500, auto_click: bool = true, auto_choice: bool 
 				submit_choice(0)
 			else:
 				break
+		if waiting_rhythm:
+			if auto_click:
+				submit_rhythm_result(true, 0)
+			else:
+				break
+		if waiting_map:
+			if auto_click:
+				submit_map_choice(0)
+			else:
+				break
 		if not step():
 			break
 		ran += 1
 	return ran
+
+
+func get_weekday() -> int:
+	## Sakamoto's algorithm for Symphonic Rain's Piova calendar (0=Sun..6=Sat).
+	if date_month < 1 or date_month > 12 or date_day < 1 or date_day > 31:
+		return 0
+	var y := 2004
+	var m := date_month
+	var d := date_day
+	const T := [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
+	if m < 3:
+		y -= 1
+	return (y + int(y / 4) - int(y / 100) + int(y / 400) + T[m - 1] + d) % 7

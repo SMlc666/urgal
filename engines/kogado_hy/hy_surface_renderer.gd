@@ -2,7 +2,8 @@ class_name HySurfaceRenderer
 extends RefCounted
 
 ## 100% Original-Faithful 640x480 Pixel Surface Renderer for Kogado Hy / Symphonic Rain.
-## ZERO Godot Control game UI widgets: renders TTitleMenu, TStageUnit, and TSubWinUnit
+## ZERO Godot Control game UI widgets: renders TTitleMenu, TStageUnit (with live
+## FadeMask00..16 rule-wipe transitions & Sreffect rain overlay), and TSubWinUnit
 ## strictly from original SR.pak / EvBG.pak / EvCG.pak bitmaps at verbatim SR.exe DFM
 ## pixel coordinates, with HyBitmapFont software glyph rasterization and exact hit-testing.
 
@@ -14,6 +15,12 @@ var framebuffer: UrgalFramebuffer = null
 var font: HyBitmapFont = null
 var _surface_cache: Dictionary = {} # virtual_path -> UrgalSurface
 var _last_bg_surface: UrgalSurface = null
+
+# Live Stage Transition state (FadeMask00..16 rule-wipe / crossfade)
+var _prev_stage_surface: UrgalSurface = null
+var _next_stage_surface: UrgalSurface = null
+var _transition_id: int = -1
+var _transition_progress: float = 1.0
 
 
 func _init() -> void:
@@ -138,36 +145,52 @@ func hit_test_title(logical_pos: Vector2i, modal: String = "") -> String:
 
 
 # =============================================================================
-# 2. TStageUnit + TSubWinUnit (Exact 640x480 AVG Compositing + Hit-Testing)
+# 2. TStageUnit Transitions & Live Sreffect Rain Overlay (Slice E)
 # =============================================================================
 
-func render_avg_frame(state: Dictionary) -> bool:
-	if framebuffer == null or framebuffer.surface == null:
-		return false
+func snapshot_stage_for_transition(prev_state: Dictionary, transition_id: int) -> void:
+	if _prev_stage_surface == null:
+		_prev_stage_surface = UrgalSurface.new(WIDTH, HEIGHT, Color(0, 0, 0, 1))
+	_render_stage_to(_prev_stage_surface, prev_state)
+	_transition_id = transition_id
+	_transition_progress = 0.0
 
-	# 1. BGPanel (srbg### or solid black/white)
+
+func set_transition_progress(progress: float) -> void:
+	_transition_progress = clampf(progress, 0.0, 1.0)
+	if _transition_progress >= 1.0:
+		_transition_id = -1
+
+
+func is_transition_active() -> bool:
+	return _prev_stage_surface != null and _transition_progress < 1.0
+
+
+func _render_stage_to(target: UrgalSurface, state: Dictionary) -> void:
+	if target == null or not target.is_valid():
+		return
 	var bg_id: int = int(state.get("bg_id", -2))
 	var bg_entry: String = String(state.get("bg_entry", ""))
 	if bg_entry != "":
 		var bg := load_surface("EvBG/" + bg_entry)
 		if bg != null:
-			framebuffer.surface.blit_rect(bg, Rect2i(0, 0, mini(WIDTH, bg.get_width()), mini(HEIGHT, bg.get_height())), Vector2i.ZERO)
+			target.blit_rect(bg, Rect2i(0, 0, mini(WIDTH, bg.get_width()), mini(HEIGHT, bg.get_height())), Vector2i.ZERO)
 			_last_bg_surface = bg
 		else:
-			clear(Color(0, 0, 0, 1))
+			target.fill_rect(Rect2i(0, 0, WIDTH, HEIGHT), Color(0, 0, 0, 1))
 	elif bg_id == -3:
-		clear(Color(1, 1, 1, 1))
+		target.fill_rect(Rect2i(0, 0, WIDTH, HEIGHT), Color(1, 1, 1, 1))
 	elif bg_id >= 0:
 		var bg := _resolve_bg_surface(bg_id)
 		if bg != null:
-			framebuffer.surface.blit_rect(bg, Rect2i(0, 0, mini(WIDTH, bg.get_width()), mini(HEIGHT, bg.get_height())), Vector2i.ZERO)
+			target.blit_rect(bg, Rect2i(0, 0, mini(WIDTH, bg.get_width()), mini(HEIGHT, bg.get_height())), Vector2i.ZERO)
 			_last_bg_surface = bg
 		else:
-			clear(Color(0, 0, 0, 1))
+			target.fill_rect(Rect2i(0, 0, WIDTH, HEIGHT), Color(0, 0, 0, 1))
 	else:
-		clear(Color(0, 0, 0, 1))
+		target.fill_rect(Rect2i(0, 0, WIDTH, HEIGHT), Color(0, 0, 0, 1))
 
-	# 2. 3-Slot Character Layer (Right, Left, Center matching TStageUnit paint order)
+	# 3-Slot Character Layer (Right, Left, Center matching TStageUnit paint order)
 	var chars: Array = state.get("chars", [-1, -1, -1])
 	if chars.size() == 3:
 		for slot_idx in [2, 0, 1]:
@@ -183,7 +206,94 @@ func render_avg_frame(state: Dictionary) -> bool:
 					else: # Right
 						dx = clampi(int(WIDTH * 3 / 4 - csurf.get_width() / 2), 0, WIDTH - csurf.get_width())
 					var dy := HEIGHT - csurf.get_height()
-					framebuffer.surface.blit_alpha(csurf, Rect2i(0, 0, csurf.get_width(), csurf.get_height()), Vector2i(dx, dy))
+					target.blit_alpha(csurf, Rect2i(0, 0, csurf.get_width(), csurf.get_height()), Vector2i(dx, dy))
+
+
+func _render_rain_overlay(target: UrgalSurface, rain_level: int, rain_time: float, effect_mode: int) -> void:
+	## Pure 640x480 pixel Sreffect rain streaks + ground ripples (zero Godot Control nodes).
+	if target == null or not target.is_valid():
+		return
+	var lvl := clampi(rain_level, 1, 5)
+	var img := target.image
+	var drop_count := (14 + lvl * 8) if effect_mode == 1 else (28 + lvl * 18)
+	var speed_base := 380.0 + float(lvl) * 45.0
+	var streak_len := 12 + lvl * 3
+
+	for i in range(drop_count):
+		var seed_x := ((i * 73 + 19) * 131) % WIDTH
+		var seed_y := ((i * 47 + 11) * 97) % HEIGHT
+		var layer := i % 3 # 0=far, 1=mid, 2=near
+		var spd := speed_base * (0.72 + float(layer) * 0.22)
+		var y0 := int(fmod(float(seed_y) + rain_time * spd, float(HEIGHT + streak_len))) - streak_len
+		var x0 := int(fmod(float(seed_x) - rain_time * (28.0 + float(layer) * 10.0) + float(WIDTH * 8), float(WIDTH)))
+		var alpha := 0.30 + float(layer) * 0.14
+		var slen := streak_len + layer * 4
+		for step in range(slen):
+			var px := x0 - int(step / 5)
+			var py := y0 + step
+			if px >= 0 and px < WIDTH and py >= 0 and py < HEIGHT:
+				var dst := img.get_pixel(px, py)
+				var r := dst.r * (1.0 - alpha) + 0.78 * alpha
+				var g := dst.g * (1.0 - alpha) + 0.88 * alpha
+				var b := dst.b * (1.0 - alpha) + 0.99 * alpha
+				img.set_pixel(px, py, Color(r, g, b, 1.0))
+
+	# Subtle ground water ripples in Normal effect mode (effect_mode == 0)
+	if effect_mode == 0:
+		var ripple_count := 4 + lvl * 2
+		for r_idx in range(ripple_count):
+			var phase := fmod(rain_time * 1.4 + float(r_idx) * 0.37, 1.0)
+			var rx := ((r_idx * 173 + 53) * 89) % (WIDTH - 40) + 20
+			var ry := 350 + ((r_idx * 61 + 29) * 43) % 110
+			var rad_x := int(3.0 + phase * 14.0)
+			var rad_y := maxi(1, int(rad_x / 3))
+			var ra := (1.0 - phase) * 0.45
+			for deg in range(0, 360, 30):
+				var rad := deg_to_rad(float(deg))
+				var px := rx + int(cos(rad) * float(rad_x))
+				var py := ry + int(sin(rad) * float(rad_y))
+				if px >= 0 and px < WIDTH and py >= 0 and py < HEIGHT:
+					var dst := img.get_pixel(px, py)
+					img.set_pixel(px, py, Color(
+						dst.r * (1.0 - ra) + 0.82 * ra,
+						dst.g * (1.0 - ra) + 0.92 * ra,
+						dst.b * (1.0 - ra) + 1.0 * ra,
+						1.0
+					))
+
+
+# =============================================================================
+# 3. TStageUnit + TSubWinUnit (Exact 640x480 AVG Compositing + Hit-Testing)
+# =============================================================================
+
+func render_avg_frame(state: Dictionary) -> bool:
+	if framebuffer == null or framebuffer.surface == null:
+		return false
+
+	# 1-2. Stage Layer (BG + 3-Slot Chars) with optional live FadeMask00..16 rule-wipe / crossfade
+	if is_transition_active():
+		if _next_stage_surface == null:
+			_next_stage_surface = UrgalSurface.new(WIDTH, HEIGHT, Color(0, 0, 0, 1))
+		_render_stage_to(_next_stage_surface, state)
+		framebuffer.surface.blit_rect(_prev_stage_surface, Rect2i(0, 0, WIDTH, HEIGHT), Vector2i.ZERO)
+		var prog_byte := clampi(int(_transition_progress * 255.0), 0, 255)
+		var mask_path := HyOriginalLayout.get_fade_mask_path(_transition_id)
+		var mask := load_surface(mask_path) if not mask_path.is_empty() else null
+		if mask != null:
+			framebuffer.surface.blit_mask_wipe(_next_stage_surface, mask, prog_byte)
+		else:
+			framebuffer.surface.blit_alpha(_next_stage_surface, Rect2i(0, 0, WIDTH, HEIGHT), Vector2i.ZERO, prog_byte)
+	else:
+		_render_stage_to(framebuffer.surface, state)
+
+	# 2.5. Live Sreffect Rain Overlay (0x69 RAIN_LEVEL / 0x6A RAIN_ON)
+	if bool(state.get("rain_active", false)):
+		_render_rain_overlay(
+			framebuffer.surface,
+			int(state.get("rain_level", 1)),
+			float(state.get("rain_time", 0.0)),
+			int(state.get("effect_mode", 0))
+		)
 
 	# 3. DateWin & TimeWin (original CalDateNum / CalTimeNum bitmaps)
 	var month: int = int(state.get("date_month", 0))
@@ -202,10 +312,10 @@ func render_avg_frame(state: Dictionary) -> bool:
 	var visible_chars: int = int(state.get("visible_chars", -1))
 	var waiting_click: bool = bool(state.get("waiting_click", false))
 	var anim_tick: int = int(state.get("anim_tick", 0))
+	var mes_alpha: int = clampi(int(state.get("mes_alpha", 215)), 40, 255)
 
 	if mes_visible:
 		if novel_mode:
-			# Subtle dark translucent film for full-screen NovelWin readability
 			var film := UrgalSurface.new(WIDTH, HEIGHT, Color(0.0, 0.0, 0.05, 0.55))
 			framebuffer.surface.blit_alpha(film, Rect2i(0, 0, WIDTH, HEIGHT), Vector2i.ZERO, 140)
 			if not mes_text.is_empty():
@@ -218,7 +328,7 @@ func render_avg_frame(state: Dictionary) -> bool:
 		else:
 			var mes_back := load_surface(HyOriginalLayout.MES_BACK_RES)
 			if mes_back != null:
-				framebuffer.surface.blit_alpha(mes_back, Rect2i(0, 0, mes_back.get_width(), mes_back.get_height()), HyOriginalLayout.MES_WIN_POS, 215)
+				framebuffer.surface.blit_alpha(mes_back, Rect2i(0, 0, mes_back.get_width(), mes_back.get_height()), HyOriginalLayout.MES_WIN_POS, mes_alpha)
 			var mes_frame := load_surface(HyOriginalLayout.MES_FRAME_RES)
 			if mes_frame != null:
 				framebuffer.surface.blit_alpha(mes_frame, Rect2i(0, 0, mes_frame.get_width(), mes_frame.get_height()), HyOriginalLayout.MES_WIN_POS)
@@ -226,7 +336,6 @@ func render_avg_frame(state: Dictionary) -> bool:
 			if mes_rain != null:
 				framebuffer.surface.blit_rect(mes_rain, Rect2i(0, 0, mes_rain.get_width(), mes_rain.get_height()), HyOriginalLayout.MES_RAIN_POS)
 
-			# MesLook / MesAuto / MesSkip original buttons inside MesFrame
 			var hovered_btn := String(state.get("hovered_btn", ""))
 			var auto_on := bool(state.get("auto_mode", false))
 			var skip_on := bool(state.get("skip_mode", false))
@@ -236,11 +345,9 @@ func render_avg_frame(state: Dictionary) -> bool:
 			var skip_f := (2 + (int(anim_tick / 3) % 2)) if skip_on else (1 if hovered_btn == "skip" else 0)
 			_draw_mes_btn(HyOriginalLayout.MES_SKIP_BTN, skip_f)
 
-			# Software-rasterized MesText inside (60, 336, 520, 92)
 			if not mes_text.is_empty():
 				font.draw_text_wrapped(framebuffer.surface, mes_text, HyOriginalLayout.MES_TEXT_RECT, Color.WHITE, Color(0, 0, 0, 0.85), HyOriginalLayout.MES_LINE_HEIGHT, visible_chars)
 
-			# Animated MesWait cursor at (612, 452)
 			if waiting_click:
 				var mw := load_surface(HyOriginalLayout.MES_WAIT_SPR["res"])
 				if mw != null:
@@ -272,7 +379,6 @@ func render_avg_frame(state: Dictionary) -> bool:
 
 
 func hit_test_avg(logical_pos: Vector2i, state: Dictionary) -> Dictionary:
-	## Exact pixel hit-test against SelText rows, MesLook/MesAuto/MesSkip buttons, or stage advance.
 	if logical_pos.x < 0 or logical_pos.y < 0:
 		return {"type": "none"}
 	var choices: PackedStringArray = state.get("choices", PackedStringArray())
@@ -348,7 +454,7 @@ func _resolve_char_surface(char_id: int) -> UrgalSurface:
 
 
 # =============================================================================
-# 3. Convenience & Rule-Wipe Helpers (Backward-Compatible with Smoke Tests)
+# 4. Convenience & Rule-Wipe Helpers (Backward-Compatible with Smoke Tests)
 # =============================================================================
 
 func composite_original_title() -> bool:

@@ -1,6 +1,7 @@
 #include "../include/gdextension_interface.h"
 #include "../codecs/kogado_hy/hy_codec.hpp"
 #include "../codecs/entis_gls/entis_codec.hpp"
+#include "../codecs/mpeg1/mpeg1_decoder.hpp"
 
 #include <cstdint>
 #include <cstring>
@@ -40,6 +41,7 @@ GDExtensionPtrBuiltInMethod pba_size_method = nullptr;
 GDExtensionPtrBuiltInMethod pba_resize_method = nullptr;
 
 GDExtensionVariantFromTypeConstructorFunc var_from_int = nullptr;
+GDExtensionVariantFromTypeConstructorFunc var_from_float = nullptr;
 GDExtensionVariantFromTypeConstructorFunc var_from_string = nullptr;
 GDExtensionVariantFromTypeConstructorFunc var_from_pba = nullptr;
 GDExtensionTypeFromVariantConstructorFunc int_from_var = nullptr;
@@ -116,6 +118,25 @@ void set_return_string(GDExtensionVariantPtr r_ret, const std::string& str) {
 
 void set_return_int(GDExtensionVariantPtr r_ret, int64_t val) {
     var_from_int(r_ret, &val);
+}
+
+void set_return_float(GDExtensionVariantPtr r_ret, double val) {
+    var_from_float(r_ret, &val);
+}
+
+void set_return_raw_bytes(GDExtensionVariantPtr r_ret, const uint8_t* data, size_t len) {
+    OpaquePackedByteArray pba{};
+    ctor_pba_default(&pba, nullptr);
+    if (data && len > 0) {
+        int64_t sz = static_cast<int64_t>(len);
+        GDExtensionConstTypePtr args[1] = { &sz };
+        int64_t err = 0;
+        pba_resize_method(&pba, args, &err, 1);
+        uint8_t* dst = fn_pba_index(&pba, 0);
+        if (dst) std::memcpy(dst, data, len);
+    }
+    var_from_pba(r_ret, &pba);
+    dtor_pba(&pba);
 }
 
 // Dummy instance struct for RefCounted UrgalHyCodec
@@ -263,6 +284,93 @@ void call_entis_eri_info(void*, GDExtensionClassInstancePtr, const GDExtensionCo
     set_return_string(r_ret, out);
 }
 
+
+// Native clean-room MPEG-1 PS + Video + MP2 Audio Decoder instance (Google Highway SIMD)
+struct UrgalMpeg1DecoderInstance {
+    urgal::mpeg1::UrgalMpeg1DecoderCore core;
+    std::vector<uint8_t> rgba_buf;
+    std::vector<int16_t> pcm_buf;
+};
+
+GDExtensionObjectPtr mpeg1_decoder_create(void* /*userdata*/) {
+    ScopedStringName parent("RefCounted");
+    ScopedStringName cls("UrgalMpeg1Decoder");
+    GDExtensionObjectPtr obj = fn_construct_obj(parent.ptr());
+    auto* inst = new UrgalMpeg1DecoderInstance();
+    fn_obj_set_instance(obj, cls.ptr(), inst);
+    return obj;
+}
+
+void mpeg1_decoder_free(void* /*userdata*/, GDExtensionClassInstancePtr instance) {
+    delete static_cast<UrgalMpeg1DecoderInstance*>(instance);
+}
+
+void call_mpeg1_open_file(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 1) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    auto* inst = static_cast<UrgalMpeg1DecoderInstance*>(instance);
+    auto path = variant_to_std_string(args[0]);
+    set_return_int(r_ret, inst->core.open(path) ? 1 : 0);
+}
+
+void call_mpeg1_close(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalMpeg1DecoderInstance*>(instance);
+    inst->core.close();
+    set_return_int(r_ret, 1);
+}
+
+void call_mpeg1_seek_start(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalMpeg1DecoderInstance*>(instance);
+    set_return_int(r_ret, inst->core.seek_start() ? 1 : 0);
+}
+
+void call_mpeg1_get_width(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    set_return_int(r_ret, static_cast<UrgalMpeg1DecoderInstance*>(instance)->core.width());
+}
+
+void call_mpeg1_get_height(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    set_return_int(r_ret, static_cast<UrgalMpeg1DecoderInstance*>(instance)->core.height());
+}
+
+void call_mpeg1_get_fps(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    set_return_float(r_ret, static_cast<UrgalMpeg1DecoderInstance*>(instance)->core.fps());
+}
+
+void call_mpeg1_get_sample_rate(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    set_return_int(r_ret, static_cast<UrgalMpeg1DecoderInstance*>(instance)->core.sample_rate());
+}
+
+void call_mpeg1_get_video_pts(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    set_return_float(r_ret, static_cast<UrgalMpeg1DecoderInstance*>(instance)->core.video_pts());
+}
+
+void call_mpeg1_get_simd_target(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    set_return_string(r_ret, static_cast<UrgalMpeg1DecoderInstance*>(instance)->core.simd_target());
+}
+
+void call_mpeg1_decode_video_frame_rgba(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalMpeg1DecoderInstance*>(instance);
+    if (inst->core.decode_video_frame_rgba(inst->rgba_buf)) {
+        set_return_bytes(r_ret, inst->rgba_buf);
+    } else {
+        set_return_raw_bytes(r_ret, nullptr, 0);
+    }
+}
+
+void call_mpeg1_decode_audio_pcm(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalMpeg1DecoderInstance*>(instance);
+    size_t min_samples = 1152;
+    if (argc >= 1) {
+        int64_t req = variant_to_int64(args[0]);
+        if (req > 0) min_samples = static_cast<size_t>(req);
+    }
+    size_t got = inst->core.decode_audio_pcm(inst->pcm_buf, min_samples);
+    if (got > 0 && !inst->pcm_buf.empty()) {
+        set_return_raw_bytes(r_ret, reinterpret_cast<const uint8_t*>(inst->pcm_buf.data()), inst->pcm_buf.size() * sizeof(int16_t));
+    } else {
+        set_return_raw_bytes(r_ret, nullptr, 0);
+    }
+}
+
 void register_method(
     GDExtensionStringNamePtr cls_name,
     const char* method_name,
@@ -366,6 +474,28 @@ void initialize_urgal(void* /*userdata*/, GDExtensionInitializationLevel level) 
         register_method(ecls.ptr(), "inspect_eri_dims", call_entis_eri_info, GDEXTENSION_VARIANT_TYPE_STRING,
             {{"data", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}});
     }
+
+    {
+        ScopedStringName mcls("UrgalMpeg1Decoder");
+        GDExtensionClassCreationInfo2 mci{};
+        mci.is_exposed = 1;
+        mci.create_instance_func = mpeg1_decoder_create;
+        mci.free_instance_func = mpeg1_decoder_free;
+        fn_register_class(g_library, mcls.ptr(), parent_name.ptr(), &mci);
+        register_method(mcls.ptr(), "open_file", call_mpeg1_open_file, GDEXTENSION_VARIANT_TYPE_INT,
+            {{"path", GDEXTENSION_VARIANT_TYPE_STRING}});
+        register_method(mcls.ptr(), "close", call_mpeg1_close, GDEXTENSION_VARIANT_TYPE_INT, {});
+        register_method(mcls.ptr(), "seek_start", call_mpeg1_seek_start, GDEXTENSION_VARIANT_TYPE_INT, {});
+        register_method(mcls.ptr(), "get_width", call_mpeg1_get_width, GDEXTENSION_VARIANT_TYPE_INT, {});
+        register_method(mcls.ptr(), "get_height", call_mpeg1_get_height, GDEXTENSION_VARIANT_TYPE_INT, {});
+        register_method(mcls.ptr(), "get_fps", call_mpeg1_get_fps, GDEXTENSION_VARIANT_TYPE_FLOAT, {});
+        register_method(mcls.ptr(), "get_sample_rate", call_mpeg1_get_sample_rate, GDEXTENSION_VARIANT_TYPE_INT, {});
+        register_method(mcls.ptr(), "get_video_pts", call_mpeg1_get_video_pts, GDEXTENSION_VARIANT_TYPE_FLOAT, {});
+        register_method(mcls.ptr(), "get_simd_target", call_mpeg1_get_simd_target, GDEXTENSION_VARIANT_TYPE_STRING, {});
+        register_method(mcls.ptr(), "decode_video_frame_rgba", call_mpeg1_decode_video_frame_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY, {});
+        register_method(mcls.ptr(), "decode_audio_pcm", call_mpeg1_decode_audio_pcm, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
+            {{"min_samples", GDEXTENSION_VARIANT_TYPE_INT}});
+    }
 }
 
 void deinitialize_urgal(void* /*userdata*/, GDExtensionInitializationLevel /*level*/) {}
@@ -403,6 +533,7 @@ GDExtensionBool urgal_native_init(
     ctor_pba_default = fn_get_constructor(GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY, 0);
 
     var_from_int = fn_var_from_type(GDEXTENSION_VARIANT_TYPE_INT);
+    var_from_float = fn_var_from_type(GDEXTENSION_VARIANT_TYPE_FLOAT);
     var_from_string = fn_var_from_type(GDEXTENSION_VARIANT_TYPE_STRING);
     var_from_pba = fn_var_from_type(GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY);
     int_from_var = fn_type_from_var(GDEXTENSION_VARIANT_TYPE_INT);

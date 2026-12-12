@@ -1,8 +1,14 @@
 class_name HyAudioManager
 extends Node
 
-## Kogado Hy Audio Subsystem (BGM, Voice, SE, and 8-voice Keysound Pool).
-## Decodes OKI MSM6258 (ADP1) streams via native UrgalHyCodec into AudioStreamWAV.
+## Kogado Hy 4-Channel Audio Subsystem (BGM, SE, Voice, Env + 8-voice Keysound Pool).
+## Decodes OKI MSM6258 (ADP1), Linear PCM RIFF WAVE (0x0001), and Microsoft ADPCM
+## RIFF WAVE (0x0002, used by Voice/srev###.PAK) directly into Godot AudioStreamWAV.
+
+const MS_ADPCM_ADAPT_TABLE: PackedInt32Array = [
+	230, 230, 230, 230, 307, 409, 512, 614,
+	768, 614, 512, 409, 307, 230, 230, 230,
+]
 
 var codec: Object = null
 var vfs: UrgalVFS = null
@@ -10,12 +16,28 @@ var vfs: UrgalVFS = null
 var bgm_player: AudioStreamPlayer = null
 var voice_player: AudioStreamPlayer = null
 var se_player: AudioStreamPlayer = null
+var env_player: AudioStreamPlayer = null
+var video_player: AudioStreamPlayer = null
+var _video_playback: AudioStreamGeneratorPlayback = null
 var keysound_pool: Array[AudioStreamPlayer] = []
 var _pool_cursor: int = 0
 var _keysound_cache: Dictionary = {} # keysound_name_lower -> AudioStreamWAV
 
+var last_bgm_path: String = ""
+var last_se_id: int = -1
+var last_env_id: int = -1
+var last_voice_id: int = -1
 
-func _ready() -> void:
+const MAX_STREAM_CACHE := 8
+var _stream_cache: Dictionary = {} # key -> AudioStreamWAV
+var _stream_cache_order: Array[String] = []
+var _async_thread: Thread = null
+var _async_generation: int = 0
+
+
+func _ensure_players() -> void:
+	if bgm_player != null:
+		return
 	bgm_player = AudioStreamPlayer.new()
 	bgm_player.name = "BGMPlayer"
 	add_child(bgm_player)
@@ -28,6 +50,14 @@ func _ready() -> void:
 	se_player.name = "SEPlayer"
 	add_child(se_player)
 
+	env_player = AudioStreamPlayer.new()
+	env_player.name = "EnvPlayer"
+	add_child(env_player)
+
+	video_player = AudioStreamPlayer.new()
+	video_player.name = "VideoAudioPlayer"
+	add_child(video_player)
+
 	for i in range(8):
 		var kp := AudioStreamPlayer.new()
 		kp.name = "KeysoundVoice_%d" % i
@@ -35,9 +65,58 @@ func _ready() -> void:
 		keysound_pool.append(kp)
 
 
+func _ready() -> void:
+	_ensure_players()
+
+
+func _exit_tree() -> void:
+	_join_async_thread()
+
+
+func _join_async_thread() -> void:
+	if _async_thread != null:
+		if _async_thread.is_started():
+			_async_thread.wait_to_finish()
+		_async_thread = null
+
+
+func _cache_put(key: String, wav: AudioStreamWAV) -> void:
+	if wav == null:
+		return
+	if _stream_cache.has(key):
+		_stream_cache_order.erase(key)
+	elif _stream_cache_order.size() >= MAX_STREAM_CACHE:
+		var oldest: String = _stream_cache_order.pop_front()
+		_stream_cache.erase(oldest)
+	_stream_cache[key] = wav
+	_stream_cache_order.append(key)
+
+
+func get_bgm_duration_sec() -> float:
+	if bgm_player == null or bgm_player.stream == null:
+		return 0.0
+	var wav := bgm_player.stream as AudioStreamWAV
+	if wav == null or wav.mix_rate <= 0:
+		return 0.0
+	var bytes_per_sample := 2 if wav.format == AudioStreamWAV.FORMAT_16_BITS else 1
+	var ch := 2 if wav.stereo else 1
+	return float(wav.data.size()) / float(wav.mix_rate * ch * bytes_per_sample)
+
+
 func configure(p_codec: Object, p_vfs: UrgalVFS) -> void:
 	codec = p_codec
 	vfs = p_vfs
+
+
+func decode_audio_bytes(raw: PackedByteArray, loop: bool = false) -> AudioStreamWAV:
+	if raw.size() < 16:
+		return null
+	var magic := raw.slice(0, 4).get_string_from_ascii()
+	if magic == "ADP1":
+		return decode_adp1_to_wav(raw, loop)
+	elif magic == "RIFF":
+		return decode_riff_wav(raw, loop)
+	return null
 
 
 func decode_adp1_to_wav(adp_bytes: PackedByteArray, loop: bool = false) -> AudioStreamWAV:
@@ -55,17 +134,342 @@ func decode_adp1_to_wav(adp_bytes: PackedByteArray, loop: bool = false) -> Audio
 	return wav
 
 
+func decode_riff_wav(raw: PackedByteArray, loop: bool = false) -> AudioStreamWAV:
+	if raw.size() < 44 or raw.slice(0, 4).get_string_from_ascii() != "RIFF":
+		return null
+	if raw.slice(8, 12).get_string_from_ascii() != "WAVE":
+		return null
+	var pos := 12
+	var fmt_tag := 1
+	var channels := 2
+	var sample_rate := 44100
+	var block_align := 4
+	var bits := 16
+	var coef1: PackedInt32Array = PackedInt32Array([256, 512, 0, 192, 240, 460, 392])
+	var coef2: PackedInt32Array = PackedInt32Array([0, -256, 0, 64, 0, -208, -232])
+	var data_raw := PackedByteArray()
+
+	while pos + 8 <= raw.size():
+		var cid := raw.slice(pos, pos + 4).get_string_from_ascii()
+		var csize := raw.decode_u32(pos + 4)
+		pos += 8
+		if cid == "fmt " and pos + 16 <= raw.size():
+			fmt_tag = raw.decode_u16(pos)
+			channels = raw.decode_u16(pos + 2)
+			sample_rate = raw.decode_u32(pos + 4)
+			block_align = raw.decode_u16(pos + 12)
+			bits = raw.decode_u16(pos + 14)
+			if fmt_tag == 2 and pos + 22 <= raw.size():
+				var num_coef := raw.decode_u16(pos + 20)
+				if num_coef > 0 and pos + 22 + num_coef * 4 <= raw.size():
+					coef1.resize(num_coef)
+					coef2.resize(num_coef)
+					for ci in range(num_coef):
+						coef1[ci] = raw.decode_s16(pos + 22 + ci * 4)
+						coef2[ci] = raw.decode_s16(pos + 24 + ci * 4)
+		elif cid == "data":
+			var end_p := mini(raw.size(), pos + csize)
+			data_raw = raw.slice(pos, end_p)
+			break
+		pos += csize + (csize & 1)
+
+	if data_raw.is_empty():
+		return null
+
+	var pcm := data_raw
+	var out_bits := bits
+	if fmt_tag == 2:
+		pcm = _decode_ms_adpcm_mono(data_raw, block_align, coef1, coef2) if channels == 1 else _decode_ms_adpcm_stereo(data_raw, block_align, coef1, coef2)
+		out_bits = 16
+	elif fmt_tag != 1:
+		return null
+
+	if pcm.is_empty():
+		return null
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS if out_bits == 16 else AudioStreamWAV.FORMAT_8_BITS
+	wav.mix_rate = sample_rate
+	wav.stereo = channels >= 2
+	wav.data = pcm
+	if loop:
+		wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+		wav.loop_end = int(pcm.size() / maxi(1, channels * (out_bits / 8)))
+	return wav
+
+
+func _decode_ms_adpcm_mono(data: PackedByteArray, block_align: int, coef1: PackedInt32Array, coef2: PackedInt32Array) -> PackedByteArray:
+	if block_align < 7 or coef1.is_empty():
+		return PackedByteArray()
+	var num_blocks := int((data.size() + block_align - 1) / block_align)
+	var samples_per_block := 2 + (block_align - 7) * 2
+	var out := PackedByteArray()
+	out.resize(num_blocks * samples_per_block * 2)
+	var out_pos := 0
+
+	for b in range(num_blocks):
+		var bstart := b * block_align
+		var bend := mini(data.size(), bstart + block_align)
+		if bend - bstart < 7:
+			break
+		var pred_idx := clampi(data[bstart], 0, coef1.size() - 1)
+		var c1 := coef1[pred_idx]
+		var c2 := coef2[pred_idx]
+		var delta := data.decode_s16(bstart + 1)
+		var samp1 := data.decode_s16(bstart + 3)
+		var samp2 := data.decode_s16(bstart + 5)
+
+		out.encode_s16(out_pos, samp2)
+		out_pos += 2
+		out.encode_s16(out_pos, samp1)
+		out_pos += 2
+
+		for p in range(bstart + 7, bend):
+			var byte_val := data[p]
+			for shift: int in [4, 0]:
+				var nib := (byte_val >> shift) & 0x0F
+				var signed_nib := nib - 16 if nib >= 8 else nib
+				var pred := ((samp1 * c1 + samp2 * c2) >> 8) + signed_nib * delta
+				pred = clampi(pred, -32768, 32767)
+				samp2 = samp1
+				samp1 = pred
+				delta = maxi(16, (MS_ADPCM_ADAPT_TABLE[nib] * delta) >> 8)
+				if out_pos + 2 <= out.size():
+					out.encode_s16(out_pos, samp1)
+					out_pos += 2
+
+	if out_pos < out.size():
+		out.resize(out_pos)
+	return out
+
+
+func _decode_ms_adpcm_stereo(data: PackedByteArray, block_align: int, coef1: PackedInt32Array, coef2: PackedInt32Array) -> PackedByteArray:
+	if block_align < 14 or coef1.is_empty():
+		return PackedByteArray()
+	var num_blocks := int((data.size() + block_align - 1) / block_align)
+	var samples_per_block := (2 + (block_align - 14)) * 2
+	var out := PackedByteArray()
+	out.resize(num_blocks * samples_per_block * 2)
+	var out_pos := 0
+
+	for b in range(num_blocks):
+		var bstart := b * block_align
+		var bend := mini(data.size(), bstart + block_align)
+		if bend - bstart < 14:
+			break
+		var p0 := clampi(data[bstart], 0, coef1.size() - 1)
+		var p1 := clampi(data[bstart + 1], 0, coef1.size() - 1)
+		var d0 := data.decode_s16(bstart + 2)
+		var d1 := data.decode_s16(bstart + 4)
+		var s10 := data.decode_s16(bstart + 6)
+		var s11 := data.decode_s16(bstart + 8)
+		var s20 := data.decode_s16(bstart + 10)
+		var s21 := data.decode_s16(bstart + 12)
+
+		out.encode_s16(out_pos, s20); out_pos += 2
+		out.encode_s16(out_pos, s21); out_pos += 2
+		out.encode_s16(out_pos, s10); out_pos += 2
+		out.encode_s16(out_pos, s11); out_pos += 2
+
+		for p in range(bstart + 14, bend):
+			var bv := data[p]
+			var n0 := (bv >> 4) & 0x0F
+			var sn0 := n0 - 16 if n0 >= 8 else n0
+			var pr0 := clampi(((s10 * coef1[p0] + s20 * coef2[p0]) >> 8) + sn0 * d0, -32768, 32767)
+			s20 = s10; s10 = pr0
+			d0 = maxi(16, (MS_ADPCM_ADAPT_TABLE[n0] * d0) >> 8)
+
+			var n1 := bv & 0x0F
+			var sn1 := n1 - 16 if n1 >= 8 else n1
+			var pr1 := clampi(((s11 * coef1[p1] + s21 * coef2[p1]) >> 8) + sn1 * d1, -32768, 32767)
+			s21 = s11; s11 = pr1
+			d1 = maxi(16, (MS_ADPCM_ADAPT_TABLE[n1] * d1) >> 8)
+
+			if out_pos + 4 <= out.size():
+				out.encode_s16(out_pos, s10); out_pos += 2
+				out.encode_s16(out_pos, s11); out_pos += 2
+
+	if out_pos < out.size():
+		out.resize(out_pos)
+	return out
+
+
+func play_bgm_file(path: String, loop: bool = true, max_bytes: int = -1) -> AudioStreamWAV:
+	_ensure_players()
+	if not FileAccess.file_exists(path):
+		return null
+	var cache_key := "%s|%d|%d" % [path, 1 if loop else 0, max_bytes]
+	var wav: AudioStreamWAV = _stream_cache.get(cache_key, null)
+	if wav == null:
+		var f := FileAccess.open(path, FileAccess.READ)
+		if f == null:
+			return null
+		var read_len := f.get_length() if max_bytes <= 0 else mini(f.get_length(), max_bytes)
+		var raw := f.get_buffer(read_len)
+		f.close()
+		wav = decode_audio_bytes(raw, loop)
+		if wav != null:
+			_cache_put(cache_key, wav)
+	if wav != null and bgm_player != null:
+		last_bgm_path = path
+		bgm_player.stream = wav
+		if bgm_player.is_inside_tree():
+			bgm_player.play()
+	return wav
+
+
+func play_bgm_file_async(path: String, loop: bool = true, on_ready: Callable = Callable()) -> bool:
+	## Decodes full-length BGM / Musicu track on a background Thread on desktop,
+	## or synchronously on headless runners for deterministic automated tests.
+	_ensure_players()
+	if not FileAccess.file_exists(path):
+		return false
+	var cache_key := "%s|%d|-1" % [path, 1 if loop else 0]
+	if _stream_cache.has(cache_key) or DisplayServer.get_name() == "headless":
+		var wav := play_bgm_file(path, loop, -1)
+		if on_ready.is_valid():
+			on_ready.call(wav)
+		return wav != null
+	_join_async_thread()
+	_async_generation += 1
+	var gen := _async_generation
+	_async_thread = Thread.new()
+	var err := _async_thread.start(_bg_decode_worker.bind(path, loop, cache_key, gen, on_ready))
+	return err == OK
+
+
+func _bg_decode_worker(path: String, loop: bool, cache_key: String, gen: int, on_ready: Callable) -> void:
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		call_deferred("_finish_async_bgm", path, cache_key, null, gen, on_ready)
+		return
+	var raw := f.get_buffer(f.get_length())
+	f.close()
+	var wav := decode_audio_bytes(raw, loop)
+	call_deferred("_finish_async_bgm", path, cache_key, wav, gen, on_ready)
+
+
+func _finish_async_bgm(path: String, cache_key: String, wav: AudioStreamWAV, gen: int, on_ready: Callable) -> void:
+	_join_async_thread()
+	if wav != null:
+		_cache_put(cache_key, wav)
+	if gen == _async_generation and wav != null and bgm_player != null:
+		last_bgm_path = path
+		bgm_player.stream = wav
+		if bgm_player.is_inside_tree():
+			bgm_player.play()
+	if on_ready.is_valid():
+		on_ready.call(wav)
+
+
 func play_adp1_bgm(adp_bytes: PackedByteArray, loop: bool = true) -> AudioStreamWAV:
+	_ensure_players()
 	var wav := decode_adp1_to_wav(adp_bytes, loop)
 	if wav != null and bgm_player != null:
 		bgm_player.stream = wav
-		bgm_player.play()
+		if bgm_player.is_inside_tree():
+			bgm_player.play()
 	return wav
 
 
 func stop_bgm() -> void:
 	if bgm_player != null:
 		bgm_player.stop()
+
+
+func play_se_id(se_id: int, loop: bool = false) -> AudioStreamWAV:
+	_ensure_players()
+	if vfs == null or se_id <= 0:
+		return null
+	var raw := PackedByteArray()
+	for pat: String in ["EvSE/srse%03d", "EvSE/srse%04d"]:
+		var p := pat % se_id
+		if vfs.exists(p):
+			raw = vfs.read_bytes(p)
+			break
+	if raw.is_empty():
+		return null
+	var wav := decode_audio_bytes(raw, loop)
+	if wav != null and se_player != null:
+		last_se_id = se_id
+		se_player.stream = wav
+		if se_player.is_inside_tree():
+			se_player.play()
+	return wav
+
+
+func stop_se() -> void:
+	if se_player != null:
+		se_player.stop()
+
+
+func play_env_id(env_id: int, loop: bool = true) -> AudioStreamWAV:
+	_ensure_players()
+	if vfs == null or env_id <= 0:
+		return null
+	var raw := PackedByteArray()
+	for pat: String in ["EvSE/srse%03d", "EvSE/srse%04d"]:
+		var p := pat % env_id
+		if vfs.exists(p):
+			raw = vfs.read_bytes(p)
+			break
+	if raw.is_empty():
+		return null
+	var wav := decode_audio_bytes(raw, loop)
+	if wav != null and env_player != null:
+		last_env_id = env_id
+		env_player.stream = wav
+		if env_player.is_inside_tree():
+			env_player.play()
+	return wav
+
+
+func stop_env() -> void:
+	if env_player != null:
+		env_player.stop()
+
+
+func play_voice_id(voice_id: int, game_dir: String, script_id: int = 1) -> AudioStreamWAV:
+	_ensure_players()
+	if codec == null or voice_id <= 0 or game_dir.is_empty():
+		return null
+	var pak_num := int(voice_id / 1000) if voice_id >= 1000 else maxi(1, script_id)
+	var pak_path := game_dir + ("/Voice/srev%03d.PAK" % pak_num)
+	if not FileAccess.file_exists(pak_path):
+		return null
+	var candidates: PackedStringArray = PackedStringArray()
+	if voice_id >= 1000:
+		candidates.append("%06d" % voice_id)
+		candidates.append("%06d.wav" % voice_id)
+	else:
+		candidates.append("%03d%03d" % [pak_num, voice_id])
+		candidates.append("%03d%03d.wav" % [pak_num, voice_id])
+	var raw := PackedByteArray()
+	for entry in candidates:
+		raw = codec.call("hypack_read_entry", pak_path, entry)
+		if not raw.is_empty():
+			break
+	if raw.is_empty():
+		return null
+	var wav := decode_audio_bytes(raw, false)
+	if wav != null and voice_player != null:
+		last_voice_id = voice_id
+		voice_player.stream = wav
+		if voice_player.is_inside_tree():
+			voice_player.play()
+	return wav
+
+
+func stop_voice() -> void:
+	if voice_player != null:
+		voice_player.stop()
+
+
+func stop_all() -> void:
+	stop_bgm()
+	stop_se()
+	stop_voice()
+	stop_env()
+	stop_video_audio_stream()
 
 
 func preload_keysounds_from_pak(key_pak_path: String, max_preload: int = 128) -> int:
@@ -93,11 +497,58 @@ func get_keysound_stream(keysound_name: String) -> AudioStreamWAV:
 
 
 func trigger_keysound(keysound_name: String) -> bool:
+	_ensure_players()
 	var wav: AudioStreamWAV = _keysound_cache.get(keysound_name.to_lower(), null)
 	if wav == null or keysound_pool.is_empty():
 		return false
 	var player := keysound_pool[_pool_cursor % keysound_pool.size()]
 	_pool_cursor += 1
 	player.stream = wav
-	player.play()
+	if player.is_inside_tree():
+		player.play()
 	return true
+
+
+func start_video_audio_stream(mix_rate: int = 44100, buffer_length: float = 0.25) -> void:
+	_ensure_players()
+	if video_player == null:
+		return
+	var gen := AudioStreamGenerator.new()
+	gen.mix_rate = float(maxi(8000, mix_rate))
+	gen.buffer_length = buffer_length
+	video_player.stream = gen
+	if video_player.is_inside_tree():
+		video_player.play()
+		_video_playback = video_player.get_stream_playback() as AudioStreamGeneratorPlayback
+	else:
+		_video_playback = null
+
+
+func push_video_pcm_bytes(pcm_s16le: PackedByteArray) -> int:
+	var total_frames := pcm_s16le.size() / 4
+	if total_frames <= 0:
+		return 0
+	if _video_playback == null and video_player != null and video_player.playing:
+		_video_playback = video_player.get_stream_playback() as AudioStreamGeneratorPlayback
+	if _video_playback == null:
+		return total_frames
+	var avail := _video_playback.get_frames_available()
+	var to_push := mini(total_frames, avail)
+	if to_push <= 0:
+		return 0
+	var buf := PackedVector2Array()
+	buf.resize(to_push)
+	for i in range(to_push):
+		var off := i * 4
+		var l_val := float(pcm_s16le.decode_s16(off)) / 32768.0
+		var r_val := float(pcm_s16le.decode_s16(off + 2)) / 32768.0
+		buf[i] = Vector2(l_val, r_val)
+	_video_playback.push_buffer(buf)
+	return to_push
+
+
+func stop_video_audio_stream() -> void:
+	_video_playback = null
+	if video_player != null:
+		video_player.stop()
+		video_player.stream = null
