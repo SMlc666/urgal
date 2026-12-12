@@ -42,7 +42,9 @@ Urgal Core 只在根 `addons/urgal_core/` 维护；从根目录运行
 # 3. 运行 Godot 4.7 无头回归测试套件
 URGAL_SR_DIR="/path/to/SymphonicRain/SR" ./tools/run_tests.sh /path/to/Godot_v4.7-stable_linux.x86_64
 
-# 4. 启动多引擎统一宿主
+# 4. 桌面启动后点 Open game folder…，选择游戏目录；也可用下一行的命令行方式直达
+/path/to/Godot_v4.7-stable_linux.x86_64 --path .
+# 或
 /path/to/Godot_v4.7-stable_linux.x86_64 --path . -- --game-dir="/path/to/SymphonicRain/SR"
 ```
 
