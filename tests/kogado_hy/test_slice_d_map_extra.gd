@@ -67,8 +67,13 @@ func _initialize() -> void:
 	assert(player.app_state == KogadoHyMainPlayer.AppState.MAP_SELECT, "0x80 must enter MAP_SELECT")
 	# 42F48D: tag 3 at (360,343); tag 9 disabled in this fixture.
 	assert(player.handle_logical_click(Vector2i(539, 117), MOUSE_BUTTON_LEFT) == "map_none" and vm.waiting_map)
-	assert(player.handle_logical_click(Vector2i(375, 358), MOUSE_BUTTON_RIGHT) == "map_none" and vm.waiting_map)
-	assert(player.app_state == KogadoHyMainPlayer.AppState.MAP_SELECT and vm.stack == [37])
+	assert(player.handle_logical_click(Vector2i(375, 358), MOUSE_BUTTON_RIGHT) == "menu_open" and vm.waiting_map)
+	for _i in range(13):
+		player._process(1.0 / 30.0)
+	assert(player.handle_logical_click(Vector2i(375, 358), MOUSE_BUTTON_RIGHT) == "menu_close" and vm.waiting_map)
+	for _i in range(13):
+		player._process(1.0 / 30.0)
+	assert(not player.avg_menu_open and player.app_state == KogadoHyMainPlayer.AppState.MAP_SELECT and vm.stack == [37])
 	player.handle_logical_move(Vector2i(375, 358))
 	assert(player.map_hovered_place == 3, "Map pin hover mismatch")
 	var mres := player.handle_logical_click(Vector2i(375, 358), MOUSE_BUTTON_LEFT)

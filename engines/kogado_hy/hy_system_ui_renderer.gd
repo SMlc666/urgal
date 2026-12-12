@@ -111,7 +111,7 @@ func render_save_load(is_save_mode: bool, slots_meta: Array[Dictionary], scroll_
 	# Action button (SaveSaveBtn or SaveLoadBtn) + CloseButton
 	var act_surf := surface_renderer.load_surface("SR/SaveSaveBtn" if is_save_mode else "SR/SaveLoadBtn")
 	if act_surf != null:
-		var can_act := is_save_mode or (selected_slot >= 0 and selected_slot < slots_meta.size() and bool(slots_meta[selected_slot].get("exists", false)))
+		var can_act := selected_slot >= 0 and selected_slot < slots_meta.size() and (is_save_mode or bool(slots_meta[selected_slot].get("exists", false)))
 		var act_blk := 3 if not can_act else (1 if hovered_id == "action" else 0)
 		surface_renderer.blit_sprite_block(act_surf, act_blk, 4, HyOriginalLayout.SAVE_ACTION_BTN_RECT.position)
 
