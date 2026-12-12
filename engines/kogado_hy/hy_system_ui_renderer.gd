@@ -239,7 +239,8 @@ func hit_test_config(logical_pos: Vector2i) -> Dictionary:
 # 4. TSubWinUnit.NovelWin Backlog (BacklogBar/Up/Down/Pos)
 # ==============================================================================
 
-func render_backlog(dialogue_log: Array[Dictionary], scroll_offset: int, visible_lines: int = 8) -> bool:
+func render_backlog(dialogue_log: Array[Dictionary], scroll_offset: int, visible_lines: int = 8,
+		native_history: PackedStringArray = PackedStringArray()) -> bool:
 	if surface_renderer == null or surface_renderer.framebuffer == null:
 		return false
 	var dst := surface_renderer.framebuffer.surface
@@ -249,7 +250,7 @@ func render_backlog(dialogue_log: Array[Dictionary], scroll_offset: int, visible
 	dst.blit_alpha(_backlog_dim_overlay, Rect2i(0, 0, HyOriginalLayout.SCREEN_W, HyOriginalLayout.SCREEN_H), Vector2i.ZERO)
 
 	# Render visible dialogue entries inside NovelText (60, 48, 520x380)
-	var total := dialogue_log.size()
+	var total := native_history.size() + dialogue_log.size()
 	var max_scroll := maxi(0, total - visible_lines)
 	var start_idx := clampi(scroll_offset, 0, max_scroll)
 	var end_idx := mini(total, start_idx + visible_lines)
@@ -257,10 +258,14 @@ func render_backlog(dialogue_log: Array[Dictionary], scroll_offset: int, visible
 	if font != null:
 		var y := HyOriginalLayout.BACKLOG_TEXT_RECT.position.y + 4
 		for i in range(start_idx, end_idx):
-			var entry: Dictionary = dialogue_log[i]
-			var spk := String(entry.get("speaker", ""))
-			var txt := String(entry.get("text", "")).replace("\n", " ")
-			var line := ("【%s】%s" % [spk, txt]) if not spk.is_empty() else txt
+			var line: String
+			if i < native_history.size():
+				line = native_history[i]
+			else:
+				var entry: Dictionary = dialogue_log[i - native_history.size()]
+				var spk := String(entry.get("speaker", ""))
+				var txt := String(entry.get("text", "")).replace("\n", " ")
+				line = ("【%s】%s" % [spk, txt]) if not spk.is_empty() else txt
 			font.draw_text_wrapped(dst, line, Rect2i(HyOriginalLayout.BACKLOG_TEXT_RECT.position.x, y, HyOriginalLayout.BACKLOG_TEXT_RECT.size.x, 42), Color.WHITE, Color(0, 0, 0, 0.85), 17)
 			y += 46
 

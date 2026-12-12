@@ -342,6 +342,10 @@ func start_side(side_id: String) -> bool:
 
 
 func start_new_game(scene_or_script: String = "") -> bool:
+	return _start_scene(scene_or_script, PackedStringArray())
+
+
+func _start_scene(scene_or_script: String, recovered_history: PackedStringArray) -> bool:
 	var target := scene_or_script.strip_edges()
 	if target.is_empty() and engine.profile != null:
 		target = engine.profile.get_default_entry_scene()
@@ -349,6 +353,7 @@ func start_new_game(scene_or_script: String = "") -> bool:
 	if loaded.is_empty():
 		push_error("[HyPlayer] Failed to resolve/load scene '%s'" % target)
 		return false
+	engine.vm.native_history = recovered_history
 	audio_mgr.play_rain_pair(engine.vm.rain_audio_id) # reset_execution cleared the previous scene
 	_apply_vm_channel_gains()
 	avg_current_script = String(loaded.get("script_file", target))
@@ -411,10 +416,14 @@ func open_config_menu(from_state: int = AppState.TITLE) -> void:
 	_render_current_state()
 
 
+func _backlog_count() -> int:
+	return engine.vm.native_history.size() + engine.vm.dialogue_log.size() if engine.vm != null else 0
+
+
 func open_backlog() -> void:
 	sys_return_state = AppState.AVG
 	avg_menu_open = false
-	var total := engine.vm.dialogue_log.size() if engine.vm != null else 0
+	var total := _backlog_count()
 	backlog_scroll = maxi(0, total - 8)
 	app_state = AppState.BACKLOG
 	_render_current_state()
@@ -1120,7 +1129,7 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 			_render_current_state()
 			return "backlog_up"
 		if button == MOUSE_BUTTON_WHEEL_DOWN:
-			var max_s := maxi(0, (engine.vm.dialogue_log.size() if engine.vm != null else 0) - 8)
+			var max_s := maxi(0, _backlog_count() - 8)
 			backlog_scroll = mini(max_s, backlog_scroll + 1)
 			_render_current_state()
 			return "backlog_down"
@@ -1130,7 +1139,7 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 			_render_current_state()
 			return "backlog_up"
 		elif bh == "down":
-			var max_s := maxi(0, (engine.vm.dialogue_log.size() if engine.vm != null else 0) - 8)
+			var max_s := maxi(0, _backlog_count() - 8)
 			backlog_scroll = mini(max_s, backlog_scroll + 1)
 			_render_current_state()
 			return "backlog_down"
@@ -1529,7 +1538,7 @@ func _handle_key(keycode: int) -> void:
 			backlog_scroll = maxi(0, backlog_scroll - 1)
 			_render_current_state()
 		elif keycode == KEY_DOWN:
-			var max_s := maxi(0, (engine.vm.dialogue_log.size() if engine.vm != null else 0) - 8)
+			var max_s := maxi(0, _backlog_count() - 8)
 			backlog_scroll = mini(max_s, backlog_scroll + 1)
 			_render_current_state()
 	elif app_state == AppState.SONG_SELECT:
@@ -1601,7 +1610,8 @@ func _render_current_state() -> void:
 		system_ui_renderer.render_config(config_state, cfg_hovered_id)
 	elif app_state == AppState.BACKLOG:
 		surface_renderer.render_avg_frame(build_avg_render_state())
-		system_ui_renderer.render_backlog(engine.vm.dialogue_log if engine.vm != null else [], backlog_scroll)
+		system_ui_renderer.render_backlog(engine.vm.dialogue_log if engine.vm != null else [],
+			backlog_scroll, 8, engine.vm.native_history if engine.vm != null else PackedStringArray())
 	elif app_state in [AppState.MAP_SELECT, AppState.MAP_EXIT]:
 		extra_ui_renderer.render_map(_map_mask(), map_hovered_place, _map_pressed, _map_preview)
 		if app_state == AppState.MAP_EXIT:
@@ -1737,7 +1747,9 @@ func _on_vm_scene(script_name: String) -> void:
 	if script_name.is_empty():
 		push_error("[HyPlayer] VM requested empty scene name")
 		return
-	if not start_new_game(script_name):
+	# 424238 → 40633C resets the active rows, not the native backlog ring.
+	var history := engine.vm.native_history.duplicate() if engine.vm != null else PackedStringArray()
+	if not _start_scene(script_name, history):
 		push_error("[HyPlayer] VM requested scene '%s' could not be resolved in HySceneTable or Script/" % script_name)
 
 
@@ -1872,6 +1884,8 @@ func save_slot(slot_idx: int) -> Error:
 	}
 	for key in RESUME_FIELDS:
 		state[key] = vm.get(key)
+	if not vm.native_history.is_empty():
+		state.native_history = vm.native_history
 	if vm.waiting_map:
 		state.version = 2
 		state.kind = HySaveFormat.ResumeKind.MAP
@@ -1993,6 +2007,13 @@ func _read_resume_state(fname: String, raw: PackedByteArray, vm: SR01ScriptVM, v
 	for k in data.numeric_flags:
 		if not k is int or k < 0 or k >= vm.flags.size() or not data.numeric_flags[k] is int:
 			return {}
+	if data.has("native_history"):
+		if not data.native_history is PackedStringArray or data.native_history.size() > HySaveFormat.HISTORY_ROWS:
+			return {}
+		# A single-byte CP932 character can expand to three UTF-8 bytes.
+		for row in data.native_history:
+			if row.length() > HySaveFormat.ROW_BYTES - 1 or row.to_utf8_buffer().size() > 3 * (HySaveFormat.ROW_BYTES - 1):
+				return {}
 	for line in data.dialogue_log:
 		if not line is Dictionary:
 			return {}
@@ -2044,7 +2065,8 @@ func load_slot(slot_idx: int) -> bool:
 	if not saves.has_file(fname):
 		return false
 	var raw := saves.read_bytes(fname)
-	var parsed := HySaveFormat.parse_slot(engine.codec, raw)
+	var bare := not saves.has_file(_companion_name(fname, raw))
+	var parsed := HySaveFormat.parse_slot(engine.codec, raw, bare)
 	if not bool(parsed.get("ok", false)) or parsed.halted:
 		return false
 	# 435684: selection and map waits each owe the caller one answer.
@@ -2109,6 +2131,14 @@ func load_slot(slot_idx: int) -> bool:
 	if engine.vm != null:
 		vm.sys_flags = engine.vm.sys_flags.duplicate()
 	var state := _read_resume_state(fname, raw, vm, 2 if native_map else 1)
+	if bare:
+		vm.message_buffer = parsed.native_text.message
+		vm.native_history = parsed.native_text.history
+	elif state.is_empty():
+		# Never silently downgrade a malformed companion to a bare click.
+		return false
+	elif state.has("native_history"):
+		vm.native_history = state.native_history
 	# Native stack words suffice for RET, but not Urgal's pending click/wait.
 	# Do not treat foreign or incomplete named checkpoints as resumable.
 	if vm.has_named_call() and state.is_empty():
@@ -2123,7 +2153,7 @@ func load_slot(slot_idx: int) -> bool:
 		vm.waiting_map = true
 		# An absent companion is a foreign save. A present invalid one
 		# must not silently degrade into a different checkpoint.
-		if saves.has_file(_companion_name(fname, raw)) and (state.is_empty() or not _valid_map_companion(state, vm)):
+		if not bare and not _valid_map_companion(state, vm):
 			return false
 	elif native_choice:
 		# 432F5C(1) resets selection to zero, without replaying the opcode.

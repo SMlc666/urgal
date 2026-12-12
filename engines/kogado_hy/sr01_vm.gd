@@ -106,6 +106,8 @@ var time_minute: int = 0
 
 var executed_insns: int = 0
 var dialogue_log: Array[Dictionary] = []
+# Imported physical rows are display-only, not speaker/voice/read events.
+var native_history := PackedStringArray()
 var event_log: Array[Dictionary] = []
 var unimplemented_opcodes: Array[int] = []
 
@@ -230,6 +232,7 @@ func reset_execution(func_index: int = 0) -> void:
 	screen_fx2 = false
 	executed_insns = 0
 	dialogue_log.clear()
+	native_history.clear()
 	event_log.clear()
 	unimplemented_opcodes.clear()
 
