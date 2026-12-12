@@ -383,6 +383,13 @@ endif()
 target_compile_features(yzk_codec PRIVATE cxx_std_17)
 target_compile_options(yzk_codec PRIVATE -include cstdint)
 target_link_options(yzk_codec PRIVATE -Wl,--no-undefined)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # godot-cpp links a static C++ runtime. Its GNU-unique locale facet IDs
+  # must not interpose on other GDExtensions using the shared libstdc++.
+  set(yzk_exports "${CMAKE_CURRENT_LIST_DIR}/yzk_codec.exports")
+  target_link_options(yzk_codec PRIVATE "LINKER:--version-script=${yzk_exports}")
+  set_property(TARGET yzk_codec APPEND PROPERTY LINK_DEPENDS "${yzk_exports}")
+endif()
 if(YZK_CODEC_SANITIZERS)
   # Keep sanitizer-dependent inline Godot C++ bindings consistent across
   # translation units. The official Godot executable is not recompiled.

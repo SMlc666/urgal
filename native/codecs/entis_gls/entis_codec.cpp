@@ -1,9 +1,9 @@
 #include "entis_codec.hpp"
+#include "../../include/urgal_manifest.hpp"
 
 #include <algorithm>
 #include <cstring>
 #include <fstream>
-#include <sstream>
 
 namespace urgal::entis {
 
@@ -103,12 +103,16 @@ bool NoaArchive::open(const std::string& path, std::string* err_out) {
 }
 
 std::string NoaArchive::to_tsv_manifest() const {
-    std::ostringstream oss;
+    std::string output;
     for (const auto& e : entries_) {
-        oss << e.name << '\t' << e.offset << '\t' << e.size << '\t'
-            << e.attribute << '\t' << e.enc_type << '\n';
+        output.append(e.name);
+        append_tsv_uint(output, e.offset);
+        append_tsv_uint(output, e.size);
+        append_tsv_uint(output, e.attribute);
+        append_tsv_uint(output, e.enc_type);
+        output.push_back('\n');
     }
-    return oss.str();
+    return output;
 }
 
 std::vector<uint8_t> NoaArchive::read_raw_entry(const std::string& name) const {
