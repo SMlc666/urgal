@@ -140,6 +140,7 @@ func boot_game(sr_dir: String) -> Error:
 	var err := engine.boot(sr_dir)
 	if err != OK:
 		return err
+	surface_renderer.set_title_form(engine.get_dfm_form("TTitleMenu"))
 	audio_mgr.configure(engine.codec, vfs, engine.profile)
 	if not config_state.load_from_sandbox(saves):
 		config_state.load_from_sr_ini(sr_dir + "/SR.ini")

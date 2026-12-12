@@ -14,6 +14,7 @@ var vfs: UrgalVFS = null
 var framebuffer: UrgalFramebuffer = null
 var font: HyBitmapFont = null
 var _surface_cache: Dictionary = {} # virtual_path -> UrgalSurface
+var _dfm_exit: Dictionary = {}
 var rain_effect: HyRainEffect = HyRainEffect.new()
 var _last_rain_time: float = -1.0
 var _last_bg_surface: UrgalSurface = null
@@ -78,6 +79,122 @@ func get_sprite_block_rect(res_path: String, x: int, y: int, num_blocks: int) ->
 # 1. TTitleMenu (Exact SR.exe 0x20FD7C Layout + SideWin + ExitWin + Hit-Testing)
 # =============================================================================
 
+## Configure the ExitWin slice from Hy's runtime component graph. Delphi stores
+## all components as siblings, with Parent naming the runtime parent; Left/Top
+## are designer coordinates, not positions in the game's framebuffer.
+func set_title_form(form: Dictionary) -> void:
+	_dfm_exit = {}
+	var components: Dictionary = {}
+	for child in form.get("children", []):
+		var name := String(child.get("name", ""))
+		if not name.is_empty():
+			components[name] = child
+	var window: Dictionary = components.get("ExitWin", {})
+	var frame: Dictionary = components.get("ExitFrame", {})
+	var frame_props: Dictionary = frame.get("props", {})
+	if window.get("class", "") != "THyRGBPanel" or frame.get("class", "") != "THyRGBPanel" \
+			or frame_props.get("Parent", "") != "ExitWin":
+		return
+	var window_props: Dictionary = window.get("props", {})
+	var frame_descriptor := _exit_descriptor(frame_props, _hy_offset(window_props))
+	if frame_descriptor.is_empty():
+		return
+	var buttons: Array[Dictionary] = []
+	var seen := {}
+	for child in form.get("children", []):
+		var p: Dictionary = child.get("props", {})
+		if child.get("class", "") != "THyRGBBtn" or p.get("Parent", "") != "ExitFrame":
+			continue
+		var action: String = {"ExitBtnYesClick": "yes", "ExitBtnNoClick": "no"}.get(p.get("OnClick", ""), "")
+		if action.is_empty() or seen.has(action):
+			return
+		var frame_rect: Rect2i = frame_descriptor["rect"]
+		var descriptor := _exit_descriptor(p, frame_rect.position)
+		if descriptor.is_empty():
+			return
+		descriptor["id"] = action
+		buttons.append(descriptor)
+		seen[action] = true
+	if not seen.has("yes") or not seen.has("no"):
+		return
+	# ExitWin starts invisible in the authored form. The caller's active
+	# "exit" modal state makes that window visible, not the DFM's initial flag.
+	_dfm_exit = {"frame": frame_descriptor, "buttons": buttons}
+
+
+func _hy_offset(props: Dictionary) -> Vector2i:
+	return Vector2i(int(props.get("OffsetX", 0)), int(props.get("OffsetY", 0)))
+
+
+func _exit_descriptor(props: Dictionary, parent_origin: Vector2i) -> Dictionary:
+	var filename := String(props.get("Text", ""))
+	var size := Vector2i(int(props.get("SizeX", 0)), int(props.get("SizeY", 0)))
+	if filename.is_empty() or filename.get_file() != filename or filename.contains("\\") \
+			or size.x <= 0 or size.y <= 0:
+		return {}
+	return {
+		"rect": Rect2i(parent_origin + _hy_offset(props), size),
+		"res": "SR/" + filename.get_basename(),
+		"blocks": maxi(1, int(props.get("NumBlock", 1))),
+		"pat_normal": int(props.get("PatNormal", 0)),
+		"pat_focus": int(props.get("PatFocus", 0)),
+		"pat_down": int(props.get("PatDown", 0)),
+		"visible": bool(props.get("Visible", true)),
+		"interactive": bool(props.get("MouseControl", true)) and bool(props.get("Enabled", true)),
+	}
+
+
+func _exit_layout() -> Dictionary:
+	if not _dfm_exit.is_empty():
+		return _dfm_exit
+	# Preserve support for installations that do not include a usable EXE.
+	var buttons: Array[Dictionary] = []
+	for old in HyOriginalLayout.EXIT_BUTTONS:
+		buttons.append({
+			"id": old["id"],
+			"res": old["res"],
+			"rect": Rect2i(int(old["x"]), int(old["y"]), 0, 0),
+			"blocks": old["blocks"],
+			"pat_focus": 1, "pat_down": 1,
+		})
+	return {
+		"frame": {"res": HyOriginalLayout.EXIT_FRAME_RES,
+			"rect": Rect2i(HyOriginalLayout.EXIT_FRAME_POS, Vector2i.ZERO)},
+		"buttons": buttons,
+	}
+
+
+func _exit_component_rect(component: Dictionary, art: UrgalSurface) -> Rect2i:
+	var rect: Rect2i = component["rect"]
+	if not rect.has_area():
+		# The compatibility fallback takes its dimensions from the art.
+		rect.size = Vector2i(art.get_width(), int(art.get_height() / int(component.get("blocks", 1))))
+	return rect
+
+
+func _draw_exit_component(component: Dictionary, hovered_id: String, pressed_id: String) -> void:
+	if not bool(component.get("visible", true)):
+		return
+	var art := load_surface(String(component["res"]))
+	if art == null or not art.is_valid():
+		return
+	var rect := _exit_component_rect(component, art)
+	var blocks := int(component.get("blocks", 1))
+	var index := int(component.get("pat_normal", 0))
+	var action := String(component.get("id", ""))
+	if not action.is_empty():
+		if action == pressed_id:
+			index = int(component.get("pat_down", 0))
+		elif action == hovered_id:
+			index = int(component.get("pat_focus", 0))
+	var art_height := int(art.get_height() / blocks)
+	var draw_size := Vector2i(mini(rect.size.x, art.get_width()), mini(rect.size.y, art_height))
+	var src := Rect2i(Vector2i(0, clampi(index, 0, blocks - 1) * art_height), draw_size)
+	framebuffer.surface.blit_alpha(art, src, rect.position)
+
+
+
+
 func render_title_screen(hovered_id: String = "", pressed_id: String = "", modal: String = "") -> bool:
 	if framebuffer == null or framebuffer.surface == null:
 		return false
@@ -110,15 +227,12 @@ func render_title_screen(hovered_id: String = "", pressed_id: String = "", modal
 				var f := 1 if (sbid == hovered_id or sbid == pressed_id) else 0
 				blit_sprite_block(sbs, f, int(sb["blocks"]), Vector2i(int(sb["x"]), int(sb["y"])))
 	elif modal == "exit":
-		var eframe := load_surface(HyOriginalLayout.EXIT_FRAME_RES)
-		if eframe != null:
-			framebuffer.surface.blit_alpha(eframe, Rect2i(0, 0, eframe.get_width(), eframe.get_height()), HyOriginalLayout.EXIT_FRAME_POS)
-		for eb in HyOriginalLayout.EXIT_BUTTONS:
-			var ebid := String(eb["id"])
-			var ebs := load_surface(String(eb["res"]))
-			if ebs != null:
-				var f := 1 if (ebid == hovered_id or ebid == pressed_id) else 0
-				blit_sprite_block(ebs, f, int(eb["blocks"]), Vector2i(int(eb["x"]), int(eb["y"])))
+		var layout := _exit_layout()
+		var frame: Dictionary = layout["frame"]
+		if bool(frame.get("visible", true)):
+			_draw_exit_component(frame, "", "")
+			for item in layout["buttons"]:
+				_draw_exit_component(item, hovered_id, pressed_id)
 
 	framebuffer.present()
 	return true
@@ -134,10 +248,18 @@ func hit_test_title(logical_pos: Vector2i, modal: String = "") -> String:
 				return String(sb["id"])
 		return ""
 	elif modal == "exit":
-		for eb in HyOriginalLayout.EXIT_BUTTONS:
-			var r := get_sprite_block_rect(String(eb["res"]), int(eb["x"]), int(eb["y"]), int(eb["blocks"]))
-			if r.has_point(logical_pos):
-				return String(eb["id"])
+		var layout := _exit_layout()
+		if not bool(layout["frame"].get("visible", true)):
+			return ""
+		var buttons: Array[Dictionary] = layout["buttons"]
+		# Hit the topmost component if authored buttons overlap.
+		for i in range(buttons.size() - 1, -1, -1):
+			var item := buttons[i]
+			if not bool(item.get("visible", true)) or not bool(item.get("interactive", true)):
+				continue
+			var art := load_surface(String(item["res"]))
+			if art != null and art.is_valid() and _exit_component_rect(item, art).has_point(logical_pos):
+				return String(item["id"])
 		return ""
 	for btn in HyOriginalLayout.TITLE_BUTTONS:
 		var r := get_sprite_block_rect(String(btn["res"]), int(btn["x"]), int(btn["y"]), int(btn["blocks"]))
