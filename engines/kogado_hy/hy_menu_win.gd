@@ -10,6 +10,8 @@ const ACTIONS := ["hide", "skip", "auto", "backlog", "save", "load", "config", "
 
 # Eligibility bits are keyed to original DFM Tags (ACTIONS indices).
 const NO_RUNTIME_RESTRICTIONS := 0
+const BLOCK_SAVE := 1 << 4
+const BLOCK_EXIT := 1 << 8
 const BLOCK_SKIP_AUTO := (1 << 1) | (1 << 2)
 const BLOCK_MESSAGE_ACTIONS := (1 << 0) | BLOCK_SKIP_AUTO | (1 << 3)
 const BLOCK_DURING_SCRIPT_PAUSE := (1 << 0) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6)

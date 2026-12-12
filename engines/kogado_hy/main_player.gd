@@ -85,6 +85,9 @@ var backlog_scroll: int = 0
 var map_hovered_place: int = -1
 var map_selected_place: int = -1
 var _map_pressed := -1
+var _map_config_before := {}
+var _map_save_dialog_owner_id := 0
+var _ordinary_slot_picker := Vector2i.ZERO
 var _map_owner_id := 0 # Only a live MAP dispatch or validated port checkpoint.
 var _map_preview := HyExtraUiRenderer.MapPreview.new()
 var _map_tick_accum := 0.0
@@ -357,25 +360,42 @@ func start_new_game(scene_or_script: String = "") -> bool:
 
 
 func open_save_menu(from_state: int = AppState.AVG) -> void:
+	if from_state == AppState.MAP_SELECT:
+		if app_state != AppState.MAP_SELECT or engine.vm == null or not _can_checkpoint_map(engine.vm):
+			return
+		_map_save_dialog_owner_id = engine.vm.get_instance_id()
+	else:
+		_map_save_dialog_owner_id = 0
 	sys_return_state = from_state
 	avg_menu_open = false
 	refresh_save_slots_meta()
+	if from_state == AppState.MAP_SELECT:
+		_begin_map_slot_picker()
 	app_state = AppState.SAVE_MENU
 	_render_current_state()
 
 
 func open_load_menu(from_state: int = AppState.TITLE) -> void:
+	if from_state == AppState.MAP_SELECT and (app_state != AppState.MAP_SELECT
+			or avg_menu_open or not _owns_stable_map_wait(engine.vm)):
+		return
 	sys_return_state = from_state
 	avg_menu_open = false
 	refresh_save_slots_meta()
+	if from_state == AppState.MAP_SELECT:
+		_begin_map_slot_picker()
 	app_state = AppState.LOAD_MENU
 	_render_current_state()
 
 
 func open_config_menu(from_state: int = AppState.TITLE) -> void:
+	if from_state == AppState.MAP_SELECT and (app_state != AppState.MAP_SELECT
+			or avg_menu_open or not _owns_stable_map_wait(engine.vm)):
+		return
 	sys_return_state = from_state
 	avg_menu_open = false
 	cfg_hovered_id = ""
+	_map_config_before = config_state.to_dict() if from_state == AppState.MAP_SELECT else {}
 	app_state = AppState.CONFIG_MENU
 	_render_current_state()
 
@@ -466,12 +486,35 @@ func play_music_mode_track(track_idx: int) -> bool:
 
 
 func close_system_screen() -> void:
+	_finish_map_slot_picker()
+	_map_save_dialog_owner_id = 0
 	if app_state == AppState.CONFIG_MENU:
-		config_state.save_to_sandbox(saves)
-		apply_config()
+		if sys_return_state != AppState.MAP_SELECT or config_state.to_dict() != _map_config_before:
+			config_state.save_to_sandbox(saves)
+			apply_config()
+		_map_config_before.clear()
 	app_state = sys_return_state
 	avg_dirty = true
 	_render_current_state()
+
+
+func _begin_map_slot_picker() -> void:
+	_ordinary_slot_picker = Vector2i(save_selected_slot, save_scroll_top)
+	save_selected_slot = -1
+	save_scroll_top = 0
+	save_hovered_id = ""
+
+
+func _finish_map_slot_picker() -> void:
+	if sys_return_state != AppState.MAP_SELECT or app_state not in [AppState.SAVE_MENU, AppState.LOAD_MENU]:
+		return
+	save_selected_slot = _ordinary_slot_picker.x
+	save_scroll_top = _ordinary_slot_picker.y
+	save_hovered_id = ""
+
+
+func _listed_slot_exists(slot: int) -> bool:
+	return slot >= 0 and slot < save_slots_meta.size() and bool(save_slots_meta[slot].get("exists", false))
 
 
 func refresh_save_slots_meta() -> void:
@@ -574,6 +617,9 @@ func _reveal_cps() -> float:
 
 
 func _process(delta: float) -> void:
+	if _menu_owns_input():
+		_tick_menu_win(delta)
+		return
 	if app_state == AppState.MAP_SELECT:
 		# Batch elapsed AVG ticks as a single native update (435AB6).
 		_map_tick_accum += delta * 30.0
@@ -637,9 +683,6 @@ func _process(delta: float) -> void:
 		return
 
 	if app_state != AppState.AVG:
-		return
-	if avg_menu_open:
-		_tick_menu_win(delta)
 		return
 	if engine.vm == null:
 		return
@@ -724,13 +767,13 @@ func _input(event: InputEvent) -> void:
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
 		handle_logical_move(framebuffer.screen_to_logical(mm.position))
-	elif event is InputEventMouseButton and app_state == AppState.MAP_SELECT:
-		if event.button_index == MOUSE_BUTTON_LEFT:
-			var pos := Vector2i(-1, -1) if event.canceled else framebuffer.screen_to_logical(event.position)
-			_map_button(pos, event.pressed and not event.canceled)
-	elif event is InputEventMouseButton and event.pressed:
+	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
-		handle_logical_click(framebuffer.screen_to_logical(mb.position), mb.button_index)
+		var pos := Vector2i(-1, -1) if mb.canceled else framebuffer.screen_to_logical(mb.position)
+		if app_state == AppState.MAP_SELECT and not _menu_owns_input() and mb.button_index == MOUSE_BUTTON_LEFT:
+			_map_button(pos, mb.pressed and not mb.canceled)
+		elif mb.pressed and not mb.canceled:
+			handle_logical_click(pos, mb.button_index)
 
 
 func _keycode_to_musicu_char(ke: InputEventKey) -> String:
@@ -793,6 +836,10 @@ func _move_title_cursor(pos: Vector2i) -> void:
 
 
 func handle_logical_move(logical_pos: Vector2i) -> void:
+	if _menu_owns_input():
+		if system_ui_renderer.menu_win.set_hovered(system_ui_renderer.hit_test_menu_win(logical_pos)):
+			_render_current_state()
+		return
 	if app_state == AppState.OPENING:
 		if not opening_mpeg_active:
 			extra_ui_renderer.render_opening_frame(opening_elapsed, opening_duration)
@@ -805,10 +852,6 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 			surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
 		_move_title_cursor(logical_pos)
 	elif app_state == AppState.AVG:
-		if avg_menu_open:
-			if system_ui_renderer.menu_win.set_hovered(system_ui_renderer.hit_test_menu_win(logical_pos)):
-				_render_current_state()
-			return
 		var st := build_avg_render_state()
 		var hit := surface_renderer.hit_test_avg(logical_pos, st)
 		var new_btn := String(hit.get("id", "")) if String(hit.get("type", "")) == "button" else ""
@@ -863,6 +906,21 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 
 
 func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT) -> String:
+	if _menu_owns_input():
+		var menu := system_ui_renderer.menu_win
+		# While sliding, do not fall through to the underlying AVG or map input.
+		if not menu.is_ready():
+			return ""
+		if button == MOUSE_BUTTON_RIGHT:
+			menu.begin_close()
+			_render_current_state()
+			return "menu_close"
+		if button == MOUSE_BUTTON_LEFT:
+			var action := system_ui_renderer.hit_test_menu_win(logical_pos)
+			if not action.is_empty() and menu.begin_close(action):
+				_render_current_state()
+				return "menu_" + action
+		return ""
 	if app_state == AppState.OPENING:
 		enter_title()
 		return "opening_skip"
@@ -892,21 +950,6 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 		return hit
 
 	elif app_state == AppState.AVG:
-		if avg_menu_open:
-			var menu := system_ui_renderer.menu_win
-			# While sliding, do not fall through to the underlying AVG input.
-			if not menu.is_ready():
-				return ""
-			if button == MOUSE_BUTTON_RIGHT:
-				menu.begin_close()
-				_render_current_state()
-				return "menu_close"
-			if button == MOUSE_BUTTON_LEFT:
-				var action := system_ui_renderer.hit_test_menu_win(logical_pos)
-				if not action.is_empty() and menu.begin_close(action):
-					_render_current_state()
-					return "menu_" + action
-			return ""
 		if button == MOUSE_BUTTON_WHEEL_UP:
 			open_backlog()
 			return "open_backlog"
@@ -957,10 +1000,15 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 			save_scroll_top = mini(HyOriginalLayout.SAVE_TOTAL_SLOTS - HyOriginalLayout.SAVE_VISIBLE_ROWS, save_scroll_top + 1)
 			_render_current_state()
 			return "scroll_down"
+		if sys_return_state == AppState.MAP_SELECT and button != MOUSE_BUTTON_LEFT:
+			return "action_noop"
 		var h := system_ui_renderer.hit_test_save_load(logical_pos, save_scroll_top)
 		match String(h.get("type", "")):
 			"slot":
-				save_selected_slot = clampi(int(h.get("slot", 0)), 0, HyOriginalLayout.SAVE_TOTAL_SLOTS - 1)
+				var slot := int(h.get("slot", -1))
+				if sys_return_state == AppState.MAP_SELECT and app_state == AppState.LOAD_MENU and not _listed_slot_exists(slot):
+					return "action_noop"
+				save_selected_slot = clampi(slot, 0, HyOriginalLayout.SAVE_TOTAL_SLOTS - 1)
 				_render_current_state()
 				return "select_slot_%d" % save_selected_slot
 			"scroll_up":
@@ -972,14 +1020,19 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 				_render_current_state()
 				return "scroll_down"
 			"action":
+				var selected := save_selected_slot
+				if selected < 0 or selected >= HyOriginalLayout.SAVE_TOTAL_SLOTS:
+					return "action_noop"
 				if app_state == AppState.SAVE_MENU:
-					if save_slot(save_selected_slot) == OK:
+					if save_slot(selected) == OK:
 						refresh_save_slots_meta()
-						_render_current_state()
-						return "saved_slot_%d" % save_selected_slot
-				else:
-					if load_slot(save_selected_slot):
-						return "loaded_slot_%d" % save_selected_slot
+						if sys_return_state == AppState.MAP_SELECT:
+							close_system_screen()
+						else:
+							_render_current_state()
+						return "saved_slot_%d" % selected
+				elif (sys_return_state != AppState.MAP_SELECT or _listed_slot_exists(selected)) and load_slot(selected):
+					return "loaded_slot_%d" % selected
 				return "action_noop"
 			"close":
 				close_system_screen()
@@ -1053,6 +1106,8 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 			return "backlog_close"
 
 	elif app_state == AppState.MAP_SELECT:
+		if button == MOUSE_BUTTON_RIGHT and _try_open_map_menu():
+			return "menu_open"
 		# Direct scripted clicks represent a complete gesture.
 		if button != MOUSE_BUTTON_LEFT or _map_pressed >= 0:
 			return "map_none"
@@ -1205,10 +1260,40 @@ func _menu_win_runtime_disabled() -> int:
 	return disabled
 
 
+func _menu_owns_input() -> bool:
+	return avg_menu_open and app_state in [AppState.AVG, AppState.MAP_SELECT]
+
+
+func _owns_stable_map_wait(vm: SR01ScriptVM) -> bool:
+	return vm != null and _map_owner_id == vm.get_instance_id() and vm.waiting_map and not vm.halted \
+		and not vm.waiting_rhythm and not vm.waiting_click and not vm.waiting_choice \
+		and vm.wait_timer_ms == 0 and not vm.revealing_text and not vm.visibility_yield
+
+
+func _try_open_map_menu() -> bool:
+	if app_state != AppState.MAP_SELECT or avg_menu_open or not _owns_stable_map_wait(engine.vm):
+		return false
+	# Drop pointer ownership before the modal takes capture. The player's
+	# pending VM and saved map identity are independent of this gesture.
+	_map_pressed = -1
+	map_hovered_place = -1
+	_map_preview = HyExtraUiRenderer.MapPreview.new()
+	_map_tick_accum = 0.0
+	_open_menu_win()
+	return true
+
+
 func _open_menu_win() -> void:
+	var disabled := _menu_win_runtime_disabled()
+	if app_state == AppState.MAP_SELECT:
+		# Phase 11: Save/Load/Config/Title/Exit. Exit confirmation must
+		# stay on the map, unlike the current AVG-to-title implementation.
+		disabled = HySystemUiRenderer.MenuWin.BLOCK_MESSAGE_ACTIONS | HySystemUiRenderer.MenuWin.BLOCK_EXIT
+		if not _can_checkpoint_map(engine.vm):
+			disabled |= HySystemUiRenderer.MenuWin.BLOCK_SAVE
 	avg_menu_open = true
 	_avg_menu_tick_accum = 0.0
-	system_ui_renderer.menu_win.open(false, _menu_win_runtime_disabled())
+	system_ui_renderer.menu_win.open(false, disabled)
 	_render_current_state()
 
 
@@ -1249,11 +1334,11 @@ func _execute_menu_win_action(action_id: String) -> String:
 		"backlog":
 			open_backlog()
 		"save":
-			open_save_menu(AppState.AVG)
+			open_save_menu(app_state)
 		"load":
-			open_load_menu(AppState.AVG)
+			open_load_menu(app_state)
 		"config":
-			open_config_menu(AppState.AVG)
+			open_config_menu(app_state)
 		"title":
 			enter_title()
 		"exit":
@@ -1298,6 +1383,14 @@ func advance_or_confirm() -> void:
 
 
 func _handle_key(keycode: int) -> void:
+	if _menu_owns_input():
+		if keycode == KEY_ESCAPE and system_ui_renderer.menu_win.begin_close():
+			_render_current_state()
+		return
+	if app_state == AppState.MAP_SELECT:
+		if keycode == KEY_ESCAPE:
+			_try_open_map_menu()
+		return
 	if app_state == AppState.OPENING:
 		enter_title()
 		return
@@ -1324,11 +1417,6 @@ func _handle_key(keycode: int) -> void:
 			title_modal = ""
 			surface_renderer.render_title_screen(title_hovered, "", title_modal)
 	elif app_state == AppState.AVG:
-		if avg_menu_open:
-			var menu := system_ui_renderer.menu_win
-			if keycode == KEY_ESCAPE and menu.begin_close():
-				_render_current_state()
-			return
 		match keycode:
 			KEY_ENTER, KEY_SPACE, KEY_Z:
 				advance_or_confirm()
@@ -1438,6 +1526,8 @@ func _render_current_state() -> void:
 		system_ui_renderer.render_backlog(engine.vm.dialogue_log if engine.vm != null else [], backlog_scroll)
 	elif app_state == AppState.MAP_SELECT:
 		extra_ui_renderer.render_map(_map_mask(), map_hovered_place, _map_pressed, _map_preview)
+		if avg_menu_open:
+			system_ui_renderer.render_menu_win()
 	elif app_state == AppState.SONG_SELECT:
 		extra_ui_renderer.render_song_select(engine.game_dir, engine.codec, song_sel_index, song_sel_hovered, avg_anim_tick)
 	elif app_state == AppState.ALBUM_MENU:
@@ -1625,9 +1715,11 @@ func _map_pin_available() -> bool:
 
 
 func _can_checkpoint_map(vm: SR01ScriptVM) -> bool:
-	if app_state != AppState.MAP_SELECT or _map_owner_id != vm.get_instance_id() or _map_pressed >= 0 or avg_menu_open:
+	var map_dialog := vm != null and app_state == AppState.SAVE_MENU and sys_return_state == AppState.MAP_SELECT \
+		and _map_save_dialog_owner_id == vm.get_instance_id()
+	if (app_state != AppState.MAP_SELECT and not map_dialog) or _map_pressed >= 0 or avg_menu_open:
 		return false
-	if vm.waiting_click or vm.waiting_choice or vm.wait_timer_ms != 0 or vm.revealing_text or vm.visibility_yield:
+	if not _owns_stable_map_wait(vm):
 		return false
 	# Flat waits only. Check the installed script before replacing a slot.
 	if not vm.call_frames.is_empty() or vm.stack_base < 0 or vm.stack_base > vm.stack.size():
@@ -1974,6 +2066,7 @@ func load_slot(slot_idx: int) -> bool:
 		for i in range(state.extra_vars.size()):
 			vm.vars[64 + i] = state.extra_vars[i]
 
+	_finish_map_slot_picker()
 	engine.vm = vm
 	_restore_slot_audio()
 	_connect_vm_signals()

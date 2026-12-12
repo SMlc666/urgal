@@ -181,11 +181,24 @@ rebuild a choice or a map respectively; type 4 resumes with an already
 available rhythm result, not in-song progress. +0xDB1 is a pending
 answer flag, cleared when the original submits exactly one answer.
 
-The ordinary native click wait and a validated type-2 pending choice
-can be reconstructed. Choice strings are read from the original CP932
-row table without collapsing authored indexes; selection pushes exactly
-one raw index for the next script instruction. Unsupported map/rhythm
-types and inconsistent snapshots still leave the active VM unchanged.
-Urgal's digest-bound companion still restores its own saved selection.
-This is verified with synthetic native snapshots and real script branches,
-not a claim of full cross-executable save compatibility.
+The ordinary native click wait, validated type-2 choice, and validated
+type-3 map waits can be reconstructed. Choices preserve original CP932
+row indexes. Maps preserve the 16 authored flags, rebuild the enabled
+tag set with the original fallback, and restore the caller's stage.
+Either wait submits one raw index to the next script instruction.
+Inconsistent snapshots and type-4 rhythm snapshots still leave the
+active VM unchanged.
+
+Urgal writes type-3 saves only from a trusted, stable map wait, and
+restores its own map state from a digest-bound companion. A recognized
+standalone native slot is loadable but is not rewritten by the port.
+An in-progress mouse press is transient and is never restored. Successful
+loads restore script-owned BGM and environment loops, not playhead position,
+fade progress, or interrupted one-shots.
+
+Asset-free regressions cover map results, map resume, and map save.
+The private original-resource tests exercise the authored maps and
+the story route through the first rhythm chart. The import tests use
+reconstructed native slots rather than slots saved by the original
+Windows executable; they do not establish full cross-executable save
+compatibility.
