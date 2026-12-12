@@ -109,19 +109,26 @@ func _run() -> void:
 	if sr.is_empty():
 		sr = OS.get_environment("KOGADO_SR_DIR")
 	if not sr.is_empty():
-		var live := host.boot_game_dir(sr)
-		p = host.active_player as KogadoHyMainPlayer
-		_check(live.ok and p != null, "Real Hy title boot failed")
-		if p != null:
+		for cycle in range(2):
+			var live := host.boot_game_dir(sr)
+			p = host.active_player as KogadoHyMainPlayer
+			_check(live.ok and p != null, "Real Hy title boot failed")
+			if p != null:
+				await process_frame
+				_check(p.engine.game_dir == sr.rstrip("/") and p.app_state == KogadoHyMainPlayer.AppState.TITLE, "Wrong title selection")
+				_click(p.framebuffer, Vector2(80, 48))
+				_check(p.title_modal == "side", "Title input did not reach player")
+				_click(p.framebuffer, Vector2(300, 225))
+				_check(p.app_state == KogadoHyMainPlayer.AppState.AVG and p.avg_current_script == "scr0001" \
+					and p.engine.vm.dialogue_log.size() == 1 and not p.engine.vm.message_buffer.is_empty(), "Expected first Da Capo dialogue")
+				print("[Urgal] Live launcher: first dialogue count=", p.engine.vm.dialogue_log.size())
+				host.stop_game()
+				_check(not is_instance_valid(p) and host.active_player == null and host.active_engine == null,
+					"Live handoff %d left a player attached" % cycle)
+		# The audio thread retires stopped WAV playback asynchronously.
+		var deadline := Time.get_ticks_msec() + 250
+		while Time.get_ticks_msec() < deadline:
 			await process_frame
-			_check(p.engine.game_dir == sr.rstrip("/") and p.app_state == KogadoHyMainPlayer.AppState.TITLE, "Wrong title selection")
-			_click(p.framebuffer, Vector2(80, 48))
-			_check(p.title_modal == "side", "Title input did not reach player")
-			_click(p.framebuffer, Vector2(300, 225))
-			_check(p.app_state == KogadoHyMainPlayer.AppState.AVG and p.avg_current_script == "scr0001" \
-				and p.engine.vm.dialogue_log.size() == 1 and not p.engine.vm.message_buffer.is_empty(), "Expected first Da Capo dialogue")
-			print("[Urgal] Live launcher: first dialogue count=", p.engine.vm.dialogue_log.size())
-			host.stop_game()
 	host.free()
 	print("[Urgal] Launcher/Hy handoff failures=", failures)
 	quit(1 if failures > 0 else 0)

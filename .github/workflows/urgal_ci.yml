@@ -27,5 +27,10 @@ jobs:
           key: godot-4.7-linux-x86_64-0b1a6c54c2c619c12e169fe9241edda4b81080b519451cec2984bf0d2c6cb73c
       - name: Install and verify pinned official Godot 4.7
         run: bash apps/entis/godot_port/tools/install_ci_godot.sh
+      - name: Test the private comparison tool with synthetic media
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-pil
+          /usr/bin/python3 -m unittest discover -s tests -p test_compare_checkpoints.py
       - name: Build native code and run Urgal and Kogado asset-free checks
         run: bash tools/run_urgal_asset_free_ci.sh "$GODOT_BIN"
