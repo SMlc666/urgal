@@ -47,6 +47,7 @@ for test in \
     tests/kogado_hy/test_hy_place_label.gd \
     tests/test_entis_hosted_player.gd \
     tests/kogado_hy/test_hy_standalone_entry.gd \
+    tests/test_hy_native_text.gd \
     tests/test_hy_vm_resume.gd \
     tests/test_hy_choice_resume.gd \
     tests/test_hy_map_result.gd \

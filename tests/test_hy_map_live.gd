@@ -59,6 +59,11 @@ func _initialize() -> void:
 			"bg_id": vm.active_bg, "pending_bg": vm.pending_bg, "chars": vm.active_chars,
 			"pending_chars": vm.pending_chars})
 		var raw: PackedByteArray = p.engine.codec.call("range_decode", slot.slice(4), HySaveFormat.SLOT_RAW_SIZE)
+		# Native display and history are independent of the pending answer.
+		raw[0x14F1] = 0x82
+		raw[0x14F2] = 0xA0
+		raw[0x184C] = 0x82
+		raw[0x184D] = 0xA2
 		raw[0] = 3
 		raw[0xdb1] = 1
 		raw.encode_s32(0x13b8, 4)
@@ -72,6 +77,8 @@ func _initialize() -> void:
 			and p.engine.vm.map_enabled == vm.map_enabled and p.engine.vm.waiting_map and p.engine.vm.ret_reg == 73, "native reconstruction, no MAP replay")
 		if not loaded:
 			continue
+		check(p.engine.vm.message_buffer == "あ" and p.engine.vm.native_history == PackedStringArray(["い"])
+			and p.engine.vm.dialogue_log.is_empty() and p.engine.vm.pending_voice_id == -1, "map rows without voice or dialogue replay")
 		answer(p.engine.vm, saved_pc)
 		p.framebuffer.free()
 		p.audio_mgr.free()

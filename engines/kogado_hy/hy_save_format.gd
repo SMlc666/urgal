@@ -333,7 +333,45 @@ static func build_slot(
 	return out
 
 
-static func parse_slot(codec: Object, blob: PackedByteArray) -> Dictionary:
+const HISTORY_ROWS := 1000
+const ROW_BYTES := 53
+
+
+static func _decode_row(raw: PackedByteArray, offset: int) -> Dictionary:
+	var row := raw.slice(offset, offset + ROW_BYTES)
+	var end := row.find(0)
+	if end < 0:
+		return {"ok": false}
+	return UrgalCp932Decoder.decode_to_utf8(row.slice(0, end))
+
+
+static func _parse_native_text(raw: PackedByteArray) -> Dictionary:
+	# 406088/406198, 43561A: active rows through the current row inclusive.
+	# +13EC (pending reveal) and +14F0 (read marker) are not display bytes.
+	var last := raw.decode_s32(0x1844)
+	var head := raw.decode_s32(0xE754)
+	var tail := raw.decode_s32(0xE758)
+	if last < 0 or last >= 16 or head < 0 or head >= HISTORY_ROWS or tail < 0 or tail >= HISTORY_ROWS:
+		return {}
+	var active := PackedStringArray()
+	for i in range(last + 1):
+		var row := _decode_row(raw, 0x14F1 + i * ROW_BYTES)
+		if not row.ok:
+			return {}
+		active.append(row.text)
+	# 4064D0/4065FC: inclusive physical cursors. Ignore dormant cells.
+	var history := PackedStringArray()
+	for i in range(posmod(tail - head, HISTORY_ROWS) + 1):
+		var row := _decode_row(raw, 0x184C + ((head + i) % HISTORY_ROWS) * ROW_BYTES)
+		if not row.ok:
+			return {}
+		history.append(row.text)
+	if history.size() == 1 and history[0].is_empty():
+		history.clear() # initialized, no text yet
+	return {"message": "\n".join(active), "history": history}
+
+
+static func parse_slot(codec: Object, blob: PackedByteArray, with_text: bool = false) -> Dictionary:
 	if blob.size() < 4 or blob.slice(0, 4).get_string_from_ascii() != SAVE_MAGIC:
 		return {"ok": false}
 	var raw: PackedByteArray = codec.call("range_decode", blob.slice(4), SLOT_RAW_SIZE)
@@ -348,11 +386,11 @@ static func parse_slot(codec: Object, blob: PackedByteArray) -> Dictionary:
 		return {"ok": false}
 	var choices := PackedStringArray()
 	var map_enabled: Array[bool] = []
-	if raw[0] in [ResumeKind.CHOICE, ResumeKind.MAP]:
+	if with_text or raw[0] in [ResumeKind.CHOICE, ResumeKind.MAP]:
 		# 4BFA30 writes a 24-bit compressed length. range_decode otherwise
 		# supplies zeros after EOF and can return a full-size truncated slot.
 		var n := blob.size()
-		if (blob[n - 3] << 16 | blob[n - 2] << 8 | blob[n - 1]) != n - 4 or raw[0xDB1] > 1:
+		if n < 7 or (blob[n - 3] << 16 | blob[n - 2] << 8 | blob[n - 1]) != n - 4 or raw[0xDB1] > 1:
 			return {"ok": false}
 	if raw[0] == ResumeKind.MAP:
 		# 405904/405914: caller's 76/77 register, not the requested map tag.
@@ -367,15 +405,13 @@ static func parse_slot(codec: Object, blob: PackedByteArray) -> Dictionary:
 	elif raw[0] == ResumeKind.CHOICE:
 		# 406940 / 435684: four independent, NUL-terminated CP932 rows.
 		for i in range(4):
-			var start := 0xE75C + 53 * i
-			var row := raw.slice(start, start + 53)
-			var end := row.find(0)
-			if end < 0:
-				return {"ok": false}
-			var decoded := UrgalCp932Decoder.decode_to_utf8(row.slice(0, end))
+			var decoded := _decode_row(raw, 0xE75C + ROW_BYTES * i)
 			if not decoded.ok:
 				return {"ok": false}
 			choices.append(decoded.text)
+	var native_text := _parse_native_text(raw) if with_text else {}
+	if with_text and native_text.is_empty():
+		return {"ok": false}
 	var nonzero_flags := {}
 	for i in range(512):
 		if raw[1 + (i >> 3)] & (1 << (i & 7)):
@@ -411,7 +447,7 @@ static func parse_slot(codec: Object, blob: PackedByteArray) -> Dictionary:
 		var offset: int = CHANNEL_PAIRS[key]
 		channels[key] = Vector2i(raw.decode_s32(offset), raw.decode_s32(offset + 4))
 	return {
-		"ok": true, "channels": channels,
+		"ok": true, "channels": channels, "native_text": native_text,
 		"choices": choices, "map_enabled": map_enabled, "place_id": raw.decode_s32(0x13B8),
 		"resume_kind": raw[0], "pending_result": raw[0xDB1] != 0,
 		"raw_size": raw.size(),
