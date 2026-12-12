@@ -20,15 +20,31 @@ static func validate_root(root: String) -> String:
 	if root.is_empty() or (SourcePath.is_saf(root) and not SourcePath.is_tree(root)):
 		return "请选择解压后的原版游戏目录。"
 	for relative: String in REQUIRED:
-		var file := FileAccess.open(SourcePath.child(root, relative), FileAccess.READ)
-		if file == null and relative.begins_with("system/"):
-			file = FileAccess.open(SourcePath.child(root, relative.get_file()), FileAccess.READ)
-		if file == null:
-			return "无法读取 %s。请选择包含 data1.noa 和 system 的本地目录。" % relative
-		var ok := _check_header(file, relative)
-		file.close()
-		if not ok:
-			return "文件格式不匹配或不支持随机读取：%s。请先解压到本机存储。" % relative
+		# ArchiveVfs.mount and the script loader prefer system/ if present.
+		# Keep requiring the four root archives, but also check any file
+		# which would shadow one before committing a different tree grant.
+		var preferred := "system/" + relative.get_file()
+		var has_preferred := FileAccess.file_exists(SourcePath.child(root, preferred))
+		if not relative.begins_with("system/"):
+			var root_error := _validate_member(root, relative)
+			if not root_error.is_empty():
+				return root_error
+			if not has_preferred:
+				continue
+		var error := _validate_member(root, preferred if has_preferred else relative.get_file())
+		if not error.is_empty():
+			return error
+	return ""
+
+
+static func _validate_member(root: String, relative: String) -> String:
+	var file := FileAccess.open(SourcePath.child(root, relative), FileAccess.READ)
+	if file == null:
+		return "无法读取 %s。请选择包含 data1.noa 和 system 的本地目录。" % relative
+	var ok := _check_header(file, relative)
+	file.close()
+	if not ok:
+		return "文件格式不匹配或不支持随机读取：%s。请先解压到本机存储。" % relative
 	return ""
 
 

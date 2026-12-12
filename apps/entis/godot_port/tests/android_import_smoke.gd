@@ -51,6 +51,26 @@ func _run() -> void:
 	expect(Selection.is_usable_root(source), "Validation opens original fixture headers in place")
 	expect(FileAccess.get_sha256(witness) == before and not DirAccess.dir_exists_absolute(scratch.path_join("entis-import")),
 		"Validation neither rewrites individual files nor creates a private archive copy")
+	# The picker must not accept root headers while the runtime will open a
+	# different, malformed system/ archive before its root counterpart.
+	for name: String in ["data1.noa", "data2.noa", "sound.noa", "voice.noa"]:
+		var shadow := source.path_join("system/" + name)
+		expect(_fixture(shadow, true), "Place a non-archive header over a required archive")
+		expect(archive.mount(source, name) == null and archive.last_error.contains("system/" + name),
+			"Runtime chooses the system archive before the root")
+		expect(Selection.validate_root(source).contains("system/" + name),
+			"Reject malformed preferred archive before accepting the directory: " + name)
+		expect(_fixture(shadow, false) and Selection.is_usable_root(source),
+			"A valid preferred archive remains usable")
+		var mounted := archive.mount(source, name)
+		expect(mounted != null and mounted.archive_path == shadow, "Mount the validated archive")
+		archive.clear()
+		expect(DirAccess.remove_absolute(shadow) == OK, "Remove only the generated shadow")
+	var frame := source.path_join("system/frame.noa")
+	var flat_frame := source.path_join("frame.noa")
+	expect(DirAccess.rename_absolute(frame, flat_frame) == OK and Selection.is_usable_root(source),
+		"Missing system archive still permits the supported root fallback")
+	expect(_fixture(source.path_join("system/data2.noa"), false), "Generate valid secondary data2 archive")
 	expect(DirAccess.remove_absolute(source.path_join("data2.noa")) == OK
 		and Selection.validate_root(source).contains("data2.noa"), "A partial directory is not launched")
 
@@ -72,11 +92,11 @@ func _fixture(path: String, csx: bool) -> bool:
 	if file == null:
 		return false
 	var header := PackedByteArray()
-	header.resize(64)
 	file.store_buffer(Selection.ENTIS_SIGNATURE.hex_decode())
 	file.store_32(0xffffffff if csx else 0x02000400)
 	file.store_32(0)
 	file.store_buffer(("Cotopha Image file" if csx else "ERISA-Archive file").to_ascii_buffer())
+	header.resize(64 - file.get_position()) # Empty NOA: no partial section after its header.
 	file.store_buffer(header)
 	file.close()
 	return true
