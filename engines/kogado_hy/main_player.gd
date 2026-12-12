@@ -1131,10 +1131,28 @@ func _activate_title_action(action: String) -> String:
 	return action
 
 
+func _menu_win_runtime_disabled() -> int:
+	var disabled := HySystemUiRenderer.MenuWin.NO_RUNTIME_RESTRICTIONS
+	var vm := engine.vm
+	# SR.exe 004352D4 / 004371A0. Only map states that the port can identify
+	# directly: timer (2), reveal/visibility yield (5), and ready choice (8).
+	# In particular, a generic renderer transition is not a native phase ID.
+	if vm != null and not vm.waiting_map:
+		if vm.wait_timer_ms > 0 or vm.revealing_text or vm.visibility_yield:
+			disabled |= HySystemUiRenderer.MenuWin.BLOCK_DURING_SCRIPT_PAUSE
+		elif vm.waiting_choice and not vm.active_choices.is_empty():
+			disabled |= HySystemUiRenderer.MenuWin.BLOCK_SKIP_AUTO
+	# Native overlay bit 0 (00435360). This is the user-facing message hide,
+	# not a script update to vm.message_visible.
+	if not avg_mes_visible:
+		disabled |= HySystemUiRenderer.MenuWin.BLOCK_MESSAGE_ACTIONS
+	return disabled
+
+
 func _open_menu_win() -> void:
 	avg_menu_open = true
 	_avg_menu_tick_accum = 0.0
-	system_ui_renderer.menu_win.open()
+	system_ui_renderer.menu_win.open(false, _menu_win_runtime_disabled())
 	_render_current_state()
 
 
