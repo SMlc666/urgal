@@ -52,22 +52,41 @@ func _initialize() -> void:
 
 	# Right-click opens MenuWin
 	assert(player.handle_logical_click(Vector2i(320, 240), MOUSE_BUTTON_RIGHT) == "menu_open" and player.avg_menu_open, "Right-click must open MenuWin")
-	# Click Menu04 (Backlog @ x=230, y=114 + 3*28 = 198)
+	# Native i=0 starts at (190,100); the previous static layout did not.
+	var menu := player.system_ui_renderer.menu_win
+	assert(player.handle_logical_click(Vector2i(195, 105), MOUSE_BUTTON_LEFT).is_empty(), "Opening must gate button input")
+	_wait_menu_ticks(player)
+	assert(menu.is_ready(), "13th open tick enters ready state")
+	if not player.engine.get_dfm_form("TSubWinUnit").is_empty():
+		assert(menu.uses_authored_form, "Use the original MenuWin DFM")
+	assert(player.system_ui_renderer.hit_test_menu_win(Vector2i(195, 105)) == "hide", "Native first-row edge")
+	assert(player.system_ui_renderer.hit_test_menu_win(Vector2i(400, 118)).is_empty(), "Legacy-only point is not a hit")
+	assert(player.system_ui_renderer.hit_test_menu_win(Vector2i(449, 379)) == "exit", "Native last-row edge")
+	for row in menu.get_paint_rows():
+		var atlas := player.surface_renderer.load_surface(String(row["asset"]))
+		assert(atlas != null and atlas.get_width() == 180 and atlas.get_height() == 120, "Verify original five-frame atlas")
+	# Menu04: runtime row 3 at (220,196).
 	var r_bl := player.handle_logical_click(Vector2i(300, 206), MOUSE_BUTTON_LEFT)
-	assert(r_bl == "menu_backlog" and player.app_state == KogadoHyMainPlayer.AppState.BACKLOG, "Menu04 must open BACKLOG")
+	assert(r_bl == "menu_backlog" and player.app_state == KogadoHyMainPlayer.AppState.AVG, "Menu04 queues BACKLOG")
+	_wait_menu_ticks(player)
+	assert(player.app_state == KogadoHyMainPlayer.AppState.BACKLOG, "Menu04 must dispatch BACKLOG after close")
 	# Click BacklogUp (584, 48) and BacklogDown (584, 408), then right-click close
 	assert(player.handle_logical_click(Vector2i(594, 58), MOUSE_BUTTON_LEFT) == "backlog_up", "BacklogUp failed")
 	assert(player.handle_logical_click(Vector2i(594, 418), MOUSE_BUTTON_LEFT) == "backlog_down", "BacklogDown failed")
 	assert(player.handle_logical_click(Vector2i(320, 240), MOUSE_BUTTON_RIGHT) == "backlog_close" and player.app_state == KogadoHyMainPlayer.AppState.AVG, "Backlog close failed")
 	print("[PASS] 2. MenuWin (Menu01..09) -> Backlog (NovelText + BacklogUp/Bar/Down/Pos) verified (%d entries)" % player.engine.vm.dialogue_log.size())
 
-	# 3. MenuWin -> Menu05 (Save @ y=114 + 4*28 = 226) -> TSaveMenu Save to Slot #3 -> Scroll -> Close
+	# 3. MenuWin -> Menu05 (Save @ y=100 + 4*32 = 228) -> TSaveMenu Save to Slot #3 -> Scroll -> Close
 	player.engine.vm.date_month = 9
 	player.engine.vm.date_day = 24
 	player.engine.vm.time_hour = 16
 	player.engine.vm.time_minute = 45
 	assert(player.handle_logical_click(Vector2i(320, 240), MOUSE_BUTTON_RIGHT) == "menu_open", "MenuWin reopen failed")
-	assert(player.handle_logical_click(Vector2i(300, 234), MOUSE_BUTTON_LEFT) == "menu_save" and player.app_state == KogadoHyMainPlayer.AppState.SAVE_MENU, "Menu05 must open SAVE_MENU")
+	_wait_menu_ticks(player)
+	assert(player.handle_logical_click(Vector2i(300, 234), MOUSE_BUTTON_LEFT) == "menu_save" and player.app_state == KogadoHyMainPlayer.AppState.AVG,
+		"Menu05 queues SAVE_MENU")
+	_wait_menu_ticks(player)
+	assert(player.app_state == KogadoHyMainPlayer.AppState.SAVE_MENU, "Menu05 must open SAVE_MENU after close")
 	# Select row 2 (slot index 2 = No.03) at (220, 102 + 2*22 + 10 = 156)
 	assert(player.handle_logical_click(Vector2i(220, 156), MOUSE_BUTTON_LEFT) == "select_slot_2" and player.save_selected_slot == 2, "Slot select failed")
 	# Click SaveSaveBtn at (318, 333)
@@ -96,3 +115,8 @@ func _initialize() -> void:
 
 	print("=== ALL SLICE C SYSTEM UI VERIFICATION TESTS PASSED ===")
 	quit(0)
+
+
+func _wait_menu_ticks(player: KogadoHyMainPlayer) -> void:
+	for _tick in range(13):
+		player._process(1.0 / 30.0)

@@ -150,24 +150,6 @@ static func get_qwerty_tile(key_char: String) -> Vector2i:
 			return Vector2i(c, r)
 	return Vector2i(-1, -1)
 
-# --- TSubWinUnit.MenuWin (0x20DC1C): In-Game Right-Click Menu (Menu01..09) ---
-const MENU_WIN_X := 230
-const MENU_WIN_Y0 := 114
-const MENU_WIN_ITEM_W := 180
-const MENU_WIN_ITEM_H := 24
-const MENU_WIN_ITEM_STEP_Y := 28
-const MENU_WIN_ITEMS: PackedStringArray = [
-	"hide",    # Menu01: ウィンドウ消去
-	"skip",    # Menu02: メッセージスキップ
-	"auto",    # Menu03: オートプレイ
-	"backlog", # Menu04: バックログ
-	"save",    # Menu05: セーブ
-	"load",    # Menu06: ロード
-	"config",  # Menu07: オプション
-	"title",   # Menu08: タイトルへ戻る
-	"exit",    # Menu09: ゲーム終了
-]
-
 # --- TSubWinUnit.NovelWin Backlog (0x20DC1C) ---
 const BACKLOG_TEXT_RECT := Rect2i(60, 48, 520, 380)
 const BACKLOG_UP_RECT := Rect2i(584, 48, 20, 20)

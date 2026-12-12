@@ -1,0 +1,117 @@
+extends SceneTree
+
+const MenuWin := preload("res://engines/kogado_hy/hy_menu_win.gd")
+const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
+const Main := preload("res://scenes/main.tscn")
+var _failures := 0
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _check(ok: bool, what: String) -> void:
+	if not ok:
+		push_error(what)
+		_failures += 1
+
+
+func _fixture_form() -> Dictionary:
+	var children: Array[Dictionary] = [{
+		"class": "THyRGBPanel", "name": "MenuWin",
+		"props": {"Left": 111, "Top": 222, "OffsetX": 3, "OffsetY": 5, "Visible": false},
+	}]
+	# Shuffled emitted objects cannot change the native slot/Tag order.
+	for tag in [6, 0, 7, 2, 4, 8, 1, 5, 3]:
+		children.append({"class": "THyRGBBtn", "name": "Button%d" % tag, "props": {
+			"Parent": "MenuWin", "Tag": tag, "OnClick": "MenuBtnClick", "Text": "Fixture.png",
+			"Left": 555, "Top": 123, "OffsetX": 230, "SizeX": 174 if tag == 0 else 180, "SizeY": 24,
+			"NumBlock": 5, "PatFocus": 3, "PatDisable": 1, "AnimeWait": 4,
+			"Enabled": tag != 1, "Visible": tag != 2,
+		}})
+	return {"class": "TSubWinUnit", "children": children}
+
+
+func _row(menu, id: String) -> Dictionary:
+	for row in menu.get_paint_rows():
+		if row["id"] == id:
+			return row
+	return {}
+
+
+func _tick(menu, count: int) -> void:
+	for _i in range(count):
+		menu.advance_tick()
+
+
+func _run() -> void:
+	var p := Main.instantiate() as KogadoHyMainPlayer
+	if not Isolation.attach(root, p):
+		quit(1)
+		return
+	var menu := p.system_ui_renderer.menu_win
+	menu.set_form(_fixture_form())
+	_check(menu.uses_authored_form, "Synthetic descriptor roster is valid")
+	var dir := p.saves.get_game_dir().path_join("dfm_menuwin")
+	_check(DirAccess.make_dir_recursive_absolute(dir) == OK, "Create isolated atlas folder")
+	var atlas := Image.create(180, 120, false, Image.FORMAT_RGBA8)
+	var colors := [Color.RED, Color.GREEN, Color.BLUE, Color.YELLOW, Color.WHITE]
+	for index in range(colors.size()):
+		atlas.fill_rect(Rect2i(0, index * 24, 180, 24), colors[index])
+	_check(atlas.save_png(dir.path_join("Fixture")) == OK, "Write synthetic menu atlas")
+	p.vfs.mount_directory("SR", dir)
+
+	menu.open()
+	_check(_row(menu, "hide")["rect"] == Rect2i(-177, 105, 174, 24), "Opening starts entirely offscreen")
+	_check(menu.hit_test(Vector2i(200, 110)).is_empty() and not menu.begin_close("hide"), "Opening rejects input")
+	_tick(menu, 1)
+	_check(_row(menu, "hide")["rect"] == Rect2i(-107, 105, 174, 24), "Open tick 1 moves first row by native equation")
+	_tick(menu, 3)
+	_check(_row(menu, "hide")["rect"] == Rect2i(193, 105, 174, 24), "First row settles at tick 4")
+	_tick(menu, 4)
+	_check(_row(menu, "save")["rect"].position == Vector2i(233, 233), "Fifth row settles at tick 8")
+	_check(_row(menu, "exit")["rect"].position == Vector2i(-127, 361), "Last row is still sliding at tick 8")
+	_tick(menu, 4)
+	_check(not menu.is_ready() and _row(menu, "exit")["rect"].position == Vector2i(273, 361),
+		"Tick 12 settles last row; next tick enables input")
+	_tick(menu, 1)
+	_check(menu.is_ready(), "First ready tick")
+	_check(menu.get_focus_ids() == PackedStringArray(["hide", "backlog", "save", "load", "config", "title", "exit"]),
+		"Tags determine order; hidden and disabled are not actionable")
+	_check(menu.hit_test(Vector2i(200, 110)) == "hide" and menu.hit_test(Vector2i(400, 118)).is_empty(),
+		"Native-only point and old-layout-only point must differ")
+	_check(menu.hit_test(Vector2i(366, 128)) == "hide" and menu.hit_test(Vector2i(367, 128)).is_empty(),
+		"Hit bounds use authored size and parent offsets")
+	_check(menu.hit_test(Vector2i(210, 145)).is_empty() and _row(menu, "skip")["frame"] == 4,
+		"Authored disabled button draws frame 4 but cannot hit")
+	_check(_row(menu, "auto").is_empty(), "Authored-hidden row not drawn")
+	_check(menu.set_hovered("hide") and _row(menu, "hide")["frame"] == 1, "Focus starts at the first focus frame")
+	_tick(menu, 4)
+	_check(_row(menu, "hide")["frame"] == 2, "Focus advances only after four ticks")
+	_tick(menu, 4)
+	_check(_row(menu, "hide")["frame"] == 3, "Third focus frame")
+	_tick(menu, 4)
+	_check(_row(menu, "hide")["frame"] == 1, "Focus wraps across three authored frames")
+	p.surface_renderer.clear(Color.BLACK)
+	p.system_ui_renderer.render_menu_win()
+	_check(p.framebuffer.surface.image.get_pixel(193, 105) == Color.GREEN, "Rendering shares projected focus frame and position")
+	_check(p.framebuffer.surface.image.get_pixel(367, 128) == Color.BLACK, "Rendering clips at the same authored edge as hits")
+	_check(p.framebuffer.surface.image.get_pixel(203, 137) == Color.WHITE, "Rendering chooses actual disabled frame")
+	_check(menu.begin_close("hide"), "Ready action begins close")
+	_check(menu.take_completed_action().is_empty() and menu.hit_test(Vector2i(200, 110)).is_empty(), "Closing holds action and gates all hits")
+	_tick(menu, 1)
+	_check(_row(menu, "exit")["rect"].position == Vector2i(173, 361), "Close tick 1 moves the last row first")
+	_tick(menu, 11)
+	_check(menu.take_completed_action().is_empty() and _row(menu, "hide")["rect"].position.x == -177,
+		"Close tick 12 clears geometry but action still waits for next tick")
+	_tick(menu, 1)
+	_check(menu.phase == MenuWin.Phase.CLOSED and menu.take_completed_action() == "hide" and menu.take_completed_action().is_empty(),
+		"Close dispatches the action exactly once")
+	menu.set_form({})
+	menu.open(true)
+	_check(not menu.uses_authored_form and _row(menu, "hide")["rect"] == Rect2i(190, 100, 180, 24),
+		"No-EXE fallback uses native geometry, not obsolete 230/114 coordinates")
+	p.free()
+	if _failures == 0:
+		print("[PASS] Hy MenuWin authored atlas, native coordinates, and ready/close gates")
+	quit(1 if _failures > 0 else 0)
