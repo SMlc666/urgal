@@ -587,7 +587,13 @@ func step() -> bool:
 			stage_command.emit("CHARA_CLEAR", [slot])
 			_commit_stage(trans)
 		0x67, 0x68:
-			pass
+			# SR 0042798c/004279d8 update character banks, not the pending BG.
+			_char_shift_mode = 3 if op == 0x67 else 4
+			if op == 0x68:
+				pending_chars.fill(-1)
+			active_chars = pending_chars.duplicate()
+			stage_command.emit("CHARA_COMMIT", [_char_shift_mode, active_chars.duplicate()])
+			_char_shift_mode = 0
 		0x69:
 			rain_level = _pop()
 			stage_command.emit("RAIN_LEVEL", [rain_level])

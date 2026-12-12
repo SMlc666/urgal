@@ -1222,7 +1222,9 @@ func _on_vm_choice(_choices: PackedStringArray) -> void:
 
 
 func _on_vm_stage(cmd: String, args: Array) -> void:
-	if cmd == "STAGE_DRAW" and args.size() >= 3:
+	if cmd == "CHARA_COMMIT" and args.size() >= 2:
+		_last_committed_stage_state["chars"] = args[1].duplicate()
+	elif cmd == "STAGE_DRAW" and args.size() >= 3:
 		var next_bg := int(args[0])
 		var next_chars: Array = args[1]
 		var trans := int(args[2])
