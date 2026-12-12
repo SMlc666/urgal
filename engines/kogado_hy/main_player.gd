@@ -93,7 +93,8 @@ var _map_exit_sent := false
 var _map_config_before := {}
 var _map_save_dialog_owner_id := 0
 var _ordinary_slot_picker := Vector2i.ZERO
-var _map_owner_id := 0 # Only a live MAP dispatch or validated port checkpoint.
+var _map_owner_id := 0 # Writer: only a live MAP dispatch or validated port checkpoint.
+var _map_menu_owner_id := 0 # Presentation: may also be a validated bare native import.
 var _map_preview := HyExtraUiRenderer.MapPreview.new()
 var _map_tick_accum := 0.0
 var song_sel_index: int = 0
@@ -312,6 +313,9 @@ func enter_title() -> void:
 	stop_opening_mpeg()
 	if system_data.dirty and engine.codec != null:
 		system_data.save_to_sandbox(engine.codec, saves)
+	_map_menu_owner_id = 0
+	_map_owner_id = 0
+	_map_save_dialog_owner_id = 0
 	app_state = AppState.TITLE
 	title_modal = ""
 	title_hovered = ""
@@ -382,7 +386,7 @@ func open_save_menu(from_state: int = AppState.AVG) -> void:
 
 func open_load_menu(from_state: int = AppState.TITLE) -> void:
 	if from_state == AppState.MAP_SELECT and (app_state != AppState.MAP_SELECT
-			or avg_menu_open or not _owns_stable_map_wait(engine.vm)):
+			or avg_menu_open or not _owns_map_menu_wait(engine.vm)):
 		return
 	sys_return_state = from_state
 	avg_menu_open = false
@@ -395,7 +399,7 @@ func open_load_menu(from_state: int = AppState.TITLE) -> void:
 
 func open_config_menu(from_state: int = AppState.TITLE) -> void:
 	if from_state == AppState.MAP_SELECT and (app_state != AppState.MAP_SELECT
-			or avg_menu_open or not _owns_stable_map_wait(engine.vm)):
+			or avg_menu_open or not _owns_map_menu_wait(engine.vm)):
 		return
 	sys_return_state = from_state
 	avg_menu_open = false
@@ -420,6 +424,8 @@ func _map_mask() -> int:
 
 func _reset_map_interaction() -> void:
 	_map_owner_id = 0
+	_map_menu_owner_id = 0
+	_map_save_dialog_owner_id = 0
 	map_hovered_place = -1
 	map_selected_place = -1
 	_map_pressed = -1
@@ -450,6 +456,8 @@ func _map_button(pos: Vector2i, pressed: bool) -> String:
 	if tag < 0:
 		return "map_none"
 	if extra_ui_renderer.map_release_inside(tag, pos) and engine.vm != null and engine.vm.submit_map_choice(tag):
+		_map_menu_owner_id = 0
+		_map_owner_id = 0
 		map_selected_place = tag
 		app_state = AppState.AVG
 		_step_vm_until_pause(256, true)
@@ -1287,14 +1295,22 @@ func _menu_owns_input() -> bool:
 	return avg_menu_open and app_state in [AppState.AVG, AppState.MAP_SELECT]
 
 
-func _owns_stable_map_wait(vm: SR01ScriptVM) -> bool:
-	return vm != null and _map_owner_id == vm.get_instance_id() and vm.waiting_map and not vm.halted \
+func _stable_map_wait(vm: SR01ScriptVM) -> bool:
+	return vm != null and vm.waiting_map and not vm.halted \
 		and not vm.waiting_rhythm and not vm.waiting_click and not vm.waiting_choice \
 		and vm.wait_timer_ms == 0 and not vm.revealing_text and not vm.visibility_yield
 
 
+func _owns_stable_map_wait(vm: SR01ScriptVM) -> bool:
+	return _stable_map_wait(vm) and _map_owner_id == vm.get_instance_id()
+
+
+func _owns_map_menu_wait(vm: SR01ScriptVM) -> bool:
+	return _stable_map_wait(vm) and _map_menu_owner_id == vm.get_instance_id()
+
+
 func _try_open_map_menu() -> bool:
-	if app_state != AppState.MAP_SELECT or avg_menu_open or not _owns_stable_map_wait(engine.vm):
+	if app_state != AppState.MAP_SELECT or avg_menu_open or not _owns_map_menu_wait(engine.vm):
 		return false
 	# Drop pointer ownership before the modal takes capture. The player's
 	# pending VM and saved map identity are independent of this gesture.
@@ -1312,7 +1328,7 @@ func _open_menu_win() -> void:
 		# Phase 11: Save/Load/Config/Title/Exit. Exit confirmation must
 		# stay on the map, unlike the current AVG-to-title implementation.
 		disabled = HySystemUiRenderer.MenuWin.BLOCK_MESSAGE_ACTIONS
-		if not surface_renderer.prepare_map_exit(engine.get_dfm_form("TExitUnit")):
+		if not _owns_stable_map_wait(engine.vm) or not surface_renderer.prepare_map_exit(engine.get_dfm_form("TExitUnit")):
 			disabled |= HySystemUiRenderer.MenuWin.BLOCK_EXIT
 		if not _can_checkpoint_map(engine.vm):
 			disabled |= HySystemUiRenderer.MenuWin.BLOCK_SAVE
@@ -1732,6 +1748,7 @@ func _on_vm_rhythm(raw_song_param: int) -> void:
 func _on_vm_map() -> void:
 	open_map_select()
 	_map_owner_id = engine.vm.get_instance_id()
+	_map_menu_owner_id = _map_owner_id
 
 
 func _on_vm_ending(p_ending_id: int) -> void:
@@ -2152,6 +2169,7 @@ func load_slot(slot_idx: int) -> bool:
 		# 435684: present state 11 directly; never re-run MAP or commit
 		# its temporary background over the caller's active/pending layers.
 		_reset_map_interaction()
+		_map_menu_owner_id = vm.get_instance_id()
 		if not state.is_empty():
 			_map_owner_id = vm.get_instance_id()
 			map_hovered_place = state.hover

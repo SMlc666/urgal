@@ -110,7 +110,8 @@ func _case(live: bool) -> void:
 	var state := vm.stack.duplicate()
 	var mask := vm.map_enabled.duplicate()
 	var owner := p._map_owner_id
-	p._map_owner_id = 0
+	var menu_owner := p._map_menu_owner_id
+	p.open_map_select() # Manual presentation supplies neither capability.
 	_key(p, KEY_ESCAPE)
 	check(not p.avg_menu_open, "untrusted map cannot open MenuWin")
 	p.open_save_menu(p.AppState.MAP_SELECT)
@@ -118,6 +119,7 @@ func _case(live: bool) -> void:
 	p.open_config_menu(p.AppState.MAP_SELECT)
 	check(p.app_state == p.AppState.MAP_SELECT and not p.saves.has_file("SR00.sav"), "untrusted map cannot open public dialogs")
 	p._map_owner_id = owner
+	p._map_menu_owner_id = menu_owner
 
 	_mouse(p, PIN, MOUSE_BUTTON_LEFT)
 	check(p._map_pressed == 9, "real left-down owns pin")
