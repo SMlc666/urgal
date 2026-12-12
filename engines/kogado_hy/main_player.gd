@@ -85,6 +85,7 @@ var backlog_scroll: int = 0
 var map_hovered_place: int = -1
 var map_selected_place: int = -1
 var _map_pressed := -1
+var _map_owner_id := 0 # Only a live MAP dispatch or validated port checkpoint.
 var _map_preview := HyExtraUiRenderer.MapPreview.new()
 var _map_tick_accum := 0.0
 var song_sel_index: int = 0
@@ -393,6 +394,7 @@ func _map_mask() -> int:
 
 
 func _reset_map_interaction() -> void:
+	_map_owner_id = 0
 	map_hovered_place = -1
 	map_selected_place = -1
 	_map_pressed = -1
@@ -1576,6 +1578,7 @@ func _on_vm_rhythm(raw_song_param: int) -> void:
 
 func _on_vm_map() -> void:
 	open_map_select()
+	_map_owner_id = engine.vm.get_instance_id()
 
 
 func _on_vm_ending(p_ending_id: int) -> void:
@@ -1614,9 +1617,34 @@ static func _slot_digest(raw: PackedByteArray) -> PackedByteArray:
 	return ctx.finish()
 
 
+func _map_pin_available() -> bool:
+	var pin := surface_renderer.load_surface("SR/MapPoint")
+	var size := HyOriginalLayout.MAP_POINT_SIZE
+	return pin != null and pin.is_valid() and pin.get_width() == size.x and pin.get_height() == 4 * size.y \
+		and pin.image.get_region(Rect2i(Vector2i.ZERO, size)).get_used_rect().has_area()
+
+
+func _can_checkpoint_map(vm: SR01ScriptVM) -> bool:
+	if app_state != AppState.MAP_SELECT or _map_owner_id != vm.get_instance_id() or _map_pressed >= 0 or avg_menu_open:
+		return false
+	if vm.waiting_click or vm.waiting_choice or vm.wait_timer_ms != 0 or vm.revealing_text or vm.visibility_yield:
+		return false
+	# Flat waits only. Check the installed script before replacing a slot.
+	if not vm.call_frames.is_empty() or vm.stack_base < 0 or vm.stack_base > vm.stack.size():
+		return false
+	var name := "Script/scr%04d" % vm.script_id
+	var image := SR01ScriptVM.new()
+	return vm.script_id > 0 and vfs.exists(name) and image.load_script(vfs.read_bytes(name)) \
+		and image.script_id == vm.script_id and image.script_checksum == vm.script_checksum and image.code == vm.code \
+		and _valid_resume_pc(image, vm.pc) and _valid_resume_pc(image, vm.pc - 2) \
+		and image.code.decode_u16(vm.pc - 2) == 0x80 and _map_pin_available()
+
+
 func save_slot(slot_idx: int) -> Error:
 	var vm := engine.vm
-	if vm == null or vm.halted or vm.waiting_map or vm.waiting_rhythm or vm.call_stack.size() != vm.call_frames.size():
+	if vm == null or vm.halted or vm.waiting_rhythm or vm.call_stack.size() != vm.call_frames.size():
+		return ERR_UNAVAILABLE
+	if vm.waiting_map and (slot_idx < 0 or slot_idx >= HyOriginalLayout.SAVE_TOTAL_SLOTS or not _can_checkpoint_map(vm)):
 		return ERR_UNAVAILABLE
 	# Only cells reachable by a later named return participate in the slot.
 	var dormant := PackedInt32Array()
@@ -1647,6 +1675,9 @@ func save_slot(slot_idx: int) -> Error:
 		"message_visible": vm.message_visible, "novel_mode": vm.novel_mode,
 		"place_label_id": vm.place_label_id, "dispatch_override": vm.dispatch_override,
 	}
+	if vm.waiting_map:
+		extra.map_enabled = vm.map_enabled
+		extra.place_id = vm.place_id
 	for key in HySaveFormat.CHANNEL_FIELDS:
 		extra[key] = vm.get(key)
 	for key in HySaveFormat.CHANNEL_PAIRS:
@@ -1665,6 +1696,16 @@ func save_slot(slot_idx: int) -> Error:
 	}
 	for key in RESUME_FIELDS:
 		state[key] = vm.get(key)
+	if vm.waiting_map:
+		state.version = 2
+		state.kind = HySaveFormat.ResumeKind.MAP
+		state.hover = map_hovered_place
+		state.preview_tag = _map_preview.tag
+		state.preview_x = _map_preview.x
+		state.preview_visible = _map_preview.visible
+		state.tick = _map_tick_accum
+		if not _valid_map_companion(state, vm):
+			return ERR_INVALID_DATA
 	# Publish native bytes last. A failed replacement leaves both old files usable.
 	var previous := saves.read_bytes(fname) if saves.has_file(fname) else PackedByteArray()
 	var companion := _companion_name(fname, packed)
@@ -1721,12 +1762,48 @@ static func _valid_resume_pc(vm: SR01ScriptVM, target: int) -> bool:
 	return false
 
 
-func _read_resume_state(fname: String, raw: PackedByteArray, vm: SR01ScriptVM) -> Dictionary:
+# V2 augments a native map. Never persist a pointer-down across restart.
+static func _valid_map_companion(data: Dictionary, vm: SR01ScriptVM) -> bool:
+	if not vm.call_frames.is_empty() or not data.get("kind") is int or data.kind != HySaveFormat.ResumeKind.MAP \
+			or data.map_enabled != vm.map_enabled or data.place_id != vm.place_id or data.novel_mode != vm.novel_mode:
+		return false
+	if not data.get("version") is int or not data.get("place_tick") is int or not is_finite(data.visible) \
+			or data.bgm_volume_pct != vm.bgm_volume_pct:
+		return false
+	for key in ["unset_bg", "unset_pending_bg", "visibility_yield", "revealing_text"]:
+		if not data.get(key) is bool:
+			return false
+	if (data.unset_bg and vm.active_bg not in [-1, -3]) or (data.unset_pending_bg and vm.pending_bg not in [-1, -3]):
+		return false
+	for k in data.str_vars:
+		if not k is int or not data.str_vars[k] is String:
+			return false
+	for k in data.numeric_flags:
+		if vm.flags[k] == 0 or data.numeric_flags[k] == 0:
+			return false
+	if data.waiting_click or data.waiting_choice or not data.active_choices.is_empty() or data.wait_timer_ms != 0 \
+			or data.revealing_text or data.visibility_yield:
+		return false
+	if not data.get("preview_visible") is bool or not data.get("preview_x") is int \
+			or not data.get("tick") is float or not is_finite(data.tick) or data.tick < -0.000001 or data.tick >= 1.0:
+		return false
+	for tag in [data.get("hover"), data.get("preview_tag")]:
+		if not tag is int or tag < -1 or tag >= SR01ScriptVM.MAP_TAG_COUNT:
+			return false
+		if tag >= 0 and not (vm.effective_map_mask() & (1 << tag)):
+			return false
+	if data.preview_visible and data.preview_tag < 0:
+		return false
+	return data.preview_x >= -HyOriginalLayout.MAP_TN_SIZE.x and data.preview_x <= 640
+
+
+func _read_resume_state(fname: String, raw: PackedByteArray, vm: SR01ScriptVM, version: int = 1) -> Dictionary:
 	var companion := _companion_name(fname, raw)
 	if not saves.has_file(companion):
 		return {}
 	var data: Variant = bytes_to_var(saves.read_bytes(companion))
-	if not data is Dictionary or data.get("version") != 1 or data.get("digest") != _slot_digest(raw):
+	if not data is Dictionary or not data.get("digest") is PackedByteArray \
+			or data.get("version") != version or data.digest != _slot_digest(raw):
 		return {}
 	for key in RESUME_FIELDS:
 		if typeof(data.get(key)) != typeof(vm.get(key)):
@@ -1854,32 +1931,31 @@ func load_slot(slot_idx: int) -> bool:
 	# Shared global flags are not rolled back by a slot load.
 	if engine.vm != null:
 		vm.sys_flags = engine.vm.sys_flags.duplicate()
-	var state := _read_resume_state(fname, raw, vm)
+	var state := _read_resume_state(fname, raw, vm, 2 if native_map else 1)
 	# Native stack words suffice for RET, but not Urgal's pending click/wait.
 	# Do not treat foreign or incomplete named checkpoints as resumable.
 	if vm.has_named_call() and state.is_empty():
 		return false
-	# Urgal companions only describe our kind-1 envelope.
-	if (native_choice or native_map) and not state.is_empty():
+	if native_choice and not state.is_empty():
 		return false
 	if native_map:
 		# Avoid replacing a live session with an unusable mouse-only panel.
-		var pin := surface_renderer.load_surface("SR/MapPoint")
-		var size := HyOriginalLayout.MAP_POINT_SIZE
-		if pin == null or not pin.is_valid() or pin.get_width() != size.x or pin.get_height() != 4 * size.y:
-			return false
-		if not pin.image.get_region(Rect2i(Vector2i.ZERO, size)).get_used_rect().has_area():
+		if not _map_pin_available():
 			return false
 		vm.place_id = parsed.place_id
 		vm.map_enabled.assign(parsed.map_enabled)
 		vm.waiting_map = true
+		# An absent companion is a foreign save. A present invalid one
+		# must not silently degrade into a different checkpoint.
+		if saves.has_file(_companion_name(fname, raw)) and (state.is_empty() or not _valid_map_companion(state, vm)):
+			return false
 	elif native_choice:
 		# 432F5C(1) resets selection to zero, without replaying the opcode.
 		vm.waiting_choice = true
 		vm.active_choices = parsed.choices
 	elif state.is_empty():
 		vm.waiting_click = true # native kind 1 enters AVG dispatcher state 3
-	else:
+	if not state.is_empty():
 		vm.visibility_yield = state.get("visibility_yield", false) == true
 		vm.revealing_text = state.get("revealing_text", false) == true
 		if state.get("unset_bg", false) == true:
@@ -1919,7 +1995,14 @@ func load_slot(slot_idx: int) -> bool:
 	if native_map:
 		# 435684: present state 11 directly; never re-run MAP or commit
 		# its temporary background over the caller's active/pending layers.
-		open_map_select()
-	else:
-		_render_current_state()
+		_reset_map_interaction()
+		if not state.is_empty():
+			_map_owner_id = vm.get_instance_id()
+			map_hovered_place = state.hover
+			_map_preview.tag = state.preview_tag
+			_map_preview.x = state.preview_x
+			_map_preview.visible = state.preview_visible
+			_map_tick_accum = state.tick
+		app_state = AppState.MAP_SELECT
+	_render_current_state()
 	return true
