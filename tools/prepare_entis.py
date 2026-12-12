@@ -46,41 +46,47 @@ def stage(check):
         raise ValueError("Entis project not found")
     if not (SOURCE / "plugin.cfg").is_file():
         raise ValueError("Canonical Urgal Core not found")
-    expected = inventory(SOURCE)
-    if TARGET.exists():
-        actual = inventory(TARGET)
-        marker = TARGET / MARKER
+    stage_tree(SOURCE, TARGET, check, "Entis Urgal Core", "prepare_entis.py")
+
+
+def stage_tree(source, target, check, label, command):
+    require_local(source)
+    require_local(target)
+    expected = inventory(source)
+    if target.exists():
+        actual = inventory(target)
+        marker = target / MARKER
         if not marker.is_file():
-            raise ValueError(f"Not a generated directory; move aside first: {TARGET}")
+            raise ValueError(f"Not a generated directory; move aside first: {target}")
         previous = json.loads(marker.read_text(encoding="utf-8"))
         if actual == expected == previous:
-            print("Entis Urgal Core is current")
+            print(f"{label} is current")
             return
         if any(previous.get(key) != value for key, value in actual.items()):
-            raise ValueError(f"Local edits in {TARGET}; move aside before regenerating")
+            raise ValueError(f"Local edits in {target}; move aside before regenerating")
     if check:
-        raise ValueError("Entis plugin missing or stale; run python3 tools/prepare_entis.py")
+        raise ValueError(f"{label} missing or stale; run python3 tools/{command}")
 
-    TARGET.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=TARGET.parent, prefix=".urgal-stage-") as tmp:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".urgal-stage-") as tmp:
         staged = Path(tmp) / "new"
         for name in expected:
             output = staged / name
             output.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(SOURCE / name, output)
+            shutil.copyfile(source / name, output)
         if inventory(staged) != expected:
-            raise ValueError("Core changed during preparation; retry")
+            raise ValueError("Source changed during preparation; retry")
         (staged / MARKER).write_text(json.dumps(expected, sort_keys=True) + "\n", encoding="utf-8")
         old = Path(tmp) / "old"
-        if TARGET.exists():
-            TARGET.rename(old)
+        if target.exists():
+            target.rename(old)
         try:
-            staged.rename(TARGET)
+            staged.rename(target)
         except OSError:
             if old.exists():
-                old.rename(TARGET)
+                old.rename(target)
             raise
-    print(f"Staged {len(expected)} Urgal Core files for Entis")
+    print(f"Staged {len(expected)} files for {label}")
 
 
 if __name__ == "__main__":

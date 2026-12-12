@@ -1,0 +1,37 @@
+extends "res://scripts/adv_player.gd"
+## Only the launch boundary differs. AdvPlayer still owns host, VM and scheduling.
+var entry_baseline := -1
+
+
+func _parse_arguments() -> void:
+	# The launcher supplied the exact root. Do not reparse unrelated CLI options.
+	start_in_title = true
+
+
+func initialize_hosted() -> bool:
+	# Validate before replacing a working game. AdvPlayer._ready also queues
+	# _start_engine; its host/VM guard makes that deferred call a no-op.
+	_start_engine()
+	return is_initialized and is_running and entry_baseline >= 0
+
+
+func _resolve_game_script() -> Dictionary:
+	# Missing resources must not silently pick up YOSUGA_GAME_DIR or a previous title.
+	for relative in ["system/yosuga.csx", "yosuga.csx"]:
+		var path := GameResourcePath.child(game_dir, relative)
+		if not path.is_empty() and FileAccess.file_exists(path):
+			return {"game_dir": game_dir, "script_path": path}
+	return {}
+
+
+func _begin_native_application(entry: String, context: String) -> bool:
+	if not super._begin_native_application(entry, context):
+		return false
+	entry_baseline = vm.executed_instructions
+	return true
+
+
+func executed_entry_instructions() -> int:
+	if runtime_shutdown or vm == null or entry_baseline < 0:
+		return 0
+	return maxi(0, vm.executed_instructions - entry_baseline)
