@@ -79,6 +79,28 @@ observed behavioral difference. Keep original-versus-port runs distinct from
 port-versus-port smoke tests. A measured mismatch remains a mismatch until its
 cause is explained and a new independently captured pair passes.
 
+## Optional Wine RGB565 diagnostic
+
+For an original recorded on a 16-bit Wine display exported as bit-replicated
+RGB888, use the original as **reference** (first), and the RGB888 port second:
+
+```sh
+python3 tools/compare_checkpoints.py --diagnose-wine-rgb565 \
+    "$PRIVATE/original/manifest.json" "$PRIVATE/port/manifest.json" \
+    > "$PRIVATE/report-with-diagnostics.json"
+```
+
+For each paired pixel observation, `diagnostics.wine_rgb565` compares the
+unchanged reference with a temporary port image. It keeps the high 5/6/5
+bits of R/G/B and fills each channel's low bits by repeating its high bits:
+`(v & 0xf8) | (v >> 5)` for red/blue, `(v & 0xfc) | (v >> 6)` for green.
+The diagnostic reports `skipped` if sizes differ, either image is not RGB,
+or the reference contains a value outside these expanded levels. Compatible
+levels alone do not establish how the original was recorded. No pixels are
+masked, including any cursor drawn by the game. The raw pixel metrics,
+checkpoint verdict and exit code are unchanged; even a perfect diagnostic
+match cannot turn a raw difference into a pass.
+
 ## Opt-in Hy port captures (Linux)
 
 After importing and building the root project, run

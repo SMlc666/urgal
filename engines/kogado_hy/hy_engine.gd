@@ -209,6 +209,7 @@ func load_scene(alias_or_script: String) -> Dictionary:
 	var raw := vfs.read_bytes("Script/" + script_file)
 	if not vm.load_script(raw):
 		return {}
+	vm.script_source = vfs
 	vm.current_scene_alias = String(rec.get("alias", script_file))
 	var start_pc := int(rec.get("start_pc", 0))
 	if start_pc > 0 and start_pc < vm.code.size():

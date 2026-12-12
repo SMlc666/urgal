@@ -35,8 +35,8 @@ class Checkpoints(unittest.TestCase):
     def write_manifest(self, folder, rows):
         (folder / "manifest.json").write_text(json.dumps({"version": 1, "checkpoints": rows}))
 
-    def compare(self, rc):
-        result = subprocess.run([sys.executable, str(TOOL), str(self.ref / "manifest.json"),
+    def compare(self, rc, *options):
+        result = subprocess.run([sys.executable, str(TOOL), *options, str(self.ref / "manifest.json"),
                                  str(self.port / "manifest.json")], capture_output=True, text=True)
         self.assertEqual(result.returncode, rc, result.stderr + result.stdout)
         if rc == 2:
@@ -75,6 +75,37 @@ class Checkpoints(unittest.TestCase):
         for mode, size in (("RGBA", (3, 4)), ("RGB", (4, 3))):
             Image.new(mode, size).save(self.port / "frame.png")
             self.assertIn("shapes", self.compare(1)[0]["pixels"])
+
+    def test_wine_rgb565_does_not_turn_a_raw_difference_into_a_pass(self):
+        # 5/6/5 high bits are 16, 32, 31; replication yields 132, 130, 255.
+        Image.new("RGB", (2, 1), (132, 130, 255)).save(self.ref / "frame.png")
+        port = Image.new("RGB", (2, 1), (135, 131, 248))
+        port.save(self.port / "frame.png")
+        raw = self.compare(1)[0]
+        self.assertNotIn("diagnostics", raw)
+        row = self.compare(1, "--diagnose-wine-rgb565")[0]
+        self.assertEqual(row["pixels"], raw["pixels"])
+        self.assertFalse(row["match"])
+        self.assertEqual(row["pixels"]["changed_pixels"], 2)
+        self.assertTrue(row["diagnostics"]["wine_rgb565"]["match"])
+        port.putpixel((1, 0), (135, 135, 248))
+        port.save(self.port / "frame.png")
+        diagnostic = self.compare(1, "--diagnose-wine-rgb565")[0]["diagnostics"]["wine_rgb565"]
+        self.assertFalse(diagnostic["match"])
+        self.assertEqual(diagnostic["bbox_exclusive"], [1, 0, 2, 1])
+        self.assertEqual(diagnostic["max_abs"], 4)
+
+    def test_wine_rgb565_does_not_coerce_alpha_size_or_reference(self):
+        def check_skipped(rc):
+            row = self.compare(rc, "--diagnose-wine-rgb565")[0]
+            self.assertIn("skipped", row["diagnostics"]["wine_rgb565"])
+
+        check_skipped(0)  # Even identical RGBA frames are ineligible.
+        for folder in (self.ref, self.port):
+            Image.new("RGB", (2, 1), (1, 2, 3)).save(folder / "frame.png")
+        check_skipped(0)  # Exact raw match but invalid bit replication.
+        Image.new("RGB", (1, 1)).save(self.ref / "frame.png")
+        check_skipped(1)
 
     def test_exact_24_bit_bmp(self):
         for folder in (self.ref, self.port):

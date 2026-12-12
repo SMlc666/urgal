@@ -35,11 +35,16 @@ for test in \
     tests/test_gdext_hy_codec.gd \
     tests/kogado_hy/test_hy_generic_architecture.gd \
     tests/kogado_hy/test_hy_audio_routes.gd \
+    tests/kogado_hy/test_hy_text_position.gd \
+    tests/kogado_hy/test_hy_message_visibility.gd \
     tests/test_entis_hosted_player.gd \
     tests/kogado_hy/test_hy_standalone_entry.gd \
     tests/test_hy_vm_resume.gd \
     tests/test_hy_char_commit.gd \
+    tests/test_hy_external_call.gd \
     tests/test_hy_dfm_exit_menu.gd \
+    tests/test_hy_title_music_visibility.gd \
+    tests/test_hy_title_keyboard.gd \
     tests/kogado_hy/test_hy_launcher.gd \
     tests/kogado_hy/test_slice_g_mpeg1_srop.gd; do
     printf '\n--- Running %s ---\n' "$test"

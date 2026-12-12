@@ -15,6 +15,7 @@ var framebuffer: UrgalFramebuffer = null
 var font: HyBitmapFont = null
 var _surface_cache: Dictionary = {} # virtual_path -> UrgalSurface
 var _dfm_modals: Dictionary = {}
+var title_music_visible := true
 var rain_effect: HyRainEffect = HyRainEffect.new()
 var _last_rain_time: float = -1.0
 var _last_bg_surface: UrgalSurface = null
@@ -204,6 +205,23 @@ func _draw_modal_component(component: Dictionary, hovered_id: String, pressed_id
 	framebuffer.surface.blit_alpha(art, src, rect.position)
 
 
+func _visible_title_buttons() -> Array[Dictionary]:
+	if title_music_visible:
+		return HyOriginalLayout.TITLE_BUTTONS
+	var buttons: Array[Dictionary] = []
+	for button in HyOriginalLayout.TITLE_BUTTONS:
+		if button["id"] != "music":
+			buttons.append(button)
+	return buttons
+
+
+func get_title_action_ids() -> PackedStringArray:
+	var actions := PackedStringArray()
+	for button in _visible_title_buttons():
+		actions.append(String(button["id"]))
+	return actions
+
+
 func render_title_screen(hovered_id: String = "", pressed_id: String = "", modal: String = "") -> bool:
 	if framebuffer == null or framebuffer.surface == null:
 		return false
@@ -212,7 +230,7 @@ func render_title_screen(hovered_id: String = "", pressed_id: String = "", modal
 		return false
 	framebuffer.surface.blit_rect(title_bg, Rect2i(0, 0, mini(WIDTH, title_bg.get_width()), mini(HEIGHT, title_bg.get_height())), Vector2i.ZERO)
 
-	for btn in HyOriginalLayout.TITLE_BUTTONS:
+	for btn in _visible_title_buttons():
 		var bid := String(btn["id"])
 		var surf := load_surface(String(btn["res"]))
 		if surf == null:
@@ -255,7 +273,7 @@ func hit_test_title(logical_pos: Vector2i, modal: String = "") -> String:
 				return String(item["id"])
 		return ""
 
-	for btn in HyOriginalLayout.TITLE_BUTTONS:
+	for btn in _visible_title_buttons():
 		var r := get_sprite_block_rect(String(btn["res"]), int(btn["x"]), int(btn["y"]), int(btn["blocks"]))
 		if r.has_point(logical_pos):
 			return String(btn["id"])

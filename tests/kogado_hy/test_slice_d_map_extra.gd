@@ -35,7 +35,13 @@ func _initialize() -> void:
 	assert(player.handle_logical_click(Vector2i(495, 440), MOUSE_BUTTON_LEFT) == "album_exit" and player.app_state == KogadoHyMainPlayer.AppState.TITLE, "AlbumBtnExit failed")
 	print("[PASS] 2. TAlbumMenu (AlbumBG1/2 + 41 AlbumEv thumbnails + 640x480 PicturePanel) verified")
 
-	# 3. TMusicSelMenu: Title BtnMusic (80,147) -> Select Track 5 -> Next -> Stop -> RepeatOne -> Exit
+	# 3. TMusicSelMenu: a fresh title hides BtnMusic until SRSys flag 0x3C.
+	player.system_data.set_global_flag(0x3C, false)
+	player.enter_title()
+	assert(player.handle_logical_click(Vector2i(80, 147), MOUSE_BUTTON_LEFT).is_empty(), "Locked title Music must not be clickable")
+	player.system_data.set_global_flag(0x3C, true)
+	player.enter_title()
+	# Title BtnMusic (80,147) -> Select Track 5 -> Next -> Stop -> RepeatOne -> Exit
 	assert(player.handle_logical_click(Vector2i(80, 147), MOUSE_BUTTON_LEFT) == "open_music" and player.app_state == KogadoHyMainPlayer.AppState.MUSIC_MODE, "Title BtnMusic failed")
 	# Click Track index 4 (5th row left col: x=100, y=79 + 4*28 + 8 = 199)
 	assert(player.handle_logical_click(Vector2i(100, 199), MOUSE_BUTTON_LEFT) == "music_track_4" and player.music_sel_track == 4 and player.music_sel_playing, "Music Track05 playback failed")

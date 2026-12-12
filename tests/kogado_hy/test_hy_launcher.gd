@@ -93,6 +93,24 @@ func _run() -> void:
 		key.pressed = true
 		host._unhandled_input(key)
 		_check(extra_input == 0, "Input double-dispatched")
+		p.system_data.set_global_flag(0x3D, false)
+		p.enter_title()
+		var down := InputEventKey.new()
+		down.keycode = KEY_DOWN
+		down.pressed = true
+		p._input(down)
+		p._input(key)
+		_check(p.app_state == KogadoHyMainPlayer.AppState.AVG and p.title_modal.is_empty() and p.avg_current_script == "a01",
+			"Fresh focused Start must load the synthetic a01 without showing SideWin")
+		p.system_data.set_global_flag(0x3D, true)
+		p.enter_title()
+		p._input(down)
+		p._input(key)
+		_check(p.app_state == KogadoHyMainPlayer.AppState.TITLE and p.title_modal == "side",
+			"Flag 0x3D focused Start must enter SideWin, not AVG")
+		p._input(key)
+		_check(p.app_state == KogadoHyMainPlayer.AppState.AVG and p.avg_current_script == "a01",
+			"Confirming Da Capo in SideWin must load the same synthetic a01")
 		_write_pack(fixture.path_join("Script.pak"), "a01", PackedByteArray([0]))
 		var rejected := host.boot_game_dir(fixture)
 		_check(not rejected.ok and host.active_player == p and host.active_engine == p.engine and p.engine.is_booted,
