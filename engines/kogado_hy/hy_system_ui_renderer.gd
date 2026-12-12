@@ -84,21 +84,23 @@ func render_save_load(is_save_mode: bool, slots_meta: Array[Dictionary], scroll_
 
 		var meta: Dictionary = slots_meta[slot_idx] if slot_idx < slots_meta.size() else {}
 		var has_data := bool(meta.get("exists", false))
-		var left_txt := "No.%02d  ----/-- --:--" % (slot_idx + 1)
-		var right_txt := "NO DATA"
+		# Match real SR.exe TSaveMenu format: right-aligned ' 1'..'10', blank empty rows, full 'MM/DD HH:MM'
+		var left_txt := "%2d" % (slot_idx + 1)
+		var right_txt := ""
 		if has_data:
-			left_txt = "No.%02d  %02d/%02d %02d:%02d" % [
+			left_txt = "%2d %02d/%02d %02d:%02d" % [
 				slot_idx + 1,
 				int(meta.get("month", 0)),
 				int(meta.get("day", 0)),
 				int(meta.get("hour", 0)),
 				int(meta.get("minute", 0)),
 			]
-			right_txt = "SCR%04d" % int(meta.get("script_id", 1))
+			right_txt = String(meta.get("mtime_str", "SCR%04d" % int(meta.get("script_id", 1))))
 		if font != null:
-			var col := Color(0.08, 0.12, 0.22, 1.0) if has_data else Color(0.45, 0.48, 0.54, 1.0)
-			font.draw_text_wrapped(dst, left_txt, Rect2i(HyOriginalLayout.SAVE_LIST_X + 4, ry + 2, HyOriginalLayout.SAVE_INFO_W, 18), col, Color(1, 1, 1, 0.0), 15)
-			font.draw_text_wrapped(dst, right_txt, Rect2i(HyOriginalLayout.SAVE_LIST_X + HyOriginalLayout.SAVE_FILE_INFO_OFFSET_X, ry + 4, 124, 16), col, Color(1, 1, 1, 0.0), 13)
+			var col := Color(0.05, 0.05, 0.08, 1.0)
+			font.draw_text_wrapped(dst, left_txt, Rect2i(HyOriginalLayout.SAVE_LIST_X + 4, ry + 1, HyOriginalLayout.SAVE_INFO_W + 24, 20), col, Color(1, 1, 1, 0.0), 16)
+			if not right_txt.is_empty():
+				font.draw_text_wrapped(dst, right_txt, Rect2i(HyOriginalLayout.SAVE_LIST_X + HyOriginalLayout.SAVE_FILE_INFO_OFFSET_X + 10, ry + 4, 118, 16), col, Color(1, 1, 1, 0.0), 12)
 
 	# Scrollbar Up / Bar / Down
 	var up_surf := surface_renderer.load_surface("SR/SaveScrollUp")
@@ -183,14 +185,15 @@ func render_config(cfg: HyConfigState, hovered_id: String = "") -> bool:
 			var k_state := 1 if hovered_id == sid else 0
 			dst.blit_alpha(parts, Rect2i(HyOriginalLayout.CFG_KNOB_X, HyOriginalLayout.CFG_KNOB_Y0 + k_state * HyOriginalLayout.CFG_KNOB_H, HyOriginalLayout.CFG_KNOB_W, HyOriginalLayout.CFG_KNOB_H), Vector2i(kx, cy - 7))
 
-			# 3-digit numeric value readout right of R-arrow
-			var num_x := x1 + 20
-			var s_val := "%3d" % val
-			for di in range(3):
-				var ch := s_val[di]
-				if ch >= "0" and ch <= "9":
-					var d := int(ch)
-					dst.blit_alpha(parts, Rect2i(HyOriginalLayout.CFG_DIGIT_X, HyOriginalLayout.CFG_DIGIT_Y0 + d * HyOriginalLayout.CFG_DIGIT_H, HyOriginalLayout.CFG_DIGIT_W, HyOriginalLayout.CFG_DIGIT_H), Vector2i(num_x + di * 8, cy - 5))
+			# Numeric value readout right of R-arrow (SR.exe omits readout on text_speed where '速' is drawn)
+			if sid != "text_speed":
+				var num_x := x1 + 20
+				var s_val := ("%4d" % val) if sid == "auto_delay" else ("%3d" % val)
+				for di in range(s_val.length()):
+					var ch := s_val[di]
+					if ch >= "0" and ch <= "9":
+						var d := int(ch)
+						dst.blit_alpha(parts, Rect2i(HyOriginalLayout.CFG_DIGIT_X, HyOriginalLayout.CFG_DIGIT_Y0 + d * HyOriginalLayout.CFG_DIGIT_H, HyOriginalLayout.CFG_DIGIT_W, HyOriginalLayout.CFG_DIGIT_H), Vector2i(num_x + di * 8, cy - 5))
 
 		# Render all pill toggle & action buttons
 		for b in HyOriginalLayout.CFG_BUTTONS:

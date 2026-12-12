@@ -1,0 +1,60 @@
+class_name HyTitleProfile
+extends RefCounted
+
+## Abstract Title Profile contract separating Title-Specific rules/resources
+## from the generic Kogado Hy Engine Core.
+## Subclasses (e.g., SrTitleProfile) supply title-specific archive aliases,
+## entry scene aliases, unlock flag rules, voice/SE archive templates, and song mapping.
+
+
+func get_game_id() -> String:
+	return "generic_kogado_hy"
+
+
+func get_title_name() -> String:
+	return "Generic Kogado Hy Title"
+
+
+func matches_game_dir(_game_dir: String, _detected_paks: PackedStringArray) -> float:
+	return 0.0
+
+
+func get_archive_mounts() -> Array:
+	## Optional explicit [mount_prefix, filename] pairs. Empty = auto-mount all *.pak by stem.
+	return []
+
+
+func get_default_entry_scene() -> String:
+	return ""
+
+
+func get_side_entry_scene(_side_id: String) -> String:
+	return get_default_entry_scene()
+
+
+func is_side_unlocked(_side_id: String, _sys_global_flags: Dictionary) -> bool:
+	return true
+
+
+func resolve_se_vfs_paths(se_id: int) -> PackedStringArray:
+	return PackedStringArray([
+		"EvSE/%03d" % se_id,
+		"EvSE/%04d" % se_id,
+	])
+
+
+func resolve_bgm_file_path(game_dir: String, bgm_id: int) -> String:
+	return game_dir.rstrip("/") + ("/BGM/Track%02d.bgm" % bgm_id)
+
+
+func resolve_voice_pak_path(_game_dir: String, _voice_id: int, _script_id: int) -> String:
+	return ""
+
+
+func decode_rhythm_trigger(raw_song_param: int) -> Dictionary:
+	## Decodes VM rhythm opcode parameter into {song_code, mode}.
+	return {"song_code": "", "mode": 0, "raw": raw_song_param}
+
+
+func get_save_magic() -> String:
+	return ""

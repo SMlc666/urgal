@@ -4,7 +4,8 @@ extends RefCounted
 ## Kogado Hy / Symphonic Rain SR01 Stack Virtual Machine (100% vm_opcodes.c-faithful).
 ## Matches exact SR.exe stack pop counts, FUN_004276d8 3-slot character auto-shift,
 ## 4-choice SelWin (0x78), Novel mode (0x46), packed Date/Time (0x6D/0x72),
-## BGM/SE/Voice/Env audio channels (0x4B..0x5B), and pending/commit stage transitions.
+## BGM/SE/Voice/Env audio channels (0x4B..0x5B), extended opcodes (0x76..0x98),
+## and pending/commit stage transitions.
 
 signal dialogue_emitted(speaker: String, text: String)
 signal choice_presented(choices: PackedStringArray)
@@ -14,11 +15,17 @@ signal scene_requested(script_name: String)
 signal rhythm_triggered(song_id: int)
 signal map_triggered()
 signal ending_triggered(ending_id: int)
+signal movie_triggered(movie_id: int)
+signal title_return_requested()
+signal bgm_unlocked(track_id: int)
 signal vm_halted(reason: String)
 
 const IMM32_OPCODES: Array[int] = [0x01, 0x03, 0x04, 0x05, 0x06]
+const DAYS_IN_MONTH: PackedInt32Array = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 
 var script_id: int = 0
+var script_checksum: int = 0
+var current_scene_alias: String = ""
 var code: PackedByteArray = PackedByteArray()
 var strings: PackedStringArray = PackedStringArray()
 var functions: Array[Dictionary] = []
@@ -33,7 +40,7 @@ var sys_flags: PackedInt32Array = PackedInt32Array()
 var vars: PackedInt32Array = PackedInt32Array()
 var str_vars: Dictionary = {}
 
-# Runtime AVG state (mirrors SR.exe globals DAT_005e13b4..DAT_005e183c)
+# Runtime AVG state (mirrors SR.exe globals DAT_005e13b4..DAT_005ee874)
 var halted: bool = false
 var waiting_click: bool = false
 var waiting_choice: bool = false
@@ -55,6 +62,14 @@ var active_chars: Array[int] = [-1, -1, -1]
 var _char_shift_mode: int = 0     # DAT_005e13d0
 var rain_active: bool = false
 var rain_level: int = 0
+var rain_intensity: int = 100     # 0..255 (exact vm_opcodes.c 0x91..0x98)
+
+# Extended VM state (exact vm_opcodes.c 0x76..0x90)
+var place_id: int = 0
+var map_enabled: Array[bool] = []
+var bgm_volume_pct: int = 100
+var screen_fx1: bool = false
+var screen_fx2: bool = false
 
 var date_month: int = 0
 var date_day: int = 0
@@ -64,12 +79,16 @@ var time_minute: int = 0
 var executed_insns: int = 0
 var dialogue_log: Array[Dictionary] = []
 var event_log: Array[Dictionary] = []
+var unimplemented_opcodes: Array[int] = []
 
 
 func _init() -> void:
 	flags.resize(512)
 	sys_flags.resize(512)
 	vars.resize(512)
+	map_enabled.resize(16)
+	for i in range(16):
+		map_enabled[i] = true
 
 
 func load_script(data: PackedByteArray) -> bool:
@@ -79,6 +98,7 @@ func load_script(data: PackedByteArray) -> bool:
 		return false
 
 	script_id = data.decode_u32(8)
+	script_checksum = data.decode_u32(12)
 	var code_off := data.decode_u32(28)
 	var code_size := data.decode_u32(32)
 	var func_cnt := data.decode_u32(36)
@@ -155,9 +175,17 @@ func reset_execution(func_index: int = 0) -> void:
 	_char_shift_mode = 0
 	rain_active = false
 	rain_level = 0
+	rain_intensity = 100
+	place_id = 0
+	for i in range(map_enabled.size()):
+		map_enabled[i] = true
+	bgm_volume_pct = 100
+	screen_fx1 = false
+	screen_fx2 = false
 	executed_insns = 0
 	dialogue_log.clear()
 	event_log.clear()
+	unimplemented_opcodes.clear()
 
 
 func _pop() -> int:
@@ -198,10 +226,11 @@ func submit_rhythm_result(passed: bool, score_val: int) -> void:
 	flags[0] = score_val
 
 
-func submit_map_choice(place_id: int) -> void:
+func submit_map_choice(chosen_place_id: int) -> void:
 	waiting_map = false
-	ret_reg = place_id
-	stack.append(place_id)
+	place_id = chosen_place_id
+	ret_reg = chosen_place_id
+	stack.append(chosen_place_id)
 
 
 func resume_click() -> void:
@@ -211,6 +240,42 @@ func resume_click() -> void:
 func tick_wait(delta_ms: int) -> void:
 	if wait_timer_ms > 0:
 		wait_timer_ms = maxi(0, wait_timer_ms - delta_ms)
+
+
+func _add_days(delta_days: int) -> void:
+	if delta_days == 0 or date_month < 1 or date_month > 12:
+		return
+	var m := date_month
+	var d := date_day + delta_days
+	while d > DAYS_IN_MONTH[m]:
+		d -= DAYS_IN_MONTH[m]
+		m += 1
+		if m > 12:
+			m = 1
+	while d < 1:
+		m -= 1
+		if m < 1:
+			m = 12
+		d += DAYS_IN_MONTH[m]
+	date_month = m
+	date_day = d
+
+
+func _add_minutes(delta_minutes: int) -> void:
+	if delta_minutes == 0:
+		return
+	var total := time_hour * 60 + time_minute + delta_minutes
+	var day_carry := 0
+	while total >= 1440:
+		total -= 1440
+		day_carry += 1
+	while total < 0:
+		total += 1440
+		day_carry -= 1
+	time_hour = int(total / 60)
+	time_minute = total % 60
+	if day_carry != 0:
+		_add_days(day_carry)
 
 
 func _stage_set_char(char_id: int, slot: int) -> void:
@@ -238,6 +303,28 @@ func _stage_set_char(char_id: int, slot: int) -> void:
 			return
 		_char_shift_mode = 0
 	pending_chars[slot] = char_id
+
+
+func _shift_chars_right() -> void:
+	if pending_chars[2] < 0 and pending_chars[1] >= 0:
+		pending_chars[2] = pending_chars[1]
+		pending_chars[1] = -1
+	elif pending_chars[1] < 0 and pending_chars[0] >= 0:
+		pending_chars[1] = pending_chars[0]
+		pending_chars[0] = -1
+	active_chars = pending_chars.duplicate()
+	stage_command.emit("CHARA_SHIFT", [1, active_chars.duplicate()])
+
+
+func _shift_chars_left() -> void:
+	if pending_chars[0] < 0 and pending_chars[1] >= 0:
+		pending_chars[0] = pending_chars[1]
+		pending_chars[1] = -1
+	elif pending_chars[1] < 0 and pending_chars[2] >= 0:
+		pending_chars[1] = pending_chars[2]
+		pending_chars[2] = -1
+	active_chars = pending_chars.duplicate()
+	stage_command.emit("CHARA_SHIFT", [-1, active_chars.duplicate()])
 
 
 func _commit_stage(transition_type: int) -> void:
@@ -364,7 +451,7 @@ func step() -> bool:
 			stack.append(idx)
 		0x2A: ret_reg = _pop()
 		0x2B: stack.append(ret_reg)
-		# Scene jump (0x30 pops string index of next script, e.g. "scr0002")
+		# Scene jump (0x30 pops string index of next scene alias or script)
 		0x30:
 			var sidx := _pop()
 			var sc_name := _get_str(sidx)
@@ -522,8 +609,11 @@ func step() -> bool:
 		0x73: stack.append(time_hour * 100 + time_minute)
 		0x74: stack.append(time_hour)
 		0x75: stack.append(time_minute)
-		0x76: var _v76 := _pop()
-		0x77: stack.append(0)
+		0x76:
+			place_id = _pop()
+			stage_command.emit("PLACE_SET", [place_id])
+		0x77:
+			stack.append(place_id)
 		# 4-Choice SelWin (exact vm_opcodes.c 0x78: pops c3, c2, c1, c0)
 		0x78:
 			var s3 := _get_str(_pop())
@@ -538,25 +628,130 @@ func step() -> bool:
 			waiting_choice = true
 			event_log.append({"op": "CHOICE", "choices": list})
 			choice_presented.emit(list)
-		0x7A: var _v7a := _pop()
+		# Extended HyScript Opcodes (exact vm_opcodes.c 0x79..0x98)
+		0x79:
+			event_log.append({"op": "ENDING"})
+			ending_triggered.emit(0)
+		0x7A:
+			var mid := _pop()
+			event_log.append({"op": "MOVIE", "id": mid})
+			movie_triggered.emit(mid)
+		0x7B:
+			event_log.append({"op": "RETURN_TO_TITLE"})
+			title_return_requested.emit()
+			halted = true
+			vm_halted.emit("RETURN_TO_TITLE")
 		0x7C:
 			var sid := _pop()
 			waiting_rhythm = true
 			pending_song_id = sid
 			event_log.append({"op": "MUSICU", "song_id": sid})
 			rhythm_triggered.emit(sid)
+		0x7D:
+			for i in range(map_enabled.size()):
+				map_enabled[i] = false
+		0x7E:
+			for i in range(map_enabled.size()):
+				map_enabled[i] = true
 		0x7F:
-			var _a := _pop(); var _b := _pop()
+			var enabled_v := _pop()
+			var idx := _pop()
+			if idx >= 0 and idx < map_enabled.size():
+				map_enabled[idx] = (enabled_v != 0)
 		0x80:
 			waiting_map = true
 			event_log.append({"op": "MAP"})
 			map_triggered.emit()
-		0x81, 0x82, 0x83, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x8C, 0x8E, 0x90, 0x91, 0x93, 0x95, 0x96, 0x97, 0x98:
-			var _v := _pop()
-		0x92, 0x94:
-			stack.append(0)
+		0x81:
+			var delta_days := _pop()
+			_add_days(delta_days)
+			stage_command.emit("DATE_SET", [date_month, date_day])
+		0x82:
+			var delta_mins := _pop()
+			_add_minutes(delta_mins)
+			stage_command.emit("TIME_SET", [time_hour, time_minute])
+		0x83:
+			bgm_volume_pct = clampi(_pop(), 0, 100)
+			audio_command.emit("BGM_VOLUME", [bgm_volume_pct])
+		0x84:
+			_shift_chars_right()
+		0x85:
+			_shift_chars_left()
+		0x86:
+			var fx_param := _pop()
+			screen_fx1 = true
+			stage_command.emit("SCREEN_FX1", [true, fx_param])
+		0x87:
+			var fx_param := _pop()
+			screen_fx1 = false
+			stage_command.emit("SCREEN_FX1", [false, fx_param])
+		0x88:
+			var fx_param := _pop()
+			screen_fx2 = true
+			stage_command.emit("SCREEN_FX2", [true, fx_param])
+		0x89:
+			var fx_param := _pop()
+			screen_fx2 = false
+			stage_command.emit("SCREEN_FX2", [false, fx_param])
+		0x8A:
+			var se_id := _pop()
+			event_log.append({"op": "SE_LOOP_WAIT", "id": se_id})
+			audio_command.emit("SE_LOOP", [se_id, true])
+		0x8B:
+			audio_command.emit("SE_STOP", [0])
+		0x8C:
+			var se_id := _pop()
+			event_log.append({"op": "SE_ONCE_WAIT", "id": se_id})
+			audio_command.emit("SE_ONCE", [se_id, true])
+		0x8D:
+			audio_command.emit("SE_STOP", [0])
+		0x8E:
+			var env_id := _pop()
+			event_log.append({"op": "ENV_PLAY_WAIT", "id": env_id})
+			audio_command.emit("ENV_PLAY", [env_id, true])
+		0x8F:
+			audio_command.emit("ENV_STOP", [0])
+		0x90:
+			var track_id := _pop()
+			if track_id >= 1 and track_id <= 20:
+				event_log.append({"op": "UNLOCK_BGM", "id": track_id})
+				bgm_unlocked.emit(track_id)
+		0x91:
+			rain_intensity = clampi(_pop(), 0, 255)
+			rain_level = clampi(int(rain_intensity / 50), 0, 3)
+			stage_command.emit("RAIN_INTENSITY", [rain_intensity, rain_level])
+		0x92:
+			stack.append(rain_intensity)
+		0x93:
+			var tier := clampi(_pop(), 0, 3)
+			rain_level = tier
+			rain_intensity = tier * 50
+			stage_command.emit("RAIN_INTENSITY", [rain_intensity, rain_level])
+		0x94:
+			stack.append(rain_level)
+		0x95:
+			var delta_i := _pop()
+			rain_intensity = clampi(rain_intensity + delta_i, 0, 255)
+			rain_level = clampi(int(rain_intensity / 50), 0, 3)
+			stage_command.emit("RAIN_INTENSITY", [rain_intensity, rain_level])
+		0x96:
+			var delta_i := _pop()
+			rain_intensity = clampi(rain_intensity - delta_i, 0, 255)
+			rain_level = clampi(int(rain_intensity / 50), 0, 3)
+			stage_command.emit("RAIN_INTENSITY", [rain_intensity, rain_level])
+		0x97:
+			var step_n := _pop()
+			rain_level = clampi(rain_level + step_n, 0, 3)
+			rain_intensity = rain_level * 50
+			stage_command.emit("RAIN_INTENSITY", [rain_intensity, rain_level])
+		0x98:
+			var step_n := _pop()
+			rain_level = clampi(rain_level - step_n, 0, 3)
+			rain_intensity = rain_level * 50
+			stage_command.emit("RAIN_INTENSITY", [rain_intensity, rain_level])
 		_:
-			pass
+			unimplemented_opcodes.append(op)
+			push_warning("[HyVM] UNIMPLEMENTED opcode 0x%02X @ pc=%d (script_id=%d)" % [op, cur_pc, script_id])
 	return true
 
 

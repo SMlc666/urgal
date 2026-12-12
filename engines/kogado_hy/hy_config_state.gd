@@ -7,56 +7,56 @@ extends RefCounted
 
 const CONFIG_FILENAME := "SRConfig.json"
 
-# System
-var bgm_vol: int = 80
+# System (calibrated to real SR.exe Option defaults)
+var bgm_vol: int = 70
 var voice_vol: int = 100
-var se_vol: int = 80
-var rear_vol: int = 80
+var se_vol: int = 100
+var rear_vol: int = 90
 var disp_mode: int = 1      # 0=Full, 1=Window
-var fps_mode: int = 1       # 0=NoSync, 1=Normal, 2=30fps
+var fps_mode: int = 1       # 0=NoSync, 1=Full, 2=30fps
 
 # Adventure
 var text_speed: int = 50    # 1..100 (maps to typewriter CPS)
-var mes_alpha: int = 75     # 0..100 (message box opacity)
-var auto_delay: int = 50    # 1..100 (maps to auto-advance delay)
+var mes_alpha: int = 25     # 0..100 (message box transparency, SR.exe default=25)
+var auto_delay: int = 2000  # 0..5000 ms (SR.exe default=2000)
 var effect_mode: int = 0    # 0=Normal, 1=Simple
 var place_show: int = 1     # 1=ON, 0=OFF
 
 # Music Action
-var main_vol: int = 80
-var key_vol: int = 90
+var main_vol: int = 100
+var key_vol: int = 100
 var auto_adv: int = 0       # 1=ON, 0=OFF
 var auto_free: int = 0      # 1=ON, 0=OFF
 var rank: int = 1           # 0=Easy, 1=Normal, 2=Hard
-var word_mode: int = 1      # 0=Normal, 1=Hi-Quality, 2=OFF
+var word_mode: int = 0      # 0=Normal, 1=Hi-Quality, 2=OFF
 var anime_on: int = 1       # 1=ON, 0=OFF
 var timing_mode: int = 0    # 0=Sound, 1=Timer
 
 
 func reset_system_defaults() -> void:
-	bgm_vol = 80
+	bgm_vol = 70
 	voice_vol = 100
-	se_vol = 80
-	rear_vol = 80
+	se_vol = 100
+	rear_vol = 90
 	disp_mode = 1
 	fps_mode = 1
 
 
 func reset_adv_defaults() -> void:
 	text_speed = 50
-	mes_alpha = 75
-	auto_delay = 50
+	mes_alpha = 25
+	auto_delay = 2000
 	effect_mode = 0
 	place_show = 1
 
 
 func reset_music_defaults() -> void:
-	main_vol = 80
-	key_vol = 90
+	main_vol = 100
+	key_vol = 100
 	auto_adv = 0
 	auto_free = 0
 	rank = 1
-	word_mode = 1
+	word_mode = 0
 	anime_on = 1
 	timing_mode = 0
 
@@ -83,7 +83,7 @@ func set_slider_value(slider_id: String, val: int) -> void:
 		"rear_vol": rear_vol = clampi(val, 0, 100)
 		"text_speed": text_speed = clampi(val, 1, 100)
 		"mes_alpha": mes_alpha = clampi(val, 0, 100)
-		"auto_delay": auto_delay = clampi(val, 1, 100)
+		"auto_delay": auto_delay = clampi(val, 0, 5000)
 		"main_vol": main_vol = clampi(val, 0, 100)
 		"key_vol": key_vol = clampi(val, 0, 100)
 

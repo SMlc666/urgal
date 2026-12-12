@@ -3,6 +3,7 @@ extends RefCounted
 
 ## Persistent Symphonic Rain Global System Data (SRSys.sav).
 ## Wraps HySaveFormat.build_srsys / parse_srsys for bit-exact SR10 persistence:
+## - 64-bit global flags bitfield (bytes 0..7, FUN_00403bec, e.g. bit 0x3C = Al Fine unlock)
 ## - CG Album unlock bitmask (0..127)
 ## - Route Clear / Ending flags (0..7: 0..5 Good Ends, 6..7 Bad Ends)
 ## - Per-script Read-Text Intervals (for Skip-Read & completion tracking)
@@ -11,6 +12,7 @@ const SRSYS_FILENAME := "SRSys.sav"
 
 var unlocked_cgs: Array[int] = []
 var clear_flags: Array[int] = []
+var sys_global_flags: Dictionary = {} # bit_index (0..63) -> bool
 var unlocked_bgm: Array[int] = []
 var high_scores: Dictionary = {} # song_code -> [easy, normal, hard]
 var read_intervals: Dictionary = {} # script_id (int) -> Array of [start_line, end_line]
@@ -20,6 +22,7 @@ var dirty: bool = false
 func reset() -> void:
 	unlocked_cgs.clear()
 	clear_flags.clear()
+	sys_global_flags.clear()
 	unlocked_bgm.clear()
 	high_scores.clear()
 	read_intervals.clear()
@@ -42,6 +45,10 @@ func load_from_sandbox(codec: Object, saves: UrgalSaveSandbox) -> bool:
 		var id := int(cf)
 		if id >= 0 and id < 8 and not clear_flags.has(id):
 			clear_flags.append(id)
+	var gf: Dictionary = parsed.get("sys_global_flags", {})
+	for bit_k in gf.keys():
+		if bool(gf[bit_k]):
+			sys_global_flags[int(bit_k)] = true
 	for bid in parsed.get("unlocked_bgm", []):
 		var id := int(bid)
 		if id >= 1 and id <= 20 and not unlocked_bgm.has(id):
@@ -59,11 +66,26 @@ func load_from_sandbox(codec: Object, saves: UrgalSaveSandbox) -> bool:
 func save_to_sandbox(codec: Object, saves: UrgalSaveSandbox) -> Error:
 	if codec == null or saves == null:
 		return ERR_INVALID_PARAMETER
-	var packed := HySaveFormat.build_srsys(codec, unlocked_cgs, clear_flags, read_intervals, unlocked_bgm, high_scores)
+	var packed := HySaveFormat.build_srsys(codec, unlocked_cgs, clear_flags, read_intervals, unlocked_bgm, high_scores, sys_global_flags)
 	var err := saves.write_bytes_atomic(SRSYS_FILENAME, packed)
 	if err == OK:
 		dirty = false
 	return err
+
+
+func has_global_flag(bit_idx: int) -> bool:
+	return bool(sys_global_flags.get(bit_idx, false))
+
+
+func set_global_flag(bit_idx: int, enabled: bool = true) -> void:
+	if bit_idx < 0 or bit_idx >= 64:
+		return
+	if bool(sys_global_flags.get(bit_idx, false)) != enabled:
+		if enabled:
+			sys_global_flags[bit_idx] = true
+		else:
+			sys_global_flags.erase(bit_idx)
+		dirty = true
 
 
 func unlock_cg(cg_idx: int) -> bool:

@@ -462,6 +462,9 @@ std::vector<uint8_t> mariel_encode(const uint8_t* raw, size_t n) {
 }
 
 std::vector<uint8_t> range_encode(const uint8_t* data, size_t len) {
+    // Bit-exact match with SR.exe TRangeEncode (0x004bf878..0x004bfb70):
+    // Always emits the leading init byte (buf=0x00) on first flush and
+    // finishes with a 3-byte big-endian total bytecount footer.
     constexpr uint32_t TOP_VALUE = 1u << 31;
     constexpr uint32_t SHIFT_BITS = 23;
     constexpr uint32_t BOTTOM_VALUE = TOP_VALUE >> 8;
@@ -471,23 +474,20 @@ std::vector<uint8_t> range_encode(const uint8_t* data, size_t len) {
     uint32_t rng = TOP_VALUE;
     uint8_t buf = 0;
     uint32_t help_bytes = 0;
-    bool first_flush = true;
     std::vector<uint8_t> out;
     out.reserve(len + 16);
 
     auto enc_normalize = [&]() {
         while (rng <= BOTTOM_VALUE) {
             if (low < (0xFFu << SHIFT_BITS)) {
-                if (first_flush) first_flush = false;
-                else out.push_back(buf);
+                out.push_back(buf);
                 while (help_bytes > 0) {
                     out.push_back(0xFFu);
                     --help_bytes;
                 }
                 buf = static_cast<uint8_t>((low >> SHIFT_BITS) & 0xFFu);
             } else if (low & TOP_VALUE) {
-                if (first_flush) first_flush = false;
-                else out.push_back(static_cast<uint8_t>(buf + 1));
+                out.push_back(static_cast<uint8_t>(buf + 1));
                 while (help_bytes > 0) {
                     out.push_back(0x00u);
                     --help_bytes;
@@ -522,25 +522,29 @@ std::vector<uint8_t> range_encode(const uint8_t* data, size_t len) {
     enc_normalize();
     uint32_t tmp = (low >> SHIFT_BITS) + 1u;
     if (tmp > 0xFFu) {
-        if (!first_flush) out.push_back(static_cast<uint8_t>(buf + 1));
+        out.push_back(static_cast<uint8_t>(buf + 1));
         while (help_bytes > 0) { out.push_back(0x00u); --help_bytes; }
     } else {
-        if (!first_flush) out.push_back(buf);
+        out.push_back(buf);
         while (help_bytes > 0) { out.push_back(0xFFu); --help_bytes; }
     }
     out.push_back(static_cast<uint8_t>(tmp & 0xFFu));
-    out.insert(out.end(), 4, 0);
+    const uint32_t bytecount = static_cast<uint32_t>(out.size() + 3);
+    out.push_back(static_cast<uint8_t>((bytecount >> 16) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((bytecount >> 8) & 0xFFu));
+    out.push_back(static_cast<uint8_t>(bytecount & 0xFFu));
     return out;
 }
 
 std::vector<uint8_t> range_decode(const uint8_t* src, size_t n, size_t expected_size) {
     constexpr uint32_t BOTTOM_VALUE = 0x00800000u;
     std::vector<uint8_t> out;
-    if (!src || n == 0 || expected_size == 0) return out;
+    if (!src || n < 2 || expected_size == 0) return out;
     out.reserve(expected_size);
 
     QsModel qsm;
-    size_t pos = 0;
+    // Skip leading init byte emitted by SR.exe start_encoding (matches cocotte_decode).
+    size_t pos = 1;
     auto next_byte = [&]() -> uint8_t {
         return (pos < n) ? src[pos++] : 0;
     };

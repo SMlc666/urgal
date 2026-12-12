@@ -3,7 +3,8 @@ extends Node
 
 ## Kogado Hy 4-Channel Audio Subsystem (BGM, SE, Voice, Env + 8-voice Keysound Pool).
 ## Decodes OKI MSM6258 (ADP1), Linear PCM RIFF WAVE (0x0001), and Microsoft ADPCM
-## RIFF WAVE (0x0002, used by Voice/srev###.PAK) directly into Godot AudioStreamWAV.
+## RIFF WAVE (0x0002) directly into Godot AudioStreamWAV.
+## Title-specific SE/Voice archive naming is delegated to HyTitleProfile.
 
 const MS_ADPCM_ADAPT_TABLE: PackedInt32Array = [
 	230, 230, 230, 230, 307, 409, 512, 614,
@@ -12,6 +13,7 @@ const MS_ADPCM_ADAPT_TABLE: PackedInt32Array = [
 
 var codec: Object = null
 var vfs: UrgalVFS = null
+var profile: HyTitleProfile = null
 
 var bgm_player: AudioStreamPlayer = null
 var voice_player: AudioStreamPlayer = null
@@ -103,9 +105,10 @@ func get_bgm_duration_sec() -> float:
 	return float(wav.data.size()) / float(wav.mix_rate * ch * bytes_per_sample)
 
 
-func configure(p_codec: Object, p_vfs: UrgalVFS) -> void:
+func configure(p_codec: Object, p_vfs: UrgalVFS, p_profile: HyTitleProfile = null) -> void:
 	codec = p_codec
 	vfs = p_vfs
+	profile = p_profile
 
 
 func decode_audio_bytes(raw: PackedByteArray, loop: bool = false) -> AudioStreamWAV:
@@ -376,13 +379,23 @@ func stop_bgm() -> void:
 		bgm_player.stop()
 
 
+func _resolve_se_candidates(se_id: int) -> PackedStringArray:
+	if profile != null:
+		return profile.resolve_se_vfs_paths(se_id)
+	return PackedStringArray([
+		"EvSE/%03d" % se_id,
+		"EvSE/%04d" % se_id,
+		"EvSE/srse%03d" % se_id,
+		"EvSE/srse%04d" % se_id,
+	])
+
+
 func play_se_id(se_id: int, loop: bool = false) -> AudioStreamWAV:
 	_ensure_players()
 	if vfs == null or se_id <= 0:
 		return null
 	var raw := PackedByteArray()
-	for pat: String in ["EvSE/srse%03d", "EvSE/srse%04d"]:
-		var p := pat % se_id
+	for p: String in _resolve_se_candidates(se_id):
 		if vfs.exists(p):
 			raw = vfs.read_bytes(p)
 			break
@@ -407,8 +420,7 @@ func play_env_id(env_id: int, loop: bool = true) -> AudioStreamWAV:
 	if vfs == null or env_id <= 0:
 		return null
 	var raw := PackedByteArray()
-	for pat: String in ["EvSE/srse%03d", "EvSE/srse%04d"]:
-		var p := pat % env_id
+	for p: String in _resolve_se_candidates(env_id):
 		if vfs.exists(p):
 			raw = vfs.read_bytes(p)
 			break
@@ -428,14 +440,18 @@ func stop_env() -> void:
 		env_player.stop()
 
 
-func play_voice_id(voice_id: int, game_dir: String, script_id: int = 1) -> AudioStreamWAV:
+func play_voice_id(voice_id: int, game_dir: String, script_id: int = 1, p_profile: HyTitleProfile = null) -> AudioStreamWAV:
 	_ensure_players()
 	if codec == null or voice_id <= 0 or game_dir.is_empty():
 		return null
-	var pak_num := int(voice_id / 1000) if voice_id >= 1000 else maxi(1, script_id)
-	var pak_path := game_dir + ("/Voice/srev%03d.PAK" % pak_num)
-	if not FileAccess.file_exists(pak_path):
+	var active_profile := p_profile if p_profile != null else profile
+	if active_profile == null:
+		push_warning("[HyAudioManager] No HyTitleProfile configured to resolve voice_id=%d" % voice_id)
 		return null
+	var pak_path := active_profile.resolve_voice_pak_path(game_dir, voice_id, script_id)
+	if pak_path.is_empty() or not FileAccess.file_exists(pak_path):
+		return null
+	var pak_num := int(voice_id / 1000) if voice_id >= 1000 else maxi(1, script_id)
 	var candidates: PackedStringArray = PackedStringArray()
 	if voice_id >= 1000:
 		candidates.append("%06d" % voice_id)
