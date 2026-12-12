@@ -12,6 +12,75 @@
 
 using namespace urgal::mpeg1;
 
+// Hand-built MPEG-1 mono frames: only subband 0 uses the 3-level grouped
+// quantizer. Scale index 3 and the first codeword (2,1,1) give an impulse of
+// 2/3 followed by silence. All four bit-allocation tables must yield the same
+// waveform. Reference points are signed 16-bit PCM from FFmpeg mp2float,
+// with no gain normalization, shifting, resampling or leading samples removed.
+static int test_mp2_impulse() {
+    struct Case {
+        int kbps, sample_rate, header_byte, allocation_bits;
+    };
+    constexpr Case cases[] = {
+        {64, 44100, 0x40, 88}, // B.2a: 11*4 + 12*3 + 4*2
+        {96, 44100, 0x60, 94}, // B.2b: 11*4 + 12*3 + 7*2
+        {48, 44100, 0x20, 26}, // B.2c: 2*4 + 6*3
+        {48, 32000, 0x28, 38}, // B.2d: 2*4 + 10*3
+        {96, 48000, 0x64, 88}, // high-rate 48 kHz also uses B.2a
+    };
+    constexpr int reference[][2] = {
+        {13, 0}, {31, 6}, {48, 35}, {63, 51}, {64, 50}, {95, 90},
+        {120, 616}, {128, 480}, {145, 5}, {169, 2576}, {191, 1762},
+        {192, 1550}, {214, 1885}, {240, 21340}, {255, 18522},
+        {256, 17687}, {271, 1068}, {288, -8836}, {304, -3325},
+        {313, 326}, {320, 1550}, {336, 0}, {352, -1215}, {368, -15},
+        {384, 480}, {400, 0}, {415, -116}, {435, 62}, {449, 47},
+        {479, -7}, {496, -2}, {511, 0},
+    };
+    for (const auto& c : cases) {
+        std::vector<uint8_t> frame(144000 * c.kbps / c.sample_rate, 0);
+        frame[0] = 0xff;
+        frame[1] = 0xfd;
+        frame[2] = static_cast<uint8_t>(c.header_byte);
+        frame[3] = 0xc0;
+        frame[4] = 0x10; // allocation index 1 at subband 0
+        int pos = 32 + c.allocation_bits;
+        auto put = [&](int value, int bits) {
+            for (int i = bits - 1; i >= 0; --i, ++pos)
+                frame[pos / 8] |= ((value >> i) & 1) << (7 - pos % 8);
+        };
+        put(2, 2); // one scale for all three parts
+        put(3, 6);
+        put(14, 5);
+        for (int i = 1; i < 12; ++i) put(13, 5); // (1,1,1) = silence
+
+        Mp2AudioDecoder decoder;
+        std::vector<int16_t> pcm;
+        decoder.feed_data(frame.data(), frame.size());
+        if (!decoder.decode_frame_pcm(pcm) || decoder.sample_rate() != c.sample_rate ||
+            pcm.size() != 2304 || decoder.decode_frame_pcm(pcm)) {
+            std::printf("[FAIL] MP2 frame size/rate: %d kbps %d Hz\n", c.kbps, c.sample_rate);
+            return 1;
+        }
+        for (const auto& pair : reference) {
+            int actual = pcm[pair[0] * 2];
+            if (std::abs(actual - pair[1]) > 1) {
+                std::printf("[FAIL] MP2 %d kbps %d Hz sample %d: %d vs %d\n",
+                            c.kbps, c.sample_rate, pair[0], actual, pair[1]);
+                return 1;
+            }
+        }
+        for (int i = 0; i < 1152; ++i) {
+            if (pcm[2 * i] != pcm[2 * i + 1] || (i >= 512 && pcm[2 * i] != 0)) {
+                std::printf("[FAIL] MP2 mono duplication or non-silent tail at %d\n", i);
+                return 1;
+            }
+        }
+    }
+    std::printf("[PASS] MP2 reference impulse: 5 formats, maximum tolerance 1 LSB\n");
+    return 0;
+}
+
 static int test_kernel_parity() {
     std::mt19937 rng(42);
     int failures = 0;
@@ -104,7 +173,7 @@ static double compute_psnr_rgba(const uint8_t* a, const uint8_t* b, size_t pixel
 }
 
 int main(int argc, char** argv) {
-    if (test_kernel_parity() != 0) return 1;
+    if (test_kernel_parity() != 0 || test_mp2_impulse() != 0) return 1;
 
     if (argc < 2) {
         std::printf("No SROP.mpg path given; kernel parity passed.\n");
