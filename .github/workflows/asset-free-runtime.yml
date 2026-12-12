@@ -336,6 +336,8 @@ jobs:
           RUN_CODEC_SANITIZERS: ${{ needs.scope.outputs.run_codec_sanitizers }}
           CODEC_SANITIZERS_RESULT: ${{ needs.codec-sanitizers.result }}
           CODEC_ARM64_RESULT: ${{ needs.codec-arm64.result }}
+        # This summary job deliberately does not check out the workspace.
+        working-directory: ${{ runner.temp }}
         run: |
           set -euo pipefail
           if [[ "$SCOPE_RESULT" != success ]]; then
