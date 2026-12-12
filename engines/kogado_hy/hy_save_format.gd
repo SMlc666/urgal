@@ -278,6 +278,22 @@ static func build_slot(
 		snap_a.encode_s32(0x13B8, 2)
 		snap_a.encode_s32(0x13BC, _native_background(bg_id))
 		snap_a.encode_s32(0x13C0, _native_background(bg_id))
+	if extra.has("map_enabled"):
+		# 426D2C: store sixteen raw bytes, not the ten-button projection.
+		var mask: Array = extra.map_enabled
+		var place := int(extra.get("place_id", -1))
+		if mask.size() != 16 or place < 0 or place > 5 or stack.size() >= STACK_LIMIT:
+			return PackedByteArray()
+		snap_a[0] = ResumeKind.MAP
+		snap_a[0xDB1] = 1
+		snap_a.encode_s32(0x13B8, place)
+		# 405524: original stage time variant, independent of place.
+		var period := 2 if hour < 6 or hour >= 19 else 3 if hour < 10 else 1 if hour >= 17 else 0
+		snap_a.encode_s32(0x950, period)
+		for i in range(16):
+			if not mask[i] is bool:
+				return PackedByteArray()
+			snap_a[0xE870 + i] = int(mask[i])
 	snap_a[0x13E0] = int(bool(extra.get("novel_mode", false)))
 	snap_a[0x13E1] = int(bool(extra.get("message_visible", false)))
 	snap_a[0x13E5] = int(bool(extra.get("dispatch_override", false)))

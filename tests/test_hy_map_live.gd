@@ -6,6 +6,7 @@ class Player extends KogadoHyMainPlayer:
 		# Stop after the caller's own DUP, SET_RET, POP.
 		engine.vm.run_steps(3, false, false)
 
+var game := "hy_map_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()]
 var p := Player.new()
 var failures := 0
 
@@ -15,18 +16,24 @@ func check(ok: bool, label: String) -> void:
 		failures += 1
 
 
-func _initialize() -> void:
+func boot() -> bool:
 	var dir := OS.get_environment("URGAL_SR_DIR")
-	p.saves.configure("hy_map_%d" % OS.get_process_id(), "user://regression")
+	p.saves.configure(game, "user://regression")
 	p.engine.bind_core(p.vfs, p.clock, null, p.input_bus, p.saves)
 	if dir.is_empty() or p.engine.boot(dir) != OK:
-		quit(2)
-		return
+		return false
 	p.framebuffer = UrgalFramebuffer.new()
 	p.framebuffer.configure(640, 480)
 	p.surface_renderer.configure(p.vfs, p.framebuffer)
 	p.extra_ui_renderer.configure(p.surface_renderer)
 	p._connect_vm_signals()
+	return true
+
+
+func _initialize() -> void:
+	if not boot():
+		quit(2)
+		return
 	var panel := p.extra_ui_renderer
 	check(panel.hit_test_map(Vector2i(130, 158), (1 << 5) | (1 << 8), -1) == 8 and panel.hit_test_map(Vector2i(130, 158), 1 << 5, -1) == 5, "topmost visible overlapping pin wins")
 	check(panel.hit_test_map(Vector2i(539, 102), 1 << 9, -1) == -1 and panel.hit_test_map(Vector2i(539, 102), 1 << 9, 9) == 9, "real normal and focus alpha differ")
@@ -44,6 +51,7 @@ func _initialize() -> void:
 		var saved_pc := vm.pc
 		check(vm.event_log.back().get("mask", 0) == 1 << 9, "map event preserved tag 9")
 		check(p.app_state == p.AppState.MAP_SELECT and vm.waiting_map and vm.effective_map_mask() == 1 << 9 and vm.stack.is_empty(), "script %d only tag 9" % sample[0])
+		check(p.save_slot(7) == OK, "port checkpoint at actual MAP")
 		# Reconstruct native bytes at the real post-MAP PC before submitting.
 		# This is not a save produced by SR.exe or the Urgal writer.
 		var slot := HySaveFormat.build_slot(p.engine.codec, 11, 1, 10, 0, 100, vm.script_id, saved_pc, {72: 1}, {
@@ -65,7 +73,21 @@ func _initialize() -> void:
 		if not loaded:
 			continue
 		answer(p.engine.vm, saved_pc)
-	for name in p.saves.list_files():
+		p.framebuffer.free()
+		p.audio_mgr.free()
+		p.free()
+		p = Player.new()
+		if not boot():
+			quit(2)
+			return
+		var restored := p.load_slot(7)
+		check(restored and p.engine.vm.script_id == sample[0] and p.engine.vm.pc == saved_pc
+			and p.engine.vm.waiting_map and p.engine.vm.effective_map_mask() == 512
+			and p.engine.vm.event_log.is_empty(), "fresh player restored one tag without replay")
+		if restored:
+			answer(p.engine.vm, saved_pc)
+			check(not p.engine.vm.submit_map_choice(9) and p.engine.vm.stack.is_empty(), "ignore second answer")
+	for name in DirAccess.get_files_at(ProjectSettings.globalize_path(p.saves.get_game_dir())):
 		DirAccess.remove_absolute(p.saves.get_file_path(name))
 	DirAccess.remove_absolute(p.saves.get_game_dir())
 	p.framebuffer.free()
