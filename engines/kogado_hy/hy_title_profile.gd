@@ -44,6 +44,10 @@ func is_title_music_visible(_sys_global_flags: Dictionary) -> bool:
 	return true
 
 
+func resolve_rain_pair(_id: int) -> PackedStringArray:
+	return PackedStringArray()
+
+
 func resolve_se_vfs_paths(se_id: int) -> PackedStringArray:
 	return PackedStringArray([
 		"EvSE/%03d" % se_id,

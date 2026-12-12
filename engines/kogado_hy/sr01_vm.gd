@@ -1,7 +1,7 @@
 class_name SR01ScriptVM
 extends RefCounted
 
-## Kogado Hy / Symphonic Rain SR01 Stack Virtual Machine (100% vm_opcodes.c-faithful).
+## Kogado Hy / Symphonic Rain SR01 Stack Virtual Machine.
 ## Matches exact SR.exe stack pop counts, FUN_004276d8 3-slot character auto-shift,
 ## 4-choice SelWin (0x78), Novel mode (0x46), packed Date/Time (0x6D/0x72),
 ## BGM/SE/Voice/Env audio channels (0x4B..0x5B), extended opcodes (0x76..0x98),
@@ -88,6 +88,7 @@ var bgm_volume_pct: int = 100
 var voice_volume_pct: int = 100
 var se_volume_pct: int = 100
 var env_volume_pct: int = 100
+var rain_audio_id: int = -1 # +E868: zero-based pair, independent of the overlay
 var rain_volume_pct: int = 100
 var looping_bgm_id: int = -1
 var active_env_id: int = -1
@@ -217,6 +218,7 @@ func reset_execution(func_index: int = 0) -> void:
 	voice_volume_pct = 100
 	se_volume_pct = 100
 	env_volume_pct = 100
+	rain_audio_id = -1
 	rain_volume_pct = 100
 	looping_bgm_id = -1
 	active_env_id = -1
@@ -513,6 +515,33 @@ func _commit_stage(transition_type: int) -> void:
 	active_chars = pending_chars.duplicate()
 	event_log.append({"op": "STAGE_DRAW", "bg": active_bg, "chars": active_chars.duplicate(), "trans": transition_type})
 	stage_command.emit("STAGE_DRAW", [active_bg, active_chars.duplicate(), transition_type])
+	_update_rain_audio()
+
+
+func _rain_tier() -> int:
+	return clampi(int(rain_intensity / 50), 0, 4) # 405940
+
+
+func _update_rain_audio() -> void:
+	# 427A2C after stage commits and weather writes, NOT on 0x76 alone.
+	var next := -1
+	if place_id == 2:
+		if active_bg < 0 or active_bg % 1000 >= 998:
+			# Black/white transitions preserve the bank, not the old tier.
+			if rain_audio_id >= 0:
+				next = _rain_tier() + (5 if rain_audio_id >= 5 else 0)
+		else:
+			next = _rain_tier() + (5 if int(active_bg / 1000) == 1 else 0)
+	if next != rain_audio_id:
+		rain_audio_id = next
+		audio_command.emit("RAIN_PAIR", [next])
+
+
+func _set_weather(value: int) -> void:
+	rain_intensity = clampi(value, 0, 255)
+	rain_level = _rain_tier()
+	stage_command.emit("RAIN_INTENSITY", [rain_intensity, rain_level])
+	_update_rain_audio()
 
 
 func step() -> bool:
@@ -844,8 +873,10 @@ func step() -> bool:
 		0x74: stack.append(time_hour)
 		0x75: stack.append(time_minute)
 		0x76:
-			place_id = _pop()
-			stage_command.emit("PLACE_SET", [place_id])
+			var place := _pop()
+			if place >= 0 and place <= 5: # 405904
+				place_id = place
+				stage_command.emit("PLACE_SET", [place_id])
 		0x77:
 			stack.append(place_id)
 		# 4-Choice SelWin (exact vm_opcodes.c 0x78: pops c3, c2, c1, c0)
@@ -927,38 +958,28 @@ func step() -> bool:
 				event_log.append({"op": "UNLOCK_BGM", "id": track_id})
 				bgm_unlocked.emit(track_id)
 		0x91:
-			rain_intensity = clampi(_pop(), 0, 255)
-			rain_level = clampi(int(rain_intensity / 50), 0, 3)
-			stage_command.emit("RAIN_INTENSITY", [rain_intensity, rain_level])
+			_set_weather(_pop())
 		0x92:
 			stack.append(rain_intensity)
 		0x93:
-			var tier := clampi(_pop(), 0, 3)
-			rain_level = tier
-			rain_intensity = tier * 50
-			stage_command.emit("RAIN_INTENSITY", [rain_intensity, rain_level])
+			var tier := _pop()
+			if tier >= 0 and tier < 4: # 427117..42712D
+				_set_weather(tier * 50)
 		0x94:
-			stack.append(rain_level)
+			stack.append(_rain_tier())
 		0x95:
-			var delta_i := _pop()
-			rain_intensity = clampi(rain_intensity + delta_i, 0, 255)
-			rain_level = clampi(int(rain_intensity / 50), 0, 3)
-			stage_command.emit("RAIN_INTENSITY", [rain_intensity, rain_level])
+			_set_weather(rain_intensity + _pop())
 		0x96:
-			var delta_i := _pop()
-			rain_intensity = clampi(rain_intensity - delta_i, 0, 255)
-			rain_level = clampi(int(rain_intensity / 50), 0, 3)
-			stage_command.emit("RAIN_INTENSITY", [rain_intensity, rain_level])
-		0x97:
-			var step_n := _pop()
-			rain_level = clampi(rain_level + step_n, 0, 3)
-			rain_intensity = rain_level * 50
-			stage_command.emit("RAIN_INTENSITY", [rain_intensity, rain_level])
-		0x98:
-			var step_n := _pop()
-			rain_level = clampi(rain_level - step_n, 0, 3)
-			rain_intensity = rain_level * 50
-			stage_command.emit("RAIN_INTENSITY", [rain_intensity, rain_level])
+			_set_weather(rain_intensity - _pop())
+		0x97, 0x98:
+			# 4271F4 / 427294: delta in intensity units, crossing at least one tier.
+			var amount := _pop()
+			var tier := _rain_tier()
+			if amount >= 0:
+				if op == 0x97:
+					_set_weather(255 if tier == 4 else maxi(rain_intensity + amount, (tier + 1) * 50))
+				else:
+					_set_weather(0 if tier == 0 else mini(rain_intensity - amount, tier * 50 - 1))
 		_:
 			unimplemented_opcodes.append(op)
 			push_warning("[HyVM] UNIMPLEMENTED opcode 0x%02X @ pc=%d (script_id=%d)" % [op, cur_pc, script_id])

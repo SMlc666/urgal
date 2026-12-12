@@ -76,6 +76,12 @@ func is_title_music_visible(sys_global_flags: Dictionary) -> bool:
 	return bool(sys_global_flags.get(TITLE_MUSIC_VISIBLE_FLAG, false))
 
 
+func resolve_rain_pair(_id: int) -> PackedStringArray:
+	if _id < 0 or _id > 9:
+		return PackedStringArray()
+	return PackedStringArray(["SR/rain%02dL" % (_id + 1), "SR/rain%02dR" % (_id + 1)])
+
+
 func resolve_se_vfs_paths(se_id: int) -> PackedStringArray:
 	return PackedStringArray([
 		"EvSE/srse%03d" % se_id,

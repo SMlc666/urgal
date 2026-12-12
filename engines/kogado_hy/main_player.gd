@@ -194,6 +194,7 @@ func _apply_vm_channel_gains() -> void:
 	var rear := config_state.rear_vol
 	_set_channel_gain(audio_mgr.voice_player, rear if audio_mgr.voice_placement.rear else config_state.voice_vol, vm.voice_volume_pct if vm else 100)
 	_set_channel_gain(audio_mgr.se_player, rear if audio_mgr.se_placement.rear else config_state.se_vol, vm.se_volume_pct if vm else 100)
+	audio_mgr.set_rain_gain(rear, vm.rain_volume_pct if vm else 100)
 	_set_channel_gain(audio_mgr.env_player, rear if audio_mgr.env_placement.rear else config_state.se_vol, vm.env_volume_pct if vm else 100)
 
 
@@ -348,6 +349,7 @@ func start_new_game(scene_or_script: String = "") -> bool:
 	if loaded.is_empty():
 		push_error("[HyPlayer] Failed to resolve/load scene '%s'" % target)
 		return false
+	audio_mgr.play_rain_pair(engine.vm.rain_audio_id) # reset_execution cleared the previous scene
 	_apply_vm_channel_gains()
 	avg_current_script = String(loaded.get("script_file", target))
 	avg_place_tick = -1
@@ -1687,6 +1689,7 @@ func _restore_slot_audio() -> void:
 	# no sample offset is read from the snapshot.
 	if vm.active_env_id >= 0 and not reuse_env:
 		audio_mgr.play_env_id(vm.active_env_id, true, vm.active_env_pair)
+	audio_mgr.play_rain_pair(vm.rain_audio_id)
 
 
 func _on_vm_audio(cmd: String, args: Array) -> void:
@@ -1704,8 +1707,10 @@ func _on_vm_audio(cmd: String, args: Array) -> void:
 			audio_mgr.stop_bgm()
 		"BGM_VOLUME", "VOICE_VOLUME", "SE_VOLUME", "ENV_VOLUME":
 			_apply_vm_channel_gains()
-		# The original rain channel is independent of ENV. Until rain playback
-		# is implemented, its gain stays in the VM and never mutes BGM.
+		"RAIN_PAIR":
+			audio_mgr.play_rain_pair(int(args[0]))
+		"RAIN_VOLUME":
+			audio_mgr.set_rain_gain(config_state.rear_vol, int(args[0]))
 		"SE_ONCE":
 			if not args.is_empty():
 				audio_mgr.play_se_id(int(args[0]), false, _audio_position_arg(args, 1))
@@ -1845,11 +1850,10 @@ func save_slot(slot_idx: int) -> Error:
 		"frames": vm.call_frames, "dormant": dormant, "vars": vm.vars,
 		"line_idx": vm.dialogue_log.size(),
 		"message_visible": vm.message_visible, "novel_mode": vm.novel_mode,
-		"place_label_id": vm.place_label_id, "dispatch_override": vm.dispatch_override,
+		"place_id": vm.place_id, "place_label_id": vm.place_label_id, "dispatch_override": vm.dispatch_override,
 	}
 	if vm.waiting_map:
 		extra.map_enabled = vm.map_enabled
-		extra.place_id = vm.place_id
 	for key in HySaveFormat.CHANNEL_FIELDS:
 		extra[key] = vm.get(key)
 	for key in HySaveFormat.CHANNEL_PAIRS:
@@ -2073,6 +2077,7 @@ func load_slot(slot_idx: int) -> bool:
 		return false
 	vm.pc = parsed.pc
 	vm.message_visible = parsed.message_visible
+	vm.place_id = parsed.place_id
 	vm.place_label_id = parsed.place_label_id
 	vm.dispatch_override = parsed.dispatch_override
 	vm.novel_mode = parsed.novel_mode
@@ -2114,7 +2119,6 @@ func load_slot(slot_idx: int) -> bool:
 		# Avoid replacing a live session with an unusable mouse-only panel.
 		if not _map_pin_available():
 			return false
-		vm.place_id = parsed.place_id
 		vm.map_enabled.assign(parsed.map_enabled)
 		vm.waiting_map = true
 		# An absent companion is a foreign save. A present invalid one

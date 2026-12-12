@@ -93,8 +93,9 @@ func _init() -> void:
 
 	# 3. VM Extended Opcodes 0x76..0x98 + unknown opcode warning
 	var code := PackedByteArray()
-	_push_imm(code, 7); _emit_op(code, 0x76)          # SET_PLACE_ID(7)
-	_emit_op(code, 0x77)                               # GET_PLACE_ID() -> 7
+	_push_imm(code, 5); _emit_op(code, 0x76)          # highest valid place, 405904
+	_push_imm(code, 7); _emit_op(code, 0x76)          # out of range: ignored
+	_emit_op(code, 0x77)                               # GET_PLACE_ID() -> 5
 	_emit_op(code, 0x7D)                               # MAP_DISABLE_ALL
 	_push_imm(code, 3); _push_imm(code, 1); _emit_op(code, 0x7F) # MAP_SET(3, true)
 	_push_imm(code, 1130); _emit_op(code, 0x6D)        # DATE 11/30
@@ -112,12 +113,12 @@ func _init() -> void:
 	var vm := SR01ScriptVM.new()
 	_assert(vm.load_script(_build_synthetic_sr01(code)), "Synthetic SR01 script loaded")
 	vm.run_steps(200, true, true)
-	_assert(vm.place_id == 7, "0x76 SET_PLACE_ID == 7")
+	_assert(vm.place_id == 5, "0x76 rejects ID 7 and retains 5")
 	_assert(not vm.map_enabled[0] and vm.map_enabled[3], "0x7D/0x7F map_enabled[0]=false, [3]=true")
 	_assert(vm.date_month == 12 and vm.date_day == 3 and vm.time_hour == 0 and vm.time_minute == 15, "0x81/0x82 calendar rollover 11/30 23:30 +2d +45m -> 12/03 00:15")
 	_assert(vm.rain_volume_pct == 65 and vm.bgm_volume_pct == 100, "0x83 changes rain gain, not BGM")
 	_assert(vm.rain_intensity == 150 and vm.rain_level == 3, "0x91/0x95 rain_intensity=150, tier=3")
-	_assert(vm.stack.size() == 3 and vm.stack[0] == 7 and vm.stack[1] == 150 and vm.stack[2] == 3, "0x77/0x92/0x94 stack pushes exact [7, 150, 3]")
+	_assert(vm.stack.size() == 3 and vm.stack[0] == 5 and vm.stack[1] == 150 and vm.stack[2] == 3, "0x77/0x92/0x94 stack pushes exact [5, 150, 3]")
 	_assert(vm.unimplemented_opcodes.has(0xFF), "Unknown opcode 0xFF explicitly tracked")
 
 	# 4. Sreffect Exact Rain Particle Loop (HyRainEffect)
