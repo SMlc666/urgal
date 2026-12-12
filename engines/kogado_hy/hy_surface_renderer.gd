@@ -243,9 +243,9 @@ func _parse_title_buttons(form: Dictionary, parent: String, origin: Vector2i,
 		if descriptor.is_empty():
 			buttons.clear()
 			return buttons
-		if parent == "TitleMenu":
+		if form.get("class") == "TTitleMenu":
 			# THyRGBBtn.ChangeState (4DC2C4): DFM Pat* are counts, not
-			# indices. Use the first frame of each root button state.
+			# indices. SideWin and ExitWin follow the same rule as the root.
 			var normal := maxi(1, int(props.get("PatNormal", 1)))
 			var focus := maxi(0, int(props.get("PatFocus", 0)))
 			var selected := maxi(0, int(props.get("PatSelected", 0)))
@@ -297,7 +297,7 @@ func _title_modal_layout(modal: String) -> Dictionary:
 			"res": old["res"],
 			"rect": Rect2i(int(old["x"]), int(old["y"]), 0, 0),
 			"blocks": old["blocks"],
-			"pat_focus": 1, "pat_down": 1,
+			"pat_focus": 1, "pat_down": 2,
 		})
 	var frame_art := HyOriginalLayout.SIDE_FRAME_RES if modal == "side" else HyOriginalLayout.EXIT_FRAME_RES
 	var frame_pos := HyOriginalLayout.SIDE_FRAME_POS if modal == "side" else HyOriginalLayout.EXIT_FRAME_POS

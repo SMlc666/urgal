@@ -22,6 +22,7 @@ var slide_tick := 0
 var hovered_id := ""
 var _hover_ticks := 0
 var _queued_action := ""
+var _pressed_id := ""
 var _rows: Array[Dictionary] = []
 var _parent_origin := Vector2i.ZERO
 var uses_authored_form := false
@@ -102,6 +103,7 @@ func _descriptor(tag: int, props: Dictionary) -> Dictionary:
 
 
 func open(immediate: bool = false, runtime_disabled: int = NO_RUNTIME_RESTRICTIONS) -> void:
+	cancel_press()
 	_runtime_disabled = runtime_disabled
 	phase = Phase.READY if immediate else Phase.OPENING
 	slide_tick = SLIDE_TICKS if immediate else 0
@@ -114,9 +116,26 @@ func is_ready() -> bool:
 	return phase == Phase.READY
 
 
+func cancel_press() -> void:
+	_pressed_id = ""
+
+
+func left_button(pos: Vector2i, pressed: bool) -> bool:
+	# MenuBtnClick is OnClick, not OnMouseDown. Both hits must refer
+	# to the same enabled row in the same ready menu.
+	if pressed:
+		if _pressed_id.is_empty():
+			_pressed_id = hit_test(pos)
+		return false
+	var captured := _pressed_id
+	cancel_press()
+	return not captured.is_empty() and captured == hit_test(pos) and begin_close(captured)
+
+
 func begin_close(action: String = "") -> bool:
 	if not is_ready() or (not action.is_empty() and not get_focus_ids().has(action)):
 		return false
+	cancel_press()
 	phase = Phase.CLOSING
 	slide_tick = 0
 	_queued_action = action

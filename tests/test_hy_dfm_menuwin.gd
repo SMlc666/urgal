@@ -44,6 +44,51 @@ func _tick(menu, count: int) -> void:
 		menu.advance_tick()
 
 
+func _left(p: KogadoHyMainPlayer, pos: Vector2, down: bool, canceled := false) -> void:
+	var event := InputEventMouseButton.new()
+	event.button_index = MOUSE_BUTTON_LEFT
+	event.position = pos
+	event.pressed = down
+	event.canceled = canceled
+	p._input(event)
+
+
+func _avg_pointer(p: KogadoHyMainPlayer) -> void:
+	p.framebuffer.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	p.framebuffer.size = Vector2(640, 480)
+	var menu := p.system_ui_renderer.menu_win
+	p.app_state = p.AppState.AVG
+	p.avg_menu_open = true
+	var save := Vector2(300, 240)
+	for reason in ["blank", "focus", "missing", "canceled", "exit", "hidden"]:
+		menu.open(true)
+		_left(p, save, true)
+		match reason:
+			"blank":
+				_left(p, Vector2(20, 20), false)
+			"focus":
+				p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT)
+				p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
+			"missing":
+				p._input(InputEventMouseMotion.new())
+			"canceled":
+				_left(p, save, false, true)
+			"exit":
+				p.notification(Node.NOTIFICATION_WM_MOUSE_EXIT)
+			"hidden":
+				p.hide()
+				p.show()
+		_left(p, save, false)
+		_check(menu.is_ready(), "No late AVG menu release after " + reason)
+	menu.open(true)
+	_left(p, save, true)
+	_left(p, save, false)
+	_left(p, save, false)
+	_tick(menu, 13)
+	_check(menu.take_completed_action() == "save" and menu.take_completed_action().is_empty(),
+		"AVG matching release queues one action")
+
+
 func _run() -> void:
 	var p := Main.instantiate() as KogadoHyMainPlayer
 	if not Isolation.attach(root, p):
@@ -107,6 +152,7 @@ func _run() -> void:
 	_tick(menu, 1)
 	_check(menu.phase == MenuWin.Phase.CLOSED and menu.take_completed_action() == "hide" and menu.take_completed_action().is_empty(),
 		"Close dispatches the action exactly once")
+	_avg_pointer(p)
 	menu.set_form({})
 	menu.open(true)
 	_check(not menu.uses_authored_form and _row(menu, "hide")["rect"] == Rect2i(190, 100, 180, 24),
