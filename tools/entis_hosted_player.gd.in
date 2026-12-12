@@ -35,3 +35,17 @@ func executed_entry_instructions() -> int:
 	if runtime_shutdown or vm == null or entry_baseline < 0:
 		return 0
 	return maxi(0, vm.executed_instructions - entry_baseline)
+
+
+func _finish_native_application() -> void:
+	# Standalone AdvPlayer quits its SceneTree. Here the tree belongs to Urgal.
+	is_running = false
+	if vm.last_error.is_empty():
+		_return_to_launcher.call_deferred()
+
+
+func _return_to_launcher() -> void:
+	# A replacement may already have detached this player during the frame.
+	var launcher := get_parent() as UrgalLauncher
+	if launcher != null and launcher.active_player == self:
+		launcher.stop_game()
