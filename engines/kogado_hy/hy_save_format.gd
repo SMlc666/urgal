@@ -13,6 +13,9 @@ const SAVE_MAGIC := "SR10"
 const SYS_STRUCT_SIZE := 0x3470
 const SNAPSHOT_SIZE := 0xE888
 const SLOT_RAW_SIZE := 0x1D110
+const STACK_LIMIT := 256
+const FRAME_LIMIT := 64
+const FRAME_STRIDE := 24
 
 
 static func build_srsys(
@@ -169,6 +172,20 @@ static func _build_default_snapshot() -> PackedByteArray:
 	return snap
 
 
+# SR 004266fc / 00426708 (BG_BLACK / BG_WHITE) pass 998 / 999
+# to 004276d0; 004278a8 commits that pending id unchanged.
+static func _native_background(bg: int) -> int:
+	if bg == -2:
+		return 998
+	if bg == -3 or bg == -1:
+		return 999
+	return bg
+
+
+static func runtime_background(bg: int) -> int:
+	return -2 if bg == 998 else -3 if bg == 999 else bg
+
+
 static func build_slot(
 	codec: Object,
 	month: int,
@@ -187,10 +204,32 @@ static func build_slot(
 	# Active save slot marker (FUN_00404f20)
 	snap_a[0x0000] = 1
 
-	for k in flags_dict.keys():
+	# 00404f28/00404fa4: local flags are bits, not the signed variable bank.
+	for k in flags_dict:
 		var idx := int(k)
-		if idx >= 0 and idx < 64:
-			snap_a.encode_s32(0x44 + idx * 4, int(flags_dict[k]))
+		if idx >= 0 and idx < 512 and int(flags_dict[k]) != 0:
+			snap_a[1 + (idx >> 3)] |= 1 << (idx & 7)
+	var values: PackedInt32Array = extra.get("vars", PackedInt32Array())
+	for i in range(mini(64, values.size())):
+		snap_a.encode_s32(0x44 + i * 4, values[i])
+	snap_a.encode_s32(0x944, int(extra.get("ret_reg", 0)))
+
+	# 00405ad8/00405b4c and 00405c5c: signed stack and six-dword call frames.
+	var stack: Array = extra.get("stack", [])
+	var frames: Array = extra.get("frames", [])
+	if stack.size() > STACK_LIMIT or frames.size() > FRAME_LIMIT:
+		return PackedByteArray()
+	for i in range(stack.size()):
+		snap_a.encode_s32(0x99C + i * 4, stack[i])
+	snap_a.encode_s32(0xD9C, int(extra.get("stack_base", 0)))
+	snap_a.encode_s32(0xDA0, stack.size())
+	for i in range(frames.size()):
+		var frame: PackedInt32Array = frames[i]
+		if frame.size() != 6:
+			return PackedByteArray()
+		for j in range(6):
+			snap_a.encode_s32(0xDB4 + i * FRAME_STRIDE + j * 4, frame[j])
+	snap_a.encode_s32(0x13B4, frames.size())
 
 	snap_a[0x948] = month & 0xFF
 	snap_a[0x949] = day & 0xFF
@@ -207,20 +246,29 @@ static func build_slot(
 	snap_a.encode_s32(0xDA4, script_id)
 	snap_a.encode_u32(0xDA8, int(extra.get("script_checksum", 0)))
 	snap_a.encode_s32(0xDAC, pc)
-	snap_a[0xDB0] = 0 # MUST be 0 (not halted) for SR.exe FUN_00424580 to resume!
+	snap_a[0xDB0] = 1 if bool(extra.get("halted", false)) else 0
 
 	var bg_id := int(extra.get("bg_id", -1))
-	if bg_id >= 0:
+	if bg_id != -1:
 		snap_a.encode_s32(0x13B8, 2)
-		snap_a.encode_s32(0x13BC, bg_id)
-		snap_a.encode_s32(0x13C0, bg_id)
+		snap_a.encode_s32(0x13BC, _native_background(bg_id))
+		snap_a.encode_s32(0x13C0, _native_background(bg_id))
 		snap_a[0x13E0] = 1
 		snap_a[0x13E1] = 1
+	if extra.has("pending_bg"):
+		var pending := int(extra.pending_bg)
+		snap_a.encode_s32(0x13C0, _native_background(pending))
 	var chars: Array = extra.get("chars", [-1, -1, -1])
+	var pending_chars: Array = extra.get("pending_chars", chars)
 	for ci in range(mini(3, chars.size())):
 		var cid := int(chars[ci])
 		snap_a.encode_s32(0x13C4 + ci * 4, cid)
-		snap_a.encode_s32(0x13D0 + ci * 4, cid)
+		snap_a.encode_s32(0x13D0 + ci * 4, int(pending_chars[ci]))
+	snap_a.encode_s32(0x13DC, int(extra.get("char_shift", 0)))
+	for key in ["screen_fx1", "screen_fx2", "rain_active"]:
+		if extra.has(key):
+			var offset := 0x13E2 + ["screen_fx1", "screen_fx2", "rain_active"].find(key)
+			snap_a[offset] = int(bool(extra[key]))
 
 	if extra.has("line_idx"):
 		snap_a.encode_s32(0x14EC, int(extra.get("line_idx", -1)))
@@ -249,11 +297,29 @@ static func parse_slot(codec: Object, blob: PackedByteArray) -> Dictionary:
 	var raw: PackedByteArray = codec.call("range_decode", blob.slice(4), SLOT_RAW_SIZE)
 	if raw.size() != SLOT_RAW_SIZE:
 		return {"ok": false}
+	var depth := raw.decode_s32(0xDA0)
+	var base := raw.decode_s32(0xD9C)
+	var count := raw.decode_s32(0x13B4)
+	if raw[0] == 0 or base < 0 or depth < base or depth > STACK_LIMIT or count < 0 or count > FRAME_LIMIT:
+		return {"ok": false}
 	var nonzero_flags := {}
+	for i in range(512):
+		if raw[1 + (i >> 3)] & (1 << (i & 7)):
+			nonzero_flags[i] = 1
+	var values := PackedInt32Array()
 	for i in range(64):
-		var v := raw.decode_s32(0x44 + i * 4)
-		if v != 0:
-			nonzero_flags[i] = v
+		values.append(raw.decode_s32(0x44 + i * 4))
+	var stack: Array[int] = []
+	for i in range(depth):
+		stack.append(raw.decode_s32(0x99C + i * 4))
+	var frames: Array[PackedInt32Array] = []
+	for i in range(count):
+		var frame := PackedInt32Array()
+		for j in range(6):
+			frame.append(raw.decode_s32(0xDB4 + i * FRAME_STRIDE + j * 4))
+		if frame[3] < 0 or frame[4] < frame[3] or frame[4] > STACK_LIMIT:
+			return {"ok": false}
+		frames.append(frame)
 	var alias_slice := raw.slice(0x95C, 0x95C + 16)
 	var nul := alias_slice.find(0)
 	if nul >= 0:
@@ -276,6 +342,13 @@ static func parse_slot(codec: Object, blob: PackedByteArray) -> Dictionary:
 		"bg_id": raw.decode_s32(0x13BC),
 		"chars": [raw.decode_s32(0x13C4), raw.decode_s32(0x13C8), raw.decode_s32(0x13CC)],
 		"nonzero_flags": nonzero_flags,
+		"vars": values, "stack": stack, "stack_base": base, "frames": frames,
+		"ret_reg": raw.decode_s32(0x944),
+		"pending_bg": raw.decode_s32(0x13C0),
+		"pending_chars": [raw.decode_s32(0x13D0), raw.decode_s32(0x13D4), raw.decode_s32(0x13D8)],
+		"char_shift": raw.decode_s32(0x13DC),
+		"screen_fx1": raw[0x13E2] != 0, "screen_fx2": raw[0x13E3] != 0,
+		"rain_active": raw[0x13E4] != 0,
 	}
 
 

@@ -33,6 +33,9 @@ var functions: Array[Dictionary] = []
 var pc: int = 0
 var stack: Array[int] = []
 var call_stack: Array[int] = []
+# Caller register and stack bounds survive checkpoints alongside the return PC.
+var call_frames: Array[PackedInt32Array] = []
+var stack_base: int = 0
 var ret_reg: int = 0
 
 var flags: PackedInt32Array = PackedInt32Array()
@@ -155,6 +158,8 @@ func reset_execution(func_index: int = 0) -> void:
 	pc = int(functions[func_index]["entry_pc"]) if (func_index >= 0 and func_index < functions.size()) else 0
 	stack.clear()
 	call_stack.clear()
+	call_frames.clear()
+	stack_base = 0
 	ret_reg = 0
 	halted = false
 	waiting_click = false
@@ -364,6 +369,7 @@ func step() -> bool:
 			if _pop() != 0:
 				pc = cur_pc + imm # JNZ
 		0x06:
+			call_frames.append(PackedInt32Array([script_id, script_checksum, next_pc, stack_base, stack.size(), ret_reg]))
 			call_stack.append(next_pc)
 			pc = cur_pc + imm # CALL_REL
 		0x07:
@@ -387,6 +393,8 @@ func step() -> bool:
 				vm_halted.emit("RET")
 			else:
 				pc = call_stack.pop_back()
+				if not call_frames.is_empty():
+					call_frames.pop_back()
 		0x0F:
 			halted = true
 			vm_halted.emit("HALT")

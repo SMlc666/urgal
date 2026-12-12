@@ -1313,23 +1313,138 @@ func _on_vm_bgm_unlocked(track_id: int) -> void:
 		system_data.save_to_sandbox(engine.codec, saves)
 
 
+# Godot-specific presentation state must never be written to unknown SR10 offsets.
+# Bind it to the exact compressed slot; a replaced original save ignores stale data.
+const RESUME_FIELDS := [
+	"waiting_click", "waiting_choice", "active_choices", "wait_timer_ms",
+	"novel_mode", "speaker", "message_buffer", "pending_voice_id", "dialogue_log",
+	"str_vars", "place_id", "map_enabled", "bgm_volume_pct", "rain_level",
+]
+
+
+static func _slot_digest(raw: PackedByteArray) -> PackedByteArray:
+	var ctx := HashingContext.new()
+	ctx.start(HashingContext.HASH_SHA256)
+	ctx.update(raw)
+	return ctx.finish()
+
+
 func save_slot(slot_idx: int) -> Error:
+	var vm := engine.vm
+	if vm == null or vm.halted or vm.waiting_map or vm.waiting_rhythm or vm.call_stack.size() != vm.call_frames.size():
+		return ERR_UNAVAILABLE
 	var flags_dict := {}
-	for fi in range(mini(64, engine.vm.flags.size())):
-		if engine.vm.flags[fi] != 0:
-			flags_dict[fi] = engine.vm.flags[fi]
+	var numeric_flags := {}
+	for fi in range(vm.flags.size()):
+		if vm.flags[fi] != 0:
+			flags_dict[fi] = vm.flags[fi]
+			if vm.flags[fi] != 1:
+				numeric_flags[fi] = vm.flags[fi]
 	var extra := {
-		"script_checksum": engine.vm.script_checksum,
-		"scene_alias": engine.vm.current_scene_alias,
-		"bg_id": engine.vm.active_bg,
-		"chars": engine.vm.active_chars.duplicate(),
-		"bgm_volume_pct": engine.vm.bgm_volume_pct,
-		"line_idx": engine.vm.dialogue_log.size(),
-		"env_id": audio_mgr.last_env_id,
-		"se_id": audio_mgr.last_se_id,
+		"script_checksum": vm.script_checksum, "scene_alias": vm.current_scene_alias,
+		"bg_id": vm.active_bg, "chars": vm.active_chars,
+		"pending_bg": vm.pending_bg, "pending_chars": vm.pending_chars,
+		"char_shift": vm._char_shift_mode, "rain_active": vm.rain_active,
+		"screen_fx1": vm.screen_fx1, "screen_fx2": vm.screen_fx2,
+		"ret_reg": vm.ret_reg, "stack": vm.stack, "stack_base": vm.stack_base,
+		"frames": vm.call_frames, "vars": vm.vars,
+		"bgm_volume_pct": vm.bgm_volume_pct, "line_idx": vm.dialogue_log.size(),
+		"env_id": audio_mgr.last_env_id, "se_id": audio_mgr.last_se_id,
 	}
-	var packed := HySaveFormat.build_slot(engine.codec, engine.vm.date_month, engine.vm.date_day, engine.vm.time_hour, engine.vm.time_minute, engine.vm.rain_intensity, engine.vm.script_id, engine.vm.pc, flags_dict, extra)
-	return saves.write_bytes_atomic("SR%02d.sav" % clampi(slot_idx, 0, 99), packed)
+	var packed := HySaveFormat.build_slot(engine.codec, vm.date_month, vm.date_day, vm.time_hour, vm.time_minute, vm.rain_intensity, vm.script_id, vm.pc, flags_dict, extra)
+	if packed.is_empty():
+		return ERR_INVALID_DATA
+	var fname := "SR%02d.sav" % clampi(slot_idx, 0, 99)
+	var state := {
+		"version": 1, "digest": _slot_digest(packed), "selected": avg_selected_choice,
+		"visible": avg_visible_chars, "numeric_flags": numeric_flags,
+		"extra_vars": vm.vars.slice(64),
+		"unset_bg": vm.active_bg == -1, "unset_pending_bg": vm.pending_bg == -1,
+	}
+	for key in RESUME_FIELDS:
+		state[key] = vm.get(key)
+	# Publish native bytes last. A failed replacement leaves both old files usable.
+	var previous := saves.read_bytes(fname) if saves.has_file(fname) else PackedByteArray()
+	var companion := _companion_name(fname, packed)
+	var err := _write_checkpoint_file(companion, var_to_bytes(state))
+	if err != OK or previous == packed:
+		return err
+	err = _write_checkpoint_file(fname, packed)
+	if err != OK:
+		DirAccess.remove_absolute(saves.get_file_path(companion))
+	elif not previous.is_empty():
+		var old := _companion_name(fname, previous)
+		if saves.has_file(old):
+			DirAccess.remove_absolute(saves.get_file_path(old))
+	return err
+
+
+static func _companion_name(fname: String, raw: PackedByteArray) -> String:
+	return fname + "." + _slot_digest(raw).hex_encode() + ".urgal"
+
+
+func _write_checkpoint_file(fname: String, packed: PackedByteArray) -> Error:
+	# Never fall back to truncating an existing slot if replacement fails.
+	var path := saves.get_file_path(fname)
+	var tmp := path + ".tmp"
+	var file := FileAccess.open(tmp, FileAccess.WRITE)
+	if file == null:
+		return FileAccess.get_open_error()
+	var stored := file.store_buffer(packed)
+	file.flush()
+	var err := file.get_error()
+	file.close()
+	if stored and err == OK:
+		err = DirAccess.rename_absolute(tmp, path)
+	elif err == OK:
+		err = ERR_FILE_CANT_WRITE
+	if err != OK:
+		DirAccess.remove_absolute(tmp)
+	return err
+
+
+static func _valid_resume_pc(vm: SR01ScriptVM, target: int) -> bool:
+	for fn in vm.functions:
+		var pos := int(fn.entry_pc)
+		var end := mini(int(fn.end_pc), vm.code.size())
+		if target < pos or target >= end:
+			continue
+		while pos + 2 <= end:
+			var width := 6 if vm.code.decode_u16(pos) in SR01ScriptVM.IMM32_OPCODES else 2
+			if pos + width > end:
+				return false
+			if pos == target:
+				return true
+			pos += width
+	return false
+
+
+func _read_resume_state(fname: String, raw: PackedByteArray, vm: SR01ScriptVM) -> Dictionary:
+	var companion := _companion_name(fname, raw)
+	if not saves.has_file(companion):
+		return {}
+	var data: Variant = bytes_to_var(saves.read_bytes(companion))
+	if not data is Dictionary or data.get("version") != 1 or data.get("digest") != _slot_digest(raw):
+		return {}
+	for key in RESUME_FIELDS:
+		if typeof(data.get(key)) != typeof(vm.get(key)):
+			return {}
+	if not data.get("numeric_flags") is Dictionary or not data.get("extra_vars") is PackedInt32Array:
+		return {}
+	if data.extra_vars.size() != vm.vars.size() - 64 or data.map_enabled.size() != vm.map_enabled.size():
+		return {}
+	if not data.get("selected") is int or not data.get("visible") is float:
+		return {}
+	for k in data.numeric_flags:
+		if not k is int or k < 0 or k >= vm.flags.size() or not data.numeric_flags[k] is int:
+			return {}
+	for line in data.dialogue_log:
+		if not line is Dictionary:
+			return {}
+	for enabled in data.map_enabled:
+		if not enabled is bool:
+			return {}
+	return data
 
 
 func load_slot(slot_idx: int) -> bool:
@@ -1338,23 +1453,84 @@ func load_slot(slot_idx: int) -> bool:
 		return false
 	var raw := saves.read_bytes(fname)
 	var parsed := HySaveFormat.parse_slot(engine.codec, raw)
-	if not bool(parsed.get("ok", false)):
+	if not bool(parsed.get("ok", false)) or parsed.halted:
 		return false
-	var sid := int(parsed.get("script_id", 0))
+	var sid := int(parsed.script_id)
 	var script_name := "scr%04d" % sid
 	if sid <= 0 or not vfs.exists("Script/" + script_name):
-		push_error("[HyPlayer] Save slot %d references missing script '%s'; refusing silent fallback" % [slot_idx, script_name])
 		return false
-	if not start_new_game(script_name):
+
+	# Stage in isolation. start_new_game() advances to the first pause and emits
+	# events; a reload must do neither, including on a rejected script checksum.
+	var vm := SR01ScriptVM.new()
+	if not vm.load_script(vfs.read_bytes("Script/" + script_name)) or vm.script_id != sid:
 		return false
-	engine.vm.date_month = int(parsed.get("month", engine.vm.date_month))
-	engine.vm.date_day = int(parsed.get("day", engine.vm.date_day))
-	engine.vm.time_hour = int(parsed.get("hour", engine.vm.time_hour))
-	engine.vm.time_minute = int(parsed.get("minute", engine.vm.time_minute))
-	engine.vm.rain_level = int(parsed.get("rain_level", engine.vm.rain_level))
-	var saved_pc := int(parsed.get("pc", 0))
-	if saved_pc > 0 and saved_pc < engine.vm.code.size():
-		engine.vm.pc = saved_pc
+	if vm.script_checksum != parsed.script_checksum or not _valid_resume_pc(vm, parsed.pc):
+		return false
+	for frame: PackedInt32Array in parsed.frames:
+		# Cross-script calls require an external-call VM; never reinterpret them as local.
+		if frame[0] != sid or (frame[1] & 0xffffffff) != vm.script_checksum or not _valid_resume_pc(vm, frame[2]):
+			return false
+		vm.call_frames.append(frame)
+		vm.call_stack.append(frame[2])
+	vm.pc = parsed.pc
+	vm.stack.assign(parsed.stack)
+	vm.stack_base = parsed.stack_base
+	vm.ret_reg = parsed.ret_reg
+	vm.current_scene_alias = parsed.scene_alias
+	vm.date_month = parsed.month
+	vm.date_day = parsed.day
+	vm.time_hour = parsed.hour
+	vm.time_minute = parsed.minute
+	vm.rain_intensity = parsed.rain
+	vm.rain_level = clampi(int(vm.rain_intensity / 50), 0, 4)
+	vm.rain_active = parsed.rain_active
+	vm.screen_fx1 = parsed.screen_fx1
+	vm.screen_fx2 = parsed.screen_fx2
+	vm.active_bg = HySaveFormat.runtime_background(parsed.bg_id)
+	vm.pending_bg = HySaveFormat.runtime_background(parsed.pending_bg)
+	vm.active_chars.assign(parsed.chars)
+	vm.pending_chars.assign(parsed.pending_chars)
+	vm._char_shift_mode = parsed.char_shift
+	for k in parsed.nonzero_flags:
+		vm.flags[k] = 1
+	for i in range(64):
+		vm.vars[i] = parsed.vars[i]
+	# Shared global flags are not rolled back by a slot load.
+	if engine.vm != null:
+		vm.sys_flags = engine.vm.sys_flags.duplicate()
+	var state := _read_resume_state(fname, raw, vm)
+	if not state.is_empty():
+		if state.get("unset_bg", false) == true:
+			vm.active_bg = -1
+		if state.get("unset_pending_bg", false) == true:
+			vm.pending_bg = -1
+		for key in RESUME_FIELDS:
+			if key == "dialogue_log":
+				vm.dialogue_log.assign(state[key])
+			elif key == "map_enabled":
+				vm.map_enabled.assign(state[key])
+			else:
+				vm.set(key, state[key])
+		for k in state.numeric_flags:
+			vm.flags[k] = state.numeric_flags[k]
+		for i in range(state.extra_vars.size()):
+			vm.vars[64 + i] = state.extra_vars[i]
+
+	engine.vm = vm
+	_connect_vm_signals()
+	avg_current_script = script_name
+	app_state = AppState.AVG
+	avg_mes_visible = true
+	avg_menu_open = false
+	avg_auto_mode = false
+	avg_skip_mode = false
+	avg_selected_choice = int(state.get("selected", 0))
+	avg_visible_chars = float(state.get("visible", vm.message_buffer.length()))
+	avg_rain_time = 0.0
+	avg_transition_elapsed = avg_transition_duration
+	surface_renderer.set_transition_progress(1.0)
+	_last_committed_stage_state = {"bg_id": vm.active_bg, "chars": vm.active_chars.duplicate()}
 	avg_dirty = true
 	_render_current_state()
 	return true
