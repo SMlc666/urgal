@@ -50,6 +50,48 @@ func _write_fixture(path: String) -> void:
 	file.close()
 
 
+# Host-side fixture, not additional CSX bytecode. Use the live player's own
+# VM factories, projection and command queue; do not replace its host or VM.
+func _exercise_choice(player: Variant, filename: String) -> bool:
+	var vm: Variant = player.vm
+	var window: Variant = vm.create_object("Window")
+	vm.data_vars.resize(5)
+	vm.data_vars[4] = {"name": "window", "value": window}
+	var sprite: Variant = vm.create_object("Sprite")
+	sprite.create_sprite(0x04000001, 64, 64)
+	sprite.position = Vector2i(16, 16)
+	sprite.is_visible = true
+	sprite.is_button = true
+	sprite.btn_id = "SYNTHETIC_RIGHT"
+	sprite.image.fill(Color.CORNFLOWER_BLUE)
+	sprite.btn_normal_img = sprite.image
+	sprite.btn_normal_tex = ImageTexture.create_from_image(sprite.image)
+	sprite.texture = sprite.btn_normal_tex
+	window.add_sprite(1, sprite)
+	var cmd: Variant = vm.create_object("Command")
+	_check(vm._dispatch_window_method(window, "GetCommand", [cmd, 0]) == 0, "New window must have no input")
+	player._sync_host_window_canvas()
+	var wrapper: Control = player.host_sprite_controls.get(sprite.get_instance_id())
+	var button := wrapper.get_node_or_null("NativeButton") as TextureButton if wrapper else null
+	if button == null or not player.is_ancestor_of(button):
+		_check(false, "Player did not own the projected button")
+		return false
+	var bitmap: Variant = window.readback_bitmap().image
+	_check(bitmap != null and bitmap.get_pixel(32, 32).to_rgba32() == Color.CORNFLOWER_BLUE.to_rgba32() \
+		and bitmap.get_pixel(0, 0).a == 0 and button.texture_normal == sprite.texture, "Wrong native window image")
+	_check(button.is_visible_in_tree() and not button.disabled, "Projected choice must be interactive")
+	for pressed in [true, false]:
+		var event := InputEventMouseButton.new()
+		event.button_index = MOUSE_BUTTON_LEFT
+		event.pressed = pressed
+		event.position = button.get_global_rect().get_center()
+		root.push_input(event, true)
+	_check(player.host.pending_command_count() == 1, "Click must generate one command")
+	_check(vm._dispatch_window_method(window, "GetCommand", [cmd, 0]) == 1 \
+		and cmd.get_field("strID") == sprite.btn_id and player.host.pending_command_count() == 0, "Wrong selection")
+	return player.host.save_object_file(filename, cmd, {"ok": true, "has_image": false})
+
+
 func _run() -> void:
 	var game := OS.get_cache_dir().path_join("entis-frame-%d-%d" % [OS.get_process_id(), Time.get_ticks_usec()])
 	var system := game.path_join("system")
@@ -90,6 +132,15 @@ func _run() -> void:
 		_check(player.host.save_dir == launcher.save_sandbox.get_game_dir(), "Save directory must be isolated")
 		await process_frame
 		_check(player.vm.executed_instructions == 6 and player.vm.ip == 51, "Sleeping VM must not advance")
+	var filename := game.get_file() + ".json"
+	var save_path := ProjectSettings.globalize_path(str(player.host.get_save_path(filename)))
+	if FileAccess.file_exists(save_path) or FileAccess.file_exists(save_path + ".bak"):
+		push_error("Refusing to overwrite an existing save")
+		quit(1)
+		return
+	var saved := _exercise_choice(player, filename)
+	_check(player.vm.ip == 51 and player.vm.executed_instructions == 6, "Host input must not double-step the VM")
+	_check(saved, "Failed to save selected command")
 	var bad := FileAccess.open(path, FileAccess.WRITE)
 	bad.store_string("not a Cotopha file")
 	bad.close()
@@ -100,9 +151,24 @@ func _run() -> void:
 	_check(not missing.ok and launcher.active_player == player, "Failed replacement must retain the current player")
 	launcher.stop_game()
 	_check(not engine.is_booted and engine.get_player() == null and player.runtime_shutdown, "Detached VM must terminate")
+	if saved:
+		_write_fixture(path)
+		var next := launcher.boot_game_dir(game)
+		_check(next.ok and launcher.active_player != player, "Relaunch requires a fresh session")
+		if next.ok:
+			var fresh: Variant = launcher.active_player
+			_check(fresh.host.pending_command_count() == 0 and fresh.vm.native_ui_host_window() == null,
+				"Previous window or input leaked into the new session")
+			var loaded: Variant = fresh.vm.create_object("Command")
+			_check(fresh.host.load_object_file(filename, loaded, fresh.vm) and loaded.get_field("strID") == "SYNTHETIC_RIGHT",
+				"Fresh player failed to restore choice")
+			launcher.stop_game()
+		_check(DirAccess.remove_absolute(save_path) == OK, "Synthetic save not cleaned up")
+		DirAccess.remove_absolute(path)
 	launcher.free()
 	DirAccess.remove_absolute(system)
 	DirAccess.remove_absolute(game)
 	if failures == 0:
+		print("PASS hosted native window: bitmap, viewport click, command object save/relaunch")
 		print("PASS entis_hosted_player: main, 4 instructions, PC 51, Sleep and teardown")
 	quit(1 if failures else 0)

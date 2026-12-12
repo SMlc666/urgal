@@ -8,6 +8,8 @@ extends RefCounted
 ##   4. TSubWinUnit.NovelWin Backlog (BacklogBar/Up/Down/Pos + HyBitmapFont dialogue log)
 ## ZERO Godot Control widgets inside the game viewport.
 
+const MenuWin := preload("res://engines/kogado_hy/hy_menu_win.gd")
+var menu_win := MenuWin.new()
 var surface_renderer: HySurfaceRenderer = null
 var _menu_dim_overlay: UrgalSurface = null
 var _backlog_dim_overlay: UrgalSurface = null
@@ -21,39 +23,29 @@ func configure(p_sr: HySurfaceRenderer) -> void:
 # 1. TSubWinUnit.MenuWin (Menu01..09)
 # ==============================================================================
 
-func render_menu_win(hovered_id: String = "", anim_tick: int = 0) -> bool:
+func render_menu_win() -> bool:
 	if surface_renderer == null or surface_renderer.framebuffer == null:
 		return false
 	var dst := surface_renderer.framebuffer.surface
-	# Subtle translucent backdrop over the frozen AVG frame
+	# Retain the port's existing backdrop; native dimming has not been verified.
 	if _menu_dim_overlay == null:
 		_menu_dim_overlay = UrgalSurface.new(HyOriginalLayout.SCREEN_W, HyOriginalLayout.SCREEN_H, Color(0.0, 0.0, 0.0, 0.35))
 	dst.blit_alpha(_menu_dim_overlay, Rect2i(0, 0, HyOriginalLayout.SCREEN_W, HyOriginalLayout.SCREEN_H), Vector2i.ZERO)
-	for i in range(HyOriginalLayout.MENU_WIN_ITEMS.size()):
-		var item_id := HyOriginalLayout.MENU_WIN_ITEMS[i]
-		var surf := surface_renderer.load_surface("SR/Menu%02d" % (i + 1))
-		if surf == null or not surf.is_valid():
+	for row in menu_win.get_paint_rows():
+		var art := surface_renderer.load_surface(String(row["asset"]))
+		if art == null or not art.is_valid():
 			continue
-		var blk := 0
-		if item_id == hovered_id:
-			blk = 1 + ((anim_tick / 4) % 3) # PatFocus=3 animation blocks (1..3)
-		var pos := Vector2i(HyOriginalLayout.MENU_WIN_X, HyOriginalLayout.MENU_WIN_Y0 + i * HyOriginalLayout.MENU_WIN_ITEM_STEP_Y)
-		surface_renderer.blit_sprite_block(surf, blk, 5, pos)
+		var rect: Rect2i = row["rect"]
+		var frame_h := int(art.get_height() / int(row["blocks"]))
+		var size := Vector2i(mini(rect.size.x, art.get_width()), mini(rect.size.y, frame_h))
+		if size.x > 0 and size.y > 0:
+			dst.blit_alpha(art, Rect2i(Vector2i(0, frame_h * int(row["frame"])), size), rect.position)
 	surface_renderer.framebuffer.present()
 	return true
 
 
 func hit_test_menu_win(logical_pos: Vector2i) -> String:
-	for i in range(HyOriginalLayout.MENU_WIN_ITEMS.size()):
-		var r := Rect2i(
-			HyOriginalLayout.MENU_WIN_X,
-			HyOriginalLayout.MENU_WIN_Y0 + i * HyOriginalLayout.MENU_WIN_ITEM_STEP_Y,
-			HyOriginalLayout.MENU_WIN_ITEM_W,
-			HyOriginalLayout.MENU_WIN_ITEM_H
-		)
-		if r.has_point(logical_pos):
-			return HyOriginalLayout.MENU_WIN_ITEMS[i]
-	return ""
+	return menu_win.hit_test(logical_pos)
 
 
 # ==============================================================================

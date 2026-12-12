@@ -99,6 +99,29 @@ title witness shows them. The original-asset Slice A compares all framebuffer
 bytes between the authored and fallback title paths under both Music flag
 values. It is not an exact original-executable pixel-parity claim.
 
+### AVG MenuWin DFM descriptors and native stagger
+
+`TSubWinUnit` names `MenuWin` and nine child buttons with Tags 0–8.
+`0x00430120` constructs the button array, and `0x00430594` gives zero-based
+row `i` Y = `100+32*i`. The controller replaces the DFM's placeholder X:
+settled X = `190+10*i` (`0x004339AC`), with offsets supplied by
+`0x00433CD8`. Opening starts at `-180`. For ticks `t=1..12`, add
+`min(0,100*(t-4-i))` (open) or `min(0,100*(8-t-i))` (close) to settled
+X and clamp at `-180`. The next tick changes state. Mouse hits/selection
+are gated during motion, and the existing action dispatch waits for the
+close to finish as in `0x004359B8`. The port advances these logical ticks at
+its AVG 30 Hz clock; original wall-clock timing is not yet compared.
+
+Original Menu01–09 art is `180×120`, five stacked `180×24` frames.
+`THyRGBBtn::ChangeState` / `CallOnAnime` treat Pat* as counts: normal is
+frame 0, focus cycles frames 1–3 every four ticks after focus, disabled is
+frame 4. The DFM passes sizes, art, and counts into one draw/hit projection;
+the no-EXE fallback keeps the same native coordinate rules. Existing action
+routes and dimming are preserved. The native controller's additional
+state-dependent enable masks at `0x004371A0`, full MenuWin keyboard
+navigation, and native rendered-pixel parity are not claimed here.
+Explicit DFM-disabled/hidden entries are honored.
+
 ## 3. Ported & Remaining Evidenced Subsystems (Tracked Explicitly, Zero Pretense)
 
 1. **`SR%02d.sav` Full `0xE888` × 2 Snapshot Interop (`srdata.c` `FUN_00404d4c`/`FUN_00404de8`, `script_engine.c` `FUN_00424498`/`FUN_0042432c`/`FUN_00424580`)**:

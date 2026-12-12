@@ -51,7 +51,7 @@ var avg_skip_accum: float = 0.0
 var avg_current_script: String = "scr0001"
 var avg_dirty: bool = true
 var avg_menu_open: bool = false
-var avg_menu_hovered: String = ""
+var _avg_menu_tick_accum := 0.0
 var avg_rain_time: float = 0.0
 var avg_transition_duration: float = 0.35
 var avg_transition_elapsed: float = 0.35
@@ -143,6 +143,7 @@ func boot_game(sr_dir: String) -> Error:
 	if err != OK:
 		return err
 	surface_renderer.set_title_form(engine.get_dfm_form("TTitleMenu"))
+	system_ui_renderer.menu_win.set_form(engine.get_dfm_form("TSubWinUnit"))
 	audio_mgr.configure(engine.codec, vfs, engine.profile)
 	if not config_state.load_from_sandbox(saves):
 		config_state.load_from_sr_ini(sr_dir + "/SR.ini")
@@ -576,7 +577,12 @@ func _process(delta: float) -> void:
 		_render_current_state()
 		return
 
-	if app_state != AppState.AVG or engine.vm == null or avg_menu_open:
+	if app_state != AppState.AVG:
+		return
+	if avg_menu_open:
+		_tick_menu_win(delta)
+		return
+	if engine.vm == null:
 		return
 
 	if _skip_unprotected(): # 4359B8 only cuts voice and SE, not looping ENV.
@@ -691,9 +697,7 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 			surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
 	elif app_state == AppState.AVG:
 		if avg_menu_open:
-			var mh := system_ui_renderer.hit_test_menu_win(logical_pos)
-			if mh != avg_menu_hovered:
-				avg_menu_hovered = mh
+			if system_ui_renderer.menu_win.set_hovered(system_ui_renderer.hit_test_menu_win(logical_pos)):
 				_render_current_state()
 			return
 		var st := build_avg_render_state()
@@ -777,21 +781,27 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 		return hit
 
 	elif app_state == AppState.AVG:
+		if avg_menu_open:
+			var menu := system_ui_renderer.menu_win
+			# While sliding, do not fall through to the underlying AVG input.
+			if not menu.is_ready():
+				return ""
+			if button == MOUSE_BUTTON_RIGHT:
+				menu.begin_close()
+				_render_current_state()
+				return "menu_close"
+			if button == MOUSE_BUTTON_LEFT:
+				var action := system_ui_renderer.hit_test_menu_win(logical_pos)
+				if not action.is_empty() and menu.begin_close(action):
+					_render_current_state()
+					return "menu_" + action
+			return ""
 		if button == MOUSE_BUTTON_WHEEL_UP:
 			open_backlog()
 			return "open_backlog"
 		if button == MOUSE_BUTTON_RIGHT:
-			avg_menu_open = not avg_menu_open
-			avg_menu_hovered = ""
-			_render_current_state()
-			return "menu_open" if avg_menu_open else "menu_close"
-		if avg_menu_open:
-			var mhit := system_ui_renderer.hit_test_menu_win(logical_pos)
-			if mhit.is_empty():
-				avg_menu_open = false
-				_render_current_state()
-				return "menu_close"
-			return _execute_menu_win_action(mhit)
+			_open_menu_win()
+			return "menu_open"
 		if not avg_mes_visible:
 			avg_mes_visible = true
 			avg_dirty = true
@@ -1071,6 +1081,33 @@ func _activate_title_action(action: String) -> String:
 	return action
 
 
+func _open_menu_win() -> void:
+	avg_menu_open = true
+	_avg_menu_tick_accum = 0.0
+	system_ui_renderer.menu_win.open()
+	_render_current_state()
+
+
+func _tick_menu_win(delta: float) -> void:
+	var menu := system_ui_renderer.menu_win
+	var frame_seconds := HySystemUiRenderer.MenuWin.FRAME_SECONDS
+	_avg_menu_tick_accum += delta
+	var redraw := false
+	while _avg_menu_tick_accum + 0.000001 >= frame_seconds:
+		_avg_menu_tick_accum -= frame_seconds
+		redraw = menu.advance_tick() or redraw
+		if menu.phase == HySystemUiRenderer.MenuWin.Phase.CLOSED:
+			avg_menu_open = false
+			var action := menu.take_completed_action()
+			if action.is_empty():
+				_render_current_state()
+			else:
+				_execute_menu_win_action(action)
+			return
+	if redraw:
+		_render_current_state()
+
+
 func _execute_menu_win_action(action_id: String) -> String:
 	avg_menu_open = false
 	match action_id:
@@ -1164,8 +1201,8 @@ func _handle_key(keycode: int) -> void:
 			surface_renderer.render_title_screen(title_hovered, "", title_modal)
 	elif app_state == AppState.AVG:
 		if avg_menu_open:
-			if keycode == KEY_ESCAPE:
-				avg_menu_open = false
+			var menu := system_ui_renderer.menu_win
+			if keycode == KEY_ESCAPE and menu.begin_close():
 				_render_current_state()
 			return
 		match keycode:
@@ -1191,8 +1228,7 @@ func _handle_key(keycode: int) -> void:
 				avg_mes_visible = not avg_mes_visible
 				_render_current_state()
 			KEY_ESCAPE:
-				avg_menu_open = true
-				_render_current_state()
+				_open_menu_win()
 	elif app_state == AppState.SAVE_MENU or app_state == AppState.LOAD_MENU or app_state == AppState.CONFIG_MENU:
 		if keycode == KEY_ESCAPE:
 			close_system_screen()
@@ -1265,7 +1301,7 @@ func _render_current_state() -> void:
 	elif app_state == AppState.AVG:
 		surface_renderer.render_avg_frame(build_avg_render_state())
 		if avg_menu_open:
-			system_ui_renderer.render_menu_win(avg_menu_hovered, avg_anim_tick)
+			system_ui_renderer.render_menu_win()
 		avg_dirty = false
 	elif app_state == AppState.MUSICU and engine.musicu != null:
 		musicu_renderer.render_musicu_frame(engine.musicu, musicu_anim_tick)
