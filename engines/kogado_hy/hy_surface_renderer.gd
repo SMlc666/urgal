@@ -9,6 +9,14 @@ extends RefCounted
 
 const WIDTH := HyOriginalLayout.SCREEN_W
 const HEIGHT := HyOriginalLayout.SCREEN_H
+
+# Authored DFM event names map to the port's existing title actions. Keep both
+# ranking entries present; they do not implement a ranking screen or networking.
+const TITLE_ROOT_ACTIONS := {
+	"BtnStartClick": "start", "BtnLoadClick": "load", "BtnAlbumClick": "album",
+	"BtnMusicClick": "music", "BtnFreePlayClick": "free_play", "BtnRankingClick": "ranking",
+	"BtnNetRankingClick": "net_rank", "BtnConfigClick": "config", "BtnExitClick": "exit",
+}
 # 00433840: 8 slide-in ticks, 60 hold ticks, 8 slide-out ticks.
 # Switching states consumes a separate dispatch after each countdown.
 const PLACE_HIDE_TICK := 8 + 1 + 60 + 1 + 8 + 1
@@ -18,6 +26,8 @@ var framebuffer: UrgalFramebuffer = null
 var font: HyBitmapFont = null
 var _surface_cache: Dictionary = {} # virtual_path -> UrgalSurface
 var _dfm_modals: Dictionary = {}
+var _dfm_title_root: Dictionary = {}
+var _legacy_title_root: Dictionary = {}
 var title_music_visible := true
 var rain_effect: HyRainEffect = HyRainEffect.new()
 var _last_rain_time: float = -1.0
@@ -83,20 +93,44 @@ func get_sprite_block_rect(res_path: String, x: int, y: int, num_blocks: int) ->
 # 1. TTitleMenu (Exact SR.exe 0x20FD7C Layout + SideWin + ExitWin + Hit-Testing)
 # =============================================================================
 
-## Bind the title modals to Hy runtime coordinates. Delphi stores named
+## Bind the title and its modals to Hy runtime coordinates. Delphi stores named
 ## components as siblings with a Parent property. Left/Top are design-time,
 ## while OffsetX/OffsetY compose along the runtime parent graph.
 func set_title_form(form: Dictionary) -> void:
 	_dfm_modals.clear()
+	_dfm_title_root = {}
 	var components: Dictionary = {}
 	for child in form.get("children", []):
 		var name := String(child.get("name", ""))
 		if not name.is_empty():
+			if components.has(name):
+				return
 			components[name] = child
+	_dfm_title_root = _parse_title_root(form, components)
 	_dfm_modals["side"] = _parse_title_modal(form, components, "SideWin", "SideFrame",
 		{"SideBtnDacapoClick": "dacapo", "SideBtnAlfineClick": "alfine"}, true)
 	_dfm_modals["exit"] = _parse_title_modal(form, components, "ExitWin", "ExitFrame",
 		{"ExitBtnYesClick": "yes", "ExitBtnNoClick": "no"}, false)
+
+
+func _parse_title_root(form: Dictionary, components: Dictionary) -> Dictionary:
+	var host: Dictionary = components.get("TitleMenuPanel", {})
+	var panel: Dictionary = components.get("TitleMenu", {})
+	var host_props: Dictionary = host.get("props", {})
+	var panel_props: Dictionary = panel.get("props", {})
+	if form.get("class", "") != "TTitleMenu" or host.get("class", "") != "THyRGBPanel" \
+			or panel.get("class", "") != "THyRGBPanel" or panel_props.get("Parent", "") != "TitleMenuPanel":
+		return {}
+	var background := _title_component_descriptor(panel_props, _hy_offset(host_props))
+	if background.is_empty():
+		return {}
+	background["visible"] = bool(background["visible"]) and bool(host_props.get("Visible", true))
+	var rect: Rect2i = background["rect"]
+	# The nine native title buttons declare 8×8 but are sized from loaded
+	# sprite frames at runtime. ExeTimeText/ScrTimeText are authored hidden
+	# diagnostics, outside this roster of known button actions.
+	var buttons := _parse_title_buttons(form, "TitleMenu", rect.position, TITLE_ROOT_ACTIONS, true)
+	return {"background": background, "buttons": buttons} if not buttons.is_empty() else {}
 
 
 func _parse_title_modal(form: Dictionary, components: Dictionary, window_name: String,
@@ -108,37 +142,47 @@ func _parse_title_modal(form: Dictionary, components: Dictionary, window_name: S
 			or frame_props.get("Parent", "") != window_name:
 		return {}
 	var window_props: Dictionary = window.get("props", {})
-	var frame_descriptor := _modal_descriptor(frame_props, _hy_offset(window_props))
+	var frame_descriptor := _title_component_descriptor(frame_props, _hy_offset(window_props))
 	if frame_descriptor.is_empty():
 		return {}
-	var buttons: Array[Dictionary] = []
-	var seen := {}
-	for child in form.get("children", []):
-		var props: Dictionary = child.get("props", {})
-		if child.get("class", "") != "THyRGBBtn" or props.get("Parent", "") != frame_name:
-			continue
-		var action: String = actions.get(props.get("OnClick", ""), "")
-		if action.is_empty() or seen.has(action):
-			return {}
-		var frame_rect: Rect2i = frame_descriptor["rect"]
-		var descriptor := _modal_descriptor(props, frame_rect.position, auto_size_buttons)
-		if descriptor.is_empty():
-			return {}
-		descriptor["id"] = action
-		buttons.append(descriptor)
-		seen[action] = true
-	if seen.size() != actions.size():
+	var frame_rect: Rect2i = frame_descriptor["rect"]
+	var buttons := _parse_title_buttons(form, frame_name, frame_rect.position, actions, auto_size_buttons)
+	if buttons.is_empty():
 		return {}
 	# SideWin and ExitWin start hidden in the authored form. The host's active
 	# modal state makes the window visible without overriding its children.
 	return {"frame": frame_descriptor, "buttons": buttons}
 
 
+func _parse_title_buttons(form: Dictionary, parent: String, origin: Vector2i,
+		actions: Dictionary, auto_size: bool) -> Array[Dictionary]:
+	var buttons: Array[Dictionary] = []
+	var seen := {}
+	for child in form.get("children", []):
+		var props: Dictionary = child.get("props", {})
+		if child.get("class", "") != "THyRGBBtn" or props.get("Parent", "") != parent:
+			continue
+		var action: String = actions.get(props.get("OnClick", ""), "")
+		if action.is_empty() or seen.has(action):
+			buttons.clear()
+			return buttons
+		var descriptor := _title_component_descriptor(props, origin, auto_size)
+		if descriptor.is_empty():
+			buttons.clear()
+			return buttons
+		descriptor["id"] = action
+		buttons.append(descriptor)
+		seen[action] = true
+	if seen.size() != actions.size():
+		buttons.clear()
+	return buttons
+
+
 func _hy_offset(props: Dictionary) -> Vector2i:
 	return Vector2i(int(props.get("OffsetX", 0)), int(props.get("OffsetY", 0)))
 
 
-func _modal_descriptor(props: Dictionary, parent_origin: Vector2i, default_auto_size: bool = false) -> Dictionary:
+func _title_component_descriptor(props: Dictionary, parent_origin: Vector2i, default_auto_size: bool = false) -> Dictionary:
 	var filename := String(props.get("Text", ""))
 	var size := Vector2i(int(props.get("SizeX", 0)), int(props.get("SizeY", 0)))
 	var auto_size := bool(props.get("AutoSize", default_auto_size))
@@ -178,22 +222,20 @@ func _title_modal_layout(modal: String) -> Dictionary:
 	return {"frame": {"res": frame_art, "rect": Rect2i(frame_pos, Vector2i.ZERO)}, "buttons": buttons}
 
 
-func _modal_component_rect(component: Dictionary, art: UrgalSurface) -> Rect2i:
+func _title_component_rect(component: Dictionary, art: UrgalSurface) -> Rect2i:
 	var rect: Rect2i = component["rect"]
 	if bool(component.get("auto_size", false)) or not rect.has_area():
-		# The SideWin assets have 8×8 designer placeholders. Their loaded
+		# Title and SideWin buttons have 8×8 designer placeholders. Their loaded
 		# sprite frames set the on-screen size unless AutoSize is disabled.
 		rect.size = Vector2i(art.get_width(), int(art.get_height() / int(component.get("blocks", 1))))
 	return rect
 
 
-func _draw_modal_component(component: Dictionary, hovered_id: String, pressed_id: String) -> void:
-	if not bool(component.get("visible", true)):
-		return
+func _draw_title_component(component: Dictionary, hovered_id: String, pressed_id: String) -> void:
 	var art := load_surface(String(component["res"]))
 	if art == null or not art.is_valid():
 		return
-	var rect := _modal_component_rect(component, art)
+	var rect := _title_component_rect(component, art)
 	var blocks := int(component.get("blocks", 1))
 	var index := int(component.get("pat_normal", 0))
 	var action := String(component.get("id", ""))
@@ -208,51 +250,69 @@ func _draw_modal_component(component: Dictionary, hovered_id: String, pressed_id
 	framebuffer.surface.blit_alpha(art, src, rect.position)
 
 
-func _visible_title_buttons() -> Array[Dictionary]:
-	if title_music_visible:
-		return HyOriginalLayout.TITLE_BUTTONS
+func _title_root_layout() -> Dictionary:
+	if not _dfm_title_root.is_empty():
+		return _dfm_title_root
+	if _legacy_title_root.is_empty():
+		var buttons: Array[Dictionary] = []
+		for old in HyOriginalLayout.TITLE_BUTTONS:
+			buttons.append({
+				"id": old["id"], "res": old["res"],
+				"rect": Rect2i(int(old["x"]), int(old["y"]), 0, 0),
+				"blocks": old["blocks"], "pat_focus": old["pat_focus"], "pat_down": old["pat_down"],
+			})
+		_legacy_title_root = {
+			"background": {"res": HyOriginalLayout.TITLE_BG, "rect": Rect2i()},
+			"buttons": buttons,
+		}
+	return _legacy_title_root
+
+
+func _visible_title_buttons(layout: Dictionary) -> Array[Dictionary]:
 	var buttons: Array[Dictionary] = []
-	for button in HyOriginalLayout.TITLE_BUTTONS:
-		if button["id"] != "music":
+	if not bool(layout["background"].get("visible", true)):
+		return buttons
+	for button in layout["buttons"]:
+		# Native title entry assigns Music visibility after loading the form.
+		var visible := title_music_visible if button["id"] == "music" else bool(button.get("visible", true))
+		if visible:
 			buttons.append(button)
 	return buttons
 
 
 func get_title_action_ids() -> PackedStringArray:
 	var actions := PackedStringArray()
-	for button in _visible_title_buttons():
-		actions.append(String(button["id"]))
+	for button in _visible_title_buttons(_title_root_layout()):
+		if bool(button.get("interactive", true)):
+			actions.append(String(button["id"]))
 	return actions
 
 
 func render_title_screen(hovered_id: String = "", pressed_id: String = "", modal: String = "") -> bool:
 	if framebuffer == null or framebuffer.surface == null:
 		return false
-	var title_bg := load_surface(HyOriginalLayout.TITLE_BG)
-	if title_bg == null:
-		return false
-	framebuffer.surface.blit_rect(title_bg, Rect2i(0, 0, mini(WIDTH, title_bg.get_width()), mini(HEIGHT, title_bg.get_height())), Vector2i.ZERO)
+	var root_layout := _title_root_layout()
+	var background: Dictionary = root_layout["background"]
+	clear()
+	if bool(background.get("visible", true)):
+		var title_bg := load_surface(String(background["res"]))
+		if title_bg == null:
+			return false
+		var rect := _title_component_rect(background, title_bg)
+		var size := Vector2i(mini(rect.size.x, title_bg.get_width()), mini(rect.size.y, title_bg.get_height()))
+		framebuffer.surface.blit_rect(title_bg, Rect2i(Vector2i.ZERO, size), rect.position)
 
-	for btn in _visible_title_buttons():
-		var bid := String(btn["id"])
-		var surf := load_surface(String(btn["res"]))
-		if surf == null:
-			continue
-		var frame := 0
-		if modal == "":
-			if bid == pressed_id:
-				frame = int(btn["pat_down"])
-			elif bid == hovered_id:
-				frame = int(btn["pat_focus"])
-		blit_sprite_block(surf, frame, int(btn["blocks"]), Vector2i(int(btn["x"]), int(btn["y"])))
+	for button in _visible_title_buttons(root_layout):
+		_draw_title_component(button, hovered_id if modal.is_empty() else "", pressed_id if modal.is_empty() else "")
 
 	if modal in ["side", "exit"]:
 		var layout := _title_modal_layout(modal)
 		var frame: Dictionary = layout["frame"]
 		if bool(frame.get("visible", true)):
-			_draw_modal_component(frame, "", "")
+			_draw_title_component(frame, "", "")
 			for item in layout["buttons"]:
-				_draw_modal_component(item, hovered_id, pressed_id)
+				if bool(item.get("visible", true)):
+					_draw_title_component(item, hovered_id, pressed_id)
 
 	framebuffer.present()
 	return true
@@ -272,14 +332,18 @@ func hit_test_title(logical_pos: Vector2i, modal: String = "") -> String:
 			if not bool(item.get("visible", true)) or not bool(item.get("interactive", true)):
 				continue
 			var art := load_surface(String(item["res"]))
-			if art != null and art.is_valid() and _modal_component_rect(item, art).has_point(logical_pos):
+			if art != null and art.is_valid() and _title_component_rect(item, art).has_point(logical_pos):
 				return String(item["id"])
 		return ""
 
-	for btn in _visible_title_buttons():
-		var r := get_sprite_block_rect(String(btn["res"]), int(btn["x"]), int(btn["y"]), int(btn["blocks"]))
-		if r.has_point(logical_pos):
-			return String(btn["id"])
+	var buttons := _visible_title_buttons(_title_root_layout())
+	for i in range(buttons.size() - 1, -1, -1):
+		var button := buttons[i]
+		if not bool(button.get("interactive", true)):
+			continue
+		var art := load_surface(String(button["res"]))
+		if art != null and art.is_valid() and _title_component_rect(button, art).has_point(logical_pos):
+			return String(button["id"])
 	return ""
 
 

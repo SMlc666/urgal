@@ -12,7 +12,7 @@ An experimental Godot compatibility runtime for Cotopha / EntisGLS game content.
 
 From the **Urgal repository root**, prepare the independent Entis project before
 its first Godot import, test, Linux launch or Android export, and repeat after
-changing or pulling the shared core:
+changing or pulling the shared core or CP932 table:
 
 ```sh
 python3 tools/prepare_entis.py
@@ -20,9 +20,11 @@ python3 tools/prepare_entis.py --check
 cd apps/entis
 ```
 
-All commands below run from `apps/entis`. Edit only the root
-`addons/urgal_core`; its generated copy in `godot_port/addons/urgal_core`
-is ignored by Git. Preparation uses real files (no symlinks) so Entis's
+All commands below run from `apps/entis`. Maintain `addons/urgal_core` and
+`assets/codepages/cp932.tbl` only at the Urgal root. The existing
+`godot_port/tools/generate_cp932_table.py` writes the root table; re-run
+preparation afterward. Both staged directories under `godot_port` are ignored
+by Git. Preparation uses real files (no symlinks) so Entis's
 asset-isolation checks remain intact. If local edits block regeneration, move
 the generated directory aside and reconcile them in the canonical core.
 Keep native dependency checkouts outside the monorepo, for example with

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Stage the canonical Urgal plugin into Entis's separate Godot resource root."""
+"""Stage the canonical Urgal plugin and CP932 table into Entis's separate Godot resource root."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import shutil
@@ -46,10 +47,22 @@ def stage(check):
         raise ValueError("Entis project not found")
     if not (SOURCE / "plugin.cfg").is_file():
         raise ValueError("Canonical Urgal Core not found")
-    stage_tree(SOURCE, TARGET, check, "Entis Urgal Core", "prepare_entis.py")
+    pages = ROOT / "assets/codepages"
+    require_local(pages)
+    if set(inventory(pages)) != {"cp932.tbl"}:
+        raise ValueError("Expected only cp932.tbl in assets/codepages")
+    # Keep the previous plugin until the independent table has also committed.
+    with staged_tree(SOURCE, TARGET, check, "Entis Urgal Core", "prepare_entis.py"):
+        stage_tree(pages, TARGET.parents[1] / "assets/codepages", check, "Entis CP932", "prepare_entis.py")
 
 
 def stage_tree(source, target, check, label, command):
+    with staged_tree(source, target, check, label, command):
+        pass
+
+
+@contextmanager
+def staged_tree(source, target, check, label, command):
     require_local(source)
     require_local(target)
     expected = inventory(source)
@@ -61,6 +74,7 @@ def stage_tree(source, target, check, label, command):
         previous = json.loads(marker.read_text(encoding="utf-8"))
         if actual == expected == previous:
             print(f"{label} is current")
+            yield
             return
         if any(previous.get(key) != value for key, value in actual.items()):
             raise ValueError(f"Local edits in {target}; move aside before regenerating")
@@ -82,7 +96,10 @@ def stage_tree(source, target, check, label, command):
             target.rename(old)
         try:
             staged.rename(target)
-        except OSError:
+            yield
+        except BaseException:
+            if target.exists() and not staged.exists():
+                target.rename(staged)
             if old.exists():
                 old.rename(target)
             raise

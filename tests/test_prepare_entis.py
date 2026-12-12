@@ -22,6 +22,10 @@ class PrepareEntis(unittest.TestCase):
         self.port = base / "apps/entis/godot_port"
         self.port.mkdir(parents=True)
         (self.port / "project.godot").touch()
+        self.table = base / "assets/codepages/cp932.tbl"
+        self.table.parent.mkdir(parents=True)
+        self.table.write_bytes(b"first")
+        self.copy = self.port / "assets/codepages/cp932.tbl"
         self.target = self.port / "addons/urgal_core"
 
     def prepare(self, *args, success=True):
@@ -55,6 +59,31 @@ class PrepareEntis(unittest.TestCase):
         (self.target / "plugin.cfg").write_text("edit")
         self.prepare(success=False)
         self.assertEqual((self.target / "plugin.cfg").read_text(), "edit")
+
+    def test_table_refresh_and_transaction_rollback(self):
+        self.prepare()
+        self.assertEqual(self.copy.read_bytes(), b"first")
+        self.table.write_bytes(b"second")
+        self.prepare("--check", success=False)
+        self.assertEqual(self.copy.read_bytes(), b"first")
+        self.prepare()
+        self.assertEqual(self.copy.read_bytes(), b"second")
+        self.copy.write_bytes(b"local")
+        (self.source / "plugin.cfg").write_text("v2")
+        self.prepare(success=False)
+        self.assertEqual(self.copy.read_bytes(), b"local")
+        self.assertEqual((self.target / "plugin.cfg").read_text(), "v1")
+
+    def test_refuse_unexpected_codepages_and_links(self):
+        extra = self.table.with_name("extra.bin")
+        extra.touch()
+        self.prepare(success=False)
+        self.assertFalse(self.target.exists())
+        extra.unlink()
+        (self.port / "assets").symlink_to(self.table.parent.parent, target_is_directory=True)
+        self.prepare(success=False)
+        self.assertFalse(self.target.exists())
+        self.assertEqual(self.table.read_bytes(), b"first")
 
     def test_refuse_symlinks(self):
         (self.port / "addons").symlink_to(self.source, target_is_directory=True)
