@@ -20,13 +20,20 @@ func _run() -> void:
 	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, p):
 		quit(1)
 		return
-	var dir := ProjectSettings.globalize_path("user://title_music_fixture")
+	var dir := p.saves.get_game_dir().path_join("title_music_fixture")
 	_check(DirAccess.make_dir_recursive_absolute(dir) == OK, "Cannot create synthetic art folder")
 	var background := Image.create(640, 480, false, Image.FORMAT_RGBA8)
 	background.fill(Color.BLUE)
+	# Signed scalar RGBAlphaOutChannel32 vectors: R/B decrease, G increases.
+	var alphas := [0, 1, 2, 85, 127, 128, 129, 254, 255]
+	var expected := [0xee097eff, 0xec0a7dff, 0xec0a7dff, 0xa44c74ff, 0x816e70ff,
+		0x816e70ff, 0x7f6f70ff, 0x15d163ff, 0x14d363ff]
+	background.fill_rect(Rect2i(30, 136, alphas.size(), 1), Color8(238, 9, 126))
 	_check(background.save_png(dir.path_join("TitleBack")) == OK, "Cannot write synthetic background")
 	var button := Image.create(143, 72, false, Image.FORMAT_RGBA8)
 	button.fill(Color.WHITE)
+	for i in range(alphas.size()):
+		button.set_pixel(i, 0, Color8(20, 211, 99, alphas[i]))
 	_check(button.save_png(dir.path_join("TitleMusic")) == OK, "Cannot write synthetic button")
 	p.vfs.mount_directory("SR", dir)
 	p.engine.profile = SrTitleProfile.new()
@@ -42,6 +49,9 @@ func _run() -> void:
 	p.system_data.set_global_flag(0x3C)
 	p.enter_title()
 	_check(p.framebuffer.surface.image.get_pixelv(MUSIC_POINT) == Color.WHITE, "Bit 0x3C shows Music art")
+	for i in range(alphas.size()):
+		_check(p.framebuffer.surface.image.get_pixel(30 + i, 136).to_rgba32() == expected[i],
+			"Title blend changed at alpha %d" % alphas[i])
 	_check(p.surface_renderer.hit_test_title(MUSIC_POINT) == "music", "Bit 0x3C enables Music hit")
 	_check(p.surface_renderer.get_title_action_ids().has("music"), "Bit 0x3C enables Music focus")
 	_check(p.handle_logical_click(MUSIC_POINT) == "open_music", "Bit 0x3C enables Music activation")
