@@ -1,7 +1,9 @@
 #include "../codecs/kogado_hy/hy_codec.hpp"
 
 #include <cassert>
+#include <chrono>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -9,7 +11,44 @@
 
 using namespace urgal::hy;
 
+static bool qualified_names() {
+    namespace fs = std::filesystem;
+    const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto dir = fs::temp_directory_path() / ("urgal-hypack-" + std::to_string(nonce));
+    if (!fs::create_directory(dir)) return false;
+    const auto path = dir / "tiles.pak";
+    // HyPack 0x0300, three distinct one-byte raw payloads; the final
+    // name and extension occupy all 24 bytes, followed by a nonzero offset.
+    uint8_t bytes[16 + 3 + 3 * 48 + 2] = {};
+    std::memcpy(bytes, "HyPack", 6);
+    bytes[7] = bytes[8] = bytes[12] = 3;
+    for (int i = 0; i < 3; ++i) {
+        bytes[16 + i] = static_cast<uint8_t>(i + 1);
+        auto* row = bytes + 19 + i * 48;
+        if (i == 2) std::memcpy(row, "123456789012345678901", 21);
+        else std::memcpy(row, "Btn", 3);
+        std::memcpy(row + 21, i == 0 ? "bmp" : "png", 3);
+        row[24] = static_cast<uint8_t>(i);
+        row[28] = row[32] = 1;
+    }
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(bytes), sizeof(bytes));
+    HyPackArchive pak;
+    const bool ok = pak.open(path.string()) && pak.read_file("Btn") == std::vector<uint8_t>{1}
+        && pak.read_file("Btn.bmp") == std::vector<uint8_t>{1}
+        && pak.read_file("BTN.PNG") == std::vector<uint8_t>{2}
+        && pak.read_file("123456789012345678901.png") == std::vector<uint8_t>{3}
+        && !pak.find_entry("Btn.jpg") && !pak.find_entry("123456789012345678901.pngX");
+    fs::remove(path);
+    fs::remove(dir);
+    return ok;
+}
+
 int main(int argc, char** argv) {
+    if (!qualified_names()) {
+        std::cerr << "[FAIL] HyPack qualified filenames\n";
+        return 1;
+    }
+    std::cout << "[PASS] HyPack qualified filenames and 21+3 boundary\n";
     // 1. Mariel + NotCoding + RangeCoder synthetic round-trip tests
     {
         std::vector<uint8_t> sample;

@@ -1,0 +1,51 @@
+name: HyPack Native CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/urgal-hypack-native.yml
+      - native/codecs/kogado_hy/**
+      - native/tests/test_hy_codec.cpp
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/urgal-hypack-native.yml
+      - native/codecs/kogado_hy/**
+      - native/tests/test_hy_codec.cpp
+
+permissions:
+  contents: read
+
+jobs:
+  hy-native:
+    name: HyPack ASan and UBSan (${{ matrix.machine }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            machine: x86_64
+          - runner: ubuntu-24.04-arm
+            machine: aarch64
+    env:
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and run the asset-free native Hy codec tests
+        env:
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$EXPECTED_MACHINE"
+          c++ -std=c++20 -O1 -g -Wall -Wextra -fno-omit-frame-pointer \
+            -fno-pie -no-pie -fsanitize=address,undefined -fno-sanitize-recover=all \
+            -Inative/include -Inative/codecs/kogado_hy \
+            native/codecs/kogado_hy/hy_codec.cpp native/tests/test_hy_codec.cpp \
+            -o "$RUNNER_TEMP/test_hy_codec_sanitized"
+          timeout --kill-after=5s 60s "$RUNNER_TEMP/test_hy_codec_sanitized"

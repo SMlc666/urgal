@@ -55,6 +55,11 @@ func _initialize() -> void:
 		quit(1)
 		return
 	print("[PASS] GDExtension synthetic archive manifests")
+	if not _qualified_names(codec, sr_dir):
+		push_error("HyPack qualified lookup mismatch")
+		quit(1)
+		return
+	print("[PASS] HyPack qualified aliases preserve bare-name precedence")
 	print("[ALL PASS] Urgal GDExtension Live Test!")
 	quit(0)
 
@@ -108,3 +113,53 @@ func _check_manifests(hy: Object, entis: Object) -> bool:
 	var actual_noa: String = entis.call("noa_list_tsv", base + ".noa")
 	DirAccess.remove_absolute(base + ".noa")
 	return actual_noa == "abc\t8589934594\t4294967297\t4294967295\t5\n"
+
+func _qualified_names(codec: Object, sr_dir: String) -> bool:
+	var temp := DirAccess.create_temp("hy-qualified")
+	var path := temp.get_current_dir().path_join("test.pak")
+	var pak := FileAccess.open(path, FileAccess.WRITE)
+	if pak == null:
+		return false
+	var full := "123456789012345678901"
+	var names := [["Btn", "bmp"], ["Btn", "png"], ["btn", "png"], [full, "PNG"],
+		["Bare", ""], ["X", "a"], ["Other", "png"], ["Other.png", ""]]
+	pak.store_string("HyPack")
+	pak.store_16(0x0300)
+	pak.store_32(names.size())
+	pak.store_32(names.size())
+	for i in range(names.size()):
+		pak.store_8(i + 1)
+	for i in range(names.size()):
+		var record := String(names[i][0]).to_ascii_buffer()
+		record.resize(21)
+		record.append_array(String(names[i][1]).to_ascii_buffer())
+		record.resize(48)
+		record.encode_u32(24, i)
+		record.encode_u32(28, 1)
+		record.encode_u32(32, 1)
+		pak.store_buffer(record)
+	pak.store_16(0)
+	pak.close()
+	var provider := HyPackVFSProvider.new()
+	if not provider.open(path, codec) or provider.list_entries().size() != names.size():
+		return false
+	var expected := {"Btn": 1, "BTN": 1, "btn": 3, "Btn.bmp": 1, "Btn.png": 2,
+		"btn.png": 3, "BTN.PnG": 2, "Bare": 5, "X.a": 6, "Other.png": 8}
+	expected[full + ".png"] = 4
+	for key in expected:
+		if not provider.has_entry(key) or provider.read_entry(key) != PackedByteArray([expected[key]]):
+			return false
+	for missing in ["Btn.jpg", "Bare.", "Bare.png", "X.ab", full + ".PNGx"]:
+		if provider.has_entry(missing) or not provider.read_entry(missing).is_empty():
+			return false
+	if sr_dir.is_empty():
+		return true
+	if not provider.open(sr_dir.path_join("SR.pak"), codec):
+		return false
+	for stem in ["MesSkip", "MesHide"]:
+		var bmp := provider.read_entry(stem + ".bmp")
+		var png := provider.read_entry(stem + ".png")
+		if bmp != provider.read_entry(stem) or bmp.slice(0, 2) != "BM".to_ascii_buffer() \
+				or png.slice(0, 4) != "89504e47".hex_decode():
+			return false
+	return true
