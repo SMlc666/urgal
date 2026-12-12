@@ -99,6 +99,7 @@ func _run() -> void:
 	audio._process(1.0)
 	check(is_equal_approx(audio.bgm_player.volume_linear, 0.408), "non-VM playback retains its linear gain")
 	player.free()
+	await _fade_slots()
 
 	var dir := OS.get_environment("URGAL_SR_DIR")
 	if dir.is_empty():
@@ -108,6 +109,47 @@ func _run() -> void:
 		await create_timer(0.15).timeout # Allow the audio thread to retire stopped streams.
 	print("SR01 audio routes: failures=", failures)
 	quit(1 if failures else 0)
+
+
+func _fade_slots() -> void:
+	var a := HyAudioManager.new()
+	root.add_child(a)
+	a.set_process(false)
+	var wav := AudioStreamWAV.new()
+	wav.mix_rate = 44100
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	var silence := PackedByteArray()
+	silence.resize(88200)
+	wav.data = silence
+	wav.loop_end = 44100
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	a.set_bgm_gain(100, 51)
+	a._finish_async_bgm("a", "a", wav, a._async_generation, Callable(), true)
+	await create_timer(0.08).timeout
+	var first := a.bgm_player
+	var gen := a._async_generation
+	check(a.play_vm_bgm("a", true, true) and a._async_generation == gen, "same source/loop never restarts")
+	a.stop_vm_bgm(true)
+	a._finish_async_bgm("stale", "stale", wav, gen, Callable(), true)
+	check(first == a._fading_bgm and first.playing and not a.bgm_player.playing, "fade preserves player and rejects stale completion")
+	a.stop_vm_bgm(true)
+	a._process(25.0 / 30.0)
+	check(first.playing and is_equal_approx(first.volume_db, -39.6), "odd gain retains final tick despite second stop")
+	a._process(1.0 / 30.0)
+	check(not first.playing and first.stream == null, "release at zero")
+	a._finish_async_bgm("b", "b", wav, a._async_generation, Callable(), true)
+	await create_timer(0.08).timeout
+	a.stop_vm_bgm(false)
+	check(not a.bgm_player.playing and not a._fading_bgm.playing, "no-fade option releases immediately")
+	a._finish_async_bgm("c", "c", wav, a._async_generation, Callable(), true)
+	await create_timer(0.08).timeout
+	a.stop_vm_bgm(true)
+	a._finish_async_bgm("ordinary", "ordinary", wav, a._async_generation, Callable())
+	await create_timer(0.08).timeout
+	check(not a._fading_bgm.playing and a.bgm_player.playing, "ordinary playback clears tail")
+	a.stop_all()
+	a.free()
+	await create_timer(0.1).timeout
 
 
 func _real_routes(dir: String) -> void:
@@ -196,14 +238,44 @@ func _real_routes(dir: String) -> void:
 		a._process(24.0 / 30.0)
 		check(is_equal_approx(a.bgm_player.volume_db, site[4]), "25th BGM tick")
 		check(a.bgm_player.stream == active_track and a.bgm_player.playing, "same playing loop throughout")
-	dispatch(vm, 0x8B, [])
-	check(not a.bgm_player.playing, "0x8B must stop BGM")
-	dispatch(vm, 0x8C, [13])
-	check(a.bgm_player.stream is AudioStreamWAV and a.bgm_player.stream.loop_mode == AudioStreamWAV.LOOP_DISABLED, "0x8C must not loop")
+	check(vm.load_script(p.vfs.read_bytes("Script/scr0001")), "loop script")
+	var previous := a.bgm_player
+	var generation := a._async_generation
+	_step_bgm(vm, 0x436, 0x8A, 13)
+	check(a.bgm_player == previous and a._async_generation == generation, "repeat original Track13 without restarting")
+	_step_bgm(vm, 0x7f2, 0x8B)
+	check(previous == a._fading_bgm and previous.playing and previous.stream == active_track and not a.bgm_player.playing, "0x8B preserves playing source")
+	a._process(1.0 / 30.0)
+	check(is_equal_approx(previous.volume_db, -0.8), "outgoing gain after first tick")
+	_step_bgm(vm, 0xb44, 0x8A, 13)
 	await create_timer(0.08).timeout
-	dispatch(vm, 0x8D, [])
+	check(previous.playing and a.bgm_player.playing and is_zero_approx(a.bgm_player.volume_db), "start at full target alongside fading slot")
+	var second := a.bgm_player
+	check(vm.load_script(p.vfs.read_bytes("Script/scr0106")), "one-shot script")
+	_step_bgm(vm, 0x1108, 0x8C, 19)
+	await create_timer(0.08).timeout
+	check(a.bgm_player == previous and a._fading_bgm == second and second.playing and second.stream == active_track, "replacement evicts oldest tail only")
+	check(a.last_bgm_path.get_file() == "Track19.bgm" and a.bgm_player.stream.loop_mode == AudioStreamWAV.LOOP_DISABLED, "0x8C one-shot")
+	_step_bgm(vm, 0x11dc, 0x8D)
+	check(a._fading_bgm == previous and previous.playing and not second.playing, "0x8D retires one-shot")
+	check(p.load_slot(7) and not a._fading_bgm.playing and a.bgm_player.playing, "load clears outgoing slot")
+	await create_timer(0.08).timeout
+	vm = p.engine.vm
+	dispatch(vm, 0x51, [13, 1])
+	await create_timer(0.08).timeout
+	check(a._fading_bgm.playing and a.bgm_player.stream.loop_mode == AudioStreamWAV.LOOP_DISABLED, "same ID different loop must transition")
+	dispatch(vm, 0x52, [0])
+	check(not a._fading_bgm.playing, "explicit immediate stop also drops older tail")
 	dispatch(vm, 0x55, [])
 	dispatch(vm, 0x8F, [])
 	check(not a.bgm_player.playing and not a.se_player.playing and not a.env_player.playing, "stop routes")
 	a.stop_all()
 	p.free()
+
+
+func _step_bgm(vm: SR01ScriptVM, pos: int, op: int, track: int = -1) -> void:
+	if vm.code.decode_u16(pos) != op or (track >= 0 and (vm.code.decode_u16(pos - 6) != 1 or vm.code.decode_s32(pos - 4) != track)):
+		check(false, "unexpected BGM script at %x" % pos)
+		return
+	vm.pc = pos - 6 if track >= 0 else pos
+	check((track < 0 or vm.step()) and vm.step(), "original BGM opcode %x" % op)
