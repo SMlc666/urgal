@@ -134,4 +134,5 @@ func _run() -> void:
 	playback = null
 	capture = null
 	await create_timer(0.12).timeout
-	quit()
+	print("PASS PCM loop seams and transport samples")
+	quit(0)

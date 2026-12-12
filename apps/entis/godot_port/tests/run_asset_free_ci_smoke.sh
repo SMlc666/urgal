@@ -35,6 +35,11 @@ case "$mode" in
       mei_catchup_budget
       mei_presented_sample_clock
       mei_pcm_adaptive_watermarks
+      mei_pcm_generator
+      mei_consumed_clock_mixer
+      mei_pcm_loop_stitch
+      mei_pcm_short_loop
+      mei_pcm_short_loop:single
       native_alpha_mask_contract
       native_application_lifecycle
       native_input_cancel
@@ -81,7 +86,7 @@ case "$mode" in
   --native-codec|--native-codec-sanitized)
     tests=(native_codec native_shading_filter native_save_writer native_numbered_profile native_profile_merge mio_pcm8_playback)
     if [[ "$mode" == --native-codec ]]; then
-      tests+=(urgal_contract)
+      tests+=(urgal_contract mei_pcm_pack_transport mei_pcm_short_loop:native-pack)
     fi
     ;;
   *)
@@ -280,11 +285,18 @@ assert_sanitized_codec_loaded() {
 run_test() {
   local test_name="$1"
   local log_path="$run_root/reports/${test_name}.log"
-  local script_path="res://tests/${test_name}_smoke.gd"
+  # Run short-loop variants in separate processes with distinct reports.
+  local script_path="res://tests/${test_name%%:*}_smoke.gd"
+  local args=()
+  case "$test_name" in
+    mei_pcm_short_loop:single) args=(-- --single) ;;
+    mei_pcm_short_loop:native-pack) args=(-- --native-pack) ;;
+    *:*) echo "Unknown fixture variant: $test_name" >&2; return 1 ;;
+  esac
   printf 'Running %s\n' "$script_path"
   if timeout --signal=TERM --kill-after=10s 180s \
     "${godot_command[@]}" --headless --audio-driver Dummy --path "$project_dir" \
-      --script "$script_path" >"$log_path" 2>&1; then
+      --script "$script_path" "${args[@]}" >"$log_path" 2>&1; then
     assert_sanitized_codec_loaded "$log_path" || return 1
     if ! grep -Eq '(^|[[:space:]])PASS[[:space:]]' "$log_path"; then
       echo "FAIL $script_path exited 0 without a PASS marker; log: $log_path" >&2

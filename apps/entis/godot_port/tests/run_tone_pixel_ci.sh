@@ -57,6 +57,7 @@ for run in 1 2 3; do
   run_pixel_smoke "$run" tone_shader_pixel 'PASS tone shader pixel output'
   run_pixel_smoke "$run" native_render_projection 'PASS native render projection guards and pixels' -- --require-render
   run_pixel_smoke "$run" native_crossing_angle 'PASS CrossingAngle geometry, CPU readback and viewport pointer plus framebuffer' -- --require-render
+  run_pixel_smoke "$run" native_group_mask_pixel "PASS transformed group mask affects both visible children and releases"
   run_pixel_smoke "$run" native_font_pixel "PASS native glyph framebuffer and CPU readback"
   run_pixel_smoke "$run" native_glyph_fallback "PASS per-codepoint glyph fallback with fullwidth spacing, private-use marker and CPU readback" -- --require-render
 done
