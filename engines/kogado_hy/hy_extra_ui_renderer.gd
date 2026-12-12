@@ -23,7 +23,36 @@ func configure(p_sr: HySurfaceRenderer) -> void:
 # 1. TMapUnit (0x1FC814): Town Map (MapFrame + MapPoint + MapTN)
 # ==============================================================================
 
-func render_map(mask: int, hovered_place: int) -> bool:
+# 42FC50. Visible means the panel exists, including the entirely offscreen
+# first update. A switch slides the old tag out before latching the new tag.
+class MapPreview:
+	var tag := -1
+	var x := 0
+	var visible := false
+
+	func advance(hover: int, ticks: int) -> bool:
+		if ticks <= 0:
+			return false
+		var valid := hover >= 0 and hover < HyOriginalLayout.MAP_POINTS.size()
+		var from_right := valid and HyOriginalLayout.MAP_POINTS[hover].x < (640 - HyOriginalLayout.MAP_POINT_SIZE.x) / 2
+		var off_left := -HyOriginalLayout.MAP_TN_SIZE.x
+		if not visible:
+			if valid:
+				tag = hover
+				x = 640 if from_right else off_left
+				visible = true
+			return false # 42FCE9: no movement or visible pixels this update
+		var target := HyOriginalLayout.MAP_TN_RIGHT.x if from_right else HyOriginalLayout.MAP_TN_LEFT.x
+		if not valid or hover != tag:
+			target = off_left if x < (640 + off_left) / 2 else 640
+		var previous := x
+		x += clampi(target - x, -32 * ticks, 32 * ticks)
+		if x == target and (x == off_left or x == 640):
+			visible = false
+		return x != previous
+
+
+func render_map(mask: int, hovered_place: int, pressed: int, preview: MapPreview) -> bool:
 	if surface_renderer == null or surface_renderer.framebuffer == null:
 		return false
 	var dst := surface_renderer.framebuffer.surface
@@ -44,18 +73,29 @@ func render_map(mask: int, hovered_place: int) -> bool:
 	if pin != null and pin.is_valid():
 		for tag in range(HyOriginalLayout.MAP_POINTS.size()):
 			if mask & (1 << tag):
-				surface_renderer.blit_sprite_block(pin, 1 if tag == hovered_place else 0, 4, HyOriginalLayout.MAP_POINTS[tag])
+				var frame_index := 1 if tag == hovered_place else 0
+				surface_renderer.blit_sprite_block(pin, 2 if tag == pressed else frame_index, 4, HyOriginalLayout.MAP_POINTS[tag])
 
 	# 42FC8C: tags 5 and 6 deliberately share a preview, not a result.
-	if hovered_place >= 0 and hovered_place < HyOriginalLayout.MAP_THUMBNAILS.size() and (mask & (1 << hovered_place)):
+	if preview.visible and (mask & (1 << preview.tag)):
 		var tn := surface_renderer.load_surface("SR/MapTN")
 		if tn != null and tn.is_valid():
-			var left_pin := HyOriginalLayout.MAP_POINTS[hovered_place].x < 305
-			var preview := HyOriginalLayout.MAP_TN_RIGHT if left_pin else HyOriginalLayout.MAP_TN_LEFT
-			surface_renderer.blit_sprite_block(tn, HyOriginalLayout.MAP_THUMBNAILS[hovered_place], 9, preview)
+			var pos := Vector2i(preview.x, HyOriginalLayout.MAP_TN_LEFT.y)
+			surface_renderer.blit_sprite_block(tn, HyOriginalLayout.MAP_THUMBNAILS[preview.tag], 9, pos)
 
 	surface_renderer.framebuffer.present()
 	return true
+
+
+# 4D8800: captured release checks bounds, not current tile alpha.
+func map_release_inside(tag: int, pos: Vector2i) -> bool:
+	if tag < 0 or tag >= HyOriginalLayout.MAP_POINTS.size() or surface_renderer == null:
+		return false
+	var pin := surface_renderer.load_surface("SR/MapPoint")
+	if pin == null or not pin.is_valid():
+		return false
+	var size := Vector2i(pin.get_width(), int(pin.get_height() / 4))
+	return Rect2i(HyOriginalLayout.MAP_POINTS[tag], size).has_point(pos)
 
 
 func hit_test_map(logical_pos: Vector2i, mask: int, hovered_place: int) -> int:

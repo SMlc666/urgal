@@ -35,6 +35,8 @@ var app_state: int = AppState.TITLE:
 	set(value):
 		if app_state == AppState.TITLE and value != AppState.TITLE:
 			_hide_title_cursor()
+		if app_state == AppState.MAP_SELECT and value != AppState.MAP_SELECT:
+			_map_pressed = -1
 		app_state = value
 var _title_focused := true
 var _owns_title_mouse_mode := false
@@ -82,6 +84,9 @@ var backlog_scroll: int = 0
 # Extra & Map UI state (Slice D: MapUnit, SongSelect, Album, MusicMode)
 var map_hovered_place: int = -1
 var map_selected_place: int = -1
+var _map_pressed := -1
+var _map_preview := HyExtraUiRenderer.MapPreview.new()
+var _map_tick_accum := 0.0
 var song_sel_index: int = 0
 var song_sel_hovered: String = ""
 var album_page: int = 0
@@ -387,12 +392,43 @@ func _map_mask() -> int:
 	return engine.vm.effective_map_mask() if engine.vm != null and engine.vm.waiting_map else 0
 
 
-func open_map_select() -> void:
-	avg_menu_open = false
+func _reset_map_interaction() -> void:
 	map_hovered_place = -1
 	map_selected_place = -1
+	_map_pressed = -1
+	_map_preview = HyExtraUiRenderer.MapPreview.new()
+	_map_tick_accum = 0.0
+
+
+func open_map_select() -> void:
+	avg_menu_open = false
+	_reset_map_interaction()
 	app_state = AppState.MAP_SELECT
 	_render_current_state()
+
+
+# 4D8408/4D82E4/4D8800: only an opaque left press arms a result.
+# While held, motion belongs to this button, even outside its rectangle.
+func _map_button(pos: Vector2i, pressed: bool) -> String:
+	if pressed:
+		if _map_pressed < 0:
+			_map_pressed = extra_ui_renderer.hit_test_map(pos, _map_mask(), map_hovered_place)
+			if _map_pressed >= 0:
+				_render_current_state()
+		return "map_none"
+	var tag := _map_pressed
+	_map_pressed = -1
+	if tag < 0:
+		return "map_none"
+	if extra_ui_renderer.map_release_inside(tag, pos) and engine.vm != null and engine.vm.submit_map_choice(tag):
+		map_selected_place = tag
+		app_state = AppState.AVG
+		_step_vm_until_pause(256, true)
+		_render_current_state()
+		return "map_place_%d" % tag
+	map_hovered_place = extra_ui_renderer.hit_test_map(pos, _map_mask(), map_hovered_place)
+	_render_current_state()
+	return "map_none"
 
 
 func open_song_select() -> void:
@@ -536,6 +572,15 @@ func _reveal_cps() -> float:
 
 
 func _process(delta: float) -> void:
+	if app_state == AppState.MAP_SELECT:
+		# Batch elapsed AVG ticks as a single native update (435AB6).
+		_map_tick_accum += delta * 30.0
+		var ticks := floori(_map_tick_accum + 0.000001)
+		_map_tick_accum -= ticks
+		if _map_preview.advance(map_hovered_place, ticks):
+			_render_current_state()
+		return
+
 	if app_state == AppState.OPENING:
 		opening_elapsed += delta
 		if opening_mpeg_active and opening_decoder != null:
@@ -677,6 +722,10 @@ func _input(event: InputEvent) -> void:
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
 		handle_logical_move(framebuffer.screen_to_logical(mm.position))
+	elif event is InputEventMouseButton and app_state == AppState.MAP_SELECT:
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			var pos := Vector2i(-1, -1) if event.canceled else framebuffer.screen_to_logical(event.position)
+			_map_button(pos, event.pressed and not event.canceled)
 	elif event is InputEventMouseButton and event.pressed:
 		var mb := event as InputEventMouseButton
 		handle_logical_click(framebuffer.screen_to_logical(mb.position), mb.button_index)
@@ -701,6 +750,8 @@ func _notification(what: int) -> void:
 		NOTIFICATION_WM_WINDOW_FOCUS_IN:
 			_title_focused = true
 		NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+			if app_state == AppState.MAP_SELECT:
+				_map_button(Vector2i(-1, -1), false)
 			_title_focused = false
 			_hide_title_cursor()
 		NOTIFICATION_WM_MOUSE_EXIT, NOTIFICATION_EXIT_TREE:
@@ -784,6 +835,8 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 			cfg_hovered_id = hid
 			_render_current_state()
 	elif app_state == AppState.MAP_SELECT:
+		if _map_pressed >= 0:
+			return
 		var p := extra_ui_renderer.hit_test_map(logical_pos, _map_mask(), map_hovered_place)
 		if p != map_hovered_place:
 			map_hovered_place = p
@@ -998,14 +1051,11 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 			return "backlog_close"
 
 	elif app_state == AppState.MAP_SELECT:
-		var place_id := extra_ui_renderer.hit_test_map(logical_pos, _map_mask(), map_hovered_place)
-		if button == MOUSE_BUTTON_LEFT and place_id >= 0 and engine.vm.submit_map_choice(place_id):
-			map_selected_place = place_id
-			app_state = AppState.AVG
-			_step_vm_until_pause(256, true)
-			_render_current_state()
-			return "map_place_%d" % place_id
-		return "map_none"
+		# Direct scripted clicks represent a complete gesture.
+		if button != MOUSE_BUTTON_LEFT or _map_pressed >= 0:
+			return "map_none"
+		_map_button(logical_pos, true)
+		return _map_button(logical_pos, false)
 
 	elif app_state == AppState.SONG_SELECT:
 		if button == MOUSE_BUTTON_RIGHT:
@@ -1385,7 +1435,7 @@ func _render_current_state() -> void:
 		surface_renderer.render_avg_frame(build_avg_render_state())
 		system_ui_renderer.render_backlog(engine.vm.dialogue_log if engine.vm != null else [], backlog_scroll)
 	elif app_state == AppState.MAP_SELECT:
-		extra_ui_renderer.render_map(_map_mask(), map_hovered_place)
+		extra_ui_renderer.render_map(_map_mask(), map_hovered_place, _map_pressed, _map_preview)
 	elif app_state == AppState.SONG_SELECT:
 		extra_ui_renderer.render_song_select(engine.game_dir, engine.codec, song_sel_index, song_sel_hovered, avg_anim_tick)
 	elif app_state == AppState.ALBUM_MENU:
