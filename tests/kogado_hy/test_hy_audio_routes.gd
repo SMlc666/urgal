@@ -131,6 +131,35 @@ func _real_routes(dir: String) -> void:
 	if a.bgm_player.stream is AudioStreamWAV:
 		check(a.bgm_player.stream.loop_mode == AudioStreamWAV.LOOP_FORWARD, "0x8A must loop")
 	await create_timer(0.08).timeout
+	# The probed PC is on a real instruction boundary. Save with two loops,
+	# switch to different audio, then load without executing another opcode.
+	vm.bgm_volume_pct = 37
+	vm.env_volume_pct = 74
+	vm.pending_env_pair = Vector2i(7, 99)
+	p.config_state.bgm_vol = 80
+	p.config_state.se_vol = 50
+	p.config_state.rear_vol = 20
+	var pc_before := vm.pc
+	check(p.save_slot(7) == OK, "save real loops")
+	a.stop_bgm()
+	a.play_env_id(12, true, Vector2i(7, 99))
+	a.play_se_id(45)
+	a.play_voice_id(1005, dir, 1)
+	await create_timer(0.08).timeout
+	var stale_generation := a._async_generation
+	check(p.load_slot(7), "restore real loops")
+	vm = p.engine.vm
+	check(vm.pc == pc_before and vm.event_log.is_empty(), "no opcode replay")
+	check(a.bgm_player.playing and a.bgm_player.stream.loop_mode == AudioStreamWAV.LOOP_FORWARD and a.last_bgm_path.get_file() == "Track13.bgm", "real looping Track13 resumed")
+	check(a.env_player.playing and a.env_player.stream.loop_mode == AudioStreamWAV.LOOP_FORWARD and a.last_env_id == 12 and a.env_placement.raw == Vector2i.ZERO, "restore active environment placement")
+	check(vm.pending_env_pair == Vector2i(7, 99) and not a.voice_player.playing and not a.se_player.playing, "keep pending pair, stop transient channels")
+	check(is_equal_approx(a.bgm_player.volume_linear, 0.296) and is_equal_approx(a.env_player.volume_linear, 0.37), "restore loop gain sources")
+	var active_env := a.env_player.stream
+	await create_timer(0.08).timeout
+	check(p.load_slot(7) and a.env_player.stream == active_env, "reuse identical active environment")
+	vm = p.engine.vm
+	check(a._async_generation != stale_generation, "invalidate pending pre-load BGM")
+	await create_timer(0.08).timeout
 	dispatch(vm, 0x8B, [])
 	check(not a.bgm_player.playing, "0x8B must stop BGM")
 	dispatch(vm, 0x8C, [13])

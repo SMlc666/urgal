@@ -1,0 +1,101 @@
+extends SceneTree
+
+const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
+const FIXED_SCORE := 123456
+var _failures := 0
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _expect(condition: bool, label: String) -> void:
+	if not condition:
+		_failures += 1
+		printerr("[FAIL] ", label)
+
+
+func _run() -> void:
+	var p := KogadoHyMainPlayer.new()
+	if not Isolation.attach(root, p):
+		quit(1)
+		return
+	var vm := SR01ScriptVM.new()
+	# 0x7C, DUP, store ret_reg, POP, then stop. Match the real SR01 post-call prefix.
+	vm.code = PackedByteArray([0x7C, 0, 0x08, 0, 0x2A, 0, 0x02, 0, 0x49, 0])
+	vm.stack.assign([71, 105])
+	vm.ret_reg = 99
+	vm.flags[0] = 112
+	_expect(vm.step() and vm.pc == 2 and vm.waiting_rhythm, "0x7C pops selector and pauses")
+	_expect(not vm.step() and vm.pc == 2, "direct step cannot bypass pending rhythm")
+	vm.submit_rhythm_result(49)
+	vm.submit_rhythm_result(58)
+	_expect(vm.stack == [71, 49] and vm.ret_reg == 99 and vm.flags[0] == 112
+		and vm.pending_song_id == -1 and not vm.waiting_rhythm, "one native result push, no flag or register writes")
+	_expect(vm.run_steps(10, false, false) > 0 and vm.ret_reg == 49
+		and vm.stack == [71] and vm.flags[0] == 112, "authored bytecode owns ret_reg")
+
+	# Complete actual player sessions at both authored thresholds. Keep the
+	# displayed score and peak gauge the same so neither can satisfy the test.
+	p.engine.codec = ClassDB.instantiate("UrgalHyCodec")
+	for gauge in [39, 40, 49, 50, 59]:
+		_complete(p, gauge, false)
+	_complete(p, 50, true)
+	var persisted := HySystemData.new()
+	_expect(persisted.load_from_sandbox(p.engine.codec, p.saves)
+		and persisted.get_song_high_score("SR01", p.config_state.rank) == FIXED_SCORE
+		and persisted.get_song_high_score("SR02", p.config_state.rank) == 0,
+		"persist completed score and no aborted score, independently from gauge")
+	var path := OS.get_environment("KOGADO_SR_DIR")
+	if not path.is_empty():
+		_check_original(p, path)
+	p.free()
+	print("Hy rhythm result failures=", _failures)
+	quit(0 if _failures == 0 else 1)
+
+
+func _complete(p: KogadoHyMainPlayer, gauge: int, aborted: bool) -> void:
+	var vm := SR01ScriptVM.new()
+	vm.code = PackedByteArray([0x7C, 0, 0x08, 0, 0x2A, 0, 0x02, 0, 0x49, 0])
+	vm.stack.assign([105])
+	vm.flags[0] = 112
+	_expect(vm.step(), "prepare AVG performance")
+	p.engine.vm = vm
+	p.engine.musicu = HyMusicuController.new()
+	p.engine.musicu.gauge = gauge
+	p.engine.musicu.max_gauge = 59
+	p.engine.musicu.score = FIXED_SCORE
+	p.musicu_song_code = "SR02" if aborted else "SR01"
+	p.musicu_return_to_avg = true
+	p.app_state = KogadoHyMainPlayer.AppState.MUSICU
+	var summary := p.finish_musicu_session(aborted)
+	_expect(int(summary.get("score", -1)) == FIXED_SCORE and int(summary.get("gauge", -1)) == gauge,
+		"summary retains separate score and gauge")
+	_expect(vm.ret_reg == (0 if aborted else gauge) and vm.flags[0] == 112 and vm.waiting_click,
+		"real player handoff passes gauge %d (aborted=%s)" % [gauge, aborted])
+
+
+func _check_original(p: KogadoHyMainPlayer, path: String) -> void:
+	if p.boot_game(path) != OK:
+		_expect(false, "boot original game fixture")
+		return
+	print("Checking original scr0030 thresholds at 39/40/49/50")
+	var raw := p.engine.vfs.read_bytes("Script/scr0030")
+	for gauge in [39, 40, 49, 50]:
+		var vm := SR01ScriptVM.new()
+		if not vm.load_script(raw):
+			_expect(false, "parse original scr0030")
+			return
+		vm.pc = 1186
+		vm.stack.assign([105])
+		_expect(vm.step() and vm.waiting_rhythm, "real 0x7C at scr0030 PC 1186")
+		vm.submit_rhythm_result(gauge)
+		for _i in range(7):
+			vm.step()
+		_expect(vm.ret_reg == gauge and vm.pc == (3808 if gauge < 40 else 1210),
+			"original ≥40 branch at gauge %d, PC=%d" % [gauge, vm.pc])
+		if gauge >= 40:
+			for _i in range(3):
+				vm.step()
+			_expect(vm.pc == 1220 and vm.stack.back() == int(gauge >= 50),
+				"original ≥50 comparison at gauge %d" % gauge)
