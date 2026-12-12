@@ -353,12 +353,29 @@ func _interpolate(s: String) -> String:
 	return out
 
 
+# 433224: slot zero is the default; extra slots require non-empty text.
+static func choice_enabled(rows: PackedStringArray, index: int) -> bool:
+	return index >= 0 and index < rows.size() and (index == 0 or not rows[index].is_empty())
+
+
+func next_choice(current: int, direction: int) -> int:
+	# 433254 / 433290: skip disabled rows and stop at either end.
+	if direction not in [-1, 1]:
+		return current
+	var target := current + direction
+	while target >= 0 and target < active_choices.size():
+		if choice_enabled(active_choices, target):
+			return target
+		target += direction
+	return current
+
+
 func submit_choice(choice_index: int) -> void:
-	if not waiting_choice:
+	if not waiting_choice or not choice_enabled(active_choices, choice_index):
 		return
 	waiting_choice = false
 	active_choices = PackedStringArray()
-	ret_reg = choice_index
+	# 4249F4 only pushes the selected index. 0x2A owns ret_reg.
 	stack.append(choice_index)
 
 
@@ -821,10 +838,7 @@ func step() -> bool:
 			var s2 := _get_str(_pop())
 			var s1 := _get_str(_pop())
 			var s0 := _get_str(_pop())
-			var list := PackedStringArray()
-			for s in [s0, s1, s2, s3]:
-				if not s.is_empty():
-					list.append(s)
+			var list := PackedStringArray([s0, s1, s2, s3])
 			active_choices = list
 			waiting_choice = true
 			event_log.append({"op": "CHOICE", "choices": list})
