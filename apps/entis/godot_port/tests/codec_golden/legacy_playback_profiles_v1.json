@@ -1,0 +1,117 @@
+{
+  "schema": "entis.codec.legacy-win32-mei-profile-roots.v1",
+  "x86_profiles_qualified": [
+    "auto"
+  ],
+  "passes": {
+    "no-loop": {
+      "schema": "entis.codec.legacy-win32-mei-video.v1",
+      "source_sha256": "9509dc23f0060f0ac98b67a3d7c3331bc0a0efc95450c8e0f311c51c592bf137",
+      "source_archive_sha256": "c923f6fb8661d005a76336a997c43598dd09b77155db6eebfc2aa8cb408cb6ad",
+      "playback_executable_sha256": "d303866bca768cb4be4d21bbc91acb3a16400c2645154a775ddab1e3b4911b1b",
+      "direct_executable_sha256": "c4d0ad1f888e8fb5d295be19615948a5bafc88e3a4b8ff6d690f5336b1527a77",
+      "cpu_features": 26,
+      "profile": "auto",
+      "filter": "off",
+      "layout": "800x600 top-down RGB8; excludes alpha",
+      "stored_pictures": 2520,
+      "reported_total": 2521,
+      "playback_pictures": 2519,
+      "counts": {
+        "I": 581,
+        "B": 1679,
+        "P": 259
+      },
+      "terminal_cursor": {
+        "step": 2519,
+        "current_index": 2520,
+        "declared_frame_count": 2521
+      },
+      "sequential_display_root_sha256": "d49ac18ce58fe64ab589b54b364707ec7966f4ffd6846237d9261fb323bb8b5b",
+      "sequential_reference_root_sha256": "d49ac18ce58fe64ab589b54b364707ec7966f4ffd6846237d9261fb323bb8b5b",
+      "playback_sha_jsonl_sha256": "b3da374b66c3be64549da35c664a7b61003854cf43c48cad73516bcd0d5c9f64",
+      "intra_sha_jsonl_sha256": "9e4f11a37cd161ce631e05ca79416efa6d325fdca8607cf90d143f55e0a0b1e5"
+    },
+    "forced": {
+      "schema": "entis.codec.legacy-win32-mei-video.v1",
+      "source_sha256": "9509dc23f0060f0ac98b67a3d7c3331bc0a0efc95450c8e0f311c51c592bf137",
+      "source_archive_sha256": "c923f6fb8661d005a76336a997c43598dd09b77155db6eebfc2aa8cb408cb6ad",
+      "playback_executable_sha256": "d303866bca768cb4be4d21bbc91acb3a16400c2645154a775ddab1e3b4911b1b",
+      "direct_executable_sha256": "c4d0ad1f888e8fb5d295be19615948a5bafc88e3a4b8ff6d690f5336b1527a77",
+      "cpu_features": 26,
+      "profile": "auto",
+      "filter": "forced",
+      "layout": "800x600 top-down RGB8; excludes alpha",
+      "stored_pictures": 2520,
+      "reported_total": 2521,
+      "playback_pictures": 2519,
+      "counts": {
+        "I": 581,
+        "B": 1679,
+        "P": 259,
+        "P_distinct_display": 250,
+        "I_distinct_display": 568
+      },
+      "terminal_cursor": {
+        "step": 2519,
+        "current_index": 2520,
+        "declared_frame_count": 2521
+      },
+      "sequential_display_root_sha256": "098568d320a955517bc6549cb13ee79a67ac847bfd870fb7a731923eab425ee9",
+      "sequential_reference_root_sha256": "d5bbf3349f146374f2d233d9becf3c04206777b74c5c0293fc25b8dfa1598b93",
+      "playback_sha_jsonl_sha256": "3c594f9ee1422725b809b313b00411549af4e5e1e005754ae3875f16c21ff818"
+    },
+    "default": {
+      "schema": "entis.codec.legacy-win32-mei-video.v1",
+      "source_sha256": "9509dc23f0060f0ac98b67a3d7c3331bc0a0efc95450c8e0f311c51c592bf137",
+      "source_archive_sha256": "c923f6fb8661d005a76336a997c43598dd09b77155db6eebfc2aa8cb408cb6ad",
+      "playback_executable_sha256": "d303866bca768cb4be4d21bbc91acb3a16400c2645154a775ddab1e3b4911b1b",
+      "direct_executable_sha256": "c4d0ad1f888e8fb5d295be19615948a5bafc88e3a4b8ff6d690f5336b1527a77",
+      "cpu_features": 26,
+      "profile": "auto",
+      "filter": "default",
+      "layout": "800x600 top-down RGB8; excludes alpha",
+      "stored_pictures": 2520,
+      "reported_total": 2521,
+      "playback_pictures": 2519,
+      "counts": {
+        "I": 581,
+        "B": 1679,
+        "P": 259
+      },
+      "terminal_cursor": {
+        "step": 2519,
+        "current_index": 2520,
+        "declared_frame_count": 2521
+      },
+      "sequential_display_root_sha256": "d49ac18ce58fe64ab589b54b364707ec7966f4ffd6846237d9261fb323bb8b5b",
+      "sequential_reference_root_sha256": "d49ac18ce58fe64ab589b54b364707ec7966f4ffd6846237d9261fb323bb8b5b",
+      "playback_sha_jsonl_sha256": "b3da374b66c3be64549da35c664a7b61003854cf43c48cad73516bcd0d5c9f64"
+    }
+  },
+  "candidate_prototype": {
+    "commit": "bb101e3",
+    "library_sha256": "084ce8e368accc486fd077b8927076cf2c16446e8093e536a21b88ff35cde8ca",
+    "intra_exact": 582,
+    "results": {
+      "no-loop": {
+        "flags": 1024,
+        "official_playback_frames": 2519,
+        "candidate_storage_frames": 2520,
+        "display_exact": 2519,
+        "reference_exact": 2519,
+        "official_manifest_sha256": "b3da374b66c3be64549da35c664a7b61003854cf43c48cad73516bcd0d5c9f64",
+        "candidate_manifest_sha256": "a9e6952c39a3ce0ffd33291c2d296aa5f900a10339541fd5460ad0432ee79237"
+      },
+      "forced": {
+        "flags": 2048,
+        "official_playback_frames": 2519,
+        "candidate_storage_frames": 2520,
+        "display_exact": 2519,
+        "reference_exact": 2519,
+        "official_manifest_sha256": "3c594f9ee1422725b809b313b00411549af4e5e1e005754ae3875f16c21ff818",
+        "candidate_manifest_sha256": "88b3d4cecda132e9d4a628b3539f8371b0766d640ffbd9a4865af37de3b641b9"
+      }
+    }
+  }
+}

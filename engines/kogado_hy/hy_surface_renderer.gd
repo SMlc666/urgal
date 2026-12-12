@@ -14,6 +14,7 @@ var vfs: UrgalVFS = null
 var framebuffer: UrgalFramebuffer = null
 var font: HyBitmapFont = null
 var _surface_cache: Dictionary = {} # virtual_path -> UrgalSurface
+var _dfm_modals: Dictionary = {}
 var rain_effect: HyRainEffect = HyRainEffect.new()
 var _last_rain_time: float = -1.0
 var _last_bg_surface: UrgalSurface = null
@@ -78,6 +79,131 @@ func get_sprite_block_rect(res_path: String, x: int, y: int, num_blocks: int) ->
 # 1. TTitleMenu (Exact SR.exe 0x20FD7C Layout + SideWin + ExitWin + Hit-Testing)
 # =============================================================================
 
+## Bind the title modals to Hy runtime coordinates. Delphi stores named
+## components as siblings with a Parent property. Left/Top are design-time,
+## while OffsetX/OffsetY compose along the runtime parent graph.
+func set_title_form(form: Dictionary) -> void:
+	_dfm_modals.clear()
+	var components: Dictionary = {}
+	for child in form.get("children", []):
+		var name := String(child.get("name", ""))
+		if not name.is_empty():
+			components[name] = child
+	_dfm_modals["side"] = _parse_title_modal(form, components, "SideWin", "SideFrame",
+		{"SideBtnDacapoClick": "dacapo", "SideBtnAlfineClick": "alfine"}, true)
+	_dfm_modals["exit"] = _parse_title_modal(form, components, "ExitWin", "ExitFrame",
+		{"ExitBtnYesClick": "yes", "ExitBtnNoClick": "no"}, false)
+
+
+func _parse_title_modal(form: Dictionary, components: Dictionary, window_name: String,
+		frame_name: String, actions: Dictionary, auto_size_buttons: bool) -> Dictionary:
+	var window: Dictionary = components.get(window_name, {})
+	var frame: Dictionary = components.get(frame_name, {})
+	var frame_props: Dictionary = frame.get("props", {})
+	if window.get("class", "") != "THyRGBPanel" or frame.get("class", "") != "THyRGBPanel" \
+			or frame_props.get("Parent", "") != window_name:
+		return {}
+	var window_props: Dictionary = window.get("props", {})
+	var frame_descriptor := _modal_descriptor(frame_props, _hy_offset(window_props))
+	if frame_descriptor.is_empty():
+		return {}
+	var buttons: Array[Dictionary] = []
+	var seen := {}
+	for child in form.get("children", []):
+		var props: Dictionary = child.get("props", {})
+		if child.get("class", "") != "THyRGBBtn" or props.get("Parent", "") != frame_name:
+			continue
+		var action: String = actions.get(props.get("OnClick", ""), "")
+		if action.is_empty() or seen.has(action):
+			return {}
+		var frame_rect: Rect2i = frame_descriptor["rect"]
+		var descriptor := _modal_descriptor(props, frame_rect.position, auto_size_buttons)
+		if descriptor.is_empty():
+			return {}
+		descriptor["id"] = action
+		buttons.append(descriptor)
+		seen[action] = true
+	if seen.size() != actions.size():
+		return {}
+	# SideWin and ExitWin start hidden in the authored form. The host's active
+	# modal state makes the window visible without overriding its children.
+	return {"frame": frame_descriptor, "buttons": buttons}
+
+
+func _hy_offset(props: Dictionary) -> Vector2i:
+	return Vector2i(int(props.get("OffsetX", 0)), int(props.get("OffsetY", 0)))
+
+
+func _modal_descriptor(props: Dictionary, parent_origin: Vector2i, default_auto_size: bool = false) -> Dictionary:
+	var filename := String(props.get("Text", ""))
+	var size := Vector2i(int(props.get("SizeX", 0)), int(props.get("SizeY", 0)))
+	var auto_size := bool(props.get("AutoSize", default_auto_size))
+	if filename.is_empty() or filename.get_file() != filename or filename.contains("\\") \
+			or (not auto_size and (size.x <= 0 or size.y <= 0)):
+		return {}
+	return {
+		"rect": Rect2i(parent_origin + _hy_offset(props), size),
+		"res": "SR/" + filename.get_basename(),
+		"blocks": maxi(1, int(props.get("NumBlock", 1))),
+		"auto_size": auto_size,
+		"pat_normal": int(props.get("PatNormal", 0)),
+		"pat_focus": int(props.get("PatFocus", 0)),
+		"pat_down": int(props.get("PatDown", 0)),
+		"visible": bool(props.get("Visible", true)),
+		"interactive": bool(props.get("MouseControl", true)) and bool(props.get("Enabled", true)),
+	}
+
+
+func _title_modal_layout(modal: String) -> Dictionary:
+	var authored: Dictionary = _dfm_modals.get(modal, {})
+	if not authored.is_empty():
+		return authored
+	# Preserve support for installations that do not include a usable EXE.
+	var buttons: Array[Dictionary] = []
+	var fallback := HyOriginalLayout.SIDE_BUTTONS if modal == "side" else HyOriginalLayout.EXIT_BUTTONS
+	for old in fallback:
+		buttons.append({
+			"id": old["id"],
+			"res": old["res"],
+			"rect": Rect2i(int(old["x"]), int(old["y"]), 0, 0),
+			"blocks": old["blocks"],
+			"pat_focus": 1, "pat_down": 1,
+		})
+	var frame_art := HyOriginalLayout.SIDE_FRAME_RES if modal == "side" else HyOriginalLayout.EXIT_FRAME_RES
+	var frame_pos := HyOriginalLayout.SIDE_FRAME_POS if modal == "side" else HyOriginalLayout.EXIT_FRAME_POS
+	return {"frame": {"res": frame_art, "rect": Rect2i(frame_pos, Vector2i.ZERO)}, "buttons": buttons}
+
+
+func _modal_component_rect(component: Dictionary, art: UrgalSurface) -> Rect2i:
+	var rect: Rect2i = component["rect"]
+	if bool(component.get("auto_size", false)) or not rect.has_area():
+		# The SideWin assets have 8×8 designer placeholders. Their loaded
+		# sprite frames set the on-screen size unless AutoSize is disabled.
+		rect.size = Vector2i(art.get_width(), int(art.get_height() / int(component.get("blocks", 1))))
+	return rect
+
+
+func _draw_modal_component(component: Dictionary, hovered_id: String, pressed_id: String) -> void:
+	if not bool(component.get("visible", true)):
+		return
+	var art := load_surface(String(component["res"]))
+	if art == null or not art.is_valid():
+		return
+	var rect := _modal_component_rect(component, art)
+	var blocks := int(component.get("blocks", 1))
+	var index := int(component.get("pat_normal", 0))
+	var action := String(component.get("id", ""))
+	if not action.is_empty():
+		if action == pressed_id:
+			index = int(component.get("pat_down", 0))
+		elif action == hovered_id:
+			index = int(component.get("pat_focus", 0))
+	var art_height := int(art.get_height() / blocks)
+	var draw_size := Vector2i(mini(rect.size.x, art.get_width()), mini(rect.size.y, art_height))
+	var src := Rect2i(Vector2i(0, clampi(index, 0, blocks - 1) * art_height), draw_size)
+	framebuffer.surface.blit_alpha(art, src, rect.position)
+
+
 func render_title_screen(hovered_id: String = "", pressed_id: String = "", modal: String = "") -> bool:
 	if framebuffer == null or framebuffer.surface == null:
 		return false
@@ -99,26 +225,13 @@ func render_title_screen(hovered_id: String = "", pressed_id: String = "", modal
 				frame = int(btn["pat_focus"])
 		blit_sprite_block(surf, frame, int(btn["blocks"]), Vector2i(int(btn["x"]), int(btn["y"])))
 
-	if modal == "side":
-		var frame_surf := load_surface(HyOriginalLayout.SIDE_FRAME_RES)
-		if frame_surf != null:
-			framebuffer.surface.blit_alpha(frame_surf, Rect2i(0, 0, frame_surf.get_width(), frame_surf.get_height()), HyOriginalLayout.SIDE_FRAME_POS)
-		for sb in HyOriginalLayout.SIDE_BUTTONS:
-			var sbid := String(sb["id"])
-			var sbs := load_surface(String(sb["res"]))
-			if sbs != null:
-				var f := 1 if (sbid == hovered_id or sbid == pressed_id) else 0
-				blit_sprite_block(sbs, f, int(sb["blocks"]), Vector2i(int(sb["x"]), int(sb["y"])))
-	elif modal == "exit":
-		var eframe := load_surface(HyOriginalLayout.EXIT_FRAME_RES)
-		if eframe != null:
-			framebuffer.surface.blit_alpha(eframe, Rect2i(0, 0, eframe.get_width(), eframe.get_height()), HyOriginalLayout.EXIT_FRAME_POS)
-		for eb in HyOriginalLayout.EXIT_BUTTONS:
-			var ebid := String(eb["id"])
-			var ebs := load_surface(String(eb["res"]))
-			if ebs != null:
-				var f := 1 if (ebid == hovered_id or ebid == pressed_id) else 0
-				blit_sprite_block(ebs, f, int(eb["blocks"]), Vector2i(int(eb["x"]), int(eb["y"])))
+	if modal in ["side", "exit"]:
+		var layout := _title_modal_layout(modal)
+		var frame: Dictionary = layout["frame"]
+		if bool(frame.get("visible", true)):
+			_draw_modal_component(frame, "", "")
+			for item in layout["buttons"]:
+				_draw_modal_component(item, hovered_id, pressed_id)
 
 	framebuffer.present()
 	return true
@@ -127,18 +240,21 @@ func render_title_screen(hovered_id: String = "", pressed_id: String = "", modal
 func hit_test_title(logical_pos: Vector2i, modal: String = "") -> String:
 	if logical_pos.x < 0 or logical_pos.y < 0:
 		return ""
-	if modal == "side":
-		for sb in HyOriginalLayout.SIDE_BUTTONS:
-			var r := get_sprite_block_rect(String(sb["res"]), int(sb["x"]), int(sb["y"]), int(sb["blocks"]))
-			if r.has_point(logical_pos):
-				return String(sb["id"])
+	if modal in ["side", "exit"]:
+		var layout := _title_modal_layout(modal)
+		if not bool(layout["frame"].get("visible", true)):
+			return ""
+		var buttons: Array[Dictionary] = layout["buttons"]
+		# Hit the topmost component if authored buttons overlap.
+		for i in range(buttons.size() - 1, -1, -1):
+			var item := buttons[i]
+			if not bool(item.get("visible", true)) or not bool(item.get("interactive", true)):
+				continue
+			var art := load_surface(String(item["res"]))
+			if art != null and art.is_valid() and _modal_component_rect(item, art).has_point(logical_pos):
+				return String(item["id"])
 		return ""
-	elif modal == "exit":
-		for eb in HyOriginalLayout.EXIT_BUTTONS:
-			var r := get_sprite_block_rect(String(eb["res"]), int(eb["x"]), int(eb["y"]), int(eb["blocks"]))
-			if r.has_point(logical_pos):
-				return String(eb["id"])
-		return ""
+
 	for btn in HyOriginalLayout.TITLE_BUTTONS:
 		var r := get_sprite_block_rect(String(btn["res"]), int(btn["x"]), int(btn["y"]), int(btn["blocks"]))
 		if r.has_point(logical_pos):

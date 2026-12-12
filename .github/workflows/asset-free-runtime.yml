@@ -1,0 +1,372 @@
+name: Runtime CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      regression_mode:
+        description: "Run quick safety guards or the full asset-free runtime regression"
+        type: choice
+        options: [quick-guards, full-regression]
+        required: true
+        default: full-regression
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: apps/entis
+
+concurrency:
+  group: runtime-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scope:
+    name: Select regression scope
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run_quick_guards: ${{ steps.select.outputs.run_quick_guards }}
+      run_full_regression: ${{ steps.select.outputs.run_full_regression }}
+      run_codec_sanitizers: ${{ steps.select.outputs.run_codec_sanitizers }}
+    steps:
+      - name: Check out history for changed-file classification
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select quick guards and full regression
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REGRESSION_MODE: ${{ inputs.regression_mode }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PUSH_AFTER_SHA: ${{ github.event.after }}
+        run: bash godot_port/tools/runtime_ci_scope.sh
+
+  quick-guards:
+    name: Quick safety guards
+    needs: scope
+    if: needs.scope.outputs.run_quick_guards == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      YOSUGA_GAME_DIR: ''
+    steps:
+      - name: Check out source without persisted credentials
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Test canonical Entis Core staging
+        run: python3 ../../tests/test_prepare_entis.py
+
+      - name: Test asset-free CI input guards
+        run: ./godot_port/tests/asset_free_ci_guard_smoke.sh
+
+      - name: Test real-resource runner policy isolation guards
+        run: ./godot_port/tests/native_real_resource_runner_guard_smoke.sh --policy-only
+
+      - name: Test save runner failure guards
+        run: ./godot_port/tests/asset_readonly_guard_failure_smoke.sh
+
+      - name: Test bounded Story lifecycle profiling with synthetic child processes
+        run: python3 -B ./godot_port/tests/profile_story_lifecycle_test.py
+
+      - name: Test codec golden readers and evidence guards without original assets
+        run: python3 -B -m unittest discover -s godot_port/tests/codec_golden -v
+
+      - name: Test first-divergence reporting and incomplete capture rejection
+        run: python3 -B ./godot_port/tests/runtime_observations_smoke.py
+
+      - name: Test rendered-pixel asset-isolation guard
+        run: ./godot_port/tests/tone_pixel_asset_guard_smoke.sh
+
+      - name: Test runtime CI scope selection with synthetic Git histories
+        run: ./godot_port/tests/runtime_ci_scope_smoke.sh
+
+      - name: Test Linux launcher argument and Godot selection contracts
+        run: ./godot_port/tests/play_launcher_smoke.sh
+
+  full-regression:
+    name: Full runtime regression (Godot 4.7, no game resources)
+    needs: [scope, quick-guards]
+    if: needs.scope.outputs.run_full_regression == 'true' && needs.quick-guards.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      YOSUGA_GAME_DIR: ''
+      YOSUGA_BUILD_JOBS: '2'
+    steps:
+      - name: Check out source without persisted credentials
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install native build and Mesa/Xvfb dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential binutils cmake curl git patch python3 unzip \
+            xvfb xauth libgl1-mesa-dri libglx-mesa0 mesa-utils
+
+      - name: Restore pinned Godot 4.7 archive cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/yzk2godot-godot-4.7
+          key: godot-4.7-linux-x86_64-0b1a6c54c2c619c12e169fe9241edda4b81080b519451cec2984bf0d2c6cb73c
+
+      - name: Install and re-verify pinned official Godot 4.7
+        run: ./godot_port/tools/install_ci_godot.sh
+
+      - name: Verify checkout asset isolation before any Godot import
+        run: ./godot_port/tests/asset_free_checkout_guard.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+
+      - name: Prepare Entis with the shared Urgal Core
+        run: python3 ../../tools/prepare_entis.py
+
+      - name: Test Godot-backed runner failure-safety probes
+        run: ./godot_port/tests/native_real_resource_runner_guard_smoke.sh --godot-probes-only
+
+      - name: Run explicit extension-free fixture allowlist
+        run: ./godot_port/tests/run_asset_free_ci_smoke.sh --extension-free
+
+      - name: Record compiler and CMake versions for cache key
+        id: toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          compiler_version="$(c++ -dumpfullversion -dumpversion | tr -cd '[:alnum:]._-')"
+          cmake_version="$(cmake --version | awk 'NR == 1 { print $3 }' | tr -cd '[:alnum:]._-')"
+          [[ -n "$compiler_version" && -n "$cmake_version" ]]
+          printf 'compiler=%s\n' "$compiler_version" >> "$GITHUB_OUTPUT"
+          printf 'cmake=%s\n' "$cmake_version" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pinned codec source and reproducible build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/yzk2godot-reference-sources
+            ${{ runner.temp }}/yzk2godot-codec-sources
+            ${{ runner.temp }}/yzk2godot-codec-build
+          key: codec-v3-${{ runner.os }}-${{ runner.arch }}-arc456834ecf2e5686813802c37efd829310485c57d-godotcpp507ed9d840c01a3c5b2a39af8bb4000bfac30bf5-godot4.7-api4.7-release-yzk_codec-template_release-skiprpath-jobs2-cxx${{ steps.toolchain.outputs.compiler }}-cmake${{ steps.toolchain.outputs.cmake }}-${{ hashFiles('apps/entis/godot_port/tools/codec/**', 'apps/entis/godot_port/tools/yzk_codec.cc', 'apps/entis/godot_port/tools/codec_build_sources.sh', 'apps/entis/godot_port/tools/build_codec_extension.sh') }}
+
+      - name: Build the in-process codec once from pinned public sources
+        run: |
+          export YOSUGA_REFERENCE_ROOT="$RUNNER_TEMP/yzk2godot-reference-sources"
+          export YOSUGA_CODEC_SOURCE_DIR="$RUNNER_TEMP/yzk2godot-codec-sources"
+          export YOSUGA_CODEC_BUILD_DIR="$RUNNER_TEMP/yzk2godot-codec-build"
+          ./godot_port/tools/build_codec_extension.sh
+
+      - name: Verify Linux x86_64 codec artifact
+        run: ./godot_port/tools/verify_linux_runtime.sh
+
+      - name: Run native-codec fixture allowlist and register extension
+        run: ./godot_port/tests/run_asset_free_ci_smoke.sh --native-codec
+
+      - name: Verify both native libraries in both load orders
+        run: bash ../../tools/run_codec_coload_ci.sh "$GODOT_BIN"
+
+      - name: Run display-backed native touch and input lifecycle
+        run: ./godot_port/tests/run_native_touch_ci.sh
+
+      - name: Recheck rendered-pixel asset isolation
+        run: ./godot_port/tests/tone_pixel_asset_guard_smoke.sh
+
+      - name: Run production tone and shading pixels on Mesa llvmpipe
+        run: ./godot_port/tests/run_tone_pixel_ci.sh
+
+  codec-sanitizers:
+    name: Codec ASan and UBSan (no game resources)
+    needs: [scope, quick-guards]
+    if: needs.scope.outputs.run_codec_sanitizers == 'true' && needs.quick-guards.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      YOSUGA_GAME_DIR: ''
+      YOSUGA_BUILD_JOBS: '2'
+      YOSUGA_CODEC_SANITIZERS: '1'
+    steps:
+      - name: Check out source without persisted credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install native compiler and sanitizer runtimes
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y build-essential binutils cmake curl git patch python3 unzip
+
+      - name: Restore pinned Godot 4.7 archive cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/yzk2godot-godot-4.7
+          key: godot-4.7-linux-x86_64-0b1a6c54c2c619c12e169fe9241edda4b81080b519451cec2984bf0d2c6cb73c
+
+      - name: Install and re-verify pinned official Godot 4.7
+        run: ./godot_port/tools/install_ci_godot.sh
+
+      - name: Verify checkout asset isolation before any Godot import
+        run: ./godot_port/tests/asset_free_checkout_guard.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+
+      - name: Prepare Entis with the shared Urgal Core
+        run: python3 ../../tools/prepare_entis.py
+
+      - name: Restore public pinned codec dependencies
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/yzk2godot-sanitized-reference/yzk2godot-codec-sources
+          key: codec-sanitizer-sources-v1-${{ hashFiles('apps/entis/godot_port/tools/codec_build_sources.sh') }}
+
+      - name: Build a separate instrumented codec and run standalone core tests
+        env:
+          YOSUGA_CODEC_CORE_TESTS: '1'
+          YOSUGA_REFERENCE_ROOT: ${{ runner.temp }}/yzk2godot-sanitized-reference
+        run: ./godot_port/tools/build_codec_extension.sh
+
+      - name: Check fixed-width codec arithmetic with UBSan
+        run: |
+          c++ -O2 -std=c++17 -fsanitize=undefined -fno-sanitize-recover=all \
+            godot_port/tests/codec_defined_integer_test.cc -o "$RUNNER_TEMP/yzk-defined-integer-test"
+          timeout --signal=TERM --kill-after=5s 60s "$RUNNER_TEMP/yzk-defined-integer-test"
+
+      - name: Decode generated media using the instrumented extension
+        run: ./godot_port/tests/run_asset_free_ci_smoke.sh --native-codec-sanitized
+
+  codec-arm64:
+    name: Native Linux ARM64 Codec (Highway and scalar)
+    needs: scope
+    if: needs.scope.outputs.run_codec_sanitizers == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      YOSUGA_GAME_DIR: ''
+    steps:
+      - name: Check out source without persisted credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Verify native AArch64 and asset isolation
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == aarch64 ]]
+          ./godot_port/tests/asset_free_checkout_guard.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+
+      - name: Fetch only the pinned public codec source
+        run: |
+          set -euo pipefail
+          revision=456834ecf2e5686813802c37efd829310485c57d
+          arc="$RUNNER_TEMP/codec-arm64-arc"
+          git init -q "$arc"
+          git -C "$arc" fetch -q --depth=1 https://github.com/vn-tools/arc_unpacker.git "$revision"
+          git -C "$arc" checkout -q --detach FETCH_HEAD
+          [[ "$(git -C "$arc" rev-parse HEAD)" == "$revision" ]]
+
+      - name: Compile and test Highway and the scalar reference
+        run: |
+          set -euo pipefail
+          for mode in highway scalar; do
+            options=()
+            expected=ON
+            if [[ "$mode" == scalar ]]; then
+              options=(-DYZK_CODEC_USE_HIGHWAY=OFF)
+              expected=OFF
+            fi
+            build="$RUNNER_TEMP/codec-arm64-$mode"
+            cmake -S godot_port/tools/codec -B "$build" -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release -DYZK_BUILD_GDEXTENSION=OFF \
+              -DYZK_CODEC_CORE_TESTS=ON -DAU_SOURCE_DIR="$RUNNER_TEMP/codec-arm64-arc" \
+              "${options[@]}"
+            grep -Fxq "YZK_CODEC_USE_HIGHWAY:BOOL=$expected" "$build/CMakeCache.txt"
+            cmake --build "$build" --target codec_check_targets --parallel 4
+            ctest --test-dir "$build" --output-on-failure --timeout 120
+          done
+
+      - name: Confirm real Highway vector dispatch on the ARM runner
+        run: |
+          set -euo pipefail
+          build="$RUNNER_TEMP/codec-arm64-highway"
+          "$build/codec_mei_idct_test" | tee "$build/idct-targets.log"
+          "$build/codec_mei_filter_test" | tee "$build/filter-targets.log"
+          "$build/codec_mei_prediction_test" | tee "$build/prediction-targets.log"
+          grep -Eq '^Highway target (NEON|SVE)' "$build/idct-targets.log"
+          for check in filter prediction; do
+            grep -Eq '^MEI byte backend: (NEON|SVE)' "$build/$check-targets.log"
+          done
+
+      - name: Record standalone IDCT timings without a performance gate
+        run: |
+          set -euo pipefail
+          {
+            echo '### Native Linux ARM64 codec'
+            echo 'Generated IDCT blocks; shared VM, not Android frame rate. Timing is informational.'
+            for mode in scalar highway highway scalar; do
+              printf '\n%s\n' "$mode"
+              echo '```text'
+              "$RUNNER_TEMP/codec-arm64-$mode/codec_mei_idct_test" --bench
+              echo '```'
+            done
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  result:
+    name: Runtime CI result
+    if: always()
+    needs: [scope, quick-guards, full-regression, codec-sanitizers, codec-arm64]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require every selected phase to pass
+        env:
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          RUN_QUICK_GUARDS: ${{ needs.scope.outputs.run_quick_guards }}
+          RUN_FULL_REGRESSION: ${{ needs.scope.outputs.run_full_regression }}
+          QUICK_GUARDS_RESULT: ${{ needs.quick-guards.result }}
+          FULL_REGRESSION_RESULT: ${{ needs.full-regression.result }}
+          RUN_CODEC_SANITIZERS: ${{ needs.scope.outputs.run_codec_sanitizers }}
+          CODEC_SANITIZERS_RESULT: ${{ needs.codec-sanitizers.result }}
+          CODEC_ARM64_RESULT: ${{ needs.codec-arm64.result }}
+        # This summary job deliberately does not check out the workspace.
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          if [[ "$SCOPE_RESULT" != success ]]; then
+            echo "Scope selection did not pass: $SCOPE_RESULT" >&2
+            exit 1
+          fi
+          if [[ "$RUN_QUICK_GUARDS" == true && "$QUICK_GUARDS_RESULT" != success ]]; then
+            echo "Quick safety guards did not pass: $QUICK_GUARDS_RESULT" >&2
+            exit 1
+          fi
+          if [[ "$RUN_FULL_REGRESSION" == true && "$FULL_REGRESSION_RESULT" != success ]]; then
+            echo "Full runtime regression did not pass: $FULL_REGRESSION_RESULT" >&2
+            exit 1
+          fi
+          if [[ "$RUN_CODEC_SANITIZERS" == true && "$CODEC_SANITIZERS_RESULT" != success ]]; then
+            echo "Codec ASan and UBSan regression did not pass: $CODEC_SANITIZERS_RESULT" >&2
+            exit 1
+          fi
+          if [[ "$RUN_CODEC_SANITIZERS" == true && "$CODEC_ARM64_RESULT" != success ]]; then
+            echo "Native ARM64 codec comparison did not pass: $CODEC_ARM64_RESULT" >&2
+            exit 1
+          fi
+          if [[ "$RUN_QUICK_GUARDS" != true && "$RUN_FULL_REGRESSION" != true ]]; then
+            echo 'Markdown-only change: heavy Runtime CI phases were intentionally skipped.'
+          elif [[ "$RUN_FULL_REGRESSION" != true ]]; then
+            echo 'Quick safety guards passed; full Runtime CI was not selected.'
+          else
+            echo 'Quick safety guards and full Runtime CI passed.'
+          fi
+          if [[ "$RUN_CODEC_SANITIZERS" == true ]]; then
+            echo 'Codec ASan/UBSan and native ARM64 comparisons passed.'
+          fi

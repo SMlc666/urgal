@@ -1,0 +1,4 @@
+{
+  global: yzk_codec_init;
+  local: *;
+};

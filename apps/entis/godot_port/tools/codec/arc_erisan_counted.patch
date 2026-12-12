@@ -1,0 +1,74 @@
+--- a/dec/entis/common/erisan_decoder.h
++++ b/dec/entis/common/erisan_decoder.h
+@@ -32,7 +32,9 @@
+         ~ErisaNDecoder();
+
+         void reset() override;
+-        void decode(u8 *ouptut, const size_t output_size) override;
++        void decode(u8 *output, const size_t output_size) override;
++        // Report the actual bytes emitted before EOF or an invalid symbol.
++        size_t decode_counted(u8 *output, const size_t output_size);
+
+     protected:
+         struct Priv;
+--- a/dec/entis/common/erisan_decoder.cc
++++ b/dec/entis/common/erisan_decoder.cc
+@@ -132,9 +132,14 @@
+
+ void ErisaNDecoder::decode(u8 *output, const size_t output_size)
+ {
++    decode_counted(output, output_size);
++}
++
++size_t ErisaNDecoder::decode_counted(u8 *output, const size_t output_size)
++{
+     ProbBase *base = &p->prob_erisa;
+-    if (p->eof)
+-        return;
++    if (p->eof || output_size == 0)
++        return 0;
+
+     auto output_ptr = algo::make_ptr(output, output_size);
+     while (output_ptr.left())
+@@ -178,7 +183,7 @@
+
+         auto symbol_index = decode_erisa_code_index(*model);
+         if (symbol_index < 0)
+-            return;
++            return output_ptr.pos();
+
+         auto symbol = model->sym_table[symbol_index].symbol;
+         model->increase_symbol(symbol_index);
+@@ -190,7 +195,7 @@
+             {
+                 symbol_index = decode_erisa_code_index(base->base_model);
+                 if (symbol_index < 0)
+-                    return;
++                    return output_ptr.pos();
+                 symbol = base->base_model.sym_table[symbol_index].symbol;
+                 base->base_model.increase_symbol(symbol_index);
+                 if (symbol != prob_escape_code)
+@@ -214,7 +219,7 @@
+             if (phrase_index == prob_escape_code)
+             {
+                 p->eof = true;
+-                return;
++                return output_ptr.pos();
+             }
+             int size;
+             if (phrase_index)
+@@ -222,7 +227,7 @@
+             else
+                 size = decode_erisa_code(p->run_len_prob);
+             if (size == prob_escape_code)
+-                return;
++                return output_ptr.pos();
+             const auto last_symbol
+                 = p->nemesis_buffer[p->nemesis_buffer.pos() - 1];
+             const auto &ppl = p->nemesis_lookup[last_symbol];
+@@ -301,4 +306,5 @@
+             new_model.sub_model[i].symbol = prob_escape_code;
+         }
+     }
++    return output_ptr.pos();
+ }

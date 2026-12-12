@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Asset-free checks for the unified Urgal and Kogado entry points.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+cd "$root"
+godot="$(command -v -- "${1:-godot}")"
+godot="$(realpath -- "$godot")"
+export URGAL_SR_DIR='' KOGADO_SR_DIR='' YOSUGA_GAME_DIR=''
+
+bash tools/asset_free_ci_guard.sh
+python3 tools/prepare_entis_player.py
+python3 tools/prepare_entis_player.py --check
+
+# Isolate Godot caches and save fixtures from the checkout and subsequent runs.
+run="$(mktemp -d -- "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/urgal-asset-free.XXXXXXXX")"
+trap 'rm -rf -- "$run"' EXIT
+export HOME="$run/home" XDG_CACHE_HOME="$run/cache" XDG_CONFIG_HOME="$run/config"
+export XDG_DATA_HOME="$run/data" XDG_STATE_HOME="$run/state"
+mkdir -p "$HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
+
+# The current headless editor can abort on shutdown with this extension loaded.
+# A stale native extension before import means this is not the clean CI path.
+if [[ -e native/bin/linux/liburgal_native.so ]]; then
+    echo 'Use a clean checkout without a prebuilt Urgal extension.' >&2
+    exit 1
+fi
+timeout --kill-after=5s 120s "$godot" --headless --audio-driver Dummy --editor --path "$root" --quit
+bash native/build_linux.sh
+./native/build/test_hy_codec
+./native/build/test_mpeg1_codec
+
+for test in \
+    tests/test_core_contracts.gd \
+    tests/test_multi_engine_registry.gd \
+    tests/test_gdext_hy_codec.gd \
+    tests/kogado_hy/test_hy_generic_architecture.gd \
+    tests/kogado_hy/test_hy_audio_routes.gd \
+    tests/test_entis_hosted_player.gd \
+    tests/kogado_hy/test_hy_standalone_entry.gd \
+    tests/test_hy_vm_resume.gd \
+    tests/test_hy_char_commit.gd \
+    tests/test_hy_dfm_exit_menu.gd \
+    tests/kogado_hy/test_hy_launcher.gd \
+    tests/kogado_hy/test_slice_g_mpeg1_srop.gd; do
+    printf '\n--- Running %s ---\n' "$test"
+    log="$run/${test##*/}.log"
+    if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
+        --script "res://$test" > "$log" 2>&1; then
+        cat "$log"
+        exit 1
+    fi
+    cat "$log"
+    # Godot may log a script failure without returning a nonzero process code.
+    if grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script' "$log"; then
+        exit 1
+    fi
+done

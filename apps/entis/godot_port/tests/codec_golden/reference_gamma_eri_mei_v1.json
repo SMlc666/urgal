@@ -1,0 +1,81 @@
+{
+  "schema": "entis.codec.gamma-and-video-only.v1",
+  "inputs": {
+    "sdk-gamma.bits": "1eee7e582a52cc5c38f076b9799702edd5826e70d5b1724db1fd9dd6c2053c6c",
+    "sdk-gamma.raw": "fe4c77e40a6a2737ada5608b9ed7136f7f893837ff3878d69ee0065452497274",
+    "sdk-gray-long.eri": "2d58255b1fd138846b377413ec9752979b597c9860313049412f84918d7ab126",
+    "sdk-video-only.mei": "1763e915e02b4253bdae355eaf523c891030eaeda87b1478c100e2451afe5f5e"
+  },
+  "gamma_run_counts": [
+    32767,
+    32768,
+    65535,
+    65536,
+    131073,
+    16385,
+    1
+  ],
+  "gamma_run_samples": [
+    0,
+    -128,
+    0,
+    1,
+    0,
+    127,
+    0
+  ],
+  "gamma_decode_slice_sizes": [
+    1,
+    4093,
+    65537,
+    344065
+  ],
+  "eri_rgb_sha256": "30d2982b0378a7e991d78f6f33b69ae829513dc0d123e8cf2f30b98331ebca1b",
+  "movie_picture_kinds": [
+    "I",
+    "B",
+    "I",
+    "B",
+    "I",
+    "B",
+    "P"
+  ],
+  "movie_oracle_cpu_mask": 26,
+  "movie_frames": [
+    {
+      "index": 0,
+      "display": "555a5d591f2080bf4c8f5ccbeffd61cabd9c6eb388e1376e0353bfc5ab8c10ae",
+      "reference": "555a5d591f2080bf4c8f5ccbeffd61cabd9c6eb388e1376e0353bfc5ab8c10ae"
+    },
+    {
+      "index": 1,
+      "display": "a4c3a4b02c2c00fc4321339080a83ae4f19803c72f99969026051fffcfd0b5b8",
+      "reference": "a4c3a4b02c2c00fc4321339080a83ae4f19803c72f99969026051fffcfd0b5b8"
+    },
+    {
+      "index": 2,
+      "display": "23e1f06161fb948296bf66b4afc070031ccc37f3ec64d98ce412dc759f6226fc",
+      "reference": "23e1f06161fb948296bf66b4afc070031ccc37f3ec64d98ce412dc759f6226fc"
+    },
+    {
+      "index": 3,
+      "display": "e376dcbfe7e5428f1736630510ba25bf920fd54094586103d6b3b164f0949d30",
+      "reference": "e376dcbfe7e5428f1736630510ba25bf920fd54094586103d6b3b164f0949d30"
+    },
+    {
+      "index": 4,
+      "display": "49a11136a6d1c83e23a1357102aac9e48253fcfa19edb31286bb8f7a85d41e2c",
+      "reference": "49a11136a6d1c83e23a1357102aac9e48253fcfa19edb31286bb8f7a85d41e2c"
+    },
+    {
+      "index": 5,
+      "display": "764ee622bcbb43b2e049d469aff783fd15bcf7d8fc4eaadd4ec7691569c1c726",
+      "reference": "764ee622bcbb43b2e049d469aff783fd15bcf7d8fc4eaadd4ec7691569c1c726"
+    },
+    {
+      "index": 6,
+      "display": "fc7ba92adc27e4b3fdf34ca1219d552dc11b17a61f6dd57d766adcd5a2ea453a",
+      "reference": "fc7ba92adc27e4b3fdf34ca1219d552dc11b17a61f6dd57d766adcd5a2ea453a"
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "schema": "entis.codec.input-census.v1",
+  "scope": "original-data1-only",
+  "inputs": [
+    {
+      "file": "data1.noa",
+      "bytes": 278776268,
+      "sha256": "8956763db9c6e1559d5c19d376c6b6960bf3a629dace4ace90a39e474d88975b"
+    }
+  ],
+  "media": {
+    "eri": 449
+  },
+  "variants": {
+    "eri": [
+      {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 1,
+        "bits": 24,
+        "blocking_degree": 4,
+        "sampling": 0,
+        "inputs": 31
+      },
+      {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 1,
+        "bits": 24,
+        "blocking_degree": 5,
+        "sampling": 0,
+        "inputs": 346
+      },
+      {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 2,
+        "bits": 8,
+        "blocking_degree": 4,
+        "sampling": 0,
+        "inputs": 3
+      },
+      {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 2,
+        "bits": 8,
+        "blocking_degree": 5,
+        "sampling": 0,
+        "inputs": 17
+      },
+      {
+        "version": 131328,
+        "transformation": 50462720,
+        "architecture": 4294967295,
+        "format": 67108865,
+        "bits": 32,
+        "blocking_degree": 4,
+        "sampling": 0,
+        "inputs": 52
+      }
+    ],
+    "mio": []
+  },
+  "metadata_gaps": [],
+  "full_media_parity": false
+}

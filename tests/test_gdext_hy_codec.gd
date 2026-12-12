@@ -50,5 +50,61 @@ func _initialize() -> void:
 	assert(int(ecodec.call("is_entis_magic", entis_hdr)) == 1, "Entis magic check failed")
 	print("[PASS] GDExtension UrgalEntisCodec co-registered & magic verified")
 
+	if not _check_manifests(codec, ecodec):
+		push_error("Generated HyPack/NOA manifest mismatch")
+		quit(1)
+		return
+	print("[PASS] GDExtension synthetic archive manifests")
 	print("[ALL PASS] Urgal GDExtension Live Test!")
 	quit(0)
+
+
+func _check_manifests(hy: Object, entis: Object) -> bool:
+	# Use the actual extension API and independent archive headers. Listing is
+	# enough to exercise locale lookup; no original game content is required.
+	var base := OS.get_cache_dir().path_join("urgal-manifest-%d-%d" % [OS.get_process_id(), Time.get_ticks_usec()])
+	var pak := FileAccess.open(base + ".pak", FileAccess.WRITE)
+	if pak == null:
+		return false
+	pak.store_string("HyPack")
+	pak.store_16(3)
+	pak.store_32(3)
+	pak.store_32(1)
+	pak.store_string("abc")
+	var record := "entry".to_ascii_buffer()
+	record.resize(48)
+	record.encode_u32(28, 3)
+	record.encode_u32(32, 3)
+	record[36] = 3
+	record[37] = 1
+	record.encode_u16(38, 65535)
+	pak.store_buffer(record)
+	pak.store_16(0)
+	pak.close()
+	var actual_hy: String = hy.call("hypack_list_tsv", base + ".pak")
+	DirAccess.remove_absolute(base + ".pak")
+	if actual_hy != "entry\t16\t3\t3\t3\t1\t65535\n":
+		return false
+
+	var noa := FileAccess.open(base + ".noa", FileAccess.WRITE)
+	if noa == null:
+		return false
+	var header := "456e7469731a0000".hex_decode()
+	header.resize(64)
+	noa.store_buffer(header)
+	noa.store_string("DirEntry")
+	var entries := PackedByteArray()
+	entries.resize(52)
+	entries.encode_u32(0, 1)
+	entries.encode_u64(4, 0x100000001)
+	entries.encode_u32(12, 0xffffffff)
+	entries.encode_u32(16, 5)
+	entries.encode_u64(20, 0x200000002)
+	entries.encode_u32(44, 4)
+	entries.encode_u32(48, 0x00636261) # "abc" + NUL
+	noa.store_64(entries.size())
+	noa.store_buffer(entries)
+	noa.close()
+	var actual_noa: String = entis.call("noa_list_tsv", base + ".noa")
+	DirAccess.remove_absolute(base + ".noa")
+	return actual_noa == "abc\t8589934594\t4294967297\t4294967295\t5\n"

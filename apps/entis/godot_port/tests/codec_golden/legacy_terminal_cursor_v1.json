@@ -1,0 +1,44 @@
+{
+  "iterations": [
+    {
+      "step": 2512,
+      "current_index": 2512,
+      "reported_frame_count": 2521
+    },
+    {
+      "step": 2513,
+      "current_index": 2513,
+      "reported_frame_count": 2521
+    },
+    {
+      "step": 2514,
+      "current_index": 2514,
+      "reported_frame_count": 2521
+    },
+    {
+      "step": 2515,
+      "current_index": 2515,
+      "reported_frame_count": 2521
+    },
+    {
+      "step": 2516,
+      "current_index": 2516,
+      "reported_frame_count": 2521
+    },
+    {
+      "step": 2517,
+      "current_index": 2517,
+      "reported_frame_count": 2521
+    },
+    {
+      "step": 2518,
+      "current_index": 2518,
+      "reported_frame_count": 2521
+    },
+    {
+      "step": 2519,
+      "current_index": 2520,
+      "reported_frame_count": 2521
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Asset-free native integration of both real Linux GDExtensions.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+cd "$root"
+godot="$(realpath -- "$(command -v -- "${1:-godot}")")"
+unset LD_PRELOAD URGAL_SR_DIR KOGADO_SR_DIR YOSUGA_GAME_DIR
+run="$(mktemp -d -- "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/urgal-coload.XXXXXXXX")"
+extensions="$root/.godot/extension_list.cfg"
+configure_tests=0
+cleanup() {
+    if ((configure_tests)); then
+        if [[ -f "$run/original-extensions" ]]; then
+            cp "$run/original-extensions" "$extensions"
+        else
+            rm -f -- "$extensions"
+        fi
+    fi
+    rm -rf -- "$run"
+}
+trap cleanup EXIT
+export HOME="$run/home" XDG_DATA_HOME="$run/data" XDG_CACHE_HOME="$run/cache" XDG_CONFIG_HOME="$run/config"
+mkdir -p "$HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME"
+bash tools/asset_free_ci_guard.sh
+codec=apps/entis/godot_port/tools/bin/linux/libyzk_codec.so
+exported="$(nm -D --defined-only --format=posix "$codec" | awk '{print $1}')"
+if [[ "$exported" != yzk_codec_init ]]; then
+    echo 'Entis GDExtension exports more than its entry point; the two C++ runtimes may collide.' >&2
+    exit 1
+fi
+python3 tools/prepare_entis_player.py --linux-codec
+python3 tools/prepare_entis_player.py --linux-codec --check
+if [[ ! -f .godot/global_script_class_cache.cfg || ! -e native/bin/linux/liburgal_native.so ]]; then
+    timeout --kill-after=5s 120 "$godot" --headless --audio-driver Dummy --editor --path "$root" --quit
+fi
+if [[ ! -e native/bin/linux/liburgal_native.so ]]; then
+    bash native/build_linux.sh
+fi
+[[ ! -f "$extensions" ]] || cp "$extensions" "$run/original-extensions"
+configure_tests=1
+urgal=res://urgal.gdextension
+entis=res://engines/entis_gls/generated/tools/yzk_codec.gdextension
+for first in "$entis" "$urgal"; do
+    other="$urgal"
+    [[ "$first" != "$urgal" ]] || other="$entis"
+    printf '%s\n' "$first" "$other" > "$extensions"
+    for suite in test_gdext_hy_codec test_entis_hosted_player; do
+        log="$run/$suite.log"
+        if ! timeout --kill-after=5s 60 "$godot" --headless --audio-driver Dummy --path "$root"             --script "res://tests/$suite.gd" >"$log" 2>&1 ||
+            grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' "$log"; then
+            cat "$log" >&2
+            exit 1
+        fi
+        cat "$log"
+    done
+    echo "PASS codec co-load: first=$first"
+done

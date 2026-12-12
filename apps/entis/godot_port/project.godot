@@ -1,0 +1,31 @@
+; Engine configuration file.
+; Linux-first Cotopha/EntisGLS port with the ADV player as the application entry.
+
+config_version=5
+
+[application]
+
+config/name="EntisGLS Godot Runtime"
+config/icon="res://platform/android/art/entis_icon.svg"
+run/main_scene="res://scenes/adv_player.tscn"
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=800
+window/size/window_width_override=1280
+window/size/window_height_override=800
+window/handheld/orientation=0
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+
+[input_devices]
+
+pointing/emulate_mouse_from_touch=true
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+textures/default_filters/use_nearest_mipmap_filter=false
+textures/vram_compression/import_etc2_astc=true

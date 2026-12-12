@@ -1,11 +1,11 @@
 #include "hy_codec.hpp"
+#include "../../include/urgal_manifest.hpp"
 #include "../../include/urgal_codec_api.h"
 
 #include <algorithm>
 #include <array>
 #include <cstring>
 #include <fstream>
-#include <sstream>
 
 namespace urgal::hy {
 
@@ -730,13 +730,18 @@ std::vector<uint8_t> HyPackArchive::read_file(const std::string& name, bool veri
 }
 
 std::string HyPackArchive::to_tsv_manifest() const {
-    std::ostringstream oss;
+    std::string output;
     for (const auto& e : entries_) {
-        oss << e.name << '\t' << e.offset << '\t' << e.usize << '\t'
-            << e.psize << '\t' << static_cast<int>(e.comp_type) << '\t'
-            << static_cast<int>(e.crc_flag) << '\t' << e.crc16 << '\n';
+        output.append(e.name);
+        append_tsv_uint(output, e.offset);
+        append_tsv_uint(output, e.usize);
+        append_tsv_uint(output, e.psize);
+        append_tsv_uint(output, e.comp_type);
+        append_tsv_uint(output, e.crc_flag);
+        append_tsv_uint(output, e.crc16);
+        output.push_back('\n');
     }
-    return oss.str();
+    return output;
 }
 
 } // namespace urgal::hy

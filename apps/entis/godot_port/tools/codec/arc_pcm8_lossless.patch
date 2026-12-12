@@ -1,0 +1,64 @@
+--- a/dec/entis/audio/lossless.cc
++++ b/dec/entis/audio/lossless.cc
+@@ -30 +30 @@
+-    common::BaseDecoder &decoder)
++    common::HuffmanDecoder &decoder)
+@@ -32 +32,29 @@
+-    throw err::NotSupportedError("PCM8 is not supported");
++    const size_t frames = chunk.sample_count;
++    const size_t channels = header.channel_count;
++    constexpr size_t max_pcm8_bytes = 128U * 1024U * 1024U;
++    if (channels < 1 || channels > 2 || frames > max_pcm8_bytes / channels)
++        throw err::CorruptDataError("Lossless PCM8 is outside supported bounds");
++    if (chunk.initial)
++        decoder.reset();
++    if (!frames)
++        return {};
++    const size_t size = frames * channels;
++    bstr deltas(size);
++    decoder.set_input(chunk.data);
++    if (decoder.decode_counted(deltas.get<u8>(), size) != size)
++        throw err::CorruptDataError("Incomplete lossless PCM8 Huffman chunk");
++
++    // Entis stores one plane per channel. Each plane is a first-order
++    // difference of unsigned PCM8, with modulo-256 reconstruction and a
++    // fresh predictor for each SoundStm, independent of Huffman table carry.
++    bstr output(size);
++    for (size_t channel = 0; channel < channels; ++channel)
++    {
++        u8 sample = 0;
++        for (size_t frame = 0; frame < frames; ++frame)
++        {
++            sample = static_cast<u8>(sample + deltas[channel * frames + frame]);
++            output[frame * channels + channel] = sample;
++        }
++    }
++    return output;
+--- a/dec/entis/common/huffman_decoder.h
++++ b/dec/entis/common/huffman_decoder.h
+@@ -38,0 +39 @@
++        size_t decode_counted(u8 *output, const size_t output_size);
+--- a/dec/entis/common/huffman_decoder.cc
++++ b/dec/entis/common/huffman_decoder.cc
+@@ -73 +73 @@
+-    if (code == -1)
++    if (code == 0 || code == HuffmanFlags::Escape)
+@@ -104,0 +105,5 @@
++    (void)decode_counted(output, output_size);
++}
++
++size_t HuffmanDecoder::decode_counted(u8 *output, const size_t output_size)
++{
+@@ -134 +139,6 @@
+-                break;
++            {
++                // The final zero symbol isn't a complete run without its
++                // length. Existing void callers still ignore this count.
++                p->last_huffman_tree = tree;
++                return static_cast<size_t>(output_ptr - output - 1);
++            }
+@@ -138 +148 @@
+-                if (output_ptr + size > output_end)
++                if (size > output_end - output_ptr)
+@@ -147,0 +158 @@
++    return static_cast<size_t>(output_ptr - output);

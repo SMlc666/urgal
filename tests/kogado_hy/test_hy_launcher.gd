@@ -1,0 +1,134 @@
+extends SceneTree
+
+## End-to-end launcher handoff. Without a private SR directory create tiny
+## synthetic packs, never requiring or storing the original game's assets.
+const LAUNCHER := preload("res://scenes/urgal_main.tscn")
+var failures := 0
+var extra_input := 0
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _check(ok: bool, message: String) -> void:
+	if not ok:
+		push_error(message)
+		failures += 1
+
+
+func _write_pack(path: String, entry: String, content: PackedByteArray) -> void:
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string("HyPack")
+	f.store_16(3)
+	f.store_32(content.size())
+	f.store_32(1)
+	f.store_buffer(content)
+	var record := entry.to_ascii_buffer()
+	record.resize(48)
+	record.encode_u32(28, content.size())
+	record.encode_u32(32, content.size())
+	f.store_buffer(record)
+	f.store_16(0)
+	f.close()
+
+
+func _make_fixture(path: String) -> void:
+	DirAccess.make_dir_recursive_absolute(path)
+	var img := Image.create(640, 480, false, Image.FORMAT_RGBA8)
+	img.fill(Color.CORNFLOWER_BLUE)
+	_write_pack(path.path_join("SR.pak"), "TitleBack", img.save_png_to_buffer())
+	# One function "main", containing only HALT. Resolve through the
+	# documented alias fallback so the fixture needs no external scene index.
+	var data := "SR01".to_ascii_buffer()
+	data.resize(52)
+	data.encode_u32(8, 1)
+	data.encode_u32(28, 52)
+	data.encode_u32(32, 19)
+	data.encode_u32(36, 1)
+	data.encode_u32(40, 71)
+	data.resize(64)
+	data.encode_u32(52, 19)
+	data.encode_u16(56, 5)
+	data.encode_u32(60, 2)
+	data.append_array("main".to_ascii_buffer())
+	data.append_array(PackedByteArray([0, 0x0f, 0]))
+	_write_pack(path.path_join("Script.pak"), "a01", data)
+
+
+func _click(fb: UrgalFramebuffer, pos: Vector2) -> void:
+	var rect := fb.get_global_rect()
+	var scale_factor := minf(rect.size.x / 640.0, rect.size.y / 480.0)
+	var mouse := InputEventMouseButton.new()
+	mouse.button_index = MOUSE_BUTTON_LEFT
+	mouse.pressed = true
+	mouse.position = rect.get_center() + (pos - Vector2(320, 240)) * scale_factor
+	root.push_input(mouse, true)
+	mouse = mouse.duplicate() as InputEventMouseButton
+	mouse.pressed = false
+	root.push_input(mouse, true)
+
+
+func _run() -> void:
+	var host := LAUNCHER.instantiate() as UrgalLauncher
+	root.add_child(host)
+	var fixture := OS.get_cache_dir().path_join("urgal_launcher_%d" % OS.get_process_id())
+	_make_fixture(fixture)
+	var result := host.boot_game_dir(fixture)
+	var p := host.active_player as KogadoHyMainPlayer
+	_check(result.ok and p != null, "Synthetic Hy packs did not produce a player")
+	if p != null:
+		_check(host.active_engine == p.engine and host.vfs == p.vfs and host.input_bus == p.input_bus \
+			and host.audio_clock == p.clock and host.save_sandbox == p.saves, "Launcher must use player's services")
+		_check(not host.get_node("VBox").visible and not host.compositor.visible, "Launcher obscures player")
+		_check(p.saves.get_game_dir() == "user://urgal_launcher_saves/symphonic_rain", "Standalone saves must stay separate")
+		_check(p.framebuffer.surface.image.get_pixel(0, 0).to_rgba32() == Color.CORNFLOWER_BLUE.to_rgba32(), "Title not drawn")
+		p.clock.enable_manual_mode()
+		host._process(0.025)
+		p._process(0.025)
+		_check(is_equal_approx(p.clock.get_time_sec(), 0.025), "Clock must tick exactly once")
+		host.input_bus.action_triggered.connect(func(_a, _b, _c): extra_input += 1)
+		var key := InputEventKey.new()
+		key.keycode = KEY_ENTER
+		key.pressed = true
+		host._unhandled_input(key)
+		_check(extra_input == 0, "Input double-dispatched")
+		_write_pack(fixture.path_join("Script.pak"), "a01", PackedByteArray([0]))
+		var rejected := host.boot_game_dir(fixture)
+		_check(not rejected.ok and host.active_player == p and host.active_engine == p.engine and p.engine.is_booted,
+			"Corrupt game must not replace a running player")
+		var previous := p.engine
+		host.stop_game()
+		_check(not previous.is_booted and not is_instance_valid(p) and host.active_engine == null \
+			and host.get_node("VBox").visible, "Teardown must release the player and restore the chooser")
+	for file in ["SR.pak", "Script.pak"]:
+		DirAccess.remove_absolute(fixture.path_join(file))
+	DirAccess.remove_absolute(fixture)
+
+	var sr := OS.get_environment("URGAL_SR_DIR")
+	if sr.is_empty():
+		sr = OS.get_environment("KOGADO_SR_DIR")
+	if not sr.is_empty():
+		for cycle in range(2):
+			var live := host.boot_game_dir(sr)
+			p = host.active_player as KogadoHyMainPlayer
+			_check(live.ok and p != null, "Real Hy title boot failed")
+			if p != null:
+				await process_frame
+				_check(p.engine.game_dir == sr.rstrip("/") and p.app_state == KogadoHyMainPlayer.AppState.TITLE, "Wrong title selection")
+				_click(p.framebuffer, Vector2(80, 48))
+				_check(p.title_modal == "side", "Title input did not reach player")
+				_click(p.framebuffer, Vector2(300, 225))
+				_check(p.app_state == KogadoHyMainPlayer.AppState.AVG and p.avg_current_script == "scr0001" \
+					and p.engine.vm.dialogue_log.size() == 1 and not p.engine.vm.message_buffer.is_empty(), "Expected first Da Capo dialogue")
+				print("[Urgal] Live launcher: first dialogue count=", p.engine.vm.dialogue_log.size())
+				host.stop_game()
+				_check(not is_instance_valid(p) and host.active_player == null and host.active_engine == null,
+					"Live handoff %d left a player attached" % cycle)
+		# The audio thread retires stopped WAV playback asynchronously.
+		var deadline := Time.get_ticks_msec() + 250
+		while Time.get_ticks_msec() < deadline:
+			await process_frame
+	host.free()
+	print("[Urgal] Launcher/Hy handoff failures=", failures)
+	quit(1 if failures > 0 else 0)

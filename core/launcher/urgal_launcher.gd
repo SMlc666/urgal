@@ -5,6 +5,8 @@ extends Control
 ## Registers all engine plugins, auto-detects a game directory, binds Core Layer 0+2
 ## services, and boots the matched engine.
 
+const HY_SCENE := preload("res://scenes/main.tscn")
+
 var registry: UrgalEngineRegistry = UrgalEngineRegistry.new()
 var vfs: UrgalVFS = UrgalVFS.new()
 var audio_clock: UrgalSampleAudioClock = UrgalSampleAudioClock.new()
@@ -12,6 +14,7 @@ var input_bus: UrgalInputBus = UrgalInputBus.new()
 var save_sandbox: UrgalSaveSandbox = UrgalSaveSandbox.new()
 var compositor: UrgalLayerCompositor = null
 var active_engine: UrgalEngine = null
+var active_player: Control = null
 
 @onready var status_label: Label = $VBox/StatusLabel
 
@@ -25,7 +28,11 @@ func _ready() -> void:
 
 	var cli_dir := _parse_cli_game_dir()
 	if cli_dir != "":
-		boot_game_dir(cli_dir)
+		var result := boot_game_dir(cli_dir)
+		if not result.ok:
+			push_error(result.message)
+			if DisplayServer.get_name() == "headless":
+				get_tree().quit(1)
 	elif status_label != null:
 		status_label.text = "Urgal Multi-Engine Runtime Ready | Registered Engines: %s\nPass -- --game-dir=/path/to/game to launch." % ", ".join(registry.list_engine_ids())
 
@@ -38,30 +45,107 @@ func register_builtin_engines() -> void:
 func boot_game_dir(game_dir: String) -> Dictionary:
 	var det := registry.detect_game(game_dir)
 	if not bool(det.get("matched", false)):
-		if status_label != null:
-			status_label.text = "No matching engine found for: " + game_dir
-		return {"ok": false, "detection": det}
+		return _boot_failure(det, ERR_FILE_UNRECOGNIZED, "No matching engine found.")
 
 	var eid := String(det["engine_id"])
-	var eng := registry.create_engine(eid)
-	save_sandbox.configure(String(det["game_id"]))
-	eng.bind_core(vfs, audio_clock, compositor, input_bus, save_sandbox)
-	var err := eng.boot(game_dir)
-	if err != OK:
-		return {"ok": false, "error": err, "detection": det}
+	if eid == "kogado_hy":
+		return _boot_hy(game_dir, det)
 
+	var eng := registry.create_engine(eid)
+	var next_saves := UrgalSaveSandbox.new()
+	next_saves.configure(String(det["game_id"]))
+	eng.bind_core(UrgalVFS.new(), UrgalSampleAudioClock.new(), compositor, UrgalInputBus.new(), next_saves)
+	var err := eng.boot(game_dir)
+	var player: Control = null
+	if err == OK and eng.has_method("attach_player"):
+		err = eng.call("attach_player", self)
+		if err == OK:
+			player = eng.call("get_player") as Control
+			if player == null:
+				err = ERR_CANT_CREATE
+	if err != OK:
+		eng.shutdown()
+		return _boot_failure(det, err, "Could not start %s: %s" % [eid, error_string(err)])
+	return _activate(eng, player, det)
+
+
+func _boot_hy(game_dir: String, det: Dictionary) -> Dictionary:
+	# Detection alone does not mean an arbitrary HyPack title is playable.
+	if det["game_id"] != "symphonic_rain":
+		return _boot_failure(det, ERR_UNAVAILABLE, "No player for this HyPack profile.")
+	# Do not boot a second registry instance. The shared scene owns its engine,
+	# signals, renderers and Godot input. Its embedded _ready does not auto-boot.
+	var player := HY_SCENE.instantiate() as KogadoHyMainPlayer
+	add_child(player)
+	player.saves.configure(String(det["game_id"]), "user://urgal_launcher_saves")
+	var err := player.boot_game(game_dir)
+	if err == OK and (player.engine.vm == null or player.engine.vm.functions.is_empty() \
+			or player.surface_renderer.load_surface(HyOriginalLayout.TITLE_BG) == null):
+		err = ERR_FILE_CORRUPT
+	if err != OK:
+		player.engine.shutdown()
+		player.free()
+		return _boot_failure(det, err, "Could not load the Hy title or entry script.")
+	return _activate(player.engine, player, det)
+
+
+func _boot_failure(det: Dictionary, err: Error, message: String) -> Dictionary:
+	if active_engine == null:
+		status_label.text = message
+	return {"ok": false, "error": err, "detection": det, "message": message}
+
+
+func _activate(eng: UrgalEngine, player: Control, det: Dictionary) -> Dictionary:
+	# Only replace a running session after its successor has actually booted.
+	stop_game()
 	active_engine = eng
-	if status_label != null:
-		status_label.text = "Running [%s] %s (%s)" % [eid, String(det["title"]), game_dir]
-	return {"ok": true, "engine_id": eid, "detection": det, "status": eng.get_runtime_status()}
+	active_player = player
+	vfs = eng.vfs
+	input_bus = eng.input_bus
+	audio_clock = eng.audio_clock
+	save_sandbox = eng.save_sandbox
+	$VBox.visible = player == null
+	compositor.visible = player == null
+	var status := eng.get_runtime_status()
+	var phase := "Starting" if player != null else "Detected"
+	if player is KogadoHyMainPlayer or bool(status.get("running", false)):
+		phase = "Running"
+	status_label.text = "%s [%s] %s" % [phase, det["engine_id"], det["title"]]
+	print("[Urgal] ", status_label.text)
+	return {"ok": true, "engine_id": det["engine_id"], "detection": det, "status": status}
+
+
+func stop_game() -> void:
+	if active_engine == null:
+		return
+	if active_player is KogadoHyMainPlayer:
+		var hy := active_player as KogadoHyMainPlayer
+		hy.stop_opening_mpeg()
+		hy.audio_mgr.stop_all()
+		hy.free()
+	# Other hosted adapters own their player teardown.
+	active_engine.shutdown()
+	active_engine = null
+	active_player = null
+	vfs.clear()
+	audio_clock.stop()
+	$VBox.show()
+	compositor.show()
+	status_label.text = "Urgal Multi-Engine Runtime Ready"
 
 
 func _process(delta: float) -> void:
+	# Hy's node drives its VM/Musicu; its engine.tick only drives the shared
+	# sample clock. Do not manually call the node's _process a second time.
+	if active_player != null and not active_player is KogadoHyMainPlayer:
+		return
 	if active_engine != null and active_engine.is_booted:
 		active_engine.tick(delta)
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if active_player != null:
+		return
 	if active_engine != null and active_engine.is_booted:
 		var ev := input_bus.dispatch_event(event)
 		if ev["type"] != "none":

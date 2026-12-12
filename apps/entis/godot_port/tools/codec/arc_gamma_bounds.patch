@@ -1,0 +1,148 @@
+diff --git a/dec/entis/common/gamma_decoder.cc b/dec/entis/common/gamma_decoder.cc
+index 1f03c1f..689f940 100644
+--- a/dec/entis/common/gamma_decoder.cc
++++ b/dec/entis/common/gamma_decoder.cc
+@@ -20,0 +21 @@
++#include "entis_gamma.h"
+@@ -26,0 +28,10 @@ using namespace au::dec::entis::common;
++static bool read_gamma(io::BaseBitStream &bits, size_t limit, std::uint32_t &value)
++{
++    const auto capped = std::min<size_t>(limit, INT32_MAX);
++    return yzk::read_entis_gamma([&](std::uint32_t &bit) {
++        if (!bits.left()) return false;
++        bit = bits.read(1);
++        return true;
++    }, static_cast<std::uint32_t>(capped), value);
++}
++
+@@ -29,17 +40,2 @@ int common::get_gamma_code(io::BaseBitStream &bit_stream)
+-    if (!bit_stream.left())
+-        return 0;
+-    if (!bit_stream.read(1))
+-        return 1;
+-    auto base = 2;
+-    auto code = 0;
+-    while (true)
+-    {
+-        if (!bit_stream.left())
+-            return 0;
+-        code = (code << 1) | bit_stream.read(1);
+-        if (!bit_stream.left())
+-            return 0;
+-        if (!bit_stream.read(1))
+-            return code + base;
+-        base <<= 1;
+-    }
++    std::uint32_t code = 0;
++    return read_gamma(bit_stream, INT32_MAX, code) ? static_cast<int>(code) : 0;
+@@ -51,0 +48,2 @@ struct GammaDecoder::Priv final
++    size_t stream_limit;
++    size_t remaining;
+@@ -62,0 +61,5 @@ GammaDecoder::~GammaDecoder()
++void GammaDecoder::set_stream_limit(size_t sample_count)
++{
++    p->stream_limit = sample_count;
++}
++
+@@ -66,2 +69,3 @@ void GammaDecoder::reset()
+-        throw std::logic_error("Trying to reset with unitialized input");
+-
++        throw std::logic_error("Trying to reset with uninitialized input");
++    if (!p->stream_limit || p->remaining || !bit_stream->left())
++        throw err::CorruptDataError("Incomplete ERI Gamma stream");
+@@ -68,0 +73 @@ void GammaDecoder::reset()
++    p->remaining = p->stream_limit;
+@@ -75,6 +80,4 @@ void GammaDecoder::decode(u8 *output, size_t output_size)
+-        throw std::logic_error("Trying to decode with unitialized input");
+-
+-    auto output_ptr = output;
+-    auto output_end = output + output_size;
+-
+-    if (!p->available_size)
++        throw std::logic_error("Trying to decode with uninitialized input");
++    if (output_size > p->remaining)
++        throw err::CorruptDataError("ERI Gamma output exceeds its stream");
++    while (output_size)
+@@ -82 +84,0 @@ void GammaDecoder::decode(u8 *output, size_t output_size)
+-        p->available_size = get_gamma_code(*bit_stream);
+@@ -84,10 +85,0 @@ void GammaDecoder::decode(u8 *output, size_t output_size)
+-            return;
+-    }
+-
+-    while (output_ptr < output_end)
+-    {
+-        unsigned int size = std::min(p->available_size, output_size);
+-        p->available_size -= size;
+-        output_size -= size;
+-
+-        if (!p->zero_flag)
+@@ -95,2 +87,4 @@ void GammaDecoder::decode(u8 *output, size_t output_size)
+-            while (size--)
+-                *output_ptr++ = 0;
++            std::uint32_t run = 0;
++            if (!read_gamma(*bit_stream, p->remaining, run))
++                throw err::CorruptDataError("Invalid ERI Gamma run");
++            p->available_size = run;
+@@ -97,0 +92,3 @@ void GammaDecoder::decode(u8 *output, size_t output_size)
++        const size_t count = std::min(p->available_size, output_size);
++        if (!p->zero_flag)
++            std::fill_n(output, count, u8{});
+@@ -99,2 +96 @@ void GammaDecoder::decode(u8 *output, size_t output_size)
+-        {
+-            while (size--)
++            for (size_t i = 0; i < count; ++i)
+@@ -102,8 +98,7 @@ void GammaDecoder::decode(u8 *output, size_t output_size)
+-                auto sign = bit_stream->read(1) ? 0xFF : 0;
+-                auto code = get_gamma_code(*bit_stream);
+-                if (!code)
+-                    return;
+-                if (output_ptr >= output_end)
+-                    throw err::BadDataOffsetError();
+-                u8 out = (code ^ sign) - sign;
+-                *output_ptr++ = out;
++                if (!bit_stream->left())
++                    throw err::CorruptDataError("Truncated ERI Gamma sign");
++                const bool negative = bit_stream->read(1) != 0;
++                std::uint32_t magnitude = 0;
++                if (!read_gamma(*bit_stream, negative ? 128 : 127, magnitude))
++                    throw err::CorruptDataError("Invalid ERI Gamma magnitude");
++                output[i] = static_cast<u8>(negative ? 0U - magnitude : magnitude);
+@@ -111,9 +106,4 @@ void GammaDecoder::decode(u8 *output, size_t output_size)
+-        }
+-        if (!output_size)
+-        {
+-            if (!p->available_size)
+-                p->zero_flag ^= 1;
+-            return;
+-        }
+-        p->zero_flag ^= 1;
+-        p->available_size = get_gamma_code(*bit_stream);
++        output += count;
++        output_size -= count;
++        p->remaining -= count;
++        p->available_size -= count;
+@@ -121 +111 @@ void GammaDecoder::decode(u8 *output, size_t output_size)
+-            return;
++            p->zero_flag ^= 1;
+diff --git a/dec/entis/common/gamma_decoder.h b/dec/entis/common/gamma_decoder.h
+index bcb6ec2..45c97d7 100644
+--- a/dec/entis/common/gamma_decoder.h
++++ b/dec/entis/common/gamma_decoder.h
+@@ -35,0 +36 @@ namespace common {
++        void set_stream_limit(size_t sample_count);
+diff --git a/dec/entis/image/lossless.cc b/dec/entis/image/lossless.cc
+index d9f9488..cfcd4b4 100644
+--- a/dec/entis/image/lossless.cc
++++ b/dec/entis/image/lossless.cc
+@@ -398,2 +398,9 @@ bstr image::decode_lossless_pixel_data(
+-        if (ctx.encode_type & 0x01)
+-            decoder.reset();
++        const bool shared_stream = (ctx.encode_type & 0x01) != 0;
++        // The outer ERI preflight bounds padded samples and block scratch.
++        // Operation-table mode has one stream per image; the ordinary
++        // interleaved mode starts a new stream at each block.
++        auto &gamma = static_cast<common::GammaDecoder &>(decoder);
++        gamma.set_stream_limit(static_cast<size_t>(ctx.block_samples)
++            * (shared_stream ? static_cast<size_t>(ctx.width_blocks) * ctx.height_blocks : 1));
++        if (shared_stream)
++            gamma.reset();

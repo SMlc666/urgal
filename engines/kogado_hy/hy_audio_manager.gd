@@ -375,6 +375,8 @@ func play_adp1_bgm(adp_bytes: PackedByteArray, loop: bool = true) -> AudioStream
 
 
 func stop_bgm() -> void:
+	# A deferred desktop decode must not resurrect a stopped track.
+	_async_generation += 1
 	if bgm_player != null:
 		bgm_player.stop()
 
