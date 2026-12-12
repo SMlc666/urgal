@@ -256,8 +256,14 @@ the previous track and indexes `59066C`: 29, 1 through 17, 30. The ID feeds
 `417670 → 4173B4` and the `Track%02d.bgm` format at `5818B3` directly.
 `451D4C` distinguishes a changed selection while playing from idle selection.
 Tests exercise all rows with a mixer spy and decode original tracks 04, 05,
-30 and 29 through the title entry in private Slice D. This does not establish
-list geometry, native polling timing, or end-of-track repeat behavior.
+30 and 29 through the title entry in private Slice D.
+
+`4513C0` passes loop=false. At end of playback `451D4C` uses the then-current
+mode: 0 stops, 1 advances modulo 19 before playing, 2 plays the same row.
+Only the Music menu subscribes to the matching playback completion; a stop
+or replacement invalidates the request. The private test seeks near the end
+of original Track30 and Track29 to exercise actual Godot EOF notifications.
+It does not establish list geometry, native polling timing or sample gaps.
 
 ### Script-owned BGM gain
 
