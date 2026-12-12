@@ -331,6 +331,24 @@ static func parse_slot(codec: Object, blob: PackedByteArray) -> Dictionary:
 		return {"ok": false}
 	if base < 0 or depth < base or depth > STACK_LIMIT or count < 0 or count > FRAME_LIMIT:
 		return {"ok": false}
+	var choices := PackedStringArray()
+	if raw[0] == ResumeKind.CHOICE:
+		# 4BFA30 writes a 24-bit compressed length. range_decode otherwise
+		# supplies zeros after EOF and can return a full-size truncated slot.
+		var n := blob.size()
+		if (blob[n - 3] << 16 | blob[n - 2] << 8 | blob[n - 1]) != n - 4 or raw[0xDB1] > 1:
+			return {"ok": false}
+		# 406940 / 435684: four independent, NUL-terminated CP932 rows.
+		for i in range(4):
+			var start := 0xE75C + 53 * i
+			var row := raw.slice(start, start + 53)
+			var end := row.find(0)
+			if end < 0:
+				return {"ok": false}
+			var decoded := UrgalCp932Decoder.decode_to_utf8(row.slice(0, end))
+			if not decoded.ok:
+				return {"ok": false}
+			choices.append(decoded.text)
 	var nonzero_flags := {}
 	for i in range(512):
 		if raw[1 + (i >> 3)] & (1 << (i & 7)):
@@ -367,6 +385,7 @@ static func parse_slot(codec: Object, blob: PackedByteArray) -> Dictionary:
 		channels[key] = Vector2i(raw.decode_s32(offset), raw.decode_s32(offset + 4))
 	return {
 		"ok": true, "channels": channels,
+		"choices": choices,
 		"resume_kind": raw[0], "pending_result": raw[0xDB1] != 0,
 		"raw_size": raw.size(),
 		"compressed_size": blob.size() - 4,

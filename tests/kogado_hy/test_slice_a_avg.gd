@@ -83,9 +83,13 @@ func _initialize() -> void:
 	assert(vm.pending_chars == [2, -1, 1], "FUN_004276d8 Left-shift mismatch: %s" % str(vm.pending_chars))
 	vm.active_choices = PackedStringArray(["選択肢A", "選択肢B", "選択肢C"])
 	vm.waiting_choice = true
+	vm.waiting_click = true # hold dispatch so we can observe the pushed answer
+	var before_stack := vm.stack.duplicate()
+	var before_reg := vm.ret_reg
+	before_stack.append(1)
 	player._render_current_state()
-	var c_hit := player.handle_logical_click(Vector2i(100, 194 + 23), MOUSE_BUTTON_LEFT) # row 1 -> 選択肢B
-	assert(c_hit == "choice_1" and not vm.waiting_choice and vm.ret_reg == 1, "SelWin choice click mismatch: " + c_hit)
+	var c_hit := player.handle_logical_click(Vector2i(100, 194 + 24), MOUSE_BUTTON_LEFT) # row 1 -> 選択肢B
+	assert(c_hit == "choice_1" and not vm.waiting_choice and vm.stack == before_stack and vm.ret_reg == before_reg, "SelWin choice click mismatch: " + c_hit)
 	print("[PASS] 6. FUN_004276d8 3-slot auto-shift & SelWin (50,180) choice pixel hit-test OK")
 
 	player.queue_free()

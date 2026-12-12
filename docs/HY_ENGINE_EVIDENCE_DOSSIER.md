@@ -181,8 +181,11 @@ rebuild a choice or a map respectively; type 4 resumes with an already
 available rhythm result, not in-song progress. +0xDB1 is a pending
 answer flag, cleared when the original submits exactly one answer.
 
-Only the ordinary native type is imported directly today. Other native
-types are detected and refused without replacing the active VM. Urgal's
-digest-bound companion can still restore its own serialized selection.
-This is not a claim of native cross-executable choice, map, or rhythm
-save compatibility.
+The ordinary native click wait and a validated type-2 pending choice
+can be reconstructed. Choice strings are read from the original CP932
+row table without collapsing authored indexes; selection pushes exactly
+one raw index for the next script instruction. Unsupported map/rhythm
+types and inconsistent snapshots still leave the active VM unchanged.
+Urgal's digest-bound companion still restores its own saved selection.
+This is verified with synthetic native snapshots and real script branches,
+not a claim of full cross-executable save compatibility.

@@ -64,7 +64,8 @@ const SEL_WIN_POS := Vector2i(50, 180)
 const SEL_WIN_RES := "SR/SelWindow"
 const SEL_CUR_RES := "SR/SelCursor"
 const SEL_TEXT_RECT := Rect2i(60, 194, 520, 92)
-const SEL_ROW_HEIGHT := 23
+const SEL_ROW_HEIGHT := 24 # 433224: cursor offset 14 + index * 24
+const SEL_ROW_INK_HEIGHT := 20 # 43359C excludes four-pixel row gaps
 
 # DateWin (top-left) & TimeWin (top-right)
 const DATE_MONTH1_POS := Vector2i(0, 1)

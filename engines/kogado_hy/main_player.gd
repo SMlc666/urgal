@@ -1260,13 +1260,13 @@ func _handle_key(keycode: int) -> void:
 				advance_or_confirm()
 			KEY_UP:
 				if engine.vm.waiting_choice and engine.vm.active_choices.size() > 0:
-					avg_selected_choice = posmod(avg_selected_choice - 1, engine.vm.active_choices.size())
+					avg_selected_choice = engine.vm.next_choice(avg_selected_choice, -1)
 					_render_current_state()
 				else:
 					open_backlog()
 			KEY_DOWN:
 				if engine.vm.waiting_choice and engine.vm.active_choices.size() > 0:
-					avg_selected_choice = posmod(avg_selected_choice + 1, engine.vm.active_choices.size())
+					avg_selected_choice = engine.vm.next_choice(avg_selected_choice, 1)
 					_render_current_state()
 			KEY_A:
 				avg_auto_mode = not avg_auto_mode
@@ -1691,9 +1691,12 @@ func load_slot(slot_idx: int) -> bool:
 	var parsed := HySaveFormat.parse_slot(engine.codec, raw)
 	if not bool(parsed.get("ok", false)) or parsed.halted:
 		return false
-	# 435684 waits for an answer (2/3) or injects a rhythm result (4).
-	# Until those native payloads are supported, never step past their PC.
-	if parsed.resume_kind != HySaveFormat.ResumeKind.CLICK or parsed.pending_result:
+	# 435684: native map and rhythm-return require separate dispatchers.
+	var native_choice: bool = parsed.resume_kind == HySaveFormat.ResumeKind.CHOICE
+	if native_choice:
+		if not parsed.pending_result or parsed.stack.size() >= HySaveFormat.STACK_LIMIT:
+			return false
+	elif parsed.resume_kind != HySaveFormat.ResumeKind.CLICK or parsed.pending_result:
 		return false
 	var sid := int(parsed.script_id)
 	var script_name := "scr%04d" % sid
@@ -1708,6 +1711,10 @@ func load_slot(slot_idx: int) -> bool:
 	vm.script_source = vfs
 	if vm.script_checksum != parsed.script_checksum or not _valid_resume_pc(vm, parsed.pc):
 		return false
+	if native_choice:
+		var site := int(parsed.pc) - 2
+		if not _valid_resume_pc(vm, site) or vm.code.decode_u16(site) != 0x78:
+			return false
 	if not _stage_callers(vm, parsed):
 		return false
 	vm.pc = parsed.pc
@@ -1747,7 +1754,14 @@ func load_slot(slot_idx: int) -> bool:
 	# Do not treat foreign or incomplete named checkpoints as resumable.
 	if vm.has_named_call() and state.is_empty():
 		return false
-	if state.is_empty():
+	if native_choice:
+		# 432F5C(1) resets selection to zero, without replaying the opcode.
+		# Urgal companions only describe our kind-1 envelope.
+		if not state.is_empty():
+			return false
+		vm.waiting_choice = true
+		vm.active_choices = parsed.choices
+	elif state.is_empty():
 		vm.waiting_click = true # native kind 1 enters AVG dispatcher state 3
 	else:
 		vm.visibility_yield = state.get("visibility_yield", false) == true

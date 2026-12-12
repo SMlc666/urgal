@@ -594,11 +594,13 @@ func render_avg_frame(state: Dictionary) -> bool:
 			var cy := HyOriginalLayout.SEL_TEXT_RECT.position.y + sel_idx * HyOriginalLayout.SEL_ROW_HEIGHT
 			framebuffer.surface.blit_alpha(sel_cur, Rect2i(0, 0, sel_cur.get_width(), sel_cur.get_height()), Vector2i(HyOriginalLayout.SEL_TEXT_RECT.position.x, cy))
 		for i in range(choices.size()):
+			if not SR01ScriptVM.choice_enabled(choices, i):
+				continue
 			var row_rect := Rect2i(
 				HyOriginalLayout.SEL_TEXT_RECT.position.x,
 				HyOriginalLayout.SEL_TEXT_RECT.position.y + i * HyOriginalLayout.SEL_ROW_HEIGHT,
 				HyOriginalLayout.SEL_TEXT_RECT.size.x,
-				HyOriginalLayout.SEL_ROW_HEIGHT
+				HyOriginalLayout.SEL_ROW_INK_HEIGHT
 			)
 			font.draw_text_wrapped(framebuffer.surface, choices[i], row_rect, Color.WHITE, Color(0, 0, 0, 0.85), HyOriginalLayout.SEL_ROW_HEIGHT)
 
@@ -612,11 +614,13 @@ func hit_test_avg(logical_pos: Vector2i, state: Dictionary) -> Dictionary:
 	var choices: PackedStringArray = state.get("choices", PackedStringArray())
 	if not choices.is_empty():
 		for i in range(choices.size()):
+			if not SR01ScriptVM.choice_enabled(choices, i):
+				continue
 			var row_rect := Rect2i(
 				HyOriginalLayout.SEL_TEXT_RECT.position.x,
 				HyOriginalLayout.SEL_TEXT_RECT.position.y + i * HyOriginalLayout.SEL_ROW_HEIGHT,
 				HyOriginalLayout.SEL_TEXT_RECT.size.x,
-				HyOriginalLayout.SEL_ROW_HEIGHT
+				HyOriginalLayout.SEL_ROW_INK_HEIGHT
 			)
 			if row_rect.has_point(logical_pos):
 				return {"type": "choice", "index": i}
