@@ -1,0 +1,93 @@
+class_name HyRainEffect
+extends RefCounted
+
+## Exact SR.exe Sreffect / TStageUnit Rain Particle Engine.
+## Ported line-by-line from Ghidra decompilation (script_engine.c FUN_0042c57c, FUN_0042d9d8, FUN_0042e0a0):
+##   - 128 raindrop particles: x[128] in [0..639], y[128] in [-120..359]
+##   - Every 2 ticks (@ 60 Hz => ~30 Hz), re-randomizes all 128 drop coordinates
+##   - Per-layer active drop count: (rain_tier * 64 + 64) / 5 (tier 0..4 => 12, 25, 38, 51, 64)
+##   - Background layer (indices 0..count-1) drawn BEHIND characters
+##   - Foreground layer (indices 64..64+count-1) drawn IN FRONT OF characters
+##   - Each drop: vertical 240px (0xF0) streak with saturated RGB add 0x202020 (+32, +32, +32)
+
+const MAX_DROPS := 128
+const HALF_DROPS := 64
+const SCREEN_W := 640
+const SCREEN_H := 480
+const STREAK_LEN := 240 # 0xF0
+const ADD_DELTA := 32.0 / 255.0 # 0x20 per channel (saturated RGB add 0x202020)
+const TICK_SEC := 1.0 / 60.0
+
+var x: PackedInt32Array = PackedInt32Array()
+var y: PackedInt32Array = PackedInt32Array()
+var tick_counter: int = 0
+var _time_accum: float = 0.0
+var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
+
+
+func _init(seed_val: int = 0x53523031) -> void:
+	x.resize(MAX_DROPS)
+	y.resize(MAX_DROPS)
+	_rng.seed = seed_val
+	reset()
+
+
+func reset() -> void:
+	tick_counter = 0
+	_time_accum = 0.0
+	_randomize_drops()
+
+
+func _randomize_drops() -> void:
+	for i in range(MAX_DROPS):
+		x[i] = _rng.randi() % SCREEN_W
+		y[i] = (_rng.randi() % SCREEN_H) - 120 # exact: TRandom(0x1e0) - 0x78
+
+
+func advance_ticks(ticks: int = 1) -> bool:
+	## Exact FUN_0042c57c case 1: counter += delta_ticks; if (counter > 1) { counter = 0; randomize(); }
+	tick_counter += maxi(0, ticks)
+	if tick_counter > 1:
+		tick_counter = 0
+		_randomize_drops()
+		return true
+	return false
+
+
+func step(delta_sec: float) -> bool:
+	_time_accum += maxf(0.0, delta_sec)
+	var ticks := int(_time_accum / TICK_SEC)
+	if ticks <= 0:
+		return false
+	_time_accum -= float(ticks) * TICK_SEC
+	return advance_ticks(ticks)
+
+
+static func get_drop_count(rain_tier: int) -> int:
+	## Exact script_engine.c: (tier * 0x40 + 0x40) / 5
+	var t := clampi(rain_tier, 0, 4)
+	return int((t * 64 + 64) / 5)
+
+
+func render_layer(target: UrgalSurface, rain_tier: int, foreground: bool) -> void:
+	if target == null or not target.is_valid():
+		return
+	var img := target.image
+	var count := get_drop_count(rain_tier)
+	var start_idx := HALF_DROPS if foreground else 0
+	var end_idx := mini(MAX_DROPS, start_idx + count)
+
+	for i in range(start_idx, end_idx):
+		var px := x[i]
+		if px < 0 or px >= SCREEN_W:
+			continue
+		var y0 := maxi(0, y[i])
+		var y1 := mini(SCREEN_H, y[i] + STREAK_LEN)
+		for py in range(y0, y1):
+			var c := img.get_pixel(px, py)
+			img.set_pixel(px, py, Color(
+				minf(1.0, c.r + ADD_DELTA),
+				minf(1.0, c.g + ADD_DELTA),
+				minf(1.0, c.b + ADD_DELTA),
+				1.0
+			))

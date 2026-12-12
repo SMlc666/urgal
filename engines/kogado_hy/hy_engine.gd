@@ -9,6 +9,8 @@ extends UrgalEngine
 var codec: Object = null
 var profile: HyTitleProfile = null
 var scene_table: HySceneTable = HySceneTable.new()
+var dfm_forms: Dictionary = {}
+var _dfm_rects_cache: Dictionary = {}
 var vm: SR01ScriptVM = null
 var stage: HyStageController = null
 var musicu: HyMusicuController = null
@@ -138,6 +140,22 @@ func boot(p_game_dir: String) -> Error:
 	if vfs != null and vfs.exists("Script/Scene"):
 		scene_table.parse_bytes(vfs.read_bytes("Script/Scene"))
 
+	# Generic TPF0 DFM form discovery from any *.exe in game_dir (never hardcodes SR.exe)
+	dfm_forms.clear()
+	_dfm_rects_cache.clear()
+	var exe_da := DirAccess.open(game_dir)
+	if exe_da != null:
+		exe_da.list_dir_begin()
+		while true:
+			var fn := exe_da.get_next()
+			if fn.is_empty():
+				break
+			if not exe_da.current_is_dir() and fn.to_lower().ends_with(".exe"):
+				var found_forms := HyDfmLoader.scan_executable(game_dir + "/" + fn)
+				for fk in found_forms.keys():
+					dfm_forms[fk] = found_forms[fk]
+		exe_da.list_dir_end()
+
 	if audio_clock != null:
 		audio_clock.configure(44100, HyMusicuController.AUDIO_UNITS_PER_SEC, 0.0)
 
@@ -226,11 +244,30 @@ func tick(delta_sec: float) -> void:
 		audio_clock.advance_manual(delta_sec)
 
 
+func get_dfm_form(form_class: String) -> Dictionary:
+	return dfm_forms.get(form_class, {})
+
+
+func get_dfm_component_rects(form_class: String) -> Dictionary:
+	if not _dfm_rects_cache.has(form_class):
+		var form := get_dfm_form(form_class)
+		_dfm_rects_cache[form_class] = HyDfmLoader.extract_component_rects(form) if not form.is_empty() else {}
+	return _dfm_rects_cache[form_class]
+
+
+func get_dfm_component_rect(form_class: String, comp_name: String) -> Rect2i:
+	var rects := get_dfm_component_rects(form_class)
+	if rects.has(comp_name):
+		return rects[comp_name].get("rect", Rect2i())
+	return Rect2i()
+
+
 func get_runtime_status() -> Dictionary:
 	var base := super.get_runtime_status()
 	base["game_id"] = profile.get_game_id() if profile != null else "generic_kogado_hy"
 	base["mounted_paks"] = mounted_paks
 	base["scene_table_entries"] = scene_table.size()
+	base["dfm_forms_loaded"] = dfm_forms.size()
 	base["vm_script_id"] = vm.script_id if vm != null else -1
 	base["vm_strings"] = vm.strings.size() if vm != null else 0
 	return base

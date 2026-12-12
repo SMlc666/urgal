@@ -255,6 +255,7 @@ func start_opening() -> void:
 func start_ending(p_ending_id: int = 0, bgm_track: int = 31) -> void:
 	ending_id = clampi(p_ending_id, 0, 7)
 	ending_elapsed = 0.0
+	extra_ui_renderer.ending_timeline.reset()
 	app_state = AppState.ENDING
 	var bgm_path := engine.game_dir + ("/BGM/Track%02d.bgm" % bgm_track)
 	if FileAccess.file_exists(bgm_path):
@@ -515,7 +516,8 @@ func _process(delta: float) -> void:
 
 	if app_state == AppState.ENDING:
 		ending_elapsed += delta
-		if ending_elapsed >= ending_duration:
+		extra_ui_renderer.ending_timeline.step_seconds(delta)
+		if extra_ui_renderer.ending_timeline.is_finished:
 			finish_ending()
 		else:
 			_render_current_state()
@@ -1203,6 +1205,8 @@ func _render_current_state() -> void:
 		extra_ui_renderer.render_album(album_page, album_hovered_slot, album_viewing_cg, system_data.get_good_end_count(), system_data.get_bad_end_count(), avg_anim_tick, system_data.unlocked_cgs, album_viewing_variant)
 	elif app_state == AppState.MUSIC_MODE:
 		extra_ui_renderer.render_music_sel(music_sel_track, music_sel_playing, music_sel_repeat_one, music_sel_repeat_all, music_sel_elapsed, music_sel_hovered)
+	elif app_state == AppState.ENDING:
+		extra_ui_renderer.render_ending_frame(ending_elapsed, ending_duration)
 
 
 func _on_vm_dialogue(_speaker: String, _text: String) -> void:

@@ -9,6 +9,7 @@ extends RefCounted
 ## ZERO Godot Control widgets inside the game viewport.
 
 var surface_renderer: HySurfaceRenderer = null
+var ending_timeline: HyEndingTimeline = HyEndingTimeline.new()
 var _song_title_cache: Dictionary = {} # song_code -> UrgalSurface
 var _song_info_cache: Dictionary = {}  # song_code -> UrgalSurface
 var _album_table: Array = []          # parsed verbatim from SR/AlbumTbl.csv
@@ -387,39 +388,58 @@ func hit_test_music_sel(logical_pos: Vector2i) -> Dictionary:
 # 5. TEndingUnit (0x1F5108): Original ED_Credit01..18 + ED_Logo Credits Roll
 # ==============================================================================
 
-func render_ending_frame(elapsed_sec: float, duration_sec: float = 90.0) -> bool:
+func render_ending_frame(elapsed_sec: float, _duration_sec: float = 101.5) -> bool:
+	## Exact SR.exe TEndingUnit renderer (menus_ending.c FUN_00445b38 + FUN_00445e4c):
+	##   - 256 #5FAEF7 star specks + 480 #7D6E37 golden trail particles
+	##   - 4-frame ping-pong SR/ED_Phorni at (fairy_x >> 8) + 393, (fairy_y >> 8) + 150
+	##   - Continuous 9120px vertical scroll across ED_Credit01..18 + ED_Logo
 	if surface_renderer == null or surface_renderer.framebuffer == null:
 		return false
 	var dst := surface_renderer.framebuffer.surface
 	dst.fill_rect(Rect2i(0, 0, 640, 480), Color(0.0, 0.0, 0.0, 1.0))
 
-	# 19 sequential slides: SR/ED_Credit01..18 followed by SR/ED_Logo
-	var total_slides := 19
-	var slide_dur := maxf(0.5, duration_sec / float(total_slides))
-	var slide_idx := clampi(int(elapsed_sec / slide_dur), 0, total_slides - 1)
-	var local_t := fmod(maxf(0.0, elapsed_sec), slide_dur) / slide_dur
+	# Sync timeline ticks if driven directly by elapsed_sec (e.g., deterministic tests)
+	var target_tick := maxi(0, int(elapsed_sec * 60.0))
+	if ending_timeline.step_index == HyEndingTimeline.STEP_CREDITS_ROLL and target_tick > ending_timeline.step_tick:
+		ending_timeline.advance_ticks(target_tick - ending_timeline.step_tick)
 
-	var alpha_f := 1.0
-	if local_t < 0.2:
-		alpha_f = local_t / 0.2
-	elif local_t > 0.8:
-		alpha_f = (1.0 - local_t) / 0.2
-	var alpha_255 := clampi(int(alpha_f * 255.0), 0, 255)
+	# 1. Background 256 stars + 480 golden sparkle trail (FUN_00445b38)
+	ending_timeline.render_background_particles(dst)
 
-	var res_name := ("SR/ED_Credit%02d" % (slide_idx + 1)) if slide_idx < 18 else "SR/ED_Logo"
-	var surf := surface_renderer.load_surface(res_name)
-	if surf != null and surf.is_valid() and alpha_255 > 0:
-		var cx := int((640 - surf.get_width()) / 2)
-		var cy := int((480 - surf.get_height()) / 2)
-		dst.blit_alpha(surf, Rect2i(0, 0, surf.get_width(), surf.get_height()), Vector2i(cx, cy), alpha_255)
+	# 2. Animated SR/ED_Phorni fairy sprite (ping-pong 0..3..1 @ (fx>>8)+393, (fy>>8)+150)
+	var bg_alpha := ending_timeline.get_bg_alpha()
+	if bg_alpha > 0:
+		var phorni := surface_renderer.load_surface("SR/ED_Phorni")
+		if phorni != null and phorni.is_valid():
+			var af := ending_timeline.anim_frame
+			var p_frame := (6 - af) if af > 3 else af
+			var px := (ending_timeline.fairy_x >> 8) + 393
+			var py := (ending_timeline.fairy_y >> 8) + 150
+			var a255 := clampi(bg_alpha * 2, 0, 255)
+			surface_renderer.blit_sprite_block(phorni, clampi(p_frame, 0, 3), 4, Vector2i(px, py), a255)
 
-	# Animated 4-frame SR/ED_Phorni (16x64) flying gently across bottom-right
-	var phorni := surface_renderer.load_surface("SR/ED_Phorni")
-	if phorni != null and phorni.is_valid():
-		var p_frame := int(elapsed_sec * 8.0) % 4
-		var px := 580 + int(sin(elapsed_sec * 1.5) * 14.0)
-		var py := 430 + int(cos(elapsed_sec * 2.2) * 8.0)
-		surface_renderer.blit_sprite_block(phorni, p_frame, 4, Vector2i(px, py), 240)
+	# 3. Continuous 9120px vertical credits scroll (FUN_00445e4c)
+	var pages := ending_timeline.get_active_credit_pages()
+	var p0 := int(pages.get("page0", -1))
+	var p1 := int(pages.get("page1", 0))
+	var split_y := int(pages.get("split_y", 480))
+	var sub_y := int(pages.get("sub_y", 0))
+
+	if p0 >= 0 and p0 <= 18 and split_y > 0:
+		var r0 := ("SR/ED_Credit%02d" % (p0 + 1)) if p0 < 18 else "SR/ED_Logo"
+		var s0 := surface_renderer.load_surface(r0)
+		if s0 != null and s0.is_valid():
+			var sh := mini(split_y, maxi(0, s0.get_height() - sub_y))
+			if sh > 0:
+				dst.blit_alpha(s0, Rect2i(0, sub_y, mini(640, s0.get_width()), sh), Vector2i(0, 0), 255)
+
+	if p1 >= 0 and p1 <= 18 and split_y < 480:
+		var r1 := ("SR/ED_Credit%02d" % (p1 + 1)) if p1 < 18 else "SR/ED_Logo"
+		var s1 := surface_renderer.load_surface(r1)
+		if s1 != null and s1.is_valid():
+			var sh := mini(480 - split_y, s1.get_height())
+			if sh > 0:
+				dst.blit_alpha(s1, Rect2i(0, 0, mini(640, s1.get_width()), sh), Vector2i(0, split_y), 255)
 
 	surface_renderer.framebuffer.present()
 	return true
