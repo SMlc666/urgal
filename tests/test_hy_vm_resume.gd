@@ -3,10 +3,10 @@ extends SceneTree
 ## The second pause is inside a call; load into a fresh VM must not replay the first pause.
 class TestPlayer extends KogadoHyMainPlayer:
 	var fail_suffix := ""
-	func _write_checkpoint_file(fname: String, packed: PackedByteArray) -> Error:
-		if not fail_suffix.is_empty() and fname.ends_with(fail_suffix):
+	func _replace_checkpoint_file(tmp: String, path: String) -> Error:
+		if not fail_suffix.is_empty() and path.ends_with(fail_suffix):
 			return ERR_FILE_CANT_WRITE
-		return super._write_checkpoint_file(fname, packed)
+		return super._replace_checkpoint_file(tmp, path)
 	func _render_current_state() -> void:
 		pass # Render does not participate in this checkpoint.
 
@@ -128,7 +128,7 @@ func _initialize() -> void:
 	check(resumed.ret_reg == 37 and resumed.pc == 22 and not resumed.halted, "same return and next PC as uninterrupted execution")
 	check(resumed.pc == vm.pc and resumed.ret_reg == vm.ret_reg and resumed.halted == vm.halted, "execution parity after two instructions")
 	var blob := p.saves.read_bytes("SR00.sav")
-	var bytes: PackedByteArray = p.engine.codec.call("range_decode", blob.slice(4), HySaveFormat.SLOT_RAW_SIZE)
+	var bytes: PackedByteArray = p.engine.codec.call("range_decode", HySaveFormat.unpack_checkpoint(blob).native_slot.slice(4), HySaveFormat.SLOT_RAW_SIZE)
 	check(bytes[0x13E0] == 0 and bytes[0x13E1] == 1, "message flags independent of background")
 	check(bytes.decode_s32(0x1848) == 1234, "text speed independent of BGM gain")
 	var native := [13, 37, 53, -50, 25, 61, 8, -4, 12, 74, 9, -7, -5, 11, -1, 86]
@@ -151,6 +151,8 @@ func _initialize() -> void:
 	changed.encode_s32(0x958, 48)
 	var replacement := "SR10".to_ascii_buffer()
 	replacement.append_array(p.engine.codec.call("range_encode", changed))
+	var inner: PackedByteArray = HySaveFormat.unpack_checkpoint(blob).native_slot
+	p.saves.write_bytes_atomic(p._companion_name("SR00.sav", inner), HySaveFormat.unpack_checkpoint(blob).state)
 	p.saves.write_bytes_atomic("SR00.sav", replacement)
 	check(p.load_slot(0) and p.engine.vm.rain_intensity == 48 and p.engine.vm.message_buffer.is_empty(), "replaced external slot ignores stale companion")
 	check(p.engine.vm.call_stack == [22] and p.engine.vm.stack == [37] and p.engine.vm.vars[4] == -12345, "native-only restore uses original slot data")
@@ -178,7 +180,7 @@ func _initialize() -> void:
 	p.engine.vm.waiting_choice = true
 	p.engine.vm.active_choices = PackedStringArray(["A", "B"])
 	p.avg_selected_choice = 1
-	check(p.save_slot(4) == OK and p.load_slot(4) and p.engine.vm.waiting_choice and not p.engine.vm.waiting_click and p.engine.vm.active_choices == PackedStringArray(["A", "B"]) and p.avg_selected_choice == 1, "Urgal companion preserves pending selection")
+	check(p.save_slot(4) == OK and p.load_slot(4) and p.engine.vm.waiting_choice and not p.engine.vm.waiting_click and p.engine.vm.active_choices == PackedStringArray(["A", "B"]) and p.avg_selected_choice == 1, "Urgal checkpoint preserves pending selection")
 	p.engine.vm.submit_choice(1)
 	p.engine.vm.submit_choice(0)
 	check(p.engine.vm.stack == [37, 1], "selection pushes one result only")
@@ -190,13 +192,12 @@ func _initialize() -> void:
 		check(p.save_slot(3) == OK and p.load_slot(3) and p.engine.vm.active_bg == bg and p.engine.vm.pending_bg == expected_pending, "active and pending backgrounds %d" % bg)
 		var slot := HySaveFormat.parse_slot(p.engine.codec, p.saves.read_bytes("SR03.sav"))
 		check(slot.bg_id == (998 if bg == -2 else 999), "native black/white ids %d" % bg)
-	for failure in [".urgal", ".sav"]:
-		var before := p.saves.read_bytes("SR03.sav")
-		p.engine.vm.message_buffer = "not published"
-		p.engine.vm.rain_intensity = 111
-		p.fail_suffix = failure
-		check(p.save_slot(3) != OK and p.saves.read_bytes("SR03.sav") == before and p.load_slot(3) and p.engine.vm.message_buffer == "stable", "failed %s write preserves old slot and companion" % failure)
-		p.fail_suffix = ""
+	var before := p.saves.read_bytes("SR03.sav")
+	p.engine.vm.message_buffer = "not published"
+	p.engine.vm.rain_intensity = 111
+	p.fail_suffix = ".sav"
+	check(p.save_slot(3) != OK and p.saves.read_bytes("SR03.sav") == before and p.load_slot(3) and p.engine.vm.message_buffer == "stable", "failed checkpoint write preserves old slot")
+	p.fail_suffix = ""
 	for name in p.saves.list_files():
 		DirAccess.remove_absolute(p.saves.get_file_path(name))
 	DirAccess.remove_absolute(p.saves.get_game_dir())

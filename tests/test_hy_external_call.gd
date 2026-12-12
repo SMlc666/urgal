@@ -106,7 +106,7 @@ func _initialize() -> void:
 		vm._popped_cells.erase(1)
 		check(p.save_slot(0) == ERR_INVALID_DATA and p.saves.read_bytes("SR00.sav") == blob, "missing dormant cell cannot damage prior slot")
 		vm._popped_cells[1] = 43
-		var raw: PackedByteArray = eng.codec.call("range_decode", blob.slice(4), HySaveFormat.SLOT_RAW_SIZE)
+		var raw: PackedByteArray = eng.codec.call("range_decode", HySaveFormat.unpack_checkpoint(blob).native_slot.slice(4), HySaveFormat.SLOT_RAW_SIZE)
 		check(raw.decode_s32(0xda0) == 1 and raw.decode_s32(0x9a0) == 43, "native SP excludes dormant cell but native array retains it")
 		eng.vm = SR01ScriptVM.new()
 		var initial := eng.vm
@@ -116,7 +116,7 @@ func _initialize() -> void:
 		src.scripts.scr0001 = changed
 		check(not p.load_slot(0) and eng.vm == initial, "reject changed outer caller checksum before replacing VM")
 		src.scripts.scr0001 = original
-		p.saves.write_bytes_atomic("SR01.sav", blob)
+		p.saves.write_bytes_atomic("SR01.sav", HySaveFormat.unpack_checkpoint(blob).native_slot)
 		check(not p.load_slot(1) and eng.vm == initial, "native-only named slot lacks verified pause state")
 		check(p.load_slot(0) and eng.vm != vm and eng.vm.waiting_click and eng.vm.stack == [100] and eng.vm.call_stack == [22, 22], "fresh VM rebuilds both caller images and wait")
 		for state: SR01ScriptVM in [vm, eng.vm]:

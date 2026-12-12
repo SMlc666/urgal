@@ -38,13 +38,16 @@ func load_raw(raw: PackedByteArray) -> bool:
 
 func companion() -> void:
 	check(p.save_slot(1) == OK and p.load_slot(1) and p.engine.vm.native_history == expected
-		and p.engine.vm.dialogue_log.is_empty(), "optional companion preserves imported rows")
+		and p.engine.vm.dialogue_log.is_empty(), "embedded state preserves imported rows")
 	var slot := p.saves.read_bytes("SR01.sav")
 	var parsed := HySaveFormat.parse_slot(p.engine.codec, slot, true)
 	check(parsed.ok and parsed.native_text.message.is_empty() and parsed.native_text.history.is_empty(),
 		"no native text export")
-	var path := p._companion_name("SR01.sav", slot)
-	var data: Dictionary = bytes_to_var(p.saves.read_bytes(path))
+	# Reconstruct a legacy pair to test compatibility with and without history.
+	var checkpoint := HySaveFormat.unpack_checkpoint(slot)
+	var path := p._companion_name("SR01.sav", checkpoint.native_slot)
+	check(p.saves.write_bytes_atomic("SR01.sav", checkpoint.native_slot) == OK, "legacy native slot")
+	var data: Dictionary = bytes_to_var(checkpoint.state)
 	var before := p.engine.vm
 	var many := PackedStringArray()
 	many.resize(1001)

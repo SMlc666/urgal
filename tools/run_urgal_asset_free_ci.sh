@@ -55,6 +55,7 @@ for test in \
     tests/kogado_hy/test_hy_standalone_entry.gd \
     tests/test_hy_native_text.gd \
     tests/test_hy_vm_resume.gd \
+    tests/test_hy_portable_save.gd \
     tests/test_hy_choice_resume.gd \
     tests/test_hy_map_result.gd \
     tests/test_hy_map_resume.gd \
@@ -82,6 +83,10 @@ for test in \
     # A hosted player must not quit the entire tree with exit code 0.
     if [[ "$test" == tests/test_entis_hosted_player.gd ]] && ! grep -q '^PASS entis_hosted_player:' "$log"; then
         echo 'Entis test exited before final teardown.' >&2
+        exit 1
+    fi
+    if [[ "$test" == tests/test_hy_portable_save.gd ]] && ! grep -q '^PASS hy_portable_save:' "$log"; then
+        echo 'Hy portable save test exited before completing.' >&2
         exit 1
     fi
     # Godot may log a script failure without returning a nonzero process code.

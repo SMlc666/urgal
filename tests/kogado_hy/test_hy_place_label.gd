@@ -88,7 +88,7 @@ func _real(p: KogadoHyMainPlayer, dir: String) -> void:
 		if sample[2] == 5:
 			check(p.save_slot(0) == OK, "save active label")
 			var blob := p.saves.read_bytes("SR00.sav")
-			var raw: PackedByteArray = p.engine.codec.call("range_decode", blob.slice(4), HySaveFormat.SLOT_RAW_SIZE)
+			var raw: PackedByteArray = p.engine.codec.call("range_decode", HySaveFormat.unpack_checkpoint(blob).native_slot.slice(4), HySaveFormat.SLOT_RAW_SIZE)
 			check(raw.decode_s32(0x13e8) == 5, "native +13E8")
 			p.avg_place_tick = -1
 			check(p.load_slot(0) and p.engine.vm.place_label_id == 5 and p.avg_place_tick == 8, "resume mid-label")

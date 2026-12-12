@@ -210,7 +210,7 @@ func _init() -> void:
 		_assert(not bool(slot2_parsed.get("halted", true)), "SR02.sav SnapshotA +0xDB0 halted == false")
 		_assert(String(slot2_parsed.get("scene_alias", "")) == "a01", "SR02.sav +0x95C scene_alias == 'a01'")
 		_assert(int(slot2_parsed.get("bg_id", -1)) == 1585, "SR02.sav +0x13BC active_bg == 1585")
-		var slot2_raw: PackedByteArray = player.engine.codec.call("range_decode", slot2_blob.slice(4), HySaveFormat.SLOT_RAW_SIZE)
+		var slot2_raw: PackedByteArray = player.engine.codec.call("range_decode", HySaveFormat.unpack_checkpoint(slot2_blob).native_slot.slice(4), HySaveFormat.SLOT_RAW_SIZE)
 		_assert(slot2_raw[0] == 1 and slot2_raw[0xE888 + 0xDB0] == 1 and slot2_raw.decode_s32(0xE888 + 0x13BC) == 999, "SR02.sav SnapshotA active=1 and SnapshotB default sentinels exact")
 
 		# Corrupt save slot rejected cleanly

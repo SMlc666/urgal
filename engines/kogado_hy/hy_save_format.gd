@@ -5,9 +5,10 @@ extends RefCounted
 ## - Magic: "SR10"
 ## - SRSys.sav: [4B "SR10"][u32 raw_size][TRangeEncode(0x3470 sys_buf + ReadIntervalTable)]
 ##   - Bytes 0x00..0x07: 64-bit global flag bitfield (FUN_00403bec(&DAT_005dcb84, bit), e.g., bit 0x3C = Al Fine unlock)
-## - SR%02d.sav: [4B "SR10"][TRangeEncode(0xE888 SnapshotA + 0xE888 SnapshotB = 0x1D110 B)]
+## - Native SR%02d.sav: [4B "SR10"][TRangeEncode(0xE888 SnapshotA + 0xE888 SnapshotB = 0x1D110 B)]
 ##   - Snapshot initialization follows SR.exe FUN_00404d4c + FUN_00404de8
 ##   - Script reload verification follows script_engine.c FUN_00424498 / FUN_0042432c (+0xDA4 script_id, +0xDA8 header+12 checksum, +0xDAC pc, +0xDB0 halted=0)
+## - Urgal SR%02d.sav: URHY envelope containing the native slot and VM resume state.
 
 const SAVE_MAGIC := "SR10"
 const SYS_STRUCT_SIZE := 0x3470
@@ -219,7 +220,7 @@ static func build_slot(
 	var snap_b := _build_default_snapshot()
 
 	# Existing Urgal saves use the click envelope and a digest-bound
-	# companion for non-native waits. Do not emit incomplete native choices.
+	# resume state for non-native waits. Do not emit incomplete native choices.
 	snap_a[0] = ResumeKind.CLICK
 
 	# 00404f28/00404fa4: local flags are bits, not the signed variable bank.
@@ -371,7 +372,71 @@ static func _parse_native_text(raw: PackedByteArray) -> Dictionary:
 	return {"message": "\n".join(active), "history": history}
 
 
+# URHY v1: magic, three LE u32s (version, SR10 length, state length), then
+# the two payloads and SHA-256 of everything before the digest. A distinct
+# prefix prevents a truncated checkpoint from becoming a bare native save.
+const CHECKPOINT_MAGIC := "URHY"
+const CHECKPOINT_VERSION := 1
+const HEADER_SIZE := 16
+const DIGEST_SIZE := 32
+const MAX_STATE_SIZE := 16 * 1024 * 1024
+
+
+static func slot_digest(raw: PackedByteArray) -> PackedByteArray:
+	var ctx := HashingContext.new()
+	ctx.start(HashingContext.HASH_SHA256)
+	ctx.update(raw)
+	return ctx.finish()
+
+
+static func _valid_payload_sizes(native_size: int, state_size: int) -> bool:
+	# The native range stream ends with a 24-bit encoded byte count.
+	return native_size >= 7 and native_size <= 4 + 0xffffff and state_size > 0 and state_size <= MAX_STATE_SIZE
+
+
+static func _valid_native_payload(slot: PackedByteArray) -> bool:
+	# range_decode zero-fills past EOF. An intact outer digest alone does
+	# not prove that the inner stream was complete when it was packed.
+	var n := slot.size()
+	return n >= 7 and slot.slice(0, 4) == SAVE_MAGIC.to_ascii_buffer() \
+		and (slot[n - 3] << 16 | slot[n - 2] << 8 | slot[n - 1]) == n - 4
+
+
+static func pack_checkpoint(native_slot: PackedByteArray, state: PackedByteArray) -> PackedByteArray:
+	if not _valid_payload_sizes(native_slot.size(), state.size()) or not _valid_native_payload(native_slot):
+		return PackedByteArray()
+	var blob := CHECKPOINT_MAGIC.to_ascii_buffer()
+	blob.resize(HEADER_SIZE)
+	blob.encode_u32(4, CHECKPOINT_VERSION)
+	blob.encode_u32(8, native_slot.size())
+	blob.encode_u32(12, state.size())
+	blob.append_array(native_slot)
+	blob.append_array(state)
+	blob.append_array(slot_digest(blob))
+	return blob
+
+
+static func unpack_checkpoint(blob: PackedByteArray) -> Dictionary:
+	if blob.size() < HEADER_SIZE + DIGEST_SIZE or blob.slice(0, 4) != CHECKPOINT_MAGIC.to_ascii_buffer() \
+			or blob.decode_u32(4) != CHECKPOINT_VERSION:
+		return {}
+	var native_size := blob.decode_u32(8)
+	var state_size := blob.decode_u32(12)
+	var end := HEADER_SIZE + native_size + state_size
+	if not _valid_payload_sizes(native_size, state_size) or end + DIGEST_SIZE != blob.size():
+		return {}
+	var native_slot := blob.slice(HEADER_SIZE, HEADER_SIZE + native_size)
+	if not _valid_native_payload(native_slot) or slot_digest(blob.slice(0, end)) != blob.slice(end):
+		return {}
+	return {"native_slot": native_slot, "state": blob.slice(HEADER_SIZE + native_size, end)}
+
+
 static func parse_slot(codec: Object, blob: PackedByteArray, with_text: bool = false) -> Dictionary:
+	if blob.slice(0, 4) == CHECKPOINT_MAGIC.to_ascii_buffer():
+		var checkpoint := unpack_checkpoint(blob)
+		if checkpoint.is_empty():
+			return {"ok": false}
+		blob = checkpoint.native_slot
 	if blob.size() < 4 or blob.slice(0, 4).get_string_from_ascii() != SAVE_MAGIC:
 		return {"ok": false}
 	var raw: PackedByteArray = codec.call("range_decode", blob.slice(4), SLOT_RAW_SIZE)
@@ -389,8 +454,7 @@ static func parse_slot(codec: Object, blob: PackedByteArray, with_text: bool = f
 	if with_text or raw[0] in [ResumeKind.CHOICE, ResumeKind.MAP]:
 		# 4BFA30 writes a 24-bit compressed length. range_decode otherwise
 		# supplies zeros after EOF and can return a full-size truncated slot.
-		var n := blob.size()
-		if n < 7 or (blob[n - 3] << 16 | blob[n - 2] << 8 | blob[n - 1]) != n - 4 or raw[0xDB1] > 1:
+		if not _valid_native_payload(blob) or raw[0xDB1] > 1:
 			return {"ok": false}
 	if raw[0] == ResumeKind.MAP:
 		# 405904/405914: caller's 76/77 register, not the requested map tag.
