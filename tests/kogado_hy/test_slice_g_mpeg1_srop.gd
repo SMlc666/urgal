@@ -24,7 +24,9 @@ func _initialize() -> void:
 		return
 
 	var player := KogadoHyMainPlayer.new()
-	root.add_child(player)
+	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, player):
+		quit(1)
+		return
 	var err := player.boot_game(sr_dir)
 	if err != OK:
 		push_error("boot_game failed: %d" % err)

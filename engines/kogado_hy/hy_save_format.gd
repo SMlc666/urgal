@@ -276,6 +276,7 @@ static func build_slot(
 		snap_a.encode_s32(0x13C0, _native_background(bg_id))
 	snap_a[0x13E0] = int(bool(extra.get("novel_mode", false)))
 	snap_a[0x13E1] = int(bool(extra.get("message_visible", false)))
+	snap_a.encode_s32(0x13E8, int(extra.get("place_label_id", 0)))
 	if extra.has("pending_bg"):
 		var pending := int(extra.pending_bg)
 		snap_a.encode_s32(0x13C0, _native_background(pending))
@@ -379,6 +380,7 @@ static func parse_slot(codec: Object, blob: PackedByteArray) -> Dictionary:
 		"pending_bg": raw.decode_s32(0x13C0),
 		"pending_chars": [raw.decode_s32(0x13D0), raw.decode_s32(0x13D4), raw.decode_s32(0x13D8)],
 		"char_shift": raw.decode_s32(0x13DC),
+		"place_label_id": raw.decode_s32(0x13E8),
 		"novel_mode": raw[0x13E0] != 0, "message_visible": raw[0x13E1] != 0,
 		"screen_fx1": raw[0x13E2] != 0, "screen_fx2": raw[0x13E3] != 0,
 		"rain_active": raw[0x13E4] != 0,

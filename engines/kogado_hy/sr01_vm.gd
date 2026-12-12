@@ -76,6 +76,7 @@ var rain_intensity: int = 100     # 0..255 (exact vm_opcodes.c 0x91..0x98)
 
 # Extended VM state (exact vm_opcodes.c 0x76..0x90)
 var place_id: int = 0
+var place_label_id: int = 0 # +13E8, independent of 0x76/0x77
 var map_enabled: Array[bool] = []
 var bgm_volume_pct: int = 100
 var voice_volume_pct: int = 100
@@ -203,6 +204,7 @@ func reset_execution(func_index: int = 0) -> void:
 	rain_level = 0
 	rain_intensity = 100
 	place_id = 0
+	place_label_id = 0
 	for i in range(map_enabled.size()):
 		map_enabled[i] = true
 	text_speed = 100
@@ -777,7 +779,9 @@ func step() -> bool:
 			rain_active = false
 			stage_command.emit("RAIN_OFF", [])
 		0x6C:
-			var _v := _pop()
+			# 004268d8 always stores the word, regardless of ShowPlaceName.
+			place_label_id = _pop()
+			stage_command.emit("PLACE_LABEL", [place_label_id])
 		# Calendar & Clock (exact vm_opcodes.c 0x6D..0x77)
 		0x6D:
 			var mmdd := _pop()

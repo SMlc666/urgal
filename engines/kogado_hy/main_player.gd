@@ -45,6 +45,7 @@ var avg_selected_choice: int = 0
 var avg_visible_chars: float = 0.0
 var avg_anim_accum: float = 0.0
 var avg_anim_tick: int = 0
+var avg_place_tick := -1
 var avg_auto_accum: float = 0.0
 var avg_skip_accum: float = 0.0
 var avg_current_script: String = "scr0001"
@@ -320,6 +321,7 @@ func start_new_game(scene_or_script: String = "") -> bool:
 		return false
 	_apply_vm_channel_gains()
 	avg_current_script = String(loaded.get("script_file", target))
+	avg_place_tick = -1
 	app_state = AppState.AVG
 	avg_mes_visible = true
 	avg_menu_open = false
@@ -568,6 +570,13 @@ func _process(delta: float) -> void:
 	if engine.vm.rain_active:
 		avg_rain_time += delta
 		avg_dirty = true
+
+	if avg_place_tick >= 0:
+		avg_place_tick += 1
+		if config_state.place_show == 0 or avg_place_tick >= HySurfaceRenderer.PLACE_HIDE_TICK:
+			avg_place_tick = -1
+		if avg_place_tick <= 8 or avg_place_tick > 70:
+			avg_dirty = true
 
 	if engine.vm.visibility_yield:
 		_step_vm_until_pause(64)
@@ -1194,6 +1203,8 @@ func build_avg_render_state() -> Dictionary:
 		"auto_mode": avg_auto_mode,
 		"skip_mode": avg_skip_mode,
 		"anim_tick": avg_anim_tick,
+		"place_label_id": engine.vm.place_label_id if engine.vm != null else 0,
+		"place_tick": avg_place_tick if config_state.place_show != 0 else -1,
 		"date_month": engine.vm.date_month if engine.vm != null else 0,
 		"date_day": engine.vm.date_day if engine.vm != null else 0,
 		"weekday": engine.vm.get_weekday() if engine.vm != null else 0,
@@ -1250,7 +1261,10 @@ func _on_vm_choice(_choices: PackedStringArray) -> void:
 
 
 func _on_vm_stage(cmd: String, args: Array) -> void:
-	if cmd == "CHARA_COMMIT" and args.size() >= 2:
+	if cmd == "PLACE_LABEL":
+		# 00436f58/00433720: only start when enabled and art exists.
+		avg_place_tick = 0 if config_state.place_show != 0 and vfs.exists(HySurfaceRenderer.place_path(args[0])) else -1
+	elif cmd == "CHARA_COMMIT" and args.size() >= 2:
 		_last_committed_stage_state["chars"] = args[1].duplicate()
 	elif cmd == "STAGE_DRAW" and args.size() >= 3:
 		var next_bg := int(args[0])
@@ -1390,6 +1404,7 @@ func save_slot(slot_idx: int) -> Error:
 		"frames": vm.call_frames, "dormant": dormant, "vars": vm.vars,
 		"line_idx": vm.dialogue_log.size(),
 		"message_visible": vm.message_visible, "novel_mode": vm.novel_mode,
+		"place_label_id": vm.place_label_id,
 	}
 	for key in HySaveFormat.CHANNEL_FIELDS:
 		extra[key] = vm.get(key)
@@ -1402,7 +1417,7 @@ func save_slot(slot_idx: int) -> Error:
 	var state := {
 		"version": 1, "digest": _slot_digest(packed), "selected": avg_selected_choice,
 		"visible": avg_visible_chars, "numeric_flags": numeric_flags,
-		"visibility_yield": vm.visibility_yield,
+		"visibility_yield": vm.visibility_yield, "place_tick": avg_place_tick,
 		"extra_vars": vm.vars.slice(64),
 		"unset_bg": vm.active_bg == -1, "unset_pending_bg": vm.pending_bg == -1,
 	}
@@ -1554,6 +1569,7 @@ func load_slot(slot_idx: int) -> bool:
 		return false
 	vm.pc = parsed.pc
 	vm.message_visible = parsed.message_visible
+	vm.place_label_id = parsed.place_label_id
 	vm.novel_mode = parsed.novel_mode
 	for key in parsed.channels:
 		vm.set(key, parsed.channels[key])
@@ -1609,6 +1625,8 @@ func load_slot(slot_idx: int) -> bool:
 	_apply_vm_channel_gains()
 	_connect_vm_signals()
 	avg_current_script = script_name
+	var tick: Variant = state.get("place_tick", -1)
+	avg_place_tick = tick if tick is int and tick >= 0 and tick < HySurfaceRenderer.PLACE_HIDE_TICK and config_state.place_show != 0 else -1
 	app_state = AppState.AVG
 	avg_mes_visible = true
 	avg_menu_open = false

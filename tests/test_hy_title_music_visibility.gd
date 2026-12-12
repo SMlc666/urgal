@@ -15,8 +15,11 @@ func _check(yes: bool, label: String) -> void:
 
 
 func _run() -> void:
-	var p := KogadoHyMainPlayer.new()
-	root.add_child(p)
+	# An embedded entry never auto-boots a real game from KOGADO_SR_DIR.
+	var p := preload("res://scenes/main.tscn").instantiate() as KogadoHyMainPlayer
+	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, p):
+		quit(1)
+		return
 	var dir := ProjectSettings.globalize_path("user://title_music_fixture")
 	_check(DirAccess.make_dir_recursive_absolute(dir) == OK, "Cannot create synthetic art folder")
 	var background := Image.create(640, 480, false, Image.FORMAT_RGBA8)

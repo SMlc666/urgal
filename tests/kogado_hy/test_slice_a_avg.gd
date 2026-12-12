@@ -14,7 +14,9 @@ func _initialize() -> void:
 	var main_scene := load("res://scenes/main.tscn") as PackedScene
 	assert(main_scene != null, "Failed to load res://scenes/main.tscn")
 	var player := main_scene.instantiate() as KogadoHyMainPlayer
-	root.add_child(player)
+	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, player):
+		quit(1)
+		return
 	assert(player.boot_game(sr_dir) == OK, "boot_game failed")
 
 	# 1. Verify TTitleMenu exact DFM coordinates & pixel hit-testing (zero fake UI)

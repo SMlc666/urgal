@@ -9,6 +9,9 @@ extends RefCounted
 
 const WIDTH := HyOriginalLayout.SCREEN_W
 const HEIGHT := HyOriginalLayout.SCREEN_H
+# 00433840: 8 slide-in ticks, 60 hold ticks, 8 slide-out ticks.
+# Switching states consumes a separate dispatch after each countdown.
+const PLACE_HIDE_TICK := 8 + 1 + 60 + 1 + 8 + 1
 
 var vfs: UrgalVFS = null
 var framebuffer: UrgalFramebuffer = null
@@ -406,6 +409,10 @@ func render_avg_frame(state: Dictionary) -> bool:
 	if hour >= 0 and minute >= 0:
 		_render_time_win(hour, minute)
 
+	var place_tick := int(state.get("place_tick", -1))
+	if place_tick >= 0 and place_tick < PLACE_HIDE_TICK:
+		_render_place_label(int(state.get("place_label_id", 0)), place_tick)
+
 	# 4. TSubWinUnit: NovelWin OR MesWin
 	var novel_mode: bool = bool(state.get("novel_mode", false))
 	var mes_visible: bool = bool(state.get("mes_visible", true))
@@ -507,6 +514,20 @@ func _draw_mes_btn(btn: Dictionary, frame: int) -> void:
 	var s := load_surface(String(btn["res"]))
 	if s != null:
 		blit_sprite_block(s, frame, int(btn["blocks"]), Vector2i(int(btn["x"]), int(btn["y"])))
+
+
+static func place_path(label_id: int) -> String:
+	# 00433720: AvgPlace%02d.png. HyPack exposes the extensionless stem.
+	return "SR/AvgPlace%02d" % label_id
+
+
+func _render_place_label(label_id: int, tick: int) -> void:
+	var art := load_surface(place_path(label_id))
+	if art == null:
+		return
+	var distance := maxi(8 - tick, maxi(0, tick - 70))
+	var x := 65 - (((art.get_width() + 65) * distance) >> 3)
+	framebuffer.surface.blit_alpha(art, Rect2i(0, 0, art.get_width(), art.get_height()), Vector2i(x, 65))
 
 
 func _render_date_win(month: int, day: int, weekday: int) -> void:

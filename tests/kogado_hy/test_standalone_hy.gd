@@ -14,7 +14,9 @@ func _initialize() -> void:
 	var main_scene := load("res://scenes/main.tscn") as PackedScene
 	assert(main_scene != null, "Failed to load res://scenes/main.tscn")
 	var player := main_scene.instantiate() as KogadoHyMainPlayer
-	root.add_child(player)
+	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, player):
+		quit(1)
+		return
 	assert(player.boot_game(sr_dir) == OK, "Standalone boot_game failed")
 	assert(player.start_new_game("scr0001"), "start_new_game failed")
 	assert(player.engine.vm.dialogue_log.size() > 0, "Expected opening dialogue")

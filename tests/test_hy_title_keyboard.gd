@@ -21,8 +21,11 @@ func _key(p: KogadoHyMainPlayer, code: Key) -> void:
 
 
 func _run() -> void:
-	var p := KogadoHyMainPlayer.new()
-	root.add_child(p)
+	# An embedded entry never auto-boots a real game from KOGADO_SR_DIR.
+	var p := preload("res://scenes/main.tscn").instantiate() as KogadoHyMainPlayer
+	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, p):
+		quit(1)
+		return
 	p.engine.profile = SrTitleProfile.new()
 	p.enter_title()
 	_check(p.title_hovered.is_empty(), "Fresh title focus must start unassigned")

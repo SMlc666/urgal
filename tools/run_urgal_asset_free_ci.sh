@@ -37,6 +37,7 @@ for test in \
     tests/kogado_hy/test_hy_audio_routes.gd \
     tests/kogado_hy/test_hy_text_position.gd \
     tests/kogado_hy/test_hy_message_visibility.gd \
+    tests/kogado_hy/test_hy_place_label.gd \
     tests/test_entis_hosted_player.gd \
     tests/kogado_hy/test_hy_standalone_entry.gd \
     tests/test_hy_vm_resume.gd \

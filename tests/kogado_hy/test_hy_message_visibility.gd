@@ -46,7 +46,10 @@ func _run() -> void:
 
 func _real(dir: String) -> void:
 	var p := KogadoHyMainPlayer.new()
-	root.add_child(p)
+	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, p):
+		check(false, "Cannot isolate live test saves")
+		p.free()
+		return
 	p.set_process(false)
 	if (not p.engine.is_booted and p.boot_game(dir) != OK) or not p.start_side("dacapo"):
 		check(false, "Da Capo boot")
