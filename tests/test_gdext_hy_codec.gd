@@ -41,5 +41,14 @@ func _initialize() -> void:
 		assert(pcm.size() == 4410 * 4, "Expected 17640 PCM bytes, got %d" % pcm.size())
 		print("[PASS] GDExtension live song.adp: decoded 0.1s -> %d PCM bytes" % pcm.size())
 
+
+	# 3. Verify UrgalEntisCodec co-registered in liburgal_native.so
+	assert(ClassDB.class_exists("UrgalEntisCodec"), "UrgalEntisCodec not registered!")
+	var ecodec = ClassDB.instantiate("UrgalEntisCodec")
+	assert(ecodec != null, "Failed to instantiate UrgalEntisCodec")
+	var entis_hdr := PackedByteArray([0x45, 0x6E, 0x74, 0x69, 0x73, 0x1A, 0x00, 0x00])
+	assert(int(ecodec.call("is_entis_magic", entis_hdr)) == 1, "Entis magic check failed")
+	print("[PASS] GDExtension UrgalEntisCodec co-registered & magic verified")
+
 	print("[ALL PASS] Urgal GDExtension Live Test!")
 	quit(0)

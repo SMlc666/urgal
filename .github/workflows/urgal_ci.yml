@@ -1,0 +1,28 @@
+name: Urgal Multi-Engine CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Asset-Free CI Guard
+        run: bash tools/asset_free_ci_guard.sh
+      - name: Build C++20 Native GDExtension (Zero-Dependency)
+        run: bash native/build_linux.sh
+      - name: Run C++20 Unit Tests
+        run: ./native/build/test_hy_codec
+      - name: Install Godot 4.7-stable
+        run: |
+          wget -q https://github.com/godotengine/godot/releases/download/4.7-stable/Godot_v4.7-stable_linux.x86_64.zip
+          unzip -q Godot_v4.7-stable_linux.x86_64.zip
+          chmod +x Godot_v4.7-stable_linux.x86_64
+      - name: Run Core & Multi-Engine Headless Smoke Tests
+        run: |
+          ./Godot_v4.7-stable_linux.x86_64 --headless --audio-driver Dummy --path . --script res://tests/test_core_contracts.gd
+          ./Godot_v4.7-stable_linux.x86_64 --headless --audio-driver Dummy --path . --script res://tests/test_gdext_hy_codec.gd

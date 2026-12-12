@@ -55,11 +55,28 @@ func _initialize() -> void:
 	assert(sb.read_bytes("SRSys.sav") == payload, "Save readback mismatch")
 	print("[PASS] UrgalSaveSandbox atomic write/read OK")
 
-	# 5. Cp932Decoder test
+	# 5. UrgalCp932Decoder test
 	var sjis_bytes := PackedByteArray([0x83, 0x56, 0x83, 0x93, 0x83, 0x74, 0x83, 0x48, 0x83, 0x6A, 0x83, 0x62, 0x83, 0x4E])
-	var decoded := Cp932Decoder.decode(sjis_bytes)
+	var decoded := UrgalCp932Decoder.decode(sjis_bytes)
 	assert(decoded == "シンフォニック", "CP932 decode mismatch: " + decoded)
-	print("[PASS] Cp932Decoder Shift-JIS -> '%s' OK" % decoded)
+	print("[PASS] UrgalCp932Decoder Shift-JIS -> '%s' OK" % decoded)
+
+
+	# 6. UrgalMediaDecoder + UrgalTextRenderer + urgal_blend.gdshader + UrgalInspector
+	var pcm := PackedByteArray([0, 0, 100, 0, 200, 0, 0, 0])
+	var wav := UrgalMediaDecoder.decode_pcm_to_wav(pcm, 44100, 2)
+	assert(wav != null and wav.mix_rate == 44100 and wav.stereo == true, "MediaDecoder PCM->WAV failed")
+	var tr := UrgalTextRenderer.new()
+	var plain := tr.set_text("[ruby:交響楽|こうきょうがく]の雨")
+	assert(plain == "交響楽の雨", "Ruby strip failed: " + plain)
+	var segs := UrgalTextRenderer.parse_ruby_segments("[ruby:雨|あめ]が降る")
+	assert(segs.size() == 2 and segs[0]["type"] == "ruby" and segs[0]["reading"] == "あめ", "Ruby parse failed")
+	var blend_sh := load("res://addons/urgal_core/render/urgal_blend.gdshader") as Shader
+	assert(blend_sh != null and not blend_sh.code.is_empty(), "urgal_blend.gdshader load failed")
+	var insp := UrgalInspector.new()
+	assert(insp != null, "UrgalInspector instantiation failed")
+	insp.free()
+	print("[PASS] UrgalMediaDecoder, UrgalTextRenderer (Ruby), urgal_blend.gdshader, UrgalInspector OK")
 
 	print("[ALL PASS] Urgal Core Layer 0+2 Contracts!")
 	quit(0)

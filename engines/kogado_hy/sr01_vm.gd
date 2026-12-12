@@ -10,6 +10,7 @@ signal stage_command(cmd: String, args: Array)
 signal audio_command(cmd: String, args: Array)
 signal rhythm_triggered(song_id: int)
 signal vm_halted(reason: String)
+signal choice_requested(options: Array)
 
 const IMM32_OPCODES: Array[int] = [0x01, 0x03, 0x04, 0x05, 0x06]
 
@@ -31,6 +32,8 @@ var ret_reg: int = 0
 var speaker: String = ""
 var message_buffer: String = ""
 var waiting_click: bool = false
+var waiting_choice: bool = false
+var pending_choices: Array = []
 var halted: bool = false
 var executed_insns: int = 0
 var dialogue_log: Array[Dictionary] = []
@@ -64,7 +67,7 @@ func load_script(data: PackedByteArray) -> bool:
 
 	code = data.slice(code_off, code_off + code_size)
 
-	# Parse 1-based Shift-JIS string table via Cp932Decoder
+	# Parse 1-based Shift-JIS string table via UrgalCp932Decoder
 	strings.clear()
 	strings.append("")
 	if str_size > 0 and str_off + str_size <= data.size():
@@ -77,7 +80,7 @@ func load_script(data: PackedByteArray) -> bool:
 			var nul := raw_s.find(0)
 			if nul >= 0:
 				raw_s = raw_s.slice(0, nul)
-			strings.append(Cp932Decoder.decode(raw_s))
+			strings.append(UrgalCp932Decoder.decode(raw_s))
 			pos += slen
 
 	# Parse function headers inside code section
@@ -93,7 +96,7 @@ func load_script(data: PackedByteArray) -> bool:
 		var nul := raw_fn.find(0)
 		if nul >= 0:
 			raw_fn = raw_fn.slice(0, nul)
-		var fname := Cp932Decoder.decode(raw_fn)
+		var fname := UrgalCp932Decoder.decode(raw_fn)
 		functions.append({
 			"name": fname,
 			"header_pc": fpos,
@@ -142,12 +145,27 @@ func _interpolate(s: String) -> String:
 	return out
 
 
+
+func submit_choice(choice_index: int) -> void:
+	if waiting_choice:
+		waiting_choice = false
+		pending_choices.clear()
+		ret_reg = choice_index
+		if not stack.is_empty():
+			stack[stack.size() - 1] = choice_index
+
+func submit_rhythm_result(passed: bool, score_val: int) -> void:
+	ret_reg = 1 if passed else 0
+	if not stack.is_empty():
+		stack[stack.size() - 1] = ret_reg
+	flags[0] = score_val
+
 func resume_click() -> void:
 	waiting_click = false
 
 
 func step() -> bool:
-	if halted or waiting_click or pc < 0 or pc + 2 > code.size():
+	if halted or waiting_click or waiting_choice or pc < 0 or pc + 2 > code.size():
 		return false
 
 	var op := code.decode_u16(pc)

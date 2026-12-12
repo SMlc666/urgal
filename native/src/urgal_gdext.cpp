@@ -1,5 +1,6 @@
 #include "../include/gdextension_interface.h"
 #include "../codecs/kogado_hy/hy_codec.hpp"
+#include "../codecs/entis_gls/entis_codec.hpp"
 
 #include <cstdint>
 #include <cstring>
@@ -223,6 +224,45 @@ void call_hypack_read_entry(void*, GDExtensionClassInstancePtr, const GDExtensio
     set_return_bytes(r_ret, out);
 }
 
+
+struct UrgalEntisCodecInstance { int magic = 0x454E5453; };
+
+GDExtensionObjectPtr entis_codec_create(void*) {
+    ScopedStringName parent("RefCounted");
+    ScopedStringName cls("UrgalEntisCodec");
+    GDExtensionObjectPtr obj = fn_construct_obj(parent.ptr());
+    fn_obj_set_instance(obj, cls.ptr(), new UrgalEntisCodecInstance());
+    return obj;
+}
+
+void entis_codec_free(void*, GDExtensionClassInstancePtr inst) {
+    delete static_cast<UrgalEntisCodecInstance*>(inst);
+}
+
+void call_entis_is_magic(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 1) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    auto data = variant_to_bytes(args[0]);
+    set_return_int(r_ret, urgal::entis::is_entis_magic(data.data(), data.size()) ? 1 : 0);
+}
+
+void call_entis_noa_list_tsv(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 1) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    auto path = variant_to_std_string(args[0]);
+    urgal::entis::NoaArchive noa;
+    if (!noa.open(path)) { set_return_string(r_ret, ""); return; }
+    set_return_string(r_ret, noa.to_tsv_manifest());
+}
+
+void call_entis_eri_info(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 1) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    auto data = variant_to_bytes(args[0]);
+    auto info = urgal::entis::inspect_eri_header(data.data(), data.size());
+    std::string out = info.valid
+        ? (std::to_string(info.width) + "x" + std::to_string(info.height) + "x" + std::to_string(info.bpp))
+        : "";
+    set_return_string(r_ret, out);
+}
+
 void register_method(
     GDExtensionStringNamePtr cls_name,
     const char* method_name,
@@ -311,6 +351,21 @@ void initialize_urgal(void* /*userdata*/, GDExtensionInitializationLevel level) 
         {{"pak_path", GDEXTENSION_VARIANT_TYPE_STRING}});
     register_method(cls_name.ptr(), "hypack_read_entry", call_hypack_read_entry, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
         {{"pak_path", GDEXTENSION_VARIANT_TYPE_STRING}, {"entry_name", GDEXTENSION_VARIANT_TYPE_STRING}});
+
+    {
+        ScopedStringName ecls("UrgalEntisCodec");
+        GDExtensionClassCreationInfo2 eci{};
+        eci.is_exposed = 1;
+        eci.create_instance_func = entis_codec_create;
+        eci.free_instance_func = entis_codec_free;
+        fn_register_class(g_library, ecls.ptr(), parent_name.ptr(), &eci);
+        register_method(ecls.ptr(), "is_entis_magic", call_entis_is_magic, GDEXTENSION_VARIANT_TYPE_INT,
+            {{"data", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}});
+        register_method(ecls.ptr(), "noa_list_tsv", call_entis_noa_list_tsv, GDEXTENSION_VARIANT_TYPE_STRING,
+            {{"noa_path", GDEXTENSION_VARIANT_TYPE_STRING}});
+        register_method(ecls.ptr(), "inspect_eri_dims", call_entis_eri_info, GDEXTENSION_VARIANT_TYPE_STRING,
+            {{"data", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}});
+    }
 }
 
 void deinitialize_urgal(void* /*userdata*/, GDExtensionInitializationLevel /*level*/) {}

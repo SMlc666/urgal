@@ -1,5 +1,5 @@
 extends RefCounted
-class_name Cp932Decoder
+class_name UrgalCp932Decoder
 
 const TABLE_PATH := "res://assets/codepages/cp932.tbl"
 const LEAD_BLOCKS := [[0x81, 0x9F], [0xE0, 0xFC]]

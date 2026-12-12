@@ -51,11 +51,11 @@ func load_chart_bytes(chart_bytes: PackedByteArray, meta_bytes: PackedByteArray 
 	reset_play_state()
 
 	if not meta_bytes.is_empty():
-		var meta_lines := Cp932Decoder.decode(meta_bytes).split("\n")
+		var meta_lines := UrgalCp932Decoder.decode(meta_bytes).split("\n")
 		if meta_lines.size() > 2:
 			song_title = meta_lines[2].strip_edges()
 
-	var text := Cp932Decoder.decode(chart_bytes)
+	var text := UrgalCp932Decoder.decode(chart_bytes)
 	for raw_line in text.split("\n"):
 		var line := raw_line.strip_edges()
 		if line.is_empty() or line.begins_with("#"):
