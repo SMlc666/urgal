@@ -29,26 +29,15 @@ func probe_game_dir(dir_path: String) -> Dictionary:
 	var base := dir_path.rstrip("/")
 	var noas := PackedStringArray()
 	var csxs := PackedStringArray()
-	var d := DirAccess.open(base)
-	if d != null:
-		d.list_dir_begin()
-		while true:
-			var fn := d.get_next()
-			if fn == "":
-				break
-			if d.current_is_dir():
-				continue
-			var low := fn.to_lower()
-			if low.ends_with(".noa"):
-				noas.append(fn)
-			elif low.ends_with(".csx"):
-				csxs.append(fn)
-		d.list_dir_end()
+	_scan_dir(base, noas, csxs)
+	_scan_dir(base + "/system", noas, csxs)
 
 	var matched := (noas.size() > 0) or (csxs.size() > 0)
 	var conf := 0.0
-	if noas.size() > 0: conf += 0.65
-	if csxs.size() > 0: conf += 0.35
+	if noas.size() > 0:
+		conf += 0.65
+	if csxs.size() > 0:
+		conf += 0.35
 	return {
 		"matched": matched,
 		"confidence": minf(1.0, conf),
@@ -58,6 +47,7 @@ func probe_game_dir(dir_path: String) -> Dictionary:
 			"noa_count": noas.size(),
 			"csx_count": csxs.size(),
 			"noa_files": noas,
+			"csx_files": csxs,
 		},
 	}
 
@@ -66,6 +56,7 @@ func boot(p_game_dir: String) -> Error:
 	game_dir = p_game_dir.rstrip("/")
 	var probe := probe_game_dir(game_dir)
 	detected_noa_files = probe["details"].get("noa_files", PackedStringArray())
+	detected_csx_files = probe["details"].get("csx_files", PackedStringArray())
 	has_yzk_codec = ClassDB.class_exists("YzkCodec") or ClassDB.class_exists("EntisCodec")
 
 	if vfs != null:
@@ -83,6 +74,26 @@ func boot(p_game_dir: String) -> Error:
 func get_runtime_status() -> Dictionary:
 	var base := super.get_runtime_status()
 	base["noa_count"] = detected_noa_files.size()
+	base["csx_count"] = detected_csx_files.size()
 	base["has_yzk_codec"] = has_yzk_codec
 	base["resolution"] = Vector2i(DEFAULT_WIDTH, DEFAULT_HEIGHT)
 	return base
+
+
+static func _scan_dir(dir_path: String, noas: PackedStringArray, csxs: PackedStringArray) -> void:
+	var d := DirAccess.open(dir_path)
+	if d == null:
+		return
+	d.list_dir_begin()
+	while true:
+		var fn := d.get_next()
+		if fn == "":
+			break
+		if d.current_is_dir():
+			continue
+		var low := fn.to_lower()
+		if low.ends_with(".noa"):
+			noas.append(fn)
+		elif low.ends_with(".csx"):
+			csxs.append(fn)
+	d.list_dir_end()
