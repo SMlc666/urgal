@@ -31,7 +31,13 @@ var config_state: HyConfigState = HyConfigState.new()
 var system_data: HySystemData = HySystemData.new()
 var audio_mgr: HyAudioManager = HyAudioManager.new()
 
-var app_state: int = AppState.TITLE
+var app_state: int = AppState.TITLE:
+	set(value):
+		if app_state == AppState.TITLE and value != AppState.TITLE:
+			_hide_title_cursor()
+		app_state = value
+var _title_focused := true
+var _owns_title_mouse_mode := false
 var title_modal: String = ""       # "", "side", "exit"
 var title_hovered: String = ""
 var title_pressed: String = ""
@@ -684,6 +690,49 @@ func _keycode_to_musicu_char(ke: InputEventKey) -> String:
 	return ""
 
 
+func _notification(what: int) -> void:
+	match what:
+		NOTIFICATION_WM_WINDOW_FOCUS_IN:
+			_title_focused = true
+		NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+			_title_focused = false
+			_hide_title_cursor()
+		NOTIFICATION_WM_MOUSE_EXIT, NOTIFICATION_EXIT_TREE:
+			_hide_title_cursor()
+		NOTIFICATION_VISIBILITY_CHANGED:
+			if not is_visible_in_tree():
+				_hide_title_cursor()
+
+
+func _hide_title_cursor() -> void:
+	if _owns_title_mouse_mode:
+		if Input.mouse_mode == Input.MOUSE_MODE_HIDDEN:
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		_owns_title_mouse_mode = false
+	if surface_renderer != null:
+		surface_renderer.move_title_cursor(Vector2i(-1, -1))
+
+
+func _move_title_cursor(pos: Vector2i) -> void:
+	if not _title_focused or not is_visible_in_tree() or not Rect2i(0, 0, 640, 480).has_point(pos):
+		_hide_title_cursor()
+		return
+	var headless := DisplayServer.get_name() == "headless"
+	if not headless and not get_window().has_focus():
+		_hide_title_cursor()
+		return
+	if not headless and not _owns_title_mouse_mode and Input.mouse_mode != Input.MOUSE_MODE_VISIBLE:
+		return # Another owner controls a captured, confined or hidden pointer.
+	if not surface_renderer.move_title_cursor(pos):
+		_hide_title_cursor()
+		return
+	if not headless and not _owns_title_mouse_mode:
+		Input.mouse_mode = Input.MOUSE_MODE_HIDDEN
+		_owns_title_mouse_mode = Input.mouse_mode == Input.MOUSE_MODE_HIDDEN
+		if not _owns_title_mouse_mode:
+			_hide_title_cursor()
+
+
 func handle_logical_move(logical_pos: Vector2i) -> void:
 	if app_state == AppState.OPENING:
 		if not opening_mpeg_active:
@@ -695,6 +744,7 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 		if hit != title_hovered:
 			title_hovered = hit
 			surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
+		_move_title_cursor(logical_pos)
 	elif app_state == AppState.AVG:
 		if avg_menu_open:
 			if system_ui_renderer.menu_win.set_hovered(system_ui_renderer.hit_test_menu_win(logical_pos)):
