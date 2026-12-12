@@ -43,9 +43,9 @@ var app_state: int = AppState.TITLE:
 		if app_state == AppState.MAP_SELECT and value != AppState.MAP_SELECT:
 			_map_pressed = -1
 		if app_state != value and app_state in [AppState.SAVE_MENU, AppState.LOAD_MENU]:
-			_cancel_save_scroll_drag()
+			_cancel_save_pointer()
 		if app_state == AppState.CONFIG_MENU and value != AppState.CONFIG_MENU:
-			_cancel_config_slider_drag()
+			_cancel_config_pointer()
 		if app_state == AppState.SONG_SELECT and value != AppState.SONG_SELECT:
 			_clear_song_select_pointer()
 		if app_state == AppState.MUSIC_MODE and value != AppState.MUSIC_MODE:
@@ -103,9 +103,11 @@ var save_scroll_top: int = 0
 var save_selected_slot: int = 0
 var save_hovered_id: String = ""
 var _save_scroll_dragging := false
+var _save_pressed: Dictionary = {}
 var save_slots_meta: Array[Dictionary] = []
 var cfg_hovered_id: String = ""
 var _config_slider_capture := ""
+var _config_pressed := {}
 var backlog_scroll: int = 0
 
 # Extra & Map UI state (Slice D: MapUnit, SongSelect, Album, MusicMode)
@@ -424,7 +426,7 @@ func open_save_menu(from_state: int = AppState.AVG) -> void:
 	refresh_save_slots_meta()
 	if from_state == AppState.MAP_SELECT:
 		_begin_map_slot_picker()
-	_cancel_save_scroll_drag()
+	_cancel_save_pointer()
 	app_state = AppState.SAVE_MENU
 	_render_current_state()
 
@@ -438,7 +440,7 @@ func open_load_menu(from_state: int = AppState.TITLE) -> void:
 	refresh_save_slots_meta()
 	if from_state == AppState.MAP_SELECT:
 		_begin_map_slot_picker()
-	_cancel_save_scroll_drag()
+	_cancel_save_pointer()
 	app_state = AppState.LOAD_MENU
 	_render_current_state()
 
@@ -449,7 +451,7 @@ func open_config_menu(from_state: int = AppState.TITLE) -> void:
 		return
 	sys_return_state = from_state
 	avg_menu_open = false
-	_cancel_config_slider_drag()
+	_cancel_config_pointer()
 	cfg_hovered_id = ""
 	_map_config_before = config_state.to_dict() if from_state == AppState.MAP_SELECT else {}
 	app_state = AppState.CONFIG_MENU
@@ -939,8 +941,8 @@ func _input(event: InputEvent) -> void:
 		if (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
 			if not _music_pressed.is_empty():
 				_clear_music_pointer(true)
-			var canceled_scroll := _cancel_save_scroll_drag()
-			if _cancel_config_slider_drag() or canceled_scroll:
+			var canceled_scroll := _cancel_save_pointer()
+			if _cancel_config_pointer() or canceled_scroll:
 				_render_current_state()
 		handle_logical_move(framebuffer.screen_to_logical(mm.position))
 	elif event is InputEventMouseButton:
@@ -950,22 +952,10 @@ func _input(event: InputEvent) -> void:
 			_album_button(pos, mb)
 			return
 		if app_state == AppState.CONFIG_MENU:
-			if mb.button_index == MOUSE_BUTTON_LEFT:
-				if not _config_slider_capture.is_empty():
-					if mb.canceled or not mb.pressed:
-						_cancel_config_slider_drag()
-						_render_current_state()
-					return # Release can't trigger another slider or button.
-				if mb.pressed and not mb.canceled and _start_config_slider_drag(pos):
-					return
-			elif not _config_slider_capture.is_empty() and mb.button_index != MOUSE_BUTTON_RIGHT:
-				return
-		if _in_slot_picker() and mb.button_index == MOUSE_BUTTON_LEFT and _save_scroll_dragging:
-			if mb.canceled or not mb.pressed:
-				_cancel_save_scroll_drag()
-				_render_current_state()
-			return # Rail release never dispatches another control.
-		elif _in_slot_picker() and mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed and not mb.canceled and _start_save_scroll_drag(pos):
+			_config_button(pos, mb)
+			return
+		if _in_slot_picker():
+			_save_pointer_button(pos, mb)
 			return
 		if app_state == AppState.TITLE and title_modal.is_empty():
 			if mb.button_index == MOUSE_BUTTON_LEFT:
@@ -1155,8 +1145,8 @@ func _notification(what: int) -> void:
 			_music_focused = false
 			_clear_music_pointer(true)
 			_cancel_song_select_pointer()
-			var canceled_scroll := _cancel_save_scroll_drag()
-			if _cancel_config_slider_drag() or canceled_scroll:
+			var canceled_scroll := _cancel_save_pointer()
+			if _cancel_config_pointer() or canceled_scroll:
 				_render_current_state()
 			if app_state == AppState.MAP_EXIT:
 				_map_exit_button(Vector2i(-1, -1), false)
@@ -1171,8 +1161,8 @@ func _notification(what: int) -> void:
 				_cancel_song_select_pointer()
 			else:
 				_clear_song_select_pointer()
-			var was_dragging := _cancel_save_scroll_drag()
-			was_dragging = _cancel_config_slider_drag() or was_dragging
+			var was_dragging := _cancel_save_pointer()
+			was_dragging = _cancel_config_pointer() or was_dragging
 			if was_dragging and what == NOTIFICATION_WM_MOUSE_EXIT:
 				_render_current_state()
 			_cancel_title_press()
@@ -1181,8 +1171,9 @@ func _notification(what: int) -> void:
 			if not is_visible_in_tree():
 				_clear_music_pointer(true)
 				_clear_song_select_pointer()
-				_cancel_save_scroll_drag()
-				_cancel_config_slider_drag()
+				if _cancel_save_pointer():
+					_render_current_state()
+				_cancel_config_pointer()
 				_cancel_title_press()
 				_hide_title_cursor()
 
@@ -1220,12 +1211,67 @@ func _in_slot_picker() -> bool:
 	return app_state in [AppState.SAVE_MENU, AppState.LOAD_MENU]
 
 
-func _cancel_save_scroll_drag() -> bool:
-	if not _save_scroll_dragging:
+func _cancel_save_pointer() -> bool:
+	if not _save_scroll_dragging and _save_pressed.is_empty():
 		return false
 	_save_scroll_dragging = false
+	_save_pressed = {}
 	save_hovered_id = ""
 	return true
+
+
+func _save_click_target(hit: Dictionary) -> Dictionary:
+	if hit.type == "action":
+		if save_selected_slot < 0 or save_selected_slot >= save_slots_meta.size() \
+				or (app_state == AppState.LOAD_MENU and not _listed_slot_exists(save_selected_slot)):
+			return {}
+		# Save and Load share the same rectangle. Never dispatch a pending
+		# action on a different slot, VM, or dialog after a state change.
+		return {"type": "action", "mode": app_state, "origin": sys_return_state,
+			"slot": save_selected_slot, "vm": engine.vm.get_instance_id() if engine.vm != null else 0}
+	return hit if hit.type in ["close", "scroll_up", "scroll_down"] else {}
+
+
+func _save_pointer_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
+	if mb.canceled or not _title_focused or not is_visible_in_tree():
+		if _cancel_save_pointer():
+			_render_current_state()
+		return
+	if mb.button_index != MOUSE_BUTTON_LEFT:
+		if mb.pressed and mb.button_index in [MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+			if not _save_pressed.is_empty():
+				_cancel_save_pointer()
+			handle_logical_click(pos, mb.button_index)
+		elif mb.pressed and mb.button_index == MOUSE_BUTTON_MIDDLE and _save_pressed.is_empty() and not _save_scroll_dragging:
+			# 444578 SaveDataMouseDown ignores the button; 4D87E0 forwards
+			# raw middle down. Never arm an OnClick action or the rail here.
+			if system_ui_renderer.hit_test_save_load(pos, save_scroll_top, app_state == AppState.SAVE_MENU).type == "slot":
+				handle_logical_click(pos, MOUSE_BUTTON_MIDDLE) # Existing map guards still apply.
+		return
+	var hit := system_ui_renderer.hit_test_save_load(pos, save_scroll_top, app_state == AppState.SAVE_MENU)
+	if mb.pressed:
+		if _save_scroll_dragging or not _save_pressed.is_empty():
+			return
+		# TSaveMenu binds rows and rail to OnMouseDown, buttons to OnClick.
+		if hit.type in ["scroll_thumb", "scroll_track"]:
+			_start_save_scroll_drag(pos)
+		elif hit.type == "slot":
+			handle_logical_click(pos)
+		else:
+			_save_pressed = _save_click_target(hit)
+			if not _save_pressed.is_empty():
+				save_hovered_id = _save_pressed.type
+				_render_current_state()
+		return
+	var captured := _save_pressed
+	if not _cancel_save_pointer():
+		return
+	# 4D8800: only release inside the originally captured button fires.
+	# Reuse the logical click path for all existing map and slot guards.
+	save_hovered_id = String(hit.type)
+	_render_current_state()
+	if not captured.is_empty() and captured == _save_click_target(hit):
+		handle_logical_click(pos)
 
 
 func _start_save_scroll_drag(pos: Vector2i) -> bool:
@@ -1247,23 +1293,50 @@ func _update_save_scroll_drag(pos: Vector2i) -> void:
 		_render_current_state()
 
 
-func _cancel_config_slider_drag() -> bool:
-	if _config_slider_capture.is_empty():
+func _cancel_config_pointer() -> bool:
+	if _config_slider_capture.is_empty() and _config_pressed.is_empty():
 		return false
 	_config_slider_capture = ""
+	_config_pressed = {}
 	cfg_hovered_id = ""
 	return true
 
 
-func _start_config_slider_drag(pos: Vector2i) -> bool:
+func _config_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
+	if not is_visible_in_tree() or not _title_focused or mb.canceled:
+		if _cancel_config_pointer():
+			_render_current_state()
+		return
+	if mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
+		handle_logical_click(pos, MOUSE_BUTTON_RIGHT)
+		return
+	if mb.button_index != MOUSE_BUTTON_LEFT:
+		return
+	if not mb.pressed:
+		if not _config_slider_capture.is_empty():
+			_cancel_config_pointer()
+			_render_current_state()
+			return # A slider release never invokes a button underneath it.
+		var captured := _config_pressed
+		_config_pressed = {}
+		# 4D8800: only an in-bounds release on the captured OnClick target.
+		# Compare the full hit; left and right arrows share one setting id.
+		if not captured.is_empty():
+			if system_ui_renderer.hit_test_config(pos) == captured:
+				handle_logical_click(pos)
+			if app_state == AppState.CONFIG_MENU:
+				handle_logical_move(pos)
+		return
+	if not _config_pressed.is_empty() or not _config_slider_capture.is_empty():
+		return
 	var hit := system_ui_renderer.hit_test_config(pos)
-	if hit.get("type") != "slider_set":
-		return false
-	# THyRGBPanel MouseDown captures the originating control (4D87C8);
-	# 4D82E4 translates held movement into that panel's coordinates.
-	_config_slider_capture = String(hit["id"])
-	_update_config_slider_drag(pos)
-	return true
+	match hit.type:
+		"button", "slider_step":
+			_config_pressed = hit
+		"slider_set":
+			# 4D87C8 captures on MouseDown; 4D82E4 translates held movement.
+			_config_slider_capture = String(hit["id"])
+			_update_config_slider_drag(pos)
 
 
 func _update_config_slider_drag(pos: Vector2i) -> void:
@@ -1325,12 +1398,16 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 			avg_dirty = true
 			_render_current_state()
 	elif app_state == AppState.SAVE_MENU or app_state == AppState.LOAD_MENU:
+		if not _save_pressed.is_empty():
+			return
 		var h := system_ui_renderer.hit_test_save_load(logical_pos, save_scroll_top, app_state == AppState.SAVE_MENU)
 		var hid := String(h.get("type", ""))
 		if hid != save_hovered_id:
 			save_hovered_id = hid
 			_render_current_state()
 	elif app_state == AppState.CONFIG_MENU:
+		if not _config_pressed.is_empty():
+			return
 		var h := system_ui_renderer.hit_test_config(logical_pos)
 		var hid := String(h.get("id", ""))
 		if hid != cfg_hovered_id:
@@ -1470,7 +1547,7 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 		if _save_scroll_dragging or (sys_return_state == AppState.MAP_SELECT and button != MOUSE_BUTTON_LEFT):
 			return "action_noop"
 		if button == MOUSE_BUTTON_LEFT and _start_save_scroll_drag(logical_pos):
-			_cancel_save_scroll_drag() # This entry point represents a complete click.
+			_cancel_save_pointer() # This entry point represents a complete click.
 			_render_current_state()
 			return "scroll_track"
 		var h := system_ui_renderer.hit_test_save_load(logical_pos, save_scroll_top, app_state == AppState.SAVE_MENU)
@@ -1513,11 +1590,9 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 		if button == MOUSE_BUTTON_RIGHT:
 			close_system_screen()
 			return "cfg_exit"
-		if not _config_slider_capture.is_empty():
+		if button != MOUSE_BUTTON_LEFT or not _config_slider_capture.is_empty() or not _config_pressed.is_empty():
 			return ""
 		var h := system_ui_renderer.hit_test_config(logical_pos)
-		if button != MOUSE_BUTTON_LEFT and h.get("type") in ["slider_set", "slider_step"]:
-			return ""
 		match String(h.get("type", "")):
 			"button":
 				var grp := String(h.get("group", ""))
@@ -2038,7 +2113,7 @@ func _render_current_state() -> void:
 	elif app_state == AppState.MUSICU and engine.musicu != null:
 		musicu_renderer.render_musicu_frame(engine.musicu, musicu_anim_tick)
 	elif app_state == AppState.SAVE_MENU or app_state == AppState.LOAD_MENU:
-		system_ui_renderer.render_save_load(app_state == AppState.SAVE_MENU, save_slots_meta, save_scroll_top, save_selected_slot, save_hovered_id)
+		system_ui_renderer.render_save_load(app_state == AppState.SAVE_MENU, save_slots_meta, save_scroll_top, save_selected_slot, save_hovered_id, String(_save_pressed.get("type", "")))
 	elif app_state == AppState.CONFIG_MENU:
 		system_ui_renderer.render_config(config_state, cfg_hovered_id)
 	elif app_state == AppState.BACKLOG:

@@ -62,6 +62,7 @@ func _case(game: String) -> void:
 		_check_authored_callbacks(p.engine.get_dfm_form("TConfigMenu"))
 	p.open_config_menu(p.AppState.TITLE)
 	var cfg := p.config_state
+	_check_buttons(p)
 	_check_percent_arrows(p)
 	for slider in SLIDERS:
 		var id := String(slider[0])
@@ -95,6 +96,7 @@ func _case(game: String) -> void:
 	_expect(cfg.bgm_vol == 67 and p._config_slider_capture.is_empty(), "middle mouse never starts slider capture")
 	_mouse(p, Vector2(139, 86), MOUSE_BUTTON_LEFT)
 	_expect(p._config_slider_capture.is_empty(), "volume arrow remains a discrete action")
+	_mouse(p, Vector2(139, 86), MOUSE_BUTTON_LEFT, false)
 	_mouse(p, BGM_CENTER, MOUSE_BUTTON_LEFT)
 	_mouse(p, EXIT, MOUSE_BUTTON_LEFT, false, true)
 	_expect(p._config_slider_capture.is_empty() and cfg.bgm_vol == 50 and p.app_state == p.AppState.CONFIG_MENU,
@@ -108,6 +110,7 @@ func _case(game: String) -> void:
 	_mouse(p, EXIT, MOUSE_BUTTON_LEFT, false)
 	_expect(p._config_slider_capture.is_empty() and cfg.bgm_vol == 50 and p.app_state == p.AppState.CONFIG_MENU,
 		"focus loss clears capture and stale release cannot dispatch")
+	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
 	_mouse(p, Vector2(205, 384), MOUSE_BUTTON_LEFT)
 	_move(p, Vector2(630, 448), true)
 	var esc := InputEventKey.new()
@@ -124,6 +127,74 @@ func _case(game: String) -> void:
 	p.free()
 
 
+func _check_buttons(p: KogadoHyMainPlayer) -> void:
+	var cfg := p.config_state
+	var left := Vector2(139, 86)
+	var right := Vector2(271, 86)
+	var reset := Vector2(260, 60)
+	var hard := Vector2(580, 232)
+	for mode in ["sibling", "outside", "cancel", "blur", "mask", "hide", "reopen"]:
+		cfg.bgm_vol = 67
+		_mouse(p, left, MOUSE_BUTTON_LEFT)
+		_mouse(p, BGM_CENTER, MOUSE_BUTTON_LEFT) # duplicate down cannot steal capture
+		_expect(cfg.bgm_vol == 67 and p._config_slider_capture.is_empty(), "Arrow waits for release")
+		var dest := left
+		match mode:
+			"sibling": dest = right # same setting, distinct arrows
+			"outside": dest = Vector2(-1, -1)
+			"blur":
+				p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT)
+				p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
+			"mask": _move(p, left)
+			"hide":
+				p.hide()
+				p.show()
+			"reopen":
+				p.close_system_screen()
+				p.open_config_menu()
+		_mouse(p, dest, MOUSE_BUTTON_LEFT, false, mode == "cancel")
+		_mouse(p, left, MOUSE_BUTTON_LEFT, false)
+		_expect(cfg.bgm_vol == 67, "No arrow action after " + mode)
+	cfg.bgm_vol = 67
+	cfg.rank = 0
+	for button in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_MIDDLE]:
+		for pos in [left, hard, reset, EXIT]:
+			_mouse(p, pos, button)
+			_mouse(p, pos, button, false)
+		_expect(cfg.bgm_vol == 67 and cfg.rank == 0 and p.app_state == p.AppState.CONFIG_MENU, "Non-left buttons are inert")
+		p.open_config_menu()
+	cfg.bgm_vol = 67
+	cfg.rank = 0
+	_move(p, reset)
+	_mouse(p, reset, MOUSE_BUTTON_LEFT)
+	_move(p, hard, true)
+	_expect(cfg.bgm_vol == 67 and p.cfg_hovered_id == "sys_default", "Reset waits for release")
+	_mouse(p, hard, MOUSE_BUTTON_LEFT, false)
+	_expect(cfg.bgm_vol == 67 and cfg.rank == 0 and p.cfg_hovered_id == "rank_hard", "Reset release restores hover without acting on the pill")
+	_mouse(p, reset, MOUSE_BUTTON_LEFT)
+	_mouse(p, reset, MOUSE_BUTTON_LEFT, false)
+	_expect(cfg.bgm_vol == 70, "System reset commits on release")
+	_mouse(p, hard, MOUSE_BUTTON_LEFT)
+	_expect(cfg.rank == 0, "Pill waits for release")
+	_mouse(p, hard, MOUSE_BUTTON_LEFT, false)
+	_expect(cfg.rank == 2, "Pill commits on release")
+	_mouse(p, EXIT, MOUSE_BUTTON_LEFT)
+	_expect(p.app_state == p.AppState.CONFIG_MENU, "Exit waits for release")
+	_mouse(p, left, MOUSE_BUTTON_LEFT, false)
+	_expect(p.app_state == p.AppState.CONFIG_MENU and cfg.bgm_vol == 70, "Exit drag-out does not retarget")
+	_mouse(p, EXIT, MOUSE_BUTTON_LEFT)
+	_mouse(p, EXIT, MOUSE_BUTTON_LEFT, false)
+	var saved := HyConfigState.new()
+	_expect(p.app_state == p.AppState.TITLE and saved.load_from_sandbox(p.saves) and saved.rank == 2, "Exit commits and persists")
+	p.open_config_menu()
+	_mouse(p, left, MOUSE_BUTTON_LEFT)
+	_mouse(p, EXIT, MOUSE_BUTTON_RIGHT)
+	_expect(p.app_state == p.AppState.TITLE and cfg.bgm_vol == 70, "Right-back discards pending left click")
+	p.open_config_menu()
+	_mouse(p, left, MOUSE_BUTTON_LEFT, false)
+	_expect(cfg.bgm_vol == 70, "Stale release after right-back is inert")
+
+
 func _check_percent_arrows(p: KogadoHyMainPlayer) -> void:
 	for slider in SLIDERS:
 		var id := String(slider[0])
@@ -136,6 +207,8 @@ func _check_percent_arrows(p: KogadoHyMainPlayer) -> void:
 			for start in [0, 50, 100]:
 				p.config_state.set_slider_value(id, start)
 				_mouse(p, arrow, MOUSE_BUTTON_LEFT)
+				_expect(p.config_state.get_slider_value(id) == start, "%s waits for arrow release" % id)
+				_mouse(p, arrow, MOUSE_BUTTON_LEFT, false)
 				_mouse(p, arrow, MOUSE_BUTTON_LEFT, false)
 				_expect(p.config_state.get_slider_value(id) == clampi(start + direction, 0, 100)
 					and p._config_slider_capture.is_empty(), "%s arrow %d at %d is one bounded step" % [id, direction, start])
@@ -144,8 +217,13 @@ func _check_percent_arrows(p: KogadoHyMainPlayer) -> void:
 
 func _check_authored_callbacks(form: Dictionary) -> void:
 	var props := {}
+	var buttons := 0
 	for child in form.get("children", []):
 		props[child.name] = child.props
+		if child.get("class") == "THyRGBBtn":
+			buttons += 1
+			_expect(child.props.get("OnClick") == child.name + "Click", "authored click: " + child.name)
+	_expect(buttons == 45, "18 arrows and 27 pills/actions")
 	for slider in SLIDERS:
 		var name := String(slider[1]) + "Slider"
 		var node: Dictionary = props.get(name, {})
