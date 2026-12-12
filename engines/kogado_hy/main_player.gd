@@ -1197,7 +1197,10 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 				_render_current_state()
 	elif app_state == AppState.ALBUM_MENU and album_viewing_cg < 0:
 		var ah := extra_ui_renderer.hit_test_album(logical_pos, album_page)
-		var hs := int(ah.get("slot", -1)) if String(ah.get("type", "")) == "thumb" else -1
+		var hs := -1
+		if String(ah.get("type", "")) == "thumb" and not extra_ui_renderer.get_album_unlocked_variants(
+				int(ah["cg_idx"]), system_data.unlocked_cgs).is_empty():
+			hs = int(ah["slot"])
 		if hs != album_hovered_slot:
 			album_hovered_slot = hs
 			_render_current_state()
@@ -1446,7 +1449,7 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 
 	elif app_state == AppState.ALBUM_MENU:
 		if album_viewing_cg >= 0:
-			var variants := extra_ui_renderer.get_album_cg_variants(album_viewing_cg)
+			var variants := extra_ui_renderer.get_album_unlocked_variants(album_viewing_cg, system_data.unlocked_cgs)
 			if button == MOUSE_BUTTON_LEFT and album_viewing_variant + 1 < variants.size():
 				album_viewing_variant += 1
 				_render_current_state()
@@ -1466,7 +1469,10 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 				_render_current_state()
 				return "album_page_%d" % album_page
 			"thumb":
-				album_viewing_cg = int(ah.get("cg_idx", 0))
+				var slot := int(ah["cg_idx"])
+				if extra_ui_renderer.get_album_unlocked_variants(slot, system_data.unlocked_cgs).is_empty():
+					return ""
+				album_viewing_cg = slot
 				album_viewing_variant = 0
 				_render_current_state()
 				return "album_view_%d" % album_viewing_cg

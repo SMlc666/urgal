@@ -220,7 +220,9 @@ func ensure_album_table() -> Array:
 		return _album_table
 	if surface_renderer == null or surface_renderer.vfs == null:
 		return _album_table
-	var raw := surface_renderer.vfs.read_bytes("SR/AlbumTbl")
+	var raw := surface_renderer.vfs.read_bytes("SR/AlbumTbl.csv")
+	if raw.is_empty():
+		raw = surface_renderer.vfs.read_bytes("SR/AlbumTbl")
 	if raw.is_empty():
 		return _album_table
 	var text := raw.get_string_from_ascii()
@@ -231,13 +233,16 @@ func ensure_album_table() -> Array:
 		if cols.size() < 3 or not cols[1].is_valid_int():
 			continue
 		var slot_idx := int(cols[1])
+		if slot_idx < 0 or slot_idx >= HyOriginalLayout.ALBUM_TOTAL_CGS:
+			continue
 		var variants: Array[int] = []
 		for ci in range(2, cols.size()):
 			var tok := cols[ci].strip_edges()
-			if tok.is_valid_int():
-				var ev := int(tok)
-				if ev > 0:
-					variants.append(ev)
+			if not tok.is_valid_int() or int(tok) == 0:
+				break
+			var ev := int(tok)
+			if ev >= 500 and ev < 628:
+				variants.append(ev)
 		while _album_table.size() <= slot_idx:
 			_album_table.append([])
 		_album_table[slot_idx] = variants
@@ -253,7 +258,19 @@ func get_album_cg_variants(slot_idx: int) -> Array[int]:
 			out.append(int(v))
 		if not out.is_empty():
 			return out
-	return [500 + maxi(0, slot_idx)]
+	return []
+
+
+func get_album_unlocked_variants(slot_idx: int, unlocked_cgs: Array) -> Array[int]:
+	# 4528E4 makes one ordered, bounded list per AlbumTbl row, using the
+	# distinct SRSys bit for each EvBG file rather than the thumbnail index.
+	var enabled: Array[int] = []
+	for ev_bg in get_album_cg_variants(slot_idx):
+		if unlocked_cgs.has(ev_bg - 500):
+			enabled.append(ev_bg)
+			if enabled.size() == 8:
+				break
+	return enabled
 
 
 func render_album(page_idx: int, hovered_slot: int = -1, viewing_cg_idx: int = -1, good_ends: int = 0, bad_ends: int = 0, anim_tick: int = 0, unlocked_cgs: Array = [], viewing_variant_idx: int = 0) -> bool:
@@ -263,7 +280,9 @@ func render_album(page_idx: int, hovered_slot: int = -1, viewing_cg_idx: int = -
 
 	# Full-screen CG preview mode (PicturePanel 640x480)
 	if viewing_cg_idx >= 0:
-		var variants := get_album_cg_variants(viewing_cg_idx)
+		var variants := get_album_unlocked_variants(viewing_cg_idx, unlocked_cgs)
+		if variants.is_empty():
+			return false
 		var ev_num := variants[clampi(viewing_variant_idx, 0, variants.size() - 1)]
 		var full_s := surface_renderer.load_surface("EvBG/srbg%03d" % ev_num)
 		if full_s == null or not full_s.is_valid():
@@ -309,7 +328,7 @@ func render_album(page_idx: int, hovered_slot: int = -1, viewing_cg_idx: int = -
 			HyOriginalLayout.ALBUM_THUMB_X0 + col * HyOriginalLayout.ALBUM_THUMB_STEP_X,
 			HyOriginalLayout.ALBUM_THUMB_Y0 + row * HyOriginalLayout.ALBUM_THUMB_STEP_Y
 		)
-		var is_unlocked := unlocked_cgs.is_empty() or unlocked_cgs.has(cg_idx)
+		var is_unlocked := not get_album_unlocked_variants(cg_idx, unlocked_cgs).is_empty()
 		if is_unlocked:
 			var thumb := surface_renderer.load_surface("SR/AlbumEv%02d" % (cg_idx + 1))
 			if thumb != null and thumb.is_valid():
