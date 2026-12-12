@@ -37,6 +37,8 @@ selection, VM time slices, input, audio and shutdown. Successful detection or
 loading does not count as VM execution: `get_runtime_status()` reports
 `player_attached`, `vm_executed` (instructions since the application entry)
 and `running` separately. A failed load must not replace the active player.
+A normal return from CSX main restores the Urgal chooser instead of quitting
+the shared process. Standalone AdvPlayer still exits on completion.
 The existing Android app still owns its SAF permission flow and export; this
 desktop bridge does not implement Android launcher handoff. Synthetic
 execution is not evidence of original-game playability or media parity.

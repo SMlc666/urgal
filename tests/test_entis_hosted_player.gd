@@ -33,11 +33,13 @@ func _section(key: String, contents: PackedByteArray) -> PackedByteArray:
 	return tag + _u32(contents.size()) + _u32(0) + contents
 
 
-func _write_fixture(path: String) -> void:
+func _write_fixture(path: String, finish := false) -> void:
 	var enter := PackedByteArray([4]) + _name("main") + _u32(0)
 	var push := PackedByteArray([2, 0, 4])
 	var sleep := PackedByteArray([8, 5]) + _u32(1) + _name("Sleep")
 	var code := enter + push + _u32(73) + push + _u32(60000) + sleep + PackedByteArray([9, 1])
+	if finish:
+		code = enter + push + _u32(73) + PackedByteArray([9, 1])
 	# A two-op prologue must not be counted as entry execution.
 	var functions := _u32(1) + _u32(code.size()) + _u32(0) + _u32(1) + _u32(0) + _name("main")
 	code.append_array(push + _u32(7) + PackedByteArray([9, 0]))
@@ -165,6 +167,24 @@ func _run() -> void:
 			launcher.stop_game()
 		_check(DirAccess.remove_absolute(save_path) == OK, "Synthetic save not cleaned up")
 		DirAccess.remove_absolute(path)
+	# Normal return from main must retire this player, not quit Urgal.
+	_write_fixture(path, true)
+	var short_game := launcher.boot_game_dir(game)
+	_check(short_game.ok, "Short application failed to start")
+	var completed := launcher.active_engine
+	for i in 8:
+		await process_frame
+		if launcher.active_engine == null:
+			break
+	_check(completed != null and not completed.is_booted and launcher.active_player == null \
+		and launcher.active_engine == null and launcher.get_node("VBox").visible, "Return from main must restore chooser")
+	_write_fixture(path)
+	_check(launcher.boot_game_dir(game).ok, "Could not launch after main returned")
+	await process_frame
+	await process_frame
+	_check(launcher.active_engine != null and launcher.active_engine.get_runtime_status().running, "New session did not run")
+	launcher.stop_game()
+	DirAccess.remove_absolute(path)
 	launcher.free()
 	DirAccess.remove_absolute(system)
 	DirAccess.remove_absolute(game)
