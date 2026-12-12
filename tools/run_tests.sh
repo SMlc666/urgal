@@ -43,6 +43,7 @@ tests=(
     tests/test_hy_map_live.gd
     tests/test_hy_map_menu.gd
     tests/test_hy_dfm_save_menu.gd
+    tests/test_hy_save_scrollbar.gd
     tests/test_hy_first_rhythm_live.gd
 )
 for file in "$root"/tests/kogado_hy/test_*.gd; do

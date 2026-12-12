@@ -7,9 +7,11 @@ const HIGHLIGHT := Color(0.9, 0.8, 0.1)
 
 class Pak extends RefCounted:
 	func has_entry(path: String) -> bool:
-		return path in ["FixtureSave", "FixtureLoad", "FixtureClose", "SaveSelect"]
+		return path in ["FixtureSave", "FixtureLoad", "FixtureClose", "SaveSelect", "FixtureRail"]
 
 	func read_entry(path: String) -> PackedByteArray:
+		if path == "FixtureRail":
+			return UrgalSurface.new(16, 180, Color.ORANGE).image.save_png_to_buffer()
 		if path == "SaveSelect":
 			return UrgalSurface.new(282, 20, HIGHLIGHT).image.save_png_to_buffer()
 		var color := SAVE if path == "FixtureSave" else (LOAD if path == "FixtureLoad" else CLOSE)
@@ -80,6 +82,7 @@ func _run() -> void:
 	ui.set_save_form(form)
 	_expect(not ui.save_layout.uses_authored_form and ui.hit_test_save_load(Vector2i(400, 340), 12).type == "close"
 		and ui.hit_test_save_load(row0, 12).type == "none", "malformed rows restore the complete static fallback")
+	_translated_rail(ui, player, meta)
 	player.free()
 	var game_dir := OS.get_environment("URGAL_SR_DIR")
 	if not game_dir.is_empty():
@@ -112,6 +115,30 @@ func _fixture() -> Dictionary:
 			"Text": spec[1], "OnClick": spec[0] + "Click",
 		}})
 	return {"class": "TSaveMenu", "children": nodes}
+
+
+func _translated_rail(ui: HySystemUiRenderer, fb: UrgalFramebuffer, meta: Array[Dictionary]) -> void:
+	var form := _fixture()
+	var track := {"name": "ScrollBack", "class": "THyRGBPanel", "props": {
+		"Parent": "SaveMenuWin", "OffsetX": 470, "OffsetY": 120, "SizeX": 16, "SizeY": 181,
+		"OnMouseDown": "ScrollBackMouseDown", "OnMouseMove": "ScrollBackMouseMove",
+	}}
+	form.children.append(track)
+	form.children.append({"name": "ScrollBar", "class": "THyRGBBtn", "props": {
+		"Parent": "ScrollBack", "SizeX": 16, "SizeY": 90, "NumBlock": 2, "PatFocus": 1,
+		"OnMouseDown": "ScrollBarMouseDown", "OnMouseMove": "ScrollBarMouseMove", "Text": "FixtureRail.png",
+	}})
+	ui.set_save_form(form)
+	ui.render_save_load(true, meta, 0, 12)
+	_pixel(fb.surface, Vector2i(481, 133), Color.ORANGE, "translated parsed rail draws the thumb")
+	_expect(ui.hit_test_save_load(Vector2i(481, 133), 0).type == "scroll_thumb"
+		and ui.hit_test_save_load(Vector2i(463, 210), 0).type == "none", "translated hit follows paint, not static rect")
+	track.props.OffsetX = 410
+	track.props.OffsetY = 230
+	ui.set_save_form(form)
+	_expect(ui.save_layout.uses_authored_form and ui.save_layout.rail.rect == HyOriginalLayout.SAVE_SCROLL_BACK_RECT
+		and ui.hit_test_save_load(Vector2i(421, 360), 0).type == "close",
+		"overlapping authored track falls back and cannot steal Close")
 
 
 func _original(game_dir: String, meta: Array[Dictionary]) -> void:

@@ -1,17 +1,19 @@
 extends RefCounted
 
-# Shared geometry for Save/Load rows and the three action controls. Deliberately
-# exclude ScrollBack/ScrollBar's separate native motion and slot inventory.
+# Shared geometry for Save/Load rows, controls and authored scrollbar.
+# Urgal retains 100 slots; native SR has 99 (max native top=89).
 const MODE_NODES := {
 	"SaveButton": ["action_save", "SaveButtonClick"],
 	"LoadButton": ["action_load", "LoadButtonClick"],
 	"CloseButton": ["close", "CloseButtonClick"],
 }
 const VIEW := Rect2i(0, 0, 640, 480)
+const MAX_SCROLL := HyOriginalLayout.SAVE_TOTAL_SLOTS - HyOriginalLayout.SAVE_VISIBLE_ROWS
 
 var uses_authored_form := false
 var rows: Array[Dictionary] = []
 var controls := {}
+var rail := {}
 
 
 func _init() -> void:
@@ -20,6 +22,12 @@ func _init() -> void:
 
 func _fallback() -> void:
 	uses_authored_form = false
+	rail = {
+		"rect": HyOriginalLayout.SAVE_SCROLL_BACK_RECT,
+		"thumb_size": Vector2i(HyOriginalLayout.SAVE_SCROLL_BACK_RECT.size.x, HyOriginalLayout.SAVE_SCROLL_BAR_H),
+		"thumb_x": 0, "asset": "SR/SaveScrollBar", "track_interactive": true,
+		"thumb_interactive": true, "visible": true,
+	}
 	rows.clear()
 	for i in range(HyOriginalLayout.SAVE_VISIBLE_ROWS):
 		rows.append({
@@ -109,6 +117,12 @@ func set_form(form: Dictionary, load_surface: Callable) -> void:
 	rows = next_rows
 	controls = next_controls
 	uses_authored_form = true
+	var authored_rail := _project_rail(nodes, origin, load_surface)
+	if not authored_rail.is_empty() and _rail_clears_controls(authored_rail["rect"]):
+		rail = authored_rail
+	elif not _rail_clears_controls(rail["rect"]):
+		# Never paint a fallback rail on top of relocated authored controls.
+		rail["visible"] = false
 
 
 func _is_child(props: Dictionary) -> bool:
@@ -127,3 +141,84 @@ func button(action: String, is_save_mode: bool) -> Dictionary:
 	if action == "action":
 		return controls["action_save" if is_save_mode else "action_load"]
 	return controls[action]
+
+
+
+func _project_rail(nodes: Dictionary, origin: Vector2i, load_surface: Callable) -> Dictionary:
+	var back: Dictionary = nodes.get("ScrollBack", {})
+	var thumb: Dictionary = nodes.get("ScrollBar", {})
+	var bp: Dictionary = back.get("props", {})
+	var tp: Dictionary = thumb.get("props", {})
+	if back.get("class") != "THyRGBPanel" or not _is_child(bp) or bp.get("OnMouseDown") != "ScrollBackMouseDown" \
+			or bp.get("OnMouseMove") != "ScrollBackMouseMove" or thumb.get("class") != "THyRGBBtn" \
+			or tp.get("Parent") != "ScrollBack" or tp.get("OnMouseDown") != "ScrollBarMouseDown" \
+			or tp.get("OnMouseMove") != "ScrollBarMouseMove" or int(tp.get("NumBlock", 0)) != 2 \
+			or int(tp.get("PatFocus", 0)) != 1 or int(tp.get("PatNormal", 1)) != 1:
+		return {}
+	var file := String(tp.get("Text", ""))
+	if file.get_extension().to_lower() != "png" or file.get_file() != file or file.contains("\\"):
+		return {}
+	var rect := Rect2i(origin + _position(bp), Vector2i(int(bp.get("SizeX", 0)), int(bp.get("SizeY", 0))))
+	var thumb_size := Vector2i(int(tp.get("SizeX", 0)), int(tp.get("SizeY", 0)))
+	var thumb_x := int(tp.get("OffsetX", 0))
+	if not rect.has_area() or not VIEW.encloses(rect) or thumb_size.x <= 0 or thumb_size.y <= 0 \
+			or thumb_x < 0 or thumb_x + thumb_size.x > rect.size.x or thumb_size.y >= rect.size.y:
+		return {}
+	var asset := "SR/" + file.get_basename()
+	var atlas: UrgalSurface = load_surface.call(asset)
+	if not _valid_rail_atlas(atlas, thumb_size):
+		return {}
+	var visible := bool(bp.get("Visible", true))
+	return {
+		"rect": rect, "thumb_size": thumb_size, "thumb_x": thumb_x, "asset": asset,
+		"visible": visible and bool(tp.get("Visible", true)),
+		"track_interactive": visible and _interactive(bp), "thumb_interactive": _interactive(tp),
+	}
+
+
+func _rail_clears_controls(rect: Rect2i) -> bool:
+	if rect.intersects(HyOriginalLayout.SAVE_UP_RECT) or rect.intersects(HyOriginalLayout.SAVE_DOWN_RECT):
+		return false
+	for row in rows:
+		if bool(row["visible"]) and rect.intersects(row["rect"]):
+			return false
+	for control in controls.values():
+		if bool(control["visible"]) and rect.intersects(control["rect"]):
+			return false
+	return true
+
+
+func _valid_rail_atlas(atlas: UrgalSurface, thumb_size: Vector2i) -> bool:
+	return atlas != null and atlas.is_valid() and atlas.get_width() == thumb_size.x and atlas.get_height() == 2 * thumb_size.y
+
+
+func rail_atlas(load_surface: Callable) -> UrgalSurface:
+	if not bool(rail["visible"]):
+		return null
+	var atlas: UrgalSurface = load_surface.call(rail["asset"])
+	return atlas if _valid_rail_atlas(atlas, rail["thumb_size"]) else null
+
+
+func thumb_rect(top: int) -> Rect2i:
+	var track: Rect2i = rail["rect"]
+	var thumb: Vector2i = rail["thumb_size"]
+	var travel := track.size.y - thumb.y
+	# 444498 positions the thumb by truncating, with the port's max top=90.
+	var y := floori(float(clampi(top, 0, MAX_SCROLL) * travel) / float(MAX_SCROLL))
+	return Rect2i(track.position + Vector2i(int(rail["thumb_x"]), y), thumb)
+
+
+func scroll_top_at_y(y: int) -> int:
+	var track: Rect2i = rail["rect"]
+	var thumb: Vector2i = rail["thumb_size"]
+	var travel := track.size.y - thumb.y
+	# 4446B0 centers the thumb, it does not retain the grab offset.
+	var centered := y - track.position.y - floori(float(thumb.y) / 2.0)
+	return floori(float(clampi(centered, 0, travel) * MAX_SCROLL) / float(travel))
+
+
+func scroll_hit(pos: Vector2i, top: int) -> String:
+	if bool(rail["thumb_interactive"]) and thumb_rect(top).has_point(pos):
+		return "scroll_thumb"
+	var track: Rect2i = rail["rect"]
+	return "scroll_track" if bool(rail["track_interactive"]) and track.has_point(pos) else ""

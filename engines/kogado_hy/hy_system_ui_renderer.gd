@@ -113,12 +113,10 @@ func render_save_load(is_save_mode: bool, slots_meta: Array[Dictionary], scroll_
 	var dn_surf := surface_renderer.load_surface("SR/SaveScrollDown")
 	if dn_surf != null:
 		surface_renderer.blit_sprite_block(dn_surf, 1 if hovered_id == "scroll_down" else 0, 4, HyOriginalLayout.SAVE_DOWN_RECT.position)
-	var bar_surf := surface_renderer.load_surface("SR/SaveScrollBar")
+	var bar_surf := save_layout.rail_atlas(surface_renderer.load_surface)
 	if bar_surf != null:
-		var max_scroll := maxi(1, HyOriginalLayout.SAVE_TOTAL_SLOTS - HyOriginalLayout.SAVE_VISIBLE_ROWS)
-		var travel := HyOriginalLayout.SAVE_SCROLL_BACK_RECT.size.y - HyOriginalLayout.SAVE_SCROLL_BAR_H
-		var thumb_y := HyOriginalLayout.SAVE_SCROLL_BACK_RECT.position.y + int(round(float(scroll_top) * float(travel) / float(max_scroll)))
-		surface_renderer.blit_sprite_block(bar_surf, 0, 2, Vector2i(HyOriginalLayout.SAVE_SCROLL_BACK_RECT.position.x, thumb_y))
+		var thumb := save_layout.thumb_rect(scroll_top)
+		surface_renderer.blit_sprite_block(bar_surf, 1 if hovered_id == "scroll_thumb" else 0, 2, thumb.position)
 
 	# Draw and hit-test the same mode-selected DFM buttons.
 	var can_act := selected_slot >= 0 and selected_slot < slots_meta.size() and (is_save_mode or bool(slots_meta[selected_slot].get("exists", false)))
@@ -141,6 +139,10 @@ func hit_test_save_load(logical_pos: Vector2i, scroll_top: int, is_save_mode: bo
 		var rect: Rect2i = button["rect"]
 		if bool(button["visible"]) and bool(button["interactive"]) and rect.has_point(logical_pos):
 			return {"type": action}
+	if surface_renderer != null and save_layout.rail_atlas(surface_renderer.load_surface) != null:
+		var rail_hit := save_layout.scroll_hit(logical_pos, scroll_top)
+		if not rail_hit.is_empty():
+			return {"type": rail_hit}
 	if HyOriginalLayout.SAVE_UP_RECT.has_point(logical_pos):
 		return {"type": "scroll_up"}
 	if HyOriginalLayout.SAVE_DOWN_RECT.has_point(logical_pos):
