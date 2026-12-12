@@ -59,6 +59,14 @@ func _run() -> void:
 		for i in range(4):
 			check(wav.data.decode_s16(4*i) == left.decode_s16(2*i) and wav.data.decode_s16(4*i+2) == right.decode_s16(2*i), "preserve L/R sample order")
 	check(a._rain_pair_stream(l, PackedByteArray()) == null and a._rain_pair_stream(l, r.slice(0, 17)) == null, "no partial pair")
+	var first := a._cached_rain_pair(0, l, r)
+	check(first != null and a._cached_rain_pair(0, l.duplicate(), r.duplicate()) == first, "unchanged compressed pair reuses WAV")
+	var swapped := a._cached_rain_pair(0, r, l)
+	check(swapped != null and swapped != first and a._rain_cache_bytes == 52, "replacement pair invalidates old WAV and byte charge")
+	check(a._cached_rain_pair(0, l, PackedByteArray()) == null and a._rain_cache_bytes == 0, "no stale fallback on malformed replacement")
+	a._cached_rain_pair(1, l, r)
+	a.configure(a.codec, UrgalVFS.new(), SrTitleProfile.new())
+	check(a._rain_cache.is_empty() and a._rain_cache_bytes == 0, "configuration invalidates pair cache")
 	r.encode_u32(12, 2)
 	check(a._rain_pair_stream(l, r) == null, "reject stereo sibling")
 	a.free()
@@ -98,8 +106,10 @@ func _real(dir: String) -> void:
 	check(p.save_slot(6) == OK, "save active rain")
 	var parsed := HySaveFormat.parse_slot(p.engine.codec, p.saves.read_bytes("SR06.sav"))
 	check(parsed.channels.rain_audio_id == 7 and parsed.place_id == 2, "native rain and place")
+	var saved_stream := a.rain_player.stream
 	a.stop_rain()
 	check(p.load_slot(6) and a.rain_id == 7 and a.rain_player.playing, "resume saved pair")
+	check(a.rain_player.stream == saved_stream, "load reuses original decoded pair")
 	var vm := p.engine.vm
 	# Step only the verified PUSH/0x83 sites, without replaying the whole route.
 	check(vm.load_script(p.vfs.read_bytes("Script/scr0002")), "load original weather commands")

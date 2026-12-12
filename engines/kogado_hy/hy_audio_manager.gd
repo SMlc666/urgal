@@ -51,6 +51,10 @@ var _rain_gain := 100
 var _rain_target := 100
 var _rain_ticks := 0.0
 var _rain_stopping := false
+# Enough for all ten original pairs, including their compressed source bytes.
+const MAX_RAIN_CACHE_BYTES := 12 * 1024 * 1024
+var _rain_cache := {}
+var _rain_cache_bytes := 0
 var video_player: AudioStreamPlayer = null
 var _video_playback: AudioStreamGeneratorPlayback = null
 var keysound_pool: Array[AudioStreamPlayer] = []
@@ -142,6 +146,11 @@ func get_bgm_duration_sec() -> float:
 
 
 func configure(p_codec: Object, p_vfs: UrgalVFS, p_profile: HyTitleProfile = null) -> void:
+	stop_rain()
+	if rain_player != null:
+		rain_player.stream = null
+	_rain_cache.clear()
+	_rain_cache_bytes = 0
 	codec = p_codec
 	vfs = p_vfs
 	profile = p_profile
@@ -569,7 +578,7 @@ func play_rain_pair(id: int) -> void:
 	var paths := profile.resolve_rain_pair(id)
 	if paths.size() != 2 or not vfs.exists(paths[0]) or not vfs.exists(paths[1]):
 		return
-	var wav := _rain_pair_stream(vfs.read_bytes(paths[0]), vfs.read_bytes(paths[1]))
+	var wav := _cached_rain_pair(id, vfs.read_bytes(paths[0]), vfs.read_bytes(paths[1]))
 	if wav == null:
 		return
 	_ensure_players()
@@ -579,6 +588,24 @@ func play_rain_pair(id: int) -> void:
 	rain_player.stream = wav
 	if rain_player.is_inside_tree():
 		rain_player.play()
+
+
+func _cached_rain_pair(id: int, left: PackedByteArray, right: PackedByteArray) -> AudioStreamWAV:
+	# A VFS layer may change in place. Compare the compressed pair, not just its name.
+	var old: Dictionary = _rain_cache.get(id, {})
+	if not old.is_empty():
+		if old.left == left and old.right == right:
+			return old.wav
+		_rain_cache_bytes -= int(old.size_bytes)
+		_rain_cache.erase(id)
+	var wav := _rain_pair_stream(left, right)
+	if wav == null:
+		return null
+	var size_bytes := left.size() + right.size() + wav.loop_end * 4
+	if _rain_cache.size() < 10 and _rain_cache_bytes + size_bytes <= MAX_RAIN_CACHE_BYTES:
+		_rain_cache[id] = {"left": left, "right": right, "wav": wav, "size_bytes": size_bytes}
+		_rain_cache_bytes += size_bytes
+	return wav
 
 
 func _rain_pair_stream(left: PackedByteArray, right: PackedByteArray) -> AudioStreamWAV:
