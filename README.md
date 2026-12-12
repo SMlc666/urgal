@@ -17,14 +17,14 @@
 | --- | --- |
 | Urgal 统一宿主 | 根 Godot 项目，`scenes/urgal_main.tscn` |
 | Kogado HY 独立播放器 | 同一 Godot 项目的 `scenes/main.tscn`；`./play.sh /path/to/SR` |
-| EntisGLS Linux / Android | 独立 Godot 项目 [`apps/entis/godot_port`](apps/entis)，保留原入口和导出配置 |
+| EntisGLS Linux / Android | 独立 Godot 项目 [`apps/entis/godot_port`](apps/entis)，保留原入口和导出配置；可选 [Urgal 宿主](docs/entis-hosted-player.md) |
 
 `engines/kogado_hy/` 和根 `native/` 是两种 Hy 入口的唯一实现。
 Urgal Core 只在根 `addons/urgal_core/` 维护；从根目录运行
 `python3 tools/prepare_entis.py`，把核心生成到 Entis 的独立资源路径中。
 生成目录不提交、不是软链接。Entis 原有入口、构建和 Android 验收见
-[Entis README](apps/entis/README.md)；同仓不是已经把 Entis 播放运行时接进
-Urgal Launcher。
+[Entis README](apps/entis/README.md)。桌面 Urgal 宿主已通过合成 CSX 执行验收，
+原版内容和 Android 宿主未验收。
 
 从干净检出运行 `bash tools/run_urgal_asset_free_ci.sh /path/to/godot`，
 可在无商业资源的情况下重跑共享原生测试和两入口冒烟检查。原版资源、运行

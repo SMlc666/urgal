@@ -6,9 +6,10 @@ repository root run `python3 tools/prepare_entis.py` before building or
 importing it. Changes to the shared Core belong in `addons/urgal_core`.
 Neither an external repository sync nor a Git submodule is needed.
 
-The root `engines/entis_gls/entis_engine.gd` currently recognizes and
-initializes a candidate directory. That is not gameplay: it does not boot
-the Cotopha application or execute a CSX instruction. The Entis application's
+The root `engines/entis_gls/entis_engine.gd` recognizes candidate directories.
+When prepared, the [optional desktop bridge](entis-hosted-player.md) attaches
+the existing player, and the asset-free acceptance test proves execution of
+a synthetic native `main`. Detection by itself is not gameplay. The application's
 AdvPlayer scene, CSX runtime, HostWindow/HostSprite and `YzkCodec` are the
 behavioral baseline. The Urgal native library's lightweight Entis helpers
 do not replace the full Entis codec.
