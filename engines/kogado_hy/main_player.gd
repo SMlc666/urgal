@@ -55,8 +55,20 @@ var title_pressed: String = ""
 
 # AVG interactive state (Slice A)
 var avg_mes_visible: bool = true
-var avg_auto_mode: bool = false
-var avg_skip_mode: bool = false
+# THyRGBBtn.SetSelected (4DBEE8) resets only the changed button's
+# animation, not the shared AVG clock or the advance delay accumulators.
+var _auto_selected_at := 0
+var _skip_selected_at := 0
+var avg_auto_mode: bool = false:
+	set(value):
+		if value and not avg_auto_mode:
+			_auto_selected_at = avg_anim_tick
+		avg_auto_mode = value
+var avg_skip_mode: bool = false:
+	set(value):
+		if value and not avg_skip_mode:
+			_skip_selected_at = avg_anim_tick
+		avg_skip_mode = value
 var avg_hovered_btn: String = ""
 var avg_selected_choice: int = 0
 var avg_visible_chars: float = 0.0
@@ -1834,6 +1846,8 @@ func build_avg_render_state() -> Dictionary:
 		"auto_mode": avg_auto_mode,
 		"skip_mode": avg_skip_mode,
 		"anim_tick": avg_anim_tick,
+		"auto_anim_tick": avg_anim_tick - _auto_selected_at,
+		"skip_anim_tick": avg_anim_tick - _skip_selected_at,
 		"place_label_id": engine.vm.place_label_id if engine.vm != null else 0,
 		"place_tick": avg_place_tick if config_state.place_show != 0 else -1,
 		"date_month": engine.vm.date_month if engine.vm != null else 0,

@@ -52,7 +52,7 @@ const MES_LINE_HEIGHT := 23
 # Buttons inside MesFrame (absolute screen coords = MesWin + Offset)
 const MES_LOOK_BTN := {"id": "hide", "res": "SR/MesHide", "x": 575, "y": 329, "w": 17, "h": 17, "blocks": 4}
 const MES_AUTO_BTN := {"id": "auto", "res": "SR/MesAuto", "x": 575, "y": 393, "w": 17, "h": 17, "blocks": 7}
-const MES_SKIP_BTN := {"id": "skip", "res": "SR/MesSkip", "x": 575, "y": 418, "w": 17, "h": 17, "blocks": 4}
+const MES_SKIP_BTN := {"id": "skip", "res": "SR/MesSkip", "x": 575, "y": 418, "w": 17, "h": 17, "blocks": 7}
 const MES_WAIT_SPR := {"res": "SR/MesWait", "x": 612, "y": 452, "w": 20, "h": 20, "blocks": 7, "anime_wait": 3}
 
 # NovelWin (full-screen prologue/monologue mode)

@@ -648,10 +648,10 @@ func render_avg_frame(state: Dictionary) -> bool:
 			var auto_on := bool(state.get("auto_mode", false))
 			var skip_on := bool(state.get("skip_mode", false))
 			_draw_mes_btn(HyOriginalLayout.MES_LOOK_BTN, 1 if hovered_btn == "hide" else 0)
-			var auto_f := (3 + (int(anim_tick / 3) % 3)) if auto_on else (1 if hovered_btn == "auto" else 0)
+			var auto_f := _mes_frame(auto_on, hovered_btn == "auto", int(state.get("auto_anim_tick", 0)))
 			_draw_mes_btn(HyOriginalLayout.MES_AUTO_BTN, auto_f)
-			var skip_f := (2 + (int(anim_tick / 3) % 2)) if skip_on else (1 if hovered_btn == "skip" else 0)
-			_draw_mes_btn(HyOriginalLayout.MES_SKIP_BTN, skip_f)
+			var skip_f := _mes_frame(skip_on, hovered_btn == "skip", int(state.get("skip_anim_tick", 0)))
+			_draw_mes_btn(HyOriginalLayout.MES_SKIP_BTN, skip_f, anim_tick)
 
 			if not mes_text.is_empty():
 				font.draw_text_wrapped(framebuffer.surface, mes_text, HyOriginalLayout.MES_TEXT_RECT, Color.WHITE, Color(0, 0, 0, 0.85), HyOriginalLayout.MES_LINE_HEIGHT, visible_chars)
@@ -714,10 +714,30 @@ func hit_test_avg(logical_pos: Vector2i, state: Dictionary) -> Dictionary:
 	return {"type": "advance"}
 
 
-func _draw_mes_btn(btn: Dictionary, frame: int) -> void:
-	var s := load_surface(String(btn["res"]))
-	if s != null:
-		blit_sprite_block(s, frame, int(btn["blocks"]), Vector2i(int(btn["x"]), int(btn["y"])))
+static func _mes_frame(selected: bool, hover: bool, tick: int) -> int:
+	# 4DC2C4/4DC184: one normal, one focus, three selected frames.
+	# TSubWinUnit AnimeWait=3, batRoundtrip. Use existing AVG ticks.
+	if selected:
+		return [2, 3, 4, 3][int(tick / 3) % 4]
+	return 1 if hover else 0
+
+
+func _draw_mes_btn(btn: Dictionary, frame: int, anim_tick: int = 0) -> void:
+	# PanelCreate (430D58) uses the full DFM Text. MesHide and MesSkip
+	# also have earlier same-stem BMP entries with different geometry.
+	var stem := String(btn.res)
+	var art := load_surface(stem + ".png")
+	var blocks := int(btn.blocks)
+	var width := int(btn.w)
+	if art == null:
+		art = load_surface(stem) # Legacy provider or loose, extensionless art.
+		if art != null and art.is_valid() and btn.id in ["hide", "skip"] and art.image.get_size() == Vector2i(16, 68):
+			width = 16
+			blocks = 4
+			if btn.id == "skip" and frame >= 2:
+				frame = 2 + int(anim_tick / 3) % 2
+	if art != null and art.is_valid() and art.image.get_size() == Vector2i(width, blocks * int(btn.h)):
+		blit_sprite_block(art, frame, blocks, Vector2i(btn.x, btn.y))
 
 
 static func place_path(label_id: int) -> String:
