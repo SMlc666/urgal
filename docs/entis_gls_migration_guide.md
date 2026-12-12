@@ -1,15 +1,26 @@
-# EntisGLS (`entis-gls-godot`) Migration Guide to Urgal
+# EntisGLS integration boundaries
 
-`SMlc666/entis-gls-godot` is already registered as **Engine #2** (`engines/entis_gls/entis_engine.gd`) inside Urgal.
+The Entis application lives in `apps/entis/godot_port`. Its Linux launcher
+and Android export remain independent of the root Godot project. From the
+repository root run `python3 tools/prepare_entis.py` before building or
+importing it. Changes to the shared Core belong in `addons/urgal_core`.
+Neither an external repository sync nor a Git submodule is needed.
 
-## Shared Components Already Extracted to Urgal Core
-- **CP932 / Shift-JIS Decoder**: `core/encoding/cp932_decoder.gd` + `assets/codepages/cp932.tbl` (reused directly from `entis-gls-godot`).
-- **Save Isolation**: `UrgalSaveSandbox` replaces ad-hoc `user://` paths with atomic per-game directories.
-- **2D Rendering & Shader Stack**: `UrgalLayerCompositor` unifies logical viewport scaling (`1280x800` for EntisGLS, `640x480` for Kogado Hy) and post-FX shaders.
-- **Sample-Accurate Audio Clock**: `UrgalSampleAudioClock` provides `AudioServer` latency compensation for both voice lip-sync and rhythm games.
+The root `engines/entis_gls/entis_engine.gd` currently recognizes and
+initializes a candidate directory. That is not gameplay: it does not boot
+the Cotopha application or execute a CSX instruction. The Entis application's
+AdvPlayer scene, CSX runtime, HostWindow/HostSprite and `YzkCodec` are the
+behavioral baseline. The Urgal native library's lightweight Entis helpers
+do not replace the full Entis codec.
 
-## Incremental Integration Checklist for `entis-gls-godot`
-1. Wrap `NoaArchive` behind a `NoaVFSProvider` implementing `has_entry` / `read_entry` / `list_entries` and mount it in `UrgalEntisGlsEngine.boot()`.
-2. Point `CsxVm` script/resource reads to `vfs.read_bytes(...)` instead of direct file I/O.
-3. Keep `libyzk_codec.so` (ERI/MEI/MIO) alongside `liburgal_native.so` or compile both codec modules into the unified `urgal_native` C++20 target.
-4. Preserve `entis-gls-godot` as a standalone single-game repo while consuming `urgal` as a Git submodule or shared core package.
+## Integration checkpoints
+
+1. Boot the existing Entis application from the launcher with one owner for
+   input, frame updates, presentation, and save paths.
+2. Prove execution with a synthetic CSX fixture that starts the application's
+   native `main`, changes VM state, and yields. Do not treat a successful
+   directory probe or scene instantiation as execution.
+3. Against a private original install, verify authored title, first choice,
+   save/reload and quit/relaunch without modifying game resources.
+4. Keep desktop launch, Android storage access and export checks separate:
+   passing Linux does not establish Android file-provider behavior.
