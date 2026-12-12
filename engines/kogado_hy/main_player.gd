@@ -44,6 +44,8 @@ var app_state: int = AppState.TITLE:
 			_cancel_save_scroll_drag()
 		if app_state == AppState.CONFIG_MENU and value != AppState.CONFIG_MENU:
 			_cancel_config_slider_drag()
+		if app_state == AppState.SONG_SELECT and value != AppState.SONG_SELECT:
+			_clear_song_select_pointer()
 		app_state = value
 var _title_focused := true
 var _owns_title_mouse_mode := false
@@ -106,6 +108,10 @@ var _map_preview := HyExtraUiRenderer.MapPreview.new()
 var _map_tick_accum := 0.0
 var song_sel_index: int = 0
 var song_sel_hovered: String = ""
+var _song_select_pressed := ""
+var _song_select_focused := true
+var _song_select_ticks := 0
+var _song_select_tick_fraction := 0.0
 var album_page: int = 0
 var album_hovered_slot: int = -1
 var album_viewing_cg: int = -1
@@ -491,7 +497,7 @@ func _map_button(pos: Vector2i, pressed: bool) -> String:
 
 
 func open_song_select() -> void:
-	song_sel_hovered = ""
+	_clear_song_select_pointer()
 	app_state = AppState.SONG_SELECT
 	_render_current_state()
 
@@ -720,6 +726,10 @@ func _process(delta: float) -> void:
 			finish_musicu_session(false)
 		return
 
+	if app_state == AppState.SONG_SELECT:
+		_tick_song_select_hover(delta)
+		return
+
 	if app_state == AppState.MUSIC_MODE and music_sel_playing:
 		music_sel_elapsed += delta
 		_render_current_state()
@@ -838,6 +848,14 @@ func _input(event: InputEvent) -> void:
 		if app_state == AppState.TITLE and title_modal.is_empty():
 			if mb.button_index == MOUSE_BUTTON_LEFT:
 				_root_title_button(pos, mb.pressed and not mb.canceled)
+		elif app_state == AppState.SONG_SELECT:
+			if mb.button_index == MOUSE_BUTTON_LEFT:
+				if mb.canceled:
+					_cancel_song_select_pointer()
+				else:
+					_song_select_button(pos, mb.pressed)
+			elif mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed and not mb.canceled:
+				enter_title()
 		elif app_state == AppState.MAP_EXIT:
 			if mb.button_index == MOUSE_BUTTON_LEFT:
 				_map_exit_button(pos, mb.pressed and not mb.canceled)
@@ -845,6 +863,86 @@ func _input(event: InputEvent) -> void:
 			_map_button(pos, mb.pressed and not mb.canceled)
 		elif mb.pressed and not mb.canceled:
 			handle_logical_click(pos, mb.button_index)
+
+
+func _clear_song_select_pointer() -> bool:
+	var dirty := not song_sel_hovered.is_empty() or not _song_select_pressed.is_empty()
+	song_sel_hovered = ""
+	_song_select_pressed = ""
+	_song_select_ticks = 0
+	_song_select_tick_fraction = 0.0
+	return dirty
+
+
+func _cancel_song_select_pointer() -> void:
+	if _clear_song_select_pointer() and app_state == AppState.SONG_SELECT:
+		_render_current_state()
+
+
+func _set_song_select_hover(hit: String) -> bool:
+	if hit == song_sel_hovered:
+		return false
+	song_sel_hovered = hit
+	_song_select_ticks = 0
+	_song_select_tick_fraction = 0.0
+	return true
+
+
+func _tick_song_select_hover(delta: float) -> void:
+	var period := extra_ui_renderer.song_select_focus_period(song_sel_hovered)
+	if not _song_select_pressed.is_empty() or period <= HyExtraUiRenderer.SONG_FOCUS_FRAME_TICKS:
+		return
+	# Keep this presentation clock separate from paused AVG. One authored
+	# animation count is one tick of the port's 30 Hz panel timebase.
+	_song_select_tick_fraction += delta * 30.0
+	var ticks := floori(_song_select_tick_fraction + 0.000001)
+	if ticks <= 0:
+		return
+	_song_select_tick_fraction -= ticks
+	var previous := extra_ui_renderer.song_select_focus_frame(song_sel_hovered, _song_select_ticks)
+	_song_select_ticks = posmod(_song_select_ticks + ticks, period)
+	if extra_ui_renderer.song_select_focus_frame(song_sel_hovered, _song_select_ticks) != previous:
+		_render_current_state()
+
+
+func _song_select_button(pos: Vector2i, down: bool) -> void:
+	if not _song_select_focused or not is_visible_in_tree():
+		_cancel_song_select_pointer()
+		return
+	var captured := _song_select_pressed
+	if (down and not captured.is_empty()) or (not down and captured.is_empty()):
+		return
+	var hit := extra_ui_renderer.hit_test_song_select(pos)
+	_song_select_pressed = hit if down else ""
+	_set_song_select_hover(hit)
+	_song_select_ticks = 0
+	_song_select_tick_fraction = 0.0
+	_render_current_state()
+	# Native generic button 4D8800 checks the release inside the captured
+	# control before invoking its OnClick; releasing on a sibling is inert.
+	if not down and hit == captured:
+		_activate_song_select(hit)
+
+
+func _activate_song_select(action: String) -> String:
+	match action:
+		"back":
+			song_sel_index = posmod(song_sel_index - 1, HyOriginalLayout.SONG_CODES.size())
+			_render_current_state()
+			return "ssel_back"
+		"next":
+			song_sel_index = posmod(song_sel_index + 1, HyOriginalLayout.SONG_CODES.size())
+			_render_current_state()
+			return "ssel_next"
+		"play":
+			var code := HyOriginalLayout.SONG_CODES[song_sel_index]
+			if start_musicu_session(code, false):
+				return "ssel_play_" + code
+			return "ssel_play_failed"
+		"exit":
+			enter_title()
+			return "ssel_exit"
+	return ""
 
 
 func _cancel_title_press() -> void:
@@ -891,7 +989,10 @@ func _notification(what: int) -> void:
 	match what:
 		NOTIFICATION_WM_WINDOW_FOCUS_IN:
 			_title_focused = true
+			_song_select_focused = true
 		NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+			_song_select_focused = false
+			_cancel_song_select_pointer()
 			var canceled_scroll := _cancel_save_scroll_drag()
 			if _cancel_config_slider_drag() or canceled_scroll:
 				_render_current_state()
@@ -903,6 +1004,10 @@ func _notification(what: int) -> void:
 			_title_focused = false
 			_hide_title_cursor()
 		NOTIFICATION_WM_MOUSE_EXIT, NOTIFICATION_EXIT_TREE:
+			if what == NOTIFICATION_WM_MOUSE_EXIT:
+				_cancel_song_select_pointer()
+			else:
+				_clear_song_select_pointer()
 			var was_dragging := _cancel_save_scroll_drag()
 			was_dragging = _cancel_config_slider_drag() or was_dragging
 			if was_dragging and what == NOTIFICATION_WM_MOUSE_EXIT:
@@ -911,6 +1016,7 @@ func _notification(what: int) -> void:
 			_hide_title_cursor()
 		NOTIFICATION_VISIBILITY_CHANGED:
 			if not is_visible_in_tree():
+				_clear_song_select_pointer()
 				_cancel_save_scroll_drag()
 				_cancel_config_slider_drag()
 				_cancel_title_press()
@@ -1074,10 +1180,9 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 			map_hovered_place = p
 			_render_current_state()
 	elif app_state == AppState.SONG_SELECT:
-		var sh := extra_ui_renderer.hit_test_song_select(logical_pos)
-		if sh != song_sel_hovered:
-			song_sel_hovered = sh
-			_render_current_state()
+		if _song_select_pressed.is_empty() and _song_select_focused and is_visible_in_tree():
+			if _set_song_select_hover(extra_ui_renderer.hit_test_song_select(logical_pos)):
+				_render_current_state()
 	elif app_state == AppState.ALBUM_MENU and album_viewing_cg < 0:
 		var ah := extra_ui_renderer.hit_test_album(logical_pos, album_page)
 		var hs := int(ah.get("slot", -1)) if String(ah.get("type", "")) == "thumb" else -1
@@ -1323,24 +1428,8 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 		if button == MOUSE_BUTTON_RIGHT:
 			enter_title()
 			return "ssel_exit"
-		var sh := extra_ui_renderer.hit_test_song_select(logical_pos)
-		match sh:
-			"back":
-				song_sel_index = posmod(song_sel_index - 1, HyOriginalLayout.SONG_CODES.size())
-				_render_current_state()
-				return "ssel_back"
-			"next":
-				song_sel_index = posmod(song_sel_index + 1, HyOriginalLayout.SONG_CODES.size())
-				_render_current_state()
-				return "ssel_next"
-			"play":
-				var code := HyOriginalLayout.SONG_CODES[song_sel_index]
-				if start_musicu_session(code, false):
-					return "ssel_play_" + code
-				return "ssel_play_failed"
-			"exit":
-				enter_title()
-				return "ssel_exit"
+		if button == MOUSE_BUTTON_LEFT and _song_select_pressed.is_empty():
+			return _activate_song_select(extra_ui_renderer.hit_test_song_select(logical_pos))
 		return ""
 
 	elif app_state == AppState.ALBUM_MENU:
@@ -1786,7 +1875,8 @@ func _render_current_state() -> void:
 		elif avg_menu_open:
 			system_ui_renderer.render_menu_win()
 	elif app_state == AppState.SONG_SELECT:
-		extra_ui_renderer.render_song_select(engine.game_dir, engine.codec, song_sel_index, song_sel_hovered, avg_anim_tick)
+		extra_ui_renderer.render_song_select(engine.game_dir, engine.codec, song_sel_index,
+			song_sel_hovered, _song_select_ticks, _song_select_pressed)
 	elif app_state == AppState.ALBUM_MENU:
 		extra_ui_renderer.render_album(album_page, album_hovered_slot, album_viewing_cg, system_data.get_good_end_count(), system_data.get_bad_end_count(), avg_anim_tick, system_data.unlocked_cgs, album_viewing_variant)
 	elif app_state == AppState.MUSIC_MODE:
