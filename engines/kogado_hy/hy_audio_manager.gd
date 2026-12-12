@@ -6,6 +6,32 @@ extends Node
 ## RIFF WAVE (0x0002) directly into Godot AudioStreamWAV.
 ## Title-specific SE/Voice archive naming is delegated to HyTitleProfile.
 
+# Source coordinates are DirectSound coordinates, not a Godot listener transform.
+# Zero requests an ordinary buffer. Keep the raw pair too: SR.exe 417C7C,
+# 41827C and 4186C0 compare it before clamping when considering buffer reuse.
+class SourcePlacement:
+	var raw: Vector2i
+	var native_position: Vector3
+	var spatial: bool
+	var rear: bool
+
+	func _init(pair: Vector2i = Vector2i.ZERO) -> void:
+		raw = pair
+		spatial = pair != Vector2i.ZERO
+		rear = pair.y > 0
+		native_position = Vector3(_axis(pair.x), 0, _axis(pair.y))
+
+	static func _axis(n: int) -> float:
+		# 417248: only nonzero magnitudes below 12 move outward.
+		return float(signi(n) * maxi(12, absi(n))) * 0.01
+
+
+signal placement_changed
+
+var voice_placement := SourcePlacement.new()
+var se_placement := SourcePlacement.new()
+var env_placement := SourcePlacement.new()
+
 const MS_ADPCM_ADAPT_TABLE: PackedInt32Array = [
 	230, 230, 230, 230, 307, 409, 512, 614,
 	768, 614, 512, 409, 307, 230, 230, 230,
@@ -392,7 +418,7 @@ func _resolve_se_candidates(se_id: int) -> PackedStringArray:
 	])
 
 
-func play_se_id(se_id: int, loop: bool = false) -> AudioStreamWAV:
+func play_se_id(se_id: int, loop: bool = false, pair: Vector2i = Vector2i.ZERO) -> AudioStreamWAV:
 	_ensure_players()
 	if vfs == null or se_id <= 0:
 		return null
@@ -406,6 +432,8 @@ func play_se_id(se_id: int, loop: bool = false) -> AudioStreamWAV:
 	var wav := decode_audio_bytes(raw, loop)
 	if wav != null and se_player != null:
 		last_se_id = se_id
+		se_placement = SourcePlacement.new(pair)
+		placement_changed.emit()
 		se_player.stream = wav
 		if se_player.is_inside_tree():
 			se_player.play()
@@ -417,7 +445,7 @@ func stop_se() -> void:
 		se_player.stop()
 
 
-func play_env_id(env_id: int, loop: bool = true) -> AudioStreamWAV:
+func play_env_id(env_id: int, loop: bool = true, pair: Vector2i = Vector2i.ZERO) -> AudioStreamWAV:
 	_ensure_players()
 	if vfs == null or env_id <= 0:
 		return null
@@ -431,6 +459,8 @@ func play_env_id(env_id: int, loop: bool = true) -> AudioStreamWAV:
 	var wav := decode_audio_bytes(raw, loop)
 	if wav != null and env_player != null:
 		last_env_id = env_id
+		env_placement = SourcePlacement.new(pair)
+		placement_changed.emit()
 		env_player.stream = wav
 		if env_player.is_inside_tree():
 			env_player.play()
@@ -442,7 +472,7 @@ func stop_env() -> void:
 		env_player.stop()
 
 
-func play_voice_id(voice_id: int, game_dir: String, script_id: int = 1, p_profile: HyTitleProfile = null) -> AudioStreamWAV:
+func play_voice_id(voice_id: int, game_dir: String, script_id: int = 1, p_profile: HyTitleProfile = null, pair: Vector2i = Vector2i.ZERO) -> AudioStreamWAV:
 	_ensure_players()
 	if codec == null or voice_id <= 0 or game_dir.is_empty():
 		return null
@@ -471,6 +501,8 @@ func play_voice_id(voice_id: int, game_dir: String, script_id: int = 1, p_profil
 	var wav := decode_audio_bytes(raw, false)
 	if wav != null and voice_player != null:
 		last_voice_id = voice_id
+		voice_placement = SourcePlacement.new(pair)
+		placement_changed.emit()
 		voice_player.stream = wav
 		if voice_player.is_inside_tree():
 			voice_player.play()

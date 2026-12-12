@@ -126,3 +126,22 @@ for `rain%02dL.adp` / `rain%02dR.adp`. `0x45` sets a text timing parameter
 used at `00427549`, not the voice ID. Pending signed pairs from `0x4D/57/5B`
 are passed through once. This does **not** establish spatial mixing, transition
 timing, voice skip policy, or a working dedicated rain audio player.
+
+### Source placement (native request, not a speaker simulation)
+
+SR.exe 417C7C, 41827C, 4186C0 distinguish ordinary (0,0) from 3D buffers
+and compare both raw coordinates on reuse. 417248 moves each nonzero
+magnitude below 12 to 12 without changing sign; 417DEA–417E10 and 4B2504
+establish DirectSound (0.01 X, 0, 0.01 Z). The manager retains this request
+only after decode succeeds. Positive Z selects GameForm+4C8 (VolumeRear,
+41D058/41D06C); otherwise voice uses VolumeVoice and SE/environment use
+VolumeSE. There are no observed 5B sites, so environment positioning is
+synthetic coverage only. The optional live test needs Script.pak, EvSE.pak
+and Voice/srev{004,046,087}.PAK; it steps verified sequences rather than
+claiming to have played the corresponding routes.
+
+Godot playback remains non-spatial. Do not use X directly as stereo pan or
+assume a Z convention without the native listener and speaker configuration.
+The existing linear gain curve is not a reproduction of 40E4DC (integer
+percentage to DirectSound hundredths of a dB), nor is the environment
+start-at-zero transition at 4186C0 reproduced.

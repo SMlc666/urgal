@@ -120,6 +120,7 @@ func _ensure_initialized() -> void:
 	inspector.name = "Inspector"
 	add_child(inspector)
 	add_child(audio_mgr)
+	audio_mgr.placement_changed.connect(_apply_vm_channel_gains)
 	saves.configure("symphonic_rain", "user://urgal_saves")
 	engine.bind_core(vfs, clock, null, input_bus, saves)
 	surface_renderer.configure(vfs, framebuffer)
@@ -166,9 +167,12 @@ func _apply_vm_channel_gains() -> void:
 	var vm := engine.vm
 	# User sliders and script gain are separate; changing one must retain the other.
 	_set_channel_gain(audio_mgr.bgm_player, config_state.bgm_vol, vm.bgm_volume_pct if vm else 100)
-	_set_channel_gain(audio_mgr.voice_player, config_state.voice_vol, vm.voice_volume_pct if vm else 100)
-	_set_channel_gain(audio_mgr.se_player, config_state.se_vol, vm.se_volume_pct if vm else 100)
-	_set_channel_gain(audio_mgr.env_player, config_state.rear_vol, vm.env_volume_pct if vm else 100)
+	# SR.exe 41D058/41D06C stores GameForm+4C8 as VolumeRear. Source Z,
+	# not the channel name, selects it. Environment shares SE's front master.
+	var rear := config_state.rear_vol
+	_set_channel_gain(audio_mgr.voice_player, rear if audio_mgr.voice_placement.rear else config_state.voice_vol, vm.voice_volume_pct if vm else 100)
+	_set_channel_gain(audio_mgr.se_player, rear if audio_mgr.se_placement.rear else config_state.se_vol, vm.se_volume_pct if vm else 100)
+	_set_channel_gain(audio_mgr.env_player, rear if audio_mgr.env_placement.rear else config_state.se_vol, vm.env_volume_pct if vm else 100)
 
 
 static func _set_channel_gain(channel: AudioStreamPlayer, master: int, pct: int) -> void:
@@ -1320,6 +1324,11 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 	avg_dirty = true
 
 
+static func _audio_position_arg(args: Array, index: int) -> Vector2i:
+	# Older producers may supply integer loop/flag values in these slots.
+	return args[index] if index < args.size() and args[index] is Vector2i else Vector2i.ZERO
+
+
 func _on_vm_audio(cmd: String, args: Array) -> void:
 	if cmd in ["VOICE_PLAY", "SE_ONCE"] and _skip_unprotected(): # 43654C / 43670C
 		return
@@ -1339,7 +1348,7 @@ func _on_vm_audio(cmd: String, args: Array) -> void:
 		# is implemented, its gain stays in the VM and never mutes BGM.
 		"SE_ONCE":
 			if not args.is_empty():
-				audio_mgr.play_se_id(int(args[0]), false)
+				audio_mgr.play_se_id(int(args[0]), false, _audio_position_arg(args, 1))
 		"SE_LOOP":
 			if not args.is_empty():
 				var loop_f := bool(args[1]) if args.size() > 1 else true
@@ -1349,12 +1358,12 @@ func _on_vm_audio(cmd: String, args: Array) -> void:
 		"VOICE_PLAY":
 			if not args.is_empty():
 				var sid := engine.vm.script_id if engine.vm != null else 1
-				audio_mgr.play_voice_id(int(args[0]), engine.game_dir, sid)
+				audio_mgr.play_voice_id(int(args[0]), engine.game_dir, sid, null, _audio_position_arg(args, 1))
 		"VOICE_STOP":
 			audio_mgr.stop_voice()
 		"ENV_PLAY":
 			if not args.is_empty():
-				audio_mgr.play_env_id(int(args[0]), true)
+				audio_mgr.play_env_id(int(args[0]), true, _audio_position_arg(args, 2))
 		"ENV_STOP":
 			audio_mgr.stop_env()
 

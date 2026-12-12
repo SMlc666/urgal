@@ -6,10 +6,10 @@ class ProbePlayer extends KogadoHyMainPlayer:
 
 class MixerSpy extends HyAudioManager:
 	var played := []
-	func play_voice_id(id: int, _dir: String, _script: int = 1, _profile: HyTitleProfile = null) -> AudioStreamWAV:
+	func play_voice_id(id: int, _dir: String, _script: int = 1, _profile: HyTitleProfile = null, _pair: Vector2i = Vector2i.ZERO) -> AudioStreamWAV:
 		played.append(id)
 		return null
-	func play_se_id(id: int, _loop: bool = false) -> AudioStreamWAV:
+	func play_se_id(id: int, _loop: bool = false, _pair: Vector2i = Vector2i.ZERO) -> AudioStreamWAV:
 		played.append(id)
 		return null
 
