@@ -33,6 +33,10 @@ for test in \
     tests/test_gdext_hy_codec.gd \
     tests/kogado_hy/test_hy_generic_architecture.gd \
     tests/kogado_hy/test_hy_standalone_entry.gd \
+    tests/test_hy_vm_resume.gd \
+    tests/test_hy_char_commit.gd \
+    tests/test_hy_dfm_exit_menu.gd \
+    tests/kogado_hy/test_hy_launcher.gd \
     tests/kogado_hy/test_slice_g_mpeg1_srop.gd; do
     printf '\n--- Running %s ---\n' "$test"
     log="$run/${test##*/}.log"

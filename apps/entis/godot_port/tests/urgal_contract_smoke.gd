@@ -59,4 +59,5 @@ func _initialize() -> void:
 	print("[PASS] Original scenes/adv_player.tscn intact & loadable")
 
 	print("[ALL PASS] EntisGLS-Godot Urgal Core API v1.0 Contract Smoke Test!")
+	print("PASS urgal_contract")
 	quit(0)
