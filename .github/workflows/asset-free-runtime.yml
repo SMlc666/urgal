@@ -67,6 +67,9 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Test canonical Entis Core staging
+        run: python3 ../../tests/test_prepare_entis.py
+
       - name: Test asset-free CI input guards
         run: ./godot_port/tests/asset_free_ci_guard_smoke.sh
 
