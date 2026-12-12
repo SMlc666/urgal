@@ -2,6 +2,9 @@ extends SceneTree
 ## Asset-free native MAP import: fabricated SR10 bytes, no Urgal companion.
 class Player extends KogadoHyMainPlayer:
 	var draws := 0
+	func _ready() -> void:
+		# Keep the fixture's fabricated engine; attach only for real input visibility.
+		pass
 	func _render_current_state() -> void:
 		if app_state == AppState.MAP_SELECT:
 			draws += 1
@@ -69,6 +72,10 @@ func rejected(blob: PackedByteArray, label: String) -> void:
 
 
 func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
 	var source := Source.new()
 	p.vfs.mount_provider("Script", source)
 	p.vfs.mount_provider("SR", source)
@@ -82,6 +89,7 @@ func _initialize() -> void:
 	p.surface_renderer.configure(p.vfs, p.framebuffer)
 	p.extra_ui_renderer.configure(p.surface_renderer)
 	p.system_ui_renderer.configure(p.surface_renderer)
+	root.add_child(p)
 	var base := HySaveFormat.build_slot(p.engine.codec, 11, 1, 10, 0, 100, 1, 16, {}, {
 		"script_checksum": 0x13579bdf, "stack": [37], "ret_reg": 73,
 		"bg_id": 42, "pending_bg": 55, "chars": [1, 2, 3], "pending_chars": [4, 5, 6],
@@ -197,10 +205,14 @@ func _foreign_menu(vm: SR01ScriptVM, original: PackedByteArray) -> void:
 	check(menu.hit_test(Vector2i(save_center)).is_empty() and menu.get_paint_rows()[4].frame == 4
 		and menu.get_paint_rows()[8].frame == 4, "foreign Save and Exit are visually disabled")
 	_mouse(Vector2(300, 365), MOUSE_BUTTON_LEFT)
+	_mouse(Vector2(300, 365), MOUSE_BUTTON_LEFT, false)
 	check(menu.is_ready() and p.app_state == p.AppState.MAP_SELECT, "foreign Exit denies even with usable art")
 	_mouse(save_center, MOUSE_BUTTON_LEFT)
+	_mouse(save_center, MOUSE_BUTTON_LEFT, false)
 	check(menu.is_ready() and p.app_state == p.AppState.MAP_SELECT, "disabled Save cannot dispatch")
 	_mouse(Vector2(300, 301), MOUSE_BUTTON_LEFT)
+	check(menu.is_ready() and p.app_state == p.AppState.MAP_SELECT, "foreign Config waits for release")
+	_mouse(Vector2(300, 301), MOUSE_BUTTON_LEFT, false)
 	_menu_ticks()
 	check(p.app_state == p.AppState.CONFIG_MENU and p.sys_return_state == p.AppState.MAP_SELECT, "foreign opens Config")
 	_escape()
@@ -208,6 +220,8 @@ func _foreign_menu(vm: SR01ScriptVM, original: PackedByteArray) -> void:
 	_escape()
 	_menu_ticks()
 	_mouse(Vector2(300, 269), MOUSE_BUTTON_LEFT)
+	check(menu.is_ready() and p.app_state == p.AppState.MAP_SELECT, "foreign Load waits for release")
+	_mouse(Vector2(300, 269), MOUSE_BUTTON_LEFT, false)
 	_menu_ticks()
 	check(p.app_state == p.AppState.LOAD_MENU and p.save_selected_slot == -1, "foreign opens unselected Load")
 	_mouse(Vector2(340, 340), MOUSE_BUTTON_LEFT)

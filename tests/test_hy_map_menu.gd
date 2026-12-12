@@ -126,10 +126,20 @@ func _case(live: bool) -> void:
 	_mouse(p, PIN, MOUSE_BUTTON_RIGHT)
 	check(p.avg_menu_open and p._map_pressed == -1, "real right-down acquires modal and drops old capture")
 	_mouse(p, PIN, MOUSE_BUTTON_LEFT, false)
-	_click(p, Vector2(300, 237))
+	var save_row := Vector2(300, 237)
+	_mouse(p, save_row, MOUSE_BUTTON_LEFT)
 	_ticks(p)
+	_mouse(p, save_row, MOUSE_BUTTON_LEFT, false)
 	check(p.system_ui_renderer.menu_win.get_focus_ids() == PackedStringArray(["save", "load", "config", "title", "exit"]),
 		"stable map enables Exit with usable art")
+	_mouse(p, Vector2(300, 109), MOUSE_BUTTON_LEFT) # blocked message action
+	_mouse(p, save_row, MOUSE_BUTTON_LEFT, false)
+	check(p.system_ui_renderer.menu_win.is_ready(), "disabled row cannot arm a map action")
+	_mouse(p, save_row, MOUSE_BUTTON_LEFT)
+	check(p.system_ui_renderer.menu_win.is_ready(), "map Save waits for release")
+	_mouse(p, Vector2(300, 269), MOUSE_BUTTON_LEFT, false)
+	check(p.system_ui_renderer.menu_win.is_ready(), "Save to Load drag queues neither action")
+	_mouse(p, save_row, MOUSE_BUTTON_LEFT)
 	_key(p, KEY_ESCAPE)
 	_ticks(p)
 	_mouse(p, PIN, MOUSE_BUTTON_LEFT, false)
@@ -139,7 +149,22 @@ func _case(live: bool) -> void:
 	p.save_selected_slot = 8
 	p.save_scroll_top = 2
 	_exercise_exit(p, live, false)
-	_open_action(p, 3)
+	_key(p, KEY_ESCAPE)
+	_ticks(p)
+	_mouse(p, save_row, MOUSE_BUTTON_LEFT, false)
+	check(p.system_ui_renderer.menu_win.is_ready(), "reopen discards the pre-ESC capture")
+	_mouse(p, save_row, MOUSE_BUTTON_LEFT)
+	_mouse(p, save_row, MOUSE_BUTTON_RIGHT)
+	_mouse(p, save_row, MOUSE_BUTTON_LEFT, false)
+	_ticks(p)
+	check(not p.avg_menu_open and p.app_state == p.AppState.MAP_SELECT and vm.waiting_map,
+		"right-down dismisses the menu without committing held Save")
+	_key(p, KEY_ESCAPE)
+	_ticks(p)
+	_click(p, save_row)
+	check(p.avg_menu_open and not p.system_ui_renderer.menu_win.is_ready() and p.app_state == p.AppState.MAP_SELECT,
+		"matching release defers Save until close finishes")
+	_ticks(p)
 	check(p.app_state == p.AppState.SAVE_MENU and p.save_selected_slot == -1 and p.save_scroll_top == 0,
 		"map Save starts unselected and at top of list")
 	_click(p, ACTION)

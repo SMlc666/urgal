@@ -57,15 +57,17 @@ func _make_fixture(path: String) -> void:
 
 
 func _click(fb: UrgalFramebuffer, pos: Vector2) -> void:
+	_button(fb, pos, true)
+	_button(fb, pos, false)
+
+
+func _button(fb: UrgalFramebuffer, pos: Vector2, down: bool) -> void:
 	var rect := fb.get_global_rect()
 	var scale_factor := minf(rect.size.x / 640.0, rect.size.y / 480.0)
 	var mouse := InputEventMouseButton.new()
 	mouse.button_index = MOUSE_BUTTON_LEFT
-	mouse.pressed = true
+	mouse.pressed = down
 	mouse.position = rect.get_center() + (pos - Vector2(320, 240)) * scale_factor
-	root.push_input(mouse, true)
-	mouse = mouse.duplicate() as InputEventMouseButton
-	mouse.pressed = false
 	root.push_input(mouse, true)
 
 
@@ -173,7 +175,20 @@ func _run() -> void:
 				_check(p.app_state == KogadoHyMainPlayer.AppState.AVG and p.avg_current_script == "scr0001" \
 					and p.engine.vm.dialogue_log.size() == 1 and not p.engine.vm.message_buffer.is_empty(), "Expected first Da Capo dialogue")
 				print("[Urgal] Live launcher: first dialogue count=", p.engine.vm.dialogue_log.size())
-				host.stop_game()
+				if cycle == 0:
+					host.stop_game()
+				else:
+					p.enter_title()
+					_click(p.framebuffer, Vector2(60, 372))
+					_check(p.title_modal == "exit", "Real Title Exit opens confirmation")
+					_click(p.framebuffer, Vector2(367, 252))
+					_check(p.title_modal.is_empty() and host.active_player == p, "Real No stays on title")
+					_click(p.framebuffer, Vector2(60, 372))
+					_button(p.framebuffer, Vector2(308, 252), true)
+					_check(p.title_pressed == "yes" and host.active_player == p, "Real Yes waits for release")
+					_button(p.framebuffer, Vector2(308, 252), false)
+					await process_frame
+					_check(host.get_node("VBox").visible, "Real confirmation returns to the chooser")
 				_check(not is_instance_valid(p) and host.active_player == null and host.active_engine == null,
 					"Live handoff %d left a player attached" % cycle)
 		# The audio thread retires stopped WAV playback asynchronously.
