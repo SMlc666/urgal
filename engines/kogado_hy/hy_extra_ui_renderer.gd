@@ -122,6 +122,18 @@ func hit_test_map(logical_pos: Vector2i, mask: int, hovered_place: int) -> int:
 # 2. TSongSelectMenu (0x2062E4): 17-Song Free Play Selector
 # ==============================================================================
 
+# TSongSelectMenu DFM: BtnBack/Next/Play: normal=1, focus=3, down=1,
+# disabled=1. BtnExit has one focus frame. Native 4DC184 counts
+# AnimeWait=4 callbacks and the omitted AnimeType defaults to loop.
+const SONG_BUTTONS := {
+	"back": [HyOriginalLayout.SSEL_BTN_BACK_RECT, "SR/SSelBtnBack", 6, 3],
+	"next": [HyOriginalLayout.SSEL_BTN_NEXT_RECT, "SR/SSelBtnNext", 6, 3],
+	"play": [HyOriginalLayout.SSEL_BTN_PLAY_RECT, "SR/SSelBtnPlay", 6, 3],
+	"exit": [HyOriginalLayout.SSEL_BTN_EXIT_RECT, "SR/SSelBtnExit", 4, 1],
+}
+const SONG_FOCUS_FRAME_TICKS := 4
+
+
 func _load_song_card(game_dir: String, codec: Object, song_code: String) -> void:
 	if _song_title_cache.has(song_code):
 		return
@@ -137,7 +149,7 @@ func _load_song_card(game_dir: String, codec: Object, song_code: String) -> void
 	_song_info_cache[song_code] = UrgalSurface.from_bytes(d_raw) if not d_raw.is_empty() else null
 
 
-func render_song_select(game_dir: String, codec: Object, song_index: int, hovered_id: String = "", anim_tick: int = 0) -> bool:
+func render_song_select(game_dir: String, codec: Object, song_index: int, hovered_id: String = "", anim_tick: int = 0, pressed_id: String = "") -> bool:
 	if surface_renderer == null or surface_renderer.framebuffer == null:
 		return false
 	var dst := surface_renderer.framebuffer.surface
@@ -164,36 +176,39 @@ func render_song_select(game_dir: String, codec: Object, song_index: int, hovere
 	if info_s != null and info_s.is_valid():
 		dst.blit_alpha(info_s, Rect2i(0, 0, mini(254, info_s.get_width()), mini(187, info_s.get_height())), HyOriginalLayout.SSEL_INFO_RECT.position)
 
-	# Buttons: BtnBack (6 blk), BtnNext (6 blk), BtnPlay (6 blk), BtnExit (4 blk)
-	var focus_blk := 1 + ((anim_tick / 4) % 3)
-	var b_back := surface_renderer.load_surface("SR/SSelBtnBack")
-	if b_back != null:
-		surface_renderer.blit_sprite_block(b_back, focus_blk if hovered_id == "back" else 0, 6, HyOriginalLayout.SSEL_BTN_BACK_RECT.position)
-	var b_next := surface_renderer.load_surface("SR/SSelBtnNext")
-	if b_next != null:
-		surface_renderer.blit_sprite_block(b_next, focus_blk if hovered_id == "next" else 0, 6, HyOriginalLayout.SSEL_BTN_NEXT_RECT.position)
-	var b_play := surface_renderer.load_surface("SR/SSelBtnPlay")
-	if b_play != null:
-		surface_renderer.blit_sprite_block(b_play, focus_blk if hovered_id == "play" else 0, 6, HyOriginalLayout.SSEL_BTN_PLAY_RECT.position)
-	var b_exit := surface_renderer.load_surface("SR/SSelBtnExit")
-	if b_exit != null:
-		surface_renderer.blit_sprite_block(b_exit, 1 if hovered_id == "exit" else 0, 4, HyOriginalLayout.SSEL_BTN_EXIT_RECT.position)
+	for id in SONG_BUTTONS:
+		var spec: Array = SONG_BUTTONS[id]
+		var rect: Rect2i = spec[0]
+		var art := surface_renderer.load_surface(spec[1])
+		if art != null:
+			var count := int(spec[3])
+			var frame := 0
+			if id == pressed_id:
+				frame = 1 + count
+			elif id == hovered_id:
+				frame = 1 + song_select_focus_frame(id, anim_tick)
+			surface_renderer.blit_sprite_block(art, frame, int(spec[2]), rect.position)
 
 	surface_renderer.framebuffer.present()
 	return true
 
 
-func hit_test_song_select(logical_pos: Vector2i) -> String:
-	if HyOriginalLayout.SSEL_BTN_PLAY_RECT.has_point(logical_pos):
-		return "play"
-	if HyOriginalLayout.SSEL_BTN_BACK_RECT.has_point(logical_pos):
-		return "back"
-	if HyOriginalLayout.SSEL_BTN_NEXT_RECT.has_point(logical_pos):
-		return "next"
-	if HyOriginalLayout.SSEL_BTN_EXIT_RECT.has_point(logical_pos):
-		return "exit"
-	return ""
+func song_select_focus_period(id: String) -> int:
+	var spec: Array = SONG_BUTTONS.get(id, [])
+	return SONG_FOCUS_FRAME_TICKS * int(spec[3]) if not spec.is_empty() else 0
 
+
+func song_select_focus_frame(id: String, anim_tick: int) -> int:
+	var period := song_select_focus_period(id)
+	return floori(float(posmod(anim_tick, period)) / SONG_FOCUS_FRAME_TICKS) if period > 0 else 0
+
+
+func hit_test_song_select(logical_pos: Vector2i) -> String:
+	for id in SONG_BUTTONS:
+		var rect: Rect2i = SONG_BUTTONS[id][0]
+		if rect.has_point(logical_pos):
+			return id
+	return ""
 
 # ==============================================================================
 # 3. TAlbumMenu (0x1F15B0): 3-Page 5x4 CG Album + Full-Screen PicturePanel
