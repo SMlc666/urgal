@@ -17,6 +17,9 @@ const STACK_LIMIT := 256
 const FRAME_LIMIT := 64
 const FRAME_STRIDE := 24
 
+# 404F20/404F24 and 435684: snapshot byte zero selects a dispatcher state.
+enum ResumeKind { CLICK = 1, CHOICE = 2, MAP = 3, RHYTHM_RETURN = 4 }
+
 
 static func build_srsys(
 	codec: Object,
@@ -215,8 +218,9 @@ static func build_slot(
 	var snap_a := _build_default_snapshot()
 	var snap_b := _build_default_snapshot()
 
-	# Active save slot marker (FUN_00404f20)
-	snap_a[0x0000] = 1
+	# Existing Urgal saves use the click envelope and a digest-bound
+	# companion for non-native waits. Do not emit incomplete native choices.
+	snap_a[0] = ResumeKind.CLICK
 
 	# 00404f28/00404fa4: local flags are bits, not the signed variable bank.
 	for k in flags_dict:
@@ -323,7 +327,9 @@ static func parse_slot(codec: Object, blob: PackedByteArray) -> Dictionary:
 	var depth := raw.decode_s32(0xDA0)
 	var base := raw.decode_s32(0xD9C)
 	var count := raw.decode_s32(0x13B4)
-	if raw[0] == 0 or base < 0 or depth < base or depth > STACK_LIMIT or count < 0 or count > FRAME_LIMIT:
+	if raw[0] < ResumeKind.CLICK or raw[0] > ResumeKind.RHYTHM_RETURN:
+		return {"ok": false}
+	if base < 0 or depth < base or depth > STACK_LIMIT or count < 0 or count > FRAME_LIMIT:
 		return {"ok": false}
 	var nonzero_flags := {}
 	for i in range(512):
@@ -361,6 +367,7 @@ static func parse_slot(codec: Object, blob: PackedByteArray) -> Dictionary:
 		channels[key] = Vector2i(raw.decode_s32(offset), raw.decode_s32(offset + 4))
 	return {
 		"ok": true, "channels": channels,
+		"resume_kind": raw[0], "pending_result": raw[0xDB1] != 0,
 		"raw_size": raw.size(),
 		"compressed_size": blob.size() - 4,
 		"month": raw[0x948],
