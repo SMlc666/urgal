@@ -20,6 +20,7 @@ Android 预设导出的是 **ARM64 运行时**，不包含游戏本体、原版�
 
 ```sh
 cd godot_port
+export YOSUGA_REFERENCE_ROOT="$HOME/.cache/urgal/entis-reference"
 ANDROID_NDK_HOME="/path/to/android-ndk/28.1.13356709" ./tools/build_android_codec.sh
 (cd android/libs/arm64-v8a && sha256sum --check SHA256SUMS)
 godot --headless --path . --import

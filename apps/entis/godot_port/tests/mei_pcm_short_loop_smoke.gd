@@ -176,4 +176,5 @@ func _run() -> void:
 	playback = null
 	capture = null
 	await create_timer(0.1).timeout
-	quit()
+	print("PASS PCM short-loop mixer and epoch changes")
+	quit(0)

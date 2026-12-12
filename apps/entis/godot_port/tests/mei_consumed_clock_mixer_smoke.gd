@@ -156,4 +156,5 @@ func _run() -> void:
 	sink.close()
 	player.queue_free()
 	await create_timer(0.12).timeout
+	print("PASS mixer source clock, pause and exact seek tail")
 	quit(0)
