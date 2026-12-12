@@ -11,7 +11,8 @@ for t in \
     res://tests/test_gdext_hy_codec.gd \
     res://tests/test_kogado_hy_avg.gd \
     res://tests/test_kogado_hy_musicu.gd \
-    res://tests/test_multi_engine_registry.gd; do
+    res://tests/test_multi_engine_registry.gd \
+    res://tests/test_sr01_all_185_scripts.gd; do
     echo "--- Running $t ---"
     timeout 30 "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT" --script "$t"
 done
