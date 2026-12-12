@@ -104,6 +104,22 @@ func _run() -> void:
 	_write_fixture(path)
 	var launcher := LAUNCHER.instantiate() as UrgalLauncher
 	root.add_child(launcher)
+	# A user can select the system directory containing the entry script.
+	# Loading main alone is insufficient if sibling assets are then invisible.
+	var loose_path := game.path_join("fixture.txt")
+	var loose := FileAccess.open(loose_path, FileAccess.WRITE)
+	loose.store_string("sibling")
+	loose.close()
+	var picked := launcher.boot_game_dir(system + "/")
+	_check(picked.ok, "Selected system folder failed to launch")
+	if picked.ok:
+		var selected: Variant = launcher.active_player
+		_check(selected.csx_script_path == path and selected.host.find_loose_game_resource("fixture.txt") == loose_path,
+			"Hosted CSX lost sibling resources after selecting the system folder")
+		_check(launcher.vfs.read_bytes("fixture.txt").get_string_from_utf8() == "sibling" and launcher.vfs.exists("system/yosuga.csx"),
+			"Launcher VFS must share the selected game's root")
+		launcher.stop_game()
+	DirAccess.remove_absolute(loose_path)
 	var result := launcher.boot_game_dir(game)
 	if not result.get("ok", false) or result.get("engine_id") != "entis_gls":
 		push_error("Entis launch failed: %s" % result)

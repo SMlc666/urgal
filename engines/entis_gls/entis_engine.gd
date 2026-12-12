@@ -36,8 +36,20 @@ func bind_framebuffer(p_fb: UrgalFramebuffer) -> void:
 		framebuffer.configure(DEFAULT_WIDTH, DEFAULT_HEIGHT)
 
 
-func probe_game_dir(dir_path: String) -> Dictionary:
+static func _game_root(dir_path: String) -> String:
 	var base := dir_path.rstrip("/")
+	# Mirror standalone AdvPlayer for an explicitly selected system/yosuga.csx
+	# folder. Never move above a SAF grant or an unrelated directory.
+	if not UrgalResourcePath.is_saf(base) and base.get_file() == "system" \
+			and FileAccess.file_exists(base.path_join("yosuga.csx")) \
+			and not FileAccess.file_exists(base.path_join("system/yosuga.csx")):
+		var parent := base.get_base_dir()
+		return "." if parent.is_empty() else parent
+	return base
+
+
+func probe_game_dir(dir_path: String) -> Dictionary:
+	var base := _game_root(dir_path)
 	var noas := PackedStringArray()
 	var csxs := PackedStringArray()
 	if UrgalResourcePath.is_saf(base):
@@ -72,7 +84,7 @@ func probe_game_dir(dir_path: String) -> Dictionary:
 func boot(p_game_dir: String) -> Error:
 	if is_instance_valid(_player):
 		return ERR_ALREADY_IN_USE
-	game_dir = p_game_dir.rstrip("/")
+	game_dir = _game_root(p_game_dir)
 	var probe := probe_game_dir(game_dir)
 	detected_noa_files = probe["details"].get("noa_files", PackedStringArray())
 	detected_csx_files = probe["details"].get("csx_files", PackedStringArray())
