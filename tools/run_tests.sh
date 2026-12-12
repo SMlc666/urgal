@@ -40,6 +40,7 @@ tests=(
     tests/test_sr01_all_185_scripts.gd
     tests/test_hy_resume_live.gd
     tests/test_hy_external_call_live.gd
+    tests/test_hy_map_live.gd
 )
 for file in "$root"/tests/kogado_hy/test_*.gd; do
     tests+=("${file#"$root/"}")
