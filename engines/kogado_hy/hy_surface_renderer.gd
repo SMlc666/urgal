@@ -14,6 +14,8 @@ var vfs: UrgalVFS = null
 var framebuffer: UrgalFramebuffer = null
 var font: HyBitmapFont = null
 var _surface_cache: Dictionary = {} # virtual_path -> UrgalSurface
+var rain_effect: HyRainEffect = HyRainEffect.new()
+var _last_rain_time: float = -1.0
 var _last_bg_surface: UrgalSurface = null
 
 # Live Stage Transition state (FadeMask00..16 rule-wipe / crossfade)
@@ -190,6 +192,14 @@ func _render_stage_to(target: UrgalSurface, state: Dictionary) -> void:
 	else:
 		target.fill_rect(Rect2i(0, 0, WIDTH, HEIGHT), Color(0, 0, 0, 1))
 
+	# Background Rain Layer (exact script_engine.c FUN_0042d9d8 case 1: behind characters; skipped in Simple effect_mode=1)
+	if bool(state.get("rain_active", false)) and int(state.get("effect_mode", 0)) == 0:
+		var rt := float(state.get("rain_time", 0.0))
+		if _last_rain_time >= 0.0 and rt > _last_rain_time:
+			rain_effect.step(rt - _last_rain_time)
+		_last_rain_time = rt
+		rain_effect.render_layer(target, int(state.get("rain_level", 1)), false)
+
 	# 3-Slot Character Layer (Right, Left, Center matching TStageUnit paint order)
 	var chars: Array = state.get("chars", [-1, -1, -1])
 	if chars.size() == 3:
@@ -209,57 +219,14 @@ func _render_stage_to(target: UrgalSurface, state: Dictionary) -> void:
 					target.blit_alpha(csurf, Rect2i(0, 0, csurf.get_width(), csurf.get_height()), Vector2i(dx, dy))
 
 
-func _render_rain_overlay(target: UrgalSurface, rain_level: int, rain_time: float, effect_mode: int) -> void:
-	## Pure 640x480 pixel Sreffect rain streaks + ground ripples (zero Godot Control nodes).
+func _render_rain_overlay(target: UrgalSurface, rain_level: int, rain_time: float, _effect_mode: int) -> void:
+	## Exact SR.exe Sreffect Foreground Rain Layer (script_engine.c FUN_0042e0a0 case 1: indices 64..64+count-1).
 	if target == null or not target.is_valid():
 		return
-	var lvl := clampi(rain_level, 1, 5)
-	var img := target.image
-	var drop_count := (14 + lvl * 8) if effect_mode == 1 else (28 + lvl * 18)
-	var speed_base := 380.0 + float(lvl) * 45.0
-	var streak_len := 12 + lvl * 3
-
-	for i in range(drop_count):
-		var seed_x := ((i * 73 + 19) * 131) % WIDTH
-		var seed_y := ((i * 47 + 11) * 97) % HEIGHT
-		var layer := i % 3 # 0=far, 1=mid, 2=near
-		var spd := speed_base * (0.72 + float(layer) * 0.22)
-		var y0 := int(fmod(float(seed_y) + rain_time * spd, float(HEIGHT + streak_len))) - streak_len
-		var x0 := int(fmod(float(seed_x) - rain_time * (28.0 + float(layer) * 10.0) + float(WIDTH * 8), float(WIDTH)))
-		var alpha := 0.30 + float(layer) * 0.14
-		var slen := streak_len + layer * 4
-		for step in range(slen):
-			var px := x0 - int(step / 5)
-			var py := y0 + step
-			if px >= 0 and px < WIDTH and py >= 0 and py < HEIGHT:
-				var dst := img.get_pixel(px, py)
-				var r := dst.r * (1.0 - alpha) + 0.78 * alpha
-				var g := dst.g * (1.0 - alpha) + 0.88 * alpha
-				var b := dst.b * (1.0 - alpha) + 0.99 * alpha
-				img.set_pixel(px, py, Color(r, g, b, 1.0))
-
-	# Subtle ground water ripples in Normal effect mode (effect_mode == 0)
-	if effect_mode == 0:
-		var ripple_count := 4 + lvl * 2
-		for r_idx in range(ripple_count):
-			var phase := fmod(rain_time * 1.4 + float(r_idx) * 0.37, 1.0)
-			var rx := ((r_idx * 173 + 53) * 89) % (WIDTH - 40) + 20
-			var ry := 350 + ((r_idx * 61 + 29) * 43) % 110
-			var rad_x := int(3.0 + phase * 14.0)
-			var rad_y := maxi(1, int(rad_x / 3))
-			var ra := (1.0 - phase) * 0.45
-			for deg in range(0, 360, 30):
-				var rad := deg_to_rad(float(deg))
-				var px := rx + int(cos(rad) * float(rad_x))
-				var py := ry + int(sin(rad) * float(rad_y))
-				if px >= 0 and px < WIDTH and py >= 0 and py < HEIGHT:
-					var dst := img.get_pixel(px, py)
-					img.set_pixel(px, py, Color(
-						dst.r * (1.0 - ra) + 0.82 * ra,
-						dst.g * (1.0 - ra) + 0.92 * ra,
-						dst.b * (1.0 - ra) + 1.0 * ra,
-						1.0
-					))
+	if _last_rain_time >= 0.0 and rain_time > _last_rain_time:
+		rain_effect.step(rain_time - _last_rain_time)
+	_last_rain_time = rain_time
+	rain_effect.render_layer(target, rain_level, true)
 
 
 # =============================================================================

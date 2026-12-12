@@ -14,7 +14,7 @@ Directly evidenced by the 11 engine units and 20 `THy*` Delphi RTTI classes in `
 | Archive & Compression | `THyPack`, `THyCompStream`, `hypack.c`, `hymariel.c`, `hycocotte.c`, `TRangeEncode`/`TRangeDecode` (`0x004bf4a4`–`0x004bfd40`) | **VERIFIED & PORTED (Bit-Exact)** |
 | Audio Codecs & Mixer | `THyAcm`, `msm6258.c` (ADP1), `hydsound_acm.c` (RIFF/MS-ADPCM) | **VERIFIED & PORTED** |
 | 2D Surface & Blitter | `hyddraw.c`, `THyRGB`, `THyRGBBits`, `THyRGBDib`, `THyRGBtoPixel`, `THyAlpha`, `THyAlphaDib`, `hyrgbeffect_png.c` (FadeMask + ColorKey `#FF00FF`/`#00FF00`) | **VERIFIED & PORTED** |
-| Generic UI Primitives | `THyRGBPanel`, `THyRGBBtn`, `THyRGBNum`, `THyRGBParts`, `THyRGBText`, `THyRect`, `THyRectSet`, `THyTimer` (`hyrgbpanel_gny_timer.c`) | **EVIDENCED_PENDING_PORT** (generic DFM/component tree still needed to replace hardcoded layout constants) |
+| Generic UI Primitives & DFM Loader | `THyRGBPanel`, `THyRGBBtn`, `THyRGBNum`, `THyRGBParts`, `THyRGBText`, `THyRect`, `THyRectSet`, `THyTimer` (`hyrgbpanel_gny_timer.c`) + Borland `TPF0` DFM parser (`HyDfmLoader`) | **VERIFIED & PORTED** (parses all 19 `TPF0` forms from any Hy executable; incremental migration of remaining static rect tables in `hy_original_layout.gd` ongoing) |
 | Tabular / Utility | `THyCsvRead`, `THyHushTable`, `THyCriticalSection`, `hycsvread_mem.c` | **VERIFIED (CSV)** / **EVIDENCED** |
 | HyScript Stack VM Core | `script_engine.c`, `vm_opcodes.c` (`0x00`–`0x2B` stack/arith/branch/call/vars) + binary `Script/Scene` index table (`[u32 data_size][u32 count]` + 32-byte entries) | **VERIFIED & PORTED** |
 | MPEG-1 / MP2 Video | `SROP.mpg` PS/MPEG-1/MP2 native Highway SIMD decoder | **VERIFIED & PORTED** |
@@ -24,7 +24,7 @@ Evidenced by the 7 SR title units (`srdata.c`, `srfunc_sreffect.c`, `vm_opcodes.
 - **19 DFM Forms**: `TAlbumMenu`, `TAvgUnit`, `TConfigMenu`, `TEndingUnit`, `TExitUnit`, `TGameForm`, `TInternetRankMenu`, `TMapUnit`, `TMovieUnit`, `TMusicSelMenu`, `TMusicUnit`, `TNameEntryMenu`, `TSaveMenu`, `TSongRankingMenu`, `TSongSelectMenu`, `TSplashForm`, `TStageUnit`, `TSubWinUnit`, `TTitleMenu`.
 - **Entry Routes (`gamef_maint.c` `FUN_004206e4` / `FUN_00420814`, `menus_ending.c` `FUN_00442df4`)**:
   - `Da Capo` (`&DAT_00583ead`) -> scene alias **`"a01"`** (resolves via `Script/Scene` to `script_id=1`, `start_pc=0x16`, date `11/27 18:00`).
-  - `Al Fine` (`&DAT_00583eb1`) -> scene alias **`"t01"`** (resolves via `Script/Scene` to `script_id=109 (`scr0109`, date `12/15 14:30`)`, `start_pc=0x16`).
+  - `Al Fine` (`&DAT_00583eb1`) -> scene alias **`"t01"`** (resolves via `Script/Scene` to `script_id=109` (`scr0109`, date `12/15 14:30`), `start_pc=0x16`).
   - `Al Fine` / Side panel visibility is gated on `SRSys.sav` global flag **`0x3c` (60)** (`FUN_00403bec(&DAT_005dcb84, 0x3c)`).
 - **Song Directory Mapping (`gamef_maint.c` @ `DAT_005ee874`)**:
   - Opcode `0x7C` stores `DAT_005ee874 = pop()`.
@@ -53,15 +53,16 @@ Evidenced by the 7 SR title units (`srdata.c`, `srfunc_sreffect.c`, `vm_opcodes.
 
 ---
 
-## 3. Remaining `EVIDENCED_PENDING_PORT` Subsystems (Tracked Explicitly, Zero Pretense)
+## 3. Ported & Remaining Evidenced Subsystems (Tracked Explicitly, Zero Pretense)
 
 1. **`SR%02d.sav` Full `0xE888` × 2 Snapshot Interop (`srdata.c` `FUN_00404d4c`/`FUN_00404de8`, `script_engine.c` `FUN_00424498`/`FUN_0042432c`/`FUN_00424580`)**:
    - **PORTED & BINARY-VERIFIED**: Root cause of previous `SR.exe` bounce-to-title identified via Ghidra: `+0xDB0` (`DAT_005e0da4`) is the `halted` flag (`if (DAT_005e0da4 != 0) return 0;`), and `+0xDA8` (`DAT_005e0d9c`) is the 4-byte `scr%04d` header `+12` checksum (`0x306B85E3` for `scr0001`).
-   - `HySaveFormat.build_slot()` now populates active `+0x0000=1`, `+0x095C` scene alias, `+0x0DA8` header `+12` checksum, `+0x0DB0=0`, `+0x13B8` stage/char sentinels, `+0xE830..+0xE884` audio channels, and a **0 / 59,528 byte-diff** `SnapshotB` matching real `SR00.sav`.
-   - **Remaining**: Live Wine reload re-verification (blocked in current sandbox by `wine: socket : Operation not permitted`) and Shift-JIS backlog buffer serialization (`+0x014F0`/`+0x01881`).
-2. **Generic `THy*` DFM Form Loader (`TTitleMenu` .. `TAlbumMenu`, 19 `TPF0` forms)**:
-   - Replaces static coordinate constants in `hy_original_layout.gd` with generic DFM-driven `THyRGBPanel`/`THyRGBBtn`/`THyRGBNum` instantiation.
-3. **`TEndingUnit` Data-Driven Timeline (`VA 0x0058b0ac`, 3 step entries × 28 B)**:
-   - Step 0: `0x00445E10`, Step 1: `0x00445E48` (`6060`), Step 2: `0x00445FD4` (`32`). Needs line-by-line port from `menus_ending.c` to replace the fixed-duration placeholder.
-4. **`Sreffect` Rain Renderer (`srfunc_sreffect.c`)**:
-   - Formula `(intensity * 64 + 64) / 5` is verified; pixel-level particle loop needs line-by-line port from `srfunc_sreffect.c` to replace procedural approximation.
+   - `HySaveFormat.build_slot()` populates active `+0x0000=1`, `+0x095C` scene alias, `+0x0DA8` header `+12` checksum, `+0x0DB0=0`, `+0x13B8` stage/char sentinels, `+0xE830..+0xE884` audio channels, and a **0 / 59,528 byte-diff** `SnapshotB` matching real `SR00.sav`.
+   - **Remaining**: Live Wine reload re-verification (sandbox container currently has no `wine` installed) and Shift-JIS backlog buffer serialization (`+0x014F0`/`+0x01881`).
+2. **Generic `TPF0` DFM Form Loader (`HyDfmLoader`, 19 `TPF0` forms in `SR.exe`)**:
+   - **VERIFIED & PORTED**: Generic Borland Delphi `TPF0` binary stream parser (`scripts/hy_dfm_loader.gd`) integrated into `UrgalKogadoHyEngine.boot()`. Scans any `*.exe` in the game directory and extracts all 19 `SR.exe` forms (`TAlbumMenu`..`TTitleMenu`) with full `THyRGBPanel` / `THyRGBBtn` / `THyRGBNum` / `THyRGBText` component trees and absolute `Rect2i` coordinates.
+   - **Remaining**: Incrementally migrate remaining static rect tables in `hy_original_layout.gd` to query `engine.get_dfm_component_rect()` directly at runtime.
+3. **`TEndingUnit` Data-Driven Timeline & Particle Renderer (`HyEndingTimeline`, `menus_ending.c` `FUN_004455e4`–`FUN_00445e4c`, PE `.data` `VA 0x0058b09c..0x0058b0ac`)**:
+   - **VERIFIED & PORTED**: Line-by-line port (`scripts/hy_ending_timeline.gd`) wired into `HyExtraUiRenderer` and `KogadoHyMainPlayer`. Implements Step 0 init, Step 1 `6060`-tick (`0x17AC`) continuous `9,120px` (`0x23A0 = 19 × 480`) scroll of `ED_Credit01..18` + `ED_Logo`, linear `bg_alpha` fade (`0x2140..0x21C0` -> `128..0`), 256 star specks (`#5FAEF7`), 480 golden trail sparks (`#7D6E37`, 8/tick, `r < 30`, life 60), `ED_Phorni` 4-frame ping-pong trajectory with exact PE `.data` constants (`98, 181, 236`), and Step 2 `32`-tick closing hold. Replaces the old fixed 90s slideshow placeholder.
+4. **`Sreffect` Original Rain Particle Loop (`HyRainEffect`, `script_engine.c` `FUN_0042c57c`/`FUN_0042d9d8`/`FUN_0042e0a0`)**:
+   - **VERIFIED & PORTED**: Line-by-line port (`scripts/hy_rain_effect.gd`) wired into `HySurfaceRenderer`. Implements 128 raindrops (`x ∈ [0,639]`, `y ∈ [-120,359]`), 2-tick re-randomization, exact `(tier * 64 + 64) / 5` per-layer drop count (`12, 25, 38, 51, 64`), 2-layer depth splitting (indices `0..count-1` behind characters, `64..64+count-1` in front), and `240px` (`0xF0`) vertical streaks with saturated RGB add `0x202020` (`+32` per channel). Replaces the old procedural rain approximation.
