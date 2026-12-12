@@ -102,8 +102,14 @@ func _initialize() -> void:
 	assert(player.extra_ui_renderer.get_album_cg_variants(38) == [535, 534, 536, 537, 538, 587], "Slot 38 must have 6 variants")
 	player.open_album_menu()
 	assert(player.app_state == KogadoHyMainPlayer.AppState.ALBUM_MENU, "Album menu open failed")
-	assert(player.handle_logical_click(Vector2i(HyOriginalLayout.ALBUM_THUMB_X0 + 10, HyOriginalLayout.ALBUM_THUMB_Y0 + 10)) == "album_view_0", "Click slot 0")
-	assert(player.handle_logical_click(Vector2i(320, 240)) == "album_variant_1", "Click should advance to variant 1 (srbg501)")
+	var first_thumb := Vector2i(HyOriginalLayout.ALBUM_THUMB_X0 + 10, HyOriginalLayout.ALBUM_THUMB_Y0 + 10)
+	assert(player.handle_logical_click(first_thumb).is_empty(), "Unrelated bit 5 cannot open slot 0")
+	player.system_data.unlock_cg(0)
+	assert(player.handle_logical_click(first_thumb) == "album_view_0", "Once unlocked, slot 0 opens")
+	assert(player.handle_logical_click(Vector2i(320, 240)) == "album_close_cg", "Locked variant 501 must not be visited")
+	player.system_data.unlock_cg(1)
+	assert(player.handle_logical_click(first_thumb) == "album_view_0", "Open both unlocked variants")
+	assert(player.handle_logical_click(Vector2i(320, 240)) == "album_variant_1", "Click advances to unlocked variant 501")
 	assert(player.handle_logical_click(Vector2i(320, 240)) == "album_close_cg", "Second click should close CG viewer")
 	print("[PASS] 4. SRSys.sav persistence verified (cgs=%s, bgm=%s, good_ends=%d, read_sid=%d)" % [
 		str(reloaded.unlocked_cgs), str(reloaded.unlocked_bgm), reloaded.get_good_end_count(), active_sid
