@@ -52,6 +52,11 @@ for first in "$entis" "$urgal"; do
             exit 1
         fi
         cat "$log"
+        # A hosted player must not quit the entire tree with exit code 0.
+        if [[ "$suite" == test_entis_hosted_player ]] && ! grep -q '^PASS entis_hosted_player:' "$log"; then
+            echo 'Entis test exited before final teardown.' >&2
+            exit 1
+        fi
     done
     echo "PASS codec co-load: first=$first"
 done

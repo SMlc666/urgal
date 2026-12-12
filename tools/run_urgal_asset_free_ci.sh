@@ -69,6 +69,11 @@ for test in \
         exit 1
     fi
     cat "$log"
+    # A hosted player must not quit the entire tree with exit code 0.
+    if [[ "$test" == tests/test_entis_hosted_player.gd ]] && ! grep -q '^PASS entis_hosted_player:' "$log"; then
+        echo 'Entis test exited before final teardown.' >&2
+        exit 1
+    fi
     # Godot may log a script failure without returning a nonzero process code.
     if grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script' "$log"; then
         exit 1
