@@ -243,6 +243,15 @@ func _parse_title_buttons(form: Dictionary, parent: String, origin: Vector2i,
 		if descriptor.is_empty():
 			buttons.clear()
 			return buttons
+		if parent == "TitleMenu":
+			# THyRGBBtn.ChangeState (4DC2C4): DFM Pat* are counts, not
+			# indices. Use the first frame of each root button state.
+			var normal := maxi(1, int(props.get("PatNormal", 1)))
+			var focus := maxi(0, int(props.get("PatFocus", 0)))
+			var selected := maxi(0, int(props.get("PatSelected", 0)))
+			descriptor.pat_normal = 0
+			descriptor.pat_focus = normal if focus else 0
+			descriptor.pat_down = normal + focus + selected if int(props.get("PatDown", 0)) > 0 else descriptor.pat_focus
 		descriptor["id"] = action
 		buttons.append(descriptor)
 		seen[action] = true
@@ -353,7 +362,7 @@ func _title_root_layout() -> Dictionary:
 			buttons.append({
 				"id": old["id"], "res": old["res"],
 				"rect": Rect2i(int(old["x"]), int(old["y"]), 0, 0),
-				"blocks": old["blocks"], "pat_focus": old["pat_focus"], "pat_down": old["pat_down"],
+				"blocks": old["blocks"], "pat_focus": 1, "pat_down": 1 + int(old["pat_focus"]),
 			})
 		_legacy_title_root = {
 			"background": {"res": HyOriginalLayout.TITLE_BG, "rect": Rect2i()},

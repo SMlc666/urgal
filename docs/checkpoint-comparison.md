@@ -110,10 +110,14 @@ private directory and runs two scenarios. Each scenario starts standalone
 and launcher in separate processes with fresh, independent save directories.
 The driver uses logical controls, not OS mouse injection.
 
-- `standalone/` and `launcher/` record `title-default`, then `title` after
-  moving to (620,460), then `first-pause` after clicking Start (80,48)
-  directly into Da Capo (a01) and fully revealing the first line. A fresh
-  profile must **not** show SideWin. AVG state includes message visibility.
+- `standalone/` and `launcher/` record `title-default`, `title` after
+  moving outside the buttons to (620,460), and `title-start-hover` after
+  moving onto Start at (80,48). `title-start-down` records the pressed
+  state before release. `first-pause` follows release on that same button
+  into Da Capo (a01) and full reveal of the first line. A fresh profile must
+  **not** show SideWin. AVG state includes message visibility. Compare the
+  title checkpoints only against original captures with the same pointer
+  position and matching hover or pressed state.
 - `side-profile/standalone/` and `side-profile/launcher/` record only
   `side` after setting SRSys flag 0x3D in an isolated test profile,
   re-entering the title and clicking Start (80,48). This is a separate
