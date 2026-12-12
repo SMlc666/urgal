@@ -664,6 +664,15 @@ bool HyPackArchive::open(const std::string& path, std::string* err_out) {
         while (nlen < 24 && ent[nlen] != 0) ++nlen;
         HyPackEntry e;
         e.name.assign(reinterpret_cast<const char*>(ent), nlen);
+        // THyPack.GetFileName (004B9184): 21-byte stem plus 3-byte
+        // extension, each independently NUL-bounded. Do not read offsets.
+        if (version_ == 0x0300 && nlen && ent[21]) {
+            size_t ext_len = 0;
+            while (ext_len < 3 && ent[21 + ext_len]) ++ext_len;
+            e.filename.assign(e.name, 0, 21);
+            e.filename.push_back('.');
+            e.filename.append(reinterpret_cast<const char*>(ent + 21), ext_len);
+        }
         e.offset = read_u32_le(ent + 24) + 16;
         e.usize = read_u32_le(ent + 28);
         e.psize = read_u32_le(ent + 32);
@@ -685,6 +694,16 @@ const HyPackEntry* HyPackArchive::find_entry(const std::string& name) const {
     const std::string lower = to_lower_ascii(name);
     for (const auto& e : entries_) {
         if (to_lower_ascii(e.name) == lower) return &e;
+    }
+    // Preserve both original lookup passes (including bare Song vs song).
+    // Only a qualified request not already matched can use the new aliases.
+    if (name.find('.') != std::string::npos) {
+        for (const auto& e : entries_) {
+            if (e.filename == name) return &e;
+        }
+        for (const auto& e : entries_) {
+            if (to_lower_ascii(e.filename) == lower) return &e;
+        }
     }
     return nullptr;
 }

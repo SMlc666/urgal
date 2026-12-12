@@ -16,6 +16,7 @@ struct HyPackEntry {
     uint8_t crc_flag = 0;
     uint16_t crc16 = 0;
     uint64_t filetime = 0;
+    std::string filename;  // Qualified v3 name; legacy name/TSV remain unchanged.
 };
 
 struct Adp1Result {

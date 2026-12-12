@@ -48,7 +48,12 @@ func open(p_pak_path: String, codec_instance: Object = null) -> bool:
 
 
 func has_entry(rel_path: String) -> bool:
-	return _exact_map.has(rel_path) or _lower_map.has(rel_path.to_lower())
+	if _exact_map.has(rel_path) or _lower_map.has(rel_path.to_lower()):
+		return true
+	# The unqualified TSV does not distinguish duplicate stems (e.g.
+	# MesSkip.bmp vs MesSkip.png). Ask the codec only for qualified misses.
+	return rel_path.contains(".") and not _entries.is_empty() and _codec.has_method("hypack_has_entry") \
+		and _codec.call("hypack_has_entry", pak_path, rel_path) == 1
 
 
 func read_entry(rel_path: String) -> PackedByteArray:

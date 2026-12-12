@@ -232,6 +232,12 @@ void call_hypack_list_tsv(void*, GDExtensionClassInstancePtr, const GDExtensionC
     set_return_string(r_ret, pak.to_tsv_manifest());
 }
 
+void call_hypack_has_entry(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 2) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    urgal::hy::HyPackArchive pak;
+    set_return_int(r_ret, pak.open(variant_to_std_string(args[0])) && pak.find_entry(variant_to_std_string(args[1])) ? 1 : 0);
+}
+
 void call_hypack_read_entry(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
     if (argc < 2) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
     auto path = variant_to_std_string(args[0]);
@@ -457,6 +463,8 @@ void initialize_urgal(void* /*userdata*/, GDExtensionInitializationLevel level) 
         {{"data", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}});
     register_method(cls_name.ptr(), "hypack_list_tsv", call_hypack_list_tsv, GDEXTENSION_VARIANT_TYPE_STRING,
         {{"pak_path", GDEXTENSION_VARIANT_TYPE_STRING}});
+    register_method(cls_name.ptr(), "hypack_has_entry", call_hypack_has_entry, GDEXTENSION_VARIANT_TYPE_INT,
+        {{"pak_path", GDEXTENSION_VARIANT_TYPE_STRING}, {"entry_name", GDEXTENSION_VARIANT_TYPE_STRING}});
     register_method(cls_name.ptr(), "hypack_read_entry", call_hypack_read_entry, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
         {{"pak_path", GDEXTENSION_VARIANT_TYPE_STRING}, {"entry_name", GDEXTENSION_VARIANT_TYPE_STRING}});
 
