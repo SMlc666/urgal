@@ -6,6 +6,23 @@ const PIN := Vector2(539, 117)
 const ACTION := Vector2(340, 340)
 const SLOT_2 := Vector2(221, 156)
 
+class ExitSource extends Fixture.Source:
+	var has_exit := true
+
+	func has_entry(path: String) -> bool:
+		return super.has_entry(path) or (has_exit and path in ["ExitFrame", "ExitYes", "ExitNo"])
+
+	func read_entry(path: String) -> PackedByteArray:
+		if has_exit and path == "ExitFrame":
+			return UrgalSurface.new(208, 108, Color.YELLOW).image.save_png_to_buffer()
+		if has_exit and path in ["ExitYes", "ExitNo"]:
+			var art := UrgalSurface.new(46, 66, Color.RED)
+			art.image.fill_rect(Rect2i(0, 22, 46, 22), Color.GREEN)
+			art.image.fill_rect(Rect2i(0, 44, 46, 22), Color.BLUE)
+			return art.image.save_png_to_buffer()
+		return super.read_entry(path)
+
+
 var failures := 0
 var private_path := ""
 
@@ -25,6 +42,10 @@ func _run() -> void:
 	_case(false)
 	if not private_path.is_empty():
 		_case(true)
+		# Stopped WAV playback is released asynchronously by the audio thread.
+		var deadline := Time.get_ticks_msec() + 250
+		while Time.get_ticks_msec() < deadline:
+			await process_frame
 	print("Hy map pause UI failures=", failures)
 	quit(1 if failures else 0)
 
@@ -51,10 +72,13 @@ func _make(live: bool, profile_dir: String = "") -> KogadoHyMainPlayer:
 			p.free()
 			return null
 	else:
-		var src := Fixture.Source.new()
+		var src := ExitSource.new()
 		src.has_pin = true
+		src.has_exit = false
 		p.vfs.mount_provider("Script", src)
 		p.vfs.mount_provider("SR", src)
+		check(not p.surface_renderer.prepare_map_exit({}), "missing art refuses invisible exit targets")
+		src.has_exit = true
 		p.engine.codec = ClassDB.instantiate("UrgalHyCodec")
 		p.engine.vm = SR01ScriptVM.new()
 		p._connect_vm_signals()
@@ -86,7 +110,8 @@ func _case(live: bool) -> void:
 	var state := vm.stack.duplicate()
 	var mask := vm.map_enabled.duplicate()
 	var owner := p._map_owner_id
-	p._map_owner_id = 0
+	var menu_owner := p._map_menu_owner_id
+	p.open_map_select() # Manual presentation supplies neither capability.
 	_key(p, KEY_ESCAPE)
 	check(not p.avg_menu_open, "untrusted map cannot open MenuWin")
 	p.open_save_menu(p.AppState.MAP_SELECT)
@@ -94,6 +119,7 @@ func _case(live: bool) -> void:
 	p.open_config_menu(p.AppState.MAP_SELECT)
 	check(p.app_state == p.AppState.MAP_SELECT and not p.saves.has_file("SR00.sav"), "untrusted map cannot open public dialogs")
 	p._map_owner_id = owner
+	p._map_menu_owner_id = menu_owner
 
 	_mouse(p, PIN, MOUSE_BUTTON_LEFT)
 	check(p._map_pressed == 9, "real left-down owns pin")
@@ -102,8 +128,8 @@ func _case(live: bool) -> void:
 	_mouse(p, PIN, MOUSE_BUTTON_LEFT, false)
 	_click(p, Vector2(300, 237))
 	_ticks(p)
-	check(p.system_ui_renderer.menu_win.get_focus_ids() == PackedStringArray(["save", "load", "config", "title"]),
-		"stable map mask and intentional disabled Exit")
+	check(p.system_ui_renderer.menu_win.get_focus_ids() == PackedStringArray(["save", "load", "config", "title", "exit"]),
+		"stable map enables Exit with usable art")
 	_key(p, KEY_ESCAPE)
 	_ticks(p)
 	_mouse(p, PIN, MOUSE_BUTTON_LEFT, false)
@@ -112,6 +138,7 @@ func _case(live: bool) -> void:
 
 	p.save_selected_slot = 8
 	p.save_scroll_top = 2
+	_exercise_exit(p, live, false)
 	_open_action(p, 3)
 	check(p.app_state == p.AppState.SAVE_MENU and p.save_selected_slot == -1 and p.save_scroll_top == 0,
 		"map Save starts unselected and at top of list")
@@ -174,7 +201,68 @@ func _case(live: bool) -> void:
 		check(restored.waiting_click and not restored.waiting_map and restored.ret_reg == 9
 			and restored.stack == [37, 9, 4], "one authored raw tag answer")
 	q.free()
+	_exercise_exit(p, live, true)
 	p.free()
+
+
+func _exercise_exit(p: KogadoHyMainPlayer, live: bool, confirm: bool) -> void:
+	var vm := p.engine.vm
+	var pc := vm.pc
+	var stack := vm.stack.duplicate()
+	var mask := vm.map_enabled.duplicate()
+	var signals := []
+	var count := func() -> void: signals.append(true)
+	p.exit_requested.connect(count)
+	var yes := Vector2(300, 250)
+	var no := Vector2(360, 250)
+	_key(p, KEY_ESCAPE)
+	_ticks(p)
+	_click(p, Vector2(300, 365))
+	check(p.app_state == p.AppState.MAP_SELECT and p.avg_menu_open, "Exit waits for MenuWin closing")
+	_click(p, yes)
+	_ticks(p)
+	check(p.app_state == p.AppState.MAP_EXIT and not p.avg_menu_open and signals.is_empty(), "Exit opens over map without title")
+	var sr := p.surface_renderer
+	check(sr.hit_test_map_exit(Vector2i(294,244)) == "yes" and sr.hit_test_map_exit(Vector2i(339,265)) == "yes"
+		and sr.hit_test_map_exit(Vector2i(340,244)) == "" and sr.hit_test_map_exit(Vector2i(352,244)) == "no"
+		and sr.hit_test_map_exit(Vector2i(398,244)) == "", "TExitUnit half-open button bounds")
+	if live:
+		var form := p.engine.get_dfm_form("TExitUnit")
+		check(not sr._parse_map_exit(form).is_empty(), "live TExitUnit accepted without title Text")
+		var moved := form.duplicate(true)
+		for node in moved.get("children", []):
+			if node.name == "ExitWin":
+				node.props.OffsetX = 50
+		check(sr.prepare_map_exit(moved) and sr.hit_test_map_exit(Vector2i(344,244)) == "yes"
+			and sr.hit_test_map_exit(Vector2i(294,244)) == "", "DFM runtime parent moves the modal")
+		check(sr.prepare_map_exit(form), "restore original TExitUnit")
+	elif not confirm:
+		var img := p.framebuffer.surface.image
+		check(img.get_pixel(216,186) == Color.YELLOW and img.get_pixel(300,250) == Color.RED, "authored fallback art origin")
+		p.handle_logical_move(Vector2i(yes))
+		check(img.get_pixel(300,250) == Color.GREEN, "focus uses block 1")
+	_mouse(p, yes, MOUSE_BUTTON_LEFT)
+	if not live:
+		check(p.framebuffer.surface.image.get_pixel(300,250) == Color.BLUE, "down uses block 2")
+	_mouse(p, no, MOUSE_BUTTON_LEFT, false)
+	_click(p, PIN)
+	_key(p, KEY_ESCAPE)
+	_mouse(p, PIN, MOUSE_BUTTON_RIGHT)
+	_ticks(p)
+	check(p.app_state == p.AppState.MAP_EXIT and signals.is_empty() and not p._can_checkpoint_map(vm),
+		"drag, map pin and menu keys cannot confirm, answer or checkpoint")
+	if confirm:
+		_click(p, yes)
+		_click(p, yes)
+		_click(p, PIN)
+		check(signals.size() == 1, "confirmed exit sends one request")
+	else:
+		_click(p, no)
+		_mouse(p, PIN, MOUSE_BUTTON_LEFT, false)
+		check(p.app_state == p.AppState.MAP_SELECT and signals.is_empty() and p._map_pressed == -1, "No returns to unarmed map")
+	check(p.engine.vm == vm and vm.waiting_map and vm.pc == pc and vm.stack == stack and vm.map_enabled == mask,
+		"Exit never advances or replaces the pending map")
+	p.exit_requested.disconnect(count)
 
 
 func _open_action(p: KogadoHyMainPlayer, row: int) -> void:

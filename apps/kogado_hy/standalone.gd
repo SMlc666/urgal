@@ -16,6 +16,7 @@ func _ready() -> void:
 	_ensure_initialized()
 	if get_tree().current_scene != self:
 		return
+	exit_requested.connect(get_tree().quit, CONNECT_ONE_SHOT)
 	var window := get_window()
 	window.content_scale_size = VIEWPORT_SIZE
 	window.title = "Kogado Hy Godot Runtime (Symphonic Rain)"
