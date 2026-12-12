@@ -72,7 +72,13 @@ func _click(fb: UrgalFramebuffer, pos: Vector2) -> void:
 func _run() -> void:
 	var host := LAUNCHER.instantiate() as UrgalLauncher
 	root.add_child(host)
-	var fixture := OS.get_cache_dir().path_join("urgal_launcher_%d" % OS.get_process_id())
+	var fixture := OS.get_cache_dir().path_join("urgal_launcher_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()])
+	if DirAccess.dir_exists_absolute(fixture):
+		push_error("Refusing to reuse an existing test directory")
+		quit(1)
+		return
+	_check(host.hy_save_root == "user://urgal_launcher_saves", "Standalone saves must stay separate")
+	host.hy_save_root = fixture.path_join("fresh")
 	_make_fixture(fixture)
 	var result := host.boot_game_dir(fixture)
 	var p := host.active_player as KogadoHyMainPlayer
@@ -81,7 +87,8 @@ func _run() -> void:
 		_check(host.active_engine == p.engine and host.vfs == p.vfs and host.input_bus == p.input_bus \
 			and host.audio_clock == p.clock and host.save_sandbox == p.saves, "Launcher must use player's services")
 		_check(not host.get_node("VBox").visible and not host.compositor.visible, "Launcher obscures player")
-		_check(p.saves.get_game_dir() == "user://urgal_launcher_saves/symphonic_rain", "Standalone saves must stay separate")
+		_check(p.saves.get_game_dir() == fixture.path_join("fresh/symphonic_rain") and p.saves.list_files().is_empty() \
+			and not p.system_data.has_global_flag(0x3D), "Synthetic fresh profile must start empty")
 		_check(p.framebuffer.surface.image.get_pixel(0, 0).to_rgba32() == Color.CORNFLOWER_BLUE.to_rgba32(), "Title not drawn")
 		p.clock.enable_manual_mode()
 		host._process(0.025)
@@ -93,8 +100,6 @@ func _run() -> void:
 		key.pressed = true
 		host._unhandled_input(key)
 		_check(extra_input == 0, "Input double-dispatched")
-		p.system_data.set_global_flag(0x3D, false)
-		p.enter_title()
 		var down := InputEventKey.new()
 		down.keycode = KEY_DOWN
 		down.pressed = true
@@ -102,8 +107,20 @@ func _run() -> void:
 		p._input(key)
 		_check(p.app_state == KogadoHyMainPlayer.AppState.AVG and p.title_modal.is_empty() and p.avg_current_script == "a01",
 			"Fresh focused Start must load the synthetic a01 without showing SideWin")
-		p.system_data.set_global_flag(0x3D, true)
-		p.enter_title()
+		# Prepare a separate SRSys and verify a new player loads it at boot.
+		var prepared := UrgalSaveSandbox.new()
+		host.hy_save_root = fixture.path_join("prepared")
+		prepared.configure("symphonic_rain", host.hy_save_root)
+		var unlocked := HySystemData.new()
+		unlocked.set_global_flag(0x3D, true)
+		_check(unlocked.save_to_sandbox(p.engine.codec, prepared) == OK, "Failed to stage SRSys")
+		var prepared_boot := host.boot_game_dir(fixture)
+		p = host.active_player as KogadoHyMainPlayer
+		_check(prepared_boot.ok and p != null and p.saves.get_game_dir() == prepared.get_game_dir() \
+			and p.system_data.has_global_flag(0x3D), "Prepared player must load side unlock from its own profile")
+		if p == null:
+			quit(1)
+			return
 		p._input(down)
 		p._input(key)
 		_check(p.app_state == KogadoHyMainPlayer.AppState.TITLE and p.title_modal == "side",
@@ -121,22 +138,24 @@ func _run() -> void:
 			and host.get_node("VBox").visible, "Teardown must release the player and restore the chooser")
 	for file in ["SR.pak", "Script.pak"]:
 		DirAccess.remove_absolute(fixture.path_join(file))
-	DirAccess.remove_absolute(fixture)
 
 	var sr := OS.get_environment("URGAL_SR_DIR")
 	if sr.is_empty():
 		sr = OS.get_environment("KOGADO_SR_DIR")
 	if not sr.is_empty():
 		for cycle in range(2):
+			host.hy_save_root = fixture.path_join("live-%d" % cycle)
 			var live := host.boot_game_dir(sr)
 			p = host.active_player as KogadoHyMainPlayer
 			_check(live.ok and p != null, "Real Hy title boot failed")
 			if p != null:
 				await process_frame
 				_check(p.engine.game_dir == sr.rstrip("/") and p.app_state == KogadoHyMainPlayer.AppState.TITLE, "Wrong title selection")
+				_check(p.saves.get_game_dir() == host.hy_save_root.path_join("symphonic_rain") \
+					and p.saves.list_files().is_empty() and not p.system_data.has_global_flag(0x3D),
+					"Real boot must not inherit synthetic or previous live saves")
 				_click(p.framebuffer, Vector2(80, 48))
-				_check(p.title_modal == "side", "Title input did not reach player")
-				_click(p.framebuffer, Vector2(300, 225))
+				_check(p.title_modal.is_empty(), "Fresh Start must bypass SideWin")
 				_check(p.app_state == KogadoHyMainPlayer.AppState.AVG and p.avg_current_script == "scr0001" \
 					and p.engine.vm.dialogue_log.size() == 1 and not p.engine.vm.message_buffer.is_empty(), "Expected first Da Capo dialogue")
 				print("[Urgal] Live launcher: first dialogue count=", p.engine.vm.dialogue_log.size())
@@ -148,5 +167,14 @@ func _run() -> void:
 		while Time.get_ticks_msec() < deadline:
 			await process_frame
 	host.free()
+	for profile in ["fresh", "prepared", "live-0", "live-1"]:
+		var profile_root := fixture.path_join(profile)
+		var game := profile_root.path_join("symphonic_rain")
+		if DirAccess.dir_exists_absolute(game):
+			for file in DirAccess.get_files_at(game):
+				DirAccess.remove_absolute(game.path_join(file))
+			DirAccess.remove_absolute(game)
+			DirAccess.remove_absolute(profile_root)
+	_check(DirAccess.remove_absolute(fixture) == OK, "Fixture cleanup failed")
 	print("[Urgal] Launcher/Hy handoff failures=", failures)
 	quit(1 if failures > 0 else 0)

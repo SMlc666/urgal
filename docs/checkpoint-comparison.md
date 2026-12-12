@@ -106,12 +106,22 @@ match cannot turn a raw difference into a pass.
 After importing and building the root project, run
 `bash tools/capture_hy_checkpoints.sh /path/to/SR "$PRIVATE"` with an existing
 private parent directory outside both game and checkout. It creates a new
-private directory and two independent save profiles. The driver loads the
-standalone and launcher scenes and uses the same logical controls, not OS
-mouse injection. The captures are: initial title, title after moving the
-pointer to (620,460), side selection after clicking Start (80,48), and the
-first fully revealed text pause after Da Capo (300,225). No dialogue text
-is stored in state JSON. The pictures themselves remain private game data.
+private directory and runs two scenarios. Each scenario starts standalone
+and launcher in separate processes with fresh, independent save directories.
+The driver uses logical controls, not OS mouse injection.
+
+- `standalone/` and `launcher/` record `title-default`, then `title` after
+  moving to (620,460), then `first-pause` after clicking Start (80,48)
+  directly into Da Capo (a01) and fully revealing the first line. A fresh
+  profile must **not** show SideWin. AVG state includes message visibility.
+- `side-profile/standalone/` and `side-profile/launcher/` record only
+  `side` after setting SRSys flag 0x3D in an isolated test profile,
+  re-entering the title and clicking Start (80,48). This is a separate
+  prepared scenario, not part of the fresh run. Compare it only against
+  an independently observed original with the same unlock state.
+
+No dialogue text is stored in state JSON. The pictures remain private game data.
+Each scenario writes its own `port-vs-port.json`.
 
 Each manifest contains lossless native RGBA frames and selected semantic
 state. When all frames are opaque, each entry also gets a separate

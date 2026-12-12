@@ -46,6 +46,8 @@ func _checkpoint(p: KogadoHyMainPlayer, id: String) -> bool:
 		"dialogue_count": vm.dialogue_log.size(),
 		"app_state": KogadoHyMainPlayer.AppState.keys()[p.app_state],
 	}
+	if p.app_state == KogadoHyMainPlayer.AppState.AVG:
+		state["message_visible"] = p.avg_mes_visible and vm.message_visible
 	if p.app_state == KogadoHyMainPlayer.AppState.TITLE:
 		state["modal"] = p.title_modal
 		state["hover"] = p.title_hovered
@@ -55,25 +57,42 @@ func _checkpoint(p: KogadoHyMainPlayer, id: String) -> bool:
 	return true
 
 
-func _record(p: KogadoHyMainPlayer) -> bool:
-	if p.app_state != KogadoHyMainPlayer.AppState.TITLE or not _checkpoint(p, "title-default"):
+func _fresh(p: KogadoHyMainPlayer) -> bool:
+	if not _checkpoint(p, "title-default"):
 		return false
 	p.handle_logical_move(Vector2i(620, 460))
 	if not _checkpoint(p, "title"):
 		return false
 	p.handle_logical_move(Vector2i(80, 48))
-	if p.handle_logical_click(Vector2i(80, 48)) != "open_side" or not _checkpoint(p, "side"):
+	if p.handle_logical_click(Vector2i(80, 48)) != "start_dacapo" or not p.title_modal.is_empty():
 		return false
-	p.handle_logical_move(Vector2i(300, 225))
-	if p.handle_logical_click(Vector2i(300, 225)) != "start_dacapo":
+	var vm := p.engine.vm
+	if p.app_state != KogadoHyMainPlayer.AppState.AVG or vm.current_scene_alias != "a01" \
+			or vm.dialogue_log.size() != 1 or vm.message_buffer.is_empty():
 		return false
-	if p.engine.vm.dialogue_log.size() != 1 or p.engine.vm.message_buffer.is_empty():
+	if p.avg_visible_chars < vm.message_buffer.length():
+		p.advance_or_confirm()
+	if not vm.waiting_click or vm.dialogue_log.size() != 1 \
+			or int(p.avg_visible_chars) != vm.message_buffer.length():
 		return false
-	p.advance_or_confirm()
-	if not p.engine.vm.waiting_click or p.engine.vm.dialogue_log.size() != 1 \
-			or int(p.avg_visible_chars) != p.engine.vm.message_buffer.length():
+	return _checkpoint(p, "first-pause")
+
+
+func _prepared_side(p: KogadoHyMainPlayer) -> bool:
+	# This process has its own empty profile, not the fresh run's save directory.
+	p.system_data.set_global_flag(0x3D, true)
+	p.enter_title()
+	p.handle_logical_move(Vector2i(80, 48))
+	return p.handle_logical_click(Vector2i(80, 48)) == "open_side" \
+			and p.title_modal == "side" and p.app_state == KogadoHyMainPlayer.AppState.TITLE \
+			and _checkpoint(p, "side")
+
+
+func _record(p: KogadoHyMainPlayer, scenario: String) -> bool:
+	if p.app_state != KogadoHyMainPlayer.AppState.TITLE or p.system_data.has_global_flag(0x3D):
 		return false
-	if not _checkpoint(p, "first-pause"):
+	var ok := _fresh(p) if scenario == "fresh" else _prepared_side(p)
+	if not ok:
 		return false
 	if rgb_rows.size() == rows.size() and not _write("rgb.json", {"version": 1, "checkpoints": rgb_rows}):
 		return false
@@ -84,8 +103,11 @@ func _run() -> void:
 	out_dir = OS.get_environment("HY_CAPTURE_OUT")
 	var sr := OS.get_environment("URGAL_SR_DIR")
 	var entry := OS.get_environment("HY_CAPTURE_ENTRY")
+	var scenario := OS.get_environment("HY_CAPTURE_SCENARIO")
 	if not out_dir.is_absolute_path() or not DirAccess.dir_exists_absolute(out_dir) \
 			or out_dir.simplify_path().begins_with(ProjectSettings.globalize_path("res://")) \
+			or not OS.get_user_data_dir().simplify_path().begins_with(out_dir.path_join("data/")) \
+			or scenario not in ["fresh", "side-profile"] \
 			or sr.is_empty() or entry not in ["standalone", "launcher"]:
 		push_error("Use the private checkpoint wrapper with a destination outside the checkout")
 		quit(2)
@@ -106,12 +128,16 @@ func _run() -> void:
 			return
 		p = host.active_player
 	await process_frame
-	var ok := _record(p)
+	var ok := _record(p, scenario)
 	if host != null:
 		host.stop_game()
 		host.free()
 	else:
 		p.free()
+	# Retire any stopped WAV playback before closing the audio mixer.
+	var deadline := Time.get_ticks_msec() + 250
+	while Time.get_ticks_msec() < deadline:
+		await process_frame
 	if not ok:
 		push_error("Could not capture all required Hy checkpoints")
 	quit(0 if ok else 1)

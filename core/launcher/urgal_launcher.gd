@@ -15,6 +15,7 @@ var save_sandbox: UrgalSaveSandbox = UrgalSaveSandbox.new()
 var compositor: UrgalLayerCompositor = null
 var active_engine: UrgalEngine = null
 var active_player: Control = null
+var hy_save_root := "user://urgal_launcher_saves"
 
 @onready var status_label: Label = $VBox/StatusLabel
 
@@ -77,7 +78,7 @@ func _boot_hy(game_dir: String, det: Dictionary) -> Dictionary:
 	# signals, renderers and Godot input. Its embedded _ready does not auto-boot.
 	var player := HY_SCENE.instantiate() as KogadoHyMainPlayer
 	add_child(player)
-	player.saves.configure(String(det["game_id"]), "user://urgal_launcher_saves")
+	player.saves.configure(String(det["game_id"]), hy_save_root)
 	var err := player.boot_game(game_dir)
 	if err == OK and (player.engine.vm == null or player.engine.vm.functions.is_empty() \
 			or player.surface_renderer.load_surface(HyOriginalLayout.TITLE_BG) == null):
