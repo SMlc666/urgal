@@ -21,6 +21,9 @@ signal bgm_unlocked(track_id: int)
 signal vm_halted(reason: String)
 
 const IMM32_OPCODES: Array[int] = [0x01, 0x03, 0x04, 0x05, 0x06]
+# Native 4052DC reads signed month offsets at 57DDB4 (one-based).
+# This authored calendar is not derived from a Gregorian year.
+const WEEKDAY_MONTH_OFFSETS: PackedInt32Array = [61, 92, 130, 161, 191, 222, 252, 283, 314, 334, 0, 30]
 const DAYS_IN_MONTH: PackedInt32Array = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 
 var script_id: int = 0
@@ -1009,13 +1012,7 @@ func run_steps(max_steps: int = 500, auto_click: bool = true, auto_choice: bool 
 
 
 func get_weekday() -> int:
-	## Sakamoto's algorithm for Symphonic Rain's Piova calendar (0=Sun..6=Sat).
+	# 0x71: 426970 -> 405414 -> 4052DC.
 	if date_month < 1 or date_month > 12 or date_day < 1 or date_day > 31:
 		return 0
-	var y := 2004
-	var m := date_month
-	var d := date_day
-	const T := [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
-	if m < 3:
-		y -= 1
-	return (y + int(y / 4) - int(y / 100) + int(y / 400) + T[m - 1] + d) % 7
+	return (WEEKDAY_MONTH_OFFSETS[date_month - 1] + date_day + 1) % 7

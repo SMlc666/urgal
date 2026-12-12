@@ -1744,9 +1744,10 @@ func load_slot(slot_idx: int) -> bool:
 	var parsed := HySaveFormat.parse_slot(engine.codec, raw)
 	if not bool(parsed.get("ok", false)) or parsed.halted:
 		return false
-	# 435684: native map and rhythm-return require separate dispatchers.
+	# 435684: selection and map waits each owe the caller one answer.
 	var native_choice: bool = parsed.resume_kind == HySaveFormat.ResumeKind.CHOICE
-	if native_choice:
+	var native_map: bool = parsed.resume_kind == HySaveFormat.ResumeKind.MAP
+	if native_choice or native_map:
 		if not parsed.pending_result or parsed.stack.size() >= HySaveFormat.STACK_LIMIT:
 			return false
 	elif parsed.resume_kind != HySaveFormat.ResumeKind.CLICK or parsed.pending_result:
@@ -1764,9 +1765,10 @@ func load_slot(slot_idx: int) -> bool:
 	vm.script_source = vfs
 	if vm.script_checksum != parsed.script_checksum or not _valid_resume_pc(vm, parsed.pc):
 		return false
-	if native_choice:
+	if native_choice or native_map:
 		var site := int(parsed.pc) - 2
-		if not _valid_resume_pc(vm, site) or vm.code.decode_u16(site) != 0x78:
+		var expected := 0x80 if native_map else 0x78
+		if not _valid_resume_pc(vm, site) or vm.code.decode_u16(site) != expected:
 			return false
 	if not _stage_callers(vm, parsed):
 		return false
@@ -1807,11 +1809,22 @@ func load_slot(slot_idx: int) -> bool:
 	# Do not treat foreign or incomplete named checkpoints as resumable.
 	if vm.has_named_call() and state.is_empty():
 		return false
-	if native_choice:
-		# 432F5C(1) resets selection to zero, without replaying the opcode.
-		# Urgal companions only describe our kind-1 envelope.
-		if not state.is_empty():
+	# Urgal companions only describe our kind-1 envelope.
+	if (native_choice or native_map) and not state.is_empty():
+		return false
+	if native_map:
+		# Avoid replacing a live session with an unusable mouse-only panel.
+		var pin := surface_renderer.load_surface("SR/MapPoint")
+		var size := HyOriginalLayout.MAP_POINT_SIZE
+		if pin == null or not pin.is_valid() or pin.get_width() != size.x or pin.get_height() != 4 * size.y:
 			return false
+		if not pin.image.get_region(Rect2i(Vector2i.ZERO, size)).get_used_rect().has_area():
+			return false
+		vm.place_id = parsed.place_id
+		vm.map_enabled.assign(parsed.map_enabled)
+		vm.waiting_map = true
+	elif native_choice:
+		# 432F5C(1) resets selection to zero, without replaying the opcode.
 		vm.waiting_choice = true
 		vm.active_choices = parsed.choices
 	elif state.is_empty():
@@ -1853,5 +1866,10 @@ func load_slot(slot_idx: int) -> bool:
 	surface_renderer.set_transition_progress(1.0)
 	_last_committed_stage_state = {"bg_id": vm.active_bg, "chars": vm.active_chars.duplicate()}
 	avg_dirty = true
-	_render_current_state()
+	if native_map:
+		# 435684: present state 11 directly; never re-run MAP or commit
+		# its temporary background over the caller's active/pending layers.
+		open_map_select()
+	else:
+		_render_current_state()
 	return true
