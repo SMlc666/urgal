@@ -73,6 +73,7 @@ func _init(player: KogadoHyMainPlayer) -> void:
 
 func retire() -> void:
 	_request += 1
+	host.audio_mgr.replace_keysound_bank()
 	_prepare.cancel()
 	_prepared_song = {}
 	_swirl = null
@@ -161,7 +162,7 @@ func _prepared(result: Dictionary, request: int) -> void:
 	host.musicu_renderer.song_title_surface = result.visual.song_title_surface
 	host.musicu_renderer.curtain_title = result.visual.curtain_title
 	host.musicu_keysounds_loaded = result.count
-	audio._keysound_cache = result.keys
+	audio.replace_keysound_bank(result.keys)
 	audio._cache_put(_path + "|0|-1", result.wav)
 	var renderer := host.musicu_renderer
 	if renderer.uses_authored_form and renderer.curtain_title != null and renderer.tree.rect("Curtain00").has_area():

@@ -68,6 +68,7 @@ var video_player: AudioStreamPlayer = null
 var _video_playback: AudioStreamGeneratorPlayback = null
 var keysound_pool: Array[AudioStreamPlayer] = []
 var _pool_cursor: int = 0
+var _keysound_ids := PackedStringArray() # Canonical names, indexed by player slot.
 var _keysound_cache: Dictionary = {} # keysound_name_lower -> AudioStreamWAV
 
 var last_bgm_path: String = ""
@@ -132,6 +133,7 @@ func _ensure_players() -> void:
 		kp.name = "KeysoundVoice_%d" % i
 		add_child(kp)
 		keysound_pool.append(kp)
+		_keysound_ids.append("")
 
 
 func _ready() -> void:
@@ -893,8 +895,13 @@ func preload_chart_keysounds(key_pak_path: String, notes: Array[Dictionary]) -> 
 	return preload_keysounds_from_pak(key_pak_path, required.size(), required)
 
 
+func replace_keysound_bank(keys: Dictionary = {}) -> void:
+	_keysound_cache = keys
+	_keysound_ids.fill("")
+
+
 func preload_keysounds_from_pak(key_pak_path: String, max_preload: int = 128, required: Dictionary = {}) -> int:
-	_keysound_cache.clear()
+	replace_keysound_bank()
 	if max_preload <= 0 or codec == null or not FileAccess.file_exists(key_pak_path):
 		return 0
 	var manifest: String = codec.call("hypack_list_tsv", key_pak_path)
@@ -922,11 +929,22 @@ func get_keysound_stream(keysound_name: String) -> AudioStreamWAV:
 
 func trigger_keysound(keysound_name: String) -> bool:
 	_ensure_players()
-	var wav: AudioStreamWAV = _keysound_cache.get(keysound_name.to_lower(), null)
+	var id := keysound_name.to_lower()
+	var wav: AudioStreamWAV = _keysound_cache.get(id, null)
 	if wav == null or keysound_pool.is_empty():
 		return false
-	var player := keysound_pool[_pool_cursor % keysound_pool.size()]
+	# Restart the already-playing sample in its own voice instead of layering
+	# another copy. A different sample still uses the existing pool rotation.
+	for i in range(keysound_pool.size()):
+		var active := keysound_pool[i]
+		if _keysound_ids[i] == id and active.playing and active.stream == wav:
+			active.stop()
+			active.play()
+			return true
+	var slot := _pool_cursor % keysound_pool.size()
 	_pool_cursor += 1
+	var player := keysound_pool[slot]
+	_keysound_ids[slot] = id
 	player.stream = wav
 	if player.is_inside_tree():
 		player.play()
