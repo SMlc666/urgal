@@ -47,6 +47,7 @@ for test in \
     tests/kogado_hy/test_hy_message_visibility.gd \
     tests/kogado_hy/test_hy_menu_policy.gd \
     tests/kogado_hy/test_hy_music_rows.gd \
+    tests/kogado_hy/test_hy_judgment_interval.gd \
     tests/kogado_hy/test_hy_rhythm_playback.gd \
     tests/kogado_hy/test_hy_rhythm_result.gd \
     tests/kogado_hy/test_hy_vm_scheduler.gd \
