@@ -33,12 +33,14 @@ var _last_bg_surface: UrgalSurface = null
 var _stage_base_source: Image = null
 var _stage_base_color: Image = null
 
-# Live Stage Transition state (FadeMask00..16 rule-wipe / crossfade)
+# Live stage transition state, resolved by the title profile.
 var _prev_stage_surface: UrgalSurface = null
 var _next_stage_surface: UrgalSurface = null
 var blend_codec: Object
-var _uniform_blend := false
-var _transition_id: int = -1
+var _stage_effect: HyStageTransition
+var _stage_rule_source: Image
+var _stage_rule_values := PackedByteArray()
+var _missing_stage_rule_warnings := {}
 var _transition_progress: float = 1.0
 
 
@@ -306,22 +308,54 @@ static func crossfade(src: PackedByteArray, dst: PackedByteArray, weight: int, c
 
 
 func snapshot_stage_for_transition(prev_state: Dictionary, transition_id: int, uniform := false) -> void:
+	var effect := HyStageTransition.new(HyStageTransition.Paint.UNIFORM) if uniform else HyStageTransition.legacy(transition_id)
+	snapshot_stage_for_effect(prev_state, effect)
+
+
+func _stage_rule_asset(path: String) -> UrgalSurface:
+	var mask := load_surface(path)
+	if mask == null or mask.get_width() != WIDTH or mask.get_height() != HEIGHT:
+		return null
+	return mask
+
+
+func stage_effect_for_presentation(effect: HyStageTransition) -> HyStageTransition:
+	if effect.paint != HyStageTransition.Paint.RULE or _stage_rule_asset(effect.mask_path) != null:
+		return effect
+	if not _missing_stage_rule_warnings.has(effect.mask_path):
+		_missing_stage_rule_warnings[effect.mask_path] = true
+		push_warning("Hy stage rule mask missing or invalid: " + effect.mask_path)
+	# Do not block the VM for an operator we cannot present. Use the
+	# existing nonblocking uniform visual fallback without guessing aliases.
+	return HyStageTransition.new(HyStageTransition.Paint.MISSING_RULE, effect.kernel, 0, effect.mask_path)
+
+
+func _draw_stage_rule(mask: UrgalSurface) -> void:
+	if _stage_rule_source != mask.image:
+		_stage_rule_source = mask.image
+		_stage_rule_values = HyStageTransition.rule_mask_values(mask.image)
+	var tick := roundi(_transition_progress * _stage_effect.ticks)
+	var pixels := HyStageTransition.blend_rule_rgba(_prev_stage_surface.image.get_data(),
+		_next_stage_surface.image.get_data(), _stage_rule_values, tick)
+	framebuffer.surface.image.set_data(WIDTH, HEIGHT, false, Image.FORMAT_RGBA8, pixels)
+
+
+func snapshot_stage_for_effect(prev_state: Dictionary, effect: HyStageTransition) -> void:
 	if _prev_stage_surface == null:
 		_prev_stage_surface = UrgalSurface.new(WIDTH, HEIGHT, Color(0, 0, 0, 1))
 	_render_stage_to(_prev_stage_surface, prev_state)
-	_uniform_blend = uniform
-	_transition_id = transition_id
+	_stage_effect = effect
 	_transition_progress = 0.0
 
 
 func set_transition_progress(progress: float) -> void:
 	_transition_progress = clampf(progress, 0.0, 1.0)
 	if _transition_progress >= 1.0:
-		_transition_id = -1
+		_stage_effect = null
 
 
 func is_transition_active() -> bool:
-	return _prev_stage_surface != null and _transition_progress < 1.0
+	return _stage_effect != null and _prev_stage_surface != null and _transition_progress < 1.0
 
 
 # 42A58A -> 40AF9F -> 4CCFD0 loads PNG color and weather-mask planes
@@ -425,24 +459,32 @@ func render_avg_frame(state: Dictionary, publish: bool = true) -> bool:
 	if framebuffer == null or framebuffer.surface == null:
 		return false
 
-	# 1-2. Stage Layer (BG + 3-Slot Chars) with optional live FadeMask00..16 rule-wipe / crossfade
+	# 1-2. Stage layer (BG + 3-slot characters), optionally with a stage transition.
 	if is_transition_active():
 		if _next_stage_surface == null:
 			_next_stage_surface = UrgalSurface.new(WIDTH, HEIGHT, Color(0, 0, 0, 1))
 		_render_stage_to(_next_stage_surface, state)
-		if _uniform_blend:
+		if _stage_effect.paint == HyStageTransition.Paint.UNIFORM:
 			var weight := roundi(_transition_progress * 128.0)
 			framebuffer.surface.image.set_data(WIDTH, HEIGHT, false, Image.FORMAT_RGBA8,
 				crossfade(_prev_stage_surface.image.get_data(), _next_stage_surface.image.get_data(), weight, blend_codec))
 		else:
-			framebuffer.surface.blit_rect(_prev_stage_surface, Rect2i(0, 0, WIDTH, HEIGHT), Vector2i.ZERO)
-			var prog_byte := clampi(int(_transition_progress * 255.0), 0, 255)
-			var mask_path := HyOriginalLayout.get_fade_mask_path(_transition_id)
-			var mask := load_surface(mask_path) if not mask_path.is_empty() else null
-			if mask != null:
-				framebuffer.surface.blit_mask_wipe(_next_stage_surface, mask, prog_byte)
+			var paint := _stage_effect.paint
+			var rule := _stage_rule_asset(_stage_effect.mask_path) if paint == HyStageTransition.Paint.RULE else null
+			if rule != null:
+				_draw_stage_rule(rule)
 			else:
-				framebuffer.surface.blit_alpha(_next_stage_surface, Rect2i(0, 0, WIDTH, HEIGHT), Vector2i.ZERO, prog_byte)
+				framebuffer.surface.blit_rect(_prev_stage_surface, Rect2i(0, 0, WIDTH, HEIGHT), Vector2i.ZERO)
+				var prog_byte := clampi(int(_transition_progress * 255.0), 0, 255)
+				var legacy_mask := load_surface(_stage_effect.mask_path) if (
+					paint == HyStageTransition.Paint.LEGACY and not _stage_effect.mask_path.is_empty()
+				) else null
+				if legacy_mask != null:
+					framebuffer.surface.blit_mask_wipe(_next_stage_surface, legacy_mask, prog_byte)
+				else:
+					# Missing masks and specialized kernels stay visibly usable
+					# without claiming the unchecked native operator.
+					framebuffer.surface.blit_alpha(_next_stage_surface, Rect2i(0, 0, WIDTH, HEIGHT), Vector2i.ZERO, prog_byte)
 	else:
 		_render_stage_to(framebuffer.surface, state)
 
