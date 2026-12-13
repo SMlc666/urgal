@@ -3,6 +3,15 @@ extends SceneTree
 var failures := 0
 
 
+class UnavailableBlendCodec:
+	var calls := 0
+
+	func masked_crossfade_q7_rgba(_old: PackedByteArray, _incoming: PackedByteArray,
+			_mask: PackedByteArray, _weights: PackedByteArray) -> PackedByteArray:
+		calls += 1
+		return PackedByteArray()
+
+
 func check(ok: bool, label: String) -> void:
 	if not ok:
 		failures += 1
@@ -56,7 +65,9 @@ func _run() -> void:
 			check(f.get("kernel") == cases[id][0] and f.get("mask_path") == cases[id][1],
 				"stage selector %d reaches its evidenced kernel/asset" % id)
 		_soft_palette_vectors()
+		_rule_lane_equivalence()
 		_rule_choices(p, cases)
+		_stripes_rule(p)
 		_unimplemented(p)
 		_missing_masks_and_sources(p)
 	var original_dir := OS.get_environment("URGAL_SR_DIR")
@@ -103,11 +114,50 @@ func _rule_choices(p: KogadoHyMainPlayer, cases: Dictionary) -> void:
 			"stage rule %d releases the next authored timer on tick 32" % id)
 
 
+func _stripes_rule(p: KogadoHyMainPlayer) -> void:
+	# Native 4123FC uses the same palette but a 0..511 progress sweep.
+	var sr := p.surface_renderer
+	var fb := p.framebuffer.surface.image
+	var path := "SR/FadeMask09_StripesB"
+	var mask := UrgalSurface.new(640, 480, Color.BLACK)
+	mask.image.set_pixel(11, 2, Color8(255, 255, 255))
+	mask.image.set_pixel(12, 2, Color8(63, 63, 63))
+	sr._surface_cache[path] = mask
+	var selected: HyStageTransition = p.engine.profile.stage_transition(21)
+	check(selected.paint == HyStageTransition.Paint.RULE and selected.kernel == 13
+		and selected.ticks == 32 and selected.mask_path == path,
+		"StripesB uses its own supported scheduled k13")
+	_dispatch(p, 21)
+	var vm := p.engine.vm
+	check(vm.waiting_stage and vm.pc == 8, "StripesB must hold the VM during its own effect")
+	if not vm.waiting_stage:
+		return
+	sr.render_avg_frame(p.build_avg_render_state())
+	check(fb.get_pixel(11, 2) == Color.BLACK, "StripesB p=0 draws all old")
+	p._process(1.0 / 30.0)
+	check(fb.get_pixel(11, 2) == Color8(15, 15, 15) and fb.get_pixel(12, 2) == Color.BLACK,
+		"StripesB on p=16 starts by subtracting from its authored mask")
+	p._process(14.0 / 30.0)
+	check(fb.get_pixel(12, 2) == Color8(47, 47, 47),
+		"StripesB tick 15 reaches p=240; a generic soft rule would look different")
+	# The native 16-step clock jumps from 240 to 256. 255 is not a
+	# sampled interior frame and must not be inserted into the route.
+	p._process(1.0 / 30.0)
+	check(fb.get_pixel(11, 2) == Color.WHITE and fb.get_pixel(12, 2) == Color8(63, 63, 63),
+		"StripesB skips p=255 and at p=256 uses the original alpha plane")
+	p._process(15.0 / 30.0)
+	check(vm.waiting_stage and fb.get_pixel(10, 2) == Color8(239, 239, 239),
+		"StripesB late p=496 adds and saturates but doesn't release the VM")
+	p._process(1.0 / 30.0)
+	check(not vm.waiting_stage and vm.pc == 16 and vm.wait_timer_ms == 1000
+		and fb.get_pixel(10, 2) == Color.WHITE,
+		"StripesB terminal p=511 commits whole then starts the next whole timer")
+
+
 func _unimplemented(p: KogadoHyMainPlayer) -> void:
 	var sr := p.surface_renderer
-	# Even if an asset exists, none of these use the generic 0..255
-	# rule operator: 14/15 are dedicated kernels and StripesB uses k13.
-	for id in [14, 15, 21]:
+	# 14/15 are dedicated kernels, not the ordinary 0..255 rule operator.
+	for id in [14, 15]:
 		_dispatch(p, id)
 		check(sr.is_transition_active() and not p.engine.vm.waiting_stage,
 			"specialized selector %d remains a nonblocking visual fallback" % id)
@@ -136,6 +186,58 @@ func _soft_palette_vectors() -> void:
 	check(HyStageTransition.blend_rule_rgba(old, dst, values, 0) == old
 		and HyStageTransition.blend_rule_rgba(old, dst, values, 32) == dst,
 		"tick endpoints bypass the mask and use the whole selected source")
+	var unavailable := UnavailableBlendCodec.new()
+	check(HyStageTransition.blend_rule_rgba(old, dst, values, 1, 14, unavailable) == one
+		and unavailable.calls == 1, "native unavailable sentinel retains the deterministic fallback")
+
+
+func _rule_lane_equivalence() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 14802
+	var mask := PackedByteArray()
+	var old := PackedByteArray()
+	var incoming := PackedByteArray()
+	const PIXELS := 2048
+	mask.resize(PIXELS)
+	old.resize(PIXELS * 4)
+	incoming.resize(PIXELS * 4)
+	var boundary := [0, 1, 127, 128, 254, 255]
+	for i in PIXELS:
+		mask[i] = i & 255
+		for c in 4:
+			old[i * 4 + c] = boundary[(i + c) % boundary.size()] if i < 256 else rng.randi_range(0, 255)
+			incoming[i * 4 + c] = boundary[(i - c) % boundary.size()] if i < 256 else rng.randi_range(0, 255)
+	var codec: Object = null
+	if ClassDB.class_exists("UrgalHyCodec"):
+		codec = ClassDB.instantiate("UrgalHyCodec")
+	for kernel in [13, 14]:
+		for tick in 33:
+			var expected := _scalar_rule_reference(old.duplicate(), incoming, mask, tick, kernel)
+			var actual := HyStageTransition.blend_rule_rgba(old, incoming, mask, tick, kernel)
+			check(actual == expected, "rule lane packing preserves every RGBA byte (k%d tick%d)" % [kernel, tick])
+			if codec != null and codec.has_method("masked_crossfade_q7_rgba"):
+				var native := HyStageTransition.blend_rule_rgba(old, incoming, mask, tick, kernel, codec)
+				check(native == expected, "native rule preserves every RGBA byte (k%d tick%d)" % [kernel, tick])
+
+
+func _scalar_rule_reference(old: PackedByteArray, incoming: PackedByteArray,
+		mask: PackedByteArray, tick: int, kernel: int) -> PackedByteArray:
+	if tick == 0:
+		return old
+	if tick == 32:
+		return incoming
+	for i in mask.size():
+		var m := int(mask[i])
+		var alpha := 17 * clampi(m + 8 * tick - 240, 0, 15)
+		if kernel == 13:
+			alpha = clampi(m - (255 - 16 * tick), 0, 255) if tick < 16 \
+				else clampi(m + 16 * tick - 256, 0, 255)
+		var w := (alpha + 1) >> 1
+		for c in 4:
+			var j := i * 4 + c
+			var before := old[j]
+			old[j] = before + (((incoming[j] - before) * w) >> 7)
+	return old
 
 
 func _missing_masks_and_sources(p: KogadoHyMainPlayer) -> void:
@@ -183,7 +285,7 @@ func _original_mask_pixels(dir: String) -> void:
 	var fb := UrgalFramebuffer.new()
 	sr.configure(vfs, fb)
 	var profile := SrTitleProfile.new()
-	for id in [4, 5, 6, 7, 16, 17, 18, 19, 20, 22, 24, 25, 26, 27, 28]:
+	for id in [4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 24, 25, 26, 27, 28]:
 		var rule := profile.stage_transition(id)
 		var asset := sr.load_surface(rule.mask_path)
 		if id == 25 and asset == null:
@@ -211,7 +313,7 @@ func _original_mask_pixels(dir: String) -> void:
 			for x in range(1, 640, 13):
 				var idx := palette + int(raw[stated + (479 - y) * 640 + x]) * 4
 				var m := floori((raw[idx] + raw[idx + 1] + raw[idx + 2]) / 3.0)
-				var alpha := clampi(m + 128 - 240, 0, 15) * 17
+				var alpha := m if id == 21 else clampi(m + 128 - 240, 0, 15) * 17
 				var output := (255 * ((alpha + 1) >> 1)) >> 7
 				compared += 1 if fb.surface.image.get_pixel(x, y) == Color8(output, output, output) else 0
 				soft_hits += 1 if output > 0 and output < 255 else 0

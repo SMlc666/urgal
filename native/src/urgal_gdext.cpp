@@ -1,4 +1,5 @@
 #include "../include/gdextension_interface.h"
+#include "../include/urgal_rgba.hpp"
 #include "../codecs/kogado_hy/hy_codec.hpp"
 #include "../codecs/entis_gls/entis_codec.hpp"
 #include "../codecs/mpeg1/mpeg1_decoder.hpp"
@@ -171,6 +172,22 @@ void call_crossfade_rgba(void*, GDExtensionClassInstancePtr, const GDExtensionCo
     const int mix = static_cast<int>(weight);
     for (size_t i = 0; i < src.size(); ++i)
         src[i] = (src[i] * (128 - mix) + dst[i] * mix) >> 7;
+    set_return_bytes(r_ret, src);
+}
+
+
+// Per-pixel variant of the same Q7 blend. Mask interpretation belongs
+// to the caller; the native operation only translates indices to weights.
+void call_masked_crossfade_q7_rgba(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 4) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    auto src = variant_to_bytes(args[0]);
+    const auto dst = variant_to_bytes(args[1]);
+    const auto mask = variant_to_bytes(args[2]);
+    const auto weights = variant_to_bytes(args[3]);
+    if (!urgal::rgba::masked_crossfade_q7(src, dst, mask, weights)) {
+        set_return_bytes(r_ret, {});
+        return;
+    }
     set_return_bytes(r_ret, src);
 }
 
@@ -497,6 +514,10 @@ void initialize_urgal(void* /*userdata*/, GDExtensionInitializationLevel level) 
     register_method(cls_name.ptr(), "crossfade_rgba", call_crossfade_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
         {{"src", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"dst", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY},
          {"weight", GDEXTENSION_VARIANT_TYPE_INT}});
+    register_method(cls_name.ptr(), "masked_crossfade_q7_rgba", call_masked_crossfade_q7_rgba,
+        GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
+        {{"src", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"dst", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY},
+         {"mask", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"weights", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}});
     register_method(cls_name.ptr(), "half_rgb565_rgba", call_half_rgb565_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
         {{"rgba", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"width", GDEXTENSION_VARIANT_TYPE_INT}, {"height", GDEXTENSION_VARIANT_TYPE_INT}});
     register_method(cls_name.ptr(), "tone_rgb565_rgba", call_half_rgb565_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
