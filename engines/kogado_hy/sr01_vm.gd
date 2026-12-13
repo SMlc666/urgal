@@ -46,7 +46,8 @@ var _popped_cells: Dictionary = {}
 var ret_reg: int = 0
 
 var flags: PackedInt32Array = PackedInt32Array()
-var sys_flags: PackedInt32Array = PackedInt32Array()
+# Standalone VMs have an isolated bank. A hosted VM uses the active profile.
+var system_data := HySystemData.new()
 var vars: PackedInt32Array = PackedInt32Array()
 var str_vars: Dictionary = {}
 
@@ -114,7 +115,6 @@ var unimplemented_opcodes: Array[int] = []
 
 func _init() -> void:
 	flags.resize(512)
-	sys_flags.resize(512)
 	vars.resize(512)
 	map_enabled.resize(16) # 404EF5: all raw bytes initially zero.
 
@@ -647,10 +647,11 @@ func step() -> bool:
 			stack.append(flags[idx] if (idx >= 0 and idx < flags.size()) else 0)
 		0x22:
 			var val := _pop(); var idx := _pop()
-			if idx >= 0 and idx < sys_flags.size(): sys_flags[idx] = val
+			# 425EBC -> 403BB0: the system bank holds 64 booleans, not slot-local integers.
+			system_data.set_global_flag(idx, val != 0)
 		0x23:
 			var idx := _pop()
-			stack.append(sys_flags[idx] if (idx >= 0 and idx < sys_flags.size()) else 0)
+			stack.append(int(system_data.has_global_flag(idx))) # 425EE8 -> 403BEC
 		0x24:
 			var val := _pop(); var idx := _pop()
 			if idx >= 0 and idx < vars.size(): vars[idx] = val
