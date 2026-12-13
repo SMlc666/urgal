@@ -33,6 +33,11 @@ use a separate run without any debugger for frame timing.
   fall back to software breakpoints; mark the capture unavailable. An
   unhit breakpoint, an absent or empty file, or a stopped clock is not a
   successful observation. Use a private timed runner to cap total duration.
+  In the tested Wine 9 run, GDB's default stop on `SIGUSR1` ended the batch
+  prematurely after valid early records. For that verified environment, use
+  `handle SIGUSR1 nostop noprint pass` before continuing so the signal still
+  reaches Wine. Treat any other unexpected debugger stop as incomplete
+  evidence rather than suppressing it or interpreting later absent hits.
   A capture stops the debugger at 600 animation records or 2048 other records;
   end that run rather than mixing multiple profiles or sessions. Check GDB's
   reported inferior PID against its own session; do **not** equate Wine's

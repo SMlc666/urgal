@@ -68,3 +68,10 @@ controlled launcher, not proof that an arbitrary JSON file came from Wine.
 The timestamps are observation times on the same host clock, not calibrated
 speaker or display time. A co-capture does not imply a first dialogue wait,
 a scored chart, or a successfully reloaded native slot.
+
+For an already aligned background ROI, `rgb565_tone_probe.py observed.png
+undimmed-base.png --roi LEFT TOP RIGHT BOTTOM` checks whether each RGB565
+component is halved with a floor. A zero delta identifies the pixel
+transform in that region, but does not by itself identify the compositor
+branch, ordering, or enabling flag. Do not turn this hypothesis into a
+screen-wide mask to make the parity report pass.
