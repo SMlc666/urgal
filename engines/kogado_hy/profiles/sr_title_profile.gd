@@ -30,13 +30,45 @@ func _has_song_pack(game_dir: String, code: String) -> bool:
 	return not game_dir.is_empty() and FileAccess.file_exists(game_dir.path_join("Song/%s/Song.pak" % code))
 
 
-# Script selectors 1 and 3 resolve to the normal uniform blend, 2 to
-# the fast blend. They are not indices in the mask asset collection.
-func stage_fade_ticks(selector: int) -> int:
+# StageUnit selector 42B448 is distinct from the supervisor's 41F39C.
+# Selector 0 commits without an effect; unrecognized nonzero operands,
+# including the authored 206, use the ordinary kernel-0 blend.
+func stage_transition(selector: int) -> HyStageTransition:
 	match selector:
-		1, 3: return 32
-		2: return 16
-	return 0
+		-1:
+			# Host-internal no-effect sentinel; not an authored SR operand.
+			return HyStageTransition.new(HyStageTransition.Paint.CUT)
+		0:
+			return HyStageTransition.new(HyStageTransition.Paint.CUT)
+		2:
+			return HyStageTransition.new(HyStageTransition.Paint.UNIFORM, 1, 16)
+		8, 9, 10, 11:
+			return HyStageTransition.new(HyStageTransition.Paint.UNSUPPORTED, selector - 5)
+		12:
+			return HyStageTransition.new(HyStageTransition.Paint.UNSUPPORTED, 7)
+		13:
+			return HyStageTransition.new(HyStageTransition.Paint.UNSUPPORTED, 9)
+		14, 15:
+			# Dedicated StageUnit preparation, not a FadeMask.
+			return HyStageTransition.new(HyStageTransition.Paint.UNSUPPORTED, selector - 3)
+		21:
+			# Authored asset known; its 0..511 kernel is not the ordinary
+			# 0..255 rule wipe. Do not substitute a second asset or kernel.
+			return HyStageTransition.new(HyStageTransition.Paint.UNSUPPORTED, 13, 0,
+				HyOriginalLayout.get_fade_mask_path(9))
+	var mask_index := -1
+	if selector >= 4 and selector <= 7:
+		mask_index = selector - 2 if selector < 6 else selector - 6
+	elif selector >= 16 and selector <= 28:
+		mask_index = selector - 12
+	if mask_index >= 0:
+		return HyStageTransition.new(HyStageTransition.Paint.RULE, 14, 32,
+			HyOriginalLayout.get_fade_mask_path(mask_index))
+	return HyStageTransition.new(HyStageTransition.Paint.UNIFORM, 0, 32)
+
+
+func stage_fade_ticks(selector: int) -> int:
+	return stage_transition(selector).ticks
 
 
 func title_wait_page() -> WaitPage:

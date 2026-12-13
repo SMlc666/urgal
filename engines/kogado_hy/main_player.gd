@@ -1247,19 +1247,20 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 		var next_chars: Array = args[1]
 		var trans := int(args[2])
 		var variant := HySurfaceRenderer.stage_variant(next_bg, engine.vm.time_hour, engine.vm.place_id)
-		var fade_ticks := engine.profile.stage_fade_ticks(trans) if engine.profile != null else 0
-		if fade_ticks > 0 and not _skip_unprotected():
+		var effect := surface_renderer.stage_effect_for_presentation(
+			engine.profile.stage_transition(trans) if engine.profile != null else HyStageTransition.legacy(trans))
+		if effect.ticks > 0 and not _skip_unprotected():
 			# Hold dispatch at the stage commit, before the next script operand.
-			surface_renderer.snapshot_stage_for_transition(_last_committed_stage_state, trans, true)
-			avg_transition_duration = fade_ticks / 30.0
+			surface_renderer.snapshot_stage_for_effect(_last_committed_stage_state, effect)
+			avg_transition_duration = effect.ticks / 30.0
 			avg_transition_elapsed = 0.0
 			engine.vm.waiting_stage = true
-		elif fade_ticks > 0:
+		elif effect.ticks > 0 or effect.paint == HyStageTransition.Paint.CUT:
 			surface_renderer.set_transition_progress(1.0)
 		elif trans >= 0 and (int(_last_committed_stage_state.get("bg_id", -2)) != next_bg
 				or _last_committed_stage_state.get("stage_asset", next_bg) != variant.stage_asset
 				or _last_committed_stage_state.get("chars", []) != next_chars):
-			surface_renderer.snapshot_stage_for_transition(_last_committed_stage_state, trans)
+			surface_renderer.snapshot_stage_for_effect(_last_committed_stage_state, effect)
 			avg_transition_elapsed = 0.0
 			avg_transition_duration = LEGACY_WIPE_DURATION
 		_last_committed_stage_state = {"bg_id": next_bg, "chars": next_chars.duplicate()}

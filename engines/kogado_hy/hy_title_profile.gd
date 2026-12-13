@@ -9,9 +9,17 @@ extends RefCounted
 
 const WaitPage := preload("res://engines/kogado_hy/hy_wait_page.gd")
 
-# A profile must opt in to blocking, tick-driven uniform stage blends.
+# Default profiles preserve the legacy stage path. A concrete profile can
+# opt in to a blocking uniform blend or resolve the whole stage descriptor.
 func stage_fade_ticks(_selector: int) -> int:
 	return 0
+
+
+func stage_transition(selector: int) -> HyStageTransition:
+	var ticks := stage_fade_ticks(selector)
+	if ticks > 0:
+		return HyStageTransition.new(HyStageTransition.Paint.UNIFORM, -1, ticks)
+	return HyStageTransition.legacy(selector)
 
 
 func title_wait_page() -> WaitPage:
