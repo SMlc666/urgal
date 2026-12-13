@@ -107,5 +107,9 @@ func decode_rhythm_trigger(raw_song_param: int) -> Dictionary:
 	return {"song_code": "", "mode": 0, "raw": raw_song_param}
 
 
+func rhythm_archive_name(mode: int) -> String:
+	return "Song.pak" if mode == 0 else ""
+
+
 func get_save_magic() -> String:
 	return ""

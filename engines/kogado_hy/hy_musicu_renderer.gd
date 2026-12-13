@@ -17,6 +17,10 @@ var _note_source: Image
 var _letter_source: Image
 var _notes: Image
 var _letters: Image
+var _clef_bytes := PackedByteArray()
+var _clef_keyed: UrgalSurface
+var _clef_cache: Dictionary = {}
+var _clef_phase := 2
 
 var surface_renderer: HySurfaceRenderer = null
 var song_bg_surface: UrgalSurface = null
@@ -65,6 +69,8 @@ func _asset(name: String) -> UrgalSurface:
 	if name == "@curtain":
 		return curtain_title
 	var src := surface_renderer.load_surface(name)
+	if name == "SR/SongGclef" and src != null and src.is_valid():
+		return _clef_surface(src)
 	if name != "SR/SongCurtain" or src == null or not src.is_valid():
 		return src
 	if src != _strip_source:
@@ -72,6 +78,53 @@ func _asset(name: String) -> UrgalSurface:
 		_strip = UrgalSurface.new(src.get_width(), src.get_height(), Color.TRANSPARENT)
 		_strip.blit_colorkey(src, Rect2i(Vector2i.ZERO, src.image.get_size()), Vector2i.ZERO, Color.GREEN, 0.0)
 	return _strip
+
+
+func _clef_surface(src: UrgalSurface) -> UrgalSurface:
+	var original := Vector2i(64, 160)
+	var backing := Vector2i(96, 240)
+	var source := src.image.get_data()
+	if _clef_keyed == null or _clef_keyed.image.get_size() != src.image.get_size() or source != _clef_bytes:
+		_clef_bytes = source
+		_clef_cache.clear()
+		# Key once; building another phase only remaps already-keyed pixels.
+		_clef_keyed = UrgalSurface.new(src.get_width(), src.get_height(), Color.TRANSPARENT)
+		_clef_keyed.blit_colorkey(src, Rect2i(Vector2i.ZERO, src.image.get_size()), Vector2i.ZERO, Color.GREEN, 0.05)
+	if src.image.get_size() != original or tree.rect("GClef").size != backing:
+		return _clef_keyed
+	if not _clef_cache.has(_clef_phase):
+		# 43EE74: green 96x240 backing, centered 48+8s × 120+20s copy.
+		# The native stretcher iterates max(src,dst) positions and writes
+		# every step: on reductions the last source mapped to a pixel wins.
+		var scaled := Vector2i(48 + _clef_phase * 8, 120 + _clef_phase * 20)
+		var origin := (backing - scaled) / 2
+		var surface := UrgalSurface.new(backing.x, backing.y, Color.TRANSPARENT)
+		if scaled == original:
+			surface.blit_rect(_clef_keyed, Rect2i(Vector2i.ZERO, original), origin)
+		else:
+			var x_samples := PackedInt32Array()
+			x_samples.resize(scaled.x)
+			for x in scaled.x:
+				x_samples[x] = _clef_sample(x, original.x, scaled.x)
+			var pixels := surface.image.get_data()
+			var keyed := _clef_keyed.image.get_data()
+			for y in scaled.y:
+				var row := _clef_sample(y, original.y, scaled.y) * original.x
+				var dst_row := (origin.y + y) * backing.x + origin.x
+				for x in scaled.x:
+					var src_i := (row + x_samples[x]) * 4
+					var dst_i := (dst_row + x) * 4
+					pixels[dst_i] = keyed[src_i]
+					pixels[dst_i + 1] = keyed[src_i + 1]
+					pixels[dst_i + 2] = keyed[src_i + 2]
+					pixels[dst_i + 3] = keyed[src_i + 3]
+			surface.image.set_data(backing.x, backing.y, false, Image.FORMAT_RGBA8, pixels)
+		_clef_cache[_clef_phase] = surface
+	return _clef_cache[_clef_phase]
+
+
+static func _clef_sample(pos: int, source_size: int, dest_size: int) -> int:
+	return int(((pos + 1) * source_size - 1) / dest_size) if source_size > dest_size else int(pos * source_size / dest_size)
 
 
 func clear_curtain() -> void:
@@ -103,6 +156,7 @@ func render_musicu_frame(mc: HyMusicuController, anim_tick: int = 0, publish: bo
 	var fb := surface_renderer.framebuffer
 	var dst := fb.surface
 
+	_clef_phase = mc.clef_phase
 	_update_panels(mc, anim_tick)
 	if curtain != null:
 		curtain.apply(tree)
@@ -176,8 +230,6 @@ func _render_scrolling_notes(mc: HyMusicuController, sheet: Rect2i) -> void:
 	var clock_x := int(mc.current_pcm_pos / PCM_PER_PIXEL)
 	var vis := mc.get_visible_notes((486 - NOTE_ORIGIN_X) * PCM_PER_PIXEL, (NOTE_ORIGIN_X + 18) * PCM_PER_PIXEL)
 	for n in vis:
-		if bool(n["judged"]) and int(n.get("judgment", -1)) >= HyMusicuController.Judgment.GOOD:
-			continue # Existing controller policy for consumed hits.
 		var tile := HyOriginalLayout.get_qwerty_tile(String(n["key"]))
 		if tile.x < 0:
 			continue
@@ -185,7 +237,7 @@ func _render_scrolling_notes(mc: HyMusicuController, sheet: Rect2i) -> void:
 		var x := int(int(n["pcm_pos"]) / PCM_PER_PIXEL) - clock_x + NOTE_ORIGIN_X
 		if x <= -18 or x >= 486:
 			continue
-		var pos := sheet.position + Vector2i(x, HyOriginalLayout.MUSIC_NOTE_Y[tile.x])
+		var pos := sheet.position + Vector2i(x, HyOriginalLayout.MUSIC_NOTE_Y[tile.x] + mc.note_visual_y(n))
 		var pattern := HyOriginalLayout.MUSIC_NOTE_PATTERN[tile.x]
 		# Automatic notes retain their glyph and stem direction.
 		if n.get("automatic", false):

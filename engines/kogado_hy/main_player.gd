@@ -841,7 +841,14 @@ func refresh_save_slots_meta() -> void:
 
 
 func start_musicu_session(song_code: String = "SR01", return_to_avg: bool = false) -> bool:
-	return _performance.begin(song_code, return_to_avg)
+	# Only a live, matching story wait can select an Event archive. Keep
+	# the same dispatch entry point for host overrides and ordinary PLAY.
+	var mode := 0
+	if return_to_avg and engine.profile != null and engine.vm != null and engine.vm.waiting_rhythm:
+		var request := engine.profile.decode_rhythm_trigger(engine.vm.pending_song_id)
+		if request.get("song_code", "") == song_code:
+			mode = int(request.get("mode", 0))
+	return _performance.begin(song_code, return_to_avg, mode)
 
 
 func handle_musicu_key(key_char: String) -> Dictionary:

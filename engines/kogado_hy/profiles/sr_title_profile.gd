@@ -239,6 +239,18 @@ func decode_rhythm_trigger(raw_song_param: int) -> Dictionary:
 	}
 
 
+func rhythm_archive_name(mode: int) -> String:
+	# 420BF4 splits the script operand; 421D36 passes mode+1.
+	# 43A9F4..43AC11 selects the pack used for the chart and Anime/BGPIC.
+	match mode:
+		0: return "Song.pak"
+		1: return "Event.pak"
+		2: return "Event2.pak"
+		3: return "Event3.pak"
+		4: return "Event4.pak"
+		_: return ""
+
+
 func get_save_magic() -> String:
 	return "SR10"
 
