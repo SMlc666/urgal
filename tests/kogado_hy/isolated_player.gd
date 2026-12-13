@@ -14,6 +14,20 @@ static func attach(root: Window, player: KogadoHyMainPlayer) -> bool:
 	return true
 
 
+## Real Start input, unlike programmatic start_side(), presents a Wait
+## page, initializes the script, and only then fades into the AVG panel.
+static func advance_title_entry(player: KogadoHyMainPlayer) -> bool:
+	if player.app_state != player.AppState.TITLE_ENTRY:
+		return false
+	player._process(32.0 / 30.0)
+	player._process(0.0)
+	player._process(31.0 / 30.0)
+	if player.app_state != player.AppState.TITLE_ENTRY or player.engine.vm.waiting_stage:
+		return false
+	player._process(1.0 / 30.0)
+	return player.app_state == player.AppState.AVG
+
+
 ## Advance only the measured scr0001 intro. Check both sides of each timer;
 ## no VM field is mutated and a direct jump to the letter must fail.
 static func advance_a01_intro(player: KogadoHyMainPlayer) -> bool:

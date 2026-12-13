@@ -236,7 +236,42 @@ func _real(dir: String) -> void:
 	press = press.duplicate()
 	press.pressed = false
 	root.push_input(press, true)
-	check(p.app_state == p.AppState.AVG and vm.script_id == 1, "window Start enters A01")
+	check(p.app_state == p.AppState.TITLE_ENTRY, "submitted Start owns a separate screen before AVG")
+	var title := p.framebuffer.surface.image.duplicate()
+	var original_pc := vm.pc
+	p._process(16.0 / 30.0)
+	check(p.framebuffer.surface.image.get_pixel(320, 240).r8 == title.get_pixel(320, 240).r8 >> 1, "halfway from title to Wait")
+	check(p.handle_logical_click(sr.title_rect("start").get_center()).is_empty() and not p.submit_title_side("dacapo"), "repeat submit rejected")
+	p._handle_key(KEY_ESCAPE)
+	p._handle_key(KEY_ENTER)
+	root.push_input(press, true)
+	p._process(16.0 / 30.0)
+	check(p.app_state == p.AppState.TITLE_ENTRY and vm.pc == original_pc and not p.avg_menu_open, "input cannot dismiss the wait or run AVG")
+	var atlas := sr.load_surface("SR/Wait")
+	var expected := Image.create(640, 480, false, Image.FORMAT_RGBA8)
+	expected.fill(Color.BLACK)
+	expected.blit_rect(atlas.image, Rect2i(0, 0, 240, 72), Vector2i(384, 392))
+	check(p.framebuffer.surface.image.get_data() == expected.get_data(), "full black-backed Wait precedes VM dispatch")
+	p._process(0.0)
+	p._process(16.0 / 30.0)
+	var half := p.framebuffer.surface.image.get_region(Rect2i(384, 392, 240, 72)).get_data()
+	var full := expected.get_region(Rect2i(384, 392, 240, 72)).get_data()
+	var exact := true
+	for i in half.size():
+		if i % 4 != 3 and half[i] != (full[i] >> 1):
+			exact = false
+			break
+	check(exact, "Wait fades towards a black panel, not rain")
+	p._process(15.0 / 30.0)
+	check(p.app_state == p.AppState.TITLE_ENTRY and vm.pc == p.engine.resolve_scene("a01").start_pc
+		and not vm.waiting_stage and vm.wait_timer_ms == 0, "outgoing Wait still owns tick 31")
+	var held := press.duplicate() as InputEventMouseButton
+	held.pressed = true
+	root.push_input(held, true)
+	p._process(1.0 / 30.0)
+	root.push_input(press, true)
+	check(p.app_state == p.AppState.AVG and vm.script_id == 1 and vm.waiting_stage
+		and not p.avg_menu_open and not p.avg_skip_mode and vm.wait_timer_ms == 0, "release after handoff cannot advance A01")
 	# Render the actual DFM children onto a clean surface so sky/rain
 	# changes cannot masquerade as working date/time digits.
 	var hud := sr._avg_panels()
@@ -301,6 +336,14 @@ func _real(dir: String) -> void:
 	var ui := sr._avg_panels()
 	check(not ui.tree.visible("DateWin") and not ui.tree.visible("TimeWin"), "calendar absent at letter wait")
 	check(p.system_data.is_cg_unlocked(85), "resolved CG 585 unlocks its own bit, not 1585")
+	# Opening SideWin does not start either side. A submitted Al Fine must
+	# retain that choice through preparation rather than defaulting to Da Capo.
+	p.system_data.set_global_flag(0x3D, true)
+	p.enter_title()
+	check(p.handle_logical_click(sr.title_rect("start").get_center()) == "open_side" and p.app_state == p.AppState.TITLE, "selector stays interactive")
+	check(p.handle_logical_click(sr.title_rect("alfine", "side").get_center()) == "start_alfine", "confirmed Al Fine")
+	check(preload("res://tests/kogado_hy/isolated_player.gd").advance_title_entry(p)
+		and p.avg_current_script == "scr0109", "SideWin entry keeps the selected route")
 	p.audio_mgr.stop_all()
 	# Keep the players alive while the dummy mixer releases stopped WAV playbacks.
 	await create_timer(0.50).timeout

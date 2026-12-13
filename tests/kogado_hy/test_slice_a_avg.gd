@@ -1,5 +1,7 @@
 extends SceneTree
 
+const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
+
 func _initialize() -> void:
 	print("=== Slice A Live Verification: 100% Original SR.exe Title -> scr0001 AVG Loop ===")
 	var sr_dir := OS.get_environment("KOGADO_SR_DIR")
@@ -14,7 +16,7 @@ func _initialize() -> void:
 	var main_scene := load("res://scenes/main.tscn") as PackedScene
 	assert(main_scene != null, "Failed to load res://scenes/main.tscn")
 	var player := main_scene.instantiate() as KogadoHyMainPlayer
-	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, player):
+	if not Isolation.attach(root, player):
 		quit(1)
 		return
 	assert(player.boot_game(sr_dir) == OK, "boot_game failed")
@@ -32,10 +34,11 @@ func _initialize() -> void:
 	player.system_data.set_global_flag(0x3D, false)
 	player.enter_title()
 	var direct := player.handle_logical_click(player.surface_renderer.title_rect("start").get_center(), MOUSE_BUTTON_LEFT)
-	assert(direct == "start_dacapo" and player.title_modal.is_empty() and player.app_state == KogadoHyMainPlayer.AppState.AVG,
+	assert(direct == "start_dacapo" and Isolation.advance_title_entry(player)
+		and player.title_modal.is_empty() and player.app_state == KogadoHyMainPlayer.AppState.AVG,
 		"Fresh BtnStart must go directly to Da Capo AVG")
 	assert(player.avg_current_script == "scr0001", "Fresh BtnStart must resolve a01 to scr0001")
-	assert(preload("res://tests/kogado_hy/isolated_player.gd").advance_a01_intro(player), "Da Capo presents the 5 s and 3 s script waits before the letter")
+	assert(Isolation.advance_a01_intro(player), "Da Capo presents the 5 s and 3 s script waits before the letter")
 	player.system_data.set_global_flag(0x3D, true)
 	player.enter_title()
 	var res1 := player.handle_logical_click(player.surface_renderer.title_rect("start").get_center(), MOUSE_BUTTON_LEFT)
@@ -43,10 +46,11 @@ func _initialize() -> void:
 		"Unlocked BtnStart must open SideWin before starting a route")
 	assert(player.surface_renderer.hit_test_title(Vector2i(300, 225), "side") == "dacapo", "SideBtnDacapo hitbox mismatch")
 	var res2 := player.handle_logical_click(player.surface_renderer.title_rect("dacapo", "side").get_center(), MOUSE_BUTTON_LEFT)
-	assert(res2 == "start_dacapo" and player.app_state == KogadoHyMainPlayer.AppState.AVG and player.avg_current_script == "scr0001",
+	assert(res2 == "start_dacapo" and Isolation.advance_title_entry(player)
+		and player.app_state == KogadoHyMainPlayer.AppState.AVG and player.avg_current_script == "scr0001",
 		"Clicking unlocked SideWin Da Capo must start the same a01 scene")
 	print("[PASS] 2. Fresh Start goes direct; bit 0x3D Start opens SideWin before Da Capo")
-	assert(preload("res://tests/kogado_hy/isolated_player.gd").advance_a01_intro(player), "Da Capo presents the 5 s and 3 s script waits before the letter")
+	assert(Isolation.advance_a01_intro(player), "Da Capo presents the 5 s and 3 s script waits before the letter")
 
 	# 3. Verify opening dialogue + HyBitmapFont software pixel rasterization inside MesText (60,336,520,92)
 	assert(player.engine.vm.dialogue_log.size() > 0, "Expected opening dialogue from scr0001")

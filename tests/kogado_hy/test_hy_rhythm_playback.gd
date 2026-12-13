@@ -327,7 +327,7 @@ func _test_curtain() -> void:
 
 
 func _test_wait_strip() -> void:
-	var wait := preload("res://engines/kogado_hy/profiles/sr_song_wait.gd").new()
+	var wait := preload("res://engines/kogado_hy/profiles/sr_wait_page.gd").new()
 	wait.atlas = UrgalSurface.new(240, 352)
 	wait.atlas.image.set_pixel(1, 1, Color.WHITE)
 	for row in 11:
@@ -348,6 +348,17 @@ func _test_wait_strip() -> void:
 		if tick >= 32:
 			check(dst.image.get_pixel(384, 436).r8 == slot + 1, "heartbeat tick " + str(tick))
 	check(wait.background.get_pixel(385, 393) == Color.BLUE, "unmodified retry snapshot")
+	wait.advance(30.0 / 30.0)
+	wait.paint(dst)
+	check(dst.image.get_pixel(384, 436).r8 == 2, "heartbeat moved before departure")
+	wait.depart(dst)
+	wait.advance(16.0 / 30.0)
+	wait.paint(dst)
+	check(dst.image.get_pixel(384, 436).r8 == 1, "departure freezes the last visible pose")
+	wait.advance(16.0 / 30.0)
+	wait.paint(dst)
+	check(not wait.fading() and dst.image.get_pixel(385, 393) == Color.BLACK and dst.image.get_pixel(384, 436) == Color.BLACK,
+		"type zero reaches the black panel at tick 32")
 
 
 func _test_bank_coverage() -> void:
@@ -371,7 +382,7 @@ func _test_fade_parity() -> void:
 	check(codec.has_method("crossfade_rgba"), "native uniform crossfade registered")
 	if not codec.has_method("crossfade_rgba"):
 		return
-	var wait := preload("res://engines/kogado_hy/profiles/sr_song_wait.gd").new()
+	var wait := preload("res://engines/kogado_hy/profiles/sr_wait_page.gd").new()
 	wait.background = Image.create(256, 1, false, Image.FORMAT_RGBA8)
 	wait._target = Image.create(256, 1, false, Image.FORMAT_RGBA8)
 	for x in 256:

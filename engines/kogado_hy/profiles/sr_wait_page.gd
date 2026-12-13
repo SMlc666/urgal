@@ -1,6 +1,6 @@
-extends RefCounted
+extends "res://engines/kogado_hy/hy_wait_page.gd"
 
-## Free Play transitions between two complete pages. Type zero advances four
+## Title Start and Free Play transition between two complete pages. Type zero advances four
 ## of 128 blend levels per tick. The Wait heartbeat starts on the destination
 ## page, independently of real decoder progress. 30 Hz inferred from capture.
 const FADE_TICKS := 32
@@ -10,13 +10,24 @@ var atlas: UrgalSurface
 var ticks := 0.0
 var _codec: Object
 var _target: Image
+var _departing := false
 
 
 func capture(renderer: HySurfaceRenderer, codec: Object) -> void:
-	background = renderer.framebuffer.surface.image.duplicate()
+	bind_atlas(renderer)
+	capture_source(renderer, codec)
+
+
+func bind_atlas(renderer: HySurfaceRenderer) -> bool:
 	atlas = renderer.load_surface("SR/Wait")
+	return has_wait()
+
+
+func capture_source(renderer: HySurfaceRenderer, codec: Object) -> void:
+	background = renderer.framebuffer.surface.image.duplicate()
 	_codec = codec
 	_target = null
+	_departing = false
 	ticks = 0.0
 
 
@@ -24,20 +35,32 @@ func _step() -> int:
 	return floori(ticks + 0.000001)
 
 
-func _has_wait() -> bool:
+func has_wait() -> bool:
 	return atlas != null and atlas.get_width() == 240 and atlas.get_height() == 352
 
 
 func fading() -> bool:
-	return _has_wait() and _step() < FADE_TICKS
+	return has_wait() and _step() < FADE_TICKS
+
+
+# Title goes from the last visible heartbeat to the initial black AVG
+# panel. This is a whole-screen transition, not a script stage selector.
+func depart(dst: UrgalSurface) -> void:
+	background = dst.image.duplicate()
+	_target = Image.create(background.get_width(), background.get_height(), false, Image.FORMAT_RGBA8)
+	_target.fill(Color.BLACK)
+	_departing = true
+	ticks = 0.0
 
 
 func row() -> int:
+	if _departing:
+		return 0
 	return maxi(0, maxi(0, _step() - FADE_TICKS) % 40 - 29)
 
 
 func advance(delta: float) -> bool:
-	if not _has_wait():
+	if not has_wait():
 		return false
 	var previous := row()
 	var old_step := _step()
@@ -52,7 +75,7 @@ func _blend(weight: int) -> PackedByteArray:
 func paint(dst: UrgalSurface) -> bool:
 	var size := background.get_size()
 	var area := Rect2i(Vector2i.ZERO, size)
-	if not _has_wait():
+	if not has_wait():
 		dst.image.blit_rect(background, area, Vector2i.ZERO)
 		return false
 	if _target == null:

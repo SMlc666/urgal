@@ -20,7 +20,7 @@ func title(hit: String) -> String:
 		return _activate_title_action(hit)
 	elif player.title_modal == "side":
 		if hit == "dacapo" or hit == "alfine":
-			if player.start_side(hit):
+			if player.submit_title_side(hit):
 				return "start_" + hit
 			return "locked_" + hit
 	elif player.title_modal == "exit":
@@ -325,7 +325,7 @@ func _activate_title_action(action: String) -> String:
 	match action:
 		"start":
 			if player.engine.profile != null and not player.engine.profile.should_show_title_side_selector(player.system_data.sys_global_flags):
-				return "start_dacapo" if player.start_side("dacapo") else "start_failed"
+				return "start_dacapo" if player.submit_title_side("dacapo") else "start_failed"
 			player.title_modal = "side"
 			player.title_hovered = "dacapo"
 			player.surface_renderer.render_title_screen(player.title_hovered, "", player.title_modal)

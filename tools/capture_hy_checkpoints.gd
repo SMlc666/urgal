@@ -80,6 +80,11 @@ func _fresh(p: KogadoHyMainPlayer) -> bool:
 	p._input(e)
 	if not p.title_pressed.is_empty() or not p.title_modal.is_empty():
 		return false
+	if p.app_state != p.AppState.TITLE_ENTRY:
+		return false
+	p._process(32.0 / 30.0)
+	p._process(0.0)
+	p._process(32.0 / 30.0)
 	var vm := p.engine.vm
 	if p.app_state != KogadoHyMainPlayer.AppState.AVG or vm.current_scene_alias != "a01":
 		return false

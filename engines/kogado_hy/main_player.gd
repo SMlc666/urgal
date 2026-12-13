@@ -10,7 +10,7 @@ enum AppState {
 	OPENING, TITLE, AVG, MUSICU,
 	SAVE_MENU, LOAD_MENU, CONFIG_MENU, BACKLOG,
 	MAP_SELECT, SONG_SELECT, ALBUM_MENU, MUSIC_MODE,
-	ENDING, MAP_EXIT, AVG_EXIT,
+	ENDING, MAP_EXIT, AVG_EXIT, TITLE_ENTRY,
 }
 
 var framebuffer: UrgalFramebuffer = null
@@ -32,10 +32,14 @@ var audio_mgr: HyAudioManager = HyAudioManager.new()
 var _actions := preload("res://engines/kogado_hy/hy_form_actions.gd").new(self)
 var _forms := preload("res://engines/kogado_hy/hy_form_input.gd").new(self, _actions)
 
+var _entry := preload("res://engines/kogado_hy/hy_title_entry.gd").new()
 var app_state: int = AppState.TITLE:
 	set(value):
 		if app_state != value:
+			if app_state == AppState.TITLE_ENTRY:
+				_entry.clear()
 			_avg_modal_base = null
+			_presented_avg = {}
 			_forms.leave_screen(value != AppState.LOAD_MENU)
 			if app_state == AppState.LOAD_MENU:
 				_load_backdrop = null
@@ -86,6 +90,7 @@ var _wait_fraction_ms := 0.0
 var avg_current_script: String = "scr0001"
 var avg_dirty: bool = true
 var _avg_modal_base: Image
+var _presented_avg := {}
 var avg_menu_open: bool = false:
 	set(value):
 		if value != avg_menu_open:
@@ -413,6 +418,14 @@ func enter_title() -> void:
 	surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
 
 
+# Only UI submissions own a presentation. Programmatic starts and restored
+# scenes keep the synchronous API and do not replay the title.
+func submit_title_side(side_id: String) -> bool:
+	if app_state != AppState.TITLE:
+		return false
+	return _entry.submit(self, side_id)
+
+
 func start_side(side_id: String) -> bool:
 	if engine.profile != null:
 		if not engine.profile.is_side_unlocked(side_id, system_data.sys_global_flags):
@@ -439,11 +452,16 @@ func _start_scene(scene_or_script: String, recovered_history: PackedStringArray,
 	if loaded.is_empty():
 		push_error("[HyPlayer] Failed to resolve/load scene '%s'" % target)
 		return false
+	return _activate_scene(String(loaded.get("script_file", target)), recovered_history, session_history)
+
+
+func _activate_scene(script_file: String, recovered_history := PackedStringArray(),
+		session_history := PackedStringArray()) -> bool:
 	engine.vm.native_history = recovered_history
 	engine.vm.session_history = session_history
 	audio_mgr.play_rain_pair(engine.vm.rain_audio_id) # reset_execution cleared the previous scene
 	_apply_vm_channel_gains()
-	avg_current_script = String(loaded.get("script_file", target))
+	avg_current_script = script_file
 	_place_tick_fraction = 0.0
 	avg_place_tick = -1
 	app_state = AppState.AVG
@@ -774,6 +792,9 @@ func _reveal_cps() -> float:
 
 
 func _process(delta: float) -> void:
+	if app_state == AppState.TITLE_ENTRY:
+		_entry.tick(self, delta)
+		return
 	if _menu_owns_input():
 		_actions.tick_menu_win(delta)
 		return
@@ -1070,13 +1091,21 @@ func _render_game_exit() -> void:
 # Publish only after the overlay has been composed.
 func _paint_modal_backdrop() -> void:
 	if _avg_modal_base == null:
-		if surface_renderer.render_avg_frame(build_avg_render_state(), false):
+		var state := build_avg_render_state()
+		# Only the immediately preceding uncaptured AVG presentation can
+		# already be the neutral MenuWin base. Never borrow another modal.
+		var current := app_state == AppState.AVG and avg_menu_open and not avg_dirty \
+			and _presented_avg == state
+		_presented_avg = {}
+		if current or surface_renderer.render_avg_frame(state, false):
 			_avg_modal_base = framebuffer.surface.image.duplicate()
 	else:
 		framebuffer.surface.image.blit_rect(_avg_modal_base, Rect2i(Vector2i.ZERO, _avg_modal_base.get_size()), Vector2i.ZERO)
 
 func _render_current_state() -> void:
-	if app_state == AppState.TITLE:
+	if app_state == AppState.TITLE_ENTRY:
+		_entry.paint(self)
+	elif app_state == AppState.TITLE:
 		surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
 	elif app_state == AppState.AVG_EXIT:
 		if not _actions.game_exit_sent:
@@ -1087,7 +1116,11 @@ func _render_current_state() -> void:
 			_paint_modal_backdrop()
 			system_ui_renderer.render_menu_win()
 		else:
-			surface_renderer.render_avg_frame(build_avg_render_state())
+			var state := build_avg_render_state()
+			_presented_avg = {}
+			if surface_renderer.render_avg_frame(state) and not surface_renderer.avg_has_capture():
+				# Character and choice arrays are mutable VM state.
+				_presented_avg = state.duplicate(true)
 		avg_dirty = false
 	elif app_state == AppState.MUSICU:
 		if _performance.pending or not _performance.error.is_empty():

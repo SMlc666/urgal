@@ -253,6 +253,12 @@ func paint_node(id: String, dst: UrgalSurface, load_surface: Callable, font: HyB
 		return
 	if String(s.asset).is_empty() or int(s.blocks) <= 0:
 		return
+	var pos: Vector2i = bounds.position + Vector2i(s.get("offset", Vector2i.ZERO))
+	# Sliding buttons cannot paint beyond their clipped tile. Defer asset
+	# decoding until the first visible pixel; custom blitters own their bounds.
+	if n["class"] == "THyRGBBtn" and not s.has("blit") and dst != null and dst.is_valid() \
+			and not Rect2i(pos, bounds.size).intersects(Rect2i(Vector2i.ZERO, dst.image.get_size())):
+		return
 	var src: UrgalSurface = load_surface.call(s.asset)
 	if src == null or not src.is_valid():
 		return
@@ -260,7 +266,6 @@ func paint_node(id: String, dst: UrgalSurface, load_surface: Callable, font: HyB
 	if not tile.has_area() or tile.position.x < 0 or tile.position.y < 0 or tile.end.x > src.get_width() \
 			or tile.position.y + tile.size.y * int(s.blocks) > src.get_height():
 		return
-	var pos: Vector2i = bounds.position + Vector2i(s.get("offset", Vector2i.ZERO))
 	if n["class"] == "THyRGBNum":
 		var columns := clampi(int(p.get("Column", 1)), 1, 16)
 		var digits := str(maxi(0, int(s.get("number", p.get("Number", 0))))).right(columns)

@@ -39,6 +39,10 @@ func stage_fade_ticks(selector: int) -> int:
 	return 0
 
 
+func title_wait_page() -> WaitPage:
+	return preload("res://engines/kogado_hy/profiles/sr_wait_page.gd").new()
+
+
 func get_game_id() -> String:
 	return "symphonic_rain"
 
