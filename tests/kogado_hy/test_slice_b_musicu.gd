@@ -105,13 +105,9 @@ func _run() -> void:
 	player._process(32.0 / 30.0)
 	assert(not vm.waiting_stage and vm.wait_timer_ms == 5000, "finish the opening stage before replacing the script")
 	vm.code = PackedByteArray([0x7C, 0, 0x08, 0, 0x2A, 0, 0x02, 0, 0x49, 0])
-	vm.stack.assign([1])
+	vm.reset_execution()
 	vm.pc = 0
-	vm.halted = false
-	vm.revealing_text = false
-	vm.waiting_click = false
-	vm.waiting_choice = false
-	vm.wait_timer_ms = 0
+	vm.stack.assign([1])
 	vm.ret_reg = 91
 	vm.flags[0] = 17
 	assert(vm.step() and vm.waiting_rhythm, "Native opcode enters an actual VM wait")

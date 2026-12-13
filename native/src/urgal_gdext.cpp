@@ -175,21 +175,24 @@ void call_crossfade_rgba(void*, GDExtensionClassInstancePtr, const GDExtensionCo
 }
 
 
-// Novel tone: quantize to RGB565, halve each field, then expand back
+// Novel tone: scale channels, quantize to RGB565, then expand back
 // to RGBA8. This differs from halving 8-bit bytes. Preserve source alpha.
 void call_half_rgb565_rgba(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
     if (argc < 3) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
     auto data = variant_to_bytes(args[0]);
     const auto width = variant_to_int64(args[1]);
     const auto height = variant_to_int64(args[2]);
+    const auto tone = argc == 4 ? variant_to_int64(args[3]) : 64;
     const size_t pixels = data.size() / 4;
-    if (width <= 0 || height <= 0 || data.size() % 4 ||
+    if (tone < 0 || tone > 128 || width <= 0 || height <= 0 || data.size() % 4 ||
         pixels % static_cast<uint64_t>(width) || pixels / static_cast<uint64_t>(width) != static_cast<uint64_t>(height)) {
         set_return_bytes(r_ret, {});
         return;
     }
     for (size_t i = 0; i < data.size(); i += 4) {
-        const int red = data[i] >> 4, green = data[i + 1] >> 3, blue = data[i + 2] >> 4;
+        const int red = (data[i] * tone) >> 10;
+        const int green = (data[i + 1] * tone) >> 9;
+        const int blue = (data[i + 2] * tone) >> 10;
         data[i] = (red << 3) | (red >> 2);
         data[i + 1] = (green << 2) | (green >> 4);
         data[i + 2] = (blue << 3) | (blue >> 2);
@@ -496,6 +499,9 @@ void initialize_urgal(void* /*userdata*/, GDExtensionInitializationLevel level) 
          {"weight", GDEXTENSION_VARIANT_TYPE_INT}});
     register_method(cls_name.ptr(), "half_rgb565_rgba", call_half_rgb565_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
         {{"rgba", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"width", GDEXTENSION_VARIANT_TYPE_INT}, {"height", GDEXTENSION_VARIANT_TYPE_INT}});
+    register_method(cls_name.ptr(), "tone_rgb565_rgba", call_half_rgb565_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
+        {{"rgba", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"width", GDEXTENSION_VARIANT_TYPE_INT},
+         {"height", GDEXTENSION_VARIANT_TYPE_INT}, {"tone", GDEXTENSION_VARIANT_TYPE_INT}});
     register_method(cls_name.ptr(), "crc16", call_crc16, GDEXTENSION_VARIANT_TYPE_INT,
         {{"data", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}});
     register_method(cls_name.ptr(), "cocotte_decode", call_cocotte_decode, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
