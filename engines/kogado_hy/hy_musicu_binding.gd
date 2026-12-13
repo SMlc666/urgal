@@ -27,7 +27,7 @@ static func initialize(tree: RefCounted, renderer: HySurfaceRenderer) -> void:
 		for i in range(SERIES[prefix][0]):
 			tree.set_state(prefix + "%02d" % i, {"asset": SERIES[prefix][1]})
 	# 438C43..438C95 shares Curtain00's strip and sets y = i << 4.
-	# Only the playing phase is rendered; no invented intro/continue timers.
+	tree.set_state("TitleP", {"asset": "@curtain", "visible": false})
 	for i in range(19):
 		var id := "Curtain%02d" % i
 		var panel: Dictionary = tree.node(id)

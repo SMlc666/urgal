@@ -3,6 +3,7 @@ extends RefCounted
 
 ## DFM panels own placement, visibility and composition. The controller still
 ## owns gameplay; its live values only select frames and custom draw content.
+const Curtain := preload("res://engines/kogado_hy/profiles/sr_song_curtain.gd")
 const ComponentTree := preload("res://engines/kogado_hy/hy_component_tree.gd")
 const Binding := preload("res://engines/kogado_hy/hy_musicu_binding.gd")
 var tree := ComponentTree.new()
@@ -19,6 +20,10 @@ var _letters: Image
 
 var surface_renderer: HySurfaceRenderer = null
 var song_bg_surface: UrgalSurface = null
+var curtain_title: UrgalSurface
+var _strip_source: UrgalSurface
+var _strip: UrgalSurface
+var curtain: Curtain
 var song_title_surface: UrgalSurface = null
 
 
@@ -38,6 +43,7 @@ func set_musicu_form(form: Dictionary) -> bool:
 
 
 func load_song_visuals(song_pak_path: String, codec: Object) -> bool:
+	curtain_title = null
 	song_bg_surface = null
 	song_title_surface = null
 	var prov := HyPackVFSProvider.new()
@@ -46,10 +52,32 @@ func load_song_visuals(song_pak_path: String, codec: Object) -> bool:
 	var bg_raw := prov.read_entry("songbg")
 	if not bg_raw.is_empty():
 		song_bg_surface = UrgalSurface.from_bytes(bg_raw)
+	var curtain_raw := prov.read_entry("curtain")
+	if not curtain_raw.is_empty():
+		curtain_title = UrgalSurface.from_bytes(curtain_raw)
 	var title_raw := prov.read_entry("songtitle")
 	if not title_raw.is_empty():
 		song_title_surface = UrgalSurface.from_bytes(title_raw)
 	return song_bg_surface != null and song_bg_surface.is_valid()
+
+
+func _asset(name: String) -> UrgalSurface:
+	if name == "@curtain":
+		return curtain_title
+	var src := surface_renderer.load_surface(name)
+	if name != "SR/SongCurtain" or src == null or not src.is_valid():
+		return src
+	if src != _strip_source:
+		_strip_source = src
+		_strip = UrgalSurface.new(src.get_width(), src.get_height(), Color.TRANSPARENT)
+		_strip.blit_colorkey(src, Rect2i(Vector2i.ZERO, src.image.get_size()), Vector2i.ZERO, Color.GREEN, 0.0)
+	return _strip
+
+
+func clear_curtain() -> void:
+	if curtain != null:
+		curtain.clear(tree)
+		curtain = null
 
 
 func render_musicu_frame(mc: HyMusicuController, anim_tick: int = 0) -> bool:
@@ -59,12 +87,16 @@ func render_musicu_frame(mc: HyMusicuController, anim_tick: int = 0) -> bool:
 	var dst := fb.surface
 
 	_update_panels(mc, anim_tick)
+	if curtain != null:
+		curtain.apply(tree)
+		tree.set_state("WordP", {"visible": false})
+		tree.set_state("HitLamp", {"visible": false})
 	# A hidden/moved panel must not leave the previous frame behind.
 	surface_renderer.clear()
 	for id in tree.order:
 		if not tree.visible(id) or not tree.rect(id).has_area():
 			continue
-		tree.paint_node(id, dst, surface_renderer.load_surface)
+		tree.paint_node(id, dst, _asset)
 		# OnDraw names select known content only; never call arbitrary methods.
 		match tree.event_name(id, "OnDraw"):
 			"BGPanelDraw":
@@ -76,7 +108,8 @@ func render_musicu_frame(mc: HyMusicuController, anim_tick: int = 0) -> bool:
 				elif bounds.has_area():
 					dst.fill_rect(bounds, Color(0.05, 0.08, 0.14, 1.0))
 			"SheetPDraw":
-				_render_scrolling_notes(mc, tree.rect(id))
+				if curtain == null:
+					_render_scrolling_notes(mc, tree.rect(id))
 			"WordPDraw":
 				if not mc.active_lyric.is_empty() and surface_renderer.font != null:
 					surface_renderer.font.draw_text_wrapped(dst, mc.active_lyric, tree.rect(id), Color.WHITE, Color(0, 0, 0, 0.9), 24)

@@ -59,6 +59,19 @@ func _poll() -> void:
 		callback.call({"error": "Song preparation unavailable"})
 
 
+# A different song's bank may share a few names. Check the worker-owned
+# samples, never a previous performance's cache or the archive entry count.
+static func _bank_complete(notes: Array[Dictionary], keys: Dictionary) -> bool:
+	for note in notes:
+		var id := String(note.get("keysound", "")).strip_edges().to_lower()
+		if id.is_empty():
+			continue
+		var wav: AudioStreamWAV = keys.get(id)
+		if wav == null or wav.get_length() <= 0.0:
+			return false
+	return true
+
+
 static func _decode(root: String, code: String, cached: AudioStreamWAV) -> Dictionary:
 	var engine := UrgalKogadoHyEngine.new()
 	engine.game_dir = root
@@ -74,7 +87,7 @@ static func _decode(root: String, code: String, cached: AudioStreamWAV) -> Dicti
 	var decoder := HyAudioManager.new()
 	decoder.codec = engine.codec
 	var count := decoder.preload_chart_keysounds(dir.path_join("Key.pak"), engine.musicu.notes)
-	if count == 0:
+	if not _bank_complete(engine.musicu.notes, decoder._keysound_cache):
 		decoder.free()
 		return {"error": "Keysounds unavailable"}
 	var keys := decoder._keysound_cache

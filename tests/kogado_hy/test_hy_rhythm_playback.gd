@@ -100,7 +100,10 @@ func _rank_projection() -> void:
 
 func _run() -> void:
 	_test_wait_strip()
+	_test_fade_parity()
+	_test_bank_coverage()
 	_rank_projection()
+	_test_curtain()
 	var p := Player.new()
 	var mixer := Mixer.new()
 	var engine := TestEngine.new()
@@ -285,6 +288,44 @@ func _run() -> void:
 	print("Hy rhythm playback failures=", failures)
 	quit(0 if failures == 0 else 1)
 
+func _test_curtain() -> void:
+	var tree := HyMusicuRenderer.ComponentTree.new()
+	var panels := [{"class": "THyRGBPanel", "name": "TitleP", "props": {"OffsetY": 56}}]
+	for i in 19:
+		panels.append({"class": "THyRGBPanel", "name": "Curtain%02d" % i, "props": {"NumBlock": 3}})
+	check(tree.build({"children": panels}), "curtain fixture")
+	var stage := HyMusicuRenderer.Curtain.new()
+	check(not stage.advance(2.0), "title held for sixty ticks")
+	stage.apply(tree)
+	check(tree.visible("TitleP") and tree.visible("Curtain18") and tree.frame("Curtain18") == 0, "full curtain")
+	stage.advance(1.0 / 60.0)
+	stage.advance(1.0 / 60.0)
+	stage.apply(tree)
+	check(tree.frame("Curtain18") == 0 and stage.steps == 61, "hold switches subphase")
+	stage.advance(1.0 / 30.0)
+	stage.apply(tree)
+	check(tree.frame("Curtain18") == 2 and tree.frame("Curtain17") == 1 and tree.frame("Curtain16") == 0,
+		"lower hem rises first")
+	check(tree.node("TitleP").state.offset.y == -32, "title travels with the hem")
+	stage.advance(15.0 / 30.0)
+	stage.apply(tree)
+	check(not tree.visible("TitleP") and not tree.visible("Curtain18") and tree.visible("Curtain03"), "title clipped away")
+	check(not stage.advance(4.0 / 30.0), "last uncover before transport")
+	stage.apply(tree)
+	check(not tree.visible("Curtain00") and stage.advance(1.0 / 30.0), "transport boundary")
+	stage.lower(false)
+	for tick in range(1, 22):
+		check(not stage.advance(1.0 / 30.0), "closing before handback")
+		stage.apply(tree)
+		for i in 19:
+			var id := "Curtain%02d" % i
+			check(tree.visible(id) == (i < tick) and (i >= tick or tree.frame(id) == maxi(0, 2 - (tick - i - 1))),
+				"descending strip %s tick %d" % [id, tick])
+	check(stage.advance(1.0 / 30.0) and not stage.aborted, "close then finish")
+	stage.clear(tree)
+	check(not tree.visible("Curtain00") and not tree.visible("TitleP"), "clean next playback")
+
+
 func _test_wait_strip() -> void:
 	var wait := preload("res://engines/kogado_hy/profiles/sr_song_wait.gd").new()
 	wait.atlas = UrgalSurface.new(240, 352)
@@ -293,13 +334,78 @@ func _test_wait_strip() -> void:
 		wait.atlas.image.set_pixel(0, 44 + row * 28, Color8(row + 1, 0, 0))
 	var dst := UrgalSurface.new(640, 480, Color.BLUE)
 	wait.background = dst.image.duplicate()
-	for tick in 41:
-		var slot := 0 if tick < 30 or tick == 40 else tick - 29
+	for tick in 73:
+		# Blink counter starts after the 32-tick transition, not at Play.
+		var pulse := maxi(0, tick - 32) % 40
+		var slot := maxi(0, pulse - 29)
 		if tick == 0 or wait.advance(1.0 / 30):
 			check(wait.paint(dst), "valid Wait atlas")
-		check(dst.image.get_pixel(385, 393) == Color.WHITE and dst.image.get_pixel(384, 392) == Color.BLUE,
-			"fixed header and black key reveal backing")
-		check(dst.image.get_pixel(384, 436).r8 == slot + 1, "heartbeat tick " + str(tick))
+		var amount := mini(32, tick)
+		var header := dst.image.get_pixel(385, 393)
+		var backing := dst.image.get_pixel(384, 392)
+		check(header.r8 == ((amount * 255) >> 5) and header.b8 == 255
+			and backing.b8 == (((32 - amount) * 255) >> 5), "independent page blend at tick " + str(tick))
+		if tick >= 32:
+			check(dst.image.get_pixel(384, 436).r8 == slot + 1, "heartbeat tick " + str(tick))
+	check(wait.background.get_pixel(385, 393) == Color.BLUE, "unmodified retry snapshot")
+
+
+func _test_bank_coverage() -> void:
+	const Prepare := preload("res://engines/kogado_hy/hy_song_prepare.gd")
+	var notes: Array[Dictionary] = [{}, {"keysound": ""}]
+	check(Prepare._bank_complete(notes, {}), "intentionally silent notes need no sample")
+	notes.append({"keysound": "Bell"})
+	notes.append({"keysound": "BELL"})
+	var wav := AudioStreamWAV.new()
+	check(not Prepare._bank_complete(notes, {"bell": wav}), "empty stream cannot satisfy a named key")
+	wav.data = PackedByteArray([0, 1, 2, 3])
+	check(Prepare._bank_complete(notes, {"bell": wav}), "case-folded repeated sample")
+	notes.append({"keysound": "Chime"})
+	check(not Prepare._bank_complete(notes, {"bell": wav, "other": wav}), "equal count, wrong names")
+
+
+func _test_fade_parity() -> void:
+	if not ClassDB.class_exists("UrgalHyCodec"):
+		return # Extension-free runs still exercise the full software page above.
+	var codec: Object = ClassDB.instantiate("UrgalHyCodec")
+	check(codec.has_method("crossfade_rgba"), "native uniform crossfade registered")
+	if not codec.has_method("crossfade_rgba"):
+		return
+	var wait := preload("res://engines/kogado_hy/profiles/sr_song_wait.gd").new()
+	wait.background = Image.create(256, 1, false, Image.FORMAT_RGBA8)
+	wait._target = Image.create(256, 1, false, Image.FORMAT_RGBA8)
+	for x in 256:
+		wait.background.set_pixel(x, 0, Color8(x, 255 - x, 3, 255))
+		wait._target.set_pixel(x, 0, Color8(255 - x, x, 247, x))
+	var src := wait.background.get_data()
+	var dst := wait._target.get_data()
+	for weight in 129:
+		var native: PackedByteArray = codec.call("crossfade_rgba", src, dst, weight)
+		check(native == wait._blend(weight), "native/software blend weight " + str(weight))
+	for invalid in [-1, 129]:
+		check(codec.call("crossfade_rgba", src, dst, invalid).is_empty(), "reject invalid weight")
+	check(codec.call("crossfade_rgba", src, dst.slice(4), 64).is_empty(), "reject unequal snapshots")
+	check(codec.call("crossfade_rgba", src.slice(1), dst.slice(1), 64).is_empty(), "reject partial pixels")
+
+
+func _check_fade(p: Player, original: Image) -> void:
+	var atlas := p.surface_renderer.load_surface("SR/Wait")
+	var target := Image.create(640, 480, false, Image.FORMAT_RGBA8)
+	target.fill(Color.BLACK)
+	target.blit_rect(atlas.image, Rect2i(0, 0, 240, 72), Vector2i(384, 392))
+	var src := original.get_data()
+	var dst := target.get_data()
+	var last := 0
+	for tick: int in [0, 5, 11, 16, 23, 29, 32]:
+		p._process((tick - last) / 30.0)
+		last = tick
+		var got := p.framebuffer.surface.image.get_data()
+		var diffs := 0
+		for i in got.size():
+			if got[i] != ((src[i] * (32 - tick) + dst[i] * tick) >> 5):
+				diffs += 1
+		check(diffs == 0, "Window Play crossfade tick %d: %d channel mismatches" % [tick, diffs])
+		check(p._performance.pending and not p.audio_mgr.bgm_player.playing, "slow prepare cannot be replaced by fade completion")
 
 
 func _wait_prepare(p: Player) -> void:
@@ -336,23 +442,25 @@ func _original_first_note(game: String) -> void:
 	print("Free Play cold dispatch us=", Time.get_ticks_usec() - started)
 	check(p._performance.pending and not p.audio_mgr.bgm_player.playing, "visible cold frame before mixer starts")
 	var image := p.framebuffer.surface.image
-	var sample := Vector2i(214, 235)
-	var before := original.get_pixelv(sample)
-	var dim := image.get_pixelv(sample)
-	check(before.r > 0.6 and absf(dim.r - before.r * 0.2) < 0.01, "retained, dimmed program card")
-	var atlas := p.surface_renderer.load_surface("SR/Wait")
-	var mismatch := 0
-	for y in 72:
-		for x in 240:
-			var pixel := atlas.image.get_pixel(x, y)
-			if pixel != Color.BLACK and image.get_pixel(x + 384, y + 392) != pixel:
-				mismatch += 1
-	check(mismatch == 0, "native Wait header and baseline, mismatches=" + str(mismatch))
+	_check_fade(p, original)
 	await process_frame
 	key(KEY_D)
 	check(p._performance.pending and p.engine.musicu.last_judgment == -1, "no judgment during prepare")
 	key(KEY_ESCAPE)
 	check(p.app_state == S.SONG_SELECT and not p.audio_mgr.bgm_player.playing, "escape while worker active")
+	# Stop the presentation clock, not the worker. A fast decode must not
+	# start the stream or steal the final frame; ESC discards a staged result.
+	p.set_process(false)
+	key(KEY_ENTER)
+	var deadline_ready := Time.get_ticks_msec() + 10000
+	while p._performance.pending and p._performance._prepared_song.is_empty() and Time.get_ticks_msec() < deadline_ready:
+		await process_frame
+	p._process(31.0 / 30.0)
+	check(p._performance.pending and not p._performance._prepared_song.is_empty()
+		and not p.audio_mgr.bgm_player.playing and not p.engine.musicu.is_playing, "staged decode waits for visual endpoint")
+	key(KEY_ESCAPE)
+	check(p.app_state == S.SONG_SELECT and p._performance._prepared_song.is_empty(), "ESC discards staged result")
+	p.set_process(true)
 	# Keep the visible title eligible while making its actual chart undecodable.
 	# An abandoned successful worker must not mask the replacement failure.
 	var empty := DirAccess.create_temp("corrupt-song")
@@ -365,9 +473,41 @@ func _original_first_note(game: String) -> void:
 	key(KEY_ENTER)
 	await _wait_prepare(p)
 	check(p._performance.error == "Chart unavailable" and not p.audio_mgr.bgm_player.playing, "failed replacement")
+	# Wrong bank: one sample resolves but the other 123 are absent. A
+	# positive decode count alone cannot authorize this chart to start.
+	var fixture := empty.get_current_dir().path_join("Song/SR01")
+	assert(DirAccess.copy_absolute(game.path_join("Song/SR01/Song.pak"), fixture.path_join("Song.pak")) == OK)
+	assert(DirAccess.copy_absolute(game.path_join("Song/SR02/Key.pak"), fixture.path_join("Key.pak")) == OK)
+	assert(DirAccess.copy_absolute(game.path_join("Song/SR01/song.adp"), fixture.path_join("song.adp")) == OK)
+	key(KEY_ENTER)
+	await _wait_prepare(p)
+	check(p._performance.error == "Keysounds unavailable" and not p.audio_mgr.bgm_player.playing
+		and p.musicu_renderer.curtain == null, "reject partly decoded bank before audio: %s, playing=%s, loaded=%d" %
+		[p._performance.error, p.audio_mgr.bgm_player.playing, p.musicu_keysounds_loaded])
 	p.engine.game_dir = game
 	key(KEY_ENTER)
-	check(p._performance.pending and image.get_pixelv(sample) == dim, "retry reuses clean backdrop, not error frame")
+	check(p._performance.pending and image.get_data() == original.get_data(),
+		"retry reuses clean backdrop, not error frame")
+	var prep_deadline := Time.get_ticks_msec() + 15000
+	while p._performance.pending and p.musicu_renderer.curtain == null and Time.get_ticks_msec() < prep_deadline:
+		await process_frame
+	var renderer := p.musicu_renderer
+	check(renderer.curtain != null and renderer.tree.visible("TitleP") and renderer.tree.visible("Curtain18"),
+		"prepared Free Play must enter authored curtain, not jump straight to gameplay")
+	if renderer.curtain != null:
+		key(KEY_D)
+		check(not p._performance.can_judge() and not p.audio_mgr.bgm_player.playing and p.engine.musicu.last_judgment == -1,
+			"no song or early key during curtain")
+		var strip := p.surface_renderer.load_surface("SR/SongCurtain")
+		check(image.get_pixel(320, 252) == strip.image.get_pixel(320, 12), "strip pixels behind moving title")
+		var title := renderer.curtain_title
+		var opaque := 0
+		for y in range(24, 188, 3):
+			for x in range(0, 480, 3):
+				var pixel := title.image.get_pixel(x, y)
+				if pixel.a8 == 255 and image.get_pixel(82 + x, 56 + y) == pixel:
+					opaque += 1
+		check(opaque > 100, "song-specific title pixels visible in DFM bounds")
 	await _wait_prepare(p)
 	check(p._performance.can_judge() and p.musicu_keysounds_loaded > 0, "retry commits prepared track with keys")
 	var mc := p.engine.musicu
@@ -394,7 +534,14 @@ func _original_first_note(game: String) -> void:
 				" judgment=", mc.last_judgment, " score=", mc.score)
 			check(mc.score > 0 and note.judged, "natural playback and window event hit first note")
 			key(KEY_ESCAPE)
-			check(p.app_state == S.SONG_SELECT, "Escape returns to Free Play")
+			check(p.app_state == S.MUSICU and not p._performance.can_judge(), "closing blocks keyboard")
+			key(KEY_D)
+			key(KEY_ESCAPE)
+			p._process(21.0 / 30.0)
+			check(p.app_state == S.MUSICU and renderer.tree.visible("Curtain18") and renderer.tree.frame("Curtain18") == 0,
+				"fully lowered before returning")
+			p._process(1.0 / 30.0)
+			check(p.app_state == S.SONG_SELECT and renderer.curtain == null, "Escape returns to Free Play")
 			await _check_preparation_corpus(p)
 			p.free()
 			return
@@ -413,7 +560,12 @@ func _check_preparation_corpus(p: Player) -> void:
 	var silent := 0
 	for code in catalog:
 		check(p.start_musicu_session(code) and p._performance.pending, "visible prepare (including warm cache): " + code)
-		await _wait_prepare(p)
+		var deadline := Time.get_ticks_msec() + 15000
+		while p._performance.pending and p.musicu_renderer.curtain == null and Time.get_ticks_msec() < deadline:
+			await process_frame
+		check(p.musicu_renderer.curtain != null and p.musicu_renderer.curtain_title.image.get_size() == Vector2i(480, 188),
+			"authored intro: " + code)
+		p._process(82.0 / 30.0)
 		check(p._performance.can_judge() and p.audio_mgr.last_bgm_path.get_base_dir().get_file() == code
 			and not p.engine.musicu.notes.is_empty() and p.musicu_keysounds_loaded > 0
 			and p.musicu_renderer.song_bg_surface != null, "prepared song and owned track: " + code)
@@ -428,6 +580,7 @@ func _check_preparation_corpus(p: Player) -> void:
 				silent += 1
 		check(p.musicu_keysounds_loaded == required.size(), "prepare exactly the chart's referenced samples: " + code)
 		key(KEY_ESCAPE)
+		p._process(22.0 / 30.0)
 		check(p.app_state == S.SONG_SELECT, "cancel to Free Play: " + code)
 	print("Prepared catalog note sounds: checked=", checked, " silent=", silent)
 	check(checked == 4676 and silent == 0, "all 4,676 prepared catalog notes resolve to decoded audio")
