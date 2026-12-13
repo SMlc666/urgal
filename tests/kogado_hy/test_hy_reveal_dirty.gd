@@ -6,6 +6,7 @@ const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 const STATIC_TEXT := "ABCDEFGHIJKLMNOP"
 const NOVEL_TEXT := "あいうえお\nかきくけこ"
 const CENTER := Vector2(20, 220)
+const FIXTURE_GLYPH_OFFSET := Vector2i(1, -4)
 
 var failures := 0
 
@@ -29,6 +30,20 @@ func check(ok: bool, label: String) -> void:
 		printerr("FAIL: ", label)
 
 
+func _install_fixture_glyphs(font: HyBitmapFont, text: String) -> void:
+	# Seed this test's glyph cache with owned coverage bitmaps, bypassing
+	# only SystemFont/TextServer glyph lookup (hosted Linux may lack CJK).
+	# Keep the actual wrapping, Novel CP932 layout, tint/shadow and blit.
+	for i in text.length():
+		var cp := text.unicode_at(i)
+		if cp == 0x0a or cp == 0x0d or font._glyph_cache.has(cp):
+			continue
+		var ink := Image.create_empty(4, 5, false, Image.FORMAT_RGBA8)
+		ink.fill_rect(Rect2i(0, 0, 1, 5), Color.WHITE)
+		ink.set_pixel(3, 1 + cp % 4, Color.WHITE)
+		font._glyph_cache[cp] = {"img": ink, "off": FIXTURE_GLYPH_OFFSET, "adv": 8}
+
+
 func _open(text: String, novel: bool = false, protected: bool = false, raw: int = 100) -> Probe:
 	var p := Probe.new()
 	if not Isolation.attach(root, p):
@@ -50,6 +65,7 @@ func _open(text: String, novel: bool = false, protected: bool = false, raw: int 
 	vm.dispatch_override = protected
 	vm.text_speed = 100
 	p.config_state.set_slider_value("text_speed", raw)
+	_install_fixture_glyphs(p.surface_renderer.font, text)
 	p._step_vm_until_pause()
 	p._render_current_state()
 	p.render_count = 0
@@ -85,6 +101,11 @@ func _sample(text: String, novel: bool, eager: bool) -> Dictionary:
 	var images: Array[String] = []
 	var frame_hash := HashingContext.new()
 	var prev_data: PackedByteArray = p.framebuffer.surface.image.get_data()
+	var text_rect := p.surface_renderer.subwin_rect("NovelText" if novel else "MesText")
+	var baseline := Vector2i(0, p.surface_renderer.font._font_size - 3)
+	var first_ink := text_rect.position + baseline + FIXTURE_GLYPH_OFFSET
+	var before_ink := p.framebuffer.surface.image.get_pixelv(first_ink)
+	check(text_rect.has_point(first_ink) and before_ink != Color.WHITE, "first glyph marker starts unpainted")
 	for i in 60:
 		# Anchor just beyond the exact 1-second mathematical boundary to
 		# avoid platform floating point ties in the last nominal tick.
@@ -97,6 +118,9 @@ func _sample(text: String, novel: bool, eager: bool) -> Dictionary:
 		cells.append(p.build_avg_render_state().visible_chars)
 		pc.append(p.engine.vm.pc)
 		fractions.append(p.avg_visible_chars)
+		var expected_ink := before_ink if cells[-1] == 0 else Color.WHITE
+		check(p.framebuffer.surface.image.get_pixelv(first_ink) == expected_ink,
+			"first glyph coverage pixel follows visible prefix (novel=%s tick=%d)" % [novel, i])
 		var current := p.framebuffer.surface.image.get_data()
 		frame_hash.start(HashingContext.HASH_SHA256)
 		frame_hash.update(current)
