@@ -6,6 +6,7 @@ const State = KogadoHyMainPlayer.AppState
 const UNITS := HyMusicuController.AUDIO_UNITS_PER_SEC
 
 var host: KogadoHyMainPlayer
+var touch_controls := false
 var pending := false
 var error := ""
 var _request := 0
@@ -112,7 +113,7 @@ func begin(code: String, story: bool, mode: int = 0) -> bool:
 			_wait.capture(host.surface_renderer, host.engine.codec)
 		_wait.ticks = 0.0
 		host.engine.musicu.reset_play_state()
-		_path = host.engine.game_dir.path_join("Song").path_join(code).path_join("song.adp")
+		_path = UrgalResourcePath.child(host.engine.game_dir, "Song/%s/song.adp" % code)
 		pending = true
 		_generation = audio._async_generation
 		draw_status()
@@ -122,13 +123,13 @@ func begin(code: String, story: bool, mode: int = 0) -> bool:
 	if archive.is_empty() or not (host.engine.load_song(code) if _song_mode == 0 else host.engine.load_song_archive(archive)):
 		_fail("Chart unavailable")
 		return false
-	var dir := archive.get_base_dir()
+	var dir := "Song/%s/" % code
 	var visuals_ready := host.musicu_renderer.load_song_visuals(archive, host.engine.codec)
 	if _song_mode != 0 and not visuals_ready:
 		_fail("Song image unavailable")
 		return false
-	host.musicu_keysounds_loaded = audio.preload_chart_keysounds(dir.path_join("Key.pak"), host.engine.musicu.notes)
-	_path = dir.path_join("song.adp")
+	host.musicu_keysounds_loaded = audio.preload_chart_keysounds(UrgalResourcePath.child(host.engine.game_dir, dir + "Key.pak"), host.engine.musicu.notes)
+	_path = UrgalResourcePath.child(host.engine.game_dir, dir + "song.adp")
 	pending = true
 	# Ready may run synchronously on a cache hit. Never overwrite its outcome.
 	if not audio.play_bgm_file_async(_path, false, _ready.bind(_request)) and pending:
@@ -251,7 +252,9 @@ func draw_status() -> void:
 	var msg := "Loading audio..."
 	if not error.is_empty():
 		var destination := "Title" if host.musicu_return_to_avg else "Free Play"
-		msg = "%s: %s\nEnter: Retry    Esc: %s" % [host.musicu_song_code, error, destination]
+		msg = "%s: %s" % [host.musicu_song_code, error]
+		if not touch_controls:
+			msg += "\nEnter: Retry    Esc: %s" % destination
 	host.surface_renderer.font.draw_text_wrapped(dst, msg, Rect2i(80, 212, 480, 70))
 	host.framebuffer.present()
 

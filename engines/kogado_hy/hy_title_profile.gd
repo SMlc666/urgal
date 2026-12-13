@@ -86,7 +86,7 @@ func resolve_se_vfs_paths(se_id: int) -> PackedStringArray:
 
 
 func resolve_bgm_file_path(game_dir: String, bgm_id: int) -> String:
-	return game_dir.rstrip("/") + ("/BGM/Track%02d.bgm" % bgm_id)
+	return UrgalResourcePath.child(game_dir, "BGM/Track%02d.bgm" % bgm_id)
 
 
 func resolve_voice_pak_path(_game_dir: String, _voice_id: int, _script_id: int) -> String:

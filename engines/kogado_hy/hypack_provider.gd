@@ -62,6 +62,12 @@ func read_entry(rel_path: String) -> PackedByteArray:
 	return _codec.call("hypack_read_entry", pak_path, rel_path)
 
 
+func read_entry_bounded(rel_path: String, limit: int) -> PackedByteArray:
+	if _codec == null or not _codec.has_method("hypack_read_entry_bounded"):
+		return PackedByteArray()
+	return _codec.call("hypack_read_entry_bounded", pak_path, rel_path, limit)
+
+
 func list_entries() -> PackedStringArray:
 	var out := PackedStringArray()
 	for e in _entries:
