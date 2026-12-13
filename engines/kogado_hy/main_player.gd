@@ -87,7 +87,7 @@ var avg_auto_accum: float = 0.0
 var avg_skip_accum: float = 0.0
 # Owned by the current dispatch, not a reason to skip a script wait.
 var _budget_resume_id := 0
-var _wait_fraction_ms := 0.0
+var _pause_elapsed := 0.0
 var avg_current_script: String = "scr0001"
 var avg_dirty: bool = true
 var _avg_modal_base: Image
@@ -763,7 +763,7 @@ func finish_musicu_session(aborted: bool = false) -> Dictionary:
 static func _runnable(vm: SR01ScriptVM) -> bool:
 	return vm != null and not vm.halted and not vm.waiting_stage and vm.waiting_media == SR01ScriptVM.Media.NONE and vm.pc >= 0 and vm.pc + 2 <= vm.code.size() \
 		and not vm.waiting_click and not vm.waiting_choice and not vm.waiting_rhythm \
-		and not vm.waiting_map and not vm.revealing_text and not vm.visibility_yield and vm.wait_timer_ms == 0
+		and not vm.waiting_map and not vm.revealing_text and not vm.visibility_yield and vm.pause_phase == SR01ScriptVM.Pause.NONE and vm.wait_timer_ms == 0
 
 
 func _step_vm_until_pause(max_steps: int = 64) -> void:
@@ -774,8 +774,8 @@ func _step_vm_until_pause(max_steps: int = 64) -> void:
 	# Only the test/analysis VM driver may fast-forward. A normal confirm
 	# releases one barrier; the next 0x48 belongs to the next visible stage.
 	_budget_resume_id = 0
-	_wait_fraction_ms = 0.0
-	var ran := previous_vm.run_steps(max_steps, false, false)
+	_pause_elapsed = 0.0
+	var ran := previous_vm.run_steps(max_steps, false, false, true)
 	# GOTO_SCENE can install the next script synchronously. Don't overwrite
 	# a nested dispatch's continuation when the outer batch yields early.
 	if ran == max_steps and engine.vm == previous_vm and _runnable(previous_vm):
@@ -785,6 +785,40 @@ func _step_vm_until_pause(max_steps: int = 64) -> void:
 	if engine.vm != null and engine.vm.waiting_click and (engine.vm != previous_vm or engine.vm.pc != waiting_pc):
 		avg_auto_accum = 0.0
 	avg_dirty = true
+
+
+# 4359B8 batches elapsed ticks for timers, but 4321EC moves the Novel
+# panel by just one step per nonzero update. Neither dispatches on unlock.
+func _advance_script_pause(delta: float, skipping: bool) -> bool:
+	var vm := engine.vm
+	_pause_elapsed += delta * 30.0
+	var ticks := floori(_pause_elapsed + 0.000001)
+	if ticks == 0:
+		return false
+	_pause_elapsed -= ticks
+	match vm.pause_phase:
+		SR01ScriptVM.Pause.TIMER:
+			vm.pause_ticks -= ticks
+			vm.wait_timer_ms = maxi(0, ceili((vm.pause_ticks - _pause_elapsed) * 1000.0 / 30.0 - 0.000001))
+			if vm.pause_ticks < 0 or skipping:
+				vm.wait_timer_ms = 0
+				vm.pause_phase = SR01ScriptVM.Pause.RELEASED
+		SR01ScriptVM.Pause.NOVEL_IN, SR01ScriptVM.Pause.NOVEL_OUT:
+			if vm.pause_ticks == 0 or skipping:
+				vm.pause_phase = SR01ScriptVM.Pause.RELEASED
+			else:
+				vm.pause_ticks -= 1
+			avg_dirty = true
+		SR01ScriptVM.Pause.RELEASED:
+			vm.pause_phase = SR01ScriptVM.Pause.NONE
+			if vm.pending_novel_text != null:
+				var txt: String = vm.pending_novel_text
+				vm.pending_novel_text = null
+				vm._append_dialogue(txt)
+				avg_dirty = true
+			else:
+				return true
+	return false
 
 
 func _skip_unprotected() -> bool:
@@ -925,12 +959,17 @@ func _process(delta: float) -> void:
 			return
 		engine.vm.waiting_stage = false
 		resume = true
+	elif engine.vm.pause_phase != SR01ScriptVM.Pause.NONE:
+		resume = _advance_script_pause(delta, skipping)
+		if not resume:
+			if avg_dirty:
+				_render_current_state()
+			return
 	elif engine.vm.wait_timer_ms > 0:
-		_wait_fraction_ms += delta * 1000.0
-		var whole_ms := floori(_wait_fraction_ms + 0.000001)
-		_wait_fraction_ms -= whole_ms
-		engine.vm.tick_wait(whole_ms)
-		resume = engine.vm.wait_timer_ms == 0
+		# A restored or externally supplied millisecond wait has no phase yet.
+		engine.vm.pause_ticks = maxi(1, int(engine.vm.wait_timer_ms * 30 / 1000))
+		engine.vm.pause_phase = SR01ScriptVM.Pause.TIMER
+		_advance_script_pause(delta, skipping)
 	elif _budget_resume_id != 0:
 		resume = resume or (_budget_resume_id == engine.vm.get_instance_id() and _runnable(engine.vm))
 		_budget_resume_id = 0
@@ -1005,7 +1044,7 @@ func _menu_owns_input() -> bool:
 func _stable_map_wait(vm: SR01ScriptVM) -> bool:
 	return vm != null and vm.waiting_map and not vm.halted \
 		and not vm.waiting_rhythm and not vm.waiting_click and not vm.waiting_choice \
-		and vm.wait_timer_ms == 0 and not vm.revealing_text and not vm.visibility_yield
+		and vm.pause_phase == SR01ScriptVM.Pause.NONE and vm.wait_timer_ms == 0 and not vm.revealing_text and not vm.visibility_yield
 
 
 func _owns_stable_map_wait(vm: SR01ScriptVM) -> bool:
@@ -1050,11 +1089,18 @@ func advance_or_confirm() -> void:
 
 
 func build_avg_render_state() -> Dictionary:
+	var vm := engine.vm
+	var panel_step := 5
+	var panel_busy := false
+	if vm != null and vm.pause_phase in [SR01ScriptVM.Pause.NOVEL_IN, SR01ScriptVM.Pause.NOVEL_OUT]:
+		panel_busy = true
+		panel_step = 5 - vm.pause_ticks if vm.message_visible else vm.pause_ticks
 	var state := {
+		"novel_step": panel_step, "novel_panel_busy": panel_busy,
 		"bg_id": engine.vm.active_bg if engine.vm != null else -2,
 		"chars": engine.vm.active_chars if engine.vm != null else [-1, -1, -1],
 		"novel_mode": engine.vm.novel_mode if engine.vm != null else false,
-		"mes_visible": avg_mes_visible and engine.vm != null and engine.vm.message_visible,
+		"mes_visible": avg_mes_visible and vm != null and (vm.message_visible or panel_busy),
 		"message": engine.vm.message_buffer if engine.vm != null else "",
 		"visible_chars": int(avg_visible_chars),
 		"waiting_click": engine.vm.waiting_click if engine.vm != null else false,
@@ -1377,7 +1423,7 @@ func _can_checkpoint_map(vm: SR01ScriptVM) -> bool:
 
 func save_slot(slot_idx: int) -> Error:
 	var vm := engine.vm
-	if vm == null or vm.halted or vm.waiting_stage or vm.waiting_media != SR01ScriptVM.Media.NONE or vm.waiting_rhythm or vm.call_stack.size() != vm.call_frames.size():
+	if vm == null or vm.halted or vm.waiting_stage or vm.pause_phase != SR01ScriptVM.Pause.NONE or vm.waiting_media != SR01ScriptVM.Media.NONE or vm.waiting_rhythm or vm.call_stack.size() != vm.call_frames.size():
 		return ERR_UNAVAILABLE
 	if slot_idx < 0 or slot_idx >= HyOriginalLayout.SAVE_TOTAL_SLOTS or (vm.waiting_map and not _can_checkpoint_map(vm)):
 		return ERR_UNAVAILABLE
@@ -1805,7 +1851,7 @@ func load_slot(slot_idx: int) -> bool:
 	var state: Dictionary = prepared.state
 	_finish_map_slot_picker()
 	engine.vm = vm
-	_wait_fraction_ms = 0.0
+	_pause_elapsed = 0.0
 	_budget_resume_id = vm.get_instance_id() if _runnable(vm) else 0
 	avg_auto_accum = 0.0
 	_restore_slot_audio()

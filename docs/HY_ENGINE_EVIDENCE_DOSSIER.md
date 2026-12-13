@@ -332,3 +332,36 @@ with a one-tick minimum. The legacy port mixed units and effectively
 mapped both 2,000 and 5,000 to 4.5 seconds. Untagged old JSON values
 are preserved as literal milliseconds; there is no way to infer whether
 a previous build already overwrote an intended value.
+
+### Hosted AVG waits and NovelWin opening (#53 C10)
+
+* Script WAIT (0x48) enters controller state 2. At 436944 the count is
+  max(1, floor(ms × 30 / 1000)). At 4359B8 a nonzero update subtracts
+  its tick count. Zero still blocks. A negative count selects state 1
+  through 4352D4, and a later update dispatches the next instruction.
+* A hidden NovelWin queues the 0x40 text (42613C) before 427324 appends
+  it to the row. 431D14 starts at five. 4321EC decrements once per
+  nonzero update, even for a batch of ticks, then enables the text layer
+  on a separate update. 432318 uses RGB gains 128, 116, 103, 90, 77, 64
+  in units of 1/128. The hide sequence reverses these gains (431DA0).
+* Synthetic coverage lives in test_hy_vm_scheduler.gd and
+  test_gdext_hy_codec.gd. The private A01 fixture also checks the two
+  authored stage/timer pairs, preserves the positioned prefix through all
+  steps, and requires one dialogue entry before the first click wait.
+
+Local X11 observation used opening_pair.py from bec5e92 with independent
+640×480 Xvfb displays, Wine virtual desktop at depth 16 and Godot 4.7.1
+at depth 24 with Dummy audio. Each row is one fresh title click per side.
+Values are port minus original first visible sample, in milliseconds.
+
+| Build | Rain | Bright letter | First wait |
+| --- | ---: | ---: | ---: |
+| Before C10 | -200 | -400 | -700 |
+| C10 run 1 | -200 | -300 | -400 |
+| C10 run 2 | -200 | -300 | -400 |
+| C10 run 3 | -200 | -200 | -500 |
+
+The observer samples every 100 ms and flags absolute differences above
+500 ms. The third first-wait observation spans approximately -596 to
+-393 ms when accounting for the adjacent sample gaps. The port still
+leads at the first rain frame. No timing offsets were added to the script.

@@ -361,7 +361,7 @@ func _menu_win_runtime_disabled() -> int:
 	if vm != null and not vm.waiting_map:
 		if vm.waiting_stage:
 			disabled |= HySystemUiRenderer.MenuWin.BLOCK_DURING_SCRIPT_PAUSE | HySystemUiRenderer.MenuWin.BLOCK_SKIP_AUTO
-		elif vm.wait_timer_ms > 0 or vm.revealing_text or vm.visibility_yield:
+		elif vm.pause_phase != SR01ScriptVM.Pause.NONE or vm.wait_timer_ms > 0 or vm.revealing_text or vm.visibility_yield:
 			disabled |= HySystemUiRenderer.MenuWin.BLOCK_DURING_SCRIPT_PAUSE
 		elif vm.waiting_choice and not vm.active_choices.is_empty():
 			disabled |= HySystemUiRenderer.MenuWin.BLOCK_SKIP_AUTO

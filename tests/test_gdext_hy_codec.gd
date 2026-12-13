@@ -286,6 +286,25 @@ func _check_novel_tone(codec: Object) -> bool:
 	if not codec.call("half_rgb565_rgba", raw.slice(1), 16, 16).is_empty():
 		return false
 	var renderer := HySurfaceRenderer.new()
+	# 432318, using the same source on successive draws catches stale cache hits.
+	var ramp := UrgalSurface.new(16, 16, Color.BLACK)
+	var full := Rect2i(0, 0, 16, 16)
+	var tones := [128, 116, 103, 90, 77, 64]
+	for backend in [null, codec]:
+		var panel := HySurfaceRenderer.new()._avg_panels()
+		panel._tone_codec = backend
+		for step in range(6):
+			ramp.image.set_data(16, 16, false, Image.FORMAT_RGBA8, raw)
+			panel._draw_novel_tone(ramp, full, step)
+			var actual := ramp.image.get_data()
+			for i in raw.size():
+				var value := raw[i]
+				if step > 0 and i % 4 != 3:
+					var shift := 2 if i % 4 == 1 else 3
+					var field := (value * int(tones[step]) >> 7) >> shift
+					value = (field << shift) | (field >> (8 - 2 * shift))
+				if actual[i] != value:
+					return false
 	var probe := ToneProbe.new()
 	renderer.blend_codec = probe
 	var ui := renderer._avg_panels()
