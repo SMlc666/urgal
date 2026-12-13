@@ -42,6 +42,7 @@ for test in \
     tests/kogado_hy/test_hy_backlog_pointer.gd \
     tests/test_hy_dfm_musicu.gd \
     tests/kogado_hy/test_hy_audio_routes.gd \
+    tests/kogado_hy/test_hy_ui_sounds.gd \
     tests/kogado_hy/test_hy_rain_audio.gd \
     tests/kogado_hy/test_hy_source_placement.gd \
     tests/kogado_hy/test_hy_text_position.gd \
