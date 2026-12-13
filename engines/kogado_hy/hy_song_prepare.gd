@@ -1,0 +1,88 @@
+extends RefCounted
+
+## One isolated decode at a time. The worker never references the player's
+## scene, VFS, mutable song state or audio players, even after an ESC / retry.
+var _thread: Thread
+var _tree: SceneTree
+var _next: Callable
+var _done: Callable
+var _owner: Node
+
+
+func enqueue(owner: Node, root: String, code: String, cached: AudioStreamWAV, done: Callable) -> void:
+	_owner = owner
+	_tree = owner.get_tree()
+	_next = _decode.bind(root, code, cached)
+	_done = done
+	if not _tree.process_frame.is_connected(_poll):
+		_tree.process_frame.connect(_poll)
+		owner.tree_exiting.connect(_shutdown)
+
+
+func cancel() -> void:
+	_next = Callable()
+	_done = Callable()
+
+
+func _shutdown() -> void:
+	cancel()
+	if _thread != null:
+		_thread.wait_to_finish()
+		_thread = null
+	_tree.process_frame.disconnect(_poll)
+	_owner.tree_exiting.disconnect(_shutdown)
+
+
+func _poll() -> void:
+	if _thread != null:
+		if _thread.is_alive():
+			return
+		var result: Variant = _thread.wait_to_finish()
+		_thread = null
+		if not _next.is_valid() and _done.is_valid():
+			var callback := _done
+			_shutdown()
+			callback.call(result if result is Dictionary else {"error": "Song preparation failed"})
+			return
+	if not _next.is_valid():
+		_shutdown()
+		return
+	# Start on a frame boundary, never finish on the same one. Even cached
+	# preparation presents the retained frame before the chart takes over.
+	_thread = Thread.new()
+	var status := _thread.start(_next)
+	_next = Callable()
+	if status != OK:
+		_thread = null
+		var callback := _done
+		_shutdown()
+		callback.call({"error": "Song preparation unavailable"})
+
+
+static func _decode(root: String, code: String, cached: AudioStreamWAV) -> Dictionary:
+	var engine := UrgalKogadoHyEngine.new()
+	engine.game_dir = root
+	engine.codec = ClassDB.instantiate("UrgalHyCodec")
+	engine.musicu = HyMusicuController.new()
+	if not engine.load_song(code):
+		return {"error": "Chart unavailable"}
+	var dir := root.path_join("Song").path_join(code)
+	var visual := HyMusicuRenderer.new()
+	if not visual.load_song_visuals(dir.path_join("Song.pak"), engine.codec):
+		return {"error": "Song image unavailable"}
+	# Detached decoder only; no Node is added to the tree or shared with it.
+	var decoder := HyAudioManager.new()
+	decoder.codec = engine.codec
+	var count := decoder.preload_keysounds_from_pak(dir.path_join("Key.pak"), 64)
+	if count == 0:
+		decoder.free()
+		return {"error": "Keysounds unavailable"}
+	var keys := decoder._keysound_cache
+	var wav := cached
+	var path := dir.path_join("song.adp")
+	if wav == null and FileAccess.file_exists(path):
+		wav = decoder.decode_audio_bytes(FileAccess.get_file_as_bytes(path))
+	decoder.free()
+	if wav == null:
+		return {"error": "Audio unavailable"}
+	return {"chart": engine.musicu, "visual": visual, "keys": keys, "count": count, "wav": wav}
