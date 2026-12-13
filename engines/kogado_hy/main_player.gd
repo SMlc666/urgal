@@ -162,6 +162,7 @@ var opening_simd_target: String = ""
 var ending_elapsed: float = 0.0
 var ending_duration: float = 90.0
 var ending_id: int = 0
+var _media_owner_id := 0
 
 const SKIP_ADVANCE_DELAY := 0.06
 
@@ -334,13 +335,21 @@ func start_opening() -> void:
 	_render_current_state()
 
 
-func start_ending(p_ending_id: int = 0, bgm_track: int = 31) -> void:
-	ending_id = clampi(p_ending_id, 0, 7)
+func start_ending(p_ending_id: int = 0, bgm_track: int = -1) -> void:
+	# Reject invalid variants. Scripted playback chooses the configured
+	# BGM track for the selected ending.
+	const TRACKS := [26, 27, 28, 30]
+	if p_ending_id < 0 or p_ending_id >= TRACKS.size():
+		push_error("[HyPlayer] Invalid credits variant %d" % p_ending_id)
+		return
+	if bgm_track < 0:
+		bgm_track = TRACKS[p_ending_id]
+	ending_id = p_ending_id
 	ending_elapsed = 0.0
-	extra_ui_renderer.ending_timeline.reset()
+	extra_ui_renderer.ending_timeline.reset(ending_id)
 	app_state = AppState.ENDING
 	var bgm_path := engine.game_dir + ("/BGM/Track%02d.bgm" % bgm_track)
-	if FileAccess.file_exists(bgm_path):
+	if bgm_track > 0 and FileAccess.file_exists(bgm_path):
 		audio_mgr.play_bgm_file_async(bgm_path, false)
 		var dur := audio_mgr.get_bgm_duration_sec()
 		ending_duration = dur if dur > 10.0 else 90.0
@@ -349,15 +358,39 @@ func start_ending(p_ending_id: int = 0, bgm_track: int = 31) -> void:
 	_render_current_state()
 
 
+func finish_opening() -> void:
+	if app_state != AppState.OPENING:
+		return
+	stop_opening_mpeg()
+	_finish_media(SR01ScriptVM.Media.OPENING)
+
+
 func finish_ending() -> void:
+	if app_state != AppState.ENDING:
+		return
 	audio_mgr.stop_all()
-	# 426C50 -> 43715C requests credits, not a route ID. The script owns
-	# its global bits through 0x22; playing/skipping credits grants none.
-	system_data.save_to_sandbox(engine.codec, saves)
-	enter_title()
+	# The 0x7A operand selects the presentation, not an Album bit.
+	_finish_media(SR01ScriptVM.Media.ENDING)
+
+
+func _finish_media(kind: SR01ScriptVM.Media) -> void:
+	# Scripted media returns to AVG. Standalone
+	# previews have no suspended script and still return to the title.
+	var vm := engine.vm
+	var owner := _media_owner_id
+	_media_owner_id = 0
+	if vm == null or vm.get_instance_id() != owner or vm.waiting_media != kind:
+		enter_title()
+		return
+	vm.waiting_media = SR01ScriptVM.Media.NONE
+	app_state = AppState.AVG
+	_step_vm_until_pause(256)
+	if app_state == AppState.AVG:
+		_render_current_state()
 
 
 func enter_title() -> void:
+	_media_owner_id = 0
 	stop_opening_mpeg()
 	if system_data.dirty and engine.codec != null:
 		system_data.save_to_sandbox(engine.codec, saves)
@@ -695,7 +728,7 @@ func finish_musicu_session(aborted: bool = false) -> Dictionary:
 
 
 static func _runnable(vm: SR01ScriptVM) -> bool:
-	return vm != null and not vm.halted and vm.pc >= 0 and vm.pc + 2 <= vm.code.size() \
+	return vm != null and not vm.halted and vm.waiting_media == SR01ScriptVM.Media.NONE and vm.pc >= 0 and vm.pc + 2 <= vm.code.size() \
 		and not vm.waiting_click and not vm.waiting_choice and not vm.waiting_rhythm \
 		and not vm.waiting_map and not vm.revealing_text and not vm.visibility_yield and vm.wait_timer_ms == 0
 
@@ -756,13 +789,13 @@ func _process(delta: float) -> void:
 				opening_frame_accum -= opening_frame_interval
 				max_catchup -= 1
 				if not _step_opening_mpeg_frame():
-					enter_title()
+					finish_opening()
 					return
 			if opening_elapsed >= opening_duration:
-				enter_title()
+				finish_opening()
 		else:
 			if opening_elapsed >= opening_duration:
-				enter_title()
+				finish_opening()
 			else:
 				_render_current_state()
 		return
@@ -1214,14 +1247,13 @@ func _on_vm_map() -> void:
 
 
 func _on_vm_ending(p_ending_id: int) -> void:
-	start_ending(p_ending_id, 31)
+	_media_owner_id = engine.vm.get_instance_id()
+	start_ending(p_ending_id)
 
 
-func _on_vm_movie(movie_id: int) -> void:
-	if movie_id == 0:
-		start_opening()
-	else:
-		push_warning("[HyPlayer] Unmapped movie_id=%d requested by VM 0x7A" % movie_id)
+func _on_vm_movie(_movie_id: int) -> void:
+	_media_owner_id = engine.vm.get_instance_id()
+	start_opening()
 
 
 func _on_vm_return_title() -> void:
@@ -1269,7 +1301,7 @@ func _can_checkpoint_map(vm: SR01ScriptVM) -> bool:
 
 func save_slot(slot_idx: int) -> Error:
 	var vm := engine.vm
-	if vm == null or vm.halted or vm.waiting_rhythm or vm.call_stack.size() != vm.call_frames.size():
+	if vm == null or vm.halted or vm.waiting_media != SR01ScriptVM.Media.NONE or vm.waiting_rhythm or vm.call_stack.size() != vm.call_frames.size():
 		return ERR_UNAVAILABLE
 	if slot_idx < 0 or slot_idx >= HyOriginalLayout.SAVE_TOTAL_SLOTS or (vm.waiting_map and not _can_checkpoint_map(vm)):
 		return ERR_UNAVAILABLE

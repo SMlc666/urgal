@@ -1,10 +1,10 @@
 class_name HyEndingTimeline
 extends RefCounted
 
-## Exact SR.exe TEndingUnit Data-Driven Timeline & Particle Renderer.
-## Ported line-by-line from Ghidra decompilation (menus_ending.c FUN_004455e4, FUN_004456e4,
+## Data-driven ending timeline and particle renderer.
+## Based on Ghidra decompilation (menus_ending.c FUN_004455e4, FUN_004456e4,
 ## FUN_00445b38, FUN_00445e4c) and PE .data table VA 0x0058b0ac:
-##   - Step 0 (0x00445E10): Initialize fairy trajectory, 256 star specks (#5FAEF7), 480 sparkle trail (#7D6E37)
+##   - Step 0: Variant-dependent prelude; animate fairy trajectory, 256 star specks (#5FAEF7), 480 sparkle trail (#7D6E37)
 ##   - Step 1 (0x00445E48): 6060-tick vertical credits roll (scroll_y = tick * 0x23A0 / 6000)
 ##       - Background fade: alpha=128 for scroll_y < 0x2140 (8512), linear 0x21C0 - scroll_y to 8640, 0 after
 ##       - 19 continuous 480px strips: ED_Credit01..18 (indices 0..17) + ED_Logo (index 18)
@@ -29,7 +29,12 @@ const CONST_58B0A4 := 236
 
 const STAR_COUNT := 256    # 0x100
 const TRAIL_COUNT := 480   # 0x1E0
-const TICK_SEC := 1.0 / 60.0
+# Use the fixed timeline clock instead of advancing once per frame.
+# three times per 100 ms (3/6/10 at 10 ms or 6/13/20 at 5 ms).
+const TICK_SEC := 1.0 / 30.0
+# The four variants have distinct prelude lengths.
+const VARIANT_TICKS := [0x2058, 0x1A9A, 0x1FA4, 0x20D0]
+var intro_ticks := 0
 
 var step_index: int = STEP_INIT
 var step_tick: int = 0
@@ -73,9 +78,10 @@ func _init(seed_val: int = 0x454E4431) -> void:
 	reset()
 
 
-func reset() -> void:
+func reset(variant_id: int = 0) -> void:
 	## Exact FUN_004455e4 (Step 0 initializer)
-	step_index = STEP_CREDITS_ROLL
+	intro_ticks = VARIANT_TICKS[variant_id] - SCROLL_TICKS_MAX
+	step_index = STEP_INIT
 	step_tick = 0
 	_time_accum = 0.0
 	is_finished = false
@@ -106,7 +112,7 @@ func step_seconds(delta_sec: float) -> void:
 	if is_finished:
 		return
 	_time_accum += maxf(0.0, delta_sec)
-	var ticks := int(_time_accum / TICK_SEC)
+	var ticks := floori(_time_accum / TICK_SEC + 0.000001)
 	if ticks <= 0:
 		return
 	_time_accum -= float(ticks) * TICK_SEC
@@ -117,7 +123,13 @@ func advance_ticks(delta_ticks: int) -> void:
 	if is_finished or delta_ticks <= 0:
 		return
 	for _t in range(delta_ticks):
-		if step_index == STEP_CREDITS_ROLL:
+		if step_index == STEP_INIT:
+			_update_particles(1, true)
+			step_tick += 1
+			if step_tick >= intro_ticks:
+				step_index = STEP_CREDITS_ROLL
+				step_tick = 0
+		elif step_index == STEP_CREDITS_ROLL:
 			_update_particles(1, true)
 			step_tick += 1
 			if step_tick > STEP1_END_TICK:
@@ -132,6 +144,8 @@ func advance_ticks(delta_ticks: int) -> void:
 
 
 func get_scroll_y() -> int:
+	if step_index == STEP_INIT:
+		return 0
 	if step_index != STEP_CREDITS_ROLL:
 		return TOTAL_SCROLL_PX
 	var t := clampi(step_tick, 0, SCROLL_TICKS_MAX)
