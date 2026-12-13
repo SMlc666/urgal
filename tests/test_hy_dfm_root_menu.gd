@@ -2,6 +2,7 @@ extends SceneTree
 
 const PlayerScene := preload("res://scenes/main.tscn")
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
+const TitleFixture := preload("res://tests/kogado_hy/fixture_title_dfm.gd")
 var _failures := 0
 
 
@@ -15,71 +16,8 @@ func _check(condition: bool, label: String) -> void:
 		_failures += 1
 
 
-func _short(value: String) -> PackedByteArray:
-	var bytes := value.to_ascii_buffer()
-	bytes.insert(0, bytes.size())
-	return bytes
-
-
-func _node(kind: String, name: String, props: Dictionary, children: Array = []) -> PackedByteArray:
-	var bytes := _short(kind)
-	bytes.append_array(_short(name))
-	for key in props:
-		bytes.append_array(_short(key))
-		var value: Variant = props[key]
-		match typeof(value):
-			TYPE_BOOL:
-				bytes.append(9 if value else 8)
-			TYPE_INT:
-				bytes.append(4)
-				var pos := bytes.size()
-				bytes.resize(pos + 4)
-				bytes.encode_s32(pos, int(value))
-			TYPE_STRING:
-				bytes.append(6)
-				bytes.append_array(_short(value))
-	bytes.append(0)
-	for child in children:
-		bytes.append_array(child)
-	bytes.append(0)
-	return bytes
-
-
-func _button(name: String, action: String, position: Vector2i, more: Dictionary = {}) -> PackedByteArray:
-	var props := {
-		"Parent": "TitleMenu", "OnClick": action, "Left": 400, "Top": 400,
-		"OffsetX": position.x, "OffsetY": position.y, "SizeX": 8, "SizeY": 8,
-		"Text": "FixtureButton.png", "NumBlock": 3, "PatFocus": 1, "PatDown": 1,
-	}
-	props.merge(more, true)
-	return _node("THyRGBBtn", name, props)
-
-
 func _fixture_form(complete: bool = true) -> Dictionary:
-	var children := [
-		_node("THyRGBPanel", "TitleMenuPanel", {"OffsetX": 4, "OffsetY": 7}),
-		_node("THyRGBPanel", "TitleMenu", {"Parent": "TitleMenuPanel", "OffsetX": 13,
-			"OffsetY": 15, "SizeX": 200, "SizeY": 100, "Text": "FixtureBackground.jpg"}),
-		_button("BtnLoad", "BtnLoadClick", Vector2i(7, 10), {"PatFocus": 2, "PatDown": 0}),
-		_button("BtnStart", "BtnStartClick", Vector2i(42, 10)),
-		_button("BtnConfig", "BtnConfigClick", Vector2i(72, 10)),
-		_button("BtnMusic", "BtnMusicClick", Vector2i(100, 10), {"Visible": false}),
-		_button("BtnRanking", "BtnRankingClick", Vector2i(16, 50)),
-		_button("BtnNetRanking", "BtnNetRankingClick", Vector2i(48, 50)),
-		_button("BtnAlbum", "BtnAlbumClick", Vector2i(80, 50), {"Visible": false}),
-		_button("BtnFreePlay", "BtnFreePlayClick", Vector2i(112, 50), {"Enabled": false}),
-		_node("THyRGBText", "ExeTimeText", {"Parent": "TitleMenu", "Visible": false,
-			"OffsetX": 160, "OffsetY": 80, "Text": "EXE synthetic"}),
-		_node("THyRGBText", "ScrTimeText", {"Parent": "TitleMenu", "Visible": false,
-			"OffsetX": 160, "OffsetY": 90, "Text": "SCR synthetic"}),
-	]
-	if complete:
-		children.append(_button("BtnExit", "BtnExitClick", Vector2i(142, 50), {
-			"AutoSize": false, "SizeX": 4, "SizeY": 5,
-		}))
-	var data := "TPF0".to_ascii_buffer()
-	data.append_array(_node("TTitleMenu", "TitleMenu", {}, children))
-	return HyDfmLoader.parse_tpf0_bytes(data)
+	return HyDfmLoader.parse_tpf0_bytes(TitleFixture.form_bytes(complete))
 
 
 func _write_art(path: String, frame_size: Vector2i, colors: Array) -> void:
@@ -192,6 +130,14 @@ func _run() -> void:
 	_check(renderer.hit_test_title(Vector2i(80, 48)) == "start", "No-EXE fallback must remain actionable")
 	_check(renderer.render_title_screen("start", "start") and p.framebuffer.surface.image.get_pixel(30, 36) == Color.GREEN,
 		"No-EXE fallback down also uses frame 2")
+	# A bound main panel that paints no pixels cannot certify a boot.
+	for unreadable in [{"Visible": false}, {"OffsetX": 1000}]:
+		var invalid := _fixture_form()
+		for child in invalid.children:
+			if child.name == "TitleMenu":
+				child.props.merge(unreadable, true)
+		renderer.set_title_form(invalid)
+		_check(not renderer.render_title_screen(), "Invisible bound title must not claim presentation")
 	p.free()
 	for asset in ["FixtureBackground", "FixtureButton", "TitleBack", "TitleStart"]:
 		DirAccess.remove_absolute(dir.path_join(asset))
