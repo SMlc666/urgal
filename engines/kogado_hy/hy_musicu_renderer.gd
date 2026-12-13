@@ -80,7 +80,24 @@ func clear_curtain() -> void:
 		curtain = null
 
 
-func render_musicu_frame(mc: HyMusicuController, anim_tick: int = 0) -> bool:
+# Snapshot the very same program painter without presenting an early chart.
+# Several authored panel blitters resolve the renderer's current canvas,
+# so the scoped swap routes custom draws offscreen as well.
+func capture_musicu_frame(mc: HyMusicuController, anim_tick: int = 0) -> Image:
+	if surface_renderer == null or surface_renderer.framebuffer == null:
+		return null
+	var fb := surface_renderer.framebuffer
+	var visible := fb.surface
+	if visible == null or not visible.is_valid():
+		return null
+	fb.surface = UrgalSurface.new(visible.get_width(), visible.get_height(), Color.BLACK)
+	var composed := render_musicu_frame(mc, anim_tick, false)
+	var snapshot := fb.surface.image if composed else null
+	fb.surface = visible
+	return snapshot
+
+
+func render_musicu_frame(mc: HyMusicuController, anim_tick: int = 0, publish: bool = true) -> bool:
 	if surface_renderer == null or surface_renderer.framebuffer == null or surface_renderer.framebuffer.surface == null or mc == null:
 		return false
 	var fb := surface_renderer.framebuffer
@@ -113,7 +130,8 @@ func render_musicu_frame(mc: HyMusicuController, anim_tick: int = 0) -> bool:
 			"WordPDraw":
 				if not mc.active_lyric.is_empty() and surface_renderer.font != null:
 					surface_renderer.font.draw_text_wrapped(dst, mc.active_lyric, tree.rect(id), Color.WHITE, Color(0, 0, 0, 0.9), 24)
-	fb.present()
+	if publish:
+		fb.present()
 	return true
 
 
