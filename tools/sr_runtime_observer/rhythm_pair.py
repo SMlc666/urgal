@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""External SR01 PLAY → wait → staff → first key witness; see RHYTHM_PAIR.md."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import threading
+import time
+import wave
+
+import numpy as np
+from PIL import Image
+from option_pair import Window, digest, private, read_image, require, ROLES
+
+RATE = 44100
+TARGET = 869395 / 88200
+PLAY = (310, 442)
+TRIALS = ("control", "hit")
+SCHEMA = "sr01-x11-v1"
+clock = time.monotonic
+
+
+def features(image):
+    require(image.size == (640, 480), "wrong_geometry")
+    def crop(box, size):
+        return np.asarray(image.crop(box).convert("RGB").resize(size, Image.Resampling.BOX),
+                          dtype=np.int16)
+    return (crop((0, 0, 640, 480), (40, 30)), crop((384, 392, 624, 436), (120, 22)),
+            crop((19, 360, 135, 380), (116, 20)), crop((270, 322, 632, 452), (181, 65)))
+
+
+def mae(a, b):
+    return float(np.abs(a - b).mean())
+
+
+class Profile:
+    def __init__(self, path):
+        self.key = (path / "key.txt").read_text().strip()
+        require(re.fullmatch("[a-z]", self.key), "invalid_first_key")
+        self.select, self.wait, self.ready = [
+            features(read_image(path / (name + ".png"))) for name in ("select", "wait", "ready")]
+        self.scores = [features(read_image(p))[2] for p in sorted(path.glob("score-*.png"))]
+        require(self.scores and all(mae(s, self.ready[2]) > 4 for s in self.scores),
+                "need_distinct_score_references")
+        require(mae(self.select[0], self.wait[0]) > 30 and
+                mae(self.wait[1], self.select[1]) > 20 and
+                mae(self.ready[0], self.select[0]) > 20, "ambiguous_reference")
+        with wave.open(str(path / "sr01.wav"), "rb") as wav:
+            require((wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) ==
+                    (RATE, 2, 2), "need_44100_stereo_s16")
+            self.intro = wav.readframes(3 * RATE)
+        require(len(self.intro) == 12 * RATE, "short_intro")
+        self.identity = digest(self.key.encode() + self.intro + b"".join(
+            a.astype("u1").tobytes() for a in (*self.select, *self.wait, *self.ready, *self.scores)))
+
+    def observe(self, f):
+        grid, header, score, staff = f
+        zero = mae(score, self.ready[2])
+        hit = min(mae(score, s) for s in self.scores)
+        # Ignore animated lower heartbeat; require the dimmed scene AND a legible header.
+        waiting = mae(grid, self.wait[0]) < 9 and mae(header, self.wait[1]) < 13
+        # Left score frame excluding the animated gauge, plus static music background.
+        chart = mae(grid[19:24, :9], self.ready[0][19:24, :9]) < 12 and \
+            mae(grid[:17], self.ready[0][:17]) < 16
+        return {"selected": mae(grid, self.select[0]) < 10,
+                "wait": waiting, "chart": chart,
+                "score": "zero" if zero < 6 and zero + 1 < hit else
+                         "hit" if hit < 6 and hit + 1 < zero else "unknown",
+                "staff": staff}
+
+
+def mono(pcm):
+    return np.frombuffer(pcm, "<i2").reshape(-1, 2).mean(axis=1)
+
+
+def locate(pcm, intro):
+    """Normalized correlation of two independent 0.5 s spans; never equate loudness with SR01."""
+    x = mono(pcm)
+    ref = mono(intro)
+    width = RATE // 2
+    if len(x) < 3 * RATE:
+        return None
+    energy = np.r_[0., np.cumsum(x*x)]
+    norm = np.sqrt(np.maximum(energy[width:] - energy[:-width], 1.))
+    n = 1 << (len(x) + width - 1).bit_length()
+    spectrum = np.fft.rfft(x, n)
+    starts = []
+    for offset in (RATE, 2 * RATE):
+        y = ref[offset:offset + width]
+        scale = np.sqrt((y*y).sum())
+        require(scale > 20 * np.sqrt(width), "silent_reference")
+        corr = np.fft.irfft(spectrum * np.fft.rfft(y, n).conj(), n)[:len(norm)] / (scale * norm)
+        i = int(corr.argmax())
+        if corr[i] < .78:
+            return None
+        corr[max(0, i - RATE // 10):i + RATE // 10] = 0
+        if corr.max() > .70:
+            return None
+        starts.append(i - offset)
+    if min(starts) < 0 or abs(starts[1] - starts[0]) > RATE * .005:
+        return None
+    return int(sum(starts) / 2)
+
+
+def monitor(sock):
+    require(sock.is_socket() and sock.stat().st_uid == os.getuid() and
+            sock.parent.stat().st_mode & 0o077 == 0, "need_private_socket")
+    env = dict(os.environ, PULSE_SERVER="unix:" + str(sock), LC_ALL="C")
+    for kind, name in (("sinks", "sr_probe"), ("sources", "sr_probe.monitor")):
+        rows = subprocess.check_output(["pactl", "list", "short", kind], env=env, timeout=3,
+                                       stderr=subprocess.DEVNULL).decode().splitlines()
+        require(len(rows) == 1 and rows[0].split()[1:3] == [name, "module-null-sink.c"],
+                "not_private_null_sink")
+    return subprocess.Popen(["parec", "--device=sr_probe.monitor", "--raw", "--format=s16le",
+                             "--rate=44100", "--channels=2", "--latency-msec=20"],
+                            env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+
+def record(pipe, chunks):
+    while len(chunks) < 1200:
+        block = pipe.read(882 * 4)
+        if len(block) != 882 * 4:
+            return
+        chunks.append((clock(), block))
+
+
+def audio_start(chunks, intro):
+    pos = locate(b"".join(block for _, block in chunks), intro)
+    if pos is None:
+        return None
+    # Receipt-time estimate; high scheduling jitter invalidates the key test.
+    stamps = np.array([t for t, _ in chunks]) - .020 * np.arange(1, len(chunks) + 1)
+    return float(np.median(stamps) + pos / RATE)
+
+
+def capture(host, profile, trial, dest, sock):
+    require(host.driver == "x11" and host.role in ROLES and trial in TRIALS, "wrong_host")
+    host.check()
+    require(profile.observe(features(host.grab()))["selected"], "wrong_song_select")
+    dest.mkdir(mode=0o700, parents=True, exist_ok=False)
+    chunks, frames = [], []
+    proc = monitor(sock)
+    worker = threading.Thread(target=record, args=(proc.stdout, chunks), daemon=True)
+    worker.start()
+    try:
+        deadline = clock() + 4
+        while len(chunks) < 25 and clock() < deadline:
+            time.sleep(.02)
+        require(len(chunks) >= 25, "monitor_unavailable")
+        first = host.grab()
+        require(profile.observe(features(first))["selected"], "selection_changed")
+        first.save(dest / "select.png")
+        host.click(PLAY)
+        release = clock()
+        start, key, check_at = None, None, release + 3
+        while clock() < (start + TARGET + .65 if start else release + 14):
+            t = clock()
+            if start is None and t >= check_at:
+                start = audio_start(chunks[:], profile.intro)
+                check_at = clock() + .55
+                require(start is None or start >= release - .05, "track_already_playing")
+            if trial == "hit" and start is not None and key is None and clock() >= start + TARGET - .02:
+                host.check()
+                require(profile.observe(features(host.grab()))["chart"], "key_target_not_chart")
+                key = clock()
+                host.command("key", "--delay", "24", profile.key)
+            image = host.grab()
+            stamp = clock() - release
+            raw = b"".join(a.astype("u1").tobytes() for a in features(image))
+            (dest / ("%04d.bin" % len(frames))).write_bytes(raw)
+            frames.append([stamp, digest(raw)])
+            require(len(frames) <= 900, "capture_limit")
+            time.sleep(max(.001, .032 - (clock() - t)))
+        host.check()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        worker.join(1)
+    pcm = b"".join(block for _, block in chunks)
+    (dest / "monitor.pcm").write_bytes(pcm)
+    manifest = dict(schema=SCHEMA, role=host.role, trial=trial, profile=profile.identity,
+                    driver="x11", select=digest((dest / "select.png").read_bytes()), play=PLAY,
+                    key=None if key is None else [key - release, profile.key],
+                    frames=frames, audio=digest(pcm), blocks=[t - release for t, _ in chunks])
+    (dest / "run.json").write_text(json.dumps(manifest, allow_nan=False))
+
+
+def judge(rows, start, key, trial):
+    """Evidence only: visible staff motion, NOT the engine's hidden chart clock."""
+    issues = []
+    waits = [t for t, f in rows if f["wait"]]
+    chart = [(t, f) for t, f in rows if f["chart"]]
+    if not waits or (chart and waits[0] >= chart[0][0]):
+        issues.append("missing_loading_before_chart")
+    if not chart:
+        issues.append("no_chart")
+    if start is None:
+        return dict(status="NOT_RUN", reason="unidentified_track", issues=issues)
+    target = start + TARGET
+    if rows[-1][0] < target + .4:
+        return dict(status="NOT_RUN", reason="short_trace", issues=issues)
+    if trial == "hit" and (key is None or abs(key - target) > .075):
+        return dict(status="NOT_RUN", reason="key_timing", issues=issues)
+    require(trial == "hit" or key is None, "input_in_control")
+    moving = []
+    for (t0, a), (t, b) in zip(chart, chart[1:]):
+        delta = np.count_nonzero(np.abs(a["staff"] - b["staff"]).max(axis=2) > 32)
+        if .005 < t - t0 < .15 and 14 < delta < 2500:
+            moving.append(t)
+    if len(moving) < 3:
+        issues.append("no_visible_staff_motion")
+    elif moving[2] < start - .10:
+        issues.append("staff_motion_before_track")
+    before = key if key is not None else target
+    if not any(before - .3 <= t < before and f["score"] == "zero" for t, f in chart):
+        issues.append("no_zero_score_before_target")
+    if any(t < before and f["score"] == "hit" for t, f in chart):
+        issues.append("premature_score")
+    after = [f["score"] for t, f in chart if before + .08 < t < before + .45]
+    expected = "hit" if trial == "hit" else "zero"
+    if after.count(expected) < 2 or any(s not in (expected, "unknown") for s in after):
+        issues.append("first_key_not_accepted" if trial == "hit" else "control_score_changed")
+    return dict(status="FAIL" if issues else "PASS", issues=issues, wait_frames=len(waits),
+                first_motion=moving[0] if moving else None, audio_start=start,
+                key_offset_ms=None if key is None else round((key-target)*1000, 2))
+
+
+def inspect(src, role, trial, profile):
+    manifest = src / "run.json"
+    require(manifest.stat().st_size < 180000, "large_manifest")
+    m = json.loads(manifest.read_text())
+    require((m["schema"], m["role"], m["trial"], m["profile"], m["driver"], m["play"]) ==
+            (SCHEMA, role, trial, profile.identity, "x11", list(PLAY)), "wrong_route")
+    sel = src / "select.png"
+    require(profile.observe(features(read_image(sel)))["selected"] and
+            digest(sel.read_bytes()) == m["select"], "invalid_selection")
+    key = m["key"]
+    if key is not None:
+        require(len(key) == 2 and key[1] == profile.key and np.isfinite(key[0]), "wrong_key")
+    times = m["blocks"]
+    path = src / "monitor.pcm"
+    require(25 <= len(times) <= 1200 and path.stat().st_size == len(times)*882*4 and
+            np.all(np.diff(times) > 0) and times[0] < -.3, "invalid_pcm_clock")
+    pcm = path.read_bytes()
+    require(digest(pcm) == m["audio"], "pcm_digest")
+    offsets = np.asarray(times) - .020 * np.arange(1, len(times)+1)
+    require(np.max(np.abs(offsets - np.median(offsets))) < .075, "pcm_clock_jitter")
+    pos = locate(pcm, profile.intro)
+    start = None if pos is None else float(np.median(offsets) + pos/RATE)
+    require(start is None or start >= -.05, "preexisting_track")
+    require(2 <= len(m["frames"]) <= 900, "bad_frame_count")
+    rows = []
+    shapes = [a.shape for a in profile.select]
+    ends = np.cumsum([np.prod(s) for s in shapes])
+    for i, (t, sha) in enumerate(m["frames"]):
+        require(np.isfinite(t) and 0 <= t < 24 and
+                (0 < t - rows[-1][0] < .35 if rows else t < .10), "frame_gap")
+        frame = src / ("%04d.bin" % i)
+        require(frame.stat().st_size == ends[-1], "frame_size")
+        raw = frame.read_bytes()
+        require(digest(raw) == sha, "frame_digest")
+        parts = np.split(np.frombuffer(raw, dtype="u1").astype(np.int16), ends[:-1])
+        rows.append((t, profile.observe([p.reshape(s) for p, s in zip(parts, shapes)])))
+    require(times[-1] >= rows[-1][0] - .1, "truncated_monitor")
+    return judge(rows, start, key[0] if key is not None else None, trial)
+
+
+def compare(root, profile):
+    results = {}
+    for role in ROLES:
+        results[role] = {}
+        for trial in TRIALS:
+            src = root / role / trial
+            try:
+                results[role][trial] = (inspect(src, role, trial, profile)
+                                        if (src / "run.json").is_file() else {"status": "NOT_RUN"})
+            except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError):
+                results[role][trial] = {"status": "ENVIRONMENT_BLOCKED"}
+    status = {role: {r["status"] for r in trials.values()} for role, trials in results.items()}
+    motion_delta = {}
+    if "ENVIRONMENT_BLOCKED" in status["original"] or "FAIL" in status["original"]:
+        outcome = "ENVIRONMENT_BLOCKED"
+    elif status["original"] != {"PASS"}:
+        outcome = "NOT_RUN"
+    elif "FAIL" in status["port"]:
+        outcome = "FAIL"
+    elif status["port"] == {"PASS"}:
+        for trial in TRIALS:
+            a, b = (results[role][trial] for role in ROLES)
+            motion_delta[trial] = round(1000*((b["first_motion"] - b["audio_start"]) -
+                                             (a["first_motion"] - a["audio_start"])), 1)
+        outcome = "FAIL" if any(abs(ms) > 250 for ms in motion_delta.values()) else "PASS"
+    else:
+        outcome = "NOT_RUN"
+    return dict(status=outcome, trials=results, visible_motion_delta_ms=motion_delta, internal_clock="NOT_RUN",
+                replay_in_same_process="NOT_RUN")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--profile", type=Path, required=True)
+    commands = parser.add_subparsers(dest="operation", required=True)
+    commands.add_parser("compare")
+    c = commands.add_parser("capture")
+    c.add_argument("role", choices=ROLES)
+    c.add_argument("trial", choices=TRIALS)
+    c.add_argument("--display", required=True)
+    c.add_argument("--window", type=lambda s: int(s, 0), required=True)
+    c.add_argument("--depth", type=int, choices=(16, 24), required=True)
+    c.add_argument("--socket", type=Path, required=True)
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        root = private(args.root)
+        profile = Profile(private(args.profile))
+        if args.operation == "capture":
+            host = Window(args.display, args.window, args.depth, args.role)
+            capture(host, profile, args.trial, root / args.role / args.trial, private(args.socket))
+            report = {"status": "RECORDED"}
+        else:
+            report = compare(root, profile)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, wave.Error, EOFError):
+        report = {"status": "ENVIRONMENT_BLOCKED"}
+    print(json.dumps(report, allow_nan=False))
+    return {"PASS": 0, "RECORDED": 0, "FAIL": 1}.get(report["status"], 2)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -163,3 +163,47 @@ synthetic advance during this sample. The wrapper compares launcher and
 standalone; the counter is for this **port driver**, not an inferred
 original DirectDraw presentation number. Do not align it to original
 wall-clock screenshots without a proven common phase.
+
+
+## Esc at the first letter (private port benchmark, #53 A15)
+
+With a built and imported project, use a fresh process for each pair:
+
+```sh
+KOGADO_SR_DIR= URGAL_SR_DIR=/path/to/SR godot --headless --audio-driver Dummy \
+  --path . --script tools/measure_hy_letter_esc.gd
+```
+
+The probe clicks Start through the viewport, checks both opening waits and
+stops at a01 PC 134 (0x86), with the original letter background and the
+first message waiting for input. It prints two `LETTER_ESC` JSON records:
+the first menu opened in this process (not a cold filesystem) and its first
+reopen. No images, saves or dialogue are exported. It fails on missing data,
+wrong VM/menu progression, missing visual change or redundant texture writes.
+Timing variance alone is **not** a test failure.
+
+- Esc synchronously submits a shaded frame. All menu rows start offscreen.
+  The first row's image band must differ from that shaded frame on the
+  following 30 Hz step, and input becomes ready on step 13. Those are logical
+  steps, not a measured wall-clock wait.
+- `dispatch_us` times the key-down call. `work_to_first_row_us` adds synchronous
+  step time up to the first changed row. `slide_us` sums the 13 step calls,
+  excluding key dispatch and image checks. `step_us` retains individual samples.
+  Texture writes count ImageTexture change notifications, not GPU transfers.
+- Do not use these figures as physical input-to-display latency, original
+  Windows timing, or a conclusion about the user's device.
+
+Godot 4.7 stable Linux headless, Dummy audio, isolated profiles, same private
+assets and native library, six runs per revision in all six orders. Medians in
+milliseconds, first menu / first reopen:
+
+| Revision | Esc dispatch | Work through first row | 13 steps | Writes (dispatch + steps) |
+| --- | ---: | ---: | ---: | ---: |
+| ba6970b before #64 | 11.07 / 7.86 | 20.08 / 15.27 | 104.50 / 107.12 | 2 + 26 |
+| aed7ef0 after #64 | 12.19 / 7.26 | 17.32 / 12.37 | 71.31 / 71.32 | 1 + 13 |
+| 368d464 later main | 13.17 / 7.47 | 19.04 / 12.81 | 71.79 / 74.23 | 1 + 13 |
+
+Only the first two revisions isolate #64. For historical reproduction copy
+the same probe into each checkout; the pre-fix revision emits both samples
+but fails the write-count guard as expected. First-open slide work decreased
+by about 32% across #64; initial dispatch did **not** show a speedup.

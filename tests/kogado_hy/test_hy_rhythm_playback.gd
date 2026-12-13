@@ -52,6 +52,7 @@ func key(code: Key) -> void:
 
 
 func _run() -> void:
+	_test_wait_strip()
 	var p := Player.new()
 	var mixer := Mixer.new()
 	var engine := TestEngine.new()
@@ -173,6 +174,30 @@ func _run() -> void:
 	print("Hy rhythm playback failures=", failures)
 	quit(0 if failures == 0 else 1)
 
+func _test_wait_strip() -> void:
+	var wait := preload("res://engines/kogado_hy/profiles/sr_song_wait.gd").new()
+	wait.atlas = UrgalSurface.new(240, 352)
+	wait.atlas.image.set_pixel(1, 1, Color.WHITE)
+	for row in 11:
+		wait.atlas.image.set_pixel(0, 44 + row * 28, Color8(row + 1, 0, 0))
+	var dst := UrgalSurface.new(640, 480, Color.BLUE)
+	wait.background = dst.image.duplicate()
+	for tick in 41:
+		var slot := 0 if tick < 30 or tick == 40 else tick - 29
+		if tick == 0 or wait.advance(1.0 / 30):
+			check(wait.paint(dst), "valid Wait atlas")
+		check(dst.image.get_pixel(385, 393) == Color.WHITE and dst.image.get_pixel(384, 392) == Color.BLUE,
+			"fixed header and black key reveal backing")
+		check(dst.image.get_pixel(384, 436).r8 == slot + 1, "heartbeat tick " + str(tick))
+
+
+func _wait_prepare(p: Player) -> void:
+	var until := Time.get_ticks_msec() + 15000
+	while p._performance.pending and Time.get_ticks_msec() < until:
+		await process_frame
+	check(not p._performance.pending, "bounded prepare completion")
+
+
 # Optional private-gate witness. Do not drive the chart clock or use the
 # controller's key method, even in headless/Dummy mode.
 func _original_first_note(game: String) -> void:
@@ -192,7 +217,46 @@ func _original_first_note(game: String) -> void:
 	p.title_hovered = "free_play"
 	key(KEY_ENTER)
 	check(p.app_state == S.SONG_SELECT, "window Enter opens Free Play")
+	var original: Image = p.framebuffer.surface.image.duplicate()
+	var started := Time.get_ticks_usec()
 	key(KEY_ENTER)
+	print("Free Play cold dispatch us=", Time.get_ticks_usec() - started)
+	check(p._performance.pending and not p.audio_mgr.bgm_player.playing, "visible cold frame before mixer starts")
+	var image := p.framebuffer.surface.image
+	var sample := Vector2i(214, 235)
+	var before := original.get_pixelv(sample)
+	var dim := image.get_pixelv(sample)
+	check(before.r > 0.6 and absf(dim.r - before.r * 0.2) < 0.01, "retained, dimmed program card")
+	var atlas := p.surface_renderer.load_surface("SR/Wait")
+	var mismatch := 0
+	for y in 72:
+		for x in 240:
+			var pixel := atlas.image.get_pixel(x, y)
+			if pixel != Color.BLACK and image.get_pixel(x + 384, y + 392) != pixel:
+				mismatch += 1
+	check(mismatch == 0, "native Wait header and baseline, mismatches=" + str(mismatch))
+	await process_frame
+	key(KEY_D)
+	check(p._performance.pending and p.engine.musicu.last_judgment == -1, "no judgment during prepare")
+	key(KEY_ESCAPE)
+	check(p.app_state == S.SONG_SELECT and not p.audio_mgr.bgm_player.playing, "escape while worker active")
+	# Keep the visible title eligible while making its actual chart undecodable.
+	# An abandoned successful worker must not mask the replacement failure.
+	var empty := DirAccess.create_temp("corrupt-song")
+	assert(empty.make_dir_recursive("Song/SR01") == OK)
+	var corrupt := FileAccess.open(empty.get_current_dir().path_join("Song/SR01/Song.pak"), FileAccess.WRITE)
+	assert(corrupt != null)
+	corrupt.store_string("not a valid chart pack")
+	corrupt.close()
+	p.engine.game_dir = empty.get_current_dir()
+	key(KEY_ENTER)
+	await _wait_prepare(p)
+	check(p._performance.error == "Chart unavailable" and not p.audio_mgr.bgm_player.playing, "failed replacement")
+	p.engine.game_dir = game
+	key(KEY_ENTER)
+	check(p._performance.pending and image.get_pixelv(sample) == dim, "retry reuses clean backdrop, not error frame")
+	await _wait_prepare(p)
+	check(p._performance.can_judge() and p.musicu_keysounds_loaded > 0, "retry commits prepared track with keys")
 	var mc := p.engine.musicu
 	if p.app_state != S.MUSICU or mc.notes.is_empty():
 		check(false, "window Enter loads the first chart")
@@ -213,7 +277,28 @@ func _original_first_note(game: String) -> void:
 			check(mc.score > 0 and note.judged, "natural playback and window event hit first note")
 			key(KEY_ESCAPE)
 			check(p.app_state == S.SONG_SELECT, "Escape returns to Free Play")
+			await _check_preparation_corpus(p)
 			p.free()
 			return
 	check(false, "first audio event before deadline")
 	p.free()
+
+# Exercise the decoder independently of the profile's unlock table. This is
+# not a claim that a fresh player should be allowed to navigate all 17 songs.
+func _check_preparation_corpus(p: Player) -> void:
+	var all_song_ids: Array[int] = []
+	for id in range(1, 21):
+		all_song_ids.append(id)
+	var catalog := p.engine.profile.free_play_songs(p.engine.game_dir, all_song_ids)
+	check(catalog.size() == 17, "private asset preparation covers 17 released charts")
+	for code in catalog:
+		check(p.start_musicu_session(code) and p._performance.pending, "visible prepare (including warm cache): " + code)
+		await _wait_prepare(p)
+		check(p._performance.can_judge() and p.audio_mgr.last_bgm_path.get_base_dir().get_file() == code
+			and not p.engine.musicu.notes.is_empty() and p.musicu_keysounds_loaded > 0
+			and p.musicu_renderer.song_bg_surface != null, "prepared song and owned track: " + code)
+		key(KEY_ESCAPE)
+		check(p.app_state == S.SONG_SELECT, "cancel to Free Play: " + code)
+	# Leave a final worker running when the player is unmounted.
+	p.start_musicu_session("SR01")
+	await process_frame

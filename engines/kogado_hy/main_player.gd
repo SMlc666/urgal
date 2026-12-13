@@ -449,6 +449,9 @@ func open_load_menu(from_state: int = AppState.TITLE) -> void:
 	refresh_save_slots_meta()
 	if from_state == AppState.MAP_SELECT:
 		_begin_map_slot_picker()
+	elif from_state == AppState.TITLE:
+		# SR Title Load opens unarmed, including after closing a selected row.
+		save_selected_slot = -1
 	elif not system_ui_renderer.save_layout.can_target(false, save_slots_meta, save_scroll_top, save_selected_slot):
 		save_selected_slot = -1
 	_forms.cancel_save_pointer()
@@ -630,21 +633,19 @@ func _finish_map_slot_picker() -> void:
 
 
 func _listed_slot_exists(slot: int) -> bool:
-	return slot >= 0 and slot < save_slots_meta.size() and bool(save_slots_meta[slot].get("exists", false))
+	return slot >= 0 and slot < save_slots_meta.size() and bool(save_slots_meta[slot].get("loadable", false))
 
 
 func refresh_save_slots_meta() -> void:
 	save_slots_meta.clear()
+	# One read/parse per distinct script per scan, never share live execution
+	# state or retain an image across a remount, profile change or actual Load.
+	var images := {}
+	var checked := {}
 	for i in range(HyOriginalLayout.SAVE_TOTAL_SLOTS):
-		var fname := "SR%02d.sav" % i
-		if saves.has_file(fname):
-			var raw := saves.read_bytes(fname)
-			var parsed := HySaveFormat.parse_slot(engine.codec, raw)
-			if bool(parsed.get("ok", false)):
-				parsed["exists"] = true
-				save_slots_meta.append(parsed)
-				continue
-		save_slots_meta.append({"exists": false})
+		var meta := {}
+		_prepare_slot(i, meta, images, checked)
+		save_slots_meta.append(meta)
 
 
 func start_musicu_session(song_code: String = "SR01", return_to_avg: bool = false) -> bool:
@@ -1445,23 +1446,26 @@ static func _decode_resume_state(encoded: PackedByteArray, raw: PackedByteArray,
 	return data
 
 
-func _stage_callers(vm: SR01ScriptVM, parsed: Dictionary) -> bool:
+func _slot_script(sid: int, images: Dictionary) -> SR01ScriptVM:
+	if sid <= 0 or sid > 9999:
+		return null
+	if not images.has(sid):
+		var path := "Script/scr%04d" % sid
+		var script := SR01ScriptVM.new()
+		images[sid] = script if vfs.exists(path) and script.load_script(vfs.read_bytes(path)) and script.script_id == sid else null
+	return images[sid]
+
+
+func _stage_callers(vm: SR01ScriptVM, parsed: Dictionary, images: Dictionary) -> bool:
 	# 00424498 checks every script header, not just the innermost image.
 	# Walk outward: CALL_REL cannot have changed the current image.
-	var images := {vm.script_id: vm}
 	var child_id := vm.script_id
 	for i in range(parsed.frames.size() - 1, -1, -1):
 		var frame: PackedInt32Array = parsed.frames[i]
 		var sid := frame[0]
-		if sid <= 0 or sid > 9999:
+		var caller := _slot_script(sid, images)
+		if caller == null:
 			return false
-		if not images.has(sid):
-			var path := "Script/scr%04d" % sid
-			var other := SR01ScriptVM.new()
-			if not vfs.exists(path) or not other.load_script(vfs.read_bytes(path)) or other.script_id != sid:
-				return false
-			images[sid] = other
-		var caller: SR01ScriptVM = images[sid]
 		var ret := frame[2]
 		if (frame[1] & 0xffffffff) != caller.script_checksum or not _valid_resume_pc(caller, ret):
 			return false
@@ -1482,57 +1486,79 @@ func _stage_callers(vm: SR01ScriptVM, parsed: Dictionary) -> bool:
 	return true
 
 
-func load_slot(slot_idx: int) -> bool:
-	if slot_idx < 0 or slot_idx >= HyOriginalLayout.SAVE_TOTAL_SLOTS:
-		return false
+# The picker and commit path use the exact same preflight. The list retains
+# only UI metadata, never 100 VMs, dialogue histories or private save payloads.
+func _prepare_slot(slot_idx: int, meta: Dictionary, images: Dictionary, checked: Dictionary) -> Dictionary:
+	meta.merge({"exists": false, "loadable": false, "reason": ""}, true)
 	var fname := "SR%02d.sav" % slot_idx
 	if not saves.has_file(fname):
-		return false
+		return {}
+	meta.reason = "Bad file"
 	var raw := saves.read_bytes(fname)
+	meta.fingerprint = HySaveFormat.slot_digest(raw).hex_encode() if not raw.is_empty() else ""
 	var encoded := PackedByteArray()
 	var bare := false
-	if raw.slice(0, 4) == HySaveFormat.SAVE_MAGIC.to_ascii_buffer():
-		var companion := _companion_name(fname, raw)
+	var native := raw.slice(0, 4) == HySaveFormat.SAVE_MAGIC.to_ascii_buffer()
+	if native:
+		var companion: String = fname + "." + meta.fingerprint + ".urgal"
 		bare = not saves.has_file(companion)
 		if not bare:
 			encoded = saves.read_bytes(companion)
-	else:
+			meta.fingerprint += ":"
+			if not encoded.is_empty():
+				meta.fingerprint += HySaveFormat.slot_digest(encoded).hex_encode()
+	# Duplicate copies may have different legacy companions. Reuse only a
+	# byte-identical decision within this scan. Commit always has a fresh cache.
+	if checked.has(meta.fingerprint):
+		meta.merge(checked[meta.fingerprint], true)
+		return {}
+	checked[meta.fingerprint] = meta
+	if not native:
 		var checkpoint := HySaveFormat.unpack_checkpoint(raw)
 		if checkpoint.is_empty():
-			return false
+			return {}
 		raw = checkpoint.native_slot
 		encoded = checkpoint.state
 	var parsed := HySaveFormat.parse_slot(engine.codec, raw, bare)
-	if not bool(parsed.get("ok", false)) or parsed.halted:
-		return false
+	if not bool(parsed.get("ok", false)):
+		return {}
+	meta.exists = true
+	for key in ["month", "day", "hour", "minute", "script_id", "pc", "resume_kind"]:
+		meta[key] = parsed[key]
+	meta.reason = "Bad state"
+	if parsed.halted:
+		return {}
 	# 435684: selection and map waits each owe the caller one answer.
 	var native_choice: bool = parsed.resume_kind == HySaveFormat.ResumeKind.CHOICE
 	var native_map: bool = parsed.resume_kind == HySaveFormat.ResumeKind.MAP
 	if native_choice or native_map:
 		if not parsed.pending_result or parsed.stack.size() >= HySaveFormat.STACK_LIMIT:
-			return false
-	elif parsed.resume_kind != HySaveFormat.ResumeKind.CLICK or parsed.pending_result:
-		return false
+			return {}
+	elif parsed.resume_kind != HySaveFormat.ResumeKind.CLICK:
+		meta.reason = "Type %d N/A" % parsed.resume_kind
+		return {}
+	elif parsed.pending_result:
+		return {}
 	var sid := int(parsed.script_id)
-	var script_name := "scr%04d" % sid
-	if sid <= 0 or not vfs.exists("Script/" + script_name):
-		return false
-
-	# Stage in isolation. start_new_game() advances to the first pause and emits
-	# events; a reload must do neither, including on a rejected script checksum.
+	meta.reason = "Script N/A"
+	var source := _slot_script(sid, images)
+	if source == null or source.script_checksum != parsed.script_checksum:
+		return {}
+	# Isolate execution: no start_new_game, signals, input, audio or VM steps.
 	var vm := SR01ScriptVM.new()
-	if not vm.load_script(vfs.read_bytes("Script/" + script_name)) or vm.script_id != sid:
-		return false
+	vm._use_image(source._image())
+	vm.reset_execution()
+	meta.reason = "Bad state"
 	vm.script_source = vfs
-	if vm.script_checksum != parsed.script_checksum or not _valid_resume_pc(vm, parsed.pc):
-		return false
+	if not _valid_resume_pc(vm, parsed.pc):
+		return {}
 	if native_choice or native_map:
 		var site := int(parsed.pc) - 2
 		var expected := 0x80 if native_map else 0x78
 		if not _valid_resume_pc(vm, site) or vm.code.decode_u16(site) != expected:
-			return false
-	if not _stage_callers(vm, parsed):
-		return false
+			return {}
+	if not _stage_callers(vm, parsed, images):
+		return {}
 	vm.pc = parsed.pc
 	vm.message_visible = parsed.message_visible
 	vm.place_id = parsed.place_id
@@ -1569,24 +1595,25 @@ func load_slot(slot_idx: int) -> bool:
 		vm.native_history = parsed.native_text.history
 	elif state.is_empty():
 		# Never downgrade invalid embedded or legacy resume data to a bare click.
-		return false
+		return {}
 	elif state.has("native_history"):
 		vm.native_history = state.native_history
 	# Native stack words suffice for RET, but not Urgal's pending click/wait.
 	# Do not treat foreign or incomplete named checkpoints as resumable.
 	if vm.has_named_call() and state.is_empty():
-		return false
+		return {}
 	if native_choice and not state.is_empty():
-		return false
+		return {}
 	if native_map:
 		# Avoid replacing a live session with an unusable mouse-only panel.
 		if not _map_pin_available():
-			return false
+			meta.reason = "No map"
+			return {}
 		vm.map_enabled.assign(parsed.map_enabled)
 		vm.waiting_map = true
 		# Only a bare SR10 is a foreign save. Require coherent MAP state otherwise.
 		if not bare and not _valid_map_companion(state, vm):
-			return false
+			return {}
 	elif native_choice:
 		# 432F5C(1) resets selection to zero, without replaying the opcode.
 		vm.waiting_choice = true
@@ -1612,6 +1639,32 @@ func load_slot(slot_idx: int) -> bool:
 		for i in range(state.extra_vars.size()):
 			vm.vars[64 + i] = state.extra_vars[i]
 
+	meta.loadable = true
+	meta.reason = ""
+	return {"vm": vm, "state": state}
+
+
+func load_slot(slot_idx: int) -> bool:
+	if slot_idx < 0 or slot_idx >= HyOriginalLayout.SAVE_TOTAL_SLOTS:
+		return false
+	# Re-read only the target at commit, including any bound legacy state.
+	var meta := {}
+	var prepared := _prepare_slot(slot_idx, meta, {}, {})
+	if app_state == AppState.LOAD_MENU and slot_idx < save_slots_meta.size():
+		var previous := save_slots_meta[slot_idx]
+		save_slots_meta[slot_idx] = meta
+		if prepared.is_empty() or previous.get("fingerprint") != meta.get("fingerprint"):
+			if not prepared.is_empty():
+				meta.reason = "Reselect"
+			elif meta.reason.is_empty():
+				meta.reason = "Removed"
+			save_selected_slot = -1
+			_render_current_state()
+			return false
+	if prepared.is_empty():
+		return false
+	var vm: SR01ScriptVM = prepared.vm
+	var state: Dictionary = prepared.state
 	_finish_map_slot_picker()
 	engine.vm = vm
 	_wait_fraction_ms = 0.0
@@ -1619,7 +1672,7 @@ func load_slot(slot_idx: int) -> bool:
 	avg_auto_accum = 0.0
 	_restore_slot_audio()
 	_connect_vm_signals()
-	avg_current_script = script_name
+	avg_current_script = "scr%04d" % vm.script_id
 	var tick: Variant = state.get("place_tick", -1)
 	_place_tick_fraction = 0.0
 	avg_place_tick = tick if tick is int and tick >= 0 and tick < HySurfaceRenderer.PLACE_HIDE_TICK and config_state.place_show != 0 else -1
@@ -1636,7 +1689,7 @@ func load_slot(slot_idx: int) -> bool:
 	_last_committed_stage_state = {"bg_id": vm.active_bg, "chars": vm.active_chars.duplicate()}
 	_last_committed_stage_state.merge(HySurfaceRenderer.stage_variant(vm.active_bg, vm.time_hour, vm.place_id))
 	avg_dirty = true
-	if native_map:
+	if vm.waiting_map:
 		# 435684: present state 11 directly; never re-run MAP or commit
 		# its temporary background over the caller's active/pending layers.
 		_reset_map_interaction()
