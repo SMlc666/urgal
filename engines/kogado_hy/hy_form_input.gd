@@ -10,7 +10,7 @@ var commands: FormActions
 var _focused := true
 var _owns_title_mouse_mode := false
 var _slot_guard: Dictionary = {}
-var _map_exit_hover := ""
+var _game_exit_hover := ""
 var _song_select_ticks := 0
 var _song_select_tick_fraction := 0.0
 
@@ -60,11 +60,11 @@ func _cancel_owner(clear_hover: bool = false) -> bool:
 				player.extra_ui_renderer.cancel_map_press()
 				player.map_hovered_place = -1
 				return true
-		AppState.MAP_EXIT:
+		AppState.MAP_EXIT, AppState.AVG_EXIT:
 			if not clear_hover and player.surface_renderer.captured_map_exit().is_empty():
 				return false
-			var dirty := not player.surface_renderer.captured_map_exit().is_empty() or not _map_exit_hover.is_empty()
-			reset_map_exit()
+			var dirty := not player.surface_renderer.captured_map_exit().is_empty() or not _game_exit_hover.is_empty()
+			reset_game_exit()
 			return dirty
 	return false
 
@@ -75,8 +75,8 @@ func leave_screen() -> void:
 		_hide_title_cursor()
 
 
-func reset_map_exit() -> void:
-	_map_exit_hover = ""
+func reset_game_exit() -> void:
+	_game_exit_hover = ""
 	player.surface_renderer.cancel_map_exit_press()
 
 
@@ -166,13 +166,13 @@ func _route_button(mb: InputEventMouseButton) -> void:
 			_backlog_button(pos, mb)
 		AppState.ALBUM_MENU:
 			_album_button(pos, mb)
-		AppState.TITLE, AppState.SONG_SELECT, AppState.MUSIC_MODE, AppState.MAP_EXIT, AppState.MAP_SELECT:
+		AppState.TITLE, AppState.SONG_SELECT, AppState.MUSIC_MODE, AppState.MAP_EXIT, AppState.AVG_EXIT, AppState.MAP_SELECT:
 			if mb.button_index == MOUSE_BUTTON_LEFT:
 				match player.app_state:
 					AppState.TITLE: _title_button(pos, mb.pressed)
 					AppState.SONG_SELECT: _song_select_button(pos, mb.pressed)
 					AppState.MUSIC_MODE: _music_button(pos, mb.pressed)
-					AppState.MAP_EXIT: _map_exit_button(pos, mb.pressed)
+					AppState.MAP_EXIT, AppState.AVG_EXIT: _game_exit_button(pos, mb.pressed)
 					AppState.MAP_SELECT: _map_button(pos, mb.pressed)
 			elif mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
 				handle_logical_click(pos, mb.button_index)
@@ -526,10 +526,10 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 	if player._save_scroll_dragging:
 		_update_save_scroll_drag(logical_pos)
 		return
-	if player.app_state == AppState.MAP_EXIT:
+	if player.app_state in [AppState.MAP_EXIT, AppState.AVG_EXIT]:
 		var hit := player.surface_renderer.hit_test_map_exit(logical_pos)
-		if not commands.map_exit_sent and player.surface_renderer.captured_map_exit().is_empty() and hit != _map_exit_hover:
-			_map_exit_hover = hit
+		if not commands.game_exit_sent and player.surface_renderer.captured_map_exit().is_empty() and hit != _game_exit_hover:
+			_game_exit_hover = hit
 			player._render_current_state()
 		return
 	if player._menu_owns_input():
@@ -611,11 +611,13 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 
 
 func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT) -> String:
-	if player.app_state == AppState.MAP_EXIT:
+	if player.app_state in [AppState.MAP_EXIT, AppState.AVG_EXIT]:
+		if player.app_state == AppState.AVG_EXIT and button == MOUSE_BUTTON_RIGHT:
+			return commands.game_exit("no")
 		if button != MOUSE_BUTTON_LEFT or not player.surface_renderer.captured_map_exit().is_empty():
 			return ""
-		_map_exit_button(logical_pos, true)
-		return _map_exit_button(logical_pos, false)
+		_game_exit_button(logical_pos, true)
+		return _game_exit_button(logical_pos, false)
 	if player._menu_owns_input():
 		var menu := player.system_ui_renderer.menu_win
 		# While sliding, do not fall through to the underlying AVG or map input.
@@ -748,24 +750,28 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 
 # 42F1BC/DC -> 437928: No only dismisses the overlay. Yes asks the host
 # to end this session once; never quit an embedding process from the player.
-func _map_exit_button(pos: Vector2i, down: bool) -> String:
-	if player.app_state != AppState.MAP_EXIT or commands.map_exit_sent:
+func _game_exit_button(pos: Vector2i, down: bool) -> String:
+	if player.app_state not in [AppState.MAP_EXIT, AppState.AVG_EXIT] or commands.game_exit_sent:
 		return ""
 	var renderer := player.surface_renderer
 	if down:
 		if not renderer.captured_map_exit().is_empty():
 			return ""
-		_map_exit_hover = renderer.press_map_exit(pos)
+		_game_exit_hover = renderer.press_map_exit(pos)
 	else:
 		var action := renderer.release_map_exit(pos)
 		if not action.is_empty():
-			return commands.map_exit(action)
-		_map_exit_hover = renderer.hit_test_map_exit(pos)
+			return commands.game_exit(action)
+		_game_exit_hover = renderer.hit_test_map_exit(pos)
 	player._render_current_state()
 	return ""
 
 
 func _handle_key(keycode: int) -> void:
+	if player.app_state == AppState.AVG_EXIT:
+		if keycode == KEY_ESCAPE:
+			commands.game_exit("no")
+		return
 	if player.app_state == AppState.MAP_EXIT:
 		return # 43507C: modal depth 2 only routes keys to an active MenuWin.
 	if player._menu_owns_input():

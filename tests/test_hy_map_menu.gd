@@ -38,8 +38,10 @@ func check(ok: bool, label: String) -> void:
 
 func _run() -> void:
 	private_path = OS.get_environment("URGAL_SR_DIR")
+	_exercise_avg_exit(false)
 	_case(false)
 	if not private_path.is_empty():
+		_exercise_avg_exit(true)
 		_case(true)
 		# Stopped WAV playback is released asynchronously by the audio thread.
 		var deadline := Time.get_ticks_msec() + 250
@@ -233,6 +235,105 @@ func _case(live: bool) -> void:
 			and restored.stack == [37, 9, 4], "one authored raw tag answer")
 	q.free()
 	_exercise_exit(p, live, true)
+	p.free()
+
+
+# Both game-phase exits use the same TExitUnit, but only AVG permits
+# Esc/right-click cancellation. Drive the viewport rather than the action.
+func _avg_button(pos: Vector2, down: bool, button: int = MOUSE_BUTTON_LEFT) -> void:
+	var event := InputEventMouseButton.new()
+	event.button_index = button
+	event.position = pos
+	event.pressed = down
+	root.push_input(event, true)
+
+
+func _avg_key(code: int) -> void:
+	var event := InputEventKey.new()
+	event.keycode = code
+	event.pressed = true
+	root.push_input(event, true)
+
+
+func _exercise_avg_exit(live: bool) -> void:
+	var p := _make(live)
+	if p == null:
+		check(false, "create AVG exit player")
+		return
+	if not live:
+		p.engine.profile = SrTitleProfile.new()
+	p.app_state = p.AppState.AVG
+	var vm := p.engine.vm
+	vm.waiting_click = true
+	vm.active_bg = -3 # White source frame, distinguishable from title.
+	vm.message_visible = false
+	vm.pc = 73
+	vm.stack.assign([17, 25])
+	p.avg_visible_chars = 4.0
+	p.avg_auto_accum = 0.325
+	var bgm := p.audio_mgr.bgm_player
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_8_BITS
+	var data := PackedByteArray()
+	data.resize(44100)
+	wav.data = data
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	wav.loop_end = data.size()
+	bgm.stream = wav
+	bgm.play()
+	var signals := []
+	p.exit_requested.connect(func() -> void: signals.append(true))
+	var sr := p.surface_renderer
+	for choice in ["no", "escape", "right", "yes"]:
+		_avg_key(KEY_ESCAPE)
+		_ticks(p)
+		var row := Vector2(Points.menu(p, "exit"))
+		_avg_button(row, true)
+		_avg_button(row, false)
+		check(p.avg_menu_open and p.app_state == p.AppState.AVG, "AVG Exit is deferred until slide-out")
+		_ticks(p)
+		check(p.app_state != p.AppState.TITLE and p.title_modal.is_empty() and not p.avg_menu_open
+			and bgm.playing and bgm.stream == wav, "Exit must not go to title or stop audio before confirmation")
+		if p.app_state == p.AppState.TITLE or not sr.map_exit_rect("yes").has_area():
+			check(false, "missing TExitUnit over AVG")
+			break
+		check(p.framebuffer.surface.image.get_pixel(10, 10) == Color.WHITE, "AVG backdrop is retained")
+		var yes := Vector2(sr.map_exit_rect("yes").get_center())
+		var no := Vector2(sr.map_exit_rect("no").get_center())
+		_avg_key(KEY_SPACE)
+		_avg_key(KEY_A)
+		_avg_key(KEY_UP)
+		_avg_button(yes, true)
+		p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT)
+		p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
+		_avg_button(yes, false)
+		_avg_button(yes, true)
+		_avg_button(no, false)
+		p._process(1.0)
+		check(signals.is_empty() and not p.avg_auto_mode and p.avg_auto_accum == 0.325
+			and not p.avg_menu_open and sr.captured_map_exit().is_empty(), "no dispatch on drag, focus loss or underlying key")
+		if choice == "no":
+			_avg_button(no, true)
+			_avg_button(no, false)
+		else:
+			_avg_button(yes, true)
+			check(signals.is_empty(), "Yes press is not a confirmation")
+			if choice == "escape":
+				_avg_key(KEY_ESCAPE)
+			elif choice == "right":
+				_avg_button(no, true, MOUSE_BUTTON_RIGHT)
+				_avg_button(no, false, MOUSE_BUTTON_RIGHT)
+			_avg_button(yes, false)
+		if choice == "yes":
+			_avg_button(yes, true)
+			_avg_button(yes, false)
+			_avg_key(KEY_ESCAPE)
+			check(signals.size() == 1, "AVG exit confirmation reaches host once")
+		else:
+			check(p.app_state == p.AppState.AVG and not p.avg_menu_open and signals.is_empty()
+				and bgm.stream == wav and bgm.playing, "AVG cancel preserves playback: " + choice)
+		check(p.engine.vm == vm and vm.pc == 73 and vm.stack == [17, 25] and vm.waiting_click
+			and p.avg_visible_chars == 4.0, "AVG exit leaves the exact checkpoint untouched")
 	p.free()
 
 
