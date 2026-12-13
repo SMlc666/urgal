@@ -122,6 +122,10 @@ func _load_modal(game_dir: String) -> void:
 		_check(false, "Title Load needs the authorized game folder")
 		p.free()
 		return
+	if p.engine.codec == null:
+		p.engine.codec = ClassDB.instantiate("UrgalHyCodec")
+	var seeded := HySaveFormat.build_slot(p.engine.codec, 11, 27, 18, 0, 0, 1, 32)
+	_check(p.saves.write_bytes_atomic("SR00.sav", seeded) == OK, "Seed isolated occupied first slot")
 	var title: Image = p.framebuffer.surface.image.duplicate()
 	var screen := p.surface_renderer.load_surface("SR/SaveLoadScreen")
 	if screen == null:
@@ -146,6 +150,24 @@ func _load_modal(game_dir: String) -> void:
 	var edge := Rect2i(0, 0, 100, 480)
 	var first := img.get_region(edge).get_data()
 	var tree := p.system_ui_renderer.save_layout.tree
+	for attempt in 2:
+		_check(p.save_slots_meta[0].get("exists", false) and p.save_selected_slot == -1
+			and not tree.visible("MenuLight") and tree.node("LoadButton").state.get("draw_disabled", false),
+			"Title Load must not arm a valid first slot before selection (open %d)" % (attempt + 1))
+		var first_row := tree.rect("SaveData1").get_center()
+		_pointer(first_row, MOUSE_BUTTON_LEFT, true)
+		_pointer(first_row, MOUSE_BUTTON_LEFT, false)
+		_check(p.save_selected_slot == 0 and tree.visible("MenuLight")
+			and not tree.node("LoadButton").state.get("draw_disabled", true), "Selecting slot enables Load")
+		if attempt == 0:
+			var dismiss := tree.rect("CloseButton").get_center()
+			_pointer(dismiss, MOUSE_BUTTON_LEFT, true)
+			_pointer(dismiss, MOUSE_BUTTON_LEFT, false)
+			_check(p.app_state == p.AppState.TITLE, "Dismiss without loading")
+			_pointer(load_pos, MOUSE_BUTTON_LEFT, true)
+			_pointer(load_pos, MOUSE_BUTTON_LEFT, false)
+			_check(p.app_state == p.AppState.LOAD_MENU, "Reopen Title Load")
+	_check(p.saves.read_bytes("SR00.sav") == seeded, "Title selection and reopen preserve slot bytes")
 	var row := tree.rect("SaveData2").get_center()
 	_pointer(row, MOUSE_BUTTON_WHEEL_DOWN, true)
 	_check(p.save_scroll_top == 1 and img.get_region(edge).get_data() == first, "Scroll must not accumulate dimming")
