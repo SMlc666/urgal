@@ -20,7 +20,7 @@ class TitleArchive extends RefCounted:
 			return sheet.image.save_png_to_buffer()
 		if key in ["AlbumP1", "AlbumP2"]:
 			return UrgalSurface.new(69, 140, Color.MAGENTA).image.save_png_to_buffer()
-		return UrgalSurface.new(106, 80, Color.GREEN).image.save_png_to_buffer()
+		return UrgalSurface.new(106, 80, Color.GREEN if key.right(2).to_int() <= 20 else Color.RED).image.save_png_to_buffer()
 
 class EventArchive extends RefCounted:
 	func has_entry(key: String) -> bool:
@@ -62,6 +62,7 @@ func _run() -> void:
 	check(img.get_pixelv(first) == locked and p.handle_logical_click(first).is_empty(), "Unrelated unlock cannot open first row")
 	p.system_data.unlock_cg(1)
 	p.open_album_menu()
+	_settle(p)
 	check(img.get_pixelv(first) == Color.GREEN and p.handle_logical_click(first) == "album_view_0", "Second variant bit enables first row")
 	check(img.get_pixel(320, 240) == Color.BLUE, "Preview skips locked first variant")
 	check(p.handle_logical_click(Vector2i(320, 240)) == "album_close_cg", "Single eligible variant closes on next click")
@@ -118,6 +119,7 @@ func _pointer_case(game: String) -> void:
 		check(props.ThumbNail01.OnMouseDown == "ThumbNailMouseDown" and props.PicturePanel.OnMouseDown == "PicturePanelMouseDown", "Original Album raw panel handlers")
 	p.framebuffer.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	p.framebuffer.size = Vector2(640, 480)
+	_wave_case(p)
 	_grid_case(p)
 	p.system_data.unlocked_cgs.clear()
 	p.system_data.unlock_cg(0)
@@ -229,6 +231,7 @@ func _grid_case(p: KogadoHyMainPlayer) -> void:
 			if side == 1:
 				_mouse(p, page, true)
 				_mouse(p, page, false)
+			_settle(p)
 			var bg := p.surface_renderer.load_surface("SR/AlbumBG%d" % (side + 1))
 			check(bg != null and p.album_page == side, "Page loaded for " + stage)
 			if bg == null:
@@ -277,3 +280,77 @@ func _grid_case(p: KogadoHyMainPlayer) -> void:
 		check(p.album_viewing_cg == 38, "An unlocked tail slot accepts the same pointer")
 		p._handle_key(KEY_ESCAPE)
 		check(p.album_hovered_slot == -1 and img.get_region(tail).get_data() == p.surface_renderer.load_surface("SR/AlbumEv39").image.get_data(), "Close removes light without masking the thumbnail")
+
+
+func _settle(p: KogadoHyMainPlayer) -> void:
+	for tick in 40:
+		p._process(1.0 / 30.0)
+
+
+func _check_mix(seen: Color, expected: Color, label: String) -> void:
+	var error := maxf(absf(expected.r - seen.r), maxf(absf(expected.g - seen.g), absf(expected.b - seen.b)))
+	check(error <= 2.0 / 255.0, label)
+
+
+func _wave_case(p: KogadoHyMainPlayer) -> void:
+	var ui := p.extra_ui_renderer
+	var img := p.framebuffer.surface.image
+	var first := ui.component_rect("TAlbumMenu", "ThumbNail01").get_center()
+	var page1 := ui.component_rect("TAlbumMenu", "PageBtn1").get_center()
+	var page2 := ui.component_rect("TAlbumMenu", "PageBtn2").get_center()
+	p.system_data.unlocked_cgs.clear()
+	for i in 128:
+		p.system_data.unlock_cg(i)
+	p.open_album_menu()
+	var bg := p.surface_renderer.load_surface("SR/AlbumBG1").image
+	var old := p.surface_renderer.load_surface("SR/AlbumEv01").image.get_pixel(53, 40)
+	check(img.get_pixelv(first) == bg.get_pixelv(first), "Entering the Album starts at zero thumbnail opacity")
+	for tick in 40:
+		p._process(1.0 / 30.0)
+		if tick == 15:
+			_check_mix(img.get_pixelv(first), bg.get_pixelv(first).lerp(old, 0.5), "Incoming-only half wave")
+	var incoming := p.surface_renderer.load_surface("SR/AlbumEv21").image
+	var synthetic := not ui.uses_authored_form("TAlbumMenu")
+	if synthetic:
+		incoming.set_pixel(54, 40, Color.TRANSPARENT)
+	var next_bg := p.surface_renderer.load_surface("SR/AlbumBG2").image
+	_mouse(p, page2, true)
+	_mouse(p, page2, false)
+	check(img.get_pixelv(first) == old and p.album_page == 1, "New page accepts input before old thumbnails disappear")
+	_mouse(p, first, true)
+	_mouse(p, first, false)
+	check(p.album_viewing_cg == 20, "Preview targets destination, not the visible old thumbnail")
+	p._process(0.5)
+	p._handle_key(KEY_ESCAPE)
+	check(img.get_pixelv(first) == old, "PicturePanel suspends the wave")
+	p._process(0.0)
+	p._process(0.5)
+	p.handle_logical_click(page2)
+	for tick in range(1, 40):
+		if tick > 1:
+			p._process(1.0 / 30.0)
+		if tick not in [1, 8, 16, 32, 39]:
+			continue
+		if tick == 16 and synthetic:
+			var hole := first + Vector2i.RIGHT
+			_check_mix(img.get_pixelv(hole), old.lerp(next_bg.get_pixelv(hole), 0.5), "Transparent destination exposes its page, not stale CG")
+			check(incoming.get_pixel(54, 40).a == 0, "Mix leaves source alpha intact")
+		for i in 20:
+			var pos := ui.component_rect("TAlbumMenu", "ThumbNail%02d" % (i + 1)).get_center()
+			var a := p.surface_renderer.load_surface("SR/AlbumEv%02d" % (i + 1)).image.get_pixel(53, 40)
+			var b := p.surface_renderer.load_surface("SR/AlbumEv%02d" % (i + 21)).image.get_pixel(53, 40)
+			var expected := a.lerp(b, clampf((tick - floori(i / 5.0) - i % 5) / 32.0, 0.0, 1.0))
+			_check_mix(img.get_pixelv(pos), expected, "Wave mismatch at tick %d cell %d" % [tick, i])
+	if synthetic:
+		incoming.set_pixel(54, 40, Color.RED)
+	p.handle_logical_click(page1)
+	check(img.get_pixelv(first) == bg.get_pixelv(first), "Reversing an active wave discards the interrupted thumbnails")
+	_settle(p)
+	p.system_data.unlocked_cgs.clear()
+	p.handle_logical_click(page2)
+	check(img.get_pixelv(first) == old and p.handle_logical_click(first).is_empty(), "Outgoing-only cell cannot open a locked destination")
+	for tick in 40:
+		p._process(1.0 / 30.0)
+		if tick == 15:
+			_check_mix(img.get_pixelv(first), old.lerp(next_bg.get_pixelv(first), 0.5), "Outgoing-only half wave")
+	check(img.get_pixelv(first) == next_bg.get_pixelv(first), "Outgoing-only cell fades to the new page background")
