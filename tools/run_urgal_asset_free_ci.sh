@@ -39,6 +39,7 @@ for test in \
     tests/kogado_hy/test_hy_backlog_pointer.gd \
     tests/test_hy_dfm_musicu.gd \
     tests/kogado_hy/test_hy_audio_routes.gd \
+    tests/kogado_hy/test_hy_audio_mixer.gd \
     tests/kogado_hy/test_hy_rain_audio.gd \
     tests/kogado_hy/test_hy_source_placement.gd \
     tests/kogado_hy/test_hy_text_position.gd \
@@ -51,6 +52,7 @@ for test in \
     tests/kogado_hy/test_hy_music_rows.gd \
     tests/kogado_hy/test_hy_judgment_interval.gd \
     tests/kogado_hy/test_hy_rhythm_playback.gd \
+    tests/kogado_hy/test_hy_musicu_visual_gaps.gd \
     tests/kogado_hy/test_hy_freeplay_swirl.gd \
     tests/kogado_hy/test_hy_rhythm_result.gd \
     tests/kogado_hy/test_hy_vm_scheduler.gd \
@@ -69,6 +71,7 @@ for test in \
     tests/kogado_hy/test_hy_dispatch_override.gd \
     tests/kogado_hy/test_hy_stage_layers.gd \
     tests/kogado_hy/test_hy_actor_motion.gd \
+    tests/kogado_hy/test_hy_motion_matrix.gd \
     tests/kogado_hy/test_hy_stage_selectors.gd \
     tests/kogado_hy/test_hy_stage_water.gd \
     tests/kogado_hy/test_hy_stage_halo.gd \
