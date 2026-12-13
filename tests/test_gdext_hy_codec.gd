@@ -38,6 +38,12 @@ func _initialize() -> void:
 		return
 	print("[PASS] RGB565 half tone, retained alpha and cache lifetime")
 
+	if not _check_q7_masked_rgba(codec):
+		push_error("GDExtension masked Q7 RGBA method absent or disagrees with the scalar blend")
+		quit(1)
+		return
+	print("[PASS] Masked Q7 RGBA, signed-floor equivalence and source ownership")
+
 	# 2. Live HyPack archive test if game dir passed via env var URGAL_SR_DIR
 	var sr_dir := OS.get_environment("URGAL_SR_DIR")
 	if sr_dir != "":
@@ -77,6 +83,51 @@ func _initialize() -> void:
 	print("[PASS] HyPack qualified aliases preserve bare-name precedence")
 	print("[ALL PASS] Urgal GDExtension Live Test!")
 	quit(0)
+
+
+func _check_q7_masked_rgba(codec: Object) -> bool:
+	if not codec.has_method("masked_crossfade_q7_rgba"):
+		return false
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 501348
+	var source := PackedByteArray()
+	var target := PackedByteArray()
+	var mask := PackedByteArray()
+	var weights := PackedByteArray()
+	source.resize(4096 * 4)
+	target.resize(4096 * 4)
+	mask.resize(4096)
+	weights.resize(256)
+	var limits := [0, 1, 127, 128, 254, 255]
+	for i in source.size():
+		source[i] = limits[i % limits.size()] if i < 256 else rng.randi_range(0, 255)
+		target[i] = limits[(255 - i) % limits.size()] if i < 256 else rng.randi_range(0, 255)
+	for i in mask.size():
+		mask[i] = i & 255
+	for i in weights.size():
+		weights[i] = (i + 1) >> 1
+	var old_bytes := source.duplicate()
+	var target_bytes := target.duplicate()
+	var reference := source.duplicate()
+	for i in mask.size():
+		var weight := weights[mask[i]]
+		for c in 4:
+			var offset := i * 4 + c
+			reference[offset] = source[offset] + (((target[offset] - source[offset]) * weight) >> 7)
+	if (codec.call("masked_crossfade_q7_rgba", source, target, mask, weights) != reference
+			or source != old_bytes or target != target_bytes):
+		return false
+	for invalid: Array in [
+		[source.slice(0, 7), target, mask, weights],
+		[source, target.slice(0, 4), mask, weights],
+		[source, target, mask.slice(0, 7), weights],
+		[source, target, mask, weights.slice(0, 255)],
+	]:
+		var result: PackedByteArray = codec.callv("masked_crossfade_q7_rgba", invalid)
+		if not result.is_empty():
+			return false
+	weights[255] = 129
+	return codec.call("masked_crossfade_q7_rgba", source, target, mask, weights).is_empty()
 
 
 func _check_manifests(hy: Object, entis: Object) -> bool:

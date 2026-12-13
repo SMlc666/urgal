@@ -363,7 +363,7 @@ func _draw_stage_rule(mask: UrgalSurface) -> void:
 		_stage_rule_values = HyStageTransition.rule_mask_values(mask.image)
 	var tick := roundi(_transition_progress * _stage_effect.ticks)
 	var pixels := HyStageTransition.blend_rule_rgba(_prev_stage_surface.image.get_data(),
-		_next_stage_surface.image.get_data(), _stage_rule_values, tick)
+		_next_stage_surface.image.get_data(), _stage_rule_values, tick, _stage_effect.kernel, blend_codec)
 	framebuffer.surface.image.set_data(WIDTH, HEIGHT, false, Image.FORMAT_RGBA8, pixels)
 
 

@@ -56,9 +56,8 @@ func stage_transition(selector: int) -> HyStageTransition:
 			# Dedicated Halo preparation, not a FadeMask.
 			return HyStageTransition.new(HyStageTransition.Paint.UNSUPPORTED, 12)
 		21:
-			# Authored asset known; its 0..511 kernel is not the ordinary
-			# 0..255 rule wipe. Do not substitute a second asset or kernel.
-			return HyStageTransition.new(HyStageTransition.Paint.UNSUPPORTED, 13, 0,
+			# StripesB uses its dedicated saturating 0..511 operator.
+			return HyStageTransition.new(HyStageTransition.Paint.RULE, 13, 32,
 				HyOriginalLayout.get_fade_mask_path(9))
 	var mask_index := -1
 	if selector >= 4 and selector <= 7:
