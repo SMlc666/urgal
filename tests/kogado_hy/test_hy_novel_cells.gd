@@ -1,6 +1,7 @@
 extends SceneTree
 
 const SubWin := preload("res://engines/kogado_hy/profiles/sr_subwin.gd")
+const Layout := preload("res://engines/kogado_hy/hy_original_layout.gd")
 var failures := 0
 var checks := 0
 
@@ -45,6 +46,7 @@ func _run() -> void:
 	for hz in [5, 15, 30, 60, 144]:
 		_test_clock(hz)
 	_test_paint()
+	_test_glyph_coverage_vs_clip()
 	var game := OS.get_environment("URGAL_SR_DIR")
 	if not game.is_empty():
 		await _real(game)
@@ -111,6 +113,80 @@ func _test_paint() -> void:
 	check(ui.tree.rect("MesWait").position, Vector2i(612, 452), "ordinary MesWait remains fixed")
 	check(fb.surface.image.get_pixel(612, 452).r8, 11, "ordinary wait atlas")
 	fb.free()
+
+
+func _generated_glyph(font: HyBitmapFont, character: String, size: Vector2i, offset: Vector2i) -> void:
+	# Seed only the data a font atlas supplies. The game's real glyph lookup,
+	# missing-glyph fallback, wrap, clipping and compositing remain active.
+	var image := Image.create(size.x, size.y, false, Image.FORMAT_RGBA8)
+	image.fill(Color.WHITE)
+	font._glyph_cache[character.unicode_at(0)] = {"img": image, "off": offset, "adv": 20}
+
+
+func _last_white_ink(image: Image, box: Rect2i) -> int:
+	# Ignore the stock black drop shadow. Count neither rendered characters
+	# nor non-transparent pixels belonging to an adjacent row.
+	for y in range(box.end.y - 1, box.position.y - 1, -1):
+		for x in range(box.position.x, box.end.x):
+			var pixel := image.get_pixel(x, y)
+			if pixel.a > 0.9 and pixel.r > 0.9:
+				return y
+	return -1
+
+
+func _show_text(ui: SubWin, font: HyBitmapFont, line: String, choice: bool) -> Image:
+	var dst := UrgalSurface.new(Layout.SCREEN_W, Layout.SCREEN_H, Color.TRANSPARENT)
+	var state := {"message": "" if choice else line, "mes_visible": not choice,
+		"choices": PackedStringArray([line]) if choice else PackedStringArray()}
+	ui.draw(dst, font, state)
+	return dst.image
+
+
+func _test_glyph_coverage_vs_clip() -> void:
+	# The explicit empty stack excludes all host fonts. The uniquely seeded
+	# glyphs fit regardless of platform; absent glyphs use production fallback.
+	var font := HyBitmapFont.new(Layout.MES_FONT_SIZE, [])
+	_generated_glyph(font, "汉", Vector2i(7, 10), Vector2i(0, -10))
+	_generated_glyph(font, "あ", Vector2i(8, 11), Vector2i(0, -11))
+	_generated_glyph(font, "A", Vector2i(6, 9), Vector2i(0, -9))
+	var ui := SubWin.new()
+	var form := SubWin._fallback()
+	form["class"] = "TSubWinUnit"
+	ui.bind(form, func(_path: String) -> UrgalSurface: return null)
+	check(ui.authored, true, "production TSubWinUnit binds generated layout")
+	var absent := 0x10fffd
+	for choice in [false, true]:
+		var name := "choice" if choice else "Mes"
+		var box := ui._row(0) if choice else ui.tree.rect("MesText")
+		for letter in ["汉", "あ", "A"]:
+			var positive := _show_text(ui, font, letter, choice)
+			check(_last_white_ink(positive, box), box.position.y + Layout.MES_FONT_SIZE - 4,
+				name + " positive fixture visibly paints " + letter)
+			check(font.missing.has(letter.unicode_at(0)), false, name + " resolved glyph is covered")
+		var missing := _show_text(ui, font, String.chr(absent), choice)
+		var hollow := box.position + Vector2i(1, 1)
+		check(missing.get_pixelv(hollow).r > 0.9 and missing.get_pixelv(hollow + Vector2i(2, 2)).a < 0.01,
+			true, name + " missing glyph paints an explicitly hollow box")
+		check(font.missing.has(absent), true, name + " placeholder is not coverage")
+		var spaces := _show_text(ui, font, " 　", choice)
+		check(spaces.get_used_rect().has_area() or font.missing.has(32) or font.missing.has(0x3000),
+			false, name + " half/full-width spaces are intentional blanks")
+		var procedural := _show_text(ui, font, "≒", choice)
+		check(_last_white_ink(procedural, box) >= 0 and not font.missing.has(0x2252),
+			true, name + " known procedural symbol is neither blank nor a missing glyph")
+	# Exactly the same resolved, generated ink goes through the same font
+	# painter and baseline. Only the actual SelText row clips the final pixel.
+	_generated_glyph(font, "层", Vector2i(6, 19), Vector2i(0, -15))
+	var slot := ui._row(0)
+	var expanded := Rect2i(slot.position, slot.size + Vector2i(0, 4))
+	var reference := UrgalSurface.new(Layout.SCREEN_W, Layout.SCREEN_H, Color.TRANSPARENT)
+	font.draw_text_wrapped(reference, "层", expanded, Color.WHITE, Color(0, 0, 0, 0.85), Layout.SEL_ROW_HEIGHT)
+	var clipped := _show_text(ui, font, "层", true)
+	check(font.missing.has("层".unicode_at(0)), false, "clip-only fixture is a covered glyph")
+	check(_last_white_ink(clipped, expanded), slot.end.y - 1, "actual choice clip retains the visible interior")
+	check(_last_white_ink(reference.image, expanded), slot.end.y, "same uncut glyph has ink beyond choice clip")
+	check(clipped.get_region(slot).get_data(), reference.image.get_region(slot).get_data(),
+		"identical overlapping choice pixels isolate geometry as the only difference")
 
 
 func _real(game: String) -> void:
