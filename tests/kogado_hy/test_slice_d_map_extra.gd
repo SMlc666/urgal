@@ -32,6 +32,10 @@ func _run() -> void:
 	assert(player.handle_logical_click(player.surface_renderer.title_rect("free_play").get_center(), MOUSE_BUTTON_LEFT) == "open_song_select", "FreePlay must open SONG_SELECT")
 	assert(player.handle_logical_click(extra.component_rect("TSongSelectMenu", "BtnNext").get_center(), MOUSE_BUTTON_LEFT) == "ssel_next" and player.song_sel_index == 1, "BtnNext failed")
 	assert(player.handle_logical_click(extra.component_rect("TSongSelectMenu", "BtnPlay").get_center(), MOUSE_BUTTON_LEFT) == "ssel_play_SR02" and player.app_state == KogadoHyMainPlayer.AppState.MUSICU, "BtnPlay SR02 failed")
+	var ready_deadline := Time.get_ticks_msec() + 15000
+	while player._performance.pending and Time.get_ticks_msec() < ready_deadline:
+		await process_frame
+	assert(player._performance.can_judge(), "Free Play must finish real preparation: " + player._performance.error)
 	assert(player.musicu_song_code == "SR02" and player.engine.musicu.notes.size() > 100, "SR02 failed to load")
 	player.finish_musicu_session(true)
 	assert(player.app_state == KogadoHyMainPlayer.AppState.SONG_SELECT, "Expected return to SONG_SELECT")

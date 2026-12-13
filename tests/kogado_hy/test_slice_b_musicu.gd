@@ -37,6 +37,10 @@ func _run() -> void:
 	assert(click_res == "open_song_select" and player.app_state == KogadoHyMainPlayer.AppState.SONG_SELECT, "Expected SONG_SELECT, got: " + click_res)
 	var play_res := player.handle_logical_click(Vector2i(310, 442), MOUSE_BUTTON_LEFT)
 	assert(play_res == "ssel_play_SR01" and player.app_state == KogadoHyMainPlayer.AppState.MUSICU, "Expected MUSICU state, got: " + play_res)
+	var ready_deadline := Time.get_ticks_msec() + 15000
+	while player._performance.pending and Time.get_ticks_msec() < ready_deadline:
+		await process_frame
+	assert(player._performance.can_judge(), "Free Play must finish real preparation: " + player._performance.error)
 	assert(player.engine.musicu.song_title == "空の向こうに", "Unexpected song title: " + player.engine.musicu.song_title)
 	assert(player.engine.musicu.notes.size() == 235, "Expected 235 notes in SR01, got: " + str(player.engine.musicu.notes.size()))
 	assert(player.engine.musicu.lyrics.size() == 17, "Expected 17 lyrics in SR01, got: " + str(player.engine.musicu.lyrics.size()))
