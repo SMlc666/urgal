@@ -225,6 +225,7 @@ func _check_page_wipe(p: KogadoHyMainPlayer, synthetic: bool) -> void:
 	_mouse(p, Vector2(option), MOUSE_BUTTON_LEFT, false)
 	_expect(p.app_state == p.AppState.TITLE and image.get_data() == title.get_data(),
 		"Closing restores the full title and swallows stale input")
+	_check_released_option_return(p, synthetic)
 	_check_catch_up(p, left, Vector2(option))
 	if synthetic:
 		p.open_config_menu()
@@ -249,6 +250,53 @@ func _check_page_wipe(p: KogadoHyMainPlayer, synthetic: bool) -> void:
 		_mouse(p, Vector2(option), MOUSE_BUTTON_LEFT, false)
 		_expect(p.app_state == p.AppState.CONFIG_MENU, "A fresh Title press after completion opens Config")
 	_settle_page(p)
+
+
+
+func _check_released_option_return(p: KogadoHyMainPlayer, synthetic: bool) -> void:
+	# Independent hover and down references from ordinary pointer events.
+	# The synthetic atlas gives Return distinct focus and down tiles.
+	var cache := p.surface_renderer._surface_cache
+	if synthetic:
+		var atlas := UrgalSurface.new(552, 224, Color.TRANSPARENT)
+		atlas.image.fill_rect(Rect2i(414, 140, 69, 28), Color.MAGENTA)
+		atlas.image.fill_rect(Rect2i(414, 168, 69, 28), Color.LIME)
+		cache["SR/CfgParts"] = atlas
+	p.open_config_menu()
+	_settle_page(p)
+	var bounds := p.system_ui_renderer.config_layout.rect("cfg_exit")
+	var pos := Vector2(bounds.get_center())
+	var motion := InputEventMouseMotion.new()
+	motion.position = pos
+	root.push_input(motion, true)
+	var surface := p.framebuffer.surface.image
+	var hover := surface.duplicate() as Image
+	var button := InputEventMouseButton.new()
+	button.position = pos
+	button.button_index = MOUSE_BUTTON_LEFT
+	button.button_mask = MOUSE_BUTTON_MASK_LEFT
+	button.pressed = true
+	root.push_input(button, true)
+	var down := surface.get_data()
+	_expect(p.app_state == p.AppState.CONFIG_MENU and down != hover.get_data(),
+		"Return press displays a distinct down tile without closing")
+	var release := InputEventMouseButton.new()
+	release.position = pos
+	release.button_index = MOUSE_BUTTON_LEFT
+	root.push_input(release, true)
+	_expect(p.app_state == p.AppState.TITLE and _wipe.active(),
+		"Matching left release starts one return wipe")
+	_expect(_wipe._source == hover.get_data() and _wipe._source != down,
+		"Return wipe freezes the released hover page, not the down tile")
+	_expect(surface.get_data() == hover.get_data(),
+		"Released hover is visible before the first wipe step")
+	_wipe.advance(p, 0.03)
+	_expect(_wipe._last_step == 8 and surface.get_data() != hover.get_data()
+		and surface.get_region(bounds).get_data() == hover.get_region(bounds).get_data(),
+		"First composite retains the released tile outside the star")
+	_settle_page(p)
+	if synthetic:
+		cache.erase("SR/CfgParts")
 
 
 func _case(game: String) -> void:

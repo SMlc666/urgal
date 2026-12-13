@@ -484,6 +484,10 @@ func _config_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 	if released.type == "none":
 		player._render_current_state()
 	else:
+		if released.get("id") == "cfg_exit" and player.sys_return_state == AppState.TITLE:
+			# Original Return repaints the released button before the star
+			# wipe freezes Config as its source. Publish only that source.
+			player._render_current_state()
 		commands.config(released)
 
 
