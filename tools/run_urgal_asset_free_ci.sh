@@ -55,6 +55,7 @@ for test in \
     tests/kogado_hy/test_hy_srsys_flags.gd \
     tests/kogado_hy/test_hy_album_unlocks.gd \
     tests/kogado_hy/test_hy_dispatch_override.gd \
+    tests/kogado_hy/test_hy_stage_layers.gd \
     tests/kogado_hy/test_hy_weekday.gd \
     tests/kogado_hy/test_hy_place_label.gd \
     tests/test_entis_hosted_player.gd \
