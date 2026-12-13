@@ -46,6 +46,14 @@ jobs:
           bash tools/asset_free_ci_guard.sh
           test -f tools/sr_runtime_observer/opening_first_route.py
           test -f tools/sr_runtime_observer/hosted_opening_pins.json
+      - name: Check source presence without fetching
+        env:
+          SR_OPENING_DRIVE_FILE_ID: ${{ secrets.SR_OPENING_DRIVE_FILE_ID }}
+          SR_OPENING_REFS_DRIVE_FILE_ID: ${{ secrets.SR_OPENING_REFS_DRIVE_FILE_ID }}
+        shell: bash
+        run: |
+          set +x
+          /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py check-source
       - name: Install Wine32, isolated X11, and observer requirements
         run: |
           sudo dpkg --add-architecture i386
