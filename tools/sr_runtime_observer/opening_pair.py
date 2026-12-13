@@ -107,7 +107,8 @@ def measure(samples, refs):
         require(len(stamps) >= 4 and stamps[-1] - stamps[0] >= 500_000_000, stage + ".too_short")
     require(motion >= 3, "rain.static")
     return dict(ms={k: round(v[0] / STEP_NS) * 100 for k, v in times.items()},
-                bounds_ms=bounds, motion=motion, pages=pages)
+                bounds_ms=bounds, motion=motion, pages=pages,
+                spans_ns={stage: (stamps[0], stamps[-1]) for stage, stamps in times.items()})
 
 
 def capture(host, role, refs, out, escape=False, project=None):
