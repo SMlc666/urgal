@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,10 @@ import zipfile
 from unittest.mock import Mock, patch
 
 import hosted_opening as h
+
+
+REAL_FETCH = h.fetch
+REAL_UNPACK = h.unpack
 
 
 class PackageTest(unittest.TestCase):
@@ -165,6 +170,89 @@ class HostedReadinessTest(unittest.TestCase):
             self.assertEqual(self.entry("real"), (2, "ORIGINAL_PAIR=NOT_RUN CURSOR=opening"))
         self.assertEqual(list(self.base.glob("urgal-opening-*")), [])
         self.assertEqual(self.fetch.call_args.args[-1], str(self.venv))
+
+    def generated_zip(self, member="fixture/SR.exe"):
+        artifact = io.BytesIO()
+        with zipfile.ZipFile(artifact, "w") as archive:
+            archive.writestr(member, b"generated inert fixture payload")
+        return artifact.getvalue()
+
+    def source_case(self, result, cursor, blob=None, pin=None, runtime=False, **env):
+        # Run the real Python wrapper without launching any actual child.
+        self.fetch.side_effect = REAL_FETCH
+        self.unpack.side_effect = REAL_UNPACK
+        if blob is not None:
+            self.expected["original_zip_sha256"] = pin or hashlib.sha256(blob).hexdigest()
+        steps = []
+
+        def child(argv, **kw):
+            if argv[1] == "-I":
+                steps.append("fetch")
+                self.assertEqual(argv[0], str(self.venv))
+                self.assertEqual(kw["timeout"], 360)
+                self.assertEqual(kw["stderr"], subprocess.DEVNULL)
+                self.assertEqual(kw["stdout"], subprocess.DEVNULL)
+                self.assertNotIn("SR_OPENING_DRIVE_FILE_ID", kw["env"])
+                self.assertEqual(kw["env"]["PRIVATE_DRIVE_FILE_ID"], self.env["SR_OPENING_DRIVE_FILE_ID"])
+                if isinstance(result, BaseException):
+                    raise result
+                if blob is not None:
+                    Path(argv[-1]).write_bytes(blob)
+                return Mock(returncode=result)
+            steps.append("worker")
+            self.assertEqual(kw["cwd"], h.ROOT)
+            self.assertNotIn("PRIVATE_DRIVE_FILE_ID", kw["env"])
+            self.assertNotIn("SR_OPENING_DRIVE_FILE_ID", kw["env"])
+            run = Path(argv[-2])
+            self.assertEqual((run/"game"/"SR.exe").read_bytes(), b"generated inert fixture payload")
+            (run/"report.json").write_bytes(b'{"status":"NOT_RUN","first":"driver_startup"}')
+            return Mock(returncode=2)
+
+        with patch.object(h.subprocess, "run", side_effect=child):
+            self.assertEqual(self.entry("real", **env), (2, f"ORIGINAL_PAIR=NOT_RUN CURSOR={cursor}"))
+        self.assertEqual(steps, [] if cursor == "source_locator_invalid" else
+                         ["fetch", "worker"] if runtime else ["fetch"])
+        self.assertEqual(list(self.base.glob("urgal-opening-*")), [])
+
+    def test_source_child_exit_timeout_and_locator_are_distinct_and_fixed(self):
+        detail = "untrusted downloader details must not escape"
+        for outcome, cursor in (
+            (1, "source_download_unavailable"),
+            (OSError(detail), "source_download_unavailable"),
+            (subprocess.TimeoutExpired(detail, 360, output=detail, stderr=detail),
+             "source_download_timeout"),
+            (0, "source_archive_unreadable"),
+        ):
+            with self.subTest(cursor=cursor):
+                self.source_case(outcome, cursor)
+        self.source_case(0, "source_locator_invalid", SR_OPENING_DRIVE_FILE_ID="bad/value")
+
+    def test_source_archive_pin_precedes_shape_and_valid_zip_reaches_only_worker(self):
+        valid = self.generated_zip()
+        pin = hashlib.sha256(valid).hexdigest()
+        for raw, pin, cursor in (
+            (valid, "2"*64, "source_pin_mismatch"),
+            (valid[:-16], pin, "source_pin_mismatch"),
+            (b"generated non-ZIP", "2"*64, "source_pin_mismatch"),
+            (b"generated non-ZIP", None, "source_archive_shape"),
+            (self.generated_zip("one/two/SR.exe"), None, "source_archive_shape"),
+            (self.generated_zip("../SR.exe"), None, "source_archive_shape"),
+        ):
+            with self.subTest(cursor=cursor, pin=pin):
+                self.source_case(0, cursor, raw, pin=pin)
+        self.source_case(0, "driver_startup", valid, runtime=True)
+
+    def test_source_archive_limit_precedes_unpack_and_corrupt_member_is_extract_failure(self):
+        valid = self.generated_zip()
+        with patch.object(h, "MAX_ZIP", len(valid)-1):
+            self.source_case(0, "source_archive_limit", valid)
+        with patch.object(h, "MAX_TOTAL", 4):
+            self.source_case(0, "source_archive_limit", valid)
+        corrupt = valid.replace(b"generated inert fixture payload", b"generated inert fixture PAYLOAD")
+        self.assertNotEqual(corrupt, valid)
+        self.source_case(0, "source_extract_failed", corrupt)
+        with patch.object(h.shutil, "copyfileobj", side_effect=OSError("generated output write failure")):
+            self.source_case(0, "source_extract_failed", valid)
 
     def roles(self, mode, report, rc=0):
         calls = []
