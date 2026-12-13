@@ -106,13 +106,16 @@ const MUSIC_POP_BIG_Y := 408
 const MUSIC_POP_SMALL_XS: PackedInt32Array = [24, 35, 46, 57, 68, 79, 90, 101, 112, 123]
 const MUSIC_POP_SMALL_Y := 442
 
-# SongAlphabet.png (270x69 = 10x3 QWERTY grid, each tile 27x23)
-const MUSIC_QWERTY_ROWS: PackedStringArray = ["qwertyuiop", "asdfghjkl;", "zxcvbnm,./"]
+# SR.exe 43E66C, ASCII table 57DC24. Atlas order is NOT keyboard order.
+# The punctuation tiles show shifted symbols; the chart also accepts unshifted ASCII.
+const MUSIC_QWERTY_ROWS: PackedStringArray = ["asdfjkl;gh", "qweruiopty", "zxcvm,./bn"]
 const MUSIC_ALPHABET_TILE_W := 27
 const MUSIC_ALPHABET_TILE_H := 23
 const MUSIC_NOTE_TILE_W := 27
-const MUSIC_NOTE_TILE_H := 33
-const MUSIC_STAFF_ROW_YS: PackedInt32Array = [342, 382, 422]
+const MUSIC_NOTE_TILE_H := 66
+# 4416D9 / 441761: pitch and note pattern depend on the alphabet column only.
+const MUSIC_NOTE_Y: PackedInt32Array = [86, 75, 65, 54, 66, 55, 45, 34, 54, 66]
+const MUSIC_NOTE_PATTERN: PackedInt32Array = [0, 1, 2, 3, 8, 7, 6, 5, 3, 8]
 
 # --- 17 Original Rule-Wipe Masks (script_engine.c:4757-4853) ---
 const FADE_MASKS: PackedStringArray = [
@@ -144,7 +147,12 @@ static func get_fade_mask_path(transition_id: int) -> String:
 
 static func get_qwerty_tile(key_char: String) -> Vector2i:
 	## Maps a Musicu note key ('q'..'/', ';', etc.) to (col, row) inside SongAlphabet.png (10x3).
+	if key_char.length() != 1:
+		return Vector2i(-1, -1)
 	var ch := key_char.to_lower()
+	var shifted := "+<>?".find(ch)
+	if shifted >= 0:
+		ch = ";,./"[shifted]
 	for r in range(MUSIC_QWERTY_ROWS.size()):
 		var c := MUSIC_QWERTY_ROWS[r].find(ch)
 		if c >= 0:

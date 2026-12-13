@@ -15,6 +15,9 @@ var _track: AudioStreamWAV
 var _eof := false
 var _stopped := false
 var _path := ""
+const SongWait := preload("res://engines/kogado_hy/profiles/sr_song_wait.gd")
+var _wait: SongWait
+var _prepare := preload("res://engines/kogado_hy/hy_song_prepare.gd").new()
 
 
 func _init(player: KogadoHyMainPlayer) -> void:
@@ -23,6 +26,8 @@ func _init(player: KogadoHyMainPlayer) -> void:
 
 func retire() -> void:
 	_request += 1
+	_prepare.cancel()
+	_wait = null
 	if is_instance_valid(_source) and _source.finished.is_connected(_finished):
 		_source.finished.disconnect(_finished)
 	if (pending or _source != null) and _generation == host.audio_mgr._async_generation:
@@ -37,6 +42,8 @@ func retire() -> void:
 
 
 func begin(code: String, story: bool) -> bool:
+	var retained := _wait
+	var free_play := not story and (host.app_state == State.SONG_SELECT or retained != null)
 	retire()
 	var audio := host.audio_mgr
 	audio.stop_bgm() # invalidate any in-flight decode and stop the previous scene's timebase
@@ -46,6 +53,19 @@ func begin(code: String, story: bool) -> bool:
 	host.musicu_anim_tick = 0
 	host.musicu_keysounds_loaded = 0
 	host.app_state = State.MUSICU
+	if free_play and host.engine.codec != null and host.is_inside_tree():
+		_wait = retained
+		if _wait == null:
+			_wait = SongWait.new()
+			_wait.capture(host.surface_renderer)
+		_wait.ticks = 0.0
+		host.engine.musicu.reset_play_state()
+		_path = host.engine.game_dir.path_join("Song").path_join(code).path_join("song.adp")
+		pending = true
+		_generation = audio._async_generation
+		draw_status()
+		_prepare.enqueue(host, host.engine.game_dir, code, audio._stream_cache.get(_path + "|0|-1"), _prepared.bind(_request))
+		return true
 	if code.is_empty() or not host.engine.load_song(code):
 		_fail("Chart unavailable")
 		return false
@@ -63,6 +83,26 @@ func begin(code: String, story: bool) -> bool:
 	return error.is_empty()
 
 
+func _prepared(result: Dictionary, request: int) -> void:
+	if request != _request or not pending or host.app_state != State.MUSICU:
+		return
+	var audio := host.audio_mgr
+	if _generation != audio._async_generation:
+		_fail("Audio request interrupted")
+		return
+	if result.has("error"):
+		_fail(result.error)
+		return
+	host.engine.musicu = result.chart
+	host.musicu_renderer.song_bg_surface = result.visual.song_bg_surface
+	host.musicu_renderer.song_title_surface = result.visual.song_title_surface
+	host.musicu_keysounds_loaded = result.count
+	audio._keysound_cache = result.keys
+	audio._cache_put(_path + "|0|-1", result.wav)
+	_generation = -1
+	_ready(audio.play_bgm_file(_path, false), request)
+
+
 func _ready(wav: AudioStreamWAV, request: int) -> void:
 	if request != _request or not pending or host.app_state != State.MUSICU:
 		return
@@ -72,6 +112,7 @@ func _ready(wav: AudioStreamWAV, request: int) -> void:
 		_fail("Audio did not start")
 		return
 	pending = false
+	_wait = null
 	_generation = audio._async_generation
 	_source = audio.bgm_player
 	_track = wav
@@ -95,7 +136,9 @@ func can_judge() -> bool:
 
 
 func _fail(reason: String) -> void:
+	var retained := _wait
 	retire()
+	_wait = retained
 	error = reason
 	if host.engine.musicu != null:
 		host.engine.musicu.is_playing = false
@@ -104,6 +147,9 @@ func _fail(reason: String) -> void:
 
 func draw_status() -> void:
 	var dst := host.framebuffer.surface
+	if _wait != null and _wait.paint(dst) and pending:
+		host.framebuffer.present()
+		return
 	dst.fill_rect(Rect2i(56, 191, 528, 98), Color(0.06, 0.08, 0.16))
 	var msg := "Loading audio..."
 	if not error.is_empty():
@@ -128,6 +174,8 @@ func recover(retry: bool) -> void:
 
 func tick(delta: float) -> bool:
 	if pending:
+		if _wait != null and _wait.advance(delta):
+			draw_status()
 		if _generation != host.audio_mgr._async_generation:
 			_fail("Audio request interrupted")
 		return false
