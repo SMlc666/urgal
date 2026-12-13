@@ -14,6 +14,8 @@ var _load: Callable
 var _wait_ticks: Array[float] = [0.0, 0.0]
 var _calendar_slides := {}
 var _calendar_fraction := 0.0
+var _separator_phase := 0
+var _separator_fraction := 0.0
 var _tone_codec: Object
 var _tone_input := PackedByteArray()
 var _tone_result: Image
@@ -160,6 +162,24 @@ func tick_calendar(delta: float, skip: bool) -> bool:
 	return true
 
 
+func tick_time_separator(delta: float) -> bool:
+	# 4195A0 derives 30 AVG ticks/sec; 435A86 passes that positive delta
+	# to 4329B0. 432BE4..432C23 toggles TimeSep alone at ticks 15 and 30.
+	# This phase is neither narrative time nor the calendar slide lifetime.
+	var was_visible := time_separator_visible()
+	_separator_fraction += maxf(0.0, delta) * 30.0
+	var ticks := floori(_separator_fraction + 0.000001)
+	if ticks == 0:
+		return false
+	_separator_fraction -= ticks
+	_separator_phase = (_separator_phase + ticks) % 30
+	return was_visible != time_separator_visible() and tree.visible("TimeWin")
+
+
+func time_separator_visible() -> bool:
+	return _separator_phase < 15
+
+
 func _position_calendar(id: String, enabled: bool) -> void:
 	# Four diagonal steps, mirrored at the right edge.
 	var level := int(_calendar_slides[id].level) if _calendar_slides.has(id) else (4 if enabled else 0)
@@ -193,7 +213,8 @@ func draw_calendar(dst: UrgalSurface, state: Dictionary) -> void:
 		_paint("Hour2", dst, hour % 10)
 		_paint("Min1", dst, int(minute / 10) % 10)
 		_paint("Min2", dst, minute % 10)
-		_paint("TimeSep", dst)
+		if bool(state.get("time_separator_visible", true)):
+			_paint("TimeSep", dst)
 
 
 func draw_place(dst: UrgalSurface, asset: String, tick: int) -> void:
