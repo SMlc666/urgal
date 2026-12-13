@@ -133,7 +133,7 @@ func route(event: InputEvent) -> void:
 					player._performance.recover(ke.keycode != KEY_ESCAPE)
 				return
 			if ke.keycode == KEY_ESCAPE:
-				player.finish_musicu_session(true)
+				player._performance.request_finish(true)
 				return
 			var ch := _keycode_to_musicu_char(ke)
 			# Sample the current track at key dispatch, not the last paint.
@@ -549,8 +549,7 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 			player._render_current_state()
 		return
 	if player.app_state == AppState.OPENING:
-		if not player.opening_mpeg_active:
-			player.extra_ui_renderer.render_opening_frame(player.opening_elapsed, player.opening_duration)
+		return # Decoder or fallback clock owns presentation.
 	elif player.app_state == AppState.ENDING:
 		player.extra_ui_renderer.render_ending_frame(player.ending_elapsed, player.ending_duration)
 	elif player.app_state == AppState.TITLE:

@@ -17,7 +17,7 @@ var save_layout := SaveLayout.new()
 const ConfigBinding := preload("res://engines/kogado_hy/hy_config_binding.gd")
 var config_layout := ConfigBinding.new()
 var surface_renderer: HySurfaceRenderer = null
-var _menu_dim_overlay: UrgalSurface = null
+var _map_menu_dim_overlay: UrgalSurface = null
 var _backlog_dim_overlay: UrgalSurface = null
 
 
@@ -35,14 +35,16 @@ func set_subwin_form(form: Dictionary) -> void:
 	backlog.set_form(form)
 
 
-func render_menu_win() -> bool:
+func render_menu_win(over_map := false) -> bool:
 	if surface_renderer == null or surface_renderer.framebuffer == null:
 		return false
 	var dst := surface_renderer.framebuffer.surface
-	# Retain the port's existing backdrop; native dimming has not been verified.
-	if _menu_dim_overlay == null:
-		_menu_dim_overlay = UrgalSurface.new(HyOriginalLayout.SCREEN_W, HyOriginalLayout.SCREEN_H, Color(0.0, 0.0, 0.0, 0.35))
-	dst.blit_alpha(_menu_dim_overlay, Rect2i(0, 0, HyOriginalLayout.SCREEN_W, HyOriginalLayout.SCREEN_H), Vector2i.ZERO)
+	# AVG MenuWin slides its buttons over the paused scene without darkening
+	# it again. Preserve the separate map treatment pending a map witness.
+	if over_map:
+		if _map_menu_dim_overlay == null:
+			_map_menu_dim_overlay = UrgalSurface.new(HyOriginalLayout.SCREEN_W, HyOriginalLayout.SCREEN_H, Color(0.0, 0.0, 0.0, 0.35))
+		dst.blit_alpha(_map_menu_dim_overlay, Rect2i(0, 0, HyOriginalLayout.SCREEN_W, HyOriginalLayout.SCREEN_H), Vector2i.ZERO)
 	menu_win.paint(dst, surface_renderer.load_surface)
 	surface_renderer.framebuffer.present()
 	return true

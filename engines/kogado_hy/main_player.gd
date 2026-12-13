@@ -38,6 +38,7 @@ var app_state: int = AppState.TITLE:
 		_page_wipe.cancel()
 		if app_state != value:
 			_avg_modal_base = null
+			_presented_avg = {}
 			_forms.leave_screen(value != AppState.LOAD_MENU)
 			if app_state == AppState.LOAD_MENU:
 				_load_backdrop = null
@@ -88,6 +89,7 @@ var _wait_fraction_ms := 0.0
 var avg_current_script: String = "scr0001"
 var avg_dirty: bool = true
 var _avg_modal_base: Image
+var _presented_avg := {}
 var avg_menu_open: bool = false:
 	set(value):
 		if value != avg_menu_open:
@@ -332,8 +334,10 @@ func start_opening() -> void:
 			var sr: int = int(dec.call("get_sample_rate"))
 			audio_mgr.start_video_audio_stream(sr if sr > 0 else 44100)
 			apply_config()
-			_step_opening_mpeg_frame()
-			return
+			if _step_opening_mpeg_frame():
+				return
+			# A readable container need not contain a usable first picture.
+			stop_opening_mpeg()
 	opening_duration = 4.0
 	_render_current_state()
 
@@ -841,7 +845,7 @@ func _process(delta: float) -> void:
 			musicu_anim_tick += 1
 		musicu_renderer.render_musicu_frame(engine.musicu, musicu_anim_tick)
 		if engine.musicu.is_finished:
-			finish_musicu_session(false)
+			_performance.request_finish(false)
 		return
 
 	if app_state == AppState.SONG_SELECT:
@@ -1081,7 +1085,13 @@ func _render_game_exit() -> void:
 # Publish only after the overlay has been composed.
 func _paint_modal_backdrop() -> void:
 	if _avg_modal_base == null:
-		if surface_renderer.render_avg_frame(build_avg_render_state(), false):
+		var state := build_avg_render_state()
+		# Only the immediately preceding uncaptured AVG presentation can
+		# already be the neutral MenuWin base. Never borrow another modal.
+		var current := app_state == AppState.AVG and avg_menu_open and not avg_dirty \
+			and _presented_avg == state
+		_presented_avg = {}
+		if current or surface_renderer.render_avg_frame(state, false):
 			_avg_modal_base = framebuffer.surface.image.duplicate()
 	else:
 		framebuffer.surface.image.blit_rect(_avg_modal_base, Rect2i(Vector2i.ZERO, _avg_modal_base.get_size()), Vector2i.ZERO)
@@ -1100,7 +1110,11 @@ func _render_current_state() -> void:
 			_paint_modal_backdrop()
 			system_ui_renderer.render_menu_win()
 		else:
-			surface_renderer.render_avg_frame(build_avg_render_state())
+			var state := build_avg_render_state()
+			_presented_avg = {}
+			if surface_renderer.render_avg_frame(state) and not surface_renderer.avg_has_capture():
+				# Character and choice arrays are mutable VM state.
+				_presented_avg = state.duplicate(true)
 		avg_dirty = false
 	elif app_state == AppState.MUSICU:
 		if _performance.pending or not _performance.error.is_empty():
@@ -1120,7 +1134,7 @@ func _render_current_state() -> void:
 		if app_state == AppState.MAP_EXIT:
 			_render_game_exit()
 		elif avg_menu_open:
-			system_ui_renderer.render_menu_win()
+			system_ui_renderer.render_menu_win(true)
 	elif app_state == AppState.SONG_SELECT:
 		extra_ui_renderer.render_song_select(engine.game_dir, engine.codec, selected_song_code(),
 			song_sel_hovered, _forms._song_select_ticks, extra_ui_renderer.captured_song_select())
@@ -1128,6 +1142,10 @@ func _render_current_state() -> void:
 		extra_ui_renderer.render_album(album_page, album_hovered_slot, album_viewing_cg, system_data.get_good_end_count(), system_data.get_bad_end_count(), system_data.unlocked_cgs, album_viewing_variant)
 	elif app_state == AppState.MUSIC_MODE:
 		extra_ui_renderer.render_music_sel(music_sel_track, music_sel_playing, music_sel_repeat_one, music_sel_repeat_all, music_sel_elapsed, music_sel_hovered, String(extra_ui_renderer.captured_music_sel().get("id", "")))
+	elif app_state == AppState.OPENING:
+		if not opening_mpeg_active:
+			# Present the first visible Hy tick immediately, without advancing the timeout.
+			extra_ui_renderer.render_opening_frame(maxf(opening_elapsed, 1.0 / 30.0), opening_duration)
 	elif app_state == AppState.ENDING:
 		extra_ui_renderer.render_ending_frame(ending_elapsed, ending_duration)
 

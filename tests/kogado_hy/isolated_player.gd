@@ -27,3 +27,34 @@ static func advance_a01_intro(player: KogadoHyMainPlayer) -> bool:
 			return false
 		player._process(0.001)
 	return vm.pc == 0x84 and vm.revealing_text and vm.novel_mode and vm.dialogue_log.size() == 1
+
+
+## Hosted a01 stops at the opening movie even during automated script runs.
+## Require a decoded frame and a blocked VM, then skip via ordinary user input.
+static func skip_a01_movie(player: KogadoHyMainPlayer) -> bool:
+	var vm := player.engine.vm
+	var movie_pc := vm.pc
+	if vm.script_id != 1 or movie_pc != 2472 or vm.waiting_media != SR01ScriptVM.Media.OPENING \
+			or player.app_state != player.AppState.OPENING or not player.opening_mpeg_active \
+			or player.opening_frames_decoded < 1 or vm.run_steps(1, true) != 0 or vm.pc != movie_pc:
+		return false
+	var click := InputEventMouseButton.new()
+	click.position = player.framebuffer.get_global_rect().get_center()
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.pressed = true
+	player.get_viewport().push_input(click, true)
+	var resumed := vm.pc
+	click.pressed = false
+	player.get_viewport().push_input(click, true)
+	return player.app_state == player.AppState.AVG and player.engine.vm == vm \
+		and vm.waiting_media == SR01ScriptVM.Media.NONE and not player.opening_mpeg_active \
+		and resumed > movie_pc and vm.pc == resumed and vm.wait_timer_ms == 2000
+
+
+## VM-only traces have no movie host. Only the first instruction needs
+## analysis-mode advancement. Resume strict stepping up to the authored wait.
+static func advance_unhosted_a01_movie(vm: SR01ScriptVM) -> bool:
+	return vm.script_id == 1 and vm.pc == 2472 and vm.waiting_media == SR01ScriptVM.Media.OPENING \
+		and not vm.step() and vm.pc == 2472 and vm.run_steps(1, true, false) == 1 \
+		and vm.waiting_media == SR01ScriptVM.Media.NONE and vm.run_steps(16, false, false) == 9 \
+		and vm.pc == 2508 and vm.wait_timer_ms == 2000
