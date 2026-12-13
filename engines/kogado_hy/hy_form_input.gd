@@ -69,10 +69,10 @@ func _cancel_owner(clear_hover: bool = false) -> bool:
 	return false
 
 
-func leave_screen() -> void:
+func leave_screen(present_cursor_restore: bool = true) -> void:
 	_cancel_owner(true)
 	if player.app_state == AppState.TITLE:
-		_hide_title_cursor()
+		_hide_title_cursor(present_cursor_restore)
 
 
 func reset_game_exit() -> void:
@@ -297,6 +297,10 @@ func _title_button(pos: Vector2i, down: bool) -> void:
 	else:
 		action = renderer.release_title(pos, modal)
 		player.title_hovered = renderer.hit_test_title(pos, modal)
+	if action == "load":
+		# The modal compositing pass owns the release frame.
+		commands.title(action)
+		return
 	renderer.render_title_screen(player.title_hovered, player.title_pressed, modal)
 	_move_title_cursor(pos)
 	if not action.is_empty():
@@ -336,13 +340,13 @@ func window_event(what: int) -> void:
 	_hide_title_cursor()
 
 
-func _hide_title_cursor() -> void:
+func _hide_title_cursor(present: bool = true) -> void:
 	if _owns_title_mouse_mode:
 		if Input.mouse_mode == Input.MOUSE_MODE_HIDDEN:
 			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		_owns_title_mouse_mode = false
 	if player.surface_renderer != null:
-		player.surface_renderer.move_title_cursor(Vector2i(-1, -1))
+		player.surface_renderer.move_title_cursor(Vector2i(-1, -1), present)
 
 
 func _move_title_cursor(pos: Vector2i) -> void:

@@ -233,7 +233,7 @@ func _blit_title_alpha(art: Image, src: Rect2i, pos: Vector2i) -> void:
 
 # The game saves the covered pixels before drawing the cursor, then restores
 # them before reusing the backbuffer. Keep the presented frame capturable.
-func move_title_cursor(pos: Vector2i) -> bool:
+func move_title_cursor(pos: Vector2i, present: bool = true) -> bool:
 	if _title_cursor_pos == pos:
 		return _title_under_cursor != null
 	if _title_under_cursor != null:
@@ -244,7 +244,8 @@ func move_title_cursor(pos: Vector2i) -> bool:
 		return false
 	_title_cursor_pos = pos
 	_draw_title_cursor()
-	framebuffer.present()
+	if present:
+		framebuffer.present()
 	return _title_under_cursor != null
 
 
@@ -263,12 +264,16 @@ func _draw_title_cursor() -> void:
 	_blit_title_alpha(art.image, Rect2i(Vector2i.ZERO, size), _title_cursor_pos)
 
 
-func render_title_screen(hovered_id: String = "", pressed_id: String = "", modal: String = "") -> bool:
+# Compose without uploading a cursor or a transient intermediate title.
+func paint_title_base(hovered_id: String = "", pressed_id: String = "") -> bool:
 	if framebuffer == null or framebuffer.surface == null:
 		return false
 	clear()
-	if not _title_layer("").draw(framebuffer.surface, load_surface,
-			hovered_id if modal.is_empty() else "", pressed_id if modal.is_empty() else ""):
+	return _title_layer("").draw(framebuffer.surface, load_surface, hovered_id, pressed_id)
+
+
+func render_title_screen(hovered_id: String = "", pressed_id: String = "", modal: String = "") -> bool:
+	if not paint_title_base(hovered_id if modal.is_empty() else "", pressed_id if modal.is_empty() else ""):
 		return false
 	if modal in ["side", "exit"]:
 		_title_layer(modal).draw(framebuffer.surface, load_surface, hovered_id, pressed_id)
