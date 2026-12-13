@@ -26,6 +26,11 @@ func title_wait_page() -> WaitPage:
 	return null
 
 
+# An empty path keeps titles without a profile-assigned menu soundtrack silent.
+func title_bgm_path(_game_dir: String) -> String:
+	return ""
+
+
 # An empty rule keeps the existing direct title return. A concrete
 # profile may opt in to the supervisor Wait0 -> authored rule lifecycle.
 func title_return_rule() -> String:
