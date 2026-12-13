@@ -34,6 +34,7 @@ jobs:
           /usr/bin/python3 -m unittest discover -s tests -p test_compare_checkpoints.py
           /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_option_pair.py -v
           /usr/bin/python3 -B tests/test_hy_opening_stages.py
+          /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_modal_pair.py -v
           timeout --kill-after=3s 45s xvfb-run -a --server-args="-screen 0 640x480x24 -nolisten tcp" \
             /usr/bin/python3 -B tools/sr_runtime_observer/option_window_smoke.py
           /usr/bin/python3 -B apps/entis/godot_port/tests/compare_render_pixels_test.py
