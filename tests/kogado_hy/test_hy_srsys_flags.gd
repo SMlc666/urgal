@@ -79,6 +79,21 @@ func _initialize() -> void:
 	_check(player.system_data.save_to_sandbox(codec, sandbox) == OK and data.load_from_sandbox(codec, sandbox)
 		and data.sys_global_flags == {0x3C: true} and data.get_good_end_count() == 1 and data.get_bad_end_count() == 0,
 		"script write survives cold load with only the authored Good End bit")
+	# The independent fixture intentionally has NO default song byte. Exercise
+	# the real 0x90 dispatcher and decode the raw record without parse_srsys.
+	_check(player.system_data.unlocked_bgm.is_empty(), "explicit zero song mask overrides fresh default")
+	for id in [0, 7, 20, 21]:
+		vm.code.append_array(PackedByteArray([0x90, 0]))
+		vm.stack.assign([id])
+		_check(vm.step() and vm.stack.is_empty(), "0x90 consumed %d" % id)
+	var saved := sandbox.read_bytes("SRSys.sav")
+	var raw: PackedByteArray = codec.call("range_decode", saved.slice(8), saved.decode_u32(4))
+	_check(raw.size() >= 0x3470, "0x90 persisted native record")
+	if raw.size() >= 0x3470:
+		for offset in range(0x3458, 0x346E):
+			_check(raw[offset] == int(offset in [0x345F, 0x346C]), "0x90 slot at %04X" % offset)
+	_check(data.load_from_sandbox(codec, sandbox) and data.unlocked_bgm == [7, 20]
+		and data.sys_global_flags == {0x3C: true}, "0x90 and route flags survive independently")
 	var game := OS.get_environment("URGAL_SR_DIR")
 	if game.is_empty():
 		game = OS.get_environment("KOGADO_SR_DIR")

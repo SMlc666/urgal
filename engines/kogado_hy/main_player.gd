@@ -37,9 +37,12 @@ var app_state: int = AppState.TITLE:
 	set(value):
 		_page_wipe.cancel()
 		if app_state != value:
+			_avg_modal_base = null
 			_forms.leave_screen(value != AppState.LOAD_MENU)
 			if app_state == AppState.LOAD_MENU:
 				_load_backdrop = null
+			if app_state == AppState.MUSICU:
+				_performance.retire()
 		app_state = value
 var title_modal: String = "": # "", "side", "exit"
 	set(value):
@@ -60,17 +63,22 @@ var avg_auto_mode: bool = false:
 	set(value):
 		if value and not avg_auto_mode:
 			_auto_selected_at = avg_anim_tick
+			avg_skip_mode = false
 		avg_auto_mode = value
 var avg_skip_mode: bool = false:
 	set(value):
 		if value and not avg_skip_mode:
 			_skip_selected_at = avg_anim_tick
+			avg_auto_mode = false
 		avg_skip_mode = value
 var avg_hovered_btn: String = ""
 var avg_selected_choice: int = 0
 var avg_visible_chars: float = 0.0
 var avg_anim_accum: float = 0.0
 var avg_anim_tick: int = 0
+# Native AVG dispatch (436944) advances the place animation at 30 Hz.
+const PLACE_TICKS_PER_SEC := 30.0
+var _place_tick_fraction := 0.0
 var avg_place_tick := -1
 var avg_auto_accum: float = 0.0
 var avg_skip_accum: float = 0.0
@@ -79,13 +87,19 @@ var _budget_resume_id := 0
 var _wait_fraction_ms := 0.0
 var avg_current_script: String = "scr0001"
 var avg_dirty: bool = true
-var avg_menu_open: bool = false
+var _avg_modal_base: Image
+var avg_menu_open: bool = false:
+	set(value):
+		if value != avg_menu_open:
+			_avg_modal_base = null
+		avg_menu_open = value
 var avg_rain_time: float = 0.0
 var avg_transition_duration: float = 0.35
 var avg_transition_elapsed: float = 0.35
 var _last_committed_stage_state: Dictionary = {"bg_id": -2, "chars": [-1, -1, -1]}
 
 # Musicu real-time rhythm state (Slice B)
+var _performance := preload("res://engines/kogado_hy/hy_rhythm_playback.gd").new(self)
 var musicu_song_code: String = ""
 var musicu_return_to_avg: bool = false
 var musicu_anim_accum: float = 0.0
@@ -119,6 +133,7 @@ var _map_owner_id := 0 # Writer: only a live MAP dispatch or validated port chec
 var _map_menu_owner_id := 0 # Presentation: may also be a validated bare native import.
 var _map_preview := HyExtraUiRenderer.MapPreview.new()
 var _map_tick_accum := 0.0
+var song_sel_codes := PackedStringArray()
 var song_sel_index: int = 0
 var song_sel_hovered: String = ""
 var album_page: int = 0
@@ -149,6 +164,7 @@ var opening_simd_target: String = ""
 var ending_elapsed: float = 0.0
 var ending_duration: float = 90.0
 var ending_id: int = 0
+var _media_owner_id := 0
 
 const SKIP_ADVANCE_DELAY := 0.06
 
@@ -213,13 +229,14 @@ func apply_config() -> void:
 	if audio_mgr.video_player != null:
 		audio_mgr.video_player.volume_db = linear_to_db(maxf(0.0001, float(config_state.bgm_vol) / 100.0))
 	for kp in audio_mgr.keysound_pool:
-		kp.volume_db = linear_to_db(maxf(0.0001, float(config_state.key_vol) / 100.0))
+		kp.volume_db = audio_mgr._native_gain_db(config_state.key_vol)
 
 
 func _apply_vm_channel_gains() -> void:
 	var vm := engine.vm
 	# User sliders and script gain are separate; changing one must retain the other.
 	audio_mgr.set_bgm_gain(config_state.bgm_vol, vm.bgm_volume_pct if vm else 100)
+	_performance.apply_mix()
 	# SR.exe 41D058/41D06C stores GameForm+4C8 as VolumeRear. Source Z,
 	# not the channel name, selects it. Environment shares SE's front master.
 	var rear := config_state.rear_vol
@@ -321,13 +338,21 @@ func start_opening() -> void:
 	_render_current_state()
 
 
-func start_ending(p_ending_id: int = 0, bgm_track: int = 31) -> void:
-	ending_id = clampi(p_ending_id, 0, 7)
+func start_ending(p_ending_id: int = 0, bgm_track: int = -1) -> void:
+	# Reject invalid variants. Scripted playback chooses the configured
+	# BGM track for the selected ending.
+	const TRACKS := [26, 27, 28, 30]
+	if p_ending_id < 0 or p_ending_id >= TRACKS.size():
+		push_error("[HyPlayer] Invalid credits variant %d" % p_ending_id)
+		return
+	if bgm_track < 0:
+		bgm_track = TRACKS[p_ending_id]
+	ending_id = p_ending_id
 	ending_elapsed = 0.0
-	extra_ui_renderer.ending_timeline.reset()
+	extra_ui_renderer.ending_timeline.reset(ending_id)
 	app_state = AppState.ENDING
 	var bgm_path := engine.game_dir + ("/BGM/Track%02d.bgm" % bgm_track)
-	if FileAccess.file_exists(bgm_path):
+	if bgm_track > 0 and FileAccess.file_exists(bgm_path):
 		audio_mgr.play_bgm_file_async(bgm_path, false)
 		var dur := audio_mgr.get_bgm_duration_sec()
 		ending_duration = dur if dur > 10.0 else 90.0
@@ -336,15 +361,39 @@ func start_ending(p_ending_id: int = 0, bgm_track: int = 31) -> void:
 	_render_current_state()
 
 
+func finish_opening() -> void:
+	if app_state != AppState.OPENING:
+		return
+	stop_opening_mpeg()
+	_finish_media(SR01ScriptVM.Media.OPENING)
+
+
 func finish_ending() -> void:
+	if app_state != AppState.ENDING:
+		return
 	audio_mgr.stop_all()
-	# 426C50 -> 43715C requests credits, not a route ID. The script owns
-	# its global bits through 0x22; playing/skipping credits grants none.
-	system_data.save_to_sandbox(engine.codec, saves)
-	enter_title()
+	# The 0x7A operand selects the presentation, not an Album bit.
+	_finish_media(SR01ScriptVM.Media.ENDING)
+
+
+func _finish_media(kind: SR01ScriptVM.Media) -> void:
+	# Scripted media returns to AVG. Standalone
+	# previews have no suspended script and still return to the title.
+	var vm := engine.vm
+	var owner := _media_owner_id
+	_media_owner_id = 0
+	if vm == null or vm.get_instance_id() != owner or vm.waiting_media != kind:
+		enter_title()
+		return
+	vm.waiting_media = SR01ScriptVM.Media.NONE
+	app_state = AppState.AVG
+	_step_vm_until_pause(256)
+	if app_state == AppState.AVG:
+		_render_current_state()
 
 
 func enter_title() -> void:
+	_media_owner_id = 0
 	stop_opening_mpeg()
 	if system_data.dirty and engine.codec != null:
 		system_data.save_to_sandbox(engine.codec, saves)
@@ -379,7 +428,8 @@ func start_new_game(scene_or_script: String = "") -> bool:
 	return _start_scene(scene_or_script, PackedStringArray())
 
 
-func _start_scene(scene_or_script: String, recovered_history: PackedStringArray) -> bool:
+func _start_scene(scene_or_script: String, recovered_history: PackedStringArray,
+		session_history := PackedStringArray()) -> bool:
 	var target := scene_or_script.strip_edges()
 	if target.is_empty() and engine.profile != null:
 		target = engine.profile.get_default_entry_scene()
@@ -388,9 +438,11 @@ func _start_scene(scene_or_script: String, recovered_history: PackedStringArray)
 		push_error("[HyPlayer] Failed to resolve/load scene '%s'" % target)
 		return false
 	engine.vm.native_history = recovered_history
+	engine.vm.session_history = session_history
 	audio_mgr.play_rain_pair(engine.vm.rain_audio_id) # reset_execution cleared the previous scene
 	_apply_vm_channel_gains()
 	avg_current_script = String(loaded.get("script_file", target))
+	_place_tick_fraction = 0.0
 	avg_place_tick = -1
 	app_state = AppState.AVG
 	avg_mes_visible = true
@@ -402,6 +454,7 @@ func _start_scene(scene_or_script: String, recovered_history: PackedStringArray)
 	avg_rain_time = 0.0
 	avg_transition_elapsed = avg_transition_duration
 	surface_renderer.set_transition_progress(1.0)
+	surface_renderer.reset_calendar()
 	_last_committed_stage_state = {"bg_id": -2, "chars": [-1, -1, -1]}
 	avg_dirty = true
 	_step_vm_until_pause(256)
@@ -435,6 +488,9 @@ func open_load_menu(from_state: int = AppState.TITLE) -> void:
 	refresh_save_slots_meta()
 	if from_state == AppState.MAP_SELECT:
 		_begin_map_slot_picker()
+	elif from_state == AppState.TITLE:
+		# SR Title Load opens unarmed, including after closing a selected row.
+		save_selected_slot = -1
 	elif not system_ui_renderer.save_layout.can_target(false, save_slots_meta, save_scroll_top, save_selected_slot):
 		save_selected_slot = -1
 	_forms.cancel_save_pointer()
@@ -465,7 +521,7 @@ func open_config_menu(from_state: int = AppState.TITLE) -> void:
 
 
 func _backlog_count() -> int:
-	return engine.vm.native_history.size() + engine.vm.dialogue_log.size() if engine.vm != null else 0
+	return engine.vm.native_history.size() + engine.vm.session_history.size() + engine.vm.dialogue_log.size() if engine.vm != null else 0
 
 
 func open_backlog() -> void:
@@ -499,14 +555,31 @@ func open_map_select() -> void:
 	_render_current_state()
 
 
-func open_song_select() -> void:
+func selected_song_code() -> String:
+	return song_sel_codes[song_sel_index] if song_sel_index >= 0 and song_sel_index < song_sel_codes.size() else ""
+
+
+func free_play_songs() -> PackedStringArray:
+	if engine.profile == null:
+		return PackedStringArray()
+	return engine.profile.free_play_songs(engine.game_dir, system_data.unlocked_bgm)
+
+
+func open_song_select(resume_code := "") -> bool:
 	_forms.clear_song_select_pointer()
+	song_sel_codes = free_play_songs()
+	song_sel_index = maxi(0, song_sel_codes.find(resume_code))
+	if song_sel_codes.is_empty():
+		enter_title()
+		return false
 	app_state = AppState.SONG_SELECT
 	_render_current_state()
+	return true
 
 
 func open_album_menu() -> void:
 	extra_ui_renderer.cancel_extra_presses()
+	extra_ui_renderer.album_wave.begin(true)
 	album_page = 0
 	album_hovered_slot = -1
 	album_viewing_cg = -1
@@ -612,46 +685,27 @@ func _finish_map_slot_picker() -> void:
 
 
 func _listed_slot_exists(slot: int) -> bool:
-	return slot >= 0 and slot < save_slots_meta.size() and bool(save_slots_meta[slot].get("exists", false))
+	return slot >= 0 and slot < save_slots_meta.size() and bool(save_slots_meta[slot].get("loadable", false))
 
 
 func refresh_save_slots_meta() -> void:
 	save_slots_meta.clear()
+	# One read/parse per distinct script per scan, never share live execution
+	# state or retain an image across a remount, profile change or actual Load.
+	var images := {}
+	var checked := {}
 	for i in range(HyOriginalLayout.SAVE_TOTAL_SLOTS):
-		var fname := "SR%02d.sav" % i
-		if saves.has_file(fname):
-			var raw := saves.read_bytes(fname)
-			var parsed := HySaveFormat.parse_slot(engine.codec, raw)
-			if bool(parsed.get("ok", false)):
-				parsed["exists"] = true
-				save_slots_meta.append(parsed)
-				continue
-		save_slots_meta.append({"exists": false})
+		var meta := {}
+		_prepare_slot(i, meta, images, checked)
+		save_slots_meta.append(meta)
 
 
 func start_musicu_session(song_code: String = "SR01", return_to_avg: bool = false) -> bool:
-	if not engine.load_song(song_code):
-		return false
-	var song_dir := engine.game_dir + "/Song/" + song_code
-	musicu_renderer.load_song_visuals(song_dir + "/Song.pak", engine.codec)
-	musicu_keysounds_loaded = audio_mgr.preload_keysounds_from_pak(song_dir + "/Key.pak", 64)
-
-	var adp_path := song_dir + "/song.adp"
-	if FileAccess.file_exists(adp_path):
-		audio_mgr.play_bgm_file_async(adp_path, false)
-
-	engine.musicu.start_session()
-	musicu_song_code = song_code
-	musicu_return_to_avg = return_to_avg
-	musicu_anim_accum = 0.0
-	musicu_anim_tick = 0
-	app_state = AppState.MUSICU
-	musicu_renderer.render_musicu_frame(engine.musicu, musicu_anim_tick)
-	return true
+	return _performance.begin(song_code, return_to_avg)
 
 
 func handle_musicu_key(key_char: String) -> Dictionary:
-	if app_state != AppState.MUSICU or engine.musicu == null:
+	if app_state != AppState.MUSICU or engine.musicu == null or not _performance.can_judge():
 		return {"matched": false}
 	var res := engine.musicu.handle_key_press(key_char)
 	if bool(res.get("matched", false)):
@@ -663,10 +717,12 @@ func handle_musicu_key(key_char: String) -> Dictionary:
 
 
 func finish_musicu_session(aborted: bool = false) -> Dictionary:
+	if app_state != AppState.MUSICU or not _performance.error.is_empty() or (_performance.pending and not aborted):
+		return {}
 	var summary := engine.musicu.get_summary() if engine.musicu != null else {}
 	summary["aborted"] = aborted
-	if not aborted and not musicu_song_code.is_empty():
-		if system_data.record_song_score(musicu_song_code, config_state.rank, int(summary.get("score", 0))):
+	if not aborted and not musicu_song_code.is_empty() and engine.musicu != null and not engine.musicu.full_auto:
+		if system_data.record_song_score(musicu_song_code, engine.musicu.performance_rank, int(summary.get("score", 0))):
 			system_data.save_to_sandbox(engine.codec, saves)
 	if engine.musicu != null:
 		engine.musicu.is_playing = false
@@ -683,12 +739,12 @@ func finish_musicu_session(aborted: bool = false) -> Dictionary:
 		_step_vm_until_pause(256)
 		_render_current_state()
 	else:
-		open_song_select()
+		open_song_select(musicu_song_code)
 	return summary
 
 
 static func _runnable(vm: SR01ScriptVM) -> bool:
-	return vm != null and not vm.halted and vm.pc >= 0 and vm.pc + 2 <= vm.code.size() \
+	return vm != null and not vm.halted and vm.waiting_media == SR01ScriptVM.Media.NONE and vm.pc >= 0 and vm.pc + 2 <= vm.code.size() \
 		and not vm.waiting_click and not vm.waiting_choice and not vm.waiting_rhythm \
 		and not vm.waiting_map and not vm.revealing_text and not vm.visibility_yield and vm.wait_timer_ms == 0
 
@@ -734,6 +790,10 @@ func _process(delta: float) -> void:
 	if _menu_owns_input():
 		_actions.tick_menu_win(delta)
 		return
+	if app_state == AppState.ALBUM_MENU:
+		if album_viewing_cg < 0 and extra_ui_renderer.album_wave.advance(delta):
+			_render_current_state()
+		return
 	if app_state == AppState.MAP_SELECT:
 		# Batch elapsed AVG ticks as a single native update (435AB6).
 		_map_tick_accum += delta * 30.0
@@ -752,13 +812,13 @@ func _process(delta: float) -> void:
 				opening_frame_accum -= opening_frame_interval
 				max_catchup -= 1
 				if not _step_opening_mpeg_frame():
-					enter_title()
+					finish_opening()
 					return
 			if opening_elapsed >= opening_duration:
-				enter_title()
+				finish_opening()
 		else:
 			if opening_elapsed >= opening_duration:
-				enter_title()
+				finish_opening()
 			else:
 				_render_current_state()
 		return
@@ -773,15 +833,8 @@ func _process(delta: float) -> void:
 		return
 
 	if app_state == AppState.MUSICU and engine.musicu != null:
-		if config_state.timing_mode == 0 and audio_mgr.bgm_player != null and audio_mgr.bgm_player.playing:
-			var audio_pos := audio_mgr.bgm_player.get_playback_position() + AudioServer.get_time_since_last_mix()
-			var cur_sec := float(engine.musicu.current_pcm_pos) / float(HyMusicuController.AUDIO_UNITS_PER_SEC)
-			if audio_pos > cur_sec:
-				engine.musicu.advance_clock(audio_pos - cur_sec)
-			else:
-				engine.musicu.advance_clock(delta)
-		else:
-			engine.musicu.advance_clock(delta)
+		if not _performance.tick(delta):
+			return
 		musicu_anim_accum += delta
 		if musicu_anim_accum >= 0.05:
 			musicu_anim_accum -= 0.05
@@ -805,26 +858,40 @@ func _process(delta: float) -> void:
 	if engine.vm == null:
 		return
 
-	if _skip_unprotected(): # 4359B8 only cuts voice and SE, not looping ENV.
+	var skipping := _skip_unprotected()
+	if skipping: # Only cut voice and SE, not looping ENV.
 		if audio_mgr.voice_player != null and audio_mgr.voice_player.playing:
 			audio_mgr.stop_voice()
 		if audio_mgr.se_player != null and audio_mgr.se_player.playing:
 			audio_mgr.stop_se()
+
+	# Never charge a new click wait for the frame that finished a reveal.
+	if engine.vm.waiting_click and avg_mes_visible and engine.vm.message_visible:
+		if surface_renderer.advance_wait(engine.vm.novel_mode, delta):
+			avg_dirty = true
 
 	if surface_renderer.is_transition_active():
 		avg_transition_elapsed += delta
 		surface_renderer.set_transition_progress(avg_transition_elapsed / maxf(0.05, avg_transition_duration))
 		avg_dirty = true
 
-	if engine.vm.rain_active:
+	if engine.vm.rain_active or _last_committed_stage_state.get("perspective_rain", false):
 		avg_rain_time += delta
 		avg_dirty = true
 
+	if surface_renderer.tick_calendar(delta, skipping):
+		avg_dirty = true
+
 	if avg_place_tick >= 0:
-		avg_place_tick += 1
+		var old_tick := avg_place_tick
+		_place_tick_fraction += delta * PLACE_TICKS_PER_SEC
+		var ticks := floori(_place_tick_fraction + 0.000001)
+		_place_tick_fraction -= ticks
+		avg_place_tick += ticks
 		if config_state.place_show == 0 or avg_place_tick >= HySurfaceRenderer.PLACE_HIDE_TICK:
 			avg_place_tick = -1
-		if avg_place_tick <= 8 or avg_place_tick > 70:
+			_place_tick_fraction = 0.0
+		if old_tick != avg_place_tick and (old_tick < 8 or avg_place_tick > 70 or avg_place_tick < 0):
 			avg_dirty = true
 
 	# A timer or a budget boundary resumes exactly one bounded dispatch.
@@ -860,7 +927,7 @@ func _process(delta: float) -> void:
 	if avg_anim_accum >= 0.05:
 		avg_anim_accum -= 0.05
 		avg_anim_tick += 1
-		if engine.vm.waiting_click or avg_auto_mode or avg_skip_mode:
+		if avg_auto_mode or avg_skip_mode:
 			avg_dirty = true
 
 	if not completed_reveal and engine.vm.waiting_click and not engine.vm.waiting_choice:
@@ -964,7 +1031,7 @@ func advance_or_confirm() -> void:
 
 
 func build_avg_render_state() -> Dictionary:
-	return {
+	var state := {
 		"bg_id": engine.vm.active_bg if engine.vm != null else -2,
 		"chars": engine.vm.active_chars if engine.vm != null else [-1, -1, -1],
 		"novel_mode": engine.vm.novel_mode if engine.vm != null else false,
@@ -978,10 +1045,13 @@ func build_avg_render_state() -> Dictionary:
 		"auto_mode": avg_auto_mode,
 		"skip_mode": avg_skip_mode,
 		"anim_tick": avg_anim_tick,
+		"wait_tick": surface_renderer.wait_tick(engine.vm.novel_mode) if engine.vm != null else 0,
 		"auto_anim_tick": avg_anim_tick - _auto_selected_at,
 		"skip_anim_tick": avg_anim_tick - _skip_selected_at,
 		"place_label_id": engine.vm.place_label_id if engine.vm != null else 0,
 		"place_tick": avg_place_tick if config_state.place_show != 0 else -1,
+		"date_enabled": engine.vm != null and engine.vm.screen_fx1,
+		"time_enabled": engine.vm != null and engine.vm.screen_fx2,
 		"date_month": engine.vm.date_month if engine.vm != null else 0,
 		"date_day": engine.vm.date_day if engine.vm != null else 0,
 		"weekday": engine.vm.get_weekday() if engine.vm != null else 0,
@@ -991,8 +1061,12 @@ func build_avg_render_state() -> Dictionary:
 		"rain_level": engine.vm.rain_level if engine.vm != null else 0,
 		"rain_time": avg_rain_time,
 		"effect_mode": config_state.effect_mode,
-		"mes_alpha": clampi(int(config_state.mes_alpha * 2.55), 40, 255),
+		"mes_alpha": config_state.message_box_alpha(),
 	}
+	if state.bg_id == _last_committed_stage_state.get("bg_id") and _last_committed_stage_state.has("stage_asset"):
+		state.stage_asset = _last_committed_stage_state.stage_asset
+		state.perspective_rain = _last_committed_stage_state.perspective_rain
+	return state
 
 
 # The in-game TExitUnit originally wired for maps also overlays AVG. Keep
@@ -1002,28 +1076,45 @@ func _render_game_exit() -> void:
 		surface_renderer.render_map_exit(_forms._game_exit_hover, surface_renderer.captured_map_exit())
 
 
+# MenuWin and Backlog pause AVG. Keep one unshaded frame for that modal
+# lifetime only, so neither the novel film nor the dim layer accumulates.
+# Publish only after the overlay has been composed.
+func _paint_modal_backdrop() -> void:
+	if _avg_modal_base == null:
+		if surface_renderer.render_avg_frame(build_avg_render_state(), false):
+			_avg_modal_base = framebuffer.surface.image.duplicate()
+	else:
+		framebuffer.surface.image.blit_rect(_avg_modal_base, Rect2i(Vector2i.ZERO, _avg_modal_base.get_size()), Vector2i.ZERO)
+
 func _render_current_state() -> void:
 	if _page_wipe.active():
 		return
 	if app_state == AppState.TITLE:
 		surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
-	elif app_state in [AppState.AVG, AppState.AVG_EXIT]:
-		surface_renderer.render_avg_frame(build_avg_render_state())
-		if app_state == AppState.AVG_EXIT:
+	elif app_state == AppState.AVG_EXIT:
+		if not _actions.game_exit_sent:
+			_paint_modal_backdrop()
 			_render_game_exit()
-		elif avg_menu_open:
+	elif app_state == AppState.AVG:
+		if avg_menu_open:
+			_paint_modal_backdrop()
 			system_ui_renderer.render_menu_win()
+		else:
+			surface_renderer.render_avg_frame(build_avg_render_state())
 		avg_dirty = false
-	elif app_state == AppState.MUSICU and engine.musicu != null:
-		musicu_renderer.render_musicu_frame(engine.musicu, musicu_anim_tick)
+	elif app_state == AppState.MUSICU:
+		if _performance.pending or not _performance.error.is_empty():
+			_performance.draw_status()
+		elif engine.musicu != null:
+			musicu_renderer.render_musicu_frame(engine.musicu, musicu_anim_tick)
 	elif app_state == AppState.SAVE_MENU or app_state == AppState.LOAD_MENU:
 		system_ui_renderer.render_save_load(app_state == AppState.SAVE_MENU, save_slots_meta, save_scroll_top, save_selected_slot, save_hovered_id, "", _load_backdrop)
 	elif app_state == AppState.CONFIG_MENU:
 		system_ui_renderer.render_config(config_state, cfg_hovered_id)
 	elif app_state == AppState.BACKLOG:
-		surface_renderer.render_avg_frame(build_avg_render_state())
+		_paint_modal_backdrop()
 		system_ui_renderer.render_backlog(engine.vm.dialogue_log if engine.vm != null else [],
-			backlog_scroll, BACKLOG_ROWS, engine.vm.native_history if engine.vm != null else PackedStringArray())
+			backlog_scroll, BACKLOG_ROWS, engine.vm.backlog_prefix() if engine.vm != null else PackedStringArray())
 	elif app_state in [AppState.MAP_SELECT, AppState.MAP_EXIT]:
 		extra_ui_renderer.render_map(_map_mask(), map_hovered_place, _map_pressed, _map_preview)
 		if app_state == AppState.MAP_EXIT:
@@ -1031,10 +1122,10 @@ func _render_current_state() -> void:
 		elif avg_menu_open:
 			system_ui_renderer.render_menu_win()
 	elif app_state == AppState.SONG_SELECT:
-		extra_ui_renderer.render_song_select(engine.game_dir, engine.codec, song_sel_index,
+		extra_ui_renderer.render_song_select(engine.game_dir, engine.codec, selected_song_code(),
 			song_sel_hovered, _forms._song_select_ticks, extra_ui_renderer.captured_song_select())
 	elif app_state == AppState.ALBUM_MENU:
-		extra_ui_renderer.render_album(album_page, album_hovered_slot, album_viewing_cg, system_data.get_good_end_count(), system_data.get_bad_end_count(), avg_anim_tick, system_data.unlocked_cgs, album_viewing_variant)
+		extra_ui_renderer.render_album(album_page, album_hovered_slot, album_viewing_cg, system_data.get_good_end_count(), system_data.get_bad_end_count(), system_data.unlocked_cgs, album_viewing_variant)
 	elif app_state == AppState.MUSIC_MODE:
 		extra_ui_renderer.render_music_sel(music_sel_track, music_sel_playing, music_sel_repeat_one, music_sel_repeat_all, music_sel_elapsed, music_sel_hovered, String(extra_ui_renderer.captured_music_sel().get("id", "")))
 	elif app_state == AppState.ENDING:
@@ -1049,7 +1140,7 @@ func _on_vm_dialogue(_speaker: String, text: String) -> void:
 		# unlike skip pressed later. 427549 also handles a leading CP932 8179.
 		if engine.vm.dispatch_override and (avg_skip_mode or engine.vm.text_speed == 0 or text.begins_with("【")):
 			avg_visible_chars = float(engine.vm.message_buffer.length())
-		system_data.mark_line_read(engine.vm.script_id, maxi(0, engine.vm.dialogue_log.size() - 1))
+		system_data.mark_line_read(engine.vm.script_id, maxi(0, engine.vm.dialogue_offset + engine.vm.dialogue_log.size() - 1))
 	avg_dirty = true
 
 
@@ -1061,18 +1152,27 @@ func _on_vm_choice(_choices: PackedStringArray) -> void:
 func _on_vm_stage(cmd: String, args: Array) -> void:
 	if cmd == "PLACE_LABEL":
 		# 00436f58/00433720: only start when enabled and art exists.
+		_place_tick_fraction = 0.0
 		avg_place_tick = 0 if config_state.place_show != 0 and vfs.exists(HySurfaceRenderer.place_path(args[0])) else -1
-	elif cmd == "CHARA_COMMIT" and args.size() >= 2:
+	elif cmd in ["SCREEN_FX1", "SCREEN_FX2"] and args.size() >= 2:
+		surface_renderer.request_calendar(cmd, args[0], args[1], build_avg_render_state())
+	elif cmd in ["CHARA_COMMIT", "CHARA_SHIFT"] and args.size() >= 2:
 		_last_committed_stage_state["chars"] = args[1].duplicate()
 	elif cmd == "STAGE_DRAW" and args.size() >= 3:
 		var next_bg := int(args[0])
 		var next_chars: Array = args[1]
 		var trans := int(args[2])
-		if trans >= 0 and (int(_last_committed_stage_state.get("bg_id", -2)) != next_bg or _last_committed_stage_state.get("chars", []) != next_chars):
+		var variant := HySurfaceRenderer.stage_variant(next_bg, engine.vm.time_hour, engine.vm.place_id)
+		if trans >= 0 and (int(_last_committed_stage_state.get("bg_id", -2)) != next_bg
+				or _last_committed_stage_state.get("stage_asset", next_bg) != variant.stage_asset
+				or _last_committed_stage_state.get("chars", []) != next_chars):
 			surface_renderer.snapshot_stage_for_transition(_last_committed_stage_state, trans)
 			avg_transition_elapsed = 0.0
 		_last_committed_stage_state = {"bg_id": next_bg, "chars": next_chars.duplicate()}
-		if next_bg >= 500 and system_data.unlock_cg(next_bg - 500):
+		_last_committed_stage_state.merge(variant)
+		# 429F95..429FB6: only the 128 resolved CG slots affect SRSys.
+		var asset_id := int(variant.stage_asset)
+		if asset_id >= 500 and asset_id < 628 and system_data.unlock_cg(asset_id - 500):
 			system_data.save_to_sandbox(engine.codec, saves)
 	avg_dirty = true
 
@@ -1117,8 +1217,8 @@ func _on_vm_audio(cmd: String, args: Array) -> void:
 				var bgm_id := int(args[0])
 				var bgm_path := _bgm_path(bgm_id)
 				var looped := bool(args[1]) if args.size() > 1 else true
-				if audio_mgr.play_vm_bgm(bgm_path, looped, args.size() > 2 and bool(args[2])):
-					system_data.unlock_bgm(bgm_id)
+				# 4270B0 belongs to 0x90, not ordinary BGM playback.
+				audio_mgr.play_vm_bgm(bgm_path, looped, args.size() > 2 and bool(args[2]))
 		"BGM_STOP":
 			audio_mgr.stop_vm_bgm(not args.is_empty() and bool(args[0]))
 		"BGM_VOLUME", "VOICE_VOLUME", "SE_VOLUME", "ENV_VOLUME":
@@ -1154,17 +1254,22 @@ func _on_vm_scene(script_name: String) -> void:
 		push_error("[HyPlayer] VM requested empty scene name")
 		return
 	# 424238 → 40633C resets the active rows, not the native backlog ring.
-	var history := engine.vm.native_history.duplicate() if engine.vm != null else PackedStringArray()
-	if not _start_scene(script_name, history):
+	var history := PackedStringArray()
+	var session := PackedStringArray()
+	if engine.vm != null:
+		history = engine.vm.native_history.duplicate()
+		session = engine.vm.session_history.duplicate()
+		for entry in engine.vm.dialogue_log:
+			session.append(SR01ScriptVM.backlog_line(entry))
+	if not _start_scene(script_name, history, session):
 		push_error("[HyPlayer] VM requested scene '%s' could not be resolved in HySceneTable or Script/" % script_name)
 
 
 func _on_vm_rhythm(raw_song_param: int) -> void:
 	var decoded := engine.profile.decode_rhythm_trigger(raw_song_param) if engine.profile != null else {"song_code": "", "mode": 0}
 	var code := String(decoded.get("song_code", ""))
-	if code.is_empty() or not FileAccess.file_exists(engine.game_dir + "/Song/" + code + "/Song.pak"):
-		push_error("[HyPlayer] Missing rhythm song resource for VM param=%d (decoded='%s'); refusing silent fallback" % [raw_song_param, code])
-		return
+	if app_state != AppState.AVG or engine.vm == null or not engine.vm.waiting_rhythm or engine.vm.pending_song_id != raw_song_param:
+		return # A stale signal must not replace an unrelated active screen.
 	start_musicu_session(code, true)
 
 
@@ -1175,14 +1280,13 @@ func _on_vm_map() -> void:
 
 
 func _on_vm_ending(p_ending_id: int) -> void:
-	start_ending(p_ending_id, 31)
+	_media_owner_id = engine.vm.get_instance_id()
+	start_ending(p_ending_id)
 
 
-func _on_vm_movie(movie_id: int) -> void:
-	if movie_id == 0:
-		start_opening()
-	else:
-		push_warning("[HyPlayer] Unmapped movie_id=%d requested by VM 0x7A" % movie_id)
+func _on_vm_movie(_movie_id: int) -> void:
+	_media_owner_id = engine.vm.get_instance_id()
+	start_opening()
 
 
 func _on_vm_return_title() -> void:
@@ -1230,7 +1334,7 @@ func _can_checkpoint_map(vm: SR01ScriptVM) -> bool:
 
 func save_slot(slot_idx: int) -> Error:
 	var vm := engine.vm
-	if vm == null or vm.halted or vm.waiting_rhythm or vm.call_stack.size() != vm.call_frames.size():
+	if vm == null or vm.halted or vm.waiting_media != SR01ScriptVM.Media.NONE or vm.waiting_rhythm or vm.call_stack.size() != vm.call_frames.size():
 		return ERR_UNAVAILABLE
 	if slot_idx < 0 or slot_idx >= HyOriginalLayout.SAVE_TOTAL_SLOTS or (vm.waiting_map and not _can_checkpoint_map(vm)):
 		return ERR_UNAVAILABLE
@@ -1259,7 +1363,7 @@ func save_slot(slot_idx: int) -> Error:
 		"screen_fx1": vm.screen_fx1, "screen_fx2": vm.screen_fx2,
 		"ret_reg": vm.ret_reg, "stack": vm.stack, "stack_base": vm.stack_base,
 		"frames": vm.call_frames, "dormant": dormant, "vars": vm.vars,
-		"line_idx": vm.dialogue_log.size(),
+		"line_idx": vm.dialogue_offset + vm.dialogue_log.size(),
 		"message_visible": vm.message_visible, "novel_mode": vm.novel_mode,
 		"place_id": vm.place_id, "place_label_id": vm.place_label_id, "dispatch_override": vm.dispatch_override,
 	}
@@ -1285,6 +1389,10 @@ func save_slot(slot_idx: int) -> Error:
 		state[key] = vm.get(key)
 	if not vm.native_history.is_empty():
 		state.native_history = vm.native_history
+	if not vm.session_history.is_empty():
+		state.session_history = vm.session_history
+	if vm.dialogue_offset:
+		state.dialogue_offset = vm.dialogue_offset
 	if vm.waiting_map:
 		state.version = 2
 		state.kind = HySaveFormat.ResumeKind.MAP
@@ -1415,6 +1523,12 @@ static func _decode_resume_state(encoded: PackedByteArray, raw: PackedByteArray,
 		for row in data.native_history:
 			if row.length() > HySaveFormat.ROW_BYTES - 1 or row.to_utf8_buffer().size() > 3 * (HySaveFormat.ROW_BYTES - 1):
 				return {}
+	if data.has("session_history") and (not data.session_history is PackedStringArray \
+			or data.session_history.size() > HySaveFormat.HISTORY_ROWS):
+		return {}
+	if data.has("dialogue_offset") and (not data.dialogue_offset is int \
+			or data.dialogue_offset < 0 or data.dialogue_offset > 0x7fffffff - data.dialogue_log.size()):
+		return {}
 	for line in data.dialogue_log:
 		if not line is Dictionary:
 			return {}
@@ -1424,23 +1538,26 @@ static func _decode_resume_state(encoded: PackedByteArray, raw: PackedByteArray,
 	return data
 
 
-func _stage_callers(vm: SR01ScriptVM, parsed: Dictionary) -> bool:
+func _slot_script(sid: int, images: Dictionary) -> SR01ScriptVM:
+	if sid <= 0 or sid > 9999:
+		return null
+	if not images.has(sid):
+		var path := "Script/scr%04d" % sid
+		var script := SR01ScriptVM.new()
+		images[sid] = script if vfs.exists(path) and script.load_script(vfs.read_bytes(path)) and script.script_id == sid else null
+	return images[sid]
+
+
+func _stage_callers(vm: SR01ScriptVM, parsed: Dictionary, images: Dictionary) -> bool:
 	# 00424498 checks every script header, not just the innermost image.
 	# Walk outward: CALL_REL cannot have changed the current image.
-	var images := {vm.script_id: vm}
 	var child_id := vm.script_id
 	for i in range(parsed.frames.size() - 1, -1, -1):
 		var frame: PackedInt32Array = parsed.frames[i]
 		var sid := frame[0]
-		if sid <= 0 or sid > 9999:
+		var caller := _slot_script(sid, images)
+		if caller == null:
 			return false
-		if not images.has(sid):
-			var path := "Script/scr%04d" % sid
-			var other := SR01ScriptVM.new()
-			if not vfs.exists(path) or not other.load_script(vfs.read_bytes(path)) or other.script_id != sid:
-				return false
-			images[sid] = other
-		var caller: SR01ScriptVM = images[sid]
 		var ret := frame[2]
 		if (frame[1] & 0xffffffff) != caller.script_checksum or not _valid_resume_pc(caller, ret):
 			return false
@@ -1461,57 +1578,79 @@ func _stage_callers(vm: SR01ScriptVM, parsed: Dictionary) -> bool:
 	return true
 
 
-func load_slot(slot_idx: int) -> bool:
-	if slot_idx < 0 or slot_idx >= HyOriginalLayout.SAVE_TOTAL_SLOTS:
-		return false
+# The picker and commit path use the exact same preflight. The list retains
+# only UI metadata, never 100 VMs, dialogue histories or private save payloads.
+func _prepare_slot(slot_idx: int, meta: Dictionary, images: Dictionary, checked: Dictionary) -> Dictionary:
+	meta.merge({"exists": false, "loadable": false, "reason": ""}, true)
 	var fname := "SR%02d.sav" % slot_idx
 	if not saves.has_file(fname):
-		return false
+		return {}
+	meta.reason = "Bad file"
 	var raw := saves.read_bytes(fname)
+	meta.fingerprint = HySaveFormat.slot_digest(raw).hex_encode() if not raw.is_empty() else ""
 	var encoded := PackedByteArray()
 	var bare := false
-	if raw.slice(0, 4) == HySaveFormat.SAVE_MAGIC.to_ascii_buffer():
-		var companion := _companion_name(fname, raw)
+	var native := raw.slice(0, 4) == HySaveFormat.SAVE_MAGIC.to_ascii_buffer()
+	if native:
+		var companion: String = fname + "." + meta.fingerprint + ".urgal"
 		bare = not saves.has_file(companion)
 		if not bare:
 			encoded = saves.read_bytes(companion)
-	else:
+			meta.fingerprint += ":"
+			if not encoded.is_empty():
+				meta.fingerprint += HySaveFormat.slot_digest(encoded).hex_encode()
+	# Duplicate copies may have different legacy companions. Reuse only a
+	# byte-identical decision within this scan. Commit always has a fresh cache.
+	if checked.has(meta.fingerprint):
+		meta.merge(checked[meta.fingerprint], true)
+		return {}
+	checked[meta.fingerprint] = meta
+	if not native:
 		var checkpoint := HySaveFormat.unpack_checkpoint(raw)
 		if checkpoint.is_empty():
-			return false
+			return {}
 		raw = checkpoint.native_slot
 		encoded = checkpoint.state
 	var parsed := HySaveFormat.parse_slot(engine.codec, raw, bare)
-	if not bool(parsed.get("ok", false)) or parsed.halted:
-		return false
+	if not bool(parsed.get("ok", false)):
+		return {}
+	meta.exists = true
+	for key in ["month", "day", "hour", "minute", "script_id", "pc", "resume_kind"]:
+		meta[key] = parsed[key]
+	meta.reason = "Bad state"
+	if parsed.halted:
+		return {}
 	# 435684: selection and map waits each owe the caller one answer.
 	var native_choice: bool = parsed.resume_kind == HySaveFormat.ResumeKind.CHOICE
 	var native_map: bool = parsed.resume_kind == HySaveFormat.ResumeKind.MAP
 	if native_choice or native_map:
 		if not parsed.pending_result or parsed.stack.size() >= HySaveFormat.STACK_LIMIT:
-			return false
-	elif parsed.resume_kind != HySaveFormat.ResumeKind.CLICK or parsed.pending_result:
-		return false
+			return {}
+	elif parsed.resume_kind != HySaveFormat.ResumeKind.CLICK:
+		meta.reason = "Type %d N/A" % parsed.resume_kind
+		return {}
+	elif parsed.pending_result:
+		return {}
 	var sid := int(parsed.script_id)
-	var script_name := "scr%04d" % sid
-	if sid <= 0 or not vfs.exists("Script/" + script_name):
-		return false
-
-	# Stage in isolation. start_new_game() advances to the first pause and emits
-	# events; a reload must do neither, including on a rejected script checksum.
+	meta.reason = "Script N/A"
+	var source := _slot_script(sid, images)
+	if source == null or source.script_checksum != parsed.script_checksum:
+		return {}
+	# Isolate execution: no start_new_game, signals, input, audio or VM steps.
 	var vm := SR01ScriptVM.new()
-	if not vm.load_script(vfs.read_bytes("Script/" + script_name)) or vm.script_id != sid:
-		return false
+	vm._use_image(source._image())
+	vm.reset_execution()
+	meta.reason = "Bad state"
 	vm.script_source = vfs
-	if vm.script_checksum != parsed.script_checksum or not _valid_resume_pc(vm, parsed.pc):
-		return false
+	if not _valid_resume_pc(vm, parsed.pc):
+		return {}
 	if native_choice or native_map:
 		var site := int(parsed.pc) - 2
 		var expected := 0x80 if native_map else 0x78
 		if not _valid_resume_pc(vm, site) or vm.code.decode_u16(site) != expected:
-			return false
-	if not _stage_callers(vm, parsed):
-		return false
+			return {}
+	if not _stage_callers(vm, parsed, images):
+		return {}
 	vm.pc = parsed.pc
 	vm.message_visible = parsed.message_visible
 	vm.place_id = parsed.place_id
@@ -1548,24 +1687,25 @@ func load_slot(slot_idx: int) -> bool:
 		vm.native_history = parsed.native_text.history
 	elif state.is_empty():
 		# Never downgrade invalid embedded or legacy resume data to a bare click.
-		return false
+		return {}
 	elif state.has("native_history"):
 		vm.native_history = state.native_history
 	# Native stack words suffice for RET, but not Urgal's pending click/wait.
 	# Do not treat foreign or incomplete named checkpoints as resumable.
 	if vm.has_named_call() and state.is_empty():
-		return false
+		return {}
 	if native_choice and not state.is_empty():
-		return false
+		return {}
 	if native_map:
 		# Avoid replacing a live session with an unusable mouse-only panel.
 		if not _map_pin_available():
-			return false
+			meta.reason = "No map"
+			return {}
 		vm.map_enabled.assign(parsed.map_enabled)
 		vm.waiting_map = true
 		# Only a bare SR10 is a foreign save. Require coherent MAP state otherwise.
 		if not bare and not _valid_map_companion(state, vm):
-			return false
+			return {}
 	elif native_choice:
 		# 432F5C(1) resets selection to zero, without replaying the opcode.
 		vm.waiting_choice = true
@@ -1586,11 +1726,40 @@ func load_slot(slot_idx: int) -> bool:
 				vm.map_enabled.assign(state[key])
 			else:
 				vm.set(key, state[key])
+		vm.session_history = state.get("session_history", PackedStringArray())
+		vm.dialogue_offset = state.get("dialogue_offset", 0)
+		vm.trim_backlog() # migrate earlier checkpoints with unbounded combined history
 		for k in state.numeric_flags:
 			vm.flags[k] = state.numeric_flags[k]
 		for i in range(state.extra_vars.size()):
 			vm.vars[64 + i] = state.extra_vars[i]
 
+	meta.loadable = true
+	meta.reason = ""
+	return {"vm": vm, "state": state}
+
+
+func load_slot(slot_idx: int) -> bool:
+	if slot_idx < 0 or slot_idx >= HyOriginalLayout.SAVE_TOTAL_SLOTS:
+		return false
+	# Re-read only the target at commit, including any bound legacy state.
+	var meta := {}
+	var prepared := _prepare_slot(slot_idx, meta, {}, {})
+	if app_state == AppState.LOAD_MENU and slot_idx < save_slots_meta.size():
+		var previous := save_slots_meta[slot_idx]
+		save_slots_meta[slot_idx] = meta
+		if prepared.is_empty() or previous.get("fingerprint") != meta.get("fingerprint"):
+			if not prepared.is_empty():
+				meta.reason = "Reselect"
+			elif meta.reason.is_empty():
+				meta.reason = "Removed"
+			save_selected_slot = -1
+			_render_current_state()
+			return false
+	if prepared.is_empty():
+		return false
+	var vm: SR01ScriptVM = prepared.vm
+	var state: Dictionary = prepared.state
 	_finish_map_slot_picker()
 	engine.vm = vm
 	_wait_fraction_ms = 0.0
@@ -1598,8 +1767,9 @@ func load_slot(slot_idx: int) -> bool:
 	avg_auto_accum = 0.0
 	_restore_slot_audio()
 	_connect_vm_signals()
-	avg_current_script = script_name
+	avg_current_script = "scr%04d" % vm.script_id
 	var tick: Variant = state.get("place_tick", -1)
+	_place_tick_fraction = 0.0
 	avg_place_tick = tick if tick is int and tick >= 0 and tick < HySurfaceRenderer.PLACE_HIDE_TICK and config_state.place_show != 0 else -1
 	app_state = AppState.AVG
 	avg_mes_visible = true
@@ -1611,9 +1781,11 @@ func load_slot(slot_idx: int) -> bool:
 	avg_rain_time = 0.0
 	avg_transition_elapsed = avg_transition_duration
 	surface_renderer.set_transition_progress(1.0)
+	surface_renderer.reset_calendar()
 	_last_committed_stage_state = {"bg_id": vm.active_bg, "chars": vm.active_chars.duplicate()}
+	_last_committed_stage_state.merge(HySurfaceRenderer.stage_variant(vm.active_bg, vm.time_hour, vm.place_id))
 	avg_dirty = true
-	if native_map:
+	if vm.waiting_map:
 		# 435684: present state 11 directly; never re-run MAP or commit
 		# its temporary background over the caller's active/pending layers.
 		_reset_map_interaction()

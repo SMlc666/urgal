@@ -1,6 +1,7 @@
 extends SceneTree
 
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
+const Points := preload("res://tests/kogado_hy/form_points.gd")
 var failures := 0
 
 
@@ -19,6 +20,7 @@ func _run() -> void:
 	var game := OS.get_environment("URGAL_SR_DIR")
 	if not game.is_empty():
 		_case(game)
+		await _live_scene_change(game)
 	print("Hy Backlog pointer failures=", failures)
 	quit(0 if failures == 0 else 1)
 
@@ -43,6 +45,7 @@ func _case(game: String) -> void:
 	for i in range(43):
 		vm.dialogue_log.append({"text": "message %d" % i})
 	p.engine.vm = vm
+	_shortcuts(p, vm)
 	p.open_backlog()
 	var ui := p.system_ui_renderer.backlog
 	_check(ui.uses_authored_form == (not game.is_empty()), "Backlog uses intended form source")
@@ -121,3 +124,112 @@ func _move(p: KogadoHyMainPlayer, pos: Vector2i, held: bool) -> void:
 	event.position = Vector2(pos)
 	event.button_mask = MOUSE_BUTTON_MASK_LEFT if held else 0
 	p._input(event)
+
+
+func _key(code: Key) -> void:
+	var event := InputEventKey.new()
+	event.keycode = code
+	event.pressed = true
+	root.push_input(event, true)
+
+
+func _wheel() -> void:
+	var event := InputEventMouseButton.new()
+	event.position = Vector2(120, 110)
+	event.button_index = MOUSE_BUTTON_WHEEL_UP
+	event.pressed = true
+	root.push_input(event, true)
+
+
+func _shortcuts(p: KogadoHyMainPlayer, vm: SR01ScriptVM) -> void:
+	p.app_state = p.AppState.AVG
+	vm.message_visible = true
+	for context in ["timer", "reveal", "yield", "hidden", "choice", "click"]:
+		vm.wait_timer_ms = 100 if context == "timer" else 0
+		vm.revealing_text = context == "reveal"
+		vm.visibility_yield = context == "yield"
+		p.avg_mes_visible = context != "hidden"
+		vm.waiting_choice = context == "choice"
+		vm.active_choices = PackedStringArray(["one", "two"]) if vm.waiting_choice else PackedStringArray()
+		vm.waiting_click = context == "click"
+		p.avg_selected_choice = 1
+		var allow_modes: bool = context not in ["hidden", "choice"]
+		_key(KEY_ESCAPE)
+		p._process(0.5)
+		var actions := p.system_ui_renderer.menu_win.get_focus_ids()
+		_check(actions.has("auto") == allow_modes and actions.has("skip") == allow_modes
+			and actions.has("backlog") == (vm.waiting_click or vm.waiting_choice), context + ": MenuWin eligibility")
+		_key(KEY_ESCAPE)
+		p._process(0.5)
+		_key(KEY_A)
+		_check(p.avg_auto_mode == allow_modes and not p.avg_skip_mode, context + ": A eligibility")
+		_key(KEY_CTRL)
+		_check(not p.avg_auto_mode and p.avg_skip_mode == allow_modes, context + ": Ctrl replaces Auto")
+		_key(KEY_A)
+		_check(p.avg_auto_mode == allow_modes and not p.avg_skip_mode, context + ": A replaces Skip")
+		_key(KEY_A)
+		_check(not p.avg_auto_mode and not p.avg_skip_mode, context + ": toggle off")
+		p.avg_auto_mode = false
+		p.avg_skip_mode = false
+		_key(KEY_UP)
+		_check((p.app_state == p.AppState.BACKLOG) == vm.waiting_click, context + ": Up eligibility")
+		if vm.waiting_choice:
+			_check(p.avg_selected_choice == 0, "Up navigates choice instead of opening history")
+		if p.app_state == p.AppState.BACKLOG:
+			_key(KEY_ESCAPE)
+		_wheel()
+		_check((p.app_state == p.AppState.BACKLOG) == (vm.waiting_click or vm.waiting_choice),
+			context + ": wheel eligibility")
+		if p.app_state == p.AppState.BACKLOG:
+			_key(KEY_ESCAPE)
+		_check(p.app_state == p.AppState.AVG and p.avg_mes_visible == (context != "hidden"),
+			context + ": still owns AVG")
+	_key(KEY_CTRL)
+	_key(KEY_ESCAPE)
+	p._process(0.5)
+	for down in [true, false]:
+		var event := InputEventMouseButton.new()
+		event.button_index = MOUSE_BUTTON_LEFT
+		event.position = Vector2(Points.menu(p, "auto"))
+		event.pressed = down
+		root.push_input(event, true)
+	_check(p.avg_skip_mode and not p.avg_auto_mode, "menu waits for closing slide")
+	p._process(0.5)
+	_check(p.avg_auto_mode and not p.avg_skip_mode, "MenuWin Auto replaces keyboard Skip")
+	p.avg_skip_mode = true
+	_check(p.avg_skip_mode and not p.avg_auto_mode, "direct mode writes retain exclusivity")
+	p.avg_skip_mode = false
+
+
+# Private Script.pak; fast-forward only the first script. 0x30 must synchronously
+# install the next one via the production signal, not a test-side scene change.
+func _live_scene_change(game: String) -> void:
+	var p := KogadoHyMainPlayer.new()
+	if not Isolation.attach(root, p) or p.boot_game(game) != OK or not p.start_new_game("a01"):
+		_check(false, "boot isolated original a01")
+		p.free()
+		return
+	var observed := PackedStringArray()
+	p.engine.vm.dialogue_emitted.connect(func(sp: String, txt: String):
+		observed.append(("" if sp.is_empty() else "【%s】" % sp) + txt.replace("\n", " ")))
+	p.engine.vm.run_steps(30000, true)
+	_check(p.avg_current_script == "scr0002" and observed.size() == 227 and p.engine.vm.dialogue_log.is_empty(),
+		"a01 authored jump ends at the start of scr0002")
+	_check(p._backlog_count() == observed.size() and p.engine.vm.session_history == observed,
+		"all a01 lines survive real 0x30 exactly once")
+	for i in 128:
+		if not p.engine.vm.dialogue_log.is_empty():
+			break
+		p._process(0.5)
+	_check(p.engine.vm.dialogue_log.size() == 1 and p.system_data.is_line_read(2, 0),
+		"scr0002 begins at its own read index")
+	_check(p.save_slot(2) == OK and p.load_slot(2) and p.load_slot(2), "reload the same portable scene twice")
+	var font := preload("res://tests/test_hy_native_text.gd").FontProbe.new()
+	p.surface_renderer.font = font
+	p.open_backlog()
+	_check(p._backlog_count() == observed.size() and font.drawn.slice(-8) == observed.slice(-8),
+		"live backlog paints the final a01 lines before the first a02 line after reload")
+	p.audio_mgr.stop_all()
+	# Wait for the dummy mixer to release the stopped private streams.
+	await create_timer(0.5).timeout
+	p.free()

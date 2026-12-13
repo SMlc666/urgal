@@ -190,7 +190,7 @@ func paint(dst: UrgalSurface, load_surface: Callable, cfg: HyConfigState, hover:
 		tree.set_state(name, state)
 	for key: String in _readouts:
 		tree.set_state(_readouts[key], {"number": cfg.get_slider_value(key)})
-	tree.set_state("MesBoxSample", {"alpha": roundi(cfg.mes_alpha * 2.55)})
+	tree.set_state("MesBoxSample", {"alpha": cfg.message_box_alpha()})
 	tree.paint(dst, load_surface)
 
 

@@ -219,7 +219,8 @@ func frame(id: String) -> int:
 		return offset + focus + selected
 	if focus > 0 and s.get("hovered", false):
 		return offset + _animation(p, s, focus)
-	return 0
+	# THyRGBBtn 4DC1B9..4DC287: the idle range also animates (e.g. MesWait).
+	return _animation(p, s, offset) if offset > 1 else 0
 
 
 func _animation(p: Dictionary, s: Dictionary, count: int) -> int:

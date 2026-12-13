@@ -159,6 +159,10 @@ func _case(game: String) -> void:
 			p.free()
 			return
 		_check_authored_callbacks(p.engine.get_dfm_form("TConfigMenu"))
+	_opacity(p, not game.is_empty())
+	if p.engine.profile == null:
+		p.engine.profile = SrTitleProfile.new()
+	p.enter_title()
 	_check_page_wipe(p, game.is_empty())
 	var cfg := p.config_state
 	_expect(p.system_ui_renderer.config_layout.uses_authored_form == (not game.is_empty()),
@@ -446,3 +450,56 @@ func _move(p: KogadoHyMainPlayer, pos: Vector2, held: bool = false) -> void:
 	e.position = pos
 	e.button_mask = MOUSE_BUTTON_MASK_LEFT if held else 0
 	p._input(e)
+
+
+func _opacity(p: KogadoHyMainPlayer, original: bool) -> void:
+	var cfg := p.config_state
+	var before := cfg.to_dict()
+	cfg.reset_adv_defaults()
+	_expect(cfg.mes_alpha == 25, "native default transparency")
+	for value in ["-1", "101", "invalid", "0", "33", "100"]:
+		cfg.from_sr_ini("[SR]\nMesBoxTrans=" + value)
+		_expect(cfg.mes_alpha == (25 if value in ["-1", "101", "invalid"] else int(value)),
+			"native transparency import: " + value)
+	var vm := p.engine.vm
+	p.engine.vm = SR01ScriptVM.new()
+	p.engine.vm.message_visible = true
+	p.app_state = p.AppState.AVG
+	var layout := p.system_ui_renderer.config_layout
+	var preview: Array[Color] = []
+	var message: Array[Color] = []
+	# Native MesBoxTrans is transparency. SR.exe 447B25 / 431105 both
+	# truncate to 128ths before mapping to the framebuffer's 8-bit alpha.
+	for sample in [[0, 255], [25, 191], [100, 0], [33, 169]]:
+		var value := int(sample[0])
+		p.open_config_menu(p.AppState.AVG)
+		var track := layout.rect("mes_alpha")
+		var x := track.position.x
+		while x < track.end.x and layout.value_at("mes_alpha", x) != value:
+			x += 1
+		_expect(x < track.end.x, "slider can represent %d" % value)
+		for down in [true, false]:
+			var event := InputEventMouseButton.new()
+			event.position = Vector2(x, track.get_center().y)
+			event.button_index = MOUSE_BUTTON_LEFT
+			event.pressed = down
+			root.push_input(event, true)
+		_expect(cfg.mes_alpha == value and cfg.to_sr_ini().contains("MesBoxTrans=%d\r" % value),
+			"Window slider and INI agree at %d" % value)
+		_expect(layout.tree.node("MesBoxSample").state.alpha == sample[1], "preview alpha %d" % value)
+		preview.append(p.framebuffer.surface.image.get_pixelv(layout.tree.rect("MesBoxSample").get_center()))
+		var esc := InputEventKey.new()
+		esc.keycode = KEY_ESCAPE
+		esc.pressed = true
+		root.push_input(esc, true)
+		_expect(p.app_state == p.AppState.AVG and p.build_avg_render_state().mes_alpha == sample[1],
+			"normal dialogue alpha %d" % value)
+		message.append(p.framebuffer.surface.image.get_pixelv(p.surface_renderer.subwin_rect("MesBack").get_center()))
+	if original:
+		for pixels in [preview, message]:
+			_expect(pixels[0] != pixels[2], "opaque and transparent produce distinct pixels: %s" % [pixels])
+			var expected: Color = pixels[2].lerp(pixels[0], 0.75)
+			_expect(Vector3(expected.r, expected.g, expected.b).distance_to(Vector3(pixels[1].r, pixels[1].g, pixels[1].b)) < 0.015,
+				"25 percent transparency in rendered frame: %s" % [pixels])
+	p.engine.vm = vm
+	cfg.from_dict(before)

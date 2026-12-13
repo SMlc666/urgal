@@ -141,6 +141,13 @@ func _init() -> void:
 
 	# 5. TEndingUnit Data-Driven Timeline (HyEndingTimeline)
 	var ed := HyEndingTimeline.new(0x454E4431)
+	for i in range(4):
+		ed.reset(i)
+		var lead := [2280, 810, 2100, 2400][i] as int
+		ed.step_seconds((lead - 1) / 30.0)
+		_assert(ed.step_index == HyEndingTimeline.STEP_INIT and ed.step_tick == lead - 1 and ed.get_scroll_y() == 0, "variant %d prelude" % i)
+		ed.step_seconds(1.0 / 30.0)
+		_assert(ed.step_index == HyEndingTimeline.STEP_CREDITS_ROLL and ed.step_tick == 0, "variant %d roll starts" % i)
 	_assert(ed.step_index == HyEndingTimeline.STEP_CREDITS_ROLL and ed.get_scroll_y() == 0 and ed.get_bg_alpha() == 128, "HyEndingTimeline starts at Step 1, scroll_y=0, bg_alpha=128")
 	ed.advance_ticks(3000)
 	_assert(ed.get_scroll_y() == 4560 and ed.get_bg_alpha() == 128, "HyEndingTimeline tick 3000 -> scroll_y=4560, bg_alpha=128")

@@ -6,6 +6,21 @@ const LEAD_BLOCKS := [[0x81, 0x9F], [0xE0, 0xFC]]
 const TRAIL_COUNT := 188
 const TABLE_BYTES := 60 * TRAIL_COUNT * 2
 static var _table: PackedByteArray = PackedByteArray()
+static var _double_byte_glyphs := {}
+
+
+# Used only for layout when the script text has already been decoded.
+static func has_double_byte_glyph(codepoint: int) -> bool:
+	if _double_byte_glyphs.is_empty():
+		if _table.is_empty():
+			_table = FileAccess.get_file_as_bytes(TABLE_PATH)
+		if _table.size() != TABLE_BYTES:
+			return false
+		for offset in range(0, _table.size(), 2):
+			var mapped := int(_table[offset]) | (int(_table[offset + 1]) << 8)
+			if mapped != 0:
+				_double_byte_glyphs[mapped] = true
+	return _double_byte_glyphs.has(codepoint)
 
 
 static func decode_to_utf8(input: PackedByteArray) -> Dictionary:

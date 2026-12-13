@@ -12,7 +12,8 @@ const SRSYS_FILENAME := "SRSys.sav"
 
 var unlocked_cgs: Array[int] = []
 var sys_global_flags: Dictionary = {} # bit_index (0..63) -> bool
-var unlocked_bgm: Array[int] = []
+# 403B51..403B6B: a fresh system has only SR01. A loaded file owns all 20 bytes.
+var unlocked_bgm: Array[int] = [1]
 var high_scores: Dictionary = {} # song_code -> [easy, normal, hard]
 var read_intervals: Dictionary = {} # script_id (int) -> Array of [start_line, end_line]
 var dirty: bool = false
@@ -21,7 +22,7 @@ var dirty: bool = false
 func reset() -> void:
 	unlocked_cgs.clear()
 	sys_global_flags.clear()
-	unlocked_bgm.clear()
+	unlocked_bgm.assign([1])
 	high_scores.clear()
 	read_intervals.clear()
 	dirty = false
@@ -43,6 +44,7 @@ func load_from_sandbox(codec: Object, saves: UrgalSaveSandbox) -> bool:
 	for bit_k in gf.keys():
 		if bool(gf[bit_k]):
 			sys_global_flags[int(bit_k)] = true
+	unlocked_bgm.clear()
 	for bid in parsed.get("unlocked_bgm", []):
 		var id := int(bid)
 		if id >= 1 and id <= 20 and not unlocked_bgm.has(id):

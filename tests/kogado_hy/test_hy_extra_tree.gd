@@ -71,7 +71,7 @@ func _run() -> void:
 		_check(r.uses_authored_form(kind), kind + " unexpectedly fell back")
 	var moved := r.component_rect("TSongSelectMenu", "MovedControl")
 	_check(moved == Rect2i(11, 35, 32, 11), "Moved button takes its dimensions from the strip")
-	r.render_song_select(game, player.engine.codec, 0)
+	r.render_song_select(game, player.engine.codec, "SR01")
 	_check(player.framebuffer.surface.image.get_pixelv(moved.get_center()) == Color.FUCHSIA, "Moved button paints at hit origin")
 	_check(r.press_song_select(moved.get_center()) == "next" and r.captured_song_select() == "next", "Callback follows renamed control")
 	_check(r.release_song_select(moved.end).is_empty(), "Half-open release cancels")

@@ -3,7 +3,7 @@ extends SceneTree
 ## Release-Readiness Polish Suite (Full-Track Audio + Opening/Ending + SRSys.sav):
 ## 1. Full-Track Audio Decode & LRU Cache (BGM/Track01.bgm > 60s, Song/SR01/song.adp > 100s)
 ## 2. Opening Splash (SROP.mpg detection + original SR/Cap_Logo pure-pixel fade + skip)
-## 3. TEndingUnit (original SR/ED_Credit01..18 + SR/ED_Logo + full Track31.bgm without granting a route)
+## 3. TEndingUnit (original SR/ED_Credit01..18 + SR/ED_Logo + full Track26.bgm without granting a route)
 ## 4. SRSys.sav Global Persistence (Event CG auto-unlock, Good/Bad End counts, Read-Text Intervals)
 
 func _count_non_black(img: Image) -> int:
@@ -17,6 +17,10 @@ func _count_non_black(img: Image) -> int:
 
 
 func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
 	var sr_dir := OS.get_environment("KOGADO_SR_DIR")
 	if sr_dir.is_empty():
 		sr_dir = OS.get_environment("URGAL_SR_DIR")
@@ -29,7 +33,7 @@ func _initialize() -> void:
 	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, player):
 		quit(1)
 		return
-	assert(player.boot_game(sr_dir) == OK, "boot_game failed")
+	assert(player.engine.is_booted or player.boot_game(sr_dir) == OK, "boot_game failed")
 	assert(player.get_child_count() == 3, "Host child count invariant violated")
 
 	# 1. Full-Track Audio Decode & LRU Cache (no 256KB/512KB/4s truncation!)
@@ -61,20 +65,41 @@ func _initialize() -> void:
 	assert(player.app_state == KogadoHyMainPlayer.AppState.TITLE, "Opening skip must return to TITLE")
 	print("[PASS] 2. Opening SROP.mpg detection & SR/Cap_Logo pure-pixel fade verified (lit=%d)" % op_lit)
 
-	# 3. TEndingUnit (SR/ED_Credit01..18 + SR/ED_Logo + full Track31.bgm)
+	# 3. TEndingUnit (SR/ED_Credit01..18 + SR/ED_Logo + full Track26.bgm)
 	var before_credits := player.system_data.sys_global_flags.duplicate()
-	player.start_ending(0, 31)
+	player.start_ending(0)
 	assert(player.app_state == KogadoHyMainPlayer.AppState.ENDING, "Expected ENDING state")
 	var ed_dur := player.ending_duration
-	assert(ed_dur > 30.0, "Ending duration should match Track31.bgm (>30s), got %.1fs" % ed_dur)
-	# Slide 0 mid-hold (ED_Credit01)
-	player.ending_elapsed = (ed_dur / 19.0) * 0.5
-	player._render_current_state()
+	assert(ed_dur > 30.0, "Ending duration should match Track26.bgm (>30s), got %.1fs" % ed_dur)
+	# Advance the player clock through the variant-0 prelude and into
+	# the first credit, rather than estimating scroll from audio duration.
+	var timeline := player.extra_ui_renderer.ending_timeline
+	player._process((2280 + 316) / 30.0)
+	assert(timeline.get_active_credit_pages().page0 == 0, "ED_Credit01 must be the top strip")
 	var ed_credit_lit := _count_non_black(player.framebuffer.surface.image)
 	assert(ed_credit_lit > 20, "ED_Credit01 must render visible credit pixels")
-	# Final slide mid-hold (ED_Logo)
-	player.ending_elapsed = (ed_dur / 19.0) * 18.5
-	player._render_current_state()
+	var previous_tick := 316
+	for page in range(1, 18):
+		var next_tick := ceili(6000.0 * (page + 1) / 19.0)
+		player._process((next_tick - previous_tick) / 30.0)
+		previous_tick = next_tick
+		assert(timeline.get_active_credit_pages().page0 == page, "wrong credit strip")
+		var mask := player.surface_renderer.load_surface("SR/ED_Credit%02d" % (page + 1))
+		assert(mask != null and mask.is_valid(), "missing credit strip")
+		var drawn := false
+		var src_y := int(timeline.get_active_credit_pages().sub_y)
+		for y in range(src_y, 480, 4):
+			for x in range(0, 640, 4):
+				if mask.image.get_pixel(x,y).r < 0.99:
+					continue
+				assert(player.framebuffer.surface.image.get_pixel(x,y-src_y).r > 0.98, "credit mask did not draw")
+				drawn = true
+				break
+			if drawn:
+				break
+		assert(drawn, "no credit glyph in strip")
+	player._process((6000 - previous_tick) / 30.0)
+	assert(timeline.get_active_credit_pages().page0 == 18 and timeline.get_scroll_y() == 9120, "ED_Logo must fill the screen")
 	var ed_logo_lit := _count_non_black(player.framebuffer.surface.image)
 	assert(ed_logo_lit > 20, "ED_Logo must render visible logo pixels")
 	assert(player.get_child_count() == 3, "Ending must use ZERO Godot Control widgets")
@@ -89,7 +114,12 @@ func _initialize() -> void:
 	var active_sid := player.engine.vm.script_id
 	player._on_vm_stage("STAGE_DRAW", [505, [-1, -1, -1], 0]) # Event CG #5
 	player.system_data.set_global_flag(0x34) # Explicit Good End fixture, independent of credits playback.
-	player._on_vm_audio("BGM_PLAY", [7]) # Unlocks BGM #7 at exact SR.exe offset 0x3458+7
+	player._on_vm_audio("BGM_PLAY", [7])
+	if DisplayServer.get_name() == "headless":
+		assert(player.audio_mgr.last_bgm_path.ends_with("/Track07.bgm") and player.audio_mgr.get_bgm_duration_sec() > 0.0,
+			"Track07 must actually decode before checking that playback did not grant access")
+	assert(not player.system_data.is_bgm_unlocked(7), "BGM playback must not grant Free Play access")
+	player.engine.vm.bgm_unlocked.emit(7) # 0x90 writes system byte 0x3458+7
 	player.enter_title() # Flushes dirty SRSys.sav
 
 	var reloaded := HySystemData.new()
@@ -123,9 +153,9 @@ func _initialize() -> void:
 	# 6. Original SR.ini verbatim import & export
 	var ini_cfg := HyConfigState.new()
 	assert(ini_cfg.load_from_sr_ini(sr_dir + "/SR.ini"), "load_from_sr_ini(SR.ini) failed")
-	assert(ini_cfg.bgm_vol == 70 and ini_cfg.rear_vol == 90 and ini_cfg.mes_alpha == 75 and ini_cfg.text_speed == 100, "SR.ini values mismatch")
+	assert(ini_cfg.bgm_vol == 70 and ini_cfg.rear_vol == 90 and ini_cfg.mes_alpha == 25 and ini_cfg.text_speed == 100, "SR.ini values mismatch")
 	var exported_ini := ini_cfg.to_sr_ini()
-	assert(exported_ini.contains("VolumeBGM=70") and exported_ini.contains("MusicTimingMode=Wave"), "to_sr_ini() export invalid")
+	assert(exported_ini.contains("VolumeBGM=70") and exported_ini.contains("MesBoxTrans=25") and exported_ini.contains("MusicTimingMode=Wave"), "to_sr_ini() export invalid")
 	print("[PASS] 6. Original SR.ini 19-key import/export verified (VolumeBGM=70, VolumeRear=90, MesBoxTrans=25)")
 
 	# 7. Bit-exact SRSys.sav Musicu 17-song x 3-difficulty High-Score table (+0x18 & +0x418+rank*0x1000+slot*16)
@@ -149,4 +179,6 @@ func _initialize() -> void:
 	print("[PASS] 8. Authentic Calendar Weekday (0x71) & VM ending_triggered signal verified")
 
 	print("=== ALL STREAMING AUDIO, OPENING/ENDING & SRSYS PERSISTENCE TESTS PASSED ===")
+	player.free()
+	await create_timer(0.6).timeout # Drain queued mixer releases.
 	quit(0)

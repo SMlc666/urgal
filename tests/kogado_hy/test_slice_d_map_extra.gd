@@ -4,6 +4,10 @@ extends SceneTree
 ## TAlbumMenu (40 authored CG rows), and TMusicSelMenu (19-row BGM Jukebox) on 640x480 HAL.
 
 func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
 	var sr_dir := OS.get_environment("KOGADO_SR_DIR")
 	if sr_dir.is_empty():
 		sr_dir = OS.get_environment("URGAL_SR_DIR")
@@ -16,22 +20,27 @@ func _initialize() -> void:
 	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, player):
 		quit(1)
 		return
-	assert(player.boot_game(sr_dir) == OK, "Failed to boot Symphonic Rain")
+	assert(player.engine.is_booted or player.boot_game(sr_dir) == OK, "Failed to boot Symphonic Rain")
 	assert(player.get_child_count() == 3, "Zero fake Godot Control UI invariant violated")
 
 	var extra := player.extra_ui_renderer
 	for form in ["TMusicSelMenu", "TAlbumMenu", "TSongSelectMenu", "TMapUnit"]:
 		assert(extra.uses_authored_form(form), "Original DFM unexpectedly fell back: " + form)
 
-	# 1. TSongSelectMenu: Title BtnFreePlay -> cycle across 17 songs -> launch SR02 -> exit back
+	# 1. Title BtnFreePlay -> cycle unlocked songs -> launch SR02 -> exit back
+	player.system_data.unlock_bgm(2)
 	assert(player.handle_logical_click(player.surface_renderer.title_rect("free_play").get_center(), MOUSE_BUTTON_LEFT) == "open_song_select", "FreePlay must open SONG_SELECT")
 	assert(player.handle_logical_click(extra.component_rect("TSongSelectMenu", "BtnNext").get_center(), MOUSE_BUTTON_LEFT) == "ssel_next" and player.song_sel_index == 1, "BtnNext failed")
 	assert(player.handle_logical_click(extra.component_rect("TSongSelectMenu", "BtnPlay").get_center(), MOUSE_BUTTON_LEFT) == "ssel_play_SR02" and player.app_state == KogadoHyMainPlayer.AppState.MUSICU, "BtnPlay SR02 failed")
+	var ready_deadline := Time.get_ticks_msec() + 15000
+	while player._performance.pending and Time.get_ticks_msec() < ready_deadline:
+		await process_frame
+	assert(player._performance.can_judge(), "Free Play must finish real preparation: " + player._performance.error)
 	assert(player.musicu_song_code == "SR02" and player.engine.musicu.notes.size() > 100, "SR02 failed to load")
 	player.finish_musicu_session(true)
 	assert(player.app_state == KogadoHyMainPlayer.AppState.SONG_SELECT, "Expected return to SONG_SELECT")
 	assert(player.handle_logical_click(extra.component_rect("TSongSelectMenu", "BtnExit").get_center(), MOUSE_BUTTON_LEFT) == "ssel_exit" and player.app_state == KogadoHyMainPlayer.AppState.TITLE, "SSelBtnExit failed")
-	print("[PASS] 1. TSongSelectMenu (17 songs, SSelBG+songtitle+songdata) -> SR02 launch & exit verified")
+	print("[PASS] 1. TSongSelectMenu (unlocked songs, SSelBG+songtitle+songdata) -> SR02 launch & exit verified")
 
 	# 2. TAlbumMenu: Title BtnAlbum -> Page 2 -> View CG -> Close CG -> Exit
 	assert(player.handle_logical_click(player.surface_renderer.title_rect("album").get_center(), MOUSE_BUTTON_LEFT) == "open_album" and player.app_state == KogadoHyMainPlayer.AppState.ALBUM_MENU, "Title BtnAlbum failed")
@@ -101,4 +110,6 @@ func _initialize() -> void:
 	print("[PASS] 4. TMapUnit 0x80 AVG -> MAP_SELECT -> script consumed tag 3")
 
 	print("=== ALL SLICE D MAP & EXTRA UI VERIFICATION TESTS PASSED ===")
+	player.free()
+	await create_timer(0.6).timeout # Drain queued mixer releases.
 	quit(0)

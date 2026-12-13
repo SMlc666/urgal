@@ -371,7 +371,8 @@ func _begin_bgm_gain(vm_owned: bool) -> void:
 	if vm_owned:
 		_bgm_gain = _bgm_target # 417670: new streams start at target, no fade-in.
 		bgm_player.volume_db = _native_gain_db(_bgm_gain)
-	elif _vm_bgm:
+	else:
+		# A performance may have overridden the same physical player.
 		bgm_player.volume_linear = _ordinary_bgm_linear
 	_vm_bgm = vm_owned
 
@@ -475,16 +476,20 @@ func _bg_decode_worker(path: String, loop: bool, cache_key: String, gen: int, on
 
 
 func _finish_async_bgm(path: String, cache_key: String, wav: AudioStreamWAV, gen: int, on_ready: Callable, vm_owned: bool = false) -> void:
+	# The old worker was already joined if a newer request started. Never
+	# block the main thread on that new worker from a stale deferred callback.
+	if gen != _async_generation:
+		return
 	_join_async_thread()
 	if wav != null:
 		_cache_put(cache_key, wav)
-	if gen == _async_generation and wav != null and bgm_player != null:
+	if wav != null and bgm_player != null:
 		last_bgm_path = path
 		_begin_bgm_gain(vm_owned)
 		bgm_player.stream = wav
 		if bgm_player.is_inside_tree():
 			bgm_player.play()
-	if on_ready.is_valid():
+	if gen == _async_generation and on_ready.is_valid():
 		on_ready.call(wav)
 
 
@@ -777,9 +782,18 @@ func stop_all() -> void:
 	stop_video_audio_stream()
 
 
-func preload_keysounds_from_pak(key_pak_path: String, max_preload: int = 128) -> int:
+func preload_chart_keysounds(key_pak_path: String, notes: Array[Dictionary]) -> int:
+	# Key.pak order is not chart order. Some songs reference over 200
+	# distinct entries, others share a bank but use only a handful.
+	var required := {}
+	for note in notes:
+		required[String(note.keysound).to_lower()] = true
+	return preload_keysounds_from_pak(key_pak_path, required.size(), required)
+
+
+func preload_keysounds_from_pak(key_pak_path: String, max_preload: int = 128, required: Dictionary = {}) -> int:
 	_keysound_cache.clear()
-	if codec == null or not FileAccess.file_exists(key_pak_path):
+	if max_preload <= 0 or codec == null or not FileAccess.file_exists(key_pak_path):
 		return 0
 	var manifest: String = codec.call("hypack_list_tsv", key_pak_path)
 	var count := 0
@@ -787,10 +801,13 @@ func preload_keysounds_from_pak(key_pak_path: String, max_preload: int = 128) ->
 		if line.is_empty():
 			continue
 		var entry_name := line.split("\t")[0]
+		var id := entry_name.to_lower()
+		if _keysound_cache.has(id) or (not required.is_empty() and not required.has(id)):
+			continue
 		var raw: PackedByteArray = codec.call("hypack_read_entry", key_pak_path, entry_name)
 		var wav := decode_adp1_to_wav(raw, false)
 		if wav != null:
-			_keysound_cache[entry_name.to_lower()] = wav
+			_keysound_cache[id] = wav
 			count += 1
 			if count >= max_preload:
 				break

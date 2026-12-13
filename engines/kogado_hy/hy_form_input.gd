@@ -55,6 +55,9 @@ func _cancel_owner(clear_hover: bool = false) -> bool:
 				return clear_music_pointer()
 		AppState.ALBUM_MENU:
 			player.extra_ui_renderer.cancel_extra_presses()
+			if clear_hover and player.album_hovered_slot >= 0:
+				player.album_hovered_slot = -1
+				return true
 		AppState.MAP_SELECT:
 			if player._map_pressed >= 0:
 				player.extra_ui_renderer.cancel_map_press()
@@ -125,11 +128,16 @@ func route(event: InputEvent) -> void:
 			player.inspector.visible = not player.inspector.visible
 			return
 		if player.app_state == AppState.MUSICU:
+			if not player._performance.error.is_empty():
+				if ke.keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_ESCAPE]:
+					player._performance.recover(ke.keycode != KEY_ESCAPE)
+				return
 			if ke.keycode == KEY_ESCAPE:
 				player.finish_musicu_session(true)
 				return
 			var ch := _keycode_to_musicu_char(ke)
-			if not ch.is_empty():
+			# Sample the current track at key dispatch, not the last paint.
+			if not ch.is_empty() and player._performance.tick(0.0):
 				player.handle_musicu_key(ch)
 			return
 		_handle_key(ke.keycode)
@@ -597,10 +605,11 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 				player._render_current_state()
 	elif player.app_state == AppState.ALBUM_MENU and player.album_viewing_cg < 0 and not player.extra_ui_renderer.album_has_capture():
 		var ah := player.extra_ui_renderer.hit_test_album(logical_pos, player.album_page)
-		var hs := -1
-		if String(ah.get("type", "")) == "thumb" and not player.extra_ui_renderer.get_album_unlocked_variants(
-				int(ah["cg_idx"]), player.system_data.unlocked_cgs).is_empty():
-			hs = int(ah["slot"])
+		# 452FF4 has no unlock test or matching MouseLeave. Only the
+		# preview action (453214) checks the number of eligible variants.
+		if ah.get("enter", "") != "ThumbNailMouseEnter":
+			return
+		var hs := int(ah["slot"])
 		if hs != player.album_hovered_slot:
 			player.album_hovered_slot = hs
 			player._render_current_state()
@@ -638,9 +647,12 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 				return "menu_" + action
 		return ""
 	if player.app_state == AppState.OPENING:
-		player.enter_title()
+		player.finish_opening()
 		return "opening_skip"
 	if player.app_state == AppState.ENDING:
+		# Only a mouse button press dismisses the ending, not wheel input.
+		if button not in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
+			return ""
 		player.finish_ending()
 		return "ending_skip"
 	if player.app_state == AppState.TITLE:
@@ -659,8 +671,7 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 
 	elif player.app_state == AppState.AVG:
 		if button == MOUSE_BUTTON_WHEEL_UP:
-			player.open_backlog()
-			return "open_backlog"
+			return "open_backlog" if commands.avg_command("backlog") else ""
 		if button == MOUSE_BUTTON_RIGHT:
 			commands.open_menu_win()
 			return "menu_open"
@@ -787,7 +798,7 @@ func _handle_key(keycode: int) -> void:
 			commands.try_open_map_menu()
 		return
 	if player.app_state == AppState.OPENING:
-		player.enter_title()
+		player.finish_opening()
 		return
 	if player.app_state == AppState.ENDING:
 		if keycode == KEY_ESCAPE or keycode == KEY_ENTER or keycode == KEY_SPACE:
@@ -825,17 +836,15 @@ func _handle_key(keycode: int) -> void:
 					player.avg_selected_choice = player.engine.vm.next_choice(player.avg_selected_choice, -1)
 					player._render_current_state()
 				else:
-					player.open_backlog()
+					commands.avg_command("backlog")
 			KEY_DOWN:
 				if player.engine.vm.waiting_choice and player.engine.vm.active_choices.size() > 0:
 					player.avg_selected_choice = player.engine.vm.next_choice(player.avg_selected_choice, 1)
 					player._render_current_state()
 			KEY_A:
-				player.avg_auto_mode = not player.avg_auto_mode
-				player._render_current_state()
+				commands.avg_command("auto")
 			KEY_CTRL:
-				player.avg_skip_mode = not player.avg_skip_mode
-				player._render_current_state()
+				commands.avg_command("skip")
 			KEY_H:
 				player.avg_mes_visible = not player.avg_mes_visible
 				player._render_current_state()
@@ -852,6 +861,9 @@ func _handle_key(keycode: int) -> void:
 		elif keycode == KEY_DOWN:
 			commands.backlog("down")
 	elif player.app_state == AppState.SONG_SELECT:
+		if keycode in [KEY_ESCAPE, KEY_LEFT, KEY_RIGHT, KEY_ENTER, KEY_SPACE] and not player.extra_ui_renderer.captured_song_select().is_empty():
+			clear_song_select_pointer()
+			player._render_current_state()
 		match keycode:
 			KEY_ESCAPE: commands.activate_song_select("exit")
 			KEY_LEFT: commands.activate_song_select("back")

@@ -89,6 +89,59 @@ func _avg_pointer(p: KogadoHyMainPlayer) -> void:
 		"AVG matching release queues one action")
 
 
+func _modal_frames(game: String) -> void:
+	var p := Main.instantiate() as KogadoHyMainPlayer
+	if not Isolation.attach(root, p) or (not game.is_empty() and p.boot_game(game) != OK):
+		_check(false, "attach modal frame fixture")
+		p.free()
+		return
+	p.engine.vm = SR01ScriptVM.new()
+	var vm := p.engine.vm
+	vm.waiting_click = true
+	vm.novel_mode = true
+	vm.message_visible = true
+	vm.active_bg = -3 # white, so double dimming would be visible
+	vm.message_buffer = "A"
+	vm.dialogue_log.assign([{"text": "Backlog"}])
+	p.avg_visible_chars = 1
+	p.app_state = p.AppState.AVG
+	p._render_current_state()
+	var before := p.framebuffer.surface.image.get_pixel(8, 8)
+	var updates := [0]
+	p.framebuffer.texture.changed.connect(func(): updates[0] += 1)
+	var key := InputEventKey.new()
+	key.keycode = KEY_ESCAPE
+	key.pressed = true
+	var start := Time.get_ticks_usec()
+	root.push_input(key, true)
+	var opened := Time.get_ticks_usec()
+	_check(updates[0] == 1 and p.avg_menu_open, "Esc submits one composite, never a bare stage")
+	var dimmed := p.framebuffer.surface.image.get_pixel(8, 8)
+	_check(dimmed.r < before.r and dimmed.r > 0.0, "menu dims visible scene exactly once")
+	updates[0] = 0
+	for i in range(13):
+		p._process(1.0 / 30.0)
+	var elapsed := Time.get_ticks_usec() - opened
+	print("[MEASURE] novel Esc usec=", opened - start, " slide13 usec=", elapsed, " writes=", updates[0], " private=", not game.is_empty())
+	_check(updates[0] == 13 and p.system_ui_renderer.menu_win.is_ready(), "each menu slide step submits only once")
+	_check(p.framebuffer.surface.image.get_pixel(8, 8) == dimmed, "menu never cumulatively dims the same scene")
+	root.push_input(key, true)
+	p._process(0.5)
+	_check(not p.avg_menu_open and p.framebuffer.surface.image.get_pixel(8, 8) == before, "closing restores undimmed stage")
+	updates[0] = 0
+	p.open_backlog()
+	_check(updates[0] == 1, "Backlog submits one composite")
+	var history := p.framebuffer.surface.image.get_pixel(8, 8)
+	p._render_current_state()
+	_check(updates[0] == 2 and p.framebuffer.surface.image.get_pixel(8, 8) == history, "redrawing backlog does not submit twice or redim")
+	p.close_system_screen()
+	vm.active_bg = -2
+	p._render_current_state()
+	root.push_input(key, true)
+	_check(p.avg_menu_open and p.framebuffer.surface.image.get_pixel(8, 8) != dimmed, "reopening cannot reuse the previous white scene")
+	p.free()
+
+
 func _run() -> void:
 	var p := Main.instantiate() as KogadoHyMainPlayer
 	if not Isolation.attach(root, p):
@@ -158,6 +211,10 @@ func _run() -> void:
 	_check(not menu.uses_authored_form and _row(menu, "hide")["rect"] == Rect2i(190, 100, 180, 24),
 		"No-EXE fallback uses native geometry, not obsolete 230/114 coordinates")
 	p.free()
+	_modal_frames("")
+	var game := OS.get_environment("URGAL_SR_DIR")
+	if not game.is_empty():
+		_modal_frames(game)
 	if _failures == 0:
 		print("[PASS] Hy MenuWin authored atlas, native coordinates, and ready/close gates")
 	quit(1 if _failures > 0 else 0)

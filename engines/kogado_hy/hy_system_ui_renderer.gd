@@ -148,10 +148,7 @@ func render_backlog(dialogue_log: Array[Dictionary], scroll_offset: int, visible
 			if i < native_history.size():
 				line = native_history[i]
 			else:
-				var entry: Dictionary = dialogue_log[i - native_history.size()]
-				var spk := String(entry.get("speaker", ""))
-				var txt := String(entry.get("text", "")).replace("\n", " ")
-				line = ("【%s】%s" % [spk, txt]) if not spk.is_empty() else txt
+				line = SR01ScriptVM.backlog_line(dialogue_log[i - native_history.size()])
 			if y >= bounds.end.y:
 				break
 			font.draw_text_wrapped(dst, line, Rect2i(bounds.position.x, y, bounds.size.x, mini(42, bounds.end.y - y)), Color.WHITE, Color(0, 0, 0, 0.85), 17)

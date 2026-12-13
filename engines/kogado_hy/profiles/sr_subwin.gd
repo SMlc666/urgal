@@ -11,6 +11,13 @@ var authored := false
 var buttons := {}
 var _assets := {}
 var _load: Callable
+var _wait_ticks: Array[float] = [0.0, 0.0]
+var _calendar_slides := {}
+var _calendar_fraction := 0.0
+var _tone_input := PackedByteArray()
+var _tone_result: Image
+static var _half5 := _half_lut(5)
+static var _half6 := _half_lut(6)
 
 
 func bind(form: Dictionary, load_surface: Callable) -> void:
@@ -107,13 +114,70 @@ func _paint(id: String, dst: UrgalSurface, frame := 0) -> void:
 	tree.paint_node(id, dst, _load)
 
 
+func reset_calendar() -> void:
+	_calendar_slides.clear()
+
+
+static func _calendar_allowed(state: Dictionary) -> bool:
+	# Solid transition backgrounds are stored as negative sentinels.
+	var bg := int(state.get("bg_id", -2))
+	return not bool(state.get("novel_mode", false)) and bg >= 0 and bg % 1000 < 500
+
+
+func request_calendar(cmd: String, enabled: bool, immediate: bool, state: Dictionary) -> void:
+	var id := "DateWin" if cmd == "SCREEN_FX1" else "TimeWin"
+	# Reversing changes direction,
+	# not position. Only transient motion lives here; the VM owns the flags.
+	if immediate or not _calendar_allowed(state):
+		_calendar_slides.erase(id)
+		return
+	if _calendar_slides.is_empty():
+		_calendar_fraction = 0.0
+	var level := 0 if enabled else 4
+	if _calendar_slides.has(id):
+		level = _calendar_slides[id].level
+	_calendar_slides[id] = {"level": level, "step": 1 if enabled else -1}
+
+
+func tick_calendar(delta: float, skip: bool) -> bool:
+	if _calendar_slides.is_empty():
+		return false
+	# Advance at the same logical rate as map updates.
+	if skip:
+		reset_calendar()
+		return true
+	_calendar_fraction += delta * 30.0
+	var ticks := floori(_calendar_fraction + 0.000001)
+	if ticks <= 0:
+		return false
+	_calendar_fraction -= ticks
+	for id in _calendar_slides.keys():
+		var slide: Dictionary = _calendar_slides[id]
+		slide.level += slide.step * ticks
+		if slide.level <= 0 or slide.level >= 4:
+			_calendar_slides.erase(id)
+	return true
+
+
+func _position_calendar(id: String, enabled: bool) -> void:
+	# Four diagonal steps, mirrored at the right edge.
+	var level := int(_calendar_slides[id].level) if _calendar_slides.has(id) else (4 if enabled else 0)
+	var size := tree.rect(id).size
+	var x := -int(size.x * (4 - level) / 4) if id == "DateWin" else 640 - int(size.x * level / 4)
+	tree.set_rect(id, Rect2i(Vector2i(x, -int(size.y * (4 - level) / 4)), size))
+	tree.set_state(id, {"visible": level > 0})
+
+
 func draw_calendar(dst: UrgalSurface, state: Dictionary) -> void:
+	var allow := _calendar_allowed(state)
+	if not allow:
+		reset_calendar()
 	var month := int(state.get("date_month", 0))
 	var day := int(state.get("date_day", 0))
 	var hour := int(state.get("time_hour", -1))
 	var minute := int(state.get("time_minute", -1))
-	tree.set_state("DateWin", {"visible": month > 0 and day > 0})
-	tree.set_state("TimeWin", {"visible": hour >= 0 and minute >= 0})
+	_position_calendar("DateWin", allow and month > 0 and day > 0 and bool(state.get("date_enabled", true)))
+	_position_calendar("TimeWin", allow and hour >= 0 and minute >= 0 and bool(state.get("time_enabled", true)))
 	if tree.visible("DateWin"):
 		if month >= 10:
 			_paint("Month1", dst, int(month / 10) % 10)
@@ -143,16 +207,90 @@ func draw_place(dst: UrgalSurface, asset: String, tick: int) -> void:
 	_paint("PlaceWin", dst)
 
 
+static func _half_lut(bits: int) -> PackedByteArray:
+	var lut := PackedByteArray()
+	lut.resize(256)
+	for i in 256:
+		var reduced := i >> (9 - bits)
+		lut[i] = (reduced << (8 - bits)) | (reduced >> (2 * bits - 8))
+	return lut
+
+
+# 432318 NovelWinDraw, steady 0x404040: (RGB565 & 0xf7de) >> 1.
+# Compare bytes, not the mutable image identity, when only the text changes.
+func _draw_novel_tone(dst: UrgalSurface, area: Rect2i) -> void:
+	var src := dst.image if area == Rect2i(Vector2i.ZERO, dst.image.get_size()) else dst.image.get_region(area)
+	var raw := src.get_data()
+	if _tone_result == null or _tone_result.get_size() != area.size or _tone_input != raw:
+		_tone_input = raw
+		var shaded := raw.duplicate()
+		for at in range(0, shaded.size(), 4):
+			shaded[at] = _half5[raw[at]]
+			shaded[at + 1] = _half6[raw[at + 1]]
+			shaded[at + 2] = _half5[raw[at + 2]]
+		_tone_result = Image.create_from_data(area.size.x, area.size.y, false, Image.FORMAT_RGBA8, shaded)
+	dst.image.blit_rect(_tone_result, Rect2i(Vector2i.ZERO, area.size), area.position)
+
+
+# 4DC184 counts visible AVG ticks only (436944, 30 Hz). NovelWait and
+# MesWait are separate objects; drawing a snapshot never advances either.
+func wait_tick(novel: bool) -> int:
+	return floori(_wait_ticks[int(novel)] + 0.000001)
+
+
+func advance_wait(novel: bool, delta: float) -> bool:
+	var wait := tree.node("NovelWait" if novel else "MesWait")
+	var interval := maxi(1, int(wait.props.get("AnimeWait", 1)))
+	var before := int(wait_tick(novel) / interval)
+	_wait_ticks[int(novel)] += delta * 30.0
+	return before != int(wait_tick(novel) / interval)
+
+
+# SR.exe 430F98 + 430DF0: ordinary NovelText cells are double-byte
+# CP932. The final cell is reserved for these trailing characters.
+const NOVEL_CELL := Vector2i(20, 24)
+const NOVEL_TRAILING := "。、」』）】｝！？っゃゅょぁぃぅぇぉ"
+
+
+static func novel_cell_layout(message: String, visible_chars: int = -1) -> Dictionary:
+	# The VM stores decoded text. Use the CP932 table, not general East Asian
+	# width or Unicode length, to identify representable two-byte glyphs.
+	var rows := message.split("\n")
+	var authored := PackedStringArray()
+	var visible := PackedStringArray()
+	var source_index := 0
+	var cursor := Vector2i(0, rows.size() - 1)
+	for row_index in rows.size():
+		var row := rows[row_index]
+		var cells := ""
+		var shown := ""
+		if row_index < 16:
+			for index in row.length():
+				var ch := row[index]
+				if not UrgalCp932Decoder.has_double_byte_glyph(row.unicode_at(index)):
+					continue
+				if cells.length() >= 26 or (cells.length() == 25 and not NOVEL_TRAILING.contains(ch)):
+					break
+				cells += ch
+				if visible_chars < 0 or source_index + index < visible_chars:
+					shown += ch
+		source_index += row.length() + 1
+		authored.append(cells)
+		visible.append(shown)
+		if row_index == rows.size() - 1:
+			cursor.x = cells.length()
+	return {"visible": "\n".join(visible), "cursor": cursor, "rows": authored}
+
+
 func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 	_activate(state)
 	var novel := tree.visible("NovelWin")
 	if novel:
 		var area := tree.rect("NovelWin").intersection(Rect2i(Vector2i.ZERO, dst.image.get_size()))
 		if area.has_area():
-			var film := UrgalSurface.new(area.size.x, area.size.y, Color(0.0, 0.0, 0.05, 0.55))
-			dst.blit_alpha(film, Rect2i(Vector2i.ZERO, area.size), area.position, 140)
+			_draw_novel_tone(dst, area)
 	elif tree.visible("MesWin"):
-		tree.set_state("MesBack", {"alpha": clampi(int(state.get("mes_alpha", 215)), 40, 255)})
+		tree.set_state("MesBack", {"alpha": clampi(int(state.get("mes_alpha", 191)), 0, 255)})
 		_paint("MesBack", dst)
 		_paint("MesFrame", dst)
 		tree.set_state("MesRain", {"blit": dst.image.blit_rect})
@@ -164,17 +302,28 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 			draw_button(dst, action, -1, int(state.get("anim_tick", 0)))
 	var text_id := "NovelText" if novel else "MesText"
 	var message := String(state.get("message", ""))
-	if tree.visible(text_id) and not message.is_empty():
+	var visible_chars := int(state.get("visible_chars", -1))
+	if novel:
+		var layout := novel_cell_layout(message, visible_chars)
+		var bounds := tree.rect(text_id)
+		if tree.visible(text_id) and not layout.visible.is_empty():
+			font.draw_text_cells(dst, layout.visible, bounds, NOVEL_CELL)
+		# 4320B0: the authored NovelWait offset is only a designer default.
+		# The runtime cursor follows the text origin, in its parent's space.
+		var wait := tree.node("NovelWait")
+		var local: Rect2i = wait.local
+		local.position = bounds.position - tree.rect(wait.parent).position + Vector2i(layout.cursor) * NOVEL_CELL
+		tree.set_rect("NovelWait", local)
+	elif tree.visible(text_id) and not message.is_empty():
 		font.draw_text_wrapped(dst, message, tree.rect(text_id), Color.WHITE, Color(0, 0, 0, 0.85),
-			Layout.MES_LINE_HEIGHT, int(state.get("visible_chars", -1)))
+			Layout.MES_LINE_HEIGHT, visible_chars)
 	var wait_id := "NovelWait" if novel else "MesWait"
 	var waiting := bool(state.get("waiting_click", false)) and (novel or tree.visible("MesWin"))
 	tree.set_state("MesWait", {"visible": waiting and not novel})
 	tree.set_state("NovelWait", {"visible": waiting and novel})
 	if waiting:
-		var wait := tree.node(wait_id)
-		var ticks := int(state.get("anim_tick", 0))
-		_paint(wait_id, dst, int(ticks / maxi(1, wait.props.get("AnimeWait", 3))) % maxi(1, wait.state.blocks))
+		tree.set_state(wait_id, {"ticks": state.get("wait_tick", state.get("anim_tick", 0))})
+		tree.paint_node(wait_id, dst, _load)
 	if tree.visible("SelWin"):
 		_draw_choices(dst, font, state)
 
@@ -249,8 +398,9 @@ static func _fallback() -> Dictionary:
 	panel.call("NovelWin", "", Vector2i.ZERO, Vector2i(Layout.SCREEN_W, Layout.SCREEN_H))
 	panel.call("NovelText", "NovelWin", Layout.NOVEL_TEXT_RECT.position, Layout.NOVEL_TEXT_RECT.size)
 	var wait := Layout.MES_WAIT_SPR
-	panel.call("MesWait", "", Vector2i(wait.x, wait.y), Vector2i(wait.w, wait.h), wait.res, wait.blocks)
-	panel.call("NovelWait", "NovelWin", Layout.NOVEL_WAIT_POS, Vector2i(wait.w, wait.h), wait.res, wait.blocks)
+	var animation := {"PatNormal": wait.blocks, "AnimeWait": wait.anime_wait}
+	panel.call("MesWait", "", Vector2i(wait.x, wait.y), Vector2i(wait.w, wait.h), wait.res, wait.blocks, animation)
+	panel.call("NovelWait", "NovelWin", Layout.NOVEL_WAIT_POS, Vector2i(wait.w, wait.h), wait.res, wait.blocks, animation)
 	panel.call("SelWin", "", Layout.SEL_WIN_POS, Vector2i(540, 120), Layout.SEL_WIN_RES)
 	panel.call("SelCur", "SelWin", Layout.SEL_TEXT_RECT.position, Vector2i(520, 20), Layout.SEL_CUR_RES)
 	panel.call("SelText", "SelWin", Layout.SEL_TEXT_RECT.position, Layout.SEL_TEXT_RECT.size,

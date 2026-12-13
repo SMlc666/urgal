@@ -57,6 +57,8 @@ var waiting_click: bool = false
 var dispatch_override: bool = false # SR10 +13E5, set by 4A until 49
 var revealing_text: bool = false # 4359B8 state 5; completion does not need input
 var waiting_choice: bool = false
+enum Media { NONE, OPENING, ENDING }
+var waiting_media := Media.NONE
 var waiting_rhythm: bool = false
 var waiting_map: bool = false
 var pending_song_id: int = -1
@@ -97,8 +99,9 @@ var active_env_pair := Vector2i.ZERO
 var pending_voice_pair := Vector2i.ZERO
 var pending_se_pair := Vector2i.ZERO
 var pending_env_pair := Vector2i.ZERO
-var screen_fx1: bool = false
-var screen_fx2: bool = false
+# Date/time requests, retained under the save schema names.
+var screen_fx1: bool = true
+var screen_fx2: bool = true
 
 var date_month: int = 0
 var date_day: int = 0
@@ -109,6 +112,9 @@ var executed_insns: int = 0
 var dialogue_log: Array[Dictionary] = []
 # Imported physical rows are display-only, not speaker/voice/read events.
 var native_history := PackedStringArray()
+# Earlier scripts' rendered lines need not fit an imported 53-byte CP932 row.
+var session_history := PackedStringArray()
+var dialogue_offset := 0 # evicted events in THIS script; keep read indices stable
 var event_log: Array[Dictionary] = []
 var unimplemented_opcodes: Array[int] = []
 
@@ -193,6 +199,7 @@ func reset_execution(func_index: int = 0) -> void:
 	dispatch_override = false
 	revealing_text = false
 	waiting_choice = false
+	waiting_media = Media.NONE
 	waiting_rhythm = false
 	waiting_map = false
 	pending_song_id = -1
@@ -228,13 +235,44 @@ func reset_execution(func_index: int = 0) -> void:
 	pending_voice_pair = Vector2i.ZERO
 	pending_se_pair = Vector2i.ZERO
 	pending_env_pair = Vector2i.ZERO
-	screen_fx1 = false
-	screen_fx2 = false
+	screen_fx1 = true
+	screen_fx2 = true
 	executed_insns = 0
 	dialogue_log.clear()
 	native_history.clear()
+	session_history.clear()
+	dialogue_offset = 0
 	event_log.clear()
 	unimplemented_opcodes.clear()
+
+
+static func backlog_line(entry: Dictionary) -> String:
+	var spk := String(entry.get("speaker", ""))
+	var txt := String(entry.get("text", "")).replace("\n", " ")
+	return ("【%s】%s" % [spk, txt]) if not spk.is_empty() else txt
+
+
+func backlog_prefix() -> PackedStringArray:
+	return native_history + session_history
+
+
+func trim_backlog() -> void:
+	# Retain a 1000-row ring, oldest first. The port counts a
+	# rendered dialogue event as a row, not a claim of native CP932 wrapping.
+	var excess := native_history.size() + session_history.size() + dialogue_log.size() - HySaveFormat.HISTORY_ROWS
+	if excess <= 0:
+		return
+	var skip := mini(excess, native_history.size())
+	if skip:
+		native_history = native_history.slice(skip)
+		excess -= skip
+	if excess > 0:
+		skip = mini(excess, session_history.size())
+		session_history = session_history.slice(skip)
+		excess -= skip
+	if excess > 0:
+		dialogue_log = dialogue_log.slice(excess)
+		dialogue_offset += excess
 
 
 func _pop() -> int:
@@ -491,26 +529,16 @@ func _stage_set_char(char_id: int, slot: int) -> void:
 	pending_chars[slot] = char_id
 
 
-func _shift_chars_right() -> void:
-	if pending_chars[2] < 0 and pending_chars[1] >= 0:
-		pending_chars[2] = pending_chars[1]
-		pending_chars[1] = -1
-	elif pending_chars[1] < 0 and pending_chars[0] >= 0:
-		pending_chars[1] = pending_chars[0]
-		pending_chars[0] = -1
+func _shift_chars(direction: int) -> void:
+	# Shift the pending bank unconditionally, then
+	# publish all three slots. A pending background is NOT committed.
+	if direction > 0:
+		pending_chars.assign([-1, pending_chars[0], pending_chars[1]])
+	else:
+		pending_chars.assign([pending_chars[1], pending_chars[2], -1])
 	active_chars = pending_chars.duplicate()
-	stage_command.emit("CHARA_SHIFT", [1, active_chars.duplicate()])
-
-
-func _shift_chars_left() -> void:
-	if pending_chars[0] < 0 and pending_chars[1] >= 0:
-		pending_chars[0] = pending_chars[1]
-		pending_chars[1] = -1
-	elif pending_chars[1] < 0 and pending_chars[2] >= 0:
-		pending_chars[1] = pending_chars[2]
-		pending_chars[2] = -1
-	active_chars = pending_chars.duplicate()
-	stage_command.emit("CHARA_SHIFT", [-1, active_chars.duplicate()])
+	stage_command.emit("CHARA_SHIFT", [direction, active_chars.duplicate()])
+	_char_shift_mode = 0
 
 
 func _commit_stage(transition_type: int) -> void:
@@ -548,7 +576,7 @@ func _set_weather(value: int) -> void:
 
 
 func step() -> bool:
-	if halted or revealing_text or waiting_click or waiting_choice or waiting_rhythm or wait_timer_ms > 0 or pc < 0 or pc + 2 > code.size():
+	if halted or waiting_media != Media.NONE or revealing_text or waiting_click or waiting_choice or waiting_rhythm or wait_timer_ms > 0 or pc < 0 or pc + 2 > code.size():
 		return false
 
 	visibility_yield = false
@@ -691,6 +719,7 @@ func step() -> bool:
 			message_buffer += txt
 			message_visible = true # 427324 shows the panel on output
 			dialogue_log.append({"speaker": speaker, "text": txt, "voice_id": pending_voice_id})
+			trim_backlog()
 			# 42613C -> 427324 -> 436178 paints; only 4262C0 requests state 3.
 			revealing_text = true
 			dialogue_emitted.emit(speaker, txt)
@@ -895,13 +924,21 @@ func step() -> bool:
 			event_log.append({"op": "CHOICE", "choices": list})
 			choice_presented.emit(list)
 		# Extended HyScript Opcodes (exact vm_opcodes.c 0x79..0x98)
+		# Resolve the actual media operation rather
+		# than guessing the media type from the number of operands.
 		0x79:
-			event_log.append({"op": "ENDING"})
-			ending_triggered.emit(0)
+			waiting_media = Media.OPENING
+			event_log.append({"op": "MOVIE", "id": 0})
+			movie_triggered.emit(0)
 		0x7A:
-			var mid := _pop()
-			event_log.append({"op": "MOVIE", "id": mid})
-			movie_triggered.emit(mid)
+			var variant := _pop() if not stack.is_empty() else -1
+			if variant < 0 or variant >= 4:
+				halted = true
+				vm_halted.emit("INVALID_ENDING_VARIANT")
+				return true
+			waiting_media = Media.ENDING
+			event_log.append({"op": "ENDING", "id": variant})
+			ending_triggered.emit(variant)
 		0x7B:
 			event_log.append({"op": "RETURN_TO_TITLE"})
 			title_return_requested.emit()
@@ -936,26 +973,19 @@ func step() -> bool:
 			var delta_mins := _pop()
 			_add_minutes(delta_mins)
 			stage_command.emit("TIME_SET", [time_hour, time_minute])
-		0x84:
-			_shift_chars_right()
-		0x85:
-			_shift_chars_left()
-		0x86:
-			var fx_param := _pop()
-			screen_fx1 = true
-			stage_command.emit("SCREEN_FX1", [true, fx_param])
-		0x87:
-			var fx_param := _pop()
-			screen_fx1 = false
-			stage_command.emit("SCREEN_FX1", [false, fx_param])
-		0x88:
-			var fx_param := _pop()
-			screen_fx2 = true
-			stage_command.emit("SCREEN_FX2", [true, fx_param])
-		0x89:
-			var fx_param := _pop()
-			screen_fx2 = false
-			stage_command.emit("SCREEN_FX2", [false, fx_param])
+		0x84, 0x85:
+			_shift_chars(1 if op == 0x84 else -1)
+		0x86, 0x87, 0x88, 0x89:
+			# Consume even a redundant command, but
+			# never restart an in-flight panel slide on the same value.
+			var immediate := _pop() != 0
+			var enabled := op == 0x86 or op == 0x88
+			if op <= 0x87 and screen_fx1 != enabled:
+				screen_fx1 = enabled
+				stage_command.emit("SCREEN_FX1", [enabled, immediate])
+			elif op >= 0x88 and screen_fx2 != enabled:
+				screen_fx2 = enabled
+				stage_command.emit("SCREEN_FX2", [enabled, immediate])
 		0x90:
 			var track_id := _pop()
 			if track_id >= 1 and track_id <= 20:
@@ -993,6 +1023,11 @@ func step() -> bool:
 func run_steps(max_steps: int = 500, auto_click: bool = true, auto_choice: bool = true) -> int:
 	var ran := 0
 	while ran < max_steps and not halted:
+		if waiting_media != Media.NONE:
+			# Only an unhosted analysis VM can fast-forward a media call.
+			if not auto_click or movie_triggered.has_connections() or ending_triggered.has_connections():
+				break
+			waiting_media = Media.NONE
 		if wait_timer_ms > 0:
 			if auto_click:
 				wait_timer_ms = 0
