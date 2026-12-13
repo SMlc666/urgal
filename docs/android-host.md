@@ -1,0 +1,82 @@
+# Urgal ARM64 Android host
+
+This is the root **Urgal** app, not the separate Entis APK. Its package is
+`org.urgal.player`; directory grants and saves are independent. No game data
+ships in the APK. The launcher does not upscale or redraw original game art.
+
+1. Pick a single unpacked game folder on local storage. The system picker
+   grants read access; Urgal does not copy the folder or request all-files access.
+2. Confirm the title with **打开游戏**. The new selection is remembered only
+   after startup succeeds. Switching games does not delete saves.
+3. Next launch offers **打开游戏**, not automatic restoration of unsaved play.
+   Use the game's Load menu. If access expires, reselect the folder.
+4. The portrait library has a large-text toggle. Games request landscape.
+   Back on the Hy title returns to the library; in play it follows Escape.
+   Entis retains its authored Back handlers. Hy touch keys appear below
+   the original rhythm framebuffer; a physical keyboard still works. If a
+   song cannot load, touch Retry or return to the title/story selection
+   appropriate for that session.
+
+Profiles: Symphonic Rain (Script, SR, EvBG, EvCG and EvSE packs; SR.exe
+supplies layout data, never executed) and the standalone Yosuga manifest.
+The mobile Hy probe requires a PE32 x86 layout with a usable Delphi title
+form in its resource directory. It reads bounded RT_RCDATA records, not the
+whole image, and repeats validation at mount. Before remembering the folder,
+the mobile host also checks that the rendered Start control has visible
+artwork and that its center routes to Start through the live component tree.
+If the profile opens a route picker, both choices and its panel must also
+be usable. The launcher checks the resolved alternate entry in a temporary
+VM (4 MiB packed and unpacked limit, no script execution). A fresh profile
+does not require alternate resources. Back cancels the picker without
+leaving the title. Desktop keyboard-only fallback is unchanged. This is not an authenticity
+check. Checking required files does not verify every voice, chart or movie.
+
+## Reproduce
+
+Follow the [ARM64 workflow](../.github/workflows/urgal-android-apk.yml) in
+a fresh checkout. Use Godot 4.7 stable, its matching Android debug template,
+Android SDK build tools 36.0.0, NDK r28b (28.1.13356709), CMake 3.20+, JDK
+and the standalone Entis build prerequisites. Keep signing material, SDKs,
+caches and game assets outside the checkout.
+
+```sh
+python3 tools/prepare_entis.py
+(cd apps/entis/godot_port && ./tools/build_codec_extension.sh && YOSUGA_ANDROID_ARM64_ONLY=1 ./tools/build_android_codec.sh)
+bash native/build_linux.sh
+bash native/build_android.sh
+python3 tools/prepare_entis_player.py --android-codec
+python3 tools/prepare_entis_player.py --android-codec --check
+godot --headless --import
+godot --headless --export-debug "Android ARM64" /outside/Urgal-debug.apk
+apksigner verify --verbose --print-certs /outside/Urgal-debug.apk
+zipalign -c -P 16 4 /outside/Urgal-debug.apk
+apkanalyzer manifest print /outside/Urgal-debug.apk > /outside/manifest.xml
+python3 tools/check_urgal_apk.py /outside/Urgal-debug.apk /outside/manifest.xml /outside/android_debug.apk
+```
+
+The Android staging option includes the Linux editor and Android ARM64 runtime
+codecs. CI uses an ephemeral debug key, checks both packaged extensions against
+the build, verifies CP932, registrations, permissions and excluded files. It
+uses the pinned official template, not a Gradle rebuild. The workflow retains
+only the audited APK and SHA256SUMS in an Actions artifact for three days.
+Download and unzip it, then run `sha256sum -c SHA256SUMS`. Each job creates
+and discards a unique debug key. A build signed by a different key cannot
+update an existing install; uninstalling may erase local saves. This is not
+a store release, an installation or proof of on-device correctness.
+
+Godot 4.7 [FilePicker](https://github.com/godotengine/godot/blob/4.7-stable/platform/android/java/lib/src/main/java/org/godotengine/godot/io/FilePicker.kt#L119)
+returns a tree. [SAFData](https://github.com/godotengine/godot/blob/4.7-stable/platform/android/java/lib/src/main/java/org/godotengine/godot/io/file/SAFData.kt#L120-L208)
+resolves fragment path components and owns the descriptor and FileChannel.
+Native HyPack and MPEG use independent FileAccess references for virtual
+paths; no shared offset, full-archive copy or libc access to a URI.
+
+## Evidence boundaries
+
+- The clean lane runs real native methods against **user://** in
+  tests/test_virtual_reader.gd and both hosted players with synthetic files
+  and simulated picker/grants in tests/test_mobile_launcher.gd. X11 snapshots
+  represent the launcher, not a phone.
+- Device acceptance still requires both real profiles, local and non-seekable
+  providers, cancel/reselect, revoked/moved folders, restart after process death,
+  Back, cutouts and gestures, large text, pause/audio recovery, rhythm latency
+  and multi-touch, movie playback and save persistence.

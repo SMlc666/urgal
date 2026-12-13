@@ -30,7 +30,7 @@ jobs:
       - name: Test the private comparison tool with synthetic media
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends python3-pil xvfb xauth libgl1-mesa-dri libglx-mesa0
+          sudo apt-get install -y --no-install-recommends python3-pil fonts-noto-cjk xvfb xauth libgl1-mesa-dri libglx-mesa0
           /usr/bin/python3 -m unittest discover -s tests -p test_compare_checkpoints.py
           /usr/bin/python3 -B apps/entis/godot_port/tests/compare_render_pixels_test.py
       - name: Build native code and run Urgal and Kogado asset-free checks
@@ -43,3 +43,27 @@ jobs:
           timeout --kill-after=5s 60s xvfb-run -a --server-args="-screen 0 1280x960x24" \
             "$GODOT_BIN" --display-driver x11 --audio-driver Dummy --path . \
             --script res://tests/test_hy_title_music_visibility.gd
+
+      - name: Render the mobile library against synthetic selection states
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          KOGADO_SR_DIR: ""
+          URGAL_SR_DIR: ""
+          YOSUGA_GAME_DIR: ""
+          URGAL_MOBILE_SHOTS: ${{ runner.temp }}/mobile-shots
+          XDG_DATA_HOME: ${{ runner.temp }}/mobile-smoke
+        run: |
+          set -euo pipefail
+          mkdir -p "$URGAL_MOBILE_SHOTS" "$XDG_DATA_HOME"
+          timeout --kill-after=5s 90s xvfb-run -a --server-args="-screen 0 960x960x24" \
+            "$GODOT_BIN" --display-driver x11 --audio-driver Dummy --path . --resolution 400x720 \
+            --script res://tests/test_mobile_launcher.gd 2>&1 | tee "$RUNNER_TEMP/mobile.log"
+          grep -q '^PASS mobile launcher:' "$RUNNER_TEMP/mobile.log"
+          if grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script' "$RUNNER_TEMP/mobile.log"; then exit 1; fi
+          for state in fresh return expired confirm; do test -s "$URGAL_MOBILE_SHOTS/$state.png"; done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: urgal-synthetic-library-x11
+          path: ${{ runner.temp }}/mobile-shots/*.png
+          if-no-files-found: error
+          retention-days: 3

@@ -325,7 +325,7 @@ func activate_song_select(action: String) -> String:
 func _activate_title_action(action: String) -> String:
 	match action:
 		"start":
-			if player.engine.profile != null and not player.engine.profile.should_show_title_side_selector(player.system_data.sys_global_flags):
+			if not player.title_opens_selector():
 				return "start_dacapo" if player.submit_title_side("dacapo") else "start_failed"
 			player.title_modal = "side"
 			player.title_hovered = "dacapo"

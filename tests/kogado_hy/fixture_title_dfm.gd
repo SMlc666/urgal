@@ -42,13 +42,13 @@ static func _button(name: String, action: String, position: Vector2i, more: Dict
 	return _node("THyRGBBtn", name, props)
 
 
-static func form_bytes(complete: bool = true) -> PackedByteArray:
+static func form_bytes(complete: bool = true, start_props := {}, side := {}) -> PackedByteArray:
 	var children := [
 		_node("THyRGBPanel", "TitleMenuPanel", {"OffsetX": 4, "OffsetY": 7}),
 		_node("THyRGBPanel", "TitleMenu", {"Parent": "TitleMenuPanel", "OffsetX": 13,
 			"OffsetY": 15, "SizeX": 200, "SizeY": 100, "Text": "FixtureBackground.jpg"}),
 		_button("BtnLoad", "BtnLoadClick", Vector2i(7, 10), {"PatFocus": 2, "PatDown": 0}),
-		_button("BtnStart", "BtnStartClick", Vector2i(42, 10)),
+		_button("BtnStart", "BtnStartClick", Vector2i(42, 10), start_props),
 		_button("BtnConfig", "BtnConfigClick", Vector2i(72, 10)),
 		_button("BtnMusic", "BtnMusicClick", Vector2i(100, 10), {"Visible": false}),
 		_button("BtnRanking", "BtnRankingClick", Vector2i(16, 50)),
@@ -60,6 +60,15 @@ static func form_bytes(complete: bool = true) -> PackedByteArray:
 		_node("THyRGBText", "ScrTimeText", {"Parent": "TitleMenu", "Visible": false,
 			"OffsetX": 160, "OffsetY": 90, "Text": "SCR synthetic"}),
 	]
+	if not side.is_empty():
+		children.append(_node("THyRGBPanel", "SideWin", {"Visible": false, "OffsetX": 30, "OffsetY": 65}))
+		children.append(_node("THyRGBPanel", "SideFrame", {"Parent": "SideWin", "OffsetX": 23,
+			"OffsetY": 60, "Text": "RoutePanel.png", "AutoSize": true}))
+		children.append(_button("FirstChoice", "SideBtnDacapoClick", Vector2i(21, 18),
+			{"Parent": "SideFrame", "Text": "First.png"}))
+		var props := {"Parent": "SideFrame", "Text": "Second.png"}
+		props.merge(side, true)
+		children.append(_button("OtherChoice", "SideBtnAlfineClick", Vector2i(28, 52), props))
 	if complete:
 		children.append(_button("BtnExit", "BtnExitClick", Vector2i(142, 50), {
 			"AutoSize": false, "SizeX": 4, "SizeY": 5,

@@ -1,0 +1,139 @@
+name: Urgal Android ARM64 debug APK
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/urgal-android-apk.yml
+      - core/launcher/**
+      - engines/**
+      - addons/urgal_core/**
+      - native/build_android.sh
+      - native/CMakeLists.txt
+      - native/include/urgal_reader.hpp
+      - native/src/urgal_gdext.cpp
+      - tools/prepare_entis_player.py
+      - tools/entis_hosted_player.gd.in
+      - tools/check_urgal_apk.py
+      - export_presets.cfg
+      - urgal.gdextension
+      - project.godot
+
+permissions:
+  contents: read
+
+concurrency:
+  group: urgal-apk-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  debug-apk:
+    if: github.repository == 'SMlc666/urgal' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      YOSUGA_GAME_DIR: ''
+      YOSUGA_BUILD_JOBS: '3'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Check source isolation and stage shared resources
+        run: |
+          set -euo pipefail
+          apps/entis/godot_port/tests/asset_free_checkout_guard.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          bash tools/asset_free_ci_guard.sh
+          python3 tools/prepare_entis.py
+          apps/entis/godot_port/tools/install_ci_godot.sh
+
+      - name: Prepare pinned NDK and official Android debug template
+        run: |
+          set -euo pipefail
+          ndk="$ANDROID_HOME/ndk/28.1.13356709"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -f "$ndk/source.properties" ]]; then
+            "$sdkmanager" --install 'ndk;28.1.13356709'
+          fi
+          if [[ ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]]; then
+            "$sdkmanager" --install 'build-tools;36.0.0'
+          fi
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          archive="$RUNNER_TEMP/templates.tpz"
+          curl -fsSL --retry 3 -o "$archive" \
+            https://github.com/godotengine/godot-builds/releases/download/4.7-stable/Godot_v4.7-stable_export_templates.tpz
+          echo "9714459dc071907c0f3d5f17d608faf69e7cda21331fc5d39c4503ffa4e99eec  $archive" | sha256sum -c -
+          dest="$RUNNER_TEMP/entis-data/godot/export_templates/4.7.stable"
+          mkdir -p "$dest"
+          unzip -p "$archive" templates/android_debug.apk > "$dest/android_debug.apk"
+          unzip -tq "$dest/android_debug.apk"
+
+      - name: Build the editor extension and ARM64 Android GDExtension
+        working-directory: apps/entis/godot_port
+        run: |
+          set -euo pipefail
+          export YOSUGA_REFERENCE_ROOT="$RUNNER_TEMP/entis-reference"
+          ./tools/build_codec_extension.sh
+          YOSUGA_ANDROID_ARM64_ONLY=1 ./tools/build_android_codec.sh
+          (cd android/libs/arm64-v8a && sha256sum --check SHA256SUMS)
+          cd ../../..
+          bash native/build_linux.sh
+          bash native/build_android.sh
+          python3 tools/prepare_entis_player.py --android-codec
+          python3 tools/prepare_entis_player.py --android-codec --check
+
+      - name: Export, verify ephemeral debug signature and audit actual APK
+        id: audit
+        run: |
+          set -euo pipefail
+          apps/entis/godot_port/tests/asset_free_checkout_guard.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          python3 tools/prepare_entis_player.py --android-codec --check
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/entis-config" XDG_DATA_HOME="$RUNNER_TEMP/entis-data"
+          mkdir -p "$XDG_CONFIG_HOME/godot"
+          tmp="$(mktemp -d "$RUNNER_TEMP/entis-debug.XXXXXXXX")"
+          key="$tmp/debug.keystore"
+          apk="$tmp/Urgal-debug.apk"
+          trap 'rm -f -- "$key" "$apk" "$apk.idsig"' EXIT
+          keytool -genkeypair -noprompt -keystore "$key" -storetype JKS \
+            -alias androiddebugkey -storepass android -keypass android -keyalg RSA -keysize 2048 \
+            -validity 2 -dname 'CN=Android Debug,O=Android,C=US'
+          cat > "$XDG_CONFIG_HOME/godot/editor_settings-4.7.tres" <<SETTINGS
+          [gd_resource type="EditorSettings" format=3]
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/debug_keystore = "$key"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          SETTINGS
+          godot() {
+            timeout 240 "$GODOT_BIN" --headless --audio-driver Dummy --path . "$@" 2>&1 | tee "$tmp/godot.log"
+            if grep -Eiq 'ERROR:|Failed to load script' "$tmp/godot.log"; then exit 1; fi
+          }
+          godot --import
+          godot --export-debug "Android ARM64" "$apk"
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$signer" verify --verbose --print-certs "$apk" | tee "$tmp/certs"
+          digest="$(keytool -exportcert -alias androiddebugkey -keystore "$key" -storepass android | sha256sum | cut -d' ' -f1)"
+          grep -Fx "Signer #1 certificate SHA-256 digest: $digest" "$tmp/certs"
+          grep -Eq '^Verified using v[23] scheme .*: true$' "$tmp/certs"
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest print "$apk" > "$tmp/manifest.xml"
+          python3 tools/check_urgal_apk.py "$apk" "$tmp/manifest.xml" "$XDG_DATA_HOME/godot/export_templates/4.7.stable/android_debug.apk"
+          stage="$(mktemp -d "$RUNNER_TEMP/urgal-audited.XXXXXXXX")"
+          install -m 644 "$apk" "$stage/Urgal-debug.apk"
+          (cd "$stage" && sha256sum Urgal-debug.apk | tee SHA256SUMS && sha256sum -c SHA256SUMS)
+          echo "stage=$stage" >> "$GITHUB_OUTPUT"
+          echo "Audited asset-free ARM64 debug APK with a temporary signing identity. Device launch and SAF not verified." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain only the verified debug APK and checksum
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: urgal-arm64-debug-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ steps.audit.outputs.stage }}/Urgal-debug.apk
+            ${{ steps.audit.outputs.stage }}/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0

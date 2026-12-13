@@ -24,6 +24,7 @@ var _surface_cache: Dictionary = {} # virtual_path -> UrgalSurface
 var _subwin: SubWin
 var _title_layers := {}
 var _dfm_title_root := {}
+var _invalid_title_layers := {}
 var _map_exit: TitlePanels
 var title_music_visible := true
 var _title_cursor_pos := Vector2i(-1, -1)
@@ -130,12 +131,17 @@ func set_title_form(form: Dictionary) -> void:
 	cancel_title_press()
 	_title_layers.clear()
 	_dfm_title_root.clear()
+	_invalid_title_layers.clear()
 	for phase in ["", "side", "exit"]:
 		var layer := TitlePanels.new()
 		if form.get("class") == "TTitleMenu" and layer.bind(form, phase, load_surface, _blit_title_alpha):
 			_title_layers[phase] = layer
 			if phase == "":
 				_dfm_title_root = layer.buttons
+		elif not layer.tree.node(TitlePanels.PHASES[phase][0]).is_empty():
+			# An authored but malformed modal may fall back on desktop, but
+			# cannot prove a working touch route for a new mobile selection.
+			_invalid_title_layers[phase] = true
 
 
 func _title_layer(phase: String) -> TitlePanels:
@@ -153,6 +159,42 @@ func title_rect(action: String, modal: String = "") -> Rect2i:
 	var layer := _title_layer(modal)
 	var id: Variant = layer.buttons.find_key(action)
 	return Rect2i() if id == null else layer.tree.rect(id)
+
+
+func has_touch_title_action(action: String, modal := "", focused := false) -> bool:
+	# Inspect the actual owner (including SideWin's legacy layout where
+	# necessary). Never substitute keyboard focus for a reachable target.
+	if _invalid_title_layers.has(modal) or (modal.is_empty() and not _dfm_title_root.values().has(action)):
+		return false
+	var layer := _title_layer(modal)
+	var id: Variant = layer.buttons.find_key(action)
+	if id == null or not layer.tree.interactive(id):
+		return false
+	var bounds := layer.tree.rect(id)
+	if not bounds.has_area() or not Rect2i(0, 0, WIDTH, HEIGHT).encloses(bounds) \
+			or hit_test_title(bounds.get_center(), modal) != action:
+		return false
+	if not modal.is_empty() and (not layer.tree.rect(layer.panel).encloses(bounds) \
+			or not _paintable_title_node(layer, layer.panel)):
+		return false
+	return _paintable_title_node(layer, id) and (not focused or _paintable_title_node(layer, id, true))
+
+
+func _paintable_title_node(layer: TitlePanels, id: String, focused := false) -> bool:
+	var tree := layer.tree
+	var bounds := tree.rect(id)
+	if not tree.visible(id) or not bounds.has_area() or not Rect2i(0, 0, WIDTH, HEIGHT).encloses(bounds):
+		return false
+	var state: Dictionary = tree.node(id).state
+	var art := load_surface(state.asset)
+	var blocks := int(state.blocks)
+	var index := tree.frame(id, focused)
+	if art == null or not art.is_valid() or blocks < 1 or index < 0 or index >= blocks \
+			or art.get_height() % blocks != 0:
+		return false
+	var tile := Vector2i(art.get_width(), int(art.get_height() / blocks))
+	var crop := Rect2i(Vector2i(0, index * tile.y), bounds.size.min(tile))
+	return crop.has_area() and art.image.get_region(crop).get_used_rect().has_area()
 
 
 func get_title_action_ids() -> PackedStringArray:

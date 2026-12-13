@@ -3,6 +3,12 @@ extends "res://scripts/adv_player.gd"
 var entry_baseline := -1
 
 
+func _uses_android_app_shell() -> bool:
+	# Keep touch, gesture insets, lifecycle and authored Back in AdvPlayer.
+	# Only the host owns selection; never schedule a second Android boot.
+	return false
+
+
 func _parse_arguments() -> void:
 	# The launcher supplied the exact root. Do not reparse unrelated CLI options.
 	start_in_title = true

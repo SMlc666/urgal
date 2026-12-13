@@ -18,11 +18,11 @@ func _check(ok: bool, message: String) -> void:
 		failures += 1
 
 
-func _write_pack(path: String, entry: String, content: PackedByteArray) -> void:
+static func _write_pack(path: String, entry: String, content: PackedByteArray) -> void:
 	_write_pack_entries(path, {entry: content})
 
 
-func _write_pack_entries(path: String, entries: Dictionary) -> void:
+static func _write_pack_entries(path: String, entries: Dictionary) -> void:
 	var data := PackedByteArray()
 	var table := PackedByteArray()
 	for entry in entries:
@@ -45,7 +45,7 @@ func _write_pack_entries(path: String, entries: Dictionary) -> void:
 	f.close()
 
 
-func _make_fixture(path: String) -> void:
+static func _make_fixture(path: String) -> void:
 	DirAccess.make_dir_recursive_absolute(path)
 	var img := Image.create(640, 480, false, Image.FORMAT_RGBA8)
 	img.fill(Color.CORNFLOWER_BLUE)
