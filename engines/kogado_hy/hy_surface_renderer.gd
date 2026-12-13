@@ -38,7 +38,10 @@ var _prev_stage_surface: UrgalSurface = null
 var _next_stage_surface: UrgalSurface = null
 var blend_codec: Object
 var _stage_effect: HyStageTransition
+const StageHalo := preload("res://engines/kogado_hy/sr_halo_transition.gd")
 var _stage_water: HyStageWater
+var _stage_halo: StageHalo
+var _warned_missing_halo := false
 var _stage_draw_phase := 0
 var _stage_draw_last_tick := 0
 var _stage_rule_source: Image
@@ -54,8 +57,10 @@ func _init() -> void:
 
 func configure(p_vfs: UrgalVFS, p_fb: UrgalFramebuffer) -> void:
 	vfs = p_vfs
-	if _stage_effect != null and _stage_effect.paint == HyStageTransition.Paint.WATER:
+	if _stage_effect != null and _stage_effect.draw_stepped:
 		set_transition_progress(1.0)
+	_stage_halo = null
+	_warned_missing_halo = false
 	_stage_water = null
 	_warned_missing_water = false
 	framebuffer = p_fb
@@ -340,6 +345,17 @@ func _water_available(paths: PackedStringArray) -> bool:
 
 
 func stage_effect_for_presentation(effect: HyStageTransition) -> HyStageTransition:
+	if effect.paint == HyStageTransition.Paint.HALO:
+		var halo := StageHalo.new()
+		if halo.bind(load_surface, effect.resources):
+			_stage_halo = halo
+			return effect
+		_stage_halo = null
+		if not _warned_missing_halo:
+			_warned_missing_halo = true
+			push_warning("Hy stage Halo unavailable: missing or invalid exact bitmap")
+		# Tolerant port fallback, not the native null-stream/exception path.
+		return HyStageTransition.new(HyStageTransition.Paint.MISSING_HALO, effect.kernel)
 	if effect.paint == HyStageTransition.Paint.WATER:
 		if _water_available(effect.resources):
 			return effect
@@ -411,9 +427,23 @@ func _draw_stage_water() -> void:
 		framebuffer.surface.blit_rect(_next_stage_surface, Rect2i(0, 0, WIDTH, HEIGHT), Vector2i.ZERO)
 
 
+func _blend_halo_stage(old: PackedByteArray, incoming: PackedByteArray, weight: int) -> PackedByteArray:
+	return crossfade(old, incoming, weight, blend_codec)
+
+
+func _draw_stage_halo() -> void:
+	var pixels := _stage_halo.frame(_prev_stage_surface.image.get_data(),
+		_next_stage_surface.image.get_data(), _stage_draw_phase, _blend_halo_stage)
+	if pixels.size() == WIDTH * HEIGHT * 4:
+		framebuffer.surface.image.set_data(WIDTH, HEIGHT, false, Image.FORMAT_RGBA8, pixels)
+	else:
+		framebuffer.surface.blit_rect(_next_stage_surface, Rect2i(0, 0, WIDTH, HEIGHT), Vector2i.ZERO)
+
+
 func set_transition_progress(progress: float) -> void:
 	_transition_progress = clampf(progress, 0.0, 1.0)
 	if _transition_progress >= 1.0:
+		_stage_halo = null
 		if _stage_effect != null and _stage_effect.paint == HyStageTransition.Paint.WATER and _stage_water != null:
 			_stage_water = null
 		_stage_effect = null
@@ -535,6 +565,8 @@ func render_avg_frame(state: Dictionary, publish: bool = true) -> bool:
 				crossfade(_prev_stage_surface.image.get_data(), _next_stage_surface.image.get_data(), weight, blend_codec))
 		elif _stage_effect.paint == HyStageTransition.Paint.WATER:
 			_draw_stage_water()
+		elif _stage_effect.paint == HyStageTransition.Paint.HALO:
+			_draw_stage_halo()
 		else:
 			var paint := _stage_effect.paint
 			var rule := _stage_rule_asset(_stage_effect.mask_path) if paint == HyStageTransition.Paint.RULE else null

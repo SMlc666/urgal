@@ -63,6 +63,7 @@ for test in \
     tests/kogado_hy/test_hy_stage_layers.gd \
     tests/kogado_hy/test_hy_stage_selectors.gd \
     tests/kogado_hy/test_hy_stage_water.gd \
+    tests/kogado_hy/test_hy_stage_halo.gd \
     tests/kogado_hy/test_hy_weekday.gd \
     tests/kogado_hy/test_hy_place_label.gd \
     tests/test_entis_hosted_player.gd \

@@ -1,6 +1,8 @@
 class_name SrTitleProfile
 extends HyTitleProfile
 
+const StageHalo := preload("res://engines/kogado_hy/sr_halo_transition.gd")
+
 ## Symphonic Rain (2004, Kogado Studio) Title Profile.
 ## All values below are directly evidenced from SR.exe Ghidra decompilation:
 ##   - Da Capo entry alias: "a01" (&DAT_00583ead @ FUN_004206e4)
@@ -53,8 +55,9 @@ func stage_transition(selector: int) -> HyStageTransition:
 			return HyStageTransition.new(HyStageTransition.Paint.WATER, 11, HyStageWater.TERMINAL, "",
 				PackedStringArray(["SR/WaterDistTbl", "SR/WaterSinTbl", "SR/WaterMultiTbl"]), true)
 		15:
-			# Dedicated Halo preparation, not a FadeMask.
-			return HyStageTransition.new(HyStageTransition.Paint.UNSUPPORTED, 12)
+			# 410140 binds six exact bitmap names; 412378 owns 37 draw phases.
+			return HyStageTransition.new(HyStageTransition.Paint.HALO, 12, StageHalo.END_PHASE, "",
+				PackedStringArray(StageHalo.RESOURCE_NAMES), true)
 		21:
 			# StripesB uses its dedicated saturating 0..511 operator.
 			return HyStageTransition.new(HyStageTransition.Paint.RULE, 13, 32,
