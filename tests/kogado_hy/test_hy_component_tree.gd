@@ -65,6 +65,7 @@ func _initialize() -> void:
 	_check_tree()
 	_check_invalid()
 	_check_atlas()
+	_check_button_clipping()
 	print("Hy component tree failures=", failures)
 	quit(0 if failures == 0 else 1)
 
@@ -174,3 +175,24 @@ func _check_atlas() -> void:
 	tree.set_state("Fit", {"blocks": 5})
 	_expect(not tree.fit_atlas("Fit", _asset) and tree.rect("Fit") == Rect2i(5, 3, 12, 6),
 		"partial atlas tile cannot overwrite geometry")
+
+
+func _check_button_clipping() -> void:
+	var tree := Components.new()
+	_expect(tree.build(_form(), "Canvas", "pack/"), "build button clipping fixture")
+	var dst := UrgalSurface.new(21, 20, Color.BLACK)
+	var requests := []
+	var fetch := func(path: String) -> UrgalSurface:
+		requests.append(path)
+		return _asset(path)
+	tree.paint_node("Upper", dst, fetch)
+	_expect(requests.is_empty(), "button at exclusive right edge does not load")
+	requests.clear()
+	tree.set_state("Upper", {"offset": Vector2i(-1, 0)})
+	tree.paint_node("Upper", dst, fetch)
+	_expect(requests.size() == 1 and dst.image.get_pixel(20, 12) == Color.RED, "offset brings one pixel into view")
+	requests.clear()
+	var custom := func(_image: Image, _tile: Rect2i, pos: Vector2i): requests.append(pos)
+	tree.set_state("Upper", {"offset": Vector2i.ZERO, "blit": custom})
+	tree.paint_node("Upper", dst, fetch)
+	_expect(requests.size() == 2 and requests.back() == Vector2i(21, 12), "custom painter owns clipping")
