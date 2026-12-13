@@ -58,7 +58,7 @@ func _checkpoint(p: KogadoHyMainPlayer, id: String) -> bool:
 	return true
 
 
-func _fresh(p: KogadoHyMainPlayer) -> bool:
+func _fresh(p: KogadoHyMainPlayer, trace_opening: bool = false) -> bool:
 	if not _checkpoint(p, "title-default"):
 		return false
 	p.handle_logical_move(Vector2i(620, 460))
@@ -84,6 +84,17 @@ func _fresh(p: KogadoHyMainPlayer) -> bool:
 	if p.app_state != KogadoHyMainPlayer.AppState.AVG or vm.current_scene_alias != "a01" \
 			or vm.dialogue_log.size() != 1 or vm.message_buffer.is_empty():
 		return false
+	if trace_opening:
+		# These labels describe actual calls on this port only, not Wine frames.
+		# Keep the production Start path intact; no bulk reveal or extra input.
+		p.set_process(false)
+		for tick in range(121):
+			if not _checkpoint(p, "a01.start-return.t%04d" % tick):
+				return false
+			if vm.waiting_click and not vm.revealing_text:
+				return tick > 0 and vm.pc == 0x86 and vm.dialogue_log.size() == 1
+			p._process(1.0 / 30.0)
+		return false
 	if vm.revealing_text and vm.dispatch_override:
 		p._process(10.0) # opening ignores advance until the first 0x49
 	elif p.avg_visible_chars < vm.message_buffer.length():
@@ -107,7 +118,7 @@ func _prepared_side(p: KogadoHyMainPlayer) -> bool:
 func _record(p: KogadoHyMainPlayer, scenario: String) -> bool:
 	if p.app_state != KogadoHyMainPlayer.AppState.TITLE or p.system_data.has_global_flag(0x3D):
 		return false
-	var ok := _fresh(p) if scenario == "fresh" else _prepared_side(p)
+	var ok := _fresh(p, scenario == "opening-trace") if scenario != "side-profile" else _prepared_side(p)
 	if not ok:
 		return false
 	if rgb_rows.size() == rows.size() and not _write("rgb.json", {"version": 1, "checkpoints": rgb_rows}):
@@ -123,7 +134,7 @@ func _run() -> void:
 	if not out_dir.is_absolute_path() or not DirAccess.dir_exists_absolute(out_dir) \
 			or out_dir.simplify_path().begins_with(ProjectSettings.globalize_path("res://")) \
 			or not OS.get_user_data_dir().simplify_path().begins_with(out_dir.path_join("data/")) \
-			or scenario not in ["fresh", "side-profile"] \
+			or scenario not in ["fresh", "side-profile", "opening-trace"] \
 			or sr.is_empty() or entry not in ["standalone", "launcher"]:
 		push_error("Use the private checkpoint wrapper with a destination outside the checkout")
 		quit(2)

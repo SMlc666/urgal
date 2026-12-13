@@ -35,4 +35,7 @@ capture_pair() {
 }
 capture_pair fresh "$run"
 capture_pair side-profile "$run/side-profile"
+if [[ "${HY_CAPTURE_OPENING_TRACE:-0}" == 1 ]]; then
+    capture_pair opening-trace "$run/opening-trace"
+fi
 printf 'Standalone/launcher match. This is not an original-game reference.\n'

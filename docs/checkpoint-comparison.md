@@ -143,3 +143,16 @@ box, PCM sample, or state field. An RGB565 match is diagnostic only and does
 not erase a raw RGB difference. This mode does not infer ticks, re-time
 draws, or declare later frames equal; a capture adapter must provide those
 labels from both engines.
+
+
+### Urgal opening tick capture
+
+Set `HY_CAPTURE_OPENING_TRACE=1` when invoking
+`tools/capture_hy_checkpoints.sh` privately. In addition to the usual
+captures, each Urgal entry records its software framebuffer and VM fields at
+production Start return (`a01.start-return.t0000`) and after successive
+`1/30 s` calls until the first click wait. There is no bulk reveal or
+synthetic advance during this sample. The wrapper compares launcher and
+standalone; the counter is for this **port driver**, not an inferred
+original DirectDraw presentation number. Do not align it to original
+wall-clock screenshots without a proven common phase.
