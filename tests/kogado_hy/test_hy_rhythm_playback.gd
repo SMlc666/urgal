@@ -201,6 +201,8 @@ func _run() -> void:
 	var before := mc.current_pcm_pos
 	p._process(0.3)
 	check(mc.current_pcm_pos == before, "paused sound master never accrues wall-clock time")
+	check(mc.clef_phase == 6 and mc.note_visual_y(mc.notes[0]) == 16,
+		"paused transport does not advance clef or hit animation")
 	mixer.bgm_player.stream_paused = false
 	p.config_state.timing_mode = 1
 	p._process(1.5)
@@ -334,6 +336,7 @@ func _test_wave(p: Player, mixer: Mixer, mc: HyMusicuController) -> void:
 	key(KEY_A)
 	check(mc.current_pcm_pos == 93492 and mc.score == 8 and mc.notes[1].judgment == HyMusicuController.Judgment.GOOD,
 		"dispatch samples audible +60 ms, not the previous paint or the +100 ms mix head")
+	check(mc.clef_phase == 4 and mc.note_visual_y(mc.notes[1]) == 16, "actual Window GOOD expands the clef and bounces")
 	check(wave.reads == 1, "no per-frame or per-key output latency query")
 	mixer.bgm_player.stream_paused = true
 	wave.mixed = 1.25
@@ -361,6 +364,8 @@ func _test_wave(p: Player, mixer: Mixer, mc: HyMusicuController) -> void:
 	key(KEY_A)
 	check(mc.notes[1].judgment == HyMusicuController.Judgment.BAD and mc.score == 0 and wave.reads == 4,
 		"new song refreshes latency; audible +90 to +110 ms is still a zero-score BAD")
+	check(mc.clef_phase == 0 and mc.note_visual_y(mc.notes[1]) == 16 and mixer.played.back() == "key2",
+		"actual Window BAD contracts the clef while the note bounces and the keysound plays")
 	key(KEY_ESCAPE)
 	key(KEY_ENTER)
 	mixer.complete(mixer.jobs.size() - 1)

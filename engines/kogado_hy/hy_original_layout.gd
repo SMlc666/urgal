@@ -90,7 +90,7 @@ const MUSIC_TITLE_RECT := Rect2i(82, 56, 480, 188)
 const MUSIC_WORD_RECT := Rect2i(32, 262, 576, 26)
 const MUSIC_SCORE_FRAME_POS := Vector2i(0, 300)  # 154x180
 const MUSIC_SHEET_POS := Vector2i(154, 300)      # 486x180
-const MUSIC_GCLEF_POS := Vector2i(140, 270)      # 64x160
+const MUSIC_GCLEF_POS := Vector2i(140, 270)      # 96x240 backing, centered 64x160 at rest
 const MUSIC_HITLAMP_POS := Vector2i(239, 300)    # 25x27 -> judgment X = 251
 const MUSIC_JUDGE_X := 251
 

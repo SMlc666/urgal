@@ -347,6 +347,7 @@ func tick(delta: float) -> bool:
 			if not note.judged and note.pcm_pos > end_pcm:
 				_fail("Audio ended early")
 				return false
+		mc.advance_visual(delta)
 		mc.advance_clock(delta)
 	elif not _source.playing:
 		# The player may be stopped before its finished notification arrives.
@@ -357,6 +358,7 @@ func tick(delta: float) -> bool:
 		return false
 	elif host.config_state.timing_mode != 0:
 		_output_delay = -1.0
+		mc.advance_visual(delta)
 		mc.advance_clock(delta)
 	else:
 		# Wave keys and painting use the same audible timeline. Driver queries
@@ -364,6 +366,7 @@ func tick(delta: float) -> bool:
 		if _output_delay < 0.0:
 			var delay := _driver_delay()
 			_output_delay = delay if is_finite(delay) and delay > 0.0 else 0.0
+		mc.advance_visual(delta)
 		var ahead := audible_pcm(_mixed_seconds(), _output_delay, mc.current_pcm_pos) - mc.current_pcm_pos
 		if ahead > 0:
 			mc.advance_clock(float(ahead) / UNITS)
