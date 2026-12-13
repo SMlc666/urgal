@@ -8,8 +8,14 @@ const Binding := preload("res://engines/kogado_hy/hy_musicu_binding.gd")
 var tree := ComponentTree.new()
 var uses_authored_form := false
 
-const LOOKAHEAD_UNITS := 264600 # 3.0 seconds scroll window across 360px right of HitLamp
-const SCROLL_SPAN_PX := 360.0
+const PCM_PER_PIXEL := 441
+const NOTE_ORIGIN_X := 84
+const NOTE_SIZE := Vector2i(HyOriginalLayout.MUSIC_NOTE_TILE_W, HyOriginalLayout.MUSIC_NOTE_TILE_H)
+const LETTER_SIZE := Vector2i(HyOriginalLayout.MUSIC_ALPHABET_TILE_W, HyOriginalLayout.MUSIC_ALPHABET_TILE_H)
+var _note_source: Image
+var _letter_source: Image
+var _notes: Image
+var _letters: Image
 
 var surface_renderer: HySurfaceRenderer = null
 var song_bg_surface: UrgalSurface = null
@@ -94,33 +100,63 @@ func _update_panels(mc: HyMusicuController, anim_tick: int) -> void:
 
 
 func _render_scrolling_notes(mc: HyMusicuController, sheet: Rect2i) -> void:
-	var lamp := tree.rect("HitLamp")
-	var judge_x := lamp.get_center().x if lamp.has_area() else sheet.position.x + (HyOriginalLayout.MUSIC_JUDGE_X - HyOriginalLayout.MUSIC_SHEET_POS.x)
 	var note_surf := surface_renderer.load_surface("SR/SongNote")
 	var alpha_surf := surface_renderer.load_surface("SR/SongAlphabet")
-	var dst := surface_renderer.framebuffer.surface
-	if note_surf == null or not note_surf.is_valid():
+	if note_surf == null or not note_surf.is_valid() or note_surf.image.get_size() != NOTE_SIZE * Vector2i(5, 2):
 		return
+	if note_surf.image != _note_source:
+		_note_source = note_surf.image
+		_notes = _keyed_atlas(_note_source, _note_source.get_size())
+	var has_letters := alpha_surf != null and alpha_surf.is_valid() and alpha_surf.image.get_size() == LETTER_SIZE * Vector2i(10, 3)
+	if has_letters and alpha_surf.image != _letter_source:
+		_letter_source = alpha_surf.image
+		_letters = _keyed_atlas(_letter_source, LETTER_SIZE)
 
-	var vis := mc.get_visible_notes(LOOKAHEAD_UNITS, 44100)
+	# SheetPDraw (43F21F..43F542): crop both passes within the sheet, not
+	# the framebuffer. Draw all stems before any letters, even on chords.
+	var clip := sheet.intersection(Rect2i(sheet.position + Vector2i(9, 0), Vector2i(477, 180)))
+	var dst := surface_renderer.framebuffer.surface.image
+	var letters: Array[Vector4i] = []
+	var clock_x := int(mc.current_pcm_pos / PCM_PER_PIXEL)
+	var vis := mc.get_visible_notes((486 - NOTE_ORIGIN_X) * PCM_PER_PIXEL, (NOTE_ORIGIN_X + 18) * PCM_PER_PIXEL)
 	for n in vis:
 		if bool(n["judged"]) and int(n.get("judgment", -1)) >= HyMusicuController.Judgment.GOOD:
-			continue # Consumed on successful hit
-		var delta_pcm := int(n["pcm_pos"]) - mc.current_pcm_pos
-		var x := judge_x + int(round(float(delta_pcm) * SCROLL_SPAN_PX / float(LOOKAHEAD_UNITS)))
-		if x < sheet.position.x + 12 or x > sheet.end.x - 8:
-			continue
-
+			continue # Existing controller policy for consumed hits.
 		var tile := HyOriginalLayout.get_qwerty_tile(String(n["key"]))
-		var row := clampi(tile.y, 0, 2) if tile.y >= 0 else 1
-		var y := sheet.position.y + (HyOriginalLayout.MUSIC_STAFF_ROW_YS[row] - HyOriginalLayout.MUSIC_SHEET_POS.y)
+		if tile.x < 0:
+			continue
+		# 441308 / 441681: divide the two positions separately, not their difference.
+		var x := int(int(n["pcm_pos"]) / PCM_PER_PIXEL) - clock_x + NOTE_ORIGIN_X
+		if x <= -18 or x >= 486:
+			continue
+		var pos := sheet.position + Vector2i(x, HyOriginalLayout.MUSIC_NOTE_Y[tile.x])
+		var pattern := HyOriginalLayout.MUSIC_NOTE_PATTERN[tile.x]
+		var src := Vector2i(pattern % 5, int(pattern / 5)) * NOTE_SIZE
+		_blend_clipped(dst, _notes, src, pos, NOTE_SIZE, clip)
+		if pattern < 5:
+			pos.y += NOTE_SIZE.y - LETTER_SIZE.y
+		letters.append(Vector4i(tile.x, tile.y, pos.x, pos.y))
+		if letters.size() == 256: # 4416BC: native draw-list capacity
+			break
+	if has_letters:
+		for item in letters:
+			_blend_clipped(dst, _letters, Vector2i(item.x, item.y) * LETTER_SIZE, Vector2i(item.z, item.w), LETTER_SIZE, clip)
 
-		# Note head from SongNote.png (27x33 tile)
-		var note_col := 0 if not bool(n["judged"]) else 3
-		var note_src := Rect2i(note_col * HyOriginalLayout.MUSIC_NOTE_TILE_W, row * HyOriginalLayout.MUSIC_NOTE_TILE_H, HyOriginalLayout.MUSIC_NOTE_TILE_W, HyOriginalLayout.MUSIC_NOTE_TILE_H)
-		dst.blit_alpha(note_surf, note_src, Vector2i(x - 13, y - 16))
 
-		# QWERTY key letter from SongAlphabet.png (10x3 grid of 27x23 tiles)
-		if alpha_surf != null and alpha_surf.is_valid() and tile.x >= 0:
-			var a_src := Rect2i(tile.x * HyOriginalLayout.MUSIC_ALPHABET_TILE_W, tile.y * HyOriginalLayout.MUSIC_ALPHABET_TILE_H, HyOriginalLayout.MUSIC_ALPHABET_TILE_W, HyOriginalLayout.MUSIC_ALPHABET_TILE_H)
-			dst.blit_alpha(alpha_surf, a_src, Vector2i(x - 13, y - 11))
+static func _blend_clipped(dst: Image, atlas: Image, src: Vector2i, pos: Vector2i, size: Vector2i, clip: Rect2i) -> void:
+	var rect := Rect2i(pos, size).intersection(clip)
+	if rect.has_area():
+		dst.blend_rect(atlas, Rect2i(src + rect.position - pos, rect.size), rect.position)
+
+
+static func _keyed_atlas(source: Image, cell: Vector2i) -> Image:
+	# 4CCB54 uses the surface key; 43F43A samples each glyph's own key.
+	# Decode once without mutating the shared opaque resource.
+	var result := UrgalSurface.new(source.get_width(), source.get_height(), Color.TRANSPARENT)
+	var raw := UrgalSurface.new()
+	raw.image = source
+	for y in range(0, source.get_height(), cell.y):
+		for x in range(0, source.get_width(), cell.x):
+			var pos := Vector2i(x, y)
+			result.blit_colorkey(raw, Rect2i(pos, cell), pos, source.get_pixelv(pos), 0.0)
+	return result.image
