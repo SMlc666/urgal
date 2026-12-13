@@ -191,6 +191,17 @@ func _case(live: bool) -> void:
 	_mouse(p, Points.save_button(p, "close"), MOUSE_BUTTON_LEFT, false)
 	check(p.app_state == p.AppState.SAVE_MENU and not p.saves.has_file("SR02.sav"),
 		"releasing over Close cannot write or leave the map picker")
+	# Irreversible operation witness: use an isolated sentinel, not a normal profile.
+	var sentinel := PackedByteArray([8, 6, 7, 5, 3, 0, 9])
+	check(p.saves.write_bytes_atomic("SR02.sav", sentinel) == OK, "create disposable overwrite sentinel")
+	for _i in range(3):
+		_mouse(p, Points.slot(p, 0), MOUSE_BUTTON_WHEEL_DOWN)
+	_click(p, Points.save_button(p))
+	check(p.app_state == p.AppState.SAVE_MENU and p.save_scroll_top == 3 and p.saves.read_bytes("SR02.sav") == sentinel,
+		"scrolling a selected slot offscreen cannot overwrite it")
+	for _i in range(3):
+		_mouse(p, Points.slot(p, 0), MOUSE_BUTTON_WHEEL_UP)
+	_click(p, Points.slot(p, 2))
 	_click(p, Points.save_button(p))
 	check(p.app_state == p.AppState.MAP_SELECT and vm.waiting_map and p.engine.vm == vm and vm.pc == pc
 		and vm.stack == state and p.saves.has_file("SR02.sav"), "Save returns to same trusted pending map")

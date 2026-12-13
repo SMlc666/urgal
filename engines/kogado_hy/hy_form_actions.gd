@@ -65,10 +65,15 @@ func avg(hit: Dictionary) -> String:
 	return ""
 
 
+func _can_target_slot(slot: int) -> bool:
+	return player.app_state in [AppState.SAVE_MENU, AppState.LOAD_MENU] \
+		and player.system_ui_renderer.save_layout.can_target(player.app_state == AppState.SAVE_MENU,
+			player.save_slots_meta, player.save_scroll_top, slot)
+
+
 func slot_target(hit: Dictionary) -> Dictionary:
 	if hit.type == "action":
-		if player.save_selected_slot < 0 or player.save_selected_slot >= player.save_slots_meta.size() \
-				or (player.app_state == AppState.LOAD_MENU and not player._listed_slot_exists(player.save_selected_slot)):
+		if not _can_target_slot(player.save_selected_slot):
 			return {}
 		# Save and Load share the same rectangle. Never dispatch a pending
 		# action on a different slot, VM, or dialog after a state change.
@@ -81,9 +86,9 @@ func slot_picker(hit: Dictionary) -> String:
 	match String(hit.get("type", "")):
 		"slot":
 			var slot := int(hit.get("slot", -1))
-			if player.sys_return_state == AppState.MAP_SELECT and player.app_state == AppState.LOAD_MENU and not player._listed_slot_exists(slot):
+			if not _can_target_slot(slot):
 				return "action_noop"
-			player.save_selected_slot = clampi(slot, 0, HyOriginalLayout.SAVE_TOTAL_SLOTS - 1)
+			player.save_selected_slot = slot
 			player._render_current_state()
 			return "select_slot_%d" % player.save_selected_slot
 		"scroll_up":
@@ -96,7 +101,7 @@ func slot_picker(hit: Dictionary) -> String:
 			return "scroll_down"
 		"action":
 			var selected := player.save_selected_slot
-			if selected < 0 or selected >= HyOriginalLayout.SAVE_TOTAL_SLOTS:
+			if not _can_target_slot(selected):
 				return "action_noop"
 			if player.app_state == AppState.SAVE_MENU:
 				if player.save_slot(selected) == OK:
@@ -106,7 +111,7 @@ func slot_picker(hit: Dictionary) -> String:
 					else:
 						player._render_current_state()
 					return "saved_slot_%d" % selected
-			elif (player.sys_return_state != AppState.MAP_SELECT or player._listed_slot_exists(selected)) and player.load_slot(selected):
+			elif player.load_slot(selected):
 				return "loaded_slot_%d" % selected
 			return "action_noop"
 		"close":

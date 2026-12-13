@@ -1,5 +1,6 @@
 extends SceneTree
 
+const Points := preload("res://tests/kogado_hy/form_points.gd")
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 const SaveFixture := preload("res://tests/test_hy_dfm_save_menu.gd")
 const TRACK := Vector2(463, 210)
@@ -94,6 +95,7 @@ func _move(p: Player, pos: Vector2, held: bool = false) -> void:
 
 
 func _exercise(p: Player, live: bool) -> void:
+	_slot_safety(p)
 	p.open_save_menu(p.AppState.TITLE)
 	p.save_selected_slot = 2
 	var layout := p.system_ui_renderer.save_layout
@@ -212,6 +214,7 @@ func _discrete_actions(p: Player) -> void:
 	_mouse(p, SAVE_ACTION, MOUSE_BUTTON_LEFT, false)
 	check(p.loads == 0, "disabled Load cannot dispatch")
 	p.save_slots_meta[3]["exists"] = true
+	_mouse(p, Points.slot(p, 3 - p.save_scroll_top), MOUSE_BUTTON_LEFT)
 	_mouse(p, SAVE_ACTION, MOUSE_BUTTON_LEFT)
 	_mouse(p, close, MOUSE_BUTTON_LEFT, false)
 	check(p.loads == 0 and p.app_state == p.AppState.LOAD_MENU, "drag from Load does not dispatch")
@@ -234,3 +237,60 @@ func _discrete_actions(p: Player) -> void:
 	_mouse(p, SAVE_ACTION, MOUSE_BUTTON_RIGHT)
 	_mouse(p, SAVE_ACTION, MOUSE_BUTTON_LEFT, false)
 	check(p.writes == 1 and p.app_state == p.AppState.TITLE, "right-back cancels Save")
+
+
+func _window_mouse(pos: Vector2, button: int, down: bool = true) -> void:
+	var e := InputEventMouseButton.new()
+	e.position = pos
+	e.button_index = button
+	e.pressed = down
+	root.push_input(e, true)
+
+
+func _slot_safety(p: Player) -> void:
+	var tree := p.system_ui_renderer.save_layout.tree
+	for origin in [p.AppState.TITLE, p.AppState.AVG]:
+		p.save_selected_slot = 0 # Initial default / inherited Save target.
+		p.open_load_menu(origin)
+		var empty := Points.slot(p, 6)
+		check(p.save_selected_slot == -1 and not tree.visible("MenuLight"), "Load opens without highlighting an empty slot")
+		_window_mouse(empty, MOUSE_BUTTON_LEFT)
+		_window_mouse(empty, MOUSE_BUTTON_LEFT, false)
+		_window_mouse(empty, MOUSE_BUTTON_MIDDLE)
+		check(p.save_selected_slot == -1 and not tree.visible("MenuLight"), "empty Load rows ignore pointer selection")
+		check(p.handle_logical_click(Vector2i(empty)) == "action_noop" and not tree.visible("MenuLight"),
+			"logical click cannot select empty Load row")
+		check(p.handle_logical_click(Vector2i(Points.save_button(p))) == "action_noop" and p.loads == 0,
+			"blank Load action does not try reading anything")
+		p.save_slots_meta[0]["exists"] = true
+		_window_mouse(Points.slot(p, 0), MOUSE_BUTTON_LEFT)
+		check(p.save_selected_slot == 0 and tree.visible("MenuLight"), "listed Load row may be selected")
+		_window_mouse(empty, MOUSE_BUTTON_LEFT)
+		check(p.save_selected_slot == 0 and tree.visible("MenuLight"), "empty click never retargets a valid selection")
+		_window_mouse(Points.slot(p, 0), MOUSE_BUTTON_LEFT)
+		_check_hidden_target(p, "LoadButton")
+		p.save_scroll_top = 0
+		p.open_save_menu(origin)
+		_window_mouse(Points.slot(p, 0), MOUSE_BUTTON_LEFT)
+		check(p.save_selected_slot == 0 and tree.visible("MenuLight"), "blank Save row is still selectable")
+		_check_hidden_target(p, "SaveButton")
+		p.save_scroll_top = 0
+	p.loads = 0
+	p.writes = 0
+
+
+func _check_hidden_target(p: Player, id: String) -> void:
+	var action := Points.save_button(p)
+	var tree := p.system_ui_renderer.save_layout.tree
+	var calls := p.loads + p.writes
+	_window_mouse(action, MOUSE_BUTTON_LEFT)
+	check(tree.capture == id, "visible row arms action")
+	_window_mouse(Points.slot(p, 0), MOUSE_BUTTON_WHEEL_DOWN)
+	_window_mouse(action, MOUSE_BUTTON_LEFT, false)
+	check(p.save_scroll_top == 1 and not tree.visible("MenuLight") and tree.node(id).state.get("draw_disabled", false),
+		"scrolling selected row out disables " + id)
+	_window_mouse(action, MOUSE_BUTTON_LEFT)
+	check(tree.capture.is_empty(), "hidden row cannot arm " + id)
+	_window_mouse(action, MOUSE_BUTTON_LEFT, false)
+	check(p.handle_logical_click(Vector2i(action)) == "action_noop", "hidden row rejects logical action")
+	check(p.loads + p.writes == calls, "no offscreen read or write: " + id)
