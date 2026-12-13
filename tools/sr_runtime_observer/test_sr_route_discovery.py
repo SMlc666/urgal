@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 from contextlib import redirect_stdout
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -123,6 +124,81 @@ class RouteDiscoveryTest(unittest.TestCase):
         card = edges(self.one(data))["album", "card", "hover"]
         self.assertEqual(card["classification"], "NOT_RUN")
         self.assertEqual(card["outcomes"]["port"]["reason"], "action_not_captured")
+
+    def test_locked_browse_click_needs_two_independent_observations(self):
+        # These are generated declarations, not claims about the real selector.
+        screen, control_id, release = "song-select-one", "next", "left-release"
+        wrong_screen = "unexpected-preview"
+        original_rect, port_rect = [510, 350, 26, 15], [500, 354, 32, 18]
+        with TemporaryDirectory() as temp:
+            capture_path = Path(temp) / "locked-browse.json"
+            for case, expected, port_status, dest, effect, reason in (
+                ("opens", "PORT_ONLY", "OBSERVED", wrong_screen, None, None),
+                ("animates", "PORT_ONLY", "OBSERVED", screen, True, None),
+                ("not captured", "NOT_RUN", "NOT_RUN", None, None, "action_not_captured"),
+                ("observed no-op", "MATCHED_STRUCTURE", "OBSERVED", screen, False, None),
+                ("foreign receiver", "ENVIRONMENT_BLOCKED", "ENVIRONMENT_BLOCKED", None, None,
+                 "foreign_receiver"),
+            ):
+                with self.subTest(case=case):
+                    data = sample()
+                    profile = data["profiles"][0]
+                    profile.update(profile_id="single-card", fixture_sha256=sha("single-generated-card"),
+                                   preconditions=["one-selectable-card"])
+                    for role, rect, hover in (("original", original_rect, True), ("port", port_rect, False)):
+                        profile["runs"][role].update(
+                            seed=screen,
+                            sources={screen: source(control(control_id, "hover", release, rect=rect)),
+                                     wrong_screen: source()},
+                            observations=[capture(role, screen, control_id, "hover", screen, hover)])
+                    a, b = (profile["runs"][role]["observations"] for role in routes.ROLES)
+                    a.append(capture("original", screen, control_id, release, screen, False))
+                    if port_status == "OBSERVED":
+                        b.append(capture("port", screen, control_id, release, dest, effect))
+                    elif port_status == "ENVIRONMENT_BLOCKED":
+                        # The collector must identify and report foreign receipt.
+                        # Replay cannot authenticate an OBSERVED declaration.
+                        b.append(dict(source_id=screen, control_id=control_id, gesture=release,
+                                      status=port_status, reason=reason))
+                    capture_path.write_text(json.dumps(data), encoding="utf-8")
+                    with redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(routes.main([str(capture_path)]), 0)
+                    result = json.loads(out.getvalue())
+                    self.assertEqual(result["verdict"], "COVERAGE_ONLY")
+                    self.assertEqual(result["visual_parity"], "NOT_RUN")
+                    self.assertEqual(result["provenance"], "UNATTESTED")
+                    self.assertEqual(result["coverage_credit"], "NONE")
+                    p = result["profiles"][0]
+                    e = edges(p)
+                    self.assertEqual(set(e), {(screen, control_id, "hover"), (screen, control_id, release)})
+                    hover = e[screen, control_id, "hover"]
+                    self.assertEqual(hover["classification"], "NATIVE_ONLY")
+                    self.assertIs(hover["outcomes"]["original"]["effect"], True)
+                    click = e[screen, control_id, release]
+                    self.assertEqual(click["classification"], expected)
+                    self.assertEqual(click["catalog"]["original"]["rect"], original_rect)
+                    self.assertEqual(click["catalog"]["port"]["rect"], port_rect)
+                    orig, port = (click["outcomes"][role] for role in routes.ROLES)
+                    self.assertEqual(orig["status"], "OBSERVED")
+                    self.assertEqual(orig["destination_id"], screen)
+                    self.assertIs(orig["effect"], False)
+                    self.assertNotEqual(orig["evidence_sha256"],
+                                        hover["outcomes"]["original"]["evidence_sha256"])
+                    self.assertEqual(port["status"], port_status)
+                    self.assertEqual(port["destination_id"], dest)
+                    if port_status == "OBSERVED":
+                        self.assertIn("evidence_sha256", port)
+                        self.assertNotEqual(orig["evidence_sha256"], port["evidence_sha256"])
+                        if effect is None:
+                            self.assertNotIn("effect", port)
+                        else:
+                            self.assertIs(port["effect"], effect)
+                    else:
+                        self.assertEqual(port["reason"], reason)
+                        self.assertNotIn("effect", port)
+                        self.assertNotIn("evidence_sha256", port)
+                    self.assertEqual(wrong_screen in p["roles"]["port"]["observed_sources"],
+                                     dest == wrong_screen)
 
     def test_missing_calibration_blocks_and_does_not_assume_port_source(self):
         data = sample()
