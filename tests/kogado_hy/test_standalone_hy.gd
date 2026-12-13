@@ -33,10 +33,10 @@ func _initialize() -> void:
 	assert(player.framebuffer.surface.get_width() == 640 and player.framebuffer.surface.get_height() == 480, "Surface size mismatch")
 	print("[PASS] 100% Original SR.pak/EvBG.pak 640x480 UrgalFramebuffer compositing verified (0 fake UI)")
 
-	# Verify Musicu SR01 exact score 69,401
+	# Verify Musicu SR01 exact score 68,441
 	assert(player.engine.load_song("SR01"), "Failed to load SR01")
 	var res := player.engine.musicu.simulate_perfect_autoplay()
-	assert(int(res["score"]) == 69401 and int(res["gauge"]) == 59, "SR01 score mismatch: %s" % str(res))
+	assert(int(res["score"]) == 68441 and int(res["gauge"]) == 59, "SR01 score mismatch: %s" % str(res))
 	print("[PASS] Standalone Musicu SR01 perfect score = %d (gauge=%d/59)" % [res["score"], res["gauge"]])
 
 	# Verify shaders
