@@ -62,6 +62,13 @@ func reset_music_defaults() -> void:
 	timing_mode = 0
 
 
+# 447B25 (Config preview) and 431105 (MesBack) both use transparency
+# from 5FD104, truncated to 128ths of opacity before the 8-bit conversion.
+func message_box_alpha() -> int:
+	var opacity := int((100 - clampi(mes_alpha, 0, 100)) * 128 / 100)
+	return roundi(opacity * 255.0 / 128.0)
+
+
 func get_slider_value(slider_id: String) -> int:
 	match slider_id:
 		"bgm_vol": return bgm_vol
@@ -216,7 +223,9 @@ func from_sr_ini(ini_text: String) -> void:
 			"VolumeVoice": voice_vol = clampi(int(v), 0, 100)
 			"VolumeSE": se_vol = clampi(int(v), 0, 100)
 			"VolumeRear": rear_vol = clampi(int(v), 0, 100)
-			"MesBoxTrans": mes_alpha = clampi(100 - int(v), 0, 100)
+			"MesBoxTrans":
+				# 406C63..406C7D defaults invalid / out-of-range values to 25.
+				mes_alpha = int(v) if v.is_valid_int() and int(v) >= 0 and int(v) <= 100 else 25
 			"AvgAutoMode": auto_adv = 1 if v == "Auto" else 0
 			"UserTextSpeed": text_speed = clampi(int(v), 1, 100)
 			"AutoSkipWait":
@@ -248,7 +257,7 @@ func to_sr_ini() -> String:
 		"VolumeVoice=%d" % voice_vol,
 		"VolumeSE=%d" % se_vol,
 		"VolumeRear=%d" % rear_vol,
-		"MesBoxTrans=%d" % clampi(100 - mes_alpha, 0, 100),
+		"MesBoxTrans=%d" % clampi(mes_alpha, 0, 100),
 		"AvgAutoMode=%s" % ("Auto" if auto_adv == 1 else "NoAuto"),
 		"UserTextSpeed=%d" % text_speed,
 		"AutoSkipWait=%d" % wait_ms,

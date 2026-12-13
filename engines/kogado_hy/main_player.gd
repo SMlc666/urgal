@@ -61,11 +61,13 @@ var avg_auto_mode: bool = false:
 	set(value):
 		if value and not avg_auto_mode:
 			_auto_selected_at = avg_anim_tick
+			avg_skip_mode = false
 		avg_auto_mode = value
 var avg_skip_mode: bool = false:
 	set(value):
 		if value and not avg_skip_mode:
 			_skip_selected_at = avg_anim_tick
+			avg_auto_mode = false
 		avg_skip_mode = value
 var avg_hovered_btn: String = ""
 var avg_selected_choice: int = 0
@@ -985,7 +987,7 @@ func build_avg_render_state() -> Dictionary:
 		"rain_level": engine.vm.rain_level if engine.vm != null else 0,
 		"rain_time": avg_rain_time,
 		"effect_mode": config_state.effect_mode,
-		"mes_alpha": clampi(int(config_state.mes_alpha * 2.55), 40, 255),
+		"mes_alpha": config_state.message_box_alpha(),
 	}
 	if state.bg_id == _last_committed_stage_state.get("bg_id") and _last_committed_stage_state.has("stage_asset"):
 		state.stage_asset = _last_committed_stage_state.stage_asset

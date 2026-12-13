@@ -132,9 +132,9 @@ func _run() -> void:
 	# 6. Original SR.ini verbatim import & export
 	var ini_cfg := HyConfigState.new()
 	assert(ini_cfg.load_from_sr_ini(sr_dir + "/SR.ini"), "load_from_sr_ini(SR.ini) failed")
-	assert(ini_cfg.bgm_vol == 70 and ini_cfg.rear_vol == 90 and ini_cfg.mes_alpha == 75 and ini_cfg.text_speed == 100, "SR.ini values mismatch")
+	assert(ini_cfg.bgm_vol == 70 and ini_cfg.rear_vol == 90 and ini_cfg.mes_alpha == 25 and ini_cfg.text_speed == 100, "SR.ini values mismatch")
 	var exported_ini := ini_cfg.to_sr_ini()
-	assert(exported_ini.contains("VolumeBGM=70") and exported_ini.contains("MusicTimingMode=Wave"), "to_sr_ini() export invalid")
+	assert(exported_ini.contains("VolumeBGM=70") and exported_ini.contains("MesBoxTrans=25") and exported_ini.contains("MusicTimingMode=Wave"), "to_sr_ini() export invalid")
 	print("[PASS] 6. Original SR.ini 19-key import/export verified (VolumeBGM=70, VolumeRear=90, MesBoxTrans=25)")
 
 	# 7. Bit-exact SRSys.sav Musicu 17-song x 3-difficulty High-Score table (+0x18 & +0x418+rank*0x1000+slot*16)

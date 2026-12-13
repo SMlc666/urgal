@@ -233,7 +233,7 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 		if area.has_area():
 			_draw_novel_tone(dst, area)
 	elif tree.visible("MesWin"):
-		tree.set_state("MesBack", {"alpha": clampi(int(state.get("mes_alpha", 215)), 40, 255)})
+		tree.set_state("MesBack", {"alpha": clampi(int(state.get("mes_alpha", 191)), 0, 255)})
 		_paint("MesBack", dst)
 		_paint("MesFrame", dst)
 		tree.set_state("MesRain", {"blit": dst.image.blit_rect})

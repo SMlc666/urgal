@@ -1,6 +1,7 @@
 extends SceneTree
 
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
+const Points := preload("res://tests/kogado_hy/form_points.gd")
 var failures := 0
 
 
@@ -43,6 +44,7 @@ func _case(game: String) -> void:
 	for i in range(43):
 		vm.dialogue_log.append({"text": "message %d" % i})
 	p.engine.vm = vm
+	_shortcuts(p, vm)
 	p.open_backlog()
 	var ui := p.system_ui_renderer.backlog
 	_check(ui.uses_authored_form == (not game.is_empty()), "Backlog uses intended form source")
@@ -121,3 +123,78 @@ func _move(p: KogadoHyMainPlayer, pos: Vector2i, held: bool) -> void:
 	event.position = Vector2(pos)
 	event.button_mask = MOUSE_BUTTON_MASK_LEFT if held else 0
 	p._input(event)
+
+
+func _key(code: Key) -> void:
+	var event := InputEventKey.new()
+	event.keycode = code
+	event.pressed = true
+	root.push_input(event, true)
+
+
+func _wheel() -> void:
+	var event := InputEventMouseButton.new()
+	event.position = Vector2(120, 110)
+	event.button_index = MOUSE_BUTTON_WHEEL_UP
+	event.pressed = true
+	root.push_input(event, true)
+
+
+func _shortcuts(p: KogadoHyMainPlayer, vm: SR01ScriptVM) -> void:
+	p.app_state = p.AppState.AVG
+	vm.message_visible = true
+	for context in ["timer", "reveal", "yield", "hidden", "choice", "click"]:
+		vm.wait_timer_ms = 100 if context == "timer" else 0
+		vm.revealing_text = context == "reveal"
+		vm.visibility_yield = context == "yield"
+		p.avg_mes_visible = context != "hidden"
+		vm.waiting_choice = context == "choice"
+		vm.active_choices = PackedStringArray(["one", "two"]) if vm.waiting_choice else PackedStringArray()
+		vm.waiting_click = context == "click"
+		p.avg_selected_choice = 1
+		var allow_modes: bool = context not in ["hidden", "choice"]
+		_key(KEY_ESCAPE)
+		p._process(0.5)
+		var actions := p.system_ui_renderer.menu_win.get_focus_ids()
+		_check(actions.has("auto") == allow_modes and actions.has("skip") == allow_modes
+			and actions.has("backlog") == (vm.waiting_click or vm.waiting_choice), context + ": MenuWin eligibility")
+		_key(KEY_ESCAPE)
+		p._process(0.5)
+		_key(KEY_A)
+		_check(p.avg_auto_mode == allow_modes and not p.avg_skip_mode, context + ": A eligibility")
+		_key(KEY_CTRL)
+		_check(not p.avg_auto_mode and p.avg_skip_mode == allow_modes, context + ": Ctrl replaces Auto")
+		_key(KEY_A)
+		_check(p.avg_auto_mode == allow_modes and not p.avg_skip_mode, context + ": A replaces Skip")
+		_key(KEY_A)
+		_check(not p.avg_auto_mode and not p.avg_skip_mode, context + ": toggle off")
+		p.avg_auto_mode = false
+		p.avg_skip_mode = false
+		_key(KEY_UP)
+		_check((p.app_state == p.AppState.BACKLOG) == vm.waiting_click, context + ": Up eligibility")
+		if vm.waiting_choice:
+			_check(p.avg_selected_choice == 0, "Up navigates choice instead of opening history")
+		if p.app_state == p.AppState.BACKLOG:
+			_key(KEY_ESCAPE)
+		_wheel()
+		_check((p.app_state == p.AppState.BACKLOG) == (vm.waiting_click or vm.waiting_choice),
+			context + ": wheel eligibility")
+		if p.app_state == p.AppState.BACKLOG:
+			_key(KEY_ESCAPE)
+		_check(p.app_state == p.AppState.AVG and p.avg_mes_visible == (context != "hidden"),
+			context + ": still owns AVG")
+	_key(KEY_CTRL)
+	_key(KEY_ESCAPE)
+	p._process(0.5)
+	for down in [true, false]:
+		var event := InputEventMouseButton.new()
+		event.button_index = MOUSE_BUTTON_LEFT
+		event.position = Vector2(Points.menu(p, "auto"))
+		event.pressed = down
+		root.push_input(event, true)
+	_check(p.avg_skip_mode and not p.avg_auto_mode, "menu waits for closing slide")
+	p._process(0.5)
+	_check(p.avg_auto_mode and not p.avg_skip_mode, "MenuWin Auto replaces keyboard Skip")
+	p.avg_skip_mode = true
+	_check(p.avg_skip_mode and not p.avg_auto_mode, "direct mode writes retain exclusivity")
+	p.avg_skip_mode = false
