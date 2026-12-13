@@ -346,6 +346,18 @@ func _render_stage_to(target: UrgalSurface, state: Dictionary) -> void:
 		else:
 			rain_effect.render_layer(target, int(state.get("rain_level", 1)), false)
 
+	# Both TStageUnit BG panels put the stage masks above WeatherBack but
+	# below characters. Their visibility belongs to the stage, not the HUD.
+	var asset := int(state.get("stage_asset", stage_asset_id(bg_id)))
+	if bg_id >= 0 and bg_id != 997 and asset >= 0 and asset < 500 and bg_entry.is_empty():
+		var top := load_surface("SR/StageMaskT")
+		var bottom := load_surface("SR/StageMaskB")
+		if top != null:
+			target.blit_alpha(top, Rect2i(), Vector2i.ZERO)
+		if bottom != null:
+			# Panel creation replaces the DFM design offset using the loaded strip.
+			target.blit_alpha(bottom, Rect2i(), Vector2i(0, HEIGHT - bottom.get_height()))
+
 	# 3-Slot Character Layer (Right, Left, Center matching TStageUnit paint order)
 	var chars: Array = state.get("chars", [-1, -1, -1])
 	if chars.size() == 3:

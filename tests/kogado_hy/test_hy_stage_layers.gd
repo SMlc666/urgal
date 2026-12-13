@@ -35,6 +35,7 @@ func _run() -> void:
 	check(sr._resolve_stage_surface(367) == sr._surface_cache["EvBG/srbg360"], "missing period falls back to day")
 	sr._surface_cache["EvBG/srbg365"] = base
 	check(sr._resolve_stage_surface(367) == base, "wet alternate precedes day fallback")
+	_stage_masks(sr, UrgalSurface.new(640, 480, Color.BLACK))
 	var rain := HyRainEffect.new()
 	rain.x.fill(0)
 	rain.y.fill(0)
@@ -73,6 +74,35 @@ func _run() -> void:
 		await _real(dir)
 	print("Hy stage layers failures=", failures)
 	quit(1 if failures else 0)
+
+
+func _stage_masks(sr: HySurfaceRenderer, dst: UrgalSurface) -> void:
+	# Use unequal heights so the bottom anchor cannot be a baked Y coordinate.
+	var top := UrgalSurface.new(640, 3, Color.RED)
+	var bottom := UrgalSurface.new(640, 5, Color.BLUE)
+	top.image.set_pixel(0, 2, Color8(255, 0, 0, 128))
+	sr._surface_cache["SR/StageMaskT"] = top
+	sr._surface_cache["SR/StageMaskB"] = bottom
+	sr._surface_cache["EvCG/srchr001"] = UrgalSurface.new(2, 4, Color.YELLOW)
+	var state := {"bg_id": 2360, "stage_asset": 360, "novel_mode": true, "chars": [-1, 1, -1]}
+	sr._render_stage_to(dst, state)
+	check(dst.image.get_pixel(0, 0) == Color.RED and dst.image.get_pixel(0, 3) == Color.GREEN,
+		"upper mask attached to stage, not calendar or text")
+	var edge := dst.image.get_pixel(0, 2)
+	check(abs(edge.r8 - 128) <= 1 and abs(edge.g8 - 127) <= 1, "mask alpha blends over stage")
+	check(dst.image.get_pixel(0, 474) == Color.GREEN and dst.image.get_pixel(0, 475) == Color.BLUE,
+		"lower mask anchored by runtime height")
+	check(dst.image.get_pixel(319, 479) == Color.YELLOW, "characters above masks")
+	sr.snapshot_stage_for_transition(state, 0)
+	for code in [997, 998, 999, -2, -3]:
+		sr._render_stage_to(dst, {"bg_id": code, "stage_asset": 10 if code == 997 else code})
+		check(dst.image.get_pixel(0, 0) != Color.RED and dst.image.get_pixel(0, 479) != Color.BLUE,
+			"special stage has no masks: %d" % code)
+	sr._render_stage_to(dst, {"bg_id": 1585, "stage_asset": 585})
+	check(dst.image.get_pixel(0, 0) != Color.RED and dst.image.get_pixel(0, 479) != Color.BLUE,
+		"CG must not inherit stage masks")
+	check(sr._prev_stage_surface.image.get_pixel(0, 0) == Color.RED, "transition source retains its own masks")
+	sr.set_transition_progress(1.0)
 
 
 func _word(c: Color) -> int:
@@ -114,6 +144,15 @@ func _real(dir: String) -> void:
 				"opening clock and place choose cloud art with perspective rain")
 			check(sr._avg_panels().tree.visible("DateWin") and sr._avg_panels().tree.visible("TimeWin"),
 				"opening sky still shows the clock")
+			var top := sr.load_surface("SR/StageMaskT")
+			var bottom := sr.load_surface("SR/StageMaskB")
+			var frame := p.framebuffer.surface.image
+			check(top != null and top.image.get_size() == Vector2i(640, 60)
+				and frame.get_region(Rect2i(112, 0, 416, 45)).get_data() == top.image.get_region(Rect2i(112, 0, 416, 45)).get_data(),
+				"sky top mask over perspective rain")
+			check(bottom != null and bottom.image.get_size() == Vector2i(640, 60)
+				and frame.get_region(Rect2i(0, 435, 640, 45)).get_data() == bottom.image.get_region(Rect2i(0, 15, 640, 45)).get_data(),
+				"sky bottom mask includes right-hand logo")
 			var crop := Rect2i(100, 100, 440, 280)
 			var cloudy := sr.load_surface("EvBG/srbg365")
 			var actual := p.framebuffer.surface.image.get_region(crop)
@@ -134,7 +173,8 @@ func _real(dir: String) -> void:
 		check(false, "original letter asset")
 	else:
 		var image := p.framebuffer.surface.image
-		for point in [Vector2i(321, 96), Vector2i(112, 339), Vector2i(516, 308), Vector2i(606, 410)]:
+		for point in [Vector2i(321, 96), Vector2i(112, 339), Vector2i(516, 308), Vector2i(606, 410),
+				Vector2i(125, 15), Vector2i(540, 468)]:
 			var word := _word(art.image.get_pixelv(point))
 			check(word != 0 and _word(image.get_pixelv(point)) == ((word & 0xf7de) >> 1),
 				"letter art and native steady tone at %s" % point)
