@@ -49,7 +49,14 @@ Comparison re-reads the files, checks roles, fixture identity, time ordering,
 sampling gaps and digests. Scheduling uses two unique, exact stereo sign
 sequences at 7 and 7.25 s only as a hint. The verifier independently
 requires strong normalized waveform matches at [10.5,11) and [11.5,12)
-seconds, agreeing on the inferred origin within 5 ms. That later origin
+seconds, agreeing on the inferred origin within 5 ms. Before trusting that
+origin the verifier rechecks the early signs on the full monitor recording.
+A missing early match, early/late disagreement over 5 ms, or simultaneous
+exact zeros on both channels lasting over 5 ms in [7,12) s without a
+corresponding contiguous silence in the independent WAV (±5 ms alignment)
+blocks strict timing on either side (ENVIRONMENT_BLOCKED). These checks
+cannot attribute the cause to the game or the recorder. No disputed
+offset is reported; the separate visual verdict is preserved. A valid later origin
 is used to audit when the external key command was issued, never to retime an
 input. When present, `key_command_ms` is the caller-side command span, not
 when X11 generated the event or the game received it. A long command span

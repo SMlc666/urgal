@@ -48,6 +48,14 @@ func _checkpoint(p: KogadoHyMainPlayer, id: String) -> bool:
 	}
 	if p.app_state == KogadoHyMainPlayer.AppState.AVG:
 		state["message_visible"] = p.avg_mes_visible and vm.message_visible
+		if id.begins_with("a01.start-return."):
+			state["bg_id"] = vm.active_bg
+			state["protected"] = vm.dispatch_override
+			state["stage_wait"] = vm.waiting_stage
+			state["pause_phase"] = SR01ScriptVM.Pause.keys()[vm.pause_phase]
+			state["pause_ticks"] = vm.pause_ticks
+			state["novel_step"] = p.build_avg_render_state().novel_step
+			state["revealing"] = vm.revealing_text
 	if p.app_state == KogadoHyMainPlayer.AppState.TITLE:
 		state["modal"] = p.title_modal
 		state["hover"] = p.title_hovered
@@ -89,23 +97,15 @@ func _fresh(p: KogadoHyMainPlayer, trace_opening: bool = false) -> bool:
 	if p.app_state != KogadoHyMainPlayer.AppState.AVG or vm.current_scene_alias != "a01":
 		return false
 	if trace_opening:
-		# Tick zero is the actual Start release. Preserve a failing sample even
-		# when the product skipped a barrier; never move the trace to dialogue.
+		# Tick zero is the first AVG frame after a real Start release and its
+		# title loading transitions, not the release's wall-clock timestamp.
+		# The independent verifier checks the recorded stages and timer phases.
 		p.set_process(false)
-		for tick in range(361):
+		for tick in range(481):
 			if not _checkpoint(p, "a01.start-return.t%04d" % tick):
 				return false
-			if tick < 240:
-				var stage_pc := 0x40 if tick < 150 else 0x56
-				var stage_bg := 2360 if tick < 150 else 1585
-				var remaining := (5000 if tick < 150 else 8000) - floori(tick * 1000.0 / 30.0)
-				if vm.pc != stage_pc or vm.active_bg != stage_bg or vm.wait_timer_ms != remaining or not vm.dialogue_log.is_empty():
-					push_error("A01 boundary t=%d pc=%d bg=%d wait=%d" % [tick, vm.pc, vm.active_bg, vm.wait_timer_ms])
-					return false
-			elif tick == 240 and (vm.pc != 0x84 or not vm.revealing_text or not vm.dispatch_override):
-				return false
 			if vm.waiting_click and not vm.revealing_text:
-				return tick > 240 and vm.pc == 0x86 and vm.dialogue_log.size() == 1
+				return vm.pc == 0x86 and vm.dialogue_log.size() == 1
 			p._process(1.0 / 30.0)
 		return false
 	# Sample the two timed stages after their transition, not at the initial
@@ -121,6 +121,20 @@ func _fresh(p: KogadoHyMainPlayer, trace_opening: bool = false) -> bool:
 		if not _checkpoint(p, barrier[3]):
 			return false
 		p._process((float(barrier[2]) - 500.0) / 1000.0)
+		if vm.pc != barrier[0] or vm.pause_ticks != 0 or vm.pause_phase != vm.Pause.TIMER:
+			return false
+		p._process(1.0 / 30.0)
+		if vm.pc != barrier[0] or vm.pause_phase != vm.Pause.RELEASED:
+			return false
+		p._process(1.0 / 30.0)
+	for step in range(6):
+		if vm.pause_phase != vm.Pause.NOVEL_IN or not vm.dialogue_log.is_empty() \
+				or p.build_avg_render_state().novel_step != step:
+			return false
+		p._process(1.0 / 30.0)
+	if vm.pause_phase != vm.Pause.RELEASED or not vm.dialogue_log.is_empty():
+		return false
+	p._process(1.0 / 30.0)
 	if vm.pc != 0x84 or not vm.revealing_text or not vm.dispatch_override:
 		return false
 	for tick in range(120):

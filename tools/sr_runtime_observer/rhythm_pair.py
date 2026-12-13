@@ -141,6 +141,33 @@ def locate(pcm, intro):
     return int(sum(starts) / 2)
 
 
+def continuity(pcm, intro, pos):
+    """Veto an unreliable late origin; never choose a more convenient clock."""
+    tolerance = RATE // 200  # same 5 ms bound as the late waveform anchors
+    early = predict(pcm, intro)
+    issues = []
+    if early is None:
+        issues.append("missing_early_anchor")
+    elif abs(early - pos) > tolerance:
+        issues.append("audio_anchor_drift")
+
+    def silent_runs(data, origin):
+        # Stereo frames, not a mono mix (opposite phases can sum to zero).
+        stereo = np.frombuffer(data, "<i2").reshape(-1, 2)
+        silent = (stereo[origin+7*RATE:origin+12*RATE] == 0).all(axis=1)
+        edges = np.flatnonzero(np.diff(np.r_[False, silent, False]))
+        return [(a, b) for a, b in edges.reshape(-1, 2) if b-a > tolerance]
+
+    authored = silent_runs(intro, 0)
+    for a, b in silent_runs(pcm, pos):
+        # One contiguous reference interval must explain the whole dropout
+        # under a single shift of at most 5 ms. Do not mask it sample by sample.
+        if not any(max(-tolerance, x-a) <= min(tolerance, y-b) for x, y in authored):
+            issues.append("unmatched_stereo_silence")
+            break
+    return issues
+
+
 def monitor(sock):
     require(sock.is_socket() and sock.stat().st_uid == os.getuid() and
             sock.parent.stat().st_mode & 0o077 == 0, "need_private_socket")
@@ -341,11 +368,17 @@ def inspect(src, role, trial, profile):
         rows.append((t, profile.observe([p.reshape(s) for p, s in zip(parts, shapes)])))
     require(times[-1] >= rows[-1][0] - .1, "truncated_monitor")
     dispatch = key[0] if key is not None else None
-    strict = judge(rows, start, dispatch, trial)
+    issues = continuity(pcm, profile.intro, pos) if pos is not None else []
+    if issues:
+        start = None
+        strict = dict(status="ENVIRONMENT_BLOCKED", reason="unreliable_audio_timeline",
+                      issues=issues)
+    else:
+        strict = judge(rows, start, dispatch, trial)
     strict["key_command_ms"] = command_span_ms(m)
     if profile.l:
         report = visual.assess(rows, dispatch, trial, strict)
-        report["status"] = strict["status"] if report["visual"] == "PASS" else "FAIL"
+        report["status"] = strict["status"] if issues or report["visual"] == "PASS" else "FAIL"
         report["first_motion"] = strict.get("first_motion")
         report["audio_start"] = start
         report["audio_offset_ms"] = (round((dispatch-start-TARGET)*1000, 2)
@@ -369,7 +402,7 @@ def compare(root, profile):
                 results[role][trial] = {"status": "ENVIRONMENT_BLOCKED"}
     status = {role: {r["status"] for r in trials.values()} for role, trials in results.items()}
     motion_delta = {}
-    if "ENVIRONMENT_BLOCKED" in status["original"] or "FAIL" in status["original"]:
+    if any("ENVIRONMENT_BLOCKED" in s for s in status.values()) or "FAIL" in status["original"]:
         outcome = "ENVIRONMENT_BLOCKED"
     elif status["original"] != {"PASS"}:
         outcome = "NOT_RUN"

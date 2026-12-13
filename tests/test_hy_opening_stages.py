@@ -1,5 +1,6 @@
 """Synthetic controls for the optional private A01 image witness."""
 import json
+import importlib.util
 from pathlib import Path
 import subprocess
 import sys
@@ -9,6 +10,9 @@ import unittest
 from PIL import Image, ImageOps
 
 TOOL = Path(__file__).resolve().parents[1] / "tools" / "check_hy_opening_stages.py"
+SPEC = importlib.util.spec_from_file_location("opening_witness", TOOL)
+WITNESS = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(WITNESS)
 
 
 class OpeningWitness(unittest.TestCase):
@@ -21,16 +25,14 @@ class OpeningWitness(unittest.TestCase):
             folder = self.base / entry
             folder.mkdir()
             rows = [{}] * 4
-            for tick in range(242):
+            for tick in range(420):
                 label = f"a01.start-return.t{tick:04d}"
                 rows.append({"id": label, "pixels": label + ".rgba.png", "state": label + ".json"})
-                state = {"app_state": "AVG", "scene": "a01", "waiting_click": tick == 241,
-                         "pc": 64 if tick < 150 else 86 if tick < 240 else 132 if tick == 240 else 134,
-                         "wait_ms": max(0, (5000 if tick < 150 else 8000) - tick * 1000 // 30)}
+                state = WITNESS.expected_frame(tick, tick == 419)
                 (folder / rows[-1]["state"]).write_text(json.dumps(state))
                 path = folder / rows[-1]["pixels"]
-                if tick in (149, 239, 241):
-                    art = gradient if tick == 149 else ImageOps.invert(gradient)
+                if tick in (182, 306, 419):
+                    art = gradient if tick == 182 else ImageOps.invert(gradient)
                     art.convert("RGBA").save(path)
                 else:
                     # Only the three witness frames are decoded by this gate.
@@ -44,8 +46,8 @@ class OpeningWitness(unittest.TestCase):
 
     def test_flat_frame_and_unchanged_background(self):
         self.assertEqual(self.invoke(0), [])
-        first = self.base / "launcher/a01.start-return.t0149.rgba.png"
-        letter = self.base / "launcher/a01.start-return.t0239.rgba.png"
+        first = self.base / "launcher/a01.start-return.t0182.rgba.png"
+        letter = self.base / "launcher/a01.start-return.t0306.rgba.png"
         letter.write_bytes(first.read_bytes())
         self.assertEqual(self.invoke(1), ["stage_change"])
         image = Image.new("RGBA", (640, 480), "black")
@@ -61,6 +63,19 @@ class OpeningWitness(unittest.TestCase):
         path.write_text(json.dumps(state))
         (self.base / "launcher/a01.start-return.t0001.rgba.png").unlink()
         self.assertIn("t0001", self.invoke(1)[0])
+
+    def test_timer_release_and_novel_append_are_separate(self):
+        for tick, key, value in [(182, "pause_phase", "RELEASED"), (183, "pc", 78),
+                                 (306, "pause_ticks", -1), (313, "dialogue_count", 1),
+                                 (314, "revealing", True), (315, "dialogue_count", 0)]:
+            with self.subTest(tick=tick):
+                path = self.base / f"launcher/a01.start-return.t{tick:04d}.json"
+                original = path.read_text()
+                state = json.loads(original)
+                self.assertNotEqual(state[key], value)
+                path.write_text(json.dumps(dict(state, **{key: value})))
+                self.assertIn(str(tick), self.invoke(1)[0])
+                path.write_text(original)
 
 
 if __name__ == "__main__":

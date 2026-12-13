@@ -48,6 +48,21 @@ static func advance_a01_intro(player: KogadoHyMainPlayer) -> bool:
 		if vm.wait_timer_ms != 1 or vm.pc != barrier[0] or not vm.dialogue_log.is_empty():
 			return false
 		player._process(0.001)
+		if vm.pc != barrier[0] or vm.pause_ticks != 0 or vm.pause_phase != vm.Pause.TIMER:
+			return false
+		player._process(1.0 / 30)
+		if vm.pc != barrier[0] or vm.pause_phase != vm.Pause.RELEASED:
+			return false
+		player._process(1.0 / 30)
+	var prefix := vm.message_buffer
+	for step in range(6):
+		if vm.pause_phase != vm.Pause.NOVEL_IN or player.build_avg_render_state().novel_step != step \
+				or not vm.dialogue_log.is_empty() or vm.message_buffer != prefix:
+			return false
+		player._process(1.0 / 30)
+	if vm.pause_phase != vm.Pause.RELEASED or not vm.dialogue_log.is_empty():
+		return false
+	player._process(1.0 / 30)
 	return vm.pc == 0x84 and vm.revealing_text and vm.novel_mode and vm.dialogue_log.size() == 1
 
 

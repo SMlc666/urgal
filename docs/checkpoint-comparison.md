@@ -153,10 +153,13 @@ Set `HY_CAPTURE_OPENING_TRACE=1` when invoking
 `tools/capture_hy_checkpoints.sh` privately. In addition to the usual
 captures, each Urgal entry records its software framebuffer and VM fields at
 production Start return (`a01.start-return.t0000`) and after successive
-`1/30 s` calls until the first click wait (up to 361 samples). Ticks 0–149
-must hold the first-stage script state at PC 0x40, ticks 150–239 must hold
-the second stage at PC 0x56, and the first protected reveal begins on tick
-240. The independent visual guard rejects blank or repeated placeholder art.
+`1/30 s` calls from the first AVG frame after title loading until the first
+click wait (up to 481 samples). The verifier checks both 32-tick stage fades,
+both authored timer waits including their zero and release samples, and the
+five-step NovelWin ramp before the first protected append. Prior captures
+without this phase data are not accepted as evidence for the new schedule.
+The visual guard also rejects blank or repeated placeholder art. This is a
+port trace; the real-window original clock remains a separate check.
 These port checks do not establish the original rain cadence or wall time.
 There is no bulk reveal or
 synthetic advance during this sample. The wrapper compares launcher and

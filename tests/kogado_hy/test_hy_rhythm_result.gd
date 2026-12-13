@@ -15,7 +15,41 @@ func _expect(condition: bool, label: String) -> void:
 		printerr("[FAIL] ", label)
 
 
+func _great_bonus_boundary() -> void:
+	var mc := HyMusicuController.new()
+	var chart := ""
+	for index in range(1, 31):
+		chart += "%d,%d,key1,d\n" % [index * 88200, index]
+	if not mc.load_chart_bytes(chart.to_ascii_buffer()):
+		_expect(false, "parse synthetic score chart")
+		return
+	mc.start_session()
+	for i in range(30):
+		mc.set_clock_pcm(mc.notes[i].pcm_pos)
+		if i == 28:
+			_expect(mc.gauge == 58 and mc.score == 5120, "28 GREATs reach the last non-full gauge")
+		var hit := mc.handle_key_press("d")
+		_expect(hit.matched and hit.judgment == mc.Judgment.GREAT, "matched note %d" % (i + 1))
+		if i == 28:
+			_expect(hit.points == 215 and hit.gauge == 59 and hit.score == 5335, "58 to 59 has no full-gauge bonus")
+		elif i == 29:
+			_expect(hit.points == 311 and hit.gauge == 59 and hit.score == 5646, "next GREAT starts full and earns 96 extra")
+	_expect(mc.apply_judgment(mc.Judgment.GOOD).points == 8 and mc.gauge == 59 and mc.streak == 0, "GOOD resets streak")
+	_expect(mc.apply_judgment(mc.Judgment.BAD).points == 0 and mc.gauge == 58 and mc.combo == 0, "BAD drops below full")
+	_expect(mc.apply_judgment(mc.Judgment.GREAT).points == 35 and mc.gauge == 59, "refilling also scores without bonus")
+	_expect(mc.apply_judgment(mc.Judgment.GREAT).points == 151 and mc.gauge == 59, "full gauge bonus after refill")
+	mc.score = mc.SCORE_CAP - 1
+	_expect(mc.apply_judgment(mc.Judgment.GREAT).score == mc.SCORE_CAP and mc.gauge == 59, "score and gauge saturate")
+	mc.start_session()
+	_expect(mc.score == 0 and mc.gauge == 30 and mc.max_gauge == 30 and mc.combo == 0 and mc.streak == 0
+		and not mc.notes[28].judged, "restart clears full-gauge state")
+	mc.set_clock_pcm(mc.notes[0].pcm_pos)
+	_expect(not mc.handle_key_press("k").matched and not mc.notes[0].judged and mc.score == 0,
+		"a wrong key does not consume the chart note or earn points")
+
+
 func _run() -> void:
+	_great_bonus_boundary()
 	var p := KogadoHyMainPlayer.new()
 	if not Isolation.attach(root, p):
 		quit(1)

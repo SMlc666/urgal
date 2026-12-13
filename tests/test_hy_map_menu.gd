@@ -459,11 +459,15 @@ func _drive(p: KogadoHyMainPlayer, after_load: bool) -> void:
 		if vm.waiting_stage:
 			p._process(p.avg_transition_duration)
 			continue
+		if vm.pause_phase != SR01ScriptVM.Pause.NONE:
+			p._process(maxf(1.0 / 30, vm.wait_timer_ms / 1000.0))
+			continue
 		if vm.waiting_media != SR01ScriptVM.Media.NONE:
 			if after_load or skipped_movie or not Isolation.skip_a01_movie(p):
 				check(false, "unexpected movie or failed a01 skip")
 				return
 			skipped_movie = true
+			continue
 		if vm.waiting_map:
 			check(skipped_movie == (not after_load), "only the pre-save route crosses the a01 movie")
 			check(p.app_state == p.AppState.MAP_SELECT and vm.script_id == (9 if after_load else 8)

@@ -1,6 +1,8 @@
 """Generated photos and audio only; these do not run either game."""
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
@@ -102,7 +104,7 @@ class Rhythm(unittest.TestCase):
 
     def test_synthetic_capture_adapter(self):
         now = [0.]
-        pcm = bytes(int(1.4*r.RATE)*4) + make_audio()
+        pcm = bytes(int(1.4*r.RATE)*4) + self.profile.intro
         pcm += bytes(14*r.RATE*4-len(pcm))
         def feed(pipe, chunks):
             for i in range(700):
@@ -234,32 +236,111 @@ class Rhythm(unittest.TestCase):
         self.assertEqual(ok["strict"]["reason"], "key_timing")
         self.assertLess(ok["audio_offset_ms"], -150)
         self.assertEqual(ok["status"], "NOT_RUN")
+        dest = self.root / "hitnormal"
+        self.replace_audio(dest, self.dropout(raw))
+        guarded = r.inspect(dest, "original", "hit", profile)
+        self.assertEqual(guarded["visual"], "PASS")
+        self.assertEqual(guarded["strict"]["status"], "ENVIRONMENT_BLOCKED")
+        self.assertIsNone(guarded["audio_offset_ms"])
+        self.assertIsNone(guarded["audio_start"])
         self.assertEqual(capture("control", "normal")["visual"], "PASS")
         self.assertEqual(capture("hit", "hidden")["visual"], "FAIL")
         self.assertEqual(capture("hit", "ignored")["visual"], "FAIL")
         self.assertIn("no_guarded_dispatch", capture("hit", "late")["visual_issues"])
 
-    def test_reread_and_reject(self):
-        dest = self.root / "original" / "hit"
+    def write_trial(self, role, trial):
+        dest = self.root / role / trial
         dest.mkdir(parents=True)
         sel = (self.root / "select.png").read_bytes()
         (dest / "select.png").write_bytes(sel)
-        pcm = bytes(int(1.4*r.RATE)*4) + make_audio()
+        pcm = bytes(int(1.4*r.RATE)*4) + self.profile.intro
         pcm += bytes(14*r.RATE*4-len(pcm))
         (dest / "monitor.pcm").write_bytes(pcm)
         frames = []
-        for i, (t, f) in enumerate(self.sequence()):
+        for i, (t, f) in enumerate(self.sequence(hit=trial == "hit")):
             raw = b"".join(a.astype("u1").tobytes() for a in f)
             (dest / ("%04d.bin" % i)).write_bytes(raw)
             frames.append([t, r.digest(raw)])
-        m = dict(schema=r.SCHEMA, role="original", trial="hit", driver="x11", play=r.PLAY,
-                 profile=self.profile.identity, select=r.digest(sel), key=[10.76, "d"],
+        m = dict(schema=r.SCHEMA, role=role, trial=trial, driver="x11", play=r.PLAY,
+                 profile=self.profile.identity, select=r.digest(sel), key=[10.76, "d"] if trial == "hit" else None,
                  audio=r.digest(pcm), frames=frames, blocks=[(i+1)*.02-.5 for i in range(700)])
         (dest / "run.json").write_text(json.dumps(m))
+        return dest
+
+    @staticmethod
+    def replace_audio(dest, pcm):
+        (dest / "monitor.pcm").write_bytes(pcm)
+        path = dest / "run.json"
+        m = json.loads(path.read_text())
+        m["audio"] = r.digest(pcm)
+        path.write_text(json.dumps(m))
+
+    @staticmethod
+    def dropout(pcm, origin=1.4):
+        start = 4*int((origin+9.8615)*r.RATE)
+        length = 4*int(.055*r.RATE)
+        return pcm[:start] + bytes(length) + pcm[start+length:]
+
+    def cli(self):
+        cmd = [sys.executable, "-B", str(Path(r.__file__)), "--root", str(self.root),
+               "--profile", str(self.root), "compare"]
+        run = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertIn(run.returncode, (0, 2), run.stderr)
+        return run.returncode, json.loads(run.stdout)
+
+    def test_cli_continuity(self):
+        for role in r.ROLES:
+            for trial in r.TRIALS:
+                self.write_trial(role, trial)
+        code, clean = self.cli()
+        self.assertEqual((code, clean["status"]), (0, "PASS"))
+        pcm = (self.root / "port/hit/monitor.pcm").read_bytes()
+        i = 4*int((1.4+9.8615)*r.RATE)
+        shifted = (pcm[:i] + b"\x02\0\x02\0"*(r.RATE//20) + pcm[i:])[:len(pcm)]
+        for role, trial, damaged, reason in [
+                ("port", "hit", self.dropout(pcm), "unmatched_stereo_silence"),
+                ("original", "control", shifted, "audio_anchor_drift")]:
+            with self.subTest(reason=reason):
+                dest = self.root / role / trial
+                self.replace_audio(dest, damaged)
+                code, report = self.cli()
+                self.replace_audio(dest, pcm)
+                self.assertEqual((code, report["status"]), (2, "ENVIRONMENT_BLOCKED"))
+                row = report["trials"][role][trial]
+                self.assertEqual(row["status"], "ENVIRONMENT_BLOCKED")
+                self.assertIn(reason, row["issues"])
+                self.assertEqual(report["visible_motion_delta_ms"], {})
+
+    def test_continuity_boundaries(self):
+        intro = self.profile.intro
+        stereo = np.frombuffer(intro, "<i2").reshape(-1, 2).copy()
+        start = 9*r.RATE
+        stereo[start:start+3000, 0] = 0
+        self.assertEqual(r.continuity(stereo.tobytes(), intro, 0), [])
+        stereo[start:start+r.RATE//200, 1] = 0
+        self.assertEqual(r.continuity(stereo.tobytes(), intro, 0), [])
+        stereo[start+r.RATE//200, 1] = 0
+        self.assertEqual(r.continuity(stereo.tobytes(), intro, 0), ["unmatched_stereo_silence"])
+        self.assertEqual(r.continuity(intro, intro, r.RATE//200), [])
+        self.assertEqual(r.continuity(intro, intro, r.RATE//200+1), ["audio_anchor_drift"])
+        stereo[7*r.RATE] = 0
+        self.assertEqual(r.continuity(stereo.tobytes(), intro, 0),
+                         ["missing_early_anchor", "unmatched_stereo_silence"])
+
+    def test_reference_silence(self):
+        with wave.open(str(self.root / "sr01.wav"), "wb") as f:
+            f.setparams((2, 2, r.RATE, 0, "NONE", "not compressed"))
+            f.writeframes(self.dropout(make_audio(), origin=0))
+        self.profile = r.Profile(self.root)
+        dest = self.write_trial("original", "hit")
+        self.assertEqual(r.inspect(dest, "original", "hit", self.profile)["status"], "PASS")
+
+    def test_reread_and_reject(self):
+        dest = self.write_trial("original", "hit")
         self.assertEqual(r.inspect(dest, "original", "hit", self.profile)["status"], "PASS")
         with self.assertRaisesRegex(ValueError, "wrong_route"):
             r.inspect(dest, "port", "hit", self.profile)
-        (dest / "0000.bin").write_bytes(bytes(len(raw)))
+        (dest / "0000.bin").write_bytes(bytes((dest / "0000.bin").stat().st_size))
         with self.assertRaisesRegex(ValueError, "frame_digest"):
             r.inspect(dest, "original", "hit", self.profile)
         self.assertEqual(r.compare(self.root, self.profile)["status"], "ENVIRONMENT_BLOCKED")

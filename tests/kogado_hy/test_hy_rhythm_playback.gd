@@ -240,6 +240,10 @@ func _run() -> void:
 	p._process(0.999)
 	check(vm.pc == 10 and vm.wait_timer_ms == 1, "post-rhythm timer cannot expire early")
 	p._process(0.001)
+	check(vm.pc == 10 and vm.pause_ticks == 0, "zero still waits")
+	p._process(1.0 / 30)
+	check(vm.pc == 10 and not vm.waiting_click, "unlock only")
+	p._process(1.0 / 30)
 	check(vm.pc == 12 and vm.waiting_click and vm.stack == [17, 0], "resume once at click after rhythm")
 	p.open_song_select()
 	key(KEY_ENTER)
@@ -320,6 +324,10 @@ func _test_wave(p: Player, mixer: Mixer, mc: HyMusicuController) -> void:
 	wave.mixed = 0.97
 	p._process(0.15)
 	check(mc.current_pcm_pos == 83790, "backward mixer jitter cannot rewind the chart")
+	# Both ends must be late for a GOOD. A tick crossing the note is GREAT.
+	wave.mixed = 1.07
+	p._process(0.01)
+	check(mc.current_pcm_pos == 90846, "previous audible sample is +30 ms")
 	wave.mixed = 1.10
 	key(KEY_A)
 	check(mc.current_pcm_pos == 93492 and mc.score == 8 and mc.notes[1].judgment == HyMusicuController.Judgment.GOOD,
@@ -342,12 +350,25 @@ func _test_wave(p: Player, mixer: Mixer, mc: HyMusicuController) -> void:
 	check(mc.current_pcm_pos == 123480 and wave.reads == 3, "return to Wave without rewinding")
 	key(KEY_ESCAPE)
 	wave.delay = 0.03
-	wave.mixed = 1.14
+	wave.mixed = 1.12
 	key(KEY_ENTER)
 	mixer.complete(mixer.jobs.size() - 1)
+	p._process(0.01)
+	check(mc.current_pcm_pos == 96138, "previous audible sample is +90 ms")
+	wave.mixed = 1.14
 	key(KEY_A)
 	check(mc.notes[1].judgment == HyMusicuController.Judgment.BAD and mc.score == 0 and wave.reads == 4,
-		"new song refreshes latency; audible +110 ms is still a zero-score BAD")
+		"new song refreshes latency; audible +90 to +110 ms is still a zero-score BAD")
+	key(KEY_ESCAPE)
+	key(KEY_ENTER)
+	mixer.complete(mixer.jobs.size() - 1)
+	wave.mixed = 0.98
+	p._process(0.01)
+	check(mc.current_pcm_pos == 83790, "previous audible sample is -50 ms")
+	wave.mixed = 1.09
+	key(KEY_A)
+	check(mc.current_pcm_pos == 93492 and mc.score == 35 and mc.notes[1].judgment == HyMusicuController.Judgment.GREAT,
+		"dispatch crossing the note from -50 to +60 ms scores GREAT")
 	key(KEY_ESCAPE)
 	p.config_state.auto_free = 1
 	mixer.played.clear()

@@ -76,7 +76,7 @@ func _walk(dir: String, tag: int) -> String:
 				return "could not load SR17 chart"
 			var result := engine.musicu.simulate_perfect_autoplay()
 			var gauge := int(result.get("gauge", -1))
-			if gauge != 59 or int(result.get("score", -1)) != 75717:
+			if gauge != 59 or int(result.get("score", -1)) != 75621:
 				return "unexpected chart result"
 			vm.submit_rhythm_result(gauge)
 			played += 1
