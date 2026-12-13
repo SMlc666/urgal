@@ -662,13 +662,12 @@ func _render_stage_to(target: UrgalSurface, state: Dictionary, bind_weather: boo
 			if cid >= 0:
 				var csurf := _resolve_char_surface(cid)
 				if csurf != null:
-					var dx := 0
-					if slot_idx == 1: # Center
-						dx = int((WIDTH - csurf.get_width()) / 2)
-					elif slot_idx == 0: # Left
-						dx = clampi(int(WIDTH / 4 - csurf.get_width() / 2), 0, WIDTH - csurf.get_width())
-					else: # Right
-						dx = clampi(int(WIDTH * 3 / 4 - csurf.get_width() / 2), 0, WIDTH - csurf.get_width())
+					# 42AA74..42AAB0: slot center minus half the positive
+					# actor width, not half the remaining width. Preserve
+					# the signed origin so the blit clips, rather than
+					# sliding wide side poses and their atlas patches inward.
+					var actor_width: int = csurf.get_width()
+					var dx: int = 160 * (slot_idx + 1) - (actor_width >> 1)
 					var dy := HEIGHT - csurf.get_height()
 					var origin := Vector2i(dx, dy)
 					target.blit_alpha(csurf, Rect2i(0, 0, csurf.get_width(), csurf.get_height()), origin)

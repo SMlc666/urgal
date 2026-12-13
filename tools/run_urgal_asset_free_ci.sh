@@ -77,6 +77,7 @@ for test in \
     tests/kogado_hy/test_hy_stage_layers.gd \
     tests/kogado_hy/test_hy_actor_motion.gd \
     tests/kogado_hy/test_hy_motion_matrix.gd \
+    tests/kogado_hy/test_hy_actor_geometry.gd \
     tests/kogado_hy/test_hy_stage_selectors.gd \
     tests/kogado_hy/test_hy_stage_water.gd \
     tests/kogado_hy/test_hy_stage_halo.gd \
