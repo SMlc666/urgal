@@ -11,6 +11,7 @@ var authored := false
 var buttons := {}
 var _assets := {}
 var _load: Callable
+var _wait_ticks: Array[float] = [0.0, 0.0]
 var _tone_input := PackedByteArray()
 var _tone_result: Image
 static var _half5 := _half_lut(5)
@@ -174,6 +175,56 @@ func _draw_novel_tone(dst: UrgalSurface, area: Rect2i) -> void:
 	dst.image.blit_rect(_tone_result, Rect2i(Vector2i.ZERO, area.size), area.position)
 
 
+# 4DC184 counts visible AVG ticks only (436944, 30 Hz). NovelWait and
+# MesWait are separate objects; drawing a snapshot never advances either.
+func wait_tick(novel: bool) -> int:
+	return floori(_wait_ticks[int(novel)] + 0.000001)
+
+
+func advance_wait(novel: bool, delta: float) -> bool:
+	var wait := tree.node("NovelWait" if novel else "MesWait")
+	var interval := maxi(1, int(wait.props.get("AnimeWait", 1)))
+	var before := int(wait_tick(novel) / interval)
+	_wait_ticks[int(novel)] += delta * 30.0
+	return before != int(wait_tick(novel) / interval)
+
+
+# SR.exe 430F98 + 430DF0: ordinary NovelText cells are double-byte
+# CP932. The final cell is reserved for these trailing characters.
+const NOVEL_CELL := Vector2i(20, 24)
+const NOVEL_TRAILING := "。、」』）】｝！？っゃゅょぁぃぅぇぉ"
+
+
+static func novel_cell_layout(message: String, visible_chars: int = -1) -> Dictionary:
+	# The VM stores decoded text. Use the CP932 table, not general East Asian
+	# width or Unicode length, to identify representable two-byte glyphs.
+	var rows := message.split("\n")
+	var authored := PackedStringArray()
+	var visible := PackedStringArray()
+	var source_index := 0
+	var cursor := Vector2i(0, rows.size() - 1)
+	for row_index in rows.size():
+		var row := rows[row_index]
+		var cells := ""
+		var shown := ""
+		if row_index < 16:
+			for index in row.length():
+				var ch := row[index]
+				if not UrgalCp932Decoder.has_double_byte_glyph(row.unicode_at(index)):
+					continue
+				if cells.length() >= 26 or (cells.length() == 25 and not NOVEL_TRAILING.contains(ch)):
+					break
+				cells += ch
+				if visible_chars < 0 or source_index + index < visible_chars:
+					shown += ch
+		source_index += row.length() + 1
+		authored.append(cells)
+		visible.append(shown)
+		if row_index == rows.size() - 1:
+			cursor.x = cells.length()
+	return {"visible": "\n".join(visible), "cursor": cursor, "rows": authored}
+
+
 func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 	_activate(state)
 	var novel := tree.visible("NovelWin")
@@ -194,17 +245,28 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 			draw_button(dst, action, -1, int(state.get("anim_tick", 0)))
 	var text_id := "NovelText" if novel else "MesText"
 	var message := String(state.get("message", ""))
-	if tree.visible(text_id) and not message.is_empty():
+	var visible_chars := int(state.get("visible_chars", -1))
+	if novel:
+		var layout := novel_cell_layout(message, visible_chars)
+		var bounds := tree.rect(text_id)
+		if tree.visible(text_id) and not layout.visible.is_empty():
+			font.draw_text_cells(dst, layout.visible, bounds, NOVEL_CELL)
+		# 4320B0: the authored NovelWait offset is only a designer default.
+		# The runtime cursor follows the text origin, in its parent's space.
+		var wait := tree.node("NovelWait")
+		var local: Rect2i = wait.local
+		local.position = bounds.position - tree.rect(wait.parent).position + Vector2i(layout.cursor) * NOVEL_CELL
+		tree.set_rect("NovelWait", local)
+	elif tree.visible(text_id) and not message.is_empty():
 		font.draw_text_wrapped(dst, message, tree.rect(text_id), Color.WHITE, Color(0, 0, 0, 0.85),
-			Layout.MES_LINE_HEIGHT, int(state.get("visible_chars", -1)))
+			Layout.MES_LINE_HEIGHT, visible_chars)
 	var wait_id := "NovelWait" if novel else "MesWait"
 	var waiting := bool(state.get("waiting_click", false)) and (novel or tree.visible("MesWin"))
 	tree.set_state("MesWait", {"visible": waiting and not novel})
 	tree.set_state("NovelWait", {"visible": waiting and novel})
 	if waiting:
-		var wait := tree.node(wait_id)
-		var ticks := int(state.get("anim_tick", 0))
-		_paint(wait_id, dst, int(ticks / maxi(1, wait.props.get("AnimeWait", 3))) % maxi(1, wait.state.blocks))
+		tree.set_state(wait_id, {"ticks": state.get("wait_tick", state.get("anim_tick", 0))})
+		tree.paint_node(wait_id, dst, _load)
 	if tree.visible("SelWin"):
 		_draw_choices(dst, font, state)
 
@@ -279,8 +341,9 @@ static func _fallback() -> Dictionary:
 	panel.call("NovelWin", "", Vector2i.ZERO, Vector2i(Layout.SCREEN_W, Layout.SCREEN_H))
 	panel.call("NovelText", "NovelWin", Layout.NOVEL_TEXT_RECT.position, Layout.NOVEL_TEXT_RECT.size)
 	var wait := Layout.MES_WAIT_SPR
-	panel.call("MesWait", "", Vector2i(wait.x, wait.y), Vector2i(wait.w, wait.h), wait.res, wait.blocks)
-	panel.call("NovelWait", "NovelWin", Layout.NOVEL_WAIT_POS, Vector2i(wait.w, wait.h), wait.res, wait.blocks)
+	var animation := {"PatNormal": wait.blocks, "AnimeWait": wait.anime_wait}
+	panel.call("MesWait", "", Vector2i(wait.x, wait.y), Vector2i(wait.w, wait.h), wait.res, wait.blocks, animation)
+	panel.call("NovelWait", "NovelWin", Layout.NOVEL_WAIT_POS, Vector2i(wait.w, wait.h), wait.res, wait.blocks, animation)
 	panel.call("SelWin", "", Layout.SEL_WIN_POS, Vector2i(540, 120), Layout.SEL_WIN_RES)
 	panel.call("SelCur", "SelWin", Layout.SEL_TEXT_RECT.position, Vector2i(520, 20), Layout.SEL_CUR_RES)
 	panel.call("SelText", "SelWin", Layout.SEL_TEXT_RECT.position, Layout.SEL_TEXT_RECT.size,

@@ -325,7 +325,7 @@ func _render_stage_to(target: UrgalSurface, state: Dictionary) -> void:
 	elif bg_id == -3:
 		target.fill_rect(Rect2i(0, 0, WIDTH, HEIGHT), Color(1, 1, 1, 1))
 	elif bg_id >= 0:
-		var bg := _resolve_bg_surface(bg_id)
+		var bg := _resolve_stage_surface(int(state.stage_asset)) if state.has("stage_asset") else _resolve_bg_surface(bg_id)
 		if bg != null:
 			target.blit_rect(bg, Rect2i(0, 0, mini(WIDTH, bg.get_width()), mini(HEIGHT, bg.get_height())), Vector2i.ZERO)
 			_last_bg_surface = bg
@@ -335,12 +335,16 @@ func _render_stage_to(target: UrgalSurface, state: Dictionary) -> void:
 		target.fill_rect(Rect2i(0, 0, WIDTH, HEIGHT), Color(0, 0, 0, 1))
 
 	# Background Rain Layer (exact script_engine.c FUN_0042d9d8 case 1: behind characters; skipped in Simple effect_mode=1)
-	if bool(state.get("rain_active", false)) and int(state.get("effect_mode", 0)) == 0:
+	var perspective := bool(state.get("perspective_rain", false))
+	if perspective or (bool(state.get("rain_active", false)) and int(state.get("effect_mode", 0)) == 0):
 		var rt := float(state.get("rain_time", 0.0))
 		if _last_rain_time >= 0.0 and rt > _last_rain_time:
 			rain_effect.step(rt - _last_rain_time)
 		_last_rain_time = rt
-		rain_effect.render_layer(target, int(state.get("rain_level", 1)), false)
+		if perspective:
+			rain_effect.render_perspective(target, int(state.get("rain_level", 0)))
+		else:
+			rain_effect.render_layer(target, int(state.get("rain_level", 1)), false)
 
 	# 3-Slot Character Layer (Right, Left, Center matching TStageUnit paint order)
 	var chars: Array = state.get("chars", [-1, -1, -1])
@@ -426,6 +430,14 @@ func _avg_panels() -> SubWin:
 	return _subwin
 
 
+func advance_wait(novel: bool, delta: float) -> bool:
+	return _avg_panels().advance_wait(novel, delta)
+
+
+func wait_tick(novel: bool) -> int:
+	return _subwin.wait_tick(novel) if _subwin != null else 0
+
+
 func subwin_rect(id: String) -> Rect2i:
 	return _avg_panels().tree.rect(id)
 
@@ -464,6 +476,33 @@ static func stage_asset_id(code: int) -> int:
 	if code >= 1000 and code < 4000 and code % 1000 < 700:
 		return code % 1000
 	return code
+
+
+# 436B9D passes SR10 +950 / +13B8 into 429B08/10 at stage commit.
+# Keep art fixed until the next draw, even if the script edits its clock.
+static func stage_variant(code: int, hour: int, place: int) -> Dictionary:
+	var asset := stage_asset_id(code)
+	var perspective := false
+	if asset >= 0 and asset < 500:
+		# 405524 period and 429EAA..429F27 bank selection.
+		var period := 2 if hour < 6 or hour >= 19 else 3 if hour < 10 else 1 if hour >= 17 else 0
+		asset = asset - asset % 10 + (4 if place in [1, 2, 3] else 0) + period
+		# 429EDB + 585A38: effect 6, background only. Not VM RAIN_ON.
+		perspective = place == 2 and int(code / 1000) == 2
+	return {"stage_asset": asset, "perspective_rain": perspective}
+
+
+func _resolve_stage_surface(asset: int) -> UrgalSurface:
+	var art := _resolve_bg_surface(asset)
+	if art == null and asset >= 0 and asset < 500:
+		# 42A329..42A560: wet dusk/morning can substitute for one another;
+		# missing ordinary variants fall back to the same decade's day art.
+		var slot := asset % 10
+		if slot in [5, 7]:
+			art = _resolve_bg_surface(asset + 2 if slot == 5 else asset - 2)
+		if art == null and slot != 0:
+			art = _resolve_bg_surface(asset - slot)
+	return art
 
 
 func _resolve_bg_surface(bg_id: int) -> UrgalSurface:

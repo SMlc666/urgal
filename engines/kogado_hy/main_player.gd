@@ -802,12 +802,17 @@ func _process(delta: float) -> void:
 		if audio_mgr.se_player != null and audio_mgr.se_player.playing:
 			audio_mgr.stop_se()
 
+	# Never charge a new click wait for the frame that finished a reveal.
+	if engine.vm.waiting_click and avg_mes_visible and engine.vm.message_visible:
+		if surface_renderer.advance_wait(engine.vm.novel_mode, delta):
+			avg_dirty = true
+
 	if surface_renderer.is_transition_active():
 		avg_transition_elapsed += delta
 		surface_renderer.set_transition_progress(avg_transition_elapsed / maxf(0.05, avg_transition_duration))
 		avg_dirty = true
 
-	if engine.vm.rain_active:
+	if engine.vm.rain_active or _last_committed_stage_state.get("perspective_rain", false):
 		avg_rain_time += delta
 		avg_dirty = true
 
@@ -856,7 +861,7 @@ func _process(delta: float) -> void:
 	if avg_anim_accum >= 0.05:
 		avg_anim_accum -= 0.05
 		avg_anim_tick += 1
-		if engine.vm.waiting_click or avg_auto_mode or avg_skip_mode:
+		if avg_auto_mode or avg_skip_mode:
 			avg_dirty = true
 
 	if not completed_reveal and engine.vm.waiting_click and not engine.vm.waiting_choice:
@@ -952,7 +957,7 @@ func advance_or_confirm() -> void:
 
 
 func build_avg_render_state() -> Dictionary:
-	return {
+	var state := {
 		"bg_id": engine.vm.active_bg if engine.vm != null else -2,
 		"chars": engine.vm.active_chars if engine.vm != null else [-1, -1, -1],
 		"novel_mode": engine.vm.novel_mode if engine.vm != null else false,
@@ -966,6 +971,7 @@ func build_avg_render_state() -> Dictionary:
 		"auto_mode": avg_auto_mode,
 		"skip_mode": avg_skip_mode,
 		"anim_tick": avg_anim_tick,
+		"wait_tick": surface_renderer.wait_tick(engine.vm.novel_mode) if engine.vm != null else 0,
 		"auto_anim_tick": avg_anim_tick - _auto_selected_at,
 		"skip_anim_tick": avg_anim_tick - _skip_selected_at,
 		"place_label_id": engine.vm.place_label_id if engine.vm != null else 0,
@@ -981,6 +987,10 @@ func build_avg_render_state() -> Dictionary:
 		"effect_mode": config_state.effect_mode,
 		"mes_alpha": clampi(int(config_state.mes_alpha * 2.55), 40, 255),
 	}
+	if state.bg_id == _last_committed_stage_state.get("bg_id") and _last_committed_stage_state.has("stage_asset"):
+		state.stage_asset = _last_committed_stage_state.stage_asset
+		state.perspective_rain = _last_committed_stage_state.perspective_rain
+	return state
 
 
 # The in-game TExitUnit originally wired for maps also overlays AVG. Keep
@@ -1072,12 +1082,16 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 		var next_bg := int(args[0])
 		var next_chars: Array = args[1]
 		var trans := int(args[2])
-		if trans >= 0 and (int(_last_committed_stage_state.get("bg_id", -2)) != next_bg or _last_committed_stage_state.get("chars", []) != next_chars):
+		var variant := HySurfaceRenderer.stage_variant(next_bg, engine.vm.time_hour, engine.vm.place_id)
+		if trans >= 0 and (int(_last_committed_stage_state.get("bg_id", -2)) != next_bg
+				or _last_committed_stage_state.get("stage_asset", next_bg) != variant.stage_asset
+				or _last_committed_stage_state.get("chars", []) != next_chars):
 			surface_renderer.snapshot_stage_for_transition(_last_committed_stage_state, trans)
 			avg_transition_elapsed = 0.0
 		_last_committed_stage_state = {"bg_id": next_bg, "chars": next_chars.duplicate()}
+		_last_committed_stage_state.merge(variant)
 		# 429F95..429FB6: only the 128 resolved CG slots affect SRSys.
-		var asset_id := HySurfaceRenderer.stage_asset_id(next_bg)
+		var asset_id := int(variant.stage_asset)
 		if asset_id >= 500 and asset_id < 628 and system_data.unlock_cg(asset_id - 500):
 			system_data.save_to_sandbox(engine.codec, saves)
 	avg_dirty = true
@@ -1618,6 +1632,7 @@ func load_slot(slot_idx: int) -> bool:
 	avg_transition_elapsed = avg_transition_duration
 	surface_renderer.set_transition_progress(1.0)
 	_last_committed_stage_state = {"bg_id": vm.active_bg, "chars": vm.active_chars.duplicate()}
+	_last_committed_stage_state.merge(HySurfaceRenderer.stage_variant(vm.active_bg, vm.time_hour, vm.place_id))
 	avg_dirty = true
 	if native_map:
 		# 435684: present state 11 directly; never re-run MAP or commit
