@@ -101,20 +101,21 @@ def take(host, refs, role, out, timeout=4.0):
                references=refs.ids, events=[])
     rows = doc["events"]
     start = time.monotonic_ns()
+    # Encoding high-entropy real pages inline can consume multiple ticks per
+    # sample. Bound raw unique RGB frames (~113 MiB), encode after both inputs.
+    pending = {}
 
     def record(kind, **fields):
         rows.append(dict(kind=kind, ns=time.monotonic_ns() - start, **fields))
 
-    def capture(reverse):
+    def capture(reverse, kind="frame"):
         require(len(rows) < LIMIT, "capture_limit")
         image = host.grab().convert("RGB")
-        name = digest(image.tobytes())
-        record("frame", sha256=name)
-        file = out / (name + ".png")
-        if not file.exists():
-            with file.open("xb") as f:
-                image.save(f, format="PNG", compress_level=1)
-            file.chmod(0o400)
+        raw = image.tobytes()
+        name = digest(raw)
+        require(name in pending or len(pending) < 128, "unique_frame_limit")
+        pending.setdefault(name, raw)
+        record(kind, sha256=name)
         return refs.observe(image, reverse)[0]
 
     # Saving a partial run makes a lost focus, timeout or direct jump auditable.
@@ -134,9 +135,23 @@ def take(host, refs, role, out, timeout=4.0):
                 time.sleep(.005)
             host.check()
             require(stable >= 2, "target_timeout_" + action)
+            if not idx and isinstance(host, Window):
+                # The visual mask saturates before the transition releases
+                # input. Keep observing Config instead of clicking through it.
+                # The subsequent successful return proves Exit was accepted;
+                # this guard is not a measurement of the first interactive tick.
+                until = time.monotonic() + .7
+                while time.monotonic() < until:
+                    time.sleep(.025)
+                    require(capture(idx, "hold") == "target", "config_lost_during_hold")
         doc["complete"] = True
     finally:
         doc.setdefault("complete", False)
+        for name, raw in pending.items():
+            file = out / (name + ".png")
+            with file.open("xb") as f:
+                Image.frombytes("RGB", SIZE, raw).save(f, format="PNG", compress_level=1)
+            file.chmod(0o400)
         with (out / "manifest.json").open("x") as f:
             json.dump(doc, f, separators=(",", ":"))
         (out / "manifest.json").chmod(0o400)
@@ -205,9 +220,9 @@ def inspect(src, refs, role):
         last = row["ns"]
     cursor = 0
 
-    def frame():
+    def frame(kind="frame"):
         nonlocal cursor
-        require(cursor < len(rows) and rows[cursor]["kind"] == "frame", "missing_frame")
+        require(cursor < len(rows) and rows[cursor]["kind"] == kind, "missing_frame")
         record = rows[cursor]
         cursor += 1
         name = record["sha256"]
@@ -246,6 +261,9 @@ def inspect(src, refs, role):
                 require(not stable, action + ".unstable_target")
         require(stable == 2, action + ".missing_target")
         require(len(mixed) >= 2 and mixed[-1][0] - mixed[0][0] >= .15, action + ".insufficient_motion")
+        if not idx:
+            while cursor < len(rows) and rows[cursor]["kind"] == "hold":
+                require(frame("hold")[0] == "target", "open.lost_target")
         phases.append((mixed, round((target - release) / 1e6, 2)))
     require(cursor == len(rows) and doc.get("complete") is True, "partial_or_trailing_run")
     return doc["run"], phases

@@ -124,6 +124,21 @@ class RoundTrip(unittest.TestCase):
         self.assertEqual(result["status"], "BLOCKED")
         self.assertEqual(result["first"], "changed_frame")
 
+    def test_motion_must_not_revert_while_waiting_for_exit(self):
+        out = self.record("port", "hold")
+        file = out / "manifest.json"
+        doc = json.loads(file.read_bytes())
+        rows = doc["events"]
+        cursor = next(i for i, row in enumerate(rows) if row.get("action") == "close") - 1
+        when = (rows[cursor - 1]["ns"] + rows[cursor]["ns"]) // 2
+        rows.insert(cursor, dict(kind="hold", ns=when, sha256=self.refs.ids[1]))
+        file.chmod(0o600)
+        file.write_text(json.dumps(doc))
+        self.assertEqual(pair.compare(self.left, out, self.refs)["status"], "PHASES_MATCH")
+        rows[cursor]["sha256"] = self.refs.ids[0]
+        file.write_text(json.dumps(doc))
+        self.assertEqual(pair.compare(self.left, out, self.refs)["first"], "open.lost_target")
+
     def test_no_input_on_wrong_source(self):
         host = SyntheticHost(self.pages)
         host.queue = [self.pages[1]]

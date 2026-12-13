@@ -134,14 +134,21 @@ label and never aligns by raw frame index.
   of one endpoint marks a cell as source or target. A wipe must visibly retain
   both pages (≥8% each; ≥72% explained), not just show a black/faded frame.
   At least two observed wipe samples must advance by ≥15 percentage points.
-  Two consecutive target samples are required after each release.
+  Two consecutive target samples are required after each release. Because the
+  Star mask visually saturates before input is released, the X11 driver keeps
+  sampling the Config endpoint for another 700 ms before clicking Exit. All
+  recorded hold samples must remain on that page. Returning to Title is the
+  witness that the normal Exit gesture took effect; this guard is **not** a
+  measurement of the first interactive tick.
 - Compare spatial occupancy at 25%, 50% and 75% coverage. A sparse sample
   set is inconclusive. A spatial mismatch above 18% fails and names the
   first divergent phase and frame rows. These are initial coarse, testable
   thresholds, **not** measured native constants; the grid alone does not
   certify the exact shape, feather width, transition curve or individual
   pixels. Use `tools/compare_checkpoints.py` on aligned images for exact
-  pixel work. Capture includes PNG processing cost and may miss short stages;
+  pixel work. The live loop buffers up to 128 unique RGB frames
+  (~113 MiB) and defers PNG encoding until after both gestures. Capture
+  overhead can still miss short stages;
   observed times are host observations, not engine tick durations.
 - Exit 0 `PHASES_MATCH` means only the checks above; exit 1 `FAIL` includes
   skipping a wipe in the candidate; exit 2 `BLOCKED` includes an incomplete
@@ -173,3 +180,14 @@ run `python3 tools/check_hy_opening_stages.py /private/run/opening-trace` agains
 the two private Urgal entry captures. This gate independently rejects blank or
 stale art, even when the two port images are identical. It is not a substitute
 for the original-side trace, rain-motion comparison or Wine/native timing.
+
+Private Linux/Xvfb acceptance witness (640x480, real mouse press/release,
+pinned SR.exe under Wine and Godot 4.7 standalone): main 4d0aaa71 rejected
+twice at `open.missing_wipe`. The Option implementation at b2427aca
+returned `PHASES_MATCH` against the original on the same route. The paired
+runs sampled 8/9 opening and 10/8 closing mixed frames (original/port).
+Time to the first near-target observation was 873/700 ms opening and
+760/681 ms closing on this capture. This validates ordered visible stages
+and shape tolerance, not pixel identity, exact timing, or input-readiness
+time. Endpoints, timing, missing stages, and true input are independent
+checks. Private frames and game resources were not added to the repository.
