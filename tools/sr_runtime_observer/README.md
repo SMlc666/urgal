@@ -165,3 +165,11 @@ and manifests are discarded. Reproduce it with `python3-tk`, `python3-pil`
 timeout 45s xvfb-run -a --server-args="-screen 0 640x480x24 -nolisten tcp" \
   /usr/bin/python3 -B tools/sr_runtime_observer/option_window_smoke.py
 ```
+
+### Independent A01 art check
+
+With the production-scheduler patch and the opt-in, time-driven opening trace,
+run `python3 tools/check_hy_opening_stages.py /private/run/opening-trace` against
+the two private Urgal entry captures. This gate independently rejects blank or
+stale art, even when the two port images are identical. It is not a substitute
+for the original-side trace, rain-motion comparison or Wine/native timing.
