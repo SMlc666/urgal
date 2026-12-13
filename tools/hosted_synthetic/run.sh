@@ -36,12 +36,13 @@ fi
 bash native/build_linux.sh
 python3 -B -m unittest discover -s tools/hosted_synthetic -p test_observe.py
 
-# Per depth: at most 10s start + 4s unauth + 47s boot/stop + 86s observation plus one bounded probe
+# Per depth: 10s start + 4s unauth + 47s boot/stop + 37s private registry
+# readiness/waiter stop + 86s observation plus one bounded probe.
 # + at most 8s active fixture-group cleanup + 2×10s Wine cleanup
 # + 7s owned Xvfb wait, 4s Xauth, and command overhead.
 # The hard watchdog leaves room to finish the in-process finally on TERM.
 for depth in 16 24; do
-  timeout --foreground --kill-after=50s 210s python3 -B "$tool/observe.py" "$run/results$depth" "$depth" \
+  timeout --foreground --kill-after=50s 240s python3 -B "$tool/observe.py" "$run/results$depth" "$depth" \
     "$godot" "$run/x11-pixels" "$run/witness.exe"
   cat -- "$run/results$depth"
 done

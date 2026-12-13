@@ -4,6 +4,7 @@ import ctypes
 import re
 import secrets
 import shutil
+import stat
 import tempfile
 import time
 import os
@@ -326,6 +327,82 @@ def bootstrap_wine():
                 print(f"Additional synthetic Wine bootstrap cleanup failure: {exc}", file=sys.stderr)
 
 
+def validate_prefix_identity(found, created):
+    if (not stat.S_ISDIR(found.st_mode) or found.st_uid != os.geteuid()
+            or stat.S_IMODE(found.st_mode) != 0o700
+            or (found.st_dev, found.st_ino) != (created.st_dev, created.st_ino)):
+        raise RuntimeError("Wine prefix is not the original owned private directory")
+
+
+def registry_ready(directory):
+    try:
+        fd = os.open("system.reg", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise RuntimeError("cannot open the private Wine system.reg without following links") from exc
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) & 0o022):
+            raise RuntimeError("Wine system.reg is not an owned regular file")
+        # Wine 9 writes the architecture on line four before the key data.
+        # Inspect only that bounded header and never return registry values.
+        with os.fdopen(fd, "rb", closefd=False) as source:
+            header = [source.readline(1024).rstrip(b"\r\n") for _ in range(4)]
+        if header[0] != b"WINE REGISTRY Version 2" or header[3] != b"#arch=win32":
+            raise RuntimeError("committed Wine system.reg does not prove a Win32 prefix")
+        return True
+    finally:
+        os.close(fd)
+
+
+def await_win32_registry(prefix, created, seconds=35):
+    # wineboot updates the in-memory registry. Wine 9 wineserver publishes
+    # the regular file atomically on idle exit or its periodic flush. Probe
+    # the exact private inode instead of sleeping blindly or trusting stdout.
+    STOP.checkpoint()
+    fd = os.open(prefix, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    waiter = None
+    primary = None
+    try:
+        validate_prefix_identity(os.fstat(fd), created)
+        deadline = time.monotonic() + seconds
+        while True:
+            STOP.checkpoint()
+            validate_prefix_identity(prefix.stat(follow_symlinks=False), created)
+            if registry_ready(fd):
+                STOP.checkpoint()
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("Wine system.reg was not committed within the private readiness budget")
+            if waiter is None:
+                # Passive join only; this is not a request to kill wineserver.
+                # WINEPREFIX chooses the server by the original directory.
+                waiter = subprocess.Popen(["wineserver", "-w"],
+                                          env=dict(os.environ, WINEPREFIX=str(prefix)),
+                                          stdin=subprocess.DEVNULL)
+            elif (rc := waiter.poll()) not in (None, 0):
+                raise RuntimeError(f"private wineserver readiness wait failed: exit {rc}")
+            time.sleep(min(.1, remaining))
+    except BaseException as exc:
+        primary = exc
+        raise
+    finally:
+        os.close(fd)
+        if waiter is not None and waiter.poll() is None:
+            # Only retire the passive wait client, not the daemon selected
+            # by it. Existing display cleanup still owns the private daemon.
+            try:
+                waiter.kill()
+                waiter.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                if primary is None and STOP.error is None:
+                    raise
+                print(f"Additional synthetic Wine readiness cleanup failure: {exc}", file=sys.stderr)
+
+
 @contextlib.contextmanager
 def isolated_display(run, depth):
     STOP.checkpoint()
@@ -350,6 +427,7 @@ def isolated_display(run, depth):
                                        stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         prefix = run / f"wine{depth}"
         prefix.mkdir(mode=0o700, exist_ok=False)
+        prefix_identity = prefix.stat(follow_symlinks=False)
         os.environ.update(DISPLAY=display, XAUTHORITY=str(cookie), WINEPREFIX=str(prefix))
         lock, socket = display_files(number)
         end = time.monotonic() + 10
@@ -378,9 +456,9 @@ def isolated_display(run, depth):
             raise RuntimeError("empty-cookie X client was not demonstrably rejected")
         wine_prefix = prefix  # A failed wineboot can still leave a server.
         bootstrap_wine()
-        if b"#arch=win32" not in (prefix / "system.reg").read_bytes().splitlines():
-            raise RuntimeError("Wine did not initialize the required Win32 prefix")
+        await_win32_registry(prefix, prefix_identity)
         STOP.checkpoint()
+        print(f"depth{depth}: private Win32 system.reg committed", flush=True)
         yield
         STOP.checkpoint()
     except BaseException as exc:

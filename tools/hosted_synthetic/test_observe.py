@@ -6,6 +6,7 @@ import select
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -279,6 +280,102 @@ class CancellationTests(unittest.TestCase):
                 obs.bootstrap_wine()
             process.kill.assert_called_once_with()
             self.assertEqual(process.wait.call_args_list[-1].kwargs["timeout"], 2)
+
+
+class WinePrefixReadinessTests(unittest.TestCase):
+    REG32 = b"WINE REGISTRY Version 2\n;; All keys relative to K\n\n#arch=win32\n"
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="synthetic-prefix-unit-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.prefix = self.root / "wine16"
+        self.prefix.mkdir(mode=0o700)
+        self.created = self.prefix.stat()
+        self.file = self.prefix / "system.reg"
+
+    def test_delayed_atomic_publication_uses_private_waiter_and_then_proceeds(self):
+        # The exact first-run gate threw ENOENT here despite successful wineboot.
+        with self.assertRaises(FileNotFoundError):
+            self.file.read_bytes()
+        waiter = Mock()
+        waiter.poll.return_value = None
+
+        def flush(delay):
+            temp = self.prefix / "reg.tmp"
+            temp.write_bytes(self.REG32)
+            temp.replace(self.file)
+
+        with patch.object(obs.subprocess, "Popen", return_value=waiter) as process, \
+                patch.object(obs.time, "sleep", side_effect=flush) as pause, \
+                patch.dict(os.environ, {"WINEPREFIX": "/ambient/must-not-use"}):
+            obs.await_win32_registry(self.prefix, self.created)
+            self.assertEqual(process.call_args.args, (["wineserver", "-w"],))
+            self.assertEqual(process.call_args.kwargs["env"]["WINEPREFIX"], str(self.prefix))
+            pause.assert_called_once()
+            waiter.kill.assert_called_once_with()
+            waiter.wait.assert_called_once_with(timeout=2)
+
+    def test_never_published_blocks_and_retires_waiter_even_after_clean_server_exit(self):
+        waiter = Mock()
+        for already_exited in (False, True):
+            with self.subTest(already_exited=already_exited):
+                waiter.reset_mock()
+                waiter.poll.return_value = 0 if already_exited else None
+                with patch.object(obs.subprocess, "Popen", return_value=waiter), \
+                        patch.object(obs.time, "monotonic", side_effect=[0, 0, .5, 1.0]), \
+                        patch.object(obs.time, "sleep"):
+                    with self.assertRaisesRegex(RuntimeError, "not committed within"):
+                        obs.await_win32_registry(self.prefix, self.created, seconds=1.0)
+                self.assertEqual(waiter.kill.call_count, 0 if already_exited else 1)
+
+    def test_precommitted_wrong_arch_is_rejected_without_native_process(self):
+        self.file.write_bytes(self.REG32.replace(b"win32", b"win64"))
+        with patch.object(obs.subprocess, "Popen") as process:
+            with self.assertRaisesRegex(RuntimeError, "does not prove a Win32 prefix"):
+                obs.await_win32_registry(self.prefix, self.created)
+            process.assert_not_called()
+
+    def test_external_symlink_hardlink_and_wrong_owner_are_rejected(self):
+        outside = self.root / "unrelated.reg"
+        outside.write_bytes(self.REG32)
+        self.file.symlink_to(outside)
+        with self.assertRaisesRegex(RuntimeError, "without following links"):
+            obs.await_win32_registry(self.prefix, self.created)
+        self.file.unlink()
+        os.link(outside, self.file)
+        with self.assertRaisesRegex(RuntimeError, "not an owned regular file"):
+            obs.await_win32_registry(self.prefix, self.created)
+        self.file.unlink()
+        self.file.write_bytes(self.REG32)
+        directory = os.open(self.prefix, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with patch.object(obs.os, "geteuid", return_value=os.geteuid()+1):
+                with self.assertRaisesRegex(RuntimeError, "not an owned regular file"):
+                    obs.registry_ready(directory)
+        finally:
+            os.close(directory)
+        self.assertEqual(outside.read_bytes(), self.REG32)
+
+    def test_replaced_private_prefix_is_rejected_despite_valid_header(self):
+        self.prefix.rename(self.root / "old")
+        self.prefix.mkdir(mode=0o700)
+        self.file.write_bytes(self.REG32)
+        with patch.object(obs.subprocess, "Popen") as process:
+            with self.assertRaisesRegex(RuntimeError, "not the original owned private directory"):
+                obs.await_win32_registry(self.prefix, self.created)
+            process.assert_not_called()
+
+    def test_signal_during_passive_wait_stops_only_its_client_and_blocks_readiness(self):
+        waiter = Mock()
+        waiter.poll.return_value = None
+        with patch.object(obs, "STOP", obs.StopRequest()), \
+                patch.object(obs.subprocess, "Popen", return_value=waiter), \
+                patch.object(obs.time, "sleep", side_effect=lambda _: obs.interrupted(signal.SIGTERM, None)):
+            with self.assertRaisesRegex(RuntimeError, "stopped by its watchdog"):
+                obs.await_win32_registry(self.prefix, self.created)
+        waiter.kill.assert_called_once_with()
+        waiter.wait.assert_called_once_with(timeout=2)
 
 
 if __name__ == "__main__":

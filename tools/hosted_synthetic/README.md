@@ -3,7 +3,10 @@
 On public PRs/pushes that change these fixtures, or a manual run after the workflow
 exists on the default branch, the standard `ubuntu-24.04` runner compiles a
 purpose-written PE32 window fixture and an independent X11 probe. It verifies
-Wine's real i386 package and a Win32 prefix. Two fresh authenticated 640×480 Xvfb
+Wine's real i386 package and a Win32 prefix. After `wineboot`, it waits up
+to 35 seconds for Wine's own atomic registry publication, using an optional
+passive wait on just that private server. A missing, replaced, non-owned or
+non-Win32 registry cannot reach capture. Two fresh authenticated 640×480 Xvfb
 servers exercise root depths 16 and 24. An empty-cookie client must be rejected;
 the wrapper requires that the private Wine server has exited and that its own
 Xvfb child, PID lock, Unix socket, and authority directory are gone on both
@@ -30,7 +33,7 @@ parity. It is deliberately independent of any protected original-game workflow.
 
 The CI entry point is `bash tools/hosted_synthetic/run.sh /path/to/pinned/godot`.
 It assumes a disposable Ubuntu runner with the workflow's installed packages.
-The script gives each display a bounded 210-second watchdog with a 50-second
+The script gives each display a bounded 240-second watchdog with a 50-second
 forced-stop margin. Each fixture has a fresh session and process group. The
 Linux subreaper holds its unreaped leader as the group identity until descent
 cleanup finishes and then verifies no waitable group child remains. An unknown
