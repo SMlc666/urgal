@@ -187,7 +187,7 @@ func _init() -> void:
 		_assert(player.start_side("alfine") and player.avg_current_script == "scr0109", "Al Fine -> scr0109 when SRSys flag 0x3C set")
 
 		# SRSys.sav 64-bit flag round-trip
-		var packed_sys := HySaveFormat.build_srsys(player.engine.codec, [], [], {}, [], {}, {0x3C: true})
+		var packed_sys := HySaveFormat.build_srsys(player.engine.codec, [], {0x3C: true})
 		var parsed_sys := HySaveFormat.parse_srsys(player.engine.codec, packed_sys)
 		_assert(bool(parsed_sys.get("sys_global_flags", {}).get(0x3C, false)), "SRSys.sav bit 0x3C round-trips bit-exact")
 

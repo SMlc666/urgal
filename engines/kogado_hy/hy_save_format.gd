@@ -4,7 +4,7 @@ extends RefCounted
 ## Bit-exact Symphonic Rain Save Codec (SRSys.sav & SR%02d.sav) using native UrgalHyCodec.
 ## - Magic: "SR10"
 ## - SRSys.sav: [4B "SR10"][u32 raw_size][TRangeEncode(0x3470 sys_buf + ReadIntervalTable)]
-##   - Bytes 0x00..0x07: 64-bit global flag bitfield (FUN_00403bec(&DAT_005dcb84, bit), e.g., bit 0x3C = Al Fine unlock)
+##   - Bytes 0x00..0x07: 64-bit global flag bitfield (FUN_00403bec(&DAT_005dcb84, bit), e.g., bit 0x3C = Music visibility and one Good End)
 ## - Native SR%02d.sav: [4B "SR10"][TRangeEncode(0xE888 SnapshotA + 0xE888 SnapshotB = 0x1D110 B)]
 ##   - Snapshot initialization follows SR.exe FUN_00404d4c + FUN_00404de8
 ##   - Script reload verification follows script_engine.c FUN_00424498 / FUN_0042432c (+0xDA4 script_id, +0xDA8 header+12 checksum, +0xDAC pc, +0xDB0 halted=0)
@@ -25,19 +25,15 @@ enum ResumeKind { CLICK = 1, CHOICE = 2, MAP = 3, RHYTHM_RETURN = 4 }
 static func build_srsys(
 	codec: Object,
 	cg_ids: Array[int],
-	clear_flags: Array[int],
+	sys_global_flags: Dictionary,
 	read_intervals: Dictionary = {},
 	unlocked_bgm: Array[int] = [],
-	high_scores: Dictionary = {},
-	sys_global_flags: Dictionary = {}
+	high_scores: Dictionary = {}
 ) -> PackedByteArray:
 	var sys_buf := PackedByteArray()
 	sys_buf.resize(SYS_STRUCT_SIZE)
 	sys_buf.fill(0)
 
-	for cf in clear_flags:
-		if cf >= 0 and cf < 8:
-			sys_buf[cf] = sys_buf[cf] | 1
 	# Exact SR.exe FUN_00403bec(&DAT_005dcb84, bit): 64-bit bitfield in bytes 0..7
 	for bit_k in sys_global_flags.keys():
 		var bit := int(bit_k)
@@ -87,14 +83,12 @@ static func parse_srsys(codec: Object, blob: PackedByteArray) -> Dictionary:
 	if blob.size() < 8 or blob.slice(0, 4).get_string_from_ascii() != SAVE_MAGIC:
 		return {"ok": false}
 	var raw_size := blob.decode_u32(4)
+	if raw_size < SYS_STRUCT_SIZE:
+		return {"ok": false}
 	var raw: PackedByteArray = codec.call("range_decode", blob.slice(8), raw_size)
 	if raw.size() != raw_size:
 		return {"ok": false}
 
-	var clear_flags: Array[int] = []
-	for i in range(8):
-		if raw[i] != 0:
-			clear_flags.append(i)
 	var sys_global_flags: Dictionary = {}
 	for bit in range(64):
 		if (raw[bit >> 3] & (1 << (bit & 7))) != 0:
@@ -128,7 +122,6 @@ static func parse_srsys(codec: Object, blob: PackedByteArray) -> Dictionary:
 		"ok": true,
 		"raw_size": raw_size,
 		"compressed_size": blob.size() - 8,
-		"clear_flags": clear_flags,
 		"sys_global_flags": sys_global_flags,
 		"cg_ids": cg_ids,
 		"unlocked_bgm": unlocked_bgm,

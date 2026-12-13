@@ -229,6 +229,8 @@ static func _set_channel_gain(channel: AudioStreamPlayer, master: int, pct: int)
 func _connect_vm_signals() -> void:
 	if engine.vm == null:
 		return
+	# Bind only the committed VM, never a tentative slot under validation.
+	engine.vm.system_data = system_data
 	if not engine.vm.dialogue_emitted.is_connected(_on_vm_dialogue):
 		engine.vm.dialogue_emitted.connect(_on_vm_dialogue)
 	if not engine.vm.choice_presented.is_connected(_on_vm_choice):
@@ -328,7 +330,8 @@ func start_ending(p_ending_id: int = 0, bgm_track: int = 31) -> void:
 
 func finish_ending() -> void:
 	audio_mgr.stop_all()
-	system_data.unlock_ending(ending_id)
+	# 426C50 -> 43715C requests credits, not a route ID. The script owns
+	# its global bits through 0x22; playing/skipping credits grants none.
 	system_data.save_to_sandbox(engine.codec, saves)
 	enter_title()
 
@@ -1486,9 +1489,6 @@ func load_slot(slot_idx: int) -> bool:
 		vm.flags[k] = 1
 	for i in range(64):
 		vm.vars[i] = parsed.vars[i]
-	# Shared global flags are not rolled back by a slot load.
-	if engine.vm != null:
-		vm.sys_flags = engine.vm.sys_flags.duplicate()
 	var state := {} if bare else _decode_resume_state(encoded, raw, vm, 2 if native_map else 1)
 	if bare:
 		vm.message_buffer = parsed.native_text.message
