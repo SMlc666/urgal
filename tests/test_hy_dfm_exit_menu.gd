@@ -133,6 +133,7 @@ func _run() -> void:
 	_expect(renderer.hit_test_title(Vector2i(24, 20), "exit").is_empty(), "Clearing DFM must not retain stale geometry")
 	framebuffer.free()
 	_check_pointer(form, dir)
+	_check_title_entry()
 	for file in ["TitleBack", "FixtureFrame", "FixtureYes", "FixtureNo", "ExitYes", "ExitNo", "FixtureSide", "TitleDacapo"]:
 		DirAccess.remove_absolute(dir.path_join(file))
 	DirAccess.remove_absolute(dir)
@@ -227,4 +228,35 @@ func _check_pointer(form: Dictionary, dir: String) -> void:
 	_mouse(p, yes, true)
 	_mouse(p, yes, false)
 	_expect(p.exits == 1, "Yes emits a single host request, never quits the test runner")
+	p.free()
+
+
+func _check_title_entry() -> void:
+	var p := ModalSpy.new()
+	p._ensure_initialized()
+	var atlas := UrgalSurface.new(240, 352, Color.WHITE)
+	atlas.image.set_pixel(0, 72, Color.GREEN)
+	p.surface_renderer._surface_cache["SR/Wait"] = atlas
+	p.engine.profile = HyTitleProfile.new()
+	_expect(p.submit_title_side("generic") and p.sides == ["generic"], "Generic titles opt out even with a Wait surface")
+	p.engine.profile = SrTitleProfile.new()
+	_expect(not p.submit_title_side("alfine") and not p.submit_title_side("missing"), "Locked and unknown routes cannot enter Wait")
+	p.surface_renderer._surface_cache["SR/Wait"] = UrgalSurface.new(240, 351)
+	_expect(p.submit_title_side("dacapo") and p.sides == ["generic", "dacapo"], "Invalid atlas preserves immediate start")
+	p.surface_renderer._surface_cache["SR/Wait"] = atlas
+	p.system_data.set_global_flag(0x3D, true)
+	_expect(p._actions.title("start") == "open_side" and p.app_state == p.AppState.TITLE, "Side selector is not a submitted route")
+	p.title_hovered = "alfine"
+	p._handle_key(KEY_ENTER)
+	_expect(p.app_state == p.AppState.TITLE_ENTRY and p.title_modal.is_empty(), "Side confirmation enters exclusive presentation")
+	p._process(31.0 / 30.0)
+	p.enter_title()
+	p._process(1.0)
+	_expect(p.app_state == p.AppState.TITLE and not p.avg_menu_open, "Leaving a partial Wait retires its owner")
+	_expect(p.submit_title_side("dacapo"), "Can submit after cancellation")
+	p._process(32.0 / 30.0)
+	_expect(p.framebuffer.surface.image.get_pixel(384, 436) == Color.WHITE, "New Wait begins at the first pose")
+	p._process(0.0) # no script archive or VM in this fixture
+	_expect(p.app_state == p.AppState.TITLE and p.title_modal.is_empty()
+		and p.title_pressed.is_empty() and p.sides.size() == 2, "Failed preparation returns cleanly without a second synchronous attempt")
 	p.free()

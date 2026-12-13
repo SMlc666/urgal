@@ -78,12 +78,17 @@ def rain_moves(a, b):
 def measure(samples, refs):
     times = {}
     pages = {}
+    bounds = {}
     last = None
     previous = None
+    previous_ns = 0
     motion = 0
     order = ("rain", "letter", "reveal", "pause")
     for ns, image in samples:
         stage, pix, lum = refs.observe(image)
+        if stage in STAGES and stage not in bounds:
+            bounds[stage] = [round(previous_ns / 1e6, 1), round(ns / 1e6, 1)]
+        previous_ns = ns
         if stage == "transition":
             require(last != "pause", "pause.lost")
             previous = None
@@ -102,7 +107,7 @@ def measure(samples, refs):
         require(len(stamps) >= 4 and stamps[-1] - stamps[0] >= 500_000_000, stage + ".too_short")
     require(motion >= 3, "rain.static")
     return dict(ms={k: round(v[0] / STEP_NS) * 100 for k, v in times.items()},
-                motion=motion, pages=pages)
+                bounds_ms=bounds, motion=motion, pages=pages)
 
 
 def capture(host, role, refs, out, escape=False, project=None):
@@ -204,6 +209,7 @@ def compare(root, refs, escape=False):
         return dict(status="ENVIRONMENT_BLOCKED", first="same_run")
     left, right = (r[1] for r in runs)
     failures = []
+    delta_bounds = {}
     for stage in STAGES:
         a, b = (r["pages"][stage] for r in (left, right))
         if sum(distance(a[i], b[i]) > 24 for i in ART) > .05 * len(ART):
@@ -215,6 +221,9 @@ def compare(root, refs, escape=False):
                     failures.append("rain." + ("top" if not y else "bottom"))
         if abs(left["ms"][stage] - right["ms"][stage]) > 500:
             failures.append(stage + ".timing")
+        lo, hi = left["bounds_ms"][stage]
+        other_lo, other_hi = right["bounds_ms"][stage]
+        delta_bounds[stage] = [round(other_lo - hi, 1), round(other_hi - lo, 1)]
     extra = {}
     if escape:
         from opening_escape import inspect_escape
@@ -230,7 +239,8 @@ def compare(root, refs, escape=False):
             failures.append("escape.shade")
         extra["escape"] = scores
     return dict(status="FAIL" if failures else "PASS", differences=failures, **extra,
-                observed_ms=[left["ms"], right["ms"]], motion_pairs=[left["motion"], right["motion"]])
+                observed_ms=[left["ms"], right["ms"]], motion_pairs=[left["motion"], right["motion"]],
+                sample_bounds_ms=[left["bounds_ms"], right["bounds_ms"]], delta_bounds_ms=delta_bounds)
 
 
 def main():

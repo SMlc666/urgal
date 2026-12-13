@@ -16,8 +16,8 @@ var _eof := false
 var _stopped := false
 var _output_delay := -1.0
 var _path := ""
-const SongWait := preload("res://engines/kogado_hy/profiles/sr_song_wait.gd")
-var _wait: SongWait
+const WaitPage := preload("res://engines/kogado_hy/profiles/sr_wait_page.gd")
+var _wait: WaitPage
 var _prepared_song := {}
 var _free_stage := false
 var _prepare := preload("res://engines/kogado_hy/hy_song_prepare.gd").new()
@@ -63,7 +63,7 @@ func begin(code: String, story: bool) -> bool:
 	if free_play and host.engine.codec != null and host.is_inside_tree():
 		_wait = retained
 		if _wait == null:
-			_wait = SongWait.new()
+			_wait = WaitPage.new()
 			_wait.capture(host.surface_renderer, host.engine.codec)
 		_wait.ticks = 0.0
 		host.engine.musicu.reset_play_state()

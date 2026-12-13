@@ -11,7 +11,11 @@ independent copy as the fixture. No other numbered slot or numbered companion
 may be present. The tool does not create profiles or prove cold startup itself:
 record the launch, actual profile path and game version privately. The slot
 argument must be the real profile copy for that process. The observer checks
-its bytes before and after, not which bytes the game read internally.
+both files before and after. Passing the fixture itself or a hard-linked slot
+is rejected before input. A replaced or rewritten slot invalidates the run
+even when its final bytes match. These checks do not establish which path
+the game actually read internally. The Python capture API requires the
+independent source via `fixture=`; the CLI uses the existing `--fixture`.
 
 Use three independently recorded original RGB PNGs: neutral title, the loaded
 classroom pause before the character appears, and the following pause after a

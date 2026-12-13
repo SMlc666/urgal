@@ -129,6 +129,7 @@ func _real(game: String) -> void:
 		event.pressed = down
 		event.position = bounds.get_center() + (Vector2(p.surface_renderer.title_rect("start").get_center()) - Vector2(320, 240)) * ratio
 		root.push_input(event, true)
+	check(preload("res://tests/kogado_hy/isolated_player.gd").advance_title_entry(p), true, "window Start finishes the title entry")
 	check(p.app_state, p.AppState.AVG, "window Start")
 	var vm := p.engine.vm
 	var ui := p.surface_renderer._avg_panels()

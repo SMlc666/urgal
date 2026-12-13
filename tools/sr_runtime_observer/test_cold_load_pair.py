@@ -49,6 +49,8 @@ class ColdTests(unittest.TestCase):
         self.root = Path(tmp.name)
         self.slot = self.root / "SR00.sav"
         self.slot.write_bytes(b"SR10fixture")
+        self.fixture = self.root / "fixture.sav"
+        self.fixture.write_bytes(self.slot.read_bytes())
         self.refs = pair.References(title(), stage(), stage(True), pair.digest(self.slot.read_bytes()))
 
     def record(self, role, host=None):
@@ -57,7 +59,7 @@ class ColdTests(unittest.TestCase):
         with patch.object(pair.gesture_pair.time, "sleep"), patch.object(
                 pair.gesture_pair.time, "monotonic_ns", side_effect=count(0, 400_000_000)), patch(
                 "port_preflight.subprocess.check_output", return_value="en|ja"):
-            pair.capture(host, role, self.refs, self.slot, self.root / role, project)
+            pair.capture(host, role, self.refs, self.slot, self.root / role, project, fixture=self.fixture)
         return host
 
     def result(self):
@@ -108,6 +110,35 @@ class ColdTests(unittest.TestCase):
         (self.root / "SR01.sav").touch()
         with self.assertRaisesRegex(ValueError, "extra_numbered_slot"):
             self.record("original")
+
+    def test_only_distinct_profile_copies_before_input(self):
+        host = Host()
+        with self.assertRaisesRegex(ValueError, "not_profile_copy"):
+            pair.check_profile(self.slot, self.refs.slot_hash, self.slot)
+        parent = self.root / "profile"
+        parent.mkdir()
+        self.slot = parent / "SR00.sav"
+        self.slot.hardlink_to(self.fixture)
+        with self.assertRaisesRegex(ValueError, "not_profile_copy"):
+            self.record("original", host)
+        self.assertFalse(host.calls)
+
+    def test_same_bytes_replacement_is_not_a_read_only_run(self):
+        host = Host()
+        before = self.slot.read_bytes()
+        replacement = self.root / "replacement"
+        replacement.write_bytes(before)
+        original = host.grab
+
+        def replace_once():
+            if replacement.exists():
+                replacement.replace(self.slot)
+            return original()
+
+        host.grab = replace_once
+        with self.assertRaisesRegex(ValueError, "slot_rewritten"):
+            self.record("original", host)
+        self.assertFalse(json.loads((self.root / "original/manifest.json").read_text())["complete"])
 
     def test_invalid_native_and_port_landmarks(self):
         with self.assertRaisesRegex(ValueError, "indistinct_waits"):

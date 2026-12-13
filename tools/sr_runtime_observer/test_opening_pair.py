@@ -196,6 +196,7 @@ class Opening(unittest.TestCase):
     def test_bands_and_timing(self):
         base = measure(VALID)
         self.assertEqual(base["ms"], {"rain": 0, "letter": 800, "pause": 1700})
+        self.assertEqual(base["bounds_ms"], {"rain": [0, 0], "letter": [700, 800], "pause": [1600, 1700]})
         altered = measure(VALID)
         altered["ms"]["pause"] += 600
         altered["pages"]["rain"][:80] = [(0, 0, 0)] * 80
@@ -205,6 +206,20 @@ class Opening(unittest.TestCase):
             for role in pair.ROLES:
                 (root / role).mkdir()
             self.assertEqual(pair.compare(root, REFS)["differences"], ["rain.top", "pause.timing"])
+
+    def test_sampling_uncertainty_does_not_change_the_opening_gate(self):
+        native = measure(VALID)
+        shifted = pair.measure(((i * pair.STEP_NS + 500_000_000, im)
+                                for i, im in enumerate(VALID)), REFS)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                pair, "inspect", side_effect=[("native", native), ("port", shifted)]):
+            root = Path(tmp)
+            for role in pair.ROLES:
+                (root / role).mkdir()
+            result = pair.compare(root, REFS)
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["delta_bounds_ms"]["pause"], [400, 600])
+        self.assertEqual(result["observed_ms"][1]["pause"] - result["observed_ms"][0]["pause"], 500)
 
 
 if __name__ == "__main__":

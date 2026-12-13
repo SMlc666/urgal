@@ -24,6 +24,11 @@ records 220 samples over ~22 seconds after release. PNG encoding follows capture
 input, role, reference hashes and decoded frame digests, not saved stage labels.
 The 100 ms quantized numbers measure first **visible** matches from release;
 >500 ms difference flags timing for investigation, not attribution to the VM.
+The JSON also includes the preceding and first matching capture times
+(`sample_bounds_ms`), and the conservative port-minus-original interval
+(`delta_bounds_ms`) accounting for both sampling gaps. These describe the
+observer, not the engine's exact first frame or the monitor's scanout. They
+do not replace or relax the original timing gate.
 Large sampling gaps invalidate the run. Exit 0 = sampled stages match, 1 =
 observed difference, 2 = missing/invalid evidence or bad native control.
 

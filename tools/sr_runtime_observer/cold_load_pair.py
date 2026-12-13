@@ -51,11 +51,15 @@ def fixture_digest(path, decoder):
     return digest(data)
 
 
-def check_profile(slot, expected):
+def check_profile(slot, expected, fixture):
     require(slot.name.lower() == "sr00.sav" and digest(checked_slot(slot)) == expected,
             "wrong_profile_slot")
+    stat = slot.stat()
+    require(stat.st_nlink == 1 and not slot.samefile(fixture), "not_profile_copy")
+    require(digest(checked_slot(fixture)) == expected, "fixture_changed")
     require(not any(p != slot and re.fullmatch(r"sr[0-9]{2}\.sav(?:\.urgal)?", p.name, re.I)
                     for p in slot.parent.iterdir()), "extra_numbered_slot")
+    return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns
 
 
 def dialogue(im):
@@ -102,9 +106,13 @@ class References:
 PROTOCOL = gesture_pair.Protocol("cold_load", ROUTE, ("open", "load", "confirm"), ("begin", "open"))
 
 
-def capture(host, role, refs, slot, out, project=None):
-    gesture_pair.capture(PROTOCOL, host, role, refs, out, project,
-                         lambda: check_profile(slot, refs.slot_hash))
+def capture(host, role, refs, slot, out, project=None, *, fixture):
+    before = check_profile(slot, refs.slot_hash, fixture)
+
+    def unchanged():
+        require(check_profile(slot, refs.slot_hash, fixture) == before, "slot_rewritten")
+
+    gesture_pair.capture(PROTOCOL, host, role, refs, out, project, unchanged)
 
 
 def inspect(src, role, refs):
@@ -151,7 +159,7 @@ def main():
         root = private(args.root)
         if args.command == "capture":
             host = Window(args.display, args.window, args.depth, args.role)
-            capture(host, args.role, refs, args.slot, root / args.role, args.project)
+            capture(host, args.role, refs, args.slot, root / args.role, args.project, fixture=args.fixture)
             print(json.dumps(dict(status="RECORDED", role=args.role)))
             return 0
         result = compare(root, refs)

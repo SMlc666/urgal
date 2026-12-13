@@ -110,6 +110,9 @@ func _real(game: String) -> void:
 		p._input(click)
 		check(p.engine.vm.pc == resumed_pc, "release does not double advance")
 		check(p.app_state == State.AVG and p.system_data.sys_global_flags == bits, "resume AVG without invented flag " + str(row))
+		for _fade in {112: 1, 138: 2, 157: 1, 167: 1}.get(row[0], 0):
+			check(vm.waiting_stage and vm.wait_timer_ms == 0, "post-media stage before timer " + str(row))
+			p._process(32.0 / 30.0)
 		if row[0] == 107:
 			check(p.engine.vm.current_scene_alias.to_lower() == "tbend", "107 resumes GOTO Tbend")
 		else:
