@@ -35,7 +35,9 @@ var _forms := preload("res://engines/kogado_hy/hy_form_input.gd").new(self, _act
 var app_state: int = AppState.TITLE:
 	set(value):
 		if app_state != value:
-			_forms.leave_screen()
+			_forms.leave_screen(value != AppState.LOAD_MENU)
+			if app_state == AppState.LOAD_MENU:
+				_load_backdrop = null
 		app_state = value
 var title_modal: String = "": # "", "side", "exit"
 	set(value):
@@ -93,6 +95,7 @@ var save_hovered_id: String = ""
 var _save_scroll_dragging: bool:
 	get: return system_ui_renderer.save_layout.captured_scroll()
 var save_slots_meta: Array[Dictionary] = []
+var _load_backdrop: UrgalSurface
 var cfg_hovered_id: String = ""
 var _config_slider_capture: String:
 	get: return system_ui_renderer.config_layout.captured_slider()
@@ -426,6 +429,7 @@ func open_load_menu(from_state: int = AppState.TITLE) -> void:
 		_begin_map_slot_picker()
 	_forms.cancel_save_pointer()
 	app_state = AppState.LOAD_MENU
+	_load_backdrop = system_ui_renderer.title_load_backdrop() if from_state == AppState.TITLE else null
 	_render_current_state()
 
 
@@ -950,7 +954,7 @@ func _render_current_state() -> void:
 	elif app_state == AppState.MUSICU and engine.musicu != null:
 		musicu_renderer.render_musicu_frame(engine.musicu, musicu_anim_tick)
 	elif app_state == AppState.SAVE_MENU or app_state == AppState.LOAD_MENU:
-		system_ui_renderer.render_save_load(app_state == AppState.SAVE_MENU, save_slots_meta, save_scroll_top, save_selected_slot, save_hovered_id)
+		system_ui_renderer.render_save_load(app_state == AppState.SAVE_MENU, save_slots_meta, save_scroll_top, save_selected_slot, save_hovered_id, "", _load_backdrop)
 	elif app_state == AppState.CONFIG_MENU:
 		system_ui_renderer.render_config(config_state, cfg_hovered_id)
 	elif app_state == AppState.BACKLOG:
