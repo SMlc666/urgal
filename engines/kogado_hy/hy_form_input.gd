@@ -368,8 +368,8 @@ func _title_button(pos: Vector2i, down: bool) -> void:
 	else:
 		action = renderer.release_title(pos, modal)
 		player.title_hovered = renderer.hit_test_title(pos, modal)
-	if action == "load":
-		# The modal compositing pass owns the release frame.
+	# The transition or modal owns the release frame and cursor handoff.
+	if action in ["load", "config"]:
 		commands.title(action)
 		return
 	renderer.render_title_screen(player.title_hovered, player.title_pressed, modal)
@@ -563,6 +563,10 @@ func _config_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 	if released.type == "none":
 		player._render_current_state()
 	else:
+		if released.get("id") == "cfg_exit" and player.sys_return_state == AppState.TITLE:
+			# Original Return repaints the released button before the star
+			# wipe freezes Config as its source. Publish only that source.
+			player._render_current_state()
 		commands.config(released)
 
 

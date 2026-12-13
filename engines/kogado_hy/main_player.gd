@@ -32,6 +32,7 @@ var audio_mgr: HyAudioManager = HyAudioManager.new()
 var _actions := preload("res://engines/kogado_hy/hy_form_actions.gd").new(self)
 var _forms := preload("res://engines/kogado_hy/hy_form_input.gd").new(self, _actions)
 
+var _page_wipe := preload("res://engines/kogado_hy/hy_page_wipe.gd").new()
 var _entry := preload("res://engines/kogado_hy/hy_title_entry.gd").new()
 var _title_return := preload("res://engines/kogado_hy/hy_title_return.gd").new()
 const ManualMes := preload("res://engines/kogado_hy/hy_manual_mes_visibility.gd")
@@ -39,6 +40,7 @@ var _manual_mes := ManualMes.new()
 var _slot_picker_mes: ManualMes
 var app_state: int = AppState.TITLE:
 	set(value):
+		_page_wipe.cancel()
 		if app_state != value:
 			_slot_picker_mes = null # A different screen cannot inherit a suspended owner.
 			if app_state == AppState.AVG and manual_mes_owns_input():
@@ -565,6 +567,7 @@ func _activate_scene(script_file: String, recovered_history := PackedStringArray
 	surface_renderer.reset_calendar()
 	surface_renderer.stage_actors.reset()
 	_last_committed_stage_state = {"bg_id": -2, "chars": [-1, -1, -1]}
+	surface_renderer.set_window_weather_stage(_last_committed_stage_state)
 	avg_dirty = true
 	_step_vm_until_pause(256)
 	_render_current_state()
@@ -630,7 +633,16 @@ func open_config_menu(from_state: int = AppState.TITLE) -> void:
 	_forms.cancel_config_pointer()
 	cfg_hovered_id = ""
 	_map_config_before = config_state.to_dict() if from_state == AppState.MAP_SELECT else {}
+	var from_title := from_state == AppState.TITLE and app_state == AppState.TITLE
+	if from_title:
+		surface_renderer.move_title_cursor(Vector2i(-1, -1), false)
 	app_state = AppState.CONFIG_MENU
+	if from_title and surface_renderer.paint_title_base(title_hovered):
+		var mask := surface_renderer.load_surface(HyOriginalLayout.get_fade_mask_path(11))
+		if _page_wipe.begin(framebuffer, mask,
+				system_ui_renderer.render_config.bind(config_state, cfg_hovered_id, false)):
+			framebuffer.present() # released title, never the completed destination
+			return
 	_render_current_state()
 
 
@@ -785,11 +797,15 @@ func close_system_screen() -> void:
 			config_state.save_to_sandbox(saves)
 			apply_config()
 		_map_config_before.clear()
+	var to_title := app_state == AppState.CONFIG_MENU and sys_return_state == AppState.TITLE
 	app_state = sys_return_state
 	if restore_hidden:
 		_manual_mes = suspended
 		avg_mes_visible = false
 	avg_dirty = true
+	if to_title and _page_wipe.begin(framebuffer, surface_renderer.load_surface(HyOriginalLayout.get_fade_mask_path(11)),
+			surface_renderer.paint_title_base.bind(title_hovered, title_pressed)):
+		return
 	_render_current_state()
 
 
@@ -987,6 +1003,9 @@ func _typewriter_interval() -> int:
 
 
 func _process(delta: float) -> void:
+	if _page_wipe.active():
+		_page_wipe.tick(framebuffer, engine.codec, delta, config_state.fps_mode == 2)
+		return
 	if app_state == AppState.TITLE_ENTRY:
 		_entry.tick(self, delta)
 		return
@@ -1104,6 +1123,12 @@ func _process(delta: float) -> void:
 		avg_rain_time += delta
 		avg_dirty = true
 
+	if surface_renderer.advance_window_weather(delta, config_state.effect_mode != 0):
+		avg_dirty = true
+
+	if surface_renderer.tick_time_separator(delta):
+		avg_dirty = true
+
 	if surface_renderer.tick_calendar(delta, skipping):
 		avg_dirty = true
 
@@ -1205,6 +1230,8 @@ func _process(delta: float) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _page_wipe.active():
+		return
 	_forms.route(event)
 
 
@@ -1214,10 +1241,14 @@ func _notification(what: int) -> void:
 
 
 func handle_logical_move(logical_pos: Vector2i) -> void:
+	if _page_wipe.active():
+		return
 	_forms.handle_logical_move(logical_pos)
 
 
 func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT) -> String:
+	if _page_wipe.active():
+		return ""
 	return _forms.handle_logical_click(logical_pos, button)
 
 
@@ -1226,6 +1257,8 @@ func _map_button(pos: Vector2i, pressed: bool) -> String:
 
 
 func _handle_key(keycode: int) -> void:
+	if _page_wipe.active():
+		return
 	_forms._handle_key(keycode)
 
 
@@ -1313,6 +1346,7 @@ func build_avg_render_state() -> Dictionary:
 		"place_tick": avg_place_tick if config_state.place_show != 0 else -1,
 		"date_enabled": engine.vm != null and engine.vm.screen_fx1,
 		"time_enabled": engine.vm != null and engine.vm.screen_fx2,
+		"time_separator_visible": surface_renderer.time_separator_visible(),
 		"date_month": engine.vm.date_month if engine.vm != null else 0,
 		"date_day": engine.vm.date_day if engine.vm != null else 0,
 		"weekday": engine.vm.get_weekday() if engine.vm != null else 0,
@@ -1327,6 +1361,7 @@ func build_avg_render_state() -> Dictionary:
 	if state.bg_id == _last_committed_stage_state.get("bg_id") and _last_committed_stage_state.has("stage_asset"):
 		state.stage_asset = _last_committed_stage_state.stage_asset
 		state.perspective_rain = _last_committed_stage_state.perspective_rain
+		state.masked_window_rain = _last_committed_stage_state.masked_window_rain
 	return state
 
 
@@ -1354,6 +1389,8 @@ func _paint_modal_backdrop() -> void:
 		framebuffer.surface.image.blit_rect(_avg_modal_base, Rect2i(Vector2i.ZERO, _avg_modal_base.get_size()), Vector2i.ZERO)
 
 func _render_current_state() -> void:
+	if _page_wipe.active():
+		return
 	if app_state == AppState.TITLE_ENTRY:
 		_entry.paint(self)
 	elif app_state == AppState.TITLE_RETURN:
@@ -1451,6 +1488,9 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 		var next_chars: Array = args[1]
 		var trans := int(args[2])
 		var variant := HySurfaceRenderer.stage_variant(next_bg, engine.vm.time_hour, engine.vm.place_id)
+		var old_stage := _last_committed_stage_state.duplicate()
+		if old_stage.get("masked_window_rain", false):
+			old_stage.rain_level = engine.vm.rain_level
 		var effect := engine.profile.stage_transition(trans) if engine.profile != null else HyStageTransition.legacy(trans)
 		var skip := _skip_unprotected()
 		# When the script already owns a skip, native Stage bypasses
@@ -1459,7 +1499,7 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 			effect = surface_renderer.stage_effect_for_presentation(effect)
 		if effect.ticks > 0 and not skip:
 			# Hold dispatch at the stage commit, before the next script operand.
-			surface_renderer.snapshot_stage_for_effect(_last_committed_stage_state, effect)
+			surface_renderer.snapshot_stage_for_effect(old_stage, effect)
 			avg_transition_duration = effect.ticks / 30.0
 			avg_transition_elapsed = 0.0
 			engine.vm.waiting_stage = true
@@ -1468,7 +1508,7 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 		elif trans >= 0 and (int(_last_committed_stage_state.get("bg_id", -2)) != next_bg
 				or _last_committed_stage_state.get("stage_asset", next_bg) != variant.stage_asset
 				or _last_committed_stage_state.get("chars", []) != next_chars):
-			surface_renderer.snapshot_stage_for_effect(_last_committed_stage_state, effect)
+			surface_renderer.snapshot_stage_for_effect(old_stage, effect)
 			avg_transition_elapsed = 0.0
 			avg_transition_duration = LEGACY_WIPE_DURATION
 		# Snapshot the outgoing actor's current overlays above, then bind the
@@ -1479,6 +1519,7 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 		surface_renderer.commit_stage_actors(next_chars, move_mode)
 		_last_committed_stage_state = {"bg_id": next_bg, "chars": next_chars.duplicate()}
 		_last_committed_stage_state.merge(variant)
+		surface_renderer.set_window_weather_stage(variant)
 		# 429F95..429FB6: only the 128 resolved CG slots affect SRSys.
 		var asset_id := int(variant.stage_asset)
 		if asset_id >= 500 and asset_id < 628 and system_data.unlock_cg(asset_id - 500):
@@ -2101,6 +2142,7 @@ func load_slot(slot_idx: int) -> bool:
 	surface_renderer.commit_stage_actors(vm.active_chars)
 	_last_committed_stage_state = {"bg_id": vm.active_bg, "chars": vm.active_chars.duplicate()}
 	_last_committed_stage_state.merge(HySurfaceRenderer.stage_variant(vm.active_bg, vm.time_hour, vm.place_id))
+	surface_renderer.set_window_weather_stage(_last_committed_stage_state)
 	avg_dirty = true
 	if vm.waiting_map:
 		# 435684: present state 11 directly; never re-run MAP or commit
