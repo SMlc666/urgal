@@ -12,6 +12,7 @@ import wave
 
 import numpy as np
 from PIL import Image
+import rhythm_visual as visual
 from option_pair import Window, digest, private, read_image, require, ROLES
 
 RATE = 44100
@@ -36,7 +37,7 @@ def mae(a, b):
 
 
 class Profile:
-    def __init__(self, path):
+    def __init__(self, path, visual_l=False):
         self.key = (path / "key.txt").read_text().strip()
         require(re.fullmatch("[a-z]", self.key), "invalid_first_key")
         self.select, self.wait, self.ready = [
@@ -55,8 +56,17 @@ class Profile:
         self.identity = digest(self.key.encode() + self.intro + b"".join(
             a.astype("u1").tobytes() for a in (*self.select, *self.wait, *self.ready, *self.scores)))
 
+        self.l = visual.Reference(path, self.key) if visual_l else None
+        self.schema = visual.SCHEMA if self.l else SCHEMA
+        if self.l:
+            self.identity = digest((self.identity + self.l.identity).encode())
+
+    def sample(self, image):
+        data = features(image)
+        return (*data, visual.strip(image)) if self.l else data
+
     def observe(self, f):
-        grid, header, score, staff = f
+        grid, header, score, staff = f[:4]
         zero = mae(score, self.ready[2])
         hit = min(mae(score, s) for s in self.scores)
         # Separate header shape from the background. A fixed dim layer can
@@ -69,7 +79,8 @@ class Profile:
         # Left score frame excluding the animated gauge, plus static music background.
         chart = mae(grid[19:24, :9], self.ready[0][19:24, :9]) < 12 and \
             mae(grid[:17], self.ready[0][:17]) < 16
-        return {"selected": mae(grid, self.select[0]) < 10,
+        return {"center": self.l.center(f[4]) if self.l and chart and len(f) == 5 else None,
+                "selected": mae(grid, self.select[0]) < 10,
                 "wait": waiting, "light": light, "midpoint": midpoint, "chart": chart,
                 "score": "zero" if zero < 6 and zero + 1 < hit else
                          "hit" if hit < 6 and hit + 1 < zero else "unknown",
@@ -180,6 +191,7 @@ def capture(host, profile, trial, dest, sock):
         first.save(dest / "select.png")
         host.click(PLAY)
         release = clock()
+        approach = visual.Approach()
         start, key, check_at = None, None, release + 7.25
         while clock() < (start + 12.55 if start else release + 22):
             t = clock()
@@ -187,15 +199,24 @@ def capture(host, profile, trial, dest, sock):
                 start = audio_start(chunks[:], profile.intro)
                 check_at = clock() + .20
                 require(start is None or start >= release - .05, "track_already_playing")
-            if trial == "hit" and start is not None and key is None and clock() >= start + TARGET - .02:
+            if (not profile.l and trial == "hit" and start is not None and key is None
+                    and clock() >= start + TARGET - .02):
                 host.check()
                 require(profile.observe(features(host.grab()))["chart"], "key_target_not_chart")
                 key = clock()
                 require(abs(key - start - TARGET) <= .075, "key_deadline_missed")
                 host.command("key", "--delay", "24", profile.key)
+            grab_start = clock()
             image = host.grab()
             stamp = clock() - release
-            raw = b"".join(a.astype("u1").tobytes() for a in features(image))
+            data = profile.sample(image)
+            if profile.l and approach.step(stamp, profile.observe(data)) and trial == "hit":
+                host.check()
+                # Drop stale visual opportunities instead of firing on a timer.
+                if clock() - grab_start <= .045:
+                    key = clock()
+                    host.command("key", "--delay", "24", "l")
+            raw = b"".join(a.astype("u1").tobytes() for a in data)
             (dest / ("%04d.bin" % len(frames))).write_bytes(raw)
             frames.append([stamp, digest(raw)])
             require(len(frames) <= 900, "capture_limit")
@@ -211,7 +232,7 @@ def capture(host, profile, trial, dest, sock):
         worker.join(1)
     pcm = b"".join(block for _, block in chunks)
     (dest / "monitor.pcm").write_bytes(pcm)
-    manifest = dict(schema=SCHEMA, role=host.role, trial=trial, profile=profile.identity,
+    manifest = dict(schema=profile.schema, role=host.role, trial=trial, profile=profile.identity,
                     driver="x11", select=digest((dest / "select.png").read_bytes()), play=PLAY,
                     key=None if key is None else [key - release, profile.key],
                     frames=frames, audio=digest(pcm), blocks=[t - release for t, _ in chunks])
@@ -269,7 +290,7 @@ def inspect(src, role, trial, profile):
     require(manifest.stat().st_size < 180000, "large_manifest")
     m = json.loads(manifest.read_text())
     require((m["schema"], m["role"], m["trial"], m["profile"], m["driver"], m["play"]) ==
-            (SCHEMA, role, trial, profile.identity, "x11", list(PLAY)), "wrong_route")
+            (profile.schema, role, trial, profile.identity, "x11", list(PLAY)), "wrong_route")
     sel = src / "select.png"
     require(profile.observe(features(read_image(sel)))["selected"] and
             digest(sel.read_bytes()) == m["select"], "invalid_selection")
@@ -290,6 +311,8 @@ def inspect(src, role, trial, profile):
     require(2 <= len(m["frames"]) <= 900, "bad_frame_count")
     rows = []
     shapes = [a.shape for a in profile.select]
+    if profile.l:
+        shapes.append(visual.SHAPE)
     ends = np.cumsum([np.prod(s) for s in shapes])
     for i, (t, sha) in enumerate(m["frames"]):
         require(np.isfinite(t) and 0 <= t < 24 and
@@ -301,7 +324,17 @@ def inspect(src, role, trial, profile):
         parts = np.split(np.frombuffer(raw, dtype="u1").astype(np.int16), ends[:-1])
         rows.append((t, profile.observe([p.reshape(s) for p, s in zip(parts, shapes)])))
     require(times[-1] >= rows[-1][0] - .1, "truncated_monitor")
-    return judge(rows, start, key[0] if key is not None else None, trial)
+    dispatch = key[0] if key is not None else None
+    strict = judge(rows, start, dispatch, trial)
+    if profile.l:
+        report = visual.assess(rows, dispatch, trial, strict)
+        report["status"] = strict["status"] if report["visual"] == "PASS" else "FAIL"
+        report["first_motion"] = strict.get("first_motion")
+        report["audio_start"] = start
+        report["audio_offset_ms"] = (round((dispatch-start-TARGET)*1000, 2)
+                                     if start is not None and dispatch is not None else None)
+        return report
+    return strict
 
 
 def compare(root, profile):
@@ -331,14 +364,23 @@ def compare(root, profile):
         outcome = "FAIL" if any(abs(ms) > 250 for ms in motion_delta.values()) else "PASS"
     else:
         outcome = "NOT_RUN"
-    return dict(status=outcome, trials=results, visible_motion_delta_ms=motion_delta, internal_clock="NOT_RUN",
-                replay_in_same_process="NOT_RUN")
+    report = dict(status=outcome, trials=results, visible_motion_delta_ms=motion_delta,
+                  internal_clock="NOT_RUN", replay_in_same_process="NOT_RUN")
+    if profile.l:
+        evidence = {role: {r.get("visual", "NOT_RUN") for r in trials.values()}
+                    for role, trials in results.items()}
+        report["visual_pair"] = ("ENVIRONMENT_BLOCKED" if "FAIL" in evidence["original"] else
+                                 "NOT_RUN" if evidence["original"] != {"PASS"} else
+                                 "FAIL" if "FAIL" in evidence["port"] else
+                                 "PASS" if evidence["port"] == {"PASS"} else "NOT_RUN")
+    return report
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--profile", type=Path, required=True)
+    parser.add_argument("--visual-l", action="store_true")
     commands = parser.add_subparsers(dest="operation", required=True)
     commands.add_parser("compare")
     c = commands.add_parser("capture")
@@ -352,7 +394,7 @@ def main():
     os.umask(0o077)
     try:
         root = private(args.root)
-        profile = Profile(private(args.profile))
+        profile = Profile(private(args.profile), args.visual_l)
         if args.operation == "capture":
             host = Window(args.display, args.window, args.depth, args.role)
             capture(host, profile, args.trial, root / args.role / args.trial, private(args.socket))

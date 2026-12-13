@@ -156,6 +156,32 @@ label and never aligns by raw frame index.
   alignment. Never record blocked/uncaptured routes as successful. Retain
   partial evidence privately, correct the setup and rerun into fresh paths.
 
+**Optional input-boundary diagnostic (not a parity verdict).** Run the normal
+pair first. On the same kind of private, warmed, isolated Xvfb client, start on
+settled Title for `open` or settled Config for `close`. Each invocation makes one
+round-trip attempt, never retries, and emits only aggregate timing intervals.
+For example, for a port window on Title:
+
+```sh
+python3 -B option_gate.py port open --display :42 --window 0x400003 --depth 24 \
+  --title /private/title.png --config /private/config.png --after-half-ms 700 --hold-ms 70
+```
+
+- Anchor the return press to **this** wipe's observed 50% crossing. Compare
+  `down_from_half_ms` and `down_from_target_ms` intervals, not requested delays.
+  The latter uses 93% coverage, **not** proof of input readiness. Intervals
+  include adjacent grab brackets and X11 command duration, not display latency
+  or exact client event times. No PNG encoding occurs during probing.
+- Repeat both directions independently. Interleave early/long holds (e.g.
+  500/450 ms), boundary sweeps (650, 700, 750 ms with a 70 ms hold), and fresh
+  late controls (900/70 ms). Verify and restore the starting page between
+  attempts. Compare outcomes only for overlapping measured intervals.
+- `RETURN_OBSERVED` requires a reverse wipe and two source observations.
+  `NO_RETURN_OBSERVED` means the page remained visible for the 1.5 s observation
+  window, not that input was necessarily delivered or rejected. Both are
+  measurements (exit 0), not passes. Retain `BLOCKED` (exit 2) separately;
+  do not infer a threshold from a missing control or a single trial.
+
 Asset-free checks: `python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_option_pair.py -v`
 from the repository root. The fake host proves only the driver's recording
 and verifier logic. Tests deliberately remove each wipe, reverse its spatial
@@ -197,3 +223,16 @@ integrated opening renderer, launcher and standalone accepted all 351
 opening samples and the independent visual guard found textured first/letter/
 pause screens and a material scene change in both. This is a port regression
 check, not a claim of original wall-clock, frame or rain equivalence.
+
+
+## Text preflight
+
+For private source-tree comparisons that depend on Japanese text, run
+`python3 tools/sr_runtime_observer/port_preflight.py "$PORT_PROJECT"` under the
+same Linux fontconfig environment as the port. A hand-packed archive of only
+scripts and scenes can still launch and draw the sky but omit the tracked
+`assets/codepages/cp932.tbl`. Include that file **from the tested revision**.
+An absent or changed table, or no Japanese coverage from the profile's
+fontconfig match, is `ENVIRONMENT_BLOCKED` (exit 2), not evidence of a missing
+letter or a time regression. The check does not prove which glyphs Godot drew.
+[Opening and Escape](OPENING_PAIR.md) also require actual visible text and book.

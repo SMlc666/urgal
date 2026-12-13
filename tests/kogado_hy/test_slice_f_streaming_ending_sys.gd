@@ -56,7 +56,12 @@ func _run() -> void:
 
 	# 2. Opening (SROP.mpg detection + original SR/Cap_Logo)
 	assert(player.has_opening_mpg, "SROP.mpg should be detected in real SR directory")
+	# Slice G covers actual MPEG playback; never count a movie or stale frame as a logo.
+	player.has_opening_mpg = false
+	player.framebuffer.surface.image.fill(Color.BLACK)
 	player.start_opening()
+	assert(not player.opening_mpeg_active and player.opening_decoder == null)
+	player.has_opening_mpg = true
 	assert(player.app_state == KogadoHyMainPlayer.AppState.OPENING, "Expected OPENING state")
 	player._process(1.5)
 	var op_lit := _count_non_black(player.framebuffer.surface.image)

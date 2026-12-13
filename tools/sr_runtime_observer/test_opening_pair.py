@@ -7,6 +7,7 @@ from unittest.mock import patch
 from PIL import Image, ImageDraw
 
 import opening_pair as pair
+from opening_escape import measure_escape
 
 
 def scene(tone, paper):
@@ -97,8 +98,25 @@ class Opening(unittest.TestCase):
         host = Host([])
         host.images = iter([RAIN[0]])
         with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, "not_title"):
-            pair.capture(host, "port", REFS, Path(tmp) / "port")
+            pair.capture(host, "original", REFS, Path(tmp) / "original")
         self.assertEqual(host.clicks, [])
+
+    def test_preflight(self):
+        from port_preflight import check, CP932
+        project = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "project.godot").touch()
+            host = Host(VALID)
+            with self.assertRaisesRegex(ValueError, "cp932_missing"):
+                pair.capture(host, "port", REFS, root / "port", project=root)
+            self.assertEqual(host.clicks, [])
+            self.assertFalse((root / "port").exists())
+        with patch("port_preflight.subprocess.check_output", return_value="en|zh-cn"):
+            with self.assertRaisesRegex(ValueError, "japanese_font_missing"):
+                check(project)
+        with patch("port_preflight.subprocess.check_output", return_value="en|ja|zh-cn"):
+            self.assertEqual(check(project)["cp932"], CP932)
 
     @patch.object(pair, "SAMPLES", len(VALID))
     def test_replay(self):
@@ -107,10 +125,10 @@ class Opening(unittest.TestCase):
             self.assertEqual(pair.compare(root, REFS)["status"], "NOT_RUN")
             for role in pair.ROLES:
                 host = Host(VALID)
-                with patch.object(pair.time, "sleep"), patch.object(pair.time, "monotonic_ns",
+                with patch("port_preflight.subprocess.check_output", return_value="ja"), patch.object(pair.time, "sleep"), patch.object(pair.time, "monotonic_ns",
                         side_effect=iter([0, 1, 2] + [t for i in range(len(VALID))
                                                     for t in (i * pair.STEP_NS + 2, i * pair.STEP_NS + 3)])):
-                    pair.capture(host, role, REFS, root / role)
+                    pair.capture(host, role, REFS, root / role, project=Path(__file__).resolve().parents[2])
                 self.assertEqual(host.clicks, [pair.START])
             self.assertEqual(pair.compare(root, REFS)["status"], "PASS")
             path = root / "port" / "manifest.json"
@@ -123,6 +141,49 @@ class Opening(unittest.TestCase):
             doc["events"][3]["ns"] = doc["events"][2]["ns"]
             path.write_text(json.dumps(doc))
             self.assertEqual(pair.compare(root, REFS)["status"], "ENVIRONMENT_BLOCKED")
+
+    def test_escape_progress_and_shade(self):
+        base = PAUSE.convert("L")
+        for ratio in (1.0, .65):
+            dim = base.point(lambda x: int(x * ratio))
+            partial = dim.copy()
+            ImageDraw.Draw(partial).rectangle((0, 100, 69, 123), fill=190)
+            end = dim.copy()
+            for i in range(9):
+                x, y = 190 + 10 * i, 100 + 32 * i
+                ImageDraw.Draw(end).rectangle((x, y, x + 179, y + 23), fill=190)
+            frames = [(25_000_000, dim), (65_000_000, partial), (450_000_000, end)]
+            metrics = measure_escape(base, frames)
+            self.assertEqual(metrics["first_row_ms"], 65)
+            self.assertEqual(metrics["first_and_last_in_place_ms"], 450)
+            self.assertEqual(metrics["shade_ms"], None if ratio == 1 else 25)
+            with self.assertRaisesRegex(ValueError, "missing_slide"):
+                measure_escape(base, [frames[0], frames[-1]])
+
+    def test_escape_capture_replay(self):
+        from opening_escape import capture_escape, inspect_escape
+        from itertools import count
+
+        class EscapeHost(Host):
+            def command(self, *args):
+                self.clicks.append(args)
+
+        partial = PAUSE.copy()
+        ImageDraw.Draw(partial).rectangle((0, 100, 69, 123), fill="white")
+        final = PAUSE.copy()
+        for i in range(9):
+            x, y = 190 + 10 * i, 100 + 32 * i
+            ImageDraw.Draw(final).rectangle((x, y, x + 179, y + 23), fill="white")
+        host = EscapeHost([])
+        host.images = iter([PAUSE, partial] + [final] * 100)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pair.time, "sleep"), \
+                patch.object(pair.time, "monotonic_ns", side_effect=count(0, 10_000_000)):
+            out = Path(tmp)
+            capture_escape(host, out, REFS, "fixture")
+            self.assertEqual(host.clicks, [("keydown", "Escape"), ("keyup", "Escape")])
+            self.assertIsNone(inspect_escape(out, REFS, "fixture")["shade_ms"])
+            with self.assertRaisesRegex(ValueError, "escape_input"):
+                inspect_escape(out, REFS, "wrong_run")
 
     def test_bands_and_timing(self):
         base = measure(VALID)

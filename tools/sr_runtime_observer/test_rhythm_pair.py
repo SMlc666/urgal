@@ -120,6 +120,107 @@ class Rhythm(unittest.TestCase):
         host.command.assert_called_once_with("key", "--delay", "24", "d")
         self.assertEqual(r.inspect(dest, "original", "hit", self.profile)["status"], "PASS")
 
+    def visual_fixture(self):
+        tile = Image.new("RGB", (27, 66), (110,)*3)
+        tile.paste((244, 205, 30), (1, 2, 25, 21))
+        tile.paste((244, 205, 30), (1, 21, 4, 65))
+        tile.paste("black", (6, 3, 13, 19))
+        tile.paste("black", (6, 13, 21, 19))
+        tile.paste("white", (8, 5, 11, 17))
+        tile.paste("white", (9, 15, 19, 17))
+        frame = r.read_image(self.root / "ready.png")
+        frame.paste(tile, (400, 345))
+        frame.save(self.root / "l.png")
+        (self.root / "l-x.txt").write_text("400")
+        (self.root / "key.txt").write_text("l")
+        return r.Profile(self.root, visual_l=True), tile
+
+    def test_l_detection_and_suppression(self):
+        profile, tile = self.visual_fixture()
+        blank = r.read_image(self.root / "ready.png")
+        def center(note, duplicate=False):
+            frame = blank.copy()
+            frame.paste(note, (242, 345))
+            if duplicate:
+                frame.paste(note, (310, 345))
+            return profile.l.center(r.visual.strip(frame))
+        self.assertEqual(center(tile), 255)
+        self.assertIsNone(center(tile, True))
+        for box, color in [((5, 3, 22, 20), (244, 205, 30)),
+                           ((0, 23, 27, 66), (110,)*3),
+                           ((8, 5, 18, 17), "black")]:
+            wrong = tile.copy()
+            wrong.paste(color, box)
+            self.assertIsNone(center(wrong))
+        for xs in (list(range(450, 250, -10)), [440,430,435,420], [450,440,430,245],
+                   [450,440,435,435,435,435,435,435,260], [260], [290,280,277,261]):
+            path = r.visual.Approach()
+            fired = [path.step(i*.05, {"center": x, "chart": True, "score": "zero"})
+                     for i, x in enumerate(xs)]
+            self.assertEqual(sum(fired), int(len(xs) == 20))
+        # 7363b39 pilot: the visible left edge held x341 at these real
+        # timestamps, a stalled sample, not a timing hint to fire later.
+        path = r.visual.Approach()
+        for t, x in ((11.218, 432), (11.289, 432), (11.348, 432), (11.428, 432),
+                     (11.611, 341), (11.674, 341), (11.874, 341), (12.084, 259)):
+            self.assertFalse(path.step(t, dict(center=x+13, chart=True, score="zero")))
+        self.assertEqual(path.failure, "stale_or_reversed_l")
+        path = r.visual.Approach()
+        row = dict(center=None, chart=True, score="zero")
+        for value in (0, 150):
+            self.assertFalse(path.step(.01*value, dict(row, staff=np.full((10, 70, 3), value))))
+        self.assertEqual(path.failure, "motion_before_first_l")
+        with self.assertRaisesRegex(ValueError, "key_not_on_approach"):
+            r.visual.assess([], 1., "hit", {})
+
+    def test_visual_capture_does_not_retime_audio(self):
+        profile, tile = self.visual_fixture()
+        raw = bytes(int(1.4*r.RATE)*4) + make_audio()
+        raw += bytes(14*r.RATE*4-len(raw))
+        def feed(pipe, chunks):
+            for i in range(700):
+                chunks.append(((i+1)*.02 - .5, raw[3528*i:3528*(i+1)]))
+        images = {name: r.read_image(self.root / (name + ".png")) for name in self.frames}
+        def capture(trial, mode):
+            now = [0.]
+            host = MagicMock(driver="x11", role="original")
+            def advance(delta):
+                now[0] += .06
+            def grab():
+                if not host.click.called:
+                    return images["select"]
+                if now[0] < .4:
+                    return images["wait" if now[0] < .2 else "dark"]
+                image = images["score-35" if host.command.called and mode != "ignored" else "ready"].copy()
+                if 9.4 < now[0] < 10.65:
+                    x = int(round(251 + (10.55-now[0])*200)) - 13
+                    if mode != "hidden":
+                        image.paste(tile, (x, 345))
+                return image
+            host.grab.side_effect = grab
+            def check():
+                if mode == "late" and 10 < now[0] < 11:
+                    now[0] += .055
+            host.check.side_effect = check
+            dest = self.root / (trial+mode)
+            with patch.object(r, "monitor"), patch.object(r, "record", feed), \
+                    patch.object(r, "clock", lambda: now[0]), patch.object(r.time, "sleep", advance):
+                r.capture(host, profile, trial, dest, None)
+            if trial == "hit" and mode not in ("hidden", "late"):
+                host.command.assert_called_once_with("key", "--delay", "24", "l")
+            else:
+                host.command.assert_not_called()
+            return r.inspect(dest, "original", trial, profile)
+        ok = capture("hit", "normal")
+        self.assertEqual(ok["visual"], "PASS")
+        self.assertEqual(ok["strict"]["reason"], "key_timing")
+        self.assertLess(ok["audio_offset_ms"], -150)
+        self.assertEqual(ok["status"], "NOT_RUN")
+        self.assertEqual(capture("control", "normal")["visual"], "PASS")
+        self.assertEqual(capture("hit", "hidden")["visual"], "FAIL")
+        self.assertEqual(capture("hit", "ignored")["visual"], "FAIL")
+        self.assertIn("no_guarded_dispatch", capture("hit", "late")["visual_issues"])
+
     def test_reread_and_reject(self):
         dest = self.root / "original" / "hit"
         dest.mkdir(parents=True)

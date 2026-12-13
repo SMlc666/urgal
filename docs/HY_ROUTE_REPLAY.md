@@ -47,3 +47,10 @@ checking the handoff. It checks control flow, chart judgment, exactly one
 title return, persistence and Album counts. It does **not** measure frame
 timing, decoder EOF, key device delivery, visual or audio equivalence, or all
 possible branches. Those require separate tests.
+
+The stabilized private regression ran on the corrected side-selector/media
+implementation using Godot 4.7 and original resources: nine cold profiles
+finished six Good and three Bad routes (427 scene entries, 118,835 dialogue
+emissions, 80 judged chart sessions). The manifest and results are kept
+private. This was accelerated port replay with intentionally exercised
+misses, not nine real-time native playthroughs.

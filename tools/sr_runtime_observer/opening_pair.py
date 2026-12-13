@@ -10,11 +10,12 @@ import time
 
 from PIL import ImageChops, ImageStat
 
+import port_preflight
 from option_pair import ROLES, Window, digest, distance, grid, private, read_image, require
 
 START = (80, 48)
 STEP_NS = 100_000_000
-SAMPLES = 180
+SAMPLES = 220
 # Avoid the software cursor (80,48), HUD, lettering and book.
 ART = [40 * y + x for y in range(6, 26) if y not in (14, 15, 16) for x in range(40)]
 TILES = [(x, y, x + 140, y + 100) for y in (90, 190, 290) for x in (40, 180, 320, 460)]
@@ -104,24 +105,26 @@ def measure(samples, refs):
                 motion=motion, pages=pages)
 
 
-def capture(host, role, refs, out):
+def capture(host, role, refs, out, escape=False, project=None):
+    ready = port_preflight.check(project) if role == "port" else None
     out = private(out)
     out.mkdir(mode=0o700, exist_ok=False)
     doc = dict(version=1, run=secrets.token_hex(12), driver=host.driver, role=role,
-               references=refs.ids, events=[], complete=False)
+               references=refs.ids, events=[], complete=False, preflight=ready)
+    # On a 2-vCPU Xvfb host, synchronous PNG encoding can take longer than
+    # one sample period. Keep at most 221 RGB buffers (~195 MiB) and encode
+    # only after input and observation have completed, including failed runs.
+    pending = {}
     start = time.monotonic_ns()
 
     def frame():
         host.check()
         image = host.grab().convert("RGB")
         stamp = time.monotonic_ns() - start
-        key = digest(image.tobytes())
+        raw = image.tobytes()
+        key = digest(raw)
         doc["events"].append(dict(ns=stamp, sha256=key))
-        path = out / (key + ".png")
-        if not path.exists():
-            with path.open("xb") as f:
-                image.save(f, format="PNG", compress_level=1)
-            path.chmod(0o400)
+        pending.setdefault(key, raw)
         return image
 
     try:
@@ -135,10 +138,19 @@ def capture(host, role, refs, out):
         host.check()
         doc["complete"] = True
     finally:
+        from PIL import Image
+        for name, raw in pending.items():
+            path = out / (name + ".png")
+            with path.open("xb") as f:
+                Image.frombytes("RGB", (640, 480), raw).save(f, format="PNG", compress_level=1)
+            path.chmod(0o400)
         file = out / "manifest.json"
         with file.open("x") as f:
             json.dump(doc, f)
         file.chmod(0o400)
+    if escape:
+        from opening_escape import capture_escape
+        capture_escape(host, out, refs, doc["run"])
 
 
 def inspect(path, role, refs):
@@ -149,6 +161,9 @@ def inspect(path, role, refs):
     require(doc["version"] == 1 and doc["driver"] == "x11" and doc["role"] == role
             and doc["references"] == refs.ids and re.fullmatch("[a-f0-9]{24}", doc["run"])
             and doc["complete"] is True, "bad_run")
+    if role == "port":
+        require(doc.get("preflight") == {"cp932": port_preflight.CP932, "fontconfig_ja": True},
+                "port.unverified_environment")
     rows = doc["events"]
     require(isinstance(rows, list) and len(rows) == SAMPLES + 2, "bad_length")
     previous = -1
@@ -173,7 +188,7 @@ def inspect(path, role, refs):
     return doc["run"], result
 
 
-def compare(root, refs):
+def compare(root, refs, escape=False):
     runs = []
     for role in ROLES:
         if not (root / role).exists():
@@ -200,7 +215,21 @@ def compare(root, refs):
                     failures.append("rain." + ("top" if not y else "bottom"))
         if abs(left["ms"][stage] - right["ms"][stage]) > 500:
             failures.append(stage + ".timing")
-    return dict(status="FAIL" if failures else "PASS", differences=failures,
+    extra = {}
+    if escape:
+        from opening_escape import inspect_escape
+        scores = []
+        for role, (run, _) in zip(ROLES, runs):
+            try:
+                scores.append(inspect_escape(private(root / role), refs, run))
+            except (ValueError, TypeError, KeyError, IndexError, OSError, RecursionError) as exc:
+                if role == "port" and type(exc) is ValueError and str(exc) == "missing_slide":
+                    return dict(status="FAIL", side=role, first="escape.missing_slide")
+                return dict(status="ENVIRONMENT_BLOCKED", side=role, first="escape.invalid")
+        if abs(scores[0]["background_ratio"] - scores[1]["background_ratio"]) > .08:
+            failures.append("escape.shade")
+        extra["escape"] = scores
+    return dict(status="FAIL" if failures else "PASS", differences=failures, **extra,
                 observed_ms=[left["ms"], right["ms"]], motion_pairs=[left["motion"], right["motion"]])
 
 
@@ -208,12 +237,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--title", type=Path, required=True)
     parser.add_argument("--pause", type=Path, required=True)
+    parser.add_argument("--escape", action="store_true")
     sub = parser.add_subparsers(dest="command", required=True)
     live = sub.add_parser("capture")
     live.add_argument("role", choices=ROLES)
     live.add_argument("--display", required=True)
     live.add_argument("--window", type=lambda s: int(s, 0), required=True)
     live.add_argument("--depth", choices=[16, 24], type=int, required=True)
+    live.add_argument("--project", type=Path, help="actual unpacked Godot project for port capture")
     live.add_argument("--out", type=Path, required=True)
     sub.add_parser("compare").add_argument("root", type=Path)
     args = parser.parse_args()
@@ -221,14 +252,15 @@ def main():
         refs = References(*(read_image(private(p)) for p in (args.title, args.pause)))
         if args.command == "capture":
             host = Window(args.display, args.window, args.depth, args.role)
-            capture(host, args.role, refs, args.out)
+            capture(host, args.role, refs, args.out, args.escape, args.project)
             print(json.dumps(dict(status="RECORDED")))
             return 0
-        result = compare(args.root, refs)
+        result = compare(args.root, refs, args.escape)
         print(json.dumps(result))
         return {"PASS": 0, "FAIL": 1}.get(result["status"], 2)
-    except (ValueError, OSError, RuntimeError, ImportError, subprocess.SubprocessError):
-        print(json.dumps(dict(status="ENVIRONMENT_BLOCKED", first="capture_environment")))
+    except (ValueError, OSError, RuntimeError, ImportError, subprocess.SubprocessError) as exc:
+        why = str(exc) if type(exc) is ValueError and re.fullmatch("port[.][a-z0-9_]+", str(exc)) else "capture_environment"
+        print(json.dumps(dict(status="ENVIRONMENT_BLOCKED", first=why)))
         return 2
 
 

@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from PIL import Image
 import option_pair as pair
+import option_gate as gate
 
 
 class SyntheticHost:
@@ -145,6 +146,108 @@ class RoundTrip(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unverified_source_open"):
             pair.take(host, self.refs, "port", self.base / "wrong_source")
         self.assertEqual(host.current, 0)
+
+
+class GateWitness(unittest.TestCase):
+    """A scripted clock and classifier, not original-game evidence."""
+
+    class Sim:
+        def __init__(self, lag=100, gate_ms=1100, mode="normal"):
+            self.t = self.clicks = 0
+            self.lag, self.gate_ms, self.mode = lag, gate_ms, mode
+            self.start = self.reverse = None
+            self.held = False
+
+        def monotonic_ns(self):
+            return self.t * gate.MS
+
+        def sleep(self, seconds):
+            self.t += round(seconds * 1000)
+
+        def check(self):
+            pass
+
+        def command(self, name, *args):
+            self.t += 2
+            if name == "mousedown":
+                self.held = True
+                self.clicks += 1
+                if self.clicks == 2:
+                    self.armed = self.t - self.start >= self.gate_ms
+            elif name == "mouseup":
+                self.held = False
+                if self.clicks == 1:
+                    self.start = self.t + self.lag
+                elif self.armed:
+                    self.reverse = self.t
+
+        def grab(self):
+            self.t += 5
+            if self.start is None:
+                return 1.0 if self.mode == "wrong_source" else 0.0
+            if self.reverse is not None:
+                return 0.0 if self.mode == "jump" else max(0, 1 - (self.t - self.reverse) / 600)
+            if self.mode == "early" and self.held and self.clicks == 2:
+                return 0.0
+            if self.mode == "sparse" and 220 <= self.t - self.start <= 230:
+                self.t += 100
+            return min(1, max(0, (self.t - self.start) / 600))
+
+        def observe(self, value, direction):
+            return ("source" if value <= .07 else "target" if value >= .93 else "wipe",
+                    value, "")
+
+    def test_real_grid_for_both_probe_directions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            paths = [Path(folder) / f"{n}.png" for n in range(2)]
+            pages = [Image.new("RGB", pair.SIZE, color) for color in ("#223344", "#eeeedd")]
+            for path, page in zip(paths, pages):
+                page.save(path)
+            refs = pair.References(*paths)
+            for d in (0, 1):
+                host = self.Sim()
+                acquire = host.grab
+
+                def frame():
+                    n = round(acquire() * pair.SIZE[0])
+                    image = pages[d].copy()
+                    image.paste(pages[1 - d].crop((0, 0, n, 480)), (0, 0))
+                    return image
+
+                host.grab = frame
+                with patch.object(Image.Image, "save", side_effect=AssertionError("timed PNG")):
+                    result = gate.measure(host, refs, d, 850, clock=host)
+                self.assertEqual(result["status"], "RETURN_OBSERVED")
+                self.assertEqual(sorted(result["phase_ms"]), [2, 25, 50, 75, 93])
+
+    def test_phase_anchor_removes_different_startup_costs(self):
+        a, b = self.Sim(50), self.Sim(250)
+        left = gate.measure(a, a, 0, 850, clock=a)
+        right = gate.measure(b, b, 1, 850, clock=b)
+        self.assertEqual(left["status"], "RETURN_OBSERVED")
+        self.assertEqual(right["status"], "RETURN_OBSERVED")
+        self.assertEqual(left["down_from_half_ms"], right["down_from_half_ms"])
+        self.assertEqual(right["down_from_release_ms"][0] - left["down_from_release_ms"][0], 200)
+        self.assertLess(left["down_from_half_ms"][0], left["down_from_half_ms"][1])
+
+    def test_hold_across_unlock_never_implies_a_return(self):
+        host = self.Sim()
+        result = gate.measure(host, host, 0, 600, hold_ms=450, clock=host)
+        self.assertEqual(result["status"], "NO_RETURN_OBSERVED")
+        self.assertLess(result["down_from_half_ms"][1], 800)
+        self.assertGreater(result["up_from_half_ms"][0], 800)
+        self.assertFalse(host.held)
+
+    def test_inconclusive_samples_block_and_release_the_pointer(self):
+        for mode, reason, clicks in [("jump", "missing_return_wipe", 2),
+                                     ("sparse", "sparse_capture", 1),
+                                     ("early", "changed_before_release", 2),
+                                     ("wrong_source", "wrong_source", 0)]:
+            host = self.Sim(mode=mode)
+            with self.assertRaisesRegex(ValueError, reason):
+                gate.measure(host, host, 0, 850, clock=host)
+            self.assertFalse(host.held)
+            self.assertEqual(host.clicks, clicks)
 
 
 if __name__ == "__main__":

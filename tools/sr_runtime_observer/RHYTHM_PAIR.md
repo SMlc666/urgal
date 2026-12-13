@@ -98,3 +98,47 @@ the original timed hit itself failing, the correct combined verdict is
 **ENVIRONMENT_BLOCKED**, not input parity or proof that a key sample played.
 A competing older Wine process was present on this two-core host. No claim
 is made that contention alone explains these results.
+
+## Independent first-L trial after the loading and curtain changes
+
+This additional mode is **not** a replacement for the strict audio-triggered
+trial. It requires a new capture root and the same private profile with:
+
+* key.txt containing lowercase `l` (SR01 Normal, no automatic play).
+* l.png, a full original 640×480 RGB frame with the first L unobscured,
+  and l-x.txt, the integer left edge of its 27×66 tile, x=310…613.
+  Verify the reference by eye before use. The lane is y=345…410. Use the
+  tile origin, not the stem or letter center. No port output as reference.
+* An independently verified zero-score ready.png and nonzero score-*.png
+  from the same original. The score crop alone is compared. If positive
+  references are unavailable or incomplete, do not infer acceptance.
+
+Run from the same prepared, focused SR01 selection as above, using separate
+fresh profiles and isolated sinks. Repeat for each of the four combinations
+(original and port × control and hit) with their own display/window/depth:
+
+    probe=(/usr/bin/python3 -B tools/sr_runtime_observer/rhythm_pair.py --visual-l --root "$FRESH_ROOT" --profile "$PROFILE")
+    "${probe[@]}" capture original control --display "$DISPLAY" --window "$XID" --depth 16 --socket "$SOCK"
+    # ... original hit, port control, port hit, then:
+    "${probe[@]}" compare
+
+sr01-visual-l-v1 appends the full-resolution approach strip to each private
+frame. The verifier decodes it again rather than trusting a supplied x.
+The old half-size x≥270 strip cannot certify the crossing. A single matching
+yellow pixel, a timer, an unseen stem or a terminal score is insufficient.
+Require unique yellow head and stem, matching dark outlines and light letter,
+a first sighting at x≥430 and directed motion with no jump >30 pixels or
+stall >160 ms. Movement closer to the lamp before the L rejects the route.
+Only the first center in [251,265] can dispatch once, after a fresh host
+check, within 45 ms of starting that grab. No key is sent in control.
+The previous visual pilot's 35 points motivated this route, but did not
+record its full-resolution approach in this format. Do not count it here.
+
+`visual_pair` requires zero before each crossing, then a persistent recognized
+score on hit and persistent zero on control in both [80,280] and (280,550] ms
+windows. Compare the per-trial `strict`, `audio_offset_ms`, and the combined
+`status` separately. The original audio offset limit remains ±75 ms. A visual
+success outside it is not a synchronized pass. A missing/ambiguous L, stalled
+presentation or ignored input is a visual failure, not permission to advance
+the chart or retry on a subsequent note. Re-run without `--visual-l` in a
+different root for the original audio-driven route.

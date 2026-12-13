@@ -330,8 +330,10 @@ func start_opening() -> void:
 			var sr: int = int(dec.call("get_sample_rate"))
 			audio_mgr.start_video_audio_stream(sr if sr > 0 else 44100)
 			apply_config()
-			_step_opening_mpeg_frame()
-			return
+			if _step_opening_mpeg_frame():
+				return
+			# A readable container need not contain a usable first picture.
+			stop_opening_mpeg()
 	opening_duration = 4.0
 	_render_current_state()
 
@@ -1101,6 +1103,10 @@ func _render_current_state() -> void:
 		extra_ui_renderer.render_album(album_page, album_hovered_slot, album_viewing_cg, system_data.get_good_end_count(), system_data.get_bad_end_count(), system_data.unlocked_cgs, album_viewing_variant)
 	elif app_state == AppState.MUSIC_MODE:
 		extra_ui_renderer.render_music_sel(music_sel_track, music_sel_playing, music_sel_repeat_one, music_sel_repeat_all, music_sel_elapsed, music_sel_hovered, String(extra_ui_renderer.captured_music_sel().get("id", "")))
+	elif app_state == AppState.OPENING:
+		if not opening_mpeg_active:
+			# Present the first visible Hy tick immediately, without advancing the timeout.
+			extra_ui_renderer.render_opening_frame(maxf(opening_elapsed, 1.0 / 30.0), opening_duration)
 	elif app_state == AppState.ENDING:
 		extra_ui_renderer.render_ending_frame(ending_elapsed, ending_duration)
 
