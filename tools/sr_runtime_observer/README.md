@@ -197,6 +197,11 @@ and verifier logic. Tests deliberately remove each wipe, reverse its spatial
 direction and corrupt input/time/frame evidence. A successful CI run is not a
 private original-vs-port replay.
 
+The optional [Option source witness](OPTION_SOURCE_WITNESS.md) replays private
+release-bracket captures to detect a pressed Exit sprite retained in the first
+sampled Config-to-Title wipe frame. It is not an input-readiness witness or an
+additional matrix row.
+
 The additional CI smoke uses a disposable Tk window on Xvfb and **real**
 xdotool mouse releases. It checks that two moving synthetic wipes pass and a
 third client which jumps straight to its target fails. All generated images

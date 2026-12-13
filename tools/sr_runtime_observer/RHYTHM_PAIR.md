@@ -16,6 +16,11 @@ its Unix socket in a 0700 directory. Start only the game on that server;
 shared mixer playback is not a valid witness. Requires PIL, NumPy,
 xdotool, pactl, parec. Use a fresh root and the same profile for all trials.
 
+A dedicated, policy-only PipeWire Pulse shim is also accepted when it attests
+the same private socket, sole 44.1 kHz stereo null sink and reciprocal monitor,
+both owned by the same `module-null-sink`. Physical audio devices and the
+ordinary desktop audio session are not test inputs.
+
 Prepare outside Git, from independently verified original evidence:
 
 * select.png (selected SR01, before PLAY), wait.png (loading header at the fade

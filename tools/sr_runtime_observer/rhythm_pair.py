@@ -168,15 +168,62 @@ def continuity(pcm, intro, pos):
     return issues
 
 
+def _pactl(args, env):
+    return subprocess.check_output(["pactl", *args], env=env, timeout=3,
+                                   stderr=subprocess.DEVNULL).decode()
+
+
+def _pipewire_null_sink(env, short_ids):
+    """The private PulseAudio shim advertises PipeWire, not module-null-sink.c."""
+    names = ("sr_probe", "sr_probe.monitor")
+    endpoints = []
+    for role, name, index in zip(("sinks", "sources"), names, short_ids):
+        listing = json.loads(_pactl(("-f", "json", "list", role), env))
+        require(type(listing) is list and len(listing) == 1 and type(listing[0]) is dict,
+                "not_private_null_sink")
+        row = listing[0]
+        require(row.get("name") == name and row.get("driver") == "PipeWire" and
+                type(row.get("index")) is int and str(row["index"]) == index and
+                row.get("sample_specification") == "float32le 2ch 44100Hz",
+                "not_private_null_sink")
+        endpoints.append(row)
+    sink, source = endpoints
+    owner = sink.get("owner_module")
+    require(type(owner) is int and 0 <= owner < 0xFFFFFFFF and
+            type(source.get("owner_module")) is int and source["owner_module"] == owner and
+            sink.get("monitor_source") == names[1] and source.get("monitor_source") == names[0],
+            "not_private_null_sink")
+    for i, row in enumerate(endpoints):
+        props = row.get("properties")
+        require(type(props) is dict and props.get("node.name") == names[0] and
+                props.get("factory.name") == "support.null-audio-sink" and
+                props.get("audio.rate") == "44100" and props.get("pulse.module.id") == str(owner)
+                and (props.get("device.class") == "monitor") == (i == 1),
+                "not_private_null_sink")
+    # The PipeWire Pulse implementation can omit module ids from JSON. The
+    # tab-delimited short table carries the exact owner id for attestation.
+    modules = [line.split("\t") for line in _pactl(("list", "short", "modules"), env).splitlines()]
+    owned = [row for row in modules if row[0] == str(owner)]
+    require(len(owned) == 1 and owned[0][1:2] == ["module-null-sink"], "not_private_null_sink")
+
+
 def monitor(sock):
     require(sock.is_socket() and sock.stat().st_uid == os.getuid() and
             sock.parent.stat().st_mode & 0o077 == 0, "need_private_socket")
     env = dict(os.environ, PULSE_SERVER="unix:" + str(sock), LC_ALL="C")
+    endpoints = []
     for kind, name in (("sinks", "sr_probe"), ("sources", "sr_probe.monitor")):
-        rows = subprocess.check_output(["pactl", "list", "short", kind], env=env, timeout=3,
-                                       stderr=subprocess.DEVNULL).decode().splitlines()
-        require(len(rows) == 1 and rows[0].split()[1:3] == [name, "module-null-sink.c"],
+        rows = _pactl(("list", "short", kind), env).splitlines()
+        columns = rows[0].split() if len(rows) == 1 else []
+        require(len(columns) >= 3 and columns[1] == name, "not_private_null_sink")
+        endpoints.append(columns)
+    drivers = [row[2] for row in endpoints]
+    if drivers == ["PipeWire"] * 2:
+        require(all(row[3:6] == ["float32le", "2ch", "44100Hz"] for row in endpoints),
                 "not_private_null_sink")
+        _pipewire_null_sink(env, [row[0] for row in endpoints])
+    else:
+        require(drivers == ["module-null-sink.c"] * 2, "not_private_null_sink")
     return subprocess.Popen(["parec", "--device=sr_probe.monitor", "--raw", "--format=s16le",
                              "--rate=44100", "--channels=2", "--latency-msec=20"],
                             env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
