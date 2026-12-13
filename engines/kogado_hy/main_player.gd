@@ -531,7 +531,6 @@ func open_load_menu(from_state: int = AppState.TITLE) -> void:
 
 
 func open_config_menu(from_state: int = AppState.TITLE) -> void:
-	var action_usec := _page_wipe.now_usec()
 	if from_state == AppState.MAP_SELECT and (app_state != AppState.MAP_SELECT
 			or avg_menu_open or not _owns_map_menu_wait(engine.vm)):
 		return
@@ -547,7 +546,7 @@ func open_config_menu(from_state: int = AppState.TITLE) -> void:
 	if from_title and surface_renderer.paint_title_base(title_hovered):
 		var mask := surface_renderer.load_surface(HyOriginalLayout.get_fade_mask_path(11))
 		if _page_wipe.begin(framebuffer, mask,
-				system_ui_renderer.render_config.bind(config_state, cfg_hovered_id, false), action_usec):
+				system_ui_renderer.render_config.bind(config_state, cfg_hovered_id, false)):
 			framebuffer.present() # released title, never the completed destination
 			return
 	_render_current_state()
@@ -686,7 +685,6 @@ func _on_music_track_finished(request: int, generation: int) -> void:
 
 
 func close_system_screen() -> void:
-	var action_usec := _page_wipe.now_usec()
 	_finish_map_slot_picker()
 	_map_save_dialog_owner_id = 0
 	if app_state == AppState.CONFIG_MENU:
@@ -698,7 +696,7 @@ func close_system_screen() -> void:
 	app_state = sys_return_state
 	avg_dirty = true
 	if to_title and _page_wipe.begin(framebuffer, surface_renderer.load_surface(HyOriginalLayout.get_fade_mask_path(11)),
-			surface_renderer.paint_title_base.bind(title_hovered, title_pressed), action_usec):
+			surface_renderer.paint_title_base.bind(title_hovered, title_pressed)):
 		return
 	_render_current_state()
 
@@ -853,7 +851,7 @@ func _reveal_cps() -> float:
 
 func _process(delta: float) -> void:
 	if _page_wipe.active():
-		_page_wipe.tick(framebuffer, engine.codec, delta)
+		_page_wipe.tick(framebuffer, engine.codec, delta, config_state.fps_mode == 2)
 		return
 	if app_state == AppState.TITLE_ENTRY:
 		_entry.tick(self, delta)

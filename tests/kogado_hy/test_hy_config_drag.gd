@@ -44,7 +44,7 @@ func _expect(ok: bool, label: String) -> void:
 
 
 func _run() -> void:
-	_check_action_origin()
+	_check_prepared_origin()
 	_case("")
 	var game := OS.get_environment("URGAL_SR_DIR")
 	if not game.is_empty():
@@ -60,7 +60,7 @@ func _point(p: KogadoHyMainPlayer, id: String) -> Vector2:
 	return Vector2(rect.get_center())
 
 
-func _check_action_origin() -> void:
+func _check_prepared_origin() -> void:
 	var fb := UrgalFramebuffer.new()
 	fb.configure(1, 1)
 	var rule := UrgalSurface.new(1, 1, Color8(232, 232, 232))
@@ -68,20 +68,27 @@ func _check_action_origin() -> void:
 		fb.surface.image.fill(Color.WHITE)
 		_wipe.usec += 10000
 		return true
-	var start := _wipe.now_usec()
 	_wipe.usec += 70000 # synchronous setup before begin, then 10ms in paint
-	_expect(_wipe.begin(fb, rule, paint, start), "Start timed software wipe")
+	_expect(_wipe.begin(fb, rule, paint), "Start timed software wipe")
 	_wipe.usec += 2000
 	_wipe.tick(fb, null, 0.105)
-	# 82ms earned = tick two. Rule 232 + 16 gives level 8 and weight 68.
-	_expect(is_equal_approx(_wipe._elapsed, 0.082) and fb.surface.image.get_pixel(0, 0).r8 == (255 * 68 >> 7),
-		"Include setup and offscreen painting but not the time before the action")
+	_expect(_wipe._last_step == 0 and fb.surface.image.get_pixel(0, 0).r8 == 0,
+		"Setup and offscreen paint must leave the first 2 ms on the source")
+	var previous := 2000
+	for row in [[29999, 0], [30000, 8], [64999, 8], [65000, 16], [99999, 16],
+			[100000, 24], [1064999, 248], [1065000, 255]]:
+		_wipe.usec += row[0] - previous
+		_wipe.tick(fb, null, (row[0] - previous) / 1000000.0)
+		previous = row[0]
+		_expect(_wipe._last_step == row[1] and _wipe.active(), "GameTimer boundary %d us" % previous)
+		if previous == 65000:
+			_expect(fb.surface.image.get_pixel(0, 0).r8 == (255 * 68 >> 7), "Second tick feather")
 	_expect(not _wipe.begin(fb, rule, func() -> bool: return false) and not _wipe.active(),
 		"Failed offscreen draw discards the old transition and its origin")
 	_wipe.usec += 500000
 	_expect(_wipe.begin(fb, rule, paint), "A retry can use its own begin timestamp")
 	_wipe.tick(fb, null, 0.110)
-	_expect(is_equal_approx(_wipe._elapsed, 0.010), "Failed preparation cannot age a retry")
+	_expect(is_zero_approx(_wipe._elapsed), "Failed preparation cannot age a retry")
 	_expect(_wipe.begin(fb, rule, paint), "Replace a pending wipe")
 	_wipe.usec += 200000
 	_wipe.tick(fb, null, 0.007)
@@ -94,6 +101,18 @@ func _check_action_origin() -> void:
 	_wipe.usec += 17000
 	_wipe.tick(fb, null, 0.017)
 	_expect(is_equal_approx(_wipe._elapsed, 0.017), "A later dispatch advances normally")
+	_wipe.usec += 1000
+	_wipe.tick(fb, null, 0.130)
+	_expect(_wipe._last_step == 0, "A delayed engine delta cannot recharge page preparation")
+	_wipe.begin(fb, rule, ready_now)
+	_wipe.usec += 1065000
+	_wipe.tick(fb, null, 1.065, true)
+	_wipe.usec += 34000
+	_wipe.tick(fb, null, 0.034, true)
+	_expect(_wipe.active(), "30 fps mode does not dispatch again inside the terminal tick")
+	_wipe.usec += 1000
+	_wipe.tick(fb, null, 0.001, true)
+	_expect(not _wipe.active(), "30 fps mode transfers ownership at the next timer update")
 	_wipe.cancel()
 	fb.free()
 
@@ -160,7 +179,7 @@ func _check_page_wipe(p: KogadoHyMainPlayer, synthetic: bool) -> void:
 	# The first frame started before the action. Only 10ms happened since it.
 	_wipe.advance(p, 0.140, 10000)
 	_expect(image.get_data() == title.get_data() and is_equal_approx(_wipe._elapsed, 0.010),
-		"Pre-action time cannot expose the destination")
+		"Pre-render time cannot expose the destination")
 	_wipe.advance(p, 0.140, 0)
 	_expect(is_equal_approx(_wipe._elapsed, 0.010), "A duplicate timestamp earns no second delta")
 	_wipe.advance(p, 10.0 / 30.0 - 0.010)
@@ -196,7 +215,7 @@ func _check_page_wipe(p: KogadoHyMainPlayer, synthetic: bool) -> void:
 	_expect(p.app_state == p.AppState.TITLE and image.get_data() == config.get_data(), "Closing retains Config")
 	_wipe.advance(p, 0.058, 23000)
 	_expect(is_equal_approx(_wipe._elapsed, 0.023) and image.get_data() == config.get_data(),
-		"Close uses a fresh action timestamp, not the previous wipe or frame")
+		"Close uses a fresh preparation timestamp, not the previous wipe or frame")
 	_wipe.advance(p, 10.0 / 30.0 - 0.023)
 	_expect(image.get_pixel(320, 240) == title.get_pixel(320, 240)
 		and image.get_pixel(0, 0) == config.get_pixel(0, 0), "Closing reveals Title from the center")

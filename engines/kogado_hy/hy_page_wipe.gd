@@ -5,8 +5,9 @@ extends RefCounted
 # SR.exe: 411E64 case 0E -> 412488 increments by 8 per tick and
 # draws its final frame at 32. 4116AC -> 410034 -> 4D1018 -> 4D0B5C -> 4C63C4
 # saturates rule + progress, then expands its top 16 levels to 0..255.
-# The 30 Hz cadence is inferred from a Wine capture, not wall-clock parity.
-const TICK_HZ := 30
+# 41533C selects a 5 ms timer when supported. 4195A0 increments the
+# counter at callbacks 6, 13 and 20, then repeats the 100 ms cycle.
+const CYCLE_US := 100000
 const FEATHER := 15
 
 var _source := PackedByteArray()
@@ -15,7 +16,8 @@ var _rule := PackedByteArray()
 var _size := Vector2i.ZERO
 var _elapsed := 0.0
 var _last_step := 0
-var _action_usec := -1
+var _terminal_tick := -1
+var _prepared_usec := -1
 var _last_dispatch_usec := -1
 
 
@@ -28,17 +30,15 @@ func active() -> bool:
 
 
 func cancel() -> void:
-	_action_usec = -1
+	_prepared_usec = -1
 	_last_dispatch_usec = -1
 	_source = PackedByteArray()
 	_target = PackedByteArray()
 	_rule = PackedByteArray()
 
 
-func begin(fb: UrgalFramebuffer, mask: UrgalSurface, draw_offscreen: Callable,
-		action_usec: int = -1) -> bool:
+func begin(fb: UrgalFramebuffer, mask: UrgalSurface, draw_offscreen: Callable) -> bool:
 	cancel()
-	var origin := now_usec() if action_usec < 0 else action_usec
 	if mask == null or not mask.is_valid() or mask.image.get_size() != fb.logical_size or mask.image.has_mipmaps():
 		return false
 	var original := fb.surface
@@ -48,39 +48,43 @@ func begin(fb: UrgalFramebuffer, mask: UrgalSurface, draw_offscreen: Callable,
 	fb.surface = original
 	if not drawn:
 		return false
-	_action_usec = origin
 	_size = fb.logical_size
 	_source = original.image.get_data()
 	_target = page.image.get_data()
 	var gray := mask.image.duplicate() as Image
 	gray.convert(Image.FORMAT_R8)
 	_rule = gray.get_data()
+	# 41F908 draws the destination, 41F39C resolves the mask, then
+	# 41C10C resets GameTimer (419644) and draws the source at step zero.
+	_prepared_usec = now_usec()
 	_elapsed = 0.0
+	_terminal_tick = -1
 	_last_step = 0
 	return true
 
 
-func tick(fb: UrgalFramebuffer, codec: Object, delta: float) -> void:
+func tick(fb: UrgalFramebuffer, codec: Object, delta: float, sync_30 := false) -> void:
 	# Completion is consumed by the dispatch AFTER the terminal composite.
 	# Catching up multiple ticks in one call is not a second dispatch.
 	# This witnesses the software framebuffer, not OS display scan-out.
 	if not active():
 		return
-	if _last_step == 255:
-		cancel()
-		return
-	# The first process delta can include time before the input that started
-	# this wipe. Keep synchronous page preparation, but never add wall time
-	# to the engine's delta. Later dispatches retain the engine's clock.
+	# A long draw can also be charged by the next engine delta. Bound total
+	# progress to time since preparation, without adding wall time to delta.
 	var stamp := now_usec()
-	var advance := maxf(delta, 0.0)
-	if _last_dispatch_usec < 0:
-		advance = minf(advance, maxi(0, stamp - _action_usec) / 1000000.0)
-	elif stamp <= _last_dispatch_usec:
-		advance = 0.0 # no duplicate time; still retry a previously missing surface
-	_last_dispatch_usec = maxi(_last_dispatch_usec, stamp)
-	_elapsed += advance
-	var ticks := floori(_elapsed * TICK_HZ + 0.000001)
+	if stamp > _last_dispatch_usec:
+		var available := maxi(0, stamp - _prepared_usec) / 1000000.0
+		_elapsed = minf(_elapsed + maxf(delta, 0.0), available)
+		_last_dispatch_usec = stamp
+	var elapsed_us := roundi(_elapsed * 1000000.0)
+	var phase := elapsed_us % CYCLE_US
+	var ticks := int(elapsed_us / CYCLE_US) * 3 + int(phase >= 30000) + int(phase >= 65000)
+	# 4167E4 / 41B5F8: Full and NoSync poll completion even on a zero-tick
+	# update. The 30 fps mode only dispatches when GameTimer advances.
+	if _terminal_tick >= 0:
+		if not sync_30 or ticks > _terminal_tick:
+			cancel()
+		return
 	var step := mini(255, ticks * 8)
 	if step == _last_step:
 		return
@@ -100,6 +104,8 @@ func tick(fb: UrgalFramebuffer, codec: Object, delta: float) -> void:
 		fb.surface.image.set_data(fb.logical_size.x, fb.logical_size.y, false, Image.FORMAT_RGBA8, pixels)
 		fb.present()
 	_last_step = step
+	if step == 255:
+		_terminal_tick = ticks
 
 
 # Extension-free fixtures and older builds use the same integer rounding.
