@@ -32,6 +32,12 @@ func _initialize() -> void:
 		return
 	print("[PASS] Mono MS ADPCM signed predictors, partial blocks and software fallback")
 
+	if not _check_novel_tone(codec):
+		push_error("NovelWin RGB565 tone or cache mismatch")
+		quit(1)
+		return
+	print("[PASS] RGB565 half tone, retained alpha and cache lifetime")
+
 	# 2. Live HyPack archive test if game dir passed via env var URGAL_SR_DIR
 	var sr_dir := OS.get_environment("URGAL_SR_DIR")
 	if sr_dir != "":
@@ -246,3 +252,60 @@ func _check_ms_mono(codec: Object, audio: HyAudioManager) -> bool:
 	audio.codec = RefCounted.new() # A legacy extension without the new method.
 	return probe.calls == 2 and got == audio._decode_ms_adpcm_mono(stream, 10, custom, c2) \
 		and audio._decode_ms_adpcm_mono(block, 10, c1, c2) == codec.call("decode_ms_adpcm_mono", block, 10)
+
+
+class ToneProbe extends RefCounted:
+	var calls := 0
+	func half_rgb565_rgba(data: PackedByteArray, _width: int, _height: int) -> PackedByteArray:
+		calls += 1
+		return data.slice(0, data.size() - 1) # Trigger the compatibility LUT.
+
+
+func _check_novel_tone(codec: Object) -> bool:
+	if not codec.has_method("half_rgb565_rgba"):
+		return false
+	var raw := PackedByteArray()
+	var expected := PackedByteArray()
+	for i in 256:
+		var g := (i * 17) & 255
+		var b := 255 - i
+		var alpha := (i * 23) & 255
+		raw.append_array(PackedByteArray([i, g, b, alpha]))
+		var word := ((((i >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)) & 0xf7de) >> 1
+		var r5 := word >> 11
+		var g6 := (word >> 5) & 63
+		var b5 := word & 31
+		expected.append_array(PackedByteArray([(r5 << 3) | (r5 >> 2), (g6 << 2) | (g6 >> 4),
+			(b5 << 3) | (b5 >> 2), alpha]))
+	var snapshot := raw.duplicate()
+	if codec.call("half_rgb565_rgba", raw, 16, 16) != expected or raw != snapshot:
+		return false
+	for dims in [[0, 1], [16, -16], [17, 15], [1 << 60, 16]]:
+		if not codec.call("half_rgb565_rgba", raw, dims[0], dims[1]).is_empty():
+			return false
+	if not codec.call("half_rgb565_rgba", raw.slice(1), 16, 16).is_empty():
+		return false
+	var renderer := HySurfaceRenderer.new()
+	var probe := ToneProbe.new()
+	renderer.blend_codec = probe
+	var ui := renderer._avg_panels()
+	var surface := UrgalSurface.new(21, 35, Color.RED)
+	var area := Rect2i(2, 1, 16, 16)
+	var src := Image.create_from_data(16, 16, false, Image.FORMAT_RGBA8, raw)
+	for _repeat in 2:
+		surface.image.blit_rect(src, Rect2i(0, 0, 16, 16), area.position)
+		ui._draw_novel_tone(surface, area)
+		if surface.image.get_region(area).get_data() != expected or surface.image.get_pixel(0, 0) != Color.RED:
+			return false
+	if probe.calls != 1:
+		return false
+	area.size = Vector2i(8, 32)
+	src = Image.create_from_data(8, 32, false, Image.FORMAT_RGBA8, raw)
+	surface.image.blit_rect(src, Rect2i(0, 0, 8, 32), area.position)
+	ui._draw_novel_tone(surface, area)
+	if probe.calls != 2 or surface.image.get_region(area).get_data() != expected:
+		return false
+	surface.image.blit_rect(src, Rect2i(0, 0, 8, 32), area.position)
+	surface.image.set_pixelv(area.position, Color.WHITE)
+	ui._draw_novel_tone(surface, area)
+	return probe.calls == 3 and surface.image.get_pixelv(area.position) == Color8(123, 125, 123)
