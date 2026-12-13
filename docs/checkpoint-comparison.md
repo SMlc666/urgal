@@ -134,3 +134,12 @@ The generated `port-vs-port.json` tests shared behavior between entries,
 **not** original-game parity. For the latter use an independently recorded
 manifest from the original and include only matching observed modalities in
 both manifests. The driver does not record PCM.
+
+For a long frame sequence, label each capture with its semantic event and
+relative **observed logical tick**, such as `a01.fade.t0003`. Use
+`--first-difference --diagnose-wine-rgb565` to report the verified common
+prefix length and the first missing/reordered checkpoint or differing pixel
+box, PCM sample, or state field. An RGB565 match is diagnostic only and does
+not erase a raw RGB difference. This mode does not infer ticks, re-time
+draws, or declare later frames equal; a capture adapter must provide those
+labels from both engines.
