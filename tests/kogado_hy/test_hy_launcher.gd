@@ -170,7 +170,7 @@ func _run() -> void:
 				_check(p.saves.get_game_dir() == host.hy_save_root.path_join("symphonic_rain") \
 					and p.saves.list_files().is_empty() and not p.system_data.has_global_flag(0x3D),
 					"Real boot must not inherit synthetic or previous live saves")
-				_click(p.framebuffer, Vector2(80, 48))
+				_click(p.framebuffer, Vector2(p.surface_renderer.title_rect("start").get_center()))
 				_check(p.title_modal.is_empty(), "Fresh Start must bypass SideWin")
 				_check(p.app_state == KogadoHyMainPlayer.AppState.AVG and p.avg_current_script == "scr0001" \
 					and p.engine.vm.dialogue_log.size() == 1 and not p.engine.vm.message_buffer.is_empty(), "Expected first Da Capo dialogue")
@@ -179,14 +179,14 @@ func _run() -> void:
 					host.stop_game()
 				else:
 					p.enter_title()
-					_click(p.framebuffer, Vector2(60, 372))
+					_click(p.framebuffer, Vector2(p.surface_renderer.title_rect("exit").get_center()))
 					_check(p.title_modal == "exit", "Real Title Exit opens confirmation")
-					_click(p.framebuffer, Vector2(367, 252))
+					_click(p.framebuffer, Vector2(p.surface_renderer.title_rect("no", "exit").get_center()))
 					_check(p.title_modal.is_empty() and host.active_player == p, "Real No stays on title")
-					_click(p.framebuffer, Vector2(60, 372))
-					_button(p.framebuffer, Vector2(308, 252), true)
+					_click(p.framebuffer, Vector2(p.surface_renderer.title_rect("exit").get_center()))
+					_button(p.framebuffer, Vector2(p.surface_renderer.title_rect("yes", "exit").get_center()), true)
 					_check(p.title_pressed == "yes" and host.active_player == p, "Real Yes waits for release")
-					_button(p.framebuffer, Vector2(308, 252), false)
+					_button(p.framebuffer, Vector2(p.surface_renderer.title_rect("yes", "exit").get_center()), false)
 					await process_frame
 					_check(host.get_node("VBox").visible, "Real confirmation returns to the chooser")
 				_check(not is_instance_valid(p) and host.active_player == null and host.active_engine == null,

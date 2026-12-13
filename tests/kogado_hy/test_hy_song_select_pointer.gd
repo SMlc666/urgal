@@ -1,10 +1,7 @@
 extends SceneTree
 
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
-const NEXT := Vector2(506, 396)
-const BACK := Vector2(133, 396)
-const PLAY := Vector2(321, 442)
-const EXIT := Vector2(594, 457)
+# Independent native artwork crop, not a pointer target.
 const NEXT_RECT := Rect2i(456, 384, 100, 27)
 const PHASE_COLORS := [Color.RED, Color.GREEN, Color.BLUE, Color.MAGENTA, Color.YELLOW, Color.CYAN]
 
@@ -76,7 +73,13 @@ func _case(game: String) -> void:
 		p.engine.profile = SrTitleProfile.new()
 		p.vfs.mount_provider("SR", Pak.new())
 	p.open_song_select()
-	_move(p, NEXT)
+	var renderer := p.extra_ui_renderer
+	_expect(renderer.uses_authored_form("TSongSelectMenu") == live, "song input uses the intended form source")
+	var next_point := Vector2(renderer.component_rect("TSongSelectMenu", "BtnNext").get_center())
+	var back_point := Vector2(renderer.component_rect("TSongSelectMenu", "BtnBack").get_center())
+	var play_point := Vector2(renderer.component_rect("TSongSelectMenu", "BtnPlay").get_center())
+	var exit_point := Vector2(renderer.component_rect("TSongSelectMenu", "BtnExit").get_center())
+	_move(p, next_point)
 	var focus_1 := _crop(p)
 	_frame(p, 1, live, "hover begins at first focus frame")
 	_ticks(p, 3)
@@ -94,49 +97,49 @@ func _case(game: String) -> void:
 
 	p.song_sel_index = 0
 	p.open_song_select()
-	_mouse(p, NEXT, true)
+	_mouse(p, next_point, true)
 	_frame(p, 4, live, "left press paints the down frame")
 	_expect(p.song_sel_index == 0, "press doesn't advance")
 	if live:
 		_expect(_crop(p) != focus_1 and _crop(p) != focus_2 and _crop(p) != focus_3, "real pressed art differs from focus")
-	_move(p, BACK, true)
-	_mouse(p, BACK, false)
+	_move(p, back_point, true)
+	_mouse(p, back_point, false)
 	_expect(p.song_sel_index == 0, "release on sibling cancels without retargeting")
 	p.song_sel_index = 0
-	_mouse(p, NEXT, true)
-	_mouse(p, NEXT, false)
-	_mouse(p, NEXT, false)
+	_mouse(p, next_point, true)
+	_mouse(p, next_point, false)
+	_mouse(p, next_point, false)
 	_expect(p.song_sel_index == 1, "valid captured release invokes Next exactly once")
 
 	p.song_sel_index = 0
-	_mouse(p, NEXT, true)
-	_mouse(p, NEXT, false, true)
+	_mouse(p, next_point, true)
+	_mouse(p, next_point, false, true)
 	_expect(p.song_sel_index == 0, "canceled release cannot invoke Next")
 	p.song_sel_index = 0
-	_mouse(p, NEXT, true)
+	_mouse(p, next_point, true)
 	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT)
-	_mouse(p, NEXT, false)
+	_mouse(p, next_point, false)
 	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
 	_expect(p.song_sel_index == 0, "focus loss clears captured press")
 	p.song_sel_index = 0
-	_mouse(p, NEXT, true)
+	_mouse(p, next_point, true)
 	_key(p, KEY_ESCAPE)
 	_expect(p.app_state == p.AppState.TITLE, "menu exits with Escape while pressed")
 	p.open_song_select()
-	_mouse(p, NEXT, false)
+	_mouse(p, next_point, false)
 	_expect(p.song_sel_index == 0, "stale release after reopening does not dispatch")
 	p.song_sel_index = 0
 	_key(p, KEY_LEFT)
 	_expect(p.song_sel_index == HyOriginalLayout.SONG_CODES.size() - 1, "keyboard wrap unchanged")
 	_key(p, KEY_RIGHT)
 	_expect(p.song_sel_index == 0, "keyboard returns to first song")
-	_mouse(p, PLAY, true)
+	_mouse(p, play_point, true)
 	_expect(p.requested_play.is_empty(), "Play not routed on press")
-	_mouse(p, PLAY, false)
+	_mouse(p, play_point, false)
 	_expect(p.requested_play == "SR01", "Play routes same selected song on release")
-	_mouse(p, EXIT, true)
+	_mouse(p, exit_point, true)
 	_expect(p.app_state == p.AppState.SONG_SELECT, "Exit not routed on press")
-	_mouse(p, EXIT, false)
+	_mouse(p, exit_point, false)
 	_expect(p.app_state == p.AppState.TITLE, "Exit release returns to title")
 	if live:
 		print("Original TSongSelectMenu focus/down frames and click routing checked")

@@ -48,6 +48,20 @@ func _run() -> void:
 	var form := _fixture()
 	ui.set_save_form(form)
 	_expect(ui.save_layout.uses_authored_form, "parsed fixture accepted atomically")
+	var tree := ui.save_layout.tree
+	_expect(tree.rect("MenuLight").size == Vector2i(282, 20), "partial dialog retains selection highlight")
+	_expect(tree.node("SaveInfo1").get("parent") == "SaveData1"
+		and tree.node("FileInfo10").get("parent") == "SaveData10", "partial dialog restores row text under its own row")
+	var partial := _fixture()
+	partial.children.append({"class": "THyRGBBtn", "name": "UpButton", "props": {
+		"Parent": "SaveMenuWin", "OffsetX": 499, "OffsetY": 86, "SizeX": 8, "SizeY": 8,
+		"NumBlock": 4, "PatFocus": 1, "PatDown": 1, "PatDisable": 1,
+		"OnClick": "UpButtonClick", "Text": "FixtureClose.png",
+	}})
+	ui.set_save_form(partial)
+	_expect(ui.save_layout.uses_authored_form and ui.save_layout.tree.rect("UpButton") == Rect2i(510, 99, 60, 14),
+		"repairing a missing rail preserves auto-sized authored arrow")
+	ui.set_save_form(form)
 	var save_origin := Vector2i(321, 356)
 	var load_origin := Vector2i(301, 367)
 	var close_origin := Vector2i(421, 360)

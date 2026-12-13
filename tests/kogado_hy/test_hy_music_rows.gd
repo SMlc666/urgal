@@ -193,11 +193,11 @@ func _run() -> void:
 	p.handle_logical_click(prev)
 	check(p.music_sel_track == 18 and not p.music_sel_playing and mixer.starts.is_empty(), "previous wraps silently")
 	p.handle_logical_click(next)
-	p.handle_logical_click(Vector2i(100, 199))
+	p.handle_logical_click(p.extra_ui_renderer._music_row_rect(4).get_center())
 	check(p.music_sel_track == 4 and mixer.starts.is_empty(), "row picks without starting")
 	p.handle_logical_click(play)
 	p.music_sel_elapsed = 7.0
-	p.handle_logical_click(Vector2i(100, 199))
+	p.handle_logical_click(p.extra_ui_renderer._music_row_rect(4).get_center())
 	check(mixer.starts == ["Track04.bgm"] and p.music_sel_elapsed == 7.0, "active row does not restart")
 	p.handle_logical_click(next)
 	check(mixer.starts == ["Track04.bgm", "Track05.bgm"] and p.music_sel_elapsed == 0.0, "active selection switches track")
@@ -302,12 +302,13 @@ func _real(dir: String) -> void:
 		check(false, "boot original")
 		p.free()
 		return
+	check(p.extra_ui_renderer.uses_authored_form("TMusicSelMenu"), "music uses original DFM")
 	p.system_data.set_global_flag(0x3C, true)
 	p.enter_title()
-	check(p.handle_logical_click(Vector2i(80, 147)) == "open_music", "title opens Music")
+	check(p.handle_logical_click(p.surface_renderer.title_rect("music").get_center()) == "open_music", "title opens Music")
 	_pointer(p, true)
-	p.handle_logical_click(HyOriginalLayout.MSEL_BTN_BACK_RECT.get_center())
-	var play := HyOriginalLayout.MSEL_BTN_PLAY_RECT.get_center()
+	p.handle_logical_click(p.extra_ui_renderer._music_action_rect("prev").get_center())
+	var play := p.extra_ui_renderer._music_action_rect("play").get_center()
 	var request := p._music_request
 	_mouse(p, play, true)
 	check(p._music_request == request and not p.music_sel_playing, "Play down must not request audio")
@@ -317,7 +318,7 @@ func _real(dir: String) -> void:
 	var a := p.audio_mgr
 	check(a.last_bgm_path.get_file() == "Track30.bgm" and a.bgm_player.playing, "start last row")
 	for mode in ["all", "one", "off"]:
-		var button := HyOriginalLayout.MSEL_BTN_ALLREP_RECT if mode == "all" else HyOriginalLayout.MSEL_BTN_ONEREP_RECT
+		var button := p.extra_ui_renderer._music_action_rect("repeat_all") if mode == "all" else p.extra_ui_renderer._music_action_rect("repeat_one")
 		p.handle_logical_click(button.get_center())
 		var before := p._music_request
 		check(a.bgm_player.stream is AudioStreamWAV and a.bgm_player.stream.loop_mode == AudioStreamWAV.LOOP_DISABLED, "one-shot source in " + mode)

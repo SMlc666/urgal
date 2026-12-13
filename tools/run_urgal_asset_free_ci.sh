@@ -34,6 +34,10 @@ for test in \
     tests/test_multi_engine_registry.gd \
     tests/test_gdext_hy_codec.gd \
     tests/kogado_hy/test_hy_generic_architecture.gd \
+    tests/kogado_hy/test_hy_component_tree.gd \
+    tests/kogado_hy/test_hy_extra_tree.gd \
+    tests/kogado_hy/test_hy_backlog_pointer.gd \
+    tests/test_hy_dfm_musicu.gd \
     tests/kogado_hy/test_hy_audio_routes.gd \
     tests/kogado_hy/test_hy_rain_audio.gd \
     tests/kogado_hy/test_hy_source_placement.gd \

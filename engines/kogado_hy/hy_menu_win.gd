@@ -22,89 +22,67 @@ var slide_tick := 0
 var hovered_id := ""
 var _hover_ticks := 0
 var _queued_action := ""
-var _pressed_id := ""
-var _rows: Array[Dictionary] = []
-var _parent_origin := Vector2i.ZERO
+const ComponentTree := preload("res://engines/kogado_hy/hy_component_tree.gd")
+var tree := ComponentTree.new()
+var _names: Array[String] = []
 var uses_authored_form := false
 
 
 func _init() -> void:
-	_set_fallback()
+	set_form({})
 
 
 func set_form(form: Dictionary) -> void:
-	_set_fallback()
-	if form.get("class", "") != "TSubWinUnit":
-		return
+	uses_authored_form = form.get("class") == "TSubWinUnit" and _bind(form)
+	if not uses_authored_form:
+		var children := [{"name": "MenuWin", "class": "THyRGBPanel", "props": {"SizeX": 640, "SizeY": 480}}]
+		for i in range(ACTIONS.size()):
+			children.append({"name": "MenuBtn%d" % (i + 1), "class": "THyRGBBtn", "props": {
+				"Parent": "MenuWin", "Tag": i, "OnClick": "MenuBtnClick",
+				"Text": "Menu%02d.png" % (i + 1), "SizeX": 180, "SizeY": 24,
+				"NumBlock": 5, "PatFocus": 3, "PatDisable": 1, "AnimeWait": 4,
+			}})
+		_bind({"children": children})
+
+
+func _bind(form: Dictionary) -> bool:
+	if not tree.build(form, "MenuWin", "SR/") or tree.node("MenuWin")["class"] != "THyRGBPanel":
+		return false
+	# 00430120 binds in Tag order, not Delphi stream order.
 	var by_tag := {}
-	var menu_props := {}
-	var found_menu := false
-	for child in form.get("children", []):
-		var props: Dictionary = child.get("props", {})
-		if child.get("class", "") == "THyRGBPanel" and child.get("name", "") == "MenuWin":
-			if found_menu:
-				return
-			found_menu = true
-			menu_props = props
-		elif child.get("class", "") == "THyRGBBtn" and props.get("Parent", "") == "MenuWin":
-			var tag := int(props.get("Tag", 0))
-			if tag < 0 or tag >= ACTIONS.size() or by_tag.has(tag) or props.get("OnClick", "") != "MenuBtnClick":
-				return
-			var row := _descriptor(tag, props)
-			if row.is_empty():
-				return
-			by_tag[tag] = row
-	if not found_menu or by_tag.size() != ACTIONS.size():
-		return
-	# Native constructor 00430120 wires the nine component fields in Tag
-	# order. The DFM's runtime Parent is authoritative, not designer Left/Top.
-	_rows.clear()
-	_parent_origin = Vector2i(int(menu_props.get("OffsetX", 0)), int(menu_props.get("OffsetY", 0)))
-	for i in range(ACTIONS.size()):
-		_rows.append(by_tag[i])
-	uses_authored_form = true
-
-
-func _set_fallback() -> void:
-	_rows.clear()
-	_parent_origin = Vector2i.ZERO
-	uses_authored_form = false
-	for i in range(ACTIONS.size()):
-		_rows.append(_descriptor(i, {
-			"Text": "Menu%02d.png" % (i + 1), "SizeX": 180, "SizeY": 24,
-			"NumBlock": 5, "PatFocus": 3, "PatDisable": 1, "AnimeWait": 4,
-		}))
-
-
-func _descriptor(tag: int, props: Dictionary) -> Dictionary:
-	var file := String(props.get("Text", ""))
-	var size := Vector2i(int(props.get("SizeX", 0)), int(props.get("SizeY", 0)))
-	var normal := int(props.get("PatNormal", 1))
-	var focus := int(props.get("PatFocus", 0))
-	var selected := int(props.get("PatSelected", 0))
-	var down := int(props.get("PatDown", 0))
-	var disabled := int(props.get("PatDisable", 0))
-	var blocks := int(props.get("NumBlock", 1))
-	if file.is_empty() or file.get_file() != file or file.contains("\\") or size.x <= 0 or size.y <= 0:
-		return {}
-	if normal < 1 or focus < 0 or selected < 0 or down < 0 or disabled < 0 \
-			or normal + focus + selected + down + disabled != blocks:
-		return {}
-	return {
-		"id": ACTIONS[tag], "tag": tag, "asset": "SR/" + file.get_basename(), "size": size,
-		"blocks": blocks, "normal_count": normal, "focus_count": focus,
-		"disabled_index": normal + focus + selected + down if disabled > 0 else 0,
-		"anim_wait": maxi(1, int(props.get("AnimeWait", 1))),
-		"ping_pong": props.get("AnimeType", "") == "batRoundtrip",
-		"visible": bool(props.get("Visible", true)),
-		"enabled": bool(props.get("Enabled", true)),
-		"mouse_control": bool(props.get("MouseControl", true)),
-	}
+	for id in tree.order:
+		var n := tree.node(id)
+		if n["class"] != "THyRGBBtn":
+			continue
+		var tag := int(n.props.get("Tag", 0))
+		if tag < 0 or tag >= ACTIONS.size() or by_tag.has(tag) or tree.event_name(id, "OnClick") != "MenuBtnClick":
+			return false
+		var total := int(n.props.get("PatNormal", 1))
+		if total < 1 or n.state.asset.is_empty() or not n.local.has_area():
+			return false
+		for key in ["PatFocus", "PatSelected", "PatDown", "PatDisable"]:
+			var count := int(n.props.get(key, 0))
+			if count < 0:
+				return false
+			total += count
+		if total != int(n.state.blocks):
+			return false
+		by_tag[tag] = id
+	if by_tag.size() != ACTIONS.size():
+		return false
+	_names.clear()
+	for tag in range(ACTIONS.size()):
+		_names.append(by_tag[tag])
+	return true
 
 
 func open(immediate: bool = false, runtime_disabled: int = NO_RUNTIME_RESTRICTIONS) -> void:
 	cancel_press()
 	_runtime_disabled = runtime_disabled
+	tree.set_state("MenuWin", {"visible": true})
+	for tag in range(_names.size()):
+		var id := _names[tag]
+		tree.set_state(id, {"enabled": bool(tree.node(id).props.get("Enabled", true)) and (_runtime_disabled & (1 << tag)) == 0})
 	phase = Phase.READY if immediate else Phase.OPENING
 	slide_tick = SLIDE_TICKS if immediate else 0
 	hovered_id = ""
@@ -117,19 +95,18 @@ func is_ready() -> bool:
 
 
 func cancel_press() -> void:
-	_pressed_id = ""
+	tree.cancel_press()
 
 
 func left_button(pos: Vector2i, pressed: bool) -> bool:
-	# MenuBtnClick is OnClick, not OnMouseDown. Both hits must refer
-	# to the same enabled row in the same ready menu.
-	if pressed:
-		if _pressed_id.is_empty():
-			_pressed_id = hit_test(pos)
+	if not is_ready():
 		return false
-	var captured := _pressed_id
-	cancel_press()
-	return not captured.is_empty() and captured == hit_test(pos) and begin_close(captured)
+	_sync()
+	if pressed:
+		tree.press(pos)
+		return false
+	var tag := _names.find(tree.release(pos))
+	return tag >= 0 and begin_close(ACTIONS[tag])
 
 
 func begin_close(action: String = "") -> bool:
@@ -181,18 +158,20 @@ func set_hovered(action: String) -> bool:
 	return true
 
 
-func _is_enabled(row: Dictionary) -> bool:
-	return bool(row["enabled"]) and (_runtime_disabled & (1 << int(row["tag"]))) == 0
-
-
 func get_focus_ids() -> PackedStringArray:
 	var ids := PackedStringArray()
-	if not is_ready():
-		return ids
-	for row in _rows:
-		if bool(row["visible"]) and _is_enabled(row):
-			ids.append(String(row["id"]))
+	if is_ready():
+		for tag in range(_names.size()):
+			if tree.visible(_names[tag]) and tree.enabled(_names[tag]):
+				ids.append(ACTIONS[tag])
 	return ids
+
+
+func _sync() -> void:
+	for tag in range(_names.size()):
+		var id := _names[tag]
+		tree.set_rect(id, _row_rect(tag, tree.rect(id).size))
+		tree.set_state(id, {"hovered": is_ready() and hovered_id == ACTIONS[tag], "ticks": _hover_ticks})
 
 
 func _row_rect(index: int, size: Vector2i) -> Rect2i:
@@ -204,37 +183,27 @@ func _row_rect(index: int, size: Vector2i) -> Rect2i:
 		x = -180 if slide_tick == 0 else maxi(-180, settled_x + mini(0, (slide_tick - 4 - index) * 100))
 	elif phase == Phase.CLOSING:
 		x = maxi(-180, settled_x + mini(0, (8 - slide_tick - index) * 100))
-	return Rect2i(_parent_origin + Vector2i(x, 100 + 32 * index), size)
+	return Rect2i(Vector2i(x, 100 + 32 * index), size)
 
 
-func _atlas_frame(row: Dictionary) -> int:
-	# Native THyRGBBtn::ChangeState / CallOnAnime: Pat* are counts;
-	# for SR Menu01..09 normal=0, focused=1..3, disabled=4.
-	if not _is_enabled(row):
-		return int(row["disabled_index"])
-	var count := int(row["focus_count"])
-	if is_ready() and hovered_id == row["id"] and count > 0:
-		var t := int(_hover_ticks / int(row["anim_wait"]))
-		var relative := t % count
-		if bool(row["ping_pong"]) and count > 1:
-			var period := 2 * (count - 1)
-			var position := t % period
-			relative = mini(position, period - position)
-		return int(row["normal_count"]) + relative
-	return 0
+func paint(dst: UrgalSurface, load_surface: Callable) -> void:
+	if phase != Phase.CLOSED:
+		_sync()
+		tree.paint(dst, load_surface)
 
 
 func get_paint_rows() -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
 	if phase == Phase.CLOSED:
 		return result
-	for i in range(_rows.size()):
-		var row := _rows[i]
-		if bool(row["visible"]):
+	_sync()
+	for tag in range(_names.size()):
+		var id := _names[tag]
+		if tree.visible(id):
+			var state: Dictionary = tree.node(id).state
 			result.append({
-				"id": row["id"], "asset": row["asset"], "blocks": row["blocks"],
-				"rect": _row_rect(i, row["size"]), "frame": _atlas_frame(row),
-				"interactive": _is_enabled(row) and bool(row["mouse_control"]),
+				"id": ACTIONS[tag], "asset": state.asset, "blocks": state.blocks,
+				"rect": tree.rect(id), "frame": tree.frame(id), "interactive": tree.interactive(id),
 			})
 	return result
 
@@ -242,8 +211,6 @@ func get_paint_rows() -> Array[Dictionary]:
 func hit_test(pos: Vector2i) -> String:
 	if not is_ready() or pos.x < 0 or pos.y < 0:
 		return ""
-	for row in get_paint_rows():
-		var rect: Rect2i = row["rect"]
-		if bool(row["interactive"]) and rect.has_point(pos):
-			return String(row["id"])
-	return ""
+	_sync()
+	var tag := _names.find(tree.hit_test(pos))
+	return ACTIONS[tag] if tag >= 0 else ""
