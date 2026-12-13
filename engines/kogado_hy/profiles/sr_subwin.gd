@@ -296,8 +296,39 @@ static func novel_cell_layout(message: String, visible_chars: int = -1) -> Dicti
 	return {"visible": "\n".join(visible), "cursor": cursor, "rows": authored}
 
 
+func _manual_strip(dst: UrgalSurface, id: String, source_y: int, y: int, height: int,
+		alpha: int) -> void:
+	if height <= 0 or alpha <= 0:
+		return
+	var node := tree.node(id)
+	var art: UrgalSurface = _load.call(node.state.asset)
+	if art == null or not art.is_valid():
+		return
+	var bounds := tree.rect(id)
+	var width := mini(art.get_width(), bounds.size.x)
+	dst.blit_alpha(art, Rect2i(0, source_y, width, height), bounds.position + Vector2i(0, y), alpha)
+
+
+func _draw_manual_mes(dst: UrgalSurface, concealed: int, alpha: int) -> void:
+	# 4317CC keeps the center crop of the background art in place.
+	# 43198C moves the top and bottom outside frame edges inward instead.
+	var bg_height := tree.rect("MesBack").size.y
+	var cut := int((bg_height >> 1) * clampi(concealed, 0, 5) / 5)
+	if concealed >= 5:
+		return
+	_manual_strip(dst, "MesBack", cut, cut, bg_height - 2 * cut, alpha)
+	var height := tree.rect("MesFrame").size.y
+	var middle := height >> 1
+	_manual_strip(dst, "MesFrame", 0, cut, middle - cut, 255)
+	_manual_strip(dst, "MesFrame", middle + cut, middle, height - middle - cut, 255)
+
+
 func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 	_activate(state)
+	var manual := int(state.get("manual_mes_cut", -1))
+	if manual >= 0:
+		_draw_manual_mes(dst, manual, clampi(int(state.get("mes_alpha", 191)), 0, 255))
+		return
 	var novel := tree.visible("NovelWin")
 	if novel:
 		var area := tree.rect("NovelWin").intersection(Rect2i(Vector2i.ZERO, dst.image.get_size()))

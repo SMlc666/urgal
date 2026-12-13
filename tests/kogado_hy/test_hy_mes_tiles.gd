@@ -181,13 +181,18 @@ func _gestures(p: KogadoHyMainPlayer) -> void:
 	_button(p, auto, false)
 	_button(p, auto, false)
 	check(p.avg_auto_mode and not p.avg_skip_mode, "paired release toggles Auto once")
+	vm.waiting_click = true
 	_button(p, hide, true)
 	check(p.avg_mes_visible, "MesLook waits for release")
 	_button(p, hide, false)
 	check(not p.avg_mes_visible, "MesLook hides on matching release")
+	for i in 6:
+		p._process(1.0 / 30.0)
 	_button(p, text, true)
 	check(p.avg_mes_visible and p.avg_visible_chars == 0, "raw restore does not advance")
 	_button(p, text, false)
+	for i in 6:
+		p._process(1.0 / 30.0)
 	_button(p, text, true)
 	check(p.avg_visible_chars == vm.message_buffer.length(), "ordinary text advances on down")
 	_button(p, text, false)
