@@ -223,6 +223,7 @@ func boot_game(sr_dir: String) -> Error:
 	var err := engine.boot(sr_dir)
 	if err != OK:
 		return err
+	surface_renderer.reset_stage_actor_assets()
 	surface_renderer.blend_codec = engine.codec
 	surface_renderer.set_title_form(engine.get_dfm_form("TTitleMenu"))
 	var subwin := engine.get_dfm_form("TSubWinUnit")
@@ -514,6 +515,7 @@ func _activate_scene(script_file: String, recovered_history := PackedStringArray
 	avg_transition_elapsed = avg_transition_duration
 	surface_renderer.set_transition_progress(1.0)
 	surface_renderer.reset_calendar()
+	surface_renderer.stage_actors.reset()
 	_last_committed_stage_state = {"bg_id": -2, "chars": [-1, -1, -1]}
 	avg_dirty = true
 	_step_vm_until_pause(256)
@@ -966,6 +968,11 @@ func _process(delta: float) -> void:
 		if surface_renderer.advance_wait(engine.vm.novel_mode, delta):
 			avg_dirty = true
 
+	# TStageUnit updates during an ordinary AVG click wait. Keep this after
+	# the menu/AppState guards but before presenting the current stage.
+	if surface_renderer.stage_actors.advance(delta, config_state.effect_mode == 0):
+		avg_dirty = true
+
 	var draw_stage_terminal := false
 	if surface_renderer.is_transition_active():
 		avg_transition_elapsed += delta
@@ -1303,6 +1310,11 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 		surface_renderer.request_calendar(cmd, args[0], args[1], build_avg_render_state())
 	elif cmd in ["CHARA_COMMIT", "CHARA_SHIFT"] and args.size() >= 2:
 		_last_committed_stage_state["chars"] = args[1].duplicate()
+		var move_mode := 0
+		if cmd == "CHARA_SHIFT" and not _skip_unprotected():
+			# 426DCC right shift uses native mode 2; 426E30 left is 1.
+			move_mode = 2 if int(args[0]) > 0 else 1
+		surface_renderer.commit_stage_actors(args[1], move_mode)
 	elif cmd == "STAGE_DRAW" and args.size() >= 3:
 		var next_bg := int(args[0])
 		var next_chars: Array = args[1]
@@ -1328,6 +1340,12 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 			surface_renderer.snapshot_stage_for_effect(_last_committed_stage_state, effect)
 			avg_transition_elapsed = 0.0
 			avg_transition_duration = LEGACY_WIPE_DURATION
+		# Snapshot the outgoing actor's current overlays above, then bind the
+		# incoming ids; rendering an old stage must never inherit new clocks.
+		# 436C4C commits the full stage first on unprotected skip.
+		# Do not treat pre-commit records as actors in that new bank.
+		var move_mode := int(args[3]) if args.size() > 3 and not skip else 0
+		surface_renderer.commit_stage_actors(next_chars, move_mode)
 		_last_committed_stage_state = {"bg_id": next_bg, "chars": next_chars.duplicate()}
 		_last_committed_stage_state.merge(variant)
 		# 429F95..429FB6: only the 128 resolved CG slots affect SRSys.
@@ -1942,6 +1960,8 @@ func load_slot(slot_idx: int) -> bool:
 	avg_transition_elapsed = avg_transition_duration
 	surface_renderer.set_transition_progress(1.0)
 	surface_renderer.reset_calendar()
+	surface_renderer.stage_actors.reset()
+	surface_renderer.commit_stage_actors(vm.active_chars)
 	_last_committed_stage_state = {"bg_id": vm.active_bg, "chars": vm.active_chars.duplicate()}
 	_last_committed_stage_state.merge(HySurfaceRenderer.stage_variant(vm.active_bg, vm.time_hour, vm.place_id))
 	avg_dirty = true
