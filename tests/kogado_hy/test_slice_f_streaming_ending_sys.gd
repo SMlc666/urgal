@@ -3,7 +3,7 @@ extends SceneTree
 ## Release-Readiness Polish Suite (Full-Track Audio + Opening/Ending + SRSys.sav):
 ## 1. Full-Track Audio Decode & LRU Cache (BGM/Track01.bgm > 60s, Song/SR01/song.adp > 100s)
 ## 2. Opening Splash (SROP.mpg detection + original SR/Cap_Logo pure-pixel fade + skip)
-## 3. TEndingUnit (original SR/ED_Credit01..18 + SR/ED_Logo + full Track31.bgm without granting a route)
+## 3. TEndingUnit (original SR/ED_Credit01..18 + SR/ED_Logo + full Track26.bgm without granting a route)
 ## 4. SRSys.sav Global Persistence (Event CG auto-unlock, Good/Bad End counts, Read-Text Intervals)
 
 func _count_non_black(img: Image) -> int:
@@ -65,20 +65,41 @@ func _run() -> void:
 	assert(player.app_state == KogadoHyMainPlayer.AppState.TITLE, "Opening skip must return to TITLE")
 	print("[PASS] 2. Opening SROP.mpg detection & SR/Cap_Logo pure-pixel fade verified (lit=%d)" % op_lit)
 
-	# 3. TEndingUnit (SR/ED_Credit01..18 + SR/ED_Logo + full Track31.bgm)
+	# 3. TEndingUnit (SR/ED_Credit01..18 + SR/ED_Logo + full Track26.bgm)
 	var before_credits := player.system_data.sys_global_flags.duplicate()
-	player.start_ending(0, 31)
+	player.start_ending(0)
 	assert(player.app_state == KogadoHyMainPlayer.AppState.ENDING, "Expected ENDING state")
 	var ed_dur := player.ending_duration
-	assert(ed_dur > 30.0, "Ending duration should match Track31.bgm (>30s), got %.1fs" % ed_dur)
-	# Slide 0 mid-hold (ED_Credit01)
-	player.ending_elapsed = (ed_dur / 19.0) * 0.5
-	player._render_current_state()
+	assert(ed_dur > 30.0, "Ending duration should match Track26.bgm (>30s), got %.1fs" % ed_dur)
+	# Advance the player clock through the variant-0 prelude and into
+	# the first credit, rather than estimating scroll from audio duration.
+	var timeline := player.extra_ui_renderer.ending_timeline
+	player._process((2280 + 316) / 30.0)
+	assert(timeline.get_active_credit_pages().page0 == 0, "ED_Credit01 must be the top strip")
 	var ed_credit_lit := _count_non_black(player.framebuffer.surface.image)
 	assert(ed_credit_lit > 20, "ED_Credit01 must render visible credit pixels")
-	# Final slide mid-hold (ED_Logo)
-	player.ending_elapsed = (ed_dur / 19.0) * 18.5
-	player._render_current_state()
+	var previous_tick := 316
+	for page in range(1, 18):
+		var next_tick := ceili(6000.0 * (page + 1) / 19.0)
+		player._process((next_tick - previous_tick) / 30.0)
+		previous_tick = next_tick
+		assert(timeline.get_active_credit_pages().page0 == page, "wrong credit strip")
+		var mask := player.surface_renderer.load_surface("SR/ED_Credit%02d" % (page + 1))
+		assert(mask != null and mask.is_valid(), "missing credit strip")
+		var drawn := false
+		var src_y := int(timeline.get_active_credit_pages().sub_y)
+		for y in range(src_y, 480, 4):
+			for x in range(0, 640, 4):
+				if mask.image.get_pixel(x,y).r < 0.99:
+					continue
+				assert(player.framebuffer.surface.image.get_pixel(x,y-src_y).r > 0.98, "credit mask did not draw")
+				drawn = true
+				break
+			if drawn:
+				break
+		assert(drawn, "no credit glyph in strip")
+	player._process((6000 - previous_tick) / 30.0)
+	assert(timeline.get_active_credit_pages().page0 == 18 and timeline.get_scroll_y() == 9120, "ED_Logo must fill the screen")
 	var ed_logo_lit := _count_non_black(player.framebuffer.surface.image)
 	assert(ed_logo_lit > 20, "ED_Logo must render visible logo pixels")
 	assert(player.get_child_count() == 3, "Ending must use ZERO Godot Control widgets")

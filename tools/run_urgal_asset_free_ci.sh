@@ -54,6 +54,7 @@ for test in \
     tests/kogado_hy/test_hy_config_auto_delay.gd \
     tests/kogado_hy/test_hy_config_drag.gd \
     tests/kogado_hy/test_hy_song_select_pointer.gd \
+    tests/kogado_hy/test_hy_media_resume.gd \
     tests/kogado_hy/test_hy_srsys_flags.gd \
     tests/kogado_hy/test_hy_album_unlocks.gd \
     tests/kogado_hy/test_hy_dispatch_override.gd \

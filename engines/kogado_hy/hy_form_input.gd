@@ -647,9 +647,12 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 				return "menu_" + action
 		return ""
 	if player.app_state == AppState.OPENING:
-		player.enter_title()
+		player.finish_opening()
 		return "opening_skip"
 	if player.app_state == AppState.ENDING:
+		# Only a mouse button press dismisses the ending, not wheel input.
+		if button not in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
+			return ""
 		player.finish_ending()
 		return "ending_skip"
 	if player.app_state == AppState.TITLE:
@@ -795,7 +798,7 @@ func _handle_key(keycode: int) -> void:
 			commands.try_open_map_menu()
 		return
 	if player.app_state == AppState.OPENING:
-		player.enter_title()
+		player.finish_opening()
 		return
 	if player.app_state == AppState.ENDING:
 		if keycode == KEY_ESCAPE or keycode == KEY_ENTER or keycode == KEY_SPACE:

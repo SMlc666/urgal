@@ -57,6 +57,8 @@ var waiting_click: bool = false
 var dispatch_override: bool = false # SR10 +13E5, set by 4A until 49
 var revealing_text: bool = false # 4359B8 state 5; completion does not need input
 var waiting_choice: bool = false
+enum Media { NONE, OPENING, ENDING }
+var waiting_media := Media.NONE
 var waiting_rhythm: bool = false
 var waiting_map: bool = false
 var pending_song_id: int = -1
@@ -193,6 +195,7 @@ func reset_execution(func_index: int = 0) -> void:
 	dispatch_override = false
 	revealing_text = false
 	waiting_choice = false
+	waiting_media = Media.NONE
 	waiting_rhythm = false
 	waiting_map = false
 	pending_song_id = -1
@@ -548,7 +551,7 @@ func _set_weather(value: int) -> void:
 
 
 func step() -> bool:
-	if halted or revealing_text or waiting_click or waiting_choice or waiting_rhythm or wait_timer_ms > 0 or pc < 0 or pc + 2 > code.size():
+	if halted or waiting_media != Media.NONE or revealing_text or waiting_click or waiting_choice or waiting_rhythm or wait_timer_ms > 0 or pc < 0 or pc + 2 > code.size():
 		return false
 
 	visibility_yield = false
@@ -895,13 +898,21 @@ func step() -> bool:
 			event_log.append({"op": "CHOICE", "choices": list})
 			choice_presented.emit(list)
 		# Extended HyScript Opcodes (exact vm_opcodes.c 0x79..0x98)
+		# Resolve the actual media operation rather
+		# than guessing the media type from the number of operands.
 		0x79:
-			event_log.append({"op": "ENDING"})
-			ending_triggered.emit(0)
+			waiting_media = Media.OPENING
+			event_log.append({"op": "MOVIE", "id": 0})
+			movie_triggered.emit(0)
 		0x7A:
-			var mid := _pop()
-			event_log.append({"op": "MOVIE", "id": mid})
-			movie_triggered.emit(mid)
+			var variant := _pop() if not stack.is_empty() else -1
+			if variant < 0 or variant >= 4:
+				halted = true
+				vm_halted.emit("INVALID_ENDING_VARIANT")
+				return true
+			waiting_media = Media.ENDING
+			event_log.append({"op": "ENDING", "id": variant})
+			ending_triggered.emit(variant)
 		0x7B:
 			event_log.append({"op": "RETURN_TO_TITLE"})
 			title_return_requested.emit()
@@ -993,6 +1004,11 @@ func step() -> bool:
 func run_steps(max_steps: int = 500, auto_click: bool = true, auto_choice: bool = true) -> int:
 	var ran := 0
 	while ran < max_steps and not halted:
+		if waiting_media != Media.NONE:
+			# Only an unhosted analysis VM can fast-forward a media call.
+			if not auto_click or movie_triggered.has_connections() or ending_triggered.has_connections():
+				break
+			waiting_media = Media.NONE
 		if wait_timer_ms > 0:
 			if auto_click:
 				wait_timer_ms = 0
