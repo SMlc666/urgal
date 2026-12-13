@@ -50,6 +50,15 @@ class MatrixTests(unittest.TestCase):
         self.assertEqual(report["unselected"], list(matrix.CASES[1:]))
         replay.compare.assert_called_once_with("option_wipe")
 
+    def test_prepared_backlog_without_independent_reference_is_not_run(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for role in matrix.ROLES:
+                (root / "backlog_prepared" / role).mkdir(parents=True)
+            report = matrix.summarize(matrix.Replays(root, None), {"backlog_prepared"})
+            self.assertEqual(report["cases"]["backlog_prepared"]["status"], "NOT_RUN")
+            self.assertEqual(report["cases"]["backlog_prepared"]["history_generation"], "NOT_RUN")
+
     def test_failure_does_not_hide_blocked_or_not_run(self):
         replay = Mock()
         replay.compare.side_effect = ({"status": "FAIL"}, OSError("private path"),

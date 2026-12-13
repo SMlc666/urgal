@@ -5,6 +5,7 @@ import subprocess
 import wave
 from pathlib import Path
 
+import backlog_pair
 import cold_load_pair
 import modal_pair
 import opening_pair
@@ -13,7 +14,7 @@ import rhythm_pair
 from option_pair import ROLES, private, read_image
 
 CASES = (
-    "option_wipe", "load_clean", "load_seeded", "album", "cold_load",
+    "option_wipe", "load_clean", "load_seeded", "album", "cold_load", "backlog_prepared",
     "opening_timing", "escape_overlay", "rhythm_visual", "rhythm_audio",
 )
 OUTCOMES = ("PASS", "FAIL", "NOT_RUN", "ENVIRONMENT_BLOCKED")
@@ -38,6 +39,13 @@ class Replays:
             path = self.inside(self.root / "modal" / case)
         else:
             path = self.inside(self.root / ("opening" if case in ("opening_timing", "escape_overlay") else case))
+        if case == "backlog_prepared":
+            for role in ROLES:
+                self.inside(path / role)
+            ref_dir = self.inside(self.refs / "backlog")
+            for name in backlog_pair.STAGES:
+                self.inside(ref_dir / (name + ".png"))
+            return backlog_pair.compare_prepared(path, ref_dir)
         for role in ROLES:
             if not self.inside(path / role).is_dir():
                 return dict(status="NOT_RUN", side=role)
@@ -59,7 +67,10 @@ class Replays:
             for role in ROLES:
                 for trial in rhythm_pair.TRIALS:
                     self.inside(path / role / trial)
-            report = rhythm_pair.compare(path, rhythm_pair.Profile(self.inside(self.refs / "rhythm"), visual))
+            ref_dir = self.inside(self.refs / "rhythm")
+            for name in ("key.txt", "sr01.wav", *(("l-x.txt",) if visual else ())):
+                self.inside(ref_dir / name)
+            report = rhythm_pair.compare(path, rhythm_pair.Profile(ref_dir, visual))
             trials = {role: {trial: value.get("visual" if visual else "status", "NOT_RUN")
                              for trial, value in child.items()} for role, child in report["trials"].items()}
             return dict(status=report["visual_pair" if visual else "status"], trials=trials)
@@ -94,7 +105,7 @@ def summarize(replay, selected):
                 report["status"], report["status"])
             if report["status"] not in OUTCOMES:
                 report = dict(status="ENVIRONMENT_BLOCKED", first="invalid_verdict")
-        except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError, ImportError,
+        except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError, ImportError, RuntimeError,
                 RecursionError, EOFError, wave.Error, subprocess.SubprocessError) as exc:
             report = dict(status="ENVIRONMENT_BLOCKED", first=modal_pair.reason(exc))
         cases[case] = report

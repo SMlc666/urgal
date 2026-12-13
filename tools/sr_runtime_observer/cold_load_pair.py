@@ -4,14 +4,12 @@ import argparse
 import json
 from pathlib import Path
 import re
-import secrets
 import subprocess
-import time
 
 from PIL import ImageChops, ImageStat
 
 import modal_pair
-import port_preflight
+import gesture_pair
 from option_pair import ROLES, Window, digest, distance, grid, private, read_image, require
 from vm.save_view import MAX_NATIVE, inspect_slot
 
@@ -101,143 +99,34 @@ class References:
         require(all(abs(a - b) <= 2 for a, b in zip(dialogue(im), expected)), "wrong_lines")
 
 
+PROTOCOL = gesture_pair.Protocol("cold_load", ROUTE, ("open", "load", "confirm"), ("begin", "open"))
+
+
 def capture(host, role, refs, slot, out, project=None):
-    ready = port_preflight.check(project) if role == "port" else None
-    check_profile(slot, refs.slot_hash)
-    out = private(out)
-    out.mkdir(mode=0o700, exist_ok=False)
-    doc = dict(version=1, role=role, route="cold_load", run=secrets.token_hex(12),
-               driver=host.driver, references=refs.ids, slot=refs.slot_hash,
-               preflight=ready, events=[], complete=False)
-    start = time.monotonic_ns()
-    held = False
-
-    def record(image):
-        key = digest(image.tobytes())
-        doc["events"].append(dict(ns=time.monotonic_ns() - start, sha256=key))
-        path = out / (key + ".png")
-        if not path.exists():
-            with path.open("xb") as stream:
-                image.save(stream, format="PNG", compress_level=1)
-            path.chmod(0o400)
-
-    try:
-        for action, op, xy, stage in ROUTE:
-            host.check()
-            if op == "click":
-                host.click(xy)
-            elif op in ("down", "move"):
-                host.command("mousemove", *map(str, xy))
-                host.check()
-                if op == "down":
-                    held = True
-                    host.command("mousedown", "1")
-            elif op == "up":
-                host.command("mouseup", "1")
-                held = False
-            doc["events"].append(dict(action=action, op=op, xy=list(xy), ns=time.monotonic_ns() - start))
-            for n in range(2):
-                time.sleep(.40)
-                # Transitions may take time. Never wait out a premature input,
-                # a cancellation failure, a stale release, or an unstable wait.
-                poll = n == 0 and action in ("open", "load", "confirm")
-                deadline = time.monotonic() + 8
-                while True:
-                    host.check()
-                    im = host.grab().convert("RGB")
-                    try:
-                        refs.observe(im, stage)
-                    except ValueError:
-                        if poll and time.monotonic() < deadline:
-                            time.sleep(.10)
-                            continue
-                        record(im)
-                        raise
-                    record(im)
-                    break
-        check_profile(slot, refs.slot_hash)
-        doc["complete"] = True
-    finally:
-        try:
-            if held:
-                host.command("mouseup", "1")
-        finally:
-            path = out / "manifest.json"
-            with path.open("x") as f:
-                json.dump(doc, f)
-            path.chmod(0o400)
-
-
-class Divergence(ValueError):
-    pass
+    gesture_pair.capture(PROTOCOL, host, role, refs, out, project,
+                         lambda: check_profile(slot, refs.slot_hash))
 
 
 def inspect(src, role, refs):
-    src = private(src)
-    path = src / "manifest.json"
-    require(not path.is_symlink() and path.stat().st_size <= 32768, "bad_manifest")
-    doc = json.loads(path.read_bytes())
-    require(doc["version"] == 1 and doc["driver"] == "x11" and doc["role"] == role
-            and doc["route"] == "cold_load" and doc["references"] == refs.ids
-            and doc["slot"] == refs.slot_hash and re.fullmatch("[a-f0-9]{24}", doc["run"]),
-            "wrong_run")
-    if role == "port":
-        require(doc["preflight"] == {"cp932": port_preflight.CP932, "fontconfig_ja": True},
-                "unverified_environment")
-    rows = doc["events"]
-    require(isinstance(rows, list) and len(rows) <= 3 * len(ROUTE), "bad_events")
-    last = -1
-    pages = []
     held_line = None
-    for i, (action, op, xy, stage) in enumerate(ROUTE):
-        event = rows[3 * i]
-        ns = event["ns"]
-        require(type(ns) is int and ns > last and event == dict(action=action, op=op, xy=list(xy), ns=ns),
-                "wrong_input")
-        last = ns
-        for n in (1, 2):
-            row = rows[3 * i + n]
-            key, ns = row["sha256"], row["ns"]
-            require(set(row) == {"ns", "sha256"} and type(ns) is int and
-                    modal_pair.HOLD_NS <= ns - last <= 10_000_000_000 and
-                    re.fullmatch("[a-f0-9]{64}", key), "bad_sample")
-            last = ns
-            image = read_image(src / (key + ".png"))
-            require(digest(image.tobytes()) == key, "frame_changed")
-            try:
-                refs.observe(image, stage)
-            except ValueError as exc:
-                if action in ("begin", "open"):
-                    raise
-                raise Divergence(action + "." + str(exc)) from exc
-            if stage == "following":
-                # Within ONE process the text should not change when we
-                # release. Mask the cursor; ignore the animated wait icon.
-                ink = image.crop((60, 332, 568, 428)).convert("L").point(lambda v: 255 if v >= 190 else 0)
-                ink.paste(0, (160, 12, 214, 88))
-                if held_line is None:
-                    held_line = ink
-                elif ImageChops.difference(ink, held_line).histogram()[255] > 64:
-                    raise Divergence(action + ".line_changed")
-            pages.append((action, grid(image)))
-    require(doc["complete"] is True, "incomplete")
-    return doc["run"], pages
+
+    def stable(action, stage, image):
+        nonlocal held_line
+        if stage == "following":
+            # Within ONE process the text should not change when we
+            # release. Mask the cursor; ignore the animated wait icon.
+            ink = image.crop((60, 332, 568, 428)).convert("L").point(lambda v: 255 if v >= 190 else 0)
+            ink.paste(0, (160, 12, 214, 88))
+            if held_line is None:
+                held_line = ink
+            elif ImageChops.difference(ink, held_line).histogram()[255] > 64:
+                raise gesture_pair.Divergence(action + ".line_changed")
+
+    return gesture_pair.inspect(PROTOCOL, src, role, refs, stable)
 
 
 def compare(root, refs):
-    runs = []
-    for role in ROLES:
-        path = root / role
-        if not path.exists():
-            return dict(status="NOT_RUN", side=role)
-        try:
-            runs.append(inspect(path, role, refs))
-        except Divergence as exc:
-            return dict(status="FAIL" if role == "port" else "ENVIRONMENT_BLOCKED",
-                        side=role, first=str(exc))
-        except (ValueError, OSError, KeyError, IndexError, TypeError, RecursionError) as exc:
-            return dict(status="ENVIRONMENT_BLOCKED", side=role, first=modal_pair.reason(exc))
-    return modal_pair.paired(*runs)
+    return gesture_pair.compare(root, refs, inspect)
 
 
 def main():

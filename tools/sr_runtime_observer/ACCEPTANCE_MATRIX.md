@@ -17,6 +17,7 @@ folder layout is:
 | `option_wipe` | `option_wipe/{original,port}` | `title.png`, `config.png` |
 | `load_clean`, `load_seeded`, `album` | `modal/<case>/{original,port}` | `title.png` |
 | `cold_load` | `cold_load/{original,port}` | `title.png`, `loaded.png`, `following.png`, `fixture.sav` |
+| `backlog_prepared` | `backlog_prepared/{original,port}` | `backlog/` per [BACKLOG.md](BACKLOG.md) |
 | `opening_timing`, `escape_overlay` | `opening/{original,port}`; include both Esc manifests for the latter | `title.png`, `pause.png` |
 | `rhythm_visual`, `rhythm_audio` | `<case>/{original,port}/{hit,control}`; use `--visual-l` only for the visual captures | `rhythm/` as documented in [RHYTHM_PAIR.md](RHYTHM_PAIR.md) |
 
@@ -31,5 +32,6 @@ fails. Missing captures never make a full pass.
 Passing this roster covers only the listed witnesses. For example,
 `option_wipe` does not establish exact input readiness; `escape_overlay`
 does not establish key-to-display latency; and a visual rhythm hit cannot
-substitute for audio-aligned input. Never publish captures, slot files,
+substitute for audio-aligned input. Backlog interaction on a prepared screen
+does not establish history generation and reports that separately. Never publish captures, slot files,
 audio or private reference directories.

@@ -54,8 +54,8 @@ class ColdTests(unittest.TestCase):
     def record(self, role, host=None):
         host = host or Host()
         project = Path(__file__).resolve().parents[2]
-        with patch.object(pair.time, "sleep"), patch.object(
-                pair.time, "monotonic_ns", side_effect=count(0, 400_000_000)), patch(
+        with patch.object(pair.gesture_pair.time, "sleep"), patch.object(
+                pair.gesture_pair.time, "monotonic_ns", side_effect=count(0, 400_000_000)), patch(
                 "port_preflight.subprocess.check_output", return_value="en|ja"):
             pair.capture(host, role, self.refs, self.slot, self.root / role, project)
         return host

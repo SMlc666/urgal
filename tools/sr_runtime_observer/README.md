@@ -248,3 +248,7 @@ letter or a time regression. The check does not prove which glyphs Godot drew.
 
 [Cold LOAD and one confirmation](COLD_LOAD.md) is a separate opt-in route for
 a known private kind-1 slot. The title modal checks alone never activate LOAD.
+
+[Backlog interaction](BACKLOG.md) checks the captured drag, delayed close
+release, one confirmation and reopened page from independently prepared
+matching waits. It does not verify how either client generated that history.
