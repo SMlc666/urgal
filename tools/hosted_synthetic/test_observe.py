@@ -351,6 +351,117 @@ class FixtureInputEvidenceTests(unittest.TestCase):
             clean.assert_called_once_with(proc)
 
 
+class Win32ReceiverGateTests(unittest.TestCase):
+    @staticmethod
+    def write_ack(gate, generation, stage, mask, nonce=None):
+        want = (gate.nonces[stage] if nonce is None else nonce).decode("ascii")
+        os.write(gate.ack.fd, f"{generation}:{stage}:{want}:{mask}\n".encode())
+
+    def test_own_fresh_challenge_requires_paint_and_all_three_native_ownership_bits(self):
+        with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32") as gate:
+            tick = 0.0
+
+            def step(delay):
+                nonlocal tick
+                tick += delay
+                if tick < .03:
+                    self.write_ack(gate, 1, 0, 14)  # No paint yet, never sufficient.
+                else:
+                    self.write_ack(gate, 2, 0, 15)
+
+            with patch.object(obs, "leader_running", return_value=True), \
+                    patch.object(obs.time, "monotonic", side_effect=lambda: tick), \
+                    patch.object(obs.time, "sleep", side_effect=step):
+                witness = gate.ready(Mock(), 0)
+                self.assertEqual(witness[0], (2, 0, 15))
+                self.assertEqual(os.pread(gate.request.fd, 35, 0), b"0:" + gate.nonces[0] + b"\n")
+                gate.confirm(witness)
+                tick += obs.WIN32_GATE_MAX_AGE + .1
+                with self.assertRaisesRegex(RuntimeError, "changed or expired"):
+                    gate.confirm(witness)
+                self.write_ack(gate, 3, 0, 13)
+                with self.assertRaisesRegex(RuntimeError, "changed or expired"):
+                    gate.confirm(witness)
+
+    def test_raw_focus_alone_grants_neither_native_focus_nor_paint(self):
+        for mask, reason in ((13, "focus=0"), (14, "painted=0"), (7, "foreground=0")):
+            with self.subTest(mask=mask), tempfile.TemporaryDirectory() as run, \
+                    obs.win32_gate(run, "win32-omit") as gate:
+                tick = 0.0
+
+                def step(delay):
+                    nonlocal tick
+                    if tick == 0:
+                        self.write_ack(gate, 1, 0, mask)
+                    tick += delay
+
+                with patch.object(obs, "leader_running", return_value=True), \
+                        patch.object(obs.time, "monotonic", side_effect=lambda: tick), \
+                        patch.object(obs.time, "sleep", side_effect=step):
+                    with self.assertRaisesRegex(RuntimeError, reason):
+                        gate.ready(Mock(), 0, seconds=.06)
+
+    def test_wrong_nonce_stage_or_duplicate_generation_is_never_a_gate(self):
+        variants = (
+            ((1, 0, 15, b"a"*32), "owned challenge"),
+            ((1, 1, 15, b"a"*32), "owned challenge"),
+            ((1, 0, 15, None), "generation"),
+            ((2, 0, 15, None), "duplicate Win32 receiver stage"),
+        )
+        for entry, reason in variants:
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as run, \
+                    obs.win32_gate(run, "win32") as gate:
+                self.assertEqual(gate.arm(0), 0)
+                if entry[-1] is None:
+                    self.write_ack(gate, 1, 0, 15)
+                self.write_ack(gate, *entry)
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    gate.responses()
+        with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32") as gate:
+            gate.arm(0)
+            with self.assertRaisesRegex(RuntimeError, "duplicate"):
+                gate.arm(0)
+            gate.request.path.unlink()
+            gate.request.path.write_bytes(b"")
+            with self.assertRaisesRegex(RuntimeError, "owned inode"):
+                gate.arm(1)
+
+    def test_collect_reproves_raw_focus_after_gate_and_sends_at_most_one(self):
+        for change, sent in (("unowned", 0), ("not-ready", 0), ("owner-changed", 0), ("valid", 1)):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as run:
+                gate = Mock()
+                owner = [43, 43, 43, 43]
+                if change == "unowned":
+                    owner[0] = RuntimeError("unowned X receiver")
+                if change == "not-ready":
+                    gate.ready.side_effect = RuntimeError("synthetic Native focus missing")
+                if change == "owner-changed":
+                    owner[-1] = 44
+
+                def capture(*args):
+                    if args[3] == obs.EXPECTED[0]:
+                        return obs.EXPECTED[0]
+                    raise RuntimeError("no frame; never resend")
+
+                with patch.object(obs, "win32_gate", return_value=contextlib.nullcontext(gate)), \
+                        patch.object(obs, "receiver", side_effect=owner) as find_owner, \
+                        patch.object(obs.subprocess, "Popen"), patch.object(obs, "terminate"), \
+                        patch.object(obs, "window", return_value="123"), \
+                        patch.object(obs, "frame", side_effect=capture), \
+                        patch.object(obs, "command", return_value=subprocess.CompletedProcess([], 0)) as send:
+                    gate.environment.return_value = {}
+                    with self.assertRaises(RuntimeError):
+                        obs.collect(["fixture"], "title", "probe", obs.EXPECTED[:2], 0, run, 24, "win32-omit")
+                    argv = [call.args[0] for call in send.call_args_list]
+                    self.assertEqual(argv.count(["xdotool", "key", "F8"]), sent)
+                    self.assertEqual(find_owner.call_args_list[0].kwargs, {"require_focus": False})
+                    if change == "unowned":
+                        self.assertEqual(argv, [])
+                    if change == "valid":
+                        gate.ready.assert_called_once()
+                        gate.confirm.assert_called_once()
+
+
 class FixtureTitleTests(unittest.TestCase):
     def test_pinned_debug_title_uses_exact_escaped_parentheses(self):
         title = obs.GODOT_X11_TITLE

@@ -14,6 +14,16 @@ success and failure. Only the locally spawned Xvfb child is signaled; unexpected
 socket or PID-lock remnants are errors and are not removed. Cleanup failures
 never replace the original comparison error or publish a success result.
 
+Before each single XTEST F8, the Win32 fixture must answer a fresh per-phase
+nonce via its own low-priority message-queue timer. The receipt identifies its
+generation and four bits: completed EndPaint, GetFocus, GetActiveWindow and
+GetForegroundWindow match the fixture. The observer verifies the owned raw X
+window before focusing it and both before and after the three-second readiness
+gate; stale, wrong or withdrawn receipts and mismatched raw focus cannot send
+a key. This does not activate the Win32 window or repair a missing key. Key
+receipt and captured pixels remain independently checked. This witness is for
+the authored fixture only, not unknown controls in the original game.
+
 The Win32 fixture and the actual Godot 4.7 Hy supervisor use separate processes
 and independent clocks. Each explicit checkpoint uses a single XTEST F8 down/up on the observed
 fixture's verified raw X focus, tied to its fresh Linux session and process

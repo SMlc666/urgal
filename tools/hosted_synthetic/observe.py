@@ -14,6 +14,9 @@ import sys
 from pathlib import Path
 
 PHASES = ("outgoing", "Wait0", "heartbeat", "wipe", "title")
+WIN32_GATE_ROLES = ("win32", "win32-omit")
+WIN32_GATE_MASK = 15
+WIN32_GATE_MAX_AGE = .4
 # The pinned official Godot editor is a debug build. Window::_update_displayed_title
 # appends this literal suffix on the native main window (not on GDScript root.title).
 GODOT_X11_TITLE = "Urgal Synthetic Godot (DEBUG)"
@@ -214,15 +217,18 @@ class InputTrace:
         return dict(os.environ, URGAL_SYNTH_TRACE=str(self.path),
                     URGAL_SYNTH_TRACE_WIN="Z:" + str(self.path).replace("/", "\\"))
 
-    def rows(self):
+    def assert_owned(self):
         record = self.path.stat(follow_symlinks=False)
         current = os.fstat(self.fd)
         if (not stat.S_ISREG(record.st_mode) or current.st_nlink != 1
                 or record.st_uid != os.geteuid() or stat.S_IMODE(record.st_mode) != 0o600
                 or (record.st_dev, record.st_ino) != (self.initial.st_dev, self.initial.st_ino)):
             raise RuntimeError("fixture input trace lost its owned inode")
+
+    def rows(self):
+        self.assert_owned()
         data = os.pread(self.fd, 257, 0)
-        if len(data) > 256 or any(not re.fullmatch(rb"(ready|down|phase|up):[0-4]", row)
+        if len(data) > 256 or any(not re.fullmatch(rb"(ready|down|phase|up|reject):[0-4]", row)
                                   for row in data.split(b"\n")[:-1]):
             raise RuntimeError("fixture input trace contains invalid or oversized records")
         # Ignore an incomplete trailing line in failure diagnostics. It cannot
@@ -244,7 +250,81 @@ def input_trace(run, role):
         os.close(fd)
 
 
-def receiver(process, xid):
+class Win32Gate:
+    """An owned challenge answered on the synthetic fixture's own UI thread."""
+    def __init__(self, request, ack):
+        self.request, self.ack = request, ack
+        self.nonces = []
+
+    def environment(self):
+        return {f"URGAL_SYNTH_GATE_{key}_WIN": "Z:" + str(file.path).replace("/", chr(92))
+                for key, file in (("REQ", self.request), ("ACK", self.ack))}
+
+    def responses(self):
+        self.ack.assert_owned()
+        data = os.pread(self.ack.fd, 4097, 0)
+        if len(data) > 4096:
+            raise RuntimeError("oversized Win32 receiver witness")
+        rows = []
+        for generation, line in enumerate(data.split(b"\n")[:-1], 1):
+            row = re.fullmatch(rb"([1-9][0-9]?):([0-3]):([0-9a-f]{32}):([0-9]|1[0-5])", line)
+            if row is None or int(row[1]) != generation or generation > 64:
+                raise RuntimeError("invalid or duplicate Win32 receiver generation")
+            stage, nonce, mask = int(row[2]), row[3], int(row[4])
+            if stage >= len(self.nonces) or nonce != self.nonces[stage]:
+                raise RuntimeError("Win32 receiver witness does not match the owned challenge")
+            if rows and (stage < rows[-1][1] or (stage == rows[-1][1] and mask == rows[-1][2])):
+                raise RuntimeError("invalid or duplicate Win32 receiver stage")
+            rows.append((generation, stage, mask))
+        return rows
+
+    def arm(self, stage):
+        self.request.assert_owned()
+        rows = self.responses()
+        if stage != len(self.nonces) or stage not in range(4):
+            raise RuntimeError("unexpected or duplicate Win32 receiver challenge stage")
+        nonce = secrets.token_hex(16).encode("ascii")
+        if nonce in self.nonces:
+            raise RuntimeError("duplicate Win32 receiver challenge nonce")
+        data = str(stage).encode("ascii") + b":" + nonce + b"\n"
+        if os.pwrite(self.request.fd, data, stage * 35) != 35:
+            raise RuntimeError("incomplete Win32 receiver challenge write")
+        self.nonces.append(nonce)
+        return rows[-1][0] if rows else 0
+
+    def ready(self, process, stage, seconds=3):
+        baseline = self.arm(stage)
+        deadline = time.monotonic() + seconds
+        observed = None
+        while time.monotonic() < deadline and leader_running(process):
+            STOP.checkpoint()
+            rows = self.responses()
+            if rows and rows[-1][0] > baseline:
+                observed = rows[-1]
+                if observed[1] != stage:
+                    raise RuntimeError("Win32 receiver replied for the wrong checkpoint")
+                if observed[2] == WIN32_GATE_MASK:
+                    return observed, time.monotonic()
+            time.sleep(.02)
+        bits = "no reply" if observed is None else " ".join(
+            f"{name}={int(bool(observed[2] & (1 << i)))}"
+            for i, name in enumerate(("painted", "focus", "active", "foreground")))
+        raise RuntimeError(f"Win32 receiver not ready ({bits})")
+
+    def confirm(self, witness):
+        expected, observed_at = witness
+        rows = self.responses()
+        if not rows or rows[-1] != expected or time.monotonic() - observed_at > WIN32_GATE_MAX_AGE:
+            raise RuntimeError("Win32 receiver readiness changed or expired before F8")
+
+
+@contextlib.contextmanager
+def win32_gate(run, role):
+    with input_trace(run, role + "-challenge") as request, input_trace(run, role + "-receiver") as ack:
+        yield Win32Gate(request, ack)
+
+
+def receiver(process, xid, require_focus=True):
     if not owned_anchor(process):
         raise RuntimeError("fixture leader exited before receiver verification")
     prop = command(["xprop", "-id", xid, "-notype", "_NET_WM_PID"])
@@ -259,9 +339,10 @@ def receiver(process, xid):
         owned = False
     if not owned:
         raise RuntimeError("fixture X window PID is outside its owned session/group")
-    focus = command(["xdotool", "getwindowfocus", "-f"])
-    if focus.returncode or focus.stdout.strip() != xid:
-        raise RuntimeError("actual X input focus is not the owned fixture window")
+    if require_focus:
+        focus = command(["xdotool", "getwindowfocus", "-f"])
+        if focus.returncode or focus.stdout.strip() != xid:
+            raise RuntimeError("actual X input focus is not the owned fixture window")
     return pid
 
 
@@ -269,15 +350,21 @@ def collect(args, title, probe, expected, tolerance, run, depth, role):
     STOP.checkpoint()
     where = f"depth{depth} role={role}"
     checkpoint = "startup"
-    with input_trace(run, role) as trace:
-        process = subprocess.Popen(args, start_new_session=True, env=trace.environment())
+    gate_context = win32_gate(run, role) if role in WIN32_GATE_ROLES else contextlib.nullcontext()
+    with input_trace(run, role) as trace, gate_context as gate:
+        env = trace.environment()
+        if gate is not None:
+            env.update(gate.environment())
+        process = subprocess.Popen(args, start_new_session=True, env=env)
         primary = None
         try:
             print(f"{where} checkpoint={checkpoint} start", flush=True)
             xid = window(process, title)
+            owner = receiver(process, xid, require_focus=False)
             command(["xdotool", "mousemove", "639", "0"]).check_returncode()
             command(["xdotool", "windowfocus", "--sync", xid]).check_returncode()
-            owner = receiver(process, xid)
+            if receiver(process, xid) != owner:
+                raise RuntimeError("fixture X receiver changed owner while focusing")
             checkpoint = PHASES[0]
             observed = [frame(process, probe, xid, expected[0], tolerance, lambda: trace.received(0))]
             print(f"{where} checkpoint={checkpoint} pixels=matched ingress=matched", flush=True)
@@ -285,10 +372,16 @@ def collect(args, title, probe, expected, tolerance, run, depth, role):
                 checkpoint = PHASES[index]
                 if receiver(process, xid) != owner:
                     raise RuntimeError("fixture X receiver changed owner before F8")
-                print(f"{where} checkpoint={checkpoint} send=F8-once", flush=True)
+                if gate is not None:
+                    witness = gate.ready(process, index - 1)
+                    print(f"{where} checkpoint={checkpoint} win32-ready=1111", flush=True)
+                    if receiver(process, xid) != owner:
+                        raise RuntimeError("fixture X receiver changed owner after Win32 readiness")
+                    gate.confirm(witness)
                 # Current-focus xdotool uses XTEST, not XSendEvent to a
                 # window. The single command sends one press and release.
                 command(["xdotool", "key", "F8"]).check_returncode()
+                print(f"{where} checkpoint={checkpoint} send=F8-once", flush=True)
                 observed.append(frame(process, probe, xid, color, tolerance, lambda: trace.received(index)))
                 print(f"{where} checkpoint={checkpoint} pixels=matched ingress=matched", flush=True)
         except BaseException as exc:

@@ -10,8 +10,60 @@
 #error This fixture must exercise 32-bit Wine
 #endif
 
+enum { GATE_TIMER = 17, GATE_CHALLENGE_SIZE = 35, GATE_ALL = 15 };
 static unsigned phase, records;
-static HANDLE trace;
+static unsigned painted_phase = 5, gated_phase = 5, gate_generation;
+static unsigned gate_last_phase = 5, gate_last_mask = 16;
+static char gate_last_nonce[33];
+static int f8_held;
+static HANDLE trace, gate_request, gate_receipt;
+
+static unsigned gate_mask(HWND wnd) {
+    return (painted_phase == phase ? 1u : 0u) |
+           (GetFocus() == wnd ? 2u : 0u) |
+           (GetActiveWindow() == wnd ? 4u : 0u) |
+           (GetForegroundWindow() == wnd ? 8u : 0u);
+}
+
+static void read_gate(HWND wnd) {
+    char request[GATE_CHALLENGE_SIZE], nonce[33], line[96];
+    LARGE_INTEGER offset;
+    DWORD size, written;
+    unsigned mask;
+    int length;
+    if (phase >= 4 || f8_held) return;
+    offset.QuadPart = (LONGLONG)phase * GATE_CHALLENGE_SIZE;
+    if (!SetFilePointerEx(gate_request, offset, NULL, FILE_BEGIN) ||
+        !ReadFile(gate_request, request, (DWORD)sizeof request, &size, NULL) ||
+        size != (DWORD)sizeof request) return;
+    if (request[0] != (char)('0' + phase) || request[1] != ':' || request[34] != '\n') return;
+    for (unsigned i = 0; i < 32; ++i) {
+        char ch = request[i + 2];
+        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) return;
+        nonce[i] = ch;
+    }
+    nonce[32] = '\0';
+    mask = gate_mask(wnd);
+    gated_phase = mask == GATE_ALL ? phase : 5;
+    if (gate_last_phase == phase && gate_last_mask == mask && !strcmp(gate_last_nonce, nonce))
+        return;
+    if (++gate_generation > 64) ExitProcess(4);
+    gate_last_phase = phase;
+    gate_last_mask = mask;
+    memcpy(gate_last_nonce, nonce, sizeof nonce);
+    length = snprintf(line, sizeof line, "%u:%u:%s:%u\n", gate_generation, phase, nonce, mask);
+    if (length < 1 || (size_t)length >= sizeof line ||
+        !WriteFile(gate_receipt, line, (DWORD)length, &written, NULL) || written != (DWORD)length)
+        ExitProcess(4);
+}
+
+static HANDLE existing_file(const char *variable, DWORD access) {
+    char path[MAX_PATH];
+    DWORD size = GetEnvironmentVariableA(variable, path, MAX_PATH);
+    if (!size || size >= MAX_PATH) return INVALID_HANDLE_VALUE;
+    return CreateFileA(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                       NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+}
 
 static void mark(const char *part, unsigned number) {
     char line[24];
@@ -44,14 +96,29 @@ static COLORREF swatch(unsigned x) {
 }
 
 static LRESULT CALLBACK handler(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
-    if (msg == WM_KEYDOWN && w == VK_F8 && !(l & (1UL << 30))) {
-        if (phase >= 4) ExitProcess(4);
+    if (msg == WM_TIMER && w == GATE_TIMER) {
+        read_gate(wnd);  // Low-priority/passive on this window's own message queue.
+        return 0;
+    }
+    if (msg == WM_KEYDOWN && w == VK_F8) {
+        if (l & (1UL << 30)) return 0;
+        if (phase >= 4 || f8_held || gated_phase != phase || gate_mask(wnd) != GATE_ALL) {
+            mark("reject", phase);
+            ExitProcess(4);
+        }
+        f8_held = 1;
         mark("down", ++phase);
         RedrawWindow(wnd, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
+        if (painted_phase != phase) ExitProcess(4);
         mark("phase", phase);
         return 0;
     }
     if (msg == WM_KEYUP && w == VK_F8) {
+        if (!f8_held) {
+            mark("reject", phase);
+            ExitProcess(4);
+        }
+        f8_held = 0;
         mark("up", phase);
         return 0;
     }
@@ -66,10 +133,11 @@ static LRESULT CALLBACK handler(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
             FillRect(dc, &area, b);
             DeleteObject(b);
         }
-        EndPaint(wnd, &ps);
+        if (!EndPaint(wnd, &ps)) ExitProcess(3);
+        painted_phase = phase;
         return 0;
     }
-    if (msg == WM_DESTROY) { PostQuitMessage(0); return 0; }
+    if (msg == WM_DESTROY) { KillTimer(wnd, GATE_TIMER); PostQuitMessage(0); return 0; }
     return DefWindowProcA(wnd, msg, w, l);
 }
 
@@ -77,12 +145,11 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE previous, LPSTR args, int show) {
     (void)previous; (void)show;
     if (*args && strcmp(args, "omit-reveal") != 0) return 2;
     omit_reveal = strcmp(args, "omit-reveal") == 0;
-    char trace_path[MAX_PATH];
-    DWORD size = GetEnvironmentVariableA("URGAL_SYNTH_TRACE_WIN", trace_path, MAX_PATH);
-    if (!size || size >= MAX_PATH) return 4;
-    trace = CreateFileA(trace_path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                        NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (trace == INVALID_HANDLE_VALUE) return 4;
+    trace = existing_file("URGAL_SYNTH_TRACE_WIN", FILE_APPEND_DATA);
+    gate_request = existing_file("URGAL_SYNTH_GATE_REQ_WIN", GENERIC_READ);
+    gate_receipt = existing_file("URGAL_SYNTH_GATE_ACK_WIN", FILE_APPEND_DATA);
+    if (trace == INVALID_HANDLE_VALUE || gate_request == INVALID_HANDLE_VALUE ||
+        gate_receipt == INVALID_HANDLE_VALUE) return 4;
     mark("ready", 0);
     WNDCLASSA cls = {0};
     cls.lpfnWndProc = handler;
@@ -94,6 +161,7 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE previous, LPSTR args, int show) {
     if (!wnd) return 3;
     ShowWindow(wnd, SW_SHOW);
     UpdateWindow(wnd);
+    if (!SetTimer(wnd, GATE_TIMER, 40, NULL)) return 4;
     MSG msg;
     int next;
     while ((next = GetMessageA(&msg, NULL, 0, 0)) > 0) {
