@@ -34,11 +34,18 @@ def fixture(jump):
 
     canvas.bind("<ButtonRelease-1>", advance)
     app.update()
-    canvas.focus_force()
+    # An override-redirect Tk window on bare Xvfb has no window manager.
+    # Tk focus_force() can leave XGetInputFocus at PointerRoot (1). Only
+    # focus our own mapped fixture, never a window discovered by a search.
+    if not app.winfo_viewable() or not canvas.winfo_viewable():
+        raise RuntimeError("fixture_not_mapped")
+    xid = app.winfo_id()
+    subprocess.run(["xdotool", "windowfocus", "--sync", str(xid)],
+                   check=True, timeout=3)
     app.update()
-    # Tk keeps X input focus on a toplevel or its wrapper, not necessarily
-    # the widget to which it routes keyboard events.
-    xid = int(subprocess.check_output(["xdotool", "getwindowfocus", "-f"]))
+    focused = int(subprocess.check_output(["xdotool", "getwindowfocus", "-f"], timeout=3))
+    if focused != xid or xid <= 1:
+        raise RuntimeError("fixture_not_focused")
     print(xid, flush=True)
     app.after(15000, app.destroy)
     app.mainloop()
