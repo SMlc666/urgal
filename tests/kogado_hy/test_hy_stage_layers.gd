@@ -128,6 +128,7 @@ func _run() -> void:
 	check(sr._resolve_stage_surface(367) == sr._surface_cache["EvBG/srbg360"], "missing period falls back to day")
 	sr._surface_cache["EvBG/srbg365"] = base
 	check(sr._resolve_stage_surface(367) == base, "wet alternate precedes day fallback")
+	_stage_wet_rgb(sr, fb)
 	_stage_masks(sr, UrgalSurface.new(640, 480, Color.BLACK))
 	# The character-bank probe below needs its own unmasked synthetic stage.
 	sr._surface_cache.erase("SR/StageMaskT")
@@ -173,6 +174,148 @@ func _run() -> void:
 		await _real(dir)
 	print("Hy stage layers failures=", failures)
 	quit(1 if failures else 0)
+
+
+func _stage_wet_rgb(sr: HySurfaceRenderer, fb: UrgalFramebuffer) -> void:
+	# Authored wet backgrounds carry RGB even where their weather mask is zero.
+	var wall := Color8(48, 80, 105)
+	var pane := Color8(84, 96, 112)
+	var art := UrgalSurface.new(640, 480, Color8(wall.r8, wall.g8, wall.b8, 0))
+	art.image.fill_rect(Rect2i(515, 115, 24, 12), pane)
+	art.image.set_pixel(525, 130, Color8(107, 112, 124, 96))
+	sr._surface_cache["EvBG/srbg265"] = art
+	var state := HySurfaceRenderer.stage_variant(1260, 18, 2)
+	state.merge({"bg_id": 1260, "mes_visible": false})
+	check(state.stage_asset == 265 and not state.perspective_rain, "a01 wet room variant")
+	sr.render_avg_frame(state)
+	var output := fb.surface.image
+	check(output.get_pixel(220, 210) == wall and output.get_pixel(520, 120) == pane,
+		"weather alpha is not presentation opacity, so the wall and pane both render")
+	check(output.get_pixel(525, 130) == Color8(107, 112, 124), "fractional mask edge keeps base RGB")
+	check(output.detect_alpha() == Image.ALPHA_NONE, "wet stage alone is opaque")
+	check(art.image.get_pixel(220, 210).a8 == 0 and art.image.get_pixel(520, 120).a8 == 255 \
+		and art.image.get_pixel(525, 130).a8 == 96 and sr._last_bg_surface == art,
+		"do not strip the authored weather mask")
+	var color_plane := sr._stage_base_color
+	sr.render_avg_frame(state)
+	check(sr._stage_base_color == color_plane and color_plane != art.image,
+		"rain and text redraws reuse the separate cached opaque plane")
+	var second := UrgalSurface.new(640, 480, Color8(99, 76, 54, 0))
+	sr._surface_cache["EvBG/srbg264"] = second
+	state.stage_asset = 264
+	sr.render_avg_frame(state)
+	check(output.get_pixel(220, 210) == Color8(99, 76, 54) and sr._stage_base_color != color_plane,
+		"new render asset invalidates the cached color plane")
+	sr._surface_cache.erase("EvBG/srbg264")
+	state.stage_asset = 265
+	# Preserve existing perspective-rain compositing; this is not a new effect 5 emulation.
+	sr.rain_effect.x.fill(0)
+	sr.rain_effect.y.fill(0)
+	sr.rain_effect.x[0] = 480
+	state.perspective_rain = true
+	sr.render_avg_frame(state)
+	check(output.get_pixel(520, 120) == Color8(pane.r8 + 32, pane.g8 + 32, pane.b8 + 32) \
+		and output.get_pixel(220, 210) == wall and art.image.get_pixel(520, 120) == pane,
+		"existing rain changes composed pane pixels, not the opaque base or raw source")
+	state.perspective_rain = false
+	sr.snapshot_stage_for_transition(state, 3, true)
+	check(sr._prev_stage_surface.image.get_pixel(220, 210) == wall, "transition snapshots the opaque room")
+	sr.set_transition_progress(1.0)
+	# Falling back to an independent RGB asset must not reuse wet stage color.
+	var fallback := UrgalSurface.new(640, 480, Color8(35, 60, 91))
+	sr._surface_cache["EvBG/srbg260"] = fallback
+	state.bg_id = 260
+	state.stage_asset = 268
+	sr.render_avg_frame(state)
+	check(output.get_pixel(220, 210) == Color8(35, 60, 91) \
+		and sr._last_bg_surface == fallback and sr._stage_base_color == fallback.image,
+		"ordinary opaque fallback is not duplicated or shadowed by old wet color")
+	sr._surface_cache.erase("EvBG/srbg260")
+	sr._surface_cache.erase("EvBG/srbg265")
+	_stage_color_bounds(sr)
+
+
+func _stage_color_bounds(sr: HySurfaceRenderer) -> void:
+	# No padding assumption in odd-width artwork; opaque-black pixels and
+	# colored RGB hidden by the source mask both become visible stage pixels.
+	var art := UrgalSurface.new(19, 13, Color8(0, 0, 0, 0))
+	art.image.set_pixel(18, 12, Color8(170, 22, 40, 0))
+	art.image.set_pixel(10, 6, Color8(19, 130, 71, 96))
+	sr._surface_cache["EvBG/stage-bounds-fixture"] = art
+	var state := {"bg_entry": "stage-bounds-fixture"}
+	var roomy := UrgalSurface.new(23, 16, Color.BLUE)
+	sr._render_stage_to(roomy, state)
+	check(roomy.image.get_pixel(0, 0) == Color.BLACK \
+		and roomy.image.get_pixel(18, 12) == Color8(170, 22, 40) \
+		and roomy.image.get_pixel(19, 12) == Color.BLUE and roomy.image.get_pixel(18, 13) == Color.BLUE,
+		"odd-width stage color copy respects the source rectangle and row bounds")
+	var clipped := UrgalSurface.new(11, 7, Color.BLUE)
+	sr._render_stage_to(clipped, state)
+	check(clipped.image.get_pixel(10, 6) == Color8(19, 130, 71) \
+		and art.image.get_pixel(10, 6).a8 == 96 and art.image.get_pixel(18, 12).a8 == 0,
+		"smaller destination clips the base copy without consuming the raw mask")
+	sr._render_stage_to(clipped, {"bg_id": -3})
+	check(clipped.image.get_pixel(10, 6) == Color.WHITE,
+		"solid stage selection does not paint stale converted room data")
+	sr._surface_cache.erase("EvBG/stage-bounds-fixture")
+
+
+func _wet_room_replay(p: KogadoHyMainPlayer) -> void:
+	var vm := p.engine.vm
+	# Use the public confirm/reveal path and owned timer phases. No script seek.
+	for i in 512:
+		if vm.script_id != 1 or vm.pc >= 0x32c:
+			break
+		if vm.waiting_click or (vm.revealing_text and not vm.dispatch_override):
+			p.advance_or_confirm()
+		else:
+			p._process(0.25)
+	check(vm.script_id == 1 and vm.pc == 0x32c and vm.waiting_click and not vm.waiting_stage \
+		and not p.surface_renderer.is_transition_active() and not vm.novel_mode and vm.message_visible,
+		"exact a01 second room passage waits in MesWin, not in the previous NovelWin or transition")
+	if vm.pc != 0x32c:
+		return
+	check(vm.script_checksum == 0x306b85e3 and vm.strings.size() > 37 \
+		and vm.message_buffer == vm.strings[36] + "\n" + vm.strings[37],
+		"exact compiled a01 room line (text opcodes 0x31e and 0x328)")
+	var state := p.build_avg_render_state()
+	check(state.bg_id == 1260 and state.get("stage_asset") == 265 and not state.get("perspective_rain", false),
+		"composed current stage is the authored wet dusk room")
+	var sr := p.surface_renderer
+	var art := sr.load_surface("EvBG/srbg265")
+	check(art != null, "load authored srbg265")
+	if art == null:
+		return
+	var output := p.framebuffer.surface.image
+	var room := Vector2i(240, 200)
+	var src_color := art.image.get_pixelv(room)
+	var alpha_full := 0
+	var match_pane := 0
+	var raw := art.image.get_data()
+	var observed := output.get_data()
+	for y in range(64, 319):
+		for x in range(5, 150):
+			var at := (y * 640 + x) * 4
+			if raw[at + 3] == 255:
+				alpha_full += 1
+				if observed[at] == raw[at] and observed[at+1] == raw[at+1] \
+					and observed[at+2] == raw[at+2] and observed[at+3] == 255:
+					match_pane += 1
+	check(src_color.a8 == 0 and output.get_pixelv(room) == Color8(src_color.r8, src_color.g8, src_color.b8),
+		"a01 wall outside the textbox retains visible authored RGB")
+	check(alpha_full > 0 and match_pane == alpha_full, "same stage retains visible pane RGB")
+	var mes := sr._avg_panels().tree.rect("MesBack")
+	check(mes.has_area() and output.detect_alpha() == Image.ALPHA_NONE,
+		"normal dialog overlays an already opaque full frame")
+	if mes.has_area():
+		var overlay_rgb := output.get_region(mes)
+		var source_rgb := art.image.get_region(mes)
+		overlay_rgb.convert(Image.FORMAT_RGB8)
+		source_rgb.convert(Image.FORMAT_RGB8)
+		check(overlay_rgb.get_data() != source_rgb.get_data(), "MesWin changes RGB within its own rect")
+	print("Wet room: PC=", vm.pc, " bg=", state.bg_id, " art=", state.get("stage_asset"),
+		" hidden-wall-a=", src_color.a8, " presented-wall-a=", output.get_pixelv(room).a8,
+		" unchanged panes=", match_pane, "/", alpha_full)
 
 
 func _stage_masks(sr: HySurfaceRenderer, dst: UrgalSurface) -> void:
@@ -336,6 +479,7 @@ func _real(dir: String) -> void:
 	var ui := sr._avg_panels()
 	check(not ui.tree.visible("DateWin") and not ui.tree.visible("TimeWin"), "calendar absent at letter wait")
 	check(p.system_data.is_cg_unlocked(85), "resolved CG 585 unlocks its own bit, not 1585")
+	_wet_room_replay(p)
 	# Opening SideWin does not start either side. A submitted Al Fine must
 	# retain that choice through preparation rather than defaulting to Da Capo.
 	p.system_data.set_global_flag(0x3D, true)

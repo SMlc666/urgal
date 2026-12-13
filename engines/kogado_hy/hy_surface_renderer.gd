@@ -30,6 +30,8 @@ var _title_under_cursor: Image
 var rain_effect: HyRainEffect = HyRainEffect.new()
 var _last_rain_time: float = -1.0
 var _last_bg_surface: UrgalSurface = null
+var _stage_base_source: Image = null
+var _stage_base_color: Image = null
 
 # Live Stage Transition state (FadeMask00..16 rule-wipe / crossfade)
 var _prev_stage_surface: UrgalSurface = null
@@ -322,6 +324,24 @@ func is_transition_active() -> bool:
 	return _prev_stage_surface != null and _transition_progress < 1.0
 
 
+# 42A58A -> 40AF9F -> 4CCFD0 loads PNG color and weather-mask planes
+# separately. The full-screen stage color is opaque; keep the raw cached
+# background available for weather, never change alpha on other layers.
+func _paint_stage_base(target: UrgalSurface, bg: UrgalSurface) -> void:
+	if _stage_base_source != bg.image:
+		_stage_base_source = bg.image
+		_stage_base_color = bg.image
+		if bg.image.detect_alpha() != Image.ALPHA_NONE:
+			# Loaded stage assets are immutable. Cache one color plane so
+			# rain and text redraws don't reconvert the 640x480 source.
+			_stage_base_color = bg.image.duplicate()
+			_stage_base_color.convert(Image.FORMAT_RGB8)
+			_stage_base_color.convert(Image.FORMAT_RGBA8)
+	target.image.blit_rect(_stage_base_color, Rect2i(0, 0, mini(WIDTH, bg.get_width()),
+		mini(HEIGHT, bg.get_height())), Vector2i.ZERO)
+	_last_bg_surface = bg
+
+
 func _render_stage_to(target: UrgalSurface, state: Dictionary) -> void:
 	if target == null or not target.is_valid():
 		return
@@ -330,8 +350,7 @@ func _render_stage_to(target: UrgalSurface, state: Dictionary) -> void:
 	if bg_entry != "":
 		var bg := load_surface("EvBG/" + bg_entry)
 		if bg != null:
-			target.blit_rect(bg, Rect2i(0, 0, mini(WIDTH, bg.get_width()), mini(HEIGHT, bg.get_height())), Vector2i.ZERO)
-			_last_bg_surface = bg
+			_paint_stage_base(target, bg)
 		else:
 			target.fill_rect(Rect2i(0, 0, WIDTH, HEIGHT), Color(0, 0, 0, 1))
 	elif bg_id == -3:
@@ -339,8 +358,7 @@ func _render_stage_to(target: UrgalSurface, state: Dictionary) -> void:
 	elif bg_id >= 0:
 		var bg := _resolve_stage_surface(int(state.stage_asset)) if state.has("stage_asset") else _resolve_bg_surface(bg_id)
 		if bg != null:
-			target.blit_rect(bg, Rect2i(0, 0, mini(WIDTH, bg.get_width()), mini(HEIGHT, bg.get_height())), Vector2i.ZERO)
-			_last_bg_surface = bg
+			_paint_stage_base(target, bg)
 		else:
 			target.fill_rect(Rect2i(0, 0, WIDTH, HEIGHT), Color(0, 0, 0, 1))
 	else:
