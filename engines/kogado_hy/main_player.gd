@@ -32,6 +32,7 @@ var audio_mgr: HyAudioManager = HyAudioManager.new()
 var _actions := preload("res://engines/kogado_hy/hy_form_actions.gd").new(self)
 var _forms := preload("res://engines/kogado_hy/hy_form_input.gd").new(self, _actions)
 
+var _page_wipe := preload("res://engines/kogado_hy/hy_page_wipe.gd").new()
 var _entry := preload("res://engines/kogado_hy/hy_title_entry.gd").new()
 var _title_return := preload("res://engines/kogado_hy/hy_title_return.gd").new()
 const ManualMes := preload("res://engines/kogado_hy/hy_manual_mes_visibility.gd")
@@ -39,6 +40,7 @@ var _manual_mes := ManualMes.new()
 var _slot_picker_mes: ManualMes
 var app_state: int = AppState.TITLE:
 	set(value):
+		_page_wipe.cancel()
 		if app_state != value:
 			_slot_picker_mes = null # A different screen cannot inherit a suspended owner.
 			if app_state == AppState.AVG and manual_mes_owns_input():
@@ -630,7 +632,16 @@ func open_config_menu(from_state: int = AppState.TITLE) -> void:
 	_forms.cancel_config_pointer()
 	cfg_hovered_id = ""
 	_map_config_before = config_state.to_dict() if from_state == AppState.MAP_SELECT else {}
+	var from_title := from_state == AppState.TITLE and app_state == AppState.TITLE
+	if from_title:
+		surface_renderer.move_title_cursor(Vector2i(-1, -1), false)
 	app_state = AppState.CONFIG_MENU
+	if from_title and surface_renderer.paint_title_base(title_hovered):
+		var mask := surface_renderer.load_surface(HyOriginalLayout.get_fade_mask_path(11))
+		if _page_wipe.begin(framebuffer, mask,
+				system_ui_renderer.render_config.bind(config_state, cfg_hovered_id, false)):
+			framebuffer.present() # released title, never the completed destination
+			return
 	_render_current_state()
 
 
@@ -785,11 +796,15 @@ func close_system_screen() -> void:
 			config_state.save_to_sandbox(saves)
 			apply_config()
 		_map_config_before.clear()
+	var to_title := app_state == AppState.CONFIG_MENU and sys_return_state == AppState.TITLE
 	app_state = sys_return_state
 	if restore_hidden:
 		_manual_mes = suspended
 		avg_mes_visible = false
 	avg_dirty = true
+	if to_title and _page_wipe.begin(framebuffer, surface_renderer.load_surface(HyOriginalLayout.get_fade_mask_path(11)),
+			surface_renderer.paint_title_base.bind(title_hovered, title_pressed)):
+		return
 	_render_current_state()
 
 
@@ -980,6 +995,9 @@ func _typewriter_interval() -> int:
 
 
 func _process(delta: float) -> void:
+	if _page_wipe.active():
+		_page_wipe.tick(framebuffer, engine.codec, delta, config_state.fps_mode == 2)
+		return
 	if app_state == AppState.TITLE_ENTRY:
 		_entry.tick(self, delta)
 		return
@@ -1198,6 +1216,8 @@ func _process(delta: float) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _page_wipe.active():
+		return
 	_forms.route(event)
 
 
@@ -1207,10 +1227,14 @@ func _notification(what: int) -> void:
 
 
 func handle_logical_move(logical_pos: Vector2i) -> void:
+	if _page_wipe.active():
+		return
 	_forms.handle_logical_move(logical_pos)
 
 
 func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT) -> String:
+	if _page_wipe.active():
+		return ""
 	return _forms.handle_logical_click(logical_pos, button)
 
 
@@ -1219,6 +1243,8 @@ func _map_button(pos: Vector2i, pressed: bool) -> String:
 
 
 func _handle_key(keycode: int) -> void:
+	if _page_wipe.active():
+		return
 	_forms._handle_key(keycode)
 
 
@@ -1347,6 +1373,8 @@ func _paint_modal_backdrop() -> void:
 		framebuffer.surface.image.blit_rect(_avg_modal_base, Rect2i(Vector2i.ZERO, _avg_modal_base.get_size()), Vector2i.ZERO)
 
 func _render_current_state() -> void:
+	if _page_wipe.active():
+		return
 	if app_state == AppState.TITLE_ENTRY:
 		_entry.paint(self)
 	elif app_state == AppState.TITLE_RETURN:
