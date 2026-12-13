@@ -78,6 +78,7 @@ func slot_target(hit: Dictionary) -> Dictionary:
 		# Save and Load share the same rectangle. Never dispatch a pending
 		# action on a different slot, VM, or dialog after a state change.
 		return {"type": "action", "mode": player.app_state, "origin": player.sys_return_state,
+			"fingerprint": player.save_slots_meta[player.save_selected_slot].get("fingerprint", ""),
 			"slot": player.save_selected_slot, "vm": player.engine.vm.get_instance_id() if player.engine.vm != null else 0}
 	return hit if hit.type in ["close", "scroll_up", "scroll_down"] else {}
 
