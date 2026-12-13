@@ -113,10 +113,15 @@ func _run() -> void:
 	assert(player.system_data.sys_global_flags == before_credits, "Credits must not invent a route flag")
 	print("[PASS] 3. TEndingUnit ED_Credit01..18 + ED_Logo verified (dur=%.1fs, credit_lit=%d, logo_lit=%d)" % [ed_dur, ed_credit_lit, ed_logo_lit])
 
-	# 4. SRSys.sav Global Persistence (CG auto-unlock + Ending clear + Read Intervals + Album binding)
+	# 4. SRSys.sav Global Persistence (CG auto-unlock + Ending clear + Authored Read Sidecar + Album binding)
 	assert(player.start_new_game("scr0001"), "start_new_game(scr0001) failed")
 	assert(preload("res://tests/kogado_hy/isolated_player.gd").advance_a01_intro(player), "Da Capo presents the 5 s and 3 s script waits before the letter")
 	var active_sid := player.engine.vm.script_id
+	var active_authored := String(player.engine.vm._pending_authored_read)
+	assert(not active_authored.is_empty() and not player.system_data.authored_reads.has_key(active_authored),
+		"The opening line remains unread while being painted")
+	player._process(10.0)
+	assert(player.system_data.authored_reads.has_key(active_authored), "Completed original reveal earns its authored ID")
 	player._on_vm_stage("STAGE_DRAW", [505, [-1, -1, -1], 0]) # Event CG #5
 	player.system_data.set_global_flag(0x34) # Explicit Good End fixture, independent of credits playback.
 	player._on_vm_audio("BGM_PLAY", [7])
@@ -132,7 +137,7 @@ func _run() -> void:
 	assert(reloaded.is_cg_unlocked(5), "Event CG #5 must persist in SRSys.sav")
 	assert(reloaded.is_bgm_unlocked(7), "BGM #7 (0x3458+7) must persist in SRSys.sav")
 	assert(reloaded.has_global_flag(0x34) and reloaded.get_good_end_count() >= 1, "Good End bit 0x34 must persist in SRSys.sav")
-	assert(reloaded.is_line_read(active_sid, 0), "Read line interval for scr0001 must persist in SRSys.sav")
+	assert(reloaded.authored_reads.has_key(active_authored), "Exact authored read key survives profile reload")
 
 	# 5. Live SR/AlbumTbl.csv multi-variant CG cycling (Slot 0: [500, 501], Slot 38: 6 variants)
 	var tbl := player.extra_ui_renderer.ensure_album_table()
