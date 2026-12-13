@@ -9,7 +9,7 @@ const SLIDERS := [
 	["voice_vol", "VoiceV", 0, 100],
 	["se_vol", "SEV", 0, 100],
 	["rear_vol", "RearV", 0, 100],
-	["text_speed", "Speed", 1, 100],
+	["text_speed", "Speed", 0, 100],
 	["mes_alpha", "MesBox", 0, 100],
 	["auto_delay", "ASkip", 0, 5000],
 	["main_vol", "MainV", 0, 100],
@@ -89,6 +89,7 @@ func _case(game: String) -> void:
 	_check_buttons(p)
 	_slider_pixels(p, not game.is_empty())
 	_check_percent_arrows(p)
+	_check_text_default(p)
 	var bgm := _point(p, "bgm_vol")
 	var left := _point(p, "bgm_vol_l")
 	var leave := _point(p, "cfg_exit")
@@ -97,19 +98,21 @@ func _case(game: String) -> void:
 	for slider in SLIDERS:
 		var id := String(slider[0])
 		var center := _point(p, id)
+		var raw_left := int(slider[3] if id == "text_speed" else slider[2])
+		var raw_right := int(slider[2] if id == "text_speed" else slider[3])
 		var before := cfg.to_dict()
 		_mouse(p, center, MOUSE_BUTTON_LEFT)
 		_expect(p._config_slider_capture == id and p.cfg_hovered_id == id, "originating track owns %s" % id)
 		# Cross both adjacent rows and the right side on the captured track.
 		_move(p, far_right, true)
-		_expect(cfg.get_slider_value(id) == int(slider[3]), "original owner reaches max %s" % id)
+		_expect(cfg.get_slider_value(id) == raw_right, "original owner reaches right endpoint %s" % id)
 		_move(p, Vector2(-1, -1), true)
-		_expect(cfg.get_slider_value(id) == int(slider[3]), "outside viewport doesn't jump %s" % id)
+		_expect(cfg.get_slider_value(id) == raw_right, "outside viewport doesn't jump %s" % id)
 		var sibling := _point(p, "key_vol") if id != "key_vol" else bgm
 		_mouse(p, sibling, MOUSE_BUTTON_MIDDLE)
 		_mouse(p, sibling, MOUSE_BUTTON_LEFT) # duplicate press
 		_move(p, far_left, true)
-		_expect(cfg.get_slider_value(id) == int(slider[2]) and p._config_slider_capture == id,
+		_expect(cfg.get_slider_value(id) == raw_left and p._config_slider_capture == id,
 			"crossing other controls does not retarget %s" % id)
 		_mouse(p, leave, MOUSE_BUTTON_LEFT, false)
 		var after := cfg.to_dict()
@@ -119,7 +122,7 @@ func _case(game: String) -> void:
 		_expect(p._config_slider_capture.is_empty() and p.app_state == p.AppState.CONFIG_MENU
 			and before == after, "release over Exit leaves neighboring settings unchanged for %s" % id)
 		_move(p, far_right, true)
-		_expect(cfg.get_slider_value(id) == int(slider[2]), "unpaired held movement doesn't arm %s" % id)
+		_expect(cfg.get_slider_value(id) == raw_left, "unpaired held movement doesn't arm %s" % id)
 
 	cfg.bgm_vol = 67
 	_mouse(p, bgm, MOUSE_BUTTON_MIDDLE)
@@ -160,7 +163,8 @@ func _case(game: String) -> void:
 	p.free()
 
 
-func _knob_pixels(p: KogadoHyMainPlayer, track: Rect2i, value: int, lo: int, hi: int, authored: bool, label: String) -> void:
+func _knob_pixels(p: KogadoHyMainPlayer, track: Rect2i, raw: int, lo: int, hi: int, authored: bool, label: String) -> void:
+	var value := hi - raw if label.begins_with("text_speed ") else raw
 	var pos := track.position
 	pos.x += int(value * (track.size.x - 9) / hi) if authored else roundi(float(value - lo) * (track.size.x - 1) / (hi - lo)) - 4
 	var texture := p.surface_renderer.load_surface("SR/CfgParts")
@@ -203,7 +207,8 @@ func _slider_pixels(p: KogadoHyMainPlayer, original: bool) -> void:
 		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, original, id + " mouse down")
 		var old_value := cfg.get_slider_value(id)
 		_move(p, shifted + Vector2(0, 16), true)
-		_expect(cfg.get_slider_value(id) > old_value, id + " off-track drag continues updating")
+		_expect(cfg.get_slider_value(id) < old_value if id == "text_speed" else cfg.get_slider_value(id) > old_value,
+			id + " off-track drag continues updating")
 		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, original, id + " dragged off track")
 		_mouse(p, shifted, MOUSE_BUTTON_LEFT, false)
 		_move(p, shifted)
@@ -368,10 +373,20 @@ func _check_buttons(p: KogadoHyMainPlayer) -> void:
 	_expect(cfg.bgm_vol == 70, "Stale release after right-back is inert")
 
 
+func _check_text_default(p: KogadoHyMainPlayer) -> void:
+	var cfg := p.config_state
+	var reset := _point(p, "adv_default")
+	cfg.set_slider_value("text_speed", 37)
+	_mouse(p, reset, MOUSE_BUTTON_LEFT)
+	_expect(cfg.text_speed == 37, "Adventure standard button waits for release")
+	_mouse(p, reset, MOUSE_BUTTON_LEFT, false)
+	_expect(cfg.text_speed == 100, "Adventure standard button restores the native authored delay")
+
+
 func _check_percent_arrows(p: KogadoHyMainPlayer) -> void:
 	for slider in SLIDERS:
 		var id := String(slider[0])
-		if id in ["text_speed", "auto_delay"]:
+		if id == "auto_delay":
 			continue
 		var original := p.config_state.get_slider_value(id)
 		for direction in [-1, 1]:
@@ -382,7 +397,7 @@ func _check_percent_arrows(p: KogadoHyMainPlayer) -> void:
 				_expect(p.config_state.get_slider_value(id) == start, "%s waits for arrow release" % id)
 				_mouse(p, arrow, MOUSE_BUTTON_LEFT, false)
 				_mouse(p, arrow, MOUSE_BUTTON_LEFT, false)
-				_expect(p.config_state.get_slider_value(id) == clampi(start + direction, 0, 100)
+				_expect(p.config_state.get_slider_value(id) == clampi(start + (-direction if id == "text_speed" else direction), 0, 100)
 					and p._config_slider_capture.is_empty(), "%s arrow %d at %d is one bounded step" % [id, direction, start])
 		p.config_state.set_slider_value(id, original)
 

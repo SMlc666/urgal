@@ -206,7 +206,7 @@ const CFG_SLIDERS: Array = [
 	{"id": "voice_vol",  "x0": 148, "x1": 262, "y": 103, "min": 0, "max": 100},
 	{"id": "se_vol",     "x0": 148, "x1": 262, "y": 120, "min": 0, "max": 100},
 	{"id": "rear_vol",   "x0": 148, "x1": 262, "y": 137, "min": 0, "max": 100},
-	{"id": "text_speed", "x0": 148, "x1": 262, "y": 297, "min": 1, "max": 100},
+	{"id": "text_speed", "x0": 148, "x1": 262, "y": 297, "min": 0, "max": 100},
 	{"id": "mes_alpha",  "x0": 148, "x1": 262, "y": 353, "min": 0, "max": 100},
 	{"id": "auto_delay", "x0": 148, "x1": 262, "y": 384, "min": 0, "max": 5000},
 	{"id": "main_vol",   "x0": 468, "x1": 582, "y": 94,  "min": 0, "max": 100},
