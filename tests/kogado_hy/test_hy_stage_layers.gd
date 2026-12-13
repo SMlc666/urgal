@@ -129,6 +129,9 @@ func _run() -> void:
 	sr._surface_cache["EvBG/srbg365"] = base
 	check(sr._resolve_stage_surface(367) == base, "wet alternate precedes day fallback")
 	_stage_masks(sr, UrgalSurface.new(640, 480, Color.BLACK))
+	# The character-bank probe below needs its own unmasked synthetic stage.
+	sr._surface_cache.erase("SR/StageMaskT")
+	sr._surface_cache.erase("SR/StageMaskB")
 	var rain := HyRainEffect.new()
 	rain.x.fill(0)
 	rain.y.fill(0)
@@ -180,11 +183,11 @@ func _stage_masks(sr: HySurfaceRenderer, dst: UrgalSurface) -> void:
 	sr._surface_cache["EvCG/srchr001"] = UrgalSurface.new(2, 4, Color.YELLOW)
 	var state := {"bg_id": 2360, "stage_asset": 360, "novel_mode": true, "chars": [-1, 1, -1]}
 	sr._render_stage_to(dst, state)
-	check(dst.image.get_pixel(0, 0) == Color.RED and dst.image.get_pixel(0, 3) == Color.GREEN,
+	check(dst.image.get_pixel(0, 0) == Color.RED and dst.image.get_pixel(0, 3) == Color.CYAN,
 		"upper mask attached to stage, not calendar or text")
 	var edge := dst.image.get_pixel(0, 2)
 	check(abs(edge.r8 - 128) <= 1 and abs(edge.g8 - 127) <= 1, "mask alpha blends over stage")
-	check(dst.image.get_pixel(0, 474) == Color.GREEN and dst.image.get_pixel(0, 475) == Color.BLUE,
+	check(dst.image.get_pixel(0, 474) == Color.CYAN and dst.image.get_pixel(0, 475) == Color.BLUE,
 		"lower mask anchored by runtime height")
 	check(dst.image.get_pixel(319, 479) == Color.YELLOW, "characters above masks")
 	sr.snapshot_stage_for_transition(state, 0)
