@@ -83,3 +83,85 @@ both `LANG` and `LC_ALL` only on its private children: an inherited
 thread locale was Japanese. A standard Win32 probe distinguished that
 case from ACP 932, where Shift-JIS lead bytes are recognized. A run with
 the wrong code page is not a text-rendering parity baseline.
+
+### Option: two real input runs, one ordered gate
+
+This is a **private visual phase check**, not an assertion that the whole
+player, transition timing, audio, or input ownership is equivalent. The first
+route is Title → Option → Title (#53 A01). It never calls a game function,
+sets VM time, edits a save or sends keys. The only input is an ordinary mouse
+click on each of two measured targets in the 640×480 client. The required
+phase order is fixed in the reader, not chosen by the capture manifest.
+
+1. Prepare two disposable save-free profiles with the same relevant settings
+   and resources. Record binary/build hashes and these settings separately
+   with the private test setup. Use independent **local, dedicated Xvfb**
+   displays with one unobscured focused game client at (0,0), covering the
+   entire 640×480 display. Use a plain :N display number and no window
+   decoration, scaling, inspectors, or other applications. Install Python 3.10+,
+   Pillow (XCB for depth 24), xdotool and xwininfo. For depth 16 keep
+   `sr_accept.py` and `pcm_summary.py` beside the driver. The routine reads
+   the test-display lock/PID, client focus and geometry before input; it does
+   not find or activate a window in a personal desktop session.
+2. Independently sample one neutral title and one fully open Option page from
+   a trusted original run as **opaque RGB PNGs at native size**. Keep these
+   calibration images and outputs outside Git in a user-private directory.
+   Do not calibrate each candidate against its own output. Return both
+   clients to the title. Record each focused client XID, not the desktop
+   XID. An original full-screen PointerRoot requires SR's unambiguous
+   visible full-screen window.
+3. Run from this directory. Replace the example XIDs and displays with the
+   isolated clients. Output parents must exist and leaves must not exist.
+
+```sh
+opt() { python3 option_pair.py --title /private/title.png --config /private/config.png "$@"; }
+opt capture original --display :41 --window 0xa00005 --depth 16 --out /private/wine-a
+opt capture port --display :42 --window 0x400003 --depth 24 --out /private/godot-a
+opt compare /private/wine-a /private/godot-a
+```
+
+Capture status `RECORDED` is **not** a pass. Each run writes a fresh directory,
+read-only content-addressed PNGs and a read-only manifest containing monotonic
+sample times, input releases and hashes. Comparison reopens the files,
+recomputes hashes, checks run IDs, roles, both reference digests and ordering,
+then derives phases from pixels. The manifest is not a signature: the caller
+must supply independent trusted runs; synthetic or relabelled files are not
+proof of Wine provenance. The reader never requires a port-provided phase
+label and never aligns by raw frame index.
+
+- A conservative 40×30 grid uses only cells whose largest endpoint channel
+  difference is at least 80. At least 200 must be eligible. Within 36 levels
+  of one endpoint marks a cell as source or target. A wipe must visibly retain
+  both pages (≥8% each; ≥72% explained), not just show a black/faded frame.
+  At least two observed wipe samples must advance by ≥15 percentage points.
+  Two consecutive target samples are required after each release.
+- Compare spatial occupancy at 25%, 50% and 75% coverage. A sparse sample
+  set is inconclusive. A spatial mismatch above 18% fails and names the
+  first divergent phase and frame rows. These are initial coarse, testable
+  thresholds, **not** measured native constants; the grid alone does not
+  certify the exact shape, feather width, transition curve or individual
+  pixels. Use `tools/compare_checkpoints.py` on aligned images for exact
+  pixel work. Capture includes PNG processing cost and may miss short stages;
+  observed times are host observations, not engine tick durations.
+- Exit 0 `PHASES_MATCH` means only the checks above; exit 1 `FAIL` includes
+  skipping a wipe in the candidate; exit 2 `BLOCKED` includes an incomplete
+  original baseline, unsuitable calibration, capture setup or sparse phase
+  alignment. Never record blocked/uncaptured routes as successful. Retain
+  partial evidence privately, correct the setup and rerun into fresh paths.
+
+Asset-free checks: `python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_option_pair.py -v`
+from the repository root. The fake host proves only the driver's recording
+and verifier logic. Tests deliberately remove each wipe, reverse its spatial
+direction and corrupt input/time/frame evidence. A successful CI run is not a
+private original-vs-port replay.
+
+The additional CI smoke uses a disposable Tk window on Xvfb and **real**
+xdotool mouse releases. It checks that two moving synthetic wipes pass and a
+third client which jumps straight to its target fails. All generated images
+and manifests are discarded. Reproduce it with `python3-tk`, `python3-pil`
+(with XCB), `xdotool`, `xauth` and `xvfb` installed:
+
+```sh
+timeout 45s xvfb-run -a --server-args="-screen 0 640x480x24 -nolisten tcp" \
+  /usr/bin/python3 -B tools/sr_runtime_observer/option_window_smoke.py
+```
