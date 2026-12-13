@@ -271,17 +271,23 @@ func _select_music_row(track_idx: int) -> void:
 
 
 func activate_song_select(action: String) -> String:
+	if not player.extra_ui_renderer.song_action_enabled(action):
+		return ""
 	match action:
-		"back":
-			player.song_sel_index = posmod(player.song_sel_index - 1, HyOriginalLayout.SONG_CODES.size())
+		"back", "next":
+			# 44910F / 4491BF wrap over the filtered list, even for one entry.
+			var count := player.song_sel_codes.size()
+			if count == 0:
+				return ""
+			player.song_sel_index = posmod(player.song_sel_index + (-1 if action == "back" else 1), count)
 			player._render_current_state()
-			return "ssel_back"
-		"next":
-			player.song_sel_index = posmod(player.song_sel_index + 1, HyOriginalLayout.SONG_CODES.size())
-			player._render_current_state()
-			return "ssel_next"
+			return "ssel_" + action
 		"play":
-			var code := HyOriginalLayout.SONG_CODES[player.song_sel_index]
+			var code := player.selected_song_code()
+			# Revalidate the displayed identity, never retarget its numeric position.
+			if code.is_empty() or not player.free_play_songs().has(code):
+				player.open_song_select()
+				return "ssel_play_failed"
 			if player.start_musicu_session(code, false):
 				return "ssel_play_" + code
 			return "ssel_play_failed"
@@ -312,8 +318,7 @@ func _activate_title_action(action: String) -> String:
 			player.open_music_mode()
 			return "open_music"
 		"free_play":
-			player.open_song_select()
-			return "open_song_select"
+			return "open_song_select" if player.open_song_select() else "ssel_unavailable"
 		"config":
 			player.open_config_menu(AppState.TITLE)
 			return "open_config"

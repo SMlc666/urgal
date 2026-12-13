@@ -32,7 +32,7 @@ func _initialize() -> void:
 	var img := p.framebuffer.surface.image
 	for tick in range(80):
 		if tick > 0:
-			p._process(1.0 / 60.0)
+			p._process(1.0 / 30.0)
 		if tick in [0, 6, 8, 70, 72, 79]:
 			p.surface_renderer.render_avg_frame(p.build_avg_render_state())
 			var x := -100 if tick in [0,79] else 24 if tick in [6,72] else 65
@@ -40,13 +40,32 @@ func _initialize() -> void:
 			check(pos == (Color.BLACK if x < 0 else Color.RED), "label visibility at tick %d" % tick)
 			if x >= 0:
 				check(img.get_pixel(x, 65) == Color.RED and img.get_pixel(x - 1, 65) == Color.BLACK and img.get_pixel(x, 64) == Color.BLACK, "label offset at tick %d" % tick)
+	# 00433840 counts AVG ticks, not host render frames. Check elapsed
+	# time at integer seconds; 144 Hz also exercises fractional remainder.
+	for hz in [30, 60, 120, 144]:
+		p._on_vm_stage("PLACE_LABEL", [5])
+		for i in range(3 * hz):
+			p._process(1.0 / hz)
+			if i + 1 == hz or i + 1 == 2 * hz:
+				check(p.avg_place_tick == 30 * ((i + 1) / hz), "same label phase at %d / %d" % [i + 1, hz])
+		check(p.avg_place_tick == -1, "label eventually clears at %d Hz" % hz)
+	p._on_vm_stage("PLACE_LABEL", [5])
+	p._process(0.5)
+	check(p.avg_place_tick == 15 and img.get_pixel(65, 65) == Color.RED, "catch-up crosses slide into hold and draws settled frame")
+	p._process(2.2)
+	check(p.avg_place_tick == -1 and img.get_pixel(65, 65) == Color.BLACK, "long frame crosses hold and clears last label pixels")
+	p._on_vm_stage("PLACE_LABEL", [5])
+	p._process(1.0 / 60.0)
+	p._on_vm_stage("PLACE_LABEL", [5])
+	p._process(1.0 / 60.0)
+	check(p.avg_place_tick == 0, "new label discards old fractional tick")
 	p.config_state.place_show = 0
 	vm.pc = 0
 	vm.resume_click()
 	vm.run_steps(3, false, false)
 	p.config_state.place_show = 1
 	for _i in range(8):
-		p._process(1.0 / 60.0)
+		p._process(1.0 / 30.0)
 	check(img.get_pixel(65, 65) == Color.BLACK, "re-enabling does not replay a suppressed command")
 	var dir := OS.get_environment("URGAL_SR_DIR")
 	if not dir.is_empty():
@@ -76,7 +95,7 @@ func _real(p: KogadoHyMainPlayer, dir: String) -> void:
 		vm.run_steps(2, false, false)
 		check(vm.get("place_label_id") == sample[2] and vm.stack.is_empty(), "real label id %d" % sample[2])
 		for _i in range(8):
-			p._process(1.0 / 60.0)
+			p._process(1.0 / 30.0)
 		var actual := p.framebuffer.surface.image.get_region(Rect2i(65, 65, 100, 32))
 		var expected := UrgalSurface.new(100, 32, Color.BLACK)
 		if sample[2] == 5:

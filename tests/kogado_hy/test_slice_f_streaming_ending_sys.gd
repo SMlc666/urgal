@@ -93,7 +93,12 @@ func _run() -> void:
 	var active_sid := player.engine.vm.script_id
 	player._on_vm_stage("STAGE_DRAW", [505, [-1, -1, -1], 0]) # Event CG #5
 	player.system_data.set_global_flag(0x34) # Explicit Good End fixture, independent of credits playback.
-	player._on_vm_audio("BGM_PLAY", [7]) # Unlocks BGM #7 at exact SR.exe offset 0x3458+7
+	player._on_vm_audio("BGM_PLAY", [7])
+	if DisplayServer.get_name() == "headless":
+		assert(player.audio_mgr.last_bgm_path.ends_with("/Track07.bgm") and player.audio_mgr.get_bgm_duration_sec() > 0.0,
+			"Track07 must actually decode before checking that playback did not grant access")
+	assert(not player.system_data.is_bgm_unlocked(7), "BGM playback must not grant Free Play access")
+	player.engine.vm.bgm_unlocked.emit(7) # 0x90 writes system byte 0x3458+7
 	player.enter_title() # Flushes dirty SRSys.sav
 
 	var reloaded := HySystemData.new()

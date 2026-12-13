@@ -27,7 +27,8 @@ func _run() -> void:
 	for form in ["TMusicSelMenu", "TAlbumMenu", "TSongSelectMenu", "TMapUnit"]:
 		assert(extra.uses_authored_form(form), "Original DFM unexpectedly fell back: " + form)
 
-	# 1. TSongSelectMenu: Title BtnFreePlay -> cycle across 17 songs -> launch SR02 -> exit back
+	# 1. Title BtnFreePlay -> cycle unlocked songs -> launch SR02 -> exit back
+	player.system_data.unlock_bgm(2)
 	assert(player.handle_logical_click(player.surface_renderer.title_rect("free_play").get_center(), MOUSE_BUTTON_LEFT) == "open_song_select", "FreePlay must open SONG_SELECT")
 	assert(player.handle_logical_click(extra.component_rect("TSongSelectMenu", "BtnNext").get_center(), MOUSE_BUTTON_LEFT) == "ssel_next" and player.song_sel_index == 1, "BtnNext failed")
 	assert(player.handle_logical_click(extra.component_rect("TSongSelectMenu", "BtnPlay").get_center(), MOUSE_BUTTON_LEFT) == "ssel_play_SR02" and player.app_state == KogadoHyMainPlayer.AppState.MUSICU, "BtnPlay SR02 failed")
@@ -35,7 +36,7 @@ func _run() -> void:
 	player.finish_musicu_session(true)
 	assert(player.app_state == KogadoHyMainPlayer.AppState.SONG_SELECT, "Expected return to SONG_SELECT")
 	assert(player.handle_logical_click(extra.component_rect("TSongSelectMenu", "BtnExit").get_center(), MOUSE_BUTTON_LEFT) == "ssel_exit" and player.app_state == KogadoHyMainPlayer.AppState.TITLE, "SSelBtnExit failed")
-	print("[PASS] 1. TSongSelectMenu (17 songs, SSelBG+songtitle+songdata) -> SR02 launch & exit verified")
+	print("[PASS] 1. TSongSelectMenu (unlocked songs, SSelBG+songtitle+songdata) -> SR02 launch & exit verified")
 
 	# 2. TAlbumMenu: Title BtnAlbum -> Page 2 -> View CG -> Close CG -> Exit
 	assert(player.handle_logical_click(player.surface_renderer.title_rect("album").get_center(), MOUSE_BUTTON_LEFT) == "open_album" and player.app_state == KogadoHyMainPlayer.AppState.ALBUM_MENU, "Title BtnAlbum failed")
