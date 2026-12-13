@@ -106,6 +106,16 @@ func _pointer(pos: Vector2i, button: MouseButton, down: bool) -> void:
 	root.push_input(event, true)
 
 
+class LoadScript extends RefCounted:
+	var script_bytes: PackedByteArray
+
+	func has_entry(path: String) -> bool:
+		return path == "scr9998"
+
+	func read_entry(path: String) -> PackedByteArray:
+		return script_bytes if has_entry(path) else PackedByteArray()
+
+
 func _load_modal(game_dir: String) -> void:
 	var p := KogadoHyMainPlayer.new()
 	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, p):
@@ -124,7 +134,16 @@ func _load_modal(game_dir: String) -> void:
 		return
 	if p.engine.codec == null:
 		p.engine.codec = ClassDB.instantiate("UrgalHyCodec")
-	var seeded := HySaveFormat.build_slot(p.engine.codec, 11, 27, 18, 0, 0, 1, 32)
+	# Seed a genuinely resumable synthetic slot, even with the real UI pack.
+	# Use a distinct script ID so the optional native-disk witness stays native.
+	var fixture := preload("res://tests/test_hy_vm_resume.gd").new()
+	var source := LoadScript.new()
+	source.script_bytes = fixture.make_script()
+	fixture.free()
+	source.script_bytes.encode_u32(8, 9998)
+	p.vfs.mount_provider("Script", source, 100)
+	var seeded := HySaveFormat.build_slot(p.engine.codec, 11, 27, 18, 0, 0, 9998, 32, {},
+		{"script_checksum": source.script_bytes.decode_u32(12)})
 	_check(p.saves.write_bytes_atomic("SR00.sav", seeded) == OK, "Seed isolated occupied first slot")
 	var title: Image = p.framebuffer.surface.image.duplicate()
 	var screen := p.surface_renderer.load_surface("SR/SaveLoadScreen")
@@ -151,7 +170,7 @@ func _load_modal(game_dir: String) -> void:
 	var first := img.get_region(edge).get_data()
 	var tree := p.system_ui_renderer.save_layout.tree
 	for attempt in 2:
-		_check(p.save_slots_meta[0].get("exists", false) and p.save_selected_slot == -1
+		_check(p.save_slots_meta[0].get("loadable", false) and p.save_selected_slot == -1
 			and not tree.visible("MenuLight") and tree.node("LoadButton").state.get("draw_disabled", false),
 			"Title Load must not arm a valid first slot before selection (open %d)" % (attempt + 1))
 		var first_row := tree.rect("SaveData1").get_center()
