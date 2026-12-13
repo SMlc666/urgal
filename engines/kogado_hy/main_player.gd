@@ -84,6 +84,8 @@ var avg_skip_mode: bool = false:
 var avg_hovered_btn: String = ""
 var avg_selected_choice: int = 0
 var avg_visible_chars: float = 0.0
+var _reveal_owner_id := 0
+var _reveal_interval := -1
 var avg_anim_accum: float = 0.0
 var avg_anim_tick: int = 0
 # Native AVG dispatch (436944) advances the place animation at 30 Hz.
@@ -860,13 +862,13 @@ func _skip_unprotected() -> bool:
 		and engine.vm != null and not engine.vm.dispatch_override and not engine.vm.waiting_choice
 
 
-func _reveal_cps() -> float:
-	if not engine.vm.dispatch_override:
-		return config_state.get_typewriter_cps()
-	# 427549 / 436178: bypass the user multiplier. 431680 and 431528
-	# accumulate 100 units per tick at the AVG 30 Hz timebase (436944).
-	var speed := engine.vm.text_speed
-	return 3000.0 / maxi(1, int(30000 / speed)) if speed > 0 else 0.0
+func _typewriter_interval() -> int:
+	var vm := engine.vm
+	if vm.get_instance_id() == _reveal_owner_id and _reveal_interval >= 0:
+		return _reveal_interval
+	# Compatibility with restored in-progress slots: they store fractional
+	# glyph progress, VM speed and protection, not the wall-clock schedule.
+	return config_state.typewriter_delay_units(vm.text_speed, vm.dispatch_override)
 
 
 func _process(delta: float) -> void:
@@ -1034,7 +1036,11 @@ func _process(delta: float) -> void:
 
 	var total_chars := engine.vm.message_buffer.length()
 	if avg_visible_chars < float(total_chars):
-		avg_visible_chars = minf(float(total_chars), avg_visible_chars + delta * _reveal_cps())
+		# 4317AC credits 100 units per 30 Hz logical tick. Preserve the
+		# fractional save position; no claim of identical displayed frame cadence.
+		var interval := _typewriter_interval()
+		avg_visible_chars = float(total_chars) if interval == 0 else minf(float(total_chars),
+			avg_visible_chars + delta * 3000.0 / interval)
 		avg_dirty = true
 
 	# Native 4359B8 case 5 returns to dispatch as soon as painting finishes.
@@ -1109,6 +1115,8 @@ func _owns_map_menu_wait(vm: SR01ScriptVM) -> bool:
 
 
 func _finish_text_reveal() -> void:
+	_reveal_owner_id = 0
+	_reveal_interval = -1
 	avg_visible_chars = float(engine.vm.message_buffer.length())
 	engine.vm.revealing_text = false
 	_step_vm_until_pause(256)
@@ -1270,9 +1278,12 @@ func _on_vm_dialogue(_speaker: String, text: String) -> void:
 	# Positioning redraws existing rows immediately; reveal only the appended run.
 	avg_visible_chars = float(maxi(0, engine.vm.message_buffer.length() - text.length())) if engine.vm != null else 0.0
 	if engine.vm != null:
-		# 436178: skip already active at output starts an instant reveal,
-		# unlike skip pressed later. 427549 also handles a leading CP932 8179.
-		if engine.vm.dispatch_override and (_skip_requested() or engine.vm.text_speed == 0 or text.begins_with("【")):
+		# SR stores this interval once for the newly appended run. 427549
+		# sets delay zero for leading CP932 8179 (U+3010), independent of mode.
+		_reveal_owner_id = engine.vm.get_instance_id()
+		_reveal_interval = config_state.typewriter_delay_units(engine.vm.text_speed, engine.vm.dispatch_override)
+		# 436178: skip active at output starts an instant reveal, unlike late skip.
+		if _reveal_interval == 0 or text.begins_with("【") or (engine.vm.dispatch_override and _skip_requested()):
 			avg_visible_chars = float(engine.vm.message_buffer.length())
 		system_data.mark_line_read(engine.vm.script_id, maxi(0, engine.vm.dialogue_offset + engine.vm.dialogue_log.size() - 1))
 	avg_dirty = true

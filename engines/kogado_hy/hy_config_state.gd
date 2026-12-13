@@ -7,6 +7,8 @@ extends RefCounted
 
 const CONFIG_FILENAME := "SRConfig.json"
 const AUTO_DELAY_MAX_MS := 5000
+# 406A41 and 447A36: startup and Adventure standard settings use the authored delay.
+const DEFAULT_TEXT_DELAY_PERCENT := 100
 
 # System (calibrated to real SR.exe Option defaults)
 var bgm_vol: int = 70
@@ -17,7 +19,7 @@ var disp_mode: int = 1      # 0=Full, 1=Window
 var fps_mode: int = 1       # 0=NoSync, 1=Full, 2=30fps
 
 # Adventure
-var text_speed: int = 50    # 1..100 (maps to typewriter CPS)
+var text_speed: int = DEFAULT_TEXT_DELAY_PERCENT # Raw SR.ini delay percent: 0 instant, 100 authored.
 var mes_alpha: int = 25     # 0..100 (message box transparency, SR.exe default=25)
 var auto_delay: int = 2000  # 0..5000 ms (SR.exe default=2000)
 var effect_mode: int = 0    # 0=Normal, 1=Simple
@@ -44,7 +46,7 @@ func reset_system_defaults() -> void:
 
 
 func reset_adv_defaults() -> void:
-	text_speed = 50
+	text_speed = DEFAULT_TEXT_DELAY_PERCENT
 	mes_alpha = 25
 	auto_delay = 2000
 	effect_mode = 0
@@ -89,7 +91,7 @@ func set_slider_value(slider_id: String, val: int) -> void:
 		"voice_vol": voice_vol = clampi(val, 0, 100)
 		"se_vol": se_vol = clampi(val, 0, 100)
 		"rear_vol": rear_vol = clampi(val, 0, 100)
-		"text_speed": text_speed = clampi(val, 1, 100)
+		"text_speed": text_speed = clampi(val, 0, 100)
 		"mes_alpha": mes_alpha = clampi(val, 0, 100)
 		"auto_delay": auto_delay = clampi(val, 0, AUTO_DELAY_MAX_MS)
 		"main_vol": main_vol = clampi(val, 0, 100)
@@ -125,9 +127,17 @@ func set_group_value(group_id: String, val: int) -> void:
 		"timing": timing_mode = val
 
 
-func get_typewriter_cps() -> float:
-	# Maps 1..100 -> 15..160 chars/sec (100 = near instant)
-	return lerpf(15.0, 160.0, float(clampi(text_speed, 1, 100)) / 100.0)
+func typewriter_delay_units(script_speed: int, protected: bool) -> int:
+	# 427549 converts the authored speed to elapsed units per printed cell.
+	# 436178/436204 scales the positive interval (not its inverse rate);
+	# dispatch override keeps it unchanged. Zero is an instant draw.
+	if script_speed <= 0:
+		return 0
+	var interval := int(30000 / script_speed)
+	if protected or interval <= 0:
+		return interval
+	var multiplier := clampi(text_speed, 0, 100)
+	return 0 if multiplier == 0 else maxi(1, int(interval * multiplier / 100))
 
 
 func get_auto_advance_delay() -> float:
@@ -165,7 +175,7 @@ func from_dict(d: Dictionary) -> void:
 	rear_vol = clampi(int(d.get("rear_vol", rear_vol)), 0, 100)
 	disp_mode = int(d.get("disp_mode", disp_mode))
 	fps_mode = int(d.get("fps_mode", fps_mode))
-	text_speed = clampi(int(d.get("text_speed", text_speed)), 1, 100)
+	text_speed = clampi(int(d.get("text_speed", text_speed)), 0, 100)
 	mes_alpha = clampi(int(d.get("mes_alpha", mes_alpha)), 0, 100)
 	if d.has("auto_delay_ms"):
 		set_slider_value("auto_delay", int(d["auto_delay_ms"]))
@@ -204,6 +214,35 @@ func load_from_sandbox(saves: UrgalSaveSandbox) -> bool:
 	return false
 
 
+static func _parse_sr_text_delay(raw: String) -> int:
+	# 5234C4 -> 52A3CC requires a full token. Native unsigned hex has
+	# a $/x/0x prefix; a leading sign selects decimal. 406F01 bounds
+	# the result to 0..100, so no larger intermediate is needed here.
+	var token := raw.to_lower()
+	var digits := token
+	var radix := 10
+	var negative := token.begins_with("-")
+	if negative or token.begins_with("+"):
+		digits = token.substr(1)
+	elif token.begins_with("0x"):
+		radix = 16
+		digits = token.substr(2)
+	elif token.begins_with("$") or token.begins_with("x"):
+		radix = 16
+		digits = token.substr(1)
+	if digits.is_empty():
+		return DEFAULT_TEXT_DELAY_PERCENT
+	var value := 0
+	for index in digits.length():
+		var digit := "0123456789abcdef".find(digits.substr(index, 1))
+		if digit < 0 or digit >= radix:
+			return DEFAULT_TEXT_DELAY_PERCENT
+		value = value * radix + digit
+		if value > 100 or (negative and value > 0):
+			return DEFAULT_TEXT_DELAY_PERCENT
+	return value
+
+
 func from_sr_ini(ini_text: String) -> void:
 	## Parses verbatim original SR.ini ([SR] section, 19 keys).
 	for raw_line in ini_text.replace("\r", "").split("\n"):
@@ -227,7 +266,9 @@ func from_sr_ini(ini_text: String) -> void:
 				# 406C63..406C7D defaults invalid / out-of-range values to 25.
 				mes_alpha = int(v) if v.is_valid_int() and int(v) >= 0 and int(v) <= 100 else 25
 			"AvgAutoMode": auto_adv = 1 if v == "Auto" else 0
-			"UserTextSpeed": text_speed = clampi(int(v), 1, 100)
+			"UserTextSpeed":
+				# 406EE5/406F01: invalid or out-of-range original settings use 100.
+				text_speed = _parse_sr_text_delay(v)
 			"AutoSkipWait":
 				if v.is_valid_int():
 					set_slider_value("auto_delay", int(v))
