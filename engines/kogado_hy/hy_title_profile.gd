@@ -73,6 +73,11 @@ func resolve_rain_pair(_id: int) -> PackedStringArray:
 	return PackedStringArray()
 
 
+## Optional authored UI cue, independent of script numeric sound IDs.
+func ui_se_path(_event: String, _control: String) -> String:
+	return ""
+
+
 func resolve_se_vfs_paths(se_id: int) -> PackedStringArray:
 	return PackedStringArray([
 		"EvSE/%03d" % se_id,
