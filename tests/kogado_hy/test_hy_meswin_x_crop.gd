@@ -1,0 +1,412 @@
+extends SceneTree
+## Asset-free exact MesWin X collapse: raw input and every offscreen frame.
+const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
+const SlotFixture := preload("res://tests/test_hy_vm_resume.gd")
+const TICK := 1.0 / 30.0
+var failures := 0
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func check(ok: bool, label: String) -> void:
+	if not ok:
+		failures += 1
+		printerr("FAIL: ", label)
+
+
+func mouse(p: KogadoHyMainPlayer, where: Vector2i, down: bool, canceled: bool = false) -> void:
+	var e := InputEventMouseButton.new()
+	e.button_index = MOUSE_BUTTON_LEFT
+	e.pressed = down
+	e.canceled = canceled
+	e.position = p.framebuffer.get_global_rect().position + Vector2(where) + Vector2(0.5, 0.5)
+	p._input(e)
+
+
+# Keyboard/pointer modal tests enter via the viewport, including real release
+# routing, instead of calling button callbacks or injecting resulting states.
+func viewport_mouse(p: KogadoHyMainPlayer, where: Vector2i, button: int, down: bool) -> void:
+	var e := InputEventMouseButton.new()
+	e.button_index = button
+	e.pressed = down
+	e.position = p.framebuffer.get_global_rect().position + Vector2(where) + Vector2(0.5, 0.5)
+	root.push_input(e, true)
+
+
+func viewport_click(p: KogadoHyMainPlayer, where: Vector2i, button := MOUSE_BUTTON_LEFT) -> void:
+	viewport_mouse(p, where, button, true)
+	viewport_mouse(p, where, button, false)
+
+
+func viewport_key(code: int, down: bool, location := KEY_LOCATION_UNSPECIFIED, echo := false) -> void:
+	var e := InputEventKey.new()
+	e.keycode = code
+	e.physical_keycode = code
+	e.pressed = down
+	e.location = location
+	e.echo = echo
+	root.push_input(e, true)
+
+
+func tap(code: int) -> void:
+	viewport_key(code, true)
+	viewport_key(code, false)
+
+
+func _tick_menu(p: KogadoHyMainPlayer) -> void:
+	for i in range(HySystemUiRenderer.MenuWin.SLIDE_TICKS + 1):
+		p._process(TICK)
+
+
+func _test_viewport_modal_and_ctrl(p: KogadoHyMainPlayer, btn: Vector2i, outside: Vector2i) -> void:
+	var vm := _seed_vm(p)
+	var menu := p.system_ui_renderer.menu_win
+	viewport_key(KEY_CTRL, true, KEY_LOCATION_LEFT)
+	check(p._forms.ctrl_skip_held(), "viewport accepts fresh Ctrl on visible AVG")
+	p.avg_skip_mode = true
+	p.avg_skip_accum = 0.19
+	viewport_click(p, btn)
+	check(not p.avg_mes_visible and vm.waiting_click and vm.pc == 2, "viewport X release acquires modal")
+	check(not p._forms.ctrl_skip_held() and p.avg_skip_mode and is_zero_approx(p.avg_skip_accum),
+		"begin hide clears only momentary Ctrl and its accumulator, not independent toggle")
+	p.avg_skip_mode = false
+	p._process(TICK)
+	tap(KEY_ESCAPE)
+	viewport_click(p, outside, MOUSE_BUTTON_RIGHT)
+	tap(KEY_ENTER)
+	viewport_click(p, outside)
+	check(not p.avg_menu_open and not p.avg_mes_visible and vm.pc == 2, "mid-hide Esc/right/left/Enter cannot change owners")
+	viewport_key(KEY_CTRL, false, KEY_LOCATION_LEFT)
+	viewport_key(KEY_CTRL, true, KEY_LOCATION_RIGHT)
+	check(not p._forms.ctrl_skip_held(), "new Ctrl down during hide cannot latch")
+	viewport_key(KEY_CTRL, false, KEY_LOCATION_RIGHT)
+	for i in range(5):
+		p._process(TICK)
+
+	tap(KEY_ESCAPE)
+	check(p.avg_menu_open and not p.avg_mes_visible and vm.waiting_click and vm.pc == 2,
+		"settled hidden Esc opens nested MenuWin without restoring or consuming wait")
+	if p.avg_menu_open:
+		_tick_menu(p)
+		check(menu.is_ready() and not menu.get_focus_ids().has("hide"), "nested MenuWin disables hidden message controls")
+		var hide_row: Rect2i = menu.get_paint_rows()[0].rect
+		viewport_click(p, hide_row.get_center())
+		viewport_click(p, outside)
+		check(menu.is_ready() and p.manual_mes_owns_input() and not p.avg_mes_visible and vm.pc == 2,
+			"disabled row and outside click stay in top menu and cannot restore")
+		tap(KEY_ESCAPE)
+		_tick_menu(p)
+		check(not p.avg_menu_open and p.manual_mes_owns_input() and not p.avg_mes_visible and vm.pc == 2,
+			"Esc cancel closes only top MenuWin")
+
+	viewport_click(p, outside, MOUSE_BUTTON_RIGHT)
+	check(p.avg_menu_open and not p.avg_mes_visible and vm.pc == 2, "real right click reopens MenuWin on settled hide")
+	if p.avg_menu_open:
+		_tick_menu(p)
+		viewport_mouse(p, outside, MOUSE_BUTTON_RIGHT, true)
+		_tick_menu(p)
+		check(not p.avg_menu_open and p.manual_mes_owns_input() and not p.avg_mes_visible and vm.pc == 2,
+			"right-down cancel closes only top MenuWin")
+		viewport_mouse(p, outside, MOUSE_BUTTON_RIGHT, false)
+		check(not p.avg_menu_open and not p.avg_mes_visible and vm.pc == 2,
+			"late right-up neither reopens nor restores")
+
+	viewport_key(KEY_CTRL, true, KEY_LOCATION_LEFT)
+	check(not p._forms.ctrl_skip_held(), "fresh Ctrl down during settled hide stays rejected")
+	viewport_click(p, outside)
+	check(p.avg_mes_visible and vm.waiting_click and vm.pc == 2, "left click restores but cannot consume current wait")
+	p._process(TICK)
+	tap(KEY_ESCAPE)
+	viewport_click(p, outside, MOUSE_BUTTON_RIGHT)
+	viewport_click(p, outside)
+	viewport_key(KEY_CTRL, true, KEY_LOCATION_RIGHT)
+	check(not p._forms.ctrl_skip_held() and not p.avg_menu_open and p.avg_mes_visible and vm.pc == 2,
+		"mid-show rejects menu, left click and fresh Ctrl")
+	for i in range(5):
+		p._process(TICK)
+	p._process(1.0)
+	viewport_key(KEY_CTRL, true, KEY_LOCATION_LEFT, true)
+	p._process(1.0)
+	check(not p._forms.ctrl_skip_held() and vm.waiting_click and vm.pc == 2,
+		"held Ctrl across restore, including auto-repeat, must not restart skip")
+	viewport_key(KEY_CTRL, false, KEY_LOCATION_LEFT)
+	viewport_key(KEY_CTRL, false, KEY_LOCATION_RIGHT)
+	viewport_key(KEY_CTRL, true, KEY_LOCATION_RIGHT)
+	check(p._forms.ctrl_skip_held(), "new Ctrl press after terminal settle is accepted")
+	p._process(1.0)
+	check(vm.waiting_click and vm.pc == 4, "fresh Ctrl after restoration advances exactly the existing wait")
+	viewport_key(KEY_CTRL, false, KEY_LOCATION_RIGHT)
+	p._process(1.0)
+	check(not p._forms.ctrl_skip_held() and vm.waiting_click and vm.pc == 4,
+		"physical release still stops skip globally after restoration")
+
+
+func _fully_hide(p: KogadoHyMainPlayer, btn: Vector2i) -> void:
+	viewport_click(p, btn)
+	for i in range(6):
+		p._process(TICK)
+	check(p.manual_mes_is_hidden() and not p.avg_mes_visible, "picker fixture starts in settled hidden AVG")
+
+
+func _open_hidden_picker(p: KogadoHyMainPlayer, action: String, state: int) -> bool:
+	tap(KEY_ESCAPE)
+	_tick_menu(p)
+	var menu := p.system_ui_renderer.menu_win
+	for row in menu.get_paint_rows():
+		if row.id != action:
+			continue
+		var center: Vector2i = row.rect.get_center()
+		viewport_mouse(p, center, MOUSE_BUTTON_LEFT, true)
+		check(menu.is_ready() and p.app_state == p.AppState.AVG, action + " row down cannot commit")
+		viewport_mouse(p, center, MOUSE_BUTTON_LEFT, false)
+		_tick_menu(p)
+		check(p.app_state == state, action + " release and modal terminal reach its picker")
+		return p.app_state == state
+	check(false, "MenuWin row is absent: " + action)
+	return false
+
+
+func _test_picker_round_trips(p: KogadoHyMainPlayer, btn: Vector2i, outside: Vector2i) -> void:
+	if p.engine.profile == null:
+		p.engine.profile = SrTitleProfile.new()
+	var vm := _seed_vm(p)
+	_fully_hide(p, btn)
+	if _open_hidden_picker(p, "save", p.AppState.SAVE_MENU):
+		viewport_key(KEY_CTRL, true, KEY_LOCATION_LEFT)
+		p._process(1.0)
+		check(not p._forms.ctrl_skip_held() and vm.waiting_click and vm.pc == 2, "Ctrl and time cannot leak through Save")
+		tap(KEY_ESCAPE)
+		check(p.app_state == p.AppState.AVG and p.engine.vm == vm and vm.waiting_click and vm.pc == 2,
+			"Esc cancels Save to the same VM and WAIT")
+		check(p.manual_mes_is_hidden() and not p.avg_mes_visible, "Save cancel preserves settled hidden MesWin")
+		viewport_key(KEY_CTRL, true, KEY_LOCATION_LEFT, true)
+		p._process(1.0)
+		viewport_key(KEY_CTRL, false, KEY_LOCATION_LEFT)
+		check(not p._forms.ctrl_skip_held() and vm.pc == 2, "Ctrl pressed in Save cannot leak after cancel")
+		if p.manual_mes_is_hidden():
+			viewport_click(p, outside)
+			for i in range(6):
+				p._process(TICK)
+			check(p.avg_mes_visible and not p.manual_mes_owns_input() and vm.waiting_click and vm.pc == 2,
+				"first click after Save cancel restores MesWin, not the script")
+
+	vm = _seed_vm(p)
+	_fully_hide(p, btn)
+	if _open_hidden_picker(p, "load", p.AppState.LOAD_MENU):
+		var layout := p.system_ui_renderer.save_layout
+		var close_at: Vector2i = layout.button("close", false).rect.get_center()
+		viewport_mouse(p, close_at, MOUSE_BUTTON_LEFT, true)
+		check(p.app_state == p.AppState.LOAD_MENU, "Load close only on captured release")
+		viewport_mouse(p, close_at, MOUSE_BUTTON_LEFT, false)
+		check(p.app_state == p.AppState.AVG and p.engine.vm == vm and vm.waiting_click and vm.pc == 2,
+			"click cancels Load to same VM and WAIT")
+		check(p.manual_mes_is_hidden() and not p.avg_mes_visible, "Load cancel preserves settled hidden MesWin")
+
+	# A stale picker must not resurrect the previous VM's hidden latch. This
+	# deliberately changes the VM behind a still-open picker without navigation.
+	vm = _seed_vm(p)
+	_fully_hide(p, btn)
+	if _open_hidden_picker(p, "save", p.AppState.SAVE_MENU):
+		var replacement := SR01ScriptVM.new()
+		p.engine.vm = replacement
+		tap(KEY_ESCAPE)
+		check(p.app_state == p.AppState.AVG and p.engine.vm == replacement
+			and not p.manual_mes_owns_input() and p.avg_mes_visible, "picker cancel rejects stale VM identity")
+		p.engine.vm = vm # Even the earlier object must not recover the stale token.
+		check(not p.manual_mes_owns_input(), "stale picker token was consumed, not retained")
+
+	vm = _seed_vm(p)
+	_fully_hide(p, btn)
+	if _open_hidden_picker(p, "save", p.AppState.SAVE_MENU):
+		var stale_close: Vector2i = p.system_ui_renderer.save_layout.button("close", true).rect.get_center()
+		viewport_mouse(p, stale_close, MOUSE_BUTTON_LEFT, true)
+		p.enter_title()
+		viewport_mouse(p, stale_close, MOUSE_BUTTON_LEFT, false)
+		check(p.app_state == p.AppState.TITLE, "stale picker release is not a cancel in Title")
+		p.app_state = p.AppState.AVG
+		check(p.engine.vm == vm and not p.manual_mes_owns_input() and p.avg_mes_visible,
+			"leaving picker for Title discards hidden state even if VM is reused")
+
+	# Reuse the normal checkpoint fixture and the real pointer action; a
+	# successful load must replace the VM and cannot restore the old latch.
+	vm = _seed_vm(p)
+	var src := SlotFixture.Source.new()
+	var script_builder := SlotFixture.new()
+	src.script_bytes = script_builder.make_script()
+	script_builder.free()
+	p.vfs.mount_provider("Script", src)
+	p.engine.codec = ClassDB.instantiate("UrgalHyCodec")
+	check(vm.load_script(src.script_bytes), "load reset fixture uses valid SR01")
+	vm.run_steps(1, false, false)
+	vm.message_visible = true
+	vm.message_buffer = "paused"
+	check(vm.waiting_click and vm.pc == 16, "valid ordinary slot fixture at first WAIT")
+	p._render_current_state()
+	_fully_hide(p, btn)
+	if _open_hidden_picker(p, "save", p.AppState.SAVE_MENU):
+		var layout := p.system_ui_renderer.save_layout
+		viewport_click(p, layout.tree.rect("SaveData1").get_center())
+		check(p.save_selected_slot == 0, "same-scene Save selects the isolated first slot")
+		var save_at: Vector2i = layout.button("action", true).rect.get_center()
+		viewport_click(p, save_at)
+		check(p.saves.has_file("SR00.sav") and vm.waiting_click and vm.pc == 16,
+			"successful Save through viewport writes the slot without advancing the VM")
+		if p.app_state == p.AppState.SAVE_MENU:
+			tap(KEY_ESCAPE)
+		check(p.app_state == p.AppState.AVG and p.engine.vm == vm and p.manual_mes_is_hidden() and not p.avg_mes_visible,
+			"after saving, eventual return to the same scene keeps its hidden owner")
+	if not p.manual_mes_is_hidden():
+		_fully_hide(p, btn) # Continue replacement checks on the red baseline, too.
+	if _open_hidden_picker(p, "load", p.AppState.LOAD_MENU):
+		var layout := p.system_ui_renderer.save_layout
+		var row_at := layout.tree.rect("SaveData1").get_center()
+		viewport_click(p, row_at)
+		check(p.save_selected_slot == 0, "real first-row click selects bound checkpoint")
+		var action_at: Vector2i = layout.button("action", false).rect.get_center()
+		viewport_click(p, action_at)
+		check(p.app_state == p.AppState.AVG and p.engine.vm != vm and p.engine.vm.waiting_click and p.engine.vm.pc == 16,
+			"successful Load through viewport installs the replacement VM")
+		check(p.avg_mes_visible and not p.manual_mes_owns_input() and not p._forms.ctrl_skip_held(),
+			"successful Load does not inherit the old hidden or held Ctrl state")
+
+	# Scene activation reuses the engine VM object in this path; identity alone
+	# is not sufficient to keep a suspended hidden latch.
+	_fully_hide(p, btn)
+	if _open_hidden_picker(p, "load", p.AppState.LOAD_MENU):
+		var reused := p.engine.vm
+		check(p.start_new_game("scr0001"), "new game resets the same supported scene")
+		check(p.app_state == p.AppState.AVG and p.engine.vm == reused and not p.manual_mes_owns_input()
+			and p.avg_mes_visible, "new scene does not inherit hidden latch even on same VM object")
+
+
+func _seed_vm(p: KogadoHyMainPlayer) -> SR01ScriptVM:
+	p.app_state = p.AppState.TITLE # Retire any previous active owner first.
+	var vm := SR01ScriptVM.new()
+	vm.message_visible = true
+	vm.message_buffer = "paused"
+	vm.waiting_click = true
+	vm.code = PackedByteArray([0x49, 0, 0x49, 0, 0x49, 0])
+	vm.pc = 2
+	p.engine.vm = vm
+	p.avg_visible_chars = 6
+	p.config_state.mes_alpha = 0
+	p.app_state = p.AppState.AVG
+	p._render_current_state()
+	return vm
+
+
+func chrome(p: KogadoHyMainPlayer, area: Rect2i, phase: int, label: String) -> void:
+	var cut := int((area.size.y >> 1) * phase / 5)
+	var px := area.position.x + 7
+	var image := p.framebuffer.surface.image
+	var top := area.position.y + cut
+	var bottom := area.end.y - cut - 1
+	if cut > 0:
+		check(image.get_pixel(px, top - 1) == Color.BLACK, label + " true upper crop")
+		check(image.get_pixel(px, bottom + 1) == Color.BLACK, label + " true lower crop")
+	if top <= bottom:
+		check(image.get_pixel(px, top) == Color.RED, label + " outer top edge moves inward")
+		check(image.get_pixel(px, bottom) == Color.GREEN, label + " outer lower edge moves inward")
+		check(image.get_pixel(px, area.get_center().y) == Color.BLUE, label + " center back color stays in place")
+	else:
+		check(image.get_pixel(px, area.get_center().y) == Color.BLACK, label + " full collapse exposes stage")
+
+
+func _run() -> void:
+	var p := KogadoHyMainPlayer.new()
+	if not Isolation.attach(root, p):
+		check(false, "isolated synthetic host")
+		quit(1)
+		return
+	p.set_process(false)
+	p.framebuffer.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	p.framebuffer.size = Vector2(640, 480)
+	p.framebuffer.position = Vector2.ZERO
+	var r := p.surface_renderer
+	var back := r.subwin_rect("MesBack")
+	var frame := r.subwin_rect("MesFrame")
+	var btn := r.subwin_rect("MesLook").get_center()
+	var outside := Vector2i(80, 120)
+	r._surface_cache["SR/MesBack"] = UrgalSurface.new(back.size.x, back.size.y, Color.BLUE)
+	var trim := UrgalSurface.new(frame.size.x, frame.size.y, Color.TRANSPARENT)
+	trim.image.fill_rect(Rect2i(0, 0, frame.size.x, 1), Color.RED)
+	trim.image.fill_rect(Rect2i(0, frame.size.y - 1, frame.size.x, 1), Color.GREEN)
+	r._surface_cache["SR/MesFrame"] = trim
+	var vm := _seed_vm(p)
+	check(back.position == frame.position and back.size.y == frame.size.y, "fixture crop baseline uses common origin/height")
+	chrome(p, back, 0, "steady")
+	mouse(p, btn, true)
+	check(p.avg_mes_visible and vm.pc == 2, "X down retains panel")
+	mouse(p, outside, false)
+	check(p.avg_mes_visible and vm.pc == 2, "mismatch release keeps panel")
+	mouse(p, btn, true)
+	mouse(p, btn, false, true)
+	check(p.avg_mes_visible and vm.pc == 2, "cancel does not hide")
+	mouse(p, btn, true)
+	mouse(p, btn, false)
+	check(not p.avg_mes_visible, "matching eligible X release sets hidden intent")
+	chrome(p, back, 0, "release/full authored chrome")
+	for phase in range(1, 6):
+		p._process(TICK)
+		chrome(p, back, phase, "hide/%d" % phase)
+		var frame_again := p.framebuffer.surface.image.get_data()
+		p._render_current_state()
+		p._process(0.0)
+		check(p.framebuffer.surface.image.get_data() == frame_again, "redraw never moves the logical crop")
+		check(vm.pc == 2 and vm.waiting_click, "hide phase cannot advance VM")
+		mouse(p, outside, true)
+		mouse(p, outside, false)
+		check(not p.avg_mes_visible and vm.pc == 2, "unsettled hide cannot accept restore")
+	p._process(TICK)
+	mouse(p, outside, true)
+	mouse(p, outside, false)
+	check(p.avg_mes_visible and vm.pc == 2 and vm.waiting_click, "a fresh press restores but does not consume WAIT")
+	chrome(p, back, 5, "restore/initial")
+	for phase in range(4, -1, -1):
+		p._process(TICK)
+		chrome(p, back, phase, "restore/%d" % phase)
+		check(vm.pc == 2 and vm.waiting_click, "restore phase cannot advance VM")
+	p._process(TICK)
+	chrome(p, back, 0, "restored steady")
+	mouse(p, outside, true)
+	mouse(p, outside, false)
+	check(vm.pc == 4 and vm.waiting_click, "first separate post-restore press can advance")
+
+	# 4377F8 falls back to ordinary advance when no hide owner is enabled.
+	vm = _seed_vm(p)
+	vm.waiting_click = false
+	vm.revealing_text = true
+	vm.dispatch_override = true
+	p.avg_visible_chars = 0
+	mouse(p, btn, true)
+	mouse(p, btn, false)
+	check(p.avg_mes_visible and vm.revealing_text and vm.pc == 2 and p.avg_visible_chars == 0,
+		"protected reveal cannot be hidden, completed or advanced by X")
+	vm.dispatch_override = false
+	mouse(p, btn, true)
+	mouse(p, btn, false)
+	check(p.avg_mes_visible and vm.waiting_click and vm.pc == 4,
+		"unprotected X fallback reveals to next WAIT rather than hiding")
+	vm.waiting_click = false
+	vm.waiting_choice = true
+	vm.active_choices = PackedStringArray(["one", "two"])
+	mouse(p, btn, true)
+	mouse(p, btn, false)
+	check(p.avg_mes_visible and vm.waiting_choice and vm.pc == 4, "choice ownership still outranks X")
+
+	vm = _seed_vm(p)
+	mouse(p, btn, true)
+	mouse(p, btn, false)
+	p._process(2.0)
+	chrome(p, back, 1, "delayed update does not jump through all intermediate native steps")
+	p.app_state = p.AppState.TITLE
+	vm = _seed_vm(p)
+	chrome(p, back, 0, "new scene owner never inherits a stale collapse")
+	check(vm.waiting_click and vm.pc == 2 and p.avg_mes_visible, "reentry retains only current owner")
+	_test_viewport_modal_and_ctrl(p, btn, outside)
+	_test_picker_round_trips(p, btn, outside)
+	p.free()
+	print("MesWin X crop/pointer failures=", failures)
+	quit(1 if failures else 0)

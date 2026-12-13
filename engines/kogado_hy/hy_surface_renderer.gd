@@ -615,10 +615,11 @@ func render_avg_frame(state: Dictionary, publish: bool = true) -> bool:
 		)
 
 	var ui := _avg_panels()
-	ui.draw_calendar(framebuffer.surface, state)
-	var tick := int(state.get("place_tick", -1))
-	if tick >= 0 and tick < PLACE_HIDE_TICK:
-		ui.draw_place(framebuffer.surface, place_path(int(state.get("place_label_id", 0))), tick)
+	if int(state.get("manual_mes_cut", -1)) < 0:
+		ui.draw_calendar(framebuffer.surface, state)
+		var tick := int(state.get("place_tick", -1))
+		if tick >= 0 and tick < PLACE_HIDE_TICK:
+			ui.draw_place(framebuffer.surface, place_path(int(state.get("place_label_id", 0))), tick)
 	ui.draw(framebuffer.surface, font, state)
 	if publish:
 		framebuffer.present()

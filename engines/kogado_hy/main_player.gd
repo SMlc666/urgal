@@ -34,9 +34,16 @@ var _forms := preload("res://engines/kogado_hy/hy_form_input.gd").new(self, _act
 
 var _entry := preload("res://engines/kogado_hy/hy_title_entry.gd").new()
 var _title_return := preload("res://engines/kogado_hy/hy_title_return.gd").new()
+const ManualMes := preload("res://engines/kogado_hy/hy_manual_mes_visibility.gd")
+var _manual_mes := ManualMes.new()
+var _slot_picker_mes: ManualMes
 var app_state: int = AppState.TITLE:
 	set(value):
 		if app_state != value:
+			_slot_picker_mes = null # A different screen cannot inherit a suspended owner.
+			if app_state == AppState.AVG and manual_mes_owns_input():
+				_manual_mes.clear()
+				avg_mes_visible = true
 			if app_state == AppState.TITLE_ENTRY:
 				_entry.clear()
 			elif app_state == AppState.TITLE_RETURN:
@@ -505,6 +512,7 @@ func _activate_scene(script_file: String, recovered_history := PackedStringArray
 	_place_tick_fraction = 0.0
 	avg_place_tick = -1
 	app_state = AppState.AVG
+	_manual_mes.clear()
 	avg_mes_visible = true
 	avg_menu_open = false
 	avg_auto_mode = false
@@ -523,6 +531,19 @@ func _activate_scene(script_file: String, recovered_history := PackedStringArray
 	return true
 
 
+func _enter_slot_picker(target: AppState, from_state: AppState) -> void:
+	# 435DB6/435DC4 -> 437DEC: Save/Load (+A2) are a layer over the
+	# settled manual hide (+91), not a new scene. Move only that one
+	# owner into this picker, separate from live AVG input and drop rules.
+	var suspended: ManualMes
+	if app_state == AppState.AVG and from_state == AppState.AVG and manual_mes_is_hidden():
+		suspended = _manual_mes
+		_manual_mes = ManualMes.new()
+		avg_mes_visible = true
+	app_state = target
+	_slot_picker_mes = suspended
+
+
 func open_save_menu(from_state: int = AppState.AVG) -> void:
 	if from_state == AppState.MAP_SELECT:
 		if app_state != AppState.MAP_SELECT or engine.vm == null or not _can_checkpoint_map(engine.vm):
@@ -536,7 +557,7 @@ func open_save_menu(from_state: int = AppState.AVG) -> void:
 	if from_state == AppState.MAP_SELECT:
 		_begin_map_slot_picker()
 	_forms.cancel_save_pointer()
-	app_state = AppState.SAVE_MENU
+	_enter_slot_picker(AppState.SAVE_MENU, from_state)
 	_render_current_state()
 
 
@@ -555,7 +576,7 @@ func open_load_menu(from_state: int = AppState.TITLE) -> void:
 	elif not system_ui_renderer.save_layout.can_target(false, save_slots_meta, save_scroll_top, save_selected_slot):
 		save_selected_slot = -1
 	_forms.cancel_save_pointer()
-	app_state = AppState.LOAD_MENU
+	_enter_slot_picker(AppState.LOAD_MENU, from_state)
 	_load_backdrop = system_ui_renderer.title_load_backdrop() if from_state == AppState.TITLE else null
 	_render_current_state()
 
@@ -707,6 +728,13 @@ func _on_music_track_finished(request: int, generation: int) -> void:
 
 
 func close_system_screen() -> void:
+	# Cancel (4380E0) drops the picker layer. Only its own AVG
+	# continuation in the same VM can take back the hidden owner.
+	var suspended := _slot_picker_mes
+	_slot_picker_mes = null
+	var restore_hidden := suspended != null and sys_return_state == AppState.AVG \
+		and app_state in [AppState.SAVE_MENU, AppState.LOAD_MENU] and engine.vm != null \
+		and suspended.owns(engine.vm.get_instance_id())
 	_finish_map_slot_picker()
 	_map_save_dialog_owner_id = 0
 	if app_state == AppState.CONFIG_MENU:
@@ -715,6 +743,9 @@ func close_system_screen() -> void:
 			apply_config()
 		_map_config_before.clear()
 	app_state = sys_return_state
+	if restore_hidden:
+		_manual_mes = suspended
+		avg_mes_visible = false
 	avg_dirty = true
 	_render_current_state()
 
@@ -864,6 +895,38 @@ func _skip_unprotected() -> bool:
 		and engine.vm != null and not engine.vm.dispatch_override and not engine.vm.waiting_choice
 
 
+func manual_mes_owns_input() -> bool:
+	return engine.vm != null and _manual_mes.owns(engine.vm.get_instance_id())
+
+
+func manual_mes_is_hidden() -> bool:
+	return manual_mes_owns_input() and _manual_mes.phase == ManualMes.Phase.HIDDEN
+
+
+func request_manual_mes(visible: bool) -> bool:
+	var vm := engine.vm
+	if app_state != AppState.AVG or avg_menu_open or vm == null:
+		return false
+	if visible:
+		if not _manual_mes.begin_show(vm.get_instance_id()):
+			return false
+	else:
+		# 4352D4 enables the native manual hide owner only in wait-click
+		# and choice phases (3/8). The raw choice panel still owns its hit.
+		if manual_mes_owns_input() or not avg_mes_visible or vm.novel_mode or not vm.message_visible \
+				or (not vm.waiting_click and not vm.waiting_choice):
+			return false
+		_manual_mes.begin_hide(vm.get_instance_id())
+		# 43741B clears the momentary Ctrl request (+84), not the skip toggle.
+		_forms.clear_ctrl_skip()
+	surface_renderer.cancel_avg_press()
+	avg_mes_visible = visible
+	avg_hovered_btn = ""
+	avg_dirty = true
+	_render_current_state()
+	return true
+
+
 func _typewriter_interval() -> int:
 	var vm := engine.vm
 	if vm.get_instance_id() == _reveal_owner_id and _reveal_interval >= 0:
@@ -954,7 +1017,8 @@ func _process(delta: float) -> void:
 	if engine.vm == null:
 		return
 
-	var skipping := _skip_unprotected()
+	var manual_mes := manual_mes_owns_input()
+	var skipping := _skip_unprotected() and not manual_mes
 	if not skipping:
 		avg_skip_accum = 0.0
 	if skipping: # Only cut voice and SE, not looping ENV.
@@ -964,7 +1028,7 @@ func _process(delta: float) -> void:
 			audio_mgr.stop_se()
 
 	# Never charge a new click wait for the frame that finished a reveal.
-	if engine.vm.waiting_click and avg_mes_visible and engine.vm.message_visible:
+	if not manual_mes and engine.vm.waiting_click and avg_mes_visible and engine.vm.message_visible:
 		if surface_renderer.advance_wait(engine.vm.novel_mode, delta):
 			avg_dirty = true
 
@@ -1004,6 +1068,13 @@ func _process(delta: float) -> void:
 			_place_tick_fraction = 0.0
 		if old_tick != avg_place_tick and (old_tick < 8 or avg_place_tick > 70 or avg_place_tick < 0):
 			avg_dirty = true
+
+	if manual_mes:
+		# 435360 / 435E1A: modal time is not VM reveal, timer or AUTO time.
+		var changed := _manual_mes.step(delta)
+		if changed or avg_dirty:
+			_render_current_state()
+		return
 
 	if draw_stage_terminal:
 		# Publish the clean terminal stage after updating other visual
@@ -1135,7 +1206,7 @@ func _finish_text_reveal() -> void:
 
 
 func advance_or_confirm() -> void:
-	if app_state != AppState.AVG or engine.vm == null or avg_menu_open:
+	if app_state != AppState.AVG or engine.vm == null or avg_menu_open or manual_mes_owns_input():
 		return
 	if engine.vm.waiting_choice:
 		engine.vm.submit_choice(avg_selected_choice)
@@ -1174,6 +1245,7 @@ func build_avg_render_state() -> Dictionary:
 		"chars": engine.vm.active_chars if engine.vm != null else [-1, -1, -1],
 		"novel_mode": engine.vm.novel_mode if engine.vm != null else false,
 		"mes_visible": avg_mes_visible and vm != null and (vm.message_visible or panel_busy),
+		"manual_mes_cut": _manual_mes.concealed if manual_mes_owns_input() else -1,
 		"message": engine.vm.message_buffer if engine.vm != null else "",
 		"visible_chars": int(avg_visible_chars),
 		"waiting_click": engine.vm.waiting_click if engine.vm != null else false,
@@ -1955,6 +2027,7 @@ func load_slot(slot_idx: int) -> bool:
 	_place_tick_fraction = 0.0
 	avg_place_tick = tick if tick is int and tick >= 0 and tick < HySurfaceRenderer.PLACE_HIDE_TICK and config_state.place_show != 0 else -1
 	app_state = AppState.AVG
+	_manual_mes.clear()
 	avg_mes_visible = true
 	avg_menu_open = false
 	avg_auto_mode = false

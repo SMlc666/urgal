@@ -44,6 +44,7 @@ for test in \
     tests/kogado_hy/test_hy_text_position.gd \
     tests/kogado_hy/test_hy_novel_cells.gd \
     tests/kogado_hy/test_hy_mes_tiles.gd \
+    tests/kogado_hy/test_hy_meswin_x_crop.gd \
     tests/kogado_hy/test_hy_message_visibility.gd \
     tests/kogado_hy/test_hy_menu_policy.gd \
     tests/kogado_hy/test_hy_title_return.gd \
