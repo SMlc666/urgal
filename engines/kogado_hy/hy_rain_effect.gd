@@ -91,3 +91,24 @@ func render_layer(target: UrgalSurface, rain_tier: int, foreground: bool) -> voi
 				minf(1.0, c.b + ADD_DELTA),
 				1.0
 			))
+
+
+# 42DDD7..42DEEC (effect 6): all 128 slots belong to one layer. Project
+# each endpoint from the vanishing point (320, -480) before clipping.
+func render_perspective(target: UrgalSurface, rain_tier: int) -> void:
+	if target == null or not target.is_valid():
+		return
+	var img := target.image
+	var count := int((clampi(rain_tier, 0, 4) + 1) * MAX_DROPS / 5)
+	var width := mini(SCREEN_W, img.get_width())
+	var height := mini(SCREEN_H, img.get_height())
+	for i in count:
+		var depth := y[i] + SCREEN_H
+		var dx := int((x[i] - 320) * (depth + STREAK_LEN) / depth) + 320 - x[i]
+		for py in range(maxi(0, y[i]), mini(height, y[i] + STREAK_LEN)):
+			var px := x[i] + roundi(float(dx * (py - y[i])) / STREAK_LEN)
+			if px < 0 or px >= width:
+				continue
+			var c := img.get_pixel(px, py)
+			img.set_pixel(px, py, Color(minf(1.0, c.r + ADD_DELTA),
+				minf(1.0, c.g + ADD_DELTA), minf(1.0, c.b + ADD_DELTA), 1.0))

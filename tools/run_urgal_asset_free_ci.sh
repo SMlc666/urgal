@@ -42,6 +42,7 @@ for test in \
     tests/kogado_hy/test_hy_rain_audio.gd \
     tests/kogado_hy/test_hy_source_placement.gd \
     tests/kogado_hy/test_hy_text_position.gd \
+    tests/kogado_hy/test_hy_novel_cells.gd \
     tests/kogado_hy/test_hy_mes_tiles.gd \
     tests/kogado_hy/test_hy_message_visibility.gd \
     tests/kogado_hy/test_hy_menu_policy.gd \
