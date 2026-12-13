@@ -20,6 +20,7 @@ func _run() -> void:
 	var game := OS.get_environment("URGAL_SR_DIR")
 	if not game.is_empty():
 		_case(game)
+		await _live_scene_change(game)
 	print("Hy Backlog pointer failures=", failures)
 	quit(0 if failures == 0 else 1)
 
@@ -198,3 +199,37 @@ func _shortcuts(p: KogadoHyMainPlayer, vm: SR01ScriptVM) -> void:
 	p.avg_skip_mode = true
 	_check(p.avg_skip_mode and not p.avg_auto_mode, "direct mode writes retain exclusivity")
 	p.avg_skip_mode = false
+
+
+# Private Script.pak; fast-forward only the first script. 0x30 must synchronously
+# install the next one via the production signal, not a test-side scene change.
+func _live_scene_change(game: String) -> void:
+	var p := KogadoHyMainPlayer.new()
+	if not Isolation.attach(root, p) or p.boot_game(game) != OK or not p.start_new_game("a01"):
+		_check(false, "boot isolated original a01")
+		p.free()
+		return
+	var observed := PackedStringArray()
+	p.engine.vm.dialogue_emitted.connect(func(sp: String, txt: String):
+		observed.append(("" if sp.is_empty() else "【%s】" % sp) + txt.replace("\n", " ")))
+	p.engine.vm.run_steps(30000, true)
+	_check(p.avg_current_script == "scr0002" and observed.size() == 227 and p.engine.vm.dialogue_log.is_empty(),
+		"a01 authored jump ends at the start of scr0002")
+	_check(p._backlog_count() == observed.size() and p.engine.vm.session_history == observed,
+		"all a01 lines survive real 0x30 exactly once")
+	for i in 128:
+		if not p.engine.vm.dialogue_log.is_empty():
+			break
+		p._process(0.5)
+	_check(p.engine.vm.dialogue_log.size() == 1 and p.system_data.is_line_read(2, 0),
+		"scr0002 begins at its own read index")
+	_check(p.save_slot(2) == OK and p.load_slot(2) and p.load_slot(2), "reload the same portable scene twice")
+	var font := preload("res://tests/test_hy_native_text.gd").FontProbe.new()
+	p.surface_renderer.font = font
+	p.open_backlog()
+	_check(p._backlog_count() == observed.size() and font.drawn.slice(-8) == observed.slice(-8),
+		"live backlog paints the final a01 lines before the first a02 line after reload")
+	p.audio_mgr.stop_all()
+	# Wait for the dummy mixer to release the stopped private streams.
+	await create_timer(0.5).timeout
+	p.free()

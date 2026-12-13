@@ -13,7 +13,7 @@ import rhythm_pair as r
 
 
 def make_audio(seed=123):
-    data = np.random.default_rng(seed).integers(-6000, 6000, (3*r.RATE, 2), dtype="<i2")
+    data = np.random.default_rng(seed).integers(-6000, 6000, (12*r.RATE, 2), dtype="<i2")
     return data.tobytes()
 
 
@@ -23,10 +23,10 @@ class Rhythm(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.frames = {}
-        for name, color in [("select", 180), ("wait", 36), ("ready", 110), ("score-35", 110)]:
+        for name, color in [("select", 180), ("wait", 72), ("dark", 0), ("ready", 110), ("score-35", 110)]:
             image = Image.new("RGB", (640, 480), (color,)*3)
-            if name == "wait":
-                image.paste("white", (384, 392, 624, 436))
+            if name in ("wait", "dark"):
+                image.paste("white", (384, 392, 444, 436))
             if name == "score-35":
                 image.paste("green", (110, 360, 135, 380))
             image.save(self.root / (name + ".png"))
@@ -40,7 +40,7 @@ class Rhythm(unittest.TestCase):
     def sequence(self, hit=True, wait=True, early=False):
         for i in range(116):
             if i < 3:
-                name = "wait" if wait else "select"
+                name = ("wait" if i < 2 else "dark") if wait else "select"
             else:
                 name = "score-35" if hit and i >= 109 else "ready"
             frame = [a.copy() for a in self.frames[name]]
@@ -56,6 +56,9 @@ class Rhythm(unittest.TestCase):
         self.assertEqual(self.run_trial()["status"], "PASS")
         self.assertEqual(self.run_trial("control", hit=False)["status"], "PASS")
         self.assertIn("missing_loading_before_chart", self.run_trial(wait=False)["issues"])
+        fixed = [(t, self.profile.observe(self.frames["wait"] if t < .3 else f))
+                 for t, f in self.sequence()]
+        self.assertEqual(r.judge(fixed, .9, 10.76, "hit")["issues"], ["missing_loading_fade_to_black"])
         self.assertIn("staff_motion_before_track", self.run_trial(early=True)["issues"])
         self.assertIn("first_key_not_accepted", self.run_trial(hit=False)["issues"])
         self.assertIn("control_score_changed", self.run_trial("control")["issues"])
@@ -66,17 +69,33 @@ class Rhythm(unittest.TestCase):
     def test_no_false_audio_identity(self):
         intro = make_audio()
         self.assertIsNone(r.locate(make_audio(66), intro))
+        self.assertIsNone(r.predict(intro*2, intro))
+        self.assertEqual(r.predict(bytes(8000) + intro, intro), 2000)
+        self.assertIsNone(r.predict(bytes(len(intro)), bytes(len(intro))))
         self.assertIsNone(r.locate(intro*2, intro))
-        self.assertIsNone(r.locate(intro[:8*r.RATE] + make_audio(33)[8*r.RATE:], intro))
+        self.assertIsNone(r.locate(intro[:44*r.RATE] + make_audio(33)[44*r.RATE:], intro))
         gained = (np.frombuffer(intro, "<i2")//3).astype("<i2").tobytes()
         self.assertEqual(r.locate(bytes(4*2703) + gained, intro), 2703)
+
+    def test_quiet_intro_is_a_hint_not_evidence(self):
+        data = np.frombuffer(make_audio(), "<i2").copy()
+        data[:19*r.RATE] = np.sign(data[:19*r.RATE])*16
+        intro = data.tobytes()
+        # No usable loud signal yet: the early prediction cannot pass compare.
+        self.assertEqual(r.predict(intro[:32*r.RATE], intro), 0)
+        self.assertIsNone(r.locate(intro[:32*r.RATE], intro))
+        self.assertEqual(r.locate(intro, intro), 0)
+        late = intro[:40*r.RATE] + bytes(4*4410) + intro[40*r.RATE:]
+        self.assertEqual(r.predict(late, intro), 0)
+        self.assertEqual(r.locate(late, intro), 4410)
+        self.assertEqual(self.run_trial(start=1.0)["reason"], "key_timing")
 
     def test_synthetic_capture_adapter(self):
         now = [0.]
         pcm = bytes(int(1.4*r.RATE)*4) + make_audio()
-        pcm += bytes(12*r.RATE*4-len(pcm))
+        pcm += bytes(14*r.RATE*4-len(pcm))
         def feed(pipe, chunks):
-            for i in range(600):
+            for i in range(700):
                 chunks.append(((i+1)*.02 - .5, pcm[3528*i:3528*(i+1)]))
         def advance(delta):
             now[0] += max(delta, .07)
@@ -86,7 +105,7 @@ class Rhythm(unittest.TestCase):
             if not host.click.called:
                 return images["select"]
             if now[0] < .4:
-                return images["wait"]
+                return images["wait" if now[0] < .2 else "dark"]
             frame = images["score-35" if host.command.called else "ready"].copy()
             if now[0] > 7:
                 x = 580 - int((now[0]-7)*50)
@@ -107,7 +126,7 @@ class Rhythm(unittest.TestCase):
         sel = (self.root / "select.png").read_bytes()
         (dest / "select.png").write_bytes(sel)
         pcm = bytes(int(1.4*r.RATE)*4) + make_audio()
-        pcm += bytes(12*r.RATE*4-len(pcm))
+        pcm += bytes(14*r.RATE*4-len(pcm))
         (dest / "monitor.pcm").write_bytes(pcm)
         frames = []
         for i, (t, f) in enumerate(self.sequence()):
@@ -116,7 +135,7 @@ class Rhythm(unittest.TestCase):
             frames.append([t, r.digest(raw)])
         m = dict(schema=r.SCHEMA, role="original", trial="hit", driver="x11", play=r.PLAY,
                  profile=self.profile.identity, select=r.digest(sel), key=[10.76, "d"],
-                 audio=r.digest(pcm), frames=frames, blocks=[(i+1)*.02-.5 for i in range(600)])
+                 audio=r.digest(pcm), frames=frames, blocks=[(i+1)*.02-.5 for i in range(700)])
         (dest / "run.json").write_text(json.dumps(m))
         self.assertEqual(r.inspect(dest, "original", "hit", self.profile)["status"], "PASS")
         with self.assertRaisesRegex(ValueError, "wrong_route"):

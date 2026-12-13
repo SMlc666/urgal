@@ -5,6 +5,13 @@ class Player extends KogadoHyMainPlayer:
 		pass
 
 
+class Source extends "res://tests/test_hy_map_resume.gd".Source:
+	func read_entry(path: String) -> PackedByteArray:
+		var raw := super.read_entry(path)
+		raw.encode_u16(66, 0x49) # opening WAIT instead of MAP; can checkpoint
+		return raw
+
+
 class FontProbe extends HyBitmapFont:
 	var drawn := PackedStringArray()
 
@@ -56,6 +63,10 @@ func companion() -> void:
 		check(p.saves.write_bytes_atomic(path, var_to_bytes(data)) == OK and not p.load_slot(1)
 			and p.engine.vm == before and before.native_history == expected, "invalid prefix rejected atomically")
 	data.erase("native_history")
+	for invalid in [{"session_history": ["untyped"]}, {"session_history": many},
+			{"dialogue_offset": -1}, {"dialogue_offset": "0"}, {"dialogue_offset": 0x80000000}]:
+		check(p.saves.write_bytes_atomic(path, var_to_bytes(data.merged(invalid))) == OK and not p.load_slot(1)
+			and p.engine.vm == before, "invalid carried history rejected atomically")
 	check(p.saves.write_bytes_atomic(path, var_to_bytes(data)) == OK and p.load_slot(1)
 		and p.engine.vm.native_history.is_empty() and p.engine.vm.message_buffer == "あい\n\nrow-3",
 		"old companion without prefix remains authoritative")
@@ -63,7 +74,7 @@ func companion() -> void:
 
 func _initialize() -> void:
 	var temp := DirAccess.create_temp("hy-native-text")
-	var src := preload("res://tests/test_hy_map_resume.gd").Source.new()
+	var src := Source.new()
 	p.vfs.mount_provider("Script", src)
 	p.engine.bind_core(p.vfs, p.clock, null, p.input_bus, p.saves)
 	p.saves.configure("hy-test", temp.get_current_dir())
@@ -119,15 +130,37 @@ func _initialize() -> void:
 	stamp(raw, 0x184C + 2 * 53, "x".repeat(52).to_ascii_buffer())
 	check(load_raw(raw) and not p.engine.vm.message_visible and p.engine.vm.message_buffer.count("\n") == 15
 		and p._backlog_count() == 1000 and p.engine.vm.native_history[4].length() == 52, "hidden, maximum cursors and width")
-	p.engine.vm.dialogue_log.append({"text": "new"})
+	var recovered := p.engine.vm.native_history.slice(1)
+	vm = p.engine.vm
+	vm.resume_click()
+	vm.speaker = "X"
+	vm.pending_voice_id = 89
+	vm.strings.append("new\n" + "a".repeat(70))
+	vm.stack.append(1)
+	vm.code = PackedByteArray([0x40, 0])
+	vm.pc = 0
+	check(vm.step(), "append dialogue to full ring")
 	p.open_backlog()
-	check(p.backlog_scroll == 993, "prefix and subsequent dialogue share scroll bounds")
-	var recovered := p.engine.vm.native_history.duplicate()
+	check(p.backlog_scroll == 992, "prefix and subsequent dialogue share scroll bounds")
 	p._on_vm_scene("scr0001")
 	check(p.engine.vm.native_history == recovered and p.engine.vm.dialogue_log.is_empty(),
 		"authored scene transition preserves display-only history, not dialogue events")
-	check(p.start_new_game("scr0001") and p.engine.vm.native_history.is_empty(),
+	check(p._backlog_count() == 1000 and p.save_slot(2) == OK and p.load_slot(2)
+		and p._backlog_count() == 1000, "one shared bounded ring survives portable checkpoint")
+	check(p.engine.vm.session_history == PackedStringArray(["【X】new " + "a".repeat(70)])
+		and p.engine.vm.pending_voice_id == -1, "formatted long line without replaying voice")
+	p._on_vm_scene("scr0001")
+	check(p._backlog_count() == 1000 and p.engine.vm.session_history.size() == 1,
+		"another scene without dialogue does not duplicate history")
+	check(p.start_new_game("scr0001") and p._backlog_count() == 0,
 		"fresh game clears imported history")
+	vm = p.engine.vm
+	for i in 1003:
+		vm.dialogue_log.append({"text": str(i)})
+	vm.trim_backlog()
+	check(p.save_slot(3) == OK and p.load_slot(3) and p.engine.vm.dialogue_offset == 3
+		and p.engine.vm.dialogue_log.size() == 1000 and p.engine.vm.dialogue_log.front().text == "3",
+		"evicted event count survives a long single-script checkpoint")
 	p.engine.vm.reset_execution()
 	check(p._backlog_count() == 0, "reset clears display history")
 	p.audio_mgr.free()

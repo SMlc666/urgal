@@ -35,6 +35,8 @@ func _initialize() -> void:
 	notes.fill_rect(Rect2i(54, 43, 27, 23), Color.GREEN)
 	notes.fill_rect(Rect2i(54, 66, 27, 23), Color.BLUE)
 	notes.fill_rect(Rect2i(54 + 2, 66, 2, 66), Color.BLUE)
+	notes.fill_rect(Rect2i(108, 43, 27, 23), Color.CYAN)
+	notes.fill_rect(Rect2i(108, 66, 27, 23), Color.MAGENTA)
 	var letters := UrgalSurface.new(270, 69, Color.MAGENTA)
 	letters.fill_rect(Rect2i(54, 0, 27, 23), Color.GREEN_YELLOW)
 	letters.fill_rect(Rect2i(54 + 11, 8, 3, 5), Color.YELLOW)
@@ -77,6 +79,15 @@ func _initialize() -> void:
 	_check(im.get_pixelv(origin + sheet + Vector2i(149, 55)) == Color.BLUE and im.get_pixelv(origin + sheet + Vector2i(150, 55)) == Color.BLACK, "Right edge clips to smaller sheet")
 	_check(im.get_pixelv(note + Vector2i(0, 64)) == Color.GREEN and im.get_pixelv(note + Vector2i(0, 65)) == Color.BLACK, "Bottom clips to smaller sheet")
 	_check(im.get_pixelv(origin + lamp) == Color.RED, "Timed lamp appears")
+	mc.notes[1].automatic = true
+	mc.notes[2].automatic = true
+	r.render_musicu_frame(mc)
+	_check(im.get_pixelv(note + Vector2i(0, 43)) == Color.CYAN and im.get_pixelv(note + Vector2i(11, 51)) == Color.YELLOW,
+		"automatic lower head uses pattern 4 without changing D")
+	_check(im.get_pixelv(k) == Color.MAGENTA and im.get_pixelv(k + Vector2i(10, 6)) == Color.RED,
+		"automatic upper head uses pattern 9 without changing K")
+	mc.notes[1].automatic = false
+	mc.notes[2].automatic = false
 	lamp += Vector2i(15, 0)
 	r.tree.set_rect("HitLamp", Rect2i(lamp, Vector2i(9, 9)))
 	r.render_musicu_frame(mc)

@@ -18,7 +18,7 @@ RATE = 44100
 TARGET = 869395 / 88200
 PLAY = (310, 442)
 TRIALS = ("control", "hit")
-SCHEMA = "sr01-x11-v1"
+SCHEMA = "sr01-x11-v2"
 clock = time.monotonic
 
 
@@ -50,8 +50,8 @@ class Profile:
         with wave.open(str(path / "sr01.wav"), "rb") as wav:
             require((wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) ==
                     (RATE, 2, 2), "need_44100_stereo_s16")
-            self.intro = wav.readframes(3 * RATE)
-        require(len(self.intro) == 12 * RATE, "short_intro")
+            self.intro = wav.readframes(12 * RATE)
+        require(len(self.intro) == 48 * RATE, "short_intro")
         self.identity = digest(self.key.encode() + self.intro + b"".join(
             a.astype("u1").tobytes() for a in (*self.select, *self.wait, *self.ready, *self.scores)))
 
@@ -59,13 +59,18 @@ class Profile:
         grid, header, score, staff = f
         zero = mae(score, self.ready[2])
         hit = min(mae(score, s) for s in self.scores)
-        # Ignore animated lower heartbeat; require the dimmed scene AND a legible header.
-        waiting = mae(grid, self.wait[0]) < 9 and mae(header, self.wait[1]) < 13
+        # Separate header shape from the background. A fixed dim layer can
+        # have the exact header, but never pass the fade sequence.
+        ink = header.min(axis=2) > 145
+        reference = self.wait[1].min(axis=2) > 145
+        waiting = np.count_nonzero(ink & reference) > .60 * max(1, np.count_nonzero(ink | reference))
+        light = float(grid[:20].mean() / max(self.select[0][:20].mean(), 1.0))
+        midpoint = mae(grid, self.wait[0]) < 9 and mae(header, self.wait[1]) < 13
         # Left score frame excluding the animated gauge, plus static music background.
         chart = mae(grid[19:24, :9], self.ready[0][19:24, :9]) < 12 and \
             mae(grid[:17], self.ready[0][:17]) < 16
         return {"selected": mae(grid, self.select[0]) < 10,
-                "wait": waiting, "chart": chart,
+                "wait": waiting, "light": light, "midpoint": midpoint, "chart": chart,
                 "score": "zero" if zero < 6 and zero + 1 < hit else
                          "hit" if hit < 6 and hit + 1 < zero else "unknown",
                 "staff": staff}
@@ -75,19 +80,40 @@ def mono(pcm):
     return np.frombuffer(pcm, "<i2").reshape(-1, 2).mean(axis=1)
 
 
+def predict(pcm, intro):
+    """Scheduling hint only: SR01's first several seconds are nearly silent.
+
+    The low-level ADP1 residual survives linear gain. Require two unique
+    identical sign segments, then confirm independently in the loud music.
+    """
+    signal = np.sign(np.frombuffer(pcm, "<i2")).astype("i1").tobytes()
+    ref = np.sign(np.frombuffer(intro, "<i2")).astype("i1").tobytes()
+    offsets = []
+    for quarter in (28, 29):
+        i = quarter * RATE // 2  # 7 and 7.25 seconds, stereo
+        block = ref[i:i+11024]
+        if len(block) != 11024 or len(set(block)) < 2:
+            return None
+        k = signal.find(block)
+        if k < i or k % 2 or k != signal.rfind(block):
+            return None
+        offsets.append((k - i) // 2)
+    return offsets[0] if offsets[0] == offsets[1] else None
+
+
 def locate(pcm, intro):
     """Normalized correlation of two independent 0.5 s spans; never equate loudness with SR01."""
     x = mono(pcm)
     ref = mono(intro)
     width = RATE // 2
-    if len(x) < 3 * RATE:
+    if len(x) < 12 * RATE or len(ref) < 12 * RATE:
         return None
     energy = np.r_[0., np.cumsum(x*x)]
     norm = np.sqrt(np.maximum(energy[width:] - energy[:-width], 1.))
     n = 1 << (len(x) + width - 1).bit_length()
     spectrum = np.fft.rfft(x, n)
     starts = []
-    for offset in (RATE, 2 * RATE):
+    for offset in (RATE * 21 // 2, RATE * 23 // 2):
         y = ref[offset:offset + width]
         scale = np.sqrt((y*y).sum())
         require(scale > 20 * np.sqrt(width), "silent_reference")
@@ -127,7 +153,7 @@ def record(pipe, chunks):
 
 
 def audio_start(chunks, intro):
-    pos = locate(b"".join(block for _, block in chunks), intro)
+    pos = predict(b"".join(block for _, block in chunks), intro)
     if pos is None:
         return None
     # Receipt-time estimate; high scheduling jitter invalidates the key test.
@@ -154,17 +180,18 @@ def capture(host, profile, trial, dest, sock):
         first.save(dest / "select.png")
         host.click(PLAY)
         release = clock()
-        start, key, check_at = None, None, release + 3
-        while clock() < (start + TARGET + .65 if start else release + 14):
+        start, key, check_at = None, None, release + 7.25
+        while clock() < (start + 12.55 if start else release + 22):
             t = clock()
             if start is None and t >= check_at:
                 start = audio_start(chunks[:], profile.intro)
-                check_at = clock() + .55
+                check_at = clock() + .20
                 require(start is None or start >= release - .05, "track_already_playing")
             if trial == "hit" and start is not None and key is None and clock() >= start + TARGET - .02:
                 host.check()
                 require(profile.observe(features(host.grab()))["chart"], "key_target_not_chart")
                 key = clock()
+                require(abs(key - start - TARGET) <= .075, "key_deadline_missed")
                 host.command("key", "--delay", "24", profile.key)
             image = host.grab()
             stamp = clock() - release
@@ -198,6 +225,12 @@ def judge(rows, start, key, trial):
     chart = [(t, f) for t, f in rows if f["chart"]]
     if not waits or (chart and waits[0] >= chart[0][0]):
         issues.append("missing_loading_before_chart")
+    else:
+        before_chart = [f for t, f in rows if f["wait"] and (not chart or t < chart[0][0])]
+        mid = next((i for i, f in enumerate(before_chart)
+                    if f["midpoint"] and .30 <= f["light"] <= .55), None)
+        if mid is None or not any(f["light"] < .06 for f in before_chart[mid + 1:]):
+            issues.append("missing_loading_fade_to_black")
     if not chart:
         issues.append("no_chart")
     if start is None:

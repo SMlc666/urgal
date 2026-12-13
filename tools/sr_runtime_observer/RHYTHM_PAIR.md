@@ -18,16 +18,19 @@ xdotool, pactl, parec. Use a fresh root and the same profile for all trials.
 
 Prepare outside Git, from independently verified original evidence:
 
-* select.png (selected SR01, before PLAY), wait.png (dim selection with
-  loading header), ready.png (chart with zero score) and score-35.png,
+* select.png (selected SR01, before PLAY), wait.png (loading header at the fade
+  midpoint, upper background about 40% of the selection brightness), ready.png (chart with zero score) and score-35.png,
   score-40.png etc. (each accepted nonzero first score worth recognizing).
   All are opaque 640×480 RGB captures. The numbers in reference filenames
   are labels only, not score OCR. Include all expected successful outcomes.
 * key.txt: one lowercase a-z, verified first key for that chart. Target is
   the SR01 fixture's 869395 / 88200 seconds from track start.
 * sr01.wav: isolated clean track, 44100 Hz stereo signed 16-bit PCM, first
-  three seconds including leading silence, NOT a capture of the UI mix.
-  Windows [1,1.5) and [2,2.5) must be distinctive and non-silent.
+  twelve seconds including leading silence, NOT a capture of the UI mix.
+  SR01's first 9.5 s are nearly silent: the first 19 half-second blocks
+  measured only 16–19 RMS counts, then approximately 3,797. The v1
+  loudness prerequisite for the first two seconds was incorrect. Use a
+  direct decode retaining the low-level residual, not a noise-gated file.
 
 Example in Bash (set variables from the disposable test launch):
 
@@ -38,16 +41,22 @@ Example in Bash (set variables from the disposable test launch):
     # selection and the corresponding display, XID, socket and depth (24 for port).
     "${probe[@]}" compare
 
-Capture only reports RECORDED. Version sr01-x11-v1 stores selection, the
+Capture only reports RECORDED. Version sr01-x11-v2 stores selection, the
 PLAY location, relative timestamps from release, packed RGB grids / header /
 digits / staff crops, monitor block times and PCM, and hit key time if any.
 Digests detect changed bytes, not forged evidence. No raw files belong in CI.
 Comparison re-reads the files, checks roles, fixture identity, time ordering,
-sampling gaps and digests, then locates two unique, gain-tolerant waveform
-matches. Repeated audio, silent references, missing evidence, excessive
+sampling gaps and digests. Scheduling uses two unique, exact stereo sign
+sequences at 7 and 7.25 s only as a hint. The verifier independently
+requires strong normalized waveform matches at [10.5,11) and [11.5,12)
+seconds, agreeing on the inferred origin within 5 ms. That later origin
+is used to audit the real key timestamp, never to retime an input. Repeated audio, silent references, missing evidence, excessive
 timestamp jitter and keys outside ±75 ms cannot establish a pass.
 
-Both games must show loading before chart, visible staff motion, zero before
+Both games must show the Wait header before chart, first with the dim
+selection and subsequently over black. Header ink overlap is measured
+separately from the backdrop, so a flat dim layer is distinguished from a
+missing header. Both games must show visible staff motion, zero before
 the target, and a recognized nonzero score after the first physical key only
 in the hit trial. Control must remain zero. Three early staff changes before
 the detected track by >100 ms fail; >250 ms difference in first observed
@@ -60,3 +69,32 @@ No attempt is made to claim all songs, glyphs or exact score equality.
 
 Compare exit codes: 0 paired witness PASS, 1 observed divergence, 2 missing
 or blocked. Unusable original evidence can never bless the port.
+
+## Private SR01 Normal observations (manual, no autoplay)
+
+Wine 16-bit and Godot 4.7 X11 24-bit at 640×480, separate private null
+sinks. The reference first letter is L; the earlier port at 368d464 showed
+O. A separate visually triggered original trial produced 0 → 35 on L,
+but was **outside** the audio timing window and is not a paired pass.
+
+| Runtime | Trial | Samples | Wait header samples | L dispatch vs estimated target | Result |
+| --- | --- | ---: | ---: | ---: | --- |
+| Wine | control | 549 | 35 | none | PASS |
+| Wine | hit | 562 | 50 | −25.80 ms | score unchanged |
+| 7363b39 | control | 414 | 49 | none | missing fade to black |
+| 7363b39 | hit | 466 | 101 | +21.57 ms | missing fade to black; score unchanged |
+
+The original control's upper background brightness relative to selection
+was 83%, 64%, 48%, 28%, 9%, 0% at 199, 392, 588, 779, 971, 1172 ms.
+The port control held near 20% from 200 to 1775 ms. This is a transition
+defect, not absence of the header. The first observed staff motion in
+these controls was 7.742 vs 8.698 seconds after the estimated track origin.
+This is not a measurement of the internal game clock.
+
+On both hit recordings every sampled score crop from 350 ms before to
+550 ms after dispatch remained byte-identical within that run. Dispatch
+times measure the external command, not the game receiving it. With
+the original timed hit itself failing, the correct combined verdict is
+**ENVIRONMENT_BLOCKED**, not input parity or proof that a key sample played.
+A competing older Wine process was present on this two-core host. No claim
+is made that contention alone explains these results.

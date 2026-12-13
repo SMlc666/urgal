@@ -10,6 +10,8 @@ extends RefCounted
 
 var surface_renderer: HySurfaceRenderer = null
 var ending_timeline: HyEndingTimeline = HyEndingTimeline.new()
+var _credit_strips := {}
+var _closing_black: UrgalSurface
 var _song_title_cache: Dictionary = {} # song_code -> UrgalSurface
 var _song_info_cache: Dictionary = {}  # song_code -> UrgalSurface
 var _album_table: Array = []          # parsed verbatim from SR/AlbumTbl.csv
@@ -20,6 +22,7 @@ const SONG_FOCUS_FRAME_TICKS := 4
 const Layout := preload("res://engines/kogado_hy/hy_extra_layout.gd")
 var _music := HyTree.new()
 var _album := HyTree.new()
+var album_wave := preload("res://engines/kogado_hy/hy_album_wave.gd").new()
 var _town := HyTree.new()
 var _song := HyTree.new()
 var _music_actions := {}
@@ -42,6 +45,7 @@ func _init() -> void:
 
 
 func bind_forms(get_form: Callable) -> void:
+	_credit_strips.clear()
 	_album_table.clear()
 	_song_title_cache.clear()
 	_song_info_cache.clear()
@@ -443,7 +447,8 @@ func render_album(page_idx: int, hovered_slot: int = -1, viewing_cg_idx: int = -
 			var cg := page_idx * HyOriginalLayout.ALBUM_PER_PAGE + slot
 			var unlocked := not get_album_unlocked_variants(cg, unlocked_cgs).is_empty()
 			var id: String = _thumbs[slot]
-			_album.set_state(id, {"asset": "SR/AlbumEv%02d" % (cg + 1) if unlocked else ""})
+			var asset := "SR/AlbumEv%02d" % (cg + 1) if unlocked else ""
+			_album.set_state(id, album_wave.thumbnail(slot, asset, surface_renderer))
 			if slot == hovered_slot and _album.interactive(id):
 				_album.set_rect("LightPanel", _album.rect(id))
 				# A THyRGBPanel with no OnAnime callback (4D96EC / 4D4DA4).
@@ -594,7 +599,34 @@ func release_music_sel(pos: Vector2i) -> Dictionary:
 # 5. TEndingUnit (0x1F5108): Original ED_Credit01..18 + ED_Logo Credits Roll
 # ==============================================================================
 
-func render_ending_frame(elapsed_sec: float, _duration_sec: float = 101.5) -> bool:
+static func credit_mask(source: UrgalSurface) -> UrgalSurface:
+	# Use the grayscale image as a mask for white credit ink
+	# as its coverage, not as opaque black pixels over the particle layer.
+	var pixels := source.image.get_data()
+	for i in range(0, pixels.size(), 4):
+		pixels[i + 3] = pixels[i]
+		pixels[i] = 255
+		pixels[i + 1] = 255
+		pixels[i + 2] = 255
+	var strip := UrgalSurface.new()
+	strip.image = Image.create_from_data(source.get_width(), source.get_height(), false, Image.FORMAT_RGBA8, pixels)
+	return strip
+
+
+func _credit_strip(page: int) -> UrgalSurface:
+	if page == 18:
+		return surface_renderer.load_surface("SR/ED_Logo")
+	if not _credit_strips.has(page):
+		var raw := surface_renderer.load_surface("SR/ED_Credit%02d" % (page + 1))
+		if raw == null or not raw.is_valid():
+			return null
+		if _credit_strips.size() >= 2:
+			_credit_strips.erase(_credit_strips.keys().front())
+		_credit_strips[page] = credit_mask(raw)
+	return _credit_strips[page]
+
+
+func render_ending_frame(_elapsed_sec: float, _duration_sec: float = 0.0) -> bool:
 	## Exact SR.exe TEndingUnit renderer (menus_ending.c FUN_00445b38 + FUN_00445e4c):
 	##   - 256 #5FAEF7 star specks + 480 #7D6E37 golden trail particles
 	##   - 4-frame ping-pong SR/ED_Phorni at (fairy_x >> 8) + 393, (fairy_y >> 8) + 150
@@ -604,11 +636,7 @@ func render_ending_frame(elapsed_sec: float, _duration_sec: float = 101.5) -> bo
 	var dst := surface_renderer.framebuffer.surface
 	dst.fill_rect(Rect2i(0, 0, 640, 480), Color(0.0, 0.0, 0.0, 1.0))
 
-	# Sync timeline ticks if driven directly by elapsed_sec (e.g., deterministic tests)
-	var target_tick := maxi(0, int(elapsed_sec * 60.0))
-	if ending_timeline.step_index == HyEndingTimeline.STEP_CREDITS_ROLL and target_tick > ending_timeline.step_tick:
-		ending_timeline.advance_ticks(target_tick - ending_timeline.step_tick)
-
+	# Player owns the clock. A redraw (including hover) never advances it.
 	# 1. Background 256 stars + 480 golden sparkle trail (FUN_00445b38)
 	ending_timeline.render_background_particles(dst)
 
@@ -632,21 +660,25 @@ func render_ending_frame(elapsed_sec: float, _duration_sec: float = 101.5) -> bo
 	var sub_y := int(pages.get("sub_y", 0))
 
 	if p0 >= 0 and p0 <= 18 and split_y > 0:
-		var r0 := ("SR/ED_Credit%02d" % (p0 + 1)) if p0 < 18 else "SR/ED_Logo"
-		var s0 := surface_renderer.load_surface(r0)
+		var s0 := _credit_strip(p0)
 		if s0 != null and s0.is_valid():
 			var sh := mini(split_y, maxi(0, s0.get_height() - sub_y))
 			if sh > 0:
 				dst.blit_alpha(s0, Rect2i(0, sub_y, mini(640, s0.get_width()), sh), Vector2i(0, 0), 255)
 
 	if p1 >= 0 and p1 <= 18 and split_y < 480:
-		var r1 := ("SR/ED_Credit%02d" % (p1 + 1)) if p1 < 18 else "SR/ED_Logo"
-		var s1 := surface_renderer.load_surface(r1)
+		var s1 := _credit_strip(p1)
 		if s1 != null and s1.is_valid():
 			var sh := mini(480 - split_y, s1.get_height())
 			if sh > 0:
 				dst.blit_alpha(s1, Rect2i(0, 0, mini(640, s1.get_width()), sh), Vector2i(0, split_y), 255)
 
+	# Fade the logo to black over the final 32 ticks.
+	if ending_timeline.step_index == HyEndingTimeline.STEP_CLOSING_HOLD:
+		if _closing_black == null:
+			_closing_black = UrgalSurface.new(640, 480)
+		_closing_black.image.fill(Color(0, 0, 0, ending_timeline.step_tick / 32.0))
+		dst.blit_alpha(_closing_black, Rect2i(0, 0, 640, 480), Vector2i.ZERO)
 	surface_renderer.framebuffer.present()
 	return true
 

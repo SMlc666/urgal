@@ -23,6 +23,12 @@ func _run() -> void:
 		quit(1)
 		return
 	assert(player.engine.is_booted or player.boot_game(sr_dir) == OK, "Failed to boot Symphonic Rain")
+	# The O/I/U/R/W pixel oracle and 235 manual judgments exercise Hard.
+	# Normal projects these to L/K/J/F/S (tested via real Window input).
+	player.config_state.rank = 2
+	player.config_state.auto_free = 0
+	player.config_state.auto_adv = 0
+	player.config_state.word_mode = 0
 	var rhythm := player.musicu_renderer
 	assert(rhythm.uses_authored_form, "Boot must bind TMusicUnit, not the fallback or TMusicSelMenu")
 	assert(rhythm.tree.order.size() == 57, "All 57 original rhythm panels belong to MusicPanel")
@@ -45,7 +51,8 @@ func _run() -> void:
 	assert(player.engine.musicu.notes.size() == 235, "Expected 235 notes in SR01, got: " + str(player.engine.musicu.notes.size()))
 	assert(player.engine.musicu.lyrics.size() == 17, "Expected 17 lyrics in SR01, got: " + str(player.engine.musicu.lyrics.size()))
 	assert(player.musicu_renderer.song_bg_surface != null and player.musicu_renderer.song_bg_surface.get_width() == 640 and player.musicu_renderer.song_bg_surface.get_height() == 300, "Expected 640x300 songbg")
-	assert(player.musicu_keysounds_loaded > 0, "Expected preloaded Key.pak keysounds")
+	assert(player.musicu_keysounds_loaded == 124, "Expected all SR01 samples in the prepared Free Play bank")
+	assert(player.engine.musicu.notes[0].key == "o", "Hard retains O")
 	assert(player.framebuffer.surface.get_width() == 640 and player.framebuffer.surface.get_height() == 480, "Expected 640x480 framebuffer")
 	print("[PASS] Title BtnFreePlay -> SongSelect -> MUSICU SR01 ('%s', 235 notes, 17 lyrics, %d keysounds)" % [player.engine.musicu.song_title, player.musicu_keysounds_loaded])
 
@@ -105,6 +112,9 @@ func _run() -> void:
 	assert(vm.step() and vm.waiting_rhythm, "Native opcode enters an actual VM wait")
 	assert(player.app_state == KogadoHyMainPlayer.AppState.MUSICU, "Expected 0x7C to enter MUSICU")
 	assert(player.musicu_return_to_avg == true, "Expected musicu_return_to_avg=true")
+	assert(player.musicu_keysounds_loaded == 124, "Expected all SR01 samples in the story bank")
+	for n in player.engine.musicu.notes:
+		assert(player.audio_mgr.get_keysound_stream(n.keysound) != null, "Missing story keysound")
 	for i in range(15):
 		var n: Dictionary = player.engine.musicu.notes[i]
 		player.engine.musicu.set_clock_pcm(int(n["pcm_pos"]))

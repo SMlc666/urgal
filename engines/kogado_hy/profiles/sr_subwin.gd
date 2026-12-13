@@ -12,6 +12,8 @@ var buttons := {}
 var _assets := {}
 var _load: Callable
 var _wait_ticks: Array[float] = [0.0, 0.0]
+var _calendar_slides := {}
+var _calendar_fraction := 0.0
 var _tone_input := PackedByteArray()
 var _tone_result: Image
 static var _half5 := _half_lut(5)
@@ -112,15 +114,70 @@ func _paint(id: String, dst: UrgalSurface, frame := 0) -> void:
 	tree.paint_node(id, dst, _load)
 
 
+func reset_calendar() -> void:
+	_calendar_slides.clear()
+
+
+static func _calendar_allowed(state: Dictionary) -> bool:
+	# Solid transition backgrounds are stored as negative sentinels.
+	var bg := int(state.get("bg_id", -2))
+	return not bool(state.get("novel_mode", false)) and bg >= 0 and bg % 1000 < 500
+
+
+func request_calendar(cmd: String, enabled: bool, immediate: bool, state: Dictionary) -> void:
+	var id := "DateWin" if cmd == "SCREEN_FX1" else "TimeWin"
+	# Reversing changes direction,
+	# not position. Only transient motion lives here; the VM owns the flags.
+	if immediate or not _calendar_allowed(state):
+		_calendar_slides.erase(id)
+		return
+	if _calendar_slides.is_empty():
+		_calendar_fraction = 0.0
+	var level := 0 if enabled else 4
+	if _calendar_slides.has(id):
+		level = _calendar_slides[id].level
+	_calendar_slides[id] = {"level": level, "step": 1 if enabled else -1}
+
+
+func tick_calendar(delta: float, skip: bool) -> bool:
+	if _calendar_slides.is_empty():
+		return false
+	# Advance at the same logical rate as map updates.
+	if skip:
+		reset_calendar()
+		return true
+	_calendar_fraction += delta * 30.0
+	var ticks := floori(_calendar_fraction + 0.000001)
+	if ticks <= 0:
+		return false
+	_calendar_fraction -= ticks
+	for id in _calendar_slides.keys():
+		var slide: Dictionary = _calendar_slides[id]
+		slide.level += slide.step * ticks
+		if slide.level <= 0 or slide.level >= 4:
+			_calendar_slides.erase(id)
+	return true
+
+
+func _position_calendar(id: String, enabled: bool) -> void:
+	# Four diagonal steps, mirrored at the right edge.
+	var level := int(_calendar_slides[id].level) if _calendar_slides.has(id) else (4 if enabled else 0)
+	var size := tree.rect(id).size
+	var x := -int(size.x * (4 - level) / 4) if id == "DateWin" else 640 - int(size.x * level / 4)
+	tree.set_rect(id, Rect2i(Vector2i(x, -int(size.y * (4 - level) / 4)), size))
+	tree.set_state(id, {"visible": level > 0})
+
+
 func draw_calendar(dst: UrgalSurface, state: Dictionary) -> void:
-	# 436DCC / 436E24: neither panel is drawn over a CG or in novel mode.
-	var allow := not bool(state.get("novel_mode", false)) and int(state.get("bg_id", -2)) % 1000 < 500
+	var allow := _calendar_allowed(state)
+	if not allow:
+		reset_calendar()
 	var month := int(state.get("date_month", 0))
 	var day := int(state.get("date_day", 0))
 	var hour := int(state.get("time_hour", -1))
 	var minute := int(state.get("time_minute", -1))
-	tree.set_state("DateWin", {"visible": allow and month > 0 and day > 0})
-	tree.set_state("TimeWin", {"visible": allow and hour >= 0 and minute >= 0})
+	_position_calendar("DateWin", allow and month > 0 and day > 0 and bool(state.get("date_enabled", true)))
+	_position_calendar("TimeWin", allow and hour >= 0 and minute >= 0 and bool(state.get("time_enabled", true)))
 	if tree.visible("DateWin"):
 		if month >= 10:
 			_paint("Month1", dst, int(month / 10) % 10)
