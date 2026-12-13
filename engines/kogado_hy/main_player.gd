@@ -46,6 +46,7 @@ var app_state: int = AppState.TITLE:
 			if app_state == AppState.MUSICU:
 				_performance.retire()
 		app_state = value
+var _title_presented := false
 var title_modal: String = "": # "", "side", "exit"
 	set(value):
 		if value != title_modal:
@@ -205,6 +206,7 @@ func _ready() -> void:
 
 func boot_game(sr_dir: String) -> Error:
 	_ensure_initialized()
+	_title_presented = false
 	var err := engine.boot(sr_dir)
 	if err != OK:
 		return err
@@ -226,6 +228,13 @@ func boot_game(sr_dir: String) -> Error:
 	_connect_vm_signals()
 	enter_title()
 	return OK
+
+
+func is_title_boot_ready() -> bool:
+	# Host readiness comes from the actual shared title presentation, not a
+	# second art decode or a filename tied to the legacy fallback form.
+	return app_state == AppState.TITLE and _title_presented and engine.is_booted \
+		and engine.vm != null and not engine.vm.functions.is_empty() and not engine.vm.code.is_empty()
 
 
 func apply_config() -> void:
@@ -415,7 +424,7 @@ func enter_title() -> void:
 	avg_menu_open = false
 	_cancel_music_request()
 	audio_mgr.stop_all()
-	surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
+	_title_presented = surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
 
 
 # Only UI submissions own a presentation. Programmatic starts and restored
