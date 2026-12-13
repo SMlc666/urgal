@@ -19,3 +19,4 @@ int main() {
 }
 CPP
 python3 -B "$here/test_sr_vm.py" -v
+python3 -B "$here/test_type4_trace.py" -v

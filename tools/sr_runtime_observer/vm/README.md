@@ -76,3 +76,50 @@ probe for a built Urgal project with `URGAL_SR_DIR` set. The synthetic tests do
 not establish that a GDB transport can install a hardware breakpoint in Wine,
 that the original emits type-4 files, or that the original executable accepts
 a round-trip save.
+
+## One-run type-4 consistency check (optional)
+
+Use the same safeguards above. Additionally set `SR_VM_RUN` to a fresh random
+20-character lowercase hex ID **before** each run. Retain the entire original
+JSONL, starting at sequence 1; do not trim, splice or relabel recordings. For a
+natural-route claim separately retain the unmodified game/input provenance.
+The checker cannot authenticate those facts. A scripted fixture, edited save,
+or controlled laboratory stimulus is **not** evidence of a natural route.
+
+* `chart_join`: successful chart open at 421D67 (AL=1, zero gauge), scenario
+  outcome at 421EA2 (ESI=0), answer call at 4358C7 and join at 4358CC.
+* `story_join`: replace chart open with 435A62 stage snapshots (adjacent
+  identical states suppressed). A pending type-4 stage before the outcome is
+  useful but does **not** establish successful chart open. A subsequent
+  same-script kind-1 PC change is reported separately; it is not a save.
+* `save`: separate run, not a fifth hardware breakpoint. Capture a single save
+  into a fresh, isolated slot, then reload it. Never use a player's directory.
+
+Run `python3 type4_trace.py /private/run.jsonl`. For `save` append
+`--slot /private/SR07.sav --decoder /private/sr_range` (use the actual slot).
+The checker accepts only one observed delivery, checking sequence, monotonic
+clock, thread, target, executable, script/checksum, song, PC, pending clear,
+and the one-word push. This is not proof of future behavior, a particular
+result writer, or chart completion. Unobserved is **not** unreachable.
+
+* Exit 0: consistency only, never live certification. Save reports for ordinary
+  kind 1 and pending kind 4 are distinct; neither establishes a chart-to-file
+  link. Never combine an answer from one process with a save from another.
+* Exit 2: partial result-to-answer chain without a prior pending stage, or
+  matching physical file metadata without independent I/O. Save AL=1 and
+  a canonical file alone do not prove the bytes written or reloaded.
+* Exit 1: unverified, missing or inconsistent evidence. A capture at the
+  2048-record stop limit is treated as incomplete.
+
+Only if independent I/O instrumentation is available, pass `--io private.jsonl`.
+This tool **does not collect** that evidence. Require two records, in order:
+`write_complete` (fresh destination, `fresh: true`, after the payload call and
+before the save return) then `read_complete` (after that return and before
+the successful disk-read return). Both must carry `source: "sr_file_io"`,
+`event`, the same `run_id`, `target_pid` (verified mapping), `exe_sha256`,
+`host_monotonic_ns` on the same clock, numeric `slot`, and `bytes` and `sha256`
+of the **entire observed transfer**, including SR10. Do not substitute
+post-hoc file hashes, inferred read events, or the writer's return value.
+The retained numbered file must match both transfers, decode canonically
+and agree with the sampled VM state. The test runner builds its own fixtures;
+its success only exercises this schema and failure controls.

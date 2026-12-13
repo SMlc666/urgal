@@ -89,7 +89,9 @@ func _check_original(p: KogadoHyMainPlayer, path: String) -> void:
 		vm.pc = 1186
 		vm.stack.assign([105])
 		_expect(vm.step() and vm.waiting_rhythm, "real 0x7C at scr0030 PC 1186")
+		_reject_snapshot(p, vm, gauge, true)
 		vm.submit_rhythm_result(gauge)
+		_reject_snapshot(p, vm, gauge, false)
 		for _i in range(7):
 			vm.step()
 		_expect(vm.ret_reg == gauge and vm.pc == (3808 if gauge < 40 else 1210),
@@ -99,3 +101,28 @@ func _check_original(p: KogadoHyMainPlayer, path: String) -> void:
 				vm.step()
 			_expect(vm.pc == 1220 and vm.stack.back() == int(gauge >= 50),
 				"original ≥50 comparison at gauge %d" % gauge)
+
+
+func _reject_snapshot(p: KogadoHyMainPlayer, vm: SR01ScriptVM, gauge: int, pending: bool) -> void:
+	# Real post-7C PC and checksum, synthetic snapshot. Not an observed native save.
+	var codec := p.engine.codec
+	var slot := HySaveFormat.build_slot(codec, 11, 28, 10, 5, 0, vm.script_id, vm.pc, {},
+		{"script_checksum": vm.script_checksum, "stack": vm.stack})
+	var raw: PackedByteArray = codec.call("range_decode", slot.slice(4), HySaveFormat.SLOT_RAW_SIZE)
+	raw[0] = 4
+	raw[0xDB1] = int(pending)
+	raw.encode_s32(0xE880, 105)
+	raw.encode_s32(0xE884, gauge)
+	var blob := "SR10".to_ascii_buffer()
+	blob.append_array(codec.call("range_encode", raw))
+	var parsed := HySaveFormat.parse_slot(codec, blob, true)
+	var label := "scr0030 kind 4 pending=%s gauge=%d" % [pending, gauge]
+	_expect(parsed.get("resume_kind") == 4 and parsed.pending_result == pending and parsed.pc == 1188
+		and parsed.script_checksum == vm.script_checksum and parsed.script_id == 30
+		and parsed.stack == ([] if pending else [gauge]), "parse " + label)
+	var current := p.engine.vm
+	var stack := current.stack.duplicate()
+	var pc := current.pc
+	_expect(p.saves.write_bytes_atomic("SR00.sav", blob) == OK and not p.load_slot(0)
+		and p.engine.vm == current and current.pc == pc and current.stack == stack
+		and p.saves.read_bytes("SR00.sav") == blob, "reject without replay: " + label)

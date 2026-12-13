@@ -131,13 +131,24 @@ func legacy(p: KogadoHyMainPlayer, profile: String) -> void:
 	cold_copy(p, profile)
 	var raw: PackedByteArray = p.engine.codec.call("range_decode", native.slice(4), HySaveFormat.SLOT_RAW_SIZE)
 	raw[0] = 4
-	raw[0xDB1] = 1
-	for result in [0, 59]:
-		raw.encode_s32(0xE884, result)
-		var rhythm := "SR10".to_ascii_buffer()
-		rhythm.append_array(p.engine.codec.call("range_encode", raw))
-		check(HySaveFormat.parse_slot(p.engine.codec, rhythm, true).get("resume_kind") == 4, "parseable kind 4")
-		reject(p, rhythm, "ambiguous rhythm result %d" % result)
+	# Synthetic SR10 envelopes only. Even a result already on the stack must
+	# not make an ambiguous continuation importable or cause a second push.
+	raw.encode_s32(0xE880, 105)
+	for pending in [1, 0]:
+		raw[0xDB1] = pending
+		raw.encode_s32(0xDA0, 1 if pending else 2)
+		for result in [0, 59]:
+			raw.encode_s32(0xE884, result)
+			if not pending:
+				raw.encode_s32(0x99C + 4, result)
+			var rhythm := "SR10".to_ascii_buffer()
+			rhythm.append_array(p.engine.codec.call("range_encode", raw))
+			var parsed := HySaveFormat.parse_slot(p.engine.codec, rhythm, true)
+			var label := "kind 4 pending=%d result=%d" % [pending, result]
+			check(parsed.get("resume_kind") == 4 and parsed.pending_result == bool(pending)
+				and parsed.stack == ([37] if pending else [37, result]), "parse " + label)
+			reject(p, rhythm, label)
+			check(p.saves.read_bytes(SLOT) == rhythm, "no rewrite: " + label)
 	check(p.saves.write_bytes_atomic(SLOT, native) == OK and p.load_slot(0), "bare native click still imports")
 	check(p.engine.vm.waiting_click and p.engine.vm.pc == 32 and p.engine.vm.flags[5] == 1 \
 		and p.engine.vm.message_buffer.is_empty(), "native click does not invent Urgal fields")
