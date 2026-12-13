@@ -44,7 +44,7 @@ func _run() -> void:
 	ui.configure(surface)
 	var meta: Array[Dictionary] = []
 	for i in range(100):
-		meta.append({"exists": i == 12})
+		meta.append({"exists": i == 12, "loadable": i == 12})
 	var form := _fixture()
 	ui.set_save_form(form)
 	_expect(ui.save_layout.uses_authored_form, "parsed fixture accepted atomically")

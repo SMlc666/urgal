@@ -213,7 +213,7 @@ func _discrete_actions(p: Player) -> void:
 	_mouse(p, SAVE_ACTION, MOUSE_BUTTON_LEFT)
 	_mouse(p, SAVE_ACTION, MOUSE_BUTTON_LEFT, false)
 	check(p.loads == 0, "disabled Load cannot dispatch")
-	p.save_slots_meta[3]["exists"] = true
+	p.save_slots_meta[3] = {"exists": true, "loadable": true}
 	_mouse(p, Points.slot(p, 3 - p.save_scroll_top), MOUSE_BUTTON_LEFT)
 	_mouse(p, SAVE_ACTION, MOUSE_BUTTON_LEFT)
 	_mouse(p, close, MOUSE_BUTTON_LEFT, false)
@@ -262,7 +262,14 @@ func _slot_safety(p: Player) -> void:
 			"logical click cannot select empty Load row")
 		check(p.handle_logical_click(Vector2i(Points.save_button(p))) == "action_noop" and p.loads == 0,
 			"blank Load action does not try reading anything")
-		p.save_slots_meta[0]["exists"] = true
+		p.save_slots_meta[6] = {"exists": true, "loadable": false, "reason": "Bad state"}
+		p._render_current_state()
+		_window_mouse(empty, MOUSE_BUTTON_LEFT)
+		_window_mouse(empty, MOUSE_BUTTON_LEFT, false)
+		check(p.save_selected_slot == -1 and not tree.visible("MenuLight") and tree.visible("FileInfo7")
+			and tree.node("FileInfo7").state.text == "Bad state" and tree.node("LoadButton").state.draw_disabled,
+			"inspectable but invalid row explains the rejection without enabling Load")
+		p.save_slots_meta[0] = {"exists": true, "loadable": true}
 		_window_mouse(Points.slot(p, 0), MOUSE_BUTTON_LEFT)
 		check(p.save_selected_slot == 0 and tree.visible("MenuLight"), "listed Load row may be selected")
 		_window_mouse(empty, MOUSE_BUTTON_LEFT)

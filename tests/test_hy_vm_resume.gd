@@ -21,9 +21,11 @@ class ResumeMixer extends HyAudioManager:
 
 class Source extends RefCounted:
 	var script_bytes := PackedByteArray()
+	var reads := 0
 	func has_entry(path: String) -> bool:
 		return path == "scr0001"
 	func read_entry(_path: String) -> PackedByteArray:
+		reads += 1
 		return script_bytes
 
 var failures := 0
@@ -179,6 +181,40 @@ func _initialize() -> void:
 		else:
 			check(info.ok and info.get("resume_kind") == kind and info.get("pending_result") == bool(sample[1]), "inspect native kind %d pending %d" % sample)
 		check(not p.load_slot(2) and p.engine.vm == live and live.pc == 32 and live.stack == [37], "unsupported kind %d pending %d does not replace or advance VM" % sample)
+		p.refresh_save_slots_meta()
+		var row := p.save_slots_meta[2]
+		check(not row.get("loadable", true) and not row.get("reason", "").is_empty() and not p._listed_slot_exists(2)
+			and row.get("exists", false) == (kind != 255), "inspectable does not imply loadable: %d/%d" % sample)
+		if kind == 4:
+			check(row.get("reason") == "Type 4 N/A", "synthetic kind 4: unsupported, not a claim about original disk files")
+	var before_audio := mixer._async_generation
+	p.saves.write_bytes_atomic("SR03.sav", replacement)
+	p.saves.write_bytes_atomic("SR05.sav", blob)
+	src.reads = 0
+	p.refresh_save_slots_meta()
+	check(p.save_slots_meta[0].get("loadable", false) and p._listed_slot_exists(3) and p._listed_slot_exists(5) and src.reads == 1,
+		"one script read across same-image rows per listing")
+	check(p.engine.vm == live and mixer.loops.is_empty() and mixer._async_generation == before_audio,
+		"listing causes no live VM or audio mutation")
+	src.script_bytes.encode_u32(12, 42)
+	p.refresh_save_slots_meta()
+	check(not p._listed_slot_exists(0) and p.save_slots_meta[0].get("reason") == "Script N/A",
+		"mismatched script is visible but cannot be selected")
+	src.script_bytes = make_script()
+	p.refresh_save_slots_meta()
+	p.app_state = p.AppState.LOAD_MENU
+	p.save_selected_slot = 3
+	p.saves.write_bytes_atomic("SR03.sav", blob)
+	check(not p.load_slot(3) and p.engine.vm == live and p.save_selected_slot == -1
+		and p.save_slots_meta[3].get("reason") == "Reselect" and mixer._async_generation == before_audio,
+		"different valid file requires explicit reselection before commit")
+	p.saves.write_bytes_atomic("SR03.sav", replacement)
+	var side := p._companion_name("SR03.sav", replacement)
+	p.saves.write_bytes_atomic(side, var_to_bytes({"version": 1}))
+	check(not p.load_slot(3) and not p._listed_slot_exists(3) and p.save_slots_meta[3].get("reason") == "Bad state"
+		and p.saves.read_bytes("SR03.sav") == replacement and p.engine.vm == live and mixer._async_generation == before_audio,
+		"invalid companion disables row without writes or fallback")
+	p.app_state = p.AppState.AVG
 	p.engine.vm.waiting_click = false
 	p.engine.vm.waiting_choice = true
 	p.engine.vm.active_choices = PackedStringArray(["A", "B"])
