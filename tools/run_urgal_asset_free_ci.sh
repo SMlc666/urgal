@@ -34,21 +34,30 @@ for test in \
     tests/test_multi_engine_registry.gd \
     tests/test_gdext_hy_codec.gd \
     tests/kogado_hy/test_hy_generic_architecture.gd \
+    tests/kogado_hy/test_hy_component_tree.gd \
+    tests/kogado_hy/test_hy_extra_tree.gd \
+    tests/kogado_hy/test_hy_backlog_pointer.gd \
+    tests/test_hy_dfm_musicu.gd \
     tests/kogado_hy/test_hy_audio_routes.gd \
     tests/kogado_hy/test_hy_rain_audio.gd \
     tests/kogado_hy/test_hy_source_placement.gd \
     tests/kogado_hy/test_hy_text_position.gd \
+    tests/kogado_hy/test_hy_novel_cells.gd \
     tests/kogado_hy/test_hy_mes_tiles.gd \
     tests/kogado_hy/test_hy_message_visibility.gd \
     tests/kogado_hy/test_hy_menu_policy.gd \
     tests/kogado_hy/test_hy_music_rows.gd \
+    tests/kogado_hy/test_hy_rhythm_playback.gd \
     tests/kogado_hy/test_hy_rhythm_result.gd \
+    tests/kogado_hy/test_hy_vm_scheduler.gd \
     tests/kogado_hy/test_hy_reveal_wait.gd \
     tests/kogado_hy/test_hy_config_auto_delay.gd \
     tests/kogado_hy/test_hy_config_drag.gd \
     tests/kogado_hy/test_hy_song_select_pointer.gd \
+    tests/kogado_hy/test_hy_srsys_flags.gd \
     tests/kogado_hy/test_hy_album_unlocks.gd \
     tests/kogado_hy/test_hy_dispatch_override.gd \
+    tests/kogado_hy/test_hy_stage_layers.gd \
     tests/kogado_hy/test_hy_weekday.gd \
     tests/kogado_hy/test_hy_place_label.gd \
     tests/test_entis_hosted_player.gd \

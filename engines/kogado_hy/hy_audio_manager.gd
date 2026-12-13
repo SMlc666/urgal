@@ -475,16 +475,20 @@ func _bg_decode_worker(path: String, loop: bool, cache_key: String, gen: int, on
 
 
 func _finish_async_bgm(path: String, cache_key: String, wav: AudioStreamWAV, gen: int, on_ready: Callable, vm_owned: bool = false) -> void:
+	# The old worker was already joined if a newer request started. Never
+	# block the main thread on that new worker from a stale deferred callback.
+	if gen != _async_generation:
+		return
 	_join_async_thread()
 	if wav != null:
 		_cache_put(cache_key, wav)
-	if gen == _async_generation and wav != null and bgm_player != null:
+	if wav != null and bgm_player != null:
 		last_bgm_path = path
 		_begin_bgm_gain(vm_owned)
 		bgm_player.stream = wav
 		if bgm_player.is_inside_tree():
 			bgm_player.play()
-	if on_ready.is_valid():
+	if gen == _async_generation and on_ready.is_valid():
 		on_ready.call(wav)
 
 

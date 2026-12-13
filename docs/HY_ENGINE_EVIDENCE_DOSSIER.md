@@ -53,6 +53,27 @@ Evidenced by the 7 SR title units (`srdata.c`, `srfunc_sreffect.c`, `vm_opcodes.
 
 ---
 
+### SRSys global flags and Album ending counters
+
+The first eight decoded bytes are one 64-bit bank, not eight route-clear
+booleans. SR.exe handlers 0x22 (0x425EBC) and 0x23 (0x425EE8) access this
+bank via 0x403BB0 and 0x403BEC. Values are normalized to boolean, and
+indices outside 0..63 are ignored on write and read as zero. A numbered
+slot restore must retain the active profile's bank.
+
+Album initialization (0x45290E..0x4529DD) counts 0x3C/3B/3A/38/36/34 for
+GoodEndNum (+0xBC) and 0x39/37/35 for BadEndNum (+0xC4). Music visibility
+and one Good End share 0x3C. SideWin's 0x3D is not counted. 0x79
+(0x426C50 -> 0x43715C) requests credits without supplying a route ID;
+showing or skipping credits must not itself manufacture a completion.
+No inferred legacy flag is removed: previously introduced bits cannot
+be distinguished from authored progress based on the bitfield alone.
+
+`test_hy_srsys_flags.gd` exercises isolated single-bit SR10 fixtures,
+clear/re-save, and VM writes. With private resources it also runs ten
+original assignment fragments (nine endings plus SideWin) and reloads
+their merged profile. This is not a full route or credits timing test.
+
 ### Title Music visibility (verified against SR.exe and the default Wine title)
 
 Title entry at `0x00442DF4` clears the root focused index to `-1` and passes SRSys
@@ -194,9 +215,9 @@ or rhythm playback (`0x4352D4`, `0x4371A0`, `0x437DEC`).
 
 Native snapshot byte +0 is a resume type, not just an occupied-slot flag
 (`0x404F20`, `0x435684`). Type 1 resumes the click wait; types 2 and 3
-rebuild a choice or a map respectively. Type 4 marks a rhythm continuation,
-not proof of chart completion. +0xDB1 is a pending answer flag, cleared
-when the original submits exactly one answer.
+rebuild a choice or a map respectively; type 4 resumes with an already
+available rhythm result, not in-song progress. +0xDB1 is a pending
+answer flag, cleared when the original submits exactly one answer.
 
 The ordinary native click wait, validated type-2 choice, and validated
 type-3 map waits can be reconstructed. Choices preserve original CP932
@@ -205,53 +226,6 @@ tag set with the original fallback, and restore the caller's stage.
 Either wait submits one raw index to the next script instruction.
 Inconsistent snapshots and type-4 rhythm snapshots still leave the
 active VM unchanged.
-
-#### Why the original type-4 reader does not establish a save format
-
-Static control flow in SR.exe (SHA-256
-`2acc9a82f7b766919f6416f69665be12a43723286696c76fc9cb13be8b64337f`).
-Addresses below are hex VAs, not observed call stacks. Snapshot A starts
-at 5DFFF4; B at 5EE87C.
-
-1. **Entry.** Opcode 7C at 426C9C pops the selector into A+E880,
-   posts event 1 and stops the AVG loop (43718C), sets kind 4 via
-   426CC2 → 404F20 and sets A+DB1 to 1. It does not write A+E884.
-   The event table at 420BBB/420BCC maps 1 to 420BF4. It splits the
-   selector by 100 and calls 421BE4 with EDX=0 at 420C7C.
-2. **Result lifetime.** This path clears A+E884 at 421D2D. An early
-   exit at 421D88 skips result assignment. At 421E62–421EA2, controller
-   +30 values 0/1 use 441C3C (MusicUnit+2014); the other branch writes
-   59 or 0 depending on 5FD108. Thus an old value before initialization
-   and a zero during play can each look like a valid final answer.
-3. **Two callers, one continuation.** The chart returns at 420CBB →
-   4354A4 → 424580 → (back in 4354A4) 435684, without a slot read.
-   In contrast, 420D96 reads a slot via 409B54, then 420DA7 → 435480
-   calls 424498 (including script checksums) and the same 435684.
-   Seeing 435684 alone cannot tell these routes apart.
-4. **Consumption.** For kind 4, 4358BE loads A+E884 into EDX and
-   4358C7 calls 4249F4. If A+DB1 is zero it returns without pushing.
-   Otherwise 405B29–405B36 writes the stack word and increments depth;
-   424A07 clears A+DB1. The fallback at 4358CC therefore cannot push
-   a second zero. Neither case replays the chart. Table 43591D maps
-   kinds 4 and 0 to 435931 (AVG state 1); the running loop calls
-   424A10 at 43593F, clearing kind at 424A47 before further execution.
-5. **Ordinary menu.** 435303–43532C sets AVG+A1 only for states 3/8/11.
-   437E02–437E34 also requires nesting depth ≤2. Save mode 0 at 435DB6
-   reaches 437DEC, which stores the mode at +A4. On confirmation,
-   43816C checks the slot and mode; 438194 calls 409934, copying both
-   snapshots (409A60–409A87). This writer does not stamp chart completion.
-   No ordinary save opportunity was identified between entering kind 4
-   and clearing it. This is not proof that every possible writer is unreachable.
-
-For a native witness, distinguish chart return from slot load by the caller,
-and correlate a successful slot write with that same file's decoded A fields
-(kind, DB1, PC, stack, E880/E884). The Godot tests use **constructed**
-SR10 envelopes, not captured native saves. The private rhythm test also
-exercises the actual scr0030 opcode at decimal PC 1186 and its continuation
-at 1188. Neither the selector, checksum, post-opcode PC nor pending bit
-establishes result freshness.
-
-#### Urgal checkpoints
 
 Urgal writes type-3 checkpoints only from a trusted, stable map wait.
 New Urgal checkpoints keep the familiar `SR%02d.sav` slot name but use a

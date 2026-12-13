@@ -4,6 +4,10 @@ extends SceneTree
 ## TAlbumMenu (40 authored CG rows), and TMusicSelMenu (19-row BGM Jukebox) on 640x480 HAL.
 
 func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
 	var sr_dir := OS.get_environment("KOGADO_SR_DIR")
 	if sr_dir.is_empty():
 		sr_dir = OS.get_environment("URGAL_SR_DIR")
@@ -16,55 +20,61 @@ func _initialize() -> void:
 	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, player):
 		quit(1)
 		return
-	assert(player.boot_game(sr_dir) == OK, "Failed to boot Symphonic Rain")
+	assert(player.engine.is_booted or player.boot_game(sr_dir) == OK, "Failed to boot Symphonic Rain")
 	assert(player.get_child_count() == 3, "Zero fake Godot Control UI invariant violated")
 
-	# 1. TSongSelectMenu: Title BtnFreePlay (80,198) -> cycle across 17 songs -> launch SR02 -> exit back
-	assert(player.handle_logical_click(Vector2i(80, 198), MOUSE_BUTTON_LEFT) == "open_song_select", "FreePlay must open SONG_SELECT")
-	assert(player.handle_logical_click(Vector2i(500, 396), MOUSE_BUTTON_LEFT) == "ssel_next" and player.song_sel_index == 1, "BtnNext failed")
-	assert(player.handle_logical_click(Vector2i(310, 442), MOUSE_BUTTON_LEFT) == "ssel_play_SR02" and player.app_state == KogadoHyMainPlayer.AppState.MUSICU, "BtnPlay SR02 failed")
+	var extra := player.extra_ui_renderer
+	for form in ["TMusicSelMenu", "TAlbumMenu", "TSongSelectMenu", "TMapUnit"]:
+		assert(extra.uses_authored_form(form), "Original DFM unexpectedly fell back: " + form)
+
+	# 1. Title BtnFreePlay -> cycle unlocked songs -> launch SR02 -> exit back
+	player.system_data.unlock_bgm(2)
+	assert(player.handle_logical_click(player.surface_renderer.title_rect("free_play").get_center(), MOUSE_BUTTON_LEFT) == "open_song_select", "FreePlay must open SONG_SELECT")
+	assert(player.handle_logical_click(extra.component_rect("TSongSelectMenu", "BtnNext").get_center(), MOUSE_BUTTON_LEFT) == "ssel_next" and player.song_sel_index == 1, "BtnNext failed")
+	assert(player.handle_logical_click(extra.component_rect("TSongSelectMenu", "BtnPlay").get_center(), MOUSE_BUTTON_LEFT) == "ssel_play_SR02" and player.app_state == KogadoHyMainPlayer.AppState.MUSICU, "BtnPlay SR02 failed")
 	assert(player.musicu_song_code == "SR02" and player.engine.musicu.notes.size() > 100, "SR02 failed to load")
 	player.finish_musicu_session(true)
 	assert(player.app_state == KogadoHyMainPlayer.AppState.SONG_SELECT, "Expected return to SONG_SELECT")
-	assert(player.handle_logical_click(Vector2i(585, 456), MOUSE_BUTTON_LEFT) == "ssel_exit" and player.app_state == KogadoHyMainPlayer.AppState.TITLE, "SSelBtnExit failed")
-	print("[PASS] 1. TSongSelectMenu (17 songs, SSelBG+songtitle+songdata) -> SR02 launch & exit verified")
+	assert(player.handle_logical_click(extra.component_rect("TSongSelectMenu", "BtnExit").get_center(), MOUSE_BUTTON_LEFT) == "ssel_exit" and player.app_state == KogadoHyMainPlayer.AppState.TITLE, "SSelBtnExit failed")
+	print("[PASS] 1. TSongSelectMenu (unlocked songs, SSelBG+songtitle+songdata) -> SR02 launch & exit verified")
 
-	# 2. TAlbumMenu: Title BtnAlbum (80,122) -> Page 2 -> View CG -> Close CG -> Exit
-	assert(player.handle_logical_click(Vector2i(80, 122), MOUSE_BUTTON_LEFT) == "open_album" and player.app_state == KogadoHyMainPlayer.AppState.ALBUM_MENU, "Title BtnAlbum failed")
+	# 2. TAlbumMenu: Title BtnAlbum -> Page 2 -> View CG -> Close CG -> Exit
+	assert(player.handle_logical_click(player.surface_renderer.title_rect("album").get_center(), MOUSE_BUTTON_LEFT) == "open_album" and player.app_state == KogadoHyMainPlayer.AppState.ALBUM_MENU, "Title BtnAlbum failed")
+	var first_thumb := extra.component_rect("TAlbumMenu", "ThumbNail01").get_center()
 	var hidden_page := Vector2i(430, 55)
 	assert(player.handle_logical_click(hidden_page).is_empty() and player.album_page == 0, "Native PageBtn3 is hidden")
-	assert(player.handle_logical_click(Vector2i(350, 54), MOUSE_BUTTON_LEFT) == "album_page_1" and player.album_page == 1, "AlbumP2 click failed")
+	assert(player.handle_logical_click(extra.component_rect("TAlbumMenu", "PageBtn2").get_center(), MOUSE_BUTTON_LEFT) == "album_page_1" and player.album_page == 1, "AlbumP2 click failed")
 	assert(player.handle_logical_click(hidden_page).is_empty() and player.album_page == 1, "No blank third page from page 2")
-	assert(player.handle_logical_click(Vector2i(90, 110), MOUSE_BUTTON_LEFT).is_empty(), "Fresh page 2 slot must be locked")
-	var album_row := player.extra_ui_renderer.get_album_cg_variants(20)
+	assert(player.handle_logical_click(first_thumb, MOUSE_BUTTON_LEFT).is_empty(), "Fresh page 2 slot must be locked")
+	var album_row := extra.get_album_cg_variants(20)
 	assert(not album_row.is_empty() and player.system_data.unlock_cg(album_row[0] - 500), "Stage the actual first CG in slot 20")
-	assert(player.handle_logical_click(Vector2i(90, 110), MOUSE_BUTTON_LEFT) == "album_view_20" and player.album_viewing_cg == 20, "Unlocked Album thumbnail click failed")
+	assert(player.handle_logical_click(first_thumb, MOUSE_BUTTON_LEFT) == "album_view_20" and player.album_viewing_cg == 20, "Unlocked Album thumbnail click failed")
 	assert(player.handle_logical_click(Vector2i(320, 240), MOUSE_BUTTON_RIGHT) == "album_close_cg" and player.album_viewing_cg == -1, "PicturePanel close failed")
-	assert(player.handle_logical_click(Vector2i(495, 440), MOUSE_BUTTON_LEFT) == "album_exit" and player.app_state == KogadoHyMainPlayer.AppState.TITLE, "AlbumBtnExit failed")
+	assert(player.handle_logical_click(extra.component_rect("TAlbumMenu", "ExitBtn").get_center(), MOUSE_BUTTON_LEFT) == "album_exit" and player.app_state == KogadoHyMainPlayer.AppState.TITLE, "AlbumBtnExit failed")
 	print("[PASS] 2. TAlbumMenu (AlbumBG1/2 + authored CG rows + 640x480 PicturePanel) verified")
 
 	# 3. TMusicSelMenu: a fresh title hides BtnMusic until SRSys flag 0x3C.
 	player.system_data.set_global_flag(0x3C, false)
 	player.enter_title()
-	assert(player.handle_logical_click(Vector2i(80, 147), MOUSE_BUTTON_LEFT).is_empty(), "Locked title Music must not be clickable")
+	assert(player.handle_logical_click(player.surface_renderer.title_rect("music").get_center(), MOUSE_BUTTON_LEFT).is_empty(), "Locked title Music must not be clickable")
 	player.system_data.set_global_flag(0x3C, true)
 	player.enter_title()
-	# Title BtnMusic (80,147) -> Select row 4 -> Play -> Next -> Stop -> RepeatOne -> Exit
-	assert(player.handle_logical_click(Vector2i(80, 147), MOUSE_BUTTON_LEFT) == "open_music" and player.app_state == KogadoHyMainPlayer.AppState.MUSIC_MODE, "Title BtnMusic failed")
-	assert(player.handle_logical_click(Vector2i(100, 199)) == "music_track_4" and player.music_sel_track == 4 and not player.music_sel_playing, "Stopped selection must not start audio")
-	assert(player.handle_logical_click(Vector2i(444, 358)) == "music_play" and player.music_sel_playing and player.audio_mgr.last_bgm_path.get_file() == "Track04.bgm", "Play selected native row")
-	assert(player.handle_logical_click(Vector2i(498, 358)) == "music_next" and player.music_sel_track == 5 and player.audio_mgr.last_bgm_path.get_file() == "Track05.bgm", "Next while playing")
-	assert(player.handle_logical_click(Vector2i(470, 358)) == "music_stop" and not player.music_sel_playing, "MusicBtnStop failed")
-	player.handle_logical_click(Vector2i(100, 87))
-	player.handle_logical_click(Vector2i(417, 358))
+	# Title BtnMusic -> Select row 4 -> Play -> Next -> Stop -> RepeatOne -> Exit
+	assert(player.handle_logical_click(player.surface_renderer.title_rect("music").get_center(), MOUSE_BUTTON_LEFT) == "open_music" and player.app_state == KogadoHyMainPlayer.AppState.MUSIC_MODE, "Title BtnMusic failed")
+	assert(player.handle_logical_click(extra._music_row_rect(4).get_center()) == "music_track_4" and player.music_sel_track == 4 and not player.music_sel_playing, "Stopped selection must not start audio")
+	assert(player.handle_logical_click(extra._music_action_rect("play").get_center()) == "music_play" and player.music_sel_playing and player.audio_mgr.last_bgm_path.get_file() == "Track04.bgm", "Play selected native row")
+	assert(player.handle_logical_click(extra._music_action_rect("next").get_center()) == "music_next" and player.music_sel_track == 5 and player.audio_mgr.last_bgm_path.get_file() == "Track05.bgm", "Next while playing")
+	assert(player.handle_logical_click(extra._music_action_rect("stop").get_center()) == "music_stop" and not player.music_sel_playing, "MusicBtnStop failed")
+	player.handle_logical_click(extra._music_row_rect(0).get_center())
+	player.handle_logical_click(extra._music_action_rect("prev").get_center())
 	assert(player.music_sel_track == 18 and not player.music_sel_playing, "Stopped previous wraps to last row")
-	player.handle_logical_click(Vector2i(444, 358))
+	player.handle_logical_click(extra._music_action_rect("play").get_center())
 	assert(player.music_sel_playing and player.audio_mgr.last_bgm_path.get_file() == "Track30.bgm", "Last row decodes original Track30")
-	player.handle_logical_click(Vector2i(498, 358))
+	player.handle_logical_click(extra._music_action_rect("next").get_center())
 	assert(player.music_sel_playing and player.audio_mgr.last_bgm_path.get_file() == "Track29.bgm", "First row decodes original Track29")
-	player.handle_logical_click(Vector2i(470, 358))
-	assert(player.handle_logical_click(Vector2i(546, 360), MOUSE_BUTTON_LEFT) == "music_repeat_one" and player.music_sel_repeat_one, "MusicBtnOneRep failed")
-	assert(player.handle_logical_click(Vector2i(520, 418), MOUSE_BUTTON_LEFT) == "music_exit" and player.app_state == KogadoHyMainPlayer.AppState.TITLE, "MusicBtnExit failed")
+	player.handle_logical_click(extra._music_action_rect("stop").get_center())
+	assert(player.handle_logical_click(extra._music_action_rect("repeat_one").get_center(), MOUSE_BUTTON_LEFT) == "music_repeat_one" and player.music_sel_repeat_one, "MusicBtnOneRep failed")
+	assert(player.handle_logical_click(extra._music_action_rect("exit").get_center(), MOUSE_BUTTON_LEFT) == "music_exit" and player.app_state == KogadoHyMainPlayer.AppState.TITLE, "MusicBtnExit failed")
 	print("[PASS] 3. TMusicSelMenu (19 rows; original Track04/05/30/29 + transport controls) verified")
 
 	# 4. TMapUnit (0x80): AVG -> map_triggered -> MAP_SELECT -> click location pin #3 -> AVG handback
@@ -96,4 +106,6 @@ func _initialize() -> void:
 	print("[PASS] 4. TMapUnit 0x80 AVG -> MAP_SELECT -> script consumed tag 3")
 
 	print("=== ALL SLICE D MAP & EXTRA UI VERIFICATION TESTS PASSED ===")
+	player.free()
+	await create_timer(0.6).timeout # Drain queued mixer releases.
 	quit(0)

@@ -17,7 +17,8 @@ ROUTES = {
     "load_clean": (("open", (72, 73), "empty"), ("row7", (300, 245), "empty"),
                    ("close", (418, 340), "title")),
     "load_seeded": (("open", (72, 73), "occupied"), ("row1", (300, 113), "selected"),
-                    ("close", (418, 340), "title")),
+                    ("close", (418, 340), "title"), ("reopen", (72, 73), "occupied"),
+                    ("again", (300, 113), "selected"), ("return", (418, 340), "title")),
     "album": (("open", (72, 122), "page1"), ("next", (359, 55), "page2"),
               ("previous", (275, 55), "page1"), ("close", (499, 441), "title")),
 }
@@ -112,7 +113,7 @@ def capture(host, route, role, title, out):
             # A fixed minimum delay prevents a stale pre-click frame from proving a no-op.
             # Poll transitions, but never retry the input or wait out a wrong selection.
             time.sleep(.40)
-            if action not in ("row7", "row1"):
+            if action not in ("row7", "row1", "again"):
                 deadline = time.monotonic() + 4
                 while time.monotonic() < deadline:
                     host.check()
@@ -141,7 +142,7 @@ def inspect(src, route, role, title):
             and doc["route"] == route and doc["title"] == digest(title.tobytes())
             and re.fullmatch("[a-f0-9]{24}", doc["run"]), "wrong_capture")
     events = doc["events"]
-    require(isinstance(events, list) and len(events) <= 13, "invalid_events")
+    require(isinstance(events, list) and len(events) <= 1 + 3 * len(ROUTES[route]), "invalid_events")
     cursor, last = 0, -1
     witnesses = []
     reference = title_grid(title)

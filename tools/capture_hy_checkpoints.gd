@@ -81,25 +81,45 @@ func _fresh(p: KogadoHyMainPlayer, trace_opening: bool = false) -> bool:
 	if not p.title_pressed.is_empty() or not p.title_modal.is_empty():
 		return false
 	var vm := p.engine.vm
-	if p.app_state != KogadoHyMainPlayer.AppState.AVG or vm.current_scene_alias != "a01" \
-			or vm.dialogue_log.size() != 1 or vm.message_buffer.is_empty():
+	if p.app_state != KogadoHyMainPlayer.AppState.AVG or vm.current_scene_alias != "a01":
 		return false
 	if trace_opening:
-		# These labels describe actual calls on this port only, not Wine frames.
-		# Keep the production Start path intact; no bulk reveal or extra input.
+		# Tick zero is the actual Start release. Preserve a failing sample even
+		# when the product skipped a barrier; never move the trace to dialogue.
 		p.set_process(false)
-		for tick in range(121):
+		for tick in range(361):
 			if not _checkpoint(p, "a01.start-return.t%04d" % tick):
 				return false
+			if tick < 240:
+				var stage_pc := 0x40 if tick < 150 else 0x56
+				var stage_bg := 2360 if tick < 150 else 1585
+				var remaining := (5000 if tick < 150 else 8000) - floori(tick * 1000.0 / 30.0)
+				if vm.pc != stage_pc or vm.active_bg != stage_bg or vm.wait_timer_ms != remaining or not vm.dialogue_log.is_empty():
+					push_error("A01 boundary t=%d pc=%d bg=%d wait=%d" % [tick, vm.pc, vm.active_bg, vm.wait_timer_ms])
+					return false
+			elif tick == 240 and (vm.pc != 0x84 or not vm.revealing_text or not vm.dispatch_override):
+				return false
 			if vm.waiting_click and not vm.revealing_text:
-				return tick > 0 and vm.pc == 0x86 and vm.dialogue_log.size() == 1
+				return tick > 240 and vm.pc == 0x86 and vm.dialogue_log.size() == 1
 			p._process(1.0 / 30.0)
 		return false
-	if vm.revealing_text and vm.dispatch_override:
-		p._process(10.0) # opening ignores advance until the first 0x49
-	elif p.avg_visible_chars < vm.message_buffer.length():
-		p.advance_or_confirm()
-	if not vm.waiting_click or vm.dialogue_log.size() != 1 \
+	# Sample the two timed stages after their transition, not at the initial
+	# progress-zero frame. No direct VM time writes, click or bulk reveal.
+	p.set_process(false)
+	for barrier in [[0x40, 2360, 5000, "a01-first-stage"], [0x56, 1585, 3000, "a01-letter-stage"]]:
+		if vm.pc != barrier[0] or vm.active_bg != barrier[1] or vm.wait_timer_ms != barrier[2] or not vm.dialogue_log.is_empty():
+			return false
+		p._process(0.5)
+		if not _checkpoint(p, barrier[3]):
+			return false
+		p._process((float(barrier[2]) - 500.0) / 1000.0)
+	if vm.pc != 0x84 or not vm.revealing_text or not vm.dispatch_override:
+		return false
+	for tick in range(120):
+		if vm.waiting_click:
+			break
+		p._process(1.0 / 30.0)
+	if not vm.waiting_click or vm.pc != 0x86 or vm.dialogue_log.size() != 1 \
 			or int(p.avg_visible_chars) != vm.message_buffer.length():
 		return false
 	return _checkpoint(p, "first-pause")

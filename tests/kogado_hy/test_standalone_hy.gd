@@ -19,6 +19,7 @@ func _initialize() -> void:
 		return
 	assert(player.boot_game(sr_dir) == OK, "Standalone boot_game failed")
 	assert(player.start_new_game("scr0001"), "start_new_game failed")
+	assert(preload("res://tests/kogado_hy/isolated_player.gd").advance_a01_intro(player), "Da Capo presents the 5 s and 3 s script waits before the letter")
 	assert(player.engine.vm.dialogue_log.size() > 0, "Expected opening dialogue")
 	print("[PASS] Standalone AVG boot: first='%s'" % String(player.engine.vm.dialogue_log[0]["text"]))
 

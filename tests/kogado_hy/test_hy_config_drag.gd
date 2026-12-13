@@ -1,22 +1,33 @@
 extends SceneTree
 
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
-const EXIT := Vector2(574, 443)
-const BGM_CENTER := Vector2(205, 86)
 
-# Retain the port's current logical geometry; this fixture isn't a claim of
-# recovered native control rectangles.
+# Bindings and ranges are behavior contracts. Geometry comes from the active
+# form; the relocated fixture below has an independent geometric oracle.
 const SLIDERS := [
-	["bgm_vol", "BGMV", Vector2(205, 86), 0, 100],
-	["voice_vol", "VoiceV", Vector2(205, 103), 0, 100],
-	["se_vol", "SEV", Vector2(205, 120), 0, 100],
-	["rear_vol", "RearV", Vector2(205, 137), 0, 100],
-	["text_speed", "Speed", Vector2(205, 297), 1, 100],
-	["mes_alpha", "MesBox", Vector2(205, 353), 0, 100],
-	["auto_delay", "ASkip", Vector2(205, 384), 0, 5000],
-	["main_vol", "MainV", Vector2(525, 94), 0, 100],
-	["key_vol", "KeyV", Vector2(525, 111), 0, 100],
+	["bgm_vol", "BGMV", 0, 100],
+	["voice_vol", "VoiceV", 0, 100],
+	["se_vol", "SEV", 0, 100],
+	["rear_vol", "RearV", 0, 100],
+	["text_speed", "Speed", 1, 100],
+	["mes_alpha", "MesBox", 0, 100],
+	["auto_delay", "ASkip", 0, 5000],
+	["main_vol", "MainV", 0, 100],
+	["key_vol", "KeyV", 0, 100],
 ]
+
+class Parts extends RefCounted:
+	func has_entry(path: String) -> bool:
+		return path == "CfgParts"
+
+	func read_entry(_path: String) -> PackedByteArray:
+		var atlas := UrgalSurface.new(552, 224, Color.TRANSPARENT)
+		# CfgParts: vertical blocks for the 11x12 arrow and 9x15 knob.
+		atlas.image.fill_rect(Rect2i(500, 112, 11, 12), Color.RED)
+		atlas.image.fill_rect(Rect2i(500, 136, 11, 12), Color.YELLOW)
+		atlas.image.fill_rect(Rect2i(491, 112, 9, 30), Color.CYAN)
+		return atlas.image.save_png_to_buffer()
+
 
 var _failures := 0
 
@@ -40,6 +51,13 @@ func _run() -> void:
 	quit(0 if _failures == 0 else 1)
 
 
+func _point(p: KogadoHyMainPlayer, id: String) -> Vector2:
+	var rect: Rect2i = p.system_ui_renderer.config_layout.rect(id)
+	_expect(rect.has_area() and Rect2i(Vector2i.ZERO, Vector2i(p.framebuffer.size)).encloses(rect),
+		"usable Config control: " + id)
+	return Vector2(rect.get_center())
+
+
 func _case(game: String) -> void:
 	var p := KogadoHyMainPlayer.new()
 	var old := OS.get_environment("KOGADO_SR_DIR")
@@ -60,59 +78,70 @@ func _case(game: String) -> void:
 			p.free()
 			return
 		_check_authored_callbacks(p.engine.get_dfm_form("TConfigMenu"))
+	_opacity(p, not game.is_empty())
 	p.open_config_menu(p.AppState.TITLE)
 	var cfg := p.config_state
+	_expect(p.system_ui_renderer.config_layout.uses_authored_form == (not game.is_empty()),
+		"boot binds real Config when available; synthetic path is explicit")
+	if not game.is_empty():
+		_native_geometry(p)
 	_check_buttons(p)
 	_check_percent_arrows(p)
+	var bgm := _point(p, "bgm_vol")
+	var left := _point(p, "bgm_vol_l")
+	var leave := _point(p, "cfg_exit")
+	var far_right := p.framebuffer.size - Vector2.ONE
+	var far_left := Vector2(0, far_right.y)
 	for slider in SLIDERS:
 		var id := String(slider[0])
-		var center: Vector2 = slider[2]
+		var center := _point(p, id)
 		var before := cfg.to_dict()
 		_mouse(p, center, MOUSE_BUTTON_LEFT)
 		_expect(p._config_slider_capture == id and p.cfg_hovered_id == id, "originating track owns %s" % id)
 		# Cross both adjacent rows and the right side on the captured track.
-		_move(p, Vector2(629, 446), true)
-		_expect(cfg.get_slider_value(id) == int(slider[4]), "original owner reaches max %s" % id)
+		_move(p, far_right, true)
+		_expect(cfg.get_slider_value(id) == int(slider[3]), "original owner reaches max %s" % id)
 		_move(p, Vector2(-1, -1), true)
-		_expect(cfg.get_slider_value(id) == int(slider[4]), "outside viewport doesn't jump %s" % id)
-		_mouse(p, Vector2(523, 111), MOUSE_BUTTON_MIDDLE)
-		_mouse(p, Vector2(523, 111), MOUSE_BUTTON_LEFT) # duplicate press
-		_move(p, Vector2(15, 445), true)
-		_expect(cfg.get_slider_value(id) == int(slider[3]) and p._config_slider_capture == id,
+		_expect(cfg.get_slider_value(id) == int(slider[3]), "outside viewport doesn't jump %s" % id)
+		var sibling := _point(p, "key_vol") if id != "key_vol" else bgm
+		_mouse(p, sibling, MOUSE_BUTTON_MIDDLE)
+		_mouse(p, sibling, MOUSE_BUTTON_LEFT) # duplicate press
+		_move(p, far_left, true)
+		_expect(cfg.get_slider_value(id) == int(slider[2]) and p._config_slider_capture == id,
 			"crossing other controls does not retarget %s" % id)
-		_mouse(p, EXIT, MOUSE_BUTTON_LEFT, false)
+		_mouse(p, leave, MOUSE_BUTTON_LEFT, false)
 		var after := cfg.to_dict()
 		var key := "auto_delay_ms" if id == "auto_delay" else id
 		after.erase(key)
 		before.erase(key)
 		_expect(p._config_slider_capture.is_empty() and p.app_state == p.AppState.CONFIG_MENU
 			and before == after, "release over Exit leaves neighboring settings unchanged for %s" % id)
-		_move(p, Vector2(630, 448), true)
-		_expect(cfg.get_slider_value(id) == int(slider[3]), "unpaired held movement doesn't arm %s" % id)
+		_move(p, far_right, true)
+		_expect(cfg.get_slider_value(id) == int(slider[2]), "unpaired held movement doesn't arm %s" % id)
 
 	cfg.bgm_vol = 67
-	_mouse(p, BGM_CENTER, MOUSE_BUTTON_MIDDLE)
-	_move(p, Vector2(630, 448), true)
+	_mouse(p, bgm, MOUSE_BUTTON_MIDDLE)
+	_move(p, far_right, true)
 	_expect(cfg.bgm_vol == 67 and p._config_slider_capture.is_empty(), "middle mouse never starts slider capture")
-	_mouse(p, Vector2(139, 86), MOUSE_BUTTON_LEFT)
+	_mouse(p, left, MOUSE_BUTTON_LEFT)
 	_expect(p._config_slider_capture.is_empty(), "volume arrow remains a discrete action")
-	_mouse(p, Vector2(139, 86), MOUSE_BUTTON_LEFT, false)
-	_mouse(p, BGM_CENTER, MOUSE_BUTTON_LEFT)
-	_mouse(p, EXIT, MOUSE_BUTTON_LEFT, false, true)
+	_mouse(p, left, MOUSE_BUTTON_LEFT, false)
+	_mouse(p, bgm, MOUSE_BUTTON_LEFT)
+	_mouse(p, leave, MOUSE_BUTTON_LEFT, false, true)
 	_expect(p._config_slider_capture.is_empty() and cfg.bgm_vol == 50 and p.app_state == p.AppState.CONFIG_MENU,
 		"canceled release neither updates nor closes")
-	_mouse(p, BGM_CENTER, MOUSE_BUTTON_LEFT)
-	_move(p, Vector2(630, 448))
+	_mouse(p, bgm, MOUSE_BUTTON_LEFT)
+	_move(p, far_right)
 	_expect(p._config_slider_capture.is_empty() and cfg.bgm_vol == 50, "lost button mask clears capture")
-	_mouse(p, BGM_CENTER, MOUSE_BUTTON_LEFT)
+	_mouse(p, bgm, MOUSE_BUTTON_LEFT)
 	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT)
-	_move(p, Vector2(630, 448), true)
-	_mouse(p, EXIT, MOUSE_BUTTON_LEFT, false)
+	_move(p, far_right, true)
+	_mouse(p, leave, MOUSE_BUTTON_LEFT, false)
 	_expect(p._config_slider_capture.is_empty() and cfg.bgm_vol == 50 and p.app_state == p.AppState.CONFIG_MENU,
 		"focus loss clears capture and stale release cannot dispatch")
 	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
-	_mouse(p, Vector2(205, 384), MOUSE_BUTTON_LEFT)
-	_move(p, Vector2(630, 448), true)
+	_mouse(p, _point(p, "auto_delay"), MOUSE_BUTTON_LEFT)
+	_move(p, far_right, true)
 	var esc := InputEventKey.new()
 	esc.keycode = KEY_ESCAPE
 	esc.pressed = true
@@ -124,19 +153,107 @@ func _case(game: String) -> void:
 		"captured AutoSkipWait survives closure in milliseconds")
 	if not game.is_empty():
 		print("Original TConfigMenu has all nine drag callbacks; exercised with original panel assets")
+	else:
+		_relocated(p, bgm, left)
 	p.free()
+
+
+func _native_geometry(p: KogadoHyMainPlayer) -> void:
+	# Separate layout oracle from SR.exe 446264..4462CC. Do not use the
+	# 8x8 designer stubs (or the fallback approximation) for this assertion.
+	var layout := p.system_ui_renderer.config_layout
+	_expect(layout.rect("bgm_vol_l").position == Vector2i(135, 80)
+		and layout.rect("bgm_vol_r").position == Vector2i(265, 80)
+		and layout.rect("bgm_vol") == Rect2i(147, 79, 117, 15)
+		and layout.tree.rect("BGMVNum").position == Vector2i(278, 81),
+		"native initializer places independent arrow, track and counter nodes")
+	# 44740C: subtract half the knob, then truncate, never round.
+	for sample in [[0, 0], [4, 0], [5, 0], [6, 1], [58, 50], [111, 99], [112, 100], [116, 100]]:
+		var point := Vector2(147 + sample[0], 79 + 7)
+		_mouse(p, point, MOUSE_BUTTON_LEFT)
+		_expect(p._config_slider_capture == "bgm_vol" and p.config_state.bgm_vol == sample[1],
+			"original track offset %d gives %d" % sample)
+		_mouse(p, point, MOUSE_BUTTON_LEFT, false)
+
+
+func _relocated(p: KogadoHyMainPlayer, old_track: Vector2, old_left: Vector2) -> void:
+	# Deliberately rename both nodes, nest them and use 100px travel instead
+	# of SR's 108. Only the callbacks still describe their behavior.
+	var form := {"class": "TConfigMenu", "children": [
+		{"name": "ConfigPanel", "class": "THyRGBPanel", "props": {"SizeX": 640, "SizeY": 480}},
+		{"name": "Rack", "class": "THyRGBPanel", "props": {"Parent": "ConfigPanel",
+			"OffsetX": 314, "OffsetY": 181, "SizeX": 200, "SizeY": 80}, "children": [
+			{"name": "Trim", "class": "THyRGBBtn", "props": {"SizeX": 11, "SizeY": 12,
+				"OffsetX": 3, "OffsetY": 11, "OnClick": "BGMVBtnLClick", "PatSelected": 1, "PatDown": 1}},
+			{"name": "Fader", "class": "THyRGBPanel", "props": {"SizeX": 109, "SizeY": 15,
+				"OffsetX": 27, "OffsetY": 10, "OnMouseDown": "BGMVSliderMouseDown",
+				"OnMouseMove": "BGMVSliderMouseMove"}},
+		]},
+	]}
+	p.vfs.mount_provider("SR", Parts.new())
+	var ui := p.system_ui_renderer
+	ui.set_config_form(form)
+	var layout := ui.config_layout
+	var cfg := p.config_state
+	cfg.bgm_vol = 67
+	p.open_config_menu()
+	var arrow := Rect2i(317, 192, 11, 12)
+	var rail := Rect2i(341, 191, 109, 15)
+	var left := Vector2(arrow.get_center())
+	var center := Vector2(rail.get_center())
+	_expect(layout.uses_authored_form and layout.rect("bgm_vol_l") == arrow and layout.rect("bgm_vol") == rail,
+		"nested control geometry is explicit, not synthesized from the callback")
+	for old in [old_track, old_left]:
+		_mouse(p, old, MOUSE_BUTTON_LEFT)
+		_mouse(p, old, MOUSE_BUTTON_LEFT, false)
+		_expect(cfg.bgm_vol == 67 and p._config_slider_capture.is_empty(), "old fallback point is inert")
+	_expect(p.framebuffer.surface.image.get_pixelv(arrow.get_center()) == Color.RED, "arrow uses relocated pixels")
+	_mouse(p, left, MOUSE_BUTTON_LEFT)
+	_expect(layout.tree.capture == "Trim" and cfg.bgm_vol == 67
+		and p.framebuffer.surface.image.get_pixelv(arrow.get_center()) == Color.YELLOW,
+		"physical down captures and paints the renamed button")
+	_mouse(p, left, MOUSE_BUTTON_LEFT, false)
+	_expect(cfg.bgm_vol == 66 and layout.tree.capture.is_empty(), "renamed callback acts once on release")
+	_mouse(p, center, MOUSE_BUTTON_LEFT)
+	_expect(layout.tree.capture == "Fader" and cfg.bgm_vol == 50, "renamed track owns capture")
+	var quarter := rail.position + Vector2i(4 + 25, 7)
+	_move(p, Vector2(quarter) + Vector2(0, 100), true)
+	_expect(cfg.bgm_vol == 25 and p.framebuffer.surface.image.get_pixelv(quarter) == Color.CYAN
+		and p.framebuffer.surface.image.get_pixelv(rail.get_center()) != Color.CYAN,
+		"off-row drag uses new travel width and moves the painted knob")
+	_mouse(p, left, MOUSE_BUTTON_LEFT, false)
+	_expect(cfg.bgm_vol == 25 and layout.tree.capture.is_empty(), "release over button never retargets")
+	for point in [left, center]:
+		_mouse(p, point, MOUSE_BUTTON_LEFT)
+		var before := cfg.bgm_vol
+		ui.set_config_form(form)
+		_move(p, Vector2(quarter), true)
+		_mouse(p, point, MOUSE_BUTTON_LEFT, false)
+		_expect(cfg.bgm_vol == before and p._config_slider_capture.is_empty(),
+			"rebuilding the same bindings discards stale physical capture")
+	form.children[1].children[1].props.erase("OnMouseMove")
+	form.children[1].children[0].props.OnClick = "Unrecognized"
+	ui.set_config_form(form)
+	cfg.bgm_vol = 67
+	for point in [left, center]:
+		_mouse(p, point, MOUSE_BUTTON_LEFT)
+		_move(p, Vector2(quarter), true)
+		_mouse(p, point, MOUSE_BUTTON_LEFT, false)
+	_expect(cfg.bgm_vol == 67 and layout.tree.capture.is_empty(), "missing or unrelated bindings stay inert")
 
 
 func _check_buttons(p: KogadoHyMainPlayer) -> void:
 	var cfg := p.config_state
-	var left := Vector2(139, 86)
-	var right := Vector2(271, 86)
-	var reset := Vector2(260, 60)
-	var hard := Vector2(580, 232)
+	var bgm := _point(p, "bgm_vol")
+	var leave := _point(p, "cfg_exit")
+	var left := _point(p, "bgm_vol_l")
+	var right := _point(p, "bgm_vol_r")
+	var reset := _point(p, "sys_default")
+	var hard := _point(p, "rank_hard")
 	for mode in ["sibling", "outside", "cancel", "blur", "mask", "hide", "reopen"]:
 		cfg.bgm_vol = 67
 		_mouse(p, left, MOUSE_BUTTON_LEFT)
-		_mouse(p, BGM_CENTER, MOUSE_BUTTON_LEFT) # duplicate down cannot steal capture
+		_mouse(p, bgm, MOUSE_BUTTON_LEFT) # duplicate down cannot steal capture
 		_expect(cfg.bgm_vol == 67 and p._config_slider_capture.is_empty(), "Arrow waits for release")
 		var dest := left
 		match mode:
@@ -158,7 +275,7 @@ func _check_buttons(p: KogadoHyMainPlayer) -> void:
 	cfg.bgm_vol = 67
 	cfg.rank = 0
 	for button in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_MIDDLE]:
-		for pos in [left, hard, reset, EXIT]:
+		for pos in [left, hard, reset, leave]:
 			_mouse(p, pos, button)
 			_mouse(p, pos, button, false)
 		_expect(cfg.bgm_vol == 67 and cfg.rank == 0 and p.app_state == p.AppState.CONFIG_MENU, "Non-left buttons are inert")
@@ -178,17 +295,17 @@ func _check_buttons(p: KogadoHyMainPlayer) -> void:
 	_expect(cfg.rank == 0, "Pill waits for release")
 	_mouse(p, hard, MOUSE_BUTTON_LEFT, false)
 	_expect(cfg.rank == 2, "Pill commits on release")
-	_mouse(p, EXIT, MOUSE_BUTTON_LEFT)
+	_mouse(p, leave, MOUSE_BUTTON_LEFT)
 	_expect(p.app_state == p.AppState.CONFIG_MENU, "Exit waits for release")
 	_mouse(p, left, MOUSE_BUTTON_LEFT, false)
 	_expect(p.app_state == p.AppState.CONFIG_MENU and cfg.bgm_vol == 70, "Exit drag-out does not retarget")
-	_mouse(p, EXIT, MOUSE_BUTTON_LEFT)
-	_mouse(p, EXIT, MOUSE_BUTTON_LEFT, false)
+	_mouse(p, leave, MOUSE_BUTTON_LEFT)
+	_mouse(p, leave, MOUSE_BUTTON_LEFT, false)
 	var saved := HyConfigState.new()
 	_expect(p.app_state == p.AppState.TITLE and saved.load_from_sandbox(p.saves) and saved.rank == 2, "Exit commits and persists")
 	p.open_config_menu()
 	_mouse(p, left, MOUSE_BUTTON_LEFT)
-	_mouse(p, EXIT, MOUSE_BUTTON_RIGHT)
+	_mouse(p, leave, MOUSE_BUTTON_RIGHT)
 	_expect(p.app_state == p.AppState.TITLE and cfg.bgm_vol == 70, "Right-back discards pending left click")
 	p.open_config_menu()
 	_mouse(p, left, MOUSE_BUTTON_LEFT, false)
@@ -200,10 +317,9 @@ func _check_percent_arrows(p: KogadoHyMainPlayer) -> void:
 		var id := String(slider[0])
 		if id in ["text_speed", "auto_delay"]:
 			continue
-		var center: Vector2 = slider[2]
 		var original := p.config_state.get_slider_value(id)
 		for direction in [-1, 1]:
-			var arrow := center + Vector2(66 * direction, 0)
+			var arrow := _point(p, id + ("_l" if direction < 0 else "_r"))
 			for start in [0, 50, 100]:
 				p.config_state.set_slider_value(id, start)
 				_mouse(p, arrow, MOUSE_BUTTON_LEFT)
@@ -245,3 +361,56 @@ func _move(p: KogadoHyMainPlayer, pos: Vector2, held: bool = false) -> void:
 	e.position = pos
 	e.button_mask = MOUSE_BUTTON_MASK_LEFT if held else 0
 	p._input(e)
+
+
+func _opacity(p: KogadoHyMainPlayer, original: bool) -> void:
+	var cfg := p.config_state
+	var before := cfg.to_dict()
+	cfg.reset_adv_defaults()
+	_expect(cfg.mes_alpha == 25, "native default transparency")
+	for value in ["-1", "101", "invalid", "0", "33", "100"]:
+		cfg.from_sr_ini("[SR]\nMesBoxTrans=" + value)
+		_expect(cfg.mes_alpha == (25 if value in ["-1", "101", "invalid"] else int(value)),
+			"native transparency import: " + value)
+	var vm := p.engine.vm
+	p.engine.vm = SR01ScriptVM.new()
+	p.engine.vm.message_visible = true
+	p.app_state = p.AppState.AVG
+	var layout := p.system_ui_renderer.config_layout
+	var preview: Array[Color] = []
+	var message: Array[Color] = []
+	# Native MesBoxTrans is transparency. SR.exe 447B25 / 431105 both
+	# truncate to 128ths before mapping to the framebuffer's 8-bit alpha.
+	for sample in [[0, 255], [25, 191], [100, 0], [33, 169]]:
+		var value := int(sample[0])
+		p.open_config_menu(p.AppState.AVG)
+		var track := layout.rect("mes_alpha")
+		var x := track.position.x
+		while x < track.end.x and layout.value_at("mes_alpha", x) != value:
+			x += 1
+		_expect(x < track.end.x, "slider can represent %d" % value)
+		for down in [true, false]:
+			var event := InputEventMouseButton.new()
+			event.position = Vector2(x, track.get_center().y)
+			event.button_index = MOUSE_BUTTON_LEFT
+			event.pressed = down
+			root.push_input(event, true)
+		_expect(cfg.mes_alpha == value and cfg.to_sr_ini().contains("MesBoxTrans=%d\r" % value),
+			"Window slider and INI agree at %d" % value)
+		_expect(layout.tree.node("MesBoxSample").state.alpha == sample[1], "preview alpha %d" % value)
+		preview.append(p.framebuffer.surface.image.get_pixelv(layout.tree.rect("MesBoxSample").get_center()))
+		var esc := InputEventKey.new()
+		esc.keycode = KEY_ESCAPE
+		esc.pressed = true
+		root.push_input(esc, true)
+		_expect(p.app_state == p.AppState.AVG and p.build_avg_render_state().mes_alpha == sample[1],
+			"normal dialogue alpha %d" % value)
+		message.append(p.framebuffer.surface.image.get_pixelv(p.surface_renderer.subwin_rect("MesBack").get_center()))
+	if original:
+		for pixels in [preview, message]:
+			_expect(pixels[0] != pixels[2], "opaque and transparent produce distinct pixels: %s" % [pixels])
+			var expected: Color = pixels[2].lerp(pixels[0], 0.75)
+			_expect(Vector3(expected.r, expected.g, expected.b).distance_to(Vector3(pixels[1].r, pixels[1].g, pixels[1].b)) < 0.015,
+				"25 percent transparency in rendered frame: %s" % [pixels])
+	p.engine.vm = vm
+	cfg.from_dict(before)

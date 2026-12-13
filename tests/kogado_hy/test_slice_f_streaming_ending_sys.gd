@@ -3,7 +3,7 @@ extends SceneTree
 ## Release-Readiness Polish Suite (Full-Track Audio + Opening/Ending + SRSys.sav):
 ## 1. Full-Track Audio Decode & LRU Cache (BGM/Track01.bgm > 60s, Song/SR01/song.adp > 100s)
 ## 2. Opening Splash (SROP.mpg detection + original SR/Cap_Logo pure-pixel fade + skip)
-## 3. TEndingUnit (original SR/ED_Credit01..18 + SR/ED_Logo + full Track31.bgm + clear flag)
+## 3. TEndingUnit (original SR/ED_Credit01..18 + SR/ED_Logo + full Track31.bgm without granting a route)
 ## 4. SRSys.sav Global Persistence (Event CG auto-unlock, Good/Bad End counts, Read-Text Intervals)
 
 func _count_non_black(img: Image) -> int:
@@ -17,6 +17,10 @@ func _count_non_black(img: Image) -> int:
 
 
 func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
 	var sr_dir := OS.get_environment("KOGADO_SR_DIR")
 	if sr_dir.is_empty():
 		sr_dir = OS.get_environment("URGAL_SR_DIR")
@@ -29,7 +33,7 @@ func _initialize() -> void:
 	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, player):
 		quit(1)
 		return
-	assert(player.boot_game(sr_dir) == OK, "boot_game failed")
+	assert(player.engine.is_booted or player.boot_game(sr_dir) == OK, "boot_game failed")
 	assert(player.get_child_count() == 3, "Host child count invariant violated")
 
 	# 1. Full-Track Audio Decode & LRU Cache (no 256KB/512KB/4s truncation!)
@@ -62,6 +66,7 @@ func _initialize() -> void:
 	print("[PASS] 2. Opening SROP.mpg detection & SR/Cap_Logo pure-pixel fade verified (lit=%d)" % op_lit)
 
 	# 3. TEndingUnit (SR/ED_Credit01..18 + SR/ED_Logo + full Track31.bgm)
+	var before_credits := player.system_data.sys_global_flags.duplicate()
 	player.start_ending(0, 31)
 	assert(player.app_state == KogadoHyMainPlayer.AppState.ENDING, "Expected ENDING state")
 	var ed_dur := player.ending_duration
@@ -79,20 +84,28 @@ func _initialize() -> void:
 	assert(player.get_child_count() == 3, "Ending must use ZERO Godot Control widgets")
 	assert(player.handle_logical_click(Vector2i(320, 240)) == "ending_skip", "EndingPanelMouseDown should finish ending")
 	assert(player.app_state == KogadoHyMainPlayer.AppState.TITLE, "Ending finish must return to TITLE")
+	assert(player.system_data.sys_global_flags == before_credits, "Credits must not invent a route flag")
 	print("[PASS] 3. TEndingUnit ED_Credit01..18 + ED_Logo verified (dur=%.1fs, credit_lit=%d, logo_lit=%d)" % [ed_dur, ed_credit_lit, ed_logo_lit])
 
 	# 4. SRSys.sav Global Persistence (CG auto-unlock + Ending clear + Read Intervals + Album binding)
 	assert(player.start_new_game("scr0001"), "start_new_game(scr0001) failed")
+	assert(preload("res://tests/kogado_hy/isolated_player.gd").advance_a01_intro(player), "Da Capo presents the 5 s and 3 s script waits before the letter")
 	var active_sid := player.engine.vm.script_id
 	player._on_vm_stage("STAGE_DRAW", [505, [-1, -1, -1], 0]) # Event CG #5
-	player._on_vm_audio("BGM_PLAY", [7]) # Unlocks BGM #7 at exact SR.exe offset 0x3458+7
+	player.system_data.set_global_flag(0x34) # Explicit Good End fixture, independent of credits playback.
+	player._on_vm_audio("BGM_PLAY", [7])
+	if DisplayServer.get_name() == "headless":
+		assert(player.audio_mgr.last_bgm_path.ends_with("/Track07.bgm") and player.audio_mgr.get_bgm_duration_sec() > 0.0,
+			"Track07 must actually decode before checking that playback did not grant access")
+	assert(not player.system_data.is_bgm_unlocked(7), "BGM playback must not grant Free Play access")
+	player.engine.vm.bgm_unlocked.emit(7) # 0x90 writes system byte 0x3458+7
 	player.enter_title() # Flushes dirty SRSys.sav
 
 	var reloaded := HySystemData.new()
 	assert(reloaded.load_from_sandbox(player.engine.codec, player.saves), "SRSys.sav reload failed")
 	assert(reloaded.is_cg_unlocked(5), "Event CG #5 must persist in SRSys.sav")
 	assert(reloaded.is_bgm_unlocked(7), "BGM #7 (0x3458+7) must persist in SRSys.sav")
-	assert(reloaded.get_good_end_count() >= 1, "Good End #0 must persist in SRSys.sav")
+	assert(reloaded.has_global_flag(0x34) and reloaded.get_good_end_count() >= 1, "Good End bit 0x34 must persist in SRSys.sav")
 	assert(reloaded.is_line_read(active_sid, 0), "Read line interval for scr0001 must persist in SRSys.sav")
 
 	# 5. Live SR/AlbumTbl.csv multi-variant CG cycling (Slot 0: [500, 501], Slot 38: 6 variants)
@@ -119,9 +132,9 @@ func _initialize() -> void:
 	# 6. Original SR.ini verbatim import & export
 	var ini_cfg := HyConfigState.new()
 	assert(ini_cfg.load_from_sr_ini(sr_dir + "/SR.ini"), "load_from_sr_ini(SR.ini) failed")
-	assert(ini_cfg.bgm_vol == 70 and ini_cfg.rear_vol == 90 and ini_cfg.mes_alpha == 75 and ini_cfg.text_speed == 100, "SR.ini values mismatch")
+	assert(ini_cfg.bgm_vol == 70 and ini_cfg.rear_vol == 90 and ini_cfg.mes_alpha == 25 and ini_cfg.text_speed == 100, "SR.ini values mismatch")
 	var exported_ini := ini_cfg.to_sr_ini()
-	assert(exported_ini.contains("VolumeBGM=70") and exported_ini.contains("MusicTimingMode=Wave"), "to_sr_ini() export invalid")
+	assert(exported_ini.contains("VolumeBGM=70") and exported_ini.contains("MesBoxTrans=25") and exported_ini.contains("MusicTimingMode=Wave"), "to_sr_ini() export invalid")
 	print("[PASS] 6. Original SR.ini 19-key import/export verified (VolumeBGM=70, VolumeRear=90, MesBoxTrans=25)")
 
 	# 7. Bit-exact SRSys.sav Musicu 17-song x 3-difficulty High-Score table (+0x18 & +0x418+rank*0x1000+slot*16)
@@ -145,4 +158,6 @@ func _initialize() -> void:
 	print("[PASS] 8. Authentic Calendar Weekday (0x71) & VM ending_triggered signal verified")
 
 	print("=== ALL STREAMING AUDIO, OPENING/ENDING & SRSYS PERSISTENCE TESTS PASSED ===")
+	player.free()
+	await create_timer(0.6).timeout # Drain queued mixer releases.
 	quit(0)

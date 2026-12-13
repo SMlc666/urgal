@@ -113,8 +113,10 @@ The driver uses logical controls, not OS mouse injection.
 - `standalone/` and `launcher/` record `title-default`, `title` after
   moving outside the buttons to (620,460), and `title-start-hover` after
   moving onto Start at (80,48). `title-start-down` records the pressed
-  state before release. `first-pause` follows release on that same button
-  into Da Capo (a01) and full reveal of the first line. A fresh profile must
+  state before release. Da Capo (a01) must present both authored waits
+  (5000 ms, then 3000 ms). `a01-first-stage` and `a01-letter-stage` sample
+  500 ms into each via the player clock. `first-pause` follows natural
+  completion of the first reveal at PC 0x86. A fresh profile must
   **not** show SideWin. AVG state includes message visibility. Compare the
   title checkpoints only against original captures with the same pointer
   position and matching hover or pressed state.
@@ -151,7 +153,12 @@ Set `HY_CAPTURE_OPENING_TRACE=1` when invoking
 `tools/capture_hy_checkpoints.sh` privately. In addition to the usual
 captures, each Urgal entry records its software framebuffer and VM fields at
 production Start return (`a01.start-return.t0000`) and after successive
-`1/30 s` calls until the first click wait. There is no bulk reveal or
+`1/30 s` calls until the first click wait (up to 361 samples). Ticks 0–149
+must hold the first-stage script state at PC 0x40, ticks 150–239 must hold
+the second stage at PC 0x56, and the first protected reveal begins on tick
+240. The independent visual guard rejects blank or repeated placeholder art.
+These port checks do not establish the original rain cadence or wall time.
+There is no bulk reveal or
 synthetic advance during this sample. The wrapper compares launcher and
 standalone; the counter is for this **port driver**, not an inferred
 original DirectDraw presentation number. Do not align it to original

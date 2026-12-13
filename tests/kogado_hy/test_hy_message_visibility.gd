@@ -56,6 +56,7 @@ func _real(dir: String) -> void:
 		p.free()
 		return
 	var vm := p.engine.vm
+	check(preload("res://tests/kogado_hy/isolated_player.gd").advance_a01_intro(p), "Da Capo presents the 5 s and 3 s script waits before the letter")
 	await create_timer(0.08).timeout # Let the mixer start opening voice before skipping ahead.
 	# Start from the actual opening panel and probe a later, verified sequence.
 	if vm.script_id != 1 or vm.code.decode_u16(0x2cc) != 0x49 or vm.code.decode_u16(0x2ce) != 0x44 or vm.code.decode_u16(0x2fe) != 0x43:

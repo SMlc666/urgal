@@ -9,7 +9,7 @@ directory. No application is launched, reset or seeded by this tool.
 | Route in `modal_pair.ROUTES` | Prerequisite | Physical left-click sequence and required observations |
 | --- | --- | --- |
 | `load_clean` | Empty profile | Data Load over tinted Title → row 7, no selected row and LOAD still disabled → Close → Title |
-| `load_seeded` | Independently verified valid first slot, other visible slots empty, no initial selection | Data Load over tinted Title and row metadata → row 1 alone highlighted and LOAD enabled → Close → Title |
+| `load_seeded` | Independently verified valid first slot, other visible slots empty | Data Load initially unarmed → row 1 alone highlighted and LOAD enabled → Close → Title; repeat in the same process (#53 C04) |
 | `album` | No unlocks | Album page 1 (20 outlines) → page 2 (16 outlines) → page 1 (20) → Exit → Title |
 
 The Album check covers #53 A06/A07, not unlock semantics. The last four
@@ -52,3 +52,30 @@ CI runs synthetic positive and deliberate negative controls only:
 ```sh
 /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_modal_pair.py -v
 ```
+
+## Private X11 observations
+
+At 640×480, the supplied SR executable under Wine (16 bit) was compared
+with Godot 4.7 standalone (24 bit) in isolated profiles. For the clean
+routes, 4d0aaa71 failed on both initial opens: `open.missing_dim_title`
+(11/180 and 26/180 matching outer cells) and `open.opaque_slot_1`
+(no visible outlines). The same original captures passed against
+6778d22 for clean Load and de39c79 for Album. Both sides had 180/180
+matching cells on each margin after clicking empty row 7 and zero
+highlight pixels on that row. Both Album sequences had 20 → 16 → 20
+outlines before returning to Title.
+
+An occupied first slot exposed a different defect: 73b4461 opened with
+the row selected and LOAD already enabled. On the original the first
+open and the reopen instead had zero highlight pixels and zero blue
+LOAD pixels. Only clicking the row produced a selection and enabled the
+button (2,921 red row pixels and 763 blue button pixels). The test
+fixture was an isolated copy of a slot produced by the original.
+
+With 829560e on 73b4461 the three paired routes passed. The port's
+first slot no longer came up armed on either open. Clicking it produced
+2,898 red row pixels and 763 blue button pixels; the slot digest was
+unchanged. Across the seven clean Load, thirteen seeded Load and nine
+Album samples per side, the respective worst grid differences were
+16, 16 and 2 cells out of 1,200. These are endpoint observations on
+the tested profile, not coverage of other saves or ports.

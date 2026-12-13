@@ -191,3 +191,9 @@ Time to the first near-target observation was 873/700 ms opening and
 and shape tolerance, not pixel identity, exact timing, or input-readiness
 time. Endpoints, timing, missing stages, and true input are independent
 checks. Private frames and game resources were not added to the repository.
+
+The updated post-Start port capture preserves both authored waits. With the
+integrated opening renderer, launcher and standalone accepted all 351
+opening samples and the independent visual guard found textured first/letter/
+pause screens and a material scene change in both. This is a port regression
+check, not a claim of original wall-clock, frame or rain equivalence.

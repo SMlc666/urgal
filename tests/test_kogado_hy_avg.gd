@@ -37,7 +37,7 @@ func _initialize() -> void:
 	print("[PASS] Stageu live EvBG/%s loaded (640x480), rain(100)=%d streaks" % [first_bg, drops])
 
 	# 3. Verify SRSys.sav + SR00.sav round-trip inside SaveSandbox
-	var sys_blob := HySaveFormat.build_srsys(eng.codec, [0, 1, 7, 42, 127], [0, 2, 5], {1: [[1, 6], [10, 12]]})
+	var sys_blob := HySaveFormat.build_srsys(eng.codec, [0, 1, 7, 42, 127], {0x34: true, 0x36: true, 0x3C: true}, {1: [[1, 6], [10, 12]]})
 	assert(sb.write_bytes_atomic("SRSys.sav", sys_blob) == OK, "SRSys write failed")
 	var sys_parsed := HySaveFormat.parse_srsys(eng.codec, sb.read_bytes("SRSys.sav"))
 	assert(bool(sys_parsed["ok"]) and sys_parsed["cg_ids"] == [0, 1, 7, 42, 127], "SRSys round-trip mismatch")

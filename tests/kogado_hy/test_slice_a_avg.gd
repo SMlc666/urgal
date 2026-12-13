@@ -18,6 +18,7 @@ func _initialize() -> void:
 		quit(1)
 		return
 	assert(player.boot_game(sr_dir) == OK, "boot_game failed")
+	assert(player.surface_renderer._avg_panels().authored, "Live AVG must bind the original SubWin tree")
 
 	# 1. Verify TTitleMenu exact DFM coordinates & pixel hit-testing (zero fake UI)
 	assert(player.app_state == KogadoHyMainPlayer.AppState.TITLE, "Must boot into original TITLE state")
@@ -30,20 +31,22 @@ func _initialize() -> void:
 	# 2. BtnStart posts event 0 for a fresh title; no SideWin until SRSys 0x3D.
 	player.system_data.set_global_flag(0x3D, false)
 	player.enter_title()
-	var direct := player.handle_logical_click(Vector2i(80, 48), MOUSE_BUTTON_LEFT)
+	var direct := player.handle_logical_click(player.surface_renderer.title_rect("start").get_center(), MOUSE_BUTTON_LEFT)
 	assert(direct == "start_dacapo" and player.title_modal.is_empty() and player.app_state == KogadoHyMainPlayer.AppState.AVG,
 		"Fresh BtnStart must go directly to Da Capo AVG")
 	assert(player.avg_current_script == "scr0001", "Fresh BtnStart must resolve a01 to scr0001")
+	assert(preload("res://tests/kogado_hy/isolated_player.gd").advance_a01_intro(player), "Da Capo presents the 5 s and 3 s script waits before the letter")
 	player.system_data.set_global_flag(0x3D, true)
 	player.enter_title()
-	var res1 := player.handle_logical_click(Vector2i(80, 48), MOUSE_BUTTON_LEFT)
+	var res1 := player.handle_logical_click(player.surface_renderer.title_rect("start").get_center(), MOUSE_BUTTON_LEFT)
 	assert(res1 == "open_side" and player.title_modal == "side" and player.app_state == KogadoHyMainPlayer.AppState.TITLE,
 		"Unlocked BtnStart must open SideWin before starting a route")
 	assert(player.surface_renderer.hit_test_title(Vector2i(300, 225), "side") == "dacapo", "SideBtnDacapo hitbox mismatch")
-	var res2 := player.handle_logical_click(Vector2i(300, 225), MOUSE_BUTTON_LEFT)
+	var res2 := player.handle_logical_click(player.surface_renderer.title_rect("dacapo", "side").get_center(), MOUSE_BUTTON_LEFT)
 	assert(res2 == "start_dacapo" and player.app_state == KogadoHyMainPlayer.AppState.AVG and player.avg_current_script == "scr0001",
 		"Clicking unlocked SideWin Da Capo must start the same a01 scene")
 	print("[PASS] 2. Fresh Start goes direct; bit 0x3D Start opens SideWin before Da Capo")
+	assert(preload("res://tests/kogado_hy/isolated_player.gd").advance_a01_intro(player), "Da Capo presents the 5 s and 3 s script waits before the letter")
 
 	# 3. Verify opening dialogue + HyBitmapFont software pixel rasterization inside MesText (60,336,520,92)
 	assert(player.engine.vm.dialogue_log.size() > 0, "Expected opening dialogue from scr0001")
@@ -61,9 +64,9 @@ func _initialize() -> void:
 	assert(player.engine.vm.novel_mode == true, "Opening letter of scr0001 must activate NovelWin (0x46)")
 	player.engine.vm.novel_mode = false
 	player._render_current_state()
-	assert(player.handle_logical_click(Vector2i(583, 401), MOUSE_BUTTON_LEFT) == "btn_auto" and player.avg_auto_mode, "MesAuto click failed")
-	assert(player.handle_logical_click(Vector2i(583, 426), MOUSE_BUTTON_LEFT) == "btn_skip" and player.avg_skip_mode and not player.avg_auto_mode, "MesSkip click failed")
-	assert(player.handle_logical_click(Vector2i(583, 337), MOUSE_BUTTON_LEFT) == "btn_hide" and not player.avg_mes_visible, "MesHide click failed")
+	assert(player.handle_logical_click(player.surface_renderer.subwin_rect("MesAuto").get_center(), MOUSE_BUTTON_LEFT) == "btn_auto" and player.avg_auto_mode, "MesAuto click failed")
+	assert(player.handle_logical_click(player.surface_renderer.subwin_rect("MesSkip").get_center(), MOUSE_BUTTON_LEFT) == "btn_skip" and player.avg_skip_mode and not player.avg_auto_mode, "MesSkip click failed")
+	assert(player.handle_logical_click(player.surface_renderer.subwin_rect("MesLook").get_center(), MOUSE_BUTTON_LEFT) == "btn_hide" and not player.avg_mes_visible, "MesHide click failed")
 	assert(player.handle_logical_click(Vector2i(320, 240), MOUSE_BUTTON_LEFT) == "restore_mes" and player.avg_mes_visible, "Mes restore click failed")
 	player.avg_skip_mode = false
 	print("[PASS] 4. TSubWinUnit exact DFM buttons (MesAuto/MesSkip/MesHide) click & toggle OK")
@@ -88,7 +91,10 @@ func _initialize() -> void:
 	var before_reg := vm.ret_reg
 	before_stack.append(1)
 	player._render_current_state()
-	var c_hit := player.handle_logical_click(Vector2i(100, 194 + 24), MOUSE_BUTTON_LEFT) # row 1 -> 選択肢B
+	var second := player.surface_renderer.subwin_rect("SelText")
+	second.position.y += HyOriginalLayout.SEL_ROW_HEIGHT
+	second.size.y = HyOriginalLayout.SEL_ROW_INK_HEIGHT
+	var c_hit := player.handle_logical_click(second.get_center(), MOUSE_BUTTON_LEFT) # row 1 -> 選択肢B
 	assert(c_hit == "choice_1" and not vm.waiting_choice and vm.stack == before_stack and vm.ret_reg == before_reg, "SelWin choice click mismatch: " + c_hit)
 	print("[PASS] 6. FUN_004276d8 3-slot auto-shift & SelWin (50,180) choice pixel hit-test OK")
 
@@ -99,9 +105,7 @@ func _initialize() -> void:
 
 func _verify_authored_title(player: KogadoHyMainPlayer) -> void:
 	var form := player.engine.get_dfm_form("TTitleMenu")
-	if form.is_empty():
-		print("[SKIP] No original title DFM available; verifying legacy resource-only route")
-		return
+	assert(not form.is_empty(), "Live Slice A requires the original title DFM")
 	var renderer := player.surface_renderer
 	assert(not renderer._dfm_title_root.is_empty(), "Original TTitleMenu must supply all nine authored actions")
 	var music_before := renderer.title_music_visible
@@ -118,8 +122,8 @@ func _verify_authored_title(player: KogadoHyMainPlayer) -> void:
 			assert(actions == renderer.get_title_action_ids(), "Authored focus order changed")
 	renderer.title_music_visible = music_before
 	renderer.set_title_form(form)
-	assert(player.handle_logical_click(Vector2i(80, 248)) == "ranking", "Ranking entry must not be dropped")
-	assert(player.handle_logical_click(Vector2i(80, 273)) == "net_rank", "Internet Ranking entry must not be dropped")
+	assert(player.handle_logical_click(player.surface_renderer.title_rect("ranking").get_center()) == "ranking", "Ranking entry must not be dropped")
+	assert(player.handle_logical_click(player.surface_renderer.title_rect("net_rank").get_center()) == "net_rank", "Internet Ranking entry must not be dropped")
 	assert(player.app_state == KogadoHyMainPlayer.AppState.TITLE and player.title_modal.is_empty(),
 		"Unimplemented ranking routes must not change screen or acquire side effects")
 	print("[PASS] Original assets: eight authored title frames equal the legacy fallback; ranking labels and actions retained")

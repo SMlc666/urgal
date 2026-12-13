@@ -187,7 +187,7 @@ func _init() -> void:
 		_assert(player.start_side("alfine") and player.avg_current_script == "scr0109", "Al Fine -> scr0109 when SRSys flag 0x3C set")
 
 		# SRSys.sav 64-bit flag round-trip
-		var packed_sys := HySaveFormat.build_srsys(player.engine.codec, [], [], {}, [], {}, {0x3C: true})
+		var packed_sys := HySaveFormat.build_srsys(player.engine.codec, [], {0x3C: true})
 		var parsed_sys := HySaveFormat.parse_srsys(player.engine.codec, packed_sys)
 		_assert(bool(parsed_sys.get("sys_global_flags", {}).get(0x3C, false)), "SRSys.sav bit 0x3C round-trips bit-exact")
 
@@ -198,6 +198,7 @@ func _init() -> void:
 
 		# SR%02d.sav 0xE888 x 2 snapshot structure (FUN_00424498 / FUN_00404d4c)
 		player.start_side("dacapo")
+		_assert(preload("res://tests/kogado_hy/isolated_player.gd").advance_a01_intro(player), "Da Capo presents the 5 s and 3 s script waits before the letter")
 		if player.engine.vm.dispatch_override and player.engine.vm.revealing_text:
 			player._process(10.0) # first line ignores early advances
 		for _ci in range(3):

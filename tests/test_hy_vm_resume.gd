@@ -103,9 +103,12 @@ func _initialize() -> void:
 	vm.pending_env_pair = Vector2i(-5, 11)
 	vm.rain_volume_pct = 86
 	check(p.save_slot(0) == OK, "write slot")
+	p.system_data.set_global_flag(0x3D) # Global progress made after this slot.
 	p.engine.vm = SR01ScriptVM.new()
 	check(p.load_slot(0), "read slot into fresh VM")
 	var resumed := p.engine.vm
+	check(resumed.system_data == p.system_data and resumed.system_data.has_global_flag(0x3D),
+		"slot load rebinds the current SRSys bank without rolling back global progress")
 	check(mixer.loops == [["Track13.bgm", true], [12, true, Vector2i(9, -7)]], "resume BGM and active ENV, not pending placement")
 	check(not p.system_data.unlocked_bgm.has(13), "restoring does not unlock music")
 	mixer.loops.clear()

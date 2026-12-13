@@ -1,0 +1,362 @@
+extends RefCounted
+## SR's AVG presentation policy. MenuWin and backlog have separate lifetimes;
+## neither receives events nor paints during an AVG frame.
+const Components := preload("../hy_component_tree.gd")
+const Layout := preload("../hy_original_layout.gd")
+const ACTIONS := {"MesLookClick": "hide", "MesAutoClick": "auto", "MesSkipClick": "skip"}
+const DATE := ["Month1", "Month2", "Day1", "Day2", "DateSep", "Week"]
+const TIME := ["Hour1", "Hour2", "Min1", "Min2", "TimeSep"]
+var tree := Components.new()
+var authored := false
+var buttons := {}
+var _assets := {}
+var _load: Callable
+var _wait_ticks: Array[float] = [0.0, 0.0]
+var _tone_input := PackedByteArray()
+var _tone_result: Image
+static var _half5 := _half_lut(5)
+static var _half6 := _half_lut(6)
+
+
+func bind(form: Dictionary, load_surface: Callable) -> void:
+	_load = load_surface
+	authored = form.get("class") == "TSubWinUnit" and _build(form)
+	if not authored:
+		_build(_fallback())
+	# Several components share a strip supplied by PanelCreate, not Text.
+	for id in ["Month2", "Day1", "Day2"]:
+		_share_strip(id, "Month1")
+	for id in ["Hour2", "Min1", "Min2"]:
+		_share_strip(id, "Hour1")
+	# CalWeek is actually 80x140/7, not the authored 80x14.
+	for id in DATE + TIME:
+		tree.fit_atlas(id, _load)
+	for id in buttons:
+		tree.set_state(id, {"visible": true})
+		_assets[id] = tree.node(id).state.asset
+	tree.set_state("MenuWin", {"visible": false})
+	for id in ["BacklogBar", "BacklogUp", "BacklogDown"]:
+		tree.set_state(id, {"visible": false})
+
+
+func _build(form: Dictionary) -> bool:
+	buttons.clear()
+	_assets.clear()
+	if not tree.build(form, "", "SR/"):
+		return false
+	for id in DATE + TIME + ["DateWin", "TimeWin", "PlaceWin", "MesWin", "MesFrame", "MesBack",
+			"MesText", "MesRain", "MesWait", "NovelWin", "NovelText", "NovelWait", "SelWin", "SelCur", "SelText"]:
+		if not tree.rect(id).has_area():
+			return false
+	for id in tree.order:
+		var action: String = ACTIONS.get(tree.event_name(id, "OnClick"), "")
+		if action.is_empty():
+			continue
+		var n := tree.node(id)
+		if n["class"] != "THyRGBBtn" or n.parent != "MesFrame" or buttons.values().has(action) \
+				or n.state.asset.is_empty() or n.state.blocks < 1:
+			return false
+		buttons[id] = action
+	return buttons.size() == ACTIONS.size()
+
+
+func _share_strip(id: String, first: String) -> void:
+	if tree.node(id).state.asset.is_empty():
+		tree.set_state(id, {"asset": tree.node(first).state.asset})
+
+
+func _activate(state: Dictionary) -> void:
+	var novel := bool(state.get("novel_mode", false))
+	var visible := bool(state.get("mes_visible", true))
+	tree.set_state("MesWin", {"visible": visible and not novel})
+	tree.set_state("NovelWin", {"visible": visible and novel})
+	tree.set_state("SelWin", {"visible": not state.get("choices", PackedStringArray()).is_empty()})
+	if tree.visible("SelWin"):
+		tree.cancel_press() # SelText now owns input, even outside its rows.
+
+
+func hit(pos: Vector2i, state: Dictionary, press: bool = false) -> Dictionary:
+	_activate(state)
+	# SelTextMouseDown and background advance are immediate. Only the
+	# controls bound through OnClick may remain armed until MouseUp.
+	var id := tree.press(pos) if press else tree.hit_test(pos)
+	if press and (tree.visible("SelWin") or not buttons.has(id)):
+		tree.cancel_press()
+	if tree.visible("SelWin"):
+		var choices: PackedStringArray = state.choices
+		if id == "SelText" and tree.event_name(id, "OnMouseDown") == "SelTextMouseDown":
+			for i in range(choices.size()):
+				if SR01ScriptVM.choice_enabled(choices, i) and _row(i).has_point(pos):
+					return {"type": "choice", "index": i}
+		return {"type": "none"}
+	if buttons.has(id):
+		return {"type": "button", "id": buttons[id]}
+	return {"type": "advance"}
+
+
+func release(pos: Vector2i, state: Dictionary) -> String:
+	_activate(state)
+	return buttons.get(tree.release(pos), "")
+
+
+func _row(i: int) -> Rect2i:
+	# 433224 advances by 24 pixels; 43359C excludes the four-pixel gap.
+	var bounds := tree.rect("SelText")
+	bounds.position.y += i * Layout.SEL_ROW_HEIGHT
+	bounds.size.y = Layout.SEL_ROW_INK_HEIGHT
+	return bounds
+
+
+func _paint(id: String, dst: UrgalSurface, frame := 0) -> void:
+	tree.set_state(id, {"frame": frame})
+	tree.paint_node(id, dst, _load)
+
+
+func draw_calendar(dst: UrgalSurface, state: Dictionary) -> void:
+	# 436DCC / 436E24: neither panel is drawn over a CG or in novel mode.
+	var allow := not bool(state.get("novel_mode", false)) and int(state.get("bg_id", -2)) % 1000 < 500
+	var month := int(state.get("date_month", 0))
+	var day := int(state.get("date_day", 0))
+	var hour := int(state.get("time_hour", -1))
+	var minute := int(state.get("time_minute", -1))
+	tree.set_state("DateWin", {"visible": allow and month > 0 and day > 0})
+	tree.set_state("TimeWin", {"visible": allow and hour >= 0 and minute >= 0})
+	if tree.visible("DateWin"):
+		if month >= 10:
+			_paint("Month1", dst, int(month / 10) % 10)
+		_paint("Month2", dst, month % 10)
+		if day >= 10:
+			_paint("Day1", dst, int(day / 10) % 10)
+		_paint("Day2", dst, day % 10)
+		_paint("DateSep", dst)
+		_paint("Week", dst, int(state.get("weekday", 0)) % 7)
+	if tree.visible("TimeWin"):
+		_paint("Hour1", dst, int(hour / 10) % 10)
+		_paint("Hour2", dst, hour % 10)
+		_paint("Min1", dst, int(minute / 10) % 10)
+		_paint("Min2", dst, minute % 10)
+		_paint("TimeSep", dst)
+
+
+func draw_place(dst: UrgalSurface, asset: String, tick: int) -> void:
+	var art: UrgalSurface = _load.call(asset)
+	if art == null:
+		return
+	# 433840 replaces the designer position and size while sliding.
+	var distance := maxi(8 - tick, maxi(0, tick - 70))
+	var x := 65 - (((art.get_width() + 65) * distance) >> 3)
+	tree.set_rect("PlaceWin", Rect2i(Vector2i(x, 65), art.image.get_size()))
+	tree.set_state("PlaceWin", {"visible": true, "asset": asset})
+	_paint("PlaceWin", dst)
+
+
+static func _half_lut(bits: int) -> PackedByteArray:
+	var lut := PackedByteArray()
+	lut.resize(256)
+	for i in 256:
+		var reduced := i >> (9 - bits)
+		lut[i] = (reduced << (8 - bits)) | (reduced >> (2 * bits - 8))
+	return lut
+
+
+# 432318 NovelWinDraw, steady 0x404040: (RGB565 & 0xf7de) >> 1.
+# Compare bytes, not the mutable image identity, when only the text changes.
+func _draw_novel_tone(dst: UrgalSurface, area: Rect2i) -> void:
+	var src := dst.image if area == Rect2i(Vector2i.ZERO, dst.image.get_size()) else dst.image.get_region(area)
+	var raw := src.get_data()
+	if _tone_result == null or _tone_result.get_size() != area.size or _tone_input != raw:
+		_tone_input = raw
+		var shaded := raw.duplicate()
+		for at in range(0, shaded.size(), 4):
+			shaded[at] = _half5[raw[at]]
+			shaded[at + 1] = _half6[raw[at + 1]]
+			shaded[at + 2] = _half5[raw[at + 2]]
+		_tone_result = Image.create_from_data(area.size.x, area.size.y, false, Image.FORMAT_RGBA8, shaded)
+	dst.image.blit_rect(_tone_result, Rect2i(Vector2i.ZERO, area.size), area.position)
+
+
+# 4DC184 counts visible AVG ticks only (436944, 30 Hz). NovelWait and
+# MesWait are separate objects; drawing a snapshot never advances either.
+func wait_tick(novel: bool) -> int:
+	return floori(_wait_ticks[int(novel)] + 0.000001)
+
+
+func advance_wait(novel: bool, delta: float) -> bool:
+	var wait := tree.node("NovelWait" if novel else "MesWait")
+	var interval := maxi(1, int(wait.props.get("AnimeWait", 1)))
+	var before := int(wait_tick(novel) / interval)
+	_wait_ticks[int(novel)] += delta * 30.0
+	return before != int(wait_tick(novel) / interval)
+
+
+# SR.exe 430F98 + 430DF0: ordinary NovelText cells are double-byte
+# CP932. The final cell is reserved for these trailing characters.
+const NOVEL_CELL := Vector2i(20, 24)
+const NOVEL_TRAILING := "。、」』）】｝！？っゃゅょぁぃぅぇぉ"
+
+
+static func novel_cell_layout(message: String, visible_chars: int = -1) -> Dictionary:
+	# The VM stores decoded text. Use the CP932 table, not general East Asian
+	# width or Unicode length, to identify representable two-byte glyphs.
+	var rows := message.split("\n")
+	var authored := PackedStringArray()
+	var visible := PackedStringArray()
+	var source_index := 0
+	var cursor := Vector2i(0, rows.size() - 1)
+	for row_index in rows.size():
+		var row := rows[row_index]
+		var cells := ""
+		var shown := ""
+		if row_index < 16:
+			for index in row.length():
+				var ch := row[index]
+				if not UrgalCp932Decoder.has_double_byte_glyph(row.unicode_at(index)):
+					continue
+				if cells.length() >= 26 or (cells.length() == 25 and not NOVEL_TRAILING.contains(ch)):
+					break
+				cells += ch
+				if visible_chars < 0 or source_index + index < visible_chars:
+					shown += ch
+		source_index += row.length() + 1
+		authored.append(cells)
+		visible.append(shown)
+		if row_index == rows.size() - 1:
+			cursor.x = cells.length()
+	return {"visible": "\n".join(visible), "cursor": cursor, "rows": authored}
+
+
+func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
+	_activate(state)
+	var novel := tree.visible("NovelWin")
+	if novel:
+		var area := tree.rect("NovelWin").intersection(Rect2i(Vector2i.ZERO, dst.image.get_size()))
+		if area.has_area():
+			_draw_novel_tone(dst, area)
+	elif tree.visible("MesWin"):
+		tree.set_state("MesBack", {"alpha": clampi(int(state.get("mes_alpha", 191)), 0, 255)})
+		_paint("MesBack", dst)
+		_paint("MesFrame", dst)
+		tree.set_state("MesRain", {"blit": dst.image.blit_rect})
+		_paint("MesRain", dst)
+		for id in buttons:
+			var action: String = buttons[id]
+			tree.set_state(id, {"hovered": state.get("hovered_btn") == action,
+				"selected": state.get(action + "_mode", false), "ticks": state.get(action + "_anim_tick", 0)})
+			draw_button(dst, action, -1, int(state.get("anim_tick", 0)))
+	var text_id := "NovelText" if novel else "MesText"
+	var message := String(state.get("message", ""))
+	var visible_chars := int(state.get("visible_chars", -1))
+	if novel:
+		var layout := novel_cell_layout(message, visible_chars)
+		var bounds := tree.rect(text_id)
+		if tree.visible(text_id) and not layout.visible.is_empty():
+			font.draw_text_cells(dst, layout.visible, bounds, NOVEL_CELL)
+		# 4320B0: the authored NovelWait offset is only a designer default.
+		# The runtime cursor follows the text origin, in its parent's space.
+		var wait := tree.node("NovelWait")
+		var local: Rect2i = wait.local
+		local.position = bounds.position - tree.rect(wait.parent).position + Vector2i(layout.cursor) * NOVEL_CELL
+		tree.set_rect("NovelWait", local)
+	elif tree.visible(text_id) and not message.is_empty():
+		font.draw_text_wrapped(dst, message, tree.rect(text_id), Color.WHITE, Color(0, 0, 0, 0.85),
+			Layout.MES_LINE_HEIGHT, visible_chars)
+	var wait_id := "NovelWait" if novel else "MesWait"
+	var waiting := bool(state.get("waiting_click", false)) and (novel or tree.visible("MesWin"))
+	tree.set_state("MesWait", {"visible": waiting and not novel})
+	tree.set_state("NovelWait", {"visible": waiting and novel})
+	if waiting:
+		tree.set_state(wait_id, {"ticks": state.get("wait_tick", state.get("anim_tick", 0))})
+		tree.paint_node(wait_id, dst, _load)
+	if tree.visible("SelWin"):
+		_draw_choices(dst, font, state)
+
+
+func _draw_choices(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
+	var choices: PackedStringArray = state.choices
+	var selected := clampi(int(state.get("selected_choice", 0)), 0, choices.size() - 1)
+	_paint("SelWin", dst)
+	tree.set_state("SelCur", {"offset": Vector2i(0, selected * Layout.SEL_ROW_HEIGHT)})
+	_paint("SelCur", dst)
+	if tree.visible("SelText"):
+		for i in range(choices.size()):
+			if SR01ScriptVM.choice_enabled(choices, i):
+				font.draw_text_wrapped(dst, choices[i], _row(i), Color.WHITE, Color(0, 0, 0, 0.85), Layout.SEL_ROW_HEIGHT)
+
+
+func draw_button(dst: UrgalSurface, action: String, frame: int, anim_tick: int) -> void:
+	var id: String = buttons.find_key(action)
+	var stem: String = _assets[id]
+	# PanelCreate (430D58) requests the full filename. MesHide/MesSkip
+	# also have same-stem BMP entries with different geometry.
+	var path := stem + ".png"
+	var art: UrgalSurface = _load.call(path)
+	if art == null:
+		path = stem
+		art = _load.call(path)
+	if art == null or not art.is_valid() or not tree.visible(id):
+		return
+	var bounds := tree.rect(id)
+	var blocks := int(tree.node(id).state.blocks)
+	var legacy := path == stem and action in ["hide", "skip"] and art.image.get_size() == Vector2i(16, 68)
+	if legacy or frame >= 0:
+		# Explicit atlas probes and old loose files use a direct tile, never
+		# overriding persistent tree animation state.
+		if frame < 0:
+			frame = tree.frame(id)
+		if legacy:
+			blocks = 4
+			if action == "skip" and frame >= 2:
+				frame = 2 + int(anim_tick / 3) % 2
+		var size := Vector2i(art.get_width(), int(art.get_height() / blocks))
+		dst.blit_alpha(art, Rect2i(Vector2i(0, frame * size.y), bounds.size.min(size)), bounds.position)
+	elif art.image.get_size() == Vector2i(bounds.size.x, bounds.size.y * blocks):
+		tree.set_state(id, {"asset": path})
+		tree.paint_node(id, dst, _load)
+
+
+# Minimal no-EXE model. Legacy constants are absolute, so derive local
+# offsets once here and run through the identical Parent graph.
+static func _fallback() -> Dictionary:
+	var children := []
+	var origins := {}
+	var panel := func(id: String, parent: String, pos: Vector2i, size: Vector2i, asset := "", blocks := 1, extra := {}) -> void:
+		origins[id] = pos
+		var local: Vector2i = pos - origins.get(parent, Vector2i.ZERO)
+		var p := {"Parent": parent, "OffsetX": local.x, "OffsetY": local.y,
+			"SizeX": size.x, "SizeY": size.y, "NumBlock": blocks}
+		if not asset.is_empty():
+			p.Text = asset.get_file() + ".png"
+		p.merge(extra, true)
+		children.append({"name": id, "class": "THyRGBBtn" if p.has("OnClick") else "THyRGBPanel", "props": p})
+	panel.call("MesWin", "", Layout.MES_WIN_POS, Vector2i(545, 124))
+	panel.call("MesBack", "MesWin", Layout.MES_WIN_POS, Vector2i(540, 120), Layout.MES_BACK_RES)
+	panel.call("MesFrame", "MesWin", Layout.MES_WIN_POS, Vector2i(545, 120), Layout.MES_FRAME_RES)
+	panel.call("MesRain", "MesWin", Layout.MES_RAIN_POS, Vector2i(540, 4), Layout.MES_RAIN_RES)
+	panel.call("MesText", "MesBack", Layout.MES_TEXT_RECT.position, Layout.MES_TEXT_RECT.size)
+	for btn in [Layout.MES_LOOK_BTN, Layout.MES_AUTO_BTN, Layout.MES_SKIP_BTN]:
+		var event: String = ACTIONS.find_key(btn.id)
+		panel.call(event.trim_suffix("Click"), "MesFrame", Vector2i(btn.x, btn.y), Vector2i(btn.w, btn.h),
+			btn.res, btn.blocks, {"OnClick": event, "PatFocus": 1, "PatSelected": 0 if btn.id == "hide" else 3,
+				"AnimeWait": 3, "AnimeType": "batRoundtrip"})
+	panel.call("NovelWin", "", Vector2i.ZERO, Vector2i(Layout.SCREEN_W, Layout.SCREEN_H))
+	panel.call("NovelText", "NovelWin", Layout.NOVEL_TEXT_RECT.position, Layout.NOVEL_TEXT_RECT.size)
+	var wait := Layout.MES_WAIT_SPR
+	var animation := {"PatNormal": wait.blocks, "AnimeWait": wait.anime_wait}
+	panel.call("MesWait", "", Vector2i(wait.x, wait.y), Vector2i(wait.w, wait.h), wait.res, wait.blocks, animation)
+	panel.call("NovelWait", "NovelWin", Layout.NOVEL_WAIT_POS, Vector2i(wait.w, wait.h), wait.res, wait.blocks, animation)
+	panel.call("SelWin", "", Layout.SEL_WIN_POS, Vector2i(540, 120), Layout.SEL_WIN_RES)
+	panel.call("SelCur", "SelWin", Layout.SEL_TEXT_RECT.position, Vector2i(520, 20), Layout.SEL_CUR_RES)
+	panel.call("SelText", "SelWin", Layout.SEL_TEXT_RECT.position, Layout.SEL_TEXT_RECT.size,
+		"", 1, {"OnMouseDown": "SelTextMouseDown"})
+	panel.call("DateWin", "", Vector2i.ZERO, Vector2i(83, 40))
+	var date := [Layout.DATE_MONTH1_POS, Layout.DATE_MONTH2_POS, Layout.DATE_DAY1_POS, Layout.DATE_DAY2_POS]
+	var time := [Layout.TIME_HOUR1_POS, Layout.TIME_HOUR2_POS, Layout.TIME_MIN1_POS, Layout.TIME_MIN2_POS]
+	panel.call("TimeWin", "", Layout.TIME_HOUR1_POS, Vector2i(81, 26))
+	for i in range(4):
+		panel.call(DATE[i], "DateWin", date[i], Vector2i(26, 24), "CalDateNum", 10)
+		panel.call(TIME[i], "TimeWin", time[i], Vector2i(22, 26), "CalTimeNum", 10)
+	panel.call("DateSep", "DateWin", Layout.DATE_SLASH_POS, Vector2i(19, 26), "CalSlash")
+	panel.call("Week", "DateWin", Layout.DATE_WEEK_POS, Vector2i(80, 20), "CalWeek", 7)
+	panel.call("TimeSep", "TimeWin", Layout.TIME_COLON_POS, Vector2i(11, 21), "CalColon")
+	panel.call("PlaceWin", "", Vector2i.ZERO, Vector2i(120, 32))
+	return {"children": children}

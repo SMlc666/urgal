@@ -45,6 +45,16 @@ func draw_text_wrapped(
 	line_height: int = 23,
 	max_chars: int = -1
 ) -> int:
+	return _draw_text(dst, text, rect, color, shadow_color, line_height, max_chars, 0)
+
+
+func draw_text_cells(dst: UrgalSurface, text: String, rect: Rect2i, cell: Vector2i,
+		color: Color = Color.WHITE, shadow_color: Color = Color(0, 0, 0, 0.85)) -> int:
+	return _draw_text(dst, text, rect, color, shadow_color, cell.y, -1, cell.x)
+
+
+func _draw_text(dst: UrgalSurface, text: String, rect: Rect2i, color: Color, shadow_color: Color,
+		line_height: int, max_chars: int, fixed_cell_width: int) -> int:
 	## Rasterizes up to max_chars (or all if < 0) into dst inside rect. Returns drawn char count.
 	if dst == null or not dst.is_valid() or text.is_empty():
 		return 0
@@ -68,8 +78,8 @@ func draw_text_wrapped(
 
 		var code := text.unicode_at(i)
 		var g := _get_glyph(code)
-		var adv: int = int(g["adv"])
-		if cx + adv > right_edge and cx > rect.position.x:
+		var adv: int = fixed_cell_width if fixed_cell_width > 0 else int(g["adv"])
+		if fixed_cell_width <= 0 and cx + adv > right_edge and cx > rect.position.x:
 			cx = rect.position.x
 			cy += line_height
 			if cy > bottom_edge:

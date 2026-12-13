@@ -72,8 +72,9 @@ func _panel() -> void:
 		_expect(player.config_state.auto_delay == expected_ms, "private SR.ini opens at its literal native wait")
 	player.open_config_menu()
 	var cfg := player.config_state
-	var left := Vector2i(139, 384)
-	var right := Vector2i(267, 384)
+	var layout := player.system_ui_renderer.config_layout
+	var left := layout.rect("auto_delay_l").get_center()
+	var right := layout.rect("auto_delay_r").get_center()
 	cfg.set_slider_value("auto_delay", 1730)
 	player.handle_logical_click(left)
 	_expect(cfg.auto_delay == 1700, "native left snaps to previous 100ms")
@@ -88,7 +89,7 @@ func _panel() -> void:
 	cfg.set_slider_value("auto_delay", 5000)
 	player.handle_logical_click(right)
 	_expect(cfg.auto_delay == 5000, "native arrow upper bound")
-	player.handle_logical_click(Vector2i(205, 384))
+	player.handle_logical_click(layout.rect("auto_delay").get_center())
 	_expect(cfg.auto_delay == 2500, "Config midpoint uses 0..5000 ms scale")
 	player.close_system_screen()
 	var fresh := HyConfigState.new()

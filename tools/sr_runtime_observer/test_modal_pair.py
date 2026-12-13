@@ -47,7 +47,7 @@ class Host:
                       ((275, 55), album(20)), ((499, 441), title())],
             "load_clean": [((72, 73), load()), ((300, 245), load()), ((418, 340), title())],
             "load_seeded": [((72, 73), load(True)), ((300, 113), load(True, True)),
-                            ((418, 340), title())],
+                            ((418, 340), title())] * 2,
         }[route])
 
     def check(self):
@@ -143,6 +143,11 @@ class ModalTests(unittest.TestCase):
                 im.paste("#afd0f8", (x + 5, 80, x + 100, 150))
         self.change(folder, 2, recolor)
         self.assertEqual(self.result(folder)["first"], "open.page_difference")
+
+    def test_stale_selection_on_reopen(self):
+        folder = self.record("load_seeded")
+        self.change(folder, 11, lambda im: im.paste(load(True, True)))
+        self.assertEqual(self.result(folder)["first"], "reopen.unexpected_selection_1")
 
     def test_stale_close(self):
         folder = self.record("load_clean")

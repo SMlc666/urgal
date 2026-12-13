@@ -3,8 +3,7 @@ extends SceneTree
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 const Fixture := preload("res://tests/test_hy_map_resume.gd")
 const PIN := Vector2(539, 117)
-const ACTION := Vector2(340, 340)
-const SLOT_2 := Vector2(221, 156)
+const Points := preload("res://tests/kogado_hy/form_points.gd")
 
 class ExitSource extends Fixture.Source:
 	var has_exit := true
@@ -39,8 +38,10 @@ func check(ok: bool, label: String) -> void:
 
 func _run() -> void:
 	private_path = OS.get_environment("URGAL_SR_DIR")
+	_exercise_avg_exit(false)
 	_case(false)
 	if not private_path.is_empty():
+		_exercise_avg_exit(true)
 		_case(true)
 		# Stopped WAV playback is released asynchronously by the audio thread.
 		var deadline := Time.get_ticks_msec() + 250
@@ -126,18 +127,19 @@ func _case(live: bool) -> void:
 	_mouse(p, PIN, MOUSE_BUTTON_RIGHT)
 	check(p.avg_menu_open and p._map_pressed == -1, "real right-down acquires modal and drops old capture")
 	_mouse(p, PIN, MOUSE_BUTTON_LEFT, false)
-	var save_row := Vector2(300, 237)
-	_mouse(p, save_row, MOUSE_BUTTON_LEFT)
+	# Probe the native settled Save area while the rows are still offscreen.
+	_mouse(p, Vector2(300, 237), MOUSE_BUTTON_LEFT)
 	_ticks(p)
+	var save_row := Vector2(Points.menu(p, "save"))
 	_mouse(p, save_row, MOUSE_BUTTON_LEFT, false)
 	check(p.system_ui_renderer.menu_win.get_focus_ids() == PackedStringArray(["save", "load", "config", "title", "exit"]),
 		"stable map enables Exit with usable art")
-	_mouse(p, Vector2(300, 109), MOUSE_BUTTON_LEFT) # blocked message action
+	_mouse(p, Vector2(Points.menu(p, "hide")), MOUSE_BUTTON_LEFT) # blocked message action
 	_mouse(p, save_row, MOUSE_BUTTON_LEFT, false)
 	check(p.system_ui_renderer.menu_win.is_ready(), "disabled row cannot arm a map action")
 	_mouse(p, save_row, MOUSE_BUTTON_LEFT)
 	check(p.system_ui_renderer.menu_win.is_ready(), "map Save waits for release")
-	_mouse(p, Vector2(300, 269), MOUSE_BUTTON_LEFT, false)
+	_mouse(p, Vector2(Points.menu(p, "load")), MOUSE_BUTTON_LEFT, false)
 	check(p.system_ui_renderer.menu_win.is_ready(), "Save to Load drag queues neither action")
 	_mouse(p, save_row, MOUSE_BUTTON_LEFT)
 	_key(p, KEY_ESCAPE)
@@ -167,46 +169,57 @@ func _case(live: bool) -> void:
 	_ticks(p)
 	check(p.app_state == p.AppState.SAVE_MENU and p.save_selected_slot == -1 and p.save_scroll_top == 0,
 		"map Save starts unselected and at top of list")
-	_click(p, ACTION)
+	_click(p, Points.save_button(p))
 	check(p.app_state == p.AppState.SAVE_MENU and not p.saves.has_file("SR00.sav"), "unselected action never targets slot zero")
-	_mouse(p, ACTION, MOUSE_BUTTON_RIGHT)
+	_mouse(p, Points.save_button(p), MOUSE_BUTTON_RIGHT)
 	check(p.app_state == p.AppState.MAP_SELECT and vm.pc == pc and p.save_selected_slot == 8
 		and p.save_scroll_top == 2, "right-click Save cancel restores the ordinary picker")
-	_open_action(p, 4)
-	_click(p, SLOT_2)
-	_click(p, ACTION)
+	_open_action(p, "load")
+	_click(p, Points.slot(p, 2))
+	_click(p, Points.save_button(p))
 	check(p.app_state == p.AppState.LOAD_MENU and p.save_selected_slot == -1 and p.engine.vm == vm, "Load refuses empty slot")
 	_key(p, KEY_ESCAPE)
-	_open_action(p, 5)
+	_open_action(p, "config")
 	check(p.app_state == p.AppState.CONFIG_MENU, "Config is available")
 	_key(p, KEY_ESCAPE)
 	check(p.app_state == p.AppState.MAP_SELECT and vm.pc == pc and vm.stack == state
 		and not p.saves.has_file(HyConfigState.CONFIG_FILENAME), "unchanged Config cancel has no side effects")
 
-	_open_action(p, 3)
-	_click(p, SLOT_2)
-	_mouse(p, ACTION, MOUSE_BUTTON_LEFT)
+	_open_action(p, "save")
+	_click(p, Points.slot(p, 2))
+	_mouse(p, Points.save_button(p), MOUSE_BUTTON_LEFT)
 	check(p.app_state == p.AppState.SAVE_MENU and not p.saves.has_file("SR02.sav"),
 		"pressing Save does not create a slot")
-	_mouse(p, Vector2(410, 340), MOUSE_BUTTON_LEFT, false)
+	_mouse(p, Points.save_button(p, "close"), MOUSE_BUTTON_LEFT, false)
 	check(p.app_state == p.AppState.SAVE_MENU and not p.saves.has_file("SR02.sav"),
 		"releasing over Close cannot write or leave the map picker")
-	_click(p, ACTION)
+	# Irreversible operation witness: use an isolated sentinel, not a normal profile.
+	var sentinel := PackedByteArray([8, 6, 7, 5, 3, 0, 9])
+	check(p.saves.write_bytes_atomic("SR02.sav", sentinel) == OK, "create disposable overwrite sentinel")
+	for _i in range(3):
+		_mouse(p, Points.slot(p, 0), MOUSE_BUTTON_WHEEL_DOWN)
+	_click(p, Points.save_button(p))
+	check(p.app_state == p.AppState.SAVE_MENU and p.save_scroll_top == 3 and p.saves.read_bytes("SR02.sav") == sentinel,
+		"scrolling a selected slot offscreen cannot overwrite it")
+	for _i in range(3):
+		_mouse(p, Points.slot(p, 0), MOUSE_BUTTON_WHEEL_UP)
+	_click(p, Points.slot(p, 2))
+	_click(p, Points.save_button(p))
 	check(p.app_state == p.AppState.MAP_SELECT and vm.waiting_map and p.engine.vm == vm and vm.pc == pc
 		and vm.stack == state and p.saves.has_file("SR02.sav"), "Save returns to same trusted pending map")
-	_open_action(p, 4)
-	_click(p, SLOT_2)
+	_open_action(p, "load")
+	_click(p, Points.slot(p, 2))
 	# A recognized slot can become unreadable while its list is open.
 	var original := p.saves.read_bytes("SR02.sav")
 	check(p.saves.write_bytes_atomic("SR02.sav", PackedByteArray([1])) == OK, "make selected slot unreadable")
-	_click(p, ACTION)
+	_click(p, Points.save_button(p))
 	check(p.app_state == p.AppState.LOAD_MENU and p.engine.vm == vm and vm.pc == pc
 		and vm.stack == state and vm.waiting_map, "failed map-origin Load preserves selection and paused VM")
 	check(p.saves.write_bytes_atomic("SR02.sav", original) == OK, "restore authorized test slot")
 	_key(p, KEY_ESCAPE)
-	_open_action(p, 4)
-	_click(p, SLOT_2)
-	_click(p, ACTION)
+	_open_action(p, "load")
+	_click(p, Points.slot(p, 2))
+	_click(p, Points.save_button(p))
 	check(p.app_state == p.AppState.MAP_SELECT and p.engine.vm != vm and p.save_selected_slot == 8
 		and p.save_scroll_top == 2, "successful map-origin load restores the ordinary picker")
 	var profile: DirAccess = p.get_meta("_test_profile")
@@ -216,8 +229,8 @@ func _case(live: bool) -> void:
 		p.free()
 		return
 	q.open_load_menu()
-	_click(q, SLOT_2)
-	_click(q, ACTION)
+	_click(q, Points.slot(q, 2))
+	_click(q, Points.save_button(q))
 	var restored := q.engine.vm
 	check(q.app_state == q.AppState.MAP_SELECT and restored.waiting_map and restored.pc == pc
 		and restored.stack == state and restored.map_enabled == mask, "fresh Load chooses decoded map dispatcher")
@@ -236,6 +249,105 @@ func _case(live: bool) -> void:
 	p.free()
 
 
+# Both game-phase exits use the same TExitUnit, but only AVG permits
+# Esc/right-click cancellation. Drive the viewport rather than the action.
+func _avg_button(pos: Vector2, down: bool, button: int = MOUSE_BUTTON_LEFT) -> void:
+	var event := InputEventMouseButton.new()
+	event.button_index = button
+	event.position = pos
+	event.pressed = down
+	root.push_input(event, true)
+
+
+func _avg_key(code: int) -> void:
+	var event := InputEventKey.new()
+	event.keycode = code
+	event.pressed = true
+	root.push_input(event, true)
+
+
+func _exercise_avg_exit(live: bool) -> void:
+	var p := _make(live)
+	if p == null:
+		check(false, "create AVG exit player")
+		return
+	if not live:
+		p.engine.profile = SrTitleProfile.new()
+	p.app_state = p.AppState.AVG
+	var vm := p.engine.vm
+	vm.waiting_click = true
+	vm.active_bg = -3 # White source frame, distinguishable from title.
+	vm.message_visible = false
+	vm.pc = 73
+	vm.stack.assign([17, 25])
+	p.avg_visible_chars = 4.0
+	p.avg_auto_accum = 0.325
+	var bgm := p.audio_mgr.bgm_player
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_8_BITS
+	var data := PackedByteArray()
+	data.resize(44100)
+	wav.data = data
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	wav.loop_end = data.size()
+	bgm.stream = wav
+	bgm.play()
+	var signals := []
+	p.exit_requested.connect(func() -> void: signals.append(true))
+	var sr := p.surface_renderer
+	for choice in ["no", "escape", "right", "yes"]:
+		_avg_key(KEY_ESCAPE)
+		_ticks(p)
+		var row := Vector2(Points.menu(p, "exit"))
+		_avg_button(row, true)
+		_avg_button(row, false)
+		check(p.avg_menu_open and p.app_state == p.AppState.AVG, "AVG Exit is deferred until slide-out")
+		_ticks(p)
+		check(p.app_state != p.AppState.TITLE and p.title_modal.is_empty() and not p.avg_menu_open
+			and bgm.playing and bgm.stream == wav, "Exit must not go to title or stop audio before confirmation")
+		if p.app_state == p.AppState.TITLE or not sr.map_exit_rect("yes").has_area():
+			check(false, "missing TExitUnit over AVG")
+			break
+		check(p.framebuffer.surface.image.get_pixel(10, 10) == Color.WHITE, "AVG backdrop is retained")
+		var yes := Vector2(sr.map_exit_rect("yes").get_center())
+		var no := Vector2(sr.map_exit_rect("no").get_center())
+		_avg_key(KEY_SPACE)
+		_avg_key(KEY_A)
+		_avg_key(KEY_UP)
+		_avg_button(yes, true)
+		p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT)
+		p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
+		_avg_button(yes, false)
+		_avg_button(yes, true)
+		_avg_button(no, false)
+		p._process(1.0)
+		check(signals.is_empty() and not p.avg_auto_mode and p.avg_auto_accum == 0.325
+			and not p.avg_menu_open and sr.captured_map_exit().is_empty(), "no dispatch on drag, focus loss or underlying key")
+		if choice == "no":
+			_avg_button(no, true)
+			_avg_button(no, false)
+		else:
+			_avg_button(yes, true)
+			check(signals.is_empty(), "Yes press is not a confirmation")
+			if choice == "escape":
+				_avg_key(KEY_ESCAPE)
+			elif choice == "right":
+				_avg_button(no, true, MOUSE_BUTTON_RIGHT)
+				_avg_button(no, false, MOUSE_BUTTON_RIGHT)
+			_avg_button(yes, false)
+		if choice == "yes":
+			_avg_button(yes, true)
+			_avg_button(yes, false)
+			_avg_key(KEY_ESCAPE)
+			check(signals.size() == 1, "AVG exit confirmation reaches host once")
+		else:
+			check(p.app_state == p.AppState.AVG and not p.avg_menu_open and signals.is_empty()
+				and bgm.stream == wav and bgm.playing, "AVG cancel preserves playback: " + choice)
+		check(p.engine.vm == vm and vm.pc == 73 and vm.stack == [17, 25] and vm.waiting_click
+			and p.avg_visible_chars == 4.0, "AVG exit leaves the exact checkpoint untouched")
+	p.free()
+
+
 func _exercise_exit(p: KogadoHyMainPlayer, live: bool, confirm: bool) -> void:
 	var vm := p.engine.vm
 	var pc := vm.pc
@@ -244,16 +356,16 @@ func _exercise_exit(p: KogadoHyMainPlayer, live: bool, confirm: bool) -> void:
 	var signals := []
 	var count := func() -> void: signals.append(true)
 	p.exit_requested.connect(count)
-	var yes := Vector2(300, 250)
-	var no := Vector2(360, 250)
 	_key(p, KEY_ESCAPE)
 	_ticks(p)
-	_click(p, Vector2(300, 365))
+	_click(p, Vector2(Points.menu(p, "exit")))
 	check(p.app_state == p.AppState.MAP_SELECT and p.avg_menu_open, "Exit waits for MenuWin closing")
-	_click(p, yes)
+	_click(p, Vector2(300, 250)) # native Yes area, before modal is shown
 	_ticks(p)
 	check(p.app_state == p.AppState.MAP_EXIT and not p.avg_menu_open and signals.is_empty(), "Exit opens over map without title")
 	var sr := p.surface_renderer
+	var yes := Vector2(sr.map_exit_rect("yes").get_center())
+	var no := Vector2(sr.map_exit_rect("no").get_center())
 	check(sr.hit_test_map_exit(Vector2i(294,244)) == "yes" and sr.hit_test_map_exit(Vector2i(339,265)) == "yes"
 		and sr.hit_test_map_exit(Vector2i(340,244)) == "" and sr.hit_test_map_exit(Vector2i(352,244)) == "no"
 		and sr.hit_test_map_exit(Vector2i(398,244)) == "", "TExitUnit half-open button bounds")
@@ -296,10 +408,10 @@ func _exercise_exit(p: KogadoHyMainPlayer, live: bool, confirm: bool) -> void:
 	p.exit_requested.disconnect(count)
 
 
-func _open_action(p: KogadoHyMainPlayer, row: int) -> void:
+func _open_action(p: KogadoHyMainPlayer, action: String) -> void:
 	_key(p, KEY_ESCAPE)
 	_ticks(p)
-	_click(p, Vector2(300, 109 + (row + 1) * 32))
+	_click(p, Vector2(Points.menu(p, action)))
 	_ticks(p)
 
 

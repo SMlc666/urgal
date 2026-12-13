@@ -15,6 +15,22 @@ const TITLE_MUSIC_VISIBLE_FLAG := 0x3C
 const TITLE_SIDE_SELECTOR_FLAG := 0x3D
 
 
+# SR.exe 448196..448318 filters before navigation, not just before PLAY.
+# The 20 one-based SRSys slots are not positions in the installed pack list.
+func free_play_songs(game_dir: String, unlocked: Array[int]) -> PackedStringArray:
+	var songs := PackedStringArray()
+	for id in range(1, 21):
+		if unlocked.has(id):
+			var code := "SR%02d" % id
+			if _has_song_pack(game_dir, code):
+				songs.append(code)
+	return songs
+
+
+func _has_song_pack(game_dir: String, code: String) -> bool:
+	return not game_dir.is_empty() and FileAccess.file_exists(game_dir.path_join("Song/%s/Song.pak" % code))
+
+
 func get_game_id() -> String:
 	return "symphonic_rain"
 
