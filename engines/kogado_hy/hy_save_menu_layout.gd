@@ -236,7 +236,7 @@ func can_target(save: bool, slots: Array[Dictionary], top: int, slot: int) -> bo
 		return false
 	var row := slot - top
 	return row >= 0 and row < HyOriginalLayout.SAVE_VISIBLE_ROWS \
-		and tree.interactive("SaveData%d" % (row + 1)) and (save or bool(slots[slot].get("exists", false)))
+		and tree.interactive("SaveData%d" % (row + 1)) and (save or bool(slots[slot].get("loadable", false)))
 
 
 func paint(dst: UrgalSurface, font: HyBitmapFont, save: bool, slots: Array[Dictionary], top: int, selected: int, hover: String, pressed: String) -> void:
@@ -264,6 +264,8 @@ func paint(dst: UrgalSurface, font: HyBitmapFont, save: bool, slots: Array[Dicti
 		if meta.get("exists", false):
 			left += " %02d/%02d %02d:%02d" % [meta.get("month", 0), meta.get("day", 0), meta.get("hour", 0), meta.get("minute", 0)]
 			right = String(meta.get("mtime_str", "SCR%04d" % int(meta.get("script_id", 1))))
+		if not save and not String(meta.get("reason", "")).is_empty() and (not meta.get("loadable", false) or selected != slot):
+			right = meta.reason
 		tree.set_state("SaveInfo%d" % (i + 1), {"visible": true, "text": left})
 		tree.set_state("FileInfo%d" % (i + 1), {"visible": not right.is_empty(), "text": right})
 	tree.paint(dst, _load_surface, font)
