@@ -1114,17 +1114,22 @@ func _process(delta: float) -> void:
 
 	var total_chars := engine.vm.message_buffer.length()
 	if avg_visible_chars < float(total_chars):
-		# 4317AC credits 100 units per 30 Hz logical tick. Preserve the
-		# fractional save position; no claim of identical displayed frame cadence.
+		# 4317AC credits 100 units per 30 Hz logical tick. Keep the
+		# fractional save position; AVG paints only the integer text prefix.
+		var before := int(avg_visible_chars)
 		var interval := _typewriter_interval()
 		avg_visible_chars = float(total_chars) if interval == 0 else minf(float(total_chars),
 			avg_visible_chars + delta * 3000.0 / interval)
-		avg_dirty = true
+		if int(avg_visible_chars) != before:
+			avg_dirty = true
 
 	# Native 4359B8 case 5 returns to dispatch as soon as painting finishes.
 	# Do not charge this frame's reveal time to the newly reached AUTO wait.
 	var completed_reveal := engine.vm.revealing_text and (avg_visible_chars >= float(total_chars) or _skip_unprotected())
 	if completed_reveal:
+		# An unprotected skip can fill this run without a whole cell of elapsed progress.
+		if avg_visible_chars < float(total_chars):
+			avg_dirty = true
 		_finish_text_reveal()
 	avg_anim_accum += delta
 	if avg_anim_accum >= 0.05:
