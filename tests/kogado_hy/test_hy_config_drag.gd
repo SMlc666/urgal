@@ -25,7 +25,8 @@ class Parts extends RefCounted:
 		# CfgParts: vertical blocks for the 11x12 arrow and 9x15 knob.
 		atlas.image.fill_rect(Rect2i(500, 112, 11, 12), Color.RED)
 		atlas.image.fill_rect(Rect2i(500, 136, 11, 12), Color.YELLOW)
-		atlas.image.fill_rect(Rect2i(491, 112, 9, 30), Color.CYAN)
+		atlas.image.fill_rect(Rect2i(491, 112, 9, 15), Color.CYAN)
+		atlas.image.fill_rect(Rect2i(491, 127, 9, 15), Color.ORANGE)
 		return atlas.image.save_png_to_buffer()
 
 
@@ -86,6 +87,7 @@ func _case(game: String) -> void:
 	if not game.is_empty():
 		_native_geometry(p)
 	_check_buttons(p)
+	_slider_pixels(p, not game.is_empty())
 	_check_percent_arrows(p)
 	var bgm := _point(p, "bgm_vol")
 	var left := _point(p, "bgm_vol_l")
@@ -156,6 +158,60 @@ func _case(game: String) -> void:
 	else:
 		_relocated(p, bgm, left)
 	p.free()
+
+
+func _knob_pixels(p: KogadoHyMainPlayer, track: Rect2i, value: int, lo: int, hi: int, authored: bool, label: String) -> void:
+	var pos := track.position
+	pos.x += int(value * (track.size.x - 9) / hi) if authored else roundi(float(value - lo) * (track.size.x - 1) / (hi - lo)) - 4
+	var texture := p.surface_renderer.load_surface("SR/CfgParts")
+	if texture == null:
+		_expect(false, "CfgParts fixture is absent")
+		return
+	var opaque := 0
+	var wrong := 0
+	for y in mini(15, track.size.y):
+		for x in 9:
+			var expected := texture.image.get_pixel(491 + x, 112 + y)
+			if expected.a != 1.0:
+				continue
+			opaque += 1
+			if p.framebuffer.surface.image.get_pixelv(pos + Vector2i(x, y)) != expected:
+				wrong += 1
+	_expect(opaque > 0 and wrong == 0, "%s (%d differing of %d opaque knob pixels)" % [label, wrong, opaque])
+
+
+func _slider_pixels(p: KogadoHyMainPlayer, original: bool) -> void:
+	if not original:
+		p.vfs.mount_provider("SR", Parts.new())
+	var cfg := p.config_state
+	var layout := p.system_ui_renderer.config_layout
+	for slider in SLIDERS:
+		var id: String = slider[0]
+		var lo: int = slider[2]
+		var hi: int = slider[3]
+		var before := cfg.get_slider_value(id)
+		var track := layout.rect(id)
+		var center := Vector2(track.get_center())
+		var shifted := center + Vector2(16, 0)
+		cfg.set_slider_value(id, hi / 2)
+		p._render_current_state()
+		var neutral := p.framebuffer.surface.image.get_region(track).get_data()
+		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, original, id + " idle")
+		_move(p, center)
+		_expect(p.framebuffer.surface.image.get_region(track).get_data() == neutral, id + " idle pointer enter never swaps knob pixels")
+		_mouse(p, center, MOUSE_BUTTON_LEFT)
+		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, original, id + " mouse down")
+		var old_value := cfg.get_slider_value(id)
+		_move(p, shifted + Vector2(0, 16), true)
+		_expect(cfg.get_slider_value(id) > old_value, id + " off-track drag continues updating")
+		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, original, id + " dragged off track")
+		_mouse(p, shifted, MOUSE_BUTTON_LEFT, false)
+		_move(p, shifted)
+		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, original, id + " released, still under pointer")
+		_move(p, Vector2(-1, -1))
+		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, original, id + " pointer moved out")
+		cfg.set_slider_value(id, before)
+	p._render_current_state()
 
 
 func _native_geometry(p: KogadoHyMainPlayer) -> void:
@@ -347,20 +403,20 @@ func _check_authored_callbacks(form: Dictionary) -> void:
 			and node.get("OnMouseMove") == name + "MouseMove", "authored %s mouse bindings" % name)
 
 
-func _mouse(p: KogadoHyMainPlayer, pos: Vector2, button: int, down: bool = true, canceled: bool = false) -> void:
+func _mouse(_p: KogadoHyMainPlayer, pos: Vector2, button: int, down: bool = true, canceled: bool = false) -> void:
 	var e := InputEventMouseButton.new()
 	e.position = pos
 	e.button_index = button
 	e.pressed = down
 	e.canceled = canceled
-	p._input(e)
+	root.push_input(e, true)
 
 
-func _move(p: KogadoHyMainPlayer, pos: Vector2, held: bool = false) -> void:
+func _move(_p: KogadoHyMainPlayer, pos: Vector2, held: bool = false) -> void:
 	var e := InputEventMouseMotion.new()
 	e.position = pos
 	e.button_mask = MOUSE_BUTTON_MASK_LEFT if held else 0
-	p._input(e)
+	root.push_input(e, true)
 
 
 func _opacity(p: KogadoHyMainPlayer, original: bool) -> void:

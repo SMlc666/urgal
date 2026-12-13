@@ -228,6 +228,7 @@ func album(hit: Dictionary) -> String:
 			var slot := int(hit["cg_idx"])
 			if player.extra_ui_renderer.get_album_unlocked_variants(slot, player.system_data.unlocked_cgs).is_empty():
 				return ""
+			player.extra_ui_renderer.clear_album_button_hover()
 			player.album_viewing_cg = slot
 			player.album_viewing_variant = 0
 			player._render_current_state()

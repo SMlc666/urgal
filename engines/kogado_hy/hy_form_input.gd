@@ -54,10 +54,15 @@ func _cancel_owner(clear_hover: bool = false) -> bool:
 			if clear_hover or not player.extra_ui_renderer.captured_music_sel().is_empty():
 				return clear_music_pointer()
 		AppState.ALBUM_MENU:
-			player.extra_ui_renderer.cancel_extra_presses()
+			var renderer := player.extra_ui_renderer
+			var dirty := renderer.album_has_capture()
+			if dirty or clear_hover:
+				renderer.cancel_extra_presses()
+				dirty = renderer.clear_album_button_hover() or dirty
 			if clear_hover and player.album_hovered_slot >= 0:
 				player.album_hovered_slot = -1
-				return true
+				dirty = true
+			return dirty
 		AppState.MAP_SELECT:
 			if player._map_pressed >= 0:
 				player.extra_ui_renderer.cancel_map_press()
@@ -107,16 +112,24 @@ func _map_button(pos: Vector2i, pressed: bool) -> String:
 func _album_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 	var renderer := player.extra_ui_renderer
 	if mb.button_index == MOUSE_BUTTON_LEFT and not mb.pressed:
+		if not renderer.album_has_capture():
+			return
 		var action := renderer.release_album(pos, player.album_page)
-		if player.album_viewing_cg < 0 and action.type in ["page", "exit"]:
-			commands.album(action)
+		renderer.set_album_button_hover(pos)
+		if action.type == "exit" or (action.type == "page" and int(action.page) != player.album_page):
+			commands.album(action) # Action owns presentation.
+		else:
+			player._render_current_state()
 		return
 	if not mb.pressed or renderer.album_has_capture():
 		return
 	if player.album_viewing_cg < 0 and mb.button_index == MOUSE_BUTTON_LEFT:
+		var hover_changed := renderer.set_album_button_hover(pos)
 		var hit := renderer.press_album(pos, player.album_page)
-		if hit.type == "thumb":
-			commands.album(hit) # OnMouseDown, unlike Page/Exit.
+		if hit.type == "thumb" and not commands.album(hit).is_empty():
+			return # OnMouseDown, unlike Page/Exit.
+		if hover_changed or renderer.album_has_capture():
+			player._render_current_state()
 		return
 	handle_logical_click(pos, mb.button_index)
 
@@ -329,6 +342,14 @@ func _keycode_to_musicu_char(ke: InputEventKey) -> String:
 	return ""
 
 
+func framebuffer_resized() -> void:
+	# A stationary pointer may now map to another logical pixel. Drop its
+	# transient Album button focus, not a real press's release ownership.
+	if player.app_state == AppState.ALBUM_MENU and player.album_viewing_cg < 0 \
+			and player.extra_ui_renderer.clear_album_button_hover():
+		player._render_current_state()
+
+
 func window_event(what: int) -> void:
 	match what:
 		Node.NOTIFICATION_WM_WINDOW_FOCUS_IN:
@@ -467,10 +488,11 @@ func _config_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 		var hit := layout.press(pos)
 		if not layout.has_capture():
 			return
-		player.cfg_hovered_id = _config_hover(hit)
 		if hit.type == "slider_set":
+			player.cfg_hovered_id = hit.id
 			commands.config(hit)
 		else:
+			player.cfg_hovered_id = _config_hover(hit)
 			player._render_current_state()
 		return
 	if not layout.has_capture():
@@ -488,7 +510,8 @@ func _config_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 
 
 static func _config_hover(hit: Dictionary) -> String:
-	return String(hit.get("hover", hit.get("id", "")))
+	# A track handles pointer drags but has no idle focus appearance.
+	return "" if hit.get("type") == "slider_set" else String(hit.get("hover", hit.get("id", "")))
 
 
 func _update_config_slider_drag(sid: String, pos: Vector2i) -> void:
@@ -603,14 +626,17 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 			if _set_song_select_hover(player.extra_ui_renderer.hit_test_song_select(logical_pos)):
 				player._render_current_state()
 	elif player.app_state == AppState.ALBUM_MENU and player.album_viewing_cg < 0 and not player.extra_ui_renderer.album_has_capture():
-		var ah := player.extra_ui_renderer.hit_test_album(logical_pos, player.album_page)
+		if player.is_inside_tree() and (not _focused or not player.is_visible_in_tree()):
+			return
+		var renderer := player.extra_ui_renderer
+		var dirty := renderer.set_album_button_hover(logical_pos)
+		var ah := renderer.hit_test_album(logical_pos, player.album_page)
 		# 452FF4 has no unlock test or matching MouseLeave. Only the
 		# preview action (453214) checks the number of eligible variants.
-		if ah.get("enter", "") != "ThumbNailMouseEnter":
-			return
-		var hs := int(ah["slot"])
-		if hs != player.album_hovered_slot:
-			player.album_hovered_slot = hs
+		if ah.get("enter", "") == "ThumbNailMouseEnter" and player.album_hovered_slot != int(ah.slot):
+			player.album_hovered_slot = int(ah.slot)
+			dirty = true
+		if dirty:
 			player._render_current_state()
 	elif player.app_state == AppState.MUSIC_MODE:
 		if not player.extra_ui_renderer.captured_music_sel().is_empty() or not _focused or not player.is_visible_in_tree():
