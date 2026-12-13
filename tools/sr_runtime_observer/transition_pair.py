@@ -61,7 +61,7 @@ class Profile:
             "kind", "identity", "evidence", "builds", "size", "gap_ms", "regions",
             "phase_regions", "interior_required", "source", "destination", "transients",
         }
-        need(type(doc) is dict and required <= set(doc) <= required | {"mode", "spatial", "order", "binding"}
+        need(type(doc) is dict and required <= set(doc) <= required | {"mode", "spatial", "order", "binding", "sample_schedule_ms"}
              and doc["kind"] == "sr-transition-profile-v1", "invalid_profile")
         self.identity = doc["identity"]
         need(type(self.identity) is dict and set(self.identity) == set(KEYS)
@@ -120,9 +120,27 @@ class Profile:
                  and set(self.binding["source_assets"]) == {"original", "port"}
                  and all(hexid(v, (64,)) for v in self.binding["source_assets"].values()),
                  "invalid_route_binding")
+        self.schedule = self.sampling_schedule(doc["sample_schedule_ms"]) if "sample_schedule_ms" in doc else None
         self.requires_interior = doc["interior_required"]
         need(type(self.requires_interior) is bool and (self.requires_interior or not self.checks),
              "invalid_interior_contract")
+
+    def sampling_schedule(self, doc):
+        # A predetermined plan for generated test inputs, not live attestation.
+        need(self.evidence == "synthetic" and type(doc) is dict
+             and set(doc) == {"original", "port"}, "invalid_synthetic_sample_schedule")
+        result = {}
+        for role, intervals in doc.items():
+            need(type(intervals) is list and 4 <= len(intervals) <= LIMIT, "invalid_synthetic_sample_schedule")
+            previous = -10001
+            for interval in intervals:
+                need(type(interval) is list and len(interval) == 2 and all(map(milliseconds, interval)),
+                     "invalid_synthetic_sample_schedule")
+                start, stop = interval
+                need(previous <= start < stop and stop - start <= self.gap, "invalid_synthetic_sample_schedule")
+                previous = stop
+            result[role] = {tuple(i) for i in intervals}
+        return result
 
     def rules(self, items):
         need(type(items) is list and 1 <= len(items) <= 8, "invalid_roi_rules")
@@ -292,7 +310,16 @@ def run(doc, profile, role, reader):
     interior = [s for s in after if s.phase == "INTERIOR"]
     if profile.mode == "transition" and profile.requires_interior:
         need(len({s.visual for s in interior}) >= 2, "insufficient_interior_evidence")
+    coverage = {"status": "UNDECLARED", "observed": len(shots)}
+    if profile.schedule is not None:
+        expected = profile.schedule[role]
+        actual = {(s.start, s.stop) for s in shots}
+        missing, unexpected = sorted(expected - actual), sorted(actual - expected)
+        coverage = {"status": "INCOMPLETE" if missing or unexpected else "COMPLETE",
+                    "expected": len(expected), "observed": len(actual),
+                    "missing_intervals_ms": missing, "unexpected_intervals_ms": unexpected}
     return {"run_id": doc["run_id"], "interior": interior, "possible_hole_ms": possible_hole,
+            "sampling_schedule": coverage,
             "samples": relevant, "interior_samples": len(interior),
             "observed_until_ms": relevant[-1].stop,
             "destination_start_interval_ms": [relevant[-3].start, after[first].stop]}
@@ -310,38 +337,73 @@ def feature_spans(info, name):
         start = i
         while i + 1 < len(shots) - 1 and shots[i + 1].phase == "INTERIOR" and name in shots[i + 1].hits:
             i += 1
+        # Positive captures can straddle a dropped/unknown presentation.
+        # Keep the uncertainty local to this candidate run of the feature.
+        local_hole = max((b.stop - a.start for a, b in zip(
+            shots[start:i], shots[start + 1:i + 1])), default=0)
         intervals.append((max(0, shots[i].start - shots[start].stop),
                           shots[i + 1].stop - shots[start - 1].start,
-                          (shots[start - 1].start, shots[start].stop)))
+                          (shots[start - 1].start, shots[start].stop),
+                          local_hole))
         i += 1
     return intervals
 
 
 def check_span(name, native, port, excursion):
     reference, candidate = feature_spans(native, name), feature_spans(port, name)
-    span = max((low for low, _, _ in reference), default=0)
-    low = max((lo for lo, _, _ in candidate), default=0)
-    high = max([port["possible_hole_ms"], *(hi for _, hi, _ in candidate)])
+    reference_sample_span = max((lo for lo, _, _, _ in reference), default=0)
+    candidate_sample_span = max((lo for lo, _, _, _ in candidate), default=0)
+    ref_support = [(i, q) for i, q in enumerate(reference) if 0 < q[3] < q[0]]
+    ref_choice = max(ref_support, key=lambda item: item[1][0], default=None)
+    span = ref_choice[1][0] if ref_choice else 0
+    port_support = [(i, q) for i, q in enumerate(candidate) if span and q[0] >= span and 0 < q[3] < span]
+    port_choice = max(port_support, key=lambda item: item[1][0], default=None)
+    low = port_choice[1][0] if port_choice else 0
+    high = max([port["possible_hole_ms"], *(hi for _, hi, _, _ in candidate)])
+    onset = "UNOBSERVED" if not reference or not candidate else "UNRESOLVED_EPISODE"
+    supported_episodes = None
+    supported_onset = "UNRESOLVED_EPISODE"
+    if ref_choice and port_choice:
+        ai, (_, _, (a0, a1), _) = ref_choice
+        bi, (_, _, (b0, b1), _) = port_choice
+        supported_episodes = {"original": ai + 1, "port": bi + 1}
+        supported_onset = ("PORT_LATER" if a1 < b0 else "PORT_EARLIER" if b1 < a0 else "OVERLAPPING_BOUNDS")
+        # Do not use an earlier sparse episode to date a later supported one.
+        if ai == bi == 0:
+            onset = supported_onset
     describe = {"presence": "OBSERVED_IN_BOTH" if reference and candidate else
                 "ORIGINAL_ONLY_SAMPLE" if reference else "NOT_BOUND",
+                "span_kind": "POSITIVE_SAMPLE_BRACKET",
                 "original_min_span_ms": span, "port_min_span_ms": low,
-                "port_max_sampled_or_hidden_span_ms": high}
-    if span <= 0:
+                "original_positive_bracket_ms": reference_sample_span,
+                "port_positive_bracket_ms": candidate_sample_span,
+                "port_max_sampled_or_hidden_span_ms": high,
+                "first_sampled_onset": onset, "supporting_sampled_episodes": supported_episodes,
+                "supporting_sampled_onset": supported_onset,
+                "onset_time_basis": "RELATIVE_TO_COMMAND_BRACKET_START",
+                "continuity_credit": "NONE", "timing_credit": "NONE"}
+    if reference_sample_span <= 0:
         return dict(describe, status="ENVIRONMENT_BLOCKED", reason="original_feature_not_bound")
-    if low >= span:
+    if span <= 0:
+        reason = ("too_sparse_for_original_feature" if not candidate and high >= reference_sample_span
+                  else "original_feature_capture_gap")
+        return dict(describe, status="ENVIRONMENT_BLOCKED", reason=reason)
+    if port_choice:
         return dict(describe, status="OBSERVED_IN_BOTH")
     if excursion and port["observed_until_ms"] < native["observed_until_ms"]:
         return dict(describe, status="ENVIRONMENT_BLOCKED", reason="port_excursion_exposure_too_short")
     if high < span:
         reason = "original_feature_not_sampled_on_port" if not candidate else "port_feature_only_flashed"
         return dict(describe, status="FAIL", reason=reason)
+    if candidate_sample_span >= span:
+        return dict(describe, status="ENVIRONMENT_BLOCKED", reason="port_feature_capture_gap")
     reason = "too_sparse_for_original_feature" if not candidate else "presence_only_span_unresolved"
     return dict(describe, status="ENVIRONMENT_BLOCKED", reason=reason)
 
 
 def onset_order(info, first, second):
     a, b = feature_spans(info, first), feature_spans(info, second)
-    if not a or not b or min(a[0][0], b[0][0]) <= 0:
+    if not a or not b or any(not 0 < spans[0][3] < spans[0][0] for spans in (a, b)):
         return "UNRESOLVED"
     (a0, a1), (b0, b1) = a[0][2], b[0][2]
     return "FORWARD" if a1 < b0 else "REVERSED" if b1 < a0 else "UNRESOLVED"
@@ -349,7 +411,9 @@ def onset_order(info, first, second):
 
 def result(status, **data):
     # V1 does not attest live capture; never trust a self-declared label for credits.
-    return dict(status=status, matrix="NOT_RUN", coverage_credit="NONE", provenance="UNATTESTED", **data)
+    return dict(status=status, verdict_basis="SAMPLED_EVIDENCE_ONLY", matrix="NOT_RUN",
+                coverage_credit="NONE", continuity_credit="NONE", timing_credit="NONE",
+                provenance="UNATTESTED", **data)
 
 
 def bind_route(profile, documents, bundle):
@@ -417,8 +481,12 @@ def compare(profile, original_doc, port_doc, original_reader, port_reader, *, ro
             status = ("ENVIRONMENT_BLOCKED" if a != "FORWARD" or b == "UNRESOLVED" else
                       "FAIL" if b == "REVERSED" else "OBSERVED_IN_BOTH")
             order.append(dict(first=first, second=second, status=status, original=a, port=b))
+        sample_gap = any(info["sampling_schedule"]["status"] == "INCOMPLETE" for info in (native, port))
+        if sample_gap:
+            for q in [*checks.values(), *order]:
+                q.update(status="ENVIRONMENT_BLOCKED", reason="declared_sample_schedule_incomplete")
         states = {q["status"] for q in [*checks.values(), *order]}
-        status = ("FAIL" if "FAIL" in states else "ENVIRONMENT_BLOCKED" if "ENVIRONMENT_BLOCKED" in states
+        status = ("FAIL" if "FAIL" in states else "ENVIRONMENT_BLOCKED" if sample_gap or "ENVIRONMENT_BLOCKED" in states
                   else "PASS")
         summary = {role: {k: value for k, value in info.items() if k not in ("interior", "run_id", "samples")}
                    for role, info in (("original", native), ("port", port))}

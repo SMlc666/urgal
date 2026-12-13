@@ -95,12 +95,31 @@ bracket. The classifier matches admissible phases in order per run, not frame
 index or total native duration. Routes with reversals or ambiguous landmarks
 need a more specific contract; they do not pass by dropping an interval.
 
+A caller may add `sample_schedule_ms` only in a synthetic profile. It maps
+both `original` and `port` to predetermined `[start_ms, stop_ms]` windows,
+pinned via the existing profile SHA-256 and compared with the manifests
+without inspecting their file numbering. Derive it from the fixture's plan,
+not the records that arrived. Missing or extra scheduled windows block the
+sampled verdict and remain distinct from a recorded negative pixel. The
+report preserves observed presence and describes schedule completeness
+per role. Unscheduled comparisons say `UNDECLARED`, not complete.
+
 A named feature requires repeated, consecutive reference samples.
 The output separates presence from sustained evidence. Lower spans use
 the first sampled stop to the last sampled start; upper spans include
 neighboring nonmatching/endpoint uncertainty and the largest possible
 hidden interval. A one-frame hit is presence only. Sustained evidence
-requires the measured port lower span to reach the reference lower span.
+requires bounded adjacency within both positive runs. On the reference,
+the local possible hole must be shorter than the positive bracket; on the
+port, both the bracket and its local holes must permit the same reference
+lower span. Dropping a middle capture may leave presence observed without
+supporting a sustained feature. First sampled onset intervals can indicate
+a disjoint earlier/later witness relative to command-bracket start, not
+that an event was missing or timing matched. Onset reporting for the
+supporting sampled episodes uses the same episodes as span reporting.
+If a preceding sparse episode is not the one supporting the span, the
+first-episode comparison is unresolved. Episodes are observed clusters,
+not proof corresponding original and port event identities.
 Where the port's
 longest possible witnessed or hidden span is shorter than an observed
 reference lower bound it can be reported as a sampled discrepancy;
@@ -115,7 +134,11 @@ are specifically not an alias claim and alone confer no parity. This guard
 cannot detect every fabricated producer or modified/masked copy.
 
 Exit 0 is advisory PASS, 1 is a sampled feature discrepancy after a valid
-native witness, 2 means evidence blocked. A feature observed in both is not
+reference witness, 2 means evidence blocked. Scripts must read
+`verdict_basis=SAMPLED_EVIDENCE_ONLY`. Both planned and legacy v1 results
+always state `continuity_credit=NONE` and `timing_credit=NONE`, including
+when the declared sampling schedule is complete. Neither completeness nor
+a positive bracket certifies presentation between sampled records. A feature observed in both is not
 full pixel/motion parity. No role reuses the other role's source artifacts.
 The acceptance matrix is always NOT_RUN by this standalone tool and its
 existing twelve rows are unaffected.
