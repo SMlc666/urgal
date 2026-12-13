@@ -15,7 +15,7 @@ socket or PID-lock remnants are errors and are not removed. Cleanup failures
 never replace the original comparison error or publish a success result.
 
 Before each single XTEST F8, the Win32 fixture must answer a fresh per-phase
-nonce via its own low-priority message-queue timer. The receipt identifies its
+nonce via a bounded poll on its own Win32 message loop, whether idle or busy. The receipt identifies its
 generation and four bits: completed EndPaint, GetFocus, GetActiveWindow and
 GetForegroundWindow match the fixture. The observer verifies the owned raw X
 window before focusing it and both before and after the three-second readiness
