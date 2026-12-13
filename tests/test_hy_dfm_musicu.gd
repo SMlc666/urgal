@@ -111,7 +111,52 @@ func _initialize() -> void:
 	_check(im.get_pixelv(origin + parent + units) == Color.BLACK, "Parent visibility suppresses score")
 	_check(not r.set_musicu_form({"class": "TMusicSelMenu", "children": form.children})
 		and r.tree.rect("SheetP").position == HyOriginalLayout.MUSIC_SHEET_POS, "Jukebox cannot bind as rhythm form")
+	_check_decoration(r, sr, mc)
 	fb.free()
 	if failures == 0:
 		print("[PASS] Hy TMusicUnit panel projection, atlas, dynamic visibility and OnDraw")
 	quit(1 if failures else 0)
+
+
+func _check_decoration(r: HyMusicuRenderer, sr: HySurfaceRenderer, mc: HyMusicuController) -> void:
+	var dst := sr.framebuffer.surface
+	var overlay := UrgalSurface.new(6, 2, Color.MAGENTA)
+	overlay.image.set_pixel(1, 0, Color8(255, 12, 255)) # within the original 5% tolerance
+	overlay.image.set_pixel(2, 0, Color8(255, 13, 255))
+	overlay.image.set_pixel(3, 0, Color(0, 1, 0, 0)) # non-key forces opaque
+	var form := {"class": "TMusicUnit", "children": [
+		_panel("MusicPanel", "", Vector2i.ZERO, Vector2i(640, 480)),
+		_panel("BGPanel", "MusicPanel", Vector2i.ZERO, Vector2i(6, 2), {"OnDraw": "BGPanelDraw"}),
+		_panel("FrameTop", "MusicPanel", Vector2i.ZERO, Vector2i(6, 2)),
+	]}
+	_check(r.set_musicu_form(form), "bind a keyed frame over a changing song")
+	sr._surface_cache["SR/SongFrameTop"] = overlay
+	var original := overlay.image.get_data()
+	for color in [Color.WHITE, Color.BLUE]:
+		r.song_bg_surface = UrgalSurface.new(6, 2, color)
+		r.render_musicu_frame(mc)
+		_check(dst.image.get_pixel(1, 0) == color and dst.image.get_pixel(2, 0) == Color8(255, 13, 255)
+			and dst.image.get_pixel(3, 0) == Color.GREEN, "key holes track the current song, not a cached frame")
+	_check(overlay.image.get_data() == original, "keying must not mutate a shared atlas")
+	overlay.image.set_pixel(3, 0, Color.RED)
+	r.render_musicu_frame(mc)
+	_check(dst.image.get_pixel(3, 0) == Color.RED, "in-place atlas edit invalidates keyed pixels")
+	sr._surface_cache["SR/SongFrameTop"] = UrgalSurface.new(6, 2, Color.CYAN)
+	r.render_musicu_frame(mc)
+	_check(dst.image.get_pixel(3, 0) == Color.CYAN, "same-sized replacement from another mount")
+	var old_mask: WeakRef = weakref(r.tree.node("FrameTop").state.blit.get_bound_arguments().back().mask)
+	r.render_musicu_frame(mc)
+	_check(old_mask.get_ref() != null, "unchanged source keeps the same prepared mask")
+	r.set_musicu_form(form)
+	_check(old_mask.get_ref() == null, "rebinding releases the old form's decoration mask")
+	var slot := HyMusicuRenderer.Binding.KeyedPanel.new()
+	var tile := Rect2i(0, 0, 6, 2)
+	for format in [Image.FORMAT_RGBA8, Image.FORMAT_RGB565]:
+		overlay.image.convert(format)
+		for key in [Color.MAGENTA, Color.GREEN]:
+			var reference := UrgalSurface.new(6, 2, Color.BLUE)
+			reference.blit_colorkey(overlay, tile, Vector2i.ZERO, key, 0.05)
+			dst.fill_rect(tile, Color.BLUE)
+			HyMusicuRenderer.Binding._keyed(overlay.image, tile, Vector2i.ZERO, sr, key, slot)
+			_check(dst.image.get_region(tile).get_data() == reference.image.get_data(),
+				"key/format changes match scalar blit")
