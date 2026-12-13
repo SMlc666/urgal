@@ -310,7 +310,8 @@ func _pointer_case(game: String) -> void:
 	check(p.app_state == p.AppState.ALBUM_MENU and p.album_page == 0, "Exit drag-out cancels")
 	_mouse(p, leave, true)
 	_mouse(p, leave, false)
-	check(p.app_state == p.AppState.TITLE, "Exit commits on same release")
+	check(preload("res://tests/kogado_hy/isolated_player.gd").finish_title_return(p),
+		"Exit commits on same release and finishes any authored return")
 	p.free()
 
 

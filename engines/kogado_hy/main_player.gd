@@ -10,7 +10,7 @@ enum AppState {
 	OPENING, TITLE, AVG, MUSICU,
 	SAVE_MENU, LOAD_MENU, CONFIG_MENU, BACKLOG,
 	MAP_SELECT, SONG_SELECT, ALBUM_MENU, MUSIC_MODE,
-	ENDING, MAP_EXIT, AVG_EXIT, TITLE_ENTRY,
+	ENDING, MAP_EXIT, AVG_EXIT, TITLE_ENTRY, TITLE_RETURN,
 }
 
 var framebuffer: UrgalFramebuffer = null
@@ -33,11 +33,14 @@ var _actions := preload("res://engines/kogado_hy/hy_form_actions.gd").new(self)
 var _forms := preload("res://engines/kogado_hy/hy_form_input.gd").new(self, _actions)
 
 var _entry := preload("res://engines/kogado_hy/hy_title_entry.gd").new()
+var _title_return := preload("res://engines/kogado_hy/hy_title_return.gd").new()
 var app_state: int = AppState.TITLE:
 	set(value):
 		if app_state != value:
 			if app_state == AppState.TITLE_ENTRY:
 				_entry.clear()
+			elif app_state == AppState.TITLE_RETURN:
+				_title_return.clear()
 			_avg_modal_base = null
 			_presented_avg = {}
 			_forms.leave_screen(value != AppState.LOAD_MENU)
@@ -410,6 +413,23 @@ func _finish_media(kind: SR01ScriptVM.Media) -> void:
 
 
 func enter_title() -> void:
+	_prepare_title_state(AppState.TITLE)
+	_title_presented = surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
+
+
+func submit_title_return() -> void:
+	if app_state not in [AppState.ALBUM_MENU, AppState.AVG]:
+		return
+	if not _title_return.submit(self):
+		enter_title()
+
+
+func _complete_title_return(presented: bool) -> void:
+	app_state = AppState.TITLE
+	_title_presented = presented or surface_renderer.render_title_screen()
+
+
+func _prepare_title_state(next_state: AppState) -> void:
 	_media_owner_id = 0
 	stop_opening_mpeg()
 	if system_data.dirty and engine.codec != null:
@@ -417,7 +437,8 @@ func enter_title() -> void:
 	_map_menu_owner_id = 0
 	_map_owner_id = 0
 	_map_save_dialog_owner_id = 0
-	app_state = AppState.TITLE
+	_title_presented = false
+	app_state = next_state
 	title_modal = ""
 	title_hovered = ""
 	surface_renderer.cancel_title_press()
@@ -425,7 +446,6 @@ func enter_title() -> void:
 	avg_menu_open = false
 	_cancel_music_request()
 	audio_mgr.stop_all()
-	_title_presented = surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
 
 
 # Only UI submissions own a presentation. Programmatic starts and restored
@@ -840,6 +860,9 @@ func _process(delta: float) -> void:
 	if app_state == AppState.TITLE_ENTRY:
 		_entry.tick(self, delta)
 		return
+	if app_state == AppState.TITLE_RETURN:
+		_title_return.tick(self, delta)
+		return
 	if _menu_owns_input():
 		_actions.tick_menu_win(delta)
 		return
@@ -1175,6 +1198,8 @@ func _paint_modal_backdrop() -> void:
 func _render_current_state() -> void:
 	if app_state == AppState.TITLE_ENTRY:
 		_entry.paint(self)
+	elif app_state == AppState.TITLE_RETURN:
+		_title_return.paint(self)
 	elif app_state == AppState.TITLE:
 		surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
 	elif app_state == AppState.AVG_EXIT:

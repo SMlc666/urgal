@@ -229,11 +229,10 @@ func cancel_map_exit_press() -> void:
 		_map_exit.tree.cancel_press()
 
 
-func _blit_title_alpha(art: Image, src: Rect2i, pos: Vector2i) -> void:
+func _blit_title_alpha(art: Image, src: Rect2i, pos: Vector2i, target: Image) -> void:
 	# THyRGBPanel.Draw -> HyAlphaMask -> RGBAlphaOutChannel32 (004C5554).
 	# The scalar path rounds alpha up to seven bits, then arithmetic-shifts
 	# a signed product. Use it for Hy panels, not the shared surface.
-	var target := framebuffer.surface.image
 	var clip := Rect2i(pos, src.size).intersection(Rect2i(Vector2i.ZERO, target.get_size()))
 	if not clip.has_area():
 		return
@@ -280,15 +279,19 @@ func _draw_title_cursor() -> void:
 	# belongs to Internet Ranking, not a pressed title button.
 	var size := Vector2i(32, 32).min(Vector2i(WIDTH, HEIGHT) - _title_cursor_pos)
 	_title_under_cursor = framebuffer.surface.image.get_region(Rect2i(_title_cursor_pos, size))
-	_blit_title_alpha(art.image, Rect2i(Vector2i.ZERO, size), _title_cursor_pos)
+	_blit_title_alpha(art.image, Rect2i(Vector2i.ZERO, size), _title_cursor_pos, framebuffer.surface.image)
 
 
 # Compose without uploading a cursor or a transient intermediate title.
 func paint_title_base(hovered_id: String = "", pressed_id: String = "") -> bool:
 	if framebuffer == null or framebuffer.surface == null:
 		return false
-	clear()
-	return _title_layer("").draw(framebuffer.surface, load_surface, hovered_id, pressed_id)
+	return paint_title_base_into(framebuffer.surface, hovered_id, pressed_id)
+
+
+func paint_title_base_into(dst: UrgalSurface, hovered_id: String = "", pressed_id: String = "") -> bool:
+	dst.fill_rect(Rect2i(0, 0, WIDTH, HEIGHT), Color.BLACK)
+	return _title_layer("").draw(dst, load_surface, hovered_id, pressed_id)
 
 
 func render_title_screen(hovered_id: String = "", pressed_id: String = "", modal: String = "") -> bool:

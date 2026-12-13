@@ -135,6 +135,8 @@ func _album_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 
 
 func route(event: InputEvent) -> void:
+	if player.app_state == AppState.TITLE_RETURN:
+		return # A transition cannot transfer an early press to Title.
 	if event is InputEventKey and event.pressed and not event.echo:
 		var ke := event as InputEventKey
 		if ke.keycode == KEY_F12:
