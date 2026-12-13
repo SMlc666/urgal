@@ -450,11 +450,18 @@ func _drive(p: KogadoHyMainPlayer, after_load: bool) -> void:
 	if after_load:
 		_click(p, PIN)
 		check(not vm.waiting_map, "actual restored tag 9 gesture accepted")
+	var skipped_movie := false
 	for _i in range(15000):
 		if not next_scene.is_empty():
 			if p.engine.load_scene(next_scene.pop_front()).is_empty():
 				break
+		if vm.waiting_media != SR01ScriptVM.Media.NONE:
+			if after_load or skipped_movie or not Isolation.skip_a01_movie(p):
+				check(false, "unexpected movie or failed a01 skip")
+				return
+			skipped_movie = true
 		if vm.waiting_map:
+			check(skipped_movie == (not after_load), "only the pre-save route crosses the a01 movie")
 			check(p.app_state == p.AppState.MAP_SELECT and vm.script_id == (9 if after_load else 8)
 				and vm.pc == (530 if after_load else 1534)
 				and vm.effective_map_mask() == (296 if after_load else 808), "original map route PC and mask")

@@ -213,6 +213,11 @@ func _live_scene_change(game: String) -> void:
 	p.engine.vm.dialogue_emitted.connect(func(sp: String, txt: String):
 		observed.append(("" if sp.is_empty() else "【%s】" % sp) + txt.replace("\n", " ")))
 	p.engine.vm.run_steps(30000, true)
+	if not Isolation.skip_a01_movie(p):
+		_check(false, "a01 movie blocks until a single click resumes the hosted VM")
+		p.free()
+		return
+	p.engine.vm.run_steps(30000, true)
 	_check(p.avg_current_script == "scr0002" and observed.size() == 227 and p.engine.vm.dialogue_log.is_empty(),
 		"a01 authored jump ends at the start of scr0002")
 	_check(p._backlog_count() == observed.size() and p.engine.vm.session_history == observed,

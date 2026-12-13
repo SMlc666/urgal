@@ -1,5 +1,7 @@
 extends SceneTree
 
+const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
+
 var _failures := 0
 
 
@@ -75,6 +77,7 @@ func _verify_route(e: UrgalKogadoHyEngine) -> void:
 	var supplied_rhythm := false
 	var chose_first_map := false
 	vm.scene_requested.connect(func(target: String) -> void: next_scene.append(target))
+	var advanced_movie := false
 	for _i in range(15000):
 		if not next_scene.is_empty():
 			var target: String = next_scene.pop_front()
@@ -82,6 +85,12 @@ func _verify_route(e: UrgalKogadoHyEngine) -> void:
 				_expect(false, "load authored successor %s" % target)
 				return
 			visits.append(vm.current_scene_alias)
+		if vm.waiting_media != SR01ScriptVM.Media.NONE:
+			if advanced_movie or not Isolation.advance_unhosted_a01_movie(vm):
+				_expect(false, "unexpected or repeated opening movie")
+				return
+			advanced_movie = true
+			continue
 		if vm.waiting_map:
 			if chose_first_map:
 				_expect(visits == ["a01", "a02", "at01_1", "a03", "al01_2", "a04"]
@@ -97,7 +106,7 @@ func _verify_route(e: UrgalKogadoHyEngine) -> void:
 			continue
 		if vm.waiting_rhythm:
 			var code := String(e.profile.decode_rhythm_trigger(vm.pending_song_id).get("song_code", ""))
-			if supplied_rhythm or code != "SR17" or not e.load_song(code):
+			if not advanced_movie or supplied_rhythm or code != "SR17" or not e.load_song(code):
 				_expect(false, "first measured chart is SR17")
 				return
 			var summary := e.musicu.simulate_perfect_autoplay()
