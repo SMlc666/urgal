@@ -72,10 +72,12 @@ func click(p: KogadoHyMainPlayer, pos: Vector2i, down: bool, canceled: bool = fa
 	e.button_index = MOUSE_BUTTON_LEFT
 	e.pressed = down
 	e.canceled = canceled
-	p._input(e)
+	check(p.framebuffer.screen_to_logical(e.position) == pos, "Window click must land in authored logical dimensions")
+	p.get_viewport().push_input(e, true)
 
 
 func _forms() -> void:
+	root.size = Vector2i(970, 739)
 	var p := KogadoHyMainPlayer.new()
 	var spy := SpyAudio.new()
 	p.audio_mgr.free()
@@ -84,6 +86,11 @@ func _forms() -> void:
 		check(false, "isolated host")
 		p.free()
 		return
+	await process_frame
+	await process_frame
+	p.framebuffer.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	p.framebuffer.position = Vector2(23, 19)
+	p.framebuffer.size = Vector2(901, 687)
 	p.engine.profile = SrTitleProfile.new()
 	p.config_state.se_vol = 37
 	var form := HyDfmLoader.parse_tpf0_bytes(TitleFixture.form_bytes())
@@ -215,7 +222,7 @@ func _audio_boundary() -> void:
 
 
 func _run() -> void:
-	_forms()
+	await _forms()
 	_audio_boundary()
 	if failures == 0:
 		print("[PASS] Hy authored system UI sound timing and separate named channel")
