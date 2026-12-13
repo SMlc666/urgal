@@ -259,11 +259,6 @@ const SSEL_BTN_BACK_RECT := Rect2i(83, 384, 100, 27)
 const SSEL_BTN_NEXT_RECT := Rect2i(456, 384, 100, 27)
 const SSEL_BTN_PLAY_RECT := Rect2i(271, 432, 100, 27)
 const SSEL_BTN_EXIT_RECT := Rect2i(564, 450, 60, 14)
-const SONG_CODES: PackedStringArray = [
-	"SR01", "SR02", "SR03", "SR04", "SR05", "SR06", "SR07", "SR08", "SR09",
-	"SR10", "SR12", "SR13", "SR14", "SR15", "SR16", "SR17", "SR18",
-]
-
 # --- TAlbumMenu (0x1F15B0): 2-Page 5x4 Event CG Gallery ---
 # 4528E4 hides PageBtn3 (+0xB8); 452D28 selects only PageBtn1 and PageBtn2.
 const ALBUM_PAGE_RECTS: Array = [

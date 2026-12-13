@@ -275,12 +275,11 @@ func _load_song_card(game_dir: String, codec: Object, song_code: String) -> void
 	_song_info_cache[song_code] = UrgalSurface.from_bytes(d_raw) if not d_raw.is_empty() else null
 
 
-func render_song_select(game_dir: String, codec: Object, song_index: int, hovered_id: String = "", anim_tick: int = 0, pressed_id: String = "") -> bool:
+func render_song_select(game_dir: String, codec: Object, code: String, hovered_id: String = "", anim_tick: int = 0, pressed_id: String = "") -> bool:
 	if surface_renderer == null or surface_renderer.framebuffer == null:
 		return false
 	var dst := surface_renderer.framebuffer.surface
 	_backdrop(dst, Color(0.12, 0.16, 0.24))
-	var code := HyOriginalLayout.SONG_CODES[posmod(song_index, HyOriginalLayout.SONG_CODES.size())]
 	_load_song_card(game_dir, codec, code)
 	_song.set_state("PanelSongTitle", {"asset": "@songtitle"})
 	_song.set_state("PanelSongInfo", {"asset": "@songdata"})
@@ -316,6 +315,11 @@ func song_select_focus_frame(id: String, anim_tick: int) -> int:
 func _song_result(id: String) -> String:
 	var action: Variant = _song_actions.find_key(id)
 	return "" if action == null else String(action)
+
+
+# 449390 checks the corresponding button before keyboard dispatch.
+func song_action_enabled(action: String) -> bool:
+	return _song_actions.has(action) and _song.enabled(_song_actions[action])
 
 
 func hit_test_song_select(logical_pos: Vector2i) -> String:

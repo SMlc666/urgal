@@ -852,6 +852,9 @@ func _handle_key(keycode: int) -> void:
 		elif keycode == KEY_DOWN:
 			commands.backlog("down")
 	elif player.app_state == AppState.SONG_SELECT:
+		if keycode in [KEY_ESCAPE, KEY_LEFT, KEY_RIGHT, KEY_ENTER, KEY_SPACE] and not player.extra_ui_renderer.captured_song_select().is_empty():
+			clear_song_select_pointer()
+			player._render_current_state()
 		match keycode:
 			KEY_ESCAPE: commands.activate_song_select("exit")
 			KEY_LEFT: commands.activate_song_select("back")

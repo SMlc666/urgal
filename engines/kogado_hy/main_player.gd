@@ -117,6 +117,7 @@ var _map_owner_id := 0 # Writer: only a live MAP dispatch or validated port chec
 var _map_menu_owner_id := 0 # Presentation: may also be a validated bare native import.
 var _map_preview := HyExtraUiRenderer.MapPreview.new()
 var _map_tick_accum := 0.0
+var song_sel_codes := PackedStringArray()
 var song_sel_index: int = 0
 var song_sel_hovered: String = ""
 var album_page: int = 0
@@ -489,10 +490,26 @@ func open_map_select() -> void:
 	_render_current_state()
 
 
-func open_song_select() -> void:
+func selected_song_code() -> String:
+	return song_sel_codes[song_sel_index] if song_sel_index >= 0 and song_sel_index < song_sel_codes.size() else ""
+
+
+func free_play_songs() -> PackedStringArray:
+	if engine.profile == null:
+		return PackedStringArray()
+	return engine.profile.free_play_songs(engine.game_dir, system_data.unlocked_bgm)
+
+
+func open_song_select(resume_code := "") -> bool:
 	_forms.clear_song_select_pointer()
+	song_sel_codes = free_play_songs()
+	song_sel_index = maxi(0, song_sel_codes.find(resume_code))
+	if song_sel_codes.is_empty():
+		enter_title()
+		return false
 	app_state = AppState.SONG_SELECT
 	_render_current_state()
+	return true
 
 
 func open_album_menu() -> void:
@@ -669,7 +686,7 @@ func finish_musicu_session(aborted: bool = false) -> Dictionary:
 		_step_vm_until_pause(256)
 		_render_current_state()
 	else:
-		open_song_select()
+		open_song_select(musicu_song_code)
 	return summary
 
 
@@ -1004,7 +1021,7 @@ func _render_current_state() -> void:
 		elif avg_menu_open:
 			system_ui_renderer.render_menu_win()
 	elif app_state == AppState.SONG_SELECT:
-		extra_ui_renderer.render_song_select(engine.game_dir, engine.codec, song_sel_index,
+		extra_ui_renderer.render_song_select(engine.game_dir, engine.codec, selected_song_code(),
 			song_sel_hovered, _forms._song_select_ticks, extra_ui_renderer.captured_song_select())
 	elif app_state == AppState.ALBUM_MENU:
 		extra_ui_renderer.render_album(album_page, album_hovered_slot, album_viewing_cg, system_data.get_good_end_count(), system_data.get_bad_end_count(), avg_anim_tick, system_data.unlocked_cgs, album_viewing_variant)
@@ -1090,8 +1107,8 @@ func _on_vm_audio(cmd: String, args: Array) -> void:
 				var bgm_id := int(args[0])
 				var bgm_path := _bgm_path(bgm_id)
 				var looped := bool(args[1]) if args.size() > 1 else true
-				if audio_mgr.play_vm_bgm(bgm_path, looped, args.size() > 2 and bool(args[2])):
-					system_data.unlock_bgm(bgm_id)
+				# 4270B0 belongs to 0x90, not ordinary BGM playback.
+				audio_mgr.play_vm_bgm(bgm_path, looped, args.size() > 2 and bool(args[2]))
 		"BGM_STOP":
 			audio_mgr.stop_vm_bgm(not args.is_empty() and bool(args[0]))
 		"BGM_VOLUME", "VOICE_VOLUME", "SE_VOLUME", "ENV_VOLUME":
