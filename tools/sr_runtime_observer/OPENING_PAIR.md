@@ -45,3 +45,8 @@ right-margin luminance over 8% identifies shading. After compensating for it,
 row 1 must visibly travel before rows 1 and 9 match their final crops. The
 paired check flags different final shading ratios (>0.08); row timings are
 diagnostic only, not evidence that all rows moved identically.
+The report includes the last-before and first-after capture timestamps for
+both landmarks, exact mean luma error in the right margin, and the count
+and longest interval of observed image changes in the menu region during
+the slide. A capture interval can contain multiple presentations, so
+neither count nor longest interval measures dropped frames or refresh rate.

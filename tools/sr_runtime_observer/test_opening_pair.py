@@ -152,10 +152,18 @@ class Opening(unittest.TestCase):
             for i in range(9):
                 x, y = 190 + 10 * i, 100 + 32 * i
                 ImageDraw.Draw(end).rectangle((x, y, x + 179, y + 23), fill=190)
-            frames = [(25_000_000, dim), (65_000_000, partial), (450_000_000, end)]
+            frames = [(25_000_000, dim), (55_000_000, dim),
+                      (65_000_000, partial), (430_000_000, partial),
+                      (450_000_000, end), (520_000_000, end)]
             metrics = measure_escape(base, frames)
             self.assertEqual(metrics["first_row_ms"], 65)
             self.assertEqual(metrics["first_and_last_in_place_ms"], 450)
+            self.assertEqual(metrics["first_row_sample_bounds_ms"], [55, 65])
+            self.assertEqual(metrics["final_rows_sample_bounds_ms"], [430, 450])
+            self.assertEqual(metrics["observed_slide_changes"], 2)
+            self.assertEqual(metrics["observed_longest_change_gap_ms"], 385)
+            if ratio == 1:
+                self.assertEqual(metrics["background_mae"], 0)
             self.assertEqual(metrics["shade_ms"], None if ratio == 1 else 25)
             with self.assertRaisesRegex(ValueError, "missing_slide"):
                 measure_escape(base, [frames[0], frames[-1]])

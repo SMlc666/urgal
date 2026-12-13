@@ -49,6 +49,12 @@ def measure_escape(base, frames):
     # distinguishes an actual shade from a row arriving over a still scene.
     margin = (570, 80, 630, 390)
     first = shade = settled = None
+    before_first = before_settled = 0.0
+    previous_ms = 0.0
+    motion_samples = []
+    last_motion_signature = None
+    last_image = None
+    motion_band = (0, 100, 470, 380)
     end = frames[-1][1]
 
     def lum(im):
@@ -58,25 +64,39 @@ def measure_escape(base, frames):
         return ImageStat.Stat(ImageChops.difference(im.crop(box), ref.crop(box))).mean[0]
 
     require(lum(base) > 10, "flat_background")
-    seen = set()
     for ns, im in frames:
-        if id(im) in seen:
+        ms = round(ns / 1e6, 1)
+        if im is last_image:
+            previous_ms = ms
             continue
-        seen.add(id(im))
+        last_image = im
         ratio = lum(im) / lum(base)
         pred = base.point(lambda x: int(x * ratio))
-        ms = round(ns / 1e6, 1)
         if first is None and mae(im, pred, (0, 100, 370, 124)) > 3:
             first = ms
+            before_first = previous_ms
+        if first is not None and settled is None:
+            signature = im.crop(motion_band).tobytes()
+            if signature != last_motion_signature:
+                motion_samples.append(ms)
+                last_motion_signature = signature
         if shade is None and abs(ratio - 1) > .08:
             shade = ms
         if settled is None and all(mae(im, end, b) < 1 for b in
                                    [(190, 100, 370, 124), (270, 356, 450, 380)]) and \
                 mae(im, pred, (270, 356, 450, 380)) > 5:
             settled = ms
+            before_settled = previous_ms
+        previous_ms = ms
     require(first is not None and settled is not None and first < settled, "missing_slide")
+    changes = [round(b - a, 1) for a, b in zip(motion_samples, motion_samples[1:])]
     return dict(first_row_ms=first, shade_ms=shade, first_and_last_in_place_ms=settled,
-                background_ratio=round(lum(end) / lum(base), 4), samples=len(frames))
+                first_row_sample_bounds_ms=[before_first, first],
+                final_rows_sample_bounds_ms=[before_settled, settled],
+                observed_slide_changes=len(motion_samples),
+                observed_longest_change_gap_ms=max(changes, default=None),
+                background_ratio=round(lum(end) / lum(base), 4),
+                background_mae=round(mae(end, base, margin), 4), samples=len(frames))
 
 
 def inspect_escape(path, refs, run):
