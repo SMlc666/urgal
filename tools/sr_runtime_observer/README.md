@@ -57,3 +57,14 @@ See [VM profiles and save decoder](vm/README.md) for animation updates,
 loading, rhythm handoff and save-write/reload evidence. Test with and without
 debugging before interpreting timing. The full mix and gameplay cadence require
 additional independent captures. No native kind-4 save roundtrip is claimed.
+
+## Aligned evidence
+
+`python3 joined_trace.py /private/joined.json` checks a private capture of a
+single test run: pinned original and VM process, ordered Start/a01 evidence,
+and timestamped frame hashes and non-silent private mix blocks after the
+verified loader return. This is a consistency check of observations from a
+controlled launcher, not proof that an arbitrary JSON file came from Wine.
+The timestamps are observation times on the same host clock, not calibrated
+speaker or display time. A co-capture does not imply a first dialogue wait,
+a scored chart, or a successfully reloaded native slot.
