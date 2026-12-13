@@ -1,11 +1,15 @@
 extends SceneTree
 
 ## Slice B: SR01 gameplay and TMusicUnit bindings (not native pixel equivalence).
-## Verifies Title BtnFreePlay -> TSongSelectMenu -> BtnPlay -> SR01 live 235-note QWERTY gameplay,
+## Verifies Title BtnFreePlay -> TSongSelectMenu -> BtnPlay -> SR01 235-note deterministic judgment,
 ## exact 69,497 score, 0..59 groove gauge & Angel Lights, lyric sync, 640x480 pixel rendering,
 ## overdue MISS, and 0x7C AVG -> Musicu -> AVG result handback with ZERO fake Godot Control game UI.
 
 func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
 	var sr_dir := OS.get_environment("KOGADO_SR_DIR")
 	if sr_dir.is_empty():
 		sr_dir = OS.get_environment("URGAL_SR_DIR")
@@ -18,7 +22,7 @@ func _initialize() -> void:
 	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, player):
 		quit(1)
 		return
-	assert(player.boot_game(sr_dir) == OK, "Failed to boot Symphonic Rain")
+	assert(player.engine.is_booted or player.boot_game(sr_dir) == OK, "Failed to boot Symphonic Rain")
 	var rhythm := player.musicu_renderer
 	assert(rhythm.uses_authored_form, "Boot must bind TMusicUnit, not the fallback or TMusicSelMenu")
 	assert(rhythm.tree.order.size() == 57, "All 57 original rhythm panels belong to MusicPanel")
@@ -41,7 +45,7 @@ func _initialize() -> void:
 	assert(player.framebuffer.surface.get_width() == 640 and player.framebuffer.surface.get_height() == 480, "Expected 640x480 framebuffer")
 	print("[PASS] Title BtnFreePlay -> SongSelect -> MUSICU SR01 ('%s', 235 notes, 17 lyrics, %d keysounds)" % [player.engine.musicu.song_title, player.musicu_keysounds_loaded])
 
-	# 2. Play ALL 235 real SR01 notes via live QWERTY handle_musicu_key + verify lyric at 19.0s
+	# 2. Drive 235 SR01 notes at exact PCM positions via handle_musicu_key + verify lyric at 19.0s
 	var lyric_checked := false
 	for i in range(player.engine.musicu.notes.size()):
 		var n: Dictionary = player.engine.musicu.notes[i]
@@ -66,7 +70,7 @@ func _initialize() -> void:
 	assert(player.musicu_renderer.render_musicu_frame(player.engine.musicu, 12), "Final Musicu frame render failed")
 	player.engine.musicu.set_clock_pcm(player.engine.musicu.duration_pcm)
 	assert(player.engine.musicu.is_finished, "Expected song is_finished after reaching duration_pcm")
-	print("[PASS] Live 235-note SR01 playthrough: score=%d, gauge=%d/59, max_combo=%d, lyric='%s'" % [summary["score"], summary["gauge"], summary["max_combo"], "それぞれのかなしみがあって"])
+	print("[PASS] Deterministic 235-note SR01 judgments: score=%d, gauge=%d/59, max_combo=%d, lyric='%s'" % [summary["score"], summary["gauge"], summary["max_combo"], "それぞれのかなしみがあって"])
 
 	# 3. Verify overdue MISS detection (> WIN_BAD decreases gauge by 1)
 	assert(player.start_musicu_session("SR01", false), "Failed to restart SR01")
@@ -106,4 +110,6 @@ func _initialize() -> void:
 	print("[PASS] 0x7C AVG -> Musicu -> AVG handback verified (gauge=%d, score=%d)" % [vm.ret_reg, int(hb["score"])])
 
 	print("=== ALL SLICE B MUSICU VERIFICATION TESTS PASSED ===")
+	player.free()
+	await create_timer(0.6).timeout # Drain queued mixer releases.
 	quit(0)

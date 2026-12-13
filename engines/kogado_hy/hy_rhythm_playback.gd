@@ -1,0 +1,168 @@
+extends RefCounted
+
+## One transport owner for both story and Free Play. A loaded chart is not
+## playable until the corresponding non-looping stream has actually started.
+const State = KogadoHyMainPlayer.AppState
+const UNITS := HyMusicuController.AUDIO_UNITS_PER_SEC
+
+var host: KogadoHyMainPlayer
+var pending := false
+var error := ""
+var _request := 0
+var _generation := -1
+var _source: AudioStreamPlayer
+var _track: AudioStreamWAV
+var _eof := false
+var _stopped := false
+var _path := ""
+
+
+func _init(player: KogadoHyMainPlayer) -> void:
+	host = player
+
+
+func retire() -> void:
+	_request += 1
+	if is_instance_valid(_source) and _source.finished.is_connected(_finished):
+		_source.finished.disconnect(_finished)
+	if (pending or _source != null) and _generation == host.audio_mgr._async_generation:
+		host.audio_mgr.stop_bgm()
+	pending = false
+	error = ""
+	_source = null
+	_track = null
+	_eof = false
+	_stopped = false
+	_generation = -1
+
+
+func begin(code: String, story: bool) -> bool:
+	retire()
+	var audio := host.audio_mgr
+	audio.stop_bgm() # invalidate any in-flight decode and stop the previous scene's timebase
+	host.musicu_song_code = code
+	host.musicu_return_to_avg = story
+	host.musicu_anim_accum = 0.0
+	host.musicu_anim_tick = 0
+	host.musicu_keysounds_loaded = 0
+	host.app_state = State.MUSICU
+	if code.is_empty() or not host.engine.load_song(code):
+		_fail("Chart unavailable")
+		return false
+	var dir := host.engine.game_dir.path_join("Song").path_join(code)
+	host.musicu_renderer.load_song_visuals(dir.path_join("Song.pak"), host.engine.codec)
+	host.musicu_keysounds_loaded = audio.preload_keysounds_from_pak(dir.path_join("Key.pak"), 64)
+	_path = dir.path_join("song.adp")
+	pending = true
+	# Ready may run synchronously on a cache hit. Never overwrite its outcome.
+	if not audio.play_bgm_file_async(_path, false, _ready.bind(_request)) and pending:
+		_fail("Audio unavailable")
+	if pending:
+		_generation = audio._async_generation
+		draw_status()
+	return error.is_empty()
+
+
+func _ready(wav: AudioStreamWAV, request: int) -> void:
+	if request != _request or not pending or host.app_state != State.MUSICU:
+		return
+	var audio := host.audio_mgr
+	if wav == null or audio.last_bgm_path != _path or audio.bgm_player.stream != wav \
+			or not audio.bgm_player.playing or (_generation >= 0 and audio._async_generation != _generation):
+		_fail("Audio did not start")
+		return
+	pending = false
+	_generation = audio._async_generation
+	_source = audio.bgm_player
+	_track = wav
+	_source.finished.connect(_finished)
+	host.engine.musicu.start_session()
+	host.musicu_renderer.render_musicu_frame(host.engine.musicu, 0)
+
+
+func _finished() -> void:
+	if _owns_track() and not _source.playing:
+		_eof = true
+
+
+func _owns_track() -> bool:
+	return _source != null and _source == host.audio_mgr.bgm_player and _source.stream == _track \
+		and _generation == host.audio_mgr._async_generation
+
+
+func can_judge() -> bool:
+	return _owns_track() and not _source.stream_paused and (_source.playing or _eof)
+
+
+func _fail(reason: String) -> void:
+	retire()
+	error = reason
+	if host.engine.musicu != null:
+		host.engine.musicu.is_playing = false
+	draw_status()
+
+
+func draw_status() -> void:
+	var dst := host.framebuffer.surface
+	dst.fill_rect(Rect2i(56, 191, 528, 98), Color(0.06, 0.08, 0.16))
+	var msg := "Loading audio..."
+	if not error.is_empty():
+		var destination := "Title" if host.musicu_return_to_avg else "Free Play"
+		msg = "%s: %s\nEnter: Retry    Esc: %s" % [host.musicu_song_code, error, destination]
+	host.surface_renderer.font.draw_text_wrapped(dst, msg, Rect2i(80, 212, 480, 70))
+	host.framebuffer.present()
+
+
+func recover(retry: bool) -> void:
+	if error.is_empty() or host.app_state != State.MUSICU:
+		return
+	if retry:
+		begin(host.musicu_song_code, host.musicu_return_to_avg)
+	elif host.musicu_return_to_avg:
+		# No chart was completed. Do not invent a result or resume the VM.
+		host.musicu_return_to_avg = false
+		host.enter_title()
+	else:
+		host.open_song_select()
+
+
+func tick(delta: float) -> bool:
+	if pending:
+		if _generation != host.audio_mgr._async_generation:
+			_fail("Audio request interrupted")
+		return false
+	if not error.is_empty():
+		return false
+	if not _owns_track():
+		_fail("Audio replaced")
+		return false
+	if _source.stream_paused:
+		return false
+	var mc := host.engine.musicu
+	if _eof:
+		# Allow the authored post-roll to finish, but not silent gameplay
+		# when a truncated stream ended before its outstanding notes.
+		var end_pcm := roundi(_track.get_length() * UNITS)
+		for note in mc.notes:
+			if not note.judged and note.pcm_pos > end_pcm:
+				_fail("Audio ended early")
+				return false
+		mc.advance_clock(delta)
+	elif not _source.playing:
+		# The player may be stopped before its finished notification arrives.
+		# A stopped source must never turn into an implicit timer.
+		if _stopped:
+			_fail("Audio stopped")
+		_stopped = true
+		return false
+	elif host.config_state.timing_mode != 0:
+		mc.advance_clock(delta)
+	else:
+		var pos := _source.get_playback_position()
+		if pos > 0.0:
+			pos += AudioServer.get_time_since_last_mix()
+		var ahead := roundi(pos * UNITS) - mc.current_pcm_pos
+		if ahead > 0:
+			mc.advance_clock(float(ahead) / UNITS)
+	_stopped = false
+	return true
