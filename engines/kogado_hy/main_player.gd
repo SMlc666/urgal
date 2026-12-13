@@ -537,6 +537,7 @@ func _activate_scene(script_file: String, recovered_history := PackedStringArray
 	surface_renderer.reset_calendar()
 	surface_renderer.stage_actors.reset()
 	_last_committed_stage_state = {"bg_id": -2, "chars": [-1, -1, -1]}
+	surface_renderer.set_window_weather_stage(_last_committed_stage_state)
 	avg_dirty = true
 	_step_vm_until_pause(256)
 	_render_current_state()
@@ -1069,6 +1070,9 @@ func _process(delta: float) -> void:
 		avg_rain_time += delta
 		avg_dirty = true
 
+	if surface_renderer.advance_window_weather(delta, config_state.effect_mode != 0):
+		avg_dirty = true
+
 	if surface_renderer.tick_time_separator(delta):
 		avg_dirty = true
 
@@ -1295,6 +1299,7 @@ func build_avg_render_state() -> Dictionary:
 	if state.bg_id == _last_committed_stage_state.get("bg_id") and _last_committed_stage_state.has("stage_asset"):
 		state.stage_asset = _last_committed_stage_state.stage_asset
 		state.perspective_rain = _last_committed_stage_state.perspective_rain
+		state.masked_window_rain = _last_committed_stage_state.masked_window_rain
 	return state
 
 
@@ -1416,6 +1421,9 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 		var next_chars: Array = args[1]
 		var trans := int(args[2])
 		var variant := HySurfaceRenderer.stage_variant(next_bg, engine.vm.time_hour, engine.vm.place_id)
+		var old_stage := _last_committed_stage_state.duplicate()
+		if old_stage.get("masked_window_rain", false):
+			old_stage.rain_level = engine.vm.rain_level
 		var effect := engine.profile.stage_transition(trans) if engine.profile != null else HyStageTransition.legacy(trans)
 		var skip := _skip_unprotected()
 		# When the script already owns a skip, native Stage bypasses
@@ -1424,7 +1432,7 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 			effect = surface_renderer.stage_effect_for_presentation(effect)
 		if effect.ticks > 0 and not skip:
 			# Hold dispatch at the stage commit, before the next script operand.
-			surface_renderer.snapshot_stage_for_effect(_last_committed_stage_state, effect)
+			surface_renderer.snapshot_stage_for_effect(old_stage, effect)
 			avg_transition_duration = effect.ticks / 30.0
 			avg_transition_elapsed = 0.0
 			engine.vm.waiting_stage = true
@@ -1433,7 +1441,7 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 		elif trans >= 0 and (int(_last_committed_stage_state.get("bg_id", -2)) != next_bg
 				or _last_committed_stage_state.get("stage_asset", next_bg) != variant.stage_asset
 				or _last_committed_stage_state.get("chars", []) != next_chars):
-			surface_renderer.snapshot_stage_for_effect(_last_committed_stage_state, effect)
+			surface_renderer.snapshot_stage_for_effect(old_stage, effect)
 			avg_transition_elapsed = 0.0
 			avg_transition_duration = LEGACY_WIPE_DURATION
 		# Snapshot the outgoing actor's current overlays above, then bind the
@@ -1444,6 +1452,7 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 		surface_renderer.commit_stage_actors(next_chars, move_mode)
 		_last_committed_stage_state = {"bg_id": next_bg, "chars": next_chars.duplicate()}
 		_last_committed_stage_state.merge(variant)
+		surface_renderer.set_window_weather_stage(variant)
 		# 429F95..429FB6: only the 128 resolved CG slots affect SRSys.
 		var asset_id := int(variant.stage_asset)
 		if asset_id >= 500 and asset_id < 628 and system_data.unlock_cg(asset_id - 500):
@@ -2064,6 +2073,7 @@ func load_slot(slot_idx: int) -> bool:
 	surface_renderer.commit_stage_actors(vm.active_chars)
 	_last_committed_stage_state = {"bg_id": vm.active_bg, "chars": vm.active_chars.duplicate()}
 	_last_committed_stage_state.merge(HySurfaceRenderer.stage_variant(vm.active_bg, vm.time_hour, vm.place_id))
+	surface_renderer.set_window_weather_stage(_last_committed_stage_state)
 	avg_dirty = true
 	if vm.waiting_map:
 		# 435684: present state 11 directly; never re-run MAP or commit

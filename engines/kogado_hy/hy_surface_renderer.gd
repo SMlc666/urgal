@@ -34,6 +34,11 @@ var _last_bg_surface: UrgalSurface = null
 var _stage_base_source: Image = null
 var _stage_base_color: Image = null
 var stage_actors := StageActors.new()
+var _window_weather: HyRainEffect
+var _window_weather_asset := -1
+var _window_weather_source: Image
+var _window_weather_mask: Image
+var _window_weather_fraction := 0.0
 
 # Live stage transition state, resolved by the title profile.
 var _prev_stage_surface: UrgalSurface = null
@@ -487,11 +492,62 @@ func _paint_stage_base(target: UrgalSurface, bg: UrgalSurface) -> void:
 	_last_bg_surface = bg
 
 
-func _render_stage_to(target: UrgalSurface, state: Dictionary) -> void:
+func set_window_weather_stage(variant: Dictionary) -> void:
+	var asset := int(variant.get("stage_asset", -1)) if variant.get("masked_window_rain", false) else -1
+	if asset == _window_weather_asset:
+		return
+	_window_weather_asset = asset
+	_bind_window_weather_source(null)
+
+
+func _bind_window_weather_source(source: Image) -> void:
+	if _window_weather_source == source:
+		return
+	_window_weather_source = source
+	_window_weather_mask = null
+	_window_weather_fraction = 0.0
+	if source == null:
+		return
+	# Loaded images are immutable. Resolve eligibility once per source,
+	# including masks whose bytes are nonzero but add zero in Type 5.
+	var bounds := source.get_used_rect().intersection(Rect2i(0, 0, WIDTH, HEIGHT))
+	if not bounds.has_area():
+		return
+	var bytes := source.get_data()
+	var stride := source.get_width() * 4
+	for y in range(bounds.position.y, bounds.end.y):
+		var row := y * stride
+		for x in range(bounds.position.x, bounds.end.x):
+			if bytes[row + x * 4 + 3] >= 8:
+				_window_weather_mask = source
+				break
+		if _window_weather_mask != null:
+			break
+	if _window_weather_mask != null:
+		# 429F2D and 42A721 avoid reseeding while selector and art agree.
+		if _window_weather == null:
+			_window_weather = HyRainEffect.new(0, true)
+		else:
+			_window_weather.reset()
+
+
+func advance_window_weather(delta: float, simple: bool) -> bool:
+	# 42CA53 bypasses update in Simple mode, not the painted WeatherBack.
+	if _window_weather_mask == null or simple:
+		return false
+	_window_weather_fraction += maxf(0.0, delta) * 30.0
+	var ticks := floori(_window_weather_fraction + 0.000001)
+	_window_weather_fraction -= ticks
+	# 42C5C2 regenerates once for a delivered delta >= the remaining ticks.
+	return _window_weather.advance_ticks(ticks)
+
+
+func _render_stage_to(target: UrgalSurface, state: Dictionary, bind_weather: bool = false) -> void:
 	if target == null or not target.is_valid():
 		return
 	var bg_id: int = int(state.get("bg_id", -2))
 	var bg_entry: String = String(state.get("bg_entry", ""))
+	var stage_bg: UrgalSurface
 	if bg_entry != "":
 		var bg := load_surface("EvBG/" + bg_entry)
 		if bg != null:
@@ -501,13 +557,25 @@ func _render_stage_to(target: UrgalSurface, state: Dictionary) -> void:
 	elif bg_id == -3:
 		target.fill_rect(Rect2i(0, 0, WIDTH, HEIGHT), Color(1, 1, 1, 1))
 	elif bg_id >= 0:
-		var bg := _resolve_stage_surface(int(state.stage_asset)) if state.has("stage_asset") else _resolve_bg_surface(bg_id)
-		if bg != null:
-			_paint_stage_base(target, bg)
+		stage_bg = _resolve_stage_surface(int(state.stage_asset)) if state.has("stage_asset") else _resolve_bg_surface(bg_id)
+		if stage_bg != null:
+			_paint_stage_base(target, stage_bg)
 		else:
 			target.fill_rect(Rect2i(0, 0, WIDTH, HEIGHT), Color(0, 0, 0, 1))
 	else:
 		target.fill_rect(Rect2i(0, 0, WIDTH, HEIGHT), Color(0, 0, 0, 1))
+
+	# Only the actual running stage can change scheduler eligibility.
+	# Snapshots render the retained phase without invalidating it.
+	var weather_source: Image
+	if stage_bg != null and bool(state.get("masked_window_rain", false)) \
+			and int(state.get("stage_asset", -1)) == _window_weather_asset \
+			and _stage_base_source != _stage_base_color:
+		weather_source = _stage_base_source
+	if bind_weather:
+		_bind_window_weather_source(weather_source)
+	if weather_source != null and weather_source == _window_weather_mask:
+		_window_weather.render_masked_window(target, weather_source, int(state.get("rain_level", 0)))
 
 	# Background Rain Layer (exact script_engine.c FUN_0042d9d8 case 1: behind characters; skipped in Simple effect_mode=1)
 	var perspective := bool(state.get("perspective_rain", false))
@@ -576,7 +644,7 @@ func render_avg_frame(state: Dictionary, publish: bool = true) -> bool:
 	if is_transition_active():
 		if _next_stage_surface == null:
 			_next_stage_surface = UrgalSurface.new(WIDTH, HEIGHT, Color(0, 0, 0, 1))
-		_render_stage_to(_next_stage_surface, state)
+		_render_stage_to(_next_stage_surface, state, true)
 		if _stage_effect.paint == HyStageTransition.Paint.UNIFORM:
 			var weight := roundi(_transition_progress * 128.0)
 			framebuffer.surface.image.set_data(WIDTH, HEIGHT, false, Image.FORMAT_RGBA8,
@@ -603,7 +671,7 @@ func render_avg_frame(state: Dictionary, publish: bool = true) -> bool:
 					# without claiming the unchecked native operator.
 					framebuffer.surface.blit_alpha(_next_stage_surface, Rect2i(0, 0, WIDTH, HEIGHT), Vector2i.ZERO, prog_byte)
 	else:
-		_render_stage_to(framebuffer.surface, state)
+		_render_stage_to(framebuffer.surface, state, true)
 
 	# 2.5. Live Sreffect Rain Overlay (0x69 RAIN_LEVEL / 0x6A RAIN_ON)
 	if bool(state.get("rain_active", false)):
@@ -711,13 +779,17 @@ static func stage_asset_id(code: int) -> int:
 static func stage_variant(code: int, hour: int, place: int) -> Dictionary:
 	var asset := stage_asset_id(code)
 	var perspective := false
+	var masked_window := false
 	if asset >= 0 and asset < 500:
 		# 405524 period and 429EAA..429F27 bank selection.
 		var period := 2 if hour < 6 or hour >= 19 else 3 if hour < 10 else 1 if hour >= 17 else 0
 		asset = asset - asset % 10 + (4 if place in [1, 2, 3] else 0) + period
 		# 429EDB + 585A38: effect 6, background only. Not VM RAIN_ON.
-		perspective = place == 2 and int(code / 1000) == 2
-	return {"stage_asset": asset, "perspective_rain": perspective}
+		var bank := int(code / 1000)
+		perspective = place == 2 and bank == 2
+		# 429EE9..429EF9: packed bank 3 is a different effect (Type 7).
+		masked_window = place == 2 and bank in [0, 1]
+	return {"stage_asset": asset, "perspective_rain": perspective, "masked_window_rain": masked_window}
 
 
 func _resolve_stage_surface(asset: int) -> UrgalSurface:
