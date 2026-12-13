@@ -75,6 +75,7 @@ func _initialize() -> void:
 	renderer.render_avg_frame({"skip_mode": true, "anim_tick": 3, "skip_anim_tick": 6})
 	check(img.get_pixel(590, 434) == Color.BLUE and img.get_pixel(591, 434) == Color.BLACK
 		and img.get_pixel(590, 435) == Color.BLACK, "legacy 16x68 stem uses four blocks only")
+	_gestures(p)
 	var dir := OS.get_environment("URGAL_SR_DIR")
 	if not dir.is_empty():
 		_private(p, dir)
@@ -124,3 +125,74 @@ func _private(p: KogadoHyMainPlayer, dir: String) -> void:
 			var crop := p.framebuffer.surface.image.get_region(Rect2i(575, btn.y, 17, 18))
 			check(crop.get_data() == oracle.image.get_data(), "%s private frame %d and guard row" % [path, frame])
 	print("Compared private MesWin atlas crops with guard rows")
+	renderer.set_subwin_form(form)
+	p.surface_renderer = renderer
+	_gestures(p)
+
+
+func _button(p: KogadoHyMainPlayer, pos: Vector2i, down: bool, button := MOUSE_BUTTON_LEFT) -> void:
+	var event := InputEventMouseButton.new()
+	event.position = pos
+	event.button_index = button
+	event.pressed = down
+	p._input(event)
+
+
+func _gestures(p: KogadoHyMainPlayer) -> void:
+	var vm := SR01ScriptVM.new()
+	vm.message_visible = true
+	vm.message_buffer = "advance"
+	p.engine.vm = vm
+	p.avg_auto_mode = false
+	p.avg_skip_mode = false
+	p.avg_mes_visible = true
+	p.avg_visible_chars = 0
+	p.avg_menu_open = false
+	p.framebuffer.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	p.framebuffer.size = Vector2(640, 480)
+	var ui := p.surface_renderer
+	var auto := ui.subwin_rect("MesAuto").get_center()
+	var skip := ui.subwin_rect("MesSkip").get_center()
+	var hide := ui.subwin_rect("MesLook").get_center()
+	var text := ui.subwin_rect("MesText").get_center()
+	_button(p, auto, true)
+	check(not p.avg_auto_mode, "MesAuto waits for release")
+	_button(p, skip, false)
+	check(not p.avg_auto_mode and not p.avg_skip_mode, "sibling cannot take over capture")
+	_button(p, skip, true)
+	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT)
+	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
+	_button(p, skip, false)
+	check(not p.avg_skip_mode, "focus loss disarms MesSkip")
+	_button(p, auto, true)
+	_button(p, auto, false)
+	_button(p, auto, false)
+	check(p.avg_auto_mode and not p.avg_skip_mode, "paired release toggles Auto once")
+	_button(p, hide, true)
+	check(p.avg_mes_visible, "MesLook waits for release")
+	_button(p, hide, false)
+	check(not p.avg_mes_visible, "MesLook hides on matching release")
+	_button(p, text, true)
+	check(p.avg_mes_visible and p.avg_visible_chars == 0, "raw restore does not advance")
+	_button(p, text, false)
+	_button(p, text, true)
+	check(p.avg_visible_chars == vm.message_buffer.length(), "ordinary text advances on down")
+	_button(p, text, false)
+	_button(p, skip, true)
+	vm.waiting_click = true
+	vm.waiting_choice = true
+	vm.active_choices = PackedStringArray(["A", "B"])
+	p._render_current_state()
+	_button(p, skip, false)
+	check(not p.avg_skip_mode and vm.waiting_choice, "choice overlay cancels button")
+	var row := ui.subwin_rect("SelText")
+	row.size.y = HyOriginalLayout.SEL_ROW_INK_HEIGHT
+	_button(p, row.get_center(), true)
+	check(not vm.waiting_choice and vm.stack == [0], "SelText still answers on down")
+	_button(p, row.get_center(), false)
+	_button(p, auto, true)
+	_button(p, text, true, MOUSE_BUTTON_RIGHT)
+	check(p.avg_menu_open, "MenuWin takes input")
+	p.avg_menu_open = false
+	_button(p, auto, false)
+	check(p.avg_auto_mode, "MenuWin invalidates a pending click")

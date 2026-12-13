@@ -1,6 +1,6 @@
 extends SceneTree
 
-## Slice B Verification: 100% Original-Faithful Real-Time Musicu Rhythm Game (TMusicUnit).
+## Slice B: SR01 gameplay and TMusicUnit bindings (not native pixel equivalence).
 ## Verifies Title BtnFreePlay -> TSongSelectMenu -> BtnPlay -> SR01 live 235-note QWERTY gameplay,
 ## exact 69,497 score, 0..59 groove gauge & Angel Lights, lyric sync, 640x480 pixel rendering,
 ## overdue MISS, and 0x7C AVG -> Musicu -> AVG result handback with ZERO fake Godot Control game UI.
@@ -19,6 +19,11 @@ func _initialize() -> void:
 		quit(1)
 		return
 	assert(player.boot_game(sr_dir) == OK, "Failed to boot Symphonic Rain")
+	var rhythm := player.musicu_renderer
+	assert(rhythm.uses_authored_form, "Boot must bind TMusicUnit, not the fallback or TMusicSelMenu")
+	assert(rhythm.tree.order.size() == 57, "All 57 original rhythm panels belong to MusicPanel")
+	assert(rhythm.tree.rect("Curtain18").position.y == 288, "Initializer stacks the 19 curtain strips")
+	assert(rhythm.tree.rect("SheetP").size == Vector2i(486, 180), "AutoSize follows SongSheet, not the 188px designer height")
 
 	# 0. Verify ZERO self-implemented Godot Control game UI (only Framebuffer, Inspector, AudioMgr)
 	assert(player.get_child_count() == 3, "Expected exactly 3 host children")

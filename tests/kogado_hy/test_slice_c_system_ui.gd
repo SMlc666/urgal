@@ -1,5 +1,7 @@
 extends SceneTree
 
+const Points := preload("res://tests/kogado_hy/form_points.gd")
+
 ## Slice C Verification: 100% Original-Faithful SR.exe System Screens
 ## (MenuWin Menu01..09, TSaveMenu Save/Load, TConfigMenu CfgBack+CfgParts, TSubWinUnit Backlog)
 ## Rendered strictly on 640x480 UrgalFramebuffer with ZERO Godot Control game UI.
@@ -22,18 +24,19 @@ func _initialize() -> void:
 	# 0. Verify ZERO self-implemented Godot Control game UI
 	assert(player.get_child_count() == 3, "Expected exactly 3 host children (Framebuffer, Inspector, AudioMgr)")
 
-	# 1. Title -> BtnOption (Config @ 30,311) -> TConfigMenu live sliders, toggles, defaults & persistence
-	var r_cfg := player.handle_logical_click(Vector2i(80, 322), MOUSE_BUTTON_LEFT)
+	# 1. Title -> BtnOption -> TConfigMenu live sliders, toggles, defaults & persistence
+	var r_cfg := player.handle_logical_click(player.surface_renderer.title_rect("config").get_center(), MOUSE_BUTTON_LEFT)
 	assert(r_cfg == "open_config" and player.app_state == KogadoHyMainPlayer.AppState.CONFIG_MENU, "Expected CONFIG_MENU from Title BtnOption")
-	# Click BGM slider midpoint (~50%), RankHard pill (548, 222), WordOFF pill (548, 280)
-	var r_sl := player.handle_logical_click(Vector2i(205, 86), MOUSE_BUTTON_LEFT)
+	var config := player.system_ui_renderer.config_layout
+	assert(config.uses_authored_form, "Original TConfigMenu must not fall back")
+	var r_sl := player.handle_logical_click(config.rect("bgm_vol").get_center(), MOUSE_BUTTON_LEFT)
 	assert(r_sl == "cfg_slider_bgm_vol" and player.config_state.bgm_vol >= 45 and player.config_state.bgm_vol <= 55, "BGM slider mismatch: %d" % player.config_state.bgm_vol)
-	var r_rk := player.handle_logical_click(Vector2i(560, 232), MOUSE_BUTTON_LEFT)
+	var r_rk := player.handle_logical_click(config.rect("rank_hard").get_center(), MOUSE_BUTTON_LEFT)
 	assert(r_rk == "cfg_rank_hard" and player.config_state.rank == 2, "RankHard toggle failed")
-	var r_wd := player.handle_logical_click(Vector2i(560, 290), MOUSE_BUTTON_LEFT)
+	var r_wd := player.handle_logical_click(config.rect("word_off").get_center(), MOUSE_BUTTON_LEFT)
 	assert(r_wd == "cfg_word_off" and player.config_state.word_mode == 2, "WordOFF toggle failed")
-	# Exit Config (戻る @ 548, 430) -> persists SRConfig.json and returns to TITLE
-	var r_ex := player.handle_logical_click(Vector2i(580, 442), MOUSE_BUTTON_LEFT)
+	# Exit Config -> persists SRConfig.json and returns to TITLE
+	var r_ex := player.handle_logical_click(config.rect("cfg_exit").get_center(), MOUSE_BUTTON_LEFT)
 	assert(r_ex == "cfg_exit" and player.app_state == KogadoHyMainPlayer.AppState.TITLE, "Config exit failed")
 	# Verify persistence reload
 	var reloaded_cfg := HyConfigState.new()
@@ -58,7 +61,7 @@ func _initialize() -> void:
 	var transient_menu := player.system_ui_renderer.menu_win
 	assert(transient_menu.get_focus_ids() == PackedStringArray(["skip", "auto", "title", "exit"]))
 	assert(transient_menu.get_paint_rows()[3]["frame"] == 4)
-	assert(player.handle_logical_click(Vector2i(300, 206), MOUSE_BUTTON_LEFT).is_empty())
+	assert(player.handle_logical_click(Points.menu(player, "backlog"), MOUSE_BUTTON_LEFT).is_empty())
 	assert(player.handle_logical_click(Vector2i(320, 240), MOUSE_BUTTON_RIGHT) == "menu_close")
 	_wait_menu_ticks(player)
 	player._process(10.0)
@@ -72,22 +75,21 @@ func _initialize() -> void:
 	assert(player.handle_logical_click(Vector2i(195, 105), MOUSE_BUTTON_LEFT).is_empty(), "Opening must gate button input")
 	_wait_menu_ticks(player)
 	assert(menu.is_ready(), "13th open tick enters ready state")
-	if not player.engine.get_dfm_form("TSubWinUnit").is_empty():
-		assert(menu.uses_authored_form, "Use the original MenuWin DFM")
+	assert(menu.uses_authored_form, "Use the original MenuWin DFM")
 	assert(player.system_ui_renderer.hit_test_menu_win(Vector2i(195, 105)) == "hide", "Native first-row edge")
 	assert(player.system_ui_renderer.hit_test_menu_win(Vector2i(400, 118)).is_empty(), "Legacy-only point is not a hit")
 	assert(player.system_ui_renderer.hit_test_menu_win(Vector2i(449, 379)) == "exit", "Native last-row edge")
 	for row in menu.get_paint_rows():
 		var atlas := player.surface_renderer.load_surface(String(row["asset"]))
 		assert(atlas != null and atlas.get_width() == 180 and atlas.get_height() == 120, "Verify original five-frame atlas")
-	# Menu04: runtime row 3 at (220,196).
-	var r_bl := player.handle_logical_click(Vector2i(300, 206), MOUSE_BUTTON_LEFT)
+	var r_bl := player.handle_logical_click(Points.menu(player, "backlog"), MOUSE_BUTTON_LEFT)
 	assert(r_bl == "menu_backlog" and player.app_state == KogadoHyMainPlayer.AppState.AVG, "Menu04 queues BACKLOG")
 	_wait_menu_ticks(player)
 	assert(player.app_state == KogadoHyMainPlayer.AppState.BACKLOG, "Menu04 must dispatch BACKLOG after close")
-	# Click BacklogUp (584, 48) and BacklogDown (584, 408), then right-click close
-	assert(player.handle_logical_click(Vector2i(594, 58), MOUSE_BUTTON_LEFT) == "backlog_up", "BacklogUp failed")
-	assert(player.handle_logical_click(Vector2i(594, 418), MOUSE_BUTTON_LEFT) == "backlog_down", "BacklogDown failed")
+	var backlog := player.system_ui_renderer.backlog
+	assert(backlog.uses_authored_form, "Backlog must use the original NovelWin subtree")
+	assert(player.handle_logical_click(backlog.tree.rect("BacklogUp").get_center(), MOUSE_BUTTON_LEFT) == "backlog_up", "BacklogUp failed")
+	assert(player.handle_logical_click(backlog.tree.rect("BacklogDown").get_center(), MOUSE_BUTTON_LEFT) == "backlog_down", "BacklogDown failed")
 	assert(player.handle_logical_click(Vector2i(320, 240), MOUSE_BUTTON_RIGHT) == "backlog_close" and player.app_state == KogadoHyMainPlayer.AppState.AVG, "Backlog close failed")
 	print("[PASS] 2. MenuWin (Menu01..09) -> Backlog (NovelText + BacklogUp/Bar/Down/Pos) verified (%d entries)" % player.engine.vm.dialogue_log.size())
 
@@ -98,27 +100,25 @@ func _initialize() -> void:
 	player.engine.vm.time_minute = 45
 	assert(player.handle_logical_click(Vector2i(320, 240), MOUSE_BUTTON_RIGHT) == "menu_open", "MenuWin reopen failed")
 	_wait_menu_ticks(player)
-	assert(player.handle_logical_click(Vector2i(300, 234), MOUSE_BUTTON_LEFT) == "menu_save" and player.app_state == KogadoHyMainPlayer.AppState.AVG,
+	assert(player.handle_logical_click(Points.menu(player, "save"), MOUSE_BUTTON_LEFT) == "menu_save" and player.app_state == KogadoHyMainPlayer.AppState.AVG,
 		"Menu05 queues SAVE_MENU")
 	_wait_menu_ticks(player)
 	assert(player.app_state == KogadoHyMainPlayer.AppState.SAVE_MENU, "Menu05 must open SAVE_MENU after close")
-	# Select row 2 (slot index 2 = No.03) at (220, 102 + 2*22 + 10 = 156)
-	assert(player.handle_logical_click(Vector2i(220, 156), MOUSE_BUTTON_LEFT) == "select_slot_2" and player.save_selected_slot == 2, "Slot select failed")
-	# Click SaveSaveBtn at (318, 333)
-	assert(player.handle_logical_click(Vector2i(340, 340), MOUSE_BUTTON_LEFT) == "saved_slot_2", "SaveSaveBtn click failed")
+	assert(player.system_ui_renderer.save_layout.uses_authored_form, "Original TSaveMenu must not fall back")
+	var save := player.system_ui_renderer.save_layout.tree
+	assert(player.handle_logical_click(save.rect("SaveData3").get_center(), MOUSE_BUTTON_LEFT) == "select_slot_2" and player.save_selected_slot == 2, "Slot select failed")
+	assert(player.handle_logical_click(save.rect("SaveButton").get_center(), MOUSE_BUTTON_LEFT) == "saved_slot_2", "SaveSaveBtn click failed")
 	assert(bool(player.save_slots_meta[2].get("exists", false)) and int(player.save_slots_meta[2].get("month", 0)) == 9 and int(player.save_slots_meta[2].get("day", 0)) == 24, "Saved slot metadata mismatch")
-	# Test DownButton (456, 300) & UpButton (456, 103) scrolling
-	assert(player.handle_logical_click(Vector2i(464, 308), MOUSE_BUTTON_LEFT) == "scroll_down" and player.save_scroll_top == 1, "Save scroll down failed")
-	assert(player.handle_logical_click(Vector2i(464, 110), MOUSE_BUTTON_LEFT) == "scroll_up" and player.save_scroll_top == 0, "Save scroll up failed")
-	# Click SaveCloseBtn (388, 333)
-	assert(player.handle_logical_click(Vector2i(410, 340), MOUSE_BUTTON_LEFT) == "save_close" and player.app_state == KogadoHyMainPlayer.AppState.AVG, "Save close failed")
+	assert(player.handle_logical_click(save.rect("DownButton").get_center(), MOUSE_BUTTON_LEFT) == "scroll_down" and player.save_scroll_top == 1, "Save scroll down failed")
+	assert(player.handle_logical_click(save.rect("UpButton").get_center(), MOUSE_BUTTON_LEFT) == "scroll_up" and player.save_scroll_top == 0, "Save scroll up failed")
+	assert(player.handle_logical_click(save.rect("CloseButton").get_center(), MOUSE_BUTTON_LEFT) == "save_close" and player.app_state == KogadoHyMainPlayer.AppState.AVG, "Save close failed")
 	print("[PASS] 3. TSaveMenu Save to Slot #03 (09/24 16:45, HySaveFormat compressed) + scroll verified")
 
 	# 4. Return to Title -> BtnLoad (30, 61) -> TSaveMenu Load Slot #3 -> Restores AVG + Date/Time!
 	player.enter_title()
-	assert(player.handle_logical_click(Vector2i(80, 72), MOUSE_BUTTON_LEFT) == "open_load" and player.app_state == KogadoHyMainPlayer.AppState.LOAD_MENU, "Title BtnLoad must open LOAD_MENU")
-	assert(player.handle_logical_click(Vector2i(220, 156), MOUSE_BUTTON_LEFT) == "select_slot_2", "Load slot select failed")
-	assert(player.handle_logical_click(Vector2i(340, 340), MOUSE_BUTTON_LEFT) == "loaded_slot_2" and player.app_state == KogadoHyMainPlayer.AppState.AVG, "Load slot failed")
+	assert(player.handle_logical_click(player.surface_renderer.title_rect("load").get_center(), MOUSE_BUTTON_LEFT) == "open_load" and player.app_state == KogadoHyMainPlayer.AppState.LOAD_MENU, "Title BtnLoad must open LOAD_MENU")
+	assert(player.handle_logical_click(save.rect("SaveData3").get_center(), MOUSE_BUTTON_LEFT) == "select_slot_2", "Load slot select failed")
+	assert(player.handle_logical_click(save.rect("LoadButton").get_center(), MOUSE_BUTTON_LEFT) == "loaded_slot_2" and player.app_state == KogadoHyMainPlayer.AppState.AVG, "Load slot failed")
 	assert(player.engine.vm.date_month == 9 and player.engine.vm.date_day == 24 and player.engine.vm.time_hour == 16 and player.engine.vm.time_minute == 45, "Loaded VM date/time mismatch")
 	print("[PASS] 4. Title BtnLoad -> TSaveMenu Load Slot #03 -> AVG restored (09/24 16:45)")
 

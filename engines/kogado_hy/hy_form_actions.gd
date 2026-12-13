@@ -1,0 +1,452 @@
+extends RefCounted
+
+## Semantic SR actions and deferred MenuWin policy. No coordinates or device events.
+const AppState = KogadoHyMainPlayer.AppState
+
+var player: KogadoHyMainPlayer
+var title_exit_sent := false
+var _avg_menu_tick_accum := 0.0
+var map_exit_sent := false
+
+
+func _init(host: KogadoHyMainPlayer) -> void:
+	player = host
+
+
+func title(hit: String) -> String:
+	if title_exit_sent:
+		return ""
+	if player.title_modal == "":
+		return _activate_title_action(hit)
+	elif player.title_modal == "side":
+		if hit == "dacapo" or hit == "alfine":
+			if player.start_side(hit):
+				return "start_" + hit
+			return "locked_" + hit
+	elif player.title_modal == "exit":
+		if hit == "no":
+			player.title_modal = ""
+			player.surface_renderer.render_title_screen(player.title_hovered, "", player.title_modal)
+			return "exit_cancel"
+		elif hit == "yes":
+			# 4433A4 posts event 10; 41FC88 ends the game loop.
+			# The host owns teardown, including return to the launcher.
+			title_exit_sent = true
+			player.exit_requested.emit()
+			return "exit_confirm"
+	return hit
+
+
+func avg(hit: Dictionary) -> String:
+	match String(hit.get("type", "")):
+		"button":
+			var bid := String(hit.get("id", ""))
+			if bid == "hide":
+				player.avg_mes_visible = false
+			elif bid == "auto":
+				player.avg_auto_mode = not player.avg_auto_mode
+				if player.avg_auto_mode: player.avg_skip_mode = false
+			elif bid == "skip":
+				player.avg_skip_mode = not player.avg_skip_mode
+				if player.avg_skip_mode: player.avg_auto_mode = false
+			player.avg_dirty = true
+			player._render_current_state()
+			return "btn_" + bid
+		"choice":
+			var cidx := int(hit.get("index", 0))
+			player.avg_selected_choice = cidx
+			player.engine.vm.submit_choice(cidx)
+			player._step_vm_until_pause(256, true)
+			player._render_current_state()
+			return "choice_%d" % cidx
+		"advance":
+			player.advance_or_confirm()
+			return "advance"
+	return ""
+
+
+func slot_target(hit: Dictionary) -> Dictionary:
+	if hit.type == "action":
+		if player.save_selected_slot < 0 or player.save_selected_slot >= player.save_slots_meta.size() \
+				or (player.app_state == AppState.LOAD_MENU and not player._listed_slot_exists(player.save_selected_slot)):
+			return {}
+		# Save and Load share the same rectangle. Never dispatch a pending
+		# action on a different slot, VM, or dialog after a state change.
+		return {"type": "action", "mode": player.app_state, "origin": player.sys_return_state,
+			"slot": player.save_selected_slot, "vm": player.engine.vm.get_instance_id() if player.engine.vm != null else 0}
+	return hit if hit.type in ["close", "scroll_up", "scroll_down"] else {}
+
+
+func slot_picker(hit: Dictionary) -> String:
+	match String(hit.get("type", "")):
+		"slot":
+			var slot := int(hit.get("slot", -1))
+			if player.sys_return_state == AppState.MAP_SELECT and player.app_state == AppState.LOAD_MENU and not player._listed_slot_exists(slot):
+				return "action_noop"
+			player.save_selected_slot = clampi(slot, 0, HyOriginalLayout.SAVE_TOTAL_SLOTS - 1)
+			player._render_current_state()
+			return "select_slot_%d" % player.save_selected_slot
+		"scroll_up":
+			player.save_scroll_top = maxi(0, player.save_scroll_top - 1)
+			player._render_current_state()
+			return "scroll_up"
+		"scroll_down":
+			player.save_scroll_top = mini(HyOriginalLayout.SAVE_TOTAL_SLOTS - HyOriginalLayout.SAVE_VISIBLE_ROWS, player.save_scroll_top + 1)
+			player._render_current_state()
+			return "scroll_down"
+		"action":
+			var selected := player.save_selected_slot
+			if selected < 0 or selected >= HyOriginalLayout.SAVE_TOTAL_SLOTS:
+				return "action_noop"
+			if player.app_state == AppState.SAVE_MENU:
+				if player.save_slot(selected) == OK:
+					player.refresh_save_slots_meta()
+					if player.sys_return_state == AppState.MAP_SELECT:
+						player.close_system_screen()
+					else:
+						player._render_current_state()
+					return "saved_slot_%d" % selected
+			elif (player.sys_return_state != AppState.MAP_SELECT or player._listed_slot_exists(selected)) and player.load_slot(selected):
+				return "loaded_slot_%d" % selected
+			return "action_noop"
+		"close":
+			player.close_system_screen()
+			return "save_close"
+	return ""
+
+
+func config(hit: Dictionary) -> String:
+	match String(hit.get("type", "")):
+		"button":
+			var grp := String(hit.get("group", ""))
+			if grp == "action":
+				var act := String(hit.get("val", ""))
+				if act == "sys_default":
+					player.config_state.reset_system_defaults()
+				elif act == "adv_default":
+					player.config_state.reset_adv_defaults()
+				elif act == "music_default":
+					player.config_state.reset_music_defaults()
+				elif act == "exit":
+					player.close_system_screen()
+					return "cfg_exit"
+				player.apply_config()
+				player._render_current_state()
+				return "cfg_" + act
+			else:
+				player.config_state.set_group_value(grp, int(hit.get("val", 0)))
+				player.apply_config()
+				player._render_current_state()
+				return "cfg_" + String(hit.get("id", ""))
+		"slider_step":
+			var sid := String(hit.get("id", ""))
+			var delta := int(hit.get("delta", 0))
+			if sid == "auto_delay":
+				player.config_state.step_auto_delay(delta)
+			else:
+				player.config_state.set_slider_value(sid, player.config_state.get_slider_value(sid) + delta)
+			player.apply_config()
+			player._render_current_state()
+			return "cfg_slider_" + sid
+		"slider_set":
+			var sid := String(hit.get("id", ""))
+			player.config_state.set_slider_value(sid, int(hit.get("value", 0)))
+			player.apply_config()
+			player._render_current_state()
+			return "cfg_slider_" + sid
+	return ""
+
+
+func backlog_jump(line: int) -> String:
+	if player.backlog_scroll != line:
+		player.backlog_scroll = line
+		player._render_current_state()
+	return "backlog_bar"
+
+
+func backlog(hit: String) -> String:
+	if hit == "up":
+		player.backlog_scroll = maxi(0, player.backlog_scroll - 1)
+		player._render_current_state()
+		return "backlog_up"
+	elif hit == "down":
+		var max_s := maxi(0, player._backlog_count() - KogadoHyMainPlayer.BACKLOG_ROWS)
+		player.backlog_scroll = mini(max_s, player.backlog_scroll + 1)
+		player._render_current_state()
+		return "backlog_down"
+	elif hit == "close":
+		player.close_system_screen()
+		return "backlog_close"
+	return ""
+
+
+func album_picture(back: bool) -> String:
+	var variants := player.extra_ui_renderer.get_album_unlocked_variants(player.album_viewing_cg, player.system_data.unlocked_cgs)
+	if not back and player.album_viewing_variant + 1 < variants.size():
+		player.album_viewing_variant += 1
+		player._render_current_state()
+		return "album_variant_%d" % player.album_viewing_variant
+	close_album_picture()
+	return "album_close_cg"
+
+
+func album(hit: Dictionary) -> String:
+	match String(hit.get("type", "")):
+		"page":
+			player.album_page = int(hit.get("page", 0))
+			player.album_hovered_slot = -1
+			player._render_current_state()
+			return "album_page_%d" % player.album_page
+		"thumb":
+			var slot := int(hit["cg_idx"])
+			if player.extra_ui_renderer.get_album_unlocked_variants(slot, player.system_data.unlocked_cgs).is_empty():
+				return ""
+			player.album_viewing_cg = slot
+			player.album_viewing_variant = 0
+			player._render_current_state()
+			return "album_view_%d" % player.album_viewing_cg
+		"exit":
+			player.enter_title()
+			return "album_exit"
+	return ""
+
+
+func music(hit: Dictionary) -> String:
+	match String(hit.get("type", "")):
+		"track":
+			var tidx := int(hit.get("index", 0))
+			_select_music_row(tidx)
+			return "music_track_%d" % tidx
+		"action":
+			var aid := String(hit.get("id", ""))
+			match aid:
+				"play":
+					player.play_music_mode_track(player.music_sel_track)
+				"stop":
+					player._cancel_music_request()
+					player.audio_mgr.stop_bgm()
+					player._render_current_state()
+				"prev":
+					_select_music_row(player.music_sel_track - 1)
+				"next":
+					_select_music_row(player.music_sel_track + 1)
+				"repeat_one":
+					player.music_sel_repeat_one = not player.music_sel_repeat_one
+					if player.music_sel_repeat_one: player.music_sel_repeat_all = false
+					player._render_current_state()
+				"repeat_all":
+					player.music_sel_repeat_all = not player.music_sel_repeat_all
+					if player.music_sel_repeat_all: player.music_sel_repeat_one = false
+					player._render_current_state()
+				"exit":
+					player.enter_title()
+			return "music_" + aid
+	return ""
+
+
+func close_album_picture() -> void:
+	# 453530 hides PicturePanel and its thumbnail light together.
+	player.album_viewing_cg = -1
+	player.album_viewing_variant = 0
+	player.album_hovered_slot = -1
+	player._render_current_state()
+
+
+func _select_music_row(track_idx: int) -> void:
+	# 451C54 moves the cursor. 451D4C switches only a currently playing,
+	# different source; selecting an idle row does not press Play.
+	var row := posmod(track_idx, HyOriginalLayout.MSEL_TOTAL_TRACKS)
+	if row == player.music_sel_track:
+		return
+	if player.music_sel_playing:
+		player.play_music_mode_track(row)
+	else:
+		player.music_sel_track = row
+		player._render_current_state()
+
+
+func activate_song_select(action: String) -> String:
+	match action:
+		"back":
+			player.song_sel_index = posmod(player.song_sel_index - 1, HyOriginalLayout.SONG_CODES.size())
+			player._render_current_state()
+			return "ssel_back"
+		"next":
+			player.song_sel_index = posmod(player.song_sel_index + 1, HyOriginalLayout.SONG_CODES.size())
+			player._render_current_state()
+			return "ssel_next"
+		"play":
+			var code := HyOriginalLayout.SONG_CODES[player.song_sel_index]
+			if player.start_musicu_session(code, false):
+				return "ssel_play_" + code
+			return "ssel_play_failed"
+		"exit":
+			player.enter_title()
+			return "ssel_exit"
+	return ""
+
+
+## All root-title activations dispatch through the same action path. Ranking
+## routes are not implemented in the port, and do not acquire side effects here.
+func _activate_title_action(action: String) -> String:
+	match action:
+		"start":
+			if player.engine.profile != null and not player.engine.profile.should_show_title_side_selector(player.system_data.sys_global_flags):
+				return "start_dacapo" if player.start_side("dacapo") else "start_failed"
+			player.title_modal = "side"
+			player.title_hovered = "dacapo"
+			player.surface_renderer.render_title_screen(player.title_hovered, "", player.title_modal)
+			return "open_side"
+		"load":
+			player.open_load_menu(AppState.TITLE)
+			return "open_load"
+		"album":
+			player.open_album_menu()
+			return "open_album"
+		"music":
+			player.open_music_mode()
+			return "open_music"
+		"free_play":
+			player.open_song_select()
+			return "open_song_select"
+		"config":
+			player.open_config_menu(AppState.TITLE)
+			return "open_config"
+		"exit":
+			player.title_modal = "exit"
+			player.title_hovered = "no"
+			player.surface_renderer.render_title_screen(player.title_hovered, "", player.title_modal)
+			return "open_exit"
+	return action
+
+
+func _menu_win_runtime_disabled() -> int:
+	var disabled := HySystemUiRenderer.MenuWin.NO_RUNTIME_RESTRICTIONS
+	var vm := player.engine.vm
+	# SR.exe 004352D4 / 004371A0. Only map states that the port can identify
+	# directly: timer (2), reveal/visibility yield (5), and ready choice (8).
+	# In particular, a generic renderer transition is not a native phase ID.
+	if vm != null and not vm.waiting_map:
+		if vm.wait_timer_ms > 0 or vm.revealing_text or vm.visibility_yield:
+			disabled |= HySystemUiRenderer.MenuWin.BLOCK_DURING_SCRIPT_PAUSE
+		elif vm.waiting_choice and not vm.active_choices.is_empty():
+			disabled |= HySystemUiRenderer.MenuWin.BLOCK_SKIP_AUTO
+	# Native overlay bit 0 (00435360). This is the user-facing message hide,
+	# not a script update to vm.message_visible.
+	if not player.avg_mes_visible:
+		disabled |= HySystemUiRenderer.MenuWin.BLOCK_MESSAGE_ACTIONS
+	return disabled
+
+
+func try_open_map_menu() -> bool:
+	if player.app_state != AppState.MAP_SELECT or player.avg_menu_open or not player._owns_map_menu_wait(player.engine.vm):
+		return false
+	# Drop pointer ownership before the modal takes capture. The player's
+	# pending VM and saved map identity are independent of this gesture.
+	player.extra_ui_renderer.cancel_map_press()
+	player.map_hovered_place = -1
+	player._map_preview = HyExtraUiRenderer.MapPreview.new()
+	player._map_tick_accum = 0.0
+	open_menu_win()
+	return true
+
+
+func open_menu_win() -> void:
+	player.surface_renderer.cancel_avg_press()
+	var disabled := _menu_win_runtime_disabled()
+	if player.app_state == AppState.MAP_SELECT:
+		# Phase 11: Save/Load/Config/Title/Exit. Exit confirmation must
+		# stay on the map, unlike the current AVG-to-title implementation.
+		disabled = HySystemUiRenderer.MenuWin.BLOCK_MESSAGE_ACTIONS
+		if not player._owns_stable_map_wait(player.engine.vm) or not player.surface_renderer.prepare_map_exit(player.engine.get_dfm_form("TExitUnit")):
+			disabled |= HySystemUiRenderer.MenuWin.BLOCK_EXIT
+		if not player._can_checkpoint_map(player.engine.vm):
+			disabled |= HySystemUiRenderer.MenuWin.BLOCK_SAVE
+	player.avg_menu_open = true
+	_avg_menu_tick_accum = 0.0
+	player.system_ui_renderer.menu_win.open(false, disabled)
+	player._render_current_state()
+
+
+func tick_menu_win(delta: float) -> void:
+	var menu := player.system_ui_renderer.menu_win
+	var frame_seconds := HySystemUiRenderer.MenuWin.FRAME_SECONDS
+	_avg_menu_tick_accum += delta
+	var redraw := false
+	while _avg_menu_tick_accum + 0.000001 >= frame_seconds:
+		_avg_menu_tick_accum -= frame_seconds
+		redraw = menu.advance_tick() or redraw
+		if menu.phase == HySystemUiRenderer.MenuWin.Phase.CLOSED:
+			player.avg_menu_open = false
+			var action := menu.take_completed_action()
+			if action.is_empty():
+				player._render_current_state()
+			else:
+				_execute_menu_win_action(action)
+			return
+	if redraw:
+		player._render_current_state()
+
+
+func _execute_menu_win_action(action_id: String) -> String:
+	player.avg_menu_open = false
+	match action_id:
+		"hide":
+			player.avg_mes_visible = false
+			player._render_current_state()
+		"skip":
+			player.avg_skip_mode = not player.avg_skip_mode
+			if player.avg_skip_mode: player.avg_auto_mode = false
+			player._render_current_state()
+		"auto":
+			player.avg_auto_mode = not player.avg_auto_mode
+			if player.avg_auto_mode: player.avg_skip_mode = false
+			player._render_current_state()
+		"backlog":
+			player.open_backlog()
+		"save":
+			player.open_save_menu(player.app_state)
+		"load":
+			player.open_load_menu(player.app_state)
+		"config":
+			player.open_config_menu(player.app_state)
+		"title":
+			player.enter_title()
+		"exit":
+			if player.app_state == AppState.MAP_SELECT:
+				# 435DF1: after MenuWin has closed, show TExitUnit immediately.
+				if player._owns_stable_map_wait(player.engine.vm) and player.surface_renderer.prepare_map_exit(player.engine.get_dfm_form("TExitUnit")):
+					map_exit_sent = false
+					player.app_state = AppState.MAP_EXIT
+				player._render_current_state()
+				return "menu_exit"
+			player.enter_title()
+			player.title_modal = "exit"
+			player.title_hovered = "no"
+			player._render_current_state()
+	return "menu_" + action_id
+
+
+func choose_map(tag: int) -> bool:
+	if player.engine.vm == null or not player.engine.vm.submit_map_choice(tag):
+		return false
+	player._map_menu_owner_id = 0
+	player._map_owner_id = 0
+	player.map_selected_place = tag
+	player.app_state = AppState.AVG
+	player._step_vm_until_pause(256, true)
+	player._render_current_state()
+	return true
+
+
+func map_exit(hit: String) -> String:
+	if map_exit_sent:
+		return ""
+	if hit == "yes":
+		map_exit_sent = true
+		player._render_current_state()
+		player.exit_requested.emit()
+		return "exit_confirm"
+	player.app_state = AppState.MAP_SELECT
+	player._render_current_state()
+	return "exit_cancel"

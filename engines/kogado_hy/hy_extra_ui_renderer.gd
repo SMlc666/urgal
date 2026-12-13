@@ -15,6 +15,124 @@ var _song_info_cache: Dictionary = {}  # song_code -> UrgalSurface
 var _album_table: Array = []          # parsed verbatim from SR/AlbumTbl.csv
 
 
+const HyTree := preload("res://engines/kogado_hy/hy_component_tree.gd")
+const SONG_FOCUS_FRAME_TICKS := 4
+const Layout := preload("res://engines/kogado_hy/hy_extra_layout.gd")
+var _music := HyTree.new()
+var _album := HyTree.new()
+var _town := HyTree.new()
+var _song := HyTree.new()
+var _music_actions := {}
+var _song_actions := {}
+var _pins := {}
+var _thumbs := {}
+var _authored := {}
+var _music_authored := false
+var _music_rects: Dictionary: # Legacy geometry probe, not a second source of truth.
+	get:
+		var out := {}
+		if _music_authored:
+			for id in _music.order:
+				out[id] = _music.rect(id)
+		return out
+
+
+func _init() -> void:
+	bind_forms(Callable())
+
+
+func bind_forms(get_form: Callable) -> void:
+	_album_table.clear()
+	_song_title_cache.clear()
+	_song_info_cache.clear()
+	set_music_form(get_form.call("TMusicSelMenu") if get_form.is_valid() else {})
+	_bind(_song, "TSongSelectMenu", "SongSelPanel", get_form, Layout.song)
+	_song_actions = _actions(_song, Layout.SONG)
+	_bind(_album, "TAlbumMenu", "AlbumPanel", get_form, Layout.album)
+	# 4528E4 explicitly hides the unused third page.
+	_album.set_state("PageBtn3", {"visible": false})
+	_thumbs = _tags(_album, "OnMouseDown", "ThumbNailMouseDown", HyOriginalLayout.ALBUM_PER_PAGE)
+	for id in ["GoodEndNum", "GoodEndMax", "BadEndNum", "BadEndMax"]:
+		_album.set_state(id, {"asset": "SR/AlbumNum"})
+	_bind(_town, "TMapUnit", "MapWin", get_form, Layout.town)
+	_town.set_state("MapWin", {"visible": true, "asset": "SR/MapFrame"})
+	_town.set_state("TNPanel", {"asset": "SR/MapTN"})
+	_pins = _tags(_town, "OnClick", "MapBtnClick", HyOriginalLayout.MAP_POINTS.size())
+	# Native map creation places the pins; DFM only has designer coordinates.
+	for tag: int in _pins:
+		var id: String = _pins[tag]
+		_town.set_state(id, {"asset": "SR/MapPoint", "hit": _map_alpha, "visible": false})
+		var props: Dictionary = _town.node(id).props
+		if not props.has("OffsetX") and not props.has("OffsetY"):
+			_town.set_rect(id, Rect2i(HyOriginalLayout.MAP_POINTS[tag], HyOriginalLayout.MAP_POINT_SIZE))
+		if surface_renderer != null:
+			_town.fit_atlas(id, surface_renderer.load_surface)
+
+
+func _bind(tree: HyTree, kind: String, root: String, get_form: Callable, fallback: Callable) -> void:
+	var form: Dictionary = get_form.call(kind) if get_form.is_valid() else {}
+	_authored[kind] = form.get("class") == kind and _build(tree, form, root)
+	if not _authored[kind]:
+		tree.build(fallback.call(), root, "SR/")
+
+
+func _build(tree: HyTree, form: Dictionary, root: String) -> bool:
+	if not tree.build(form, root, "SR/") or tree.rect(root) != Rect2i(0, 0, 640, 480):
+		return false
+	if surface_renderer != null:
+		for id in tree.order:
+			if tree.node(id)["class"] == "THyRGBBtn":
+				tree.fit_atlas(id, surface_renderer.load_surface)
+	return true
+
+
+# Only known SR callbacks drive gameplay. Component names are not action IDs.
+func _actions(tree: HyTree, specs: Dictionary) -> Dictionary:
+	var actions := {}
+	for id in tree.order:
+		var callback := tree.event_name(id, "OnClick")
+		for key: String in specs:
+			if callback == key + "Click":
+				actions[specs[key][0]] = id
+				break
+	return actions
+
+
+func _tags(tree: HyTree, event: String, callback: String, count: int) -> Dictionary:
+	var tags := {}
+	for id in tree.order:
+		if tree.event_name(id, event) != callback:
+			continue
+		var tag := int(tree.node(id).props.get("Tag", 0))
+		if tag >= 0 and tag < count and not tags.has(tag):
+			tags[tag] = id
+	return tags
+
+
+func uses_authored_form(form_class: String) -> bool:
+	return _music_authored if form_class == "TMusicSelMenu" else _authored.get(form_class, false)
+
+
+func component_rect(form_class: String, id: String) -> Rect2i:
+	match form_class:
+		"TMusicSelMenu": return _music.rect(id)
+		"TSongSelectMenu": return _song.rect(id)
+		"TAlbumMenu": return _album.rect(id)
+		"TMapUnit": return _town.rect(id)
+	return Rect2i()
+
+
+func cancel_extra_presses() -> void:
+	cancel_map_press()
+	_album.cancel_press()
+	_music.cancel_press()
+	_song.cancel_press()
+
+
+func _backdrop(dst: UrgalSurface, color: Color) -> void:
+	dst.fill_rect(Rect2i(0, 0, 640, 480), color)
+
+
 func configure(p_sr: HySurfaceRenderer) -> void:
 	surface_renderer = p_sr
 
@@ -63,76 +181,84 @@ func render_map(mask: int, hovered_place: int, pressed: int, preview: MapPreview
 	else:
 		dst.fill_rect(Rect2i(0, 0, 640, 480), Color(0.18, 0.24, 0.34, 1.0))
 
-	# Original MapFrame (640x480 border + Piova emblem)
-	var frame := surface_renderer.load_surface("SR/MapFrame")
-	if frame != null and frame.is_valid():
-		dst.blit_alpha(frame, Rect2i(0, 0, frame.get_width(), frame.get_height()), Vector2i.ZERO)
-
-	# Ten buttons share four frames. 42FB1C opens with no thumbnail.
-	var pin := surface_renderer.load_surface("SR/MapPoint")
-	if pin != null and pin.is_valid():
-		for tag in range(HyOriginalLayout.MAP_POINTS.size()):
-			if mask & (1 << tag):
-				var frame_index := 1 if tag == hovered_place else 0
-				surface_renderer.blit_sprite_block(pin, 2 if tag == pressed else frame_index, 4, HyOriginalLayout.MAP_POINTS[tag])
-
+	_sync_map(mask, hovered_place, pressed)
 	# 42FC8C: tags 5 and 6 deliberately share a preview, not a result.
-	if preview.visible and (mask & (1 << preview.tag)):
-		var tn := surface_renderer.load_surface("SR/MapTN")
-		if tn != null and tn.is_valid():
-			var pos := Vector2i(preview.x, HyOriginalLayout.MAP_TN_LEFT.y)
-			surface_renderer.blit_sprite_block(tn, HyOriginalLayout.MAP_THUMBNAILS[preview.tag], 9, pos)
-
+	var show := preview.visible and _pins.has(preview.tag) and (mask & (1 << preview.tag)) != 0
+	_town.set_state("TNPanel", {"visible": show})
+	if show:
+		var rect: Rect2i = _town.node("TNPanel").local
+		rect.position.x = preview.x
+		_town.set_rect("TNPanel", rect)
+		_town.set_state("TNPanel", {"frame": HyOriginalLayout.MAP_THUMBNAILS[preview.tag]})
+	_town.paint(dst, surface_renderer.load_surface)
 	surface_renderer.framebuffer.present()
 	return true
 
 
-# 4D8800: captured release checks bounds, not current tile alpha.
-func map_release_inside(tag: int, pos: Vector2i) -> bool:
-	if tag < 0 or tag >= HyOriginalLayout.MAP_POINTS.size() or surface_renderer == null:
-		return false
+func _sync_map(mask: int, hovered: int, pressed := -1) -> void:
+	for tag: int in _pins:
+		_town.set_state(_pins[tag], {"visible": (mask & (1 << tag)) != 0, "hovered": tag == hovered, "pressed": tag == pressed})
+
+
+# 4D7E9C: MouseTrans samples the active tile. A miss falls through to
+# the next sibling in tree order (including overlap between 5 and 8).
+func _map_alpha(id: String, local: Vector2i) -> bool:
 	var pin := surface_renderer.load_surface("SR/MapPoint")
 	if pin == null or not pin.is_valid():
 		return false
-	var size := Vector2i(pin.get_width(), int(pin.get_height() / 4))
-	return Rect2i(HyOriginalLayout.MAP_POINTS[tag], size).has_point(pos)
+	if not _town.node(id).props.get("MouseTrans", false):
+		return true
+	local.y += _town.frame(id) * _town.rect(id).size.y
+	return Rect2i(Vector2i.ZERO, pin.image.get_size()).has_point(local) and pin.image.get_pixelv(local).a > 0
+
+
+func captured_map() -> int:
+	var tag: Variant = _pins.find_key(_town.capture)
+	return -1 if tag == null else int(tag)
+
+
+func press_map(pos: Vector2i, mask: int, hovered: int) -> int:
+	if surface_renderer == null or not mask or not _town.capture.is_empty():
+		return -1
+	_sync_map(mask, hovered)
+	_town.press(pos)
+	var tag := captured_map()
+	if tag < 0:
+		cancel_map_press() # MapWin itself can receive OnMouseDown.
+	return tag
+
+
+func release_map(pos: Vector2i, mask: int, hovered: int) -> int:
+	_sync_map(mask, hovered)
+	var tag := captured_map()
+	cancel_map_press()
+	# Do not repeat MouseTrans or allow overlapping siblings to retarget.
+	return tag if map_release_inside(tag, pos) else -1
+
+
+func cancel_map_press() -> void:
+	_town.cancel_press()
+
+
+# 4D8800: captured release checks bounds, not current tile alpha.
+func map_release_inside(tag: int, pos: Vector2i) -> bool:
+	if not _pins.has(tag) or surface_renderer == null:
+		return false
+	var id: String = _pins[tag]
+	return _town.interactive(id) and _town.rect(id).has_point(pos)
 
 
 func hit_test_map(logical_pos: Vector2i, mask: int, hovered_place: int) -> int:
 	if surface_renderer == null or not mask:
 		return -1
-	var pin := surface_renderer.load_surface("SR/MapPoint")
-	if pin == null or not pin.is_valid():
-		return -1
-	# TMapUnit MouseTrans, 4D7E9C: ignore transparent pixels of the
-	# currently displayed block. In particular, tags 5 and 8 overlap.
-	var size := Vector2i(pin.get_width(), int(pin.get_height() / 4))
-	for tag in range(HyOriginalLayout.MAP_POINTS.size() - 1, -1, -1): # 4D7B6C: topmost first
-		var local := logical_pos - HyOriginalLayout.MAP_POINTS[tag]
-		if not (mask & (1 << tag)) or not Rect2i(Vector2i.ZERO, size).has_point(local):
-			continue
-		if tag == hovered_place:
-			local.y += size.y
-		if pin.image.get_pixelv(local).a > 0.0:
-			return tag
-	return -1
+	_sync_map(mask, hovered_place)
+	var tag: Variant = _pins.find_key(_town.hit_test(logical_pos))
+	return -1 if tag == null else int(tag)
 
 
 # ==============================================================================
 # 2. TSongSelectMenu (0x2062E4): 17-Song Free Play Selector
 # ==============================================================================
-
-# TSongSelectMenu DFM: BtnBack/Next/Play: normal=1, focus=3, down=1,
-# disabled=1. BtnExit has one focus frame. Native 4DC184 counts
-# AnimeWait=4 callbacks and the omitted AnimeType defaults to loop.
-const SONG_BUTTONS := {
-	"back": [HyOriginalLayout.SSEL_BTN_BACK_RECT, "SR/SSelBtnBack", 6, 3],
-	"next": [HyOriginalLayout.SSEL_BTN_NEXT_RECT, "SR/SSelBtnNext", 6, 3],
-	"play": [HyOriginalLayout.SSEL_BTN_PLAY_RECT, "SR/SSelBtnPlay", 6, 3],
-	"exit": [HyOriginalLayout.SSEL_BTN_EXIT_RECT, "SR/SSelBtnExit", 4, 1],
-}
-const SONG_FOCUS_FRAME_TICKS := 4
-
 
 func _load_song_card(game_dir: String, codec: Object, song_code: String) -> void:
 	if _song_title_cache.has(song_code):
@@ -153,62 +279,65 @@ func render_song_select(game_dir: String, codec: Object, song_index: int, hovere
 	if surface_renderer == null or surface_renderer.framebuffer == null:
 		return false
 	var dst := surface_renderer.framebuffer.surface
-	var bg := surface_renderer.load_surface("SR/SSelBG")
-	if bg != null and bg.is_valid():
-		dst.blit_rect(bg, Rect2i(0, 0, mini(640, bg.get_width()), mini(480, bg.get_height())), Vector2i.ZERO)
-	else:
-		dst.fill_rect(Rect2i(0, 0, 640, 480), Color(0.12, 0.16, 0.24, 1.0))
-
-	var idx := posmod(song_index, HyOriginalLayout.SONG_CODES.size())
-	var code := HyOriginalLayout.SONG_CODES[idx]
+	_backdrop(dst, Color(0.12, 0.16, 0.24))
+	var code := HyOriginalLayout.SONG_CODES[posmod(song_index, HyOriginalLayout.SONG_CODES.size())]
 	_load_song_card(game_dir, codec, code)
-
-	# PanelSongTitle (140, 44, 360x148) + SSelFrame overlay
-	var title_s: UrgalSurface = _song_title_cache.get(code, null)
-	if title_s != null and title_s.is_valid():
-		dst.blit_alpha(title_s, Rect2i(0, 0, mini(360, title_s.get_width()), mini(148, title_s.get_height())), HyOriginalLayout.SSEL_TITLE_RECT.position)
-	var sframe := surface_renderer.load_surface("SR/SSelFrame")
-	if sframe != null and sframe.is_valid():
-		dst.blit_alpha(sframe, Rect2i(0, 0, sframe.get_width(), sframe.get_height()), HyOriginalLayout.SSEL_TITLE_RECT.position)
-
-	# PanelSongInfo (193, 218, 254x187)
-	var info_s: UrgalSurface = _song_info_cache.get(code, null)
-	if info_s != null and info_s.is_valid():
-		dst.blit_alpha(info_s, Rect2i(0, 0, mini(254, info_s.get_width()), mini(187, info_s.get_height())), HyOriginalLayout.SSEL_INFO_RECT.position)
-
-	for id in SONG_BUTTONS:
-		var spec: Array = SONG_BUTTONS[id]
-		var rect: Rect2i = spec[0]
-		var art := surface_renderer.load_surface(spec[1])
-		if art != null:
-			var count := int(spec[3])
-			var frame := 0
-			if id == pressed_id:
-				frame = 1 + count
-			elif id == hovered_id:
-				frame = 1 + song_select_focus_frame(id, anim_tick)
-			surface_renderer.blit_sprite_block(art, frame, int(spec[2]), rect.position)
-
+	_song.set_state("PanelSongTitle", {"asset": "@songtitle"})
+	_song.set_state("PanelSongInfo", {"asset": "@songdata"})
+	for action: String in _song_actions:
+		_song.set_state(_song_actions[action], {"hovered": action == hovered_id, "pressed": action == pressed_id, "ticks": anim_tick})
+	_song.paint(dst, _song_asset.bind(code))
 	surface_renderer.framebuffer.present()
 	return true
 
 
+func _song_asset(asset: String, code: String) -> UrgalSurface:
+	match asset:
+		"@songtitle": return _song_title_cache.get(code)
+		"@songdata": return _song_info_cache.get(code)
+	return surface_renderer.load_surface(asset)
+
+
 func song_select_focus_period(id: String) -> int:
-	var spec: Array = SONG_BUTTONS.get(id, [])
-	return SONG_FOCUS_FRAME_TICKS * int(spec[3]) if not spec.is_empty() else 0
+	if not _song_actions.has(id):
+		return 0
+	var p: Dictionary = _song.node(_song_actions[id]).props
+	return maxi(1, int(p.get("AnimeWait", 1))) * maxi(0, int(p.get("PatFocus", 0)))
 
 
 func song_select_focus_frame(id: String, anim_tick: int) -> int:
 	var period := song_select_focus_period(id)
-	return floori(float(posmod(anim_tick, period)) / SONG_FOCUS_FRAME_TICKS) if period > 0 else 0
+	if period <= 0:
+		return 0
+	var p: Dictionary = _song.node(_song_actions[id]).props
+	return int(posmod(anim_tick, period) / maxi(1, int(p.get("AnimeWait", 1))))
+
+
+func _song_result(id: String) -> String:
+	var action: Variant = _song_actions.find_key(id)
+	return "" if action == null else String(action)
 
 
 func hit_test_song_select(logical_pos: Vector2i) -> String:
-	for id in SONG_BUTTONS:
-		var rect: Rect2i = SONG_BUTTONS[id][0]
-		if rect.has_point(logical_pos):
-			return id
-	return ""
+	return _song_result(_song.hit_test(logical_pos))
+
+
+func captured_song_select() -> String:
+	return _song_result(_song.capture)
+
+
+func press_song_select(pos: Vector2i) -> String:
+	if not _song.capture.is_empty():
+		return ""
+	var result := _song_result(_song.press(pos))
+	if result.is_empty():
+		_song.cancel_press()
+	return result
+
+
+func release_song_select(pos: Vector2i) -> String:
+	return _song_result(_song.release(pos))
+
 
 # ==============================================================================
 # 3. TAlbumMenu (0x1F15B0): 2-Page 5x4 CG Album + Full-Screen PicturePanel
@@ -278,292 +407,183 @@ func render_album(page_idx: int, hovered_slot: int = -1, viewing_cg_idx: int = -
 		return false
 	var dst := surface_renderer.framebuffer.surface
 
-	# Full-screen CG preview mode (PicturePanel 640x480)
+	_album.set_state("PicturePanel", {"visible": viewing_cg_idx >= 0})
 	if viewing_cg_idx >= 0:
 		var variants := get_album_unlocked_variants(viewing_cg_idx, unlocked_cgs)
 		if variants.is_empty():
 			return false
 		var ev_num := variants[clampi(viewing_variant_idx, 0, variants.size() - 1)]
-		var full_s := surface_renderer.load_surface("EvBG/srbg%03d" % ev_num)
-		if full_s == null or not full_s.is_valid():
-			full_s = surface_renderer.load_surface("SR/AlbumEv%02d" % (viewing_cg_idx + 1))
-		if full_s != null and full_s.is_valid():
-			if full_s.get_width() == 640 and full_s.get_height() == 480:
-				dst.blit_rect(full_s, Rect2i(0, 0, 640, 480), Vector2i.ZERO)
-			else:
-				dst.fill_rect(Rect2i(0, 0, 640, 480), Color(0.05, 0.06, 0.09, 1.0))
-				var cx := int((640 - full_s.get_width()) / 2)
-				var cy := int((480 - full_s.get_height()) / 2)
-				dst.blit_rect(full_s, Rect2i(0, 0, full_s.get_width(), full_s.get_height()), Vector2i(cx, cy))
-		surface_renderer.framebuffer.present()
-		return true
-
-	# Grid mode: AlbumBG1 (page 0) or AlbumBG2 (page 1)
-	var bg_name := "SR/AlbumBG2" if page_idx == 1 else "SR/AlbumBG1"
-	var bg := surface_renderer.load_surface(bg_name)
-	if bg != null and bg.is_valid():
-		dst.blit_rect(bg, Rect2i(0, 0, mini(640, bg.get_width()), mini(480, bg.get_height())), Vector2i.ZERO)
+		var asset := "EvBG/srbg%03d" % ev_num
+		var full := surface_renderer.load_surface(asset)
+		if full == null or not full.is_valid():
+			asset = "SR/AlbumEv%02d" % (viewing_cg_idx + 1)
+			full = surface_renderer.load_surface(asset)
+		var bounds := _album.rect("PicturePanel")
+		var offset := Vector2i.ZERO
+		if full != null and full.is_valid():
+			offset = (bounds.size - full.image.get_size()) / 2
+		_album.set_state("PicturePanel", {"asset": asset, "offset": offset})
+		_backdrop(dst, Color(0.05, 0.06, 0.09))
+		_album.paint_node("PicturePanel", dst, surface_renderer.load_surface)
 	else:
-		dst.fill_rect(Rect2i(0, 0, 640, 480), Color(0.92, 0.93, 0.95, 1.0))
-
-	# Drawing and input share the two visible page buttons.
-	for p in range(HyOriginalLayout.ALBUM_PAGE_RECTS.size()):
-		var p_surf := surface_renderer.load_surface("SR/AlbumP%d" % (p + 1))
-		if p_surf != null and p_surf.is_valid():
-			var blk := 8 if p == page_idx else 0
-			surface_renderer.blit_sprite_block(p_surf, blk, 10, (HyOriginalLayout.ALBUM_PAGE_RECTS[p] as Rect2i).position)
-
-	# 20 Thumbnails (5x4 grid, 106x80 each)
-	var base_cg := page_idx * HyOriginalLayout.ALBUM_PER_PAGE
-	var hikari := surface_renderer.load_surface("SR/AlbumHikari")
-	for slot in range(HyOriginalLayout.ALBUM_PER_PAGE):
-		var cg_idx := base_cg + slot
-		if cg_idx >= HyOriginalLayout.ALBUM_TOTAL_CGS:
-			break
-		var col := slot % HyOriginalLayout.ALBUM_COLS
-		var row := int(slot / HyOriginalLayout.ALBUM_COLS)
-		var pos := Vector2i(
-			HyOriginalLayout.ALBUM_THUMB_X0 + col * HyOriginalLayout.ALBUM_THUMB_STEP_X,
-			HyOriginalLayout.ALBUM_THUMB_Y0 + row * HyOriginalLayout.ALBUM_THUMB_STEP_Y
-		)
-		var is_unlocked := not get_album_unlocked_variants(cg_idx, unlocked_cgs).is_empty()
-		if is_unlocked:
-			var thumb := surface_renderer.load_surface("SR/AlbumEv%02d" % (cg_idx + 1))
-			if thumb != null and thumb.is_valid():
-				dst.blit_rect(thumb, Rect2i(0, 0, mini(HyOriginalLayout.ALBUM_THUMB_W, thumb.get_width()), mini(HyOriginalLayout.ALBUM_THUMB_H, thumb.get_height())), pos)
-			if slot == hovered_slot and hikari != null and hikari.is_valid():
-				surface_renderer.blit_sprite_block(hikari, (anim_tick / 4) % 3, 3, pos)
-		else:
-			dst.fill_rect(Rect2i(pos.x, pos.y, HyOriginalLayout.ALBUM_THUMB_W, HyOriginalLayout.ALBUM_THUMB_H), Color(0.10, 0.12, 0.16, 1.0))
-
-	# Ending counts (AlbumNum 8x100, 10 digits)
-	var anum := surface_renderer.load_surface("SR/AlbumNum")
-	if anum != null and anum.is_valid():
-		surface_renderer.blit_sprite_block(anum, clampi(good_ends, 0, 9), 10, HyOriginalLayout.ALBUM_GOOD_NUM_POS)
-		surface_renderer.blit_sprite_block(anum, 6, 10, HyOriginalLayout.ALBUM_GOOD_MAX_POS)
-		surface_renderer.blit_sprite_block(anum, clampi(bad_ends, 0, 9), 10, HyOriginalLayout.ALBUM_BAD_NUM_POS)
-		surface_renderer.blit_sprite_block(anum, 3, 10, HyOriginalLayout.ALBUM_BAD_MAX_POS)
-
-	# ExitBtn
-	var ex := surface_renderer.load_surface("SR/AlbumBtnExit")
-	if ex != null:
-		surface_renderer.blit_sprite_block(ex, 0, 4, HyOriginalLayout.ALBUM_EXIT_RECT.position)
-
+		_backdrop(dst, Color(0.92, 0.93, 0.95))
+		_album.set_state("AlbumPanel", {"asset": "SR/AlbumBG%d" % (page_idx + 1)})
+		_album.set_state("PageBtn1", {"selected": page_idx == 0})
+		_album.set_state("PageBtn2", {"selected": page_idx == 1})
+		_album.set_state("GoodEndNum", {"number": clampi(good_ends, 0, 9)})
+		_album.set_state("BadEndNum", {"number": clampi(bad_ends, 0, 9)})
+		_album.set_state("LightPanel", {"visible": false})
+		for slot: int in _thumbs:
+			var cg := page_idx * HyOriginalLayout.ALBUM_PER_PAGE + slot
+			var unlocked := not get_album_unlocked_variants(cg, unlocked_cgs).is_empty()
+			var id: String = _thumbs[slot]
+			_album.set_state(id, {"asset": "SR/AlbumEv%02d" % (cg + 1) if unlocked else "@locked"})
+			if unlocked and slot == hovered_slot and _album.visible(id):
+				_album.set_rect("LightPanel", _album.rect(id))
+				_album.set_state("LightPanel", {"visible": true, "frame": int(anim_tick / 4) % 3})
+		for id in _album.order:
+			if _album.node(id).state.asset == "@locked" and _album.visible(id):
+				dst.fill_rect(_album.rect(id), Color(0.10, 0.12, 0.16))
+			else:
+				_album.paint_node(id, dst, surface_renderer.load_surface)
 	surface_renderer.framebuffer.present()
 	return true
 
 
-func hit_test_album(logical_pos: Vector2i, page_idx: int) -> Dictionary:
-	if HyOriginalLayout.ALBUM_EXIT_RECT.has_point(logical_pos):
-		return {"type": "exit"}
-	for p in range(HyOriginalLayout.ALBUM_PAGE_RECTS.size()):
-		if (HyOriginalLayout.ALBUM_PAGE_RECTS[p] as Rect2i).has_point(logical_pos):
-			return {"type": "page", "page": p}
-	var base_cg := page_idx * HyOriginalLayout.ALBUM_PER_PAGE
-	for slot in range(HyOriginalLayout.ALBUM_PER_PAGE):
-		var cg_idx := base_cg + slot
-		if cg_idx >= HyOriginalLayout.ALBUM_TOTAL_CGS:
-			break
-		var col := slot % HyOriginalLayout.ALBUM_COLS
-		var row := int(slot / HyOriginalLayout.ALBUM_COLS)
-		var r := Rect2i(
-			HyOriginalLayout.ALBUM_THUMB_X0 + col * HyOriginalLayout.ALBUM_THUMB_STEP_X,
-			HyOriginalLayout.ALBUM_THUMB_Y0 + row * HyOriginalLayout.ALBUM_THUMB_STEP_Y,
-			HyOriginalLayout.ALBUM_THUMB_W,
-			HyOriginalLayout.ALBUM_THUMB_H
-		)
-		if r.has_point(logical_pos):
-			return {"type": "thumb", "slot": slot, "cg_idx": cg_idx}
+func _album_result(id: String, page_idx: int) -> Dictionary:
+	match _album.event_name(id, "OnClick"):
+		"ExitBtnClick": return {"type": "exit"}
+		"PageBtn1Click": return {"type": "page", "page": 0}
+		"PageBtn2Click": return {"type": "page", "page": 1}
+	var slot: Variant = _thumbs.find_key(id)
+	if slot != null:
+		return {"type": "thumb", "slot": slot, "cg_idx": page_idx * HyOriginalLayout.ALBUM_PER_PAGE + int(slot)}
 	return {"type": "none"}
+
+
+func hit_test_album(logical_pos: Vector2i, page_idx: int) -> Dictionary:
+	return _album_result(_album.hit_test(logical_pos), page_idx)
+
+
+func album_picture_hit(pos: Vector2i) -> bool:
+	return _album.event_name(_album.hit_test(pos), "OnMouseDown") == "PicturePanelMouseDown"
+
+
+func captured_album(page_idx: int) -> Dictionary:
+	return {} if _album.capture.is_empty() else _album_result(_album.capture, page_idx)
+
+
+func album_has_capture() -> bool:
+	return not _album.capture.is_empty()
+
+
+func press_album(pos: Vector2i, page_idx: int) -> Dictionary:
+	if not _album.capture.is_empty():
+		return {"type": "none"}
+	var result := _album_result(_album.press(pos), page_idx)
+	if result.type not in ["page", "exit"]:
+		_album.cancel_press() # Thumbnail OnMouseDown acts immediately.
+	return result
+
+
+func release_album(pos: Vector2i, page_idx: int) -> Dictionary:
+	return _album_result(_album.release(pos), page_idx)
 
 
 # ==============================================================================
 # 4. TMusicSelMenu (0x1FD3A0): 19-row BGM Jukebox
 # ==============================================================================
 
-# TMusicSelMenu identifies children with the runtime Parent property. Offset/Size
-# controls art placement and input, not the Delphi designer's Left/Top/Width/Height.
-const MUSIC_DFM_ACTIONS := {
-	"exit": "BtnEnd", "prev": "BtnIxBack", "play": "BtnIxPlay",
-	"stop": "BtnStop", "next": "BtnIxFwd", "repeat_one": "BtnRepeat", "repeat_all": "BtnLoop",
-}
-const MUSIC_DFM_DISPLAYS := {
-	"names": "NamesPanel", "track10": "NumTrack10", "track1": "NumTrack1",
-	"min": "NumMin", "sec": "NumSec",
-}
-const FALLBACK_MUSIC_ACTIONS := {
-	"exit": HyOriginalLayout.MSEL_BTN_EXIT_RECT, "prev": HyOriginalLayout.MSEL_BTN_BACK_RECT,
-	"play": HyOriginalLayout.MSEL_BTN_PLAY_RECT, "stop": HyOriginalLayout.MSEL_BTN_STOP_RECT,
-	"next": HyOriginalLayout.MSEL_BTN_NEXT_RECT, "repeat_one": HyOriginalLayout.MSEL_BTN_ONEREP_RECT,
-	"repeat_all": HyOriginalLayout.MSEL_BTN_ALLREP_RECT,
-}
-var _music_rects: Dictionary = {}
-var _music_button_art: Dictionary = {}
-
-
 func set_music_form(form: Dictionary) -> void:
-	_music_rects = {}
-	_music_button_art = {}
-	if form.get("class", "") != "TMusicSelMenu":
-		return
-	var nodes := {}
-	for child in form.get("children", []):
-		var n := String(child.get("name", ""))
-		if nodes.has(n):
-			return
-		nodes[n] = child
-	var root_node: Dictionary = nodes.get("MusicSelPanel", {})
-	if root_node.get("class", "") != "THyRGBPanel":
-		return
-	var frame := _music_component_rect(root_node.get("props", {}))
-	if frame != Rect2i(0, 0, 640, 480):
-		return
-	var required := MUSIC_DFM_ACTIONS.merged(MUSIC_DFM_DISPLAYS)
-	# The native initializer registers 19 rows, not every Delphi placeholder.
-	for i in range(HyOriginalLayout.MSEL_TOTAL_TRACKS):
-		required["row%d" % i] = "BtnSelBgm%d" % i
-	var parsed := {}
-	var art_specs := {}
-	for id: String in required:
-		var node: Dictionary = nodes.get(required[id], {})
-		var expected_class := "THyRGBBtn"
-		if id == "names":
-			expected_class = "THyRGBPanel"
-		elif MUSIC_DFM_DISPLAYS.has(id):
-			expected_class = "THyRGBNum"
-		if node.get("class", "") != expected_class:
-			return
-		var props: Dictionary = node.get("props", {})
-		if props.get("Parent", "") != "MusicSelPanel":
-			return
-		var rect := _music_component_rect(props)
-		if not rect.has_area() or not frame.encloses(rect):
-			return
-		if MUSIC_DFM_ACTIONS.has(id):
-			var asset := String(props.get("Text", ""))
-			var blocks: Variant = props.get("NumBlock", 0)
-			if not asset.is_empty():
-				if not asset.is_valid_filename() or asset.get_extension().to_lower() != "png" \
-						or typeof(blocks) != TYPE_INT or blocks < 1 or blocks > 32:
-					return
-				art_specs[id] = {"resource": "SR/" + asset, "blocks": int(blocks)}
-			# 4D4EC0: AutoSize uses the loaded atlas width and one tile height.
-			# The Exit component declares 96x28 in the DFM but is 60x14 at runtime.
-			if not art_specs.has(id) or not props.get("AutoSize", true):
-				parsed[id] = rect
-				continue
-			var dimensions: Vector2i = FALLBACK_MUSIC_ACTIONS[id].size
-			if surface_renderer != null:
-				var sprite := surface_renderer.load_surface(art_specs[id].resource)
-				if sprite != null and sprite.is_valid() and sprite.get_height() % int(blocks) == 0:
-					dimensions = Vector2i(sprite.get_width(), int(sprite.get_height() / int(blocks)))
-			rect.size = dimensions
-			if not rect.has_area() or not frame.encloses(rect):
-				return
-		parsed[id] = rect
-	_music_rects = parsed
-	_music_button_art = art_specs
-
-
-func _music_component_rect(props: Dictionary) -> Rect2i:
-	for key in ["OffsetX", "OffsetY", "SizeX", "SizeY"]:
-		if typeof(props.get(key, 0)) != TYPE_INT:
-			return Rect2i()
-	var x := int(props.get("OffsetX", 0))
-	var y := int(props.get("OffsetY", 0))
-	var w := int(props.get("SizeX", 0))
-	var h := int(props.get("SizeY", 0))
-	if mini(x, y) < 0 or maxi(x, w) > 640 or maxi(y, h) > 480:
-		return Rect2i()
-	return Rect2i(x, y, w, h)
+	_music_authored = form.get("class") == "TMusicSelMenu" and _build(_music, form, "MusicSelPanel")
+	if _music_authored:
+		# Geometry-only callers supply no events. Never substitute actions for
+		# unknown callbacks, or for removed handlers on an authored form.
+		var geometry_only := surface_renderer == null
+		for id in _music.order:
+			if not _music.event_name(id, "OnClick").is_empty():
+				geometry_only = false
+				break
+		if geometry_only:
+			for id: String in Layout.MUSIC:
+				_music.set_state(id, {"OnClick": id + "Click"})
+	else:
+		_music.build(Layout.music(), "MusicSelPanel", "SR/")
+	# 451694 assigns the first row's OnClick to 19 rows, not the 20th placeholder.
+	for i in HyOriginalLayout.MSEL_TOTAL_TRACKS:
+		_music.set_state("BtnSelBgm%d" % i, {"OnClick": "BtnSelBgm0Click"})
+	_music.set_state("BtnSelBgm19", {"visible": false})
+	_music_actions = _actions(_music, Layout.MUSIC)
+	for id in ["NumTrack10", "NumTrack1", "NumMin", "NumSec"]:
+		_music.set_state(id, {"asset": "SR/MusicTimeNum", "zero_pad": true})
 
 
 func _music_row_rect(i: int) -> Rect2i:
-	if not _music_rects.is_empty():
-		return _music_rects["row%d" % i]
-	var x := HyOriginalLayout.MSEL_COL0_X if i < 12 else HyOriginalLayout.MSEL_COL1_X
-	var y := HyOriginalLayout.MSEL_ROW_Y0 + (i if i < 12 else i - 12) * HyOriginalLayout.MSEL_ROW_STEP_Y
-	return Rect2i(x, y, HyOriginalLayout.MSEL_ITEM_W, HyOriginalLayout.MSEL_ITEM_H)
+	return _music.rect("BtnSelBgm%d" % i)
 
 
 func _music_action_rect(id: String) -> Rect2i:
-	return _music_rects.get(id, FALLBACK_MUSIC_ACTIONS[id])
+	return _music.rect(_music_actions.get(id, ""))
 
 
 func _music_display_pos(id: String, fallback: Vector2i) -> Vector2i:
-	var rect: Rect2i = _music_rects.get(id, Rect2i(fallback, Vector2i.ZERO))
-	return rect.position
+	var names := {"names": "NamesPanel", "track10": "NumTrack10", "track1": "NumTrack1", "min": "NumMin", "sec": "NumSec"}
+	var rect := _music.rect(names.get(id, ""))
+	return rect.position if rect.has_area() else fallback
 
 
 func render_music_sel(selected_track: int, is_playing: bool, repeat_one: bool, repeat_all: bool, elapsed_sec: float = 0.0, hovered_id: String = "", pressed_id: String = "") -> bool:
 	if surface_renderer == null or surface_renderer.framebuffer == null:
 		return false
 	var dst := surface_renderer.framebuffer.surface
-	var bg := surface_renderer.load_surface("SR/MusicScreen")
-	if bg != null and bg.is_valid():
-		dst.blit_rect(bg, Rect2i(0, 0, mini(640, bg.get_width()), mini(480, bg.get_height())), Vector2i.ZERO)
-	else:
-		dst.fill_rect(Rect2i(0, 0, 640, 480), Color(0.10, 0.14, 0.22, 1.0))
-
-	# Highlight bar under selected track (MusicSelect 280x21)
-	var sel_bar := surface_renderer.load_surface("SR/MusicSelect")
-	if sel_bar != null and sel_bar.is_valid():
-		var t_idx := clampi(selected_track, 0, HyOriginalLayout.MSEL_TOTAL_TRACKS - 1)
-		dst.blit_alpha(sel_bar, Rect2i(0, 0, sel_bar.get_width(), sel_bar.get_height()), _music_row_rect(t_idx).position)
-
-	# Song names sheet (MusicSongName 544x323 @ 47, 79)
-	var names := surface_renderer.load_surface("SR/MusicSongName")
-	if names != null and names.is_valid():
-		dst.blit_alpha(names, Rect2i(0, 0, names.get_width(), names.get_height()), _music_display_pos("names", HyOriginalLayout.MSEL_NAMES_POS))
-
-	# THyRGBBtn.ChangeState: Selected takes precedence over Down, then Focus.
-	_draw_music_button("prev", "MusicBtnBack", 5, hovered_id, pressed_id)
-	_draw_music_button("play", "MusicBtnPlay", 5, hovered_id, pressed_id, is_playing)
-	_draw_music_button("stop", "MusicBtnStop", 5, hovered_id, pressed_id, not is_playing)
-	_draw_music_button("next", "MusicBtnNext", 5, hovered_id, pressed_id)
-	_draw_music_button("repeat_one", "MusicBtnOneRep", 5, hovered_id, pressed_id, repeat_one)
-	_draw_music_button("repeat_all", "MusicBtnAllRep", 5, hovered_id, pressed_id, repeat_all)
-	_draw_music_button("exit", "MusicBtnExit", 4, hovered_id, pressed_id)
-
-	# Track number & mm:ss digits (MusicTimeNum 8x140, 10 digits)
-	var tnum := surface_renderer.load_surface("SR/MusicTimeNum")
-	if tnum != null and tnum.is_valid():
-		var disp_track := clampi(selected_track + 1, 1, 99)
-		surface_renderer.blit_sprite_block(tnum, int(disp_track / 10), 10, _music_display_pos("track10", HyOriginalLayout.MSEL_TRACK10_POS))
-		surface_renderer.blit_sprite_block(tnum, disp_track % 10, 10, _music_display_pos("track1", HyOriginalLayout.MSEL_TRACK1_POS))
-		var sec_total := maxi(0, int(elapsed_sec))
-		var mins := mini(99, int(sec_total / 60))
-		var secs := sec_total % 60
-		surface_renderer.blit_sprite_block(tnum, int(mins / 10), 10, _music_display_pos("min", HyOriginalLayout.MSEL_MIN_POS))
-		surface_renderer.blit_sprite_block(tnum, mins % 10, 10, _music_display_pos("min", HyOriginalLayout.MSEL_MIN_POS) + Vector2i(8, 0))
-		surface_renderer.blit_sprite_block(tnum, int(secs / 10), 10, _music_display_pos("sec", HyOriginalLayout.MSEL_SEC_POS))
-		surface_renderer.blit_sprite_block(tnum, secs % 10, 10, _music_display_pos("sec", HyOriginalLayout.MSEL_SEC_POS) + Vector2i(8, 0))
-
+	_backdrop(dst, Color(0.10, 0.14, 0.22))
+	var row := _music_row_rect(clampi(selected_track, 0, HyOriginalLayout.MSEL_TOTAL_TRACKS - 1))
+	_music.set_rect("LightPanel", row)
+	var selected := {"play": is_playing, "stop": not is_playing, "repeat_one": repeat_one, "repeat_all": repeat_all}
+	for action: String in _music_actions:
+		_music.set_state(_music_actions[action], {"selected": selected.get(action, false),
+			"hovered": action == hovered_id, "pressed": action == pressed_id})
+	var track := clampi(selected_track + 1, 1, 99)
+	var seconds := maxi(0, int(elapsed_sec))
+	_music.set_state("NumTrack10", {"number": int(track / 10)})
+	_music.set_state("NumTrack1", {"number": track % 10})
+	_music.set_state("NumMin", {"number": mini(99, int(seconds / 60))})
+	_music.set_state("NumSec", {"number": seconds % 60})
+	_music.paint(dst, surface_renderer.load_surface)
 	surface_renderer.framebuffer.present()
 	return true
 
 
-func _draw_music_button(id: String, default_stem: String, default_blocks: int, hovered_id: String, pressed_id: String, selected: bool = false) -> void:
-	var art: Dictionary = _music_button_art.get(id, {})
-	var sprite := surface_renderer.load_surface(art.get("resource", "SR/" + default_stem))
-	var blocks := int(art.get("blocks", default_blocks))
-	# 4DC2C4: Exit has no PatSelected, so its Down block follows Focus.
-	var frame := 1 if hovered_id == id else 0
-	if pressed_id == id:
-		frame = 2 if id == "exit" else 3
-	if selected:
-		frame = 2
-	surface_renderer.blit_sprite_block(sprite, frame, blocks, _music_action_rect(id).position)
-
-
-func hit_test_music_sel(logical_pos: Vector2i) -> Dictionary:
-	for id: String in MUSIC_DFM_ACTIONS:
-		if _music_action_rect(id).has_point(logical_pos):
-			return {"type": "action", "id": id}
-	for i in range(HyOriginalLayout.MSEL_TOTAL_TRACKS):
-		if _music_row_rect(i).has_point(logical_pos):
-			return {"type": "track", "index": i}
+func _music_result(id: String) -> Dictionary:
+	var action: Variant = _music_actions.find_key(id)
+	if action != null:
+		return {"type": "action", "id": action}
+	if id.begins_with("BtnSelBgm") and _music.event_name(id, "OnClick") == "BtnSelBgm0Click":
+		var index := id.trim_prefix("BtnSelBgm").to_int()
+		if index >= 0 and index < HyOriginalLayout.MSEL_TOTAL_TRACKS and id == "BtnSelBgm%d" % index:
+			return {"type": "track", "index": index}
 	return {"type": "none"}
+
+
+func hit_test_music_sel(pos: Vector2i) -> Dictionary:
+	return _music_result(_music.hit_test(pos))
+
+
+func captured_music_sel() -> Dictionary:
+	return {} if _music.capture.is_empty() else _music_result(_music.capture)
+
+
+func press_music_sel(pos: Vector2i) -> Dictionary:
+	if not _music.capture.is_empty():
+		return {"type": "none"}
+	var result := _music_result(_music.press(pos))
+	if result.type == "none":
+		_music.cancel_press()
+	return result
+
+
+func release_music_sel(pos: Vector2i) -> Dictionary:
+	return _music_result(_music.release(pos))
 
 
 # ==============================================================================
