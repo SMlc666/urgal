@@ -23,6 +23,7 @@ REFS = {"title.png", "pause.png", "wait.png", "wait_atlas.png"}
 ORIGINAL_PE = "2acc9a82f7b766919f6416f69665be12a43723286696c76fc9cb13be8b64337f"
 EXPECTED_CHECKPOINTS = ["title", "loading", "rain", "letter", "visible_first_pause"]
 REPORT_MAX = 4096
+REPORT_MAX_DEPTH = 8
 MAX_ZIP = 4 * 1024**3
 MAX_TOTAL = 8 * 1024**3
 MAX_REFS = 8 * 1024**2
@@ -127,6 +128,32 @@ def unpack(archive, destination, digest, references=False):
                     shutil.copyfileobj(src, dst, 1024*1024)
 
 
+def unique_report_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("ambiguous report object")
+        result[key] = value
+    return result
+
+
+def reject_report_constant(_):
+    raise ValueError("invalid report constant")
+
+
+def bounded_report_depth(value):
+    nodes = [(value, 0)]
+    while nodes:
+        value, depth = nodes.pop()
+        if depth > REPORT_MAX_DEPTH:
+            return False
+        if isinstance(value, dict):
+            nodes.extend((child, depth + 1) for child in value.values())
+        elif isinstance(value, list):
+            nodes.extend((child, depth + 1) for child in value)
+    return True
+
+
 def published_status(rc, path=None):
     """Accept only our bounded visual report, never arbitrary child text."""
     if rc not in (0, 1, 2) or path is None:
@@ -138,8 +165,9 @@ def published_status(rc, path=None):
             raw = report.read(REPORT_MAX + 1)
         if len(raw) > REPORT_MAX:
             raise ValueError("report size")
-        row = json.loads(raw)
-        if not isinstance(row, dict):
+        row = json.loads(raw, object_pairs_hook=unique_report_object,
+                         parse_constant=reject_report_constant)
+        if not isinstance(row, dict) or not bounded_report_depth(row):
             raise ValueError("report shape")
         status, cursor = row.get("status"), row.get("first")
         visual = row.get("scope") == "sampled_opening_visual_checkpoints"
@@ -147,15 +175,26 @@ def published_status(rc, path=None):
                 row.get("checkpoints") == EXPECTED_CHECKPOINTS and
                 row.get("vm_wait") == row.get("audio") == "NOT_RUN"):
             return ("PASS", "first_visual_pause")
-        if rc == 1 and visual and status == "OBSERVED_VISUAL_DIFFERENCE" and cursor in DIFFERENCES:
+        if (rc == 1 and visual and status == "OBSERVED_VISUAL_DIFFERENCE"
+                and cursor in DIFFERENCES and ("side" not in row or row["side"] == "port")):
             return ("DIFF", cursor)
         if rc == 2 and status in ("NOT_RUN", "ENVIRONMENT_BLOCKED") and cursor in KNOWN | TERMINALS | {
                 "capture_or_evidence_environment", "missing_capture", "missing_wait_references",
-                "private_capture_not_enabled", "wrong_window_owner"}:
+                "private_capture_not_enabled", "wrong_window_owner", "driver_startup"}:
             return ("NOT_RUN", cursor)
-    except (ImportError, UnicodeError, OSError, ValueError, TypeError):
+    except (ImportError, UnicodeError, OSError, ValueError, TypeError, RecursionError):
         pass
     return ("NOT_RUN", "unverified")
+
+
+class RoleStartupError(RuntimeError):
+    """Owned display, process or receiver did not start."""
+
+
+def startup_report(report):
+    report.seek(0)
+    report.truncate()
+    report.write(b'{"status":"NOT_RUN","first":"driver_startup"}')
 
 
 def role_window(obs, process):
@@ -250,8 +289,14 @@ def inner(run, godot):
     game, pair = run/"game", run/"pair"
     common = env_for(run)
     common.update(LC_ALL="ja_JP.UTF-8", SR_PRIVATE_PAIR_ROOT=str(pair), SR_PRIVATE_OPENING_APPROVED="1")
-    if private_child(obs, [godot, "--path", str(ROOT), "--headless", "--audio-driver", "Dummy",
-                           "--editor", "--quit"], common, 55) != 0:
+    try:
+        editor_ok = private_child(obs, [godot, "--path", str(ROOT), "--headless", "--audio-driver",
+                                        "Dummy", "--editor", "--quit"], common, 55) == 0
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        editor_ok = False
+    if not editor_ok:
+        with (run/"report.json").open("xb") as report:
+            startup_report(report)
         return 2
     check_game(game)
     expected = pins()
@@ -280,20 +325,27 @@ def owned_role(obs, run, name, role, godot, game, common):
     os.environ.update(common)
     os.environ.update(env_for(sandbox))
     os.environ["LC_ALL"] = "ja_JP.UTF-8"
-    sound = native_null_sink(obs, sandbox) if role == "original" else contextlib.nullcontext()
-    with sound, obs.isolated_display(sandbox, 16 if role == "original" else 24):
-        argv = (["/usr/bin/wine", str(game/"SR.exe")] if role == "original" else
-                [godot, "--path", str(ROOT), "--display-driver", "x11", "--audio-driver",
-                 "Dummy", "--rendering-method", "gl_compatibility", "--position", "0,0",
-                 "--resolution", "640x480", "res://scenes/main.tscn", "--",
-                 f"--game-dir={game}"])
-        process = subprocess.Popen(argv, cwd=game if role == "original" else ROOT,
-                                   start_new_session=True, stdin=subprocess.DEVNULL)
-        try:
-            xid = role_window(obs, process)
-            yield process, xid
-        finally:
-            obs.terminate(process)
+    started = False
+    try:
+        sound = native_null_sink(obs, sandbox) if role == "original" else contextlib.nullcontext()
+        with sound, obs.isolated_display(sandbox, 16 if role == "original" else 24):
+            argv = (["/usr/bin/wine", str(game/"SR.exe")] if role == "original" else
+                    [godot, "--path", str(ROOT), "--display-driver", "x11", "--audio-driver",
+                     "Dummy", "--rendering-method", "gl_compatibility", "--position", "0,0",
+                     "--resolution", "640x480", "res://scenes/main.tscn", "--",
+                     f"--game-dir={game}"])
+            process = subprocess.Popen(argv, cwd=game if role == "original" else ROOT,
+                                       start_new_session=True, stdin=subprocess.DEVNULL)
+            try:
+                xid = role_window(obs, process)
+                started = True
+                yield process, xid
+            finally:
+                obs.terminate(process)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as err:
+        if started:
+            raise
+        raise RoleStartupError("driver_startup") from err
 
 
 def capture_roles(obs, run, godot, game, common, report, *,
@@ -306,6 +358,9 @@ def capture_roles(obs, run, godot, game, common, report, *,
                 window = OwnedOpeningWindow(os.environ["DISPLAY"], int(xid), 16, "original", process.pid)
                 cal.calibrate(window, process, game/"SR.exe", atlas, run/"pair"/"refs",
                               obs.STOP.checkpoint)
+        except RoleStartupError:
+            startup_report(report)
+            return 2
         except cal.CalibrationError as err:
             report.write(json.dumps({"status":"NOT_RUN", "first":str(err)}).encode("ascii"))
             return 2
@@ -314,16 +369,20 @@ def capture_roles(obs, run, godot, game, common, report, *,
         restore_game(run, game, original_digest)
 
     for role in ("original", "port"):
-        with owned_role(obs, run, role, role, godot, game, common) as (process, xid):
-            env = dict(os.environ, SR_OPENING_WINDOW=xid, SR_OPENING_OWNER_PID=str(process.pid))
-            if role == "port":
-                env["SR_OPENING_PORT_PROJECT"] = str(ROOT)
-            report.seek(0)
-            report.truncate()
-            result = private_child(obs, [sys.executable, "-B", str(DRIVER), "capture", role],
-                                   env, 70, stdout=report)
-            if result != 0:
-                return 2
+        try:
+            with owned_role(obs, run, role, role, godot, game, common) as (process, xid):
+                env = dict(os.environ, SR_OPENING_WINDOW=xid, SR_OPENING_OWNER_PID=str(process.pid))
+                if role == "port":
+                    env["SR_OPENING_PORT_PROJECT"] = str(ROOT)
+                report.seek(0)
+                report.truncate()
+                result = private_child(obs, [sys.executable, "-B", str(DRIVER), "capture", role],
+                                       env, 70, stdout=report)
+                if result != 0:
+                    return 2
+        except RoleStartupError:
+            startup_report(report)
+            return 2
         if role == "original" and atlas is not None:
             restore_game(run, game, original_digest)
             (run/"original_zip_sha256.zip").unlink()
@@ -345,18 +404,29 @@ def main():
             import sr_accept
             print("PREFLIGHT=PASS ORIGINAL_PAIR=NOT_RUN")
             return 0
-        if mode != "real" or not DRIVER.is_file() or not FIXED_PINS.is_file():
+        if mode not in ("real", "check-source") or not DRIVER.is_file() or not FIXED_PINS.is_file():
             raise ValueError("not configured")
         expected = pins()
         a = os.environ.pop("SR_OPENING_DRIVE_FILE_ID", "")
         b = os.environ.pop("SR_OPENING_REFS_DRIVE_FILE_ID", "")
         calibration = expected.get("reference_mode") == "native-calibration"
+        cursor = "source_missing"
         if not a or (not calibration and not b):
             raise ValueError("missing private source")
+        if mode == "check-source":
+            print("SOURCE_GATE=PASS ORIGINAL_PAIR=NOT_RUN")
+            return 0
+        cursor = "runtime_preflight"
         os.umask(0o077)
-        temp = Path(os.environ["RUNNER_TEMP"]).resolve()
-        if temp.is_relative_to(ROOT):
+        temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+        if not temp.is_dir() or temp.is_relative_to(ROOT):
             raise ValueError("private directory")
+        godot = Path(os.environ["GODOT_BIN"]).resolve(strict=True)
+        python = temp/"urgal-gdown"/"bin"/"python"
+        # Keep the venv interpreter's original path so its package resolution
+        # still uses that venv. Check both local executables before any fetch.
+        if any(not p.is_file() or not os.access(p, os.X_OK) for p in (godot, python)):
+            raise ValueError("runner executables")
         with tempfile.TemporaryDirectory(prefix="urgal-opening-", dir=temp) as d:
             run = Path(d)
             env = env_for(run)
@@ -367,19 +437,18 @@ def main():
                 bundles.append((b, "references_zip_sha256", run/"pair"/"refs"))
             for file_id, key, dest in bundles:
                 bundle = run/(key+".zip")
-                fetch(file_id, bundle, env, str(temp/"urgal-gdown"/"bin"/"python"))
+                fetch(file_id, bundle, env, str(python))
                 dest.parent.mkdir(mode=0o700, exist_ok=True)
                 unpack(bundle, dest, expected[key], references=key.startswith("references"))
                 if not calibration:
                     bundle.unlink()
             cursor = "opening"
-            godot = str(Path(os.environ["GODOT_BIN"]).resolve())
             # GNU timeout sends a bounded TERM to the worker, which uses the
             # same deferred cleanup and owned fixture rules as #107.
             child = subprocess.run(["/usr/bin/timeout", "--foreground", "--kill-after=35s",
                                     "420s" if calibration else "240s",
-                                    sys.executable, "-B", __file__, "_worker", d, godot],
-                                   env=env, check=False, stdin=subprocess.DEVNULL,
+                                    sys.executable, "-B", __file__, "_worker", d, str(godot)],
+                                   cwd=ROOT, env=env, check=False, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             status, stage = published_status(child.returncode, run/"report.json")
     except Exception:
