@@ -29,6 +29,8 @@ class Parts extends RefCounted:
 		return atlas.image.save_png_to_buffer()
 
 
+const PAGE_SETTLE := 32.0 / 30.0
+
 var _failures := 0
 
 
@@ -58,6 +60,75 @@ func _point(p: KogadoHyMainPlayer, id: String) -> Vector2:
 	return Vector2(rect.get_center())
 
 
+func _check_page_wipe(p: KogadoHyMainPlayer, synthetic: bool) -> void:
+	var cache := p.surface_renderer._surface_cache
+	var rule := HyOriginalLayout.get_fade_mask_path(11)
+	if synthetic:
+		cache["SR/TitleBack"] = UrgalSurface.new(640, 480, Color.BLUE)
+		var mask := UrgalSurface.new(640, 480, Color.BLACK)
+		mask.image.set_pixel(320, 240, Color.WHITE)
+		mask.image.set_pixel(100, 100, Color8(167, 167, 167))
+		cache[rule] = mask
+		p._render_current_state()
+	else:
+		p.surface_renderer.render_title_screen("config")
+	var image := p.framebuffer.surface.image
+	var title := image.duplicate() as Image
+	var option := p.surface_renderer.title_rect("config").get_center()
+	if synthetic:
+		p.open_config_menu()
+	else:
+		_mouse(p, Vector2(option), MOUSE_BUTTON_LEFT)
+		_mouse(p, Vector2(option), MOUSE_BUTTON_LEFT, false)
+		_expect(p.app_state == p.AppState.CONFIG_MENU, "Real Title Option press and release")
+	_expect(image.get_data() == title.get_data(), "Option does not publish its target before the wipe")
+	var left := _point(p, "bgm_vol_l")
+	var volume := p.config_state.bgm_vol
+	_mouse(p, left, MOUSE_BUTTON_LEFT)
+	p._handle_key(KEY_ESCAPE)
+	_expect(p.app_state == p.AppState.CONFIG_MENU, "Escape is inert during the wipe")
+	p._process(1.0 / 60.0)
+	_expect(image.get_data() == title.get_data(), "No partial-tick publication")
+	p._process(19.0 / 60.0)
+	var opening := image.duplicate() as Image
+	p._process(22.0 / 30.0)
+	_mouse(p, left, MOUSE_BUTTON_LEFT, false)
+	_expect(p.config_state.bgm_vol == volume, "A press during the wipe cannot arm a later release")
+	var config := image.duplicate() as Image
+	_expect(opening.get_pixel(320, 240) == config.get_pixel(320, 240)
+		and opening.get_pixel(0, 0) == title.get_pixel(0, 0)
+		and opening.get_data() != config.get_data(), "Opening reveals the center before the corners")
+	if synthetic:
+		var mix := opening.get_pixel(100, 100)
+		# At tick 10 the 167 rule gives level 7, alpha 119, weight 60/128.
+		var dst := config.get_pixel(100, 100)
+		_expect(mix.r8 == (dst.r8 * 60 >> 7) and mix.b8 == ((255 * 68 + dst.b8 * 60) >> 7),
+			"The middle rule value feathers both pages with native integer rounding")
+	else:
+		var src := PackedByteArray([0, 100, 255, 255])
+		var dst := PackedByteArray([255, 100, 0, 255])
+		if p.engine.codec.has_method("rule_blend_rgba"):
+			var blend: PackedByteArray = p.engine.codec.call("rule_blend_rgba", src, dst, PackedByteArray([167]), 80)
+			_expect(blend == PackedByteArray([119, 100, 135, 255]), "Native rule kernel matches known feather pixel")
+			var invalid: PackedByteArray = p.engine.codec.call("rule_blend_rgba", src, dst, PackedByteArray(), 80)
+			_expect(invalid.is_empty(), "Native rule kernel rejects mismatched planes")
+	p._handle_key(KEY_ESCAPE)
+	_expect(p.app_state == p.AppState.TITLE and image.get_data() == config.get_data(), "Closing retains Config")
+	p._process(10.0 / 30.0)
+	_expect(image.get_pixel(320, 240) == title.get_pixel(320, 240)
+		and image.get_pixel(0, 0) == config.get_pixel(0, 0), "Closing reveals Title from the center")
+	p._process(21.0 / 30.0)
+	_mouse(p, Vector2(option), MOUSE_BUTTON_LEFT)
+	p._process(1.0 / 30.0)
+	_mouse(p, Vector2(option), MOUSE_BUTTON_LEFT, false)
+	_expect(p.app_state == p.AppState.TITLE and image.get_data() == title.get_data(),
+		"Closing restores the full title and swallows stale input")
+	if synthetic:
+		cache.erase(rule)
+	p.open_config_menu()
+	p._process(PAGE_SETTLE)
+
+
 func _case(game: String) -> void:
 	var p := KogadoHyMainPlayer.new()
 	var old := OS.get_environment("KOGADO_SR_DIR")
@@ -78,7 +149,7 @@ func _case(game: String) -> void:
 			p.free()
 			return
 		_check_authored_callbacks(p.engine.get_dfm_form("TConfigMenu"))
-	p.open_config_menu(p.AppState.TITLE)
+	_check_page_wipe(p, game.is_empty())
 	var cfg := p.config_state
 	_expect(p.system_ui_renderer.config_layout.uses_authored_form == (not game.is_empty()),
 		"boot binds real Config when available; synthetic path is explicit")
@@ -196,6 +267,7 @@ func _relocated(p: KogadoHyMainPlayer, old_track: Vector2, old_left: Vector2) ->
 	var cfg := p.config_state
 	cfg.bgm_vol = 67
 	p.open_config_menu()
+	p._process(PAGE_SETTLE)
 	var arrow := Rect2i(317, 192, 11, 12)
 	var rail := Rect2i(341, 191, 109, 15)
 	var left := Vector2(arrow.get_center())
@@ -268,6 +340,7 @@ func _check_buttons(p: KogadoHyMainPlayer) -> void:
 			"reopen":
 				p.close_system_screen()
 				p.open_config_menu()
+				p._process(PAGE_SETTLE)
 		_mouse(p, dest, MOUSE_BUTTON_LEFT, false, mode == "cancel")
 		_mouse(p, left, MOUSE_BUTTON_LEFT, false)
 		_expect(cfg.bgm_vol == 67, "No arrow action after " + mode)
@@ -279,6 +352,7 @@ func _check_buttons(p: KogadoHyMainPlayer) -> void:
 			_mouse(p, pos, button, false)
 		_expect(cfg.bgm_vol == 67 and cfg.rank == 0 and p.app_state == p.AppState.CONFIG_MENU, "Non-left buttons are inert")
 		p.open_config_menu()
+		p._process(PAGE_SETTLE)
 	cfg.bgm_vol = 67
 	cfg.rank = 0
 	_move(p, reset)
@@ -303,10 +377,12 @@ func _check_buttons(p: KogadoHyMainPlayer) -> void:
 	var saved := HyConfigState.new()
 	_expect(p.app_state == p.AppState.TITLE and saved.load_from_sandbox(p.saves) and saved.rank == 2, "Exit commits and persists")
 	p.open_config_menu()
+	p._process(PAGE_SETTLE)
 	_mouse(p, left, MOUSE_BUTTON_LEFT)
 	_mouse(p, leave, MOUSE_BUTTON_RIGHT)
 	_expect(p.app_state == p.AppState.TITLE and cfg.bgm_vol == 70, "Right-back discards pending left click")
 	p.open_config_menu()
+	p._process(PAGE_SETTLE)
 	_mouse(p, left, MOUSE_BUTTON_LEFT, false)
 	_expect(cfg.bgm_vol == 70, "Stale release after right-back is inert")
 

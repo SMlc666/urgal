@@ -181,6 +181,35 @@ void call_mariel_decode(void*, GDExtensionClassInstancePtr, const GDExtensionCon
     set_return_bytes(r_ret, out);
 }
 
+// RGBA snapshots, one grayscale rule byte per pixel. The brightest part of
+// the rule reveals the destination first; never reuse a blended frame as input.
+void call_rule_blend_rgba(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 4) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    auto out = variant_to_bytes(args[0]);
+    const auto dst = variant_to_bytes(args[1]);
+    const auto rule = variant_to_bytes(args[2]);
+    const auto step = variant_to_int64(args[3]);
+    if (out.size() != dst.size() || out.size() % 4 || out.size() / 4 != rule.size()
+        || step < 0 || step > 255) {
+        set_return_bytes(r_ret, {});
+        return;
+    }
+    const int threshold = 240 - static_cast<int>(step);
+    for (size_t p = 0; p < rule.size(); ++p) {
+        const int level = rule[p] - threshold;
+        if (level <= 0 || step == 0) continue;
+        if (level >= 15) {
+            std::memcpy(&out[p * 4], &dst[p * 4], 4);
+            continue;
+        }
+        // Native scalar 4C5554 uses a seven-bit alpha and arithmetic shift.
+        const int weight = (level * 17 + 1) >> 1;
+        for (size_t c = p * 4; c < p * 4 + 4; ++c)
+            out[c] = (out[c] * (128 - weight) + dst[c] * weight) >> 7;
+    }
+    set_return_bytes(r_ret, out);
+}
+
 void call_mariel_encode(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
     if (argc < 1) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
     auto data = variant_to_bytes(args[0]);
@@ -451,6 +480,9 @@ void initialize_urgal(void* /*userdata*/, GDExtensionInitializationLevel level) 
         {{"data", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"expected_size", GDEXTENSION_VARIANT_TYPE_INT}});
     register_method(cls_name.ptr(), "mariel_decode", call_mariel_decode, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
         {{"data", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"expected_size", GDEXTENSION_VARIANT_TYPE_INT}});
+    register_method(cls_name.ptr(), "rule_blend_rgba", call_rule_blend_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
+        {{"src", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"dst", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY},
+         {"rule", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"step", GDEXTENSION_VARIANT_TYPE_INT}});
     register_method(cls_name.ptr(), "mariel_encode", call_mariel_encode, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
         {{"data", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}});
     register_method(cls_name.ptr(), "not_coding", call_not_coding, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,

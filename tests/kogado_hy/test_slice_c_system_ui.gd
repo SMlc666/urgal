@@ -27,6 +27,7 @@ func _initialize() -> void:
 	# 1. Title -> BtnOption -> TConfigMenu live sliders, toggles, defaults & persistence
 	var r_cfg := player.handle_logical_click(player.surface_renderer.title_rect("config").get_center(), MOUSE_BUTTON_LEFT)
 	assert(r_cfg == "open_config" and player.app_state == KogadoHyMainPlayer.AppState.CONFIG_MENU, "Expected CONFIG_MENU from Title BtnOption")
+	player._process(32.0 / 30.0) # settle the full-page wipe
 	var config := player.system_ui_renderer.config_layout
 	assert(config.uses_authored_form, "Original TConfigMenu must not fall back")
 	var r_sl := player.handle_logical_click(config.rect("bgm_vol").get_center(), MOUSE_BUTTON_LEFT)

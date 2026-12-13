@@ -1,0 +1,84 @@
+extends RefCounted
+
+## Freeze two complete pages, not just the stage. The destination is rendered
+## once offscreen. Each tick reads immutable snapshots (no cumulative blending).
+# SR.exe: 411E64 case 0E -> 412488 increments by 8 per tick and
+# finishes at 32. 4116AC -> 410034 -> 4D1018 -> 4D0B5C -> 4C63C4
+# saturates rule + progress, then expands its top 16 levels to 0..255.
+# The 30 Hz cadence is inferred from a Wine capture, not wall-clock parity.
+const TICK_HZ := 30
+const FEATHER := 15
+
+var _source := PackedByteArray()
+var _target := PackedByteArray()
+var _rule := PackedByteArray()
+var _elapsed := 0.0
+var _last_step := 0
+
+
+func active() -> bool:
+	return not _target.is_empty()
+
+
+func cancel() -> void:
+	_source = PackedByteArray()
+	_target = PackedByteArray()
+	_rule = PackedByteArray()
+
+
+func begin(fb: UrgalFramebuffer, mask: UrgalSurface, draw_offscreen: Callable) -> bool:
+	cancel()
+	if mask == null or not mask.is_valid() or mask.image.get_size() != fb.logical_size or mask.image.has_mipmaps():
+		return false
+	var original := fb.surface
+	fb.surface = UrgalSurface.new(fb.logical_size.x, fb.logical_size.y)
+	var drawn: bool = draw_offscreen.call()
+	var page := fb.surface
+	fb.surface = original
+	if not drawn:
+		return false
+	_source = original.image.get_data()
+	_target = page.image.get_data()
+	var gray := mask.image.duplicate() as Image
+	gray.convert(Image.FORMAT_R8)
+	_rule = gray.get_data()
+	_elapsed = 0.0
+	_last_step = 0
+	return true
+
+
+func tick(fb: UrgalFramebuffer, codec: Object, delta: float) -> void:
+	_elapsed += maxf(delta, 0.0)
+	var step := mini(255, floori(_elapsed * TICK_HZ + 0.000001) * 8)
+	if step == _last_step:
+		return
+	_last_step = step
+	var pixels := _target
+	if step < 255:
+		if codec != null and codec.has_method("rule_blend_rgba"):
+			pixels = codec.call("rule_blend_rgba", _source, _target, _rule, step)
+		else:
+			pixels = _software_blend(step)
+	else:
+		cancel()
+	# Some masks (including Star) saturate before the input gate expires.
+	if pixels == fb.surface.image.get_data():
+		return
+	fb.surface.image.set_data(fb.logical_size.x, fb.logical_size.y, false, Image.FORMAT_RGBA8, pixels)
+	fb.present()
+
+
+# Extension-free fixtures and older builds use the same integer rounding.
+func _software_blend(step: int) -> PackedByteArray:
+	var pixels := _source.duplicate()
+	for i in _rule.size():
+		var level := _rule[i] + step - (255 - FEATHER)
+		if level <= 0:
+			continue
+		if level >= FEATHER:
+			pixels.encode_u32(i * 4, _target.decode_u32(i * 4))
+			continue
+		var weight := (level * 17 + 1) >> 1
+		for c in range(i * 4, i * 4 + 4):
+			pixels[c] = (_source[c] * (128 - weight) + _target[c] * weight) >> 7
+	return pixels

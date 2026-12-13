@@ -101,13 +101,14 @@ func set_config_form(form: Dictionary) -> void:
 	config_layout.set_form(form)
 
 
-func render_config(cfg: HyConfigState, hovered_id: String = "") -> bool:
+func render_config(cfg: HyConfigState, hovered_id: String = "", publish: bool = true) -> bool:
 	if surface_renderer == null or surface_renderer.framebuffer == null or cfg == null:
 		return false
 	var dst := surface_renderer.framebuffer.surface
 	dst.fill_rect(Rect2i(0, 0, 640, 480), Color(0.95, 0.95, 0.96, 1.0))
 	config_layout.paint(dst, surface_renderer.load_surface, cfg, hovered_id)
-	surface_renderer.framebuffer.present()
+	if publish:
+		surface_renderer.framebuffer.present()
 	return true
 
 
