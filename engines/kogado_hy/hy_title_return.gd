@@ -75,6 +75,7 @@ func tick(host: KogadoHyMainPlayer, delta: float) -> void:
 			_wait_pixels = host.framebuffer.surface.image.get_data()
 			_title_pixels = target.image.get_data()
 			_rule = HyStageTransition.rule_mask_values(mask.image)
+			host._start_title_bgm() # 41FE8F starts playback before the Noise reveal.
 			_phase = Phase.REVEALING
 			_phase_time = 0.0
 		Phase.REVEALING:

@@ -35,7 +35,11 @@ func submit(host: KogadoHyMainPlayer, side: String) -> bool:
 	# (including SideWin if it was visible) before clearing modal state.
 	page.capture_source(host.surface_renderer, host.engine.codec)
 	host.title_modal = ""
-	host.audio_mgr.stop_all()
+	# 4206FA..4206FF requests a fade; retire the other old sources
+	# without dropping the outgoing BGM slot.
+	var title_owned := host.audio_mgr.owns_title_bgm()
+	host.audio_mgr.stop_title_bgm(true)
+	host.audio_mgr.stop_all(title_owned)
 	paint(host)
 	return true
 

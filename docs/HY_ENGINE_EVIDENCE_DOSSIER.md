@@ -298,6 +298,25 @@ or replacement invalidates the request. The private test seeks near the end
 of original Track30 and Track29 to exercise actual Godot EOF notifications.
 It does not establish list geometry, native polling timing or sample gaps.
 
+### Title loop and audio ownership
+
+`41FE84..41FE8F → 41F20C → 417670 → 4173B4` requests
+`BGM/Track14.bgm`, loop=true and fade previous=true, before Supervisor
+Noise. Album and Free Play ask for that same loop (`422823`, `42254D`);
+`4176BC..4176EC` returns without replay on identical track and loop
+flag. Option, Side and the uncommitted Load screen keep the current
+source. AVG entry, committed Load and Music menu request a fade
+(`4206FF`, `4207AB/42082F`, `451590`), and confirmed Title Quit
+stops immediately (`41FC91`). Boot initializes the BGM multiplier to
+100 at `4134FF`; AVG teardown resets it at `420B49`.
+
+The port requests the title loop only at lifecycle boundaries, not repaint
+or every input event. It reuses the existing decode worker, WAV cache, native
+mixer and outgoing slot. A missing file leaves the title interactive. A private
+asset test checks the stored stereo PCM at 44.1 kHz, full loop bounds, and
+Album re-entry during the real port's Noise reveal; the test does not measure
+native speaker timing or Android output.
+
 ### Script-owned BGM gain
 
 `426438 → 436538 → 4173A4` (opcode `0x50`) updates the target gain but

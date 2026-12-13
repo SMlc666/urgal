@@ -101,15 +101,144 @@ func _run() -> void:
 	await _env_fades(player, vm)
 	player.free()
 	await _fade_slots()
+	await _title_bgm()
 
 	var dir := OS.get_environment("URGAL_SR_DIR")
 	if dir.is_empty():
 		dir = OS.get_environment("KOGADO_SR_DIR")
 	if not dir.is_empty():
 		await _real_routes(dir)
+		await _real_title_bgm(dir)
 		await create_timer(0.15).timeout # Allow the audio thread to retire stopped streams.
 	print("SR01 audio routes: failures=", failures)
 	quit(1 if failures else 0)
+
+
+
+func _title_bgm() -> void:
+	var scratch := DirAccess.create_temp("urgal-title-bgm")
+	check(scratch != null, "Title BGM fixture directory")
+	if scratch == null:
+		return
+	scratch.make_dir("BGM")
+	var game_dir := scratch.get_current_dir()
+	var path := game_dir.path_join("BGM/Track14.bgm")
+	var fixture := FileAccess.open(path, FileAccess.WRITE)
+	var pcm := PackedByteArray()
+	pcm.resize(4 * 44100)
+	pcm.encode_s16(0, -100)
+	var header := "524946460000000057415645666d7420100000000100020044ac000010b10200040010006461746100000000".hex_decode()
+	header.encode_u32(4, pcm.size() + 36)
+	header.encode_u32(40, pcm.size())
+	fixture.store_buffer(header)
+	fixture.store_buffer(pcm)
+	fixture.close()
+	var p := KogadoHyMainPlayer.new()
+	root.add_child(p)
+	p.set_process(false)
+	p.audio_mgr.set_process(false)
+	p.engine.game_dir = game_dir
+	p.engine.profile = SrTitleProfile.new()
+	p.engine.vm = SR01ScriptVM.new()
+	p.engine.vm.bgm_volume_pct = 12
+	p.config_state.bgm_vol = 70
+	p.apply_config()
+	p.enter_title()
+	var a := p.audio_mgr
+	var title_loop := a.bgm_player.stream as AudioStreamWAV
+	var generation := a._async_generation
+	check(title_loop != null and a.last_bgm_path == path and a.bgm_player.playing, "Title explicitly requests original Track14")
+	if title_loop != null:
+		check(title_loop.loop_mode == AudioStreamWAV.LOOP_FORWARD and title_loop.loop_end == 44100,
+			"Title loops exact PCM extent")
+	check(is_equal_approx(a.bgm_player.volume_db, -12.0), "Title uses native master gain, not stale script percentage")
+	p.config_state.bgm_vol = 50
+	p.apply_config()
+	a._process(1.0)
+	check(is_equal_approx(a.bgm_player.volume_db, -20.0), "Option master changes gain without restarting Title")
+	p._render_current_state()
+	p.open_config_menu()
+	p.close_system_screen()
+	p.open_load_menu()
+	check(not p.load_slot(0), "Empty Load stays in the title audio lifecycle")
+	p.close_system_screen()
+	p.open_album_menu()
+	p.submit_title_return()
+	check(a.bgm_player.stream == title_loop and a._async_generation == generation and a.bgm_player.playing,
+		"Redraw, modals and Album tour retain the same playback, not only the same cached bytes")
+	p.open_music_mode()
+	check(not a.bgm_player.playing and a._fading_bgm.stream == title_loop and a._fading_bgm.playing,
+		"Music menu fades outgoing Title playback while independent transport stays stopped")
+	p.enter_title()
+	check(a.bgm_player.stream == title_loop and a.bgm_player.playing and a._async_generation > generation,
+		"Genuine re-entry starts a new playback on the same cached loop")
+	a.stop_title_bgm(false)
+	check(a.play_vm_bgm(path, true, false), "Prepare a script-owned loop on the same bytes")
+	var script_player := a.bgm_player
+	p.app_state = p.AppState.AVG
+	p.enter_title()
+	check(a.bgm_player != script_player and a._fading_bgm == script_player and a.bgm_player.stream == title_loop,
+		"Returning from a real script owner swaps audio slots without keeping that owner as Title")
+	var request_before_quit := a._async_generation
+	p.title_modal = "exit"
+	var quit_event := p._actions.title("yes")
+	check(quit_event == "exit_confirm" and not a.bgm_player.playing and not a._fading_bgm.playing,
+		"Confirmed native Quit cuts Title immediately")
+	a._finish_async_bgm(path, path + "|1|-1", title_loop, request_before_quit, Callable(), true)
+	check(not a.bgm_player.playing, "Late Title decode cannot resurrect after confirmed Quit")
+	p.free()
+	var absent := KogadoHyMainPlayer.new()
+	root.add_child(absent)
+	absent.engine.game_dir = game_dir.path_join("not-present")
+	absent.engine.profile = SrTitleProfile.new()
+	absent.enter_title()
+	check(absent.app_state == absent.AppState.TITLE and not absent.audio_mgr.bgm_player.playing,
+		"Missing audio never blocks Title")
+	absent.free()
+
+
+func _real_title_bgm(dir: String) -> void:
+	var p := KogadoHyMainPlayer.new()
+	var isolated = load("res://tests/kogado_hy/isolated_player.gd")
+	check(isolated.attach(root, p), "Isolate actual title-audio test saves")
+	var before := Time.get_ticks_usec()
+	var booted := p.boot_game(dir) == OK
+	var boot_ms := (Time.get_ticks_usec() - before) / 1000.0
+	check(booted and p.is_title_boot_ready(), "Boot and present real title without an audio readiness barrier")
+	if booted:
+		var a := p.audio_mgr
+		var wav := a.bgm_player.stream as AudioStreamWAV
+		check(a.last_bgm_path == dir.rstrip("/").path_join("BGM/Track14.bgm") and wav != null and a.bgm_player.playing,
+			"Real title attaches original Track14")
+		if wav != null:
+			var pcm := wav.data
+			var sha := HashingContext.new()
+			sha.start(HashingContext.HASH_SHA256)
+			sha.update(pcm)
+			var pcm_hash := sha.finish().hex_encode()
+			var first_nonzero := -1
+			for i in range(mini(44100, pcm.size() / 4)):
+				if pcm.decode_s16(i * 4) != 0 or pcm.decode_s16(i * 4 + 2) != 0:
+					first_nonzero = i
+					break
+			check(wav.stereo and wav.format == AudioStreamWAV.FORMAT_16_BITS and wav.mix_rate == 44100
+				and wav.loop_mode == AudioStreamWAV.LOOP_FORWARD and wav.loop_end == 12398412,
+				"Real Track14 format and whole original loop bounds")
+			check(pcm_hash == "102f38e19d478212a8e76ed0feea0021a6b5e2e1eb237ceb464bb573b649f127" and first_nonzero == 22173,
+				"Real title PCM equals original signed stereo bytes and original onset")
+			print("Title PCM sha256=", pcm_hash, " onset_frame=", first_nonzero, " synchronous test boot_ms=", boot_ms)
+		var gen := a._async_generation
+		p.open_album_menu()
+		p.submit_title_return()
+		check(isolated.finish_title_return(p) and a.bgm_player.stream == wav and a._async_generation == gen,
+			"Actual Album return Noise preserves Track14 playback identity and request")
+		p._actions.title("start")
+		if p.title_modal == "side":
+			p._actions.title("dacapo")
+		check(not a.owns_title_bgm() and a._fading_bgm.stream == wav and not a.bgm_player.playing,
+			"Real Title Start hands Track14 to the actual outgoing BGM slot")
+	p.queue_free()
+	await process_frame
 
 
 class EnvSource extends RefCounted:
