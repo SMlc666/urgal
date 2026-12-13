@@ -474,7 +474,7 @@ def run_live(args):
                 if not display.isdigit():
                     raise ValueError("xvfb_not_ready")
                 env = dict(os.environ, DISPLAY=":"+display.decode(), WINEPREFIX=str(prefix), WINEARCH="win32",
-                           WINEDEBUG="-all,+msg", LANG="ja_JP.UTF-8", WINEDLLOVERRIDES="winemenubuilder.exe=d;mscoree,mshtml=")
+                           WINEDEBUG="-all,+msg", LANG="ja_JP.UTF-8", LC_ALL="ja_JP.UTF-8", WINEDLLOVERRIDES="winemenubuilder.exe=d;mscoree,mshtml=")
                 clone_usable = True
                 if args.null_audio:
                     pulse_dir = work / "pulse"

@@ -75,3 +75,11 @@ component is halved with a floor. A zero delta identifies the pixel
 transform in that region, but does not by itself identify the compositor
 branch, ordering, or enabling flag. Do not turn this hypothesis into a
 screen-wide mask to make the parity report pass.
+
+
+Use an installed Japanese UTF-8 locale for this SR build. The runner sets
+both `LANG` and `LC_ALL` only on its private children: an inherited
+`LC_CTYPE=C.UTF-8` otherwise gave Wine ANSI code page 1252 even when its
+thread locale was Japanese. A standard Win32 probe distinguished that
+case from ACP 932, where Shift-JIS lead bytes are recognized. A run with
+the wrong code page is not a text-rendering parity baseline.
