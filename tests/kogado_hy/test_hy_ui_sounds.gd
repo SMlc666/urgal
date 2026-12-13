@@ -35,12 +35,13 @@ class TestProvider extends RefCounted:
 			return PackedByteArray()
 		read_count += 1
 		var raw := PackedByteArray()
-		raw.resize(48)
+		# Real AudioStreamPlayer lifetime without relying on device-clock progress.
+		raw.resize(44 + 88200)
 		for item: Array in [[0, "RIFF"], [8, "WAVEfmt "], [36, "data"]]:
 			var magic: PackedByteArray = String(item[1]).to_ascii_buffer()
 			for i in magic.size():
 				raw[int(item[0]) + i] = magic[i]
-		raw.encode_u32(4, 40)
+		raw.encode_u32(4, raw.size() - 8)
 		raw.encode_u32(16, 16)
 		raw.encode_u16(20, 1)
 		raw.encode_u16(22, 1)
@@ -48,7 +49,7 @@ class TestProvider extends RefCounted:
 		raw.encode_u32(28, 88200)
 		raw.encode_u16(32, 2)
 		raw.encode_u16(34, 16)
-		raw.encode_u32(40, 4)
+		raw.encode_u32(40, raw.size() - 44)
 		raw.encode_s16(44, 117 if path.get_file() == "fixture.wav" else -117)
 		raw.encode_s16(46, 96)
 		return raw
@@ -221,9 +222,69 @@ func _audio_boundary() -> void:
 	manager.free()
 
 
+func _live_gain() -> void:
+	var p := KogadoHyMainPlayer.new()
+	if not Isolation.attach(root, p):
+		check(false, "isolated live-gain host")
+		p.free()
+		return
+	p.set_process(false)
+	var vm := SR01ScriptVM.new()
+	vm.se_volume_pct = 60
+	p.engine.vm = vm
+	var provider := TestProvider.new()
+	p.vfs.mount_provider("SR", provider)
+	var audio := p.audio_mgr
+	audio.configure(null, p.vfs)
+	audio.se_placement = HyAudioManager.SourcePlacement.new(Vector2i(0, 20))
+	p.config_state.se_vol = 50
+	p.config_state.rear_vol = 80
+	p.config_state.bgm_vol = 37
+	p.apply_config()
+	var wav := audio.play_ui_se("SR/fixture.wav", 50)
+	var player := audio.ui_se_player
+	var transport := player.get_stream_playback()
+	check(wav != null and transport != null and player.playing and player.volume_db == -20.0,
+		"live named sample starts on the actual dedicated player")
+	# Rear VM SE has its own master and script multiplier. No test device
+	# clock or actual sound hardware is needed to distinguish transport identity.
+	var unrelated: AudioStreamWAV = wav.duplicate()
+	audio.se_player.stream = unrelated
+	audio.se_player.play()
+	audio.bgm_player.stream = unrelated
+	audio.bgm_player.play()
+	var vm_transport := audio.se_player.get_stream_playback()
+	var bgm_transport := audio.bgm_player.get_stream_playback()
+	var vm_db := audio.se_player.volume_db
+	var bgm_db := audio.bgm_player.volume_db
+	check(vm_transport != null and bgm_transport != null and is_equal_approx(audio.se_player.volume_linear, 0.48),
+		"independent rear VM SE uses 80 × 60%, not the UI master")
+	p.app_state = p.AppState.CONFIG_MENU
+	p._actions.config({"type": "slider_step", "id": "se_vol", "delta": -1})
+	check(p.config_state.se_vol == 49 and is_equal_approx(player.volume_db, -20.4),
+		"quiet Config step updates the master on the currently playing UI cue")
+	for item in [[0, -100.0], [1, -39.6], [99, -0.4], [100, 0.0]]:
+		p._actions.config({"type": "slider_set", "id": "se_vol", "value": item[0]})
+		check(is_equal_approx(player.volume_db, item[1]), "live UI gain point %d" % int(item[0]))
+		check(audio.ui_se_player == player and player.playing and player.stream == wav
+			and player.get_stream_playback() == transport and provider.read_count == 1,
+			"changing master never replaces, reloads or replays the SystemSE transport")
+		check(audio.se_player.stream == unrelated and audio.se_player.get_stream_playback() == vm_transport
+			and is_equal_approx(audio.se_player.volume_db, vm_db)
+			and audio.bgm_player.stream == unrelated and audio.bgm_player.get_stream_playback() == bgm_transport
+			and is_equal_approx(audio.bgm_player.volume_db, bgm_db),
+			"live SystemSE update leaves the independent rear VM SE and BGM sources unchanged")
+	for active in [player, audio.se_player, audio.bgm_player]:
+		active.stop()
+		active.stream = null
+	p.free()
+
+
 func _run() -> void:
 	await _forms()
 	_audio_boundary()
+	_live_gain()
+	await create_timer(0.08).timeout # Allow Dummy to retire stopped playback objects.
 	if failures == 0:
 		print("[PASS] Hy authored system UI sound timing and separate named channel")
 	quit(1 if failures > 0 else 0)
