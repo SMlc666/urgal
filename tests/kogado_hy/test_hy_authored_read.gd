@@ -6,6 +6,10 @@ var failures := 0
 
 
 class Art extends RefCounted:
+	const IDLE := Color8(183, 43, 49)
+	const FOCUS := Color8(255, 140, 32)
+	const LATCHED := Color8(32, 192, 91)
+
 	func has_entry(path: String) -> bool:
 		return path == "MesSkip"
 
@@ -13,7 +17,9 @@ class Art extends RefCounted:
 		if not has_entry(path):
 			return PackedByteArray()
 		var img := Image.create_empty(17, 119, false, Image.FORMAT_RGBA8)
-		img.fill(Color.WHITE)
+		img.fill(LATCHED)
+		img.fill_rect(Rect2i(0, 0, 17, 17), IDLE)
+		img.fill_rect(Rect2i(0, 17, 17, 17), FOCUS)
 		return img.save_png_to_buffer()
 
 
@@ -51,10 +57,20 @@ func _check(value: bool, label: String) -> void:
 		printerr("FAIL: ", label)
 
 
-func _script(tail := 0) -> PackedByteArray:
+func _script(tail := 0, guarded := false) -> PackedByteArray:
 	# The first explicit click precedes two operands with identical spelling.
 	var body := PackedByteArray([0x49, 0, 1, 0, 3, 0, 0, 0, 0x40, 0, 0x49, 0, 0x42, 0,
 		1, 0, 4, 0, 0, 0, 0x40, 0, 0x49, 0, 15, 0])
+	if guarded:
+		# Add 4A before operand 3 and a real two-row 78 before operand 4.
+		var with_choice := body.slice(0, 2)
+		with_choice.append_array(PackedByteArray([1, 0, 1, 0, 0, 0, 0x4a, 0]))
+		with_choice.append_array(body.slice(2, 14))
+		for operand in [1, 2, 0, 0]:
+			with_choice.append_array(PackedByteArray([1, 0, operand, 0, 0, 0]))
+		with_choice.append_array(PackedByteArray([0x78, 0]))
+		with_choice.append_array(body.slice(14))
+		body = with_choice
 	var name := "read".to_ascii_buffer()
 	name.append(0)
 	var img := PackedByteArray()
@@ -85,15 +101,18 @@ func _script(tail := 0) -> PackedByteArray:
 	return img
 
 
-func _click(p: KogadoHyMainPlayer, logical: Vector2) -> void:
+func _mouse(p: KogadoHyMainPlayer, logical: Vector2, down: bool) -> void:
 	var rect := p.framebuffer.get_global_rect()
 	var e := InputEventMouseButton.new()
 	e.position = rect.position + logical * rect.size / Vector2(640, 480)
 	e.button_index = MOUSE_BUTTON_LEFT
-	e.pressed = true
+	e.pressed = down
 	root.push_input(e, true)
-	e.pressed = false
-	root.push_input(e, true)
+
+
+func _click(p: KogadoHyMainPlayer, logical: Vector2) -> void:
+	_mouse(p, logical, true)
+	_mouse(p, logical, false)
 
 
 func _ctrl(down: bool) -> void:
@@ -247,7 +266,79 @@ func _gameplay() -> void:
 	_check(loaded.authored_reads.has_key(key3) and loaded.authored_reads.has_key(key4)
 		and loaded.authored_reads.has_key(deferred) and loaded.authored_reads.has_key(instant_key),
 		"authored sidecar restores independently of a native codec")
+	_skip_at_protected_text_and_choice(p)
 	p.free()
+
+
+func _skip_at_protected_text_and_choice(p: KogadoHyMainPlayer) -> void:
+	p.config_state.text_speed = 100
+	var img := _script(6, true)
+	var sha := HySaveFormat.slot_digest(img)
+	var first := Ledger.key_for(sha, 2, 3)
+	var second := Ledger.key_for(sha, 2, 4)
+	var ledger := p.system_data.authored_reads
+	var vm := _begin(p, img)
+	var skip := Vector2(p.surface_renderer.subwin_rect("MesSkip").get_center())
+	var out := Vector2(310, 240)
+	var framebuffer := p.framebuffer.surface.image
+	var motion := InputEventMouseMotion.new()
+	var viewport := p.framebuffer.get_global_rect()
+	motion.position = viewport.position + out * viewport.size / Vector2(640, 480)
+	root.push_input(motion, true)
+	_click(p, out)
+	var pc := vm.pc
+	var visible := p.avg_visible_chars
+	_check(vm.revealing_text and vm.dispatch_override and not ledger.has_key(first)
+		and framebuffer.get_pixelv(Vector2i(skip)) == Art.IDLE, "Protected unread starts with idle Skip art")
+
+	_mouse(p, skip, true)
+	_check(p.surface_renderer.avg_has_capture() and not p.avg_skip_mode and vm.pc == pc
+		and p.avg_visible_chars == visible and framebuffer.get_pixelv(Vector2i(skip)) == Art.FOCUS,
+		"Actual Skip down shows focus but neither toggles nor advances protected text")
+	_mouse(p, out, false)
+	_check(not p.surface_renderer.avg_has_capture() and not p.avg_skip_mode and vm.pc == pc
+		and p.avg_visible_chars == visible and not ledger.has_key(first), "Off-button release cancels without a read or an advance")
+
+	_click(p, skip)
+	_check(p.avg_skip_mode and vm.pc == pc and p.avg_visible_chars == visible
+		and framebuffer.get_pixelv(Vector2i(skip)) == Art.LATCHED,
+		"Same-button release paints the explicit late latch without consuming protected reveal")
+	_ctrl(true)
+	p._process(0.061)
+	_ctrl(false)
+	_check(p.avg_skip_mode and not p._skip_unprotected() and vm.revealing_text and vm.pc == pc
+		and not ledger.has_key(first), "Held Ctrl and latched Skip cannot finish protected text or manufacture a read")
+	p._process(10)
+	_check(vm.waiting_click and ledger.has_key(first) and not ledger.has_key(second)
+		and not vm.authored_text_was_read, "Only normal reveal completion marks this protected raw operand")
+	p._process(0.061)
+	pc = vm.pc
+	var choices := vm.active_choices.duplicate()
+	_check(vm.waiting_choice and p.avg_skip_mode and SR01ScriptVM.choice_enabled(choices, 1),
+		"Generated choice really opens under the still-selected late latch")
+
+	_click(p, skip)
+	_ctrl(true)
+	p._process(0.5)
+	_ctrl(false)
+	_check(vm.waiting_choice and vm.pc == pc and vm.active_choices == choices and vm.stack.is_empty()
+		and p.avg_skip_mode and ledger.has_key(first) and not ledger.has_key(second),
+		"Choice owns input; both Skip sources preserve prior read and never mark unseen output")
+	var second_row := p.surface_renderer.subwin_rect("SelText").position + Vector2i(5, 28)
+	_click(p, Vector2(second_row))
+	_check(not vm.waiting_choice and vm.stack == [1] and vm.revealing_text and not p.avg_skip_mode
+		and not vm.authored_text_was_read and ledger.has_key(first) and not ledger.has_key(second),
+		"Only a real choice click selects row two; its new unread output clears the carried latch")
+	# A later explicit re-press is intentionally separate from arriving with
+	# Skip already on. The port still finishes this unprotected reveal on update.
+	pc = vm.pc
+	visible = p.avg_visible_chars
+	_click(p, skip)
+	_check(p.avg_skip_mode and vm.revealing_text and vm.pc == pc and p.avg_visible_chars == visible
+		and not ledger.has_key(second), "Late explicit release requests Skip but does not directly finish unread text")
+	p._process(0.061)
+	_check(vm.waiting_click and vm.pc > pc and ledger.has_key(second) and not vm.authored_text_was_read,
+		"Only the following update completes unprotected text and records the authored read")
 
 
 func _key(operand: int) -> String:
