@@ -50,15 +50,22 @@ sampling gaps and digests. Scheduling uses two unique, exact stereo sign
 sequences at 7 and 7.25 s only as a hint. The verifier independently
 requires strong normalized waveform matches at [10.5,11) and [11.5,12)
 seconds, agreeing on the inferred origin within 5 ms. That later origin
-is used to audit the real key timestamp, never to retime an input. Repeated audio, silent references, missing evidence, excessive
-timestamp jitter and keys outside ±75 ms cannot establish a pass.
+is used to audit when the external key command was issued, never to retime an
+input. When present, `key_command_ms` is the caller-side command span, not
+when X11 generated the event or the game received it. A long command span
+and its offset are separate measurements. Repeated audio, silent references,
+missing evidence, excessive timestamp jitter and key-command starts outside
+±75 ms cannot establish a pass.
 
 Both games must show the Wait header before chart, first with the dim
 selection and subsequently over black. Header ink overlap is measured
 separately from the backdrop, so a flat dim layer is distinguished from a
 missing header. Both games must show visible staff motion, zero before
 the target, and a recognized nonzero score after the first physical key only
-in the hit trial. Control must remain zero. Three early staff changes before
+in the hit trial. A different score can be unrecognized if the profile only
+calibrated one independently verified score frame. Rejection then means the
+required score witness was absent, not that the game received no key or that
+the displayed score was necessarily zero. Control must remain zero. Three early staff changes before
 the detected track by >100 ms fail; >250 ms difference in first observed
 motion relative to audio between games fails. These thresholds are provisional,
 not a sample-accurate audio clock. Staff motion is a visual proxy; animation

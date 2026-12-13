@@ -153,7 +153,7 @@ def capture(host, role, refs, out, escape=False, project=None):
         capture_escape(host, out, refs, doc["run"])
 
 
-def inspect(path, role, refs):
+def inspect(path, role, refs, analyze=measure):
     path = private(path)
     file = path / "manifest.json"
     require(not file.is_symlink() and file.stat().st_size <= 65536, "bad_manifest")
@@ -184,7 +184,7 @@ def inspect(path, role, refs):
         return image
 
     refs.check_title(frame(rows[0]))
-    result = measure(((r["ns"] - release, frame(r)) for r in rows[2:]), refs)
+    result = analyze(((r["ns"] - release, frame(r)) for r in rows[2:]), refs)
     return doc["run"], result
 
 

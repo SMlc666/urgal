@@ -7,6 +7,7 @@ from pathlib import Path
 
 import backlog_pair
 import cold_load_pair
+import map_pair
 import modal_pair
 import opening_pair
 import option_pair
@@ -14,7 +15,7 @@ import rhythm_pair
 from option_pair import ROLES, private, read_image
 
 CASES = (
-    "option_wipe", "load_clean", "load_seeded", "album", "cold_load", "backlog_prepared",
+    "option_wipe", "load_clean", "load_seeded", "album", "cold_load", "backlog_prepared", "map_prepared",
     "opening_timing", "escape_overlay", "rhythm_visual", "rhythm_audio",
 )
 OUTCOMES = ("PASS", "FAIL", "NOT_RUN", "ENVIRONMENT_BLOCKED")
@@ -39,6 +40,10 @@ class Replays:
             path = self.inside(self.root / "modal" / case)
         else:
             path = self.inside(self.root / ("opening" if case in ("opening_timing", "escape_overlay") else case))
+        if case == "map_prepared":
+            for role in ROLES:
+                self.inside(path / role)
+            return map_pair.compare_prepared(path, self.inside(self.refs / "map"))
         if case == "backlog_prepared":
             for role in ROLES:
                 self.inside(path / role)

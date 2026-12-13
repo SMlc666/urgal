@@ -36,6 +36,7 @@ var app_state: int = AppState.TITLE:
 	set(value):
 		if app_state != value:
 			_avg_modal_base = null
+			_presented_avg = {}
 			_forms.leave_screen(value != AppState.LOAD_MENU)
 			if app_state == AppState.LOAD_MENU:
 				_load_backdrop = null
@@ -86,6 +87,7 @@ var _wait_fraction_ms := 0.0
 var avg_current_script: String = "scr0001"
 var avg_dirty: bool = true
 var _avg_modal_base: Image
+var _presented_avg := {}
 var avg_menu_open: bool = false:
 	set(value):
 		if value != avg_menu_open:
@@ -1058,7 +1060,13 @@ func _render_game_exit() -> void:
 # Publish only after the overlay has been composed.
 func _paint_modal_backdrop() -> void:
 	if _avg_modal_base == null:
-		if surface_renderer.render_avg_frame(build_avg_render_state(), false):
+		var state := build_avg_render_state()
+		# Only the immediately preceding uncaptured AVG presentation can
+		# already be the neutral MenuWin base. Never borrow another modal.
+		var current := app_state == AppState.AVG and avg_menu_open and not avg_dirty \
+			and _presented_avg == state
+		_presented_avg = {}
+		if current or surface_renderer.render_avg_frame(state, false):
 			_avg_modal_base = framebuffer.surface.image.duplicate()
 	else:
 		framebuffer.surface.image.blit_rect(_avg_modal_base, Rect2i(Vector2i.ZERO, _avg_modal_base.get_size()), Vector2i.ZERO)
@@ -1075,7 +1083,11 @@ func _render_current_state() -> void:
 			_paint_modal_backdrop()
 			system_ui_renderer.render_menu_win()
 		else:
-			surface_renderer.render_avg_frame(build_avg_render_state())
+			var state := build_avg_render_state()
+			_presented_avg = {}
+			if surface_renderer.render_avg_frame(state) and not surface_renderer.avg_has_capture():
+				# Character and choice arrays are mutable VM state.
+				_presented_avg = state.duplicate(true)
 		avg_dirty = false
 	elif app_state == AppState.MUSICU:
 		if _performance.pending or not _performance.error.is_empty():

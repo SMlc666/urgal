@@ -193,6 +193,7 @@ def capture(host, profile, trial, dest, sock):
         release = clock()
         approach = visual.Approach()
         start, key, check_at = None, None, release + 7.25
+        key_done = None
         while clock() < (start + 12.55 if start else release + 22):
             t = clock()
             if start is None and t >= check_at:
@@ -206,6 +207,7 @@ def capture(host, profile, trial, dest, sock):
                 key = clock()
                 require(abs(key - start - TARGET) <= .075, "key_deadline_missed")
                 host.command("key", "--delay", "24", profile.key)
+                key_done = clock()
             grab_start = clock()
             image = host.grab()
             stamp = clock() - release
@@ -216,6 +218,7 @@ def capture(host, profile, trial, dest, sock):
                 if clock() - grab_start <= .045:
                     key = clock()
                     host.command("key", "--delay", "24", "l")
+                    key_done = clock()
             raw = b"".join(a.astype("u1").tobytes() for a in data)
             (dest / ("%04d.bin" % len(frames))).write_bytes(raw)
             frames.append([stamp, digest(raw)])
@@ -235,6 +238,7 @@ def capture(host, profile, trial, dest, sock):
     manifest = dict(schema=profile.schema, role=host.role, trial=trial, profile=profile.identity,
                     driver="x11", select=digest((dest / "select.png").read_bytes()), play=PLAY,
                     key=None if key is None else [key - release, profile.key],
+                    key_command_done=None if key_done is None else key_done - release,
                     frames=frames, audio=digest(pcm), blocks=[t - release for t, _ in chunks])
     (dest / "run.json").write_text(json.dumps(manifest, allow_nan=False))
 
@@ -282,7 +286,19 @@ def judge(rows, start, key, trial):
         issues.append("first_key_not_accepted" if trial == "hit" else "control_score_changed")
     return dict(status="FAIL" if issues else "PASS", issues=issues, wait_frames=len(waits),
                 first_motion=moving[0] if moving else None, audio_start=start,
+                post_key_score_samples={s: after.count(s) for s in ("zero", "hit", "unknown")},
                 key_offset_ms=None if key is None else round((key-target)*1000, 2))
+
+
+def command_span_ms(m):
+    """Only the caller-side subprocess interval, never a game delivery time."""
+    end = m.get("key_command_done")
+    if end is None:
+        return None
+    key = m.get("key")
+    require(key is not None and type(end) in (float, int) and np.isfinite(end)
+            and 0 < end - key[0] <= 2.1, "bad_key_command_interval")
+    return round((end - key[0]) * 1000, 2)
 
 
 def inspect(src, role, trial, profile):
@@ -326,6 +342,7 @@ def inspect(src, role, trial, profile):
     require(times[-1] >= rows[-1][0] - .1, "truncated_monitor")
     dispatch = key[0] if key is not None else None
     strict = judge(rows, start, dispatch, trial)
+    strict["key_command_ms"] = command_span_ms(m)
     if profile.l:
         report = visual.assess(rows, dispatch, trial, strict)
         report["status"] = strict["status"] if report["visual"] == "PASS" else "FAIL"
@@ -333,6 +350,8 @@ def inspect(src, role, trial, profile):
         report["audio_start"] = start
         report["audio_offset_ms"] = (round((dispatch-start-TARGET)*1000, 2)
                                      if start is not None and dispatch is not None else None)
+        report["key_command_ms"] = strict["key_command_ms"]
+        report["strict_post_key_score_samples"] = strict.get("post_key_score_samples")
         return report
     return strict
 

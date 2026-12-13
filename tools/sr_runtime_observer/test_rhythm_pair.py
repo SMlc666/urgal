@@ -18,6 +18,16 @@ def make_audio(seed=123):
 
 
 class Rhythm(unittest.TestCase):
+    def test_key_command_interval_is_not_a_delivery_timestamp(self):
+        self.assertIsNone(r.command_span_ms({"key": [10., "l"]}))  # Legacy capture.
+        self.assertIsNone(r.command_span_ms({"key": None, "key_command_done": None}))
+        self.assertEqual(r.command_span_ms({"key": [10., "l"], "key_command_done": 10.115}), 115.)
+        for record in ({"key": None, "key_command_done": 10.},
+                       {"key": [10., "l"], "key_command_done": 9.99},
+                       {"key": [10., "l"], "key_command_done": float("inf")}):
+            with self.subTest(record=record), self.assertRaisesRegex(ValueError, "bad_key_command_interval"):
+                r.command_span_ms(record)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -100,6 +110,9 @@ class Rhythm(unittest.TestCase):
         def advance(delta):
             now[0] += max(delta, .07)
         host = MagicMock(driver="x11", role="original")
+        def command(*args):
+            now[0] += .024
+        host.command.side_effect = command
         images = {name: r.read_image(self.root / (name + ".png")) for name in self.frames}
         def grab():
             if not host.click.called:
@@ -118,7 +131,9 @@ class Rhythm(unittest.TestCase):
             r.capture(host, self.profile, "hit", dest, None)
         host.click.assert_called_once_with(r.PLAY)
         host.command.assert_called_once_with("key", "--delay", "24", "d")
-        self.assertEqual(r.inspect(dest, "original", "hit", self.profile)["status"], "PASS")
+        observed = r.inspect(dest, "original", "hit", self.profile)
+        self.assertEqual(observed["status"], "PASS")
+        self.assertEqual(observed["key_command_ms"], 24)
 
     def visual_fixture(self):
         tile = Image.new("RGB", (27, 66), (110,)*3)
@@ -184,6 +199,9 @@ class Rhythm(unittest.TestCase):
         def capture(trial, mode):
             now = [0.]
             host = MagicMock(driver="x11", role="original")
+            def command(*args):
+                now[0] += .024
+            host.command.side_effect = command
             def advance(delta):
                 now[0] += .06
             def grab():

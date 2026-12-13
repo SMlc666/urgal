@@ -50,3 +50,28 @@ both landmarks, exact mean luma error in the right margin, and the count
 and longest interval of observed image changes in the menu region during
 the slide. A capture interval can contain multiple presentations, so
 neither count nor longest interval measures dropped frames or refresh rate.
+
+### Separately observe the title loading phase (C11)
+
+Use [the same captured opening pair](#start--first-letter-private-x11-sr-640480).
+Supply one independent opaque RGB native-size picture of the original black
+Wait page, either from a different valid original run or composed privately
+from its verified Wait art on black at the authored position. Do not use an
+image learned from the port or from the very candidate being judged.
+
+```sh
+python3 -B tools/sr_runtime_observer/opening_preroll.py "$PAIR_ROOT" \
+  --title "$TITLE_PNG" --pause "$PAUSE_PNG" --wait "$WAIT_PNG"
+```
+
+This replay rechecks the genuine Start gesture, ordered timestamps, and image
+hashes through the rain handoff. It separately
+projects the title artwork and the fixed Wait header through the visible
+blend, requires a stable sampled Wait on black, checks the header's fade out
+before a confirmed rain scene, and ignores the heartbeat tile's changing
+frame. A cut, a black screen without Wait, or a static overlay on the still
+visible title does not pass. Exit 0 = both sides passed these visible
+witnesses, 1 = validated original plus an observed port divergence, 2 =
+missing or unusable evidence. This optional visual detector does not assert
+exact scheduler ticks, heartbeat cadence, load completion, or that the full
+opening wall-clock gate passes; run the opening comparison separately.
