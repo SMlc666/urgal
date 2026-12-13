@@ -10,7 +10,7 @@
 #error This fixture must exercise 32-bit Wine
 #endif
 
-enum { GATE_TIMER = 17, GATE_CHALLENGE_SIZE = 35, GATE_ALL = 15 };
+enum { GATE_CHALLENGE_SIZE = 35, GATE_ALL = 15 };
 static unsigned phase, records;
 static unsigned painted_phase = 5, gated_phase = 5, gate_generation;
 static unsigned gate_last_phase = 5, gate_last_mask = 16;
@@ -96,10 +96,6 @@ static COLORREF swatch(unsigned x) {
 }
 
 static LRESULT CALLBACK handler(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
-    if (msg == WM_TIMER && w == GATE_TIMER) {
-        read_gate(wnd);  // Low-priority/passive on this window's own message queue.
-        return 0;
-    }
     if (msg == WM_KEYDOWN && w == VK_F8) {
         if (l & (1UL << 30)) return 0;
         if (phase >= 4 || f8_held || gated_phase != phase || gate_mask(wnd) != GATE_ALL) {
@@ -137,7 +133,7 @@ static LRESULT CALLBACK handler(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
         painted_phase = phase;
         return 0;
     }
-    if (msg == WM_DESTROY) { KillTimer(wnd, GATE_TIMER); PostQuitMessage(0); return 0; }
+    if (msg == WM_DESTROY) { PostQuitMessage(0); return 0; }
     return DefWindowProcA(wnd, msg, w, l);
 }
 
@@ -161,11 +157,18 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE previous, LPSTR args, int show) {
     if (!wnd) return 3;
     ShowWindow(wnd, SW_SHOW);
     UpdateWindow(wnd);
-    if (!SetTimer(wnd, GATE_TIMER, 40, NULL)) return 4;
-    MSG msg;
-    int next;
-    while ((next = GetMessageA(&msg, NULL, 0, 0)) > 0) {
-        TranslateMessage(&msg); DispatchMessageA(&msg);
+    /* The current fixture is the only writer. Inspect requests directly on
+       its UI thread, even if Wine defers low-priority WM_TIMER synthesis or
+       the queue stays busy. Wait while idle; bound work between reads. */
+    for (;;) {
+        MSG msg;
+        for (unsigned i = 0; i < 32 && PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE); ++i) {
+            if (msg.message == WM_QUIT) return (int)msg.wParam;
+            TranslateMessage(&msg);
+            DispatchMessageA(&msg);
+        }
+        read_gate(wnd);
+        if (MsgWaitForMultipleObjectsEx(0, NULL, 40, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_FAILED)
+            return 3;
     }
-    return next < 0 ? 3 : (int)msg.wParam;
 }
