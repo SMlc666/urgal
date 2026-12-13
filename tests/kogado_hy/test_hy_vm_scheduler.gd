@@ -95,10 +95,19 @@ func _initialize() -> void:
 			p._input(enter)
 			enter.echo = true
 			p._input(enter)
-			p._handle_key(KEY_CTRL)
+			var ctrl := InputEventKey.new()
+			ctrl.keycode = KEY_CTRL
+			ctrl.physical_keycode = KEY_CTRL
+			ctrl.location = KEY_LOCATION_LEFT
+			ctrl.pressed = true
+			p._input(ctrl)
 			p._process(0.5)
-			check(vm.run_steps(1, true) == 0 and vm.pc == 8 and vm.waiting_stage and p.avg_skip_mode,
+			check(vm.run_steps(1, true) == 0 and vm.pc == 8 and vm.waiting_stage and p.avg_skip_mode
+				and p._forms.ctrl_skip_held() and not p._skip_unprotected(),
 				"protected stage ignores held skip, repeated confirmation and analysis driver")
+			ctrl.pressed = false
+			p._input(ctrl)
+			check(p.avg_skip_mode and not p._forms.ctrl_skip_held(), "protected Ctrl release preserves the latch")
 			p._process(1.0)
 		check(vm.pc == 16 and vm.wait_timer_ms == 1000 and not vm.waiting_stage,
 			"skip does not charge elapsed transition time to the next timer")

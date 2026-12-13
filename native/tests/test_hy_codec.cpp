@@ -1,5 +1,7 @@
 #include "../codecs/kogado_hy/hy_codec.hpp"
+#include "../include/urgal_rgba.hpp"
 
+#include <array>
 #include <cassert>
 #include <chrono>
 #include <cstring>
@@ -43,7 +45,58 @@ static bool qualified_names() {
     return ok;
 }
 
+
+static bool masked_rgba_domain() {
+    constexpr size_t pixels = 256 * 256;
+    std::vector<uint8_t> source(pixels * 4);
+    std::vector<uint8_t> incoming(pixels * 4);
+    std::vector<uint8_t> mask(pixels);
+    for (size_t i = 0; i < pixels; ++i) {
+        const auto low = static_cast<uint8_t>(i & 255);
+        const auto high = static_cast<uint8_t>(i >> 8);
+        source[4 * i] = low;
+        source[4 * i + 1] = high;
+        source[4 * i + 2] = 255 - low;
+        source[4 * i + 3] = 255 - high;
+        incoming[4 * i] = high;
+        incoming[4 * i + 1] = low;
+        incoming[4 * i + 2] = 255 - high;
+        incoming[4 * i + 3] = 255 - low;
+        mask[i] = static_cast<uint8_t>(i & 255);
+    }
+    std::array<uint8_t, 256> weights{};
+    for (int weight = 0; weight <= 128; ++weight) {
+        weights.fill(static_cast<uint8_t>(weight));
+        auto out = source;
+        if (!urgal::rgba::masked_crossfade_q7(out, incoming, mask, weights))
+            return false;
+        for (size_t i = 0; i < out.size(); ++i) {
+            const int slope = (int(incoming[i]) - int(source[i])) * weight;
+            // Independent signed-floor oracle; does not rely on right-shift
+            // of a negative value or on release-build assertions.
+            const int offset = slope < 0 ? -((127 - slope) / 128) : slope / 128;
+            if (out[i] != int(source[i]) + offset)
+                return false;
+        }
+    }
+    auto out = source;
+    weights[255] = 129;
+    const auto short_source = std::span(out).first(7);
+    const auto short_mask = std::span(mask).first(1);
+    const auto short_weights = std::span(weights).first(255);
+    return !urgal::rgba::masked_crossfade_q7(out, incoming, mask, weights) &&
+           !urgal::rgba::masked_crossfade_q7(short_source, incoming, mask, weights) &&
+           !urgal::rgba::masked_crossfade_q7(out, incoming, short_mask, weights) &&
+           !urgal::rgba::masked_crossfade_q7(out, incoming, mask, short_weights) &&
+           out == source;
+}
+
 int main(int argc, char** argv) {
+    if (!masked_rgba_domain()) {
+        std::cerr << "[FAIL] masked Q7 RGBA exhaustive channel/weight domain\n";
+        return 1;
+    }
+    std::cout << "[PASS] masked Q7 RGBA 8,454,144 channel/weight tuples and malformed spans\n";
     if (!qualified_names()) {
         std::cerr << "[FAIL] HyPack qualified filenames\n";
         return 1;

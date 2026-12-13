@@ -80,10 +80,16 @@ func _bind_track(slider: Dictionary, callbacks: Dictionary) -> void:
 	var name: String = callbacks.get(prefix + "SliderMouseDown", "")
 	if tree.event_name(name, "OnMouseMove") == prefix + "SliderMouseMove":
 		_bind(name, sid, track, Rect2i(491, 112, 9, 15), {"type": "slider_set", "id": sid})
+		# The native slider draw uses the single knob extracted from atlas
+		# entry 16 (58B524 / 58B6DC), not a state strip; 44754C / 447614
+		# position that surface by value, even while the track is captured.
+		tree.set_state(name, {"blocks": 1, "frame": 0})
 		_tracks[sid] = slider
 	for right in [false, true]:
 		var arrow := callbacks.get(prefix + ("BtnRClick" if right else "BtnLClick"), "") as String
-		var step := 1 if sid.ends_with("_vol") or sid == "mes_alpha" else 5
+		var step := 1 if sid.ends_with("_vol") or sid in ["mes_alpha", "text_speed"] else 5
+		if sid == "text_speed":
+			step = -step # 447A70 / 447A94: the left arrow increases the stored delay.
 		var key := sid + ("_r" if right else "_l")
 		var origin := pos + Vector2i(118 if right else -12, 1)
 		if not uses_authored_form:
@@ -164,11 +170,15 @@ func value_at(sid: String, x: int) -> int:
 	var slider: Dictionary = _tracks[sid]
 	var local := x - track.position.x
 	# 44740C / 447438: cursor relative to the center of a 9px knob.
+	var projected: int
 	if uses_authored_form:
 		var travel := maxi(1, track.size.x - 9)
-		return maxi(slider.min, int(clampi(local - 4, 0, travel) * int(slider.max) / travel))
-	var t := clampf(float(local) / maxi(1, track.size.x - 1), 0, 1)
-	return roundi(lerpf(float(slider.min), float(slider.max), t))
+		projected = maxi(slider.min, int(clampi(local - 4, 0, travel) * int(slider.max) / travel))
+	else:
+		var t := clampf(float(local) / maxi(1, track.size.x - 1), 0, 1)
+		projected = roundi(lerpf(float(slider.min), float(slider.max), t))
+	# 447AC8/447AFE store 100 - the track projection for SpeedSlider.
+	return int(slider.max) - projected if sid == "text_speed" else projected
 
 
 func paint(dst: UrgalSurface, load_surface: Callable, cfg: HyConfigState, hover: String) -> void:
@@ -181,12 +191,13 @@ func paint(dst: UrgalSurface, load_surface: Callable, cfg: HyConfigState, hover:
 		elif command.type == "slider_set":
 			var slider: Dictionary = _tracks[key]
 			var value := cfg.get_slider_value(key)
+			if key == "text_speed":
+				value = int(slider.max) - value
 			var width := rect(key).size.x
 			var offset := int(value * maxi(0, width - 9) / int(slider.max))
 			if not uses_authored_form:
 				offset = roundi(float(value - slider.min) * (width - 1) / (slider.max - slider.min)) - 4
 			state.offset = Vector2i(offset, 0)
-			state.frame = 1 if key == hover else 0
 		tree.set_state(name, state)
 	for key: String in _readouts:
 		tree.set_state(_readouts[key], {"number": cfg.get_slider_value(key)})

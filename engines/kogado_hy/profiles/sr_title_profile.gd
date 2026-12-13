@@ -1,6 +1,8 @@
 class_name SrTitleProfile
 extends HyTitleProfile
 
+const StageHalo := preload("res://engines/kogado_hy/sr_halo_transition.gd")
+
 ## Symphonic Rain (2004, Kogado Studio) Title Profile.
 ## All values below are directly evidenced from SR.exe Ghidra decompilation:
 ##   - Da Capo entry alias: "a01" (&DAT_00583ead @ FUN_004206e4)
@@ -10,6 +12,9 @@ extends HyTitleProfile
 
 # Al Fine is a choice on SideWin. Its own ending can set the Music
 # visibility bit, so requiring Music to start that side is circular.
+const FORM_SOURCE := "SR.exe"
+const PeForms := preload("res://engines/kogado_hy/hy_pe_forms.gd")
+const TitlePanels := preload("res://engines/kogado_hy/profiles/sr_title_panels.gd")
 const TITLE_MUSIC_VISIBLE_FLAG := 0x3C
 const TITLE_SIDE_SELECTOR_FLAG := 0x3D
 
@@ -27,20 +32,61 @@ func free_play_songs(game_dir: String, unlocked: Array[int]) -> PackedStringArra
 
 
 func _has_song_pack(game_dir: String, code: String) -> bool:
-	return not game_dir.is_empty() and FileAccess.file_exists(game_dir.path_join("Song/%s/Song.pak" % code))
+	return not game_dir.is_empty() and FileAccess.file_exists(UrgalResourcePath.child(game_dir, "Song/%s/Song.pak" % code))
 
 
-# Script selectors 1 and 3 resolve to the normal uniform blend, 2 to
-# the fast blend. They are not indices in the mask asset collection.
-func stage_fade_ticks(selector: int) -> int:
+# StageUnit selector 42B448 is distinct from the supervisor's 41F39C.
+# Selector 0 commits without an effect; unrecognized nonzero operands,
+# including the authored 206, use the ordinary kernel-0 blend.
+func stage_transition(selector: int) -> HyStageTransition:
 	match selector:
-		1, 3: return 32
-		2: return 16
-	return 0
+		-1:
+			# Host-internal no-effect sentinel; not an authored SR operand.
+			return HyStageTransition.new(HyStageTransition.Paint.CUT)
+		0:
+			return HyStageTransition.new(HyStageTransition.Paint.CUT)
+		2:
+			return HyStageTransition.new(HyStageTransition.Paint.UNIFORM, 1, 16)
+		8, 9, 10, 11:
+			return HyStageTransition.new(HyStageTransition.Paint.UNSUPPORTED, selector - 5)
+		12:
+			return HyStageTransition.new(HyStageTransition.Paint.UNSUPPORTED, 7)
+		13:
+			return HyStageTransition.new(HyStageTransition.Paint.UNSUPPORTED, 9)
+		14:
+			# Native 40F814 Water table order in the SR archive.
+			return HyStageTransition.new(HyStageTransition.Paint.WATER, 11, HyStageWater.TERMINAL, "",
+				PackedStringArray(["SR/WaterDistTbl", "SR/WaterSinTbl", "SR/WaterMultiTbl"]), true)
+		15:
+			# 410140 binds six exact bitmap names; 412378 owns 37 draw phases.
+			return HyStageTransition.new(HyStageTransition.Paint.HALO, 12, StageHalo.END_PHASE, "",
+				PackedStringArray(StageHalo.RESOURCE_NAMES), true)
+		21:
+			# StripesB uses its dedicated saturating 0..511 operator.
+			return HyStageTransition.new(HyStageTransition.Paint.RULE, 13, 32,
+				HyOriginalLayout.get_fade_mask_path(9))
+	var mask_index := -1
+	if selector >= 4 and selector <= 7:
+		mask_index = selector - 2 if selector < 6 else selector - 6
+	elif selector >= 16 and selector <= 28:
+		mask_index = selector - 12
+	if mask_index >= 0:
+		return HyStageTransition.new(HyStageTransition.Paint.RULE, 14, 32,
+			HyOriginalLayout.get_fade_mask_path(mask_index))
+	return HyStageTransition.new(HyStageTransition.Paint.UNIFORM, 0, 32)
+
+
+func stage_fade_ticks(selector: int) -> int:
+	return stage_transition(selector).ticks
 
 
 func title_wait_page() -> WaitPage:
 	return preload("res://engines/kogado_hy/profiles/sr_wait_page.gd").new()
+
+
+func title_return_rule() -> String:
+	# 41FE9E selector 29 -> 41F811 / literal 583AC3.
+	return "SR/FadeMask16_Noise.bmp"
 
 
 func get_game_id() -> String:
@@ -61,7 +107,7 @@ func matches_game_dir(game_dir: String, detected_paks: PackedStringArray) -> flo
 		elif pl == "sr.pak":
 			has_sr = true
 	if has_script and has_sr:
-		return 1.0 if DirAccess.dir_exists_absolute(game_dir.rstrip("/") + "/Song") else 0.90
+		return 1.0 if UrgalResourcePath.is_tree(game_dir) or DirAccess.dir_exists_absolute(game_dir.rstrip("/") + "/Song") else 0.90
 	return 0.0
 
 
@@ -117,13 +163,18 @@ func resolve_se_vfs_paths(se_id: int) -> PackedStringArray:
 	])
 
 
+func title_bgm_path(game_dir: String) -> String:
+	# 41FE84..41FE8F: track 14, loop=true, fade previous=true.
+	return resolve_bgm_file_path(game_dir, 14)
+
+
 func resolve_bgm_file_path(game_dir: String, bgm_id: int) -> String:
-	return game_dir.rstrip("/") + ("/BGM/Track%02d.bgm" % bgm_id)
+	return UrgalResourcePath.child(game_dir, "BGM/Track%02d.bgm" % bgm_id)
 
 
 func resolve_voice_pak_path(game_dir: String, voice_id: int, script_id: int) -> String:
 	var pak_num := int(voice_id / 1000) if voice_id >= 1000 else maxi(1, script_id)
-	return game_dir.rstrip("/") + ("/Voice/srev%03d.PAK" % pak_num)
+	return UrgalResourcePath.child(game_dir, "Voice/srev%03d.PAK" % pak_num)
 
 
 func decode_rhythm_trigger(raw_song_param: int) -> Dictionary:
@@ -141,3 +192,13 @@ func decode_rhythm_trigger(raw_song_param: int) -> Dictionary:
 
 func get_save_magic() -> String:
 	return "SR10"
+
+# The mobile import must not accept an unrelated PE or fall back to the
+# default title when its embedded form is missing/incomplete. Use the same
+# runtime callback vocabulary without loading game art on the probe worker.
+static func mobile_forms(root: String) -> Dictionary:
+	var forms := PeForms.read_forms(UrgalResourcePath.child(root, FORM_SOURCE))
+	var no_art := func(_path: String) -> UrgalSurface: return null
+	if not forms.has("TTitleMenu") or not TitlePanels.new().bind(forms.TTitleMenu, "", no_art, Callable()):
+		return {}
+	return forms

@@ -126,10 +126,12 @@ func _move(p: KogadoHyMainPlayer, pos: Vector2i, held: bool) -> void:
 	p._input(event)
 
 
-func _key(code: Key) -> void:
+func _key(code: Key, down := true) -> void:
 	var event := InputEventKey.new()
 	event.keycode = code
-	event.pressed = true
+	event.physical_keycode = code
+	event.location = KEY_LOCATION_LEFT if code == KEY_CTRL else KEY_LOCATION_UNSPECIFIED
+	event.pressed = down
 	root.push_input(event, true)
 
 
@@ -164,11 +166,17 @@ func _shortcuts(p: KogadoHyMainPlayer, vm: SR01ScriptVM) -> void:
 		_key(KEY_A)
 		_check(p.avg_auto_mode == allow_modes and not p.avg_skip_mode, context + ": A eligibility")
 		_key(KEY_CTRL)
-		_check(not p.avg_auto_mode and p.avg_skip_mode == allow_modes, context + ": Ctrl replaces Auto")
+		_check(p.avg_auto_mode == allow_modes and not p.avg_skip_mode,
+			context + ": holding Ctrl never changes either button latch")
+		if context == "click":
+			_check(p._skip_unprotected(), "ordinary click wait receives momentary Ctrl")
+		if context == "choice":
+			_check(not p._skip_unprotected(), "choice remains protected while Ctrl is held")
+		_key(KEY_CTRL, false)
+		_check(p.avg_auto_mode == allow_modes and not p.avg_skip_mode and not p._skip_unprotected(),
+			context + ": releasing Ctrl stops momentary skip without changing Auto")
 		_key(KEY_A)
-		_check(p.avg_auto_mode == allow_modes and not p.avg_skip_mode, context + ": A replaces Skip")
-		_key(KEY_A)
-		_check(not p.avg_auto_mode and not p.avg_skip_mode, context + ": toggle off")
+		_check(not p.avg_auto_mode and not p.avg_skip_mode, context + ": toggle Auto off")
 		p.avg_auto_mode = false
 		p.avg_skip_mode = false
 		_key(KEY_UP)
@@ -184,9 +192,12 @@ func _shortcuts(p: KogadoHyMainPlayer, vm: SR01ScriptVM) -> void:
 			_key(KEY_ESCAPE)
 		_check(p.app_state == p.AppState.AVG and p.avg_mes_visible == (context != "hidden"),
 			context + ": still owns AVG")
+	_check(p._actions.avg_command("skip"), "manual Skip latch enables at an ordinary click wait")
 	_key(KEY_CTRL)
 	_key(KEY_ESCAPE)
 	p._process(0.5)
+	_key(KEY_CTRL, false)
+	_check(not p._forms.ctrl_skip_held(), "release inside MenuWin clears only the momentary hold")
 	for down in [true, false]:
 		var event := InputEventMouseButton.new()
 		event.button_index = MOUSE_BUTTON_LEFT
@@ -195,7 +206,7 @@ func _shortcuts(p: KogadoHyMainPlayer, vm: SR01ScriptVM) -> void:
 		root.push_input(event, true)
 	_check(p.avg_skip_mode and not p.avg_auto_mode, "menu waits for closing slide")
 	p._process(0.5)
-	_check(p.avg_auto_mode and not p.avg_skip_mode, "MenuWin Auto replaces keyboard Skip")
+	_check(p.avg_auto_mode and not p.avg_skip_mode, "MenuWin Auto replaces the manual Skip latch")
 	p.avg_skip_mode = true
 	_check(p.avg_skip_mode and not p.avg_auto_mode, "direct mode writes retain exclusivity")
 	p.avg_skip_mode = false
@@ -239,8 +250,8 @@ func _live_scene_change(game: String) -> void:
 		if not p.engine.vm.dialogue_log.is_empty():
 			break
 		p._process(0.5)
-	_check(p.engine.vm.dialogue_log.size() == 1 and p.system_data.is_line_read(2, 0),
-		"scr0002 begins at its own read index")
+	_check(p.engine.vm.dialogue_log.size() == 1 and p.engine.vm.dialogue_offset == 0,
+		"scr0002 begins at its own backlog index")
 	_check(p.save_slot(2) == OK and p.load_slot(2) and p.load_slot(2), "reload the same portable scene twice")
 	var font := preload("res://tests/test_hy_native_text.gd").FontProbe.new()
 	p.surface_renderer.font = font

@@ -24,7 +24,7 @@ Urgal Core 只在根 `addons/urgal_core/` 维护；从根目录运行
 `python3 tools/prepare_entis.py`，把核心生成到 Entis 的独立资源路径中。
 生成目录不提交、不是软链接。Entis 原有入口、构建和 Android 验收见
 [Entis README](apps/entis/README.md)。桌面 Urgal 宿主已通过合成 CSX 执行验收，
-原版内容和 Android 宿主未验收。
+[统一 Android ARM64 宿主](docs/android-host.md) 使用系统文件夹选择器和独立存档空间，原版内容与 Android 真机行为仍需验收。
 
 从干净检出运行 `bash tools/run_urgal_asset_free_ci.sh /path/to/godot`，
 可在无商业资源的情况下重跑共享原生测试和两入口冒烟检查。原版资源、运行

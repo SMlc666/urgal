@@ -18,10 +18,13 @@ const PHASES := {
 var tree := Components.new()
 var buttons := {}
 var panel := ""
+var _alpha_blit: Callable
+var _draw_destination: Image
 
 
 func bind(form: Dictionary, phase: String, load_surface: Callable, blend: Callable) -> bool:
 	var spec: Array = PHASES[phase]
+	_alpha_blit = blend
 	panel = spec[1]
 	buttons.clear()
 	if not tree.build(form, "", "SR/"):
@@ -47,7 +50,7 @@ func bind(form: Dictionary, phase: String, load_surface: Callable, blend: Callab
 			tree.set_state(id, {"asset": "SR/" + id})
 		elif node.state.asset.is_empty():
 			return false
-		tree.set_state(id, {"blit": blend})
+		tree.set_state(id, {"blit": _blend_panel})
 		var auto_size := bool(node.props.get("AutoSize", id != panel and phase in ["", "side"]))
 		if not auto_size and not tree.rect(id).has_area():
 			return false
@@ -107,6 +110,11 @@ func pick(pos: Vector2i) -> String:
 	return buttons.get(tree.hit_test(pos), "")
 
 
+func _blend_panel(art: Image, src: Rect2i, pos: Vector2i) -> void:
+	if _draw_destination != null:
+		_alpha_blit.call(art, src, pos, _draw_destination)
+
+
 func draw(dst: UrgalSurface, load_surface: Callable, hover: String, pressed: String) -> bool:
 	if panel == "TitleMenu":
 		if not tree.visible(panel):
@@ -119,12 +127,16 @@ func draw(dst: UrgalSurface, load_surface: Callable, hover: String, pressed: Str
 		if not drawn.intersects(Rect2i(Vector2i.ZERO, dst.image.get_size())):
 			return false
 		dst.blit_rect(bg, Rect2i(Vector2i.ZERO, drawn.size), bounds.position)
-	else:
+	# A single panel draw is synchronous. Clip every alpha layer into the
+	# same target as the background, including offscreen supervisor pages.
+	_draw_destination = dst.image
+	if panel != "TitleMenu":
 		tree.paint_node(panel, dst, load_surface)
 	for id in buttons:
 		var action: String = buttons[id]
 		tree.set_state(id, {"hovered": action == hover or action == pressed, "pressed": action == pressed})
 		tree.paint_node(id, dst, load_surface)
+	_draw_destination = null
 	return true
 
 

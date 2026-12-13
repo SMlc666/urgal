@@ -10,7 +10,7 @@ enum AppState {
 	OPENING, TITLE, AVG, MUSICU,
 	SAVE_MENU, LOAD_MENU, CONFIG_MENU, BACKLOG,
 	MAP_SELECT, SONG_SELECT, ALBUM_MENU, MUSIC_MODE,
-	ENDING, MAP_EXIT, AVG_EXIT, TITLE_ENTRY,
+	ENDING, MAP_EXIT, AVG_EXIT, TITLE_ENTRY, TITLE_RETURN,
 }
 
 var framebuffer: UrgalFramebuffer = null
@@ -34,15 +34,26 @@ var _forms := preload("res://engines/kogado_hy/hy_form_input.gd").new(self, _act
 
 var _page_wipe := preload("res://engines/kogado_hy/hy_page_wipe.gd").new()
 var _entry := preload("res://engines/kogado_hy/hy_title_entry.gd").new()
+var _title_return := preload("res://engines/kogado_hy/hy_title_return.gd").new()
+const ManualMes := preload("res://engines/kogado_hy/hy_manual_mes_visibility.gd")
+var _manual_mes := ManualMes.new()
+var _slot_picker_mes: ManualMes
 var app_state: int = AppState.TITLE:
 	set(value):
 		_page_wipe.cancel()
 		if app_state != value:
+			_slot_picker_mes = null # A different screen cannot inherit a suspended owner.
+			if app_state == AppState.AVG and manual_mes_owns_input():
+				_manual_mes.clear()
+				avg_mes_visible = true
 			if app_state == AppState.TITLE_ENTRY:
 				_entry.clear()
+			elif app_state == AppState.TITLE_RETURN:
+				_title_return.clear()
 			_avg_modal_base = null
 			_presented_avg = {}
 			_forms.leave_screen(value != AppState.LOAD_MENU)
+			avg_skip_accum = 0.0
 			if app_state == AppState.LOAD_MENU:
 				_load_backdrop = null
 			if app_state == AppState.MUSICU:
@@ -70,8 +81,11 @@ var avg_auto_mode: bool = false:
 			_auto_selected_at = avg_anim_tick
 			avg_skip_mode = false
 		avg_auto_mode = value
+# Button latch only. The physical Ctrl state belongs to HyFormInput.
 var avg_skip_mode: bool = false:
 	set(value):
+		if value != avg_skip_mode:
+			avg_skip_accum = 0.0
 		if value and not avg_skip_mode:
 			_skip_selected_at = avg_anim_tick
 			avg_auto_mode = false
@@ -79,6 +93,8 @@ var avg_skip_mode: bool = false:
 var avg_hovered_btn: String = ""
 var avg_selected_choice: int = 0
 var avg_visible_chars: float = 0.0
+var _reveal_owner_id := 0
+var _reveal_interval := -1
 var avg_anim_accum: float = 0.0
 var avg_anim_tick: int = 0
 # Native AVG dispatch (436944) advances the place animation at 30 Hz.
@@ -98,6 +114,9 @@ var avg_menu_open: bool = false:
 	set(value):
 		if value != avg_menu_open:
 			_avg_modal_base = null
+			avg_skip_accum = 0.0
+			if value:
+				_forms.clear_ctrl_skip()
 		avg_menu_open = value
 var avg_rain_time: float = 0.0
 const LEGACY_WIPE_DURATION := 0.35
@@ -191,11 +210,13 @@ func _ensure_initialized() -> void:
 	add_child(audio_mgr)
 	audio_mgr.placement_changed.connect(_apply_vm_channel_gains)
 	saves.configure("symphonic_rain", "user://urgal_saves")
+	tree_exiting.connect(flush_authored_reads)
 	engine.bind_core(vfs, clock, null, input_bus, saves)
 	surface_renderer.configure(vfs, framebuffer)
 	musicu_renderer.configure(surface_renderer)
 	system_ui_renderer.configure(surface_renderer)
 	extra_ui_renderer.configure(surface_renderer)
+	framebuffer.resized.connect(_forms.framebuffer_resized)
 	inspector.attach_engine(engine)
 
 
@@ -212,6 +233,8 @@ func boot_game(sr_dir: String) -> Error:
 	var err := engine.boot(sr_dir)
 	if err != OK:
 		return err
+	audio_mgr.stop_title_bgm(false) # A successful remount opens a distinct title session.
+	surface_renderer.reset_stage_actor_assets()
 	surface_renderer.blend_codec = engine.codec
 	surface_renderer.set_title_form(engine.get_dfm_form("TTitleMenu"))
 	var subwin := engine.get_dfm_form("TSubWinUnit")
@@ -223,20 +246,38 @@ func boot_game(sr_dir: String) -> Error:
 	musicu_renderer.set_musicu_form(engine.get_dfm_form("TMusicUnit"))
 	audio_mgr.configure(engine.codec, vfs, engine.profile)
 	if not config_state.load_from_sandbox(saves):
-		config_state.load_from_sr_ini(sr_dir + "/SR.ini")
+		config_state.load_from_sr_ini(UrgalResourcePath.child(sr_dir, "SR.ini"))
 	system_data.load_from_sandbox(engine.codec, saves)
-	has_opening_mpg = FileAccess.file_exists(sr_dir + "/SROP.mpg")
+	has_opening_mpg = FileAccess.file_exists(UrgalResourcePath.child(sr_dir, "SROP.mpg"))
 	apply_config()
 	_connect_vm_signals()
 	enter_title()
 	return OK
 
 
-func is_title_boot_ready() -> bool:
+func is_title_boot_ready(require_touch := false) -> bool:
 	# Host readiness comes from the actual shared title presentation, not a
 	# second art decode or a filename tied to the legacy fallback form.
 	return app_state == AppState.TITLE and _title_presented and engine.is_booted \
-		and engine.vm != null and not engine.vm.functions.is_empty() and not engine.vm.code.is_empty()
+		and engine.vm != null and not engine.vm.functions.is_empty() and not engine.vm.code.is_empty() \
+		and (not require_touch or _touch_entry_ready())
+
+
+func title_opens_selector() -> bool:
+	return engine.profile == null or engine.profile.should_show_title_side_selector(system_data.sys_global_flags)
+
+
+func _touch_entry_ready() -> bool:
+	if engine.profile == null or not surface_renderer.has_touch_title_action("start"):
+		return false
+	var selector := title_opens_selector()
+	for action in (["dacapo", "alfine"] if selector else ["dacapo"]):
+		if selector and not surface_renderer.has_touch_title_action(action, "side", action == "dacapo"):
+			return false
+		if not engine.profile.is_side_unlocked(action, system_data.sys_global_flags) \
+				or not engine.can_enter_scene(engine.profile.get_side_entry_scene(action)):
+			return false
+	return true
 
 
 func apply_config() -> void:
@@ -335,7 +376,7 @@ func start_opening() -> void:
 	opening_audio_samples_pushed = 0
 	opening_simd_target = ""
 	app_state = AppState.OPENING
-	var mpg_path := engine.game_dir + "/SROP.mpg"
+	var mpg_path := UrgalResourcePath.child(engine.game_dir, "SROP.mpg")
 	if has_opening_mpg and FileAccess.file_exists(mpg_path) and ClassDB.class_exists(&"UrgalMpeg1Decoder"):
 		var dec: Object = ClassDB.instantiate(&"UrgalMpeg1Decoder")
 		if dec != null and int(dec.call("open_file", mpg_path)) == 1:
@@ -369,7 +410,7 @@ func start_ending(p_ending_id: int = 0, bgm_track: int = -1) -> void:
 	ending_elapsed = 0.0
 	extra_ui_renderer.ending_timeline.reset(ending_id)
 	app_state = AppState.ENDING
-	var bgm_path := engine.game_dir + ("/BGM/Track%02d.bgm" % bgm_track)
+	var bgm_path := UrgalResourcePath.child(engine.game_dir, "BGM/Track%02d.bgm" % bgm_track)
 	if bgm_track > 0 and FileAccess.file_exists(bgm_path):
 		audio_mgr.play_bgm_file_async(bgm_path, false)
 		var dur := audio_mgr.get_bgm_duration_sec()
@@ -411,6 +452,33 @@ func _finish_media(kind: SR01ScriptVM.Media) -> void:
 
 
 func enter_title() -> void:
+	_prepare_title_state(AppState.TITLE)
+	_start_title_bgm()
+	_title_presented = surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
+
+
+func submit_title_return() -> void:
+	if app_state not in [AppState.ALBUM_MENU, AppState.AVG]:
+		return
+	if not _title_return.submit(self):
+		enter_title()
+
+
+func _complete_title_return(presented: bool) -> void:
+	app_state = AppState.TITLE
+	_start_title_bgm() # Also covers a reveal whose required art could not be loaded.
+	_title_presented = presented or surface_renderer.render_title_screen()
+
+
+func flush_authored_reads() -> Error:
+	var err := system_data.authored_reads.flush(saves)
+	if err != OK:
+		push_warning("[HyPlayer] Authored read history remains pending (%s)" % error_string(err))
+	return err
+
+
+func _prepare_title_state(next_state: AppState) -> void:
+	flush_authored_reads()
 	_media_owner_id = 0
 	stop_opening_mpeg()
 	if system_data.dirty and engine.codec != null:
@@ -418,15 +486,23 @@ func enter_title() -> void:
 	_map_menu_owner_id = 0
 	_map_owner_id = 0
 	_map_save_dialog_owner_id = 0
-	app_state = AppState.TITLE
+	_title_presented = false
+	app_state = next_state
 	title_modal = ""
 	title_hovered = ""
 	surface_renderer.cancel_title_press()
 	surface_renderer.title_music_visible = engine.profile.is_title_music_visible(system_data.sys_global_flags)
 	avg_menu_open = false
 	_cancel_music_request()
-	audio_mgr.stop_all()
-	_title_presented = surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
+	# Album belongs to the same loop. A genuine scene return retires the
+	# scene source before the supervisor starts Title playback.
+	audio_mgr.retire_bgm_for_title()
+	audio_mgr.stop_all(true)
+
+
+func _start_title_bgm() -> void:
+	if engine.profile != null and not engine.game_dir.is_empty():
+		audio_mgr.play_title_bgm(engine.profile.title_bgm_path(engine.game_dir))
 
 
 # Only UI submissions own a presentation. Programmatic starts and restored
@@ -468,6 +544,7 @@ func _start_scene(scene_or_script: String, recovered_history: PackedStringArray,
 
 func _activate_scene(script_file: String, recovered_history := PackedStringArray(),
 		session_history := PackedStringArray()) -> bool:
+	audio_mgr.stop_title_bgm(true) # Programmatic Start bypasses the Title-entry supervisor.
 	engine.vm.native_history = recovered_history
 	engine.vm.session_history = session_history
 	audio_mgr.play_rain_pair(engine.vm.rain_audio_id) # reset_execution cleared the previous scene
@@ -476,6 +553,7 @@ func _activate_scene(script_file: String, recovered_history := PackedStringArray
 	_place_tick_fraction = 0.0
 	avg_place_tick = -1
 	app_state = AppState.AVG
+	_manual_mes.clear()
 	avg_mes_visible = true
 	avg_menu_open = false
 	avg_auto_mode = false
@@ -486,11 +564,25 @@ func _activate_scene(script_file: String, recovered_history := PackedStringArray
 	avg_transition_elapsed = avg_transition_duration
 	surface_renderer.set_transition_progress(1.0)
 	surface_renderer.reset_calendar()
+	surface_renderer.stage_actors.reset()
 	_last_committed_stage_state = {"bg_id": -2, "chars": [-1, -1, -1]}
 	avg_dirty = true
 	_step_vm_until_pause(256)
 	_render_current_state()
 	return true
+
+
+func _enter_slot_picker(target: AppState, from_state: AppState) -> void:
+	# 435DB6/435DC4 -> 437DEC: Save/Load (+A2) are a layer over the
+	# settled manual hide (+91), not a new scene. Move only that one
+	# owner into this picker, separate from live AVG input and drop rules.
+	var suspended: ManualMes
+	if app_state == AppState.AVG and from_state == AppState.AVG and manual_mes_is_hidden():
+		suspended = _manual_mes
+		_manual_mes = ManualMes.new()
+		avg_mes_visible = true
+	app_state = target
+	_slot_picker_mes = suspended
 
 
 func open_save_menu(from_state: int = AppState.AVG) -> void:
@@ -506,7 +598,7 @@ func open_save_menu(from_state: int = AppState.AVG) -> void:
 	if from_state == AppState.MAP_SELECT:
 		_begin_map_slot_picker()
 	_forms.cancel_save_pointer()
-	app_state = AppState.SAVE_MENU
+	_enter_slot_picker(AppState.SAVE_MENU, from_state)
 	_render_current_state()
 
 
@@ -525,7 +617,7 @@ func open_load_menu(from_state: int = AppState.TITLE) -> void:
 	elif not system_ui_renderer.save_layout.can_target(false, save_slots_meta, save_scroll_top, save_selected_slot):
 		save_selected_slot = -1
 	_forms.cancel_save_pointer()
-	app_state = AppState.LOAD_MENU
+	_enter_slot_picker(AppState.LOAD_MENU, from_state)
 	_load_backdrop = system_ui_renderer.title_load_backdrop() if from_state == AppState.TITLE else null
 	_render_current_state()
 
@@ -605,22 +697,26 @@ func open_song_select(resume_code := "") -> bool:
 		enter_title()
 		return false
 	app_state = AppState.SONG_SELECT
+	_start_title_bgm() # 42254D: also restarts after an actual performance.
 	_render_current_state()
 	return true
 
 
 func open_album_menu() -> void:
 	extra_ui_renderer.cancel_extra_presses()
+	extra_ui_renderer.clear_album_button_hover()
 	extra_ui_renderer.album_wave.begin(true)
 	album_page = 0
 	album_hovered_slot = -1
 	album_viewing_cg = -1
 	album_viewing_variant = 0
 	app_state = AppState.ALBUM_MENU
+	_start_title_bgm() # 422823: same track and loop, hence no restart.
 	_render_current_state()
 
 
 func open_music_mode() -> void:
+	audio_mgr.stop_title_bgm(true) # 45158E..451590: fade before the idle transport.
 	# 45156C initializes the cursor, repeat mode and transport independently.
 	music_sel_track = 0
 	music_sel_repeat_one = false
@@ -685,6 +781,13 @@ func _on_music_track_finished(request: int, generation: int) -> void:
 
 
 func close_system_screen() -> void:
+	# Cancel (4380E0) drops the picker layer. Only its own AVG
+	# continuation in the same VM can take back the hidden owner.
+	var suspended := _slot_picker_mes
+	_slot_picker_mes = null
+	var restore_hidden := suspended != null and sys_return_state == AppState.AVG \
+		and app_state in [AppState.SAVE_MENU, AppState.LOAD_MENU] and engine.vm != null \
+		and suspended.owns(engine.vm.get_instance_id())
 	_finish_map_slot_picker()
 	_map_save_dialog_owner_id = 0
 	if app_state == AppState.CONFIG_MENU:
@@ -694,6 +797,9 @@ func close_system_screen() -> void:
 		_map_config_before.clear()
 	var to_title := app_state == AppState.CONFIG_MENU and sys_return_state == AppState.TITLE
 	app_state = sys_return_state
+	if restore_hidden:
+		_manual_mes = suspended
+		avg_mes_visible = false
 	avg_dirty = true
 	if to_title and _page_wipe.begin(framebuffer, surface_renderer.load_surface(HyOriginalLayout.get_fade_mask_path(11)),
 			surface_renderer.paint_title_base.bind(title_hovered, title_pressed)):
@@ -836,17 +942,55 @@ func _advance_script_pause(delta: float, skipping: bool) -> bool:
 	return false
 
 
+func _skip_requested() -> bool:
+	# AVG +0x82 and +0x84 are independent in SR.exe (4359EA–435A12).
+	return avg_skip_mode or _forms.ctrl_skip_held()
+
+
 func _skip_unprotected() -> bool:
-	return app_state == AppState.AVG and not avg_menu_open and avg_skip_mode and engine.vm != null and not engine.vm.dispatch_override
+	return app_state == AppState.AVG and not avg_menu_open and _skip_requested() \
+		and engine.vm != null and not engine.vm.dispatch_override and not engine.vm.waiting_choice
 
 
-func _reveal_cps() -> float:
-	if not engine.vm.dispatch_override:
-		return config_state.get_typewriter_cps()
-	# 427549 / 436178: bypass the user multiplier. 431680 and 431528
-	# accumulate 100 units per tick at the AVG 30 Hz timebase (436944).
-	var speed := engine.vm.text_speed
-	return 3000.0 / maxi(1, int(30000 / speed)) if speed > 0 else 0.0
+func manual_mes_owns_input() -> bool:
+	return engine.vm != null and _manual_mes.owns(engine.vm.get_instance_id())
+
+
+func manual_mes_is_hidden() -> bool:
+	return manual_mes_owns_input() and _manual_mes.phase == ManualMes.Phase.HIDDEN
+
+
+func request_manual_mes(visible: bool) -> bool:
+	var vm := engine.vm
+	if app_state != AppState.AVG or avg_menu_open or vm == null:
+		return false
+	if visible:
+		if not _manual_mes.begin_show(vm.get_instance_id()):
+			return false
+	else:
+		# 4352D4 enables the native manual hide owner only in wait-click
+		# and choice phases (3/8). The raw choice panel still owns its hit.
+		if manual_mes_owns_input() or not avg_mes_visible or vm.novel_mode or not vm.message_visible \
+				or (not vm.waiting_click and not vm.waiting_choice):
+			return false
+		_manual_mes.begin_hide(vm.get_instance_id())
+		# 43741B clears the momentary Ctrl request (+84), not the skip toggle.
+		_forms.clear_ctrl_skip()
+	surface_renderer.cancel_avg_press()
+	avg_mes_visible = visible
+	avg_hovered_btn = ""
+	avg_dirty = true
+	_render_current_state()
+	return true
+
+
+func _typewriter_interval() -> int:
+	var vm := engine.vm
+	if vm.get_instance_id() == _reveal_owner_id and _reveal_interval >= 0:
+		return _reveal_interval
+	# Compatibility with restored in-progress slots: they store fractional
+	# glyph progress, VM speed and protection, not the wall-clock schedule.
+	return config_state.typewriter_delay_units(vm.text_speed, vm.dispatch_override)
 
 
 func _process(delta: float) -> void:
@@ -856,12 +1000,18 @@ func _process(delta: float) -> void:
 	if app_state == AppState.TITLE_ENTRY:
 		_entry.tick(self, delta)
 		return
+	if app_state == AppState.TITLE_RETURN:
+		_title_return.tick(self, delta)
+		return
 	if _menu_owns_input():
 		_actions.tick_menu_win(delta)
 		return
 	if app_state == AppState.ALBUM_MENU:
-		if album_viewing_cg < 0 and extra_ui_renderer.album_wave.advance(delta):
-			_render_current_state()
+		if album_viewing_cg < 0:
+			var thumb_changed := extra_ui_renderer.album_wave.advance(delta)
+			var button_changed := extra_ui_renderer.advance_album_button_hover(delta)
+			if thumb_changed or button_changed:
+				_render_current_state()
 		return
 	if app_state == AppState.MAP_SELECT:
 		# Batch elapsed AVG ticks as a single native update (435AB6).
@@ -927,7 +1077,10 @@ func _process(delta: float) -> void:
 	if engine.vm == null:
 		return
 
-	var skipping := _skip_unprotected()
+	var manual_mes := manual_mes_owns_input()
+	var skipping := _skip_unprotected() and not manual_mes
+	if not skipping:
+		avg_skip_accum = 0.0
 	if skipping: # Only cut voice and SE, not looping ENV.
 		if audio_mgr.voice_player != null and audio_mgr.voice_player.playing:
 			audio_mgr.stop_voice()
@@ -935,15 +1088,24 @@ func _process(delta: float) -> void:
 			audio_mgr.stop_se()
 
 	# Never charge a new click wait for the frame that finished a reveal.
-	if engine.vm.waiting_click and avg_mes_visible and engine.vm.message_visible:
+	if not manual_mes and engine.vm.waiting_click and avg_mes_visible and engine.vm.message_visible:
 		if surface_renderer.advance_wait(engine.vm.novel_mode, delta):
 			avg_dirty = true
 
+	# TStageUnit updates during an ordinary AVG click wait. Keep this after
+	# the menu/AppState guards but before presenting the current stage.
+	if surface_renderer.stage_actors.advance(delta, config_state.effect_mode == 0):
+		avg_dirty = true
+
+	var draw_stage_terminal := false
 	if surface_renderer.is_transition_active():
 		avg_transition_elapsed += delta
 		if engine.vm.waiting_stage:
 			var ticks := floori(avg_transition_elapsed * 30.0 + 0.000001)
-			surface_renderer.set_transition_progress(1.0 if skipping else ticks / (30.0 * avg_transition_duration))
+			if surface_renderer.is_stage_draw_stepped():
+				draw_stage_terminal = surface_renderer.advance_stage_draw(ticks, skipping)
+			else:
+				surface_renderer.set_transition_progress(1.0 if skipping else ticks / (30.0 * avg_transition_duration))
 		else:
 			surface_renderer.set_transition_progress(avg_transition_elapsed / avg_transition_duration)
 		avg_dirty = true
@@ -966,6 +1128,19 @@ func _process(delta: float) -> void:
 			_place_tick_fraction = 0.0
 		if old_tick != avg_place_tick and (old_tick < 8 or avg_place_tick > 70 or avg_place_tick < 0):
 			avg_dirty = true
+
+	if manual_mes:
+		# 435360 / 435E1A: modal time is not VM reveal, timer or AUTO time.
+		var changed := _manual_mes.step(delta)
+		if changed or avg_dirty:
+			_render_current_state()
+		return
+
+	if draw_stage_terminal:
+		# Publish the clean terminal stage after updating other visual
+		# clocks, but before the VM can immediately replace the stage.
+		_render_current_state()
+		return
 
 	# A timer or a budget boundary resumes exactly one bounded dispatch.
 	# Do not also spend the preceding frame's delta on newly revealed text,
@@ -999,13 +1174,22 @@ func _process(delta: float) -> void:
 
 	var total_chars := engine.vm.message_buffer.length()
 	if avg_visible_chars < float(total_chars):
-		avg_visible_chars = minf(float(total_chars), avg_visible_chars + delta * _reveal_cps())
-		avg_dirty = true
+		# 4317AC credits 100 units per 30 Hz logical tick. Keep the
+		# fractional save position; AVG paints only the integer text prefix.
+		var before := int(avg_visible_chars)
+		var interval := _typewriter_interval()
+		avg_visible_chars = float(total_chars) if interval == 0 else minf(float(total_chars),
+			avg_visible_chars + delta * 3000.0 / interval)
+		if int(avg_visible_chars) != before:
+			avg_dirty = true
 
 	# Native 4359B8 case 5 returns to dispatch as soon as painting finishes.
 	# Do not charge this frame's reveal time to the newly reached AUTO wait.
 	var completed_reveal := engine.vm.revealing_text and (avg_visible_chars >= float(total_chars) or _skip_unprotected())
 	if completed_reveal:
+		# An unprotected skip can fill this run without a whole cell of elapsed progress.
+		if avg_visible_chars < float(total_chars):
+			avg_dirty = true
 		_finish_text_reveal()
 	avg_anim_accum += delta
 	if avg_anim_accum >= 0.05:
@@ -1015,7 +1199,7 @@ func _process(delta: float) -> void:
 			avg_dirty = true
 
 	if not completed_reveal and engine.vm.waiting_click and not engine.vm.waiting_choice:
-		if avg_skip_mode:
+		if _skip_unprotected():
 			avg_skip_accum += delta
 			if avg_skip_accum >= SKIP_ADVANCE_DELAY:
 				avg_skip_accum = 0.0
@@ -1082,13 +1266,16 @@ func _owns_map_menu_wait(vm: SR01ScriptVM) -> bool:
 
 
 func _finish_text_reveal() -> void:
+	_reveal_owner_id = 0
+	_reveal_interval = -1
 	avg_visible_chars = float(engine.vm.message_buffer.length())
+	engine.vm.complete_authored_text()
 	engine.vm.revealing_text = false
 	_step_vm_until_pause(256)
 
 
 func advance_or_confirm() -> void:
-	if app_state != AppState.AVG or engine.vm == null or avg_menu_open:
+	if app_state != AppState.AVG or engine.vm == null or avg_menu_open or manual_mes_owns_input():
 		return
 	if engine.vm.waiting_choice:
 		engine.vm.submit_choice(avg_selected_choice)
@@ -1127,6 +1314,7 @@ func build_avg_render_state() -> Dictionary:
 		"chars": engine.vm.active_chars if engine.vm != null else [-1, -1, -1],
 		"novel_mode": engine.vm.novel_mode if engine.vm != null else false,
 		"mes_visible": avg_mes_visible and vm != null and (vm.message_visible or panel_busy),
+		"manual_mes_cut": _manual_mes.concealed if manual_mes_owns_input() else -1,
 		"message": engine.vm.message_buffer if engine.vm != null else "",
 		"visible_chars": int(avg_visible_chars),
 		"waiting_click": engine.vm.waiting_click if engine.vm != null else false,
@@ -1188,6 +1376,8 @@ func _render_current_state() -> void:
 		return
 	if app_state == AppState.TITLE_ENTRY:
 		_entry.paint(self)
+	elif app_state == AppState.TITLE_RETURN:
+		_title_return.paint(self)
 	elif app_state == AppState.TITLE:
 		surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
 	elif app_state == AppState.AVG_EXIT:
@@ -1243,11 +1433,17 @@ func _on_vm_dialogue(_speaker: String, text: String) -> void:
 	# Positioning redraws existing rows immediately; reveal only the appended run.
 	avg_visible_chars = float(maxi(0, engine.vm.message_buffer.length() - text.length())) if engine.vm != null else 0.0
 	if engine.vm != null:
-		# 436178: skip already active at output starts an instant reveal,
-		# unlike skip pressed later. 427549 also handles a leading CP932 8179.
-		if engine.vm.dispatch_override and (avg_skip_mode or engine.vm.text_speed == 0 or text.begins_with("【")):
+		# SR stores this interval once for the newly appended run. 427549
+		# sets delay zero for leading CP932 8179 (U+3010), independent of mode.
+		_reveal_owner_id = engine.vm.get_instance_id()
+		_reveal_interval = config_state.typewriter_delay_units(engine.vm.text_speed, engine.vm.dispatch_override)
+		# 4361AC clears only the button at a newly presented unread event.
+		# Ctrl remains independent, as does a later explicit button re-press.
+		if avg_skip_mode and not engine.vm.authored_text_was_read:
+			avg_skip_mode = false
+		# 436178: skip active at output starts an instant reveal, unlike late skip.
+		if _reveal_interval == 0 or text.begins_with("【") or (engine.vm.dispatch_override and _skip_requested()):
 			avg_visible_chars = float(engine.vm.message_buffer.length())
-		system_data.mark_line_read(engine.vm.script_id, maxi(0, engine.vm.dialogue_offset + engine.vm.dialogue_log.size() - 1))
 	avg_dirty = true
 
 
@@ -1265,26 +1461,42 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 		surface_renderer.request_calendar(cmd, args[0], args[1], build_avg_render_state())
 	elif cmd in ["CHARA_COMMIT", "CHARA_SHIFT"] and args.size() >= 2:
 		_last_committed_stage_state["chars"] = args[1].duplicate()
+		var move_mode := 0
+		if cmd == "CHARA_SHIFT" and not _skip_unprotected():
+			# 426DCC right shift uses native mode 2; 426E30 left is 1.
+			move_mode = 2 if int(args[0]) > 0 else 1
+		surface_renderer.commit_stage_actors(args[1], move_mode)
 	elif cmd == "STAGE_DRAW" and args.size() >= 3:
 		var next_bg := int(args[0])
 		var next_chars: Array = args[1]
 		var trans := int(args[2])
 		var variant := HySurfaceRenderer.stage_variant(next_bg, engine.vm.time_hour, engine.vm.place_id)
-		var fade_ticks := engine.profile.stage_fade_ticks(trans) if engine.profile != null else 0
-		if fade_ticks > 0 and not _skip_unprotected():
+		var effect := engine.profile.stage_transition(trans) if engine.profile != null else HyStageTransition.legacy(trans)
+		var skip := _skip_unprotected()
+		# When the script already owns a skip, native Stage bypasses
+		# local-draw effects before allocating/loading their assets.
+		if not effect.draw_stepped or not skip:
+			effect = surface_renderer.stage_effect_for_presentation(effect)
+		if effect.ticks > 0 and not skip:
 			# Hold dispatch at the stage commit, before the next script operand.
-			surface_renderer.snapshot_stage_for_transition(_last_committed_stage_state, trans, true)
-			avg_transition_duration = fade_ticks / 30.0
+			surface_renderer.snapshot_stage_for_effect(_last_committed_stage_state, effect)
+			avg_transition_duration = effect.ticks / 30.0
 			avg_transition_elapsed = 0.0
 			engine.vm.waiting_stage = true
-		elif fade_ticks > 0:
+		elif effect.ticks > 0 or effect.paint == HyStageTransition.Paint.CUT:
 			surface_renderer.set_transition_progress(1.0)
 		elif trans >= 0 and (int(_last_committed_stage_state.get("bg_id", -2)) != next_bg
 				or _last_committed_stage_state.get("stage_asset", next_bg) != variant.stage_asset
 				or _last_committed_stage_state.get("chars", []) != next_chars):
-			surface_renderer.snapshot_stage_for_transition(_last_committed_stage_state, trans)
+			surface_renderer.snapshot_stage_for_effect(_last_committed_stage_state, effect)
 			avg_transition_elapsed = 0.0
 			avg_transition_duration = LEGACY_WIPE_DURATION
+		# Snapshot the outgoing actor's current overlays above, then bind the
+		# incoming ids; rendering an old stage must never inherit new clocks.
+		# 436C4C commits the full stage first on unprotected skip.
+		# Do not treat pre-commit records as actors in that new bank.
+		var move_mode := int(args[3]) if args.size() > 3 and not skip else 0
+		surface_renderer.commit_stage_actors(next_chars, move_mode)
 		_last_committed_stage_state = {"bg_id": next_bg, "chars": next_chars.duplicate()}
 		_last_committed_stage_state.merge(variant)
 		# 429F95..429FB6: only the 128 resolved CG slots affect SRSys.
@@ -1302,7 +1514,7 @@ static func _audio_position_arg(args: Array, index: int) -> Vector2i:
 func _bgm_path(id: int) -> String:
 	if engine.profile != null:
 		return engine.profile.resolve_bgm_file_path(engine.game_dir, id)
-	return engine.game_dir.path_join("BGM/Track%02d.bgm" % id)
+	return UrgalResourcePath.child(engine.game_dir, "BGM/Track%02d.bgm" % id)
 
 
 func _restore_slot_audio() -> void:
@@ -1310,7 +1522,10 @@ func _restore_slot_audio() -> void:
 	# Commit only after validating the entire slot. Never replay script events,
 	# consume pending placement, or unlock a track just because it was loaded.
 	var vm := engine.vm
-	audio_mgr.stop_bgm() # also invalidates late async completions
+	if audio_mgr.owns_title_bgm():
+		audio_mgr.stop_title_bgm(true) # 4207A6..4207AB / 42082A..42082F
+	else:
+		audio_mgr.stop_bgm() # also invalidates late async completions
 	audio_mgr.stop_voice()
 	audio_mgr.stop_se()
 	if vm.active_env_id < 0:
@@ -1527,6 +1742,8 @@ func save_slot(slot_idx: int) -> Error:
 		return ERR_INVALID_DATA
 	var previous := saves.read_bytes(fname) if saves.has_file(fname) else PackedByteArray()
 	var err := _write_checkpoint_file(fname, checkpoint)
+	if err == OK:
+		flush_authored_reads()
 	if err == OK and previous.slice(0, 4) == HySaveFormat.SAVE_MAGIC.to_ascii_buffer():
 		var old := _companion_name(fname, previous)
 		if saves.has_file(old):
@@ -1889,6 +2106,7 @@ func load_slot(slot_idx: int) -> bool:
 	_place_tick_fraction = 0.0
 	avg_place_tick = tick if tick is int and tick >= 0 and tick < HySurfaceRenderer.PLACE_HIDE_TICK and config_state.place_show != 0 else -1
 	app_state = AppState.AVG
+	_manual_mes.clear()
 	avg_mes_visible = true
 	avg_menu_open = false
 	avg_auto_mode = false
@@ -1899,6 +2117,8 @@ func load_slot(slot_idx: int) -> bool:
 	avg_transition_elapsed = avg_transition_duration
 	surface_renderer.set_transition_progress(1.0)
 	surface_renderer.reset_calendar()
+	surface_renderer.stage_actors.reset()
+	surface_renderer.commit_stage_actors(vm.active_chars)
 	_last_committed_stage_state = {"bg_id": vm.active_bg, "chars": vm.active_chars.duplicate()}
 	_last_committed_stage_state.merge(HySurfaceRenderer.stage_variant(vm.active_bg, vm.time_hour, vm.place_id))
 	avg_dirty = true

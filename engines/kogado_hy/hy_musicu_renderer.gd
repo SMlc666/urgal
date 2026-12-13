@@ -80,7 +80,24 @@ func clear_curtain() -> void:
 		curtain = null
 
 
-func render_musicu_frame(mc: HyMusicuController, anim_tick: int = 0) -> bool:
+# Snapshot the very same program painter without presenting an early chart.
+# Several authored panel blitters resolve the renderer's current canvas,
+# so the scoped swap routes custom draws offscreen as well.
+func capture_musicu_frame(mc: HyMusicuController, anim_tick: int = 0) -> Image:
+	if surface_renderer == null or surface_renderer.framebuffer == null:
+		return null
+	var fb := surface_renderer.framebuffer
+	var visible := fb.surface
+	if visible == null or not visible.is_valid():
+		return null
+	fb.surface = UrgalSurface.new(visible.get_width(), visible.get_height(), Color.BLACK)
+	var composed := render_musicu_frame(mc, anim_tick, false)
+	var snapshot := fb.surface.image if composed else null
+	fb.surface = visible
+	return snapshot
+
+
+func render_musicu_frame(mc: HyMusicuController, anim_tick: int = 0, publish: bool = true) -> bool:
 	if surface_renderer == null or surface_renderer.framebuffer == null or surface_renderer.framebuffer.surface == null or mc == null:
 		return false
 	var fb := surface_renderer.framebuffer
@@ -113,7 +130,8 @@ func render_musicu_frame(mc: HyMusicuController, anim_tick: int = 0) -> bool:
 			"WordPDraw":
 				if not mc.active_lyric.is_empty() and surface_renderer.font != null:
 					surface_renderer.font.draw_text_wrapped(dst, mc.active_lyric, tree.rect(id), Color.WHITE, Color(0, 0, 0, 0.9), 24)
-	fb.present()
+	if publish:
+		fb.present()
 	return true
 
 
@@ -125,11 +143,16 @@ func _update_panels(mc: HyMusicuController, anim_tick: int) -> void:
 		tree.set_state("Score%02d" % i, {"visible": i == 0 or value > 0, "frame": value % 10})
 		value = int(value / 10)
 	var gauge := clampi(mc.gauge, 0, HyMusicuController.GAUGE_MAX)
-	var lit := (10 if gauge >= HyMusicuController.GAUGE_ANGEL_THRESH else 2) + int(anim_tick / 4) % 4
-	for prefix in ["PopBig", "PopSmall"]:
-		var count := int(gauge / 10) if prefix == "PopBig" else gauge % 10
-		for i in range(Binding.SERIES[prefix][0]):
-			tree.set_state(prefix + "%02d" % i, {"frame": lit if i < count else 0})
+	# Each lamp has its own column, including the unlit bank. Only large
+	# lamps pulse, and only at/above the angel threshold.
+	var bank := 5
+	if gauge >= HyMusicuController.GAUGE_ANGEL_THRESH:
+		bank = [5, 10, 15, 10][int(anim_tick / 4) % 4]
+	for i in range(Binding.SERIES.PopBig[0]):
+		tree.set_state("PopBig%02d" % i, {"frame": i + (bank if i < int(gauge / 10) else 0)})
+	# The units digit indexes the last lit lamp, not the number of lamps.
+	for i in range(Binding.SERIES.PopSmall[0]):
+		tree.set_state("PopSmall%02d" % i, {"frame": i + (10 if i <= gauge % 10 else 0)})
 
 
 func _render_scrolling_notes(mc: HyMusicuController, sheet: Rect2i) -> void:

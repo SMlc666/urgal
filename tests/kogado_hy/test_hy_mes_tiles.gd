@@ -65,7 +65,20 @@ func _initialize() -> void:
 		p.handle_logical_click(pt)
 		p.handle_logical_click(pt)
 		check(img.get_pixelv(pt) == COLORS[2], name + " reselect resets local phase")
-	p._handle_key(KEY_CTRL)
+	var ctrl := InputEventKey.new()
+	ctrl.keycode = KEY_CTRL
+	ctrl.physical_keycode = KEY_CTRL
+	ctrl.location = KEY_LOCATION_LEFT
+	ctrl.pressed = true
+	var old_skip := p.avg_skip_mode
+	var old_selected_pixel := img.get_pixel(583, 426)
+	p._input(ctrl)
+	check(p._forms.ctrl_skip_held() and p.avg_skip_mode == old_skip
+		and img.get_pixel(583, 426) == old_selected_pixel, "Ctrl press leaves the Skip indicator untouched")
+	ctrl.pressed = false
+	p._input(ctrl)
+	check(not p._forms.ctrl_skip_held() and p.avg_skip_mode == old_skip
+		and img.get_pixel(583, 426) == old_selected_pixel, "Ctrl release leaves the Skip indicator untouched")
 	p._handle_key(KEY_A)
 	check(img.get_pixel(583, 401) == COLORS[2], "keyboard starts Auto at block 2")
 	var legacy := UrgalSurface.new(16, 68, Color.RED)
@@ -168,13 +181,18 @@ func _gestures(p: KogadoHyMainPlayer) -> void:
 	_button(p, auto, false)
 	_button(p, auto, false)
 	check(p.avg_auto_mode and not p.avg_skip_mode, "paired release toggles Auto once")
+	vm.waiting_click = true
 	_button(p, hide, true)
 	check(p.avg_mes_visible, "MesLook waits for release")
 	_button(p, hide, false)
 	check(not p.avg_mes_visible, "MesLook hides on matching release")
+	for i in 6:
+		p._process(1.0 / 30.0)
 	_button(p, text, true)
 	check(p.avg_mes_visible and p.avg_visible_chars == 0, "raw restore does not advance")
 	_button(p, text, false)
+	for i in 6:
+		p._process(1.0 / 30.0)
 	_button(p, text, true)
 	check(p.avg_visible_chars == vm.message_buffer.length(), "ordinary text advances on down")
 	_button(p, text, false)

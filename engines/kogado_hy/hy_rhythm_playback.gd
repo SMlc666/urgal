@@ -6,6 +6,7 @@ const State = KogadoHyMainPlayer.AppState
 const UNITS := HyMusicuController.AUDIO_UNITS_PER_SEC
 
 var host: KogadoHyMainPlayer
+var touch_controls := false
 var pending := false
 var error := ""
 var _request := 0
@@ -18,9 +19,51 @@ var _output_delay := -1.0
 var _path := ""
 const WaitPage := preload("res://engines/kogado_hy/profiles/sr_wait_page.gd")
 var _wait: WaitPage
+var _swirl: FreePlaySwirl
 var _prepared_song := {}
 var _free_stage := false
 var _prepare := preload("res://engines/kogado_hy/hy_song_prepare.gd").new()
+
+
+# Supervisor transition 20 (not script StageUnit selector 20).
+# SR 421D97 → 41F908 captures the current Wait and prepared Musicu
+# separately; 41F604 selects Swirl and kernel 14. 412488 → 4116AC
+# uses 8*elapsed logical ticks, copying the clean target at 32.
+class FreePlaySwirl:
+	const MASK_PATH := "SR/FadeMask07_Swirl"
+	const SIZE := Vector2i(640, 480)
+	const END := 32
+	const TICKS_PER_SECOND := 30.0
+	var ticks := 0.0
+	var _source := PackedByteArray()
+	var _target := PackedByteArray()
+	var _mask := PackedByteArray()
+
+	func capture(renderer: HyMusicuRenderer, chart: HyMusicuController) -> bool:
+		var sr := renderer.surface_renderer
+		var visible := sr.framebuffer.surface
+		var rule := sr.load_surface(MASK_PATH)
+		if visible == null or rule == null or not visible.is_valid() or not rule.is_valid() 				or visible.image.get_size() != SIZE or rule.image.get_size() != SIZE 				or visible.image.get_format() != Image.FORMAT_RGBA8 or rule.image.get_format() != Image.FORMAT_RGBA8:
+			return false
+		var destination := renderer.capture_musicu_frame(chart)
+		if destination == null or destination.get_size() != SIZE or destination.get_format() != Image.FORMAT_RGBA8:
+			return false
+		_source = visible.image.get_data()
+		_target = destination.get_data()
+		_mask = HyStageTransition.rule_mask_values(rule.image)
+		return true
+
+	func phase() -> int:
+		return mini(END, floori(ticks + 0.000001))
+
+	func advance(delta: float) -> bool:
+		var before := phase()
+		ticks = minf(float(END), ticks + maxf(delta, 0.0) * TICKS_PER_SECOND)
+		return phase() != before
+
+	func paint(dst: UrgalSurface, codec: Object) -> void:
+		var pixels := HyStageTransition.blend_rule_rgba(_source, _target, _mask, phase(), 14, codec)
+		dst.image.set_data(SIZE.x, SIZE.y, false, Image.FORMAT_RGBA8, pixels)
 
 
 func _init(player: KogadoHyMainPlayer) -> void:
@@ -31,6 +74,7 @@ func retire() -> void:
 	_request += 1
 	_prepare.cancel()
 	_prepared_song = {}
+	_swirl = null
 	host.musicu_renderer.clear_curtain()
 	_free_stage = false
 	_wait = null
@@ -67,7 +111,7 @@ func begin(code: String, story: bool) -> bool:
 			_wait.capture(host.surface_renderer, host.engine.codec)
 		_wait.ticks = 0.0
 		host.engine.musicu.reset_play_state()
-		_path = host.engine.game_dir.path_join("Song").path_join(code).path_join("song.adp")
+		_path = UrgalResourcePath.child(host.engine.game_dir, "Song/%s/song.adp" % code)
 		pending = true
 		_generation = audio._async_generation
 		draw_status()
@@ -76,10 +120,10 @@ func begin(code: String, story: bool) -> bool:
 	if code.is_empty() or not host.engine.load_song(code):
 		_fail("Chart unavailable")
 		return false
-	var dir := host.engine.game_dir.path_join("Song").path_join(code)
-	host.musicu_renderer.load_song_visuals(dir.path_join("Song.pak"), host.engine.codec)
-	host.musicu_keysounds_loaded = audio.preload_chart_keysounds(dir.path_join("Key.pak"), host.engine.musicu.notes)
-	_path = dir.path_join("song.adp")
+	var dir := "Song/%s/" % code
+	host.musicu_renderer.load_song_visuals(UrgalResourcePath.child(host.engine.game_dir, dir + "Song.pak"), host.engine.codec)
+	host.musicu_keysounds_loaded = audio.preload_chart_keysounds(UrgalResourcePath.child(host.engine.game_dir, dir + "Key.pak"), host.engine.musicu.notes)
+	_path = UrgalResourcePath.child(host.engine.game_dir, dir + "song.adp")
 	pending = true
 	# Ready may run synchronously on a cache hit. Never overwrite its outcome.
 	if not audio.play_bgm_file_async(_path, false, _ready.bind(_request)) and pending:
@@ -117,6 +161,10 @@ func _prepared(result: Dictionary, request: int) -> void:
 	if renderer.uses_authored_form and renderer.curtain_title != null and renderer.tree.rect("Curtain00").has_area():
 		_free_stage = true
 		renderer.curtain = HyMusicuRenderer.Curtain.new()
+		var reveal := FreePlaySwirl.new()
+		if _wait != null and _wait.has_wait() and reveal.capture(renderer, host.engine.musicu):
+			_swirl = reveal
+		# Missing or unusable art keeps the previous cut into the curtain.
 		draw_status()
 		return
 	_start_track(request)
@@ -183,6 +231,10 @@ func _fail(reason: String) -> void:
 
 
 func draw_status() -> void:
+	if _swirl != null:
+		_swirl.paint(host.framebuffer.surface, host.engine.codec)
+		host.framebuffer.present()
+		return
 	if host.musicu_renderer.curtain != null:
 		host.musicu_renderer.render_musicu_frame(host.engine.musicu, host.musicu_anim_tick)
 		return
@@ -194,7 +246,9 @@ func draw_status() -> void:
 	var msg := "Loading audio..."
 	if not error.is_empty():
 		var destination := "Title" if host.musicu_return_to_avg else "Free Play"
-		msg = "%s: %s\nEnter: Retry    Esc: %s" % [host.musicu_song_code, error, destination]
+		msg = "%s: %s" % [host.musicu_song_code, error]
+		if not touch_controls:
+			msg += "\nEnter: Retry    Esc: %s" % destination
 	host.surface_renderer.font.draw_text_wrapped(dst, msg, Rect2i(80, 212, 480, 70))
 	host.framebuffer.present()
 
@@ -241,6 +295,16 @@ static func audible_pcm(mixed: float, delay: float, previous: int) -> int:
 
 
 func tick(delta: float) -> bool:
+	if _swirl != null:
+		if _generation != host.audio_mgr._async_generation:
+			_fail("Audio request interrupted")
+		elif _swirl.advance(delta):
+			draw_status()
+			if _swirl.phase() == FreePlaySwirl.END:
+				_swirl = null
+		# The terminal submission is its own phase; do not spend any of
+		# its elapsed time on the curtain, chart, PCM or input gate.
+		return false
 	var curtain := host.musicu_renderer.curtain
 	if curtain != null:
 		var previous := curtain.steps

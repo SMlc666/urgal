@@ -6,6 +6,7 @@ extends RefCounted
 ## composite strictly through pixel surfaces rather than Godot Control widgets.
 
 var image: Image = null
+var partial_alpha_codec: Object
 
 
 func _init(width: int = 0, height: int = 0, fill_color: Color = Color(0, 0, 0, 1)) -> void:
@@ -68,6 +69,22 @@ func blit_alpha(src: UrgalSurface, src_rect: Rect2i, dst_pos: Vector2i, alpha_25
 		return
 	var w := mini(sr.size.x, get_width() - dst_pos.x)
 	var h := mini(sr.size.y, get_height() - dst_pos.y)
+	# Accelerate only wholly contained RGBA8 panels. Keep the reference loop
+	# for clipping, self-blits, tiny tiles, and older or missing extensions.
+	var codec := partial_alpha_codec
+	if codec != null and codec.has_method("partial_alpha_rgba") and src.image != image \
+			and image.get_format() == Image.FORMAT_RGBA8 and src.image.get_format() == Image.FORMAT_RGBA8 \
+			and sr.has_area() and sr.position.x >= 0 and sr.position.y >= 0 \
+			and sr.position.x <= src.get_width() - sr.size.x and sr.position.y <= src.get_height() - sr.size.y \
+			and dst_pos.x >= 0 and dst_pos.y >= 0 and w == sr.size.x and h == sr.size.y \
+			and sr.get_area() >= 1024:
+		var patch := image.get_region(Rect2i(dst_pos, sr.size))
+		var raw: PackedByteArray = codec.call("partial_alpha_rgba", patch.get_data(),
+			src.image.get_region(sr).get_data(), alpha_255)
+		if raw.size() == sr.get_area() * 4:
+			patch.set_data(w, h, false, Image.FORMAT_RGBA8, raw)
+			image.blit_rect(patch, Rect2i(Vector2i.ZERO, sr.size), dst_pos)
+			return
 	var a_scale := clampf(float(alpha_255) / 255.0, 0.0, 1.0)
 	for y in range(h):
 		var dy := dst_pos.y + y

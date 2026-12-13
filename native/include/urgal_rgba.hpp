@@ -1,0 +1,71 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
+namespace urgal::rgba {
+
+// Match the existing RGBA8 Image.get_pixel -> GDScript (double) -> Color
+// (float) -> Image.set_pixel (truncation) path, NOT source-over alpha.
+// Split the product to prevent arm64 FMA changing boundary pixels.
+inline bool partial_alpha(std::span<uint8_t> dst, std::span<const uint8_t> src, int64_t opacity) {
+    if (dst.size() != src.size() || dst.size() % 4 != 0 || opacity < 1 || opacity > 254)
+        return false;
+    const double scale = opacity / 255.0;
+    for (size_t i = 0; i < dst.size(); i += 4) {
+        const double a = (src[i + 3] / 255.0f) * scale;
+        if (a <= 0.001)
+            continue;
+        for (size_t j = i; j < i + 3; ++j) {
+            const double d = dst[j] / 255.0f;
+            const double s = src[j] / 255.0f;
+            const volatile double offset = (s - d) * a;
+            dst[j] = static_cast<uint8_t>(static_cast<float>(d + offset) * 255.0f);
+        }
+        dst[i + 3] = 255;
+    }
+    return true;
+}
+
+// In-place output on the caller's private old-frame copy. The caller
+// supplies one index per RGBA pixel and a 256-entry Q7 weight table.
+// Input/target memory must not refer to overlapping writable storage.
+inline bool masked_crossfade_q7(std::span<uint8_t> old_frame,
+                               std::span<const uint8_t> incoming_frame,
+                               std::span<const uint8_t> mask,
+                               std::span<const uint8_t> weights) {
+    if (old_frame.size() != incoming_frame.size() || old_frame.size() % 4 != 0 ||
+        mask.size() != old_frame.size() / 4 || weights.size() != 256) {
+        return false;
+    }
+
+    for (const auto weight : weights) {
+        if (weight > 128)
+            return false;
+    }
+
+    for (size_t i = 0; i < mask.size(); ++i) {
+        const unsigned weight = weights[mask[i]];
+        if (weight == 0)
+            continue;
+        const size_t j = i * 4;
+        if (weight == 128) {
+            for (size_t channel = 0; channel < 4; ++channel)
+                old_frame[j + channel] = incoming_frame[j + channel];
+            continue;
+        }
+
+        // Equivalent to old + floor((incoming-old)*weight/128), also
+        // for decreasing channels. The nonnegative sum shifts portably.
+        const unsigned inverse = 128 - weight;
+        for (size_t channel = 0; channel < 4; ++channel) {
+            const size_t offset = j + channel;
+            old_frame[offset] = static_cast<uint8_t>(
+                (old_frame[offset] * inverse + incoming_frame[offset] * weight) >> 7);
+        }
+    }
+    return true;
+}
+
+} // namespace urgal::rgba

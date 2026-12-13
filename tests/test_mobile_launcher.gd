@@ -1,0 +1,447 @@
+extends SceneTree
+
+## Actual Urgal scene and both hosted players; only system picker and grant
+## persistence are simulated. Run with an isolated user://.
+const Pe := preload("res://tests/kogado_hy/fixture_pe_forms.gd")
+const Hy := preload("res://tests/kogado_hy/test_hy_launcher.gd")
+const Entis := preload("res://tests/test_entis_hosted_player.gd")
+const Launcher := preload("res://scenes/urgal_main.tscn")
+const Importer := preload("res://engines/entis_gls/generated/scripts/android_game_import.gd")
+const Probe := preload("res://core/launcher/mobile/probe.gd")
+var failures := 0
+
+
+class Grants:
+	var saved := ""
+	var valid := true
+	var fail := false
+	var writes := 0
+	var attempts := 0
+
+	func selected_root() -> String:
+		return saved
+
+	func has_read_grant(path: String) -> bool:
+		return path == saved and valid
+
+	func validate_root(path: String) -> String:
+		return Importer.validate_root(path)
+
+	func remember_tree(path: String) -> String:
+		attempts += 1
+		if fail:
+			return "授权未保留"
+		writes += 1
+		valid = true
+		saved = path
+		return ""
+
+
+func _check(ok: bool, reason: String) -> void:
+	if not ok:
+		failures += 1
+		push_error(reason)
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _wait_ready(view: Variant) -> void:
+	for i in 300:
+		await process_frame
+		if not view.visible or not view._busy:
+			return
+	_check(false, "Timed out waiting for mobile picker")
+
+
+func _capture(view: Variant, state: String) -> void:
+	var target := OS.get_environment("URGAL_MOBILE_SHOTS")
+	if target.is_empty():
+		return
+	if DisplayServer.get_name() == "headless" or not view.visible:
+		_check(false, "Capture must use a live launcher viewport")
+		return
+	for i in 4:
+		await process_frame
+	await RenderingServer.frame_post_draw
+	var image := root.get_texture().get_image()
+	if image == null or image.get_size() != Vector2i(400, 720):
+		_check(false, "Wrong viewport or no captured image")
+		return
+	var button: Rect2 = view._primary.get_global_rect()
+	_check(Rect2(Vector2.ZERO, Vector2(400, 720)).encloses(button), "Primary action clipped: " + state)
+	var sample := Vector2i(button.position + Vector2(25, button.size.y / 2.0))
+	var ink := image.get_pixelv(sample)
+	_check(ink.g < 0.45 and ink.r < 0.35 and image.get_pixel(5, 5).r > 0.85, "Missing action or background: " + state)
+	_check(image.save_png(target.path_join(state + ".png")) == OK, "Unable to store " + state)
+
+
+func _tap(button: Button) -> void:
+	for down in [true, false]:
+		var event := InputEventMouseButton.new()
+		event.button_index = MOUSE_BUTTON_LEFT
+		event.pressed = down
+		event.position = button.get_global_rect().get_center()
+		root.push_input(event, true)
+
+
+func _touch_start(player: KogadoHyMainPlayer) -> void:
+	# Exercise Godot's own touch-to-mouse path, including window stretch,
+	# translated content and the centered letterbox around a scaled framebuffer.
+	var original := root.content_scale_size
+	root.content_scale_size = Vector2i(1030, 650)
+	await process_frame
+	player.position = Vector2(17, 29)
+	player.size = Vector2(980, 566)
+	await process_frame
+	_touch_title(player, "start")
+	_check(player.app_state == player.AppState.AVG and player.avg_current_script == "a01", "Locked Start must enter Da Capo directly")
+	root.content_scale_size = original
+	await process_frame
+
+
+func _touch_title(player: KogadoHyMainPlayer, action: String) -> void:
+	var fb := player.framebuffer
+	var rect := fb.get_global_rect()
+	var logical := Vector2(fb.logical_size)
+	var scale := minf(rect.size.x / logical.x, rect.size.y / logical.y)
+	var start := player.surface_renderer.title_rect(action, player.title_modal)
+	var center := Vector2(start.get_center()) + Vector2(0.5, 0.5)
+	var viewport_pos := rect.get_center() + (center - logical * 0.5) * scale
+	_check(scale != 1 and start.size == Vector2i(18, 10) and fb.screen_to_logical(viewport_pos) == start.get_center(), "Real title tree and scaled viewport")
+	for down in [true, false]:
+		var touch := InputEventScreenTouch.new()
+		touch.window_id = root.get_window_id()
+		touch.position = root.get_final_transform() * viewport_pos
+		touch.pressed = down
+		Input.parse_input_event(touch)
+		Input.flush_buffered_events()
+		if down:
+			_check(player.title_pressed == action and player.app_state == player.AppState.TITLE, "Press must capture " + action)
+		else:
+			_check(player.title_pressed.is_empty(), "Release clears capture: " + action)
+
+
+func _scene_table(bad_pc: bool) -> PackedByteArray:
+	var table := PackedByteArray()
+	table.resize(72)
+	table.encode_u32(0, 64)
+	table.encode_u32(4, 2)
+	for i in 2:
+		var offset := 8 + i * 32
+		table.encode_u16(offset, 32)
+		table.encode_u16(offset + 2, 3)
+		table.encode_u32(offset + 4, [1, 109][i])
+		table.encode_u32(offset + 8, 700 if bad_pc and i == 1 else 17)
+		for j in 3:
+			table[offset + 20 + j] = ["a01", "t01"][i].unicode_at(j)
+	return table
+
+
+func _check_unlocked(host: UrgalLauncher, grants: Grants, hy: String, tree: String, previous: String, valid_art: Dictionary) -> void:
+	var view: Variant = host.mobile.library
+	var fixture := DirAccess.create_temp("urgal-mobile-side")
+	host.hy_save_root = fixture.get_current_dir()
+	var saves := UrgalSaveSandbox.new()
+	saves.configure("symphonic_rain", host.hy_save_root)
+	var system := HySystemData.new()
+	system.set_global_flag(0x3D, true)
+	var codec: Object = ClassDB.instantiate("UrgalHyCodec")
+	_check(system.save_to_sandbox(codec, saves) == OK, "Write real unlocked SRSys")
+	var initial := saves.read_bytes("SRSys.sav")
+	var scripts := hy.path_join("Script.pak")
+	var entry: PackedByteArray = codec.call("hypack_read_entry", scripts, "a01")
+	var panel := Image.create(188, 108, false, Image.FORMAT_RGBA8)
+	panel.fill(Color.BROWN)
+	var clear := Image.create(188, 108, false, Image.FORMAT_RGBA8)
+	clear.fill(Color.TRANSPARENT)
+	var old_attempts := grants.attempts
+	var no_focus := Image.create(18, 30, false, Image.FORMAT_RGBA8)
+	no_focus.fill(Color.WHITE)
+	no_focus.fill_rect(Rect2i(0, 10, 18, 10), Color.TRANSPARENT)
+	for fault in ["all", "panel", "transparent", "first", "second", "disabled", "overlap",
+			"callback", "focus", "absent_script", "bad_script", "bad_pc", "ok"]:
+		var side := {"Enabled": fault != "disabled"}
+		if fault == "overlap":
+			side.merge({"OffsetX": 21, "OffsetY": 18})
+		if fault == "callback":
+			side.OnClick = "UnknownAction"
+		Pe.write(hy.path_join("SR.exe"), 0x14c, true, false, {"OffsetX": 130}, side)
+		var art := valid_art.duplicate()
+		if fault not in ["all", "panel"]:
+			art.RoutePanel = (clear if fault == "transparent" else panel).save_png_to_buffer()
+		if fault not in ["all", "first"]:
+			art.First = art.FixtureButton
+		if fault not in ["all", "second"]:
+			art.Second = art.FixtureButton
+		if fault == "callback":
+			# A valid fallback must not disguise a broken authored binding.
+			art.merge({"TitleSidewind": art.RoutePanel, "TitleDacapo": art.First, "TitleAlfine": art.Second})
+		if fault == "focus":
+			art.First = no_focus.save_png_to_buffer()
+		Hy._write_pack_entries(hy.path_join("SR.pak"), art)
+		var routes := {"Scene": _scene_table(fault == "bad_pc"), "scr0001": entry, "t01": entry}
+		if fault != "absent_script":
+			var second := entry.duplicate()
+			second.encode_u32(8, 109)
+			routes.scr0109 = PackedByteArray([1, 2]) if fault == "bad_script" else second
+		Hy._write_pack_entries(scripts, routes)
+		view._selected(true, [tree], 0)
+		await _wait_ready(view)
+		_check(view.candidate == tree, "Side case reaches player: " + fault)
+		view._primary.pressed.emit()
+		await _wait_ready(view)
+		var player := host.active_player as KogadoHyMainPlayer
+		if fault != "ok":
+			_check(player == null and host.active_engine == null and view.visible and view._message.visible \
+				and grants.attempts == old_attempts and view.current == previous and grants.saved == previous \
+				and saves.read_bytes("SRSys.sav") == initial, "Preserve previous folder and profile: " + fault)
+			if player != null:
+				host.stop_game()
+				await _wait_ready(view)
+			continue
+		_check(player != null and grants.saved == tree and grants.attempts == old_attempts + 1, "Persist only complete unlocked title")
+		if player == null:
+			return
+		_check(player.engine.vm.current_scene_alias == "a01" and player.engine.vm.script_id == 1 and player.title_modal.is_empty(), "Probe must not load t01 into the active VM")
+		for action in ["back", "dacapo", "alfine"]:
+			_touch_title(player, "start")
+			_check(player.title_modal == "side" and player.surface_renderer.title_rect("dacapo", "side").position == Vector2i(74, 143), "Use moved authored SideWin")
+			if action == "back":
+				host.mobile._notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
+				_check(player.title_modal.is_empty() and player.app_state == player.AppState.TITLE and player == host.active_player, "Android Back cancels SideWin, not the player")
+			else:
+				_touch_title(player, action)
+				var expected := "scr0001" if action == "dacapo" else "scr0109"
+				_check(player.app_state == player.AppState.AVG and player.avg_current_script == expected and player.engine.vm.script_id == (1 if action == "dacapo" else 109), "Touch routes to " + expected)
+				player.enter_title()
+		host.stop_game()
+		await _wait_ready(view)
+
+
+func _run() -> void:
+	root.content_scale_size = Vector2i(400, 720)
+	var grants := Grants.new()
+	var host := Launcher.instantiate() as UrgalLauncher
+	root.add_child(host)
+	host._start_mobile(grants)
+	var view: Variant = host.mobile.library
+	for bounds in [Vector2(320, 568), Vector2(720, 360), Vector2(900, 1200)]:
+		view.set_anchors_preset(Control.PRESET_TOP_LEFT)
+		view.size = bounds
+		for frame in 4:
+			await process_frame
+		_check(view._primary.size.y >= 48 and view._primary.get_global_rect().end.x <= bounds.x, "Touch target/width %s" % bounds)
+		_check(view._scroll.size.y <= bounds.y and view._stack.size.x <= 440, "Scroll/card %s" % bounds)
+	view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	await _capture(view, "fresh")
+	view._type_button.pressed.emit()
+	_check(view._heading.get_theme_font_size("font_size") == 39, "Large type must scale heading")
+	view._type_button.pressed.emit()
+	_check(view._heading.get_theme_font_size("font_size") == 31, "Normal type must be restored")
+	_check(view.current == "" and not view._other.visible, "Fresh app must invite selection")
+	view._selected(false, [], 0)
+	_check(grants.writes == 0 and not view._busy, "Cancel must leave no grant")
+	view._selected(true, ["content://host/tree/one#escaped"], 0)
+	_check(view._message.visible and grants.writes == 0, "Invalid tree must be rejected")
+	var base := ProjectSettings.globalize_path("user://mobile-%s" % Time.get_ticks_usec())
+	var hy := base.path_join("hy")
+	var entis := base.path_join("entis")
+	var tree := "content://synthetic/tree/storage%3Ahy"
+	var other_tree := "content://synthetic/tree/storage%3Aentis"
+	var locations := {tree: hy, other_tree: entis}
+	var read_root := func(uri: String) -> String: return locations.get(uri, "")
+	view.read_root = read_root
+	Hy._make_fixture(hy)
+	_check(not Probe.inspect_folder(hy, grants).ok, "Missing side archives")
+	for name in ["EvBG.pak", "EvCG.pak", "EvSE.pak"]:
+		Hy._write_pack(hy.path_join(name), "fixture", PackedByteArray([1]))
+	var layout := FileAccess.open(hy.path_join("SR.exe"), FileAccess.WRITE)
+	layout.store_string("MZ")
+	layout.close()
+	var exe := hy.path_join("SR.exe")
+	_check(not Probe.inspect_folder(hy, grants).ok, "Reject two-byte MZ")
+	Pe.write(exe, 0x8664)
+	_check(not Probe.inspect_folder(hy, grants).ok, "Reject x64 rather than Delphi x86")
+	Pe.write(exe, 0x14c, true, true)
+	_check(not Probe.inspect_folder(hy, grants).ok, "Reject missing resource range")
+	Pe.write(exe, 0x14c, false)
+	_check(not Probe.inspect_folder(hy, grants).ok, "Reject incomplete title bindings")
+	Pe.write(exe)
+	var art := Image.create(200, 100, false, Image.FORMAT_RGBA8)
+	art.fill(Color.CORNFLOWER_BLUE)
+	var atlas := Image.create(18, 30, false, Image.FORMAT_RGBA8)
+	atlas.fill(Color.WHITE)
+	var valid_art := {"FixtureBackground": art.save_png_to_buffer(), "FixtureButton": atlas.save_png_to_buffer()}
+	Hy._write_pack_entries(hy.path_join("SR.pak"), valid_art)
+	view._selected(true, [tree], 0)
+	await _wait_ready(view)
+	_check(view.candidate == tree and grants.writes == 0 and view._other.visible, "Preview must not persist")
+	view._primary.pressed.emit()
+	await _wait_ready(view)
+	_check(host.active_player is KogadoHyMainPlayer and grants.saved == tree and not view.visible, "Open Hy through mobile UI")
+	if host.active_player != null:
+		var player := host.active_player as KogadoHyMainPlayer
+		await _touch_start(player)
+		player.enter_title()
+		player._performance.begin("SR01", true)
+		await process_frame
+		await process_frame
+		var retry := host.mobile.get_node_or_null("Recovery/Retry") as Button
+		var leave := host.mobile.get_node_or_null("Recovery/Return") as Button
+		_check(retry != null and leave != null and not host.mobile.keys.visible, "Offer touch recovery instead of inert typing keys")
+		if retry and leave:
+			var old_request: int = player._performance._request
+			_check(retry.is_visible_in_tree() and retry.size.y >= 48 and leave.text == "返回标题", "Accessible retry and correct story action")
+			_tap(retry)
+			_check(player._performance._request > old_request and not player.audio_mgr.bgm_player.playing, "Retry restarts preparation without stale audio")
+			await process_frame
+			await process_frame
+			var active_request: int = player._performance._request
+			host.mobile._recover(false, player.get_instance_id(), old_request)
+			_check(player._performance._request == active_request and player.app_state == KogadoHyMainPlayer.AppState.MUSICU, "Reject stale return from previous song preparation")
+			_tap(leave)
+			_check(player.app_state == KogadoHyMainPlayer.AppState.TITLE, "Story failure returns to title without fabricating a result")
+			var song := hy.path_join("Song/SR01")
+			DirAccess.make_dir_recursive_absolute(song)
+			Hy._write_pack(song.path_join("Song.pak"), "fixture", PackedByteArray([1]))
+			_check(player.open_song_select(), "Synthetic song should be selectable")
+			player._performance.begin("SR01", false)
+			var pending_request: int = player._performance._request
+			host.mobile._recover(false, player.get_instance_id(), pending_request)
+			_check(player._performance.pending and player._performance._request == pending_request, "Old release must not interrupt a pending preparation")
+			for tick in 120:
+				await process_frame
+				if not player._performance.pending and leave.is_visible_in_tree():
+					break
+			await process_frame
+			_check(leave.is_visible_in_tree() and leave.text == "返回选曲" and not host.mobile.keys.visible, "Free Play failure offers song selection")
+			_tap(leave)
+			_check(player.app_state == KogadoHyMainPlayer.AppState.SONG_SELECT and not player._performance.pending, "Return to Free Play without restarting audio")
+			player.enter_title()
+			DirAccess.remove_absolute(song.path_join("Song.pak"))
+			DirAccess.remove_absolute(song)
+			DirAccess.remove_absolute(hy.path_join("Song"))
+		else:
+			player._performance.recover(false)
+		host.mobile._notification(Node.NOTIFICATION_APPLICATION_PAUSED)
+		_check(paused, "Background must pause Hy")
+		host.mobile._notification(Node.NOTIFICATION_APPLICATION_RESUMED)
+		_check(not paused, "Resume the session we paused")
+		host.mobile._notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
+		await process_frame
+		await _wait_ready(view)
+	_check(host.active_player == null and view.visible and view.candidate == tree, "Back from Hy title must restore last game")
+	await _capture(view, "return")
+	grants.valid = false
+	view.reload()
+	_check(view.candidate == "" and view._message.visible and view._primary.text == "重新选择文件夹", "Expired grant recovery")
+	await _capture(view, "expired")
+	view._selected(true, [tree], 0)
+	await _wait_ready(view)
+	host.mobile._notification(Node.NOTIFICATION_APPLICATION_RESUMED)
+	_check(view.candidate == tree, "Resume after picker must retain temporary access")
+	grants.fail = true
+	view._primary.pressed.emit()
+	await _wait_ready(view)
+	_check(not grants.valid and grants.writes == 1 and host.active_player == null and view._message.visible and view.candidate == tree, "Failed reauthorization must not invent a grant")
+	grants.fail = false
+	view._primary.pressed.emit()
+	await _wait_ready(view)
+	_check(grants.valid and grants.writes == 2 and host.active_player != null, "Same revoked folder can be selected and persisted again")
+	if host.active_player != null:
+		host.stop_game()
+		await _wait_ready(view)
+	host.free()
+	host = Launcher.instantiate() as UrgalLauncher
+	root.add_child(host)
+	host._start_mobile(grants, read_root)
+	view = host.mobile.library
+	await _wait_ready(view)
+	_check(view.candidate == tree and not view.freshly_picked and host.active_player == null, "New launcher restores the reauthorized URI without auto-play")
+	DirAccess.make_dir_recursive_absolute(entis.path_join("system"))
+	for name: String in Importer.REQUIRED:
+		var path := entis.path_join(name)
+		if name.ends_with(".csx"):
+			Entis._write_fixture(path)
+			continue
+		var file := FileAccess.open(path, FileAccess.WRITE)
+		file.store_buffer("456e7469731a0000".hex_decode())
+		file.store_32(0x02000400)
+		file.store_32(0)
+		file.store_string("ERISA-Archive file")
+		file.resize(64)
+		file.close()
+	view._selected(true, [other_tree], 0)
+	await _wait_ready(view)
+	_check(view.candidate == other_tree and grants.saved == tree, "Preview replacement without losing existing game")
+	await _capture(view, "confirm")
+	grants.fail = true
+	view._primary.pressed.emit()
+	await _wait_ready(view)
+	_check(host.active_player == null and grants.saved == tree and view.visible and view._message.visible \
+		and view._message.text == "授权未保留", "Persist failure must roll back and keep the reason visible")
+	grants.fail = false
+	view._selected(true, [other_tree], 0)
+	await _wait_ready(view)
+	view._primary.pressed.emit()
+	await _wait_ready(view)
+	for frame in 5:
+		await process_frame
+	_check(host.active_engine is UrgalEntisGlsEngine and grants.saved == other_tree and host.active_engine.get_runtime_status().running, "Enter hosted Cotopha main")
+	host.stop_game()
+	await _wait_ready(view)
+	# A bootable background and matching PE do not prove that a finger can
+	# activate the main action. Reject bad replacements before touching SAF.
+	var old_writes := grants.writes
+	var old_attempts := grants.attempts
+	var transparent := Image.create(18, 30, false, Image.FORMAT_RGBA8)
+	transparent.fill(Color.TRANSPARENT)
+	var malformed := Image.create(18, 29, false, Image.FORMAT_RGBA8)
+	malformed.fill(Color.WHITE)
+	for bad in [null, PackedByteArray([1, 2, 3]), malformed.save_png_to_buffer(), transparent.save_png_to_buffer(),
+			{"Enabled": false}, {"Visible": false}, {"OffsetX": 72}, {"OffsetY": 120}]:
+		Pe.write(exe, 0x14c, true, false, bad if bad is Dictionary else {})
+		var assets := valid_art.duplicate()
+		if bad == null:
+			assets.erase("FixtureButton")
+		elif not bad is Dictionary:
+			assets.FixtureButton = bad
+		Hy._write_pack_entries(hy.path_join("SR.pak"), assets)
+		view._selected(true, [tree], 0)
+		await _wait_ready(view)
+		_check(view.candidate == tree, "Invalid atlas must be tested beyond header inspection")
+		view._primary.pressed.emit()
+		await _wait_ready(view)
+		_check(host.active_player == null and host.active_engine == null and view.visible and view._message.visible \
+			and view.current == other_tree and grants.saved == other_tree and grants.writes == old_writes \
+			and grants.attempts == old_attempts, "No usable Start: preserve old game and grant")
+		if host.active_player != null:
+			host.stop_game()
+			await _wait_ready(view)
+	view.reload()
+	await _wait_ready(view)
+	_check(view.candidate == other_tree and not view.freshly_picked, "Last working game remains available after rejected replacements")
+	await _check_unlocked(host, grants, hy, tree, other_tree, valid_art)
+	var keys: Variant = host.mobile.keys
+	keys.position = Vector2.ZERO
+	keys.size = Vector2(1000, 300)
+	keys.show()
+	var seen := []
+	keys.key_pressed.connect(func(glyph: String) -> void: seen.append(glyph))
+	for finger in [0, 1, 1]:
+		var touch := InputEventScreenTouch.new()
+		touch.index = finger
+		touch.position = Vector2(50 + 100 * finger, 50)
+		touch.pressed = true
+		keys._input(touch)
+	_check(seen == ["q", "w"], "Independent fingers, no repeated down")
+	host.free()
+	for directory in [hy, entis.path_join("system"), entis, base]:
+		for name in DirAccess.get_files_at(directory):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(directory.path_join(name)))
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(directory))
+	if not failures:
+		print("PASS mobile launcher: same-tree reauthorization, rollback, PE forms, scaled Start touch, rejected unplayable titles, unlocked SideWin Back and both script routes, touch retry and return, portrait/landscape, Hy, Cotopha, Back, pause, multi-touch")
+	quit(1 if failures else 0)

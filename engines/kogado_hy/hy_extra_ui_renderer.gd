@@ -29,6 +29,8 @@ var _music_actions := {}
 var _song_actions := {}
 var _pins := {}
 var _thumbs := {}
+var _album_hover_button := ""
+var _album_hover_ticks := 0.0
 var _authored := {}
 var _music_authored := false
 var _music_rects: Dictionary: # Legacy geometry probe, not a second source of truth.
@@ -47,6 +49,7 @@ func _init() -> void:
 func bind_forms(get_form: Callable) -> void:
 	_credit_strips.clear()
 	_album_table.clear()
+	clear_album_button_hover()
 	_song_title_cache.clear()
 	_song_info_cache.clear()
 	set_music_form(get_form.call("TMusicSelMenu") if get_form.is_valid() else {})
@@ -267,7 +270,7 @@ func hit_test_map(logical_pos: Vector2i, mask: int, hovered_place: int) -> int:
 func _load_song_card(game_dir: String, codec: Object, song_code: String) -> void:
 	if _song_title_cache.has(song_code):
 		return
-	var pak_path := game_dir + "/Song/" + song_code + "/Song.pak"
+	var pak_path := UrgalResourcePath.child(game_dir, "Song/%s/Song.pak" % song_code)
 	var prov := HyPackVFSProvider.new()
 	if not prov.open(pak_path, codec):
 		_song_title_cache[song_code] = null
@@ -476,6 +479,45 @@ func hit_test_album(logical_pos: Vector2i, page_idx: int) -> Dictionary:
 
 func album_picture_hit(pos: Vector2i) -> bool:
 	return _album.event_name(_album.hit_test(pos), "OnMouseDown") == "PicturePanelMouseDown"
+
+
+func set_album_button_hover(pos: Vector2i) -> bool:
+	var id := _album.hit_test(pos)
+	if _album_result(id, 0).get("type") not in ["page", "exit"]:
+		id = ""
+	if id == _album_hover_button:
+		return false
+	clear_album_button_hover()
+	_album_hover_button = id
+	_album.set_state(id, {"hovered": true, "ticks": 0})
+	return true
+
+
+func clear_album_button_hover() -> bool:
+	if _album_hover_button.is_empty():
+		return false
+	_album.set_state(_album_hover_button, {"hovered": false, "ticks": 0})
+	_album_hover_button = ""
+	_album_hover_ticks = 0.0
+	return true
+
+
+func advance_album_button_hover(delta: float) -> bool:
+	if _album_hover_button.is_empty():
+		return false
+	var id := _album_hover_button
+	var props: Dictionary = _album.node(id).props
+	var count := int(props.get("PatFocus", 0))
+	if count <= 1 or not _album.interactive(id):
+		return false
+	# 4195A0 / 41B5F8: Album shares the 30 Hz panel animation scheduler.
+	# 4DC184 advances one authored tile per AnimeWait panel ticks.
+	var repeat := 2 * (count - 1) if props.get("AnimeType") == "batRoundtrip" else count
+	var period := float(repeat * maxi(1, int(props.get("AnimeWait", 1))))
+	var before := _album.frame(id)
+	_album_hover_ticks = fposmod(_album_hover_ticks + delta * 30.0, period)
+	_album.set_state(id, {"ticks": floori(_album_hover_ticks + 0.000001)})
+	return _album.frame(id) != before
 
 
 func captured_album(page_idx: int) -> Dictionary:

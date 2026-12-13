@@ -71,7 +71,11 @@ func _initialize() -> void:
 	assert(player.handle_logical_click(player.surface_renderer.subwin_rect("MesAuto").get_center(), MOUSE_BUTTON_LEFT) == "btn_auto" and player.avg_auto_mode, "MesAuto click failed")
 	assert(player.handle_logical_click(player.surface_renderer.subwin_rect("MesSkip").get_center(), MOUSE_BUTTON_LEFT) == "btn_skip" and player.avg_skip_mode and not player.avg_auto_mode, "MesSkip click failed")
 	assert(player.handle_logical_click(player.surface_renderer.subwin_rect("MesLook").get_center(), MOUSE_BUTTON_LEFT) == "btn_hide" and not player.avg_mes_visible, "MesHide click failed")
+	for i in 6:
+		player._process(1.0 / 30.0)
 	assert(player.handle_logical_click(Vector2i(320, 240), MOUSE_BUTTON_LEFT) == "restore_mes" and player.avg_mes_visible, "Mes restore click failed")
+	for i in 6:
+		player._process(1.0 / 30.0)
 	player.avg_skip_mode = false
 	print("[PASS] 4. TSubWinUnit exact DFM buttons (MesAuto/MesSkip/MesHide) click & toggle OK")
 

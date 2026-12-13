@@ -8,6 +8,7 @@ const FormActions = preload("res://engines/kogado_hy/hy_form_actions.gd")
 var player: KogadoHyMainPlayer
 var commands: FormActions
 var _focused := true
+var _ctrl_skip_keys: Dictionary = {}
 var _owns_title_mouse_mode := false
 var _slot_guard: Dictionary = {}
 var _game_exit_hover := ""
@@ -54,10 +55,15 @@ func _cancel_owner(clear_hover: bool = false) -> bool:
 			if clear_hover or not player.extra_ui_renderer.captured_music_sel().is_empty():
 				return clear_music_pointer()
 		AppState.ALBUM_MENU:
-			player.extra_ui_renderer.cancel_extra_presses()
+			var renderer := player.extra_ui_renderer
+			var dirty := renderer.album_has_capture()
+			if dirty or clear_hover:
+				renderer.cancel_extra_presses()
+				dirty = renderer.clear_album_button_hover() or dirty
 			if clear_hover and player.album_hovered_slot >= 0:
 				player.album_hovered_slot = -1
-				return true
+				dirty = true
+			return dirty
 		AppState.MAP_SELECT:
 			if player._map_pressed >= 0:
 				player.extra_ui_renderer.cancel_map_press()
@@ -73,6 +79,7 @@ func _cancel_owner(clear_hover: bool = false) -> bool:
 
 
 func leave_screen(present_cursor_restore: bool = true) -> void:
+	clear_ctrl_skip()
 	_cancel_owner(true)
 	if player.app_state == AppState.TITLE:
 		_hide_title_cursor(present_cursor_restore)
@@ -107,21 +114,65 @@ func _map_button(pos: Vector2i, pressed: bool) -> String:
 func _album_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 	var renderer := player.extra_ui_renderer
 	if mb.button_index == MOUSE_BUTTON_LEFT and not mb.pressed:
+		if not renderer.album_has_capture():
+			return
 		var action := renderer.release_album(pos, player.album_page)
-		if player.album_viewing_cg < 0 and action.type in ["page", "exit"]:
-			commands.album(action)
+		renderer.set_album_button_hover(pos)
+		if action.type == "exit" or (action.type == "page" and int(action.page) != player.album_page):
+			commands.album(action) # Action owns presentation.
+		else:
+			player._render_current_state()
 		return
 	if not mb.pressed or renderer.album_has_capture():
 		return
 	if player.album_viewing_cg < 0 and mb.button_index == MOUSE_BUTTON_LEFT:
+		var hover_changed := renderer.set_album_button_hover(pos)
 		var hit := renderer.press_album(pos, player.album_page)
-		if hit.type == "thumb":
-			commands.album(hit) # OnMouseDown, unlike Page/Exit.
+		if hit.type == "thumb" and not commands.album(hit).is_empty():
+			return # OnMouseDown, unlike Page/Exit.
+		if hover_changed or renderer.album_has_capture():
+			player._render_current_state()
 		return
 	handle_logical_click(pos, mb.button_index)
 
 
+func ctrl_skip_held() -> bool:
+	return not _ctrl_skip_keys.is_empty()
+
+
+func clear_ctrl_skip() -> void:
+	if ctrl_skip_held():
+		_ctrl_skip_keys.clear()
+		player.avg_skip_accum = 0.0
+
+
+func _route_ctrl_skip(event: InputEventKey) -> bool:
+	if event.keycode != KEY_CTRL and event.physical_keycode != KEY_CTRL:
+		return false
+	var was_held := ctrl_skip_held()
+	var side := event.location
+	if not event.pressed:
+		# A release is never owned by the modal/scene currently on top.
+		if side == KEY_LOCATION_UNSPECIFIED:
+			_ctrl_skip_keys.clear() # Unidentified release: safest to stop.
+		else:
+			_ctrl_skip_keys.erase(side)
+			_ctrl_skip_keys.erase(KEY_LOCATION_UNSPECIFIED)
+	elif not event.echo and _focused and player.app_state == AppState.AVG \
+			and player.engine.vm != null and not player._menu_owns_input() \
+			and not player.manual_mes_owns_input() \
+			and (not player.is_inside_tree() or player.is_visible_in_tree()):
+		_ctrl_skip_keys[side] = true
+	if was_held != ctrl_skip_held() and not player.avg_skip_mode:
+		player.avg_skip_accum = 0.0
+	return true
+
+
 func route(event: InputEvent) -> void:
+	if event is InputEventKey and _route_ctrl_skip(event as InputEventKey):
+		return
+	if player.app_state == AppState.TITLE_RETURN:
+		return # A transition cannot transfer an early press to Title.
 	if event is InputEventKey and event.pressed and not event.echo:
 		var ke := event as InputEventKey
 		if ke.keycode == KEY_F12:
@@ -190,6 +241,10 @@ func _route_button(mb: InputEventMouseButton) -> void:
 
 
 func _avg_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
+	if player.manual_mes_owns_input():
+		if mb.pressed:
+			handle_logical_click(pos, mb.button_index)
+		return
 	var renderer := player.surface_renderer
 	if mb.button_index != MOUSE_BUTTON_LEFT or not player.avg_mes_visible:
 		if mb.pressed and mb.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_WHEEL_UP]:
@@ -329,18 +384,33 @@ func _keycode_to_musicu_char(ke: InputEventKey) -> String:
 	return ""
 
 
+func framebuffer_resized() -> void:
+	# A stationary pointer may now map to another logical pixel. Drop its
+	# transient Album button focus, not a real press's release ownership.
+	if player.app_state == AppState.ALBUM_MENU and player.album_viewing_cg < 0 \
+			and player.extra_ui_renderer.clear_album_button_hover():
+		player._render_current_state()
+
+
 func window_event(what: int) -> void:
 	match what:
 		Node.NOTIFICATION_WM_WINDOW_FOCUS_IN:
 			_focused = true
 			return
-		Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		Node.NOTIFICATION_APPLICATION_FOCUS_IN:
+			_focused = true
+			return
+		Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT, Node.NOTIFICATION_APPLICATION_FOCUS_OUT:
 			_focused = false
-		Node.NOTIFICATION_WM_MOUSE_EXIT, Node.NOTIFICATION_EXIT_TREE:
+			clear_ctrl_skip()
+		Node.NOTIFICATION_WM_MOUSE_EXIT:
 			pass
+		Node.NOTIFICATION_EXIT_TREE:
+			clear_ctrl_skip()
 		CanvasItem.NOTIFICATION_VISIBILITY_CHANGED:
 			if player.is_visible_in_tree():
 				return
+			clear_ctrl_skip()
 		_:
 			return
 	if _cancel_owner(true) and what != Node.NOTIFICATION_EXIT_TREE:
@@ -467,10 +537,11 @@ func _config_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 		var hit := layout.press(pos)
 		if not layout.has_capture():
 			return
-		player.cfg_hovered_id = _config_hover(hit)
 		if hit.type == "slider_set":
+			player.cfg_hovered_id = hit.id
 			commands.config(hit)
 		else:
+			player.cfg_hovered_id = _config_hover(hit)
 			player._render_current_state()
 		return
 	if not layout.has_capture():
@@ -492,7 +563,8 @@ func _config_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 
 
 static func _config_hover(hit: Dictionary) -> String:
-	return String(hit.get("hover", hit.get("id", "")))
+	# A track handles pointer drags but has no idle focus appearance.
+	return "" if hit.get("type") == "slider_set" else String(hit.get("hover", hit.get("id", "")))
 
 
 func _update_config_slider_drag(sid: String, pos: Vector2i) -> void:
@@ -563,7 +635,7 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 			player.surface_renderer.render_title_screen(player.title_hovered, player.title_pressed, player.title_modal)
 		_move_title_cursor(logical_pos)
 	elif player.app_state == AppState.AVG:
-		if player.surface_renderer.avg_has_capture():
+		if player.manual_mes_owns_input() or player.surface_renderer.avg_has_capture():
 			return
 		var st := player.build_avg_render_state()
 		var hit := player.surface_renderer.hit_test_avg(logical_pos, st)
@@ -607,14 +679,17 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 			if _set_song_select_hover(player.extra_ui_renderer.hit_test_song_select(logical_pos)):
 				player._render_current_state()
 	elif player.app_state == AppState.ALBUM_MENU and player.album_viewing_cg < 0 and not player.extra_ui_renderer.album_has_capture():
-		var ah := player.extra_ui_renderer.hit_test_album(logical_pos, player.album_page)
+		if player.is_inside_tree() and (not _focused or not player.is_visible_in_tree()):
+			return
+		var renderer := player.extra_ui_renderer
+		var dirty := renderer.set_album_button_hover(logical_pos)
+		var ah := renderer.hit_test_album(logical_pos, player.album_page)
 		# 452FF4 has no unlock test or matching MouseLeave. Only the
 		# preview action (453214) checks the number of eligible variants.
-		if ah.get("enter", "") != "ThumbNailMouseEnter":
-			return
-		var hs := int(ah["slot"])
-		if hs != player.album_hovered_slot:
-			player.album_hovered_slot = hs
+		if ah.get("enter", "") == "ThumbNailMouseEnter" and player.album_hovered_slot != int(ah.slot):
+			player.album_hovered_slot = int(ah.slot)
+			dirty = true
+		if dirty:
 			player._render_current_state()
 	elif player.app_state == AppState.MUSIC_MODE:
 		if not player.extra_ui_renderer.captured_music_sel().is_empty() or not _focused or not player.is_visible_in_tree():
@@ -673,6 +748,17 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 		return commands.title(hit)
 
 	elif player.app_state == AppState.AVG:
+		if player.manual_mes_owns_input():
+			if not player.manual_mes_is_hidden() or not Rect2i(0, 0, 640, 480).has_point(logical_pos):
+				return ""
+			if button == MOUSE_BUTTON_RIGHT:
+				# 4377A8: the settled hidden owner can stack MenuWin. The
+				# menu consumes input until its own cancel/close completes.
+				commands.open_menu_win()
+				return "menu_open"
+			if button == MOUSE_BUTTON_LEFT:
+				return "restore_mes" if player.request_manual_mes(true) else ""
+			return ""
 		if button == MOUSE_BUTTON_WHEEL_UP:
 			return "open_backlog" if commands.avg_command("backlog") else ""
 		if button == MOUSE_BUTTON_RIGHT:
@@ -831,6 +917,13 @@ func _handle_key(keycode: int) -> void:
 			player.title_modal = ""
 			player.surface_renderer.render_title_screen(player.title_hovered, "", player.title_modal)
 	elif player.app_state == AppState.AVG:
+		if player.manual_mes_owns_input():
+			if player.manual_mes_is_hidden():
+				if keycode == KEY_ESCAPE: # 435127 -> 4372EC
+					commands.open_menu_win()
+				elif keycode in [KEY_ENTER, KEY_SPACE, KEY_Z, KEY_H]:
+					player.request_manual_mes(true)
+			return
 		match keycode:
 			KEY_ENTER, KEY_SPACE, KEY_Z:
 				player.advance_or_confirm()
@@ -846,11 +939,12 @@ func _handle_key(keycode: int) -> void:
 					player._render_current_state()
 			KEY_A:
 				commands.avg_command("auto")
-			KEY_CTRL:
-				commands.avg_command("skip")
 			KEY_H:
-				player.avg_mes_visible = not player.avg_mes_visible
-				player._render_current_state()
+				if not player.request_manual_mes(false):
+					# The existing host shortcut outside native manual MesWin
+					# keeps its legacy behavior; this is not a Novel fade.
+					player.avg_mes_visible = not player.avg_mes_visible
+					player._render_current_state()
 			KEY_ESCAPE:
 				commands.open_menu_win()
 	elif player.app_state == AppState.SAVE_MENU or player.app_state == AppState.LOAD_MENU or player.app_state == AppState.CONFIG_MENU:
