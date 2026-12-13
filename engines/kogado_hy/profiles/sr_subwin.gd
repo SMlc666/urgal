@@ -14,13 +14,15 @@ var _load: Callable
 var _wait_ticks: Array[float] = [0.0, 0.0]
 var _calendar_slides := {}
 var _calendar_fraction := 0.0
+var _tone_codec: Object
 var _tone_input := PackedByteArray()
 var _tone_result: Image
 static var _half5 := _half_lut(5)
 static var _half6 := _half_lut(6)
 
 
-func bind(form: Dictionary, load_surface: Callable) -> void:
+func bind(form: Dictionary, load_surface: Callable, codec: Object = null) -> void:
+	_tone_codec = codec
 	_load = load_surface
 	authored = form.get("class") == "TSubWinUnit" and _build(form)
 	if not authored:
@@ -223,11 +225,15 @@ func _draw_novel_tone(dst: UrgalSurface, area: Rect2i) -> void:
 	var raw := src.get_data()
 	if _tone_result == null or _tone_result.get_size() != area.size or _tone_input != raw:
 		_tone_input = raw
-		var shaded := raw.duplicate()
-		for at in range(0, shaded.size(), 4):
-			shaded[at] = _half5[raw[at]]
-			shaded[at + 1] = _half6[raw[at + 1]]
-			shaded[at + 2] = _half5[raw[at + 2]]
+		var shaded := PackedByteArray()
+		if _tone_codec != null and _tone_codec.has_method("half_rgb565_rgba"):
+			shaded = _tone_codec.call("half_rgb565_rgba", raw, area.size.x, area.size.y)
+		if shaded.size() != raw.size():
+			shaded = raw.duplicate()
+			for at in range(0, shaded.size(), 4):
+				shaded[at] = _half5[raw[at]]
+				shaded[at + 1] = _half6[raw[at + 1]]
+				shaded[at + 2] = _half5[raw[at + 2]]
 		_tone_result = Image.create_from_data(area.size.x, area.size.y, false, Image.FORMAT_RGBA8, shaded)
 	dst.image.blit_rect(_tone_result, Rect2i(Vector2i.ZERO, area.size), area.position)
 
