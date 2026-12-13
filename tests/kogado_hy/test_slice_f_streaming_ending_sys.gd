@@ -83,6 +83,7 @@ func _initialize() -> void:
 
 	# 4. SRSys.sav Global Persistence (CG auto-unlock + Ending clear + Read Intervals + Album binding)
 	assert(player.start_new_game("scr0001"), "start_new_game(scr0001) failed")
+	assert(preload("res://tests/kogado_hy/isolated_player.gd").advance_a01_intro(player), "Da Capo presents the 5 s and 3 s script waits before the letter")
 	var active_sid := player.engine.vm.script_id
 	player._on_vm_stage("STAGE_DRAW", [505, [-1, -1, -1], 0]) # Event CG #5
 	player._on_vm_audio("BGM_PLAY", [7]) # Unlocks BGM #7 at exact SR.exe offset 0x3458+7

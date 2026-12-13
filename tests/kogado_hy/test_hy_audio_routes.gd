@@ -220,6 +220,7 @@ func _real_routes(dir: String) -> void:
 		p.free()
 		return
 	var vm := p.engine.vm
+	check(preload("res://tests/kogado_hy/isolated_player.gd").advance_a01_intro(p), "Da Capo presents the 5 s and 3 s script waits before the letter")
 	var a := p.audio_mgr
 	if p.engine.vm.dispatch_override and p.engine.vm.revealing_text:
 		p._process(10.0) # first line ignores early advances

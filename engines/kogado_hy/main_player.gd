@@ -70,6 +70,9 @@ var avg_anim_tick: int = 0
 var avg_place_tick := -1
 var avg_auto_accum: float = 0.0
 var avg_skip_accum: float = 0.0
+# Owned by the current dispatch, not a reason to skip a script wait.
+var _budget_resume_id := 0
+var _wait_fraction_ms := 0.0
 var avg_current_script: String = "scr0001"
 var avg_dirty: bool = true
 var avg_menu_open: bool = false
@@ -393,7 +396,7 @@ func _start_scene(scene_or_script: String, recovered_history: PackedStringArray)
 	surface_renderer.set_transition_progress(1.0)
 	_last_committed_stage_state = {"bg_id": -2, "chars": [-1, -1, -1]}
 	avg_dirty = true
-	_step_vm_until_pause(256, true)
+	_step_vm_until_pause(256)
 	_render_current_state()
 	return true
 
@@ -654,26 +657,33 @@ func finish_musicu_session(aborted: bool = false) -> Dictionary:
 		engine.vm.submit_rhythm_result(0 if aborted else int(summary.get("gauge", 0)))
 		musicu_return_to_avg = false
 		app_state = AppState.AVG
-		_step_vm_until_pause(256, true)
+		_step_vm_until_pause(256)
 		_render_current_state()
 	else:
 		open_song_select()
 	return summary
 
 
-func _step_vm_until_pause(max_steps: int = 64, skip_waits: bool = false) -> void:
+static func _runnable(vm: SR01ScriptVM) -> bool:
+	return vm != null and not vm.halted and vm.pc >= 0 and vm.pc + 2 <= vm.code.size() \
+		and not vm.waiting_click and not vm.waiting_choice and not vm.waiting_rhythm \
+		and not vm.waiting_map and not vm.revealing_text and not vm.visibility_yield and vm.wait_timer_ms == 0
+
+
+func _step_vm_until_pause(max_steps: int = 64) -> void:
 	if engine.vm == null:
 		return
 	var previous_vm := engine.vm
 	var waiting_pc := previous_vm.pc if previous_vm.waiting_click else -1
-	for _w in range(8 if skip_waits else 1):
-		engine.vm.run_steps(max_steps, false, false)
-		if not skip_waits or engine.vm.waiting_click or engine.vm.waiting_choice or engine.vm.waiting_rhythm or engine.vm.waiting_map or engine.vm.halted:
-			break
-		if engine.vm.wait_timer_ms > 0:
-			engine.vm.wait_timer_ms = 0
-		else:
-			break
+	# Only the test/analysis VM driver may fast-forward. A normal confirm
+	# releases one barrier; the next 0x48 belongs to the next visible stage.
+	_budget_resume_id = 0
+	_wait_fraction_ms = 0.0
+	var ran := previous_vm.run_steps(max_steps, false, false)
+	# GOTO_SCENE can install the next script synchronously. Don't overwrite
+	# a nested dispatch's continuation when the outer batch yields early.
+	if ran == max_steps and engine.vm == previous_vm and _runnable(previous_vm):
+		_budget_resume_id = previous_vm.get_instance_id()
 	# 436A94 starts a new AUTO countdown at each actual click wait;
 	# a player's early manual advance cannot carry elapsed time forward.
 	if engine.vm != null and engine.vm.waiting_click and (engine.vm != previous_vm or engine.vm.pc != waiting_pc):
@@ -791,12 +801,24 @@ func _process(delta: float) -> void:
 		if avg_place_tick <= 8 or avg_place_tick > 70:
 			avg_dirty = true
 
-	if engine.vm.visibility_yield:
+	# A timer or a budget boundary resumes exactly one bounded dispatch.
+	# Do not also spend the preceding frame's delta on newly revealed text,
+	# a new timer, an AUTO click, or a different scene.
+	var resume := engine.vm.visibility_yield
+	if engine.vm.wait_timer_ms > 0:
+		_wait_fraction_ms += delta * 1000.0
+		var whole_ms := floori(_wait_fraction_ms + 0.000001)
+		_wait_fraction_ms -= whole_ms
+		engine.vm.tick_wait(whole_ms)
+		resume = engine.vm.wait_timer_ms == 0
+	elif _budget_resume_id != 0:
+		resume = resume or (_budget_resume_id == engine.vm.get_instance_id() and _runnable(engine.vm))
+		_budget_resume_id = 0
+	if resume:
 		_step_vm_until_pause(64)
-	elif engine.vm.wait_timer_ms > 0:
-		engine.vm.tick_wait(int(delta * 1000.0))
-		if engine.vm.wait_timer_ms == 0:
-			_step_vm_until_pause(64)
+		if app_state == AppState.AVG:
+			_render_current_state()
+		return
 
 	var total_chars := engine.vm.message_buffer.length()
 	if avg_visible_chars < float(total_chars):
@@ -885,7 +907,7 @@ func advance_or_confirm() -> void:
 		return
 	if engine.vm.waiting_choice:
 		engine.vm.submit_choice(avg_selected_choice)
-		_step_vm_until_pause(256, true)
+		_step_vm_until_pause(256)
 		_render_current_state()
 		return
 	if engine.vm.revealing_text:
@@ -903,7 +925,7 @@ func advance_or_confirm() -> void:
 		return
 	if engine.vm.waiting_click:
 		engine.vm.resume_click()
-		_step_vm_until_pause(256, true)
+		_step_vm_until_pause(256)
 		_render_current_state()
 
 
@@ -1530,6 +1552,8 @@ func load_slot(slot_idx: int) -> bool:
 
 	_finish_map_slot_picker()
 	engine.vm = vm
+	_wait_fraction_ms = 0.0
+	_budget_resume_id = vm.get_instance_id() if _runnable(vm) else 0
 	avg_auto_accum = 0.0
 	_restore_slot_audio()
 	_connect_vm_signals()

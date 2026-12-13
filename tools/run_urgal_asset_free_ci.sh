@@ -47,6 +47,7 @@ for test in \
     tests/kogado_hy/test_hy_menu_policy.gd \
     tests/kogado_hy/test_hy_music_rows.gd \
     tests/kogado_hy/test_hy_rhythm_result.gd \
+    tests/kogado_hy/test_hy_vm_scheduler.gd \
     tests/kogado_hy/test_hy_reveal_wait.gd \
     tests/kogado_hy/test_hy_config_auto_delay.gd \
     tests/kogado_hy/test_hy_config_drag.gd \

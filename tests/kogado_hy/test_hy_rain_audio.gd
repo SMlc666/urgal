@@ -99,6 +99,7 @@ func _real(dir: String) -> void:
 			ids.append(args[0]))
 	p.config_state.rear_vol = 80
 	check(p.start_side("dacapo"), "start Da Capo")
+	check(preload("res://tests/kogado_hy/isolated_player.gd").advance_a01_intro(p), "Da Capo presents the 5 s and 3 s script waits before the letter")
 	print("Da Capo rain IDs ", ids, " current=", a.rain_id)
 	check(ids == [2, 7] and a.rain_id == 7 and a.rain_player.playing, "actual rain03 to rain08")
 	check(is_equal_approx(a.rain_player.volume_db, -8.0), "rear master")
