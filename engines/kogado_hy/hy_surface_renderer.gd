@@ -211,6 +211,12 @@ func get_title_action_ids() -> PackedStringArray:
 	return _title_layer("").actions()
 
 
+func title_mouse_enter_event(action: String, modal: String) -> String:
+	var layer := _title_layer(modal)
+	var id: Variant = layer.buttons.find_key(action)
+	return "" if id == null else layer.tree.event_name(id, "OnMouseEnter")
+
+
 func press_title(pos: Vector2i, modal: String) -> String:
 	cancel_title_press()
 	var layer := _title_layer(modal)
