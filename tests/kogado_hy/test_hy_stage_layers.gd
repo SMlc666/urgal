@@ -14,13 +14,106 @@ func _initialize() -> void:
 	call_deferred("_run")
 
 
+func _opcode(vm: SR01ScriptVM, op: int, args: Array) -> void:
+	vm.stack.assign([777])
+	for arg in args:
+		vm.stack.append(int(arg))
+	vm.code = PackedByteArray([op, 0])
+	vm.pc = 0
+	check(vm.step() and vm.pc == 2 and vm.stack == [777], "%02x operand count" % op)
+
+
+func _stage_events(sr: HySurfaceRenderer, fb: UrgalFramebuffer) -> void:
+	var p := KogadoHyMainPlayer.new()
+	p._ensure_initialized()
+	p.surface_renderer = sr
+	var vm := SR01ScriptVM.new()
+	p.engine.vm = vm
+	vm.reset_execution()
+	vm.stage_command.connect(p._on_vm_stage)
+	var events := []
+	vm.stage_command.connect(func(cmd, args): events.append([cmd, args]))
+	vm.active_bg = 2360
+	vm.date_month = 11
+	vm.date_day = 27
+	vm.time_hour = 18
+	vm.time_minute = 0
+	var ui := sr._avg_panels()
+	check(vm.screen_fx1 and vm.screen_fx2, "native reset enables both calendar panels")
+	for c in [[0x87, -7, false, true], [0x89, 1, false, false], [0x86, 1, true, false], [0x88, 1, true, true]]:
+		events.clear()
+		_opcode(vm, c[0], [c[1]])
+		_opcode(vm, c[0], [0])
+		check(events.size() == 1 and events[0][1] == [c[0] % 2 == 0, true], "only changed flags signal, nonzero snaps %02x" % c[0])
+		ui.draw_calendar(fb.surface, p.build_avg_render_state())
+		check(ui.tree.visible("DateWin") == c[2] and ui.tree.visible("TimeWin") == c[3], "independent calendar flags %02x" % c[0])
+
+	_opcode(vm, 0x87, [0])
+	_opcode(vm, 0x89, [0])
+	check(not ui.tick_calendar(1.0 / 60.0, false), "half a logical tick is not a slide step")
+	for positions in [[Vector2i(-20, -10), Vector2i(580, -6)], [Vector2i(-41, -20), Vector2i(600, -13)]]:
+		check(ui.tick_calendar(1.0 / 60.0 if positions[0].x == -20 else 1.0 / 30.0, false), "calendar tick")
+		ui.draw_calendar(fb.surface, p.build_avg_render_state())
+		check(ui.tree.rect("DateWin").position == positions[0] and ui.tree.rect("TimeWin").position == positions[1],
+			"four-step diagonal motion, including odd-sized panel rounding")
+	_opcode(vm, 0x86, [0])
+	_opcode(vm, 0x86, [1])
+	ui.tick_calendar(1.0 / 30.0, false)
+	ui.draw_calendar(fb.surface, p.build_avg_render_state())
+	check(ui.tree.rect("DateWin").position == Vector2i(-20, -10) and ui.tree.rect("TimeWin").position == Vector2i(620, -19),
+		"reverse in place, duplicate immediate request does not interrupt")
+	ui.tick_calendar(1.0 / 30.0, false)
+	ui.draw_calendar(fb.surface, p.build_avg_render_state())
+	check(ui.tree.rect("DateWin").position == Vector2i.ZERO and not ui.tree.visible("TimeWin"), "independent endpoints")
+	_opcode(vm, 0x88, [0])
+	ui.tick_calendar(0.0, true)
+	ui.draw_calendar(fb.surface, p.build_avg_render_state())
+	check(ui.tree.rect("TimeWin").position == Vector2i(559, 0) and ui.tree.visible("TimeWin"), "skip snaps the slide")
+	vm.novel_mode = true
+	_opcode(vm, 0x87, [0])
+	ui.draw_calendar(fb.surface, p.build_avg_render_state())
+	check(not ui.tree.visible("DateWin") and not ui.tree.visible("TimeWin"), "novel suppression")
+	vm.novel_mode = false
+	ui.draw_calendar(fb.surface, p.build_avg_render_state())
+	check(not ui.tree.visible("DateWin") and ui.tree.visible("TimeWin"), "suppression does not reset requests")
+
+	# Both shifts move the entire pending bank and drop one edge,
+	# even if all slots are occupied. Verify the actual old pixels of the
+	# following wipe independently, not by re-rendering the same dictionary.
+	sr._surface_cache["EvBG/srbg365"] = UrgalSurface.new(640, 480, Color.GREEN)
+	sr._surface_cache["EvBG/srbg361"] = UrgalSurface.new(640, 480, Color8(221, 175, 139))
+	for id in [1, 2, 3]:
+		sr._surface_cache["EvCG/srchr%03d" % id] = UrgalSurface.new(8, 8, [Color.RED, Color.BLUE, Color.YELLOW][id - 1])
+	for c in [[0x84, [-1, 1, 2], [Color.GREEN, Color.RED, Color.BLUE]],
+			[0x85, [2, 3, -1], [Color.BLUE, Color.YELLOW, Color.GREEN]]]:
+		vm.place_id = 1
+		vm.pending_chars.assign([1, 2, 3])
+		_opcode(vm, 0x62, [2360, -1])
+		check(p.build_avg_render_state().stage_asset == 365, "old variant is wet dusk")
+		vm.place_id = 0
+		vm.pending_bg = 1361
+		_opcode(vm, c[0], [])
+		check(vm.active_chars == c[1] and vm.pending_chars == c[1] and vm.active_bg == 2360, "full bank shift %02x" % c[0])
+		vm.pending_chars.fill(-1)
+		_opcode(vm, 0x61, [14])
+		check(sr.is_transition_active(), "shift then immediate transition")
+		check(p.build_avg_render_state().stage_asset == 361, "new variant is dry dusk")
+		var before := sr._prev_stage_surface.image
+		for slot in range(3):
+			check(before.get_pixel(160 + slot * 160, 476) == c[2][slot], "old packed BG and shifted slot %02x/%d" % [c[0], slot])
+		sr.set_transition_progress(1.0)
+		sr.render_avg_frame(p.build_avg_render_state())
+		check(fb.surface.image.get_pixel(320, 476) == Color8(221, 175, 139), "next packed BG with cleared bank")
+	p.free()
+
+
 func _run() -> void:
 	var sr := HySurfaceRenderer.new()
 	var fb := UrgalFramebuffer.new()
 	sr.configure(UrgalVFS.new(), fb)
 	var base := UrgalSurface.new(640, 480, Color8(221, 175, 139))
 	sr._surface_cache["EvBG/srbg585"] = base
-	sr._surface_cache["EvBG/srbg360"] = UrgalSurface.new(640, 480, Color.GREEN)
+	sr._surface_cache["EvBG/srbg360"] = UrgalSurface.new(640, 480, Color.CYAN)
 	sr._surface_cache["EvBG/srbg1585"] = UrgalSurface.new(640, 480, Color.MAGENTA)
 	for code in [585, 1585, 2585, 3585]:
 		check(sr._resolve_bg_surface(code) == base, "resolve packed code %d via its base, not a raw file alias" % code)
@@ -44,9 +137,10 @@ func _run() -> void:
 	check(fb.surface.image.get_pixel(520, 120).r8 == 32 and fb.surface.image.get_pixel(480, 120).r8 == 0,
 		"effect 6 projects streaks away from centre")
 	check(fb.surface.image.get_pixel(320, 120).r8 == 0, "tier zero has exactly 25 drops")
+	_stage_events(sr, fb)
 	var ui := sr._avg_panels()
 	var state := {"date_month": 11, "date_day": 27, "time_hour": 18, "time_minute": 0}
-	for c in [[2360, false, true], [1585, false, false], [499, false, true],
+	for c in [[-2, false, false], [-3, false, false], [2360, false, true], [1585, false, false], [499, false, true],
 			[500, false, false], [360, true, false], [360, false, true]]:
 		state.bg_id = c[0]
 		state.novel_mode = c[1]
@@ -100,6 +194,19 @@ func _real(dir: String) -> void:
 	press.pressed = false
 	root.push_input(press, true)
 	check(p.app_state == p.AppState.AVG and vm.script_id == 1, "window Start enters A01")
+	# Render the actual DFM children onto a clean surface so sky/rain
+	# changes cannot masquerade as working date/time digits.
+	var hud := sr._avg_panels()
+	var initial := p.build_avg_render_state()
+	check(initial.bg_id == 2360 and initial.date_enabled and initial.time_enabled, "A01 requests both HUDs at the sky")
+	for flags in [[true, true], [false, true], [true, false], [false, false]]:
+		var layer := UrgalSurface.new(640, 480, Color.TRANSPARENT)
+		initial.date_enabled = flags[0]
+		initial.time_enabled = flags[1]
+		hud.draw_calendar(layer, initial)
+		var left := layer.image.get_region(Rect2i(0, 0, 120, 60)).get_used_rect()
+		var right := layer.image.get_region(Rect2i(520, 0, 120, 60)).get_used_rect()
+		check(left.has_area() == flags[0] and right.has_area() == flags[1], "DFM digit pixels for %s" % [flags])
 	# The scheduler owns the two pre-dialogue waits. Follow the live render
 	# path, without changing the PC, skipping a wait, or clicking through text.
 	var sky: PackedByteArray
@@ -145,3 +252,4 @@ func _real(dir: String) -> void:
 	# Keep the players alive while the dummy mixer releases stopped WAV playbacks.
 	await create_timer(0.50).timeout
 	p.free()
+	await process_frame
