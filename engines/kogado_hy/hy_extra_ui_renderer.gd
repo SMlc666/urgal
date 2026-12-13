@@ -270,7 +270,7 @@ func hit_test_map(logical_pos: Vector2i, mask: int, hovered_place: int) -> int:
 func _load_song_card(game_dir: String, codec: Object, song_code: String) -> void:
 	if _song_title_cache.has(song_code):
 		return
-	var pak_path := game_dir + "/Song/" + song_code + "/Song.pak"
+	var pak_path := UrgalResourcePath.child(game_dir, "Song/%s/Song.pak" % song_code)
 	var prov := HyPackVFSProvider.new()
 	if not prov.open(pak_path, codec):
 		_song_title_cache[song_code] = null
