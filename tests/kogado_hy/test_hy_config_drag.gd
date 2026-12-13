@@ -29,8 +29,6 @@ class Parts extends RefCounted:
 		return atlas.image.save_png_to_buffer()
 
 
-const PAGE_SETTLE := 33.0 / 30.0
-
 var _failures := 0
 
 
@@ -58,6 +56,38 @@ func _point(p: KogadoHyMainPlayer, id: String) -> Vector2:
 	_expect(rect.has_area() and Rect2i(Vector2i.ZERO, Vector2i(p.framebuffer.size)).encloses(rect),
 		"usable Config control: " + id)
 	return Vector2(rect.get_center())
+
+
+func _settle_page(p: KogadoHyMainPlayer) -> void:
+	if p._page_wipe.active():
+		p._process(32.0 / 30.0)
+		_expect(p._page_wipe.active(), "The terminal composite still owns input")
+		p._process(0.0)
+		_expect(not p._page_wipe.active(), "The next dispatch consumes completion")
+
+
+func _check_catch_up(p: KogadoHyMainPlayer, left: Vector2, option: Vector2) -> void:
+	# A long frame may consume several ticks but is still one dispatch.
+	p.open_config_menu()
+	var volume := p.config_state.bgm_vol
+	for opening in [true, false]:
+		if not opening:
+			p._handle_key(KEY_ESCAPE)
+		var target := p._page_wipe._target
+		p._process((31.0 if opening else 30.0) / 30.0)
+		p._process((2.0 if opening else 5.0) / 30.0)
+		_expect(not target.is_empty() and p.framebuffer.surface.image.get_data() == target,
+			"Catch-up produces the destination in the software framebuffer")
+		_expect(p._page_wipe.active(), "Catch-up cannot consume its own terminal draw")
+		var point := left if opening else option
+		_mouse(p, point, MOUSE_BUTTON_LEFT)
+		_expect(p.title_pressed.is_empty() and not p.system_ui_renderer.config_layout.has_capture(),
+			"A terminal-frame press must not arm a return gesture")
+		p._process(0.0)
+		_expect(not p._page_wipe.active(), "Completion needs another dispatch, not another elapsed tick")
+		_mouse(p, point, MOUSE_BUTTON_LEFT, false)
+		_expect(p.config_state.bgm_vol == volume and p.app_state == (p.AppState.CONFIG_MENU if opening else p.AppState.TITLE),
+			"A held terminal press cannot act on a stale release")
 
 
 func _check_page_wipe(p: KogadoHyMainPlayer, synthetic: bool) -> void:
@@ -129,14 +159,30 @@ func _check_page_wipe(p: KogadoHyMainPlayer, synthetic: bool) -> void:
 	_mouse(p, Vector2(option), MOUSE_BUTTON_LEFT, false)
 	_expect(p.app_state == p.AppState.TITLE and image.get_data() == title.get_data(),
 		"Closing restores the full title and swallows stale input")
+	_check_catch_up(p, left, Vector2(option))
 	if synthetic:
+		p.open_config_menu()
+		var surface := p.framebuffer.surface
+		var destination := p._page_wipe._target
+		p.framebuffer.surface = null
+		p._process(35.0 / 30.0)
+		p._process(0.0)
+		_expect(p._page_wipe.active(), "An unavailable framebuffer cannot signal completion")
+		p.framebuffer.surface = surface
+		p._process(0.0)
+		_expect(p._page_wipe.active() and surface.image.get_data() == destination,
+			"Restoring the surface retries the terminal composite before unlocking")
+		p._process(0.0)
+		_expect(not p._page_wipe.active(), "The restored terminal composite completes on the next dispatch")
+		p._handle_key(KEY_ESCAPE)
+		_settle_page(p)
 		cache.erase(rule)
 		p.open_config_menu()
 	else:
 		_mouse(p, Vector2(option), MOUSE_BUTTON_LEFT)
 		_mouse(p, Vector2(option), MOUSE_BUTTON_LEFT, false)
 		_expect(p.app_state == p.AppState.CONFIG_MENU, "A fresh Title press after completion opens Config")
-	p._process(PAGE_SETTLE)
+	_settle_page(p)
 
 
 func _case(game: String) -> void:
@@ -281,7 +327,7 @@ func _relocated(p: KogadoHyMainPlayer, old_track: Vector2, old_left: Vector2) ->
 	var cfg := p.config_state
 	cfg.bgm_vol = 67
 	p.open_config_menu()
-	p._process(PAGE_SETTLE)
+	_settle_page(p)
 	var arrow := Rect2i(317, 192, 11, 12)
 	var rail := Rect2i(341, 191, 109, 15)
 	var left := Vector2(arrow.get_center())
@@ -354,7 +400,7 @@ func _check_buttons(p: KogadoHyMainPlayer) -> void:
 			"reopen":
 				p.close_system_screen()
 				p.open_config_menu()
-				p._process(PAGE_SETTLE)
+				_settle_page(p)
 		_mouse(p, dest, MOUSE_BUTTON_LEFT, false, mode == "cancel")
 		_mouse(p, left, MOUSE_BUTTON_LEFT, false)
 		_expect(cfg.bgm_vol == 67, "No arrow action after " + mode)
@@ -366,7 +412,7 @@ func _check_buttons(p: KogadoHyMainPlayer) -> void:
 			_mouse(p, pos, button, false)
 		_expect(cfg.bgm_vol == 67 and cfg.rank == 0 and p.app_state == p.AppState.CONFIG_MENU, "Non-left buttons are inert")
 		p.open_config_menu()
-		p._process(PAGE_SETTLE)
+		_settle_page(p)
 	cfg.bgm_vol = 67
 	cfg.rank = 0
 	_move(p, reset)
@@ -391,12 +437,12 @@ func _check_buttons(p: KogadoHyMainPlayer) -> void:
 	var saved := HyConfigState.new()
 	_expect(p.app_state == p.AppState.TITLE and saved.load_from_sandbox(p.saves) and saved.rank == 2, "Exit commits and persists")
 	p.open_config_menu()
-	p._process(PAGE_SETTLE)
+	_settle_page(p)
 	_mouse(p, left, MOUSE_BUTTON_LEFT)
 	_mouse(p, leave, MOUSE_BUTTON_RIGHT)
 	_expect(p.app_state == p.AppState.TITLE and cfg.bgm_vol == 70, "Right-back discards pending left click")
 	p.open_config_menu()
-	p._process(PAGE_SETTLE)
+	_settle_page(p)
 	_mouse(p, left, MOUSE_BUTTON_LEFT, false)
 	_expect(cfg.bgm_vol == 70, "Stale release after right-back is inert")
 

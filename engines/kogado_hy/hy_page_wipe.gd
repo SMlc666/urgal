@@ -12,6 +12,7 @@ const FEATHER := 15
 var _source := PackedByteArray()
 var _target := PackedByteArray()
 var _rule := PackedByteArray()
+var _size := Vector2i.ZERO
 var _elapsed := 0.0
 var _last_step := 0
 
@@ -37,6 +38,7 @@ func begin(fb: UrgalFramebuffer, mask: UrgalSurface, draw_offscreen: Callable) -
 	fb.surface = original
 	if not drawn:
 		return false
+	_size = fb.logical_size
 	_source = original.image.get_data()
 	_target = page.image.get_data()
 	var gray := mask.image.duplicate() as Image
@@ -48,29 +50,35 @@ func begin(fb: UrgalFramebuffer, mask: UrgalSurface, draw_offscreen: Callable) -
 
 
 func tick(fb: UrgalFramebuffer, codec: Object, delta: float) -> void:
+	# Completion is consumed by the dispatch AFTER the terminal composite.
+	# Catching up multiple ticks in one call is not a second dispatch.
+	# This witnesses the software framebuffer, not OS display scan-out.
+	if not active():
+		return
+	if _last_step == 255:
+		cancel()
+		return
 	_elapsed += maxf(delta, 0.0)
 	var ticks := floori(_elapsed * TICK_HZ + 0.000001)
 	var step := mini(255, ticks * 8)
-	var pixels := _target
-	# 41B6BC checks the previous draw's done flag (41D530) before it
-	# advances time (41D4F4). 412505 sets that flag on the final draw;
-	# only the next tick can return mode 7 to normal input (41B6C8..D9).
-	# Keep the snapshot when catching up across both ticks in one call.
-	if ticks > 32:
-		cancel()
 	if step == _last_step:
 		return
-	_last_step = step
+	# A temporarily missing surface cannot complete the transition. Retry
+	# against the retained target when the original framebuffer is restored.
+	if fb == null or fb.logical_size != _size or fb.surface == null \
+			or not fb.surface.is_valid() or fb.surface.image.get_size() != _size:
+		return
+	var pixels := _target
 	if step < 255:
 		if codec != null and codec.has_method("rule_blend_rgba"):
 			pixels = codec.call("rule_blend_rgba", _source, _target, _rule, step)
 		else:
 			pixels = _software_blend(step)
 	# Some masks (including Star) saturate before the input gate expires.
-	if pixels == fb.surface.image.get_data():
-		return
-	fb.surface.image.set_data(fb.logical_size.x, fb.logical_size.y, false, Image.FORMAT_RGBA8, pixels)
-	fb.present()
+	if pixels != fb.surface.image.get_data():
+		fb.surface.image.set_data(fb.logical_size.x, fb.logical_size.y, false, Image.FORMAT_RGBA8, pixels)
+		fb.present()
+	_last_step = step
 
 
 # Extension-free fixtures and older builds use the same integer rounding.
