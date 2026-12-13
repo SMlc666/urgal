@@ -1,0 +1,211 @@
+extends SceneTree
+
+## Actual AVG renderer and Window ingress; no original art, timing wall clock
+## or actual display assumptions.
+const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
+const STATIC_TEXT := "ABCDEFGHIJKLMNOP"
+const NOVEL_TEXT := "あいうえお\nかきくけこ"
+const CENTER := Vector2(20, 220)
+
+var failures := 0
+
+
+class Probe extends KogadoHyMainPlayer:
+	var render_count := 0
+
+	func _render_current_state() -> void:
+		if app_state == AppState.AVG:
+			render_count += 1
+		super._render_current_state()
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func check(ok: bool, label: String) -> void:
+	if not ok:
+		failures += 1
+		printerr("FAIL: ", label)
+
+
+func _open(text: String, novel: bool = false, protected: bool = false, raw: int = 100) -> Probe:
+	var p := Probe.new()
+	if not Isolation.attach(root, p):
+		p.free()
+		return null
+	p.set_process(false)
+	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
+	p.framebuffer.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	p.framebuffer.position = Vector2.ZERO
+	p.framebuffer.size = Vector2(640, 480)
+	p.engine.vm = SR01ScriptVM.new()
+	p._connect_vm_signals()
+	p.app_state = p.AppState.AVG
+	var vm := p.engine.vm
+	vm.strings = PackedStringArray(["", text])
+	vm.code = PackedByteArray([1,0,1,0,0,0, 0x40,0, 0x49,0, 0x49,0])
+	vm.novel_mode = novel
+	vm.message_visible = true # Measure a settled panel, not its opening transition.
+	vm.dispatch_override = protected
+	vm.text_speed = 100
+	p.config_state.set_slider_value("text_speed", raw)
+	p._step_vm_until_pause()
+	p._render_current_state()
+	p.render_count = 0
+	return p
+
+
+func _click(pressed: bool) -> void:
+	var mouse := InputEventMouseButton.new()
+	mouse.button_index = MOUSE_BUTTON_LEFT
+	mouse.position = CENTER
+	mouse.pressed = pressed
+	root.push_input(mouse, true)
+
+
+func _ctrl(pressed: bool) -> void:
+	var key := InputEventKey.new()
+	key.keycode = KEY_CTRL
+	key.physical_keycode = KEY_CTRL
+	key.location = KEY_LOCATION_LEFT
+	key.pressed = pressed
+	root.push_input(key, true)
+
+
+func _sample(text: String, novel: bool, eager: bool) -> Dictionary:
+	var p := _open(text, novel)
+	if p == null:
+		check(false, "isolated reveal replay")
+		return {}
+	var renders: Array[int] = []
+	var cells: Array[int] = []
+	var pc: Array[int] = []
+	var fractions: Array[float] = []
+	var images: Array[String] = []
+	var frame_hash := HashingContext.new()
+	var prev_data: PackedByteArray = p.framebuffer.surface.image.get_data()
+	for i in 60:
+		# Anchor just beyond the exact 1-second mathematical boundary to
+		# avoid platform floating point ties in the last nominal tick.
+		var dt := 1.0 / 60.0 + (0.000001 if i == 0 else 0.0)
+		if eager:
+			p.avg_dirty = true
+		var previous := p.render_count
+		p._process(dt)
+		renders.append(p.render_count - previous)
+		cells.append(p.build_avg_render_state().visible_chars)
+		pc.append(p.engine.vm.pc)
+		fractions.append(p.avg_visible_chars)
+		var current := p.framebuffer.surface.image.get_data()
+		frame_hash.start(HashingContext.HASH_SHA256)
+		frame_hash.update(current)
+		images.append(frame_hash.finish().hex_encode())
+		if i == 0:
+			check(current == prev_data, "first fractional tick cannot change raster")
+	var out := {"renders": renders, "count": p.render_count, "cells": cells,
+		"pc": pc, "fractions": fractions, "images": images}
+	if eager:
+		p.avg_dirty = true
+	p._process(2.0)
+	frame_hash.start(HashingContext.HASH_SHA256)
+	frame_hash.update(p.framebuffer.surface.image.get_data())
+	out.final_wait = [p.engine.vm.pc, p.engine.vm.waiting_click, p.avg_visible_chars,
+		frame_hash.finish().hex_encode()]
+	p.free()
+	return out
+
+
+func _run() -> void:
+	for novel: bool in [false, true]:
+		var text: String = NOVEL_TEXT if novel else STATIC_TEXT
+		var gated := _sample(text, novel, false)
+		var eager := _sample(text, novel, true)
+		check(not gated.is_empty() and not eager.is_empty(), "paired replay")
+		if gated.is_empty() or eager.is_empty():
+			continue
+		check(gated.cells == eager.cells and gated.pc == eager.pc and gated.fractions == eager.fractions
+			and gated.images == eager.images, "RGBA and VM/fractional timeline match eager renderer for every sample")
+		check(gated.images[0] != gated.images[-1], "text renderer paints nontrivial visible pixels")
+		check(gated.final_wait == eager.final_wait and gated.final_wait[0] == 10
+			and gated.final_wait[1] and gated.final_wait[2] == text.length(),
+			"natural completion presents the same full raster at the explicit WAIT")
+		check(gated.cells[0] == 0 and gated.cells[-1] == 10 and gated.pc.count(8) == 60,
+			"elapsed second is still ten cells in same 0x40 wait")
+		var previous := 0
+		var schedule: Array[int] = []
+		for visible: int in gated.cells:
+			schedule.append(int(visible != previous))
+			previous = visible
+		check(gated.renders == schedule and gated.count == 10 and eager.count == 60,
+			"exactly one render for each changed integer reveal state, not each host frame (novel=%s: %s→%s)" %
+			[novel, eager.count, gated.count])
+		print("reveal redraw novel=", novel, " eager=", eager.count, " actual=", gated.count)
+
+	var p := _open(STATIC_TEXT)
+	if p == null:
+		quit(1)
+		return
+	var vm := p.engine.vm
+	p.avg_auto_mode = true
+	p.avg_anim_accum = 0.049
+	p._process(0.01)
+	check(p.render_count == 1 and p.avg_anim_tick == 1 and p.build_avg_render_state().visible_chars == 0,
+		"Auto owns a render even when integer reveal did not change")
+	p.avg_auto_mode = false
+	p.avg_dirty = true
+	p._process(0.005)
+	check(p.render_count == 2, "reveal never clears an already queued redraw")
+	_click(true)
+	check(vm.waiting_click and vm.pc == 10 and p.avg_visible_chars == STATIC_TEXT.length(),
+		"real first press paints all text and stops at WAIT")
+	_click(false)
+	check(vm.waiting_click and vm.pc == 10, "release is inert")
+	_click(true)
+	_click(false)
+	check(vm.waiting_click and vm.pc == 12, "second gesture reaches only next WAIT")
+	p.free()
+
+	p = _open(STATIC_TEXT)
+	vm = p.engine.vm
+	vm.rain_active = true
+	vm.rain_level = 1
+	p._process(0.01)
+	p._process(0.01)
+	check(p.render_count == 2 and is_equal_approx(p.avg_rain_time, 0.02)
+		and p.build_avg_render_state().visible_chars == 0,
+		"rain renders on each scheduled update even with a static text prefix")
+	p.free()
+
+	p = _open(STATIC_TEXT)
+	vm = p.engine.vm
+	p._process(0.01)
+	_ctrl(true)
+	p._process(0.01)
+	check(vm.waiting_click and vm.pc == 10 and p.avg_visible_chars == STATIC_TEXT.length()
+		and p._presented_avg.visible_chars == STATIC_TEXT.length(),
+		"Ctrl-triggered finish publishes across a sub-cell delta")
+	_ctrl(false)
+	check(not p.avg_skip_mode, "Ctrl release does not latch")
+	p.free()
+
+	p = _open(STATIC_TEXT, false, true)
+	vm = p.engine.vm
+	_click(true)
+	_click(false)
+	p._process(0.025)
+	check(vm.revealing_text and vm.pc == 8 and is_equal_approx(p.avg_visible_chars, 0.25),
+		"protected reveal remains fractional and ignores a click")
+	p._process(2.0)
+	check(vm.waiting_click and vm.pc == 10 and p._presented_avg.visible_chars == STATIC_TEXT.length(),
+		"protected natural completion still draws and reaches WAIT")
+	p.free()
+
+	p = _open(STATIC_TEXT, false, false, 0)
+	vm = p.engine.vm
+	p._process(0.0)
+	check(vm.waiting_click and vm.pc == 10 and p._presented_avg.visible_chars == STATIC_TEXT.length(),
+		"instant reveal completes with zero elapsed and draws WAIT")
+	p.free()
+	print("reveal redraw: failures=", failures)
+	quit(1 if failures else 0)
