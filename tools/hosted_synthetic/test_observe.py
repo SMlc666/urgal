@@ -383,6 +383,64 @@ class Win32ReceiverGateTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "changed or expired"):
                     gate.confirm(witness)
 
+    def test_gate_reader_counters_are_diagnostic_and_cannot_authorize(self):
+        with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32") as gate:
+            os.pwrite(gate.probe.fd, b"0:00000001:3\n", 0)
+            before = gate.sample()
+            self.assertEqual(gate.diagnostic(before, 0), "no-fresh-poll")
+            self.assertEqual(gate.diagnostic(None, 0), "unknown")
+            os.pwrite(gate.probe.fd, b"0:00000002:6\n", 0)
+            self.assertEqual(gate.diagnostic(before, 0), "challenge-read")
+            self.assertEqual(gate.responses(), [])
+            self.assertEqual(gate.diagnostic(before, 1), "no-fresh-poll")
+
+    def test_failed_diagnostic_read_does_not_block_a_valid_ack(self):
+        with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32") as gate:
+            gate.probe.assert_owned = Mock(side_effect=OSError("private probe unavailable"))
+            tick = 0.0
+
+            def step(delay):
+                nonlocal tick
+                tick += delay
+                self.write_ack(gate, 1, 0, 15)
+
+            with patch.object(obs, "leader_running", return_value=True), \
+                    patch.object(obs.time, "monotonic", side_effect=lambda: tick), \
+                    patch.object(obs.time, "sleep", side_effect=step):
+                self.assertEqual(gate.ready(Mock(), 0)[0], (1, 0, 15))
+
+    def test_late_ack_during_diagnostic_sampling_cannot_extend_the_deadline(self):
+        with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32") as gate:
+            tick = 0.0
+
+            def sample():
+                nonlocal tick
+                tick = .08
+                self.write_ack(gate, 1, 0, 15)
+                return None
+
+            with patch.object(obs, "leader_running", return_value=True), \
+                    patch.object(obs.time, "monotonic", side_effect=lambda: tick), \
+                    patch.object(gate, "sample", side_effect=sample):
+                with self.assertRaisesRegex(RuntimeError, "gate-read=unknown"):
+                    gate.ready(Mock(), 0, seconds=.06)
+
+    def test_diagnostic_creation_failure_leaves_core_owned_channels_available(self):
+        real_trace = obs.input_trace
+
+        def trace(run, role):
+            if role == "win32-read":
+                raise OSError("probe not available")
+            return real_trace(run, role)
+
+        with tempfile.TemporaryDirectory() as run, patch.object(obs, "input_trace", side_effect=trace):
+            with obs.win32_gate(run, "win32") as gate:
+                self.assertIsNone(gate.probe)
+                self.assertEqual(gate.environment()["URGAL_SYNTH_GATE_PROBE_WIN"], "")
+                gate.arm(0)
+                self.write_ack(gate, 1, 0, 15)
+                self.assertEqual(gate.responses(), [(1, 0, 15)])
+
     def test_raw_focus_alone_grants_neither_native_focus_nor_paint(self):
         for mask, reason in ((13, "focus=0"), (14, "painted=0"), (7, "foreground=0")):
             with self.subTest(mask=mask), tempfile.TemporaryDirectory() as run, \

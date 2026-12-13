@@ -16,13 +16,29 @@ static unsigned painted_phase = 5, gated_phase = 5, gate_generation;
 static unsigned gate_last_phase = 5, gate_last_mask = 16;
 static char gate_last_nonce[33];
 static int f8_held;
-static HANDLE trace, gate_request, gate_receipt;
+static HANDLE trace, gate_request, gate_receipt, gate_probe;
+static unsigned gate_probe_sequence;
 
 static unsigned gate_mask(HWND wnd) {
     return (painted_phase == phase ? 1u : 0u) |
            (GetFocus() == wnd ? 2u : 0u) |
            (GetActiveWindow() == wnd ? 4u : 0u) |
            (GetForegroundWindow() == wnd ? 8u : 0u);
+}
+
+/* Diagnostics only: a runner-local fixed record on every gate read.
+   Never substitute this for the authenticated nonce/ activation receipt. */
+static void probe_gate(unsigned outcome) {
+    char line[24];
+    DWORD written;
+    LARGE_INTEGER pos = {0};
+    if (gate_probe == INVALID_HANDLE_VALUE) return;
+    int n = snprintf(line, sizeof line, "%u:%08u:%u\n", phase, ++gate_probe_sequence, outcome);
+    if (n != 13 || !SetFilePointerEx(gate_probe, pos, NULL, FILE_BEGIN) ||
+        !WriteFile(gate_probe, line, (DWORD)n, &written, NULL) || written != (DWORD)n) {
+        CloseHandle(gate_probe);
+        gate_probe = INVALID_HANDLE_VALUE;
+    }
 }
 
 static void read_gate(HWND wnd) {
@@ -33,28 +49,40 @@ static void read_gate(HWND wnd) {
     int length;
     if (phase >= 4 || f8_held) return;
     offset.QuadPart = (LONGLONG)phase * GATE_CHALLENGE_SIZE;
-    if (!SetFilePointerEx(gate_request, offset, NULL, FILE_BEGIN) ||
-        !ReadFile(gate_request, request, (DWORD)sizeof request, &size, NULL) ||
-        size != (DWORD)sizeof request) return;
-    if (request[0] != (char)('0' + phase) || request[1] != ':' || request[34] != '\n') return;
+    if (!SetFilePointerEx(gate_request, offset, NULL, FILE_BEGIN)) { probe_gate(1); return; }
+    if (!ReadFile(gate_request, request, (DWORD)sizeof request, &size, NULL)) {
+        probe_gate(GetLastError() == ERROR_HANDLE_EOF ? 3u : 2u);
+        return;
+    }
+    if (size != (DWORD)sizeof request) { probe_gate(size == 0 ? 3u : 4u); return; }
+    if (request[0] != (char)('0' + phase) || request[1] != ':' || request[34] != '\n') {
+        probe_gate(5);
+        return;
+    }
     for (unsigned i = 0; i < 32; ++i) {
         char ch = request[i + 2];
-        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) return;
+        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) {
+            probe_gate(5);
+            return;
+        }
         nonce[i] = ch;
     }
     nonce[32] = '\0';
     mask = gate_mask(wnd);
     gated_phase = mask == GATE_ALL ? phase : 5;
-    if (gate_last_phase == phase && gate_last_mask == mask && !strcmp(gate_last_nonce, nonce))
+    if (gate_last_phase == phase && gate_last_mask == mask && !strcmp(gate_last_nonce, nonce)) {
+        probe_gate(6);
         return;
+    }
     if (++gate_generation > 64) ExitProcess(4);
     gate_last_phase = phase;
     gate_last_mask = mask;
     memcpy(gate_last_nonce, nonce, sizeof nonce);
     length = snprintf(line, sizeof line, "%u:%u:%s:%u\n", gate_generation, phase, nonce, mask);
-    if (length < 1 || (size_t)length >= sizeof line ||
-        !WriteFile(gate_receipt, line, (DWORD)length, &written, NULL) || written != (DWORD)length)
-        ExitProcess(4);
+    int ack_ok = length > 0 && (size_t)length < sizeof line &&
+                 WriteFile(gate_receipt, line, (DWORD)length, &written, NULL) && written == (DWORD)length;
+    probe_gate(6);
+    if (!ack_ok) ExitProcess(4);
 }
 
 static HANDLE existing_file(const char *variable, DWORD access) {
@@ -146,6 +174,7 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE previous, LPSTR args, int show) {
     gate_receipt = existing_file("URGAL_SYNTH_GATE_ACK_WIN", FILE_APPEND_DATA);
     if (trace == INVALID_HANDLE_VALUE || gate_request == INVALID_HANDLE_VALUE ||
         gate_receipt == INVALID_HANDLE_VALUE) return 4;
+    gate_probe = existing_file("URGAL_SYNTH_GATE_PROBE_WIN", GENERIC_WRITE);
     mark("ready", 0);
     WNDCLASSA cls = {0};
     cls.lpfnWndProc = handler;

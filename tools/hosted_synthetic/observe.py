@@ -252,13 +252,34 @@ def input_trace(run, role):
 
 class Win32Gate:
     """An owned challenge answered on the synthetic fixture's own UI thread."""
-    def __init__(self, request, ack):
-        self.request, self.ack = request, ack
+    def __init__(self, request, ack, probe):
+        self.request, self.ack, self.probe = request, ack, probe
         self.nonces = []
 
     def environment(self):
-        return {f"URGAL_SYNTH_GATE_{key}_WIN": "Z:" + str(file.path).replace("/", chr(92))
-                for key, file in (("REQ", self.request), ("ACK", self.ack))}
+        return {f"URGAL_SYNTH_GATE_{key}_WIN": "Z:" + str(file.path).replace("/", chr(92)) if file else ""
+                for key, file in (("REQ", self.request), ("ACK", self.ack), ("PROBE", self.probe))}
+
+    def sample(self):
+        if self.probe is None:
+            return None
+        try:
+            self.probe.assert_owned()
+            raw = os.pread(self.probe.fd, 14, 0)
+        except (OSError, RuntimeError):
+            return None
+        m = re.fullmatch(rb"([0-3]):([0-9]{8}):([1-6])\n", raw)
+        return tuple(map(int, m.groups())) if m else None
+
+    def diagnostic(self, before, stage):
+        if before is None:
+            return "unknown"
+        sample = self.sample()
+        if sample is None:
+            return "unknown"
+        if sample[0] != stage or sample[1] <= before[1]:
+            return "no-fresh-poll"
+        return ("seek-error", "read-error", "empty", "short", "malformed", "challenge-read")[sample[2]-1]
 
     def responses(self):
         self.ack.assert_owned()
@@ -295,6 +316,7 @@ class Win32Gate:
     def ready(self, process, stage, seconds=3):
         baseline = self.arm(stage)
         deadline = time.monotonic() + seconds
+        probe_before = self.sample()
         observed = None
         while time.monotonic() < deadline and leader_running(process):
             STOP.checkpoint()
@@ -309,7 +331,8 @@ class Win32Gate:
         bits = "no reply" if observed is None else " ".join(
             f"{name}={int(bool(observed[2] & (1 << i)))}"
             for i, name in enumerate(("painted", "focus", "active", "foreground")))
-        raise RuntimeError(f"Win32 receiver not ready ({bits})")
+        diagnostic = self.diagnostic(probe_before, stage)
+        raise RuntimeError(f"Win32 receiver not ready ({bits}); gate-read={diagnostic}")
 
     def confirm(self, witness):
         expected, observed_at = witness
@@ -320,8 +343,14 @@ class Win32Gate:
 
 @contextlib.contextmanager
 def win32_gate(run, role):
-    with input_trace(run, role + "-challenge") as request, input_trace(run, role + "-receiver") as ack:
-        yield Win32Gate(request, ack)
+    with (input_trace(run, role + "-challenge") as request,
+          input_trace(run, role + "-receiver") as ack,
+          contextlib.ExitStack() as diagnostics):
+        try:
+            probe = diagnostics.enter_context(input_trace(run, role + "-read"))
+        except OSError:
+            probe = None
+        yield Win32Gate(request, ack, probe)
 
 
 def receiver(process, xid, require_focus=True):
