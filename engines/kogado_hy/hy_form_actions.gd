@@ -234,7 +234,7 @@ func album(hit: Dictionary) -> String:
 			player._render_current_state()
 			return "album_view_%d" % player.album_viewing_cg
 		"exit":
-			player.enter_title()
+			player.submit_title_return()
 			return "album_exit"
 	return ""
 
@@ -439,7 +439,10 @@ func _execute_menu_win_action(action_id: String) -> String:
 		"config":
 			player.open_config_menu(player.app_state)
 		"title":
-			player.enter_title()
+			if player.app_state == AppState.AVG:
+				player.submit_title_return()
+			else:
+				player.enter_title()
 		"exit":
 			# Do not switch to Title or stop playback before confirmation.
 			# If the confirmation art is unavailable, keep the current scene.

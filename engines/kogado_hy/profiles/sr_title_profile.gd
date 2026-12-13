@@ -81,6 +81,11 @@ func title_wait_page() -> WaitPage:
 	return preload("res://engines/kogado_hy/profiles/sr_wait_page.gd").new()
 
 
+func title_return_rule() -> String:
+	# 41FE9E selector 29 -> 41F811 / literal 583AC3.
+	return "SR/FadeMask16_Noise.bmp"
+
+
 func get_game_id() -> String:
 	return "symphonic_rain"
 

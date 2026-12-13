@@ -54,7 +54,8 @@ func _run() -> void:
 	assert(not album_row.is_empty() and player.system_data.unlock_cg(album_row[0] - 500), "Stage the actual first CG in slot 20")
 	assert(player.handle_logical_click(first_thumb, MOUSE_BUTTON_LEFT) == "album_view_20" and player.album_viewing_cg == 20, "Unlocked Album thumbnail click failed")
 	assert(player.handle_logical_click(Vector2i(320, 240), MOUSE_BUTTON_RIGHT) == "album_close_cg" and player.album_viewing_cg == -1, "PicturePanel close failed")
-	assert(player.handle_logical_click(extra.component_rect("TAlbumMenu", "ExitBtn").get_center(), MOUSE_BUTTON_LEFT) == "album_exit" and player.app_state == KogadoHyMainPlayer.AppState.TITLE, "AlbumBtnExit failed")
+	assert(player.handle_logical_click(extra.component_rect("TAlbumMenu", "ExitBtn").get_center(), MOUSE_BUTTON_LEFT) == "album_exit"
+		and preload("res://tests/kogado_hy/isolated_player.gd").finish_title_return(player), "AlbumBtnExit failed")
 	print("[PASS] 2. TAlbumMenu (AlbumBG1/2 + authored CG rows + 640x480 PicturePanel) verified")
 
 	# 3. TMusicSelMenu: a fresh title hides BtnMusic until SRSys flag 0x3C.

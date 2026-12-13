@@ -26,6 +26,12 @@ func title_wait_page() -> WaitPage:
 	return null
 
 
+# An empty rule keeps the existing direct title return. A concrete
+# profile may opt in to the supervisor Wait0 -> authored rule lifecycle.
+func title_return_rule() -> String:
+	return ""
+
+
 func get_game_id() -> String:
 	return "generic_kogado_hy"
 
