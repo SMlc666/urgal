@@ -111,11 +111,31 @@ func _initialize() -> void:
 	_check(im.get_pixelv(origin + parent + units) == Color.BLACK, "Parent visibility suppresses score")
 	_check(not r.set_musicu_form({"class": "TMusicSelMenu", "children": form.children})
 		and r.tree.rect("SheetP").position == HyOriginalLayout.MUSIC_SHEET_POS, "Jukebox cannot bind as rhythm form")
+	_check_gauge(r, mc)
 	_check_decoration(r, sr, mc)
 	fb.free()
 	if failures == 0:
 		print("[PASS] Hy TMusicUnit panel projection, atlas, dynamic visibility and OnDraw")
 	quit(1 if failures else 0)
+
+
+func _check_gauge(r: HyMusicuRenderer, mc: HyMusicuController) -> void:
+	for sample in [
+		[0, 0, [0, 1, 2, 3, 4], 1],
+		[20, 0, [5, 6, 2, 3, 4], 1],
+		[21, 12, [5, 6, 2, 3, 4], 2],
+		[39, 8, [5, 6, 7, 3, 4], 10],
+		[40, 0, [5, 6, 7, 8, 4], 1],
+		[49, 4, [10, 11, 12, 13, 4], 10],
+		[50, 8, [15, 16, 17, 18, 19], 1],
+		[59, 12, [10, 11, 12, 13, 14], 10],
+	]:
+		mc.gauge = sample[0]
+		r.render_musicu_frame(mc, sample[1])
+		for i in range(5):
+			_check(r.tree.frame("PopBig%02d" % i) == sample[2][i], "large lamp %d at %d" % [i, mc.gauge])
+		for i in range(10):
+			_check(r.tree.frame("PopSmall%02d" % i) == i + (10 if i < sample[3] else 0), "small lamp %d at %d" % [i, mc.gauge])
 
 
 func _check_decoration(r: HyMusicuRenderer, sr: HySurfaceRenderer, mc: HyMusicuController) -> void:
