@@ -55,6 +55,9 @@ func _cancel_owner(clear_hover: bool = false) -> bool:
 				return clear_music_pointer()
 		AppState.ALBUM_MENU:
 			player.extra_ui_renderer.cancel_extra_presses()
+			if clear_hover and player.album_hovered_slot >= 0:
+				player.album_hovered_slot = -1
+				return true
 		AppState.MAP_SELECT:
 			if player._map_pressed >= 0:
 				player.extra_ui_renderer.cancel_map_press()
@@ -597,10 +600,11 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 				player._render_current_state()
 	elif player.app_state == AppState.ALBUM_MENU and player.album_viewing_cg < 0 and not player.extra_ui_renderer.album_has_capture():
 		var ah := player.extra_ui_renderer.hit_test_album(logical_pos, player.album_page)
-		var hs := -1
-		if String(ah.get("type", "")) == "thumb" and not player.extra_ui_renderer.get_album_unlocked_variants(
-				int(ah["cg_idx"]), player.system_data.unlocked_cgs).is_empty():
-			hs = int(ah["slot"])
+		# 452FF4 has no unlock test or matching MouseLeave. Only the
+		# preview action (453214) checks the number of eligible variants.
+		if ah.get("enter", "") != "ThumbNailMouseEnter":
+			return
+		var hs := int(ah["slot"])
 		if hs != player.album_hovered_slot:
 			player.album_hovered_slot = hs
 			player._render_current_state()

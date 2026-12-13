@@ -1007,7 +1007,7 @@ func _render_current_state() -> void:
 		extra_ui_renderer.render_song_select(engine.game_dir, engine.codec, song_sel_index,
 			song_sel_hovered, _forms._song_select_ticks, extra_ui_renderer.captured_song_select())
 	elif app_state == AppState.ALBUM_MENU:
-		extra_ui_renderer.render_album(album_page, album_hovered_slot, album_viewing_cg, system_data.get_good_end_count(), system_data.get_bad_end_count(), avg_anim_tick, system_data.unlocked_cgs, album_viewing_variant)
+		extra_ui_renderer.render_album(album_page, album_hovered_slot, album_viewing_cg, system_data.get_good_end_count(), system_data.get_bad_end_count(), system_data.unlocked_cgs, album_viewing_variant)
 	elif app_state == AppState.MUSIC_MODE:
 		extra_ui_renderer.render_music_sel(music_sel_track, music_sel_playing, music_sel_repeat_one, music_sel_repeat_all, music_sel_elapsed, music_sel_hovered, String(extra_ui_renderer.captured_music_sel().get("id", "")))
 	elif app_state == AppState.ENDING:

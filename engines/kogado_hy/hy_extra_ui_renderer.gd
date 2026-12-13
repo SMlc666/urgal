@@ -402,11 +402,12 @@ func get_album_unlocked_variants(slot_idx: int, unlocked_cgs: Array) -> Array[in
 	return enabled
 
 
-func render_album(page_idx: int, hovered_slot: int = -1, viewing_cg_idx: int = -1, good_ends: int = 0, bad_ends: int = 0, anim_tick: int = 0, unlocked_cgs: Array = [], viewing_variant_idx: int = 0) -> bool:
+func render_album(page_idx: int, hovered_slot: int = -1, viewing_cg_idx: int = -1, good_ends: int = 0, bad_ends: int = 0, unlocked_cgs: Array = [], viewing_variant_idx: int = 0) -> bool:
 	if surface_renderer == null or surface_renderer.framebuffer == null:
 		return false
 	var dst := surface_renderer.framebuffer.surface
 
+	_album.set_state("LightPanel", {"visible": false})
 	_album.set_state("PicturePanel", {"visible": viewing_cg_idx >= 0})
 	if viewing_cg_idx >= 0:
 		var variants := get_album_unlocked_variants(viewing_cg_idx, unlocked_cgs)
@@ -432,20 +433,19 @@ func render_album(page_idx: int, hovered_slot: int = -1, viewing_cg_idx: int = -
 		_album.set_state("PageBtn2", {"selected": page_idx == 1})
 		_album.set_state("GoodEndNum", {"number": clampi(good_ends, 0, 9)})
 		_album.set_state("BadEndNum", {"number": clampi(bad_ends, 0, 9)})
-		_album.set_state("LightPanel", {"visible": false})
+		# 452D28 / 4530C8: empty cells paint nothing. The background
+		# itself has 20/16 borders, but both pages retain all 20 tags.
 		for slot: int in _thumbs:
 			var cg := page_idx * HyOriginalLayout.ALBUM_PER_PAGE + slot
 			var unlocked := not get_album_unlocked_variants(cg, unlocked_cgs).is_empty()
 			var id: String = _thumbs[slot]
-			_album.set_state(id, {"asset": "SR/AlbumEv%02d" % (cg + 1) if unlocked else "@locked"})
-			if unlocked and slot == hovered_slot and _album.visible(id):
+			_album.set_state(id, {"asset": "SR/AlbumEv%02d" % (cg + 1) if unlocked else ""})
+			if slot == hovered_slot and _album.interactive(id):
 				_album.set_rect("LightPanel", _album.rect(id))
-				_album.set_state("LightPanel", {"visible": true, "frame": int(anim_tick / 4) % 3})
-		for id in _album.order:
-			if _album.node(id).state.asset == "@locked" and _album.visible(id):
-				dst.fill_rect(_album.rect(id), Color(0.10, 0.12, 0.16))
-			else:
-				_album.paint_node(id, dst, surface_renderer.load_surface)
+				# A THyRGBPanel with no OnAnime callback (4D96EC / 4D4DA4).
+				# NumBlock slices the atlas; it does not start an animation.
+				_album.set_state("LightPanel", {"visible": true, "frame": 0})
+		_album.paint(dst, surface_renderer.load_surface)
 	surface_renderer.framebuffer.present()
 	return true
 
@@ -457,7 +457,7 @@ func _album_result(id: String, page_idx: int) -> Dictionary:
 		"PageBtn2Click": return {"type": "page", "page": 1}
 	var slot: Variant = _thumbs.find_key(id)
 	if slot != null:
-		return {"type": "thumb", "slot": slot, "cg_idx": page_idx * HyOriginalLayout.ALBUM_PER_PAGE + int(slot)}
+		return {"type": "thumb", "slot": slot, "enter": _album.event_name(id, "OnMouseEnter"), "cg_idx": page_idx * HyOriginalLayout.ALBUM_PER_PAGE + int(slot)}
 	return {"type": "none"}
 
 
