@@ -80,6 +80,10 @@ func _bind_track(slider: Dictionary, callbacks: Dictionary) -> void:
 	var name: String = callbacks.get(prefix + "SliderMouseDown", "")
 	if tree.event_name(name, "OnMouseMove") == prefix + "SliderMouseMove":
 		_bind(name, sid, track, Rect2i(491, 112, 9, 15), {"type": "slider_set", "id": sid})
+		# The native slider draw uses the single knob extracted from atlas
+		# entry 16 (58B524 / 58B6DC), not a state strip; 44754C / 447614
+		# position that surface by value, even while the track is captured.
+		tree.set_state(name, {"blocks": 1, "frame": 0})
 		_tracks[sid] = slider
 	for right in [false, true]:
 		var arrow := callbacks.get(prefix + ("BtnRClick" if right else "BtnLClick"), "") as String
@@ -186,7 +190,6 @@ func paint(dst: UrgalSurface, load_surface: Callable, cfg: HyConfigState, hover:
 			if not uses_authored_form:
 				offset = roundi(float(value - slider.min) * (width - 1) / (slider.max - slider.min)) - 4
 			state.offset = Vector2i(offset, 0)
-			state.frame = 1 if key == hover else 0
 		tree.set_state(name, state)
 	for key: String in _readouts:
 		tree.set_state(_readouts[key], {"number": cfg.get_slider_value(key)})

@@ -194,6 +194,7 @@ func _ensure_initialized() -> void:
 	musicu_renderer.configure(surface_renderer)
 	system_ui_renderer.configure(surface_renderer)
 	extra_ui_renderer.configure(surface_renderer)
+	framebuffer.resized.connect(_forms.framebuffer_resized)
 	inspector.attach_engine(engine)
 
 
@@ -600,6 +601,7 @@ func open_song_select(resume_code := "") -> bool:
 
 func open_album_menu() -> void:
 	extra_ui_renderer.cancel_extra_presses()
+	extra_ui_renderer.clear_album_button_hover()
 	extra_ui_renderer.album_wave.begin(true)
 	album_page = 0
 	album_hovered_slot = -1
@@ -842,8 +844,11 @@ func _process(delta: float) -> void:
 		_actions.tick_menu_win(delta)
 		return
 	if app_state == AppState.ALBUM_MENU:
-		if album_viewing_cg < 0 and extra_ui_renderer.album_wave.advance(delta):
-			_render_current_state()
+		if album_viewing_cg < 0:
+			var thumb_changed := extra_ui_renderer.album_wave.advance(delta)
+			var button_changed := extra_ui_renderer.advance_album_button_hover(delta)
+			if thumb_changed or button_changed:
+				_render_current_state()
 		return
 	if app_state == AppState.MAP_SELECT:
 		# Batch elapsed AVG ticks as a single native update (435AB6).
