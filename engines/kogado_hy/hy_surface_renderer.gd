@@ -11,6 +11,7 @@ const WIDTH := HyOriginalLayout.SCREEN_W
 const HEIGHT := HyOriginalLayout.SCREEN_H
 
 const SubWin := preload("profiles/sr_subwin.gd")
+const StageActors := preload("hy_stage_actors.gd")
 const TitlePanels := preload("profiles/sr_title_panels.gd")
 # 00433840: 8 slide-in ticks, 60 hold ticks, 8 slide-out ticks.
 # Switching states consumes a separate dispatch after each countdown.
@@ -32,6 +33,7 @@ var _last_rain_time: float = -1.0
 var _last_bg_surface: UrgalSurface = null
 var _stage_base_source: Image = null
 var _stage_base_color: Image = null
+var stage_actors := StageActors.new()
 
 # Live stage transition state, resolved by the title profile.
 var _prev_stage_surface: UrgalSurface = null
@@ -66,6 +68,17 @@ func configure(p_vfs: UrgalVFS, p_fb: UrgalFramebuffer) -> void:
 	framebuffer = p_fb
 	if framebuffer != null:
 		framebuffer.configure(WIDTH, HEIGHT)
+
+
+func reset_stage_actor_assets() -> void:
+	stage_actors.clear_assets()
+	for key: String in _surface_cache.keys():
+		if key.begins_with("EvCG/sreye") or key.begins_with("EvCG/srfea"):
+			_surface_cache.erase(key)
+
+
+func commit_stage_actors(chars: Array, move_mode: int = 0) -> void:
+	stage_actors.commit(chars, vfs, load_surface, move_mode)
 
 
 func load_surface(virtual_path: String) -> UrgalSurface:
@@ -536,7 +549,9 @@ func _render_stage_to(target: UrgalSurface, state: Dictionary) -> void:
 					else: # Right
 						dx = clampi(int(WIDTH * 3 / 4 - csurf.get_width() / 2), 0, WIDTH - csurf.get_width())
 					var dy := HEIGHT - csurf.get_height()
-					target.blit_alpha(csurf, Rect2i(0, 0, csurf.get_width(), csurf.get_height()), Vector2i(dx, dy))
+					var origin := Vector2i(dx, dy)
+					target.blit_alpha(csurf, Rect2i(0, 0, csurf.get_width(), csurf.get_height()), origin)
+					stage_actors.paint(target, slot_idx, cid, origin)
 
 
 func _render_rain_overlay(target: UrgalSurface, rain_level: int, rain_time: float, _effect_mode: int) -> void:

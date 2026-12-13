@@ -551,11 +551,16 @@ func _shift_chars(direction: int) -> void:
 	_char_shift_mode = 0
 
 
-func _commit_stage(transition_type: int) -> void:
+func _commit_stage(transition_type: int, move_actor_records: bool = false) -> void:
 	active_bg = pending_bg
 	active_chars = pending_chars.duplicate()
 	event_log.append({"op": "STAGE_DRAW", "bg": active_bg, "chars": active_chars.duplicate(), "trans": transition_type})
-	stage_command.emit("STAGE_DRAW", [active_bg, active_chars.duplicate(), transition_type])
+	# 4278A8 uses the full stage path and never transfers records across
+	# slots. 42792C selects the character-bank path only for 0x65/66
+	# operands other than 0/1. The shift word belongs to this commit.
+	var move_mode := _char_shift_mode if move_actor_records else 0
+	_char_shift_mode = 0
+	stage_command.emit("STAGE_DRAW", [active_bg, active_chars.duplicate(), transition_type, move_mode])
 	_update_rain_audio()
 
 
@@ -894,12 +899,12 @@ func step(hosted := false) -> bool:
 			var trans := _pop(); var slot := _pop(); var cid := _pop()
 			_stage_set_char(cid, slot)
 			stage_command.emit("CHARA_SET", [cid, slot])
-			_commit_stage(trans)
+			_commit_stage(trans, trans != 0 and trans != 1)
 		0x66:
 			var trans := _pop(); var slot := _pop()
 			_stage_set_char(-1, slot)
 			stage_command.emit("CHARA_CLEAR", [slot])
-			_commit_stage(trans)
+			_commit_stage(trans, trans != 0 and trans != 1)
 		0x67, 0x68:
 			# SR 0042798c/004279d8 update character banks, not the pending BG.
 			_char_shift_mode = 3 if op == 0x67 else 4
