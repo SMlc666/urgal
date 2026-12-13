@@ -66,10 +66,10 @@ func _run() -> void:
 	_key(p, KEY_ENTER)
 	_check(p.title_modal == "exit", "Enter dispatches the focused Exit action")
 	p.free()
-	_load_modal("")
+	await _load_modal("")
 	var real := OS.get_environment("URGAL_SR_DIR")
 	if not real.is_empty():
-		_load_modal(real)
+		await _load_modal(real)
 	if _failures == 0:
 		print("[PASS] Root title keyboard shares visible action order and pointer dispatch")
 	quit(1 if _failures > 0 else 0)
@@ -171,7 +171,7 @@ func _load_modal(game_dir: String) -> void:
 	var row := tree.rect("SaveData2").get_center()
 	_pointer(row, MOUSE_BUTTON_WHEEL_DOWN, true)
 	_check(p.save_scroll_top == 1 and img.get_region(edge).get_data() == first, "Scroll must not accumulate dimming")
-	p.save_slots_meta[2] = {"exists": true}
+	p.save_slots_meta[2] = {"exists": true, "loadable": true}
 	_pointer(row, MOUSE_BUTTON_LEFT, true)
 	_pointer(row, MOUSE_BUTTON_LEFT, false)
 	_check(p.save_selected_slot == 2 and img.get_region(edge).get_data() == first, "Row selection preserves title")
@@ -180,4 +180,58 @@ func _load_modal(game_dir: String) -> void:
 	_pointer(close, MOUSE_BUTTON_LEFT, false)
 	_check(p.app_state == p.AppState.TITLE and img.get_pixel(8, 8) == title.get_pixel(8, 8),
 		"Close restores the undimmed title")
+	# Optional unmodified native SR10 click supplied privately. Only copies enter
+	# this player's disposable sandbox. The kind-4 variant below is synthetic.
+	var sample := OS.get_environment("URGAL_SR_CLICK_SLOT")
+	if not game_dir.is_empty() and not sample.is_empty():
+		_native_load(p, FileAccess.get_file_as_bytes(sample))
+		# Allow the dummy mixer to consume its start/stop commands before exit.
+		await create_timer(0.15).timeout
+		p.audio_mgr.stop_all()
+		await create_timer(0.15).timeout
 	p.free()
+
+
+func _click(pos: Vector2i) -> void:
+	_pointer(pos, MOUSE_BUTTON_LEFT, true)
+	_pointer(pos, MOUSE_BUTTON_LEFT, false)
+
+
+func _native_load(p: KogadoHyMainPlayer, slot: PackedByteArray) -> void:
+	var parsed := HySaveFormat.parse_slot(p.engine.codec, slot, true)
+	if not parsed.get("ok", false) or parsed.resume_kind != HySaveFormat.ResumeKind.CLICK:
+		_check(false, "Need an original bare SR10 click")
+		return
+	var raw: PackedByteArray = p.engine.codec.call("range_decode", slot.slice(4), HySaveFormat.SLOT_RAW_SIZE)
+	raw[0] = HySaveFormat.ResumeKind.RHYTHM_RETURN
+	var blocked := "SR10".to_ascii_buffer()
+	blocked.append_array(p.engine.codec.call("range_encode", raw))
+	_check(p.saves.write_bytes_atomic("SR00.sav", slot) == OK and p.saves.write_bytes_atomic("SR01.sav", blocked) == OK
+		and p.saves.write_bytes_atomic("SR02.sav", slot) == OK, "Isolated slot copies")
+	var vm := p.engine.vm
+	var generation := p.audio_mgr._async_generation
+	p.save_scroll_top = 0
+	p.save_selected_slot = -1
+	_click(p.surface_renderer.title_rect("load").get_center())
+	var tree := p.system_ui_renderer.save_layout.tree
+	var action := tree.rect("LoadButton").get_center()
+	_click(tree.rect("SaveData2").get_center())
+	_click(action)
+	_check(p.app_state == p.AppState.LOAD_MENU and p.save_selected_slot == -1 and not tree.visible("MenuLight")
+		and tree.node("LoadButton").state.draw_disabled and tree.visible("FileInfo2")
+		and tree.node("FileInfo2").state.text == "Type 4 N/A", "Synthetic unsupported row cannot dispatch")
+	_click(tree.rect("SaveData1").get_center())
+	_pointer(action, MOUSE_BUTTON_LEFT, true)
+	_check(p.save_selected_slot == 0 and p.saves.write_bytes_atomic("SR00.sav", blocked) == OK,
+		"Replace selected native copy during Load press")
+	_pointer(action, MOUSE_BUTTON_LEFT, false)
+	_check(p.app_state == p.AppState.LOAD_MENU and p.save_selected_slot == -1 and not tree.visible("MenuLight")
+		and tree.node("FileInfo1").state.text == "Type 4 N/A" and p.engine.vm == vm
+		and p.audio_mgr._async_generation == generation and p.saves.read_bytes("SR00.sav") == blocked,
+		"Recheck changed row on release and show the reason without side effects")
+	_click(tree.rect("SaveData3").get_center())
+	_click(action)
+	_check(p.app_state == p.AppState.AVG and p.engine.vm != vm and p.engine.vm.waiting_click
+		and p.engine.vm.script_id == parsed.script_id and p.engine.vm.pc == parsed.pc
+		and p.saves.read_bytes("SR02.sav") == slot, "Unmodified native click loads through Data Load")
+	print("SR10 window witness: ", parsed.script_id, "/", parsed.pc)
