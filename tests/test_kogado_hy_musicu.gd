@@ -40,12 +40,16 @@ func _initialize() -> void:
 		total_notes += int(res["note_count"])
 		total_lyrics += int(res["lyric_count"])
 		assert(bool(res["passed"]) and int(res["gauge"]) == 59, "Auto-play did not reach gauge 59 on " + sd)
+		# First ten GREATs total 1,250. Nineteen more at 215 fill the gauge;
+		# only subsequent notes score 311. Independent of the scoring loop.
+		var n := int(res["note_count"])
+		assert(n >= 29 and int(res["score"]) == 1250 + 19 * 215 + (n - 29) * 311, "Full-gauge boundary on " + sd)
 		if sd == "SR01":
 			sr01_max_score = int(res["score"])
 
 	assert(total_notes == 4676, "Expected 4676 total notes, got %d" % total_notes)
 	assert(total_lyrics == 194, "Expected 194 total lyrics, got %d" % total_lyrics)
-	assert(sr01_max_score == 69497, "Expected SR01 theoretical max score 69497, got %d" % sr01_max_score)
+	assert(sr01_max_score == 69401, "Expected SR01 theoretical max score 69401, got %d" % sr01_max_score)
 	print("[PASS] All 17 songs verified: %d notes, %d lyrics, SR01 perfect score = %d (exact +96 max-gauge formula!)" % [
 		total_notes, total_lyrics, sr01_max_score
 	])
