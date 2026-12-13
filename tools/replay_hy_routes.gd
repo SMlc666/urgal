@@ -142,6 +142,16 @@ func _walk(p: Driver, row: Dictionary) -> String:
 		start = p._actions.title(row.side)
 	if start != "start_" + row.side:
 		return "side unavailable"
+	# This observer also runs against revisions before the title loading
+	# controller existed. Where it exists, drive the ordinary host ticks;
+	# never call scene activation or mark the Wait page complete ourselves.
+	var entry := int(State.get("TITLE_ENTRY", -1))
+	for _tick in range(96):
+		if p.app_state != entry:
+			break
+		p._process(1.0 / 30.0)
+	if p.app_state != State.AVG:
+		return "submitted title did not enter AVG"
 	var inputs := String(row.decisions)
 	var charts := String(row.performances)
 	var media := String(row.media)

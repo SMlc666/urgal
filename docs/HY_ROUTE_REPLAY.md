@@ -48,6 +48,10 @@ title return, persistence and Album counts. It does **not** measure frame
 timing, decoder EOF, key device delivery, visual or audio equivalence, or all
 possible branches. Those require separate tests.
 
+If the title loading controller is present, the replay advances it through
+ordinary host ticks and requires it to reach AVG before replaying the branch.
+It never calls internal scene activation to bypass the loading handoff.
+
 The stabilized private regression ran on the corrected side-selector/media
 implementation using Godot 4.7 and original resources: nine cold profiles
 finished six Good and three Bad routes (427 scene entries, 118,835 dialogue
