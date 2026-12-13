@@ -438,6 +438,19 @@ func wait_tick(novel: bool) -> int:
 	return _subwin.wait_tick(novel) if _subwin != null else 0
 
 
+func reset_calendar() -> void:
+	if _subwin != null:
+		_subwin.reset_calendar()
+
+
+func tick_calendar(delta: float, skip: bool) -> bool:
+	return _subwin != null and _subwin.tick_calendar(delta, skip)
+
+
+func request_calendar(cmd: String, enabled: bool, immediate: bool, state: Dictionary) -> void:
+	_avg_panels().request_calendar(cmd, enabled, immediate, state)
+
+
 func subwin_rect(id: String) -> Rect2i:
 	return _avg_panels().tree.rect(id)
 

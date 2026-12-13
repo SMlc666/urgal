@@ -97,8 +97,9 @@ var active_env_pair := Vector2i.ZERO
 var pending_voice_pair := Vector2i.ZERO
 var pending_se_pair := Vector2i.ZERO
 var pending_env_pair := Vector2i.ZERO
-var screen_fx1: bool = false
-var screen_fx2: bool = false
+# Date/time requests, retained under the save schema names.
+var screen_fx1: bool = true
+var screen_fx2: bool = true
 
 var date_month: int = 0
 var date_day: int = 0
@@ -228,8 +229,8 @@ func reset_execution(func_index: int = 0) -> void:
 	pending_voice_pair = Vector2i.ZERO
 	pending_se_pair = Vector2i.ZERO
 	pending_env_pair = Vector2i.ZERO
-	screen_fx1 = false
-	screen_fx2 = false
+	screen_fx1 = true
+	screen_fx2 = true
 	executed_insns = 0
 	dialogue_log.clear()
 	native_history.clear()
@@ -491,26 +492,16 @@ func _stage_set_char(char_id: int, slot: int) -> void:
 	pending_chars[slot] = char_id
 
 
-func _shift_chars_right() -> void:
-	if pending_chars[2] < 0 and pending_chars[1] >= 0:
-		pending_chars[2] = pending_chars[1]
-		pending_chars[1] = -1
-	elif pending_chars[1] < 0 and pending_chars[0] >= 0:
-		pending_chars[1] = pending_chars[0]
-		pending_chars[0] = -1
+func _shift_chars(direction: int) -> void:
+	# Shift the pending bank unconditionally, then
+	# publish all three slots. A pending background is NOT committed.
+	if direction > 0:
+		pending_chars.assign([-1, pending_chars[0], pending_chars[1]])
+	else:
+		pending_chars.assign([pending_chars[1], pending_chars[2], -1])
 	active_chars = pending_chars.duplicate()
-	stage_command.emit("CHARA_SHIFT", [1, active_chars.duplicate()])
-
-
-func _shift_chars_left() -> void:
-	if pending_chars[0] < 0 and pending_chars[1] >= 0:
-		pending_chars[0] = pending_chars[1]
-		pending_chars[1] = -1
-	elif pending_chars[1] < 0 and pending_chars[2] >= 0:
-		pending_chars[1] = pending_chars[2]
-		pending_chars[2] = -1
-	active_chars = pending_chars.duplicate()
-	stage_command.emit("CHARA_SHIFT", [-1, active_chars.duplicate()])
+	stage_command.emit("CHARA_SHIFT", [direction, active_chars.duplicate()])
+	_char_shift_mode = 0
 
 
 func _commit_stage(transition_type: int) -> void:
@@ -936,26 +927,19 @@ func step() -> bool:
 			var delta_mins := _pop()
 			_add_minutes(delta_mins)
 			stage_command.emit("TIME_SET", [time_hour, time_minute])
-		0x84:
-			_shift_chars_right()
-		0x85:
-			_shift_chars_left()
-		0x86:
-			var fx_param := _pop()
-			screen_fx1 = true
-			stage_command.emit("SCREEN_FX1", [true, fx_param])
-		0x87:
-			var fx_param := _pop()
-			screen_fx1 = false
-			stage_command.emit("SCREEN_FX1", [false, fx_param])
-		0x88:
-			var fx_param := _pop()
-			screen_fx2 = true
-			stage_command.emit("SCREEN_FX2", [true, fx_param])
-		0x89:
-			var fx_param := _pop()
-			screen_fx2 = false
-			stage_command.emit("SCREEN_FX2", [false, fx_param])
+		0x84, 0x85:
+			_shift_chars(1 if op == 0x84 else -1)
+		0x86, 0x87, 0x88, 0x89:
+			# Consume even a redundant command, but
+			# never restart an in-flight panel slide on the same value.
+			var immediate := _pop() != 0
+			var enabled := op == 0x86 or op == 0x88
+			if op <= 0x87 and screen_fx1 != enabled:
+				screen_fx1 = enabled
+				stage_command.emit("SCREEN_FX1", [enabled, immediate])
+			elif op >= 0x88 and screen_fx2 != enabled:
+				screen_fx2 = enabled
+				stage_command.emit("SCREEN_FX2", [enabled, immediate])
 		0x90:
 			var track_id := _pop()
 			if track_id >= 1 and track_id <= 20:

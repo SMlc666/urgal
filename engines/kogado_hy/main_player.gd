@@ -416,6 +416,7 @@ func _start_scene(scene_or_script: String, recovered_history: PackedStringArray)
 	avg_rain_time = 0.0
 	avg_transition_elapsed = avg_transition_duration
 	surface_renderer.set_transition_progress(1.0)
+	surface_renderer.reset_calendar()
 	_last_committed_stage_state = {"bg_id": -2, "chars": [-1, -1, -1]}
 	avg_dirty = true
 	_step_vm_until_pause(256)
@@ -798,7 +799,8 @@ func _process(delta: float) -> void:
 	if engine.vm == null:
 		return
 
-	if _skip_unprotected(): # 4359B8 only cuts voice and SE, not looping ENV.
+	var skipping := _skip_unprotected()
+	if skipping: # Only cut voice and SE, not looping ENV.
 		if audio_mgr.voice_player != null and audio_mgr.voice_player.playing:
 			audio_mgr.stop_voice()
 		if audio_mgr.se_player != null and audio_mgr.se_player.playing:
@@ -816,6 +818,9 @@ func _process(delta: float) -> void:
 
 	if engine.vm.rain_active or _last_committed_stage_state.get("perspective_rain", false):
 		avg_rain_time += delta
+		avg_dirty = true
+
+	if surface_renderer.tick_calendar(delta, skipping):
 		avg_dirty = true
 
 	if avg_place_tick >= 0:
@@ -978,6 +983,8 @@ func build_avg_render_state() -> Dictionary:
 		"skip_anim_tick": avg_anim_tick - _skip_selected_at,
 		"place_label_id": engine.vm.place_label_id if engine.vm != null else 0,
 		"place_tick": avg_place_tick if config_state.place_show != 0 else -1,
+		"date_enabled": engine.vm != null and engine.vm.screen_fx1,
+		"time_enabled": engine.vm != null and engine.vm.screen_fx2,
 		"date_month": engine.vm.date_month if engine.vm != null else 0,
 		"date_day": engine.vm.date_day if engine.vm != null else 0,
 		"weekday": engine.vm.get_weekday() if engine.vm != null else 0,
@@ -1078,7 +1085,9 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 		# 00436f58/00433720: only start when enabled and art exists.
 		_place_tick_fraction = 0.0
 		avg_place_tick = 0 if config_state.place_show != 0 and vfs.exists(HySurfaceRenderer.place_path(args[0])) else -1
-	elif cmd == "CHARA_COMMIT" and args.size() >= 2:
+	elif cmd in ["SCREEN_FX1", "SCREEN_FX2"] and args.size() >= 2:
+		surface_renderer.request_calendar(cmd, args[0], args[1], build_avg_render_state())
+	elif cmd in ["CHARA_COMMIT", "CHARA_SHIFT"] and args.size() >= 2:
 		_last_committed_stage_state["chars"] = args[1].duplicate()
 	elif cmd == "STAGE_DRAW" and args.size() >= 3:
 		var next_bg := int(args[0])
@@ -1633,6 +1642,7 @@ func load_slot(slot_idx: int) -> bool:
 	avg_rain_time = 0.0
 	avg_transition_elapsed = avg_transition_duration
 	surface_renderer.set_transition_progress(1.0)
+	surface_renderer.reset_calendar()
 	_last_committed_stage_state = {"bg_id": vm.active_bg, "chars": vm.active_chars.duplicate()}
 	_last_committed_stage_state.merge(HySurfaceRenderer.stage_variant(vm.active_bg, vm.time_hour, vm.place_id))
 	avg_dirty = true
