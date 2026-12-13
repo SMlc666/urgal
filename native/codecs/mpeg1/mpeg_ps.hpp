@@ -1,5 +1,6 @@
 #pragma once
 
+#include "urgal_reader.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -20,11 +21,8 @@ public:
 
     bool open(const std::string& path) {
         close();
-        fp_ = std::fopen(path.c_str(), "rb");
+        fp_ = Reader::open(path);
         if (!fp_) return false;
-        std::fseek(fp_, 0, SEEK_END);
-        file_size_ = static_cast<size_t>(std::ftell(fp_));
-        std::fseek(fp_, 0, SEEK_SET);
         eof_ = false;
         buf_.clear();
         buf_pos_ = 0;
@@ -34,10 +32,7 @@ public:
     }
 
     void close() {
-        if (fp_) {
-            std::fclose(fp_);
-            fp_ = nullptr;
-        }
+        fp_.reset();
         buf_.clear();
         buf_pos_ = 0;
         video_chunks_.clear();
@@ -47,7 +42,7 @@ public:
 
     bool reset() {
         if (!fp_) return false;
-        std::fseek(fp_, 0, SEEK_SET);
+        if (!fp_->seek(0)) return false;
         buf_.clear();
         buf_pos_ = 0;
         video_chunks_.clear();
@@ -224,7 +219,7 @@ private:
         }
         size_t old_sz = buf_.size();
         buf_.resize(old_sz + 65536);
-        size_t got = std::fread(buf_.data() + old_sz, 1, 65536, fp_);
+        size_t got = fp_->read(buf_.data() + old_sz, 65536);
         buf_.resize(old_sz + got);
         if (got == 0) {
             eof_ = true;
@@ -240,8 +235,7 @@ private:
         return true;
     }
 
-    FILE* fp_ = nullptr;
-    size_t file_size_ = 0;
+    Reader::Ptr fp_;
     bool eof_ = true;
     std::vector<uint8_t> buf_;
     size_t buf_pos_ = 0;

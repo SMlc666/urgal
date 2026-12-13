@@ -1,3 +1,5 @@
+#include "urgal_reader.hpp"
+#include <algorithm>
 #include "../include/gdextension_interface.h"
 #include "../include/urgal_rgba.hpp"
 #include "../codecs/kogado_hy/hy_codec.hpp"
@@ -140,6 +142,83 @@ void set_return_raw_bytes(GDExtensionVariantPtr r_ret, const uint8_t* data, size
     dtor_pba(&pba);
 }
 
+// Variant owns the FileAccess RefCounted for the complete decoder lifetime.
+// Each decoder/worker opens its own handle; there is no shared seek position.
+struct FileVariant {
+    alignas(8) uint8_t data[40]{};
+    FileVariant() = default;
+    FileVariant(const FileVariant&) = delete;
+    ~FileVariant() { destroy(data); }
+    static inline GDExtensionInterfaceVariantDestroy destroy;
+};
+
+struct GodotReader final : urgal::Reader {
+    FileVariant file;
+    static inline GDExtensionInterfaceVariantCall call;
+    static inline GDExtensionInterfaceVariantGetType type;
+    static inline GDExtensionInterfaceObjectMethodBindCall invoke;
+    static inline GDExtensionInterfaceClassdbGetMethodBind lookup;
+
+    static Ptr open_file(const std::string& path) {
+        ScopedStringName cls("FileAccess"), method("open");
+        // FileAccess.open(String, ModeFlags), Godot 4.7 extension_api.json.
+        auto bind = lookup(cls.ptr(), method.ptr(), 1247358404);
+        if (!bind) return {};
+        auto reader = std::make_unique<GodotReader>();
+        FileVariant name, mode;
+        set_return_string(name.data, path);
+        set_return_int(mode.data, 1); // READ
+        GDExtensionConstVariantPtr args[] = {name.data, mode.data};
+        GDExtensionCallError error{};
+        invoke(bind, nullptr, args, 2, reader->file.data, &error);
+        if (error.error || type(reader->file.data) != GDEXTENSION_VARIANT_TYPE_OBJECT) return {};
+        auto length = reader->integer_method("get_length");
+        if (length < 0) return {};
+        reader->length = static_cast<uint64_t>(length);
+        if (!reader->seek(0)) return {};
+        return reader;
+    }
+
+    int64_t integer_method(const char* method) {
+        ScopedStringName name(method);
+        GDExtensionCallError error{};
+        FileVariant output;
+        call(file.data, name.ptr(), nullptr, 0, output.data, &error);
+        return !error.error && type(output.data) == GDEXTENSION_VARIANT_TYPE_INT ?
+            variant_to_int64(output.data) : -1;
+    }
+
+    bool seek(uint64_t offset) override {
+        if (offset > length) return false;
+        ScopedStringName method("seek");
+        FileVariant position, result;
+        set_return_int(position.data, static_cast<int64_t>(offset));
+        GDExtensionConstVariantPtr args[] = {position.data};
+        GDExtensionCallError error{};
+        call(file.data, method.ptr(), args, 1, result.data, &error);
+        return !error.error && integer_method("get_position") == static_cast<int64_t>(offset);
+    }
+
+    size_t read(uint8_t* dst, size_t count) override {
+        ScopedStringName method("get_buffer");
+        size_t total = 0;
+        while (total < count) {
+            FileVariant amount, buffer;
+            const auto chunk = std::min<size_t>(count - total, 1024 * 1024);
+            set_return_int(amount.data, chunk);
+            GDExtensionConstVariantPtr args[] = {amount.data};
+            GDExtensionCallError error{};
+            call(file.data, method.ptr(), args, 1, buffer.data, &error);
+            if (error.error || type(buffer.data) != GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY) break;
+            auto bytes = variant_to_bytes(buffer.data);
+            if (bytes.empty() || bytes.size() > chunk) break;
+            std::memcpy(dst + total, bytes.data(), bytes.size());
+            total += bytes.size();
+        }
+        return total;
+    }
+};
+
 // Dummy instance struct for RefCounted UrgalHyCodec
 struct UrgalHyCodecInstance {
     int magic = 0x5552474C;
@@ -191,6 +270,15 @@ void call_masked_crossfade_q7_rgba(void*, GDExtensionClassInstancePtr, const GDE
     set_return_bytes(r_ret, src);
 }
 
+
+void call_partial_alpha_rgba(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 3) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    auto dst = variant_to_bytes(args[0]);
+    const auto src = variant_to_bytes(args[1]);
+    if (!urgal::rgba::partial_alpha(dst, src, variant_to_int64(args[2])))
+        dst.clear();
+    set_return_bytes(r_ret, dst);
+}
 
 // Novel tone: scale channels, quantize to RGB565, then expand back
 // to RGBA8. This differs from halving 8-bit bytes. Preserve source alpha.
@@ -311,6 +399,21 @@ void call_hypack_read_entry(void*, GDExtensionClassInstancePtr, const GDExtensio
     urgal::hy::HyPackArchive pak;
     if (!pak.open(path)) {
         set_return_bytes(r_ret, {});
+        return;
+    }
+    // Use this open archive's exact lookup result, not a cached TSV
+    // manifest: both input allocation and decompression must fit the cap.
+    if (argc == 3) {
+        const int64_t limit = variant_to_int64(args[2]);
+        const auto* item = pak.find_entry(entry);
+        if (!item || limit <= 0 || !item->usize || !item->psize ||
+            item->usize > limit || item->psize > limit) {
+            set_return_bytes(r_ret, {});
+            return;
+        }
+        auto bytes = pak.read_entry(*item, true);
+        if (bytes.size() != item->usize) bytes.clear();
+        set_return_bytes(r_ret, bytes);
         return;
     }
     auto out = pak.read_file(entry, true);
@@ -518,6 +621,9 @@ void initialize_urgal(void* /*userdata*/, GDExtensionInitializationLevel level) 
         GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
         {{"src", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"dst", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY},
          {"mask", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"weights", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}});
+    register_method(cls_name.ptr(), "partial_alpha_rgba", call_partial_alpha_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
+        {{"dst", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"src", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY},
+         {"opacity", GDEXTENSION_VARIANT_TYPE_INT}});
     register_method(cls_name.ptr(), "half_rgb565_rgba", call_half_rgb565_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
         {{"rgba", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"width", GDEXTENSION_VARIANT_TYPE_INT}, {"height", GDEXTENSION_VARIANT_TYPE_INT}});
     register_method(cls_name.ptr(), "tone_rgb565_rgba", call_half_rgb565_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
@@ -547,6 +653,10 @@ void initialize_urgal(void* /*userdata*/, GDExtensionInitializationLevel level) 
         {{"pak_path", GDEXTENSION_VARIANT_TYPE_STRING}, {"entry_name", GDEXTENSION_VARIANT_TYPE_STRING}});
     register_method(cls_name.ptr(), "hypack_read_entry", call_hypack_read_entry, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
         {{"pak_path", GDEXTENSION_VARIANT_TYPE_STRING}, {"entry_name", GDEXTENSION_VARIANT_TYPE_STRING}});
+
+    register_method(cls_name.ptr(), "hypack_read_entry_bounded", call_hypack_read_entry, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
+        {{"pak_path", GDEXTENSION_VARIANT_TYPE_STRING}, {"entry_name", GDEXTENSION_VARIANT_TYPE_STRING},
+         {"limit", GDEXTENSION_VARIANT_TYPE_INT}});
 
     {
         ScopedStringName ecls("UrgalEntisCodec");
@@ -600,6 +710,12 @@ GDExtensionBool urgal_native_init(
 ) {
     g_get_proc = p_get_proc_address;
     g_library = p_library;
+    FileVariant::destroy = reinterpret_cast<GDExtensionInterfaceVariantDestroy>(g_get_proc("variant_destroy"));
+    GodotReader::call = reinterpret_cast<GDExtensionInterfaceVariantCall>(g_get_proc("variant_call"));
+    GodotReader::type = reinterpret_cast<GDExtensionInterfaceVariantGetType>(g_get_proc("variant_get_type"));
+    GodotReader::lookup = reinterpret_cast<GDExtensionInterfaceClassdbGetMethodBind>(g_get_proc("classdb_get_method_bind"));
+    GodotReader::invoke = reinterpret_cast<GDExtensionInterfaceObjectMethodBindCall>(g_get_proc("object_method_bind_call"));
+    urgal::Reader::open_virtual = GodotReader::open_file;
 
     fn_sn_new = reinterpret_cast<GDExtensionInterfaceStringNameNewWithUtf8Chars>(g_get_proc("string_name_new_with_utf8_chars"));
     fn_str_new = reinterpret_cast<GDExtensionInterfaceStringNewWithUtf8Chars>(g_get_proc("string_new_with_utf8_chars"));

@@ -20,9 +20,18 @@ add_library(urgal_native SHARED
     src/urgal_gdext.cpp
 )
 target_include_directories(urgal_native PRIVATE include codecs/kogado_hy codecs/entis_gls codecs/mpeg1)
-set_target_properties(urgal_native PROPERTIES
-    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/bin/linux"
-)
+if(ANDROID)
+    if(NOT ANDROID_ABI STREQUAL "arm64-v8a")
+        message(FATAL_ERROR "Only the arm64-v8a bridge is supported")
+    endif()
+    set_target_properties(urgal_native PROPERTIES
+        CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/bin/android/${ANDROID_ABI}")
+    target_link_options(urgal_native PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,-z,max-page-size=16384")
+else()
+    set_target_properties(urgal_native PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/bin/linux")
+endif()
 
 add_executable(test_hy_codec
     codecs/kogado_hy/hy_codec.cpp

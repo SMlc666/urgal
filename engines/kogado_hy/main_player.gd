@@ -244,20 +244,38 @@ func boot_game(sr_dir: String) -> Error:
 	musicu_renderer.set_musicu_form(engine.get_dfm_form("TMusicUnit"))
 	audio_mgr.configure(engine.codec, vfs, engine.profile)
 	if not config_state.load_from_sandbox(saves):
-		config_state.load_from_sr_ini(sr_dir + "/SR.ini")
+		config_state.load_from_sr_ini(UrgalResourcePath.child(sr_dir, "SR.ini"))
 	system_data.load_from_sandbox(engine.codec, saves)
-	has_opening_mpg = FileAccess.file_exists(sr_dir + "/SROP.mpg")
+	has_opening_mpg = FileAccess.file_exists(UrgalResourcePath.child(sr_dir, "SROP.mpg"))
 	apply_config()
 	_connect_vm_signals()
 	enter_title()
 	return OK
 
 
-func is_title_boot_ready() -> bool:
+func is_title_boot_ready(require_touch := false) -> bool:
 	# Host readiness comes from the actual shared title presentation, not a
 	# second art decode or a filename tied to the legacy fallback form.
 	return app_state == AppState.TITLE and _title_presented and engine.is_booted \
-		and engine.vm != null and not engine.vm.functions.is_empty() and not engine.vm.code.is_empty()
+		and engine.vm != null and not engine.vm.functions.is_empty() and not engine.vm.code.is_empty() \
+		and (not require_touch or _touch_entry_ready())
+
+
+func title_opens_selector() -> bool:
+	return engine.profile == null or engine.profile.should_show_title_side_selector(system_data.sys_global_flags)
+
+
+func _touch_entry_ready() -> bool:
+	if engine.profile == null or not surface_renderer.has_touch_title_action("start"):
+		return false
+	var selector := title_opens_selector()
+	for action in (["dacapo", "alfine"] if selector else ["dacapo"]):
+		if selector and not surface_renderer.has_touch_title_action(action, "side", action == "dacapo"):
+			return false
+		if not engine.profile.is_side_unlocked(action, system_data.sys_global_flags) \
+				or not engine.can_enter_scene(engine.profile.get_side_entry_scene(action)):
+			return false
+	return true
 
 
 func apply_config() -> void:
@@ -356,7 +374,7 @@ func start_opening() -> void:
 	opening_audio_samples_pushed = 0
 	opening_simd_target = ""
 	app_state = AppState.OPENING
-	var mpg_path := engine.game_dir + "/SROP.mpg"
+	var mpg_path := UrgalResourcePath.child(engine.game_dir, "SROP.mpg")
 	if has_opening_mpg and FileAccess.file_exists(mpg_path) and ClassDB.class_exists(&"UrgalMpeg1Decoder"):
 		var dec: Object = ClassDB.instantiate(&"UrgalMpeg1Decoder")
 		if dec != null and int(dec.call("open_file", mpg_path)) == 1:
@@ -390,7 +408,7 @@ func start_ending(p_ending_id: int = 0, bgm_track: int = -1) -> void:
 	ending_elapsed = 0.0
 	extra_ui_renderer.ending_timeline.reset(ending_id)
 	app_state = AppState.ENDING
-	var bgm_path := engine.game_dir + ("/BGM/Track%02d.bgm" % bgm_track)
+	var bgm_path := UrgalResourcePath.child(engine.game_dir, "BGM/Track%02d.bgm" % bgm_track)
 	if bgm_track > 0 and FileAccess.file_exists(bgm_path):
 		audio_mgr.play_bgm_file_async(bgm_path, false)
 		var dur := audio_mgr.get_bgm_duration_sec()
@@ -1468,7 +1486,7 @@ static func _audio_position_arg(args: Array, index: int) -> Vector2i:
 func _bgm_path(id: int) -> String:
 	if engine.profile != null:
 		return engine.profile.resolve_bgm_file_path(engine.game_dir, id)
-	return engine.game_dir.path_join("BGM/Track%02d.bgm" % id)
+	return UrgalResourcePath.child(engine.game_dir, "BGM/Track%02d.bgm" % id)
 
 
 func _restore_slot_audio() -> void:

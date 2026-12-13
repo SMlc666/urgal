@@ -6,34 +6,41 @@ extends RefCounted
 ## TextServer glyph atlas (with 1px original drop shadow and 520px word-wrap) —
 ## ZERO Godot Label/RichTextLabel widgets, works identically in headless & GPU modes.
 
-var _font: SystemFont = null
-var _font_rid: RID = RID()
+const GameFonts := preload("res://addons/urgal_core/text/game_fonts.gd")
+var _faces: Array[Font] = [] # Keep every face alive while its TextServer RIDs are in use.
+var _rids: Array[RID] = []
 var _font_size: int = 20
-var _glyph_cache: Dictionary = {} # int(codepoint) -> Dictionary{img: Image, off: Vector2i, adv: int}
-var _tex_cache: Dictionary = {}   # int(tex_idx) -> Image
+var _glyph_cache: Dictionary = {}
+var _metrics := RID()
+var missing: Dictionary = {}
 
 
-func _init(font_size: int = 20) -> void:
+func _init(font_size: int = 20, explicit_faces: Variant = null, reference_face: Font = null) -> void:
 	_font_size = maxi(8, font_size)
-	_font = SystemFont.new()
-	_font.font_names = PackedStringArray([
-		"MS Gothic",
-		"ＭＳ ゴシック",
-		"Noto Sans CJK JP",
-		"Noto Sans JP",
-		"IPAGothic",
-		"Droid Sans Fallback",
-		"DejaVu Sans",
-		"Liberation Sans",
-	])
-	_font.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
-	var rids := _font.get_rids()
-	if not rids.is_empty():
-		_font_rid = rids[0]
+	if explicit_faces != null:
+		_faces.assign(explicit_faces)
+	else:
+		if OS.has_feature("android"):
+			reference_face = GameFonts.bundled()
+			_faces = GameFonts.stack(GameFonts.selected())
+		var system := SystemFont.new()
+		system.font_names = PackedStringArray([
+			"MS Gothic", "ＭＳ ゴシック", "Noto Sans CJK JP", "Noto Sans JP",
+			"IPAGothic", "Droid Sans Fallback", "DejaVu Sans", "Liberation Sans",
+		])
+		system.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
+		_faces.append(system)
+	for face in _faces:
+		for rid in face.get_rids():
+			if rid.is_valid() and not _rids.has(rid):
+				_rids.append(rid)
+	# The user may change ink, not the reference advances or line breaks.
+	if reference_face != null and _faces.has(reference_face) and not reference_face.get_rids().is_empty():
+		_metrics = reference_face.get_rids()[0]
 
 
 func is_ready() -> bool:
-	return _font_rid.is_valid()
+	return not _rids.is_empty()
 
 
 func draw_text_wrapped(
@@ -90,6 +97,14 @@ func _draw_text(dst: UrgalSurface, text: String, rect: Rect2i, color: Color, sha
 			var off: Vector2i = g["off"]
 			var gx := cx + off.x
 			var gy := cy + off.y
+			if _metrics.is_valid() and g.has("ink"):
+				# The 20 px JP face places U+FFE3 one row above the
+				# original baseline. Keep ink within its own 23/24 px
+				# line without moving the baseline, cursor or next line.
+				var ink: Rect2i = g.ink
+				var top := cy - (_font_size - 3)
+				if ink.size.y <= line_height:
+					gy = clampi(gy, top - ink.position.y, top + line_height - ink.end.y)
 			if shadow_color.a > 0.01:
 				_blit_glyph_tinted(dst.image, g_img, gx + 1, gy + 1, shadow_color, rect)
 			_blit_glyph_tinted(dst.image, g_img, gx, gy, color, rect)
@@ -102,29 +117,66 @@ func _draw_text(dst: UrgalSurface, text: String, rect: Rect2i, color: Color, sha
 func _get_glyph(codepoint: int) -> Dictionary:
 	if _glyph_cache.has(codepoint):
 		return _glyph_cache[codepoint]
-
-	var fallback_adv := _font_size if codepoint >= 0x80 else int(_font_size / 2)
-	var rec := {"img": null, "off": Vector2i.ZERO, "adv": fallback_adv}
-	if not _font_rid.is_valid():
-		_glyph_cache[codepoint] = rec
-		return rec
-
 	var ts := TextServerManager.get_primary_interface()
 	var size_key := Vector2i(_font_size, 0)
-	var glyph_idx := ts.font_get_glyph_index(_font_rid, _font_size, codepoint, 0)
-	if glyph_idx == 0:
-		# Try fallback RIDs from SystemFont if primary doesn't have CJK glyph
-		for rid in _font.get_rids():
-			var gi := ts.font_get_glyph_index(rid, _font_size, codepoint, 0)
-			if gi != 0:
-				return _extract_glyph_from_rid(ts, rid, size_key, gi, codepoint, fallback_adv)
+	var advance := _font_size if codepoint >= 0x80 else int(_font_size / 2)
+	if _metrics.is_valid():
+		var reference := ts.font_get_glyph_index(_metrics, _font_size, codepoint, 0)
+		if reference != 0:
+			advance = maxi(1, roundi(ts.font_get_glyph_advance(_metrics, _font_size, reference).x))
+	var blank := codepoint <= 0x20 or codepoint in [0xa0, 0x3000, 0x200b, 0xfeff]
+	var transient := false
+	for rid in _rids:
+		var index := ts.font_get_glyph_index(rid, _font_size, codepoint, 0)
+		if index == 0:
+			continue
+		var glyph := _extract_glyph_from_rid(ts, rid, size_key, index, advance)
+		if _metrics.is_valid():
+			glyph.adv = advance
+		if blank or glyph.img != null and _has_ink(glyph.img):
+			if _metrics.is_valid() and not blank:
+				glyph.ink = glyph.img.get_used_rect()
+			missing.erase(codepoint)
+			_glyph_cache[codepoint] = glyph
+			return glyph
+		transient = true
+	var rec := {"img": null, "off": Vector2i.ZERO, "adv": advance}
+	if codepoint == 0x2252:
+		# The one non-private CP932 symbol absent from the pinned face:
+		# approximately equal to (≒), two bars and opposing dots.
+		var width := maxi(6, advance - 4)
+		var height := maxi(6, _font_size - 6)
+		var symbol := Image.create(width, height, false, Image.FORMAT_RGBA8)
+		symbol.fill(Color.TRANSPARENT)
+		for y in [height / 3, 2 * height / 3]:
+			symbol.fill_rect(Rect2i(0, y, width, 1), Color.WHITE)
+		symbol.fill_rect(Rect2i(1, 0, 2, 2), Color.WHITE)
+		symbol.fill_rect(Rect2i(width - 3, height - 2, 2, 2), Color.WHITE)
+		rec.img = symbol
+		rec.off = Vector2i(2, -height)
+	elif not blank:
+		# Exhausted coverage: distinguish a missing glyph from authored whitespace.
+		missing[codepoint] = true
+		var box := Image.create(maxi(4, advance - 2), _font_size - 4, false, Image.FORMAT_RGBA8)
+		box.fill(Color.WHITE)
+		box.fill_rect(Rect2i(1, 1, box.get_width() - 2, box.get_height() - 2), Color.TRANSPARENT)
+		rec.img = box
+		rec.off = Vector2i(1, -box.get_height())
+	if not transient:
 		_glyph_cache[codepoint] = rec
-		return rec
-
-	return _extract_glyph_from_rid(ts, _font_rid, size_key, glyph_idx, codepoint, fallback_adv)
+	return rec
 
 
-func _extract_glyph_from_rid(ts: TextServer, rid: RID, size_key: Vector2i, glyph_idx: int, codepoint: int, fallback_adv: int) -> Dictionary:
+static func _has_ink(image: Image) -> bool:
+	if image.get_format() in [Image.FORMAT_RGBA8, Image.FORMAT_LA8]:
+		return image.get_used_rect().has_area()
+	for value in image.get_data():
+		if value > 2:
+			return true
+	return false
+
+
+func _extract_glyph_from_rid(ts: TextServer, rid: RID, size_key: Vector2i, glyph_idx: int, fallback_adv: int) -> Dictionary:
 	var adv_vec := ts.font_get_glyph_advance(rid, _font_size, glyph_idx)
 	var adv := maxi(1, int(round(adv_vec.x))) if adv_vec.x > 0.5 else fallback_adv
 	var rec := {"img": null, "off": Vector2i.ZERO, "adv": adv}
@@ -142,7 +194,6 @@ func _extract_glyph_from_rid(ts: TextServer, rid: RID, size_key: Vector2i, glyph
 			var sub := atlas.get_region(Rect2i(rx, ry, rw, rh))
 			rec["img"] = sub
 			rec["off"] = Vector2i(int(round(off.x)), int(round(off.y)))
-	_glyph_cache[codepoint] = rec
 	return rec
 
 
