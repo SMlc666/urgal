@@ -35,6 +35,7 @@ var _forms := preload("res://engines/kogado_hy/hy_form_input.gd").new(self, _act
 var app_state: int = AppState.TITLE:
 	set(value):
 		if app_state != value:
+			_avg_modal_base = null
 			_forms.leave_screen()
 		app_state = value
 var title_modal: String = "": # "", "side", "exit"
@@ -67,12 +68,20 @@ var avg_selected_choice: int = 0
 var avg_visible_chars: float = 0.0
 var avg_anim_accum: float = 0.0
 var avg_anim_tick: int = 0
+# Native AVG dispatch (436944) advances the place animation at 30 Hz.
+const PLACE_TICKS_PER_SEC := 30.0
+var _place_tick_fraction := 0.0
 var avg_place_tick := -1
 var avg_auto_accum: float = 0.0
 var avg_skip_accum: float = 0.0
 var avg_current_script: String = "scr0001"
 var avg_dirty: bool = true
-var avg_menu_open: bool = false
+var _avg_modal_base: Image
+var avg_menu_open: bool = false:
+	set(value):
+		if value != avg_menu_open:
+			_avg_modal_base = null
+		avg_menu_open = value
 var avg_rain_time: float = 0.0
 var avg_transition_duration: float = 0.35
 var avg_transition_elapsed: float = 0.35
@@ -380,6 +389,7 @@ func _start_scene(scene_or_script: String, recovered_history: PackedStringArray)
 	audio_mgr.play_rain_pair(engine.vm.rain_audio_id) # reset_execution cleared the previous scene
 	_apply_vm_channel_gains()
 	avg_current_script = String(loaded.get("script_file", target))
+	_place_tick_fraction = 0.0
 	avg_place_tick = -1
 	app_state = AppState.AVG
 	avg_mes_visible = true
@@ -785,10 +795,15 @@ func _process(delta: float) -> void:
 		avg_dirty = true
 
 	if avg_place_tick >= 0:
-		avg_place_tick += 1
+		var old_tick := avg_place_tick
+		_place_tick_fraction += delta * PLACE_TICKS_PER_SEC
+		var ticks := floori(_place_tick_fraction + 0.000001)
+		_place_tick_fraction -= ticks
+		avg_place_tick += ticks
 		if config_state.place_show == 0 or avg_place_tick >= HySurfaceRenderer.PLACE_HIDE_TICK:
 			avg_place_tick = -1
-		if avg_place_tick <= 8 or avg_place_tick > 70:
+			_place_tick_fraction = 0.0
+		if old_tick != avg_place_tick and (old_tick < 8 or avg_place_tick > 70 or avg_place_tick < 0):
 			avg_dirty = true
 
 	if engine.vm.visibility_yield:
@@ -939,13 +954,25 @@ func build_avg_render_state() -> Dictionary:
 	}
 
 
+# MenuWin and Backlog pause AVG. Keep one unshaded frame for that modal
+# lifetime only, so neither the novel film nor the dim layer accumulates.
+# Publish only after the overlay has been composed.
+func _paint_modal_backdrop() -> void:
+	if _avg_modal_base == null:
+		if surface_renderer.render_avg_frame(build_avg_render_state(), false):
+			_avg_modal_base = framebuffer.surface.image.duplicate()
+	else:
+		framebuffer.surface.image.blit_rect(_avg_modal_base, Rect2i(Vector2i.ZERO, _avg_modal_base.get_size()), Vector2i.ZERO)
+
 func _render_current_state() -> void:
 	if app_state == AppState.TITLE:
 		surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
 	elif app_state == AppState.AVG:
-		surface_renderer.render_avg_frame(build_avg_render_state())
 		if avg_menu_open:
+			_paint_modal_backdrop()
 			system_ui_renderer.render_menu_win()
+		else:
+			surface_renderer.render_avg_frame(build_avg_render_state())
 		avg_dirty = false
 	elif app_state == AppState.MUSICU and engine.musicu != null:
 		musicu_renderer.render_musicu_frame(engine.musicu, musicu_anim_tick)
@@ -954,7 +981,7 @@ func _render_current_state() -> void:
 	elif app_state == AppState.CONFIG_MENU:
 		system_ui_renderer.render_config(config_state, cfg_hovered_id)
 	elif app_state == AppState.BACKLOG:
-		surface_renderer.render_avg_frame(build_avg_render_state())
+		_paint_modal_backdrop()
 		system_ui_renderer.render_backlog(engine.vm.dialogue_log if engine.vm != null else [],
 			backlog_scroll, BACKLOG_ROWS, engine.vm.native_history if engine.vm != null else PackedStringArray())
 	elif app_state in [AppState.MAP_SELECT, AppState.MAP_EXIT]:
@@ -995,6 +1022,7 @@ func _on_vm_choice(_choices: PackedStringArray) -> void:
 func _on_vm_stage(cmd: String, args: Array) -> void:
 	if cmd == "PLACE_LABEL":
 		# 00436f58/00433720: only start when enabled and art exists.
+		_place_tick_fraction = 0.0
 		avg_place_tick = 0 if config_state.place_show != 0 and vfs.exists(HySurfaceRenderer.place_path(args[0])) else -1
 	elif cmd == "CHARA_COMMIT" and args.size() >= 2:
 		_last_committed_stage_state["chars"] = args[1].duplicate()
@@ -1535,6 +1563,7 @@ func load_slot(slot_idx: int) -> bool:
 	_connect_vm_signals()
 	avg_current_script = script_name
 	var tick: Variant = state.get("place_tick", -1)
+	_place_tick_fraction = 0.0
 	avg_place_tick = tick if tick is int and tick >= 0 and tick < HySurfaceRenderer.PLACE_HIDE_TICK and config_state.place_show != 0 else -1
 	app_state = AppState.AVG
 	avg_mes_visible = true
