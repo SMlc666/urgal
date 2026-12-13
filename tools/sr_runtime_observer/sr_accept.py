@@ -180,6 +180,26 @@ def startup_modal(env):
     return None
 
 
+SR_FULLSCREEN = re.compile(rb'^\s*(0x[0-9a-f]+)\s+[^\n]*?\s*:\s*\("sr\.exe"\s+"sr\.exe"\)\s+640x480\+0\+0\s+\+0\+0\s*$', re.I|re.M)
+
+def fullscreen_candidate(tree):
+    """Wine can report X PointerRoot (1) though the original owns Win32 focus."""
+    hits=SR_FULLSCREEN.findall(tree)
+    return int(hits[0],16) if len(hits)==1 else None
+
+def fullscreen_window(env):
+    try:
+        def query(*args):
+            p=sp.run(["xwininfo",*args],env=dict(env,LC_ALL="C"),capture_output=True,timeout=1)
+            return p.stdout[:65536] if p.returncode==0 else b""
+        candidate=fullscreen_candidate(query("-root","-tree"))
+        if candidate and b"Map State: IsViewable" in query("-id",hex(candidate),"-stats"):
+            return candidate
+    except (OSError,sp.TimeoutExpired):
+        pass
+    return None
+
+
 def wine_event(line):
     """A peek is queue evidence only. A mask or posted message is not delivery."""
     m = re.search(rb":trace:msg:(\w+).*?\b(WM_LBUTTONDOWN|WM_LBUTTONUP)\b.*?\bhwnd\s*[=:]?\s*(0x[0-9a-fA-F]+)", line)
@@ -487,9 +507,13 @@ def run_live(args):
                         return r.stdout[:4096].decode("ascii", "ignore").strip() if r.returncode == 0 else None
                     except sp.TimeoutExpired:
                         return None
-                def capture(xid):
-                    if xdo("getwindowfocus", "-f") != str(xid):
+                def capture(xid, fullscreen=False):
+                    if not fullscreen and xdo("getwindowfocus", "-f") != str(xid):
                         return None
+                    if fullscreen:
+                        image = grab16(env["DISPLAY"], 0, 0, 640, 480)
+                        state, digest = classify(image)
+                        return (state,digest,0,0,640,480,title_regions(image) if state in ("neutral","hover") and digest not in (NEUTRAL,HOVER) else [])
                     g = xdo("getwindowgeometry", "--shell", xid)
                     if not g:
                         return None
@@ -583,12 +607,24 @@ def run_live(args):
                     focus = xdo("getwindowfocus", "-f")
                     if not focus or not focus.isdigit():
                         continue
-                    xid = int(focus)
-                    snap = capture(xid)
+                    fullscreen = focus == "1" and (sw,sh,depth)==(640,480,16)
+                    xid = fullscreen_window(env) if fullscreen else int(focus)
+                    if xid is None:
+                        continue
+                    snap = capture(xid, fullscreen)
                     if not snap:
                         continue
                     state, digest, x, y, w, h = snap[:6]
                     regions = snap[6] if len(snap) > 6 else []
+                    if fullscreen and args.pointer and stage in ("discover","hover"):
+                        # For a real gesture, require second-source Win32 ownership in
+                        # addition to the single viewable game client and X pixels.
+                        if not args.observer or not any(r["event"]=="window_frame" and r.get("focused")
+                                and r.get("foreground") and r.get("visible") and r.get("width")==640
+                                and r.get("height")==480 and r.get("x")==0 and r.get("y")==0
+                                and time.monotonic_ns()-r["host_ns"]<1_000_000_000
+                                for r in reversed(rows)):
+                            continue
                     if (xid, state, w, h) not in seen:
                         seen.add((xid, state, w, h))
                         emit("x_window", xid=xid, state=state, width=w, height=h, frame_hash=digest)
@@ -604,7 +640,7 @@ def run_live(args):
                             continue
                         target = xid
                         if matches == 2:
-                            emit("verified_title", xid=xid, width=w, height=h, state=state, matches=matches, focused=True, frame_hash=digest, regions=regions)
+                            emit("verified_title", xid=xid, width=w, height=h, state=state, matches=matches, focused=True, frame_hash=digest, regions=regions, ownership="verified_fullscreen" if fullscreen else "x_focus")
                         if args.observer and not any(row["event"] == "window_frame" and row.get("focused") and
                             row.get("visible") and row["width"] == 640 and row["height"] == 480 and
                             row.get("frame_hash") == digest and time.monotonic_ns() - row["host_ns"] < 1_000_000_000 and
@@ -618,7 +654,9 @@ def run_live(args):
                         stage = "hover"
                     elif stage == "hover" and xid == target and state == "hover" and (x, y) == prior[1:3]:
                         emit("verified_hover", xid=xid, focused=True, state=state, frame_hash=digest)
-                        if xdo("getwindowfocus", "-f") != str(target) or xdo("mousedown", 1) is None:
+                        focus_now = xdo("getwindowfocus", "-f")
+                        same = (focus_now=="1" and fullscreen_window(env)==target) if fullscreen else focus_now==str(target)
+                        if not same or xdo("mousedown", 1) is None:
                             raise ValueError("press_failed")
                         emit("gesture_down", xid=target)
                         stage, held_until = "held", time.monotonic() + .35

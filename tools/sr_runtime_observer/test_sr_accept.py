@@ -49,6 +49,14 @@ def vm():
 
 
 class RunnerTests(unittest.TestCase):
+    def test_fullscreen_candidate(self):
+        from sr_accept import fullscreen_candidate
+        line=b' 0xa00005 "Game": ("sr.exe" "sr.exe")  640x480+0+0  +0+0\n'
+        self.assertEqual(fullscreen_candidate(line),0xa00005)
+        self.assertIsNone(fullscreen_candidate(line*2))
+        self.assertIsNone(fullscreen_candidate(line.replace(b"+0+0",b"+363+105")))
+        self.assertIsNone(fullscreen_candidate(line.replace(b"sr.exe",b"other.exe")))
+
     def test_mix_summary(self):
         import struct
         from pcm_summary import MixerSummary, BLOCK_BYTES
