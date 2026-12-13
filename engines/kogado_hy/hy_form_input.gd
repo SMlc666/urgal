@@ -160,6 +160,7 @@ func _route_ctrl_skip(event: InputEventKey) -> bool:
 			_ctrl_skip_keys.erase(KEY_LOCATION_UNSPECIFIED)
 	elif not event.echo and _focused and player.app_state == AppState.AVG \
 			and player.engine.vm != null and not player._menu_owns_input() \
+			and not player.manual_mes_owns_input() \
 			and (not player.is_inside_tree() or player.is_visible_in_tree()):
 		_ctrl_skip_keys[side] = true
 	if was_held != ctrl_skip_held() and not player.avg_skip_mode:
@@ -240,6 +241,10 @@ func _route_button(mb: InputEventMouseButton) -> void:
 
 
 func _avg_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
+	if player.manual_mes_owns_input():
+		if mb.pressed:
+			handle_logical_click(pos, mb.button_index)
+		return
 	var renderer := player.surface_renderer
 	if mb.button_index != MOUSE_BUTTON_LEFT or not player.avg_mes_visible:
 		if mb.pressed and mb.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_WHEEL_UP]:
@@ -626,7 +631,7 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 			player.surface_renderer.render_title_screen(player.title_hovered, player.title_pressed, player.title_modal)
 		_move_title_cursor(logical_pos)
 	elif player.app_state == AppState.AVG:
-		if player.surface_renderer.avg_has_capture():
+		if player.manual_mes_owns_input() or player.surface_renderer.avg_has_capture():
 			return
 		var st := player.build_avg_render_state()
 		var hit := player.surface_renderer.hit_test_avg(logical_pos, st)
@@ -739,6 +744,17 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 		return commands.title(hit)
 
 	elif player.app_state == AppState.AVG:
+		if player.manual_mes_owns_input():
+			if not player.manual_mes_is_hidden() or not Rect2i(0, 0, 640, 480).has_point(logical_pos):
+				return ""
+			if button == MOUSE_BUTTON_RIGHT:
+				# 4377A8: the settled hidden owner can stack MenuWin. The
+				# menu consumes input until its own cancel/close completes.
+				commands.open_menu_win()
+				return "menu_open"
+			if button == MOUSE_BUTTON_LEFT:
+				return "restore_mes" if player.request_manual_mes(true) else ""
+			return ""
 		if button == MOUSE_BUTTON_WHEEL_UP:
 			return "open_backlog" if commands.avg_command("backlog") else ""
 		if button == MOUSE_BUTTON_RIGHT:
@@ -897,6 +913,13 @@ func _handle_key(keycode: int) -> void:
 			player.title_modal = ""
 			player.surface_renderer.render_title_screen(player.title_hovered, "", player.title_modal)
 	elif player.app_state == AppState.AVG:
+		if player.manual_mes_owns_input():
+			if player.manual_mes_is_hidden():
+				if keycode == KEY_ESCAPE: # 435127 -> 4372EC
+					commands.open_menu_win()
+				elif keycode in [KEY_ENTER, KEY_SPACE, KEY_Z, KEY_H]:
+					player.request_manual_mes(true)
+			return
 		match keycode:
 			KEY_ENTER, KEY_SPACE, KEY_Z:
 				player.advance_or_confirm()
@@ -913,8 +936,11 @@ func _handle_key(keycode: int) -> void:
 			KEY_A:
 				commands.avg_command("auto")
 			KEY_H:
-				player.avg_mes_visible = not player.avg_mes_visible
-				player._render_current_state()
+				if not player.request_manual_mes(false):
+					# The existing host shortcut outside native manual MesWin
+					# keeps its legacy behavior; this is not a Novel fade.
+					player.avg_mes_visible = not player.avg_mes_visible
+					player._render_current_state()
 			KEY_ESCAPE:
 				commands.open_menu_win()
 	elif player.app_state == AppState.SAVE_MENU or player.app_state == AppState.LOAD_MENU or player.app_state == AppState.CONFIG_MENU:
