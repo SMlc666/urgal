@@ -53,6 +53,7 @@ func _run() -> void:
 	_case("ready choice is not a timed pause", {
 		"waiting_choice": true, "active_choices": PackedStringArray(["A", "B"]),
 	}, READY_CHOICE)
+	_case("hosted stage transition", {"waiting_stage": true}, ["title", "exit"])
 	_case("script timer is not a click wait", {"wait_timer_ms": 500}, TRANSIENT_PAUSE)
 	_case("text reveal is not a click wait", {"revealing_text": true, "message_buffer": "Line"}, TRANSIENT_PAUSE)
 	_case("visibility dispatcher yield", {"visibility_yield": true}, TRANSIENT_PAUSE)

@@ -50,6 +50,58 @@ func _initialize() -> void:
 		check(vm.pc == 8 and vm.wait_timer_ms == 1, route + ": wait is not a click")
 		p._process(0.001)
 		check(vm.pc == 10 and vm.waiting_click, route + ": resume at expiry")
+	p.engine.profile = SrTitleProfile.new()
+	# A stage fade owns the controller before the script can even issue
+	# its next timer. Exercise different refresh rates and a modal pause.
+	for row in [[1, 32], [2, 16], [3, 32]]:
+		for fps in [30, 60, 120]:
+			vm.reset_execution()
+			vm.code = PackedByteArray([1,0,row[0],0,0,0, 0x64,0, 1,0,0xe8,3,0,0, 0x48,0, 0x49,0])
+			p._last_committed_stage_state = {"bg_id": -2, "chars": [-1, -1, -1]}
+			p._step_vm_until_pause()
+			var tag := "transition %d at %d Hz" % [row[0], fps]
+			check(vm.pc == 8 and vm.wait_timer_ms == 0 and not vm.step(), tag + ": stage is a barrier")
+			p.app_state = p.AppState.CONFIG_MENU
+			p._process(2.0)
+			p.app_state = p.AppState.AVG
+			check(vm.pc == 8 and p.surface_renderer.is_transition_active(), tag + ": modal suspends fade")
+			for i in range(row[1] * fps / 30 - 1):
+				p._process(1.0 / float(fps))
+			check(vm.pc == 8 and vm.wait_timer_ms == 0, tag + ": no early timer")
+			p._process(1.0 / float(fps))
+			check(vm.pc == 16 and vm.wait_timer_ms == 1000 and not p.surface_renderer.is_transition_active(),
+				tag + ": timer starts whole after fade")
+			p._process(1.0)
+			check(vm.pc == 18 and vm.waiting_click, tag + ": timer alone releases click")
+	# Held input, analysis fast-forward, and modal actions cannot dispatch
+	# through an active fade. Skip can shorten it only when unprotected.
+	for protected in [true, false]:
+		vm.reset_execution()
+		vm.dispatch_override = protected
+		p.avg_skip_mode = true
+		p._step_vm_until_pause()
+		if protected:
+			var enter := InputEventKey.new()
+			enter.keycode = KEY_ENTER
+			enter.pressed = true
+			p._input(enter)
+			enter.echo = true
+			p._input(enter)
+			p._handle_key(KEY_CTRL)
+			p._process(0.5)
+			check(vm.run_steps(1, true) == 0 and vm.pc == 8 and vm.waiting_stage and p.avg_skip_mode,
+				"protected stage ignores held skip, repeated confirmation and analysis driver")
+			p._process(1.0)
+		check(vm.pc == 16 and vm.wait_timer_ms == 1000 and not vm.waiting_stage,
+			"skip does not charge elapsed transition time to the next timer")
+	p.avg_skip_mode = false
+	p.engine.profile = HyTitleProfile.new()
+	vm.reset_execution()
+	p._last_committed_stage_state = {"bg_id": -2, "chars": [-1, -1, -1]}
+	p._step_vm_until_pause()
+	check(vm.pc == 16 and vm.wait_timer_ms == 1000 and not vm.waiting_stage,
+		"generic Hy does not inherit SR stage numbering")
+	p.surface_renderer.set_transition_progress(1.0)
 	for fps in [30, 60, 120, 144, 240]:
 		vm.reset_execution()
 		vm.code = PackedByteArray([1,0,0xe8,3,0,0, 0x48,0, 0x49,0])

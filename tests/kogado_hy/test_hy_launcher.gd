@@ -172,6 +172,7 @@ func _run() -> void:
 					"Real boot must not inherit synthetic or previous live saves")
 				_click(p.framebuffer, Vector2(p.surface_renderer.title_rect("start").get_center()))
 				_check(p.title_modal.is_empty(), "Fresh Start must bypass SideWin")
+				_check(preload("res://tests/kogado_hy/isolated_player.gd").advance_title_entry(p), "Submitted Start completes both page transitions")
 				_check(preload("res://tests/kogado_hy/isolated_player.gd").advance_a01_intro(p), "Da Capo presents the 5 s and 3 s script waits before the letter")
 				_check(p.app_state == KogadoHyMainPlayer.AppState.AVG and p.avg_current_script == "scr0001" \
 					and p.engine.vm.dialogue_log.size() == 1 and not p.engine.vm.message_buffer.is_empty(), "Expected first Da Capo dialogue")

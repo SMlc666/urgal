@@ -20,7 +20,7 @@ func title(hit: String) -> String:
 		return _activate_title_action(hit)
 	elif player.title_modal == "side":
 		if hit == "dacapo" or hit == "alfine":
-			if player.start_side(hit):
+			if player.submit_title_side(hit):
 				return "start_" + hit
 			return "locked_" + hit
 	elif player.title_modal == "exit":
@@ -325,7 +325,7 @@ func _activate_title_action(action: String) -> String:
 	match action:
 		"start":
 			if player.engine.profile != null and not player.engine.profile.should_show_title_side_selector(player.system_data.sys_global_flags):
-				return "start_dacapo" if player.start_side("dacapo") else "start_failed"
+				return "start_dacapo" if player.submit_title_side("dacapo") else "start_failed"
 			player.title_modal = "side"
 			player.title_hovered = "dacapo"
 			player.surface_renderer.render_title_screen(player.title_hovered, "", player.title_modal)
@@ -356,10 +356,12 @@ func _menu_win_runtime_disabled() -> int:
 	var disabled := HySystemUiRenderer.MenuWin.NO_RUNTIME_RESTRICTIONS
 	var vm := player.engine.vm
 	# SR.exe 004352D4 / 004371A0. Only map states that the port can identify
-	# directly: timer (2), reveal/visibility yield (5), and ready choice (8).
+	# directly: timer (2), stage fade (4), reveal/visibility yield (5), and ready choice (8).
 	# In particular, a generic renderer transition is not a native phase ID.
 	if vm != null and not vm.waiting_map:
-		if vm.wait_timer_ms > 0 or vm.revealing_text or vm.visibility_yield:
+		if vm.waiting_stage:
+			disabled |= HySystemUiRenderer.MenuWin.BLOCK_DURING_SCRIPT_PAUSE | HySystemUiRenderer.MenuWin.BLOCK_SKIP_AUTO
+		elif vm.wait_timer_ms > 0 or vm.revealing_text or vm.visibility_yield:
 			disabled |= HySystemUiRenderer.MenuWin.BLOCK_DURING_SCRIPT_PAUSE
 		elif vm.waiting_choice and not vm.active_choices.is_empty():
 			disabled |= HySystemUiRenderer.MenuWin.BLOCK_SKIP_AUTO

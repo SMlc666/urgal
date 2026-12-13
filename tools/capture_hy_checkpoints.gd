@@ -80,6 +80,11 @@ func _fresh(p: KogadoHyMainPlayer) -> bool:
 	p._input(e)
 	if not p.title_pressed.is_empty() or not p.title_modal.is_empty():
 		return false
+	if p.app_state != p.AppState.TITLE_ENTRY:
+		return false
+	p._process(32.0 / 30.0)
+	p._process(0.0)
+	p._process(32.0 / 30.0)
 	var vm := p.engine.vm
 	if p.app_state != KogadoHyMainPlayer.AppState.AVG or vm.current_scene_alias != "a01":
 		return false
@@ -87,6 +92,9 @@ func _fresh(p: KogadoHyMainPlayer) -> bool:
 	# progress-zero frame. No direct VM time writes, click or bulk reveal.
 	p.set_process(false)
 	for barrier in [[0x40, 2360, 5000, "a01-first-stage"], [0x56, 1585, 3000, "a01-letter-stage"]]:
+		if not vm.waiting_stage or vm.pc != barrier[0] - 8 or vm.wait_timer_ms != 0:
+			return false
+		p._process(32.0 / 30.0)
 		if vm.pc != barrier[0] or vm.active_bg != barrier[1] or vm.wait_timer_ms != barrier[2] or not vm.dialogue_log.is_empty():
 			return false
 		p._process(0.5)

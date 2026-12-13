@@ -201,6 +201,19 @@ func _shortcuts(p: KogadoHyMainPlayer, vm: SR01ScriptVM) -> void:
 	p.avg_skip_mode = false
 
 
+func _advance_first_script(p: KogadoHyMainPlayer) -> void:
+	var remaining := 30000
+	while remaining > 0 and p.avg_current_script == "scr0001":
+		if p.engine.vm.waiting_stage:
+			p._process(p.avg_transition_duration)
+			if p.avg_current_script != "scr0001":
+				return
+		var steps := p.engine.vm.run_steps(remaining, true)
+		if steps == 0 or not p.engine.vm.waiting_stage:
+			return
+		remaining -= steps
+
+
 # Private Script.pak; fast-forward only the first script. 0x30 must synchronously
 # install the next one via the production signal, not a test-side scene change.
 func _live_scene_change(game: String) -> void:
@@ -212,12 +225,12 @@ func _live_scene_change(game: String) -> void:
 	var observed := PackedStringArray()
 	p.engine.vm.dialogue_emitted.connect(func(sp: String, txt: String):
 		observed.append(("" if sp.is_empty() else "【%s】" % sp) + txt.replace("\n", " ")))
-	p.engine.vm.run_steps(30000, true)
+	_advance_first_script(p)
 	if not Isolation.skip_a01_movie(p):
 		_check(false, "a01 movie blocks until a single click resumes the hosted VM")
 		p.free()
 		return
-	p.engine.vm.run_steps(30000, true)
+	_advance_first_script(p)
 	_check(p.avg_current_script == "scr0002" and observed.size() == 227 and p.engine.vm.dialogue_log.is_empty(),
 		"a01 authored jump ends at the start of scr0002")
 	_check(p._backlog_count() == observed.size() and p.engine.vm.session_history == observed,
