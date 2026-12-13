@@ -1,0 +1,59 @@
+# Symphonic Rain runtime evidence kit
+
+This opt-in kit observes a privately supplied original SR.exe without modifying
+it or playing on behalf of the script VM. Keep the original, saves, any private
+screen captures and run directories outside Git. It is not part of the player
+build and ships no original resources. Each evidence channel has a different
+scope:
+
+| Channel | What it can establish | What it cannot establish |
+|---|---|---|
+| i686 Win32 observer DLL, explicitly loaded by its own host | PID, visibility, focus, client geometry, dimensions, cursor and RGB565 frame hash from an explicitly selected game window | Code running inside SR.exe, its script state, or the final audio mix |
+| Wine trace channels | Real API entry counts for drawing, surface access, sound and input, from Wine itself | API success unless a return is captured, or equivalent game behavior |
+| Game-specific paused GDB profile | Selected execution sites and numeric VM memory in the verified binary | Native payloads from another build, unobserved points, or unperturbed wall-clock timing |
+| Standalone slot decoder | Canonical SR10 snapshot fields or inner SR10 in URHY | Producer identity or a successfully restored chart |
+
+## Build and smoke
+
+On Linux with i686 MinGW GCC and Wine available, run
+`sh observer/build.sh`. The DLL is an ordinary import of `sr_observer.exe`;
+keep both beside each other in a diagnostics directory, not with the game.
+With a disposable 32-bit Wine prefix and a display,
+`wine observer/build/sr_observer.exe --self-test` must emit `dll_loaded`
+and a passing synthetic-frame hash. The smoke fixture, if built, is a separate
+synthetic window and must never be copied to the game tree.
+
+## Run original and compare
+
+Use a separate, already prepared, save-free 32-bit test prefix, not a player's
+personal prefix. The unattended runner uses a disposable clone, an isolated
+Xvfb display, bounded output, a pinned original image and a fresh output dir.
+Use `640x480x16` if the original rejects the display mode. A headless machine
+without a working audio server can also fail DirectSound initialization.
+Pass `--null-audio` to start a private PCM sink just for that run.
+For example, with Python 3, Pillow, Wine, Xvfb and xdotool:
+
+```sh
+python3 sr_accept.py run --game /private/SR --prefix /private/wine-test32 \
+    --out /private/baseline --screen 640x480x16 --null-audio --timeout 60
+python3 sr_accept.py run --game /private/SR --prefix /private/wine-test32 \
+    --out /private/observed --screen 640x480x16 --null-audio --timeout 60 \
+    --observer "$PWD/observer/build/sr_observer.exe"
+python3 sr_accept.py compare /private/baseline /private/observed
+```
+
+Optional `--mix-summary` uses `parec` on the private sink's monitor.
+It writes only 100 ms block hashes and level summaries, never raw audio.
+This is the Wine mix, not native Windows audio or direct per-channel evidence.
+
+Use optional `--pointer` only to test one guarded genuine Start gesture. It
+requires observed title and hover frames. A 640×480 candidate, a splash, a
+Windows error dialog, mouse injection success at the X11 layer, or a nonzero
+frame are not a pass on their own. The checker reports the first absent
+boundary rather than inferring click dispatch, a scenario change, or any
+kind of save from emitted timestamps.
+
+See [VM profiles and save decoder](vm/README.md) for animation updates,
+loading, rhythm handoff and save-write/reload evidence. Test with and without
+debugging before interpreting timing. The full mix and gameplay cadence require
+additional independent captures. No native kind-4 save roundtrip is claimed.
