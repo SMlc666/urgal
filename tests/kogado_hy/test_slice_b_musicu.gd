@@ -2,7 +2,7 @@ extends SceneTree
 
 ## Slice B: SR01 gameplay and TMusicUnit bindings (not native pixel equivalence).
 ## Verifies Title BtnFreePlay -> TSongSelectMenu -> BtnPlay -> SR01 235-note deterministic judgment,
-## exact 69,497 score, 0..59 groove gauge & Angel Lights, lyric sync, 640x480 pixel rendering,
+## exact 69,401 score, 0..59 groove gauge & Angel Lights, lyric sync, 640x480 pixel rendering,
 ## overdue MISS, and 0x7C AVG -> Musicu -> AVG result handback with ZERO fake Godot Control game UI.
 
 func _initialize() -> void:
@@ -74,9 +74,12 @@ func _run() -> void:
 		assert(bool(res.get("matched", false)), "Note %d key '%s' failed to match" % [i, String(n["key"])])
 		assert(int(res.get("judgment", -1)) == HyMusicuController.Judgment.GREAT, "Note %d expected GREAT" % i)
 
+		if i == 28 or i == 29:
+			assert(res.gauge == 59 and res.points == (215 if i == 28 else 311), "SR01 bonus begins after filling gauge")
+
 	assert(lyric_checked, "Never reached 19.0s lyric check")
 	var summary := player.engine.musicu.get_summary()
-	assert(int(summary["score"]) == 69497, "Expected exact SR01 score 69497, got: " + str(summary["score"]))
+	assert(int(summary["score"]) == 69401, "Expected exact SR01 score 69401, got: " + str(summary["score"]))
 	assert(int(summary["gauge"]) == 59, "Expected gauge 59, got: " + str(summary["gauge"]))
 	assert(bool(summary["angel_lights"]) == true, "Expected angel_lights true")
 	assert(int(summary["max_combo"]) == 235, "Expected max_combo 235, got: " + str(summary["max_combo"]))

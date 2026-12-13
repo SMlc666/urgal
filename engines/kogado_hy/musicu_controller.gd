@@ -6,7 +6,7 @@ extends RefCounted
 ## - Clock: 88,200 units/s (44,100 Hz * 2)
 ## - Judgment windows: Great < 0x6E5 (20.01ms), Good < 0x1B91 (80.01ms), Bad < 0x3721 (160.01ms), else Miss
 ## - Groove Gauge: 0..59 (Angel Lights & Pass threshold >= 40)
-## - Score: Great => streak=min(10,streak+1), pts = streak*20 + (111 if gauge==59 else 15);
+## - Score: Great => streak=min(10,streak+1), pts = streak*20 + (111 if already at 59 else 15);
 ##          Good  => streak=0, pts = 8;
 ##          Bad/Miss => streak=0, pts = 0; cap = 999,999,999
 
@@ -280,8 +280,9 @@ func apply_judgment(j: int) -> Dictionary:
 		combo += 1
 		if combo > max_combo:
 			max_combo = combo
-		gauge = clampi(gauge + 1, GAUGE_MIN, GAUGE_MAX)
+		# Scoring reads the gauge before this note fills it.
 		pts = streak * 20 + (111 if gauge == GAUGE_MAX else 15)
+		gauge = clampi(gauge + 1, GAUGE_MIN, GAUGE_MAX)
 	elif j == Judgment.GOOD:
 		streak = 0
 		combo += 1
