@@ -73,7 +73,7 @@ static func _decode(root: String, code: String, cached: AudioStreamWAV) -> Dicti
 	# Detached decoder only; no Node is added to the tree or shared with it.
 	var decoder := HyAudioManager.new()
 	decoder.codec = engine.codec
-	var count := decoder.preload_keysounds_from_pak(dir.path_join("Key.pak"), 64)
+	var count := decoder.preload_chart_keysounds(dir.path_join("Key.pak"), engine.musicu.notes)
 	if count == 0:
 		decoder.free()
 		return {"error": "Keysounds unavailable"}

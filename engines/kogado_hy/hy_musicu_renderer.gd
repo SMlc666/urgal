@@ -131,6 +131,9 @@ func _render_scrolling_notes(mc: HyMusicuController, sheet: Rect2i) -> void:
 			continue
 		var pos := sheet.position + Vector2i(x, HyOriginalLayout.MUSIC_NOTE_Y[tile.x])
 		var pattern := HyOriginalLayout.MUSIC_NOTE_PATTERN[tile.x]
+		# Automatic notes retain their glyph and stem direction.
+		if n.get("automatic", false):
+			pattern = 4 if pattern < 5 else 9
 		var src := Vector2i(pattern % 5, int(pattern / 5)) * NOTE_SIZE
 		_blend_clipped(dst, _notes, src, pos, NOTE_SIZE, clip)
 		if pattern < 5:

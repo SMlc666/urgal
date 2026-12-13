@@ -39,6 +39,10 @@ var is_playing: bool = false
 var is_finished: bool = false
 var current_pcm_pos: int = 0
 var duration_pcm: int = 0
+var show_lyrics := true
+var automatic_sounds: Array[String] = []
+var performance_rank := 1
+var full_auto := false
 var active_lyric: String = ""
 var last_judgment: int = -1
 var hit_lamp_timer: float = 0.0
@@ -56,6 +60,7 @@ func reset_play_state() -> void:
 	is_finished = false
 	current_pcm_pos = 0
 	active_lyric = ""
+	automatic_sounds.clear()
 	last_judgment = -1
 	hit_lamp_timer = 0.0
 	for n in notes:
@@ -105,6 +110,7 @@ func load_chart_bytes(chart_bytes: PackedByteArray, meta_bytes: PackedByteArray 
 				"pcm_pos": pcm_pos,
 				"sec": sec,
 				"keysound": kind,
+				"chart_key": arg.to_lower(),
 				"key": arg.to_lower(),
 				"judged": false,
 				"judgment": -1,
@@ -113,6 +119,26 @@ func load_chart_bytes(chart_bytes: PackedByteArray, meta_bytes: PackedByteArray 
 	lyrics = chart_lyrics
 	duration_pcm = max_pcm + AUDIO_UNITS_PER_SEC * 3
 	return not notes.is_empty()
+
+
+func project_chart(rank: int, auto_play: bool) -> void:
+	# Easy, Normal and Hard map to native modes 2, 0 and 1.
+	# The public configuration and score array are ordered Easy/Normal/Hard.
+	performance_rank = rank
+	full_auto = auto_play
+	for note in notes:
+		var tile := HyOriginalLayout.get_qwerty_tile(note.chart_key)
+		if tile.x < 0:
+			continue
+		# Normal folds native columns 8/9 to 3/4, not QWERTY
+		# positions. Render and judge the same effective key; retain source.
+		if rank != 2:
+			tile.y = 0
+			if tile.x > 7:
+				tile.x -= 5
+		note.key = HyOriginalLayout.MUSIC_QWERTY_ROWS[tile.y][tile.x]
+		# An automatic note is not eligible for manual input.
+		note.automatic = auto_play or (rank == 0 and (tile.x < 2 or tile.x > 5))
 
 
 func start_session() -> void:
@@ -148,7 +174,14 @@ func _sync_clock_state() -> Array[Dictionary]:
 	var all_judged := true
 	for n in notes:
 		if not bool(n["judged"]):
-			if current_pcm_pos - int(n["pcm_pos"]) > WIN_BAD:
+			if n.get("automatic", false) and current_pcm_pos >= int(n["pcm_pos"]):
+				# Automatic notes play their sound and grant gauge, but no manual score.
+				n.judged = true
+				n.judgment = Judgment.GREAT
+				automatic_sounds.append(n.keysound)
+				gauge = mini(GAUGE_MAX, gauge + 1)
+				max_gauge = maxi(max_gauge, gauge)
+			elif current_pcm_pos - int(n["pcm_pos"]) >= WIN_BAD:
 				n["judged"] = true
 				n["judgment"] = Judgment.MISS
 				last_judgment = Judgment.MISS
@@ -160,7 +193,7 @@ func _sync_clock_state() -> Array[Dictionary]:
 	# 2. Update active lyric line
 	active_lyric = ""
 	for ly in lyrics:
-		if int(ly["pcm_pos"]) <= current_pcm_pos:
+		if show_lyrics and int(ly["pcm_pos"]) <= current_pcm_pos:
 			active_lyric = String(ly["text"])
 		else:
 			break
@@ -178,13 +211,16 @@ func handle_key_press(key_char: String) -> Dictionary:
 	if not is_playing or is_finished:
 		return {"matched": false}
 	var target := key_char.to_lower()
+	var tile := HyOriginalLayout.get_qwerty_tile(target)
+	if tile.x >= 0:
+		target = HyOriginalLayout.MUSIC_QWERTY_ROWS[tile.y][tile.x]
 	var best_idx := -1
 	var best_abs := WIN_BAD + 1
 	var best_diff := 0
 
 	for i in range(notes.size()):
 		var n := notes[i]
-		if bool(n["judged"]):
+		if bool(n["judged"]) or n.get("automatic", false):
 			continue
 		if String(n["key"]) != target:
 			continue
