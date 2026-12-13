@@ -65,7 +65,20 @@ func _initialize() -> void:
 		p.handle_logical_click(pt)
 		p.handle_logical_click(pt)
 		check(img.get_pixelv(pt) == COLORS[2], name + " reselect resets local phase")
-	p._handle_key(KEY_CTRL)
+	var ctrl := InputEventKey.new()
+	ctrl.keycode = KEY_CTRL
+	ctrl.physical_keycode = KEY_CTRL
+	ctrl.location = KEY_LOCATION_LEFT
+	ctrl.pressed = true
+	var old_skip := p.avg_skip_mode
+	var old_selected_pixel := img.get_pixel(583, 426)
+	p._input(ctrl)
+	check(p._forms.ctrl_skip_held() and p.avg_skip_mode == old_skip
+		and img.get_pixel(583, 426) == old_selected_pixel, "Ctrl press leaves the Skip indicator untouched")
+	ctrl.pressed = false
+	p._input(ctrl)
+	check(not p._forms.ctrl_skip_held() and p.avg_skip_mode == old_skip
+		and img.get_pixel(583, 426) == old_selected_pixel, "Ctrl release leaves the Skip indicator untouched")
 	p._handle_key(KEY_A)
 	check(img.get_pixel(583, 401) == COLORS[2], "keyboard starts Auto at block 2")
 	var legacy := UrgalSurface.new(16, 68, Color.RED)
