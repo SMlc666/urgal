@@ -1,5 +1,6 @@
 """Standard hosted opening entry. No game content or private values in output."""
 import contextlib
+from enum import Enum
 import hashlib
 import json
 import os
@@ -8,11 +9,13 @@ import re
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import zipfile
+import zlib
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -32,6 +35,23 @@ import os,sys,gdown
 file_id=os.environ.pop("PRIVATE_DRIVE_FILE_ID")
 assert gdown.download(id=file_id,output=sys.argv[1],quiet=True,use_cookies=False)
 """
+
+
+class SourceStage(Enum):
+    LOCATOR_INVALID = "source_locator_invalid"
+    DOWNLOAD_UNAVAILABLE = "source_download_unavailable"
+    DOWNLOAD_TIMEOUT = "source_download_timeout"
+    ARCHIVE_UNREADABLE = "source_archive_unreadable"
+    ARCHIVE_LIMIT = "source_archive_limit"
+    PIN_MISMATCH = "source_pin_mismatch"
+    ARCHIVE_SHAPE = "source_archive_shape"
+    EXTRACT_FAILED = "source_extract_failed"
+
+
+class SourceFailure(ValueError):
+    def __init__(self, stage: SourceStage):
+        super().__init__(stage.value)
+        self.stage = stage
 
 
 def pins(path=FIXED_PINS):
@@ -61,13 +81,20 @@ def env_for(base):
 
 def fetch(file_id, out, env, python):
     if not re.fullmatch("[A-Za-z0-9_-]{20,100}", file_id):
-        raise ValueError("source")
-    p = subprocess.run([python, "-I", "-c", FETCH_CODE, str(out)], cwd=out.parent,
-                       timeout=360, env=dict(env, PRIVATE_DRIVE_FILE_ID=file_id),
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       stdin=subprocess.DEVNULL, check=False)
+        raise SourceFailure(SourceStage.LOCATOR_INVALID)
+    try:
+        p = subprocess.run([python, "-I", "-c", FETCH_CODE, str(out)], cwd=out.parent,
+                           timeout=360, env=dict(env, PRIVATE_DRIVE_FILE_ID=file_id),
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           stdin=subprocess.DEVNULL, check=False)
+    except subprocess.TimeoutExpired as err:
+        raise SourceFailure(SourceStage.DOWNLOAD_TIMEOUT) from err
+    except (OSError, subprocess.SubprocessError) as err:
+        raise SourceFailure(SourceStage.DOWNLOAD_UNAVAILABLE) from err
     if p.returncode:
-        raise RuntimeError("fetch")
+        # The nonzero exit cannot distinguish permission, network, import
+        # or local output failures. Never publish downloader output.
+        raise SourceFailure(SourceStage.DOWNLOAD_UNAVAILABLE)
 
 
 def member(info):
@@ -86,46 +113,58 @@ def member(info):
 
 def unpack(archive, destination, digest, references=False):
     limit = MAX_REFS if references else MAX_ZIP
-    fd = os.open(archive, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, "rb") as fp:
-        st = os.fstat(fp.fileno())
-        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
-                or st.st_nlink != 1 or st.st_size > limit
-                or hashlib.file_digest(fp, "sha256").hexdigest() != digest):
-            raise ValueError("archive identity")
-        with zipfile.ZipFile(fp) as z:
-            rows = [(member(i), i) for i in z.infolist()]
-            if (len(rows) > (16 if references else 2000) or
-                sum(i.file_size for _, i in rows) > (MAX_REFS if references else MAX_TOTAL)
-                or len({str(p).casefold() for p, _ in rows}) != len(rows)):
-                raise ValueError("archive limits")
-            candidates = [p.parent for p, i in rows if not i.is_dir() and
-                          p.name == ("title.png" if references else "SR.exe")]
-            if len(candidates) != 1 or len(candidates[0].parts) > 1:
-                raise ValueError("archive root")
-            base = candidates[0]
-            wanted = {}
-            for p, i in rows:
-                if i.is_dir():
-                    continue
-                if not p.is_relative_to(base):
-                    if references:
+    phase = SourceStage.ARCHIVE_UNREADABLE
+    try:
+        fd = os.open(archive, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as fp:
+            st = os.fstat(fp.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_nlink != 1:
+                raise SourceFailure(SourceStage.ARCHIVE_UNREADABLE)
+            if st.st_size > limit:
+                raise SourceFailure(SourceStage.ARCHIVE_LIMIT)
+            if hashlib.file_digest(fp, "sha256").hexdigest() != digest:
+                raise SourceFailure(SourceStage.PIN_MISMATCH)
+            phase = SourceStage.ARCHIVE_SHAPE
+            with zipfile.ZipFile(fp) as z:
+                rows = [(member(i), i) for i in z.infolist()]
+                if (len(rows) > (16 if references else 2000) or
+                        sum(i.file_size for _, i in rows) > (MAX_REFS if references else MAX_TOTAL)):
+                    raise SourceFailure(SourceStage.ARCHIVE_LIMIT)
+                if len({str(p).casefold() for p, _ in rows}) != len(rows):
+                    raise SourceFailure(SourceStage.ARCHIVE_SHAPE)
+                candidates = [p.parent for p, i in rows if not i.is_dir() and
+                              p.name == ("title.png" if references else "SR.exe")]
+                if len(candidates) != 1 or len(candidates[0].parts) > 1:
+                    raise ValueError("archive root")
+                base = candidates[0]
+                wanted = {}
+                for p, i in rows:
+                    if i.is_dir():
+                        continue
+                    if not p.is_relative_to(base):
+                        if references:
+                            raise ValueError("unexpected reference")
+                        continue
+                    p = p.relative_to(base)
+                    if references and (len(p.parts) != 1 or p.name not in REFS):
                         raise ValueError("unexpected reference")
-                    continue
-                p = p.relative_to(base)
-                if references and (len(p.parts) != 1 or p.name not in REFS):
-                    raise ValueError("unexpected reference")
-                if not references and p.suffix.casefold() in {".exe", ".msi", ".bat", ".cmd", ".ps1", ".com", ".lnk"} and p != PurePosixPath("SR.exe"):
-                    continue  # never unpack installers or secondary executables
-                wanted[p] = i
-            if references and set(map(str, wanted)) != REFS:
-                raise ValueError("incomplete references")
-            destination.mkdir(mode=0o700, exist_ok=False)
-            for p, i in wanted.items():
-                out = destination.joinpath(*p.parts)
-                out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                with z.open(i) as src, out.open("xb") as dst:
-                    shutil.copyfileobj(src, dst, 1024*1024)
+                    if not references and p.suffix.casefold() in {".exe", ".msi", ".bat", ".cmd", ".ps1", ".com", ".lnk"} and p != PurePosixPath("SR.exe"):
+                        continue  # never unpack installers or secondary executables
+                    wanted[p] = i
+                if references and set(map(str, wanted)) != REFS:
+                    raise ValueError("incomplete references")
+                phase = SourceStage.EXTRACT_FAILED
+                destination.mkdir(mode=0o700, exist_ok=False)
+                for p, i in wanted.items():
+                    out = destination.joinpath(*p.parts)
+                    out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    with z.open(i) as src, out.open("xb") as dst:
+                        shutil.copyfileobj(src, dst, 1024*1024)
+    except SourceFailure:
+        raise
+    except (OSError, ValueError, RuntimeError, EOFError, zipfile.BadZipFile,
+            zipfile.LargeZipFile, struct.error, zlib.error) as err:
+        raise SourceFailure(phase) from err
 
 
 def unique_report_object(pairs):
@@ -451,6 +490,8 @@ def main():
                                    cwd=ROOT, env=env, check=False, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             status, stage = published_status(child.returncode, run/"report.json")
+    except SourceFailure as err:
+        status, stage = "NOT_RUN", err.stage.value
     except Exception:
         status, stage = "NOT_RUN", "unverified"
     print(f"ORIGINAL_PAIR={status} CURSOR={cursor if stage == 'unverified' else stage}")
