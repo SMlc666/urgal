@@ -48,9 +48,13 @@ func stage_transition(selector: int) -> HyStageTransition:
 			return HyStageTransition.new(HyStageTransition.Paint.UNSUPPORTED, 7)
 		13:
 			return HyStageTransition.new(HyStageTransition.Paint.UNSUPPORTED, 9)
-		14, 15:
-			# Dedicated StageUnit preparation, not a FadeMask.
-			return HyStageTransition.new(HyStageTransition.Paint.UNSUPPORTED, selector - 3)
+		14:
+			# Native 40F814 Water table order in the SR archive.
+			return HyStageTransition.new(HyStageTransition.Paint.WATER, 11, HyStageWater.TERMINAL, "",
+				PackedStringArray(["SR/WaterDistTbl", "SR/WaterSinTbl", "SR/WaterMultiTbl"]), true)
+		15:
+			# Dedicated Halo preparation, not a FadeMask.
+			return HyStageTransition.new(HyStageTransition.Paint.UNSUPPORTED, 12)
 		21:
 			# Authored asset known; its 0..511 kernel is not the ordinary
 			# 0..255 rule wipe. Do not substitute a second asset or kernel.

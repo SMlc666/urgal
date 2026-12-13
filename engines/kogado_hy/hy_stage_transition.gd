@@ -3,19 +3,24 @@ extends RefCounted
 ## The title profile resolves script selectors before the renderer sees them.
 ## Asset indexes and supervisor/menu selectors are separate namespaces.
 
-enum Paint { CUT, UNIFORM, RULE, UNSUPPORTED, LEGACY, MISSING_RULE }
+enum Paint { CUT, UNIFORM, RULE, UNSUPPORTED, LEGACY, MISSING_RULE, WATER, MISSING_WATER }
 
 var paint: Paint
 var kernel: int
 var ticks: int
 var mask_path: String
+var resources: PackedStringArray
+var draw_stepped: bool
 
 
-func _init(kind: Paint, native_kernel := -1, tick_count := 0, asset := "") -> void:
+func _init(kind: Paint, native_kernel := -1, tick_count := 0, asset := "",
+		resource_paths := PackedStringArray(), step_on_draw := false) -> void:
 	paint = kind
 	kernel = native_kernel
 	ticks = tick_count
 	mask_path = asset
+	resources = resource_paths
+	draw_stepped = step_on_draw
 
 
 static func legacy(selector: int) -> HyStageTransition:

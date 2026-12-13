@@ -926,11 +926,15 @@ func _process(delta: float) -> void:
 		if surface_renderer.advance_wait(engine.vm.novel_mode, delta):
 			avg_dirty = true
 
+	var draw_stage_terminal := false
 	if surface_renderer.is_transition_active():
 		avg_transition_elapsed += delta
 		if engine.vm.waiting_stage:
 			var ticks := floori(avg_transition_elapsed * 30.0 + 0.000001)
-			surface_renderer.set_transition_progress(1.0 if skipping else ticks / (30.0 * avg_transition_duration))
+			if surface_renderer.is_stage_draw_stepped():
+				draw_stage_terminal = surface_renderer.advance_stage_draw(ticks, skipping)
+			else:
+				surface_renderer.set_transition_progress(1.0 if skipping else ticks / (30.0 * avg_transition_duration))
 		else:
 			surface_renderer.set_transition_progress(avg_transition_elapsed / avg_transition_duration)
 		avg_dirty = true
@@ -953,6 +957,12 @@ func _process(delta: float) -> void:
 			_place_tick_fraction = 0.0
 		if old_tick != avg_place_tick and (old_tick < 8 or avg_place_tick > 70 or avg_place_tick < 0):
 			avg_dirty = true
+
+	if draw_stage_terminal:
+		# Publish the clean terminal stage after updating other visual
+		# clocks, but before the VM can immediately replace the stage.
+		_render_current_state()
+		return
 
 	# A timer or a budget boundary resumes exactly one bounded dispatch.
 	# Do not also spend the preceding frame's delta on newly revealed text,
@@ -1247,9 +1257,13 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 		var next_chars: Array = args[1]
 		var trans := int(args[2])
 		var variant := HySurfaceRenderer.stage_variant(next_bg, engine.vm.time_hour, engine.vm.place_id)
-		var effect := surface_renderer.stage_effect_for_presentation(
-			engine.profile.stage_transition(trans) if engine.profile != null else HyStageTransition.legacy(trans))
-		if effect.ticks > 0 and not _skip_unprotected():
+		var effect := engine.profile.stage_transition(trans) if engine.profile != null else HyStageTransition.legacy(trans)
+		var skip := _skip_unprotected()
+		# When the script already owns a skip, native Stage bypasses
+		# local-draw effects before allocating/loading their assets.
+		if not effect.draw_stepped or not skip:
+			effect = surface_renderer.stage_effect_for_presentation(effect)
+		if effect.ticks > 0 and not skip:
 			# Hold dispatch at the stage commit, before the next script operand.
 			surface_renderer.snapshot_stage_for_effect(_last_committed_stage_state, effect)
 			avg_transition_duration = effect.ticks / 30.0
