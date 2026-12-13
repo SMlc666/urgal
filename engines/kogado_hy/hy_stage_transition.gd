@@ -3,7 +3,7 @@ extends RefCounted
 ## The title profile resolves script selectors before the renderer sees them.
 ## Asset indexes and supervisor/menu selectors are separate namespaces.
 
-enum Paint { CUT, UNIFORM, RULE, UNSUPPORTED, LEGACY, MISSING_RULE, WATER, MISSING_WATER }
+enum Paint { CUT, UNIFORM, RULE, UNSUPPORTED, LEGACY, MISSING_RULE, WATER, MISSING_WATER, HALO, MISSING_HALO }
 
 const BYTE_LANES := 0x00ff00ff
 
