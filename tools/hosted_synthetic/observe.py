@@ -14,6 +14,9 @@ import sys
 from pathlib import Path
 
 PHASES = ("outgoing", "Wait0", "heartbeat", "wipe", "title")
+# The pinned official Godot editor is a debug build. Window::_update_displayed_title
+# appends this literal suffix on the native main window (not on GDScript root.title).
+GODOT_X11_TITLE = "Urgal Synthetic Godot (DEBUG)"
 OUT = (32, 80, 190)
 BLACK = (0, 0, 0)
 HEART = (250, 35, 210)
@@ -68,13 +71,24 @@ def command(argv):
     return result
 
 
+def x_title_pattern(exact_title):
+    # xdotool's name search is POSIX ERE, not a string comparison.
+    special = r".^$*+?{}[]\|()"
+    return "^" + "".join(("\\" if ch in special else "") + ch for ch in exact_title) + "$"
+
+
 def window(process, exact_title):
+    title = x_title_pattern(exact_title)
     end = time.monotonic() + 24
     while time.monotonic() < end and leader_running(process):
-        found = command(["xdotool", "search", "--onlyvisible", "--name", "^" + exact_title + "$"])
+        found = command(["xdotool", "search", "--onlyvisible", "--name", title])
         ids = found.stdout.split()
         if found.returncode == 0 and len(ids) == 1 and ids[0].isdecimal():
-            return ids[0]
+            # The search may be case-insensitive. Confirm the actual exact
+            # title before the separate ownership and raw focus gates.
+            actual = command(["xdotool", "getwindowname", ids[0]])
+            if actual.returncode == 0 and actual.stdout == exact_title + "\n":
+                return ids[0]
         if len(ids) > 1:
             raise RuntimeError("ambiguous fixture window")
         time.sleep(.09)
@@ -579,7 +593,7 @@ def sample(depth, godot, xprobe, fixture, run):
                         "--rendering-method", "gl_compatibility", "--position", "0,0",
                         "--resolution", "640x480", "--script",
                         "res://tools/hosted_synthetic/title_driver.gd"],
-                       "Urgal Synthetic Godot", xprobe, EXPECTED, 2, run, depth, "godot")
+                       GODOT_X11_TITLE, xprobe, EXPECTED, 2, run, depth, "godot")
         if divergences(native, port, 10) or divergences(omitted, port, 10) != ["wipe"]:
             raise RuntimeError("paired observations did not isolate omitted wipe")
         output.append(f"godot={port}")

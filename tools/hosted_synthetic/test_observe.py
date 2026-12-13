@@ -2,6 +2,7 @@
 import contextlib
 import io
 import os
+import re
 import select
 import signal
 import subprocess
@@ -348,6 +349,40 @@ class FixtureInputEvidenceTests(unittest.TestCase):
             self.assertEqual(sum(x.args[0] == ["xdotool", "key", "F8"] for x in send.call_args_list), 1)
             self.assertIn("depth24 role=mock checkpoint=Wait0 ingress=ready:0,down:1,phase:1,up:1", err.getvalue())
             clean.assert_called_once_with(proc)
+
+
+class FixtureTitleTests(unittest.TestCase):
+    def test_pinned_debug_title_uses_exact_escaped_parentheses(self):
+        title = obs.GODOT_X11_TITLE
+        pattern = obs.x_title_pattern(title)
+        self.assertEqual(pattern, r"^Urgal Synthetic Godot \(DEBUG\)$")
+        self.assertIsNotNone(re.fullmatch(pattern, title))
+        for other in ("Urgal Synthetic Godot", "Urgal Synthetic Godot DEBUG", title+" extra", "prefix "+title):
+            self.assertIsNone(re.fullmatch(pattern, other))
+        process = Mock()
+        with patch.object(obs, "leader_running", return_value=True), \
+                patch.object(obs, "command", side_effect=[
+                    subprocess.CompletedProcess([], 0, "123\n"),
+                    subprocess.CompletedProcess([], 0, title+"\n"),
+                ]) as run:
+            self.assertEqual(obs.window(process, title), "123")
+            self.assertEqual(run.call_args_list[0].args[0],
+                             ["xdotool", "search", "--onlyvisible", "--name", pattern])
+            self.assertEqual(run.call_args_list[1].args[0], ["xdotool", "getwindowname", "123"])
+
+    def test_no_casefold_or_ambiguous_window_can_pass(self):
+        title = obs.GODOT_X11_TITLE
+        with patch.object(obs, "leader_running", side_effect=[True, False]), \
+                patch.object(obs, "command", side_effect=[
+                    subprocess.CompletedProcess([], 0, "123\n"),
+                    subprocess.CompletedProcess([], 0, title.upper()+"\n"),
+                ]):
+            with self.assertRaisesRegex(RuntimeError, "window unavailable"):
+                obs.window(Mock(), title)
+        with patch.object(obs, "leader_running", return_value=True), \
+                patch.object(obs, "command", return_value=subprocess.CompletedProcess([], 0, "123\n456\n")):
+            with self.assertRaisesRegex(RuntimeError, "ambiguous fixture window"):
+                obs.window(Mock(), title)
 
 
 class WinePrefixReadinessTests(unittest.TestCase):
