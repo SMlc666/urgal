@@ -1,0 +1,285 @@
+"""Offline assertions for public witnesses; no X server or process launches."""
+import contextlib
+import io
+import os
+import select
+import signal
+import subprocess
+import sys
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import observe as obs
+
+
+class ComparatorTests(unittest.TestCase):
+    def test_omitted_intermediate_is_detected_despite_equal_endpoints(self):
+        self.assertEqual(obs.divergences(obs.EXPECTED, obs.EXPECTED, 0), [])
+        self.assertEqual(obs.divergences(obs.OMITTED, obs.EXPECTED, 10), ["wipe"])
+
+    def test_wrong_order_and_wrong_mixed_color_are_not_equivalent(self):
+        wrong_order = (*obs.EXPECTED[:1], obs.EXPECTED[2], obs.EXPECTED[1], *obs.EXPECTED[3:])
+        uniform_fade = (*obs.EXPECTED[:3], ((108, 62, 32),) * 4, obs.EXPECTED[4])
+        self.assertEqual(obs.divergences(wrong_order, obs.EXPECTED, 10), ["Wait0", "heartbeat"])
+        self.assertEqual(obs.divergences(uniform_fade, obs.EXPECTED, 10), ["wipe"])
+
+    def test_missing_or_malformed_samples_fail(self):
+        with self.assertRaises(ValueError):
+            obs.divergences(obs.EXPECTED[:4], obs.EXPECTED, 8)
+        self.assertFalse(obs.close(((1, 2),), ((1, 2, 3),), 8))
+        self.assertFalse(obs.close((), ((1, 2, 3),), 8))
+
+    def test_rgb565_quantization_not_a_missing_phase(self):
+        def packed(channel, steps):
+            return ((channel * steps // 255) * 255 + steps // 2) // steps
+        observed = tuple(tuple(tuple(packed(c, n) for c, n in zip(pixel, (31, 63, 31)))
+                               for pixel in phase) for phase in obs.EXPECTED)
+        self.assertEqual(obs.divergences(observed, obs.EXPECTED, 8), [])
+
+
+class ShutdownTests(unittest.TestCase):
+    def test_private_wineserver_wait_is_mandatory_even_if_stop_returns_nonzero(self):
+        prefix = Path("/synthetic/private-prefix")
+        for wait, expected in [(0, []), (1, ["private wineserver -w returned nonzero"])]:
+            with self.subTest(wait=wait), patch.object(obs.subprocess, "run", side_effect=[
+                    subprocess.CompletedProcess(["wineserver", "-k"], 1),
+                    subprocess.CompletedProcess(["wineserver", "-w"], wait),
+            ]) as run:
+                self.assertEqual(obs.wine_cleanup(prefix), expected)
+                self.assertEqual([c.args[0] for c in run.call_args_list],
+                                 [["wineserver", "-k"], ["wineserver", "-w"]])
+                self.assertTrue(all(c.kwargs["env"]["WINEPREFIX"] == str(prefix)
+                                    for c in run.call_args_list))
+
+    def test_cleanup_fault_fails_success_but_preserves_primary_fault(self):
+        auth = Path("/synthetic/private-auth")
+        process = Mock()
+        process.poll.return_value = 0
+        for primary in (None, RuntimeError("primary pixel comparison mismatch")):
+            with self.subTest(primary=primary), \
+                    patch.object(obs, "wine_cleanup", return_value=["private wait failed"]), \
+                    patch.object(obs, "wait_xvfb") as owned_wait, \
+                    patch.object(obs.os.path, "lexists", side_effect=lambda path: str(path) != str(auth)), \
+                    patch.object(obs.shutil, "rmtree") as cleanup, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                if primary is None:
+                    with self.assertRaisesRegex(RuntimeError, "private wait failed; Xvfb socket or PID lock"):
+                        obs.finish_display(None, process, 456, auth, Path("/test"))
+                else:
+                    def fail_and_clean():
+                        try:
+                            raise primary
+                        finally:
+                            obs.finish_display(primary, process, 456, auth, Path("/test"))
+                    with self.assertRaisesRegex(RuntimeError, "primary pixel comparison mismatch") as caught:
+                        fail_and_clean()
+                    self.assertIs(caught.exception, primary)
+                    self.assertIn("Additional synthetic cleanup failure: private wait failed", err.getvalue())
+                owned_wait.assert_called_once_with(process)
+                cleanup.assert_called_once_with(auth)
+
+    def test_only_the_recorded_child_receives_shutdown(self):
+        process = Mock()
+        process.poll.return_value = None
+        process.wait.side_effect = [subprocess.TimeoutExpired("Xvfb", 4), 0]
+        obs.wait_xvfb(process)
+        process.terminate.assert_called_once_with()
+        process.kill.assert_called_once_with()
+        self.assertEqual([c.kwargs["timeout"] for c in process.wait.call_args_list], [4, 3])
+
+    def test_failed_cleanup_cannot_emit_a_success_witness(self):
+        @contextlib.contextmanager
+        def bad_cleanup(*args):
+            yield
+            raise RuntimeError("failed cleanup")
+
+        with patch.object(obs, "isolated_display", bad_cleanup), \
+                patch.object(obs, "sample", return_value=["output"]), \
+                patch.object(obs.signal, "signal"), patch.object(obs.signal, "alarm") as alarm, \
+                patch.object(Path, "write_text") as write:
+            with self.assertRaisesRegex(RuntimeError, "failed cleanup"):
+                obs.main("/synthetic/output", 24, "godot", "probe", "fixture")
+            write.assert_not_called()
+            self.assertEqual([c.args for c in alarm.call_args_list], [(86,), (0,)])
+
+
+class GroupShutdownTests(unittest.TestCase):
+    def assert_ignoring_descendant_reaped(self, stop):
+        obs.enable_subreaper()
+        owner = subprocess.Popen([sys.executable, "-c", """
+import os, signal, time
+if os.fork() == 0:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    print(os.getpid(), flush=True)
+while True:
+    time.sleep(60)
+"""], start_new_session=True, stdout=subprocess.PIPE, text=True)
+        child = child_fd = None
+        try:
+            self.assertTrue(select.select([owner.stdout], [], [], 3)[0], "fixture fork was not ready")
+            child = int(owner.stdout.readline())
+            self.assertEqual(os.getpgid(child), owner.pid)
+            self.assertEqual(os.getsid(child), owner.pid)
+            child_fd = os.pidfd_open(child)
+            stop(owner)
+            self.assertEqual(owner.returncode, -signal.SIGTERM)
+            with self.assertRaises(ChildProcessError):
+                os.waitid(os.P_PID, child, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+            self.assertTrue(select.select([child_fd], [], [], 0)[0], "owned descendant remains alive")
+        finally:
+            if child_fd is not None:
+                try:
+                    signal.pidfd_send_signal(child_fd, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                select.select([child_fd], [], [], 2)
+                os.close(child_fd)
+            if owner.returncode is None:
+                # Own unreaped session, only for test cleanup on a failed assertion.
+                if os.getpgid(owner.pid) == os.getsid(owner.pid) == owner.pid:
+                    os.killpg(owner.pid, signal.SIGKILL)
+                owner.wait(timeout=2)
+            if child is not None:
+                try:
+                    os.waitpid(child, os.WNOHANG)
+                except ChildProcessError:
+                    pass
+            owner.stdout.close()
+
+    def test_term_leader_and_kill_ignoring_same_group_descendant(self):
+        self.assert_ignoring_descendant_reaped(lambda owner: obs.terminate(owner, grace=.15, hard=1.5))
+
+    def test_no_group_signal_without_fresh_owned_session(self):
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            with patch.object(obs.os, "killpg", wraps=os.killpg) as send:
+                with self.assertRaisesRegex(RuntimeError, "without its own anchored session"):
+                    obs.terminate(process)
+                send.assert_not_called()
+                self.assertTrue(obs.leader_running(process))
+        finally:
+            process.terminate()
+            process.wait(timeout=2)
+
+    def test_original_sampling_exception_survives_failed_group_cleanup(self):
+        original = RuntimeError("comparison failed")
+        def late_cleanup(_process):
+            obs.STOP.record("late watchdog")
+            raise RuntimeError("cleanup failed")
+
+        with patch.object(obs, "STOP", obs.StopRequest()), \
+                patch.object(obs.subprocess, "Popen", return_value=Mock()), \
+                patch.object(obs, "window", side_effect=original), \
+                patch.object(obs, "terminate", side_effect=late_cleanup), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            with self.assertRaisesRegex(RuntimeError, "comparison failed") as raised:
+                obs.collect(["fixture"], "synthetic", "xprobe", (), 0)
+            self.assertIs(raised.exception, original)
+            self.assertIn("Additional synthetic fixture shutdown failure: cleanup failed", err.getvalue())
+
+
+class CancellationTests(unittest.TestCase):
+    assert_ignoring_descendant_reaped = GroupShutdownTests.assert_ignoring_descendant_reaped
+    def test_both_watchdogs_defer_until_term_ignoring_group_drains(self):
+        variants = (
+            (signal.SIGALRM, obs.observe_deadline, "checkpoint budget"),
+            (signal.SIGTERM, obs.interrupted, "stopped by its watchdog"),
+        )
+        for sig, handler, reason in variants:
+            with self.subTest(signal=sig), patch.object(obs, "STOP", obs.StopRequest()):
+                previous = signal.signal(sig, handler)
+                try:
+                    def stop(owner):
+                        timer = threading.Timer(.06, signal.raise_signal, args=(sig,))
+                        timer.start()
+                        try:
+                            obs.terminate(owner, grace=.22, hard=1.5)
+                            self.assertIsNotNone(obs.STOP.error)
+                        finally:
+                            timer.join(timeout=1)
+                            timer.cancel()
+
+                    self.assert_ignoring_descendant_reaped(stop)
+                    with self.assertRaisesRegex(RuntimeError, reason):
+                        obs.STOP.checkpoint()
+                finally:
+                    signal.signal(sig, previous)
+
+    def test_last_sampling_callback_signal_enters_finally_without_success(self):
+        stop = obs.StopRequest()
+        proc = Mock()
+
+        def last_frame(*args):
+            obs.observe_deadline(signal.SIGALRM, None)
+            return obs.EXPECTED[0]
+
+        with patch.object(obs, "STOP", stop), \
+                patch.object(obs.subprocess, "Popen", return_value=proc), \
+                patch.object(obs, "window", return_value="123"), \
+                patch.object(obs, "command", return_value=subprocess.CompletedProcess([], 0, "123")), \
+                patch.object(obs, "frame", side_effect=last_frame), \
+                patch.object(obs, "terminate") as cleanup:
+            with self.assertRaisesRegex(RuntimeError, "checkpoint budget"):
+                obs.collect(["fixture"], "synthetic", "xprobe", obs.EXPECTED[:1], 0)
+            cleanup.assert_called_once_with(proc)
+
+    def test_term_during_display_finally_continues_owned_checks_and_blocks_publication(self):
+        process = Mock()
+        process.poll.return_value = 0
+        auth = Path("/synthetic/private-auth")
+        stop = obs.StopRequest()
+
+        def request(*args):
+            signal.raise_signal(signal.SIGTERM)
+            return []
+
+        @contextlib.contextmanager
+        def fake_display(*args):
+            try:
+                yield
+            finally:
+                obs.finish_display(None, process, 401, auth, Path("/synthetic/private-prefix"))
+
+        previous = signal.signal(signal.SIGTERM, obs.interrupted)
+        try:
+            with patch.object(obs, "STOP", stop), \
+                    patch.object(obs, "isolated_display", fake_display), \
+                    patch.object(obs, "sample", return_value=["safe synthetic observation"]), \
+                    patch.object(obs, "wine_cleanup", side_effect=request), \
+                    patch.object(obs, "wait_xvfb") as wait, \
+                    patch.object(obs.os.path, "lexists", return_value=False), \
+                    patch.object(obs.shutil, "rmtree") as cleanup, \
+                    patch.object(obs.signal, "alarm"), patch.object(Path, "write_text") as write:
+                with self.assertRaisesRegex(RuntimeError, "stopped by its watchdog"):
+                    obs.main("/synthetic/output", 24, "godot", "probe", "fixture")
+                wait.assert_called_once_with(process)
+                cleanup.assert_called_once_with(auth)
+                write.assert_not_called()
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+
+    def test_first_signal_wins_and_wineboot_cancels_without_waiting_full_probe(self):
+        stop = obs.StopRequest()
+        process = Mock()
+        process.returncode = None
+
+        def wait(*args, **kwargs):
+            if process.kill.called:
+                process.returncode = -signal.SIGKILL
+                return process.returncode
+            obs.observe_deadline(signal.SIGALRM, None)
+            obs.interrupted(signal.SIGTERM, None)
+            raise subprocess.TimeoutExpired("wineboot", .2)
+
+        process.wait.side_effect = wait
+        with patch.object(obs, "STOP", stop), patch.object(obs.subprocess, "Popen", return_value=process):
+            with self.assertRaisesRegex(RuntimeError, "checkpoint budget"):
+                obs.bootstrap_wine()
+            process.kill.assert_called_once_with()
+            self.assertEqual(process.wait.call_args_list[-1].kwargs["timeout"], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

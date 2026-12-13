@@ -1,0 +1,442 @@
+"""Public synthetic only: pair externally observed, explicitly clocked X11 checkpoints."""
+import contextlib
+import ctypes
+import re
+import secrets
+import shutil
+import tempfile
+import time
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+PHASES = ("outgoing", "Wait0", "heartbeat", "wipe", "title")
+OUT = (32, 80, 190)
+BLACK = (0, 0, 0)
+HEART = (250, 35, 210)
+TITLE = (180, 104, 54)
+# With a three-band mask, at p=16 only the middle band is partially mixed.
+# Rounded down per channel from alpha 77/128; neither endpoint suffices.
+EXPECTED = ((OUT,) * 4,
+            (BLACK, BLACK, BLACK, (240, 240, 240)),
+            (BLACK, BLACK, BLACK, HEART),
+            (BLACK, (108, 62, 32), TITLE, TITLE),
+            (TITLE,) * 4)
+OMITTED = EXPECTED[:3] + (EXPECTED[2],) + EXPECTED[4:]
+
+
+def close(actual, expected, tolerance):
+    return len(actual) == len(expected) and all(
+        len(a) == len(b) and all(abs(x-y) <= tolerance for x, y in zip(a, b))
+        for a, b in zip(actual, expected))
+
+
+def divergences(actual, expected, tolerance):
+    if len(actual) != len(PHASES) or len(expected) != len(PHASES):
+        raise ValueError("need exactly five phase observations")
+    return [name for a, b, name in zip(actual, expected, PHASES) if not close(a, b, tolerance)]
+
+
+
+class StopRequest:
+    """Record cancellation without asynchronous exceptions in cleanup code."""
+    def __init__(self):
+        self._requested = {}
+
+    @property
+    def error(self):
+        return self._requested.get("first")
+
+    def record(self, message):
+        self._requested.setdefault("first", RuntimeError(message))
+
+    def checkpoint(self):
+        if self.error is not None:
+            raise self.error
+
+
+STOP = StopRequest()
+
+
+def command(argv):
+    STOP.checkpoint()
+    result = subprocess.run(argv, text=True, capture_output=True, timeout=4, check=False)
+    STOP.checkpoint()
+    return result
+
+
+def window(process, exact_title):
+    end = time.monotonic() + 24
+    while time.monotonic() < end and leader_running(process):
+        found = command(["xdotool", "search", "--onlyvisible", "--name", "^" + exact_title + "$"])
+        ids = found.stdout.split()
+        if found.returncode == 0 and len(ids) == 1 and ids[0].isdecimal():
+            return ids[0]
+        if len(ids) > 1:
+            raise RuntimeError("ambiguous fixture window")
+        time.sleep(.09)
+    raise RuntimeError("fixture window unavailable")
+
+
+def frame(process, probe, xid, expected, tolerance):
+    end = time.monotonic() + 6
+    prior = None
+    while time.monotonic() < end and leader_running(process):
+        found = command([probe, xid])
+        if found.returncode == 0:
+            actual = tuple(tuple(map(int, line.split())) for line in found.stdout.splitlines())
+            if not all(0 <= x <= 255 for color in actual for x in color):
+                raise RuntimeError("out-of-range X11 channels")
+            if close(actual, expected, tolerance) and actual == prior:
+                return actual
+            prior = actual
+        time.sleep(.08)
+    raise RuntimeError(f"display observation missing: expected={expected}, last={prior}")
+
+
+def enable_subreaper():
+    # In a disposable Linux supervisor, reparent a fixture's orphans to
+    # this process rather than relying on the runner's PID 1 to reap them.
+    libc = ctypes.CDLL(None, use_errno=True)
+    prctl = libc.prctl
+    prctl.argtypes = [ctypes.c_int] + [ctypes.c_ulong] * 4
+    prctl.restype = ctypes.c_int
+    if prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
+def leader_running(process):
+    if process.returncode is not None:
+        raise RuntimeError("fixture group anchor was already reaped")
+    # Popen.poll() would reap a dead leader and release its numeric identity
+    # before the descendant group has been checked or terminated.
+    state = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    return state is None
+
+
+def owned_anchor(process):
+    running = leader_running(process)
+    if os.getpgid(process.pid) != process.pid or os.getsid(process.pid) != process.pid:
+        raise RuntimeError("refusing to signal a fixture without its own anchored session/group")
+    return running
+
+
+def owned_session_members(anchor):
+    members = []
+    for path in Path("/proc").iterdir():
+        if not path.name.isdecimal():
+            continue
+        try:
+            fields = (path / "stat").read_bytes().rsplit(b") ", 1)[1].split(maxsplit=4)
+            state, parent, group, session = fields[:4]
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        if int(session) == anchor and int(path.name) != anchor:
+            members.append((int(path.name), int(parent), int(group), state))
+    return members
+
+
+def signal_owned_group(process, how):
+    # The direct child is checked and remains unreaped. The group number
+    # cannot be reused in this interval, and outsiders cannot join its SID.
+    owned_anchor(process)
+    try:
+        os.killpg(process.pid, how)
+    except ProcessLookupError:
+        pass  # A zombie-only group can disappear; still verify below.
+
+
+def group_drained(process):
+    running = owned_anchor(process)
+    members = owned_session_members(process.pid)
+    if any(group != process.pid for _, _, group, _ in members):
+        raise RuntimeError("fixture left its owned process group; not signalling the other group")
+    if not members:
+        return not running
+    for pid, parent, _, state in members:
+        if parent == os.getpid() and state == b"Z":
+            try:
+                os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                pass   # Exited in the meantime; recheck the complete group.
+    return False
+
+
+def terminate(process, grace=4.0, hard=3.0):
+    signal_owned_group(process, signal.SIGTERM)
+    deadline = time.monotonic() + grace
+    while not group_drained(process):
+        if time.monotonic() >= deadline:
+            signal_owned_group(process, signal.SIGKILL)
+            break
+        time.sleep(.04)
+    deadline = time.monotonic() + hard
+    while not group_drained(process):
+        if time.monotonic() >= deadline:
+            raise RuntimeError("owned fixture session/group did not empty before the deadline")
+        time.sleep(.04)
+    process.wait(timeout=1)
+    # Kernel proof in addition to /proc: a raced orphan that reparented to
+    # this subreaper could be missed by a proc snapshot. Never send another
+    # group signal now that its leader's numeric identity has been released.
+    try:
+        os.waitid(os.P_PGID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError:
+        return
+    raise RuntimeError("owned fixture group still has a waitable descendant")
+
+
+def collect(args, title, probe, expected, tolerance):
+    STOP.checkpoint()
+    process = subprocess.Popen(args, start_new_session=True)
+    primary = None
+    try:
+        xid = window(process, title)
+        command(["xdotool", "mousemove", "639", "0"]).check_returncode()
+        command(["xdotool", "windowfocus", "--sync", xid]).check_returncode()
+        if command(["xdotool", "getwindowfocus"]).stdout.strip() != xid:
+            raise RuntimeError("fixture did not retain keyboard focus")
+        observed = [frame(process, probe, xid, expected[0], tolerance)]
+        for checkpoint in expected[1:]:
+            if command(["xdotool", "getwindowfocus"]).stdout.strip() != xid:
+                raise RuntimeError("fixture lost keyboard focus")
+            command(["xdotool", "key", "F8"]).check_returncode()
+            observed.append(frame(process, probe, xid, checkpoint, tolerance))
+    except BaseException as exc:
+        primary = exc
+        raise
+    finally:
+        try:
+            terminate(process)
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            if primary is None and STOP.error is None:
+                raise
+            print(f"Additional synthetic fixture shutdown failure: {exc}", file=sys.stderr)
+    STOP.checkpoint()
+    return tuple(observed)
+
+
+def interrupted(signum, frame):
+    STOP.record("synthetic observer stopped by its watchdog")
+
+
+def display_files(number):
+    return Path(f"/tmp/.X{number}-lock"), Path(f"/tmp/.X11-unix/X{number}")
+
+
+def reserve_number():
+    for _ in range(32):
+        number = 120 + secrets.randbelow(880)
+        if not any(os.path.lexists(p) for p in display_files(number)):
+            return number
+    raise RuntimeError("no unused synthetic display number")
+
+
+def wait_xvfb(process):
+    # Popen is the exact child this invocation started, not a PID parsed
+    # from a global lock file. Never kill a different user's X server.
+    if process.poll() is None:
+        process.terminate()
+    try:
+        process.wait(timeout=4)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=3)
+
+
+def wine_cleanup(prefix):
+    errors = []
+    env = dict(os.environ, WINEPREFIX=str(prefix))
+    # A server that already exited can return nonzero from -k. The mandatory
+    # completion proof is -w on this invocation's private WINEPREFIX.
+    for argv, mandatory in ((["wineserver", "-k"], False), (["wineserver", "-w"], True)):
+        try:
+            result = subprocess.run(argv, timeout=10, capture_output=True, check=False, env=env)
+            if mandatory and result.returncode != 0:
+                errors.append("private wineserver -w returned nonzero")
+        except (OSError, subprocess.TimeoutExpired):
+            errors.append("private " + " ".join(argv) + " did not finish")
+    return errors
+
+
+def finish_display(primary, process, number, auth_dir, wine_prefix):
+    errors = []
+    # Try all cleanup/verification operations regardless of earlier failures.
+    if wine_prefix is not None:
+        errors.extend(wine_cleanup(wine_prefix))
+    if process is not None:
+        try:
+            wait_xvfb(process)
+        except (OSError, subprocess.TimeoutExpired):
+            errors.append("owned Xvfb child did not exit")
+        if process.poll() is None:
+            errors.append("owned Xvfb child still running")
+    if any(os.path.lexists(p) for p in display_files(number)):
+        errors.append("Xvfb socket or PID lock remains (left untouched)")
+    try:
+        shutil.rmtree(auth_dir)
+    except OSError:
+        errors.append("private Xvfb authority directory could not be removed")
+    if os.path.lexists(auth_dir):
+        errors.append("private Xvfb authority directory remains")
+    if errors:
+        detail = "; ".join(errors)
+        if primary is None and STOP.error is None:
+            raise RuntimeError(detail)
+        print("Additional synthetic cleanup failure: " + detail, file=sys.stderr)
+
+
+def bootstrap_wine():
+    # Cancellation during the 45-second install probe cannot eat the
+    # cleanup grace. Stop only this direct child; the prefix's independent
+    # shutdown subsequently handles any Wine server started before that.
+    STOP.checkpoint()
+    argv = ["wineboot", "-u"]
+    process = subprocess.Popen(argv)
+    primary = None
+    try:
+        deadline = time.monotonic() + 45
+        while True:
+            STOP.checkpoint()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(argv, 45)
+            try:
+                rc = process.wait(timeout=min(.2, remaining))
+            except subprocess.TimeoutExpired:
+                continue
+            STOP.checkpoint()
+            if rc != 0:
+                raise subprocess.CalledProcessError(rc, argv)
+            return
+    except BaseException as exc:
+        primary = exc
+        raise
+    finally:
+        if process.returncode is None:
+            try:
+                process.kill()
+                process.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                if primary is None and STOP.error is None:
+                    raise
+                print(f"Additional synthetic Wine bootstrap cleanup failure: {exc}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def isolated_display(run, depth):
+    STOP.checkpoint()
+    number = reserve_number()
+    display = f":{number}"
+    auth_dir = Path(tempfile.mkdtemp(prefix=f"xauthority-{depth}-", dir=run))
+    process = None
+    wine_prefix = None
+    primary = None
+    try:
+        cookie, empty_cookie = auth_dir / "cookie", auth_dir / "no-cookie"
+        cookie.touch(mode=0o600, exist_ok=False)
+        empty_cookie.touch(mode=0o600, exist_ok=False)
+        # Generated credential is local, short lived, and never an argv/log value.
+        subprocess.run(["xauth", "-q", "-f", cookie, "source", "-"],
+                       input=f"add {display} MIT-MAGIC-COOKIE-1 {secrets.token_hex(16)}\n",
+                       text=True, capture_output=True, timeout=4, check=True)
+        STOP.checkpoint()
+        with (run / f"xvfb{depth}.log").open("xb") as log:
+            process = subprocess.Popen(["Xvfb", display, "-screen", "0", f"640x480x{depth}",
+                                        "-nolisten", "tcp", "-auth", cookie],
+                                       stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        prefix = run / f"wine{depth}"
+        prefix.mkdir(mode=0o700, exist_ok=False)
+        os.environ.update(DISPLAY=display, XAUTHORITY=str(cookie), WINEPREFIX=str(prefix))
+        lock, socket = display_files(number)
+        end = time.monotonic() + 10
+        while time.monotonic() < end and process.poll() is None:
+            STOP.checkpoint()
+            if lock.is_file() and socket.is_socket():
+                if lock.read_text(encoding="ascii").strip() != str(process.pid):
+                    raise RuntimeError("X display lock did not authenticate the owned child")
+                try:
+                    info = subprocess.run(["xdpyinfo"], text=True, capture_output=True, timeout=1)
+                except subprocess.TimeoutExpired:
+                    continue
+                if info.returncode == 0:
+                    if (not re.search(r"dimensions:\s+640x480 pixels", info.stdout)
+                            or not re.search(rf"depth of root window:\s+{depth} planes", info.stdout)):
+                        raise RuntimeError("Xvfb resolution or depth mismatch")
+                    break
+            time.sleep(.08)
+        else:
+            raise RuntimeError("owned authenticated Xvfb failed to become ready")
+        STOP.checkpoint()
+        unauth = subprocess.run(["xdpyinfo"], timeout=4, capture_output=True,
+                                env=dict(os.environ, XAUTHORITY=str(empty_cookie)))
+        STOP.checkpoint()
+        if unauth.returncode != 1:
+            raise RuntimeError("empty-cookie X client was not demonstrably rejected")
+        wine_prefix = prefix  # A failed wineboot can still leave a server.
+        bootstrap_wine()
+        if b"#arch=win32" not in (prefix / "system.reg").read_bytes().splitlines():
+            raise RuntimeError("Wine did not initialize the required Win32 prefix")
+        STOP.checkpoint()
+        yield
+        STOP.checkpoint()
+    except BaseException as exc:
+        primary = exc
+        raise
+    finally:
+        finish_display(primary, process, number, auth_dir, wine_prefix)
+    STOP.checkpoint()
+
+
+def observe_deadline(signum, frame):
+    STOP.record("synthetic observation exceeded its checkpoint budget")
+
+
+def main(out, depth, godot, xprobe, fixture):
+    if depth not in (16, 24):
+        raise ValueError("unsupported synthetic display depth")
+    result = Path(out)
+    with isolated_display(result.parent, depth):
+        signal.signal(signal.SIGALRM, observe_deadline)
+        signal.alarm(86)
+        try:
+            output = sample(depth, godot, xprobe, fixture)
+            STOP.checkpoint()
+        finally:
+            signal.alarm(0)
+    STOP.checkpoint()
+    result.write_text("\n".join(output) + "\n", encoding="utf-8")
+    STOP.checkpoint()
+    print(f"depth{depth}: synthetic fixtures observed; owned Wine/Xvfb/authority cleanup verified")
+
+
+def sample(depth, godot, xprobe, fixture):
+    enable_subreaper()
+    native = collect(["wine", fixture], "Urgal Synthetic Win32", xprobe, EXPECTED, 8)
+    omitted = collect(["wine", fixture, "omit-reveal"], "Urgal Synthetic Win32", xprobe, OMITTED, 8)
+    if divergences(native, EXPECTED, 8) or divergences(omitted, EXPECTED, 8) != ["wipe"]:
+        raise RuntimeError("public oracle did not independently isolate the omitted intermediate frame")
+    output = [f"depth={depth}", f"win32={native}", f"win32_omit={omitted}"]
+    if depth == 24:
+        port = collect([godot, "--display-driver", "x11", "--audio-driver", "Dummy",
+                        "--rendering-method", "gl_compatibility", "--position", "0,0",
+                        "--resolution", "640x480", "--script",
+                        "res://tools/hosted_synthetic/title_driver.gd"],
+                       "Urgal Synthetic Godot", xprobe, EXPECTED, 2)
+        if divergences(native, port, 10) or divergences(omitted, port, 10) != ["wipe"]:
+            raise RuntimeError("paired observations did not isolate omitted wipe")
+        output.append(f"godot={port}")
+    return output
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, interrupted)
+    try:
+        main(sys.argv[1], int(sys.argv[2]), *sys.argv[3:])
+        STOP.checkpoint()
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        print(f"Synthetic observation BLOCKED: {exc}", file=sys.stderr)
+        sys.exit(1)
