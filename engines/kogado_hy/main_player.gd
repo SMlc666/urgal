@@ -392,7 +392,8 @@ func start_new_game(scene_or_script: String = "") -> bool:
 	return _start_scene(scene_or_script, PackedStringArray())
 
 
-func _start_scene(scene_or_script: String, recovered_history: PackedStringArray) -> bool:
+func _start_scene(scene_or_script: String, recovered_history: PackedStringArray,
+		session_history := PackedStringArray()) -> bool:
 	var target := scene_or_script.strip_edges()
 	if target.is_empty() and engine.profile != null:
 		target = engine.profile.get_default_entry_scene()
@@ -401,6 +402,7 @@ func _start_scene(scene_or_script: String, recovered_history: PackedStringArray)
 		push_error("[HyPlayer] Failed to resolve/load scene '%s'" % target)
 		return false
 	engine.vm.native_history = recovered_history
+	engine.vm.session_history = session_history
 	audio_mgr.play_rain_pair(engine.vm.rain_audio_id) # reset_execution cleared the previous scene
 	_apply_vm_channel_gains()
 	avg_current_script = String(loaded.get("script_file", target))
@@ -475,7 +477,7 @@ func open_config_menu(from_state: int = AppState.TITLE) -> void:
 
 
 func _backlog_count() -> int:
-	return engine.vm.native_history.size() + engine.vm.dialogue_log.size() if engine.vm != null else 0
+	return engine.vm.native_history.size() + engine.vm.session_history.size() + engine.vm.dialogue_log.size() if engine.vm != null else 0
 
 
 func open_backlog() -> void:
@@ -1046,7 +1048,7 @@ func _render_current_state() -> void:
 	elif app_state == AppState.BACKLOG:
 		_paint_modal_backdrop()
 		system_ui_renderer.render_backlog(engine.vm.dialogue_log if engine.vm != null else [],
-			backlog_scroll, BACKLOG_ROWS, engine.vm.native_history if engine.vm != null else PackedStringArray())
+			backlog_scroll, BACKLOG_ROWS, engine.vm.backlog_prefix() if engine.vm != null else PackedStringArray())
 	elif app_state in [AppState.MAP_SELECT, AppState.MAP_EXIT]:
 		extra_ui_renderer.render_map(_map_mask(), map_hovered_place, _map_pressed, _map_preview)
 		if app_state == AppState.MAP_EXIT:
@@ -1072,7 +1074,7 @@ func _on_vm_dialogue(_speaker: String, text: String) -> void:
 		# unlike skip pressed later. 427549 also handles a leading CP932 8179.
 		if engine.vm.dispatch_override and (avg_skip_mode or engine.vm.text_speed == 0 or text.begins_with("【")):
 			avg_visible_chars = float(engine.vm.message_buffer.length())
-		system_data.mark_line_read(engine.vm.script_id, maxi(0, engine.vm.dialogue_log.size() - 1))
+		system_data.mark_line_read(engine.vm.script_id, maxi(0, engine.vm.dialogue_offset + engine.vm.dialogue_log.size() - 1))
 	avg_dirty = true
 
 
@@ -1186,8 +1188,14 @@ func _on_vm_scene(script_name: String) -> void:
 		push_error("[HyPlayer] VM requested empty scene name")
 		return
 	# 424238 → 40633C resets the active rows, not the native backlog ring.
-	var history := engine.vm.native_history.duplicate() if engine.vm != null else PackedStringArray()
-	if not _start_scene(script_name, history):
+	var history := PackedStringArray()
+	var session := PackedStringArray()
+	if engine.vm != null:
+		history = engine.vm.native_history.duplicate()
+		session = engine.vm.session_history.duplicate()
+		for entry in engine.vm.dialogue_log:
+			session.append(SR01ScriptVM.backlog_line(entry))
+	if not _start_scene(script_name, history, session):
 		push_error("[HyPlayer] VM requested scene '%s' could not be resolved in HySceneTable or Script/" % script_name)
 
 
@@ -1290,7 +1298,7 @@ func save_slot(slot_idx: int) -> Error:
 		"screen_fx1": vm.screen_fx1, "screen_fx2": vm.screen_fx2,
 		"ret_reg": vm.ret_reg, "stack": vm.stack, "stack_base": vm.stack_base,
 		"frames": vm.call_frames, "dormant": dormant, "vars": vm.vars,
-		"line_idx": vm.dialogue_log.size(),
+		"line_idx": vm.dialogue_offset + vm.dialogue_log.size(),
 		"message_visible": vm.message_visible, "novel_mode": vm.novel_mode,
 		"place_id": vm.place_id, "place_label_id": vm.place_label_id, "dispatch_override": vm.dispatch_override,
 	}
@@ -1316,6 +1324,10 @@ func save_slot(slot_idx: int) -> Error:
 		state[key] = vm.get(key)
 	if not vm.native_history.is_empty():
 		state.native_history = vm.native_history
+	if not vm.session_history.is_empty():
+		state.session_history = vm.session_history
+	if vm.dialogue_offset:
+		state.dialogue_offset = vm.dialogue_offset
 	if vm.waiting_map:
 		state.version = 2
 		state.kind = HySaveFormat.ResumeKind.MAP
@@ -1446,6 +1458,12 @@ static func _decode_resume_state(encoded: PackedByteArray, raw: PackedByteArray,
 		for row in data.native_history:
 			if row.length() > HySaveFormat.ROW_BYTES - 1 or row.to_utf8_buffer().size() > 3 * (HySaveFormat.ROW_BYTES - 1):
 				return {}
+	if data.has("session_history") and (not data.session_history is PackedStringArray \
+			or data.session_history.size() > HySaveFormat.HISTORY_ROWS):
+		return {}
+	if data.has("dialogue_offset") and (not data.dialogue_offset is int \
+			or data.dialogue_offset < 0 or data.dialogue_offset > 0x7fffffff - data.dialogue_log.size()):
+		return {}
 	for line in data.dialogue_log:
 		if not line is Dictionary:
 			return {}
@@ -1643,6 +1661,9 @@ func _prepare_slot(slot_idx: int, meta: Dictionary, images: Dictionary, checked:
 				vm.map_enabled.assign(state[key])
 			else:
 				vm.set(key, state[key])
+		vm.session_history = state.get("session_history", PackedStringArray())
+		vm.dialogue_offset = state.get("dialogue_offset", 0)
+		vm.trim_backlog() # migrate earlier checkpoints with unbounded combined history
 		for k in state.numeric_flags:
 			vm.flags[k] = state.numeric_flags[k]
 		for i in range(state.extra_vars.size()):

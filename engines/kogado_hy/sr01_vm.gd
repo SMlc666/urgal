@@ -110,6 +110,9 @@ var executed_insns: int = 0
 var dialogue_log: Array[Dictionary] = []
 # Imported physical rows are display-only, not speaker/voice/read events.
 var native_history := PackedStringArray()
+# Earlier scripts' rendered lines need not fit an imported 53-byte CP932 row.
+var session_history := PackedStringArray()
+var dialogue_offset := 0 # evicted events in THIS script; keep read indices stable
 var event_log: Array[Dictionary] = []
 var unimplemented_opcodes: Array[int] = []
 
@@ -234,8 +237,39 @@ func reset_execution(func_index: int = 0) -> void:
 	executed_insns = 0
 	dialogue_log.clear()
 	native_history.clear()
+	session_history.clear()
+	dialogue_offset = 0
 	event_log.clear()
 	unimplemented_opcodes.clear()
+
+
+static func backlog_line(entry: Dictionary) -> String:
+	var spk := String(entry.get("speaker", ""))
+	var txt := String(entry.get("text", "")).replace("\n", " ")
+	return ("【%s】%s" % [spk, txt]) if not spk.is_empty() else txt
+
+
+func backlog_prefix() -> PackedStringArray:
+	return native_history + session_history
+
+
+func trim_backlog() -> void:
+	# Retain a 1000-row ring, oldest first. The port counts a
+	# rendered dialogue event as a row, not a claim of native CP932 wrapping.
+	var excess := native_history.size() + session_history.size() + dialogue_log.size() - HySaveFormat.HISTORY_ROWS
+	if excess <= 0:
+		return
+	var skip := mini(excess, native_history.size())
+	if skip:
+		native_history = native_history.slice(skip)
+		excess -= skip
+	if excess > 0:
+		skip = mini(excess, session_history.size())
+		session_history = session_history.slice(skip)
+		excess -= skip
+	if excess > 0:
+		dialogue_log = dialogue_log.slice(excess)
+		dialogue_offset += excess
 
 
 func _pop() -> int:
@@ -682,6 +716,7 @@ func step() -> bool:
 			message_buffer += txt
 			message_visible = true # 427324 shows the panel on output
 			dialogue_log.append({"speaker": speaker, "text": txt, "voice_id": pending_voice_id})
+			trim_backlog()
 			# 42613C -> 427324 -> 436178 paints; only 4262C0 requests state 3.
 			revealing_text = true
 			dialogue_emitted.emit(speaker, txt)
