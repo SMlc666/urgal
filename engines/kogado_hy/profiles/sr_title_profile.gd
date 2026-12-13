@@ -8,9 +8,8 @@ extends HyTitleProfile
 ##   - Title Music visibility: FUN_00442df4 uses global flag 0x3C to set BtnMusic visible
 ##   - Rhythm 0x7C parameter encoding: song_num = val % 100, mode = val / 100 (gamef_maint.c case 1)
 
-# Existing port-side Al Fine gate; its native parity is separate from the
-# verified BtnMusic visibility check at 0x00442DF4.
-const AL_FINE_UNLOCK_FLAG := 0x3C
+# Al Fine is a choice on SideWin. Its own ending can set the Music
+# visibility bit, so requiring Music to start that side is circular.
 const TITLE_MUSIC_VISIBLE_FLAG := 0x3C
 const TITLE_SIDE_SELECTOR_FLAG := 0x3D
 
@@ -78,7 +77,7 @@ func get_side_entry_scene(side_id: String) -> String:
 
 func is_side_unlocked(side_id: String, sys_global_flags: Dictionary) -> bool:
 	if side_id.to_lower() == "alfine":
-		return bool(sys_global_flags.get(AL_FINE_UNLOCK_FLAG, false))
+		return should_show_title_side_selector(sys_global_flags)
 	return true
 
 

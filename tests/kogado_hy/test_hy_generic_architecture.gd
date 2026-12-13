@@ -3,7 +3,7 @@ extends SceneTree
 ## Evidence-driven architectural verification test for Generic Kogado Hy Engine Core:
 ## 1. Generic HyPack v3 probe without SR.pak
 ## 2. Script/Scene binary table (228 entries: "a01" -> scr0001, "t01" -> scr0109)
-## 3. Da Capo vs Al Fine routing & SRSys.sav bit 0x3C (60) gating
+## 3. Da Capo / Al Fine routing uses the side selector, independently of Music
 ## 4. Rhythm 0x7C decoding (val % 100 / val / 100) + ZERO silent fallback on missing SR11
 ## 5. HyScript VM extended opcodes 0x76..0x98 + explicit unknown opcode tracking
 ## 6. Corrupt save slot rejected cleanly (bool(parsed.get("ok", false)))
@@ -65,6 +65,14 @@ func _emit_op(buf: PackedByteArray, op: int) -> void:
 
 
 func _init() -> void:
+	# Distinguish the two single-bit profiles, not only fresh and all-unlocked.
+	var side_profile := SrTitleProfile.new()
+	for bits in [{}, {0x3C: true}, {0x3D: true}, {0x3C: true, 0x3D: true}]:
+		_assert(side_profile.is_side_unlocked("dacapo", bits), "Da Capo remains available")
+		_assert(side_profile.should_show_title_side_selector(bits) == bits.has(0x3D)
+			and side_profile.is_side_unlocked("alfine", bits) == bits.has(0x3D),
+			"Al Fine follows the side selector, not Music: %s" % str(bits))
+		_assert(side_profile.is_title_music_visible(bits) == bits.has(0x3C), "Music is independent of SideWin")
 	var sr_dir := OS.get_environment("KOGADO_SR_DIR")
 	if sr_dir.is_empty():
 		sr_dir = OS.get_environment("URGAL_SR_DIR")
@@ -189,9 +197,9 @@ func _init() -> void:
 		# Da Capo vs Al Fine gating
 		player.system_data.reset()
 		_assert(player.start_side("dacapo") and player.avg_current_script == "scr0001", "Da Capo -> scr0001")
-		_assert(not player.start_side("alfine"), "Al Fine blocked when SRSys flag 0x3C unset")
-		player.system_data.set_global_flag(0x3C, true)
-		_assert(player.start_side("alfine") and player.avg_current_script == "scr0109", "Al Fine -> scr0109 when SRSys flag 0x3C set")
+		_assert(not player.start_side("alfine"), "Al Fine blocked before SideWin unlock")
+		player.system_data.set_global_flag(0x3D, true)
+		_assert(player.start_side("alfine") and player.avg_current_script == "scr0109", "Al Fine -> scr0109 on a SideWin-only profile")
 
 		# SRSys.sav 64-bit flag round-trip
 		var packed_sys := HySaveFormat.build_srsys(player.engine.codec, [], {0x3C: true})
