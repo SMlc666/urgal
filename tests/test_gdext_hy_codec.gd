@@ -38,6 +38,12 @@ func _initialize() -> void:
 		return
 	print("[PASS] RGB565 half tone, retained alpha and cache lifetime")
 
+	if not _check_partial_alpha(codec) or not _check_partial_scene(codec):
+		push_error("Partial opacity native/software mismatch")
+		quit(1)
+		return
+	print("[PASS] RGBA8 partial opacity, all opacities, clipped and invalid fallback")
+
 	if not _check_q7_masked_rgba(codec):
 		push_error("GDExtension masked Q7 RGBA method absent or disagrees with the scalar blend")
 		quit(1)
@@ -379,3 +385,100 @@ func _check_novel_tone(codec: Object) -> bool:
 	surface.image.set_pixelv(area.position, Color.WHITE)
 	ui._draw_novel_tone(surface, area)
 	return probe.calls == 3 and surface.image.get_pixelv(area.position) == Color8(123, 125, 123)
+
+
+class PartialProbe extends RefCounted:
+	var codec: Object
+	var calls := 0
+	var broken := false
+
+	func partial_alpha_rgba(dst: PackedByteArray, src: PackedByteArray, alpha: int) -> PackedByteArray:
+		calls += 1
+		if broken:
+			return PackedByteArray([0])
+		return codec.call("partial_alpha_rgba", dst, src, alpha)
+
+
+func _check_partial_alpha(codec: Object) -> bool:
+	if not codec.has_method("partial_alpha_rgba"):
+		return false
+	var single := PackedByteArray([11, 22, 33, 44])
+	for bad in [[single, single, 255], [single, single, 0], [single, single.slice(1), 191],
+			[single.slice(1), single.slice(1), 191]]:
+		if not codec.callv("partial_alpha_rgba", bad).is_empty():
+			return false
+	var probe := PartialProbe.new()
+	probe.codec = codec
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5720
+	var panel := UrgalSurface.new(68, 72)
+	var backdrop := UrgalSurface.new(78, 78)
+	for surface: UrgalSurface in [panel, backdrop]:
+		var data := surface.image.get_data()
+		for i in range(0, data.size(), 4):
+			data.encode_u32(i, rng.randi())
+			data[i + 3] = (i >> 2) & 255
+		surface.image.set_data(surface.get_width(), surface.get_height(), false, Image.FORMAT_RGBA8, data)
+	var before := panel.image.get_data()
+	var tile := Rect2i(2, 3, 64, 64)
+	for opacity in 256:
+		var a := UrgalSurface.from_image(backdrop.image)
+		var b := UrgalSurface.from_image(backdrop.image)
+		b.partial_alpha_codec = probe
+		var pos := Vector2i(4, 5)
+		a.blit_alpha(panel, tile, pos, opacity)
+		b.blit_alpha(panel, tile, pos, opacity)
+		if a.image.get_data() != b.image.get_data():
+			printerr("partial alpha mismatch: ", opacity)
+			return false
+	if probe.calls != 254 or panel.image.get_data() != before:
+		return false
+	probe.broken = true
+	for pos in [Vector2i(-8, -2), Vector2i(34, 33), Vector2i.ZERO]:
+		var a := UrgalSurface.from_image(backdrop.image)
+		var b := UrgalSurface.from_image(backdrop.image)
+		b.partial_alpha_codec = probe
+		a.blit_alpha(panel, tile, pos, 191)
+		b.blit_alpha(panel, tile, pos, 191)
+		if a.image.get_data() != b.image.get_data():
+			return false
+	return probe.calls == 255
+
+
+func _check_partial_scene(codec: Object) -> bool:
+	# Exercise the same frame publication and VM path, including rain,
+	# before/after binding the accelerator. No files or host font required.
+	var traces := []
+	for fast in [false, true]:
+		var p := KogadoHyMainPlayer.new()
+		p.framebuffer = UrgalFramebuffer.new()
+		p.surface_renderer.configure(p.vfs, p.framebuffer)
+		p.surface_renderer.blend_codec = codec if fast else null
+		p.surface_renderer._surface_cache[HyOriginalLayout.MES_BACK_RES] = UrgalSurface.new(
+			540, 120, Color8(33, 98, 171, 210))
+		p.engine.vm = SR01ScriptVM.new()
+		var vm := p.engine.vm
+		p.app_state = p.AppState.AVG
+		vm.message_visible = true
+		vm.rain_active = true
+		vm.rain_level = 4
+		vm.waiting_click = true
+		p.config_state.mes_alpha = 25
+		var trace := []
+		for tick in 8:
+			p._process(1.0 / 60)
+			var image := p.framebuffer.surface.image
+			if image.get_pixel(321, 368).b < 0.3 or (fast and p.framebuffer.surface.partial_alpha_codec != codec):
+				p.framebuffer.free()
+				p.audio_mgr.free()
+				p.free()
+				return false
+			var hash := HashingContext.new()
+			hash.start(HashingContext.HASH_SHA256)
+			hash.update(image.get_data())
+			trace.append([hash.finish(), vm.pc, vm.waiting_click, p.avg_rain_time, p.avg_visible_chars])
+		p.framebuffer.free()
+		p.audio_mgr.free()
+		p.free()
+		traces.append(trace)
+	return traces[0] == traces[1] and traces[0][0][0] != traces[0][-1][0]

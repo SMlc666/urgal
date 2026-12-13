@@ -43,7 +43,9 @@ func exists(virtual_path: String) -> bool:
 				return true
 	return false
 
-func read_bytes(virtual_path: String) -> PackedByteArray:
+func read_bytes(virtual_path: String, limit: int = -1) -> PackedByteArray:
+	# A limited probe must not allocate an entire unknown resource, or
+	# silently fall through to a lower-priority copy when rejected.
 	var norm := _norm_path(virtual_path)
 	for m in _mounts:
 		var rel := _strip_prefix(norm, m["mount_point"])
@@ -52,10 +54,19 @@ func read_bytes(virtual_path: String) -> PackedByteArray:
 		if m["kind"] == "dir":
 			var full: String = UrgalResourcePath.child(m["physical_dir"], rel)
 			if not full.is_empty() and FileAccess.file_exists(full):
+				if limit >= 0:
+					var file := FileAccess.open(full, FileAccess.READ)
+					if file == null or file.get_length() <= 0 or file.get_length() > limit:
+						return PackedByteArray()
+					return file.get_buffer(file.get_length())
 				return FileAccess.get_file_as_bytes(full)
 		elif m["kind"] == "provider":
 			var prov: RefCounted = m["provider"]
 			if prov.has_method("has_entry") and prov.call("has_entry", rel):
+				if limit >= 0:
+					if not prov.has_method("read_entry_bounded"):
+						return PackedByteArray()
+					return prov.call("read_entry_bounded", rel, limit)
 				return prov.call("read_entry", rel)
 	return PackedByteArray()
 

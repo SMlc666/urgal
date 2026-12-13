@@ -38,3 +38,13 @@ Thumbs.db
 *.swp
 __pycache__/
 *.uid
+
+# Android exports and local signing material
+*.apk
+*.aab
+*.idsig
+*.keystore
+*.jks
+
+# Fetched from the pinned upstream source only at Android build time
+/assets/fonts/NotoSansCJKjp-Regular.rawfont

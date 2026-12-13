@@ -32,6 +32,9 @@ bash native/build_linux.sh
 for test in \
     tests/test_core_contracts.gd \
     tests/test_multi_engine_registry.gd \
+    tests/test_virtual_reader.gd \
+    tests/test_mobile_launcher.gd \
+    tests/test_mobile_fonts.gd \
     tests/test_gdext_hy_codec.gd \
     tests/kogado_hy/test_hy_generic_architecture.gd \
     tests/kogado_hy/test_hy_component_tree.gd \
@@ -103,6 +106,10 @@ for test in \
         exit 1
     fi
     cat "$log"
+    if [[ "$test" == tests/test_mobile_launcher.gd ]] && ! grep -q '^PASS mobile launcher:' "$log"; then
+        echo 'Mobile launch test exited before final teardown.' >&2
+        exit 1
+    fi
     # A hosted player must not quit the entire tree with exit code 0.
     if [[ "$test" == tests/test_entis_hosted_player.gd ]] && ! grep -q '^PASS entis_hosted_player:' "$log"; then
         echo 'Entis test exited before final teardown.' >&2

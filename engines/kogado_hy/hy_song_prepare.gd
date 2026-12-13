@@ -79,20 +79,20 @@ static func _decode(root: String, code: String, cached: AudioStreamWAV) -> Dicti
 	engine.musicu = HyMusicuController.new()
 	if not engine.load_song(code):
 		return {"error": "Chart unavailable"}
-	var dir := root.path_join("Song").path_join(code)
+	var dir := "Song/%s/" % code
 	var visual := HyMusicuRenderer.new()
-	if not visual.load_song_visuals(dir.path_join("Song.pak"), engine.codec):
+	if not visual.load_song_visuals(UrgalResourcePath.child(root, dir + "Song.pak"), engine.codec):
 		return {"error": "Song image unavailable"}
 	# Detached decoder only; no Node is added to the tree or shared with it.
 	var decoder := HyAudioManager.new()
 	decoder.codec = engine.codec
-	var count := decoder.preload_chart_keysounds(dir.path_join("Key.pak"), engine.musicu.notes)
+	var count := decoder.preload_chart_keysounds(UrgalResourcePath.child(root, dir + "Key.pak"), engine.musicu.notes)
 	if not _bank_complete(engine.musicu.notes, decoder._keysound_cache):
 		decoder.free()
 		return {"error": "Keysounds unavailable"}
 	var keys := decoder._keysound_cache
 	var wav := cached
-	var path := dir.path_join("song.adp")
+	var path := UrgalResourcePath.child(root, dir + "song.adp")
 	if wav == null and FileAccess.file_exists(path):
 		wav = decoder.decode_audio_bytes(FileAccess.get_file_as_bytes(path))
 	decoder.free()
