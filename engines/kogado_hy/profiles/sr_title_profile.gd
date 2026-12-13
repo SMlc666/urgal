@@ -156,6 +156,55 @@ func resolve_rain_pair(_id: int) -> PackedStringArray:
 	return PackedStringArray(["SR/rain%02dL" % (_id + 1), "SR/rain%02dR" % (_id + 1)])
 
 
+## SR.exe named system sounds. The semantic hooks resolve only observed
+## controls; an unbound/hypothetical action cannot inherit a default click.
+func ui_se_path(event: String, control: String) -> String:
+	var sample := ""
+	match event:
+		"title_enter":
+			if control in ["BtnMouseEnter", "SideBtnMouseEnter"]:
+				sample = "SysSERain02"
+		"title_activate":
+			if control in ["start", "load", "album", "music", "free_play", "config"]:
+				sample = "SysSERain03"
+			elif control == "exit":
+				sample = "SysSEPage"
+		"title_side_activate":
+			if control in ["dacapo", "alfine"]:
+				sample = "SysSERain03"
+		"title_cancel":
+			if control in ["side", "exit"]:
+				sample = "SysSEPage"
+		"menu_enter":
+			sample = "SysSERain02"
+		"menu_activate":
+			sample = "SysSERain01"
+		"slot_press":
+			sample = "SysSEClick04"
+		"slot_activate":
+			if control in ["action", "close"]:
+				sample = "SysSEClick05"
+		"config_activate":
+			if control in ["sys_default", "adv_default", "music_default", "cfg_exit"]:
+				sample = "SysSEClick06"
+			elif control in ["fps_nosync", "fps_normal", "fps_30", "fx_normal", "fx_simple",
+					"place_on", "place_off", "auto_adv_on", "auto_adv_off", "auto_free_on",
+					"auto_free_off", "rank_easy", "rank_normal", "rank_hard", "word_normal",
+					"word_hiqual", "word_off", "anime_on", "anime_off", "timing_sound", "timing_timer"]:
+				sample = "SysSEClick03"
+		"song_select_activate":
+			if control in ["back", "next"]:
+				sample = "SysSEPage"
+			elif control == "play":
+				sample = "SysSERain03"
+			elif control == "exit":
+				sample = "SysSERain04"
+		"gallery_activate":
+			if control == "exit":
+				sample = "SysSERain04"
+	return "" if sample.is_empty() else "SR/" + sample + ".adp"
+
+
 func resolve_se_vfs_paths(se_id: int) -> PackedStringArray:
 	return PackedStringArray([
 		"EvSE/srse%03d" % se_id,

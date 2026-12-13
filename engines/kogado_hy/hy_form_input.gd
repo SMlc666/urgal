@@ -9,6 +9,7 @@ var player: KogadoHyMainPlayer
 var commands: FormActions
 var _focused := true
 var _ctrl_skip_keys: Dictionary = {}
+var _title_pointer_cue_key := ""
 var _owns_title_mouse_mode := false
 var _slot_guard: Dictionary = {}
 var _game_exit_hover := ""
@@ -35,6 +36,8 @@ func _cancel_owner(clear_hover: bool = false) -> bool:
 				player.avg_hovered_btn = ""
 				return true
 		AppState.TITLE:
+			if clear_hover:
+				_title_pointer_cue_key = ""
 			if not player.title_pressed.is_empty():
 				player.surface_renderer.cancel_title_press()
 				player.title_hovered = ""
@@ -194,9 +197,13 @@ func route(event: InputEvent) -> void:
 		_handle_key(ke.keycode)
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
-		if not (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) and _cancel_owner():
-			player._render_current_state()
-		handle_logical_move(player.framebuffer.screen_to_logical(mm.position))
+		var menu_had_capture := player._menu_owns_input() and not player.system_ui_renderer.menu_win.tree.capture.is_empty()
+		var canceled_capture := false
+		if not (mm.button_mask & MOUSE_BUTTON_MASK_LEFT):
+			canceled_capture = _cancel_owner() or menu_had_capture
+			if canceled_capture and not menu_had_capture:
+				player._render_current_state()
+		handle_logical_move(player.framebuffer.screen_to_logical(mm.position), not canceled_capture)
 	elif event is InputEventMouseButton:
 		_route_button(event)
 
@@ -210,6 +217,7 @@ func _route_button(mb: InputEventMouseButton) -> void:
 	if player._menu_owns_input():
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			if player.system_ui_renderer.menu_win.left_button(pos, mb.pressed):
+				commands.ui_sound("menu_activate")
 				player._render_current_state()
 		elif mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
 			handle_logical_click(pos, mb.button_index)
@@ -604,7 +612,7 @@ func _backlog_drag(pos: Vector2i) -> String:
 	return commands.backlog_jump(player.system_ui_renderer.backlog.scroll_at_y(pos.y, last))
 
 
-func handle_logical_move(logical_pos: Vector2i) -> void:
+func handle_logical_move(logical_pos: Vector2i, allow_ui_enter: bool = true) -> void:
 	if player.app_state == AppState.BACKLOG and player.system_ui_renderer.backlog.captured_scroll():
 		_backlog_drag(logical_pos)
 		return
@@ -621,7 +629,11 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 			player._render_current_state()
 		return
 	if player._menu_owns_input():
-		if player.system_ui_renderer.menu_win.set_hovered(player.system_ui_renderer.hit_test_menu_win(logical_pos)):
+		var menu := player.system_ui_renderer.menu_win
+		var hit := player.system_ui_renderer.hit_test_menu_win(logical_pos)
+		if menu.set_hovered(hit):
+			if _focused and allow_ui_enter and menu.tree.capture.is_empty() and not hit.is_empty():
+				commands.ui_sound("menu_enter", hit)
 			player._render_current_state()
 		return
 	if player.app_state == AppState.OPENING:
@@ -630,6 +642,13 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 		player.extra_ui_renderer.render_ending_frame(player.ending_elapsed, player.ending_duration)
 	elif player.app_state == AppState.TITLE:
 		var hit := player.surface_renderer.hit_test_title(logical_pos, player.title_modal)
+		if player.title_pressed.is_empty() and _focused and not commands.title_exit_sent:
+			# Keyboard/initial modal focus is not the pointer's OnMouseEnter.
+			# Neither a repaint nor a canceled release may synthesize it.
+			var key := "" if hit.is_empty() else player.title_modal + ":" + hit
+			if key != _title_pointer_cue_key and allow_ui_enter and not hit.is_empty():
+				commands.ui_sound("title_enter", player.surface_renderer.title_mouse_enter_event(hit, player.title_modal))
+			_title_pointer_cue_key = key
 		if player.title_pressed.is_empty() and hit != player.title_hovered:
 			player.title_hovered = hit
 			player.surface_renderer.render_title_screen(player.title_hovered, player.title_pressed, player.title_modal)
@@ -721,6 +740,7 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 		if button == MOUSE_BUTTON_LEFT:
 			var action := player.system_ui_renderer.hit_test_menu_win(logical_pos)
 			if not action.is_empty() and menu.begin_close(action):
+				commands.ui_sound("menu_activate", action)
 				player._render_current_state()
 				return "menu_" + action
 		return ""
@@ -737,6 +757,8 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 		if commands.title_exit_sent:
 			return ""
 		if button == MOUSE_BUTTON_RIGHT and player.title_modal != "":
+			commands.ui_sound("title_cancel", player.title_modal)
+			_title_pointer_cue_key = ""
 			player.title_modal = ""
 			player.surface_renderer.render_title_screen(player.title_hovered, "", player.title_modal)
 			return "modal_cancel"
@@ -914,6 +936,8 @@ func _handle_key(keycode: int) -> void:
 			var chosen_side := player.title_hovered if (player.title_hovered == "dacapo" or player.title_hovered == "alfine") else "dacapo"
 			commands.title(chosen_side)
 		elif keycode == KEY_ESCAPE:
+			commands.ui_sound("title_cancel", player.title_modal)
+			_title_pointer_cue_key = ""
 			player.title_modal = ""
 			player.surface_renderer.render_title_screen(player.title_hovered, "", player.title_modal)
 	elif player.app_state == AppState.AVG:
