@@ -52,6 +52,7 @@ for test in \
     tests/kogado_hy/test_hy_vm_scheduler.gd \
     tests/kogado_hy/test_hy_reveal_wait.gd \
     tests/kogado_hy/test_hy_config_auto_delay.gd \
+    tests/kogado_hy/test_hy_opening_fallback.gd \
     tests/kogado_hy/test_hy_config_drag.gd \
     tests/kogado_hy/test_hy_song_select_pointer.gd \
     tests/kogado_hy/test_hy_media_resume.gd \
