@@ -45,6 +45,10 @@ func _run() -> void:
 	assert(player.framebuffer.surface.get_width() == 640 and player.framebuffer.surface.get_height() == 480, "Expected 640x480 framebuffer")
 	print("[PASS] Title BtnFreePlay -> SongSelect -> MUSICU SR01 ('%s', 235 notes, 17 lyrics, %d keysounds)" % [player.engine.musicu.song_title, player.musicu_keysounds_loaded])
 
+	if not _check_staff(player):
+		quit(1)
+		return
+
 	# 2. Drive 235 SR01 notes at exact PCM positions via handle_musicu_key + verify lyric at 19.0s
 	var lyric_checked := false
 	for i in range(player.engine.musicu.notes.size()):
@@ -113,3 +117,65 @@ func _run() -> void:
 	player.free()
 	await create_timer(0.6).timeout # Drain queued mixer releases.
 	quit(0)
+
+
+# Private A03 oracle: fixed SR01 chart slice, not values from the renderer.
+# 43E66C key indices; 441681..44178C integer projections and 57DCA4/57DCCC
+# column tables. Each record is (sheet x, y, pattern, alphabet index).
+func _check_staff(player: KogadoHyMainPlayer) -> bool:
+	var renderer := player.musicu_renderer
+	var sheet := renderer.tree.rect("SheetP")
+	var notes := player.surface_renderer.load_surface("SR/SongNote")
+	var letters := player.surface_renderer.load_surface("SR/SongAlphabet")
+	if notes == null or letters == null or notes.image.get_size() != Vector2i(135, 132) or letters.image.get_size() != Vector2i(270, 69):
+		push_error("Missing or unexpected private SongNote/SongAlphabet atlases")
+		return false
+	var cells := [
+		Vector4i(84, 45, 6, 16), # O
+		Vector4i(127, 55, 7, 15), # I
+		Vector4i(170, 66, 8, 14), # U
+		Vector4i(298, 54, 3, 13), # R
+		Vector4i(427, 75, 1, 11), # W
+	]
+	var probe := HyMusicuController.new()
+	if not renderer.render_musicu_frame(probe):
+		return false
+	var blank := player.framebuffer.surface.image.get_region(sheet)
+	probe.notes = player.engine.musicu.notes.duplicate(true)
+	for shift in [49, 0, -1]:
+		# Right-clipped W, O's onset, and one pixel after a consumed O.
+		# Keep the probe isolated: this checks draw policy, not timing or input.
+		if shift == -1:
+			probe.notes[0]["judged"] = true
+			probe.notes[0]["judgment"] = HyMusicuController.Judgment.GREAT
+			cells.pop_front()
+		probe.set_clock_pcm(869395 - shift * 441)
+		if not renderer.render_musicu_frame(probe):
+			return false
+		var actual := player.framebuffer.surface.image.get_region(sheet)
+		var expected := blank.duplicate() as Image
+		for cell: Vector4i in cells:
+			var origin := Vector2i(cell.x + shift, cell.y)
+			var stem := Vector2i(27 * (cell.z % 5), 66 if cell.z >= 5 else 0)
+			var letter := Vector2i(27 * (cell.w % 10), 23 * int(cell.w / 10))
+			var key := letters.image.get_pixelv(letter)
+			for y in range(66):
+				for x in range(mini(27, expected.get_width() - origin.x)):
+					var pixel := notes.image.get_pixelv(stem + Vector2i(x, y))
+					var ly := y if cell.z >= 5 else y - 43
+					if ly >= 0 and ly < 23:
+						var ink := letters.image.get_pixelv(letter + Vector2i(x, ly))
+						if ink != key:
+							pixel = ink
+					if pixel != Color.BLACK:
+						expected.set_pixelv(origin + Vector2i(x, y), pixel)
+		if actual.get_data() != expected.get_data():
+			var different := 0
+			for y in range(sheet.size.y):
+				for x in range(sheet.size.x):
+					if actual.get_pixel(x, y) != expected.get_pixel(x, y):
+						different += 1
+			push_error("SR01 SheetP shift %d: %d pixels differ" % [shift, different])
+			return false
+	print("[PASS] SR01 SheetP O/I/U/R/W: 3 x 486x180 pixels, both stem directions, per-tile keys and right clip")
+	return true

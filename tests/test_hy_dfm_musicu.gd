@@ -28,7 +28,19 @@ func _initialize() -> void:
 	sr._surface_cache["SR/SongScore"] = digits
 	sr._surface_cache["SR/SongScoreFrame"] = UrgalSurface.new(30, 20, Color.YELLOW)
 	sr._surface_cache["SR/SongSheet"] = UrgalSurface.new(150, 130, Color.WHITE)
-	sr._surface_cache["SR/SongNote"] = UrgalSurface.new(108, 99, Color.GREEN)
+	# Native 57DCA4 / 57DCCC: D and K share a colour column, but use
+	# opposite stem rows. Construct sparse keyed atlases without game assets.
+	var notes := UrgalSurface.new(135, 132, Color.BLACK)
+	notes.fill_rect(Rect2i(54 + 23, 0, 2, 66), Color.GREEN)
+	notes.fill_rect(Rect2i(54, 43, 27, 23), Color.GREEN)
+	notes.fill_rect(Rect2i(54, 66, 27, 23), Color.BLUE)
+	notes.fill_rect(Rect2i(54 + 2, 66, 2, 66), Color.BLUE)
+	var letters := UrgalSurface.new(270, 69, Color.MAGENTA)
+	letters.fill_rect(Rect2i(54, 0, 27, 23), Color.GREEN_YELLOW)
+	letters.fill_rect(Rect2i(54 + 11, 8, 3, 5), Color.YELLOW)
+	letters.fill_rect(Rect2i(135 + 10, 6, 5, 3), Color.RED)
+	sr._surface_cache["SR/SongNote"] = notes
+	sr._surface_cache["SR/SongAlphabet"] = letters
 	sr._surface_cache["SR/SongHitLamp"] = UrgalSurface.new(9, 9, Color.RED)
 	var origin := Vector2i(17, 31)
 	var parent := Vector2i(25, 7)
@@ -47,13 +59,33 @@ func _initialize() -> void:
 	_check(r.set_musicu_form(form), "Shuffled authored panels accepted")
 	_check(r.tree.rect("SheetP") == Rect2i(origin + sheet, Vector2i(150, 130)), "Sheet fits its loaded atlas")
 	mc.score = 12
-	mc.notes.append({"key": "q", "pcm_pos": 0, "judged": false})
+	mc.set_clock_pcm(100 * 441)
+	mc.notes.append({"key": "k", "pcm_pos": 23 * 441, "judged": false})
+	mc.notes.append({"key": "d", "pcm_pos": 100 * 441, "judged": false})
+	mc.notes.append({"key": "k", "pcm_pos": 135 * 441, "judged": false})
+	mc.notes.append({"key": "k", "pcm_pos": 161 * 441, "judged": false})
 	mc.hit_lamp_timer = 0.1
 	_check(r.render_musicu_frame(mc), "Render live panels")
 	var im := fb.surface.image
-	var note := origin + Vector2i(lamp.x + 4, sheet.y + 42)
-	_check(im.get_pixelv(note) == Color.GREEN, "Note follows lamp center and sheet origin")
+	# 441681 projects from SheetP x+84, not from the independent lamp.
+	var note := origin + sheet + Vector2i(84, 65)
+	var k := origin + sheet + Vector2i(119, 55)
+	_check(im.get_pixelv(note) == Color.WHITE and im.get_pixelv(note + Vector2i(23, 0)) == Color.GREEN, "D stem and keyed sheet")
+	_check(im.get_pixelv(note + Vector2i(11, 51)) == Color.YELLOW and im.get_pixelv(note + Vector2i(0, 43)) == Color.GREEN, "D glyph sits on lower head")
+	_check(im.get_pixelv(k + Vector2i(10, 6)) == Color.RED and im.get_pixelv(k) == Color.BLUE and im.get_pixelv(k + Vector2i(2, 65)) == Color.BLUE, "K glyph sits on upper head with full stem")
+	_check(im.get_pixelv(origin + sheet + Vector2i(8, 55)) == Color.WHITE and im.get_pixelv(origin + sheet + Vector2i(9, 55)) == Color.BLUE, "Left margin clips at x=9")
+	_check(im.get_pixelv(origin + sheet + Vector2i(149, 55)) == Color.BLUE and im.get_pixelv(origin + sheet + Vector2i(150, 55)) == Color.BLACK, "Right edge clips to smaller sheet")
+	_check(im.get_pixelv(note + Vector2i(0, 64)) == Color.GREEN and im.get_pixelv(note + Vector2i(0, 65)) == Color.BLACK, "Bottom clips to smaller sheet")
 	_check(im.get_pixelv(origin + lamp) == Color.RED, "Timed lamp appears")
+	lamp += Vector2i(15, 0)
+	r.tree.set_rect("HitLamp", Rect2i(lamp, Vector2i(9, 9)))
+	r.render_musicu_frame(mc)
+	_check(im.get_pixelv(origin + lamp) == Color.RED and im.get_pixelv(origin + lamp - Vector2i(15, 0)) == Color.WHITE and im.get_pixelv(note + Vector2i(11, 51)) == Color.YELLOW, "Lamp moves independently from notes")
+	sheet += Vector2i(0, 7)
+	r.tree.set_rect("SheetP", Rect2i(sheet, Vector2i(150, 130)))
+	r.render_musicu_frame(mc)
+	note += Vector2i(0, 7)
+	_check(im.get_pixelv(note + Vector2i(11, 51)) == Color.YELLOW and im.get_pixelv(note + Vector2i(11, 44)) == Color.GREEN and im.get_pixelv(origin + lamp) == Color.RED, "Notes move with SheetP only")
 	_check(im.get_pixelv(origin + parent + units) == Color.BLUE, "Units follow both parents")
 	_check(im.get_pixelv(origin + parent + tens) == Color.RED, "Tens become visible")
 	mc.score = 2
@@ -61,7 +93,7 @@ func _initialize() -> void:
 	r.tree.set_state("SheetP", {"OnDraw": "unknown"})
 	r.render_musicu_frame(mc)
 	_check(im.get_pixelv(origin + parent + tens) == Color.YELLOW, "Unused digits disappear")
-	_check(im.get_pixelv(origin + lamp) == Color.WHITE and im.get_pixelv(note) == Color.WHITE,
+	_check(im.get_pixelv(origin + lamp) == Color.BLACK and im.get_pixelv(note + Vector2i(11, 51)) == Color.WHITE,
 		"Inactive lamp and unbound OnDraw leave sheet unobscured")
 	r.tree.set_state("ScoreFrameP", {"visible": false})
 	r.render_musicu_frame(mc)
