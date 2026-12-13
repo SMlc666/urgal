@@ -46,6 +46,7 @@ func _initialize() -> void:
 
 	# 2. Enter AVG scr0001, advance dialogue, open Right-Click MenuWin (Menu01..09) -> Backlog
 	assert(player.start_new_game("scr0001"), "Failed to start scr0001")
+	assert(preload("res://tests/kogado_hy/isolated_player.gd").advance_a01_intro(player), "Da Capo presents the 5 s and 3 s script waits before the letter")
 	if player.engine.vm.dispatch_override and player.engine.vm.revealing_text:
 		player._process(10.0) # first line ignores early advances
 	for _i in range(6):

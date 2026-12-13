@@ -62,6 +62,7 @@ func _run() -> void:
 			check(false, "cannot start Da Capo")
 		else:
 			var live := p.engine.vm
+			check(preload("res://tests/kogado_hy/isolated_player.gd").advance_a01_intro(p), "Da Capo presents the 5 s and 3 s script waits before the letter")
 			check(live.pc == 0x84 and live.novel_mode and live.message_buffer == "\n".repeat(8) + "　　" + live._get_str(1), "opening placement at 0x7a")
 			check(p.avg_visible_chars == 10.0, "instant layout prefix")
 			p.advance_or_confirm()

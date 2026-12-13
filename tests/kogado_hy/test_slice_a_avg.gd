@@ -35,6 +35,7 @@ func _initialize() -> void:
 	assert(direct == "start_dacapo" and player.title_modal.is_empty() and player.app_state == KogadoHyMainPlayer.AppState.AVG,
 		"Fresh BtnStart must go directly to Da Capo AVG")
 	assert(player.avg_current_script == "scr0001", "Fresh BtnStart must resolve a01 to scr0001")
+	assert(preload("res://tests/kogado_hy/isolated_player.gd").advance_a01_intro(player), "Da Capo presents the 5 s and 3 s script waits before the letter")
 	player.system_data.set_global_flag(0x3D, true)
 	player.enter_title()
 	var res1 := player.handle_logical_click(player.surface_renderer.title_rect("start").get_center(), MOUSE_BUTTON_LEFT)
@@ -45,6 +46,7 @@ func _initialize() -> void:
 	assert(res2 == "start_dacapo" and player.app_state == KogadoHyMainPlayer.AppState.AVG and player.avg_current_script == "scr0001",
 		"Clicking unlocked SideWin Da Capo must start the same a01 scene")
 	print("[PASS] 2. Fresh Start goes direct; bit 0x3D Start opens SideWin before Da Capo")
+	assert(preload("res://tests/kogado_hy/isolated_player.gd").advance_a01_intro(player), "Da Capo presents the 5 s and 3 s script waits before the letter")
 
 	# 3. Verify opening dialogue + HyBitmapFont software pixel rasterization inside MesText (60,336,520,92)
 	assert(player.engine.vm.dialogue_log.size() > 0, "Expected opening dialogue from scr0001")

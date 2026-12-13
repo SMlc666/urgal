@@ -56,7 +56,7 @@ func avg(hit: Dictionary) -> String:
 			var cidx := int(hit.get("index", 0))
 			player.avg_selected_choice = cidx
 			player.engine.vm.submit_choice(cidx)
-			player._step_vm_until_pause(256, true)
+			player._step_vm_until_pause(256)
 			player._render_current_state()
 			return "choice_%d" % cidx
 		"advance":
@@ -435,7 +435,7 @@ func choose_map(tag: int) -> bool:
 	player._map_owner_id = 0
 	player.map_selected_place = tag
 	player.app_state = AppState.AVG
-	player._step_vm_until_pause(256, true)
+	player._step_vm_until_pause(256)
 	player._render_current_state()
 	return true
 

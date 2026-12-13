@@ -81,14 +81,25 @@ func _fresh(p: KogadoHyMainPlayer) -> bool:
 	if not p.title_pressed.is_empty() or not p.title_modal.is_empty():
 		return false
 	var vm := p.engine.vm
-	if p.app_state != KogadoHyMainPlayer.AppState.AVG or vm.current_scene_alias != "a01" \
-			or vm.dialogue_log.size() != 1 or vm.message_buffer.is_empty():
+	if p.app_state != KogadoHyMainPlayer.AppState.AVG or vm.current_scene_alias != "a01":
 		return false
-	if vm.revealing_text and vm.dispatch_override:
-		p._process(10.0) # opening ignores advance until the first 0x49
-	elif p.avg_visible_chars < vm.message_buffer.length():
-		p.advance_or_confirm()
-	if not vm.waiting_click or vm.dialogue_log.size() != 1 \
+	# Sample the two timed stages after their transition, not at the initial
+	# progress-zero frame. No direct VM time writes, click or bulk reveal.
+	p.set_process(false)
+	for barrier in [[0x40, 2360, 5000, "a01-first-stage"], [0x56, 1585, 3000, "a01-letter-stage"]]:
+		if vm.pc != barrier[0] or vm.active_bg != barrier[1] or vm.wait_timer_ms != barrier[2] or not vm.dialogue_log.is_empty():
+			return false
+		p._process(0.5)
+		if not _checkpoint(p, barrier[3]):
+			return false
+		p._process((float(barrier[2]) - 500.0) / 1000.0)
+	if vm.pc != 0x84 or not vm.revealing_text or not vm.dispatch_override:
+		return false
+	for tick in range(120):
+		if vm.waiting_click:
+			break
+		p._process(1.0 / 30.0)
+	if not vm.waiting_click or vm.pc != 0x86 or vm.dialogue_log.size() != 1 \
 			or int(p.avg_visible_chars) != vm.message_buffer.length():
 		return false
 	return _checkpoint(p, "first-pause")
