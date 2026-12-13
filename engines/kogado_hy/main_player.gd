@@ -261,6 +261,7 @@ func is_title_boot_ready() -> bool:
 func apply_config() -> void:
 	audio_mgr._ensure_players()
 	_apply_vm_channel_gains()
+	audio_mgr.set_ui_se_gain(config_state.se_vol)
 	if audio_mgr.video_player != null:
 		audio_mgr.video_player.volume_db = linear_to_db(maxf(0.0001, float(config_state.bgm_vol) / 100.0))
 	for kp in audio_mgr.keysound_pool:

@@ -582,10 +582,17 @@ func play_ui_se(path: String, master: int) -> AudioStreamWAV:
 	_ensure_players()
 	ui_se_player.stop()
 	ui_se_player.stream = wav
-	ui_se_player.volume_db = _native_gain_db(clampi(master, 0, 100))
+	set_ui_se_gain(master)
 	if ui_se_player.is_inside_tree():
 		ui_se_player.play()
 	return wav
+
+
+func set_ui_se_gain(master: int) -> void:
+	# 41813B..418157 updates the existing +41C system stream for VolumeSE.
+	# No transport, decoded cache, VM SE/rear mix or BGM state is touched.
+	if ui_se_player != null:
+		ui_se_player.volume_db = _native_gain_db(clampi(master, 0, 100))
 
 
 func stop_se() -> void:

@@ -23,8 +23,12 @@ Load action; missing cues and unimplemented Ranking activations stay silent.
 Native `419280` retains one named buffer at +41C and reads +4B8/`VolumeSE`
 (`41CFB7` / `41CFCB`); `40E4B8` maps it to hundredths of a dB. The port
 uses one nonlooping flat UI player and cached WAV from the existing decoder,
-not the VM's SE multiplier or spatial/rear state. Game-screen handoffs do
-not truncate the cue that submitted them; new archive configuration clears it.
+not the VM's SE multiplier or spatial/rear state. 41813B..418157 updates
+the current +41C player when VolumeSE changes: 0 is -100 dB, 1–99 use
+(master - 100) × 0.4 dB, and 100 or greater is 0 dB. Config applies this
+gain without replacing or replaying the source, even at mute. Game-screen
+handoffs do not truncate the cue that submitted them; new archive
+configuration clears it.
 
 All nine exact named entries in the authorized SR.pak were inspected and
 independently decoded in memory as 44.1 kHz ADP1. Their PCM was nonzero
@@ -34,4 +38,6 @@ Not claimed: every Hy window, keyboard-generated mouse movement, display-mode
 changes, volume preview, unconfirmed shortcut/transport callbacks, or native
 device timing/mixing. The synthetic fixture checks routing and real port RIFF
 decoding without original files; device-level audio, Windows/Android, and
-native runtime comparison remain separate.
+native runtime comparison remain separate. The test checks unchanged active
+playback objects across a quiet Config step, mute and unmute; it does not
+claim a calibrated playback-position measurement on the Dummy audio driver.
