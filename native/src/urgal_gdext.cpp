@@ -158,6 +158,23 @@ void hy_codec_free(void* /*userdata*/, GDExtensionClassInstancePtr instance) {
 }
 
 // Method callbacks
+// Uniform seven-bit crossfade between equal-sized immutable RGBA frames.
+void call_crossfade_rgba(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 3) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    auto src = variant_to_bytes(args[0]);
+    const auto dst = variant_to_bytes(args[1]);
+    const auto weight = variant_to_int64(args[2]);
+    if (src.size() != dst.size() || src.size() % 4 || weight < 0 || weight > 128) {
+        set_return_bytes(r_ret, {});
+        return;
+    }
+    const int mix = static_cast<int>(weight);
+    for (size_t i = 0; i < src.size(); ++i)
+        src[i] = (src[i] * (128 - mix) + dst[i] * mix) >> 7;
+    set_return_bytes(r_ret, src);
+}
+
+
 void call_crc16(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
     if (argc < 1) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
     auto data = variant_to_bytes(args[0]);
@@ -445,6 +462,9 @@ void initialize_urgal(void* /*userdata*/, GDExtensionInitializationLevel level) 
     ci.free_instance_func = hy_codec_free;
     fn_register_class(g_library, cls_name.ptr(), parent_name.ptr(), &ci);
 
+    register_method(cls_name.ptr(), "crossfade_rgba", call_crossfade_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
+        {{"src", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"dst", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY},
+         {"weight", GDEXTENSION_VARIANT_TYPE_INT}});
     register_method(cls_name.ptr(), "crc16", call_crc16, GDEXTENSION_VARIANT_TYPE_INT,
         {{"data", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}});
     register_method(cls_name.ptr(), "cocotte_decode", call_cocotte_decode, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,

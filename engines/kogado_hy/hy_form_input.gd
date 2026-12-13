@@ -133,7 +133,7 @@ func route(event: InputEvent) -> void:
 					player._performance.recover(ke.keycode != KEY_ESCAPE)
 				return
 			if ke.keycode == KEY_ESCAPE:
-				player.finish_musicu_session(true)
+				player._performance.request_finish(true)
 				return
 			var ch := _keycode_to_musicu_char(ke)
 			# Sample the current track at key dispatch, not the last paint.

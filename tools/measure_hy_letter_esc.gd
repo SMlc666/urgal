@@ -33,7 +33,7 @@ func _sample(p: KogadoHyMainPlayer, mode: String) -> void:
 	var menu := p.system_ui_renderer.menu_win
 	var vm := p.engine.vm
 	var image := p.framebuffer.surface.image
-	var edge := Rect2i(500, 60, 80, 24)
+	var edge := Rect2i(570, 80, 60, 310)
 	var original := image.get_region(edge).get_data()
 	writes = 0
 	var start := Time.get_ticks_usec()
@@ -41,8 +41,10 @@ func _sample(p: KogadoHyMainPlayer, mode: String) -> void:
 	var dispatch := Time.get_ticks_usec() - start
 	var initial := writes
 	_escape(false)
-	var shaded := image.get_region(edge).get_data()
-	if not _require(p.avg_menu_open and menu.uses_authored_form and menu.slide_tick == 0 and shaded != original, "missing initial dimmed letter"):
+	var paused := image.get_region(edge).get_data()
+	if not _require(p.avg_menu_open and menu.uses_authored_form and menu.slide_tick == 0, "missing initial menu state"):
+		return
+	if not _require(paused == original and image.get_pixel(600, 120).r > 0.0, "Esc altered the original letter backdrop"):
 		return
 	var rows := menu.get_paint_rows()
 	if not _require(rows.size() == 9 and rows[0].rect.end.x <= 0, "expected offscreen menu at tick 0"):
@@ -65,7 +67,7 @@ func _sample(p: KogadoHyMainPlayer, mode: String) -> void:
 		if first == 0 and image.get_region(band).get_data() != empty:
 			first = tick
 			first_work = dispatch + slide
-		_require(image.get_region(edge).get_data() == shaded, "backdrop changed while paused")
+		_require(image.get_region(edge).get_data() == paused, "backdrop changed while paused")
 		_require(menu.is_ready() == (tick == 13) and vm.pc == 134 and vm.waiting_click, "unexpected menu or VM progression")
 	print("LETTER_ESC ", JSON.stringify({"sample": mode, "pc": vm.pc, "dispatch_us": dispatch,
 		"dispatch_writes": initial, "first_row_tick": first, "work_to_first_row_us": first_work,
@@ -109,7 +111,8 @@ func _run() -> void:
 				"missing real letter wait"):
 			p.framebuffer.texture.changed.connect(func(): writes += 1)
 			_sample(p, "first")
-			_sample(p, "reopen")
+			if not p.avg_menu_open:
+				_sample(p, "reopen")
 	p.audio_mgr.stop_all()
 	await create_timer(0.5).timeout
 	p.free()

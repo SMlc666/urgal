@@ -182,8 +182,9 @@ reopen. No images, saves or dialogue are exported. It fails on missing data,
 wrong VM/menu progression, missing visual change or redundant texture writes.
 Timing variance alone is **not** a test failure.
 
-- Esc synchronously submits a shaded frame. All menu rows start offscreen.
-  The first row's image band must differ from that shaded frame on the
+- Esc submits one composite with all rows offscreen. The uncovered right
+  edge must match the pre-Esc letter throughout the slide. The first row's
+  image band must differ from the initial composite on the
   following 30 Hz step, and input becomes ready on step 13. Those are logical
   steps, not a measured wall-clock wait.
 - `dispatch_us` times the key-down call. `work_to_first_row_us` adds synchronous
@@ -203,7 +204,8 @@ milliseconds, first menu / first reopen:
 | aed7ef0 after #64 | 12.19 / 7.26 | 17.32 / 12.37 | 71.31 / 71.32 | 1 + 13 |
 | 368d464 later main | 13.17 / 7.47 | 19.04 / 12.81 | 71.79 / 74.23 | 1 + 13 |
 
-Only the first two revisions isolate #64. For historical reproduction copy
-the same probe into each checkout; the pre-fix revision emits both samples
+Only the first two revisions isolate #64. For historical reproduction use
+the pre-correction probe (Git blob `ef9ba09`, which expected extra dimming)
+in all three checkouts. The pre-fix revision emits both samples
 but fails the write-count guard as expected. First-open slide work decreased
 by about 32% across #64; initial dispatch did **not** show a speedup.

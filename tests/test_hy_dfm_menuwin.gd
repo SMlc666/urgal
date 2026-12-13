@@ -100,13 +100,19 @@ func _modal_frames(game: String) -> void:
 	vm.waiting_click = true
 	vm.novel_mode = true
 	vm.message_visible = true
-	vm.active_bg = -3 # white, so double dimming would be visible
+	vm.active_bg = -3 if game.is_empty() else 1585 # white control / original letter
 	vm.message_buffer = "A"
 	vm.dialogue_log.assign([{"text": "Backlog"}])
 	p.avg_visible_chars = 1
 	p.app_state = p.AppState.AVG
 	p._render_current_state()
-	var before := p.framebuffer.surface.image.get_pixel(8, 8)
+	var image := p.framebuffer.surface.image
+	var before := image.get_pixel(8, 8)
+	var edge := Rect2i(570, 80, 60, 310)
+	var background := image.get_region(edge).get_data()
+	var first_row := Rect2i(0, 100, 70, 24)
+	var empty := image.get_region(first_row).get_data()
+	_check(image.get_pixel(600, 120).r > 0, "nonblack backdrop makes unintended shading observable")
 	var updates := [0]
 	p.framebuffer.texture.changed.connect(func(): updates[0] += 1)
 	var key := InputEventKey.new()
@@ -116,15 +122,21 @@ func _modal_frames(game: String) -> void:
 	root.push_input(key, true)
 	var opened := Time.get_ticks_usec()
 	_check(updates[0] == 1 and p.avg_menu_open, "Esc submits one composite, never a bare stage")
-	var dimmed := p.framebuffer.surface.image.get_pixel(8, 8)
-	_check(dimmed.r < before.r and dimmed.r > 0.0, "menu dims visible scene exactly once")
+	_check(image.get_region(edge).get_data() == background, "Esc leaves the paused AVG background unchanged")
 	updates[0] = 0
+	var elapsed := 0
 	for i in range(13):
+		var step := Time.get_ticks_usec()
 		p._process(1.0 / 30.0)
-	var elapsed := Time.get_ticks_usec() - opened
+		elapsed += Time.get_ticks_usec() - step
+		_check(updates[0] == i + 1, "expected one composite on step %d" % (i + 1))
+		_check(image.get_region(edge).get_data() == background, "uncovered AVG edge changed on step %d" % (i + 1))
+		if i == 0 and not game.is_empty():
+			_check(p.system_ui_renderer.menu_win.uses_authored_form and image.get_region(first_row).get_data() != empty,
+				"real first menu row appears over the original letter on step one")
 	print("[MEASURE] novel Esc usec=", opened - start, " slide13 usec=", elapsed, " writes=", updates[0], " private=", not game.is_empty())
 	_check(updates[0] == 13 and p.system_ui_renderer.menu_win.is_ready(), "each menu slide step submits only once")
-	_check(p.framebuffer.surface.image.get_pixel(8, 8) == dimmed, "menu never cumulatively dims the same scene")
+	_check(image.get_pixel(8, 8) == before, "menu preserves uncovered upper corner")
 	root.push_input(key, true)
 	p._process(0.5)
 	_check(not p.avg_menu_open and p.framebuffer.surface.image.get_pixel(8, 8) == before, "closing restores undimmed stage")
@@ -132,13 +144,14 @@ func _modal_frames(game: String) -> void:
 	p.open_backlog()
 	_check(updates[0] == 1, "Backlog submits one composite")
 	var history := p.framebuffer.surface.image.get_pixel(8, 8)
+	_check(history.r < before.r, "Backlog retains its independent shade")
 	p._render_current_state()
 	_check(updates[0] == 2 and p.framebuffer.surface.image.get_pixel(8, 8) == history, "redrawing backlog does not submit twice or redim")
 	p.close_system_screen()
 	vm.active_bg = -2
 	p._render_current_state()
 	root.push_input(key, true)
-	_check(p.avg_menu_open and p.framebuffer.surface.image.get_pixel(8, 8) != dimmed, "reopening cannot reuse the previous white scene")
+	_check(p.avg_menu_open and p.framebuffer.surface.image.get_pixel(8, 8) != before, "reopening cannot reuse the previous scene")
 	p.free()
 
 
@@ -195,6 +208,9 @@ func _run() -> void:
 	_check(p.framebuffer.surface.image.get_pixel(193, 105) == Color.GREEN, "Rendering shares projected focus frame and position")
 	_check(p.framebuffer.surface.image.get_pixel(367, 128) == Color.BLACK, "Rendering clips at the same authored edge as hits")
 	_check(p.framebuffer.surface.image.get_pixel(203, 137) == Color.WHITE, "Rendering chooses actual disabled frame")
+	p.surface_renderer.clear(Color.WHITE)
+	p.system_ui_renderer.render_menu_win(true)
+	_check(absf(p.framebuffer.surface.image.get_pixel(8, 8).r - 0.65) < 0.01, "map menu keeps its existing shade")
 	_check(menu.begin_close("hide"), "Ready action begins close")
 	_check(menu.take_completed_action().is_empty() and menu.hit_test(Vector2i(200, 110)).is_empty(), "Closing holds action and gates all hits")
 	_tick(menu, 1)

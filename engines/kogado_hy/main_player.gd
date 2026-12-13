@@ -826,7 +826,7 @@ func _process(delta: float) -> void:
 			musicu_anim_tick += 1
 		musicu_renderer.render_musicu_frame(engine.musicu, musicu_anim_tick)
 		if engine.musicu.is_finished:
-			finish_musicu_session(false)
+			_performance.request_finish(false)
 		return
 
 	if app_state == AppState.SONG_SELECT:
@@ -1095,7 +1095,7 @@ func _render_current_state() -> void:
 		if app_state == AppState.MAP_EXIT:
 			_render_game_exit()
 		elif avg_menu_open:
-			system_ui_renderer.render_menu_win()
+			system_ui_renderer.render_menu_win(true)
 	elif app_state == AppState.SONG_SELECT:
 		extra_ui_renderer.render_song_select(engine.game_dir, engine.codec, selected_song_code(),
 			song_sel_hovered, _forms._song_select_ticks, extra_ui_renderer.captured_song_select())
