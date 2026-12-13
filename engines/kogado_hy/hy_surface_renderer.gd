@@ -38,9 +38,13 @@ var _prev_stage_surface: UrgalSurface = null
 var _next_stage_surface: UrgalSurface = null
 var blend_codec: Object
 var _stage_effect: HyStageTransition
+var _stage_water: HyStageWater
+var _stage_draw_phase := 0
+var _stage_draw_last_tick := 0
 var _stage_rule_source: Image
 var _stage_rule_values := PackedByteArray()
 var _missing_stage_rule_warnings := {}
+var _warned_missing_water := false
 var _transition_progress: float = 1.0
 
 
@@ -50,6 +54,10 @@ func _init() -> void:
 
 func configure(p_vfs: UrgalVFS, p_fb: UrgalFramebuffer) -> void:
 	vfs = p_vfs
+	if _stage_effect != null and _stage_effect.paint == HyStageTransition.Paint.WATER:
+		set_transition_progress(1.0)
+	_stage_water = null
+	_warned_missing_water = false
 	framebuffer = p_fb
 	if framebuffer != null:
 		framebuffer.configure(WIDTH, HEIGHT)
@@ -319,7 +327,26 @@ func _stage_rule_asset(path: String) -> UrgalSurface:
 	return mask
 
 
+func _water_available(paths: PackedStringArray) -> bool:
+	if vfs == null or paths.size() != 3 or framebuffer == null or framebuffer.surface == null:
+		return false
+	if framebuffer.surface.get_width() != WIDTH or framebuffer.surface.get_height() != HEIGHT:
+		return false
+	var water := HyStageWater.new()
+	if not water.configure(vfs.read_bytes(paths[0]), vfs.read_bytes(paths[1]), vfs.read_bytes(paths[2])):
+		return false
+	_stage_water = water
+	return true
+
+
 func stage_effect_for_presentation(effect: HyStageTransition) -> HyStageTransition:
+	if effect.paint == HyStageTransition.Paint.WATER:
+		if _water_available(effect.resources):
+			return effect
+		if not _warned_missing_water:
+			_warned_missing_water = true
+			push_warning("Hy stage Water unavailable: missing or invalid lookup table or stage geometry")
+		return HyStageTransition.new(HyStageTransition.Paint.MISSING_WATER, effect.kernel)
 	if effect.paint != HyStageTransition.Paint.RULE or _stage_rule_asset(effect.mask_path) != null:
 		return effect
 	if not _missing_stage_rule_warnings.has(effect.mask_path):
@@ -346,11 +373,49 @@ func snapshot_stage_for_effect(prev_state: Dictionary, effect: HyStageTransition
 	_render_stage_to(_prev_stage_surface, prev_state)
 	_stage_effect = effect
 	_transition_progress = 0.0
+	if effect.draw_stepped:
+		_stage_draw_phase = 0
+		_stage_draw_last_tick = 0
+	if effect.paint == HyStageTransition.Paint.WATER:
+		_stage_water.begin(_prev_stage_surface.image.get_data())
+
+
+func is_stage_draw_stepped() -> bool:
+	return is_transition_active() and _stage_effect.draw_stepped
+
+
+func advance_stage_draw(ticks: int, skip: bool) -> bool:
+	# Water 4122F0 and related local-draw kernels advance only one
+	# phase per changed timer counter, including after a delayed frame.
+	if skip:
+		set_transition_progress(1.0)
+		return true
+	if ticks <= _stage_draw_last_tick:
+		return false
+	_stage_draw_last_tick = ticks
+	_stage_draw_phase += 1
+	var terminal := _stage_effect.ticks
+	set_transition_progress(float(_stage_draw_phase) / terminal)
+	return _stage_draw_phase == terminal
+
+
+func _blend_water_stage(old: PackedByteArray, incoming: PackedByteArray, weight: int) -> PackedByteArray:
+	return crossfade(old, incoming, weight, blend_codec)
+
+
+func _draw_stage_water() -> void:
+	var pixels := _stage_water.draw(_next_stage_surface.image.get_data(), _stage_draw_phase, _blend_water_stage)
+	if pixels.size() == HyStageWater.FRAME_BYTES:
+		framebuffer.surface.image.set_data(WIDTH, HEIGHT, false, Image.FORMAT_RGBA8, pixels)
+	else:
+		framebuffer.surface.blit_rect(_next_stage_surface, Rect2i(0, 0, WIDTH, HEIGHT), Vector2i.ZERO)
 
 
 func set_transition_progress(progress: float) -> void:
 	_transition_progress = clampf(progress, 0.0, 1.0)
 	if _transition_progress >= 1.0:
+		if _stage_effect != null and _stage_effect.paint == HyStageTransition.Paint.WATER and _stage_water != null:
+			_stage_water = null
 		_stage_effect = null
 
 
@@ -468,6 +533,8 @@ func render_avg_frame(state: Dictionary, publish: bool = true) -> bool:
 			var weight := roundi(_transition_progress * 128.0)
 			framebuffer.surface.image.set_data(WIDTH, HEIGHT, false, Image.FORMAT_RGBA8,
 				crossfade(_prev_stage_surface.image.get_data(), _next_stage_surface.image.get_data(), weight, blend_codec))
+		elif _stage_effect.paint == HyStageTransition.Paint.WATER:
+			_draw_stage_water()
 		else:
 			var paint := _stage_effect.paint
 			var rule := _stage_rule_asset(_stage_effect.mask_path) if paint == HyStageTransition.Paint.RULE else null
