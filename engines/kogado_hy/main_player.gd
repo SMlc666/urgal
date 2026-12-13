@@ -208,6 +208,7 @@ func _ensure_initialized() -> void:
 	add_child(audio_mgr)
 	audio_mgr.placement_changed.connect(_apply_vm_channel_gains)
 	saves.configure("symphonic_rain", "user://urgal_saves")
+	tree_exiting.connect(flush_authored_reads)
 	engine.bind_core(vfs, clock, null, input_bus, saves)
 	surface_renderer.configure(vfs, framebuffer)
 	musicu_renderer.configure(surface_renderer)
@@ -449,7 +450,15 @@ func _complete_title_return(presented: bool) -> void:
 	_title_presented = presented or surface_renderer.render_title_screen()
 
 
+func flush_authored_reads() -> Error:
+	var err := system_data.authored_reads.flush(saves)
+	if err != OK:
+		push_warning("[HyPlayer] Authored read history remains pending (%s)" % error_string(err))
+	return err
+
+
 func _prepare_title_state(next_state: AppState) -> void:
+	flush_authored_reads()
 	_media_owner_id = 0
 	stop_opening_mpeg()
 	if system_data.dirty and engine.codec != null:
@@ -1216,6 +1225,7 @@ func _finish_text_reveal() -> void:
 	_reveal_owner_id = 0
 	_reveal_interval = -1
 	avg_visible_chars = float(engine.vm.message_buffer.length())
+	engine.vm.complete_authored_text()
 	engine.vm.revealing_text = false
 	_step_vm_until_pause(256)
 
@@ -1381,10 +1391,13 @@ func _on_vm_dialogue(_speaker: String, text: String) -> void:
 		# sets delay zero for leading CP932 8179 (U+3010), independent of mode.
 		_reveal_owner_id = engine.vm.get_instance_id()
 		_reveal_interval = config_state.typewriter_delay_units(engine.vm.text_speed, engine.vm.dispatch_override)
+		# 4361AC clears only the button at a newly presented unread event.
+		# Ctrl remains independent, as does a later explicit button re-press.
+		if avg_skip_mode and not engine.vm.authored_text_was_read:
+			avg_skip_mode = false
 		# 436178: skip active at output starts an instant reveal, unlike late skip.
 		if _reveal_interval == 0 or text.begins_with("【") or (engine.vm.dispatch_override and _skip_requested()):
 			avg_visible_chars = float(engine.vm.message_buffer.length())
-		system_data.mark_line_read(engine.vm.script_id, maxi(0, engine.vm.dialogue_offset + engine.vm.dialogue_log.size() - 1))
 	avg_dirty = true
 
 
@@ -1683,6 +1696,8 @@ func save_slot(slot_idx: int) -> Error:
 		return ERR_INVALID_DATA
 	var previous := saves.read_bytes(fname) if saves.has_file(fname) else PackedByteArray()
 	var err := _write_checkpoint_file(fname, checkpoint)
+	if err == OK:
+		flush_authored_reads()
 	if err == OK and previous.slice(0, 4) == HySaveFormat.SAVE_MAGIC.to_ascii_buffer():
 		var old := _companion_name(fname, previous)
 		if saves.has_file(old):

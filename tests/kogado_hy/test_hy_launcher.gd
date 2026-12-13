@@ -110,6 +110,55 @@ func _check_bound_title_readiness(host: UrgalLauncher, root_path: String) -> voi
 		DirAccess.remove_absolute(directory)
 
 
+
+func _check_read_handoff(host: UrgalLauncher, fixture: String) -> void:
+	host.hy_save_root = fixture.path_join("read-handoff")
+	_make_fixture(fixture)
+	var initial := host.boot_game_dir(fixture)
+	var first := host.active_player as KogadoHyMainPlayer
+	_check(initial.ok and first != null, "boot real hosted Hy for read-history handoff")
+	if first == null:
+		return
+	var ledger := first.system_data.authored_reads
+	var script_sha := HySaveFormat.slot_digest("owned synthetic file for launcher".to_ascii_buffer())
+	var a: String = ledger.key_for(script_sha, 8, 1)
+	var b: String = ledger.key_for(script_sha, 8, 2)
+	var c: String = ledger.key_for(script_sha, 8, 3)
+	ledger.mark_key(a)
+	_check(first.flush_authored_reads() == OK, "seed the current profile")
+	var written := first.saves.read_bytes(ledger.FILE)
+	ledger.mark_key(b)
+	var lock := first.saves.get_file_path(ledger.LOCK)
+	var acquired := DirAccess.make_dir_absolute(lock) == OK
+	_check(acquired, "hold a competing author-read lock")
+	if acquired:
+		var rejected := host.boot_game_dir(fixture)
+		_check(not rejected.ok and host.active_player == first and first.engine.is_booted
+			and ledger.dirty and first.saves.read_bytes(ledger.FILE) == written,
+			"failed handoff keeps old live player, accepted pending read and original file")
+		_check(DirAccess.remove_absolute(lock) == OK, "remove test-owned lock")
+	var replacement := host.boot_game_dir(fixture)
+	var second := host.active_player as KogadoHyMainPlayer
+	_check(replacement.ok and second != null and not is_instance_valid(first),
+		"same-project launcher really switches to a new Hy player")
+	if second == null:
+		return
+	var next := second.system_data.authored_reads
+	_check(next.has_key(a) and next.has_key(b) and not next.dirty,
+		"successor immediately sees old player's last flush, not the pre-activation snapshot")
+	next.mark_key(c)
+	var reopen := host.boot_game_dir(fixture)
+	var third := host.active_player as KogadoHyMainPlayer
+	_check(reopen.ok and third != null and not is_instance_valid(second),
+		"second same-project handoff succeeds")
+	if third != null:
+		var persisted := third.system_data.authored_reads
+		_check(persisted.has_key(a) and persisted.has_key(b) and persisted.has_key(c),
+			"successive actual launcher switches preserve every accepted read")
+	host.stop_game()
+
+
+
 func _standalone_title(directory: String, logs: Array) -> int:
 	return OS.execute(OS.get_executable_path(), ["--headless", "--audio-driver", "Dummy",
 		"--path", ProjectSettings.globalize_path("res://"), "--quit-after", "3",
@@ -206,6 +255,7 @@ func _run() -> void:
 		await process_frame
 		_check(not previous.is_booted and not is_instance_valid(p) and host.active_engine == null \
 			and host.get_node("VBox").visible, "Teardown must release the player and restore the chooser")
+	_check_read_handoff(host, fixture)
 	for file in ["SR.pak", "Script.pak"]:
 		DirAccess.remove_absolute(fixture.path_join(file))
 	_check_bound_title_readiness(host, fixture)
@@ -259,7 +309,7 @@ func _run() -> void:
 		while Time.get_ticks_msec() < deadline:
 			await process_frame
 	host.free()
-	for profile in ["fresh", "prepared", "bound-title-saves", "live-0", "live-1"]:
+	for profile in ["fresh", "prepared", "read-handoff", "bound-title-saves", "live-0", "live-1"]:
 		var profile_root := fixture.path_join(profile)
 		var game := profile_root.path_join("symphonic_rain")
 		if DirAccess.dir_exists_absolute(game):

@@ -106,6 +106,19 @@ func _boot_hy(game_dir: String, det: Dictionary) -> Dictionary:
 		player.engine.shutdown()
 		player.free()
 		return _boot_failure(det, err, "Could not load the Hy title or entry script.")
+	var previous := active_player as KogadoHyMainPlayer
+	if previous != null and previous.system_data.authored_reads.dirty \
+			and previous.system_data.authored_reads.is_same_profile(player.saves):
+		# The successor loaded the shared profile before the outgoing player
+		# could flush. Keep the outgoing session on a real write conflict;
+		# otherwise refresh the booted successor before _activate frees it.
+		err = previous.flush_authored_reads()
+		if err == OK:
+			err = player.system_data.authored_reads.refresh_from(player.saves)
+		if err != OK:
+			player.engine.shutdown()
+			player.free()
+			return _boot_failure(det, err, "Could not hand off the dialogue-read history; the previous game stays open.")
 	# A player must not free itself during input dispatch or stop a successor.
 	player.exit_requested.connect(_hy_exit.bind(player.get_instance_id()), CONNECT_DEFERRED)
 	return _activate(player.engine, player, det)
