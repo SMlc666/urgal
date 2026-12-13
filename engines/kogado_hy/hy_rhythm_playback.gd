@@ -17,6 +17,8 @@ var _stopped := false
 var _path := ""
 const SongWait := preload("res://engines/kogado_hy/profiles/sr_song_wait.gd")
 var _wait: SongWait
+var _prepared_song := {}
+var _free_stage := false
 var _prepare := preload("res://engines/kogado_hy/hy_song_prepare.gd").new()
 
 
@@ -27,6 +29,9 @@ func _init(player: KogadoHyMainPlayer) -> void:
 func retire() -> void:
 	_request += 1
 	_prepare.cancel()
+	_prepared_song = {}
+	host.musicu_renderer.clear_curtain()
+	_free_stage = false
 	_wait = null
 	if is_instance_valid(_source) and _source.finished.is_connected(_finished):
 		_source.finished.disconnect(_finished)
@@ -57,7 +62,7 @@ func begin(code: String, story: bool) -> bool:
 		_wait = retained
 		if _wait == null:
 			_wait = SongWait.new()
-			_wait.capture(host.surface_renderer)
+			_wait.capture(host.surface_renderer, host.engine.codec)
 		_wait.ticks = 0.0
 		host.engine.musicu.reset_play_state()
 		_path = host.engine.game_dir.path_join("Song").path_join(code).path_join("song.adp")
@@ -93,12 +98,30 @@ func _prepared(result: Dictionary, request: int) -> void:
 	if result.has("error"):
 		_fail(result.error)
 		return
+	# A cached track must not cut the authored page transition short.
+	# Conversely, finishing the fade cannot manufacture a ready track.
+	if _wait != null and _wait.fading():
+		_prepared_song = result
+		return
+	_prepared_song = {}
 	host.engine.musicu = result.chart
 	host.musicu_renderer.song_bg_surface = result.visual.song_bg_surface
 	host.musicu_renderer.song_title_surface = result.visual.song_title_surface
+	host.musicu_renderer.curtain_title = result.visual.curtain_title
 	host.musicu_keysounds_loaded = result.count
 	audio._keysound_cache = result.keys
 	audio._cache_put(_path + "|0|-1", result.wav)
+	var renderer := host.musicu_renderer
+	if renderer.uses_authored_form and renderer.curtain_title != null and renderer.tree.rect("Curtain00").has_area():
+		_free_stage = true
+		renderer.curtain = HyMusicuRenderer.Curtain.new()
+		draw_status()
+		return
+	_start_track(request)
+
+
+func _start_track(request: int) -> void:
+	var audio := host.audio_mgr
 	_generation = -1
 	_ready(audio.play_bgm_file(_path, false), request)
 
@@ -144,7 +167,7 @@ func _owns_track() -> bool:
 
 
 func can_judge() -> bool:
-	return _owns_track() and not _source.stream_paused and (_source.playing or _eof)
+	return host.musicu_renderer.curtain == null and _owns_track() and not _source.stream_paused and (_source.playing or _eof)
 
 
 func _fail(reason: String) -> void:
@@ -158,6 +181,9 @@ func _fail(reason: String) -> void:
 
 
 func draw_status() -> void:
+	if host.musicu_renderer.curtain != null:
+		host.musicu_renderer.render_musicu_frame(host.engine.musicu, host.musicu_anim_tick)
+		return
 	var dst := host.framebuffer.surface
 	if _wait != null and _wait.paint(dst) and pending:
 		host.framebuffer.present()
@@ -184,12 +210,40 @@ func recover(retry: bool) -> void:
 		host.open_song_select()
 
 
+func request_finish(aborted: bool) -> void:
+	if not _free_stage or pending:
+		host.finish_musicu_session(aborted)
+		return
+	if host.musicu_renderer.curtain != null:
+		return
+	host.audio_mgr.stop_bgm()
+	host.musicu_renderer.curtain = HyMusicuRenderer.Curtain.new()
+	host.musicu_renderer.curtain.lower(aborted)
+	draw_status()
+
+
 func tick(delta: float) -> bool:
-	if pending:
-		if _wait != null and _wait.advance(delta):
+	var curtain := host.musicu_renderer.curtain
+	if curtain != null:
+		var previous := curtain.steps
+		if not curtain.closing and _generation != host.audio_mgr._async_generation:
+			_fail("Audio request interrupted")
+		elif curtain.advance(delta):
+			host.musicu_renderer.clear_curtain()
+			if curtain.closing:
+				host.finish_musicu_session(curtain.aborted)
+			else:
+				_start_track(_request)
+		elif previous != curtain.steps and (curtain.closing or curtain.steps > curtain.HOLD):
 			draw_status()
+		return false
+	if pending:
 		if _generation != host.audio_mgr._async_generation:
 			_fail("Audio request interrupted")
+		elif _wait != null and not _wait.fading() and not _prepared_song.is_empty():
+			_prepared(_prepared_song, _request)
+		elif _wait != null and _wait.advance(delta):
+			draw_status()
 		return false
 	if not error.is_empty():
 		return false

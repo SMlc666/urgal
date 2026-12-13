@@ -824,7 +824,7 @@ func _process(delta: float) -> void:
 			musicu_anim_tick += 1
 		musicu_renderer.render_musicu_frame(engine.musicu, musicu_anim_tick)
 		if engine.musicu.is_finished:
-			finish_musicu_session(false)
+			_performance.request_finish(false)
 		return
 
 	if app_state == AppState.SONG_SELECT:
