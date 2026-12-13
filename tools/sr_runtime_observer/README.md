@@ -241,3 +241,6 @@ An absent or changed table, or no Japanese coverage from the profile's
 fontconfig match, is `ENVIRONMENT_BLOCKED` (exit 2), not evidence of a missing
 letter or a time regression. The check does not prove which glyphs Godot drew.
 [Opening and Escape](OPENING_PAIR.md) also require actual visible text and book.
+
+[Cold LOAD and one confirmation](COLD_LOAD.md) is a separate opt-in route for
+a known private kind-1 slot. The title modal checks alone never activate LOAD.

@@ -6,7 +6,10 @@ from pathlib import Path
 import struct
 import subprocess
 
-from sr_vm import SIZE
+if __package__:
+    from .sr_vm import SIZE
+else:
+    from sr_vm import SIZE
 
 MAX_NATIVE = 4 + 8 * SIZE
 MAX_STATE = 16 * 1024 * 1024
