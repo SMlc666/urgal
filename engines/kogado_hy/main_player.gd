@@ -1006,7 +1006,9 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 			surface_renderer.snapshot_stage_for_transition(_last_committed_stage_state, trans)
 			avg_transition_elapsed = 0.0
 		_last_committed_stage_state = {"bg_id": next_bg, "chars": next_chars.duplicate()}
-		if next_bg >= 500 and system_data.unlock_cg(next_bg - 500):
+		# 429F95..429FB6: only the 128 resolved CG slots affect SRSys.
+		var asset_id := HySurfaceRenderer.stage_asset_id(next_bg)
+		if asset_id >= 500 and asset_id < 628 and system_data.unlock_cg(asset_id - 500):
 			system_data.save_to_sandbox(engine.codec, saves)
 	avg_dirty = true
 

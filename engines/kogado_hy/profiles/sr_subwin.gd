@@ -11,6 +11,10 @@ var authored := false
 var buttons := {}
 var _assets := {}
 var _load: Callable
+var _tone_input := PackedByteArray()
+var _tone_result: Image
+static var _half5 := _half_lut(5)
+static var _half6 := _half_lut(6)
 
 
 func bind(form: Dictionary, load_surface: Callable) -> void:
@@ -108,12 +112,14 @@ func _paint(id: String, dst: UrgalSurface, frame := 0) -> void:
 
 
 func draw_calendar(dst: UrgalSurface, state: Dictionary) -> void:
+	# 436DCC / 436E24: neither panel is drawn over a CG or in novel mode.
+	var allow := not bool(state.get("novel_mode", false)) and int(state.get("bg_id", -2)) % 1000 < 500
 	var month := int(state.get("date_month", 0))
 	var day := int(state.get("date_day", 0))
 	var hour := int(state.get("time_hour", -1))
 	var minute := int(state.get("time_minute", -1))
-	tree.set_state("DateWin", {"visible": month > 0 and day > 0})
-	tree.set_state("TimeWin", {"visible": hour >= 0 and minute >= 0})
+	tree.set_state("DateWin", {"visible": allow and month > 0 and day > 0})
+	tree.set_state("TimeWin", {"visible": allow and hour >= 0 and minute >= 0})
 	if tree.visible("DateWin"):
 		if month >= 10:
 			_paint("Month1", dst, int(month / 10) % 10)
@@ -143,14 +149,38 @@ func draw_place(dst: UrgalSurface, asset: String, tick: int) -> void:
 	_paint("PlaceWin", dst)
 
 
+static func _half_lut(bits: int) -> PackedByteArray:
+	var lut := PackedByteArray()
+	lut.resize(256)
+	for i in 256:
+		var reduced := i >> (9 - bits)
+		lut[i] = (reduced << (8 - bits)) | (reduced >> (2 * bits - 8))
+	return lut
+
+
+# 432318 NovelWinDraw, steady 0x404040: (RGB565 & 0xf7de) >> 1.
+# Compare bytes, not the mutable image identity, when only the text changes.
+func _draw_novel_tone(dst: UrgalSurface, area: Rect2i) -> void:
+	var src := dst.image if area == Rect2i(Vector2i.ZERO, dst.image.get_size()) else dst.image.get_region(area)
+	var raw := src.get_data()
+	if _tone_result == null or _tone_result.get_size() != area.size or _tone_input != raw:
+		_tone_input = raw
+		var shaded := raw.duplicate()
+		for at in range(0, shaded.size(), 4):
+			shaded[at] = _half5[raw[at]]
+			shaded[at + 1] = _half6[raw[at + 1]]
+			shaded[at + 2] = _half5[raw[at + 2]]
+		_tone_result = Image.create_from_data(area.size.x, area.size.y, false, Image.FORMAT_RGBA8, shaded)
+	dst.image.blit_rect(_tone_result, Rect2i(Vector2i.ZERO, area.size), area.position)
+
+
 func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 	_activate(state)
 	var novel := tree.visible("NovelWin")
 	if novel:
 		var area := tree.rect("NovelWin").intersection(Rect2i(Vector2i.ZERO, dst.image.get_size()))
 		if area.has_area():
-			var film := UrgalSurface.new(area.size.x, area.size.y, Color(0.0, 0.0, 0.05, 0.55))
-			dst.blit_alpha(film, Rect2i(Vector2i.ZERO, area.size), area.position, 140)
+			_draw_novel_tone(dst, area)
 	elif tree.visible("MesWin"):
 		tree.set_state("MesBack", {"alpha": clampi(int(state.get("mes_alpha", 215)), 40, 255)})
 		_paint("MesBack", dst)
