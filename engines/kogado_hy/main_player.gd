@@ -230,6 +230,7 @@ func boot_game(sr_dir: String) -> Error:
 	var err := engine.boot(sr_dir)
 	if err != OK:
 		return err
+	audio_mgr.stop_title_bgm(false) # A successful remount opens a distinct title session.
 	surface_renderer.reset_stage_actor_assets()
 	surface_renderer.blend_codec = engine.codec
 	surface_renderer.set_title_form(engine.get_dfm_form("TTitleMenu"))
@@ -431,6 +432,7 @@ func _finish_media(kind: SR01ScriptVM.Media) -> void:
 
 func enter_title() -> void:
 	_prepare_title_state(AppState.TITLE)
+	_start_title_bgm()
 	_title_presented = surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
 
 
@@ -443,6 +445,7 @@ func submit_title_return() -> void:
 
 func _complete_title_return(presented: bool) -> void:
 	app_state = AppState.TITLE
+	_start_title_bgm() # Also covers a reveal whose required art could not be loaded.
 	_title_presented = presented or surface_renderer.render_title_screen()
 
 
@@ -462,7 +465,15 @@ func _prepare_title_state(next_state: AppState) -> void:
 	surface_renderer.title_music_visible = engine.profile.is_title_music_visible(system_data.sys_global_flags)
 	avg_menu_open = false
 	_cancel_music_request()
-	audio_mgr.stop_all()
+	# Album belongs to the same loop. A genuine scene return retires the
+	# scene source before the supervisor starts Title playback.
+	audio_mgr.retire_bgm_for_title()
+	audio_mgr.stop_all(true)
+
+
+func _start_title_bgm() -> void:
+	if engine.profile != null and not engine.game_dir.is_empty():
+		audio_mgr.play_title_bgm(engine.profile.title_bgm_path(engine.game_dir))
 
 
 # Only UI submissions own a presentation. Programmatic starts and restored
@@ -504,6 +515,7 @@ func _start_scene(scene_or_script: String, recovered_history: PackedStringArray,
 
 func _activate_scene(script_file: String, recovered_history := PackedStringArray(),
 		session_history := PackedStringArray()) -> bool:
+	audio_mgr.stop_title_bgm(true) # Programmatic Start bypasses the Title-entry supervisor.
 	engine.vm.native_history = recovered_history
 	engine.vm.session_history = session_history
 	audio_mgr.play_rain_pair(engine.vm.rain_audio_id) # reset_execution cleared the previous scene
@@ -647,6 +659,7 @@ func open_song_select(resume_code := "") -> bool:
 		enter_title()
 		return false
 	app_state = AppState.SONG_SELECT
+	_start_title_bgm() # 42254D: also restarts after an actual performance.
 	_render_current_state()
 	return true
 
@@ -660,10 +673,12 @@ func open_album_menu() -> void:
 	album_viewing_cg = -1
 	album_viewing_variant = 0
 	app_state = AppState.ALBUM_MENU
+	_start_title_bgm() # 422823: same track and loop, hence no restart.
 	_render_current_state()
 
 
 func open_music_mode() -> void:
+	audio_mgr.stop_title_bgm(true) # 45158E..451590: fade before the idle transport.
 	# 45156C initializes the cursor, repeat mode and transport independently.
 	music_sel_track = 0
 	music_sel_repeat_one = false
@@ -1114,17 +1129,22 @@ func _process(delta: float) -> void:
 
 	var total_chars := engine.vm.message_buffer.length()
 	if avg_visible_chars < float(total_chars):
-		# 4317AC credits 100 units per 30 Hz logical tick. Preserve the
-		# fractional save position; no claim of identical displayed frame cadence.
+		# 4317AC credits 100 units per 30 Hz logical tick. Keep the
+		# fractional save position; AVG paints only the integer text prefix.
+		var before := int(avg_visible_chars)
 		var interval := _typewriter_interval()
 		avg_visible_chars = float(total_chars) if interval == 0 else minf(float(total_chars),
 			avg_visible_chars + delta * 3000.0 / interval)
-		avg_dirty = true
+		if int(avg_visible_chars) != before:
+			avg_dirty = true
 
 	# Native 4359B8 case 5 returns to dispatch as soon as painting finishes.
 	# Do not charge this frame's reveal time to the newly reached AUTO wait.
 	var completed_reveal := engine.vm.revealing_text and (avg_visible_chars >= float(total_chars) or _skip_unprotected())
 	if completed_reveal:
+		# An unprotected skip can fill this run without a whole cell of elapsed progress.
+		if avg_visible_chars < float(total_chars):
+			avg_dirty = true
 		_finish_text_reveal()
 	avg_anim_accum += delta
 	if avg_anim_accum >= 0.05:
@@ -1443,7 +1463,10 @@ func _restore_slot_audio() -> void:
 	# Commit only after validating the entire slot. Never replay script events,
 	# consume pending placement, or unlock a track just because it was loaded.
 	var vm := engine.vm
-	audio_mgr.stop_bgm() # also invalidates late async completions
+	if audio_mgr.owns_title_bgm():
+		audio_mgr.stop_title_bgm(true) # 4207A6..4207AB / 42082A..42082F
+	else:
+		audio_mgr.stop_bgm() # also invalidates late async completions
 	audio_mgr.stop_voice()
 	audio_mgr.stop_se()
 	if vm.active_env_id < 0:
