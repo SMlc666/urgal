@@ -63,7 +63,14 @@ func avg(hit: Dictionary) -> String:
 		"button":
 			var bid := String(hit.get("id", ""))
 			if bid == "hide":
-				player.avg_mes_visible = false
+				if player.request_manual_mes(false):
+					return "btn_hide"
+				# 4377F8 falls back to ordinary input during reveal; do not
+				# bypass protected pacing or submit a choice without a row.
+				if player.engine.vm != null and player.engine.vm.revealing_text and not player.engine.vm.waiting_choice:
+					player.advance_or_confirm()
+					return "advance"
+				return ""
 			elif bid in ["auto", "skip"]:
 				return "btn_" + bid if avg_command(bid) else ""
 			player.avg_dirty = true
@@ -426,8 +433,11 @@ func _execute_menu_win_action(action_id: String) -> String:
 	player.avg_menu_open = false
 	match action_id:
 		"hide":
-			player.avg_mes_visible = false
-			player._render_current_state()
+			if not player.request_manual_mes(false):
+				# Existing non-MesWin toggle remains separate from the new
+				# pause owner, e.g. script NovelWin on the MenuWin shortcut.
+				player.avg_mes_visible = false
+				player._render_current_state()
 		"auto", "skip", "backlog":
 			if not avg_command(action_id):
 				player._render_current_state()
