@@ -227,11 +227,19 @@ func load_scene(alias_or_script: String) -> Dictionary:
 	return rec
 
 
+func song_archive_path(song_code: String, mode: int = 0) -> String:
+	var name := profile.rhythm_archive_name(mode) if profile != null else ("Song.pak" if mode == 0 else "")
+	if song_code.is_empty() or name.is_empty():
+		return ""
+	return game_dir.path_join("Song").path_join(song_code).path_join(name)
+
+
 func load_song(song_code: String) -> bool:
-	if codec == null or musicu == null or song_code.is_empty():
-		return false
-	var pak_path := game_dir + "/Song/" + song_code + "/Song.pak"
-	if not FileAccess.file_exists(pak_path):
+	return load_song_archive(song_archive_path(song_code))
+
+
+func load_song_archive(pak_path: String) -> bool:
+	if codec == null or musicu == null or pak_path.is_empty() or not FileAccess.file_exists(pak_path):
 		return false
 	var meta: PackedByteArray = codec.call("hypack_read_entry", pak_path, "Song")
 	var chart: PackedByteArray = codec.call("hypack_read_entry", pak_path, "song")

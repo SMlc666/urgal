@@ -16,6 +16,7 @@ var _eof := false
 var _stopped := false
 var _output_delay := -1.0
 var _path := ""
+var _song_mode := 0
 const WaitPage := preload("res://engines/kogado_hy/profiles/sr_wait_page.gd")
 var _wait: WaitPage
 var _swirl: FreePlaySwirl
@@ -91,13 +92,14 @@ func retire() -> void:
 	_generation = -1
 
 
-func begin(code: String, story: bool) -> bool:
+func begin(code: String, story: bool, mode: int = 0) -> bool:
 	var retained := _wait
 	var free_play := not story and (host.app_state == State.SONG_SELECT or retained != null)
 	retire()
 	var audio := host.audio_mgr
 	audio.stop_bgm() # invalidate any in-flight decode and stop the previous scene's timebase
 	host.musicu_song_code = code
+	_song_mode = mode if story else 0
 	host.musicu_return_to_avg = story
 	host.musicu_anim_accum = 0.0
 	host.musicu_anim_tick = 0
@@ -116,11 +118,15 @@ func begin(code: String, story: bool) -> bool:
 		draw_status()
 		_prepare.enqueue(host, host.engine.game_dir, code, audio._stream_cache.get(_path + "|0|-1"), _prepared.bind(_request))
 		return true
-	if code.is_empty() or not host.engine.load_song(code):
+	var archive := host.engine.song_archive_path(code, _song_mode)
+	if archive.is_empty() or not (host.engine.load_song(code) if _song_mode == 0 else host.engine.load_song_archive(archive)):
 		_fail("Chart unavailable")
 		return false
-	var dir := host.engine.game_dir.path_join("Song").path_join(code)
-	host.musicu_renderer.load_song_visuals(dir.path_join("Song.pak"), host.engine.codec)
+	var dir := archive.get_base_dir()
+	var visuals_ready := host.musicu_renderer.load_song_visuals(archive, host.engine.codec)
+	if _song_mode != 0 and not visuals_ready:
+		_fail("Song image unavailable")
+		return false
 	host.musicu_keysounds_loaded = audio.preload_chart_keysounds(dir.path_join("Key.pak"), host.engine.musicu.notes)
 	_path = dir.path_join("song.adp")
 	pending = true
@@ -254,7 +260,7 @@ func recover(retry: bool) -> void:
 	if error.is_empty() or host.app_state != State.MUSICU:
 		return
 	if retry:
-		begin(host.musicu_song_code, host.musicu_return_to_avg)
+		begin(host.musicu_song_code, host.musicu_return_to_avg, _song_mode)
 	elif host.musicu_return_to_avg:
 		# No chart was completed. Do not invent a result or resume the VM.
 		host.musicu_return_to_avg = false
