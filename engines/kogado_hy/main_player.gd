@@ -10,7 +10,7 @@ enum AppState {
 	OPENING, TITLE, AVG, MUSICU,
 	SAVE_MENU, LOAD_MENU, CONFIG_MENU, BACKLOG,
 	MAP_SELECT, SONG_SELECT, ALBUM_MENU, MUSIC_MODE,
-	ENDING, MAP_EXIT,
+	ENDING, MAP_EXIT, AVG_EXIT,
 }
 
 var framebuffer: UrgalFramebuffer = null
@@ -941,12 +941,21 @@ func build_avg_render_state() -> Dictionary:
 	}
 
 
+# The in-game TExitUnit originally wired for maps also overlays AVG. Keep
+# it separate from the title's ExitWin and its destructive enter_title().
+func _render_game_exit() -> void:
+	if not _actions.game_exit_sent:
+		surface_renderer.render_map_exit(_forms._game_exit_hover, surface_renderer.captured_map_exit())
+
+
 func _render_current_state() -> void:
 	if app_state == AppState.TITLE:
 		surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
-	elif app_state == AppState.AVG:
+	elif app_state in [AppState.AVG, AppState.AVG_EXIT]:
 		surface_renderer.render_avg_frame(build_avg_render_state())
-		if avg_menu_open:
+		if app_state == AppState.AVG_EXIT:
+			_render_game_exit()
+		elif avg_menu_open:
 			system_ui_renderer.render_menu_win()
 		avg_dirty = false
 	elif app_state == AppState.MUSICU and engine.musicu != null:
@@ -962,8 +971,7 @@ func _render_current_state() -> void:
 	elif app_state in [AppState.MAP_SELECT, AppState.MAP_EXIT]:
 		extra_ui_renderer.render_map(_map_mask(), map_hovered_place, _map_pressed, _map_preview)
 		if app_state == AppState.MAP_EXIT:
-			if not _actions.map_exit_sent:
-				surface_renderer.render_map_exit(_forms._map_exit_hover, surface_renderer.captured_map_exit())
+			_render_game_exit()
 		elif avg_menu_open:
 			system_ui_renderer.render_menu_win()
 	elif app_state == AppState.SONG_SELECT:
