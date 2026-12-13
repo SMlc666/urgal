@@ -66,7 +66,11 @@ func reset_play_state() -> void:
 func load_chart_bytes(chart_bytes: PackedByteArray, meta_bytes: PackedByteArray = PackedByteArray()) -> bool:
 	notes.clear()
 	lyrics.clear()
+	song_title = ""
+	duration_pcm = 0
 	reset_play_state()
+	var chart_notes: Array[Dictionary] = []
+	var chart_lyrics: Array[Dictionary] = []
 
 	if not meta_bytes.is_empty():
 		var meta_lines := UrgalCp932Decoder.decode(meta_bytes).split("\n")
@@ -80,18 +84,24 @@ func load_chart_bytes(chart_bytes: PackedByteArray, meta_bytes: PackedByteArray 
 		if line.is_empty() or line.begins_with("#"):
 			continue
 		var parts := line.split(",")
-		if parts.size() < 4:
-			continue
+		# Do not silently turn corrupt rows into time-zero notes or play only
+		# the valid prefix of a damaged chart.
+		if parts.size() < 4 or not parts[0].strip_edges().is_valid_int():
+			return false
 		var pcm_pos := int(parts[0].strip_edges())
+		if pcm_pos < max_pcm:
+			return false
 		var sec := float(parts[1].strip_edges())
 		var kind := parts[2].strip_edges()
 		var arg := parts[3].strip_edges()
 		if pcm_pos > max_pcm:
 			max_pcm = pcm_pos
 		if kind == "@":
-			lyrics.append({"pcm_pos": pcm_pos, "sec": sec, "text": arg})
+			chart_lyrics.append({"pcm_pos": pcm_pos, "sec": sec, "text": arg})
 		else:
-			notes.append({
+			if kind.is_empty() or arg.length() != 1:
+				return false
+			chart_notes.append({
 				"pcm_pos": pcm_pos,
 				"sec": sec,
 				"keysound": kind,
@@ -99,6 +109,8 @@ func load_chart_bytes(chart_bytes: PackedByteArray, meta_bytes: PackedByteArray 
 				"judged": false,
 				"judgment": -1,
 			})
+	notes = chart_notes
+	lyrics = chart_lyrics
 	duration_pcm = max_pcm + AUDIO_UNITS_PER_SEC * 3
 	return not notes.is_empty()
 

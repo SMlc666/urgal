@@ -17,6 +17,10 @@ func _count_non_black(img: Image) -> int:
 
 
 func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
 	var sr_dir := OS.get_environment("KOGADO_SR_DIR")
 	if sr_dir.is_empty():
 		sr_dir = OS.get_environment("URGAL_SR_DIR")
@@ -29,7 +33,7 @@ func _initialize() -> void:
 	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, player):
 		quit(1)
 		return
-	assert(player.boot_game(sr_dir) == OK, "boot_game failed")
+	assert(player.engine.is_booted or player.boot_game(sr_dir) == OK, "boot_game failed")
 	assert(player.get_child_count() == 3, "Host child count invariant violated")
 
 	# 1. Full-Track Audio Decode & LRU Cache (no 256KB/512KB/4s truncation!)
@@ -145,4 +149,6 @@ func _initialize() -> void:
 	print("[PASS] 8. Authentic Calendar Weekday (0x71) & VM ending_triggered signal verified")
 
 	print("=== ALL STREAMING AUDIO, OPENING/ENDING & SRSYS PERSISTENCE TESTS PASSED ===")
+	player.free()
+	await create_timer(0.6).timeout # Drain queued mixer releases.
 	quit(0)

@@ -125,11 +125,16 @@ func route(event: InputEvent) -> void:
 			player.inspector.visible = not player.inspector.visible
 			return
 		if player.app_state == AppState.MUSICU:
+			if not player._performance.error.is_empty():
+				if ke.keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_ESCAPE]:
+					player._performance.recover(ke.keycode != KEY_ESCAPE)
+				return
 			if ke.keycode == KEY_ESCAPE:
 				player.finish_musicu_session(true)
 				return
 			var ch := _keycode_to_musicu_char(ke)
-			if not ch.is_empty():
+			# Sample the current track at key dispatch, not the last paint.
+			if not ch.is_empty() and player._performance.tick(0.0):
 				player.handle_musicu_key(ch)
 			return
 		_handle_key(ke.keycode)

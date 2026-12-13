@@ -36,6 +36,8 @@ var app_state: int = AppState.TITLE:
 	set(value):
 		if app_state != value:
 			_forms.leave_screen()
+			if app_state == AppState.MUSICU:
+				_performance.retire()
 		app_state = value
 var title_modal: String = "": # "", "side", "exit"
 	set(value):
@@ -79,6 +81,7 @@ var avg_transition_elapsed: float = 0.35
 var _last_committed_stage_state: Dictionary = {"bg_id": -2, "chars": [-1, -1, -1]}
 
 # Musicu real-time rhythm state (Slice B)
+var _performance := preload("res://engines/kogado_hy/hy_rhythm_playback.gd").new(self)
 var musicu_song_code: String = ""
 var musicu_return_to_avg: bool = false
 var musicu_anim_accum: float = 0.0
@@ -604,28 +607,11 @@ func refresh_save_slots_meta() -> void:
 
 
 func start_musicu_session(song_code: String = "SR01", return_to_avg: bool = false) -> bool:
-	if not engine.load_song(song_code):
-		return false
-	var song_dir := engine.game_dir + "/Song/" + song_code
-	musicu_renderer.load_song_visuals(song_dir + "/Song.pak", engine.codec)
-	musicu_keysounds_loaded = audio_mgr.preload_keysounds_from_pak(song_dir + "/Key.pak", 64)
-
-	var adp_path := song_dir + "/song.adp"
-	if FileAccess.file_exists(adp_path):
-		audio_mgr.play_bgm_file_async(adp_path, false)
-
-	engine.musicu.start_session()
-	musicu_song_code = song_code
-	musicu_return_to_avg = return_to_avg
-	musicu_anim_accum = 0.0
-	musicu_anim_tick = 0
-	app_state = AppState.MUSICU
-	musicu_renderer.render_musicu_frame(engine.musicu, musicu_anim_tick)
-	return true
+	return _performance.begin(song_code, return_to_avg)
 
 
 func handle_musicu_key(key_char: String) -> Dictionary:
-	if app_state != AppState.MUSICU or engine.musicu == null:
+	if app_state != AppState.MUSICU or engine.musicu == null or not _performance.can_judge():
 		return {"matched": false}
 	var res := engine.musicu.handle_key_press(key_char)
 	if bool(res.get("matched", false)):
@@ -637,6 +623,8 @@ func handle_musicu_key(key_char: String) -> Dictionary:
 
 
 func finish_musicu_session(aborted: bool = false) -> Dictionary:
+	if app_state != AppState.MUSICU or not _performance.error.is_empty() or (_performance.pending and not aborted):
+		return {}
 	var summary := engine.musicu.get_summary() if engine.musicu != null else {}
 	summary["aborted"] = aborted
 	if not aborted and not musicu_song_code.is_empty():
@@ -737,15 +725,8 @@ func _process(delta: float) -> void:
 		return
 
 	if app_state == AppState.MUSICU and engine.musicu != null:
-		if config_state.timing_mode == 0 and audio_mgr.bgm_player != null and audio_mgr.bgm_player.playing:
-			var audio_pos := audio_mgr.bgm_player.get_playback_position() + AudioServer.get_time_since_last_mix()
-			var cur_sec := float(engine.musicu.current_pcm_pos) / float(HyMusicuController.AUDIO_UNITS_PER_SEC)
-			if audio_pos > cur_sec:
-				engine.musicu.advance_clock(audio_pos - cur_sec)
-			else:
-				engine.musicu.advance_clock(delta)
-		else:
-			engine.musicu.advance_clock(delta)
+		if not _performance.tick(delta):
+			return
 		musicu_anim_accum += delta
 		if musicu_anim_accum >= 0.05:
 			musicu_anim_accum -= 0.05
@@ -947,8 +928,11 @@ func _render_current_state() -> void:
 		if avg_menu_open:
 			system_ui_renderer.render_menu_win()
 		avg_dirty = false
-	elif app_state == AppState.MUSICU and engine.musicu != null:
-		musicu_renderer.render_musicu_frame(engine.musicu, musicu_anim_tick)
+	elif app_state == AppState.MUSICU:
+		if _performance.pending or not _performance.error.is_empty():
+			_performance.draw_status()
+		elif engine.musicu != null:
+			musicu_renderer.render_musicu_frame(engine.musicu, musicu_anim_tick)
 	elif app_state == AppState.SAVE_MENU or app_state == AppState.LOAD_MENU:
 		system_ui_renderer.render_save_load(app_state == AppState.SAVE_MENU, save_slots_meta, save_scroll_top, save_selected_slot, save_hovered_id)
 	elif app_state == AppState.CONFIG_MENU:
@@ -1096,9 +1080,8 @@ func _on_vm_scene(script_name: String) -> void:
 func _on_vm_rhythm(raw_song_param: int) -> void:
 	var decoded := engine.profile.decode_rhythm_trigger(raw_song_param) if engine.profile != null else {"song_code": "", "mode": 0}
 	var code := String(decoded.get("song_code", ""))
-	if code.is_empty() or not FileAccess.file_exists(engine.game_dir + "/Song/" + code + "/Song.pak"):
-		push_error("[HyPlayer] Missing rhythm song resource for VM param=%d (decoded='%s'); refusing silent fallback" % [raw_song_param, code])
-		return
+	if app_state != AppState.AVG or engine.vm == null or not engine.vm.waiting_rhythm or engine.vm.pending_song_id != raw_song_param:
+		return # A stale signal must not replace an unrelated active screen.
 	start_musicu_session(code, true)
 
 
