@@ -6,7 +6,7 @@ const AppState = KogadoHyMainPlayer.AppState
 var player: KogadoHyMainPlayer
 var title_exit_sent := false
 var _avg_menu_tick_accum := 0.0
-var map_exit_sent := false
+var game_exit_sent := false
 
 
 func _init(host: KogadoHyMainPlayer) -> void:
@@ -56,7 +56,7 @@ func avg(hit: Dictionary) -> String:
 			var cidx := int(hit.get("index", 0))
 			player.avg_selected_choice = cidx
 			player.engine.vm.submit_choice(cidx)
-			player._step_vm_until_pause(256, true)
+			player._step_vm_until_pause(256)
 			player._render_current_state()
 			return "choice_%d" % cidx
 		"advance":
@@ -65,10 +65,15 @@ func avg(hit: Dictionary) -> String:
 	return ""
 
 
+func _can_target_slot(slot: int) -> bool:
+	return player.app_state in [AppState.SAVE_MENU, AppState.LOAD_MENU] \
+		and player.system_ui_renderer.save_layout.can_target(player.app_state == AppState.SAVE_MENU,
+			player.save_slots_meta, player.save_scroll_top, slot)
+
+
 func slot_target(hit: Dictionary) -> Dictionary:
 	if hit.type == "action":
-		if player.save_selected_slot < 0 or player.save_selected_slot >= player.save_slots_meta.size() \
-				or (player.app_state == AppState.LOAD_MENU and not player._listed_slot_exists(player.save_selected_slot)):
+		if not _can_target_slot(player.save_selected_slot):
 			return {}
 		# Save and Load share the same rectangle. Never dispatch a pending
 		# action on a different slot, VM, or dialog after a state change.
@@ -81,9 +86,9 @@ func slot_picker(hit: Dictionary) -> String:
 	match String(hit.get("type", "")):
 		"slot":
 			var slot := int(hit.get("slot", -1))
-			if player.sys_return_state == AppState.MAP_SELECT and player.app_state == AppState.LOAD_MENU and not player._listed_slot_exists(slot):
+			if not _can_target_slot(slot):
 				return "action_noop"
-			player.save_selected_slot = clampi(slot, 0, HyOriginalLayout.SAVE_TOTAL_SLOTS - 1)
+			player.save_selected_slot = slot
 			player._render_current_state()
 			return "select_slot_%d" % player.save_selected_slot
 		"scroll_up":
@@ -96,7 +101,7 @@ func slot_picker(hit: Dictionary) -> String:
 			return "scroll_down"
 		"action":
 			var selected := player.save_selected_slot
-			if selected < 0 or selected >= HyOriginalLayout.SAVE_TOTAL_SLOTS:
+			if not _can_target_slot(selected):
 				return "action_noop"
 			if player.app_state == AppState.SAVE_MENU:
 				if player.save_slot(selected) == OK:
@@ -106,7 +111,7 @@ func slot_picker(hit: Dictionary) -> String:
 					else:
 						player._render_current_state()
 					return "saved_slot_%d" % selected
-			elif (player.sys_return_state != AppState.MAP_SELECT or player._listed_slot_exists(selected)) and player.load_slot(selected):
+			elif player.load_slot(selected):
 				return "loaded_slot_%d" % selected
 			return "action_noop"
 		"close":
@@ -355,8 +360,7 @@ func open_menu_win() -> void:
 	player.surface_renderer.cancel_avg_press()
 	var disabled := _menu_win_runtime_disabled()
 	if player.app_state == AppState.MAP_SELECT:
-		# Phase 11: Save/Load/Config/Title/Exit. Exit confirmation must
-		# stay on the map, unlike the current AVG-to-title implementation.
+		# Phase 11: Save/Load/Config/Title/Exit. Preserve the map owner.
 		disabled = HySystemUiRenderer.MenuWin.BLOCK_MESSAGE_ACTIONS
 		if not player._owns_stable_map_wait(player.engine.vm) or not player.surface_renderer.prepare_map_exit(player.engine.get_dfm_form("TExitUnit")):
 			disabled |= HySystemUiRenderer.MenuWin.BLOCK_EXIT
@@ -413,16 +417,13 @@ func _execute_menu_win_action(action_id: String) -> String:
 		"title":
 			player.enter_title()
 		"exit":
-			if player.app_state == AppState.MAP_SELECT:
-				# 435DF1: after MenuWin has closed, show TExitUnit immediately.
-				if player._owns_stable_map_wait(player.engine.vm) and player.surface_renderer.prepare_map_exit(player.engine.get_dfm_form("TExitUnit")):
-					map_exit_sent = false
-					player.app_state = AppState.MAP_EXIT
-				player._render_current_state()
-				return "menu_exit"
-			player.enter_title()
-			player.title_modal = "exit"
-			player.title_hovered = "no"
+			# Do not switch to Title or stop playback before confirmation.
+			# If the confirmation art is unavailable, keep the current scene.
+			var on_map := player.app_state == AppState.MAP_SELECT
+			if (player.app_state == AppState.AVG or (on_map and player._owns_stable_map_wait(player.engine.vm))) \
+					and player.surface_renderer.prepare_map_exit(player.engine.get_dfm_form("TExitUnit")):
+				game_exit_sent = false
+				player.app_state = AppState.MAP_EXIT if on_map else AppState.AVG_EXIT
 			player._render_current_state()
 	return "menu_" + action_id
 
@@ -434,19 +435,19 @@ func choose_map(tag: int) -> bool:
 	player._map_owner_id = 0
 	player.map_selected_place = tag
 	player.app_state = AppState.AVG
-	player._step_vm_until_pause(256, true)
+	player._step_vm_until_pause(256)
 	player._render_current_state()
 	return true
 
 
-func map_exit(hit: String) -> String:
-	if map_exit_sent:
+func game_exit(hit: String) -> String:
+	if game_exit_sent or player.app_state not in [AppState.AVG_EXIT, AppState.MAP_EXIT] or hit not in ["yes", "no"]:
 		return ""
 	if hit == "yes":
-		map_exit_sent = true
+		game_exit_sent = true
 		player._render_current_state()
 		player.exit_requested.emit()
 		return "exit_confirm"
-	player.app_state = AppState.MAP_SELECT
+	player.app_state = AppState.AVG if player.app_state == AppState.AVG_EXIT else AppState.MAP_SELECT
 	player._render_current_state()
 	return "exit_cancel"

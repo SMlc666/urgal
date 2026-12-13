@@ -3,7 +3,7 @@ extends SceneTree
 ## Release-Readiness Polish Suite (Full-Track Audio + Opening/Ending + SRSys.sav):
 ## 1. Full-Track Audio Decode & LRU Cache (BGM/Track01.bgm > 60s, Song/SR01/song.adp > 100s)
 ## 2. Opening Splash (SROP.mpg detection + original SR/Cap_Logo pure-pixel fade + skip)
-## 3. TEndingUnit (original SR/ED_Credit01..18 + SR/ED_Logo + full Track31.bgm + clear flag)
+## 3. TEndingUnit (original SR/ED_Credit01..18 + SR/ED_Logo + full Track31.bgm without granting a route)
 ## 4. SRSys.sav Global Persistence (Event CG auto-unlock, Good/Bad End counts, Read-Text Intervals)
 
 func _count_non_black(img: Image) -> int:
@@ -66,6 +66,7 @@ func _run() -> void:
 	print("[PASS] 2. Opening SROP.mpg detection & SR/Cap_Logo pure-pixel fade verified (lit=%d)" % op_lit)
 
 	# 3. TEndingUnit (SR/ED_Credit01..18 + SR/ED_Logo + full Track31.bgm)
+	var before_credits := player.system_data.sys_global_flags.duplicate()
 	player.start_ending(0, 31)
 	assert(player.app_state == KogadoHyMainPlayer.AppState.ENDING, "Expected ENDING state")
 	var ed_dur := player.ending_duration
@@ -83,12 +84,15 @@ func _run() -> void:
 	assert(player.get_child_count() == 3, "Ending must use ZERO Godot Control widgets")
 	assert(player.handle_logical_click(Vector2i(320, 240)) == "ending_skip", "EndingPanelMouseDown should finish ending")
 	assert(player.app_state == KogadoHyMainPlayer.AppState.TITLE, "Ending finish must return to TITLE")
+	assert(player.system_data.sys_global_flags == before_credits, "Credits must not invent a route flag")
 	print("[PASS] 3. TEndingUnit ED_Credit01..18 + ED_Logo verified (dur=%.1fs, credit_lit=%d, logo_lit=%d)" % [ed_dur, ed_credit_lit, ed_logo_lit])
 
 	# 4. SRSys.sav Global Persistence (CG auto-unlock + Ending clear + Read Intervals + Album binding)
 	assert(player.start_new_game("scr0001"), "start_new_game(scr0001) failed")
+	assert(preload("res://tests/kogado_hy/isolated_player.gd").advance_a01_intro(player), "Da Capo presents the 5 s and 3 s script waits before the letter")
 	var active_sid := player.engine.vm.script_id
 	player._on_vm_stage("STAGE_DRAW", [505, [-1, -1, -1], 0]) # Event CG #5
+	player.system_data.set_global_flag(0x34) # Explicit Good End fixture, independent of credits playback.
 	player._on_vm_audio("BGM_PLAY", [7]) # Unlocks BGM #7 at exact SR.exe offset 0x3458+7
 	player.enter_title() # Flushes dirty SRSys.sav
 
@@ -96,7 +100,7 @@ func _run() -> void:
 	assert(reloaded.load_from_sandbox(player.engine.codec, player.saves), "SRSys.sav reload failed")
 	assert(reloaded.is_cg_unlocked(5), "Event CG #5 must persist in SRSys.sav")
 	assert(reloaded.is_bgm_unlocked(7), "BGM #7 (0x3458+7) must persist in SRSys.sav")
-	assert(reloaded.get_good_end_count() >= 1, "Good End #0 must persist in SRSys.sav")
+	assert(reloaded.has_global_flag(0x34) and reloaded.get_good_end_count() >= 1, "Good End bit 0x34 must persist in SRSys.sav")
 	assert(reloaded.is_line_read(active_sid, 0), "Read line interval for scr0001 must persist in SRSys.sav")
 
 	# 5. Live SR/AlbumTbl.csv multi-variant CG cycling (Slot 0: [500, 501], Slot 38: 6 variants)

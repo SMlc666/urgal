@@ -229,9 +229,19 @@ func has_capture() -> bool:
 	return not tree.capture.is_empty()
 
 
+# Selection can survive scrolling, but the target must be a currently
+# presented, usable row at paint, press AND dispatch. Blank rows are Save-only.
+func can_target(save: bool, slots: Array[Dictionary], top: int, slot: int) -> bool:
+	if slot < 0 or slot >= slots.size() or slot >= HyOriginalLayout.SAVE_TOTAL_SLOTS:
+		return false
+	var row := slot - top
+	return row >= 0 and row < HyOriginalLayout.SAVE_VISIBLE_ROWS \
+		and tree.interactive("SaveData%d" % (row + 1)) and (save or bool(slots[slot].get("exists", false)))
+
+
 func paint(dst: UrgalSurface, font: HyBitmapFont, save: bool, slots: Array[Dictionary], top: int, selected: int, hover: String, pressed: String) -> void:
 	_sync(top, save)
-	var can_act := selected >= 0 and selected < slots.size() and (save or bool(slots[selected].get("exists", false)))
+	var can_act := can_target(save, slots, top, selected)
 	for id: String in BUTTONS:
 		var action: String = BUTTONS[id]
 		var state := {"hovered": hover == action, "pressed": pressed == action}
@@ -242,7 +252,7 @@ func paint(dst: UrgalSurface, font: HyBitmapFont, save: bool, slots: Array[Dicti
 		tree.set_state(id, state)
 	tree.set_state("ScrollBar", {"hovered": hover == "scroll_thumb"})
 	var row := "SaveData%d" % (selected - top + 1)
-	tree.set_state("MenuLight", {"visible": tree.visible(row)})
+	tree.set_state("MenuLight", {"visible": can_act})
 	var light := tree.node("MenuLight")
 	var origin := tree.rect(row).position + Vector2i.DOWN - tree.rect(light.parent).position
 	tree.set_rect("MenuLight", Rect2i(origin, light.local.size))

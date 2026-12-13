@@ -82,6 +82,11 @@ func _run() -> void:
 		and ui.hit_test_save_load(save_origin, 12, false).type == "none", "hidden save is never hit in load mode")
 	ui.render_save_load(false, meta, 12, 13)
 	_pixel(player.surface, load_origin, Color.BLACK, "empty selected row paints disabled load action")
+	_expect(not tree.visible("MenuLight"), "no selection light on empty Load row")
+	ui.render_save_load(true, meta, 13, 12)
+	_pixel(player.surface, save_origin, Color.BLACK, "offscreen Save target paints disabled")
+	ui.render_save_load(false, meta, 13, 12)
+	_pixel(player.surface, load_origin, Color.BLACK, "offscreen Load target paints disabled")
 	form.children.back().props.Visible = false
 	ui.set_save_form(form)
 	_expect(ui.save_layout.uses_authored_form and ui.hit_test_save_load(close_origin, 12).type == "none",

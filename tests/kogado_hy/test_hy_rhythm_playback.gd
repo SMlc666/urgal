@@ -117,7 +117,7 @@ func _run() -> void:
 	check(p.app_state == S.SONG_SELECT, "aborted play returns to Free Play")
 	p.app_state = S.AVG
 	var vm := engine.vm
-	vm.code = PackedByteArray([0x7C, 0, 0x49, 0])
+	vm.code = PackedByteArray([0x7C, 0, 1, 0, 0xe8, 3, 0, 0, 0x48, 0, 0x49, 0])
 	vm.stack.assign([17, 1])
 	engine.valid_chart = false
 	check(vm.step() and vm.waiting_rhythm and vm.stack == [17], "actual story opcode owns one wait")
@@ -133,6 +133,11 @@ func _run() -> void:
 		"retry invalid chart, retry failed audio, no manufactured score or second VM dispatch")
 	key(KEY_ESCAPE)
 	check(p.app_state == S.AVG and vm.stack == [17, 0] and not vm.waiting_rhythm, "explicit abort once after successful retry")
+	check(vm.pc == 10 and vm.wait_timer_ms == 1000, "keep authored wait after retry and abort")
+	p._process(0.999)
+	check(vm.pc == 10 and vm.wait_timer_ms == 1, "post-rhythm timer cannot expire early")
+	p._process(0.001)
+	check(vm.pc == 12 and vm.waiting_click and vm.stack == [17, 0], "resume once at click after rhythm")
 	p.open_song_select()
 	key(KEY_ENTER)
 	if mixer.jobs.size() == 5:

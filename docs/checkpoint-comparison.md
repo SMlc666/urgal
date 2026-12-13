@@ -113,8 +113,10 @@ The driver uses logical controls, not OS mouse injection.
 - `standalone/` and `launcher/` record `title-default`, `title` after
   moving outside the buttons to (620,460), and `title-start-hover` after
   moving onto Start at (80,48). `title-start-down` records the pressed
-  state before release. `first-pause` follows release on that same button
-  into Da Capo (a01) and full reveal of the first line. A fresh profile must
+  state before release. Da Capo (a01) must present both authored waits
+  (5000 ms, then 3000 ms). `a01-first-stage` and `a01-letter-stage` sample
+  500 ms into each via the player clock. `first-pause` follows natural
+  completion of the first reveal at PC 0x86. A fresh profile must
   **not** show SideWin. AVG state includes message visibility. Compare the
   title checkpoints only against original captures with the same pointer
   position and matching hover or pressed state.

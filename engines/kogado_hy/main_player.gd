@@ -10,7 +10,7 @@ enum AppState {
 	OPENING, TITLE, AVG, MUSICU,
 	SAVE_MENU, LOAD_MENU, CONFIG_MENU, BACKLOG,
 	MAP_SELECT, SONG_SELECT, ALBUM_MENU, MUSIC_MODE,
-	ENDING, MAP_EXIT,
+	ENDING, MAP_EXIT, AVG_EXIT,
 }
 
 var framebuffer: UrgalFramebuffer = null
@@ -35,7 +35,9 @@ var _forms := preload("res://engines/kogado_hy/hy_form_input.gd").new(self, _act
 var app_state: int = AppState.TITLE:
 	set(value):
 		if app_state != value:
-			_forms.leave_screen()
+			_forms.leave_screen(value != AppState.LOAD_MENU)
+			if app_state == AppState.LOAD_MENU:
+				_load_backdrop = null
 			if app_state == AppState.MUSICU:
 				_performance.retire()
 		app_state = value
@@ -72,6 +74,9 @@ var avg_anim_tick: int = 0
 var avg_place_tick := -1
 var avg_auto_accum: float = 0.0
 var avg_skip_accum: float = 0.0
+# Owned by the current dispatch, not a reason to skip a script wait.
+var _budget_resume_id := 0
+var _wait_fraction_ms := 0.0
 var avg_current_script: String = "scr0001"
 var avg_dirty: bool = true
 var avg_menu_open: bool = false
@@ -96,6 +101,7 @@ var save_hovered_id: String = ""
 var _save_scroll_dragging: bool:
 	get: return system_ui_renderer.save_layout.captured_scroll()
 var save_slots_meta: Array[Dictionary] = []
+var _load_backdrop: UrgalSurface
 var cfg_hovered_id: String = ""
 var _config_slider_capture: String:
 	get: return system_ui_renderer.config_layout.captured_slider()
@@ -232,6 +238,8 @@ static func _set_channel_gain(channel: AudioStreamPlayer, master: int, pct: int)
 func _connect_vm_signals() -> void:
 	if engine.vm == null:
 		return
+	# Bind only the committed VM, never a tentative slot under validation.
+	engine.vm.system_data = system_data
 	if not engine.vm.dialogue_emitted.is_connected(_on_vm_dialogue):
 		engine.vm.dialogue_emitted.connect(_on_vm_dialogue)
 	if not engine.vm.choice_presented.is_connected(_on_vm_choice):
@@ -331,7 +339,8 @@ func start_ending(p_ending_id: int = 0, bgm_track: int = 31) -> void:
 
 func finish_ending() -> void:
 	audio_mgr.stop_all()
-	system_data.unlock_ending(ending_id)
+	# 426C50 -> 43715C requests credits, not a route ID. The script owns
+	# its global bits through 0x22; playing/skipping credits grants none.
 	system_data.save_to_sandbox(engine.codec, saves)
 	enter_title()
 
@@ -396,7 +405,7 @@ func _start_scene(scene_or_script: String, recovered_history: PackedStringArray)
 	surface_renderer.set_transition_progress(1.0)
 	_last_committed_stage_state = {"bg_id": -2, "chars": [-1, -1, -1]}
 	avg_dirty = true
-	_step_vm_until_pause(256, true)
+	_step_vm_until_pause(256)
 	_render_current_state()
 	return true
 
@@ -427,8 +436,11 @@ func open_load_menu(from_state: int = AppState.TITLE) -> void:
 	refresh_save_slots_meta()
 	if from_state == AppState.MAP_SELECT:
 		_begin_map_slot_picker()
+	elif not system_ui_renderer.save_layout.can_target(false, save_slots_meta, save_scroll_top, save_selected_slot):
+		save_selected_slot = -1
 	_forms.cancel_save_pointer()
 	app_state = AppState.LOAD_MENU
+	_load_backdrop = system_ui_renderer.title_load_backdrop() if from_state == AppState.TITLE else null
 	_render_current_state()
 
 
@@ -642,26 +654,33 @@ func finish_musicu_session(aborted: bool = false) -> Dictionary:
 		engine.vm.submit_rhythm_result(0 if aborted else int(summary.get("gauge", 0)))
 		musicu_return_to_avg = false
 		app_state = AppState.AVG
-		_step_vm_until_pause(256, true)
+		_step_vm_until_pause(256)
 		_render_current_state()
 	else:
 		open_song_select()
 	return summary
 
 
-func _step_vm_until_pause(max_steps: int = 64, skip_waits: bool = false) -> void:
+static func _runnable(vm: SR01ScriptVM) -> bool:
+	return vm != null and not vm.halted and vm.pc >= 0 and vm.pc + 2 <= vm.code.size() \
+		and not vm.waiting_click and not vm.waiting_choice and not vm.waiting_rhythm \
+		and not vm.waiting_map and not vm.revealing_text and not vm.visibility_yield and vm.wait_timer_ms == 0
+
+
+func _step_vm_until_pause(max_steps: int = 64) -> void:
 	if engine.vm == null:
 		return
 	var previous_vm := engine.vm
 	var waiting_pc := previous_vm.pc if previous_vm.waiting_click else -1
-	for _w in range(8 if skip_waits else 1):
-		engine.vm.run_steps(max_steps, false, false)
-		if not skip_waits or engine.vm.waiting_click or engine.vm.waiting_choice or engine.vm.waiting_rhythm or engine.vm.waiting_map or engine.vm.halted:
-			break
-		if engine.vm.wait_timer_ms > 0:
-			engine.vm.wait_timer_ms = 0
-		else:
-			break
+	# Only the test/analysis VM driver may fast-forward. A normal confirm
+	# releases one barrier; the next 0x48 belongs to the next visible stage.
+	_budget_resume_id = 0
+	_wait_fraction_ms = 0.0
+	var ran := previous_vm.run_steps(max_steps, false, false)
+	# GOTO_SCENE can install the next script synchronously. Don't overwrite
+	# a nested dispatch's continuation when the outer batch yields early.
+	if ran == max_steps and engine.vm == previous_vm and _runnable(previous_vm):
+		_budget_resume_id = previous_vm.get_instance_id()
 	# 436A94 starts a new AUTO countdown at each actual click wait;
 	# a player's early manual advance cannot carry elapsed time forward.
 	if engine.vm != null and engine.vm.waiting_click and (engine.vm != previous_vm or engine.vm.pc != waiting_pc):
@@ -772,12 +791,24 @@ func _process(delta: float) -> void:
 		if avg_place_tick <= 8 or avg_place_tick > 70:
 			avg_dirty = true
 
-	if engine.vm.visibility_yield:
+	# A timer or a budget boundary resumes exactly one bounded dispatch.
+	# Do not also spend the preceding frame's delta on newly revealed text,
+	# a new timer, an AUTO click, or a different scene.
+	var resume := engine.vm.visibility_yield
+	if engine.vm.wait_timer_ms > 0:
+		_wait_fraction_ms += delta * 1000.0
+		var whole_ms := floori(_wait_fraction_ms + 0.000001)
+		_wait_fraction_ms -= whole_ms
+		engine.vm.tick_wait(whole_ms)
+		resume = engine.vm.wait_timer_ms == 0
+	elif _budget_resume_id != 0:
+		resume = resume or (_budget_resume_id == engine.vm.get_instance_id() and _runnable(engine.vm))
+		_budget_resume_id = 0
+	if resume:
 		_step_vm_until_pause(64)
-	elif engine.vm.wait_timer_ms > 0:
-		engine.vm.tick_wait(int(delta * 1000.0))
-		if engine.vm.wait_timer_ms == 0:
-			_step_vm_until_pause(64)
+		if app_state == AppState.AVG:
+			_render_current_state()
+		return
 
 	var total_chars := engine.vm.message_buffer.length()
 	if avg_visible_chars < float(total_chars):
@@ -866,7 +897,7 @@ func advance_or_confirm() -> void:
 		return
 	if engine.vm.waiting_choice:
 		engine.vm.submit_choice(avg_selected_choice)
-		_step_vm_until_pause(256, true)
+		_step_vm_until_pause(256)
 		_render_current_state()
 		return
 	if engine.vm.revealing_text:
@@ -884,7 +915,7 @@ func advance_or_confirm() -> void:
 		return
 	if engine.vm.waiting_click:
 		engine.vm.resume_click()
-		_step_vm_until_pause(256, true)
+		_step_vm_until_pause(256)
 		_render_current_state()
 
 
@@ -920,12 +951,21 @@ func build_avg_render_state() -> Dictionary:
 	}
 
 
+# The in-game TExitUnit originally wired for maps also overlays AVG. Keep
+# it separate from the title's ExitWin and its destructive enter_title().
+func _render_game_exit() -> void:
+	if not _actions.game_exit_sent:
+		surface_renderer.render_map_exit(_forms._game_exit_hover, surface_renderer.captured_map_exit())
+
+
 func _render_current_state() -> void:
 	if app_state == AppState.TITLE:
 		surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
-	elif app_state == AppState.AVG:
+	elif app_state in [AppState.AVG, AppState.AVG_EXIT]:
 		surface_renderer.render_avg_frame(build_avg_render_state())
-		if avg_menu_open:
+		if app_state == AppState.AVG_EXIT:
+			_render_game_exit()
+		elif avg_menu_open:
 			system_ui_renderer.render_menu_win()
 		avg_dirty = false
 	elif app_state == AppState.MUSICU:
@@ -934,7 +974,7 @@ func _render_current_state() -> void:
 		elif engine.musicu != null:
 			musicu_renderer.render_musicu_frame(engine.musicu, musicu_anim_tick)
 	elif app_state == AppState.SAVE_MENU or app_state == AppState.LOAD_MENU:
-		system_ui_renderer.render_save_load(app_state == AppState.SAVE_MENU, save_slots_meta, save_scroll_top, save_selected_slot, save_hovered_id)
+		system_ui_renderer.render_save_load(app_state == AppState.SAVE_MENU, save_slots_meta, save_scroll_top, save_selected_slot, save_hovered_id, "", _load_backdrop)
 	elif app_state == AppState.CONFIG_MENU:
 		system_ui_renderer.render_config(config_state, cfg_hovered_id)
 	elif app_state == AppState.BACKLOG:
@@ -944,8 +984,7 @@ func _render_current_state() -> void:
 	elif app_state in [AppState.MAP_SELECT, AppState.MAP_EXIT]:
 		extra_ui_renderer.render_map(_map_mask(), map_hovered_place, _map_pressed, _map_preview)
 		if app_state == AppState.MAP_EXIT:
-			if not _actions.map_exit_sent:
-				surface_renderer.render_map_exit(_forms._map_exit_hover, surface_renderer.captured_map_exit())
+			_render_game_exit()
 		elif avg_menu_open:
 			system_ui_renderer.render_menu_win()
 	elif app_state == AppState.SONG_SELECT:
@@ -1459,9 +1498,6 @@ func load_slot(slot_idx: int) -> bool:
 		vm.flags[k] = 1
 	for i in range(64):
 		vm.vars[i] = parsed.vars[i]
-	# Shared global flags are not rolled back by a slot load.
-	if engine.vm != null:
-		vm.sys_flags = engine.vm.sys_flags.duplicate()
 	var state := {} if bare else _decode_resume_state(encoded, raw, vm, 2 if native_map else 1)
 	if bare:
 		vm.message_buffer = parsed.native_text.message
@@ -1513,6 +1549,8 @@ func load_slot(slot_idx: int) -> bool:
 
 	_finish_map_slot_picker()
 	engine.vm = vm
+	_wait_fraction_ms = 0.0
+	_budget_resume_id = vm.get_instance_id() if _runnable(vm) else 0
 	avg_auto_accum = 0.0
 	_restore_slot_audio()
 	_connect_vm_signals()

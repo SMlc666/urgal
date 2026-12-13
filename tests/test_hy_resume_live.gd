@@ -22,6 +22,14 @@ func _initialize() -> void:
 			quit(3)
 			return
 		for i in range(8):
+			for _frame in range(256):
+				if p.engine.vm.waiting_click:
+					break
+				p._process(0.125)
+			if not p.engine.vm.waiting_click:
+				print("FAIL: did not settle at click wait ", alias, ":", i)
+				errors += 1
+				break
 			var vm := p.engine.vm
 			if p.save_slot(1) != OK or not p.load_slot(1):
 				print("FAIL: checkpoint ", alias, ":", i, " pc:",vm.pc," depth=", vm.stack.size())
@@ -33,8 +41,7 @@ func _initialize() -> void:
 				errors += 1
 				break
 			print("PASS: checkpoint ", alias, ":", i, " pc:",vm.pc," depth=", vm.stack.size())
-			loaded.resume_click()
-			p._step_vm_until_pause(256, true)
+			p.advance_or_confirm()
 	for name in p.saves.list_files():
 		DirAccess.remove_absolute(p.saves.get_file_path(name))
 	DirAccess.remove_absolute(p.saves.get_game_dir())
