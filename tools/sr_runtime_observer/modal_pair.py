@@ -198,9 +198,9 @@ def reason(exc):
     return str(exc) if type(exc) is ValueError and re.fullmatch("[a-z0-9_.]+", str(exc)) else "bad_capture"
 
 
-def compare(root, title):
+def compare(root, title, routes=ROUTES):
     report = {}
-    for route in ROUTES:
+    for route in routes:
         runs = []
         for role in ROLES:
             path = root / route / role

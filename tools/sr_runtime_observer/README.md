@@ -30,6 +30,10 @@ synthetic window and must never be copied to the game tree.
 
 ## Run original and compare
 
+Once private pairs have been collected, [replay the acceptance matrix](ACCEPTANCE_MATRIX.md)
+for separate pass, fail, missing and blocked results. A focused subset does
+not count as a complete matrix.
+
 Use a separate, already prepared, save-free 32-bit test prefix, not a player's
 personal prefix. The unattended runner uses a disposable clone, an isolated
 Xvfb display, bounded output, a pinned original image and a fresh output dir.
