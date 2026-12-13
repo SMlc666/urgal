@@ -35,9 +35,12 @@ var _forms := preload("res://engines/kogado_hy/hy_form_input.gd").new(self, _act
 var app_state: int = AppState.TITLE:
 	set(value):
 		if app_state != value:
+			_avg_modal_base = null
 			_forms.leave_screen(value != AppState.LOAD_MENU)
 			if app_state == AppState.LOAD_MENU:
 				_load_backdrop = null
+			if app_state == AppState.MUSICU:
+				_performance.retire()
 		app_state = value
 var title_modal: String = "": # "", "side", "exit"
 	set(value):
@@ -69,6 +72,9 @@ var avg_selected_choice: int = 0
 var avg_visible_chars: float = 0.0
 var avg_anim_accum: float = 0.0
 var avg_anim_tick: int = 0
+# Native AVG dispatch (436944) advances the place animation at 30 Hz.
+const PLACE_TICKS_PER_SEC := 30.0
+var _place_tick_fraction := 0.0
 var avg_place_tick := -1
 var avg_auto_accum: float = 0.0
 var avg_skip_accum: float = 0.0
@@ -77,13 +83,19 @@ var _budget_resume_id := 0
 var _wait_fraction_ms := 0.0
 var avg_current_script: String = "scr0001"
 var avg_dirty: bool = true
-var avg_menu_open: bool = false
+var _avg_modal_base: Image
+var avg_menu_open: bool = false:
+	set(value):
+		if value != avg_menu_open:
+			_avg_modal_base = null
+		avg_menu_open = value
 var avg_rain_time: float = 0.0
 var avg_transition_duration: float = 0.35
 var avg_transition_elapsed: float = 0.35
 var _last_committed_stage_state: Dictionary = {"bg_id": -2, "chars": [-1, -1, -1]}
 
 # Musicu real-time rhythm state (Slice B)
+var _performance := preload("res://engines/kogado_hy/hy_rhythm_playback.gd").new(self)
 var musicu_song_code: String = ""
 var musicu_return_to_avg: bool = false
 var musicu_anim_accum: float = 0.0
@@ -117,6 +129,7 @@ var _map_owner_id := 0 # Writer: only a live MAP dispatch or validated port chec
 var _map_menu_owner_id := 0 # Presentation: may also be a validated bare native import.
 var _map_preview := HyExtraUiRenderer.MapPreview.new()
 var _map_tick_accum := 0.0
+var song_sel_codes := PackedStringArray()
 var song_sel_index: int = 0
 var song_sel_hovered: String = ""
 var album_page: int = 0
@@ -389,6 +402,7 @@ func _start_scene(scene_or_script: String, recovered_history: PackedStringArray)
 	audio_mgr.play_rain_pair(engine.vm.rain_audio_id) # reset_execution cleared the previous scene
 	_apply_vm_channel_gains()
 	avg_current_script = String(loaded.get("script_file", target))
+	_place_tick_fraction = 0.0
 	avg_place_tick = -1
 	app_state = AppState.AVG
 	avg_mes_visible = true
@@ -489,10 +503,26 @@ func open_map_select() -> void:
 	_render_current_state()
 
 
-func open_song_select() -> void:
+func selected_song_code() -> String:
+	return song_sel_codes[song_sel_index] if song_sel_index >= 0 and song_sel_index < song_sel_codes.size() else ""
+
+
+func free_play_songs() -> PackedStringArray:
+	if engine.profile == null:
+		return PackedStringArray()
+	return engine.profile.free_play_songs(engine.game_dir, system_data.unlocked_bgm)
+
+
+func open_song_select(resume_code := "") -> bool:
 	_forms.clear_song_select_pointer()
+	song_sel_codes = free_play_songs()
+	song_sel_index = maxi(0, song_sel_codes.find(resume_code))
+	if song_sel_codes.is_empty():
+		enter_title()
+		return false
 	app_state = AppState.SONG_SELECT
 	_render_current_state()
+	return true
 
 
 func open_album_menu() -> void:
@@ -614,28 +644,11 @@ func refresh_save_slots_meta() -> void:
 
 
 func start_musicu_session(song_code: String = "SR01", return_to_avg: bool = false) -> bool:
-	if not engine.load_song(song_code):
-		return false
-	var song_dir := engine.game_dir + "/Song/" + song_code
-	musicu_renderer.load_song_visuals(song_dir + "/Song.pak", engine.codec)
-	musicu_keysounds_loaded = audio_mgr.preload_keysounds_from_pak(song_dir + "/Key.pak", 64)
-
-	var adp_path := song_dir + "/song.adp"
-	if FileAccess.file_exists(adp_path):
-		audio_mgr.play_bgm_file_async(adp_path, false)
-
-	engine.musicu.start_session()
-	musicu_song_code = song_code
-	musicu_return_to_avg = return_to_avg
-	musicu_anim_accum = 0.0
-	musicu_anim_tick = 0
-	app_state = AppState.MUSICU
-	musicu_renderer.render_musicu_frame(engine.musicu, musicu_anim_tick)
-	return true
+	return _performance.begin(song_code, return_to_avg)
 
 
 func handle_musicu_key(key_char: String) -> Dictionary:
-	if app_state != AppState.MUSICU or engine.musicu == null:
+	if app_state != AppState.MUSICU or engine.musicu == null or not _performance.can_judge():
 		return {"matched": false}
 	var res := engine.musicu.handle_key_press(key_char)
 	if bool(res.get("matched", false)):
@@ -647,6 +660,8 @@ func handle_musicu_key(key_char: String) -> Dictionary:
 
 
 func finish_musicu_session(aborted: bool = false) -> Dictionary:
+	if app_state != AppState.MUSICU or not _performance.error.is_empty() or (_performance.pending and not aborted):
+		return {}
 	var summary := engine.musicu.get_summary() if engine.musicu != null else {}
 	summary["aborted"] = aborted
 	if not aborted and not musicu_song_code.is_empty():
@@ -667,7 +682,7 @@ func finish_musicu_session(aborted: bool = false) -> Dictionary:
 		_step_vm_until_pause(256)
 		_render_current_state()
 	else:
-		open_song_select()
+		open_song_select(musicu_song_code)
 	return summary
 
 
@@ -754,15 +769,8 @@ func _process(delta: float) -> void:
 		return
 
 	if app_state == AppState.MUSICU and engine.musicu != null:
-		if config_state.timing_mode == 0 and audio_mgr.bgm_player != null and audio_mgr.bgm_player.playing:
-			var audio_pos := audio_mgr.bgm_player.get_playback_position() + AudioServer.get_time_since_last_mix()
-			var cur_sec := float(engine.musicu.current_pcm_pos) / float(HyMusicuController.AUDIO_UNITS_PER_SEC)
-			if audio_pos > cur_sec:
-				engine.musicu.advance_clock(audio_pos - cur_sec)
-			else:
-				engine.musicu.advance_clock(delta)
-		else:
-			engine.musicu.advance_clock(delta)
+		if not _performance.tick(delta):
+			return
 		musicu_anim_accum += delta
 		if musicu_anim_accum >= 0.05:
 			musicu_anim_accum -= 0.05
@@ -802,10 +810,15 @@ func _process(delta: float) -> void:
 		avg_dirty = true
 
 	if avg_place_tick >= 0:
-		avg_place_tick += 1
+		var old_tick := avg_place_tick
+		_place_tick_fraction += delta * PLACE_TICKS_PER_SEC
+		var ticks := floori(_place_tick_fraction + 0.000001)
+		_place_tick_fraction -= ticks
+		avg_place_tick += ticks
 		if config_state.place_show == 0 or avg_place_tick >= HySurfaceRenderer.PLACE_HIDE_TICK:
 			avg_place_tick = -1
-		if avg_place_tick <= 8 or avg_place_tick > 70:
+			_place_tick_fraction = 0.0
+		if old_tick != avg_place_tick and (old_tick < 8 or avg_place_tick > 70 or avg_place_tick < 0):
 			avg_dirty = true
 
 	# A timer or a budget boundary resumes exactly one bounded dispatch.
@@ -975,24 +988,41 @@ func _render_game_exit() -> void:
 		surface_renderer.render_map_exit(_forms._game_exit_hover, surface_renderer.captured_map_exit())
 
 
+# MenuWin and Backlog pause AVG. Keep one unshaded frame for that modal
+# lifetime only, so neither the novel film nor the dim layer accumulates.
+# Publish only after the overlay has been composed.
+func _paint_modal_backdrop() -> void:
+	if _avg_modal_base == null:
+		if surface_renderer.render_avg_frame(build_avg_render_state(), false):
+			_avg_modal_base = framebuffer.surface.image.duplicate()
+	else:
+		framebuffer.surface.image.blit_rect(_avg_modal_base, Rect2i(Vector2i.ZERO, _avg_modal_base.get_size()), Vector2i.ZERO)
+
 func _render_current_state() -> void:
 	if app_state == AppState.TITLE:
 		surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
-	elif app_state in [AppState.AVG, AppState.AVG_EXIT]:
-		surface_renderer.render_avg_frame(build_avg_render_state())
-		if app_state == AppState.AVG_EXIT:
+	elif app_state == AppState.AVG_EXIT:
+		if not _actions.game_exit_sent:
+			_paint_modal_backdrop()
 			_render_game_exit()
-		elif avg_menu_open:
+	elif app_state == AppState.AVG:
+		if avg_menu_open:
+			_paint_modal_backdrop()
 			system_ui_renderer.render_menu_win()
+		else:
+			surface_renderer.render_avg_frame(build_avg_render_state())
 		avg_dirty = false
-	elif app_state == AppState.MUSICU and engine.musicu != null:
-		musicu_renderer.render_musicu_frame(engine.musicu, musicu_anim_tick)
+	elif app_state == AppState.MUSICU:
+		if _performance.pending or not _performance.error.is_empty():
+			_performance.draw_status()
+		elif engine.musicu != null:
+			musicu_renderer.render_musicu_frame(engine.musicu, musicu_anim_tick)
 	elif app_state == AppState.SAVE_MENU or app_state == AppState.LOAD_MENU:
 		system_ui_renderer.render_save_load(app_state == AppState.SAVE_MENU, save_slots_meta, save_scroll_top, save_selected_slot, save_hovered_id, "", _load_backdrop)
 	elif app_state == AppState.CONFIG_MENU:
 		system_ui_renderer.render_config(config_state, cfg_hovered_id)
 	elif app_state == AppState.BACKLOG:
-		surface_renderer.render_avg_frame(build_avg_render_state())
+		_paint_modal_backdrop()
 		system_ui_renderer.render_backlog(engine.vm.dialogue_log if engine.vm != null else [],
 			backlog_scroll, BACKLOG_ROWS, engine.vm.native_history if engine.vm != null else PackedStringArray())
 	elif app_state in [AppState.MAP_SELECT, AppState.MAP_EXIT]:
@@ -1002,10 +1032,10 @@ func _render_current_state() -> void:
 		elif avg_menu_open:
 			system_ui_renderer.render_menu_win()
 	elif app_state == AppState.SONG_SELECT:
-		extra_ui_renderer.render_song_select(engine.game_dir, engine.codec, song_sel_index,
+		extra_ui_renderer.render_song_select(engine.game_dir, engine.codec, selected_song_code(),
 			song_sel_hovered, _forms._song_select_ticks, extra_ui_renderer.captured_song_select())
 	elif app_state == AppState.ALBUM_MENU:
-		extra_ui_renderer.render_album(album_page, album_hovered_slot, album_viewing_cg, system_data.get_good_end_count(), system_data.get_bad_end_count(), avg_anim_tick, system_data.unlocked_cgs, album_viewing_variant)
+		extra_ui_renderer.render_album(album_page, album_hovered_slot, album_viewing_cg, system_data.get_good_end_count(), system_data.get_bad_end_count(), system_data.unlocked_cgs, album_viewing_variant)
 	elif app_state == AppState.MUSIC_MODE:
 		extra_ui_renderer.render_music_sel(music_sel_track, music_sel_playing, music_sel_repeat_one, music_sel_repeat_all, music_sel_elapsed, music_sel_hovered, String(extra_ui_renderer.captured_music_sel().get("id", "")))
 	elif app_state == AppState.ENDING:
@@ -1032,6 +1062,7 @@ func _on_vm_choice(_choices: PackedStringArray) -> void:
 func _on_vm_stage(cmd: String, args: Array) -> void:
 	if cmd == "PLACE_LABEL":
 		# 00436f58/00433720: only start when enabled and art exists.
+		_place_tick_fraction = 0.0
 		avg_place_tick = 0 if config_state.place_show != 0 and vfs.exists(HySurfaceRenderer.place_path(args[0])) else -1
 	elif cmd == "CHARA_COMMIT" and args.size() >= 2:
 		_last_committed_stage_state["chars"] = args[1].duplicate()
@@ -1043,7 +1074,9 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 			surface_renderer.snapshot_stage_for_transition(_last_committed_stage_state, trans)
 			avg_transition_elapsed = 0.0
 		_last_committed_stage_state = {"bg_id": next_bg, "chars": next_chars.duplicate()}
-		if next_bg >= 500 and system_data.unlock_cg(next_bg - 500):
+		# 429F95..429FB6: only the 128 resolved CG slots affect SRSys.
+		var asset_id := HySurfaceRenderer.stage_asset_id(next_bg)
+		if asset_id >= 500 and asset_id < 628 and system_data.unlock_cg(asset_id - 500):
 			system_data.save_to_sandbox(engine.codec, saves)
 	avg_dirty = true
 
@@ -1088,8 +1121,8 @@ func _on_vm_audio(cmd: String, args: Array) -> void:
 				var bgm_id := int(args[0])
 				var bgm_path := _bgm_path(bgm_id)
 				var looped := bool(args[1]) if args.size() > 1 else true
-				if audio_mgr.play_vm_bgm(bgm_path, looped, args.size() > 2 and bool(args[2])):
-					system_data.unlock_bgm(bgm_id)
+				# 4270B0 belongs to 0x90, not ordinary BGM playback.
+				audio_mgr.play_vm_bgm(bgm_path, looped, args.size() > 2 and bool(args[2]))
 		"BGM_STOP":
 			audio_mgr.stop_vm_bgm(not args.is_empty() and bool(args[0]))
 		"BGM_VOLUME", "VOICE_VOLUME", "SE_VOLUME", "ENV_VOLUME":
@@ -1133,9 +1166,8 @@ func _on_vm_scene(script_name: String) -> void:
 func _on_vm_rhythm(raw_song_param: int) -> void:
 	var decoded := engine.profile.decode_rhythm_trigger(raw_song_param) if engine.profile != null else {"song_code": "", "mode": 0}
 	var code := String(decoded.get("song_code", ""))
-	if code.is_empty() or not FileAccess.file_exists(engine.game_dir + "/Song/" + code + "/Song.pak"):
-		push_error("[HyPlayer] Missing rhythm song resource for VM param=%d (decoded='%s'); refusing silent fallback" % [raw_song_param, code])
-		return
+	if app_state != AppState.AVG or engine.vm == null or not engine.vm.waiting_rhythm or engine.vm.pending_song_id != raw_song_param:
+		return # A stale signal must not replace an unrelated active screen.
 	start_musicu_session(code, true)
 
 
@@ -1623,6 +1655,7 @@ func load_slot(slot_idx: int) -> bool:
 	_connect_vm_signals()
 	avg_current_script = "scr%04d" % vm.script_id
 	var tick: Variant = state.get("place_tick", -1)
+	_place_tick_fraction = 0.0
 	avg_place_tick = tick if tick is int and tick >= 0 and tick < HySurfaceRenderer.PLACE_HIDE_TICK and config_state.place_show != 0 else -1
 	app_state = AppState.AVG
 	avg_mes_visible = true

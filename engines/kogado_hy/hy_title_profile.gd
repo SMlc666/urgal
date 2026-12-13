@@ -63,6 +63,10 @@ func resolve_voice_pak_path(_game_dir: String, _voice_id: int, _script_id: int) 
 	return ""
 
 
+func free_play_songs(_game_dir: String, _unlocked: Array[int]) -> PackedStringArray:
+	return PackedStringArray()
+
+
 func decode_rhythm_trigger(raw_song_param: int) -> Dictionary:
 	## Decodes VM rhythm opcode parameter into {song_code, mode}.
 	return {"song_code": "", "mode": 0, "raw": raw_song_param}

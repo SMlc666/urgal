@@ -12,6 +12,11 @@ class Player extends KogadoHyMainPlayer:
 		return true
 
 
+class TestProfile extends SrTitleProfile:
+	func _has_song_pack(_game_dir: String, code: String) -> bool:
+		return code in ["SR01", "SR02", "SR12"]
+
+
 class Pak extends RefCounted:
 	func has_entry(path: String) -> bool:
 		return path in ["SSelBtnNext", "SSelBtnBack", "SSelBtnPlay", "SSelBtnExit"]
@@ -70,8 +75,9 @@ func _case(game: String) -> void:
 			return
 		_check_dfm(p.engine.get_dfm_form("TSongSelectMenu"))
 	else:
-		p.engine.profile = SrTitleProfile.new()
+		p.engine.profile = TestProfile.new()
 		p.vfs.mount_provider("SR", Pak.new())
+	_expect(p.system_data.unlocked_bgm == [1], "fresh SRSys grants SR01 and nothing else")
 	p.open_song_select()
 	var renderer := p.extra_ui_renderer
 	_expect(renderer.uses_authored_form("TSongSelectMenu") == live, "song input uses the intended form source")
@@ -79,6 +85,30 @@ func _case(game: String) -> void:
 	var back_point := Vector2(renderer.component_rect("TSongSelectMenu", "BtnBack").get_center())
 	var play_point := Vector2(renderer.component_rect("TSongSelectMenu", "BtnPlay").get_center())
 	var exit_point := Vector2(renderer.component_rect("TSongSelectMenu", "BtnExit").get_center())
+	# No unlocks yet. One card, including after either input device wraps.
+	_mouse(p, next_point, true)
+	_mouse(p, next_point, false)
+	_expect(p.song_sel_index == 0, "fresh Next cannot expose SR02")
+	_key(p, KEY_LEFT)
+	_key(p, KEY_SPACE)
+	_expect(p.requested_play == "SR01", "fresh Left/Space stays on SR01")
+	p.requested_play = ""
+	p.system_data.unlock_bgm(12)
+	p.system_data.unlock_bgm(11) # no Song.pak in the released set
+	p.open_song_select()
+	_mouse(p, play_point, true)
+	_key(p, KEY_RIGHT)
+	_mouse(p, play_point, false)
+	_expect(p.requested_play.is_empty(), "held PLAY cannot retarget after keyboard navigation")
+	_key(p, KEY_ENTER)
+	_expect(p.requested_play == "SR12", "skip locked and missing cards, independent of numeric gaps")
+	p.requested_play = ""
+	_mouse(p, next_point, true)
+	_key(p, KEY_RIGHT)
+	_mouse(p, next_point, false)
+	_expect(p.song_sel_index == 0, "keyboard navigation cancels pending Next")
+	p.system_data.unlock_bgm(2)
+	p.open_song_select()
 	_move(p, next_point)
 	var focus_1 := _crop(p)
 	_frame(p, 1, live, "hover begins at first focus frame")
@@ -130,18 +160,50 @@ func _case(game: String) -> void:
 	_expect(p.song_sel_index == 0, "stale release after reopening does not dispatch")
 	p.song_sel_index = 0
 	_key(p, KEY_LEFT)
-	_expect(p.song_sel_index == HyOriginalLayout.SONG_CODES.size() - 1, "keyboard wrap unchanged")
+	_expect(p.song_sel_index == 2, "keyboard wraps across only the three installed unlocked cards")
 	_key(p, KEY_RIGHT)
 	_expect(p.song_sel_index == 0, "keyboard returns to first song")
 	_mouse(p, play_point, true)
 	_expect(p.requested_play.is_empty(), "Play not routed on press")
 	_mouse(p, play_point, false)
 	_expect(p.requested_play == "SR01", "Play routes same selected song on release")
+	p.requested_play = ""
+	_key(p, KEY_RIGHT)
+	_mouse(p, play_point, true)
+	p.system_data.unlocked_bgm.erase(2)
+	_mouse(p, play_point, false)
+	_expect(p.requested_play.is_empty() and p.selected_song_code() == "SR01", "revoked card cannot play or retarget on release")
+	renderer._song.set_state("BtnNext", {"enabled": false})
+	_key(p, KEY_RIGHT)
+	_expect(p.selected_song_code() == "SR01", "disabled Next rejects keyboard input")
+	renderer._song.set_state("BtnNext", {"enabled": true})
 	_mouse(p, exit_point, true)
 	_expect(p.app_state == p.AppState.SONG_SELECT, "Exit not routed on press")
 	_mouse(p, exit_point, false)
 	_expect(p.app_state == p.AppState.TITLE, "Exit release returns to title")
+	p.system_data.unlocked_bgm.clear()
 	if live:
+		_expect(p.system_data.save_to_sandbox(p.engine.codec, p.saves) == OK, "save valid zero-unlock profile in isolation")
+		_expect(p.system_data.load_from_sandbox(p.engine.codec, p.saves) and p.system_data.unlocked_bgm.is_empty(), "explicit zero mask survives reload")
+	_expect(not p.open_song_select() and p.app_state == p.AppState.TITLE and p.selected_song_code().is_empty(), "empty catalog cannot present a ghost card")
+	p.system_data.unlock_bgm(11)
+	_expect(not p.open_song_select(), "missing pack alone does not open Free Play")
+	if live:
+		for id in range(1, 21):
+			p.system_data.unlock_bgm(id)
+		_expect(p.open_song_select() and p.song_sel_codes.size() == 17, "all 17 shipped packs discovered")
+		var titles := {}
+		var title_rect := renderer.component_rect("TSongSelectMenu", "PanelSongTitle")
+		for id in range(1, 19):
+			if id == 11:
+				continue
+			_expect(p.selected_song_code() == "SR%02d" % id, "native order at SR%02d" % id)
+			var pixels := p.framebuffer.surface.image.get_region(title_rect).get_data()
+			_expect(not pixels.is_empty(), "non-empty song-title component crop")
+			titles[hash(pixels)] = true
+			_key(p, KEY_RIGHT)
+		_expect(titles.size() == 17, "all 17 song-title crops differ, not just menu indices")
+		_expect(p.selected_song_code() == "SR01", "full list wraps to first pack")
 		print("Original TSongSelectMenu focus/down frames and click routing checked")
 	p.free()
 
@@ -178,18 +240,18 @@ func _mouse(p: Player, pos: Vector2, down: bool, canceled: bool = false) -> void
 	event.button_index = MOUSE_BUTTON_LEFT
 	event.pressed = down
 	event.canceled = canceled
-	p._input(event)
+	root.push_input(event, true)
 
 
 func _move(p: Player, pos: Vector2, held: bool = false) -> void:
 	var event := InputEventMouseMotion.new()
 	event.position = pos
 	event.button_mask = MOUSE_BUTTON_MASK_LEFT if held else 0
-	p._input(event)
+	root.push_input(event, true)
 
 
 func _key(p: Player, code: int) -> void:
 	var event := InputEventKey.new()
 	event.keycode = code
 	event.pressed = true
-	p._input(event)
+	root.push_input(event, true)

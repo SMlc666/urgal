@@ -27,7 +27,7 @@ static func build_srsys(
 	cg_ids: Array[int],
 	sys_global_flags: Dictionary,
 	read_intervals: Dictionary = {},
-	unlocked_bgm: Array[int] = [],
+	unlocked_bgm: Array[int] = [1],
 	high_scores: Dictionary = {}
 ) -> PackedByteArray:
 	var sys_buf := PackedByteArray()
@@ -58,7 +58,6 @@ static func build_srsys(
 			sys_buf.encode_u32(0x418 + r * 0x1000 + slot * 16, maxi(0, int(arr[r])))
 		slot += 1
 	# Exact SR.exe 0x004270b0: sys_buf[0x3458 + track_id] = 1 for track_id in 1..20
-	sys_buf[0x3459] = 1
 	for tid in unlocked_bgm:
 		if tid >= 1 and tid <= 20:
 			sys_buf[0x3458 + tid] = 1

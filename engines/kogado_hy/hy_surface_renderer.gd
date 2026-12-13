@@ -375,7 +375,7 @@ func _render_rain_overlay(target: UrgalSurface, rain_level: int, rain_time: floa
 # 3. TStageUnit + TSubWinUnit (Exact 640x480 AVG Compositing + Hit-Testing)
 # =============================================================================
 
-func render_avg_frame(state: Dictionary) -> bool:
+func render_avg_frame(state: Dictionary, publish: bool = true) -> bool:
 	if framebuffer == null or framebuffer.surface == null:
 		return false
 
@@ -410,7 +410,8 @@ func render_avg_frame(state: Dictionary) -> bool:
 	if tick >= 0 and tick < PLACE_HIDE_TICK:
 		ui.draw_place(framebuffer.surface, place_path(int(state.get("place_label_id", 0))), tick)
 	ui.draw(framebuffer.surface, font, state)
-	framebuffer.present()
+	if publish:
+		framebuffer.present()
 	return true
 
 
@@ -457,9 +458,18 @@ static func place_path(label_id: int) -> String:
 	return "SR/AvgPlace%02d" % label_id
 
 
+# SR 429E40 separates variant from asset before drawing or unlocking CGs.
+# Leave raw stage/save state and special commands (e.g. 998/999) alone.
+static func stage_asset_id(code: int) -> int:
+	if code >= 1000 and code < 4000 and code % 1000 < 700:
+		return code % 1000
+	return code
+
+
 func _resolve_bg_surface(bg_id: int) -> UrgalSurface:
+	var asset_id := stage_asset_id(bg_id)
 	for pat in ["EvBG/srbg%03d", "EvBG/srbg%04d", "EvCG/srbg%03d"]:
-		var s := load_surface(pat % bg_id)
+		var s := load_surface(pat % asset_id)
 		if s != null:
 			return s
 	return null

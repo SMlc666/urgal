@@ -4,10 +4,20 @@ var failures := 0
 
 class TitleArchive extends RefCounted:
 	func has_entry(key: String) -> bool:
-		return key in ["AlbumTbl.csv", "AlbumEv01", "AlbumP1", "AlbumP2"]
+		return key.begins_with("AlbumEv") or key in ["AlbumTbl.csv", "AlbumBG1", "AlbumBG2", "AlbumHikari", "AlbumP1", "AlbumP2"]
 	func read_entry(key: String) -> PackedByteArray:
 		if key == "AlbumTbl.csv":
-			return "#,0,500,501,0,508\n#,1,506\n#,2,510,511,512,513,514,515,516,517,518,519\n#,40,500".to_ascii_buffer()
+			var csv := "#,0,500,501,0,508\n#,1,506\n#,2,510,511,512,513,514,515,516,517,518,519\n"
+			for i in range(3, 40):
+				csv += "#,%d,%d\n" % [i, 588 + i] if i != 38 else "#,38,535,534,536,537,538,587\n"
+			return (csv + "#,40,500").to_ascii_buffer()
+		if key in ["AlbumBG1", "AlbumBG2"]:
+			return UrgalSurface.new(640, 480, Color.WHITE if key == "AlbumBG1" else Color.BEIGE).image.save_png_to_buffer()
+		if key == "AlbumHikari":
+			var sheet := UrgalSurface.new(106, 240, Color.BLUE)
+			sheet.fill_rect(Rect2i(0, 0, 106, 80), Color.YELLOW)
+			sheet.fill_rect(Rect2i(0, 80, 106, 80), Color.CYAN)
+			return sheet.image.save_png_to_buffer()
 		if key in ["AlbumP1", "AlbumP2"]:
 			return UrgalSurface.new(69, 140, Color.MAGENTA).image.save_png_to_buffer()
 		return UrgalSurface.new(106, 80, Color.GREEN).image.save_png_to_buffer()
@@ -46,7 +56,7 @@ func _run() -> void:
 	var locked := img.get_pixelv(first)
 	check(locked != Color.GREEN and p.handle_logical_click(first).is_empty(), "Fresh profile must hide and reject locked CG")
 	p.handle_logical_move(first)
-	check(p.album_hovered_slot == -1, "Locked slot cannot hover")
+	check(p.album_hovered_slot == 0 and img.get_pixelv(first) == Color.YELLOW, "Raw MouseEnter lights even a locked slot without opening it")
 	p.system_data.unlock_cg(6)
 	p.open_album_menu()
 	check(img.get_pixelv(first) == locked and p.handle_logical_click(first).is_empty(), "Unrelated unlock cannot open first row")
@@ -103,9 +113,13 @@ func _pointer_case(game: String) -> void:
 			props[node.name] = node.props
 		for id in ["PageBtn1", "PageBtn2", "ExitBtn"]:
 			check(props[id].OnClick == id + "Click", "Original OnClick: " + id)
+		check(props.ThumbNail19.OnMouseEnter == "ThumbNailMouseEnter" and not props.ThumbNail19.has("OnMouseLeave"), "Unframed tail still receives enter events")
+		check(props.LightPanel.NumBlock == 3 and not props.LightPanel.has("OnAnime"), "LightPanel is a three-block atlas without an animation handler")
 		check(props.ThumbNail01.OnMouseDown == "ThumbNailMouseDown" and props.PicturePanel.OnMouseDown == "PicturePanelMouseDown", "Original Album raw panel handlers")
 	p.framebuffer.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	p.framebuffer.size = Vector2(640, 480)
+	_grid_case(p)
+	p.system_data.unlocked_cgs.clear()
 	p.system_data.unlock_cg(0)
 	p.system_data.unlock_cg(1)
 	p.open_album_menu()
@@ -182,3 +196,84 @@ func _pointer_case(game: String) -> void:
 	_mouse(p, leave, false)
 	check(p.app_state == p.AppState.TITLE, "Exit commits on same release")
 	p.free()
+
+
+# The supplied backgrounds have a single-pixel line darker than both
+# neighbours along the left edge (66–78 rows, versus 0 on unframed cells).
+func _has_border(img: Image, bounds: Rect2i) -> bool:
+	var x := bounds.position.x
+	var darker := 0
+	for y in range(bounds.position.y + 1, bounds.end.y - 1):
+		if minf(img.get_pixel(x - 1, y).g, img.get_pixel(x + 1, y).g) - img.get_pixel(x, y).g > 0.09:
+			darker += 1
+	return darker > bounds.size.y / 2
+
+
+func _grid_case(p: KogadoHyMainPlayer) -> void:
+	var ui := p.extra_ui_renderer
+	var img := p.framebuffer.surface.image
+	var page := ui.component_rect("TAlbumMenu", "PageBtn2").get_center()
+	var tail := ui.component_rect("TAlbumMenu", "ThumbNail19")
+	p.system_data.unlocked_cgs.clear()
+	p.avg_anim_tick = 8
+	p.open_album_menu()
+	check(ui.get_album_cg_variants(38) == [535, 534, 536, 537, 538, 587], "Unframed slot 38 retains six authored variants")
+	for stage in ["clean", "partial", "full"]:
+		if stage == "partial":
+			p.system_data.unlock_cg(35)
+		elif stage == "full":
+			for i in 128:
+				p.system_data.unlock_cg(i)
+		p.open_album_menu()
+		for side in 2:
+			if side == 1:
+				_mouse(p, page, true)
+				_mouse(p, page, false)
+			var bg := p.surface_renderer.load_surface("SR/AlbumBG%d" % (side + 1))
+			check(bg != null and p.album_page == side, "Page loaded for " + stage)
+			if bg == null:
+				return
+			for i in 20:
+				var bounds := ui.component_rect("TAlbumMenu", "ThumbNail%02d" % (i + 1))
+				var slot := side * 20 + i
+				if stage == "clean" and ui.uses_authored_form("TAlbumMenu"):
+					check(_has_border(img, bounds) == (slot < 36), "Original frame layout: 20 + 16; slot %d" % slot)
+				var expected := bg.image.get_region(bounds)
+				if stage == "full" or (stage == "partial" and slot == 38):
+					var thumb := p.surface_renderer.load_surface("SR/AlbumEv%02d" % (slot + 1))
+					if thumb == null:
+						check(false, "Missing thumbnail %d" % slot)
+						continue
+					expected = thumb.image
+				check(bounds.size == Vector2i(106, 80) and img.get_region(bounds).get_data() == expected.get_data(), "%s slot %d must match source pixels" % [stage, slot])
+		if stage == "clean":
+			_mouse(p, tail.get_center(), true)
+			_mouse(p, tail.get_center(), false)
+			check(p.album_viewing_cg == -1, "Unframed locked slot cannot open")
+			p.handle_logical_move(tail.get_center())
+			p.handle_logical_move(page)
+			check(p.album_hovered_slot == 18, "Light persists when moving to a control without a thumbnail enter handler")
+			p.handle_logical_click(ui.component_rect("TAlbumMenu", "PageBtn1").get_center())
+			check(p.album_hovered_slot == -1, "Page change clears the light")
+			continue
+		var light := p.surface_renderer.load_surface("SR/AlbumHikari")
+		check(light != null, "LightPanel atlas present")
+		if light == null:
+			return
+		var expected_lit := img.get_region(tail)
+		expected_lit.blend_rect(light.image, Rect2i(Vector2i.ZERO, tail.size), Vector2i.ZERO)
+		var motion := InputEventMouseMotion.new()
+		motion.position = tail.get_center()
+		root.push_input(motion, true)
+		check(p.album_hovered_slot == 18 and ui.component_rect("TAlbumMenu", "LightPanel") == tail, "Light follows authored slot")
+		for tick in 16:
+			p._process(1.0 / 30.0)
+			if tick == 8:
+				p.avg_anim_tick = 4
+				p._render_current_state()
+			check(img.get_region(tail).get_data() == expected_lit.get_data(), "Static LightPanel must not borrow AVG phase: %d" % tick)
+		_mouse(p, tail.get_center(), true)
+		_mouse(p, tail.get_center(), false)
+		check(p.album_viewing_cg == 38, "An unlocked tail slot accepts the same pointer")
+		p._handle_key(KEY_ESCAPE)
+		check(p.album_hovered_slot == -1 and img.get_region(tail).get_data() == p.surface_renderer.load_surface("SR/AlbumEv39").image.get_data(), "Close removes light without masking the thumbnail")

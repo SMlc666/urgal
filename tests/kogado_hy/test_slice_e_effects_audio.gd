@@ -16,6 +16,10 @@ func _count_diff_pixels(a: Image, b: Image) -> int:
 
 
 func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
 	var sr_dir := OS.get_environment("KOGADO_SR_DIR")
 	if sr_dir.is_empty():
 		sr_dir = OS.get_environment("URGAL_SR_DIR")
@@ -28,7 +32,7 @@ func _initialize() -> void:
 	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, player):
 		quit(1)
 		return
-	assert(player.boot_game(sr_dir) == OK, "boot_game failed")
+	assert(player.engine.is_booted or player.boot_game(sr_dir) == OK, "boot_game failed")
 	assert(player.get_child_count() == 3, "Host child count invariant violated: %d" % player.get_child_count())
 
 	# Start scr0001 in AVG mode
@@ -117,6 +121,12 @@ func _initialize() -> void:
 	# 4. Musicu Timing Mode Sync (Sound vs Timer)
 	assert(player.start_musicu_session("SR01", false), "start_musicu_session failed")
 	player.config_state.timing_mode = 0 # Sound
+	player.set_process(false)
+	var deadline := Time.get_ticks_msec() + 3000
+	while player.audio_mgr.bgm_player.get_playback_position() <= 0.0 and Time.get_ticks_msec() < deadline:
+		await process_frame
+	assert(player.audio_mgr.bgm_player.playing and player.audio_mgr.bgm_player.get_playback_position() > 0.0,
+		"Sound uses actual playback, not elapsed time while decoding")
 	player._process(0.05)
 	var t1: float = float(player.engine.musicu.current_pcm_pos) / float(HyMusicuController.AUDIO_UNITS_PER_SEC)
 	player.config_state.timing_mode = 1 # Timer
@@ -136,4 +146,6 @@ func _initialize() -> void:
 	])
 
 	print("SLICE_E_EFFECTS_AUDIO_TEST_PASSED")
+	player.free()
+	await create_timer(0.6).timeout # Drain queued mixer releases.
 	quit(0)
