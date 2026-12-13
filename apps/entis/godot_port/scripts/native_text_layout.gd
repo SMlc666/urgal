@@ -11,6 +11,9 @@ const MAX_KINSOKU := 3
 const MIN_HYPHEN_WORD := 6
 const SYMBOL_FONT_PATH := "res://assets/fonts/EntisCJKSymbols-Regular.otf"
 const MISSING_GLYPH := 0x25a1 # Visible square; never stored in the source string.
+# The optional unified host supplies a last-resort text face. Standalone
+# Entis keeps its existing authored/custom/symbol fallback unchanged.
+static var host_fallback: Font
 static var _symbols: FontFile
 static var _symbols_loaded := false
 
@@ -177,6 +180,8 @@ static func _glyph(c: int, font: Font, size: int, server: TextServer, shape: Tex
 			# and its OS fallback can help if the strict custom face missed.
 			if _has_glyph(secondary.glyph) and (not primary_usable or custom_fallback.get_rids().has(secondary.glyph.font_rid)):
 				result = secondary
+		if not _has_glyph(result.glyph) and host_fallback != null and host_fallback.has_char(c):
+			result = _shape(c, host_fallback, size, server, shape)
 		if not _has_glyph(result.glyph):
 			var symbols := _symbol_font()
 			if symbols != null and symbols.has_char(c):

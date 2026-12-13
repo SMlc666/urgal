@@ -21,7 +21,7 @@ STATIC = {
 REF = re.compile(r'''(["'])res://((?:scripts|shaders|assets/fonts|platform/android/art)/[^"']+)\1''')
 
 
-def collect(out, linux_codec):
+def collect(out, linux_codec, android_codec=False):
     # Follow the player dependency graph, never the whole project or game directory.
     pending = set(STATIC)
     pending.add("scripts/adv_player.gd")
@@ -75,6 +75,20 @@ def collect(out, linux_codec):
         config = extension.read_text(encoding="utf-8").splitlines()
         declaration = "\n".join(line.replace("res://tools/bin/linux/", PREFIX + "tools/bin/linux/")
                                 for line in config if not line.startswith("android."))
+        if android_codec:
+            android = PORT / "android/libs/arm64-v8a/libyzk_codec.so"
+            checksums = android.parent / "SHA256SUMS"
+            for path in (android, checksums):
+                require_local(path)
+            data = android.read_bytes()
+            if f"{hashlib.sha256(data).hexdigest()}  {android.name}" not in checksums.read_text().splitlines():
+                raise ValueError("Android YzkCodec does not match its build manifest")
+            if data[:6] != b"\x7fELF\x02\x01" or data[16:20] != b"\x03\x00\xb7\x00":
+                raise ValueError("Expected an ARM64 shared object")
+            write("android/libs/arm64-v8a/libyzk_codec.so", data)
+            for line in config:
+                if line.startswith(("android.debug.arm64 ", "android.release.arm64 ")):
+                    declaration += "\n" + line.replace("res://android/", PREFIX + "android/")
         write("tools/yzk_codec.gdextension", (declaration + "\n").encode("utf-8"))
 
 
@@ -82,11 +96,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--linux-codec", action="store_true", help="stage the built Linux YzkCodec")
+    parser.add_argument("--android-codec", action="store_true",
+                        help="stage both Android ARM64 and Linux editor codecs")
     options = parser.parse_args()
     require_local(TARGET)
     with tempfile.TemporaryDirectory(dir=TARGET.parent, prefix=".entis-deps-") as directory:
         build = Path(directory)
-        collect(build, options.linux_codec)
+        collect(build, options.linux_codec or options.android_codec, options.android_codec)
         stage_tree(build, TARGET, options.check, "Entis player", "prepare_entis_player.py")
 
 

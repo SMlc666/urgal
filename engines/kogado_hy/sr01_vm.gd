@@ -28,6 +28,10 @@ const DAYS_IN_MONTH: PackedInt32Array = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 
 
 var script_id: int = 0
 var script_checksum: int = 0
+var authored_image_sha := PackedByteArray()
+# The native pre-display read flag does not change when paint completes.
+var authored_text_was_read := false
+var _pending_authored_read := ""
 var current_scene_alias: String = ""
 var code: PackedByteArray = PackedByteArray()
 var strings: PackedStringArray = PackedStringArray()
@@ -120,7 +124,7 @@ var dialogue_log: Array[Dictionary] = []
 var native_history := PackedStringArray()
 # Earlier scripts' rendered lines need not fit an imported 53-byte CP932 row.
 var session_history := PackedStringArray()
-var dialogue_offset := 0 # evicted events in THIS script; keep read indices stable
+var dialogue_offset := 0 # evicted events in THIS script; backlog/save ordinal, not a read key
 var event_log: Array[Dictionary] = []
 var unimplemented_opcodes: Array[int] = []
 
@@ -139,6 +143,7 @@ func load_script(data: PackedByteArray) -> bool:
 
 	script_id = data.decode_u32(8)
 	script_checksum = data.decode_u32(12)
+	authored_image_sha = HySaveFormat.slot_digest(data)
 	var code_off := data.decode_u32(28)
 	var code_size := data.decode_u32(32)
 	var func_cnt := data.decode_u32(36)
@@ -213,6 +218,8 @@ func reset_execution(func_index: int = 0) -> void:
 	pause_phase = Pause.NONE
 	pause_ticks = 0
 	pending_novel_text = null
+	authored_text_was_read = false
+	_pending_authored_read = ""
 	waiting_stage = false
 	active_choices = PackedStringArray()
 	novel_mode = false
@@ -301,7 +308,7 @@ func has_named_call() -> bool:
 
 func _image() -> Dictionary:
 	return {"id": script_id, "checksum": script_checksum, "code": code,
-		"strings": strings, "functions": functions}
+		"strings": strings, "functions": functions, "authored_image_sha": authored_image_sha}
 
 
 func _use_image(image: Dictionary) -> void:
@@ -310,6 +317,7 @@ func _use_image(image: Dictionary) -> void:
 	code = image.code
 	strings = image.strings
 	functions = image.functions
+	authored_image_sha = image.authored_image_sha
 
 
 func _call_named(return_pc: int) -> bool:
@@ -590,6 +598,14 @@ func _set_weather(value: int) -> void:
 	_update_rain_audio()
 
 
+func complete_authored_text() -> void:
+	# 424A7C/424A9D -> 406024: commit after logical paint releases dispatch,
+	# not in the emission callback or in an unhosted analysis auto-click.
+	if revealing_text and not _pending_authored_read.is_empty():
+		system_data.authored_reads.mark_key(_pending_authored_read)
+	_pending_authored_read = ""
+
+
 func _append_dialogue(txt: String) -> void:
 	# 00406264 appends to this row. A newline is explicit (0x41).
 	message_buffer += txt
@@ -749,6 +765,11 @@ func step(hosted := false) -> bool:
 		0x40:
 			var sidx := _pop()
 			var txt := _get_str(sidx)
+			# 405D90 latches 404AFC before display, also for deferred Novel
+			# output. This is the raw operand, not a log index or voice ID.
+			_pending_authored_read = system_data.authored_reads.key_for(authored_image_sha, script_id, sidx) \
+				if hosted and sidx > 0 and sidx < strings.size() else ""
+			authored_text_was_read = system_data.authored_reads.has_key(_pending_authored_read)
 			if hosted and novel_mode and not message_visible:
 				# 42613C queues output; 427324 appends only after the panel opens.
 				pending_novel_text = txt

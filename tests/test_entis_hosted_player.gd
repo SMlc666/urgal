@@ -16,24 +16,24 @@ func _check(ok: bool, message: String) -> void:
 		push_error(message)
 
 
-func _u32(value: int) -> PackedByteArray:
+static func _u32(value: int) -> PackedByteArray:
 	var data := PackedByteArray()
 	data.resize(4)
 	data.encode_u32(0, value)
 	return data
 
 
-func _name(value: String) -> PackedByteArray:
+static func _name(value: String) -> PackedByteArray:
 	return _u32(value.length()) + value.to_utf16_buffer()
 
 
-func _section(key: String, contents: PackedByteArray) -> PackedByteArray:
+static func _section(key: String, contents: PackedByteArray) -> PackedByteArray:
 	var tag := key.to_ascii_buffer()
 	tag.resize(8)
 	return tag + _u32(contents.size()) + _u32(0) + contents
 
 
-func _write_fixture(path: String, finish := false) -> void:
+static func _write_fixture(path: String, finish := false) -> void:
 	var enter := PackedByteArray([4]) + _name("main") + _u32(0)
 	var push := PackedByteArray([2, 0, 4])
 	var sleep := PackedByteArray([8, 5]) + _u32(1) + _name("Sleep")
