@@ -549,8 +549,7 @@ func handle_logical_move(logical_pos: Vector2i) -> void:
 			player._render_current_state()
 		return
 	if player.app_state == AppState.OPENING:
-		if not player.opening_mpeg_active:
-			player.extra_ui_renderer.render_opening_frame(player.opening_elapsed, player.opening_duration)
+		return # Decoder or fallback clock owns presentation.
 	elif player.app_state == AppState.ENDING:
 		player.extra_ui_renderer.render_ending_frame(player.ending_elapsed, player.ending_duration)
 	elif player.app_state == AppState.TITLE:
