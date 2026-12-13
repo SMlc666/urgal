@@ -71,7 +71,7 @@ func begin(code: String, story: bool) -> bool:
 		return false
 	var dir := host.engine.game_dir.path_join("Song").path_join(code)
 	host.musicu_renderer.load_song_visuals(dir.path_join("Song.pak"), host.engine.codec)
-	host.musicu_keysounds_loaded = audio.preload_keysounds_from_pak(dir.path_join("Key.pak"), 64)
+	host.musicu_keysounds_loaded = audio.preload_chart_keysounds(dir.path_join("Key.pak"), host.engine.musicu.notes)
 	_path = dir.path_join("song.adp")
 	pending = true
 	# Ready may run synchronously on a cache hit. Never overwrite its outcome.
@@ -117,8 +117,20 @@ func _ready(wav: AudioStreamWAV, request: int) -> void:
 	_source = audio.bgm_player
 	_track = wav
 	_source.finished.connect(_finished)
+	apply_mix()
+	# Story and Free Play use separate automatic-performance switches.
+	var cfg := host.config_state
+	host.engine.musicu.project_chart(cfg.rank, (cfg.auto_adv if host.musicu_return_to_avg else cfg.auto_free) == 1)
 	host.engine.musicu.start_session()
 	host.musicu_renderer.render_musicu_frame(host.engine.musicu, 0)
+
+
+func apply_mix() -> void:
+	# MainSound and Keyboard are independent of scene
+	# BGM. Only override the owned stream; stop_bgm restores ordinary gain.
+	if _owns_track():
+		_source.volume_db = host.audio_mgr._native_gain_db(host.config_state.main_vol)
+		host.engine.musicu.show_lyrics = host.config_state.word_mode != 2
 
 
 func _finished() -> void:
@@ -212,5 +224,8 @@ func tick(delta: float) -> bool:
 		var ahead := roundi(pos * UNITS) - mc.current_pcm_pos
 		if ahead > 0:
 			mc.advance_clock(float(ahead) / UNITS)
+	for sound in mc.automatic_sounds:
+		host.audio_mgr.trigger_keysound(sound)
+	mc.automatic_sounds.clear()
 	_stopped = false
 	return true
