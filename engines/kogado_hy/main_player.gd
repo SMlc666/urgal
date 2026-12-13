@@ -1069,6 +1069,9 @@ func _process(delta: float) -> void:
 		avg_rain_time += delta
 		avg_dirty = true
 
+	if surface_renderer.tick_time_separator(delta):
+		avg_dirty = true
+
 	if surface_renderer.tick_calendar(delta, skipping):
 		avg_dirty = true
 
@@ -1277,6 +1280,7 @@ func build_avg_render_state() -> Dictionary:
 		"place_tick": avg_place_tick if config_state.place_show != 0 else -1,
 		"date_enabled": engine.vm != null and engine.vm.screen_fx1,
 		"time_enabled": engine.vm != null and engine.vm.screen_fx2,
+		"time_separator_visible": surface_renderer.time_separator_visible(),
 		"date_month": engine.vm.date_month if engine.vm != null else 0,
 		"date_day": engine.vm.date_day if engine.vm != null else 0,
 		"weekday": engine.vm.get_weekday() if engine.vm != null else 0,

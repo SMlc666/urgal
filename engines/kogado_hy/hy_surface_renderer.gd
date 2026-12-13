@@ -654,6 +654,14 @@ func tick_calendar(delta: float, skip: bool) -> bool:
 	return _subwin != null and _subwin.tick_calendar(delta, skip)
 
 
+func tick_time_separator(delta: float) -> bool:
+	return _avg_panels().tick_time_separator(delta)
+
+
+func time_separator_visible() -> bool:
+	return _avg_panels().time_separator_visible()
+
+
 func request_calendar(cmd: String, enabled: bool, immediate: bool, state: Dictionary) -> void:
 	_avg_panels().request_calendar(cmd, enabled, immediate, state)
 

@@ -107,10 +107,86 @@ func _stage_events(sr: HySurfaceRenderer, fb: UrgalFramebuffer) -> void:
 	p.free()
 
 
+func _clock_pixels(sr: HySurfaceRenderer, fb: UrgalFramebuffer) -> void:
+	var p := KogadoHyMainPlayer.new()
+	p._ensure_initialized()
+	p.surface_renderer = sr
+	p.framebuffer = fb
+	p.app_state = p.AppState.AVG
+	p.engine.vm = SR01ScriptVM.new()
+	var vm := p.engine.vm
+	vm.reset_execution()
+	vm.active_bg = 360
+	vm.date_month = 11
+	vm.date_day = 27
+	vm.time_hour = 18
+	vm.time_minute = 30
+	vm.waiting_click = true
+	vm.message_visible = false
+	p.avg_mes_visible = false
+	sr._surface_cache["SR/CalSlash"] = UrgalSurface.new(19, 26, Color.CORAL)
+	var digits := UrgalSurface.new(22, 260, Color.TRANSPARENT)
+	for i in 10:
+		digits.image.fill_rect(Rect2i(0, i * 26, 11, 21), Color8(36 + 11 * i, 61, 87))
+	sr._surface_cache["SR/CalTimeNum"] = digits
+	sr._surface_cache["SR/CalColon"] = UrgalSurface.new(11, 21, Color.YELLOW)
+	var make_layer := func() -> Image:
+		var layer := UrgalSurface.new(640, 480, Color.TRANSPARENT)
+		sr._avg_panels().draw_calendar(layer, p.build_avg_render_state())
+		return layer.image
+	p._render_current_state()
+	var on: Image = make_layer.call()
+	var sep := sr._avg_panels().tree.rect("TimeSep")
+	check(on.get_pixelv(sep.position) == Color.YELLOW, "TimeSep starts visible at phase zero")
+	var before := p.build_avg_render_state()
+	p._process(14.0 / 30.0)
+	check(make_layer.call().get_data() == on.get_data(), "first fourteen authored ticks leave TimeSep unchanged")
+	p._process(1.0 / 60.0)
+	check(make_layer.call().get_data() == on.get_data(), "fractional host tick alone cannot erase the colon")
+	p._process(1.0 / 60.0)
+	var off: Image = make_layer.call()
+	check(off.get_pixelv(sep.position).a8 == 0, "fifteenth authored tick erases TimeSep")
+	var emitted_off := fb.surface.image.duplicate() as Image
+	check(emitted_off.get_pixelv(sep.position) != Color.YELLOW, "separator phase itself schedules an AVG redraw")
+	var visible_data := on.get_data()
+	var erased_data := off.get_data()
+	var changed := 0
+	var outside := 0
+	for y in range(45):
+		for x in range(640):
+			var at := (y * 640 + x) * 4
+			if visible_data[at] != erased_data[at] or visible_data[at + 1] != erased_data[at + 1] \
+					or visible_data[at + 2] != erased_data[at + 2] or visible_data[at + 3] != erased_data[at + 3]:
+				changed += 1
+				if not sep.has_point(Vector2i(x, y)):
+					outside += 1
+	check(changed > 0 and outside == 0 and off.get_pixelv(sep.position + Vector2i(9, 0)).a8 > 0,
+		"erase only the colon ROI and retain adjacent digit ink even where rectangles overlap")
+	check(p.build_avg_render_state().time_hour == before.time_hour \
+		and p.build_avg_render_state().time_minute == before.time_minute, "separator animation never changes narrative time")
+	p.avg_menu_open = true
+	p._process(1.0)
+	p.avg_menu_open = false
+	check(make_layer.call().get_data() == off.get_data(), "modal pause freezes the separator phase")
+	p._process(14.0 / 30.0)
+	check(make_layer.call().get_data() == off.get_data(), "TimeSep stays erased through tick 29")
+	p._process(1.0 / 30.0)
+	check(make_layer.call().get_data() == on.get_data(), "phase wraps and restores original pixels at tick 30")
+	vm.screen_fx2 = false
+	p._process(15.0 / 30.0)
+	check(make_layer.call().get_region(Rect2i(550, 0, 90, 45)).get_used_rect().has_area() == false,
+		"clock flag hides the panel independently of the separator phase")
+	vm.screen_fx2 = true
+	check(make_layer.call().get_data() == off.get_data(), "hidden TimeWin does not reset the separator phase")
+	p.framebuffer = null
+	p.free()
+
+
 func _run() -> void:
 	var sr := HySurfaceRenderer.new()
 	var fb := UrgalFramebuffer.new()
 	sr.configure(UrgalVFS.new(), fb)
+	_clock_pixels(sr, fb)
 	var base := UrgalSurface.new(640, 480, Color8(221, 175, 139))
 	sr._surface_cache["EvBG/srbg585"] = base
 	sr._surface_cache["EvBG/srbg360"] = UrgalSurface.new(640, 480, Color.CYAN)
