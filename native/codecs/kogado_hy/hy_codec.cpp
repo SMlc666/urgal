@@ -580,6 +580,49 @@ std::vector<uint8_t> range_decode(const uint8_t* src, size_t n, size_t expected_
     return out;
 }
 
+// Fast equivalent of HyAudioManager's mono WAVE_FORMAT_ADPCM loop.
+// Only the seven standard predictors are accepted by the caller. Keep the
+// signed initial delta and arithmetic shift of the existing software path.
+std::vector<uint8_t> decode_ms_adpcm_mono(const uint8_t* data, size_t len, int64_t block_align) {
+    if (!data || len < 7 || block_align < 7 || block_align > 65535 || len > SIZE_MAX / 4) return {};
+    constexpr int coefficients[][2] = {
+        {256, 0}, {512, -256}, {0, 0}, {192, 64}, {240, 0}, {460, -208}, {392, -232}
+    };
+    constexpr int adapt[] = {
+        230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230
+    };
+    std::vector<uint8_t> pcm;
+    pcm.reserve(len * 4);
+    const auto emit = [&pcm](int sample) {
+        pcm.push_back(static_cast<uint8_t>(sample));
+        pcm.push_back(static_cast<uint8_t>(static_cast<uint16_t>(sample) >> 8));
+    };
+    for (size_t pos = 0; len - pos >= 7;) {
+        const size_t end = pos + std::min(len - pos, static_cast<size_t>(block_align));
+        const auto& coef = coefficients[std::min<int>(data[pos], 6)];
+        int64_t delta = static_cast<int16_t>(read_u16_le(data + pos + 1));
+        int last = static_cast<int16_t>(read_u16_le(data + pos + 3));
+        int prior = static_cast<int16_t>(read_u16_le(data + pos + 5));
+        emit(prior);
+        emit(last);
+        for (pos += 7; pos < end; ++pos) {
+            for (int shift : {4, 0}) {
+                const int nibble = (data[pos] >> shift) & 15;
+                // An invalid growing delta must not overflow signed arithmetic.
+                // Empty output asks the host to use its compatibility decoder.
+                if (delta > INT64_MAX / 768) return {};
+                const int prediction = (last * coef[0] + prior * coef[1]) >> 8;
+                const int64_t sample = prediction + (nibble < 8 ? nibble : nibble - 16) * delta;
+                prior = last;
+                last = static_cast<int>(std::clamp<int64_t>(sample, -32768, 32767));
+                emit(last);
+                delta = std::max<int64_t>(16, (adapt[nibble] * delta) >> 8);
+            }
+        }
+    }
+    return pcm;
+}
+
 Adp1Result decode_adp1(const uint8_t* data, size_t len) {
     Adp1Result res;
     if (!data || len < 16 || std::memcmp(data, "ADP1", 4) != 0) {

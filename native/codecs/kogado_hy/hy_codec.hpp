@@ -43,6 +43,9 @@ std::vector<uint8_t> not_coding(const uint8_t* src, size_t len);
 std::vector<uint8_t> range_encode(const uint8_t* data, size_t len);
 std::vector<uint8_t> range_decode(const uint8_t* src, size_t src_len, size_t expected_size);
 
+// Mono WAVE_FORMAT_ADPCM (standard coefficients) -> signed little-endian PCM16.
+std::vector<uint8_t> decode_ms_adpcm_mono(const uint8_t* data, size_t len, int64_t block_align);
+
 // OKI MSM6258 (ADP1) ADPCM -> 16-bit signed PCM
 Adp1Result decode_adp1(const uint8_t* data, size_t len);
 

@@ -14,13 +14,14 @@ var _load: Callable
 var _wait_ticks: Array[float] = [0.0, 0.0]
 var _calendar_slides := {}
 var _calendar_fraction := 0.0
+var _tone_codec: Object
 var _tone_input := PackedByteArray()
 var _tone_result: Image
-static var _half5 := _half_lut(5)
-static var _half6 := _half_lut(6)
+var _cached_tone := -1
 
 
-func bind(form: Dictionary, load_surface: Callable) -> void:
+func bind(form: Dictionary, load_surface: Callable, codec: Object = null) -> void:
+	_tone_codec = codec
 	_load = load_surface
 	authored = form.get("class") == "TSubWinUnit" and _build(form)
 	if not authored:
@@ -207,27 +208,40 @@ func draw_place(dst: UrgalSurface, asset: String, tick: int) -> void:
 	_paint("PlaceWin", dst)
 
 
-static func _half_lut(bits: int) -> PackedByteArray:
+static func _tone_lut(bits: int, tone: int) -> PackedByteArray:
 	var lut := PackedByteArray()
 	lut.resize(256)
 	for i in 256:
-		var reduced := i >> (9 - bits)
+		var reduced := (i * tone) >> (15 - bits)
 		lut[i] = (reduced << (8 - bits)) | (reduced >> (2 * bits - 8))
 	return lut
 
 
 # 432318 NovelWinDraw, steady 0x404040: (RGB565 & 0xf7de) >> 1.
 # Compare bytes, not the mutable image identity, when only the text changes.
-func _draw_novel_tone(dst: UrgalSurface, area: Rect2i) -> void:
+func _draw_novel_tone(dst: UrgalSurface, area: Rect2i, step := 5) -> void:
+	# 432318: each component goes from neutral 128 to half light 64.
+	if step == 0:
+		return
+	var tone := 128 - int(step * 64 / 5)
 	var src := dst.image if area == Rect2i(Vector2i.ZERO, dst.image.get_size()) else dst.image.get_region(area)
 	var raw := src.get_data()
-	if _tone_result == null or _tone_result.get_size() != area.size or _tone_input != raw:
+	if _cached_tone != tone or _tone_result == null or _tone_result.get_size() != area.size or _tone_input != raw:
+		_cached_tone = tone
 		_tone_input = raw
-		var shaded := raw.duplicate()
-		for at in range(0, shaded.size(), 4):
-			shaded[at] = _half5[raw[at]]
-			shaded[at + 1] = _half6[raw[at + 1]]
-			shaded[at + 2] = _half5[raw[at + 2]]
+		var shaded := PackedByteArray()
+		if tone != 64 and _tone_codec != null and _tone_codec.has_method("tone_rgb565_rgba"):
+			shaded = _tone_codec.call("tone_rgb565_rgba", raw, area.size.x, area.size.y, tone)
+		elif tone == 64 and _tone_codec != null and _tone_codec.has_method("half_rgb565_rgba"):
+			shaded = _tone_codec.call("half_rgb565_rgba", raw, area.size.x, area.size.y)
+		if shaded.size() != raw.size():
+			var _half5 := _tone_lut(5, tone)
+			var _half6 := _tone_lut(6, tone)
+			shaded = raw.duplicate()
+			for at in range(0, shaded.size(), 4):
+				shaded[at] = _half5[raw[at]]
+				shaded[at + 1] = _half6[raw[at + 1]]
+				shaded[at + 2] = _half5[raw[at + 2]]
 		_tone_result = Image.create_from_data(area.size.x, area.size.y, false, Image.FORMAT_RGBA8, shaded)
 	dst.image.blit_rect(_tone_result, Rect2i(Vector2i.ZERO, area.size), area.position)
 
@@ -288,7 +302,9 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 	if novel:
 		var area := tree.rect("NovelWin").intersection(Rect2i(Vector2i.ZERO, dst.image.get_size()))
 		if area.has_area():
-			_draw_novel_tone(dst, area)
+			_draw_novel_tone(dst, area, int(state.get("novel_step", 5)))
+		if state.get("novel_panel_busy", false):
+			return
 	elif tree.visible("MesWin"):
 		tree.set_state("MesBack", {"alpha": clampi(int(state.get("mes_alpha", 191)), 0, 255)})
 		_paint("MesBack", dst)

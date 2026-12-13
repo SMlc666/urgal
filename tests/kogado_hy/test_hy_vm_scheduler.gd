@@ -49,7 +49,11 @@ func _initialize() -> void:
 		p._process(0.999)
 		check(vm.pc == 8 and vm.wait_timer_ms == 1, route + ": wait is not a click")
 		p._process(0.001)
-		check(vm.pc == 10 and vm.waiting_click, route + ": resume at expiry")
+		check(vm.pc == 8 and vm.pause_ticks == 0 and not vm.step(), "zero remains blocked")
+		p._process(1.0 / 30.0)
+		check(vm.pc == 8 and vm.pause_phase == vm.Pause.RELEASED and not vm.step(), "unlock does not dispatch")
+		p._process(1.0 / 30.0)
+		check(vm.pc == 10 and vm.waiting_click, route + ": resume after unlock")
 	p.engine.profile = SrTitleProfile.new()
 	# A stage fade owns the controller before the script can even issue
 	# its next timer. Exercise different refresh rates and a modal pause.
@@ -72,6 +76,10 @@ func _initialize() -> void:
 			check(vm.pc == 16 and vm.wait_timer_ms == 1000 and not p.surface_renderer.is_transition_active(),
 				tag + ": timer starts whole after fade")
 			p._process(1.0)
+			check(vm.pc == 16 and vm.pause_ticks == 0 and not vm.step(), "zero remains blocked")
+			p._process(1.0 / 30.0)
+			check(vm.pc == 16 and vm.pause_phase == vm.Pause.RELEASED and not vm.step(), "unlock does not dispatch")
+			p._process(1.0 / 30.0)
 			check(vm.pc == 18 and vm.waiting_click, tag + ": timer alone releases click")
 	# Held input, analysis fast-forward, and modal actions cannot dispatch
 	# through an active fade. Skip can shorten it only when unprotected.
@@ -110,13 +118,52 @@ func _initialize() -> void:
 			p._process(1.0 / float(fps))
 		check(vm.wait_timer_ms > 0 and vm.pc == 8, "not early at %d Hz" % fps)
 		p._process(1.0 / float(fps))
-		check(vm.waiting_click and vm.pc == 10, "one second at %d Hz" % fps)
+		check(vm.pc == 8 and vm.pause_ticks == 0 and not vm.step(), "zero remains blocked")
+		p._process(1.0 / 30.0)
+		check(vm.pc == 8 and vm.pause_phase == vm.Pause.RELEASED and not vm.step(), "unlock does not dispatch")
+		p._process(1.0 / 30.0)
+		check(vm.waiting_click and vm.pc == 10, "timer dispatch at %d Hz" % fps)
+	# A short wait rounds down to one tick. A delayed frame can unblock
+	# the controller, but it cannot run the next instruction in that update.
+	for ms in [0, 1, 65]:
+		vm.reset_execution()
+		vm.code = PackedByteArray([1,0,ms,0,0,0, 0x48,0, 0x49,0])
+		p._step_vm_until_pause()
+		check(vm.pc == 8 and vm.pause_ticks == 1, "minimum tick for %d ms" % ms)
+		p._process(0.3)
+		check(vm.pc == 8 and not vm.step(), "late frame only unlocks")
+		p._process(1.0 / 60)
+		check(vm.pc == 8, "sub-tick cannot dispatch")
+		p._process(1.0 / 60)
+		check(vm.waiting_click and vm.pc == 10, "next whole tick dispatches")
 	vm.reset_execution()
 	vm.strings = PackedStringArray(["","ABC"])
 	vm.code = PackedByteArray([1,0,0xe8,3,0,0, 0x48,0, 1,0,1,0,0,0, 0x40,0, 0x49,0])
 	p._step_vm_until_pause()
 	p._process(1.0)
+	check(vm.pc == 8 and vm.pause_ticks == 0 and not vm.step(), "zero remains blocked")
+	p._process(1.0 / 30.0)
+	check(vm.pc == 8 and vm.pause_phase == vm.Pause.RELEASED and not vm.step(), "unlock does not dispatch")
+	p._process(1.0 / 30.0)
 	check(vm.pc == 16 and vm.revealing_text and p.avg_visible_chars == 0.0, "elapsed wait is not spent twice on a new reveal")
+	vm.reset_execution()
+	vm.novel_mode = true
+	vm.code = PackedByteArray([1,0,1,0,0,0, 0x40,0, 0x49,0])
+	p._step_vm_until_pause()
+	p.advance_or_confirm()
+	check(vm.pc == 8 and vm.dialogue_log.is_empty() and p.save_slot(0) == ERR_UNAVAILABLE,
+		"pending Novel output cannot be skipped or saved without its text")
+	p.app_state = p.AppState.CONFIG_MENU
+	p._process(1.0)
+	p.app_state = p.AppState.AVG
+	for i in range(6):
+		check(p.build_avg_render_state().novel_step == i and vm.message_buffer.is_empty(),
+			"opening step %d is visible before text" % i)
+		p._process(0.1)
+	check(vm.message_buffer.is_empty() and not vm.revealing_text, "unlock without append")
+	p._process(1.0 / 30)
+	check(vm.message_buffer == "ABC" and vm.revealing_text and vm.dialogue_log.size() == 1,
+		"exactly one deferred append")
 	vm.reset_execution()
 	vm.code.resize(0)
 	vm.code.append_array(PackedByteArray([0x43,0]))

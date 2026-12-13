@@ -32,6 +32,8 @@ var voice_placement := SourcePlacement.new()
 var se_placement := SourcePlacement.new()
 var env_placement := SourcePlacement.new()
 
+const MS_ADPCM_COEF1: PackedInt32Array = [256, 512, 0, 192, 240, 460, 392]
+const MS_ADPCM_COEF2: PackedInt32Array = [0, -256, 0, 64, 0, -208, -232]
 const MS_ADPCM_ADAPT_TABLE: PackedInt32Array = [
 	230, 230, 230, 230, 307, 409, 512, 614,
 	768, 614, 512, 409, 307, 230, 230, 230,
@@ -207,8 +209,8 @@ func decode_riff_wav(raw: PackedByteArray, loop: bool = false) -> AudioStreamWAV
 	var sample_rate := 44100
 	var block_align := 4
 	var bits := 16
-	var coef1: PackedInt32Array = PackedInt32Array([256, 512, 0, 192, 240, 460, 392])
-	var coef2: PackedInt32Array = PackedInt32Array([0, -256, 0, 64, 0, -208, -232])
+	var coef1: PackedInt32Array = MS_ADPCM_COEF1.duplicate()
+	var coef2: PackedInt32Array = MS_ADPCM_COEF2.duplicate()
 	var data_raw := PackedByteArray()
 
 	while pos + 8 <= raw.size():
@@ -262,6 +264,12 @@ func decode_riff_wav(raw: PackedByteArray, loop: bool = false) -> AudioStreamWAV
 func _decode_ms_adpcm_mono(data: PackedByteArray, block_align: int, coef1: PackedInt32Array, coef2: PackedInt32Array) -> PackedByteArray:
 	if block_align < 7 or coef1.is_empty():
 		return PackedByteArray()
+	# Preserve the software path for custom predictor tables and older builds.
+	if codec != null and codec.has_method("decode_ms_adpcm_mono") \
+			and coef1 == MS_ADPCM_COEF1 and coef2 == MS_ADPCM_COEF2:
+		var native: PackedByteArray = codec.call("decode_ms_adpcm_mono", data, block_align)
+		if not native.is_empty():
+			return native
 	var num_blocks := int((data.size() + block_align - 1) / block_align)
 	var samples_per_block := 2 + (block_align - 7) * 2
 	var out := PackedByteArray()

@@ -64,6 +64,11 @@ var waiting_rhythm: bool = false
 var waiting_map: bool = false
 var pending_song_id: int = -1
 var wait_timer_ms: int = 0
+# Hosted controller phases are distinct from unhosted script analysis.
+enum Pause { NONE, TIMER, NOVEL_IN, NOVEL_OUT, RELEASED }
+var pause_phase := Pause.NONE
+var pause_ticks := 0
+var pending_novel_text: Variant = null
 var active_choices: PackedStringArray = PackedStringArray()
 var novel_mode: bool = false
 var message_visible: bool = false # SR10 +13E1, independent of user hide
@@ -205,6 +210,9 @@ func reset_execution(func_index: int = 0) -> void:
 	waiting_map = false
 	pending_song_id = -1
 	wait_timer_ms = 0
+	pause_phase = Pause.NONE
+	pause_ticks = 0
+	pending_novel_text = null
 	waiting_stage = false
 	active_choices = PackedStringArray()
 	novel_mode = false
@@ -577,7 +585,26 @@ func _set_weather(value: int) -> void:
 	_update_rain_audio()
 
 
-func step() -> bool:
+func _append_dialogue(txt: String) -> void:
+	# 00406264 appends to this row. A newline is explicit (0x41).
+	message_buffer += txt
+	message_visible = true # 427324 shows the panel on output
+	dialogue_log.append({"speaker": speaker, "text": txt, "voice_id": pending_voice_id})
+	trim_backlog()
+	# 42613C -> 427324 -> 436178 paints; only 4262C0 requests state 3.
+	revealing_text = true
+	dialogue_emitted.emit(speaker, txt)
+
+
+func _begin_novel_panel(show: bool) -> void:
+	message_visible = show
+	pause_phase = Pause.NOVEL_IN if show else Pause.NOVEL_OUT
+	pause_ticks = 5
+
+
+func step(hosted := false) -> bool:
+	if pause_phase != Pause.NONE:
+		return false
 	if halted or waiting_stage or waiting_media != Media.NONE or revealing_text or waiting_click or waiting_choice or waiting_rhythm or wait_timer_ms > 0 or pc < 0 or pc + 2 > code.size():
 		return false
 
@@ -717,14 +744,12 @@ func step() -> bool:
 		0x40:
 			var sidx := _pop()
 			var txt := _get_str(sidx)
-			# 00406264 appends to this row. A newline is explicit (0x41).
-			message_buffer += txt
-			message_visible = true # 427324 shows the panel on output
-			dialogue_log.append({"speaker": speaker, "text": txt, "voice_id": pending_voice_id})
-			trim_backlog()
-			# 42613C -> 427324 -> 436178 paints; only 4262C0 requests state 3.
-			revealing_text = true
-			dialogue_emitted.emit(speaker, txt)
+			if hosted and novel_mode and not message_visible:
+				# 42613C queues output; 427324 appends only after the panel opens.
+				pending_novel_text = txt
+				_begin_novel_panel(true)
+			else:
+				_append_dialogue(txt)
 		0x41:
 			message_buffer += "\n"
 		0x42: # 4261E8 -> 427650 -> 40633C clears without a click wait.
@@ -733,8 +758,11 @@ func step() -> bool:
 			# 427668/427690 call 4362C0 and yield only on a state change.
 			var show_message := op == 0x43
 			if message_visible != show_message:
-				message_visible = show_message
-				visibility_yield = true
+				if hosted and novel_mode:
+					_begin_novel_panel(show_message)
+				else:
+					message_visible = show_message
+					visibility_yield = true
 		0x49:
 			dispatch_override = false # 4262C1 clears before calling 436A48
 			waiting_click = true
@@ -755,6 +783,10 @@ func step() -> bool:
 		0x48:
 			var ms := _pop()
 			wait_timer_ms = maxi(0, ms)
+			if hosted:
+				# 436944 floors milliseconds to AVG ticks, with a one-tick minimum.
+				pause_ticks = maxi(1, int(ms * 30 / 1000))
+				pause_phase = Pause.TIMER
 		0x4A:
 			dispatch_override = _pop() != 0 # 4262E8
 		# Audio: the opcode groups follow SR.exe resource routing, not numeric order.
@@ -1022,9 +1054,18 @@ func step() -> bool:
 	return true
 
 
-func run_steps(max_steps: int = 500, auto_click: bool = true, auto_choice: bool = true) -> int:
+func run_steps(max_steps: int = 500, auto_click: bool = true, auto_choice: bool = true, hosted := false) -> int:
 	var ran := 0
 	while ran < max_steps and not halted:
+		if pause_phase != Pause.NONE:
+			if hosted or not auto_click:
+				break
+			# The explicit analysis driver may take over after a hosted stage.
+			pause_phase = Pause.NONE
+			pause_ticks = 0
+			if pending_novel_text != null:
+				_append_dialogue(pending_novel_text)
+				pending_novel_text = null
 		if waiting_media != Media.NONE:
 			# Only an unhosted analysis VM can fast-forward a media call.
 			if not auto_click or movie_triggered.has_connections() or ending_triggered.has_connections():
@@ -1064,7 +1105,7 @@ func run_steps(max_steps: int = 500, auto_click: bool = true, auto_choice: bool 
 				if mask & (1 << tag):
 					submit_map_choice(tag)
 					break
-		if not step():
+		if not step(hosted):
 			break
 		ran += 1
 		# 424A10 exits this dispatch batch; next batch resumes without input.

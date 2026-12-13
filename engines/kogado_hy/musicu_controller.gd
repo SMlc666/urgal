@@ -6,7 +6,7 @@ extends RefCounted
 ## - Clock: 88,200 units/s (44,100 Hz * 2)
 ## - Judgment windows: Great < 0x6E5 (20.01ms), Good < 0x1B91 (80.01ms), Bad < 0x3721 (160.01ms), else Miss
 ## - Groove Gauge: 0..59 (Angel Lights & Pass threshold >= 40)
-## - Score: Great => streak=min(10,streak+1), pts = streak*20 + (111 if gauge==59 else 15);
+## - Score: Great => streak=min(10,streak+1), pts = streak*20 + (111 if already at 59 else 15);
 ##          Good  => streak=0, pts = 8;
 ##          Bad/Miss => streak=0, pts = 0; cap = 999,999,999
 
@@ -38,6 +38,7 @@ var counts: Dictionary = {Judgment.GREAT: 0, Judgment.GOOD: 0, Judgment.BAD: 0, 
 var is_playing: bool = false
 var is_finished: bool = false
 var current_pcm_pos: int = 0
+var _judgment_start := 0
 var duration_pcm: int = 0
 var show_lyrics := true
 var automatic_sounds: Array[String] = []
@@ -59,6 +60,7 @@ func reset_play_state() -> void:
 	is_playing = false
 	is_finished = false
 	current_pcm_pos = 0
+	_judgment_start = 0
 	active_lyric = ""
 	automatic_sounds.clear()
 	last_judgment = -1
@@ -153,7 +155,10 @@ func advance_clock(delta_sec: float) -> Array[Dictionary]:
 	if not is_playing or is_finished:
 		return missed
 
-	current_pcm_pos += int(round(delta_sec * float(AUDIO_UNITS_PER_SEC)))
+	# SR 00441385: a live tick covers (previous, current] in PCM units.
+	var previous := current_pcm_pos
+	current_pcm_pos += maxi(0, roundi(delta_sec * AUDIO_UNITS_PER_SEC))
+	_judgment_start = mini(previous + 1, current_pcm_pos)
 	if hit_lamp_timer > 0.0:
 		hit_lamp_timer = maxf(0.0, hit_lamp_timer - delta_sec)
 
@@ -163,6 +168,7 @@ func advance_clock(delta_sec: float) -> Array[Dictionary]:
 func set_clock_pcm(pcm_pos: int) -> Array[Dictionary]:
 	## Jumps/syncs sample clock directly (e.g. from audio stream position or deterministic tests).
 	current_pcm_pos = maxi(0, pcm_pos)
+	_judgment_start = current_pcm_pos
 	if not is_playing or is_finished:
 		return []
 	return _sync_clock_state()
@@ -181,7 +187,7 @@ func _sync_clock_state() -> Array[Dictionary]:
 				automatic_sounds.append(n.keysound)
 				gauge = mini(GAUGE_MAX, gauge + 1)
 				max_gauge = maxi(max_gauge, gauge)
-			elif current_pcm_pos - int(n["pcm_pos"]) >= WIN_BAD:
+			elif _judgment_start - int(n["pcm_pos"]) >= WIN_BAD:
 				n["judged"] = true
 				n["judgment"] = Judgment.MISS
 				last_judgment = Judgment.MISS
@@ -207,7 +213,7 @@ func _sync_clock_state() -> Array[Dictionary]:
 
 
 func handle_key_press(key_char: String) -> Dictionary:
-	## Judges a live QWERTY key press against the nearest unjudged matching note within WIN_BAD.
+	## Judges a live QWERTY key press against the highest tier, preserving chart order on ties.
 	if not is_playing or is_finished:
 		return {"matched": false}
 	var target := key_char.to_lower()
@@ -215,7 +221,7 @@ func handle_key_press(key_char: String) -> Dictionary:
 	if tile.x >= 0:
 		target = HyOriginalLayout.MUSIC_QWERTY_ROWS[tile.y][tile.x]
 	var best_idx := -1
-	var best_abs := WIN_BAD + 1
+	var j := Judgment.MISS
 	var best_diff := 0
 
 	for i in range(notes.size()):
@@ -224,18 +230,20 @@ func handle_key_press(key_char: String) -> Dictionary:
 			continue
 		if String(n["key"]) != target:
 			continue
-		var diff := current_pcm_pos - int(n["pcm_pos"])
-		var ad := absi(diff)
-		if ad < best_abs:
-			best_abs = ad
+		var pos := int(n["pcm_pos"])
+		var diff := clampi(pos, _judgment_start, current_pcm_pos) - pos
+		var tier := judge_diff_units(diff)
+		if tier > j:
+			j = tier
 			best_diff = diff
 			best_idx = i
+			if j == Judgment.GREAT:
+				break
 
-	if best_idx < 0 or best_abs >= WIN_BAD:
+	if best_idx < 0:
 		return {"matched": false, "key": target}
 
 	var note := notes[best_idx]
-	var j := judge_diff_units(best_diff)
 	note["judged"] = true
 	note["judgment"] = j
 	last_judgment = j
@@ -280,8 +288,9 @@ func apply_judgment(j: int) -> Dictionary:
 		combo += 1
 		if combo > max_combo:
 			max_combo = combo
-		gauge = clampi(gauge + 1, GAUGE_MIN, GAUGE_MAX)
+		# Scoring reads the gauge before this note fills it.
 		pts = streak * 20 + (111 if gauge == GAUGE_MAX else 15)
+		gauge = clampi(gauge + 1, GAUGE_MIN, GAUGE_MAX)
 	elif j == Judgment.GOOD:
 		streak = 0
 		combo += 1
