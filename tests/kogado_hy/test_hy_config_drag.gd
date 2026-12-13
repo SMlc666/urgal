@@ -29,7 +29,7 @@ class Parts extends RefCounted:
 		return atlas.image.save_png_to_buffer()
 
 
-const PAGE_SETTLE := 32.0 / 30.0
+const PAGE_SETTLE := 33.0 / 30.0
 
 var _failures := 0
 
@@ -95,6 +95,12 @@ func _check_page_wipe(p: KogadoHyMainPlayer, synthetic: bool) -> void:
 	_mouse(p, left, MOUSE_BUTTON_LEFT, false)
 	_expect(p.config_state.bgm_vol == volume, "A press during the wipe cannot arm a later release")
 	var config := image.duplicate() as Image
+	# The final composite does not dispatch the completion event itself.
+	_mouse(p, left, MOUSE_BUTTON_LEFT)
+	p._process(1.0 / 30.0)
+	_mouse(p, left, MOUSE_BUTTON_LEFT, false)
+	_expect(p.config_state.bgm_vol == volume and image.get_data() == config.get_data(),
+		"Tick 32 cannot arm a Config action released on the completion tick")
 	_expect(opening.get_pixel(320, 240) == config.get_pixel(320, 240)
 		and opening.get_pixel(0, 0) == title.get_pixel(0, 0)
 		and opening.get_data() != config.get_data(), "Opening reveals the center before the corners")
@@ -117,7 +123,7 @@ func _check_page_wipe(p: KogadoHyMainPlayer, synthetic: bool) -> void:
 	p._process(10.0 / 30.0)
 	_expect(image.get_pixel(320, 240) == title.get_pixel(320, 240)
 		and image.get_pixel(0, 0) == config.get_pixel(0, 0), "Closing reveals Title from the center")
-	p._process(21.0 / 30.0)
+	p._process(22.0 / 30.0)
 	_mouse(p, Vector2(option), MOUSE_BUTTON_LEFT)
 	p._process(1.0 / 30.0)
 	_mouse(p, Vector2(option), MOUSE_BUTTON_LEFT, false)
@@ -125,7 +131,11 @@ func _check_page_wipe(p: KogadoHyMainPlayer, synthetic: bool) -> void:
 		"Closing restores the full title and swallows stale input")
 	if synthetic:
 		cache.erase(rule)
-	p.open_config_menu()
+		p.open_config_menu()
+	else:
+		_mouse(p, Vector2(option), MOUSE_BUTTON_LEFT)
+		_mouse(p, Vector2(option), MOUSE_BUTTON_LEFT, false)
+		_expect(p.app_state == p.AppState.CONFIG_MENU, "A fresh Title press after completion opens Config")
 	p._process(PAGE_SETTLE)
 
 

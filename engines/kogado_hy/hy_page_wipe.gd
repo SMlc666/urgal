@@ -3,7 +3,7 @@ extends RefCounted
 ## Freeze two complete pages, not just the stage. The destination is rendered
 ## once offscreen. Each tick reads immutable snapshots (no cumulative blending).
 # SR.exe: 411E64 case 0E -> 412488 increments by 8 per tick and
-# finishes at 32. 4116AC -> 410034 -> 4D1018 -> 4D0B5C -> 4C63C4
+# draws its final frame at 32. 4116AC -> 410034 -> 4D1018 -> 4D0B5C -> 4C63C4
 # saturates rule + progress, then expands its top 16 levels to 0..255.
 # The 30 Hz cadence is inferred from a Wine capture, not wall-clock parity.
 const TICK_HZ := 30
@@ -49,18 +49,23 @@ func begin(fb: UrgalFramebuffer, mask: UrgalSurface, draw_offscreen: Callable) -
 
 func tick(fb: UrgalFramebuffer, codec: Object, delta: float) -> void:
 	_elapsed += maxf(delta, 0.0)
-	var step := mini(255, floori(_elapsed * TICK_HZ + 0.000001) * 8)
+	var ticks := floori(_elapsed * TICK_HZ + 0.000001)
+	var step := mini(255, ticks * 8)
+	var pixels := _target
+	# 41B6BC checks the previous draw's done flag (41D530) before it
+	# advances time (41D4F4). 412505 sets that flag on the final draw;
+	# only the next tick can return mode 7 to normal input (41B6C8..D9).
+	# Keep the snapshot when catching up across both ticks in one call.
+	if ticks > 32:
+		cancel()
 	if step == _last_step:
 		return
 	_last_step = step
-	var pixels := _target
 	if step < 255:
 		if codec != null and codec.has_method("rule_blend_rgba"):
 			pixels = codec.call("rule_blend_rgba", _source, _target, _rule, step)
 		else:
 			pixels = _software_blend(step)
-	else:
-		cancel()
 	# Some masks (including Star) saturate before the input gate expires.
 	if pixels == fb.surface.image.get_data():
 		return

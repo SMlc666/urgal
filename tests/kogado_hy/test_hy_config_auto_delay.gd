@@ -71,7 +71,7 @@ func _panel() -> void:
 				expected_ms = clampi(found.get_string(1).to_int(), 0, 5000)
 		_expect(player.config_state.auto_delay == expected_ms, "private SR.ini opens at its literal native wait")
 	player.open_config_menu()
-	player._process(32.0 / 30.0) # settle the full-page wipe
+	player._process(33.0 / 30.0) # settle the full-page wipe
 	var cfg := player.config_state
 	var layout := player.system_ui_renderer.config_layout
 	var left := layout.rect("auto_delay_l").get_center()
