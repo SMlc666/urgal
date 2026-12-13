@@ -175,6 +175,29 @@ void call_crossfade_rgba(void*, GDExtensionClassInstancePtr, const GDExtensionCo
 }
 
 
+// Novel tone: quantize to RGB565, halve each field, then expand back
+// to RGBA8. This differs from halving 8-bit bytes. Preserve source alpha.
+void call_half_rgb565_rgba(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 3) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    auto data = variant_to_bytes(args[0]);
+    const auto width = variant_to_int64(args[1]);
+    const auto height = variant_to_int64(args[2]);
+    const size_t pixels = data.size() / 4;
+    if (width <= 0 || height <= 0 || data.size() % 4 ||
+        pixels % static_cast<uint64_t>(width) || pixels / static_cast<uint64_t>(width) != static_cast<uint64_t>(height)) {
+        set_return_bytes(r_ret, {});
+        return;
+    }
+    for (size_t i = 0; i < data.size(); i += 4) {
+        const int red = data[i] >> 4, green = data[i + 1] >> 3, blue = data[i + 2] >> 4;
+        data[i] = (red << 3) | (red >> 2);
+        data[i + 1] = (green << 2) | (green >> 4);
+        data[i + 2] = (blue << 3) | (blue >> 2);
+    }
+    set_return_bytes(r_ret, data);
+}
+
+
 void call_crc16(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
     if (argc < 1) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
     auto data = variant_to_bytes(args[0]);
@@ -225,6 +248,12 @@ void call_range_decode(void*, GDExtensionClassInstancePtr, const GDExtensionCons
     int64_t expected = variant_to_int64(args[1]);
     auto out = urgal::hy::range_decode(data.data(), data.size(), static_cast<size_t>(expected > 0 ? expected : 0));
     set_return_bytes(r_ret, out);
+}
+
+void call_decode_ms_adpcm_mono(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 2) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    const auto data = variant_to_bytes(args[0]);
+    set_return_bytes(r_ret, urgal::hy::decode_ms_adpcm_mono(data.data(), data.size(), variant_to_int64(args[1])));
 }
 
 void call_decode_adp1_pcm(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
@@ -465,6 +494,8 @@ void initialize_urgal(void* /*userdata*/, GDExtensionInitializationLevel level) 
     register_method(cls_name.ptr(), "crossfade_rgba", call_crossfade_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
         {{"src", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"dst", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY},
          {"weight", GDEXTENSION_VARIANT_TYPE_INT}});
+    register_method(cls_name.ptr(), "half_rgb565_rgba", call_half_rgb565_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
+        {{"rgba", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"width", GDEXTENSION_VARIANT_TYPE_INT}, {"height", GDEXTENSION_VARIANT_TYPE_INT}});
     register_method(cls_name.ptr(), "crc16", call_crc16, GDEXTENSION_VARIANT_TYPE_INT,
         {{"data", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}});
     register_method(cls_name.ptr(), "cocotte_decode", call_cocotte_decode, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
@@ -479,6 +510,8 @@ void initialize_urgal(void* /*userdata*/, GDExtensionInitializationLevel level) 
         {{"data", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}});
     register_method(cls_name.ptr(), "range_decode", call_range_decode, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
         {{"data", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"expected_size", GDEXTENSION_VARIANT_TYPE_INT}});
+    register_method(cls_name.ptr(), "decode_ms_adpcm_mono", call_decode_ms_adpcm_mono, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
+        {{"data", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"block_align", GDEXTENSION_VARIANT_TYPE_INT}});
     register_method(cls_name.ptr(), "decode_adp1_pcm", call_decode_adp1_pcm, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
         {{"data", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}});
     register_method(cls_name.ptr(), "hypack_list_tsv", call_hypack_list_tsv, GDEXTENSION_VARIANT_TYPE_STRING,

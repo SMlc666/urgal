@@ -23,6 +23,21 @@ func _initialize() -> void:
 	assert(r_dec == raw, "RangeCoder round-trip failed!")
 	print("[PASS] GDExtension synthetic codecs (CRC16=0x%04X, Mariel %d->%dB, Range %d->%dB)" % [crc, raw.size(), m_enc.size(), raw.size(), r_enc.size()])
 
+	var audio := HyAudioManager.new()
+	var mono_ok := _check_ms_mono(codec, audio)
+	audio.free()
+	if not mono_ok:
+		push_error("Mono MS ADPCM native/software mismatch")
+		quit(1)
+		return
+	print("[PASS] Mono MS ADPCM signed predictors, partial blocks and software fallback")
+
+	if not _check_novel_tone(codec):
+		push_error("NovelWin RGB565 tone or cache mismatch")
+		quit(1)
+		return
+	print("[PASS] RGB565 half tone, retained alpha and cache lifetime")
+
 	# 2. Live HyPack archive test if game dir passed via env var URGAL_SR_DIR
 	var sr_dir := OS.get_environment("URGAL_SR_DIR")
 	if sr_dir != "":
@@ -163,3 +178,134 @@ func _qualified_names(codec: Object, sr_dir: String) -> bool:
 				or png.slice(0, 4) != "89504e47".hex_decode():
 			return false
 	return true
+
+
+class MonoProbe extends RefCounted:
+	var calls := 0
+	func decode_ms_adpcm_mono(_data: PackedByteArray, _align: int) -> PackedByteArray:
+		calls += 1
+		return PackedByteArray() # Native refusal must leave the old result intact.
+
+
+func _check_ms_mono(codec: Object, audio: HyAudioManager) -> bool:
+	if not codec.has_method("decode_ms_adpcm_mono"):
+		return false
+	var c1 := PackedInt32Array([256, 512, 0, 192, 240, 460, 392])
+	var c2 := PackedInt32Array([0, -256, 0, 64, 0, -208, -232])
+	# Two signed seeds in reverse order, high nibble first. The first
+	# negative prediction exercises sign extension and saturation.
+	var block := PackedByteArray([0, 0, 32, 255, 127, 0, 128, 0x78, 0x8f, 0x01])
+	var known: PackedByteArray = codec.call("decode_ms_adpcm_mono", block, 10)
+	if known.size() != 16 or known.decode_s16(0) != -32768 or known.decode_s16(2) != 32767 \
+			or known.decode_s16(4) != 32767 or known.decode_s16(6) != -32768:
+		return false
+	for align in [-1, 0, 6, 65536]:
+		if not codec.call("decode_ms_adpcm_mono", block, align).is_empty():
+			return false
+	var stream := PackedByteArray()
+	for predictor in [0, 1, 2, 3, 4, 5, 6, 255]:
+		block[0] = predictor
+		block.encode_s16(1, -100 if predictor == 2 else 97)
+		for byte in [0x01, 0x45, 0x89, 0xcd]:
+			block[7] = byte
+			block[8] = byte + 0x22
+			stream.append_array(block)
+	# Every prefix ends at a different point in a header, payload or
+	# second block. Software is deliberately called with no extension.
+	for size in range(stream.size() + 1):
+		var prefix := stream.slice(0, size)
+		var expected := audio._decode_ms_adpcm_mono(prefix, 10, c1, c2)
+		if codec.call("decode_ms_adpcm_mono", prefix, 10) != expected:
+			return false
+	var probe := MonoProbe.new()
+	audio.codec = probe
+	if audio._decode_ms_adpcm_mono(stream, 10, c1, c2) != codec.call("decode_ms_adpcm_mono", stream, 10):
+		return false
+	# An odd sized RIFF payload excludes its alignment pad. Stereo
+	# and unsupported channel counts must never enter the mono method.
+	var riff := "RIFF".to_ascii_buffer()
+	riff.resize(8)
+	riff.append_array("WAVEfmt ".to_ascii_buffer())
+	riff.resize(36)
+	riff.encode_u32(16, 16)
+	riff.encode_u16(20, 2)
+	riff.encode_u16(22, 1)
+	riff.encode_u32(24, 22050)
+	riff.encode_u16(32, 10)
+	riff.encode_u16(34, 4)
+	riff.append_array("data".to_ascii_buffer())
+	riff.resize(44)
+	riff.append_array(stream.slice(0, 16))
+	riff.encode_u32(4, riff.size() - 8)
+	riff.encode_u32(40, 9)
+	var wav := audio.decode_riff_wav(riff)
+	if wav == null or wav.data != codec.call("decode_ms_adpcm_mono", stream.slice(0, 9), 10):
+		return false
+	riff.encode_u32(40, 16)
+	riff.encode_u16(32, 16)
+	for channels in [0, 2, 3]:
+		riff.encode_u16(22, channels)
+		audio.decode_riff_wav(riff)
+	var custom := c1.duplicate()
+	custom[0] = -127
+	var got := audio._decode_ms_adpcm_mono(stream, 10, custom, c2)
+	audio.codec = RefCounted.new() # A legacy extension without the new method.
+	return probe.calls == 2 and got == audio._decode_ms_adpcm_mono(stream, 10, custom, c2) \
+		and audio._decode_ms_adpcm_mono(block, 10, c1, c2) == codec.call("decode_ms_adpcm_mono", block, 10)
+
+
+class ToneProbe extends RefCounted:
+	var calls := 0
+	func half_rgb565_rgba(data: PackedByteArray, _width: int, _height: int) -> PackedByteArray:
+		calls += 1
+		return data.slice(0, data.size() - 1) # Trigger the compatibility LUT.
+
+
+func _check_novel_tone(codec: Object) -> bool:
+	if not codec.has_method("half_rgb565_rgba"):
+		return false
+	var raw := PackedByteArray()
+	var expected := PackedByteArray()
+	for i in 256:
+		var g := (i * 17) & 255
+		var b := 255 - i
+		var alpha := (i * 23) & 255
+		raw.append_array(PackedByteArray([i, g, b, alpha]))
+		var word := ((((i >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)) & 0xf7de) >> 1
+		var r5 := word >> 11
+		var g6 := (word >> 5) & 63
+		var b5 := word & 31
+		expected.append_array(PackedByteArray([(r5 << 3) | (r5 >> 2), (g6 << 2) | (g6 >> 4),
+			(b5 << 3) | (b5 >> 2), alpha]))
+	var snapshot := raw.duplicate()
+	if codec.call("half_rgb565_rgba", raw, 16, 16) != expected or raw != snapshot:
+		return false
+	for dims in [[0, 1], [16, -16], [17, 15], [1 << 60, 16]]:
+		if not codec.call("half_rgb565_rgba", raw, dims[0], dims[1]).is_empty():
+			return false
+	if not codec.call("half_rgb565_rgba", raw.slice(1), 16, 16).is_empty():
+		return false
+	var renderer := HySurfaceRenderer.new()
+	var probe := ToneProbe.new()
+	renderer.blend_codec = probe
+	var ui := renderer._avg_panels()
+	var surface := UrgalSurface.new(21, 35, Color.RED)
+	var area := Rect2i(2, 1, 16, 16)
+	var src := Image.create_from_data(16, 16, false, Image.FORMAT_RGBA8, raw)
+	for _repeat in 2:
+		surface.image.blit_rect(src, Rect2i(0, 0, 16, 16), area.position)
+		ui._draw_novel_tone(surface, area)
+		if surface.image.get_region(area).get_data() != expected or surface.image.get_pixel(0, 0) != Color.RED:
+			return false
+	if probe.calls != 1:
+		return false
+	area.size = Vector2i(8, 32)
+	src = Image.create_from_data(8, 32, false, Image.FORMAT_RGBA8, raw)
+	surface.image.blit_rect(src, Rect2i(0, 0, 8, 32), area.position)
+	ui._draw_novel_tone(surface, area)
+	if probe.calls != 2 or surface.image.get_region(area).get_data() != expected:
+		return false
+	surface.image.blit_rect(src, Rect2i(0, 0, 8, 32), area.position)
+	surface.image.set_pixelv(area.position, Color.WHITE)
+	ui._draw_novel_tone(surface, area)
+	return probe.calls == 3 and surface.image.get_pixelv(area.position) == Color8(123, 125, 123)

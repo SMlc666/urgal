@@ -450,7 +450,7 @@ func render_avg_frame(state: Dictionary, publish: bool = true) -> bool:
 
 func set_subwin_form(form: Dictionary) -> void:
 	_subwin = SubWin.new()
-	_subwin.bind(form, load_surface)
+	_subwin.bind(form, load_surface, blend_codec)
 
 
 func _avg_panels() -> SubWin:

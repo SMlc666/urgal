@@ -19,6 +19,7 @@ folder layout is:
 | `cold_load` | `cold_load/{original,port}` | `title.png`, `loaded.png`, `following.png`, `fixture.sav` |
 | `backlog_prepared` | `backlog_prepared/{original,port}` | `backlog/` per [BACKLOG.md](BACKLOG.md) |
 | `map_prepared` | `map_prepared/{original,port}` | `map/` per [MAP_PAIR.md](MAP_PAIR.md) |
+| `opening_wait` | `opening/{original,port}`; no Esc required | `title.png`, `pause.png`, `wait.png`, `wait_atlas.png` per [OPENING_PAIR.md](OPENING_PAIR.md#separately-observe-the-title-loading-phase-c11) |
 | `opening_timing`, `escape_overlay` | `opening/{original,port}`; include both Esc manifests for the latter | `title.png`, `pause.png` |
 | `rhythm_visual`, `rhythm_audio` | `<case>/{original,port}/{hit,control}`; use `--visual-l` only for the visual captures | `rhythm/` as documented in [RHYTHM_PAIR.md](RHYTHM_PAIR.md) |
 
@@ -29,6 +30,11 @@ private runs. Exit 0 means every selected case passed, exit 1 means at
 least one observed failure, and exit 2 means incomplete with no observed
 failure. The result includes every selected status, even when another case
 fails. Missing captures never make a full pass.
+
+The optional `--case opening_wait` checks only Start → Wait → rain handoff.
+It is a separate row in the full roster: a good opening clock does not excuse
+a missing Wait, and a good Wait does not excuse a broken clock or Esc overlay.
+A missing capture or reference is NOT_RUN, not an implicit pass.
 
 Passing this roster covers only the listed witnesses. For example,
 `option_wipe` does not establish exact input readiness; `escape_overlay`

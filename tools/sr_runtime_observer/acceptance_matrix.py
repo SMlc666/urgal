@@ -10,13 +10,14 @@ import cold_load_pair
 import map_pair
 import modal_pair
 import opening_pair
+import opening_preroll
 import option_pair
 import rhythm_pair
 from option_pair import ROLES, private, read_image
 
 CASES = (
     "option_wipe", "load_clean", "load_seeded", "album", "cold_load", "backlog_prepared", "map_prepared",
-    "opening_timing", "escape_overlay", "rhythm_visual", "rhythm_audio",
+    "opening_timing", "opening_wait", "escape_overlay", "rhythm_visual", "rhythm_audio",
 )
 OUTCOMES = ("PASS", "FAIL", "NOT_RUN", "ENVIRONMENT_BLOCKED")
 
@@ -36,6 +37,13 @@ class Replays:
         return read_image(self.inside(self.refs / (name + ".png")))
 
     def compare(self, case):
+        if case == "opening_wait":
+            path = self.inside(self.root / "opening")
+            for role in ROLES:
+                self.inside(path / role)
+            for name in ("title", "pause", "wait", "wait_atlas"):
+                self.inside(self.refs / (name + ".png"))
+            return opening_preroll.compare_bound(path, self.refs)
         if case in modal_pair.ROUTES:
             path = self.inside(self.root / "modal" / case)
         else:

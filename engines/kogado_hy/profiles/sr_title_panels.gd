@@ -108,12 +108,17 @@ func pick(pos: Vector2i) -> String:
 
 
 func draw(dst: UrgalSurface, load_surface: Callable, hover: String, pressed: String) -> bool:
-	if panel == "TitleMenu" and tree.visible(panel):
+	if panel == "TitleMenu":
+		if not tree.visible(panel):
+			return false
 		var bg: UrgalSurface = load_surface.call(tree.node(panel).state.asset)
-		if bg == null:
+		if bg == null or not bg.is_valid():
 			return false
 		var bounds := tree.rect(panel)
-		dst.blit_rect(bg, Rect2i(Vector2i.ZERO, bounds.size.min(bg.image.get_size())), bounds.position)
+		var drawn := Rect2i(bounds.position, bounds.size.min(bg.image.get_size()))
+		if not drawn.intersects(Rect2i(Vector2i.ZERO, dst.image.get_size())):
+			return false
+		dst.blit_rect(bg, Rect2i(Vector2i.ZERO, drawn.size), bounds.position)
 	else:
 		tree.paint_node(panel, dst, load_surface)
 	for id in buttons:

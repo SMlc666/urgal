@@ -80,3 +80,27 @@ witnesses, 1 = validated original plus an observed port divergence, 2 =
 missing or unusable evidence. This optional visual detector does not assert
 exact scheduler ticks, heartbeat cadence, load completion, or that the full
 opening wall-clock gate passes; run the opening comparison separately.
+
+For the stricter [matrix](ACCEPTANCE_MATRIX.md) row, copy one complete
+pair to `opening/{original,port}`. Retain the exact `refs/title.png` and
+`refs/pause.png` bound by both Start manifests. Place the independently
+decoded original SR/Wait atlas (240×352 RGB or RGBA) in `refs/wait_atlas.png`.
+Copy the original private calibration composite, not a sampled game frame,
+to `refs/wait.png`: RGB black 640×480 with the atlas's first 240×72 RGB
+pixels at (384,392). Use the same calibration across trials. Never commit
+these private files.
+
+```sh
+python3 -B tools/sr_runtime_observer/acceptance_matrix.py "$PRIVATE_MATRIX" --case opening_wait
+```
+
+This works with the original v1 captures without rewriting their manifests.
+They bind title and pause, not Wait. The matrix therefore reconstructs the
+calibration from the supplied original atlas and requires an exact pixel
+match. The source of the atlas must be verified independently. Identical
+observed post-click RGB sequences through the rain handoff are rejected even
+under different run IDs. These checks cannot establish process provenance
+from untrusted files. Missing manifests or references yield NOT_RUN. Invalid
+bindings, replays or an unusable control are ENVIRONMENT_BLOCKED. After a
+valid control, absent Wait or a missing fade on the port is FAIL. Nothing
+in this row evaluates post-handoff timing, letter appearance or Esc.

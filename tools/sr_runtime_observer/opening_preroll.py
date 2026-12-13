@@ -8,7 +8,7 @@ from PIL import Image
 
 import modal_pair
 import opening_pair
-from option_pair import ROLES, private, read_image, require
+from option_pair import ROLES, digest, private, read_image, require
 
 # Observe the title artwork away from the button and the static Wait header
 # separately from the heartbeat tile below it. These are logical 640×480 crops.
@@ -99,22 +99,68 @@ class Preroll:
                     enter_samples=len(entering), exit_samples=len(exiting))
 
 
-def compare(root, opening_refs, preroll):
+def compare(root, opening_refs, preroll, *, independent=False):
     root = private(root)
     runs = []
+    streams = []
+
+    def analyze(samples, refs):
+        # Bind exactly the observed prefix, not timestamps or unrelated
+        # post-rain frames that can differ even with a replayed prefix.
+        stream = []
+        streams.append(stream)
+
+        def observed():
+            for ns, image in samples:
+                stream.append(digest(image.tobytes()))
+                yield ns, image
+
+        return preroll.analyze(observed(), refs)
+
     for role in ROLES:
         folder = root / role
         if not folder.is_dir():
             return dict(status="NOT_RUN", side=role)
         try:
-            runs.append(opening_pair.inspect(folder, role, opening_refs, analyze=preroll.analyze))
+            runs.append(opening_pair.inspect(folder, role, opening_refs,
+                                             analyze=analyze if independent else preroll.analyze))
         except (OSError, ValueError, TypeError, KeyError, IndexError, RecursionError) as exc:
             why = modal_pair.reason(exc)
             return dict(status="FAIL" if role == "port" and why.startswith("preroll.") else "ENVIRONMENT_BLOCKED",
                         side=role, first=why)
     if runs[0][0] == runs[1][0]:
         return dict(status="ENVIRONMENT_BLOCKED", first="same_run")
+    if independent and (len(streams) != 2 or streams[0] == streams[1]):
+        return dict(status="ENVIRONMENT_BLOCKED", first="replayed_opening")
     return dict(status="PASS", scope="title_wait_visual", original=runs[0][1], port=runs[1][1])
+
+
+def compare_bound(root, refs):
+    """Matrix gate for existing v1 captures that predate Wait reference metadata."""
+    root, refs = private(root), private(refs)
+    for role in ROLES:
+        folder = root / role
+        path = folder / "manifest.json"
+        if not path.is_file():
+            return dict(status="NOT_RUN", side=role)
+        require(not folder.is_symlink(), "linked_capture")
+
+    paths = [refs / (name + ".png") for name in ("title", "pause", "wait", "wait_atlas")]
+    if not all(p.is_file() for p in paths):
+        return dict(status="NOT_RUN", first="missing_wait_references")
+    require(all(not p.is_symlink() for p in paths), "linked_wait_reference")
+    title, pause, wait = (read_image(p) for p in paths[:3])
+    # Reproduce the original private calibration, not the port's screen.
+    # The verified 240x352 atlas has a static 44px header and 28px tiles.
+    atlas = paths[3]
+    require(atlas.stat().st_size <= 2_000_000, "invalid_wait_atlas")
+    with Image.open(atlas) as art:
+        require(art.format == "PNG" and art.size == (240, 352) and art.mode in ("RGB", "RGBA")
+                and not getattr(art, "is_animated", False), "invalid_wait_atlas")
+        expected = Image.new("RGB", (640, 480))
+        expected.paste(art.convert("RGB").crop((0, 0, 240, 72)), (384, 392))
+    require(expected.tobytes() == wait.tobytes(), "unbound_wait")
+    return compare(root, opening_pair.References(title, pause), Preroll(title, wait), independent=True)
 
 
 def main():
