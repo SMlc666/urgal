@@ -14,9 +14,10 @@ var _source: AudioStreamPlayer
 var _track: AudioStreamWAV
 var _eof := false
 var _stopped := false
+var _output_delay := -1.0
 var _path := ""
-const SongWait := preload("res://engines/kogado_hy/profiles/sr_song_wait.gd")
-var _wait: SongWait
+const WaitPage := preload("res://engines/kogado_hy/profiles/sr_wait_page.gd")
+var _wait: WaitPage
 var _prepared_song := {}
 var _free_stage := false
 var _prepare := preload("res://engines/kogado_hy/hy_song_prepare.gd").new()
@@ -41,6 +42,7 @@ func retire() -> void:
 	error = ""
 	_source = null
 	_track = null
+	_output_delay = -1.0
 	_eof = false
 	_stopped = false
 	_generation = -1
@@ -61,7 +63,7 @@ func begin(code: String, story: bool) -> bool:
 	if free_play and host.engine.codec != null and host.is_inside_tree():
 		_wait = retained
 		if _wait == null:
-			_wait = SongWait.new()
+			_wait = WaitPage.new()
 			_wait.capture(host.surface_renderer, host.engine.codec)
 		_wait.ticks = 0.0
 		host.engine.musicu.reset_play_state()
@@ -222,6 +224,22 @@ func request_finish(aborted: bool) -> void:
 	draw_status()
 
 
+func _driver_delay() -> float:
+	return AudioServer.get_output_latency()
+
+
+func _mixed_seconds() -> float:
+	var pos := _source.get_playback_position()
+	# The global mixer can already be running before this track's first mix.
+	return pos + AudioServer.get_time_since_last_mix() if pos > 0.0 else 0.0
+
+
+static func audible_pcm(mixed: float, delay: float, previous: int) -> int:
+	# Mixer chunks may arrive out of order relative to the main thread.
+	# Neither a new latency estimate nor a Timer → Wave switch may rewind.
+	return maxi(previous, roundi(maxf(0.0, mixed - delay) * UNITS))
+
+
 func tick(delta: float) -> bool:
 	var curtain := host.musicu_renderer.curtain
 	if curtain != null:
@@ -251,6 +269,7 @@ func tick(delta: float) -> bool:
 		_fail("Audio replaced")
 		return false
 	if _source.stream_paused:
+		_output_delay = -1.0
 		return false
 	var mc := host.engine.musicu
 	if _eof:
@@ -270,12 +289,15 @@ func tick(delta: float) -> bool:
 		_stopped = true
 		return false
 	elif host.config_state.timing_mode != 0:
+		_output_delay = -1.0
 		mc.advance_clock(delta)
 	else:
-		var pos := _source.get_playback_position()
-		if pos > 0.0:
-			pos += AudioServer.get_time_since_last_mix()
-		var ahead := roundi(pos * UNITS) - mc.current_pcm_pos
+		# Wave keys and painting use the same audible timeline. Driver queries
+		# can block, so sample once per uninterrupted Wave playback interval.
+		if _output_delay < 0.0:
+			var delay := _driver_delay()
+			_output_delay = delay if is_finite(delay) and delay > 0.0 else 0.0
+		var ahead := audible_pcm(_mixed_seconds(), _output_delay, mc.current_pcm_pos) - mc.current_pcm_pos
 		if ahead > 0:
 			mc.advance_clock(float(ahead) / UNITS)
 	for sound in mc.automatic_sounds:

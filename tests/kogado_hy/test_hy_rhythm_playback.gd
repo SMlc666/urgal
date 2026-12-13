@@ -51,6 +51,19 @@ class Mixer extends HyAudioManager:
 		var rec := jobs[job]
 		_finish_async_bgm(rec.path, rec.path, wav if valid else null, rec.generation, rec.ready)
 
+class WaveFixture extends "res://engines/kogado_hy/hy_rhythm_playback.gd":
+	var mixed := 0.0
+	var delay := 0.04
+	var reads := 0
+
+	func _mixed_seconds() -> float:
+		return mixed
+
+	func _driver_delay() -> float:
+		reads += 1
+		return delay
+
+
 class TestEngine extends UrgalKogadoHyEngine:
 	var valid_chart := true
 	func load_song(_code: String) -> bool:
@@ -264,6 +277,7 @@ func _run() -> void:
 			p._process(1.2)
 			check(mc.gauge == 32 and mc.score == 0 and mixer.played == ["key1", "key2"], "Free auto across frame gap")
 		key(KEY_ESCAPE)
+	_test_wave(p, mixer, mc)
 	DirAccess.remove_absolute(song.path_join("song.adp"))
 	key(KEY_ENTER)
 	p._process(0.5)
@@ -287,6 +301,68 @@ func _run() -> void:
 	await create_timer(0.6).timeout # Drain queued mixer releases before tearing down the runner.
 	print("Hy rhythm playback failures=", failures)
 	quit(0 if failures == 0 else 1)
+
+func _test_wave(p: Player, mixer: Mixer, mc: HyMusicuController) -> void:
+	# Feed known mix-head times through both real Window input and process.
+	# No note positions, selections or judgments are patched.
+	var wave := WaveFixture.new(p)
+	p._performance = wave
+	p.config_state.timing_mode = 0
+	p.config_state.auto_free = 0
+	key(KEY_ENTER)
+	mixer.complete(mixer.jobs.size() - 1)
+	wave.mixed = 0.02
+	p._process(2.0)
+	check(mc.current_pcm_pos == 0, "do not run ahead while first samples are buffered")
+	wave.mixed = 0.99
+	p._process(0.01)
+	check(mc.current_pcm_pos == 83790, "Wave painting follows audible time, not mixer head")
+	wave.mixed = 0.97
+	p._process(0.15)
+	check(mc.current_pcm_pos == 83790, "backward mixer jitter cannot rewind the chart")
+	wave.mixed = 1.10
+	key(KEY_A)
+	check(mc.current_pcm_pos == 93492 and mc.score == 8 and mc.notes[1].judgment == HyMusicuController.Judgment.GOOD,
+		"dispatch samples audible +60 ms, not the previous paint or the +100 ms mix head")
+	check(wave.reads == 1, "no per-frame or per-key output latency query")
+	mixer.bgm_player.stream_paused = true
+	wave.mixed = 1.25
+	p._process(0.5)
+	check(mc.current_pcm_pos == 93492, "paused playback does not sample a moving mixer")
+	mixer.bgm_player.stream_paused = false
+	wave.delay = 0.05
+	p._process(0.01)
+	check(mc.current_pcm_pos == 105840 and wave.reads == 2, "resume refreshes latency")
+	p.config_state.timing_mode = 1
+	p._process(0.2)
+	check(mc.current_pcm_pos == 123480, "Timer does not apply Wave latency")
+	p.config_state.timing_mode = 0
+	wave.mixed = 1.35
+	p._process(0.01)
+	check(mc.current_pcm_pos == 123480 and wave.reads == 3, "return to Wave without rewinding")
+	key(KEY_ESCAPE)
+	wave.delay = 0.03
+	wave.mixed = 1.14
+	key(KEY_ENTER)
+	mixer.complete(mixer.jobs.size() - 1)
+	key(KEY_A)
+	check(mc.notes[1].judgment == HyMusicuController.Judgment.BAD and mc.score == 0 and wave.reads == 4,
+		"new song refreshes latency; audible +110 ms is still a zero-score BAD")
+	key(KEY_ESCAPE)
+	p.config_state.auto_free = 1
+	mixer.played.clear()
+	key(KEY_ENTER)
+	mixer.complete(mixer.jobs.size() - 1, true, 8000)
+	wave.mixed = 1.0
+	p._process(0.01)
+	check(mixer.played == ["key1"] and mc.current_pcm_pos == 85554, "last note has not reached the output yet")
+	mixer.bgm_player.stop()
+	mixer.bgm_player.finished.emit()
+	p._process(0.03)
+	check(mixer.played == ["key1", "key2"] and mc.current_pcm_pos == 88200,
+		"natural EOF advances from audible position through the buffered tail")
+	key(KEY_ESCAPE)
+
 
 func _test_curtain() -> void:
 	var tree := HyMusicuRenderer.ComponentTree.new()
@@ -327,7 +403,7 @@ func _test_curtain() -> void:
 
 
 func _test_wait_strip() -> void:
-	var wait := preload("res://engines/kogado_hy/profiles/sr_song_wait.gd").new()
+	var wait := preload("res://engines/kogado_hy/profiles/sr_wait_page.gd").new()
 	wait.atlas = UrgalSurface.new(240, 352)
 	wait.atlas.image.set_pixel(1, 1, Color.WHITE)
 	for row in 11:
@@ -348,6 +424,17 @@ func _test_wait_strip() -> void:
 		if tick >= 32:
 			check(dst.image.get_pixel(384, 436).r8 == slot + 1, "heartbeat tick " + str(tick))
 	check(wait.background.get_pixel(385, 393) == Color.BLUE, "unmodified retry snapshot")
+	wait.advance(30.0 / 30.0)
+	wait.paint(dst)
+	check(dst.image.get_pixel(384, 436).r8 == 2, "heartbeat moved before departure")
+	wait.depart(dst)
+	wait.advance(16.0 / 30.0)
+	wait.paint(dst)
+	check(dst.image.get_pixel(384, 436).r8 == 1, "departure freezes the last visible pose")
+	wait.advance(16.0 / 30.0)
+	wait.paint(dst)
+	check(not wait.fading() and dst.image.get_pixel(385, 393) == Color.BLACK and dst.image.get_pixel(384, 436) == Color.BLACK,
+		"type zero reaches the black panel at tick 32")
 
 
 func _test_bank_coverage() -> void:
@@ -371,7 +458,7 @@ func _test_fade_parity() -> void:
 	check(codec.has_method("crossfade_rgba"), "native uniform crossfade registered")
 	if not codec.has_method("crossfade_rgba"):
 		return
-	var wait := preload("res://engines/kogado_hy/profiles/sr_song_wait.gd").new()
+	var wait := preload("res://engines/kogado_hy/profiles/sr_wait_page.gd").new()
 	wait.background = Image.create(256, 1, false, Image.FORMAT_RGBA8)
 	wait._target = Image.create(256, 1, false, Image.FORMAT_RGBA8)
 	for x in 256:

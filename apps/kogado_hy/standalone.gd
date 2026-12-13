@@ -27,7 +27,7 @@ func _ready() -> void:
 		get_tree().quit(2)
 		return
 	var err := boot_game(game_dir)
-	if err != OK or not vfs.exists(HyOriginalLayout.TITLE_BG) or engine.vm.code.is_empty():
+	if err != OK or not is_title_boot_ready():
 		push_error("Kogado Hy: could not load the title and entry script from the selected directory")
 		get_tree().quit(1)
 		return

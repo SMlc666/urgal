@@ -30,6 +30,7 @@ class Parts extends RefCounted:
 
 
 var _failures := 0
+var _wipe := preload("res://tests/kogado_hy/manual_page_wipe.gd").new()
 
 
 func _initialize() -> void:
@@ -43,6 +44,7 @@ func _expect(ok: bool, label: String) -> void:
 
 
 func _run() -> void:
+	_check_action_origin()
 	_case("")
 	var game := OS.get_environment("URGAL_SR_DIR")
 	if not game.is_empty():
@@ -58,11 +60,49 @@ func _point(p: KogadoHyMainPlayer, id: String) -> Vector2:
 	return Vector2(rect.get_center())
 
 
+func _check_action_origin() -> void:
+	var fb := UrgalFramebuffer.new()
+	fb.configure(1, 1)
+	var rule := UrgalSurface.new(1, 1, Color8(232, 232, 232))
+	var paint := func() -> bool:
+		fb.surface.image.fill(Color.WHITE)
+		_wipe.usec += 10000
+		return true
+	var start := _wipe.now_usec()
+	_wipe.usec += 70000 # synchronous setup before begin, then 10ms in paint
+	_expect(_wipe.begin(fb, rule, paint, start), "Start timed software wipe")
+	_wipe.usec += 2000
+	_wipe.tick(fb, null, 0.105)
+	# 82ms earned = tick two. Rule 232 + 16 gives level 8 and weight 68.
+	_expect(is_equal_approx(_wipe._elapsed, 0.082) and fb.surface.image.get_pixel(0, 0).r8 == (255 * 68 >> 7),
+		"Include setup and offscreen painting but not the time before the action")
+	_expect(not _wipe.begin(fb, rule, func() -> bool: return false) and not _wipe.active(),
+		"Failed offscreen draw discards the old transition and its origin")
+	_wipe.usec += 500000
+	_expect(_wipe.begin(fb, rule, paint), "A retry can use its own begin timestamp")
+	_wipe.tick(fb, null, 0.110)
+	_expect(is_equal_approx(_wipe._elapsed, 0.010), "Failed preparation cannot age a retry")
+	_expect(_wipe.begin(fb, rule, paint), "Replace a pending wipe")
+	_wipe.usec += 200000
+	_wipe.tick(fb, null, 0.007)
+	_expect(is_equal_approx(_wipe._elapsed, 0.007), "A long preparation cannot inflate a shorter delta")
+	_wipe.cancel()
+	var ready_now := func() -> bool: return true
+	_expect(_wipe.begin(fb, rule, ready_now), "Immediate begin after cancel")
+	_wipe.tick(fb, null, 0.100)
+	_expect(is_zero_approx(_wipe._elapsed), "A same-instant dispatch gets no pre-action time")
+	_wipe.usec += 17000
+	_wipe.tick(fb, null, 0.017)
+	_expect(is_equal_approx(_wipe._elapsed, 0.017), "A later dispatch advances normally")
+	_wipe.cancel()
+	fb.free()
+
+
 func _settle_page(p: KogadoHyMainPlayer) -> void:
 	if p._page_wipe.active():
-		p._process(32.0 / 30.0)
+		_wipe.advance(p, 32.0 / 30.0)
 		_expect(p._page_wipe.active(), "The terminal composite still owns input")
-		p._process(0.0)
+		_wipe.advance(p, 0.0)
 		_expect(not p._page_wipe.active(), "The next dispatch consumes completion")
 
 
@@ -74,8 +114,8 @@ func _check_catch_up(p: KogadoHyMainPlayer, left: Vector2, option: Vector2) -> v
 		if not opening:
 			p._handle_key(KEY_ESCAPE)
 		var target := p._page_wipe._target
-		p._process((31.0 if opening else 30.0) / 30.0)
-		p._process((2.0 if opening else 5.0) / 30.0)
+		_wipe.advance(p, (31.0 if opening else 30.0) / 30.0)
+		_wipe.advance(p, (2.0 if opening else 5.0) / 30.0)
 		_expect(not target.is_empty() and p.framebuffer.surface.image.get_data() == target,
 			"Catch-up produces the destination in the software framebuffer")
 		_expect(p._page_wipe.active(), "Catch-up cannot consume its own terminal draw")
@@ -83,7 +123,7 @@ func _check_catch_up(p: KogadoHyMainPlayer, left: Vector2, option: Vector2) -> v
 		_mouse(p, point, MOUSE_BUTTON_LEFT)
 		_expect(p.title_pressed.is_empty() and not p.system_ui_renderer.config_layout.has_capture(),
 			"A terminal-frame press must not arm a return gesture")
-		p._process(0.0)
+		_wipe.advance(p, 0.0)
 		_expect(not p._page_wipe.active(), "Completion needs another dispatch, not another elapsed tick")
 		_mouse(p, point, MOUSE_BUTTON_LEFT, false)
 		_expect(p.config_state.bgm_vol == volume and p.app_state == (p.AppState.CONFIG_MENU if opening else p.AppState.TITLE),
@@ -117,17 +157,21 @@ func _check_page_wipe(p: KogadoHyMainPlayer, synthetic: bool) -> void:
 	_mouse(p, left, MOUSE_BUTTON_LEFT)
 	p._handle_key(KEY_ESCAPE)
 	_expect(p.app_state == p.AppState.CONFIG_MENU, "Escape is inert during the wipe")
-	p._process(1.0 / 60.0)
-	_expect(image.get_data() == title.get_data(), "No partial-tick publication")
-	p._process(19.0 / 60.0)
+	# The first frame started before the action. Only 10ms happened since it.
+	_wipe.advance(p, 0.140, 10000)
+	_expect(image.get_data() == title.get_data() and is_equal_approx(_wipe._elapsed, 0.010),
+		"Pre-action time cannot expose the destination")
+	_wipe.advance(p, 0.140, 0)
+	_expect(is_equal_approx(_wipe._elapsed, 0.010), "A duplicate timestamp earns no second delta")
+	_wipe.advance(p, 10.0 / 30.0 - 0.010)
 	var opening := image.duplicate() as Image
-	p._process(22.0 / 30.0)
+	_wipe.advance(p, 22.0 / 30.0)
 	_mouse(p, left, MOUSE_BUTTON_LEFT, false)
 	_expect(p.config_state.bgm_vol == volume, "A press during the wipe cannot arm a later release")
 	var config := image.duplicate() as Image
 	# The final composite does not dispatch the completion event itself.
 	_mouse(p, left, MOUSE_BUTTON_LEFT)
-	p._process(1.0 / 30.0)
+	_wipe.advance(p, 1.0 / 30.0)
 	_mouse(p, left, MOUSE_BUTTON_LEFT, false)
 	_expect(p.config_state.bgm_vol == volume and image.get_data() == config.get_data(),
 		"Tick 32 cannot arm a Config action released on the completion tick")
@@ -150,12 +194,15 @@ func _check_page_wipe(p: KogadoHyMainPlayer, synthetic: bool) -> void:
 			_expect(invalid.is_empty(), "Native rule kernel rejects mismatched planes")
 	p._handle_key(KEY_ESCAPE)
 	_expect(p.app_state == p.AppState.TITLE and image.get_data() == config.get_data(), "Closing retains Config")
-	p._process(10.0 / 30.0)
+	_wipe.advance(p, 0.058, 23000)
+	_expect(is_equal_approx(_wipe._elapsed, 0.023) and image.get_data() == config.get_data(),
+		"Close uses a fresh action timestamp, not the previous wipe or frame")
+	_wipe.advance(p, 10.0 / 30.0 - 0.023)
 	_expect(image.get_pixel(320, 240) == title.get_pixel(320, 240)
 		and image.get_pixel(0, 0) == config.get_pixel(0, 0), "Closing reveals Title from the center")
-	p._process(22.0 / 30.0)
+	_wipe.advance(p, 22.0 / 30.0)
 	_mouse(p, Vector2(option), MOUSE_BUTTON_LEFT)
-	p._process(1.0 / 30.0)
+	_wipe.advance(p, 1.0 / 30.0)
 	_mouse(p, Vector2(option), MOUSE_BUTTON_LEFT, false)
 	_expect(p.app_state == p.AppState.TITLE and image.get_data() == title.get_data(),
 		"Closing restores the full title and swallows stale input")
@@ -165,14 +212,14 @@ func _check_page_wipe(p: KogadoHyMainPlayer, synthetic: bool) -> void:
 		var surface := p.framebuffer.surface
 		var destination := p._page_wipe._target
 		p.framebuffer.surface = null
-		p._process(35.0 / 30.0)
-		p._process(0.0)
+		_wipe.advance(p, 35.0 / 30.0)
+		_wipe.advance(p, 0.0)
 		_expect(p._page_wipe.active(), "An unavailable framebuffer cannot signal completion")
 		p.framebuffer.surface = surface
-		p._process(0.0)
+		_wipe.advance(p, 0.0)
 		_expect(p._page_wipe.active() and surface.image.get_data() == destination,
 			"Restoring the surface retries the terminal composite before unlocking")
-		p._process(0.0)
+		_wipe.advance(p, 0.0)
 		_expect(not p._page_wipe.active(), "The restored terminal composite completes on the next dispatch")
 		p._handle_key(KEY_ESCAPE)
 		_settle_page(p)
@@ -187,6 +234,7 @@ func _check_page_wipe(p: KogadoHyMainPlayer, synthetic: bool) -> void:
 
 func _case(game: String) -> void:
 	var p := KogadoHyMainPlayer.new()
+	p._page_wipe = _wipe
 	var old := OS.get_environment("KOGADO_SR_DIR")
 	var had_old := OS.has_environment("KOGADO_SR_DIR")
 	OS.unset_environment("KOGADO_SR_DIR")

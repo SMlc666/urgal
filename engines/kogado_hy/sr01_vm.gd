@@ -59,6 +59,7 @@ var revealing_text: bool = false # 4359B8 state 5; completion does not need inpu
 var waiting_choice: bool = false
 enum Media { NONE, OPENING, ENDING }
 var waiting_media := Media.NONE
+var waiting_stage := false # Set only by a host presenting a timed stage.
 var waiting_rhythm: bool = false
 var waiting_map: bool = false
 var pending_song_id: int = -1
@@ -204,6 +205,7 @@ func reset_execution(func_index: int = 0) -> void:
 	waiting_map = false
 	pending_song_id = -1
 	wait_timer_ms = 0
+	waiting_stage = false
 	active_choices = PackedStringArray()
 	novel_mode = false
 	message_visible = false
@@ -576,7 +578,7 @@ func _set_weather(value: int) -> void:
 
 
 func step() -> bool:
-	if halted or waiting_media != Media.NONE or revealing_text or waiting_click or waiting_choice or waiting_rhythm or wait_timer_ms > 0 or pc < 0 or pc + 2 > code.size():
+	if halted or waiting_stage or waiting_media != Media.NONE or revealing_text or waiting_click or waiting_choice or waiting_rhythm or wait_timer_ms > 0 or pc < 0 or pc + 2 > code.size():
 		return false
 
 	visibility_yield = false

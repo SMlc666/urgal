@@ -30,6 +30,19 @@ func _has_song_pack(game_dir: String, code: String) -> bool:
 	return not game_dir.is_empty() and FileAccess.file_exists(game_dir.path_join("Song/%s/Song.pak" % code))
 
 
+# Script selectors 1 and 3 resolve to the normal uniform blend, 2 to
+# the fast blend. They are not indices in the mask asset collection.
+func stage_fade_ticks(selector: int) -> int:
+	match selector:
+		1, 3: return 32
+		2: return 16
+	return 0
+
+
+func title_wait_page() -> WaitPage:
+	return preload("res://engines/kogado_hy/profiles/sr_wait_page.gd").new()
+
+
 func get_game_id() -> String:
 	return "symphonic_rain"
 

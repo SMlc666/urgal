@@ -3,6 +3,7 @@ extends SceneTree
 ## End-to-end launcher handoff. Without a private SR directory create tiny
 ## synthetic packs, never requiring or storing the original game's assets.
 const LAUNCHER := preload("res://scenes/urgal_main.tscn")
+const TitleFixture := preload("res://tests/kogado_hy/fixture_title_dfm.gd")
 var failures := 0
 var extra_input := 0
 
@@ -18,17 +19,28 @@ func _check(ok: bool, message: String) -> void:
 
 
 func _write_pack(path: String, entry: String, content: PackedByteArray) -> void:
+	_write_pack_entries(path, {entry: content})
+
+
+func _write_pack_entries(path: String, entries: Dictionary) -> void:
+	var data := PackedByteArray()
+	var table := PackedByteArray()
+	for entry in entries:
+		var content: PackedByteArray = entries[entry]
+		var record := String(entry).to_ascii_buffer()
+		record.resize(48)
+		record.encode_u32(24, data.size())
+		record.encode_u32(28, content.size())
+		record.encode_u32(32, content.size())
+		data.append_array(content)
+		table.append_array(record)
 	var f := FileAccess.open(path, FileAccess.WRITE)
 	f.store_string("HyPack")
 	f.store_16(3)
-	f.store_32(content.size())
-	f.store_32(1)
-	f.store_buffer(content)
-	var record := entry.to_ascii_buffer()
-	record.resize(48)
-	record.encode_u32(28, content.size())
-	record.encode_u32(32, content.size())
-	f.store_buffer(record)
+	f.store_32(data.size())
+	f.store_32(entries.size())
+	f.store_buffer(data)
+	f.store_buffer(table)
 	f.store_16(0)
 	f.close()
 
@@ -54,6 +66,54 @@ func _make_fixture(path: String) -> void:
 	data.append_array("main".to_ascii_buffer())
 	data.append_array(PackedByteArray([0, 0x0f, 0]))
 	_write_pack(path.path_join("Script.pak"), "a01", data)
+
+
+func _check_bound_title_readiness(host: UrgalLauncher, root_path: String) -> void:
+	var good := root_path.path_join("renamed")
+	var bad := root_path.path_join("broken")
+	for directory in [good, bad]:
+		_make_fixture(directory)
+		# The loader scans embedded TPF0; this file has no executable code.
+		var form := FileAccess.open(directory.path_join("FixtureLayout.exe"), FileAccess.WRITE)
+		form.store_buffer(TitleFixture.form_bytes())
+		form.close()
+	var authored := Image.create(200, 100, false, Image.FORMAT_RGBA8)
+	authored.fill(Color.CORNFLOWER_BLUE)
+	_write_pack(good.path_join("SR.pak"), "FixtureBackground", authored.save_png_to_buffer())
+	_write_pack_entries(bad.path_join("SR.pak"), {
+		"FixtureBackground": PackedByteArray([1, 2, 3]),
+		"TitleBack": authored.save_png_to_buffer(),
+	})
+	host.hy_save_root = root_path.path_join("bound-title-saves")
+	var renamed := host.boot_game_dir(good)
+	var previous := host.active_player as KogadoHyMainPlayer
+	_check(renamed.ok and previous != null and not previous.vfs.exists("SR/TitleBack") \
+		and previous.framebuffer.surface.image.get_pixel(17, 22) == Color.CORNFLOWER_BLUE,
+		"Valid bound title art must boot without a legacy TitleBack asset")
+	var rejected := host.boot_game_dir(bad)
+	_check(not rejected.ok and host.active_player == previous and previous != null and previous.engine.is_booted,
+		"Malformed bound title art may not replace a running player, even with valid legacy TitleBack")
+	host.stop_game()
+	# Exercise the actual standalone CLI entry rather than only its argument
+	# parser or a hosted instance. Both subprocesses use these synthetic packs.
+	var good_log: Array = []
+	var bad_log: Array = []
+	var good_status := _standalone_title(good, good_log)
+	var bad_status := _standalone_title(bad, bad_log)
+	_check(good_status == 0 and "".join(good_log).contains("Standalone title ready:"),
+		"Standalone rejected valid bound art without legacy TitleBack")
+	_check(bad_status == 1 and not "".join(bad_log).contains("Standalone title ready:"),
+		"Standalone accepted malformed bound art with valid legacy TitleBack")
+	for directory in [good, bad]:
+		for file in ["FixtureLayout.exe", "SR.pak", "Script.pak"]:
+			DirAccess.remove_absolute(directory.path_join(file))
+		DirAccess.remove_absolute(directory)
+
+
+func _standalone_title(directory: String, logs: Array) -> int:
+	return OS.execute(OS.get_executable_path(), ["--headless", "--audio-driver", "Dummy",
+		"--path", ProjectSettings.globalize_path("res://"), "--quit-after", "3",
+		"res://scenes/main.tscn", "--", "--game-dir=" + directory], logs, true)
 
 
 func _click(fb: UrgalFramebuffer, pos: Vector2) -> void:
@@ -148,6 +208,7 @@ func _run() -> void:
 			and host.get_node("VBox").visible, "Teardown must release the player and restore the chooser")
 	for file in ["SR.pak", "Script.pak"]:
 		DirAccess.remove_absolute(fixture.path_join(file))
+	_check_bound_title_readiness(host, fixture)
 
 	var sr := OS.get_environment("URGAL_SR_DIR")
 	if sr.is_empty():
@@ -172,6 +233,7 @@ func _run() -> void:
 					"Real boot must not inherit synthetic or previous live saves")
 				_click(p.framebuffer, Vector2(p.surface_renderer.title_rect("start").get_center()))
 				_check(p.title_modal.is_empty(), "Fresh Start must bypass SideWin")
+				_check(preload("res://tests/kogado_hy/isolated_player.gd").advance_title_entry(p), "Submitted Start completes both page transitions")
 				_check(preload("res://tests/kogado_hy/isolated_player.gd").advance_a01_intro(p), "Da Capo presents the 5 s and 3 s script waits before the letter")
 				_check(p.app_state == KogadoHyMainPlayer.AppState.AVG and p.avg_current_script == "scr0001" \
 					and p.engine.vm.dialogue_log.size() == 1 and not p.engine.vm.message_buffer.is_empty(), "Expected first Da Capo dialogue")
@@ -197,7 +259,7 @@ func _run() -> void:
 		while Time.get_ticks_msec() < deadline:
 			await process_frame
 	host.free()
-	for profile in ["fresh", "prepared", "live-0", "live-1"]:
+	for profile in ["fresh", "prepared", "bound-title-saves", "live-0", "live-1"]:
 		var profile_root := fixture.path_join(profile)
 		var game := profile_root.path_join("symphonic_rain")
 		if DirAccess.dir_exists_absolute(game):

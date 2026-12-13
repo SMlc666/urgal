@@ -25,11 +25,13 @@ func _initialize() -> void:
 	assert(player.get_child_count() == 3, "Expected exactly 3 host children (Framebuffer, Inspector, AudioMgr)")
 
 	# 1. Title -> BtnOption -> TConfigMenu live sliders, toggles, defaults & persistence
+	var wipe := preload("res://tests/kogado_hy/manual_page_wipe.gd").new()
+	player._page_wipe = wipe
 	var r_cfg := player.handle_logical_click(player.surface_renderer.title_rect("config").get_center(), MOUSE_BUTTON_LEFT)
 	assert(r_cfg == "open_config" and player.app_state == KogadoHyMainPlayer.AppState.CONFIG_MENU, "Expected CONFIG_MENU from Title BtnOption")
 	if player._page_wipe.active():
-		player._process(32.0 / 30.0) # terminal composite
-		player._process(0.0) # separate completion dispatch
+		wipe.advance(player, 32.0 / 30.0) # terminal composite
+		wipe.advance(player, 0.0) # separate completion dispatch
 	var config := player.system_ui_renderer.config_layout
 	assert(config.uses_authored_form, "Original TConfigMenu must not fall back")
 	var r_sl := player.handle_logical_click(config.rect("bgm_vol").get_center(), MOUSE_BUTTON_LEFT)

@@ -100,8 +100,7 @@ func _boot_hy(game_dir: String, det: Dictionary) -> Dictionary:
 	add_child(player)
 	player.saves.configure(String(det["game_id"]), hy_save_root)
 	var err := player.boot_game(game_dir)
-	if err == OK and (player.engine.vm == null or player.engine.vm.functions.is_empty() \
-			or player.surface_renderer.load_surface(HyOriginalLayout.TITLE_BG) == null):
+	if err == OK and not player.is_title_boot_ready():
 		err = ERR_FILE_CORRUPT
 	if err != OK:
 		player.engine.shutdown()

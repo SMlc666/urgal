@@ -10,7 +10,7 @@ enum AppState {
 	OPENING, TITLE, AVG, MUSICU,
 	SAVE_MENU, LOAD_MENU, CONFIG_MENU, BACKLOG,
 	MAP_SELECT, SONG_SELECT, ALBUM_MENU, MUSIC_MODE,
-	ENDING, MAP_EXIT, AVG_EXIT,
+	ENDING, MAP_EXIT, AVG_EXIT, TITLE_ENTRY,
 }
 
 var framebuffer: UrgalFramebuffer = null
@@ -33,10 +33,13 @@ var _actions := preload("res://engines/kogado_hy/hy_form_actions.gd").new(self)
 var _forms := preload("res://engines/kogado_hy/hy_form_input.gd").new(self, _actions)
 
 var _page_wipe := preload("res://engines/kogado_hy/hy_page_wipe.gd").new()
+var _entry := preload("res://engines/kogado_hy/hy_title_entry.gd").new()
 var app_state: int = AppState.TITLE:
 	set(value):
 		_page_wipe.cancel()
 		if app_state != value:
+			if app_state == AppState.TITLE_ENTRY:
+				_entry.clear()
 			_avg_modal_base = null
 			_presented_avg = {}
 			_forms.leave_screen(value != AppState.LOAD_MENU)
@@ -45,6 +48,7 @@ var app_state: int = AppState.TITLE:
 			if app_state == AppState.MUSICU:
 				_performance.retire()
 		app_state = value
+var _title_presented := false
 var title_modal: String = "": # "", "side", "exit"
 	set(value):
 		if value != title_modal:
@@ -96,8 +100,9 @@ var avg_menu_open: bool = false:
 			_avg_modal_base = null
 		avg_menu_open = value
 var avg_rain_time: float = 0.0
-var avg_transition_duration: float = 0.35
-var avg_transition_elapsed: float = 0.35
+const LEGACY_WIPE_DURATION := 0.35
+var avg_transition_duration: float = LEGACY_WIPE_DURATION
+var avg_transition_elapsed: float = LEGACY_WIPE_DURATION
 var _last_committed_stage_state: Dictionary = {"bg_id": -2, "chars": [-1, -1, -1]}
 
 # Musicu real-time rhythm state (Slice B)
@@ -203,9 +208,11 @@ func _ready() -> void:
 
 func boot_game(sr_dir: String) -> Error:
 	_ensure_initialized()
+	_title_presented = false
 	var err := engine.boot(sr_dir)
 	if err != OK:
 		return err
+	surface_renderer.blend_codec = engine.codec
 	surface_renderer.set_title_form(engine.get_dfm_form("TTitleMenu"))
 	var subwin := engine.get_dfm_form("TSubWinUnit")
 	surface_renderer.set_subwin_form(subwin)
@@ -223,6 +230,13 @@ func boot_game(sr_dir: String) -> Error:
 	_connect_vm_signals()
 	enter_title()
 	return OK
+
+
+func is_title_boot_ready() -> bool:
+	# Host readiness comes from the actual shared title presentation, not a
+	# second art decode or a filename tied to the legacy fallback form.
+	return app_state == AppState.TITLE and _title_presented and engine.is_booted \
+		and engine.vm != null and not engine.vm.functions.is_empty() and not engine.vm.code.is_empty()
 
 
 func apply_config() -> void:
@@ -412,7 +426,15 @@ func enter_title() -> void:
 	avg_menu_open = false
 	_cancel_music_request()
 	audio_mgr.stop_all()
-	surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
+	_title_presented = surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
+
+
+# Only UI submissions own a presentation. Programmatic starts and restored
+# scenes keep the synchronous API and do not replay the title.
+func submit_title_side(side_id: String) -> bool:
+	if app_state != AppState.TITLE:
+		return false
+	return _entry.submit(self, side_id)
 
 
 func start_side(side_id: String) -> bool:
@@ -441,11 +463,16 @@ func _start_scene(scene_or_script: String, recovered_history: PackedStringArray,
 	if loaded.is_empty():
 		push_error("[HyPlayer] Failed to resolve/load scene '%s'" % target)
 		return false
+	return _activate_scene(String(loaded.get("script_file", target)), recovered_history, session_history)
+
+
+func _activate_scene(script_file: String, recovered_history := PackedStringArray(),
+		session_history := PackedStringArray()) -> bool:
 	engine.vm.native_history = recovered_history
 	engine.vm.session_history = session_history
 	audio_mgr.play_rain_pair(engine.vm.rain_audio_id) # reset_execution cleared the previous scene
 	_apply_vm_channel_gains()
-	avg_current_script = String(loaded.get("script_file", target))
+	avg_current_script = script_file
 	_place_tick_fraction = 0.0
 	avg_place_tick = -1
 	app_state = AppState.AVG
@@ -504,6 +531,7 @@ func open_load_menu(from_state: int = AppState.TITLE) -> void:
 
 
 func open_config_menu(from_state: int = AppState.TITLE) -> void:
+	var action_usec := _page_wipe.now_usec()
 	if from_state == AppState.MAP_SELECT and (app_state != AppState.MAP_SELECT
 			or avg_menu_open or not _owns_map_menu_wait(engine.vm)):
 		return
@@ -518,7 +546,8 @@ func open_config_menu(from_state: int = AppState.TITLE) -> void:
 	app_state = AppState.CONFIG_MENU
 	if from_title and surface_renderer.paint_title_base(title_hovered):
 		var mask := surface_renderer.load_surface(HyOriginalLayout.get_fade_mask_path(11))
-		if _page_wipe.begin(framebuffer, mask, system_ui_renderer.render_config.bind(config_state, cfg_hovered_id, false)):
+		if _page_wipe.begin(framebuffer, mask,
+				system_ui_renderer.render_config.bind(config_state, cfg_hovered_id, false), action_usec):
 			framebuffer.present() # released title, never the completed destination
 			return
 	_render_current_state()
@@ -657,6 +686,7 @@ func _on_music_track_finished(request: int, generation: int) -> void:
 
 
 func close_system_screen() -> void:
+	var action_usec := _page_wipe.now_usec()
 	_finish_map_slot_picker()
 	_map_save_dialog_owner_id = 0
 	if app_state == AppState.CONFIG_MENU:
@@ -668,7 +698,7 @@ func close_system_screen() -> void:
 	app_state = sys_return_state
 	avg_dirty = true
 	if to_title and _page_wipe.begin(framebuffer, surface_renderer.load_surface(HyOriginalLayout.get_fade_mask_path(11)),
-			surface_renderer.paint_title_base.bind(title_hovered, title_pressed)):
+			surface_renderer.paint_title_base.bind(title_hovered, title_pressed), action_usec):
 		return
 	_render_current_state()
 
@@ -748,7 +778,7 @@ func finish_musicu_session(aborted: bool = false) -> Dictionary:
 
 
 static func _runnable(vm: SR01ScriptVM) -> bool:
-	return vm != null and not vm.halted and vm.waiting_media == SR01ScriptVM.Media.NONE and vm.pc >= 0 and vm.pc + 2 <= vm.code.size() \
+	return vm != null and not vm.halted and not vm.waiting_stage and vm.waiting_media == SR01ScriptVM.Media.NONE and vm.pc >= 0 and vm.pc + 2 <= vm.code.size() \
 		and not vm.waiting_click and not vm.waiting_choice and not vm.waiting_rhythm \
 		and not vm.waiting_map and not vm.revealing_text and not vm.visibility_yield and vm.wait_timer_ms == 0
 
@@ -790,6 +820,9 @@ func _reveal_cps() -> float:
 func _process(delta: float) -> void:
 	if _page_wipe.active():
 		_page_wipe.tick(framebuffer, engine.codec, delta)
+		return
+	if app_state == AppState.TITLE_ENTRY:
+		_entry.tick(self, delta)
 		return
 	if _menu_owns_input():
 		_actions.tick_menu_win(delta)
@@ -876,7 +909,11 @@ func _process(delta: float) -> void:
 
 	if surface_renderer.is_transition_active():
 		avg_transition_elapsed += delta
-		surface_renderer.set_transition_progress(avg_transition_elapsed / maxf(0.05, avg_transition_duration))
+		if engine.vm.waiting_stage:
+			var ticks := floori(avg_transition_elapsed * 30.0 + 0.000001)
+			surface_renderer.set_transition_progress(1.0 if skipping else ticks / (30.0 * avg_transition_duration))
+		else:
+			surface_renderer.set_transition_progress(avg_transition_elapsed / avg_transition_duration)
 		avg_dirty = true
 
 	if engine.vm.rain_active or _last_committed_stage_state.get("perspective_rain", false):
@@ -902,7 +939,13 @@ func _process(delta: float) -> void:
 	# Do not also spend the preceding frame's delta on newly revealed text,
 	# a new timer, an AUTO click, or a different scene.
 	var resume := engine.vm.visibility_yield
-	if engine.vm.wait_timer_ms > 0:
+	if engine.vm.waiting_stage:
+		if surface_renderer.is_transition_active():
+			_render_current_state()
+			return
+		engine.vm.waiting_stage = false
+		resume = true
+	elif engine.vm.wait_timer_ms > 0:
 		_wait_fraction_ms += delta * 1000.0
 		var whole_ms := floori(_wait_fraction_ms + 0.000001)
 		_wait_fraction_ms -= whole_ms
@@ -1099,7 +1142,9 @@ func _paint_modal_backdrop() -> void:
 func _render_current_state() -> void:
 	if _page_wipe.active():
 		return
-	if app_state == AppState.TITLE:
+	if app_state == AppState.TITLE_ENTRY:
+		_entry.paint(self)
+	elif app_state == AppState.TITLE:
 		surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
 	elif app_state == AppState.AVG_EXIT:
 		if not _actions.game_exit_sent:
@@ -1181,11 +1226,21 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 		var next_chars: Array = args[1]
 		var trans := int(args[2])
 		var variant := HySurfaceRenderer.stage_variant(next_bg, engine.vm.time_hour, engine.vm.place_id)
-		if trans >= 0 and (int(_last_committed_stage_state.get("bg_id", -2)) != next_bg
+		var fade_ticks := engine.profile.stage_fade_ticks(trans) if engine.profile != null else 0
+		if fade_ticks > 0 and not _skip_unprotected():
+			# Hold dispatch at the stage commit, before the next script operand.
+			surface_renderer.snapshot_stage_for_transition(_last_committed_stage_state, trans, true)
+			avg_transition_duration = fade_ticks / 30.0
+			avg_transition_elapsed = 0.0
+			engine.vm.waiting_stage = true
+		elif fade_ticks > 0:
+			surface_renderer.set_transition_progress(1.0)
+		elif trans >= 0 and (int(_last_committed_stage_state.get("bg_id", -2)) != next_bg
 				or _last_committed_stage_state.get("stage_asset", next_bg) != variant.stage_asset
 				or _last_committed_stage_state.get("chars", []) != next_chars):
 			surface_renderer.snapshot_stage_for_transition(_last_committed_stage_state, trans)
 			avg_transition_elapsed = 0.0
+			avg_transition_duration = LEGACY_WIPE_DURATION
 		_last_committed_stage_state = {"bg_id": next_bg, "chars": next_chars.duplicate()}
 		_last_committed_stage_state.merge(variant)
 		# 429F95..429FB6: only the 128 resolved CG slots affect SRSys.
@@ -1352,7 +1407,7 @@ func _can_checkpoint_map(vm: SR01ScriptVM) -> bool:
 
 func save_slot(slot_idx: int) -> Error:
 	var vm := engine.vm
-	if vm == null or vm.halted or vm.waiting_media != SR01ScriptVM.Media.NONE or vm.waiting_rhythm or vm.call_stack.size() != vm.call_frames.size():
+	if vm == null or vm.halted or vm.waiting_stage or vm.waiting_media != SR01ScriptVM.Media.NONE or vm.waiting_rhythm or vm.call_stack.size() != vm.call_frames.size():
 		return ERR_UNAVAILABLE
 	if slot_idx < 0 or slot_idx >= HyOriginalLayout.SAVE_TOTAL_SLOTS or (vm.waiting_map and not _can_checkpoint_map(vm)):
 		return ERR_UNAVAILABLE

@@ -15,6 +15,12 @@ var _rule := PackedByteArray()
 var _size := Vector2i.ZERO
 var _elapsed := 0.0
 var _last_step := 0
+var _action_usec := -1
+var _last_dispatch_usec := -1
+
+
+func now_usec() -> int:
+	return Time.get_ticks_usec()
 
 
 func active() -> bool:
@@ -22,13 +28,17 @@ func active() -> bool:
 
 
 func cancel() -> void:
+	_action_usec = -1
+	_last_dispatch_usec = -1
 	_source = PackedByteArray()
 	_target = PackedByteArray()
 	_rule = PackedByteArray()
 
 
-func begin(fb: UrgalFramebuffer, mask: UrgalSurface, draw_offscreen: Callable) -> bool:
+func begin(fb: UrgalFramebuffer, mask: UrgalSurface, draw_offscreen: Callable,
+		action_usec: int = -1) -> bool:
 	cancel()
+	var origin := now_usec() if action_usec < 0 else action_usec
 	if mask == null or not mask.is_valid() or mask.image.get_size() != fb.logical_size or mask.image.has_mipmaps():
 		return false
 	var original := fb.surface
@@ -38,6 +48,7 @@ func begin(fb: UrgalFramebuffer, mask: UrgalSurface, draw_offscreen: Callable) -
 	fb.surface = original
 	if not drawn:
 		return false
+	_action_usec = origin
 	_size = fb.logical_size
 	_source = original.image.get_data()
 	_target = page.image.get_data()
@@ -58,7 +69,17 @@ func tick(fb: UrgalFramebuffer, codec: Object, delta: float) -> void:
 	if _last_step == 255:
 		cancel()
 		return
-	_elapsed += maxf(delta, 0.0)
+	# The first process delta can include time before the input that started
+	# this wipe. Keep synchronous page preparation, but never add wall time
+	# to the engine's delta. Later dispatches retain the engine's clock.
+	var stamp := now_usec()
+	var advance := maxf(delta, 0.0)
+	if _last_dispatch_usec < 0:
+		advance = minf(advance, maxi(0, stamp - _action_usec) / 1000000.0)
+	elif stamp <= _last_dispatch_usec:
+		advance = 0.0 # no duplicate time; still retry a previously missing surface
+	_last_dispatch_usec = maxi(_last_dispatch_usec, stamp)
+	_elapsed += advance
 	var ticks := floori(_elapsed * TICK_HZ + 0.000001)
 	var step := mini(255, ticks * 8)
 	if step == _last_step:
