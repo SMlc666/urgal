@@ -2,7 +2,7 @@ extends SceneTree
 
 ## Slice B: SR01 gameplay and TMusicUnit bindings (not native pixel equivalence).
 ## Verifies Title BtnFreePlay -> TSongSelectMenu -> BtnPlay -> SR01 235-note deterministic judgment,
-## exact 69,401 score, 0..59 groove gauge & Angel Lights, lyric sync, 640x480 pixel rendering,
+## exact 68,441 score, 0..59 groove gauge & Angel Lights, lyric sync, 640x480 pixel rendering,
 ## overdue MISS, and 0x7C AVG -> Musicu -> AVG result handback with ZERO fake Godot Control game UI.
 
 func _initialize() -> void:
@@ -56,7 +56,7 @@ func _run() -> void:
 	assert(player.framebuffer.surface.get_width() == 640 and player.framebuffer.surface.get_height() == 480, "Expected 640x480 framebuffer")
 	print("[PASS] Title BtnFreePlay -> SongSelect -> MUSICU SR01 ('%s', 235 notes, 17 lyrics, %d keysounds)" % [player.engine.musicu.song_title, player.musicu_keysounds_loaded])
 
-	if not _check_staff(player):
+	if not _check_lights(player, [5, 6, 2, 3, 4], [10, 1, 2, 3, 4, 5, 6, 7, 8, 9]) or not _check_staff(player):
 		quit(1)
 		return
 
@@ -74,12 +74,15 @@ func _run() -> void:
 		assert(bool(res.get("matched", false)), "Note %d key '%s' failed to match" % [i, String(n["key"])])
 		assert(int(res.get("judgment", -1)) == HyMusicuController.Judgment.GREAT, "Note %d expected GREAT" % i)
 
-		if i == 28 or i == 29:
-			assert(res.gauge == 59 and res.points == (215 if i == 28 else 311), "SR01 bonus begins after filling gauge")
+		if i == 0 and not _check_lights(player, [5, 6, 2, 3, 4], [10, 11, 2, 3, 4, 5, 6, 7, 8, 9]):
+			quit(1)
+			return
+		if i == 38 or i == 39:
+			assert(res.gauge == 59 and res.points == (215 if i == 38 else 311), "SR01 bonus begins after filling gauge")
 
 	assert(lyric_checked, "Never reached 19.0s lyric check")
 	var summary := player.engine.musicu.get_summary()
-	assert(int(summary["score"]) == 69401, "Expected exact SR01 score 69401, got: " + str(summary["score"]))
+	assert(int(summary["score"]) == 68441, "Expected exact SR01 score 68441, got: " + str(summary["score"]))
 	assert(int(summary["gauge"]) == 59, "Expected gauge 59, got: " + str(summary["gauge"]))
 	assert(bool(summary["angel_lights"]) == true, "Expected angel_lights true")
 	assert(int(summary["max_combo"]) == 235, "Expected max_combo 235, got: " + str(summary["max_combo"]))
@@ -116,12 +119,16 @@ func _run() -> void:
 	assert(player.musicu_keysounds_loaded == 124, "Expected all SR01 samples in the story bank")
 	for n in player.engine.musicu.notes:
 		assert(player.audio_mgr.get_keysound_stream(n.keysound) != null, "Missing story keysound")
-	for i in range(15):
+	assert(player.engine.musicu.gauge == 20, "Story resets the Free Play gauge")
+	for i in range(20):
 		var n: Dictionary = player.engine.musicu.notes[i]
 		player.engine.musicu.set_clock_pcm(int(n["pcm_pos"]))
 		player.handle_musicu_key(String(n["key"]))
+		if i == 18:
+			var below := player.engine.musicu.get_summary()
+			assert(below.gauge == 39 and not below.passed and not below.angel_lights, "19 GREATs are below threshold")
 	var hb := player.finish_musicu_session(false)
-	assert(bool(hb["passed"]) == true, "Expected pass in AVG handback")
+	assert(hb.gauge == 40 and hb.passed and hb.angel_lights, "20 GREATs pass exactly at threshold")
 	assert(vm.flags[0] == 17, "Music result does not write a VM flag")
 	assert(vm.ret_reg == int(hb["gauge"]), "SR01 0x2A stores the authored final gauge")
 	assert(not player.engine.vm.waiting_rhythm, "Expected waiting_rhythm cleared")
@@ -132,6 +139,27 @@ func _run() -> void:
 	player.free()
 	await create_timer(0.6).timeout # Drain queued mixer releases.
 	quit(0)
+
+
+# Compare each actual framebuffer crop against its own private atlas tile.
+func _check_lights(player: KogadoHyMainPlayer, large: Array, small: Array) -> bool:
+	var renderer := player.musicu_renderer
+	if not renderer.render_musicu_frame(player.engine.musicu):
+		return false
+	for prefix in ["PopBig", "PopSmall"]:
+		var atlas := player.surface_renderer.load_surface("SR/SongPopLarge" if prefix == "PopBig" else "SR/SongPopSmall")
+		if atlas == null or not atlas.is_valid():
+			push_error("Missing " + prefix + " atlas")
+			return false
+		var frames := large if prefix == "PopBig" else small
+		for i in range(frames.size()):
+			var id := "%s%02d" % [prefix, i]
+			var rect := renderer.tree.rect(id)
+			var tile := Rect2i(0, frames[i] * rect.size.y, rect.size.x, rect.size.y)
+			if not rect.has_area() or atlas.image.get_size() != rect.size * Vector2i(1, 20) or player.framebuffer.surface.image.get_region(rect).get_data() != atlas.image.get_region(tile).get_data():
+				push_error("Unexpected " + id + " tile at gauge " + str(player.engine.musicu.gauge))
+				return false
+	return true
 
 
 # Private A03 oracle: fixed SR01 chart slice, not values from the renderer.

@@ -54,7 +54,7 @@ func _run() -> void:
 				return
 			var result := e.musicu.simulate_perfect_autoplay()
 			var gauge := int(result.get("gauge", -1))
-			if gauge != 59 or int(result.get("score", -1)) != 75621:
+			if gauge != 59 or int(result.get("score", -1)) != 74661:
 				_fail("The SR17 chart result changed")
 				return
 			var before := vm.stack.duplicate()
@@ -66,7 +66,7 @@ func _run() -> void:
 			if vm.waiting_rhythm or vm.stack != before or vm.ret_reg != old_ret or vm.flags != old_flags:
 				_fail("The measured gauge did not enter the scenario exactly once")
 				return
-			print("[PASS] a01 → a02 → SR17: 486 dialogue events, autoplay 75,621, gauge 59 returned once")
+			print("[PASS] a01 → a02 → SR17: 486 dialogue events, autoplay 74,661, gauge 59 returned once")
 			quit(0)
 			return
 		if vm.waiting_choice:

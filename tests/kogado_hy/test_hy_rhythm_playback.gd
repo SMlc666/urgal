@@ -227,13 +227,14 @@ func _run() -> void:
 			mixer.complete(3)
 	check(mixer.jobs.size() == 4 and mc.is_playing and vm.waiting_rhythm and vm.stack == [17],
 		"retry invalid chart, retry failed audio, no manufactured score or second VM dispatch")
+	check(mc.gauge == 20 and mc.score == 0, "story retry starts a fresh gauge")
 	mixer.played.clear()
 	p.config_state.timing_mode = 1
 	p._process(1.1)
-	check(mixer.played == ["key1", "key2"] and mc.gauge == 32 and mc.score == 0,
+	check(mixer.played == ["key1", "key2"] and mc.gauge == 22 and mc.score == 0,
 		"ADV auto plays every crossed sound exactly once and increments only gauge")
 	p._process(0.01)
-	check(mixer.played.size() == 2 and mc.gauge == 32, "no repeated automatic notes")
+	check(mixer.played.size() == 2 and mc.gauge == 22, "no repeated automatic notes")
 	key(KEY_ESCAPE)
 	check(p.app_state == S.AVG and vm.stack == [17, 0] and not vm.waiting_rhythm, "explicit abort once after successful retry")
 	check(vm.pc == 10 and vm.wait_timer_ms == 1000, "keep authored wait after retry and abort")
@@ -262,6 +263,7 @@ func _run() -> void:
 		mixer.played.clear()
 		key(KEY_ENTER)
 		mixer.complete(mixer.jobs.size() - 1)
+		check(mc.gauge == 20 and mc.score == 0, "Free Play starts at 20 for rank %d" % rank)
 		if rank == 2:
 			check(mc.notes[0].key == "e" and mc.notes[1].key == "q", "Hard retains multi-row chart")
 			key(KEY_D)
@@ -274,12 +276,12 @@ func _run() -> void:
 			key(KEY_A)
 			check(mc.score == 35 and not mc.notes[1].judged, "Easy cannot manually consume outside D/F/J/K")
 			p._process(0.2)
-			check(mc.gauge == 32 and mc.score == 35 and mixer.played == ["key1", "key2"], "Easy auto only outside central four")
+			check(mc.gauge == 22 and mc.score == 35 and mixer.played == ["key1", "key2"], "Easy auto only outside central four")
 		else:
 			key(KEY_D)
-			check(mc.score == 0 and mc.gauge == 31 and mixer.played == ["key1"], "Free auto does not double-score a coincident press")
+			check(mc.score == 0 and mc.gauge == 21 and mixer.played == ["key1"], "Free auto does not double-score a coincident press")
 			p._process(1.2)
-			check(mc.gauge == 32 and mc.score == 0 and mixer.played == ["key1", "key2"], "Free auto across frame gap")
+			check(mc.gauge == 22 and mc.score == 0 and mixer.played == ["key1", "key2"], "Free auto across frame gap")
 		key(KEY_ESCAPE)
 	_test_wave(p, mixer, mc)
 	DirAccess.remove_absolute(song.path_join("song.adp"))
