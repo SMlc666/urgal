@@ -152,7 +152,7 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 			var film := UrgalSurface.new(area.size.x, area.size.y, Color(0.0, 0.0, 0.05, 0.55))
 			dst.blit_alpha(film, Rect2i(Vector2i.ZERO, area.size), area.position, 140)
 	elif tree.visible("MesWin"):
-		tree.set_state("MesBack", {"alpha": clampi(int(state.get("mes_alpha", 215)), 40, 255)})
+		tree.set_state("MesBack", {"alpha": clampi(int(state.get("mes_alpha", 191)), 0, 255)})
 		_paint("MesBack", dst)
 		_paint("MesFrame", dst)
 		tree.set_state("MesRain", {"blit": dst.image.blit_rect})

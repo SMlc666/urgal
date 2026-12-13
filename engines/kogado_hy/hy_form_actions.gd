@@ -37,18 +37,35 @@ func title(hit: String) -> String:
 	return hit
 
 
+# Match MenuWin's live phase restrictions for all input devices. Recheck
+# after its closing animation, not only when the menu first captured input.
+func avg_command(action: String) -> bool:
+	if player.app_state != AppState.AVG or action not in ["auto", "skip", "backlog"]:
+		return false
+	var tag := HySystemUiRenderer.MenuWin.ACTIONS.find(action)
+	if (_menu_win_runtime_disabled() & (1 << tag)) != 0:
+		return false
+	match action:
+		"backlog":
+			player.surface_renderer.cancel_avg_press()
+			player.open_backlog()
+			return true
+		"auto":
+			player.avg_auto_mode = not player.avg_auto_mode
+		"skip":
+			player.avg_skip_mode = not player.avg_skip_mode
+	player._render_current_state()
+	return true
+
+
 func avg(hit: Dictionary) -> String:
 	match String(hit.get("type", "")):
 		"button":
 			var bid := String(hit.get("id", ""))
 			if bid == "hide":
 				player.avg_mes_visible = false
-			elif bid == "auto":
-				player.avg_auto_mode = not player.avg_auto_mode
-				if player.avg_auto_mode: player.avg_skip_mode = false
-			elif bid == "skip":
-				player.avg_skip_mode = not player.avg_skip_mode
-				if player.avg_skip_mode: player.avg_auto_mode = false
+			elif bid in ["auto", "skip"]:
+				return "btn_" + bid if avg_command(bid) else ""
 			player.avg_dirty = true
 			player._render_current_state()
 			return "btn_" + bid
@@ -398,16 +415,10 @@ func _execute_menu_win_action(action_id: String) -> String:
 		"hide":
 			player.avg_mes_visible = false
 			player._render_current_state()
-		"skip":
-			player.avg_skip_mode = not player.avg_skip_mode
-			if player.avg_skip_mode: player.avg_auto_mode = false
-			player._render_current_state()
-		"auto":
-			player.avg_auto_mode = not player.avg_auto_mode
-			if player.avg_auto_mode: player.avg_skip_mode = false
-			player._render_current_state()
-		"backlog":
-			player.open_backlog()
+		"auto", "skip", "backlog":
+			if not avg_command(action_id):
+				player._render_current_state()
+				return ""
 		"save":
 			player.open_save_menu(player.app_state)
 		"load":

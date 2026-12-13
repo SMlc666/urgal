@@ -659,8 +659,7 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 
 	elif player.app_state == AppState.AVG:
 		if button == MOUSE_BUTTON_WHEEL_UP:
-			player.open_backlog()
-			return "open_backlog"
+			return "open_backlog" if commands.avg_command("backlog") else ""
 		if button == MOUSE_BUTTON_RIGHT:
 			commands.open_menu_win()
 			return "menu_open"
@@ -825,17 +824,15 @@ func _handle_key(keycode: int) -> void:
 					player.avg_selected_choice = player.engine.vm.next_choice(player.avg_selected_choice, -1)
 					player._render_current_state()
 				else:
-					player.open_backlog()
+					commands.avg_command("backlog")
 			KEY_DOWN:
 				if player.engine.vm.waiting_choice and player.engine.vm.active_choices.size() > 0:
 					player.avg_selected_choice = player.engine.vm.next_choice(player.avg_selected_choice, 1)
 					player._render_current_state()
 			KEY_A:
-				player.avg_auto_mode = not player.avg_auto_mode
-				player._render_current_state()
+				commands.avg_command("auto")
 			KEY_CTRL:
-				player.avg_skip_mode = not player.avg_skip_mode
-				player._render_current_state()
+				commands.avg_command("skip")
 			KEY_H:
 				player.avg_mes_visible = not player.avg_mes_visible
 				player._render_current_state()
