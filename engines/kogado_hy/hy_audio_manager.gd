@@ -80,7 +80,10 @@ var _stream_cache: Dictionary = {} # key -> AudioStreamWAV
 var _stream_cache_order: Array[String] = []
 var _async_thread: Thread = null
 var _async_generation: int = 0
-var _vm_bgm := false
+var _vm_bgm := false # Native gain/ramp slot, shared by script and authored title loop.
+var _title_bgm_path := ""
+var _title_bgm_generation := -1
+var _bgm_master := 100
 var _bgm_gain := 100
 var _bgm_target := 100
 var _bgm_ticks := 0.0
@@ -377,10 +380,56 @@ func _decode_ms_adpcm_stereo(data: PackedByteArray, block_align: int, coef1: Pac
 
 func set_bgm_gain(master: int, pct: int) -> void:
 	# 4173A4 updates only the target. Non-script playback retains its linear mix.
+	_bgm_master = clampi(master, 0, 100)
 	_bgm_target = clampi(int(master * pct / 100), 0, 100)
 	_ordinary_bgm_linear = clampf(float(master * pct) / 10000.0, 0.0, 1.0)
 	if not _vm_bgm and bgm_player != null:
 		bgm_player.volume_linear = _ordinary_bgm_linear
+
+
+func owns_title_bgm() -> bool:
+	return not _title_bgm_path.is_empty() and _title_bgm_generation == _async_generation
+
+
+func play_title_bgm(path: String) -> void:
+	if path.is_empty() or (owns_title_bgm() and path == _title_bgm_path):
+		return
+	stop_title_bgm(true)
+	if not FileAccess.file_exists(path):
+		return
+	_title_bgm_path = path
+	# Both cache hit and worker requests advance the same generation once.
+	# Mark ownership before calling because cache hits complete synchronously.
+	_title_bgm_generation = _async_generation + 1
+	if not play_bgm_file_async(path, true, _title_bgm_ready, true):
+		_title_bgm_path = ""
+
+
+func _title_bgm_ready(wav: AudioStreamWAV) -> void:
+	if wav == null:
+		_title_bgm_path = ""
+
+
+func stop_title_bgm(fade: bool) -> void:
+	if not owns_title_bgm():
+		return
+	_title_bgm_path = ""
+	_title_bgm_generation = -1
+	stop_vm_bgm(fade)
+
+
+func retire_bgm_for_title() -> void:
+	if owns_title_bgm():
+		return # Album / song list retain the current stream and decode generation.
+	if _vm_bgm:
+		stop_vm_bgm(true) # A script loop is the outgoing native slot.
+	elif _fading_gain == 0 or bgm_player.playing:
+		stop_bgm() # Ordinary media/transport or a pending non-title request.
+	else:
+		_async_generation += 1 # Invalidate pending transport, leave the visual-transition tail.
+
+func _native_bgm_target() -> int:
+	return _bgm_master if owns_title_bgm() else _bgm_target
 
 
 func _begin_bgm_gain(vm_owned: bool) -> void:
@@ -389,7 +438,7 @@ func _begin_bgm_gain(vm_owned: bool) -> void:
 	if _fading_gain == 0:
 		_bgm_ticks = 0.0
 	if vm_owned:
-		_bgm_gain = _bgm_target # 417670: new streams start at target, no fade-in.
+		_bgm_gain = _native_bgm_target() # 417670: new streams start at target, no fade-in.
 		bgm_player.volume_db = _native_gain_db(_bgm_gain)
 	else:
 		# A performance may have overridden the same physical player.
@@ -431,7 +480,7 @@ func stop_vm_bgm(fade: bool) -> void:
 func play_vm_bgm(path: String, loop: bool, fade: bool) -> bool:
 	# 417670: SR resolves track n to TrackNN.bgm. Repeating the same
 	# track and loop flag leaves playback and any existing tail untouched.
-	if _vm_bgm and path == last_bgm_path and bgm_player.stream is AudioStreamWAV:
+	if _vm_bgm and not owns_title_bgm() and path == last_bgm_path and bgm_player.stream is AudioStreamWAV:
 		if (bgm_player.stream.loop_mode == AudioStreamWAV.LOOP_FORWARD) == loop:
 			return true
 	stop_vm_bgm(fade)
@@ -721,8 +770,9 @@ func _process(delta: float) -> void:
 		_bgm_ticks += delta * 30.0
 		var elapsed := int(_bgm_ticks)
 		_bgm_ticks -= elapsed
-		if _vm_bgm and elapsed > 0 and _bgm_gain != _bgm_target:
-			_bgm_gain = int(move_toward(_bgm_gain, _bgm_target, elapsed * 2))
+		var target := _native_bgm_target()
+		if _vm_bgm and elapsed > 0 and _bgm_gain != target:
+			_bgm_gain = int(move_toward(_bgm_gain, target, elapsed * 2))
 			bgm_player.volume_db = _native_gain_db(_bgm_gain)
 		# 41B7C7..41B85F: one independent outgoing channel, never a fade-in.
 		if _fading_gain > 0:
@@ -822,10 +872,11 @@ func _rain_pair_stream(left: PackedByteArray, right: PackedByteArray) -> AudioSt
 	return wav
 
 
-func stop_all() -> void:
+func stop_all(keep_bgm: bool = false) -> void:
 	# VM/media cleanup at screen handoffs must not truncate the UI cue that
 	# submitted the handoff. configure() releases the separately owned slot.
-	stop_bgm()
+	if not keep_bgm:
+		stop_bgm()
 	stop_se()
 	stop_voice()
 	stop_env()

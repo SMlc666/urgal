@@ -209,6 +209,11 @@ func resolve_se_vfs_paths(se_id: int) -> PackedStringArray:
 	])
 
 
+func title_bgm_path(game_dir: String) -> String:
+	# 41FE84..41FE8F: track 14, loop=true, fade previous=true.
+	return resolve_bgm_file_path(game_dir, 14)
+
+
 func resolve_bgm_file_path(game_dir: String, bgm_id: int) -> String:
 	return game_dir.rstrip("/") + ("/BGM/Track%02d.bgm" % bgm_id)
 

@@ -42,6 +42,7 @@ func title(hit: String) -> String:
 			# 4433A4 posts event 10; 41FC88 ends the game loop.
 			# The host owns teardown, including return to the launcher.
 			title_exit_sent = true
+			player.audio_mgr.stop_title_bgm(false) # 41FC8D..41FC91
 			player.exit_requested.emit()
 			return "exit_confirm"
 	return hit
