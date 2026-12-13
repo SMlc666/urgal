@@ -19,6 +19,14 @@ static func attach(root: Window, player: KogadoHyMainPlayer) -> bool:
 static func advance_a01_intro(player: KogadoHyMainPlayer) -> bool:
 	var vm := player.engine.vm
 	for barrier in [[0x40, 2360, 5000], [0x56, 1585, 3000]]:
+		# Fade and timer are separate controller phases. The PUSH and
+		# WAIT must remain unexecuted until the last uniform-blend tick.
+		if vm.pc != barrier[0] - 8 or vm.active_bg != barrier[1] or vm.wait_timer_ms != 0 or not vm.waiting_stage:
+			return false
+		player._process(31.0 / 30.0)
+		if vm.pc != barrier[0] - 8 or vm.wait_timer_ms != 0 or not vm.waiting_stage:
+			return false
+		player._process(1.0 / 30.0)
 		if vm.script_id != 1 or vm.pc != barrier[0] or vm.active_bg != barrier[1] \
 				or vm.wait_timer_ms != barrier[2] or not vm.dialogue_log.is_empty() or vm.novel_mode:
 			return false

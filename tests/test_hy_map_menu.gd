@@ -93,6 +93,7 @@ func _case(live: bool) -> void:
 		return
 	if live:
 		if not p.engine.load_scene("a01").is_empty():
+			p.app_state = p.AppState.AVG
 			_drive(p, false)
 	else:
 		p.engine.vm.load_script(p.vfs.read_bytes("Script/scr0001"))
@@ -455,6 +456,9 @@ func _drive(p: KogadoHyMainPlayer, after_load: bool) -> void:
 		if not next_scene.is_empty():
 			if p.engine.load_scene(next_scene.pop_front()).is_empty():
 				break
+		if vm.waiting_stage:
+			p._process(p.avg_transition_duration)
+			continue
 		if vm.waiting_media != SR01ScriptVM.Media.NONE:
 			if after_load or skipped_movie or not Isolation.skip_a01_movie(p):
 				check(false, "unexpected movie or failed a01 skip")

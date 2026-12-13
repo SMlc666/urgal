@@ -46,14 +46,7 @@ func advance(delta: float) -> bool:
 
 
 func _blend(weight: int) -> PackedByteArray:
-	var src := background.get_data()
-	var dst := _target.get_data()
-	if _codec != null and _codec.has_method("crossfade_rgba"):
-		return _codec.call("crossfade_rgba", src, dst, weight)
-	# Older extensions and extension-free fixtures use the same integer rule.
-	for i in src.size():
-		src[i] = (src[i] * (128 - weight) + dst[i] * weight) >> 7
-	return src
+	return HySurfaceRenderer.crossfade(background.get_data(), _target.get_data(), weight, _codec)
 
 
 func paint(dst: UrgalSurface) -> bool:

@@ -132,6 +132,8 @@ func _run() -> void:
 	# The character-bank probe below needs its own unmasked synthetic stage.
 	sr._surface_cache.erase("SR/StageMaskT")
 	sr._surface_cache.erase("SR/StageMaskB")
+	sr._surface_cache.erase(HyOriginalLayout.get_fade_mask_path(3))
+	sr.clear()
 	var rain := HyRainEffect.new()
 	rain.x.fill(0)
 	rain.y.fill(0)
@@ -199,6 +201,14 @@ func _stage_masks(sr: HySurfaceRenderer, dst: UrgalSurface) -> void:
 	check(dst.image.get_pixel(0, 0) != Color.RED and dst.image.get_pixel(0, 479) != Color.BLUE,
 		"CG must not inherit stage masks")
 	check(sr._prev_stage_surface.image.get_pixel(0, 0) == Color.RED, "transition source retains its own masks")
+	# A uniform half fade must use the same coefficient across the frame
+	# even with a mask available for the numeric selector.
+	sr._surface_cache[HyOriginalLayout.get_fade_mask_path(3)] = UrgalSurface.new(640, 480, Color.BLACK)
+	sr.snapshot_stage_for_transition({"bg_id": -2}, 3, true)
+	sr.set_transition_progress(0.5)
+	sr.render_avg_frame({"bg_id": -3, "mes_visible": false})
+	for point in [Vector2i(8, 8), Vector2i(320, 240), Vector2i(615, 458)]:
+		check(sr.framebuffer.surface.image.get_pixelv(point) == Color8(127, 127, 127), "uniform stage midpoint")
 	sr.set_transition_progress(1.0)
 
 

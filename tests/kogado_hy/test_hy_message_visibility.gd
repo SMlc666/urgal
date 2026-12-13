@@ -72,6 +72,8 @@ func _real(dir: String) -> void:
 		p._process(0.016)
 		check(vm.pc == 0x2e0 and vm.wait_timer_ms == 2000, "next dispatch reaches first script timer")
 		p._process(2.0)
+		check(vm.pc == 0x2ee and vm.waiting_stage and vm.wait_timer_ms == 0, "stage before the second timer")
+		p._process(32.0 / 30.0)
 		check(vm.pc == 0x2f6 and vm.wait_timer_ms == 2000, "second script timer")
 		p._process(2.0)
 		check(vm.pc == 0x300 and vm.visibility_yield and p.build_avg_render_state().mes_visible, "show at 0x2fe yields")

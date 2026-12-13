@@ -7,6 +7,11 @@ extends RefCounted
 ## entry scene aliases, unlock flag rules, voice/SE archive templates, and song mapping.
 
 
+# A profile must opt in to blocking, tick-driven uniform stage blends.
+func stage_fade_ticks(_selector: int) -> int:
+	return 0
+
+
 func get_game_id() -> String:
 	return "generic_kogado_hy"
 

@@ -99,6 +99,8 @@ func _run() -> void:
 	assert(player.start_new_game("scr0001"), "Failed to start AVG scr0001")
 	assert(player.app_state == KogadoHyMainPlayer.AppState.AVG, "Expected AVG state")
 	var vm := player.engine.vm
+	player._process(32.0 / 30.0)
+	assert(not vm.waiting_stage and vm.wait_timer_ms == 5000, "finish the opening stage before replacing the script")
 	vm.code = PackedByteArray([0x7C, 0, 0x08, 0, 0x2A, 0, 0x02, 0, 0x49, 0])
 	vm.stack.assign([1])
 	vm.pc = 0

@@ -37,6 +37,8 @@ func _run() -> void:
 
 	# Start scr0001 in AVG mode
 	assert(player.start_new_game("scr0001"), "start_new_game(scr0001) failed")
+	player._process(32.0 / 30.0)
+	assert(not player.engine.vm.waiting_stage and player.engine.vm.wait_timer_ms == 5000, "initial fade complete")
 	player.avg_mes_visible = false # isolate stage pixels for transition & rain verification
 
 	# 1. Live FadeMask14_Windmill Rule-Wipe Transition (srbg001 -> srbg002)

@@ -95,6 +95,13 @@ func _real(dir: String) -> void:
 	check(vm.pc == 0xac and vm.dialogue_log.size() == 2 and not vm.waiting_click, "one confirm starts second line")
 	p.advance_or_confirm()
 	check(vm.pc == 0xae and vm.waiting_click and vm.dialogue_log.size() == 2, "early click reveals without skipping second WAIT")
+	# A transient fade has no serializable previous frame. It cannot
+	# overwrite a stable slot; loading that slot cancels the old fade.
+	check(p.start_side("dacapo") and p.engine.vm.waiting_stage, "restart on fresh stage")
+	check(p.save_slot(0) == ERR_UNAVAILABLE and p.load_slot(0), "in-flight fade cannot overwrite WAIT")
+	p._process(2.0)
+	check(p.engine.vm.waiting_click and p.engine.vm.pc == 0x86 and not p.surface_renderer.is_transition_active(),
+		"no stale stage callback after replacing VM")
 	await create_timer(0.1).timeout
 	p.audio_mgr.stop_all()
 	p.free()

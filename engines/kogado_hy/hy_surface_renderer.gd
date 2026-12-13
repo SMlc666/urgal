@@ -34,6 +34,8 @@ var _last_bg_surface: UrgalSurface = null
 # Live Stage Transition state (FadeMask00..16 rule-wipe / crossfade)
 var _prev_stage_surface: UrgalSurface = null
 var _next_stage_surface: UrgalSurface = null
+var blend_codec: Object
+var _uniform_blend := false
 var _transition_id: int = -1
 var _transition_progress: float = 1.0
 
@@ -292,10 +294,20 @@ func hit_test_title(logical_pos: Vector2i, modal: String = "") -> String:
 # 2. TStageUnit Transitions & Live Sreffect Rain Overlay (Slice E)
 # =============================================================================
 
-func snapshot_stage_for_transition(prev_state: Dictionary, transition_id: int) -> void:
+static func crossfade(src: PackedByteArray, dst: PackedByteArray, weight: int, codec: Object) -> PackedByteArray:
+	if codec != null and codec.has_method("crossfade_rgba"):
+		return codec.call("crossfade_rgba", src, dst, weight)
+	# Older extensions and extension-free fixtures use the same integer rule.
+	for i in src.size():
+		src[i] = (src[i] * (128 - weight) + dst[i] * weight) >> 7
+	return src
+
+
+func snapshot_stage_for_transition(prev_state: Dictionary, transition_id: int, uniform := false) -> void:
 	if _prev_stage_surface == null:
 		_prev_stage_surface = UrgalSurface.new(WIDTH, HEIGHT, Color(0, 0, 0, 1))
 	_render_stage_to(_prev_stage_surface, prev_state)
+	_uniform_blend = uniform
 	_transition_id = transition_id
 	_transition_progress = 0.0
 
@@ -400,14 +412,19 @@ func render_avg_frame(state: Dictionary, publish: bool = true) -> bool:
 		if _next_stage_surface == null:
 			_next_stage_surface = UrgalSurface.new(WIDTH, HEIGHT, Color(0, 0, 0, 1))
 		_render_stage_to(_next_stage_surface, state)
-		framebuffer.surface.blit_rect(_prev_stage_surface, Rect2i(0, 0, WIDTH, HEIGHT), Vector2i.ZERO)
-		var prog_byte := clampi(int(_transition_progress * 255.0), 0, 255)
-		var mask_path := HyOriginalLayout.get_fade_mask_path(_transition_id)
-		var mask := load_surface(mask_path) if not mask_path.is_empty() else null
-		if mask != null:
-			framebuffer.surface.blit_mask_wipe(_next_stage_surface, mask, prog_byte)
+		if _uniform_blend:
+			var weight := roundi(_transition_progress * 128.0)
+			framebuffer.surface.image.set_data(WIDTH, HEIGHT, false, Image.FORMAT_RGBA8,
+				crossfade(_prev_stage_surface.image.get_data(), _next_stage_surface.image.get_data(), weight, blend_codec))
 		else:
-			framebuffer.surface.blit_alpha(_next_stage_surface, Rect2i(0, 0, WIDTH, HEIGHT), Vector2i.ZERO, prog_byte)
+			framebuffer.surface.blit_rect(_prev_stage_surface, Rect2i(0, 0, WIDTH, HEIGHT), Vector2i.ZERO)
+			var prog_byte := clampi(int(_transition_progress * 255.0), 0, 255)
+			var mask_path := HyOriginalLayout.get_fade_mask_path(_transition_id)
+			var mask := load_surface(mask_path) if not mask_path.is_empty() else null
+			if mask != null:
+				framebuffer.surface.blit_mask_wipe(_next_stage_surface, mask, prog_byte)
+			else:
+				framebuffer.surface.blit_alpha(_next_stage_surface, Rect2i(0, 0, WIDTH, HEIGHT), Vector2i.ZERO, prog_byte)
 	else:
 		_render_stage_to(framebuffer.surface, state)
 
