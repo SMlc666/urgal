@@ -6,6 +6,7 @@ const State = KogadoHyMainPlayer.AppState
 const UNITS := HyMusicuController.AUDIO_UNITS_PER_SEC
 
 var host: KogadoHyMainPlayer
+var touch_controls := false
 var pending := false
 var error := ""
 var _request := 0
@@ -16,6 +17,7 @@ var _eof := false
 var _stopped := false
 var _output_delay := -1.0
 var _path := ""
+var _song_mode := 0
 const WaitPage := preload("res://engines/kogado_hy/profiles/sr_wait_page.gd")
 var _wait: WaitPage
 var _swirl: FreePlaySwirl
@@ -91,13 +93,14 @@ func retire() -> void:
 	_generation = -1
 
 
-func begin(code: String, story: bool) -> bool:
+func begin(code: String, story: bool, mode: int = 0) -> bool:
 	var retained := _wait
 	var free_play := not story and (host.app_state == State.SONG_SELECT or retained != null)
 	retire()
 	var audio := host.audio_mgr
 	audio.stop_bgm() # invalidate any in-flight decode and stop the previous scene's timebase
 	host.musicu_song_code = code
+	_song_mode = mode if story else 0
 	host.musicu_return_to_avg = story
 	host.musicu_anim_accum = 0.0
 	host.musicu_anim_tick = 0
@@ -110,19 +113,23 @@ func begin(code: String, story: bool) -> bool:
 			_wait.capture(host.surface_renderer, host.engine.codec)
 		_wait.ticks = 0.0
 		host.engine.musicu.reset_play_state()
-		_path = host.engine.game_dir.path_join("Song").path_join(code).path_join("song.adp")
+		_path = UrgalResourcePath.child(host.engine.game_dir, "Song/%s/song.adp" % code)
 		pending = true
 		_generation = audio._async_generation
 		draw_status()
 		_prepare.enqueue(host, host.engine.game_dir, code, audio._stream_cache.get(_path + "|0|-1"), _prepared.bind(_request))
 		return true
-	if code.is_empty() or not host.engine.load_song(code):
+	var archive := host.engine.song_archive_path(code, _song_mode)
+	if archive.is_empty() or not (host.engine.load_song(code) if _song_mode == 0 else host.engine.load_song_archive(archive)):
 		_fail("Chart unavailable")
 		return false
-	var dir := host.engine.game_dir.path_join("Song").path_join(code)
-	host.musicu_renderer.load_song_visuals(dir.path_join("Song.pak"), host.engine.codec)
-	host.musicu_keysounds_loaded = audio.preload_chart_keysounds(dir.path_join("Key.pak"), host.engine.musicu.notes)
-	_path = dir.path_join("song.adp")
+	var dir := "Song/%s/" % code
+	var visuals_ready := host.musicu_renderer.load_song_visuals(archive, host.engine.codec)
+	if _song_mode != 0 and not visuals_ready:
+		_fail("Song image unavailable")
+		return false
+	host.musicu_keysounds_loaded = audio.preload_chart_keysounds(UrgalResourcePath.child(host.engine.game_dir, dir + "Key.pak"), host.engine.musicu.notes)
+	_path = UrgalResourcePath.child(host.engine.game_dir, dir + "song.adp")
 	pending = true
 	# Ready may run synchronously on a cache hit. Never overwrite its outcome.
 	if not audio.play_bgm_file_async(_path, false, _ready.bind(_request)) and pending:
@@ -245,7 +252,9 @@ func draw_status() -> void:
 	var msg := "Loading audio..."
 	if not error.is_empty():
 		var destination := "Title" if host.musicu_return_to_avg else "Free Play"
-		msg = "%s: %s\nEnter: Retry    Esc: %s" % [host.musicu_song_code, error, destination]
+		msg = "%s: %s" % [host.musicu_song_code, error]
+		if not touch_controls:
+			msg += "\nEnter: Retry    Esc: %s" % destination
 	host.surface_renderer.font.draw_text_wrapped(dst, msg, Rect2i(80, 212, 480, 70))
 	host.framebuffer.present()
 
@@ -254,7 +263,7 @@ func recover(retry: bool) -> void:
 	if error.is_empty() or host.app_state != State.MUSICU:
 		return
 	if retry:
-		begin(host.musicu_song_code, host.musicu_return_to_avg)
+		begin(host.musicu_song_code, host.musicu_return_to_avg, _song_mode)
 	elif host.musicu_return_to_avg:
 		# No chart was completed. Do not invent a result or resume the VM.
 		host.musicu_return_to_avg = false
@@ -341,6 +350,7 @@ func tick(delta: float) -> bool:
 			if not note.judged and note.pcm_pos > end_pcm:
 				_fail("Audio ended early")
 				return false
+		mc.advance_visual(delta)
 		mc.advance_clock(delta)
 	elif not _source.playing:
 		# The player may be stopped before its finished notification arrives.
@@ -351,6 +361,7 @@ func tick(delta: float) -> bool:
 		return false
 	elif host.config_state.timing_mode != 0:
 		_output_delay = -1.0
+		mc.advance_visual(delta)
 		mc.advance_clock(delta)
 	else:
 		# Wave keys and painting use the same audible timeline. Driver queries
@@ -358,6 +369,7 @@ func tick(delta: float) -> bool:
 		if _output_delay < 0.0:
 			var delay := _driver_delay()
 			_output_delay = delay if is_finite(delay) and delay > 0.0 else 0.0
+		mc.advance_visual(delta)
 		var ahead := audible_pcm(_mixed_seconds(), _output_delay, mc.current_pcm_pos) - mc.current_pcm_pos
 		if ahead > 0:
 			mc.advance_clock(float(ahead) / UNITS)

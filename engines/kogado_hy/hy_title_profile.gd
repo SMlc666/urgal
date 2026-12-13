@@ -78,6 +78,11 @@ func resolve_rain_pair(_id: int) -> PackedStringArray:
 	return PackedStringArray()
 
 
+## Optional authored UI cue, independent of script numeric sound IDs.
+func ui_se_path(_event: String, _control: String) -> String:
+	return ""
+
+
 func resolve_se_vfs_paths(se_id: int) -> PackedStringArray:
 	return PackedStringArray([
 		"EvSE/%03d" % se_id,
@@ -86,7 +91,7 @@ func resolve_se_vfs_paths(se_id: int) -> PackedStringArray:
 
 
 func resolve_bgm_file_path(game_dir: String, bgm_id: int) -> String:
-	return game_dir.rstrip("/") + ("/BGM/Track%02d.bgm" % bgm_id)
+	return UrgalResourcePath.child(game_dir, "BGM/Track%02d.bgm" % bgm_id)
 
 
 func resolve_voice_pak_path(_game_dir: String, _voice_id: int, _script_id: int) -> String:
@@ -100,6 +105,10 @@ func free_play_songs(_game_dir: String, _unlocked: Array[int]) -> PackedStringAr
 func decode_rhythm_trigger(raw_song_param: int) -> Dictionary:
 	## Decodes VM rhythm opcode parameter into {song_code, mode}.
 	return {"song_code": "", "mode": 0, "raw": raw_song_param}
+
+
+func rhythm_archive_name(mode: int) -> String:
+	return "Song.pak" if mode == 0 else ""
 
 
 func get_save_magic() -> String:

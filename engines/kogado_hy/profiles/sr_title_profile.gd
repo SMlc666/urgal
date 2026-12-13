@@ -12,6 +12,9 @@ const StageHalo := preload("res://engines/kogado_hy/sr_halo_transition.gd")
 
 # Al Fine is a choice on SideWin. Its own ending can set the Music
 # visibility bit, so requiring Music to start that side is circular.
+const FORM_SOURCE := "SR.exe"
+const PeForms := preload("res://engines/kogado_hy/hy_pe_forms.gd")
+const TitlePanels := preload("res://engines/kogado_hy/profiles/sr_title_panels.gd")
 const TITLE_MUSIC_VISIBLE_FLAG := 0x3C
 const TITLE_SIDE_SELECTOR_FLAG := 0x3D
 
@@ -29,7 +32,7 @@ func free_play_songs(game_dir: String, unlocked: Array[int]) -> PackedStringArra
 
 
 func _has_song_pack(game_dir: String, code: String) -> bool:
-	return not game_dir.is_empty() and FileAccess.file_exists(game_dir.path_join("Song/%s/Song.pak" % code))
+	return not game_dir.is_empty() and FileAccess.file_exists(UrgalResourcePath.child(game_dir, "Song/%s/Song.pak" % code))
 
 
 # StageUnit selector 42B448 is distinct from the supervisor's 41F39C.
@@ -104,7 +107,7 @@ func matches_game_dir(game_dir: String, detected_paks: PackedStringArray) -> flo
 		elif pl == "sr.pak":
 			has_sr = true
 	if has_script and has_sr:
-		return 1.0 if DirAccess.dir_exists_absolute(game_dir.rstrip("/") + "/Song") else 0.90
+		return 1.0 if UrgalResourcePath.is_tree(game_dir) or DirAccess.dir_exists_absolute(game_dir.rstrip("/") + "/Song") else 0.90
 	return 0.0
 
 
@@ -153,6 +156,55 @@ func resolve_rain_pair(_id: int) -> PackedStringArray:
 	return PackedStringArray(["SR/rain%02dL" % (_id + 1), "SR/rain%02dR" % (_id + 1)])
 
 
+## SR.exe named system sounds. The semantic hooks resolve only observed
+## controls; an unbound/hypothetical action cannot inherit a default click.
+func ui_se_path(event: String, control: String) -> String:
+	var sample := ""
+	match event:
+		"title_enter":
+			if control in ["BtnMouseEnter", "SideBtnMouseEnter"]:
+				sample = "SysSERain02"
+		"title_activate":
+			if control in ["start", "load", "album", "music", "free_play", "config"]:
+				sample = "SysSERain03"
+			elif control == "exit":
+				sample = "SysSEPage"
+		"title_side_activate":
+			if control in ["dacapo", "alfine"]:
+				sample = "SysSERain03"
+		"title_cancel":
+			if control in ["side", "exit"]:
+				sample = "SysSEPage"
+		"menu_enter":
+			sample = "SysSERain02"
+		"menu_activate":
+			sample = "SysSERain01"
+		"slot_press":
+			sample = "SysSEClick04"
+		"slot_activate":
+			if control in ["action", "close"]:
+				sample = "SysSEClick05"
+		"config_activate":
+			if control in ["sys_default", "adv_default", "music_default", "cfg_exit"]:
+				sample = "SysSEClick06"
+			elif control in ["fps_nosync", "fps_normal", "fps_30", "fx_normal", "fx_simple",
+					"place_on", "place_off", "auto_adv_on", "auto_adv_off", "auto_free_on",
+					"auto_free_off", "rank_easy", "rank_normal", "rank_hard", "word_normal",
+					"word_hiqual", "word_off", "anime_on", "anime_off", "timing_sound", "timing_timer"]:
+				sample = "SysSEClick03"
+		"song_select_activate":
+			if control in ["back", "next"]:
+				sample = "SysSEPage"
+			elif control == "play":
+				sample = "SysSERain03"
+			elif control == "exit":
+				sample = "SysSERain04"
+		"gallery_activate":
+			if control == "exit":
+				sample = "SysSERain04"
+	return "" if sample.is_empty() else "SR/" + sample + ".adp"
+
+
 func resolve_se_vfs_paths(se_id: int) -> PackedStringArray:
 	return PackedStringArray([
 		"EvSE/srse%03d" % se_id,
@@ -166,12 +218,12 @@ func title_bgm_path(game_dir: String) -> String:
 
 
 func resolve_bgm_file_path(game_dir: String, bgm_id: int) -> String:
-	return game_dir.rstrip("/") + ("/BGM/Track%02d.bgm" % bgm_id)
+	return UrgalResourcePath.child(game_dir, "BGM/Track%02d.bgm" % bgm_id)
 
 
 func resolve_voice_pak_path(game_dir: String, voice_id: int, script_id: int) -> String:
 	var pak_num := int(voice_id / 1000) if voice_id >= 1000 else maxi(1, script_id)
-	return game_dir.rstrip("/") + ("/Voice/srev%03d.PAK" % pak_num)
+	return UrgalResourcePath.child(game_dir, "Voice/srev%03d.PAK" % pak_num)
 
 
 func decode_rhythm_trigger(raw_song_param: int) -> Dictionary:
@@ -187,5 +239,27 @@ func decode_rhythm_trigger(raw_song_param: int) -> Dictionary:
 	}
 
 
+func rhythm_archive_name(mode: int) -> String:
+	# 420BF4 splits the script operand; 421D36 passes mode+1.
+	# 43A9F4..43AC11 selects the pack used for the chart and Anime/BGPIC.
+	match mode:
+		0: return "Song.pak"
+		1: return "Event.pak"
+		2: return "Event2.pak"
+		3: return "Event3.pak"
+		4: return "Event4.pak"
+		_: return ""
+
+
 func get_save_magic() -> String:
 	return "SR10"
+
+# The mobile import must not accept an unrelated PE or fall back to the
+# default title when its embedded form is missing/incomplete. Use the same
+# runtime callback vocabulary without loading game art on the probe worker.
+static func mobile_forms(root: String) -> Dictionary:
+	var forms := PeForms.read_forms(UrgalResourcePath.child(root, FORM_SOURCE))
+	var no_art := func(_path: String) -> UrgalSurface: return null
+	if not forms.has("TTitleMenu") or not TitlePanels.new().bind(forms.TTitleMenu, "", no_art, Callable()):
+		return {}
+	return forms

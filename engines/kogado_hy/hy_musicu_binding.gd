@@ -9,7 +9,7 @@ const ASSETS := {
 	"FrameRight": "SR/SongFrameRight", "FrameTop": "SR/SongFrameTop",
 }
 const KEYS := {
-	"FrameBottom": Color.GREEN, "GClef": Color.GREEN,
+	"FrameBottom": Color.GREEN,
 	"FrameLeft": Color.MAGENTA, "FrameRight": Color.MAGENTA, "FrameTop": Color.MAGENTA,
 }
 const SERIES := {
@@ -82,7 +82,7 @@ static func fallback() -> Dictionary:
 		_panel("ScoreFrameP", HyOriginalLayout.MUSIC_SCORE_FRAME_POS, Vector2i(154, 180)),
 		_panel("FrameBottom", HyOriginalLayout.MUSIC_FRAME_BOTTOM_POS, Vector2i(640, 12)),
 		_panel("HitLamp", HyOriginalLayout.MUSIC_HITLAMP_POS, Vector2i(25, 27)),
-		_panel("GClef", HyOriginalLayout.MUSIC_GCLEF_POS, Vector2i(64, 160)),
+		_panel("GClef", HyOriginalLayout.MUSIC_GCLEF_POS, Vector2i(96, 240)),
 		_panel("FrameLeft", HyOriginalLayout.MUSIC_FRAME_LEFT_POS, Vector2i(32, 303)),
 		_panel("FrameRight", HyOriginalLayout.MUSIC_FRAME_RIGHT_POS, Vector2i(32, 303)),
 		_panel("FrameTop", HyOriginalLayout.MUSIC_FRAME_TOP_POS, Vector2i(576, 72)),

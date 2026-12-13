@@ -166,8 +166,10 @@ static func fallback(phase: String) -> Dictionary:
 	]
 	for entry in entries:
 		var file := String(entry.res).get_file()
+		var enter := "BtnMouseEnter" if phase == "" else ("SideBtnMouseEnter" if phase == "side" else "")
 		children.append({"class": "THyRGBBtn", "name": file, "props": {
-			"Parent": spec[1], "OnClick": spec[2].find_key(entry.id), "Text": file + ".png",
+			"Parent": spec[1], "OnClick": spec[2].find_key(entry.id), "OnMouseEnter": enter,
+			"Text": file + ".png",
 			"OffsetX": entry.x - origin.x, "OffsetY": entry.y - origin.y, "SizeX": 46, "SizeY": 22,
 			"AutoSize": phase != "map", "NumBlock": entry.blocks, "PatFocus": 1, "PatDown": 1}})
 	return {"children": children}

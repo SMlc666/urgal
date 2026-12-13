@@ -15,10 +15,10 @@ parity. OPEN is not a pass for that behavior.
 | Story and Free Play Musicu | Same generated chart decoded through real HyPack; real 0x7c mode 217 and Free Play Window PLAY; actual D key and two judgment tiers, BG and score guard values | Distinct Event2/Song fixture pixels, paired chart/song identity, actual emitted key result and cross-role lyrics |
 | Config to live Musicu | Click Timer and lyrics Normal/OFF; same timed lyric record in both roles, visible lyric ink only in the enabled role | Test-created glyph bitmap to avoid host fonts |
 
-Two cases also provide **strict nonzero reproduction commands**. Enable these
-assertions when reviewing their production fixes; after a fix passes the case,
-promote that assertion to the default runner rather than leaving a permanent
-waiver.
+The default asset-free runner requires all three Musicu checks to pass and
+verifies the final completion marker. Auto long-frame debt remains **OPEN**:
+the first command below is expected to fail on this baseline. The second
+reproduces the passing Musicu CI gate with generated data only.
 
 ```sh
 godot --headless --audio-driver Dummy --path . \

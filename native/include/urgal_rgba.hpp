@@ -6,6 +6,28 @@
 
 namespace urgal::rgba {
 
+// Match the existing RGBA8 Image.get_pixel -> GDScript (double) -> Color
+// (float) -> Image.set_pixel (truncation) path, NOT source-over alpha.
+// Split the product to prevent arm64 FMA changing boundary pixels.
+inline bool partial_alpha(std::span<uint8_t> dst, std::span<const uint8_t> src, int64_t opacity) {
+    if (dst.size() != src.size() || dst.size() % 4 != 0 || opacity < 1 || opacity > 254)
+        return false;
+    const double scale = opacity / 255.0;
+    for (size_t i = 0; i < dst.size(); i += 4) {
+        const double a = (src[i + 3] / 255.0f) * scale;
+        if (a <= 0.001)
+            continue;
+        for (size_t j = i; j < i + 3; ++j) {
+            const double d = dst[j] / 255.0f;
+            const double s = src[j] / 255.0f;
+            const volatile double offset = (s - d) * a;
+            dst[j] = static_cast<uint8_t>(static_cast<float>(d + offset) * 255.0f);
+        }
+        dst[i + 3] = 255;
+    }
+    return true;
+}
+
 // In-place output on the caller's private old-frame copy. The caller
 // supplies one index per RGBA pixel and a 256-entry Q7 weight table.
 // Input/target memory must not refer to overlapping writable storage.

@@ -1,0 +1,75 @@
+name: Manual opening pair (requires approved pins and capture driver)
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Asset-free rehearsal or separately approved first opening
+        type: choice
+        required: true
+        default: rehearse
+        options: [rehearse, real]
+permissions:
+  contents: read
+concurrency:
+  group: approved-first-opening
+  cancel-in-progress: false
+jobs:
+  rehearse:
+    if: github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.mode == 'rehearse'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install generated-fixture dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-pil python3-numpy
+      - run: |
+          bash tools/asset_free_ci_guard.sh
+          PYTHONPATH=tools/sr_runtime_observer /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p 'test_*.py'
+          /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py rehearse
+  real:
+    if: github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.mode == 'real'
+    environment: first-opening-approved
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require reviewed local driver and pins before provisioning
+        run: |
+          bash tools/asset_free_ci_guard.sh
+          test -f tools/sr_runtime_observer/opening_first_route.py
+          test -f tools/sr_runtime_observer/hosted_opening_pins.json
+      - name: Install Wine32, isolated X11, and observer requirements
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            wine wine32:i386 xvfb xauth x11-utils xdotool libx11-dev libgl1-mesa-dri \
+            libglx-mesa0 libpulse0:i386 pulseaudio pulseaudio-utils \
+            fonts-noto-cjk locales python3-pil python3-numpy python3-venv
+          sudo locale-gen ja_JP.UTF-8
+          test "$(dpkg-query -W -f='${Architecture}:${db:Status-Abbrev}' wine32:i386)" = 'i386:ii '
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/urgal-gdown"
+          "$RUNNER_TEMP/urgal-gdown/bin/python" -m pip install --disable-pip-version-check 'gdown==5.2.0'
+          /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py rehearse
+      - name: Install pinned Godot and prepare the asset-free port
+        run: |
+          bash apps/entis/godot_port/tools/install_ci_godot.sh
+          /usr/bin/python3 -B tools/prepare_entis_player.py
+          bash native/build_linux.sh
+      - name: Observe the reviewed opening (status only)
+        shell: bash
+        env:
+          SR_OPENING_DRIVE_FILE_ID: ${{ secrets.SR_OPENING_DRIVE_FILE_ID }}
+          SR_OPENING_REFS_DRIVE_FILE_ID: ${{ secrets.SR_OPENING_REFS_DRIVE_FILE_ID }}
+        run: |
+          set +x
+          umask 077
+          /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py real

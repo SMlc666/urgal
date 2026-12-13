@@ -46,6 +46,9 @@ var profile: HyTitleProfile = null
 var bgm_player: AudioStreamPlayer = null
 var voice_player: AudioStreamPlayer = null
 var se_player: AudioStreamPlayer = null
+var ui_se_player: AudioStreamPlayer = null
+var _ui_se_cache: Dictionary = {}
+const MAX_UI_SE_CACHE := 12
 var env_player: AudioStreamPlayer = null
 var _env_gain := 100
 var _env_target := 100
@@ -107,6 +110,11 @@ func _ensure_players() -> void:
 	se_player.name = "SEPlayer"
 	add_child(se_player)
 
+	# SR 00419280 owns one named system SE slot, independent of VM SE.
+	ui_se_player = AudioStreamPlayer.new()
+	ui_se_player.name = "SystemSEPlayer"
+	add_child(ui_se_player)
+
 	env_player = AudioStreamPlayer.new()
 	env_player.name = "EnvPlayer"
 	add_child(env_player)
@@ -165,6 +173,10 @@ func get_bgm_duration_sec() -> float:
 
 
 func configure(p_codec: Object, p_vfs: UrgalVFS, p_profile: HyTitleProfile = null) -> void:
+	if ui_se_player != null:
+		ui_se_player.stop()
+		ui_se_player.stream = null
+	_ui_se_cache.clear()
 	stop_rain()
 	if rain_player != null:
 		rain_player.stream = null
@@ -603,6 +615,35 @@ func play_se_id(se_id: int, loop: bool = false, pair: Vector2i = Vector2i.ZERO) 
 	return wav
 
 
+## 419280: one flat system sample at a time, master VolumeSE only.
+## Not EvSE, not a spatial source, and not multiplied by the VM SE gain.
+func play_ui_se(path: String, master: int) -> AudioStreamWAV:
+	if path.is_empty() or vfs == null:
+		return null
+	var wav: AudioStreamWAV = _ui_se_cache.get(path)
+	if wav == null:
+		wav = decode_audio_bytes(vfs.read_bytes(path), false)
+		if wav == null:
+			return null
+		if _ui_se_cache.size() >= MAX_UI_SE_CACHE:
+			_ui_se_cache.erase(_ui_se_cache.keys()[0])
+		_ui_se_cache[path] = wav
+	_ensure_players()
+	ui_se_player.stop()
+	ui_se_player.stream = wav
+	set_ui_se_gain(master)
+	if ui_se_player.is_inside_tree():
+		ui_se_player.play()
+	return wav
+
+
+func set_ui_se_gain(master: int) -> void:
+	# 41813B..418157 updates the existing +41C system stream for VolumeSE.
+	# No transport, decoded cache, VM SE/rear mix or BGM state is touched.
+	if ui_se_player != null:
+		ui_se_player.volume_db = _native_gain_db(clampi(master, 0, 100))
+
+
 func stop_se() -> void:
 	if se_player != null:
 		se_player.stop()
@@ -832,6 +873,8 @@ func _rain_pair_stream(left: PackedByteArray, right: PackedByteArray) -> AudioSt
 
 
 func stop_all(keep_bgm: bool = false) -> void:
+	# VM/media cleanup at screen handoffs must not truncate the UI cue that
+	# submitted the handoff. configure() releases the separately owned slot.
 	if not keep_bgm:
 		stop_bgm()
 	stop_se()

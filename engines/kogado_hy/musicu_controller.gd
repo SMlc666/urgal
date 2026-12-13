@@ -48,6 +48,45 @@ var active_lyric: String = ""
 var last_judgment: int = -1
 var hit_lamp_timer: float = 0.0
 
+# Musicu visual steps are separate from the chart's PCM timebase.
+const VISUAL_TICKS_PER_SECOND := 30.0
+var _visual_fraction := 0.0
+var _visual_tick := 0
+var _clef_hold := 0
+var clef_phase := 2
+
+
+func advance_visual(delta: float) -> void:
+	if not is_playing or is_finished:
+		return
+	_visual_fraction += maxf(delta, 0.0) * VISUAL_TICKS_PER_SECOND
+	var steps := floori(_visual_fraction + 0.000001)
+	_visual_fraction = maxf(0.0, _visual_fraction - steps)
+	_visual_tick += steps
+	if clef_phase == 2:
+		return
+	# 43F128: each four elapsed steps move one stage toward neutral.
+	var elapsed := _clef_hold + steps
+	var stages := mini(int(elapsed / 4), absi(clef_phase - 2))
+	clef_phase += signi(2 - clef_phase) * stages
+	_clef_hold = 0 if clef_phase == 2 else elapsed % 4
+
+
+func _set_clef(judgment: int) -> void:
+	# 44190B passes 0 (like MISS) to 43F108 for the BAD visual reaction,
+	# then independently passes 1 to score/gauge. Same size does not reset its hold.
+	var wanted := 0 if judgment <= Judgment.BAD else 2 * judgment
+	if wanted != clef_phase:
+		clef_phase = wanted
+		_clef_hold = 0
+
+
+func note_visual_y(note: Dictionary) -> int:
+	# 44189F/4416E3: draw state 5, then each intermediate state down to 1.
+	# Judged notes remain in the ordinary scrolling list until clipped out.
+	var hit := int(note.get("hit_visual_tick", -1))
+	return maxi(4 - (_visual_tick - hit), 0) * 4 if hit >= 0 else 0
+
 
 func reset_play_state() -> void:
 	gauge = GAUGE_INIT
@@ -65,7 +104,12 @@ func reset_play_state() -> void:
 	automatic_sounds.clear()
 	last_judgment = -1
 	hit_lamp_timer = 0.0
+	_visual_fraction = 0.0
+	_visual_tick = 0
+	_clef_hold = 0
+	clef_phase = 2
 	for n in notes:
+		n.erase("hit_visual_tick")
 		n["judged"] = false
 		n["judgment"] = -1
 
@@ -184,6 +228,7 @@ func _sync_clock_state() -> Array[Dictionary]:
 				# Automatic notes play their sound and grant gauge, but no manual score.
 				n.judged = true
 				n.judgment = Judgment.GREAT
+				n.hit_visual_tick = _visual_tick # 44140B, no manual clef reaction
 				automatic_sounds.append(n.keysound)
 				gauge = mini(GAUGE_MAX, gauge + 1)
 				max_gauge = maxi(max_gauge, gauge)
@@ -191,6 +236,7 @@ func _sync_clock_state() -> Array[Dictionary]:
 				n["judged"] = true
 				n["judgment"] = Judgment.MISS
 				last_judgment = Judgment.MISS
+				_set_clef(Judgment.MISS)
 				var res := apply_judgment(Judgment.MISS)
 				missed.append(res)
 			else:
@@ -246,6 +292,8 @@ func handle_key_press(key_char: String) -> Dictionary:
 	var note := notes[best_idx]
 	note["judged"] = true
 	note["judgment"] = j
+	note.hit_visual_tick = _visual_tick
+	_set_clef(j)
 	last_judgment = j
 	if j == Judgment.GREAT or j == Judgment.GOOD:
 		hit_lamp_timer = 0.14
