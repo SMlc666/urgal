@@ -81,7 +81,7 @@ def window(process, exact_title):
     raise RuntimeError("fixture window unavailable")
 
 
-def frame(process, probe, xid, expected, tolerance):
+def frame(process, probe, xid, expected, tolerance, receipt):
     end = time.monotonic() + 6
     prior = None
     while time.monotonic() < end and leader_running(process):
@@ -90,7 +90,7 @@ def frame(process, probe, xid, expected, tolerance):
             actual = tuple(tuple(map(int, line.split())) for line in found.stdout.splitlines())
             if not all(0 <= x <= 255 for color in actual for x in color):
                 raise RuntimeError("out-of-range X11 channels")
-            if close(actual, expected, tolerance) and actual == prior:
+            if close(actual, expected, tolerance) and actual == prior and receipt():
                 return actual
             prior = actual
         time.sleep(.08)
@@ -190,34 +190,110 @@ def terminate(process, grace=4.0, hard=3.0):
     raise RuntimeError("owned fixture group still has a waitable descendant")
 
 
-def collect(args, title, probe, expected, tolerance):
-    STOP.checkpoint()
-    process = subprocess.Popen(args, start_new_session=True)
-    primary = None
+class InputTrace:
+    """Bounded synthetic fixture-side evidence, never the display oracle."""
+    def __init__(self, fd, path):
+        self.fd, self.path = fd, path
+        self.initial = os.fstat(fd)
+
+    def environment(self):
+        return dict(os.environ, URGAL_SYNTH_TRACE=str(self.path),
+                    URGAL_SYNTH_TRACE_WIN="Z:" + str(self.path).replace("/", "\\"))
+
+    def rows(self):
+        record = self.path.stat(follow_symlinks=False)
+        current = os.fstat(self.fd)
+        if (not stat.S_ISREG(record.st_mode) or current.st_nlink != 1
+                or record.st_uid != os.geteuid() or stat.S_IMODE(record.st_mode) != 0o600
+                or (record.st_dev, record.st_ino) != (self.initial.st_dev, self.initial.st_ino)):
+            raise RuntimeError("fixture input trace lost its owned inode")
+        data = os.pread(self.fd, 257, 0)
+        if len(data) > 256 or any(not re.fullmatch(rb"(ready|down|phase|up):[0-4]", row)
+                                  for row in data.split(b"\n")[:-1]):
+            raise RuntimeError("fixture input trace contains invalid or oversized records")
+        # Ignore an incomplete trailing line in failure diagnostics. It cannot
+        # satisfy a completed checkpoint, which always needs its newline.
+        return tuple(row.decode("ascii") for row in data.split(b"\n")[:-1])
+
+    def received(self, index):
+        expected = ("ready:0",) + tuple(
+            f"{part}:{number}" for number in range(1, index+1) for part in ("down", "phase", "up"))
+        return self.rows() == expected
+
+
+@contextlib.contextmanager
+def input_trace(run, role):
+    fd, name = tempfile.mkstemp(prefix=f"ingress-{role}-", dir=run)
     try:
-        xid = window(process, title)
-        command(["xdotool", "mousemove", "639", "0"]).check_returncode()
-        command(["xdotool", "windowfocus", "--sync", xid]).check_returncode()
-        if command(["xdotool", "getwindowfocus"]).stdout.strip() != xid:
-            raise RuntimeError("fixture did not retain keyboard focus")
-        observed = [frame(process, probe, xid, expected[0], tolerance)]
-        for checkpoint in expected[1:]:
-            if command(["xdotool", "getwindowfocus"]).stdout.strip() != xid:
-                raise RuntimeError("fixture lost keyboard focus")
-            command(["xdotool", "key", "F8"]).check_returncode()
-            observed.append(frame(process, probe, xid, checkpoint, tolerance))
-    except BaseException as exc:
-        primary = exc
-        raise
+        yield InputTrace(fd, Path(name))
     finally:
-        try:
-            terminate(process)
-        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
-            if primary is None and STOP.error is None:
-                raise
-            print(f"Additional synthetic fixture shutdown failure: {exc}", file=sys.stderr)
+        os.close(fd)
+
+
+def receiver(process, xid):
+    if not owned_anchor(process):
+        raise RuntimeError("fixture leader exited before receiver verification")
+    prop = command(["xprop", "-id", xid, "-notype", "_NET_WM_PID"])
+    identity = re.fullmatch(r"_NET_WM_PID = ([1-9][0-9]*)\n?", prop.stdout)
+    if prop.returncode != 0 or not identity:
+        raise RuntimeError("fixture X window does not expose its local PID")
+    pid = int(identity[1])
+    try:
+        owned = (Path(f"/proc/{pid}").stat().st_uid == os.geteuid()
+                 and os.getpgid(pid) == os.getsid(pid) == process.pid)
+    except (OSError, OverflowError):
+        owned = False
+    if not owned:
+        raise RuntimeError("fixture X window PID is outside its owned session/group")
+    focus = command(["xdotool", "getwindowfocus", "-f"])
+    if focus.returncode or focus.stdout.strip() != xid:
+        raise RuntimeError("actual X input focus is not the owned fixture window")
+    return pid
+
+
+def collect(args, title, probe, expected, tolerance, run, depth, role):
     STOP.checkpoint()
-    return tuple(observed)
+    where = f"depth{depth} role={role}"
+    checkpoint = "startup"
+    with input_trace(run, role) as trace:
+        process = subprocess.Popen(args, start_new_session=True, env=trace.environment())
+        primary = None
+        try:
+            print(f"{where} checkpoint={checkpoint} start", flush=True)
+            xid = window(process, title)
+            command(["xdotool", "mousemove", "639", "0"]).check_returncode()
+            command(["xdotool", "windowfocus", "--sync", xid]).check_returncode()
+            owner = receiver(process, xid)
+            checkpoint = PHASES[0]
+            observed = [frame(process, probe, xid, expected[0], tolerance, lambda: trace.received(0))]
+            print(f"{where} checkpoint={checkpoint} pixels=matched ingress=matched", flush=True)
+            for index, color in enumerate(expected[1:], 1):
+                checkpoint = PHASES[index]
+                if receiver(process, xid) != owner:
+                    raise RuntimeError("fixture X receiver changed owner before F8")
+                print(f"{where} checkpoint={checkpoint} send=F8-once", flush=True)
+                # Current-focus xdotool uses XTEST, not XSendEvent to a
+                # window. The single command sends one press and release.
+                command(["xdotool", "key", "F8"]).check_returncode()
+                observed.append(frame(process, probe, xid, color, tolerance, lambda: trace.received(index)))
+                print(f"{where} checkpoint={checkpoint} pixels=matched ingress=matched", flush=True)
+        except BaseException as exc:
+            primary = exc
+            try:
+                evidence = ",".join(trace.rows()) or "none"
+            except (RuntimeError, OSError):
+                evidence = "invalid"
+            print(f"{where} checkpoint={checkpoint} ingress={evidence}", file=sys.stderr)
+            raise
+        finally:
+            try:
+                terminate(process)
+            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                if primary is None and STOP.error is None:
+                    raise
+                print(f"{where} additional fixture shutdown failure: {exc}", file=sys.stderr)
+        STOP.checkpoint()
+        return tuple(observed)
 
 
 def interrupted(signum, frame):
@@ -481,7 +557,7 @@ def main(out, depth, godot, xprobe, fixture):
         signal.signal(signal.SIGALRM, observe_deadline)
         signal.alarm(86)
         try:
-            output = sample(depth, godot, xprobe, fixture)
+            output = sample(depth, godot, xprobe, fixture, result.parent)
             STOP.checkpoint()
         finally:
             signal.alarm(0)
@@ -491,10 +567,10 @@ def main(out, depth, godot, xprobe, fixture):
     print(f"depth{depth}: synthetic fixtures observed; owned Wine/Xvfb/authority cleanup verified")
 
 
-def sample(depth, godot, xprobe, fixture):
+def sample(depth, godot, xprobe, fixture, run):
     enable_subreaper()
-    native = collect(["wine", fixture], "Urgal Synthetic Win32", xprobe, EXPECTED, 8)
-    omitted = collect(["wine", fixture, "omit-reveal"], "Urgal Synthetic Win32", xprobe, OMITTED, 8)
+    native = collect(["wine", fixture], "Urgal Synthetic Win32", xprobe, EXPECTED, 8, run, depth, "win32")
+    omitted = collect(["wine", fixture, "omit-reveal"], "Urgal Synthetic Win32", xprobe, OMITTED, 8, run, depth, "win32-omit")
     if divergences(native, EXPECTED, 8) or divergences(omitted, EXPECTED, 8) != ["wipe"]:
         raise RuntimeError("public oracle did not independently isolate the omitted intermediate frame")
     output = [f"depth={depth}", f"win32={native}", f"win32_omit={omitted}"]
@@ -503,7 +579,7 @@ def sample(depth, godot, xprobe, fixture):
                         "--rendering-method", "gl_compatibility", "--position", "0,0",
                         "--resolution", "640x480", "--script",
                         "res://tools/hosted_synthetic/title_driver.gd"],
-                       "Urgal Synthetic Godot", xprobe, EXPECTED, 2)
+                       "Urgal Synthetic Godot", xprobe, EXPECTED, 2, run, depth, "godot")
         if divergences(native, port, 10) or divergences(omitted, port, 10) != ["wipe"]:
             raise RuntimeError("paired observations did not isolate omitted wipe")
         output.append(f"godot={port}")

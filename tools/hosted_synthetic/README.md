@@ -15,7 +15,12 @@ socket or PID-lock remnants are errors and are not removed. Cleanup failures
 never replace the original comparison error or publish a success result.
 
 The Win32 fixture and the actual Godot 4.7 Hy supervisor use separate processes
-and independent clocks. A real X11 F8 event advances each explicit checkpoint.
+and independent clocks. Each explicit checkpoint uses a single XTEST F8 down/up on the observed
+fixture's verified raw X focus, tied to its fresh Linux session and process
+group. A bounded, runner-local receipt records fixture-side F8 down, dispatch
+and up; it only diagnoses input, and cannot stand in for a missing root-pixel
+checkpoint. The hosted log identifies depth, role, and checkpoint; on failure
+it may include only the short synthetic input counters, not a file or image.
 In Godot, the first step submits an ordinary Album Exit press/release through
 the viewport, then clocks the real Return-to-Title supervisor. The observer
 samples the **display root**, not process memory or internal logs. The portable

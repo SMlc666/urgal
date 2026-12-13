@@ -170,15 +170,16 @@ while True:
             obs.STOP.record("late watchdog")
             raise RuntimeError("cleanup failed")
 
-        with patch.object(obs, "STOP", obs.StopRequest()), \
+        with tempfile.TemporaryDirectory() as run, \
+                patch.object(obs, "STOP", obs.StopRequest()), \
                 patch.object(obs.subprocess, "Popen", return_value=Mock()), \
                 patch.object(obs, "window", side_effect=original), \
                 patch.object(obs, "terminate", side_effect=late_cleanup), \
                 contextlib.redirect_stderr(io.StringIO()) as err:
             with self.assertRaisesRegex(RuntimeError, "comparison failed") as raised:
-                obs.collect(["fixture"], "synthetic", "xprobe", (), 0)
+                obs.collect(["fixture"], "synthetic", "xprobe", (), 0, run, 24, "mock")
             self.assertIs(raised.exception, original)
-            self.assertIn("Additional synthetic fixture shutdown failure: cleanup failed", err.getvalue())
+            self.assertIn("additional fixture shutdown failure: cleanup failed", err.getvalue())
 
 
 class CancellationTests(unittest.TestCase):
@@ -216,14 +217,16 @@ class CancellationTests(unittest.TestCase):
             obs.observe_deadline(signal.SIGALRM, None)
             return obs.EXPECTED[0]
 
-        with patch.object(obs, "STOP", stop), \
+        with tempfile.TemporaryDirectory() as run, \
+                patch.object(obs, "STOP", stop), \
                 patch.object(obs.subprocess, "Popen", return_value=proc), \
                 patch.object(obs, "window", return_value="123"), \
+                patch.object(obs, "receiver", return_value=43), \
                 patch.object(obs, "command", return_value=subprocess.CompletedProcess([], 0, "123")), \
                 patch.object(obs, "frame", side_effect=last_frame), \
                 patch.object(obs, "terminate") as cleanup:
             with self.assertRaisesRegex(RuntimeError, "checkpoint budget"):
-                obs.collect(["fixture"], "synthetic", "xprobe", obs.EXPECTED[:1], 0)
+                obs.collect(["fixture"], "synthetic", "xprobe", obs.EXPECTED[:1], 0, run, 24, "mock")
             cleanup.assert_called_once_with(proc)
 
     def test_term_during_display_finally_continues_owned_checks_and_blocks_publication(self):
@@ -280,6 +283,71 @@ class CancellationTests(unittest.TestCase):
                 obs.bootstrap_wine()
             process.kill.assert_called_once_with()
             self.assertEqual(process.wait.call_args_list[-1].kwargs["timeout"], 2)
+
+
+class FixtureInputEvidenceTests(unittest.TestCase):
+    def test_complete_ordered_ingress_receipt_required_but_not_a_pixel_source(self):
+        with tempfile.TemporaryDirectory() as run, obs.input_trace(run, "mock") as trace:
+            self.assertFalse(trace.received(0))
+            os.write(trace.fd, b"ready:0\ndown:1\nphase:1\n")
+            self.assertFalse(trace.received(1))
+            os.write(trace.fd, b"up:1\n")
+            self.assertTrue(trace.received(1))
+            os.write(trace.fd, b"down:1\n")
+            self.assertFalse(trace.received(1))
+
+    def test_wrong_inode_and_oversized_content_fail_closed(self):
+        with tempfile.TemporaryDirectory() as run, obs.input_trace(run, "mock") as trace:
+            os.write(trace.fd, b"ready:0\n" * 50)
+            with self.assertRaisesRegex(RuntimeError, "oversized"):
+                trace.rows()
+            trace.path.unlink()
+            trace.path.write_bytes(b"ready:0\n")
+            with self.assertRaisesRegex(RuntimeError, "owned inode"):
+                trace.rows()
+
+    def test_raw_focus_and_owned_run_required_before_sending_once(self):
+        proc = Mock(pid=42)
+        ready = subprocess.CompletedProcess([], 0, "_NET_WM_PID = 81\n")
+        focused = subprocess.CompletedProcess([], 0, "123\n")
+        with patch.object(obs, "owned_anchor"), \
+                patch.object(obs.Path, "stat", return_value=Mock(st_uid=os.geteuid())), \
+                patch.object(obs.os, "getsid", return_value=42), \
+                patch.object(obs.os, "getpgid", return_value=42), \
+                patch.object(obs, "command", side_effect=[ready, focused]) as run:
+            self.assertEqual(obs.receiver(proc, "123"), 81)
+            self.assertEqual(run.call_args.args[0], ["xdotool", "getwindowfocus", "-f"])
+        with patch.object(obs, "owned_anchor"), \
+                patch.object(obs.Path, "stat", return_value=Mock(st_uid=os.geteuid())), \
+                patch.object(obs.os, "getsid", return_value=43), \
+                patch.object(obs.os, "getpgid", return_value=42), \
+                patch.object(obs, "command", return_value=ready):
+            with self.assertRaisesRegex(RuntimeError, "outside"):
+                obs.receiver(proc, "123")
+
+    def test_one_f8_and_no_repairs_when_pixels_timeout_with_complete_ingress(self):
+        timeout = RuntimeError("display observation missing")
+        proc = Mock()
+        def capture(*args):
+            if args[3] == obs.EXPECTED[0]:
+                return obs.EXPECTED[0]
+            raise timeout
+
+        with tempfile.TemporaryDirectory() as run, \
+                patch.object(obs, "STOP", obs.StopRequest()), \
+                patch.object(obs.subprocess, "Popen", return_value=proc), \
+                patch.object(obs, "window", return_value="123"), \
+                patch.object(obs, "receiver", return_value=43), \
+                patch.object(obs.InputTrace, "rows", return_value=("ready:0", "down:1", "phase:1", "up:1")), \
+                patch.object(obs, "command", return_value=subprocess.CompletedProcess([], 0)) as send, \
+                patch.object(obs, "frame", side_effect=capture), \
+                patch.object(obs, "terminate") as clean, contextlib.redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(RuntimeError) as found:
+                obs.collect(["fixture"], "synthetic", "probe", obs.EXPECTED[:2], 0, run, 24, "mock")
+            self.assertIs(found.exception, timeout)
+            self.assertEqual(sum(x.args[0] == ["xdotool", "key", "F8"] for x in send.call_args_list), 1)
+            self.assertIn("depth24 role=mock checkpoint=Wait0 ingress=ready:0,down:1,phase:1,up:1", err.getvalue())
+            clean.assert_called_once_with(proc)
 
 
 class WinePrefixReadinessTests(unittest.TestCase):
