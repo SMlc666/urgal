@@ -2,6 +2,8 @@ extends SceneTree
 ## Opt-in: walk the original script and chart files, without a visible player
 ## or real-time input. Does not claim the Windows executable was run.
 
+const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
+
 var next_scene := ""
 var lines := 0
 
@@ -27,6 +29,7 @@ func _run() -> void:
 	vm.scene_requested.connect(func(target: String) -> void: next_scene = target)
 	vm.dialogue_emitted.connect(func(_speaker: String, _line: String) -> void: lines += 1)
 	var visited := PackedStringArray([vm.current_scene_alias])
+	var advanced_movie := false
 	for _i in range(10000):
 		if not next_scene.is_empty():
 			var target := next_scene
@@ -35,8 +38,14 @@ func _run() -> void:
 				_fail("Could not resolve authored next scene")
 				return
 			visited.append(vm.current_scene_alias)
+		if vm.waiting_media != SR01ScriptVM.Media.NONE:
+			if advanced_movie or not Isolation.advance_unhosted_a01_movie(vm):
+				_fail("unexpected or repeated opening movie")
+				return
+			advanced_movie = true
+			continue
 		if vm.waiting_rhythm:
-			if visited != PackedStringArray(["a01", "a02"]) or vm.pc != 7314 or lines != 486:
+			if not advanced_movie or visited != PackedStringArray(["a01", "a02"]) or vm.pc != 7314 or lines != 486:
 				_fail("First rhythm checkpoint not reached through the authored opening")
 				return
 			var code := String(e.profile.decode_rhythm_trigger(vm.pending_song_id).get("song_code", ""))

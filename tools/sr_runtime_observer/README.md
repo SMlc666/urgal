@@ -15,6 +15,11 @@ scope:
 
 ## Build and smoke
 
+Urgal CI runs every top-level Python observer test with synthetic data and
+uses `vm/test_vm.sh` for the synthetic range-codec and trace fixtures. The
+private original-image check is skipped when its image is absent; no native
+parity is claimed from these CI checks.
+
 On Linux with i686 MinGW GCC and Wine available, run
 `sh observer/build.sh`. The DLL is an ordinary import of `sr_observer.exe`;
 keep both beside each other in a diagnostics directory, not with the game.

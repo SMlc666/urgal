@@ -3,6 +3,8 @@ extends SceneTree
 ## branch; never inject a PC, result, map mask or flag. This is not a native
 ## Windows comparison or an interactive performance test.
 
+const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
+
 var _next_scene := ""
 
 
@@ -49,6 +51,7 @@ func _walk(dir: String, tag: int) -> String:
 	var played := 0
 	var maps := 0
 	var branch := ""
+	var advanced_movie := false
 	for _step in range(25000):
 		if not _next_scene.is_empty():
 			var target := _next_scene
@@ -60,8 +63,13 @@ func _walk(dir: String, tag: int) -> String:
 					return "unexpected scene after a05"
 			if maps == 2 and branch.is_empty():
 				branch = vm.current_scene_alias
+		if vm.waiting_media != SR01ScriptVM.Media.NONE:
+			if advanced_movie or not Isolation.advance_unhosted_a01_movie(vm):
+				return "unexpected or repeated opening movie"
+			advanced_movie = true
+			continue
 		if vm.waiting_rhythm:
-			if played >= charts.size() or vm.current_scene_alias != charts[played]:
+			if not advanced_movie or played >= charts.size() or vm.current_scene_alias != charts[played]:
 				return "unexpected rhythm pause"
 			var code := String(engine.profile.decode_rhythm_trigger(vm.pending_song_id).get("song_code", ""))
 			if code != "SR17" or not engine.load_song(code):
