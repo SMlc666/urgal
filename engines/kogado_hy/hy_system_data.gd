@@ -15,7 +15,9 @@ var sys_global_flags: Dictionary = {} # bit_index (0..63) -> bool
 # 403B51..403B6B: a fresh system has only SR01. A loaded file owns all 20 bytes.
 var unlocked_bgm: Array[int] = [1]
 var high_scores: Dictionary = {} # song_code -> [easy, normal, hard]
+# Untagged native-shaped intervals are preserved, not used as authored IDs.
 var read_intervals: Dictionary = {} # script_id (int) -> Array of [start_line, end_line]
+var authored_reads := preload("res://engines/kogado_hy/hy_authored_read_ledger.gd").new()
 var dirty: bool = false
 
 
@@ -25,11 +27,13 @@ func reset() -> void:
 	unlocked_bgm.assign([1])
 	high_scores.clear()
 	read_intervals.clear()
+	authored_reads.load_from(null)
 	dirty = false
 
 
 func load_from_sandbox(codec: Object, saves: UrgalSaveSandbox) -> bool:
 	reset()
+	authored_reads.load_from(saves)
 	if codec == null or saves == null or not saves.has_file(SRSYS_FILENAME):
 		return false
 	var raw := saves.read_bytes(SRSYS_FILENAME)

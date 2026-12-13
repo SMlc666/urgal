@@ -250,8 +250,8 @@ func _live_scene_change(game: String) -> void:
 		if not p.engine.vm.dialogue_log.is_empty():
 			break
 		p._process(0.5)
-	_check(p.engine.vm.dialogue_log.size() == 1 and p.system_data.is_line_read(2, 0),
-		"scr0002 begins at its own read index")
+	_check(p.engine.vm.dialogue_log.size() == 1 and p.engine.vm.dialogue_offset == 0,
+		"scr0002 begins at its own backlog index")
 	_check(p.save_slot(2) == OK and p.load_slot(2) and p.load_slot(2), "reload the same portable scene twice")
 	var font := preload("res://tests/test_hy_native_text.gd").FontProbe.new()
 	p.surface_renderer.font = font
