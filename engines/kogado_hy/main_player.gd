@@ -424,6 +424,8 @@ func open_load_menu(from_state: int = AppState.TITLE) -> void:
 	refresh_save_slots_meta()
 	if from_state == AppState.MAP_SELECT:
 		_begin_map_slot_picker()
+	elif not system_ui_renderer.save_layout.can_target(false, save_slots_meta, save_scroll_top, save_selected_slot):
+		save_selected_slot = -1
 	_forms.cancel_save_pointer()
 	app_state = AppState.LOAD_MENU
 	_render_current_state()
