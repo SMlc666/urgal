@@ -57,6 +57,7 @@ for test in \
     tests/kogado_hy/test_hy_music_rows.gd \
     tests/kogado_hy/test_hy_judgment_interval.gd \
     tests/kogado_hy/test_hy_rhythm_playback.gd \
+    tests/kogado_hy/test_hy_keysound_polyphony.gd \
     tests/kogado_hy/test_hy_musicu_visual_gaps.gd \
     tests/kogado_hy/test_hy_freeplay_swirl.gd \
     tests/kogado_hy/test_hy_rhythm_result.gd \
@@ -138,6 +139,11 @@ for test in \
     fi
     if [[ "$test" == tests/kogado_hy/test_hy_escape_phases.gd ]] && ! grep -q '^A15 Escape phases: trials=3 failures=0$' "$log"; then
         echo 'Hy Escape timing witness exited before all controls.' >&2
+        exit 1
+    fi
+    if [[ "$test" == tests/kogado_hy/test_hy_keysound_polyphony.gd ]] &&
+            ! grep -Fxq 'Hy keysound polyphony: observations=9 failures=0' "$log"; then
+        echo 'Hy keysound polyphony did not complete all software PCM observations.' >&2
         exit 1
     fi
     # Godot may log a script failure without returning a nonzero process code.
