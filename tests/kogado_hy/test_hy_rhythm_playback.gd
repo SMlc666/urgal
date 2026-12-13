@@ -5,8 +5,35 @@ extends SceneTree
 const S = KogadoHyMainPlayer.AppState
 var failures := 0
 
+class Bank extends RefCounted:
+	var reads: Array[String] = []
+
+	func hypack_list_tsv(_path: String) -> String:
+		var names := ""
+		for i in range(225):
+			names += "Key%d\t16\n" % i
+		return names
+
+	func hypack_read_entry(_path: String, id: String) -> PackedByteArray:
+		reads.append(id)
+		var data := "ADP1".to_ascii_buffer()
+		data.resize(16)
+		data.encode_u32(4, 1)
+		data.encode_u32(8, 44100)
+		data.encode_u32(12, 1)
+		return data
+
+	func decode_adp1_pcm(_data: PackedByteArray) -> PackedByteArray:
+		return PackedByteArray([0, 0])
+
+
 class Mixer extends HyAudioManager:
 	var jobs: Array[Dictionary] = []
+	var played: Array[String] = []
+
+	func trigger_keysound(keysound_name: String) -> bool:
+		played.append(keysound_name)
+		return true
 
 	func play_bgm_file_async(path: String, _loop: bool = true, ready: Callable = Callable(), _vm: bool = false) -> bool:
 		if not FileAccess.file_exists(path):
@@ -27,7 +54,7 @@ class Mixer extends HyAudioManager:
 class TestEngine extends UrgalKogadoHyEngine:
 	var valid_chart := true
 	func load_song(_code: String) -> bool:
-		return musicu.load_chart_bytes(("0,0,k,d\n88200,1,k,s" if valid_chart else "0,0,k,d\nbad,0,k,s").to_ascii_buffer())
+		return musicu.load_chart_bytes(("0,0,@,visible\n0,0,key1,e\n88200,1,key2,q" if valid_chart else "0,0,k,d\nbad,0,k,s").to_ascii_buffer())
 
 class Player extends KogadoHyMainPlayer:
 	func _ready() -> void:
@@ -51,8 +78,29 @@ func key(code: Key) -> void:
 	root.push_input(event)
 
 
+func _rank_projection() -> void:
+	var mc := HyMusicuController.new()
+	var chart := ""
+	var raw := "asdfjkl;ghqweruioptyzxcvm,./bn".replace(",", "<")
+	for i in range(raw.length()):
+		chart += "%d,0,s,%s\n" % [i, raw[i]]
+	check(mc.load_chart_bytes(chart.to_ascii_buffer()), "native 30-key chart")
+	for rank in [1, 0, 2]:
+		mc.project_chart(rank, false)
+		var displayed := ""
+		var manual := 0
+		for note in mc.notes:
+			displayed += note.key
+			if not note.automatic:
+				manual += 1
+		check(displayed == ("asdfjkl;ghqweruioptyzxcvm,./bn" if rank == 2 else "asdfjkl;fj".repeat(3)),
+			"reproject all rows and folded columns without losing source, rank %d" % rank)
+		check(manual == (18 if rank == 0 else 30), "assist flags match the active rank")
+
+
 func _run() -> void:
 	_test_wait_strip()
+	_rank_projection()
 	var p := Player.new()
 	var mixer := Mixer.new()
 	var engine := TestEngine.new()
@@ -73,6 +121,16 @@ func _run() -> void:
 	DirAccess.make_dir_recursive_absolute(song)
 	for file in ["Song.pak", "song.adp"]:
 		FileAccess.open(song.path_join(file), FileAccess.WRITE).close()
+	var bank := Bank.new()
+	mixer.codec = bank
+	var path := song.path_join("Key.pak")
+	FileAccess.open(path, FileAccess.WRITE).close()
+	var refs: Array[Dictionary] = [{"keysound":"key224"}, {"keysound":"KEY224"}, {"keysound":"key98"}]
+	check(mixer.preload_chart_keysounds(path, refs) == 2 and bank.reads == ["Key98", "Key224"],
+		"late bank entries are decoded once each, skipping all unused samples")
+	check(mixer.preload_chart_keysounds(path, []) == 0 and mixer.get_keysound_stream("key224") == null,
+		"new empty chart cannot reuse previous samples")
+	mixer.codec = null
 	var mc := engine.musicu
 	for broken in ["0,0,k,d\noops", "50,0,k,d\n25,0,k,s", "-100,0,k,d", "bad,0,k,s", "0,0,k,"]:
 		check(not mc.load_chart_bytes(broken.to_ascii_buffer()) and mc.notes.is_empty(),
@@ -97,9 +155,29 @@ func _run() -> void:
 	p._process(0.25)
 	check(not mc.is_playing and mc.current_pcm_pos == 0 and not mixer.bgm_player.playing,
 		"late completion cannot start a subsequent performance")
+	p.config_state.auto_adv = 1
+	p.config_state.word_mode = 2
+	p.config_state.main_vol = 35
+	p.config_state.bgm_vol = 80
+	p.config_state.key_vol = 50
+	p.apply_config()
 	mixer.complete(1)
+	check(is_equal_approx(mixer.bgm_player.volume_db, -26.0), "MainSound uses native attenuation, independent of BGM")
+	check(is_equal_approx(mixer.keysound_pool[0].volume_db, -20.0), "keyboard volume uses its own attenuation")
+	p.config_state.main_vol = 0
+	p.apply_config()
+	check(is_equal_approx(mixer.bgm_player.volume_db, -100.0), "muting main does not restore BGM gain")
 	check(mixer.bgm_player.playing and mc.is_playing, "actual matching playback starts session")
 	p.config_state.timing_mode = 1 # deterministic frame zero, independent of host paint cost
+	p._process(0.0)
+	check(mc.active_lyric.is_empty() and mc.lyrics.size() == 1, "OFF hides lyrics without dropping timed records")
+	p.config_state.word_mode = 1
+	p.apply_config()
+	p._process(0.0)
+	check(mc.active_lyric == "visible", "re-enable lyrics in same session")
+	check(mc.notes[0].key == "d" and mc.notes[1].key == "a", "Normal projects E/Q onto D/A in the displayed chart")
+	key(KEY_E)
+	check(mc.score == 0 and not mc.notes[0].judged, "Normal rejects raw E for projected D")
 	key(KEY_D)
 	p.config_state.timing_mode = 0
 	check(mc.score == 35 and mc.last_judgment == HyMusicuController.Judgment.GREAT, "QWERTY reaches first note")
@@ -116,6 +194,7 @@ func _run() -> void:
 	check(mc.current_pcm_pos == before + 132300, "lagging sound source cannot drive speculative delta")
 	key(KEY_ESCAPE)
 	check(p.app_state == S.SONG_SELECT, "aborted play returns to Free Play")
+	check(is_equal_approx(mixer.bgm_player.volume_linear, 0.8), "retiring song restores ordinary BGM gain")
 	p.app_state = S.AVG
 	var vm := engine.vm
 	vm.code = PackedByteArray([0x7C, 0, 1, 0, 0xe8, 3, 0, 0, 0x48, 0, 0x49, 0])
@@ -132,6 +211,13 @@ func _run() -> void:
 			mixer.complete(3)
 	check(mixer.jobs.size() == 4 and mc.is_playing and vm.waiting_rhythm and vm.stack == [17],
 		"retry invalid chart, retry failed audio, no manufactured score or second VM dispatch")
+	mixer.played.clear()
+	p.config_state.timing_mode = 1
+	p._process(1.1)
+	check(mixer.played == ["key1", "key2"] and mc.gauge == 32 and mc.score == 0,
+		"ADV auto plays every crossed sound exactly once and increments only gauge")
+	p._process(0.01)
+	check(mixer.played.size() == 2 and mc.gauge == 32, "no repeated automatic notes")
 	key(KEY_ESCAPE)
 	check(p.app_state == S.AVG and vm.stack == [17, 0] and not vm.waiting_rhythm, "explicit abort once after successful retry")
 	check(vm.pc == 10 and vm.wait_timer_ms == 1000, "keep authored wait after retry and abort")
@@ -150,6 +236,31 @@ func _run() -> void:
 		key(KEY_ESCAPE)
 	else:
 		check(false, "truncated track fixture reached")
+	for rank in [2, 0, 1]:
+		p.config_state.rank = rank
+		p.config_state.auto_free = int(rank == 1)
+		mixer.played.clear()
+		key(KEY_ENTER)
+		mixer.complete(mixer.jobs.size() - 1)
+		if rank == 2:
+			check(mc.notes[0].key == "e" and mc.notes[1].key == "q", "Hard retains multi-row chart")
+			key(KEY_D)
+			check(not mc.notes[0].judged, "Hard rejects folded D")
+			key(KEY_E)
+			check(mc.score == 35, "Hard accepts E")
+		elif rank == 0:
+			key(KEY_D)
+			p._process(0.9)
+			key(KEY_A)
+			check(mc.score == 35 and not mc.notes[1].judged, "Easy cannot manually consume outside D/F/J/K")
+			p._process(0.2)
+			check(mc.gauge == 32 and mc.score == 35 and mixer.played == ["key1", "key2"], "Easy auto only outside central four")
+		else:
+			key(KEY_D)
+			check(mc.score == 0 and mc.gauge == 31 and mixer.played == ["key1"], "Free auto does not double-score a coincident press")
+			p._process(1.2)
+			check(mc.gauge == 32 and mc.score == 0 and mixer.played == ["key1", "key2"], "Free auto across frame gap")
+		key(KEY_ESCAPE)
 	DirAccess.remove_absolute(song.path_join("song.adp"))
 	key(KEY_ENTER)
 	p._process(0.5)
@@ -213,6 +324,8 @@ func _original_first_note(game: String) -> void:
 	check(catalog.size() == 17, "original fixture exposes its 17 installed charts")
 	for code in catalog:
 		check(p.engine.load_song(code), "original chart parses: " + code)
+	p.config_state.rank = 1
+	p.config_state.auto_free = 0
 	p.config_state.timing_mode = 0
 	p.title_hovered = "free_play"
 	key(KEY_ENTER)
@@ -262,7 +375,12 @@ func _original_first_note(game: String) -> void:
 		check(false, "window Enter loads the first chart")
 		p.free()
 		return
+	for n in mc.notes:
+		if p.audio_mgr.get_keysound_stream(n.keysound) == null:
+			check(false, "real performance did not prepare all note samples")
+			break
 	var note := mc.notes[0]
+	check(note.chart_key == "o" and note.key == "l", "Normal SR01 projects the first O as L")
 	var source := p.audio_mgr.bgm_player
 	var deadline := Time.get_ticks_msec() + 25000
 	while Time.get_ticks_msec() < deadline:
@@ -271,8 +389,8 @@ func _original_first_note(game: String) -> void:
 			continue
 		var audio := roundi(source.get_playback_position() * HyMusicuController.AUDIO_UNITS_PER_SEC)
 		if audio >= int(note.pcm_pos) - 1700:
-			key(String(note.key).to_upper().unicode_at(0))
-			print("SR01 first note: audio=", audio, " chart=", mc.current_pcm_pos, " target=", note.pcm_pos,
+			key(KEY_L)
+			print("SR01 first note: raw=", note.chart_key, " shown=", note.key, " audio=", audio, " chart=", mc.current_pcm_pos, " target=", note.pcm_pos,
 				" judgment=", mc.last_judgment, " score=", mc.score)
 			check(mc.score > 0 and note.judged, "natural playback and window event hit first note")
 			key(KEY_ESCAPE)
@@ -291,14 +409,28 @@ func _check_preparation_corpus(p: Player) -> void:
 		all_song_ids.append(id)
 	var catalog := p.engine.profile.free_play_songs(p.engine.game_dir, all_song_ids)
 	check(catalog.size() == 17, "private asset preparation covers 17 released charts")
+	var checked := 0
+	var silent := 0
 	for code in catalog:
 		check(p.start_musicu_session(code) and p._performance.pending, "visible prepare (including warm cache): " + code)
 		await _wait_prepare(p)
 		check(p._performance.can_judge() and p.audio_mgr.last_bgm_path.get_base_dir().get_file() == code
 			and not p.engine.musicu.notes.is_empty() and p.musicu_keysounds_loaded > 0
 			and p.musicu_renderer.song_bg_surface != null, "prepared song and owned track: " + code)
+		check(p.engine.musicu.performance_rank == 1 and not p.engine.musicu.full_auto,
+			"prepare keeps the selected Normal/manual profile: " + code)
+		var required := {}
+		for note in p.engine.musicu.notes:
+			check(note.key in "asdfjkl;" and not note.automatic, "Normal keyboard domain: " + code)
+			checked += 1
+			required[String(note.keysound).to_lower()] = true
+			if p.audio_mgr.get_keysound_stream(note.keysound) == null:
+				silent += 1
+		check(p.musicu_keysounds_loaded == required.size(), "prepare exactly the chart's referenced samples: " + code)
 		key(KEY_ESCAPE)
 		check(p.app_state == S.SONG_SELECT, "cancel to Free Play: " + code)
+	print("Prepared catalog note sounds: checked=", checked, " silent=", silent)
+	check(checked == 4676 and silent == 0, "all 4,676 prepared catalog notes resolve to decoded audio")
 	# Leave a final worker running when the player is unmounted.
 	p.start_musicu_session("SR01")
 	await process_frame

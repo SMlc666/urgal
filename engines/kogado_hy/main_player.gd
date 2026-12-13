@@ -227,13 +227,14 @@ func apply_config() -> void:
 	if audio_mgr.video_player != null:
 		audio_mgr.video_player.volume_db = linear_to_db(maxf(0.0001, float(config_state.bgm_vol) / 100.0))
 	for kp in audio_mgr.keysound_pool:
-		kp.volume_db = linear_to_db(maxf(0.0001, float(config_state.key_vol) / 100.0))
+		kp.volume_db = audio_mgr._native_gain_db(config_state.key_vol)
 
 
 func _apply_vm_channel_gains() -> void:
 	var vm := engine.vm
 	# User sliders and script gain are separate; changing one must retain the other.
 	audio_mgr.set_bgm_gain(config_state.bgm_vol, vm.bgm_volume_pct if vm else 100)
+	_performance.apply_mix()
 	# SR.exe 41D058/41D06C stores GameForm+4C8 as VolumeRear. Source Z,
 	# not the channel name, selects it. Environment shares SE's front master.
 	var rear := config_state.rear_vol
@@ -705,8 +706,8 @@ func finish_musicu_session(aborted: bool = false) -> Dictionary:
 		return {}
 	var summary := engine.musicu.get_summary() if engine.musicu != null else {}
 	summary["aborted"] = aborted
-	if not aborted and not musicu_song_code.is_empty():
-		if system_data.record_song_score(musicu_song_code, config_state.rank, int(summary.get("score", 0))):
+	if not aborted and not musicu_song_code.is_empty() and engine.musicu != null and not engine.musicu.full_auto:
+		if system_data.record_song_score(musicu_song_code, engine.musicu.performance_rank, int(summary.get("score", 0))):
 			system_data.save_to_sandbox(engine.codec, saves)
 	if engine.musicu != null:
 		engine.musicu.is_playing = false
