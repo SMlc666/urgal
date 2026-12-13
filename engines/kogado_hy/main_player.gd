@@ -44,6 +44,7 @@ var app_state: int = AppState.TITLE:
 			_avg_modal_base = null
 			_presented_avg = {}
 			_forms.leave_screen(value != AppState.LOAD_MENU)
+			avg_skip_accum = 0.0
 			if app_state == AppState.LOAD_MENU:
 				_load_backdrop = null
 			if app_state == AppState.MUSICU:
@@ -71,8 +72,11 @@ var avg_auto_mode: bool = false:
 			_auto_selected_at = avg_anim_tick
 			avg_skip_mode = false
 		avg_auto_mode = value
+# Button latch only. The physical Ctrl state belongs to HyFormInput.
 var avg_skip_mode: bool = false:
 	set(value):
+		if value != avg_skip_mode:
+			avg_skip_accum = 0.0
 		if value and not avg_skip_mode:
 			_skip_selected_at = avg_anim_tick
 			avg_auto_mode = false
@@ -99,6 +103,9 @@ var avg_menu_open: bool = false:
 	set(value):
 		if value != avg_menu_open:
 			_avg_modal_base = null
+			avg_skip_accum = 0.0
+			if value:
+				_forms.clear_ctrl_skip()
 		avg_menu_open = value
 var avg_rain_time: float = 0.0
 const LEGACY_WIPE_DURATION := 0.35
@@ -843,8 +850,14 @@ func _advance_script_pause(delta: float, skipping: bool) -> bool:
 	return false
 
 
+func _skip_requested() -> bool:
+	# AVG +0x82 and +0x84 are independent in SR.exe (4359EA–435A12).
+	return avg_skip_mode or _forms.ctrl_skip_held()
+
+
 func _skip_unprotected() -> bool:
-	return app_state == AppState.AVG and not avg_menu_open and avg_skip_mode and engine.vm != null and not engine.vm.dispatch_override
+	return app_state == AppState.AVG and not avg_menu_open and _skip_requested() \
+		and engine.vm != null and not engine.vm.dispatch_override and not engine.vm.waiting_choice
 
 
 func _reveal_cps() -> float:
@@ -938,6 +951,8 @@ func _process(delta: float) -> void:
 		return
 
 	var skipping := _skip_unprotected()
+	if not skipping:
+		avg_skip_accum = 0.0
 	if skipping: # Only cut voice and SE, not looping ENV.
 		if audio_mgr.voice_player != null and audio_mgr.voice_player.playing:
 			audio_mgr.stop_voice()
@@ -1035,7 +1050,7 @@ func _process(delta: float) -> void:
 			avg_dirty = true
 
 	if not completed_reveal and engine.vm.waiting_click and not engine.vm.waiting_choice:
-		if avg_skip_mode:
+		if _skip_unprotected():
 			avg_skip_accum += delta
 			if avg_skip_accum >= SKIP_ADVANCE_DELAY:
 				avg_skip_accum = 0.0
@@ -1257,7 +1272,7 @@ func _on_vm_dialogue(_speaker: String, text: String) -> void:
 	if engine.vm != null:
 		# 436178: skip already active at output starts an instant reveal,
 		# unlike skip pressed later. 427549 also handles a leading CP932 8179.
-		if engine.vm.dispatch_override and (avg_skip_mode or engine.vm.text_speed == 0 or text.begins_with("【")):
+		if engine.vm.dispatch_override and (_skip_requested() or engine.vm.text_speed == 0 or text.begins_with("【")):
 			avg_visible_chars = float(engine.vm.message_buffer.length())
 		system_data.mark_line_read(engine.vm.script_id, maxi(0, engine.vm.dialogue_offset + engine.vm.dialogue_log.size() - 1))
 	avg_dirty = true

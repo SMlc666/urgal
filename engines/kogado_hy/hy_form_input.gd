@@ -8,6 +8,7 @@ const FormActions = preload("res://engines/kogado_hy/hy_form_actions.gd")
 var player: KogadoHyMainPlayer
 var commands: FormActions
 var _focused := true
+var _ctrl_skip_keys: Dictionary = {}
 var _owns_title_mouse_mode := false
 var _slot_guard: Dictionary = {}
 var _game_exit_hover := ""
@@ -78,6 +79,7 @@ func _cancel_owner(clear_hover: bool = false) -> bool:
 
 
 func leave_screen(present_cursor_restore: bool = true) -> void:
+	clear_ctrl_skip()
 	_cancel_owner(true)
 	if player.app_state == AppState.TITLE:
 		_hide_title_cursor(present_cursor_restore)
@@ -134,7 +136,40 @@ func _album_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 	handle_logical_click(pos, mb.button_index)
 
 
+func ctrl_skip_held() -> bool:
+	return not _ctrl_skip_keys.is_empty()
+
+
+func clear_ctrl_skip() -> void:
+	if ctrl_skip_held():
+		_ctrl_skip_keys.clear()
+		player.avg_skip_accum = 0.0
+
+
+func _route_ctrl_skip(event: InputEventKey) -> bool:
+	if event.keycode != KEY_CTRL and event.physical_keycode != KEY_CTRL:
+		return false
+	var was_held := ctrl_skip_held()
+	var side := event.location
+	if not event.pressed:
+		# A release is never owned by the modal/scene currently on top.
+		if side == KEY_LOCATION_UNSPECIFIED:
+			_ctrl_skip_keys.clear() # Unidentified release: safest to stop.
+		else:
+			_ctrl_skip_keys.erase(side)
+			_ctrl_skip_keys.erase(KEY_LOCATION_UNSPECIFIED)
+	elif not event.echo and _focused and player.app_state == AppState.AVG \
+			and player.engine.vm != null and not player._menu_owns_input() \
+			and (not player.is_inside_tree() or player.is_visible_in_tree()):
+		_ctrl_skip_keys[side] = true
+	if was_held != ctrl_skip_held() and not player.avg_skip_mode:
+		player.avg_skip_accum = 0.0
+	return true
+
+
 func route(event: InputEvent) -> void:
+	if event is InputEventKey and _route_ctrl_skip(event as InputEventKey):
+		return
 	if player.app_state == AppState.TITLE_RETURN:
 		return # A transition cannot transfer an early press to Title.
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -357,13 +392,20 @@ func window_event(what: int) -> void:
 		Node.NOTIFICATION_WM_WINDOW_FOCUS_IN:
 			_focused = true
 			return
-		Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		Node.NOTIFICATION_APPLICATION_FOCUS_IN:
+			_focused = true
+			return
+		Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT, Node.NOTIFICATION_APPLICATION_FOCUS_OUT:
 			_focused = false
-		Node.NOTIFICATION_WM_MOUSE_EXIT, Node.NOTIFICATION_EXIT_TREE:
+			clear_ctrl_skip()
+		Node.NOTIFICATION_WM_MOUSE_EXIT:
 			pass
+		Node.NOTIFICATION_EXIT_TREE:
+			clear_ctrl_skip()
 		CanvasItem.NOTIFICATION_VISIBILITY_CHANGED:
 			if player.is_visible_in_tree():
 				return
+			clear_ctrl_skip()
 		_:
 			return
 	if _cancel_owner(true) and what != Node.NOTIFICATION_EXIT_TREE:
@@ -870,8 +912,6 @@ func _handle_key(keycode: int) -> void:
 					player._render_current_state()
 			KEY_A:
 				commands.avg_command("auto")
-			KEY_CTRL:
-				commands.avg_command("skip")
 			KEY_H:
 				player.avg_mes_visible = not player.avg_mes_visible
 				player._render_current_state()
