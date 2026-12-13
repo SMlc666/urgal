@@ -181,7 +181,12 @@ func _original_first_note(game: String) -> void:
 		check(false, "boot original song fixture")
 		p.free()
 		return
-	for code in HyOriginalLayout.SONG_CODES:
+	var all_song_ids: Array[int] = []
+	for id in range(1, 21):
+		all_song_ids.append(id)
+	var catalog := p.engine.profile.free_play_songs(game, all_song_ids)
+	check(catalog.size() == 17, "original fixture exposes its 17 installed charts")
+	for code in catalog:
 		check(p.engine.load_song(code), "original chart parses: " + code)
 	p.config_state.timing_mode = 0
 	p.title_hovered = "free_play"
