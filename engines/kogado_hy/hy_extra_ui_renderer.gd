@@ -20,6 +20,7 @@ const SONG_FOCUS_FRAME_TICKS := 4
 const Layout := preload("res://engines/kogado_hy/hy_extra_layout.gd")
 var _music := HyTree.new()
 var _album := HyTree.new()
+var album_wave := preload("res://engines/kogado_hy/hy_album_wave.gd").new()
 var _town := HyTree.new()
 var _song := HyTree.new()
 var _music_actions := {}
@@ -443,7 +444,8 @@ func render_album(page_idx: int, hovered_slot: int = -1, viewing_cg_idx: int = -
 			var cg := page_idx * HyOriginalLayout.ALBUM_PER_PAGE + slot
 			var unlocked := not get_album_unlocked_variants(cg, unlocked_cgs).is_empty()
 			var id: String = _thumbs[slot]
-			_album.set_state(id, {"asset": "SR/AlbumEv%02d" % (cg + 1) if unlocked else ""})
+			var asset := "SR/AlbumEv%02d" % (cg + 1) if unlocked else ""
+			_album.set_state(id, album_wave.thumbnail(slot, asset, surface_renderer))
 			if slot == hovered_slot and _album.interactive(id):
 				_album.set_rect("LightPanel", _album.rect(id))
 				# A THyRGBPanel with no OnAnime callback (4D96EC / 4D4DA4).

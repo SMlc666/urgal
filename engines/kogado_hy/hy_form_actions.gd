@@ -215,7 +215,11 @@ func album_picture(back: bool) -> String:
 func album(hit: Dictionary) -> String:
 	match String(hit.get("type", "")):
 		"page":
-			player.album_page = int(hit.get("page", 0))
+			var target := int(hit.get("page", 0))
+			if target == player.album_page:
+				return "album_page_%d" % target
+			player.extra_ui_renderer.album_wave.begin()
+			player.album_page = target
 			player.album_hovered_slot = -1
 			player._render_current_state()
 			return "album_page_%d" % player.album_page

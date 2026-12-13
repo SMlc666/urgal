@@ -529,6 +529,7 @@ func open_song_select(resume_code := "") -> bool:
 
 func open_album_menu() -> void:
 	extra_ui_renderer.cancel_extra_presses()
+	extra_ui_renderer.album_wave.begin(true)
 	album_page = 0
 	album_hovered_slot = -1
 	album_viewing_cg = -1
@@ -733,6 +734,10 @@ func _reveal_cps() -> float:
 func _process(delta: float) -> void:
 	if _menu_owns_input():
 		_actions.tick_menu_win(delta)
+		return
+	if app_state == AppState.ALBUM_MENU:
+		if album_viewing_cg < 0 and extra_ui_renderer.album_wave.advance(delta):
+			_render_current_state()
 		return
 	if app_state == AppState.MAP_SELECT:
 		# Batch elapsed AVG ticks as a single native update (435AB6).
