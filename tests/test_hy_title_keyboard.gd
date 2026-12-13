@@ -66,6 +66,96 @@ func _run() -> void:
 	_key(p, KEY_ENTER)
 	_check(p.title_modal == "exit", "Enter dispatches the focused Exit action")
 	p.free()
+	_load_modal("")
+	var real := OS.get_environment("URGAL_SR_DIR")
+	if not real.is_empty():
+		_load_modal(real)
 	if _failures == 0:
 		print("[PASS] Root title keyboard shares visible action order and pointer dispatch")
 	quit(1 if _failures > 0 else 0)
+
+
+class LoadArt extends RefCounted:
+	func has_entry(path: String) -> bool:
+		return path in ["TitleBack", "TitleLoad", "SaveLoadScreen", "Cursor"]
+
+	func read_entry(path: String) -> PackedByteArray:
+		var img: Image
+		match path:
+			"TitleBack":
+				img = UrgalSurface.new(640, 480, Color8(12, 78, 194)).image
+				img.fill_rect(Rect2i(530, 0, 110, 480), Color8(204, 44, 31))
+			"TitleLoad":
+				img = UrgalSurface.new(120, 72, Color.WHITE).image
+				img.fill_rect(Rect2i(0, 24, 120, 48), Color.YELLOW)
+			"Cursor":
+				img = UrgalSurface.new(32, 32, Color.GREEN).image
+			"SaveLoadScreen":
+				img = UrgalSurface.new(640, 480, Color8(161, 173, 211, 128)).image
+				img.fill_rect(Rect2i(118, 62, 400, 300), Color.WHITE)
+			_:
+				return PackedByteArray()
+		return img.save_png_to_buffer()
+
+
+func _pointer(pos: Vector2i, button: MouseButton, down: bool) -> void:
+	var event := InputEventMouseButton.new()
+	event.button_index = button
+	event.position = Vector2(pos)
+	event.pressed = down
+	root.push_input(event, true)
+
+
+func _load_modal(game_dir: String) -> void:
+	var p := KogadoHyMainPlayer.new()
+	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, p):
+		_check(false, "Isolated Title Load player")
+		p.free()
+		return
+	p.framebuffer.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	p.framebuffer.size = Vector2(640, 480)
+	if game_dir.is_empty():
+		p.vfs.mount_provider("SR", LoadArt.new())
+		p.engine.profile = SrTitleProfile.new()
+		p.enter_title()
+	elif p.boot_game(game_dir) != OK:
+		_check(false, "Title Load needs the authorized game folder")
+		p.free()
+		return
+	var title: Image = p.framebuffer.surface.image.duplicate()
+	var screen := p.surface_renderer.load_surface("SR/SaveLoadScreen")
+	if screen == null:
+		_check(false, "Load overlay present")
+		p.free()
+		return
+	var load_pos := p.surface_renderer.title_rect("load").get_center()
+	_pointer(load_pos, MOUSE_BUTTON_LEFT, true)
+	var updates := [0]
+	p.framebuffer.texture.changed.connect(func(): updates[0] += 1)
+	_pointer(load_pos, MOUSE_BUTTON_LEFT, false)
+	_check(updates[0] == 1, "Opening Data Load presents only the final composite: %d" % updates[0])
+	_check(p.app_state == p.AppState.LOAD_MENU, "Click Data Load through viewport")
+	var img := p.framebuffer.surface.image
+	for sample in [Vector2i(8, 8), Vector2i(585, 200), load_pos, Vector2i(130, 80)]:
+		var overlay := screen.image.get_pixelv(sample)
+		var expected := title.get_pixelv(sample).blend(overlay)
+		var actual := img.get_pixelv(sample)
+		_check(actual.a8 == 255 and absf(expected.r - actual.r) <= 0.008
+			and absf(expected.g - actual.g) <= 0.008 and absf(expected.b - actual.b) <= 0.008,
+			"Data Load blends its own alpha over the neutral title at %s" % sample)
+	var edge := Rect2i(0, 0, 100, 480)
+	var first := img.get_region(edge).get_data()
+	var tree := p.system_ui_renderer.save_layout.tree
+	var row := tree.rect("SaveData2").get_center()
+	_pointer(row, MOUSE_BUTTON_WHEEL_DOWN, true)
+	_check(p.save_scroll_top == 1 and img.get_region(edge).get_data() == first, "Scroll must not accumulate dimming")
+	p.save_slots_meta[2] = {"exists": true}
+	_pointer(row, MOUSE_BUTTON_LEFT, true)
+	_pointer(row, MOUSE_BUTTON_LEFT, false)
+	_check(p.save_selected_slot == 2 and img.get_region(edge).get_data() == first, "Row selection preserves title")
+	var close := tree.rect("CloseButton").get_center()
+	_pointer(close, MOUSE_BUTTON_LEFT, true)
+	_pointer(close, MOUSE_BUTTON_LEFT, false)
+	_check(p.app_state == p.AppState.TITLE and img.get_pixel(8, 8) == title.get_pixel(8, 8),
+		"Close restores the undimmed title")
+	p.free()

@@ -75,6 +75,7 @@ func _real(dir: String) -> void:
 		p.free()
 		return
 	await create_timer(0.1).timeout
+	check(preload("res://tests/kogado_hy/isolated_player.gd").advance_a01_intro(p), "Da Capo presents the 5 s and 3 s script waits before the letter")
 	var vm := p.engine.vm
 	p._process(0.025)
 	var partial := p.avg_visible_chars

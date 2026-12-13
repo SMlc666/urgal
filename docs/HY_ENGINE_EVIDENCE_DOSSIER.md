@@ -53,6 +53,27 @@ Evidenced by the 7 SR title units (`srdata.c`, `srfunc_sreffect.c`, `vm_opcodes.
 
 ---
 
+### SRSys global flags and Album ending counters
+
+The first eight decoded bytes are one 64-bit bank, not eight route-clear
+booleans. SR.exe handlers 0x22 (0x425EBC) and 0x23 (0x425EE8) access this
+bank via 0x403BB0 and 0x403BEC. Values are normalized to boolean, and
+indices outside 0..63 are ignored on write and read as zero. A numbered
+slot restore must retain the active profile's bank.
+
+Album initialization (0x45290E..0x4529DD) counts 0x3C/3B/3A/38/36/34 for
+GoodEndNum (+0xBC) and 0x39/37/35 for BadEndNum (+0xC4). Music visibility
+and one Good End share 0x3C. SideWin's 0x3D is not counted. 0x79
+(0x426C50 -> 0x43715C) requests credits without supplying a route ID;
+showing or skipping credits must not itself manufacture a completion.
+No inferred legacy flag is removed: previously introduced bits cannot
+be distinguished from authored progress based on the bitfield alone.
+
+`test_hy_srsys_flags.gd` exercises isolated single-bit SR10 fixtures,
+clear/re-save, and VM writes. With private resources it also runs ten
+original assignment fragments (nine endings plus SideWin) and reloads
+their merged profile. This is not a full route or credits timing test.
+
 ### Title Music visibility (verified against SR.exe and the default Wine title)
 
 Title entry at `0x00442DF4` clears the root focused index to `-1` and passes SRSys

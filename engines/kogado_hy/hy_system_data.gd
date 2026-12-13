@@ -3,15 +3,14 @@ extends RefCounted
 
 ## Persistent Symphonic Rain Global System Data (SRSys.sav).
 ## Wraps HySaveFormat.build_srsys / parse_srsys for bit-exact SR10 persistence:
-## - 64-bit global flags bitfield (bytes 0..7, FUN_00403bec, e.g. bit 0x3C = Al Fine unlock)
+## - 64-bit global flags bitfield (bytes 0..7, FUN_00403bec, e.g. bit 0x3C = Music visibility and one Good End)
 ## - CG Album unlock bitmask (0..127)
-## - Route Clear / Ending flags (0..7: 0..5 Good Ends, 6..7 Bad Ends)
+## - Album ending counts are projections of those global flags, not another field.
 ## - Per-script Read-Text Intervals (for Skip-Read & completion tracking)
 
 const SRSYS_FILENAME := "SRSys.sav"
 
 var unlocked_cgs: Array[int] = []
-var clear_flags: Array[int] = []
 var sys_global_flags: Dictionary = {} # bit_index (0..63) -> bool
 var unlocked_bgm: Array[int] = []
 var high_scores: Dictionary = {} # song_code -> [easy, normal, hard]
@@ -21,7 +20,6 @@ var dirty: bool = false
 
 func reset() -> void:
 	unlocked_cgs.clear()
-	clear_flags.clear()
 	sys_global_flags.clear()
 	unlocked_bgm.clear()
 	high_scores.clear()
@@ -41,10 +39,6 @@ func load_from_sandbox(codec: Object, saves: UrgalSaveSandbox) -> bool:
 		var id := int(cg)
 		if id >= 0 and id < 128 and not unlocked_cgs.has(id):
 			unlocked_cgs.append(id)
-	for cf in parsed.get("clear_flags", []):
-		var id := int(cf)
-		if id >= 0 and id < 8 and not clear_flags.has(id):
-			clear_flags.append(id)
 	var gf: Dictionary = parsed.get("sys_global_flags", {})
 	for bit_k in gf.keys():
 		if bool(gf[bit_k]):
@@ -66,7 +60,7 @@ func load_from_sandbox(codec: Object, saves: UrgalSaveSandbox) -> bool:
 func save_to_sandbox(codec: Object, saves: UrgalSaveSandbox) -> Error:
 	if codec == null or saves == null:
 		return ERR_INVALID_PARAMETER
-	var packed := HySaveFormat.build_srsys(codec, unlocked_cgs, clear_flags, read_intervals, unlocked_bgm, high_scores, sys_global_flags)
+	var packed := HySaveFormat.build_srsys(codec, unlocked_cgs, sys_global_flags, read_intervals, unlocked_bgm, high_scores)
 	var err := saves.write_bytes_atomic(SRSYS_FILENAME, packed)
 	if err == OK:
 		dirty = false
@@ -103,31 +97,27 @@ func is_cg_unlocked(cg_idx: int) -> bool:
 	return unlocked_cgs.has(cg_idx)
 
 
-func unlock_ending(ending_id: int) -> bool:
-	if ending_id < 0 or ending_id >= 8:
-		return false
-	if clear_flags.has(ending_id):
-		return false
-	clear_flags.append(ending_id)
-	clear_flags.sort()
-	dirty = true
-	return true
+# SR.exe 45290E..4529DD calls 403BEC once per bit; GoodEndNum (+BC)
+# and BadEndNum (+C4) count flagged routes even when several share a byte.
+# 3C also enables Title Music. 3D selects SideWin but adds no ending.
+const GOOD_END_BITS: Array[int] = [0x3C, 0x3B, 0x3A, 0x38, 0x36, 0x34]
+const BAD_END_BITS: Array[int] = [0x39, 0x37, 0x35]
+
+
+func _count_flags(bits: Array[int]) -> int:
+	var count := 0
+	for bit in bits:
+		if has_global_flag(bit):
+			count += 1
+	return count
 
 
 func get_good_end_count() -> int:
-	var n := 0
-	for cf in clear_flags:
-		if cf >= 0 and cf <= 5:
-			n += 1
-	return n
+	return _count_flags(GOOD_END_BITS)
 
 
 func get_bad_end_count() -> int:
-	var n := 0
-	for cf in clear_flags:
-		if cf >= 6 and cf <= 7:
-			n += 1
-	return n
+	return _count_flags(BAD_END_BITS)
 
 
 func mark_line_read(script_id: int, line_idx: int) -> void:

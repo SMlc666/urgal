@@ -2,7 +2,7 @@ extends SceneTree
 ## Optional private resources. Exercise real mask setup and result consumption,
 ## not a claim that these flag states are reached on a complete route.
 class Player extends KogadoHyMainPlayer:
-	func _step_vm_until_pause(_limit: int = 64, _skip_waits: bool = false) -> void:
+	func _step_vm_until_pause(_limit: int = 64) -> void:
 		# Stop after the caller's own DUP, SET_RET, POP.
 		engine.vm.run_steps(3, false, false)
 

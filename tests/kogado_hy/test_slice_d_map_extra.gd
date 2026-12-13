@@ -4,6 +4,10 @@ extends SceneTree
 ## TAlbumMenu (40 authored CG rows), and TMusicSelMenu (19-row BGM Jukebox) on 640x480 HAL.
 
 func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
 	var sr_dir := OS.get_environment("KOGADO_SR_DIR")
 	if sr_dir.is_empty():
 		sr_dir = OS.get_environment("URGAL_SR_DIR")
@@ -16,7 +20,7 @@ func _initialize() -> void:
 	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, player):
 		quit(1)
 		return
-	assert(player.boot_game(sr_dir) == OK, "Failed to boot Symphonic Rain")
+	assert(player.engine.is_booted or player.boot_game(sr_dir) == OK, "Failed to boot Symphonic Rain")
 	assert(player.get_child_count() == 3, "Zero fake Godot Control UI invariant violated")
 
 	var extra := player.extra_ui_renderer
@@ -101,4 +105,6 @@ func _initialize() -> void:
 	print("[PASS] 4. TMapUnit 0x80 AVG -> MAP_SELECT -> script consumed tag 3")
 
 	print("=== ALL SLICE D MAP & EXTRA UI VERIFICATION TESTS PASSED ===")
+	player.free()
+	await create_timer(0.6).timeout # Drain queued mixer releases.
 	quit(0)

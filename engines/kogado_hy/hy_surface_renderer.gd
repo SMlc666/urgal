@@ -233,7 +233,7 @@ func _blit_title_alpha(art: Image, src: Rect2i, pos: Vector2i) -> void:
 
 # The game saves the covered pixels before drawing the cursor, then restores
 # them before reusing the backbuffer. Keep the presented frame capturable.
-func move_title_cursor(pos: Vector2i) -> bool:
+func move_title_cursor(pos: Vector2i, present: bool = true) -> bool:
 	if _title_cursor_pos == pos:
 		return _title_under_cursor != null
 	if _title_under_cursor != null:
@@ -244,7 +244,8 @@ func move_title_cursor(pos: Vector2i) -> bool:
 		return false
 	_title_cursor_pos = pos
 	_draw_title_cursor()
-	framebuffer.present()
+	if present:
+		framebuffer.present()
 	return _title_under_cursor != null
 
 
@@ -263,12 +264,16 @@ func _draw_title_cursor() -> void:
 	_blit_title_alpha(art.image, Rect2i(Vector2i.ZERO, size), _title_cursor_pos)
 
 
-func render_title_screen(hovered_id: String = "", pressed_id: String = "", modal: String = "") -> bool:
+# Compose without uploading a cursor or a transient intermediate title.
+func paint_title_base(hovered_id: String = "", pressed_id: String = "") -> bool:
 	if framebuffer == null or framebuffer.surface == null:
 		return false
 	clear()
-	if not _title_layer("").draw(framebuffer.surface, load_surface,
-			hovered_id if modal.is_empty() else "", pressed_id if modal.is_empty() else ""):
+	return _title_layer("").draw(framebuffer.surface, load_surface, hovered_id, pressed_id)
+
+
+func render_title_screen(hovered_id: String = "", pressed_id: String = "", modal: String = "") -> bool:
+	if not paint_title_base(hovered_id if modal.is_empty() else "", pressed_id if modal.is_empty() else ""):
 		return false
 	if modal in ["side", "exit"]:
 		_title_layer(modal).draw(framebuffer.surface, load_surface, hovered_id, pressed_id)
@@ -452,9 +457,18 @@ static func place_path(label_id: int) -> String:
 	return "SR/AvgPlace%02d" % label_id
 
 
+# SR 429E40 separates variant from asset before drawing or unlocking CGs.
+# Leave raw stage/save state and special commands (e.g. 998/999) alone.
+static func stage_asset_id(code: int) -> int:
+	if code >= 1000 and code < 4000 and code % 1000 < 700:
+		return code % 1000
+	return code
+
+
 func _resolve_bg_surface(bg_id: int) -> UrgalSurface:
+	var asset_id := stage_asset_id(bg_id)
 	for pat in ["EvBG/srbg%03d", "EvBG/srbg%04d", "EvCG/srbg%03d"]:
-		var s := load_surface(pat % bg_id)
+		var s := load_surface(pat % asset_id)
 		if s != null:
 			return s
 	return null

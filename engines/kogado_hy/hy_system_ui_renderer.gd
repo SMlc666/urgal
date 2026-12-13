@@ -61,12 +61,24 @@ func set_save_form(form: Dictionary) -> void:
 		save_layout.set_form(form, surface_renderer.load_surface)
 
 
-func render_save_load(is_save_mode: bool, slots_meta: Array[Dictionary], scroll_top: int, selected_slot: int, hovered_id: String = "", pressed_id: String = "") -> bool:
+# SaveLoadScreen already carries a translucent surround, shadow and opaque
+# panel. Compose once per open, before painting rows. Never capture a previous
+# modal frame, the title pointer or a highlighted button as the next underlay.
+func title_load_backdrop() -> UrgalSurface:
+	var overlay := surface_renderer.load_surface("SR/SaveLoadScreen")
+	if overlay == null or not overlay.is_valid() or not surface_renderer.paint_title_base():
+		return null
+	var dst := surface_renderer.framebuffer.surface
+	dst.blit_alpha(overlay, Rect2i(Vector2i.ZERO, overlay.image.get_size()), Vector2i.ZERO)
+	return UrgalSurface.from_image(dst.image)
+
+
+func render_save_load(is_save_mode: bool, slots_meta: Array[Dictionary], scroll_top: int, selected_slot: int, hovered_id: String = "", pressed_id: String = "", backdrop: UrgalSurface = null) -> bool:
 	if surface_renderer == null or surface_renderer.framebuffer == null:
 		return false
 	var dst := surface_renderer.framebuffer.surface
 	var bg_path := "SR/SaveSaveScreen" if is_save_mode else "SR/SaveLoadScreen"
-	var bg := surface_renderer.load_surface(bg_path)
+	var bg := backdrop if not is_save_mode and backdrop != null else surface_renderer.load_surface(bg_path)
 	if bg != null and bg.is_valid():
 		dst.blit_rect(bg, Rect2i(0, 0, mini(640, bg.get_width()), mini(480, bg.get_height())), Vector2i.ZERO)
 	else:

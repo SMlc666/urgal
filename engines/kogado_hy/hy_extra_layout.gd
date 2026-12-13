@@ -73,7 +73,7 @@ static func album() -> Dictionary:
 		var x := L.ALBUM_THUMB_X0 + i % L.ALBUM_COLS * L.ALBUM_THUMB_STEP_X
 		var y := L.ALBUM_THUMB_Y0 + int(i / L.ALBUM_COLS) * L.ALBUM_THUMB_STEP_Y
 		root.children.append(_node("ThumbNail%02d" % (i + 1), Rect2i(x, y, L.ALBUM_THUMB_W, L.ALBUM_THUMB_H),
-			"", {"Tag": i, "OnMouseDown": "ThumbNailMouseDown"}))
+			"", {"Tag": i, "OnMouseDown": "ThumbNailMouseDown", "OnMouseEnter": "ThumbNailMouseEnter"}))
 	root.children.append(_button("ExitBtn", L.ALBUM_EXIT_RECT, "AlbumBtnExit"))
 	root.children.append(_node("LightPanel", Rect2i(0, 0, L.ALBUM_THUMB_W, L.ALBUM_THUMB_H),
 		"AlbumHikari", {"NumBlock": 3, "MouseControl": false}))
