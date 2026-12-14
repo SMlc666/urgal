@@ -586,6 +586,12 @@ func _commit_stage(transition_type: int, move_actor_records: bool = false) -> vo
 	_update_rain_audio()
 
 
+func _commit_actor_opcode_stage(selector: int) -> void:
+	# 42792C: operand 0 enters 4278A8 with effect 0, operand 1 with
+	# effect 2 (uniform kernel 1); don't remap generic stage effects.
+	_commit_stage(2 if selector == 1 else selector, selector != 0 and selector != 1)
+
+
 func _rain_tier() -> int:
 	return clampi(int(rain_intensity / 50), 0, 4) # 405940
 
@@ -934,12 +940,12 @@ func step(hosted := false) -> bool:
 			var trans := _pop(); var slot := _pop(); var cid := _pop()
 			_stage_set_char(cid, slot)
 			stage_command.emit("CHARA_SET", [cid, slot])
-			_commit_stage(trans, trans != 0 and trans != 1)
+			_commit_actor_opcode_stage(trans)
 		0x66:
 			var trans := _pop(); var slot := _pop()
 			_stage_set_char(-1, slot)
 			stage_command.emit("CHARA_CLEAR", [slot])
-			_commit_stage(trans, trans != 0 and trans != 1)
+			_commit_actor_opcode_stage(trans)
 		0x67, 0x68:
 			# SR 0042798c/004279d8 update character banks, not the pending BG.
 			_char_shift_mode = 3 if op == 0x67 else 4
