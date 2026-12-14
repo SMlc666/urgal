@@ -6,6 +6,7 @@ extends RefCounted
 ## read-only VFS asset overrides. Never executes code or mutates game_dir.
 
 const FORMAT_VERSION := 1
+const UNICODE_CJK := "unicode-cjk"
 const MAX_MANIFEST_BYTES := 2 * 1024 * 1024
 const MAX_ENTRY_BYTES := 32 * 1024 * 1024
 const MAX_TOTAL_BYTES := 128 * 1024 * 1024
@@ -27,6 +28,7 @@ var title: String = ""
 var engine_id: String = ""
 var game_id: String = ""
 var locale: String = ""
+var text_layout: String = "" # An omitted declaration preserves the engine-native layout.
 var target_fingerprints: Dictionary = {} # rel_path -> sha256_hex
 
 # Text lookup tables:
@@ -268,6 +270,10 @@ func _parse_with_reader(read_fn: Callable) -> UrgalPatchPackage:
 	if int(m.get("format_version", 0)) != FORMAT_VERSION:
 		return _fail("UNSUPPORTED_FORMAT", "不支持的补丁格式版本：%s" % str(m.get("format_version", "")))
 	format_version = FORMAT_VERSION
+	if m.has("text_layout"):
+		if not m.text_layout is String or m.text_layout != UNICODE_CJK:
+			return _fail("INVALID_MANIFEST", "不支持的 text_layout；请使用 unicode-cjk 或省略该字段。")
+		text_layout = m.text_layout
 
 	patch_id = String(m.get("patch_id", "")).strip_edges()
 	patch_version = String(m.get("patch_version", "")).strip_edges()

@@ -942,9 +942,7 @@ func _advance_script_pause(delta: float, skipping: bool) -> bool:
 		SR01ScriptVM.Pause.RELEASED:
 			vm.pause_phase = SR01ScriptVM.Pause.NONE
 			if vm.pending_novel_text != null:
-				var txt: String = vm.pending_novel_text
-				vm.pending_novel_text = null
-				vm._append_dialogue(txt)
+				vm.flush_pending_novel_text()
 				avg_dirty = true
 			else:
 				return true
@@ -1331,6 +1329,7 @@ func build_avg_render_state() -> Dictionary:
 		"mes_visible": avg_mes_visible and vm != null and (vm.message_visible or panel_busy),
 		"manual_mes_cut": _manual_mes.concealed if manual_mes_owns_input() else -1,
 		"message": engine.vm.message_buffer if engine.vm != null else "",
+		"novel_unicode_mask": vm.novel_unicode_mask if vm != null else PackedByteArray(),
 		"visible_chars": int(avg_visible_chars),
 		"waiting_click": engine.vm.waiting_click if engine.vm != null else false,
 		"choices": engine.vm.active_choices if engine.vm != null else PackedStringArray(),
@@ -1740,6 +1739,8 @@ func save_slot(slot_idx: int) -> Error:
 	}
 	for key in RESUME_FIELDS:
 		state[key] = vm.get(key)
+	if not vm.novel_unicode_mask.is_empty():
+		state.novel_unicode_mask = vm.novel_unicode_mask
 	if not vm.native_history.is_empty():
 		state.native_history = vm.native_history
 	if not vm.session_history.is_empty():
@@ -1862,6 +1863,13 @@ static func _decode_resume_state(encoded: PackedByteArray, raw: PackedByteArray,
 	for key in RESUME_FIELDS:
 		if typeof(data.get(key)) != typeof(vm.get(key)):
 			return {}
+	if data.has("novel_unicode_mask"):
+		if not data.novel_mode or not data.novel_unicode_mask is PackedByteArray \
+				or data.novel_unicode_mask.size() > data.message_buffer.length():
+			return {}
+		for cell in data.novel_unicode_mask:
+			if cell > 1:
+				return {}
 	if not data.get("numeric_flags") is Dictionary or not data.get("extra_vars") is PackedInt32Array:
 		return {}
 	if data.extra_vars.size() != vm.vars.size() - 64 or data.map_enabled.size() != vm.map_enabled.size():
@@ -2086,6 +2094,7 @@ func _prepare_slot(slot_idx: int, meta: Dictionary, images: Dictionary, checked:
 				vm.map_enabled.assign(state[key])
 			else:
 				vm.set(key, state[key])
+		vm.novel_unicode_mask = state.get("novel_unicode_mask", PackedByteArray())
 		vm.session_history = state.get("session_history", PackedStringArray())
 		vm.dialogue_offset = state.get("dialogue_offset", 0)
 		vm.trim_backlog() # migrate earlier checkpoints with unbounded combined history

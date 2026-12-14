@@ -287,7 +287,8 @@ const NOVEL_CELL := Vector2i(20, 24)
 const NOVEL_TRAILING := "。、」』）】｝！？っゃゅょぁぃぅぇぉ"
 
 
-static func novel_cell_layout(message: String, visible_chars: int = -1) -> Dictionary:
+static func novel_cell_layout(message: String, visible_chars: int = -1,
+		unicode_mask := PackedByteArray()) -> Dictionary:
 	# The VM stores decoded text. Use the CP932 table, not general East Asian
 	# width or Unicode length, to identify representable two-byte glyphs.
 	var rows := message.split("\n")
@@ -302,7 +303,12 @@ static func novel_cell_layout(message: String, visible_chars: int = -1) -> Dicti
 		if row_index < 16:
 			for index in row.length():
 				var ch := row[index]
-				if not UrgalCp932Decoder.has_double_byte_glyph(row.unicode_at(index)):
+				var cp := row.unicode_at(index)
+				var source := source_index + index
+				if source < unicode_mask.size() and unicode_mask[source] != 0:
+					if cp < 32 or (cp >= 127 and cp <= 159):
+						continue
+				elif not UrgalCp932Decoder.has_double_byte_glyph(cp):
 					continue
 				if cells.length() >= 26 or (cells.length() == 25 and not NOVEL_TRAILING.contains(ch)):
 					break
@@ -372,7 +378,7 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 	var message := String(state.get("message", ""))
 	var visible_chars := int(state.get("visible_chars", -1))
 	if novel:
-		var layout := novel_cell_layout(message, visible_chars)
+		var layout := novel_cell_layout(message, visible_chars, state.get("novel_unicode_mask", PackedByteArray()))
 		var bounds := tree.rect(text_id)
 		if tree.visible(text_id) and not layout.visible.is_empty():
 			font.draw_text_cells(dst, layout.visible, bounds, NOVEL_CELL)

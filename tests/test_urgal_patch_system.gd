@@ -105,7 +105,7 @@ func _write_zip(zip_path: String, entries: Dictionary) -> void:
 
 func _make_valid_patch_zip(zip_path: String, game_dir: String, patch_id: String, version: String,
 		script_sha: String, dialogue_zh: String, choice0_zh: String, choice1_zh: String,
-		extra_asset: PackedByteArray = PackedByteArray()) -> void:
+		extra_asset: PackedByteArray = PackedByteArray(), layout: String = "", assets_only := false) -> void:
 	var text_obj := {
 		"schema": "urgal-text-v1",
 		"scripts": {
@@ -149,6 +149,11 @@ func _make_valid_patch_zip(zip_path: String, game_dir: String, patch_id: String,
 		],
 		"asset_overrides": asset_overrides,
 	}
+	if assets_only:
+		manifest.text_tables = []
+		entries.erase("text/scripts.json")
+	if not layout.is_empty():
+		manifest.text_layout = layout
 	entries["manifest.json"] = JSON.stringify(manifest, "\t").to_utf8_buffer()
 	_write_zip(zip_path, entries)
 
@@ -244,6 +249,8 @@ func _initialize() -> void:
 	var loaded := store_restarted.load_active_package("kogado_hy", "symphonic_rain", game_dir)
 	_assert(bool(loaded.get("ok", false)) and bool(loaded.get("enabled", false)), "Patch persists across restart & SAF source removal")
 	var pkg_v1: UrgalPatchPackage = loaded.package
+	_assert(pkg_v1.text_layout.is_empty(), "zh-Hans locale never implicitly selects Unicode cells")
+	_check_novel_layout(src_dir, game_dir, sys_data)
 
 	# 3. Run VM with patch enabled: verify zh-Hans text, unchanged voice/branch/read-key, and VFS override
 	var vm_patched := SR01ScriptVM.new()
@@ -290,6 +297,13 @@ func _initialize() -> void:
 		"target_fingerprints": {"SR.exe": "0".repeat(64)},
 		"text_tables": [], "asset_overrides": [],
 	}
+	for invalid in ["auto", "", null, 1, {}]:
+		var unsupported := bad_manifest.duplicate()
+		unsupported.text_layout = invalid
+		_write_zip(wrong_ver, {"manifest.json": JSON.stringify(unsupported)})
+		var denied := UrgalPatchPackage.load_from_path(wrong_ver)
+		_assert(not denied.ok and denied.error_code == "INVALID_MANIFEST" and denied.error_message.contains("text_layout"),
+			"Unknown or malformed layout rejected: %s" % str(invalid))
 	_write_zip(wrong_ver, {"manifest.json": JSON.stringify(bad_manifest)})
 	var r_ver := store_restarted.import_and_enable_file(wrong_ver, game_dir, "kogado_hy", "symphonic_rain")
 	_assert(not bool(r_ver.ok) and r_ver.error_code == "VERSION_MISMATCH", "Version mismatch rejected: " + r_ver.error_code)
@@ -443,3 +457,78 @@ func _rm_rf(path: String) -> void:
 			DirAccess.remove_absolute(full)
 	d.list_dir_end()
 	DirAccess.remove_absolute(path)
+
+
+func _check_novel_layout(src: String, game: String, system: HySystemData) -> void:
+	const SubWin := preload("res://engines/kogado_hy/profiles/sr_subwin.gd")
+	const LINE := "你边现还吗A7"
+	var path := src.path_join("novel.urgalpatch")
+	var code := PackedByteArray()
+	for idx in [1, 4, 0, 1, -1, 4]:
+		if idx <= 0:
+			_emit_op(code, 0x41 if idx == 0 else 0x42)
+		else:
+			_push_imm(code, idx)
+			_emit_op(code, 0x40)
+	var src_line := PackedByteArray([65, 0x89, 0x4a, 55]) # A雨7
+	var raw := _build_synthetic_sr01(1, [src_line, src_line, src_line, src_line], code)
+	var sha := UrgalPatchPackage.sha256_bytes(raw)
+	var p := KogadoHyMainPlayer.new()
+	var vm := SR01ScriptVM.new()
+	p.engine.vm = vm
+	p._ensure_initialized()
+	vm.system_data = system
+	for mode in ["legacy", "mismatch", "assets", "unicode-cjk"]:
+		_make_valid_patch_zip(path, game, "novel", "1", sha if mode != "mismatch" else "0".repeat(64),
+			LINE, "甲", "乙", PackedByteArray([1]), "" if mode == "legacy" else "unicode-cjk", mode == "assets")
+		vm.active_patch = UrgalPatchPackage.load_from_path(path)
+		_assert(vm.active_patch.ok and vm.load_script(raw), "Novel fixture loads: " + mode)
+		vm.novel_mode = true
+		vm.run_steps(5, false, false, true)
+		_assert(vm.pending_novel_text != null and vm.message_buffer.is_empty(), "Deferred Novel panel: " + mode)
+		p._advance_script_pause(0.1, true)
+		p._advance_script_pause(0.1, true)
+		if mode != "unicode-cjk":
+			_assert(vm.novel_unicode_mask.is_empty() and vm.message_buffer == (LINE if mode == "legacy" else "A雨7"),
+				"Legacy, hash mismatch or asset-only does not enable Unicode: " + mode)
+	_assert(vm.message_buffer == LINE and vm.novel_unicode_mask.count(1) == LINE.length(), "Matched span after panel release")
+	var read_key := system.authored_reads.key_for(vm.authored_image_sha, vm.script_id, 1)
+	_assert(not system.authored_reads.has_key(read_key), "Rendering does not complete an authored read")
+	vm.complete_authored_text()
+	_assert(system.authored_reads.has_key(read_key), "Translation completion marks the original operand")
+	vm.revealing_text = false
+	vm.run_steps(5, false, false, true)
+	var before := p.build_avg_render_state()
+	vm.revealing_text = false
+	vm.run_steps(5, false, false, true)
+	var layout := SubWin.novel_cell_layout(vm.message_buffer, 13, vm.novel_unicode_mask)
+	_assert(layout.visible == LINE + "雨\n你边" and layout.cursor == Vector2i(7, 1),
+		"Mixed original A雨7 stays native; newline and reveal preserve source offsets")
+	_assert(before.novel_unicode_mask.size() == LINE.length(), "Earlier snapshot has no later span")
+	# Synthetic atlas, production VM -> render state -> AVG painter -> pixel checks.
+	var sr := p.surface_renderer
+	sr.font = HyBitmapFont.new(20, [])
+	for i in LINE.length():
+		var glyph := Image.create(i + 2, 5, false, Image.FORMAT_RGBA8)
+		glyph.fill(Color.WHITE)
+		sr.font._glyph_cache[LINE.unicode_at(i)] = {"img": glyph, "off": Vector2i(0, -5), "adv": 9}
+	sr._surface_cache["SR/MesWait"] = UrgalSurface.new(20, 140, Color.GREEN)
+	p.avg_visible_chars = vm.message_buffer.length()
+	vm.revealing_text = false
+	vm.waiting_click = true
+	sr.render_avg_frame(p.build_avg_render_state())
+	var ui := sr._avg_panels()
+	var row := ui.tree.rect("NovelText").position + Vector2i(0, 24)
+	var img := p.framebuffer.surface.image
+	for i in LINE.length():
+		var pt := row + Vector2i(i * 20 + i + 1, 12)
+		_assert(img.get_pixelv(pt).r8 == 255 and img.get_pixelv(pt + Vector2i.RIGHT).r8 != 255,
+			"Distinct ink width at Unicode cell " + LINE[i])
+	var wait := row + Vector2i(140, 0)
+	_assert(ui.tree.rect("NovelWait").position == wait and img.get_pixelv(wait) == Color.GREEN, "Painted wait follows ink")
+	vm.waiting_click = false
+	vm._position_text(10, 1)
+	_assert(vm.novel_unicode_mask.count(1) == LINE.length(), "0x47 replaces only current row provenance")
+	vm.run_steps(5, false, false, true)
+	_assert(vm.message_buffer == "A雨7" and vm.novel_unicode_mask.is_empty(), "0x42 clears provenance before unmatched text")
+	p.free()
