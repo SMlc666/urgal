@@ -1,6 +1,7 @@
 extends SceneTree
 ## Asset-free production opcode/bank/pixel regression. Not native images.
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
+const RetainedWeather := preload("res://engines/kogado_hy/hy_retained_window_weather.gd")
 const OLD_PANE := Rect2i(8, 64, 192, 300)
 const NEW_PANE := Rect2i(405, 64, 227, 300)
 const OLD_RGB := Color8(61, 88, 113)
@@ -28,6 +29,50 @@ class Source extends RefCounted:
 		return entries.has(path)
 	func read_entry(path: String) -> PackedByteArray:
 		return entries.get(path, PackedByteArray())
+
+class ConstantWeather extends HyRainEffect.WindowRandom:
+	var calls := 0
+	func below(bound: int, _mask: int) -> int:
+		calls += 1
+		return 14 if bound == 640 else 152
+
+
+func _unmasked_no_visible_change() -> void:
+	var rain := HyRainEffect.new(0, true)
+	var gen := ConstantWeather.new()
+	rain._window_rng = gen
+	rain.x.fill(19)
+	rain.y.fill(241)
+	for kind in ["white", "saturated-columns", "missing-geometry"]:
+		var width := 639 if kind == "missing-geometry" else 640
+		var target := UrgalSurface.new(width, 480, Color.WHITE)
+		if kind != "white":
+			target.image.fill_rect(Rect2i(301, 0, width - 301, 480), Color.BLACK)
+		var bank := RetainedWeather.new(rain, null, 4, kind != "white")
+		bank.base = target.image.duplicate()
+		bank.record(target)
+		var pixels := target.image.get_data()
+		var calls_before := gen.calls
+		need(not bank.advance(target, 1) and gen.calls == calls_before,
+			"one retained tick performs neither a raster write nor RNG: " + kind)
+		need(not bank.advance(target, 1) and gen.calls == calls_before + 256
+			and target.image.get_data() == pixels,
+			"no-color-change old bank still consumes its native field even on unpaintable geometry: " + kind)
+		if kind == "saturated-columns":
+			need(not bank.advance(target, 2) and gen.calls == calls_before + 512,
+				"identical nonzero field still advances RNG without a redundant repair")
+
+
+func _independent_unmasked(target: UrgalSurface, bank: HyRainEffect, tier: int) -> void:
+	for i in range(int((tier + 1) * 128 / 5)):
+		var x := bank.x[i]
+		if x < 0 or x >= 640:
+			continue
+		for y in range(maxi(bank.y[i], 0), mini(480, bank.y[i] + 241)):
+			var c := target.image.get_pixel(x, y)
+			target.image.set_pixel(x, y, Color8(mini(255, c.r8 + 32), mini(255, c.g8 + 32),
+				mini(255, c.b8 + 32), c.a8))
+
 
 func _initialize() -> void:
 	call_deferred("_run")
@@ -89,7 +134,7 @@ func _partition(a: Image, b: Image) -> Array[int]:
 	return out
 
 func _synthetic_case(simple: bool, wet_new: bool, outgoing_wet: bool = true,
-		mode := "full", samples: Array[PackedByteArray] = []) -> Dictionary:
+		mode := "full", samples: Array[PackedByteArray] = [], unmasked := false) -> Dictionary:
 	var p := _player()
 	if p == null:
 		need(false, "isolated player")
@@ -97,7 +142,11 @@ func _synthetic_case(simple: bool, wet_new: bool, outgoing_wet: bool = true,
 	var sr := p.surface_renderer
 	var vm := p.engine.vm
 	var old := _rain_source(OLD_RGB, OLD_PANE, 7 if mode == "zero-power" else 96) \
-		if outgoing_wet else UrgalSurface.new(640, 480, OLD_RGB)
+		if outgoing_wet and not unmasked else UrgalSurface.new(640, 480, OLD_RGB)
+	if unmasked:
+		# Inject exact proven no-cover class, not inferred opacity; actual
+		# decoded BMP/JPEG provenance is covered by test_hy_unmasked_weather.
+		old.set_meta(&"hy_has_no_weather_cover", true)
 	var new := _rain_source(NEW_RGB, NEW_PANE) if wet_new else UrgalSurface.new(640, 480, NEW_RGB)
 	var old_bytes := old.image.get_data()
 	var new_bytes := new.image.get_data()
@@ -120,21 +169,24 @@ func _synthetic_case(simple: bool, wet_new: bool, outgoing_wet: bool = true,
 	sr._surface_cache["EvCG/sreye001.png"] = UrgalSurface.new(1, 3, Color.GOLD)
 	sr._surface_cache["EvCG/srfea001.png"] = UrgalSurface.new(1, 3, Color.PURPLE)
 	vm.place_id = 2 if outgoing_wet else 0
-	need(_apply_stage(vm, 1260, 0, [-1, 1, -1]) and not vm.waiting_stage, "real cut enters outgoing stage")
+	var from_bg := 260 if unmasked else 1260
+	need(_apply_stage(vm, from_bg, 0, [-1, 1, -1]) and not vm.waiting_stage, "real cut enters outgoing stage")
 	p._render_current_state()
 	if mode == "zero-power":
 		need(sr._window_weather_mask == null, "alpha 7 has zero Type 5 lift")
 	elif outgoing_wet:
-		need(sr._window_weather_mask == old.image and not vm.rain_active, "bound Type5 is independent of opcode rain")
+		need((sr._window_weather_unmasked if unmasked else sr._window_weather_mask == old.image)
+			and not vm.rain_active, "bound Type5 is independent of opcode rain")
 		sr._window_weather.x.fill(-1)
 		sr._window_weather.y.fill(-1)
 		sr._window_weather.x[0] = MARK.x
 		sr._window_weather.y[0] = 0
 		p._render_current_state()
-		need(_pixel(p, MARK) == Color8(73, 100, 125), "outgoing exact streak exists at initial pane pixel")
+		need(_pixel(p, MARK) == (Color8(93, 120, 145) if unmasked else Color8(73, 100, 125)),
+			"outgoing exact streak exists at initial pane pixel")
 	p.config_state.effect_mode = int(simple)
 	vm.place_id = 2 if wet_new else 0
-	var target_bg := 1260 if mode == "same" else 1270
+	var target_bg := from_bg if mode == "same" else 1270
 	var started: bool
 	if mode == "actor-only":
 		# The port still routes this selector through a generic stage effect,
@@ -170,6 +222,7 @@ func _synthetic_case(simple: bool, wet_new: bool, outgoing_wet: bool = true,
 		and tick_one.get_pixelv(FEATHER) == Color.PURPLE and tick_one.get_pixelv(TOP) == Color.NAVY_BLUE \
 		and tick_one.get_pixelv(BOTTOM) == Color.DARK_GREEN, "old actor/eye/feather and stage masks remain above outgoing pane")
 	var previous_source := sr._prev_stage_surface.image.get_data()
+	var script_rng := sr.rain_effect.x.duplicate()
 	need(not sr.advance_window_weather(0.0, simple), "zero delivered ticks cannot advance either bank")
 	if mode == "injected":
 		# Synthetic positive control, not an application or native behavior:
@@ -189,17 +242,26 @@ func _synthetic_case(simple: bool, wet_new: bool, outgoing_wet: bool = true,
 	need(tick_two.get_pixelv(ACTOR) == Color.MAGENTA and tick_two.get_pixelv(EYE) == Color.GOLD \
 		and tick_two.get_pixelv(FEATHER) == Color.PURPLE and tick_two.get_pixelv(TOP) == Color.NAVY_BLUE \
 		and tick_two.get_pixelv(BOTTOM) == Color.DARK_GREEN, "actor/eye/feather and masks remain invariant")
-	need(partition[2] == 0, "any changed pixel must belong to one of the synthetic weather panes")
+	if not unmasked:
+		need(partition[2] == 0, "any changed pixel must belong to one of the synthetic weather panes")
+	need(not vm.rain_active and sr.rain_effect.x == script_rng,
+		"retained Type5 movement never starts or spends the script's rain particles")
 	need(old.image.get_data() == old_bytes and new.image.get_data() == new_bytes, "color/mask source images stay immutable")
 	var outgoing_source_changed := previous_source != sr._prev_stage_surface.image.get_data()
+	if unmasked and should_retain:
+		need(outgoing_source_changed, "no-cover old-only color changes inside the actual rule transition")
 	var damaged := 0
 	if should_retain:
 		for i in sr._retained_weather._top.size():
 			damaged += maxi(0, sr._retained_weather._bottom[i] - sr._retained_weather._top[i])
-		need(damaged > 0 and damaged < OLD_PANE.get_area() / 8,
+		need(damaged > 0 and damaged < (640 * 480 if unmasked else OLD_PANE.get_area()) / 8,
 			"restore only sparse streak spans, not the complete old pane or old frame")
 		var oracle := UrgalSurface.new(640, 480, OLD_RGB)
-		sr._retained_weather.particles.render_masked_window(oracle, old.image, 0)
+		if unmasked:
+			need(sr._retained_weather._mask == null, "bank1 preserves the no-cover draw branch")
+			_independent_unmasked(oracle, sr._retained_weather.particles, 0)
+		else:
+			sr._retained_weather.particles.render_masked_window(oracle, old.image, 0)
 		oracle.blit_alpha(sr._surface_cache["SR/StageMaskT"], Rect2i(), Vector2i.ZERO)
 		oracle.blit_alpha(sr._surface_cache["SR/StageMaskB"], Rect2i(), Vector2i(0, 466))
 		oracle.blit_alpha(actor, Rect2i(), Vector2i(120, 0))
@@ -207,7 +269,11 @@ func _synthetic_case(simple: bool, wet_new: bool, outgoing_wet: bool = true,
 		oracle.blit_alpha(sr._surface_cache["EvCG/srfea001.png"], Rect2i(0, 0, 1, 1), FEATHER)
 		need(oracle.image.get_data() == sr._prev_stage_surface.image.get_data(),
 			"sparse old-bank damage matches complete repaint with partial-alpha actor and exact atlas cells")
+	var old_owner: HyRainEffect = sr._retained_weather.particles if should_retain else null
+	var preterminal_x := old_owner.x.duplicate() if old_owner != null else PackedInt32Array()
 	p._process(30.0 / 30.0)
+	if old_owner != null and unmasked:
+		need(old_owner.x != preterminal_x, "old bank spends its terminal delivery before kernel14 releases it")
 	need(vm.pc == 4 and vm.waiting_click and not vm.waiting_stage and not sr.is_transition_active(),
 		"clean stage terminal resumes the same next VM wait")
 	need(sr._retained_weather == null, "terminal releases the retained weather bank")
@@ -220,6 +286,42 @@ func _synthetic_case(simple: bool, wet_new: bool, outgoing_wet: bool = true,
 	p.free()
 	return {"old": partition[0], "new": partition[1], "old_source_changed": outgoing_source_changed,
 		"replaced_old_pixels": damaged}
+
+func _unmasked_uniform_stage_boundary() -> void:
+	var p := _player()
+	if p == null:
+		need(false, "isolated uniform player")
+		return
+	var sr := p.surface_renderer
+	var vm := p.engine.vm
+	var old := UrgalSurface.new(640, 480, OLD_RGB)
+	old.set_meta(&"hy_has_no_weather_cover", true)
+	sr._surface_cache["EvBG/srbg265"] = old
+	sr._surface_cache["EvBG/srbg271"] = UrgalSurface.new(640, 480, NEW_RGB)
+	vm.place_id = 2
+	need(_apply_stage(vm, 260, 0, [-1, -1, -1]), "uniform control starts on the no-cover wet scene")
+	p._render_current_state()
+	vm.place_id = 0
+	need(_apply_stage(vm, 1270, 3, [-1, -1, -1]), "real uniform Stage enters from the wet scene")
+	need(sr._retained_weather == null, "unmapped uniform Stage never receives kernel-14 old rain")
+	var frozen_old := sr._prev_stage_surface.image.get_data()
+	var span := p.engine.profile.stage_transition(3).ticks
+	p._process(float(span - 2) / 30.0)
+	need(sr.is_transition_active() and vm.waiting_stage and vm.pc == 2 and
+		sr._retained_weather == null and sr._prev_stage_surface.image.get_data() == frozen_old,
+		"uniform penultimate state keeps the frozen snapshot and blocks dispatch")
+	p._process(2.0 / 30.0)
+	need(sr._retained_weather == null, "uniform terminal does not allocate an old bank")
+	need(not sr.is_transition_active() and vm.waiting_stage and vm.pc == 2 and
+		_pixel(p, MARK) == NEW_RGB, "dry uniform target presents before the Stage wait releases")
+	p._process(1.0 / 30.0)
+	need(not vm.waiting_stage and vm.pause_phase == SR01ScriptVM.Pause.RELEASED and vm.pc == 2 and
+		_pixel(p, MARK) == NEW_RGB, "release tick will not dispatch or draw stale old rain")
+	p._process(1.0 / 30.0)
+	need(vm.waiting_click and vm.pc == 4 and _pixel(p, MARK) == NEW_RGB,
+		"following tick dispatches the same wait without stale rain")
+	p.free()
+
 
 func _pixel(p: KogadoHyMainPlayer, point: Vector2i) -> Color:
 	return p.framebuffer.surface.image.get_pixelv(point)
@@ -252,6 +354,24 @@ func _run() -> void:
 		and actor_only.get("old", -1) == 0 and not actor_only.get("old_source_changed", true)
 		and zero_power.get("old", -1) == 0 and not zero_power.get("old_source_changed", true),
 		"same stage, actor-only selector, and no effective rain mask do not create outgoing motion")
+	var old_no_cover := _synthetic_case(false, false, true, "full", [], true)
+	var simple_no_cover := _synthetic_case(true, false, true, "full", [], true)
+	var same_no_cover := _synthetic_case(false, true, true, "same", [], true)
+	var actor_no_cover := _synthetic_case(false, false, true, "actor-only", [], true)
+	var both_new: Array[PackedByteArray] = []
+	var sole_new: Array[PackedByteArray] = []
+	_synthetic_case(false, true, true, "full", both_new, true)
+	_synthetic_case(false, true, true, "no-retention", sole_new, true)
+	need(both_new.size() == 2 and both_new == sole_new,
+		"same-phase incoming masked pixels remain exact with old no-cover active")
+	need(old_no_cover.get("old", 0) > 0 and
+		not simple_no_cover.get("old_source_changed", true)
+		and not same_no_cover.get("old_source_changed", true)
+		and not actor_no_cover.get("old_source_changed", true),
+		"new retained no-cover path honors Simple, unchanged stage and actor-only scopes")
+	_unmasked_no_visible_change()
+	_unmasked_uniform_stage_boundary()
+	print("D02 PORT ONLY outgoing-no-cover=", old_no_cover, " simple-no-cover=", simple_no_cover)
 	print("D02 PORT ONLY normal-wet-dry=", port_normal, " simple-wet-dry=", port_simple,
 		" normal-wet-wet=", both_wet, " normal-dry-wet=", incoming_control, " simple-wet-wet=", both_simple,
 		" injected-old-pixels=", old_pixel_control, " same-stage=", unchanged_stage, " actor-only=", actor_only, " zero-power=", zero_power)

@@ -1134,6 +1134,11 @@ func _process(delta: float) -> void:
 	if stage_actors.advance(delta, config_state.effect_mode == 0, skipping):
 		avg_dirty = true
 
+	# 42CA28 advances bank 0 and retained bank 1 before the transition
+	# switches back to the live stage, including the terminal delivery.
+	if surface_renderer.advance_window_weather(delta, config_state.effect_mode != 0):
+		avg_dirty = true
+
 	var draw_stage_terminal := was_actor_motion and not stage_actors.motion_active()
 	if surface_renderer.is_transition_active():
 		avg_transition_elapsed += delta
@@ -1155,9 +1160,6 @@ func _process(delta: float) -> void:
 
 	if engine.vm.rain_active or _last_committed_stage_state.get("perspective_rain", false):
 		avg_rain_time += delta
-		avg_dirty = true
-
-	if surface_renderer.advance_window_weather(delta, config_state.effect_mode != 0):
 		avg_dirty = true
 
 	if surface_renderer.tick_time_separator(delta):
