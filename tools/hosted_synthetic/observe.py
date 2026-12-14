@@ -250,15 +250,61 @@ def input_trace(run, role):
         os.close(fd)
 
 
+WIN32_GATE_DIAG_UI = ("unused", "pump", "gate", "wait", "wait_failed")
+WIN32_GATE_DIAG_IO = (
+    "not_tried", "seek", "seek_failed", "read", "read_failed", "empty", "short",
+    "wrong_phase", "malformed", "query_bits", "ack_write", "acked", "blocked",
+    "ack_unchanged", "ack_failed",
+)
+
+
+class Win32ReadinessError(RuntimeError):
+    """Typed synthetic failure; diagnostics below never carry input authority."""
+
+    def __init__(self, reason, detail, diagnostic):
+        self.reason = reason
+        super().__init__(f"Win32 receiver not ready [{reason}] ({detail}; {diagnostic})")
+
+
 class Win32Gate:
     """An owned challenge answered on the synthetic fixture's own UI thread."""
-    def __init__(self, request, ack):
-        self.request, self.ack = request, ack
+    def __init__(self, request, ack, diagnostic):
+        self.request, self.ack, self.diagnostic = request, ack, diagnostic
         self.nonces = []
 
     def environment(self):
         return {f"URGAL_SYNTH_GATE_{key}_WIN": "Z:" + str(file.path).replace("/", chr(92))
-                for key, file in (("REQ", self.request), ("ACK", self.ack))}
+                for key, file in (("REQ", self.request), ("ACK", self.ack), ("DIAG", self.diagnostic))}
+
+    def diagnostic_snapshot(self, phase):
+        # A single aligned word encodes all fields. Double-read it and
+        # report unavailable for unstable, malformed or unowned data.
+        try:
+            if phase not in range(4):
+                return None
+            self.diagnostic.assert_owned()
+            if os.fstat(self.diagnostic.fd).st_size != 16:
+                return None
+            offset = phase * 4
+            first = os.pread(self.diagnostic.fd, 4, offset)
+            if len(first) != 4 or first != os.pread(self.diagnostic.fd, 4, offset):
+                return None
+            self.diagnostic.assert_owned()
+        except (OSError, RuntimeError):
+            return None
+        word = int.from_bytes(first, "little")
+        epoch, ui, io = word >> 8, (word >> 4) & 15, word & 15
+        if not epoch or not 0 < ui < len(WIN32_GATE_DIAG_UI) or io >= len(WIN32_GATE_DIAG_IO):
+            return None
+        return epoch, ui, io
+
+    def failure_diagnostic(self, phase, baseline):
+        current = self.diagnostic_snapshot(phase)
+        if current is None or (baseline is not None and current[0] < baseline[0]):
+            return "diagnostic_unavailable"
+        state = "first_observed" if baseline is None else ("unchanged" if current == baseline else "changed")
+        return (f"ui={WIN32_GATE_DIAG_UI[current[1]]} gate={WIN32_GATE_DIAG_IO[current[2]]} "
+                f"since_arm={state}")
 
     def responses(self):
         self.ack.assert_owned()
@@ -295,9 +341,14 @@ class Win32Gate:
     def ready(self, process, stage, seconds=3):
         baseline = self.arm(stage)
         deadline = time.monotonic() + seconds
+        diag_baseline = self.diagnostic_snapshot(stage)
         observed = None
-        while time.monotonic() < deadline and leader_running(process):
+        stop_reason = "deadline"
+        while time.monotonic() < deadline:
             STOP.checkpoint()
+            if not leader_running(process):
+                stop_reason = "leader_exited"
+                break
             rows = self.responses()
             if rows and rows[-1][0] > baseline:
                 observed = rows[-1]
@@ -309,7 +360,8 @@ class Win32Gate:
         bits = "no reply" if observed is None else " ".join(
             f"{name}={int(bool(observed[2] & (1 << i)))}"
             for i, name in enumerate(("painted", "focus", "active", "foreground")))
-        raise RuntimeError(f"Win32 receiver not ready ({bits})")
+        reason = f"{'no_reply' if observed is None else 'flags_not_ready'}_{stop_reason}"
+        raise Win32ReadinessError(reason, bits, self.failure_diagnostic(stage, diag_baseline))
 
     def confirm(self, witness):
         expected, observed_at = witness
@@ -320,8 +372,11 @@ class Win32Gate:
 
 @contextlib.contextmanager
 def win32_gate(run, role):
-    with input_trace(run, role + "-challenge") as request, input_trace(run, role + "-receiver") as ack:
-        yield Win32Gate(request, ack)
+    with (input_trace(run, role + "-challenge") as request,
+          input_trace(run, role + "-receiver") as ack,
+          input_trace(run, role + "-gate-status") as diagnostic):
+        os.ftruncate(diagnostic.fd, 16)
+        yield Win32Gate(request, ack, diagnostic)
 
 
 def receiver(process, xid, require_focus=True):

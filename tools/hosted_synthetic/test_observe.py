@@ -401,6 +401,104 @@ class Win32ReceiverGateTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, reason):
                         gate.ready(Mock(), 0, seconds=.06)
 
+    @staticmethod
+    def write_diag(gate, epoch, ui, io, stage=0):
+        value = (epoch << 8) | (ui << 4) | io
+        os.pwrite(gate.diagnostic.fd, value.to_bytes(4, "little"), stage * 4)
+
+    def test_telemetry_classifies_stalled_and_progressing_no_reply_without_authorizing_f8(self):
+        for role in obs.WIN32_GATE_ROLES:
+            for update in (None, (2, 2, 4), (2, 3, 11)):
+                with self.subTest(role=role, update=update), tempfile.TemporaryDirectory() as run, \
+                        obs.win32_gate(run, role) as gate:
+                    tick = 0.0
+                    self.write_diag(gate, 1, 3, 5)
+                    self.write_diag(gate, 999, 2, 11, stage=1)  # Never use another phase.
+
+                    def step(delay):
+                        nonlocal tick
+                        tick += delay
+                        if update is not None:
+                            self.write_diag(gate, *update)
+
+                    with patch.object(obs, "leader_running", return_value=True), \
+                            patch.object(obs.time, "monotonic", side_effect=lambda: tick), \
+                            patch.object(obs.time, "sleep", side_effect=step):
+                        with self.assertRaises(obs.Win32ReadinessError) as caught:
+                            gate.ready(Mock(), 0, seconds=.06)
+                    error = caught.exception
+                    self.assertEqual(error.reason, "no_reply_deadline")
+                    expected = ("ui=wait gate=empty since_arm=unchanged" if update is None else
+                                "ui=gate gate=read_failed since_arm=changed" if update[2] == 4 else
+                                "ui=wait gate=acked since_arm=changed")
+                    self.assertIn(expected, str(error))
+                    self.assertNotIn(str(gate.diagnostic.path), str(error))
+                    self.assertNotIn(gate.nonces[0].decode(), str(error))
+                    self.assertEqual(gate.responses(), [])
+
+    def test_telemetry_separates_leader_exit_from_expired_focus_flags(self):
+        with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32") as gate:
+            self.write_diag(gate, 5, 2, 14)
+            with patch.object(obs, "leader_running", return_value=False):
+                with self.assertRaises(obs.Win32ReadinessError) as caught:
+                    gate.ready(Mock(), 0)
+            self.assertEqual(caught.exception.reason, "no_reply_leader_exited")
+            self.assertIn("gate=ack_failed", str(caught.exception))
+
+        with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32-omit") as gate:
+            tick = 0.0
+
+            def step(delay):
+                nonlocal tick
+                if tick == 0.0:
+                    self.write_ack(gate, 1, 0, 13)
+                tick += delay
+
+            with patch.object(obs, "leader_running", return_value=True), \
+                    patch.object(obs.time, "monotonic", side_effect=lambda: tick), \
+                    patch.object(obs.time, "sleep", side_effect=step):
+                with self.assertRaises(obs.Win32ReadinessError) as caught:
+                    gate.ready(Mock(), 0, seconds=.06)
+            self.assertEqual(caught.exception.reason, "flags_not_ready_deadline")
+            self.assertIn("focus=0", str(caught.exception))
+
+    def test_telemetry_rejects_missing_torn_replaced_and_out_of_bounds_words(self):
+        with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32") as gate:
+            self.assertIsNone(gate.diagnostic_snapshot(0))
+            self.assertIsNone(gate.diagnostic_snapshot(4))
+            for diag in ((0, 3, 5), (1, 0, 5), (1, 5, 5), (1, 2, 15)):
+                self.write_diag(gate, *diag)
+                self.assertIsNone(gate.diagnostic_snapshot(0))
+            self.write_diag(gate, 9, 3, 6)
+            self.assertEqual(gate.diagnostic_snapshot(0), (9, 3, 6))
+            self.assertEqual(gate.failure_diagnostic(0, (10, 3, 6)), "diagnostic_unavailable")
+            with patch.object(obs.os, "pread", side_effect=[b"\x36\x09\x00\x00", b"\x36\x0a\x00\x00"]):
+                self.assertIsNone(gate.diagnostic_snapshot(0))
+            os.ftruncate(gate.diagnostic.fd, 15)
+            self.assertIsNone(gate.diagnostic_snapshot(0))
+            gate.diagnostic.path.unlink()
+            gate.diagnostic.path.write_bytes(b"\0" * 16)
+            self.assertIsNone(gate.diagnostic_snapshot(0))
+
+    def test_missing_telemetry_does_not_change_positive_or_omission_gate(self):
+        for role in obs.WIN32_GATE_ROLES:
+            with self.subTest(role=role), tempfile.TemporaryDirectory() as run, \
+                    obs.win32_gate(run, role) as gate:
+                gate.diagnostic.path.unlink()
+                tick = 0.0
+
+                def step(delay):
+                    nonlocal tick
+                    self.write_ack(gate, 1, 0, 15)
+                    tick += delay
+
+                with patch.object(obs, "leader_running", return_value=True), \
+                        patch.object(obs.time, "monotonic", side_effect=lambda: tick), \
+                        patch.object(obs.time, "sleep", side_effect=step):
+                    witness = gate.ready(Mock(), 0)
+                    self.assertEqual(witness[0], (1, 0, 15))
+                    gate.confirm(witness)
+
     def test_wrong_nonce_stage_or_duplicate_generation_is_never_a_gate(self):
         variants = (
             ((1, 0, 15, b"a"*32), "owned challenge"),
