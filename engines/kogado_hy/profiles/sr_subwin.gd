@@ -20,6 +20,16 @@ var _tone_codec: Object
 var _tone_input := PackedByteArray()
 var _tone_result: Image
 var _cached_tone := -1
+var _mes_ink: Image
+var _mes_underlay := PackedByteArray()
+var _mes_bounds := Rect2i()
+var _mes_font_id := 0
+var _mes_message := ""
+var _novel_ink: Image
+var _novel_underlay := PackedByteArray()
+var _novel_bounds := Rect2i()
+var _novel_font_id := 0
+var _novel_prefix := ""
 
 
 func bind(form: Dictionary, load_surface: Callable, codec: Object = null) -> void:
@@ -287,7 +297,8 @@ const NOVEL_CELL := Vector2i(20, 24)
 const NOVEL_TRAILING := "。、」』）】｝！？っゃゅょぁぃぅぇぉ"
 
 
-static func novel_cell_layout(message: String, visible_chars: int = -1) -> Dictionary:
+static func novel_cell_layout(message: String, visible_chars: int = -1,
+		unicode_mask := PackedByteArray()) -> Dictionary:
 	# The VM stores decoded text. Use the CP932 table, not general East Asian
 	# width or Unicode length, to identify representable two-byte glyphs.
 	var rows := message.split("\n")
@@ -302,7 +313,12 @@ static func novel_cell_layout(message: String, visible_chars: int = -1) -> Dicti
 		if row_index < 16:
 			for index in row.length():
 				var ch := row[index]
-				if not UrgalCp932Decoder.has_double_byte_glyph(row.unicode_at(index)):
+				var cp := row.unicode_at(index)
+				var source := source_index + index
+				if source < unicode_mask.size() and unicode_mask[source] != 0:
+					if cp < 32 or (cp >= 127 and cp <= 159):
+						continue
+				elif not UrgalCp932Decoder.has_double_byte_glyph(cp):
 					continue
 				if cells.length() >= 26 or (cells.length() == 25 and not NOVEL_TRAILING.contains(ch)):
 					break
@@ -372,10 +388,10 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 	var message := String(state.get("message", ""))
 	var visible_chars := int(state.get("visible_chars", -1))
 	if novel:
-		var layout := novel_cell_layout(message, visible_chars)
+		var layout := novel_cell_layout(message, visible_chars, state.get("novel_unicode_mask", PackedByteArray()))
 		var bounds := tree.rect(text_id)
 		if tree.visible(text_id) and not layout.visible.is_empty():
-			font.draw_text_cells(dst, layout.visible, bounds, NOVEL_CELL)
+			_draw_novel_text(dst, font, bounds, layout.visible)
 		# 4320B0: the authored NovelWait offset is only a designer default.
 		# The runtime cursor follows the text origin, in its parent's space.
 		var wait := tree.node("NovelWait")
@@ -383,8 +399,7 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 		local.position = bounds.position - tree.rect(wait.parent).position + Vector2i(layout.cursor) * NOVEL_CELL
 		tree.set_rect("NovelWait", local)
 	elif tree.visible(text_id) and not message.is_empty():
-		font.draw_text_wrapped(dst, message, tree.rect(text_id), Color.WHITE, Color(0, 0, 0, 0.85),
-			Layout.MES_LINE_HEIGHT, visible_chars)
+		_draw_mes_text(dst, font, tree.rect(text_id), message, visible_chars, bool(state.get("waiting_click", false)))
 	var wait_id := "NovelWait" if novel else "MesWait"
 	var waiting := bool(state.get("waiting_click", false)) and (novel or tree.visible("MesWin"))
 	tree.set_state("MesWait", {"visible": waiting and not novel})
@@ -394,6 +409,57 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 		tree.paint_node(wait_id, dst, _load)
 	if tree.visible("SelWin"):
 		_draw_choices(dst, font, state)
+
+
+func _draw_novel_text(dst: UrgalSurface, font: HyBitmapFont, bounds: Rect2i, visible: String) -> void:
+	# The layout includes separators for rows not yet revealed. They move
+	# the pen but paint no ink. Never cache NovelWait or the choice layer.
+	var text := visible.rstrip("\n")
+	if text.is_empty():
+		return
+	if not bounds.has_area() or not Rect2i(Vector2i.ZERO, dst.image.get_size()).encloses(bounds) \
+			or dst.image.get_format() != Image.FORMAT_RGBA8:
+		font.draw_text_cells(dst, text, bounds, NOVEL_CELL)
+		return
+	var before := dst.image.get_region(bounds).get_data()
+	var painted := 0
+	if _novel_ink != null and _novel_bounds == bounds and _novel_font_id == font.get_instance_id() \
+			and text.begins_with(_novel_prefix) and _novel_underlay == before:
+		dst.image.blit_rect(_novel_ink, Rect2i(Vector2i.ZERO, bounds.size), bounds.position)
+		painted = _novel_prefix.length()
+		if painted == text.length():
+			return
+	font.draw_text_cells(dst, text, bounds, NOVEL_CELL, Color.WHITE, Color(0, 0, 0, 0.85), painted)
+	if font.has_stable_glyphs(text):
+		_novel_ink = dst.image.get_region(bounds)
+		_novel_underlay = before
+		_novel_bounds = bounds
+		_novel_font_id = font.get_instance_id()
+		_novel_prefix = text
+
+
+func _draw_mes_text(dst: UrgalSurface, font: HyBitmapFont, bounds: Rect2i, message: String,
+		visible_chars: int, waiting: bool) -> void:
+	# Ink and its shadow blend against the actual panel, including any actors
+	# behind it. Cache one settled line only, never a transparent text layer.
+	var settled := waiting and (visible_chars < 0 or visible_chars >= message.length()) \
+		and bounds.has_area() and Rect2i(Vector2i.ZERO, dst.image.get_size()).encloses(bounds) \
+		and dst.image.get_format() == Image.FORMAT_RGBA8
+	var before := PackedByteArray()
+	if settled:
+		before = dst.image.get_region(bounds).get_data()
+		if _mes_ink != null and _mes_bounds == bounds and _mes_message == message \
+				and _mes_font_id == font.get_instance_id() and _mes_underlay == before:
+			dst.image.blit_rect(_mes_ink, Rect2i(Vector2i.ZERO, bounds.size), bounds.position)
+			return
+	font.draw_text_wrapped(dst, message, bounds, Color.WHITE, Color(0, 0, 0, 0.85),
+		Layout.MES_LINE_HEIGHT, visible_chars)
+	if settled and font.has_stable_glyphs(message):
+		_mes_ink = dst.image.get_region(bounds)
+		_mes_underlay = before
+		_mes_bounds = bounds
+		_mes_message = message
+		_mes_font_id = font.get_instance_id()
 
 
 func _draw_choices(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:

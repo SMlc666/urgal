@@ -270,15 +270,20 @@ func hit_test_map(logical_pos: Vector2i, mask: int, hovered_place: int) -> int:
 func _load_song_card(game_dir: String, codec: Object, song_code: String) -> void:
 	if _song_title_cache.has(song_code):
 		return
-	var pak_path := UrgalResourcePath.child(game_dir, "Song/%s/Song.pak" % song_code)
-	var prov := HyPackVFSProvider.new()
-	if not prov.open(pak_path, codec):
-		_song_title_cache[song_code] = null
-		_song_info_cache[song_code] = null
-		return
-	var t_raw := prov.read_entry("songtitle")
+	var vfs: UrgalVFS = surface_renderer.vfs if surface_renderer != null else null
+	var t_vpath := "Song/%s/songtitle" % song_code
+	var d_vpath := "Song/%s/songdata" % song_code
+	var t_raw := vfs.read_bytes(t_vpath) if (vfs != null and vfs.exists(t_vpath)) else PackedByteArray()
+	var d_raw := vfs.read_bytes(d_vpath) if (vfs != null and vfs.exists(d_vpath)) else PackedByteArray()
+	if t_raw.is_empty() or d_raw.is_empty():
+		var pak_path := UrgalResourcePath.child(game_dir, "Song/%s/Song.pak" % song_code)
+		var prov := HyPackVFSProvider.new()
+		if prov.open(pak_path, codec):
+			if t_raw.is_empty():
+				t_raw = prov.read_entry("songtitle")
+			if d_raw.is_empty():
+				d_raw = prov.read_entry("songdata")
 	_song_title_cache[song_code] = UrgalSurface.from_bytes(t_raw) if not t_raw.is_empty() else null
-	var d_raw := prov.read_entry("songdata")
 	_song_info_cache[song_code] = UrgalSurface.from_bytes(d_raw) if not d_raw.is_empty() else null
 
 

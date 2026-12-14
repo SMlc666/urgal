@@ -545,6 +545,7 @@ func _start_scene(scene_or_script: String, recovered_history: PackedStringArray,
 
 func _activate_scene(script_file: String, recovered_history := PackedStringArray(),
 		session_history := PackedStringArray()) -> bool:
+	audio_mgr.discard_prepared_voice()
 	audio_mgr.stop_title_bgm(true) # Programmatic Start bypasses the Title-entry supervisor.
 	engine.vm.native_history = recovered_history
 	engine.vm.session_history = session_history
@@ -942,9 +943,7 @@ func _advance_script_pause(delta: float, skipping: bool) -> bool:
 		SR01ScriptVM.Pause.RELEASED:
 			vm.pause_phase = SR01ScriptVM.Pause.NONE
 			if vm.pending_novel_text != null:
-				var txt: String = vm.pending_novel_text
-				vm.pending_novel_text = null
-				vm._append_dialogue(txt)
+				vm.flush_pending_novel_text()
 				avg_dirty = true
 			else:
 				return true
@@ -1331,6 +1330,7 @@ func build_avg_render_state() -> Dictionary:
 		"mes_visible": avg_mes_visible and vm != null and (vm.message_visible or panel_busy),
 		"manual_mes_cut": _manual_mes.concealed if manual_mes_owns_input() else -1,
 		"message": engine.vm.message_buffer if engine.vm != null else "",
+		"novel_unicode_mask": vm.novel_unicode_mask if vm != null else PackedByteArray(),
 		"visible_chars": int(avg_visible_chars),
 		"waiting_click": engine.vm.waiting_click if engine.vm != null else false,
 		"choices": engine.vm.active_choices if engine.vm != null else PackedStringArray(),
@@ -1461,6 +1461,10 @@ func _on_vm_dialogue(_speaker: String, text: String) -> void:
 		# 436178: skip active at output starts an instant reveal, unlike late skip.
 		if _reveal_interval == 0 or text.begins_with("【") or (engine.vm.dispatch_override and _skip_requested()):
 			avg_visible_chars = float(engine.vm.message_buffer.length())
+		if engine.vm.novel_mode and not _skip_requested() and not engine.game_dir.is_empty():
+			var voice_id := engine.vm.next_wait_voice()
+			if voice_id > 0:
+				audio_mgr.prepare_voice(voice_id, engine.game_dir, engine.vm.script_id)
 	avg_dirty = true
 
 
@@ -1563,6 +1567,8 @@ func _restore_slot_audio() -> void:
 
 func _on_vm_audio(cmd: String, args: Array) -> void:
 	if cmd in ["VOICE_PLAY", "SE_ONCE"] and _skip_unprotected(): # 43654C / 43670C
+		if cmd == "VOICE_PLAY":
+			audio_mgr.discard_prepared_voice()
 		return
 	match cmd:
 		"BGM_PLAY":
@@ -1740,6 +1746,8 @@ func save_slot(slot_idx: int) -> Error:
 	}
 	for key in RESUME_FIELDS:
 		state[key] = vm.get(key)
+	if not vm.novel_unicode_mask.is_empty():
+		state.novel_unicode_mask = vm.novel_unicode_mask
 	if not vm.native_history.is_empty():
 		state.native_history = vm.native_history
 	if not vm.session_history.is_empty():
@@ -1862,6 +1870,13 @@ static func _decode_resume_state(encoded: PackedByteArray, raw: PackedByteArray,
 	for key in RESUME_FIELDS:
 		if typeof(data.get(key)) != typeof(vm.get(key)):
 			return {}
+	if data.has("novel_unicode_mask"):
+		if not data.novel_mode or not data.novel_unicode_mask is PackedByteArray \
+				or data.novel_unicode_mask.size() > data.message_buffer.length():
+			return {}
+		for cell in data.novel_unicode_mask:
+			if cell > 1:
+				return {}
 	if not data.get("numeric_flags") is Dictionary or not data.get("extra_vars") is PackedInt32Array:
 		return {}
 	if data.extra_vars.size() != vm.vars.size() - 64 or data.map_enabled.size() != vm.map_enabled.size():
@@ -1897,9 +1912,14 @@ func _slot_script(sid: int, images: Dictionary) -> SR01ScriptVM:
 	if sid <= 0 or sid > 9999:
 		return null
 	if not images.has(sid):
-		var path := "Script/scr%04d" % sid
+		var sfile := "scr%04d" % sid
+		var path := "Script/" + sfile
 		var script := SR01ScriptVM.new()
-		images[sid] = script if vfs.exists(path) and script.load_script(vfs.read_bytes(path)) and script.script_id == sid else null
+		if vfs.exists(path) and script.load_script(vfs.read_bytes(path)) and script.script_id == sid:
+			script.current_script_file = sfile
+			images[sid] = script
+		else:
+			images[sid] = null
 	return images[sid]
 
 
@@ -2081,6 +2101,7 @@ func _prepare_slot(slot_idx: int, meta: Dictionary, images: Dictionary, checked:
 				vm.map_enabled.assign(state[key])
 			else:
 				vm.set(key, state[key])
+		vm.novel_unicode_mask = state.get("novel_unicode_mask", PackedByteArray())
 		vm.session_history = state.get("session_history", PackedStringArray())
 		vm.dialogue_offset = state.get("dialogue_offset", 0)
 		vm.trim_backlog() # migrate earlier checkpoints with unbounded combined history
@@ -2116,6 +2137,7 @@ func load_slot(slot_idx: int) -> bool:
 	var vm: SR01ScriptVM = prepared.vm
 	var state: Dictionary = prepared.state
 	_finish_map_slot_picker()
+	vm.active_patch = engine.active_patch
 	engine.vm = vm
 	_pause_elapsed = 0.0
 	_budget_resume_id = vm.get_instance_id() if _runnable(vm) else 0

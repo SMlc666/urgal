@@ -158,6 +158,8 @@ func _notification(what: int) -> void:
 		elif host.active_player == null and not library._busy:
 			if library._font_panel.visible:
 				library._font_panel.cancel()
+			elif library._patch_panel.visible:
+				library._patch_panel.cancel()
 			else:
 				get_tree().quit()
 	elif what == NOTIFICATION_APPLICATION_PAUSED and player != null and not get_tree().paused:

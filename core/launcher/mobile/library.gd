@@ -33,6 +33,8 @@ var _busy := false
 var _type_button := Button.new()
 var _font_button := Button.new()
 var _font_panel := preload("res://core/launcher/mobile/font_panel.gd").new()
+var _patch_button := Button.new()
+var _patch_panel := preload("res://core/launcher/mobile/patch_panel.gd").new()
 var _large := false
 var gesture_insets := Vector4i.ZERO
 const APPEARANCE := "user://urgal-appearance.cfg"
@@ -229,6 +231,9 @@ func _build() -> void:
 	_font_panel.hide()
 	center.add_child(_font_panel)
 	_font_panel.closed.connect(_close_fonts)
+	_patch_panel.hide()
+	center.add_child(_patch_panel)
+	_patch_panel.closed.connect(_close_patches)
 	_stack.add_theme_constant_override("separation", 16)
 	var icon := TextureRect.new()
 	icon.texture = load("res://core/launcher/mobile/book.svg")
@@ -262,6 +267,14 @@ func _build() -> void:
 		_font_button.add_theme_color_override(key, INK)
 	_font_button.pressed.connect(_open_fonts)
 	options.add_child(_font_button)
+	_patch_button.text = "补丁管理"
+	_patch_button.flat = true
+	_patch_button.custom_minimum_size = Vector2(100, 48)
+	_patch_button.size_flags_horizontal = SIZE_EXPAND_FILL
+	for key in ["font_color", "font_focus_color", "font_pressed_color", "font_hover_color"]:
+		_patch_button.add_theme_color_override(key, INK)
+	_patch_button.pressed.connect(_open_patches)
+	_stack.add_child(_patch_button)
 	_apply_type()
 
 
@@ -274,6 +287,22 @@ func _open_fonts() -> void:
 
 
 func _close_fonts() -> void:
+	_stack.show()
+	_scroll.scroll_vertical = 0
+
+
+func _open_patches() -> void:
+	if _busy or _picker:
+		return
+	var target_dir := candidate if not candidate.is_empty() else current
+	if not target_dir.is_empty():
+		target_dir = String(read_root.call(target_dir))
+	_stack.hide()
+	_patch_panel.open(target_dir, "kogado_hy", "symphonic_rain")
+	_scroll.scroll_vertical = 0
+
+
+func _close_patches() -> void:
 	_stack.show()
 	_scroll.scroll_vertical = 0
 
@@ -293,6 +322,7 @@ func _apply_type() -> void:
 		if item.has_meta("pixels"):
 			item.add_theme_font_size_override("font_size", roundi(float(item.get_meta("pixels")) * (1.25 if _large else 1.0)))
 	_font_button.add_theme_font_size_override("font_size", 19 if _large else 15)
+	_patch_button.add_theme_font_size_override("font_size", 19 if _large else 15)
 	_type_button.text = "恢复标准字号" if _large else "放大文字"
 	_type_button.accessibility_name = _type_button.text
 	_type_button.add_theme_font_size_override("font_size", 19 if _large else 15)
@@ -303,6 +333,7 @@ func _fit() -> void:
 	_scroll.position = safe.position + Vector2(16, 12)
 	_stack.custom_minimum_size.x = clampf(safe.size.x - 56, 1, 440)
 	_font_panel.custom_minimum_size.x = _stack.custom_minimum_size.x
+	_patch_panel.custom_minimum_size.x = _stack.custom_minimum_size.x
 	_scroll.size = (safe.size - Vector2(32, 24)).max(Vector2.ONE)
 
 

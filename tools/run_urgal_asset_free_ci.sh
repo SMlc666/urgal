@@ -31,6 +31,7 @@ bash native/build_linux.sh
 
 for test in \
     tests/test_core_contracts.gd \
+    tests/test_urgal_patch_system.gd \
     tests/test_multi_engine_registry.gd \
     tests/test_virtual_reader.gd \
     tests/test_mobile_launcher.gd \

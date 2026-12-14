@@ -32,6 +32,8 @@ var authored_image_sha := PackedByteArray()
 # The native pre-display read flag does not change when paint completes.
 var authored_text_was_read := false
 var _pending_authored_read := ""
+var active_patch: UrgalPatchPackage = null
+var current_script_file: String = ""
 var current_scene_alias: String = ""
 var code: PackedByteArray = PackedByteArray()
 var strings: PackedStringArray = PackedStringArray()
@@ -73,12 +75,16 @@ enum Pause { NONE, TIMER, NOVEL_IN, NOVEL_OUT, RELEASED }
 var pause_phase := Pause.NONE
 var pause_ticks := 0
 var pending_novel_text: Variant = null
+var _pending_novel_unicode := false
 var active_choices: PackedStringArray = PackedStringArray()
 var novel_mode: bool = false
 var message_visible: bool = false # SR10 +13E1, independent of user hide
 var visibility_yield: bool = false # controller +64; not a click or millisecond delay
 var speaker: String = ""
 var message_buffer: String = ""
+# Display-only provenance, indexed by source codepoint (including newlines).
+# Unmarked suffixes are implicit. Never mutate a mask held by a render snapshot.
+var novel_unicode_mask := PackedByteArray()
 var pending_voice_id: int = -1
 var text_speed: int = 100 # SR10 +0x1848; NOT a voice id
 
@@ -218,6 +224,7 @@ func reset_execution(func_index: int = 0) -> void:
 	pause_phase = Pause.NONE
 	pause_ticks = 0
 	pending_novel_text = null
+	_pending_novel_unicode = false
 	authored_text_was_read = false
 	_pending_authored_read = ""
 	waiting_stage = false
@@ -226,7 +233,7 @@ func reset_execution(func_index: int = 0) -> void:
 	message_visible = false
 	visibility_yield = false
 	speaker = ""
-	message_buffer = ""
+	_clear_message()
 	pending_voice_id = -1
 	pending_bg = -1
 	pending_chars = [-1, -1, -1]
@@ -307,8 +314,10 @@ func has_named_call() -> bool:
 
 
 func _image() -> Dictionary:
+	var sfile := current_script_file if not current_script_file.is_empty() else ("scr%04d" % script_id if script_id > 0 else "")
 	return {"id": script_id, "checksum": script_checksum, "code": code,
-		"strings": strings, "functions": functions, "authored_image_sha": authored_image_sha}
+		"strings": strings, "functions": functions, "authored_image_sha": authored_image_sha,
+		"script_file": sfile}
 
 
 func _use_image(image: Dictionary) -> void:
@@ -318,6 +327,8 @@ func _use_image(image: Dictionary) -> void:
 	strings = image.strings
 	functions = image.functions
 	authored_image_sha = image.authored_image_sha
+	var sfile := String(image.get("script_file", ""))
+	current_script_file = sfile if not sfile.is_empty() else ("scr%04d" % script_id if script_id > 0 else "")
 
 
 func _call_named(return_pc: int) -> bool:
@@ -343,6 +354,7 @@ func _call_named(return_pc: int) -> bool:
 			var other := SR01ScriptVM.new()
 			if not other.load_script(script_source.read_bytes("Script/" + prefix)) or other.script_id != sid:
 				return false
+			other.current_script_file = prefix
 			image = other._image()
 	# 00424edc: use the named function's first opcode, not script entry zero.
 	var entry := -1
@@ -387,6 +399,23 @@ func _get_str(idx: int) -> String:
 	return _interpolate(strings[idx])
 
 
+func _patched_text(idx: int) -> Variant:
+	if active_patch != null and idx > 0 and idx < strings.size():
+		var lookup_name := current_script_file if not current_script_file.is_empty() else ("scr%04d" % script_id if script_id > 0 else "")
+		return active_patch.lookup_text(lookup_name, script_id, authored_image_sha.hex_encode(), idx)
+	return null
+
+
+func _get_display_str(idx: int) -> String:
+	var patched: Variant = _patched_text(idx)
+	return String(patched) if patched is String else _get_str(idx)
+
+
+func _clear_message() -> void:
+	message_buffer = ""
+	novel_unicode_mask = PackedByteArray()
+
+
 # SR.exe 426264 -> 4276B8 -> 40637C. The renderer replays all rows
 # through the current one (436354); 406088 replaces, not appends to, a row.
 func _position_text(x: int, y: int) -> void:
@@ -396,11 +425,15 @@ func _position_text(x: int, y: int) -> void:
 	var current := rows.size() - 1
 	var used := 0
 	if current == y:
-		for ch in rows[current]:
-			var cp := ch.unicode_at(0)
-			used += 1 if cp < 128 or (cp >= 0xFF61 and cp <= 0xFF9F) else 2
+		var start := message_buffer.length() - rows[current].length()
+		for i in rows[current].length():
+			var cp := rows[current].unicode_at(i)
+			var translated := start + i < novel_unicode_mask.size() and novel_unicode_mask[start + i] != 0
+			used += 1 if not translated and (cp < 128 or (cp >= 0xFF61 and cp <= 0xFF9F)) else 2
+		novel_unicode_mask = novel_unicode_mask.slice(0, start)
 	if y < current or (y == current and 2 * x < used):
 		rows.clear()
+		novel_unicode_mask = PackedByteArray()
 	rows.resize(y + 1)
 	rows[y] = "　".repeat(x) # CP932 81 40
 	message_buffer = "\n".join(rows)
@@ -469,6 +502,27 @@ func submit_map_choice(tag: int) -> bool:
 	# index. The following script assigns ret_reg; the caller owns place_id.
 	stack.append(tag)
 	return true
+
+
+# The current output can be followed by one explicit click, authored
+# newlines and a literal voice request. Never evaluate a branch, inspect
+# variables, cross a timer, run an instruction or consume the source stack.
+func next_wait_voice() -> int:
+	if not revealing_text or pc < 0 or pc + 10 > code.size() or code.decode_u16(pc) != 0x49:
+		return 0
+	var limit := code.size()
+	if not functions.is_empty():
+		limit = -1
+		for fn in functions:
+			if fn.entry_pc <= pc and pc < fn.end_pc:
+				limit = mini(fn.end_pc, code.size())
+				break
+	var at := pc + 2
+	while at < pc + 34 and at + 2 <= limit and code.decode_u16(at) == 0x41:
+		at += 2
+	if at + 8 > limit or code.decode_u16(at) != 1 or code.decode_u16(at + 6) != 0x4b:
+		return 0
+	return maxi(0, code.decode_s32(at + 2))
 
 
 func resume_click() -> void:
@@ -606,7 +660,21 @@ func complete_authored_text() -> void:
 	_pending_authored_read = ""
 
 
-func _append_dialogue(txt: String) -> void:
+func flush_pending_novel_text() -> void:
+	var txt: String = pending_novel_text
+	var unicode_cells := _pending_novel_unicode
+	pending_novel_text = null
+	_pending_novel_unicode = false
+	_append_dialogue(txt, unicode_cells)
+
+
+func _append_dialogue(txt: String, unicode_cells := false) -> void:
+	if unicode_cells and not txt.is_empty():
+		var mask := novel_unicode_mask.duplicate()
+		mask.resize(message_buffer.length() + txt.length())
+		for i in range(novel_unicode_mask.size(), mask.size()):
+			mask[i] = int(i >= message_buffer.length())
+		novel_unicode_mask = mask
 	# 00406264 appends to this row. A newline is explicit (0x41).
 	message_buffer += txt
 	message_visible = true # 427324 shows the panel on output
@@ -764,7 +832,9 @@ func step(hosted := false) -> bool:
 		# Dialogue & Novel Mode (exact vm_opcodes.c 0x40..0x4A)
 		0x40:
 			var sidx := _pop()
-			var txt := _get_str(sidx)
+			var patched: Variant = _patched_text(sidx)
+			var txt := String(patched) if patched is String else _get_str(sidx)
+			var unicode_cells := novel_mode and patched is String and active_patch.text_layout == UrgalPatchPackage.UNICODE_CJK
 			# 405D90 latches 404AFC before display, also for deferred Novel
 			# output. This is the raw operand, not a log index or voice ID.
 			_pending_authored_read = system_data.authored_reads.key_for(authored_image_sha, script_id, sidx) \
@@ -773,13 +843,14 @@ func step(hosted := false) -> bool:
 			if hosted and novel_mode and not message_visible:
 				# 42613C queues output; 427324 appends only after the panel opens.
 				pending_novel_text = txt
+				_pending_novel_unicode = unicode_cells
 				_begin_novel_panel(true)
 			else:
-				_append_dialogue(txt)
+				_append_dialogue(txt, unicode_cells)
 		0x41:
 			message_buffer += "\n"
 		0x42: # 4261E8 -> 427650 -> 40633C clears without a click wait.
-			message_buffer = ""
+			_clear_message()
 		0x43, 0x44:
 			# 427668/427690 call 4362C0 and yield only on a state change.
 			var show_message := op == 0x43
@@ -800,7 +871,7 @@ func step(hosted := false) -> bool:
 			var nm := _pop() != 0
 			if nm != novel_mode:
 				novel_mode = nm
-				message_buffer = ""
+				_clear_message()
 				stage_command.emit("NOVEL_MODE", [novel_mode])
 		0x47:
 			var row := _pop()
@@ -974,10 +1045,10 @@ func step(hosted := false) -> bool:
 			stack.append(place_id)
 		# 4-Choice SelWin (exact vm_opcodes.c 0x78: pops c3, c2, c1, c0)
 		0x78:
-			var s3 := _get_str(_pop())
-			var s2 := _get_str(_pop())
-			var s1 := _get_str(_pop())
-			var s0 := _get_str(_pop())
+			var s3 := _get_display_str(_pop())
+			var s2 := _get_display_str(_pop())
+			var s1 := _get_display_str(_pop())
+			var s0 := _get_display_str(_pop())
 			var list := PackedStringArray([s0, s1, s2, s3])
 			active_choices = list
 			waiting_choice = true
@@ -1090,8 +1161,7 @@ func run_steps(max_steps: int = 500, auto_click: bool = true, auto_choice: bool 
 			pause_phase = Pause.NONE
 			pause_ticks = 0
 			if pending_novel_text != null:
-				_append_dialogue(pending_novel_text)
-				pending_novel_text = null
+				flush_pending_novel_text()
 		if waiting_media != Media.NONE:
 			# Only an unhosted analysis VM can fast-forward a media call.
 			if not auto_click or movie_triggered.has_connections() or ending_triggered.has_connections():

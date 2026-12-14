@@ -71,6 +71,27 @@ var _pool_cursor: int = 0
 var _keysound_ids := PackedStringArray() # Canonical names, indexed by player slot.
 var _keysound_cache: Dictionary = {} # keysound_name_lower -> AudioStreamWAV
 
+# The pool owns a private read/decode job, never a player or a VM. The
+# main thread may discard its ticket on skip, stop, remount or teardown.
+class VoiceTicket extends RefCounted:
+	var task := -1
+	var path: String
+	var entry: String
+	var wav: AudioStreamWAV
+	var done := false
+
+	# The root Window exits only at application shutdown. An unfinished
+	# GDScript pool job must not outlive the script VM or native extension.
+	func reap() -> void:
+		WorkerThreadPool.wait_for_task_completion(task)
+		if path.is_empty():
+			wav = null
+		done = true
+
+
+var _voice_ticket: VoiceTicket
+const VOICE_PREFETCH_LIMIT := 4 * 1024 * 1024
+
 var last_bgm_path: String = ""
 var last_se_id: int = -1
 var last_env_id: int = -1
@@ -141,6 +162,7 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	_voice_ticket = null
 	_join_async_thread()
 
 
@@ -175,6 +197,7 @@ func get_bgm_duration_sec() -> float:
 
 
 func configure(p_codec: Object, p_vfs: UrgalVFS, p_profile: HyTitleProfile = null) -> void:
+	discard_prepared_voice()
 	if ui_se_player != null:
 		ui_se_player.stop()
 		ui_se_player.stream = null
@@ -216,6 +239,10 @@ func decode_adp1_to_wav(adp_bytes: PackedByteArray, loop: bool = false) -> Audio
 
 
 func decode_riff_wav(raw: PackedByteArray, loop: bool = false) -> AudioStreamWAV:
+	return _riff_with(codec, raw, loop)
+
+
+static func _riff_with(source: Object, raw: PackedByteArray, loop: bool) -> AudioStreamWAV:
 	if raw.size() < 44 or raw.slice(0, 4).get_string_from_ascii() != "RIFF":
 		return null
 	if raw.slice(8, 12).get_string_from_ascii() != "WAVE":
@@ -260,7 +287,7 @@ func decode_riff_wav(raw: PackedByteArray, loop: bool = false) -> AudioStreamWAV
 	var pcm := data_raw
 	var out_bits := bits
 	if fmt_tag == 2:
-		pcm = _decode_ms_adpcm_mono(data_raw, block_align, coef1, coef2) if channels == 1 else _decode_ms_adpcm_stereo(data_raw, block_align, coef1, coef2)
+		pcm = _mono_with(source, data_raw, block_align, coef1, coef2) if channels == 1 else _decode_ms_adpcm_stereo(data_raw, block_align, coef1, coef2)
 		out_bits = 16
 	elif fmt_tag != 1:
 		return null
@@ -279,12 +306,16 @@ func decode_riff_wav(raw: PackedByteArray, loop: bool = false) -> AudioStreamWAV
 
 
 func _decode_ms_adpcm_mono(data: PackedByteArray, block_align: int, coef1: PackedInt32Array, coef2: PackedInt32Array) -> PackedByteArray:
+	return _mono_with(codec, data, block_align, coef1, coef2)
+
+
+static func _mono_with(source: Object, data: PackedByteArray, block_align: int, coef1: PackedInt32Array, coef2: PackedInt32Array) -> PackedByteArray:
 	if block_align < 7 or coef1.is_empty():
 		return PackedByteArray()
 	# Preserve the software path for custom predictor tables and older builds.
-	if codec != null and codec.has_method("decode_ms_adpcm_mono") \
+	if source != null and source.has_method("decode_ms_adpcm_mono") \
 			and coef1 == MS_ADPCM_COEF1 and coef2 == MS_ADPCM_COEF2:
-		var native: PackedByteArray = codec.call("decode_ms_adpcm_mono", data, block_align)
+		var native: PackedByteArray = source.call("decode_ms_adpcm_mono", data, block_align)
 		if not native.is_empty():
 			return native
 	var num_blocks := int((data.size() + block_align - 1) / block_align)
@@ -329,7 +360,7 @@ func _decode_ms_adpcm_mono(data: PackedByteArray, block_align: int, coef1: Packe
 	return out
 
 
-func _decode_ms_adpcm_stereo(data: PackedByteArray, block_align: int, coef1: PackedInt32Array, coef2: PackedInt32Array) -> PackedByteArray:
+static func _decode_ms_adpcm_stereo(data: PackedByteArray, block_align: int, coef1: PackedInt32Array, coef2: PackedInt32Array) -> PackedByteArray:
 	if block_align < 14 or coef1.is_empty():
 		return PackedByteArray()
 	var num_blocks := int((data.size() + block_align - 1) / block_align)
@@ -715,6 +746,61 @@ func _tick_env(delta: float) -> void:
 			env_player.volume_db = _native_gain_db(_env_gain)
 
 
+static func _voice_entry(voice_id: int, script_id: int) -> String:
+	return "%06d" % voice_id if voice_id >= 1000 else "%03d%03d" % [maxi(1, script_id), voice_id]
+
+
+static func _read_voice(ticket: VoiceTicket, source: RefCounted, path: String, entry: String) -> void:
+	# Only the common bare entry is speculative. The original path still
+	# owns extension aliases, oversized assets, failures and early taps.
+	var raw: PackedByteArray = source.call("hypack_read_entry_bounded", path, entry, VOICE_PREFETCH_LIMIT)
+	# Only RIFF. ADP1 and any unsupported entry stay synchronous. PCM fits
+	# the 4 MiB input ceiling; MS ADPCM expands at most 4x with at most
+	# one extra partial u16-sized block of scratch space (< 256 KiB).
+	if not raw.is_empty() and raw.size() <= VOICE_PREFETCH_LIMIT:
+		ticket.wav = _riff_with(source, raw, false)
+
+
+static func _collect_voice(ticket: VoiceTicket) -> void:
+	# Bind the ticket (not this Node) until the job is reaped. Only touch
+	# its result after completion. Never wait on unfinished provider I/O.
+	if WorkerThreadPool.is_task_completed(ticket.task):
+		var tree := Engine.get_main_loop() as SceneTree
+		tree.root.tree_exiting.disconnect(ticket.reap)
+		ticket.reap()
+	else:
+		# Each concurrent player needs an independent one-shot connection.
+		Engine.get_main_loop().process_frame.connect(func(): _collect_voice(ticket), CONNECT_ONE_SHOT)
+
+
+func discard_prepared_voice() -> void:
+	if _voice_ticket == null:
+		return
+	if _voice_ticket.done:
+		_voice_ticket = null
+	else:
+		_voice_ticket.path = "" # Retain only the in-flight slot, not permission to consume.
+
+
+func prepare_voice(voice_id: int, game_dir: String, script_id: int) -> void:
+	if not is_inside_tree() or voice_id <= 0 or game_dir.is_empty() or profile == null \
+			or not codec is RefCounted or not codec.has_method("hypack_read_entry_bounded"):
+		return
+	if _voice_ticket != null and not _voice_ticket.done:
+		return
+	var path := profile.resolve_voice_pak_path(game_dir, voice_id, script_id)
+	if path.is_empty():
+		return
+	var ticket := VoiceTicket.new()
+	ticket.path = path
+	ticket.entry = _voice_entry(voice_id, script_id)
+	ticket.task = WorkerThreadPool.add_task(_read_voice.bind(ticket, codec, path, ticket.entry))
+	if ticket.task >= 0:
+		_voice_ticket = ticket
+		get_tree().root.tree_exiting.connect(ticket.reap, CONNECT_ONE_SHOT)
+		_collect_voice(ticket)
+
+
 func play_voice_id(voice_id: int, game_dir: String, script_id: int = 1, p_profile: HyTitleProfile = null, pair: Vector2i = Vector2i.ZERO) -> AudioStreamWAV:
 	_ensure_players()
 	if codec == null or voice_id <= 0 or game_dir.is_empty():
@@ -724,24 +810,21 @@ func play_voice_id(voice_id: int, game_dir: String, script_id: int = 1, p_profil
 		push_warning("[HyAudioManager] No HyTitleProfile configured to resolve voice_id=%d" % voice_id)
 		return null
 	var pak_path := active_profile.resolve_voice_pak_path(game_dir, voice_id, script_id)
-	if pak_path.is_empty() or not FileAccess.file_exists(pak_path):
+	if pak_path.is_empty():
 		return null
-	var pak_num := int(voice_id / 1000) if voice_id >= 1000 else maxi(1, script_id)
-	var candidates: PackedStringArray = PackedStringArray()
-	if voice_id >= 1000:
-		candidates.append("%06d" % voice_id)
-		candidates.append("%06d.wav" % voice_id)
-	else:
-		candidates.append("%03d%03d" % [pak_num, voice_id])
-		candidates.append("%03d%03d.wav" % [pak_num, voice_id])
-	var raw := PackedByteArray()
-	for entry in candidates:
-		raw = codec.call("hypack_read_entry", pak_path, entry)
-		if not raw.is_empty():
-			break
-	if raw.is_empty():
-		return null
-	var wav := decode_audio_bytes(raw, false)
+	var entry := _voice_entry(voice_id, script_id)
+	var wav: AudioStreamWAV
+	if _voice_ticket != null and _voice_ticket.done and _voice_ticket.path == pak_path and _voice_ticket.entry == entry:
+		wav = _voice_ticket.wav
+	discard_prepared_voice()
+	if wav == null:
+		if not FileAccess.file_exists(pak_path):
+			return null
+		for candidate in [entry, entry + ".wav"]:
+			var raw: PackedByteArray = codec.call("hypack_read_entry", pak_path, candidate)
+			if not raw.is_empty():
+				wav = decode_audio_bytes(raw, false)
+				break
 	if wav != null and voice_player != null:
 		last_voice_id = voice_id
 		voice_placement = SourcePlacement.new(pair)
@@ -753,6 +836,7 @@ func play_voice_id(voice_id: int, game_dir: String, script_id: int = 1, p_profil
 
 
 func stop_voice() -> void:
+	discard_prepared_voice()
 	if voice_player != null:
 		voice_player.stop()
 

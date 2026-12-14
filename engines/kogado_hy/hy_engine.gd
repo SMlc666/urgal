@@ -15,6 +15,8 @@ var vm: SR01ScriptVM = null
 var stage: HyStageController = null
 var musicu: HyMusicuController = null
 var mounted_paks: PackedStringArray = PackedStringArray()
+var active_patch: UrgalPatchPackage = null
+var _patch_vfs_provider: RefCounted = null
 
 
 func get_engine_id() -> String:
@@ -244,6 +246,8 @@ func load_scene(alias_or_script: String) -> Dictionary:
 	if not vm.load_script(raw):
 		return {}
 	vm.script_source = vfs
+	vm.current_script_file = script_file
+	vm.active_patch = active_patch
 	vm.current_scene_alias = String(rec.get("alias", script_file))
 	var start_pc := int(rec.get("start_pc", 0))
 	if start_pc > 0 and start_pc < vm.code.size():
@@ -313,4 +317,18 @@ func get_runtime_status() -> Dictionary:
 	base["dfm_forms_loaded"] = dfm_forms.size()
 	base["vm_script_id"] = vm.script_id if vm != null else -1
 	base["vm_strings"] = vm.strings.size() if vm != null else 0
+	base["patch_id"] = active_patch.patch_id if active_patch != null else ""
+	base["patch_version"] = active_patch.patch_version if active_patch != null else ""
 	return base
+
+
+func apply_patch(pkg: UrgalPatchPackage) -> void:
+	if vfs != null and _patch_vfs_provider != null:
+		vfs.unmount_provider(_patch_vfs_provider)
+		_patch_vfs_provider = null
+	active_patch = pkg if (pkg != null and pkg.ok) else null
+	if active_patch != null and vfs != null and active_patch.asset_entry_count > 0:
+		_patch_vfs_provider = active_patch.create_vfs_provider()
+		vfs.mount_provider("", _patch_vfs_provider, 100)
+	if vm != null:
+		vm.active_patch = active_patch

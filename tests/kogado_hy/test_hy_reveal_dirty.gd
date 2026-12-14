@@ -140,7 +140,149 @@ func _sample(text: String, novel: bool, eager: bool) -> Dictionary:
 	return out
 
 
+class InkProbe extends HyBitmapFont:
+	var lookups := 0
+	var transient := false
+
+	func _get_glyph(codepoint: int) -> Dictionary:
+		lookups += 1
+		if transient and not _glyph_cache.has(codepoint):
+			return {"img": null, "off": Vector2i.ZERO, "adv": 8}
+		return super._get_glyph(codepoint)
+
+
+func _settled_ink() -> void:
+	const Subwin := preload("res://engines/kogado_hy/profiles/sr_subwin.gd")
+	var ui := Subwin.new()
+	var wait := UrgalSurface.new(20, 140, Color.BLUE)
+	wait.fill_rect(Rect2i(0, 20, 20, 20), Color.RED)
+	var loader := func(path: String) -> UrgalSurface: return wait if path.get_basename() == "SR/MesWait" else null
+	ui.bind({}, loader)
+	var state := {"message": "AB\nBA", "waiting_click": true, "wait_tick": 0}
+	var font := InkProbe.new(20, [])
+	_install_fixture_glyphs(font, "AB")
+	font._glyph_cache[65].img.set_pixel(0, 1, Color(1, 1, 1, 0.5))
+	var bounds: Rect2i = ui.tree.rect("MesText")
+	var actual := UrgalSurface.new(640, 480)
+	var expected := UrgalSurface.new(640, 480)
+	var backdrop := Color(0.3, 0.4, 0.5, 0.7)
+	for frame in 10:
+		match frame:
+			1: state.wait_tick = 3
+			2: backdrop.a = 0.6
+			3: state.message = "BA\nAB"
+			4: state.visible_chars = 1
+			5: state.visible_chars = 5
+			6:
+				font = InkProbe.new(20, [])
+				_install_fixture_glyphs(font, "AB")
+				font._glyph_cache[65].img.fill(Color.TRANSPARENT)
+			7:
+				var moved: Rect2i = ui.tree.node("MesText").local
+				moved.position.y += 2
+				ui.tree.set_rect("MesText", moved)
+			8:
+				state.message = "C"
+				font.transient = true
+			9:
+				font.transient = false
+				_install_fixture_glyphs(font, "C")
+		for surface in [actual, expected]:
+			surface.image.fill(backdrop)
+			surface.image.set_pixel(10, 10, Color8(frame, 0, 0))
+			if frame >= 2:
+				surface.image.set_pixelv(bounds.position + Vector2i(1, 14), Color.CYAN)
+		font.lookups = 0
+		ui.draw(actual, font, state)
+		check((font.lookups == 0) == (frame in [1, 5]), "settled ink reuse frame %d" % frame)
+		var fresh := Subwin.new()
+		fresh.bind({}, loader)
+		fresh.tree.set_rect("MesText", ui.tree.node("MesText").local)
+		fresh.draw(expected, font, state)
+		check(actual.image.get_data() == expected.image.get_data(), "fresh ink RGBA frame %d" % frame)
+		if frame <= 1:
+			check(actual.image.get_pixel(612, 452) == (Color.BLUE if frame == 0 else Color.RED),
+				"wait animation remains live alongside settled ink")
+
+
+func _novel_prefix_ink() -> void:
+	const Subwin := preload("res://engines/kogado_hy/profiles/sr_subwin.gd")
+	var ui := Subwin.new()
+	var wait := UrgalSurface.new(20, 140, Color.BLUE)
+	wait.fill_rect(Rect2i(0, 20, 20, 20), Color.RED)
+	var loader := func(path: String) -> UrgalSurface: return wait if path.get_basename() == "SR/MesWait" else null
+	ui.bind({}, loader)
+	var font := InkProbe.new(20, [])
+	_install_fixture_glyphs(font, "A雨音")
+	# A suffix can overhang the previous cell. Retain the full clip and
+	# composite it over the actual prefix rather than a transparent layer.
+	font._glyph_cache["音".unicode_at(0)].off.x = 19
+	font._glyph_cache["雨".unicode_at(0)].img.set_pixel(0, 1, Color(1, 1, 1, 0.5))
+	var actual := UrgalSurface.new(640, 480)
+	var expected := UrgalSurface.new(640, 480)
+	var state := {"novel_mode": true, "novel_step": 0, "message": "A雨\n\n音雨",
+		"visible_chars": 2, "novel_unicode_mask": PackedByteArray([1])}
+	var backdrop := Color(0.3, 0.4, 0.5, 0.7)
+	var lookups := [2, 1, 1, 0, 0, 4, 3, 1, 2, 2, 1, 1, 0, 0, 3, 3, 3, 3, 0]
+	for frame in lookups.size():
+		match frame:
+			1: state.visible_chars = 5
+			2: state.visible_chars = 6
+			3: state.waiting_click = true
+			4: state.wait_tick = 3
+			6: state.novel_unicode_mask = PackedByteArray() # CP932 discards ASCII.
+			7: state.visible_chars = 2 # Backward seek cannot restore later ink.
+			8:
+				state.message = "雨音"
+				state.visible_chars = -1
+				var moved: Rect2i = ui.tree.node("NovelText").local
+				moved.position.x += 2
+				ui.tree.set_rect("NovelText", moved)
+			9:
+				font = InkProbe.new(20, [])
+				_install_fixture_glyphs(font, "雨音")
+				font._glyph_cache["雨".unicode_at(0)].img.fill(Color.TRANSPARENT)
+			10:
+				state.message = "雨音雪"
+				font.transient = true
+			11:
+				font.transient = false
+				_install_fixture_glyphs(font, "雪")
+			12: state.wait_tick = 0
+			13: state.message = "\n\n" # A cleared page has no prior ink.
+			14:
+				state.message = "雨音雪"
+				backdrop = Color.TRANSPARENT
+			15, 17:
+				var shifted: Rect2i = ui.tree.node("NovelText").local
+				shifted.position.x = -2 if frame == 15 else 62
+				ui.tree.set_rect("NovelText", shifted)
+				if frame == 17:
+					backdrop = Color.NAVY_BLUE
+		for surface in [actual, expected]:
+			surface.image.fill(backdrop)
+			if frame >= 5 and frame < 14:
+				# Change exactly one channel byte under the same text plane.
+				var marker := Vector2i(105, 110)
+				var pixel: Color = surface.image.get_pixelv(marker)
+				pixel.r8 += 1
+				surface.image.set_pixelv(marker, pixel)
+		font.lookups = 0
+		ui.draw(actual, font, state)
+		check(font.lookups == lookups[frame], "Novel prefix glyph work at frame %d: %d" % [frame, font.lookups])
+		var fresh := Subwin.new()
+		fresh.bind({}, loader)
+		fresh.tree.set_rect("NovelText", ui.tree.node("NovelText").local)
+		fresh.draw(expected, font, state)
+		check(actual.image.get_data() == expected.image.get_data(), "Novel fresh RGBA at frame %d" % frame)
+		if frame in [3, 4]:
+			check(actual.image.get_pixelv(ui.tree.rect("NovelWait").position) == (Color.BLUE if frame == 3 else Color.RED),
+				"NovelWait independently advances above the reused prefix")
+
+
 func _run() -> void:
+	_settled_ink()
+	_novel_prefix_ink()
 	for novel: bool in [false, true]:
 		var text: String = NOVEL_TEXT if novel else STATIC_TEXT
 		var gated := _sample(text, novel, false)

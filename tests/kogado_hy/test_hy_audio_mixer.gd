@@ -251,8 +251,116 @@ func _reject_probe(label: String, expected: Array, corrupted: Array) -> void:
 		"%s: missing-source mutation escaped sample oracle: %s" % [label, values])
 
 
+# Hold only the speculative provider. A blocking join on early input or
+# teardown would deadlock; synchronous reads still use the real fixture.
+class VoiceProvider extends RefCounted:
+	var native: Object = ClassDB.instantiate("UrgalHyCodec")
+	var gate: Semaphore
+	var fail := false
+	var reads := 0
+
+	func hypack_read_entry_bounded(path: String, entry: String, cap: int) -> PackedByteArray:
+		if gate != null:
+			gate.wait()
+		if fail or cap != 4 * 1024 * 1024:
+			return PackedByteArray()
+		return native.call("hypack_read_entry_bounded", path, entry, cap)
+
+	func hypack_read_entry(path: String, entry: String) -> PackedByteArray:
+		reads += 1
+		return native.call("hypack_read_entry", path, entry)
+
+
+func _wait_ticket(ticket: HyAudioManager.VoiceTicket) -> void:
+	for i in range(180):
+		if ticket == null or ticket.done:
+			break
+		await process_frame
+	_check(ticket != null and ticket.done, "worker settled without playback or a synchronous join")
+
+
+func _voice_prefetch(base: String) -> void:
+	var p := _player(base)
+	var vm := p.engine.vm
+	var a := p.audio_mgr
+	var provider := VoiceProvider.new()
+	provider.gate = Semaphore.new()
+	a.configure(provider, p.vfs, p.engine.profile)
+	p.app_state = p.AppState.AVG
+	vm.script_id = 1
+	vm.date_month = 11
+	vm.date_day = 27
+	vm.novel_mode = true
+	vm.message_visible = true
+	vm.strings = PackedStringArray(["", "A", "B"])
+	# TEXT; WAIT_CLICK; newline x2; PUSH 1005; VOICE_PLAY; TEXT; WAIT_CLICK.
+	vm.code = PackedByteArray([1,0,1,0,0,0,0x40,0,0x49,0,0x41,0,0x41,0,1,0,0xed,3,0,0,0x4b,0,1,0,2,0,0,0,0x40,0,0x49,0])
+	vm.pending_voice_pair = Vector2i(3, 5)
+	p._step_vm_until_pause()
+	var ticket := a._voice_ticket
+	_check(vm.pc == 8 and vm.next_wait_voice() == 1005 and ticket != null, "novel reveal warms literal voice")
+	vm.functions.append({"entry_pc":0, "end_pc":21})
+	_check(vm.next_wait_voice() == 0, "lookahead cannot read the next function")
+	vm.functions.clear()
+	for op in [0x48, 0x4a, 0x01]:
+		vm.code[10] = op
+		_check(vm.next_wait_voice() == 0, "no speculative timer, override or stack execution")
+	vm.code[10] = 0x41
+	p._process(1.0)
+	_check(vm.waiting_click and vm.pc == 10 and p.save_slot(0) == OK, "pending voice permits a checkpoint")
+	var before := p.saves.read_bytes("SR00.sav")
+	provider.gate.post()
+	await _wait_ticket(ticket)
+	provider.gate = null
+	_check(not before.is_empty() and p.save_slot(0) == OK and before == p.saves.read_bytes("SR00.sav"), "prepared bytes never enter saves")
+	_check(not a.voice_player.playing and vm.pending_voice_pair == Vector2i(3, 5), "silent until VOICE_PLAY")
+	_click(p, Vector2i(320, 240))
+	_check(vm.pc == 30 and vm.revealing_text and vm.message_buffer == "A\n\nB", "click enters the next reveal, not the next wait")
+	_check(provider.reads == 0 and a.voice_player.playing and a.voice_player.stream.data == _tone(BINS[2], 32).slice(44), "ready voice is identical without a second read")
+	_check(vm.pending_voice_pair == Vector2i.ZERO and a.voice_placement.raw == Vector2i(3, 5), "placement committed only on playback")
+	a.stop_voice()
+	provider.gate = Semaphore.new()
+	a.prepare_voice(1005, base, 1)
+	ticket = a._voice_ticket
+	a.prepare_voice(1006, base, 1)
+	_check(a._voice_ticket == ticket and a.play_voice_id(1005, base) != null and provider.reads == 1, "one slot; early tap falls back immediately")
+	a.stop_voice()
+	provider.gate.post()
+	await _wait_ticket(ticket)
+	provider.gate = null
+	_check(not a.voice_player.playing and ticket != null and ticket.wav == null, "late completion discarded")
+	provider.fail = true
+	a.prepare_voice(1005, base, 1)
+	await _wait_ticket(a._voice_ticket)
+	_check(a.play_voice_id(1005, base) != null and provider.reads == 2, "failed bounded read retries normally")
+	a.stop_voice()
+	provider.fail = false
+	a.prepare_voice(1005, base, 1)
+	await _wait_ticket(a._voice_ticket)
+	_check(a.play_voice_id(1006, base) == null and not a.voice_player.playing, "neighboring entry cannot consume a ticket")
+	a.prepare_voice(1005, base, 1)
+	await _wait_ticket(a._voice_ticket)
+	p.avg_skip_mode = true
+	p._on_vm_audio("VOICE_PLAY", [1005, Vector2i.ZERO])
+	_check(a._voice_ticket == null and not a.voice_player.playing, "ordinary skip drops prepared voice")
+	vm.dispatch_override = true
+	p._on_vm_audio("VOICE_PLAY", [1005, Vector2i.ZERO])
+	_check(a.voice_player.playing, "protected dispatch still plays")
+	a.stop_voice()
+	provider.gate = Semaphore.new()
+	a.prepare_voice(1005, base, 1)
+	ticket = a._voice_ticket
+	a.configure(provider, p.vfs, p.engine.profile)
+	p.free()
+	provider.gate.post()
+	await _wait_ticket(ticket)
+	_check(ticket != null and ticket.wav == null, "remount and teardown with a live job")
+
+
 func _run() -> void:
 	var work := _fixtures()
+	if work != null and ClassDB.class_exists("UrgalHyCodec"):
+		await _voice_prefetch(work.get_current_dir())
 	var p := _player(work.get_current_dir()) if work != null else null
 	if p == null or p.engine.codec == null:
 		_check(false, "actual HyPack extension must be available")
@@ -354,5 +462,17 @@ func _run() -> void:
 	AudioServer.remove_bus_effect(0, count)
 	p.free()
 	await create_timer(0.15).timeout # Allow the mixer to retire stopped streams.
+	# No process frame between provider release and quit: the root must
+	# still reap the orphaned pool task before script shutdown.
+	var orphan := HyAudioManager.new()
+	root.add_child(orphan)
+	var provider := VoiceProvider.new()
+	provider.fail = true
+	provider.gate = Semaphore.new()
+	orphan.configure(provider, null, SrTitleProfile.new())
+	orphan.prepare_voice(1005, work.get_current_dir(), 1)
+	_check(orphan._voice_ticket != null, "shutdown fixture starts worker")
+	orphan.free()
+	provider.gate.post()
 	print("Hy mixed audio: observations=", _observations, " samples_per_observation=", SPAN, " failures=", _failures)
 	quit(0 if _failures == 0 and _observations == 15 else 1)

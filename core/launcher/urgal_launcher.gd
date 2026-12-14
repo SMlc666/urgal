@@ -16,8 +16,13 @@ var compositor: UrgalLayerCompositor = null
 var active_engine: UrgalEngine = null
 var active_player: Control = null
 var _folder_dialog: FileDialog
+var _patch_dialog: FileDialog
 var mobile: Control
 var hy_save_root := "user://urgal_launcher_saves"
+var patch_store: UrgalPatchStore = UrgalPatchStore.new()
+var cli_patch_path := ""
+var _last_game_dir := ""
+var _patch_status_label: Label = null
 
 @onready var status_label: Label = $VBox/StatusLabel
 
@@ -32,6 +37,8 @@ func _ready() -> void:
 	if OS.has_feature("android"):
 		_start_mobile()
 		return
+	_setup_desktop_patch_controls()
+	cli_patch_path = _parse_cli_arg("--patch=")
 	var cli_dir := _parse_cli_game_dir()
 	if cli_dir != "":
 		var result := boot_game_dir(cli_dir)
@@ -110,10 +117,17 @@ func _boot_hy(game_dir: String, det: Dictionary) -> Dictionary:
 		return _boot_failure(det, ERR_UNAVAILABLE, "No player for this HyPack profile.")
 	# Do not boot a second registry instance. The shared scene owns its engine,
 	# signals, renderers and Godot input. Its embedded _ready does not auto-boot.
+	_last_game_dir = game_dir
 	var player := HY_SCENE.instantiate() as KogadoHyMainPlayer
 	add_child(player)
 	player.saves.configure(String(det["game_id"]), hy_save_root)
+	var resolved_patch := _resolve_patch_for_boot(game_dir, "kogado_hy", String(det["game_id"]))
 	var err := player.boot_game(game_dir)
+	if err == OK and resolved_patch != null:
+		player.engine.apply_patch(resolved_patch)
+		# Re-apply current scene with patch active so entry text/assets see the overlay.
+		if player.engine.vm != null and not player.engine.vm.current_scene_alias.is_empty():
+			player.engine.load_scene(player.engine.vm.current_scene_alias)
 	# Keep keyboard-only desktop titles usable. A touch-first host cannot
 	# commit a grant for a title with no reachable, painted Start button.
 	if err == OK and not player.is_title_boot_ready(mobile != null):
@@ -211,8 +225,109 @@ func _unhandled_input(event: InputEvent) -> void:
 			active_engine.handle_input(ev)
 
 
-static func _parse_cli_game_dir() -> String:
+func _setup_desktop_patch_controls() -> void:
+	if not has_node("VBox"):
+		return
+	var vbox := $VBox
+	_patch_status_label = Label.new()
+	_patch_status_label.name = "PatchStatusLabel"
+	vbox.add_child(_patch_status_label)
+	var row := HBoxContainer.new()
+	row.name = "PatchControls"
+	vbox.add_child(row)
+	var select_btn := Button.new()
+	select_btn.text = "Select patch…"
+	select_btn.pressed.connect(_choose_patch)
+	row.add_child(select_btn)
+	var disable_btn := Button.new()
+	disable_btn.text = "Disable patch"
+	disable_btn.pressed.connect(_disable_patch)
+	row.add_child(disable_btn)
+	var rollback_btn := Button.new()
+	rollback_btn.text = "Rollback patch"
+	rollback_btn.pressed.connect(_rollback_patch)
+	row.add_child(rollback_btn)
+	_refresh_patch_status()
+
+
+func _refresh_patch_status() -> void:
+	if _patch_status_label == null:
+		return
+	var st := patch_store.get_status("kogado_hy", "symphonic_rain")
+	if bool(st.get("enabled", false)):
+		var act: Dictionary = st.active
+		_patch_status_label.text = "Patch: %s v%s (%s)" % [
+			String(act.get("patch_id", "")),
+			String(act.get("patch_version", "")),
+			String(act.get("title", "")),
+		]
+	else:
+		_patch_status_label.text = "Patch: None (Original)"
+	var err_msg := String(st.get("last_error", ""))
+	if not err_msg.is_empty():
+		_patch_status_label.text += " | Last error: " + err_msg
+
+
+func _choose_patch() -> void:
+	if active_engine != null:
+		return
+	if _patch_dialog == null:
+		_patch_dialog = FileDialog.new()
+		_patch_dialog.name = "PatchFile"
+		_patch_dialog.title = "Select patch archive (.urgalpatch)"
+		_patch_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		_patch_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+		_patch_dialog.filters = PackedStringArray(["*.urgalpatch ; Urgal Patch", "*.zip ; Zip Archive"])
+		_patch_dialog.file_selected.connect(_on_patch_selected)
+		add_child(_patch_dialog)
+	_patch_dialog.popup_centered_ratio(0.8)
+
+
+func _on_patch_selected(path: String) -> void:
+	if _last_game_dir.is_empty():
+		cli_patch_path = path
+		if _patch_status_label != null:
+			_patch_status_label.text = "Patch staged (will validate on game open): " + path.get_file()
+		return
+	patch_store.import_and_enable_file(path, _last_game_dir, "kogado_hy", "symphonic_rain")
+	_refresh_patch_status()
+
+
+func _disable_patch() -> void:
+	cli_patch_path = ""
+	patch_store.disable("kogado_hy", "symphonic_rain")
+	_refresh_patch_status()
+
+
+func _rollback_patch() -> void:
+	cli_patch_path = ""
+	if _last_game_dir.is_empty():
+		patch_store.disable("kogado_hy", "symphonic_rain")
+	else:
+		patch_store.rollback("kogado_hy", "symphonic_rain", _last_game_dir)
+	_refresh_patch_status()
+
+
+func _resolve_patch_for_boot(game_dir: String, engine_id: String, game_id: String) -> UrgalPatchPackage:
+	if not cli_patch_path.is_empty():
+		var res := patch_store.import_and_enable_file(cli_patch_path, game_dir, engine_id, game_id)
+		_refresh_patch_status()
+		if bool(res.get("ok", false)):
+			return res.get("package", null) as UrgalPatchPackage
+		push_warning("[UrgalPatch] CLI patch rejected: " + String(res.get("message", "")))
+	var loaded := patch_store.load_active_package(engine_id, game_id, game_dir)
+	_refresh_patch_status()
+	if bool(loaded.get("ok", false)) and bool(loaded.get("enabled", false)):
+		return loaded.get("package", null) as UrgalPatchPackage
+	return null
+
+
+static func _parse_cli_arg(prefix: String) -> String:
 	for arg in OS.get_cmdline_user_args():
-		if arg.begins_with("--game-dir="):
-			return arg.substr("--game-dir=".length())
+		if arg.begins_with(prefix):
+			return arg.substr(prefix.length())
 	return ""
+
+
+static func _parse_cli_game_dir() -> String:
+	return _parse_cli_arg("--game-dir=")

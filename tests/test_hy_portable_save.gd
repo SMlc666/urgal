@@ -124,6 +124,7 @@ func legacy(p: KogadoHyMainPlayer, profile: String) -> void:
 	var companion := var_to_bytes(state)
 	check(p.saves.write_bytes_atomic(side, companion) == OK, "install legacy companion")
 	check(p.load_slot(0), "read digest-bound v1")
+	check(p.engine.vm.novel_unicode_mask.is_empty(), "legacy records default to native cells")
 	verify_wait(p)
 	check(p.saves.read_bytes(SLOT) == native and p.saves.read_bytes(side) == companion, "no migration on read")
 	check(p.save_slot(0) == OK, "explicit re-save migrates legacy pair")
@@ -175,6 +176,15 @@ func _initialize() -> void:
 		reject(p, changed, "changed portable payload")
 	else:
 		check(false, "missing portable slot")
+	vm = p.engine.vm
+	vm.novel_mode = true
+	vm.message_buffer = "A雨\n你7"
+	vm.novel_unicode_mask = PackedByteArray([0, 0, 0, 1, 1])
+	check(p.save_slot(0) == OK and p.load_slot(0), "portable Novel page roundtrip")
+	var restored := p.build_avg_render_state()
+	check(restored.message == "A雨\n你7" and restored.novel_unicode_mask == PackedByteArray([0, 0, 0, 1, 1]),
+		"mixed Novel page retains its display provenance")
+	check(p.saves.write_bytes_atomic(SLOT, blob) == OK and p.load_slot(0), "restore baseline before legacy probes")
 	clean(p.saves)
 	p.saves.configure(id + "_old", "user://regression")
 	legacy(p, id + "_migrated")
