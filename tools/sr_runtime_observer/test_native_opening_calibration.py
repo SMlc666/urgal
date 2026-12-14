@@ -187,6 +187,56 @@ class Calibration(unittest.TestCase):
                         native.observe_pause(window, TITLE, raw_wait, Mock(), now=clock.now,
                                              sleep=lambda _: clock.sleep(12))
 
+    def test_post_joint_interruptions_do_not_accept_a_pause(self):
+        sample = native.WaitSample
+        exact = (sample.EXACT_WAIT, sample.EXACT_WAIT)
+        later = (sample.LATER_PC, sample.LATER_PC)
+        partial = (sample.EXACT_WAIT, sample.LATER_PC)
+        # Synthetic changed art remains a qualified visible pause.
+        recolored = PAUSE.copy()
+        recolored.paste((160, 60, 20), (40, 112, 560, 216))
+        self.assertTrue(native.calibrated_pause(TITLE, recolored))
+        self.assertFalse(native.scene_close(native.grid(PAUSE), native.grid(recolored)))
+        no_book = PAUSE.copy()
+        no_book.paste((30, 22, 8), (520, 238, 540, 262))
+        self.assertTrue(native.scene_close(native.grid(PAUSE), native.grid(no_book)))
+        self.assertFalse(native.calibrated_pause(TITLE, no_book))
+        for code, tail in (
+            ("native_pause_unstable", [(PAUSE, exact)] * 3),
+            ("native_pause_visual_gap", [(no_book, exact), (PAUSE, exact), (PAUSE, exact)]),
+            ("native_pause_art_changed", [(recolored, exact)] * 3),
+            ("native_pause_bracket_lost", [(PAUSE, partial), (PAUSE, exact), (PAUSE, exact)]),
+            ("native_pause_later_pc_observed", [(no_book, exact), (PAUSE, partial), (PAUSE, later)]),
+        ):
+            with self.subTest(code=code):
+                rows = [(PAUSE, exact)] + tail
+                clock = Clock()
+                window = Mock()
+                window.grab.side_effect = [im for im, _ in rows]
+                reads = Mock(side_effect=[side for _, values in rows for side in values])
+                # First case has enough matches, but too little span; other
+                # cases end before a replacement cohort can qualify.
+                def sleep(_seconds):
+                    if code == "native_pause_unstable":
+                        clock.sleep(24 if window.grab.call_count == 4 else .1)
+                    else:
+                        clock.sleep(6)
+
+                with self.assertRaisesRegex(native.CalibrationError, "^" + code + "$"):
+                    native.observe_pause(window, TITLE, reads, Mock(), now=clock.now, sleep=sleep)
+                self.assertEqual(reads.call_count, 8)
+
+    def test_post_joint_interruptions_do_not_poison_a_later_fully_stable_cohort(self):
+        clock = Clock()
+        sample = native.WaitSample
+        window = Mock()
+        window.grab.side_effect = [PAUSE, LETTER] + [PAUSE] * 8
+        vm_wait = Mock(return_value=sample.EXACT_WAIT)
+        self.assertEqual(native.observe_pause(window, TITLE, vm_wait, Mock(),
+                                             now=clock.now, sleep=clock.sleep).tobytes(), PAUSE.tobytes())
+        self.assertEqual(vm_wait.call_count, window.grab.call_count * 2)
+        self.assertGreaterEqual(window.grab.call_count, 6)
+
     def test_most_specific_vm_diagnostic_excludes_paint_only_acceptance(self):
         clock = Clock()
         window = Mock()
