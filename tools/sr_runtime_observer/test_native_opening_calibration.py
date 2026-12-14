@@ -48,11 +48,22 @@ class Calibration(unittest.TestCase):
         return Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def test_pinned_a01_state_requires_exact_first_wait(self):
-        self.assertTrue(native.first_wait(synthetic_wait()))
-        for key, value in {"h95c": b"a02\0", "hda4": 2, "hda8": 0, "hdac": 174,
-                           "hdb0": 1, "hdb1": 1, "h0": 2}.items():
-            with self.subTest(key=key):
-                self.assertFalse(native.first_wait(synthetic_wait(**{key: value})))
+        sample = native.WaitSample
+        self.assertIs(native.sample_cursor(synthetic_wait()), sample.EXACT_WAIT)
+        for key, value, expected in (
+            ("h95c", b"a02\0", sample.ALIAS_NOT_OBSERVED),
+            ("hda4", 2, sample.IDENTITY_NOT_CONFIRMED),
+            ("hda8", 0, sample.IDENTITY_NOT_CONFIRMED),
+            ("hdac", 133, sample.EARLIER_PC),
+            ("hdac", 135, sample.LATER_PC),
+            ("hdb0", 1, sample.WAIT_STATE_MISMATCH),
+            ("hdb1", 1, sample.WAIT_STATE_MISMATCH),
+            ("h0", 2, sample.WAIT_STATE_MISMATCH),
+        ):
+            with self.subTest(key=key, value=value):
+                self.assertIs(native.sample_cursor(synthetic_wait(**{key: value})), expected)
+        with self.assertRaises(OSError):
+            native.sample_cursor(lambda _addr, _size: b"")
 
     def test_port_image_is_not_a_native_reference(self):
         root = self.setup_path()
@@ -109,11 +120,16 @@ class Calibration(unittest.TestCase):
                                  sleep=lambda _: clock.sleep(12))
 
     def test_endpoint_failures_are_distinct_without_new_acceptance(self):
+        sample = native.WaitSample
         for code, image, raw_wait, visual in (
-            ("native_pause_unobserved", TITLE, lambda: False, False),
-            ("native_wait_not_observed", LETTER, lambda: False, False),
-            ("native_pause_visual_mismatch", LETTER, lambda: True, False),
-            ("native_pause_unstable", PAUSE, lambda: True, True),
+            ("native_pause_unobserved", TITLE, lambda: sample.LATER_PC, False),
+            ("native_a01_alias_not_observed", LETTER, lambda: sample.ALIAS_NOT_OBSERVED, False),
+            ("native_a01_identity_not_confirmed", LETTER, lambda: sample.IDENTITY_NOT_CONFIRMED, False),
+            ("native_a01_earlier_pc_observed", LETTER, lambda: sample.EARLIER_PC, False),
+            ("native_a01_later_pc_observed", LETTER, lambda: sample.LATER_PC, False),
+            ("native_wait_state_mismatch", LETTER, lambda: sample.WAIT_STATE_MISMATCH, False),
+            ("native_pause_visual_mismatch", LETTER, lambda: sample.EXACT_WAIT, False),
+            ("native_pause_unstable", PAUSE, lambda: sample.EXACT_WAIT, True),
             ("native_vm_reader_unavailable", LETTER, Mock(side_effect=OSError("private")), True),
         ):
             with self.subTest(code=code):
@@ -125,11 +141,27 @@ class Calibration(unittest.TestCase):
                         native.observe_pause(window, TITLE, raw_wait, Mock(), now=clock.now,
                                              sleep=lambda _: clock.sleep(12))
 
+    def test_most_specific_vm_diagnostic_excludes_paint_only_acceptance(self):
+        clock = Clock()
+        window = Mock()
+        window.grab.return_value = PAUSE
+        sample = native.WaitSample
+        reader = Mock(side_effect=[sample.WAIT_STATE_MISMATCH, sample.LATER_PC,
+                                   sample.EARLIER_PC, sample.ALIAS_NOT_OBSERVED])
+        with patch.object(native, "calibrated_pause", return_value=True) as visual:
+            with self.assertRaisesRegex(native.CalibrationError, "^native_wait_state_mismatch$"):
+                native.observe_pause(window, TITLE, reader, Mock(), now=clock.now,
+                                     sleep=lambda _: clock.sleep(12))
+        visual.assert_not_called()
+
     def test_hosted_public_status_only_accepts_fixed_endpoint_codes(self):
         root = self.setup_path()
         report = root/"report.json"
         for code in ("native_vm_reader_unavailable", "native_wait_not_observed",
-                     "native_wait_unbracketed", "native_pause_visual_mismatch", "native_pause_unstable"):
+                     "native_wait_unbracketed", "native_pause_visual_mismatch", "native_pause_unstable",
+                     "native_a01_alias_not_observed", "native_a01_identity_not_confirmed",
+                     "native_a01_earlier_pc_observed", "native_a01_later_pc_observed",
+                     "native_wait_state_mismatch"):
             with self.subTest(code=code):
                 row = {"status":"NOT_RUN", "first":code}
                 report.write_text(json.dumps(row), encoding="ascii")
@@ -142,13 +174,13 @@ class Calibration(unittest.TestCase):
         clock = Clock()
         window = Mock()
         window.grab.side_effect = [LETTER, LETTER] + [PAUSE]*8
-        self.assertEqual(native.observe_pause(window, TITLE, lambda: True, Mock(),
+        self.assertEqual(native.observe_pause(window, TITLE, lambda: native.WaitSample.EXACT_WAIT, Mock(),
                                                now=clock.now, sleep=clock.sleep).tobytes(),
                          PAUSE.tobytes())
         clock = Clock()
         window.grab.side_effect = None
         window.grab.return_value = PAUSE
-        ticks = iter([True, False]*500)
+        ticks = iter([native.WaitSample.EXACT_WAIT, native.WaitSample.LATER_PC]*500)
         with self.assertRaisesRegex(native.CalibrationError, "^native_wait_unbracketed$"):
             native.observe_pause(window, TITLE, lambda: next(ticks), Mock(),
                                  now=clock.now, sleep=lambda _: clock.sleep(12))
