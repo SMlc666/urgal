@@ -692,7 +692,9 @@ func _render_stage_to(target: UrgalSurface, state: Dictionary, bind_weather: boo
 					# sliding wide side poses and their atlas patches inward.
 					var actor_width: int = csurf.get_width()
 					var dx: int = 160 * (slot_idx + 1) - (actor_width >> 1)
-					var dy := HEIGHT - csurf.get_height()
+					# 42AA99..42AAC1 / 42C093..42C0A6 center Y with
+					# signed truncation toward zero, including oversized art.
+					var dy := int((HEIGHT - csurf.get_height()) / 2.0)
 					var origin := Vector2i(dx, dy)
 					target.blit_alpha(csurf, Rect2i(0, 0, csurf.get_width(), csurf.get_height()), origin)
 					stage_actors.paint(target, slot_idx, cid, origin)

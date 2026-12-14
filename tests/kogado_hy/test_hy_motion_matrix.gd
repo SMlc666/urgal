@@ -6,9 +6,9 @@ const AUTO_COLORS := [Color.RED, Color.BLUE, Color.GREEN, Color.YELLOW,
 	Color.CYAN, Color.WHITE, Color.MAGENTA]
 const POSE := Color8(43, 78, 101)
 const POSE_2 := Color8(121, 69, 29)
-const EYE_ORIGIN := Vector2i(312, 460)
-const WING_ORIGIN := Vector2i(316, 466)
-const ACTOR_GUARD := Vector2i(308, 459)
+const EYE_ORIGIN := Vector2i(312, 232)
+const WING_ORIGIN := Vector2i(316, 238)
+const ACTOR_GUARD := Vector2i(308, 231)
 const ROOM_GUARD := Vector2i(282, 446)
 const BASE_A := Color8(200, 120, 40)
 const BASE_B := Color8(20, 60, 140)

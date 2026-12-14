@@ -1,7 +1,7 @@
 extends SceneTree
 ## Synthetic atlas and ROI checks through the AVG player. No proprietary assets.
 const AID := 314
-const ORIGIN := Vector2i(308, 456)
+const ORIGIN := Vector2i(308, 228)
 const EYE := ORIGIN + Vector2i(4, 4)
 const FEA := ORIGIN + Vector2i(8, 10)
 const REST := ORIGIN + Vector2i(0, 3)

@@ -113,10 +113,10 @@ func _stage_events(sr: HySurfaceRenderer, fb: UrgalFramebuffer) -> void:
 		check(p.build_avg_render_state().stage_asset == 361, "new variant is dry dusk")
 		var before := sr._prev_stage_surface.image
 		for slot in range(3):
-			check(before.get_pixel(160 + slot * 160, 476) == c[2][slot], "old packed BG and shifted slot %02x/%d" % [c[0], slot])
+			check(before.get_pixel(160 + slot * 160, 240) == c[2][slot], "old packed BG and shifted slot %02x/%d" % [c[0], slot])
 		sr.set_transition_progress(1.0)
 		sr.render_avg_frame(p.build_avg_render_state())
-		check(fb.surface.image.get_pixel(320, 476) == Color8(221, 175, 139), "next packed BG with cleared bank")
+		check(fb.surface.image.get_pixel(320, 240) == Color8(221, 175, 139), "next packed BG with cleared bank")
 	p.free()
 
 
@@ -589,7 +589,10 @@ func _stage_masks(sr: HySurfaceRenderer, dst: UrgalSurface) -> void:
 	top.image.set_pixel(0, 2, Color8(255, 0, 0, 128))
 	sr._surface_cache["SR/StageMaskT"] = top
 	sr._surface_cache["SR/StageMaskB"] = bottom
-	sr._surface_cache["EvCG/srchr001"] = UrgalSurface.new(2, 4, Color.YELLOW)
+	# A sparse full-height actor deliberately overlaps the lower mask.
+	var actor := UrgalSurface.new(2, 480, Color.TRANSPARENT)
+	actor.fill_rect(Rect2i(0, 476, 2, 4), Color.YELLOW)
+	sr._surface_cache["EvCG/srchr001"] = actor
 	var state := {"bg_id": 2360, "stage_asset": 360, "novel_mode": true, "chars": [-1, 1, -1]}
 	sr._render_stage_to(dst, state)
 	check(dst.image.get_pixel(0, 0) == Color.RED and dst.image.get_pixel(0, 3) == Color.CYAN,
