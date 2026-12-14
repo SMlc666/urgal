@@ -44,7 +44,13 @@ class SourceStage(Enum):
     ARCHIVE_UNREADABLE = "source_archive_unreadable"
     ARCHIVE_LIMIT = "source_archive_limit"
     PIN_MISMATCH = "source_pin_mismatch"
-    ARCHIVE_SHAPE = "source_archive_shape"
+    ARCHIVE_FORMAT = "source_archive_format"
+    ENTRY_UNSAFE = "source_entry_unsafe"
+    ENTRY_DUPLICATE = "source_entry_duplicate"
+    ROOT_MISSING = "source_root_missing"
+    ROOT_AMBIGUOUS = "source_root_ambiguous"
+    WRAPPER_DEPTH = "source_wrapper_depth"
+    REFERENCE_LAYOUT = "source_reference_layout"
     EXTRACT_FAILED = "source_extract_failed"
 
 
@@ -104,10 +110,10 @@ def member(info):
             or any(not p or p in {".", ".."} or ":" in p
                    or any(ord(c) < 32 for c in p) for p in parts)
             or info.flag_bits & 1):
-        raise ValueError("unsafe archive entry")
+        raise SourceFailure(SourceStage.ENTRY_UNSAFE)
     mode = stat.S_IFMT(info.external_attr >> 16)
     if mode not in (0, stat.S_IFDIR if info.is_dir() else stat.S_IFREG):
-        raise ValueError("unsafe archive entry")
+        raise SourceFailure(SourceStage.ENTRY_UNSAFE)
     return PurePosixPath(*parts)
 
 
@@ -124,18 +130,22 @@ def unpack(archive, destination, digest, references=False):
                 raise SourceFailure(SourceStage.ARCHIVE_LIMIT)
             if hashlib.file_digest(fp, "sha256").hexdigest() != digest:
                 raise SourceFailure(SourceStage.PIN_MISMATCH)
-            phase = SourceStage.ARCHIVE_SHAPE
+            phase = SourceStage.ARCHIVE_FORMAT
             with zipfile.ZipFile(fp) as z:
                 rows = [(member(i), i) for i in z.infolist()]
                 if (len(rows) > (16 if references else 2000) or
                         sum(i.file_size for _, i in rows) > (MAX_REFS if references else MAX_TOTAL)):
                     raise SourceFailure(SourceStage.ARCHIVE_LIMIT)
                 if len({str(p).casefold() for p, _ in rows}) != len(rows):
-                    raise SourceFailure(SourceStage.ARCHIVE_SHAPE)
+                    raise SourceFailure(SourceStage.ENTRY_DUPLICATE)
                 candidates = [p.parent for p, i in rows if not i.is_dir() and
                               p.name == ("title.png" if references else "SR.exe")]
-                if len(candidates) != 1 or len(candidates[0].parts) > 1:
-                    raise ValueError("archive root")
+                if not candidates:
+                    raise SourceFailure(SourceStage.ROOT_MISSING)
+                if len(candidates) > 1:
+                    raise SourceFailure(SourceStage.ROOT_AMBIGUOUS)
+                if len(candidates[0].parts) > 1:
+                    raise SourceFailure(SourceStage.WRAPPER_DEPTH)
                 base = candidates[0]
                 wanted = {}
                 for p, i in rows:
@@ -143,16 +153,16 @@ def unpack(archive, destination, digest, references=False):
                         continue
                     if not p.is_relative_to(base):
                         if references:
-                            raise ValueError("unexpected reference")
+                            raise SourceFailure(SourceStage.REFERENCE_LAYOUT)
                         continue
                     p = p.relative_to(base)
                     if references and (len(p.parts) != 1 or p.name not in REFS):
-                        raise ValueError("unexpected reference")
+                        raise SourceFailure(SourceStage.REFERENCE_LAYOUT)
                     if not references and p.suffix.casefold() in {".exe", ".msi", ".bat", ".cmd", ".ps1", ".com", ".lnk"} and p != PurePosixPath("SR.exe"):
                         continue  # never unpack installers or secondary executables
                     wanted[p] = i
                 if references and set(map(str, wanted)) != REFS:
-                    raise ValueError("incomplete references")
+                    raise SourceFailure(SourceStage.REFERENCE_LAYOUT)
                 phase = SourceStage.EXTRACT_FAILED
                 destination.mkdir(mode=0o700, exist_ok=False)
                 for p, i in wanted.items():

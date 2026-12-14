@@ -51,6 +51,14 @@ class PackageTest(unittest.TestCase):
             self.isolate([("title.png", b"test")], ref=True)
         self.assertEqual(h.published_status(124), ("NOT_RUN", "unverified"))
 
+    def test_reference_layout_keeps_exact_four_entries(self):
+        for entries in (
+            [("title.png", b"inert")],
+            [(name, b"inert") for name in h.REFS] + [("subdir/extra.png", b"inert")],
+        ):
+            with self.assertRaisesRegex(ValueError, "^source_reference_layout$"):
+                self.isolate(entries, ref=True)
+
     def test_ambiguous_or_malformed_child_json_cannot_publish_a_difference(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "report.json"
         fields = '"scope":"sampled_opening_visual_checkpoints","first":"rain.art"'
@@ -171,10 +179,12 @@ class HostedReadinessTest(unittest.TestCase):
         self.assertEqual(list(self.base.glob("urgal-opening-*")), [])
         self.assertEqual(self.fetch.call_args.args[-1], str(self.venv))
 
-    def generated_zip(self, member="fixture/SR.exe"):
+    def generated_zip(self, member="fixture/SR.exe", extra=()):
         artifact = io.BytesIO()
         with zipfile.ZipFile(artifact, "w") as archive:
             archive.writestr(member, b"generated inert fixture payload")
+            for name, payload in extra:
+                archive.writestr(name, payload)
         return artifact.getvalue()
 
     def source_case(self, result, cursor, blob=None, pin=None, runtime=False, **env):
@@ -234,13 +244,36 @@ class HostedReadinessTest(unittest.TestCase):
             (valid, "2"*64, "source_pin_mismatch"),
             (valid[:-16], pin, "source_pin_mismatch"),
             (b"generated non-ZIP", "2"*64, "source_pin_mismatch"),
-            (b"generated non-ZIP", None, "source_archive_shape"),
-            (self.generated_zip("one/two/SR.exe"), None, "source_archive_shape"),
-            (self.generated_zip("../SR.exe"), None, "source_archive_shape"),
+            (b"generated non-ZIP", None, "source_archive_format"),
+            (self.generated_zip("outer-wrapper/ゲーム/SR.exe"), None, "source_wrapper_depth"),
+            (self.generated_zip("../SR.exe"), None, "source_entry_unsafe"),
         ):
             with self.subTest(cursor=cursor, pin=pin):
                 self.source_case(0, cursor, raw, pin=pin)
         self.source_case(0, "driver_startup", valid, runtime=True)
+
+    def test_source_shape_separates_exact_root_and_entry_failures(self):
+        link = zipfile.ZipInfo("outside-root-link")
+        link.create_system = 3
+        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+        for fixture, cursor in (
+            (self.generated_zip("fixture/sr.exe"), "source_root_missing"),
+            (self.generated_zip(extra=(("pack2/SR.exe", b"inert"),)), "source_root_ambiguous"),
+            (self.generated_zip(extra=(("fixture/Note.txt", b"x"), ("fixture/NOTE.TXT", b"y"))),
+             "source_entry_duplicate"),
+            (self.generated_zip(extra=((link, b"elsewhere"),)), "source_entry_unsafe"),
+            (self.generated_zip(extra=(("/absolute-entry", b"inert"),)), "source_entry_unsafe"),
+            (self.generated_zip(extra=(("invalid" + chr(92) + "separator", b"inert"),)),
+             "source_entry_unsafe"),
+        ):
+            with self.subTest(cursor=cursor):
+                self.source_case(0, cursor, fixture)
+        # Two roots stay ambiguous even if one of them would also be too
+        # deeply wrapped; the selector must never guess a preferred root.
+        self.source_case(0, "source_root_ambiguous", self.generated_zip(
+            extra=(("extra/deep/SR.exe", b"inert"),)))
+        for member in ("fixture/SR.exe", "SR.exe"):
+            self.source_case(0, "driver_startup", self.generated_zip(member), runtime=True)
 
     def test_source_archive_limit_precedes_unpack_and_corrupt_member_is_extract_failure(self):
         valid = self.generated_zip()
