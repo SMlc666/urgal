@@ -3,11 +3,11 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Asset-free rehearsal or separately approved first opening
+        description: Asset-free rehearsal, approved opening, or native input diagnostic
         type: choice
         required: true
         default: rehearse
-        options: [rehearse, real]
+        options: [rehearse, real, input-diagnostic]
 permissions:
   contents: read
 concurrency:
@@ -35,7 +35,7 @@ jobs:
           PYTHONPATH=tools/sr_runtime_observer /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p 'test_*.py'
           /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py rehearse
   real:
-    if: github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.mode == 'real'
+    if: github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (inputs.mode == 'real' || inputs.mode == 'input-diagnostic')
     environment: first-opening-approved
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -81,9 +81,10 @@ jobs:
       - name: Observe the reviewed opening (status only)
         shell: bash
         env:
+          OPENING_MODE: ${{ inputs.mode }}
           SR_OPENING_DRIVE_FILE_ID: ${{ secrets.SR_OPENING_DRIVE_FILE_ID }}
           SR_OPENING_REFS_DRIVE_FILE_ID: ${{ secrets.SR_OPENING_REFS_DRIVE_FILE_ID }}
         run: |
           set +x
           umask 077
-          /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py real
+          /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py "$OPENING_MODE"
