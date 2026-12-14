@@ -341,6 +341,18 @@ Tests step original scr0001 (Track13) and scr0106 (Track19) instructions
 independently. This does not claim sample-exact output timing, persistence
 of fade progress, or that these two scripts execute consecutively.
 
+### Resting and snapshotted actor Y placement
+
+The pinned stage loader at 42AA99..42AAC1 and ordinary placement at
+42C093..42C0A6 subtract the loaded panel height from 480, divide the
+signed difference by two with truncation toward zero, and pass it to
+SetOffsetY (4D4FA4). A 480-pixel panel is unchanged; short poses are
+centered and oversized poses keep a negative origin rather than being
+bottom-aligned or clamped. Base sprites and eye/feather atlases share
+that origin in resting AVG and outgoing stage snapshots. Generated
+fixtures test both clipped edges and the unchanged full-height controls.
+This does not implement or verify the separate moving-actor compositor.
+
 ### Auto-reading delay
 
 The native `AutoSkipWait` field (`5FD110`, `4470C4`) stores milliseconds

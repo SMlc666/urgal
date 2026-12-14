@@ -1,6 +1,6 @@
 extends SceneTree
-## Signed horizontal native anchors through real 0x65 and the actual AVG
-## raster. Generated art only. Full-height pose fixtures isolate D06 from Y.
+## Signed native actor origins through real 0x65 and the actual AVG
+## raster. Generated art only. Full-height poses isolate the horizontal path.
 const BG := Color8(32, 64, 96)
 const BODY := Color8(74, 98, 142)
 const FAR := Color8(39, 190, 72)
@@ -14,8 +14,8 @@ var failures := 0
 
 class TableFixture extends RefCounted:
 	var entries := {
-		"EyeAnime.csv": "#,#,#,#,!\n#,271,39,160,\n".to_utf8_buffer(),
-		"FeaAnime.csv": "#,#,#,#,!\n#,272,359,170,\n".to_utf8_buffer(),
+		"EyeAnime.csv": "#,#,#,#,!\n#,271,39,160,\n#,274,2,1,\n".to_utf8_buffer(),
+		"FeaAnime.csv": "#,#,#,#,!\n#,272,359,170,\n#,274,4,480,\n".to_utf8_buffer(),
 	}
 
 	func has_entry(name: String) -> bool:
@@ -77,6 +77,26 @@ func _fixture(p: KogadoHyMainPlayer) -> void:
 		feather.image.set_pixel(1, 2 * i, FAR) # screen x=640, discarded
 	sr._surface_cache["EvCG/srfea272.png"] = feather
 
+	var short := UrgalSurface.new(9, 25, BODY)
+	short.fill_rect(Rect2i(0, 0, 9, 1), NEAR)
+	short.fill_rect(Rect2i(0, 24, 9, 1), FAR)
+	sr._surface_cache["EvCG/srchr273"] = short
+
+	var tall := UrgalSurface.new(9, 485, BODY)
+	for row in [[0, 2, NEAR], [2, 1, FAR], [480, 1, NEAR], [481, 1, FAR], [482, 3, NEAR]]:
+		tall.fill_rect(Rect2i(0, row[0], 9, row[1]), row[2])
+	sr._surface_cache["EvCG/srchr274"] = tall
+	var top_eye := UrgalSurface.new(1, 6, Color.TRANSPARENT)
+	var bottom_feather := UrgalSurface.new(1, 9, Color.TRANSPARENT)
+	for i in 3:
+		top_eye.image.set_pixel(0, 2 * i, NEAR) # screen y=-1, clipped
+		top_eye.image.set_pixel(0, 2 * i + 1, EYE) # screen y=0
+		bottom_feather.image.set_pixel(0, 3 * i, FEATHER) # screen y=478
+		bottom_feather.image.set_pixel(0, 3 * i + 1, EYE) # screen y=479
+		bottom_feather.image.set_pixel(0, 3 * i + 2, NEAR) # screen y=480, clipped
+	sr._surface_cache["EvCG/sreye274.png"] = top_eye
+	sr._surface_cache["EvCG/srfea274.png"] = bottom_feather
+
 
 func _pose(p: KogadoHyMainPlayer, id: int, slot: int, bg: int = 585) -> void:
 	var vm := p.engine.vm
@@ -106,6 +126,35 @@ func _alpha_at(p: KogadoHyMainPlayer, x: int) -> bool:
 		if absi(actual[i] - roundi(expected)) > 1:
 			return false
 	return pixel.a8 == 255
+
+
+func _vertical_poses(p: KogadoHyMainPlayer) -> void:
+	_pose(p, 273, 1)
+	# (480-25)/2 truncates to 227. The last source row is at 251.
+	_check(_at(p, 316, 226) == BG and _at(p, 316, 227) == NEAR
+		and _at(p, 316, 251) == FAR and _at(p, 316, 252) == BG,
+		"odd short actor centered with both clean background margins")
+
+	_pose(p, 274, 1)
+	# (480-485)/2 truncates to -2, not floor(-2.5)=-3.
+	# Visible base rows are exactly source 2 through 481.
+	_check(_at(p, 315, 0) == BG and _at(p, 316, 0) == FAR
+		and _at(p, 316, 1) == BODY and _at(p, 316, 478) == NEAR
+		and _at(p, 316, 479) == FAR and _at(p, 315, 479) == BG,
+		"odd oversized actor clips exactly two top and three bottom source rows")
+	_check(_at(p, 318, 0) == EYE and _at(p, 318, 1) == BODY
+		and _at(p, 320, 477) == BODY and _at(p, 320, 478) == FEATHER and _at(p, 320, 479) == EYE,
+		"eye and feather share signed Y and preserve the correct visible atlas texels")
+
+	var sr := p.surface_renderer
+	var pc := p.engine.vm.pc
+	sr.snapshot_stage_for_effect(p.build_avg_render_state(), HyStageTransition.legacy(1))
+	var snapshot := sr._prev_stage_surface.image
+	_check(snapshot.get_pixel(316, 0) == FAR and snapshot.get_pixel(316, 479) == FAR
+		and snapshot.get_pixel(318, 0) == EYE and snapshot.get_pixel(320, 478) == FEATHER
+		and snapshot.get_pixel(320, 479) == EYE and p.engine.vm.pc == pc and p.engine.vm.waiting_click,
+		"outgoing snapshot shares base/patch origins and does not spend the VM wait")
+	sr.set_transition_progress(1.0)
 
 
 func _rain_and_actor(p: KogadoHyMainPlayer) -> void:
@@ -148,8 +197,8 @@ func _run() -> void:
 	p.avg_mes_visible = false
 	_fixture(p)
 	_pose(p, 269, 1)
-	_check(_at(p, 307, 456) == BG and _at(p, 308, 456) == NEAR and _at(p, 308, 455) == BG,
-		"ordinary even-width pose and existing Y are unchanged")
+	_check(_at(p, 307, 228) == BG and _at(p, 308, 228) == NEAR and _at(p, 308, 227) == BG,
+		"ordinary even-size pose keeps its X anchor and centers vertically")
 	for slot in 3:
 		_pose(p, 270, slot)
 		var x: int = [148, 308, 468][slot]
@@ -173,7 +222,8 @@ func _run() -> void:
 		"clipped right feather shares the signed actor origin")
 	print("AVG actor wide right x639 blend/transparent/feather=",
 		[_at(p, 639, 130), _at(p, 639, 131), _at(p, 639, 170)])
+	_vertical_poses(p)
 	_rain_and_actor(p)
 	p.free()
-	print("AVG actor horizontal placement failures=", failures)
+	print("AVG actor placement failures=", failures)
 	quit(int(failures > 0))
