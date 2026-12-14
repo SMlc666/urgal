@@ -89,10 +89,12 @@ released F8, and its Win32 focus, active window, and foreground window on
 both F9 edges. It closes on F9 release and returns a distinct status. The
 observer requires that exit status and complete owned-group drainage before
 starting the next role on the same Wine prefix and X display. Merely sending
-F9 cannot pass the lifecycle check. All failed observations and failed
-graceful exits still use owned TERM/KILL cleanup; the existing grace budget is
-shared with the attempted orderly exit, and no failure becomes a retry or a
-pass. Godot and all F8/pixel/readiness checks are unchanged.
+F9 cannot pass the lifecycle check. When only auxiliary processes remain, a
+non-reaping kernel status proves the fixture itself already exited with the
+dedicated status; cleanup can then drain the remaining owned group within
+the original budget. No status or any other status is still a failure. The
+existing grace budget is shared with owned TERM/KILL cleanup; no failure
+becomes a retry or a pass. Godot and F8/pixel/readiness checks are unchanged.
 
 The Linux subreaper holds its unreaped leader as the group identity until
 descent cleanup finishes and then verifies no waitable group child remains. An unknown

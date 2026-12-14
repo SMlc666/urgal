@@ -492,12 +492,23 @@ def close_healthy_win32(process, xid, owner, trace, observed, expected, toleranc
         STOP.checkpoint()
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise RuntimeError("verified Win32 close did not drain its owned group")
+            # Distinguish a Windows fixture that did not exit from one
+            # that returned the special F9 status with auxiliary Linux
+            # processes still in its own session. Never reap the anchor
+            # before the remaining group is proved gone.
+            owned_anchor(process)
+            state = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            if state is None:
+                raise RuntimeError("verified Win32 close did not observe the fixture leader exit")
+            if state.si_code != os.CLD_EXITED or state.si_status != WIN32_VERIFIED_EXIT_STATUS:
+                raise RuntimeError("Win32 fixture exited without its verified close status")
+            return "verified-leader"
         if group_drained(process):
             break
         time.sleep(min(.04, remaining))
     if reap_drained_group(process) != WIN32_VERIFIED_EXIT_STATUS:
         raise RuntimeError("Win32 fixture exited without its verified close status")
+    return "orderly"
 
 
 def collect(args, title, probe, expected, tolerance, run, depth, role):
@@ -512,6 +523,7 @@ def collect(args, title, probe, expected, tolerance, run, depth, role):
         process = subprocess.Popen(args, start_new_session=True, env=env)
         primary = None
         orderly_started = None
+        cleanup_started = False
         try:
             print(f"{where} checkpoint={checkpoint} start", flush=True)
             xid = window(process, title)
@@ -542,9 +554,16 @@ def collect(args, title, probe, expected, tolerance, run, depth, role):
             if gate is not None:
                 checkpoint = "shutdown"
                 orderly_started = time.monotonic()
-                close_healthy_win32(process, xid, owner, trace, observed, expected, tolerance,
-                                    deadline=orderly_started + WIN32_ORDERLY_WAIT)
-                print(f"{where} shutdown=orderly", flush=True)
+                shutdown = close_healthy_win32(process, xid, owner, trace, observed, expected, tolerance,
+                                               deadline=orderly_started + WIN32_ORDERLY_WAIT)
+                if shutdown == "verified-leader":
+                    cleanup_started = True
+                    remaining = max(0, orderly_started + FIXTURE_TERM_GRACE - time.monotonic())
+                    terminate(process, grace=remaining)
+                    if process.returncode != WIN32_VERIFIED_EXIT_STATUS:
+                        raise RuntimeError("Win32 fixture lost its verified close status during owned cleanup")
+                    shutdown = "orderly-owned-group-cleaned"
+                print(f"{where} shutdown={shutdown}", flush=True)
         except BaseException as exc:
             primary = exc
             try:
@@ -557,7 +576,7 @@ def collect(args, title, probe, expected, tolerance, run, depth, role):
             try:
                 if orderly_started is None:
                     terminate(process)
-                elif process.returncode is None:
+                elif process.returncode is None and not cleanup_started:
                     # Spend only the remaining graceful budget on fallback.
                     # A reaped group is never targeted again, even if its
                     # final status was not the required orderly exit.

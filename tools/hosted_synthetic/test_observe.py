@@ -218,8 +218,10 @@ class VerifiedWin32ShutdownTests(unittest.TestCase):
         cases = (
             ("healthy", obs.WIN32_VERIFIED_EXIT_STATUS, True, False, None),
             ("healthy_omit", obs.WIN32_VERIFIED_EXIT_STATUS, True, False, None),
+            ("healthy_with_helper", obs.WIN32_VERIFIED_EXIT_STATUS, True, True, None),
             ("wrong_status", 0, True, False, "without its verified close status"),
-            ("timeout", None, True, True, "did not drain"),
+            ("wrong_status_with_helper", 0, True, True, "without its verified close status"),
+            ("timeout", None, True, True, "did not observe the fixture leader exit"),
             ("wrong_owner", None, False, True, "changed owner before verified close"),
             ("lost_focus", None, False, True, "raw focus changed at shutdown"),
             ("bad_final_pixels", None, False, True, "missing terminal display"),
@@ -234,11 +236,11 @@ class VerifiedWin32ShutdownTests(unittest.TestCase):
                 gate.environment.return_value = {}
 
                 def launch(_argv, **kwargs):
-                    child = real_popen([sys.executable, "-c",
-                                       "import sys,time;"
-                                       "sys.stdin.buffer.read(1);"
-                                       f"sys.exit({status})" if status is not None else "import time;time.sleep(60)"],
-                                       stdin=subprocess.PIPE, **kwargs)
+                    fixture = "import os, sys, time\nsys.stdin.buffer.read(1)\n"
+                    if case.endswith("_with_helper"):
+                        fixture += "if os.fork() == 0:\n    time.sleep(60)\n    os._exit(0)\n"
+                    fixture += f"sys.exit({status})" if status is not None else "time.sleep(60)"
+                    child = real_popen([sys.executable, "-c", fixture], stdin=subprocess.PIPE, **kwargs)
                     children.append(child)
                     trace_path = Path(kwargs["env"]["URGAL_SYNTH_TRACE"])
                     trace_files.append(trace_path)
@@ -307,7 +309,8 @@ class VerifiedWin32ShutdownTests(unittest.TestCase):
                 self.assertEqual(gate.confirm.call_count, 4)
                 self.assertEqual(terminate.call_count, int(fallback))
                 self.assertEqual("shutdown=orderly" in log.getvalue(), failure is None)
-                if case == "timeout":
+                self.assertEqual("shutdown=orderly-owned-group-cleaned" in log.getvalue(), case == "healthy_with_helper")
+                if case in ("timeout", "healthy_with_helper", "wrong_status_with_helper"):
                     self.assertLess(terminate.call_args.kwargs["grace"], obs.FIXTURE_TERM_GRACE)
                 process = children[0]
                 process.stdin.close()
