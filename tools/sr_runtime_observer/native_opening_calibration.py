@@ -138,6 +138,25 @@ def observe_pause(window, title, vm_wait, checkpoint, *,
                            else "native_pause_unobserved")
 
 
+def observe_title(window, checkpoint, *, now=time.monotonic, sleep=time.sleep):
+    # A newly visible owned window may still be painting its startup frames.
+    # A reference requires consecutive matches to the existing strict witness.
+    deadline = now() + 8
+    consecutive = 0
+    while now() < deadline:
+        checkpoint()
+        window.check()
+        frame = window.grab().convert("RGB")
+        if sr_accept.classify(frame)[0] == "neutral":
+            consecutive += 1
+            if consecutive >= 2:
+                return frame
+        else:
+            consecutive = 0
+        sleep(.10)
+    raise CalibrationError("native_title_unverified")
+
+
 def calibrate(window, process, executable, atlas_file, destination, checkpoint):
     if (getattr(window, "role", None) != "original" or
             getattr(window, "expected_pid", None) != process.pid):
@@ -147,16 +166,7 @@ def calibrate(window, process, executable, atlas_file, destination, checkpoint):
     # Move outside the calibrated title anchor crops, before any input.
     window.command("mousemove", "639", "479")
     with owned_wait(process.pid, executable) as vm_wait:
-        title = None
-        for _ in range(2):
-            checkpoint()
-            window.check()
-            frame = window.grab().convert("RGB")
-            if sr_accept.classify(frame)[0] != "neutral":
-                raise CalibrationError("native_title_unverified")
-            title = frame
-            time.sleep(.10)
-        assert title is not None
+        title = observe_title(window, checkpoint)
         # A failed snapshot does not claim first pause; sampling may still
         # establish native endpoint progress, not an acceptance comparison.
         window.click(opening_pair.START)
