@@ -31,6 +31,11 @@ not a cause inside Wine. Only stable enum labels are printed. Missing, unstable
 or non-owned telemetry reports diagnostic_unavailable. The status words never
 satisfy, extend or replace the readiness gate, and no message details, request
 bytes, nonces, paths or identifiers are included in the diagnostic.
+When no readiness reply arrives and the same pre-gate `PeekMessage` marker
+remains, the observer may report `peek_wait=pipe_read|socket_read|poll|futex|unavailable`.
+This is a bounded Linux wait-class observation for the exact owned fixture
+leader, not a Wine stack trace, a peer identity, or extra acceptance evidence.
+
 This does not activate the Win32 window or repair a missing key. Key
 receipt and captured pixels remain independently checked. This witness is for
 the authored fixture only, not unknown controls in the original game.
