@@ -59,15 +59,7 @@ jobs:
           /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py check-source
       - name: Install Wine32, isolated X11, and observer requirements
         run: |
-          sudo dpkg --add-architecture i386
-          # Use the runner's signed Ubuntu archive, not preinstalled vendor feeds.
-          test -s /etc/apt/sources.list.d/ubuntu.sources
-          apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
-          sudo apt-get "${apt_sources[@]}" update -qq
-          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends \
-            wine wine32:i386 xvfb xauth x11-utils xdotool libx11-dev libgl1-mesa-dri \
-            libglx-mesa0 libpulse0:i386 pulseaudio pulseaudio-utils \
-            fonts-noto-cjk locales python3-pil python3-numpy python3-venv
+          bash tools/sr_runtime_observer/install_opening_apt.sh
           sudo locale-gen ja_JP.UTF-8
           test "$(dpkg-query -W -f='${Architecture}:${db:Status-Abbrev}' wine32:i386)" = 'i386:ii '
           /usr/bin/python3 -m venv "$RUNNER_TEMP/urgal-gdown"
