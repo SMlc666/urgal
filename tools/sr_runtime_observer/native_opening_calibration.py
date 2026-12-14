@@ -1,13 +1,13 @@
 """First-run native-only calibration; never accepts port images as controls."""
 from contextlib import contextmanager
-from enum import IntEnum
+from enum import IntEnum, IntFlag
 from pathlib import Path
 import hashlib
 import os
 import subprocess
 import time
 
-from PIL import Image
+from PIL import Image, ImageStat
 
 import opening_pair
 import sr_accept
@@ -60,6 +60,27 @@ class PauseInterruption(IntEnum):
     LATER_PC = 4
 
 
+class PauseVisualGap(IntFlag):
+    NONE = 0
+    LEFT_TEXT = 1
+    RIGHT_TEXT = 2
+    BOOK = 4
+    HUD = 8
+    ART_GATE = 16
+    UNCLASSIFIED = 32
+
+
+VISUAL_PAUSE_TERMINALS = {
+    PauseVisualGap.LEFT_TEXT: "native_pause_left_text_gap",
+    PauseVisualGap.RIGHT_TEXT: "native_pause_right_text_gap",
+    PauseVisualGap.LEFT_TEXT | PauseVisualGap.RIGHT_TEXT: "native_pause_body_text_gap",
+    PauseVisualGap.BOOK: "native_pause_book_gap",
+    PauseVisualGap.HUD: "native_pause_calendar_gap",
+    PauseVisualGap.ART_GATE: "native_pause_art_gate_gap",
+}
+MIXED_VISUAL_GAP = "native_pause_mixed_visual_gap"
+
+
 UNSTABLE_PAUSE = {
     PauseInterruption.NONE: "native_pause_unstable",
     PauseInterruption.ART_CHANGED: "native_pause_art_changed",
@@ -82,7 +103,8 @@ TERMINALS = {"native_title_unverified", "native_start_hover_unverified",
              "native_vm_reader_unavailable", "native_wait_not_observed",
              "native_wait_unbracketed", "native_pause_visual_mismatch",
              AVG_ABSENT, AVG_NOT_READY, AVG_READY_NO_ALIAS,
-             AVG_UNCERTAIN} | set(NOT_OBSERVED.values()) | set(UNSTABLE_PAUSE.values())
+             AVG_UNCERTAIN, MIXED_VISUAL_GAP} | set(NOT_OBSERVED.values()) | set(UNSTABLE_PAUSE.values()) \
+    | set(VISUAL_PAUSE_TERMINALS.values())
 
 
 def sample_cursor(read):
@@ -217,6 +239,26 @@ def calibrated_pause(title, candidate):
         return False
 
 
+def visual_pause_gaps(title, candidate, pixels):
+    """Describe a rejected exact-wait frame; never decides acceptance."""
+    lum = candidate.convert("L")
+    result = PauseVisualGap.NONE
+    groups = PauseVisualGap.LEFT_TEXT, PauseVisualGap.RIGHT_TEXT, PauseVisualGap.BOOK
+    for group, (rect, minimum) in zip(groups, opening_pair.TEXT_BOOK_RULES):
+        if opening_pair.bright(lum, rect) < minimum:
+            result |= group
+    if max(opening_pair.bright(lum, rect) for rect in opening_pair.HUD_BOXES) >= 35:
+        result |= PauseVisualGap.HUD
+    # Self-referencing candidate art in calibrated_pause() means scale 1
+    # always matches. Its >1/3 warm-cell rule precludes both the 95%-gray
+    # rain branch and the 92% scale-2 branch, so no other route applies.
+    warm = sum(pixels[i][0] - pixels[i][2] > 30 for i in opening_pair.ART)
+    if (warm <= len(opening_pair.ART) // 3 or ImageStat.Stat(lum).stddev[0] <= 10
+            or ImageStat.Stat(title.convert("L")).stddev[0] <= 12):
+        result |= PauseVisualGap.ART_GATE
+    return result or PauseVisualGap.UNCLASSIFIED
+
+
 def scene_close(a, b):
     return (sum(distance(a[i], b[i]) > 24 for i in opening_pair.ART)
             <= .05 * len(opening_pair.ART))
@@ -230,6 +272,7 @@ def observe_pause(window, title, vm_wait, checkpoint, *,
     strongest = WaitSample.ALIAS_NOT_OBSERVED
     saw_bracketed_wait = saw_joint_match = False
     interruption = PauseInterruption.NONE
+    visual_gaps = PauseVisualGap.NONE
     stable = None
     counter = 0
 
@@ -274,6 +317,7 @@ def observe_pause(window, title, vm_wait, checkpoint, *,
                     kind = PauseInterruption.BRACKET_LOST
                 else:
                     kind = PauseInterruption.VISUAL_GAP
+                    visual_gaps |= visual_pause_gaps(title, frame, pixels)
                 interruption = max(interruption, kind)
             stable, counter = None, 0
         sleep(.10)
@@ -296,6 +340,8 @@ def observe_pause(window, title, vm_wait, checkpoint, *,
         raise CalibrationError("native_wait_unbracketed")
     if not saw_joint_match:
         raise CalibrationError("native_pause_visual_mismatch")
+    if interruption is PauseInterruption.VISUAL_GAP and not visual_gaps & PauseVisualGap.UNCLASSIFIED:
+        raise CalibrationError(VISUAL_PAUSE_TERMINALS.get(visual_gaps, MIXED_VISUAL_GAP))
     raise CalibrationError(UNSTABLE_PAUSE[interruption])
 
 

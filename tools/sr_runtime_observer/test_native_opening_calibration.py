@@ -203,7 +203,7 @@ class Calibration(unittest.TestCase):
         self.assertFalse(native.calibrated_pause(TITLE, no_book))
         for code, tail in (
             ("native_pause_unstable", [(PAUSE, exact)] * 3),
-            ("native_pause_visual_gap", [(no_book, exact), (PAUSE, exact), (PAUSE, exact)]),
+            ("native_pause_book_gap", [(no_book, exact), (PAUSE, exact), (PAUSE, exact)]),
             ("native_pause_art_changed", [(recolored, exact)] * 3),
             ("native_pause_bracket_lost", [(PAUSE, partial), (PAUSE, exact), (PAUSE, exact)]),
             ("native_pause_later_pc_observed", [(no_book, exact), (PAUSE, partial), (PAUSE, later)]),
@@ -225,6 +225,44 @@ class Calibration(unittest.TestCase):
                 with self.assertRaisesRegex(native.CalibrationError, "^" + code + "$"):
                     native.observe_pause(window, TITLE, reads, Mock(), now=clock.now, sleep=sleep)
                 self.assertEqual(reads.call_count, 8)
+
+    def test_post_joint_visual_components_are_distinct_and_not_accepted(self):
+        sample = native.WaitSample
+        clock_types = native.PauseVisualGap
+
+        def change(*edits):
+            scene = PAUSE.copy()
+            for color, position in edits:
+                scene.paste(color, position)
+            return scene
+
+        cases = (
+            (clock_types.LEFT_TEXT, "native_pause_left_text_gap",
+             change((0, (100, 234, 300, 263)))),
+            (clock_types.RIGHT_TEXT, "native_pause_right_text_gap",
+             change((0, (300, 234, 518, 263)))),
+            (clock_types.LEFT_TEXT | clock_types.RIGHT_TEXT, "native_pause_body_text_gap",
+             change((0, (100, 234, 518, 263)))),
+            (clock_types.HUD, "native_pause_calendar_gap",
+             change(("white", (0, 0, 7, 6)))),
+            (clock_types.ART_GATE, "native_pause_art_gate_gap",
+             change(((50, 50, 50), (0, 0, 640, 224)), ((50, 50, 50), (0, 272, 640, 480)))),
+            (clock_types.LEFT_TEXT | clock_types.HUD, "native_pause_mixed_visual_gap",
+             change((0, (100, 234, 300, 263)), ("white", (0, 0, 7, 6)))),
+        )
+        self.assertTrue(native.calibrated_pause(TITLE, PAUSE))
+        for mask, code, candidate in cases:
+            with self.subTest(code=code):
+                self.assertFalse(native.calibrated_pause(TITLE, candidate))
+                self.assertEqual(native.visual_pause_gaps(TITLE, candidate, native.grid(candidate)), mask)
+                clock = Clock()
+                window = Mock()
+                window.grab.side_effect = [PAUSE, candidate]
+                vm_wait = Mock(return_value=sample.EXACT_WAIT)
+                with self.assertRaisesRegex(native.CalibrationError, "^" + code + "$"):
+                    native.observe_pause(window, TITLE, vm_wait, Mock(), now=clock.now,
+                                         sleep=lambda _: clock.sleep(12))
+                self.assertEqual(vm_wait.call_count, 4)
 
     def test_post_joint_interruptions_do_not_poison_a_later_fully_stable_cohort(self):
         clock = Clock()
