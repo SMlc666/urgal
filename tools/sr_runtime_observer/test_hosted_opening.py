@@ -309,7 +309,9 @@ class PackageTest(unittest.TestCase):
                      "native_pause_bracket_lost", "native_pause_later_pc_observed",
                      "native_pause_left_text_gap", "native_pause_right_text_gap", "native_pause_body_text_gap",
                      "native_pause_book_gap", "native_pause_calendar_gap", "native_pause_art_gate_gap",
-                     "native_pause_mixed_visual_gap"):
+                     "native_pause_mixed_visual_gap", "native_pause_book_geometry_aligned",
+                     "native_pause_book_geometry_outside", "native_pause_book_geometry_hidden",
+                     "native_pause_book_geometry_overlap"):
             self.assertEqual(evaluate(2, status="NOT_RUN", first=code), ("NOT_RUN", code))
             self.assertEqual(evaluate(1, scope=scope, status="OBSERVED_VISUAL_DIFFERENCE", first=code),
                              ("NOT_RUN", "unverified"))
