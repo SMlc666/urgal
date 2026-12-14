@@ -46,7 +46,8 @@ NOT_OBSERVED = {
     WaitSample.LATER_PC: "native_a01_later_pc_observed",
     WaitSample.WAIT_STATE_MISMATCH: "native_wait_state_mismatch",
 }
-TERMINALS = {"native_title_unverified", "native_vm_unverified", "native_wait_invalid",
+TERMINALS = {"native_title_unverified", "native_start_hover_unverified",
+             "native_vm_unverified", "native_wait_invalid",
              "native_endpoint_unclassified", "native_pause_unobserved",
              "native_vm_reader_unavailable", "native_wait_not_observed",
              "native_wait_unbracketed", "native_pause_visual_mismatch",
@@ -221,6 +222,27 @@ def observe_title(window, checkpoint, *, now=time.monotonic, sleep=time.sleep):
     raise CalibrationError("native_title_unverified")
 
 
+def start_verified(window, checkpoint, *, now=time.monotonic, sleep=time.sleep):
+    # OwnedOpeningWindow.check requires the 640x480 client at root (0,0).
+    # Match sr_accept's existing exact Start hover before sending any button.
+    window.check()
+    window.command("mousemove", *map(str, opening_pair.START))
+    deadline = now() + 4
+    while now() < deadline:
+        checkpoint()
+        window.check()
+        if sr_accept.classify(window.grab().convert("RGB"))[0] == "hover":
+            window.check()
+            try:
+                window.command("mousedown", "1")
+                sleep(.35)  # The prior native opening witness's hold.
+            finally:
+                window.command("mouseup", "1")
+            return
+        sleep(.10)
+    raise CalibrationError("native_start_hover_unverified")
+
+
 def calibrate(window, process, executable, atlas_file, destination, checkpoint):
     if (getattr(window, "role", None) != "original" or
             getattr(window, "expected_pid", None) != process.pid):
@@ -233,6 +255,6 @@ def calibrate(window, process, executable, atlas_file, destination, checkpoint):
         title = observe_title(window, checkpoint)
         # A failed snapshot does not claim first pause; sampling may still
         # establish native endpoint progress, not an acceptance comparison.
-        window.click(opening_pair.START)
+        start_verified(window, checkpoint)
         pause = observe_pause(window, title, vm_wait, checkpoint)
     save_refs(destination, title, pause, atlas)
