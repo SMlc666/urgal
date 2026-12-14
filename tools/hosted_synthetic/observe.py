@@ -21,6 +21,9 @@ WIN32_ROLE_ORDERS = {
 }
 WIN32_GATE_MASK = 15
 WIN32_GATE_MAX_AGE = .4
+WIN32_VERIFIED_EXIT_STATUS = 79  # win32_fixture.c: verified terminal F9 release
+FIXTURE_TERM_GRACE = 4.0
+WIN32_ORDERLY_WAIT = 2.0          # inside the existing fixture cleanup budget
 # The pinned official Godot editor is a debug build. Window::_update_displayed_title
 # appends this literal suffix on the native main window (not on GDScript root.title).
 GODOT_X11_TITLE = "Urgal Synthetic Godot (DEBUG)"
@@ -71,9 +74,9 @@ class StopRequest:
 STOP = StopRequest()
 
 
-def command(argv):
+def command(argv, *, timeout=4):
     STOP.checkpoint()
-    result = subprocess.run(argv, text=True, capture_output=True, timeout=4, check=False)
+    result = subprocess.run(argv, text=True, capture_output=True, timeout=timeout, check=False)
     STOP.checkpoint()
     return result
 
@@ -187,7 +190,7 @@ def group_drained(process):
     return False
 
 
-def terminate(process, grace=4.0, hard=3.0):
+def terminate(process, grace=FIXTURE_TERM_GRACE, hard=3.0):
     signal_owned_group(process, signal.SIGTERM)
     deadline = time.monotonic() + grace
     while not group_drained(process):
@@ -200,14 +203,18 @@ def terminate(process, grace=4.0, hard=3.0):
         if time.monotonic() >= deadline:
             raise RuntimeError("owned fixture session/group did not empty before the deadline")
         time.sleep(.04)
-    process.wait(timeout=1)
+    reap_drained_group(process)
+
+
+def reap_drained_group(process):
+    status = process.wait(timeout=1)
     # Kernel proof in addition to /proc: a raced orphan that reparented to
     # this subreaper could be missed by a proc snapshot. Never send another
     # group signal now that its leader's numeric identity has been released.
     try:
         os.waitid(os.P_PGID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
     except ChildProcessError:
-        return
+        return status
     raise RuntimeError("owned fixture group still has a waitable descendant")
 
 
@@ -440,10 +447,11 @@ def win32_gate(run, role):
         yield Win32Gate(request, ack, diagnostic)
 
 
-def receiver(process, xid, require_focus=True):
+def receiver(process, xid, require_focus=True, *, run_command=None):
+    run = command if run_command is None else run_command
     if not owned_anchor(process):
         raise RuntimeError("fixture leader exited before receiver verification")
-    prop = command(["xprop", "-id", xid, "-notype", "_NET_WM_PID"])
+    prop = run(["xprop", "-id", xid, "-notype", "_NET_WM_PID"])
     identity = re.fullmatch(r"_NET_WM_PID = ([1-9][0-9]*)\n?", prop.stdout)
     if prop.returncode != 0 or not identity:
         raise RuntimeError("fixture X window does not expose its local PID")
@@ -456,10 +464,40 @@ def receiver(process, xid, require_focus=True):
     if not owned:
         raise RuntimeError("fixture X window PID is outside its owned session/group")
     if require_focus:
-        focus = command(["xdotool", "getwindowfocus", "-f"])
+        focus = run(["xdotool", "getwindowfocus", "-f"])
         if focus.returncode or focus.stdout.strip() != xid:
             raise RuntimeError("actual X input focus is not the owned fixture window")
     return pid
+
+
+def close_healthy_win32(process, xid, owner, trace, observed, expected, tolerance, *, deadline):
+    # This is a separate lifecycle command, not evidence for any checkpoint.
+    # The terminal frame/receipt must already have passed the ordinary oracle.
+    if (len(observed) != len(PHASES) or divergences(observed, expected, tolerance)
+            or not trace.received(len(PHASES) - 1)):
+        raise RuntimeError("Win32 close requires the complete terminal display and input evidence")
+    def close_command(argv):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("verified Win32 close exceeded its command deadline")
+        try:
+            return command(argv, timeout=remaining)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("verified Win32 close exceeded its command deadline") from None
+
+    if receiver(process, xid, run_command=close_command) != owner:
+        raise RuntimeError("fixture X receiver changed owner before verified close")
+    close_command(["xdotool", "key", "F9"]).check_returncode()
+    while True:
+        STOP.checkpoint()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("verified Win32 close did not drain its owned group")
+        if group_drained(process):
+            break
+        time.sleep(min(.04, remaining))
+    if reap_drained_group(process) != WIN32_VERIFIED_EXIT_STATUS:
+        raise RuntimeError("Win32 fixture exited without its verified close status")
 
 
 def collect(args, title, probe, expected, tolerance, run, depth, role):
@@ -473,6 +511,7 @@ def collect(args, title, probe, expected, tolerance, run, depth, role):
             env.update(gate.environment())
         process = subprocess.Popen(args, start_new_session=True, env=env)
         primary = None
+        orderly_started = None
         try:
             print(f"{where} checkpoint={checkpoint} start", flush=True)
             xid = window(process, title)
@@ -500,6 +539,12 @@ def collect(args, title, probe, expected, tolerance, run, depth, role):
                 print(f"{where} checkpoint={checkpoint} send=F8-once", flush=True)
                 observed.append(frame(process, probe, xid, color, tolerance, lambda: trace.received(index)))
                 print(f"{where} checkpoint={checkpoint} pixels=matched ingress=matched", flush=True)
+            if gate is not None:
+                checkpoint = "shutdown"
+                orderly_started = time.monotonic()
+                close_healthy_win32(process, xid, owner, trace, observed, expected, tolerance,
+                                    deadline=orderly_started + WIN32_ORDERLY_WAIT)
+                print(f"{where} shutdown=orderly", flush=True)
         except BaseException as exc:
             primary = exc
             try:
@@ -510,7 +555,14 @@ def collect(args, title, probe, expected, tolerance, run, depth, role):
             raise
         finally:
             try:
-                terminate(process)
+                if orderly_started is None:
+                    terminate(process)
+                elif process.returncode is None:
+                    # Spend only the remaining graceful budget on fallback.
+                    # A reaped group is never targeted again, even if its
+                    # final status was not the required orderly exit.
+                    remaining = max(0, FIXTURE_TERM_GRACE - (time.monotonic() - orderly_started))
+                    terminate(process, grace=remaining)
             except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
                 if primary is None and STOP.error is None:
                     raise

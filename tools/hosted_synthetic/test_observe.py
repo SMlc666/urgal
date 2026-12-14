@@ -210,6 +210,144 @@ class Win32RoleOrderTests(unittest.TestCase):
                     self.assertEqual([c.args for c in alarm.call_args_list], [(86,), (0,)])
 
 
+class VerifiedWin32ShutdownTests(unittest.TestCase):
+    def test_only_healthy_final_witness_can_close_and_reap_the_exact_group(self):
+        # Real private Linux child + trace, mocked X observations/Win32 gate.
+        # A successful key request alone never counts as native exit evidence.
+        real_popen = subprocess.Popen
+        cases = (
+            ("healthy", obs.WIN32_VERIFIED_EXIT_STATUS, True, False, None),
+            ("healthy_omit", obs.WIN32_VERIFIED_EXIT_STATUS, True, False, None),
+            ("wrong_status", 0, True, False, "without its verified close status"),
+            ("timeout", None, True, True, "did not drain"),
+            ("wrong_owner", None, False, True, "changed owner before verified close"),
+            ("lost_focus", None, False, True, "raw focus changed at shutdown"),
+            ("bad_final_pixels", None, False, True, "missing terminal display"),
+            ("partial_ingress", None, False, True, "missing terminal ingress"),
+        )
+        for case, status, asked, fallback, failure in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as run:
+                children, trace_files, sent, painted = [], [], [], []
+                omitted = case == "healthy_omit"
+                fixture_expected = obs.OMITTED if omitted else obs.EXPECTED
+                gate = Mock()
+                gate.environment.return_value = {}
+
+                def launch(_argv, **kwargs):
+                    child = real_popen([sys.executable, "-c",
+                                       "import sys,time;"
+                                       "sys.stdin.buffer.read(1);"
+                                       f"sys.exit({status})" if status is not None else "import time;time.sleep(60)"],
+                                       stdin=subprocess.PIPE, **kwargs)
+                    children.append(child)
+                    trace_path = Path(kwargs["env"]["URGAL_SYNTH_TRACE"])
+                    trace_files.append(trace_path)
+                    with trace_path.open("ab") as trace:
+                        trace.write(b"ready:0\n")
+                    return child
+
+                def receiver(*args, **kwargs):
+                    if len(painted) == 5:
+                        if case == "wrong_owner":
+                            return 44
+                        if case == "lost_focus":
+                            raise RuntimeError("raw focus changed at shutdown")
+                    return 43
+
+                def command(argv, *, timeout=None):
+                    if argv[:2] == ["xdotool", "key"]:
+                        key = argv[-1]
+                        sent.append(key)
+                        if key == "F8":
+                            index = len(sent)
+                            ingress = f"down:{index}\nphase:{index}\n"
+                            if index != 4 or case != "partial_ingress":
+                                ingress += f"up:{index}\n"
+                            with trace_files[0].open("ab") as trace:
+                                trace.write(ingress.encode("ascii"))
+                        else:
+                            self.assertEqual(key, "F9")
+                            self.assertGreater(timeout, 0)
+                            self.assertLessEqual(timeout, obs.WIN32_ORDERLY_WAIT)
+                            self.assertEqual(sent, ["F8"] * 4 + ["F9"])
+                            self.assertEqual(painted, list(fixture_expected))
+                            if status is not None:
+                                children[0].stdin.write(b"1")
+                                children[0].stdin.flush()
+                    return subprocess.CompletedProcess(argv, 0)
+
+                def frame(_process, _probe, _xid, expected, _tolerance, receipt):
+                    if expected == obs.EXPECTED[-1] and case == "bad_final_pixels":
+                        raise RuntimeError("missing terminal display")
+                    if not receipt():
+                        raise RuntimeError("missing terminal ingress")
+                    painted.append(expected)
+                    return expected
+
+                obs.enable_subreaper()
+                with patch.object(obs, "win32_gate", return_value=contextlib.nullcontext(gate)), \
+                        patch.object(obs.subprocess, "Popen", side_effect=launch), \
+                        patch.object(obs, "window", return_value="123"), \
+                        patch.object(obs, "receiver", side_effect=receiver), \
+                        patch.object(obs, "command", side_effect=command), \
+                        patch.object(obs, "frame", side_effect=frame), \
+                        patch.object(obs, "WIN32_ORDERLY_WAIT", .12), \
+                        patch.object(obs, "terminate", wraps=obs.terminate) as terminate, \
+                        contextlib.redirect_stdout(io.StringIO()) as log, contextlib.redirect_stderr(io.StringIO()):
+                    argv = ["wine", "fixture", "omit-reveal"] if omitted else ["wine", "fixture"]
+                    role = "win32-omit" if omitted else "win32"
+                    args = (argv, "fixture", "probe", fixture_expected, 8, run, 16, role)
+                    if failure is None:
+                        self.assertEqual(obs.collect(*args), fixture_expected)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, failure):
+                            obs.collect(*args)
+                self.assertEqual(sent, ["F8"] * 4 + (["F9"] if asked else []))
+                self.assertEqual(gate.ready.call_count, 4)
+                self.assertEqual(gate.confirm.call_count, 4)
+                self.assertEqual(terminate.call_count, int(fallback))
+                self.assertEqual("shutdown=orderly" in log.getvalue(), failure is None)
+                if case == "timeout":
+                    self.assertLess(terminate.call_args.kwargs["grace"], obs.FIXTURE_TERM_GRACE)
+                process = children[0]
+                process.stdin.close()
+                self.assertIsNotNone(process.returncode)
+                with self.assertRaises(ChildProcessError):
+                    os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+
+    def test_close_control_cannot_be_used_as_a_pixel_or_ingress_substitute(self):
+        for observed, receipt in ((obs.EXPECTED[:4], True), (obs.OMITTED, True),
+                                  (obs.EXPECTED, False)):
+            with self.subTest(observed=observed, receipt=receipt), \
+                    patch.object(obs, "receiver") as receiver, patch.object(obs, "command") as command:
+                with self.assertRaisesRegex(RuntimeError, "complete terminal display and input evidence"):
+                    obs.close_healthy_win32(Mock(), "123", 43, Mock(received=lambda _stage: receipt),
+                                            observed, obs.EXPECTED, 8, deadline=0)
+                receiver.assert_not_called()
+                command.assert_not_called()
+
+    def test_terminal_reverification_spends_same_deadline_and_cannot_send_late(self):
+        from time import monotonic
+        def receiver(_process, xid, *, run_command):
+            run_command(["xdotool", "getwindowfocus", "-f"])
+            return int(xid)
+
+        for expired in (False, True):
+            with self.subTest(expired=expired), patch.object(obs, "receiver", side_effect=receiver), \
+                    patch.object(obs, "command", side_effect=subprocess.TimeoutExpired("probe", .1)) as command:
+                with self.assertRaisesRegex(RuntimeError, "exceeded its command deadline"):
+                    obs.close_healthy_win32(Mock(), "123", 123, Mock(received=lambda _stage: True),
+                                            obs.EXPECTED, obs.EXPECTED, 8,
+                                            deadline=monotonic() + (-.01 if expired else .1))
+            if expired:
+                command.assert_not_called()
+            else:
+                command.assert_called_once()
+                self.assertEqual(command.call_args.args[0], ["xdotool", "getwindowfocus", "-f"])
+                self.assertGreater(command.call_args.kwargs["timeout"], 0)
+                self.assertLessEqual(command.call_args.kwargs["timeout"], .1)
+
+
 class GroupShutdownTests(unittest.TestCase):
     def assert_ignoring_descendant_reaped(self, stop):
         obs.enable_subreaper()

@@ -11,6 +11,8 @@
 #endif
 
 enum { GATE_CHALLENGE_SIZE = 35, GATE_ALL = 15, DIAG_PHASES = 4 };
+/* This status denotes our terminal F9-release handshake, not ordinary WM_CLOSE. */
+enum { VERIFIED_EXIT_STATUS = 79 };
 enum {
     UI_PEEK = 1, UI_GATE, UI_WAIT, UI_WAIT_FAILED, UI_TRANSLATE, UI_DISPATCH,
     UI_CALLBACK, UI_DEFAULT_PROC, UI_PAINT_BEGIN, UI_PAINT_DRAW, UI_PAINT_END, UI_STARTUP
@@ -24,7 +26,7 @@ static unsigned phase, records;
 static unsigned painted_phase = 5, gated_phase = 5, gate_generation;
 static unsigned gate_last_phase = 5, gate_last_mask = 16;
 static char gate_last_nonce[33];
-static int f8_held;
+static int f8_held, close_held, close_verified;
 static HANDLE trace, gate_request, gate_receipt;
 static volatile LONG *gate_diagnostic;
 static unsigned diagnostic_serial, ui_step, gate_step[DIAG_PHASES];
@@ -205,6 +207,23 @@ static LRESULT handle_message(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
         mark("up", phase);
         return 0;
     }
+    if ((msg == WM_KEYDOWN || msg == WM_KEYUP) && w == VK_F9) {
+        /* A separate close control. Never close on keydown: keep both
+           edges on this window, and never accept it earlier than the
+           painted final phase with F8 up and current Win32 focus. */
+        int eligible = phase == DIAG_PHASES && !f8_held && gate_mask(wnd) == GATE_ALL;
+        if (msg == WM_KEYDOWN) {
+            if (!(l & (1UL << 30))) close_held = eligible;
+        } else {
+            int verified = close_held && eligible;
+            close_held = 0;
+            if (verified) {
+                close_verified = 1;
+                if (!DestroyWindow(wnd)) ExitProcess(4);
+            }
+        }
+        return 0;
+    }
     if (msg == WM_PAINT) {
         PAINTSTRUCT ps;
         ui_progress(UI_PAINT_BEGIN);
@@ -223,7 +242,10 @@ static LRESULT handle_message(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
         painted_phase = phase;
         return 0;
     }
-    if (msg == WM_DESTROY) { PostQuitMessage(0); return 0; }
+    if (msg == WM_DESTROY) {
+        PostQuitMessage(close_verified ? VERIFIED_EXIT_STATUS : 0);
+        return 0;
+    }
     ui_progress(UI_DEFAULT_PROC);
     return DefWindowProcA(wnd, msg, w, l);
 }

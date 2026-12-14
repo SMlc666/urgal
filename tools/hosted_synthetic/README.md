@@ -81,9 +81,21 @@ reversal nor a passing result identifies a cause, and a blocked observation
 remains a failure. This is not an automatic retry and changes no budgets.
 
 The script gives each display a bounded 240-second watchdog with a 50-second
-forced-stop margin. Each fixture has a fresh session and process group. The
-Linux subreaper holds its unreaped leader as the group identity until descent
-cleanup finishes and then verifies no waitable group child remains. An unknown
+forced-stop margin. Each fixture has a fresh session and process group. A healthy Win32 role
+requests a separate terminal F9 only after all five pixel checkpoints and all
+four F8 receipts match. Linux independently re-verifies the same owned window
+and exact X focus. The fixture accepts F9 only with the final EndPaint,
+released F8, and its Win32 focus, active window, and foreground window on
+both F9 edges. It closes on F9 release and returns a distinct status. The
+observer requires that exit status and complete owned-group drainage before
+starting the next role on the same Wine prefix and X display. Merely sending
+F9 cannot pass the lifecycle check. All failed observations and failed
+graceful exits still use owned TERM/KILL cleanup; the existing grace budget is
+shared with the attempted orderly exit, and no failure becomes a retry or a
+pass. Godot and all F8/pixel/readiness checks are unchanged.
+
+The Linux subreaper holds its unreaped leader as the group identity until
+descent cleanup finishes and then verifies no waitable group child remains. An unknown
 process or separate group is never signalled. This supervises the authored
 fixture group, not arbitrary programs that detach into their own session;
 Wine's private-prefix shutdown is independently required. Deadline and TERM
