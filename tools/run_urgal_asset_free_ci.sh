@@ -77,6 +77,7 @@ for test in \
     tests/kogado_hy/test_hy_dispatch_override.gd \
     tests/kogado_hy/test_hy_stage_layers.gd \
     tests/kogado_hy/test_hy_outgoing_weather.gd \
+    tests/kogado_hy/test_hy_unmasked_weather.gd \
     tests/kogado_hy/test_hy_actor_motion.gd \
     tests/kogado_hy/test_hy_actor_only_stage.gd \
     tests/kogado_hy/test_hy_motion_matrix.gd \

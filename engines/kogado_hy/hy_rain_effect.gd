@@ -158,6 +158,35 @@ func render_masked_window(target: UrgalSurface, mask: Image, rain_tier: int, cli
 				mini(255, rgb.g8 + lift), mini(255, rgb.b8 + lift), rgb.a8))
 
 
+# 42DD94..42DDC6 -> 40C118. The bank0 Type5 without a cover has
+# the same 128-slot density and endpoints as the masked painter, but
+# adds +32 directly; it never draws a foreground layer.
+func render_unmasked_window(target: UrgalSurface, rain_tier: int) -> void:
+	if target == null or not target.is_valid():
+		return
+	var img := target.image
+	# The packed scanline calculation uses exactly four bytes per pixel.
+	if img.get_format() != Image.FORMAT_RGBA8 or img.has_mipmaps():
+		return
+	var size := img.get_size()
+	var width := mini(SCREEN_W, size.x)
+	var height := mini(SCREEN_H, size.y)
+	var data := img.get_data()
+	var stride := size.x * 4
+	var count := int((clampi(rain_tier, 0, 4) + 1) * MAX_DROPS / 5)
+	for i in count:
+		var px := x[i]
+		if px < 0 or px >= width:
+			continue
+		var start := maxi(0, y[i]) * stride + px * 4
+		var end := mini(height, y[i] + STREAK_LEN + 1) * stride + px * 4
+		for offset in range(start, end, stride):
+			data[offset] = mini(255, data[offset] + 32)
+			data[offset + 1] = mini(255, data[offset + 1] + 32)
+			data[offset + 2] = mini(255, data[offset + 2] + 32)
+	img.set_data(size.x, size.y, false, Image.FORMAT_RGBA8, data)
+
+
 # 42DDD7..42DEEC (effect 6): all 128 slots belong to one layer. Project
 # each endpoint from the vanishing point (320, -480) before clipping.
 func render_perspective(target: UrgalSurface, rain_tier: int) -> void:
