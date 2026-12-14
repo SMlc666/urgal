@@ -65,6 +65,13 @@ Premature owned release invalidates the witness as before. A separate fixed
 `NATIVE_START_XFOCUS=ROOT_FALLBACK` marker is present only if the existing
 last pre-down check used its exact-original fullscreen fallback. Neither a
 carrier line nor X focus proves the game's Win32 focus or callback.
+A fixed `NATIVE_START_XBUTTON` status is independent of Wine's input
+trace. A bounded helper queries the exact owned X root and child at the
+Start point, before, during the same 350 ms hold, and after the guaranteed
+release. Only off/down/off earns `OFF_DOWN_OFF`. Wrong root, child, or point,
+or unavailable query, cannot earn it. The helper selects no X events and
+makes no requests that change the display. Server state never proves a
+Win32 delivery, callback, or paired comparison.
 The Wine dispatch criterion
 remains a separate exact client-position check. Wine dispatch is not a native
 title callback or an A01 observation. This mode does not start the port,

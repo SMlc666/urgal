@@ -12,6 +12,7 @@ import hosted_opening
 import native_opening_calibration as cal
 
 import native_input_trace as trace
+import xserver_button as xbutton
 
 
 MAP = b"0024:trace:x11drv:map_window win 00010072/20001c\n"
@@ -120,6 +121,9 @@ class InputTrace(unittest.TestCase):
         with patch.object(hosted_opening, "owned_role", return_value=role) as owned, patch(
             "opening_first_route.OwnedOpeningWindow", return_value=Mock()
         ), patch.dict(os.environ, {"DISPLAY": ":97"}), patch.object(
+            xbutton, "XButtonWitness", return_value=contextlib.nullcontext(Mock(result=Mock(
+                return_value=xbutton.OFF_DOWN_OFF)))
+        ), patch.object(
             trace.LiveInputWitness, "result", return_value=trace.DISPATCHED
         ), patch.object(trace, "owned_root_xid", return_value=ROOT_XID), patch.object(
             cal, "owned_wait", return_value=contextlib.nullcontext(Mock())
@@ -130,7 +134,9 @@ class InputTrace(unittest.TestCase):
         ) as child, patch.object(hosted_opening.time, "monotonic", side_effect=[0, 2]):
             rc = hosted_opening.diagnose_input(obs, root, "unused", root, {}, report)
         self.assertEqual(rc, 2)
-        self.assertEqual(json.loads(report.getvalue()), {"status": "NOT_RUN", "first": trace.DISPATCHED})
+        self.assertEqual(json.loads(report.getvalue()),
+                         {"status": "NOT_RUN", "first": trace.DISPATCHED,
+                          "xbutton": xbutton.OFF_DOWN_OFF})
         self.assertEqual(owned.call_args.args[2:4], ("input-diagnostic", "original"))
         self.assertIs(start.call_args.kwargs["witness"], owned.call_args.kwargs["witness"])
         self.assertEqual(start.call_args.kwargs["root_xid"], ROOT_XID)
@@ -224,6 +230,37 @@ class InputTrace(unittest.TestCase):
             details = {}
             hosted_opening.published_status(2, path, allow_pair=allow_pair, input_details=details)
             self.assertEqual(details, expected)
+
+    def test_only_fixed_xserver_state_can_accompany_a_native_diagnostic(self):
+        report = Mock()
+        for allow_pair, value, expected in (
+            (False, xbutton.OFF_DOWN_OFF, {"xbutton": xbutton.OFF_DOWN_OFF}),
+            (False, xbutton.UNAVAILABLE, {"xbutton": xbutton.UNAVAILABLE}),
+            (True, xbutton.OFF_DOWN_OFF, {}),
+            (False, xbutton.OFF_DOWN_OFF + " raw", {}),
+            (False, ["private"], {}),
+        ):
+            report.open.return_value = io.BytesIO(json.dumps({
+                "status": "NOT_RUN", "first": trace.OWNED_DOWN_ONLY, "xbutton": value,
+            }).encode())
+            details = {}
+            self.assertEqual(hosted_opening.published_status(2, report, allow_pair=allow_pair,
+                                                           input_details=details),
+                             ("NOT_RUN", trace.OWNED_DOWN_ONLY))
+            self.assertEqual(details, expected)
+
+    def test_xserver_telemetry_error_cannot_skip_actual_release(self):
+        window = Mock(xid=0x20001c)
+        tracker = Mock()
+        tracker.hold.side_effect = KeyboardInterrupt
+        witness = Mock()
+        with patch.object(cal.sr_accept, "classify", return_value=("hover", None)):
+            with self.assertRaises(KeyboardInterrupt):
+                cal.start_verified(window, Mock(), witness=witness,
+                                   xbutton=tracker, root_xid=ROOT_XID)
+        window.command.assert_called_with("mouseup", "1")
+        witness.releasing.assert_called_once()
+        tracker.after.assert_not_called()
 
     def test_published_input_result_cannot_upgrade_to_pass_or_leak(self):
         path = Mock()

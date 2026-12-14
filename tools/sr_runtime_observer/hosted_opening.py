@@ -215,6 +215,7 @@ def published_status(rc, path=None, *, allow_pair=True, input_details=None):
         from opening_first_route import DIFFERENCES, KNOWN
         from native_opening_calibration import TERMINALS
         from native_input_trace import TERMINALS as INPUT_TERMINALS
+        from xserver_button import STATES as XBUTTON_STATES
         with path.open("rb") as report:
             raw = report.read(REPORT_MAX + 1)
         if len(raw) > REPORT_MAX:
@@ -236,8 +237,12 @@ def published_status(rc, path=None, *, allow_pair=True, input_details=None):
                 "capture_or_evidence_environment", "missing_capture", "missing_wait_references",
                 "private_capture_not_enabled", "wrong_window_owner", "driver_startup"}:
             if (not allow_pair and input_details is not None and cursor in INPUT_TERMINALS
-                    and status == "NOT_RUN" and row.get("root_focus_fallback") is True):
-                input_details["root_focus_fallback"] = True
+                    and status == "NOT_RUN"):
+                if row.get("root_focus_fallback") is True:
+                    input_details["root_focus_fallback"] = True
+                xbutton = row.get("xbutton")
+                if isinstance(xbutton, str) and xbutton in XBUTTON_STATES:
+                    input_details["xbutton"] = xbutton
             return ("NOT_RUN", cursor)
     except (ImportError, UnicodeError, OSError, ValueError, TypeError, RecursionError):
         pass
@@ -419,8 +424,10 @@ def diagnose_input(obs, run, godot, game, common, report):
     import native_opening_calibration as cal
     from native_input_trace import LiveInputWitness, UNAVAILABLE, owned_root_xid
     from opening_first_route import OwnedOpeningWindow
+    from xserver_button import XButtonWitness
 
     witness = LiveInputWitness()
+    xbutton = None
     checkpoint = obs.STOP.checkpoint
     try:
         with owned_role(obs, run, "input-diagnostic", "original", godot, game, common,
@@ -432,8 +439,10 @@ def diagnose_input(obs, run, godot, game, common, report):
                 if vm_wait is None:
                     raise cal.CalibrationError("native_vm_reader_unavailable")
                 cal.observe_title(window, checkpoint)
-                cal.start_verified(window, checkpoint, witness=witness,
-                                   root_xid=owned_root_xid(window.env))
+                root = owned_root_xid(window.env)
+                with XButtonWitness(window.env, root, int(xid), cal.opening_pair.START) as xbutton:
+                    cal.start_verified(window, checkpoint, witness=witness,
+                                       root_xid=root, xbutton=xbutton)
                 deadline = time.monotonic() + 2
                 while time.monotonic() < deadline:
                     checkpoint()
@@ -450,6 +459,8 @@ def diagnose_input(obs, run, godot, game, common, report):
     row = {"status": "NOT_RUN", "first": result}
     if witness.root_focus_fallback:
         row["root_focus_fallback"] = True
+    if xbutton is not None:
+        row["xbutton"] = xbutton.result()
     report.write(json.dumps(row).encode("ascii"))
     return 2
 
@@ -569,7 +580,8 @@ def main():
     except Exception:
         status, stage = "NOT_RUN", "unverified"
     focus = " NATIVE_START_XFOCUS=ROOT_FALLBACK" if input_details.get("root_focus_fallback") else ""
-    print(f"ORIGINAL_PAIR={status} CURSOR={cursor if stage == 'unverified' else stage}{focus}")
+    xbutton = f" NATIVE_START_XBUTTON={input_details['xbutton']}" if "xbutton" in input_details else ""
+    print(f"ORIGINAL_PAIR={status} CURSOR={cursor if stage == 'unverified' else stage}{focus}{xbutton}")
     return {"PASS": 0, "DIFF": 1}.get(status, 2)
 
 
