@@ -64,8 +64,9 @@ class DownloadTypeTest(unittest.TestCase):
         )
         for err, payload, expected in cases:
             with self.subTest(kind=type(err).__name__, expected=expected), tempfile.TemporaryFile() as file:
-                def download(*, id, output, quiet, use_cookies):
-                    self.assertEqual(id, "synthetic-test-locator")
+                def download(*, url, output, quiet, use_cookies):
+                    self.assertEqual(url,
+                        "https://drive.google.com/uc?export=download&id=synthetic-test-locator")
                     self.assertTrue(quiet)
                     self.assertFalse(use_cookies)
                     output.write(payload)
