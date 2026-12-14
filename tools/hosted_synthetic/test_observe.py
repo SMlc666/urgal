@@ -357,6 +357,78 @@ class Win32ReceiverGateTests(unittest.TestCase):
         want = (gate.nonces[stage] if nonce is None else nonce).decode("ascii")
         os.write(gate.ack.fd, f"{generation}:{stage}:{want}:{mask}\n".encode())
 
+    def test_host_wait_classes_bind_to_same_unreaped_owned_main_thread(self):
+        proc = Mock(pid=42)
+        for values, expected in (
+            ([b"pipe_read\n"] * 2, "pipe_read"),
+            ([b"anon_pipe_read"] * 2, "pipe_read"),
+            ([b"unix_stream_read_generic"] * 2, "socket_read"),
+            ([b"poll_schedule_timeout.constprop.0"] * 2, "poll"),
+            ([b"do_sys_poll"] * 2, "poll"),
+            ([b"futex_wait_queue"] * 2, "futex"),
+            ([b"0"] * 2, "unavailable"),
+            ([b"opaque_host_data"] * 2, "unavailable"),
+            ([b"pipe_read", b"futex_wait_queue"], "unavailable"),
+            ([b"pipe_read" + b" " * 56] * 2, "unavailable"),
+            ([PermissionError()], "unavailable"),
+        ):
+            with self.subTest(expected=expected), \
+                    patch.object(obs, "owned_anchor", return_value=True), \
+                    patch.object(obs.os, "open", return_value=7) as opened, \
+                    patch.object(obs.os, "read", side_effect=values), \
+                    patch.object(obs.os, "close") as closed:
+                self.assertEqual(obs.blocked_main_thread(proc, 42), expected)
+                self.assertEqual(opened.call_args.args[0], "/proc/42/wchan")
+                self.assertEqual(closed.call_count, opened.call_count)
+        with patch.object(obs.os, "open") as opened, \
+                patch.object(obs, "owned_anchor", return_value=False):
+            self.assertEqual(obs.blocked_main_thread(proc, 43), "unavailable")
+            self.assertEqual(obs.blocked_main_thread(proc, 42), "unavailable")
+            opened.assert_not_called()
+        with patch.object(obs, "owned_anchor", side_effect=[True, False]), \
+                patch.object(obs.os, "open", return_value=7), \
+                patch.object(obs.os, "read", return_value=b"pipe_read"), \
+                patch.object(obs.os, "close"):
+            self.assertEqual(obs.blocked_main_thread(proc, 42), "unavailable")
+
+    def test_host_sample_only_on_stalled_peek_without_reply(self):
+        for row, reply, sampled in (((1, 1, 0), None, True), ((1, 3, 0), None, False),
+                                     ((1, 1, 1), None, False), ((1, 1, 0), 14, False),
+                                     ((1, 1, 0), 15, False)):
+            with self.subTest(row=row, reply=reply), tempfile.TemporaryDirectory() as run, \
+                    obs.win32_gate(run, "win32-omit") as gate:
+                tick = 0
+                proc = Mock(pid=42)
+                self.write_diag(gate, *row)
+
+                def step(delay):
+                    nonlocal tick
+                    if not tick and reply is not None:
+                        self.write_ack(gate, 1, 0, reply)
+                    tick += delay
+
+                with patch.object(obs, "leader_running", return_value=True), \
+                        patch.object(obs.time, "monotonic", side_effect=lambda: tick), \
+                        patch.object(obs.time, "sleep", side_effect=step), \
+                        patch.object(obs, "blocked_main_thread", return_value="pipe_read") as probe:
+                    if reply == 15:
+                        self.assertEqual(gate.ready(proc, 0, seconds=.06, owner=42)[0], (1, 0, 15))
+                    else:
+                        with self.assertRaises(obs.Win32ReadinessError) as caught:
+                            gate.ready(proc, 0, seconds=.06, owner=42)
+                        self.assertEqual("peek_wait=pipe_read" in str(caught.exception), sampled)
+                    if sampled:
+                        probe.assert_called_once_with(proc, 42)
+                    else:
+                        probe.assert_not_called()
+
+    def test_proc_wait_is_not_attributed_after_phase_progress(self):
+        with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32") as gate, \
+                patch.object(gate, "diagnostic_snapshot", side_effect=[(1, 1, 0), (2, 2, 1)]), \
+                patch.object(obs, "blocked_main_thread", return_value="pipe_read"):
+            observed = gate.failure_diagnostic(0, (1, 1, 0), (Mock(), 42))
+            self.assertNotIn("peek_wait", observed)
+
     def test_own_fresh_challenge_requires_paint_and_all_three_native_ownership_bits(self):
         with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32") as gate:
             tick = 0.0
