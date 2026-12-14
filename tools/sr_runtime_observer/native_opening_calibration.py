@@ -26,7 +26,10 @@ CODE_FILE = 0x600
 ATLAS_SIZE = (240, 352)
 SIZE = (640, 480)
 TERMINALS = {"native_title_unverified", "native_vm_unverified", "native_wait_invalid",
-             "native_endpoint_unclassified", "native_pause_unobserved"}
+             "native_endpoint_unclassified", "native_pause_unobserved",
+             "native_vm_reader_unavailable", "native_wait_not_observed",
+             "native_wait_unbracketed", "native_pause_visual_mismatch",
+             "native_pause_unstable"}
 
 
 def first_wait(read):
@@ -111,19 +114,32 @@ def observe_pause(window, title, vm_wait, checkpoint, *,
     deadline = now() + 24
     original = grid(title)
     changed = False
+    saw_wait = saw_bracketed_wait = saw_joint_match = False
     stable = None
     counter = 0
+
+    def sample_wait():
+        if vm_wait is None:
+            return False
+        try:
+            return vm_wait()
+        except OSError:
+            raise CalibrationError("native_vm_reader_unavailable") from None
+
     while now() < deadline:
         checkpoint()
-        before = vm_wait is not None and vm_wait()
+        before = sample_wait()
         window.check()
         frame = window.grab().convert("RGB")
-        after = vm_wait is not None and vm_wait()
+        after = sample_wait()
         if frame.size != SIZE:
             raise CalibrationError("native_pause_unobserved")
         pixels = grid(frame)
         changed |= not scene_close(original, pixels)
+        saw_wait |= before or after
+        saw_bracketed_wait |= before and after
         if before and after and calibrated_pause(title, frame):
+            saw_joint_match = True
             if stable is None or not scene_close(stable[0], pixels):
                 stable = (pixels, now(), frame)
                 counter = 1
@@ -134,8 +150,17 @@ def observe_pause(window, title, vm_wait, checkpoint, *,
         else:
             stable, counter = None, 0
         sleep(.10)
-    raise CalibrationError("native_endpoint_unclassified" if changed
-                           else "native_pause_unobserved")
+    if not changed:
+        raise CalibrationError("native_pause_unobserved")
+    if vm_wait is None:
+        raise CalibrationError("native_vm_reader_unavailable")
+    if not saw_wait:
+        raise CalibrationError("native_wait_not_observed")
+    if not saw_bracketed_wait:
+        raise CalibrationError("native_wait_unbracketed")
+    if not saw_joint_match:
+        raise CalibrationError("native_pause_visual_mismatch")
+    raise CalibrationError("native_pause_unstable")
 
 
 def observe_title(window, checkpoint, *, now=time.monotonic, sleep=time.sleep):

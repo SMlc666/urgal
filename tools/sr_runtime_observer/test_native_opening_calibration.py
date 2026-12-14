@@ -100,12 +100,43 @@ class Calibration(unittest.TestCase):
         window.click.assert_not_called()
         save.assert_not_called()
 
-    def test_finite_endpoint_without_wait_state_is_unclassified(self):
+    def test_changed_scene_without_vm_reader_is_not_a_pause(self):
         clock = Clock()
         window = Mock()
         window.grab.return_value = PAUSE
-        with self.assertRaisesRegex(native.CalibrationError, "native_endpoint_unclassified"):
-            native.observe_pause(window, TITLE, None, Mock(), now=clock.now, sleep=clock.sleep)
+        with self.assertRaisesRegex(native.CalibrationError, "^native_vm_reader_unavailable$"):
+            native.observe_pause(window, TITLE, None, Mock(), now=clock.now,
+                                 sleep=lambda _: clock.sleep(12))
+
+    def test_endpoint_failures_are_distinct_without_new_acceptance(self):
+        for code, image, raw_wait, visual in (
+            ("native_pause_unobserved", TITLE, lambda: False, False),
+            ("native_wait_not_observed", LETTER, lambda: False, False),
+            ("native_pause_visual_mismatch", LETTER, lambda: True, False),
+            ("native_pause_unstable", PAUSE, lambda: True, True),
+            ("native_vm_reader_unavailable", LETTER, Mock(side_effect=OSError("private")), True),
+        ):
+            with self.subTest(code=code):
+                clock = Clock()
+                window = Mock()
+                window.grab.return_value = image
+                with patch.object(native, "calibrated_pause", return_value=visual):
+                    with self.assertRaisesRegex(native.CalibrationError, f"^{code}$"):
+                        native.observe_pause(window, TITLE, raw_wait, Mock(), now=clock.now,
+                                             sleep=lambda _: clock.sleep(12))
+
+    def test_hosted_public_status_only_accepts_fixed_endpoint_codes(self):
+        root = self.setup_path()
+        report = root/"report.json"
+        for code in ("native_vm_reader_unavailable", "native_wait_not_observed",
+                     "native_wait_unbracketed", "native_pause_visual_mismatch", "native_pause_unstable"):
+            with self.subTest(code=code):
+                row = {"status":"NOT_RUN", "first":code}
+                report.write_text(json.dumps(row), encoding="ascii")
+                self.assertEqual(hosted.published_status(2, report), ("NOT_RUN", code))
+                self.assertEqual(hosted.published_status(0, report), ("NOT_RUN", "unverified"))
+                report.write_text(json.dumps(dict(row, first=code+" private")), encoding="ascii")
+                self.assertEqual(hosted.published_status(2, report), ("NOT_RUN", "unverified"))
 
     def test_pause_needs_a_stable_visible_book_and_agreeing_owned_state(self):
         clock = Clock()
@@ -118,9 +149,9 @@ class Calibration(unittest.TestCase):
         window.grab.side_effect = None
         window.grab.return_value = PAUSE
         ticks = iter([True, False]*500)
-        with self.assertRaisesRegex(native.CalibrationError, "native_endpoint_unclassified"):
+        with self.assertRaisesRegex(native.CalibrationError, "^native_wait_unbracketed$"):
             native.observe_pause(window, TITLE, lambda: next(ticks), Mock(),
-                                 now=clock.now, sleep=clock.sleep)
+                                 now=clock.now, sleep=lambda _: clock.sleep(12))
 
     def test_wrong_runtime_pe_has_no_probe(self):
         root = self.setup_path()
