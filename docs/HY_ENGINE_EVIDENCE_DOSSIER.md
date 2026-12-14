@@ -352,6 +352,21 @@ mapped both 2,000 and 5,000 to 4.5 seconds. Untagged old JSON values
 are preserved as literal milliseconds; there is no way to infer whether
 a previous build already overwrote an intended value.
 
+### Character-slot full-stage selector (0x65/0x66)
+
+The shared dispatch at 42792C maps operand 0 to the full-stage commit
+4278A8 with effect 0 and operand 1 to it with effect 2. The latter uses
+kernel 1 (42B448 selector minus one; 411ED7 advances eight of 128 blend
+units per tick), so the fade terminates at logical tick 16, not the generic
+effect 1/kernel 0 duration of 32 ticks. Existing protected/unprotected skip
+ownership is unchanged. These two selectors publish the full staged
+background and character bank without transferring actor records across
+slots. The other operands take the separate native character-bank path;
+this patch does not recreate its compositor. Generic stage opcode operand
+1 remains effect 1. The scheduler fixture drives both real opcode sequences
+and checks the staged background, donor refusal, midpoint and terminal
+dispatch; it does not measure native wall-clock pacing.
+
 ### Hosted AVG waits and NovelWin opening (#53 C10)
 
 * Script WAIT (0x48) enters controller state 2. At 436944 the count is
