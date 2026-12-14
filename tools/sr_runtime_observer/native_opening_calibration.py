@@ -289,8 +289,7 @@ def observe_title(window, checkpoint, *, now=time.monotonic, sleep=time.sleep):
     raise CalibrationError("native_title_unverified")
 
 
-def start_verified(window, checkpoint, *, now=time.monotonic, sleep=time.sleep,
-                   witness=None, root_xid=None, xbutton=None):
+def observe_start_hover(window, checkpoint, *, now=time.monotonic, sleep=time.sleep):
     # OwnedOpeningWindow.check requires the 640x480 client at root (0,0).
     # Match sr_accept's existing exact Start hover before sending any button.
     window.check()
@@ -300,29 +299,39 @@ def start_verified(window, checkpoint, *, now=time.monotonic, sleep=time.sleep,
         checkpoint()
         window.check()
         if sr_accept.classify(window.grab().convert("RGB"))[0] == "hover":
-            if xbutton is not None:
-                xbutton.before()
-            root_focus = window.check()
-            if witness is not None:
-                witness.arm(window.xid, opening_pair.START, root_xid=root_xid,
-                            root_focus=root_focus is True)
-            try:
-                window.command("mousedown", "1")
-                if xbutton is None:
-                    sleep(.35)  # The prior native opening witness's hold.
-                else:
-                    xbutton.hold(.35)
-            finally:
-                try:
-                    if witness is not None:
-                        witness.releasing()
-                finally:
-                    window.command("mouseup", "1")
-            if xbutton is not None:
-                xbutton.after()
             return
         sleep(.10)
     raise CalibrationError("native_start_hover_unverified")
+
+
+def press_verified_start(window, *, sleep=time.sleep, witness=None, root_xid=None, xbutton=None):
+    # Used only immediately after verifying exact native Start hover.
+    if xbutton is not None:
+        xbutton.before()
+    root_focus = window.check()
+    if witness is not None:
+        witness.arm(window.xid, opening_pair.START, root_xid=root_xid,
+                    root_focus=root_focus is True)
+    try:
+        window.command("mousedown", "1")
+        if xbutton is None:
+            sleep(.35)  # The prior native opening witness's hold.
+        else:
+            xbutton.hold(.35)
+    finally:
+        try:
+            if witness is not None:
+                witness.releasing()
+        finally:
+            window.command("mouseup", "1")
+    if xbutton is not None:
+        xbutton.after()
+
+
+def start_verified(window, checkpoint, *, now=time.monotonic, sleep=time.sleep,
+                   witness=None, root_xid=None, xbutton=None):
+    observe_start_hover(window, checkpoint, now=now, sleep=sleep)
+    press_verified_start(window, sleep=sleep, witness=witness, root_xid=root_xid, xbutton=xbutton)
 
 
 def calibrate(window, process, executable, atlas_file, destination, checkpoint):

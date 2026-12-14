@@ -111,7 +111,7 @@ def measure(samples, refs):
                 spans_ns={stage: (stamps[0], stamps[-1]) for stage, stamps in times.items()})
 
 
-def capture(host, role, refs, out, escape=False, project=None):
+def capture(host, role, refs, out, escape=False, project=None, seal_guard=None):
     ready = port_preflight.check(project) if role == "port" else None
     out = private(out)
     out.mkdir(mode=0o700, exist_ok=False)
@@ -142,6 +142,8 @@ def capture(host, role, refs, out, escape=False, project=None):
             time.sleep(max(0, (release + i * STEP_NS - time.monotonic_ns()) / 1e9))
             frame()
         host.check()
+        if seal_guard is not None:
+            seal_guard()
         doc["complete"] = True
     finally:
         from PIL import Image

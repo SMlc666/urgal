@@ -371,6 +371,9 @@ def inner(run, godot):
     check_game(game)
     expected = pins()
     calibration = expected.get("reference_mode") == "native-calibration"
+    virtual = os.environ.get("SR_OPENING_REAL_VIRTUAL") == "1"
+    if virtual and not calibration:
+        raise ValueError("virtual comparison requires native calibration")
     with (run/"report.json").open("xb") as report:
         if calibration:
             atlas = run/"native-wait.png"
@@ -384,13 +387,16 @@ def inner(run, godot):
         else:
             atlas = None
         return capture_roles(obs, run, godot, game, common, report,
-                             atlas=atlas, original_digest=expected["original_zip_sha256"])
+                             atlas=atlas, original_digest=expected["original_zip_sha256"],
+                             **({"virtual": True} if virtual else {}))
 
 
 @contextlib.contextmanager
 def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtual=False):
-    if (virtual or witness is not None) and (name, role) != ("input-diagnostic", "original"):
+    if witness is not None and (name, role) != ("input-diagnostic", "original"):
         raise ValueError("wrong diagnostic role")
+    if virtual and (role != "original" or name not in ("calibration", "original", "input-diagnostic")):
+        raise ValueError("wrong virtual original role")
     sandbox = run/name
     sandbox.mkdir(mode=0o700)
     os.environ.clear()
@@ -496,29 +502,59 @@ def diagnose_input(obs, run, godot, game, common, report, *, virtual=False):
 
 
 def capture_roles(obs, run, godot, game, common, report, *,
-                  atlas=None, original_digest=None):
+                  atlas=None, original_digest=None, virtual=False):
+    import wine_virtual_desktop as vd
+    if virtual and atlas is None:
+        raise ValueError("virtual comparison needs native calibration")
+    virtual_options = {"virtual": True} if virtual else {}
+
+    def not_run(reason):
+        report.seek(0)
+        report.truncate()
+        report.write(json.dumps({"status": "NOT_RUN", "first": reason}).encode("ascii"))
+        return 2
+
     if atlas is not None:
         import native_opening_calibration as cal
-        from opening_first_route import OwnedOpeningWindow
+        from opening_first_route import OwnedOpeningWindow, VirtualOpeningWindow
+        factory = VirtualOpeningWindow if virtual else OwnedOpeningWindow
         try:
-            with owned_role(obs, run, "calibration", "original", godot, game, common) as (process, xid):
-                window = OwnedOpeningWindow(os.environ["DISPLAY"], int(xid), 16, "original", process.pid)
+            with owned_role(obs, run, "calibration", "original", godot, game, common,
+                            **virtual_options) as (process, xid):
+                window = factory(os.environ["DISPLAY"], int(xid), 16, "original", process.pid)
                 cal.calibrate(window, process, game/"SR.exe", atlas, run/"pair"/"refs",
                               obs.STOP.checkpoint)
-        except RoleStartupError:
+        except RoleStartupError as err:
+            if virtual and str(err) in vd.TERMINALS:
+                return not_run(str(err))
             startup_report(report)
             return 2
         except cal.CalibrationError as err:
-            report.write(json.dumps({"status":"NOT_RUN", "first":str(err)}).encode("ascii"))
-            return 2
+            return not_run(str(err))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            if virtual:
+                return not_run(vd.NO_CHILD)
+            raise
         # There is no measurement manifest from the calibration instance.
         # Starts below have distinct profiles and fresh pristine resources.
         restore_game(run, game, original_digest)
 
     for role in ("original", "port"):
+        virtual_original = virtual and role == "original"
         try:
-            with owned_role(obs, run, role, role, godot, game, common) as (process, xid):
+            with owned_role(obs, run, role, role, godot, game, common,
+                            **(virtual_options if virtual_original else {})) as (process, xid):
                 env = dict(os.environ, SR_OPENING_WINDOW=xid, SR_OPENING_OWNER_PID=str(process.pid))
+                if virtual:
+                    env["SR_OPENING_VIRTUAL_PAIR"] = "1"
+                if virtual_original:
+                    window = VirtualOpeningWindow(env["DISPLAY"], int(xid), 16, role, process.pid)
+                    with cal.owned_wait(process.pid, game/"SR.exe") as vm_wait:
+                        if vm_wait is None:
+                            return not_run("native_vm_reader_unavailable")
+                    root_xid, parent_xid = window.desktop_binding
+                    env.update(SR_OPENING_VIRTUAL_ROOT=str(root_xid),
+                               SR_OPENING_VIRTUAL_PARENT=str(parent_xid))
                 if role == "port":
                     env["SR_OPENING_PORT_PROJECT"] = str(ROOT)
                 report.seek(0)
@@ -527,9 +563,15 @@ def capture_roles(obs, run, godot, game, common, report, *,
                                        env, 70, stdout=report)
                 if result != 0:
                     return 2
-        except RoleStartupError:
+        except RoleStartupError as err:
+            if virtual_original and str(err) in vd.TERMINALS:
+                return not_run(str(err))
             startup_report(report)
             return 2
+        except (OSError, ValueError, subprocess.SubprocessError) as err:
+            if virtual_original:
+                return not_run(str(err) if isinstance(err, cal.CalibrationError) else vd.NO_CHILD)
+            raise
         if role == "original" and atlas is not None:
             restore_game(run, game, original_digest)
             (run/"original_zip_sha256.zip").unlink()
@@ -552,15 +594,18 @@ def main():
             import sr_accept
             print("PREFLIGHT=PASS ORIGINAL_PAIR=NOT_RUN")
             return 0
-        if mode not in ("real", "input-diagnostic", "input-virtual-desktop", "check-source") or not DRIVER.is_file() or not FIXED_PINS.is_file():
+        if (mode not in ("real", "real-virtual-desktop", "input-diagnostic",
+                         "input-virtual-desktop", "check-source")
+                or not DRIVER.is_file() or not FIXED_PINS.is_file()):
             raise ValueError("not configured")
         expected = pins()
         a = os.environ.pop("SR_OPENING_DRIVE_FILE_ID", "")
         b = os.environ.pop("SR_OPENING_REFS_DRIVE_FILE_ID", "")
         calibration = expected.get("reference_mode") == "native-calibration"
         diagnostic = mode in ("input-diagnostic", "input-virtual-desktop")
-        if diagnostic and not calibration:
-            raise ValueError("diagnostic requires native mode")
+        virtual = mode == "real-virtual-desktop"
+        if (diagnostic or virtual) and not calibration:
+            raise ValueError("mode requires native calibration")
         cursor = "source_missing"
         if not a or (not calibration and not b):
             raise ValueError("missing private source")
@@ -583,6 +628,8 @@ def main():
             env = env_for(run)
             if diagnostic:
                 env["SR_OPENING_NATIVE_INPUT_DIAGNOSTIC"] = ("virtual" if mode == "input-virtual-desktop" else "1")
+            if virtual:
+                env["SR_OPENING_REAL_VIRTUAL"] = "1"
             cursor = "source"
             bundles = [(a, "original_zip_sha256", run/"game")]
             (run/"pair").mkdir(mode=0o700)
