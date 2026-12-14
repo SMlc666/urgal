@@ -477,6 +477,12 @@ class Calibration(unittest.TestCase):
 
         def capture(_obs, argv, env, deadline, **kw):
             calls.append(("capture", argv[-1]))
+            if argv[-1] == "compare":
+                row = {"scope": "sampled_opening_visual_checkpoints", "status": "OBSERVED_VISUAL_PASS",
+                       "checkpoints": hosted.EXPECTED_CHECKPOINTS, "vm_wait": "NOT_RUN", "audio": "NOT_RUN"}
+            else:
+                row = {"status": "RECORDED_PRIVATE_VISUAL", "side": argv[-1]}
+            kw["stdout"].write(json.dumps(row).encode("ascii"))
             return 0
 
         with patch.object(hosted, "owned_role", own), patch.object(hosted, "private_child", capture), \

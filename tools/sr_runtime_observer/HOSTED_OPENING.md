@@ -125,3 +125,5 @@ The Wine dispatch criterion
 remains a separate exact client-position check. Wine dispatch is not a native
 title callback or an A01 observation. This mode does not start the port,
 write references, or grant comparison credit; it always returns NOT_RUN.
+
+On a failed real opening, the worker may report one fixed `OPENING_STAGE` for calibration, restoration after calibration/original, original or port capture, or comparison. It requires the exact role receipt before starting the next stage. Missing, invalid, timed-out, signalled, and unexpected child exits are `NOT_RUN`; old well-formed comparison statuses retain their meanings. The worker never forwards exception details or child output. Timing budgets and visual gates are unchanged.

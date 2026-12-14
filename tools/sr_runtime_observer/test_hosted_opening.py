@@ -198,6 +198,11 @@ class PackageTest(unittest.TestCase):
                                   first="/private/frame.png"), ("NOT_RUN", "unverified"))
         self.assertEqual(evaluate(2, scope=scope, status="NOT_RUN",
                                   first="preroll.wait_missing"), ("NOT_RUN", "preroll.wait_missing"))
+        import opening_first_route as route
+        mapped = route.sanitized({"status": "FAIL", "first": "pause.lost", "side": "port"}, scope)
+        self.assertEqual(mapped["first"], "invalid_evidence")
+        self.assertEqual(evaluate(2, **mapped), ("NOT_RUN", "invalid_evidence"))
+        self.assertEqual(evaluate(1, **mapped), ("NOT_RUN", "unverified"))
         for code in ("original.not_title", "port.not_title"):
             self.assertEqual(evaluate(2, status="ENVIRONMENT_BLOCKED", first=code), ("NOT_RUN", code))
             self.assertEqual(evaluate(1, scope=scope, status="OBSERVED_VISUAL_DIFFERENCE", first=code),
@@ -296,7 +301,7 @@ class HostedReadinessTest(unittest.TestCase):
             return Mock(returncode=1)
 
         with patch.object(h.subprocess, "run", side_effect=worker):
-            self.assertEqual(self.entry("real"), (2, "ORIGINAL_PAIR=NOT_RUN CURSOR=opening"))
+            self.assertEqual(self.entry("real"), (2, "ORIGINAL_PAIR=NOT_RUN CURSOR=opening_worker_report_unverified"))
         self.assertEqual(list(self.base.glob("urgal-opening-*")), [])
         self.assertEqual(self.fetch.call_args.args[-1], str(self.venv))
 
@@ -408,7 +413,7 @@ class HostedReadinessTest(unittest.TestCase):
         with patch.object(h.shutil, "copyfileobj", side_effect=OSError("generated output write failure")):
             self.source_case(0, "source_extract_failed", valid)
 
-    def roles(self, mode, report, rc=0):
+    def roles(self, mode, report, rc=0, *, with_phase=False):
         calls = []
         path = self.base/"report.json"
 
@@ -422,19 +427,21 @@ class HostedReadinessTest(unittest.TestCase):
         def child(obs, argv, env, budget, stdout):
             phase = tuple(argv[3:])
             calls.append(phase)
-            if phase == ("capture", "port") and mode == "capture_fail":
-                stdout.write(json.dumps(report).encode("ascii"))
+            if phase == ("compare",) or (mode == "capture_fail" and phase == ("capture", "port")):
+                if isinstance(report, bytes):
+                    stdout.write(report)
+                else:
+                    stdout.write(json.dumps(report).encode("ascii"))
                 return rc
-            if phase == ("compare",):
-                stdout.write(json.dumps(report).encode("ascii"))
-                return rc
-            stdout.write(b'{"status":"RECORDED_PRIVATE_VISUAL"}')
+            stdout.write(json.dumps({"status": "RECORDED_PRIVATE_VISUAL", "side": phase[1]}).encode("ascii"))
             return 0
 
         with patch.object(h, "owned_role", owned), patch.object(h, "private_child", child):
-            with path.open("wb") as output:
+            with path.open("w+b") as output:
                 exit_code = h.capture_roles(Mock(), self.base, "/unused", self.base, {}, output)
-        return exit_code, h.published_status(exit_code, path), calls
+        detail = {}
+        outcome = h.published_status(exit_code, path, opening_details=detail)
+        return (exit_code, outcome, calls, detail) if with_phase else (exit_code, outcome, calls)
 
     def test_initial_editor_failure_always_writes_driver_startup_report(self):
         private_write = Mock()
@@ -480,7 +487,77 @@ class HostedReadinessTest(unittest.TestCase):
         self.assertEqual(self.roles("capture_fail", {"scope": "sampled_opening_visual_checkpoints",
                                                      "status": "OBSERVED_VISUAL_DIFFERENCE",
                                                      "first": "rain.art"}, 1),
-                         (2, ("NOT_RUN", "unverified"), early + [("capture", "port")]))
+                         (2, ("NOT_RUN", "opening_child_exit"), early + [("capture", "port")]))
+
+    def test_child_report_failures_carry_only_the_worker_phase(self):
+        expected = [("startup", "original"), ("capture", "original"),
+                    ("startup", "port"), ("capture", "port")]
+        for mode, phase in (("capture_fail", "PORT_CAPTURE"), ("pair", "COMPARE")):
+            for raw, rc, first in (
+                (b"", 0, "opening_child_report_missing"),
+                (b"secret traceback", 2, "opening_child_report_invalid"),
+                (b'{"status":"NOT_RUN","status":"other"}', 2, "opening_child_report_invalid"),
+                (b"z" * (h.REPORT_MAX + 1), 2, "opening_child_report_invalid"),
+                (b'{"status":"RECORDED_PRIVATE_VISUAL","side":"original"}', 0, "opening_child_report_invalid"),
+                (b'{"status":"NOT_RUN","first":"invalid_evidence","opening_phase":"CALIBRATION"}',
+                 2, "invalid_evidence"),
+                (b'{"status":"NOT_RUN","first":"invalid_evidence"}',
+                 h.ChildStop.TIMEOUT, "opening_child_timeout"),
+                (b"", h.ChildStop.SIGNALLED, "opening_child_signalled"),
+                (b"", 17, "opening_child_exit"),
+            ):
+                with self.subTest(mode=mode, rc=rc, first=first):
+                    calls = expected if phase == "PORT_CAPTURE" else expected + [("compare",)]
+                    self.assertEqual(self.roles(mode, raw, rc, with_phase=True),
+                                     (2, ("NOT_RUN", first), calls, {"phase": phase}))
+                    self.assertNotIn("secret traceback", (self.base/"report.json").read_text())
+
+    def test_silent_original_after_calibration_never_starts_port(self):
+        import native_opening_calibration as cal
+        import opening_first_route as route
+        calls = []
+
+        @contextlib.contextmanager
+        def owned(_obs, _run, name, side, *_args):
+            calls.append(name)
+            yield Mock(pid=21), "91"
+
+        path = self.base/"report"
+        with path.open("w+b") as output, patch.dict(os.environ, {"DISPLAY": ":99"}), \
+                patch.object(h, "owned_role", owned), patch.object(h, "private_child", return_value=0) as child, \
+                patch.object(route, "OwnedOpeningWindow"), patch.object(cal, "calibrate") as calibrate, \
+                patch.object(h, "restore_game") as restore:
+            self.assertEqual(h.capture_roles(Mock(), self.base, "godot", self.base, {}, output,
+                                             atlas=self.base/"atlas", original_digest="pin"), 2)
+        self.assertEqual(calls, ["calibration", "original"])
+        calibrate.assert_called_once()
+        restore.assert_called_once()
+        child.assert_called_once()
+        details = {}
+        self.assertEqual(h.published_status(2, path, opening_details=details),
+                         ("NOT_RUN", "opening_child_report_missing"))
+        self.assertEqual(details, {"phase": "ORIGINAL_CAPTURE"})
+
+    def test_restore_failure_has_own_fixed_phase_and_no_capture(self):
+        import native_opening_calibration as cal
+        import opening_first_route as route
+
+        @contextlib.contextmanager
+        def owned(*args, **kwargs):
+            yield Mock(pid=21), "91"
+
+        path = self.base/"report"
+        with path.open("w+b") as output, patch.dict(os.environ, {"DISPLAY": ":99"}), \
+                patch.object(h, "owned_role", owned), patch.object(h, "private_child") as child, \
+                patch.object(route, "OwnedOpeningWindow"), patch.object(cal, "calibrate"), \
+                patch.object(h, "restore_game", side_effect=OSError("secret restore detail")):
+            self.assertEqual(h.capture_roles(Mock(), self.base, "godot", self.base, {}, output,
+                                             atlas=self.base/"atlas", original_digest="pin"), 2)
+        child.assert_not_called()
+        details = {}
+        self.assertEqual(h.published_status(2, path, opening_details=details), ("NOT_RUN", "opening_stage_failed"))
+        self.assertEqual(details, {"phase": "RESTORE_AFTER_CALIBRATION"})
+        self.assertNotIn("secret restore detail", path.read_text())
 
     def test_virtual_pair_only_uses_virtual_original_roles_and_clean_restores(self):
         import native_opening_calibration as cal
@@ -512,6 +589,10 @@ class HostedReadinessTest(unittest.TestCase):
                 self.assertEqual(env["SR_OPENING_VIRTUAL_PAIR"], "1")
                 self.assertNotIn("SR_OPENING_VIRTUAL_ROOT", env)
                 self.assertNotIn("SR_OPENING_VIRTUAL_PARENT", env)
+            row = ({"status": "RECORDED_PRIVATE_VISUAL", "side": phase[1]} if phase[0] == "capture" else
+                   {"scope": "sampled_opening_visual_checkpoints", "status": "OBSERVED_VISUAL_PASS",
+                    "checkpoints": h.EXPECTED_CHECKPOINTS, "vm_wait": "NOT_RUN", "audio": "NOT_RUN"})
+            stdout.write(json.dumps(row).encode("ascii"))
             return 0
 
         with patch.dict(os.environ, {"DISPLAY": ":99"}), patch.object(h, "owned_role", owned), \
@@ -585,7 +666,7 @@ class HostedReadinessTest(unittest.TestCase):
                          (0, ("PASS", "first_visual_pause"), ordered))
         self.assertEqual(self.roles("pair", {"scope": scope, "status": "OBSERVED_VISUAL_DIFFERENCE",
                                               "first": "letter.calendar"}, 124),
-                         (124, ("NOT_RUN", "unverified"), ordered))
+                         (2, ("NOT_RUN", "opening_child_exit"), ordered))
 
 
 if __name__ == "__main__":
