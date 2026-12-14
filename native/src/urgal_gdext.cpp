@@ -280,6 +280,15 @@ void call_partial_alpha_rgba(void*, GDExtensionClassInstancePtr, const GDExtensi
     set_return_bytes(r_ret, dst);
 }
 
+void call_actor_alpha_q7_rgba(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 4) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    auto dst = variant_to_bytes(args[0]);
+    const auto src = variant_to_bytes(args[1]);
+    if (!urgal::rgba::actor_alpha_q7(dst, src, variant_to_int64(args[2]), variant_to_int64(args[3])))
+        dst.clear();
+    set_return_bytes(r_ret, dst);
+}
+
 // Novel tone: scale channels, quantize to RGB565, then expand back
 // to RGBA8. This differs from halving 8-bit bytes. Preserve source alpha.
 void call_half_rgb565_rgba(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
@@ -653,6 +662,9 @@ void initialize_urgal(void* /*userdata*/, GDExtensionInitializationLevel level) 
     register_method(cls_name.ptr(), "partial_alpha_rgba", call_partial_alpha_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
         {{"dst", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"src", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY},
          {"opacity", GDEXTENSION_VARIANT_TYPE_INT}});
+    register_method(cls_name.ptr(), "actor_alpha_q7_rgba", call_actor_alpha_q7_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
+        {{"dst", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"src", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY},
+         {"opacity", GDEXTENSION_VARIANT_TYPE_INT}, {"opaque", GDEXTENSION_VARIANT_TYPE_INT}});
     register_method(cls_name.ptr(), "half_rgb565_rgba", call_half_rgb565_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
         {{"rgba", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"width", GDEXTENSION_VARIANT_TYPE_INT}, {"height", GDEXTENSION_VARIANT_TYPE_INT}});
     register_method(cls_name.ptr(), "tone_rgb565_rgba", call_half_rgb565_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,

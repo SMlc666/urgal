@@ -589,7 +589,14 @@ func _commit_stage(transition_type: int, move_actor_records: bool = false) -> vo
 func _commit_actor_opcode_stage(selector: int) -> void:
 	# 42792C: operand 0 enters 4278A8 with effect 0, operand 1 with
 	# effect 2 (uniform kernel 1); don't remap generic stage effects.
-	_commit_stage(2 if selector == 1 else selector, selector != 0 and selector != 1)
+	if selector == 2:
+		active_chars = pending_chars.duplicate()
+		var move_mode := _char_shift_mode
+		_char_shift_mode = 0
+		event_log.append({"op": "ACTOR_BANK_DRAW", "chars": active_chars.duplicate(), "mode": move_mode})
+		stage_command.emit("ACTOR_BANK_DRAW", [active_chars.duplicate(), move_mode])
+	else:
+		_commit_stage(2 if selector == 1 else selector, selector != 0 and selector != 1)
 
 
 func _rain_tier() -> int:
@@ -822,6 +829,11 @@ func step(hosted := false) -> bool:
 				novel_mode = nm
 				message_buffer = ""
 				stage_command.emit("NOVEL_MODE", [novel_mode])
+				# 42625A yields even when both panels remain hidden.
+				# 436470 starts no fade in this case; resume through the
+				# normal next nonzero AVG delivery, not a synthetic wait.
+				if hosted and not message_visible:
+					pause_phase = Pause.RELEASED
 		0x47:
 			var row := _pop()
 			var column := _pop()

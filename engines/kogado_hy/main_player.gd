@@ -108,6 +108,7 @@ var avg_skip_accum: float = 0.0
 # Owned by the current dispatch, not a reason to skip a script wait.
 var _budget_resume_id := 0
 var _pause_elapsed := 0.0
+var _uniform_release_owner := 0
 var avg_current_script: String = "scr0001"
 var avg_dirty: bool = true
 var _avg_modal_base: Image
@@ -902,6 +903,8 @@ func _step_vm_until_pause(max_steps: int = 64) -> void:
 	if engine.vm == null:
 		return
 	var previous_vm := engine.vm
+	if not previous_vm.waiting_stage:
+		_uniform_release_owner = 0
 	var waiting_pc := previous_vm.pc if previous_vm.waiting_click else -1
 	# Only the test/analysis VM driver may fast-forward. A normal confirm
 	# releases one barrier; the next 0x48 belongs to the next visible stage.
@@ -949,6 +952,9 @@ func _advance_script_pause(delta: float, skipping: bool) -> bool:
 				vm._append_dialogue(txt)
 				avg_dirty = true
 			else:
+				if vm.revealing_text:
+					vm.complete_authored_text()
+					vm.revealing_text = false
 				return true
 	return false
 
@@ -1123,10 +1129,17 @@ func _process(delta: float) -> void:
 
 	# TStageUnit updates during an ordinary AVG click wait. Keep this after
 	# the menu/AppState guards but before presenting the current stage.
-	if surface_renderer.stage_actors.advance(delta, config_state.effect_mode == 0):
+	var stage_actors := surface_renderer.stage_actors
+	var was_actor_motion := stage_actors.motion_active()
+	if stage_actors.advance(delta, config_state.effect_mode == 0, skipping):
 		avg_dirty = true
 
-	var draw_stage_terminal := false
+	# 42CA28 advances bank 0 and retained bank 1 before the transition
+	# switches back to the live stage, including the terminal delivery.
+	if surface_renderer.advance_window_weather(delta, config_state.effect_mode != 0):
+		avg_dirty = true
+
+	var draw_stage_terminal := was_actor_motion and not stage_actors.motion_active()
 	if surface_renderer.is_transition_active():
 		avg_transition_elapsed += delta
 		if engine.vm.waiting_stage:
@@ -1135,15 +1148,18 @@ func _process(delta: float) -> void:
 				draw_stage_terminal = surface_renderer.advance_stage_draw(ticks, skipping)
 			else:
 				surface_renderer.set_transition_progress(1.0 if skipping else ticks / (30.0 * avg_transition_duration))
+				if not skipping and not surface_renderer.is_transition_active() \
+						and _uniform_release_owner == engine.vm.get_instance_id():
+					# 42CB06 checks terminal before adding the current delivery.
+					# The target paint (412067) does not itself release the VM.
+					_pause_elapsed = maxf(0.0, avg_transition_elapsed * 30.0 - ticks)
+					draw_stage_terminal = true
 		else:
 			surface_renderer.set_transition_progress(avg_transition_elapsed / avg_transition_duration)
 		avg_dirty = true
 
 	if engine.vm.rain_active or _last_committed_stage_state.get("perspective_rain", false):
 		avg_rain_time += delta
-		avg_dirty = true
-
-	if surface_renderer.advance_window_weather(delta, config_state.effect_mode != 0):
 		avg_dirty = true
 
 	if surface_renderer.tick_time_separator(delta):
@@ -1182,9 +1198,27 @@ func _process(delta: float) -> void:
 	# a new timer, an AUTO click, or a different scene.
 	var resume := engine.vm.visibility_yield
 	if engine.vm.waiting_stage:
+		if stage_actors.motion_active():
+			if avg_dirty:
+				_render_current_state()
+			return
 		if surface_renderer.is_transition_active():
 			_render_current_state()
 			return
+		if _uniform_release_owner == engine.vm.get_instance_id() and not skipping:
+			_pause_elapsed += delta * 30.0
+			var ticks := floori(_pause_elapsed + 0.000001)
+			if ticks > 0:
+				_pause_elapsed -= ticks
+				_uniform_release_owner = 0
+				engine.vm.waiting_stage = false
+				# 436043 releases Stage to state 1; a following nonzero
+				# delivery (435F86) runs the next script instruction.
+				engine.vm.pause_phase = SR01ScriptVM.Pause.RELEASED
+			if avg_dirty:
+				_render_current_state()
+			return
+		_uniform_release_owner = 0
 		engine.vm.waiting_stage = false
 		resume = true
 	elif engine.vm.pause_phase != SR01ScriptVM.Pause.NONE:
@@ -1208,7 +1242,8 @@ func _process(delta: float) -> void:
 		return
 
 	var total_chars := engine.vm.message_buffer.length()
-	if avg_visible_chars < float(total_chars):
+	var naturally_revealing := avg_visible_chars < float(total_chars)
+	if naturally_revealing:
 		# 4317AC credits 100 units per 30 Hz logical tick. Keep the
 		# fractional save position; AVG paints only the integer text prefix.
 		var before := int(avg_visible_chars)
@@ -1225,7 +1260,12 @@ func _process(delta: float) -> void:
 		# An unprotected skip can fill this run without a whole cell of elapsed progress.
 		if avg_visible_chars < float(total_chars):
 			avg_dirty = true
-		_finish_text_reveal()
+		# The ordinary timed NovelWin reveal paints its last cell before
+		# the later AVG delivery can dispatch the next opcode (436061).
+		# Keep manual fill, held skip and already-instant output separate.
+		var timed_novel := engine.vm.novel_mode and not skipping and naturally_revealing \
+			and _typewriter_interval() > 0
+		_finish_text_reveal(timed_novel)
 
 	if not completed_reveal and engine.vm.waiting_click and not engine.vm.waiting_choice:
 		if _skip_unprotected():
@@ -1294,10 +1334,17 @@ func _owns_map_menu_wait(vm: SR01ScriptVM) -> bool:
 	return _stable_map_wait(vm) and _map_menu_owner_id == vm.get_instance_id()
 
 
-func _finish_text_reveal() -> void:
+func _finish_text_reveal(defer_dispatch := false) -> void:
 	_reveal_owner_id = 0
 	_reveal_interval = -1
 	avg_visible_chars = float(engine.vm.message_buffer.length())
+	if defer_dispatch:
+		# Keep the VM blocked while displaying the complete line without its
+		# next WAIT_CLICK. Pending authored-read work commits on dispatch.
+		_pause_elapsed = 0.0
+		engine.vm.pause_phase = SR01ScriptVM.Pause.RELEASED
+		avg_dirty = true
+		return
 	engine.vm.complete_authored_text()
 	engine.vm.revealing_text = false
 	_step_vm_until_pause(256)
@@ -1312,6 +1359,8 @@ func advance_or_confirm() -> void:
 		_render_current_state()
 		return
 	if engine.vm.revealing_text:
+		if engine.vm.pause_phase == SR01ScriptVM.Pause.RELEASED:
+			return # Already painted; do not turn this into the next click wait.
 		if engine.vm.dispatch_override: # 4359B8 ignores the transient advance flag.
 			return
 		# A reveal press cannot also consume the ensuing 0x49.
@@ -1395,7 +1444,7 @@ func _paint_modal_backdrop() -> void:
 		# Only the immediately preceding uncaptured AVG presentation can
 		# already be the neutral MenuWin base. Never borrow another modal.
 		var current := app_state == AppState.AVG and avg_menu_open and not avg_dirty \
-			and _presented_avg == state
+			and surface_renderer.menu_backdrop_matches(_presented_avg, state)
 		_presented_avg = {}
 		if current or surface_renderer.render_avg_frame(state, false):
 			_avg_modal_base = framebuffer.surface.image.duplicate()
@@ -1490,6 +1539,11 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 		avg_place_tick = 0 if config_state.place_show != 0 and vfs.exists(HySurfaceRenderer.place_path(args[0])) else -1
 	elif cmd in ["SCREEN_FX1", "SCREEN_FX2"] and args.size() >= 2:
 		surface_renderer.request_calendar(cmd, args[0], args[1], build_avg_render_state())
+	elif cmd == "ACTOR_BANK_DRAW" and args.size() == 2:
+		_last_committed_stage_state["chars"] = args[0].duplicate()
+		surface_renderer.stage_actors.begin_motion(args[0], surface_renderer.vfs,
+			surface_renderer.load_surface, int(args[1]), _skip_unprotected())
+		engine.vm.waiting_stage = true
 	elif cmd in ["CHARA_COMMIT", "CHARA_SHIFT"] and args.size() >= 2:
 		_last_committed_stage_state["chars"] = args[1].duplicate()
 		var move_mode := 0
@@ -1507,6 +1561,7 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 			old_stage.rain_level = engine.vm.rain_level
 		var effect := engine.profile.stage_transition(trans) if engine.profile != null else HyStageTransition.legacy(trans)
 		var skip := _skip_unprotected()
+		_uniform_release_owner = 0
 		# When the script already owns a skip, native Stage bypasses
 		# local-draw effects before allocating/loading their assets.
 		if not effect.draw_stepped or not skip:
@@ -1523,6 +1578,10 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 			avg_transition_duration = effect.ticks / 30.0
 			avg_transition_elapsed = 0.0
 			engine.vm.waiting_stage = true
+			# A01 uses raw selector 3, the ordinary kernel-0 fade.
+			# Keep other controllers and Simple Display out of this change.
+			if trans == 3 and config_state.effect_mode == 0 and effect.paint == HyStageTransition.Paint.UNIFORM and effect.kernel == 0:
+				_uniform_release_owner = engine.vm.get_instance_id()
 		elif effect.ticks > 0 or effect.paint == HyStageTransition.Paint.CUT:
 			surface_renderer.set_transition_progress(1.0)
 		elif trans >= 0 and (int(_last_committed_stage_state.get("bg_id", -2)) != next_bg

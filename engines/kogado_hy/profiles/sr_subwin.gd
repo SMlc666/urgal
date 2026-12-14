@@ -275,9 +275,20 @@ func wait_tick(novel: bool) -> int:
 	return floori(_wait_ticks[int(novel)] + 0.000001)
 
 
-func advance_wait(novel: bool, delta: float) -> bool:
+func _wait_interval(novel: bool) -> int:
 	var wait := tree.node("NovelWait" if novel else "MesWait")
-	var interval := maxi(1, int(wait.props.get("AnimeWait", 1)))
+	return maxi(1, int(wait.props.get("AnimeWait", 1)))
+
+
+func same_novel_wait_interval(before: int, after: int) -> bool:
+	if before < 0 or after < before or tree.node("NovelWait").is_empty():
+		return false
+	var interval := _wait_interval(true)
+	return int(before / interval) == int(after / interval)
+
+
+func advance_wait(novel: bool, delta: float) -> bool:
+	var interval := _wait_interval(novel)
 	var before := int(wait_tick(novel) / interval)
 	_wait_ticks[int(novel)] += delta * 30.0
 	return before != int(wait_tick(novel) / interval)

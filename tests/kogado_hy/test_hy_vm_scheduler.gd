@@ -79,6 +79,113 @@ func _actor_opcode_stage_selectors(p: ProbePlayer, vm: SR01ScriptVM) -> void:
 	vm.stage_command.disconnect(record)
 
 
+func _novel_text_release(p: ProbePlayer, vm: SR01ScriptVM) -> void:
+	# Synthetic shape of A01 0x40->0x49; no authored dialogue shipped.
+	for route in ["natural", "modal", "protected", "manual", "skip", "instant", "message"]:
+		vm.reset_execution()
+		vm.novel_mode = route != "message"
+		vm.message_visible = true
+		vm.dispatch_override = route == "protected"
+		vm.text_speed = 0 if route == "instant" else 60
+		vm.strings = PackedStringArray(["", "ABC"])
+		vm.authored_image_sha = route.sha256_buffer()
+		var ledger := vm.system_data.authored_reads
+		var read_key := ledger.key_for(vm.authored_image_sha, vm.script_id, 1)
+		vm.code = PackedByteArray([1,0,1,0,0,0, 0x40,0, 0x49,0])
+		p.app_state = p.AppState.AVG
+		p.avg_skip_mode = false
+		p._step_vm_until_pause()
+		check(vm.pc == 8 and vm.revealing_text and not vm.waiting_click and not ledger.has_key(read_key),
+			route + ": start with only text opcode and an unread ledger key")
+		match route:
+			"manual":
+				p.advance_or_confirm()
+			"skip":
+				p.avg_skip_mode = true
+				p._process(0.0)
+			"instant":
+				p._process(0.0)
+			_:
+				p._process(0.3)
+				check(vm.pc == 8 and int(p.avg_visible_chars) == 1,
+					route + ": partially visible before the terminal cell")
+				p._process(0.4) # Extra elapsed time cannot dispatch the next opcode.
+		if route in ["natural", "modal", "protected"]:
+			check(vm.pc == 8 and int(p.avg_visible_chars) == 3 and vm.revealing_text and not vm.waiting_click
+				and vm.pause_phase == vm.Pause.RELEASED and not vm.step() and p.save_slot(0) == ERR_UNAVAILABLE,
+				route + ": fully visible but the VM has not exposed the click wait")
+			p.advance_or_confirm()
+			p._process(0.0)
+			check(vm.pc == 8 and not vm.waiting_click and not ledger.has_key(read_key),
+				route + ": input and zero updates cannot consume the barrier or mark a read")
+			p._process(1.0 / 60)
+			if route == "modal":
+				p.app_state = p.AppState.CONFIG_MENU
+				p._process(1.0)
+				p.app_state = p.AppState.AVG
+			check(vm.pc == 8 and not vm.waiting_click, route + ": sub-tick and modal time don't dispatch")
+			p._process(1.0 / 60)
+		check(vm.pc == 10 and not vm.revealing_text and vm.waiting_click and int(p.avg_visible_chars) == 3
+			and vm.pause_phase == vm.Pause.NONE and ledger.has_key(read_key),
+			route + ": one completed read commits and stops at the next click")
+	p.avg_skip_mode = false
+
+
+func _hidden_mode_switch(p: ProbePlayer, vm: SR01ScriptVM) -> void:
+	for shown: bool in [false, true]:
+		for direction in [[false, 0], [true, -2], [false, 3], [true, 0]]:
+			for protected: bool in [false, true]:
+				vm.reset_execution()
+				p.app_state = p.AppState.AVG
+				p.avg_skip_mode = protected # Covers a latched but protected toggle.
+				vm.novel_mode = direction[0]
+				vm.message_visible = shown
+				vm.dispatch_override = protected
+				vm.message_buffer = "old ink"
+				vm.code = PackedByteArray([1,0,0,0,0,0, 0x46,0, 0x49,0])
+				vm.code.encode_s32(2, direction[1])
+				var wanted: bool = direction[1] != 0
+				var changes := vm.novel_mode != wanted
+				var held := changes and not shown
+				p._step_vm_until_pause()
+				check(vm.novel_mode == wanted and vm.message_visible == shown
+					and (vm.message_buffer.is_empty() if changes else vm.message_buffer == "old ink"),
+					"0x46 normalizes the operand, clears ink only on changes and preserves hidden state")
+				check(vm.pc == (8 if held else 10) and vm.waiting_click != held,
+					"only a changed, hidden hosted panel owns the separate delivery in this slice")
+				if held:
+					check(vm.pause_phase == vm.Pause.RELEASED and not vm.step() and p.save_slot(0) == ERR_UNAVAILABLE,
+						"hidden switch has no fade, rejects premature dispatch and cannot checkpoint mid-handoff")
+					p.advance_or_confirm()
+					p._process(0.0)
+					p._process(1.0 / 60)
+					check(vm.pc == 8 and not vm.waiting_click, "hidden mode: click or sub-tick cannot dispatch")
+					p.app_state = p.AppState.CONFIG_MENU
+					p._process(0.5)
+					p.app_state = p.AppState.AVG
+					p._process(1.0 / 60)
+					check(vm.pc == 10 and vm.waiting_click and vm.pause_phase == vm.Pause.NONE and not vm.message_visible,
+						"first nonzero delivery dispatches exactly once with unchanged visibility")
+	p.avg_skip_mode = false
+	vm.reset_execution()
+	vm.code = PackedByteArray([1,0,1,0,0,0, 0x46,0, 0x49,0])
+	p.avg_skip_mode = true # Unprotected Skip also cannot dispatch on a zero delivery.
+	p._step_vm_until_pause()
+	p._process(0.0)
+	check(vm.pc == 8 and vm.pause_phase == vm.Pause.RELEASED and not vm.waiting_click,
+		"held unprotected Skip does not bypass the hidden mode yield")
+	p._process(0.25)
+	check(vm.pc == 10 and vm.waiting_click and vm.pause_phase == vm.Pause.NONE,
+		"a batched nonzero delivery dispatches once under unprotected Skip")
+	p.avg_skip_mode = false
+	# Analysis stepping remains transparent to the hosted presentation gate.
+	vm.reset_execution()
+	vm.code = PackedByteArray([1,0,1,0,0,0, 0x46,0, 0x49,0])
+	vm.run_steps(3)
+	check(vm.novel_mode and vm.pc == 10 and vm.waiting_click and vm.pause_phase == vm.Pause.NONE,
+		"unhosted mode change has no presentation checkpoint")
+
+
 func _initialize() -> void:
 	var p := ProbePlayer.new()
 	p._ensure_initialized()
@@ -122,6 +229,8 @@ func _initialize() -> void:
 		check(vm.pc == 10 and vm.waiting_click, route + ": resume after unlock")
 	p.engine.profile = SrTitleProfile.new()
 	_actor_opcode_stage_selectors(p, vm)
+	_novel_text_release(p, vm)
+	_hidden_mode_switch(p, vm)
 	# A stage fade owns the controller before the script can even issue
 	# its next timer. Exercise different refresh rates and a modal pause.
 	for row in [[1, 32], [2, 16], [3, 32]]:
@@ -140,6 +249,18 @@ func _initialize() -> void:
 				p._process(1.0 / float(fps))
 			check(vm.pc == 8 and vm.wait_timer_ms == 0, tag + ": no early timer")
 			p._process(1.0 / float(fps))
+			if row[0] == 3:
+				check(vm.pc == 8 and vm.waiting_stage and not vm.step() and p.frames.back()[0] == 8
+					and not p.surface_renderer.is_transition_active() and vm.wait_timer_ms == 0,
+					tag + ": terminal target presents while Stage still owns dispatch")
+				p._process(0.0)
+				check(vm.waiting_stage and vm.pc == 8, tag + ": zero delivery can't release")
+				p._process(0.3) # A late delivery may release only, not dispatch.
+				check(vm.pc == 8 and not vm.waiting_stage and vm.pause_phase == vm.Pause.RELEASED
+					and not vm.step() and vm.wait_timer_ms == 0, tag + ": later callback releases, without dispatch")
+				p._process(0.0)
+				check(vm.pc == 8 and vm.wait_timer_ms == 0, tag + ": no extra dispatch at zero")
+				p._process(1.0 / 30.0)
 			check(vm.pc == 16 and vm.wait_timer_ms == 1000 and not p.surface_renderer.is_transition_active(),
 				tag + ": timer starts whole after fade")
 			p._process(1.0)
@@ -148,6 +269,23 @@ func _initialize() -> void:
 			check(vm.pc == 16 and vm.pause_phase == vm.Pause.RELEASED and not vm.step(), "unlock does not dispatch")
 			p._process(1.0 / 30.0)
 			check(vm.pc == 18 and vm.waiting_click, tag + ": timer alone releases click")
+	# Only Normal selector 3 has the new terminal-release handoff.
+	for simple: bool in [false, true]:
+		vm.reset_execution()
+		p.config_state.effect_mode = int(simple)
+		vm.code = PackedByteArray([1,0,3,0,0,0, 0x64,0, 1,0,0xe8,3,0,0, 0x48,0, 0x49,0])
+		p._last_committed_stage_state = {"bg_id": -2, "chars": [-1, -1, -1]}
+		p._step_vm_until_pause()
+		if simple:
+			p._process(32.0 / 30.0)
+		else:
+			p._process(31.0 / 30.0)
+			p.avg_skip_mode = true
+			p._process(1.0 / 30.0)
+		check(vm.pc == 16 and vm.wait_timer_ms == 1000 and not vm.waiting_stage,
+			"selector 3 preserves the original port handoff under skip or Simple")
+		p.avg_skip_mode = false
+	p.config_state.effect_mode = 0
 	# Held input, analysis fast-forward, and modal actions cannot dispatch
 	# through an active fade. Skip can shorten it only when unprotected.
 	for protected in [true, false]:
@@ -176,6 +314,12 @@ func _initialize() -> void:
 			p._input(ctrl)
 			check(p.avg_skip_mode and not p._forms.ctrl_skip_held(), "protected Ctrl release preserves the latch")
 			p._process(1.0)
+			check(vm.pc == 8 and vm.waiting_stage and not p.surface_renderer.is_transition_active(),
+				"protected stage presents terminal before releasing despite Skip latch")
+			p._process(1.0 / 30.0)
+			check(vm.pc == 8 and vm.pause_phase == vm.Pause.RELEASED,
+				"protected stage releases without dispatch despite Skip latch")
+			p._process(1.0 / 30.0)
 		check(vm.pc == 16 and vm.wait_timer_ms == 1000 and not vm.waiting_stage,
 			"skip does not charge elapsed transition time to the next timer")
 	p.avg_skip_mode = false

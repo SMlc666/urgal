@@ -15,6 +15,10 @@ from pathlib import Path
 
 PHASES = ("outgoing", "Wait0", "heartbeat", "wipe", "title")
 WIN32_GATE_ROLES = ("win32", "win32-omit")
+WIN32_ROLE_ORDERS = {
+    "normal-first": WIN32_GATE_ROLES,
+    "omit-first": WIN32_GATE_ROLES[::-1],
+}
 WIN32_GATE_MASK = 15
 WIN32_GATE_MAX_AGE = .4
 # The pinned official Godot editor is a debug build. Window::_update_displayed_title
@@ -250,15 +254,117 @@ def input_trace(run, role):
         os.close(fd)
 
 
+WIN32_GATE_DIAG_UI = (
+    "unused", "peek", "gate", "wait", "wait_failed", "translate", "dispatch",
+    "callback", "default_proc", "paint_begin", "paint_draw", "paint_end", "startup",
+)
+WIN32_GATE_DIAG_SATURATED = 0xFFFFFF
+WIN32_GATE_DIAG_IO = (
+    "not_tried", "seek", "seek_failed", "read", "read_failed", "empty", "short",
+    "wrong_phase", "malformed", "query_bits", "ack_write", "acked", "blocked",
+    "ack_unchanged", "ack_failed",
+)
+
+
+def blocked_main_thread(process, owner):
+    # Wine 9's direct PE loader starts the application on its original Unix
+    # thread. Only sample the same, unreaped Linux launch leader already
+    # witnessed by the owned Win32 window. A wrapper/child is inconclusive.
+    if owner is None or owner != process.pid:
+        return "unavailable"
+
+    def read_wait():
+        fd = os.open(f"/proc/{owner}/wchan", os.O_RDONLY | os.O_CLOEXEC |
+                     os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            value = os.read(fd, 65)
+            return value.strip() if len(value) < 65 else b""
+        finally:
+            os.close(fd)
+
+    try:
+        if not owned_anchor(process):
+            return "unavailable"
+        first = read_wait()
+        if first != read_wait() or not owned_anchor(process):
+            return "unavailable"
+    except (OSError, RuntimeError):
+        return "unavailable"
+
+    # These are kernel wait classes, not a user-space stack or peer identity.
+    # In particular a pipe read is consistent with Wine's per-thread reply
+    # protocol, not proof that wineserver is the party preventing progress.
+    return {
+        b"pipe_read": "pipe_read",
+        b"anon_pipe_read": "pipe_read",
+        b"unix_stream_read_generic": "socket_read",
+        b"poll_schedule_timeout.constprop.0": "poll",
+        b"poll_schedule_timeout": "poll",
+        b"do_poll": "poll",
+        b"do_sys_poll": "poll",
+        b"do_epoll_wait": "poll",
+        b"futex_wait_queue": "futex",
+        b"futex_wait_queue_me": "futex",
+    }.get(first, "unavailable")
+
+
+class Win32ReadinessError(RuntimeError):
+    """Typed synthetic failure; diagnostics below never carry input authority."""
+
+    def __init__(self, reason, detail, diagnostic):
+        self.reason = reason
+        super().__init__(f"Win32 receiver not ready [{reason}] ({detail}; {diagnostic})")
+
+
 class Win32Gate:
     """An owned challenge answered on the synthetic fixture's own UI thread."""
-    def __init__(self, request, ack):
-        self.request, self.ack = request, ack
+    def __init__(self, request, ack, diagnostic):
+        self.request, self.ack, self.diagnostic = request, ack, diagnostic
         self.nonces = []
 
     def environment(self):
         return {f"URGAL_SYNTH_GATE_{key}_WIN": "Z:" + str(file.path).replace("/", chr(92))
-                for key, file in (("REQ", self.request), ("ACK", self.ack))}
+                for key, file in (("REQ", self.request), ("ACK", self.ack), ("DIAG", self.diagnostic))}
+
+    def diagnostic_snapshot(self, phase):
+        # A single aligned word encodes all fields. Double-read it and
+        # report unavailable for unstable, malformed or unowned data.
+        try:
+            if phase not in range(4):
+                return None
+            self.diagnostic.assert_owned()
+            if os.fstat(self.diagnostic.fd).st_size != 16:
+                return None
+            offset = phase * 4
+            first = os.pread(self.diagnostic.fd, 4, offset)
+            if len(first) != 4 or first != os.pread(self.diagnostic.fd, 4, offset):
+                return None
+            self.diagnostic.assert_owned()
+        except (OSError, RuntimeError):
+            return None
+        word = int.from_bytes(first, "little")
+        serial, ui, io = word >> 8, (word >> 4) & 15, word & 15
+        if not serial or not 0 < ui < len(WIN32_GATE_DIAG_UI) or io >= len(WIN32_GATE_DIAG_IO):
+            return None
+        return serial, ui, io
+
+    def failure_diagnostic(self, phase, baseline, stalled_peer=None):
+        current = self.diagnostic_snapshot(phase)
+        if current is None or (baseline is not None and current[0] < baseline[0]):
+            return "diagnostic_unavailable"
+        if current[0] == WIN32_GATE_DIAG_SATURATED:
+            state = "serial_saturated"
+        else:
+            state = "first_observed" if baseline is None else ("unchanged" if current == baseline else "changed")
+        result = (f"ui={WIN32_GATE_DIAG_UI[current[1]]} gate={WIN32_GATE_DIAG_IO[current[2]]} "
+                  f"since_arm={state}")
+        if (stalled_peer is not None and state == "unchanged" and
+                WIN32_GATE_DIAG_UI[current[1]] == "peek" and
+                WIN32_GATE_DIAG_IO[current[2]] == "not_tried"):
+            wait = blocked_main_thread(*stalled_peer)
+            if self.diagnostic_snapshot(phase) == current:
+                result += f" peek_wait={wait}"
+        return result
 
     def responses(self):
         self.ack.assert_owned()
@@ -292,12 +398,17 @@ class Win32Gate:
         self.nonces.append(nonce)
         return rows[-1][0] if rows else 0
 
-    def ready(self, process, stage, seconds=3):
+    def ready(self, process, stage, seconds=3, *, owner=None):
         baseline = self.arm(stage)
         deadline = time.monotonic() + seconds
+        diag_baseline = self.diagnostic_snapshot(stage)
         observed = None
-        while time.monotonic() < deadline and leader_running(process):
+        stop_reason = "deadline"
+        while time.monotonic() < deadline:
             STOP.checkpoint()
+            if not leader_running(process):
+                stop_reason = "leader_exited"
+                break
             rows = self.responses()
             if rows and rows[-1][0] > baseline:
                 observed = rows[-1]
@@ -309,7 +420,9 @@ class Win32Gate:
         bits = "no reply" if observed is None else " ".join(
             f"{name}={int(bool(observed[2] & (1 << i)))}"
             for i, name in enumerate(("painted", "focus", "active", "foreground")))
-        raise RuntimeError(f"Win32 receiver not ready ({bits})")
+        reason = f"{'no_reply' if observed is None else 'flags_not_ready'}_{stop_reason}"
+        stalled_peer = (process, owner) if reason == "no_reply_deadline" and owner is not None else None
+        raise Win32ReadinessError(reason, bits, self.failure_diagnostic(stage, diag_baseline, stalled_peer))
 
     def confirm(self, witness):
         expected, observed_at = witness
@@ -320,8 +433,11 @@ class Win32Gate:
 
 @contextlib.contextmanager
 def win32_gate(run, role):
-    with input_trace(run, role + "-challenge") as request, input_trace(run, role + "-receiver") as ack:
-        yield Win32Gate(request, ack)
+    with (input_trace(run, role + "-challenge") as request,
+          input_trace(run, role + "-receiver") as ack,
+          input_trace(run, role + "-gate-status") as diagnostic):
+        os.ftruncate(diagnostic.fd, 16)
+        yield Win32Gate(request, ack, diagnostic)
 
 
 def receiver(process, xid, require_focus=True):
@@ -373,7 +489,7 @@ def collect(args, title, probe, expected, tolerance, run, depth, role):
                 if receiver(process, xid) != owner:
                     raise RuntimeError("fixture X receiver changed owner before F8")
                 if gate is not None:
-                    witness = gate.ready(process, index - 1)
+                    witness = gate.ready(process, index - 1, owner=owner)
                     print(f"{where} checkpoint={checkpoint} win32-ready=1111", flush=True)
                     if receiver(process, xid) != owner:
                         raise RuntimeError("fixture X receiver changed owner after Win32 readiness")
@@ -656,15 +772,17 @@ def observe_deadline(signum, frame):
     STOP.record("synthetic observation exceeded its checkpoint budget")
 
 
-def main(out, depth, godot, xprobe, fixture):
+def main(out, depth, godot, xprobe, fixture, win32_order="normal-first"):
     if depth not in (16, 24):
         raise ValueError("unsupported synthetic display depth")
+    if win32_order not in WIN32_ROLE_ORDERS:
+        raise ValueError("unsupported synthetic Win32 role order")
     result = Path(out)
     with isolated_display(result.parent, depth):
         signal.signal(signal.SIGALRM, observe_deadline)
         signal.alarm(86)
         try:
-            output = sample(depth, godot, xprobe, fixture, result.parent)
+            output = sample(depth, godot, xprobe, fixture, result.parent, win32_order)
             STOP.checkpoint()
         finally:
             signal.alarm(0)
@@ -674,10 +792,22 @@ def main(out, depth, godot, xprobe, fixture):
     print(f"depth{depth}: synthetic fixtures observed; owned Wine/Xvfb/authority cleanup verified")
 
 
-def sample(depth, godot, xprobe, fixture, run):
+def sample(depth, godot, xprobe, fixture, run, win32_order="normal-first"):
+    roles = WIN32_ROLE_ORDERS.get(win32_order)
+    if roles is None:
+        raise ValueError("unsupported synthetic Win32 role order")
     enable_subreaper()
-    native = collect(["wine", fixture], "Urgal Synthetic Win32", xprobe, EXPECTED, 8, run, depth, "win32")
-    omitted = collect(["wine", fixture, "omit-reveal"], "Urgal Synthetic Win32", xprobe, OMITTED, 8, run, depth, "win32-omit")
+    # Both roles share the same authorized display and prefix. A manual
+    # crossover changes only launch order, never the role's observations
+    # or which fixture must fail the independent wipe comparison.
+    print(f"depth{depth}: Win32 role order {' then '.join(roles)}", flush=True)
+    win32 = {}
+    for role in roles:
+        omit = role == "win32-omit"
+        args = ["wine", fixture, "omit-reveal"] if omit else ["wine", fixture]
+        win32[role] = collect(args, "Urgal Synthetic Win32", xprobe,
+                              OMITTED if omit else EXPECTED, 8, run, depth, role)
+    native, omitted = win32["win32"], win32["win32-omit"]
     if divergences(native, EXPECTED, 8) or divergences(omitted, EXPECTED, 8) != ["wipe"]:
         raise RuntimeError("public oracle did not independently isolate the omitted intermediate frame")
     output = [f"depth={depth}", f"win32={native}", f"win32_omit={omitted}"]

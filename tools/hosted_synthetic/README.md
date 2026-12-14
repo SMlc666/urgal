@@ -20,7 +20,23 @@ generation and four bits: completed EndPaint, GetFocus, GetActiveWindow and
 GetForegroundWindow match the fixture. The observer verifies the owned raw X
 window before focusing it and both before and after the three-second readiness
 gate; stale, wrong or withdrawn receipts and mismatched raw focus cannot send
-a key. This does not activate the Win32 window or repair a missing key. Key
+a key. If readiness fails, a separate optional fixed-size status word per
+phase identifies the last marker: PeekMessage, TranslateMessage, DispatchMessage,
+a window callback, default processing, a paint operation, or the receiver's
+own I/O/wait. PeekMessage can invoke a sent-message callback before returning;
+the marker restores the enclosing operation after a nested callback returns.
+Returning to the same label changes the operation serial; saturation is
+reported separately. An unchanged marker identifies the last observed boundary,
+not a cause inside Wine. Only stable enum labels are printed. Missing, unstable
+or non-owned telemetry reports diagnostic_unavailable. The status words never
+satisfy, extend or replace the readiness gate, and no message details, request
+bytes, nonces, paths or identifiers are included in the diagnostic.
+When no readiness reply arrives and the same pre-gate `PeekMessage` marker
+remains, the observer may report `peek_wait=pipe_read|socket_read|poll|futex|unavailable`.
+This is a bounded Linux wait-class observation for the exact owned fixture
+leader, not a Wine stack trace, a peer identity, or extra acceptance evidence.
+
+This does not activate the Win32 window or repair a missing key. Key
 receipt and captured pixels remain independently checked. This witness is for
 the authored fixture only, not unknown controls in the original game.
 
@@ -48,6 +64,22 @@ parity. It is deliberately independent of any protected original-game workflow.
 
 The CI entry point is `bash tools/hosted_synthetic/run.sh /path/to/pinned/godot`.
 It assumes a disposable Ubuntu runner with the workflow's installed packages.
+The default CLI and push jobs start the normal fixture first. PR jobs instead
+start the omission fixture first at both depths, so the usual CI check exercises
+the crossover without adding a job. To choose an order for an exact revision
+once the dispatch input is present on the default branch, set
+`win32_role_order` on a manual run (or pass `normal-first` or `omit-first`
+as the script's second argument). Each depth still runs both roles on the same
+display and prefix, each with its own process group, nonce, and exact
+checkpoint expectations. The omission flag changes only the phase-three
+swatches, not the first readiness checkpoint. Compare the recorded depth,
+role order and failing checkpoint with a
+normal-first observation. A failure that moves with the second launch suggests
+an ordering or host effect; one that stays with a role suggests more work
+is needed to distinguish role behavior from host variation. Neither a single
+reversal nor a passing result identifies a cause, and a blocked observation
+remains a failure. This is not an automatic retry and changes no budgets.
+
 The script gives each display a bounded 240-second watchdog with a 50-second
 forced-stop margin. Each fixture has a fresh session and process group. The
 Linux subreaper holds its unreaped leader as the group identity until descent

@@ -1,4 +1,4 @@
-"""Offline assertions for public witnesses; no X server or process launches."""
+"""Offline assertions for public witnesses; no Wine or X server launches."""
 import contextlib
 import io
 import os
@@ -105,6 +105,109 @@ class ShutdownTests(unittest.TestCase):
                 obs.main("/synthetic/output", 24, "godot", "probe", "fixture")
             write.assert_not_called()
             self.assertEqual([c.args for c in alarm.call_args_list], [(86,), (0,)])
+
+
+class Win32RoleOrderTests(unittest.TestCase):
+    def test_crossover_keeps_both_oracles_roles_and_canonical_results(self):
+        run = Path("synthetic")
+        for order, roles in (("normal-first", ["win32", "win32-omit"]),
+                             ("omit-first", ["win32-omit", "win32"])):
+            for depth in (16, 24):
+                with self.subTest(order=order, depth=depth), \
+                        patch.object(obs, "enable_subreaper") as subreaper, \
+                        patch.object(obs, "collect", side_effect=lambda *args: args[3]) as collect, \
+                        contextlib.redirect_stdout(io.StringIO()) as log:
+                    lines = obs.sample(depth, "godot", "probe", "fixture", run, order)
+                self.assertEqual([c.args[-1] for c in collect.call_args_list],
+                                 roles + (["godot"] if depth == 24 else []))
+                for c in collect.call_args_list[:2]:
+                    role = c.args[-1]
+                    omitted = role == "win32-omit"
+                    self.assertEqual(c.args,
+                                     (["wine", "fixture", "omit-reveal"] if omitted else ["wine", "fixture"],
+                                      "Urgal Synthetic Win32", "probe",
+                                      obs.OMITTED if omitted else obs.EXPECTED, 8, run, depth, role))
+                if depth == 24:
+                    self.assertEqual(collect.call_args.args[1:],
+                                     (obs.GODOT_X11_TITLE, "probe", obs.EXPECTED, 2, run, depth, "godot"))
+                self.assertEqual(lines[:3], [f"depth={depth}", f"win32={obs.EXPECTED}",
+                                             f"win32_omit={obs.OMITTED}"])
+                self.assertEqual(lines[3:], [f"godot={obs.EXPECTED}"] if depth == 24 else [])
+                self.assertEqual(log.getvalue(), f"depth{depth}: Win32 role order {' then '.join(roles)}\n")
+                subreaper.assert_called_once_with()
+
+    def test_order_cannot_admit_an_omission_that_paints_the_wipe(self):
+        for order in obs.WIN32_ROLE_ORDERS:
+            with self.subTest(order=order), \
+                    patch.object(obs, "enable_subreaper"), \
+                    patch.object(obs, "collect", return_value=obs.EXPECTED) as collect, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(RuntimeError, "did not independently isolate"):
+                    obs.sample(24, "godot", "probe", "fixture", Path("synthetic"), order)
+            self.assertEqual(collect.call_count, 2)  # Godot cannot legitimize the failed native oracle.
+
+    def test_bad_order_cannot_start_a_display_fixture_or_supervisor(self):
+        with patch.object(obs, "isolated_display") as display, \
+                patch.object(obs, "enable_subreaper") as subreaper, \
+                patch.object(obs, "collect") as collect:
+            with self.assertRaisesRegex(ValueError, "unsupported synthetic Win32 role order"):
+                obs.main("/synthetic/out", 24, "godot", "probe", "fixture", "")
+            with self.assertRaisesRegex(ValueError, "unsupported synthetic Win32 role order"):
+                obs.sample(24, "godot", "probe", "fixture", Path("synthetic"), "--unsafe")
+            display.assert_not_called()
+            subreaper.assert_not_called()
+            collect.assert_not_called()
+
+    def test_either_role_failure_reaps_actual_owned_child_and_cannot_publish(self):
+        real_popen = subprocess.Popen
+        for order, first in (("normal-first", "win32"), ("omit-first", "win32-omit")):
+            for failed_role in (1, 2):
+                with self.subTest(order=order, failing=failed_role), tempfile.TemporaryDirectory() as run:
+                    events, children = [], []
+                    result = Path(run) / "result"
+                    missing = RuntimeError("no readiness")
+                    wanted = [first] if failed_role == 1 else list(obs.WIN32_ROLE_ORDERS[order])
+
+                    @contextlib.contextmanager
+                    def display(*args):
+                        events.append("enter")
+                        try:
+                            yield
+                        finally:
+                            events.append("cleaned")
+                            self.assertTrue(all(p.returncode is not None for p in children))
+
+                    def launch(args, **kwargs):
+                        self.assertTrue(kwargs["start_new_session"])
+                        child = real_popen([sys.executable, "-c", "import time; time.sleep(60)"], **kwargs)
+                        children.append(child)
+                        return child
+
+                    actual_collect = obs.collect
+                    roles = []
+
+                    def collect(*args):
+                        roles.append(args[-1])
+                        if len(roles) == failed_role:
+                            return actual_collect(*args)
+                        return args[3]
+
+                    with patch.object(obs, "isolated_display", display), \
+                            patch.object(obs, "collect", side_effect=collect), \
+                            patch.object(obs.subprocess, "Popen", side_effect=launch), \
+                            patch.object(obs, "window", side_effect=missing), \
+                            patch.object(obs.signal, "signal"), patch.object(obs.signal, "alarm") as alarm, \
+                            contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        with self.assertRaises(RuntimeError) as raised:
+                            obs.main(result, 24, "godot", "probe", "fixture", order)
+                    self.assertIs(raised.exception, missing)
+                    self.assertEqual(roles, wanted)  # Neither retry nor Godot runs following a block.
+                    self.assertEqual(len(children), 1)
+                    with self.assertRaises(ChildProcessError):
+                        os.waitid(os.P_PID, children[0].pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                    self.assertEqual(events, ["enter", "cleaned"])
+                    self.assertFalse(result.exists())
+                    self.assertEqual([c.args for c in alarm.call_args_list], [(86,), (0,)])
 
 
 class GroupShutdownTests(unittest.TestCase):
@@ -357,6 +460,78 @@ class Win32ReceiverGateTests(unittest.TestCase):
         want = (gate.nonces[stage] if nonce is None else nonce).decode("ascii")
         os.write(gate.ack.fd, f"{generation}:{stage}:{want}:{mask}\n".encode())
 
+    def test_host_wait_classes_bind_to_same_unreaped_owned_main_thread(self):
+        proc = Mock(pid=42)
+        for values, expected in (
+            ([b"pipe_read\n"] * 2, "pipe_read"),
+            ([b"anon_pipe_read"] * 2, "pipe_read"),
+            ([b"unix_stream_read_generic"] * 2, "socket_read"),
+            ([b"poll_schedule_timeout.constprop.0"] * 2, "poll"),
+            ([b"do_sys_poll"] * 2, "poll"),
+            ([b"futex_wait_queue"] * 2, "futex"),
+            ([b"0"] * 2, "unavailable"),
+            ([b"opaque_host_data"] * 2, "unavailable"),
+            ([b"pipe_read", b"futex_wait_queue"], "unavailable"),
+            ([b"pipe_read" + b" " * 56] * 2, "unavailable"),
+            ([PermissionError()], "unavailable"),
+        ):
+            with self.subTest(expected=expected), \
+                    patch.object(obs, "owned_anchor", return_value=True), \
+                    patch.object(obs.os, "open", return_value=7) as opened, \
+                    patch.object(obs.os, "read", side_effect=values), \
+                    patch.object(obs.os, "close") as closed:
+                self.assertEqual(obs.blocked_main_thread(proc, 42), expected)
+                self.assertEqual(opened.call_args.args[0], "/proc/42/wchan")
+                self.assertEqual(closed.call_count, opened.call_count)
+        with patch.object(obs.os, "open") as opened, \
+                patch.object(obs, "owned_anchor", return_value=False):
+            self.assertEqual(obs.blocked_main_thread(proc, 43), "unavailable")
+            self.assertEqual(obs.blocked_main_thread(proc, 42), "unavailable")
+            opened.assert_not_called()
+        with patch.object(obs, "owned_anchor", side_effect=[True, False]), \
+                patch.object(obs.os, "open", return_value=7), \
+                patch.object(obs.os, "read", return_value=b"pipe_read"), \
+                patch.object(obs.os, "close"):
+            self.assertEqual(obs.blocked_main_thread(proc, 42), "unavailable")
+
+    def test_host_sample_only_on_stalled_peek_without_reply(self):
+        for row, reply, sampled in (((1, 1, 0), None, True), ((1, 3, 0), None, False),
+                                     ((1, 1, 1), None, False), ((1, 1, 0), 14, False),
+                                     ((1, 1, 0), 15, False)):
+            with self.subTest(row=row, reply=reply), tempfile.TemporaryDirectory() as run, \
+                    obs.win32_gate(run, "win32-omit") as gate:
+                tick = 0
+                proc = Mock(pid=42)
+                self.write_diag(gate, *row)
+
+                def step(delay):
+                    nonlocal tick
+                    if not tick and reply is not None:
+                        self.write_ack(gate, 1, 0, reply)
+                    tick += delay
+
+                with patch.object(obs, "leader_running", return_value=True), \
+                        patch.object(obs.time, "monotonic", side_effect=lambda: tick), \
+                        patch.object(obs.time, "sleep", side_effect=step), \
+                        patch.object(obs, "blocked_main_thread", return_value="pipe_read") as probe:
+                    if reply == 15:
+                        self.assertEqual(gate.ready(proc, 0, seconds=.06, owner=42)[0], (1, 0, 15))
+                    else:
+                        with self.assertRaises(obs.Win32ReadinessError) as caught:
+                            gate.ready(proc, 0, seconds=.06, owner=42)
+                        self.assertEqual("peek_wait=pipe_read" in str(caught.exception), sampled)
+                    if sampled:
+                        probe.assert_called_once_with(proc, 42)
+                    else:
+                        probe.assert_not_called()
+
+    def test_proc_wait_is_not_attributed_after_phase_progress(self):
+        with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32") as gate, \
+                patch.object(gate, "diagnostic_snapshot", side_effect=[(1, 1, 0), (2, 2, 1)]), \
+                patch.object(obs, "blocked_main_thread", return_value="pipe_read"):
+            observed = gate.failure_diagnostic(0, (1, 1, 0), (Mock(), 42))
+            self.assertNotIn("peek_wait", observed)
+
     def test_own_fresh_challenge_requires_paint_and_all_three_native_ownership_bits(self):
         with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32") as gate:
             tick = 0.0
@@ -400,6 +575,125 @@ class Win32ReceiverGateTests(unittest.TestCase):
                         patch.object(obs.time, "sleep", side_effect=step):
                     with self.assertRaisesRegex(RuntimeError, reason):
                         gate.ready(Mock(), 0, seconds=.06)
+
+    @staticmethod
+    def write_diag(gate, serial, ui, io, stage=0):
+        value = (serial << 8) | (ui << 4) | io
+        os.pwrite(gate.diagnostic.fd, value.to_bytes(4, "little"), stage * 4)
+
+    def test_telemetry_classifies_stalled_and_progressing_no_reply_without_authorizing_f8(self):
+        for role in obs.WIN32_GATE_ROLES:
+            for update in (None, (2, 2, 4), (2, 3, 11)):
+                with self.subTest(role=role, update=update), tempfile.TemporaryDirectory() as run, \
+                        obs.win32_gate(run, role) as gate:
+                    tick = 0.0
+                    self.write_diag(gate, 1, 3, 5)
+                    self.write_diag(gate, 999, 2, 11, stage=1)  # Never use another phase.
+
+                    def step(delay):
+                        nonlocal tick
+                        tick += delay
+                        if update is not None:
+                            self.write_diag(gate, *update)
+
+                    with patch.object(obs, "leader_running", return_value=True), \
+                            patch.object(obs.time, "monotonic", side_effect=lambda: tick), \
+                            patch.object(obs.time, "sleep", side_effect=step):
+                        with self.assertRaises(obs.Win32ReadinessError) as caught:
+                            gate.ready(Mock(), 0, seconds=.06)
+                    error = caught.exception
+                    self.assertEqual(error.reason, "no_reply_deadline")
+                    expected = ("ui=wait gate=empty since_arm=unchanged" if update is None else
+                                "ui=gate gate=read_failed since_arm=changed" if update[2] == 4 else
+                                "ui=wait gate=acked since_arm=changed")
+                    self.assertIn(expected, str(error))
+                    self.assertNotIn(str(gate.diagnostic.path), str(error))
+                    self.assertNotIn(gate.nonces[0].decode(), str(error))
+                    self.assertEqual(gate.responses(), [])
+
+    def test_telemetry_distinguishes_operations_without_guessing_blocked_api(self):
+        expected = (
+            (1, "peek"), (5, "translate"), (6, "dispatch"), (7, "callback"),
+            (8, "default_proc"), (9, "paint_begin"), (10, "paint_draw"),
+            (11, "paint_end"), (12, "startup"),
+        )
+        with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32-omit") as gate:
+            for ui, label in expected:
+                self.write_diag(gate, 10, ui, 0)
+                self.assertEqual(gate.failure_diagnostic(0, (10, ui, 0)),
+                                 f"ui={label} gate=not_tried since_arm=unchanged")
+                # The same API/IO label was revisited: not a stable stall.
+                self.write_diag(gate, 11, ui, 0)
+                self.assertEqual(gate.failure_diagnostic(0, (10, ui, 0)),
+                                 f"ui={label} gate=not_tried since_arm=changed")
+            limit = (1 << 24) - 1
+            self.write_diag(gate, limit, 1, 0)
+            self.assertEqual(gate.failure_diagnostic(0, (limit, 1, 0)),
+                             "ui=peek gate=not_tried since_arm=serial_saturated")
+            self.assertEqual(gate.responses(), [])
+
+    def test_telemetry_separates_leader_exit_from_expired_focus_flags(self):
+        with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32") as gate:
+            self.write_diag(gate, 5, 2, 14)
+            with patch.object(obs, "leader_running", return_value=False):
+                with self.assertRaises(obs.Win32ReadinessError) as caught:
+                    gate.ready(Mock(), 0)
+            self.assertEqual(caught.exception.reason, "no_reply_leader_exited")
+            self.assertIn("gate=ack_failed", str(caught.exception))
+
+        with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32-omit") as gate:
+            tick = 0.0
+
+            def step(delay):
+                nonlocal tick
+                if tick == 0.0:
+                    self.write_ack(gate, 1, 0, 13)
+                tick += delay
+
+            with patch.object(obs, "leader_running", return_value=True), \
+                    patch.object(obs.time, "monotonic", side_effect=lambda: tick), \
+                    patch.object(obs.time, "sleep", side_effect=step):
+                with self.assertRaises(obs.Win32ReadinessError) as caught:
+                    gate.ready(Mock(), 0, seconds=.06)
+            self.assertEqual(caught.exception.reason, "flags_not_ready_deadline")
+            self.assertIn("focus=0", str(caught.exception))
+
+    def test_telemetry_rejects_missing_torn_replaced_and_out_of_bounds_words(self):
+        with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32") as gate:
+            self.assertIsNone(gate.diagnostic_snapshot(0))
+            self.assertIsNone(gate.diagnostic_snapshot(4))
+            for diag in ((0, 3, 5), (1, 0, 5), (1, 13, 5), (1, 2, 15)):
+                self.write_diag(gate, *diag)
+                self.assertIsNone(gate.diagnostic_snapshot(0))
+            self.write_diag(gate, 9, 3, 6)
+            self.assertEqual(gate.diagnostic_snapshot(0), (9, 3, 6))
+            self.assertEqual(gate.failure_diagnostic(0, (10, 3, 6)), "diagnostic_unavailable")
+            with patch.object(obs.os, "pread", side_effect=[b"\x36\x09\x00\x00", b"\x36\x0a\x00\x00"]):
+                self.assertIsNone(gate.diagnostic_snapshot(0))
+            os.ftruncate(gate.diagnostic.fd, 15)
+            self.assertIsNone(gate.diagnostic_snapshot(0))
+            gate.diagnostic.path.unlink()
+            gate.diagnostic.path.write_bytes(b"\0" * 16)
+            self.assertIsNone(gate.diagnostic_snapshot(0))
+
+    def test_missing_telemetry_does_not_change_positive_or_omission_gate(self):
+        for role in obs.WIN32_GATE_ROLES:
+            with self.subTest(role=role), tempfile.TemporaryDirectory() as run, \
+                    obs.win32_gate(run, role) as gate:
+                gate.diagnostic.path.unlink()
+                tick = 0.0
+
+                def step(delay):
+                    nonlocal tick
+                    self.write_ack(gate, 1, 0, 15)
+                    tick += delay
+
+                with patch.object(obs, "leader_running", return_value=True), \
+                        patch.object(obs.time, "monotonic", side_effect=lambda: tick), \
+                        patch.object(obs.time, "sleep", side_effect=step):
+                    witness = gate.ready(Mock(), 0)
+                    self.assertEqual(witness[0], (1, 0, 15))
+                    gate.confirm(witness)
 
     def test_wrong_nonce_stage_or_duplicate_generation_is_never_a_gate(self):
         variants = (

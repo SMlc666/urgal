@@ -39,6 +39,8 @@ var _window_weather: HyRainEffect
 var _window_weather_asset := -1
 var _window_weather_source: Image
 var _window_weather_mask: Image
+var _window_weather_unmasked := false
+var _window_weather_unmasked_ink := false
 var _window_weather_fraction := 0.0
 
 # Live stage transition state, resolved by the title profile.
@@ -105,6 +107,12 @@ func load_surface(virtual_path: String) -> UrgalSurface:
 		return null
 	var surf := UrgalSurface.from_bytes(raw)
 	if surf != null and surf.is_valid():
+		# Keep proof from the successfully decoded input, not its eventual
+		# RGBA8 pixels. An opaque PNG can still allocate a native cover.
+		if virtual_path.begins_with("EvBG/srbg"):
+			var format := UrgalMediaDecoder.detect_format(raw)
+			if format == "bmp" or format == "jpg":
+				surf.set_meta(&"hy_has_no_weather_cover", true)
 		_surface_cache[virtual_path] = surf
 	return surf
 
@@ -461,14 +469,16 @@ func _draw_stage_rule(mask: UrgalSurface) -> void:
 
 
 func snapshot_stage_for_effect(prev_state: Dictionary, effect: HyStageTransition,
-		retain_masked_weather := false) -> void:
+		retain_type5_weather := false) -> void:
 	if _prev_stage_surface == null:
 		_prev_stage_surface = UrgalSurface.new(WIDTH, HEIGHT, Color(0, 0, 0, 1))
 	_retained_weather = null
-	if retain_masked_weather and effect.paint == HyStageTransition.Paint.RULE and effect.kernel == 14 \
-			and _window_weather_mask != null and _window_weather_mask.get_size() == Vector2i(WIDTH, HEIGHT) \
+	var valid_mask := _window_weather_mask != null and _window_weather_mask.get_size() == Vector2i(WIDTH, HEIGHT)
+	if retain_type5_weather and effect.paint == HyStageTransition.Paint.RULE and effect.kernel == 14 \
+			and (valid_mask or _window_weather_unmasked) \
 			and not prev_state.get("perspective_rain", false) and not prev_state.get("rain_active", false):
-		_retained_weather = RetainedWeather.new(_window_weather, _window_weather_mask, int(prev_state.get("rain_level", 0)))
+		_retained_weather = RetainedWeather.new(_window_weather, _window_weather_mask,
+			int(prev_state.get("rain_level", 0)), _window_weather_unmasked_ink)
 	_render_stage_to(_prev_stage_surface, prev_state, false, _retained_weather)
 	if _retained_weather != null and _retained_weather.base == null:
 		_retained_weather = null
@@ -565,31 +575,27 @@ func set_window_weather_stage(variant: Dictionary) -> void:
 	_bind_window_weather_source(null)
 
 
-func _bind_window_weather_source(source: Image) -> void:
-	if _window_weather_source == source:
+func _bind_window_weather_source(source: Image, unmasked := false) -> void:
+	if _window_weather_source == source and _window_weather_unmasked == unmasked:
 		return
 	_window_weather_source = source
 	_window_weather_mask = null
+	_window_weather_unmasked = unmasked
+	_window_weather_unmasked_ink = false
 	if _retained_weather == null:
 		_window_weather_fraction = 0.0
 	if source == null:
 		return
-	# Loaded images are immutable. Resolve eligibility once per source,
-	# including masks whose bytes are nonzero but add zero in Type 5.
-	var bounds := source.get_used_rect().intersection(Rect2i(0, 0, WIDTH, HEIGHT))
-	if not bounds.has_area():
-		return
-	var bytes := source.get_data()
-	var stride := source.get_width() * 4
-	for y in range(bounds.position.y, bounds.end.y):
-		var row := y * stride
-		for x in range(bounds.position.x, bounds.end.x):
-			if bytes[row + x * 4 + 3] >= 8:
-				_window_weather_mask = source
+	if unmasked:
+		# On an entirely saturated canvas, the authored effect exists but
+		# cannot change a pixel. Don't submit invisible weather-only frames.
+		for pixel in source.get_data().to_int32_array():
+			if (pixel & 0xffffff) != 0xffffff:
+				_window_weather_unmasked_ink = true
 				break
-		if _window_weather_mask != null:
-			break
-	if _window_weather_mask != null:
+	else:
+		_window_weather_mask = _window_mask_with_ink(source)
+	if unmasked or _window_weather_mask != null:
 		# 429F2D and 42A721 avoid reseeding while selector and art agree.
 		if _window_weather == null:
 			_window_weather = HyRainEffect.new(0, true)
@@ -597,10 +603,26 @@ func _bind_window_weather_source(source: Image) -> void:
 			_window_weather.reset()
 
 
+static func _window_mask_with_ink(source: Image) -> Image:
+	# Masks with A<8 everywhere cannot add a single RGB byte in Type 5.
+	var bounds := source.get_used_rect().intersection(Rect2i(0, 0, WIDTH, HEIGHT))
+	if not bounds.has_area():
+		return null
+	var bytes := source.get_data()
+	var stride := source.get_width() * 4
+	for y in range(bounds.position.y, bounds.end.y):
+		var row := y * stride
+		for x in range(bounds.position.x, bounds.end.x):
+			if bytes[row + x * 4 + 3] >= 8:
+				return source
+	return null
+
+
 func advance_window_weather(delta: float, simple: bool) -> bool:
 	# 42CA28 updates bank 0, then enabled bank 1 only while retained.
 	# Simple mode does not advance either field.
-	if simple or (_window_weather_mask == null and _retained_weather == null):
+	var bank0 := _window_weather_mask != null or _window_weather_unmasked
+	if simple or (not bank0 and _retained_weather == null):
 		return false
 	_window_weather_fraction += maxf(0.0, delta) * 30.0
 	var ticks := floori(_window_weather_fraction + 0.000001)
@@ -608,7 +630,8 @@ func advance_window_weather(delta: float, simple: bool) -> bool:
 	if ticks <= 0:
 		return false
 	# 42C5C2 regenerates once for a delivered delta >= the remaining ticks.
-	var changed := _window_weather_mask != null and _window_weather.advance_ticks(ticks)
+	var changed := bank0 and _window_weather.advance_ticks(ticks) \
+		and (_window_weather_mask != null or _window_weather_unmasked_ink)
 	if _retained_weather != null and _retained_weather.advance(_prev_stage_surface, ticks):
 		changed = true
 	return changed
@@ -641,16 +664,32 @@ func _render_stage_to(target: UrgalSurface, state: Dictionary, bind_weather: boo
 	# Only the actual running stage can change scheduler eligibility.
 	# Snapshots render the retained phase without invalidating it.
 	var weather_source: Image
+	var unmasked := false
 	if stage_bg != null and bool(state.get("masked_window_rain", false)) \
-			and int(state.get("stage_asset", -1)) == _window_weather_asset \
-			and _stage_base_source != _stage_base_color:
-		weather_source = _stage_base_source
+			and int(state.get("stage_asset", -1)) == _window_weather_asset:
+		if stage_bg.has_meta(&"hy_has_no_weather_cover"):
+			# 42A59B drops Type5 for packed quotient 1 if cover did not
+			# load. 429F2D checks unchanged art/type FIRST, so a running
+			# Type5 on that same art remains bound across 0→1.
+			var same_field := _window_weather_unmasked and _window_weather_source == stage_bg.image
+			if stage_bg.image.get_size() == Vector2i(WIDTH, HEIGHT) and (bg_id < 1000 or same_field):
+				weather_source = stage_bg.image
+				unmasked = true
+		elif _stage_base_source != _stage_base_color:
+			weather_source = _stage_base_source
 	if bind_weather:
-		_bind_window_weather_source(weather_source)
-	if weather_source != null and weather_source == _window_weather_mask:
-		_window_weather.render_masked_window(target, weather_source, int(state.get("rain_level", 0)))
-		if record_weather != null:
-			record_weather.base = _stage_base_color
+		_bind_window_weather_source(weather_source, unmasked)
+	if weather_source != null and weather_source == _window_weather_source:
+		var tier := int(state.get("rain_level", 0))
+		if unmasked:
+			if _window_weather_unmasked_ink:
+				_window_weather.render_unmasked_window(target, tier)
+			if record_weather != null:
+				record_weather.base = _stage_base_color
+		elif weather_source == _window_weather_mask:
+			_window_weather.render_masked_window(target, weather_source, tier)
+			if record_weather != null:
+				record_weather.base = _stage_base_color
 
 	# Background Rain Layer (exact script_engine.c FUN_0042d9d8 case 1: behind characters; skipped in Simple effect_mode=1)
 	var perspective := bool(state.get("perspective_rain", false))
@@ -678,6 +717,11 @@ func _render_stage_to(target: UrgalSurface, state: Dictionary, bind_weather: boo
 			# Panel creation replaces the DFM design offset using the loaded strip.
 			target.blit_alpha(bottom, Rect2i(), Vector2i(0, HEIGHT - bottom.get_height()))
 
+	# Motion banks are live-stage only; a full-stage snapshot must not
+	# capture actors from an unrelated in-progress actor draw.
+	if bind_weather and stage_actors.motion_active():
+		stage_actors.paint_motion(target, _resolve_char_surface, HEIGHT)
+		return
 	# 3-Slot Character Layer (Right, Left, Center matching TStageUnit paint order)
 	var chars: Array = state.get("chars", [-1, -1, -1])
 	if chars.size() == 3:
@@ -686,16 +730,8 @@ func _render_stage_to(target: UrgalSurface, state: Dictionary, bind_weather: boo
 			if cid >= 0:
 				var csurf := _resolve_char_surface(cid)
 				if csurf != null:
-					# 42AA74..42AAB0: slot center minus half the positive
-					# actor width, not half the remaining width. Preserve
-					# the signed origin so the blit clips, rather than
-					# sliding wide side poses and their atlas patches inward.
-					var actor_width: int = csurf.get_width()
-					var dx: int = 160 * (slot_idx + 1) - (actor_width >> 1)
-					# 42AA99..42AAC1 / 42C093..42C0A6 center Y with
-					# signed truncation toward zero, including oversized art.
-					var dy := int((HEIGHT - csurf.get_height()) / 2.0)
-					var origin := Vector2i(dx, dy)
+					var origin := StageActors.origin_for(slot_idx,
+						Vector2i(csurf.get_width(), csurf.get_height()), HEIGHT)
 					target.blit_alpha(csurf, Rect2i(0, 0, csurf.get_width(), csurf.get_height()), origin)
 					stage_actors.paint(target, slot_idx, cid, origin)
 
@@ -793,6 +829,26 @@ func advance_wait(novel: bool, delta: float) -> bool:
 
 func wait_tick(novel: bool) -> int:
 	return _subwin.wait_tick(novel) if _subwin != null else 0
+
+
+func menu_backdrop_matches(before: Dictionary, after: Dictionary) -> bool:
+	if before == after:
+		return true
+	# The NovelWait clock can advance without changing its displayed
+	# tile. Reuse only a stable visible Novel click wait, and only when
+	# every other part of the last neutral AVG presentation is exact.
+	if _subwin == null or before.size() != after.size() or not after.get("novel_mode", false) \
+			or not after.get("mes_visible", false) or not after.get("waiting_click", false) \
+			or after.get("novel_panel_busy", false) or int(after.get("manual_mes_cut", -1)) >= 0:
+		return false
+	var old_tick: Variant = before.get("wait_tick")
+	var new_tick: Variant = after.get("wait_tick")
+	if not (old_tick is int and new_tick is int) or not _subwin.same_novel_wait_interval(old_tick, new_tick):
+		return false
+	for key in before:
+		if key != "wait_tick" and (not after.has(key) or before[key] != after[key]):
+			return false
+	return true
 
 
 func reset_calendar() -> void:

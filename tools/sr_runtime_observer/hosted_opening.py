@@ -47,14 +47,18 @@ class FetchExit(IntEnum):
 
 FETCH_CODE = f"""
 import os,sys,gdown
+from urllib.parse import urlencode
 from gdown.exceptions import FileURLRetrievalError
 from requests import exceptions as net
 
 file_id = os.environ.pop("PRIVATE_DRIVE_FILE_ID")
+# Request the download view of the same approved Drive object from the
+# start. Do not switch routes after a refusal or transfer permissions.
+url = "https://drive.google.com/uc?" + urlencode((("export", "download"), ("id", file_id)))
 try:
     with os.fdopen(int(sys.argv[1]), "wb", closefd=False) as out:
         try:
-            result = gdown.download(id=file_id, output=out, quiet=True, use_cookies=False)
+            result = gdown.download(url=url, output=out, quiet=True, use_cookies=False)
             if result is not out:
                 sys.exit(1)
         except FileURLRetrievalError:
