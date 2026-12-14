@@ -127,6 +127,7 @@ func _run() -> void:
 		"invalidly sized atlases fail closed and replacement actors do not inherit old cells")
 	_ownership(player)
 	_transition(player)
+	_clear_recenter(player)
 	player.free()
 	_private_art()
 	print("AVG actors: %d failures" % failures)
@@ -239,13 +240,17 @@ func _private_art() -> void:
 
 
 func _set_pose(player: KogadoHyMainPlayer, id: int, slot: int, selector: int) -> void:
-	var vm := player.engine.vm
+	_actor_opcode(player.engine.vm, 0x65, [id, slot, selector])
+
+
+func _actor_opcode(vm: SR01ScriptVM, opcode: int, operands: Array[int]) -> void:
 	vm.waiting_click = false
 	vm.waiting_stage = false
-	vm.code = PackedByteArray([0x65, 0])
-	vm.stack.assign([id, slot, selector])
+	vm.code = PackedByteArray([opcode, 0])
+	vm.stack.assign(operands)
 	vm.pc = 0
-	check(vm.step() and vm.pc == 2 and vm.stack.is_empty(), "authored 0x65 consumes exactly 3 operands")
+	check(vm.step() and vm.pc == 2 and vm.stack.is_empty(),
+		"authored 0x%02X consumes exactly %d operands" % [opcode, operands.size()])
 
 
 func _ownership(player: KogadoHyMainPlayer) -> void:
@@ -328,6 +333,96 @@ func _ownership(player: KogadoHyMainPlayer) -> void:
 		and _phase(sr.stage_actors._slots[2]) == [1012, 2, 4, 2],
 		"replace only the targeted center; unrelated duplicate's states remain")
 	sr.set_transition_progress(1.0)
+
+
+func _clear_recenter(player: KogadoHyMainPlayer) -> void:
+	var sr := player.surface_renderer
+	var vm := player.engine.vm
+	for cleared in [0, 2]:
+		var survivor_slot: int = 2 - cleared
+		for selector in [0, 1, 2]:
+			vm.reset_execution()
+			sr.stage_actors.reset()
+			_set_pose(player, 315, cleared, 0)
+			_set_pose(player, AID, survivor_slot, 0)
+			var donor = sr.stage_actors._slots[survivor_slot]
+			_prime(donor)
+			_actor_opcode(vm, 0x66, [cleared, selector])
+			check(vm.active_chars == [-1, AID, -1] and vm.pending_chars == vm.active_chars
+				and vm._char_shift_mode == 0,
+				"0x66 recenters the survivor after clear %d / selector %d" % [cleared, selector])
+			var center = sr.stage_actors._slots[1]
+			check(center.actor_id == AID and sr.stage_actors._slots[0].actor_id == -1
+				and sr.stage_actors._slots[2].actor_id == -1,
+				"renderer binds only the centered survivor")
+			if selector == 2:
+				check(center == donor and _phase(center) == [1012, 2, 4, 2],
+					"selector 2 moves both donor layer phases when clearing slot %d" % cleared)
+			else:
+				check(center != donor and _phase(center) == [0, 0, 0, 0],
+					"full selector %d must not transfer a donor record across slots" % selector)
+			sr.set_transition_progress(1.0)
+
+		# Adding a second actor would move the centered pose. Clearing what
+		# was just added before commit must cancel the move (both directions).
+		vm.reset_execution()
+		sr.stage_actors.reset()
+		_set_pose(player, AID, 1, 0)
+		var original = sr.stage_actors._slots[1]
+		_prime(original)
+		_actor_opcode(vm, 0x5f, [315, cleared])
+		var flanks := [315, -1, AID] if cleared == 0 else [AID, -1, 315]
+		check(vm.pending_chars == flanks and vm._char_shift_mode == (2 if cleared == 0 else 1),
+			"pending 0x5F moves the center toward the trailing side")
+		_actor_opcode(vm, 0x60, [cleared])
+		check(vm.active_chars == [-1, AID, -1] and vm.pending_chars == vm.active_chars
+			and vm._char_shift_mode == 0 and sr.stage_actors._slots[1] == original,
+			"add-then-clear reverses the pending move without a render commit")
+		_set_pose(player, -7, cleared, 2)
+		check(vm.active_chars == [-1, AID, -1] and sr.stage_actors._slots[1] == original
+			and _phase(original) == [1012, 2, 4, 2],
+			"negative 0x65 operand clears canonically without restarting an unmoved pose")
+		sr.set_transition_progress(1.0)
+
+	# A deferred clear must change the pending bank only. The next ordinary
+	# clear erases its stale move intent even when the requested slot is empty.
+	vm.reset_execution()
+	sr.stage_actors.reset()
+	_set_pose(player, AID, 2, 0)
+	_actor_opcode(vm, 0x60, [0])
+	check(vm.pending_chars == [-1, -1, AID] and vm._char_shift_mode == 0,
+		"clearing an empty flank cannot recenter a lone actor")
+	_set_pose(player, 315, 0, 0)
+	_actor_opcode(vm, 0x60, [0])
+	check(vm.pending_chars == [-1, AID, -1] and vm.active_chars == [315, -1, AID]
+		and vm._char_shift_mode == 1 and sr.stage_actors._slots[1].actor_id == -1,
+		"0x60 alone stages the recenter, leaving the published actor bank untouched")
+	_actor_opcode(vm, 0x60, [3])
+	check(vm.pending_chars == [-1, AID, -1] and vm._char_shift_mode == 1,
+		"invalid pending slot cannot cancel the move")
+	_actor_opcode(vm, 0x60, [2])
+	check(vm.pending_chars == [-1, AID, -1] and vm.active_chars == [315, -1, AID]
+		and vm._char_shift_mode == 0, "clear of an empty flank cancels a stale pending move")
+	_set_pose(player, -2, 1, 2)
+	check(vm.active_chars == [-1, -1, -1], "negative 0x65 can clear the remaining center")
+
+	# Negative 0x65 clears with the same recenter branch, but must not
+	# overwrite an occupied center or move the only occupied flank.
+	for center_id in [-1, AID]:
+		vm.reset_execution()
+		sr.stage_actors.reset()
+		_set_pose(player, 315, 0, 0)
+		_set_pose(player, 315, 2, 0)
+		if center_id >= 0:
+			_set_pose(player, center_id, 1, 0)
+		_set_pose(player, -4, 2, 2)
+		var expected := [-1, 315, -1] if center_id < 0 else [315, center_id, -1]
+		check(vm.active_chars == expected, "negative 0x65 recenter requires an empty center")
+		if center_id >= 0:
+			_actor_opcode(vm, 0x60, [2])
+			check(vm.pending_chars == expected and vm._char_shift_mode == 0,
+				"clearing an already empty flank must not move the opposite side")
+		sr.set_transition_progress(1.0)
 
 
 func _renderer_fixture_315(player: KogadoHyMainPlayer) -> void:

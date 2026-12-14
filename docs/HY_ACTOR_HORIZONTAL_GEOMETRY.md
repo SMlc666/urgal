@@ -24,3 +24,31 @@ unchanged even-width pose. Neither the renderer nor the test advances a
 VM wait. Synthetic clipping is not an original RGB565 blend or live
 screenshot comparison. Native vertical centering and moving transition
 geometry are separate follow-ups and are deliberately not changed here.
+
+## Survivor recenter after a slot clear
+
+Static analysis of the same pinned SR.exe: opcode `0x60` (`42673C`)
+stages a clear without committing it. `0x66` (`426830`) stages the clear
+then commits; `0x65` (`4267F0`) uses the same setter and commit, including
+when its actor operand is negative.
+
+For a valid slot, the negative-ID branch of `4276D8` uses these rules.
+Left and right must both have nonnegative IDs and the center must be
+negative for either recenter branch to apply.
+
+| Cleared slot | Pending result (left, center, right) | Pending move mode |
+| --- | --- | --- |
+| Left, with both flanks occupied and center empty (`4277C3`) | `[-1, former right, -1]` | 0 becomes 1; 2 cancels to 0; otherwise unchanged |
+| Right, with both flanks occupied and center empty (`42782D`) | `[-1, former left, -1]` | 0 becomes 2; 1 cancels to 0; otherwise unchanged |
+| Other valid clear (`427895`) | Only the requested slot becomes `-1` | Reset to 0 |
+
+An invalid slot leaves the pending cells and move mode unchanged. In
+the immediate commit (`42792C`), selectors 0 and 1 take the full stage
+path (`4278A8`); other selectors take the actor-bank path (`42794F`).
+The actor-bank path publishes only the actor slots in the original and
+can move the matching survivor's whole animation record before
+consuming the pending mode. Bounded x86 emulation of just the setter
+agreed with the port on 15,000 generated states, including 7,500 negative
+IDs. The synthetic AVG test verifies the recenter, both eye and feather phase transfers at selector 2, and
+non-transfer on full-stage commits. It does not verify background/rain
+side effects, live native frames, or moving transition geometry.
