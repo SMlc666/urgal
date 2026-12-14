@@ -504,6 +504,27 @@ func submit_map_choice(tag: int) -> bool:
 	return true
 
 
+# The current output can be followed by one explicit click, authored
+# newlines and a literal voice request. Never evaluate a branch, inspect
+# variables, cross a timer, run an instruction or consume the source stack.
+func next_wait_voice() -> int:
+	if not revealing_text or pc < 0 or pc + 10 > code.size() or code.decode_u16(pc) != 0x49:
+		return 0
+	var limit := code.size()
+	if not functions.is_empty():
+		limit = -1
+		for fn in functions:
+			if fn.entry_pc <= pc and pc < fn.end_pc:
+				limit = mini(fn.end_pc, code.size())
+				break
+	var at := pc + 2
+	while at < pc + 34 and at + 2 <= limit and code.decode_u16(at) == 0x41:
+		at += 2
+	if at + 8 > limit or code.decode_u16(at) != 1 or code.decode_u16(at + 6) != 0x4b:
+		return 0
+	return maxi(0, code.decode_s32(at + 2))
+
+
 func resume_click() -> void:
 	# Headless VM callers may fast-forward the current paint barrier too.
 	if revealing_text:

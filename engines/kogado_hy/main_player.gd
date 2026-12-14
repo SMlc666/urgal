@@ -545,6 +545,7 @@ func _start_scene(scene_or_script: String, recovered_history: PackedStringArray,
 
 func _activate_scene(script_file: String, recovered_history := PackedStringArray(),
 		session_history := PackedStringArray()) -> bool:
+	audio_mgr.discard_prepared_voice()
 	audio_mgr.stop_title_bgm(true) # Programmatic Start bypasses the Title-entry supervisor.
 	engine.vm.native_history = recovered_history
 	engine.vm.session_history = session_history
@@ -1460,6 +1461,10 @@ func _on_vm_dialogue(_speaker: String, text: String) -> void:
 		# 436178: skip active at output starts an instant reveal, unlike late skip.
 		if _reveal_interval == 0 or text.begins_with("【") or (engine.vm.dispatch_override and _skip_requested()):
 			avg_visible_chars = float(engine.vm.message_buffer.length())
+		if engine.vm.novel_mode and not _skip_requested() and not engine.game_dir.is_empty():
+			var voice_id := engine.vm.next_wait_voice()
+			if voice_id > 0:
+				audio_mgr.prepare_voice(voice_id, engine.game_dir, engine.vm.script_id)
 	avg_dirty = true
 
 
@@ -1562,6 +1567,8 @@ func _restore_slot_audio() -> void:
 
 func _on_vm_audio(cmd: String, args: Array) -> void:
 	if cmd in ["VOICE_PLAY", "SE_ONCE"] and _skip_unprotected(): # 43654C / 43670C
+		if cmd == "VOICE_PLAY":
+			audio_mgr.discard_prepared_voice()
 		return
 	match cmd:
 		"BGM_PLAY":
