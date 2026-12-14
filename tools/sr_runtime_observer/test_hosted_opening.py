@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 import zipfile
 from unittest.mock import Mock, patch
@@ -17,6 +18,92 @@ import hosted_opening as h
 
 REAL_FETCH = h.fetch
 REAL_UNPACK = h.unpack
+
+
+class DownloadTypeTest(unittest.TestCase):
+    def test_child_maps_only_explicit_exception_types(self):
+        class RequestException(IOError):
+            def __init__(self, response=None):
+                super().__init__("never forward private diagnostic")
+                self.response = response
+
+        class Timeout(RequestException):
+            pass
+
+        class ConnectionError(RequestException):
+            pass
+
+        class SSLError(ConnectionError):
+            pass
+
+        class ProxyError(ConnectionError):
+            pass
+
+        class ChunkedEncodingError(RequestException):
+            pass
+
+        class FileURLRetrievalError(Exception):
+            pass
+
+        net = types.SimpleNamespace(**{cls.__name__: cls for cls in (
+            RequestException, Timeout, ConnectionError, SSLError, ProxyError, ChunkedEncodingError)})
+        cases = (
+            (Timeout(), b"", h.FetchExit.TIMEOUT),
+            (Timeout(response=object()), b"", 1),
+            (ConnectionError(), b"", h.FetchExit.CONNECTION),
+            (ConnectionError(response=object()), b"", 1),
+            (ChunkedEncodingError(), b"bytes", h.FetchExit.INTERRUPTED_BODY),
+            (ChunkedEncodingError(), b"", 1),
+            (SSLError(), b"", h.FetchExit.TLS_OR_PROXY),
+            (ProxyError(), b"", h.FetchExit.TLS_OR_PROXY),
+            (FileURLRetrievalError("private URL"), b"", h.FetchExit.RETRIEVAL_UNCONFIRMED),
+            (RequestException(response=object()), b"", 1),
+            (OSError("private path"), b"", h.FetchExit.LOCAL_IO),
+            (RuntimeError("unknown"), b"", None),
+            (None, b"complete bytes", 0),
+        )
+        for err, payload, expected in cases:
+            with self.subTest(kind=type(err).__name__, expected=expected), tempfile.TemporaryFile() as file:
+                def download(*, id, output, quiet, use_cookies):
+                    self.assertEqual(id, "synthetic-test-locator")
+                    self.assertTrue(quiet)
+                    self.assertFalse(use_cookies)
+                    output.write(payload)
+                    if err is not None:
+                        raise err
+                    return output
+
+                modules = {"gdown": types.SimpleNamespace(download=download),
+                           "gdown.exceptions": types.SimpleNamespace(FileURLRetrievalError=FileURLRetrievalError),
+                           "requests": types.SimpleNamespace(exceptions=net)}
+                with patch.dict(sys.modules, modules), patch.object(sys, "argv", ["fixture", str(file.fileno())]), \
+                        patch.dict(os.environ, {"PRIVATE_DRIVE_FILE_ID": "synthetic-test-locator"}):
+                    if expected == 0:
+                        exec(h.FETCH_CODE, {})
+                    elif expected is None:
+                        with self.assertRaises(RuntimeError):
+                            exec(h.FETCH_CODE, {})
+                    else:
+                        with self.assertRaises(SystemExit) as outcome:
+                            exec(h.FETCH_CODE, {})
+                        self.assertEqual(outcome.exception.code, expected)
+                    self.assertNotIn("PRIVATE_DRIVE_FILE_ID", os.environ)
+
+    def test_fetch_budget_is_shared_and_existing_paths_are_never_touched(self):
+        with tempfile.TemporaryDirectory() as dirname:
+            out = Path(dirname)/"owned"
+            with patch.object(h.time, "monotonic", side_effect=[5, 5, 365]), \
+                    patch.object(h.subprocess, "run", return_value=Mock(returncode=h.FetchExit.CONNECTION)) as child:
+                with self.assertRaisesRegex(h.SourceFailure, "^source_download_timeout$"):
+                    REAL_FETCH("A"*24, out, {}, "/unlaunched")
+            child.assert_called_once()
+            self.assertEqual(child.call_args.kwargs["timeout"], 360)
+            out.write_bytes(b"unchanged")
+            with patch.object(h.subprocess, "run") as child:
+                with self.assertRaisesRegex(h.SourceFailure, "^source_download_local_io$"):
+                    REAL_FETCH("A"*24, out, {}, "/unlaunched")
+            child.assert_not_called()
+            self.assertEqual(out.read_bytes(), b"unchanged")
 
 
 class AptProvisionTest(unittest.TestCase):
@@ -319,22 +406,35 @@ class HostedReadinessTest(unittest.TestCase):
         self.unpack.side_effect = REAL_UNPACK
         if blob is not None:
             self.expected["original_zip_sha256"] = pin or hashlib.sha256(blob).hexdigest()
-        steps = []
+        steps, owned = [], []
+        outcomes = result if isinstance(result, list) else [result]
 
         def child(argv, **kw):
             if argv[1] == "-I":
                 steps.append("fetch")
                 self.assertEqual(argv[0], str(self.venv))
-                self.assertEqual(kw["timeout"], 360)
+                self.assertGreater(kw["timeout"], 0)
+                self.assertLessEqual(kw["timeout"], 360)
+                fd = int(argv[-1])
+                self.assertEqual(kw["pass_fds"], (fd,))
+                info = os.fstat(fd)
+                self.assertEqual(info.st_size, 0)
+                self.assertEqual(os.lseek(fd, 0, os.SEEK_CUR), 0)
+                owned.append((fd, info.st_dev, info.st_ino))
+                if len(owned) > 1:
+                    self.assertEqual(owned[-1], owned[0])
                 self.assertEqual(kw["stderr"], subprocess.DEVNULL)
                 self.assertEqual(kw["stdout"], subprocess.DEVNULL)
                 self.assertNotIn("SR_OPENING_DRIVE_FILE_ID", kw["env"])
                 self.assertEqual(kw["env"]["PRIVATE_DRIVE_FILE_ID"], self.env["SR_OPENING_DRIVE_FILE_ID"])
-                if isinstance(result, BaseException):
-                    raise result
-                if blob is not None:
-                    Path(argv[-1]).write_bytes(blob)
-                return Mock(returncode=result)
+                outcome = outcomes[steps.count("fetch") - 1]
+                if isinstance(outcome, BaseException):
+                    raise outcome
+                if outcome in h.FETCH_RETRYABLE:
+                    os.write(fd, b"partial generated bytes to discard")
+                elif blob is not None:
+                    os.write(fd, blob)
+                return Mock(returncode=outcome)
             steps.append("worker")
             self.assertEqual(kw["cwd"], h.ROOT)
             self.assertNotIn("PRIVATE_DRIVE_FILE_ID", kw["env"])
@@ -346,8 +446,8 @@ class HostedReadinessTest(unittest.TestCase):
 
         with patch.object(h.subprocess, "run", side_effect=child):
             self.assertEqual(self.entry("real", **env), (2, f"ORIGINAL_PAIR=NOT_RUN CURSOR={cursor}"))
-        self.assertEqual(steps, [] if cursor == "source_locator_invalid" else
-                         ["fetch", "worker"] if runtime else ["fetch"])
+        expected = [] if cursor == "source_locator_invalid" else ["fetch"] * len(outcomes)
+        self.assertEqual(steps, expected + (["worker"] if runtime else []))
         self.assertEqual(list(self.base.glob("urgal-opening-*")), [])
 
     def test_source_child_exit_timeout_and_locator_are_distinct_and_fixed(self):
@@ -357,11 +457,24 @@ class HostedReadinessTest(unittest.TestCase):
             (OSError(detail), "source_download_unavailable"),
             (subprocess.TimeoutExpired(detail, 360, output=detail, stderr=detail),
              "source_download_timeout"),
-            (0, "source_archive_unreadable"),
+            (h.FetchExit.RETRIEVAL_UNCONFIRMED, "source_download_retrieval_unconfirmed"),
+            (h.FetchExit.TLS_OR_PROXY, "source_download_tls_or_proxy"),
+            (h.FetchExit.LOCAL_IO, "source_download_local_io"),
+            (0, "source_pin_mismatch"),
         ):
             with self.subTest(cursor=cursor):
                 self.source_case(outcome, cursor)
         self.source_case(0, "source_locator_invalid", SR_OPENING_DRIVE_FILE_ID="bad/value")
+
+    def test_source_retry_is_typed_once_and_cannot_skip_pin(self):
+        fixture = self.generated_zip()
+        self.source_case([h.FetchExit.TIMEOUT, 0], "driver_startup", fixture, runtime=True)
+        self.source_case([h.FetchExit.CONNECTION, h.FetchExit.CONNECTION], "source_download_connection")
+        self.source_case([h.FetchExit.INTERRUPTED_BODY, h.FetchExit.INTERRUPTED_BODY],
+                         "source_download_interrupted_body")
+        self.source_case([h.FetchExit.TIMEOUT, h.FetchExit.RETRIEVAL_UNCONFIRMED],
+                         "source_download_retrieval_unconfirmed")
+        self.source_case([h.FetchExit.INTERRUPTED_BODY, 0], "source_pin_mismatch", fixture, pin="2"*64)
 
     def test_source_archive_pin_precedes_shape_and_valid_zip_reaches_only_worker(self):
         valid = self.generated_zip()

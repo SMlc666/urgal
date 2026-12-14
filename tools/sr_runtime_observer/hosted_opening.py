@@ -1,6 +1,6 @@
 """Standard hosted opening entry. No game content or private values in output."""
 import contextlib
-from enum import Enum
+from enum import Enum, IntEnum
 import hashlib
 import json
 import os
@@ -33,10 +33,49 @@ REPORT_MAX_DEPTH = 8
 MAX_ZIP = 4 * 1024**3
 MAX_TOTAL = 8 * 1024**3
 MAX_REFS = 8 * 1024**2
-FETCH_CODE = """
+DOWNLOAD_BUDGET = 360
+
+
+class FetchExit(IntEnum):
+    TIMEOUT = 70
+    CONNECTION = 71
+    INTERRUPTED_BODY = 72
+    RETRIEVAL_UNCONFIRMED = 73
+    TLS_OR_PROXY = 74
+    LOCAL_IO = 75
+
+
+FETCH_CODE = f"""
 import os,sys,gdown
-file_id=os.environ.pop("PRIVATE_DRIVE_FILE_ID")
-assert gdown.download(id=file_id,output=sys.argv[1],quiet=True,use_cookies=False)
+from gdown.exceptions import FileURLRetrievalError
+from requests import exceptions as net
+
+file_id = os.environ.pop("PRIVATE_DRIVE_FILE_ID")
+try:
+    with os.fdopen(int(sys.argv[1]), "wb", closefd=False) as out:
+        try:
+            result = gdown.download(id=file_id, output=out, quiet=True, use_cookies=False)
+            if result is not out:
+                sys.exit(1)
+        except FileURLRetrievalError:
+            sys.exit({FetchExit.RETRIEVAL_UNCONFIRMED.value})
+        # These are subclasses of ConnectionError, but must never retry.
+        except (net.SSLError, net.ProxyError):
+            sys.exit({FetchExit.TLS_OR_PROXY.value})
+        except net.ChunkedEncodingError as error:
+            # gdown also reads a confirmation HTML page. Only treat a
+            # broken body as retryable once actual output bytes were written.
+            if error.response is None and out.tell() > 0:
+                sys.exit({FetchExit.INTERRUPTED_BODY.value})
+            sys.exit(1)
+        except net.Timeout as error:
+            sys.exit({FetchExit.TIMEOUT.value} if error.response is None else 1)
+        except net.ConnectionError as error:
+            sys.exit({FetchExit.CONNECTION.value} if error.response is None else 1)
+        except net.RequestException:
+            sys.exit(1)
+except OSError:
+    sys.exit({FetchExit.LOCAL_IO.value})
 """
 
 
@@ -44,6 +83,11 @@ class SourceStage(Enum):
     LOCATOR_INVALID = "source_locator_invalid"
     DOWNLOAD_UNAVAILABLE = "source_download_unavailable"
     DOWNLOAD_TIMEOUT = "source_download_timeout"
+    DOWNLOAD_CONNECTION = "source_download_connection"
+    DOWNLOAD_INTERRUPTED_BODY = "source_download_interrupted_body"
+    DOWNLOAD_RETRIEVAL_UNCONFIRMED = "source_download_retrieval_unconfirmed"
+    DOWNLOAD_TLS_OR_PROXY = "source_download_tls_or_proxy"
+    DOWNLOAD_LOCAL_IO = "source_download_local_io"
     ARCHIVE_UNREADABLE = "source_archive_unreadable"
     ARCHIVE_LIMIT = "source_archive_limit"
     PIN_MISMATCH = "source_pin_mismatch"
@@ -55,6 +99,17 @@ class SourceStage(Enum):
     WRAPPER_DEPTH = "source_wrapper_depth"
     REFERENCE_LAYOUT = "source_reference_layout"
     EXTRACT_FAILED = "source_extract_failed"
+
+
+FETCH_FAILURES = {
+    FetchExit.TIMEOUT: SourceStage.DOWNLOAD_TIMEOUT,
+    FetchExit.CONNECTION: SourceStage.DOWNLOAD_CONNECTION,
+    FetchExit.INTERRUPTED_BODY: SourceStage.DOWNLOAD_INTERRUPTED_BODY,
+    FetchExit.RETRIEVAL_UNCONFIRMED: SourceStage.DOWNLOAD_RETRIEVAL_UNCONFIRMED,
+    FetchExit.TLS_OR_PROXY: SourceStage.DOWNLOAD_TLS_OR_PROXY,
+    FetchExit.LOCAL_IO: SourceStage.DOWNLOAD_LOCAL_IO,
+}
+FETCH_RETRYABLE = {FetchExit.TIMEOUT, FetchExit.CONNECTION, FetchExit.INTERRUPTED_BODY}
 
 
 class SourceFailure(ValueError):
@@ -91,19 +146,35 @@ def env_for(base):
 def fetch(file_id, out, env, python):
     if not re.fullmatch("[A-Za-z0-9_-]{20,100}", file_id):
         raise SourceFailure(SourceStage.LOCATOR_INVALID)
+    deadline = time.monotonic() + DOWNLOAD_BUDGET
     try:
-        p = subprocess.run([python, "-I", "-c", FETCH_CODE, str(out)], cwd=out.parent,
-                           timeout=360, env=dict(env, PRIVATE_DRIVE_FILE_ID=file_id),
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           stdin=subprocess.DEVNULL, check=False)
-    except subprocess.TimeoutExpired as err:
-        raise SourceFailure(SourceStage.DOWNLOAD_TIMEOUT) from err
-    except (OSError, subprocess.SubprocessError) as err:
-        raise SourceFailure(SourceStage.DOWNLOAD_UNAVAILABLE) from err
-    if p.returncode:
-        # The nonzero exit cannot distinguish permission, network, import
-        # or local output failures. Never publish downloader output.
-        raise SourceFailure(SourceStage.DOWNLOAD_UNAVAILABLE)
+        # Parent creates the sole owned destination. gdown receives an open
+        # file (not a path), so it cannot create or resume a named .part.
+        with out.open("xb", buffering=0) as target:
+            fd = target.fileno()
+            for attempt in range(2):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise SourceFailure(SourceStage.DOWNLOAD_TIMEOUT)
+                try:
+                    p = subprocess.run([python, "-I", "-c", FETCH_CODE, str(fd)], cwd=out.parent,
+                                       timeout=remaining, env=dict(env, PRIVATE_DRIVE_FILE_ID=file_id),
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       stdin=subprocess.DEVNULL, check=False, pass_fds=(fd,))
+                except subprocess.TimeoutExpired as err:
+                    # A wall-clock kill is not a typed request failure.
+                    raise SourceFailure(SourceStage.DOWNLOAD_TIMEOUT) from err
+                except (OSError, subprocess.SubprocessError) as err:
+                    raise SourceFailure(SourceStage.DOWNLOAD_UNAVAILABLE) from err
+                if p.returncode == 0:
+                    return
+                if attempt == 0 and p.returncode in FETCH_RETRYABLE:
+                    target.seek(0)
+                    target.truncate()
+                    continue
+                raise SourceFailure(FETCH_FAILURES.get(p.returncode, SourceStage.DOWNLOAD_UNAVAILABLE))
+    except OSError as err:
+        raise SourceFailure(SourceStage.DOWNLOAD_LOCAL_IO) from err
 
 
 def member(info):
