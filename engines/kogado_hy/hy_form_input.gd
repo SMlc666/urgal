@@ -249,6 +249,10 @@ func _route_button(mb: InputEventMouseButton) -> void:
 
 
 func _avg_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
+	if player.mode_switch_owns_input():
+		if mb.pressed:
+			handle_logical_click(pos, mb.button_index)
+		return
 	if player.manual_mes_owns_input():
 		if mb.pressed:
 			handle_logical_click(pos, mb.button_index)
@@ -654,7 +658,7 @@ func handle_logical_move(logical_pos: Vector2i, allow_ui_enter: bool = true) -> 
 			player.surface_renderer.render_title_screen(player.title_hovered, player.title_pressed, player.title_modal)
 		_move_title_cursor(logical_pos)
 	elif player.app_state == AppState.AVG:
-		if player.manual_mes_owns_input() or player.surface_renderer.avg_has_capture():
+		if player.mode_switch_owns_input() or player.manual_mes_owns_input() or player.surface_renderer.avg_has_capture():
 			return
 		var st := player.build_avg_render_state()
 		var hit := player.surface_renderer.hit_test_avg(logical_pos, st)
@@ -770,6 +774,19 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 		return commands.title(hit)
 
 	elif player.app_state == AppState.AVG:
+		if player.mode_switch_owns_input():
+			if not Rect2i(0, 0, 640, 480).has_point(logical_pos):
+				return ""
+			match button:
+				MOUSE_BUTTON_RIGHT:
+					# 4377A8 and 43523F both call 4372EC; state 5 enables
+					# MenuWin and changing to state 1 leaves it eligible.
+					commands.open_menu_win()
+					return "menu_open"
+				MOUSE_BUTTON_LEFT:
+					player.advance_or_confirm()
+					return "advance"
+			return ""
 		if player.manual_mes_owns_input():
 			if not player.manual_mes_is_hidden() or not Rect2i(0, 0, 640, 480).has_point(logical_pos):
 				return ""
@@ -964,7 +981,7 @@ func _handle_key(keycode: int) -> void:
 			KEY_A:
 				commands.avg_command("auto")
 			KEY_H:
-				if not player.request_manual_mes(false):
+				if not player.mode_switch_owns_input() and not player.request_manual_mes(false):
 					# The existing host shortcut outside native manual MesWin
 					# keeps its legacy behavior; this is not a Novel fade.
 					player.avg_mes_visible = not player.avg_mes_visible

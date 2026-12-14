@@ -848,6 +848,10 @@ func time_separator_visible() -> bool:
 	return _avg_panels().time_separator_visible()
 
 
+func begin_mode_switch_calendar(state: Dictionary) -> void:
+	_avg_panels().begin_mode_switch_calendar(state)
+
+
 func request_calendar(cmd: String, enabled: bool, immediate: bool, state: Dictionary) -> void:
 	_avg_panels().request_calendar(cmd, enabled, immediate, state)
 

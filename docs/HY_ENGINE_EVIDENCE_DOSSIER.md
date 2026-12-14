@@ -513,9 +513,52 @@ five eligible deliveries decrement the counters, the sixth
 settles both panels and releases state 5, and the next dispatch
 runs the following opcode. An elapsed batch counts as one
 delivery for each panel. Simple Display does not disable these
-native text panel fades. Visible swaps need a two-panel
-compositor and are deliberately out of scope here. No text
-interval, user-click debounce, or wall-clock sleep is introduced.
+native text panel fades. No text interval, debounce, or wall-clock
+sleep is introduced.
+
+#### Visible NovelWin switches
+
+The original's dynamic parent setup attaches Date/Time at
+`4348CF → 432510`, Place at `4348DA → 4336D0`, MesWin and sibling
+MesWait at `4348F3 → 431120`, then NovelWin at `43498C → 431C5C`.
+`4D4E4C → 4D929C` appends these children; `4DA13C` draws eligible
+children in forward order. During both switch directions, MesBack
+and MesFrame therefore paint before the full NovelWin tone, as do
+any still-visible date/time pixels. The normal prior wait confirmation
+clears the book marker (`436ACC`); no old text, wait or Mes controls
+paint in either moving envelope.
+
+`4317CC` crops the MesBack center without moving its source; `43198C`
+moves the two outer frame strips inward. Their full height is 120;
+each concealed step removes 12 pixels from each edge. Background
+opacity does not ramp with this crop. `432318` uses tone gains
+128, 116, 103, 90, 77, 64 and their reverse. The AVG compositor keeps
+the current RGB565 presentation profile and blends the layers once
+on the existing framebuffer; it does not use the isolated manual Mes
+modal paint or acquire its input. `436DCC/436E24` independently
+select Date/Time slide targets from the authored flags, background
+class and target panel mode. They retain partial slide positions,
+advance at most one quarter per positive delivery, and paint under
+the Novel gain. Native `436470` samples raw physical Skip/Ctrl to
+select an immediate cut, even if protected. Later deliveries
+(`4359D6..435A00`) gate raw Skip/Ctrl and the state-5 advance latch by
+protection. Confirm in state 5 can cut the envelopes on the next
+nonzero unprotected delivery (`4369C4/4369B0`), not consume the next
+click wait. Confirm in released state 1 only clears persistent
+Skip/Auto. Esc and right-click can enter MenuWin in both states
+(`435347` enables it, `435342` retains it in state 1; `4372EC`
+checks modal depth). The port retains its existing frozen preview
+while MenuWin owns interaction; native panel update callbacks can
+still run behind MenuWin, so this is not a claim about modal
+backdrop timing. A01's visible barriers are the post-op PCs 142 and
+182, separate from the hidden initial PC 94.
+
+The native evidence covers synthetic object graphs and raster call
+boundaries (576 scenarios, 27,648 phase/clip checks) plus scalar pixel
+arithmetic. The port's generated regression exercises the full AVG
+paint, and original A01 resources exercise script and dispatch
+ordering in the port. This is not a native display or device timing
+comparison.
 
 
 ### Actor-bank draw, raw selector 2 (D07)

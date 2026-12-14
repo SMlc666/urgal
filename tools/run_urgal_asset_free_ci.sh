@@ -62,6 +62,7 @@ for test in \
     tests/kogado_hy/test_hy_freeplay_swirl.gd \
     tests/kogado_hy/test_hy_rhythm_result.gd \
     tests/kogado_hy/test_hy_vm_scheduler.gd \
+    tests/kogado_hy/test_hy_visible_mode_switch.gd \
     tests/kogado_hy/test_hy_reveal_wait.gd \
     tests/kogado_hy/test_hy_reveal_dirty.gd \
     tests/kogado_hy/test_hy_ctrl_hold_skip.gd \

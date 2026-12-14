@@ -146,14 +146,14 @@ func _hidden_mode_switch(p: ProbePlayer, vm: SR01ScriptVM) -> void:
 				vm.code.encode_s32(2, direction[1])
 				var wanted: bool = direction[1] != 0
 				var changes := vm.novel_mode != wanted
-				var held := changes and not shown
+				var held := changes
 				p._step_vm_until_pause()
 				check(vm.novel_mode == wanted and vm.message_visible == shown
 					and (vm.message_buffer.is_empty() if changes else vm.message_buffer == "old ink"),
 					"0x46 normalizes the operand, clears ink only on changes and preserves hidden state")
 				check(vm.pc == (8 if held else 10) and vm.waiting_click != held,
-					"only a changed, hidden hosted panel owns the separate delivery in this slice")
-				if held:
+					"only a changed hosted mode owns the scheduler; hidden details below")
+				if held and not shown:
 					check(vm.pause_phase == vm.Pause.RELEASED and not vm.step() and p.save_slot(0) == ERR_UNAVAILABLE,
 						"hidden switch has no fade, rejects premature dispatch and cannot checkpoint mid-handoff")
 					p.advance_or_confirm()

@@ -70,6 +70,8 @@ func avg_command(action: String) -> bool:
 
 
 func avg(hit: Dictionary) -> String:
+	if player.mode_switch_owns_input():
+		return ""
 	match String(hit.get("type", "")):
 		"button":
 			var bid := String(hit.get("id", ""))
@@ -393,6 +395,10 @@ func _menu_win_runtime_disabled() -> int:
 	# In particular, a generic renderer transition is not a native phase ID.
 	if vm != null and not vm.waiting_map:
 		if vm.waiting_stage:
+			disabled |= HySystemUiRenderer.MenuWin.BLOCK_DURING_SCRIPT_PAUSE | HySystemUiRenderer.MenuWin.BLOCK_SKIP_AUTO
+		elif vm.pause_phase == SR01ScriptVM.Pause.MODE_SWITCH_RELEASED:
+			# 4371A0: ready state 1 retains MenuWin eligibility but not
+			# the Skip/Auto permission it had while in state 5.
 			disabled |= HySystemUiRenderer.MenuWin.BLOCK_DURING_SCRIPT_PAUSE | HySystemUiRenderer.MenuWin.BLOCK_SKIP_AUTO
 		elif vm.pause_phase != SR01ScriptVM.Pause.NONE or vm.wait_timer_ms > 0 or vm.revealing_text or vm.visibility_yield:
 			disabled |= HySystemUiRenderer.MenuWin.BLOCK_DURING_SCRIPT_PAUSE

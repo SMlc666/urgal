@@ -15,6 +15,7 @@ var _load: Callable
 var _wait_ticks: Array[float] = [0.0, 0.0]
 var _calendar_slides := {}
 var _calendar_fraction := 0.0
+var _calendar_switch_start := Vector2i.ZERO
 var _separator_phase := 0
 var _separator_fraction := 0.0
 var _tone_codec: Object
@@ -75,14 +76,19 @@ func _share_strip(id: String, first: String) -> void:
 func _activate(state: Dictionary) -> void:
 	var novel := bool(state.get("novel_mode", false))
 	var visible := bool(state.get("mes_visible", true))
-	tree.set_state("MesWin", {"visible": visible and not novel})
-	tree.set_state("NovelWin", {"visible": visible and novel})
-	tree.set_state("SelWin", {"visible": not state.get("choices", PackedStringArray()).is_empty()})
+	var switching := int(state.get("mode_switch_step", -1)) >= 0
+	tree.set_state("MesWin", {"visible": visible and (switching or not novel)})
+	tree.set_state("NovelWin", {"visible": visible and (switching or novel)})
+	tree.set_state("SelWin", {"visible": not bool(state.get("mode_switch_input", false)) \
+		and not state.get("choices", PackedStringArray()).is_empty()})
 	if tree.visible("SelWin"):
 		tree.cancel_press() # SelText now owns input, even outside its rows.
 
 
 func hit(pos: Vector2i, state: Dictionary, press: bool = false) -> Dictionary:
+	if state.get("mode_switch_input", false):
+		tree.cancel_press()
+		return {"type": "none"}
 	_activate(state)
 	# SelTextMouseDown and background advance are immediate. Only the
 	# controls bound through OnClick may remain armed until MouseUp.
@@ -102,6 +108,9 @@ func hit(pos: Vector2i, state: Dictionary, press: bool = false) -> Dictionary:
 
 
 func release(pos: Vector2i, state: Dictionary) -> String:
+	if state.get("mode_switch_input", false):
+		tree.cancel_press()
+		return ""
 	_activate(state)
 	return buttons.get(tree.release(pos), "")
 
@@ -123,10 +132,36 @@ func reset_calendar() -> void:
 	_calendar_slides.clear()
 
 
-static func _calendar_allowed(state: Dictionary) -> bool:
-	# Solid transition backgrounds are stored as negative sentinels.
+static func _calendar_background(state: Dictionary) -> bool:
+	# Port solid sentinels map to native 998/999, outside the calendar gate.
 	var bg := int(state.get("bg_id", -2))
-	return not bool(state.get("novel_mode", false)) and bg >= 0 and bg % 1000 < 500
+	return bg >= 0 and bg % 1000 < 500
+
+
+static func _calendar_allowed(state: Dictionary) -> bool:
+	return not bool(state.get("novel_mode", false)) and _calendar_background(state)
+
+
+func begin_mode_switch_calendar(state: Dictionary) -> void:
+	# 436DCC/436E24 change direction from the existing panel positions,
+	# not from the requested target eligibility. An opening/closing path
+	# can already be in flight, independent of the other calendar panel.
+	var leaving_mes := bool(state.get("novel_mode", false))
+	var old_allow := leaving_mes and _calendar_background(state)
+	_calendar_switch_start = Vector2i(
+		_calendar_level("DateWin", old_allow and state.get("date_enabled", false)),
+		_calendar_level("TimeWin", old_allow and state.get("time_enabled", false)))
+	reset_calendar()
+
+
+func _calendar_level(id: String, enabled: bool) -> int:
+	return int(_calendar_slides[id].level) if _calendar_slides.has(id) else (4 if enabled else 0)
+
+
+static func _switch_calendar_level(start: int, enabled: bool, phase: int) -> int:
+	# 4329B0 moves one quarter per delivered update, regardless of how
+	# many elapsed ticks it batches. A fully clipped endpoint paints none.
+	return mini(4, start + phase) if enabled else maxi(0, start - phase)
 
 
 func request_calendar(cmd: String, enabled: bool, immediate: bool, state: Dictionary) -> void:
@@ -182,9 +217,8 @@ func time_separator_visible() -> bool:
 	return _separator_phase < 15
 
 
-func _position_calendar(id: String, enabled: bool) -> void:
+func _position_calendar(id: String, level: int) -> void:
 	# Four diagonal steps, mirrored at the right edge.
-	var level := int(_calendar_slides[id].level) if _calendar_slides.has(id) else (4 if enabled else 0)
 	var size := tree.rect(id).size
 	var x := -int(size.x * (4 - level) / 4) if id == "DateWin" else 640 - int(size.x * level / 4)
 	tree.set_rect(id, Rect2i(Vector2i(x, -int(size.y * (4 - level) / 4)), size))
@@ -193,14 +227,23 @@ func _position_calendar(id: String, enabled: bool) -> void:
 
 func draw_calendar(dst: UrgalSurface, state: Dictionary) -> void:
 	var allow := _calendar_allowed(state)
-	if not allow:
-		reset_calendar()
+	var phase := int(state.get("mode_switch_step", -1))
 	var month := int(state.get("date_month", 0))
 	var day := int(state.get("date_day", 0))
 	var hour := int(state.get("time_hour", -1))
 	var minute := int(state.get("time_minute", -1))
-	_position_calendar("DateWin", allow and month > 0 and day > 0 and bool(state.get("date_enabled", true)))
-	_position_calendar("TimeWin", allow and hour >= 0 and minute >= 0 and bool(state.get("time_enabled", true)))
+	var date_valid := month > 0 and day > 0
+	var time_valid := hour >= 0 and minute >= 0
+	var date_target := allow and date_valid and bool(state.get("date_enabled", true))
+	var time_target := allow and time_valid and bool(state.get("time_enabled", true))
+	if phase >= 0:
+		_position_calendar("DateWin", _switch_calendar_level(_calendar_switch_start.x, date_target, phase) if date_valid else 0)
+		_position_calendar("TimeWin", _switch_calendar_level(_calendar_switch_start.y, time_target, phase) if time_valid else 0)
+	else:
+		if not allow:
+			reset_calendar()
+		_position_calendar("DateWin", _calendar_level("DateWin", date_target))
+		_position_calendar("TimeWin", _calendar_level("TimeWin", time_target))
 	if tree.visible("DateWin"):
 		if month >= 10:
 			_paint("Month1", dst, int(month / 10) % 10)
@@ -332,7 +375,7 @@ func _manual_strip(dst: UrgalSurface, id: String, source_y: int, y: int, height:
 	dst.blit_alpha(art, Rect2i(0, source_y, width, height), bounds.position + Vector2i(0, y), alpha)
 
 
-func _draw_manual_mes(dst: UrgalSurface, concealed: int, alpha: int) -> void:
+func _draw_mes_envelope(dst: UrgalSurface, concealed: int, alpha: int) -> void:
 	# 4317CC keeps the center crop of the background art in place.
 	# 43198C moves the top and bottom outside frame edges inward instead.
 	var bg_height := tree.rect("MesBack").size.y
@@ -346,12 +389,30 @@ func _draw_manual_mes(dst: UrgalSurface, concealed: int, alpha: int) -> void:
 	_manual_strip(dst, "MesFrame", middle + cut, middle, height - middle - cut, 255)
 
 
+func _draw_mode_switch(dst: UrgalSurface, state: Dictionary, phase: int) -> void:
+	if not tree.visible("MesWin") or not tree.visible("NovelWin"):
+		return # The host's legacy hide shortcut remains independent.
+	var envelope := phase if state.get("novel_mode", false) else SR01ScriptVM.MODE_SWITCH_STEPS - phase
+	# Same center crop and outer frame strips as the manual Mes effect,
+	# but both parents are in the draw tree; Novel tones the composed scene.
+	_draw_mes_envelope(dst, envelope, clampi(int(state.get("mes_alpha", 191)), 0, 255))
+	var area := tree.rect("NovelWin").intersection(Rect2i(Vector2i.ZERO, dst.image.get_size()))
+	if area.has_area():
+		_draw_novel_tone(dst, area, envelope)
+
+
 func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 	_painted_buttons.clear()
 	_activate(state)
 	var manual := int(state.get("manual_mes_cut", -1))
 	if manual >= 0:
-		_draw_manual_mes(dst, manual, clampi(int(state.get("mes_alpha", 191)), 0, 255))
+		_draw_mes_envelope(dst, manual, clampi(int(state.get("mes_alpha", 191)), 0, 255))
+		return
+	var mode_switch := int(state.get("mode_switch_step", -1))
+	if mode_switch >= 0:
+		tree.set_state("MesWait", {"visible": false})
+		tree.set_state("NovelWait", {"visible": false})
+		_draw_mode_switch(dst, state, mode_switch)
 		return
 	var novel := tree.visible("NovelWin")
 	if novel:

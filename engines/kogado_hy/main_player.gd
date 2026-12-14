@@ -944,6 +944,20 @@ func _advance_script_pause(delta: float, skipping: bool) -> bool:
 			else:
 				vm.pause_ticks -= 1
 			avg_dirty = true
+		SR01ScriptVM.Pause.MODE_SWITCH:
+			# 4359D6..435A00 gates the delivery's advance and physical skip
+			# by protection, unlike 436470's up-front physical latch check.
+			var cut := not vm.dispatch_override and (_skip_requested() or vm.mode_switch_advance)
+			if vm.pause_ticks == 0 or cut:
+				vm.pause_ticks = 0
+				vm.pause_phase = SR01ScriptVM.Pause.MODE_SWITCH_RELEASED
+			else:
+				vm.pause_ticks -= 1
+			avg_dirty = true
+		SR01ScriptVM.Pause.MODE_SWITCH_RELEASED:
+			vm.mode_switch_advance = false
+			vm.pause_phase = SR01ScriptVM.Pause.NONE
+			return true
 		SR01ScriptVM.Pause.RELEASED:
 			vm.pause_phase = SR01ScriptVM.Pause.NONE
 			if vm.pending_novel_text != null:
@@ -969,6 +983,12 @@ func _skip_unprotected() -> bool:
 		and engine.vm != null and not engine.vm.dispatch_override and not engine.vm.waiting_choice
 
 
+func mode_switch_owns_input() -> bool:
+	var vm := engine.vm
+	return vm != null and (vm.pause_phase == SR01ScriptVM.Pause.MODE_SWITCH \
+		or vm.pause_phase == SR01ScriptVM.Pause.MODE_SWITCH_RELEASED)
+
+
 func manual_mes_owns_input() -> bool:
 	return engine.vm != null and _manual_mes.owns(engine.vm.get_instance_id())
 
@@ -979,7 +999,7 @@ func manual_mes_is_hidden() -> bool:
 
 func request_manual_mes(visible: bool) -> bool:
 	var vm := engine.vm
-	if app_state != AppState.AVG or avg_menu_open or vm == null:
+	if app_state != AppState.AVG or avg_menu_open or vm == null or mode_switch_owns_input():
 		return false
 	if visible:
 		if not _manual_mes.begin_show(vm.get_instance_id()):
@@ -1111,7 +1131,7 @@ func _process(delta: float) -> void:
 		return
 
 	var manual_mes := manual_mes_owns_input()
-	if not manual_mes and avg_mes_visible and engine.vm.message_visible and not engine.vm.novel_mode:
+	if not manual_mes and not mode_switch_owns_input() and avg_mes_visible and engine.vm.message_visible and not engine.vm.novel_mode:
 		_advance_avg_button_animation(delta)
 	var skipping := _skip_unprotected() and not manual_mes
 	if not skipping:
@@ -1353,6 +1373,15 @@ func _finish_text_reveal(defer_dispatch := false) -> void:
 func advance_or_confirm() -> void:
 	if app_state != AppState.AVG or engine.vm == null or avg_menu_open or manual_mes_owns_input():
 		return
+	if mode_switch_owns_input():
+		# 4369C4 clears persistent Skip and Auto in states 5 and 1.
+		# 4369B0 latches advance only in state 5; this never consumes the
+		# upcoming click wait or acquires capture on the moving controls.
+		avg_skip_mode = false
+		avg_auto_mode = false
+		if engine.vm.pause_phase == SR01ScriptVM.Pause.MODE_SWITCH:
+			engine.vm.mode_switch_advance = true
+		return
 	if engine.vm.waiting_choice:
 		engine.vm.submit_choice(avg_selected_choice)
 		_step_vm_until_pause(256)
@@ -1386,8 +1415,12 @@ func build_avg_render_state() -> Dictionary:
 	if vm != null and vm.pause_phase in [SR01ScriptVM.Pause.NOVEL_IN, SR01ScriptVM.Pause.NOVEL_OUT]:
 		panel_busy = true
 		panel_step = 5 - vm.pause_ticks if vm.message_visible else vm.pause_ticks
+	var mode_switch_step := SR01ScriptVM.MODE_SWITCH_STEPS - vm.pause_ticks \
+		if vm != null and vm.pause_phase == SR01ScriptVM.Pause.MODE_SWITCH else -1
 	var state := {
 		"novel_step": panel_step, "novel_panel_busy": panel_busy,
+		"mode_switch_step": mode_switch_step,
+		"mode_switch_input": mode_switch_owns_input(),
 		"bg_id": engine.vm.active_bg if engine.vm != null else -2,
 		"chars": engine.vm.active_chars if engine.vm != null else [-1, -1, -1],
 		"novel_mode": engine.vm.novel_mode if engine.vm != null else false,
@@ -1533,7 +1566,17 @@ func _on_vm_choice(_choices: PackedStringArray) -> void:
 
 
 func _on_vm_stage(cmd: String, args: Array) -> void:
-	if cmd == "PLACE_LABEL":
+	if cmd == "NOVEL_MODE" and engine.vm.pause_phase == SR01ScriptVM.Pause.MODE_SWITCH:
+		# 436470 uses the physical skip leases before selecting the panel
+		# moves. Clear old hit capture even when those leases cut all motion.
+		surface_renderer.cancel_avg_press()
+		avg_hovered_btn = ""
+		avg_visible_chars = 0.0
+		surface_renderer.begin_mode_switch_calendar(build_avg_render_state())
+		if _skip_requested():
+			engine.vm.pause_ticks = 0
+			engine.vm.pause_phase = SR01ScriptVM.Pause.MODE_SWITCH_RELEASED
+	elif cmd == "PLACE_LABEL":
 		# 00436f58/00433720: only start when enabled and art exists.
 		_place_tick_fraction = 0.0
 		avg_place_tick = 0 if config_state.place_show != 0 and vfs.exists(HySurfaceRenderer.place_path(args[0])) else -1

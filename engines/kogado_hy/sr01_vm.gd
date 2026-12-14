@@ -69,9 +69,11 @@ var waiting_map: bool = false
 var pending_song_id: int = -1
 var wait_timer_ms: int = 0
 # Hosted controller phases are distinct from unhosted script analysis.
-enum Pause { NONE, TIMER, NOVEL_IN, NOVEL_OUT, RELEASED }
+enum Pause { NONE, TIMER, NOVEL_IN, NOVEL_OUT, RELEASED, MODE_SWITCH, MODE_SWITCH_RELEASED }
+const MODE_SWITCH_STEPS := 5
 var pause_phase := Pause.NONE
 var pause_ticks := 0
+var mode_switch_advance := false # State-5 4369B0 one-shot, never persisted.
 var pending_novel_text: Variant = null
 var active_choices: PackedStringArray = PackedStringArray()
 var novel_mode: bool = false
@@ -217,6 +219,7 @@ func reset_execution(func_index: int = 0) -> void:
 	wait_timer_ms = 0
 	pause_phase = Pause.NONE
 	pause_ticks = 0
+	mode_switch_advance = false
 	pending_novel_text = null
 	authored_text_was_read = false
 	_pending_authored_read = ""
@@ -828,12 +831,14 @@ func step(hosted := false) -> bool:
 			if nm != novel_mode:
 				novel_mode = nm
 				message_buffer = ""
+				if hosted:
+					# 42625A always ends this dispatch on a mode change. A
+					# visible switch has two panel envelopes (436470); a hidden
+					# switch has no visual work and resumes on next delivery.
+					pause_phase = Pause.MODE_SWITCH if message_visible else Pause.RELEASED
+					pause_ticks = MODE_SWITCH_STEPS if message_visible else 0
+					mode_switch_advance = false
 				stage_command.emit("NOVEL_MODE", [novel_mode])
-				# 42625A yields even when both panels remain hidden.
-				# 436470 starts no fade in this case; resume through the
-				# normal next nonzero AVG delivery, not a synthetic wait.
-				if hosted and not message_visible:
-					pause_phase = Pause.RELEASED
 		0x47:
 			var row := _pop()
 			var column := _pop()
