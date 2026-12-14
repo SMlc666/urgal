@@ -451,11 +451,15 @@ the earlier observed lead before the first rain sample.
   dispatch while Wait owns the display. Then `420984..420989`
   snapshots the prepared AVG panel as the destination of the
   Wait departure. The active AVG tick callback is registered
-  afterwards (`4209A4..4209E0`). The port currently loads without
-  dispatching during Wait, fades to an explicitly black target, then
-  activates and dispatches in one Godot process. The binary call order
-  proves an ownership divergence, not that the prepared target's
-  displayed pixels are already rain or how long preparation takes.
+  afterwards (`4209A4..4209E0`). In the port, an original-resource
+  run triggered by Start press/release held the script-entry cursor
+  at PC 22 through Wait arrival and the last intermediate departure
+  frame, with no Stage wait. The departure target was black. Only
+  the terminal delivery activated AVG and dispatched to PC 56 (Stage
+  wait); the following positive AVG delivery painted the first
+  nonblack scene-body pixels in that probe. The native call order
+  proves an ownership divergence, not that the prepared original
+  target's displayed pixels are already rain or how long it takes.
 * The pinned A01 prefix (script 1, checksum `306b85e3`) uses two
   `0x62` stage commits at PCs 54 and 76, for BG 2360 and 1585,
   each with selector 3. Selector 3 falls to kernel 0 (32 ticks)
@@ -470,9 +474,10 @@ the earlier observed lead before the first rain sample.
   Painting the target sets the terminal flag (`411E64/412067`);
   a later Stage update sees it and restores normal drawing before
   `436043` releases the VM, still without running the following
-  opcode. The port currently dispatches the next script wait on
-  the uniform fade's terminal update. That Stage boundary is
-  separate from the NovelWin change below and remains unchanged.
+  opcode. Before the scoped C10 change, the port dispatched the next
+  wait on the terminal update itself. Normal selector 3 now uses the
+  separate Stage release described above, independent of the NovelWin
+  reveal boundary below.
 * `436178 → 431DFC` starts native NovelText, and the ordinary timed
   reveal credits 100 units per delivered logical tick
   (`4322F7..432308`). After the final cell, state 5 checks MesWin
@@ -488,6 +493,30 @@ the earlier observed lead before the first rain sample.
   MesWin behavior are outside the change. It does
   not rebase typewriter progress to the supervisor clock or explain
   the previously measured hundreds of milliseconds before first rain.
+
+### Hidden NovelWin mode-switch yield (0x46, #53 C11)
+
+`42621C` treats every nonzero operand as Novel mode. A same-mode
+request does not reset text or yield. Any change clears the message
+and sets the current dispatcher stop at `42625A`; `436470` also
+clears both panel text rasters and cursors. When the script panel is
+hidden (`5E13D5=0`), it does not start either panel fade or enter
+state 5. Only the next nonzero active AVG delivery can dispatch
+(`4359C2 → 435F86`). This includes the first A01 switch (PC 92):
+the committed mode is visible to the controller at PC 94, while
+voice 1001, text position, and the first line are still pending.
+
+When the panel is already shown, native `4364A6..4364D5` starts
+two independent handoffs, or switches immediately if either skip
+latch is held. Normal handoffs close one panel and open the other:
+five eligible deliveries decrement the counters, the sixth
+settles both panels and releases state 5, and the next dispatch
+runs the following opcode. An elapsed batch counts as one
+delivery for each panel. Simple Display does not disable these
+native text panel fades. Visible swaps need a two-panel
+compositor and are deliberately out of scope here. No text
+interval, user-click debounce, or wall-clock sleep is introduced.
+
 
 ### Actor-bank draw, raw selector 2 (D07)
 
