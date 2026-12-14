@@ -142,7 +142,7 @@ func _has_auto_roundtrip(trace: Dictionary) -> bool:
 func _auto() -> void:
 	for hz in [30, 60, 120]:
 		var deltas: Array[float] = []
-		for i in int(hz * 0.6):
+		for i in int(hz * 0.4):
 			deltas.append(1.0 / hz + (0.000001 if i == 0 else 0.0))
 		var t := _auto_trace(deltas)
 		if t.is_empty():
@@ -151,18 +151,108 @@ func _auto() -> void:
 		var elapsed := 0.0
 		for i in deltas.size():
 			elapsed += deltas[i]
-			var phase := floori(elapsed / 0.05)
+			var phase := floori(elapsed * 30.0 + 0.000001)
 			var expected := int([2, 3, 4, 3][(phase / 3) % 4])
 			cadence_correct = cadence_correct and t.ticks[i + 1] == phase and t.colors[i + 1] == AUTO_COLORS[expected]
 		_need(cadence_correct and _has_auto_roundtrip(t) and t.guard_stable,
 			"Auto observes all four atlas steps and stable neighbor at %d Hz" % hz)
-		_need(t.uploads.max() <= 1 and t.uploads.count(1) == 12,
-			"Auto submits 12 changes in 0.6 s with no duplicate upload per host tick at %d Hz" % hz)
+		_need(t.uploads.max() <= 1 and t.uploads.count(1) == 4,
+			"Auto submits 4 tile changes in 0.4 s, not 12 logical ticks, at %d Hz" % hz)
 		if hz == 60:
 			var mutant := _auto_trace(deltas, true)
 			_need(mutant.colors.front() == t.colors.front() and mutant.colors.back() == t.colors.back()
 				and mutant.ticks == t.ticks and mutant.guard_stable and not _has_auto_roundtrip(mutant),
 				"same endpoints and logical phases cannot hide a frozen Auto raster")
+
+	var stall := _auto_trace([0.15, 0.05, 0.0, 0.01, 0.09])
+	_need(stall.get("ticks", []) == [0, 4, 6, 6, 6, 9]
+		and stall.get("colors", []) == [Color.GREEN, Color.YELLOW, Color.CYAN, Color.CYAN, Color.CYAN, Color.YELLOW]
+		and stall.get("uploads", []) == [1, 1, 0, 0, 1] and stall.get("guard_stable", false),
+		"150 ms stall lands at phase 4 and next color at 200 ms; no expired work on zero-delta frames")
+	var full_period := _auto_trace([0.4, 0.0, 1.0 / 60.0, 5.0 / 60.0])
+	_need(full_period.get("ticks", []) == [0, 12, 12, 12, 15]
+		and full_period.get("uploads", []) == [0, 0, 0, 1]
+		and full_period.get("colors", []) == [Color.GREEN, Color.GREEN, Color.GREEN, Color.GREEN, Color.YELLOW],
+		"whole animation period returns to the same tile without repaint or debt")
+	_auto_unpainted_controls()
+	_legacy_skip_cadence()
+	_auto_during_timer()
+
+
+func _auto_unpainted_controls() -> void:
+	for kind in ["hidden", "novel", "invalid_atlas", "one_tile", "disabled"]:
+		var p := _new_player()
+		if p == null:
+			return
+		var pos := _install_auto(p)
+		match kind:
+			"hidden":
+				p.avg_mes_visible = false
+			"novel":
+				p.engine.vm.novel_mode = true
+			"invalid_atlas":
+				# The explicit filename precedes the fallback provider stem.
+				p.surface_renderer._surface_cache["SR/MesAuto.png"] = UrgalSurface.new(5, 5)
+			"disabled":
+				p.surface_renderer._avg_panels().tree.set_state("MesAuto", {"enabled": false})
+			"one_tile":
+				var panels := p.surface_renderer._avg_panels()
+				panels.tree._nodes["MesAuto"].props["PatSelected"] = 1
+		p._render_current_state()
+		var painted := _at(p, pos)
+		var submitted: int = p.framebuffer.submitted
+		p._process(0.15)
+		_need(p.framebuffer.submitted == submitted and _at(p, pos) == painted,
+			"no animation upload for " + kind)
+		if kind in ["hidden", "novel"]:
+			_need(p.build_avg_render_state().auto_anim_tick == 0, "phase pauses without visible MesWin: " + kind)
+			p.avg_mes_visible = true
+			p.engine.vm.novel_mode = false
+			p._render_current_state()
+			_need(_at(p, pos) == Color.GREEN, "restored indicator starts at retained tile")
+			p._process(0.1)
+			_need(_at(p, pos) == Color.YELLOW, "restored indicator resumes on logical clock")
+		p.free()
+
+
+func _legacy_skip_cadence() -> void:
+	var p := _new_player()
+	if p == null:
+		return
+	_install_auto(p)
+	var atlas := UrgalSurface.new(16, 68, Color.RED)
+	atlas.fill_rect(Rect2i(0, 3 * 17, 16, 17), Color.BLUE)
+	p.surface_renderer._surface_cache["SR/MesSkip"] = atlas
+	var pos := p.surface_renderer.subwin_rect("MesSkip").get_center()
+	_click(pos, true)
+	_click(pos, false)
+	_need(p.avg_skip_mode and not p.avg_auto_mode and _at(p, pos) == Color.RED,
+		"real input selects legacy Skip's first tile without inheriting Auto selection")
+	var uploaded: int = p.framebuffer.submitted
+	p._process(0.15)
+	_need(p.framebuffer.submitted == uploaded + 1 and _at(p, pos) == Color.BLUE,
+		"legacy four-block Skip dirties on its effective shared-clock tile")
+	p._process(0.0)
+	_need(p.framebuffer.submitted == uploaded + 1 and _at(p, pos) == Color.BLUE,
+		"legacy Skip has no second redraw from previous elapsed time")
+	p.free()
+
+
+func _auto_during_timer() -> void:
+	var p := _new_player()
+	if p == null:
+		return
+	var pos := _install_auto(p)
+	var vm := p.engine.vm
+	vm.pause_phase = SR01ScriptVM.Pause.TIMER
+	vm.pause_ticks = 30
+	vm.wait_timer_ms = 1000
+	var uploaded: int = p.framebuffer.submitted
+	p._process(0.15)
+	_need(p.build_avg_render_state().auto_anim_tick == 4 and _at(p, pos) == Color.YELLOW
+		and p.framebuffer.submitted == uploaded + 1 and vm.pc == 0 and vm.pause_ticks == 26,
+		"visible Auto updates across the timer early return without advancing the script")
+	p.free()
 
 
 func _set_pose(p: KogadoHyMainPlayer, id: int) -> void:
@@ -328,32 +418,30 @@ func _transitions() -> void:
 				and not _check_rule(omitted, a, b), "same endpoint omitted mask animation fails the pixel oracle")
 
 
-func _long_auto(strict: bool) -> void:
+func _long_auto() -> void:
 	var smooth := _auto_trace([0.050001, 0.05, 0.05])
 	var jitter := _auto_trace([0.040001, 0.02, 0.037, 0.043, 0.01])
 	var stalled := _auto_trace([0.150001, 0.0, 0.0])
 	if smooth.is_empty() or jitter.is_empty() or stalled.is_empty():
 		return
-	_need(smooth.ticks == [0, 1, 2, 3] and smooth.colors.back() == Color.YELLOW,
+	_need(smooth.ticks == [0, 1, 3, 4] and smooth.colors.back() == Color.YELLOW,
 		"three ordinary updates establish the reference phase")
-	_need(jitter.guard_stable and jitter.ticks.back() == 3 and jitter.colors.back() == smooth.colors.back()
-		and jitter.uploads.count(1) == 3 and jitter.uploads.max() <= 1,
-		"jitter schedule with the same total elapsed produces the same Auto phase and three actual submissions")
+	_need(jitter.guard_stable and jitter.ticks.back() == 4 and jitter.colors.back() == smooth.colors.back()
+		and jitter.uploads.count(1) == 1 and jitter.uploads.max() <= 1,
+		"jitter schedule with the same total elapsed produces the same Auto phase and one actual submission")
 	_need(stalled.guard_stable and stalled.uploads.max() <= 1, "long host update cannot submit twice or change unrelated pixels")
-	# A backlog of previously elapsed time causing visible movement on 0 dt
-	# is demonstrably a host-time scheduling issue; catch-up versus dropping
-	# unseen cells requires independent native timer evidence.
-	var no_motion_at_zero: bool = (stalled.ticks[1] == stalled.ticks[2] and stalled.ticks[2] == stalled.ticks[3]
-		and stalled.colors[1] == stalled.colors[3] and stalled.uploads[1] == 0 and stalled.uploads[2] == 0)
-	print("Auto cadence ", "PASS" if no_motion_at_zero else "OPEN", ": smooth phases=", smooth.ticks,
+	# Coalesce elapsed logical ticks into one current tile without a later
+	# backlog. This is a software cadence check, not native presentation.
+	var coalesced: bool = stalled.ticks == [0, 4, 4, 4] and stalled.uploads == [1, 0, 0] \
+		and stalled.colors == [Color.GREEN, Color.YELLOW, Color.YELLOW, Color.YELLOW]
+	_need(coalesced, "Auto stall publishes at latest phase, with no motion or uploads at zero elapsed time")
+	print("Auto cadence ", "PASS" if coalesced else "FAIL", ": smooth phases=", smooth.ticks,
 		" stalled(150ms,0,0) phases=", stalled.ticks, " texture submissions=", stalled.uploads)
-	if strict:
-		_need(no_motion_at_zero, "Auto may not visibly drain previous-frame debt during zero elapsed time")
 
 
 func _run() -> void:
 	_auto()
-	_long_auto("--require-no-auto-debt" in OS.get_cmdline_user_args())
+	_long_auto()
 	_actors()
 	_transitions()
 	print("Hy motion matrix: failure count=", failures)

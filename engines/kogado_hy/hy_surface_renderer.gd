@@ -757,6 +757,10 @@ func _avg_panels() -> SubWin:
 	return _subwin
 
 
+func avg_button_animation_changes(action: String, selected_tick: int, avg_tick: int) -> bool:
+	return _subwin != null and _subwin.button_animation_changes(action, selected_tick, avg_tick)
+
+
 func advance_wait(novel: bool, delta: float) -> bool:
 	return _avg_panels().advance_wait(novel, delta)
 

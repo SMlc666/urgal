@@ -15,23 +15,25 @@ parity. OPEN is not a pass for that behavior.
 | Story and Free Play Musicu | Same generated chart decoded through real HyPack; real 0x7c mode 217 and Free Play Window PLAY; actual D key and two judgment tiers, BG and score guard values | Distinct Event2/Song fixture pixels, paired chart/song identity, actual emitted key result and cross-role lyrics |
 | Config to live Musicu | Click Timer and lyrics Normal/OFF; same timed lyric record in both roles, visible lyric ink only in the enabled role | Test-created glyph bitmap to avoid host fonts |
 
-The default asset-free runner requires all three Musicu checks to pass and
-verifies the final completion marker. Auto long-frame debt remains **OPEN**:
-the first command below is expected to fail on this baseline. The second
-reproduces the passing Musicu CI gate with generated data only.
+The default asset-free runner requires the Auto long-frame and all three
+Musicu checks to pass, and verifies the final Musicu completion marker.
+These commands reproduce the two checks with generated data only.
 
 ```sh
 godot --headless --audio-driver Dummy --path . \
-  --script res://tests/kogado_hy/test_hy_motion_matrix.gd -- --require-no-auto-debt
+  --script res://tests/kogado_hy/test_hy_motion_matrix.gd
 godot --headless --audio-driver Dummy --path . \
   --script res://tests/kogado_hy/test_hy_musicu_visual_gaps.gd -- --require-native-visuals
 ```
 
-- **Auto long-frame debt:** 150 ms followed by two updates with zero elapsed
-  time can publish two more images, and changes the selected color during
-  zero elapsed time. Three ordinary 50 ms updates show the reference phase.
-  The strict check rejects debt drained by zero-time frames; it deliberately
-  does not choose whether the original would coalesce or skip elapsed cells.
+- **Auto long-frame debt:** The port advances all elapsed 30 Hz ticks and
+  draws only a changed final tile. A 150 ms frame matches the phase and
+  pixels of the smooth and jittered references at equal elapsed time; two
+  ensuing zero-time updates cannot advance it or publish another image.
+  A full round trip ending on the original tile needs no upload. Hidden,
+  NovelWin, disabled, one-tile, and invalid-atlas cases check that a logical
+  update does not pay for nonexistent animation. These tests do not measure
+  how the original presented a frame during a native stall.
 - **Musicu:** The strict checks detect SR17 story using the same background as
   Free Play, a successful hit disappearing rather than traversing local
   bounce offsets, and unchanged clef after real GREAT/BAD input. Individual

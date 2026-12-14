@@ -52,7 +52,7 @@ func _initialize() -> void:
 		check(p.handle_logical_click(pt) == "btn_" + name, "select " + name)
 		for tick in range(13):
 			if tick:
-				p._process(0.05)
+				p._process(1.0 / 30.0)
 			if tick == 2:
 				if y == 401:
 					p.avg_auto_mode = true
@@ -61,7 +61,7 @@ func _initialize() -> void:
 			var expected: int = [2, 2, 2, 3, 3, 3, 4, 4, 4, 3, 3, 3, 2][tick]
 			check(img.get_pixelv(pt) == COLORS[expected], "%s tick %d expected %d" % [name, tick, expected])
 		for i in range(3):
-			p._process(0.05)
+			p._process(1.0 / 30.0)
 		p.handle_logical_click(pt)
 		p.handle_logical_click(pt)
 		check(img.get_pixelv(pt) == COLORS[2], name + " reselect resets local phase")
