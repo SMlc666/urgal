@@ -92,6 +92,52 @@ class Calibration(unittest.TestCase):
         self.assertEqual(checkpoint.call_count, 5)
         window.click.assert_not_called()
 
+    def test_start_waits_for_exact_hover_and_only_then_presses(self):
+        clock = Clock()
+        window = Mock()
+        window.grab.return_value = TITLE
+        trace = []
+        window.check.side_effect = lambda: trace.append("check")
+        window.command.side_effect = lambda *args: trace.append(args)
+
+        def sleep(delay):
+            trace.append(delay)
+            clock.sleep(delay)
+
+        with patch.object(native.sr_accept, "classify", side_effect=[("neutral", None), ("hover", None)]):
+            native.start_verified(window, Mock(), now=clock.now, sleep=sleep)
+        self.assertEqual(trace, ["check", ("mousemove", "80", "48"), "check", .10,
+                                 "check", "check", ("mousedown", "1"), .35, ("mouseup", "1")])
+        window.click.assert_not_called()
+
+    def test_no_exact_hover_means_no_mouse_button_events(self):
+        clock = Clock()
+        window = Mock()
+        window.grab.return_value = PAUSE
+        with patch.object(native.sr_accept, "classify", return_value=("unknown", None)):
+            with self.assertRaisesRegex(native.CalibrationError, "^native_start_hover_unverified$"):
+                native.start_verified(window, Mock(), now=clock.now, sleep=lambda _: clock.sleep(1))
+        window.command.assert_called_once_with("mousemove", "80", "48")
+        window.click.assert_not_called()
+
+    def test_hover_does_not_allow_press_after_ownership_changes(self):
+        window = Mock()
+        window.grab.return_value = TITLE
+        window.check.side_effect = [None, None, ValueError("changed receiver")]
+        with patch.object(native.sr_accept, "classify", return_value=("hover", None)):
+            with self.assertRaisesRegex(ValueError, "changed receiver"):
+                native.start_verified(window, Mock())
+        window.command.assert_called_once_with("mousemove", "80", "48")
+
+    def test_verified_start_releases_after_hold_error(self):
+        window = Mock()
+        window.grab.return_value = TITLE
+        with patch.object(native.sr_accept, "classify", return_value=("hover", None)):
+            with self.assertRaises(InterruptedError):
+                native.start_verified(window, Mock(), sleep=Mock(side_effect=InterruptedError))
+        self.assertEqual([arg.args for arg in window.command.call_args_list],
+                         [("mousemove", "80", "48"), ("mousedown", "1"), ("mouseup", "1")])
+
     def test_unsettled_title_reaches_timeout_without_sending_start(self):
         clock = Clock()
         window = Mock(role="original", expected_pid=8)
@@ -157,7 +203,7 @@ class Calibration(unittest.TestCase):
     def test_hosted_public_status_only_accepts_fixed_endpoint_codes(self):
         root = self.setup_path()
         report = root/"report.json"
-        for code in ("native_vm_reader_unavailable", "native_wait_not_observed",
+        for code in ("native_start_hover_unverified", "native_vm_reader_unavailable", "native_wait_not_observed",
                      "native_wait_unbracketed", "native_pause_visual_mismatch", "native_pause_unstable",
                      "native_a01_alias_not_observed", "native_a01_identity_not_confirmed",
                      "native_a01_earlier_pc_observed", "native_a01_later_pc_observed",
