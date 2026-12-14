@@ -63,7 +63,7 @@ class InputTrace(unittest.TestCase):
                    + DOWN.replace(b"20001c", b"20001d") + WD)
         probe.releasing()
         probe.feed(UP.replace(b"button 0", b"button 1") + WU)
-        self.assertEqual(probe.result(), trace.MISSING)
+        self.assertEqual(probe.result(), trace.FOREIGN_CARRIER)
 
     def test_child_xid_counts_only_when_wine_bound_it_to_the_owned_whole(self):
         for child in (b"20001d", b"20001e"):
@@ -72,7 +72,7 @@ class InputTrace(unittest.TestCase):
                        + DOWN.replace(b"20001c", child) + WD)
             probe.releasing()
             probe.feed(UP.replace(b"20001c", child) + WU)
-            self.assertEqual(probe.result(), trace.DISPATCHED if child == b"20001d" else trace.MISSING)
+            self.assertEqual(probe.result(), trace.DISPATCHED if child == b"20001d" else trace.FOREIGN_CARRIER)
 
     def test_exact_map_must_be_unique_before_and_during_gesture(self):
         for reverse in (False, True):
@@ -98,7 +98,7 @@ class InputTrace(unittest.TestCase):
         probe.feed(MAP + DOWN + WD)
         probe.arm(0x20001c, (80, 48), root_xid=ROOT_XID)
         probe.releasing()
-        self.assertEqual(probe.result(), trace.MISSING)
+        self.assertEqual(probe.result(), trace.HANDLER_UNOBSERVED)
 
     def test_flood_or_unframed_lines_discard_even_a_valid_pair(self):
         for limit in ("MAX_BYTES", "MAX_LINE"):
@@ -162,6 +162,32 @@ class InputTrace(unittest.TestCase):
         probe.feed(UP + WU)
         self.assertEqual(probe.result(), trace.ROOT_UNVERIFIED)
 
+    def test_missing_owned_edges_are_classified_without_new_credit(self):
+        for down, up, expected in (
+            (b"", b"", trace.HANDLER_UNOBSERVED),
+            (DOWN.replace(b"0024", b"0036"), UP.replace(b"0024", b"0036"),
+             trace.FOREIGN_CARRIER),
+            (DOWN, UP.replace(b"00010072", b"00010073"), trace.OWNED_UNPAIRED),
+            (DOWN + DOWN, UP, trace.OWNED_UNPAIRED),
+        ):
+            with self.subTest(expected=expected):
+                probe = self.start()
+                probe.feed(down)
+                probe.releasing()
+                probe.feed(up)
+                self.assertEqual(probe.result(), expected)
+
+    def test_root_focus_only_comes_from_last_existing_pre_down_check(self):
+        for prechecks in ((False, False, True), (True, True, False)):
+            window = Mock(xid=0x20001c)
+            window.check.side_effect = prechecks
+            witness = Mock()
+            with patch.object(cal.sr_accept, "classify", return_value=("hover", None)):
+                cal.start_verified(window, Mock(), sleep=Mock(), witness=witness, root_xid=ROOT_XID)
+            witness.arm.assert_called_once_with(0x20001c, (80, 48), root_xid=ROOT_XID,
+                                                root_focus=prechecks[-1])
+            self.assertEqual(window.check.call_count, 3)
+
     def test_owned_root_query_requires_unique_identifier(self):
         row = b'xwininfo: Window id: 0x50d (the root window) (has no name)\n'
         env = {"DISPLAY": ":97", "XAUTHORITY": "/unused"}
@@ -172,6 +198,22 @@ class InputTrace(unittest.TestCase):
             read.return_value = row + row
             with self.assertRaises(ValueError):
                 trace.owned_root_xid(env)
+
+    def test_hosted_focus_marker_only_accepts_fixed_diagnostic_boolean(self):
+        path = Mock()
+        for allow_pair, raw_marker, first, expected in (
+            (False, True, trace.HANDLER_UNOBSERVED, {"root_focus_fallback": True}),
+            (True, True, trace.HANDLER_UNOBSERVED, {}),
+            (False, "true", trace.HANDLER_UNOBSERVED, {}),
+            (False, 1, trace.HANDLER_UNOBSERVED, {}),
+            (False, True, "native_title_unverified", {}),
+            (False, True, "arbitrary result", {}),
+        ):
+            path.open.return_value = io.BytesIO(json.dumps(
+                {"status": "NOT_RUN", "first": first, "root_focus_fallback": raw_marker}).encode())
+            details = {}
+            hosted_opening.published_status(2, path, allow_pair=allow_pair, input_details=details)
+            self.assertEqual(details, expected)
 
     def test_published_input_result_cannot_upgrade_to_pass_or_leak(self):
         path = Mock()
