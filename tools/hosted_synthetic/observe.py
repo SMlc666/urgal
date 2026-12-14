@@ -21,6 +21,11 @@ WIN32_ROLE_ORDERS = {
 }
 WIN32_GATE_MASK = 15
 WIN32_GATE_MAX_AGE = .4
+WIN32_GATE_STAGES = 4
+WIN32_GATE_ROW_SIZE = 35
+WIN32_VERIFIED_EXIT_STATUS = 79  # win32_fixture.c: typed terminal close
+FIXTURE_TERM_GRACE = 4.0
+WIN32_CLOSE_WAIT = 2.0  # counted within the existing TERM grace
 # The pinned official Godot editor is a debug build. Window::_update_displayed_title
 # appends this literal suffix on the native main window (not on GDScript root.title).
 GODOT_X11_TITLE = "Urgal Synthetic Godot (DEBUG)"
@@ -71,9 +76,9 @@ class StopRequest:
 STOP = StopRequest()
 
 
-def command(argv):
+def command(argv, *, timeout=4):
     STOP.checkpoint()
-    result = subprocess.run(argv, text=True, capture_output=True, timeout=4, check=False)
+    result = subprocess.run(argv, text=True, capture_output=True, timeout=timeout, check=False)
     STOP.checkpoint()
     return result
 
@@ -187,7 +192,7 @@ def group_drained(process):
     return False
 
 
-def terminate(process, grace=4.0, hard=3.0):
+def terminate(process, grace=FIXTURE_TERM_GRACE, hard=3.0):
     signal_owned_group(process, signal.SIGTERM)
     deadline = time.monotonic() + grace
     while not group_drained(process):
@@ -321,6 +326,7 @@ class Win32Gate:
     def __init__(self, request, ack, diagnostic):
         self.request, self.ack, self.diagnostic = request, ack, diagnostic
         self.nonces = []
+        self.terminal_response = None
 
     def environment(self):
         return {f"URGAL_SYNTH_GATE_{key}_WIN": "Z:" + str(file.path).replace("/", chr(92))
@@ -366,11 +372,17 @@ class Win32Gate:
                 result += f" peek_wait={wait}"
         return result
 
-    def responses(self):
+    def _receipt_bytes(self):
         self.ack.assert_owned()
         data = os.pread(self.ack.fd, 4097, 0)
         if len(data) > 4096:
             raise RuntimeError("oversized Win32 receiver witness")
+        return data
+
+    def responses(self):
+        return self._phase_responses(self._receipt_bytes())
+
+    def _phase_responses(self, data):
         rows = []
         for generation, line in enumerate(data.split(b"\n")[:-1], 1):
             row = re.fullmatch(rb"([1-9][0-9]?):([0-3]):([0-9a-f]{32}):([0-9]|1[0-5])", line)
@@ -387,16 +399,51 @@ class Win32Gate:
     def arm(self, stage):
         self.request.assert_owned()
         rows = self.responses()
-        if stage != len(self.nonces) or stage not in range(4):
+        if stage != len(self.nonces) or stage not in range(WIN32_GATE_STAGES):
             raise RuntimeError("unexpected or duplicate Win32 receiver challenge stage")
         nonce = secrets.token_hex(16).encode("ascii")
         if nonce in self.nonces:
             raise RuntimeError("duplicate Win32 receiver challenge nonce")
         data = str(stage).encode("ascii") + b":" + nonce + b"\n"
-        if os.pwrite(self.request.fd, data, stage * 35) != 35:
+        if os.pwrite(self.request.fd, data, stage * WIN32_GATE_ROW_SIZE) != WIN32_GATE_ROW_SIZE:
             raise RuntimeError("incomplete Win32 receiver challenge write")
         self.nonces.append(nonce)
         return rows[-1][0] if rows else 0
+
+    def arm_terminal(self):
+        if self.terminal_response is not None or len(self.nonces) != WIN32_GATE_STAGES:
+            raise RuntimeError("Win32 terminal request is premature or duplicated")
+        prefix = self._receipt_bytes()
+        rows = self._phase_responses(prefix)
+        if (not prefix.endswith(b"\n") or {r[1] for r in rows} != set(range(WIN32_GATE_STAGES))
+                or rows[-1][1:] != (WIN32_GATE_STAGES - 1, WIN32_GATE_MASK)):
+            raise RuntimeError("Win32 terminal request lacks the last ready gate")
+        self.request.assert_owned()
+        offset = WIN32_GATE_STAGES * WIN32_GATE_ROW_SIZE
+        if os.fstat(self.request.fd).st_size != offset:
+            raise RuntimeError("Win32 terminal request slot is not empty")
+        nonce = secrets.token_hex(16).encode("ascii")
+        if nonce in self.nonces:
+            raise RuntimeError("duplicate Win32 terminal nonce")
+        record = b"T:" + nonce + b"\n"
+        if os.pwrite(self.request.fd, record, offset) != WIN32_GATE_ROW_SIZE:
+            raise RuntimeError("incomplete Win32 terminal request")
+        self.terminal_response = (prefix, record)
+
+    def terminal_receipt(self):
+        if self.terminal_response is None:
+            return False
+        prefix, record = self.terminal_response
+        self.request.assert_owned()
+        offset = WIN32_GATE_STAGES * WIN32_GATE_ROW_SIZE
+        if (os.fstat(self.request.fd).st_size != offset + len(record)
+                or os.pread(self.request.fd, len(record), offset) != record):
+            raise RuntimeError("Win32 terminal request changed after submission")
+        data = self._receipt_bytes()
+        self.ack.assert_owned()
+        if not data.startswith(prefix) or not record.startswith(data[len(prefix):]):
+            raise RuntimeError("unexpected Win32 terminal receipt")
+        return data == prefix + record
 
     def ready(self, process, stage, seconds=3, *, owner=None):
         baseline = self.arm(stage)
@@ -440,10 +487,11 @@ def win32_gate(run, role):
         yield Win32Gate(request, ack, diagnostic)
 
 
-def receiver(process, xid, require_focus=True):
+def receiver(process, xid, require_focus=True, *, run_command=None):
+    run = command if run_command is None else run_command
     if not owned_anchor(process):
         raise RuntimeError("fixture leader exited before receiver verification")
-    prop = command(["xprop", "-id", xid, "-notype", "_NET_WM_PID"])
+    prop = run(["xprop", "-id", xid, "-notype", "_NET_WM_PID"])
     identity = re.fullmatch(r"_NET_WM_PID = ([1-9][0-9]*)\n?", prop.stdout)
     if prop.returncode != 0 or not identity:
         raise RuntimeError("fixture X window does not expose its local PID")
@@ -456,10 +504,60 @@ def receiver(process, xid, require_focus=True):
     if not owned:
         raise RuntimeError("fixture X window PID is outside its owned session/group")
     if require_focus:
-        focus = command(["xdotool", "getwindowfocus", "-f"])
+        focus = run(["xdotool", "getwindowfocus", "-f"])
         if focus.returncode or focus.stdout.strip() != xid:
             raise RuntimeError("actual X input focus is not the owned fixture window")
     return pid
+
+
+def close_healthy_win32(process, xid, owner, trace, gate, observed, expected, tolerance, *, deadline):
+    if (len(observed) != len(PHASES) or divergences(observed, expected, tolerance)
+            or not trace.received(len(PHASES) - 1)):
+        raise RuntimeError("Win32 close requires the complete terminal display and input evidence")
+
+    def close_command(argv):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("Win32 terminal close exceeded its command deadline")
+        try:
+            return command(argv, timeout=remaining)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("Win32 terminal close exceeded its command deadline") from None
+
+    if receiver(process, xid, run_command=close_command) != owner:
+        raise RuntimeError("fixture X receiver changed owner before terminal close")
+    STOP.checkpoint()
+    if time.monotonic() >= deadline:
+        raise RuntimeError("Win32 terminal close exceeded its request deadline")
+    try:
+        gate.arm_terminal()
+    except OSError:
+        raise RuntimeError("Win32 terminal request I/O unavailable") from None
+
+    def terminal_receipt():
+        try:
+            return gate.terminal_receipt()
+        except OSError:
+            raise RuntimeError("Win32 terminal receipt I/O unavailable") from None
+
+    while True:
+        STOP.checkpoint()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            if terminal_receipt():
+                raise RuntimeError("Win32 fixture acknowledged terminal close but did not exit within the deadline")
+            raise RuntimeError("Win32 fixture did not acknowledge terminal close")
+        owned_anchor(process)
+        state = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        if state is not None:
+            if state.si_code != os.CLD_EXITED or state.si_status != WIN32_VERIFIED_EXIT_STATUS:
+                raise RuntimeError("Win32 fixture exited without its verified close status")
+            if not terminal_receipt():
+                raise RuntimeError("Win32 fixture exited without its terminal nonce receipt")
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Win32 verified exit was not observed within the terminal deadline")
+            return
+        time.sleep(min(.04, max(0, deadline - time.monotonic())))
 
 
 def collect(args, title, probe, expected, tolerance, run, depth, role):
@@ -473,6 +571,7 @@ def collect(args, title, probe, expected, tolerance, run, depth, role):
             env.update(gate.environment())
         process = subprocess.Popen(args, start_new_session=True, env=env)
         primary = None
+        close_started = None
         try:
             print(f"{where} checkpoint={checkpoint} start", flush=True)
             xid = window(process, title)
@@ -500,6 +599,11 @@ def collect(args, title, probe, expected, tolerance, run, depth, role):
                 print(f"{where} checkpoint={checkpoint} send=F8-once", flush=True)
                 observed.append(frame(process, probe, xid, color, tolerance, lambda: trace.received(index)))
                 print(f"{where} checkpoint={checkpoint} pixels=matched ingress=matched", flush=True)
+            if gate is not None:
+                checkpoint = "shutdown"
+                close_started = time.monotonic()
+                close_healthy_win32(process, xid, owner, trace, gate, observed, expected, tolerance,
+                                    deadline=close_started + WIN32_CLOSE_WAIT)
         except BaseException as exc:
             primary = exc
             try:
@@ -510,12 +614,20 @@ def collect(args, title, probe, expected, tolerance, run, depth, role):
             raise
         finally:
             try:
-                terminate(process)
+                if close_started is None:
+                    terminate(process)
+                else:
+                    remaining = max(0, close_started + FIXTURE_TERM_GRACE - time.monotonic())
+                    terminate(process, grace=remaining)
             except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
                 if primary is None and STOP.error is None:
                     raise
                 print(f"{where} additional fixture shutdown failure: {exc}", file=sys.stderr)
         STOP.checkpoint()
+        if gate is not None:
+            if process.returncode != WIN32_VERIFIED_EXIT_STATUS:
+                raise RuntimeError("Win32 fixture lost its verified close status during owned cleanup")
+            print(f"{where} shutdown=verified-terminal-close", flush=True)
         return tuple(observed)
 
 

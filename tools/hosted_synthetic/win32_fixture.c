@@ -10,7 +10,8 @@
 #error This fixture must exercise 32-bit Wine
 #endif
 
-enum { GATE_CHALLENGE_SIZE = 35, GATE_ALL = 15, DIAG_PHASES = 4 };
+enum { GATE_CHALLENGE_SIZE = 35, GATE_ALL = 15, DIAG_PHASES = 4,
+       COMPLETE_INGRESS = 1 + 3 * DIAG_PHASES, VERIFIED_EXIT_STATUS = 79 };
 enum {
     UI_PEEK = 1, UI_GATE, UI_WAIT, UI_WAIT_FAILED, UI_TRANSLATE, UI_DISPATCH,
     UI_CALLBACK, UI_DEFAULT_PROC, UI_PAINT_BEGIN, UI_PAINT_DRAW, UI_PAINT_END, UI_STARTUP
@@ -60,6 +61,32 @@ static unsigned gate_mask(HWND wnd) {
            (GetFocus() == wnd ? 2u : 0u) |
            (GetActiveWindow() == wnd ? 4u : 0u) |
            (GetForegroundWindow() == wnd ? 8u : 0u);
+}
+
+/* The terminal slot and echo are deliberately not a readiness stage.
+   Only the already complete fixture can inspect it, with F8 released. */
+static int read_terminal_close(HWND wnd) {
+    if (phase != DIAG_PHASES || f8_held || painted_phase != phase || records != COMPLETE_INGRESS)
+        return 0;
+    char request[GATE_CHALLENGE_SIZE];
+    LARGE_INTEGER offset;
+    DWORD size, written;
+    offset.QuadPart = (LONGLONG)DIAG_PHASES * GATE_CHALLENGE_SIZE;
+    if (!SetFilePointerEx(gate_request, offset, NULL, FILE_BEGIN) ||
+        !ReadFile(gate_request, request, (DWORD)sizeof request, &size, NULL) ||
+        size != (DWORD)sizeof request || request[0] != 'T' ||
+        request[1] != ':' || request[34] != '\n')
+        return 0;
+    for (unsigned i = 2; i < 34; ++i) {
+        char ch = request[i];
+        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')))
+            return 0;
+    }
+    if (gate_mask(wnd) != GATE_ALL) return 0;
+    if (!WriteFile(gate_receipt, request, (DWORD)sizeof request, &written, NULL) ||
+        written != (DWORD)sizeof request)
+        return -1;
+    return DestroyWindow(wnd) ? 1 : -1;
 }
 
 static void read_gate(HWND wnd) {
@@ -156,7 +183,7 @@ static void mark(const char *part, unsigned number) {
     char line[24];
     DWORD written;
     int size;
-    if (++records > 13) ExitProcess(4);
+    if (++records > COMPLETE_INGRESS) ExitProcess(4);
     size = snprintf(line, sizeof(line), "%s:%u\n", part, number);
     if (size < 1 || (size_t)size >= sizeof(line) ||
         !WriteFile(trace, line, (DWORD)size, &written, NULL) || written != (DWORD)size)
@@ -266,6 +293,10 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE previous, LPSTR args, int show) {
     for (;;) {
         MSG msg;
         for (unsigned i = 0; i < 32; ++i) {
+            if (phase == DIAG_PHASES) {
+                int closed = read_terminal_close(wnd);
+                if (closed) return closed > 0 ? VERIFIED_EXIT_STATUS : 4;
+            }
             ui_progress(UI_PEEK);
             if (!PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) break;
             if (msg.message == WM_QUIT) return (int)msg.wParam;

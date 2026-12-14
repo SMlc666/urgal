@@ -81,8 +81,19 @@ reversal nor a passing result identifies a cause, and a blocked observation
 remains a failure. This is not an automatic retry and changes no budgets.
 
 The script gives each display a bounded 240-second watchdog with a 50-second
-forced-stop margin. Each fixture has a fresh session and process group. The
-Linux subreaper holds its unreaped leader as the group identity until descent
+forced-stop margin. Each fixture has a fresh session and process group. A
+healthy Win32 role receives one private terminal-only request in the next
+slot of the same owned challenge file, after all five pixel checkpoints,
+four complete F8 receipts, and fresh raw X ownership and focus checks. The
+fixture only polls that slot after final EndPaint and released F8, and verifies
+its native focus/active/foreground window before echoing the exact nonce and
+destroying its window. The observer requires both that echo and a distinct
+exit status from its unreaped leader before accepting cleanup and proceeding.
+The two-second terminal wait is part of the existing four-second TERM grace;
+failed closes still use owned cleanup, but do not pass or retry. No extra key,
+new playable phase or additional readiness time is introduced.
+
+The Linux subreaper holds its unreaped leader as the group identity until descent
 cleanup finishes and then verifies no waitable group child remains. An unknown
 process or separate group is never signalled. This supervises the authored
 fixture group, not arbitrary programs that detach into their own session;

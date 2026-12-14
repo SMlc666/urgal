@@ -532,6 +532,195 @@ class Win32ReceiverGateTests(unittest.TestCase):
             observed = gate.failure_diagnostic(0, (1, 1, 0), (Mock(), 42))
             self.assertNotIn("peek_wait", observed)
 
+    def arm_all(self, gate):
+        for stage in range(obs.WIN32_GATE_STAGES):
+            self.assertEqual(gate.arm(stage), stage)
+            self.write_ack(gate, stage+1, stage, obs.WIN32_GATE_MASK)
+
+    def test_terminal_slot_is_separate_and_receipt_is_exact(self):
+        with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32") as gate:
+            with self.assertRaisesRegex(RuntimeError, "premature"):
+                gate.arm_terminal()
+            self.arm_all(gate)
+            offset = obs.WIN32_GATE_STAGES * obs.WIN32_GATE_ROW_SIZE
+            challenge = os.pread(gate.request.fd, offset, 0)
+            gate.arm_terminal()
+            self.assertEqual(os.pread(gate.request.fd, offset, 0), challenge)
+            marker = os.pread(gate.request.fd, 35, offset)
+            self.assertRegex(marker, rb"^T:[0-9a-f]{32}\n$")
+            self.assertNotIn(marker[2:-1], gate.nonces)
+            self.assertEqual(len(gate.responses()), 4)  # No new playable phase.
+            with self.assertRaisesRegex(RuntimeError, "duplicated"):
+                gate.arm_terminal()
+            self.assertFalse(gate.terminal_receipt())
+            os.write(gate.ack.fd, marker[:9])
+            self.assertFalse(gate.terminal_receipt())
+            os.write(gate.ack.fd, marker[9:])
+            self.assertTrue(gate.terminal_receipt())
+            with self.assertRaisesRegex(RuntimeError, "generation"):
+                gate.responses()  # Ordinary readiness cannot consume the echo.
+            os.write(gate.ack.fd, marker)
+            with self.assertRaisesRegex(RuntimeError, "unexpected.*terminal"):
+                gate.terminal_receipt()
+
+    def test_terminal_nonce_wrong_write_and_lost_inode_fail_closed(self):
+        for reason in ("missing-stage", "preexisting-slot", "repeat-nonce", "wrong-receipt",
+                       "mutated-request", "replaced-request", "replaced-ack"):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as run, \
+                    obs.win32_gate(run, "win32-omit") as gate:
+                offset = obs.WIN32_GATE_STAGES * obs.WIN32_GATE_ROW_SIZE
+                if reason == "missing-stage":
+                    for stage in range(4):
+                        gate.arm(stage)
+                        if stage != 2:
+                            self.write_ack(gate, stage+1 if stage < 2 else 3, stage, 15)
+                    with self.assertRaisesRegex(RuntimeError, "last ready gate"):
+                        gate.arm_terminal()
+                    continue
+                self.arm_all(gate)
+                if reason == "preexisting-slot":
+                    os.pwrite(gate.request.fd, b"T", offset)
+                    with self.assertRaisesRegex(RuntimeError, "slot is not empty"):
+                        gate.arm_terminal()
+                    continue
+                if reason == "repeat-nonce":
+                    with patch.object(obs.secrets, "token_hex", return_value=gate.nonces[0].decode()), \
+                            self.assertRaisesRegex(RuntimeError, "duplicate.*nonce"):
+                        gate.arm_terminal()
+                    continue
+                gate.arm_terminal()
+                typ = "inode" if reason.startswith("replaced") else (
+                    "changed after submission" if reason == "mutated-request" else "unexpected")
+                if reason == "mutated-request":
+                    os.pwrite(gate.request.fd, b"U", offset)
+                elif reason == "wrong-receipt":
+                    os.write(gate.ack.fd, b"T:" + b"z"*32 + b"\n")
+                else:
+                    target = gate.request if reason == "replaced-request" else gate.ack
+                    target.path.unlink()
+                    target.path.touch(mode=0o600)
+                with self.assertRaisesRegex(RuntimeError, typ):
+                    gate.terminal_receipt()
+
+    def test_only_witnessed_terminal_and_same_focused_receiver_may_request_close(self):
+        proc = Mock(pid=42)
+        for observed, ingress, current in ((obs.EXPECTED[:-1], True, 42),
+                                           (obs.OMITTED, True, 42),
+                                           (obs.EXPECTED, False, 42),
+                                           (obs.EXPECTED, True, 43)):
+            with self.subTest(ingress=ingress,current=current), \
+                    patch.object(obs, "receiver", return_value=current):
+                gate, trace = Mock(), Mock()
+                trace.received.return_value = ingress
+                with self.assertRaisesRegex(RuntimeError, "complete terminal|changed owner"):
+                    obs.close_healthy_win32(proc, "123", 42, trace, gate, observed, obs.EXPECTED, 0, deadline=1)
+                gate.arm_terminal.assert_not_called()
+
+    def test_terminal_verified_status_and_receipt_are_both_required(self):
+        for status, receipt, error in ((79, True, ""), (79, False, "nonce receipt"),
+                                       (0, True, "verified close status"), (None, False, "did not acknowledge"),
+                                       (None, True, "acknowledged terminal close but did not exit")):
+            with self.subTest(status=status,receipt=receipt):
+                proc, trace, gate = Mock(pid=42), Mock(), Mock()
+                trace.received.return_value = True
+                gate.terminal_receipt.return_value = receipt
+                state = None if status is None else Mock(si_code=os.CLD_EXITED, si_status=status)
+                clock = [0.0]
+                with patch.object(obs, "receiver", return_value=42), patch.object(obs, "owned_anchor"), \
+                        patch.object(obs.os, "waitid", return_value=state) as exit_status, \
+                        patch.object(obs.time, "monotonic", side_effect=lambda: clock[0]), \
+                        patch.object(obs.time, "sleep", side_effect=lambda t: clock.__setitem__(0, clock[0]+t)):
+                    args = (proc, "123", 42, trace, gate, obs.EXPECTED, obs.EXPECTED, 0)
+                    if error:
+                        with self.assertRaisesRegex(RuntimeError, error):
+                            obs.close_healthy_win32(*args, deadline=.1)
+                    else:
+                        obs.close_healthy_win32(*args, deadline=.1)
+                    gate.arm_terminal.assert_called_once()
+                    self.assertTrue(exit_status.call_args.args[2] & os.WNOWAIT)
+                    self.assertEqual(proc.wait.call_count, 0)
+
+    def test_owned_wrapper_accepts_only_actual_exit_and_echo_without_extra_key(self):
+        real_popen = subprocess.Popen
+        for writes in (True, False):
+            with self.subTest(writes=writes), tempfile.TemporaryDirectory() as run:
+                calls = []
+                child = []
+                source = """
+import os, sys, time
+with open(sys.argv[1], "rb", buffering=0) as req:
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        marker = os.pread(req.fileno(), 35, 140)
+        if marker.startswith(b"T:") and len(marker) == 35:
+            if sys.argv[3] == "echo":
+                with open(sys.argv[2], "ab", buffering=0) as ack:
+                    ack.write(marker)
+            sys.exit(79)
+        time.sleep(.01)
+sys.exit(4)
+"""
+
+                def open_child(_argv, **kw):
+                    args = [sys.executable, "-c", source]
+                    args += [kw["env"][f"URGAL_SYNTH_GATE_{key}_WIN"][2:].replace(chr(92), "/")
+                             for key in ("REQ", "ACK")]
+                    proc = real_popen([*args, "echo" if writes else "no-echo"], **kw)
+                    child.append(proc)
+                    return proc
+
+                def ready(gate, _process, stage, **kw):
+                    gate.arm(stage)
+                    self.write_ack(gate, stage + 1, stage, 15)
+                    return (stage + 1, stage, 15), obs.time.monotonic()
+
+                def command(argv, **kw):
+                    if argv[:2] == ["xdotool", "key"]:
+                        calls.append(argv[2])
+                    return subprocess.CompletedProcess(argv, 0)
+
+                def frame(_process, _probe, _xid, expected, _tolerance, receive):
+                    self.assertTrue(receive())
+                    return expected
+
+                with patch.object(obs, "STOP", obs.StopRequest()), \
+                        patch.object(obs.subprocess, "Popen", side_effect=open_child), \
+                        patch.object(obs, "window", return_value="123"), \
+                        patch.object(obs, "receiver", side_effect=lambda p, *args, **kw: p.pid), \
+                        patch.object(obs, "command", side_effect=command), \
+                        patch.object(obs, "frame", side_effect=frame), \
+                        patch.object(obs.InputTrace, "received", return_value=True), \
+                        patch.object(obs.Win32Gate, "ready", ready), contextlib.redirect_stdout(io.StringIO()) as out, \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    args = (["fixture"], "synthetic", "probe", obs.EXPECTED, 0, run, 24, "win32")
+                    if writes:
+                        self.assertEqual(obs.collect(*args), obs.EXPECTED)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "without its terminal nonce receipt"):
+                            obs.collect(*args)
+                    self.assertEqual(child[0].returncode, 79)
+                    self.assertEqual(calls, ["F8"] * 4)
+                    self.assertEqual("shutdown=verified-terminal-close" in out.getvalue(), writes)
+
+    def test_terminal_io_failure_never_reports_private_strings(self):
+        p, trace, gate = Mock(pid=42), Mock(), Mock()
+        trace.received.return_value = True
+        gate.arm_terminal.side_effect = FileNotFoundError("private-owned-file")
+        with patch.object(obs, "receiver", return_value=42), \
+                patch.object(obs.time, "monotonic", return_value=0):
+            with self.assertRaisesRegex(RuntimeError, "terminal request I/O unavailable") as caught:
+                obs.close_healthy_win32(p, "123", 42, trace, gate, obs.EXPECTED, obs.EXPECTED, 0, deadline=2)
+        self.assertNotIn("private-owned-file", str(caught.exception))
+
+    def test_terminal_no_request_after_focus_uses_deadline(self):
+        proc, trace, gate = Mock(pid=42), Mock(), Mock()
+        trace.received.return_value = True
+        with patch.object(obs, "receiver", return_value=42), \
+                patch.object(obs.time, "monotonic", return_value=2):
+            with self.assertRaisesRegex(RuntimeError, "request deadline"):
+                obs.close_healthy_win32(proc, "123", 42, trace, gate, obs.EXPECTED, obs.EXPECTED, 0, deadline=2)
+        gate.arm_terminal.assert_not_called()
+
     def test_own_fresh_challenge_requires_paint_and_all_three_native_ownership_bits(self):
         with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32") as gate:
             tick = 0.0
