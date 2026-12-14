@@ -30,6 +30,11 @@ simulated host delivery: settled Wait, departure origin, departure step 31,
 first AVG presentation, and the first changing logical AVG delivery. It
 checks authored VM ownership (script entry versus first Stage hold) and
 reports only numeric region counts and state in synthetic software draws.
+For AVG checkpoints it reports DateWin/TimeWin bounds, the control's visible
+flag and the area of its bounds inside the viewport. An empty intersection is
+not the same as a disabled flag, and a nonempty intersection does not prove
+visible glyph ink. These calendar bounds are observations, not accepted
+goldens or a gate that requires the current port geometry.
 Its Stage asset presence flag is only a VFS lookup, not successful art decode.
 A partial game directory can show effect-only pixels; those are not evidence
 of original backdrop art or a complete game. There are no PNGs or captures.

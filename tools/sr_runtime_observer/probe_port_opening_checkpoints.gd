@@ -32,11 +32,22 @@ func state(p: KogadoHyMainPlayer) -> Dictionary:
 		for pat in ["EvBG/srbg%03d", "EvBG/srbg%04d", "EvCG/srbg%03d"]:
 			if p.vfs.exists(pat % id):
 				source_found = true
-	return {"pc": int(vm.pc), "stage_wait": bool(vm.waiting_stage), "date": Vector2i(vm.date_month, vm.date_day),
-		"time": Vector2i(vm.time_hour, vm.time_minute), "script_rain": bool(vm.rain_active),
+	var calendar := {}
+	if p.app_state == p.AppState.AVG:
+		var tree := p.surface_renderer._avg_panels().tree
+		for node in ["DateWin", "TimeWin"]:
+			if tree.node(node).is_empty():
+				continue
+			var rect := tree.rect(node)
+			var clip := rect.intersection(Rect2i(0, 0, 640, 480))
+			calendar[node] = {"visible": tree.visible(node),
+				"rect": [rect.position.x, rect.position.y, rect.size.x, rect.size.y],
+				"viewport_area": clip.get_area() if clip.has_area() else 0}
+	return {"pc": int(vm.pc), "stage_wait": bool(vm.waiting_stage), "date": [vm.date_month, vm.date_day],
+		"time": [vm.time_hour, vm.time_minute], "script_rain": bool(vm.rain_active),
 		"stage_asset": id, "stage_asset_present": source_found,
 		"stage_perspective_rain": bool(stage.get("perspective_rain", false)),
-		"nonblack_body": body_count(p.framebuffer.surface.image)}
+		"calendar": calendar, "nonblack_body": body_count(p.framebuffer.surface.image)}
 
 func _run_hz(hz: int, source: String) -> void:
 	var p := Main.instantiate() as KogadoHyMainPlayer
