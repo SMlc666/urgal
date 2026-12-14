@@ -167,14 +167,24 @@ class InputTrace(unittest.TestCase):
             (b"", b"", trace.HANDLER_UNOBSERVED),
             (DOWN.replace(b"0024", b"0036"), UP.replace(b"0024", b"0036"),
              trace.FOREIGN_CARRIER),
-            (DOWN, UP.replace(b"00010072", b"00010073"), trace.OWNED_UNPAIRED),
-            (DOWN + DOWN, UP, trace.OWNED_UNPAIRED),
+            (DOWN, b"", trace.OWNED_DOWN_ONLY),
+            (b"", UP, trace.OWNED_UP_ONLY),
+            (DOWN, UP.replace(b"00010072", b"00010073"), trace.OWNED_DOWN_UNBOUND_UP),
+            (DOWN.replace(b"20001c", b"20001d"), UP, trace.OWNED_UP_UNBOUND_DOWN),
+            (DOWN.replace(b"20001c", b"20001d") + DOWN, b"", trace.OWNED_DOWN_ONLY),
+            (b"", UP.replace(b"00010072", b"00010073") + UP, trace.OWNED_UP_ONLY),
+            (DOWN + DOWN, b"", trace.OWNED_ORDER),
+            (DOWN, UP + UP, trace.OWNED_ORDER),
+            (b"", UP + DOWN, trace.OWNED_ORDER),
         ):
             with self.subTest(expected=expected):
                 probe = self.start()
                 probe.feed(down)
                 probe.releasing()
                 probe.feed(up)
+                # Even apparent Win32 pairs cannot upgrade an unproven
+                # carrier sequence. Actual dispatch still needs its ingress.
+                probe.feed(WD + WU)
                 self.assertEqual(probe.result(), expected)
 
     def test_root_focus_only_comes_from_last_existing_pre_down_check(self):
