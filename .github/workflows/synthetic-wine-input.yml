@@ -10,6 +10,7 @@ on:
       - tools/hosted_synthetic/observe.py
       - tools/sr_runtime_observer/native_input_trace.py
       - tools/sr_runtime_observer/xserver_button.py
+      - tools/sr_runtime_observer/wine_virtual_desktop.py
   workflow_dispatch:
 
 permissions:

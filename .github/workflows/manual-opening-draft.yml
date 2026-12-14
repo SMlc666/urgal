@@ -7,7 +7,7 @@ on:
         type: choice
         required: true
         default: rehearse
-        options: [rehearse, real, input-diagnostic]
+        options: [rehearse, real, input-diagnostic, input-virtual-desktop]
 permissions:
   contents: read
 concurrency:
@@ -35,7 +35,7 @@ jobs:
           PYTHONPATH=tools/sr_runtime_observer /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p 'test_*.py'
           /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py rehearse
   real:
-    if: github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (inputs.mode == 'real' || inputs.mode == 'input-diagnostic')
+    if: github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (inputs.mode == 'real' || inputs.mode == 'input-diagnostic' || inputs.mode == 'input-virtual-desktop')
     environment: first-opening-approved
     runs-on: ubuntu-24.04
     timeout-minutes: 25

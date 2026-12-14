@@ -216,6 +216,7 @@ def published_status(rc, path=None, *, allow_pair=True, input_details=None):
         from native_opening_calibration import TERMINALS
         from native_input_trace import TERMINALS as INPUT_TERMINALS
         from xserver_button import STATES as XBUTTON_STATES
+        from wine_virtual_desktop import TERMINALS as VIRTUAL_TERMINALS
         with path.open("rb") as report:
             raw = report.read(REPORT_MAX + 1)
         if len(raw) > REPORT_MAX:
@@ -233,7 +234,7 @@ def published_status(rc, path=None, *, allow_pair=True, input_details=None):
         if (rc == 1 and visual and status == "OBSERVED_VISUAL_DIFFERENCE"
                 and cursor in DIFFERENCES and ("side" not in row or row["side"] == "port")):
             return ("DIFF", cursor)
-        if rc == 2 and status in ("NOT_RUN", "ENVIRONMENT_BLOCKED") and cursor in KNOWN | TERMINALS | INPUT_TERMINALS | {
+        if rc == 2 and status in ("NOT_RUN", "ENVIRONMENT_BLOCKED") and cursor in KNOWN | TERMINALS | INPUT_TERMINALS | VIRTUAL_TERMINALS | {
                 "capture_or_evidence_environment", "missing_capture", "missing_wait_references",
                 "private_capture_not_enabled", "wrong_window_owner", "driver_startup"}:
             if (not allow_pair and input_details is not None and cursor in INPUT_TERMINALS
@@ -351,9 +352,12 @@ def inner(run, godot):
     game, pair = run/"game", run/"pair"
     common = env_for(run)
     common.update(LC_ALL="ja_JP.UTF-8", SR_PRIVATE_PAIR_ROOT=str(pair), SR_PRIVATE_OPENING_APPROVED="1")
-    if os.environ.get("SR_OPENING_NATIVE_INPUT_DIAGNOSTIC") == "1":
+    diagnostic = os.environ.get("SR_OPENING_NATIVE_INPUT_DIAGNOSTIC")
+    if diagnostic in ("1", "virtual"):
         check_game(game)
         with (run/"report.json").open("xb") as report:
+            if diagnostic == "virtual":
+                return diagnose_input(obs, run, godot, game, common, report, virtual=True)
             return diagnose_input(obs, run, godot, game, common, report)
     try:
         editor_ok = private_child(obs, [godot, "--path", str(ROOT), "--headless", "--audio-driver",
@@ -384,8 +388,8 @@ def inner(run, godot):
 
 
 @contextlib.contextmanager
-def owned_role(obs, run, name, role, godot, game, common, *, witness=None):
-    if witness is not None and (name, role) != ("input-diagnostic", "original"):
+def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtual=False):
+    if (virtual or witness is not None) and (name, role) != ("input-diagnostic", "original"):
         raise ValueError("wrong diagnostic role")
     sandbox = run/name
     sandbox.mkdir(mode=0o700)
@@ -397,6 +401,12 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None):
     try:
         sound = native_null_sink(obs, sandbox) if role == "original" else contextlib.nullcontext()
         with sound, obs.isolated_display(sandbox, 16 if role == "original" else 24):
+            if virtual:
+                import wine_virtual_desktop as vd
+                try:
+                    vd.configure(sandbox, obs)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    raise RoleStartupError(vd.UNAVAILABLE) from None
             argv = (["/usr/bin/wine", str(game/"SR.exe")] if role == "original" else
                     [godot, "--path", str(ROOT), "--display-driver", "x11", "--audio-driver",
                      "Dummy", "--rendering-method", "gl_compatibility", "--position", "0,0",
@@ -409,38 +419,52 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None):
                                        env=env, stderr=subprocess.PIPE if witness is not None else None)
             try:
                 with witness.reading(process.stderr) if witness is not None else contextlib.nullcontext():
-                    xid = role_window(obs, process)
+                    try:
+                        xid = role_window(obs, process)
+                    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                        if virtual:
+                            raise RoleStartupError(vd.NO_CHILD) from None
+                        raise
                     started = True
                     yield process, xid
             finally:
                 obs.terminate(process)
+    except RoleStartupError:
+        raise
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as err:
         if started:
             raise
         raise RoleStartupError("driver_startup") from err
 
 
-def diagnose_input(obs, run, godot, game, common, report):
+def diagnose_input(obs, run, godot, game, common, report, *, virtual=False):
     import native_opening_calibration as cal
     from native_input_trace import LiveInputWitness, UNAVAILABLE, owned_root_xid
     from opening_first_route import OwnedOpeningWindow
     from xserver_button import XButtonWitness
+    import wine_virtual_desktop as vd
 
     witness = LiveInputWitness()
     xbutton = None
     checkpoint = obs.STOP.checkpoint
     try:
+        options = {"virtual": True} if virtual else {}
         with owned_role(obs, run, "input-diagnostic", "original", godot, game, common,
-                        witness=witness) as (process, xid):
-            window = OwnedOpeningWindow(os.environ["DISPLAY"], int(xid), 16, "original", process.pid)
+                        witness=witness, **options) as (process, xid):
+            window = OwnedOpeningWindow(os.environ["DISPLAY"], int(xid), 16, "original", process.pid,
+                                        **({"exact_focus": True} if virtual else {}))
             window.check()
+            root = owned_root_xid(window.env)
+            parent = vd.verify_parent(int(xid), root, window.env) if virtual else None
             window.command("mousemove", "639", "479")
             with cal.owned_wait(process.pid, game/"SR.exe") as vm_wait:
                 if vm_wait is None:
                     raise cal.CalibrationError("native_vm_reader_unavailable")
                 cal.observe_title(window, checkpoint)
-                root = owned_root_xid(window.env)
-                with XButtonWitness(window.env, root, int(xid), cal.opening_pair.START) as xbutton:
+                if virtual and vd.verify_parent(int(xid), root, window.env) != parent:
+                    raise vd.UnverifiedDesktop(vd.NO_CHILD)
+                with XButtonWitness(window.env, root, int(xid), cal.opening_pair.START,
+                                    **({"parent": parent} if virtual else {})) as xbutton:
                     cal.start_verified(window, checkpoint, witness=witness,
                                        root_xid=root, xbutton=xbutton)
                 deadline = time.monotonic() + 2
@@ -448,14 +472,20 @@ def diagnose_input(obs, run, godot, game, common, report):
                     checkpoint()
                     window.check()
                     time.sleep(.10)
+                if virtual and vd.verify_parent(int(xid), root, window.env) != parent:
+                    raise vd.UnverifiedDesktop(vd.NO_CHILD)
                 result = witness.result()
-    except RoleStartupError:
-        startup_report(report)
-        return 2
+    except RoleStartupError as err:
+        if not virtual:
+            startup_report(report)
+            return 2
+        result = str(err) if str(err) in vd.TERMINALS else vd.NO_CHILD
+    except vd.UnverifiedDesktop:
+        result = vd.NO_CHILD
     except cal.CalibrationError as err:
         result = str(err)
     except (OSError, ValueError, subprocess.SubprocessError):
-        result = UNAVAILABLE
+        result = vd.NO_CHILD if virtual else UNAVAILABLE
     row = {"status": "NOT_RUN", "first": result}
     if witness.root_focus_fallback:
         row["root_focus_fallback"] = True
@@ -522,13 +552,13 @@ def main():
             import sr_accept
             print("PREFLIGHT=PASS ORIGINAL_PAIR=NOT_RUN")
             return 0
-        if mode not in ("real", "input-diagnostic", "check-source") or not DRIVER.is_file() or not FIXED_PINS.is_file():
+        if mode not in ("real", "input-diagnostic", "input-virtual-desktop", "check-source") or not DRIVER.is_file() or not FIXED_PINS.is_file():
             raise ValueError("not configured")
         expected = pins()
         a = os.environ.pop("SR_OPENING_DRIVE_FILE_ID", "")
         b = os.environ.pop("SR_OPENING_REFS_DRIVE_FILE_ID", "")
         calibration = expected.get("reference_mode") == "native-calibration"
-        diagnostic = mode == "input-diagnostic"
+        diagnostic = mode in ("input-diagnostic", "input-virtual-desktop")
         if diagnostic and not calibration:
             raise ValueError("diagnostic requires native mode")
         cursor = "source_missing"
@@ -552,7 +582,7 @@ def main():
             run = Path(d)
             env = env_for(run)
             if diagnostic:
-                env["SR_OPENING_NATIVE_INPUT_DIAGNOSTIC"] = "1"
+                env["SR_OPENING_NATIVE_INPUT_DIAGNOSTIC"] = ("virtual" if mode == "input-virtual-desktop" else "1")
             cursor = "source"
             bundles = [(a, "original_zip_sha256", run/"game")]
             (run/"pair").mkdir(mode=0o700)

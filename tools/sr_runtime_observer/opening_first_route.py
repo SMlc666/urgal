@@ -38,12 +38,14 @@ def opening_refs(root):
 class OwnedOpeningWindow(Window):
     """Retain the #51 focused Xvfb guard and require the supplied client PID."""
 
-    def __init__(self, display, xid, depth, role, pid):
+    def __init__(self, display, xid, depth, role, pid, *, exact_focus=False):
         self.expected_pid = pid
+        self.exact_focus = exact_focus
         super().__init__(display, xid, depth, role)
 
     def check(self):
         root_focus = super().check()
+        require(not root_focus or not self.exact_focus, "wrong_focus")
         require(self.command("getwindowpid", str(self.xid)) == str(self.expected_pid),
                 "wrong_window_owner")
         return root_focus
