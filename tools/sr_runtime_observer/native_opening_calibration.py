@@ -4,6 +4,7 @@ from enum import IntEnum
 from pathlib import Path
 import hashlib
 import os
+import subprocess
 import time
 
 from PIL import Image
@@ -26,6 +27,17 @@ CODE = 0x401000
 CODE_FILE = 0x600
 ATLAS_SIZE = (240, 352)
 SIZE = (640, 480)
+# Pinned PE32 (SizeOfImage 0x251000; not large-address aware). In the original,
+# 420F06 stores the 421074/433FD8 constructor result via AVG_SLOT_REF;
+# 4210A1 supplies the class, 434324 marks it ready, 435421 reads that flag.
+PE_END = PE_BASE + 0x251000
+AVG_SLOT_REF, AVG_SLOT = 0x5DC74C, 0x587AB8
+AVG_CLASS_REF, AVG_VTABLE = 0x5881B8, 0x588204
+AVG_READY = 0x54
+AVG_ABSENT = "native_a01_avg_absent"
+AVG_NOT_READY = "native_a01_avg_not_ready"
+AVG_READY_NO_ALIAS = "native_a01_avg_ready"
+AVG_UNCERTAIN = "native_a01_avg_uncertain"
 
 
 class WaitSample(IntEnum):
@@ -51,7 +63,8 @@ TERMINALS = {"native_title_unverified", "native_start_hover_unverified",
              "native_endpoint_unclassified", "native_pause_unobserved",
              "native_vm_reader_unavailable", "native_wait_not_observed",
              "native_wait_unbracketed", "native_pause_visual_mismatch",
-             "native_pause_unstable"} | set(NOT_OBSERVED.values())
+             "native_pause_unstable", AVG_ABSENT, AVG_NOT_READY, AVG_READY_NO_ALIAS,
+             AVG_UNCERTAIN} | set(NOT_OBSERVED.values())
 
 
 def sample_cursor(read):
@@ -78,6 +91,51 @@ def sample_cursor(read):
     if value(0, 1) != 1 or value(0xDB0, 1) != 0 or value(0xDB1, 1) != 0:
         return WaitSample.WAIT_STATE_MISMATCH
     return WaitSample.EXACT_WAIT
+
+
+class OwnedVmReader:
+    def __init__(self, read):
+        self._read = read
+
+    def __call__(self):
+        return sample_cursor(self._read)
+
+    def avg_lifecycle(self):
+        """Read only this exact class's lifecycle at a missing-alias deadline."""
+        def exact(address, size):
+            data = self._read(address, size)
+            if len(data) != size:
+                raise OSError("short native field")
+            return data
+
+        def word(address):
+            return int.from_bytes(exact(address, 4), "little")
+
+        try:
+            if (exact(SNAP + 0x95C, 4) == b"a01\0" or
+                    word(AVG_SLOT_REF) != AVG_SLOT or word(AVG_CLASS_REF) != AVG_VTABLE):
+                return AVG_UNCERTAIN
+            obj = word(AVG_SLOT)
+            result = AVG_ABSENT
+            if obj:
+                if (obj & 3 or not 0x10000 <= obj <= 0x7FFFFFFF - AVG_READY or
+                        not (obj + AVG_READY < PE_BASE or obj >= PE_END)):
+                    return AVG_UNCERTAIN
+                prior = None
+                for _ in range(2):
+                    if word(AVG_SLOT) != obj or word(obj) != AVG_VTABLE:
+                        return AVG_UNCERTAIN
+                    flag = exact(obj + AVG_READY, 1)[0]
+                    if flag not in (0, 1) or (prior is not None and flag != prior):
+                        return AVG_UNCERTAIN
+                    prior = flag
+                result = AVG_READY_NO_ALIAS if prior else AVG_NOT_READY
+            if (word(AVG_SLOT) != obj or (obj and word(obj) != AVG_VTABLE) or
+                    exact(SNAP + 0x95C, 4) == b"a01\0"):
+                return AVG_UNCERTAIN
+            return result
+        except OSError:
+            return AVG_UNCERTAIN
 
 
 @contextmanager
@@ -109,7 +167,7 @@ def owned_wait(pid, executable):
             same = False
         if not same:
             raise CalibrationError("native_vm_unverified")
-        yield lambda: sample_cursor(read)
+        yield OwnedVmReader(read)
     finally:
         os.close(fd)
 
@@ -194,6 +252,15 @@ def observe_pause(window, title, vm_wait, checkpoint, *,
         raise CalibrationError("native_pause_unobserved")
     if vm_wait is None:
         raise CalibrationError("native_vm_reader_unavailable")
+    if strongest is WaitSample.ALIAS_NOT_OBSERVED and isinstance(vm_wait, OwnedVmReader):
+        checkpoint()
+        try:
+            window.check()
+            outcome = vm_wait.avg_lifecycle()
+            window.check()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            outcome = AVG_UNCERTAIN
+        raise CalibrationError(outcome)
     if strongest is not WaitSample.EXACT_WAIT:
         raise CalibrationError(NOT_OBSERVED[strongest])
     if not saw_bracketed_wait:

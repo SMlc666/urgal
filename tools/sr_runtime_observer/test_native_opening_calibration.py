@@ -200,6 +200,112 @@ class Calibration(unittest.TestCase):
                                      sleep=lambda _: clock.sleep(12))
         visual.assert_not_called()
 
+    def avg_read(self, obj=0x770000, flag=1, **overrides):
+        n = native
+        table = {
+            n.SNAP + 0x95C: b"\0"*4, n.AVG_SLOT_REF: n.AVG_SLOT,
+            n.AVG_CLASS_REF: n.AVG_VTABLE, n.AVG_SLOT: obj,
+            obj: n.AVG_VTABLE, obj + n.AVG_READY: bytes([flag]),
+        }
+        table.update({int(k[1:], 16): v for k, v in overrides.items()})
+        trace = []
+
+        def read(address, size):
+            trace.append((address, size))
+            raw = table[address]
+            if isinstance(raw, Exception):
+                raise raw
+            if hasattr(raw, "__next__"):
+                raw = next(raw)
+            return raw if isinstance(raw, bytes) else raw.to_bytes(size, "little")
+
+        return native.OwnedVmReader(read), trace
+
+    def test_lifecycle_distinguishes_stable_absent_not_ready_and_ready(self):
+        n = native
+        for obj, flag, expected in ((0, 0, n.AVG_ABSENT),
+                                    (0x770000, 0, n.AVG_NOT_READY),
+                                    (0x770000, 1, n.AVG_READY_NO_ALIAS)):
+            with self.subTest(obj=obj, flag=flag):
+                vm, trace = self.avg_read(obj, flag)
+                self.assertEqual(vm.avg_lifecycle(), expected)
+                self.assertLessEqual(len(trace), 13)
+                if obj:
+                    self.assertEqual(trace.count((obj, 4)), 3)
+                    self.assertEqual(trace.count((obj+n.AVG_READY, 1)), 2)
+
+    def test_lifecycle_never_uses_unproven_pointers_or_fields(self):
+        n = native
+        for obj in (1, 0x10001, n.PE_BASE, n.PE_END-4, 0x7FFFFFFC, 0x81110000):
+            with self.subTest(obj=obj):
+                vm, trace = self.avg_read(obj)
+                self.assertEqual(vm.avg_lifecycle(), n.AVG_UNCERTAIN)
+                self.assertNotIn((obj, 4), trace)
+        obj = 0x770000
+        for address in (n.AVG_SLOT_REF, n.AVG_CLASS_REF, obj):
+            with self.subTest(address=address):
+                vm, trace = self.avg_read(obj, **{f"x{address:x}": 0})
+                self.assertEqual(vm.avg_lifecycle(), n.AVG_UNCERTAIN)
+                self.assertNotIn((obj+n.AVG_READY, 1), trace)
+
+    def test_lifecycle_refuses_racing_short_or_denied_reads(self):
+        n = native
+        obj = 0x770000
+        cases = ((n.AVG_SLOT, iter((obj, obj, obj+4))),
+                 (n.AVG_SLOT, iter((0, obj))),
+                 (n.AVG_SLOT, OSError("private")),
+                 (n.AVG_CLASS_REF, b"\x00\x01"),
+                 (obj, iter((n.AVG_VTABLE, 0))),
+                 (obj+n.AVG_READY, iter((0, 1))),
+                 (obj+n.AVG_READY, 2),
+                 (n.SNAP+0x95C, iter((b"\0"*4, b"a01\0"))))
+        for address, raw in cases:
+            with self.subTest(address=address):
+                vm, trace = self.avg_read(obj, **{f"x{address:x}": raw})
+                self.assertEqual(vm.avg_lifecycle(), n.AVG_UNCERTAIN)
+                self.assertNotIn((obj+4, 4), trace)
+
+    def test_lifecycle_does_not_replace_other_terminals_or_acceptance(self):
+        n = native
+        sample = n.WaitSample
+        for frame, state, expected, count in (
+            (TITLE, sample.ALIAS_NOT_OBSERVED, "native_pause_unobserved", 0),
+            (PAUSE, sample.EARLIER_PC, "native_a01_earlier_pc_observed", 0),
+            (PAUSE, sample.ALIAS_NOT_OBSERVED, n.AVG_READY_NO_ALIAS, 1),
+            (PAUSE, sample.EXACT_WAIT, None, 0),
+        ):
+            with self.subTest(state=state, expected=expected):
+                clock = Clock()
+                window = Mock()
+                window.grab.return_value = frame
+                vm, _ = self.avg_read()
+                with patch.object(n, "sample_cursor", return_value=state), patch.object(
+                    vm, "avg_lifecycle", wraps=vm.avg_lifecycle
+                ) as lifecycle:
+                    def observe():
+                        return n.observe_pause(window, TITLE, vm, Mock(), now=clock.now,
+                                               sleep=clock.sleep if expected is None else
+                                               lambda _: clock.sleep(12))
+                    if expected is not None:
+                        with self.assertRaisesRegex(n.CalibrationError, f"^{expected}$"):
+                            observe()
+                    else:
+                        self.assertEqual(observe().tobytes(), PAUSE.tobytes())
+                    self.assertEqual(lifecycle.call_count, count)
+
+    def test_deadline_probe_refuses_after_losing_window_ownership(self):
+        n = native
+        clock = Clock()
+        window = Mock()
+        window.grab.return_value = PAUSE
+        window.check.side_effect = [None, None, ValueError("private")]
+        vm, trace = self.avg_read()
+        with patch.object(n, "sample_cursor", return_value=n.WaitSample.ALIAS_NOT_OBSERVED):
+            with self.assertRaisesRegex(n.CalibrationError, f"^{n.AVG_UNCERTAIN}$"):
+                n.observe_pause(window, TITLE, vm, Mock(), now=clock.now,
+                                sleep=lambda _: clock.sleep(12))
+        self.assertEqual(trace, [])
+
     def test_hosted_public_status_only_accepts_fixed_endpoint_codes(self):
         root = self.setup_path()
         report = root/"report.json"
@@ -207,7 +313,9 @@ class Calibration(unittest.TestCase):
                      "native_wait_unbracketed", "native_pause_visual_mismatch", "native_pause_unstable",
                      "native_a01_alias_not_observed", "native_a01_identity_not_confirmed",
                      "native_a01_earlier_pc_observed", "native_a01_later_pc_observed",
-                     "native_wait_state_mismatch"):
+                     "native_wait_state_mismatch", "native_a01_avg_absent",
+                     "native_a01_avg_not_ready", "native_a01_avg_ready",
+                     "native_a01_avg_uncertain"):
             with self.subTest(code=code):
                 row = {"status":"NOT_RUN", "first":code}
                 report.write_text(json.dumps(row), encoding="ascii")
