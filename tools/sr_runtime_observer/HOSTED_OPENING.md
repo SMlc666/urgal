@@ -56,8 +56,12 @@ windows, Wine's exact whole-to-client link. The X11 carrier's window-local
 coordinates are not the root click: the immediately following same-thread
 mapping must independently verify the owned X root and root point for each
 edge. Fixed failure codes distinguish no recognized left-button handler line,
-a handler line without the owned binding, unpaired owned edges, unverified
-root mapping, and an observed mismatched root point. A separate fixed
+a handler line without the owned binding, an owned down or up alone
+(with or without a separately seen unbound opposite edge), invalid owned
+edge order or repetitions, unverified root mapping, and an observed
+mismatched root point. An unbound opposite edge is not proof of the same
+gesture, a particular Wine capture target, or a Win32 dispatch.
+Premature owned release invalidates the witness as before. A separate fixed
 `NATIVE_START_XFOCUS=ROOT_FALLBACK` marker is present only if the existing
 last pre-down check used its exact-original fullscreen fallback. Neither a
 carrier line nor X focus proves the game's Win32 focus or callback.

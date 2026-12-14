@@ -15,13 +15,20 @@ UNAVAILABLE = "native_start_wine_trace_unavailable"
 MISSING = "native_start_wine_ingress_unverified"  # Historical reports.
 HANDLER_UNOBSERVED = "native_start_wine_button_handler_unobserved"
 FOREIGN_CARRIER = "native_start_wine_button_carrier_unbound"
-OWNED_UNPAIRED = "native_start_wine_owned_button_unpaired"
+OWNED_UNPAIRED = "native_start_wine_owned_button_unpaired"  # Historical reports.
+OWNED_DOWN_ONLY = "native_start_wine_owned_down_only"
+OWNED_UP_ONLY = "native_start_wine_owned_up_only"
+OWNED_DOWN_UNBOUND_UP = "native_start_wine_owned_down_unbound_up"
+OWNED_UP_UNBOUND_DOWN = "native_start_wine_owned_up_unbound_down"
+OWNED_ORDER = "native_start_wine_owned_button_order_unverified"
 ROOT_UNVERIFIED = "native_start_wine_root_unverified"
 ROOT_POINT_MISMATCH = "native_start_wine_root_point_mismatch"
 INGRESS_ONLY = "native_start_wine_ingress_only"
 DISPATCHED = "native_start_wine_dispatch_observed"
 TERMINALS = {UNAVAILABLE, MISSING, HANDLER_UNOBSERVED, FOREIGN_CARRIER,
-             OWNED_UNPAIRED, ROOT_UNVERIFIED, ROOT_POINT_MISMATCH, INGRESS_ONLY, DISPATCHED}
+             OWNED_UNPAIRED, OWNED_DOWN_ONLY, OWNED_UP_ONLY, OWNED_DOWN_UNBOUND_UP,
+             OWNED_UP_UNBOUND_DOWN, OWNED_ORDER, ROOT_UNVERIFIED, ROOT_POINT_MISMATCH,
+             INGRESS_ONLY, DISPATCHED}
 
 # Wine 9.0 winex11.drv/window.c map_window owns the whole X window.
 # winex11.drv/mouse.c reports a zero-based button on the cursor channel.
@@ -74,7 +81,8 @@ class InputWitness:
         self._owner = None
         self._released = False
         self._carrier = self._ingress = self._dispatch = 0
-        self._unbound_carrier = False
+        self._owned_edges = self._unbound_edges = 0
+        self._duplicate_owned_edge = False
         self.root_focus_fallback = False
         self._pending_edge = None
         self._root_point_mismatch = False
@@ -159,16 +167,19 @@ class InputWitness:
         if match := BUTTON.fullmatch(row):
             tag, edge, hwnd, xid, _x_local, _y_local = match.groups()
             xid = int(xid, 16)
+            is_up = edge == b"Release"
+            edge_bit = 2 if is_up else 1
             if ((tag, int(hwnd, 16)) == owner and
                     (xid == wanted_xid or self._clients.get(wanted_xid) == (owner, xid))):
-                is_up = edge == b"Release"
+                self._duplicate_owned_edge |= bool(self._owned_edges & edge_bit)
+                self._owned_edges |= edge_bit
                 self._carrier = self._edge(self._carrier, is_up)
                 if self._carrier > 0:
                     self._pending_edge = xid, is_up
-            elif edge == b"Press" or self._released:
+            elif not is_up or self._released:
                 # A strict left-button handler line in the armed interval
                 # without the bound owner/thread/XID; not this click's proof.
-                self._unbound_carrier = True
+                self._unbound_edges |= edge_bit
         elif (match := ROOT_COORDS.fullmatch(row)) and self._pending_edge is not None:
             tag, hwnd, xid, event_root, x, y = match.groups()
             pending_xid, is_up = self._pending_edge
@@ -192,9 +203,14 @@ class InputWitness:
         if self._invalid or not self._released or self._owner is None or self._tail:
             return UNAVAILABLE
         if self._carrier != 2:
-            if self._carrier:
-                return OWNED_UNPAIRED
-            return FOREIGN_CARRIER if self._unbound_carrier else HANDLER_UNOBSERVED
+            # These are weaker observations, not alternate accepted pairs.
+            if self._duplicate_owned_edge or self._owned_edges == 3:
+                return OWNED_ORDER
+            if self._owned_edges == 1:
+                return OWNED_DOWN_UNBOUND_UP if self._unbound_edges & 2 else OWNED_DOWN_ONLY
+            if self._owned_edges == 2:
+                return OWNED_UP_UNBOUND_DOWN if self._unbound_edges & 1 else OWNED_UP_ONLY
+            return FOREIGN_CARRIER if self._unbound_edges else HANDLER_UNOBSERVED
         if self._root_point_mismatch:
             return ROOT_POINT_MISMATCH
         if self._ingress != 2:
