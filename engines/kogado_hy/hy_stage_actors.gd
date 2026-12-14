@@ -7,6 +7,9 @@ const EYE_TABLE := ARCHIVE + "EyeAnime.csv"
 const FEATHER_TABLE := ARCHIVE + "FeaAnime.csv"
 const TICKS_PER_SECOND := 30.0
 const EYE_FRAMES := [0, 1, 2, 1, 0, 1, 2, 1]
+const SLOT_MARKS := [2, 1, 3]
+const DRAW_ORDER := [2, 0, 1]
+const MOTION_END := 8
 
 
 class Atlas:
@@ -32,6 +35,10 @@ var _feathers := {}
 var _tables_loaded := false
 var _fraction := 0.0
 var _rng := RandomNumberGenerator.new()
+var _outgoing: Array[Slot] = [null, null, null]
+var _incoming_marks := PackedInt32Array([0, 0, 0])
+var _phase := MOTION_END
+var _moving_art := false
 
 
 func clear_assets() -> void:
@@ -45,6 +52,7 @@ func reset() -> void:
 	for i in _slots.size():
 		_slots[i] = Slot.new()
 	_fraction = 0.0
+	_end_motion()
 
 
 # 4283AC / 4284CB: the source uses THyCSV's record marker and three
@@ -68,6 +76,11 @@ static func _read_table(data: PackedByteArray) -> Dictionary:
 
 
 func commit(chars: Array, vfs: UrgalVFS, load_surface: Callable, move_mode: int = 0) -> void:
+	_end_motion()
+	_commit(chars, vfs, load_surface, move_mode)
+
+
+func _commit(chars: Array, vfs: UrgalVFS, load_surface: Callable, move_mode: int) -> void:
 	if chars.size() != _slots.size():
 		return
 	# The VFS exists before archives are mounted. Lookup on first actor bind.
@@ -106,6 +119,55 @@ func _transfer_bank(chars: Array, lead: int) -> void:
 		_slots[tail] = Slot.new()
 
 
+func motion_active() -> bool:
+	return _phase < MOTION_END
+
+
+func _end_motion() -> void:
+	_phase = MOTION_END
+	_outgoing.fill(null)
+	_incoming_marks.fill(0)
+	_moving_art = false
+
+
+func begin_motion(chars: Array, vfs: UrgalVFS, load_surface: Callable, mode: int,
+		cut_on_entry: bool) -> void:
+	_end_motion()
+	if chars.size() != _slots.size():
+		return
+	# Unprotected skip enters an immediate cut before Stage mode 3. Keep
+	# its rendered bank and the Stage barrier, not stale pre-cut donors.
+	# The cut's ancillary native effects are not reproduced here.
+	if cut_on_entry:
+		_commit(chars, vfs, load_surface, 0)
+	elif mode == 1 or mode == 2:
+		var lead := 0 if mode == 1 else 2
+		var tail := 2 - lead
+		if _slots[lead].actor_id >= 0:
+			_outgoing[lead] = _slots[lead]
+		_commit(chars, vfs, load_surface, mode)
+		var mark: int = SLOT_MARKS[tail]
+		for i in _slots.size():
+			# Native lead + center test the zero actor ID before marking;
+			# an absent actor has no panel to paint even if marked.
+			if (_slots[i].actor_id >= 0 if i == tail else _slots[i].actor_id != 0):
+				_incoming_marks[i] = mark
+	else:
+		# 42BA54 mode 0 only retires unequal same-slot records.
+		for i in _slots.size():
+			if _slots[i].actor_id == int(chars[i]):
+				continue
+			if _slots[i].actor_id >= 0:
+				_outgoing[i] = _slots[i]
+			if int(chars[i]) >= 0:
+				_incoming_marks[i] = SLOT_MARKS[i]
+		_commit(chars, vfs, load_surface, 0)
+	_phase = 0 # Even an equal or empty bank owns the eight deliveries.
+	for i in _slots.size():
+		_moving_art = _moving_art or _outgoing[i] != null \
+			or (_incoming_marks[i] != 0 and _slots[i].actor_id >= 0)
+
+
 static func _bind(table: Dictionary, stem: String, aid: int, load_surface: Callable) -> Atlas:
 	if not table.has(aid):
 		return null
@@ -128,8 +190,8 @@ static func _bind(table: Dictionary, stem: String, aid: int, load_surface: Calla
 	return atlas
 
 
-func advance(delta: float, enabled: bool) -> bool:
-	if not enabled or not is_finite(delta) or delta <= 0.0:
+func advance(delta: float, enabled: bool, force_motion: bool = false) -> bool:
+	if (not enabled and not motion_active()) or not is_finite(delta) or delta <= 0.0:
 		return false
 	_fraction += delta * TICKS_PER_SECOND
 	var elapsed := floori(_fraction + 0.000001)
@@ -139,15 +201,21 @@ func advance(delta: float, enabled: bool) -> bool:
 	var changed := false
 	# 4359B8 -> 42CA28 checks elapsed ticks != 0; 42C844 and 42C9A4
 	# each step once per Stage update, even when the elapsed delta is > 1.
-	for slot in _slots:
-		if slot.eye != null and _tick_eye(slot):
-			changed = true
-		if slot.feather != null:
-			slot.feather_tick = (slot.feather_tick + 1) % 8
-			if slot.feather_tick % 2 == 0:
-				var frame := slot.feather_tick / 2
-				slot.feather_frame = 1 if frame == 3 else frame
+	if enabled:
+		for slot in _slots:
+			if slot.eye != null and _tick_eye(slot):
 				changed = true
+			if slot.feather != null:
+				slot.feather_tick = (slot.feather_tick + 1) % 8
+				if slot.feather_tick % 2 == 0:
+					var frame := slot.feather_tick / 2
+					slot.feather_frame = 1 if frame == 3 else frame
+					changed = true
+	if motion_active():
+		changed = changed or _moving_art
+		_phase += 1
+		if force_motion or _phase == MOTION_END:
+			_end_motion()
 	return changed
 
 
@@ -189,17 +257,104 @@ func paint(target: UrgalSurface, slot_index: int, aid: int, actor_origin: Vector
 		return
 	# 42D550: base actor first, then eye, then feather. Draw each actor's
 	# patches before the subsequent slot so occlusion matches the base order.
-	_paint_atlas(target, slot.eye, slot.eye_frame, actor_origin)
-	_paint_atlas(target, slot.feather, slot.feather_frame, actor_origin)
+	_paint_slot(target, slot, actor_origin, 128)
 
 
-static func _paint_atlas(target: UrgalSurface, atlas: Atlas, frame: int, origin: Vector2i) -> void:
+static func _paint_slot(target: UrgalSurface, slot: Slot, origin: Vector2i, weight: int) -> void:
+	_paint_atlas(target, slot.eye, slot.eye_frame, origin, weight)
+	_paint_atlas(target, slot.feather, slot.feather_frame, origin, weight)
+
+
+static func _paint_atlas(target: UrgalSurface, atlas: Atlas, frame: int, origin: Vector2i, weight: int) -> void:
 	if atlas == null or (frame == 0 and not atlas.alpha):
 		return
 	var src_y := (frame if atlas.alpha else frame - 1) * atlas.cell.y
 	var rect := Rect2i(Vector2i(0, src_y), atlas.cell)
-	if atlas.alpha:
-		target.blit_alpha(atlas.surface, rect, origin + atlas.origin)
-	else:
-		# 42D2C1 and 42D471 use opaque CopyRect (not color key / alpha).
-		target.blit_rect(atlas.surface, rect, origin + atlas.origin)
+	_blit_actor(target, atlas.surface, rect, origin + atlas.origin, weight, not atlas.alpha)
+
+
+static func origin_for(slot: int, size: Vector2i, height: int) -> Vector2i:
+	# Rest origin for base, overlays, snapshots and both motion banks.
+	return Vector2i(160 * (slot + 1) - (size.x >> 1), int((height - size.y) / 2.0))
+
+
+func paint_motion(target: UrgalSurface, load_actor: Callable, height: int) -> void:
+	# Native component order is R,L,C for each bank, old bank first.
+	for i in DRAW_ORDER:
+		if _outgoing[i] != null:
+			_paint_motion_panel(target, load_actor, height, _outgoing[i], i,
+				SLOT_MARKS[i], _phase, true)
+	for i in DRAW_ORDER:
+		_paint_motion_panel(target, load_actor, height, _slots[i], i,
+			_incoming_marks[i], _phase, false)
+
+
+static func _paint_motion_panel(target: UrgalSurface, load_actor: Callable, height: int,
+		slot: Slot, index: int, mark: int, phase: int, outgoing: bool) -> void:
+	if slot.actor_id < 0:
+		return
+	var weight := 128
+	if outgoing:
+		weight = (MOTION_END - phase) * 16
+	elif mark != 0 and mark == SLOT_MARKS[index]:
+		weight = phase * 16
+	if weight == 0:
+		return
+	var art: UrgalSurface = load_actor.call(slot.actor_id)
+	if art == null:
+		return
+	var size := Vector2i(art.get_width(), art.get_height())
+	var origin := origin_for(index, size, height)
+	var displacement := 20 * (phase if outgoing else MOTION_END - phase)
+	if mark == 2:
+		origin.x -= displacement
+	elif mark == 3:
+		origin.x += displacement
+	_blit_actor(target, art, Rect2i(Vector2i.ZERO, size), origin, weight, false)
+	_paint_slot(target, slot, origin, weight)
+
+
+static func _blit_actor(target: UrgalSurface, art: UrgalSurface, area: Rect2i, origin: Vector2i,
+		weight: int, opaque: bool) -> void:
+	if weight == 128:
+		if opaque:
+			target.blit_rect(art, area, origin)
+		else:
+			target.blit_alpha(art, area, origin)
+		return
+	# Clip in local panel coordinates before reading through either surface.
+	var clip := Rect2i(Vector2i.ZERO, area.size).intersection(
+		Rect2i(-origin, Vector2i(target.get_width(), target.get_height())))
+	if not clip.has_area():
+		return
+	var window := target.image.get_region(Rect2i(origin + clip.position, clip.size))
+	var src := art.image.get_region(Rect2i(area.position + clip.position, clip.size)).get_data()
+	var dst := window.get_data()
+	var codec := target.partial_alpha_codec
+	var result := PackedByteArray()
+	if codec != null and codec.has_method("actor_alpha_q7_rgba") and clip.get_area() >= 1024:
+		result = codec.call("actor_alpha_q7_rgba", dst, src, weight, int(opaque))
+	if result.size() != dst.size():
+		result = mix_actor_rgba(dst, src, weight, opaque)
+	window.set_data(clip.size.x, clip.size.y, false, Image.FORMAT_RGBA8, result)
+	target.image.blit_rect(window, Rect2i(Vector2i.ZERO, clip.size), origin + clip.position)
+
+
+static func mix_actor_rgba(dst: PackedByteArray, src: PackedByteArray, weight: int,
+		opaque: bool) -> PackedByteArray:
+	# SR RGB8 AlphaScale path 4C5B38 + 4C5B80/4C5C0C. Integer lanes
+	# implement floor((D*(128-a)+S*a)/128), preserving destination A.
+	const LANES := 0x00ff00ff
+	var d := dst.to_int32_array()
+	var s := src.to_int32_array()
+	for i in d.size():
+		var sv := s[i]
+		var a := weight if opaque else (((sv >> 24) & 255) * weight) / 255
+		if a == 0:
+			continue
+		var dv := d[i]
+		var b := 128 - a
+		var rb := ((((dv & LANES) * b + (sv & LANES) * a) >> 7) & LANES)
+		var g := (((((dv >> 8) & 255) * b + ((sv >> 8) & 255) * a) >> 7) << 8)
+		d[i] = (dv & 0xff000000) | rb | g
+	return d.to_byte_array()

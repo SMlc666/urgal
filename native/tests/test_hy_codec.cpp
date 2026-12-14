@@ -91,7 +91,50 @@ static bool masked_rgba_domain() {
            out == source;
 }
 
+static bool actor_rgba_domain() {
+    std::array<uint8_t, 256 * 4> back{}, front{};
+    for (int a = 0; a < 256; ++a) {
+        back[4 * a] = a;
+        back[4 * a + 1] = 255 - a;
+        back[4 * a + 2] = 61;
+        back[4 * a + 3] = a ^ 42;
+        front[4 * a] = 255 - a;
+        front[4 * a + 1] = a;
+        front[4 * a + 2] = a ^ 13;
+        front[4 * a + 3] = a;
+    }
+    for (int opaque : {0, 1}) {
+        for (int q = 0; q <= 128; ++q) {
+            auto result = back;
+            if (!urgal::rgba::actor_alpha_q7(result, front, q, opaque))
+                return false;
+            for (int a = 0; a < 256; ++a) {
+                const int weight = opaque ? q : a * q / 255;
+                for (int ch = 0; ch < 3; ++ch) {
+                    const int i = 4 * a + ch;
+                    const int slope = (int(front[i]) - int(back[i])) * weight;
+                    const int delta = slope < 0 ? -((127 - slope) / 128) : slope / 128;
+                    if (result[i] != int(back[i]) + delta)
+                        return false;
+                }
+                if (result[4 * a + 3] != back[4 * a + 3])
+                    return false;
+            }
+        }
+    }
+    auto result = back;
+    return !urgal::rgba::actor_alpha_q7(result, front, 129, 0)
+        && !urgal::rgba::actor_alpha_q7(result, front, 64, 2)
+        && !urgal::rgba::actor_alpha_q7(result, std::span(front).first(1), 64, 0)
+        && result == back;
+}
+
 int main(int argc, char** argv) {
+    if (!actor_rgba_domain()) {
+        std::cerr << "[FAIL] actor RGB8 Q7 opacity/alpha domain\n";
+        return 1;
+    }
+    std::cout << "[PASS] actor RGB8 Q7 66,048 pixels and malformed spans\n";
     if (!masked_rgba_domain()) {
         std::cerr << "[FAIL] masked Q7 RGBA exhaustive channel/weight domain\n";
         return 1;

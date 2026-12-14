@@ -678,6 +678,11 @@ func _render_stage_to(target: UrgalSurface, state: Dictionary, bind_weather: boo
 			# Panel creation replaces the DFM design offset using the loaded strip.
 			target.blit_alpha(bottom, Rect2i(), Vector2i(0, HEIGHT - bottom.get_height()))
 
+	# Motion banks are live-stage only; a full-stage snapshot must not
+	# capture actors from an unrelated in-progress actor draw.
+	if bind_weather and stage_actors.motion_active():
+		stage_actors.paint_motion(target, _resolve_char_surface, HEIGHT)
+		return
 	# 3-Slot Character Layer (Right, Left, Center matching TStageUnit paint order)
 	var chars: Array = state.get("chars", [-1, -1, -1])
 	if chars.size() == 3:
@@ -686,16 +691,8 @@ func _render_stage_to(target: UrgalSurface, state: Dictionary, bind_weather: boo
 			if cid >= 0:
 				var csurf := _resolve_char_surface(cid)
 				if csurf != null:
-					# 42AA74..42AAB0: slot center minus half the positive
-					# actor width, not half the remaining width. Preserve
-					# the signed origin so the blit clips, rather than
-					# sliding wide side poses and their atlas patches inward.
-					var actor_width: int = csurf.get_width()
-					var dx: int = 160 * (slot_idx + 1) - (actor_width >> 1)
-					# 42AA99..42AAC1 / 42C093..42C0A6 center Y with
-					# signed truncation toward zero, including oversized art.
-					var dy := int((HEIGHT - csurf.get_height()) / 2.0)
-					var origin := Vector2i(dx, dy)
+					var origin := StageActors.origin_for(slot_idx,
+						Vector2i(csurf.get_width(), csurf.get_height()), HEIGHT)
 					target.blit_alpha(csurf, Rect2i(0, 0, csurf.get_width(), csurf.get_height()), origin)
 					stage_actors.paint(target, slot_idx, cid, origin)
 

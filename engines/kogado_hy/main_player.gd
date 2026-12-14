@@ -1123,10 +1123,12 @@ func _process(delta: float) -> void:
 
 	# TStageUnit updates during an ordinary AVG click wait. Keep this after
 	# the menu/AppState guards but before presenting the current stage.
-	if surface_renderer.stage_actors.advance(delta, config_state.effect_mode == 0):
+	var stage_actors := surface_renderer.stage_actors
+	var was_actor_motion := stage_actors.motion_active()
+	if stage_actors.advance(delta, config_state.effect_mode == 0, skipping):
 		avg_dirty = true
 
-	var draw_stage_terminal := false
+	var draw_stage_terminal := was_actor_motion and not stage_actors.motion_active()
 	if surface_renderer.is_transition_active():
 		avg_transition_elapsed += delta
 		if engine.vm.waiting_stage:
@@ -1182,6 +1184,10 @@ func _process(delta: float) -> void:
 	# a new timer, an AUTO click, or a different scene.
 	var resume := engine.vm.visibility_yield
 	if engine.vm.waiting_stage:
+		if stage_actors.motion_active():
+			if avg_dirty:
+				_render_current_state()
+			return
 		if surface_renderer.is_transition_active():
 			_render_current_state()
 			return
@@ -1490,6 +1496,11 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 		avg_place_tick = 0 if config_state.place_show != 0 and vfs.exists(HySurfaceRenderer.place_path(args[0])) else -1
 	elif cmd in ["SCREEN_FX1", "SCREEN_FX2"] and args.size() >= 2:
 		surface_renderer.request_calendar(cmd, args[0], args[1], build_avg_render_state())
+	elif cmd == "ACTOR_BANK_DRAW" and args.size() == 2:
+		_last_committed_stage_state["chars"] = args[0].duplicate()
+		surface_renderer.stage_actors.begin_motion(args[0], surface_renderer.vfs,
+			surface_renderer.load_surface, int(args[1]), _skip_unprotected())
+		engine.vm.waiting_stage = true
 	elif cmd in ["CHARA_COMMIT", "CHARA_SHIFT"] and args.size() >= 2:
 		_last_committed_stage_state["chars"] = args[1].duplicate()
 		var move_mode := 0
