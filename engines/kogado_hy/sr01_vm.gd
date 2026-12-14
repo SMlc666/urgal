@@ -32,6 +32,8 @@ var authored_image_sha := PackedByteArray()
 # The native pre-display read flag does not change when paint completes.
 var authored_text_was_read := false
 var _pending_authored_read := ""
+var active_patch: UrgalPatchPackage = null
+var current_script_file: String = ""
 var current_scene_alias: String = ""
 var code: PackedByteArray = PackedByteArray()
 var strings: PackedStringArray = PackedStringArray()
@@ -307,8 +309,10 @@ func has_named_call() -> bool:
 
 
 func _image() -> Dictionary:
+	var sfile := current_script_file if not current_script_file.is_empty() else ("scr%04d" % script_id if script_id > 0 else "")
 	return {"id": script_id, "checksum": script_checksum, "code": code,
-		"strings": strings, "functions": functions, "authored_image_sha": authored_image_sha}
+		"strings": strings, "functions": functions, "authored_image_sha": authored_image_sha,
+		"script_file": sfile}
 
 
 func _use_image(image: Dictionary) -> void:
@@ -318,6 +322,8 @@ func _use_image(image: Dictionary) -> void:
 	strings = image.strings
 	functions = image.functions
 	authored_image_sha = image.authored_image_sha
+	var sfile := String(image.get("script_file", ""))
+	current_script_file = sfile if not sfile.is_empty() else ("scr%04d" % script_id if script_id > 0 else "")
 
 
 func _call_named(return_pc: int) -> bool:
@@ -343,6 +349,7 @@ func _call_named(return_pc: int) -> bool:
 			var other := SR01ScriptVM.new()
 			if not other.load_script(script_source.read_bytes("Script/" + prefix)) or other.script_id != sid:
 				return false
+			other.current_script_file = prefix
 			image = other._image()
 	# 00424edc: use the named function's first opcode, not script entry zero.
 	var entry := -1
@@ -389,6 +396,16 @@ func _get_str(idx: int) -> String:
 
 # SR.exe 426264 -> 4276B8 -> 40637C. The renderer replays all rows
 # through the current one (436354); 406088 replaces, not appends to, a row.
+
+func _get_display_str(idx: int) -> String:
+	var orig := _get_str(idx)
+	if active_patch != null and idx > 0 and idx < strings.size():
+		var lookup_name := current_script_file if not current_script_file.is_empty() else ("scr%04d" % script_id if script_id > 0 else "")
+		var patched: Variant = active_patch.lookup_text(lookup_name, script_id, authored_image_sha.hex_encode(), idx)
+		if patched is String:
+			return String(patched)
+	return orig
+
 func _position_text(x: int, y: int) -> void:
 	if x < 0 or x >= 26 or y < 0 or y >= 16:
 		return
@@ -764,7 +781,7 @@ func step(hosted := false) -> bool:
 		# Dialogue & Novel Mode (exact vm_opcodes.c 0x40..0x4A)
 		0x40:
 			var sidx := _pop()
-			var txt := _get_str(sidx)
+			var txt := _get_display_str(sidx)
 			# 405D90 latches 404AFC before display, also for deferred Novel
 			# output. This is the raw operand, not a log index or voice ID.
 			_pending_authored_read = system_data.authored_reads.key_for(authored_image_sha, script_id, sidx) \
@@ -974,10 +991,10 @@ func step(hosted := false) -> bool:
 			stack.append(place_id)
 		# 4-Choice SelWin (exact vm_opcodes.c 0x78: pops c3, c2, c1, c0)
 		0x78:
-			var s3 := _get_str(_pop())
-			var s2 := _get_str(_pop())
-			var s1 := _get_str(_pop())
-			var s0 := _get_str(_pop())
+			var s3 := _get_display_str(_pop())
+			var s2 := _get_display_str(_pop())
+			var s1 := _get_display_str(_pop())
+			var s0 := _get_display_str(_pop())
 			var list := PackedStringArray([s0, s1, s2, s3])
 			active_choices = list
 			waiting_choice = true

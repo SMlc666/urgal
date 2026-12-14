@@ -46,20 +46,37 @@ func set_musicu_form(form: Dictionary) -> bool:
 	return uses_authored_form
 
 
-func load_song_visuals(song_pak_path: String, codec: Object) -> bool:
+func load_song_visuals(song_pak_path: String, codec: Object, vfs: UrgalVFS = null, song_code: String = "") -> bool:
 	curtain_title = null
 	song_bg_surface = null
 	song_title_surface = null
-	var prov := HyPackVFSProvider.new()
-	if not prov.open(song_pak_path, codec):
-		return false
-	var bg_raw := prov.read_entry("songbg")
+	var bg_raw := PackedByteArray()
+	var curtain_raw := PackedByteArray()
+	var title_raw := PackedByteArray()
+	if vfs != null and not song_code.is_empty():
+		var bg_vp := "Song/%s/songbg" % song_code
+		var cur_vp := "Song/%s/curtain" % song_code
+		var title_vp := "Song/%s/songtitle" % song_code
+		if vfs.exists(bg_vp):
+			bg_raw = vfs.read_bytes(bg_vp)
+		if vfs.exists(cur_vp):
+			curtain_raw = vfs.read_bytes(cur_vp)
+		if vfs.exists(title_vp):
+			title_raw = vfs.read_bytes(title_vp)
+	if bg_raw.is_empty() or curtain_raw.is_empty() or title_raw.is_empty():
+		var prov := HyPackVFSProvider.new()
+		if not prov.open(song_pak_path, codec):
+			return false
+		if bg_raw.is_empty():
+			bg_raw = prov.read_entry("songbg")
+		if curtain_raw.is_empty():
+			curtain_raw = prov.read_entry("curtain")
+		if title_raw.is_empty():
+			title_raw = prov.read_entry("songtitle")
 	if not bg_raw.is_empty():
 		song_bg_surface = UrgalSurface.from_bytes(bg_raw)
-	var curtain_raw := prov.read_entry("curtain")
 	if not curtain_raw.is_empty():
 		curtain_title = UrgalSurface.from_bytes(curtain_raw)
-	var title_raw := prov.read_entry("songtitle")
 	if not title_raw.is_empty():
 		song_title_surface = UrgalSurface.from_bytes(title_raw)
 	return song_bg_surface != null and song_bg_surface.is_valid()

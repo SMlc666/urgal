@@ -24,6 +24,13 @@ func mount_provider(mount_point: String, provider: RefCounted, priority: int = 1
 	})
 	_sort_mounts()
 
+func unmount_provider(provider: RefCounted) -> void:
+	if provider == null:
+		return
+	for i in range(_mounts.size() - 1, -1, -1):
+		if _mounts[i].get("kind") == "provider" and _mounts[i].get("provider") == provider:
+			_mounts.remove_at(i)
+
 func get_mount_count() -> int:
 	return _mounts.size()
 

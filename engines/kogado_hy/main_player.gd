@@ -1897,9 +1897,14 @@ func _slot_script(sid: int, images: Dictionary) -> SR01ScriptVM:
 	if sid <= 0 or sid > 9999:
 		return null
 	if not images.has(sid):
-		var path := "Script/scr%04d" % sid
+		var sfile := "scr%04d" % sid
+		var path := "Script/" + sfile
 		var script := SR01ScriptVM.new()
-		images[sid] = script if vfs.exists(path) and script.load_script(vfs.read_bytes(path)) and script.script_id == sid else null
+		if vfs.exists(path) and script.load_script(vfs.read_bytes(path)) and script.script_id == sid:
+			script.current_script_file = sfile
+			images[sid] = script
+		else:
+			images[sid] = null
 	return images[sid]
 
 
@@ -2116,6 +2121,7 @@ func load_slot(slot_idx: int) -> bool:
 	var vm: SR01ScriptVM = prepared.vm
 	var state: Dictionary = prepared.state
 	_finish_map_slot_picker()
+	vm.active_patch = engine.active_patch
 	engine.vm = vm
 	_pause_elapsed = 0.0
 	_budget_resume_id = vm.get_instance_id() if _runnable(vm) else 0

@@ -26,6 +26,8 @@ func _init(font_size: int = 20, explicit_faces: Variant = null, reference_face: 
 		var system := SystemFont.new()
 		system.font_names = PackedStringArray([
 			"MS Gothic", "ＭＳ ゴシック", "Noto Sans CJK JP", "Noto Sans JP",
+			"Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC",
+			"WenQuanYi Micro Hei", "Microsoft YaHei", "SimHei", "PingFang SC",
 			"IPAGothic", "Droid Sans Fallback", "DejaVu Sans", "Liberation Sans",
 		])
 		system.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
