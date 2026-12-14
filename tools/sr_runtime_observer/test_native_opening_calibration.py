@@ -64,6 +64,42 @@ class Calibration(unittest.TestCase):
         window.click.assert_not_called()
         self.assertFalse((root/"refs").exists())
 
+    def test_title_settles_to_two_consecutive_strict_matches(self):
+        clock = Clock()
+        window = Mock()
+        window.grab.side_effect = [LETTER, TITLE, PAUSE, TITLE, TITLE]
+        checkpoint = Mock()
+
+        def classify(frame):
+            return ("neutral" if frame.tobytes() == TITLE.tobytes() else "unknown"), None
+
+        with patch.object(native.sr_accept, "classify", side_effect=classify):
+            result = native.observe_title(window, checkpoint, now=clock.now, sleep=clock.sleep)
+        self.assertEqual(result.tobytes(), TITLE.tobytes())
+        self.assertEqual(window.grab.call_count, 5)
+        self.assertEqual(window.check.call_count, 5)
+        self.assertEqual(checkpoint.call_count, 5)
+        window.click.assert_not_called()
+
+    def test_unsettled_title_reaches_timeout_without_sending_start(self):
+        clock = Clock()
+        window = Mock(role="original", expected_pid=8)
+        window.grab.return_value = TITLE
+        observe = native.observe_title
+        with patch.object(native, "observe_title", side_effect=lambda w, check: (
+                observe(w, check, now=clock.now, sleep=clock.sleep)
+        )), patch.object(native, "wait_atlas", return_value=None), patch.object(
+            native, "owned_wait", return_value=contextlib.nullcontext(None)
+        ), patch.object(native.sr_accept, "classify", side_effect=(
+            [("neutral", None)] + [("unknown", None)]*100
+        )), patch.object(native, "save_refs") as save:
+            with self.assertRaisesRegex(native.CalibrationError, "native_title_unverified"):
+                native.calibrate(window, SimpleNamespace(pid=8), None, None, None, Mock())
+        self.assertGreaterEqual(clock.t, 8)
+        self.assertLess(clock.t, 8.2)
+        window.click.assert_not_called()
+        save.assert_not_called()
+
     def test_finite_endpoint_without_wait_state_is_unclassified(self):
         clock = Clock()
         window = Mock()
