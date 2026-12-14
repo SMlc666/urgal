@@ -140,7 +140,73 @@ func _sample(text: String, novel: bool, eager: bool) -> Dictionary:
 	return out
 
 
+class InkProbe extends HyBitmapFont:
+	var lookups := 0
+	var transient := false
+
+	func _get_glyph(codepoint: int) -> Dictionary:
+		lookups += 1
+		if transient:
+			return {"img": null, "off": Vector2i.ZERO, "adv": 8}
+		return super._get_glyph(codepoint)
+
+
+func _settled_ink() -> void:
+	const Subwin := preload("res://engines/kogado_hy/profiles/sr_subwin.gd")
+	var ui := Subwin.new()
+	var wait := UrgalSurface.new(20, 140, Color.BLUE)
+	wait.fill_rect(Rect2i(0, 20, 20, 20), Color.RED)
+	var loader := func(path: String) -> UrgalSurface: return wait if path.get_basename() == "SR/MesWait" else null
+	ui.bind({}, loader)
+	var state := {"message": "AB\nBA", "waiting_click": true, "wait_tick": 0}
+	var font := InkProbe.new(20, [])
+	_install_fixture_glyphs(font, "AB")
+	font._glyph_cache[65].img.set_pixel(0, 1, Color(1, 1, 1, 0.5))
+	var bounds: Rect2i = ui.tree.rect("MesText")
+	var actual := UrgalSurface.new(640, 480)
+	var expected := UrgalSurface.new(640, 480)
+	var backdrop := Color(0.3, 0.4, 0.5, 0.7)
+	for frame in 10:
+		match frame:
+			1: state.wait_tick = 3
+			2: backdrop.a = 0.6
+			3: state.message = "BA\nAB"
+			4: state.visible_chars = 1
+			5: state.visible_chars = 5
+			6:
+				font = InkProbe.new(20, [])
+				_install_fixture_glyphs(font, "AB")
+				font._glyph_cache[65].img.fill(Color.TRANSPARENT)
+			7:
+				var moved: Rect2i = ui.tree.node("MesText").local
+				moved.position.y += 2
+				ui.tree.set_rect("MesText", moved)
+			8:
+				state.message = "C"
+				font.transient = true
+			9:
+				font.transient = false
+				_install_fixture_glyphs(font, "C")
+		for surface in [actual, expected]:
+			surface.image.fill(backdrop)
+			surface.image.set_pixel(10, 10, Color8(frame, 0, 0))
+			if frame >= 2:
+				surface.image.set_pixelv(bounds.position + Vector2i(1, 14), Color.CYAN)
+		font.lookups = 0
+		ui.draw(actual, font, state)
+		check((font.lookups == 0) == (frame in [1, 5]), "settled ink reuse frame %d" % frame)
+		var fresh := Subwin.new()
+		fresh.bind({}, loader)
+		fresh.tree.set_rect("MesText", ui.tree.node("MesText").local)
+		fresh.draw(expected, font, state)
+		check(actual.image.get_data() == expected.image.get_data(), "fresh ink RGBA frame %d" % frame)
+		if frame <= 1:
+			check(actual.image.get_pixel(612, 452) == (Color.BLUE if frame == 0 else Color.RED),
+				"wait animation remains live alongside settled ink")
+
+
 func _run() -> void:
+	_settled_ink()
 	for novel: bool in [false, true]:
 		var text: String = NOVEL_TEXT if novel else STATIC_TEXT
 		var gated := _sample(text, novel, false)

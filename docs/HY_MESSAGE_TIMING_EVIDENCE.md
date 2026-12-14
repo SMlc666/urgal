@@ -62,3 +62,19 @@ button independently asks for 100 at `447A36`. Existing in-range profile
 values, including values written by older ports, are kept verbatim. There is
 no reliable marker distinguishing old port choices from native imports, so
 these are not reinterpreted, reversed, or rewritten on load.
+
+## Settled MesText repaints (port only)
+
+A weather, clock or wait animation may request another AVG frame while the
+same complete message is waiting for input. After painting the panel and
+before painting the wait icon, reuse just the last MesText result when the
+font instance, full message, bounds and **all** underlying RGBA8 bytes match.
+Both glyph passes are clipped there and blend against the destination; a
+transparent overlay would change the shadow and antialiasing. A 520×92 box
+retains two 191,360-byte pixel buffers. Reveal, NovelText and transient
+atlas misses keep their normal rendering/retry paths.
+
+The asset-free `test_hy_reveal_dirty.gd` compares fresh and reused frame
+bytes, counts glyph visits and checks that the wait sprite still animates.
+This is a CPU work reduction, not a change in the animation clock or proof
+of device frame pacing.

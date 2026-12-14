@@ -20,6 +20,11 @@ var _tone_codec: Object
 var _tone_input := PackedByteArray()
 var _tone_result: Image
 var _cached_tone := -1
+var _mes_ink: Image
+var _mes_underlay := PackedByteArray()
+var _mes_bounds := Rect2i()
+var _mes_font_id := 0
+var _mes_message := ""
 
 
 func bind(form: Dictionary, load_surface: Callable, codec: Object = null) -> void:
@@ -389,8 +394,7 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 		local.position = bounds.position - tree.rect(wait.parent).position + Vector2i(layout.cursor) * NOVEL_CELL
 		tree.set_rect("NovelWait", local)
 	elif tree.visible(text_id) and not message.is_empty():
-		font.draw_text_wrapped(dst, message, tree.rect(text_id), Color.WHITE, Color(0, 0, 0, 0.85),
-			Layout.MES_LINE_HEIGHT, visible_chars)
+		_draw_mes_text(dst, font, tree.rect(text_id), message, visible_chars, bool(state.get("waiting_click", false)))
 	var wait_id := "NovelWait" if novel else "MesWait"
 	var waiting := bool(state.get("waiting_click", false)) and (novel or tree.visible("MesWin"))
 	tree.set_state("MesWait", {"visible": waiting and not novel})
@@ -400,6 +404,30 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 		tree.paint_node(wait_id, dst, _load)
 	if tree.visible("SelWin"):
 		_draw_choices(dst, font, state)
+
+
+func _draw_mes_text(dst: UrgalSurface, font: HyBitmapFont, bounds: Rect2i, message: String,
+		visible_chars: int, waiting: bool) -> void:
+	# Ink and its shadow blend against the actual panel, including any actors
+	# behind it. Cache one settled line only, never a transparent text layer.
+	var settled := waiting and (visible_chars < 0 or visible_chars >= message.length()) \
+		and bounds.has_area() and Rect2i(Vector2i.ZERO, dst.image.get_size()).encloses(bounds) \
+		and dst.image.get_format() == Image.FORMAT_RGBA8
+	var before := PackedByteArray()
+	if settled:
+		before = dst.image.get_region(bounds).get_data()
+		if _mes_ink != null and _mes_bounds == bounds and _mes_message == message \
+				and _mes_font_id == font.get_instance_id() and _mes_underlay == before:
+			dst.image.blit_rect(_mes_ink, Rect2i(Vector2i.ZERO, bounds.size), bounds.position)
+			return
+	font.draw_text_wrapped(dst, message, bounds, Color.WHITE, Color(0, 0, 0, 0.85),
+		Layout.MES_LINE_HEIGHT, visible_chars)
+	if settled and font.has_stable_glyphs(message):
+		_mes_ink = dst.image.get_region(bounds)
+		_mes_underlay = before
+		_mes_bounds = bounds
+		_mes_message = message
+		_mes_font_id = font.get_instance_id()
 
 
 func _draw_choices(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:

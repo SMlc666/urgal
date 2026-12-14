@@ -45,6 +45,16 @@ func is_ready() -> bool:
 	return not _rids.is_empty()
 
 
+func has_stable_glyphs(text: String) -> bool:
+	# An atlas may initially return empty ink. _get_glyph deliberately leaves
+	# those transient results uncached so the next paint can try again.
+	for i in text.length():
+		var code := text.unicode_at(i)
+		if code != 10 and code != 13 and not _glyph_cache.has(code):
+			return false
+	return true
+
+
 func draw_text_wrapped(
 	dst: UrgalSurface,
 	text: String,
