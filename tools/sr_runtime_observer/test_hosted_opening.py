@@ -19,6 +19,84 @@ REAL_FETCH = h.fetch
 REAL_UNPACK = h.unpack
 
 
+class AptProvisionTest(unittest.TestCase):
+    def run_helper(self, scenario):
+        helper = Path(__file__).with_name("install_opening_apt.sh")
+        # Stub only sudo. A hung download uses the real GNU timeout with
+        # scaled durations; the trace still checks actual production budgets.
+        mock = r"""
+scenario=$1
+attempts=0
+sudo() {
+  printf 'sudo %s\n' "$*"
+  case " $* " in
+    *" update "*) if [[ "$scenario" == index-fails ]]; then return 100; fi ;;
+    *" --download-only "*)
+      attempts=$((attempts + 1))
+      if [[ "$scenario" == hung || ( "$scenario" == retry && "$attempts" == 1 ) ]]; then
+        timeout --kill-after=.05s .05s sleep 30
+        return $?
+      fi
+      if [[ "$scenario" == apt-fails ]]; then return 100; fi
+      if [[ "$scenario" == bad-status ]]; then return 126; fi
+      ;;
+    *" --no-download "*) if [[ "$scenario" == install-fails ]]; then return 100; fi ;;
+  esac
+  return 0
+}
+source "$2"
+echo continued
+"""
+        proc = subprocess.run(["bash", "-c", mock, "mock-opening-apt", scenario, str(helper)],
+                              capture_output=True, text=True, check=False, timeout=5)
+        calls = [line for line in proc.stdout.splitlines() if line.startswith("sudo ")]
+        return proc, calls
+
+    def test_index_then_acquire_then_one_offline_install(self):
+        for scenario, attempts in (("ok", 1), ("retry", 2)):
+            with self.subTest(scenario=scenario):
+                run, calls = self.run_helper(scenario)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertIn("continued", run.stdout)
+                self.assertEqual(calls[:2], ["sudo test -s /etc/apt/sources.list.d/ubuntu.sources",
+                                            "sudo dpkg --add-architecture i386"])
+                self.assertTrue(calls[2].startswith("sudo timeout --kill-after=10s 90s apt-get "))
+                self.assertTrue(calls[2].endswith(" update -qq"))
+                self.assertEqual(len(calls), 4 + attempts)
+                downloads = calls[3:-1]
+                for call in downloads:
+                    self.assertTrue(call.startswith("sudo timeout --kill-after=10s 180s apt-get "))
+                    self.assertIn(" install --download-only ", call)
+                self.assertTrue(calls[-1].startswith("sudo apt-get "))
+                self.assertIn(" install --no-download ", calls[-1])
+                for call in calls[2:]:
+                    self.assertIn("Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources", call)
+                    self.assertIn("Dir::Etc::sourceparts=-", call)
+                    self.assertIn("Acquire::Retries=2", call)
+                    self.assertIn("Acquire::http::Timeout=30", call)
+                    self.assertIn("Acquire::https::Timeout=30", call)
+                for call in calls[3:]:
+                    self.assertIn("-y --no-install-recommends wine wine32:i386 xvfb ", call)
+                self.assertTrue(all(call.split(" --download-only ")[1] ==
+                                    calls[-1].split(" --no-download ")[1] for call in downloads))
+
+    def test_acquisition_failures_never_install_or_continue(self):
+        for scenario, exit_code, attempts in (("index-fails", 100, 0), ("hung", 124, 2),
+                                              ("apt-fails", 100, 2), ("bad-status", 126, 1)):
+            with self.subTest(scenario=scenario):
+                run, calls = self.run_helper(scenario)
+                self.assertEqual(run.returncode, exit_code)
+                self.assertNotIn("continued", run.stdout)
+                self.assertEqual(sum(" --download-only " in call for call in calls), attempts)
+                self.assertFalse(any(" --no-download " in call for call in calls))
+
+    def test_install_failure_does_not_retry_dpkg(self):
+        run, calls = self.run_helper("install-fails")
+        self.assertEqual(run.returncode, 100)
+        self.assertNotIn("continued", run.stdout)
+        self.assertEqual(sum(" --no-download " in call for call in calls), 1)
+
+
 class PackageTest(unittest.TestCase):
     def isolate(self, entries, ref=False, digest=None, approved=False):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
