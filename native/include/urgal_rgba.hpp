@@ -28,6 +28,23 @@ inline bool partial_alpha(std::span<uint8_t> dst, std::span<const uint8_t> src, 
     return true;
 }
 
+// Q7 RGB8 actor opacity, optionally multiplied by the PNG alpha plane.
+// Preserve destination alpha; stage panels only change the RGB channels.
+inline bool actor_alpha_q7(std::span<uint8_t> dst, std::span<const uint8_t> src,
+                           int64_t opacity, int64_t opaque) {
+    if (dst.size() != src.size() || dst.size() % 4 != 0 ||
+        opacity < 0 || opacity > 128 || (opaque != 0 && opaque != 1))
+        return false;
+    for (size_t i = 0; i < dst.size(); i += 4) {
+        const unsigned weight = static_cast<unsigned>(opaque ? opacity : (src[i + 3] * opacity) / 255);
+        if (weight == 0)
+            continue;
+        for (size_t rgb = i; rgb < i + 3; ++rgb)
+            dst[rgb] = static_cast<uint8_t>((dst[rgb] * (128 - weight) + src[rgb] * weight) >> 7);
+    }
+    return true;
+}
+
 // In-place output on the caller's private old-frame copy. The caller
 // supplies one index per RGBA pixel and a 256-entry Q7 weight table.
 // Input/target memory must not refer to overlapping writable storage.

@@ -411,3 +411,34 @@ The observer samples every 100 ms and flags absolute differences above
 500 ms. The third first-wait observation spans approximately -596 to
 -393 ms when accounting for the adjacent sample gaps. The port still
 leads at the first rain frame. No timing offsets were added to the script.
+
+
+### Actor-bank draw, raw selector 2 (D07)
+
+For script commands 0x65/0x66, 42792C only goes through a full stage draw
+for raw 0/1. Raw 2 follows 436C4C/42BA54: the active background and its
+weather/audio choice do not take on the pending background. The actor
+bank exits and enters independently, painting old R/L/C before new
+R/L/C, with each actor's eye and feather placed over its own moving
+body. A matching donor moves its current record; a departing record
+retains the patches it last showed.
+
+Stage mode 3 starts at phase zero, and 42CA28/42CBA7 consume one phase
+per nonzero delivery, not per unit of elapsed ticks. Ordinary updates
+reach clean phase 8 before returning from the Stage wait (436043).
+Equal or empty banks still wait. Simple Display stops the actor's
+eye/feather clocks but not the motion. Active skip consumes the next
+nonzero delivery, not an extra catch-up dispatch inside the VM.
+
+The scoped port path handles raw 2 only. For RGB8 partial actor draws,
+4C5B38 makes the per-pixel weight from the PNG alpha byte and the
+panel's Q7 weight, and 4C5B80/4C5C0C apply channel-wise signed-floor
+interpolation. The port's optional native little-endian RGBA kernel and
+script fallback use that same integer operation with independent
+layers. Full-weight draws still use the existing renderer. This
+doesn't establish packed-display/MMX parity or original window
+timing. Skip already held on entry uses the cut bank and terminal
+barrier; the original full-draw helper's ancillary side effects and
+the transient path if Skip is released before its next native delivery
+are not reproduced. Other raw selectors and the separate explicit
+actor-shift opcodes are unchanged.
