@@ -20,20 +20,47 @@ REAL_UNPACK = h.unpack
 
 
 class PackageTest(unittest.TestCase):
-    def isolate(self, entries, ref=False, digest=None):
+    def isolate(self, entries, ref=False, digest=None, approved=False):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         p = Path(tmp)
         bundle = p/"source.zip"
         with zipfile.ZipFile(bundle, "w") as z:
             for name,data in entries:
                 z.writestr(name,data)
-        h.unpack(bundle, p/"out", digest or hashlib.sha256(bundle.read_bytes()).hexdigest(), ref)
+        actual = hashlib.sha256(bundle.read_bytes()).hexdigest()
+        # Bind the single reviewed exception to these generated fixture bytes.
+        # Hash verification still reads the real on-disk ZIP.
+        with patch.object(h, "TWO_WRAPPER_ORIGINAL_SHA256", actual) if approved else contextlib.nullcontext():
+            h.unpack(bundle, p/"out", digest or actual, ref)
         return p/"out"
 
     def test_safe_scoped_extract(self):
         out = self.isolate([("game/SR.exe", b"not executable"), ("game/SR.pak", b"test"),
                             ("game/setup.exe", b"never extracted"), ("README.txt", b"outside game root")])
         self.assertEqual({p.name for p in out.iterdir()}, {"SR.exe", "SR.pak"})
+
+    def test_two_wrappers_only_for_exact_reviewed_original(self):
+        rows = [("outer/game/SR.exe", b"inert PE"), ("outer/game/SR.pak", b"asset"),
+                ("outer/game/installer.exe", b"excluded"), ("outer/README.txt", b"excluded")]
+        with self.assertRaisesRegex(ValueError, "^source_wrapper_depth$"):
+            self.isolate(rows)
+        out = self.isolate(rows, approved=True)
+        self.assertEqual({p.name for p in out.iterdir()}, {"SR.exe", "SR.pak"})
+        self.assertEqual((out/"SR.pak").read_bytes(), b"asset")
+        with self.assertRaisesRegex(ValueError, "^source_pin_mismatch$"):
+            self.isolate(rows, digest="1"*64, approved=True)
+
+    def test_approved_digest_keeps_other_structure_checks(self):
+        for entries, ref, cursor in (
+            ([("outer/middle/game/SR.exe", b"x")], False, "wrapper_depth"),
+            ([(f"outer/game/{name}", b"x") for name in h.REFS], True, "wrapper_depth"),
+            ([("outer/game/SR.exe", b"x"), ("other/game/SR.exe", b"x")], False, "root_ambiguous"),
+            ([("outer/game/SR.exe", b"x"), ("other/../out", b"x")], False, "entry_unsafe"),
+            ([("outer/game/SR.exe", b"x"), ("outer/game/sr.exe", b"x")], False, "entry_duplicate"),
+        ):
+            with self.subTest(ref=ref, cursor=cursor):
+                with self.assertRaisesRegex(ValueError, f"^source_{cursor}$"):
+                    self.isolate(entries, ref=ref, approved=True)
 
     def test_escape_wrong_digest_and_links(self):
         link = zipfile.ZipInfo("link")
