@@ -25,8 +25,11 @@ jobs:
           persist-credentials: false
       - name: Install generated-fixture dependencies
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends python3-pil python3-numpy
+          # Use the runner's signed Ubuntu archive, not preinstalled vendor feeds.
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${apt_sources[@]}" update -qq
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends python3-pil python3-numpy
       - run: |
           bash tools/asset_free_ci_guard.sh
           PYTHONPATH=tools/sr_runtime_observer /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p 'test_*.py'
@@ -57,8 +60,11 @@ jobs:
       - name: Install Wine32, isolated X11, and observer requirements
         run: |
           sudo dpkg --add-architecture i386
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends \
+          # Use the runner's signed Ubuntu archive, not preinstalled vendor feeds.
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${apt_sources[@]}" update -qq
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends \
             wine wine32:i386 xvfb xauth x11-utils xdotool libx11-dev libgl1-mesa-dri \
             libglx-mesa0 libpulse0:i386 pulseaudio pulseaudio-utils \
             fonts-noto-cjk locales python3-pil python3-numpy python3-venv
