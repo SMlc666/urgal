@@ -4,6 +4,7 @@ from enum import IntEnum, IntFlag
 from pathlib import Path
 import hashlib
 import os
+import struct
 import subprocess
 import time
 
@@ -38,6 +39,12 @@ AVG_ABSENT = "native_a01_avg_absent"
 AVG_NOT_READY = "native_a01_avg_not_ready"
 AVG_READY_NO_ALIAS = "native_a01_avg_ready"
 AVG_UNCERTAIN = "native_a01_avg_uncertain"
+SUBWIN_VTABLE, PANEL_VTABLE, BUTTON_VTABLE = 0x5875EC, 0x5C9D20, 0x5C9E94
+# At most this many post-gap diagnostic capture brackets. The diagnostic does
+# not affect the visual, VM, or stability predicates on any capture.
+BOOK_GEOMETRY_BUDGET = 8
+BOOK_GEOMETRY_CODES = {"native_pause_book_geometry_hidden", "native_pause_book_geometry_aligned",
+                       "native_pause_book_geometry_overlap", "native_pause_book_geometry_outside"}
 
 
 class WaitSample(IntEnum):
@@ -104,7 +111,7 @@ TERMINALS = {"native_title_unverified", "native_start_hover_unverified",
              "native_wait_unbracketed", "native_pause_visual_mismatch",
              AVG_ABSENT, AVG_NOT_READY, AVG_READY_NO_ALIAS,
              AVG_UNCERTAIN, MIXED_VISUAL_GAP} | set(NOT_OBSERVED.values()) | set(UNSTABLE_PAUSE.values()) \
-    | set(VISUAL_PAUSE_TERMINALS.values())
+    | set(VISUAL_PAUSE_TERMINALS.values()) | BOOK_GEOMETRY_CODES
 
 
 def sample_cursor(read):
@@ -139,6 +146,71 @@ class OwnedVmReader:
 
     def __call__(self):
         return sample_cursor(self._read)
+
+    def novel_wait_geometry(self):
+        """Fixed typed first-wait geometry witness; returns private evidence only."""
+        def exact(address, size):
+            data = self._read(address, size)
+            if len(data) != size:
+                raise OSError("short native field")
+            return data
+
+        def word(address):
+            return int.from_bytes(exact(address, 4), "little")
+
+        def typed(slot, vtable, size):
+            obj = word(slot)
+            if (obj & 3 or not 0x10000 <= obj <= 0x80000000 - size
+                    or not (obj + size <= PE_BASE or obj >= PE_END)
+                    or word(obj) != vtable):
+                raise ValueError("unknown native object")
+            return obj
+
+        try:
+            if word(AVG_SLOT_REF) != AVG_SLOT or word(AVG_CLASS_REF) != AVG_VTABLE:
+                return None
+            avg = typed(AVG_SLOT, AVG_VTABLE, 0x78)
+            if exact(avg + AVG_READY, 1) != b"\x01":
+                return None
+            sub = typed(avg + 0x74, SUBWIN_VTABLE, 0x738)
+            parent = typed(sub + 0xA8, PANEL_VTABLE, 0x148)
+            text = typed(sub + 0xAC, PANEL_VTABLE, 0x148)
+            marker = typed(sub + 0xFC, BUTTON_VTABLE, 0x170)
+            if len({avg, sub, parent, text, marker}) != 5 or any(
+                    word(child + 0x2C) != parent for child in (text, marker)):
+                return None
+            if (struct.unpack("<4i", exact(parent + 0x68, 16)) != (0, 0, 640, 480)
+                    or struct.unpack("<4i", exact(text + 0x68, 16)) != (60, 48, 520, 380)):
+                return None
+            row, col = word(sub + 0x590), word(sub + 0x598)
+            x, y, width, height = struct.unpack("<4i", exact(marker + 0x68, 16))
+            if (not 0 <= row < 16 or not 0 <= col <= 26 or (width, height) != (20, 20)
+                    or not 0 <= x <= 620 or not 0 <= y <= 460):
+                return None
+            flags = exact(parent + 0x24, 2) + exact(marker + 0x24, 2)
+            if any(bit not in (0, 1) for bit in flags):
+                return None
+            # The healthy authored cursor is (520,240). Retain clipped or
+            # stale live widget offsets as observations, not as a new ROI.
+            left, top, right, bottom = opening_pair.TEXT_BOOK_RULES[-1][0]
+            if not all(flags):
+                code = "native_pause_book_geometry_hidden"
+            elif (x, y) == (520, 240):
+                code = "native_pause_book_geometry_aligned"
+            elif x < right and x + width > left and y < bottom and y + height > top:
+                code = "native_pause_book_geometry_overlap"
+            else:
+                code = "native_pause_book_geometry_outside"
+            # Re-read bindings after the fields; before and after snapshots
+            # must also agree across the frame. Values are never published.
+            if any(word(slot) != obj or word(obj) != vtable for slot, obj, vtable in (
+                    (AVG_SLOT, avg, AVG_VTABLE), (avg + 0x74, sub, SUBWIN_VTABLE),
+                    (sub + 0xA8, parent, PANEL_VTABLE), (sub + 0xAC, text, PANEL_VTABLE),
+                    (sub + 0xFC, marker, BUTTON_VTABLE))):
+                return None
+            return avg, sub, parent, text, marker, row, col, x, y, flags, code
+        except (OSError, ValueError, struct.error):
+            return None
 
     def avg_lifecycle(self):
         """Read only this exact class's lifecycle at a missing-alias deadline."""
@@ -273,6 +345,8 @@ def observe_pause(window, title, vm_wait, checkpoint, *,
     saw_bracketed_wait = saw_joint_match = False
     interruption = PauseInterruption.NONE
     visual_gaps = PauseVisualGap.NONE
+    book_geometry = set()
+    geometry_budget = BOOK_GEOMETRY_BUDGET
     stable = None
     counter = 0
 
@@ -288,6 +362,12 @@ def observe_pause(window, title, vm_wait, checkpoint, *,
         checkpoint()
         before_sample = sample_wait()
         window.check()
+        prior_geometry = None
+        if (before_sample is WaitSample.EXACT_WAIT and saw_joint_match
+                and visual_gaps is PauseVisualGap.BOOK and isinstance(vm_wait, OwnedVmReader)
+                and geometry_budget > 0):
+            geometry_budget -= 1
+            prior_geometry = vm_wait.novel_wait_geometry()
         frame = window.grab().convert("RGB")
         after_sample = sample_wait()
         strongest = max(strongest, before_sample, after_sample)
@@ -317,7 +397,17 @@ def observe_pause(window, title, vm_wait, checkpoint, *,
                     kind = PauseInterruption.BRACKET_LOST
                 else:
                     kind = PauseInterruption.VISUAL_GAP
-                    visual_gaps |= visual_pause_gaps(title, frame, pixels)
+                    current_gaps = visual_pause_gaps(title, frame, pixels)
+                    visual_gaps |= current_gaps
+                    if prior_geometry is not None and current_gaps is PauseVisualGap.BOOK:
+                        try:
+                            if (vm_wait.novel_wait_geometry() == prior_geometry
+                                    and vm_wait() is WaitSample.EXACT_WAIT):
+                                book_geometry.add(prior_geometry[-1])
+                        except OSError:
+                            # This extra diagnostic read cannot invalidate
+                            # the ordinary acceptance path.
+                            pass
                 interruption = max(interruption, kind)
             stable, counter = None, 0
         sleep(.10)
@@ -341,6 +431,8 @@ def observe_pause(window, title, vm_wait, checkpoint, *,
     if not saw_joint_match:
         raise CalibrationError("native_pause_visual_mismatch")
     if interruption is PauseInterruption.VISUAL_GAP and not visual_gaps & PauseVisualGap.UNCLASSIFIED:
+        if visual_gaps is PauseVisualGap.BOOK and len(book_geometry) == 1:
+            raise CalibrationError(next(iter(book_geometry)))
         raise CalibrationError(VISUAL_PAUSE_TERMINALS.get(visual_gaps, MIXED_VISUAL_GAP))
     raise CalibrationError(UNSTABLE_PAUSE[interruption])
 

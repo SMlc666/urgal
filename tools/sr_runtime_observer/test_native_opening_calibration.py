@@ -264,6 +264,85 @@ class Calibration(unittest.TestCase):
                                          sleep=lambda _: clock.sleep(12))
                 self.assertEqual(vm_wait.call_count, 4)
 
+    def novel_geometry_reader(self, row=8, col=23, hidden=False, marker_x=None):
+        import struct
+        avg, sub, parent, text, marker = range(0x771000, 0x776000, 0x1000)
+        table = {
+            native.AVG_SLOT_REF: native.AVG_SLOT, native.AVG_CLASS_REF: native.AVG_VTABLE,
+            native.AVG_SLOT: avg, avg: native.AVG_VTABLE, avg + native.AVG_READY: b"\x01",
+            avg + 0x74: sub, sub: native.SUBWIN_VTABLE,
+            sub + 0xA8: parent, parent: native.PANEL_VTABLE,
+            sub + 0xAC: text, text: native.PANEL_VTABLE,
+            sub + 0xFC: marker, marker: native.BUTTON_VTABLE,
+            text + 0x2C: parent, marker + 0x2C: parent,
+            parent + 0x68: struct.pack("<4i", 0, 0, 640, 480),
+            text + 0x68: struct.pack("<4i", 60, 48, 520, 380),
+            marker + 0x68: struct.pack("<4i", 60 + col*20 if marker_x is None else marker_x,
+                                       48 + row*24, 20, 20),
+            sub + 0x590: row, sub + 0x598: col,
+            parent + 0x24: b"\x01\x01", marker + 0x24: bytes((1, int(not hidden))),
+        }
+        calls = []
+        wait = synthetic_wait()
+
+        def read(addr, size):
+            calls.append(addr)
+            if native.SNAP <= addr <= native.SNAP + 0xdb1:
+                return wait(addr, size)
+            val = table[addr]
+            if isinstance(val, Exception):
+                raise val
+            if hasattr(val, "__next__"):
+                val = next(val)
+            return val if isinstance(val, bytes) else val.to_bytes(size, "little")
+
+        return native.OwnedVmReader(read), table, calls
+
+    def test_novel_wait_geometry_checks_types_bounds_and_both_parent_links(self):
+        for opts, code in (({}, "aligned"), ({"col": 22}, "outside"),
+                           ({"row": 9}, "outside"), ({"hidden": True}, "hidden"),
+                           ({"marker_x": 505}, "overlap"), ({"marker_x": 500}, "outside")):
+            with self.subTest(opts=opts):
+                reader, _, calls = self.novel_geometry_reader(**opts)
+                result = reader.novel_wait_geometry()
+                self.assertEqual(result[-1], "native_pause_book_geometry_" + code)
+                self.assertLessEqual(len(calls), 40)
+        for addr, value in ((native.AVG_SLOT, native.PE_BASE), (0x775000, native.PANEL_VTABLE),
+                            (0x77502C, 0x774000), (0x77402C, 0x775000),
+                            (0x772598, 99), (0x775068, b"short"),
+                            (0x775024, b"\x09\x01"), (0x775024, OSError("private detail")),
+                            (0x7720FC, iter((0x775000, 0x775004)))):
+            with self.subTest(addr=addr):
+                reader, table, calls = self.novel_geometry_reader()
+                table[addr] = value
+                self.assertIsNone(reader.novel_wait_geometry())
+                self.assertNotIn(native.PE_BASE, calls)
+                self.assertNotIn(0x775004, calls)
+
+    def test_only_repeat_book_gap_with_same_bracket_qualifies_geometry_label(self):
+        no_book = PAUSE.copy()
+        no_book.paste((30, 22, 8), (520, 238, 540, 262))
+        for scenario, code in (("repeat", "native_pause_book_geometry_outside"),
+                               ("single", "native_pause_book_gap"),
+                               ("race", "native_pause_book_gap"),
+                               ("later_stable", None)):
+            with self.subTest(scenario=scenario):
+                reader, table, calls = self.novel_geometry_reader(col=22)
+                c = Clock()
+                window = Mock()
+                if scenario == "later_stable":
+                    window.grab.side_effect = [PAUSE, no_book] + [PAUSE] * 10
+                    self.assertEqual(native.observe_pause(window, TITLE, reader, Mock(),
+                                                         now=c.now, sleep=c.sleep).tobytes(), PAUSE.tobytes())
+                else:
+                    window.grab.side_effect = [PAUSE, no_book, PAUSE if scenario == "single" else no_book]
+                    if scenario == "race":
+                        table[0x775024] = iter((b"\x01\x01", b"\x01\x00"))
+                    with self.assertRaisesRegex(native.CalibrationError, "^" + code + "$"):
+                        native.observe_pause(window, TITLE, reader, Mock(), now=c.now,
+                                             sleep=lambda _: c.sleep(8))
+                self.assertGreaterEqual(calls.count(native.AVG_SLOT), 2)
+
     def test_post_joint_interruptions_do_not_poison_a_later_fully_stable_cohort(self):
         clock = Clock()
         sample = native.WaitSample
