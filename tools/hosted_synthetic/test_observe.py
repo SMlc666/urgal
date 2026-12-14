@@ -1,4 +1,4 @@
-"""Offline assertions for public witnesses; no X server or process launches."""
+"""Offline assertions for public witnesses; no Wine or X server launches."""
 import contextlib
 import io
 import os
@@ -105,6 +105,109 @@ class ShutdownTests(unittest.TestCase):
                 obs.main("/synthetic/output", 24, "godot", "probe", "fixture")
             write.assert_not_called()
             self.assertEqual([c.args for c in alarm.call_args_list], [(86,), (0,)])
+
+
+class Win32RoleOrderTests(unittest.TestCase):
+    def test_crossover_keeps_both_oracles_roles_and_canonical_results(self):
+        run = Path("synthetic")
+        for order, roles in (("normal-first", ["win32", "win32-omit"]),
+                             ("omit-first", ["win32-omit", "win32"])):
+            for depth in (16, 24):
+                with self.subTest(order=order, depth=depth), \
+                        patch.object(obs, "enable_subreaper") as subreaper, \
+                        patch.object(obs, "collect", side_effect=lambda *args: args[3]) as collect, \
+                        contextlib.redirect_stdout(io.StringIO()) as log:
+                    lines = obs.sample(depth, "godot", "probe", "fixture", run, order)
+                self.assertEqual([c.args[-1] for c in collect.call_args_list],
+                                 roles + (["godot"] if depth == 24 else []))
+                for c in collect.call_args_list[:2]:
+                    role = c.args[-1]
+                    omitted = role == "win32-omit"
+                    self.assertEqual(c.args,
+                                     (["wine", "fixture", "omit-reveal"] if omitted else ["wine", "fixture"],
+                                      "Urgal Synthetic Win32", "probe",
+                                      obs.OMITTED if omitted else obs.EXPECTED, 8, run, depth, role))
+                if depth == 24:
+                    self.assertEqual(collect.call_args.args[1:],
+                                     (obs.GODOT_X11_TITLE, "probe", obs.EXPECTED, 2, run, depth, "godot"))
+                self.assertEqual(lines[:3], [f"depth={depth}", f"win32={obs.EXPECTED}",
+                                             f"win32_omit={obs.OMITTED}"])
+                self.assertEqual(lines[3:], [f"godot={obs.EXPECTED}"] if depth == 24 else [])
+                self.assertEqual(log.getvalue(), f"depth{depth}: Win32 role order {' then '.join(roles)}\n")
+                subreaper.assert_called_once_with()
+
+    def test_order_cannot_admit_an_omission_that_paints_the_wipe(self):
+        for order in obs.WIN32_ROLE_ORDERS:
+            with self.subTest(order=order), \
+                    patch.object(obs, "enable_subreaper"), \
+                    patch.object(obs, "collect", return_value=obs.EXPECTED) as collect, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(RuntimeError, "did not independently isolate"):
+                    obs.sample(24, "godot", "probe", "fixture", Path("synthetic"), order)
+            self.assertEqual(collect.call_count, 2)  # Godot cannot legitimize the failed native oracle.
+
+    def test_bad_order_cannot_start_a_display_fixture_or_supervisor(self):
+        with patch.object(obs, "isolated_display") as display, \
+                patch.object(obs, "enable_subreaper") as subreaper, \
+                patch.object(obs, "collect") as collect:
+            with self.assertRaisesRegex(ValueError, "unsupported synthetic Win32 role order"):
+                obs.main("/synthetic/out", 24, "godot", "probe", "fixture", "")
+            with self.assertRaisesRegex(ValueError, "unsupported synthetic Win32 role order"):
+                obs.sample(24, "godot", "probe", "fixture", Path("synthetic"), "--unsafe")
+            display.assert_not_called()
+            subreaper.assert_not_called()
+            collect.assert_not_called()
+
+    def test_either_role_failure_reaps_actual_owned_child_and_cannot_publish(self):
+        real_popen = subprocess.Popen
+        for order, first in (("normal-first", "win32"), ("omit-first", "win32-omit")):
+            for failed_role in (1, 2):
+                with self.subTest(order=order, failing=failed_role), tempfile.TemporaryDirectory() as run:
+                    events, children = [], []
+                    result = Path(run) / "result"
+                    missing = RuntimeError("no readiness")
+                    wanted = [first] if failed_role == 1 else list(obs.WIN32_ROLE_ORDERS[order])
+
+                    @contextlib.contextmanager
+                    def display(*args):
+                        events.append("enter")
+                        try:
+                            yield
+                        finally:
+                            events.append("cleaned")
+                            self.assertTrue(all(p.returncode is not None for p in children))
+
+                    def launch(args, **kwargs):
+                        self.assertTrue(kwargs["start_new_session"])
+                        child = real_popen([sys.executable, "-c", "import time; time.sleep(60)"], **kwargs)
+                        children.append(child)
+                        return child
+
+                    actual_collect = obs.collect
+                    roles = []
+
+                    def collect(*args):
+                        roles.append(args[-1])
+                        if len(roles) == failed_role:
+                            return actual_collect(*args)
+                        return args[3]
+
+                    with patch.object(obs, "isolated_display", display), \
+                            patch.object(obs, "collect", side_effect=collect), \
+                            patch.object(obs.subprocess, "Popen", side_effect=launch), \
+                            patch.object(obs, "window", side_effect=missing), \
+                            patch.object(obs.signal, "signal"), patch.object(obs.signal, "alarm") as alarm, \
+                            contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        with self.assertRaises(RuntimeError) as raised:
+                            obs.main(result, 24, "godot", "probe", "fixture", order)
+                    self.assertIs(raised.exception, missing)
+                    self.assertEqual(roles, wanted)  # Neither retry nor Godot runs following a block.
+                    self.assertEqual(len(children), 1)
+                    with self.assertRaises(ChildProcessError):
+                        os.waitid(os.P_PID, children[0].pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                    self.assertEqual(events, ["enter", "cleaned"])
+                    self.assertFalse(result.exists())
+                    self.assertEqual([c.args for c in alarm.call_args_list], [(86,), (0,)])
 
 
 class GroupShutdownTests(unittest.TestCase):
