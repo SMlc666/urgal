@@ -165,14 +165,125 @@ class StartRoute(unittest.TestCase):
                     first.capture(self.root, role, dict(env, **extra), **kwargs)
                 capture.assert_not_called()
         paired = dict(env, SR_OPENING_VIRTUAL_PAIR="1")
-        first.capture(self.root, "port", paired, **kwargs)
+        with patch.object(first, "prepare_port_title") as ready:
+            first.capture(self.root, "port", paired, **kwargs)
         paired_port.assert_called_once_with(":97", 161, 24, "port", 112)
+        self.assertIs(ready.call_args.args[0], paired_port.return_value)
+        self.assertNotIn("title_guard", capture.call_args.kwargs)
         first.capture(self.root, "original",
                       dict(paired, SR_OPENING_VIRTUAL_ROOT="200", SR_OPENING_VIRTUAL_PARENT="201"),
                       **kwargs)
         virtual.assert_called_once_with(":97", 161, 16, "original", 112, desktop_binding=(200, 201))
         virtual.return_value.prepare_start.assert_called_once_with()
         self.assertEqual(capture.call_args.kwargs["seal_guard"], virtual.return_value.verify_input_boundary)
+        self.assertEqual(capture.call_args.kwargs["title_guard"], virtual.return_value.require_neutral_title)
+        capture.side_effect = ValueError("not_title")
+        with patch.object(first, "prepare_port_title"):
+            for role in ("original", "port"):
+                route = dict(paired)
+                if role == "original":
+                    route.update(SR_OPENING_VIRTUAL_ROOT="200", SR_OPENING_VIRTUAL_PARENT="201")
+                with self.subTest(role=role), self.assertRaisesRegex(ValueError, "^" + role + r"\.not_title$"):
+                    first.capture(self.root, role, route, **kwargs)
+        with self.assertRaisesRegex(ValueError, "^not_title$"):
+            first.capture(self.root, "original", env, **kwargs)
+
+    def test_paired_port_readiness_drains_startup_but_returns_no_frame(self):
+        blank = Image.new("RGB", TITLE.size)
+        window = Mock()
+        window.grab.side_effect = [TITLE, blank, TITLE, TITLE]
+        tick = [0]
+        def sleep(seconds):
+            tick[0] += seconds
+
+        result = first.prepare_port_title(window, REFS, now=lambda: tick[0], sleep=sleep)
+        self.assertIsNone(result)
+        window.command.assert_called_once_with("mousemove", "639", "479")
+        self.assertEqual(window.grab.call_count, 4)
+        window.reset_mock()
+        window.grab.side_effect = None
+        window.grab.return_value = blank
+        with self.assertRaisesRegex(ValueError, r"^port\.not_title$"):
+            first.prepare_port_title(window, REFS, now=lambda: tick[0], sleep=sleep)
+        self.assertLessEqual(window.grab.call_count, 81)
+        window.command.assert_called_once_with("mousemove", "639", "479")
+
+    def test_original_snapshot_is_fresh_neutral_and_hover_happens_afterward(self):
+        # The calibrated grid permits this tiny change, so only the original's
+        # strict art witness distinguishes the authored neutral/hover fixture.
+        hover = TITLE.copy()
+        hover.putpixel(pair.START, (255, 2, 1))
+        REFS.check_title(hover)
+        def classify(image):
+            state = "hover" if image.getpixel(pair.START) == (255, 2, 1) else "neutral"
+            return state, None
+
+        real_press = native.press_verified_start
+        for stale in (False, True):
+            with self.subTest(stale=stale):
+                window = object.__new__(first.VirtualOpeningWindow)
+                window.xid, window.env, window.role = 123, {}, "original"
+                window.desktop_binding = (200, 201)
+                window._prepared, window._release_pending, window._check_after_release = False, False, False
+                events = []
+                reads = iter([TITLE, TITLE, hover if stale else TITLE, hover, PAUSE])
+
+                def grab():
+                    im = next(reads)
+                    events.append(("frame", "pause" if im is PAUSE else classify(im)[0]))
+                    return im
+
+                def command(*args):
+                    events.append(args)
+                    return ""
+
+                window.grab = grab
+                target = self.out/("stale" if stale else "fresh")
+                with patch.object(first.OwnedOpeningWindow, "check", return_value=False), patch.object(
+                    first.Window, "command", side_effect=command
+                ), patch.object(vd, "verify_parent", return_value=201), patch.object(
+                    native.sr_accept, "classify", side_effect=classify
+                ), patch.object(native, "observe_title", wraps=native.observe_title) as ready, \
+                        patch.object(native, "press_verified_start",
+                                     side_effect=lambda w: real_press(w, sleep=lambda _: None)), \
+                        patch.object(pair, "SAMPLES", 1):
+                    window.prepare_start()
+                    ready.assert_called_once()
+                    if stale:
+                        with self.assertRaisesRegex(ValueError, "^not_title$"):
+                            pair.capture(window, "original", REFS, target, title_guard=window.require_neutral_title)
+                    else:
+                        pair.capture(window, "original", REFS, target, title_guard=window.require_neutral_title)
+                expected = [("mousemove", "639", "479"), ("frame", "neutral"), ("frame", "neutral")]
+                if stale:
+                    self.assertEqual(events, expected + [("frame", "hover")])
+                else:
+                    self.assertEqual(events, expected + [("frame", "neutral"), ("mousemove", "80", "48"),
+                        ("frame", "hover"), ("mousedown", "1"), ("mouseup", "1"), ("frame", "pause")])
+                manifest = json.loads((target/"manifest.json").read_text())
+                self.assertEqual(manifest["complete"], not stale)
+                if not stale:
+                    self.assertEqual(manifest["events"][0]["sha256"], REFS.ids[0])
+
+    def test_missing_verified_hover_after_neutral_never_presses(self):
+        window = object.__new__(first.VirtualOpeningWindow)
+        window._prepared = True
+        window.grab = Mock(return_value=TITLE)
+        window.check = Mock()
+        window.command = Mock()
+        tick = [0]
+        observe = native.observe_start_hover
+
+        def sleep(seconds):
+            tick[0] += seconds
+
+        with patch.object(native.sr_accept, "classify", return_value=("neutral", None)), \
+                patch.object(native, "observe_start_hover", side_effect=lambda w, check, **kwargs:
+                    observe(w, check, now=lambda: tick[0], sleep=sleep, **kwargs)):
+            with self.assertRaisesRegex(ValueError, "^native_start_hover_unverified$"):
+                window.click(pair.START)
+        self.assertAlmostEqual(tick[0], .08)
+        window.command.assert_called_once_with("mousemove", "80", "48")
 
     def test_virtual_ancestry_change_after_press_releases_then_aborts_before_frame(self):
         window = object.__new__(first.VirtualOpeningWindow)
@@ -183,14 +294,14 @@ class StartRoute(unittest.TestCase):
         real_press = native.press_verified_start
         with patch.object(first.OwnedOpeningWindow, "check", return_value=False), patch.object(
             first.Window, "command", return_value=""
-        ) as xdo, patch.object(vd, "verify_parent", side_effect=[201, 202]), patch.object(
+        ) as xdo, patch.object(vd, "verify_parent", side_effect=[201, 201, 202]), patch.object(
             native.sr_accept, "classify", return_value=("hover", None)
         ), patch.object(native, "press_verified_start", side_effect=lambda w: real_press(w, sleep=lambda _: None)), \
                 patch.object(pair, "SAMPLES", 1):
             with self.assertRaisesRegex(ValueError, "^" + vd.NO_CHILD + "$"):
                 pair.capture(window, "original", REFS, self.out/"original", seal_guard=window.verify_input_boundary)
         self.assertEqual([call.args for call in xdo.call_args_list],
-                         [("mousedown", "1"), ("mouseup", "1")])
+                         [("mousemove", "80", "48"), ("mousedown", "1"), ("mouseup", "1")])
         self.assertEqual(window.grab.call_count, 2)  # The title frame and reverified hover only.
         manifest = json.loads((self.out/"original"/"manifest.json").read_text())
         self.assertFalse(manifest["complete"])

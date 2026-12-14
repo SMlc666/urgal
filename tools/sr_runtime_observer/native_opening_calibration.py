@@ -289,18 +289,19 @@ def observe_title(window, checkpoint, *, now=time.monotonic, sleep=time.sleep):
     raise CalibrationError("native_title_unverified")
 
 
-def observe_start_hover(window, checkpoint, *, now=time.monotonic, sleep=time.sleep):
+def observe_start_hover(window, checkpoint, *, now=time.monotonic, sleep=time.sleep,
+                        timeout=4, poll=.10):
     # OwnedOpeningWindow.check requires the 640x480 client at root (0,0).
     # Match sr_accept's existing exact Start hover before sending any button.
     window.check()
     window.command("mousemove", *map(str, opening_pair.START))
-    deadline = now() + 4
+    deadline = now() + timeout
     while now() < deadline:
         checkpoint()
         window.check()
         if sr_accept.classify(window.grab().convert("RGB"))[0] == "hover":
             return
-        sleep(.10)
+        sleep(poll)
     raise CalibrationError("native_start_hover_unverified")
 
 

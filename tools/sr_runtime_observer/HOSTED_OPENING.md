@@ -56,9 +56,13 @@ button-down on the private display even after focus loss; a failed following
 guard aborts before accepting a frame. The original capture's mapped executable
 is checked against the pinned PE. The diagnostic Wine trace is not enabled.
 
-Native title and exact Start hover are prepared before recording; both the
-existing calibrated title-frame check and a fresh hover witness are required
-before the click. Both sides in this selected mode hold Start 350 ms (the
+Both sides wait for neutral title readiness outside recording. The capture
+then independently hashes and checks its fresh neutral frame before moving
+onto Start. The original also requires exact native neutral art on that
+frame and exact Start hover art before pressing. Bounded readiness/check
+failures publish only `original.not_title` or `port.not_title` for the title
+gate; missing verified original hover sends no button input. Both sides in
+this selected mode hold Start 350 ms (the
 existing verified native Start gesture); the legacy direct `real` mode still
 holds 70 ms for measurement. Time zero remains the return from mouse-up on
 each side, with the same title-to-release guard, post-release sample deadlines,

@@ -111,7 +111,7 @@ def measure(samples, refs):
                 spans_ns={stage: (stamps[0], stamps[-1]) for stage, stamps in times.items()})
 
 
-def capture(host, role, refs, out, escape=False, project=None, seal_guard=None):
+def capture(host, role, refs, out, escape=False, project=None, seal_guard=None, title_guard=None):
     ready = port_preflight.check(project) if role == "port" else None
     out = private(out)
     out.mkdir(mode=0o700, exist_ok=False)
@@ -134,7 +134,10 @@ def capture(host, role, refs, out, escape=False, project=None, seal_guard=None):
         return image
 
     try:
-        refs.check_title(frame())
+        title = frame()
+        refs.check_title(title)
+        if title_guard is not None:
+            title_guard(title)
         host.click(START)
         release = time.monotonic_ns()
         doc["events"].append(dict(ns=release - start, release=list(START)))

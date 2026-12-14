@@ -120,6 +120,12 @@ class PackageTest(unittest.TestCase):
                                   first="/private/frame.png"), ("NOT_RUN", "unverified"))
         self.assertEqual(evaluate(2, scope=scope, status="NOT_RUN",
                                   first="preroll.wait_missing"), ("NOT_RUN", "preroll.wait_missing"))
+        for code in ("original.not_title", "port.not_title"):
+            self.assertEqual(evaluate(2, status="ENVIRONMENT_BLOCKED", first=code), ("NOT_RUN", code))
+            self.assertEqual(evaluate(1, scope=scope, status="OBSERVED_VISUAL_DIFFERENCE", first=code),
+                             ("NOT_RUN", "unverified"))
+        self.assertEqual(evaluate(2, status="ENVIRONMENT_BLOCKED", first="private.not_title"),
+                         ("NOT_RUN", "unverified"))
         self.assertEqual(evaluate(0, scope=scope, status="OBSERVED_VISUAL_PASS",
                                   checkpoints=h.EXPECTED_CHECKPOINTS, vm_wait="NOT_RUN",
                                   audio="NOT_RUN"), ("PASS", "first_visual_pause"))
