@@ -49,7 +49,16 @@ var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var _window_rng: WindowRandom
 
 
-func _init(seed_val: int = 0x53523031, window_weather: bool = false) -> void:
+func _init(seed_val: int = 0x53523031, window_weather: bool = false,
+		retain: HyRainEffect = null) -> void:
+	if retain != null:
+		# Stage bank 1 retains particles and countdown, but uses the same
+		# weather RNG stream as bank 0, without sharing mutable coordinates.
+		x = retain.x.duplicate()
+		y = retain.y.duplicate()
+		tick_counter = retain.tick_counter
+		_window_rng = retain._window_rng
+		return
 	x.resize(MAX_DROPS)
 	y.resize(MAX_DROPS)
 	_rng.seed = seed_val
@@ -125,18 +134,20 @@ func render_layer(target: UrgalSurface, rain_tier: int, foreground: bool) -> voi
 
 # 42DCF4..42DDD2 -> 40CB3C. Type 5 belongs to WeatherBack, not
 # script-driven foreground rain. Both endpoints of the vertical line count.
-func render_masked_window(target: UrgalSurface, mask: Image, rain_tier: int) -> void:
+func render_masked_window(target: UrgalSurface, mask: Image, rain_tier: int, clip := Rect2i()) -> void:
 	if target == null or not target.is_valid() or mask == null:
 		return
 	var img := target.image
-	var width := mini(SCREEN_W, mini(mask.get_width(), img.get_width()))
-	var height := mini(SCREEN_H, mini(mask.get_height(), img.get_height()))
+	var area := Rect2i(0, 0, mini(SCREEN_W, mini(mask.get_width(), img.get_width())),
+		mini(SCREEN_H, mini(mask.get_height(), img.get_height())))
+	if clip.has_area():
+		area = area.intersection(clip)
 	var count := int((clampi(rain_tier, 0, 4) + 1) * MAX_DROPS / 5)
 	for i in count:
 		var px := x[i]
-		if px < 0 or px >= width:
+		if px < area.position.x or px >= area.end.x:
 			continue
-		for py in range(maxi(0, y[i]), mini(height, y[i] + STREAK_LEN + 1)):
+		for py in range(maxi(area.position.y, y[i]), mini(area.end.y, y[i] + STREAK_LEN + 1)):
 			# PNG A goes to the 8-bit mask unchanged (4C701D/4C706C).
 			# Saturating byte add of (0x20 * mask) >> 8, not alpha blend.
 			var lift := mask.get_pixel(px, py).a8 >> 3

@@ -51,6 +51,8 @@ var blend_codec: Object:
 			framebuffer.surface.partial_alpha_codec = value
 var _stage_effect: HyStageTransition
 const StageHalo := preload("res://engines/kogado_hy/sr_halo_transition.gd")
+const RetainedWeather := preload("hy_retained_window_weather.gd")
+var _retained_weather: RetainedWeather
 var _stage_water: HyStageWater
 var _stage_halo: StageHalo
 var _warned_missing_halo := false
@@ -69,6 +71,7 @@ func _init() -> void:
 
 func configure(p_vfs: UrgalVFS, p_fb: UrgalFramebuffer) -> void:
 	vfs = p_vfs
+	_retained_weather = null
 	if _stage_effect != null and _stage_effect.draw_stepped:
 		set_transition_progress(1.0)
 	_stage_halo = null
@@ -457,10 +460,18 @@ func _draw_stage_rule(mask: UrgalSurface) -> void:
 	framebuffer.surface.image.set_data(WIDTH, HEIGHT, false, Image.FORMAT_RGBA8, pixels)
 
 
-func snapshot_stage_for_effect(prev_state: Dictionary, effect: HyStageTransition) -> void:
+func snapshot_stage_for_effect(prev_state: Dictionary, effect: HyStageTransition,
+		retain_masked_weather := false) -> void:
 	if _prev_stage_surface == null:
 		_prev_stage_surface = UrgalSurface.new(WIDTH, HEIGHT, Color(0, 0, 0, 1))
-	_render_stage_to(_prev_stage_surface, prev_state)
+	_retained_weather = null
+	if retain_masked_weather and effect.paint == HyStageTransition.Paint.RULE and effect.kernel == 14 \
+			and _window_weather_mask != null and _window_weather_mask.get_size() == Vector2i(WIDTH, HEIGHT) \
+			and not prev_state.get("perspective_rain", false) and not prev_state.get("rain_active", false):
+		_retained_weather = RetainedWeather.new(_window_weather, _window_weather_mask, int(prev_state.get("rain_level", 0)))
+	_render_stage_to(_prev_stage_surface, prev_state, false, _retained_weather)
+	if _retained_weather != null and _retained_weather.base == null:
+		_retained_weather = null
 	_stage_effect = effect
 	_transition_progress = 0.0
 	if effect.draw_stepped:
@@ -517,6 +528,7 @@ func _draw_stage_halo() -> void:
 func set_transition_progress(progress: float) -> void:
 	_transition_progress = clampf(progress, 0.0, 1.0)
 	if _transition_progress >= 1.0:
+		_retained_weather = null
 		_stage_halo = null
 		if _stage_effect != null and _stage_effect.paint == HyStageTransition.Paint.WATER and _stage_water != null:
 			_stage_water = null
@@ -558,7 +570,8 @@ func _bind_window_weather_source(source: Image) -> void:
 		return
 	_window_weather_source = source
 	_window_weather_mask = null
-	_window_weather_fraction = 0.0
+	if _retained_weather == null:
+		_window_weather_fraction = 0.0
 	if source == null:
 		return
 	# Loaded images are immutable. Resolve eligibility once per source,
@@ -585,17 +598,24 @@ func _bind_window_weather_source(source: Image) -> void:
 
 
 func advance_window_weather(delta: float, simple: bool) -> bool:
-	# 42CA53 bypasses update in Simple mode, not the painted WeatherBack.
-	if _window_weather_mask == null or simple:
+	# 42CA28 updates bank 0, then enabled bank 1 only while retained.
+	# Simple mode does not advance either field.
+	if simple or (_window_weather_mask == null and _retained_weather == null):
 		return false
 	_window_weather_fraction += maxf(0.0, delta) * 30.0
 	var ticks := floori(_window_weather_fraction + 0.000001)
 	_window_weather_fraction -= ticks
+	if ticks <= 0:
+		return false
 	# 42C5C2 regenerates once for a delivered delta >= the remaining ticks.
-	return _window_weather.advance_ticks(ticks)
+	var changed := _window_weather_mask != null and _window_weather.advance_ticks(ticks)
+	if _retained_weather != null and _retained_weather.advance(_prev_stage_surface, ticks):
+		changed = true
+	return changed
 
 
-func _render_stage_to(target: UrgalSurface, state: Dictionary, bind_weather: bool = false) -> void:
+func _render_stage_to(target: UrgalSurface, state: Dictionary, bind_weather: bool = false,
+		record_weather: RetainedWeather = null) -> void:
 	if target == null or not target.is_valid():
 		return
 	var bg_id: int = int(state.get("bg_id", -2))
@@ -629,6 +649,8 @@ func _render_stage_to(target: UrgalSurface, state: Dictionary, bind_weather: boo
 		_bind_window_weather_source(weather_source)
 	if weather_source != null and weather_source == _window_weather_mask:
 		_window_weather.render_masked_window(target, weather_source, int(state.get("rain_level", 0)))
+		if record_weather != null:
+			record_weather.base = _stage_base_color
 
 	# Background Rain Layer (exact script_engine.c FUN_0042d9d8 case 1: behind characters; skipped in Simple effect_mode=1)
 	var perspective := bool(state.get("perspective_rain", false))
@@ -642,6 +664,8 @@ func _render_stage_to(target: UrgalSurface, state: Dictionary, bind_weather: boo
 		else:
 			rain_effect.render_layer(target, int(state.get("rain_level", 1)), false)
 
+	if record_weather != null and record_weather.base != null:
+		target = record_weather.record(target)
 	# Both TStageUnit BG panels put the stage masks above WeatherBack but
 	# below characters. Their visibility belongs to the stage, not the HUD.
 	var asset := int(state.get("stage_asset", stage_asset_id(bg_id)))
