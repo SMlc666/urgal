@@ -21,6 +21,9 @@ PREPARE_MAX_NS = 5_000_000_000
 ART = [40 * y + x for y in range(6, 26) if y not in (14, 15, 16) for x in range(40)]
 TILES = [(x, y, x + 140, y + 100) for y in (90, 190, 290) for x in (40, 180, 320, 460)]
 STAGES = ("rain", "letter", "pause")
+TEXT_BOOK_RULES = (((100, 234, 300, 263), 75), ((300, 234, 518, 263), 75),
+                   ((520, 238, 540, 262), 40))
+HUD_BOXES = ((0, 0, 76, 42), (555, 0, 640, 42))
 
 
 def bright(im, rect):
@@ -28,9 +31,7 @@ def bright(im, rect):
 
 
 def text_and_book(im):
-    return (bright(im, (100, 234, 300, 263)) >= 75 and
-            bright(im, (300, 234, 518, 263)) >= 75 and
-            bright(im, (520, 238, 540, 262)) >= 40)
+    return all(bright(im, rect) >= minimum for rect, minimum in TEXT_BOOK_RULES)
 
 
 class References:
@@ -50,7 +51,7 @@ class References:
     def observe(self, image):
         pix = grid(image)
         lum = image.convert("L")
-        hud = (bright(lum, (0, 0, 76, 42)), bright(lum, (555, 0, 640, 42)))
+        hud = tuple(bright(lum, rect) for rect in HUD_BOXES)
         if sum(max(pix[i]) - min(pix[i]) <= 12 for i in ART) > .95 * len(ART):
             if ImageStat.Stat(lum.crop((40, 90, 600, 390))).stddev[0] > 10 and min(hud) > 60:
                 return "rain", pix, lum
