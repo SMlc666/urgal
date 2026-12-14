@@ -530,7 +530,10 @@ def capture_roles(obs, run, godot, game, common, report, *,
             startup_report(report)
             return 2
         except cal.CalibrationError as err:
-            return not_run(str(err))
+            code = str(err)
+            if virtual and code == "native_start_hover_unverified":
+                code = "native_calibration_start_hover_unverified"
+            return not_run(code)
         except (OSError, ValueError, subprocess.SubprocessError):
             if virtual:
                 return not_run(vd.NO_CHILD)
@@ -577,7 +580,8 @@ def capture_roles(obs, run, godot, game, common, report, *,
             (run/"original_zip_sha256.zip").unlink()
     report.seek(0)
     report.truncate()
-    return private_child(obs, [sys.executable, "-B", str(DRIVER), "compare"], common, 35,
+    compare_env = dict(common, SR_OPENING_VIRTUAL_PAIR="1") if virtual else common
+    return private_child(obs, [sys.executable, "-B", str(DRIVER), "compare"], compare_env, 35,
                          stdout=report)
 
 

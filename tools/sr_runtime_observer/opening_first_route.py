@@ -62,6 +62,7 @@ class VirtualOpeningWindow(OwnedOpeningWindow):
         self._release_pending = False
         self._check_after_release = False
         self._prepared = False
+        self._armed = False
         super().__init__(display, xid, depth, role, pid, exact_focus=True)
         root = owned_root_xid(self.env)
         self.desktop_binding = root, vd.verify_parent(xid, root, self.env)
@@ -116,22 +117,43 @@ class VirtualOpeningWindow(OwnedOpeningWindow):
         import native_opening_calibration as cal
         require(cal.sr_accept.classify(image)[0] == "neutral", "not_title")
 
+    def prepare_press(self, stamp):
+        import native_opening_calibration as cal
+        require(self._prepared, vd.NO_CHILD)
+        self._prepared = False
+        try:
+            frame = cal.observe_start_hover(self, lambda: None, stamp=stamp)
+        except cal.CalibrationError as exc:
+            if str(exc) == "native_start_hover_unverified":
+                raise ValueError("original.start_hover_unverified") from None
+            raise
+        self._armed = True
+        return frame
+
     def click(self, point):
         import native_opening_calibration as cal
-        require(self._prepared and point == opening_pair.START, vd.NO_CHILD)
-        self._prepared = False
-        # The capture has already recorded its fresh neutral frame. Move
-        # onto Start now, and require its exact art before the guarded down.
-        # The normal calibration may wait longer; this measured gesture
-        # must leave room for its 350 ms hold in the existing 500 ms gate.
-        cal.observe_start_hover(self, lambda: None, timeout=.08, poll=.01)
+        require(self._armed and point == opening_pair.START, vd.NO_CHILD)
+        self._armed = False
         cal.press_verified_start(self)
 
 
 class PairedPortOpeningWindow(OwnedOpeningWindow):
+    def prepare_press(self, stamp):
+        require(self.role == "port", "wrong_input")
+        self.check()
+        self.command("mousemove", *map(str, opening_pair.START))
+        self.check()
+        frame = self.grab()
+        event = (frame, stamp())
+        self._armed = True
+        return event
+
     def click(self, point):
-        require(self.role == "port" and point == opening_pair.START, "wrong_input")
-        super().click(point, hold=.35)
+        import native_opening_calibration as cal
+        require(self.role == "port" and getattr(self, "_armed", False)
+                and point == opening_pair.START, "wrong_input")
+        self._armed = False
+        cal.press_verified_start(self)
 
 
 def prepare_port_title(window, refs, *, now=time.monotonic, sleep=time.sleep):
@@ -202,8 +224,10 @@ def capture(root, role, env=os.environ, *, window_factory=OwnedOpeningWindow,
         window = factory(display, int(env["SR_OPENING_WINDOW"], 0),
                          16 if role == "original" else 24, role,
                          int(env["SR_OPENING_OWNER_PID"]))
-    if virtual_pair == "1" and role == "port":
-        prepare_port_title(window, refs)
+    if virtual_pair == "1":
+        if role == "port":
+            prepare_port_title(window, refs)
+        seal["prepare_press"] = window.prepare_press
     # Readiness never substitutes for the fresh, hashed, timed title frame.
     # The capture performs exactly one down/up at START, no retries.
     try:
@@ -227,7 +251,9 @@ KNOWN = UNOBSERVED | {"rain.static", "wrong_order", "letter.calendar", "same_run
                       "unbound_wait", "missing_wait_references", "changed_frame",
                       "not_title", "original.not_title", "port.not_title", "bad_run", "port.unverified_environment", "wrong_focus",
                       "wrong_window_owner", "window_moved", "native_title_unverified",
-                      "native_start_hover_unverified"} | vd.TERMINALS
+                      "native_start_hover_unverified", "native_calibration_start_hover_unverified",
+                      "original.start_hover_unverified", "prepare_press_invalid",
+                      "prepare_press_clock", "prepare_press_title"} | vd.TERMINALS
 DIFFERENCES = {"rain.top", "rain.bottom", "rain.static", "wrong_order", "letter.calendar"} | {
     f"{stage}.{kind}" for stage in opening_pair.STAGES for kind in ("art", "timing")
 }
@@ -250,7 +276,7 @@ def sanitized(result, scope):
     return {**base, "status": "ENVIRONMENT_BLOCKED"}
 
 
-def compare(root):
+def compare(root, *, virtual_pair=False):
     root = private_root(root)
     scope = "sampled_opening_visual_checkpoints"
     for role in ROLES:
@@ -267,12 +293,13 @@ def compare(root):
         if not p.is_file():
             return {"status": "NOT_RUN", "first": "missing_wait_references", "scope": scope}
     refs = opening_refs(root)
-    opening = sanitized(opening_pair.compare(root / "opening", refs), scope)
+    version = {"manifest_version": 2} if virtual_pair else {}
+    opening = sanitized(opening_pair.compare(root / "opening", refs, **version), scope)
     # Validate the longer original opening before trusting a port-only failure
     # in preroll, which otherwise stops reading once it confirms rain.
     if opening["status"] == "ENVIRONMENT_BLOCKED":
         return opening
-    early = sanitized(opening_preroll.compare_bound(root / "opening", root / "refs"), scope)
+    early = sanitized(opening_preroll.compare_bound(root / "opening", root / "refs", **version), scope)
     if early["status"] != "OBSERVED_VISUAL_PASS":
         return early
     if opening["status"] != "OBSERVED_VISUAL_PASS":
@@ -289,7 +316,9 @@ def main(argv=None, env=os.environ):
         if env.get("SR_PRIVATE_PAIR_ROOT"):
             root = Path(env["SR_PRIVATE_PAIR_ROOT"])
             if argv == ["compare"]:
-                result = compare(root)
+                mode = env.get("SR_OPENING_VIRTUAL_PAIR")
+                require(mode in (None, "1"), "bad_run")
+                result = compare(root, virtual_pair=True) if mode == "1" else compare(root)
             elif len(argv) == 2 and argv[0] == "capture" and argv[1] in ROLES:
                 result = capture(root, argv[1], env)
     except (OSError, ValueError, TypeError, KeyError, IndexError, RuntimeError,

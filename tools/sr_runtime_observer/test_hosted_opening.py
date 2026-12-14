@@ -505,7 +505,10 @@ class HostedReadinessTest(unittest.TestCase):
                 self.assertNotIn("SR_OPENING_VIRTUAL_ROOT", env)
                 self.assertNotIn("SR_OPENING_VIRTUAL_PARENT", env)
             else:
-                self.assertNotIn("SR_OPENING_VIRTUAL_PAIR", env)
+                self.assertEqual(phase, ("compare",))
+                self.assertEqual(env["SR_OPENING_VIRTUAL_PAIR"], "1")
+                self.assertNotIn("SR_OPENING_VIRTUAL_ROOT", env)
+                self.assertNotIn("SR_OPENING_VIRTUAL_PARENT", env)
             return 0
 
         with patch.dict(os.environ, {"DISPLAY": ":99"}), patch.object(h, "owned_role", owned), \
@@ -525,6 +528,28 @@ class HostedReadinessTest(unittest.TestCase):
         self.assertEqual([c.args[-1] for c in window.call_args_list], [71, 72])
         pe.assert_called_once_with(72, self.base/"SR.exe")
         self.assertFalse(archive.exists())
+
+    def test_virtual_calibration_hover_failure_cannot_be_a_measured_hover_failure(self):
+        import native_opening_calibration as cal
+        import opening_first_route as route
+
+        @contextlib.contextmanager
+        def owned(*args, **kwargs):
+            yield Mock(pid=71), "97"
+
+        out = self.base/"report"
+        with out.open("w+b") as report, patch.dict(os.environ, {"DISPLAY": ":99"}), \
+                patch.object(h, "owned_role", owned), patch.object(h, "private_child") as child, \
+                patch.object(route, "VirtualOpeningWindow"), patch.object(cal, "calibrate",
+                       side_effect=cal.CalibrationError("native_start_hover_unverified")):
+            self.assertEqual(h.capture_roles(Mock(), self.base, "godot", self.base, {}, report,
+                                             atlas=self.base/"atlas", original_digest="pin", virtual=True), 2)
+        child.assert_not_called()
+        self.assertEqual(h.published_status(2, out),
+                         ("NOT_RUN", "native_calibration_start_hover_unverified"))
+        out.write_text(json.dumps({"status": "ENVIRONMENT_BLOCKED",
+                                   "first": "original.start_hover_unverified"}))
+        self.assertEqual(h.published_status(2, out), ("NOT_RUN", "original.start_hover_unverified"))
 
     def test_virtual_mode_does_not_accept_a_port_desktop(self):
         obs = Mock()

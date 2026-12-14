@@ -71,6 +71,7 @@ class StartRoute(unittest.TestCase):
         code, result = self.cli()
         self.assertEqual((code, result["status"], result["side"]), (2, "NOT_RUN", "port"))
         self.record("port")
+        self.assertEqual(first.compare(self.root, virtual_pair=True)["first"], "bad_run")
         code, result = self.cli()
         self.assertEqual((code, result["status"], result["vm_wait"], result["audio"]),
                          (0, "OBSERVED_VISUAL_PASS", "NOT_RUN", "NOT_RUN"))
@@ -170,6 +171,7 @@ class StartRoute(unittest.TestCase):
         paired_port.assert_called_once_with(":97", 161, 24, "port", 112)
         self.assertIs(ready.call_args.args[0], paired_port.return_value)
         self.assertNotIn("title_guard", capture.call_args.kwargs)
+        self.assertIs(capture.call_args.kwargs["prepare_press"], paired_port.return_value.prepare_press)
         first.capture(self.root, "original",
                       dict(paired, SR_OPENING_VIRTUAL_ROOT="200", SR_OPENING_VIRTUAL_PARENT="201"),
                       **kwargs)
@@ -177,6 +179,7 @@ class StartRoute(unittest.TestCase):
         virtual.return_value.prepare_start.assert_called_once_with()
         self.assertEqual(capture.call_args.kwargs["seal_guard"], virtual.return_value.verify_input_boundary)
         self.assertEqual(capture.call_args.kwargs["title_guard"], virtual.return_value.require_neutral_title)
+        self.assertIs(capture.call_args.kwargs["prepare_press"], virtual.return_value.prepare_press)
         capture.side_effect = ValueError("not_title")
         with patch.object(first, "prepare_port_title"):
             for role in ("original", "port"):
@@ -249,11 +252,12 @@ class StartRoute(unittest.TestCase):
                         patch.object(pair, "SAMPLES", 1):
                     window.prepare_start()
                     ready.assert_called_once()
+                    kwargs = dict(title_guard=window.require_neutral_title, prepare_press=window.prepare_press)
                     if stale:
                         with self.assertRaisesRegex(ValueError, "^not_title$"):
-                            pair.capture(window, "original", REFS, target, title_guard=window.require_neutral_title)
+                            pair.capture(window, "original", REFS, target, **kwargs)
                     else:
-                        pair.capture(window, "original", REFS, target, title_guard=window.require_neutral_title)
+                        pair.capture(window, "original", REFS, target, **kwargs)
                 expected = [("mousemove", "639", "479"), ("frame", "neutral"), ("frame", "neutral")]
                 if stale:
                     self.assertEqual(events, expected + [("frame", "hover")])
@@ -280,9 +284,10 @@ class StartRoute(unittest.TestCase):
         with patch.object(native.sr_accept, "classify", return_value=("neutral", None)), \
                 patch.object(native, "observe_start_hover", side_effect=lambda w, check, **kwargs:
                     observe(w, check, now=lambda: tick[0], sleep=sleep, **kwargs)):
-            with self.assertRaisesRegex(ValueError, "^native_start_hover_unverified$"):
-                window.click(pair.START)
-        self.assertAlmostEqual(tick[0], .08)
+            with self.assertRaisesRegex(ValueError, r"^original\.start_hover_unverified$"):
+                window.prepare_press(lambda: round(tick[0] * 1e9))
+        self.assertGreaterEqual(tick[0], 4)
+        self.assertLess(tick[0], 4.2)
         window.command.assert_called_once_with("mousemove", "80", "48")
 
     def test_virtual_ancestry_change_after_press_releases_then_aborts_before_frame(self):
@@ -299,7 +304,8 @@ class StartRoute(unittest.TestCase):
         ), patch.object(native, "press_verified_start", side_effect=lambda w: real_press(w, sleep=lambda _: None)), \
                 patch.object(pair, "SAMPLES", 1):
             with self.assertRaisesRegex(ValueError, "^" + vd.NO_CHILD + "$"):
-                pair.capture(window, "original", REFS, self.out/"original", seal_guard=window.verify_input_boundary)
+                pair.capture(window, "original", REFS, self.out/"original",
+                             seal_guard=window.verify_input_boundary, prepare_press=window.prepare_press)
         self.assertEqual([call.args for call in xdo.call_args_list],
                          [("mousemove", "80", "48"), ("mousedown", "1"), ("mouseup", "1")])
         self.assertEqual(window.grab.call_count, 2)  # The title frame and reverified hover only.
@@ -308,7 +314,9 @@ class StartRoute(unittest.TestCase):
         self.assertEqual(len(manifest["events"]), 2)
 
     def test_explicit_pair_adapters_keep_same_hold_and_release_clock(self):
-        real_press = native.press_verified_start
+        real_press, real_observe = native.press_verified_start, native.observe_start_hover
+        hover = TITLE.copy()
+        hover.putpixel(pair.START, (255, 2, 1))
         for role, cls in (("original", first.VirtualOpeningWindow), ("port", first.PairedPortOpeningWindow)):
             with self.subTest(role=role):
                 tick = [0]
@@ -326,7 +334,7 @@ class StartRoute(unittest.TestCase):
 
                 def grab():
                     tick[0] += 1
-                    return TITLE
+                    return hover if tick[0] > 600_000_000 and not releases else TITLE
 
                 def command(name, *_args):
                     if name == "mousedown":
@@ -335,20 +343,63 @@ class StartRoute(unittest.TestCase):
                         releases.append(clock())
                     return ""
 
+                def classify(frame):
+                    return ("hover" if frame.getpixel(pair.START) == (255, 2, 1)
+                            else "neutral"), None
+
+                def observe(w, check, **kwargs):
+                    return real_observe(w, check, now=lambda: clock()/1e9, sleep=sleep, **kwargs)
+
                 window.grab = grab
+                target = self.out/role
                 with patch.object(first.OwnedOpeningWindow, "check", return_value=False), patch.object(
                     first.Window, "command", side_effect=command
                 ), patch.object(vd, "verify_parent", return_value=201), patch.object(
-                    native.sr_accept, "classify", return_value=("hover", None)
+                    native.sr_accept, "classify", side_effect=classify
                 ), patch.object(native, "press_verified_start", side_effect=lambda w: real_press(w, sleep=sleep)), \
-                        patch.object(option_pair.time, "sleep", side_effect=sleep), \
+                        patch.object(native, "observe_start_hover", side_effect=observe), \
+                        patch.object(pair.time, "sleep", side_effect=sleep), \
                         patch.object(pair.time, "monotonic_ns", side_effect=clock), patch.object(pair, "SAMPLES", 1), \
-                        patch.object(pair.port_preflight, "check", return_value={}):
-                    pair.capture(window, role, REFS, self.out/role, project=self.project)
-                self.assertEqual(releases[0] - presses[0], 350_000_000)
-                manifest = json.loads((self.out/role/"manifest.json").read_text())
-                self.assertEqual(manifest["events"][1]["ns"], releases[0])
-                self.assertEqual(manifest["events"][2]["ns"] - manifest["events"][1]["ns"], 1)
+                        patch.object(pair.port_preflight, "check",
+                                     return_value={"cp932": pair.port_preflight.CP932, "fontconfig_ja": True}):
+                    pair.capture(window, role, REFS, target, project=self.project, prepare_press=window.prepare_press)
+                    self.assertEqual(len(presses), 1)
+                    self.assertEqual(releases[0] - presses[0], 350_000_000)
+                    path = target/"manifest.json"
+                    manifest = json.loads(path.read_text())
+                    self.assertEqual(manifest["version"], 2)
+                    self.assertEqual(manifest["events"][1]["ns"], releases[0])
+                    self.assertEqual(manifest["events"][2]["ns"] - manifest["events"][1]["ns"], 1)
+                    self.assertEqual(presses[0], manifest["pre_press"]["ns"])
+                    if role == "original":
+                        self.assertGreater(manifest["pre_press"]["ns"] - manifest["events"][0]["ns"], 500_000_000)
+                        self.assertNotEqual(manifest["pre_press"]["sha256"], manifest["events"][0]["sha256"])
+                    def inspect(**kwargs):
+                        return pair.inspect(target, role, REFS,
+                                            analyze=lambda frames, _: [ns for ns, _ in frames], **kwargs)
+                    self.assertEqual(inspect(manifest_version=2)[1], [1])
+                    with self.assertRaisesRegex(ValueError, "^bad_run$"):
+                        inspect()  # Legacy v1 cannot replay a v2 artifact.
+                    path.chmod(0o600)
+                    pre = manifest["pre_press"]
+                    for field, value, code in (
+                        ("ns", manifest["events"][0]["ns"], "prepare_press_clock"),
+                        ("ns", manifest["events"][1]["ns"], "clock_gap"),
+                        ("ns", manifest["events"][1]["ns"] - 500_000_001,
+                         "clock_gap" if role == "original" else "prepare_press_clock"),
+                        ("ns", manifest["events"][0]["ns"] + pair.PREPARE_MAX_NS + 1, "prepare_press_clock"),
+                        ("sha256", "not-a-digest", "bad_frame"),
+                    ):
+                        with self.subTest(tamper=field, code=code):
+                            path.write_text(json.dumps(dict(manifest, pre_press=dict(pre, **{field: value}))))
+                            with self.assertRaisesRegex(ValueError, "^" + code + "$"):
+                                inspect(manifest_version=2)
+                    if role == "original":
+                        # The replacement PNG is authentic neutral art and has
+                        # a valid manifest digest; it cannot pass as Start hover.
+                        path.write_text(json.dumps(dict(manifest, pre_press=dict(pre, sha256=REFS.ids[0]))))
+                        with self.assertRaisesRegex(ValueError, r"^original\.start_hover_unverified$"):
+                            inspect(manifest_version=2)
 
     def test_bound_existing_owner_rejected_before_any_click(self):
         auth = self.root / "owned-auth"
