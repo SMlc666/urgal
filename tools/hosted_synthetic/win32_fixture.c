@@ -11,7 +11,10 @@
 #endif
 
 enum { GATE_CHALLENGE_SIZE = 35, GATE_ALL = 15, DIAG_PHASES = 4 };
-enum { UI_PUMP = 1, UI_GATE, UI_WAIT, UI_WAIT_FAILED };
+enum {
+    UI_PEEK = 1, UI_GATE, UI_WAIT, UI_WAIT_FAILED, UI_TRANSLATE, UI_DISPATCH,
+    UI_CALLBACK, UI_DEFAULT_PROC, UI_PAINT_BEGIN, UI_PAINT_DRAW, UI_PAINT_END, UI_STARTUP
+};
 enum {
     GATE_NOT_TRIED, GATE_SEEK, GATE_SEEK_FAILED, GATE_READ, GATE_READ_FAILED,
     GATE_EMPTY, GATE_SHORT, GATE_WRONG_PHASE, GATE_MALFORMED, GATE_QUERY_BITS,
@@ -24,15 +27,25 @@ static char gate_last_nonce[33];
 static int f8_held;
 static HANDLE trace, gate_request, gate_receipt;
 static volatile LONG *gate_diagnostic;
-static unsigned poll_epoch, ui_step, gate_step[DIAG_PHASES];
+static unsigned diagnostic_serial, ui_step, gate_step[DIAG_PHASES];
+
+_Static_assert(UI_STARTUP < 16 && GATE_ACK_FAILED < 16, "diagnostic nibbles must fit");
 
 /* Non-authoritative telemetry only: one aligned atomic word per phase.
-   Upper 24 bits are the UI poll epoch, then 4 bits each of UI/I/O stage.
-   Never record challenge bytes or a PID/HWND/path. */
+   Upper 24 bits are a saturating operation serial, then 4 bits each
+   of UI/I/O stage. Distinct visits to the same call leave new
+   evidence. Never record message data, challenge bytes, PID/HWND/path. */
 static void diagnostic(void) {
-    if (gate_diagnostic && phase < DIAG_PHASES)
+    if (gate_diagnostic && phase < DIAG_PHASES) {
+        if (diagnostic_serial < 0xffffffu) ++diagnostic_serial;
         InterlockedExchange(&gate_diagnostic[phase],
-                            (LONG)((poll_epoch << 8) | (ui_step << 4) | gate_step[phase]));
+                            (LONG)((diagnostic_serial << 8) | (ui_step << 4) | gate_step[phase]));
+    }
+}
+
+static void ui_progress(unsigned step) {
+    ui_step = step;
+    diagnostic();
 }
 
 static void gate_progress(unsigned step) {
@@ -169,7 +182,7 @@ static COLORREF swatch(unsigned x) {
     return RGB(180,104,54);
 }
 
-static LRESULT CALLBACK handler(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
+static LRESULT handle_message(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
     if (msg == WM_KEYDOWN && w == VK_F8) {
         if (l & (1UL << 30)) return 0;
         if (phase >= 4 || f8_held || gated_phase != phase || gate_mask(wnd) != GATE_ALL) {
@@ -194,7 +207,9 @@ static LRESULT CALLBACK handler(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
     }
     if (msg == WM_PAINT) {
         PAINTSTRUCT ps;
+        ui_progress(UI_PAINT_BEGIN);
         HDC dc = BeginPaint(wnd, &ps);
+        ui_progress(UI_PAINT_DRAW);
         FillRect(dc, &ps.rcPaint, GetStockObject(BLACK_BRUSH));
         for (unsigned i = 0; i < sizeof probes/sizeof *probes; i++) {
             RECT area = {probes[i].x-12, probes[i].y-12, probes[i].x+12, probes[i].y+12};
@@ -203,12 +218,24 @@ static LRESULT CALLBACK handler(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
             FillRect(dc, &area, b);
             DeleteObject(b);
         }
+        ui_progress(UI_PAINT_END);
         if (!EndPaint(wnd, &ps)) ExitProcess(3);
         painted_phase = phase;
         return 0;
     }
     if (msg == WM_DESTROY) { PostQuitMessage(0); return 0; }
+    ui_progress(UI_DEFAULT_PROC);
     return DefWindowProcA(wnd, msg, w, l);
+}
+
+static LRESULT CALLBACK handler(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
+    /* PeekMessage and other Win32 calls can enter this procedure before
+       returning to the caller. Restore the enclosing marker on return. */
+    unsigned before = ui_step;
+    ui_progress(UI_CALLBACK);
+    LRESULT value = handle_message(wnd, msg, w, l);
+    ui_progress(before);
+    return value;
 }
 
 int WINAPI WinMain(HINSTANCE h, HINSTANCE previous, LPSTR args, int show) {
@@ -222,6 +249,7 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE previous, LPSTR args, int show) {
         gate_receipt == INVALID_HANDLE_VALUE) return 4;
     open_diagnostic();
     mark("ready", 0);
+    ui_progress(UI_STARTUP);
     WNDCLASSA cls = {0};
     cls.lpfnWndProc = handler;
     cls.hInstance = h;
@@ -237,22 +265,20 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE previous, LPSTR args, int show) {
        the queue stays busy. Wait while idle; bound work between reads. */
     for (;;) {
         MSG msg;
-        if (poll_epoch < 0xffffff) ++poll_epoch;
-        ui_step = UI_PUMP;
-        diagnostic();
-        for (unsigned i = 0; i < 32 && PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE); ++i) {
+        for (unsigned i = 0; i < 32; ++i) {
+            ui_progress(UI_PEEK);
+            if (!PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) break;
             if (msg.message == WM_QUIT) return (int)msg.wParam;
+            ui_progress(UI_TRANSLATE);
             TranslateMessage(&msg);
+            ui_progress(UI_DISPATCH);
             DispatchMessageA(&msg);
         }
-        ui_step = UI_GATE;
-        diagnostic();
+        ui_progress(UI_GATE);
         read_gate(wnd);
-        ui_step = UI_WAIT;
-        diagnostic();
+        ui_progress(UI_WAIT);
         if (MsgWaitForMultipleObjectsEx(0, NULL, 40, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_FAILED) {
-            ui_step = UI_WAIT_FAILED;
-            diagnostic();
+            ui_progress(UI_WAIT_FAILED);
             return 3;
         }
     }

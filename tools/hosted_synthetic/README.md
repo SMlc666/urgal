@@ -21,11 +21,15 @@ GetForegroundWindow match the fixture. The observer verifies the owned raw X
 window before focusing it and both before and after the three-second readiness
 gate; stale, wrong or withdrawn receipts and mismatched raw focus cannot send
 a key. If readiness fails, a separate optional fixed-size status word per
-phase can distinguish a stalled message pump, a still-polling reader with an
-empty/short/invalid request, a blocked query or write, a lost process, or
-ordinary native focus bits. Only stable enum labels are printed. Missing,
-unstable or non-owned telemetry reports diagnostic_unavailable. The status
-words never satisfy, extend or replace the readiness gate, and no request
+phase identifies the last marker: PeekMessage, TranslateMessage, DispatchMessage,
+a window callback, default processing, a paint operation, or the receiver's
+own I/O/wait. PeekMessage can invoke a sent-message callback before returning;
+the marker restores the enclosing operation after a nested callback returns.
+Returning to the same label changes the operation serial; saturation is
+reported separately. An unchanged marker identifies the last observed boundary,
+not a cause inside Wine. Only stable enum labels are printed. Missing, unstable
+or non-owned telemetry reports diagnostic_unavailable. The status words never
+satisfy, extend or replace the readiness gate, and no message details, request
 bytes, nonces, paths or identifiers are included in the diagnostic.
 This does not activate the Win32 window or repair a missing key. Key
 receipt and captured pixels remain independently checked. This witness is for
