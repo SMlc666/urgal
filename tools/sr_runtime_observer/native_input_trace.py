@@ -12,13 +12,16 @@ MAX_BYTES = 16 * 1024 * 1024
 MAX_LINE = 8192
 MAX_MAPS = 64
 UNAVAILABLE = "native_start_wine_trace_unavailable"
-MISSING = "native_start_wine_ingress_unverified"
+MISSING = "native_start_wine_ingress_unverified"  # Historical reports.
+HANDLER_UNOBSERVED = "native_start_wine_button_handler_unobserved"
+FOREIGN_CARRIER = "native_start_wine_button_carrier_unbound"
+OWNED_UNPAIRED = "native_start_wine_owned_button_unpaired"
 ROOT_UNVERIFIED = "native_start_wine_root_unverified"
 ROOT_POINT_MISMATCH = "native_start_wine_root_point_mismatch"
 INGRESS_ONLY = "native_start_wine_ingress_only"
 DISPATCHED = "native_start_wine_dispatch_observed"
-TERMINALS = {UNAVAILABLE, MISSING, ROOT_UNVERIFIED, ROOT_POINT_MISMATCH,
-             INGRESS_ONLY, DISPATCHED}
+TERMINALS = {UNAVAILABLE, MISSING, HANDLER_UNOBSERVED, FOREIGN_CARRIER,
+             OWNED_UNPAIRED, ROOT_UNVERIFIED, ROOT_POINT_MISMATCH, INGRESS_ONLY, DISPATCHED}
 
 # Wine 9.0 winex11.drv/window.c map_window owns the whole X window.
 # winex11.drv/mouse.c reports a zero-based button on the cursor channel.
@@ -71,6 +74,8 @@ class InputWitness:
         self._owner = None
         self._released = False
         self._carrier = self._ingress = self._dispatch = 0
+        self._unbound_carrier = False
+        self.root_focus_fallback = False
         self._pending_edge = None
         self._root_point_mismatch = False
 
@@ -78,8 +83,9 @@ class InputWitness:
         self._invalid = True
         self._tail = b""
 
-    def arm(self, xid, point, *, root_xid=None):
+    def arm(self, xid, point, *, root_xid=None, root_focus=False):
         # Call just before the sole guarded button down, after verified hover.
+        self.root_focus_fallback |= root_focus is True
         if (self._owner is not None or not self._maps.get(xid) or
                 (root_xid is not None and not 0 < root_xid <= 0xFFFFFFFF)):
             self.invalidate()
@@ -159,6 +165,10 @@ class InputWitness:
                 self._carrier = self._edge(self._carrier, is_up)
                 if self._carrier > 0:
                     self._pending_edge = xid, is_up
+            elif edge == b"Press" or self._released:
+                # A strict left-button handler line in the armed interval
+                # without the bound owner/thread/XID; not this click's proof.
+                self._unbound_carrier = True
         elif (match := ROOT_COORDS.fullmatch(row)) and self._pending_edge is not None:
             tag, hwnd, xid, event_root, x, y = match.groups()
             pending_xid, is_up = self._pending_edge
@@ -182,7 +192,9 @@ class InputWitness:
         if self._invalid or not self._released or self._owner is None or self._tail:
             return UNAVAILABLE
         if self._carrier != 2:
-            return MISSING
+            if self._carrier:
+                return OWNED_UNPAIRED
+            return FOREIGN_CARRIER if self._unbound_carrier else HANDLER_UNOBSERVED
         if self._root_point_mismatch:
             return ROOT_POINT_MISMATCH
         if self._ingress != 2:
@@ -197,9 +209,14 @@ class LiveInputWitness:
         self._witness = InputWitness()
         self._lock = threading.Lock()
 
-    def arm(self, xid, point, *, root_xid=None):
+    def arm(self, xid, point, *, root_xid=None, root_focus=False):
         with self._lock:
-            self._witness.arm(xid, point, root_xid=root_xid)
+            self._witness.arm(xid, point, root_xid=root_xid, root_focus=root_focus)
+
+    @property
+    def root_focus_fallback(self):
+        with self._lock:
+            return self._witness.root_focus_fallback
 
     def releasing(self):
         with self._lock:

@@ -186,6 +186,7 @@ class Window:
                    self.command("getwindowgeometry", "--shell", str(self.xid)).splitlines())
         require([pos[k] for k in ("X", "Y", "WIDTH", "HEIGHT")] == ["0", "0", "640", "480"],
                 "window_moved")
+        return focus == "1"  # Already verified original fullscreen fallback.
 
     def click(self, point):
         self.check()

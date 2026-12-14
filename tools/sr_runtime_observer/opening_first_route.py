@@ -43,9 +43,10 @@ class OwnedOpeningWindow(Window):
         super().__init__(display, xid, depth, role)
 
     def check(self):
-        super().check()
+        root_focus = super().check()
         require(self.command("getwindowpid", str(self.xid)) == str(self.expected_pid),
                 "wrong_window_owner")
+        return root_focus
 
 
 def capture(root, role, env=os.environ, *, window_factory=OwnedOpeningWindow,

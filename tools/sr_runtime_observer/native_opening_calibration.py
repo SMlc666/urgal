@@ -300,9 +300,10 @@ def start_verified(window, checkpoint, *, now=time.monotonic, sleep=time.sleep,
         checkpoint()
         window.check()
         if sr_accept.classify(window.grab().convert("RGB"))[0] == "hover":
-            window.check()
+            root_focus = window.check()
             if witness is not None:
-                witness.arm(window.xid, opening_pair.START, root_xid=root_xid)
+                witness.arm(window.xid, opening_pair.START, root_xid=root_xid,
+                            root_focus=root_focus is True)
             try:
                 window.command("mousedown", "1")
                 sleep(.35)  # The prior native opening witness's hold.

@@ -207,7 +207,7 @@ def bounded_report_depth(value):
     return True
 
 
-def published_status(rc, path=None, *, allow_pair=True):
+def published_status(rc, path=None, *, allow_pair=True, input_details=None):
     """Accept only our bounded visual report, never arbitrary child text."""
     if rc not in (0, 1, 2) or path is None or (not allow_pair and rc != 2):
         return ("NOT_RUN", "unverified")
@@ -235,6 +235,9 @@ def published_status(rc, path=None, *, allow_pair=True):
         if rc == 2 and status in ("NOT_RUN", "ENVIRONMENT_BLOCKED") and cursor in KNOWN | TERMINALS | INPUT_TERMINALS | {
                 "capture_or_evidence_environment", "missing_capture", "missing_wait_references",
                 "private_capture_not_enabled", "wrong_window_owner", "driver_startup"}:
+            if (not allow_pair and input_details is not None and cursor in INPUT_TERMINALS
+                    and status == "NOT_RUN" and row.get("root_focus_fallback") is True):
+                input_details["root_focus_fallback"] = True
             return ("NOT_RUN", cursor)
     except (ImportError, UnicodeError, OSError, ValueError, TypeError, RecursionError):
         pass
@@ -444,7 +447,10 @@ def diagnose_input(obs, run, godot, game, common, report):
         result = str(err)
     except (OSError, ValueError, subprocess.SubprocessError):
         result = UNAVAILABLE
-    report.write(json.dumps({"status": "NOT_RUN", "first": result}).encode("ascii"))
+    row = {"status": "NOT_RUN", "first": result}
+    if witness.root_focus_fallback:
+        row["root_focus_fallback"] = True
+    report.write(json.dumps(row).encode("ascii"))
     return 2
 
 
@@ -497,6 +503,7 @@ def main():
         return inner(Path(sys.argv[2]), sys.argv[3])
     cursor = "preflight"
     status, stage = "NOT_RUN", "unverified"
+    input_details = {}
     try:
         mode = sys.argv[1]
         if mode == "rehearse":
@@ -555,12 +562,14 @@ def main():
                                     sys.executable, "-B", __file__, "_worker", d, str(godot)],
                                    cwd=ROOT, env=env, check=False, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            status, stage = published_status(child.returncode, run/"report.json", allow_pair=not diagnostic)
+            status, stage = published_status(child.returncode, run/"report.json",
+                                             allow_pair=not diagnostic, input_details=input_details)
     except SourceFailure as err:
         status, stage = "NOT_RUN", err.stage.value
     except Exception:
         status, stage = "NOT_RUN", "unverified"
-    print(f"ORIGINAL_PAIR={status} CURSOR={cursor if stage == 'unverified' else stage}")
+    focus = " NATIVE_START_XFOCUS=ROOT_FALLBACK" if input_details.get("root_focus_fallback") else ""
+    print(f"ORIGINAL_PAIR={status} CURSOR={cursor if stage == 'unverified' else stage}{focus}")
     return {"PASS": 0, "DIFF": 1}.get(status, 2)
 
 
