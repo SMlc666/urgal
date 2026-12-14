@@ -25,6 +25,11 @@ var _mes_underlay := PackedByteArray()
 var _mes_bounds := Rect2i()
 var _mes_font_id := 0
 var _mes_message := ""
+var _novel_ink: Image
+var _novel_underlay := PackedByteArray()
+var _novel_bounds := Rect2i()
+var _novel_font_id := 0
+var _novel_prefix := ""
 
 
 func bind(form: Dictionary, load_surface: Callable, codec: Object = null) -> void:
@@ -386,7 +391,7 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 		var layout := novel_cell_layout(message, visible_chars, state.get("novel_unicode_mask", PackedByteArray()))
 		var bounds := tree.rect(text_id)
 		if tree.visible(text_id) and not layout.visible.is_empty():
-			font.draw_text_cells(dst, layout.visible, bounds, NOVEL_CELL)
+			_draw_novel_text(dst, font, bounds, layout.visible)
 		# 4320B0: the authored NovelWait offset is only a designer default.
 		# The runtime cursor follows the text origin, in its parent's space.
 		var wait := tree.node("NovelWait")
@@ -404,6 +409,33 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 		tree.paint_node(wait_id, dst, _load)
 	if tree.visible("SelWin"):
 		_draw_choices(dst, font, state)
+
+
+func _draw_novel_text(dst: UrgalSurface, font: HyBitmapFont, bounds: Rect2i, visible: String) -> void:
+	# The layout includes separators for rows not yet revealed. They move
+	# the pen but paint no ink. Never cache NovelWait or the choice layer.
+	var text := visible.rstrip("\n")
+	if text.is_empty():
+		return
+	if not bounds.has_area() or not Rect2i(Vector2i.ZERO, dst.image.get_size()).encloses(bounds) \
+			or dst.image.get_format() != Image.FORMAT_RGBA8:
+		font.draw_text_cells(dst, text, bounds, NOVEL_CELL)
+		return
+	var before := dst.image.get_region(bounds).get_data()
+	var painted := 0
+	if _novel_ink != null and _novel_bounds == bounds and _novel_font_id == font.get_instance_id() \
+			and text.begins_with(_novel_prefix) and _novel_underlay == before:
+		dst.image.blit_rect(_novel_ink, Rect2i(Vector2i.ZERO, bounds.size), bounds.position)
+		painted = _novel_prefix.length()
+		if painted == text.length():
+			return
+	font.draw_text_cells(dst, text, bounds, NOVEL_CELL, Color.WHITE, Color(0, 0, 0, 0.85), painted)
+	if font.has_stable_glyphs(text):
+		_novel_ink = dst.image.get_region(bounds)
+		_novel_underlay = before
+		_novel_bounds = bounds
+		_novel_font_id = font.get_instance_id()
+		_novel_prefix = text
 
 
 func _draw_mes_text(dst: UrgalSurface, font: HyBitmapFont, bounds: Rect2i, message: String,

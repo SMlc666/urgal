@@ -68,12 +68,13 @@ func draw_text_wrapped(
 
 
 func draw_text_cells(dst: UrgalSurface, text: String, rect: Rect2i, cell: Vector2i,
-		color: Color = Color.WHITE, shadow_color: Color = Color(0, 0, 0, 0.85)) -> int:
-	return _draw_text(dst, text, rect, color, shadow_color, cell.y, -1, cell.x)
+		color: Color = Color.WHITE, shadow_color: Color = Color(0, 0, 0, 0.85),
+		painted_prefix: int = 0) -> int:
+	return _draw_text(dst, text, rect, color, shadow_color, cell.y, -1, cell.x, painted_prefix)
 
 
 func _draw_text(dst: UrgalSurface, text: String, rect: Rect2i, color: Color, shadow_color: Color,
-		line_height: int, max_chars: int, fixed_cell_width: int) -> int:
+		line_height: int, max_chars: int, fixed_cell_width: int, painted_prefix: int = 0) -> int:
 	## Rasterizes up to max_chars (or all if < 0) into dst inside rect. Returns drawn char count.
 	if dst == null or not dst.is_valid() or text.is_empty():
 		return 0
@@ -95,6 +96,12 @@ func _draw_text(dst: UrgalSurface, text: String, rect: Rect2i, color: Color, sha
 				break
 			continue
 
+		# Keep the original clip and pen for overhanging ink. Only fixed cells
+		# can replay the pen without fetching glyph advances.
+		if fixed_cell_width > 0 and i < painted_prefix:
+			cx += fixed_cell_width
+			drawn += 1
+			continue
 		var code := text.unicode_at(i)
 		var g := _get_glyph(code)
 		var adv: int = fixed_cell_width if fixed_cell_width > 0 else int(g["adv"])
