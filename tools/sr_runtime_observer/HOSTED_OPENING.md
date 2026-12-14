@@ -52,6 +52,11 @@ and message channels only for that child. A small in-memory collector drains
 stderr, discards unrelated rows and all raw data, and accepts only fixed
 statuses for unavailable, unverified ingress, ingress only, or paired Wine
 dispatch. It requires the exact whole-window mapping and, for child X
-windows, Wine's exact whole-to-client link. Wine dispatch is not a native
+windows, Wine's exact whole-to-client link. The X11 carrier's window-local
+coordinates are not the root click: the immediately following same-thread
+mapping must independently verify the owned X root and root point for each
+edge. Fixed failure codes distinguish unseen carrier edges, unverified root
+mapping, and an observed mismatched root point. The Wine dispatch criterion
+remains a separate exact client-position check. Wine dispatch is not a native
 title callback or an A01 observation. This mode does not start the port,
 write references, or grant comparison credit; it always returns NOT_RUN.

@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import os
 import re
 import select
+import subprocess
 import threading
 
 
@@ -12,9 +13,12 @@ MAX_LINE = 8192
 MAX_MAPS = 64
 UNAVAILABLE = "native_start_wine_trace_unavailable"
 MISSING = "native_start_wine_ingress_unverified"
+ROOT_UNVERIFIED = "native_start_wine_root_unverified"
+ROOT_POINT_MISMATCH = "native_start_wine_root_point_mismatch"
 INGRESS_ONLY = "native_start_wine_ingress_only"
 DISPATCHED = "native_start_wine_dispatch_observed"
-TERMINALS = {UNAVAILABLE, MISSING, INGRESS_ONLY, DISPATCHED}
+TERMINALS = {UNAVAILABLE, MISSING, ROOT_UNVERIFIED, ROOT_POINT_MISMATCH,
+             INGRESS_ONLY, DISPATCHED}
 
 # Wine 9.0 winex11.drv/window.c map_window owns the whole X window.
 # winex11.drv/mouse.c reports a zero-based button on the cursor channel.
@@ -29,11 +33,30 @@ BUTTON = re.compile(
     TID + rb"trace:cursor:X11DRV_Button(Press|Release) hwnd " + HEX + rb"/" + HEX
     + rb" button 0 pos (-?[0-9]{1,5}),(-?[0-9]{1,5})"
 )
+# The core button line reports event-local x/y. The synchronous helper that
+# follows it reports original root coordinates before any desktop translation.
+ROOT_COORDS = re.compile(
+    TID + rb"trace:cursor:map_event_coords hwnd " + HEX + rb", window " + HEX
+    + rb", event_root " + HEX + rb", x_root (-?[0-9]{1,5}), y_root (-?[0-9]{1,5})"
+    + rb", input (?:0x)?[0-9a-fA-F]{1,16}"
+)
+CURSOR_EVENT = re.compile(TID + rb"trace:cursor:X11DRV_")
+ROOT_ID = re.compile(rb"(?m)^xwininfo: Window id: (0x[0-9a-fA-F]{1,8})(?:[ \t]|$)")
 DISPATCH = re.compile(
     TID + rb"trace:message:spy_enter_message +\(" + HEX
     + rb"\) .{0,256} \[(0201|0202)\] WM_LBUTTON(DOWN|UP)"
     + rb" dispatched  wp=[0-9a-fA-F]{8,16} lp=([0-9a-fA-F]{8,16})"
 )
+
+
+def owned_root_xid(env):
+    """Require a single X root on the caller's already-owned display."""
+    info = subprocess.check_output(["xwininfo", "-root"], env=env,
+                                   stderr=subprocess.DEVNULL, timeout=2)
+    matches = ROOT_ID.findall(info) if len(info) <= MAX_LINE else []
+    if len(matches) != 1 or not int(matches[0], 16):
+        raise ValueError("unverified native X root")
+    return int(matches[0], 16)
 
 
 class InputWitness:
@@ -47,18 +70,21 @@ class InputWitness:
         self._invalid = False
         self._owner = None
         self._released = False
-        self._ingress = self._dispatch = 0
+        self._carrier = self._ingress = self._dispatch = 0
+        self._pending_edge = None
+        self._root_point_mismatch = False
 
     def invalidate(self):
         self._invalid = True
         self._tail = b""
 
-    def arm(self, xid, point):
+    def arm(self, xid, point, *, root_xid=None):
         # Call just before the sole guarded button down, after verified hover.
-        if self._owner is not None or not self._maps.get(xid):
+        if (self._owner is not None or not self._maps.get(xid) or
+                (root_xid is not None and not 0 < root_xid <= 0xFFFFFFFF)):
             self.invalidate()
             return
-        self._owner = self._maps[xid], xid, point
+        self._owner = self._maps[xid], xid, point, root_xid
 
     def releasing(self):
         # The release marker is set before the actual guarded button up.
@@ -120,25 +146,47 @@ class InputWitness:
             return
         if self._owner is None:
             return
-        owner, wanted_xid, point = self._owner
+        owner, wanted_xid, point, root_xid = self._owner
+        if (event := CURSOR_EVENT.match(row)) and event[1] == owner[0]:
+            # A new cursor handler cannot lend coordinates to an older edge.
+            self._pending_edge = None
         if match := BUTTON.fullmatch(row):
-            tag, edge, hwnd, xid, x, y = match.groups()
+            tag, edge, hwnd, xid, _x_local, _y_local = match.groups()
             xid = int(xid, 16)
             if ((tag, int(hwnd, 16)) == owner and
-                    (xid == wanted_xid or self._clients.get(wanted_xid) == (owner, xid)) and
-                    (int(x), int(y)) == point):
-                self._ingress = self._edge(self._ingress, edge == b"Release")
+                    (xid == wanted_xid or self._clients.get(wanted_xid) == (owner, xid))):
+                is_up = edge == b"Release"
+                self._carrier = self._edge(self._carrier, is_up)
+                if self._carrier > 0:
+                    self._pending_edge = xid, is_up
+        elif (match := ROOT_COORDS.fullmatch(row)) and self._pending_edge is not None:
+            tag, hwnd, xid, event_root, x, y = match.groups()
+            pending_xid, is_up = self._pending_edge
+            if tag == owner[0]:
+                self._pending_edge = None
+                if (int(hwnd, 16) == owner[1] and int(xid, 16) == pending_xid
+                        and int(event_root, 16) == root_xid):
+                    if (int(x), int(y)) == point:
+                        self._ingress = self._edge(self._ingress, is_up)
+                    else:
+                        self._root_point_mismatch = True
         elif match := DISPATCH.fullmatch(row):
             tag, hwnd, code, edge, lp = match.groups()
+            is_up = edge == b"UP"
             if ((tag, int(hwnd, 16)) == owner and int(lp, 16) == (point[0] | (point[1] << 16))
-                    and (code, edge) in ((b"0201", b"DOWN"), (b"0202", b"UP"))):
-                self._dispatch = self._edge(self._dispatch, edge == b"UP")
+                    and (code, edge) in ((b"0201", b"DOWN"), (b"0202", b"UP"))
+                    and self._ingress >= 1 + int(is_up)):
+                self._dispatch = self._edge(self._dispatch, is_up)
 
     def result(self):
         if self._invalid or not self._released or self._owner is None or self._tail:
             return UNAVAILABLE
-        if self._ingress != 2:
+        if self._carrier != 2:
             return MISSING
+        if self._root_point_mismatch:
+            return ROOT_POINT_MISMATCH
+        if self._ingress != 2:
+            return ROOT_UNVERIFIED
         return DISPATCHED if self._dispatch == 2 else INGRESS_ONLY
 
 
@@ -149,9 +197,9 @@ class LiveInputWitness:
         self._witness = InputWitness()
         self._lock = threading.Lock()
 
-    def arm(self, xid, point):
+    def arm(self, xid, point, *, root_xid=None):
         with self._lock:
-            self._witness.arm(xid, point)
+            self._witness.arm(xid, point, root_xid=root_xid)
 
     def releasing(self):
         with self._lock:
