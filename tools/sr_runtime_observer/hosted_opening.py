@@ -207,13 +207,14 @@ def bounded_report_depth(value):
     return True
 
 
-def published_status(rc, path=None):
+def published_status(rc, path=None, *, allow_pair=True):
     """Accept only our bounded visual report, never arbitrary child text."""
-    if rc not in (0, 1, 2) or path is None:
+    if rc not in (0, 1, 2) or path is None or (not allow_pair and rc != 2):
         return ("NOT_RUN", "unverified")
     try:
         from opening_first_route import DIFFERENCES, KNOWN
         from native_opening_calibration import TERMINALS
+        from native_input_trace import TERMINALS as INPUT_TERMINALS
         with path.open("rb") as report:
             raw = report.read(REPORT_MAX + 1)
         if len(raw) > REPORT_MAX:
@@ -231,7 +232,7 @@ def published_status(rc, path=None):
         if (rc == 1 and visual and status == "OBSERVED_VISUAL_DIFFERENCE"
                 and cursor in DIFFERENCES and ("side" not in row or row["side"] == "port")):
             return ("DIFF", cursor)
-        if rc == 2 and status in ("NOT_RUN", "ENVIRONMENT_BLOCKED") and cursor in KNOWN | TERMINALS | {
+        if rc == 2 and status in ("NOT_RUN", "ENVIRONMENT_BLOCKED") and cursor in KNOWN | TERMINALS | INPUT_TERMINALS | {
                 "capture_or_evidence_environment", "missing_capture", "missing_wait_references",
                 "private_capture_not_enabled", "wrong_window_owner", "driver_startup"}:
             return ("NOT_RUN", cursor)
@@ -342,6 +343,10 @@ def inner(run, godot):
     game, pair = run/"game", run/"pair"
     common = env_for(run)
     common.update(LC_ALL="ja_JP.UTF-8", SR_PRIVATE_PAIR_ROOT=str(pair), SR_PRIVATE_OPENING_APPROVED="1")
+    if os.environ.get("SR_OPENING_NATIVE_INPUT_DIAGNOSTIC") == "1":
+        check_game(game)
+        with (run/"report.json").open("xb") as report:
+            return diagnose_input(obs, run, godot, game, common, report)
     try:
         editor_ok = private_child(obs, [godot, "--path", str(ROOT), "--headless", "--audio-driver",
                                         "Dummy", "--editor", "--quit"], common, 55) == 0
@@ -371,7 +376,9 @@ def inner(run, godot):
 
 
 @contextlib.contextmanager
-def owned_role(obs, run, name, role, godot, game, common):
+def owned_role(obs, run, name, role, godot, game, common, *, witness=None):
+    if witness is not None and (name, role) != ("input-diagnostic", "original"):
+        raise ValueError("wrong diagnostic role")
     sandbox = run/name
     sandbox.mkdir(mode=0o700)
     os.environ.clear()
@@ -387,18 +394,57 @@ def owned_role(obs, run, name, role, godot, game, common):
                      "Dummy", "--rendering-method", "gl_compatibility", "--position", "0,0",
                      "--resolution", "640x480", "res://scenes/main.tscn", "--",
                      f"--game-dir={game}"])
+            env = (dict(os.environ, WINEDEBUG="-all,+x11drv,+cursor,+message")
+                   if witness is not None else None)
             process = subprocess.Popen(argv, cwd=game if role == "original" else ROOT,
-                                       start_new_session=True, stdin=subprocess.DEVNULL)
+                                       start_new_session=True, stdin=subprocess.DEVNULL,
+                                       env=env, stderr=subprocess.PIPE if witness is not None else None)
             try:
-                xid = role_window(obs, process)
-                started = True
-                yield process, xid
+                with witness.reading(process.stderr) if witness is not None else contextlib.nullcontext():
+                    xid = role_window(obs, process)
+                    started = True
+                    yield process, xid
             finally:
                 obs.terminate(process)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as err:
         if started:
             raise
         raise RoleStartupError("driver_startup") from err
+
+
+def diagnose_input(obs, run, godot, game, common, report):
+    import native_opening_calibration as cal
+    from native_input_trace import LiveInputWitness, UNAVAILABLE
+    from opening_first_route import OwnedOpeningWindow
+
+    witness = LiveInputWitness()
+    checkpoint = obs.STOP.checkpoint
+    try:
+        with owned_role(obs, run, "input-diagnostic", "original", godot, game, common,
+                        witness=witness) as (process, xid):
+            window = OwnedOpeningWindow(os.environ["DISPLAY"], int(xid), 16, "original", process.pid)
+            window.check()
+            window.command("mousemove", "639", "479")
+            with cal.owned_wait(process.pid, game/"SR.exe") as vm_wait:
+                if vm_wait is None:
+                    raise cal.CalibrationError("native_vm_reader_unavailable")
+                cal.observe_title(window, checkpoint)
+                cal.start_verified(window, checkpoint, witness=witness)
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    checkpoint()
+                    window.check()
+                    time.sleep(.10)
+                result = witness.result()
+    except RoleStartupError:
+        startup_report(report)
+        return 2
+    except cal.CalibrationError as err:
+        result = str(err)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        result = UNAVAILABLE
+    report.write(json.dumps({"status": "NOT_RUN", "first": result}).encode("ascii"))
+    return 2
 
 
 def capture_roles(obs, run, godot, game, common, report, *,
@@ -457,12 +503,15 @@ def main():
             import sr_accept
             print("PREFLIGHT=PASS ORIGINAL_PAIR=NOT_RUN")
             return 0
-        if mode not in ("real", "check-source") or not DRIVER.is_file() or not FIXED_PINS.is_file():
+        if mode not in ("real", "input-diagnostic", "check-source") or not DRIVER.is_file() or not FIXED_PINS.is_file():
             raise ValueError("not configured")
         expected = pins()
         a = os.environ.pop("SR_OPENING_DRIVE_FILE_ID", "")
         b = os.environ.pop("SR_OPENING_REFS_DRIVE_FILE_ID", "")
         calibration = expected.get("reference_mode") == "native-calibration"
+        diagnostic = mode == "input-diagnostic"
+        if diagnostic and not calibration:
+            raise ValueError("diagnostic requires native mode")
         cursor = "source_missing"
         if not a or (not calibration and not b):
             raise ValueError("missing private source")
@@ -483,6 +532,8 @@ def main():
         with tempfile.TemporaryDirectory(prefix="urgal-opening-", dir=temp) as d:
             run = Path(d)
             env = env_for(run)
+            if diagnostic:
+                env["SR_OPENING_NATIVE_INPUT_DIAGNOSTIC"] = "1"
             cursor = "source"
             bundles = [(a, "original_zip_sha256", run/"game")]
             (run/"pair").mkdir(mode=0o700)
@@ -503,7 +554,7 @@ def main():
                                     sys.executable, "-B", __file__, "_worker", d, str(godot)],
                                    cwd=ROOT, env=env, check=False, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            status, stage = published_status(child.returncode, run/"report.json")
+            status, stage = published_status(child.returncode, run/"report.json", allow_pair=not diagnostic)
     except SourceFailure as err:
         status, stage = "NOT_RUN", err.stage.value
     except Exception:
