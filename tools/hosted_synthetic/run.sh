@@ -4,6 +4,11 @@ set -euo pipefail
 root="$(cd -- "$(dirname -- "$0")/../.." && pwd -P)"
 cd "$root"
 tool="$root/tools/hosted_synthetic"
+win32_order="${2-normal-first}"
+case "$win32_order" in
+  normal-first|omit-first) ;;
+  *) echo "Expected normal-first or omit-first for the synthetic Win32 role order." >&2; exit 2;;
+esac
 godot="$(realpath -- "${1:?expected the approved Godot 4.7 executable}")"
 test -x "$godot"
 [[ "$("$godot" --version)" == 4.7.stable.official* ]]
@@ -43,7 +48,7 @@ python3 -B -m unittest discover -s tools/hosted_synthetic -p test_observe.py
 # The hard watchdog leaves room to finish the in-process finally on TERM.
 for depth in 16 24; do
   timeout --foreground --kill-after=50s 240s python3 -B "$tool/observe.py" "$run/results$depth" "$depth" \
-    "$godot" "$run/x11-pixels" "$run/witness.exe"
+    "$godot" "$run/x11-pixels" "$run/witness.exe" "$win32_order"
   cat -- "$run/results$depth"
 done
 printf '%s\n' 'NATIVE_SYNTHETIC_RUN: PE32, authenticated Xvfb depth16/24, Godot24, omitted-wipe red' \

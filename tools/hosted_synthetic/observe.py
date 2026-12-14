@@ -15,6 +15,10 @@ from pathlib import Path
 
 PHASES = ("outgoing", "Wait0", "heartbeat", "wipe", "title")
 WIN32_GATE_ROLES = ("win32", "win32-omit")
+WIN32_ROLE_ORDERS = {
+    "normal-first": WIN32_GATE_ROLES,
+    "omit-first": WIN32_GATE_ROLES[::-1],
+}
 WIN32_GATE_MASK = 15
 WIN32_GATE_MAX_AGE = .4
 # The pinned official Godot editor is a debug build. Window::_update_displayed_title
@@ -768,15 +772,17 @@ def observe_deadline(signum, frame):
     STOP.record("synthetic observation exceeded its checkpoint budget")
 
 
-def main(out, depth, godot, xprobe, fixture):
+def main(out, depth, godot, xprobe, fixture, win32_order="normal-first"):
     if depth not in (16, 24):
         raise ValueError("unsupported synthetic display depth")
+    if win32_order not in WIN32_ROLE_ORDERS:
+        raise ValueError("unsupported synthetic Win32 role order")
     result = Path(out)
     with isolated_display(result.parent, depth):
         signal.signal(signal.SIGALRM, observe_deadline)
         signal.alarm(86)
         try:
-            output = sample(depth, godot, xprobe, fixture, result.parent)
+            output = sample(depth, godot, xprobe, fixture, result.parent, win32_order)
             STOP.checkpoint()
         finally:
             signal.alarm(0)
@@ -786,10 +792,22 @@ def main(out, depth, godot, xprobe, fixture):
     print(f"depth{depth}: synthetic fixtures observed; owned Wine/Xvfb/authority cleanup verified")
 
 
-def sample(depth, godot, xprobe, fixture, run):
+def sample(depth, godot, xprobe, fixture, run, win32_order="normal-first"):
+    roles = WIN32_ROLE_ORDERS.get(win32_order)
+    if roles is None:
+        raise ValueError("unsupported synthetic Win32 role order")
     enable_subreaper()
-    native = collect(["wine", fixture], "Urgal Synthetic Win32", xprobe, EXPECTED, 8, run, depth, "win32")
-    omitted = collect(["wine", fixture, "omit-reveal"], "Urgal Synthetic Win32", xprobe, OMITTED, 8, run, depth, "win32-omit")
+    # Both roles share the same authorized display and prefix. A manual
+    # crossover changes only launch order, never the role's observations
+    # or which fixture must fail the independent wipe comparison.
+    print(f"depth{depth}: Win32 role order {' then '.join(roles)}", flush=True)
+    win32 = {}
+    for role in roles:
+        omit = role == "win32-omit"
+        args = ["wine", fixture, "omit-reveal"] if omit else ["wine", fixture]
+        win32[role] = collect(args, "Urgal Synthetic Win32", xprobe,
+                              OMITTED if omit else EXPECTED, 8, run, depth, role)
+    native, omitted = win32["win32"], win32["win32-omit"]
     if divergences(native, EXPECTED, 8) or divergences(omitted, EXPECTED, 8) != ["wipe"]:
         raise RuntimeError("public oracle did not independently isolate the omitted intermediate frame")
     output = [f"depth={depth}", f"win32={native}", f"win32_omit={omitted}"]

@@ -22,6 +22,15 @@ on:
       - native/codecs/kogado_hy/**
       - tests/kogado_hy/test_hy_title_return.gd
   workflow_dispatch:
+    inputs:
+      win32_role_order:
+        description: Controlled Win32 fixture launch order (both roles always required)
+        required: true
+        type: choice
+        default: normal-first
+        options:
+          - normal-first
+          - omit-first
 
 permissions:
   contents: read
@@ -51,4 +60,6 @@ jobs:
       - name: Install and verify pinned official Godot 4.7
         run: bash apps/entis/godot_port/tools/install_ci_godot.sh
       - name: Build and observe the public synthetic fixtures
-        run: bash tools/hosted_synthetic/run.sh "$GODOT_BIN"
+        env:
+          SYNTHETIC_WIN32_ROLE_ORDER: ${{ inputs.win32_role_order || (github.event_name == 'pull_request' && 'omit-first' || 'normal-first') }}
+        run: bash tools/hosted_synthetic/run.sh "$GODOT_BIN" "$SYNTHETIC_WIN32_ROLE_ORDER"
