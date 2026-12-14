@@ -17,6 +17,7 @@ var _calendar_slides := {}
 var _calendar_fraction := 0.0
 var _separator_phase := 0
 var _separator_fraction := 0.0
+var _calendar_entry_delivery := false
 var _tone_codec: Object
 var _tone_input := PackedByteArray()
 var _tone_result: Image
@@ -121,6 +122,18 @@ func _paint(id: String, dst: UrgalSurface, frame := 0) -> void:
 
 func reset_calendar() -> void:
 	_calendar_slides.clear()
+	_calendar_entry_delivery = false
+
+
+func seed_entry_calendar(state: Dictionary) -> void:
+	reset_calendar()
+	if not _calendar_allowed(state):
+		return
+	if state.get("date_enabled", false):
+		request_calendar("SCREEN_FX1", true, false, state)
+	if state.get("time_enabled", false):
+		request_calendar("SCREEN_FX2", true, false, state)
+	_calendar_entry_delivery = not _calendar_slides.is_empty()
 
 
 static func _calendar_allowed(state: Dictionary) -> bool:
@@ -147,8 +160,9 @@ func request_calendar(cmd: String, enabled: bool, immediate: bool, state: Dictio
 func tick_calendar(delta: float, skip: bool) -> bool:
 	if _calendar_slides.is_empty():
 		return false
-	# Advance at the same logical rate as map updates.
-	if skip:
+	# The cold entry slide is delivery-counted (432C28/432D57), not
+	# elapsed-tick-counted like the separator above it (432BE4).
+	if skip and not _calendar_entry_delivery:
 		reset_calendar()
 		return true
 	_calendar_fraction += delta * 30.0
@@ -156,11 +170,17 @@ func tick_calendar(delta: float, skip: bool) -> bool:
 	if ticks <= 0:
 		return false
 	_calendar_fraction -= ticks
+	if skip:
+		reset_calendar() # Native applies the skip only on a positive delivery.
+		return true
+	var steps := 1 if _calendar_entry_delivery else ticks
 	for id in _calendar_slides.keys():
 		var slide: Dictionary = _calendar_slides[id]
-		slide.level += slide.step * ticks
+		slide.level += slide.step * steps
 		if slide.level <= 0 or slide.level >= 4:
 			_calendar_slides.erase(id)
+	if _calendar_slides.is_empty():
+		_calendar_entry_delivery = false
 	return true
 
 
