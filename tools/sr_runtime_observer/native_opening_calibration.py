@@ -289,7 +289,8 @@ def observe_title(window, checkpoint, *, now=time.monotonic, sleep=time.sleep):
     raise CalibrationError("native_title_unverified")
 
 
-def start_verified(window, checkpoint, *, now=time.monotonic, sleep=time.sleep, witness=None):
+def start_verified(window, checkpoint, *, now=time.monotonic, sleep=time.sleep,
+                   witness=None, root_xid=None):
     # OwnedOpeningWindow.check requires the 640x480 client at root (0,0).
     # Match sr_accept's existing exact Start hover before sending any button.
     window.check()
@@ -301,7 +302,7 @@ def start_verified(window, checkpoint, *, now=time.monotonic, sleep=time.sleep, 
         if sr_accept.classify(window.grab().convert("RGB"))[0] == "hover":
             window.check()
             if witness is not None:
-                witness.arm(window.xid, opening_pair.START)
+                witness.arm(window.xid, opening_pair.START, root_xid=root_xid)
             try:
                 window.command("mousedown", "1")
                 sleep(.35)  # The prior native opening witness's hold.

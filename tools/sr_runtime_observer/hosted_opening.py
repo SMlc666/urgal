@@ -414,7 +414,7 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None):
 
 def diagnose_input(obs, run, godot, game, common, report):
     import native_opening_calibration as cal
-    from native_input_trace import LiveInputWitness, UNAVAILABLE
+    from native_input_trace import LiveInputWitness, UNAVAILABLE, owned_root_xid
     from opening_first_route import OwnedOpeningWindow
 
     witness = LiveInputWitness()
@@ -429,7 +429,8 @@ def diagnose_input(obs, run, godot, game, common, report):
                 if vm_wait is None:
                     raise cal.CalibrationError("native_vm_reader_unavailable")
                 cal.observe_title(window, checkpoint)
-                cal.start_verified(window, checkpoint, witness=witness)
+                cal.start_verified(window, checkpoint, witness=witness,
+                                   root_xid=owned_root_xid(window.env))
                 deadline = time.monotonic() + 2
                 while time.monotonic() < deadline:
                     checkpoint()
