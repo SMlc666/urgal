@@ -135,6 +135,13 @@ class PackageTest(unittest.TestCase):
                          ("NOT_RUN", "unverified"))
         self.assertEqual(evaluate(0, scope=scope, status="OBSERVED_VISUAL_DIFFERENCE",
                                   first="rain.static"), ("NOT_RUN", "unverified"))
+        for code in ("native_pause_unstable", "native_pause_art_changed", "native_pause_visual_gap",
+                     "native_pause_bracket_lost", "native_pause_later_pc_observed"):
+            self.assertEqual(evaluate(2, status="NOT_RUN", first=code), ("NOT_RUN", code))
+            self.assertEqual(evaluate(1, scope=scope, status="OBSERVED_VISUAL_DIFFERENCE", first=code),
+                             ("NOT_RUN", "unverified"))
+        self.assertEqual(evaluate(2, status="NOT_RUN", first="native_pause_raw_value"),
+                         ("NOT_RUN", "unverified"))
         p.write_bytes(b"x" * (h.REPORT_MAX + 1))
         self.assertEqual(h.published_status(1, p), ("NOT_RUN", "unverified"))
 

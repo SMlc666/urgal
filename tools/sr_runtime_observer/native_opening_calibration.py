@@ -51,6 +51,24 @@ class WaitSample(IntEnum):
     EXACT_WAIT = 5
 
 
+class PauseInterruption(IntEnum):
+    # Bounded post-joint observations, ordered by specificity, not causality.
+    NONE = 0
+    ART_CHANGED = 1
+    VISUAL_GAP = 2
+    BRACKET_LOST = 3
+    LATER_PC = 4
+
+
+UNSTABLE_PAUSE = {
+    PauseInterruption.NONE: "native_pause_unstable",
+    PauseInterruption.ART_CHANGED: "native_pause_art_changed",
+    PauseInterruption.VISUAL_GAP: "native_pause_visual_gap",
+    PauseInterruption.BRACKET_LOST: "native_pause_bracket_lost",
+    PauseInterruption.LATER_PC: "native_pause_later_pc_observed",
+}
+
+
 NOT_OBSERVED = {
     WaitSample.ALIAS_NOT_OBSERVED: "native_a01_alias_not_observed",
     WaitSample.IDENTITY_NOT_CONFIRMED: "native_a01_identity_not_confirmed",
@@ -63,8 +81,8 @@ TERMINALS = {"native_title_unverified", "native_start_hover_unverified",
              "native_endpoint_unclassified", "native_pause_unobserved",
              "native_vm_reader_unavailable", "native_wait_not_observed",
              "native_wait_unbracketed", "native_pause_visual_mismatch",
-             "native_pause_unstable", AVG_ABSENT, AVG_NOT_READY, AVG_READY_NO_ALIAS,
-             AVG_UNCERTAIN} | set(NOT_OBSERVED.values())
+             AVG_ABSENT, AVG_NOT_READY, AVG_READY_NO_ALIAS,
+             AVG_UNCERTAIN} | set(NOT_OBSERVED.values()) | set(UNSTABLE_PAUSE.values())
 
 
 def sample_cursor(read):
@@ -211,6 +229,7 @@ def observe_pause(window, title, vm_wait, checkpoint, *,
     changed = False
     strongest = WaitSample.ALIAS_NOT_OBSERVED
     saw_bracketed_wait = saw_joint_match = False
+    interruption = PauseInterruption.NONE
     stable = None
     counter = 0
 
@@ -239,6 +258,8 @@ def observe_pause(window, title, vm_wait, checkpoint, *,
         if before and after and calibrated_pause(title, frame):
             saw_joint_match = True
             if stable is None or not scene_close(stable[0], pixels):
+                if stable is not None:
+                    interruption = max(interruption, PauseInterruption.ART_CHANGED)
                 stable = (pixels, now(), frame)
                 counter = 1
             else:
@@ -246,6 +267,14 @@ def observe_pause(window, title, vm_wait, checkpoint, *,
                 if counter >= 4 and now() - stable[1] >= .50:
                     return stable[2]
         else:
+            if saw_joint_match:
+                if before_sample is after_sample is WaitSample.LATER_PC:
+                    kind = PauseInterruption.LATER_PC
+                elif not (before and after):
+                    kind = PauseInterruption.BRACKET_LOST
+                else:
+                    kind = PauseInterruption.VISUAL_GAP
+                interruption = max(interruption, kind)
             stable, counter = None, 0
         sleep(.10)
     if not changed:
@@ -267,7 +296,7 @@ def observe_pause(window, title, vm_wait, checkpoint, *,
         raise CalibrationError("native_wait_unbracketed")
     if not saw_joint_match:
         raise CalibrationError("native_pause_visual_mismatch")
-    raise CalibrationError("native_pause_unstable")
+    raise CalibrationError(UNSTABLE_PAUSE[interruption])
 
 
 def observe_title(window, checkpoint, *, now=time.monotonic, sleep=time.sleep):
