@@ -1444,7 +1444,7 @@ func _paint_modal_backdrop() -> void:
 		# Only the immediately preceding uncaptured AVG presentation can
 		# already be the neutral MenuWin base. Never borrow another modal.
 		var current := app_state == AppState.AVG and avg_menu_open and not avg_dirty \
-			and _presented_avg == state
+			and surface_renderer.menu_backdrop_matches(_presented_avg, state)
 		_presented_avg = {}
 		if current or surface_renderer.render_avg_frame(state, false):
 			_avg_modal_base = framebuffer.surface.image.duplicate()
