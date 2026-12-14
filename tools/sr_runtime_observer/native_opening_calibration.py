@@ -1,5 +1,6 @@
 """First-run native-only calibration; never accepts port images as controls."""
 from contextlib import contextmanager
+from enum import IntEnum
 from pathlib import Path
 import hashlib
 import os
@@ -25,22 +26,57 @@ CODE = 0x401000
 CODE_FILE = 0x600
 ATLAS_SIZE = (240, 352)
 SIZE = (640, 480)
+
+
+class WaitSample(IntEnum):
+    # Ordered by specificity, not by time. A later PC observation is not
+    # proof that the game skipped the first wait.
+    ALIAS_NOT_OBSERVED = 0
+    IDENTITY_NOT_CONFIRMED = 1
+    EARLIER_PC = 2
+    LATER_PC = 3
+    WAIT_STATE_MISMATCH = 4
+    EXACT_WAIT = 5
+
+
+NOT_OBSERVED = {
+    WaitSample.ALIAS_NOT_OBSERVED: "native_a01_alias_not_observed",
+    WaitSample.IDENTITY_NOT_CONFIRMED: "native_a01_identity_not_confirmed",
+    WaitSample.EARLIER_PC: "native_a01_earlier_pc_observed",
+    WaitSample.LATER_PC: "native_a01_later_pc_observed",
+    WaitSample.WAIT_STATE_MISMATCH: "native_wait_state_mismatch",
+}
 TERMINALS = {"native_title_unverified", "native_vm_unverified", "native_wait_invalid",
              "native_endpoint_unclassified", "native_pause_unobserved",
              "native_vm_reader_unavailable", "native_wait_not_observed",
              "native_wait_unbracketed", "native_pause_visual_mismatch",
-             "native_pause_unstable"}
+             "native_pause_unstable"} | set(NOT_OBSERVED.values())
 
 
-def first_wait(read):
-    def value(offset, size):
+def sample_cursor(read):
+    """Reduce this sample to a pinned category, never retaining native field values."""
+    def exact(offset, size):
         part = read(SNAP + offset, size)
         if len(part) != size:
             raise OSError("short native field")
-        return int.from_bytes(part, "little")
-    return (read(SNAP + 0x95C, 4) == b"a01\0" and value(0, 1) == 1
-            and value(0xDA4, 4) == 1 and value(0xDA8, 4) == 0x306B85E3
-            and value(0xDAC, 4) == 134 and value(0xDB0, 1) == value(0xDB1, 1) == 0)
+        return part
+
+    def value(offset, size):
+        return int.from_bytes(exact(offset, size), "little")
+
+    if exact(0x95C, 4) != b"a01\0":
+        return WaitSample.ALIAS_NOT_OBSERVED
+    if value(0xDA4, 4) != 1 or value(0xDA8, 4) != 0x306B85E3:
+        return WaitSample.IDENTITY_NOT_CONFIRMED
+    # Match the pinned breakpoint witness's signed program counter.
+    pc = int.from_bytes(exact(0xDAC, 4), "little", signed=True)
+    if pc < 134:
+        return WaitSample.EARLIER_PC
+    if pc > 134:
+        return WaitSample.LATER_PC
+    if value(0, 1) != 1 or value(0xDB0, 1) != 0 or value(0xDB1, 1) != 0:
+        return WaitSample.WAIT_STATE_MISMATCH
+    return WaitSample.EXACT_WAIT
 
 
 @contextmanager
@@ -72,7 +108,7 @@ def owned_wait(pid, executable):
             same = False
         if not same:
             raise CalibrationError("native_vm_unverified")
-        yield lambda: first_wait(read)
+        yield lambda: sample_cursor(read)
     finally:
         os.close(fd)
 
@@ -114,13 +150,14 @@ def observe_pause(window, title, vm_wait, checkpoint, *,
     deadline = now() + 24
     original = grid(title)
     changed = False
-    saw_wait = saw_bracketed_wait = saw_joint_match = False
+    strongest = WaitSample.ALIAS_NOT_OBSERVED
+    saw_bracketed_wait = saw_joint_match = False
     stable = None
     counter = 0
 
     def sample_wait():
         if vm_wait is None:
-            return False
+            return WaitSample.ALIAS_NOT_OBSERVED
         try:
             return vm_wait()
         except OSError:
@@ -128,15 +165,17 @@ def observe_pause(window, title, vm_wait, checkpoint, *,
 
     while now() < deadline:
         checkpoint()
-        before = sample_wait()
+        before_sample = sample_wait()
         window.check()
         frame = window.grab().convert("RGB")
-        after = sample_wait()
+        after_sample = sample_wait()
+        strongest = max(strongest, before_sample, after_sample)
+        before = before_sample is WaitSample.EXACT_WAIT
+        after = after_sample is WaitSample.EXACT_WAIT
         if frame.size != SIZE:
             raise CalibrationError("native_pause_unobserved")
         pixels = grid(frame)
         changed |= not scene_close(original, pixels)
-        saw_wait |= before or after
         saw_bracketed_wait |= before and after
         if before and after and calibrated_pause(title, frame):
             saw_joint_match = True
@@ -154,8 +193,8 @@ def observe_pause(window, title, vm_wait, checkpoint, *,
         raise CalibrationError("native_pause_unobserved")
     if vm_wait is None:
         raise CalibrationError("native_vm_reader_unavailable")
-    if not saw_wait:
-        raise CalibrationError("native_wait_not_observed")
+    if strongest is not WaitSample.EXACT_WAIT:
+        raise CalibrationError(NOT_OBSERVED[strongest])
     if not saw_bracketed_wait:
         raise CalibrationError("native_wait_unbracketed")
     if not saw_joint_match:
