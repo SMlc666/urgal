@@ -12,6 +12,18 @@ extends SceneTree
 ## 6. Read-only VFS asset override and clean unmount on disable
 ## 7. Simplified Chinese glyph coverage, line wrapping, and narrow-rect clipping check
 
+class SafStore extends UrgalPatchStore:
+	var fingerprints: Dictionary = {}
+	var opened := PackedStringArray()
+
+	func _read_fingerprint(uri: String) -> String:
+		opened.append(uri)
+		return String(fingerprints.get(uri, ""))
+
+	func _verify_target(pkg: UrgalPatchPackage, game_dir: String, engine_id: String, game_id: String) -> Dictionary:
+		return pkg.verify_target(game_dir, engine_id, game_id, _read_fingerprint)
+
+
 var _failures: int = 0
 var _tmp_root: String = ""
 
@@ -337,6 +349,8 @@ func _initialize() -> void:
 	var dis := store_restarted.disable("kogado_hy", "symphonic_rain")
 	_assert(bool(dis.ok) and not bool(store_restarted.get_status("kogado_hy", "symphonic_rain").enabled), "Disabled patch cleanly")
 
+	_check_unmapped_saf_store(game_dir, patch_v2, script_sha, exe_sha_before, pak_sha_before)
+
 	# Verify original game directory was NEVER modified
 	_assert(UrgalPatchPackage.sha256_file(game_dir.path_join("SR.exe")) == exe_sha_before
 		and UrgalPatchPackage.sha256_file(game_dir.path_join("Script.pak")) == pak_sha_before,
@@ -364,6 +378,51 @@ func _initialize() -> void:
 	else:
 		print("=== ALL URGAL PATCH SYSTEM CHECKS PASSED ===")
 		quit(0)
+
+
+func _check_unmapped_saf_store(game_dir: String, v2: String, script_sha: String,
+		exe_sha: String, pak_sha: String) -> void:
+	const TREE := "content://example.documents/tree/primary%3AUrgal"
+	const EXE_URI := TREE + "#SR.exe"
+	const PAK_URI := TREE + "#Script.pak"
+	const ENGINE := "kogado_hy"
+	const GAME := "symphonic_rain"
+	var local_store := _tmp_root.path_join("saf_store")
+	var v1 := _tmp_root.path_join("saf_v1.urgalpatch")
+	_make_valid_patch_zip(v1, game_dir, "saf-test", "1.0.0", script_sha, "测试一", "去", "等")
+	var first := SafStore.new(local_store)
+	first.fingerprints = {EXE_URI: exe_sha, PAK_URI: pak_sha}
+	var imported := first.import_and_enable_file(v1, TREE, ENGINE, GAME)
+	_assert(bool(imported.ok) and first.opened.has(EXE_URI) and first.opened.has(PAK_URI),
+		"Raw SAF tree import opens both fingerprint documents, not a local directory")
+	var restarted := SafStore.new(local_store)
+	restarted.fingerprints = first.fingerprints.duplicate()
+	var loaded := restarted.load_active_package(ENGINE, GAME, TREE)
+	_assert(bool(loaded.enabled) and restarted.opened.size() == 2,
+		"Fresh store rechecks raw SAF children when reopening the active patch")
+	_assert(bool(restarted.import_and_enable_file(v2, TREE, ENGINE, GAME).ok),
+		"Upgrade checks the same granted game tree")
+	restarted.fingerprints.erase(PAK_URI)
+	var revoked := restarted.load_active_package(ENGINE, GAME, TREE)
+	var refused := restarted.rollback(ENGINE, GAME, TREE)
+	var after := restarted.get_status(ENGINE, GAME)
+	_assert(not bool(revoked.ok) and not bool(revoked.enabled) and not bool(refused.ok)
+		and String(after.get("active", {}).get("patch_version", "")) == "1.1.0",
+		"An unreadable fingerprint prevents activation and leaves the rollback state unchanged")
+	restarted.fingerprints[PAK_URI] = "0".repeat(64)
+	_assert(not bool(restarted.load_active_package(ENGINE, GAME, TREE).ok),
+		"Accessible SAF documents still have to match the pinned digest")
+	restarted.fingerprints[PAK_URI] = pak_sha
+	restarted.opened.clear()
+	var rollback := restarted.rollback(ENGINE, GAME, TREE)
+	_assert(bool(rollback.ok) and String(rollback.get("patch", {}).get("patch_version", "")) == "1.0.0"
+		and restarted.opened.size() == 2, "Granted raw SAF tree can validate and roll back")
+	restarted.opened.clear()
+	var malformed := restarted.load_active_package(ENGINE, GAME, TREE + "#SR.exe")
+	_assert(not bool(malformed.ok) and String(malformed.error_code) == "GAME_DIR_MISSING"
+		and restarted.opened.is_empty(), "A document child URI cannot act as a game tree")
+	_assert(not bool(UrgalPatchStore.new(local_store).load_active_package(ENGINE, GAME, TREE).ok),
+		"An inaccessible tree on a host without a SAF backend does not activate a patch")
 
 
 func _rm_rf(path: String) -> void:

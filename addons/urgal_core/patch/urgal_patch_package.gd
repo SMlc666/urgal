@@ -433,7 +433,8 @@ func _merge_text_table(json_text: String, source_name: String) -> Dictionary:
 	return {}
 
 
-func verify_target(game_dir: String, expected_engine_id: String = "", expected_game_id: String = "") -> Dictionary:
+func verify_target(game_dir: String, expected_engine_id: String = "", expected_game_id: String = "",
+		fingerprint_reader: Callable = sha256_file) -> Dictionary:
 	if not ok:
 		return {"ok": false, "error_code": error_code, "message": error_message}
 	if not expected_engine_id.is_empty() and engine_id != expected_engine_id:
@@ -448,17 +449,24 @@ func verify_target(game_dir: String, expected_engine_id: String = "", expected_g
 			"error_code": "GAME_MISMATCH",
 			"message": "补丁目标游戏不匹配：需要 %s，实际为 %s。" % [game_id, expected_game_id],
 		}
-	if game_dir.is_empty() or not DirAccess.dir_exists_absolute(game_dir):
-		return {"ok": false, "error_code": "GAME_DIR_MISSING", "message": "目标游戏目录不存在：%s" % game_dir}
+	# Android DirAccess treats a content:// tree as a filesystem path. For a
+	# tree, prove access by opening its required children through FileAccess's
+	# SAF backend. Accepting the URI shape alone is never enough.
+	var saf := UrgalResourcePath.is_saf(game_dir)
+	if game_dir.is_empty() or (saf and not UrgalResourcePath.is_tree(game_dir)) \
+			or (not saf and not DirAccess.dir_exists_absolute(game_dir)):
+		return {"ok": false, "error_code": "GAME_DIR_MISSING", "message": "目标游戏目录无效或不存在。"}
+	if target_fingerprints.is_empty():
+		return {"ok": false, "error_code": "INVALID_MANIFEST", "message": "补丁未声明游戏指纹。"}
 	for rel in target_fingerprints.keys():
 		var full := UrgalResourcePath.child(game_dir, String(rel))
-		if full.is_empty() or not FileAccess.file_exists(full):
+		var actual := "" if full.is_empty() else String(fingerprint_reader.call(full))
+		if actual.is_empty():
 			return {
 				"ok": false,
 				"error_code": "VERSION_MISMATCH",
-				"message": "游戏目录缺少指纹校验文件：%s" % rel,
+				"message": "无法读取游戏指纹文件（文件缺失或目录授权已失效）：%s" % rel,
 			}
-		var actual := sha256_file(full)
 		var expected := String(target_fingerprints[rel])
 		if actual != expected:
 			return {

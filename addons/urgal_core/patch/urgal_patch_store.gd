@@ -16,6 +16,10 @@ func _init(p_root: String = DEFAULT_ROOT) -> void:
 	store_root = p_root
 
 
+func _verify_target(pkg: UrgalPatchPackage, game_dir: String, engine_id: String, game_id: String) -> Dictionary:
+	return pkg.verify_target(game_dir, engine_id, game_id)
+
+
 func _game_slot_dir(engine_id: String, game_id: String) -> String:
 	var root_abs := ProjectSettings.globalize_path(store_root).simplify_path()
 	return root_abs.path_join(engine_id).path_join(game_id)
@@ -112,7 +116,7 @@ func import_and_enable_bytes(bytes: PackedByteArray, game_dir: String, expected_
 	if not pkg.ok:
 		return _record_failure(expected_engine_id, expected_game_id, pkg.error_code, pkg.error_message)
 
-	var check := pkg.verify_target(game_dir, expected_engine_id, expected_game_id)
+	var check := _verify_target(pkg, game_dir, expected_engine_id, expected_game_id)
 	if not bool(check.get("ok", false)):
 		return _record_failure(expected_engine_id, expected_game_id, String(check.error_code), String(check.message))
 
@@ -177,7 +181,7 @@ func rollback(engine_id: String, game_id: String, game_dir: String) -> Dictionar
 	var pkg := UrgalPatchPackage.load_from_path(prev_path)
 	if not pkg.ok:
 		return _record_failure(engine_id, game_id, pkg.error_code, pkg.error_message)
-	var check := pkg.verify_target(game_dir, engine_id, game_id)
+	var check := _verify_target(pkg, game_dir, engine_id, game_id)
 	if not bool(check.get("ok", false)):
 		return _record_failure(engine_id, game_id, String(check.error_code), String(check.message))
 	var old_active: Variant = state.get("active", null)
@@ -205,7 +209,7 @@ func load_active_package(engine_id: String, game_id: String, game_dir: String) -
 	var pkg := UrgalPatchPackage.load_from_path(path)
 	if not pkg.ok:
 		return {"ok": false, "enabled": false, "package": null, "error_code": pkg.error_code, "message": pkg.error_message}
-	var check := pkg.verify_target(game_dir, engine_id, game_id)
+	var check := _verify_target(pkg, game_dir, engine_id, game_id)
 	if not bool(check.get("ok", false)):
 		return {"ok": false, "enabled": false, "package": null, "error_code": String(check.error_code), "message": String(check.message)}
 	return {"ok": true, "enabled": true, "package": pkg, "patch": rec, "error_code": "", "message": ""}
