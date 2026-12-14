@@ -45,6 +45,19 @@ The calibration and subsequent measurements are distinct. Even when the native c
 
 ### Native input diagnostic (no comparison)
 
+The `input-virtual-desktop` selection repeats only the diagnostic in one new
+private Wine prefix, using the Wine Explorer settings for a named 640×480
+desktop. It can be compared with a previously verified direct diagnostic
+without another direct click. Neither the game executable nor its INI
+is changed. The original still launches directly as the owned process;
+the desktop itself is never a target. The receiver requires the exact
+original PID, exact X focus (no fullscreen root fallback), geometry, and
+an app child within the named desktop under the authenticated X root. If
+that boundary is not visible, it sends no input and reports NOT_RUN. The
+X button witness requires agreement at both levels. The asset-free hosted
+test requires the same boundary and independent Win32 receipt plus Wine
+trace and X button state in both direct and virtual runs.
+
 The owner-only manual workflow's `input-diagnostic` mode uses the same approved
 native archive, pinned executable and owned original display, then performs
 only the guarded title/hover/Start gesture. It enables Wine 9's X11, cursor,

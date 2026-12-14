@@ -151,6 +151,7 @@ class StartRoute(unittest.TestCase):
             self.assertEqual((display, xid, depth, role, pid), (":97", 161, 16, "original", 112))
             fake = object.__new__(first.OwnedOpeningWindow)
             fake.expected_pid, fake.xid = pid, xid
+            fake.exact_focus = False
             fake.command = Mock(return_value="113")
             with patch.object(first.Window, "check"):
                 fake.check()
@@ -158,6 +159,18 @@ class StartRoute(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "wrong_window_owner"):
             first.capture(self.root, "original", env, window_factory=constructor, capture_fn=capture)
         capture.assert_not_called()
+
+    def test_exact_focus_rejects_root_fallback_before_owner_or_input(self):
+        fake = object.__new__(first.OwnedOpeningWindow)
+        fake.expected_pid, fake.xid, fake.exact_focus = 112, 161, True
+        fake.command = Mock(return_value="112")
+        with patch.object(first.Window, "check", return_value=True):
+            with self.assertRaisesRegex(ValueError, "^wrong_focus$"):
+                fake.check()
+        fake.command.assert_not_called()
+        with patch.object(first.Window, "check", return_value=False):
+            self.assertIs(fake.check(), False)
+        fake.command.assert_called_once_with("getwindowpid", "161")
 
 
 if __name__ == "__main__":

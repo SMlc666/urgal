@@ -13,6 +13,7 @@ import native_opening_calibration as cal
 
 import native_input_trace as trace
 import xserver_button as xbutton
+import wine_virtual_desktop as desktop
 
 
 MAP = b"0024:trace:x11drv:map_window win 00010072/20001c\n"
@@ -230,6 +231,27 @@ class InputTrace(unittest.TestCase):
             details = {}
             hosted_opening.published_status(2, path, allow_pair=allow_pair, input_details=details)
             self.assertEqual(details, expected)
+
+    def test_virtual_desktop_without_an_owned_app_child_never_clicks(self):
+        report = io.BytesIO()
+        root = Path("/unused")
+        obs = SimpleNamespace(STOP=SimpleNamespace(checkpoint=Mock()))
+        role = contextlib.nullcontext((SimpleNamespace(pid=75), "2097180"))
+        window = Mock()
+        with patch.object(hosted_opening, "owned_role", return_value=role), patch(
+            "opening_first_route.OwnedOpeningWindow", return_value=window
+        ) as owner, patch.dict(os.environ, {"DISPLAY": ":97"}), patch.object(
+            trace, "owned_root_xid", return_value=ROOT_XID
+        ), patch.object(desktop, "verify_parent", side_effect=desktop.UnverifiedDesktop(desktop.NO_CHILD)), patch.object(
+            cal, "start_verified"
+        ) as start, patch.object(cal, "save_refs") as save:
+            self.assertEqual(hosted_opening.diagnose_input(obs, root, "unused", root, {},
+                                                         report, virtual=True), 2)
+        self.assertEqual(json.loads(report.getvalue()), {"status": "NOT_RUN", "first": desktop.NO_CHILD})
+        self.assertIs(owner.call_args.kwargs["exact_focus"], True)
+        start.assert_not_called()
+        save.assert_not_called()
+        window.command.assert_not_called()
 
     def test_only_fixed_xserver_state_can_accompany_a_native_diagnostic(self):
         report = Mock()

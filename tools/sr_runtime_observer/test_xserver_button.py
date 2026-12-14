@@ -29,6 +29,16 @@ class XServerButton(unittest.TestCase):
         args[8] = 1 << 9
         self.assertIs(xb._decode(*args), False)
 
+    def test_virtual_needs_same_button_state_at_both_owned_boundaries(self):
+        for pair, expected in (((True, True), True), ((False, False), False),
+                               ((True, False), None), ((False, None), None)):
+            query = Mock(side_effect=pair)
+            self.assertIs(xb._query_owned(query, 1, 3, 2), expected)
+            self.assertEqual([call.args for call in query.call_args_list], [(1, 2), (2, 3)])
+        query = Mock(return_value=None)
+        self.assertIsNone(xb._query_owned(query, 1, 3, 2))
+        query.assert_called_once_with(1, 2)
+
     def test_authority_scope_disallows_remote_and_unowned_auth(self):
         env = {"DISPLAY": ":97", "XAUTHORITY": "/owned/cookie", "UNRELATED": "not inherited"}
         with patch.object(Path, "lstat", return_value=SimpleNamespace(

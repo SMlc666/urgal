@@ -18,10 +18,11 @@ STATES = {OFF_DOWN_OFF, NOT_OBSERVED, UNAVAILABLE}
 BUTTON1 = 1 << 8
 
 
-def _scope(env, root, xid, point):
+def _scope(env, root, xid, point, parent=None):
     if (not re.fullmatch(r":[1-9][0-9]{0,4}", env.get("DISPLAY", ""))
             or not 0 < root <= 0xFFFFFFFF or not 0 < xid <= 0xFFFFFFFF
-            or root == xid or not 0 <= point[0] < 640 or not 0 <= point[1] < 480):
+            or root == xid or not 0 <= point[0] < 640 or not 0 <= point[1] < 480
+            or (parent is not None and (parent in (root, xid) or not 0 < parent <= 0xFFFFFFFF))):
         raise ValueError("unverified X query scope")
     authority = Path(env.get("XAUTHORITY", ""))
     if not authority.is_absolute():
@@ -38,9 +39,17 @@ def _decode(root, xid, point, same_screen, returned_root, child, x, y, mask):
     return bool(mask & BUTTON1)
 
 
+def _query_owned(query, root, xid, parent):
+    state = query(root, parent or xid)
+    if parent and state is not None and query(parent, xid) is not state:
+        return None
+    return state
+
+
 def _child(args):
-    root, xid, x, y = map(int, args)
-    _scope(os.environ, root, xid, (x, y))
+    root, xid, x, y, parent = map(int, args)
+    parent = parent or None
+    _scope(os.environ, root, xid, (x, y), parent)
     api = c.CDLL("libX11.so.6")
     dpy, window, coord = c.c_void_p, c.c_ulong, c.c_int
     api.XOpenDisplay.argtypes = [c.c_char_p]
@@ -57,16 +66,19 @@ def _child(args):
     try:
         if api.XDefaultRootWindow(display) != root:
             return
-        for _ in range(64):
-            if os.read(0, 1) != b"q":
-                return
+        def query(target, expected_child):
             rr, child = window(), window()
             rx, ry, wx, wy = coord(), coord(), coord(), coord()
             mask = c.c_uint()
-            same = api.XQueryPointer(display, root, c.byref(rr), c.byref(child), c.byref(rx),
+            same = api.XQueryPointer(display, target, c.byref(rr), c.byref(child), c.byref(rx),
                                      c.byref(ry), c.byref(wx), c.byref(wy), c.byref(mask))
-            state = _decode(root, xid, (x, y), same, rr.value, child.value, rx.value, ry.value,
-                            mask.value)
+            return _decode(root, expected_child, (x, y), same, rr.value, child.value, rx.value, ry.value,
+                           mask.value)
+
+        for _ in range(64):
+            if os.read(0, 1) != b"q":
+                return
+            state = _query_owned(query, root, xid, parent)
             os.write(1, b"?" if state is None else b"1" if state else b"0")
     finally:
         api.XCloseDisplay(display)
@@ -75,18 +87,18 @@ def _child(args):
 class XButtonWitness:
     """A time-bounded witness, independent of Wine events and Win32 receipt."""
 
-    def __init__(self, env, root, xid, point):
-        self._args = env, root, xid, point
+    def __init__(self, env, root, xid, point, *, parent=None):
+        self._args = env, root, xid, point, parent
         self._proc = None
         self._dead = False
         self._states = [None, None, None]
 
     def __enter__(self):
         try:
-            env, root, xid, point = self._args
-            env = _scope(env, root, xid, point)
+            env, root, xid, point, parent = self._args
+            env = _scope(env, root, xid, point, parent)
             self._proc = subprocess.Popen(
-                [sys.executable, "-I", "-B", __file__, *(str(i) for i in (root, xid, *point))],
+                [sys.executable, "-I", "-B", __file__, *(str(i) for i in (root, xid, *point, parent or 0))],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 env=env, bufsize=0, close_fds=True, start_new_session=True,
             )
