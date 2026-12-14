@@ -131,6 +131,61 @@ func _novel_text_release(p: ProbePlayer, vm: SR01ScriptVM) -> void:
 	p.avg_skip_mode = false
 
 
+func _hidden_mode_switch(p: ProbePlayer, vm: SR01ScriptVM) -> void:
+	for shown: bool in [false, true]:
+		for direction in [[false, 0], [true, -2], [false, 3], [true, 0]]:
+			for protected: bool in [false, true]:
+				vm.reset_execution()
+				p.app_state = p.AppState.AVG
+				p.avg_skip_mode = protected # Covers a latched but protected toggle.
+				vm.novel_mode = direction[0]
+				vm.message_visible = shown
+				vm.dispatch_override = protected
+				vm.message_buffer = "old ink"
+				vm.code = PackedByteArray([1,0,0,0,0,0, 0x46,0, 0x49,0])
+				vm.code.encode_s32(2, direction[1])
+				var wanted: bool = direction[1] != 0
+				var changes := vm.novel_mode != wanted
+				var held := changes and not shown
+				p._step_vm_until_pause()
+				check(vm.novel_mode == wanted and vm.message_visible == shown
+					and (vm.message_buffer.is_empty() if changes else vm.message_buffer == "old ink"),
+					"0x46 normalizes the operand, clears ink only on changes and preserves hidden state")
+				check(vm.pc == (8 if held else 10) and vm.waiting_click != held,
+					"only a changed, hidden hosted panel owns the separate delivery in this slice")
+				if held:
+					check(vm.pause_phase == vm.Pause.RELEASED and not vm.step() and p.save_slot(0) == ERR_UNAVAILABLE,
+						"hidden switch has no fade, rejects premature dispatch and cannot checkpoint mid-handoff")
+					p.advance_or_confirm()
+					p._process(0.0)
+					p._process(1.0 / 60)
+					check(vm.pc == 8 and not vm.waiting_click, "hidden mode: click or sub-tick cannot dispatch")
+					p.app_state = p.AppState.CONFIG_MENU
+					p._process(0.5)
+					p.app_state = p.AppState.AVG
+					p._process(1.0 / 60)
+					check(vm.pc == 10 and vm.waiting_click and vm.pause_phase == vm.Pause.NONE and not vm.message_visible,
+						"first nonzero delivery dispatches exactly once with unchanged visibility")
+	p.avg_skip_mode = false
+	vm.reset_execution()
+	vm.code = PackedByteArray([1,0,1,0,0,0, 0x46,0, 0x49,0])
+	p.avg_skip_mode = true # Unprotected Skip also cannot dispatch on a zero delivery.
+	p._step_vm_until_pause()
+	p._process(0.0)
+	check(vm.pc == 8 and vm.pause_phase == vm.Pause.RELEASED and not vm.waiting_click,
+		"held unprotected Skip does not bypass the hidden mode yield")
+	p._process(0.25)
+	check(vm.pc == 10 and vm.waiting_click and vm.pause_phase == vm.Pause.NONE,
+		"a batched nonzero delivery dispatches once under unprotected Skip")
+	p.avg_skip_mode = false
+	# Analysis stepping remains transparent to the hosted presentation gate.
+	vm.reset_execution()
+	vm.code = PackedByteArray([1,0,1,0,0,0, 0x46,0, 0x49,0])
+	vm.run_steps(3)
+	check(vm.novel_mode and vm.pc == 10 and vm.waiting_click and vm.pause_phase == vm.Pause.NONE,
+		"unhosted mode change has no presentation checkpoint")
+
+
 func _initialize() -> void:
 	var p := ProbePlayer.new()
 	p._ensure_initialized()
@@ -175,6 +230,7 @@ func _initialize() -> void:
 	p.engine.profile = SrTitleProfile.new()
 	_actor_opcode_stage_selectors(p, vm)
 	_novel_text_release(p, vm)
+	_hidden_mode_switch(p, vm)
 	# A stage fade owns the controller before the script can even issue
 	# its next timer. Exercise different refresh rates and a modal pause.
 	for row in [[1, 32], [2, 16], [3, 32]]:
