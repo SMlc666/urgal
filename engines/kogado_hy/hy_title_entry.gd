@@ -70,4 +70,4 @@ func tick(host: KogadoHyMainPlayer, delta: float) -> void:
 	if _phase == Phase.ARRIVING:
 		_phase = Phase.PREPARING
 	else:
-		host._activate_scene(_script_file)
+		host._activate_scene(_script_file, PackedStringArray(), PackedStringArray(), true)
