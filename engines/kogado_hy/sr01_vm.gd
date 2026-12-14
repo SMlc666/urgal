@@ -829,6 +829,11 @@ func step(hosted := false) -> bool:
 				novel_mode = nm
 				message_buffer = ""
 				stage_command.emit("NOVEL_MODE", [novel_mode])
+				# 42625A yields even when both panels remain hidden.
+				# 436470 starts no fade in this case; resume through the
+				# normal next nonzero AVG delivery, not a synthetic wait.
+				if hosted and not message_visible:
+					pause_phase = Pause.RELEASED
 		0x47:
 			var row := _pop()
 			var column := _pop()

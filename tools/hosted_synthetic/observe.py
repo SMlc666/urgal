@@ -262,6 +262,48 @@ WIN32_GATE_DIAG_IO = (
 )
 
 
+def blocked_main_thread(process, owner):
+    # Wine 9's direct PE loader starts the application on its original Unix
+    # thread. Only sample the same, unreaped Linux launch leader already
+    # witnessed by the owned Win32 window. A wrapper/child is inconclusive.
+    if owner is None or owner != process.pid:
+        return "unavailable"
+
+    def read_wait():
+        fd = os.open(f"/proc/{owner}/wchan", os.O_RDONLY | os.O_CLOEXEC |
+                     os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            value = os.read(fd, 65)
+            return value.strip() if len(value) < 65 else b""
+        finally:
+            os.close(fd)
+
+    try:
+        if not owned_anchor(process):
+            return "unavailable"
+        first = read_wait()
+        if first != read_wait() or not owned_anchor(process):
+            return "unavailable"
+    except (OSError, RuntimeError):
+        return "unavailable"
+
+    # These are kernel wait classes, not a user-space stack or peer identity.
+    # In particular a pipe read is consistent with Wine's per-thread reply
+    # protocol, not proof that wineserver is the party preventing progress.
+    return {
+        b"pipe_read": "pipe_read",
+        b"anon_pipe_read": "pipe_read",
+        b"unix_stream_read_generic": "socket_read",
+        b"poll_schedule_timeout.constprop.0": "poll",
+        b"poll_schedule_timeout": "poll",
+        b"do_poll": "poll",
+        b"do_sys_poll": "poll",
+        b"do_epoll_wait": "poll",
+        b"futex_wait_queue": "futex",
+        b"futex_wait_queue_me": "futex",
+    }.get(first, "unavailable")
+
+
 class Win32ReadinessError(RuntimeError):
     """Typed synthetic failure; diagnostics below never carry input authority."""
 
@@ -302,7 +344,7 @@ class Win32Gate:
             return None
         return serial, ui, io
 
-    def failure_diagnostic(self, phase, baseline):
+    def failure_diagnostic(self, phase, baseline, stalled_peer=None):
         current = self.diagnostic_snapshot(phase)
         if current is None or (baseline is not None and current[0] < baseline[0]):
             return "diagnostic_unavailable"
@@ -310,8 +352,15 @@ class Win32Gate:
             state = "serial_saturated"
         else:
             state = "first_observed" if baseline is None else ("unchanged" if current == baseline else "changed")
-        return (f"ui={WIN32_GATE_DIAG_UI[current[1]]} gate={WIN32_GATE_DIAG_IO[current[2]]} "
-                f"since_arm={state}")
+        result = (f"ui={WIN32_GATE_DIAG_UI[current[1]]} gate={WIN32_GATE_DIAG_IO[current[2]]} "
+                  f"since_arm={state}")
+        if (stalled_peer is not None and state == "unchanged" and
+                WIN32_GATE_DIAG_UI[current[1]] == "peek" and
+                WIN32_GATE_DIAG_IO[current[2]] == "not_tried"):
+            wait = blocked_main_thread(*stalled_peer)
+            if self.diagnostic_snapshot(phase) == current:
+                result += f" peek_wait={wait}"
+        return result
 
     def responses(self):
         self.ack.assert_owned()
@@ -345,7 +394,7 @@ class Win32Gate:
         self.nonces.append(nonce)
         return rows[-1][0] if rows else 0
 
-    def ready(self, process, stage, seconds=3):
+    def ready(self, process, stage, seconds=3, *, owner=None):
         baseline = self.arm(stage)
         deadline = time.monotonic() + seconds
         diag_baseline = self.diagnostic_snapshot(stage)
@@ -368,7 +417,8 @@ class Win32Gate:
             f"{name}={int(bool(observed[2] & (1 << i)))}"
             for i, name in enumerate(("painted", "focus", "active", "foreground")))
         reason = f"{'no_reply' if observed is None else 'flags_not_ready'}_{stop_reason}"
-        raise Win32ReadinessError(reason, bits, self.failure_diagnostic(stage, diag_baseline))
+        stalled_peer = (process, owner) if reason == "no_reply_deadline" and owner is not None else None
+        raise Win32ReadinessError(reason, bits, self.failure_diagnostic(stage, diag_baseline, stalled_peer))
 
     def confirm(self, witness):
         expected, observed_at = witness
@@ -435,7 +485,7 @@ def collect(args, title, probe, expected, tolerance, run, depth, role):
                 if receiver(process, xid) != owner:
                     raise RuntimeError("fixture X receiver changed owner before F8")
                 if gate is not None:
-                    witness = gate.ready(process, index - 1)
+                    witness = gate.ready(process, index - 1, owner=owner)
                     print(f"{where} checkpoint={checkpoint} win32-ready=1111", flush=True)
                     if receiver(process, xid) != owner:
                         raise RuntimeError("fixture X receiver changed owner after Win32 readiness")
