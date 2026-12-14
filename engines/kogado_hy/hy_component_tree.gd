@@ -201,9 +201,9 @@ func cancel_press() -> void:
 
 
 # Pat* are counts of adjacent tiles, not absolute indices.
-func frame(id: String, preview_focus := false) -> int:
+func frame(id: String, preview_focus := false, state_preview: Dictionary = {}) -> int:
 	var n: Dictionary = _nodes[id]
-	var s: Dictionary = n.state
+	var s: Dictionary = n.state if state_preview.is_empty() else n.state.merged(state_preview, true)
 	if s.has("frame"):
 		return int(s.frame)
 	var p: Dictionary = n.props

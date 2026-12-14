@@ -97,7 +97,9 @@ var _reveal_owner_id := 0
 var _reveal_interval := -1
 var avg_anim_accum: float = 0.0
 var avg_anim_tick: int = 0
-# Native AVG dispatch (436944) advances the place animation at 30 Hz.
+# Visible AVG animations use a logical clock, not rendered frames.
+const AVG_TICKS_PER_SEC := 30.0
+# Native AVG dispatch (436944) also advances the place animation at 30 Hz.
 const PLACE_TICKS_PER_SEC := 30.0
 var _place_tick_fraction := 0.0
 var avg_place_tick := -1
@@ -1002,6 +1004,22 @@ func _typewriter_interval() -> int:
 	return config_state.typewriter_delay_units(vm.text_speed, vm.dispatch_override)
 
 
+func _advance_avg_button_animation(delta: float) -> void:
+	# Keep only the fractional remainder: a long frame advances directly
+	# to its current tile, without drawing expired intermediate steps.
+	avg_anim_accum += delta
+	var ticks := floori(avg_anim_accum * AVG_TICKS_PER_SEC + 0.000001)
+	if ticks <= 0:
+		return
+	avg_anim_accum = maxf(0.0, avg_anim_accum - ticks / AVG_TICKS_PER_SEC)
+	avg_anim_tick += ticks
+	var action := "auto" if avg_auto_mode else ("skip" if avg_skip_mode else "")
+	var selected_at := _auto_selected_at if avg_auto_mode else _skip_selected_at
+	if not action.is_empty() and surface_renderer.avg_button_animation_changes(
+			action, avg_anim_tick - selected_at, avg_anim_tick):
+		avg_dirty = true
+
+
 func _process(delta: float) -> void:
 	if _page_wipe.active():
 		_page_wipe.tick(framebuffer, engine.codec, delta, config_state.fps_mode == 2)
@@ -1087,6 +1105,8 @@ func _process(delta: float) -> void:
 		return
 
 	var manual_mes := manual_mes_owns_input()
+	if not manual_mes and avg_mes_visible and engine.vm.message_visible and not engine.vm.novel_mode:
+		_advance_avg_button_animation(delta)
 	var skipping := _skip_unprotected() and not manual_mes
 	if not skipping:
 		avg_skip_accum = 0.0
@@ -1206,12 +1226,6 @@ func _process(delta: float) -> void:
 		if avg_visible_chars < float(total_chars):
 			avg_dirty = true
 		_finish_text_reveal()
-	avg_anim_accum += delta
-	if avg_anim_accum >= 0.05:
-		avg_anim_accum -= 0.05
-		avg_anim_tick += 1
-		if avg_auto_mode or avg_skip_mode:
-			avg_dirty = true
 
 	if not completed_reveal and engine.vm.waiting_click and not engine.vm.waiting_choice:
 		if _skip_unprotected():

@@ -171,11 +171,17 @@ func _run() -> void:
 		quit(1)
 		return
 	var vm := p.engine.vm
+	var button_art := UrgalSurface.new(17, 119, Color.BLACK)
+	button_art.fill_rect(Rect2i(0, 3 * 17, 17, 17), Color.GREEN)
+	p.surface_renderer._surface_cache["SR/MesAuto.png"] = button_art
 	p.avg_auto_mode = true
-	p.avg_anim_accum = 0.049
-	p._process(0.01)
-	check(p.render_count == 1 and p.avg_anim_tick == 1 and p.build_avg_render_state().visible_chars == 0,
-		"Auto owns a render even when integer reveal did not change")
+	p._render_current_state()
+	p.render_count = 0
+	p.avg_anim_tick = 2
+	p.avg_anim_accum = 1.0 / 30.0 - 0.001
+	p._process(0.002)
+	check(p.render_count == 1 and p.avg_anim_tick == 3 and p.build_avg_render_state().visible_chars == 0,
+		"a changed Auto atlas tile owns a render even when integer reveal did not change")
 	p.avg_auto_mode = false
 	p.avg_dirty = true
 	p._process(0.005)
