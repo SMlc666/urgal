@@ -80,6 +80,12 @@ func stage_fade_ticks(selector: int) -> int:
 	return stage_transition(selector).ticks
 
 
+func cold_wait_entry_calendar(alias: String, entry_pc: int, wait_pc: int, bg: int, selector: int) -> bool:
+	# Fresh A01 presteps from the hidden BG999 calendar to BG2360 while
+	# the supervisor still owns Wait (420989). Do not infer any other Stage path.
+	return alias == get_default_entry_scene() and entry_pc == 22 and wait_pc == 56 and bg == 2360 and selector == 3
+
+
 func title_wait_page() -> WaitPage:
 	return preload("res://engines/kogado_hy/profiles/sr_wait_page.gd").new()
 

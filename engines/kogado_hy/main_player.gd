@@ -34,6 +34,8 @@ var _forms := preload("res://engines/kogado_hy/hy_form_input.gd").new(self, _act
 
 var _page_wipe := preload("res://engines/kogado_hy/hy_page_wipe.gd").new()
 var _entry := preload("res://engines/kogado_hy/hy_title_entry.gd").new()
+var _cold_title_entry := false
+var _cold_wait_entry_pc := -1
 var _title_return := preload("res://engines/kogado_hy/hy_title_return.gd").new()
 const ManualMes := preload("res://engines/kogado_hy/hy_manual_mes_visibility.gd")
 var _manual_mes := ManualMes.new()
@@ -236,6 +238,7 @@ func boot_game(sr_dir: String) -> Error:
 	var err := engine.boot(sr_dir)
 	if err != OK:
 		return err
+	_cold_title_entry = true
 	audio_mgr.stop_title_bgm(false) # A successful remount opens a distinct title session.
 	surface_renderer.reset_stage_actor_assets()
 	surface_renderer.blend_codec = engine.codec
@@ -547,7 +550,9 @@ func _start_scene(scene_or_script: String, recovered_history: PackedStringArray,
 
 
 func _activate_scene(script_file: String, recovered_history := PackedStringArray(),
-		session_history := PackedStringArray()) -> bool:
+		session_history := PackedStringArray(), from_wait := false) -> bool:
+	var cold_wait := from_wait and _cold_title_entry
+	_cold_title_entry = false
 	audio_mgr.stop_title_bgm(true) # Programmatic Start bypasses the Title-entry supervisor.
 	engine.vm.native_history = recovered_history
 	engine.vm.session_history = session_history
@@ -572,7 +577,11 @@ func _activate_scene(script_file: String, recovered_history := PackedStringArray
 	_last_committed_stage_state = {"bg_id": -2, "chars": [-1, -1, -1]}
 	surface_renderer.set_window_weather_stage(_last_committed_stage_state)
 	avg_dirty = true
+	# As long as the supervisor prepares later than native, bind the calendar
+	# at the matching first AVG presentation. Do not move the Stage dispatch.
+	_cold_wait_entry_pc = engine.vm.pc if cold_wait else -1
 	_step_vm_until_pause(256)
+	_cold_wait_entry_pc = -1
 	_render_current_state()
 	return true
 
@@ -1599,6 +1608,14 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 		_last_committed_stage_state = {"bg_id": next_bg, "chars": next_chars.duplicate()}
 		_last_committed_stage_state.merge(variant)
 		surface_renderer.set_window_weather_stage(variant)
+		var cold_entry_pc := _cold_wait_entry_pc
+		_cold_wait_entry_pc = -1 # Only the first Stage commit can own this proof.
+		if cold_entry_pc >= 0 and config_state.effect_mode == 0 and not _skip_requested() \
+				and not Input.is_physical_key_pressed(KEY_CTRL) \
+				and engine.vm.waiting_stage and engine.profile != null \
+				and engine.profile.cold_wait_entry_calendar(engine.vm.current_scene_alias,
+					cold_entry_pc, engine.vm.pc, next_bg, trans):
+			surface_renderer.seed_entry_calendar(build_avg_render_state())
 		# 429F95..429FB6: only the 128 resolved CG slots affect SRSys.
 		var asset_id := int(variant.stage_asset)
 		if asset_id >= 500 and asset_id < 628 and system_data.unlock_cg(asset_id - 500):
@@ -2192,6 +2209,7 @@ func load_slot(slot_idx: int) -> bool:
 			return false
 	if prepared.is_empty():
 		return false
+	_cold_title_entry = false
 	var vm: SR01ScriptVM = prepared.vm
 	var state: Dictionary = prepared.state
 	_finish_map_slot_picker()

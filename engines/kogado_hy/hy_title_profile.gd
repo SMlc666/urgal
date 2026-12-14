@@ -22,6 +22,10 @@ func stage_transition(selector: int) -> HyStageTransition:
 	return HyStageTransition.legacy(selector)
 
 
+func cold_wait_entry_calendar(_alias: String, _entry_pc: int, _wait_pc: int, _bg: int, _selector: int) -> bool:
+	return false
+
+
 func title_wait_page() -> WaitPage:
 	return null
 

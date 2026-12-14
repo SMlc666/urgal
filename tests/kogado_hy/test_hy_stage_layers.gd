@@ -36,6 +36,60 @@ func _opcode(vm: SR01ScriptVM, op: int, args: Array) -> void:
 	check(vm.step() and vm.pc == 2 and vm.stack == [777], "%02x operand count" % op)
 
 
+func _cold_calendar_deliveries(sr: HySurfaceRenderer) -> void:
+	var ui := sr._avg_panels()
+	var layer := UrgalSurface.new(640, 480, Color.TRANSPARENT)
+	var stage := {"bg_id": 2360, "date_enabled": true, "time_enabled": true,
+		"date_month": 11, "date_day": 27, "time_hour": 18, "time_minute": 0}
+	var profile := SrTitleProfile.new()
+	check(profile.cold_wait_entry_calendar("a01", 22, 56, 2360, 3), "owned first A01 stage accepts")
+	for wrong in [["a02", 22, 56, 2360, 3], ["a01", 24, 56, 2360, 3],
+			["a01", 22, 58, 2360, 3], ["a01", 22, 56, 1585, 3], ["a01", 22, 56, 2360, 1]]:
+		check(not profile.cold_wait_entry_calendar(wrong[0], wrong[1], wrong[2], wrong[3], wrong[4]),
+			"unproved route, cursor, background or selector does not own the opening slide")
+	check(not HyTitleProfile.new().cold_wait_entry_calendar("a01", 22, 56, 2360, 3),
+		"other title profiles do not opt in")
+	var date_size := ui.tree.rect("DateWin").size
+	var time_size := ui.tree.rect("TimeWin").size
+	var frame := Rect2i(0, 0, 640, 480)
+	for hz in [30, 60, 120]:
+		ui.seed_entry_calendar(stage)
+		for level in range(5):
+			ui.draw_calendar(layer, stage)
+			check(ui.tree.rect("DateWin").position == Vector2i(-int(date_size.x * (4 - level) / 4),
+				-int(date_size.y * (4 - level) / 4))
+				and ui.tree.rect("TimeWin").position == Vector2i(640 - int(time_size.x * level / 4),
+				-int(time_size.y * (4 - level) / 4)), "opening calendar positions %d/%d" % [hz, level])
+			if level == 0:
+				check(not frame.intersects(ui.tree.rect("DateWin")) and not frame.intersects(ui.tree.rect("TimeWin")),
+					"both opening panels clipped")
+			check(not ui.tick_calendar(0.0, false), "zero cannot advance opening geometry")
+			if level == 4:
+				check(not ui.tick_calendar(8.0 / 30.0, false), "settled calendar stops invalidating")
+				break
+			for n in range(int(hz / 30)):
+				check(ui.tick_calendar(1.0 / hz, false) == (n + 1 == int(hz / 30)), "only positive deliveries move")
+	ui.seed_entry_calendar(stage)
+	check(ui.tick_calendar(8.0 / 30.0, false), "batched callback is one move")
+	ui.draw_calendar(layer, stage)
+	check(ui.tree.rect("DateWin").position.x == -int(date_size.x * 3 / 4),
+		"elapsed ticks must not accelerate entry movement")
+	check(not ui.tick_calendar(0.0, true), "opening skip waits for a positive delivery")
+	check(ui.tick_calendar(1.0 / 30.0, true), "positive skip settles the opening calendar")
+	ui.draw_calendar(layer, stage)
+	check(ui.tree.rect("DateWin").position == Vector2i.ZERO and ui.tree.rect("TimeWin").position.y == 0,
+		"skip snaps to settled geometry")
+	stage.time_enabled = false
+	ui.seed_entry_calendar(stage)
+	ui.tick_calendar(1.0 / 30.0, false)
+	ui.draw_calendar(layer, stage)
+	check(ui.tree.visible("DateWin") and not ui.tree.visible("TimeWin"), "opening respects independent enables")
+	ui.reset_calendar()
+	check(not ui.tick_calendar(1.0 / 30.0, false), "cancel must drop the fresh entry arm")
+	ui.draw_calendar(layer, stage)
+	check(ui.tree.rect("DateWin").position == Vector2i.ZERO, "ordinary calendar unaffected after reset")
+
+
 func _stage_events(sr: HySurfaceRenderer, fb: UrgalFramebuffer) -> void:
 	var p := KogadoHyMainPlayer.new()
 	p._ensure_initialized()
@@ -352,6 +406,7 @@ func _run() -> void:
 	var sr := HySurfaceRenderer.new()
 	var fb := UrgalFramebuffer.new()
 	sr.configure(UrgalVFS.new(), fb)
+	_cold_calendar_deliveries(sr)
 	_clock_pixels(sr, fb)
 	_window_weather_pixels()
 	var base := UrgalSurface.new(640, 480, Color8(221, 175, 139))
@@ -684,9 +739,15 @@ func _real(dir: String) -> void:
 		and not p.avg_menu_open and not p.avg_skip_mode and vm.wait_timer_ms == 0, "release after handoff cannot advance A01")
 	# Render the actual DFM children onto a clean surface so sky/rain
 	# changes cannot masquerade as working date/time digits.
-	var hud := sr._avg_panels()
 	var initial := p.build_avg_render_state()
 	check(initial.bg_id == 2360 and initial.date_enabled and initial.time_enabled, "A01 requests both HUDs at the sky")
+	var opening_hud := sr._avg_panels()
+	var frame_bounds := Rect2i(0, 0, 640, 480)
+	check(not frame_bounds.intersects(opening_hud.tree.rect("DateWin"))
+		and not frame_bounds.intersects(opening_hud.tree.rect("TimeWin")),
+		"fresh A01 holds both calendar panels outside its first active frame")
+	var hud = sr.SubWin.new()
+	hud.bind(p.engine.get_dfm_form("TSubWinUnit"), sr.load_surface, p.engine.codec)
 	for flags in [[true, true], [false, true], [true, false], [false, false]]:
 		var layer := UrgalSurface.new(640, 480, Color.TRANSPARENT)
 		initial.date_enabled = flags[0]

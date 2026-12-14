@@ -546,6 +546,35 @@ the earlier observed lead before the first rain sample.
   not rebase typewriter progress to the supervisor clock or explain
   the previously measured hundreds of milliseconds before first rain.
 
+### Cold A01 calendar geometry at supervisor handoff
+
+The native supervisor builds a distinct destination: `420979 → 41F908`
+captures the outgoing page and synchronously draws the prepared AvgPanel
+tree into the target (`4DB168`). The AVG callback is registered only after
+the supervisor fade (`42099F..4209D3`). This proves draw ownership, not
+the pixels of a preflattened original screenshot.
+
+For cold A01, initialization hides the calendar with BG999
+(`404D4C`, `4354C8`); the first authored BG2360/selector 3 prepares a
+normal show. DateWin starts at `(-width,-height)` and TimeWin at
+`(640,-height)` with count 4 (`4325A4/4327A4`). Their native visibility
+flags may be on even though both rectangles are wholly clipped. The
+first eligible positive AVG delivery advances one step
+(`432C28/432D57`); a delivery containing several ticks does not advance
+several steps. This is source-level geometry evidence, not native
+window pixels or a physical timing comparison.
+
+The port formerly entered its first AVG presentation at PC 56 with both
+panels already fully visible. It now seeds the clipped entry envelopes
+for the proven cold A01 first Stage after the title Wait route, honoring
+the two independent calendar enable flags. Direct start, saved/hot
+scenes, Simple and initial held Skip retain their existing paths. This
+does not move script/Stage dispatch, the supervisor fade or audio.
+The source-resource port run checks geometry at 30/60/120 Hz and
+continues to the first authored wait. Its partial original resource
+set lacks the Stage backdrop asset, so it is not evidence about sky
+pixels, rain visibility, or original/port paired display parity.
+
 ### Hidden NovelWin mode-switch yield (0x46, #53 C11)
 
 `42621C` treats every nonzero operand as Novel mode. A same-mode
