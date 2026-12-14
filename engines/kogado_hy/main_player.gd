@@ -1512,8 +1512,14 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 		if not effect.draw_stepped or not skip:
 			effect = surface_renderer.stage_effect_for_presentation(effect)
 		if effect.ticks > 0 and not skip:
+			# 429F2D keeps bank 0 if neither the stage image nor weather
+			# selector changed; 429F4C copies it only on the full draw path.
+			var stage_changed := int(old_stage.get("stage_asset", -1)) != int(variant.stage_asset) \
+				or bool(old_stage.get("masked_window_rain", false)) != bool(variant.masked_window_rain)
+			var retain_weather := args.size() > 4 and bool(args[4]) and stage_changed \
+				and config_state.effect_mode == 0 and not engine.vm.rain_active
 			# Hold dispatch at the stage commit, before the next script operand.
-			surface_renderer.snapshot_stage_for_effect(old_stage, effect)
+			surface_renderer.snapshot_stage_for_effect(old_stage, effect, retain_weather)
 			avg_transition_duration = effect.ticks / 30.0
 			avg_transition_elapsed = 0.0
 			engine.vm.waiting_stage = true

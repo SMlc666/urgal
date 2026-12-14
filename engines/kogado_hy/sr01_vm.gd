@@ -582,7 +582,7 @@ func _commit_stage(transition_type: int, move_actor_records: bool = false) -> vo
 	# operands other than 0/1. The shift word belongs to this commit.
 	var move_mode := _char_shift_mode if move_actor_records else 0
 	_char_shift_mode = 0
-	stage_command.emit("STAGE_DRAW", [active_bg, active_chars.duplicate(), transition_type, move_mode])
+	stage_command.emit("STAGE_DRAW", [active_bg, active_chars.duplicate(), transition_type, move_mode, not move_actor_records])
 	_update_rain_audio()
 
 
