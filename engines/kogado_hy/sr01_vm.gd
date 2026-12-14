@@ -544,7 +544,21 @@ func _stage_set_char(char_id: int, slot: int) -> void:
 			pending_chars[2] = char_id
 			return
 		_char_shift_mode = 0
-	pending_chars[slot] = char_id
+		pending_chars[slot] = char_id
+		return
+
+	# A negative ID removes a slot. Only removing an occupied flank
+	# from two occupied flanks with an empty center moves its survivor.
+	if slot != 1 and pending_chars[0] >= 0 and pending_chars[1] < 0 and pending_chars[2] >= 0:
+		var move_mode := 1 if slot == 0 else 2
+		if _char_shift_mode == 0:
+			_char_shift_mode = move_mode
+		elif _char_shift_mode == 3 - move_mode:
+			_char_shift_mode = 0
+		pending_chars.assign([-1, pending_chars[2 - slot], -1])
+		return
+	_char_shift_mode = 0
+	pending_chars[slot] = -1
 
 
 func _shift_chars(direction: int) -> void:
