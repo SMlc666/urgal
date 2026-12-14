@@ -16,10 +16,14 @@ from option_pair import ROLES, Window, digest, distance, grid, private, read_ima
 START = (80, 48)
 STEP_NS = 100_000_000
 SAMPLES = 220
+PREPARE_MAX_NS = 5_000_000_000
 # Avoid the software cursor (80,48), HUD, lettering and book.
 ART = [40 * y + x for y in range(6, 26) if y not in (14, 15, 16) for x in range(40)]
 TILES = [(x, y, x + 140, y + 100) for y in (90, 190, 290) for x in (40, 180, 320, 460)]
 STAGES = ("rain", "letter", "pause")
+TEXT_BOOK_RULES = (((100, 234, 300, 263), 75), ((300, 234, 518, 263), 75),
+                   ((520, 238, 540, 262), 40))
+HUD_BOXES = ((0, 0, 76, 42), (555, 0, 640, 42))
 
 
 def bright(im, rect):
@@ -27,9 +31,7 @@ def bright(im, rect):
 
 
 def text_and_book(im):
-    return (bright(im, (100, 234, 300, 263)) >= 75 and
-            bright(im, (300, 234, 518, 263)) >= 75 and
-            bright(im, (520, 238, 540, 262)) >= 40)
+    return all(bright(im, rect) >= minimum for rect, minimum in TEXT_BOOK_RULES)
 
 
 class References:
@@ -49,7 +51,7 @@ class References:
     def observe(self, image):
         pix = grid(image)
         lum = image.convert("L")
-        hud = (bright(lum, (0, 0, 76, 42)), bright(lum, (555, 0, 640, 42)))
+        hud = tuple(bright(lum, rect) for rect in HUD_BOXES)
         if sum(max(pix[i]) - min(pix[i]) <= 12 for i in ART) > .95 * len(ART):
             if ImageStat.Stat(lum.crop((40, 90, 600, 390))).stddev[0] > 10 and min(hud) > 60:
                 return "rain", pix, lum
@@ -107,33 +109,51 @@ def measure(samples, refs):
         require(len(stamps) >= 4 and stamps[-1] - stamps[0] >= 500_000_000, stage + ".too_short")
     require(motion >= 3, "rain.static")
     return dict(ms={k: round(v[0] / STEP_NS) * 100 for k, v in times.items()},
-                bounds_ms=bounds, motion=motion, pages=pages)
+                bounds_ms=bounds, motion=motion, pages=pages,
+                spans_ns={stage: (stamps[0], stamps[-1]) for stage, stamps in times.items()})
 
 
-def capture(host, role, refs, out, escape=False, project=None):
+def capture(host, role, refs, out, escape=False, project=None, seal_guard=None,
+            title_guard=None, prepare_press=None):
     ready = port_preflight.check(project) if role == "port" else None
     out = private(out)
     out.mkdir(mode=0o700, exist_ok=False)
-    doc = dict(version=1, run=secrets.token_hex(12), driver=host.driver, role=role,
+    doc = dict(version=2 if prepare_press is not None else 1,
+               run=secrets.token_hex(12), driver=host.driver, role=role,
                references=refs.ids, events=[], complete=False, preflight=ready)
     # On a 2-vCPU Xvfb host, synchronous PNG encoding can take longer than
-    # one sample period. Keep at most 221 RGB buffers (~195 MiB) and encode
+    # one sample period. Keep at most 222 RGB buffers (~196 MiB) and encode
     # only after input and observation have completed, including failed runs.
     pending = {}
     start = time.monotonic_ns()
 
+    def clock():
+        return time.monotonic_ns() - start
+
+    def bind_frame(image, stamp):
+        raw = image.tobytes()
+        key = digest(raw)
+        pending.setdefault(key, raw)
+        return dict(ns=stamp, sha256=key)
+
     def frame():
         host.check()
         image = host.grab().convert("RGB")
-        stamp = time.monotonic_ns() - start
-        raw = image.tobytes()
-        key = digest(raw)
-        doc["events"].append(dict(ns=stamp, sha256=key))
-        pending.setdefault(key, raw)
+        doc["events"].append(bind_frame(image, clock()))
         return image
 
     try:
-        refs.check_title(frame())
+        title = frame()
+        refs.check_title(title)
+        if title_guard is not None:
+            title_guard(title)
+        if prepare_press is not None:
+            image, stamp = prepare_press(clock)
+            neutral = doc["events"][0]["ns"]
+            require(type(stamp) is int and 0 < stamp - neutral <= PREPARE_MAX_NS,
+                    "prepare_press_clock")
+            require(image.size == (640, 480), "prepare_press_invalid")
+            doc["pre_press"] = bind_frame(image.convert("RGB"), stamp)
         host.click(START)
         release = time.monotonic_ns()
         doc["events"].append(dict(ns=release - start, release=list(START)))
@@ -141,6 +161,8 @@ def capture(host, role, refs, out, escape=False, project=None):
             time.sleep(max(0, (release + i * STEP_NS - time.monotonic_ns()) / 1e9))
             frame()
         host.check()
+        if seal_guard is not None:
+            seal_guard()
         doc["complete"] = True
     finally:
         from PIL import Image
@@ -158,12 +180,13 @@ def capture(host, role, refs, out, escape=False, project=None):
         capture_escape(host, out, refs, doc["run"])
 
 
-def inspect(path, role, refs, analyze=measure):
+def inspect(path, role, refs, analyze=measure, *, manifest_version=1):
     path = private(path)
     file = path / "manifest.json"
     require(not file.is_symlink() and file.stat().st_size <= 65536, "bad_manifest")
     doc = json.loads(file.read_bytes())
-    require(doc["version"] == 1 and doc["driver"] == "x11" and doc["role"] == role
+    require(manifest_version in (1, 2) and type(doc["version"]) is int
+            and doc["version"] == manifest_version and doc["driver"] == "x11" and doc["role"] == role
             and doc["references"] == refs.ids and re.fullmatch("[a-f0-9]{24}", doc["run"])
             and doc["complete"] is True, "bad_run")
     if role == "port":
@@ -171,8 +194,20 @@ def inspect(path, role, refs, analyze=measure):
                 "port.unverified_environment")
     rows = doc["events"]
     require(isinstance(rows, list) and len(rows) == SAMPLES + 2, "bad_length")
+    pre_press = None
+    if manifest_version == 2:
+        require(set(doc) == {"version", "run", "driver", "role", "references", "events",
+                             "complete", "preflight", "pre_press"}, "bad_run")
+        pre_press = doc["pre_press"]
+        require(type(pre_press) is dict and set(pre_press) == {"ns", "sha256"}, "prepare_press_invalid")
+    else:
+        require("pre_press" not in doc, "bad_run")
     previous = -1
-    for row in rows:
+    for idx, row in enumerate(rows):
+        if idx == 1 and pre_press is not None:
+            sample = pre_press["ns"]
+            require(type(sample) is int and 0 < sample - previous <= PREPARE_MAX_NS, "prepare_press_clock")
+            previous = sample
         ns = row["ns"]
         require(type(ns) is int and ns > previous and ns - previous <= 500_000_000, "clock_gap")
         previous = ns
@@ -188,18 +223,25 @@ def inspect(path, role, refs, analyze=measure):
         require(digest(image.tobytes()) == name, "changed_frame")
         return image
 
-    refs.check_title(frame(rows[0]))
+    title = frame(rows[0])
+    refs.check_title(title)
+    if pre_press is not None:
+        pressed = frame(pre_press)
+        if role == "original":
+            import sr_accept
+            require(sr_accept.classify(title)[0] == "neutral", "prepare_press_title")
+            require(sr_accept.classify(pressed)[0] == "hover", "original.start_hover_unverified")
     result = analyze(((r["ns"] - release, frame(r)) for r in rows[2:]), refs)
     return doc["run"], result
 
 
-def compare(root, refs, escape=False):
+def compare(root, refs, escape=False, *, manifest_version=1):
     runs = []
     for role in ROLES:
         if not (root / role).exists():
             return dict(status="NOT_RUN", side=role)
         try:
-            runs.append(inspect(root / role, role, refs))
+            runs.append(inspect(root / role, role, refs, manifest_version=manifest_version))
         except (ValueError, TypeError, KeyError, IndexError, OSError, RecursionError) as exc:
             why = str(exc) if type(exc) is ValueError and re.fullmatch("[a-z_.]+", str(exc)) else "bad_run"
             semantic = why.startswith(("rain.", "letter.", "pause.")) or why == "wrong_order"

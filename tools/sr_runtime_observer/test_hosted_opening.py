@@ -1,0 +1,788 @@
+import contextlib
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+import zipfile
+from unittest.mock import Mock, patch
+
+import hosted_opening as h
+
+
+REAL_FETCH = h.fetch
+REAL_UNPACK = h.unpack
+
+
+class DownloadTypeTest(unittest.TestCase):
+    def test_child_maps_only_explicit_exception_types(self):
+        class RequestException(IOError):
+            def __init__(self, response=None):
+                super().__init__("never forward private diagnostic")
+                self.response = response
+
+        class Timeout(RequestException):
+            pass
+
+        class ConnectionError(RequestException):
+            pass
+
+        class SSLError(ConnectionError):
+            pass
+
+        class ProxyError(ConnectionError):
+            pass
+
+        class ChunkedEncodingError(RequestException):
+            pass
+
+        class FileURLRetrievalError(Exception):
+            pass
+
+        net = types.SimpleNamespace(**{cls.__name__: cls for cls in (
+            RequestException, Timeout, ConnectionError, SSLError, ProxyError, ChunkedEncodingError)})
+        cases = (
+            (Timeout(), b"", h.FetchExit.TIMEOUT),
+            (Timeout(response=object()), b"", 1),
+            (ConnectionError(), b"", h.FetchExit.CONNECTION),
+            (ConnectionError(response=object()), b"", 1),
+            (ChunkedEncodingError(), b"bytes", h.FetchExit.INTERRUPTED_BODY),
+            (ChunkedEncodingError(), b"", 1),
+            (SSLError(), b"", h.FetchExit.TLS_OR_PROXY),
+            (ProxyError(), b"", h.FetchExit.TLS_OR_PROXY),
+            (FileURLRetrievalError("private URL"), b"", h.FetchExit.RETRIEVAL_UNCONFIRMED),
+            (RequestException(response=object()), b"", 1),
+            (OSError("private path"), b"", h.FetchExit.LOCAL_IO),
+            (RuntimeError("unknown"), b"", None),
+            (None, b"complete bytes", 0),
+        )
+        for err, payload, expected in cases:
+            with self.subTest(kind=type(err).__name__, expected=expected), tempfile.TemporaryFile() as file:
+                def download(*, id, output, quiet, use_cookies):
+                    self.assertEqual(id, "synthetic-test-locator")
+                    self.assertTrue(quiet)
+                    self.assertFalse(use_cookies)
+                    output.write(payload)
+                    if err is not None:
+                        raise err
+                    return output
+
+                modules = {"gdown": types.SimpleNamespace(download=download),
+                           "gdown.exceptions": types.SimpleNamespace(FileURLRetrievalError=FileURLRetrievalError),
+                           "requests": types.SimpleNamespace(exceptions=net)}
+                with patch.dict(sys.modules, modules), patch.object(sys, "argv", ["fixture", str(file.fileno())]), \
+                        patch.dict(os.environ, {"PRIVATE_DRIVE_FILE_ID": "synthetic-test-locator"}):
+                    if expected == 0:
+                        exec(h.FETCH_CODE, {})
+                    elif expected is None:
+                        with self.assertRaises(RuntimeError):
+                            exec(h.FETCH_CODE, {})
+                    else:
+                        with self.assertRaises(SystemExit) as outcome:
+                            exec(h.FETCH_CODE, {})
+                        self.assertEqual(outcome.exception.code, expected)
+                    self.assertNotIn("PRIVATE_DRIVE_FILE_ID", os.environ)
+
+    def test_fetch_budget_is_shared_and_existing_paths_are_never_touched(self):
+        with tempfile.TemporaryDirectory() as dirname:
+            out = Path(dirname)/"owned"
+            with patch.object(h.time, "monotonic", side_effect=[5, 5, 365]), \
+                    patch.object(h.subprocess, "run", return_value=Mock(returncode=h.FetchExit.CONNECTION)) as child:
+                with self.assertRaisesRegex(h.SourceFailure, "^source_download_timeout$"):
+                    REAL_FETCH("A"*24, out, {}, "/unlaunched")
+            child.assert_called_once()
+            self.assertEqual(child.call_args.kwargs["timeout"], 360)
+            out.write_bytes(b"unchanged")
+            with patch.object(h.subprocess, "run") as child:
+                with self.assertRaisesRegex(h.SourceFailure, "^source_download_local_io$"):
+                    REAL_FETCH("A"*24, out, {}, "/unlaunched")
+            child.assert_not_called()
+            self.assertEqual(out.read_bytes(), b"unchanged")
+
+
+class AptProvisionTest(unittest.TestCase):
+    def run_helper(self, scenario):
+        helper = Path(__file__).with_name("install_opening_apt.sh")
+        # Stub only sudo. A hung download uses the real GNU timeout with
+        # scaled durations; the trace still checks actual production budgets.
+        mock = r"""
+scenario=$1
+attempts=0
+sudo() {
+  printf 'sudo %s\n' "$*"
+  case " $* " in
+    *" update "*) if [[ "$scenario" == index-fails ]]; then return 100; fi ;;
+    *" --download-only "*)
+      attempts=$((attempts + 1))
+      if [[ "$scenario" == hung || ( "$scenario" == retry && "$attempts" == 1 ) ]]; then
+        timeout --kill-after=.05s .05s sleep 30
+        return $?
+      fi
+      if [[ "$scenario" == apt-fails ]]; then return 100; fi
+      if [[ "$scenario" == bad-status ]]; then return 126; fi
+      ;;
+    *" --no-download "*) if [[ "$scenario" == install-fails ]]; then return 100; fi ;;
+  esac
+  return 0
+}
+source "$2"
+echo continued
+"""
+        proc = subprocess.run(["bash", "-c", mock, "mock-opening-apt", scenario, str(helper)],
+                              capture_output=True, text=True, check=False, timeout=5)
+        calls = [line for line in proc.stdout.splitlines() if line.startswith("sudo ")]
+        return proc, calls
+
+    def test_index_then_acquire_then_one_offline_install(self):
+        for scenario, attempts in (("ok", 1), ("retry", 2)):
+            with self.subTest(scenario=scenario):
+                run, calls = self.run_helper(scenario)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertIn("continued", run.stdout)
+                self.assertEqual(calls[:2], ["sudo test -s /etc/apt/sources.list.d/ubuntu.sources",
+                                            "sudo dpkg --add-architecture i386"])
+                self.assertTrue(calls[2].startswith("sudo timeout --kill-after=10s 90s apt-get "))
+                self.assertTrue(calls[2].endswith(" update -qq"))
+                self.assertEqual(len(calls), 4 + attempts)
+                downloads = calls[3:-1]
+                for call in downloads:
+                    self.assertTrue(call.startswith("sudo timeout --kill-after=10s 180s apt-get "))
+                    self.assertIn(" install --download-only ", call)
+                self.assertTrue(calls[-1].startswith("sudo apt-get "))
+                self.assertIn(" install --no-download ", calls[-1])
+                for call in calls[2:]:
+                    self.assertIn("Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources", call)
+                    self.assertIn("Dir::Etc::sourceparts=-", call)
+                    self.assertIn("Acquire::Retries=2", call)
+                    self.assertIn("Acquire::http::Timeout=30", call)
+                    self.assertIn("Acquire::https::Timeout=30", call)
+                for call in calls[3:]:
+                    self.assertIn("-y --no-install-recommends wine wine32:i386 xvfb ", call)
+                self.assertTrue(all(call.split(" --download-only ")[1] ==
+                                    calls[-1].split(" --no-download ")[1] for call in downloads))
+
+    def test_acquisition_failures_never_install_or_continue(self):
+        for scenario, exit_code, attempts in (("index-fails", 100, 0), ("hung", 124, 2),
+                                              ("apt-fails", 100, 2), ("bad-status", 126, 1)):
+            with self.subTest(scenario=scenario):
+                run, calls = self.run_helper(scenario)
+                self.assertEqual(run.returncode, exit_code)
+                self.assertNotIn("continued", run.stdout)
+                self.assertEqual(sum(" --download-only " in call for call in calls), attempts)
+                self.assertFalse(any(" --no-download " in call for call in calls))
+
+    def test_install_failure_does_not_retry_dpkg(self):
+        run, calls = self.run_helper("install-fails")
+        self.assertEqual(run.returncode, 100)
+        self.assertNotIn("continued", run.stdout)
+        self.assertEqual(sum(" --no-download " in call for call in calls), 1)
+
+
+class PackageTest(unittest.TestCase):
+    def isolate(self, entries, ref=False, digest=None, approved=False):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        p = Path(tmp)
+        bundle = p/"source.zip"
+        with zipfile.ZipFile(bundle, "w") as z:
+            for name,data in entries:
+                z.writestr(name,data)
+        actual = hashlib.sha256(bundle.read_bytes()).hexdigest()
+        # Bind the single reviewed exception to these generated fixture bytes.
+        # Hash verification still reads the real on-disk ZIP.
+        with patch.object(h, "TWO_WRAPPER_ORIGINAL_SHA256", actual) if approved else contextlib.nullcontext():
+            h.unpack(bundle, p/"out", digest or actual, ref)
+        return p/"out"
+
+    def test_safe_scoped_extract(self):
+        out = self.isolate([("game/SR.exe", b"not executable"), ("game/SR.pak", b"test"),
+                            ("game/setup.exe", b"never extracted"), ("README.txt", b"outside game root")])
+        self.assertEqual({p.name for p in out.iterdir()}, {"SR.exe", "SR.pak"})
+
+    def test_two_wrappers_only_for_exact_reviewed_original(self):
+        rows = [("outer/game/SR.exe", b"inert PE"), ("outer/game/SR.pak", b"asset"),
+                ("outer/game/installer.exe", b"excluded"), ("outer/README.txt", b"excluded")]
+        with self.assertRaisesRegex(ValueError, "^source_wrapper_depth$"):
+            self.isolate(rows)
+        out = self.isolate(rows, approved=True)
+        self.assertEqual({p.name for p in out.iterdir()}, {"SR.exe", "SR.pak"})
+        self.assertEqual((out/"SR.pak").read_bytes(), b"asset")
+        with self.assertRaisesRegex(ValueError, "^source_pin_mismatch$"):
+            self.isolate(rows, digest="1"*64, approved=True)
+
+    def test_approved_digest_keeps_other_structure_checks(self):
+        for entries, ref, cursor in (
+            ([("outer/middle/game/SR.exe", b"x")], False, "wrapper_depth"),
+            ([(f"outer/game/{name}", b"x") for name in h.REFS], True, "wrapper_depth"),
+            ([("outer/game/SR.exe", b"x"), ("other/game/SR.exe", b"x")], False, "root_ambiguous"),
+            ([("outer/game/SR.exe", b"x"), ("other/../out", b"x")], False, "entry_unsafe"),
+            ([("outer/game/SR.exe", b"x"), ("outer/game/sr.exe", b"x")], False, "entry_duplicate"),
+        ):
+            with self.subTest(ref=ref, cursor=cursor):
+                with self.assertRaisesRegex(ValueError, f"^source_{cursor}$"):
+                    self.isolate(entries, ref=ref, approved=True)
+
+    def test_escape_wrong_digest_and_links(self):
+        link = zipfile.ZipInfo("link")
+        link.create_system = 3
+        link.external_attr = (stat.S_IFLNK | 0o755) << 16
+        for entries, digest in (([("SR.exe", b"m"), ("../out", b"bad")], None),
+                                ([("SR.exe", b"m"), (link, b"../elsewhere")], None),
+                                ([("SR.exe", b"m")], "0"*64)):
+            with self.assertRaises(ValueError):
+                self.isolate(entries, digest=digest)
+
+    def test_exact_references_and_filtered_status(self):
+        self.assertEqual(len(list(self.isolate([(path, b"synthetic") for path in h.REFS], ref=True).iterdir())), 4)
+        with self.assertRaises(ValueError):
+            self.isolate([("title.png", b"test")], ref=True)
+        self.assertEqual(h.published_status(124), ("NOT_RUN", "unverified"))
+
+    def test_reference_layout_keeps_exact_four_entries(self):
+        for entries in (
+            [("title.png", b"inert")],
+            [(name, b"inert") for name in h.REFS] + [("subdir/extra.png", b"inert")],
+        ):
+            with self.assertRaisesRegex(ValueError, "^source_reference_layout$"):
+                self.isolate(entries, ref=True)
+
+    def test_ambiguous_or_malformed_child_json_cannot_publish_a_difference(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "report.json"
+        fields = '"scope":"sampled_opening_visual_checkpoints","first":"rain.art"'
+        for raw in (
+            '{"status":"NOT_RUN","status":"OBSERVED_VISUAL_DIFFERENCE",' + fields + '}',
+            '{"status":"OBSERVED_VISUAL_DIFFERENCE","first":"invalid",' + fields + '}',
+            '{"status":"OBSERVED_VISUAL_DIFFERENCE",' + fields + ',"meta":{"x":1,"x":2}}',
+            '{"status":"OBSERVED_VISUAL_DIFFERENCE",' + fields + ',"meta":NaN}',
+            '{"status":"OBSERVED_VISUAL_DIFFERENCE",' + fields + ',"side":"original"}',
+            '{"status":"OBSERVED_VISUAL_DIFFERENCE",' + fields + ',"meta":' + "["*1400 + "0" + "]"*1400 + '}',
+        ):
+            with self.subTest(raw=raw[:180]):
+                path.write_text(raw, encoding="ascii")
+                self.assertEqual(h.published_status(1, path), ("NOT_RUN", "unverified"))
+        path.write_text('{"status":"OBSERVED_VISUAL_DIFFERENCE",' + fields + ',"side":"port"}',
+                        encoding="ascii")
+        self.assertEqual(h.published_status(1, path), ("DIFF", "rain.art"))
+
+    def test_report_must_match_exit_and_expose_only_allowed_cursor(self):
+        p = Path(self.enterContext(tempfile.TemporaryDirectory())) / "report.json"
+        scope = "sampled_opening_visual_checkpoints"
+
+        def evaluate(rc, **row):
+            p.write_text(json.dumps(row), encoding="ascii")
+            return h.published_status(rc, p)
+
+        p.write_text("Traceback and private path", encoding="ascii")
+        self.assertEqual(h.published_status(1, p), ("NOT_RUN", "unverified"))
+        self.assertEqual(evaluate(1, scope=scope, status="OBSERVED_VISUAL_DIFFERENCE",
+                                  first="rain.static", raw="private"), ("DIFF", "rain.static"))
+        self.assertEqual(evaluate(1, scope=scope, status="OBSERVED_VISUAL_DIFFERENCE",
+                                  first="/private/frame.png"), ("NOT_RUN", "unverified"))
+        self.assertEqual(evaluate(2, scope=scope, status="NOT_RUN",
+                                  first="preroll.wait_missing"), ("NOT_RUN", "preroll.wait_missing"))
+        import opening_first_route as route
+        mapped = route.sanitized({"status": "FAIL", "first": "pause.lost", "side": "port"}, scope)
+        self.assertEqual(mapped["first"], "invalid_evidence")
+        self.assertEqual(evaluate(2, **mapped), ("NOT_RUN", "invalid_evidence"))
+        self.assertEqual(evaluate(1, **mapped), ("NOT_RUN", "unverified"))
+        for code in ("original.not_title", "port.not_title"):
+            self.assertEqual(evaluate(2, status="ENVIRONMENT_BLOCKED", first=code), ("NOT_RUN", code))
+            self.assertEqual(evaluate(1, scope=scope, status="OBSERVED_VISUAL_DIFFERENCE", first=code),
+                             ("NOT_RUN", "unverified"))
+        self.assertEqual(evaluate(2, status="ENVIRONMENT_BLOCKED", first="private.not_title"),
+                         ("NOT_RUN", "unverified"))
+        self.assertEqual(evaluate(0, scope=scope, status="OBSERVED_VISUAL_PASS",
+                                  checkpoints=h.EXPECTED_CHECKPOINTS, vm_wait="NOT_RUN",
+                                  audio="NOT_RUN"), ("PASS", "first_visual_pause"))
+        self.assertEqual(evaluate(0, scope=scope, status="OBSERVED_VISUAL_PASS",
+                                  checkpoints=h.EXPECTED_CHECKPOINTS[1:]), ("NOT_RUN", "unverified"))
+        self.assertEqual(evaluate(0, status="RECORDED_PRIVATE_VISUAL", side="port"),
+                         ("NOT_RUN", "unverified"))
+        self.assertEqual(evaluate(0, scope=scope, status="OBSERVED_VISUAL_DIFFERENCE",
+                                  first="rain.static"), ("NOT_RUN", "unverified"))
+        for code in ("native_pause_unstable", "native_pause_art_changed", "native_pause_visual_gap",
+                     "native_pause_bracket_lost", "native_pause_later_pc_observed",
+                     "native_pause_left_text_gap", "native_pause_right_text_gap", "native_pause_body_text_gap",
+                     "native_pause_book_gap", "native_pause_calendar_gap", "native_pause_art_gate_gap",
+                     "native_pause_mixed_visual_gap", "native_pause_book_geometry_aligned",
+                     "native_pause_book_geometry_outside", "native_pause_book_geometry_hidden",
+                     "native_pause_book_geometry_overlap"):
+            self.assertEqual(evaluate(2, status="NOT_RUN", first=code), ("NOT_RUN", code))
+            self.assertEqual(evaluate(1, scope=scope, status="OBSERVED_VISUAL_DIFFERENCE", first=code),
+                             ("NOT_RUN", "unverified"))
+        self.assertEqual(evaluate(2, status="NOT_RUN", first="native_pause_raw_value"),
+                         ("NOT_RUN", "unverified"))
+        p.write_bytes(b"x" * (h.REPORT_MAX + 1))
+        self.assertEqual(h.published_status(1, p), ("NOT_RUN", "unverified"))
+
+
+class HostedReadinessTest(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.public_driver = self.base/"fixture-runner"
+        self.public_driver.touch(mode=0o700)
+        self.venv = self.base/"urgal-gdown"/"bin"/"python"
+        self.venv.parent.mkdir(parents=True)
+        self.venv.symlink_to(self.public_driver)
+        self.env = {"RUNNER_TEMP": str(self.base), "GODOT_BIN": str(self.public_driver),
+                    "SR_OPENING_DRIVE_FILE_ID": "synthetic-fixture-never-downloaded"}
+        self.expected = {"reference_mode": "native-calibration", "original_zip_sha256": "1"*64}
+        self.enterContext(patch.object(h, "pins", return_value=self.expected))
+        self.fetch = self.enterContext(patch.object(h, "fetch"))
+        self.unpack = self.enterContext(patch.object(h, "unpack"))
+        mask = os.umask(0o077)
+        self.addCleanup(os.umask, mask)
+
+    def entry(self, mode, **overrides):
+        out = io.StringIO()
+        env = dict(self.env, **overrides)
+        with patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", ["script", mode]), \
+                contextlib.redirect_stdout(out):
+            rc = h.main()
+        text = out.getvalue().strip()
+        self.assertNotIn(str(self.base), text)
+        self.assertNotIn(self.env["SR_OPENING_DRIVE_FILE_ID"], text)
+        return rc, text
+
+    def test_source_gate_is_presence_only_and_precedes_runtime(self):
+        self.assertEqual(self.entry("rehearse", SR_OPENING_DRIVE_FILE_ID=""),
+                         (0, "PREFLIGHT=PASS ORIGINAL_PAIR=NOT_RUN"))
+        self.assertEqual(self.entry("check-source", GODOT_BIN=""),
+                         (0, "SOURCE_GATE=PASS ORIGINAL_PAIR=NOT_RUN"))
+        for mode in ("check-source", "real"):
+            self.assertEqual(self.entry(mode, SR_OPENING_DRIVE_FILE_ID="", GODOT_BIN=""),
+                             (2, "ORIGINAL_PAIR=NOT_RUN CURSOR=source_missing"))
+        del self.expected["reference_mode"]
+        self.expected["references_zip_sha256"] = "2"*64
+        self.assertEqual(self.entry("check-source"), (2, "ORIGINAL_PAIR=NOT_RUN CURSOR=source_missing"))
+        self.fetch.assert_not_called()
+        self.unpack.assert_not_called()
+
+    def test_bad_local_executable_aborts_before_fetch_for_admitted_source(self):
+        for path in ("", str(self.base/"unavailable"), str(self.base)):
+            with self.subTest(path=path), patch.object(h.subprocess, "run") as spawn:
+                self.assertEqual(self.entry("real", GODOT_BIN=path),
+                                 (2, "ORIGINAL_PAIR=NOT_RUN CURSOR=runtime_preflight"))
+                spawn.assert_not_called()
+        self.venv.unlink()
+        self.assertEqual(self.entry("real"), (2, "ORIGINAL_PAIR=NOT_RUN CURSOR=runtime_preflight"))
+        self.fetch.assert_not_called()
+        self.unpack.assert_not_called()
+
+    def test_fetch_and_unknown_failure_never_claim_comparison(self):
+        self.fetch.side_effect = OSError("synthetic exception or source locator cannot escape")
+        self.assertEqual(self.entry("real"), (2, "ORIGINAL_PAIR=NOT_RUN CURSOR=source"))
+        self.unpack.assert_not_called()
+        self.assertEqual(list(self.base.glob("urgal-opening-*")), [])
+        self.fetch.side_effect = None
+
+        def worker(argv, **kw):
+            run = Path(argv[-2])
+            self.assertEqual(kw["cwd"], h.ROOT)
+            self.assertNotIn("SR_OPENING_DRIVE_FILE_ID", kw["env"])
+            self.assertNotIn("SR_OPENING_REFS_DRIVE_FILE_ID", kw["env"])
+            (run/"report.json").write_text("unverified fixture output")
+            return Mock(returncode=1)
+
+        with patch.object(h.subprocess, "run", side_effect=worker):
+            self.assertEqual(self.entry("real"), (2, "ORIGINAL_PAIR=NOT_RUN CURSOR=opening_worker_report_unverified"))
+        self.assertEqual(list(self.base.glob("urgal-opening-*")), [])
+        self.assertEqual(self.fetch.call_args.args[-1], str(self.venv))
+
+    def generated_zip(self, member="fixture/SR.exe", extra=()):
+        artifact = io.BytesIO()
+        with zipfile.ZipFile(artifact, "w") as archive:
+            archive.writestr(member, b"generated inert fixture payload")
+            for name, payload in extra:
+                archive.writestr(name, payload)
+        return artifact.getvalue()
+
+    def source_case(self, result, cursor, blob=None, pin=None, runtime=False, **env):
+        # Run the real Python wrapper without launching any actual child.
+        self.fetch.side_effect = REAL_FETCH
+        self.unpack.side_effect = REAL_UNPACK
+        if blob is not None:
+            self.expected["original_zip_sha256"] = pin or hashlib.sha256(blob).hexdigest()
+        steps, owned = [], []
+        outcomes = result if isinstance(result, list) else [result]
+
+        def child(argv, **kw):
+            if argv[1] == "-I":
+                steps.append("fetch")
+                self.assertEqual(argv[0], str(self.venv))
+                self.assertGreater(kw["timeout"], 0)
+                self.assertLessEqual(kw["timeout"], 360)
+                fd = int(argv[-1])
+                self.assertEqual(kw["pass_fds"], (fd,))
+                info = os.fstat(fd)
+                self.assertEqual(info.st_size, 0)
+                self.assertEqual(os.lseek(fd, 0, os.SEEK_CUR), 0)
+                owned.append((fd, info.st_dev, info.st_ino))
+                if len(owned) > 1:
+                    self.assertEqual(owned[-1], owned[0])
+                self.assertEqual(kw["stderr"], subprocess.DEVNULL)
+                self.assertEqual(kw["stdout"], subprocess.DEVNULL)
+                self.assertNotIn("SR_OPENING_DRIVE_FILE_ID", kw["env"])
+                self.assertEqual(kw["env"]["PRIVATE_DRIVE_FILE_ID"], self.env["SR_OPENING_DRIVE_FILE_ID"])
+                outcome = outcomes[steps.count("fetch") - 1]
+                if isinstance(outcome, BaseException):
+                    raise outcome
+                if outcome in h.FETCH_RETRYABLE:
+                    os.write(fd, b"partial generated bytes to discard")
+                elif blob is not None:
+                    os.write(fd, blob)
+                return Mock(returncode=outcome)
+            steps.append("worker")
+            self.assertEqual(kw["cwd"], h.ROOT)
+            self.assertNotIn("PRIVATE_DRIVE_FILE_ID", kw["env"])
+            self.assertNotIn("SR_OPENING_DRIVE_FILE_ID", kw["env"])
+            run = Path(argv[-2])
+            self.assertEqual((run/"game"/"SR.exe").read_bytes(), b"generated inert fixture payload")
+            (run/"report.json").write_bytes(b'{"status":"NOT_RUN","first":"driver_startup"}')
+            return Mock(returncode=2)
+
+        with patch.object(h.subprocess, "run", side_effect=child):
+            self.assertEqual(self.entry("real", **env), (2, f"ORIGINAL_PAIR=NOT_RUN CURSOR={cursor}"))
+        expected = [] if cursor == "source_locator_invalid" else ["fetch"] * len(outcomes)
+        self.assertEqual(steps, expected + (["worker"] if runtime else []))
+        self.assertEqual(list(self.base.glob("urgal-opening-*")), [])
+
+    def test_source_child_exit_timeout_and_locator_are_distinct_and_fixed(self):
+        detail = "untrusted downloader details must not escape"
+        for outcome, cursor in (
+            (1, "source_download_unavailable"),
+            (OSError(detail), "source_download_unavailable"),
+            (subprocess.TimeoutExpired(detail, 360, output=detail, stderr=detail),
+             "source_download_timeout"),
+            (h.FetchExit.RETRIEVAL_UNCONFIRMED, "source_download_retrieval_unconfirmed"),
+            (h.FetchExit.TLS_OR_PROXY, "source_download_tls_or_proxy"),
+            (h.FetchExit.LOCAL_IO, "source_download_local_io"),
+            (0, "source_pin_mismatch"),
+        ):
+            with self.subTest(cursor=cursor):
+                self.source_case(outcome, cursor)
+        self.source_case(0, "source_locator_invalid", SR_OPENING_DRIVE_FILE_ID="bad/value")
+
+    def test_source_retry_is_typed_once_and_cannot_skip_pin(self):
+        fixture = self.generated_zip()
+        self.source_case([h.FetchExit.TIMEOUT, 0], "driver_startup", fixture, runtime=True)
+        self.source_case([h.FetchExit.CONNECTION, h.FetchExit.CONNECTION], "source_download_connection")
+        self.source_case([h.FetchExit.INTERRUPTED_BODY, h.FetchExit.INTERRUPTED_BODY],
+                         "source_download_interrupted_body")
+        self.source_case([h.FetchExit.TIMEOUT, h.FetchExit.RETRIEVAL_UNCONFIRMED],
+                         "source_download_retrieval_unconfirmed")
+        self.source_case([h.FetchExit.INTERRUPTED_BODY, 0], "source_pin_mismatch", fixture, pin="2"*64)
+
+    def test_source_archive_pin_precedes_shape_and_valid_zip_reaches_only_worker(self):
+        valid = self.generated_zip()
+        pin = hashlib.sha256(valid).hexdigest()
+        for raw, pin, cursor in (
+            (valid, "2"*64, "source_pin_mismatch"),
+            (valid[:-16], pin, "source_pin_mismatch"),
+            (b"generated non-ZIP", "2"*64, "source_pin_mismatch"),
+            (b"generated non-ZIP", None, "source_archive_format"),
+            (self.generated_zip("outer-wrapper/ゲーム/SR.exe"), None, "source_wrapper_depth"),
+            (self.generated_zip("../SR.exe"), None, "source_entry_unsafe"),
+        ):
+            with self.subTest(cursor=cursor, pin=pin):
+                self.source_case(0, cursor, raw, pin=pin)
+        self.source_case(0, "driver_startup", valid, runtime=True)
+
+    def test_source_shape_separates_exact_root_and_entry_failures(self):
+        link = zipfile.ZipInfo("outside-root-link")
+        link.create_system = 3
+        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+        for fixture, cursor in (
+            (self.generated_zip("fixture/sr.exe"), "source_root_missing"),
+            (self.generated_zip(extra=(("pack2/SR.exe", b"inert"),)), "source_root_ambiguous"),
+            (self.generated_zip(extra=(("fixture/Note.txt", b"x"), ("fixture/NOTE.TXT", b"y"))),
+             "source_entry_duplicate"),
+            (self.generated_zip(extra=((link, b"elsewhere"),)), "source_entry_unsafe"),
+            (self.generated_zip(extra=(("/absolute-entry", b"inert"),)), "source_entry_unsafe"),
+            (self.generated_zip(extra=(("invalid" + chr(92) + "separator", b"inert"),)),
+             "source_entry_unsafe"),
+        ):
+            with self.subTest(cursor=cursor):
+                self.source_case(0, cursor, fixture)
+        # Two roots stay ambiguous even if one of them would also be too
+        # deeply wrapped; the selector must never guess a preferred root.
+        self.source_case(0, "source_root_ambiguous", self.generated_zip(
+            extra=(("extra/deep/SR.exe", b"inert"),)))
+        for member in ("fixture/SR.exe", "SR.exe"):
+            self.source_case(0, "driver_startup", self.generated_zip(member), runtime=True)
+
+    def test_source_archive_limit_precedes_unpack_and_corrupt_member_is_extract_failure(self):
+        valid = self.generated_zip()
+        with patch.object(h, "MAX_ZIP", len(valid)-1):
+            self.source_case(0, "source_archive_limit", valid)
+        with patch.object(h, "MAX_TOTAL", 4):
+            self.source_case(0, "source_archive_limit", valid)
+        corrupt = valid.replace(b"generated inert fixture payload", b"generated inert fixture PAYLOAD")
+        self.assertNotEqual(corrupt, valid)
+        self.source_case(0, "source_extract_failed", corrupt)
+        with patch.object(h.shutil, "copyfileobj", side_effect=OSError("generated output write failure")):
+            self.source_case(0, "source_extract_failed", valid)
+
+    def roles(self, mode, report, rc=0, *, with_phase=False):
+        calls = []
+        path = self.base/"report.json"
+
+        @contextlib.contextmanager
+        def owned(obs, run, role, *args):
+            calls.append(("startup", role))
+            if mode == "startup_fail" and role == "port":
+                raise h.RoleStartupError("must not escape")
+            yield Mock(pid=111), "99"
+
+        def child(obs, argv, env, budget, stdout):
+            phase = tuple(argv[3:])
+            calls.append(phase)
+            if phase == ("compare",) or (mode == "capture_fail" and phase == ("capture", "port")):
+                if isinstance(report, bytes):
+                    stdout.write(report)
+                else:
+                    stdout.write(json.dumps(report).encode("ascii"))
+                return rc
+            stdout.write(json.dumps({"status": "RECORDED_PRIVATE_VISUAL", "side": phase[1]}).encode("ascii"))
+            return 0
+
+        with patch.object(h, "owned_role", owned), patch.object(h, "private_child", child):
+            with path.open("w+b") as output:
+                exit_code = h.capture_roles(Mock(), self.base, "/unused", self.base, {}, output)
+        detail = {}
+        outcome = h.published_status(exit_code, path, opening_details=detail)
+        return (exit_code, outcome, calls, detail) if with_phase else (exit_code, outcome, calls)
+
+    def test_initial_editor_failure_always_writes_driver_startup_report(self):
+        private_write = Mock()
+        for outcome in (2, OSError("synthetic boot failure detail")):
+            with self.subTest(outcome=repr(outcome)):
+                run = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.base)))
+                fake_observer = Mock()
+                launch = (Mock(side_effect=outcome) if isinstance(outcome, OSError)
+                          else Mock(return_value=outcome))
+                with patch.dict(sys.modules, {"observe": fake_observer}), \
+                        patch.object(sys, "path", sys.path.copy()), \
+                        patch.object(h, "private_child", launch), patch.object(h, "check_game", private_write):
+                    self.assertEqual(h.inner(run, "/generated-executable-not-run"), 2)
+                self.assertEqual(h.published_status(2, run/"report.json"), ("NOT_RUN", "driver_startup"))
+                self.assertNotIn("synthetic boot failure detail", (run/"report.json").read_text())
+                fake_observer.enable_subreaper.assert_called_once_with()
+                launch.assert_called_once()
+        private_write.assert_not_called()
+
+    def test_owned_role_startup_keeps_cleanup_and_post_yield_is_not_startup(self):
+        obs = Mock()
+        obs.isolated_display.side_effect = lambda *args: contextlib.nullcontext()
+        proc = Mock(pid=321)
+        with patch.dict(os.environ, self.env, clear=True), patch.object(h.subprocess, "Popen", return_value=proc):
+            with patch.object(h, "role_window", side_effect=RuntimeError("generated no-window error")):
+                with self.assertRaises(h.RoleStartupError):
+                    with h.owned_role(obs, self.base, "no-window", "port", "/unused", self.base, {}):
+                        self.fail("cannot capture before role startup")
+            with patch.object(h, "role_window", return_value="91"):
+                with self.assertRaisesRegex(ValueError, "generated post-yield error"):
+                    with h.owned_role(obs, self.base, "capture-fails", "port", "/unused", self.base, {}):
+                        raise ValueError("generated post-yield error")
+        self.assertEqual(obs.terminate.call_count, 2)
+        self.assertEqual(obs.terminate.call_args.args, (proc,))
+
+    def test_distinguish_partial_capture_startup_and_capture_failure(self):
+        early = [("startup", "original"), ("capture", "original"), ("startup", "port")]
+        self.assertEqual(self.roles("startup_fail", {}, 0),
+                         (2, ("NOT_RUN", "driver_startup"), early))
+        self.assertEqual(self.roles("capture_fail",
+                                    {"status": "ENVIRONMENT_BLOCKED", "first": "wrong_window_owner"}, 2),
+                         (2, ("NOT_RUN", "wrong_window_owner"), early + [("capture", "port")]))
+        self.assertEqual(self.roles("capture_fail", {"scope": "sampled_opening_visual_checkpoints",
+                                                     "status": "OBSERVED_VISUAL_DIFFERENCE",
+                                                     "first": "rain.art"}, 1),
+                         (2, ("NOT_RUN", "opening_child_exit"), early + [("capture", "port")]))
+
+    def test_child_report_failures_carry_only_the_worker_phase(self):
+        expected = [("startup", "original"), ("capture", "original"),
+                    ("startup", "port"), ("capture", "port")]
+        for mode, phase in (("capture_fail", "PORT_CAPTURE"), ("pair", "COMPARE")):
+            for raw, rc, first in (
+                (b"", 0, "opening_child_report_missing"),
+                (b"secret traceback", 2, "opening_child_report_invalid"),
+                (b'{"status":"NOT_RUN","status":"other"}', 2, "opening_child_report_invalid"),
+                (b"z" * (h.REPORT_MAX + 1), 2, "opening_child_report_invalid"),
+                (b'{"status":"RECORDED_PRIVATE_VISUAL","side":"original"}', 0, "opening_child_report_invalid"),
+                (b'{"status":"NOT_RUN","first":"invalid_evidence","opening_phase":"CALIBRATION"}',
+                 2, "invalid_evidence"),
+                (b'{"status":"NOT_RUN","first":"invalid_evidence"}',
+                 h.ChildStop.TIMEOUT, "opening_child_timeout"),
+                (b"", h.ChildStop.SIGNALLED, "opening_child_signalled"),
+                (b"", 17, "opening_child_exit"),
+            ):
+                with self.subTest(mode=mode, rc=rc, first=first):
+                    calls = expected if phase == "PORT_CAPTURE" else expected + [("compare",)]
+                    self.assertEqual(self.roles(mode, raw, rc, with_phase=True),
+                                     (2, ("NOT_RUN", first), calls, {"phase": phase}))
+                    self.assertNotIn("secret traceback", (self.base/"report.json").read_text())
+
+    def test_silent_original_after_calibration_never_starts_port(self):
+        import native_opening_calibration as cal
+        import opening_first_route as route
+        calls = []
+
+        @contextlib.contextmanager
+        def owned(_obs, _run, name, side, *_args):
+            calls.append(name)
+            yield Mock(pid=21), "91"
+
+        path = self.base/"report"
+        with path.open("w+b") as output, patch.dict(os.environ, {"DISPLAY": ":99"}), \
+                patch.object(h, "owned_role", owned), patch.object(h, "private_child", return_value=0) as child, \
+                patch.object(route, "OwnedOpeningWindow"), patch.object(cal, "calibrate") as calibrate, \
+                patch.object(h, "restore_game") as restore:
+            self.assertEqual(h.capture_roles(Mock(), self.base, "godot", self.base, {}, output,
+                                             atlas=self.base/"atlas", original_digest="pin"), 2)
+        self.assertEqual(calls, ["calibration", "original"])
+        calibrate.assert_called_once()
+        restore.assert_called_once()
+        child.assert_called_once()
+        details = {}
+        self.assertEqual(h.published_status(2, path, opening_details=details),
+                         ("NOT_RUN", "opening_child_report_missing"))
+        self.assertEqual(details, {"phase": "ORIGINAL_CAPTURE"})
+
+    def test_restore_failure_has_own_fixed_phase_and_no_capture(self):
+        import native_opening_calibration as cal
+        import opening_first_route as route
+
+        @contextlib.contextmanager
+        def owned(*args, **kwargs):
+            yield Mock(pid=21), "91"
+
+        path = self.base/"report"
+        with path.open("w+b") as output, patch.dict(os.environ, {"DISPLAY": ":99"}), \
+                patch.object(h, "owned_role", owned), patch.object(h, "private_child") as child, \
+                patch.object(route, "OwnedOpeningWindow"), patch.object(cal, "calibrate"), \
+                patch.object(h, "restore_game", side_effect=OSError("secret restore detail")):
+            self.assertEqual(h.capture_roles(Mock(), self.base, "godot", self.base, {}, output,
+                                             atlas=self.base/"atlas", original_digest="pin"), 2)
+        child.assert_not_called()
+        details = {}
+        self.assertEqual(h.published_status(2, path, opening_details=details), ("NOT_RUN", "opening_stage_failed"))
+        self.assertEqual(details, {"phase": "RESTORE_AFTER_CALIBRATION"})
+        self.assertNotIn("secret restore detail", path.read_text())
+
+    def test_virtual_pair_only_uses_virtual_original_roles_and_clean_restores(self):
+        import native_opening_calibration as cal
+        import opening_first_route as route
+
+        archive = self.base / "original_zip_sha256.zip"
+        archive.touch()
+        report, calls = io.BytesIO(), []
+
+        @contextlib.contextmanager
+        def owned(_obs, _run, name, side, *_rest, **options):
+            calls.append(("start", name, side, options))
+            yield Mock(pid=71 if name == "calibration" else 72), "97"
+            calls.append(("close", name))
+
+        def child(_obs, argv, env, _budget, stdout):
+            phase = tuple(argv[3:])
+            calls.append(phase)
+            if phase == ("capture", "original"):
+                self.assertEqual(env["SR_OPENING_VIRTUAL_PAIR"], "1")
+                self.assertEqual((env["SR_OPENING_VIRTUAL_ROOT"], env["SR_OPENING_VIRTUAL_PARENT"]),
+                                 ("31", "32"))
+            elif phase == ("capture", "port"):
+                self.assertEqual(env["SR_OPENING_VIRTUAL_PAIR"], "1")
+                self.assertNotIn("SR_OPENING_VIRTUAL_ROOT", env)
+                self.assertNotIn("SR_OPENING_VIRTUAL_PARENT", env)
+            else:
+                self.assertEqual(phase, ("compare",))
+                self.assertEqual(env["SR_OPENING_VIRTUAL_PAIR"], "1")
+                self.assertNotIn("SR_OPENING_VIRTUAL_ROOT", env)
+                self.assertNotIn("SR_OPENING_VIRTUAL_PARENT", env)
+            row = ({"status": "RECORDED_PRIVATE_VISUAL", "side": phase[1]} if phase[0] == "capture" else
+                   {"scope": "sampled_opening_visual_checkpoints", "status": "OBSERVED_VISUAL_PASS",
+                    "checkpoints": h.EXPECTED_CHECKPOINTS, "vm_wait": "NOT_RUN", "audio": "NOT_RUN"})
+            stdout.write(json.dumps(row).encode("ascii"))
+            return 0
+
+        with patch.dict(os.environ, {"DISPLAY": ":99"}), patch.object(h, "owned_role", owned), \
+                patch.object(h, "private_child", child), patch.object(h, "restore_game",
+                             side_effect=lambda *_: calls.append(("restore",))), \
+                patch.object(route, "VirtualOpeningWindow", return_value=Mock(desktop_binding=(31, 32))) as window, \
+                patch.object(cal, "calibrate", side_effect=lambda *_: calls.append(("calibrate",))), \
+                patch.object(cal, "owned_wait", return_value=contextlib.nullcontext(Mock())) as pe:
+            self.assertEqual(h.capture_roles(Mock(), self.base, "godot", self.base, {}, report,
+                                             atlas=self.base/"atlas", original_digest="pin", virtual=True), 0)
+        self.assertEqual(calls, [
+            ("start", "calibration", "original", {"virtual": True}), ("calibrate",), ("close", "calibration"),
+            ("restore",), ("start", "original", "original", {"virtual": True}), ("capture", "original"),
+            ("close", "original"), ("restore",), ("start", "port", "port", {}), ("capture", "port"),
+            ("close", "port"), ("compare",),
+        ])
+        self.assertEqual([c.args[-1] for c in window.call_args_list], [71, 72])
+        pe.assert_called_once_with(72, self.base/"SR.exe")
+        self.assertFalse(archive.exists())
+
+    def test_virtual_calibration_hover_failure_cannot_be_a_measured_hover_failure(self):
+        import native_opening_calibration as cal
+        import opening_first_route as route
+
+        @contextlib.contextmanager
+        def owned(*args, **kwargs):
+            yield Mock(pid=71), "97"
+
+        out = self.base/"report"
+        with out.open("w+b") as report, patch.dict(os.environ, {"DISPLAY": ":99"}), \
+                patch.object(h, "owned_role", owned), patch.object(h, "private_child") as child, \
+                patch.object(route, "VirtualOpeningWindow"), patch.object(cal, "calibrate",
+                       side_effect=cal.CalibrationError("native_start_hover_unverified")):
+            self.assertEqual(h.capture_roles(Mock(), self.base, "godot", self.base, {}, report,
+                                             atlas=self.base/"atlas", original_digest="pin", virtual=True), 2)
+        child.assert_not_called()
+        self.assertEqual(h.published_status(2, out),
+                         ("NOT_RUN", "native_calibration_start_hover_unverified"))
+        out.write_text(json.dumps({"status": "ENVIRONMENT_BLOCKED",
+                                   "first": "original.start_hover_unverified"}))
+        self.assertEqual(h.published_status(2, out), ("NOT_RUN", "original.start_hover_unverified"))
+
+    def test_virtual_mode_does_not_accept_a_port_desktop(self):
+        obs = Mock()
+        with self.assertRaisesRegex(ValueError, "^wrong virtual original role$"):
+            with h.owned_role(obs, self.base, "port", "port", "godot", self.base, {}, virtual=True):
+                self.fail("port must stay direct")
+        obs.isolated_display.assert_not_called()
+
+    def test_virtual_comparison_requires_native_calibration_before_source_fetch(self):
+        with patch.object(sys, "argv", ["hosted_opening.py", "real-virtual-desktop"]), \
+                patch.dict(os.environ, {"SR_OPENING_DRIVE_FILE_ID": "not-used-by-test"}, clear=True), \
+                patch.object(Path, "is_file", return_value=True), patch.object(h, "pins", return_value={
+                    "original_zip_sha256": "a"*64, "references_zip_sha256": "b"*64,
+                }), patch.object(h, "fetch") as fetch, contextlib.redirect_stdout(io.StringIO()) as reply:
+            self.assertEqual(h.main(), 2)
+        fetch.assert_not_called()
+        self.assertIn("ORIGINAL_PAIR=NOT_RUN", reply.getvalue())
+
+    def test_report_only_compares_after_both_captures(self):
+        scope = "sampled_opening_visual_checkpoints"
+        ordered = [("startup", "original"), ("capture", "original"), ("startup", "port"),
+                   ("capture", "port"), ("compare",)]
+        for name in ("rain.art", "letter.calendar", "pause.timing"):
+            self.assertEqual(self.roles("pair", {"scope": scope, "status": "OBSERVED_VISUAL_DIFFERENCE",
+                                                 "first": name, "ignored": "fixture text"}, 1),
+                             (1, ("DIFF", name), ordered))
+        self.assertEqual(self.roles("pair", {"scope": scope, "status": "OBSERVED_VISUAL_PASS",
+                                              "checkpoints": h.EXPECTED_CHECKPOINTS,
+                                              "vm_wait": "NOT_RUN", "audio": "NOT_RUN"}),
+                         (0, ("PASS", "first_visual_pause"), ordered))
+        self.assertEqual(self.roles("pair", {"scope": scope, "status": "OBSERVED_VISUAL_DIFFERENCE",
+                                              "first": "letter.calendar"}, 124),
+                         (2, ("NOT_RUN", "opening_child_exit"), ordered))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -13,6 +13,12 @@ func _init(host: KogadoHyMainPlayer) -> void:
 	player = host
 
 
+func ui_sound(event: String, control: String = "") -> void:
+	var profile := player.engine.profile
+	if profile != null:
+		player.audio_mgr.play_ui_se(profile.ui_se_path(event, control), player.config_state.se_vol)
+
+
 func title(hit: String) -> String:
 	if title_exit_sent:
 		return ""
@@ -20,11 +26,15 @@ func title(hit: String) -> String:
 		return _activate_title_action(hit)
 	elif player.title_modal == "side":
 		if hit == "dacapo" or hit == "alfine":
+			var profile := player.engine.profile
+			if profile != null and profile.is_side_unlocked(hit, player.system_data.sys_global_flags):
+				ui_sound("title_side_activate", hit)
 			if player.submit_title_side(hit):
 				return "start_" + hit
 			return "locked_" + hit
 	elif player.title_modal == "exit":
 		if hit == "no":
+			ui_sound("title_cancel", "exit")
 			player.title_modal = ""
 			player.surface_renderer.render_title_screen(player.title_hovered, "", player.title_modal)
 			return "exit_cancel"
@@ -32,6 +42,7 @@ func title(hit: String) -> String:
 			# 4433A4 posts event 10; 41FC88 ends the game loop.
 			# The host owns teardown, including return to the launcher.
 			title_exit_sent = true
+			player.audio_mgr.stop_title_bgm(false) # 41FC8D..41FC91
 			player.exit_requested.emit()
 			return "exit_confirm"
 	return hit
@@ -63,7 +74,14 @@ func avg(hit: Dictionary) -> String:
 		"button":
 			var bid := String(hit.get("id", ""))
 			if bid == "hide":
-				player.avg_mes_visible = false
+				if player.request_manual_mes(false):
+					return "btn_hide"
+				# 4377F8 falls back to ordinary input during reveal; do not
+				# bypass protected pacing or submit a choice without a row.
+				if player.engine.vm != null and player.engine.vm.revealing_text and not player.engine.vm.waiting_choice:
+					player.advance_or_confirm()
+					return "advance"
+				return ""
 			elif bid in ["auto", "skip"]:
 				return "btn_" + bid if avg_command(bid) else ""
 			player.avg_dirty = true
@@ -104,6 +122,11 @@ func slot_picker(hit: Dictionary) -> String:
 	match String(hit.get("type", "")):
 		"slot":
 			var slot := int(hit.get("slot", -1))
+			# 444578 plays at the raw row down before 4444E0 decides if
+			# an empty Load row may select. The disabled Load button is separate.
+			if player.app_state in [AppState.SAVE_MENU, AppState.LOAD_MENU] and slot >= player.save_scroll_top \
+					and slot < mini(player.save_scroll_top + HyOriginalLayout.SAVE_VISIBLE_ROWS, player.save_slots_meta.size()):
+				ui_sound("slot_press")
 			if not _can_target_slot(slot):
 				return "action_noop"
 			player.save_selected_slot = slot
@@ -121,6 +144,7 @@ func slot_picker(hit: Dictionary) -> String:
 			var selected := player.save_selected_slot
 			if not _can_target_slot(selected):
 				return "action_noop"
+			ui_sound("slot_activate", "action")
 			if player.app_state == AppState.SAVE_MENU:
 				if player.save_slot(selected) == OK:
 					player.refresh_save_slots_meta()
@@ -133,6 +157,7 @@ func slot_picker(hit: Dictionary) -> String:
 				return "loaded_slot_%d" % selected
 			return "action_noop"
 		"close":
+			ui_sound("slot_activate", "close")
 			player.close_system_screen()
 			return "save_close"
 	return ""
@@ -141,6 +166,7 @@ func slot_picker(hit: Dictionary) -> String:
 func config(hit: Dictionary) -> String:
 	match String(hit.get("type", "")):
 		"button":
+			ui_sound("config_activate", String(hit.get("id", "")))
 			var grp := String(hit.get("group", ""))
 			if grp == "action":
 				var act := String(hit.get("val", ""))
@@ -228,12 +254,14 @@ func album(hit: Dictionary) -> String:
 			var slot := int(hit["cg_idx"])
 			if player.extra_ui_renderer.get_album_unlocked_variants(slot, player.system_data.unlocked_cgs).is_empty():
 				return ""
+			player.extra_ui_renderer.clear_album_button_hover()
 			player.album_viewing_cg = slot
 			player.album_viewing_variant = 0
 			player._render_current_state()
 			return "album_view_%d" % player.album_viewing_cg
 		"exit":
-			player.enter_title()
+			ui_sound("gallery_activate", "exit")
+			player.submit_title_return()
 			return "album_exit"
 	return ""
 
@@ -266,6 +294,7 @@ func music(hit: Dictionary) -> String:
 					if player.music_sel_repeat_all: player.music_sel_repeat_one = false
 					player._render_current_state()
 				"exit":
+					ui_sound("gallery_activate", "exit")
 					player.enter_title()
 			return "music_" + aid
 	return ""
@@ -301,6 +330,7 @@ func activate_song_select(action: String) -> String:
 			var count := player.song_sel_codes.size()
 			if count == 0:
 				return ""
+			ui_sound("song_select_activate", action)
 			player.song_sel_index = posmod(player.song_sel_index + (-1 if action == "back" else 1), count)
 			player._render_current_state()
 			return "ssel_" + action
@@ -310,10 +340,12 @@ func activate_song_select(action: String) -> String:
 			if code.is_empty() or not player.free_play_songs().has(code):
 				player.open_song_select()
 				return "ssel_play_failed"
+			ui_sound("song_select_activate", action)
 			if player.start_musicu_session(code, false):
 				return "ssel_play_" + code
 			return "ssel_play_failed"
 		"exit":
+			ui_sound("song_select_activate", action)
 			player.enter_title()
 			return "ssel_exit"
 	return ""
@@ -322,9 +354,10 @@ func activate_song_select(action: String) -> String:
 ## All root-title activations dispatch through the same action path. Ranking
 ## routes are not implemented in the port, and do not acquire side effects here.
 func _activate_title_action(action: String) -> String:
+	ui_sound("title_activate", action)
 	match action:
 		"start":
-			if player.engine.profile != null and not player.engine.profile.should_show_title_side_selector(player.system_data.sys_global_flags):
+			if not player.title_opens_selector():
 				return "start_dacapo" if player.submit_title_side("dacapo") else "start_failed"
 			player.title_modal = "side"
 			player.title_hovered = "dacapo"
@@ -425,8 +458,11 @@ func _execute_menu_win_action(action_id: String) -> String:
 	player.avg_menu_open = false
 	match action_id:
 		"hide":
-			player.avg_mes_visible = false
-			player._render_current_state()
+			if not player.request_manual_mes(false):
+				# Existing non-MesWin toggle remains separate from the new
+				# pause owner, e.g. script NovelWin on the MenuWin shortcut.
+				player.avg_mes_visible = false
+				player._render_current_state()
 		"auto", "skip", "backlog":
 			if not avg_command(action_id):
 				player._render_current_state()
@@ -438,7 +474,10 @@ func _execute_menu_win_action(action_id: String) -> String:
 		"config":
 			player.open_config_menu(player.app_state)
 		"title":
-			player.enter_title()
+			if player.app_state == AppState.AVG:
+				player.submit_title_return()
+			else:
+				player.enter_title()
 		"exit":
 			# Do not switch to Title or stop playback before confirmation.
 			# If the confirmation art is unavailable, keep the current scene.

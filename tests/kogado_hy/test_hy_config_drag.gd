@@ -9,7 +9,7 @@ const SLIDERS := [
 	["voice_vol", "VoiceV", 0, 100],
 	["se_vol", "SEV", 0, 100],
 	["rear_vol", "RearV", 0, 100],
-	["text_speed", "Speed", 1, 100],
+	["text_speed", "Speed", 0, 100],
 	["mes_alpha", "MesBox", 0, 100],
 	["auto_delay", "ASkip", 0, 5000],
 	["main_vol", "MainV", 0, 100],
@@ -25,11 +25,13 @@ class Parts extends RefCounted:
 		# CfgParts: vertical blocks for the 11x12 arrow and 9x15 knob.
 		atlas.image.fill_rect(Rect2i(500, 112, 11, 12), Color.RED)
 		atlas.image.fill_rect(Rect2i(500, 136, 11, 12), Color.YELLOW)
-		atlas.image.fill_rect(Rect2i(491, 112, 9, 30), Color.CYAN)
+		atlas.image.fill_rect(Rect2i(491, 112, 9, 15), Color.CYAN)
+		atlas.image.fill_rect(Rect2i(491, 127, 9, 15), Color.ORANGE)
 		return atlas.image.save_png_to_buffer()
 
 
 var _failures := 0
+var _wipe := preload("res://tests/kogado_hy/manual_page_wipe.gd").new()
 
 
 func _initialize() -> void:
@@ -43,6 +45,7 @@ func _expect(ok: bool, label: String) -> void:
 
 
 func _run() -> void:
+	_check_prepared_origin()
 	_case("")
 	var game := OS.get_environment("URGAL_SR_DIR")
 	if not game.is_empty():
@@ -58,8 +61,248 @@ func _point(p: KogadoHyMainPlayer, id: String) -> Vector2:
 	return Vector2(rect.get_center())
 
 
+func _check_prepared_origin() -> void:
+	var fb := UrgalFramebuffer.new()
+	fb.configure(1, 1)
+	var rule := UrgalSurface.new(1, 1, Color8(232, 232, 232))
+	var paint := func() -> bool:
+		fb.surface.image.fill(Color.WHITE)
+		_wipe.usec += 10000
+		return true
+	_wipe.usec += 70000 # synchronous setup before begin, then 10ms in paint
+	_expect(_wipe.begin(fb, rule, paint), "Start timed software wipe")
+	_wipe.usec += 2000
+	_wipe.tick(fb, null, 0.105)
+	_expect(_wipe._last_step == 0 and fb.surface.image.get_pixel(0, 0).r8 == 0,
+		"Setup and offscreen paint must leave the first 2 ms on the source")
+	var previous := 2000
+	for row in [[29999, 0], [30000, 8], [64999, 8], [65000, 16], [99999, 16],
+			[100000, 24], [1064999, 248], [1065000, 255]]:
+		_wipe.usec += row[0] - previous
+		_wipe.tick(fb, null, (row[0] - previous) / 1000000.0)
+		previous = row[0]
+		_expect(_wipe._last_step == row[1] and _wipe.active(), "GameTimer boundary %d us" % previous)
+		if previous == 65000:
+			_expect(fb.surface.image.get_pixel(0, 0).r8 == (255 * 68 >> 7), "Second tick feather")
+	_expect(not _wipe.begin(fb, rule, func() -> bool: return false) and not _wipe.active(),
+		"Failed offscreen draw discards the old transition and its origin")
+	_wipe.usec += 500000
+	_expect(_wipe.begin(fb, rule, paint), "A retry can use its own begin timestamp")
+	_wipe.tick(fb, null, 0.110)
+	_expect(is_zero_approx(_wipe._elapsed), "Failed preparation cannot age a retry")
+	_expect(_wipe.begin(fb, rule, paint), "Replace a pending wipe")
+	_wipe.usec += 200000
+	_wipe.tick(fb, null, 0.007)
+	_expect(is_equal_approx(_wipe._elapsed, 0.007), "A long preparation cannot inflate a shorter delta")
+	_wipe.cancel()
+	var ready_now := func() -> bool: return true
+	_expect(_wipe.begin(fb, rule, ready_now), "Immediate begin after cancel")
+	_wipe.tick(fb, null, 0.100)
+	_expect(is_zero_approx(_wipe._elapsed), "A same-instant dispatch gets no pre-action time")
+	_wipe.usec += 17000
+	_wipe.tick(fb, null, 0.017)
+	_expect(is_equal_approx(_wipe._elapsed, 0.017), "A later dispatch advances normally")
+	_wipe.usec += 1000
+	_wipe.tick(fb, null, 0.130)
+	_expect(_wipe._last_step == 0, "A delayed engine delta cannot recharge page preparation")
+	_wipe.begin(fb, rule, ready_now)
+	_wipe.usec += 1065000
+	_wipe.tick(fb, null, 1.065, true)
+	_wipe.usec += 34000
+	_wipe.tick(fb, null, 0.034, true)
+	_expect(_wipe.active(), "30 fps mode does not dispatch again inside the terminal tick")
+	_wipe.usec += 1000
+	_wipe.tick(fb, null, 0.001, true)
+	_expect(not _wipe.active(), "30 fps mode transfers ownership at the next timer update")
+	_wipe.cancel()
+	fb.free()
+
+
+func _settle_page(p: KogadoHyMainPlayer) -> void:
+	if p._page_wipe.active():
+		_wipe.advance(p, 32.0 / 30.0)
+		_expect(p._page_wipe.active(), "The terminal composite still owns input")
+		_wipe.advance(p, 0.0)
+		_expect(not p._page_wipe.active(), "The next dispatch consumes completion")
+
+
+func _check_catch_up(p: KogadoHyMainPlayer, left: Vector2, option: Vector2) -> void:
+	# A long frame may consume several ticks but is still one dispatch.
+	p.open_config_menu()
+	var volume := p.config_state.bgm_vol
+	for opening in [true, false]:
+		if not opening:
+			p._handle_key(KEY_ESCAPE)
+		var target := p._page_wipe._target
+		_wipe.advance(p, (31.0 if opening else 30.0) / 30.0)
+		_wipe.advance(p, (2.0 if opening else 5.0) / 30.0)
+		_expect(not target.is_empty() and p.framebuffer.surface.image.get_data() == target,
+			"Catch-up produces the destination in the software framebuffer")
+		_expect(p._page_wipe.active(), "Catch-up cannot consume its own terminal draw")
+		var point := left if opening else option
+		_mouse(p, point, MOUSE_BUTTON_LEFT)
+		_expect(p.title_pressed.is_empty() and not p.system_ui_renderer.config_layout.has_capture(),
+			"A terminal-frame press must not arm a return gesture")
+		_wipe.advance(p, 0.0)
+		_expect(not p._page_wipe.active(), "Completion needs another dispatch, not another elapsed tick")
+		_mouse(p, point, MOUSE_BUTTON_LEFT, false)
+		_expect(p.config_state.bgm_vol == volume and p.app_state == (p.AppState.CONFIG_MENU if opening else p.AppState.TITLE),
+			"A held terminal press cannot act on a stale release")
+
+
+func _check_page_wipe(p: KogadoHyMainPlayer, synthetic: bool) -> void:
+	var cache := p.surface_renderer._surface_cache
+	var rule := HyOriginalLayout.get_fade_mask_path(11)
+	if synthetic:
+		cache["SR/TitleBack"] = UrgalSurface.new(640, 480, Color.BLUE)
+		var mask := UrgalSurface.new(640, 480, Color.BLACK)
+		mask.image.set_pixel(320, 240, Color.WHITE)
+		mask.image.set_pixel(100, 100, Color8(167, 167, 167))
+		cache[rule] = mask
+		p._render_current_state()
+	else:
+		p.surface_renderer.render_title_screen("config")
+	var image := p.framebuffer.surface.image
+	var title := image.duplicate() as Image
+	var option := p.surface_renderer.title_rect("config").get_center()
+	if synthetic:
+		p.open_config_menu()
+	else:
+		_mouse(p, Vector2(option), MOUSE_BUTTON_LEFT)
+		_mouse(p, Vector2(option), MOUSE_BUTTON_LEFT, false)
+		_expect(p.app_state == p.AppState.CONFIG_MENU, "Real Title Option press and release")
+	_expect(image.get_data() == title.get_data(), "Option does not publish its target before the wipe")
+	var left := _point(p, "bgm_vol_l")
+	var volume := p.config_state.bgm_vol
+	_mouse(p, left, MOUSE_BUTTON_LEFT)
+	p._handle_key(KEY_ESCAPE)
+	_expect(p.app_state == p.AppState.CONFIG_MENU, "Escape is inert during the wipe")
+	# The first frame started before the action. Only 10ms happened since it.
+	_wipe.advance(p, 0.140, 10000)
+	_expect(image.get_data() == title.get_data() and is_equal_approx(_wipe._elapsed, 0.010),
+		"Pre-render time cannot expose the destination")
+	_wipe.advance(p, 0.140, 0)
+	_expect(is_equal_approx(_wipe._elapsed, 0.010), "A duplicate timestamp earns no second delta")
+	_wipe.advance(p, 10.0 / 30.0 - 0.010)
+	var opening := image.duplicate() as Image
+	_wipe.advance(p, 22.0 / 30.0)
+	_mouse(p, left, MOUSE_BUTTON_LEFT, false)
+	_expect(p.config_state.bgm_vol == volume, "A press during the wipe cannot arm a later release")
+	var config := image.duplicate() as Image
+	# The final composite does not dispatch the completion event itself.
+	_mouse(p, left, MOUSE_BUTTON_LEFT)
+	_wipe.advance(p, 1.0 / 30.0)
+	_mouse(p, left, MOUSE_BUTTON_LEFT, false)
+	_expect(p.config_state.bgm_vol == volume and image.get_data() == config.get_data(),
+		"Tick 32 cannot arm a Config action released on the completion tick")
+	_expect(opening.get_pixel(320, 240) == config.get_pixel(320, 240)
+		and opening.get_pixel(0, 0) == title.get_pixel(0, 0)
+		and opening.get_data() != config.get_data(), "Opening reveals the center before the corners")
+	if synthetic:
+		var mix := opening.get_pixel(100, 100)
+		# At tick 10 the 167 rule gives level 7, alpha 119, weight 60/128.
+		var dst := config.get_pixel(100, 100)
+		_expect(mix.r8 == (dst.r8 * 60 >> 7) and mix.b8 == ((255 * 68 + dst.b8 * 60) >> 7),
+			"The middle rule value feathers both pages with native integer rounding")
+	else:
+		var src := PackedByteArray([0, 100, 255, 255])
+		var dst := PackedByteArray([255, 100, 0, 255])
+		if p.engine.codec.has_method("rule_blend_rgba"):
+			var blend: PackedByteArray = p.engine.codec.call("rule_blend_rgba", src, dst, PackedByteArray([167]), 80)
+			_expect(blend == PackedByteArray([119, 100, 135, 255]), "Native rule kernel matches known feather pixel")
+			var invalid: PackedByteArray = p.engine.codec.call("rule_blend_rgba", src, dst, PackedByteArray(), 80)
+			_expect(invalid.is_empty(), "Native rule kernel rejects mismatched planes")
+	p._handle_key(KEY_ESCAPE)
+	_expect(p.app_state == p.AppState.TITLE and image.get_data() == config.get_data(), "Closing retains Config")
+	_wipe.advance(p, 0.058, 23000)
+	_expect(is_equal_approx(_wipe._elapsed, 0.023) and image.get_data() == config.get_data(),
+		"Close uses a fresh preparation timestamp, not the previous wipe or frame")
+	_wipe.advance(p, 10.0 / 30.0 - 0.023)
+	_expect(image.get_pixel(320, 240) == title.get_pixel(320, 240)
+		and image.get_pixel(0, 0) == config.get_pixel(0, 0), "Closing reveals Title from the center")
+	_wipe.advance(p, 22.0 / 30.0)
+	_mouse(p, Vector2(option), MOUSE_BUTTON_LEFT)
+	_wipe.advance(p, 1.0 / 30.0)
+	_mouse(p, Vector2(option), MOUSE_BUTTON_LEFT, false)
+	_expect(p.app_state == p.AppState.TITLE and image.get_data() == title.get_data(),
+		"Closing restores the full title and swallows stale input")
+	_check_released_option_return(p, synthetic)
+	_check_catch_up(p, left, Vector2(option))
+	if synthetic:
+		p.open_config_menu()
+		var surface := p.framebuffer.surface
+		var destination := p._page_wipe._target
+		p.framebuffer.surface = null
+		_wipe.advance(p, 35.0 / 30.0)
+		_wipe.advance(p, 0.0)
+		_expect(p._page_wipe.active(), "An unavailable framebuffer cannot signal completion")
+		p.framebuffer.surface = surface
+		_wipe.advance(p, 0.0)
+		_expect(p._page_wipe.active() and surface.image.get_data() == destination,
+			"Restoring the surface retries the terminal composite before unlocking")
+		_wipe.advance(p, 0.0)
+		_expect(not p._page_wipe.active(), "The restored terminal composite completes on the next dispatch")
+		p._handle_key(KEY_ESCAPE)
+		_settle_page(p)
+		cache.erase(rule)
+		p.open_config_menu()
+	else:
+		_mouse(p, Vector2(option), MOUSE_BUTTON_LEFT)
+		_mouse(p, Vector2(option), MOUSE_BUTTON_LEFT, false)
+		_expect(p.app_state == p.AppState.CONFIG_MENU, "A fresh Title press after completion opens Config")
+	_settle_page(p)
+
+
+
+func _check_released_option_return(p: KogadoHyMainPlayer, synthetic: bool) -> void:
+	# Independent hover and down references from ordinary pointer events.
+	# The synthetic atlas gives Return distinct focus and down tiles.
+	var cache := p.surface_renderer._surface_cache
+	if synthetic:
+		var atlas := UrgalSurface.new(552, 224, Color.TRANSPARENT)
+		atlas.image.fill_rect(Rect2i(414, 140, 69, 28), Color.MAGENTA)
+		atlas.image.fill_rect(Rect2i(414, 168, 69, 28), Color.LIME)
+		cache["SR/CfgParts"] = atlas
+	p.open_config_menu()
+	_settle_page(p)
+	var bounds := p.system_ui_renderer.config_layout.rect("cfg_exit")
+	var pos := Vector2(bounds.get_center())
+	var motion := InputEventMouseMotion.new()
+	motion.position = pos
+	root.push_input(motion, true)
+	var surface := p.framebuffer.surface.image
+	var hover := surface.duplicate() as Image
+	var button := InputEventMouseButton.new()
+	button.position = pos
+	button.button_index = MOUSE_BUTTON_LEFT
+	button.button_mask = MOUSE_BUTTON_MASK_LEFT
+	button.pressed = true
+	root.push_input(button, true)
+	var down := surface.get_data()
+	_expect(p.app_state == p.AppState.CONFIG_MENU and down != hover.get_data(),
+		"Return press displays a distinct down tile without closing")
+	var release := InputEventMouseButton.new()
+	release.position = pos
+	release.button_index = MOUSE_BUTTON_LEFT
+	root.push_input(release, true)
+	_expect(p.app_state == p.AppState.TITLE and _wipe.active(),
+		"Matching left release starts one return wipe")
+	_expect(_wipe._source == hover.get_data() and _wipe._source != down,
+		"Return wipe freezes the released hover page, not the down tile")
+	_expect(surface.get_data() == hover.get_data(),
+		"Released hover is visible before the first wipe step")
+	_wipe.advance(p, 0.03)
+	_expect(_wipe._last_step == 8 and surface.get_data() != hover.get_data()
+		and surface.get_region(bounds).get_data() == hover.get_region(bounds).get_data(),
+		"First composite retains the released tile outside the star")
+	_settle_page(p)
+	if synthetic:
+		cache.erase("SR/CfgParts")
+
+
 func _case(game: String) -> void:
 	var p := KogadoHyMainPlayer.new()
+	p._page_wipe = _wipe
 	var old := OS.get_environment("KOGADO_SR_DIR")
 	var had_old := OS.has_environment("KOGADO_SR_DIR")
 	OS.unset_environment("KOGADO_SR_DIR")
@@ -79,14 +322,19 @@ func _case(game: String) -> void:
 			return
 		_check_authored_callbacks(p.engine.get_dfm_form("TConfigMenu"))
 	_opacity(p, not game.is_empty())
-	p.open_config_menu(p.AppState.TITLE)
+	if p.engine.profile == null:
+		p.engine.profile = SrTitleProfile.new()
+	p.enter_title()
+	_check_page_wipe(p, game.is_empty())
 	var cfg := p.config_state
 	_expect(p.system_ui_renderer.config_layout.uses_authored_form == (not game.is_empty()),
 		"boot binds real Config when available; synthetic path is explicit")
 	if not game.is_empty():
 		_native_geometry(p)
 	_check_buttons(p)
+	_slider_pixels(p, not game.is_empty())
 	_check_percent_arrows(p)
+	_check_text_default(p)
 	var bgm := _point(p, "bgm_vol")
 	var left := _point(p, "bgm_vol_l")
 	var leave := _point(p, "cfg_exit")
@@ -95,19 +343,21 @@ func _case(game: String) -> void:
 	for slider in SLIDERS:
 		var id := String(slider[0])
 		var center := _point(p, id)
+		var raw_left := int(slider[3] if id == "text_speed" else slider[2])
+		var raw_right := int(slider[2] if id == "text_speed" else slider[3])
 		var before := cfg.to_dict()
 		_mouse(p, center, MOUSE_BUTTON_LEFT)
 		_expect(p._config_slider_capture == id and p.cfg_hovered_id == id, "originating track owns %s" % id)
 		# Cross both adjacent rows and the right side on the captured track.
 		_move(p, far_right, true)
-		_expect(cfg.get_slider_value(id) == int(slider[3]), "original owner reaches max %s" % id)
+		_expect(cfg.get_slider_value(id) == raw_right, "original owner reaches right endpoint %s" % id)
 		_move(p, Vector2(-1, -1), true)
-		_expect(cfg.get_slider_value(id) == int(slider[3]), "outside viewport doesn't jump %s" % id)
+		_expect(cfg.get_slider_value(id) == raw_right, "outside viewport doesn't jump %s" % id)
 		var sibling := _point(p, "key_vol") if id != "key_vol" else bgm
 		_mouse(p, sibling, MOUSE_BUTTON_MIDDLE)
 		_mouse(p, sibling, MOUSE_BUTTON_LEFT) # duplicate press
 		_move(p, far_left, true)
-		_expect(cfg.get_slider_value(id) == int(slider[2]) and p._config_slider_capture == id,
+		_expect(cfg.get_slider_value(id) == raw_left and p._config_slider_capture == id,
 			"crossing other controls does not retarget %s" % id)
 		_mouse(p, leave, MOUSE_BUTTON_LEFT, false)
 		var after := cfg.to_dict()
@@ -117,7 +367,7 @@ func _case(game: String) -> void:
 		_expect(p._config_slider_capture.is_empty() and p.app_state == p.AppState.CONFIG_MENU
 			and before == after, "release over Exit leaves neighboring settings unchanged for %s" % id)
 		_move(p, far_right, true)
-		_expect(cfg.get_slider_value(id) == int(slider[2]), "unpaired held movement doesn't arm %s" % id)
+		_expect(cfg.get_slider_value(id) == raw_left, "unpaired held movement doesn't arm %s" % id)
 
 	cfg.bgm_vol = 67
 	_mouse(p, bgm, MOUSE_BUTTON_MIDDLE)
@@ -156,6 +406,62 @@ func _case(game: String) -> void:
 	else:
 		_relocated(p, bgm, left)
 	p.free()
+
+
+func _knob_pixels(p: KogadoHyMainPlayer, track: Rect2i, raw: int, lo: int, hi: int, authored: bool, label: String) -> void:
+	var value := hi - raw if label.begins_with("text_speed ") else raw
+	var pos := track.position
+	pos.x += int(value * (track.size.x - 9) / hi) if authored else roundi(float(value - lo) * (track.size.x - 1) / (hi - lo)) - 4
+	var texture := p.surface_renderer.load_surface("SR/CfgParts")
+	if texture == null:
+		_expect(false, "CfgParts fixture is absent")
+		return
+	var opaque := 0
+	var wrong := 0
+	for y in mini(15, track.size.y):
+		for x in 9:
+			var expected := texture.image.get_pixel(491 + x, 112 + y)
+			if expected.a != 1.0:
+				continue
+			opaque += 1
+			if p.framebuffer.surface.image.get_pixelv(pos + Vector2i(x, y)) != expected:
+				wrong += 1
+	_expect(opaque > 0 and wrong == 0, "%s (%d differing of %d opaque knob pixels)" % [label, wrong, opaque])
+
+
+func _slider_pixels(p: KogadoHyMainPlayer, original: bool) -> void:
+	if not original:
+		p.vfs.mount_provider("SR", Parts.new())
+	var cfg := p.config_state
+	var layout := p.system_ui_renderer.config_layout
+	for slider in SLIDERS:
+		var id: String = slider[0]
+		var lo: int = slider[2]
+		var hi: int = slider[3]
+		var before := cfg.get_slider_value(id)
+		var track := layout.rect(id)
+		var center := Vector2(track.get_center())
+		var shifted := center + Vector2(16, 0)
+		cfg.set_slider_value(id, hi / 2)
+		p._render_current_state()
+		var neutral := p.framebuffer.surface.image.get_region(track).get_data()
+		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, original, id + " idle")
+		_move(p, center)
+		_expect(p.framebuffer.surface.image.get_region(track).get_data() == neutral, id + " idle pointer enter never swaps knob pixels")
+		_mouse(p, center, MOUSE_BUTTON_LEFT)
+		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, original, id + " mouse down")
+		var old_value := cfg.get_slider_value(id)
+		_move(p, shifted + Vector2(0, 16), true)
+		_expect(cfg.get_slider_value(id) < old_value if id == "text_speed" else cfg.get_slider_value(id) > old_value,
+			id + " off-track drag continues updating")
+		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, original, id + " dragged off track")
+		_mouse(p, shifted, MOUSE_BUTTON_LEFT, false)
+		_move(p, shifted)
+		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, original, id + " released, still under pointer")
+		_move(p, Vector2(-1, -1))
+		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, original, id + " pointer moved out")
+		cfg.set_slider_value(id, before)
+	p._render_current_state()
 
 
 func _native_geometry(p: KogadoHyMainPlayer) -> void:
@@ -197,6 +503,7 @@ func _relocated(p: KogadoHyMainPlayer, old_track: Vector2, old_left: Vector2) ->
 	var cfg := p.config_state
 	cfg.bgm_vol = 67
 	p.open_config_menu()
+	_settle_page(p)
 	var arrow := Rect2i(317, 192, 11, 12)
 	var rail := Rect2i(341, 191, 109, 15)
 	var left := Vector2(arrow.get_center())
@@ -269,6 +576,7 @@ func _check_buttons(p: KogadoHyMainPlayer) -> void:
 			"reopen":
 				p.close_system_screen()
 				p.open_config_menu()
+				_settle_page(p)
 		_mouse(p, dest, MOUSE_BUTTON_LEFT, false, mode == "cancel")
 		_mouse(p, left, MOUSE_BUTTON_LEFT, false)
 		_expect(cfg.bgm_vol == 67, "No arrow action after " + mode)
@@ -280,6 +588,7 @@ func _check_buttons(p: KogadoHyMainPlayer) -> void:
 			_mouse(p, pos, button, false)
 		_expect(cfg.bgm_vol == 67 and cfg.rank == 0 and p.app_state == p.AppState.CONFIG_MENU, "Non-left buttons are inert")
 		p.open_config_menu()
+		_settle_page(p)
 	cfg.bgm_vol = 67
 	cfg.rank = 0
 	_move(p, reset)
@@ -304,18 +613,30 @@ func _check_buttons(p: KogadoHyMainPlayer) -> void:
 	var saved := HyConfigState.new()
 	_expect(p.app_state == p.AppState.TITLE and saved.load_from_sandbox(p.saves) and saved.rank == 2, "Exit commits and persists")
 	p.open_config_menu()
+	_settle_page(p)
 	_mouse(p, left, MOUSE_BUTTON_LEFT)
 	_mouse(p, leave, MOUSE_BUTTON_RIGHT)
 	_expect(p.app_state == p.AppState.TITLE and cfg.bgm_vol == 70, "Right-back discards pending left click")
 	p.open_config_menu()
+	_settle_page(p)
 	_mouse(p, left, MOUSE_BUTTON_LEFT, false)
 	_expect(cfg.bgm_vol == 70, "Stale release after right-back is inert")
+
+
+func _check_text_default(p: KogadoHyMainPlayer) -> void:
+	var cfg := p.config_state
+	var reset := _point(p, "adv_default")
+	cfg.set_slider_value("text_speed", 37)
+	_mouse(p, reset, MOUSE_BUTTON_LEFT)
+	_expect(cfg.text_speed == 37, "Adventure standard button waits for release")
+	_mouse(p, reset, MOUSE_BUTTON_LEFT, false)
+	_expect(cfg.text_speed == 100, "Adventure standard button restores the native authored delay")
 
 
 func _check_percent_arrows(p: KogadoHyMainPlayer) -> void:
 	for slider in SLIDERS:
 		var id := String(slider[0])
-		if id in ["text_speed", "auto_delay"]:
+		if id == "auto_delay":
 			continue
 		var original := p.config_state.get_slider_value(id)
 		for direction in [-1, 1]:
@@ -326,7 +647,7 @@ func _check_percent_arrows(p: KogadoHyMainPlayer) -> void:
 				_expect(p.config_state.get_slider_value(id) == start, "%s waits for arrow release" % id)
 				_mouse(p, arrow, MOUSE_BUTTON_LEFT, false)
 				_mouse(p, arrow, MOUSE_BUTTON_LEFT, false)
-				_expect(p.config_state.get_slider_value(id) == clampi(start + direction, 0, 100)
+				_expect(p.config_state.get_slider_value(id) == clampi(start + (-direction if id == "text_speed" else direction), 0, 100)
 					and p._config_slider_capture.is_empty(), "%s arrow %d at %d is one bounded step" % [id, direction, start])
 		p.config_state.set_slider_value(id, original)
 
@@ -347,20 +668,20 @@ func _check_authored_callbacks(form: Dictionary) -> void:
 			and node.get("OnMouseMove") == name + "MouseMove", "authored %s mouse bindings" % name)
 
 
-func _mouse(p: KogadoHyMainPlayer, pos: Vector2, button: int, down: bool = true, canceled: bool = false) -> void:
+func _mouse(_p: KogadoHyMainPlayer, pos: Vector2, button: int, down: bool = true, canceled: bool = false) -> void:
 	var e := InputEventMouseButton.new()
 	e.position = pos
 	e.button_index = button
 	e.pressed = down
 	e.canceled = canceled
-	p._input(e)
+	root.push_input(e, true)
 
 
-func _move(p: KogadoHyMainPlayer, pos: Vector2, held: bool = false) -> void:
+func _move(_p: KogadoHyMainPlayer, pos: Vector2, held: bool = false) -> void:
 	var e := InputEventMouseMotion.new()
 	e.position = pos
 	e.button_mask = MOUSE_BUTTON_MASK_LEFT if held else 0
-	p._input(e)
+	root.push_input(e, true)
 
 
 func _opacity(p: KogadoHyMainPlayer, original: bool) -> void:

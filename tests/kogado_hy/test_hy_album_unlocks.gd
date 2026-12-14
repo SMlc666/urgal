@@ -4,7 +4,7 @@ var failures := 0
 
 class TitleArchive extends RefCounted:
 	func has_entry(key: String) -> bool:
-		return key.begins_with("AlbumEv") or key in ["AlbumTbl.csv", "AlbumBG1", "AlbumBG2", "AlbumHikari", "AlbumP1", "AlbumP2"]
+		return key.begins_with("AlbumEv") or key in ["AlbumTbl.csv", "AlbumBG1", "AlbumBG2", "AlbumHikari", "AlbumP1", "AlbumP2", "AlbumBtnExit"]
 	func read_entry(key: String) -> PackedByteArray:
 		if key == "AlbumTbl.csv":
 			var csv := "#,0,500,501,0,508\n#,1,506\n#,2,510,511,512,513,514,515,516,517,518,519\n"
@@ -19,7 +19,17 @@ class TitleArchive extends RefCounted:
 			sheet.fill_rect(Rect2i(0, 80, 106, 80), Color.CYAN)
 			return sheet.image.save_png_to_buffer()
 		if key in ["AlbumP1", "AlbumP2"]:
-			return UrgalSurface.new(69, 140, Color.MAGENTA).image.save_png_to_buffer()
+			var sheet := UrgalSurface.new(69, 140, Color.MAGENTA)
+			for tile in range(1, 8):
+				sheet.image.fill_rect(Rect2i(0, tile * 14, 69, 14), Color8(20 * tile, 255, 30))
+			sheet.image.fill_rect(Rect2i(0, 112, 69, 14), Color.PURPLE)
+			sheet.image.fill_rect(Rect2i(0, 126, 69, 14), Color.GRAY)
+			return sheet.image.save_png_to_buffer()
+		if key == "AlbumBtnExit":
+			var sheet := UrgalSurface.new(60, 56, Color.BLUE)
+			sheet.image.fill_rect(Rect2i(0, 14, 60, 14), Color.PINK)
+			sheet.image.fill_rect(Rect2i(0, 28, 60, 14), Color.RED)
+			return sheet.image.save_png_to_buffer()
 		return UrgalSurface.new(106, 80, Color.GREEN if key.right(2).to_int() <= 20 else Color.RED).image.save_png_to_buffer()
 
 class EventArchive extends RefCounted:
@@ -84,13 +94,115 @@ func _run() -> void:
 	quit(1 if failures else 0)
 
 
-func _mouse(p: KogadoHyMainPlayer, pos: Vector2, down: bool, button := MOUSE_BUTTON_LEFT, canceled := false) -> void:
+func _mouse(_p: KogadoHyMainPlayer, pos: Vector2, down: bool, button := MOUSE_BUTTON_LEFT, canceled := false) -> void:
 	var event := InputEventMouseButton.new()
 	event.position = pos
 	event.button_index = button
 	event.pressed = down
 	event.canceled = canceled
-	p._input(event)
+	root.push_input(event, true)
+
+
+func _motion(pos: Vector2, held := false) -> void:
+	var event := InputEventMouseMotion.new()
+	event.position = pos
+	event.button_mask = MOUSE_BUTTON_MASK_LEFT if held else 0
+	root.push_input(event, true)
+
+
+# Compare the requested resource frame over its page background. Original
+# disabled page tiles are transparent; do not pass without testing their pixels.
+func _button_frame(p: KogadoHyMainPlayer, id: String, asset: String, tile: int, label: String) -> void:
+	var rect := p.extra_ui_renderer.component_rect("TAlbumMenu", id)
+	var sheet := p.surface_renderer.load_surface("SR/" + asset)
+	if sheet == null or not rect.has_area():
+		check(false, "Missing Album button texture/geometry " + id)
+		return
+	var page := p.surface_renderer.load_surface("SR/AlbumBG%d" % (p.album_page + 1))
+	if page == null:
+		check(false, "Missing Album background for pixel oracle")
+		return
+	var reference := Image.create_empty(rect.size.x, rect.size.y, false, Image.FORMAT_RGBA8)
+	reference.fill(Color(0.92, 0.93, 0.95))
+	reference.blend_rect(page.image, rect, Vector2i.ZERO)
+	reference.blend_rect(sheet.image, Rect2i(0, tile * rect.size.y, rect.size.x, rect.size.y), Vector2i.ZERO)
+	var actual := p.framebuffer.surface.image.get_region(rect)
+	check(actual.get_data() == reference.get_data(), "%s %s tile %d differs from the complete composited crop" % [label, id, tile])
+
+
+func _button_pixels(p: KogadoHyMainPlayer) -> void:
+	var ui := p.extra_ui_renderer
+	var page1 := Vector2(ui.component_rect("TAlbumMenu", "PageBtn1").get_center())
+	var page2 := Vector2(ui.component_rect("TAlbumMenu", "PageBtn2").get_center())
+	var leave := Vector2(ui.component_rect("TAlbumMenu", "ExitBtn").get_center())
+	var blank := Vector2(10, 30)
+	p.open_album_menu()
+	_button_frame(p, "PageBtn2", "AlbumP2", 0, "Initial unselected")
+	_motion(page2)
+	_button_frame(p, "PageBtn2", "AlbumP2", 1, "Pointer enter")
+	_button_frame(p, "PageBtn1", "AlbumP1", 8, "Other tab remains selected")
+	p._process(3.0 / 30.0)
+	_button_frame(p, "PageBtn2", "AlbumP2", 1, "Before fourth native tick")
+	p._process(1.0 / 30.0)
+	_button_frame(p, "PageBtn2", "AlbumP2", 2, "On fourth native tick")
+	p._process(24.0 / 30.0)
+	_button_frame(p, "PageBtn2", "AlbumP2", 1, "Wraps seven focus frames")
+	_mouse(p, page2, true)
+	_button_frame(p, "PageBtn2", "AlbumP2", 1, "No separate authored down range")
+	_mouse(p, page2, false)
+	check(p.album_page == 1, "Click selects on matching release")
+	_button_frame(p, "PageBtn2", "AlbumP2", 8, "Selected outranks hover")
+	_motion(page1)
+	_button_frame(p, "PageBtn1", "AlbumP1", 1, "Other tab can now hover")
+	ui._album.set_state("PageBtn1", {"enabled": false})
+	p._render_current_state()
+	_button_frame(p, "PageBtn1", "AlbumP1", 9, "Disabled outranks existing hover")
+	_mouse(p, page1, true)
+	_mouse(p, page1, false)
+	check(p.album_page == 1, "Disabled tab does not activate")
+	ui._album.set_state("PageBtn1", {"enabled": true})
+	_motion(leave)
+	_button_frame(p, "ExitBtn", "AlbumBtnExit", 1, "Exit hover")
+	_mouse(p, leave, true)
+	_button_frame(p, "ExitBtn", "AlbumBtnExit", 2, "Exit down")
+	_motion(page1, true)
+	_mouse(p, page1, false)
+	check(p.app_state == p.AppState.ALBUM_MENU and p.album_page == 1, "Exit release over tab cancels")
+	_button_frame(p, "ExitBtn", "AlbumBtnExit", 0, "Exit restores normal after drag-away")
+	_button_frame(p, "PageBtn1", "AlbumP1", 1, "Release falls back to destination hover")
+	_motion(leave)
+	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT)
+	_button_frame(p, "ExitBtn", "AlbumBtnExit", 0, "Blur clears Exit hover")
+	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
+	_motion(leave)
+	_motion(blank)
+	_button_frame(p, "ExitBtn", "AlbumBtnExit", 0, "Moving out clears Exit hover")
+
+
+func _resize_pixels(p: KogadoHyMainPlayer) -> void:
+	var ui := p.extra_ui_renderer
+	var page2 := Vector2(ui.component_rect("TAlbumMenu", "PageBtn2").get_center())
+	var original_size := p.framebuffer.size
+	p.open_album_menu()
+	_motion(page2)
+	p._process(4.0 / 30.0)
+	_button_frame(p, "PageBtn2", "AlbumP2", 2, "Hover animates before resize")
+	# Exercise the hosted Control's real resized signal without a window
+	# manager or OS pointer warp. No second pointer event is sent on resize.
+	p.framebuffer.size = original_size * 2.0
+	check(p.framebuffer.screen_to_logical(page2) == Vector2i(179, 27), "Static pointer maps outside the tab at double scale")
+	_button_frame(p, "PageBtn2", "AlbumP2", 0, "Resizing clears stale hover without a pointer event")
+	p._process(8.0 / 30.0)
+	_button_frame(p, "PageBtn2", "AlbumP2", 0, "Stale hover does not keep animating")
+	_button_frame(p, "PageBtn1", "AlbumP1", 8, "Resize does not change selected page")
+	_motion(page2 * 2.0)
+	_button_frame(p, "PageBtn2", "AlbumP2", 1, "Scaled motion reacquires hover")
+	_mouse(p, page2 * 2.0, true)
+	p.framebuffer.size = original_size
+	check(ui.album_has_capture() and p.album_page == 0, "Resize neither cancels valid capture nor clicks")
+	_mouse(p, page2, false)
+	check(not ui.album_has_capture() and p.album_page == 1, "Release over the same remapped tab still acts")
+	_button_frame(p, "PageBtn2", "AlbumP2", 8, "Remapped release draws selected tile")
 
 
 func _pointer_case(game: String) -> void:
@@ -121,6 +233,8 @@ func _pointer_case(game: String) -> void:
 	p.framebuffer.size = Vector2(640, 480)
 	_wave_case(p)
 	_grid_case(p)
+	_button_pixels(p)
+	_resize_pixels(p)
 	p.system_data.unlocked_cgs.clear()
 	p.system_data.unlock_cg(0)
 	p.system_data.unlock_cg(1)
@@ -196,7 +310,8 @@ func _pointer_case(game: String) -> void:
 	check(p.app_state == p.AppState.ALBUM_MENU and p.album_page == 0, "Exit drag-out cancels")
 	_mouse(p, leave, true)
 	_mouse(p, leave, false)
-	check(p.app_state == p.AppState.TITLE, "Exit commits on same release")
+	check(preload("res://tests/kogado_hy/isolated_player.gd").finish_title_return(p),
+		"Exit commits on same release and finishes any authored return")
 	p.free()
 
 

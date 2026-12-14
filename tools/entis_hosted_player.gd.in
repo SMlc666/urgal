@@ -3,6 +3,12 @@ extends "res://scripts/adv_player.gd"
 var entry_baseline := -1
 
 
+func _uses_android_app_shell() -> bool:
+	# Keep touch, gesture insets, lifecycle and authored Back in AdvPlayer.
+	# Only the host owns selection; never schedule a second Android boot.
+	return false
+
+
 func _parse_arguments() -> void:
 	# The launcher supplied the exact root. Do not reparse unrelated CLI options.
 	start_in_title = true
@@ -11,6 +17,9 @@ func _parse_arguments() -> void:
 func initialize_hosted() -> bool:
 	# Validate before replacing a working game. AdvPlayer._ready also queues
 	# _start_engine; its host/VM guard makes that deferred call a no-op.
+	if OS.has_feature("android"):
+		var layout := preload("res://engines/entis_gls/generated/scripts/native_text_layout.gd")
+		layout.host_fallback = preload("res://addons/urgal_core/text/game_fonts.gd").bundled()
 	_start_engine()
 	return is_initialized and is_running and entry_baseline >= 0
 

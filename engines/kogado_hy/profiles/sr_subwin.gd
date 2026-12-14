@@ -10,10 +10,13 @@ var tree := Components.new()
 var authored := false
 var buttons := {}
 var _assets := {}
+var _painted_buttons := {}
 var _load: Callable
 var _wait_ticks: Array[float] = [0.0, 0.0]
 var _calendar_slides := {}
 var _calendar_fraction := 0.0
+var _separator_phase := 0
+var _separator_fraction := 0.0
 var _tone_codec: Object
 var _tone_input := PackedByteArray()
 var _tone_result: Image
@@ -21,6 +24,7 @@ var _cached_tone := -1
 
 
 func bind(form: Dictionary, load_surface: Callable, codec: Object = null) -> void:
+	_painted_buttons.clear()
 	_tone_codec = codec
 	_load = load_surface
 	authored = form.get("class") == "TSubWinUnit" and _build(form)
@@ -160,6 +164,24 @@ func tick_calendar(delta: float, skip: bool) -> bool:
 	return true
 
 
+func tick_time_separator(delta: float) -> bool:
+	# 4195A0 derives 30 AVG ticks/sec; 435A86 passes that positive delta
+	# to 4329B0. 432BE4..432C23 toggles TimeSep alone at ticks 15 and 30.
+	# This phase is neither narrative time nor the calendar slide lifetime.
+	var was_visible := time_separator_visible()
+	_separator_fraction += maxf(0.0, delta) * 30.0
+	var ticks := floori(_separator_fraction + 0.000001)
+	if ticks == 0:
+		return false
+	_separator_fraction -= ticks
+	_separator_phase = (_separator_phase + ticks) % 30
+	return was_visible != time_separator_visible() and tree.visible("TimeWin")
+
+
+func time_separator_visible() -> bool:
+	return _separator_phase < 15
+
+
 func _position_calendar(id: String, enabled: bool) -> void:
 	# Four diagonal steps, mirrored at the right edge.
 	var level := int(_calendar_slides[id].level) if _calendar_slides.has(id) else (4 if enabled else 0)
@@ -193,7 +215,8 @@ func draw_calendar(dst: UrgalSurface, state: Dictionary) -> void:
 		_paint("Hour2", dst, hour % 10)
 		_paint("Min1", dst, int(minute / 10) % 10)
 		_paint("Min2", dst, minute % 10)
-		_paint("TimeSep", dst)
+		if bool(state.get("time_separator_visible", true)):
+			_paint("TimeSep", dst)
 
 
 func draw_place(dst: UrgalSurface, asset: String, tick: int) -> void:
@@ -296,8 +319,40 @@ static func novel_cell_layout(message: String, visible_chars: int = -1) -> Dicti
 	return {"visible": "\n".join(visible), "cursor": cursor, "rows": authored}
 
 
+func _manual_strip(dst: UrgalSurface, id: String, source_y: int, y: int, height: int,
+		alpha: int) -> void:
+	if height <= 0 or alpha <= 0:
+		return
+	var node := tree.node(id)
+	var art: UrgalSurface = _load.call(node.state.asset)
+	if art == null or not art.is_valid():
+		return
+	var bounds := tree.rect(id)
+	var width := mini(art.get_width(), bounds.size.x)
+	dst.blit_alpha(art, Rect2i(0, source_y, width, height), bounds.position + Vector2i(0, y), alpha)
+
+
+func _draw_manual_mes(dst: UrgalSurface, concealed: int, alpha: int) -> void:
+	# 4317CC keeps the center crop of the background art in place.
+	# 43198C moves the top and bottom outside frame edges inward instead.
+	var bg_height := tree.rect("MesBack").size.y
+	var cut := int((bg_height >> 1) * clampi(concealed, 0, 5) / 5)
+	if concealed >= 5:
+		return
+	_manual_strip(dst, "MesBack", cut, cut, bg_height - 2 * cut, alpha)
+	var height := tree.rect("MesFrame").size.y
+	var middle := height >> 1
+	_manual_strip(dst, "MesFrame", 0, cut, middle - cut, 255)
+	_manual_strip(dst, "MesFrame", middle + cut, middle, height - middle - cut, 255)
+
+
 func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
+	_painted_buttons.clear()
 	_activate(state)
+	var manual := int(state.get("manual_mes_cut", -1))
+	if manual >= 0:
+		_draw_manual_mes(dst, manual, clampi(int(state.get("mes_alpha", 191)), 0, 255))
+		return
 	var novel := tree.visible("NovelWin")
 	if novel:
 		var area := tree.rect("NovelWin").intersection(Rect2i(Vector2i.ZERO, dst.image.get_size()))
@@ -356,6 +411,24 @@ func _draw_choices(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> 
 				font.draw_text_wrapped(dst, choices[i], _row(i), Color.WHITE, Color(0, 0, 0, 0.85), Layout.SEL_ROW_HEIGHT)
 
 
+# Both scheduling and painting use the same selected-tile rules. Use
+# only a previously resolved, visible atlas here; do not read assets or
+# update component state merely to find out whether a frame is needed.
+func button_animation_changes(action: String, selected_tick: int, avg_tick: int) -> bool:
+	if not _painted_buttons.has(action):
+		return false
+	var prior: Dictionary = _painted_buttons[action]
+	var tile := tree.frame(prior.id, false, {"selected": true, "ticks": selected_tick})
+	tile = _presentable_button_tile(tile, prior.blocks, prior.legacy and action == "skip", avg_tick)
+	return tile != int(prior.tile)
+
+
+static func _presentable_button_tile(tile: int, blocks: int, legacy_skip: bool, avg_tick: int) -> int:
+	if legacy_skip and tile >= 2:
+		tile = 2 + int(avg_tick / 3) % 2
+	return tile if tile >= 0 and tile < blocks else -1
+
+
 func draw_button(dst: UrgalSurface, action: String, frame: int, anim_tick: int) -> void:
 	var id: String = buttons.find_key(action)
 	var stem: String = _assets[id]
@@ -368,23 +441,33 @@ func draw_button(dst: UrgalSurface, action: String, frame: int, anim_tick: int) 
 		art = _load.call(path)
 	if art == null or not art.is_valid() or not tree.visible(id):
 		return
+	var node := tree.node(id)
 	var bounds := tree.rect(id)
-	var blocks := int(tree.node(id).state.blocks)
+	var blocks := int(node.state.blocks)
 	var legacy := path == stem and action in ["hide", "skip"] and art.image.get_size() == Vector2i(16, 68)
-	if legacy or frame >= 0:
+	var forced := frame >= 0
+	if legacy:
+		blocks = 4
+	if not bounds.has_area() or blocks <= 0:
+		return
+	var tile := _presentable_button_tile(frame if forced else tree.frame(id), blocks,
+		legacy and action == "skip", anim_tick)
+	if legacy or forced:
 		# Explicit atlas probes and old loose files use a direct tile, never
 		# overriding persistent tree animation state.
-		if frame < 0:
-			frame = tree.frame(id)
-		if legacy:
-			blocks = 4
-			if action == "skip" and frame >= 2:
-				frame = 2 + int(anim_tick / 3) % 2
 		var size := Vector2i(art.get_width(), int(art.get_height() / blocks))
-		dst.blit_alpha(art, Rect2i(Vector2i(0, frame * size.y), bounds.size.min(size)), bounds.position)
+		if tile >= 0:
+			dst.blit_alpha(art, Rect2i(Vector2i(0, tile * size.y), bounds.size.min(size)), bounds.position)
 	elif art.image.get_size() == Vector2i(bounds.size.x, bounds.size.y * blocks):
 		tree.set_state(id, {"asset": path})
 		tree.paint_node(id, dst, _load)
+	else:
+		return
+	var painted_bounds := bounds
+	if not legacy:
+		painted_bounds.position += Vector2i(node.state.get("offset", Vector2i.ZERO))
+	if not forced and painted_bounds.intersects(Rect2i(Vector2i.ZERO, dst.image.get_size())):
+		_painted_buttons[action] = {"id": id, "tile": tile, "blocks": blocks, "legacy": legacy}
 
 
 # Minimal no-EXE model. Legacy constants are absolute, so derive local

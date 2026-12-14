@@ -1,0 +1,843 @@
+"""Standard hosted opening entry. No game content or private values in output."""
+import contextlib
+from enum import Enum, IntEnum
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import signal
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+import zlib
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+FIXED_PINS = HERE / "hosted_opening_pins.json"
+DRIVER = HERE / "opening_first_route.py"
+WAIT_EXTRACTOR = HERE / "extract_opening_wait.gd"
+REFS = {"title.png", "pause.png", "wait.png", "wait_atlas.png"}
+# This exact, already pinned release has one additional outer directory.
+# Do not infer allowed depth from a newly supplied pin or reference archive.
+TWO_WRAPPER_ORIGINAL_SHA256 = "ce1b10491809e2fcf4a27e8cbaf798e0427d3c8344b6e9caf78ff8eceb496dc6"
+ORIGINAL_PE = "2acc9a82f7b766919f6416f69665be12a43723286696c76fc9cb13be8b64337f"
+EXPECTED_CHECKPOINTS = ["title", "loading", "rain", "letter", "visible_first_pause"]
+REPORT_MAX = 4096
+REPORT_MAX_DEPTH = 8
+MAX_ZIP = 4 * 1024**3
+MAX_TOTAL = 8 * 1024**3
+MAX_REFS = 8 * 1024**2
+DOWNLOAD_BUDGET = 360
+
+
+class FetchExit(IntEnum):
+    TIMEOUT = 70
+    CONNECTION = 71
+    INTERRUPTED_BODY = 72
+    RETRIEVAL_UNCONFIRMED = 73
+    TLS_OR_PROXY = 74
+    LOCAL_IO = 75
+
+
+FETCH_CODE = f"""
+import os,sys,gdown
+from gdown.exceptions import FileURLRetrievalError
+from requests import exceptions as net
+
+file_id = os.environ.pop("PRIVATE_DRIVE_FILE_ID")
+try:
+    with os.fdopen(int(sys.argv[1]), "wb", closefd=False) as out:
+        try:
+            result = gdown.download(id=file_id, output=out, quiet=True, use_cookies=False)
+            if result is not out:
+                sys.exit(1)
+        except FileURLRetrievalError:
+            sys.exit({FetchExit.RETRIEVAL_UNCONFIRMED.value})
+        # These are subclasses of ConnectionError, but must never retry.
+        except (net.SSLError, net.ProxyError):
+            sys.exit({FetchExit.TLS_OR_PROXY.value})
+        except net.ChunkedEncodingError as error:
+            # gdown also reads a confirmation HTML page. Only treat a
+            # broken body as retryable once actual output bytes were written.
+            if error.response is None and out.tell() > 0:
+                sys.exit({FetchExit.INTERRUPTED_BODY.value})
+            sys.exit(1)
+        except net.Timeout as error:
+            sys.exit({FetchExit.TIMEOUT.value} if error.response is None else 1)
+        except net.ConnectionError as error:
+            sys.exit({FetchExit.CONNECTION.value} if error.response is None else 1)
+        except net.RequestException:
+            sys.exit(1)
+except OSError:
+    sys.exit({FetchExit.LOCAL_IO.value})
+"""
+
+
+class SourceStage(Enum):
+    LOCATOR_INVALID = "source_locator_invalid"
+    DOWNLOAD_UNAVAILABLE = "source_download_unavailable"
+    DOWNLOAD_TIMEOUT = "source_download_timeout"
+    DOWNLOAD_CONNECTION = "source_download_connection"
+    DOWNLOAD_INTERRUPTED_BODY = "source_download_interrupted_body"
+    DOWNLOAD_RETRIEVAL_UNCONFIRMED = "source_download_retrieval_unconfirmed"
+    DOWNLOAD_TLS_OR_PROXY = "source_download_tls_or_proxy"
+    DOWNLOAD_LOCAL_IO = "source_download_local_io"
+    ARCHIVE_UNREADABLE = "source_archive_unreadable"
+    ARCHIVE_LIMIT = "source_archive_limit"
+    PIN_MISMATCH = "source_pin_mismatch"
+    ARCHIVE_FORMAT = "source_archive_format"
+    ENTRY_UNSAFE = "source_entry_unsafe"
+    ENTRY_DUPLICATE = "source_entry_duplicate"
+    ROOT_MISSING = "source_root_missing"
+    ROOT_AMBIGUOUS = "source_root_ambiguous"
+    WRAPPER_DEPTH = "source_wrapper_depth"
+    REFERENCE_LAYOUT = "source_reference_layout"
+    EXTRACT_FAILED = "source_extract_failed"
+
+
+FETCH_FAILURES = {
+    FetchExit.TIMEOUT: SourceStage.DOWNLOAD_TIMEOUT,
+    FetchExit.CONNECTION: SourceStage.DOWNLOAD_CONNECTION,
+    FetchExit.INTERRUPTED_BODY: SourceStage.DOWNLOAD_INTERRUPTED_BODY,
+    FetchExit.RETRIEVAL_UNCONFIRMED: SourceStage.DOWNLOAD_RETRIEVAL_UNCONFIRMED,
+    FetchExit.TLS_OR_PROXY: SourceStage.DOWNLOAD_TLS_OR_PROXY,
+    FetchExit.LOCAL_IO: SourceStage.DOWNLOAD_LOCAL_IO,
+}
+FETCH_RETRYABLE = {FetchExit.TIMEOUT, FetchExit.CONNECTION, FetchExit.INTERRUPTED_BODY}
+
+
+class SourceFailure(ValueError):
+    def __init__(self, stage: SourceStage):
+        super().__init__(stage.value)
+        self.stage = stage
+
+
+def pins(path=FIXED_PINS):
+    data = json.loads(path.read_text(encoding="ascii"))
+    if not isinstance(data, dict):
+        raise ValueError("pin")
+    calibration = set(data) == {"original_zip_sha256", "reference_mode"}
+    if ((data.get("reference_mode") != "native-calibration" if calibration
+         else set(data) != {"original_zip_sha256", "references_zip_sha256"}) or any(
+        not isinstance(v, str) or not re.fullmatch("[0-9a-f]{64}", v)
+        or v == "0"*64 for k, v in data.items() if k != "reference_mode"
+    )):
+        raise ValueError("pin")
+    return data
+
+
+def env_for(base):
+    homes = {"HOME": base/"home", "TMPDIR": base/"tmp",
+             "XDG_CACHE_HOME": base/"cache", "XDG_CONFIG_HOME": base/"config",
+             "XDG_DATA_HOME": base/"data", "XDG_STATE_HOME": base/"state"}
+    for path in homes.values():
+        path.mkdir(exist_ok=True, mode=0o700)
+    return dict({k:str(v) for k,v in homes.items()}, PATH="/usr/bin:/bin",
+                LC_ALL="C.UTF-8", LIBGL_ALWAYS_SOFTWARE="1", WINEARCH="win32",
+                WINEDEBUG="-all", WINEDLLOVERRIDES="mscoree,mshtml=")
+
+
+def fetch(file_id, out, env, python):
+    if not re.fullmatch("[A-Za-z0-9_-]{20,100}", file_id):
+        raise SourceFailure(SourceStage.LOCATOR_INVALID)
+    deadline = time.monotonic() + DOWNLOAD_BUDGET
+    try:
+        # Parent creates the sole owned destination. gdown receives an open
+        # file (not a path), so it cannot create or resume a named .part.
+        with out.open("xb", buffering=0) as target:
+            fd = target.fileno()
+            for attempt in range(2):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise SourceFailure(SourceStage.DOWNLOAD_TIMEOUT)
+                try:
+                    p = subprocess.run([python, "-I", "-c", FETCH_CODE, str(fd)], cwd=out.parent,
+                                       timeout=remaining, env=dict(env, PRIVATE_DRIVE_FILE_ID=file_id),
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       stdin=subprocess.DEVNULL, check=False, pass_fds=(fd,))
+                except subprocess.TimeoutExpired as err:
+                    # A wall-clock kill is not a typed request failure.
+                    raise SourceFailure(SourceStage.DOWNLOAD_TIMEOUT) from err
+                except (OSError, subprocess.SubprocessError) as err:
+                    raise SourceFailure(SourceStage.DOWNLOAD_UNAVAILABLE) from err
+                if p.returncode == 0:
+                    return
+                if attempt == 0 and p.returncode in FETCH_RETRYABLE:
+                    target.seek(0)
+                    target.truncate()
+                    continue
+                raise SourceFailure(FETCH_FAILURES.get(p.returncode, SourceStage.DOWNLOAD_UNAVAILABLE))
+    except OSError as err:
+        raise SourceFailure(SourceStage.DOWNLOAD_LOCAL_IO) from err
+
+
+def member(info):
+    name = info.orig_filename
+    parts = name.removesuffix("/").split("/")
+    if (not name or "\\" in name or name != info.filename or len(name) > 500
+            or any(not p or p in {".", ".."} or ":" in p
+                   or any(ord(c) < 32 for c in p) for p in parts)
+            or info.flag_bits & 1):
+        raise SourceFailure(SourceStage.ENTRY_UNSAFE)
+    mode = stat.S_IFMT(info.external_attr >> 16)
+    if mode not in (0, stat.S_IFDIR if info.is_dir() else stat.S_IFREG):
+        raise SourceFailure(SourceStage.ENTRY_UNSAFE)
+    return PurePosixPath(*parts)
+
+
+def unpack(archive, destination, digest, references=False):
+    limit = MAX_REFS if references else MAX_ZIP
+    phase = SourceStage.ARCHIVE_UNREADABLE
+    try:
+        fd = os.open(archive, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as fp:
+            st = os.fstat(fp.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_nlink != 1:
+                raise SourceFailure(SourceStage.ARCHIVE_UNREADABLE)
+            if st.st_size > limit:
+                raise SourceFailure(SourceStage.ARCHIVE_LIMIT)
+            if hashlib.file_digest(fp, "sha256").hexdigest() != digest:
+                raise SourceFailure(SourceStage.PIN_MISMATCH)
+            phase = SourceStage.ARCHIVE_FORMAT
+            with zipfile.ZipFile(fp) as z:
+                rows = [(member(i), i) for i in z.infolist()]
+                if (len(rows) > (16 if references else 2000) or
+                        sum(i.file_size for _, i in rows) > (MAX_REFS if references else MAX_TOTAL)):
+                    raise SourceFailure(SourceStage.ARCHIVE_LIMIT)
+                if len({str(p).casefold() for p, _ in rows}) != len(rows):
+                    raise SourceFailure(SourceStage.ENTRY_DUPLICATE)
+                candidates = [p.parent for p, i in rows if not i.is_dir() and
+                              p.name == ("title.png" if references else "SR.exe")]
+                if not candidates:
+                    raise SourceFailure(SourceStage.ROOT_MISSING)
+                if len(candidates) > 1:
+                    raise SourceFailure(SourceStage.ROOT_AMBIGUOUS)
+                wrapper_limit = 2 if not references and digest == TWO_WRAPPER_ORIGINAL_SHA256 else 1
+                if len(candidates[0].parts) > wrapper_limit:
+                    raise SourceFailure(SourceStage.WRAPPER_DEPTH)
+                base = candidates[0]
+                wanted = {}
+                for p, i in rows:
+                    if i.is_dir():
+                        continue
+                    if not p.is_relative_to(base):
+                        if references:
+                            raise SourceFailure(SourceStage.REFERENCE_LAYOUT)
+                        continue
+                    p = p.relative_to(base)
+                    if references and (len(p.parts) != 1 or p.name not in REFS):
+                        raise SourceFailure(SourceStage.REFERENCE_LAYOUT)
+                    if not references and p.suffix.casefold() in {".exe", ".msi", ".bat", ".cmd", ".ps1", ".com", ".lnk"} and p != PurePosixPath("SR.exe"):
+                        continue  # never unpack installers or secondary executables
+                    wanted[p] = i
+                if references and set(map(str, wanted)) != REFS:
+                    raise SourceFailure(SourceStage.REFERENCE_LAYOUT)
+                phase = SourceStage.EXTRACT_FAILED
+                destination.mkdir(mode=0o700, exist_ok=False)
+                for p, i in wanted.items():
+                    out = destination.joinpath(*p.parts)
+                    out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    with z.open(i) as src, out.open("xb") as dst:
+                        shutil.copyfileobj(src, dst, 1024*1024)
+    except SourceFailure:
+        raise
+    except (OSError, ValueError, RuntimeError, EOFError, zipfile.BadZipFile,
+            zipfile.LargeZipFile, struct.error, zlib.error) as err:
+        raise SourceFailure(phase) from err
+
+
+def unique_report_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("ambiguous report object")
+        result[key] = value
+    return result
+
+
+def reject_report_constant(_):
+    raise ValueError("invalid report constant")
+
+
+def bounded_report_depth(value):
+    nodes = [(value, 0)]
+    while nodes:
+        value, depth = nodes.pop()
+        if depth > REPORT_MAX_DEPTH:
+            return False
+        if isinstance(value, dict):
+            nodes.extend((child, depth + 1) for child in value.values())
+        elif isinstance(value, list):
+            nodes.extend((child, depth + 1) for child in value)
+    return True
+
+
+OPENING_PHASES = {"CALIBRATION", "RESTORE_AFTER_CALIBRATION", "ORIGINAL_CAPTURE",
+                  "RESTORE_AFTER_ORIGINAL", "PORT_CAPTURE", "COMPARE"}
+CHILD_FAILURES = {"opening_child_timeout", "opening_child_signalled", "opening_child_exit",
+                  "opening_child_report_missing", "opening_child_report_invalid",
+                  "opening_stage_failed"}
+
+
+class ChildStop(Enum):
+    TIMEOUT = "opening_child_timeout"
+    SIGNALLED = "opening_child_signalled"
+
+
+class EmptyReport(ValueError):
+    pass
+
+
+def read_report(report):
+    raw = report.read(REPORT_MAX + 1)
+    if not raw:
+        raise EmptyReport()
+    if len(raw) > REPORT_MAX:
+        raise ValueError("report size")
+    row = json.loads(raw, object_pairs_hook=unique_report_object, parse_constant=reject_report_constant)
+    if not isinstance(row, dict) or not bounded_report_depth(row):
+        raise ValueError("report shape")
+    return row
+
+
+def classify_report(rc, row, *, allow_pair=True, input_details=None):
+    if rc not in (0, 1, 2) or (not allow_pair and rc != 2):
+        return ("NOT_RUN", "unverified")
+    try:
+        from opening_first_route import DIFFERENCES, KNOWN
+        from native_opening_calibration import TERMINALS
+        from native_input_trace import TERMINALS as INPUT_TERMINALS
+        from xserver_button import STATES as XBUTTON_STATES
+        from wine_virtual_desktop import TERMINALS as VIRTUAL_TERMINALS
+        status, cursor = row.get("status"), row.get("first")
+        visual = row.get("scope") == "sampled_opening_visual_checkpoints"
+        if (rc == 0 and visual and status == "OBSERVED_VISUAL_PASS" and
+                row.get("checkpoints") == EXPECTED_CHECKPOINTS and
+                row.get("vm_wait") == row.get("audio") == "NOT_RUN"):
+            return ("PASS", "first_visual_pause")
+        if (rc == 1 and visual and status == "OBSERVED_VISUAL_DIFFERENCE"
+                and cursor in DIFFERENCES and ("side" not in row or row["side"] == "port")):
+            return ("DIFF", cursor)
+        if rc == 2 and status in ("NOT_RUN", "ENVIRONMENT_BLOCKED") and cursor in KNOWN | TERMINALS | INPUT_TERMINALS | VIRTUAL_TERMINALS | {
+                "capture_or_evidence_environment", "missing_capture", "missing_wait_references",
+                "private_capture_not_enabled", "wrong_window_owner", "driver_startup",
+                "invalid_evidence"} | CHILD_FAILURES:
+            if (not allow_pair and input_details is not None and cursor in INPUT_TERMINALS
+                    and status == "NOT_RUN"):
+                if row.get("root_focus_fallback") is True:
+                    input_details["root_focus_fallback"] = True
+                xbutton = row.get("xbutton")
+                if isinstance(xbutton, str) and xbutton in XBUTTON_STATES:
+                    input_details["xbutton"] = xbutton
+            return ("NOT_RUN", cursor)
+    except (ImportError, UnicodeError, OSError, ValueError, TypeError, RecursionError):
+        pass
+    return ("NOT_RUN", "unverified")
+
+
+def published_status(rc, path=None, *, allow_pair=True, input_details=None, opening_details=None):
+    """Accept only our bounded visual report, never arbitrary child text."""
+    if rc not in (0, 1, 2) or path is None or (not allow_pair and rc != 2):
+        return ("NOT_RUN", "unverified")
+    try:
+        with path.open("rb") as report:
+            row = read_report(report)
+        result = classify_report(rc, row, allow_pair=allow_pair, input_details=input_details)
+        phase = row.get("opening_phase")
+        if (allow_pair and rc == 2 and opening_details is not None and result[1] != "unverified"
+                and isinstance(phase, str) and phase in OPENING_PHASES):
+            opening_details["phase"] = phase
+        return result
+    except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
+        return ("NOT_RUN", "unverified")
+
+
+class RoleStartupError(RuntimeError):
+    """Owned display, process or receiver did not start."""
+
+
+def startup_report(report):
+    report.seek(0)
+    report.truncate()
+    report.write(b'{"status":"NOT_RUN","first":"driver_startup"}')
+
+
+def role_window(obs, process):
+    deadline = time.monotonic() + 22
+    while time.monotonic() < deadline and obs.leader_running(process):
+        result = obs.command(["xdotool", "search", "--onlyvisible", "--pid", str(process.pid)])
+        ids = {x for x in result.stdout.split() if x.isascii() and x.isdecimal()}
+        matches = []
+        for xid in ids:
+            g = obs.command(["xdotool", "getwindowgeometry", "--shell", xid])
+            if g.returncode == 0 and {"X=0", "Y=0", "WIDTH=640", "HEIGHT=480"} <= set(g.stdout.splitlines()):
+                matches.append(xid)
+        if len(matches) > 1:
+            raise RuntimeError("ambiguous")
+        if matches:
+            xid = matches[0]
+            owner = obs.receiver(process, xid, require_focus=False)
+            obs.command(["xdotool", "windowfocus", "--sync", xid]).check_returncode()
+            if owner == process.pid == obs.receiver(process, xid):
+                return xid
+            raise RuntimeError("wrong role owner")
+        time.sleep(.1)
+    raise RuntimeError("no role window")
+
+
+def private_child(obs, argv, env, seconds, stdout=subprocess.DEVNULL):
+    child = subprocess.Popen(argv, env=env, start_new_session=True, stdin=subprocess.DEVNULL,
+                             stdout=stdout, stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline and obs.leader_running(child):
+            obs.STOP.checkpoint()
+            time.sleep(.10)
+        obs.STOP.checkpoint()
+        if obs.leader_running(child):
+            return ChildStop.TIMEOUT
+        result = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+        return result.si_status if result.si_code == os.CLD_EXITED else ChildStop.SIGNALLED
+    finally:
+        obs.terminate(child)
+
+
+@contextlib.contextmanager
+def native_null_sink(obs, sandbox):
+    """Match the existing original's DirectSound startup on headless hosts."""
+    folder = sandbox / "pulse"
+    folder.mkdir(mode=0o700)
+    sock = folder / "native"
+    os.environ.update(PULSE_RUNTIME_PATH=str(folder), PULSE_SERVER="unix:" + str(sock))
+    process = subprocess.Popen([
+        "pulseaudio", "-n", "--daemonize=no", "--exit-idle-time=-1",
+        "--disable-shm=true", "--log-target=stderr",
+        "--load=module-native-protocol-unix socket=" + str(sock) + " auth-anonymous=1",
+        "--load=module-null-sink sink_name=sr_probe rate=44100 channels=2",
+    ], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+       stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(30):
+            obs.STOP.checkpoint()
+            if sock.is_socket() or not obs.leader_running(process):
+                break
+            time.sleep(.2)
+        check = obs.command(["pactl", "list", "short", "sinks"])
+        if check.returncode != 0 or not any(
+                len(row.split()) >= 2 and row.split()[1] == "sr_probe"
+                for row in check.stdout.splitlines()):
+            raise RuntimeError("original null sink unavailable")
+        yield
+    finally:
+        obs.terminate(process)
+
+
+def check_game(game):
+    with (game/"SR.exe").open("rb") as source:
+        if hashlib.file_digest(source, "sha256").hexdigest() != ORIGINAL_PE:
+            raise ValueError("original executable")
+
+
+def restore_game(run, game, digest):
+    # Re-extract from the same approved pinned ZIP after the preceding owned
+    # role exits. Do not trust the prior instance's writable game directory.
+    shutil.rmtree(game)
+    unpack(run/"original_zip_sha256.zip", game, digest)
+    check_game(game)
+
+
+def inner(run, godot):
+    # Stdout/stderr of this process are discarded by its parent.
+    sys.path.insert(0, str(ROOT/"tools/hosted_synthetic"))
+    import observe as obs
+    obs.enable_subreaper()
+    game, pair = run/"game", run/"pair"
+    common = env_for(run)
+    common.update(LC_ALL="ja_JP.UTF-8", SR_PRIVATE_PAIR_ROOT=str(pair), SR_PRIVATE_OPENING_APPROVED="1")
+    diagnostic = os.environ.get("SR_OPENING_NATIVE_INPUT_DIAGNOSTIC")
+    if diagnostic in ("1", "virtual"):
+        check_game(game)
+        with (run/"report.json").open("xb") as report:
+            if diagnostic == "virtual":
+                return diagnose_input(obs, run, godot, game, common, report, virtual=True)
+            return diagnose_input(obs, run, godot, game, common, report)
+    try:
+        editor_ok = private_child(obs, [godot, "--path", str(ROOT), "--headless", "--audio-driver",
+                                        "Dummy", "--editor", "--quit"], common, 55) == 0
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        editor_ok = False
+    if not editor_ok:
+        with (run/"report.json").open("xb") as report:
+            startup_report(report)
+        return 2
+    check_game(game)
+    expected = pins()
+    calibration = expected.get("reference_mode") == "native-calibration"
+    virtual = os.environ.get("SR_OPENING_REAL_VIRTUAL") == "1"
+    if virtual and not calibration:
+        raise ValueError("virtual comparison requires native calibration")
+    with (run/"report.json").open("x+b") as report:
+        if calibration:
+            atlas = run/"native-wait.png"
+            env = dict(common, SR_OPENING_WAIT_PAK=str(game/"SR.pak"),
+                       SR_OPENING_WAIT_OUTPUT=str(atlas))
+            try:
+                result = private_child(obs, [godot, "--path", str(ROOT), "--headless",
+                                       "--audio-driver", "Dummy", "--script",
+                                       str(WAIT_EXTRACTOR)], env, 25)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                return opening_failure(report, "CALIBRATION", "opening_stage_failed")
+            if result != 0:
+                reason = result.value if isinstance(result, ChildStop) else "native_wait_invalid"
+                return opening_failure(report, "CALIBRATION", reason)
+        else:
+            atlas = None
+        return capture_roles(obs, run, godot, game, common, report,
+                             atlas=atlas, original_digest=expected["original_zip_sha256"],
+                             **({"virtual": True} if virtual else {}))
+
+
+@contextlib.contextmanager
+def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtual=False):
+    if witness is not None and (name, role) != ("input-diagnostic", "original"):
+        raise ValueError("wrong diagnostic role")
+    if virtual and (role != "original" or name not in ("calibration", "original", "input-diagnostic")):
+        raise ValueError("wrong virtual original role")
+    sandbox = run/name
+    sandbox.mkdir(mode=0o700)
+    os.environ.clear()
+    os.environ.update(common)
+    os.environ.update(env_for(sandbox))
+    os.environ["LC_ALL"] = "ja_JP.UTF-8"
+    started = False
+    try:
+        sound = native_null_sink(obs, sandbox) if role == "original" else contextlib.nullcontext()
+        with sound, obs.isolated_display(sandbox, 16 if role == "original" else 24):
+            if virtual:
+                import wine_virtual_desktop as vd
+                try:
+                    vd.configure(sandbox, obs)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    raise RoleStartupError(vd.UNAVAILABLE) from None
+            argv = (["/usr/bin/wine", str(game/"SR.exe")] if role == "original" else
+                    [godot, "--path", str(ROOT), "--display-driver", "x11", "--audio-driver",
+                     "Dummy", "--rendering-method", "gl_compatibility", "--position", "0,0",
+                     "--resolution", "640x480", "res://scenes/main.tscn", "--",
+                     f"--game-dir={game}"])
+            env = (dict(os.environ, WINEDEBUG="-all,+x11drv,+cursor,+message")
+                   if witness is not None else None)
+            process = subprocess.Popen(argv, cwd=game if role == "original" else ROOT,
+                                       start_new_session=True, stdin=subprocess.DEVNULL,
+                                       env=env, stderr=subprocess.PIPE if witness is not None else None)
+            try:
+                with witness.reading(process.stderr) if witness is not None else contextlib.nullcontext():
+                    try:
+                        xid = role_window(obs, process)
+                    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                        if virtual:
+                            raise RoleStartupError(vd.NO_CHILD) from None
+                        raise
+                    started = True
+                    yield process, xid
+            finally:
+                obs.terminate(process)
+    except RoleStartupError:
+        raise
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as err:
+        if started:
+            raise
+        raise RoleStartupError("driver_startup") from err
+
+
+def diagnose_input(obs, run, godot, game, common, report, *, virtual=False):
+    import native_opening_calibration as cal
+    from native_input_trace import LiveInputWitness, UNAVAILABLE, owned_root_xid
+    from opening_first_route import OwnedOpeningWindow
+    from xserver_button import XButtonWitness
+    import wine_virtual_desktop as vd
+
+    witness = LiveInputWitness()
+    xbutton = None
+    checkpoint = obs.STOP.checkpoint
+    try:
+        options = {"virtual": True} if virtual else {}
+        with owned_role(obs, run, "input-diagnostic", "original", godot, game, common,
+                        witness=witness, **options) as (process, xid):
+            window = OwnedOpeningWindow(os.environ["DISPLAY"], int(xid), 16, "original", process.pid,
+                                        **({"exact_focus": True} if virtual else {}))
+            window.check()
+            root = owned_root_xid(window.env)
+            parent = vd.verify_parent(int(xid), root, window.env) if virtual else None
+            window.command("mousemove", "639", "479")
+            with cal.owned_wait(process.pid, game/"SR.exe") as vm_wait:
+                if vm_wait is None:
+                    raise cal.CalibrationError("native_vm_reader_unavailable")
+                cal.observe_title(window, checkpoint)
+                if virtual and vd.verify_parent(int(xid), root, window.env) != parent:
+                    raise vd.UnverifiedDesktop(vd.NO_CHILD)
+                with XButtonWitness(window.env, root, int(xid), cal.opening_pair.START,
+                                    **({"parent": parent} if virtual else {})) as xbutton:
+                    cal.start_verified(window, checkpoint, witness=witness,
+                                       root_xid=root, xbutton=xbutton)
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    checkpoint()
+                    window.check()
+                    time.sleep(.10)
+                if virtual and vd.verify_parent(int(xid), root, window.env) != parent:
+                    raise vd.UnverifiedDesktop(vd.NO_CHILD)
+                result = witness.result()
+    except RoleStartupError as err:
+        if not virtual:
+            startup_report(report)
+            return 2
+        result = str(err) if str(err) in vd.TERMINALS else vd.NO_CHILD
+    except vd.UnverifiedDesktop:
+        result = vd.NO_CHILD
+    except cal.CalibrationError as err:
+        result = str(err)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        result = vd.NO_CHILD if virtual else UNAVAILABLE
+    row = {"status": "NOT_RUN", "first": result}
+    if witness.root_focus_fallback:
+        row["root_focus_fallback"] = True
+    if xbutton is not None:
+        row["xbutton"] = xbutton.result()
+    report.write(json.dumps(row).encode("ascii"))
+    return 2
+
+
+def reset_report(report):
+    report.seek(0)
+    report.truncate()
+    report.flush()
+
+
+def opening_failure(report, phase, reason):
+    if phase not in OPENING_PHASES:
+        raise ValueError("unknown opening phase")
+    reset_report(report)
+    report.write(json.dumps({"status": "NOT_RUN", "first": reason,
+                             "opening_phase": phase}).encode("ascii"))
+    return 2
+
+
+def role_receipt(report, rc, phase, *, capture_side=None):
+    # Read only the trusted driver child's bounded output. Envelope phase
+    # is derived here, never copied from the child's row.
+    def fail(reason):
+        return opening_failure(report, phase, reason)
+
+    if isinstance(rc, ChildStop):
+        return fail(rc.value)
+    if rc not in ((0, 2) if capture_side is not None else (0, 1, 2)):
+        return fail("opening_child_exit")
+    try:
+        report.seek(0)
+        row = read_report(report)
+    except EmptyReport:
+        return fail("opening_child_report_missing")
+    except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
+        return fail("opening_child_report_invalid")
+    if capture_side is not None and rc == 0:
+        if row == {"status": "RECORDED_PRIVATE_VISUAL", "side": capture_side}:
+            return 0
+        return fail("opening_child_report_invalid")
+    status, reason = classify_report(rc, row, allow_pair=capture_side is None)
+    if reason == "unverified":
+        return fail("opening_child_report_invalid")
+    if status == "NOT_RUN":
+        # Do not forward arbitrary text, untrusted phase, or unread bytes.
+        return fail(reason)
+    return rc
+
+
+def capture_roles(obs, run, godot, game, common, report, *,
+                  atlas=None, original_digest=None, virtual=False):
+    import wine_virtual_desktop as vd
+    if virtual and atlas is None:
+        raise ValueError("virtual comparison needs native calibration")
+    virtual_options = {"virtual": True} if virtual else {}
+
+    if atlas is not None:
+        import native_opening_calibration as cal
+        from opening_first_route import OwnedOpeningWindow, VirtualOpeningWindow
+        factory = VirtualOpeningWindow if virtual else OwnedOpeningWindow
+        try:
+            with owned_role(obs, run, "calibration", "original", godot, game, common,
+                            **virtual_options) as (process, xid):
+                window = factory(os.environ["DISPLAY"], int(xid), 16, "original", process.pid)
+                cal.calibrate(window, process, game/"SR.exe", atlas, run/"pair"/"refs",
+                              obs.STOP.checkpoint)
+        except RoleStartupError as err:
+            reason = str(err) if virtual and str(err) in vd.TERMINALS else "driver_startup"
+            return opening_failure(report, "CALIBRATION", reason)
+        except cal.CalibrationError as err:
+            code = str(err)
+            if virtual and code == "native_start_hover_unverified":
+                code = "native_calibration_start_hover_unverified"
+            elif code not in cal.TERMINALS:
+                code = "opening_stage_failed"
+            return opening_failure(report, "CALIBRATION", code)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            return opening_failure(report, "CALIBRATION", vd.NO_CHILD if virtual else "opening_stage_failed")
+        # There is no measurement manifest from the calibration instance.
+        # Starts below have distinct profiles and fresh pristine resources.
+        try:
+            restore_game(run, game, original_digest)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            return opening_failure(report, "RESTORE_AFTER_CALIBRATION", "opening_stage_failed")
+
+    for role in ("original", "port"):
+        phase = "ORIGINAL_CAPTURE" if role == "original" else "PORT_CAPTURE"
+        virtual_original = virtual and role == "original"
+        launched_driver = False
+        try:
+            with owned_role(obs, run, role, role, godot, game, common,
+                            **(virtual_options if virtual_original else {})) as (process, xid):
+                env = dict(os.environ, SR_OPENING_WINDOW=xid, SR_OPENING_OWNER_PID=str(process.pid))
+                if virtual:
+                    env["SR_OPENING_VIRTUAL_PAIR"] = "1"
+                if virtual_original:
+                    window = VirtualOpeningWindow(env["DISPLAY"], int(xid), 16, role, process.pid)
+                    with cal.owned_wait(process.pid, game/"SR.exe") as vm_wait:
+                        if vm_wait is None:
+                            return opening_failure(report, phase, "native_vm_reader_unavailable")
+                    root_xid, parent_xid = window.desktop_binding
+                    env.update(SR_OPENING_VIRTUAL_ROOT=str(root_xid),
+                               SR_OPENING_VIRTUAL_PARENT=str(parent_xid))
+                if role == "port":
+                    env["SR_OPENING_PORT_PROJECT"] = str(ROOT)
+                reset_report(report)
+                launched_driver = True
+                result = private_child(obs, [sys.executable, "-B", str(DRIVER), "capture", role],
+                                       env, 70, stdout=report)
+                receipt = role_receipt(report, result, phase, capture_side=role)
+                if receipt != 0:
+                    return receipt
+        except RoleStartupError as err:
+            reason = str(err) if virtual_original and str(err) in vd.TERMINALS else "driver_startup"
+            return opening_failure(report, phase, reason)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as err:
+            reason = "opening_stage_failed"
+            if virtual_original and not launched_driver:
+                reason = str(err) if isinstance(err, cal.CalibrationError) and str(err) in cal.TERMINALS else vd.NO_CHILD
+            return opening_failure(report, phase, reason)
+        if role == "original" and atlas is not None:
+            try:
+                restore_game(run, game, original_digest)
+                (run/"original_zip_sha256.zip").unlink()
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                return opening_failure(report, "RESTORE_AFTER_ORIGINAL", "opening_stage_failed")
+    reset_report(report)
+    compare_env = dict(common, SR_OPENING_VIRTUAL_PAIR="1") if virtual else common
+    try:
+        result = private_child(obs, [sys.executable, "-B", str(DRIVER), "compare"], compare_env, 35,
+                               stdout=report)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return opening_failure(report, "COMPARE", "opening_stage_failed")
+    return role_receipt(report, result, "COMPARE")
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "_worker":
+        return inner(Path(sys.argv[2]), sys.argv[3])
+    cursor = "preflight"
+    status, stage = "NOT_RUN", "unverified"
+    input_details, opening_details = {}, {}
+    try:
+        mode = sys.argv[1]
+        if mode == "rehearse":
+            import opening_first_route
+            import sr_accept
+            print("PREFLIGHT=PASS ORIGINAL_PAIR=NOT_RUN")
+            return 0
+        if (mode not in ("real", "real-virtual-desktop", "input-diagnostic",
+                         "input-virtual-desktop", "check-source")
+                or not DRIVER.is_file() or not FIXED_PINS.is_file()):
+            raise ValueError("not configured")
+        expected = pins()
+        a = os.environ.pop("SR_OPENING_DRIVE_FILE_ID", "")
+        b = os.environ.pop("SR_OPENING_REFS_DRIVE_FILE_ID", "")
+        calibration = expected.get("reference_mode") == "native-calibration"
+        diagnostic = mode in ("input-diagnostic", "input-virtual-desktop")
+        virtual = mode == "real-virtual-desktop"
+        if (diagnostic or virtual) and not calibration:
+            raise ValueError("mode requires native calibration")
+        cursor = "source_missing"
+        if not a or (not calibration and not b):
+            raise ValueError("missing private source")
+        if mode == "check-source":
+            print("SOURCE_GATE=PASS ORIGINAL_PAIR=NOT_RUN")
+            return 0
+        cursor = "runtime_preflight"
+        os.umask(0o077)
+        temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+        if not temp.is_dir() or temp.is_relative_to(ROOT):
+            raise ValueError("private directory")
+        godot = Path(os.environ["GODOT_BIN"]).resolve(strict=True)
+        python = temp/"urgal-gdown"/"bin"/"python"
+        # Keep the venv interpreter's original path so its package resolution
+        # still uses that venv. Check both local executables before any fetch.
+        if any(not p.is_file() or not os.access(p, os.X_OK) for p in (godot, python)):
+            raise ValueError("runner executables")
+        with tempfile.TemporaryDirectory(prefix="urgal-opening-", dir=temp) as d:
+            run = Path(d)
+            env = env_for(run)
+            if diagnostic:
+                env["SR_OPENING_NATIVE_INPUT_DIAGNOSTIC"] = ("virtual" if mode == "input-virtual-desktop" else "1")
+            if virtual:
+                env["SR_OPENING_REAL_VIRTUAL"] = "1"
+            cursor = "source"
+            bundles = [(a, "original_zip_sha256", run/"game")]
+            (run/"pair").mkdir(mode=0o700)
+            if not calibration:
+                bundles.append((b, "references_zip_sha256", run/"pair"/"refs"))
+            for file_id, key, dest in bundles:
+                bundle = run/(key+".zip")
+                fetch(file_id, bundle, env, str(python))
+                dest.parent.mkdir(mode=0o700, exist_ok=True)
+                unpack(bundle, dest, expected[key], references=key.startswith("references"))
+                if not calibration:
+                    bundle.unlink()
+            cursor = "opening"
+            # GNU timeout sends a bounded TERM to the worker, which uses the
+            # same deferred cleanup and owned fixture rules as #107.
+            child = subprocess.run(["/usr/bin/timeout", "--foreground", "--kill-after=35s",
+                                    "420s" if calibration else "240s",
+                                    sys.executable, "-B", __file__, "_worker", d, str(godot)],
+                                   cwd=ROOT, env=env, check=False, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            status, stage = published_status(child.returncode, run/"report.json",
+                                             allow_pair=not diagnostic, input_details=input_details,
+                                             opening_details=opening_details)
+            if stage == "unverified":
+                if child.returncode == 124:
+                    stage = "opening_worker_timeout"
+                elif child.returncode not in (0, 1, 2):
+                    stage = "opening_worker_exit"
+                else:
+                    stage = "opening_worker_report_unverified"
+    except SourceFailure as err:
+        status, stage = "NOT_RUN", err.stage.value
+    except Exception:
+        status, stage = "NOT_RUN", "opening_worker_exception" if cursor == "opening" else "unverified"
+    focus = " NATIVE_START_XFOCUS=ROOT_FALLBACK" if input_details.get("root_focus_fallback") else ""
+    xbutton = f" NATIVE_START_XBUTTON={input_details['xbutton']}" if "xbutton" in input_details else ""
+    opening_phase = f" OPENING_STAGE={opening_details['phase']}" if "phase" in opening_details else ""
+    print(f"ORIGINAL_PAIR={status} CURSOR={cursor if stage == 'unverified' else stage}{focus}{xbutton}{opening_phase}")
+    return {"PASS": 0, "DIFF": 1}.get(status, 2)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "_worker":
+        sys.path.insert(0, str(ROOT/"tools/hosted_synthetic"))
+        import observe
+        signal.signal(signal.SIGTERM, observe.interrupted)
+    raise SystemExit(main())

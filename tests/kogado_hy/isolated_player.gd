@@ -28,6 +28,15 @@ static func advance_title_entry(player: KogadoHyMainPlayer) -> bool:
 	return player.app_state == player.AppState.AVG
 
 
+## Wait for the bounded two-phase title return in tests that need the next page.
+static func finish_title_return(player: KogadoHyMainPlayer) -> bool:
+	if player.app_state == player.AppState.TITLE_RETURN:
+		player._process(32.0 / 30.0)
+		player._process(0.0)
+		player._process(32.0 / 30.0)
+	return player.app_state == player.AppState.TITLE
+
+
 ## Advance only the measured scr0001 intro. Check both sides of each timer;
 ## no VM field is mutated and a direct jump to the letter must fail.
 static func advance_a01_intro(player: KogadoHyMainPlayer) -> bool:

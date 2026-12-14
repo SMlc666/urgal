@@ -32,6 +32,9 @@ bash native/build_linux.sh
 for test in \
     tests/test_core_contracts.gd \
     tests/test_multi_engine_registry.gd \
+    tests/test_virtual_reader.gd \
+    tests/test_mobile_launcher.gd \
+    tests/test_mobile_fonts.gd \
     tests/test_gdext_hy_codec.gd \
     tests/kogado_hy/test_hy_generic_architecture.gd \
     tests/kogado_hy/test_hy_component_tree.gd \
@@ -39,19 +42,31 @@ for test in \
     tests/kogado_hy/test_hy_backlog_pointer.gd \
     tests/test_hy_dfm_musicu.gd \
     tests/kogado_hy/test_hy_audio_routes.gd \
+    tests/kogado_hy/test_hy_audio_mixer.gd \
+    tests/kogado_hy/test_hy_ui_sounds.gd \
     tests/kogado_hy/test_hy_rain_audio.gd \
     tests/kogado_hy/test_hy_source_placement.gd \
     tests/kogado_hy/test_hy_text_position.gd \
     tests/kogado_hy/test_hy_novel_cells.gd \
     tests/kogado_hy/test_hy_mes_tiles.gd \
+    tests/kogado_hy/test_hy_meswin_x_crop.gd \
     tests/kogado_hy/test_hy_message_visibility.gd \
     tests/kogado_hy/test_hy_menu_policy.gd \
+    tests/kogado_hy/test_hy_escape_phases.gd \
+    tests/kogado_hy/test_hy_title_return.gd \
     tests/kogado_hy/test_hy_music_rows.gd \
     tests/kogado_hy/test_hy_judgment_interval.gd \
     tests/kogado_hy/test_hy_rhythm_playback.gd \
+    tests/kogado_hy/test_hy_keysound_polyphony.gd \
+    tests/kogado_hy/test_hy_musicu_visual_gaps.gd \
+    tests/kogado_hy/test_hy_freeplay_swirl.gd \
     tests/kogado_hy/test_hy_rhythm_result.gd \
     tests/kogado_hy/test_hy_vm_scheduler.gd \
     tests/kogado_hy/test_hy_reveal_wait.gd \
+    tests/kogado_hy/test_hy_reveal_dirty.gd \
+    tests/kogado_hy/test_hy_ctrl_hold_skip.gd \
+    tests/kogado_hy/test_hy_authored_read.gd \
+    tests/kogado_hy/test_hy_native_text_speed.gd \
     tests/kogado_hy/test_hy_config_auto_delay.gd \
     tests/kogado_hy/test_hy_opening_fallback.gd \
     tests/kogado_hy/test_hy_config_drag.gd \
@@ -62,6 +77,13 @@ for test in \
     tests/kogado_hy/test_hy_album_unlocks.gd \
     tests/kogado_hy/test_hy_dispatch_override.gd \
     tests/kogado_hy/test_hy_stage_layers.gd \
+    tests/kogado_hy/test_hy_outgoing_weather.gd \
+    tests/kogado_hy/test_hy_actor_motion.gd \
+    tests/kogado_hy/test_hy_motion_matrix.gd \
+    tests/kogado_hy/test_hy_actor_geometry.gd \
+    tests/kogado_hy/test_hy_stage_selectors.gd \
+    tests/kogado_hy/test_hy_stage_water.gd \
+    tests/kogado_hy/test_hy_stage_halo.gd \
     tests/kogado_hy/test_hy_weekday.gd \
     tests/kogado_hy/test_hy_place_label.gd \
     tests/test_entis_hosted_player.gd \
@@ -87,12 +109,20 @@ for test in \
     tests/kogado_hy/test_slice_g_mpeg1_srop.gd; do
     printf '\n--- Running %s ---\n' "$test"
     log="$run/${test##*/}.log"
+    script_args=()
+    if [[ "$test" == tests/kogado_hy/test_hy_musicu_visual_gaps.gd ]]; then
+        script_args=(-- --require-native-visuals)
+    fi
     if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
-        --script "res://$test" > "$log" 2>&1; then
+        --script "res://$test" "${script_args[@]}" > "$log" 2>&1; then
         cat "$log"
         exit 1
     fi
     cat "$log"
+    if [[ "$test" == tests/test_mobile_launcher.gd ]] && ! grep -q '^PASS mobile launcher:' "$log"; then
+        echo 'Mobile launch test exited before final teardown.' >&2
+        exit 1
+    fi
     # A hosted player must not quit the entire tree with exit code 0.
     if [[ "$test" == tests/test_entis_hosted_player.gd ]] && ! grep -q '^PASS entis_hosted_player:' "$log"; then
         echo 'Entis test exited before final teardown.' >&2
@@ -100,6 +130,22 @@ for test in \
     fi
     if [[ "$test" == tests/test_hy_portable_save.gd ]] && ! grep -q '^PASS hy_portable_save:' "$log"; then
         echo 'Hy portable save test exited before completing.' >&2
+        exit 1
+    fi
+    if [[ "$test" == tests/kogado_hy/test_hy_musicu_visual_gaps.gd ]]; then
+        if ! grep -Fxq 'Hy Musicu visual probes: failure count=0' "$log" ||
+                [[ $(grep -c '^Musicu measured PASS: ' "$log") != 3 ]]; then
+            echo 'Musicu visual probes did not complete all three strict checks.' >&2
+            exit 1
+        fi
+    fi
+    if [[ "$test" == tests/kogado_hy/test_hy_escape_phases.gd ]] && ! grep -q '^A15 Escape phases: trials=3 failures=0$' "$log"; then
+        echo 'Hy Escape timing witness exited before all controls.' >&2
+        exit 1
+    fi
+    if [[ "$test" == tests/kogado_hy/test_hy_keysound_polyphony.gd ]] &&
+            ! grep -Fxq 'Hy keysound polyphony: observations=9 failures=0' "$log"; then
+        echo 'Hy keysound polyphony did not complete all software PCM observations.' >&2
         exit 1
     fi
     # Godot may log a script failure without returning a nonzero process code.

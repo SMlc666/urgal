@@ -186,14 +186,15 @@ class Window:
                    self.command("getwindowgeometry", "--shell", str(self.xid)).splitlines())
         require([pos[k] for k in ("X", "Y", "WIDTH", "HEIGHT")] == ["0", "0", "640", "480"],
                 "window_moved")
+        return focus == "1"  # Already verified original fullscreen fallback.
 
-    def click(self, point):
+    def click(self, point, *, hold=.07):
         self.check()
         self.command("mousemove", *map(str, point))
         self.check()
         try:
             self.command("mousedown", "1")
-            time.sleep(.07)
+            time.sleep(hold)
         finally:
             self.command("mouseup", "1")
 

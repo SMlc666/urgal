@@ -49,8 +49,8 @@ func _run() -> void:
 				_fail("First rhythm checkpoint not reached through the authored opening")
 				return
 			var code := String(e.profile.decode_rhythm_trigger(vm.pending_song_id).get("song_code", ""))
-			if code != "SR17" or not e.load_song(code):
-				_fail("Could not load the authored first song")
+			if code != "SR17" or vm.pending_song_id != 217 or not _check_room(e, dir, code):
+				_fail("Could not load the authored Event2 SR17 chart and above-staff background")
 				return
 			var result := e.musicu.simulate_perfect_autoplay()
 			var gauge := int(result.get("gauge", -1))
@@ -90,3 +90,31 @@ func _run() -> void:
 				_fail("Opening halted or changed before the first rhythm fixture")
 				return
 	_fail("Opening exceeded the bounded trace")
+
+func _check_room(e: UrgalKogadoHyEngine, dir: String, code: String) -> bool:
+	var mode := int(e.profile.decode_rhythm_trigger(e.vm.pending_song_id).mode)
+	var chosen := e.song_archive_path(code, mode)
+	var room_prov := HyPackVFSProvider.new()
+	var free_prov := HyPackVFSProvider.new()
+	if not e.load_song_archive(chosen) or not room_prov.open(dir.path_join("Song/SR17/Event2.pak"), e.codec) \
+			or not free_prov.open(dir.path_join("Song/SR17/Song.pak"), e.codec):
+		return false
+	var fb := UrgalFramebuffer.new()
+	var sr := HySurfaceRenderer.new()
+	sr.configure(e.vfs, fb)
+	var renderer := HyMusicuRenderer.new()
+	renderer.configure(sr)
+	var ok := renderer.set_musicu_form(e.get_dfm_form("TMusicUnit")) and renderer.load_song_visuals(chosen, e.codec)
+	var room := UrgalSurface.from_bytes(room_prov.read_entry("songbg.jpg"))
+	var free := UrgalSurface.from_bytes(free_prov.read_entry("songbg.jpg"))
+	var frame := renderer.capture_musicu_frame(e.musicu)
+	if ok and frame != null and room != null and free != null:
+		var roi := Rect2i(100, 75, 440, 200)
+		var expected := room.image.get_region(roi).get_data()
+		ok = frame.get_region(roi).get_data() == expected and free.image.get_region(roi).get_data() != expected \
+			and free.image.get_pixel(220, 87) == Color.WHITE and room.image.get_pixel(220, 87) != Color.WHITE \
+			and room_prov.read_entry("song.txt") == free_prov.read_entry("song.txt")
+	else:
+		ok = false
+	fb.free()
+	return ok

@@ -76,8 +76,12 @@ func _run() -> void:
 
 
 class LoadArt extends RefCounted:
+	const SELECTED := Color8(208, 28, 57)
+	const LOAD_READY := Color8(24, 141, 57)
+	const LOAD_DISABLED := Color8(142, 151, 173)
+
 	func has_entry(path: String) -> bool:
-		return path in ["TitleBack", "TitleLoad", "SaveLoadScreen", "Cursor"]
+		return path in ["TitleBack", "TitleLoad", "SaveLoadScreen", "SaveSelect", "SaveLoadBtn", "Cursor"]
 
 	func read_entry(path: String) -> PackedByteArray:
 		var img: Image
@@ -93,6 +97,11 @@ class LoadArt extends RefCounted:
 			"SaveLoadScreen":
 				img = UrgalSurface.new(640, 480, Color8(161, 173, 211, 128)).image
 				img.fill_rect(Rect2i(118, 62, 400, 300), Color.WHITE)
+			"SaveSelect":
+				img = UrgalSurface.new(282, 20, SELECTED).image
+			"SaveLoadBtn":
+				img = UrgalSurface.new(60, 56, LOAD_READY).image
+				img.fill_rect(Rect2i(0, 42, 60, 14), LOAD_DISABLED)
 			_:
 				return PackedByteArray()
 		return img.save_png_to_buffer()
@@ -142,9 +151,13 @@ func _load_modal(game_dir: String) -> void:
 	fixture.free()
 	source.script_bytes.encode_u32(8, 9998)
 	p.vfs.mount_provider("Script", source, 100)
-	var seeded := HySaveFormat.build_slot(p.engine.codec, 11, 27, 18, 0, 0, 9998, 32, {},
+	# The next PC after the first click wait needs no companion-stack data.
+	const SAVE_PC := 16
+	var seeded := HySaveFormat.build_slot(p.engine.codec, 11, 27, 18, 0, 0, 9998, SAVE_PC, {},
 		{"script_checksum": source.script_bytes.decode_u32(12)})
-	_check(p.saves.write_bytes_atomic("SR00.sav", seeded) == OK, "Seed isolated occupied first slot")
+	_check(p.saves.write_bytes_atomic("SR00.sav", seeded) == OK
+		and p.saves.write_bytes_atomic("SR02.sav", seeded) == OK,
+		"Seed isolated occupied first and third slots, leaving the second empty")
 	var title: Image = p.framebuffer.surface.image.duplicate()
 	var screen := p.surface_renderer.load_surface("SR/SaveLoadScreen")
 	if screen == null:
@@ -169,6 +182,8 @@ func _load_modal(game_dir: String) -> void:
 	var edge := Rect2i(0, 0, 100, 480)
 	var first := img.get_region(edge).get_data()
 	var tree := p.system_ui_renderer.save_layout.tree
+	if game_dir.is_empty():
+		_blank_load_row(p, img)
 	for attempt in 2:
 		_check(p.save_slots_meta[0].get("loadable", false) and p.save_selected_slot == -1
 			and not tree.visible("MenuLight") and tree.node("LoadButton").state.get("draw_disabled", false),
@@ -178,6 +193,10 @@ func _load_modal(game_dir: String) -> void:
 		_pointer(first_row, MOUSE_BUTTON_LEFT, false)
 		_check(p.save_selected_slot == 0 and tree.visible("MenuLight")
 			and not tree.node("LoadButton").state.get("draw_disabled", true), "Selecting slot enables Load")
+		if game_dir.is_empty():
+			_check(_solid_roi(img, _row_marker_roi(tree.rect("SaveData1")), LoadArt.SELECTED)
+				and _solid_roi(img, _load_button_roi(tree.rect("LoadButton")), LoadArt.LOAD_READY),
+				"Selecting the occupied row paints its marker and the enabled Load button")
 		if attempt == 0:
 			var dismiss := tree.rect("CloseButton").get_center()
 			_pointer(dismiss, MOUSE_BUTTON_LEFT, true)
@@ -190,15 +209,19 @@ func _load_modal(game_dir: String) -> void:
 	var row := tree.rect("SaveData2").get_center()
 	_pointer(row, MOUSE_BUTTON_WHEEL_DOWN, true)
 	_check(p.save_scroll_top == 1 and img.get_region(edge).get_data() == first, "Scroll must not accumulate dimming")
-	p.save_slots_meta[2] = {"exists": true, "loadable": true}
 	_pointer(row, MOUSE_BUTTON_LEFT, true)
 	_pointer(row, MOUSE_BUTTON_LEFT, false)
 	_check(p.save_selected_slot == 2 and img.get_region(edge).get_data() == first, "Row selection preserves title")
+	if game_dir.is_empty():
+		_pointer(row, MOUSE_BUTTON_WHEEL_UP, true)
+		_check(p.save_scroll_top == 0, "Return to the first slot by scrolling back")
 	var close := tree.rect("CloseButton").get_center()
 	_pointer(close, MOUSE_BUTTON_LEFT, true)
 	_pointer(close, MOUSE_BUTTON_LEFT, false)
 	_check(p.app_state == p.AppState.TITLE and img.get_pixel(8, 8) == title.get_pixel(8, 8),
 		"Close restores the undimmed title")
+	if game_dir.is_empty():
+		_cold_synthetic_load(p, load_pos, SAVE_PC, seeded)
 	# Optional unmodified native SR10 click supplied privately. Only copies enter
 	# this player's disposable sandbox. The kind-4 variant below is synthetic.
 	var sample := OS.get_environment("URGAL_SR_CLICK_SLOT")
@@ -214,6 +237,65 @@ func _load_modal(game_dir: String) -> void:
 func _click(pos: Vector2i) -> void:
 	_pointer(pos, MOUSE_BUTTON_LEFT, true)
 	_pointer(pos, MOUSE_BUTTON_LEFT, false)
+
+
+# Probe small opaque regions clear of the test pointer and fallback row text.
+func _row_marker_roi(row: Rect2i) -> Rect2i:
+	return Rect2i(row.position + Vector2i(1, 5), Vector2i(2, 3))
+
+
+func _load_button_roi(button: Rect2i) -> Rect2i:
+	return Rect2i(button.position + Vector2i(1, 1), Vector2i(3, 3))
+
+
+func _solid_roi(img: Image, roi: Rect2i, color: Color) -> bool:
+	for y in range(roi.position.y, roi.end.y):
+		for x in range(roi.position.x, roi.end.x):
+			if img.get_pixel(x, y) != color:
+				return false
+	return true
+
+
+func _blank_load_row(p: KogadoHyMainPlayer, img: Image) -> void:
+	var tree := p.system_ui_renderer.save_layout.tree
+	var blank := tree.rect("SaveData2")
+	var row_roi := _row_marker_roi(blank)
+	var button_roi := _load_button_roi(tree.rect("LoadButton"))
+	var vm := p.engine.vm
+	_check(not p.save_slots_meta[1].get("exists", false) and not p.saves.has_file("SR01.sav"),
+		"Blank Load witness uses a genuinely empty second slot")
+	_check(_solid_roi(img, row_roi, Color.WHITE) and _solid_roi(img, button_roi, LoadArt.LOAD_DISABLED),
+		"Blank Load fixture starts with the unmarked row and the disabled button atlas")
+	for down in [true, false]:
+		_pointer(blank.get_center(), MOUSE_BUTTON_LEFT, down)
+		_check(_solid_roi(img, row_roi, Color.WHITE) and _solid_roi(img, button_roi, LoadArt.LOAD_DISABLED),
+			"Blank row must not paint a selection or enabled Load at %s" % ("press" if down else "release"))
+		_check(p.save_selected_slot == -1 and not tree.visible("MenuLight")
+			and tree.node("LoadButton").state.draw_disabled, "Blank Load row must not arm a target")
+	_click(tree.rect("LoadButton").get_center())
+	_check(p.app_state == p.AppState.LOAD_MENU and p.engine.vm == vm and p.save_selected_slot == -1,
+		"Disabled Load cannot swap the player VM after a blank row click")
+
+
+func _cold_synthetic_load(p: KogadoHyMainPlayer, load_pos: Vector2i, save_pc: int, seeded: PackedByteArray) -> void:
+	# Before the title Load commit this player has never started the fixture script.
+	var vm := p.engine.vm
+	_check(vm == null or vm.script_id != 9998, "The title reader has never run the generated script")
+	_click(load_pos)
+	var tree := p.system_ui_renderer.save_layout.tree
+	_check(p.app_state == p.AppState.LOAD_MENU and p.save_scroll_top == 0 and p.save_selected_slot == -1,
+		"Cold title Load reopens at the first slot without arming it")
+	_click(tree.rect("SaveData1").get_center())
+	var button := tree.rect("LoadButton").get_center()
+	_pointer(button, MOUSE_BUTTON_LEFT, true)
+	_check(p.app_state == p.AppState.LOAD_MENU and p.engine.vm == vm, "Load press does not commit")
+	_pointer(button, MOUSE_BUTTON_LEFT, false)
+	var loaded := p.engine.vm
+	_check(p.app_state == p.AppState.AVG and loaded != null and loaded != vm
+		and loaded.script_id == 9998 and loaded.pc == save_pc
+		and loaded.waiting_click and not loaded.waiting_choice and loaded.executed_insns == 0
+		and p.saves.read_bytes("SR00.sav") == seeded,
+		"Load release cold-restores the genuine generated script wait without replaying or rewriting it")
 
 
 func _native_load(p: KogadoHyMainPlayer, slot: PackedByteArray) -> void:

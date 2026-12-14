@@ -13,6 +13,72 @@ func check(ok: bool, label: String) -> void:
 		printerr("FAIL: ", label)
 
 
+func _actor_opcode_stage_selectors(p: ProbePlayer, vm: SR01ScriptVM) -> void:
+	var events := []
+	var record := func(cmd, args):
+		if cmd == "STAGE_DRAW":
+			events.append(args)
+	vm.stage_command.connect(record)
+	for row in [[0x65, [4, 2, 1], [2, 3, 4], 2, 1, 16, false],
+			[0x66, [2, 1], [2, 3, -1], 2, 1, 16, false],
+			[0x65, [4, 2, 0], [2, 3, 4], 0, -1, 0, false],
+			[0x66, [2, 0], [2, 3, -1], 0, -1, 0, false],
+			[0x61, [1], [2, 3, 3], 1, 0, 32, false],
+			[0x65, [4, 2, 1], [2, 3, 4], 2, 1, 0, true],
+			[0x66, [2, 1], [2, 3, -1], 2, 1, 0, true]]:
+		var tag := "actor stage opcode %02x operands %s skip %s" % [row[0], row[1], row[6]]
+		var ticks := int(row[5])
+		vm.reset_execution()
+		p.avg_skip_mode = row[6]
+		events.clear()
+		vm.active_bg = -2
+		vm.pending_bg = -3
+		vm.active_chars.assign([1, 2, 3])
+		vm.pending_chars.assign([2, 3, 3])
+		vm._char_shift_mode = 1 # The center/trailing donors would match on an actor-only move.
+		p.surface_renderer.stage_actors.reset()
+		p.surface_renderer.commit_stage_actors(vm.active_chars)
+		var center_donor = p.surface_renderer.stage_actors._slots[1]
+		var trailing_donor = p.surface_renderer.stage_actors._slots[2]
+		p._last_committed_stage_state = {"bg_id": -2, "stage_asset": -2, "chars": [1, 2, 3]}
+		vm.code = PackedByteArray()
+		for value in row[1]:
+			var push := PackedByteArray([1, 0, 0, 0, 0, 0])
+			push.encode_s32(2, int(value))
+			vm.code.append_array(push)
+		vm.code.append_array(PackedByteArray([row[0], 0]))
+		var stage_end := vm.code.size()
+		vm.code.append_array(PackedByteArray([1, 0, 0xe8, 3, 0, 0, 0x48, 0, 0x49, 0]))
+		p._step_vm_until_pause()
+		check(events.size() == 1 and events[0].slice(0, 4) == [-3, row[2], row[3], 0],
+			tag + ": exact full-stage event, no actor transfer")
+		check(vm.active_bg == -3 and vm.active_chars == row[2] and vm._char_shift_mode == 0
+			and p._last_committed_stage_state.bg_id == -3, tag + ": background and actors commit together")
+		check(p.surface_renderer.stage_actors._slots[0].actor_id == 2
+			and p.surface_renderer.stage_actors._slots[0] != center_donor
+			and p.surface_renderer.stage_actors._slots[1].actor_id == 3
+			and p.surface_renderer.stage_actors._slots[1] != trailing_donor, tag + ": no donated actor records")
+		if ticks > 0:
+			var effect := p.surface_renderer._stage_effect
+			check(effect != null and effect.kernel == row[4] and effect.ticks == ticks
+				and effect.paint == HyStageTransition.Paint.UNIFORM, tag + ": correct existing uniform kernel/duration")
+			check(vm.pc == stage_end and vm.waiting_stage and not vm.step(), tag + ": next opcode blocked")
+			var midpoint := ticks >> 1
+			p._process(midpoint / 30.0)
+			p.surface_renderer.render_avg_frame(p.build_avg_render_state())
+			check(p.framebuffer.surface.image.get_pixel(40, 180) == Color8(127, 127, 127), tag + ": uniform midpoint")
+			p._process((midpoint - 1) / 30.0)
+			check(vm.pc == stage_end and vm.waiting_stage and vm.wait_timer_ms == 0,
+				tag + ": penultimate logical tick still owns dispatch")
+			p._process(1.0 / 30.0)
+		check(vm.pc == stage_end + 8 and vm.wait_timer_ms == 1000 and not vm.waiting_stage
+			and not p.surface_renderer.is_transition_active(), tag + ": full next timer after fade or cut")
+		p.surface_renderer.render_avg_frame(p.build_avg_render_state())
+		check(p.framebuffer.surface.image.get_pixel(40, 180) == Color.WHITE, tag + ": terminal new background")
+	p.avg_skip_mode = false
+	vm.stage_command.disconnect(record)
+
+
 func _initialize() -> void:
 	var p := ProbePlayer.new()
 	p._ensure_initialized()
@@ -55,6 +121,7 @@ func _initialize() -> void:
 		p._process(1.0 / 30.0)
 		check(vm.pc == 10 and vm.waiting_click, route + ": resume after unlock")
 	p.engine.profile = SrTitleProfile.new()
+	_actor_opcode_stage_selectors(p, vm)
 	# A stage fade owns the controller before the script can even issue
 	# its next timer. Exercise different refresh rates and a modal pause.
 	for row in [[1, 32], [2, 16], [3, 32]]:
@@ -95,10 +162,19 @@ func _initialize() -> void:
 			p._input(enter)
 			enter.echo = true
 			p._input(enter)
-			p._handle_key(KEY_CTRL)
+			var ctrl := InputEventKey.new()
+			ctrl.keycode = KEY_CTRL
+			ctrl.physical_keycode = KEY_CTRL
+			ctrl.location = KEY_LOCATION_LEFT
+			ctrl.pressed = true
+			p._input(ctrl)
 			p._process(0.5)
-			check(vm.run_steps(1, true) == 0 and vm.pc == 8 and vm.waiting_stage and p.avg_skip_mode,
+			check(vm.run_steps(1, true) == 0 and vm.pc == 8 and vm.waiting_stage and p.avg_skip_mode
+				and p._forms.ctrl_skip_held() and not p._skip_unprotected(),
 				"protected stage ignores held skip, repeated confirmation and analysis driver")
+			ctrl.pressed = false
+			p._input(ctrl)
+			check(p.avg_skip_mode and not p._forms.ctrl_skip_held(), "protected Ctrl release preserves the latch")
 			p._process(1.0)
 		check(vm.pc == 16 and vm.wait_timer_ms == 1000 and not vm.waiting_stage,
 			"skip does not charge elapsed transition time to the next timer")

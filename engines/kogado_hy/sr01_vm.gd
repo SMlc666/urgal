@@ -28,6 +28,10 @@ const DAYS_IN_MONTH: PackedInt32Array = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 
 
 var script_id: int = 0
 var script_checksum: int = 0
+var authored_image_sha := PackedByteArray()
+# The native pre-display read flag does not change when paint completes.
+var authored_text_was_read := false
+var _pending_authored_read := ""
 var current_scene_alias: String = ""
 var code: PackedByteArray = PackedByteArray()
 var strings: PackedStringArray = PackedStringArray()
@@ -120,7 +124,7 @@ var dialogue_log: Array[Dictionary] = []
 var native_history := PackedStringArray()
 # Earlier scripts' rendered lines need not fit an imported 53-byte CP932 row.
 var session_history := PackedStringArray()
-var dialogue_offset := 0 # evicted events in THIS script; keep read indices stable
+var dialogue_offset := 0 # evicted events in THIS script; backlog/save ordinal, not a read key
 var event_log: Array[Dictionary] = []
 var unimplemented_opcodes: Array[int] = []
 
@@ -139,6 +143,7 @@ func load_script(data: PackedByteArray) -> bool:
 
 	script_id = data.decode_u32(8)
 	script_checksum = data.decode_u32(12)
+	authored_image_sha = HySaveFormat.slot_digest(data)
 	var code_off := data.decode_u32(28)
 	var code_size := data.decode_u32(32)
 	var func_cnt := data.decode_u32(36)
@@ -213,6 +218,8 @@ func reset_execution(func_index: int = 0) -> void:
 	pause_phase = Pause.NONE
 	pause_ticks = 0
 	pending_novel_text = null
+	authored_text_was_read = false
+	_pending_authored_read = ""
 	waiting_stage = false
 	active_choices = PackedStringArray()
 	novel_mode = false
@@ -301,7 +308,7 @@ func has_named_call() -> bool:
 
 func _image() -> Dictionary:
 	return {"id": script_id, "checksum": script_checksum, "code": code,
-		"strings": strings, "functions": functions}
+		"strings": strings, "functions": functions, "authored_image_sha": authored_image_sha}
 
 
 func _use_image(image: Dictionary) -> void:
@@ -310,6 +317,7 @@ func _use_image(image: Dictionary) -> void:
 	code = image.code
 	strings = image.strings
 	functions = image.functions
+	authored_image_sha = image.authored_image_sha
 
 
 func _call_named(return_pc: int) -> bool:
@@ -536,7 +544,21 @@ func _stage_set_char(char_id: int, slot: int) -> void:
 			pending_chars[2] = char_id
 			return
 		_char_shift_mode = 0
-	pending_chars[slot] = char_id
+		pending_chars[slot] = char_id
+		return
+
+	# A negative ID removes a slot. Only removing an occupied flank
+	# from two occupied flanks with an empty center moves its survivor.
+	if slot != 1 and pending_chars[0] >= 0 and pending_chars[1] < 0 and pending_chars[2] >= 0:
+		var move_mode := 1 if slot == 0 else 2
+		if _char_shift_mode == 0:
+			_char_shift_mode = move_mode
+		elif _char_shift_mode == 3 - move_mode:
+			_char_shift_mode = 0
+		pending_chars.assign([-1, pending_chars[2 - slot], -1])
+		return
+	_char_shift_mode = 0
+	pending_chars[slot] = -1
 
 
 func _shift_chars(direction: int) -> void:
@@ -551,12 +573,23 @@ func _shift_chars(direction: int) -> void:
 	_char_shift_mode = 0
 
 
-func _commit_stage(transition_type: int) -> void:
+func _commit_stage(transition_type: int, move_actor_records: bool = false) -> void:
 	active_bg = pending_bg
 	active_chars = pending_chars.duplicate()
 	event_log.append({"op": "STAGE_DRAW", "bg": active_bg, "chars": active_chars.duplicate(), "trans": transition_type})
-	stage_command.emit("STAGE_DRAW", [active_bg, active_chars.duplicate(), transition_type])
+	# 4278A8 uses the full stage path and never transfers records across
+	# slots. 42792C selects the character-bank path only for 0x65/66
+	# operands other than 0/1. The shift word belongs to this commit.
+	var move_mode := _char_shift_mode if move_actor_records else 0
+	_char_shift_mode = 0
+	stage_command.emit("STAGE_DRAW", [active_bg, active_chars.duplicate(), transition_type, move_mode, not move_actor_records])
 	_update_rain_audio()
+
+
+func _commit_actor_opcode_stage(selector: int) -> void:
+	# 42792C: operand 0 enters 4278A8 with effect 0, operand 1 with
+	# effect 2 (uniform kernel 1); don't remap generic stage effects.
+	_commit_stage(2 if selector == 1 else selector, selector != 0 and selector != 1)
 
 
 func _rain_tier() -> int:
@@ -583,6 +616,14 @@ func _set_weather(value: int) -> void:
 	rain_level = _rain_tier()
 	stage_command.emit("RAIN_INTENSITY", [rain_intensity, rain_level])
 	_update_rain_audio()
+
+
+func complete_authored_text() -> void:
+	# 424A7C/424A9D -> 406024: commit after logical paint releases dispatch,
+	# not in the emission callback or in an unhosted analysis auto-click.
+	if revealing_text and not _pending_authored_read.is_empty():
+		system_data.authored_reads.mark_key(_pending_authored_read)
+	_pending_authored_read = ""
 
 
 func _append_dialogue(txt: String) -> void:
@@ -744,6 +785,11 @@ func step(hosted := false) -> bool:
 		0x40:
 			var sidx := _pop()
 			var txt := _get_str(sidx)
+			# 405D90 latches 404AFC before display, also for deferred Novel
+			# output. This is the raw operand, not a log index or voice ID.
+			_pending_authored_read = system_data.authored_reads.key_for(authored_image_sha, script_id, sidx) \
+				if hosted and sidx > 0 and sidx < strings.size() else ""
+			authored_text_was_read = system_data.authored_reads.has_key(_pending_authored_read)
 			if hosted and novel_mode and not message_visible:
 				# 42613C queues output; 427324 appends only after the panel opens.
 				pending_novel_text = txt
@@ -894,12 +940,12 @@ func step(hosted := false) -> bool:
 			var trans := _pop(); var slot := _pop(); var cid := _pop()
 			_stage_set_char(cid, slot)
 			stage_command.emit("CHARA_SET", [cid, slot])
-			_commit_stage(trans)
+			_commit_actor_opcode_stage(trans)
 		0x66:
 			var trans := _pop(); var slot := _pop()
 			_stage_set_char(-1, slot)
 			stage_command.emit("CHARA_CLEAR", [slot])
-			_commit_stage(trans)
+			_commit_actor_opcode_stage(trans)
 		0x67, 0x68:
 			# SR 0042798c/004279d8 update character banks, not the pending BG.
 			_char_shift_mode = 3 if op == 0x67 else 4

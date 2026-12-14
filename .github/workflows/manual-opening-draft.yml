@@ -1,0 +1,82 @@
+name: Manual opening pair (requires approved pins and capture driver)
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Asset-free rehearsal, approved opening, or native input diagnostic
+        type: choice
+        required: true
+        default: rehearse
+        options: [rehearse, real, real-virtual-desktop, input-diagnostic, input-virtual-desktop]
+permissions:
+  contents: read
+concurrency:
+  group: approved-first-opening
+  cancel-in-progress: false
+jobs:
+  rehearse:
+    if: github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.mode == 'rehearse'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install generated-fixture dependencies
+        run: |
+          # Use the runner's signed Ubuntu archive, not preinstalled vendor feeds.
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${apt_sources[@]}" update -qq
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends python3-pil python3-numpy
+      - run: |
+          bash tools/asset_free_ci_guard.sh
+          PYTHONPATH=tools/sr_runtime_observer /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p 'test_*.py'
+          /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py rehearse
+  real:
+    if: github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (inputs.mode == 'real' || inputs.mode == 'real-virtual-desktop' || inputs.mode == 'input-diagnostic' || inputs.mode == 'input-virtual-desktop')
+    environment: first-opening-approved
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require reviewed local driver and pins before provisioning
+        run: |
+          bash tools/asset_free_ci_guard.sh
+          test -f tools/sr_runtime_observer/opening_first_route.py
+          test -f tools/sr_runtime_observer/hosted_opening_pins.json
+      - name: Check source presence without fetching
+        env:
+          SR_OPENING_DRIVE_FILE_ID: ${{ secrets.SR_OPENING_DRIVE_FILE_ID }}
+          SR_OPENING_REFS_DRIVE_FILE_ID: ${{ secrets.SR_OPENING_REFS_DRIVE_FILE_ID }}
+        shell: bash
+        run: |
+          set +x
+          /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py check-source
+      - name: Install Wine32, isolated X11, and observer requirements
+        run: |
+          bash tools/sr_runtime_observer/install_opening_apt.sh
+          sudo locale-gen ja_JP.UTF-8
+          test "$(dpkg-query -W -f='${Architecture}:${db:Status-Abbrev}' wine32:i386)" = 'i386:ii '
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/urgal-gdown"
+          "$RUNNER_TEMP/urgal-gdown/bin/python" -m pip install --disable-pip-version-check 'gdown==5.2.0'
+          /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py rehearse
+      - name: Install pinned Godot and prepare the asset-free port
+        run: |
+          bash apps/entis/godot_port/tools/install_ci_godot.sh
+          /usr/bin/python3 -B tools/prepare_entis_player.py
+          bash native/build_linux.sh
+      - name: Observe the reviewed opening (status only)
+        shell: bash
+        env:
+          OPENING_MODE: ${{ inputs.mode }}
+          SR_OPENING_DRIVE_FILE_ID: ${{ secrets.SR_OPENING_DRIVE_FILE_ID }}
+          SR_OPENING_REFS_DRIVE_FILE_ID: ${{ secrets.SR_OPENING_REFS_DRIVE_FILE_ID }}
+        run: |
+          set +x
+          umask 077
+          /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py "$OPENING_MODE"

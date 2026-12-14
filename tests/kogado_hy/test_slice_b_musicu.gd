@@ -180,25 +180,35 @@ func _check_staff(player: KogadoHyMainPlayer) -> bool:
 		Vector4i(298, 54, 3, 13), # R
 		Vector4i(427, 75, 1, 11), # W
 	]
+	# This is the SheetP oracle; GClef and HitLamp have separate owners.
+	renderer.tree.set_state("GClef", {"visible": false})
 	var probe := HyMusicuController.new()
 	if not renderer.render_musicu_frame(probe):
 		return false
 	var blank := player.framebuffer.surface.image.get_region(sheet)
 	probe.notes = player.engine.musicu.notes.duplicate(true)
-	for shift in [49, 0, -1]:
-		# Right-clipped W, O's onset, and one pixel after a consumed O.
-		# Keep the probe isolated: this checks draw policy, not timing or input.
-		if shift == -1:
-			probe.notes[0]["judged"] = true
-			probe.notes[0]["judgment"] = HyMusicuController.Judgment.GREAT
-			cells.pop_front()
+	probe.duration_pcm = player.engine.musicu.duration_pcm
+	probe.start_session()
+	# Right-clipped W, O's onset, then the native 4416E3 offsets while
+	# the same SR01 O continues to scroll left across the staff.
+	for sample in [[49, 0], [0, 0], [-1, 16], [-2, 12], [-3, 8], [-4, 4], [-5, 0]]:
+		var shift := int(sample[0])
+		var hit_dy := int(sample[1])
 		probe.set_clock_pcm(869395 - shift * 441)
+		if shift == -1:
+			var result := probe.handle_key_press("o")
+			if not result.get("matched", false) or int(result.get("judgment", -1)) != HyMusicuController.Judgment.GREAT:
+				push_error("the loaded SR01 O must be a GREAT in the hit probe")
+				return false
+			probe.hit_lamp_timer = 0.0 # Keep independent HitLamp out of the SheetP crop.
+		elif shift < -1:
+			probe.advance_visual(1.0 / 30.0)
 		if not renderer.render_musicu_frame(probe):
 			return false
 		var actual := player.framebuffer.surface.image.get_region(sheet)
 		var expected := blank.duplicate() as Image
 		for cell: Vector4i in cells:
-			var origin := Vector2i(cell.x + shift, cell.y)
+			var origin := Vector2i(cell.x + shift, cell.y + (hit_dy if cell.w == 16 else 0))
 			var stem := Vector2i(27 * (cell.z % 5), 66 if cell.z >= 5 else 0)
 			var letter := Vector2i(27 * (cell.w % 10), 23 * int(cell.w / 10))
 			var key := letters.image.get_pixelv(letter)
@@ -220,5 +230,6 @@ func _check_staff(player: KogadoHyMainPlayer) -> bool:
 						different += 1
 			push_error("SR01 SheetP shift %d: %d pixels differ" % [shift, different])
 			return false
-	print("[PASS] SR01 SheetP O/I/U/R/W: 3 x 486x180 pixels, both stem directions, per-tile keys and right clip")
+	renderer.tree.set_state("GClef", {"visible": true})
+	print("[PASS] SR01 SheetP O/I/U/R/W: 7 x 486x180 pixels, hit O survives five phases, both stem directions and right clip")
 	return true

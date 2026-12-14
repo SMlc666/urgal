@@ -201,9 +201,9 @@ func cancel_press() -> void:
 
 
 # Pat* are counts of adjacent tiles, not absolute indices.
-func frame(id: String) -> int:
+func frame(id: String, preview_focus := false, state_preview: Dictionary = {}) -> int:
 	var n: Dictionary = _nodes[id]
-	var s: Dictionary = n.state
+	var s: Dictionary = n.state if state_preview.is_empty() else n.state.merged(state_preview, true)
 	if s.has("frame"):
 		return int(s.frame)
 	var p: Dictionary = n.props
@@ -217,7 +217,7 @@ func frame(id: String) -> int:
 		return offset + focus + _animation(p, s, selected)
 	if down > 0 and (capture == id or s.get("pressed", false)):
 		return offset + focus + selected
-	if focus > 0 and s.get("hovered", false):
+	if focus > 0 and (preview_focus or s.get("hovered", false)):
 		return offset + _animation(p, s, focus)
 	# THyRGBBtn 4DC1B9..4DC287: the idle range also animates (e.g. MesWait).
 	return _animation(p, s, offset) if offset > 1 else 0

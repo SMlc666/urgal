@@ -53,10 +53,16 @@ func probe_game_dir(dir_path: String) -> Dictionary:
 	var noas := PackedStringArray()
 	var csxs := PackedStringArray()
 	if UrgalResourcePath.is_saf(base):
-		for candidate in ["system/system.noa", "system.noa"]:
+		for candidate in ["data1.noa", "data2.noa", "sound.noa", "voice.noa",
+				"system/frame.noa", "system/option.noa", "system/title.noa", "system/system.noa", "system.noa"]:
 			var uri := UrgalResourcePath.child(base, candidate)
 			if not uri.is_empty() and FileAccess.file_exists(uri):
 				noas.append(candidate)
+		for candidate in ["system/yosuga.csx", "yosuga.csx"]:
+			var uri := UrgalResourcePath.child(base, candidate)
+			if not uri.is_empty() and FileAccess.file_exists(uri):
+				csxs.append(candidate)
+				break
 	else:
 		_scan_dir(base, noas, csxs)
 		_scan_dir(base + "/system", noas, csxs)
@@ -109,9 +115,13 @@ func attach_player(parent: Control) -> Error:
 		return ERR_UNCONFIGURED
 	if is_instance_valid(_player):
 		return ERR_ALREADY_IN_USE
-	# Do not bypass or replace the standalone Android SAF picker.
+	# Only the unified picker owns this app's tree. Standalone AdvPlayer
+	# still uses its own picker and launch lifecycle.
 	if OS.has_feature("android") or UrgalResourcePath.is_saf(game_dir):
-		return ERR_UNAVAILABLE
+		if not OS.has_feature("android") or not UrgalResourcePath.is_tree(game_dir):
+			return ERR_UNAVAILABLE
+		if not ClassDB.class_exists("YzkCodec"):
+			return ERR_UNCONFIGURED
 	if not ResourceLoader.exists(PLAYER_PATH):
 		return ERR_UNAVAILABLE
 	var script_found := false

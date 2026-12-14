@@ -18,17 +18,52 @@ const STREAK_LEN := 240 # 0xF0
 const ADD_DELTA := 32.0 / 255.0 # 0x20 per channel (saturated RGB add 0x202020)
 const TICK_SEC := 1.0 / 60.0
 
+# 4E0284/4E0300/4E0344: 32-word additive generator, 16-bit wrap,
+# masked rejection sampling. Native consumers share one generator. This
+# instance is local to the visual effect; global call-order parity is not assumed.
+class WindowRandom:
+	const INITIAL := [51170, 15621, 35549, 45608, 55477, 55667, 65346, 55857,
+		9489, 46368, 28657, 17711, 10946, 6765, 4181, 2584,
+		1597, 987, 610, 377, 233, 144, 89, 55, 34, 21, 13, 8, 5, 3, 2, 1]
+	var _ring := PackedInt32Array(INITIAL)
+	var _left := 0
+	var _right := 7
+
+	func below(bound: int, mask: int) -> int:
+		while true:
+			var word := (_ring[_left] + _ring[_right]) & 0xffff
+			_ring[_left] = word
+			_left = (_left - 1) & 31
+			_right = (_right - 1) & 31
+			var value := word & mask
+			if value < bound:
+				return value
+		return 0
+
+
 var x: PackedInt32Array = PackedInt32Array()
 var y: PackedInt32Array = PackedInt32Array()
 var tick_counter: int = 0
 var _time_accum: float = 0.0
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
+var _window_rng: WindowRandom
 
 
-func _init(seed_val: int = 0x53523031) -> void:
+func _init(seed_val: int = 0x53523031, window_weather: bool = false,
+		retain: HyRainEffect = null) -> void:
+	if retain != null:
+		# Stage bank 1 retains particles and countdown, but uses the same
+		# weather RNG stream as bank 0, without sharing mutable coordinates.
+		x = retain.x.duplicate()
+		y = retain.y.duplicate()
+		tick_counter = retain.tick_counter
+		_window_rng = retain._window_rng
+		return
 	x.resize(MAX_DROPS)
 	y.resize(MAX_DROPS)
 	_rng.seed = seed_val
+	if window_weather:
+		_window_rng = WindowRandom.new()
 	reset()
 
 
@@ -40,8 +75,12 @@ func reset() -> void:
 
 func _randomize_drops() -> void:
 	for i in range(MAX_DROPS):
-		x[i] = _rng.randi() % SCREEN_W
-		y[i] = (_rng.randi() % SCREEN_H) - 120 # exact: TRandom(0x1e0) - 0x78
+		if _window_rng != null:
+			x[i] = _window_rng.below(SCREEN_W, 1023)
+			y[i] = _window_rng.below(SCREEN_H, 511) - 120
+		else:
+			x[i] = _rng.randi() % SCREEN_W
+			y[i] = (_rng.randi() % SCREEN_H) - 120 # TRandom(0x1e0) - 0x78
 
 
 func advance_ticks(ticks: int = 1) -> bool:
@@ -91,6 +130,32 @@ func render_layer(target: UrgalSurface, rain_tier: int, foreground: bool) -> voi
 				minf(1.0, c.b + ADD_DELTA),
 				1.0
 			))
+
+
+# 42DCF4..42DDD2 -> 40CB3C. Type 5 belongs to WeatherBack, not
+# script-driven foreground rain. Both endpoints of the vertical line count.
+func render_masked_window(target: UrgalSurface, mask: Image, rain_tier: int, clip := Rect2i()) -> void:
+	if target == null or not target.is_valid() or mask == null:
+		return
+	var img := target.image
+	var area := Rect2i(0, 0, mini(SCREEN_W, mini(mask.get_width(), img.get_width())),
+		mini(SCREEN_H, mini(mask.get_height(), img.get_height())))
+	if clip.has_area():
+		area = area.intersection(clip)
+	var count := int((clampi(rain_tier, 0, 4) + 1) * MAX_DROPS / 5)
+	for i in count:
+		var px := x[i]
+		if px < area.position.x or px >= area.end.x:
+			continue
+		for py in range(maxi(area.position.y, y[i]), mini(area.end.y, y[i] + STREAK_LEN + 1)):
+			# PNG A goes to the 8-bit mask unchanged (4C701D/4C706C).
+			# Saturating byte add of (0x20 * mask) >> 8, not alpha blend.
+			var lift := mask.get_pixel(px, py).a8 >> 3
+			if lift == 0:
+				continue
+			var rgb := img.get_pixel(px, py)
+			img.set_pixel(px, py, Color8(mini(255, rgb.r8 + lift),
+				mini(255, rgb.g8 + lift), mini(255, rgb.b8 + lift), rgb.a8))
 
 
 # 42DDD7..42DEEC (effect 6): all 128 slots belong to one layer. Project

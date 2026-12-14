@@ -46,6 +46,9 @@ var profile: HyTitleProfile = null
 var bgm_player: AudioStreamPlayer = null
 var voice_player: AudioStreamPlayer = null
 var se_player: AudioStreamPlayer = null
+var ui_se_player: AudioStreamPlayer = null
+var _ui_se_cache: Dictionary = {}
+const MAX_UI_SE_CACHE := 12
 var env_player: AudioStreamPlayer = null
 var _env_gain := 100
 var _env_target := 100
@@ -65,6 +68,7 @@ var video_player: AudioStreamPlayer = null
 var _video_playback: AudioStreamGeneratorPlayback = null
 var keysound_pool: Array[AudioStreamPlayer] = []
 var _pool_cursor: int = 0
+var _keysound_ids := PackedStringArray() # Canonical names, indexed by player slot.
 var _keysound_cache: Dictionary = {} # keysound_name_lower -> AudioStreamWAV
 
 var last_bgm_path: String = ""
@@ -77,7 +81,10 @@ var _stream_cache: Dictionary = {} # key -> AudioStreamWAV
 var _stream_cache_order: Array[String] = []
 var _async_thread: Thread = null
 var _async_generation: int = 0
-var _vm_bgm := false
+var _vm_bgm := false # Native gain/ramp slot, shared by script and authored title loop.
+var _title_bgm_path := ""
+var _title_bgm_generation := -1
+var _bgm_master := 100
 var _bgm_gain := 100
 var _bgm_target := 100
 var _bgm_ticks := 0.0
@@ -104,6 +111,11 @@ func _ensure_players() -> void:
 	se_player.name = "SEPlayer"
 	add_child(se_player)
 
+	# SR 00419280 owns one named system SE slot, independent of VM SE.
+	ui_se_player = AudioStreamPlayer.new()
+	ui_se_player.name = "SystemSEPlayer"
+	add_child(ui_se_player)
+
 	env_player = AudioStreamPlayer.new()
 	env_player.name = "EnvPlayer"
 	add_child(env_player)
@@ -121,6 +133,7 @@ func _ensure_players() -> void:
 		kp.name = "KeysoundVoice_%d" % i
 		add_child(kp)
 		keysound_pool.append(kp)
+		_keysound_ids.append("")
 
 
 func _ready() -> void:
@@ -162,6 +175,10 @@ func get_bgm_duration_sec() -> float:
 
 
 func configure(p_codec: Object, p_vfs: UrgalVFS, p_profile: HyTitleProfile = null) -> void:
+	if ui_se_player != null:
+		ui_se_player.stop()
+		ui_se_player.stream = null
+	_ui_se_cache.clear()
 	stop_rain()
 	if rain_player != null:
 		rain_player.stream = null
@@ -365,10 +382,56 @@ func _decode_ms_adpcm_stereo(data: PackedByteArray, block_align: int, coef1: Pac
 
 func set_bgm_gain(master: int, pct: int) -> void:
 	# 4173A4 updates only the target. Non-script playback retains its linear mix.
+	_bgm_master = clampi(master, 0, 100)
 	_bgm_target = clampi(int(master * pct / 100), 0, 100)
 	_ordinary_bgm_linear = clampf(float(master * pct) / 10000.0, 0.0, 1.0)
 	if not _vm_bgm and bgm_player != null:
 		bgm_player.volume_linear = _ordinary_bgm_linear
+
+
+func owns_title_bgm() -> bool:
+	return not _title_bgm_path.is_empty() and _title_bgm_generation == _async_generation
+
+
+func play_title_bgm(path: String) -> void:
+	if path.is_empty() or (owns_title_bgm() and path == _title_bgm_path):
+		return
+	stop_title_bgm(true)
+	if not FileAccess.file_exists(path):
+		return
+	_title_bgm_path = path
+	# Both cache hit and worker requests advance the same generation once.
+	# Mark ownership before calling because cache hits complete synchronously.
+	_title_bgm_generation = _async_generation + 1
+	if not play_bgm_file_async(path, true, _title_bgm_ready, true):
+		_title_bgm_path = ""
+
+
+func _title_bgm_ready(wav: AudioStreamWAV) -> void:
+	if wav == null:
+		_title_bgm_path = ""
+
+
+func stop_title_bgm(fade: bool) -> void:
+	if not owns_title_bgm():
+		return
+	_title_bgm_path = ""
+	_title_bgm_generation = -1
+	stop_vm_bgm(fade)
+
+
+func retire_bgm_for_title() -> void:
+	if owns_title_bgm():
+		return # Album / song list retain the current stream and decode generation.
+	if _vm_bgm:
+		stop_vm_bgm(true) # A script loop is the outgoing native slot.
+	elif _fading_gain == 0 or bgm_player.playing:
+		stop_bgm() # Ordinary media/transport or a pending non-title request.
+	else:
+		_async_generation += 1 # Invalidate pending transport, leave the visual-transition tail.
+
+func _native_bgm_target() -> int:
+	return _bgm_master if owns_title_bgm() else _bgm_target
 
 
 func _begin_bgm_gain(vm_owned: bool) -> void:
@@ -377,7 +440,7 @@ func _begin_bgm_gain(vm_owned: bool) -> void:
 	if _fading_gain == 0:
 		_bgm_ticks = 0.0
 	if vm_owned:
-		_bgm_gain = _bgm_target # 417670: new streams start at target, no fade-in.
+		_bgm_gain = _native_bgm_target() # 417670: new streams start at target, no fade-in.
 		bgm_player.volume_db = _native_gain_db(_bgm_gain)
 	else:
 		# A performance may have overridden the same physical player.
@@ -419,7 +482,7 @@ func stop_vm_bgm(fade: bool) -> void:
 func play_vm_bgm(path: String, loop: bool, fade: bool) -> bool:
 	# 417670: SR resolves track n to TrackNN.bgm. Repeating the same
 	# track and loop flag leaves playback and any existing tail untouched.
-	if _vm_bgm and path == last_bgm_path and bgm_player.stream is AudioStreamWAV:
+	if _vm_bgm and not owns_title_bgm() and path == last_bgm_path and bgm_player.stream is AudioStreamWAV:
 		if (bgm_player.stream.loop_mode == AudioStreamWAV.LOOP_FORWARD) == loop:
 			return true
 	stop_vm_bgm(fade)
@@ -554,6 +617,35 @@ func play_se_id(se_id: int, loop: bool = false, pair: Vector2i = Vector2i.ZERO) 
 	return wav
 
 
+## 419280: one flat system sample at a time, master VolumeSE only.
+## Not EvSE, not a spatial source, and not multiplied by the VM SE gain.
+func play_ui_se(path: String, master: int) -> AudioStreamWAV:
+	if path.is_empty() or vfs == null:
+		return null
+	var wav: AudioStreamWAV = _ui_se_cache.get(path)
+	if wav == null:
+		wav = decode_audio_bytes(vfs.read_bytes(path), false)
+		if wav == null:
+			return null
+		if _ui_se_cache.size() >= MAX_UI_SE_CACHE:
+			_ui_se_cache.erase(_ui_se_cache.keys()[0])
+		_ui_se_cache[path] = wav
+	_ensure_players()
+	ui_se_player.stop()
+	ui_se_player.stream = wav
+	set_ui_se_gain(master)
+	if ui_se_player.is_inside_tree():
+		ui_se_player.play()
+	return wav
+
+
+func set_ui_se_gain(master: int) -> void:
+	# 41813B..418157 updates the existing +41C system stream for VolumeSE.
+	# No transport, decoded cache, VM SE/rear mix or BGM state is touched.
+	if ui_se_player != null:
+		ui_se_player.volume_db = _native_gain_db(clampi(master, 0, 100))
+
+
 func stop_se() -> void:
 	if se_player != null:
 		se_player.stop()
@@ -680,8 +772,9 @@ func _process(delta: float) -> void:
 		_bgm_ticks += delta * 30.0
 		var elapsed := int(_bgm_ticks)
 		_bgm_ticks -= elapsed
-		if _vm_bgm and elapsed > 0 and _bgm_gain != _bgm_target:
-			_bgm_gain = int(move_toward(_bgm_gain, _bgm_target, elapsed * 2))
+		var target := _native_bgm_target()
+		if _vm_bgm and elapsed > 0 and _bgm_gain != target:
+			_bgm_gain = int(move_toward(_bgm_gain, target, elapsed * 2))
 			bgm_player.volume_db = _native_gain_db(_bgm_gain)
 		# 41B7C7..41B85F: one independent outgoing channel, never a fade-in.
 		if _fading_gain > 0:
@@ -781,8 +874,11 @@ func _rain_pair_stream(left: PackedByteArray, right: PackedByteArray) -> AudioSt
 	return wav
 
 
-func stop_all() -> void:
-	stop_bgm()
+func stop_all(keep_bgm: bool = false) -> void:
+	# VM/media cleanup at screen handoffs must not truncate the UI cue that
+	# submitted the handoff. configure() releases the separately owned slot.
+	if not keep_bgm:
+		stop_bgm()
 	stop_se()
 	stop_voice()
 	stop_env()
@@ -799,8 +895,13 @@ func preload_chart_keysounds(key_pak_path: String, notes: Array[Dictionary]) -> 
 	return preload_keysounds_from_pak(key_pak_path, required.size(), required)
 
 
+func replace_keysound_bank(keys: Dictionary = {}) -> void:
+	_keysound_cache = keys
+	_keysound_ids.fill("")
+
+
 func preload_keysounds_from_pak(key_pak_path: String, max_preload: int = 128, required: Dictionary = {}) -> int:
-	_keysound_cache.clear()
+	replace_keysound_bank()
 	if max_preload <= 0 or codec == null or not FileAccess.file_exists(key_pak_path):
 		return 0
 	var manifest: String = codec.call("hypack_list_tsv", key_pak_path)
@@ -828,11 +929,22 @@ func get_keysound_stream(keysound_name: String) -> AudioStreamWAV:
 
 func trigger_keysound(keysound_name: String) -> bool:
 	_ensure_players()
-	var wav: AudioStreamWAV = _keysound_cache.get(keysound_name.to_lower(), null)
+	var id := keysound_name.to_lower()
+	var wav: AudioStreamWAV = _keysound_cache.get(id, null)
 	if wav == null or keysound_pool.is_empty():
 		return false
-	var player := keysound_pool[_pool_cursor % keysound_pool.size()]
+	# Restart the already-playing sample in its own voice instead of layering
+	# another copy. A different sample still uses the existing pool rotation.
+	for i in range(keysound_pool.size()):
+		var active := keysound_pool[i]
+		if _keysound_ids[i] == id and active.playing and active.stream == wav:
+			active.stop()
+			active.play()
+			return true
+	var slot := _pool_cursor % keysound_pool.size()
 	_pool_cursor += 1
+	var player := keysound_pool[slot]
+	_keysound_ids[slot] = id
 	player.stream = wav
 	if player.is_inside_tree():
 		player.play()

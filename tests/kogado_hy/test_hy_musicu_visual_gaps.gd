@@ -1,0 +1,282 @@
+extends SceneTree
+## Runtime-generated archives, actual codec/transport/Window and raster. The
+## optional mode enforces currently missing port behavior, not a golden capture.
+const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
+const SONG := "SR17"
+const FREE_BG := Color8(37, 83, 146)
+const STORY_BG := Color8(138, 71, 109)
+const NOTE_INK := Color8(231, 22, 195)
+const CLEF_INK := Color8(226, 110, 32)
+const CHART := "0,0,@,L\n0,0,key1,d\n352800,4,key1,s"
+const BG_SAMPLE := Vector2i(410, 200)
+var failures := 0
+var _fixtures: DirAccess
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _need(ok: bool, label: String) -> void:
+	if not ok:
+		failures += 1
+		printerr("FAIL: ", label)
+
+
+func _file(path: String, bytes: PackedByteArray) -> bool:
+	var out := FileAccess.open(path, FileAccess.WRITE)
+	if out == null:
+		return false
+	out.store_buffer(bytes)
+	return out.get_error() == OK
+
+
+func _pack(path: String, entries: Dictionary) -> bool:
+	# Minimal raw-entry HyPack 0x0300, exactly the 16-byte header and
+	# 48-byte manifest rows covered by the native codec tests.
+	var header := PackedByteArray()
+	header.resize(16)
+	header.fill(0)
+	for i in 6:
+		header[i] = "HyPack".to_ascii_buffer()[i]
+	header.encode_u16(6, 0x0300)
+	header.encode_u32(12, entries.size())
+	var payload := PackedByteArray()
+	var table := PackedByteArray()
+	table.resize(entries.size() * 48 + 2)
+	table.fill(0)
+	var row := 0
+	for path_name: String in entries:
+		var entry: PackedByteArray = entries[path_name]
+		var name := path_name.get_basename().to_ascii_buffer()
+		var ext := path_name.get_extension().to_ascii_buffer()
+		for i in name.size():
+			table[row + i] = name[i]
+		for i in ext.size():
+			table[row + 21 + i] = ext[i]
+		table.encode_u32(row + 24, payload.size())
+		table.encode_u32(row + 28, entry.size())
+		table.encode_u32(row + 32, entry.size())
+		payload.append_array(entry)
+		row += 48
+	header.encode_u32(8, payload.size())
+	header.append_array(payload)
+	header.append_array(table)
+	return _file(path, header)
+
+
+func _adp(samples: int) -> PackedByteArray:
+	var data := "ADP1".to_ascii_buffer()
+	data.resize(16 + int(samples / 2))
+	for i in range(16, data.size()):
+		data[i] = 0x80
+	data.encode_u32(4, samples)
+	data.encode_u32(8, 8000)
+	data.encode_u32(12, 1)
+	return data
+
+
+func _make_suite() -> bool:
+	_fixtures = DirAccess.create_temp("urgal-musicu-visual-fixture")
+	if _fixtures == null:
+		return false
+	var song_dir := _fixtures.get_current_dir().path_join("Song").path_join(SONG)
+	if DirAccess.make_dir_recursive_absolute(song_dir) != OK:
+		return false
+	for path in ["Song.pak", "Event2.pak"]:
+		var img := UrgalSurface.new(640, 300, FREE_BG if path == "Song.pak" else STORY_BG)
+		if not _pack(song_dir.path_join(path), {"Song.txt":"Synthetic\nTitle\nOwned".to_ascii_buffer(),
+				"song.csv":CHART.to_ascii_buffer(), "songbg.png":img.image.save_png_to_buffer()}):
+			return false
+	return _pack(song_dir.path_join("Key.pak"), {"key1.adp":_adp(128)}) \
+		and _file(song_dir.path_join("song.adp"), _adp(48000))
+
+
+func _key(code: Key) -> void:
+	var event := InputEventKey.new()
+	event.keycode = code
+	event.physical_keycode = code
+	event.pressed = true
+	root.push_input(event, true)
+	var release := event.duplicate() as InputEventKey
+	release.pressed = false
+	root.push_input(release, true)
+
+
+func _click_config(p: KogadoHyMainPlayer, id: String) -> void:
+	var target: Rect2i = p.system_ui_renderer.config_layout.rect(id)
+	_need(target.has_area(), "Config has active Musicu control: " + id)
+	for down in [true, false]:
+		var event := InputEventMouseButton.new()
+		event.position = Vector2(target.get_center()) + Vector2(0.5, 0.5)
+		event.button_index = MOUSE_BUTTON_LEFT
+		event.pressed = down
+		root.push_input(event, true)
+
+
+func _new_player() -> KogadoHyMainPlayer:
+	var p := KogadoHyMainPlayer.new()
+	if not Isolation.attach(root, p):
+		p.free()
+		return null
+	p.set_process(false)
+	p.framebuffer.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	p.framebuffer.size = Vector2(640, 480)
+	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
+	p.engine.profile = SrTitleProfile.new()
+	p.engine.musicu = HyMusicuController.new()
+	p.engine.vm = SR01ScriptVM.new()
+	p.engine.game_dir = _fixtures.get_current_dir()
+	p.engine.codec = ClassDB.instantiate("UrgalHyCodec")
+	p.audio_mgr.configure(p.engine.codec, p.vfs, p.engine.profile)
+	p._connect_vm_signals()
+	p.system_data.unlocked_bgm.append(17)
+	# Deterministic logical timer, not an audio-device or sound-clock test.
+	var ink := Image.create_empty(4, 5, false, Image.FORMAT_RGBA8)
+	ink.fill(Color.WHITE)
+	p.surface_renderer.font._glyph_cache[76] = {"img": ink, "off": Vector2i(1, -4), "adv": 8}
+
+	var sr := p.surface_renderer
+	var notes := UrgalSurface.new(135, 132, Color.GREEN)
+	for ty in 2:
+		for tx in 5:
+			notes.fill_rect(Rect2i(tx * 27 + 4, ty * 66 + 3, 3, 4), NOTE_INK)
+	var clef := UrgalSurface.new(64, 160, Color.GREEN)
+	clef.fill_rect(Rect2i(16, 30, 20, 75), CLEF_INK)
+	sr._surface_cache["SR/SongNote"] = notes
+	sr._surface_cache["SR/SongGclef"] = clef
+	return p
+
+
+func _wait_track(p: KogadoHyMainPlayer) -> bool:
+	# Only a readiness deadline for the actual async loader. No timing/quality
+	# claim depends on worker speed; phase measurements begin after start.
+	var deadline := Time.get_ticks_msec() + 6000
+	while Time.get_ticks_msec() < deadline and p._performance.pending:
+		await process_frame
+	return p.app_state == p.AppState.MUSICU and p._performance.error.is_empty() and p.engine.musicu.is_playing
+
+
+func _motion(p: KogadoHyMainPlayer, early := true) -> Dictionary:
+	var mc := p.engine.musicu
+	var image := p.framebuffer.surface.image
+	# 'd' is the first authored key. Its stem marker starts at sheet start
+	# + (84+4, 65+3). With PCM zero no horizontal motion can explain a
+	# change at this exact key event.
+	if not early:
+		p._process(0.11)
+		p._process(0.01)
+	var x := 154 + 84 + 4 - int(mc.current_pcm_pos / 441)
+	var y := 300 + 65 + 3
+	var clef := Rect2i(132, 240, 86, 220)
+	var before_clef := image.get_region(clef).get_data()
+	var clean_clef := _count_color(image, clef, CLEF_INK)
+	var note_was_visible := image.get_pixel(x, y) == NOTE_INK
+	_key(KEY_D)
+	var clef_bytes := image.get_region(clef).get_data()
+	var hit_clef := _count_color(image, clef, CLEF_INK)
+	var moved := image.get_pixel(x, y - 16) == NOTE_INK or image.get_pixel(x, y + 16) == NOTE_INK
+	var frames := [moved]
+	for i in 8:
+		p._process(0.05)
+		x = 154 + 84 + 4 - int(mc.current_pcm_pos / 441)
+		var painted_levels: Array[int] = []
+		for dy in range(-18, 19):
+			if image.get_pixel(x, y + dy) == NOTE_INK:
+				painted_levels.append(dy)
+		frames.append(painted_levels)
+	return {"visibility":note_was_visible, "judged":mc.notes[0].judged,
+		"score":mc.score, "hit":mc.notes[0].judgment, "moved16": moved, "samples":frames,
+		"clef_changed":clef_bytes != before_clef, "clef_grew":hit_clef > clean_clef,
+		"clef_shrank":hit_clef < clean_clef}
+
+
+func _count_color(img: Image, rect: Rect2i, color: Color) -> int:
+	var count := 0
+	for y in range(rect.position.y, rect.end.y):
+		for x in range(rect.position.x, rect.end.x):
+			var pixel := img.get_pixel(x, y)
+			if pixel.r8 >= color.r8 - 12 and absi(pixel.g8 - color.g8) <= 12 and absi(pixel.b8 - color.b8) <= 12:
+				count += 1
+	return count
+
+
+func _run() -> void:
+	var args := OS.get_cmdline_user_args()
+	var strict := "--require-native-visuals" in args
+	if not ClassDB.class_exists("UrgalHyCodec") or not _make_suite():
+		_need(false, "asset-free Musicu needs the built official native codec and the fixture directory")
+		quit(1)
+		return
+	var observed: Array[Dictionary] = []
+	for story in [true, false]:
+		var p := _new_player()
+		if p == null:
+			_need(false, "isolated Musicu player")
+			continue
+		p.open_config_menu(p.AppState.TITLE)
+		_click_config(p, "timing_timer")
+		_click_config(p, "word_normal" if story else "word_off")
+		_click_config(p, "cfg_exit")
+		_need(p.app_state == p.AppState.TITLE and p.config_state.timing_mode == 1
+			and p.config_state.word_mode == (0 if story else 2), "actual Config applies timer and role-specific lyric controls")
+		if story:
+			p.app_state = p.AppState.AVG
+			p.engine.vm.code = PackedByteArray([0x7c, 0])
+			p.engine.vm.stack.assign([217]) # authored SR17 mode 2 / Event2
+			_need(p.engine.vm.step() and p.engine.vm.waiting_rhythm and p.musicu_return_to_avg,
+				"real 0x7c enters story rhythm and retains its VM wait")
+		else:
+			_need(p.open_song_select() and p.selected_song_code() == SONG, "isolated actual Free Play selection")
+			_key(KEY_ENTER)
+			_need(p.app_state == p.AppState.MUSICU and not p.musicu_return_to_avg, "real Window input begins Free Play")
+			p._process(33.0 / 30.0) # finish existing Wait fade, not as a judgment delta
+		if not await _wait_track(p):
+			_need(false, "sound transport starts the actual prepared chart (story=%s): %s" % [story, p._performance.error])
+			p.free()
+			continue
+		p._process(0.0)
+		var image := p.framebuffer.surface.image
+		var bg := image.get_pixelv(BG_SAMPLE)
+		var word_rect := p.musicu_renderer.tree.rect("WordP")
+		var glyphs := _count_color(image, word_rect, Color.WHITE)
+		_need(p.engine.musicu.current_pcm_pos == 0 and p.engine.musicu.lyrics.size() == 1
+			and p.engine.musicu.active_lyric == ("L" if story else "")
+			and (glyphs > 0 if story else glyphs == 0),
+			"actual Config lyrics propagate to timed state and real program raster (story=%s, pixels=%d)" % [story, glyphs])
+		var role := _motion(p, story)
+		role.bg = bg
+		observed.append(role)
+		_need(role.visibility and role.judged and role.hit == (HyMusicuController.Judgment.GREAT if story else HyMusicuController.Judgment.BAD)
+			and role.score == (35 if story else 0), "actual Window key judges the same chart and note: " + str(role))
+		p._performance.retire()
+		p.audio_mgr.stop_all()
+		p.free()
+	if observed.size() == 2:
+		var story := observed[0]
+		var free := observed[1]
+		_need(free.bg == FREE_BG, "Free Play renders Song.pak synthetic pixels")
+		_contract("story Event2 background distinct from same chart Free Play", story.bg == STORY_BG, strict or "--require-story-bg" in args)
+		_contract("judged hit note remains visible at ±16 px and visits at least one other nonzero local offset",
+			story.moved16 and _has_other_nonzero(story.samples), strict or "--require-note-bounce" in args)
+		_contract("GClef GREAT expands and BAD shrinks on actual key route",
+			story.clef_changed and story.clef_grew and free.clef_changed and free.clef_shrank,
+			strict or "--require-clef-motion" in args)
+	# Let the Dummy mixer retire its stopped WAV playbacks; this is
+	# teardown only, not a timing assertion or sample in the oracle.
+	await create_timer(0.15).timeout
+	print("Hy Musicu visual probes: failure count=", failures)
+	quit(int(failures > 0))
+
+
+func _has_other_nonzero(samples: Array) -> bool:
+	for levels in samples.slice(1):
+		if not levels.is_empty() and absi(levels.front()) in [4, 8, 12]:
+			return true
+	return false
+
+
+func _contract(title: String, ok: bool, strict: bool) -> void:
+	print("Musicu measured ", "PASS" if ok else "OPEN ", ": ", title)
+	if strict:
+		_need(ok, title)

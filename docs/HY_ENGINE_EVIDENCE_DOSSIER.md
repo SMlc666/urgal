@@ -298,6 +298,25 @@ or replacement invalidates the request. The private test seeks near the end
 of original Track30 and Track29 to exercise actual Godot EOF notifications.
 It does not establish list geometry, native polling timing or sample gaps.
 
+### Title loop and audio ownership
+
+`41FE84..41FE8F → 41F20C → 417670 → 4173B4` requests
+`BGM/Track14.bgm`, loop=true and fade previous=true, before Supervisor
+Noise. Album and Free Play ask for that same loop (`422823`, `42254D`);
+`4176BC..4176EC` returns without replay on identical track and loop
+flag. Option, Side and the uncommitted Load screen keep the current
+source. AVG entry, committed Load and Music menu request a fade
+(`4206FF`, `4207AB/42082F`, `451590`), and confirmed Title Quit
+stops immediately (`41FC91`). Boot initializes the BGM multiplier to
+100 at `4134FF`; AVG teardown resets it at `420B49`.
+
+The port requests the title loop only at lifecycle boundaries, not repaint
+or every input event. It reuses the existing decode worker, WAV cache, native
+mixer and outgoing slot. A missing file leaves the title interactive. A private
+asset test checks the stored stereo PCM at 44.1 kHz, full loop bounds, and
+Album re-entry during the real port's Noise reveal; the test does not measure
+native speaker timing or Android output.
+
 ### Script-owned BGM gain
 
 `426438 → 436538 → 4173A4` (opcode `0x50`) updates the target gain but
@@ -322,6 +341,18 @@ Tests step original scr0001 (Track13) and scr0106 (Track19) instructions
 independently. This does not claim sample-exact output timing, persistence
 of fade progress, or that these two scripts execute consecutively.
 
+### Resting and snapshotted actor Y placement
+
+The pinned stage loader at 42AA99..42AAC1 and ordinary placement at
+42C093..42C0A6 subtract the loaded panel height from 480, divide the
+signed difference by two with truncation toward zero, and pass it to
+SetOffsetY (4D4FA4). A 480-pixel panel is unchanged; short poses are
+centered and oversized poses keep a negative origin rather than being
+bottom-aligned or clamped. Base sprites and eye/feather atlases share
+that origin in resting AVG and outgoing stage snapshots. Generated
+fixtures test both clipped edges and the unchanged full-height controls.
+This does not implement or verify the separate moving-actor compositor.
+
 ### Auto-reading delay
 
 The native `AutoSkipWait` field (`5FD110`, `4470C4`) stores milliseconds
@@ -332,6 +363,21 @@ with a one-tick minimum. The legacy port mixed units and effectively
 mapped both 2,000 and 5,000 to 4.5 seconds. Untagged old JSON values
 are preserved as literal milliseconds; there is no way to infer whether
 a previous build already overwrote an intended value.
+
+### Character-slot full-stage selector (0x65/0x66)
+
+The shared dispatch at 42792C maps operand 0 to the full-stage commit
+4278A8 with effect 0 and operand 1 to it with effect 2. The latter uses
+kernel 1 (42B448 selector minus one; 411ED7 advances eight of 128 blend
+units per tick), so the fade terminates at logical tick 16, not the generic
+effect 1/kernel 0 duration of 32 ticks. Existing protected/unprotected skip
+ownership is unchanged. These two selectors publish the full staged
+background and character bank without transferring actor records across
+slots. The other operands take the separate native character-bank path;
+this patch does not recreate its compositor. Generic stage opcode operand
+1 remains effect 1. The scheduler fixture drives both real opcode sequences
+and checks the staged background, donor refusal, midpoint and terminal
+dispatch; it does not measure native wall-clock pacing.
 
 ### Hosted AVG waits and NovelWin opening (#53 C10)
 

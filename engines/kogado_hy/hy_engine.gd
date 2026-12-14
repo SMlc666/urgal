@@ -48,6 +48,13 @@ static func _is_hypack_file(full_path: String) -> bool:
 
 static func _scan_hypack_files(dir_path: String) -> PackedStringArray:
 	var found := PackedStringArray()
+	if UrgalResourcePath.is_saf(dir_path):
+		# SAF providers need not support directory enumeration. Only inspect
+		# explicitly declared files, never the parent of a granted tree.
+		for pair in SrTitleProfile.new().get_archive_mounts():
+			if _is_hypack_file(UrgalResourcePath.child(dir_path, pair[1])):
+				found.append(pair[1])
+		return found
 	var da := DirAccess.open(dir_path)
 	if da == null:
 		return found
@@ -117,7 +124,7 @@ func boot(p_game_dir: String) -> Error:
 		for pak_pair in profile.get_archive_mounts():
 			var mount_prefix := str(pak_pair[0])
 			var pak_name := str(pak_pair[1])
-			var full_pak := game_dir + "/" + pak_name
+			var full_pak := UrgalResourcePath.child(game_dir, pak_name)
 			if FileAccess.file_exists(full_pak):
 				var prov := HyPackVFSProvider.new()
 				if prov.open(full_pak, codec):
@@ -129,7 +136,7 @@ func boot(p_game_dir: String) -> Error:
 			if mounted_lower.has(pak_name.to_lower()):
 				continue
 			var stem := pak_name.get_basename()
-			var full_pak := game_dir + "/" + pak_name
+			var full_pak := UrgalResourcePath.child(game_dir, pak_name)
 			var prov := HyPackVFSProvider.new()
 			if prov.open(full_pak, codec):
 				vfs.mount_provider(stem, prov, 15)
@@ -143,7 +150,11 @@ func boot(p_game_dir: String) -> Error:
 	# Generic TPF0 DFM form discovery from any *.exe in game_dir (never hardcodes SR.exe)
 	dfm_forms.clear()
 	_dfm_rects_cache.clear()
-	var exe_da := DirAccess.open(game_dir)
+	var exe_da := DirAccess.open(game_dir) if not UrgalResourcePath.is_saf(game_dir) else null
+	if UrgalResourcePath.is_tree(game_dir) and profile is SrTitleProfile:
+		dfm_forms = SrTitleProfile.mobile_forms(game_dir)
+		if dfm_forms.is_empty():
+			return ERR_FILE_CORRUPT
 	if exe_da != null:
 		exe_da.list_dir_begin()
 		while true:
@@ -197,6 +208,29 @@ func resolve_scene(alias_or_script: String) -> Dictionary:
 	return {}
 
 
+func can_enter_scene(alias: String) -> bool:
+	# Probe only the script selected by the same scene table as load_scene.
+	# The live VM already holds the default route; never replace it or step
+	# instructions merely to check that the other route can be loaded.
+	var rec := resolve_scene(alias)
+	var script := String(rec.get("script_file", ""))
+	if script.is_empty() or vfs == null or vm == null:
+		return false
+	var candidate := vm
+	if alias != vm.current_scene_alias:
+		var raw := vfs.read_bytes("Script/" + script, 4 * 1024 * 1024)
+		if raw.size() < 52 or raw.decode_u32(28) + raw.decode_u32(32) > raw.size() \
+				or raw.decode_u32(36) > 65536 or raw.decode_u32(48) > 65536:
+			return false
+		candidate = SR01ScriptVM.new()
+		if not candidate.load_script(raw):
+			return false
+	var start := int(rec.get("start_pc", 0))
+	if start == 0 and not candidate.functions.is_empty():
+		start = int(candidate.functions[0].entry_pc)
+	return not candidate.functions.is_empty() and start >= 0 and start + 2 <= candidate.code.size()
+
+
 func load_scene(alias_or_script: String) -> Dictionary:
 	if vfs == null or vm == null:
 		return {}
@@ -227,11 +261,19 @@ func load_scene(alias_or_script: String) -> Dictionary:
 	return rec
 
 
+func song_archive_path(song_code: String, mode: int = 0) -> String:
+	var name := profile.rhythm_archive_name(mode) if profile != null else ("Song.pak" if mode == 0 else "")
+	if song_code.is_empty() or name.is_empty():
+		return ""
+	return UrgalResourcePath.child(game_dir, "Song/%s/%s" % [song_code, name])
+
+
 func load_song(song_code: String) -> bool:
-	if codec == null or musicu == null or song_code.is_empty():
-		return false
-	var pak_path := game_dir + "/Song/" + song_code + "/Song.pak"
-	if not FileAccess.file_exists(pak_path):
+	return load_song_archive(song_archive_path(song_code))
+
+
+func load_song_archive(pak_path: String) -> bool:
+	if codec == null or musicu == null or pak_path.is_empty() or not FileAccess.file_exists(pak_path):
 		return false
 	var meta: PackedByteArray = codec.call("hypack_read_entry", pak_path, "Song")
 	var chart: PackedByteArray = codec.call("hypack_read_entry", pak_path, "song")

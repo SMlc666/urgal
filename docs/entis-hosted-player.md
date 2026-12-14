@@ -43,6 +43,7 @@ loading does not count as VM execution: `get_runtime_status()` reports
 and `running` separately. A failed load must not replace the active player.
 A normal return from CSX main restores the Urgal chooser instead of quitting
 the shared process. Standalone AdvPlayer still exits on completion.
-The existing Android app still owns its SAF permission flow and export; this
-desktop bridge does not implement Android launcher handoff. Synthetic
+The standalone Android app keeps its picker and export. The separate
+[unified host](android-host.md) owns its grant and prevents a second picker
+without replacing the player’s authored input or lifecycle. Synthetic
 execution is not evidence of original-game playability or media parity.

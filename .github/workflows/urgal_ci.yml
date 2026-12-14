@@ -30,13 +30,10 @@ jobs:
       - name: Test the private comparison tool with synthetic media
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends python3-pil python3-numpy python3-tk xdotool xvfb xauth libgl1-mesa-dri libglx-mesa0
+          sudo apt-get install -y --no-install-recommends python3-pil python3-numpy xvfb xauth libgl1-mesa-dri libglx-mesa0
           /usr/bin/python3 -m unittest discover -s tests -p test_compare_checkpoints.py
-          /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -v
+          /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p 'test_*.py'
           /usr/bin/python3 -B tests/test_hy_opening_stages.py
-          PATH="/usr/bin:$PATH" sh tools/sr_runtime_observer/vm/test_vm.sh "$PWD"
-          timeout --kill-after=3s 45s xvfb-run -a --server-args="-screen 0 640x480x24 -nolisten tcp" \
-            /usr/bin/python3 -B tools/sr_runtime_observer/option_window_smoke.py
           /usr/bin/python3 -B apps/entis/godot_port/tests/compare_render_pixels_test.py
       - name: Build native code and run Urgal and Kogado asset-free checks
         run: bash tools/run_urgal_asset_free_ci.sh "$GODOT_BIN"

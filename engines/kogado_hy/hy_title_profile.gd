@@ -9,13 +9,32 @@ extends RefCounted
 
 const WaitPage := preload("res://engines/kogado_hy/hy_wait_page.gd")
 
-# A profile must opt in to blocking, tick-driven uniform stage blends.
+# Default profiles preserve the legacy stage path. A concrete profile can
+# opt in to a blocking uniform blend or resolve the whole stage descriptor.
 func stage_fade_ticks(_selector: int) -> int:
 	return 0
 
 
+func stage_transition(selector: int) -> HyStageTransition:
+	var ticks := stage_fade_ticks(selector)
+	if ticks > 0:
+		return HyStageTransition.new(HyStageTransition.Paint.UNIFORM, -1, ticks)
+	return HyStageTransition.legacy(selector)
+
+
 func title_wait_page() -> WaitPage:
 	return null
+
+
+# An empty path keeps titles without a profile-assigned menu soundtrack silent.
+func title_bgm_path(_game_dir: String) -> String:
+	return ""
+
+
+# An empty rule keeps the existing direct title return. A concrete
+# profile may opt in to the supervisor Wait0 -> authored rule lifecycle.
+func title_return_rule() -> String:
+	return ""
 
 
 func get_game_id() -> String:
@@ -59,6 +78,11 @@ func resolve_rain_pair(_id: int) -> PackedStringArray:
 	return PackedStringArray()
 
 
+## Optional authored UI cue, independent of script numeric sound IDs.
+func ui_se_path(_event: String, _control: String) -> String:
+	return ""
+
+
 func resolve_se_vfs_paths(se_id: int) -> PackedStringArray:
 	return PackedStringArray([
 		"EvSE/%03d" % se_id,
@@ -67,7 +91,7 @@ func resolve_se_vfs_paths(se_id: int) -> PackedStringArray:
 
 
 func resolve_bgm_file_path(game_dir: String, bgm_id: int) -> String:
-	return game_dir.rstrip("/") + ("/BGM/Track%02d.bgm" % bgm_id)
+	return UrgalResourcePath.child(game_dir, "BGM/Track%02d.bgm" % bgm_id)
 
 
 func resolve_voice_pak_path(_game_dir: String, _voice_id: int, _script_id: int) -> String:
@@ -81,6 +105,10 @@ func free_play_songs(_game_dir: String, _unlocked: Array[int]) -> PackedStringAr
 func decode_rhythm_trigger(raw_song_param: int) -> Dictionary:
 	## Decodes VM rhythm opcode parameter into {song_code, mode}.
 	return {"song_code": "", "mode": 0, "raw": raw_song_param}
+
+
+func rhythm_archive_name(mode: int) -> String:
+	return "Song.pak" if mode == 0 else ""
 
 
 func get_save_magic() -> String:

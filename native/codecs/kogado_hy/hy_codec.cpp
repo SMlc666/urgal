@@ -1,3 +1,4 @@
+#include "urgal_reader.hpp"
 #include "hy_codec.hpp"
 #include "../../include/urgal_manifest.hpp"
 #include "../../include/urgal_codec_api.h"
@@ -672,14 +673,13 @@ Adp1Result decode_adp1(const uint8_t* data, size_t len) {
 bool HyPackArchive::open(const std::string& path, std::string* err_out) {
     entries_.clear();
     path_.clear();
-    std::ifstream f(path, std::ios::binary);
+    auto f = Reader::open(path);
     if (!f) {
         if (err_out) *err_out = "Failed to open archive: " + path;
         return false;
     }
     uint8_t hdr[16];
-    f.read(reinterpret_cast<char*>(hdr), 16);
-    if (f.gcount() != 16 || std::memcmp(hdr, "HyPack", 6) != 0) {
+    if (f->read(hdr, 16) != 16 || std::memcmp(hdr, "HyPack", 6) != 0) {
         if (err_out) *err_out = "Invalid HyPack magic";
         return false;
     }
@@ -687,16 +687,20 @@ bool HyPackArchive::open(const std::string& path, std::string* err_out) {
     data_size_ = read_u32_le(hdr + 8);
     uint32_t file_count = read_u32_le(hdr + 12);
 
-    f.seekg(static_cast<std::streamoff>(16) + static_cast<std::streamoff>(data_size_), std::ios::beg);
+    const uint64_t table_offset = 16ull + data_size_;
+    if (table_offset > f->length || file_count > (f->length - table_offset) / 48 ||
+        file_count > 1000000 || !f->seek(table_offset)) {
+        if (err_out) *err_out = "Invalid HyPack table range";
+        return false;
+    }
     std::vector<uint8_t> tbl(static_cast<size_t>(file_count) * 48);
-    f.read(reinterpret_cast<char*>(tbl.data()), static_cast<std::streamsize>(tbl.size()));
-    if (static_cast<size_t>(f.gcount()) != tbl.size()) {
+    if (f->read(tbl.data(), tbl.size()) != tbl.size()) {
         if (err_out) *err_out = "Truncated HyPack entry table";
         return false;
     }
     uint8_t crc_buf[2] = {0, 0};
-    f.read(reinterpret_cast<char*>(crc_buf), 2);
-    if (f.gcount() == 2) {
+    archive_crc_ = 0;
+    if (f->read(crc_buf, 2) == 2) {
         archive_crc_ = read_u16_le(crc_buf);
     }
 
@@ -716,7 +720,13 @@ bool HyPackArchive::open(const std::string& path, std::string* err_out) {
             e.filename.push_back('.');
             e.filename.append(reinterpret_cast<const char*>(ent + 21), ext_len);
         }
-        e.offset = read_u32_le(ent + 24) + 16;
+        const auto relative = read_u32_le(ent + 24);
+        if (relative > UINT32_MAX - 16 || relative > data_size_ || read_u32_le(ent + 32) > data_size_ - relative) {
+            entries_.clear();
+            if (err_out) *err_out = "Invalid HyPack payload range";
+            return false;
+        }
+        e.offset = relative + 16;
         e.usize = read_u32_le(ent + 28);
         e.psize = read_u32_le(ent + 32);
         e.comp_type = ent[36];
@@ -752,15 +762,15 @@ const HyPackEntry* HyPackArchive::find_entry(const std::string& name) const {
 }
 
 std::vector<uint8_t> HyPackArchive::read_entry(const HyPackEntry& entry, bool verify_crc, std::string* err_out) const {
-    std::ifstream f(path_, std::ios::binary);
+    auto f = Reader::open(path_);
     if (!f) {
         if (err_out) *err_out = "Failed to reopen archive";
         return {};
     }
+    if (entry.offset > f->length || entry.psize > f->length - entry.offset ||
+        !f->seek(entry.offset)) return {};
     std::vector<uint8_t> raw(entry.psize);
-    f.seekg(static_cast<std::streamoff>(entry.offset), std::ios::beg);
-    f.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(raw.size()));
-    if (static_cast<size_t>(f.gcount()) != raw.size()) {
+    if (f->read(raw.data(), raw.size()) != raw.size()) {
         if (err_out) *err_out = "Truncated entry payload";
         return {};
     }
