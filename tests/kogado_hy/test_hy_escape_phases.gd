@@ -234,6 +234,78 @@ func _test(label: String) -> void:
 	p.free()
 
 
+func _test_novel_backdrop() -> void:
+	var p := Player.new()
+	var dir := DirAccess.create_temp("hy-escape-wait")
+	if dir == null or not Isolation.attach(root, p) or not _stage(dir.get_current_dir(), p.vfs):
+		check(false, "NovelWait backdrop fixture mount")
+		p.free()
+		return
+	var tile := Image.create(20, 140, false, Image.FORMAT_RGBA8)
+	for i in range(7):
+		tile.fill_rect(Rect2i(0, i * 20, 20, 20), Color8(154, 99 + i * 15, 40))
+	if tile.save_png(dir.get_current_dir().path_join("menu/MesWait")) != OK:
+		check(false, "NovelWait distinct atlas")
+		p.free()
+		return
+	p.set_process(false)
+	p.engine.vm = SR01ScriptVM.new()
+	p.engine.vm.waiting_click = true
+	p.engine.vm.novel_mode = true
+	p.engine.vm.message_visible = true
+	p.engine.vm.message_buffer = "　雨"
+	p.avg_visible_chars = 2.0
+	p.engine.vm.active_bg = 1
+	p.app_state = p.AppState.AVG
+	p._render_current_state()
+	var before: Dictionary = p.build_avg_render_state()
+	var original: PackedByteArray = p.framebuffer.surface.image.get_data()
+	var first_wait_tick: int = p.surface_renderer.wait_tick(true)
+	check(not p.surface_renderer.advance_wait(true, 1.0 / 30.0), "wait stays within its tile")
+	var same: Dictionary = p.build_avg_render_state()
+	check(int(same.wait_tick) == first_wait_tick + 1 and before != same
+		and p.surface_renderer.menu_backdrop_matches(before, same), "same visible Novel tile reuses snapshot")
+	var changed := same.duplicate()
+	changed.message = "別の文章"
+	check(not p.surface_renderer.menu_backdrop_matches(before, changed), "changed dialogue cannot reuse")
+	changed = same.duplicate()
+	changed["manual_mes_cut"] = 0
+	check(not p.surface_renderer.menu_backdrop_matches(before, changed), "manual message owner cannot reuse")
+	var ordinary_before := before.duplicate()
+	var ordinary_after := same.duplicate()
+	ordinary_before.novel_mode = false
+	ordinary_after.novel_mode = false
+	check(not p.surface_renderer.menu_backdrop_matches(ordinary_before, ordinary_after), "different MesWait owner stays exact")
+	p.surface_renderer.render_avg_frame(same, false)
+	check(p.framebuffer.surface.image.get_data() == original, "same-tile redraw is byte-exact")
+	_key(true)
+	_key(false)
+	check(p.avg_menu_open and p.framebuffer.surface.image.get_data() == original, "actual Escape keeps identical immediate backdrop")
+	# Close through both timing boundaries before preparing the differing-tile control.
+	for _i in range(13):
+		p._process(Step)
+	_key(true)
+	_key(false)
+	for _i in range(13):
+		p._process(Step)
+	p._render_current_state()
+	before = p.build_avg_render_state()
+	original = p.framebuffer.surface.image.get_data()
+	check(p.surface_renderer.advance_wait(true, 2.0 / 30.0), "wait crosses its tile boundary")
+	var next: Dictionary = p.build_avg_render_state()
+	check(not p.surface_renderer.menu_backdrop_matches(before, next), "differing wait tile cannot reuse")
+	# Suppress presentation, not the changed tile: the independent draw
+	# derives the expected image, then restores an actually stale snapshot.
+	p.surface_renderer.render_avg_frame(next, false)
+	var expected: PackedByteArray = p.framebuffer.surface.image.get_data()
+	p.framebuffer.surface.image.set_data(ViewSize.x, ViewSize.y, false, Image.FORMAT_RGBA8, original)
+	check(expected != original and not p.avg_dirty, "stale differing tile is visibly distinguishable")
+	_key(true)
+	_key(false)
+	check(p.avg_menu_open and p.framebuffer.surface.image.get_data() == expected, "actual Escape redraws the changed tile")
+	p.free()
+
+
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	mode = args[0] if not args.is_empty() else ""
@@ -245,5 +317,7 @@ func _run() -> void:
 	root.size = ViewSize
 	for label in ["regular", "before-delivery-150ms", "during-slide-150ms"]:
 		await _test(label)
+	if mode.is_empty():
+		_test_novel_backdrop()
 	print("A15 Escape phases: trials=3 failures=", failures)
 	quit(int(failures > 0))

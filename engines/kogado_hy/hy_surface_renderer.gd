@@ -831,6 +831,26 @@ func wait_tick(novel: bool) -> int:
 	return _subwin.wait_tick(novel) if _subwin != null else 0
 
 
+func menu_backdrop_matches(before: Dictionary, after: Dictionary) -> bool:
+	if before == after:
+		return true
+	# The NovelWait clock can advance without changing its displayed
+	# tile. Reuse only a stable visible Novel click wait, and only when
+	# every other part of the last neutral AVG presentation is exact.
+	if _subwin == null or before.size() != after.size() or not after.get("novel_mode", false) \
+			or not after.get("mes_visible", false) or not after.get("waiting_click", false) \
+			or after.get("novel_panel_busy", false) or int(after.get("manual_mes_cut", -1)) >= 0:
+		return false
+	var old_tick: Variant = before.get("wait_tick")
+	var new_tick: Variant = after.get("wait_tick")
+	if not (old_tick is int and new_tick is int) or not _subwin.same_novel_wait_interval(old_tick, new_tick):
+		return false
+	for key in before:
+		if key != "wait_tick" and (not after.has(key) or before[key] != after[key]):
+			return false
+	return true
+
+
 func reset_calendar() -> void:
 	if _subwin != null:
 		_subwin.reset_calendar()

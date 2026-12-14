@@ -120,6 +120,38 @@ title witness shows them. The original-asset Slice A compares all framebuffer
 bytes between the authored and fallback title paths under both Music flag
 values. It is not an exact original-executable pixel-parity claim.
 
+### Title ↔ Option star wipe (#53 A01)
+
+The Title Config callback `4431A8` posts event 9. The supervisor uses selector
+`0x18` in both directions (`41FF03`, `41FF5C`); the selector enters the Star
+rule branch at `41F6F0` and selects kernel 14. `41F908` prepares the outgoing
+and incoming surfaces before `41C16E` resets GameTimer (`419644`).
+The reverse path persists settings before preparing its wipe
+(`41FF31 → 4080B8`).
+The timer callback `4195A0` advances at callback indices 6/13/20 for a 5 ms
+period, or 3/6/10 for the 10 ms fallback. These are nominal tick boundaries,
+not measured wall-clock receipt or presentation; the running timer mode must
+be witnessed. The native terminal flag is checked on a later dispatch
+(`41B6B9`), with the distinct nonzero-tick gate for 30fps at `416894`.
+
+On the port, 36 authored-menu Window input trials held and released Option
+and Return at three logical delivery rates, two holds and all three configured
+frame modes. The first oversized pre-release-contaminated delta was
+bounded by preparation; the released source differed from the pressed tile,
+the first sampled changing rule step was 8, and the page became visually
+complete before the terminal dispatch and input unlock. A down at the
+terminal composite did not arm a release after unlock; a fresh later
+gesture was accepted. These are headless software observations. In a
+second CPU pass, restoring the released Config frame dominated close
+preparation (median about 12 ms of 16 ms); local save/apply overhead
+was below 1 ms. The repaint is required to avoid retaining the pressed tile.
+
+The X11 shape comparator aligns observed coverage, not receiver timestamps.
+Its post-mouseup-command timestamp does not prove app receipt, and a stable
+target is not proof of input ownership. Physical onset and paired live
+ownership remain **NOT_RUN in these controls**. Do not adjust the timer
+from the earlier unpaired latency residual.
+
 ### AVG MenuWin DFM descriptors and native stagger
 
 `TSubWinUnit` names `MenuWin` and nine child buttons with Tags 0–8.
@@ -142,6 +174,26 @@ routes and dimming are preserved. The native controller's additional
 state-dependent enable masks at `0x004371A0`, full MenuWin keyboard
 navigation, and native rendered-pixel parity are not claimed here.
 Explicit DFM-disabled/hidden entries are honored.
+
+### Escape menu backdrop reuse (#53 A15)
+
+MenuWin startup captures the last neutral AVG picture only while its owner
+and presentation state are still valid. A live, stable Novel click wait
+may advance its counter without changing the authored `NovelWait` tile:
+`AnimeWait` is read from the active component tree, and similar elapsed
+values are equivalent only within the same complete tile interval. Changes
+to any other render field, a different tile, dirty state, manual/animated
+panel ownership, or lost capture retain the normal redraw path.
+
+In a Linux headless A01 run using the pinned original script, MenuWin DFM
+and nine authored menu tiles, the warm Escape handler median dropped from
+3.41 to 0.19 ms. The 112 software submissions matched byte for byte;
+sampled first ink, full rows and readiness stayed at their independent
+logical landmarks. Some room backgrounds were generated because the full
+original event pack was unavailable. The observation is CPU work after
+delivery, not a measurement of physical keyboard, screen or Android
+latency. It neither changes MenuWin's authored motion nor addresses the
+letter advance after an already visible wait icon.
 
 ## 3. Ported & Remaining Evidenced Subsystems (Tracked Explicitly, Zero Pretense)
 
