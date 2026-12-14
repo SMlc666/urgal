@@ -23,6 +23,9 @@ FIXED_PINS = HERE / "hosted_opening_pins.json"
 DRIVER = HERE / "opening_first_route.py"
 WAIT_EXTRACTOR = HERE / "extract_opening_wait.gd"
 REFS = {"title.png", "pause.png", "wait.png", "wait_atlas.png"}
+# This exact, already pinned release has one additional outer directory.
+# Do not infer allowed depth from a newly supplied pin or reference archive.
+TWO_WRAPPER_ORIGINAL_SHA256 = "ce1b10491809e2fcf4a27e8cbaf798e0427d3c8344b6e9caf78ff8eceb496dc6"
 ORIGINAL_PE = "2acc9a82f7b766919f6416f69665be12a43723286696c76fc9cb13be8b64337f"
 EXPECTED_CHECKPOINTS = ["title", "loading", "rain", "letter", "visible_first_pause"]
 REPORT_MAX = 4096
@@ -144,7 +147,8 @@ def unpack(archive, destination, digest, references=False):
                     raise SourceFailure(SourceStage.ROOT_MISSING)
                 if len(candidates) > 1:
                     raise SourceFailure(SourceStage.ROOT_AMBIGUOUS)
-                if len(candidates[0].parts) > 1:
+                wrapper_limit = 2 if not references and digest == TWO_WRAPPER_ORIGINAL_SHA256 else 1
+                if len(candidates[0].parts) > wrapper_limit:
                     raise SourceFailure(SourceStage.WRAPPER_DEPTH)
                 base = candidates[0]
                 wanted = {}
