@@ -250,7 +250,11 @@ def input_trace(run, role):
         os.close(fd)
 
 
-WIN32_GATE_DIAG_UI = ("unused", "pump", "gate", "wait", "wait_failed")
+WIN32_GATE_DIAG_UI = (
+    "unused", "peek", "gate", "wait", "wait_failed", "translate", "dispatch",
+    "callback", "default_proc", "paint_begin", "paint_draw", "paint_end", "startup",
+)
+WIN32_GATE_DIAG_SATURATED = 0xFFFFFF
 WIN32_GATE_DIAG_IO = (
     "not_tried", "seek", "seek_failed", "read", "read_failed", "empty", "short",
     "wrong_phase", "malformed", "query_bits", "ack_write", "acked", "blocked",
@@ -293,16 +297,19 @@ class Win32Gate:
         except (OSError, RuntimeError):
             return None
         word = int.from_bytes(first, "little")
-        epoch, ui, io = word >> 8, (word >> 4) & 15, word & 15
-        if not epoch or not 0 < ui < len(WIN32_GATE_DIAG_UI) or io >= len(WIN32_GATE_DIAG_IO):
+        serial, ui, io = word >> 8, (word >> 4) & 15, word & 15
+        if not serial or not 0 < ui < len(WIN32_GATE_DIAG_UI) or io >= len(WIN32_GATE_DIAG_IO):
             return None
-        return epoch, ui, io
+        return serial, ui, io
 
     def failure_diagnostic(self, phase, baseline):
         current = self.diagnostic_snapshot(phase)
         if current is None or (baseline is not None and current[0] < baseline[0]):
             return "diagnostic_unavailable"
-        state = "first_observed" if baseline is None else ("unchanged" if current == baseline else "changed")
+        if current[0] == WIN32_GATE_DIAG_SATURATED:
+            state = "serial_saturated"
+        else:
+            state = "first_observed" if baseline is None else ("unchanged" if current == baseline else "changed")
         return (f"ui={WIN32_GATE_DIAG_UI[current[1]]} gate={WIN32_GATE_DIAG_IO[current[2]]} "
                 f"since_arm={state}")
 

@@ -402,8 +402,8 @@ class Win32ReceiverGateTests(unittest.TestCase):
                         gate.ready(Mock(), 0, seconds=.06)
 
     @staticmethod
-    def write_diag(gate, epoch, ui, io, stage=0):
-        value = (epoch << 8) | (ui << 4) | io
+    def write_diag(gate, serial, ui, io, stage=0):
+        value = (serial << 8) | (ui << 4) | io
         os.pwrite(gate.diagnostic.fd, value.to_bytes(4, "little"), stage * 4)
 
     def test_telemetry_classifies_stalled_and_progressing_no_reply_without_authorizing_f8(self):
@@ -436,6 +436,27 @@ class Win32ReceiverGateTests(unittest.TestCase):
                     self.assertNotIn(gate.nonces[0].decode(), str(error))
                     self.assertEqual(gate.responses(), [])
 
+    def test_telemetry_distinguishes_operations_without_guessing_blocked_api(self):
+        expected = (
+            (1, "peek"), (5, "translate"), (6, "dispatch"), (7, "callback"),
+            (8, "default_proc"), (9, "paint_begin"), (10, "paint_draw"),
+            (11, "paint_end"), (12, "startup"),
+        )
+        with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32-omit") as gate:
+            for ui, label in expected:
+                self.write_diag(gate, 10, ui, 0)
+                self.assertEqual(gate.failure_diagnostic(0, (10, ui, 0)),
+                                 f"ui={label} gate=not_tried since_arm=unchanged")
+                # The same API/IO label was revisited: not a stable stall.
+                self.write_diag(gate, 11, ui, 0)
+                self.assertEqual(gate.failure_diagnostic(0, (10, ui, 0)),
+                                 f"ui={label} gate=not_tried since_arm=changed")
+            limit = (1 << 24) - 1
+            self.write_diag(gate, limit, 1, 0)
+            self.assertEqual(gate.failure_diagnostic(0, (limit, 1, 0)),
+                             "ui=peek gate=not_tried since_arm=serial_saturated")
+            self.assertEqual(gate.responses(), [])
+
     def test_telemetry_separates_leader_exit_from_expired_focus_flags(self):
         with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32") as gate:
             self.write_diag(gate, 5, 2, 14)
@@ -466,7 +487,7 @@ class Win32ReceiverGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32") as gate:
             self.assertIsNone(gate.diagnostic_snapshot(0))
             self.assertIsNone(gate.diagnostic_snapshot(4))
-            for diag in ((0, 3, 5), (1, 0, 5), (1, 5, 5), (1, 2, 15)):
+            for diag in ((0, 3, 5), (1, 0, 5), (1, 13, 5), (1, 2, 15)):
                 self.write_diag(gate, *diag)
                 self.assertIsNone(gate.diagnostic_snapshot(0))
             self.write_diag(gate, 9, 3, 6)
