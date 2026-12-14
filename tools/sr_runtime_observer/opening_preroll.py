@@ -99,7 +99,7 @@ class Preroll:
                     enter_samples=len(entering), exit_samples=len(exiting))
 
 
-def compare(root, opening_refs, preroll, *, independent=False):
+def compare(root, opening_refs, preroll, *, independent=False, manifest_version=1):
     root = private(root)
     runs = []
     streams = []
@@ -123,7 +123,8 @@ def compare(root, opening_refs, preroll, *, independent=False):
             return dict(status="NOT_RUN", side=role)
         try:
             runs.append(opening_pair.inspect(folder, role, opening_refs,
-                                             analyze=analyze if independent else preroll.analyze))
+                                             analyze=analyze if independent else preroll.analyze,
+                                             manifest_version=manifest_version))
         except (OSError, ValueError, TypeError, KeyError, IndexError, RecursionError) as exc:
             why = modal_pair.reason(exc)
             return dict(status="FAIL" if role == "port" and why.startswith("preroll.") else "ENVIRONMENT_BLOCKED",
@@ -135,8 +136,8 @@ def compare(root, opening_refs, preroll, *, independent=False):
     return dict(status="PASS", scope="title_wait_visual", original=runs[0][1], port=runs[1][1])
 
 
-def compare_bound(root, refs):
-    """Matrix gate for existing v1 captures that predate Wait reference metadata."""
+def compare_bound(root, refs, *, manifest_version=1):
+    """Matrix gate binding private captures to the verified Wait reference."""
     root, refs = private(root), private(refs)
     for role in ROLES:
         folder = root / role
@@ -160,7 +161,8 @@ def compare_bound(root, refs):
         expected = Image.new("RGB", (640, 480))
         expected.paste(art.convert("RGB").crop((0, 0, 240, 72)), (384, 392))
     require(expected.tobytes() == wait.tobytes(), "unbound_wait")
-    return compare(root, opening_pair.References(title, pause), Preroll(title, wait), independent=True)
+    return compare(root, opening_pair.References(title, pause), Preroll(title, wait),
+                   independent=True, manifest_version=manifest_version)
 
 
 def main():

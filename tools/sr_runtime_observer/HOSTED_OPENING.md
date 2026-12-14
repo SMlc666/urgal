@@ -62,13 +62,22 @@ then independently hashes and checks its fresh neutral frame before moving
 onto Start. The original also requires exact native neutral art on that
 frame and exact Start hover art before pressing. Bounded readiness/check
 failures publish only `original.not_title` or `port.not_title` for the title
-gate; missing verified original hover sends no button input. Both sides in
-this selected mode hold Start 350 ms (the
-existing verified native Start gesture); the legacy direct `real` mode still
-holds 70 ms for measurement. Time zero remains the return from mouse-up on
-each side, with the same title-to-release guard, post-release sample deadlines,
-and all existing phase and comparison gates. The result is sampled visual
-scope only, not VM or audio parity.
+gate. Native calibration and measured original hover failures have distinct
+fixed statuses; neither sends a button event without exact verified hover.
+
+The virtual mode explicitly uses a version 2 manifest on both sides. It hashes
+the actual neutral and actual pre-press frames and records their own capture
+timestamps. Verified original hover can take up to four seconds to observe,
+and the separate neutral-to-pre-press interval must be positive and no more
+than five seconds. The port records its actual pre-press frame after moving
+to the same point; the port hover visual response is not scored. The
+500 ms guard covers actual pre-press capture to completed release on both
+sides. Each side holds Start 350 ms, with time zero remaining the return
+from mouse-up. Both comparison passes require v2 in this mode and recheck
+the hashes and exact native neutral/hover art. Post-release sample deadlines
+and phase/anti-replay gates are unchanged. The legacy direct `real` mode
+retains v1, its 70 ms measured hold and original neutral-to-release guard.
+Neither mode claims parity in hover timing, VM, or audio.
 
 ### Native input diagnostic (no comparison)
 
