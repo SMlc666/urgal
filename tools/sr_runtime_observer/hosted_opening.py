@@ -207,9 +207,36 @@ def bounded_report_depth(value):
     return True
 
 
-def published_status(rc, path=None, *, allow_pair=True, input_details=None):
-    """Accept only our bounded visual report, never arbitrary child text."""
-    if rc not in (0, 1, 2) or path is None or (not allow_pair and rc != 2):
+OPENING_PHASES = {"CALIBRATION", "RESTORE_AFTER_CALIBRATION", "ORIGINAL_CAPTURE",
+                  "RESTORE_AFTER_ORIGINAL", "PORT_CAPTURE", "COMPARE"}
+CHILD_FAILURES = {"opening_child_timeout", "opening_child_signalled", "opening_child_exit",
+                  "opening_child_report_missing", "opening_child_report_invalid",
+                  "opening_stage_failed"}
+
+
+class ChildStop(Enum):
+    TIMEOUT = "opening_child_timeout"
+    SIGNALLED = "opening_child_signalled"
+
+
+class EmptyReport(ValueError):
+    pass
+
+
+def read_report(report):
+    raw = report.read(REPORT_MAX + 1)
+    if not raw:
+        raise EmptyReport()
+    if len(raw) > REPORT_MAX:
+        raise ValueError("report size")
+    row = json.loads(raw, object_pairs_hook=unique_report_object, parse_constant=reject_report_constant)
+    if not isinstance(row, dict) or not bounded_report_depth(row):
+        raise ValueError("report shape")
+    return row
+
+
+def classify_report(rc, row, *, allow_pair=True, input_details=None):
+    if rc not in (0, 1, 2) or (not allow_pair and rc != 2):
         return ("NOT_RUN", "unverified")
     try:
         from opening_first_route import DIFFERENCES, KNOWN
@@ -217,14 +244,6 @@ def published_status(rc, path=None, *, allow_pair=True, input_details=None):
         from native_input_trace import TERMINALS as INPUT_TERMINALS
         from xserver_button import STATES as XBUTTON_STATES
         from wine_virtual_desktop import TERMINALS as VIRTUAL_TERMINALS
-        with path.open("rb") as report:
-            raw = report.read(REPORT_MAX + 1)
-        if len(raw) > REPORT_MAX:
-            raise ValueError("report size")
-        row = json.loads(raw, object_pairs_hook=unique_report_object,
-                         parse_constant=reject_report_constant)
-        if not isinstance(row, dict) or not bounded_report_depth(row):
-            raise ValueError("report shape")
         status, cursor = row.get("status"), row.get("first")
         visual = row.get("scope") == "sampled_opening_visual_checkpoints"
         if (rc == 0 and visual and status == "OBSERVED_VISUAL_PASS" and
@@ -236,7 +255,8 @@ def published_status(rc, path=None, *, allow_pair=True, input_details=None):
             return ("DIFF", cursor)
         if rc == 2 and status in ("NOT_RUN", "ENVIRONMENT_BLOCKED") and cursor in KNOWN | TERMINALS | INPUT_TERMINALS | VIRTUAL_TERMINALS | {
                 "capture_or_evidence_environment", "missing_capture", "missing_wait_references",
-                "private_capture_not_enabled", "wrong_window_owner", "driver_startup"}:
+                "private_capture_not_enabled", "wrong_window_owner", "driver_startup",
+                "invalid_evidence"} | CHILD_FAILURES:
             if (not allow_pair and input_details is not None and cursor in INPUT_TERMINALS
                     and status == "NOT_RUN"):
                 if row.get("root_focus_fallback") is True:
@@ -248,6 +268,23 @@ def published_status(rc, path=None, *, allow_pair=True, input_details=None):
     except (ImportError, UnicodeError, OSError, ValueError, TypeError, RecursionError):
         pass
     return ("NOT_RUN", "unverified")
+
+
+def published_status(rc, path=None, *, allow_pair=True, input_details=None, opening_details=None):
+    """Accept only our bounded visual report, never arbitrary child text."""
+    if rc not in (0, 1, 2) or path is None or (not allow_pair and rc != 2):
+        return ("NOT_RUN", "unverified")
+    try:
+        with path.open("rb") as report:
+            row = read_report(report)
+        result = classify_report(rc, row, allow_pair=allow_pair, input_details=input_details)
+        phase = row.get("opening_phase")
+        if (allow_pair and rc == 2 and opening_details is not None and result[1] != "unverified"
+                and isinstance(phase, str) and phase in OPENING_PHASES):
+            opening_details["phase"] = phase
+        return result
+    except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
+        return ("NOT_RUN", "unverified")
 
 
 class RoleStartupError(RuntimeError):
@@ -293,9 +330,9 @@ def private_child(obs, argv, env, seconds, stdout=subprocess.DEVNULL):
             time.sleep(.10)
         obs.STOP.checkpoint()
         if obs.leader_running(child):
-            return 2
+            return ChildStop.TIMEOUT
         result = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
-        return result.si_status if result.si_code == os.CLD_EXITED else 2
+        return result.si_status if result.si_code == os.CLD_EXITED else ChildStop.SIGNALLED
     finally:
         obs.terminate(child)
 
@@ -374,16 +411,20 @@ def inner(run, godot):
     virtual = os.environ.get("SR_OPENING_REAL_VIRTUAL") == "1"
     if virtual and not calibration:
         raise ValueError("virtual comparison requires native calibration")
-    with (run/"report.json").open("xb") as report:
+    with (run/"report.json").open("x+b") as report:
         if calibration:
             atlas = run/"native-wait.png"
             env = dict(common, SR_OPENING_WAIT_PAK=str(game/"SR.pak"),
                        SR_OPENING_WAIT_OUTPUT=str(atlas))
-            if private_child(obs, [godot, "--path", str(ROOT), "--headless",
-                                   "--audio-driver", "Dummy", "--script",
-                                   str(WAIT_EXTRACTOR)], env, 25) != 0:
-                report.write(b'{"status":"NOT_RUN","first":"native_wait_invalid"}')
-                return 2
+            try:
+                result = private_child(obs, [godot, "--path", str(ROOT), "--headless",
+                                       "--audio-driver", "Dummy", "--script",
+                                       str(WAIT_EXTRACTOR)], env, 25)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                return opening_failure(report, "CALIBRATION", "opening_stage_failed")
+            if result != 0:
+                reason = result.value if isinstance(result, ChildStop) else "native_wait_invalid"
+                return opening_failure(report, "CALIBRATION", reason)
         else:
             atlas = None
         return capture_roles(obs, run, godot, game, common, report,
@@ -501,18 +542,57 @@ def diagnose_input(obs, run, godot, game, common, report, *, virtual=False):
     return 2
 
 
+def reset_report(report):
+    report.seek(0)
+    report.truncate()
+    report.flush()
+
+
+def opening_failure(report, phase, reason):
+    if phase not in OPENING_PHASES:
+        raise ValueError("unknown opening phase")
+    reset_report(report)
+    report.write(json.dumps({"status": "NOT_RUN", "first": reason,
+                             "opening_phase": phase}).encode("ascii"))
+    return 2
+
+
+def role_receipt(report, rc, phase, *, capture_side=None):
+    # Read only the trusted driver child's bounded output. Envelope phase
+    # is derived here, never copied from the child's row.
+    def fail(reason):
+        return opening_failure(report, phase, reason)
+
+    if isinstance(rc, ChildStop):
+        return fail(rc.value)
+    if rc not in ((0, 2) if capture_side is not None else (0, 1, 2)):
+        return fail("opening_child_exit")
+    try:
+        report.seek(0)
+        row = read_report(report)
+    except EmptyReport:
+        return fail("opening_child_report_missing")
+    except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
+        return fail("opening_child_report_invalid")
+    if capture_side is not None and rc == 0:
+        if row == {"status": "RECORDED_PRIVATE_VISUAL", "side": capture_side}:
+            return 0
+        return fail("opening_child_report_invalid")
+    status, reason = classify_report(rc, row, allow_pair=capture_side is None)
+    if reason == "unverified":
+        return fail("opening_child_report_invalid")
+    if status == "NOT_RUN":
+        # Do not forward arbitrary text, untrusted phase, or unread bytes.
+        return fail(reason)
+    return rc
+
+
 def capture_roles(obs, run, godot, game, common, report, *,
                   atlas=None, original_digest=None, virtual=False):
     import wine_virtual_desktop as vd
     if virtual and atlas is None:
         raise ValueError("virtual comparison needs native calibration")
     virtual_options = {"virtual": True} if virtual else {}
-
-    def not_run(reason):
-        report.seek(0)
-        report.truncate()
-        report.write(json.dumps({"status": "NOT_RUN", "first": reason}).encode("ascii"))
-        return 2
 
     if atlas is not None:
         import native_opening_calibration as cal
@@ -525,25 +605,28 @@ def capture_roles(obs, run, godot, game, common, report, *,
                 cal.calibrate(window, process, game/"SR.exe", atlas, run/"pair"/"refs",
                               obs.STOP.checkpoint)
         except RoleStartupError as err:
-            if virtual and str(err) in vd.TERMINALS:
-                return not_run(str(err))
-            startup_report(report)
-            return 2
+            reason = str(err) if virtual and str(err) in vd.TERMINALS else "driver_startup"
+            return opening_failure(report, "CALIBRATION", reason)
         except cal.CalibrationError as err:
             code = str(err)
             if virtual and code == "native_start_hover_unverified":
                 code = "native_calibration_start_hover_unverified"
-            return not_run(code)
-        except (OSError, ValueError, subprocess.SubprocessError):
-            if virtual:
-                return not_run(vd.NO_CHILD)
-            raise
+            elif code not in cal.TERMINALS:
+                code = "opening_stage_failed"
+            return opening_failure(report, "CALIBRATION", code)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            return opening_failure(report, "CALIBRATION", vd.NO_CHILD if virtual else "opening_stage_failed")
         # There is no measurement manifest from the calibration instance.
         # Starts below have distinct profiles and fresh pristine resources.
-        restore_game(run, game, original_digest)
+        try:
+            restore_game(run, game, original_digest)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            return opening_failure(report, "RESTORE_AFTER_CALIBRATION", "opening_stage_failed")
 
     for role in ("original", "port"):
+        phase = "ORIGINAL_CAPTURE" if role == "original" else "PORT_CAPTURE"
         virtual_original = virtual and role == "original"
+        launched_driver = False
         try:
             with owned_role(obs, run, role, role, godot, game, common,
                             **(virtual_options if virtual_original else {})) as (process, xid):
@@ -554,35 +637,41 @@ def capture_roles(obs, run, godot, game, common, report, *,
                     window = VirtualOpeningWindow(env["DISPLAY"], int(xid), 16, role, process.pid)
                     with cal.owned_wait(process.pid, game/"SR.exe") as vm_wait:
                         if vm_wait is None:
-                            return not_run("native_vm_reader_unavailable")
+                            return opening_failure(report, phase, "native_vm_reader_unavailable")
                     root_xid, parent_xid = window.desktop_binding
                     env.update(SR_OPENING_VIRTUAL_ROOT=str(root_xid),
                                SR_OPENING_VIRTUAL_PARENT=str(parent_xid))
                 if role == "port":
                     env["SR_OPENING_PORT_PROJECT"] = str(ROOT)
-                report.seek(0)
-                report.truncate()
+                reset_report(report)
+                launched_driver = True
                 result = private_child(obs, [sys.executable, "-B", str(DRIVER), "capture", role],
                                        env, 70, stdout=report)
-                if result != 0:
-                    return 2
+                receipt = role_receipt(report, result, phase, capture_side=role)
+                if receipt != 0:
+                    return receipt
         except RoleStartupError as err:
-            if virtual_original and str(err) in vd.TERMINALS:
-                return not_run(str(err))
-            startup_report(report)
-            return 2
-        except (OSError, ValueError, subprocess.SubprocessError) as err:
-            if virtual_original:
-                return not_run(str(err) if isinstance(err, cal.CalibrationError) else vd.NO_CHILD)
-            raise
+            reason = str(err) if virtual_original and str(err) in vd.TERMINALS else "driver_startup"
+            return opening_failure(report, phase, reason)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as err:
+            reason = "opening_stage_failed"
+            if virtual_original and not launched_driver:
+                reason = str(err) if isinstance(err, cal.CalibrationError) and str(err) in cal.TERMINALS else vd.NO_CHILD
+            return opening_failure(report, phase, reason)
         if role == "original" and atlas is not None:
-            restore_game(run, game, original_digest)
-            (run/"original_zip_sha256.zip").unlink()
-    report.seek(0)
-    report.truncate()
+            try:
+                restore_game(run, game, original_digest)
+                (run/"original_zip_sha256.zip").unlink()
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                return opening_failure(report, "RESTORE_AFTER_ORIGINAL", "opening_stage_failed")
+    reset_report(report)
     compare_env = dict(common, SR_OPENING_VIRTUAL_PAIR="1") if virtual else common
-    return private_child(obs, [sys.executable, "-B", str(DRIVER), "compare"], compare_env, 35,
-                         stdout=report)
+    try:
+        result = private_child(obs, [sys.executable, "-B", str(DRIVER), "compare"], compare_env, 35,
+                               stdout=report)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return opening_failure(report, "COMPARE", "opening_stage_failed")
+    return role_receipt(report, result, "COMPARE")
 
 
 def main():
@@ -590,7 +679,7 @@ def main():
         return inner(Path(sys.argv[2]), sys.argv[3])
     cursor = "preflight"
     status, stage = "NOT_RUN", "unverified"
-    input_details = {}
+    input_details, opening_details = {}, {}
     try:
         mode = sys.argv[1]
         if mode == "rehearse":
@@ -655,14 +744,23 @@ def main():
                                    cwd=ROOT, env=env, check=False, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             status, stage = published_status(child.returncode, run/"report.json",
-                                             allow_pair=not diagnostic, input_details=input_details)
+                                             allow_pair=not diagnostic, input_details=input_details,
+                                             opening_details=opening_details)
+            if stage == "unverified":
+                if child.returncode == 124:
+                    stage = "opening_worker_timeout"
+                elif child.returncode not in (0, 1, 2):
+                    stage = "opening_worker_exit"
+                else:
+                    stage = "opening_worker_report_unverified"
     except SourceFailure as err:
         status, stage = "NOT_RUN", err.stage.value
     except Exception:
-        status, stage = "NOT_RUN", "unverified"
+        status, stage = "NOT_RUN", "opening_worker_exception" if cursor == "opening" else "unverified"
     focus = " NATIVE_START_XFOCUS=ROOT_FALLBACK" if input_details.get("root_focus_fallback") else ""
     xbutton = f" NATIVE_START_XBUTTON={input_details['xbutton']}" if "xbutton" in input_details else ""
-    print(f"ORIGINAL_PAIR={status} CURSOR={cursor if stage == 'unverified' else stage}{focus}{xbutton}")
+    opening_phase = f" OPENING_STAGE={opening_details['phase']}" if "phase" in opening_details else ""
+    print(f"ORIGINAL_PAIR={status} CURSOR={cursor if stage == 'unverified' else stage}{focus}{xbutton}{opening_phase}")
     return {"PASS": 0, "DIFF": 1}.get(status, 2)
 
 
