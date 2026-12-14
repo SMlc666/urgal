@@ -12,6 +12,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 
 import opening_pair
 import opening_preroll
@@ -109,17 +110,21 @@ class VirtualOpeningWindow(OwnedOpeningWindow):
         import native_opening_calibration as cal
         self.command("mousemove", "639", "479")
         cal.observe_title(self, lambda: None)
-        cal.observe_start_hover(self, lambda: None)
         self._prepared = True
+
+    def require_neutral_title(self, image):
+        import native_opening_calibration as cal
+        require(cal.sr_accept.classify(image)[0] == "neutral", "not_title")
 
     def click(self, point):
         import native_opening_calibration as cal
         require(self._prepared and point == opening_pair.START, vd.NO_CHILD)
         self._prepared = False
-        # Preparation was outside the recording clock; exact hover must still
-        # be present at this click, not merely in calibration or preparation.
-        image = self.grab().convert("RGB")
-        require(cal.sr_accept.classify(image)[0] == "hover", "native_start_hover_unverified")
+        # The capture has already recorded its fresh neutral frame. Move
+        # onto Start now, and require its exact art before the guarded down.
+        # The normal calibration may wait longer; this measured gesture
+        # must leave room for its 350 ms hold in the existing 500 ms gate.
+        cal.observe_start_hover(self, lambda: None, timeout=.08, poll=.01)
         cal.press_verified_start(self)
 
 
@@ -127,6 +132,27 @@ class PairedPortOpeningWindow(OwnedOpeningWindow):
     def click(self, point):
         require(self.role == "port" and point == opening_pair.START, "wrong_input")
         super().click(point, hold=.35)
+
+
+def prepare_port_title(window, refs, *, now=time.monotonic, sleep=time.sleep):
+    window.check()
+    window.command("mousemove", "639", "479")
+    deadline = now() + 8
+    consecutive = 0
+    while now() < deadline:
+        window.check()
+        try:
+            refs.check_title(window.grab().convert("RGB"))
+        except ValueError as exc:
+            if str(exc) != "not_title":
+                raise
+            consecutive = 0
+        else:
+            consecutive += 1
+            if consecutive == 2:
+                return
+        sleep(.10)
+    raise ValueError("port.not_title")
 
 
 def capture(root, role, env=os.environ, *, window_factory=OwnedOpeningWindow,
@@ -162,17 +188,30 @@ def capture(root, role, env=os.environ, *, window_factory=OwnedOpeningWindow,
         window = virtual_factory(display, int(env["SR_OPENING_WINDOW"], 0), 16, role,
                                  int(env["SR_OPENING_OWNER_PID"]),
                                  desktop_binding=tuple(map(int, binding)))
-        window.prepare_start()
-        seal["seal_guard"] = window.verify_input_boundary
+        try:
+            window.prepare_start()
+        except ValueError as exc:
+            if str(exc) == "native_title_unverified":
+                raise ValueError("original.not_title") from None
+            raise
+        seal.update(seal_guard=window.verify_input_boundary,
+                    title_guard=window.require_neutral_title)
     else:
         require(not any(value is not None for value in binding), vd.NO_CHILD)
         factory = paired_port_factory if virtual_pair == "1" else window_factory
         window = factory(display, int(env["SR_OPENING_WINDOW"], 0),
                          16 if role == "original" else 24, role,
                          int(env["SR_OPENING_OWNER_PID"]))
-    # Existing capture independently checks calibrated Title and then
-    # performs exactly one down/up at START, no retries.
-    capture_fn(window, role, refs, out / role, project=project, **seal)
+    if virtual_pair == "1" and role == "port":
+        prepare_port_title(window, refs)
+    # Readiness never substitutes for the fresh, hashed, timed title frame.
+    # The capture performs exactly one down/up at START, no retries.
+    try:
+        capture_fn(window, role, refs, out / role, project=project, **seal)
+    except ValueError as exc:
+        if virtual_pair == "1" and str(exc) == "not_title":
+            raise ValueError(role + ".not_title") from None
+        raise
     return {"status": "RECORDED_PRIVATE_VISUAL", "side": role}
 
 
@@ -186,7 +225,7 @@ KNOWN = UNOBSERVED | {"rain.static", "wrong_order", "letter.calendar", "same_run
                       "replayed_opening", "wrong_input", "clock_gap", "clock_duration",
                       "linked_capture", "linked_wait_reference", "invalid_wait_atlas",
                       "unbound_wait", "missing_wait_references", "changed_frame",
-                      "not_title", "bad_run", "port.unverified_environment", "wrong_focus",
+                      "not_title", "original.not_title", "port.not_title", "bad_run", "port.unverified_environment", "wrong_focus",
                       "wrong_window_owner", "window_moved", "native_title_unverified",
                       "native_start_hover_unverified"} | vd.TERMINALS
 DIFFERENCES = {"rain.top", "rain.bottom", "rain.static", "wrong_order", "letter.calendar"} | {
