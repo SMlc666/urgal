@@ -469,14 +469,16 @@ func _draw_stage_rule(mask: UrgalSurface) -> void:
 
 
 func snapshot_stage_for_effect(prev_state: Dictionary, effect: HyStageTransition,
-		retain_masked_weather := false) -> void:
+		retain_type5_weather := false) -> void:
 	if _prev_stage_surface == null:
 		_prev_stage_surface = UrgalSurface.new(WIDTH, HEIGHT, Color(0, 0, 0, 1))
 	_retained_weather = null
-	if retain_masked_weather and effect.paint == HyStageTransition.Paint.RULE and effect.kernel == 14 \
-			and _window_weather_mask != null and _window_weather_mask.get_size() == Vector2i(WIDTH, HEIGHT) \
+	var valid_mask := _window_weather_mask != null and _window_weather_mask.get_size() == Vector2i(WIDTH, HEIGHT)
+	if retain_type5_weather and effect.paint == HyStageTransition.Paint.RULE and effect.kernel == 14 \
+			and (valid_mask or _window_weather_unmasked) \
 			and not prev_state.get("perspective_rain", false) and not prev_state.get("rain_active", false):
-		_retained_weather = RetainedWeather.new(_window_weather, _window_weather_mask, int(prev_state.get("rain_level", 0)))
+		_retained_weather = RetainedWeather.new(_window_weather, _window_weather_mask,
+			int(prev_state.get("rain_level", 0)), _window_weather_unmasked_ink)
 	_render_stage_to(_prev_stage_surface, prev_state, false, _retained_weather)
 	if _retained_weather != null and _retained_weather.base == null:
 		_retained_weather = null
@@ -679,8 +681,11 @@ func _render_stage_to(target: UrgalSurface, state: Dictionary, bind_weather: boo
 		_bind_window_weather_source(weather_source, unmasked)
 	if weather_source != null and weather_source == _window_weather_source:
 		var tier := int(state.get("rain_level", 0))
-		if unmasked and _window_weather_unmasked_ink:
-			_window_weather.render_unmasked_window(target, tier)
+		if unmasked:
+			if _window_weather_unmasked_ink:
+				_window_weather.render_unmasked_window(target, tier)
+			if record_weather != null:
+				record_weather.base = _stage_base_color
 		elif weather_source == _window_weather_mask:
 			_window_weather.render_masked_window(target, weather_source, tier)
 			if record_weather != null:

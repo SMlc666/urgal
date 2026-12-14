@@ -35,7 +35,7 @@ the first regenerated phase. An exhaustive RGBA comparison with a
 fresh full draw checks the clipped repair including a partially
 transparent actor, eye and feather frames, and stage masks. The
 synthetic test does not measure handset or native display cadence.
-Unmasked retained weather and script-driven rain, stateful transitions,
+Script-driven rain, stateful transitions,
 actor-only commits, and old actor motion remain out of scope.
 
 ## Unmasked current WeatherBack (bank 0)
@@ -57,10 +57,38 @@ an already initialized field survives at the same resolved art.
 
 The port's new eligibility is limited to successfully decoded
 full-size ordinary BMP or JPEG backgrounds in that branch. Simple
-Display retains the last field instead of advancing it. Unmasked
-old snapshots stay frozen; this does not change retained masked
-weather. All-white source images never schedule a weather-only
+Display retains the last field instead of advancing it. Retained stages are handled separately below. All-white source images never schedule a weather-only
 presentation. Missing/corrupt assets and PNGs never enter the new
 no-cover path. A bounded x86 RGB32 test checked the actual color
 arithmetic and branch dispatches using generated canvases; it does
 not establish original live rendering or Android timing.
+
+## Unmasked retained WeatherBack (bank 1)
+
+A changed full Normal stage draw moves the old weather record into
+bank 1 before it allocates fresh bank 0 surfaces. The move includes
+the old color and cover objects, selector, countdown, particle arrays
+and intensity. It clears the ownership pointers on bank 0, not bank 1.
+Thus an unallocated old cover stays unallocated (WeatherBack2Draw uses
+the retained keep word to select the same Type 5 painter). The old and
+new transition frames are separate 640×480 surfaces, and kernel 14
+receives both after its size/validity checks. The original timer steps
+bank 0 then bank 1 before checking whether the transition has reached
+its terminal frame.
+
+The port applies this to the already supported changed full kernel-14
+rule transition, including the bound unmasked Type 5 record. It
+repaints the union of old/new column spans then replays the saved masks,
+actor body, eye and feather above them. Unchanged output does not
+request an extra repaint, but the old field still spends its share of
+the shared weather generator. Wrong-sized or non-RGBA8 destinations do
+not receive sparse patches. No weather-only draw is submitted for a
+fully saturated white old stage. Actor-only commits, Simple, missing
+rule masks and script-driven foreground rain do not opt in. This is
+not a wider change to stateful transition types or to other weather
+selectors.
+
+With generated x86 buffers, actual record transfer and WeatherBack2Draw
+matched byte-exact RGB32 saturation/clipping; independent kernel-14
+probes checked both surface pointers, phase values and size refusals.
+These tests do not measure live original/Android display cadence.

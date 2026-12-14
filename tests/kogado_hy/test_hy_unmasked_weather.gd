@@ -219,9 +219,10 @@ func _run() -> void:
 	_stage(p, 1340, 2, 4)
 	var snapshot := sr._prev_stage_surface.image.get_data()
 	p._process(2.0 / 30.0)
-	need(sr._retained_weather == null and sr._prev_stage_surface.image.get_data() == snapshot
+	need(sr._retained_weather != null and sr._retained_weather._mask == null
+		and sr._prev_stage_surface.image.get_data() != snapshot
 		and sr._window_weather_mask != null and not sr._window_weather_unmasked,
-		"unmasked old frame is not promoted to live bank1; new typed PNG mask remains active")
+		"authorized no-cover old frame advances independently of the new typed PNG mask")
 	p.free()
 	print("AVG Type5 unmasked bank0: failures=%d" % failures)
 	quit(1 if failures else 0)
