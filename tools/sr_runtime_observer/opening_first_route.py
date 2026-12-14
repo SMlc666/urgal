@@ -16,6 +16,7 @@ import sys
 import opening_pair
 import opening_preroll
 from option_pair import ROLES, Window, private, read_image, require
+import wine_virtual_desktop as vd
 
 
 def private_root(path):
@@ -51,7 +52,85 @@ class OwnedOpeningWindow(Window):
         return root_focus
 
 
+class VirtualOpeningWindow(OwnedOpeningWindow):
+    """One exact SR.exe child; the desktop is ancestry, never the receiver."""
+
+    def __init__(self, display, xid, depth, role, pid, *, desktop_binding=None):
+        from native_input_trace import owned_root_xid
+        require((depth, role) == (16, "original"), vd.NO_CHILD)
+        self._release_pending = False
+        self._check_after_release = False
+        self._prepared = False
+        super().__init__(display, xid, depth, role, pid, exact_focus=True)
+        root = owned_root_xid(self.env)
+        self.desktop_binding = root, vd.verify_parent(xid, root, self.env)
+        require(desktop_binding is None or self.desktop_binding == desktop_binding, vd.NO_CHILD)
+
+    def _verify_ancestry(self):
+        root, parent = self.desktop_binding
+        require(vd.verify_parent(self.xid, root, self.env) == parent, vd.NO_CHILD)
+
+    def check(self):
+        root_focus = super().check()
+        if self._check_after_release:
+            self._check_after_release = False
+            self._verify_ancestry()
+        return root_focus
+
+    def verify_input_boundary(self):
+        self.check()
+        self._verify_ancestry()
+
+    def command(self, *args):
+        if args[0] == "mousemove":
+            require(args[1:] in (("639", "479"), tuple(map(str, opening_pair.START))), vd.NO_CHILD)
+            self.verify_input_boundary()
+        elif args[0] == "mousedown":
+            require(args == ("mousedown", "1") and not self._release_pending, vd.NO_CHILD)
+            self.verify_input_boundary()
+            # A command error cannot prove XTest did not put Button1 down.
+            self._release_pending = True
+        elif args[0] == "mouseup":
+            require(args == ("mouseup", "1"), vd.NO_CHILD)
+            if not self._release_pending:
+                return ""  # Failed the pre-down guard; no state to release.
+            self._release_pending = False
+            # Release is cleanup on the same private X server even after focus
+            # loss. No slow boundary queries inside the timed hold.
+            result = super().command(*args)
+            self._check_after_release = True
+            return result
+        else:
+            require(args[0] in ("getdisplaygeometry", "getwindowfocus",
+                                "getwindowgeometry", "getwindowpid"), vd.NO_CHILD)
+        return super().command(*args)
+
+    def prepare_start(self):
+        import native_opening_calibration as cal
+        self.command("mousemove", "639", "479")
+        cal.observe_title(self, lambda: None)
+        cal.observe_start_hover(self, lambda: None)
+        self._prepared = True
+
+    def click(self, point):
+        import native_opening_calibration as cal
+        require(self._prepared and point == opening_pair.START, vd.NO_CHILD)
+        self._prepared = False
+        # Preparation was outside the recording clock; exact hover must still
+        # be present at this click, not merely in calibration or preparation.
+        image = self.grab().convert("RGB")
+        require(cal.sr_accept.classify(image)[0] == "hover", "native_start_hover_unverified")
+        cal.press_verified_start(self)
+
+
+class PairedPortOpeningWindow(OwnedOpeningWindow):
+    def click(self, point):
+        require(self.role == "port" and point == opening_pair.START, "wrong_input")
+        super().click(point, hold=.35)
+
+
 def capture(root, role, env=os.environ, *, window_factory=OwnedOpeningWindow,
+            virtual_factory=VirtualOpeningWindow, paired_port_factory=PairedPortOpeningWindow,
             capture_fn=opening_pair.capture):
     if env.get("SR_PRIVATE_OPENING_APPROVED") != "1":
         # Only a guard against accidental invocation; actual authorization
@@ -73,12 +152,27 @@ def capture(root, role, env=os.environ, *, window_factory=OwnedOpeningWindow,
     out = root / "opening"
     out.mkdir(mode=0o700, exist_ok=True)
     require(not (out / role).exists() and not (out / role).is_symlink(), "role_already_recorded")
-    window = window_factory(display, int(env["SR_OPENING_WINDOW"], 0),
-                            16 if role == "original" else 24, role,
-                            int(env["SR_OPENING_OWNER_PID"]))
-    # Existing capture checks independently calibrated Title before click,
-    # and performs exactly one down/up at START, no retries.
-    capture_fn(window, role, refs, out / role, project=project)
+    binding = (env.get("SR_OPENING_VIRTUAL_ROOT"), env.get("SR_OPENING_VIRTUAL_PARENT"))
+    virtual_pair = env.get("SR_OPENING_VIRTUAL_PAIR")
+    require(virtual_pair in (None, "1"), vd.NO_CHILD)
+    seal = {}
+    if virtual_pair == "1" and role == "original":
+        require(all(re.fullmatch(r"[1-9][0-9]{0,9}", value or "")
+                    and int(value) <= 0xFFFFFFFF for value in binding), vd.NO_CHILD)
+        window = virtual_factory(display, int(env["SR_OPENING_WINDOW"], 0), 16, role,
+                                 int(env["SR_OPENING_OWNER_PID"]),
+                                 desktop_binding=tuple(map(int, binding)))
+        window.prepare_start()
+        seal["seal_guard"] = window.verify_input_boundary
+    else:
+        require(not any(value is not None for value in binding), vd.NO_CHILD)
+        factory = paired_port_factory if virtual_pair == "1" else window_factory
+        window = factory(display, int(env["SR_OPENING_WINDOW"], 0),
+                         16 if role == "original" else 24, role,
+                         int(env["SR_OPENING_OWNER_PID"]))
+    # Existing capture independently checks calibrated Title and then
+    # performs exactly one down/up at START, no retries.
+    capture_fn(window, role, refs, out / role, project=project, **seal)
     return {"status": "RECORDED_PRIVATE_VISUAL", "side": role}
 
 
@@ -92,7 +186,9 @@ KNOWN = UNOBSERVED | {"rain.static", "wrong_order", "letter.calendar", "same_run
                       "replayed_opening", "wrong_input", "clock_gap", "clock_duration",
                       "linked_capture", "linked_wait_reference", "invalid_wait_atlas",
                       "unbound_wait", "missing_wait_references", "changed_frame",
-                      "not_title", "bad_run", "port.unverified_environment"}
+                      "not_title", "bad_run", "port.unverified_environment", "wrong_focus",
+                      "wrong_window_owner", "window_moved", "native_title_unverified",
+                      "native_start_hover_unverified"} | vd.TERMINALS
 DIFFERENCES = {"rain.top", "rain.bottom", "rain.static", "wrong_order", "letter.calendar"} | {
     f"{stage}.{kind}" for stage in opening_pair.STAGES for kind in ("art", "timing")
 }

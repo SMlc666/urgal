@@ -388,6 +388,70 @@ class HostedReadinessTest(unittest.TestCase):
                                                      "first": "rain.art"}, 1),
                          (2, ("NOT_RUN", "unverified"), early + [("capture", "port")]))
 
+    def test_virtual_pair_only_uses_virtual_original_roles_and_clean_restores(self):
+        import native_opening_calibration as cal
+        import opening_first_route as route
+
+        archive = self.base / "original_zip_sha256.zip"
+        archive.touch()
+        report, calls = io.BytesIO(), []
+
+        @contextlib.contextmanager
+        def owned(_obs, _run, name, side, *_rest, **options):
+            calls.append(("start", name, side, options))
+            yield Mock(pid=71 if name == "calibration" else 72), "97"
+            calls.append(("close", name))
+
+        def child(_obs, argv, env, _budget, stdout):
+            phase = tuple(argv[3:])
+            calls.append(phase)
+            if phase == ("capture", "original"):
+                self.assertEqual(env["SR_OPENING_VIRTUAL_PAIR"], "1")
+                self.assertEqual((env["SR_OPENING_VIRTUAL_ROOT"], env["SR_OPENING_VIRTUAL_PARENT"]),
+                                 ("31", "32"))
+            elif phase == ("capture", "port"):
+                self.assertEqual(env["SR_OPENING_VIRTUAL_PAIR"], "1")
+                self.assertNotIn("SR_OPENING_VIRTUAL_ROOT", env)
+                self.assertNotIn("SR_OPENING_VIRTUAL_PARENT", env)
+            else:
+                self.assertNotIn("SR_OPENING_VIRTUAL_PAIR", env)
+            return 0
+
+        with patch.dict(os.environ, {"DISPLAY": ":99"}), patch.object(h, "owned_role", owned), \
+                patch.object(h, "private_child", child), patch.object(h, "restore_game",
+                             side_effect=lambda *_: calls.append(("restore",))), \
+                patch.object(route, "VirtualOpeningWindow", return_value=Mock(desktop_binding=(31, 32))) as window, \
+                patch.object(cal, "calibrate", side_effect=lambda *_: calls.append(("calibrate",))), \
+                patch.object(cal, "owned_wait", return_value=contextlib.nullcontext(Mock())) as pe:
+            self.assertEqual(h.capture_roles(Mock(), self.base, "godot", self.base, {}, report,
+                                             atlas=self.base/"atlas", original_digest="pin", virtual=True), 0)
+        self.assertEqual(calls, [
+            ("start", "calibration", "original", {"virtual": True}), ("calibrate",), ("close", "calibration"),
+            ("restore",), ("start", "original", "original", {"virtual": True}), ("capture", "original"),
+            ("close", "original"), ("restore",), ("start", "port", "port", {}), ("capture", "port"),
+            ("close", "port"), ("compare",),
+        ])
+        self.assertEqual([c.args[-1] for c in window.call_args_list], [71, 72])
+        pe.assert_called_once_with(72, self.base/"SR.exe")
+        self.assertFalse(archive.exists())
+
+    def test_virtual_mode_does_not_accept_a_port_desktop(self):
+        obs = Mock()
+        with self.assertRaisesRegex(ValueError, "^wrong virtual original role$"):
+            with h.owned_role(obs, self.base, "port", "port", "godot", self.base, {}, virtual=True):
+                self.fail("port must stay direct")
+        obs.isolated_display.assert_not_called()
+
+    def test_virtual_comparison_requires_native_calibration_before_source_fetch(self):
+        with patch.object(sys, "argv", ["hosted_opening.py", "real-virtual-desktop"]), \
+                patch.dict(os.environ, {"SR_OPENING_DRIVE_FILE_ID": "not-used-by-test"}, clear=True), \
+                patch.object(Path, "is_file", return_value=True), patch.object(h, "pins", return_value={
+                    "original_zip_sha256": "a"*64, "references_zip_sha256": "b"*64,
+                }), patch.object(h, "fetch") as fetch, contextlib.redirect_stdout(io.StringIO()) as reply:
+            self.assertEqual(h.main(), 2)
+        fetch.assert_not_called()
+        self.assertIn("ORIGINAL_PAIR=NOT_RUN", reply.getvalue())
+
     def test_report_only_compares_after_both_captures(self):
         scope = "sampled_opening_visual_checkpoints"
         ordered = [("startup", "original"), ("capture", "original"), ("startup", "port"),

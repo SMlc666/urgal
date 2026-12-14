@@ -188,13 +188,13 @@ class Window:
                 "window_moved")
         return focus == "1"  # Already verified original fullscreen fallback.
 
-    def click(self, point):
+    def click(self, point, *, hold=.07):
         self.check()
         self.command("mousemove", *map(str, point))
         self.check()
         try:
             self.command("mousedown", "1")
-            time.sleep(.07)
+            time.sleep(hold)
         finally:
             self.command("mouseup", "1")
 

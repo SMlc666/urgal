@@ -9,7 +9,10 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
+import native_opening_calibration as native
 import opening_first_route as first
+import option_pair
+import wine_virtual_desktop as vd
 import opening_pair as pair
 from test_opening_pair import Host, TITLE, PAUSE, VALID, REFS, RAIN, LETTER
 from test_opening_preroll import fixtures
@@ -139,6 +142,102 @@ class StartRoute(unittest.TestCase):
         self.assertEqual(result["status"], "NOT_RUN")
         factory.assert_not_called()
         capture.assert_not_called()
+
+    def test_capture_driver_requires_bound_virtual_original_and_keeps_defaults(self):
+        auth = self.root / "owned-auth"
+        auth.touch(mode=0o600)
+        env = {"SR_PRIVATE_OPENING_APPROVED": "1", "XAUTHORITY": str(auth), "DISPLAY": ":97",
+               "SR_OPENING_OWNER_PID": "112", "SR_OPENING_WINDOW": "0xa1",
+               "SR_OPENING_PORT_PROJECT": str(self.project)}
+        direct, virtual, paired_port, capture = Mock(), Mock(), Mock(), Mock()
+        kwargs = dict(window_factory=direct, virtual_factory=virtual,
+                      paired_port_factory=paired_port, capture_fn=capture)
+        first.capture(self.root, "original", env, **kwargs)
+        direct.assert_called_once_with(":97", 161, 16, "original", 112)
+        virtual.assert_not_called()
+        paired_port.assert_not_called()
+        for role, extra in (("original", {"SR_OPENING_VIRTUAL_PAIR": "1"}),
+                            ("port", {"SR_OPENING_VIRTUAL_PAIR": "1", "SR_OPENING_VIRTUAL_ROOT": "200"}),
+                            ("original", {"SR_OPENING_VIRTUAL_ROOT": "200", "SR_OPENING_VIRTUAL_PARENT": "201"})):
+            with self.subTest(role=role, extra=extra):
+                capture.reset_mock()
+                with self.assertRaisesRegex(ValueError, "^" + vd.NO_CHILD + "$"):
+                    first.capture(self.root, role, dict(env, **extra), **kwargs)
+                capture.assert_not_called()
+        paired = dict(env, SR_OPENING_VIRTUAL_PAIR="1")
+        first.capture(self.root, "port", paired, **kwargs)
+        paired_port.assert_called_once_with(":97", 161, 24, "port", 112)
+        first.capture(self.root, "original",
+                      dict(paired, SR_OPENING_VIRTUAL_ROOT="200", SR_OPENING_VIRTUAL_PARENT="201"),
+                      **kwargs)
+        virtual.assert_called_once_with(":97", 161, 16, "original", 112, desktop_binding=(200, 201))
+        virtual.return_value.prepare_start.assert_called_once_with()
+        self.assertEqual(capture.call_args.kwargs["seal_guard"], virtual.return_value.verify_input_boundary)
+
+    def test_virtual_ancestry_change_after_press_releases_then_aborts_before_frame(self):
+        window = object.__new__(first.VirtualOpeningWindow)
+        window.xid, window.env, window.role = 123, {}, "original"
+        window.desktop_binding = (200, 201)
+        window._prepared, window._release_pending, window._check_after_release = True, False, False
+        window.grab = Mock(return_value=TITLE)
+        real_press = native.press_verified_start
+        with patch.object(first.OwnedOpeningWindow, "check", return_value=False), patch.object(
+            first.Window, "command", return_value=""
+        ) as xdo, patch.object(vd, "verify_parent", side_effect=[201, 202]), patch.object(
+            native.sr_accept, "classify", return_value=("hover", None)
+        ), patch.object(native, "press_verified_start", side_effect=lambda w: real_press(w, sleep=lambda _: None)), \
+                patch.object(pair, "SAMPLES", 1):
+            with self.assertRaisesRegex(ValueError, "^" + vd.NO_CHILD + "$"):
+                pair.capture(window, "original", REFS, self.out/"original", seal_guard=window.verify_input_boundary)
+        self.assertEqual([call.args for call in xdo.call_args_list],
+                         [("mousedown", "1"), ("mouseup", "1")])
+        self.assertEqual(window.grab.call_count, 2)  # The title frame and reverified hover only.
+        manifest = json.loads((self.out/"original"/"manifest.json").read_text())
+        self.assertFalse(manifest["complete"])
+        self.assertEqual(len(manifest["events"]), 2)
+
+    def test_explicit_pair_adapters_keep_same_hold_and_release_clock(self):
+        real_press = native.press_verified_start
+        for role, cls in (("original", first.VirtualOpeningWindow), ("port", first.PairedPortOpeningWindow)):
+            with self.subTest(role=role):
+                tick = [0]
+                presses, releases = [], []
+                window = object.__new__(cls)
+                window.xid, window.env, window.role = 123, {}, role
+                window.desktop_binding = (200, 201)
+                window._prepared, window._release_pending, window._check_after_release = True, False, False
+
+                def clock():
+                    return tick[0]
+
+                def sleep(seconds):
+                    tick[0] += round(seconds * 1_000_000_000)
+
+                def grab():
+                    tick[0] += 1
+                    return TITLE
+
+                def command(name, *_args):
+                    if name == "mousedown":
+                        presses.append(clock())
+                    elif name == "mouseup":
+                        releases.append(clock())
+                    return ""
+
+                window.grab = grab
+                with patch.object(first.OwnedOpeningWindow, "check", return_value=False), patch.object(
+                    first.Window, "command", side_effect=command
+                ), patch.object(vd, "verify_parent", return_value=201), patch.object(
+                    native.sr_accept, "classify", return_value=("hover", None)
+                ), patch.object(native, "press_verified_start", side_effect=lambda w: real_press(w, sleep=sleep)), \
+                        patch.object(option_pair.time, "sleep", side_effect=sleep), \
+                        patch.object(pair.time, "monotonic_ns", side_effect=clock), patch.object(pair, "SAMPLES", 1), \
+                        patch.object(pair.port_preflight, "check", return_value={}):
+                    pair.capture(window, role, REFS, self.out/role, project=self.project)
+                self.assertEqual(releases[0] - presses[0], 350_000_000)
+                manifest = json.loads((self.out/role/"manifest.json").read_text())
+                self.assertEqual(manifest["events"][1]["ns"], releases[0])
+                self.assertEqual(manifest["events"][2]["ns"] - manifest["events"][1]["ns"], 1)
 
     def test_bound_existing_owner_rejected_before_any_click(self):
         auth = self.root / "owned-auth"
