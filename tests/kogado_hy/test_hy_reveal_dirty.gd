@@ -132,6 +132,11 @@ func _sample(text: String, novel: bool, eager: bool) -> Dictionary:
 	if eager:
 		p.avg_dirty = true
 	p._process(2.0)
+	if novel:
+		check(p.engine.vm.pc == 8 and not p.engine.vm.waiting_click
+			and p._presented_avg.visible_chars == text.length(),
+			"NovelWin presents the completed line before the explicit click wait")
+		p._process(1.0 / 30.0)
 	frame_hash.start(HashingContext.HASH_SHA256)
 	frame_hash.update(p.framebuffer.surface.image.get_data())
 	out.final_wait = [p.engine.vm.pc, p.engine.vm.waiting_click, p.avg_visible_chars,

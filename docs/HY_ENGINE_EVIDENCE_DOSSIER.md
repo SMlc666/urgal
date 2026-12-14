@@ -413,6 +413,82 @@ The observer samples every 100 ms and flags absolute differences above
 leads at the first rain frame. No timing offsets were added to the script.
 
 
+### Uniform Stage selector 3 controller handoff (#53 C10)
+
+The two A01 `0x62` commits (PC 54 and 76, script ID 1) pass selector
+3. `42B4DF..42B4E5` falls through to Stage kernel 0. After
+`42B38E` binds its buffers, `42B417` selects Stage mode 2.
+The ordinary updater checks the fade's completion flag at
+`42CB06` before adding the current logical delivery at
+`42CB98 → 42EB6C`; `42CD8F → 42E708 → 42EBB4` then paints.
+The terminal draw at `412067` marks the fade finished, but Stage
+mode remains 2 and AVG state remains 4. The next nonzero AVG
+delivery restores normal Stage mode and sets AVG state 1
+(`42CB17..42CB63`, `436043..436057`). Only the following
+nonzero delivery invokes `435F86 → 424A10`, starting the next
+authored timer with its full count. A large terminal delivery
+does not consume either later boundary.
+
+The port applies this ordering to Normal selector 3 without
+changing the blend, timed draw kernels, or other Stage selectors.
+Simple Display and unprotected Skip retain the existing port
+paths. This does not establish native window timing or explain
+the earlier observed lead before the first rain sample.
+
+
+### A01 opening ownership and natural NovelWin completion (#53 C10/C11)
+
+* Start's native callback at `4206E4` requests the type-0 transition to
+  Wait and then selects Wait mode (5). The uniform kernel uses four
+  Q7 units per logical tick and paints the target at tick 32
+  (`41F858 → 411DEC/411EC7/412067`). Wait's idle heartbeat advances once
+  per nonzero delivery, wrapping at 40 (`41A28B..41A2D3`), not by every
+  tick in a batch. Loading performs actual work: `420EC8` creates and
+  initializes the AVG and its auxiliary units before `4353F0` loads
+  the scene. There is no measured fixed Wait dwell to add to the port.
+* The original native preparation is not a script-only load.
+  `4353F0 → 435684 → 435931..435964` performs a first `424A10`
+  dispatch while Wait owns the display. Then `420984..420989`
+  snapshots the prepared AVG panel as the destination of the
+  Wait departure. The active AVG tick callback is registered
+  afterwards (`4209A4..4209E0`). The port currently loads without
+  dispatching during Wait, fades to an explicitly black target, then
+  activates and dispatches in one Godot process. The binary call order
+  proves an ownership divergence, not that the prepared target's
+  displayed pixels are already rain or how long preparation takes.
+* The pinned A01 prefix (script 1, checksum `306b85e3`) uses two
+  `0x62` stage commits at PCs 54 and 76, for BG 2360 and 1585,
+  each with selector 3. Selector 3 falls to kernel 0 (32 ticks)
+  via `42B4DF..42B4E5`, not supervisor kernel 2. The authored
+  `0x48` waits at PCs 62 and 84 are 5,000 and 3,000 ms. At PC 92,
+  `0x46` changes NovelWin mode; native `42625A` exits the
+  current dispatch on a change, even if the panel was hidden.
+  Position is set before the first styled text at PC 130; the
+  explicit click wait at PC 132 leaves the cursor at PC 134.
+* The ordinary native Stage update checks completion before adding
+  the current delivery to the uniform effect (`42CB06..42CB98`).
+  Painting the target sets the terminal flag (`411E64/412067`);
+  a later Stage update sees it and restores normal drawing before
+  `436043` releases the VM, still without running the following
+  opcode. The port currently dispatches the next script wait on
+  the uniform fade's terminal update. That Stage boundary is
+  separate from the NovelWin change below and remains unchanged.
+* `436178 → 431DFC` starts native NovelText, and the ordinary timed
+  reveal credits 100 units per delivered logical tick
+  (`4322F7..432308`). After the final cell, state 5 checks MesWin
+  and NovelWin, sets state 1 and returns (`436061..43608A`).
+  A later nonzero AVG update dispatches the next instruction
+  (`4359C2/435F86`). The scoped port change preserves this visible
+  boundary for a naturally completed paced NovelWin run, reusing the
+  logical release gate. `424A7C/424A9D → 406024` commit authored
+  reads inside the later dispatcher, not the state-5 completion.
+  During the port's release gate the existing save check refuses a
+  transient checkpoint and a click cannot consume the next wait.
+  User-triggered fill, held skip, zero-delay text and ordinary
+  MesWin behavior are outside the change. It does
+  not rebase typewriter progress to the supervisor clock or explain
+  the previously measured hundreds of milliseconds before first rain.
+
 ### Actor-bank draw, raw selector 2 (D07)
 
 For script commands 0x65/0x66, 42792C only goes through a full stage draw
