@@ -35,5 +35,32 @@ the first regenerated phase. An exhaustive RGBA comparison with a
 fresh full draw checks the clipped repair including a partially
 transparent actor, eye and feather frames, and stage masks. The
 synthetic test does not measure handset or native display cadence.
-Unmasked and script-driven rain, stateful transitions, actor-only
-commits, and old actor motion remain out of scope.
+Unmasked retained weather and script-driven rain, stateful transitions,
+actor-only commits, and old actor motion remain out of scope.
+
+## Unmasked current WeatherBack (bank 0)
+
+In Type 5, the native current panel checks its cover's allocation
+flag at `42DD52`. With a cover it uses `40CB3C`; with no cover it
+uses `40C118`. The latter adds 32 to each RGB byte with saturation
+and preserves the fourth byte. The 25/51/76/102/128 vertical lines
+include both endpoints (`y` through `y+240`). It is a background
+panel, not the separate script-driven foreground effect.
+
+`429B54` and `40ACEC` resolve the background format; BMP and JPEG
+decode without allocating the separate PNG cover. An opaque or
+transparent PNG is not evidence that no cover was allocated.
+For ordinary Place 2 Type 5, packed background quotient 1 drops
+that selector if the cover is absent (`42A59B..42A5BD`); quotient
+0 keeps it. The same-art/type check (`429F2D`) happens earlier, so
+an already initialized field survives at the same resolved art.
+
+The port's new eligibility is limited to successfully decoded
+full-size ordinary BMP or JPEG backgrounds in that branch. Simple
+Display retains the last field instead of advancing it. Unmasked
+old snapshots stay frozen; this does not change retained masked
+weather. All-white source images never schedule a weather-only
+presentation. Missing/corrupt assets and PNGs never enter the new
+no-cover path. A bounded x86 RGB32 test checked the actual color
+arithmetic and branch dispatches using generated canvases; it does
+not establish original live rendering or Android timing.
