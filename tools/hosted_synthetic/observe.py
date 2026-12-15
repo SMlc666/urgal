@@ -270,8 +270,10 @@ def blocked_main_thread(process, owner):
     # Wine 9's direct PE loader starts the application on its original Unix
     # thread. Only sample the same, unreaped Linux launch leader already
     # witnessed by the owned Win32 window. A wrapper/child is inconclusive.
-    if owner is None or owner != process.pid:
-        return "unavailable"
+    if owner is None:
+        return "owner_unknown"
+    if owner != process.pid:
+        return "owner_not_leader"
 
     def read_wait():
         fd = os.open(f"/proc/{owner}/wchan", os.O_RDONLY | os.O_CLOEXEC |
@@ -284,12 +286,15 @@ def blocked_main_thread(process, owner):
 
     try:
         if not owned_anchor(process):
-            return "unavailable"
+            return "anchor_changed"
         first = read_wait()
-        if first != read_wait() or not owned_anchor(process):
-            return "unavailable"
+        second = read_wait()
+        if not owned_anchor(process):
+            return "anchor_changed"
+        if first != second:
+            return "wait_changed"
     except (OSError, RuntimeError):
-        return "unavailable"
+        return "wait_unreadable"
 
     # These are kernel wait classes, not a user-space stack or peer identity.
     # In particular a pipe read is consistent with Wine's per-thread reply
@@ -305,7 +310,7 @@ def blocked_main_thread(process, owner):
         b"do_epoll_wait": "poll",
         b"futex_wait_queue": "futex",
         b"futex_wait_queue_me": "futex",
-    }.get(first, "unavailable")
+    }.get(first, "wait_unclassified")
 
 
 class Win32ReadinessError(RuntimeError):
