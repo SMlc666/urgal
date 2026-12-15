@@ -32,6 +32,8 @@ var audio_mgr: HyAudioManager = HyAudioManager.new()
 var _actions := preload("res://engines/kogado_hy/hy_form_actions.gd").new(self)
 var _forms := preload("res://engines/kogado_hy/hy_form_input.gd").new(self, _actions)
 
+var _auto_clock := preload("res://engines/kogado_hy/hy_auto_delivery_clock.gd").new()
+var _auto_recovered_usec := 0.0
 var _page_wipe := preload("res://engines/kogado_hy/hy_page_wipe.gd").new()
 var _entry := preload("res://engines/kogado_hy/hy_title_entry.gd").new()
 var _cold_title_entry := false
@@ -45,6 +47,7 @@ var app_state: int = AppState.TITLE:
 	set(value):
 		_page_wipe.cancel()
 		if app_state != value:
+			_auto_clock.invalidate()
 			_slot_picker_mes = null # A different screen cannot inherit a suspended owner.
 			if app_state == AppState.AVG and manual_mes_owns_input():
 				_manual_mes.clear()
@@ -73,13 +76,20 @@ var title_pressed: String:
 	get: return surface_renderer.captured_title()
 
 # AVG interactive state (Slice A)
-var avg_mes_visible: bool = true
+var avg_mes_visible: bool = true:
+	set(value):
+		if avg_mes_visible != value:
+			_auto_clock.invalidate()
+		avg_mes_visible = value
 # THyRGBBtn.SetSelected (4DBEE8) resets only the changed button's
 # animation, not the shared AVG clock or the advance delay accumulators.
 var _auto_selected_at := 0
 var _skip_selected_at := 0
 var avg_auto_mode: bool = false:
 	set(value):
+		if avg_auto_mode != value:
+			_auto_clock.invalidate()
+			_auto_recovered_usec = 0.0
 		if value and not avg_auto_mode:
 			_auto_selected_at = avg_anim_tick
 			avg_skip_mode = false
@@ -119,6 +129,7 @@ var _presented_avg := {}
 var avg_menu_open: bool = false:
 	set(value):
 		if value != avg_menu_open:
+			_auto_clock.invalidate()
 			_avg_modal_base = null
 			avg_skip_accum = 0.0
 			if value:
@@ -317,6 +328,7 @@ static func _set_channel_gain(channel: AudioStreamPlayer, master: int, pct: int)
 
 
 func _connect_vm_signals() -> void:
+	_auto_clock.invalidate()
 	if engine.vm == null:
 		return
 	# Bind only the committed VM, never a tentative slot under validation.
@@ -1089,23 +1101,53 @@ func _typewriter_interval() -> int:
 	return config_state.typewriter_delay_units(vm.text_speed, vm.dispatch_override)
 
 
+func _auto_button_tick() -> int:
+	var tick := avg_anim_tick - _auto_selected_at
+	if _auto_recovered_usec > 0.0:
+		tick += floori((avg_anim_accum + _auto_recovered_usec / 1000000.0)
+			* AVG_TICKS_PER_SEC + 0.000001)
+	return tick
+
+
+func _recover_auto_button_delivery(delta: float) -> void:
+	# Manual fixture calls and paused/restored screen epochs carry only their
+	# supplied delta. Never spend a host-time gap on other animation or input.
+	if not avg_auto_mode or not is_processing() or not _forms._focused \
+			or not is_visible_in_tree() or get_tree().paused or Engine.time_scale != 1.0 \
+			or delta <= 0.0 or delta != get_process_delta_time() \
+			or not surface_renderer.has_painted_auto_animation():
+		_auto_clock.invalidate()
+		return
+	_auto_recovered_usec += _auto_clock.observe(Time.get_ticks_usec(), Engine.get_process_frames(),
+		Engine.get_physics_frames(), Engine.physics_ticks_per_second,
+		Engine.max_physics_steps_per_frame, engine.vm.get_instance_id(), delta)
+
+
 func _advance_avg_button_animation(delta: float) -> void:
+	var previous_auto_tick := _auto_button_tick() if avg_auto_mode else 0
+	_recover_auto_button_delivery(delta)
 	# Keep only the fractional remainder: a long frame advances directly
 	# to its current tile, without drawing expired intermediate steps.
 	avg_anim_accum += delta
 	var ticks := floori(avg_anim_accum * AVG_TICKS_PER_SEC + 0.000001)
-	if ticks <= 0:
-		return
-	avg_anim_accum = maxf(0.0, avg_anim_accum - ticks / AVG_TICKS_PER_SEC)
-	avg_anim_tick += ticks
-	var action := "auto" if avg_auto_mode else ("skip" if avg_skip_mode else "")
-	var selected_at := _auto_selected_at if avg_auto_mode else _skip_selected_at
-	if not action.is_empty() and surface_renderer.avg_button_animation_changes(
-			action, avg_anim_tick - selected_at, avg_anim_tick):
+	if ticks > 0:
+		avg_anim_accum = maxf(0.0, avg_anim_accum - ticks / AVG_TICKS_PER_SEC)
+		avg_anim_tick += ticks
+	if avg_auto_mode:
+		# Recovered fractional time can cross an Auto tick while the
+		# shared clock is still on the same tick.
+		var current_auto_tick := _auto_button_tick()
+		if current_auto_tick != previous_auto_tick and surface_renderer.avg_button_animation_changes(
+				"auto", current_auto_tick, avg_anim_tick):
+			avg_dirty = true
+	elif avg_skip_mode and ticks > 0 and surface_renderer.avg_button_animation_changes(
+			"skip", avg_anim_tick - _skip_selected_at, avg_anim_tick):
 		avg_dirty = true
 
 
 func _process(delta: float) -> void:
+	if app_state != AppState.AVG or avg_menu_open or _page_wipe.active():
+		_auto_clock.invalidate()
 	if _page_wipe.active():
 		_page_wipe.tick(framebuffer, engine.codec, delta, config_state.fps_mode == 2,
 			_forms._focused and is_visible_in_tree() and not get_tree().paused)
@@ -1188,12 +1230,15 @@ func _process(delta: float) -> void:
 	if app_state != AppState.AVG:
 		return
 	if engine.vm == null:
+		_auto_clock.invalidate()
 		return
 
 	var manual_mes := manual_mes_owns_input()
 	if not manual_mes and engine.vm.pause_phase != SR01ScriptVM.Pause.MODE_SWITCH \
 			and avg_mes_visible and engine.vm.message_visible and not engine.vm.novel_mode:
 		_advance_avg_button_animation(delta)
+	else:
+		_auto_clock.invalidate()
 	var skipping := _skip_unprotected() and not manual_mes
 	if not skipping:
 		avg_skip_accum = 0.0
@@ -1376,6 +1421,8 @@ func _notification(what: int) -> void:
 			NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_APPLICATION_RESUMED, NOTIFICATION_PAUSED,
 			NOTIFICATION_UNPAUSED, NOTIFICATION_VISIBILITY_CHANGED]:
 		_page_wipe.invalidate_delivery_clock()
+		if _auto_clock != null:
+			_auto_clock.invalidate()
 	if _forms != null:
 		_forms.window_event(what)
 
@@ -1501,7 +1548,7 @@ func build_avg_render_state() -> Dictionary:
 		"skip_mode": avg_skip_mode,
 		"anim_tick": avg_anim_tick,
 		"wait_tick": surface_renderer.wait_tick(engine.vm.novel_mode) if engine.vm != null else 0,
-		"auto_anim_tick": avg_anim_tick - _auto_selected_at,
+		"auto_anim_tick": _auto_button_tick(),
 		"skip_anim_tick": avg_anim_tick - _skip_selected_at,
 		"place_label_id": engine.vm.place_label_id if engine.vm != null else 0,
 		"place_tick": avg_place_tick if config_state.place_show != 0 else -1,

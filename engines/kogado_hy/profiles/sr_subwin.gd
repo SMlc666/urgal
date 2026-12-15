@@ -493,6 +493,16 @@ func _draw_choices(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> 
 				font.draw_text_wrapped(dst, choices[i], _row(i), Color.WHITE, Color(0, 0, 0, 0.85), Layout.SEL_ROW_HEIGHT)
 
 
+func has_painted_auto_animation() -> bool:
+	if not _painted_buttons.has("auto"):
+		return false
+	var prior: Dictionary = _painted_buttons["auto"]
+	var id: String = prior.id
+	var node := tree.node(id)
+	return int(prior.tile) >= 0 and tree.visible(id) and tree.enabled(id) \
+		and bool(node.state.get("selected", false)) and int(node.props.get("PatSelected", 0)) > 1
+
+
 # Both scheduling and painting use the same selected-tile rules. Use
 # only a previously resolved, visible atlas here; do not read assets or
 # update component state merely to find out whether a frame is needed.
