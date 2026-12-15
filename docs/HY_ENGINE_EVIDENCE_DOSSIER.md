@@ -659,8 +659,17 @@ interpolation. The port's optional native little-endian RGBA kernel and
 script fallback use that same integer operation with independent
 layers. Full-weight draws still use the existing renderer. This
 doesn't establish packed-display/MMX parity or original window
-timing. Skip already held on entry uses the cut bank and terminal
-barrier; the original full-draw helper's ancillary side effects and
-the transient path if Skip is released before its next native delivery
-are not reproduced. Other raw selectors and the separate explicit
-actor-shift opcodes are unchanged.
+timing. For unprotected Skip already held on entry, `436C7B` calls
+the zero-selector full cut first, but `436CB8` still copies the original
+move mode and `436CC0` applies the actor bank. For mode 1 that retires
+the post-cut left actor (`42BC1E`) and seeds marks toward the right
+(`42BCC1`, `42BD57`); mode 2 mirrors it (`42BD75..42BEB9`).
+`42C022` and `42CBA7` use the same +0x150 phase word. After release,
+phase 1 offsets a mark-3 incoming actor by +140 px (`42C1CD`) and
+the outgoing left actor by -20 px at weight 112 (`42C224..42C36D`).
+Held or re-held Skip instead forces phase 8 on the next positive
+delivery. The port keeps its entry cut presentation and builds these
+transient banks from the cut actors, never from pre-cut donor cells.
+Tests verify the post-delivery positions and barrier, not the original
+display's intermediate paints. The full-draw helper's unrelated side
+effects, other raw selectors, and explicit actor shifts are unchanged.
