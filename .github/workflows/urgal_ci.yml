@@ -38,6 +38,7 @@ jobs:
           /usr/bin/python3 -m unittest discover -s tests -p test_compare_checkpoints.py
           /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_opening_audio_replay.py
           /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_hosted_opening.py
+          timeout 15s /usr/bin/python3 -B tools/sr_runtime_observer/test_owned_surface_epoch_stop.py
           /usr/bin/python3 -B apps/entis/godot_port/tests/compare_render_pixels_test.py
       - name: Build native code and run Urgal and Kogado asset-free checks
         run: bash tools/run_urgal_asset_free_ci.sh "$GODOT_BIN"
