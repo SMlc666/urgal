@@ -385,6 +385,49 @@ func _test_wave(p: Player, mixer: Mixer, mc: HyMusicuController) -> void:
 	check(mc.current_pcm_pos == 93492 and mc.score == 35 and mc.notes[1].judgment == HyMusicuController.Judgment.GREAT,
 		"dispatch crossing the note from -50 to +60 ms scores GREAT")
 	key(KEY_ESCAPE)
+	# A positive host delivery at the same audible sample is not the
+	# original crossing interval, nor a fallback to the Timer clock.
+	for verdict in ["same_delivery", "still_same_host_interval", "no_key", "late_key", "still_in_window"]:
+		key(KEY_ENTER)
+		mixer.complete(mixer.jobs.size() - 1)
+		wave.mixed = wave.delay + 86000.0 / 88200.0
+		p._process(0.02)
+		check(mc.current_pcm_pos == 86000 and not mc.notes[1].judged,
+			"Wave negative-side sample before manual note: " + verdict)
+		var current := 89900 if verdict == "still_in_window" else 107000
+		wave.mixed = wave.delay + float(current) / 88200.0
+		if verdict == "same_delivery":
+			key(KEY_A)
+			check(mc.current_pcm_pos == current and mc.notes[1].judgment == HyMusicuController.Judgment.GREAT,
+				"Window dispatch that first crosses the note can consume its interval")
+		else:
+			p._process(0.02)
+			check(mc.current_pcm_pos == current and not mc.notes[1].judged,
+				"first forward interval without a key stays eligible: " + verdict)
+			if verdict == "still_same_host_interval":
+				key(KEY_A)
+				check(mc.notes[1].judgment == HyMusicuController.Judgment.GREAT,
+					"input-only equal-sample dispatch still shares the last delivered host interval")
+				key(KEY_ESCAPE)
+				continue
+			p._process(0.02)
+			check(mc.current_pcm_pos == current, "equal Wave sample does not become a Timer delta: " + verdict)
+			if verdict == "still_in_window":
+				check(not mc.notes[1].judged, "a repeated sample inside the window is not an automatic MISS")
+				key(KEY_A)
+				check(mc.notes[1].judgment == HyMusicuController.Judgment.GREAT,
+					"a distinct Window key still hits a current in-window note")
+			else:
+				check(mc.notes[1].judged and mc.notes[1].judgment == HyMusicuController.Judgment.MISS,
+					"second delivered update at equal expired sample misses without a key: " + verdict)
+				if verdict == "late_key":
+					var points := mc.score
+					var sounds := mixer.played.size()
+					key(KEY_A)
+					check(mc.score == points and mixer.played.size() == sounds
+						and mc.notes[1].judgment == HyMusicuController.Judgment.MISS,
+						"late Window key cannot retain or recover a stale crossing")
+		key(KEY_ESCAPE)
 	p.config_state.auto_free = 1
 	mixer.played.clear()
 	key(KEY_ENTER)

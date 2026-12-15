@@ -209,6 +209,15 @@ func advance_clock(delta_sec: float) -> Array[Dictionary]:
 	return _sync_clock_state()
 
 
+func settle_wave_interval() -> void:
+	# Without a newer audible sample, only a previously open scoring
+	# interval needs to be settled. A repeated point cannot expire anything new.
+	if not is_playing or is_finished or _judgment_start >= current_pcm_pos:
+		return
+	_judgment_start = current_pcm_pos
+	_sync_clock_state()
+
+
 func set_clock_pcm(pcm_pos: int) -> Array[Dictionary]:
 	## Jumps/syncs sample clock directly (e.g. from audio stream position or deterministic tests).
 	current_pcm_pos = maxi(0, pcm_pos)
