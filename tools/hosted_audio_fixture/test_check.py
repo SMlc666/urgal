@@ -80,6 +80,11 @@ class AudioFixtureTests(unittest.TestCase):
             hit, quiet = check.signal_counts(raw, hz)
             self.assertEqual((hit, quiet), (25, 15))
         a = self.to_pcm(440)
+        with self.assertRaises(check.SignalMissing) as captured:
+            check.signal_counts(bytes(len(a)), 440)
+        self.assertEqual(captured.exception.receipt,
+                         {"frames": 2 * check.RATE, "peak_rms": 0, "tone": 0, "quiet": 40,
+                          "uncertain": 0, "longest": 0, "quiet_lead": 0, "quiet_tail": 0})
         for bad in (b"", a[:-1], a[:check.RATE*4], bytes(len(a)), self.to_pcm(440, tail=False),
                     self.to_pcm(440, anti=True), self.to_pcm(660)):
             with self.subTest(bytes=len(bad)), self.assertRaises(ValueError):

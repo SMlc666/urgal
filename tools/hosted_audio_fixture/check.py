@@ -63,6 +63,12 @@ def stream_on(rows, binding, endpoint, *, optional=False):
     return natural(row, "index")
 
 
+class SignalMissing(ValueError):
+    def __init__(self, receipt):
+        super().__init__("tone_or_quiet_missing")
+        self.receipt = receipt
+
+
 def signal_counts(raw, hz):
     if len(raw) % 4:
         raise ValueError("partial_stereo_frame")
@@ -76,9 +82,11 @@ def signal_counts(raw, hz):
         pcm.byteswap()
     block = RATE // 20
     bins = []
+    peak_rms = 0
     for start in range(0, len(pcm) - block * 2 + 1, block * 2):
         left, right = pcm[start:start+block*2:2], pcm[start+1:start+block*2:2]
         stereo_rms = math.sqrt(sum(a*a + b*b for a, b in zip(left, right)) / (2 * block))
+        peak_rms = max(peak_rms, int(stereo_rms))
         if stereo_rms < 25:
             bins.append("q")
             continue
@@ -90,9 +98,14 @@ def signal_counts(raw, hz):
     # middle dropout breaks that run; this is still not sample-clock proof.
     states = "".join(bins)
     first, last = states.find("t"), states.rfind("t")
-    if (first < 0 or "t" * 12 not in states or states[:first].count("q") < 2
-            or states[last+1:].count("q") < 2):
-        raise ValueError("tone_or_quiet_missing")
+    lead = states[:first].count("q") if first >= 0 else 0
+    tail = states[last+1:].count("q") if last >= 0 else 0
+    run = max((len(x) for x in states.replace("?", "q").split("q")), default=0)
+    if first < 0 or run < 12 or lead < 2 or tail < 2:
+        raise SignalMissing({"frames": len(raw) // 4, "peak_rms": peak_rms,
+                             "tone": states.count("t"), "quiet": states.count("q"),
+                             "uncertain": states.count("?"), "longest": run,
+                             "quiet_lead": lead, "quiet_tail": tail})
     return states.count("t"), states.count("q")
 
 
@@ -245,6 +258,7 @@ def capture(root, producer, hz):
 def run(godot, win_fixture):
     os.umask(0o077)
     obs.enable_subreaper()
+    any_failed = False
     for role, hz in (("wine", 440), ("godot", 660)):
         with tempfile.TemporaryDirectory(prefix="up-audio-", dir="/tmp") as raw, \
                 contextlib.ExitStack() as stack:
@@ -270,6 +284,14 @@ def run(godot, win_fixture):
                             "--script", str(project / "fixture.gd")]
             try:
                 tone, quiet = capture(root, producer, hz)
+            except SignalMissing as err:
+                # A completed, framed PCM take failed the expected synthetic
+                # shape. Its role is not a transport pass. Cleanup still
+                # runs before giving the other independent role a turn.
+                any_failed = True
+                counts = " ".join(f"{k}={v}" for k, v in err.receipt.items())
+                print(f"SYNTHETIC_AUDIO={role}:NOT_RUN reason=tone_or_quiet_missing {counts}", flush=True)
+                continue
             except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as err:
                 fixed = {"sink_count", "source_count", "index", "null_module", "null_topology",
                          "stream_count", "stream_binding", "short_pcm", "partial_stereo_frame", "tone_or_quiet_missing", "module_table",
@@ -281,6 +303,8 @@ def run(godot, win_fixture):
                 raise
             print(f"SYNTHETIC_AUDIO={role}:PASS tone_blocks={tone} quiet_blocks={quiet} clock=NOT_RUN",
                   flush=True)
+    if any_failed:
+        raise ValueError("synthetic_signal_unverified")
 
 
 if __name__ == "__main__":
