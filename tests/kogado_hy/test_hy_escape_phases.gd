@@ -197,9 +197,9 @@ func _test(label: String) -> void:
 		check(is_equal_approx(first.animated_backdrop, pin) and is_equal_approx(settled.get("animated_backdrop", -1), pin),
 			label + " actual MenuWin freezes the unaffected backdrop subregion")
 	if stall:
-		check(stalled_us >= StallMs * 1000 and pinned_tick >= 7
-				and skipped_paint_ticks >= 3 and longest_gap_us >= StallMs * 1000,
-			label + " real gap and skipped logical paint samples are separately detected")
+		check(stalled_us >= StallMs * 1000 and pinned_tick == 4 and skipped_paint_ticks == 0
+			and row_changes == 11 and longest_gap_us >= StallMs * 1000,
+			label + " real gap does not consume multiple authored menu phases")
 	else:
 		check(skipped_paint_ticks == 0 and row_changes == 11,
 			label + " each of the visible logical slide changes gets witnessed on the software surface")
@@ -306,6 +306,55 @@ func _test_novel_backdrop() -> void:
 	p.free()
 
 
+func _test_terminal_batch() -> void:
+	var p := Player.new()
+	var dir := DirAccess.create_temp("hy-escape-terminal-batch")
+	if dir == null or not Isolation.attach(root, p) or not _stage(dir.get_current_dir(), p.vfs):
+		check(false, "terminal-batch fixture mount")
+		p.free()
+		return
+	p.set_process(false)
+	var vm := SR01ScriptVM.new()
+	vm.pc = 73
+	vm.waiting_click = true
+	vm.message_visible = false
+	vm.active_bg = 1
+	p.engine.vm = vm
+	p.app_state = p.AppState.AVG
+	p._render_current_state()
+	var menu := p.system_ui_renderer.menu_win
+	var callback := _submit.bind(p)
+	p.framebuffer.texture.changed.connect(callback)
+	p.dispatch = "terminal-batch"
+	for phase in [Menu.Phase.OPENING, Menu.Phase.CLOSING]:
+		_key(true)
+		_key(false)
+		for _i in range(11):
+			p._process(Step)
+		var count := p.submissions.size()
+		p._process(5.0 * Step)
+		var rows: Array[int] = _pixel_rows(p.framebuffer.surface.image)
+		var expected := [362, 372, 382, 392, 402, 412, 422, 432, 442] if phase == Menu.Phase.OPENING \
+			else [-1, -1, -1, -1, -1, -1, -1, -1, -1]
+		check(p.submissions.size() == count + 1 and menu.slide_tick == 12 and menu.phase == phase
+			and rows == expected and p.avg_menu_open and not menu.is_ready(),
+			"batch paints p12 but cannot consume the separate menu ownership handoff")
+		_key(true)
+		_key(false)
+		p._process(0.0)
+		p._process(0.25 * Step)
+		check(menu.phase == phase and p.avg_menu_open and p.submissions.size() == count + 1,
+			"Esc and zero or insufficient elapsed time cannot spend a queued batch remainder")
+		p._process(0.75 * Step)
+		var opened: bool = phase == Menu.Phase.OPENING
+		check(p.submissions.size() == count + 2 and menu.is_ready() == opened
+			and menu.phase == (Menu.Phase.READY if opened else Menu.Phase.CLOSED)
+			and p.avg_menu_open == opened and p.engine.vm == vm and vm.pc == 73 and vm.waiting_click,
+			"exact next delivery transfers menu ownership without advancing the waiting VM")
+	p.framebuffer.texture.changed.disconnect(callback)
+	p.free()
+
+
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	mode = args[0] if not args.is_empty() else ""
@@ -319,5 +368,6 @@ func _run() -> void:
 		await _test(label)
 	if mode.is_empty():
 		_test_novel_backdrop()
+		_test_terminal_batch()
 	print("A15 Escape phases: trials=3 failures=", failures)
 	quit(int(failures > 0))

@@ -177,8 +177,23 @@ settled X = `190+10*i` (`0x004339AC`), with offsets supplied by
 `min(0,100*(t-4-i))` (open) or `min(0,100*(8-t-i))` (close) to settled
 X and clamp at `-180`. The next tick changes state. Mouse hits/selection
 are gated during motion, and the existing action dispatch waits for the
-close to finish as in `0x004359B8`. The port advances these logical ticks at
-its AVG 30 Hz clock; original wall-clock timing is not yet compared.
+close to finish as in `0x004359B8`. The positive shared update sends a
+possibly batched count to the registered AVG callback once
+(`4168B5..4168D7 → 41B6A5 → 4359C2/435AAA`).
+The unrelated per-count loop at `41B657..41B66B` precedes this callback.
+`433D07` and `433D86` advance the opening and closing positions once;
+neither multiplies the advance by the delivered count. After phase 12,
+the next update marks the menu ready or hides it on close
+(`433CFB` / `433D70`).
+
+The port uses its existing 30 Hz AVG clock, with one opening or closing
+phase per eligible delivery even when it spans more than one logical
+tick. It retains sub-tick time without replaying coalesced whole ticks.
+The READY hover clock, map overlay, and Option transition are unchanged.
+In a private port probe driven through Window Start and Escape at A01's
+first letter, a five-tick delivery after phase 3 used to submit phase 8,
+omitting 4–7 in both directions. Software-submission results are not
+physical scanout, original PC frame pacing, or Android behavior.
 
 Original Menu01–09 art is `180×120`, five stacked `180×24` frames.
 `THyRGBBtn::ChangeState` / `CallOnAnime` treat Pat* as counts: normal is

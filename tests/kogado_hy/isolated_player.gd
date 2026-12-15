@@ -14,6 +14,12 @@ static func attach(root: Window, player: KogadoHyMainPlayer) -> bool:
 	return true
 
 
+## Deliver each 30 Hz MenuWin phase separately, not an elapsed-time batch.
+static func deliver_menu_phases(player: KogadoHyMainPlayer, count: int = 13) -> void:
+	for _phase in range(count):
+		player._process(1.0 / 30.0)
+
+
 ## Real Start input, unlike programmatic start_side(), presents a Wait
 ## page, initializes the script, and only then fades into the AVG panel.
 static func advance_title_entry(player: KogadoHyMainPlayer) -> bool:
