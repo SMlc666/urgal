@@ -61,9 +61,15 @@ Both sides wait for neutral title readiness outside recording. The capture
 then independently hashes and checks its fresh neutral frame before moving
 onto Start. The original also requires exact native neutral art on that
 frame and exact Start hover art before pressing. Bounded readiness/check
-failures publish only `original.not_title` or `port.not_title` for the title
-gate. Native calibration and measured original hover failures have distinct
-fixed statuses; neither sends a button event without exact verified hover.
+failures on the independently launched original report the failed gate:
+`original.title_readiness_unverified` (two consecutive neutral frames not
+observed), `original.title_reference_mismatch` (fresh frame fails the
+calibrated art-grid check), or `original.title_seal_not_neutral` (fresh
+frame fails the strict native neutral witness). The port still reports
+`port.not_title`. These are fixed failure labels, not visual differences or
+proof of what the original rendered. Native calibration and measured
+original hover failures remain separate; neither sends a button event
+without exact verified hover.
 
 The virtual mode explicitly uses a version 2 manifest on both sides. It hashes
 the actual neutral and actual pre-press frames and records their own capture
