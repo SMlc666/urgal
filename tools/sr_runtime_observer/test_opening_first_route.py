@@ -138,25 +138,46 @@ class StartRoute(unittest.TestCase):
                          (2, "ENVIRONMENT_BLOCKED", "replayed_opening"))
 
     @patch.object(pair, "SAMPLES", 46)
-    def test_ended_pause_rejects_capture_with_role_without_calling_it_a_difference(self):
+    def test_first_wait_must_settle_on_both_sides_and_full_tail_is_authenticated(self):
         self.record("original")
         self.record("port")
         code, result = self.cli()
         self.assertEqual((code, result["status"]), (0, "OBSERVED_VISUAL_PASS"))
         for role in ("original", "port"):
             with self.subTest(role=role):
-                manifest = self.out / role / "manifest.json"
+                folder = self.out / role
+                manifest = folder / "manifest.json"
                 doc = json.loads(manifest.read_text())
-                actual = doc["events"][-1]["sha256"]
-                # The frame being substituted actually exists, and its hash
-                # is correct. Only continuity through the wait has failed.
-                doc["events"][-1]["sha256"] = doc["events"][0]["sha256"]
+                rows = doc["events"]
+                first_pause = next(i for i, row in enumerate(rows[2:], 2)
+                    if REFS.observe(pair.read_image(folder / (row["sha256"] + ".png")))[0] == "pause")
+                early = rows[first_pause + 1]["sha256"]
+                tail = rows[-1]["sha256"]
+                title = rows[0]["sha256"]
                 manifest.chmod(0o600)
+                # A valid title frame before 500 ms of support cannot turn
+                # a flash into an accepted first wait.
+                rows[first_pause + 1]["sha256"] = title
                 manifest.write_text(json.dumps(doc))
                 code, result = self.cli()
                 self.assertEqual((code, result["status"], result["first"]),
                                  (2, "ENVIRONMENT_BLOCKED", f"compare.{role}.pause_lost"))
-                doc["events"][-1]["sha256"] = actual
+                rows[first_pause + 1]["sha256"] = early
+                # The same genuine frame well after the settled wait belongs
+                # to the unscored tail, not to the Start -> first wait route.
+                rows[-1]["sha256"] = title
+                manifest.write_text(json.dumps(doc))
+                code, result = self.cli()
+                self.assertEqual((code, result["status"]), (0, "OBSERVED_VISUAL_PASS"))
+                self.assertEqual(pair.compare(self.out, REFS)["first"], "pause.lost")
+                # A corrupted tail still fails integrity, even though its
+                # visual classification is out of scope.
+                rows[-1]["sha256"] = "0" * 64
+                manifest.write_text(json.dumps(doc))
+                code, result = self.cli()
+                self.assertEqual((code, result["status"], result["first"]),
+                                 (2, "ENVIRONMENT_BLOCKED", f"compare.{role}.invalid_image_file"))
+                rows[-1]["sha256"] = tail
                 manifest.write_text(json.dumps(doc))
 
     def test_disabled_capture_cannot_touch_the_window(self):

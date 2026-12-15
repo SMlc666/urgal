@@ -363,7 +363,7 @@ def compare(root, *, virtual_pair=False):
             return {"status": "NOT_RUN", "first": "missing_wait_references", "scope": scope}
     refs = opening_refs(root)
     version = {"manifest_version": 2} if virtual_pair else {}
-    opening = sanitized(opening_pair.compare(root / "opening", refs, **version), scope)
+    opening = sanitized(opening_pair.compare(root / "opening", refs, first_wait_only=True, **version), scope)
     # Validate the longer original opening before trusting a port-only failure
     # in preroll, which otherwise stops reading once it confirms rain.
     if opening["status"] == "ENVIRONMENT_BLOCKED":
