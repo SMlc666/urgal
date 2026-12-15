@@ -40,17 +40,15 @@ def rgb565(image):
         words.byteswap()
     return hashlib.sha256(words.tobytes()).hexdigest()
 
-def grab16(display, x, y, width, height):
-    # Pillow's XCB grab path can reject non-24-bit X visuals. Query only the
-    # visible client rectangle on this newly created test display.
-    from PIL import Image
-    class XImage(ct.Structure):
-        _fields_ = [(k, ct.c_int) for k in ("width","height","xoffset","format")] + [
-            ("data",ct.c_void_p)] + [(k, ct.c_int) for k in (
-             "byte_order","bitmap_unit","bitmap_bit_order","bitmap_pad","depth",
-             "bytes_per_line","bits_per_pixel")] + [(k,ct.c_ulong) for k in (
-             "red_mask","green_mask","blue_mask")]
-    api = ct.CDLL("libX11.so.6")
+class XImage(ct.Structure):
+    _fields_ = [(k, ct.c_int) for k in ("width","height","xoffset","format")] + [
+        ("data",ct.c_void_p)] + [(k, ct.c_int) for k in (
+         "byte_order","bitmap_unit","bitmap_bit_order","bitmap_pad","depth",
+         "bytes_per_line","bits_per_pixel")] + [(k,ct.c_ulong) for k in (
+         "red_mask","green_mask","blue_mask")]
+
+
+def _bind_image_api(api):
     api.XOpenDisplay.argtypes = [ct.c_char_p]
     api.XOpenDisplay.restype = ct.c_void_p
     api.XDefaultRootWindow.argtypes = [ct.c_void_p]
@@ -60,23 +58,35 @@ def grab16(display, x, y, width, height):
     api.XGetImage.restype = ct.POINTER(XImage)
     api.XDestroyImage.argtypes = [ct.POINTER(XImage)]
     api.XCloseDisplay.argtypes = [ct.c_void_p]
+
+
+def _grab565(api, d, drawable, x, y, width, height):
+    from PIL import Image
+    img = api.XGetImage(d, drawable, x,y,width,height,ct.c_ulong(-1),2)
+    if not img:
+        raise ValueError("no_test_image")
+    try:
+        h = img.contents
+        if ((h.width,h.height,h.bits_per_pixel,h.byte_order,h.red_mask,h.green_mask,h.blue_mask)
+                != (width,height,16,0,0xF800,0x07E0,0x001F) or not h.data
+                or not width * 2 <= h.bytes_per_line <= width * 2 + 8):
+            raise ValueError("unexpected_x11_visual")
+        buf = ct.string_at(h.data, h.bytes_per_line * height)
+        return Image.frombytes("RGB", (width,height), buf, "raw", "BGR;16",h.bytes_per_line,1)
+    finally:
+        api.XDestroyImage(img)
+
+
+def grab16(display, x, y, width, height):
+    # Pillow's XCB grab path can reject non-24-bit X visuals. Query only the
+    # visible client rectangle on this newly created test display.
+    api = ct.CDLL("libX11.so.6")
+    _bind_image_api(api)
     d = api.XOpenDisplay(display.encode("ascii"))
     if not d:
         raise ValueError("cannot_open_test_display")
     try:
-        img = api.XGetImage(d, api.XDefaultRootWindow(d), x,y,width,height,ct.c_ulong(-1),2)
-        if not img:
-            raise ValueError("no_test_image")
-        try:
-            h = img.contents
-            if ((h.width,h.height,h.bits_per_pixel,h.byte_order,h.red_mask,h.green_mask,h.blue_mask)
-                    != (width,height,16,0,0xF800,0x07E0,0x001F) or not h.data
-                    or not width * 2 <= h.bytes_per_line <= width * 2 + 8):
-                raise ValueError("unexpected_x11_visual")
-            buf = ct.string_at(h.data, h.bytes_per_line * height)
-            return Image.frombytes("RGB", (width,height), buf, "raw", "BGR;16",h.bytes_per_line,1)
-        finally:
-            api.XDestroyImage(img)
+        return _grab565(api, d, api.XDefaultRootWindow(d), x, y, width, height)
     finally:
         api.XCloseDisplay(d)
 

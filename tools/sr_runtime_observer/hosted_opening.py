@@ -559,6 +559,10 @@ def inner(run, godot):
     common = env_for(run)
     common.update(LC_ALL="ja_JP.UTF-8", SR_PRIVATE_PAIR_ROOT=str(pair), SR_PRIVATE_OPENING_APPROVED="1")
     diagnostic = os.environ.get("SR_OPENING_NATIVE_INPUT_DIAGNOSTIC")
+    if os.environ.get("SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC") == "virtual":
+        check_game(game)
+        with (run/"report.json").open("xb") as report:
+            return diagnose_surface(obs, run, godot, game, common, report)
     if diagnostic in ("1", "virtual"):
         check_game(game)
         with (run/"report.json").open("xb") as report:
@@ -711,6 +715,90 @@ def diagnose_input(obs, run, godot, game, common, report, *, virtual=False):
     return 2
 
 
+def diagnose_surface(obs, run, godot, game, common, report):
+    """Separate original-only run; video verdicts and capture are never called."""
+    import native_opening_calibration as cal
+    from opening_first_route import VirtualOpeningWindow
+    from opening_x11_diagnostic import BLACK, probe
+
+    results = {"exact_wait": {}, "other": {}}
+    budget = {"exact_wait": 8, "other": 4}
+    report_status = "surface_no_black_observed"
+    try:
+        with owned_role(obs, run, "input-diagnostic", "original", godot, game,
+                        common, virtual=True) as (process, xid):
+            window = VirtualOpeningWindow(os.environ["DISPLAY"], int(xid), 16,
+                                          "original", process.pid)
+            checkpoint = obs.STOP.checkpoint
+            window.command("mousemove", "639", "479")
+            with cal.owned_wait(process.pid, game/"SR.exe") as vm:
+                if vm is None:
+                    raise cal.CalibrationError("native_vm_reader_unavailable")
+                cal.observe_title(window, checkpoint)
+                cal.start_verified(window, checkpoint)
+                deadline = time.monotonic() + 24
+                while time.monotonic() < deadline and budget["exact_wait"]:
+                    checkpoint()
+                    first = vm()
+                    window.check()
+                    frame = window.grab()
+                    second = vm()
+                    if (frame.size == cal.SIZE and frame.mode == "RGB"
+                            and frame.getbbox() is None):
+                        phase = ("exact_wait" if first is second is cal.WaitSample.EXACT_WAIT
+                                 else "other")
+                        if budget[phase]:
+                            budget[phase] -= 1
+                            result = probe(window, expected_black=BLACK)
+                            if phase == "exact_wait" and vm() is not cal.WaitSample.EXACT_WAIT:
+                                # Do not label a probe as an exact-wait observation
+                                # when the native bracket broke during probing.
+                                report_status = "surface_partial"
+                            else:
+                                dst = results[phase]
+                                dst[result.value] = dst.get(result.value, 0) + 1
+                                report_status = "surface_observed"
+                    time.sleep(.10)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        report_status = "surface_partial"
+    report.write(json.dumps({"status": "NOT_RUN", "first": report_status,
+                             "surface": results}).encode("ascii"))
+    return 2
+
+
+def published_surface(rc, path):
+    """Only a typed, bounded summary may leave private runner temp."""
+    from opening_x11_diagnostic import Result
+
+    if rc != 2:
+        return None
+    try:
+        with path.open("rb") as report:
+            row = read_report(report)
+        if (set(row) != {"status", "first", "surface"} or row["status"] != "NOT_RUN"
+                or row["first"] not in ("surface_no_black_observed", "surface_partial",
+                                        "surface_observed")):
+            return None
+        phases = row["surface"]
+        if not isinstance(phases, dict) or set(phases) != {"exact_wait", "other"}:
+            return None
+        allowed = {x.value for x in Result}
+        fields = []
+        for phase, limit in (("exact_wait", 8), ("other", 4)):
+            counts = phases[phase]
+            if (not isinstance(counts, dict) or set(counts) - allowed or
+                    any(type(x) is not int or not 1 <= x <= limit for x in counts.values())
+                    or sum(counts.values()) > limit):
+                return None
+            fields.extend(f"{phase}:{name}:{count}" for name, count in sorted(counts.items()))
+        if (row["first"] == "surface_no_black_observed" and fields or
+                row["first"] == "surface_observed" and not fields):
+            return None
+        return row["first"], ",".join(fields) or "none"
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None
+
+
 def reset_report(report):
     report.seek(0)
     report.truncate()
@@ -860,6 +948,7 @@ def main():
     cursor = "preflight"
     status, stage = "NOT_RUN", "unverified"
     input_details, opening_details = {}, {}
+    surface_details = None
     try:
         mode = sys.argv[1]
         if mode == "rehearse":
@@ -868,7 +957,7 @@ def main():
             print("PREFLIGHT=PASS ORIGINAL_PAIR=NOT_RUN")
             return 0
         if (mode not in ("real", "real-virtual-desktop", "input-diagnostic",
-                         "input-virtual-desktop", "check-source")
+                         "input-virtual-desktop", "surface-virtual-desktop", "check-source")
                 or not DRIVER.is_file() or not FIXED_PINS.is_file()):
             raise ValueError("not configured")
         expected = pins()
@@ -878,7 +967,8 @@ def main():
         calibration = expected.get("reference_mode") == "native-calibration"
         diagnostic = mode in ("input-diagnostic", "input-virtual-desktop")
         virtual = mode == "real-virtual-desktop"
-        if (diagnostic or virtual) and not calibration:
+        surface_only = mode == "surface-virtual-desktop"
+        if (diagnostic or virtual or surface_only) and not calibration:
             raise ValueError("mode requires native calibration")
         cursor = "source_missing"
         if not a or (not calibration and not b):
@@ -899,10 +989,10 @@ def main():
         from opening_evidence import ARCHIVE_NAME, KEY_NAME, publish
         evidence_key = os.environ.pop(KEY_NAME, "")
         evidence_path = temp / ARCHIVE_NAME
-        evidence_ready = bool(evidence_key and not diagnostic and
+        evidence_ready = bool(evidence_key and not diagnostic and not surface_only and
                               re.fullmatch(r"[A-Za-z0-9_-]{16}", evidence_key) and
                               not (evidence_path.exists() or evidence_path.is_symlink()))
-        if evidence_key and not diagnostic and not evidence_ready:
+        if evidence_key and not (diagnostic or surface_only or evidence_ready):
             print("OPENING_EVIDENCE=INVALID_CONFIGURATION")
         godot = Path(os.environ["GODOT_BIN"]).resolve(strict=True)
         python = temp/"urgal-gdown"/"bin"/"python"
@@ -919,6 +1009,8 @@ def main():
                 env["SR_OPENING_NATIVE_INPUT_DIAGNOSTIC"] = ("virtual" if mode == "input-virtual-desktop" else "1")
             if virtual:
                 env["SR_OPENING_REAL_VIRTUAL"] = "1"
+            if surface_only:
+                env["SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC"] = "virtual"
             cursor = "source"
             bundles = [(a, "original_zip_sha256", run/"game")]
             (run/"pair").mkdir(mode=0o700)
@@ -939,9 +1031,14 @@ def main():
                                     sys.executable, "-B", __file__, "_worker", d, str(godot)],
                                    cwd=ROOT, env=env, check=False, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            status, stage = published_status(child.returncode, run/"report.json",
-                                             allow_pair=not diagnostic, input_details=input_details,
-                                             opening_details=opening_details)
+            if surface_only:
+                diagnostic_result = published_surface(child.returncode, run/"report.json")
+                if diagnostic_result is not None:
+                    stage, surface_details = diagnostic_result
+            else:
+                status, stage = published_status(child.returncode, run/"report.json",
+                                                 allow_pair=not diagnostic, input_details=input_details,
+                                                 opening_details=opening_details)
             if evidence_ready:
                 try:
                     sealed = publish(run, evidence_path, evidence_key)
@@ -962,6 +1059,8 @@ def main():
     focus = " NATIVE_START_XFOCUS=ROOT_FALLBACK" if input_details.get("root_focus_fallback") else ""
     xbutton = f" NATIVE_START_XBUTTON={input_details['xbutton']}" if "xbutton" in input_details else ""
     opening_phase = f" OPENING_STAGE={opening_details['phase']}" if "phase" in opening_details else ""
+    if surface_details is not None:
+        print(f"OPENING_SURFACE={surface_details}")
     print(f"ORIGINAL_PAIR={status} CURSOR={cursor if stage == 'unverified' else stage}{focus}{xbutton}{opening_phase}")
     return {"PASS": 0, "DIFF": 1}.get(status, 2)
 

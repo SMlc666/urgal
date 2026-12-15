@@ -7,7 +7,7 @@ on:
         type: choice
         required: true
         default: rehearse
-        options: [rehearse, real, real-virtual-desktop, input-diagnostic, input-virtual-desktop]
+        options: [rehearse, real, real-virtual-desktop, input-diagnostic, input-virtual-desktop, surface-virtual-desktop]
       drive_source:
         description: Choose one approved original-game Drive source
         type: choice
@@ -41,7 +41,7 @@ jobs:
           PYTHONPATH=tools/sr_runtime_observer /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p 'test_*.py'
           /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py rehearse
   real:
-    if: github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (inputs.mode == 'real' || inputs.mode == 'real-virtual-desktop' || inputs.mode == 'input-diagnostic' || inputs.mode == 'input-virtual-desktop')
+    if: github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (inputs.mode == 'real' || inputs.mode == 'real-virtual-desktop' || inputs.mode == 'input-diagnostic' || inputs.mode == 'input-virtual-desktop' || inputs.mode == 'surface-virtual-desktop')
     environment: first-opening-approved
     runs-on: ubuntu-24.04
     timeout-minutes: 25
