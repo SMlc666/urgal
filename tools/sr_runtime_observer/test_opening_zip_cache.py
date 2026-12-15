@@ -1,0 +1,256 @@
+import contextlib
+import hashlib
+import io
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import hosted_opening as hosted
+import opening_zip_cache as cache
+
+
+TEST_KEY = "fixture_test_123"
+SECOND_KEY = "another_test_123"
+LOCATOR = "unit-test-locator-never-print"
+MAX = 1024 * 1024
+
+
+def make_zip(path):
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("fixture/SR.exe", b"synthetic program")
+        archive.writestr("fixture/SR.ini", b"synthetic config")
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+class ZipCacheTests(unittest.TestCase):
+    def setUp(self):
+        self.base = tempfile.TemporaryDirectory()
+        self.addCleanup(self.base.cleanup)
+        self.root = Path(self.base.name)
+        self.zip = self.root / "fixture.zip"
+        self.digest = make_zip(self.zip)
+        self.output = io.StringIO()
+
+    def cached(self, mode, key=TEST_KEY, digest=None, limit=MAX):
+        return cache.OriginalCache(self.root, self.digest if digest is None else digest,
+                                   key, mode, limit)
+
+    def seal(self):
+        writer = self.cached("populate")
+        with contextlib.redirect_stdout(self.output):
+            self.assertTrue(writer.seal(self.zip))
+        return writer.path
+
+    @unittest.skipUnless(Path(cache.GPG).is_file(), "GPG integration requires the Linux runner binary")
+    def test_round_trip_and_bad_hit_never_overwritten_or_promoted(self):
+        encrypted = self.seal()
+        self.assertEqual(stat.S_IMODE(encrypted.stat().st_mode), 0o600)
+        self.assertFalse(encrypted.read_bytes().startswith(b"PK"))
+        dest = self.root / "restored.zip"
+        good_bytes = encrypted.read_bytes()
+        with contextlib.redirect_stdout(self.output):
+            self.assertTrue(self.cached("restore").restore(dest))
+            self.assertEqual(dest.read_bytes(), self.zip.read_bytes())
+            dest.unlink()
+            for wrong in (self.cached("restore", key=SECOND_KEY),
+                          self.cached("restore", digest="1"*64),
+                          self.cached("restore", limit=16)):
+                self.assertFalse(wrong.restore(dest))
+                self.assertFalse(dest.exists())
+            damaged = good_bytes[:-1] + bytes([good_bytes[-1] ^ 1])
+            encrypted.write_bytes(damaged)
+            self.assertFalse(self.cached("restore").restore(dest))
+            self.assertFalse(self.cached("populate").seal(self.zip))
+            self.assertFalse(dest.exists())
+        self.assertEqual(encrypted.read_bytes(), damaged)
+        self.assertEqual({p.name for p in self.root.iterdir()}, {encrypted.name, self.zip.name})
+        self.assertNotIn(TEST_KEY, self.output.getvalue())
+        self.assertNotIn(str(self.root), self.output.getvalue())
+
+    @unittest.skipUnless(Path(cache.GPG).is_file(), "GPG integration requires the Linux runner binary")
+    def test_authenticated_aes128_with_correct_pin_does_not_count(self):
+        dest = self.root / "restored.zip"
+        encrypted = self.root / cache.CACHE_NAME
+        real_popen = subprocess.Popen
+
+        def change_cipher(argv, **kwargs):
+            argv = ["AES128" if arg == "AES256" else arg for arg in argv]
+            return real_popen(argv, **kwargs)
+
+        with tempfile.TemporaryDirectory(dir=self.root) as gpg_home, \
+                self.zip.open("rb") as src, encrypted.open("x+b") as dst, \
+                patch.object(cache.subprocess, "Popen", side_effect=change_cipher):
+            # GPG has written a full, authenticated AES128 message, but our
+            # publishing helper rejects the mismatched cipher status.
+            with self.assertRaisesRegex(ValueError, "unauthenticated cache crypto"):
+                cache._crypt(Path(gpg_home), src, dst, TEST_KEY, MAX, encrypt=True)
+        self.assertGreater(encrypted.stat().st_size, self.zip.stat().st_size)
+        encrypted.chmod(0o600)
+        with contextlib.redirect_stdout(self.output):
+            self.assertFalse(self.cached("restore").restore(dest))
+        self.assertFalse(dest.exists())
+
+    def test_missing_key_and_untrusted_cache_nodes_do_not_launch_gpg(self):
+        dest = self.root / "read.zip"
+        source = self.root / cache.CACHE_NAME
+        writable = self.root / "generated-data"
+        writable.write_bytes(b"cache data")
+        with patch.object(cache, "_crypt") as gpg, contextlib.redirect_stdout(self.output):
+            self.assertFalse(self.cached("populate", key="").seal(self.zip))
+            self.assertFalse(self.cached("restore", key="").restore(dest))
+            self.assertFalse(self.cached("populate", digest="1"*64).seal(self.zip))
+            self.assertFalse(self.cached("restore").restore(dest))
+            source.symlink_to(writable)
+            self.assertFalse(self.cached("restore").restore(dest))
+            source.unlink()
+            writable.chmod(0o600)
+            os.link(writable, source)
+            self.assertFalse(self.cached("restore").restore(dest))
+            source.unlink()
+            source.write_bytes(b"private-chmod-required")
+            source.chmod(0o644)
+            self.assertFalse(self.cached("restore").restore(dest))
+            source.chmod(0o600)
+            with source.open("r+b") as stream:
+                stream.truncate(MAX + cache.CIPHERTEXT_OVERHEAD + 1)
+            self.assertFalse(self.cached("restore").restore(dest))
+        gpg.assert_not_called()
+
+    def test_key_and_outputs_carry_only_public_pin_and_literal_receipt(self):
+        self.assertIsNone(cache.cache_key(self.digest, ""))
+        self.assertIsNone(cache.cache_key("not a hash", TEST_KEY))
+        key = cache.cache_key(self.digest, TEST_KEY)
+        out = self.root / "workflow-output"
+        with patch.dict(os.environ, {"GITHUB_OUTPUT": str(out)}, clear=True):
+            cache.output("key", key)
+            cache.output("cache_sealed", "true")
+            with self.assertRaises(ValueError):
+                cache.output("key", TEST_KEY)
+        self.assertEqual(out.read_text(), f"key={cache.CACHE_KEY_PREFIX}{self.digest}\ncache_sealed=true\n")
+
+    @unittest.skipUnless(Path(cache.GPG).is_file(), "GPG integration requires the Linux runner binary")
+    def test_hosted_matrix_hit_is_byte_exact_and_never_calls_drive(self):
+        self.seal()
+        out, downloaded, runner = self._host("original-diagnostic-matrix", "restore")
+        self.assertIn("OPENING_ORIGINAL_CACHE=HIT", out)
+        self.assertIn("ORIGINAL_PAIR=NOT_RUN CURSOR=original_diagnostic_matrix", out)
+        self.assertEqual((downloaded, runner), (0, 1))
+
+    @unittest.skipUnless(Path(cache.GPG).is_file(), "GPG integration requires the Linux runner binary")
+    def test_hosted_bad_hit_falls_back_to_drive_and_does_not_reseed(self):
+        putative_hit = self.root / cache.CACHE_NAME
+        bad = b"not ciphertext"
+        putative_hit.write_bytes(bad)
+        putative_hit.chmod(0o600)
+        out, downloaded, runner = self._host("surface-virtual-windowed-large", "restore")
+        self.assertIn("OPENING_ORIGINAL_CACHE=REJECTED", out)
+        self.assertIn("ORIGINAL_PAIR=NOT_RUN", out)
+        self.assertEqual(putative_hit.read_bytes(), bad)
+        self.assertEqual((downloaded, runner), (1, 1))
+        self.assertFalse((self.root / "workflow-output").exists())
+
+    @unittest.skipUnless(Path(cache.GPG).is_file(), "GPG integration requires the Linux runner binary")
+    def test_hosted_not_run_still_issues_ciphertext_save_receipt_after_pin(self):
+        out, downloaded, runner = self._host("surface-virtual-windowed-large", "populate")
+        self.assertEqual((downloaded, runner), (1, 1))
+        self.assertIn("OPENING_ORIGINAL_CACHE=SEALED", out)
+        self.assertIn("ORIGINAL_PAIR=NOT_RUN", out)
+        self.assertEqual((self.root / "workflow-output").read_text(), "cache_sealed=true\n")
+        self.assertTrue((self.root / cache.CACHE_NAME).is_file())
+
+    @unittest.skipUnless(Path(cache.GPG).is_file(), "GPG integration requires the Linux runner binary")
+    def test_worker_cannot_seed_cache_from_mutated_original_zip(self):
+        out, downloaded, runner = self._host("surface-virtual-windowed-large", "populate", mutate=True)
+        self.assertEqual((downloaded, runner), (1, 1))
+        self.assertNotIn("OPENING_ORIGINAL_CACHE=SEALED", out)
+        self.assertFalse((self.root / "workflow-output").exists())
+        self.assertFalse((self.root / cache.CACHE_NAME).exists())
+
+    def test_bad_pin_is_never_encrypted_or_saved(self):
+        for mode in ("surface-virtual-windowed-large", "original-diagnostic-matrix"):
+            with self.subTest(mode=mode):
+                out, downloaded, runner = self._host(mode, "populate", wrong_pin=True)
+                self.assertEqual((downloaded, runner), (1, 0))
+                self.assertIn("ORIGINAL_PAIR=NOT_RUN CURSOR=source_pin_mismatch", out)
+                self.assertFalse((self.root / "workflow-output").exists())
+                self.assertFalse((self.root / cache.CACHE_NAME).exists())
+
+    def _host(self, mode, state, *, wrong_pin=False, mutate=False):
+        python = self.root / "urgal-gdown/bin/python"
+        python.parent.mkdir(parents=True, exist_ok=True)
+        python.touch(mode=0o700)
+        out = io.StringIO()
+        env = {"RUNNER_TEMP": str(self.root), "SR_OPENING_DRIVE_FILE_ID": LOCATOR,
+               "GITHUB_OUTPUT": str(self.root / "workflow-output"), cache.KEY_NAME: TEST_KEY,
+               cache.MODE_NAME: state}
+
+        def fetch(file_id, bundle, child_env, interpreter):
+            self.assertEqual(file_id, LOCATOR)
+            self.assertEqual(interpreter, str(python))
+            self.assertFalse(set(child_env) & {cache.KEY_NAME, cache.MODE_NAME, "GITHUB_OUTPUT"})
+            bundle.write_bytes(self.zip.read_bytes())
+
+        matrix_started = 0
+
+        def matrix(run, bundle, digest):
+            nonlocal matrix_started
+            hosted.unpack(bundle, run / "game", digest)
+            matrix_started += 1
+
+        def process(args, *, env, **kwargs):
+            run = Path(args[-2])
+            self.assertEqual((run / "game/SR.exe").read_bytes(), b"synthetic program")
+            self.assertFalse(set(env) & {cache.KEY_NAME, cache.MODE_NAME, "GITHUB_OUTPUT"})
+            if mutate:
+                (run / "original_zip_sha256.zip").write_bytes(b"PK\x03\x04untrusted")
+            return SimpleNamespace(returncode=2)
+
+        pinned = {"reference_mode": "native-calibration",
+                  "original_zip_sha256": "4"*64 if wrong_pin else self.digest}
+        old = os.umask(0o077)
+        try:
+            with patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out), \
+                    patch.object(sys, "argv", [hosted.__file__, mode]), \
+                    patch.object(hosted, "pins", return_value=pinned), \
+                    patch.object(hosted, "fetch", side_effect=fetch) as downloaded, \
+                    patch.object(hosted, "run_original_diagnostic_matrix", side_effect=matrix) as diag, \
+                    patch.object(hosted.subprocess, "run", side_effect=process) as worker:
+                self.assertEqual(hosted.main(), 2)
+        finally:
+            os.umask(old)
+        self.assertNotIn(TEST_KEY, out.getvalue())
+        self.assertNotIn(LOCATOR, out.getvalue())
+        self.assertNotIn(str(self.root), out.getvalue())
+        return out.getvalue(), downloaded.call_count, matrix_started + worker.call_count
+
+    def test_workflow_saves_only_ciphertext_and_only_after_verified_receipt(self):
+        text = (hosted.ROOT / ".github/workflows/manual-opening-draft.yml").read_text()
+        for gate in ("github.repository == 'SMlc666/urgal'", "github.ref == 'refs/heads/main'",
+                     "github.actor == github.repository_owner", "github.triggering_actor == github.repository_owner",
+                     "environment: first-opening-approved"):
+            self.assertIn(gate, text)
+        self.assertNotIn("restore-keys:", text)
+        for step, uses in (("Restore encrypted original ZIP", "restore"),
+                           ("Save verified encrypted original ZIP", "save")):
+            block = text.split("- name: " + step, 1)[1].split("      - name:", 1)[0]
+            self.assertIn(f"actions/cache/{uses}@5a3ec84eff668545956fd18022155c47e93e2684", block)
+            self.assertEqual([line.strip() for line in block.splitlines() if "path:" in line],
+                             ["path: ${{ runner.temp }}/opening-original.zip.gpg"])
+            self.assertNotIn(cache.KEY_NAME, block)
+        self.assertIn("!cancelled() && steps.opening.outputs.cache_sealed == 'true'", text)
+        self.assertIn("outputs.cache-hit == 'true' && 'restore'", text)
+        self.assertIn("options: [primary, alternate, third]", text)
+        self.assertIn('THIRD_LOCATOR_PIN_MISSING ORIGINAL_PAIR=NOT_RUN', text)
+        for secret_name in ("SR_OPENING_THIRD_DRIVE_FILE_ID", "SR_OPENING_THIRD_DRIVE_ID_SHA256"):
+            self.assertEqual(text.count("inputs.drive_source == 'third' && '" + secret_name + "'"), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

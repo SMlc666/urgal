@@ -54,7 +54,6 @@ class FetchExit(IntEnum):
     DIRECT_HTTP_STATUS = 80
     DIRECT_HTML = 81
     DIRECT_NOT_ZIP = 82
-    GD_QUOTA = 83
     DIRECT_QUOTA = 84
     DIRECT_CONFIRMATION = 85
     DIRECT_RANGE_INVALID = 86
@@ -80,9 +79,10 @@ try:
         try:
             try:
                 result = gdown.download(id=file_id, output=out, quiet=True, use_cookies=False)
-            except FileURLRetrievalError as error:
-                if quota_page(html.unescape(str(error)).lower()):
-                    sys.exit({FetchExit.GD_QUOTA.value})
+            except FileURLRetrievalError:
+                # gdown labels an unresolved legacy page, not the current
+                # response of the documented byte-serving path for this ID.
+                # Only attempt that HTTPS endpoint before any byte was written.
                 if out.tell():
                     sys.exit({FetchExit.RETRIEVAL_UNCONFIRMED.value})
             else:
@@ -171,7 +171,6 @@ class SourceStage(Enum):
     DOWNLOAD_DIRECT_HTTP_STATUS = "source_download_direct_http_status"
     DOWNLOAD_DIRECT_HTML = "source_download_direct_html"
     DOWNLOAD_DIRECT_NOT_ZIP = "source_download_direct_not_zip"
-    DOWNLOAD_GDOWN_QUOTA = "source_download_gdown_quota"
     DOWNLOAD_DIRECT_QUOTA = "source_download_direct_quota"
     DOWNLOAD_DIRECT_CONFIRMATION = "source_download_direct_confirmation"
     DOWNLOAD_DIRECT_RANGE_INVALID = "source_download_direct_range_invalid"
@@ -202,7 +201,6 @@ FETCH_FAILURES = {
     FetchExit.DIRECT_HTTP_STATUS: SourceStage.DOWNLOAD_DIRECT_HTTP_STATUS,
     FetchExit.DIRECT_HTML: SourceStage.DOWNLOAD_DIRECT_HTML,
     FetchExit.DIRECT_NOT_ZIP: SourceStage.DOWNLOAD_DIRECT_NOT_ZIP,
-    FetchExit.GD_QUOTA: SourceStage.DOWNLOAD_GDOWN_QUOTA,
     FetchExit.DIRECT_QUOTA: SourceStage.DOWNLOAD_DIRECT_QUOTA,
     FetchExit.DIRECT_CONFIRMATION: SourceStage.DOWNLOAD_DIRECT_CONFIRMATION,
     FetchExit.DIRECT_RANGE_INVALID: SourceStage.DOWNLOAD_DIRECT_RANGE_INVALID,
@@ -1177,7 +1175,10 @@ def main():
         if not temp.is_dir() or temp.is_relative_to(ROOT):
             raise ValueError("private directory")
         from opening_evidence import ARCHIVE_NAME, KEY_NAME, publish
+        from opening_zip_cache import MODE_NAME, OriginalCache, output as cache_output
         evidence_key = os.environ.pop(KEY_NAME, "")
+        original_digest = expected["original_zip_sha256"]
+        archive_cache = OriginalCache(temp, original_digest, evidence_key, os.environ.pop(MODE_NAME, ""), MAX_ZIP)
         evidence_path = temp / ARCHIVE_NAME
         evidence_ready = bool(evidence_key and not (diagnostic or surface_only or native_only) and
                               re.fullmatch(r"[A-Za-z0-9_-]{16}", evidence_key) and
@@ -1193,12 +1194,28 @@ def main():
         with tempfile.TemporaryDirectory(prefix="urgal-opening-", dir=temp) as d:
             run = Path(d)
             env = env_for(run)
+
+            def original_bundle(bundle):
+                if archive_cache.restore(bundle):
+                    return
+                fetch(a, bundle, env, str(python))
+
+            def cache_verified_bundle(bundle):
+                if archive_cache.seal(bundle):
+                    try:
+                        cache_output("cache_sealed", "true")
+                    except (KeyError, OSError):  # Cache save remains an optimization only.
+                        pass
+
             if matrix_only:
                 cursor = "source"
                 archive = run/"original_zip_sha256.zip"
-                fetch(a, archive, env, str(python))
+                original_bundle(archive)
                 cursor = "opening"
-                run_original_diagnostic_matrix(run, archive, expected["original_zip_sha256"])
+                run_original_diagnostic_matrix(run, archive, original_digest)
+                # Seal only after the isolated worker has finished. This
+                # also rechecks the current ZIP on its private held file.
+                cache_verified_bundle(archive)
                 print("ORIGINAL_PAIR=NOT_RUN CURSOR=original_diagnostic_matrix")
                 return 2
             if evidence_ready:
@@ -1220,10 +1237,14 @@ def main():
                 bundles.append((b, "references_zip_sha256", run/"pair"/"refs"))
             for file_id, key, dest in bundles:
                 bundle = run/(key+".zip")
-                fetch(file_id, bundle, env, str(python))
+                original = key == "original_zip_sha256"
+                if original:
+                    original_bundle(bundle)
+                else:
+                    fetch(file_id, bundle, env, str(python))
                 dest.parent.mkdir(mode=0o700, exist_ok=True)
-                unpack(bundle, dest, expected[key], references=key.startswith("references"))
-                if not calibration:
+                unpack(bundle, dest, expected[key], references=not original)
+                if not calibration and (not original or archive_cache.mode != "populate"):
                     bundle.unlink()
             cursor = "opening"
             # GNU timeout sends a bounded TERM to the worker, which uses the
@@ -1257,6 +1278,7 @@ def main():
                     print("OPENING_EVIDENCE=SEALED" if sealed else "OPENING_EVIDENCE=NO_FRAMES")
                 except (OSError, ValueError, subprocess.SubprocessError):
                     print("OPENING_EVIDENCE=SEAL_FAILED")
+            cache_verified_bundle(run/"original_zip_sha256.zip")
             if stage == "unverified":
                 if child.returncode == 124:
                     stage = "opening_worker_timeout"

@@ -13,7 +13,7 @@ on:
         type: choice
         required: true
         default: primary
-        options: [primary, alternate]
+        options: [primary, alternate, third]
 permissions:
   contents: read
 concurrency:
@@ -57,12 +57,17 @@ jobs:
           test -f tools/sr_runtime_observer/hosted_opening_pins.json
       - name: Check source presence without fetching
         env:
-          SR_OPENING_DRIVE_FILE_ID: ${{ secrets[inputs.drive_source == 'alternate' && 'SR_OPENING_ALTERNATE_DRIVE_FILE_ID' || 'SR_OPENING_DRIVE_FILE_ID'] }}
-          SR_OPENING_EXPECTED_DRIVE_ID_SHA256: ${{ secrets[inputs.drive_source == 'alternate' && 'SR_OPENING_ALTERNATE_DRIVE_ID_SHA256' || 'SR_OPENING_EXPECTED_DRIVE_ID_SHA256'] }}
+          OPENING_DRIVE_SOURCE: ${{ inputs.drive_source }}
+          SR_OPENING_DRIVE_FILE_ID: ${{ secrets[inputs.drive_source == 'third' && 'SR_OPENING_THIRD_DRIVE_FILE_ID' || (inputs.drive_source == 'alternate' && 'SR_OPENING_ALTERNATE_DRIVE_FILE_ID' || 'SR_OPENING_DRIVE_FILE_ID')] }}
+          SR_OPENING_EXPECTED_DRIVE_ID_SHA256: ${{ secrets[inputs.drive_source == 'third' && 'SR_OPENING_THIRD_DRIVE_ID_SHA256' || (inputs.drive_source == 'alternate' && 'SR_OPENING_ALTERNATE_DRIVE_ID_SHA256' || 'SR_OPENING_EXPECTED_DRIVE_ID_SHA256')] }}
           SR_OPENING_REFS_DRIVE_FILE_ID: ${{ secrets.SR_OPENING_REFS_DRIVE_FILE_ID }}
         shell: bash
         run: |
           set +x
+          if [[ "$OPENING_DRIVE_SOURCE" == "third" && -z "$SR_OPENING_EXPECTED_DRIVE_ID_SHA256" ]]; then
+            echo 'SOURCE_GATE=THIRD_LOCATOR_PIN_MISSING ORIGINAL_PAIR=NOT_RUN'
+            exit 2
+          fi
           /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py check-source
       - name: Install Wine32, isolated X11, and observer requirements
         run: |
@@ -78,14 +83,32 @@ jobs:
           bash apps/entis/godot_port/tools/install_ci_godot.sh
           /usr/bin/python3 -B tools/prepare_entis_player.py
           bash native/build_linux.sh
+      - name: Select the exact encrypted original cache
+        id: opening_cache_key
+        env:
+          SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
+        run: |
+          set +x
+          /usr/bin/python3 -B tools/sr_runtime_observer/opening_zip_cache.py
+      - name: Restore encrypted original ZIP
+        id: opening_cache_restore
+        if: steps.opening_cache_key.outputs.key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: 2
+        with:
+          path: ${{ runner.temp }}/opening-original.zip.gpg
+          key: ${{ steps.opening_cache_key.outputs.key }}
       - name: Observe the reviewed opening
         id: opening
         shell: bash
         env:
           SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
           OPENING_MODE: ${{ inputs.mode }}
-          SR_OPENING_DRIVE_FILE_ID: ${{ secrets[inputs.drive_source == 'alternate' && 'SR_OPENING_ALTERNATE_DRIVE_FILE_ID' || 'SR_OPENING_DRIVE_FILE_ID'] }}
-          SR_OPENING_EXPECTED_DRIVE_ID_SHA256: ${{ secrets[inputs.drive_source == 'alternate' && 'SR_OPENING_ALTERNATE_DRIVE_ID_SHA256' || 'SR_OPENING_EXPECTED_DRIVE_ID_SHA256'] }}
+          SR_OPENING_ORIGINAL_CACHE_MODE: ${{ steps.opening_cache_key.outputs.key != '' && (steps.opening_cache_restore.outputs.cache-hit == 'true' && 'restore' || steps.opening_cache_restore.outputs.cache-matched-key == '' && 'populate' || 'disabled') || 'disabled' }}
+          SR_OPENING_DRIVE_FILE_ID: ${{ secrets[inputs.drive_source == 'third' && 'SR_OPENING_THIRD_DRIVE_FILE_ID' || (inputs.drive_source == 'alternate' && 'SR_OPENING_ALTERNATE_DRIVE_FILE_ID' || 'SR_OPENING_DRIVE_FILE_ID')] }}
+          SR_OPENING_EXPECTED_DRIVE_ID_SHA256: ${{ secrets[inputs.drive_source == 'third' && 'SR_OPENING_THIRD_DRIVE_ID_SHA256' || (inputs.drive_source == 'alternate' && 'SR_OPENING_ALTERNATE_DRIVE_ID_SHA256' || 'SR_OPENING_EXPECTED_DRIVE_ID_SHA256')] }}
           SR_OPENING_REFS_DRIVE_FILE_ID: ${{ secrets.SR_OPENING_REFS_DRIVE_FILE_ID }}
         run: |
           set +x
@@ -97,6 +120,13 @@ jobs:
             echo "sealed=true" >> "$GITHUB_OUTPUT"
           fi
           exit "$result"
+      - name: Save verified encrypted original ZIP
+        if: ${{ !cancelled() && steps.opening.outputs.cache_sealed == 'true' && steps.opening_cache_key.outputs.key != '' && steps.opening_cache_restore.outputs.cache-hit != 'true' && steps.opening_cache_restore.outputs.cache-matched-key == '' }}
+        continue-on-error: true
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/opening-original.zip.gpg
+          key: ${{ steps.opening_cache_key.outputs.key }}
       - name: Upload encrypted opening evidence
         if: ${{ !cancelled() && inputs.mode != 'present-trace-virtual' && inputs.mode != 'present-trace-core-virtual' && inputs.mode != 'surface-virtual-windowed-large' && inputs.mode != 'original-diagnostic-matrix' && steps.opening.outputs.sealed == 'true' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
