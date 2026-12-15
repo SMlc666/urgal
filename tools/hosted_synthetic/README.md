@@ -96,3 +96,13 @@ only the supervisor, not its ambient group. SIGKILL, a runner crash, or
 host-level termination cannot run program cleanup.
 Local headless and mocked tests do not run Wine/Xvfb; the first native synthetic
 display result must come from an actual hosted run.
+
+### Optional GDI relay calibration
+
+Choose `wine_gdi_relay` when dispatching the synthetic workflow. Same-repository
+pull requests whose head branch starts with `ci/wine-relay-` also opt in; ordinary
+pull requests keep the default test. The optional calibration still requires
+the independent client/root pixels and reports separate fixed receipts for the
+intended window, the other window, and failure without a copy. A missing or
+unrecognized receipt is not a verification. This exercises the generated
+two-window fixture, not the original game or its graphics pipeline.
