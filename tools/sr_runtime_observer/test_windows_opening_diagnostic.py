@@ -519,5 +519,78 @@ class StartupRoleTests(unittest.TestCase):
             "status", "geometry_stage", "client_size", "startup_role", "startup_elapsed_ms"})
 
 
+    def test_independent_owner_inventory_corroborates_with_unknown_or_no_focus(self):
+        # The splash/game classes need not own the foreground to be observed.
+        self.nodes[51] = (123, 31, "SyntheticSensitiveOther", "visible")
+        self.nodes[59] = (123, 32, "TGameForm", "hidden")
+        self.nodes[60] = (123, 35, "TSplashForm", "visible")
+        a = self.api.owned_startup_census(123)
+        self.assertEqual(a.report(a, 12), {
+            "status": "verified", "elapsed_ms": 12, "foreground": "other",
+            "game": "hidden", "splash": "visible", "other": "present"})
+        self.foreground = None
+        b = self.api.owned_startup_census(123)
+        self.assertEqual(a.roots, b.roots)
+        self.assertEqual(b.report(a, 13)["foreground"], "unverified")
+        self.assertEqual(b.report(b, 14)["foreground"], "none")
+        self.foreground = 80
+        x = self.api.owned_startup_census(123)
+        self.assertEqual(x.report(x, 15)["foreground"], "not_observed_owned_root")
+        self.assertNotIn("SyntheticSensitiveOther", json.dumps(x.report(x, 15)))
+
+    def test_complete_inventory_does_not_coerce_unowned_or_unknown_to_game(self):
+        self.nodes[51] = (123, 31, "OtherClass", "visible")
+        a = self.api.owned_startup_census(123)
+        self.assertEqual(a.report(a, 1)["game"], "not_observed")
+        self.assertEqual(a.report(a, 1)["splash"], "not_observed")
+        self.assertEqual(a.report(a, 1)["other"], "present")
+        self.nodes[59] = (123, 31, None, "visible")
+        self.assertIsNone(self.api.owned_startup_census(123))
+        del self.nodes[59]
+        with patch.object(mod, "MAX_ENUM_WINDOWS", 1):
+            self.assertIsNone(self.api.owned_startup_census(123))
+
+    def test_binder_reports_inventory_even_when_no_receiver_is_ever_owned(self):
+        clock = _Clock()
+        self.foreground = None
+        self.nodes[59] = (123, 32, "TGameForm", "hidden")
+        with patch.object(self.api, "current", side_effect=mod.DiagnosticError("receiver_unverified")):
+            with self.assertRaisesRegex(mod.DiagnosticError, "^receiver_unverified$") as cm:
+                mod._bind_receiver(self.api, 123, lambda: None, now=clock.now,
+                                   sleep=clock.sleep, startup_probe=True)
+        public = json.loads(mod._Receipt().encode(census=cm.exception.census))
+        self.assertEqual(public["startup_census"]["game"], "hidden")
+        self.assertEqual(public["startup_census"]["foreground"], "none")
+        self.assertEqual(clock.now(), 8)
+        self.assertEqual(public["status"], "NOT_RUN")
+        self.assertEqual(public["attempts"], 0)
+        self.assertNotIn("geometry_stage", public)
+        self.assertLessEqual(set(public["startup_census"]),
+                             {"status", "elapsed_ms", "foreground", "game", "splash", "other"})
+
+    def test_tracking_skips_unconfirmed_and_bounds_poll_count(self):
+        a = self.api.owned_startup_census(123)
+        self.nodes[59] = (123, 32, "TGameForm", "visible")
+        b = self.api.owned_startup_census(123)
+        clock, tracker = _Clock(), mod._CensusTracking()
+        with patch.object(mod, "MAX_CENSUS_SAMPLES", 4), patch.object(
+                self.api, "owned_startup_census", side_effect=[a, None, a, b]) as read:
+            for _ in range(40):
+                tracker.observe(self.api, 123, lambda: None, clock.now, 0)
+                clock.sleep(.1)
+            self.assertEqual(read.call_count, 4)
+        self.assertEqual(tracker.report(), {"status": "unverified"})
+
+    def test_successful_receiver_binding_never_needs_independent_inventory(self):
+        good = _fake_geometry_desktop().current(123)
+        clock = _Clock()
+        with patch.object(self.api, "current", return_value=good), patch.object(
+                self.api, "owned_startup_census", side_effect=AssertionError("not needed")) as read:
+            self.assertEqual(mod._bind_receiver(self.api, 123, lambda: None,
+                                               now=clock.now, sleep=clock.sleep,
+                                               startup_probe=True).locked, good)
+        read.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
