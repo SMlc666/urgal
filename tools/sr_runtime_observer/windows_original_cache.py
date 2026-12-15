@@ -89,6 +89,17 @@ def read_crypto_status(proc, timeout=GPG_TIMEOUT, *, fixture_diagnostics=None):
         raise CacheRejected("authenticated AES256 required")
 
 
+def gpg_path(path, *, msys):
+    if not msys:
+        return str(path)
+    # Git for Windows ships the MSYS GPG. It prepended its cwd to our
+    # drive-letter home despite successfully authenticating the message.
+    p = PureWindowsPath(path)
+    if not re.fullmatch(r"[A-Za-z]:", p.drive) or not p.is_absolute():
+        raise CacheRejected("gpg_home_path")
+    return "/" + p.drive[0].lower() + "/" + "/".join(p.parts[1:])
+
+
 def authenticate_and_unpack(ciphertext, workspace, key, digest, gpg, *, limit=MAX_ZIP, fixture_diagnostics=None):
     if not KEY.fullmatch(key):
         raise CacheRejected("key")
@@ -98,15 +109,16 @@ def authenticate_and_unpack(ciphertext, workspace, key, digest, gpg, *, limit=MA
     game = workspace / "game"
     plaintext = workspace / "verified.zip"
     binary = getattr(os, "O_BINARY", 0)
+    msys = sys.platform == "win32" and (Path(gpg).parent / "msys-2.0.dll").is_file()
     try:
         with os.fdopen(os.open(keyfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL | binary, 0o600), "wb") as f:
             f.write(key.encode("ascii") + b"\n")
         with regular_input(ciphertext, limit + CIPHERTEXT_OVERHEAD) as source:
             with os.fdopen(os.open(plaintext, os.O_RDWR | os.O_CREAT | os.O_EXCL | binary, 0o600), "w+b") as target:
                 with subprocess.Popen(
-                    [gpg, "--no-options", "--homedir", str(home), "--batch", "--yes", "--no-tty",
+                    [gpg, "--no-options", "--homedir", gpg_path(home, msys=msys), "--batch", "--yes", "--no-tty",
                      "--pinentry-mode", "loopback", "--no-symkey-cache",
-                     "--passphrase-file", str(keyfile), "--status-fd", "2", "--max-output",
+                     "--passphrase-file", gpg_path(keyfile, msys=msys), "--status-fd", "2", "--max-output",
                      str(limit), "--output", "-", "--decrypt"],
                     stdin=source, stdout=target, stderr=subprocess.PIPE,
                 ) as proc:

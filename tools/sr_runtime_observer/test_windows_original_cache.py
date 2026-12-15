@@ -8,7 +8,7 @@ import zipfile
 
 from hosted_opening import SourceFailure
 from opening_zip_cache import CACHE_NAME, OriginalCache
-from windows_original_cache import (CacheRejected, authenticate_and_unpack, find_gpg,
+from windows_original_cache import (CacheRejected, authenticate_and_unpack, find_gpg, gpg_path,
                                     regular_input, windows_parts)
 
 
@@ -40,6 +40,15 @@ def _member(name):
 
 
 class WindowsCacheTests(unittest.TestCase):
+    def test_msys_only_absolute_local_drive_paths(self):
+        path = r"C:\Users\Runner Name\private\gpg"
+        self.assertEqual(gpg_path(path, msys=True), "/c/Users/Runner Name/private/gpg")
+        self.assertEqual(gpg_path(path, msys=False), path)
+        self.assertEqual(gpg_path(r"D:\scratch\passphrase", msys=True), "/d/scratch/passphrase")
+        for invalid in (r"C:relative", r"relative\path", r"\\server\share\dir"):
+            with self.subTest(invalid=invalid), self.assertRaises(CacheRejected):
+                gpg_path(invalid, msys=True)
+
     def test_windows_part_validation(self):
         for name in ["a.dat", "シンフォニック＝レイン", "a b", "CONverted.txt"]:
             self.assertTrue(windows_parts((name,)), name)
