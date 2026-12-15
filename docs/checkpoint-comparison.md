@@ -79,6 +79,19 @@ observed behavioral difference. Keep original-versus-port runs distinct from
 port-versus-port smoke tests. A measured mismatch remains a mismatch until its
 cause is explained and a new independently captured pair passes.
 
+## Report the first difference
+
+Pass `--first-difference` to locate the first divergent checkpoint in order.
+The JSON reports `scope: ordered_prefix`, the number of fully verified preceding
+checkpoints, and the first divergent checkpoint ID or observation group. A
+missing or reordered checkpoint is reported where it first diverges; the tool
+does not search ahead to realign the runs. Pixel, PCM, and state comparisons
+remain exact.
+
+Both manifests and their referenced paths are validated before comparison, but
+media after the first divergence is not decoded. Without this option, the
+existing full report is unchanged.
+
 ## Optional Wine RGB565 diagnostic
 
 For an original recorded on a 16-bit Wine display exported as bit-replicated
