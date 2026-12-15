@@ -396,5 +396,128 @@ class GeometryTests(unittest.TestCase):
             self.assertEqual(read.call_count, 4)
 
 
+class StartupRoleTests(unittest.TestCase):
+    def setUp(self):
+        self.api = _fake_geometry_desktop()
+        self.foreground = 51
+        self.nodes = {
+            51: (123, 31, "TSplashForm", "visible"),
+            80: (900, 61, "TGameForm", "visible"),  # never count another process
+        }
+        self.geometry = mod._GeometryObservation(
+            "client_rect_mismatch", (51, 31, 123, (0, 0, 320, 240)), (320, 240))
+        api = self.api
+        api._enum_proc = lambda fn: fn
+        api.GetForegroundWindow = lambda: self.foreground
+        api.GetAncestor = lambda hwnd, _mode: hwnd
+        api.IsWindowVisible = lambda hwnd: self.nodes[hwnd][3] != "hidden"
+        api.IsIconic = lambda hwnd: self.nodes[hwnd][3] == "iconic"
+
+        def owner(hwnd, out):
+            if hwnd not in self.nodes:
+                return 0
+            out._obj.value, tid, _, _ = self.nodes[hwnd]
+            return tid
+
+        def class_name(hwnd, out, _size):
+            if hwnd not in self.nodes or self.nodes[hwnd][2] is None:
+                return 0
+            out.value = self.nodes[hwnd][2]
+            return len(out.value)
+
+        def cloaked(hwnd, _attribute, out, _size):
+            out._obj.value = int(self.nodes[hwnd][3] == "cloaked")
+            return 0
+
+        api.GetWindowThreadProcessId = owner
+        api.GetClassNameW = class_name
+        api.DwmGetWindowAttribute = cloaked
+        api.EnumWindows = lambda visit, n: all(visit(hwnd, n) for hwnd in self.nodes)
+
+    def test_no_game_in_complete_owner_census_is_not_a_size_guess(self):
+        self.assertEqual(self.api.startup_role(123, self.geometry).role,
+                         "splash_foreground_game_not_observed")
+        for name, expected in (
+            ("AnythingElse", "other_class_foreground"),
+            ("TGameForm", "game_form_foreground"),
+        ):
+            self.nodes[51] = (123, 31, name, "visible")
+            self.assertEqual(self.api.startup_role(123, self.geometry).role, expected)
+        self.nodes[51] = (123, 31, "TSplashForm", "visible")
+        missing_extent = mod._GeometryObservation("client_read_failed", (51, 31, 123), None)
+        self.assertEqual(self.api.startup_role(123, missing_extent).role,
+                         "splash_class_extent_unverified")
+
+    def test_exact_main_class_visibility_and_ambiguity(self):
+        for visibility in ("visible", "hidden", "iconic", "cloaked"):
+            self.nodes[60] = (123, 32, "TGameForm", visibility)
+            self.assertEqual(self.api.startup_role(123, self.geometry).role,
+                             f"splash_foreground_game_{visibility}_nonforeground")
+        self.nodes[90] = (123, 39, "TGameForm", "visible")
+        self.assertEqual(self.api.startup_role(123, self.geometry).role,
+                         "splash_foreground_game_ambiguous")
+
+    def test_incomplete_census_or_changed_owner_never_claims_game_absent(self):
+        for overrides in ({"return_value": False}, {"side_effect": lambda cb, lp: cb(999, lp)},
+                          {"side_effect": lambda cb, lp: cb(51, lp) and cb(51, lp)}):
+            with self.subTest(overrides=overrides), patch.object(self.api, "EnumWindows", **overrides):
+                self.assertEqual(self.api.startup_role(123, self.geometry).role,
+                                 "splash_foreground_census_unverified")
+        with patch.object(mod, "MAX_ENUM_WINDOWS", 1):
+            self.assertEqual(self.api.startup_role(123, self.geometry).role,
+                             "splash_foreground_census_unverified")
+        self.nodes[60] = (123, 32, None, "visible")
+        self.assertEqual(self.api.startup_role(123, self.geometry).role,
+                         "splash_foreground_census_unverified")
+        self.foreground = 80
+        self.assertIsNone(self.api.startup_role(123, self.geometry))
+
+    def test_grace_only_for_verified_splash_and_strict_title_bind(self):
+        original = _fake_geometry_desktop().current(123)
+        clock = _Clock()
+
+        def current(_pid):
+            if clock.now() >= 9:
+                return original
+            raise mod._GeometryError(self.geometry)
+
+        with patch.object(self.api, "current", side_effect=current):
+            receiver = mod._bind_receiver(self.api, 123, lambda: None,
+                                          now=clock.now, sleep=clock.sleep, startup_probe=True)
+        self.assertEqual(receiver.locked, original)
+        self.assertGreater(clock.now(), 9)
+
+        for label in ("unknown_class", "already_game", "census_unverified"):
+            clock = _Clock()
+            self.nodes[51] = (123, 31, "OtherClass" if label == "unknown_class" else "TSplashForm", "visible")
+            if label == "already_game":
+                self.nodes[58] = (123, 32, "TGameForm", "visible")
+            elif label == "census_unverified":
+                self.nodes[58] = (123, 32, None, "visible")
+            with patch.object(self.api, "current", side_effect=mod._GeometryError(self.geometry)):
+                with self.assertRaises(mod._GeometryError) as cm:
+                    mod._bind_receiver(self.api, 123, lambda: None, now=clock.now,
+                                       sleep=clock.sleep, startup_probe=True)
+            self.assertIsNotNone(cm.exception.startup)
+            self.assertEqual(clock.now(), 8)
+
+    def test_receipt_sanitizes_keys_and_grace_is_capped(self):
+        clock = _Clock()
+        with patch.object(self.api, "current", side_effect=mod._GeometryError(self.geometry)):
+            with self.assertRaises(mod._GeometryError) as cm:
+                mod._bind_receiver(self.api, 123, lambda: None, now=clock.now,
+                                   sleep=clock.sleep, startup_probe=True)
+        self.assertEqual(clock.now(), 16)
+        observed = cm.exception
+        report = json.loads(mod._Receipt().encode(
+            observed.observation, observed.startup, observed.startup_elapsed_ms))
+        self.assertEqual(report["startup_role"], "splash_foreground_game_not_observed")
+        self.assertEqual(report["startup_elapsed_ms"], 15900)
+        self.assertEqual(report["client_size"], [320, 240])
+        self.assertEqual(report["status"], "NOT_RUN")
+        self.assertLessEqual(set(report), set(vars(mod._Receipt())) | {
+            "status", "geometry_stage", "client_size", "startup_role", "startup_elapsed_ms"})
+
+
 if __name__ == "__main__":
     unittest.main()
