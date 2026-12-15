@@ -22,4 +22,5 @@ indices with uncertainty, and explicit discontinuity checks. This fixture
 does not pass the #51 game-audio gate or test physical playback.
 
 See the upstream PulseAudio [pactl JSON encoder](https://github.com/pulseaudio/pulseaudio/blob/v17.0/src/utils/pactl.c)
-for the reciprocal `monitor_source` field on both endpoint kinds.
+for the reciprocal `monitor_source` field on both endpoint kinds and why
+module IDs come from the short tabular output rather than JSON.

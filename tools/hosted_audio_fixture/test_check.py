@@ -39,6 +39,17 @@ class AudioFixtureTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     check.topology(*bad)
 
+    def test_module_index_comes_from_short_table_not_idless_json(self):
+        sink, source, before = self.endpoints()
+        self.assertEqual(check.module_rows("3\tmodule-native-protocol-unix\t\t\n"
+                                           "4\tmodule-null-sink\tsink_name=sr_audio_fixture\t\n"), before)
+        with self.assertRaisesRegex(ValueError, "null_module"):
+            check.topology(sink, source, [{"name": "module-null-sink"}])
+        for raw in ("warning", "4\tmodule-null-sink\n4\tmodule-native-protocol-unix",
+                    "１２\tmodule-null-sink", "4294967295\tmodule-null-sink"):
+            with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, "module_table"):
+                check.module_rows(raw)
+
     def test_input_disambiguation_and_monitor_link(self):
         proc = {"index": 40, "sink": 2, "mute": False}
         monitor = {"index": 10, "source": 3, "mute": False}

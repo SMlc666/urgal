@@ -128,6 +128,30 @@ def pactl(kind):
     return json.loads(result.stdout)
 
 
+def module_rows(data):
+    # PulseAudio's pactl JSON encoder does not emit module indices even
+    # in the full response. Other resource JSON encoders do emit indices.
+    rows, seen = [], set()
+    for line in data.splitlines():
+        cols = line.split("\t")
+        if (len(cols) < 2 or len(cols[0]) > 10 or not cols[0].isascii()
+                or not cols[0].isdecimal() or not cols[1]):
+            raise ValueError("module_table")
+        index = int(cols[0])
+        if index >= 0xFFFFFFFF or index in seen:
+            raise ValueError("module_table")
+        seen.add(index)
+        rows.append({"index": index, "name": cols[1]})
+    return rows
+
+
+def modules():
+    p = obs.command(["pactl", "list", "short", "modules"])
+    if p.returncode != 0 or len(p.stdout) > 32768:
+        raise ValueError("module_table")
+    return module_rows(p.stdout)
+
+
 def capture(root, producer, hz):
     # No capture export; all WAV-like bytes remain beneath the temporary role.
     sock = Path(os.environ["PULSE_RUNTIME_PATH"]) / "native"
@@ -146,7 +170,7 @@ def capture(root, producer, hz):
         node = sock.stat(follow_symlinks=False)
         if not stat.S_ISSOCK(node.st_mode) or node.st_uid != os.getuid():
             raise ValueError("private_socket")
-        binding = topology(pactl("sinks"), pactl("sources"), pactl("modules"))
+        binding = topology(pactl("sinks"), pactl("sources"), modules())
         if pactl("source-outputs") != [] or pactl("sink-inputs") != []:
             raise ValueError("unknown_stream")
         raw_path = root / "disposable-pcm"
@@ -191,7 +215,7 @@ def capture(root, producer, hz):
         time.sleep(.25)
         if not obs.leader_running(daemon) or not obs.leader_running(monitor):
             raise ValueError("collector_exited")
-        if topology(pactl("sinks"), pactl("sources"), pactl("modules")) != binding:
+        if topology(pactl("sinks"), pactl("sources"), modules()) != binding:
             raise ValueError("binding_changed")
         with raw_path.open("rb") as raw:
             return signal_counts(raw.read(MAX_CAPTURE + 1), hz)
@@ -227,7 +251,7 @@ def run(godot, win_fixture):
                 tone, quiet = capture(root, producer, hz)
             except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as err:
                 fixed = {"sink_count", "source_count", "index", "null_module", "null_topology",
-                         "stream_count", "stream_binding", "incomplete_pcm", "tone_or_quiet_missing",
+                         "stream_count", "stream_binding", "incomplete_pcm", "tone_or_quiet_missing", "module_table",
                          "fixture_deadline", "producer_failed", "pactl_failed", "private_socket",
                          "unknown_stream", "monitor_missing", "collector_exited", "monitor_changed",
                          "producer_changed", "capture_limit", "producer_unobserved", "binding_changed"}
