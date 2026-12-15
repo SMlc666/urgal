@@ -76,3 +76,40 @@ drawable resolution; it neither proves use of the intended HWND nor
 promotes the renderer to `gl_swap_observed`. An absent marker leaves the
 backend unverified. The full preset and all phase/clock/byte checks stay
 unchanged.
+
+### Distinguishing composition from presentation
+
+[Run 54](https://github.com/SMlc666/urgal/actions/runs/49556898126)
+observed 33 healthy and 15 black samples at the same verified first
+click wait. That does not establish which pipeline stage produced the
+black samples.
+
+Source inspection of the pinned executable identifies distinct candidate
+surfaces. Render selection at `0x419932–0x419950` can choose a scratch
+surface rather than the presentation target; the scratch copy has its
+own destination lock and unlock. Do not infer either surface's identity
+from the observed window depth or dimensions. The game's unlock path
+clears its locked flag but leaves the saved pixel address and pitch.
+Readable memory and equal lock metadata before and after a read do not
+establish a single completed frame. An asset-free controlled fixture
+repeatedly produced identical reads mixing two completed frames, even
+though neither frame had those resulting pixels. This falsifies the
+sampling rule, not a hypothesis about the cause of run 54.
+
+The separate synthetic Wine workflow attempts to verify that a directly
+observed Win32 `BitBlt` return and its destination HWND can be bound
+to two independently checked X11 windows. Its three cases are success
+at the intended destination, success at the other destination, and
+failed copy with neither window changing. This demonstrates at most an
+API-level synthetic control. The [Wine 9 GDI
+swapchain](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/swapchain.c#L1175-L1232)
+logs intent before destination setup and does not check the copy's
+result there. A request line cannot stand in for a completion result.
+
+For an original-game diagnosis we still need to bind three observations
+to the same verified wait and frame: coherent completed content in the
+actual presentation source, the completed presentation result and
+actual destination, and the independent X11 capture. A healthy source
+and black capture can exclude missing composition for that event but
+cannot by themselves distinguish failed presentation from a wrong
+drawable. No acceptance thresholds or live results change here.
