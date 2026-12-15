@@ -405,7 +405,7 @@ def classify_report(rc, row, *, allow_pair=True, input_details=None):
     if rc not in (0, 1, 2) or (not allow_pair and rc != 2):
         return ("NOT_RUN", "unverified")
     try:
-        from opening_first_route import DIFFERENCES, KNOWN
+        from opening_first_route import COMPARE_EVIDENCE_CURSORS, DIFFERENCES, KNOWN
         from native_opening_calibration import TERMINALS
         from native_input_trace import TERMINALS as INPUT_TERMINALS
         from xserver_button import STATES as XBUTTON_STATES
@@ -419,6 +419,9 @@ def classify_report(rc, row, *, allow_pair=True, input_details=None):
         if (rc == 1 and visual and status == "OBSERVED_VISUAL_DIFFERENCE"
                 and cursor in DIFFERENCES and ("side" not in row or row["side"] == "port")):
             return ("DIFF", cursor)
+        if (rc == 2 and allow_pair and status in ("NOT_RUN", "ENVIRONMENT_BLOCKED")
+                and cursor in COMPARE_EVIDENCE_CURSORS):
+            return ("NOT_RUN", cursor)
         if rc == 2 and status in ("NOT_RUN", "ENVIRONMENT_BLOCKED") and cursor in KNOWN | TERMINALS | INPUT_TERMINALS | VIRTUAL_TERMINALS | {
                 "capture_or_evidence_environment", "missing_capture", "missing_wait_references",
                 "private_capture_not_enabled", "wrong_window_owner", "driver_startup",
@@ -745,7 +748,8 @@ def role_receipt(report, rc, phase, *, capture_side=None):
             return 0
         return fail("opening_child_report_invalid")
     status, reason = classify_report(rc, row, allow_pair=capture_side is None)
-    if reason == "unverified":
+    from opening_first_route import COMPARE_EVIDENCE_CURSORS
+    if reason == "unverified" or (phase != "COMPARE" and reason in COMPARE_EVIDENCE_CURSORS):
         return fail("opening_child_report_invalid")
     if status == "NOT_RUN":
         # Do not forward arbitrary text, untrusted phase, or unread bytes.

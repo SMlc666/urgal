@@ -137,6 +137,28 @@ class StartRoute(unittest.TestCase):
         self.assertEqual((code, result["status"], result["first"]),
                          (2, "ENVIRONMENT_BLOCKED", "replayed_opening"))
 
+    @patch.object(pair, "SAMPLES", 46)
+    def test_ended_pause_rejects_capture_with_role_without_calling_it_a_difference(self):
+        self.record("original")
+        self.record("port")
+        code, result = self.cli()
+        self.assertEqual((code, result["status"]), (0, "OBSERVED_VISUAL_PASS"))
+        for role in ("original", "port"):
+            with self.subTest(role=role):
+                manifest = self.out / role / "manifest.json"
+                doc = json.loads(manifest.read_text())
+                actual = doc["events"][-1]["sha256"]
+                # The frame being substituted actually exists, and its hash
+                # is correct. Only continuity through the wait has failed.
+                doc["events"][-1]["sha256"] = doc["events"][0]["sha256"]
+                manifest.chmod(0o600)
+                manifest.write_text(json.dumps(doc))
+                code, result = self.cli()
+                self.assertEqual((code, result["status"], result["first"]),
+                                 (2, "ENVIRONMENT_BLOCKED", f"compare.{role}.pause_lost"))
+                doc["events"][-1]["sha256"] = actual
+                manifest.write_text(json.dumps(doc))
+
     def test_disabled_capture_cannot_touch_the_window(self):
         factory, capture = Mock(), Mock()
         result = first.capture(self.root, "original", {}, window_factory=factory, capture_fn=capture)

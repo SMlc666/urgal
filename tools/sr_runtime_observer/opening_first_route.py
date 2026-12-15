@@ -301,14 +301,41 @@ DIFFERENCES = {"rain.top", "rain.bottom", "rain.static", "wrong_order", "letter.
 }
 
 
+# Comparison-only diagnostics, not visual verdicts. The fixed map may
+# describe evidence rejected after successful capture, never raw exceptions.
+COMPARE_EVIDENCE_FAILURES = {
+    "pause.lost": "pause_lost",
+    "bad_manifest": "bad_manifest",
+    "bad_length": "bad_length",
+    "bad_frame": "bad_frame",
+    "bad_capture": "bad_capture",
+    "invalid_image_file": "invalid_image_file",
+    "invalid_image_format": "invalid_image_format",
+    "transparent_reference": "transparent_reference",
+    "wrong_geometry": "wrong_geometry",
+}
+COMPARE_EVIDENCE_CURSORS = {
+    f"compare.{side}.{label}"
+    for side in (*ROLES, "undefined_side")
+    for label in COMPARE_EVIDENCE_FAILURES.values()
+}
+
+
 def sanitized(result, scope):
     code = result.get("first")
-    if code not in KNOWN | DIFFERENCES:
-        code = next((x for x in result.get("differences", []) if x in DIFFERENCES), "invalid_evidence")
-    base = {"scope": scope, "first": code}
-    if result.get("side") in ROLES:
-        base["side"] = result["side"]
+    side = result.get("side")
     status = result.get("status")
+    if (status in ("FAIL", "ENVIRONMENT_BLOCKED") and isinstance(code, str)
+            and code in COMPARE_EVIDENCE_FAILURES):
+        role = side if side in ROLES else "undefined_side"
+        return {"scope": scope, "status": "ENVIRONMENT_BLOCKED",
+                "first": f"compare.{role}.{COMPARE_EVIDENCE_FAILURES[code]}"}
+    if not isinstance(code, str) or code not in KNOWN | DIFFERENCES:
+        code = next((x for x in result.get("differences", [])
+                     if isinstance(x, str) and x in DIFFERENCES), "invalid_evidence")
+    base = {"scope": scope, "first": code}
+    if side in ROLES:
+        base["side"] = side
     if status == "PASS":
         return {"scope": scope, "status": "OBSERVED_VISUAL_PASS"}
     if status == "NOT_RUN" or (status == "FAIL" and code in UNOBSERVED):

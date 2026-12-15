@@ -91,6 +91,14 @@ and phase/anti-replay gates are unchanged. The legacy direct `real` mode
 retains v1, its 70 ms measured hold and original neutral-to-release guard.
 Neither mode claims parity in hover timing, VM, or audio.
 
+### Rejected comparison evidence
+
+After both captures, a finite set of rejected manifest, frame, image or
+pause-continuity checks can report fixed `compare.original.*` or
+`compare.port.*` labels. These labels always mean NOT_RUN. An unknown
+failure still stays generic; the workflow emits no exception text,
+paths, hashes, or captured media.
+
 ### Native input diagnostic (no comparison)
 
 The `input-virtual-desktop` selection repeats only the diagnostic in one new
