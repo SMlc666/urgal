@@ -474,7 +474,11 @@ func snapshot_stage_for_effect(prev_state: Dictionary, effect: HyStageTransition
 		_prev_stage_surface = UrgalSurface.new(WIDTH, HEIGHT, Color(0, 0, 0, 1))
 	_retained_weather = null
 	var valid_mask := _window_weather_mask != null and _window_weather_mask.get_size() == Vector2i(WIDTH, HEIGHT)
-	if retain_type5_weather and effect.paint == HyStageTransition.Paint.RULE and effect.kernel == 14 \
+	# Normal Stage refreshes both surfaces at 42CB74..42CB8E before
+	# dispatching uniform kernels 0/1 (411EC7 / 411ED7 -> 411FF0).
+	var live_old_blend := (effect.paint == HyStageTransition.Paint.RULE and effect.kernel == 14) \
+		or (effect.paint == HyStageTransition.Paint.UNIFORM and effect.kernel in [0, 1])
+	if retain_type5_weather and live_old_blend \
 			and (valid_mask or _window_weather_unmasked) \
 			and not prev_state.get("perspective_rain", false) and not prev_state.get("rain_active", false):
 		_retained_weather = RetainedWeather.new(_window_weather, _window_weather_mask,

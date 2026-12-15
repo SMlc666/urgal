@@ -25,8 +25,17 @@ original-display comparison.
   full blend at `42B37D..42B38E` are independently painted; kernel 14
   (`412488`) presents them using the rule operator at `4116AC`.
 
-The port updates old Type 5 pixels only on a changed, full, kernel-14
-rule transition with the effective mask eligible. The new phase
+The uniform kernel-0 and kernel-1 paths also read the live retained stage. In Normal
+mode, a nonterminal tick repaints both stage surfaces at
+`42CB74..42CB8E` before adding the time at `42CB98 → 411E48`.
+`42E708 → 42EBB4 → 411E64` then dispatches kernel 0 at `411EC7` (step 4, 32 ticks) or
+kernel 1 at `411ED7` (step 8, 16 ticks);
+`41204D..412058` hands the two stored surface pointers to the blend at
+`410570`. Raw Stage selector 3 uses the ordinary kernel-0 default of
+`42B448`, while raw selector 2 explicitly dispatches kernel 1; repainting the old bank is not specific to the rule mask.
+
+The port updates old Type 5 pixels only on a changed, full stage using
+kernel-14 rule or kernel-0/1 uniform blending, with an eligible rain field. The new phase
 restores only the union of affected old and new streak spans before
 replaying the upper layers within those spans. Normal wet→dry and
 wet→wet synthetic production opcodes therefore change the old-only
@@ -35,8 +44,15 @@ the first regenerated phase. An exhaustive RGBA comparison with a
 fresh full draw checks the clipped repair including a partially
 transparent actor, eye and feather frames, and stage masks. The
 synthetic test does not measure handset or native display cadence.
-Script-driven rain, stateful transitions,
-actor-only commits, and old actor motion remain out of scope.
+With original game data in the port, normal viewport input reaches
+`a01` script 1, Stage PC 1626 (raw 18/kernel 14, masked room to dry)
+and PC 2420 (raw 3/kernel 0, masked room to dry CG). Direct entry to
+authored `a03` also reaches script 8 PC 242 (raw 3, masked to masked)
+and `btm05_1` reaches script 21 PC 1068 (raw 2/kernel 1, masked to
+masked).
+These are port observations, not a measurement of original display
+cadence. Script-driven rain, other kernels, actor-only commits, and old
+actor motion remain out of scope.
 
 ## Unmasked current WeatherBack (bank 0)
 
@@ -76,8 +92,8 @@ receives both after its size/validity checks. The original timer steps
 bank 0 then bank 1 before checking whether the transition has reached
 its terminal frame.
 
-The port applies this to the already supported changed full kernel-14
-rule transition, including the bound unmasked Type 5 record. It
+The port applies this to the supported changed full kernel-14 rule and
+kernel-0/1 uniform transitions, including the bound unmasked Type 5 record. It
 repaints the union of old/new column spans then replays the saved masks,
 actor body, eye and feather above them. Unchanged output does not
 request an extra repaint, but the old field still spends its share of

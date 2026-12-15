@@ -257,3 +257,6 @@ a known private kind-1 slot. The title modal checks alone never activate LOAD.
 [Backlog interaction](BACKLOG.md) checks the captured drag, delayed close
 release, one confirmation and reopened page from independently prepared
 matching waits. It does not verify how either client generated that history.
+
+[Outgoing retained rain](OUTGOING_WEATHER_REPLAY.md) is an offline, separately
+admitted #51 bank replay check; the hosted window-only capture cannot run it.
