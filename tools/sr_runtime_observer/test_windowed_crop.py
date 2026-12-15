@@ -1,0 +1,202 @@
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from contextlib import redirect_stdout
+from unittest.mock import Mock, patch
+
+import hosted_opening as hosted
+import hosted_windowed_large as job
+import windowed_crop as crop
+import wine_virtual_desktop as vd
+
+
+def row(fn, channel, body, pid="0024"):
+    return f"100.001:{pid}:0038:trace:{channel}:{fn} {body}\n".encode()
+
+
+def creation(outer="(60,40)-(732,570)", client="(72,70)-(712,550)", xid="400001"):
+    return row("create_win_data", "x11drv",
+               f"win 00011abc/{xid} window {outer} whole {outer} client {client}")
+
+
+def changed(outer, client, pid="0024"):
+    return row("calc_ncsize", "win",
+               f"hwnd 00011abc old win (0,0)-(10,10) old client (0,0)-(1,1) new win {outer} new client {client}",
+               pid=pid)
+
+
+class Connection:
+    def __init__(self, layout):
+        self.boxes = {1: crop.SCREEN, 2: crop.SCREEN, 3: layout.outer}
+        self.parents = {1: 0, 2: 1, 3: 2}
+        self.children = {1: (2,), 2: (3,), 3: ()}
+        self.flags = {}
+        if layout.child:
+            self.boxes[layout.child] = layout.client
+            self.parents[layout.child] = 3
+            self.children[3] = (layout.child,)
+            self.children[layout.child] = ()
+
+    def add_sibling(self, box, *, parent=2, above=True, state=2, cls=1):
+        self.boxes[7], self.parents[7], self.children[7] = box, parent, ()
+        if above:
+            self.children[parent] += (7,)
+        else:
+            self.children[parent] = (7,) + self.children[parent]
+        self.flags[7] = state, cls
+
+    def attrs(self, xid):
+        state, cls = self.flags.get(xid, (2, 1))
+        return SimpleNamespace(root=1, width=self.boxes[xid].size[0], height=self.boxes[xid].size[1],
+                               depth=16, window_class=cls, map_state=state, border_width=0)
+
+    def origin(self, xid, root):
+        return self.boxes[xid].x, self.boxes[xid].y
+
+    def tree(self, xid):
+        return 1, self.parents[xid], self.children[xid]
+
+
+OUT = crop.Box(60, 40, 732, 570)
+CLI = crop.Box(72, 70, 712, 550)
+LAYOUT = crop.Layout(0x11abc, OUT, CLI, (0, 0, 0, 0))
+
+
+class WideTests(unittest.TestCase):
+    def test_exact_crop_resists_wrong_pid_duplicate_and_resize_history(self):
+        t = crop.GeometryTrace()
+        data = creation()
+        for j in range(0, len(data), 11):
+            t.feed(data[j:j+11])
+        self.assertEqual(t.summarize(0x400001, ()), LAYOUT)
+        t.feed(changed("(65,41)-(737,571)", "(77,71)-(717,551)", "0007"))
+        self.assertEqual(t.summarize(0x400001, ()), LAYOUT)
+        t.feed(changed("(65,41)-(737,571)", "(77,71)-(717,551)"))
+        moved = t.summarize(0x400001, ())
+        self.assertEqual(moved.client, crop.Box(77, 71, 717, 551))
+        with self.assertRaisesRegex(crop.Invalid, "geometry"):
+            crop.verify_layout(Connection(LAYOUT), 1, 2, 3, moved)
+        t.feed(row("create_client_window", "x11drv", "00011abc xwin 400001/400002"))
+        self.assertEqual(t.summarize(0x400001, ()).child, 0x400002)
+        t.feed(creation())
+        self.assertIsNone(t.summarize(0x400001, ()))
+
+    def test_geometry_crop_and_cover_fail_closed(self):
+        self.assertEqual(crop.verify_layout(Connection(LAYOUT), 1, 2, 3, LAYOUT), (3, 12, 30))
+        child = crop.Layout(LAYOUT.hwnd, OUT, CLI, LAYOUT.outer_to_win, 4)
+        self.assertEqual(crop.verify_layout(Connection(child), 1, 2, 3, child), (4, 0, 0))
+        fc = Connection(child)
+        fc.boxes[4] = crop.Box(72, 70, 713, 550)
+        with self.assertRaisesRegex(crop.Invalid, "geometry"):
+            crop.verify_layout(fc, 1, 2, 3, child)
+        for parent, box in ((1, CLI), (2, CLI), (3, CLI), (2, crop.Box(711, 549, 800, 600))):
+            fc = Connection(LAYOUT)
+            fc.add_sibling(box, parent=parent)
+            with self.assertRaisesRegex(crop.Invalid, "cover"):
+                crop.verify_layout(fc, 1, 2, 3, LAYOUT)
+        for kwargs in ({"above": False}, {"state": 0}, {"cls": 2}):
+            fc = Connection(LAYOUT)
+            fc.add_sibling(CLI, **kwargs)
+            self.assertEqual(crop.verify_layout(fc, 1, 2, 3, LAYOUT), (3, 12, 30))
+        self.assertFalse(crop.check_crop(OUT, crop.Box(0, 0, 640, 480)))
+        self.assertFalse(crop.check_crop(OUT, crop.Box(72, 70, 711, 550)))
+        self.assertFalse(crop.check_crop(crop.Box(60, 40, 801, 570), CLI))
+
+    def test_atomic_root_app_root_with_crop_offsets_and_mismatch_cleanup(self):
+        from PIL import Image
+
+        api, display = Mock(), 101
+        def focus(_d, win, _revert):
+            win._obj.value = 3
+            return 1
+        api.XGetInputFocus.side_effect = focus
+        good, wrong = Image.new("RGB", crop.CLIENT, "white"), Image.new("RGB", crop.CLIENT)
+        connection = Connection(LAYOUT)
+        with patch.object(crop, "Display", return_value=connection), \
+                patch.object(crop, "_grab565", side_effect=(good, good, good, good, wrong, good)) as grab:
+            read = crop.atomic_reader(api, display, [])
+            self.assertIs(read(1, 2, 3, LAYOUT, None), good)
+            self.assertEqual([c.args[2:] for c in grab.call_args_list],
+                             [(1, 72, 70, 640, 480), (3, 12, 30, 640, 480),
+                              (1, 72, 70, 640, 480)])
+            with self.assertRaisesRegex(crop.Invalid, "drawable disagreement"):
+                read(1, 2, 3, LAYOUT, None)
+        self.assertEqual(api.XGrabServer.call_count, 2)
+        self.assertEqual(api.XUngrabServer.call_count, 2)
+
+    def test_view_translation_only_for_approved_points_and_release_cleanup(self):
+        reader = Mock()
+        reader.return_value=(152, 118)
+        geometry = Mock()
+        geometry.layout.return_value = LAYOUT
+        command = Mock()
+        check_owner = Mock(return_value=321)
+        view = crop.View(reader, geometry, 321, 3, 1, 2, LAYOUT, command, check_owner)
+        view.command("mousemove", "80", "48")
+        command.assert_called_once_with("mousemove", "152", "118")
+        with self.assertRaisesRegex(crop.Invalid, "out-of-scope"):
+            view.command("mousemove", "0", "0")
+        view.command("mousedown", "1")
+        check_owner.return_value = 322
+        view.command("mouseup", "1")   # Cleanup should still work if focus/owner check fails.
+        command.assert_called_with("mouseup", "1")
+        with self.assertRaisesRegex(crop.Invalid, "sealed receiver"):
+            view.command("mousedown", "1")
+
+    def test_large_registry_and_report_do_not_accept_wrong_profile_or_unbound_positives(self):
+        base = b'[Software\\\\Wine\\\\Explorer]\n"Desktop"="UrgalOpeningWide"\n'
+        settings = b'[Software\\\\Wine\\\\Explorer\\\\Desktops]\n"UrgalOpeningWide"="800x600"\n'
+        self.assertTrue(vd._matches_user_reg(base+settings, large=True))
+        self.assertFalse(vd._matches_user_reg(base+settings))
+        self.assertFalse(vd._matches_user_reg(base+settings.replace(b"800x600", b"640x480"), large=True))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"report.json"
+            row = {"status": "NOT_RUN", "phase": "observed", "exact": 11, "black": 2, "stable": True}
+            def publish(value, rc=2):
+                path.write_text(json.dumps(value))
+                return job.published(rc, path, hosted.read_report)
+            self.assertEqual(publish(row), ("windowed_large_observed", "exact=11 black=2 stable=1"))
+            self.assertIsNone(publish(row, rc=0))
+            for k,v in (("phase","receiver_bound"), ("black",True), ("black",8), ("exact",49),
+                        ("raw","private"), ("status","PASS")):
+                self.assertIsNone(publish(dict(row, **{k:v})))
+
+    def test_parent_new_mode_does_not_use_port_or_publish_media(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            binary = base/"urgal-gdown"/"bin"/"python"
+            binary.parent.mkdir(parents=True)
+            binary.touch(mode=0o700)
+            env = {"RUNNER_TEMP": tmp, "SR_OPENING_DRIVE_FILE_ID": "mock-asset-locator",
+                   "SR_OPENING_EVIDENCE_PASSPHRASE": "mock-secret-not-forwarded"}
+            out = io.StringIO()
+            def run(argv, *, env, **kw):
+                target = Path(argv[-2])
+                self.assertEqual(env["SR_OPENING_NATIVE_WINDOWED_LARGE"], "1")
+                self.assertNotIn("SR_OPENING_REAL_VIRTUAL", env)
+                self.assertNotIn("SR_OPENING_NATIVE_PRESENT_TRACE", env)
+                self.assertNotIn("SR_OPENING_EVIDENCE_PASSPHRASE", env)
+                self.assertEqual(argv[-1], "")
+                self.assertFalse((target/".seal-enabled").exists())
+                (target/"report.json").write_text(json.dumps(
+                    {"status": "NOT_RUN", "phase": "observed", "exact": 11, "black": 2, "stable": True}))
+                return SimpleNamespace(returncode=2)
+            mode = "surface-virtual-windowed-large"
+            old = os.umask(0o077)
+            try:
+                with patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", ["script", mode]), \
+                        patch.object(hosted, "pins", return_value={"reference_mode":"native-calibration", "original_zip_sha256":"0"*64}), \
+                        patch.object(hosted, "fetch"), patch.object(hosted, "unpack"), \
+                        patch.object(hosted.subprocess, "run", side_effect=run), \
+                        patch("opening_evidence.publish") as published, redirect_stdout(out):
+                    self.assertEqual(hosted.main(), 2)
+                    published.assert_not_called()
+            finally:
+                os.umask(old)
+            self.assertIn("ORIGINAL_PAIR=NOT_RUN CURSOR=windowed_large_observed", out.getvalue())
+            self.assertNotIn(tmp, out.getvalue())

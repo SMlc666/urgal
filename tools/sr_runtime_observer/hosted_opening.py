@@ -583,6 +583,11 @@ def inner(run, godot):
     common.update(LC_ALL="ja_JP.UTF-8", SR_PRIVATE_PAIR_ROOT=str(pair), SR_PRIVATE_OPENING_APPROVED="1")
     diagnostic = os.environ.get("SR_OPENING_NATIVE_INPUT_DIAGNOSTIC")
     surface_mode = os.environ.get("SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC")
+    if os.environ.get("SR_OPENING_NATIVE_WINDOWED_LARGE") == "1":
+        from hosted_windowed_large import diagnose
+        check_game(game)
+        with (run/"report.json").open("xb") as report:
+            return diagnose(owned_role, set_diagnostic_windowed, obs, run, godot, game, common, report)
     present_mode = os.environ.get("SR_OPENING_NATIVE_PRESENT_TRACE")
     if present_mode in ("full", "core"):
         from hosted_present_trace import diagnose
@@ -640,7 +645,15 @@ def inner(run, godot):
 
 @contextlib.contextmanager
 def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtual=False,
-               present_trace=None):
+               present_trace=None, windowed_geometry=None):
+    if windowed_geometry is not None:
+        from windowed_crop import DEBUG as WINDOWED_DEBUG, LiveGeometry, discover
+        if ((name, role, virtual) != ("windowed-large-diagnostic", "original", True)
+                or witness is not None or present_trace is not None
+                or not isinstance(windowed_geometry, LiveGeometry)):
+            raise ValueError("wrong large windowed role")
+    elif name == "windowed-large-diagnostic":
+        raise ValueError("missing window geometry collector")
     if present_trace is not None:
         from wine_present_trace import DEBUG, DEBUG_CORE, LiveTrace
         if ((name, role, virtual) != ("present-diagnostic", "original", True)
@@ -651,7 +664,7 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
     if witness is not None and (name, role) != ("input-diagnostic", "original"):
         raise ValueError("wrong diagnostic role")
     if virtual and (role != "original" or name not in (
-            "calibration", "original", "input-diagnostic", "present-diagnostic")):
+            "calibration", "original", "input-diagnostic", "present-diagnostic", "windowed-large-diagnostic")):
         raise ValueError("wrong virtual original role")
     sandbox = run/name
     sandbox.mkdir(mode=0o700)
@@ -662,11 +675,13 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
     started = False
     try:
         sound = native_null_sink(obs, sandbox) if role == "original" else contextlib.nullcontext()
-        with sound, obs.isolated_display(sandbox, 16 if role == "original" else 24):
+        large = windowed_geometry is not None
+        dimensions = {"size": (800, 600)} if large else {}
+        with sound, obs.isolated_display(sandbox, 16 if role == "original" else 24, **dimensions):
             if virtual:
                 import wine_virtual_desktop as vd
                 try:
-                    vd.configure(sandbox, obs)
+                    vd.configure(sandbox, obs, **({"large": True} if large else {}))
                 except (OSError, ValueError, subprocess.SubprocessError):
                     raise RoleStartupError(vd.UNAVAILABLE) from None
             argv = (["/usr/bin/wine", str(game/"SR.exe")] if role == "original" else
@@ -674,8 +689,9 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
                      "Dummy", "--rendering-method", "gl_compatibility", "--position", "0,0",
                      "--resolution", "640x480", "res://scenes/main.tscn", "--",
                      f"--game-dir={game}"])
-            collector = present_trace if present_trace is not None else witness
-            env = (dict(os.environ, WINEDEBUG=DEBUG_CORE if present_trace.core else DEBUG)
+            collector = windowed_geometry if large else present_trace if present_trace is not None else witness
+            env = (dict(os.environ, WINEDEBUG=WINDOWED_DEBUG) if large else
+                   dict(os.environ, WINEDEBUG=DEBUG_CORE if present_trace.core else DEBUG)
                    if present_trace is not None else
                    dict(os.environ, WINEDEBUG="-all,+x11drv,+cursor,+message")
                    if witness is not None else None)
@@ -685,7 +701,7 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
             try:
                 with collector.reading(process.stderr) if collector is not None else contextlib.nullcontext():
                     try:
-                        xid = role_window(obs, process)
+                        xid = discover(obs, process, windowed_geometry) if large else role_window(obs, process)
                     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
                         if virtual:
                             raise RoleStartupError(vd.NO_CHILD) from None
@@ -1029,7 +1045,7 @@ def main():
     cursor = "preflight"
     status, stage = "NOT_RUN", "unverified"
     input_details, opening_details = {}, {}
-    surface_details = present_details = None
+    surface_details = present_details = large_details = None
     try:
         mode = sys.argv[1]
         if mode == "rehearse":
@@ -1040,7 +1056,7 @@ def main():
         if (mode not in ("real", "real-virtual-desktop", "input-diagnostic",
                          "input-virtual-desktop", "surface-virtual-desktop",
                          "surface-virtual-gdi", "surface-virtual-windowed", "present-trace-virtual",
-                         "present-trace-core-virtual", "check-source")
+                         "present-trace-core-virtual", "surface-virtual-windowed-large", "check-source")
                 or not DRIVER.is_file() or not FIXED_PINS.is_file()):
             raise ValueError("not configured")
         expected = pins()
@@ -1055,7 +1071,9 @@ def main():
         surface_only = mode in surface_modes
         trace_modes = {"present-trace-virtual": "full", "present-trace-core-virtual": "core"}
         trace_only = mode in trace_modes
-        if (diagnostic or virtual or surface_only or trace_only) and not calibration:
+        wide_only = mode == "surface-virtual-windowed-large"
+        native_only = trace_only or wide_only
+        if (diagnostic or virtual or surface_only or native_only) and not calibration:
             raise ValueError("mode requires native calibration")
         cursor = "source_missing"
         if not a or (not calibration and not b):
@@ -1076,12 +1094,12 @@ def main():
         from opening_evidence import ARCHIVE_NAME, KEY_NAME, publish
         evidence_key = os.environ.pop(KEY_NAME, "")
         evidence_path = temp / ARCHIVE_NAME
-        evidence_ready = bool(evidence_key and not (diagnostic or surface_only or trace_only) and
+        evidence_ready = bool(evidence_key and not (diagnostic or surface_only or native_only) and
                               re.fullmatch(r"[A-Za-z0-9_-]{16}", evidence_key) and
                               not (evidence_path.exists() or evidence_path.is_symlink()))
-        if evidence_key and not (diagnostic or surface_only or trace_only or evidence_ready):
+        if evidence_key and not (diagnostic or surface_only or native_only or evidence_ready):
             print("OPENING_EVIDENCE=INVALID_CONFIGURATION")
-        godot = None if trace_only else Path(os.environ["GODOT_BIN"]).resolve(strict=True)
+        godot = None if native_only else Path(os.environ["GODOT_BIN"]).resolve(strict=True)
         python = temp/"urgal-gdown"/"bin"/"python"
         # Keep the venv interpreter's original path so its package resolution
         # still uses that venv. Check both local executables before any fetch.
@@ -1100,6 +1118,8 @@ def main():
                 env["SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC"] = surface_modes[mode]
             if trace_only:
                 env["SR_OPENING_NATIVE_PRESENT_TRACE"] = trace_modes[mode]
+            if wide_only:
+                env["SR_OPENING_NATIVE_WINDOWED_LARGE"] = "1"
             cursor = "source"
             bundles = [(a, "original_zip_sha256", run/"game")]
             (run/"pair").mkdir(mode=0o700)
@@ -1120,7 +1140,12 @@ def main():
                                     sys.executable, "-B", __file__, "_worker", d, str(godot) if godot is not None else ""],
                                    cwd=ROOT, env=env, check=False, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if trace_only:
+            if wide_only:
+                from hosted_windowed_large import published
+                diagnostic_result = published(child.returncode, run/"report.json", read_report)
+                if diagnostic_result is not None:
+                    stage, large_details = diagnostic_result
+            elif trace_only:
                 from hosted_present_trace import published
                 diagnostic_result = published(child.returncode, run/"report.json", read_report)
                 if diagnostic_result is not None:
@@ -1155,6 +1180,8 @@ def main():
     opening_phase = f" OPENING_STAGE={opening_details['phase']}" if "phase" in opening_details else ""
     if present_details is not None:
         print(f"OPENING_PRESENT_TRACE={present_details}")
+    if large_details is not None:
+        print(f"OPENING_WINDOWED_LARGE={large_details}")
     if surface_details is not None:
         print(f"OPENING_SURFACE={surface_details}")
         print(f"OPENING_SURFACE_HEALTH={surface_health}")

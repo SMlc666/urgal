@@ -9,6 +9,8 @@ import subprocess
 
 DESKTOP = "UrgalOpening"
 SIZE = "640x480"
+LARGE_DESKTOP = "UrgalOpeningWide"
+LARGE_SIZE = "800x600"
 TITLE = DESKTOP + " - Wine desktop"
 UNAVAILABLE = "native_start_virtual_desktop_unavailable"
 NO_CHILD = "native_start_virtual_owned_child_unverified"
@@ -22,11 +24,12 @@ class UnverifiedDesktop(ValueError):
     pass
 
 
-def _matches_user_reg(text):
+def _matches_user_reg(text, *, large=False):
+    desktop, size = (LARGE_DESKTOP, LARGE_SIZE) if large else (DESKTOP, SIZE)
     section = None
     expected = {
-        rb"Software\\Wine\\Explorer": rb'"Desktop"="UrgalOpening"',
-        rb"Software\\Wine\\Explorer\\Desktops": rb'"UrgalOpening"="640x480"',
+        rb"Software\\Wine\\Explorer": f'"Desktop"="{desktop}"'.encode("ascii"),
+        rb"Software\\Wine\\Explorer\\Desktops": f'"{desktop}"="{size}"'.encode("ascii"),
     }
     observed = {}
     for line in text.splitlines():
@@ -39,7 +42,7 @@ def _matches_user_reg(text):
     return observed == dict.fromkeys(expected, 1)
 
 
-def configure(run, obs, env=os.environ):
+def configure(run, obs, env=os.environ, *, large=False):
     """Mutate only the fresh win32 prefix already selected by isolated_display."""
     prefix = Path(env.get("WINEPREFIX", ""))
     if (prefix != run / "wine16" or prefix.is_symlink() or not prefix.is_absolute()
@@ -48,7 +51,8 @@ def configure(run, obs, env=os.environ):
     info = prefix.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise UnverifiedDesktop(UNAVAILABLE)
-    for key, name, value in ((KEY + r"\Desktops", DESKTOP, SIZE), (KEY, "Desktop", DESKTOP)):
+    desktop, size = (LARGE_DESKTOP, LARGE_SIZE) if large else (DESKTOP, SIZE)
+    for key, name, value in ((KEY + r"\Desktops", desktop, size), (KEY, "Desktop", desktop)):
         obs.STOP.checkpoint()
         subprocess.run(["/usr/bin/wine", "reg.exe", "add", key, "/v", name,
                         "/t", "REG_SZ", "/d", value, "/f"],
@@ -59,7 +63,7 @@ def configure(run, obs, env=os.environ):
         raise UnverifiedDesktop(UNAVAILABLE)
     with (prefix/"user.reg").open("rb") as stream:
         text = stream.read(1048577)
-    if len(text) > 1048576 or not _matches_user_reg(text):
+    if len(text) > 1048576 or not _matches_user_reg(text, large=large):
         raise UnverifiedDesktop(UNAVAILABLE)
 
 

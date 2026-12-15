@@ -708,7 +708,10 @@ def await_win32_registry(prefix, created, seconds=35):
 
 
 @contextlib.contextmanager
-def isolated_display(run, depth):
+def isolated_display(run, depth, *, size=(640, 480)):
+    if size != (640, 480) and (size, depth) != ((800, 600), 16):
+        raise ValueError("invalid isolated display profile")
+    screen_geometry = f"{size[0]}x{size[1]}"
     STOP.checkpoint()
     number = reserve_number()
     display = f":{number}"
@@ -726,7 +729,7 @@ def isolated_display(run, depth):
                        text=True, capture_output=True, timeout=4, check=True)
         STOP.checkpoint()
         with (run / f"xvfb{depth}.log").open("xb") as log:
-            process = subprocess.Popen(["Xvfb", display, "-screen", "0", f"640x480x{depth}",
+            process = subprocess.Popen(["Xvfb", display, "-screen", "0", f"{screen_geometry}x{depth}",
                                         "-nolisten", "tcp", "-auth", cookie],
                                        stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         prefix = run / f"wine{depth}"
@@ -745,7 +748,7 @@ def isolated_display(run, depth):
                 except subprocess.TimeoutExpired:
                     continue
                 if info.returncode == 0:
-                    if (not re.search(r"dimensions:\s+640x480 pixels", info.stdout)
+                    if (not re.search(rf"dimensions:\s+{screen_geometry} pixels", info.stdout)
                             or not re.search(rf"depth of root window:\s+{depth} planes", info.stdout)):
                         raise RuntimeError("Xvfb resolution or depth mismatch")
                     break
