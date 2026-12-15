@@ -469,11 +469,11 @@ class Win32ReceiverGateTests(unittest.TestCase):
             ([b"poll_schedule_timeout.constprop.0"] * 2, "poll"),
             ([b"do_sys_poll"] * 2, "poll"),
             ([b"futex_wait_queue"] * 2, "futex"),
-            ([b"0"] * 2, "unavailable"),
-            ([b"opaque_host_data"] * 2, "unavailable"),
-            ([b"pipe_read", b"futex_wait_queue"], "unavailable"),
-            ([b"pipe_read" + b" " * 56] * 2, "unavailable"),
-            ([PermissionError()], "unavailable"),
+            ([b"0"] * 2, "wait_unclassified"),
+            ([b"opaque_host_data"] * 2, "wait_unclassified"),
+            ([b"pipe_read", b"futex_wait_queue"], "wait_changed"),
+            ([b"pipe_read" + b" " * 56] * 2, "wait_unclassified"),
+            ([PermissionError()], "wait_unreadable"),
         ):
             with self.subTest(expected=expected), \
                     patch.object(obs, "owned_anchor", return_value=True), \
@@ -485,14 +485,15 @@ class Win32ReceiverGateTests(unittest.TestCase):
                 self.assertEqual(closed.call_count, opened.call_count)
         with patch.object(obs.os, "open") as opened, \
                 patch.object(obs, "owned_anchor", return_value=False):
-            self.assertEqual(obs.blocked_main_thread(proc, 43), "unavailable")
-            self.assertEqual(obs.blocked_main_thread(proc, 42), "unavailable")
+            self.assertEqual(obs.blocked_main_thread(proc, None), "owner_unknown")
+            self.assertEqual(obs.blocked_main_thread(proc, 43), "owner_not_leader")
+            self.assertEqual(obs.blocked_main_thread(proc, 42), "anchor_changed")
             opened.assert_not_called()
         with patch.object(obs, "owned_anchor", side_effect=[True, False]), \
                 patch.object(obs.os, "open", return_value=7), \
                 patch.object(obs.os, "read", return_value=b"pipe_read"), \
                 patch.object(obs.os, "close"):
-            self.assertEqual(obs.blocked_main_thread(proc, 42), "unavailable")
+            self.assertEqual(obs.blocked_main_thread(proc, 42), "anchor_changed")
 
     def test_host_sample_only_on_stalled_peek_without_reply(self):
         for row, reply, sampled in (((1, 1, 0), None, True), ((1, 3, 0), None, False),
@@ -719,6 +720,31 @@ class Win32ReceiverGateTests(unittest.TestCase):
             gate.request.path.write_bytes(b"")
             with self.assertRaisesRegex(RuntimeError, "owned inode"):
                 gate.arm(1)
+
+    def test_wait_diagnostic_never_authorizes_fixture_input(self):
+        for label in ("owner_unknown", "owner_not_leader", "anchor_changed",
+                      "wait_unreadable", "wait_changed", "wait_unclassified"):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as run:
+                gate = Mock()
+                gate.environment.return_value = {}
+                gate.ready.side_effect = obs.Win32ReadinessError(
+                    "no_reply_deadline", "no reply",
+                    f"ui=peek gate=not_tried since_arm=unchanged peek_wait={label}",
+                )
+                with patch.object(obs, "win32_gate", return_value=contextlib.nullcontext(gate)), \
+                        patch.object(obs, "receiver", return_value=43), \
+                        patch.object(obs.subprocess, "Popen") as launch, \
+                        patch.object(obs, "terminate") as terminate, \
+                        patch.object(obs, "window", return_value="123"), \
+                        patch.object(obs, "frame", return_value=obs.EXPECTED[0]), \
+                        patch.object(obs, "command", return_value=subprocess.CompletedProcess([], 0)) as send:
+                    with self.assertRaises(obs.Win32ReadinessError) as caught:
+                        obs.collect(["fixture"], "title", "probe", obs.EXPECTED[:2], 0, run, 24, "win32")
+                self.assertEqual(caught.exception.reason, "no_reply_deadline")
+                self.assertIn(f"peek_wait={label}", str(caught.exception))
+                self.assertFalse(any(call.args[0][:2] == ["xdotool", "key"] for call in send.call_args_list))
+                gate.confirm.assert_not_called()
+                terminate.assert_called_once_with(launch.return_value)
 
     def test_collect_reproves_raw_focus_after_gate_and_sends_at_most_one(self):
         for change, sent in (("unowned", 0), ("not-ready", 0), ("owner-changed", 0), ("valid", 1)):
