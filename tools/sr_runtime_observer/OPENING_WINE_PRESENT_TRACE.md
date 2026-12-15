@@ -61,3 +61,18 @@ binding, with a separate bounded drain budget; it does not retain any
 pre-wait drawing events. The smaller event budget starts only after
 the exact native wait is identified and the owned X11 sampler is ready.
 A boot byte failure and an armed trace byte failure remain distinct.
+
+[Run 44](https://github.com/SMlc666/urgal/actions/runs/49538261968) got
+a core receipt: all 48 exact-wait samples were black even though Wine
+logged 245 Flip and 245 front-buffer write requests. Those are request
+counts across the trace, not success, painted pixels, or paired parity.
+[Run 46](https://github.com/SMlc666/urgal/actions/runs/49539197387)
+retained 48 exact samples (27 black, 21 healthy) but broad WineD3D
+logging exceeded the separate startup byte bound. Instead of increasing
+that bound, the core preset now also listens to Wine 9's narrower WGL
+channel. The exact [GLX driver's SwapBuffers entry](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/opengl.c#L3109-L3125)
+can yield `gl_driver_request` from the owning process. That line precedes
+drawable resolution; it neither proves use of the intended HWND nor
+promotes the renderer to `gl_swap_observed`. An absent marker leaves the
+backend unverified. The full preset and all phase/clock/byte checks stay
+unchanged.

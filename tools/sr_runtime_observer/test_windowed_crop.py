@@ -6,7 +6,8 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
+import subprocess
 from unittest.mock import Mock, patch
 
 import hosted_opening as hosted
@@ -158,6 +159,91 @@ class WideTests(unittest.TestCase):
         with self.assertRaisesRegex(crop.Invalid, "sealed receiver"):
             view.command("mousedown", "1")
 
+    def test_wide_receiver_distinguishes_observed_startup_blockers(self):
+        process = SimpleNamespace(pid=700)
+        obs = Mock()
+        obs.leader_running.return_value = True
+        obs.receiver.return_value = process.pid
+
+        def run(geometry, stdout="", stderr="", rc=0):
+            obs.command.return_value = subprocess.CompletedProcess([], rc, stdout, stderr)
+            with patch.object(crop.time, "monotonic", side_effect=(0, 1, 23)), \
+                    patch.object(crop.time, "sleep"):
+                return crop.discover(obs, process, geometry)
+
+        empty = crop.LiveGeometry()
+        mismatch = crop.LiveGeometry()
+        mismatch._trace.feed(creation(client="(72,70)-(711,550)"))
+        invalid = crop.LiveGeometry()
+        invalid._trace.invalidate()
+        rejected = crop.LiveGeometry()
+        rejected._trace.feed(creation() * 2)
+        for geo, stdout, stderr, rc, reason in (
+            (empty, "", "", 1, "visible_candidate_missing"),
+            (empty, "4194305", "", 0, "geometry_trace_missing"),
+            (invalid, "", "", 1, "geometry_trace_invalid"),
+            (rejected, "4194305", "", 0, "geometry_trace_invalid"),
+            (mismatch, "4194305", "", 0, "crop_geometry_mismatch"),
+            (empty, "", "<private X error>", 1, "startup_io"),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(crop.WideStartupError, "^"+reason+"$"):
+                run(geo, stdout, stderr, rc)
+        obs.receiver.assert_not_called()
+
+        obs.leader_running.return_value = False
+        with self.assertRaisesRegex(crop.WideStartupError, "^process_exited$"):
+            run(empty)
+        obs.leader_running.return_value = True
+
+        valid = crop.LiveGeometry()
+        valid._trace.feed(creation())
+        self.assertEqual(run(valid, "4194305"), "4194305")
+        obs.receiver.return_value = 999
+        with self.assertRaisesRegex(crop.WideStartupError, "^receiver_owner_unverified$"):
+            run(valid, "4194305")
+        obs.receiver.return_value = process.pid
+        obs.receiver.side_effect = [process.pid, RuntimeError("<private focus>"), process.pid]
+        with self.assertRaisesRegex(crop.WideStartupError, "^receiver_focus_unverified$"):
+            run(valid, "4194305")
+        obs.receiver.side_effect = None
+        valid._trace.feed(creation(xid="400002").replace(b"11abc", b"11def"))
+        with self.assertRaisesRegex(crop.WideStartupError, "^receiver_ambiguous$"):
+            run(valid, "4194305 4194306")
+
+    def test_wide_role_preserves_config_failure_without_other_role_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            obs = Mock()
+            obs.isolated_display.return_value = nullcontext()
+            with patch.dict(os.environ, {}, clear=True), \
+                    patch.object(hosted, "native_null_sink", return_value=nullcontext()), \
+                    patch.object(vd, "configure", side_effect=OSError("<private path>")) as configure:
+                with self.assertRaisesRegex(crop.WideStartupError, "^desktop_config_failed$"):
+                    with hosted.owned_role(obs, run, "windowed-large-diagnostic", "original", None, run, {},
+                                           virtual=True, windowed_geometry=crop.LiveGeometry()):
+                        self.fail("unverified receiver")
+                configure.assert_called_once_with(run/"windowed-large-diagnostic", obs, large=True)
+                with self.assertRaisesRegex(hosted.RoleStartupError, "^"+vd.UNAVAILABLE+"$"):
+                    with hosted.owned_role(obs, run, "calibration", "original", None, run, {}, virtual=True):
+                        self.fail("unverified receiver")
+
+    def test_wide_role_does_not_collapse_receiver_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            obs, geometry, process = Mock(), crop.LiveGeometry(), Mock()
+            obs.isolated_display.return_value = nullcontext()
+            with patch.dict(os.environ, {}, clear=True), \
+                    patch.object(hosted, "native_null_sink", return_value=nullcontext()), \
+                    patch.object(vd, "configure"), \
+                    patch.object(geometry, "reading", return_value=nullcontext()), \
+                    patch.object(hosted.subprocess, "Popen", return_value=process), \
+                    patch.object(crop, "discover", side_effect=crop.WideStartupError("geometry_trace_invalid")):
+                with self.assertRaisesRegex(crop.WideStartupError, "^geometry_trace_invalid$"):
+                    with hosted.owned_role(obs, run, "windowed-large-diagnostic", "original", None, run, {},
+                                           virtual=True, windowed_geometry=geometry):
+                        self.fail("unverified receiver")
+            obs.terminate.assert_called_once_with(process)
+
     def test_large_registry_and_report_do_not_accept_wrong_profile_or_unbound_positives(self):
         base = b'[Software\\\\Wine\\\\Explorer]\n"Desktop"="UrgalOpeningWide"\n'
         settings = b'[Software\\\\Wine\\\\Explorer\\\\Desktops]\n"UrgalOpeningWide"="800x600"\n'
@@ -166,17 +252,25 @@ class WideTests(unittest.TestCase):
         self.assertFalse(vd._matches_user_reg(base+settings.replace(b"800x600", b"640x480"), large=True))
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"report.json"
-            row = {"status": "NOT_RUN", "phase": "observed", "exact": 11, "black": 2, "stable": True}
+            row = {"status": "NOT_RUN", "phase": "observed", "exact": 11, "black": 2, "stable": True, "startup": None}
             def publish(value, rc=2):
                 path.write_text(json.dumps(value))
                 return job.published(rc, path, hosted.read_report)
             self.assertEqual(publish(row), ("windowed_large_observed", "exact=11 black=2 stable=1"))
             self.assertIsNone(publish(row, rc=0))
             for k,v in (("phase","receiver_bound"), ("black",True), ("black",8), ("exact",49),
-                        ("raw","private"), ("status","PASS")):
+                        ("raw","private"), ("status","PASS"), ("startup","process_exited")):
                 self.assertIsNone(publish(dict(row, **{k:v})))
 
-    def test_parent_new_mode_does_not_use_port_or_publish_media(self):
+            before_bound = dict(row, phase="window_setting_applied", exact=0, black=0, stable=False)
+            for reason in crop.STARTUP_REASONS:
+                self.assertEqual(publish(dict(before_bound, startup=reason)),
+                                 ("windowed_large_window_setting_applied",
+                                  f"exact=0 black=0 stable=0 startup={reason}"))
+            for invalid in (None, {}, "secret", "startup_io\nraw"):
+                self.assertIsNone(publish(dict(before_bound, startup=invalid)))
+
+    def test_parent_wide_failure_does_not_use_port_or_publish_media(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             binary = base/"urgal-gdown"/"bin"/"python"
@@ -193,8 +287,11 @@ class WideTests(unittest.TestCase):
                 self.assertNotIn("SR_OPENING_EVIDENCE_PASSPHRASE", env)
                 self.assertEqual(argv[-1], "")
                 self.assertFalse((target/".seal-enabled").exists())
-                (target/"report.json").write_text(json.dumps(
-                    {"status": "NOT_RUN", "phase": "observed", "exact": 11, "black": 2, "stable": True}))
+                role = Mock(side_effect=crop.WideStartupError("crop_geometry_mismatch"))
+                with patch.object(job, "verify_wine9", return_value=True), \
+                        (target/"report.json").open("xb") as report:
+                    self.assertEqual(job.diagnose(role, Mock(), Mock(), target, None, target/"game",
+                                                  env, report), 2)
                 return SimpleNamespace(returncode=2)
             mode = "surface-virtual-windowed-large"
             old = os.umask(0o077)
@@ -208,5 +305,7 @@ class WideTests(unittest.TestCase):
                     published.assert_not_called()
             finally:
                 os.umask(old)
-            self.assertIn("ORIGINAL_PAIR=NOT_RUN CURSOR=windowed_large_observed", out.getvalue())
+            self.assertIn("OPENING_WINDOWED_LARGE=exact=0 black=0 stable=0 startup=crop_geometry_mismatch",
+                          out.getvalue())
+            self.assertIn("ORIGINAL_PAIR=NOT_RUN CURSOR=windowed_large_window_setting_applied", out.getvalue())
             self.assertNotIn(tmp, out.getvalue())

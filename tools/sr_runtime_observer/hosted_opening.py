@@ -647,7 +647,7 @@ def inner(run, godot):
 def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtual=False,
                present_trace=None, windowed_geometry=None):
     if windowed_geometry is not None:
-        from windowed_crop import DEBUG as WINDOWED_DEBUG, LiveGeometry, discover
+        from windowed_crop import DEBUG as WINDOWED_DEBUG, LiveGeometry, WideStartupError, discover
         if ((name, role, virtual) != ("windowed-large-diagnostic", "original", True)
                 or witness is not None or present_trace is not None
                 or not isinstance(windowed_geometry, LiveGeometry)):
@@ -683,6 +683,8 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
                 try:
                     vd.configure(sandbox, obs, **({"large": True} if large else {}))
                 except (OSError, ValueError, subprocess.SubprocessError):
+                    if large:
+                        raise WideStartupError("desktop_config_failed") from None
                     raise RoleStartupError(vd.UNAVAILABLE) from None
             argv = (["/usr/bin/wine", str(game/"SR.exe")] if role == "original" else
                     [godot, "--path", str(ROOT), "--display-driver", "x11", "--audio-driver",
@@ -703,7 +705,7 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
                     try:
                         xid = discover(obs, process, windowed_geometry) if large else role_window(obs, process)
                     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
-                        if virtual:
+                        if virtual and not large:
                             raise RoleStartupError(vd.NO_CHILD) from None
                         raise
                     started = True
@@ -715,6 +717,10 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as err:
         if started:
             raise
+        if windowed_geometry is not None:
+            if isinstance(err, WideStartupError):
+                raise
+            raise WideStartupError("startup_io") from None
         raise RoleStartupError("driver_startup") from err
 
 

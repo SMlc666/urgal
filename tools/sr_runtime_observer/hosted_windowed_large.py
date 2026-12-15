@@ -6,7 +6,7 @@ import time
 
 import native_opening_calibration as cal
 from hosted_present_trace import verify_wine9
-from windowed_crop import LiveGeometry, owned_view
+from windowed_crop import STARTUP_REASONS, LiveGeometry, WideStartupError, owned_view
 
 
 PHASES = ("fixture", "wine9_verified", "window_setting_applied", "receiver_bound",
@@ -18,6 +18,7 @@ def diagnose(role, set_setting, obs, run, godot, game, common, report):
     phase = "fixture"
     exact = black = 0
     stable = False
+    startup = None
     checkpoint = obs.STOP.checkpoint
     try:
         if verify_wine9(common):
@@ -66,10 +67,15 @@ def diagnose(role, set_setting, obs, run, godot, game, common, report):
                                 time.sleep(.10)
             if exact:
                 phase = "observed"
+    except WideStartupError as err:
+        if phase == "window_setting_applied":
+            startup = err.reason
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-        pass
+        if phase == "window_setting_applied":
+            startup = "startup_io"
     report.write(json.dumps({"status": "NOT_RUN", "phase": phase, "exact": exact,
-                             "black": black, "stable": stable}, allow_nan=False).encode("ascii"))
+                             "black": black, "stable": stable,
+                             "startup": startup}, allow_nan=False).encode("ascii"))
     return 2
 
 
@@ -79,13 +85,20 @@ def published(rc, path, read_report):
     try:
         with path.open("rb") as fd:
             row = read_report(fd)
-        if set(row) != {"status", "phase", "exact", "black", "stable"} or row["status"] != "NOT_RUN":
+        if set(row) != {"status", "phase", "exact", "black", "stable", "startup"} or row["status"] != "NOT_RUN":
             return None
         phase, exact, black, stable = (row[k] for k in ("phase", "exact", "black", "stable"))
         if (phase not in PHASES or type(exact) is not int or type(black) is not int or type(stable) is not bool
                 or not 0 <= black <= exact <= MAX_EXACT or (stable and exact - black < 4)
                 or (phase == "observed" and not exact) or (exact and phase not in ("exact_wait", "observed"))):
             return None
-        return "windowed_large_" + phase, f"exact={exact} black={black} stable={int(stable)}"
+        startup = row["startup"]
+        if phase == "window_setting_applied":
+            if type(startup) is not str or startup not in STARTUP_REASONS:
+                return None
+        elif startup is not None:
+            return None
+        details = f"exact={exact} black={black} stable={int(stable)}"
+        return "windowed_large_" + phase, details + (f" startup={startup}" if startup else "")
     except (OSError, ValueError, TypeError, RecursionError):
         return None

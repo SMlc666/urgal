@@ -24,10 +24,26 @@ RESIZE = re.compile(rb"hwnd " + WINHEX + rb" old win " + BOX + rb" old client " 
                     rb" new win " + BOX + rb" new client " + BOX)
 CHILD = re.compile(WINHEX + rb" xwin " + WINHEX + rb"/" + WINHEX)
 MAX_BINDINGS = 32
+STARTUP_REASONS = frozenset({
+    "desktop_config_failed", "process_exited", "visible_candidate_missing",
+    "geometry_trace_missing", "geometry_trace_invalid", "crop_geometry_mismatch",
+    "receiver_ambiguous", "receiver_owner_unverified", "receiver_focus_unverified",
+    "startup_io",
+})
 
 
 class Invalid(ValueError):
     pass
+
+
+class WideStartupError(Invalid):
+    """Only fixed, publishable reason codes cross the worker boundary."""
+
+    def __init__(self, reason):
+        if reason not in STARTUP_REASONS:
+            raise ValueError("invalid startup reason")
+        super().__init__(reason)
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -67,7 +83,7 @@ class GeometryTrace(Trace):
         self.pending = {}
 
     def invalidate(self, _reason=None):
-        # Geometry never publishes trace failure reasons.
+        # Public diagnostics report only that this geometry trace is invalid.
         self.incomplete = True
         self.tail = b""
 
@@ -138,32 +154,86 @@ class LiveGeometry(LiveTrace):
         return self.summarize(xid, ())
 
 
+    def startup_snapshot(self, ids):
+        """Classify a single locked observation without exposing raw trace data."""
+        with self._lock:
+            trace = self._trace
+            if trace.incomplete:
+                return (), "geometry_trace_invalid"
+            eligible = []
+            has_invalid = has_mismatch = False
+            for xid in ids:
+                layout = trace.summarize(xid, ())
+                if layout is None:
+                    has_invalid |= xid in trace.layouts or xid in trace.rejected
+                elif check_crop(layout.outer, layout.client):
+                    eligible.append(xid)
+                else:
+                    has_mismatch = True
+            if has_mismatch:
+                reason = "crop_geometry_mismatch"
+            elif has_invalid:
+                reason = "geometry_trace_invalid"
+            else:
+                reason = "geometry_trace_missing" if ids else "visible_candidate_missing"
+            return tuple(eligible), reason
+
+
+STARTUP_OBSERVATIONS = ("visible_candidate_missing", "geometry_trace_missing",
+                        "geometry_trace_invalid", "crop_geometry_mismatch")
+
+
 def discover(obs, process, geometry):
     """Bind a sole viewable trace-qualified X container to the Wine leader."""
     deadline = time.monotonic() + 22
-    while time.monotonic() < deadline and obs.leader_running(process):
+    furthest = 0
+    while time.monotonic() < deadline:
         obs.STOP.checkpoint()
+        if not obs.leader_running(process):
+            raise WideStartupError("process_exited")
         result = obs.command(["xdotool", "search", "--onlyvisible", "--pid", str(process.pid)])
+        # xdotool reports no search match as exit 1 with empty stdout/stderr.
+        if result.returncode and (result.returncode != 1 or result.stdout or result.stderr):
+            raise WideStartupError("startup_io")
         ids = {int(x) for x in result.stdout.split() if re.fullmatch(r"[1-9][0-9]{0,9}", x)}
         if len(ids) > MAX_BINDINGS:
-            raise Invalid("window search")
-        eligible = []
-        for xid in ids:
-            layout = geometry.layout(xid)
-            if layout is not None and check_crop(layout.outer, layout.client):
-                eligible.append(xid)
+            raise WideStartupError("receiver_ambiguous")
+        eligible, reason = geometry.startup_snapshot(ids)
+        furthest = max(furthest, STARTUP_OBSERVATIONS.index(reason))
         if len(eligible) > 1:
-            raise Invalid("ambiguous receiver")
+            raise WideStartupError("receiver_ambiguous")
         if len(eligible) == 1:
             xid = str(eligible[0])
-            if obs.receiver(process, xid, require_focus=False) != process.pid:
-                raise Invalid("receiver")
-            obs.command(["xdotool", "windowfocus", "--sync", xid]).check_returncode()
-            if obs.receiver(process, xid) != process.pid:
-                raise Invalid("receiver")
+            try:
+                if obs.receiver(process, xid, require_focus=False) != process.pid:
+                    raise WideStartupError("receiver_owner_unverified")
+            except RuntimeError:
+                raise WideStartupError("receiver_owner_unverified") from None
+            try:
+                obs.command(["xdotool", "windowfocus", "--sync", xid]).check_returncode()
+            except subprocess.CalledProcessError:
+                raise WideStartupError("receiver_focus_unverified") from None
+            try:
+                pid = obs.receiver(process, xid)
+            except RuntimeError:
+                # The real receiver repeats the owner check before reading
+                # exact focus, so do not attribute failures to focus alone.
+                try:
+                    owner = obs.receiver(process, xid, require_focus=False)
+                except RuntimeError:
+                    owner = None
+                reason = ("receiver_focus_unverified" if owner == process.pid
+                          else "receiver_owner_unverified")
+                raise WideStartupError(reason) from None
+            if pid != process.pid:
+                raise WideStartupError("receiver_owner_unverified")
             return xid
         time.sleep(.10)
-    raise Invalid("receiver not verified")
+    # A disappearing or resized window must not erase the strongest rejected
+    # evidence observed during that launch. The code is not a root-cause claim.
+    if not obs.leader_running(process):
+        raise WideStartupError("process_exited")
+    raise WideStartupError(STARTUP_OBSERVATIONS[furthest])
 
 
 def check_crop(outer, client):

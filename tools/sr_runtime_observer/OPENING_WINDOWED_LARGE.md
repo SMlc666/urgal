@@ -14,7 +14,7 @@ the display is wider than 640 **and** taller than 480. The
 previous 640×480 windowed run could not isolate later rendering behavior.
 
 Wine 9's bounded stderr reader binds native client coordinates to the
-specific outer XID using `create_win_data`, `calc_ncsize`, and, if
+specific outer XID using `X11DRV_create_win_data`, `calc_ncsize`, and, if
 present, `create_client_window`. The client must be exactly 640×480,
 contained in the authenticated outer window and inside the 800×600 root.
 The exact virtual desktop and full X ancestry, map state, depth and
@@ -28,6 +28,14 @@ No focus/root fallback or unverified black/healthy sample is accepted.
 
 The last successful milestone and bounded exact-PC134/black/stable
 counts appear in `OPENING_WINDOWED_LARGE` and the fixed cursor label.
+When launch stops after the fixture setting but before a receiver binds,
+a fixed `startup=` code distinguishes desktop configuration, process exit,
+visible-candidate absence, absent or invalid geometry trace, crop mismatch,
+ambiguous receiver, ownership/focus, and startup I/O. A crop mismatch means
+a visible candidate had traced bounds but did not meet the existing crop
+requirements. When several incomplete observations occurred, the code
+represents the most specific one observed, not a proven root cause. No
+window IDs, command output, paths, or coordinates are included.
 A pre-wait blocker is not parity evidence. No live Wine success is implied
 by the asset-free tests. X server locking and stock Wine logging may
 perturb timing; compare repeated diagnostic behavior, not benchmark time.
