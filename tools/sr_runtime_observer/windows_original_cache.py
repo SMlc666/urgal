@@ -1,0 +1,148 @@
+"""Consume only an authenticated owner/main ciphertext cache before a native run."""
+import hashlib
+import os
+from pathlib import Path, PureWindowsPath
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+
+from hosted_opening import MAX_ZIP, ORIGINAL_PE, SourceFailure, pins, unpack_stream
+from opening_evidence import KEY_NAME
+from opening_zip_cache import CACHE_NAME, CIPHERTEXT_OVERHEAD, GPG_TIMEOUT, KEY, MAX_STATUS, matches_pin
+
+
+class CacheRejected(ValueError):
+    pass
+
+
+def windows_parts(parts):
+    # Prevent NTFS device aliases, ADS, path normalization and invalid names.
+    return all(part and not part.endswith((" ", ".")) and
+               not re.search(r'[<>:"/\\|?*\x00-\x1f]', part) and
+               not PureWindowsPath(part).is_reserved()
+               for part in parts)
+
+
+def regular_input(path, limit):
+    before = path.lstat()
+    if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
+            or getattr(before, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or not 0 < before.st_size <= limit):
+        raise CacheRejected("input")
+    stream = path.open("rb")
+    try:
+        current = os.fstat(stream.fileno())
+        if not os.path.samestat(before, current) or current.st_size != before.st_size:
+            raise CacheRejected("input")
+        return stream
+    except BaseException:
+        stream.close()
+        raise
+
+
+def read_crypto_status(proc, timeout=GPG_TIMEOUT):
+    expired = threading.Event()
+
+    def stop():
+        expired.set()
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+    watchdog = threading.Timer(timeout, stop)
+    watchdog.daemon = True
+    watchdog.start()
+    try:
+        log = proc.stderr.read(MAX_STATUS + 1)
+        if len(log) > MAX_STATUS:
+            raise CacheRejected("status limit")
+        if proc.wait(timeout=timeout) or expired.is_set():
+            raise CacheRejected("decrypt")
+    finally:
+        watchdog.cancel()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    lines = log.splitlines()
+    required = {b"[GNUPG:] DECRYPTION_INFO 2 9 0", b"[GNUPG:] GOODMDC",
+                b"[GNUPG:] DECRYPTION_OKAY"}
+    if (any(lines.count(line) != 1 for line in required) or
+            sum(line.startswith(b"[GNUPG:] DECRYPTION_INFO") for line in lines) != 1):
+        raise CacheRejected("authenticated AES256 required")
+
+
+def authenticate_and_unpack(ciphertext, workspace, key, digest, gpg, *, limit=MAX_ZIP):
+    if not KEY.fullmatch(key):
+        raise CacheRejected("key")
+    keyfile = workspace / "passphrase"
+    home = workspace / "gpg"
+    home.mkdir(mode=0o700)
+    game = workspace / "game"
+    plaintext = workspace / "verified.zip"
+    binary = getattr(os, "O_BINARY", 0)
+    try:
+        with os.fdopen(os.open(keyfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL | binary, 0o600), "wb") as f:
+            f.write(key.encode("ascii") + b"\n")
+        with regular_input(ciphertext, limit + CIPHERTEXT_OVERHEAD) as source:
+            with os.fdopen(os.open(plaintext, os.O_RDWR | os.O_CREAT | os.O_EXCL | binary, 0o600), "w+b") as target:
+                with subprocess.Popen(
+                    [gpg, "--no-options", "--homedir", str(home), "--batch", "--yes", "--no-tty",
+                     "--pinentry-mode", "loopback", "--no-symkey-cache",
+                     "--passphrase-file", str(keyfile), "--status-fd", "2", "--max-output",
+                     str(limit), "--output", "-", "--decrypt"],
+                    stdin=source, stdout=target, stderr=subprocess.PIPE,
+                ) as proc:
+                    read_crypto_status(proc)
+                keyfile.unlink()
+                if not 0 < os.fstat(target.fileno()).st_size <= limit or not matches_pin(target, digest):
+                    raise CacheRejected("pin")
+                unpack_stream(target, game, digest, validate_parts=windows_parts)
+    finally:
+        keyfile.unlink(missing_ok=True)
+        plaintext.unlink(missing_ok=True)
+    return game
+
+
+def find_gpg():
+    found = shutil.which("gpg")
+    if found:
+        return found
+    if sys.platform == "win32":
+        bundled = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/usr/bin/gpg.exe"
+        if bundled.is_file():
+            return str(bundled)
+    return None
+
+
+def main():
+    key = os.environ.pop(KEY_NAME, "")
+    if sys.platform != "win32" or len(sys.argv) != 1:
+        return 2
+    try:
+        temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+        gpg = find_gpg()
+        if not gpg:
+            raise CacheRejected("gpg missing")
+        cipher = Path(".urgal-opening-cross-os") / CACHE_NAME
+        with tempfile.TemporaryDirectory(prefix="sr-native-cache-", dir=temp) as path:
+            game = authenticate_and_unpack(cipher, Path(path), key, pins()["original_zip_sha256"], gpg)
+            with regular_input(game / "SR.exe", MAX_ZIP) as exe:
+                if hashlib.file_digest(exe, "sha256").hexdigest() != ORIGINAL_PE:
+                    raise CacheRejected("exe pin")
+            print("WINDOWS_ORIGINAL_CACHE=HIT", flush=True)
+            del key
+            from windows_opening_diagnostic import main as observe
+            return observe([str(game)])
+    except (OSError, CacheRejected, SourceFailure, KeyError, subprocess.SubprocessError):
+        print("WINDOWS_ORIGINAL_CACHE=REJECTED ORIGINAL_PAIR=NOT_RUN", flush=True)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,524 @@
+"""Native x64 Windows's pinned original first-wait, diagnostic only."""
+import argparse
+from contextlib import contextmanager
+import ctypes as ct
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import time
+
+from PIL import Image
+
+import native_opening_calibration as cal
+from opening_pair import START
+import sr_accept
+from windows_original_state import launch_owned_original, REASONS, StateError
+
+
+SIZE = cal.SIZE
+START_NEUTRAL = (320, 64)  # Outside all three pinned title classifier regions.
+# Take the same maximum as the Wine present probe, but use a local host
+# performance-counter span, not a mapping to an emulated or original tick.
+ATTEMPTS = 48
+BRACKET_NS = 50_000_000
+ADJACENT_NS = 200_000_000
+BLACK = bytes(SIZE[0] * SIZE[1] * 3)
+DESKTOP_REASONS = frozenset({
+    "not_interactive", "receiver_unverified", "receiver_session_mismatch",
+    "receiver_geometry_mismatch", "receiver_occluded", "capture_unverified",
+    "title_unverified", "start_hover_unverified", "start_precondition_unverified",
+    "start_input_guard_rejected", "start_input_unverified", "wait_unobserved",
+    "no_verified_samples", "internal_error",
+})
+
+
+class DiagnosticError(RuntimeError):
+    def __init__(self, code):
+        self.code = code if code in DESKTOP_REASONS else "internal_error"
+        super().__init__(self.code)
+
+
+@dataclass(frozen=True, repr=False)
+class _Window:
+    hwnd: int
+    tid: int
+    pid: int
+    rect: tuple
+
+
+@dataclass
+class _Receipt:
+    phase: str = "fixture"
+    reason: str = "internal_error"
+    attempts: int = 0
+    black: int = 0
+    healthy: int = 0
+    rejected: int = 0
+    cohort: int = 0
+    black_onset: int = 0
+    colored_recovery: int = 0
+
+    def encode(self):
+        return json.dumps({**vars(self), "status": "NOT_RUN"}, sort_keys=True, separators=(",", ":"))
+
+
+def _wait_title(window, classify, *, now, sleep):
+    deadline = now() + 8
+    seen = False
+    for _ in range(80):
+        if now() >= deadline:
+            break
+        frame = window.grab()
+        if classify(frame)[0] == "neutral":
+            if seen:
+                return frame
+            seen = True
+        else:
+            seen = False
+        sleep(.1)
+    raise DiagnosticError("title_unverified")
+
+
+def _wait_hover(window, classify, *, now, sleep):
+    deadline = now() + 4
+    for _ in range(40):
+        if now() >= deadline:
+            break
+        if classify(window.grab())[0] == "hover":
+            return
+        sleep(.1)
+    raise DiagnosticError("start_hover_unverified")
+
+
+def _sample_wait(vm):
+    try:
+        return vm()
+    except StateError as err:
+        if err.code != "native_win_wait_unstable":
+            raise
+        return None
+
+
+def _await_first_wait(vm, *, now, sleep):
+    deadline = now() + 24
+    for _ in range(600):
+        if now() >= deadline:
+            break
+        if _sample_wait(vm) is cal.WaitSample.EXACT_WAIT:
+            return
+        sleep(.04)
+    raise DiagnosticError("wait_unobserved")
+
+
+def _burst(receipt, window, vm, title, is_pause, *, now, stamp, sleep):
+    deadline = now() + 2
+    last = None
+    current = 0
+    while receipt.attempts < ATTEMPTS and now() < deadline:
+        receipt.attempts += 1
+        began = stamp()
+        accepted = None
+        try:
+            frame = vm.bracket_exact_frame(window.grab)
+            finished = stamp()
+            if (frame is not None and frame.size == SIZE and frame.mode == "RGB"
+                    and 0 < finished - began <= BRACKET_NS):
+                if frame.tobytes() == BLACK:
+                    accepted = True
+                    receipt.black += 1
+                elif is_pause(title, frame):
+                    accepted = False
+                    receipt.healthy += 1
+        except StateError as err:
+            if err.code not in ("native_win_wait_unstable", "native_win_capture_unavailable"):
+                receipt.rejected += 1
+                raise
+        except Exception:
+            receipt.rejected += 1
+            raise
+        if accepted is None:
+            receipt.rejected += 1
+            current, last = 0, None
+        else:
+            if last is None or not 0 < began - last[0] <= ADJACENT_NS:
+                current = 1
+            else:
+                current += 1
+                if accepted != last[1]:
+                    if accepted:
+                        receipt.black_onset += 1
+                    else:
+                        receipt.colored_recovery += 1
+            last = finished, accepted
+            receipt.cohort = max(receipt.cohort, current)
+        sleep(.018)
+
+
+def _observe(receipt, window, original, *, classify=sr_accept.classify, is_pause=cal.calibrated_pause,
+             now=time.monotonic, stamp=time.perf_counter_ns, sleep=time.sleep):
+    receipt.phase = "receiver_bound"
+    window.move(START_NEUTRAL)
+    title = _wait_title(window, classify, now=now, sleep=sleep)
+    receipt.phase = "title_ready"
+    vm = original.bind(window.role)
+    window.move(START)
+    _wait_hover(window, classify, now=now, sleep=sleep)
+    if _sample_wait(vm) is not cal.WaitSample.ALIAS_NOT_OBSERVED:
+        raise DiagnosticError("start_precondition_unverified")
+    # Recheck the actual hovered title after reading the VM and immediately
+    # before the guarded input. No keys/extra clicks if any gate fails.
+    if classify(window.grab())[0] != "hover":
+        raise DiagnosticError("start_hover_unverified")
+    window.click_start()
+    receipt.phase = "start_sent"
+    _await_first_wait(vm, now=now, sleep=sleep)
+    receipt.phase = "exact_wait"
+    _burst(receipt, window, vm, title, is_pause, now=now, stamp=stamp, sleep=sleep)
+    if not receipt.black + receipt.healthy:
+        raise DiagnosticError("no_verified_samples")
+    receipt.phase = "sampled"
+    receipt.reason = "receipt"
+
+
+def _inside(a, b):
+    return b[0] <= a[0] < a[2] <= b[2] and b[1] <= a[1] < a[3] <= b[3]
+
+
+def _intersect(a, b):
+    return max(a[0], b[0]) < min(a[2], b[2]) and max(a[1], b[1]) < min(a[3], b[3])
+
+
+_H, _I, _D, _U = ct.c_void_p, ct.c_int32, ct.c_uint32, ct.c_size_t
+_P = ct.POINTER
+_ref = ct.byref
+_size = ct.sizeof
+
+
+class _Point(ct.Structure):
+    _fields_ = [("x", _I), ("y", _I)]
+
+
+class _Rect(ct.Structure):
+    _fields_ = [(k, _I) for k in ("left", "top", "right", "bottom")]
+
+    def tuple(self):
+        return self.left, self.top, self.right, self.bottom
+
+
+class _GuiThread(ct.Structure):
+    _fields_ = [("size", _D), ("flags", _D),
+                *[(k, _H) for k in ("active", "focus", "capture", "menu", "move", "caret")],
+                ("caret_rect", _Rect)]
+
+
+class _Monitor(ct.Structure):
+    _fields_ = [("size", _D), ("monitor", _Rect), ("work", _Rect), ("flags", _D)]
+
+
+class _StationFlags(ct.Structure):
+    _fields_ = [("inherit", _I), ("reserved", _I), ("flags", _D)]
+
+
+class _BMHeader(ct.Structure):
+    _fields_ = [("size", _D), ("width", _I), ("height", _I), ("planes", ct.c_uint16),
+                ("bpp", ct.c_uint16), ("compression", _D), ("image_size", _D),
+                ("ppm_x", _I), ("ppm_y", _I), ("clr_used", _D), ("clr_important", _D)]
+
+
+class _BMInfo(ct.Structure):
+    _fields_ = [("header", _BMHeader), ("unused_colors", _D)]
+
+
+class _Mouse(ct.Structure):
+    _fields_ = [("dx", _I), ("dy", _I), ("data", _D), ("flags", _D), ("time", _D), ("extra", _U)]
+
+
+class _Input(ct.Structure):
+    # MOUSEINPUT is the widest union arm (same proven ABI as the canary).
+    _fields_ = [("type", _D), ("mouse", _Mouse)]
+
+
+class _Desktop:
+    def __init__(self):
+        if os.name != "nt" or _size(_H) != 8 or _size(_Input) != 40 or _size(_GuiThread) != 72:
+            raise DiagnosticError("not_interactive")
+
+        def bind(libname, defs):
+            lib = ct.WinDLL(libname, use_last_error=True)
+            for name, out, *args in defs:
+                f = getattr(lib, name)
+                f.argtypes, f.restype = args, out
+                setattr(self, name, f)
+
+        bind("kernel32", [
+            ("GetCurrentThreadId", _D), ("ProcessIdToSessionId", _I, _D, _P(_D)),
+        ])
+        bind("user32", [
+            ("GetProcessWindowStation", _H), ("GetThreadDesktop", _H, _D),
+            ("OpenInputDesktop", _H, _D, _I, _D), ("CloseDesktop", _I, _H),
+            ("GetUserObjectInformationW", _I, _H, _I, _H, _D, _P(_D)),
+            ("SetThreadDpiAwarenessContext", _H, _H),
+            ("AreDpiAwarenessContextsEqual", _I, _H, _H),
+            ("GetThreadDpiAwarenessContext", _H),
+            ("GetForegroundWindow", _H), ("GetWindowThreadProcessId", _D, _H, _P(_D)),
+            ("GetGUIThreadInfo", _I, _D, _P(_GuiThread)),
+            ("IsWindowVisible", _I, _H), ("IsIconic", _I, _H),
+            ("GetAncestor", _H, _H, _D), ("GetWindow", _H, _H, _D),
+            ("GetClientRect", _I, _H, _P(_Rect)), ("GetWindowRect", _I, _H, _P(_Rect)),
+            ("ClientToScreen", _I, _H, _P(_Point)),
+            ("MonitorFromRect", _H, _P(_Rect), _D), ("GetMonitorInfoW", _I, _H, _P(_Monitor)),
+            ("WindowFromPoint", _H, _Point), ("SetCursorPos", _I, _I, _I),
+            ("GetCursorPos", _I, _P(_Point)), ("GetAsyncKeyState", ct.c_int16, _I),
+            ("SendInput", _D, _D, _P(_Input), _I),
+            ("GetDC", _H, _H), ("ReleaseDC", _I, _H, _H),
+        ])
+        bind("dwmapi", [("DwmGetWindowAttribute", _I, _H, _D, _H, _D)])
+        bind("gdi32", [
+            ("CreateCompatibleDC", _H, _H), ("DeleteDC", _I, _H),
+            ("DeleteObject", _I, _H), ("SelectObject", _H, _H, _H), ("GdiFlush", _I),
+            ("CreateDIBSection", _H, _H, _P(_BMInfo), _D, _P(_H), _H, _D),
+            ("BitBlt", _I, _H, _I, _I, _I, _I, _H, _I, _I, _D),
+        ])
+
+    def _session(self, pid):
+        session = _D()
+        if not self.ProcessIdToSessionId(pid, _ref(session)):
+            raise DiagnosticError("receiver_session_mismatch")
+        return session.value
+
+    def _name(self, desktop):
+        name, needed = ct.create_unicode_buffer(256), _D()
+        if (not desktop or not self.GetUserObjectInformationW(desktop, 2, name, _size(name), _ref(needed))
+                or not name.value or not 0 < needed.value <= _size(name)):
+            raise DiagnosticError("not_interactive")
+        return name.value
+
+    def _input_desktop(self, tid=None):
+        flags, needed = _StationFlags(), _D()
+        station = self.GetProcessWindowStation()
+        if (not station or self._session(os.getpid()) == 0
+                or not self.GetUserObjectInformationW(station, 1, _ref(flags), _size(flags), _ref(needed))
+                or not flags.flags & 1):
+            raise DiagnosticError("not_interactive")
+        handle = self.OpenInputDesktop(0, False, 1)  # DESKTOP_READOBJECTS only
+        if not handle:
+            raise DiagnosticError("not_interactive")
+        try:
+            name = self._name(handle)
+            if (name != self._name(self.GetThreadDesktop(self.GetCurrentThreadId()))
+                    or (tid is not None and name != self._name(self.GetThreadDesktop(tid)))):
+                raise DiagnosticError("not_interactive")
+        finally:
+            self.CloseDesktop(handle)
+
+    @contextmanager
+    def scope(self):
+        dpi = _H(-4)  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+        previous = self.SetThreadDpiAwarenessContext(dpi)
+        if not previous:
+            raise DiagnosticError("not_interactive")
+        try:
+            if not self.AreDpiAwarenessContextsEqual(self.GetThreadDpiAwarenessContext(), dpi):
+                raise DiagnosticError("not_interactive")
+            self._input_desktop()
+            yield
+        finally:
+            self.SetThreadDpiAwarenessContext(previous)
+
+    def _guard_z_order(self, hwnd, crop):
+        higher = self.GetWindow(hwnd, 3)  # GW_HWNDPREV
+        seen = {hwnd}
+        while higher:
+            if higher in seen or len(seen) >= 128:
+                raise DiagnosticError("receiver_occluded")
+            seen.add(higher)
+            if self.IsWindowVisible(higher) and not self.IsIconic(higher):
+                outer = _Rect()
+                if not self.GetWindowRect(higher, _ref(outer)):
+                    raise DiagnosticError("receiver_occluded")
+                if _intersect(crop, outer.tuple()):
+                    cloaked = _D()
+                    if (self.DwmGetWindowAttribute(higher, 14, _ref(cloaked), _size(cloaked))
+                            or not cloaked.value):
+                        raise DiagnosticError("receiver_occluded")
+            higher = self.GetWindow(higher, 3)
+
+    def current(self, pid):
+        hwnd = self.GetForegroundWindow()
+        owner = _D()
+        if not hwnd or not (tid := self.GetWindowThreadProcessId(hwnd, _ref(owner))) or owner.value != pid:
+            raise DiagnosticError("receiver_unverified")
+        if self._session(pid) != self._session(os.getpid()):
+            raise DiagnosticError("receiver_session_mismatch")
+        self._input_desktop(tid)
+        gui = _GuiThread(size=_size(_GuiThread))
+        if (not self.IsWindowVisible(hwnd) or self.IsIconic(hwnd) or self.GetAncestor(hwnd, 2) != hwnd
+                or not self.GetGUIThreadInfo(tid, _ref(gui)) or gui.active != hwnd or gui.focus != hwnd
+                or gui.capture not in (None, hwnd) or gui.flags & 0x1e):
+            raise DiagnosticError("receiver_unverified")
+        cloaked = _D()
+        if self.DwmGetWindowAttribute(hwnd, 14, _ref(cloaked), _size(cloaked)) or cloaked.value:
+            raise DiagnosticError("receiver_unverified")
+        rect, outer, p0, p1 = _Rect(), _Rect(), _Point(), _Point(*SIZE)
+        if (not self.GetClientRect(hwnd, _ref(rect)) or rect.tuple() != (0, 0, *SIZE)
+                or not self.ClientToScreen(hwnd, _ref(p0)) or not self.ClientToScreen(hwnd, _ref(p1))
+                or p1.x - p0.x != SIZE[0] or p1.y - p0.y != SIZE[1]
+                or not self.GetWindowRect(hwnd, _ref(outer))):
+            raise DiagnosticError("receiver_geometry_mismatch")
+        crop = (p0.x, p0.y, p1.x, p1.y)
+        monitor = self.MonitorFromRect(_ref(_Rect(*crop)), 0)  # MONITOR_DEFAULTTONULL
+        info = _Monitor(size=_size(_Monitor))
+        if (not monitor or not self.GetMonitorInfoW(monitor, _ref(info))
+                or not _inside(crop, outer.tuple()) or not _inside(crop, info.monitor.tuple())):
+            raise DiagnosticError("receiver_geometry_mismatch")
+        self._guard_z_order(hwnd, crop)
+        for x, y in ((0, 0), (0, 479), (639, 0), (639, 479), (320, 240), START):
+            if self.WindowFromPoint(_Point(p0.x + x, p0.y + y)) != hwnd:
+                raise DiagnosticError("receiver_occluded")
+        if self.GetForegroundWindow() != hwnd:
+            raise DiagnosticError("receiver_unverified")
+        return _Window(hwnd, tid, pid, crop)
+
+    def capture(self, rect):
+        w, h = SIZE
+        screen = self.GetDC(None)
+        if not screen:
+            raise DiagnosticError("capture_unverified")
+        target = bitmap = original = None
+        try:
+            target = self.CreateCompatibleDC(screen)
+            if not target:
+                raise DiagnosticError("capture_unverified")
+            ptr = _H()
+            # Exact 32-bit top-down DIB; take only the recorded physical crop.
+            header = _BMHeader(size=_size(_BMHeader), width=w, height=-h, planes=1, bpp=32)
+            bitmap = self.CreateDIBSection(screen, _ref(_BMInfo(header=header)), 0, _ref(ptr), None, 0)
+            if not bitmap or not ptr.value:
+                raise DiagnosticError("capture_unverified")
+            original = self.SelectObject(target, bitmap)
+            if not original or original == _H(-1).value:
+                original = None
+                raise DiagnosticError("capture_unverified")
+            if (not self.BitBlt(target, 0, 0, w, h, screen, rect[0], rect[1], 0x00CC0020)
+                    or not self.GdiFlush()):
+                raise DiagnosticError("capture_unverified")  # SRCCOPY, same as live canary
+            return Image.frombytes("RGB", SIZE, ct.string_at(ptr, w*h*4), "raw", "BGRX")
+        finally:
+            if original:
+                self.SelectObject(target, original)
+            if bitmap:
+                self.DeleteObject(bitmap)
+            if target:
+                self.DeleteDC(target)
+            self.ReleaseDC(None, screen)
+
+
+class _Receiver:
+    def __init__(self, api, locked, require_live):
+        self.api, self.locked, self.require_live = api, locked, require_live
+        self.sent = False
+
+    def assert_current(self):
+        self.require_live()
+        if self.api.current(self.locked.pid) != self.locked:
+            raise DiagnosticError("receiver_unverified")
+        self.require_live()
+
+    def role(self, pid):
+        if pid != self.locked.pid:
+            return False
+        self.assert_current()
+        return True
+
+    def grab(self):
+        self.assert_current()
+        frame = self.api.capture(self.locked.rect)
+        self.assert_current()
+        return frame
+
+    def _point(self, local):
+        return _Point(self.locked.rect[0] + local[0], self.locked.rect[1] + local[1])
+
+    def _at_pointer(self, p):
+        current = _Point()
+        return (self.api.GetCursorPos(_ref(current)) and (current.x, current.y) == (p.x, p.y)
+                and self.api.WindowFromPoint(p) == self.locked.hwnd)
+
+    def move(self, local):
+        if local not in (START, START_NEUTRAL):
+            raise DiagnosticError("start_input_guard_rejected")
+        self.assert_current()
+        p = self._point(local)
+        if self.api.WindowFromPoint(p) != self.locked.hwnd or not self.api.SetCursorPos(p.x, p.y):
+            raise DiagnosticError("start_input_guard_rejected")
+        self.assert_current()
+        if not self._at_pointer(p):
+            raise DiagnosticError("start_input_guard_rejected")
+
+    def click_start(self):
+        self.assert_current()
+        p = self._point(START)
+        if self.sent or not self._at_pointer(p) or self.api.GetAsyncKeyState(1) & 0x8000:
+            raise DiagnosticError("start_input_guard_rejected")
+        self.sent = True
+        # One physical input pair as in the canary. The child's exact PC134
+        # wait is a gated postcondition, not message-receipt instrumentation.
+        pair = (_Input * 2)(_Input(0, _Mouse(0, 0, 0, 2, 0, 0)),
+                            _Input(0, _Mouse(0, 0, 0, 4, 0, 0)))
+        count = self.api.SendInput(2, pair, _size(_Input))
+        if count != 2:
+            if count == 1:
+                self.assert_current()
+                if self._at_pointer(p):
+                    self.api.SendInput(1, ct.pointer(pair[1]), _size(_Input))
+            raise DiagnosticError("start_input_unverified")
+
+
+def _bind_receiver(api, pid, require_live, *, now=time.monotonic, sleep=time.sleep):
+    deadline = now() + 8
+    previous, strongest = None, "receiver_unverified"
+    for _ in range(80):
+        if now() >= deadline:
+            break
+        try:
+            require_live()
+            candidate = api.current(pid)
+            require_live()
+        except DiagnosticError as err:
+            if err.code != "receiver_unverified":
+                strongest = err.code
+            previous = None
+        else:
+            if previous == candidate:
+                return _Receiver(api, candidate, require_live)
+            previous = candidate
+        sleep(.10)
+    raise DiagnosticError(strongest)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("game_dir", type=Path, help="authenticated original staging root")
+    args = parser.parse_args(argv)
+    receipt = _Receipt()
+    try:
+        desktop = _Desktop()
+        with desktop.scope():
+            receipt.phase = "desktop_ready"
+            with launch_owned_original(args.game_dir, role="original") as original:
+                receipt.phase = "original_launched"
+                _observe(receipt, _bind_receiver(desktop, original.pid, original.require_live), original)
+    except DiagnosticError as err:
+        receipt.reason = err.code
+    except StateError as err:
+        receipt.reason = err.code if err.code in REASONS else "internal_error"
+    except Exception:
+        receipt.reason = "internal_error"
+    print("WINDOWS_OPENING_DIAGNOSTIC=" + receipt.encode() + " ORIGINAL_PAIR=NOT_RUN")
+    # Nonzero means this diagnostic couldn't complete, not a parity failure.
+    return 0 if receipt.reason == "receipt" else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -305,47 +305,60 @@ def unpack(archive, destination, digest, references=False):
                 raise SourceFailure(SourceStage.ARCHIVE_LIMIT)
             if hashlib.file_digest(fp, "sha256").hexdigest() != digest:
                 raise SourceFailure(SourceStage.PIN_MISMATCH)
-            phase = SourceStage.ARCHIVE_FORMAT
-            with zipfile.ZipFile(fp) as z:
-                rows = [(member(i), i) for i in z.infolist()]
-                if (len(rows) > (16 if references else 2000) or
-                        sum(i.file_size for _, i in rows) > (MAX_REFS if references else MAX_TOTAL)):
-                    raise SourceFailure(SourceStage.ARCHIVE_LIMIT)
-                if len({str(p).casefold() for p, _ in rows}) != len(rows):
-                    raise SourceFailure(SourceStage.ENTRY_DUPLICATE)
-                candidates = [p.parent for p, i in rows if not i.is_dir() and
-                              p.name == ("title.png" if references else "SR.exe")]
-                if not candidates:
-                    raise SourceFailure(SourceStage.ROOT_MISSING)
-                if len(candidates) > 1:
-                    raise SourceFailure(SourceStage.ROOT_AMBIGUOUS)
-                wrapper_limit = 2 if not references and digest == TWO_WRAPPER_ORIGINAL_SHA256 else 1
-                if len(candidates[0].parts) > wrapper_limit:
-                    raise SourceFailure(SourceStage.WRAPPER_DEPTH)
-                base = candidates[0]
-                wanted = {}
-                for p, i in rows:
-                    if i.is_dir():
-                        continue
-                    if not p.is_relative_to(base):
-                        if references:
-                            raise SourceFailure(SourceStage.REFERENCE_LAYOUT)
-                        continue
-                    p = p.relative_to(base)
-                    if references and (len(p.parts) != 1 or p.name not in REFS):
+            unpack_stream(fp, destination, digest, references)
+    except SourceFailure:
+        raise
+    except (OSError, ValueError, RuntimeError, EOFError, zipfile.BadZipFile,
+            zipfile.LargeZipFile, struct.error, zlib.error) as err:
+        raise SourceFailure(phase) from err
+
+
+def unpack_stream(fp, destination, digest, references=False, *, validate_parts=None):
+    """Extract a pin-verified ZIP from the very same open file handle."""
+    phase = SourceStage.ARCHIVE_FORMAT
+    try:
+        with zipfile.ZipFile(fp) as z:
+            rows = [(member(i), i) for i in z.infolist()]
+            if (len(rows) > (16 if references else 2000) or
+                    sum(i.file_size for _, i in rows) > (MAX_REFS if references else MAX_TOTAL)):
+                raise SourceFailure(SourceStage.ARCHIVE_LIMIT)
+            if len({str(p).casefold() for p, _ in rows}) != len(rows):
+                raise SourceFailure(SourceStage.ENTRY_DUPLICATE)
+            candidates = [p.parent for p, i in rows if not i.is_dir() and
+                          p.name == ("title.png" if references else "SR.exe")]
+            if not candidates:
+                raise SourceFailure(SourceStage.ROOT_MISSING)
+            if len(candidates) > 1:
+                raise SourceFailure(SourceStage.ROOT_AMBIGUOUS)
+            wrapper_limit = 2 if not references and digest == TWO_WRAPPER_ORIGINAL_SHA256 else 1
+            if len(candidates[0].parts) > wrapper_limit:
+                raise SourceFailure(SourceStage.WRAPPER_DEPTH)
+            base = candidates[0]
+            wanted = {}
+            for p, i in rows:
+                if i.is_dir():
+                    continue
+                if not p.is_relative_to(base):
+                    if references:
                         raise SourceFailure(SourceStage.REFERENCE_LAYOUT)
-                    if not references and p.suffix.casefold() in {".exe", ".msi", ".bat", ".cmd", ".ps1", ".com", ".lnk"} and p != PurePosixPath("SR.exe"):
-                        continue  # never unpack installers or secondary executables
-                    wanted[p] = i
-                if references and set(map(str, wanted)) != REFS:
+                    continue
+                p = p.relative_to(base)
+                if validate_parts is not None and not validate_parts(p.parts):
+                    raise SourceFailure(SourceStage.ENTRY_UNSAFE)
+                if references and (len(p.parts) != 1 or p.name not in REFS):
                     raise SourceFailure(SourceStage.REFERENCE_LAYOUT)
-                phase = SourceStage.EXTRACT_FAILED
-                destination.mkdir(mode=0o700, exist_ok=False)
-                for p, i in wanted.items():
-                    out = destination.joinpath(*p.parts)
-                    out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                    with z.open(i) as src, out.open("xb") as dst:
-                        shutil.copyfileobj(src, dst, 1024*1024)
+                if not references and p.suffix.casefold() in {".exe", ".msi", ".bat", ".cmd", ".ps1", ".com", ".lnk"} and p != PurePosixPath("SR.exe"):
+                    continue  # never unpack installers or secondary executables
+                wanted[p] = i
+            if references and set(map(str, wanted)) != REFS:
+                raise SourceFailure(SourceStage.REFERENCE_LAYOUT)
+            phase = SourceStage.EXTRACT_FAILED
+            destination.mkdir(mode=0o700, exist_ok=False)
+            for p, i in wanted.items():
+                out = destination.joinpath(*p.parts)
+                out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with z.open(i) as src, out.open("xb") as dst:
+                    shutil.copyfileobj(src, dst, 1024*1024)
     except SourceFailure:
         raise
     except (OSError, ValueError, RuntimeError, EOFError, zipfile.BadZipFile,

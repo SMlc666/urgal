@@ -1,0 +1,134 @@
+name: Windows original opening diagnostic
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: approved-first-opening
+  cancel-in-progress: false
+jobs:
+  bridge:
+    if: github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    environment: first-opening-approved
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      cache_key: ${{ steps.cross_key.outputs.key }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: existing_key
+        name: Select the exact original ZIP cache key
+        env:
+          SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
+        run: /usr/bin/python3 -B tools/sr_runtime_observer/opening_zip_cache.py
+      - id: cross_key
+        name: Bind the cross-OS cache to the same original ZIP pin
+        env:
+          EXISTING_KEY: ${{ steps.existing_key.outputs.key }}
+        shell: bash
+        run: |
+          set +x
+          if ! [[ "$EXISTING_KEY" =~ ^urgal-opening-original-gpg-mdc-v1-sha256-[0-9a-f]{64}$ ]]; then
+            echo "WINDOWS_ORIGINAL_CACHE=NO_PIN ORIGINAL_PAIR=NOT_RUN"
+            exit 2
+          fi
+          printf 'key=%s\n' "${EXISTING_KEY}-cross-os-v1" >> "$GITHUB_OUTPUT"
+      - id: cross_cache
+        name: Check for an existing cross-OS ciphertext cache
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: .urgal-opening-cross-os/opening-original.zip.gpg
+          key: ${{ steps.cross_key.outputs.key }}
+          enableCrossOsArchive: true
+          lookup-only: true
+      - id: linux_cache
+        name: Restore the exact verified Linux ciphertext
+        if: steps.cross_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: 2
+        with:
+          path: ${{ runner.temp }}/opening-original.zip.gpg
+          key: ${{ steps.existing_key.outputs.key }}
+      - name: Stage only the ciphertext at the shared relative path
+        if: steps.cross_cache.outputs.cache-hit != 'true'
+        env:
+          LINUX_CACHE_HIT: ${{ steps.linux_cache.outputs.cache-hit }}
+        shell: bash
+        run: |
+          set +x
+          umask 077
+          if [[ "$LINUX_CACHE_HIT" != true ]]; then
+            echo "WINDOWS_ORIGINAL_CACHE=NO_SOURCE_HIT ORIGINAL_PAIR=NOT_RUN"
+            exit 2
+          fi
+          /usr/bin/python3 -B - <<'PY'
+          import os, shutil, sys
+          from pathlib import Path
+          sys.path.insert(0, "tools/sr_runtime_observer")
+          from hosted_opening import MAX_ZIP
+          from opening_zip_cache import CACHE_NAME, CIPHERTEXT_OVERHEAD, held_file
+          try:
+              root = Path(".urgal-opening-cross-os")
+              with held_file(Path(os.environ["RUNNER_TEMP"]) / CACHE_NAME,
+                             MAX_ZIP + CIPHERTEXT_OVERHEAD, restored=True) as (src, before):
+                  root.mkdir(mode=0o700)
+                  with (root / CACHE_NAME).open("xb") as dst:
+                      shutil.copyfileobj(src, dst, 1024*1024)
+                      assert dst.tell() == before.st_size
+                  after = os.fstat(src.fileno())
+                  assert (after.st_size, after.st_ctime_ns, after.st_mtime_ns) == (
+                      before.st_size, before.st_ctime_ns, before.st_mtime_ns)
+          except (OSError, ValueError, AssertionError):
+              print("WINDOWS_ORIGINAL_CACHE=BRIDGE_REJECTED ORIGINAL_PAIR=NOT_RUN")
+              raise SystemExit(2)
+          PY
+      - name: Save ciphertext for Windows using the same relative path
+        if: steps.cross_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: .urgal-opening-cross-os/opening-original.zip.gpg
+          key: ${{ steps.cross_key.outputs.key }}
+          enableCrossOsArchive: true
+  windows:
+    needs: bridge
+    runs-on: windows-2025
+    environment: first-opening-approved
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: restore_cross
+        name: Restore only the exact cross-OS ciphertext
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: 2
+        with:
+          path: .urgal-opening-cross-os/opening-original.zip.gpg
+          key: ${{ needs.bridge.outputs.cache_key }}
+          enableCrossOsArchive: true
+      - name: Require the exact cross-OS cache hit
+        env:
+          CROSS_CACHE_HIT: ${{ steps.restore_cross.outputs.cache-hit }}
+        shell: pwsh
+        run: |
+          if ($env:CROSS_CACHE_HIT -cne 'true') {
+            Write-Output 'WINDOWS_ORIGINAL_CACHE=CROSS_MISS ORIGINAL_PAIR=NOT_RUN'
+            exit 2
+          }
+      - name: Install the exact native Windows imaging wheel
+        shell: pwsh
+        run: |
+          py -3.12 -c 'import struct; assert struct.calcsize("P") == 8'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          py -3.12 -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r tools/sr_runtime_observer/windows_opening_requirements.txt
+      - name: Open the authenticated original on the native Windows desktop
+        env:
+          SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
+        shell: pwsh
+        run: py -3.12 -B tools/sr_runtime_observer/windows_original_cache.py
