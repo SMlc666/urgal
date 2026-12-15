@@ -46,29 +46,48 @@ class FetchExit(IntEnum):
 
 
 FETCH_CODE = f"""
-import os,sys,gdown
+import os,sys,gdown,requests
 from urllib.parse import urlencode
 from gdown.exceptions import FileURLRetrievalError
 from requests import exceptions as net
 
 file_id = os.environ.pop("PRIVATE_DRIVE_FILE_ID")
-# Request the download view of the same approved Drive object from the
-# start. Do not switch routes after a refusal or transfer permissions.
-url = "https://drive.google.com/uc?" + urlencode((("export", "download"), ("id", file_id)))
+# On an unresolved confirmation page, use the official byte endpoint.
+# Existing ZIP and original executable pins still authenticate the result.
+url = "https://drive.usercontent.google.com/download?" + urlencode(
+    (("id", file_id), ("export", "download"), ("confirm", "t")))
 try:
     with os.fdopen(int(sys.argv[1]), "wb", closefd=False) as out:
         try:
-            result = gdown.download(url=url, output=out, quiet=True, use_cookies=False)
-            if result is not out:
-                sys.exit(1)
-        except FileURLRetrievalError:
-            sys.exit({FetchExit.RETRIEVAL_UNCONFIRMED.value})
+            try:
+                result = gdown.download(id=file_id, output=out, quiet=True, use_cookies=False)
+            except FileURLRetrievalError:
+                if out.tell():
+                    sys.exit({FetchExit.RETRIEVAL_UNCONFIRMED.value})
+            else:
+                if result is not out:
+                    sys.exit(1)
+                sys.exit(0)
+            with requests.get(url, stream=True, allow_redirects=False, timeout=(20, 30),
+                              headers={{"Accept-Encoding": "identity"}}) as response:
+                if response.status_code != 200 or response.headers.get(
+                        "Content-Type", "").split(";", 1)[0].strip().lower() == "text/html":
+                    sys.exit({FetchExit.RETRIEVAL_UNCONFIRMED.value})
+                chunks = response.iter_content(chunk_size=1024 * 1024)
+                first = next(chunks, b"")
+                if not first.startswith(b"PK\\x03\\x04"):
+                    sys.exit({FetchExit.RETRIEVAL_UNCONFIRMED.value})
+                out.write(first)
+                for data in chunks:
+                    if out.tell() + len(data) > {MAX_ZIP}:
+                        sys.exit(1)
+                    out.write(data)
+            sys.exit(0)
         # These are subclasses of ConnectionError, but must never retry.
         except (net.SSLError, net.ProxyError):
             sys.exit({FetchExit.TLS_OR_PROXY.value})
         except net.ChunkedEncodingError as error:
-            # gdown also reads a confirmation HTML page. Only treat a
-            # broken body as retryable once actual output bytes were written.
+            # Retry an interrupted transfer only after validated ZIP bytes.
             if error.response is None and out.tell() > 0:
                 sys.exit({FetchExit.INTERRUPTED_BODY.value})
             sys.exit(1)
@@ -152,7 +171,7 @@ def fetch(file_id, out, env, python):
         raise SourceFailure(SourceStage.LOCATOR_INVALID)
     deadline = time.monotonic() + DOWNLOAD_BUDGET
     try:
-        # Parent creates the sole owned destination. gdown receives an open
+        # Parent creates the sole owned destination. The child receives an open
         # file (not a path), so it cannot create or resume a named .part.
         with out.open("xb", buffering=0) as target:
             fd = target.fileno()

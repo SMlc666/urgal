@@ -62,11 +62,22 @@ class DownloadTypeTest(unittest.TestCase):
             (RuntimeError("unknown"), b"", None),
             (None, b"complete bytes", 0),
         )
-        for err, payload, expected in cases:
+        blocked = h.FetchExit.RETRIEVAL_UNCONFIRMED
+        unresolved = FileURLRetrievalError("private URL")
+        cases += (
+            (unresolved, b"bytes already written", blocked),
+            (unresolved, b"", blocked, 302, "", ()),
+            (unresolved, b"", blocked, 403, "", ()),
+            (unresolved, b"", blocked, 429, "", ()),
+            (unresolved, b"", blocked, 206, "", (b"PK\x03\x04",)),
+            (unresolved, b"", blocked, 200, "text/html; charset=UTF-8", ()),
+            (unresolved, b"", blocked, 200, "", (b"not ZIP",)),
+            (unresolved, b"", 0, 200, "application/octet-stream", (b"PK\x03\x04", b"fixture")),
+        )
+        for err, payload, expected, *fallback in cases:
             with self.subTest(kind=type(err).__name__, expected=expected), tempfile.TemporaryFile() as file:
-                def download(*, url, output, quiet, use_cookies):
-                    self.assertEqual(url,
-                        "https://drive.google.com/uc?export=download&id=synthetic-test-locator")
+                def download(*, id, output, quiet, use_cookies):
+                    self.assertEqual(id, "synthetic-test-locator")
                     self.assertTrue(quiet)
                     self.assertFalse(use_cookies)
                     output.write(payload)
@@ -74,14 +85,25 @@ class DownloadTypeTest(unittest.TestCase):
                         raise err
                     return output
 
+                expected_fallback = isinstance(err, FileURLRetrievalError) and not payload
+                status, mime, chunks = fallback or (403, "", ())
+                class Response:
+                    status_code = status
+                    headers = {"Content-Type": mime}
+                    def __enter__(self):
+                        return self
+                    def __exit__(self, *args):
+                        pass
+                    def iter_content(self, chunk_size):
+                        return iter(chunks)
+
+                byte_endpoint = Mock(return_value=Response())
                 modules = {"gdown": types.SimpleNamespace(download=download),
                            "gdown.exceptions": types.SimpleNamespace(FileURLRetrievalError=FileURLRetrievalError),
-                           "requests": types.SimpleNamespace(exceptions=net)}
+                           "requests": types.SimpleNamespace(exceptions=net, get=byte_endpoint)}
                 with patch.dict(sys.modules, modules), patch.object(sys, "argv", ["fixture", str(file.fileno())]), \
                         patch.dict(os.environ, {"PRIVATE_DRIVE_FILE_ID": "synthetic-test-locator"}):
-                    if expected == 0:
-                        exec(h.FETCH_CODE, {})
-                    elif expected is None:
+                    if expected is None:
                         with self.assertRaises(RuntimeError):
                             exec(h.FETCH_CODE, {})
                     else:
@@ -89,6 +111,15 @@ class DownloadTypeTest(unittest.TestCase):
                             exec(h.FETCH_CODE, {})
                         self.assertEqual(outcome.exception.code, expected)
                     self.assertNotIn("PRIVATE_DRIVE_FILE_ID", os.environ)
+                if expected_fallback:
+                    byte_endpoint.assert_called_once_with(
+                        "https://drive.usercontent.google.com/download?id=synthetic-test-locator&export=download&confirm=t",
+                        stream=True, allow_redirects=False, timeout=(20, 30), headers={"Accept-Encoding": "identity"})
+                else:
+                    byte_endpoint.assert_not_called()
+                if fallback and expected == 0:
+                    file.seek(0)
+                    self.assertEqual(file.read(), b"".join(chunks))
 
     def test_fetch_budget_is_shared_and_existing_paths_are_never_touched(self):
         with tempfile.TemporaryDirectory() as dirname:
