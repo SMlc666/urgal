@@ -157,12 +157,12 @@ func _shortcuts(p: KogadoHyMainPlayer, vm: SR01ScriptVM) -> void:
 		p.avg_selected_choice = 1
 		var allow_modes: bool = context not in ["hidden", "choice"]
 		_key(KEY_ESCAPE)
-		p._process(0.5)
+		Isolation.deliver_menu_phases(p)
 		var actions := p.system_ui_renderer.menu_win.get_focus_ids()
 		_check(actions.has("auto") == allow_modes and actions.has("skip") == allow_modes
 			and actions.has("backlog") == (vm.waiting_click or vm.waiting_choice), context + ": MenuWin eligibility")
 		_key(KEY_ESCAPE)
-		p._process(0.5)
+		Isolation.deliver_menu_phases(p)
 		_key(KEY_A)
 		_check(p.avg_auto_mode == allow_modes and not p.avg_skip_mode, context + ": A eligibility")
 		_key(KEY_CTRL)
@@ -195,7 +195,7 @@ func _shortcuts(p: KogadoHyMainPlayer, vm: SR01ScriptVM) -> void:
 	_check(p._actions.avg_command("skip"), "manual Skip latch enables at an ordinary click wait")
 	_key(KEY_CTRL)
 	_key(KEY_ESCAPE)
-	p._process(0.5)
+	Isolation.deliver_menu_phases(p)
 	_key(KEY_CTRL, false)
 	_check(not p._forms.ctrl_skip_held(), "release inside MenuWin clears only the momentary hold")
 	for down in [true, false]:
@@ -205,7 +205,7 @@ func _shortcuts(p: KogadoHyMainPlayer, vm: SR01ScriptVM) -> void:
 		event.pressed = down
 		root.push_input(event, true)
 	_check(p.avg_skip_mode and not p.avg_auto_mode, "menu waits for closing slide")
-	p._process(0.5)
+	Isolation.deliver_menu_phases(p)
 	_check(p.avg_auto_mode and not p.avg_skip_mode, "MenuWin Auto replaces the manual Skip latch")
 	p.avg_skip_mode = true
 	_check(p.avg_skip_mode and not p.avg_auto_mode, "direct mode writes retain exclusivity")

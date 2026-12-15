@@ -439,8 +439,18 @@ func tick_menu_win(delta: float) -> void:
 	var frame_seconds := HySystemUiRenderer.MenuWin.FRAME_SECONDS
 	_avg_menu_tick_accum += delta
 	var redraw := false
+	# Native AVG calls 433CD8 once per nonzero update (435AAA).
+	# Opening/closing spend one slide phase, not the delivered tick count.
+	# Drop coalesced whole steps, retain only the sub-tick remainder. The
+	# separate READY hover clock and the map overlay retain their own policy.
+	var one_slide_delivery: bool = player.app_state == player.AppState.AVG and menu.phase in [
+		HySystemUiRenderer.MenuWin.Phase.OPENING, HySystemUiRenderer.MenuWin.Phase.CLOSING]
 	while _avg_menu_tick_accum + 0.000001 >= frame_seconds:
-		_avg_menu_tick_accum -= frame_seconds
+		if one_slide_delivery:
+			var steps := floori((_avg_menu_tick_accum + 0.000001) / frame_seconds)
+			_avg_menu_tick_accum = maxf(0.0, _avg_menu_tick_accum - steps * frame_seconds)
+		else:
+			_avg_menu_tick_accum -= frame_seconds
 		redraw = menu.advance_tick() or redraw
 		if menu.phase == HySystemUiRenderer.MenuWin.Phase.CLOSED:
 			player.avg_menu_open = false
@@ -450,6 +460,8 @@ func tick_menu_win(delta: float) -> void:
 			else:
 				_execute_menu_win_action(action)
 			return
+		if one_slide_delivery:
+			break
 	if redraw:
 		player._render_current_state()
 
