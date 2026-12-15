@@ -183,3 +183,47 @@ After downloading the Actions artifact, unpack its outer ZIP, then run
 Enter the password when prompted and unpack the resulting tar locally.
 The archive is diagnostic evidence, not a PASS or a measurement of any
 unsampled phase.
+
+### Encrypted original ZIP cache
+
+The owner/main manual job, in the existing `first-opening-approved`
+environment, can reuse the pinned original ZIP from GitHub Actions cache.
+The sole cached file is `opening-original.zip.gpg`; the exact key is the
+cache format version plus `original_zip_sha256`. It is independent of the
+Drive mirror and of the opening mode. No cache step runs without a
+valid `SR_OPENING_EVIDENCE_PASSPHRASE`. That is the same existing secret
+used to seal opening screenshot evidence, but is not provided to either
+cache action. Rehearsal and the ordinary PR workflows do not restore it.
+
+A restore must report an exact hit. The observer rejects linked, empty,
+oversize and nonprivate cache files. GPG is bounded by ciphertext size,
+output size, status bytes and elapsed time. Only a single authenticated
+AES256/MDC message with a ZIP matching the exact reviewed SHA-256 is used;
+checksum and existing ZIP entry rules are still checked before extracting.
+An accepted hit makes no original Drive download. A miss or rejected
+ciphertext uses the selected Drive source normally; source authorization
+and locator checks are still required. Bad entries are not removed or
+overwritten.
+
+On a clean miss, the observer checks the reviewed ZIP hash again after
+the worker finishes and writes a single AES256/MDC ciphertext
+using a private GPG home and a passphrase pipe. Only the resulting
+`cache_sealed=true` receipt allows public Actions to save that filename,
+including after an intentional `NOT_RUN` and excluding cancelled jobs.
+Plaintext ZIPs, extracted data, screenshot archives, OAuth tokens and raw
+logs are never included. An unavailable cache or GPG failure is not a
+comparison result. A working entry needs a successful Drive fetch at
+least once; GitHub can evict it. If the approved passphrase is rotated,
+an authorized cache schema bump is needed to seed an already occupied key
+without deleting the old entry.
+
+The third approved mirror is independently selectable as `third`. Its
+locator is kept in the protected environment, and the workflow requires
+its locator SHA-256 before attempting any data fetch. All three sources
+use the **same** pinned original ZIP digest. There is no automatic
+switch to another locator. If the anonymous gdown path cannot resolve the
+URL before receiving data, query the same file through the official
+HTTPS byte endpoint once. Its response, not a gdown message or a
+successful short range alone, determines full-transfer status. A
+confirmed quota HTML page, HTTP 429, denial, redirect or incorrect ZIP
+still fails closed.

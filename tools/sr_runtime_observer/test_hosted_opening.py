@@ -77,7 +77,12 @@ class DownloadTypeTest(unittest.TestCase):
             (unresolved, b"", h.FetchExit.DIRECT_RANGE_INVALID, 206, "", (b"PK\x03\x04",), "bytes 0-4/5"),
             (unresolved, b"", h.FetchExit.DIRECT_RANGE_INVALID, 206, "", (b"PK\x03\x04", b"ab"), "bytes 0-4/5"),
             (unresolved, b"", 0, 206, "", (b"PK\x03\x04", b"fixture"), "bytes 0-10/11"),
-            (FileURLRetrievalError("Too many users have viewed or downloaded this file"), b"", h.FetchExit.GD_QUOTA),
+            (FileURLRetrievalError("Too many users have viewed or downloaded this file"), b"", 0,
+             206, "application/octet-stream", (b"PK\x03\x04", b"fixture"), "bytes 0-10/11"),
+            (FileURLRetrievalError("Too many users have viewed or downloaded this file"), b"", h.FetchExit.DIRECT_QUOTA,
+             200, "text/html", (b"Download quota exceeded",)),
+            (FileURLRetrievalError("Too many users have viewed or downloaded this file"), b"", h.FetchExit.DIRECT_THROTTLED,
+             429, "", ()),
             (unresolved, b"", h.FetchExit.DIRECT_QUOTA, 200, "text/html", (b"Too many users have viewed or downloaded",)),
             (unresolved, b"", h.FetchExit.DIRECT_CONFIRMATION, 200, "text/html", (b'<form id="download-form">',)),
             (unresolved, b"", h.FetchExit.DIRECT_HTML, 200, "text/html; charset=UTF-8", ()),
@@ -95,8 +100,7 @@ class DownloadTypeTest(unittest.TestCase):
                         raise err
                     return output
 
-                expected_fallback = (isinstance(err, FileURLRetrievalError) and not payload
-                                     and expected != h.FetchExit.GD_QUOTA)
+                expected_fallback = isinstance(err, FileURLRetrievalError) and not payload
                 status, mime, chunks, *range_header = fallback or (403, "", ())
                 class Response:
                     status_code = status
