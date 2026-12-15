@@ -68,18 +68,26 @@ bug. A failed title/geometry gate does not measure first-wait presentation
 at all. For example, the first pristine Windows run started the pinned
 original after a cross-OS cache hit but stopped at `receiver_geometry_mismatch`
 with no frames or input. That coarse status did not establish a particular
-window size or measure the renderer. Even a healthy-only receipt is finite, not proof of the absence of
+window size or measure the renderer. The authored-windowed
+[second run](https://github.com/SMlc666/urgal/actions/runs/49569870902)
+authentically measured 320×240 before rejecting it, with no input or frames.
+That run lacked a class witness, so the measurement alone does not establish
+the role. Even a healthy-only receipt is finite, not proof of the absence of
 native blackouts. The driver's generated controls test missing/stale/wrong
 state and captures, wrong ownership, slow samples, and single guarded
 input. They do not replace a real runner execution.
 
-Win32 references: [GetGUIThreadInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getguithreadinfo),
+Win32 references: [EnumWindows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumwindows),
+[GetClassNameW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getclassnamew),
+[GetGUIThreadInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getguithreadinfo),
 [GetThreadDesktop](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getthreaddesktop),
 [CreateDIBSection](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createdibsection).
 
 The optional asset-free `windows_opening_desktop_smoke.py` exercises this
 adapter on native Windows. It starts its own cross-process borderless color
 fixture with an allowlisted environment, verifies both physical patterns and
-the missing-input control, and targets only that exact owned fixture. Set a
+the missing-input control, and targets only that exact owned fixture. A
+second, read-only census smoke checks a synthetic 320×240 splash first
+without, then with a hidden synthetic game-class window in its own child. Set a
 one-minute workflow deadline; a noninteractive host fails closed. The
 fixture's success does not establish DirectDraw or original behavior.

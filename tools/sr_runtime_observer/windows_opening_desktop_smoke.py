@@ -8,7 +8,7 @@ import time
 
 from PIL import Image
 
-from windows_opening_diagnostic import DiagnosticError, SIZE, START, _Desktop, _bind_receiver
+from windows_opening_diagnostic import DiagnosticError, SIZE, SPLASH_SIZE, START, _Desktop, _GeometryError, _bind_receiver
 from windows_opening_diagnostic import _D, _H, _I, _P, _Point, _Rect, _U, _ref, _size
 
 
@@ -26,7 +26,7 @@ def _image(stage):
     return result.tobytes()
 
 
-def _fixture():
+def _fixture(*, splash=False, hidden_game=False):
     """Native borderless synthetic window; no originals, credentials or files."""
     if os.name != "nt" or _size(_H) != 8:
         return 2
@@ -76,7 +76,7 @@ def _fixture():
     cursor = fn(u, "LoadCursorW", _H, _H, _H)(None, _H(32512))
     if not dpi(_H(-4)) or not module or not cursor:
         return 2
-    w, h = SIZE
+    w, h = SPLASH_SIZE if splash else SIZE
     width, height = metrics(0), metrics(1)
     if width < w or height < h:
         return 2
@@ -119,11 +119,20 @@ def _fixture():
             return 0
         return default(hwnd, msg, wp, lp)
 
-    name = "UrgalSyntheticOpeningSmoke"
-    wc = WindowClass(proc=proc, instance=module, cursor=cursor, class_name=name)
-    if not register(_ref(wc)):
+    def register_class(name):
+        wc = WindowClass(proc=proc, instance=module, cursor=cursor, class_name=name)
+        return register(_ref(wc))
+
+    if hidden_game:
+        game = "TGameForm"
+        if not register_class(game) or not create(
+                0, game, "Synthetic hidden game", 0x80000000, (width-SIZE[0])//2,
+                (height-SIZE[1])//2, *SIZE, None, None, module, None):
+            return 2
+    name = "TSplashForm" if splash else "UrgalSyntheticOpeningSmoke"
+    if not register_class(name):
         return 2
-    hwnd = create(0, name, name, 0x80000000, (width-w)//2, (height-h)//2,
+    hwnd = create(0, name, "Synthetic opening fixture", 0x80000000, (width-w)//2, (height-h)//2,
                   w, h, None, None, module, None)
     if not hwnd or not timer(hwnd, 1, 15000, None):
         return 2
@@ -172,13 +181,56 @@ def _smoke():
                 child.wait(timeout=2)  # only the directly owned synthetic fixture
 
 
+def _smoke_startup_role():
+    desktop = _Desktop()
+    environment = {k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ}
+    if "SystemRoot" not in environment:
+        raise DiagnosticError("not_interactive")
+    with desktop.scope():
+        for arg, expected in (
+            ("--fixture-splash", "splash_foreground_game_not_observed"),
+            ("--fixture-hidden-game", "splash_foreground_game_hidden_nonforeground"),
+        ):
+            with subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()), arg],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, env=environment) as child:
+                try:
+                    deadline, previous = time.monotonic() + 4, None
+                    while time.monotonic() < deadline and child.poll() is None:
+                        current = None
+                        try:
+                            desktop.current(child.pid)
+                        except _GeometryError as err:
+                            if err.observation.client_size == SPLASH_SIZE:
+                                current = desktop.startup_role(child.pid, err.observation)
+                        except DiagnosticError:
+                            pass
+                        if current is not None and current == previous and current.role == expected:
+                            break
+                        previous = current
+                        time.sleep(.10)
+                    else:
+                        raise DiagnosticError("receiver_unverified")
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                    child.wait(timeout=2)
+
+
 def main():
     if sys.argv[1:] == ["--fixture"]:
         return _fixture()
+    if sys.argv[1:] == ["--fixture-splash"]:
+        return _fixture(splash=True)
+    if sys.argv[1:] == ["--fixture-hidden-game"]:
+        return _fixture(splash=True, hidden_game=True)
     if sys.argv[1:]:
         return 2
     try:
         _smoke()
+        print("WINDOWS_STARTUP_ROLE_SMOKE=pending scope=synthetic_fixture ORIGINAL_PAIR=NOT_RUN")
+        _smoke_startup_role()
+        print("WINDOWS_STARTUP_ROLE_SMOKE=splash_and_hidden_game_verified scope=synthetic_fixture ORIGINAL_PAIR=NOT_RUN")
         reason = "screen_and_input_verified"
     except DiagnosticError as err:
         reason = err.code

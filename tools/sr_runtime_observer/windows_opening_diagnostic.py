@@ -21,6 +21,11 @@ START_NEUTRAL = (320, 64)  # Outside all three pinned title classifier regions.
 # Take the same maximum as the Wine present probe, but use a local host
 # performance-counter span, not a mapping to an emulated or original tick.
 ATTEMPTS = 48
+STARTUP_SECONDS = 8
+VERIFIED_SPLASH_EXTRA_SECONDS = 8
+STARTUP_POLL_SECONDS = .10
+MAX_ENUM_WINDOWS = 256
+SPLASH_SIZE = (320, 240)
 BRACKET_NS = 50_000_000
 ADJACENT_NS = 200_000_000
 BLACK = bytes(SIZE[0] * SIZE[1] * 3)
@@ -48,9 +53,18 @@ class _GeometryObservation:
     client_size: tuple | None
 
 
+@dataclass(frozen=True, repr=False)
+class _StartupRole:
+    role: str
+    # Exact private owner/foreground/geometry/role identities for agreement only.
+    agreement: tuple
+
+
 class _GeometryError(DiagnosticError):
-    def __init__(self, observation):
+    def __init__(self, observation, startup=None, startup_elapsed_ms=None):
         self.observation = observation
+        self.startup = startup
+        self.startup_elapsed_ms = startup_elapsed_ms
         super().__init__("receiver_geometry_mismatch")
 
 
@@ -74,12 +88,15 @@ class _Receipt:
     black_onset: int = 0
     colored_recovery: int = 0
 
-    def encode(self, geometry=None):
+    def encode(self, geometry=None, startup=None, startup_elapsed_ms=None):
         report = {**vars(self), "status": "NOT_RUN"}
         if geometry is not None:
             report["geometry_stage"] = geometry.stage
             if geometry.client_size is not None:
                 report["client_size"] = geometry.client_size
+        if startup is not None:
+            report["startup_role"] = startup.role
+            report["startup_elapsed_ms"] = startup_elapsed_ms
         return json.dumps(report, sort_keys=True, separators=(",", ":"))
 
 
@@ -274,7 +291,10 @@ class _Desktop:
         bind("kernel32", [
             ("GetCurrentThreadId", _D), ("ProcessIdToSessionId", _I, _D, _P(_D)),
         ])
+        self._enum_proc = ct.WINFUNCTYPE(_I, _H, ct.c_ssize_t)
         bind("user32", [
+            ("EnumWindows", _I, self._enum_proc, ct.c_ssize_t),
+            ("GetClassNameW", _I, _H, _H, _I),
             ("GetProcessWindowStation", _H), ("GetThreadDesktop", _H, _D),
             ("OpenInputDesktop", _H, _D, _I, _D), ("CloseDesktop", _I, _H),
             ("GetUserObjectInformationW", _I, _H, _I, _H, _D, _P(_D)),
@@ -433,6 +453,111 @@ class _Desktop:
             raise DiagnosticError("receiver_unverified")
         return _Window(hwnd, tid, pid, crop)
 
+    def _startup_class(self, hwnd):
+        name = ct.create_unicode_buffer(96)
+        count = self.GetClassNameW(hwnd, name, len(name))
+        if not 0 < count < len(name) - 1 or count != len(name.value):
+            return None
+        # These exact class strings occur in the pinned executable's distinct
+        # GameForm and SplashForm DFM headers. Never accept a dimension alone.
+        if name.value == "TGameForm":
+            return "game"
+        if name.value == "TSplashForm":
+            return "splash"
+        return "other"
+
+    def _startup_owned_root(self, hwnd, pid, tid):
+        owner = _D()
+        return (self.GetWindowThreadProcessId(hwnd, _ref(owner)) == tid
+                and owner.value == pid and self.GetAncestor(hwnd, 2) == hwnd)
+
+    def startup_role(self, pid, geometry):
+        """Read only a bounded owned-root census for an already rejected foreground crop."""
+        hwnd, tid, measured_pid = geometry.agreement[:3]
+        if measured_pid != pid:
+            return None
+
+        def foreground():
+            return (self.GetForegroundWindow() == hwnd
+                    and self._startup_owned_root(hwnd, pid, tid)
+                    and self.IsWindowVisible(hwnd) and not self.IsIconic(hwnd)
+                    and self.GetForegroundWindow() == hwnd)
+
+        if not foreground() or (bucket := self._startup_class(hwnd)) is None:
+            return None
+        agree = (geometry, bucket)
+        if bucket == "game":
+            return _StartupRole("game_form_foreground", agree) if foreground() else None
+        if bucket != "splash":
+            return _StartupRole("other_class_foreground", agree) if foreground() else None
+        if geometry.client_size != SPLASH_SIZE:
+            return _StartupRole("splash_class_extent_unverified", agree) if foreground() else None
+
+        enumerated = set()
+        games = []
+        unreadable = False
+        splash_seen = False
+
+        @self._enum_proc
+        def visit(candidate, _ignored):
+            nonlocal unreadable, splash_seen
+            try:
+                if candidate in enumerated or len(enumerated) >= MAX_ENUM_WINDOWS:
+                    return False
+                enumerated.add(candidate)
+                owner = _D()
+                owner_tid = self.GetWindowThreadProcessId(candidate, _ref(owner))
+                if not owner_tid:
+                    unreadable = True
+                    return False
+                if owner.value != pid:
+                    return True
+                root = self.GetAncestor(candidate, 2)
+                if not root:
+                    return False
+                if root != candidate:
+                    return True
+                candidate_class = self._startup_class(candidate)
+                if candidate_class is None or not self._startup_owned_root(candidate, pid, owner_tid):
+                    unreadable = True
+                    return False
+                if candidate == hwnd:
+                    if candidate_class != "splash" or owner_tid != tid:
+                        return False
+                    splash_seen = True
+                if candidate_class == "game":
+                    visibility = "hidden"
+                    if self.IsWindowVisible(candidate):
+                        if self.IsIconic(candidate):
+                            visibility = "iconic"
+                        else:
+                            cloaked = _D()
+                            if self.DwmGetWindowAttribute(candidate, 14, _ref(cloaked), _size(cloaked)):
+                                unreadable = True
+                                return False
+                            visibility = "cloaked" if cloaked.value else "visible"
+                    if not self._startup_owned_root(candidate, pid, owner_tid):
+                        unreadable = True
+                        return False
+                    games.append((candidate, owner_tid, visibility))
+                return True
+            except Exception:
+                # No exception may cross the Win32 callback ABI.
+                unreadable = True
+                return False
+
+        complete = self.EnumWindows(visit, 0) and not unreadable and splash_seen
+        if not foreground() or self._startup_class(hwnd) != "splash":
+            return None
+        if not complete:
+            return _StartupRole("splash_foreground_census_unverified", agree)
+        if len(games) > 1:
+            return _StartupRole("splash_foreground_game_ambiguous", agree + tuple(sorted(games)))
+        if games:
+            return _StartupRole("splash_foreground_game_" + games[0][2] + "_nonforeground",
+                                agree + tuple(games))
+        return _StartupRole("splash_foreground_game_not_observed", agree)
+
     def capture(self, rect):
         w, h = SIZE
         screen = self.GetDC(None)
@@ -528,13 +653,31 @@ class _Receiver:
             raise DiagnosticError("start_input_unverified")
 
 
-def _bind_receiver(api, pid, require_live, *, now=time.monotonic, sleep=time.sleep):
-    deadline = now() + 8
+def _bind_receiver(api, pid, require_live, *, now=time.monotonic, sleep=time.sleep, startup_probe=False):
+    began = now()
+    deadline = began + STARTUP_SECONDS
+    max_polls = round((STARTUP_SECONDS + VERIFIED_SPLASH_EXTRA_SECONDS) / STARTUP_POLL_SECONDS)
     previous, strongest = None, "receiver_unverified"
     previous_geometry = retained_geometry = None
-    for _ in range(80):
-        if now() >= deadline:
-            break
+    previous_startup = retained_startup = None
+    startup_ms = None
+    in_grace = False
+    grace_extra_sample = False
+    for _ in range(max_polls):
+        stamp = now()
+        if stamp >= deadline:
+            if (not in_grace and previous_startup is not None
+                    and previous_startup == retained_startup
+                    and previous_startup.role == "splash_foreground_game_not_observed"
+                    and startup_ms is not None
+                    and (stamp - began) * 1000 - startup_ms <= 250):
+                # Only a recently double-verified authored splash with a
+                # complete no-main census can extend observation. No input.
+                require_live()
+                in_grace = True
+                deadline = began + STARTUP_SECONDS + VERIFIED_SPLASH_EXTRA_SECONDS
+            else:
+                break
         try:
             require_live()
             candidate = api.current(pid)
@@ -543,21 +686,45 @@ def _bind_receiver(api, pid, require_live, *, now=time.monotonic, sleep=time.sle
             if err.code != "receiver_unverified":
                 strongest = err.code
             previous = None
+            startup = None
             if isinstance(err, _GeometryError):
                 require_live()
                 if previous_geometry == err.observation and retained_geometry is None:
                     retained_geometry = err.observation
                 previous_geometry = err.observation
+                if startup_probe:
+                    startup = api.startup_role(pid, err.observation)
+                    require_live()
+                if startup is not None and startup == previous_startup:
+                    retained_startup = startup
+                    # Time since receiver polling began, not process uptime.
+                    startup_ms = min(round((now() - began) * 1000),
+                                     (STARTUP_SECONDS + VERIFIED_SPLASH_EXTRA_SECONDS) * 1000)
             else:
                 previous_geometry = None
+            previous_startup = startup
+            # Only one extra sample to confirm a newly appeared game class
+            # while the verified splash retains the foreground. Unknown,
+            # changed, or unrelated rejected candidates terminate grace.
+            if in_grace and (startup is None
+                             or startup.role != "splash_foreground_game_not_observed"):
+                if (grace_extra_sample or startup is None
+                        or not startup.role.startswith("splash_foreground_game_")
+                        or not startup.role.endswith("_nonforeground")):
+                    break
+                grace_extra_sample = True
         else:
-            previous_geometry = None
+            previous_geometry = previous_startup = None
             if previous == candidate:
                 return _Receiver(api, candidate, require_live)
             previous = candidate
-        sleep(.10)
+        sleep(STARTUP_POLL_SECONDS)
     if strongest == "receiver_geometry_mismatch" and retained_geometry is not None:
-        raise _GeometryError(retained_geometry)
+        if retained_startup is not None:
+            # Publish the geometry associated with the retained role, never a
+            # previously rejected window's unrelated dimensions.
+            retained_geometry = retained_startup.agreement[0]
+        raise _GeometryError(retained_geometry, retained_startup, startup_ms)
     raise DiagnosticError(strongest)
 
 
@@ -566,24 +733,24 @@ def main(argv=None):
     parser.add_argument("game_dir", type=Path, help="authenticated original staging root")
     args = parser.parse_args(argv)
     receipt = _Receipt()
-    geometry = None
+    geometry = startup = startup_ms = None
     try:
         desktop = _Desktop()
         with desktop.scope():
             receipt.phase = "desktop_ready"
             with launch_owned_original(args.game_dir, role="original") as original:
                 receipt.phase = "original_launched"
-                receiver = _bind_receiver(desktop, original.pid, original.require_live)
+                receiver = _bind_receiver(desktop, original.pid, original.require_live, startup_probe=True)
                 _observe(receipt, receiver, original)
     except DiagnosticError as err:
         receipt.reason = err.code
         if receipt.phase == "original_launched" and isinstance(err, _GeometryError):
-            geometry = err.observation
+            geometry, startup, startup_ms = err.observation, err.startup, err.startup_elapsed_ms
     except StateError as err:
         receipt.reason = err.code if err.code in REASONS else "internal_error"
     except Exception:
         receipt.reason = "internal_error"
-    print("WINDOWS_OPENING_DIAGNOSTIC=" + receipt.encode(geometry) + " ORIGINAL_PAIR=NOT_RUN")
+    print("WINDOWS_OPENING_DIAGNOSTIC=" + receipt.encode(geometry, startup, startup_ms) + " ORIGINAL_PAIR=NOT_RUN")
     # Nonzero means this diagnostic couldn't complete, not a parity failure.
     return 0 if receipt.reason == "receipt" else 2
 
