@@ -994,6 +994,18 @@ func _advance_script_pause(delta: float, skipping: bool) -> bool:
 			else:
 				vm.pause_ticks -= 1
 			avg_dirty = true
+		SR01ScriptVM.Pause.MODE_SWITCH:
+			# 436470/432318: move one panel phase per delivery. The
+			# existing unprotected skip lease can settle that delivery.
+			if vm.pause_ticks == 0 or skipping:
+				vm.pause_ticks = 0
+				vm.pause_phase = SR01ScriptVM.Pause.MODE_SWITCH_RELEASED
+			else:
+				vm.pause_ticks -= 1
+			avg_dirty = true
+		SR01ScriptVM.Pause.MODE_SWITCH_RELEASED:
+			vm.pause_phase = SR01ScriptVM.Pause.NONE
+			return true
 		SR01ScriptVM.Pause.RELEASED:
 			vm.pause_phase = SR01ScriptVM.Pause.NONE
 			if vm.pending_novel_text != null:
@@ -1162,7 +1174,8 @@ func _process(delta: float) -> void:
 		return
 
 	var manual_mes := manual_mes_owns_input()
-	if not manual_mes and avg_mes_visible and engine.vm.message_visible and not engine.vm.novel_mode:
+	if not manual_mes and engine.vm.pause_phase != SR01ScriptVM.Pause.MODE_SWITCH \
+			and avg_mes_visible and engine.vm.message_visible and not engine.vm.novel_mode:
 		_advance_avg_button_animation(delta)
 	var skipping := _skip_unprotected() and not manual_mes
 	if not skipping:
@@ -1442,8 +1455,11 @@ func build_avg_render_state() -> Dictionary:
 	if vm != null and vm.pause_phase in [SR01ScriptVM.Pause.NOVEL_IN, SR01ScriptVM.Pause.NOVEL_OUT]:
 		panel_busy = true
 		panel_step = 5 - vm.pause_ticks if vm.message_visible else vm.pause_ticks
+	var switching := vm != null and vm.pause_phase == SR01ScriptVM.Pause.MODE_SWITCH
 	var state := {
 		"novel_step": panel_step, "novel_panel_busy": panel_busy,
+		"mode_switch_step": SR01ScriptVM.MODE_SWITCH_STEPS - vm.pause_ticks if switching else -1,
+		"mode_switch_input": switching or (vm != null and vm.pause_phase == SR01ScriptVM.Pause.MODE_SWITCH_RELEASED),
 		"bg_id": engine.vm.active_bg if engine.vm != null else -2,
 		"chars": engine.vm.active_chars if engine.vm != null else [-1, -1, -1],
 		"novel_mode": engine.vm.novel_mode if engine.vm != null else false,
@@ -1589,7 +1605,19 @@ func _on_vm_choice(_choices: PackedStringArray) -> void:
 
 
 func _on_vm_stage(cmd: String, args: Array) -> void:
-	if cmd == "PLACE_LABEL":
+	if cmd == "NOVEL_MODE" and engine.vm.pause_phase == SR01ScriptVM.Pause.MODE_SWITCH:
+		if not avg_mes_visible:
+			# The host-only H shortcut historically dispatches without
+			# a visible envelope. Script-hidden RELEASED stays separate.
+			engine.vm.pause_ticks = 0
+			engine.vm.pause_phase = SR01ScriptVM.Pause.NONE
+			avg_dirty = true
+			return
+		avg_visible_chars = 0.0
+		avg_hovered_btn = ""
+		surface_renderer.cancel_avg_press()
+		surface_renderer.retarget_mode_calendar(build_avg_render_state())
+	elif cmd == "PLACE_LABEL":
 		# 00436f58/00433720: only start when enabled and art exists.
 		_place_tick_fraction = 0.0
 		avg_place_tick = 0 if config_state.place_show != 0 and vfs.exists(HySurfaceRenderer.place_path(args[0])) else -1

@@ -69,7 +69,8 @@ var waiting_map: bool = false
 var pending_song_id: int = -1
 var wait_timer_ms: int = 0
 # Hosted controller phases are distinct from unhosted script analysis.
-enum Pause { NONE, TIMER, NOVEL_IN, NOVEL_OUT, RELEASED }
+enum Pause { NONE, TIMER, NOVEL_IN, NOVEL_OUT, RELEASED, MODE_SWITCH, MODE_SWITCH_RELEASED }
+const MODE_SWITCH_STEPS := 5
 var pause_phase := Pause.NONE
 var pause_ticks := 0
 var pending_novel_text: Variant = null
@@ -828,6 +829,9 @@ func step(hosted := false) -> bool:
 			if nm != novel_mode:
 				novel_mode = nm
 				message_buffer = ""
+				if hosted and message_visible:
+					pause_ticks = MODE_SWITCH_STEPS
+					pause_phase = Pause.MODE_SWITCH
 				stage_command.emit("NOVEL_MODE", [novel_mode])
 				# 42625A yields even when both panels remain hidden.
 				# 436470 starts no fade in this case; resume through the

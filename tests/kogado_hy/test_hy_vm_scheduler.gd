@@ -131,7 +131,7 @@ func _novel_text_release(p: ProbePlayer, vm: SR01ScriptVM) -> void:
 	p.avg_skip_mode = false
 
 
-func _hidden_mode_switch(p: ProbePlayer, vm: SR01ScriptVM) -> void:
+func _mode_switch_dispatch(p: ProbePlayer, vm: SR01ScriptVM) -> void:
 	for shown: bool in [false, true]:
 		for direction in [[false, 0], [true, -2], [false, 3], [true, 0]]:
 			for protected: bool in [false, true]:
@@ -146,14 +146,23 @@ func _hidden_mode_switch(p: ProbePlayer, vm: SR01ScriptVM) -> void:
 				vm.code.encode_s32(2, direction[1])
 				var wanted: bool = direction[1] != 0
 				var changes := vm.novel_mode != wanted
-				var held := changes and not shown
+				var held := changes
 				p._step_vm_until_pause()
 				check(vm.novel_mode == wanted and vm.message_visible == shown
 					and (vm.message_buffer.is_empty() if changes else vm.message_buffer == "old ink"),
 					"0x46 normalizes the operand, clears ink only on changes and preserves hidden state")
 				check(vm.pc == (8 if held else 10) and vm.waiting_click != held,
-					"only a changed, hidden hosted panel owns the separate delivery in this slice")
-				if held:
+					"any changed hosted mode holds the next instruction; a same mode does not")
+				if held and shown:
+					check(vm.pause_phase == vm.Pause.MODE_SWITCH and vm.pause_ticks == 5 and not vm.step()
+						and p.save_slot(0) == ERR_UNAVAILABLE, "visible change enters a full two-panel checkpoint")
+					for _phase in range(6):
+						p._process(1.0 / 30.0)
+					check(vm.pc == 8 and vm.pause_phase == vm.Pause.MODE_SWITCH_RELEASED and not vm.waiting_click,
+						"visible handoff paints and releases before the next instruction")
+					p._process(1.0 / 30.0)
+					check(vm.pc == 10 and vm.waiting_click, "visible handoff releases exactly one next wait")
+				elif held:
 					check(vm.pause_phase == vm.Pause.RELEASED and not vm.step() and p.save_slot(0) == ERR_UNAVAILABLE,
 						"hidden switch has no fade, rejects premature dispatch and cannot checkpoint mid-handoff")
 					p.advance_or_confirm()
@@ -230,7 +239,7 @@ func _initialize() -> void:
 	p.engine.profile = SrTitleProfile.new()
 	_actor_opcode_stage_selectors(p, vm)
 	_novel_text_release(p, vm)
-	_hidden_mode_switch(p, vm)
+	_mode_switch_dispatch(p, vm)
 	# A stage fade owns the controller before the script can even issue
 	# its next timer. Exercise different refresh rates and a modal pause.
 	for row in [[1, 32], [2, 16], [3, 32]]:
