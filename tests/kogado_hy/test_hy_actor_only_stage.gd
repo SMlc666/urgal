@@ -225,6 +225,94 @@ func _noop_and_skip(p: ProbePlayer) -> void:
 		"entry skip still publishes terminal on first nonzero delivery")
 
 
+func _ctrl(down: bool) -> void:
+	var event := InputEventKey.new()
+	event.keycode = KEY_CTRL
+	event.physical_keycode = KEY_CTRL
+	event.location = KEY_LOCATION_LEFT
+	event.pressed = down
+	root.push_input(event, true)
+
+
+func _ctrl_after_cut(p: ProbePlayer) -> void:
+	# Keep the synthetic VM/art, but let the root Window own Ctrl delivery.
+	var game := OS.get_environment("KOGADO_SR_DIR")
+	var had_game := OS.has_environment("KOGADO_SR_DIR")
+	OS.unset_environment("KOGADO_SR_DIR")
+	root.add_child(p)
+	if had_game:
+		OS.set_environment("KOGADO_SR_DIR", game)
+	p.set_process(false)
+	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
+	var actors := p.surface_renderer.stage_actors
+	for trial in [1, 2]:
+		var vm := _activate(p, [-1, 101, -1] if trial == 1 else [101, -1, 102])
+		var before = actors._slots[1 if trial == 1 else 0]
+		before.feather_tick = 5
+		var audio: Array = []
+		var remember := func(cmd, _args): audio.append(cmd)
+		vm.audio_command.connect(remember)
+		_ctrl(true)
+		check(p._skip_unprotected(), "raw Ctrl owns the entry Skip")
+		var pc := _dispatch(p, 0x65 if trial == 1 else 0x66, [102, 2, 2] if trial == 1 else [2, 2])
+		var rest := Vector2i(160 if trial == 1 else 320, 239)
+		check(actors._phase == 0 and _pixel(p, rest) == BODY_OLD,
+			"held entry keeps the published cut bank")
+		_ctrl(false)
+		check(not p._skip_unprotected(), "raw keyup clears Skip before any delivered tick")
+		p._process(0.0)
+		check(actors._phase == 0 and _pixel(p, rest) == BODY_OLD and vm.pc == pc,
+			"keyup at zero delta does not spend the successor phase")
+		p._process(0.25) # Several elapsed logical ticks, one delivered phase.
+		# Native applied the raw move mode to the already-cut bank.
+		# Mode 1: at p1 outgoing left -20, incoming left +140 and
+		# incoming right +140. Mode 2: centered survivor -140.
+		var moved := Vector2i(300 if trial == 1 else 180, 239)
+		var blend := Vector2i(140 if trial == 1 else 320, 239)
+		var blend_expected := _mix(Color.BLACK, BODY_OLD, 112) if trial == 1 else Color.BLACK
+		check(actors._phase == 1 and vm.pc == pc and vm.waiting_stage
+			and _pixel(p, moved) == BODY_OLD and _pixel(p, blend) == blend_expected
+			and _pixel(p, rest) == Color.BLACK, "released cut bank traverses native phase 1 in move mode %d" % trial)
+		check(actors._slots[0 if trial == 1 else 1] != before and before.feather_tick == 5,
+			"the released transient does not reuse or advance a pre-cut actor record")
+		for i in 7:
+			p._process(1.0 / 30.0)
+		check(p.frames.back() == [pc, 0, 8] and vm.waiting_stage and _pixel(p, rest) == BODY_OLD,
+			"release still presents the clean cut bank at p8 before dispatch")
+		check(vm.active_bg == -2 and vm.pending_bg == -3 and vm.rain_audio_id == 8
+			and audio.is_empty() and vm.dialogue_log.is_empty() and vm.session_history.is_empty(),
+			"the raw actor wait does not commit the background, update rain audio or touch dialogue")
+		vm.audio_command.disconnect(remember)
+	var vm := _activate(p, [-1, 101, -1])
+	_ctrl(true)
+	var held_pc := _dispatch(p, 0x65, [102, 2, 2])
+	p._process(1.0 / 30.0)
+	check(p.frames.back() == [held_pc, 0, 8] and _pixel(p, Vector2i(160, 239)) == BODY_OLD,
+		"held Ctrl forces terminal on the first positive delivery")
+	_ctrl(false)
+	for after_p1 in [false, true]:
+		vm = _activate(p, [-1, 101, -1])
+		_ctrl(true)
+		var again_pc := _dispatch(p, 0x65, [102, 2, 2])
+		_ctrl(false)
+		p._process(1.0 / 30.0 if after_p1 else 0.0)
+		check(actors._phase == (1 if after_p1 else 0) and vm.pc == again_pc,
+			"release advances at most one actor phase before a re-hold")
+		_ctrl(true)
+		p._process(1.0 / 30.0)
+		check(p.frames.back() == [again_pc, 0, 8] and vm.waiting_stage,
+			"a re-hold forces the next delivered phase to terminal")
+		_ctrl(false)
+	vm = _activate(p, [-1, 101, -1])
+	vm.dispatch_override = true
+	_ctrl(true)
+	check(not p._skip_unprotected(), "protected dispatch sees raw Ctrl but does not allow a cut")
+	_dispatch(p, 0x65, [102, 2, 2])
+	check(_pixel(p, Vector2i(320, 239)) == BODY_OLD and _pixel(p, Vector2i(160, 239)) == Color.BLACK,
+		"protected Ctrl keeps the ordinary center-to-flank route")
+	_ctrl(false)
+
+
 func _bank_order(p: ProbePlayer) -> void:
 	var vm := _activate(p, [101, 102, 103])
 	var sr := p.surface_renderer
@@ -393,6 +481,7 @@ func _run() -> void:
 	_noop_and_skip(p)
 	_clipped_rgb()
 	_clock_and_retained(p)
+	_ctrl_after_cut(p)
 	_bank_order(p)
 	_next_dispatch_barriers(p)
 	_codec_fallback()
