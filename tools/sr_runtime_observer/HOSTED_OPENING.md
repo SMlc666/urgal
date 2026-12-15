@@ -91,6 +91,16 @@ and phase/anti-replay gates are unchanged. The legacy direct `real` mode
 retains v1, its 70 ms measured hold and original neutral-to-release guard.
 Neither mode claims parity in hover timing, VM, or audio.
 
+### Score the first settled wait, not the later idle tail
+
+The combined Start-to-first-wait verdict stops scoring visual states only
+after at least four consecutive matching wait samples span 500 ms or more.
+A disappearance before that remains a rejected capture. The rain, letter,
+Wait preroll, timestamp, and independent-session checks are unchanged; the
+full recorded stream, including its unscored tail, is still read and verified
+against frame hashes and timing. The standalone opening/escape comparison
+keeps its full-window continuity check.
+
 ### Rejected comparison evidence
 
 After both captures, a finite set of rejected manifest, frame, image or

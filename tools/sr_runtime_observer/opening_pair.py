@@ -77,7 +77,11 @@ def rain_moves(a, b):
     return sum(12 <= n <= 1800 for n in counts) >= 4 and sum(counts) < 18000
 
 
-def measure(samples, refs):
+def stable_span(stamps):
+    return len(stamps) >= 4 and stamps[-1] - stamps[0] >= 500_000_000
+
+
+def measure(samples, refs, *, first_wait_only=False):
     times = {}
     pages = {}
     bounds = {}
@@ -86,7 +90,12 @@ def measure(samples, refs):
     previous_ns = 0
     motion = 0
     order = ("rain", "letter", "reveal", "pause")
+    first_wait_complete = False
     for ns, image in samples:
+        # Keep consuming the stream: inspect() authenticates every frame
+        # against its manifest, even after scoring the requested prefix.
+        if first_wait_complete:
+            continue
         stage, pix, lum = refs.observe(image)
         if stage in STAGES and stage not in bounds:
             bounds[stage] = [round(previous_ns / 1e6, 1), round(ns / 1e6, 1)]
@@ -103,10 +112,12 @@ def measure(samples, refs):
             times.setdefault(stage, []).append(ns)
             pages[stage] = pix
         previous, last = lum, stage
+        if first_wait_only and stage == "pause" and stable_span(times["pause"]):
+            first_wait_complete = True
     for stage in STAGES:
         require(stage in times, stage + ".missing")
         stamps = times[stage]
-        require(len(stamps) >= 4 and stamps[-1] - stamps[0] >= 500_000_000, stage + ".too_short")
+        require(stable_span(stamps), stage + ".too_short")
     require(motion >= 3, "rain.static")
     return dict(ms={k: round(v[0] / STEP_NS) * 100 for k, v in times.items()},
                 bounds_ms=bounds, motion=motion, pages=pages,
@@ -245,13 +256,16 @@ def inspect(path, role, refs, analyze=measure, *, manifest_version=1):
     return doc["run"], result
 
 
-def compare(root, refs, escape=False, *, manifest_version=1):
+def compare(root, refs, escape=False, *, manifest_version=1, first_wait_only=False):
+    def score(samples, refs):
+        return measure(samples, refs, first_wait_only=first_wait_only)
+
     runs = []
     for role in ROLES:
         if not (root / role).exists():
             return dict(status="NOT_RUN", side=role)
         try:
-            runs.append(inspect(root / role, role, refs, manifest_version=manifest_version))
+            runs.append(inspect(root / role, role, refs, analyze=score, manifest_version=manifest_version))
         except (ValueError, TypeError, KeyError, IndexError, OSError, RecursionError) as exc:
             why = str(exc) if type(exc) is ValueError and re.fullmatch("[a-z_.]+", str(exc)) else "bad_run"
             semantic = why.startswith(("rain.", "letter.", "pause.")) or why == "wrong_order"
