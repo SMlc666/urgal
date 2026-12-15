@@ -77,9 +77,11 @@ jobs:
           bash apps/entis/godot_port/tools/install_ci_godot.sh
           /usr/bin/python3 -B tools/prepare_entis_player.py
           bash native/build_linux.sh
-      - name: Observe the reviewed opening (status only)
+      - name: Observe the reviewed opening
+        id: opening
         shell: bash
         env:
+          SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
           OPENING_MODE: ${{ inputs.mode }}
           SR_OPENING_DRIVE_FILE_ID: ${{ secrets[inputs.drive_source == 'alternate' && 'SR_OPENING_ALTERNATE_DRIVE_FILE_ID' || 'SR_OPENING_DRIVE_FILE_ID'] }}
           SR_OPENING_EXPECTED_DRIVE_ID_SHA256: ${{ secrets[inputs.drive_source == 'alternate' && 'SR_OPENING_ALTERNATE_DRIVE_ID_SHA256' || 'SR_OPENING_EXPECTED_DRIVE_ID_SHA256'] }}
@@ -87,4 +89,19 @@ jobs:
         run: |
           set +x
           umask 077
+          set +e
           /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py "$OPENING_MODE"
+          result=$?
+          if [[ -f "$RUNNER_TEMP/opening-evidence.tar.gpg" && ! -L "$RUNNER_TEMP/opening-evidence.tar.gpg" ]]; then
+            echo "sealed=true" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$result"
+      - name: Upload encrypted opening evidence
+        if: ${{ !cancelled() && steps.opening.outputs.sealed == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: opening-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/opening-evidence.tar.gpg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
