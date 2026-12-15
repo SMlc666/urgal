@@ -1,6 +1,7 @@
 extends SceneTree
 ## SR01 row replacement and typewriter regression, with optional Da Capo input.
 
+const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 var failures := 0
 
 
@@ -67,9 +68,8 @@ func _run() -> void:
 			check(p.avg_visible_chars == 10.0, "instant layout prefix")
 			p.advance_or_confirm()
 			check(live.pc == 0x84 and live.dispatch_override and live.revealing_text, "opening ignores early advance")
-			p._process(10.0)
-			check(live.pc == 0x86 and live.waiting_click and p.avg_visible_chars == live.message_buffer.length(), "authored reveal reaches first WAIT")
-			p.advance_or_confirm()
+			check(Isolation.advance_a01_first_wait(p), "authored reveal reaches first WAIT after a separate release")
+			check(Isolation.advance_a01_second_line(p), "one confirm and the mode switch start the second line")
 			check(live.pc == 0xac and not live.novel_mode and live.message_buffer == live._get_str(2), "second message at origin")
 			print("Da Capo second message PC: ", live.pc)
 			await create_timer(0.08).timeout

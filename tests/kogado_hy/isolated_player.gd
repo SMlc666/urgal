@@ -56,6 +56,22 @@ static func advance_a01_intro(player: KogadoHyMainPlayer) -> bool:
 		if vm.pc != barrier[0] - 8 or vm.wait_timer_ms != 0 or not vm.waiting_stage:
 			return false
 		player._process(1.0 / 30.0)
+		# Terminal draw, Stage release and the timer opcode are separate
+		# deliveries. A zero-delta pass cannot stand in for either tick.
+		if (player.surface_renderer.is_transition_active() or not vm.waiting_stage
+				or vm.pc != barrier[0] - 8 or vm.wait_timer_ms != 0):
+			return false
+		player._process(0.0)
+		if not vm.waiting_stage or vm.pc != barrier[0] - 8 or vm.wait_timer_ms != 0:
+			return false
+		player._process(1.0 / 30.0)
+		if (vm.waiting_stage or vm.pause_phase != vm.Pause.RELEASED
+				or vm.pc != barrier[0] - 8 or vm.wait_timer_ms != 0):
+			return false
+		player._process(0.0)
+		if vm.pause_phase != vm.Pause.RELEASED or vm.pc != barrier[0] - 8 or vm.wait_timer_ms != 0:
+			return false
+		player._process(1.0 / 30.0)
 		if vm.script_id != 1 or vm.pc != barrier[0] or vm.active_bg != barrier[1] \
 				or vm.wait_timer_ms != barrier[2] or not vm.dialogue_log.is_empty() or vm.novel_mode:
 			return false
@@ -69,6 +85,15 @@ static func advance_a01_intro(player: KogadoHyMainPlayer) -> bool:
 		if vm.pc != barrier[0] or vm.pause_phase != vm.Pause.RELEASED:
 			return false
 		player._process(1.0 / 30)
+	# The authored hidden 0x46 changes mode at PC 94 without drawing.
+	# Only the next positive delivery can enter the Novel reveal.
+	if vm.pc != 94 or not vm.novel_mode or vm.pause_phase != vm.Pause.RELEASED \
+			or not vm.dialogue_log.is_empty():
+		return false
+	player._process(0.0)
+	if vm.pc != 94 or vm.pause_phase != vm.Pause.RELEASED:
+		return false
+	player._process(1.0 / 30.0)
 	var prefix := vm.message_buffer
 	for step in range(6):
 		if vm.pause_phase != vm.Pause.NOVEL_IN or player.build_avg_render_state().novel_step != step \
@@ -79,6 +104,48 @@ static func advance_a01_intro(player: KogadoHyMainPlayer) -> bool:
 		return false
 	player._process(1.0 / 30)
 	return vm.pc == 0x84 and vm.revealing_text and vm.novel_mode and vm.dialogue_log.size() == 1
+
+
+## Complete this authored line without allowing one host delivery to also
+## dispatch its 0x49 wait. This models an already completed typewriter, not
+## the natural time-to-first-glyph measurement.
+static func advance_a01_first_wait(player: KogadoHyMainPlayer) -> bool:
+	var vm := player.engine.vm
+	if vm == null or vm.pc != 0x84 or not vm.revealing_text or not vm.dispatch_override:
+		return false
+	player._process(10.0)
+	if (vm.pc != 0x84 or vm.pause_phase != vm.Pause.RELEASED or not vm.dispatch_override
+			or vm.waiting_click or int(player.avg_visible_chars) != vm.message_buffer.length()):
+		return false
+	player._process(0.0)
+	if vm.pc != 0x84 or vm.waiting_click:
+		return false
+	player._process(1.0 / 30.0)
+	return vm.pc == 0x86 and vm.waiting_click and not vm.revealing_text and not vm.dispatch_override
+
+
+## One user confirmation starts the native 0x46 mode switch. Complete its
+## terminal paint/release before expecting the next authored text instruction.
+static func advance_a01_second_line(player: KogadoHyMainPlayer) -> bool:
+	var vm := player.engine.vm
+	if vm == null or vm.pc != 0x86 or not vm.waiting_click:
+		return false
+	var lines := vm.dialogue_log.size()
+	player.advance_or_confirm()
+	if vm.pc != 0x8e or vm.pause_phase != vm.Pause.MODE_SWITCH or vm.novel_mode or vm.waiting_click:
+		return false
+	for _tick in range(5):
+		player._process(1.0 / 30.0)
+		if vm.pc != 0x8e or vm.pause_phase != vm.Pause.MODE_SWITCH or vm.dialogue_log.size() != lines:
+			return false
+	player._process(1.0 / 30.0)
+	if vm.pc != 0x8e or vm.pause_phase != vm.Pause.MODE_SWITCH_RELEASED or vm.dialogue_log.size() != lines:
+		return false
+	player._process(0.0)
+	if vm.pc != 0x8e or vm.pause_phase != vm.Pause.MODE_SWITCH_RELEASED:
+		return false
+	player._process(1.0 / 30.0)
+	return vm.pc == 0xac and vm.dialogue_log.size() == lines + 1 and vm.revealing_text and not vm.waiting_click
 
 
 ## Hosted a01 stops at the opening movie even during automated script runs.

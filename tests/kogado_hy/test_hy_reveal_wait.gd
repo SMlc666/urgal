@@ -1,6 +1,7 @@
 extends SceneTree
 ## SR.exe 0x40 paints text; 0x49 alone requests a click.
 
+const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 var failures := 0
 
 
@@ -84,15 +85,13 @@ func _real(dir: String) -> void:
 	vm = p.engine.vm
 	check(vm.revealing_text and p.avg_visible_chars == partial, "restore fractional reveal position")
 	check(vm.pc == 0x84 and vm.code.decode_u16(0x84) == 0x49 and not vm.waiting_click, "opening reveal before WAIT")
-	p._process(10.0)
+	check(Isolation.advance_a01_first_wait(p), "natural reveal enters first WAIT after a separate release")
 	print("Natural completion PC=", vm.pc, " lines=", vm.dialogue_log.size())
-	check(vm.pc == 0x86 and vm.waiting_click, "natural reveal enters first WAIT")
 	check(p.save_slot(0) == OK and p.load_slot(0), "explicit WAIT save and load")
 	vm = p.engine.vm
 	check(vm.waiting_click and not vm.revealing_text, "restore input state")
-	p.advance_or_confirm()
+	check(Isolation.advance_a01_second_line(p), "one confirm and the mode switch start the second line")
 	print("One confirm PC=", vm.pc, " lines=", vm.dialogue_log.size())
-	check(vm.pc == 0xac and vm.dialogue_log.size() == 2 and not vm.waiting_click, "one confirm starts second line")
 	p.advance_or_confirm()
 	check(vm.pc == 0xae and vm.waiting_click and vm.dialogue_log.size() == 2, "early click reveals without skipping second WAIT")
 	# A transient fade has no serializable previous frame. It cannot
