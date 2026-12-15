@@ -51,10 +51,14 @@ class FetchExit(IntEnum):
     DIRECT_HTTP_STATUS = 80
     DIRECT_HTML = 81
     DIRECT_NOT_ZIP = 82
+    GD_QUOTA = 83
+    DIRECT_QUOTA = 84
+    DIRECT_CONFIRMATION = 85
+    DIRECT_RANGE_INVALID = 86
 
 
 FETCH_CODE = f"""
-import os,sys,gdown,requests
+import html,os,re,sys,gdown,requests
 from urllib.parse import urlencode
 from gdown.exceptions import FileURLRetrievalError
 from requests import exceptions as net
@@ -64,12 +68,18 @@ file_id = os.environ.pop("PRIVATE_DRIVE_FILE_ID")
 # Existing ZIP and original executable pins still authenticate the result.
 url = "https://drive.usercontent.google.com/download?" + urlencode(
     (("id", file_id), ("export", "download"), ("confirm", "t")))
+def quota_page(message):
+    return ("too many users have viewed or downloaded" in message
+            or "download quota exceeded" in message)
+
 try:
     with os.fdopen(int(sys.argv[1]), "wb", closefd=False) as out:
         try:
             try:
                 result = gdown.download(id=file_id, output=out, quiet=True, use_cookies=False)
-            except FileURLRetrievalError:
+            except FileURLRetrievalError as error:
+                if quota_page(html.unescape(str(error)).lower()):
+                    sys.exit({FetchExit.GD_QUOTA.value})
                 if out.tell():
                     sys.exit({FetchExit.RETRIEVAL_UNCONFIRMED.value})
             else:
@@ -77,7 +87,7 @@ try:
                     sys.exit(1)
                 sys.exit(0)
             with requests.get(url, stream=True, allow_redirects=False, timeout=(20, 30),
-                              headers={{"Accept-Encoding": "identity"}}) as response:
+                              headers={{"Accept-Encoding": "identity", "Range": "bytes=0-"}}) as response:
                 status = response.status_code
                 if 300 <= status < 400:
                     sys.exit({FetchExit.DIRECT_REDIRECT.value})
@@ -87,19 +97,39 @@ try:
                     sys.exit({FetchExit.DIRECT_MISSING.value})
                 if status == 429:
                     sys.exit({FetchExit.DIRECT_THROTTLED.value})
-                if status != 200:
+                if status not in (200, 206):
                     sys.exit({FetchExit.DIRECT_HTTP_STATUS.value})
                 if response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() == "text/html":
+                    page = next(response.iter_content(chunk_size=32 * 1024), b"")[:32 * 1024]
+                    page = html.unescape(page.decode("utf-8", errors="replace")).lower()
+                    if quota_page(page):
+                        sys.exit({FetchExit.DIRECT_QUOTA.value})
+                    if "download-form" in page:
+                        sys.exit({FetchExit.DIRECT_CONFIRMATION.value})
                     sys.exit({FetchExit.DIRECT_HTML.value})
+                complete_range = None
+                if status == 206:
+                    content_range = response.headers.get("Content-Range", "")
+                    part = re.fullmatch(r"bytes 0-([0-9]{{1,12}})/([0-9]{{1,12}})", content_range)
+                    if not part:
+                        sys.exit({FetchExit.DIRECT_RANGE_INVALID.value})
+                    end, complete_range = map(int, part.groups())
+                    if not 4 <= complete_range <= {MAX_ZIP} or end + 1 != complete_range:
+                        sys.exit({FetchExit.DIRECT_RANGE_INVALID.value})
+                payload_limit = complete_range if complete_range is not None else {MAX_ZIP}
                 chunks = response.iter_content(chunk_size=1024 * 1024)
                 first = next(chunks, b"")
                 if not first.startswith(b"PK\\x03\\x04"):
                     sys.exit({FetchExit.DIRECT_NOT_ZIP.value})
+                if len(first) > payload_limit:
+                    sys.exit({FetchExit.DIRECT_RANGE_INVALID.value} if complete_range is not None else 1)
                 out.write(first)
                 for data in chunks:
-                    if out.tell() + len(data) > {MAX_ZIP}:
-                        sys.exit(1)
+                    if out.tell() + len(data) > payload_limit:
+                        sys.exit({FetchExit.DIRECT_RANGE_INVALID.value} if complete_range is not None else 1)
                     out.write(data)
+                if complete_range is not None and out.tell() != complete_range:
+                    sys.exit({FetchExit.DIRECT_RANGE_INVALID.value})
             sys.exit(0)
         # These are subclasses of ConnectionError, but must never retry.
         except (net.SSLError, net.ProxyError):
@@ -138,6 +168,10 @@ class SourceStage(Enum):
     DOWNLOAD_DIRECT_HTTP_STATUS = "source_download_direct_http_status"
     DOWNLOAD_DIRECT_HTML = "source_download_direct_html"
     DOWNLOAD_DIRECT_NOT_ZIP = "source_download_direct_not_zip"
+    DOWNLOAD_GDOWN_QUOTA = "source_download_gdown_quota"
+    DOWNLOAD_DIRECT_QUOTA = "source_download_direct_quota"
+    DOWNLOAD_DIRECT_CONFIRMATION = "source_download_direct_confirmation"
+    DOWNLOAD_DIRECT_RANGE_INVALID = "source_download_direct_range_invalid"
     ARCHIVE_UNREADABLE = "source_archive_unreadable"
     ARCHIVE_LIMIT = "source_archive_limit"
     PIN_MISMATCH = "source_pin_mismatch"
@@ -165,6 +199,10 @@ FETCH_FAILURES = {
     FetchExit.DIRECT_HTTP_STATUS: SourceStage.DOWNLOAD_DIRECT_HTTP_STATUS,
     FetchExit.DIRECT_HTML: SourceStage.DOWNLOAD_DIRECT_HTML,
     FetchExit.DIRECT_NOT_ZIP: SourceStage.DOWNLOAD_DIRECT_NOT_ZIP,
+    FetchExit.GD_QUOTA: SourceStage.DOWNLOAD_GDOWN_QUOTA,
+    FetchExit.DIRECT_QUOTA: SourceStage.DOWNLOAD_DIRECT_QUOTA,
+    FetchExit.DIRECT_CONFIRMATION: SourceStage.DOWNLOAD_DIRECT_CONFIRMATION,
+    FetchExit.DIRECT_RANGE_INVALID: SourceStage.DOWNLOAD_DIRECT_RANGE_INVALID,
 }
 FETCH_RETRYABLE = {FetchExit.TIMEOUT, FetchExit.CONNECTION, FetchExit.INTERRUPTED_BODY}
 

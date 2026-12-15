@@ -70,7 +70,16 @@ class DownloadTypeTest(unittest.TestCase):
             (unresolved, b"", h.FetchExit.DIRECT_DENIED, 403, "", ()),
             (unresolved, b"", h.FetchExit.DIRECT_MISSING, 404, "", ()),
             (unresolved, b"", h.FetchExit.DIRECT_THROTTLED, 429, "", ()),
-            (unresolved, b"", h.FetchExit.DIRECT_HTTP_STATUS, 206, "", (b"PK\x03\x04",)),
+            (unresolved, b"", h.FetchExit.DIRECT_HTTP_STATUS, 201, "", ()),
+            (unresolved, b"", h.FetchExit.DIRECT_RANGE_INVALID, 206, "", (b"PK\x03\x04",)),
+            (unresolved, b"", h.FetchExit.DIRECT_RANGE_INVALID, 206, "", (b"PK\x03\x04",), "bytes 0-3/10"),
+            (unresolved, b"", h.FetchExit.DIRECT_RANGE_INVALID, 206, "", (b"PK\x03\x04",), "bytes 1-4/5"),
+            (unresolved, b"", h.FetchExit.DIRECT_RANGE_INVALID, 206, "", (b"PK\x03\x04",), "bytes 0-4/5"),
+            (unresolved, b"", h.FetchExit.DIRECT_RANGE_INVALID, 206, "", (b"PK\x03\x04", b"ab"), "bytes 0-4/5"),
+            (unresolved, b"", 0, 206, "", (b"PK\x03\x04", b"fixture"), "bytes 0-10/11"),
+            (FileURLRetrievalError("Too many users have viewed or downloaded this file"), b"", h.FetchExit.GD_QUOTA),
+            (unresolved, b"", h.FetchExit.DIRECT_QUOTA, 200, "text/html", (b"Too many users have viewed or downloaded",)),
+            (unresolved, b"", h.FetchExit.DIRECT_CONFIRMATION, 200, "text/html", (b'<form id="download-form">',)),
             (unresolved, b"", h.FetchExit.DIRECT_HTML, 200, "text/html; charset=UTF-8", ()),
             (unresolved, b"", h.FetchExit.DIRECT_NOT_ZIP, 200, "", (b"not ZIP",)),
             (unresolved, b"", 0, 200, "application/octet-stream", (b"PK\x03\x04", b"fixture")),
@@ -86,11 +95,12 @@ class DownloadTypeTest(unittest.TestCase):
                         raise err
                     return output
 
-                expected_fallback = isinstance(err, FileURLRetrievalError) and not payload
-                status, mime, chunks = fallback or (403, "", ())
+                expected_fallback = (isinstance(err, FileURLRetrievalError) and not payload
+                                     and expected != h.FetchExit.GD_QUOTA)
+                status, mime, chunks, *range_header = fallback or (403, "", ())
                 class Response:
                     status_code = status
-                    headers = {"Content-Type": mime}
+                    headers = {"Content-Type": mime, "Content-Range": range_header[0] if range_header else ""}
                     def __enter__(self):
                         return self
                     def __exit__(self, *args):
@@ -115,7 +125,7 @@ class DownloadTypeTest(unittest.TestCase):
                 if expected_fallback:
                     byte_endpoint.assert_called_once_with(
                         "https://drive.usercontent.google.com/download?id=synthetic-test-locator&export=download&confirm=t",
-                        stream=True, allow_redirects=False, timeout=(20, 30), headers={"Accept-Encoding": "identity"})
+                        stream=True, allow_redirects=False, timeout=(20, 30), headers={"Accept-Encoding": "identity", "Range": "bytes=0-"})
                 else:
                     byte_endpoint.assert_not_called()
                 if fallback and expected == 0:
