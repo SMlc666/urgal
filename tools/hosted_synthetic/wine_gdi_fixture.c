@@ -1,0 +1,109 @@
+// Synthetic Win32 GDI API witness. Not WineD3D's internal swapchain copy.
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdint.h>
+
+#if !defined(_WIN32) || defined(_WIN64)
+#error Use the existing 32-bit Wine fixture toolchain
+#endif
+
+enum { WIDTH = 160, HEIGHT = 120, BOX = 32, PX = 60, PY = 40 };
+static HWND windows[2];
+static HANDLE receipt;
+static HDC source;
+static uint32_t *pixels;
+static unsigned phase;
+
+static void mark(const char *line)
+{
+    DWORD size = (DWORD)lstrlenA(line), written = 0;
+    if (!WriteFile(receipt, line, size, &written, NULL) || size != written)
+        ExitProcess(3);
+}
+
+static unsigned long id(HWND hwnd)
+{
+    return (unsigned long)(uintptr_t)hwnd;
+}
+
+static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM key, LPARAM lp)
+{
+    if (msg == WM_ERASEBKGND) return 1;
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps;
+        BeginPaint(hwnd, &ps);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    if (msg == WM_KEYDOWN && key == VK_F8 && hwnd == windows[0]) {
+        char row[48];
+        if (++phase > 3) ExitProcess(4);
+        HWND target = windows[phase == 2 ? 1 : 0];
+        HDC dst = GetDC(target);
+        if (!dst || WindowFromDC(dst) != target) ExitProcess(5);
+        const uint32_t mark_color = phase == 1 ? 0x00ff0000u :
+                                    phase == 2 ? 0x0000ff00u : 0x000000ffu;
+        for (unsigned i = 0; i < BOX * BOX; ++i) pixels[i] = mark_color;
+        // Valid owned destination in all cases. The negative uses no source DC.
+        BOOL success = BitBlt(dst, PX, PY, BOX, BOX, phase == 3 ? NULL : source, 0, 0, SRCCOPY);
+        BOOL flushed = GdiFlush();
+        if (!ReleaseDC(target, dst) || (success && !flushed)) ExitProcess(6);
+        wsprintfA(row, "phase:%u:%08lx:%u\n", phase, id(target), success ? 1u : 0u);
+        mark(row);
+        return 0;
+    }
+    return DefWindowProcA(hwnd, msg, key, lp);
+}
+
+int WINAPI WinMain(HINSTANCE instance, HINSTANCE prior, LPSTR args, int show)
+{
+    WNDCLASSA cls = {0};
+    BITMAPINFO bitmap = {0};
+    char path[MAX_PATH], row[48];
+    MSG msg;
+    (void)prior; (void)args; (void)show;
+    DWORD size = GetEnvironmentVariableA("URGAL_SYNTH_TRACE_WIN", path, MAX_PATH);
+    if (!size || size >= MAX_PATH) return 2;
+    receipt = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                          NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (receipt == INVALID_HANDLE_VALUE) return 2;
+    cls.lpfnWndProc = proc;
+    cls.hInstance = instance;
+    cls.lpszClassName = "UrgalSyntheticWineGdi";
+    if (!RegisterClassA(&cls)) return 2;
+
+    const char *titles[] = {"Urgal Synthetic GDI A", "Urgal Synthetic GDI B"};
+    for (unsigned i = 0; i < 2; ++i) {
+        windows[i] = CreateWindowExA(WS_EX_APPWINDOW, cls.lpszClassName, titles[i],
+                WS_POPUP | WS_VISIBLE, 20 + (int)i * 250, 30, WIDTH, HEIGHT,
+                NULL, NULL, instance, NULL);
+        if (!windows[i]) return 2;
+        UpdateWindow(windows[i]);
+        HDC dc = GetDC(windows[i]);
+        if (!dc || !PatBlt(dc, 0, 0, WIDTH, HEIGHT, BLACKNESS) ||
+                !ReleaseDC(windows[i], dc)) return 2;
+    }
+    bitmap.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bitmap.bmiHeader.biWidth = BOX;
+    bitmap.bmiHeader.biHeight = -BOX;
+    bitmap.bmiHeader.biPlanes = 1;
+    bitmap.bmiHeader.biBitCount = 32;
+    bitmap.bmiHeader.biCompression = BI_RGB;
+    void *data = NULL;
+    source = CreateCompatibleDC(NULL);
+    HBITMAP image = CreateDIBSection(NULL, &bitmap, DIB_RGB_COLORS, &data, NULL, 0);
+    if (!source || !image || !data) return 2;
+    HGDIOBJ old = SelectObject(source, image);
+    if (!old || old == HGDI_ERROR || !GdiFlush()) return 2;
+    pixels = data;
+
+    wsprintfA(row, "ready:%08lx:%08lx\n", id(windows[0]), id(windows[1]));
+    mark(row);
+    BOOL result;
+    while ((result = GetMessageA(&msg, NULL, 0, 0)) > 0) DispatchMessageA(&msg);
+    SelectObject(source, old);
+    DeleteObject(image);
+    DeleteDC(source);
+    CloseHandle(receipt);
+    return result == 0 ? 0 : 7;
+}
