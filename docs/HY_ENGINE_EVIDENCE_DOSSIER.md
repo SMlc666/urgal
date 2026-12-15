@@ -503,7 +503,7 @@ the earlier observed lead before the first rain sample.
   dispatch while Wait owns the display. Then `420984..420989`
   snapshots the prepared AVG panel as the destination of the
   Wait departure. The active AVG tick callback is registered
-  afterwards (`4209A4..4209E0`). In the port, an original-resource
+  afterwards (`4209A4..4209E0`). Before the scoped rain change, a port
   run triggered by Start press/release held the script-entry cursor
   at PC 22 through Wait arrival and the last intermediate departure
   frame, with no Stage wait. The departure target was black. Only
@@ -545,6 +545,27 @@ the earlier observed lead before the first rain sample.
   MesWin behavior are outside the change. It does
   not rebase typewriter progress to the supervisor clock or explain
   the previously measured hundreds of milliseconds before first rain.
+
+### Cold A01 rain request while Wait owns presentation
+
+The first stage commit runs the rain selection before the supervisor
+takes its destination snapshot: `426797 → 4278A8 → 427920 → 427A2C`, then
+`427AAE → 436900 → 436929 → 418B70`. Initial intensity 100, Place 2,
+BG 2360 and a previously unset pair select zero-based pair 2, backed by
+`rain03L/R`. Native sets initial Rear × script gain and calls the looping
+DirectSound Play path for valid buffers before the `420989` snapshot
+and AVG callback registration. This is program-order evidence, not a
+measurement of audible output or of paired original frames.
+
+The port prepares that exact cold A01 prefix once while Wait still
+owns presentation and input. The existing Stage and calendar clocks
+remain frozen until AVG, and the same rain playback survives the
+promotion. The prior port started the same loop only on the first AVG
+frame. Direct launch, unsupported script images, Simple display and Ctrl
+held at preparation do not opt in. This does not change Wait's black
+target or establish the native destination's pixels. The generated
+viewport/mixer regression covers failed audio, cancellation, the input
+boundary, and host delivery at 30/60/120 Hz.
 
 ### Cold A01 calendar geometry at supervisor handoff
 

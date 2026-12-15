@@ -43,7 +43,8 @@ func state(p: KogadoHyMainPlayer) -> Dictionary:
 			calendar[node] = {"visible": tree.visible(node),
 				"rect": [rect.position.x, rect.position.y, rect.size.x, rect.size.y],
 				"viewport_area": clip.get_area() if clip.has_area() else 0}
-	return {"pc": int(vm.pc), "stage_wait": bool(vm.waiting_stage), "date": [vm.date_month, vm.date_day],
+	return {"pc": int(vm.pc), "stage_wait": bool(vm.waiting_stage), "rain_requested": vm.rain_audio_id,
+		"rain_in_mixer": p.audio_mgr.rain_id, "date": [vm.date_month, vm.date_day],
 		"time": [vm.time_hour, vm.time_minute], "script_rain": bool(vm.rain_active),
 		"stage_asset": id, "stage_asset_present": source_found,
 		"stage_perspective_rain": bool(stage.get("perspective_rain", false)),
@@ -82,25 +83,33 @@ func _run_hz(hz: int, source: String) -> void:
 		return
 	var wait_full := state(p)
 	expect(p._entry._phase == p._entry.Phase.PREPARING and wait_full.pc == 22 and not wait_full.stage_wait
-		and wait_full.nonblack_body == 0, "arrival presents Wait before any Stage dispatch")
+		and wait_full.nonblack_body == 0 and wait_full.rain_requested == -1, "arrival presents Wait before any Stage or rain dispatch")
 	p._process(dt)
 	var dep_origin := state(p)
-	expect(p._entry._phase == p._entry.Phase.DEPARTING and dep_origin.pc == 22 and not dep_origin.stage_wait
-		and body_count(page._target) == 0, "departure snapshot target is synthetic opaque black")
+	var paths := p.engine.profile.resolve_rain_pair(dep_origin.rain_requested)
+	var pair_available := paths.size() == 2 and p.vfs.exists(paths[0]) and p.vfs.exists(paths[1])
+	var rain := p.audio_mgr.rain_player
+	var rain_handle := rain.get_stream_playback() if rain != null and rain.playing else null
+	expect(dep_origin.rain_requested == 2 and (not pair_available or rain_handle != null),
+		"the approved rain request arrives before the departure begins")
+	expect(p._entry._phase == p._entry.Phase.DEPARTING and dep_origin.pc == 56 and dep_origin.stage_wait and p.avg_transition_elapsed == 0.0
+		and body_count(page._target) == 0, "prepared stage waits while the departure target remains opaque black")
 	for i in range(300):
 		if page._step() >= 31 or p.app_state != p.AppState.TITLE_ENTRY:
 			break
 		p._process(dt)
 	var dep_last := state(p)
-	expect(page._step() == 31 and dep_last.pc == 22 and not dep_last.stage_wait
+	expect(page._step() == 31 and dep_last.pc == 56 and dep_last.stage_wait and p.avg_transition_elapsed == 0.0
 		and dep_last.nonblack_body == 0, "penultimate still belongs to Wait")
 	for i in range(12):
 		if p.app_state != p.AppState.TITLE_ENTRY:
 			break
 		p._process(dt)
 	var avg_origin := state(p)
+	expect(not pair_available or (rain_handle != null and rain.get_stream_playback() == rain_handle),
+		"AVG promotion does not restart the present rain loop")
 	expect(p.app_state == p.AppState.AVG and avg_origin.pc == 56 and avg_origin.stage_wait
-		and avg_origin.nonblack_body == 0, "activation dispatches authored first Stage but body is not yet painted")
+		and avg_origin.nonblack_body == 0, "activation promotes the prepared first Stage before its first body update")
 	var avg_live := avg_origin.duplicate()
 	var n := 0
 	while n < 8 and avg_live.nonblack_body == 0:
@@ -109,7 +118,7 @@ func _run_hz(hz: int, source: String) -> void:
 		avg_live = state(p)
 	expect(avg_live.pc == 56 and avg_live.stage_wait and avg_live.nonblack_body > 0,
 		"first changed body still belongs to first Stage")
-	print("PORT_OPENING_CHECKPOINT ", JSON.stringify({"hz": hz, "arrival": wait_full,
+	print("PORT_OPENING_CHECKPOINT ", JSON.stringify({"hz": hz, "rain_assets_present": pair_available, "arrival": wait_full,
 		"departure_0": dep_origin, "departure_31": dep_last, "avg_0": avg_origin,
 		"avg_first_body_host_deliveries": n, "avg_first_body": avg_live}))
 	p.free()

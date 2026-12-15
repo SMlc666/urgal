@@ -7,6 +7,7 @@ var _phase := Phase.ARRIVING
 var _page: HyTitleProfile.WaitPage
 var _target := ""
 var _script_file := ""
+var _prepared_vm: SR01ScriptVM
 
 
 func clear() -> void:
@@ -14,6 +15,13 @@ func clear() -> void:
 	_target = ""
 	_script_file = ""
 	_phase = Phase.ARRIVING
+	_prepared_vm = null
+
+
+func cancel(host: KogadoHyMainPlayer) -> void:
+	if _prepared_vm != null:
+		host.audio_mgr.stop_rain()
+	clear()
 
 
 func submit(host: KogadoHyMainPlayer, side: String) -> bool:
@@ -50,9 +58,11 @@ func paint(host: KogadoHyMainPlayer) -> void:
 
 
 func tick(host: KogadoHyMainPlayer, delta: float) -> void:
+	if _prepared_vm != null and host.engine.vm != _prepared_vm:
+		host.enter_title()
+		return
 	if _phase == Phase.PREPARING:
-		# Present Wait before touching the archive. Loading the script
-		# initializes the VM without stepping it or opening audio streams.
+		# Wait keeps the display and input while a proven cold prefix prepares.
 		if _page.advance(delta):
 			paint(host)
 		var loaded := host.engine.load_scene(_target)
@@ -60,6 +70,11 @@ func tick(host: KogadoHyMainPlayer, delta: float) -> void:
 			host.enter_title()
 			return
 		_script_file = String(loaded.get("script_file", _target))
+		if host._can_prepare_cold_wait_prefix():
+			if not host._prepare_cold_wait_prefix(_script_file):
+				host.enter_title()
+				return
+			_prepared_vm = host.engine.vm
 		_page.depart(host.framebuffer.surface)
 		_phase = Phase.DEPARTING
 		return
@@ -69,5 +84,9 @@ func tick(host: KogadoHyMainPlayer, delta: float) -> void:
 		return
 	if _phase == Phase.ARRIVING:
 		_phase = Phase.PREPARING
+	elif _prepared_vm != null:
+		# Consume ownership before the screen setter cancels an unconsumed entry.
+		_prepared_vm = null
+		host._promote_prepared_cold_wait_prefix()
 	else:
 		host._activate_scene(_script_file, PackedStringArray(), PackedStringArray(), true)

@@ -22,6 +22,11 @@ func stage_transition(selector: int) -> HyStageTransition:
 	return HyStageTransition.legacy(selector)
 
 
+# Only a profile with an exact authored identity may advance a prefix under Wait.
+func cold_wait_entry_source(_alias: String, _pc: int, _id: int, _digest: PackedByteArray) -> bool:
+	return false
+
+
 func cold_wait_entry_calendar(_alias: String, _entry_pc: int, _wait_pc: int, _bg: int, _selector: int) -> bool:
 	return false
 
