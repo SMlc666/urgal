@@ -421,6 +421,11 @@ func try_open_map_menu() -> bool:
 func open_menu_win() -> void:
 	player.surface_renderer.cancel_avg_press()
 	var disabled := _menu_win_runtime_disabled()
+	var vm := player.engine.vm
+	if player.app_state == AppState.AVG and vm != null and vm.pause_phase == SR01ScriptVM.Pause.MODE_SWITCH_RELEASED:
+		# 4371D2 / 4371FB: MenuWin stays available, but Tags 1 and 2
+		# are disabled once the 0x46 handoff has left native state 5.
+		disabled |= HySystemUiRenderer.MenuWin.BLOCK_SKIP_AUTO
 	if player.app_state == AppState.MAP_SELECT:
 		# Phase 11: Save/Load/Config/Title/Exit. Preserve the map owner.
 		disabled = HySystemUiRenderer.MenuWin.BLOCK_MESSAGE_ACTIONS

@@ -674,6 +674,19 @@ authored wait without consuming it. MenuWin retains its frozen preview;
 the change does not alter overlay capture, other key policies or clocks.
 No native window, handset, or physical timing is verified.
 
+Esc (`43523F`) and the background right-button callback (`4377A8`)
+share the MenuWin opener (`4372EC`). Its eligibility latch +9C is set
+on entering moving state 5 (`435347`) and retained on entering
+released state 1 (`435342`); a modal depth greater than 1 is refused.
+Script advance protection is not an opener check. A separate mask
+(`4371D2–43721F`) enables MenuWin Tags 1/2 (Skip/Auto) in states
+2/3/5, not released state 1. Thus both visible-handoff phases can open
+MenuWin, but the released preview has only Title/Exit available. The
+port changes only the released MenuWin rows, not its frozen preview
+policy, opener, or the separate AVG controls. A generated Window-input
+regression covers both routes and mode directions, with and without
+script protection, and checks the row frames, hover, and click ownership.
+
 
 ### Actor-bank draw, raw selector 2 (D07)
 
