@@ -39,7 +39,7 @@ the executable.
 ## Running and interpreting the preflight
 
 The independent workflow runs in the inbox SysWOW64 PowerShell on an x64
-Windows Server 2025 runner. It checks the WOW64 ABI, allocates its own hidden
+Windows Server 2025 and Windows Server 2022 hosted runners. It checks the WOW64 ABI, allocates its own hidden
 top-level window, probes those six APIs without playing any sound, and
 releases its COM objects and destroys its fixture in reverse order. After
 releasing DirectSound it queries Core Audio's default render endpoint by
@@ -66,3 +66,16 @@ ownership, skipped Format/listener operations, and runtime differences remain.
 
 References: [IDirectSound::CreateSoundBuffer](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/mt708943(v=vs.85)),
 [IMMDeviceEnumerator::GetDefaultAudioEndpoint](https://learn.microsoft.com/en-us/windows/win32/api/mmdeviceapi/nf-mmdeviceapi-immdeviceenumerator-getdefaultaudioendpoint).
+
+## First hosted receipt and image control
+
+The [first Windows Server 2025 preflight](https://github.com/SMlc666/urgal/actions/runs/49606964986)
+returned `0x88780078` (`DSERR_NODRIVER`) from DirectSoundCreate and
+`0x80070490` from both default render endpoint roles. No primary buffer
+or listener stage ran. Compare the same asset-free probe on Windows Server
+2022 before considering a different original-game runner. Neither image's
+result proves what a user's Windows installation will do. The asset-backed
+original diagnostic keeps its existing image and approval rules.
+
+References: [Windows SDK DirectSound definitions](https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/um/dsound.h)
+and [Core Audio default endpoint error semantics](https://learn.microsoft.com/en-us/windows/desktop/api/Mmdeviceapi/nf-mmdeviceapi-immdeviceenumerator-getdefaultaudioendpoint).
