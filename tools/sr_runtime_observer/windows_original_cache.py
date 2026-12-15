@@ -62,8 +62,18 @@ def read_crypto_status(proc, timeout=GPG_TIMEOUT):
         log = proc.stderr.read(MAX_STATUS + 1)
         if len(log) > MAX_STATUS:
             raise CacheRejected("status limit")
-        if proc.wait(timeout=timeout) or expired.is_set():
-            raise CacheRejected("decrypt")
+        rc = proc.wait(timeout=timeout)
+        if expired.is_set():
+            raise CacheRejected("gpg_timeout")
+        if rc:
+            marker = {b"BAD_PASSPHRASE": "gpg_bad_passphrase", b"BADMDC": "gpg_bad_mdc",
+                      b"NODATA": "gpg_bad_frame", b"DECRYPTION_FAILED": "gpg_decryption_failed"}
+            for line in log.splitlines():
+                if line.startswith(b"[GNUPG:] "):
+                    m = line[9:].split(b" ", 1)[0]
+                    if m in marker:
+                        raise CacheRejected(marker[m])
+            raise CacheRejected("gpg_failed")
     finally:
         watchdog.cancel()
         if proc.poll() is None:
@@ -139,8 +149,13 @@ def main():
             del key
             from windows_opening_diagnostic import main as observe
             return observe([str(game)])
-    except (OSError, CacheRejected, SourceFailure, KeyError, subprocess.SubprocessError):
-        print("WINDOWS_ORIGINAL_CACHE=REJECTED ORIGINAL_PAIR=NOT_RUN", flush=True)
+    except CacheRejected as exc:
+        # Only our own fixed labels, never GPG output or runner paths.
+        reason = str(exc).replace(" ", "_")
+        print(f"WINDOWS_ORIGINAL_CACHE=REJECTED reason={reason} ORIGINAL_PAIR=NOT_RUN", flush=True)
+        return 2
+    except (OSError, SourceFailure, KeyError, subprocess.SubprocessError):
+        print("WINDOWS_ORIGINAL_CACHE=REJECTED reason=local_prepare ORIGINAL_PAIR=NOT_RUN", flush=True)
         return 2
 
 
