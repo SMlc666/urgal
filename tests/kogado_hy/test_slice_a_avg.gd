@@ -59,8 +59,7 @@ func _initialize() -> void:
 	# Reveal full line and verify non-empty pixels drawn in framebuffer
 	player.advance_or_confirm()
 	assert(player.engine.vm.dispatch_override and player.engine.vm.revealing_text, "opening is protected by 0x4A")
-	player._process(10.0)
-	assert(player.engine.vm.waiting_click and not player.engine.vm.dispatch_override, "0x49 clears override")
+	assert(Isolation.advance_a01_first_wait(player), "0x49 follows the terminal reveal delivery")
 	assert(int(player.avg_visible_chars) == player.engine.vm.message_buffer.length(), "Typewriter reveal failed")
 	print("[PASS] 3. Opening dialogue='%s' rasterized via HyBitmapFont (0 Godot Label nodes)" % first_line)
 
@@ -88,6 +87,12 @@ func _initialize() -> void:
 	print("[PASS] 5. Interactive scr0001 click progression OK (%d -> %d lines)" % [before_count, player.engine.vm.dialogue_log.size()])
 
 	# 6. Verify FUN_004276d8 3-slot character auto-shift & 0x78 SelWin 4-choice interaction
+	for _tick in range(12):
+		if not player.build_avg_render_state().mode_switch_input:
+			break
+		player._process(1.0 / 30.0)
+	assert(not player.build_avg_render_state().mode_switch_input,
+		"finish any authored mode switch before installing the isolated choice fixture")
 	var vm := player.engine.vm
 	vm._stage_set_char(1, 1) # Center = 1
 	vm._stage_set_char(2, 0) # Left = 2 -> auto-shifts Center(1) to Right(2)!
