@@ -13,9 +13,37 @@ The authored `TMusicUnit.BGPanel` names `BGPanelDraw`, published at
 then draws up to four active 64×96 character tiles. The port's same
 callback in `hy_musicu_renderer.gd` blits one static `song_bg_surface`;
 it does not consume `Anime.txt`. This can match the first image
-without matching later authored movement. An earlier scan of 35 chosen
-performance assets found no timed BGANIM; an animated or blended
-background must not be presumed for those assets.
+without matching later authored movement in packs that specify it.
+
+## Pinned original pack inventory
+
+The original archive pinned by `tools/sr_runtime_observer/hosted_opening_pins.json`
+contains **37** rhythm packs selected by these five name variants. A read-only
+census used `HyPackArchive` to enumerate the packs, resolve `Anime.txt` (both
+bare and qualified lookup), and decode those entries with CRC checking enabled.
+
+| Pack variant | Packs inspected | Packs with Anime.txt |
+| --- | ---: | ---: |
+| Song.pak | 17 | 17 |
+| Event.pak | 11 | 11 |
+| Event2.pak | 5 | 5 |
+| Event3.pak | 3 | 3 |
+| Event4.pak | 1 | 1 |
+| **Total** | **37** | **37** |
+
+Every script has one `[Load]` BGPIC and one `[Init]` BGPIC selection. The
+selected picture resolves to the **same archive entry** as the port's
+`songbg` lookup in all 37 packs, not merely an image with similar pixels.
+After stripping comments and whitespace, `[Before]`, `[Perform]` and
+`[After]` contain no records. There are no BGANIM, CHAR, CERR, POS or WAVE
+records in these scripts.
+
+This establishes the asset inventory for this particular pinned edition,
+not live rendering or the behavior of other releases. These packs cannot
+demonstrate that the `MusicAnime` setting controls timed layers. Use
+generated dynamic packs to test the setting and a native observation
+from an edition or pack that actually exercises it before claiming parity.
+Other rhythm differences (clef, note feedback and staff) are separate.
 
 ## Archive, phase, and setting
 
@@ -120,11 +148,11 @@ belong in this repo.
 
 ## Implementation and acceptance order
 
-1. On an approved per-song pack, inventory which slots/sections
-   actually execute per story/Free Play entry. Produce a sanitized
-   timeline of first visible CHAR, first moved position, first frame
-   change and CERR judgment response when present. Keep authored pack
-   files and frame material private.
+1. Find an approved per-song pack that actually contains a dynamic
+   layer. Identify the executing story/Free Play phase and record a
+   sanitized timeline of first visible CHAR, first moved position,
+   first frame change and CERR judgment response when present. Keep
+   authored pack files and frame material private.
 2. Port the bounded parser and CHAR layer into the existing prepared
    rhythm asset path, with a generated pack for both entry roles.
    Verify authored coordinates, terminal/removal cases, overlapping
