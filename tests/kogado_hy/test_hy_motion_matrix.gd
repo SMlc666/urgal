@@ -177,6 +177,65 @@ func _auto() -> void:
 	_auto_unpainted_controls()
 	_legacy_skip_cadence()
 	_auto_during_timer()
+	_auto_host_cap_controls()
+
+
+func _auto_host_cap_controls() -> void:
+	const DeliveryClock := preload("res://engines/kogado_hy/hy_auto_delivery_clock.gd")
+	# Exact 10 ms physics periods, not sleep jitter.
+	var cases := [
+		[220000, 21, 308, 100, 8, 99, 0.080, 40000.0],
+		[189999, 21, 308, 100, 8, 99, 0.080, 0.0],
+		[190000, 21, 308, 100, 8, 99, 0.080, 0.0],
+		[190001, 21, 308, 100, 8, 99, 0.080, 10000.0],
+		[280000, 21, 308, 100, 8, 99, 0.080, 100000.0],
+		[280001, 21, 308, 100, 8, 99, 0.080, 0.0],
+		[220000, 22, 308, 100, 8, 99, 0.080, 0.0],
+		[220000, 21, 307, 100, 8, 99, 0.080, 0.0],
+		[220000, 21, 309, 100, 8, 99, 0.080, 0.0],
+		[220000, 21, 308, 120, 8, 99, 0.080, 0.0],
+		[220000, 21, 309, 100, 9, 99, 0.080, 0.0],
+		[220000, 21, 308, 100, 8, 98, 0.080, 0.0],
+		[99999, 21, 308, 100, 8, 99, 0.080, 0.0],
+	]
+	for i in cases.size():
+		var c: Array = cases[i]
+		var delivery := DeliveryClock.new()
+		_need(delivery.observe(100000, 20, 300, 100, 8, 99, 0.01) == 0.0,
+			"first Auto dispatch is not a host stall")
+		_need(delivery.observe(c[0], c[1], c[2], c[3], c[4], c[5], c[6]) == c[7],
+			"Auto-only omitted physics budget case %d" % i)
+	var delivery := DeliveryClock.new()
+	delivery.observe(100000, 20, 300, 100, 8, 99, 0.01)
+	delivery.invalidate()
+	_need(delivery.observe(220000, 21, 308, 100, 8, 99, 0.080) == 0.0,
+		"focus/ownership invalidation must not span a capped gap")
+
+	var p := _new_player()
+	if p == null:
+		return
+	var pos := _install_auto(p)
+	p._process(2.0 / 30.0 + 0.012)
+	var shared_tick := p.avg_anim_tick
+	var uploads: int = p.framebuffer.submitted
+	p._auto_recovered_usec = 16666.666667
+	p._process(0.010)
+	_need(p.avg_anim_tick == shared_tick and p.build_avg_render_state().auto_anim_tick == 3
+		and _at(p, pos) == Color.YELLOW and p.framebuffer.submitted == uploads + 1,
+		"Auto fractional carry dirties the final atlas tile without a shared tick")
+	var retained := p._auto_recovered_usec
+	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT)
+	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
+	p.avg_menu_open = true
+	p.avg_menu_open = false
+	_need(p._auto_recovered_usec == retained, "reacquiring a screen does not rewind Auto phase")
+	p.avg_auto_mode = true
+	_need(p._auto_recovered_usec == retained, "reselecting same state must not reset Auto phase")
+	p.avg_auto_mode = false
+	p.avg_auto_mode = true
+	_need(p._auto_recovered_usec == 0.0 and p.build_avg_render_state().auto_anim_tick == 0,
+		"an actual Auto toggle starts a new atlas phase")
+	p.free()
 
 
 func _auto_unpainted_controls() -> void:

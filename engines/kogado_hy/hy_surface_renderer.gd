@@ -823,6 +823,10 @@ func _avg_panels() -> SubWin:
 	return _subwin
 
 
+func has_painted_auto_animation() -> bool:
+	return _subwin != null and _subwin.has_painted_auto_animation()
+
+
 func avg_button_animation_changes(action: String, selected_tick: int, avg_tick: int) -> bool:
 	return _subwin != null and _subwin.button_animation_changes(action, selected_tick, avg_tick)
 
