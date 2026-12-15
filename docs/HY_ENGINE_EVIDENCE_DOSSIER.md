@@ -645,9 +645,22 @@ five eligible deliveries decrement the counters, the sixth
 settles both panels and releases state 5, and the next dispatch
 runs the following opcode. An elapsed batch counts as one
 delivery for each panel. Simple Display does not disable these
-native text panel fades. Visible swaps need a two-panel
-compositor and are deliberately out of scope here. No text
-interval, user-click debounce, or wall-clock sleep is introduced.
+native text panel fades.
+
+The visible port path crops MesBack from the center and moves the
+outer MesFrame strips inward (`4317CC/43198C`); both are composed before
+the Novel gain (`432318` and parent order `4348CF..43498C`). Date/Time
+keep their current positions at mode entry and independently retarget
+using their own flags and calendar background gate (`436DCC/436E24`).
+A batched update still advances each of these slide positions once;
+the existing cold-entry calendar and elapsed-tick separator remain
+separate. The generated test drives Window confirmation and checks
+actual software framebuffer submissions, including hidden and same-mode
+controls. The host-only H-hidden Novel shortcut retains its existing
+immediate dispatch instead of waiting for unseen overlay paint.
+MenuWin retains its existing frozen-preview policy; this
+does not add a mode-specific confirm latch or an entry-time raw-Ctrl
+cut rule. No native window, handset, or physical timing is verified.
 
 
 ### Actor-bank draw, raw selector 2 (D07)

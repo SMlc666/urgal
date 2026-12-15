@@ -18,6 +18,7 @@ var _calendar_fraction := 0.0
 var _separator_phase := 0
 var _separator_fraction := 0.0
 var _calendar_entry_delivery := false
+var _calendar_mode_delivery := false
 var _tone_codec: Object
 var _tone_input := PackedByteArray()
 var _tone_result: Image
@@ -76,14 +77,18 @@ func _share_strip(id: String, first: String) -> void:
 func _activate(state: Dictionary) -> void:
 	var novel := bool(state.get("novel_mode", false))
 	var visible := bool(state.get("mes_visible", true))
-	tree.set_state("MesWin", {"visible": visible and not novel})
-	tree.set_state("NovelWin", {"visible": visible and novel})
+	var switching := int(state.get("mode_switch_step", -1)) >= 0
+	tree.set_state("MesWin", {"visible": visible and (switching or not novel)})
+	tree.set_state("NovelWin", {"visible": visible and (switching or novel)})
 	tree.set_state("SelWin", {"visible": not state.get("choices", PackedStringArray()).is_empty()})
 	if tree.visible("SelWin"):
 		tree.cancel_press() # SelText now owns input, even outside its rows.
 
 
 func hit(pos: Vector2i, state: Dictionary, press: bool = false) -> Dictionary:
+	if state.get("mode_switch_input", false):
+		tree.cancel_press()
+		return {"type": "none"}
 	_activate(state)
 	# SelTextMouseDown and background advance are immediate. Only the
 	# controls bound through OnClick may remain armed until MouseUp.
@@ -103,6 +108,9 @@ func hit(pos: Vector2i, state: Dictionary, press: bool = false) -> Dictionary:
 
 
 func release(pos: Vector2i, state: Dictionary) -> String:
+	if state.get("mode_switch_input", false):
+		tree.cancel_press()
+		return ""
 	_activate(state)
 	return buttons.get(tree.release(pos), "")
 
@@ -123,6 +131,7 @@ func _paint(id: String, dst: UrgalSurface, frame := 0) -> void:
 func reset_calendar() -> void:
 	_calendar_slides.clear()
 	_calendar_entry_delivery = false
+	_calendar_mode_delivery = false
 
 
 func seed_entry_calendar(state: Dictionary) -> void:
@@ -140,6 +149,32 @@ static func _calendar_allowed(state: Dictionary) -> bool:
 	# Solid transition backgrounds are stored as negative sentinels.
 	var bg := int(state.get("bg_id", -2))
 	return not bool(state.get("novel_mode", false)) and bg >= 0 and bg % 1000 < 500
+
+
+func retarget_mode_calendar(state: Dictionary) -> void:
+	var bg := int(state.get("bg_id", -2))
+	if bg < 0 or bg % 1000 >= 500:
+		reset_calendar()
+		return
+	if _calendar_slides.is_empty():
+		_calendar_fraction = 0.0
+	var to_novel := bool(state.get("novel_mode", false))
+	var valid := [int(state.get("date_month", 0)) > 0 and int(state.get("date_day", 0)) > 0,
+		int(state.get("time_hour", -1)) >= 0 and int(state.get("time_minute", -1)) >= 0]
+	var flags := [bool(state.get("date_enabled", false)), bool(state.get("time_enabled", false))]
+	for i in 2:
+		var id: String = ["DateWin", "TimeWin"][i]
+		if not valid[i]:
+			_calendar_slides.erase(id)
+			continue
+		var previous := 4 if to_novel and flags[i] else 0
+		var start := int(_calendar_slides[id].level) if _calendar_slides.has(id) else previous
+		var target := 4 if not to_novel and flags[i] else 0
+		if start == target:
+			_calendar_slides.erase(id)
+		else:
+			_calendar_slides[id] = {"level": start, "step": 1 if target > start else -1}
+	_calendar_mode_delivery = not _calendar_slides.is_empty()
 
 
 func request_calendar(cmd: String, enabled: bool, immediate: bool, state: Dictionary) -> void:
@@ -160,9 +195,10 @@ func request_calendar(cmd: String, enabled: bool, immediate: bool, state: Dictio
 func tick_calendar(delta: float, skip: bool) -> bool:
 	if _calendar_slides.is_empty():
 		return false
-	# The cold entry slide is delivery-counted (432C28/432D57), not
-	# elapsed-tick-counted like the separator above it (432BE4).
-	if skip and not _calendar_entry_delivery:
+	# Cold entry and mode retargets spend one quarter per delivery.
+	# The independent separator is elapsed-tick-counted (432BE4).
+	var delivery_counted := _calendar_entry_delivery or _calendar_mode_delivery
+	if skip and not delivery_counted:
 		reset_calendar()
 		return true
 	_calendar_fraction += delta * 30.0
@@ -173,7 +209,7 @@ func tick_calendar(delta: float, skip: bool) -> bool:
 	if skip:
 		reset_calendar() # Native applies the skip only on a positive delivery.
 		return true
-	var steps := 1 if _calendar_entry_delivery else ticks
+	var steps := 1 if delivery_counted else ticks
 	for id in _calendar_slides.keys():
 		var slide: Dictionary = _calendar_slides[id]
 		slide.level += slide.step * steps
@@ -181,6 +217,7 @@ func tick_calendar(delta: float, skip: bool) -> bool:
 			_calendar_slides.erase(id)
 	if _calendar_slides.is_empty():
 		_calendar_entry_delivery = false
+		_calendar_mode_delivery = false
 	return true
 
 
@@ -213,7 +250,7 @@ func _position_calendar(id: String, enabled: bool) -> void:
 
 func draw_calendar(dst: UrgalSurface, state: Dictionary) -> void:
 	var allow := _calendar_allowed(state)
-	if not allow:
+	if not allow and not _calendar_mode_delivery:
 		reset_calendar()
 	var month := int(state.get("date_month", 0))
 	var day := int(state.get("date_day", 0))
@@ -363,7 +400,7 @@ func _manual_strip(dst: UrgalSurface, id: String, source_y: int, y: int, height:
 	dst.blit_alpha(art, Rect2i(0, source_y, width, height), bounds.position + Vector2i(0, y), alpha)
 
 
-func _draw_manual_mes(dst: UrgalSurface, concealed: int, alpha: int) -> void:
+func _draw_mes_envelope(dst: UrgalSurface, concealed: int, alpha: int) -> void:
 	# 4317CC keeps the center crop of the background art in place.
 	# 43198C moves the top and bottom outside frame edges inward instead.
 	var bg_height := tree.rect("MesBack").size.y
@@ -382,7 +419,20 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 	_activate(state)
 	var manual := int(state.get("manual_mes_cut", -1))
 	if manual >= 0:
-		_draw_manual_mes(dst, manual, clampi(int(state.get("mes_alpha", 191)), 0, 255))
+		_draw_mes_envelope(dst, manual, clampi(int(state.get("mes_alpha", 191)), 0, 255))
+		return
+	var mode_switch := int(state.get("mode_switch_step", -1))
+	if mode_switch >= 0:
+		tree.set_state("MesWait", {"visible": false})
+		tree.set_state("NovelWait", {"visible": false})
+		if tree.visible("MesWin") and tree.visible("NovelWin"):
+			var cut := mode_switch if state.get("novel_mode", false) else SR01ScriptVM.MODE_SWITCH_STEPS - mode_switch
+			# The centered Mes crop and moving strips sit beneath the
+			# Novel gain, as do the independently drawn calendar panels.
+			_draw_mes_envelope(dst, cut, clampi(int(state.get("mes_alpha", 191)), 0, 255))
+			var area := tree.rect("NovelWin").intersection(Rect2i(Vector2i.ZERO, dst.image.get_size()))
+			if area.has_area():
+				_draw_novel_tone(dst, area, cut)
 		return
 	var novel := tree.visible("NovelWin")
 	if novel:
