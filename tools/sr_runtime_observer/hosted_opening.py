@@ -768,12 +768,16 @@ def capture_roles(obs, run, godot, game, common, report, *,
         import native_opening_calibration as cal
         from opening_first_route import OwnedOpeningWindow, VirtualOpeningWindow
         factory = VirtualOpeningWindow if virtual else OwnedOpeningWindow
+        frames = None
+        if (run/".seal-enabled").is_file():
+            from opening_evidence import CalibrationFrames
+            frames = CalibrationFrames(run/"calibration-evidence")
         try:
             with owned_role(obs, run, "calibration", "original", godot, game, common,
                             **virtual_options) as (process, xid):
                 window = factory(os.environ["DISPLAY"], int(xid), 16, "original", process.pid)
                 cal.calibrate(window, process, game/"SR.exe", atlas, run/"pair"/"refs",
-                              obs.STOP.checkpoint)
+                              obs.STOP.checkpoint, **({"frames": frames} if frames is not None else {}))
         except RoleStartupError as err:
             reason = str(err) if virtual and str(err) in vd.TERMINALS else "driver_startup"
             return opening_failure(report, "CALIBRATION", reason)
@@ -786,6 +790,12 @@ def capture_roles(obs, run, godot, game, common, report, *,
             return opening_failure(report, "CALIBRATION", code)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             return opening_failure(report, "CALIBRATION", vd.NO_CHILD if virtual else "opening_stage_failed")
+        finally:
+            if frames is not None:
+                try:
+                    frames.finish()
+                except (OSError, ValueError):
+                    pass  # Diagnostic capture must not change calibration status.
         # There is no measurement manifest from the calibration instance.
         # Starts below have distinct profiles and fresh pristine resources.
         try:
@@ -886,6 +896,14 @@ def main():
         temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
         if not temp.is_dir() or temp.is_relative_to(ROOT):
             raise ValueError("private directory")
+        from opening_evidence import ARCHIVE_NAME, KEY_NAME, publish
+        evidence_key = os.environ.pop(KEY_NAME, "")
+        evidence_path = temp / ARCHIVE_NAME
+        evidence_ready = bool(evidence_key and not diagnostic and
+                              re.fullmatch(r"[A-Za-z0-9_-]{16}", evidence_key) and
+                              not (evidence_path.exists() or evidence_path.is_symlink()))
+        if evidence_key and not diagnostic and not evidence_ready:
+            print("OPENING_EVIDENCE=INVALID_CONFIGURATION")
         godot = Path(os.environ["GODOT_BIN"]).resolve(strict=True)
         python = temp/"urgal-gdown"/"bin"/"python"
         # Keep the venv interpreter's original path so its package resolution
@@ -895,6 +913,8 @@ def main():
         with tempfile.TemporaryDirectory(prefix="urgal-opening-", dir=temp) as d:
             run = Path(d)
             env = env_for(run)
+            if evidence_ready:
+                (run/".seal-enabled").touch(mode=0o600, exist_ok=False)
             if diagnostic:
                 env["SR_OPENING_NATIVE_INPUT_DIAGNOSTIC"] = ("virtual" if mode == "input-virtual-desktop" else "1")
             if virtual:
@@ -922,6 +942,12 @@ def main():
             status, stage = published_status(child.returncode, run/"report.json",
                                              allow_pair=not diagnostic, input_details=input_details,
                                              opening_details=opening_details)
+            if evidence_ready:
+                try:
+                    sealed = publish(run, evidence_path, evidence_key)
+                    print("OPENING_EVIDENCE=SEALED" if sealed else "OPENING_EVIDENCE=NO_FRAMES")
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    print("OPENING_EVIDENCE=SEAL_FAILED")
             if stage == "unverified":
                 if child.returncode == 124:
                     stage = "opening_worker_timeout"

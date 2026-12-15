@@ -337,7 +337,7 @@ def scene_close(a, b):
 
 
 def observe_pause(window, title, vm_wait, checkpoint, *,
-                  now=time.monotonic, sleep=time.sleep):
+                  now=time.monotonic, sleep=time.sleep, frames=None):
     deadline = now() + 24
     original = grid(title)
     changed = False
@@ -375,6 +375,8 @@ def observe_pause(window, title, vm_wait, checkpoint, *,
         after = after_sample is WaitSample.EXACT_WAIT
         if frame.size != SIZE:
             raise CalibrationError("native_pause_unobserved")
+        if frames is not None:
+            frames.pause(frame, before and after)
         pixels = grid(frame)
         changed |= not scene_close(original, pixels)
         saw_bracketed_wait |= before and after
@@ -511,7 +513,7 @@ def start_verified(window, checkpoint, *, now=time.monotonic, sleep=time.sleep,
     press_verified_start(window, sleep=sleep, witness=witness, root_xid=root_xid, xbutton=xbutton)
 
 
-def calibrate(window, process, executable, atlas_file, destination, checkpoint):
+def calibrate(window, process, executable, atlas_file, destination, checkpoint, *, frames=None):
     if (getattr(window, "role", None) != "original" or
             getattr(window, "expected_pid", None) != process.pid):
         raise CalibrationError("native_title_unverified")
@@ -521,8 +523,11 @@ def calibrate(window, process, executable, atlas_file, destination, checkpoint):
     window.command("mousemove", "639", "479")
     with owned_wait(process.pid, executable) as vm_wait:
         title = observe_title(window, checkpoint)
+        if frames is not None:
+            frames.title = title
         # A failed snapshot does not claim first pause; sampling may still
         # establish native endpoint progress, not an acceptance comparison.
         start_verified(window, checkpoint)
-        pause = observe_pause(window, title, vm_wait, checkpoint)
+        options = {"frames": frames} if frames is not None else {}
+        pause = observe_pause(window, title, vm_wait, checkpoint, **options)
     save_refs(destination, title, pause, atlas)
