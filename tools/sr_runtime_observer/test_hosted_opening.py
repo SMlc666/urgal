@@ -329,10 +329,30 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(evaluate(2, scope=scope, status="NOT_RUN",
                                   first="preroll.wait_missing"), ("NOT_RUN", "preroll.wait_missing"))
         import opening_first_route as route
-        mapped = route.sanitized({"status": "FAIL", "first": "pause.lost", "side": "port"}, scope)
-        self.assertEqual(mapped["first"], "invalid_evidence")
-        self.assertEqual(evaluate(2, **mapped), ("NOT_RUN", "invalid_evidence"))
-        self.assertEqual(evaluate(1, **mapped), ("NOT_RUN", "unverified"))
+        for cause, label in route.COMPARE_EVIDENCE_FAILURES.items():
+            for side in ("port", "original", "private/side"):
+                role = side if side in ("port", "original") else "undefined_side"
+                cursor = f"compare.{role}.{label}"
+                mapped = route.sanitized({"status": "FAIL", "first": cause, "side": side}, scope)
+                self.assertEqual(mapped, {"scope": scope, "status": "ENVIRONMENT_BLOCKED", "first": cursor})
+                self.assertEqual(evaluate(2, **mapped), ("NOT_RUN", cursor))
+                self.assertEqual(evaluate(1, **mapped), ("NOT_RUN", "unverified"))
+                self.assertEqual(h.classify_report(2, mapped, allow_pair=False), ("NOT_RUN", "unverified"))
+        for private in ("pause.lost /private/frame.png", "comparison.unknown", {"not": "a label"}):
+            mapped = route.sanitized({"status": "FAIL", "first": private, "side": "private/side"}, scope)
+            self.assertEqual(mapped["first"], "invalid_evidence")
+            self.assertEqual(evaluate(2, **mapped), ("NOT_RUN", "invalid_evidence"))
+        for phase in ("ORIGINAL_CAPTURE", "PORT_CAPTURE", "COMPARE"):
+            with tempfile.TemporaryFile(mode="w+b") as report:
+                report.write(json.dumps({"status": "ENVIRONMENT_BLOCKED",
+                    "first": "compare.port.pause_lost"}).encode("ascii"))
+                self.assertEqual(h.role_receipt(report, 2, phase,
+                    capture_side="original" if phase != "COMPARE" else None), 2)
+                report.seek(0)
+                row = h.read_report(report)
+                self.assertEqual(row["first"], "compare.port.pause_lost" if phase == "COMPARE"
+                                 else "opening_child_report_invalid")
+                self.assertEqual(row["opening_phase"], phase)
         for code in ("original.not_title", "port.not_title",
                      "original.title_readiness_unverified", "original.title_reference_mismatch",
                      "original.title_seal_not_neutral", "original.title_exact_neutral_reference_mismatch"):
