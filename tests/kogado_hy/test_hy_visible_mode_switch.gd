@@ -394,6 +394,111 @@ func _retry_checkpoint() -> void:
 	p.free()
 
 
+func _set_protected_switch(v: SR01ScriptVM, to_novel: bool, protected: bool) -> void:
+	# Call 4A in the fixture script, as 49 independently clears protection.
+	v.code = PackedByteArray([1, 0, int(protected), 0, 0, 0, 0x4a, 0,
+		1, 0, int(to_novel), 0, 0, 0, 0x46, 0, 0x49, 0])
+
+
+func _check_cut_target(p: Witness, to_novel: bool, tag: String) -> void:
+	var r := p.surface_renderer
+	var hud := r._avg_panels().tree
+	_assert(p.framebuffer.surface.image.get_pixel(240, 200) == _shade(BG, 5 if to_novel else 0)
+		and hud.visible("DateWin") == (not to_novel)
+		and hud.visible("TimeWin") == (not to_novel)
+		and not r._avg_panels()._calendar_mode_delivery, tag + ": settled panel and both calendar donors")
+
+
+func _held_entry_cut(to_novel: bool, protected: bool, ctrl: bool) -> void:
+	var p := _new_window_player()
+	if p == null:
+		_assert(false, "entry cut fixture attached")
+		return
+	var v := _seed(p, not to_novel, to_novel, true, 3, 100)
+	_set_protected_switch(v, to_novel, protected)
+	if ctrl:
+		_key(KEY_CTRL, true)
+		_assert(p._forms.ctrl_skip_held(), "physical Ctrl lease established")
+		_press(KEY_ENTER)
+		_key(KEY_CTRL, false)
+	else:
+		p.avg_skip_mode = true
+		p._process(1.0) # Existing AVG Skip owns this input, not a manual confirm.
+	var tag := "entry cut novel=%s protected=%s ctrl=%s" % [to_novel, protected, ctrl]
+	_assert(v.pc == 16 and v.pause_phase == v.Pause.MODE_SWITCH_RELEASED and not v.waiting_click
+		and v.dispatch_override == protected and not p._forms.ctrl_skip_held(), tag + ": immediate authored cut still yields")
+	_check_cut_target(p, to_novel, tag)
+	p._process(0.0)
+	_assert(v.pc == 16 and not v.waiting_click, tag + ": zero delivery does not dispatch")
+	p.avg_skip_mode = true
+	p.avg_auto_mode = true
+	_press(KEY_ENTER)
+	_assert(v.pc == 16 and not v.waiting_click and not p.avg_skip_mode and not p.avg_auto_mode,
+		tag + ": state 1 confirm cancels latched modes but cannot consume next wait")
+	p._process(TICK)
+	_assert(v.pc == 18 and v.waiting_click and not v.dispatch_override,
+		tag + ": first positive delivery exposes untouched authored wait")
+	p.free()
+
+
+func _confirm_during_handoff(to_novel: bool, protected: bool, mouse: bool, menu: bool) -> void:
+	var p := _new_window_player()
+	if p == null:
+		_assert(false, "confirm cut fixture attached")
+		return
+	var v := _seed(p, not to_novel, to_novel, true, 3, 100)
+	_set_protected_switch(v, to_novel, protected)
+	var fractional_calendar := to_novel and not protected and not mouse and not menu
+	if fractional_calendar:
+		# A separate slow donor can carry 0.8 ticks into this mode switch.
+		p.surface_renderer.request_calendar("SCREEN_FX1", false, false, p.build_avg_render_state())
+		p._process(TICK * 0.8)
+	_press(KEY_ENTER)
+	var tag := "confirm cut novel=%s protected=%s mouse=%s menu=%s" % [to_novel, protected, mouse, menu]
+	_assert(v.pc == 16 and v.pause_phase == v.Pause.MODE_SWITCH and v.pause_ticks == 5
+		and not v.waiting_click, tag + ": unskipped entry still starts the visible envelope")
+	p.avg_skip_mode = true
+	p.avg_auto_mode = true
+	if mouse:
+		_button(p, MOUSE_BUTTON_LEFT) # No moving UI control may acquire this gesture.
+	else:
+		_press(KEY_ENTER)
+	_assert(v.pc == 16 and v.pause_ticks == 5 and not v.waiting_click
+		and not p.surface_renderer.avg_has_capture() and not p.avg_skip_mode and not p.avg_auto_mode,
+		tag + ": confirm only latches motion and clears persistent modes")
+	p._process(0.0)
+	_assert(v.pc == 16 and v.pause_ticks == 5, tag + ": zero-time delivery cannot use the latch")
+	if menu:
+		_press(KEY_ESCAPE)
+		Isolation.deliver_menu_phases(p)
+		_assert(p.avg_menu_open and v.pause_ticks == 5, tag + ": current preview freeze remains in force")
+		_press(KEY_ESCAPE)
+		Isolation.deliver_menu_phases(p)
+		_assert(not p.avg_menu_open and v.pc == 16 and v.pause_ticks == 5,
+			tag + ": ordinary MenuWin cancellation preserves the pending handoff")
+	if fractional_calendar:
+		p._process(TICK * 0.3)
+		_assert(v.pc == 16 and v.pause_ticks == 5
+			and p.surface_renderer._avg_panels()._calendar_mode_delivery,
+			tag + ": earlier fractional calendar tick cannot consume the VM confirm")
+		p._process(TICK * 0.7)
+	else:
+		p._process(TICK)
+	if protected:
+		_assert(v.pc == 16 and v.pause_phase == v.Pause.MODE_SWITCH and v.pause_ticks == 4
+			and p.surface_renderer._avg_panels()._calendar_mode_delivery,
+			tag + ": protected delivery advances normally; both panel and calendar reject cut")
+		for i in range(5):
+			p._process(TICK)
+	_assert(v.pc == 16 and v.pause_phase == v.Pause.MODE_SWITCH_RELEASED and not v.waiting_click,
+		tag + ": panel reaches state 1 before dispatching")
+	_check_cut_target(p, to_novel, tag)
+	p._process(TICK)
+	_assert(v.pc == 18 and v.waiting_click and not v.dispatch_override,
+		tag + ": the authored wait is still untouched on the next delivery")
+	p.free()
+
+
 func _run() -> void:
 	root.content_scale_size = VIEW
 	root.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
@@ -407,6 +512,13 @@ func _run() -> void:
 	_calendar_partial()
 	_input_continuity(false)
 	_input_continuity(true)
+	for to_novel in [false, true]:
+		for protected in [false, true]:
+			_held_entry_cut(to_novel, protected, true)
+			for mouse in [false, true]:
+				_confirm_during_handoff(to_novel, protected, mouse, false)
+		_held_entry_cut(to_novel, false, false)
+	_confirm_during_handoff(true, false, false, true)
 	for held in [false, true]:
 		for protected in [false, true]:
 			_user_hidden(held, protected)

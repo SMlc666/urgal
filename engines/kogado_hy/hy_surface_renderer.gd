@@ -876,8 +876,8 @@ func seed_entry_calendar(state: Dictionary) -> void:
 	_avg_panels().seed_entry_calendar(state)
 
 
-func retarget_mode_calendar(state: Dictionary) -> void:
-	_avg_panels().retarget_mode_calendar(state)
+func retarget_mode_calendar(state: Dictionary, immediate := false) -> void:
+	_avg_panels().retarget_mode_calendar(state, immediate)
 
 
 func request_calendar(cmd: String, enabled: bool, immediate: bool, state: Dictionary) -> void:

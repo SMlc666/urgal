@@ -135,46 +135,53 @@ func _mode_switch_dispatch(p: ProbePlayer, vm: SR01ScriptVM) -> void:
 	for shown: bool in [false, true]:
 		for direction in [[false, 0], [true, -2], [false, 3], [true, 0]]:
 			for protected: bool in [false, true]:
-				vm.reset_execution()
-				p.app_state = p.AppState.AVG
-				p.avg_skip_mode = protected # Covers a latched but protected toggle.
-				vm.novel_mode = direction[0]
-				vm.message_visible = shown
-				vm.dispatch_override = protected
-				vm.message_buffer = "old ink"
-				vm.code = PackedByteArray([1,0,0,0,0,0, 0x46,0, 0x49,0])
-				vm.code.encode_s32(2, direction[1])
-				var wanted: bool = direction[1] != 0
-				var changes := vm.novel_mode != wanted
-				var held := changes
-				p._step_vm_until_pause()
-				check(vm.novel_mode == wanted and vm.message_visible == shown
-					and (vm.message_buffer.is_empty() if changes else vm.message_buffer == "old ink"),
-					"0x46 normalizes the operand, clears ink only on changes and preserves hidden state")
-				check(vm.pc == (8 if held else 10) and vm.waiting_click != held,
-					"any changed hosted mode holds the next instruction; a same mode does not")
-				if held and shown:
-					check(vm.pause_phase == vm.Pause.MODE_SWITCH and vm.pause_ticks == 5 and not vm.step()
-						and p.save_slot(0) == ERR_UNAVAILABLE, "visible change enters a full two-panel checkpoint")
-					for _phase in range(6):
-						p._process(1.0 / 30.0)
-					check(vm.pc == 8 and vm.pause_phase == vm.Pause.MODE_SWITCH_RELEASED and not vm.waiting_click,
-						"visible handoff paints and releases before the next instruction")
-					p._process(1.0 / 30.0)
-					check(vm.pc == 10 and vm.waiting_click, "visible handoff releases exactly one next wait")
-				elif held:
-					check(vm.pause_phase == vm.Pause.RELEASED and not vm.step() and p.save_slot(0) == ERR_UNAVAILABLE,
-						"hidden switch has no fade, rejects premature dispatch and cannot checkpoint mid-handoff")
-					p.advance_or_confirm()
-					p._process(0.0)
-					p._process(1.0 / 60)
-					check(vm.pc == 8 and not vm.waiting_click, "hidden mode: click or sub-tick cannot dispatch")
-					p.app_state = p.AppState.CONFIG_MENU
-					p._process(0.5)
+				for raw_skip: bool in [false, true]:
+					vm.reset_execution()
 					p.app_state = p.AppState.AVG
-					p._process(1.0 / 60)
-					check(vm.pc == 10 and vm.waiting_click and vm.pause_phase == vm.Pause.NONE and not vm.message_visible,
-						"first nonzero delivery dispatches exactly once with unchanged visibility")
+					p.avg_skip_mode = raw_skip # Independent of the authored protection flag.
+					vm.novel_mode = direction[0]
+					vm.message_visible = shown
+					vm.dispatch_override = protected
+					vm.message_buffer = "old ink"
+					vm.code = PackedByteArray([1,0,0,0,0,0, 0x46,0, 0x49,0])
+					vm.code.encode_s32(2, direction[1])
+					var wanted: bool = direction[1] != 0
+					var changes := vm.novel_mode != wanted
+					var held := changes
+					p._step_vm_until_pause()
+					check(vm.novel_mode == wanted and vm.message_visible == shown
+						and (vm.message_buffer.is_empty() if changes else vm.message_buffer == "old ink"),
+						"0x46 normalizes the operand, clears ink only on changes and preserves hidden state")
+					check(vm.pc == (8 if held else 10) and vm.waiting_click != held,
+						"any changed hosted mode holds the next instruction; a same mode does not")
+					if held and shown:
+						if raw_skip:
+							check(vm.pause_phase == vm.Pause.MODE_SWITCH_RELEASED and vm.pause_ticks == 0
+								and not vm.step() and p.save_slot(0) == ERR_UNAVAILABLE,
+								"visible mode cuts on the raw entry latch even when protected, but still yields")
+							p._process(0.0)
+						else:
+							check(vm.pause_phase == vm.Pause.MODE_SWITCH and vm.pause_ticks == 5 and not vm.step()
+								and p.save_slot(0) == ERR_UNAVAILABLE, "visible change enters a full two-panel checkpoint")
+							for _phase in range(6):
+								p._process(1.0 / 30.0)
+						check(vm.pc == 8 and vm.pause_phase == vm.Pause.MODE_SWITCH_RELEASED and not vm.waiting_click,
+							"visible handoff paints and releases before the next instruction")
+						p._process(1.0 / 30.0)
+						check(vm.pc == 10 and vm.waiting_click, "visible handoff releases exactly one next wait")
+					elif held:
+						check(vm.pause_phase == vm.Pause.RELEASED and not vm.step() and p.save_slot(0) == ERR_UNAVAILABLE,
+							"hidden switch has no fade, rejects premature dispatch and cannot checkpoint mid-handoff")
+						p.advance_or_confirm()
+						p._process(0.0)
+						p._process(1.0 / 60)
+						check(vm.pc == 8 and not vm.waiting_click, "hidden mode: click or sub-tick cannot dispatch")
+						p.app_state = p.AppState.CONFIG_MENU
+						p._process(0.5)
+						p.app_state = p.AppState.AVG
+						p._process(1.0 / 60)
+						check(vm.pc == 10 and vm.waiting_click and vm.pause_phase == vm.Pause.NONE and not vm.message_visible,
+							"first nonzero delivery dispatches exactly once with unchanged visibility")
 	p.avg_skip_mode = false
 	vm.reset_execution()
 	vm.code = PackedByteArray([1,0,1,0,0,0, 0x46,0, 0x49,0])

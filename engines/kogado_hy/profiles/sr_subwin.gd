@@ -151,9 +151,10 @@ static func _calendar_allowed(state: Dictionary) -> bool:
 	return not bool(state.get("novel_mode", false)) and bg >= 0 and bg % 1000 < 500
 
 
-func retarget_mode_calendar(state: Dictionary) -> void:
+func retarget_mode_calendar(state: Dictionary, immediate := false) -> void:
 	var bg := int(state.get("bg_id", -2))
-	if bg < 0 or bg % 1000 >= 500:
+	# 4364FB–436508 passes the entry-time cut to both calendar targets.
+	if immediate or bg < 0 or bg % 1000 >= 500:
 		reset_calendar()
 		return
 	if _calendar_slides.is_empty():

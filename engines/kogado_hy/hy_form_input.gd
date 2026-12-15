@@ -253,6 +253,10 @@ func _avg_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 		if mb.pressed:
 			handle_logical_click(pos, mb.button_index)
 		return
+	if mb.button_index == MOUSE_BUTTON_LEFT and player.avg_mes_visible and player.mode_switch_owns_input():
+		if mb.pressed:
+			handle_logical_click(pos, mb.button_index)
+		return
 	var renderer := player.surface_renderer
 	if mb.button_index != MOUSE_BUTTON_LEFT or not player.avg_mes_visible:
 		if mb.pressed and mb.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_WHEEL_UP]:
@@ -786,6 +790,12 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 		if button == MOUSE_BUTTON_RIGHT:
 			commands.open_menu_win()
 			return "menu_open"
+		if button == MOUSE_BUTTON_LEFT and player.avg_mes_visible and player.mode_switch_owns_input():
+			if not Rect2i(0, 0, 640, 480).has_point(logical_pos):
+				return ""
+			# 437798 -> 4369C4: background confirm, no moving control capture.
+			player.advance_or_confirm()
+			return "advance"
 		if not player.avg_mes_visible:
 			player.avg_mes_visible = true
 			player.avg_dirty = true

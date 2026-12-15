@@ -658,9 +658,21 @@ separate. The generated test drives Window confirmation and checks
 actual software framebuffer submissions, including hidden and same-mode
 controls. The host-only H-hidden Novel shortcut retains its existing
 immediate dispatch instead of waiting for unseen overlay paint.
-MenuWin retains its existing frozen-preview policy; this
-does not add a mode-specific confirm latch or an entry-time raw-Ctrl
-cut rule. No native window, handset, or physical timing is verified.
+The entry-time cut uses the raw persistent Skip (+82) or momentary Ctrl
+(+84) at `436476–43648A`, even when protected. Both panel helpers set
+their ready endpoints (e.g. `4312FF`, `431D55`), so `4364DD–4364F6`
+does not enter state 5; the dispatcher still stops at `42625A`.
+`4364FB–436508` forwards this immediate choice to both calendar targets.
+During moving state 5, background mouse confirm (`437798`) and keyboard
+confirm (`435229`) clear persistent Skip/Auto (`436A0E–436A17`) and
+latch +81 (`4369B0–4369C3`). Released state 1 clears the modes without
+latching. Only the next unprotected nonzero AVG delivery can use +81
+(`4359C2–4359FE`); its same cut reaches the moving calendars via
+`435A86 → 4329B0` and transitions to state 1 without dispatch
+(`436061–43608A`). The following positive delivery may expose the next
+authored wait without consuming it. MenuWin retains its frozen preview;
+the change does not alter overlay capture, other key policies or clocks.
+No native window, handset, or physical timing is verified.
 
 
 ### Actor-bank draw, raw selector 2 (D07)
