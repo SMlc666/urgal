@@ -22,7 +22,7 @@ static func advance_title_entry(player: KogadoHyMainPlayer) -> bool:
 	player._process(32.0 / 30.0)
 	player._process(0.0)
 	player._process(31.0 / 30.0)
-	if player.app_state != player.AppState.TITLE_ENTRY or player.engine.vm.waiting_stage:
+	if player.app_state != player.AppState.TITLE_ENTRY or player.engine.vm.waiting_stage != (player._entry._prepared_vm == player.engine.vm):
 		return false
 	player._process(1.0 / 30.0)
 	return player.app_state == player.AppState.AVG
