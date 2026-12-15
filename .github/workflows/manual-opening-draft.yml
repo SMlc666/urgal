@@ -52,6 +52,7 @@ jobs:
       - name: Check source presence without fetching
         env:
           SR_OPENING_DRIVE_FILE_ID: ${{ secrets.SR_OPENING_DRIVE_FILE_ID }}
+          SR_OPENING_EXPECTED_DRIVE_ID_SHA256: ${{ secrets.SR_OPENING_EXPECTED_DRIVE_ID_SHA256 }}
           SR_OPENING_REFS_DRIVE_FILE_ID: ${{ secrets.SR_OPENING_REFS_DRIVE_FILE_ID }}
         shell: bash
         run: |
@@ -75,6 +76,7 @@ jobs:
         env:
           OPENING_MODE: ${{ inputs.mode }}
           SR_OPENING_DRIVE_FILE_ID: ${{ secrets.SR_OPENING_DRIVE_FILE_ID }}
+          SR_OPENING_EXPECTED_DRIVE_ID_SHA256: ${{ secrets.SR_OPENING_EXPECTED_DRIVE_ID_SHA256 }}
           SR_OPENING_REFS_DRIVE_FILE_ID: ${{ secrets.SR_OPENING_REFS_DRIVE_FILE_ID }}
         run: |
           set +x

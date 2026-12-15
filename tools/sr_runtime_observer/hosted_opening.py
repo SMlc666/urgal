@@ -2,6 +2,7 @@
 import contextlib
 from enum import Enum, IntEnum
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -43,6 +44,13 @@ class FetchExit(IntEnum):
     RETRIEVAL_UNCONFIRMED = 73
     TLS_OR_PROXY = 74
     LOCAL_IO = 75
+    DIRECT_REDIRECT = 76
+    DIRECT_DENIED = 77
+    DIRECT_MISSING = 78
+    DIRECT_THROTTLED = 79
+    DIRECT_HTTP_STATUS = 80
+    DIRECT_HTML = 81
+    DIRECT_NOT_ZIP = 82
 
 
 FETCH_CODE = f"""
@@ -70,13 +78,23 @@ try:
                 sys.exit(0)
             with requests.get(url, stream=True, allow_redirects=False, timeout=(20, 30),
                               headers={{"Accept-Encoding": "identity"}}) as response:
-                if response.status_code != 200 or response.headers.get(
-                        "Content-Type", "").split(";", 1)[0].strip().lower() == "text/html":
-                    sys.exit({FetchExit.RETRIEVAL_UNCONFIRMED.value})
+                status = response.status_code
+                if 300 <= status < 400:
+                    sys.exit({FetchExit.DIRECT_REDIRECT.value})
+                if status in (401, 403):
+                    sys.exit({FetchExit.DIRECT_DENIED.value})
+                if status in (404, 410):
+                    sys.exit({FetchExit.DIRECT_MISSING.value})
+                if status == 429:
+                    sys.exit({FetchExit.DIRECT_THROTTLED.value})
+                if status != 200:
+                    sys.exit({FetchExit.DIRECT_HTTP_STATUS.value})
+                if response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() == "text/html":
+                    sys.exit({FetchExit.DIRECT_HTML.value})
                 chunks = response.iter_content(chunk_size=1024 * 1024)
                 first = next(chunks, b"")
                 if not first.startswith(b"PK\\x03\\x04"):
-                    sys.exit({FetchExit.RETRIEVAL_UNCONFIRMED.value})
+                    sys.exit({FetchExit.DIRECT_NOT_ZIP.value})
                 out.write(first)
                 for data in chunks:
                     if out.tell() + len(data) > {MAX_ZIP}:
@@ -104,6 +122,8 @@ except OSError:
 
 class SourceStage(Enum):
     LOCATOR_INVALID = "source_locator_invalid"
+    LOCATOR_PIN_INVALID = "source_locator_pin_invalid"
+    LOCATOR_PIN_MISMATCH = "source_locator_pin_mismatch"
     DOWNLOAD_UNAVAILABLE = "source_download_unavailable"
     DOWNLOAD_TIMEOUT = "source_download_timeout"
     DOWNLOAD_CONNECTION = "source_download_connection"
@@ -111,6 +131,13 @@ class SourceStage(Enum):
     DOWNLOAD_RETRIEVAL_UNCONFIRMED = "source_download_retrieval_unconfirmed"
     DOWNLOAD_TLS_OR_PROXY = "source_download_tls_or_proxy"
     DOWNLOAD_LOCAL_IO = "source_download_local_io"
+    DOWNLOAD_DIRECT_REDIRECT = "source_download_direct_redirect"
+    DOWNLOAD_DIRECT_DENIED = "source_download_direct_denied"
+    DOWNLOAD_DIRECT_MISSING = "source_download_direct_missing"
+    DOWNLOAD_DIRECT_THROTTLED = "source_download_direct_throttled"
+    DOWNLOAD_DIRECT_HTTP_STATUS = "source_download_direct_http_status"
+    DOWNLOAD_DIRECT_HTML = "source_download_direct_html"
+    DOWNLOAD_DIRECT_NOT_ZIP = "source_download_direct_not_zip"
     ARCHIVE_UNREADABLE = "source_archive_unreadable"
     ARCHIVE_LIMIT = "source_archive_limit"
     PIN_MISMATCH = "source_pin_mismatch"
@@ -131,6 +158,13 @@ FETCH_FAILURES = {
     FetchExit.RETRIEVAL_UNCONFIRMED: SourceStage.DOWNLOAD_RETRIEVAL_UNCONFIRMED,
     FetchExit.TLS_OR_PROXY: SourceStage.DOWNLOAD_TLS_OR_PROXY,
     FetchExit.LOCAL_IO: SourceStage.DOWNLOAD_LOCAL_IO,
+    FetchExit.DIRECT_REDIRECT: SourceStage.DOWNLOAD_DIRECT_REDIRECT,
+    FetchExit.DIRECT_DENIED: SourceStage.DOWNLOAD_DIRECT_DENIED,
+    FetchExit.DIRECT_MISSING: SourceStage.DOWNLOAD_DIRECT_MISSING,
+    FetchExit.DIRECT_THROTTLED: SourceStage.DOWNLOAD_DIRECT_THROTTLED,
+    FetchExit.DIRECT_HTTP_STATUS: SourceStage.DOWNLOAD_DIRECT_HTTP_STATUS,
+    FetchExit.DIRECT_HTML: SourceStage.DOWNLOAD_DIRECT_HTML,
+    FetchExit.DIRECT_NOT_ZIP: SourceStage.DOWNLOAD_DIRECT_NOT_ZIP,
 }
 FETCH_RETRYABLE = {FetchExit.TIMEOUT, FetchExit.CONNECTION, FetchExit.INTERRUPTED_BODY}
 
@@ -787,6 +821,7 @@ def main():
             raise ValueError("not configured")
         expected = pins()
         a = os.environ.pop("SR_OPENING_DRIVE_FILE_ID", "")
+        a_pin = os.environ.pop("SR_OPENING_EXPECTED_DRIVE_ID_SHA256", "")
         b = os.environ.pop("SR_OPENING_REFS_DRIVE_FILE_ID", "")
         calibration = expected.get("reference_mode") == "native-calibration"
         diagnostic = mode in ("input-diagnostic", "input-virtual-desktop")
@@ -796,6 +831,11 @@ def main():
         cursor = "source_missing"
         if not a or (not calibration and not b):
             raise ValueError("missing private source")
+        if a_pin:
+            if not re.fullmatch("[0-9a-f]{64}", a_pin):
+                raise SourceFailure(SourceStage.LOCATOR_PIN_INVALID)
+            if not hmac.compare_digest(hashlib.sha256(a.encode("utf-8")).hexdigest(), a_pin):
+                raise SourceFailure(SourceStage.LOCATOR_PIN_MISMATCH)
         if mode == "check-source":
             print("SOURCE_GATE=PASS ORIGINAL_PAIR=NOT_RUN")
             return 0

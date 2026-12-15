@@ -56,7 +56,7 @@ class DownloadTypeTest(unittest.TestCase):
             (ChunkedEncodingError(), b"", 1),
             (SSLError(), b"", h.FetchExit.TLS_OR_PROXY),
             (ProxyError(), b"", h.FetchExit.TLS_OR_PROXY),
-            (FileURLRetrievalError("private URL"), b"", h.FetchExit.RETRIEVAL_UNCONFIRMED),
+            (FileURLRetrievalError("private URL"), b"", h.FetchExit.DIRECT_DENIED),
             (RequestException(response=object()), b"", 1),
             (OSError("private path"), b"", h.FetchExit.LOCAL_IO),
             (RuntimeError("unknown"), b"", None),
@@ -66,12 +66,13 @@ class DownloadTypeTest(unittest.TestCase):
         unresolved = FileURLRetrievalError("private URL")
         cases += (
             (unresolved, b"bytes already written", blocked),
-            (unresolved, b"", blocked, 302, "", ()),
-            (unresolved, b"", blocked, 403, "", ()),
-            (unresolved, b"", blocked, 429, "", ()),
-            (unresolved, b"", blocked, 206, "", (b"PK\x03\x04",)),
-            (unresolved, b"", blocked, 200, "text/html; charset=UTF-8", ()),
-            (unresolved, b"", blocked, 200, "", (b"not ZIP",)),
+            (unresolved, b"", h.FetchExit.DIRECT_REDIRECT, 302, "", ()),
+            (unresolved, b"", h.FetchExit.DIRECT_DENIED, 403, "", ()),
+            (unresolved, b"", h.FetchExit.DIRECT_MISSING, 404, "", ()),
+            (unresolved, b"", h.FetchExit.DIRECT_THROTTLED, 429, "", ()),
+            (unresolved, b"", h.FetchExit.DIRECT_HTTP_STATUS, 206, "", (b"PK\x03\x04",)),
+            (unresolved, b"", h.FetchExit.DIRECT_HTML, 200, "text/html; charset=UTF-8", ()),
+            (unresolved, b"", h.FetchExit.DIRECT_NOT_ZIP, 200, "", (b"not ZIP",)),
             (unresolved, b"", 0, 200, "application/octet-stream", (b"PK\x03\x04", b"fixture")),
         )
         for err, payload, expected, *fallback in cases:
@@ -381,7 +382,7 @@ class HostedReadinessTest(unittest.TestCase):
         self.assertNotIn(self.env["SR_OPENING_DRIVE_FILE_ID"], text)
         return rc, text
 
-    def test_source_gate_is_presence_only_and_precedes_runtime(self):
+    def test_source_gate_without_pin_precedes_runtime(self):
         self.assertEqual(self.entry("rehearse", SR_OPENING_DRIVE_FILE_ID=""),
                          (0, "PREFLIGHT=PASS ORIGINAL_PAIR=NOT_RUN"))
         self.assertEqual(self.entry("check-source", GODOT_BIN=""),
@@ -392,6 +393,20 @@ class HostedReadinessTest(unittest.TestCase):
         del self.expected["reference_mode"]
         self.expected["references_zip_sha256"] = "2"*64
         self.assertEqual(self.entry("check-source"), (2, "ORIGINAL_PAIR=NOT_RUN CURSOR=source_missing"))
+        self.fetch.assert_not_called()
+        self.unpack.assert_not_called()
+
+    def test_optional_locator_pin_only_publishes_fixed_status(self):
+        good = hashlib.sha256(self.env["SR_OPENING_DRIVE_FILE_ID"].encode()).hexdigest()
+        env_key = "SR_OPENING_EXPECTED_DRIVE_ID_SHA256"
+        self.assertEqual(self.entry("check-source", **{env_key: good}),
+                         (0, "SOURCE_GATE=PASS ORIGINAL_PAIR=NOT_RUN"))
+        for mode in ("check-source", "real"):
+            for candidate, stage in (("a"*64, "source_locator_pin_mismatch"),
+                                     ("bad_pin_do_not_print", "source_locator_pin_invalid")):
+                with self.subTest(mode=mode, stage=stage):
+                    self.assertEqual(self.entry(mode, **{env_key: candidate}),
+                                     (2, f"ORIGINAL_PAIR=NOT_RUN CURSOR={stage}"))
         self.fetch.assert_not_called()
         self.unpack.assert_not_called()
 
@@ -492,6 +507,13 @@ class HostedReadinessTest(unittest.TestCase):
             (subprocess.TimeoutExpired(detail, 360, output=detail, stderr=detail),
              "source_download_timeout"),
             (h.FetchExit.RETRIEVAL_UNCONFIRMED, "source_download_retrieval_unconfirmed"),
+            (h.FetchExit.DIRECT_REDIRECT, "source_download_direct_redirect"),
+            (h.FetchExit.DIRECT_DENIED, "source_download_direct_denied"),
+            (h.FetchExit.DIRECT_MISSING, "source_download_direct_missing"),
+            (h.FetchExit.DIRECT_THROTTLED, "source_download_direct_throttled"),
+            (h.FetchExit.DIRECT_HTTP_STATUS, "source_download_direct_http_status"),
+            (h.FetchExit.DIRECT_HTML, "source_download_direct_html"),
+            (h.FetchExit.DIRECT_NOT_ZIP, "source_download_direct_not_zip"),
             (h.FetchExit.TLS_OR_PROXY, "source_download_tls_or_proxy"),
             (h.FetchExit.LOCAL_IO, "source_download_local_io"),
             (0, "source_pin_mismatch"),
