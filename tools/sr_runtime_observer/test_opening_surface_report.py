@@ -10,14 +10,18 @@ class SurfaceReportTests(unittest.TestCase):
     def test_only_bounded_diagnostic_outcomes_cross_report_boundary(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "report.json"
-            def read(value, rc=2, status="NOT_RUN", first="surface_observed"):
-                path.write_text(json.dumps(dict(status=status, first=first, surface=value)))
+            def read(value, rc=2, status="NOT_RUN", first="surface_observed",
+                     frames=20, black=3, stable=True):
+                path.write_text(json.dumps(dict(status=status, first=first, surface=value,
+                                                exact_frames=frames, exact_black=black,
+                                                stable_valid=stable)))
                 return published_surface(rc, path)
 
             valid = {"exact_wait": {"both_flat_uncovered": 3},
                      "other": {"root_changed": 1}}
             self.assertEqual(read(valid), ("surface_observed",
-                             "exact_wait:both_flat_uncovered:3,other:root_changed:1"))
+                             "exact_wait:both_flat_uncovered:3,other:root_changed:1",
+                             "exact=20 black=3 stable=1"))
             self.assertIsNone(read(valid, rc=0))
             self.assertIsNone(read(valid, status="OBSERVED_VISUAL_PASS"))
             self.assertIsNone(read(valid, first="surface_no_black_observed"))
@@ -25,4 +29,11 @@ class SurfaceReportTests(unittest.TestCase):
             self.assertIsNone(read({"exact_wait": {"private_path": 1}, "other": {}}))
             self.assertIsNone(read({"exact_wait": {}, "other": {"unknown": True}}))
             self.assertEqual(read({"exact_wait": {}, "other": {}},
-                                  first="surface_partial"), ("surface_partial", "none"))
+                                  first="surface_partial"), ("surface_partial", "none",
+                                                               "exact=20 black=3 stable=1"))
+            self.assertIsNone(read(valid, black=2))
+            self.assertIsNone(read(valid, frames=2, black=0))
+            self.assertIsNone(read(valid, frames=241))
+            self.assertEqual(read({"exact_wait": {}, "other": {}}, first="surface_no_black_observed",
+                                  frames=0, black=0, stable=False),
+                             ("surface_no_black_observed", "none", "exact=0 black=0 stable=0"))

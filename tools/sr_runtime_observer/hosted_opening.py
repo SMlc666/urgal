@@ -559,10 +559,12 @@ def inner(run, godot):
     common = env_for(run)
     common.update(LC_ALL="ja_JP.UTF-8", SR_PRIVATE_PAIR_ROOT=str(pair), SR_PRIVATE_OPENING_APPROVED="1")
     diagnostic = os.environ.get("SR_OPENING_NATIVE_INPUT_DIAGNOSTIC")
-    if os.environ.get("SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC") == "virtual":
+    surface_mode = os.environ.get("SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC")
+    if surface_mode in ("virtual", "virtual-gdi"):
         check_game(game)
         with (run/"report.json").open("xb") as report:
-            return diagnose_surface(obs, run, godot, game, common, report)
+            return diagnose_surface(obs, run, godot, game, common, report,
+                                    gdi=surface_mode == "virtual-gdi")
     if diagnostic in ("1", "virtual"):
         check_game(game)
         with (run/"report.json").open("xb") as report:
@@ -715,7 +717,7 @@ def diagnose_input(obs, run, godot, game, common, report, *, virtual=False):
     return 2
 
 
-def diagnose_surface(obs, run, godot, game, common, report):
+def diagnose_surface(obs, run, godot, game, common, report, *, gdi=False):
     """Separate original-only run; video verdicts and capture are never called."""
     import native_opening_calibration as cal
     from opening_first_route import VirtualOpeningWindow
@@ -724,6 +726,15 @@ def diagnose_surface(obs, run, godot, game, common, report):
     results = {"exact_wait": {}, "other": {}}
     budget = {"exact_wait": 8, "other": 4}
     report_status = "surface_no_black_observed"
+    exact_frames = exact_black = valid_streak = 0
+    stable_valid = False
+    anchor = None
+    anchor_time = 0.
+    # Only this original-only diagnostic requests a different Wine renderer.
+    # Wine 9 reads WINE_D3D_CONFIG in wined3d_main.c; do not propagate it to
+    # the downloader, the port, or any normal scoring run.
+    if gdi:
+        common = dict(common, WINE_D3D_CONFIG="renderer=gdi")
     try:
         with owned_role(obs, run, "input-diagnostic", "original", godot, game,
                         common, virtual=True) as (process, xid):
@@ -734,7 +745,7 @@ def diagnose_surface(obs, run, godot, game, common, report):
             with cal.owned_wait(process.pid, game/"SR.exe") as vm:
                 if vm is None:
                     raise cal.CalibrationError("native_vm_reader_unavailable")
-                cal.observe_title(window, checkpoint)
+                title = cal.observe_title(window, checkpoint)
                 cal.start_verified(window, checkpoint)
                 deadline = time.monotonic() + 24
                 while time.monotonic() < deadline and budget["exact_wait"]:
@@ -743,10 +754,25 @@ def diagnose_surface(obs, run, godot, game, common, report):
                     window.check()
                     frame = window.grab()
                     second = vm()
-                    if (frame.size == cal.SIZE and frame.mode == "RGB"
-                            and frame.getbbox() is None):
-                        phase = ("exact_wait" if first is second is cal.WaitSample.EXACT_WAIT
-                                 else "other")
+                    stamp = time.monotonic()
+                    exact = first is second is cal.WaitSample.EXACT_WAIT
+                    usable = frame.size == cal.SIZE and frame.mode == "RGB"
+                    black = usable and frame.getbbox() is None
+                    if exact:
+                        exact_frames += 1
+                        exact_black += int(black)
+                    if not stable_valid:
+                        if exact and usable and not black and cal.calibrated_pause(title, frame):
+                            pixels = cal.grid(frame)
+                            if anchor is None or not cal.scene_close(anchor, pixels):
+                                anchor, anchor_time, valid_streak = pixels, stamp, 1
+                            else:
+                                valid_streak += 1
+                                stable_valid = valid_streak >= 4 and stamp - anchor_time >= .50
+                        else:
+                            anchor, valid_streak = None, 0
+                    if black:
+                        phase = "exact_wait" if exact else "other"
                         if budget[phase]:
                             budget[phase] -= 1
                             result = probe(window, expected_black=BLACK)
@@ -762,7 +788,8 @@ def diagnose_surface(obs, run, godot, game, common, report):
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         report_status = "surface_partial"
     report.write(json.dumps({"status": "NOT_RUN", "first": report_status,
-                             "surface": results}).encode("ascii"))
+                             "surface": results, "exact_frames": exact_frames,
+                             "exact_black": exact_black, "stable_valid": stable_valid}).encode("ascii"))
     return 2
 
 
@@ -775,7 +802,8 @@ def published_surface(rc, path):
     try:
         with path.open("rb") as report:
             row = read_report(report)
-        if (set(row) != {"status", "first", "surface"} or row["status"] != "NOT_RUN"
+        if (set(row) != {"status", "first", "surface", "exact_frames", "exact_black",
+                         "stable_valid"} or row["status"] != "NOT_RUN"
                 or row["first"] not in ("surface_no_black_observed", "surface_partial",
                                         "surface_observed")):
             return None
@@ -794,7 +822,13 @@ def published_surface(rc, path):
         if (row["first"] == "surface_no_black_observed" and fields or
                 row["first"] == "surface_observed" and not fields):
             return None
-        return row["first"], ",".join(fields) or "none"
+        exact_frames, exact_black, stable = row["exact_frames"], row["exact_black"], row["stable_valid"]
+        if (type(exact_frames) is not int or type(exact_black) is not int or type(stable) is not bool
+                or not 0 <= exact_black <= exact_frames <= 240 or (stable and exact_frames < 4)
+                or sum(phases["exact_wait"].values()) > exact_black):
+            return None
+        health = f"exact={exact_frames} black={exact_black} stable={int(stable)}"
+        return row["first"], ",".join(fields) or "none", health
     except (OSError, ValueError, TypeError, RecursionError):
         return None
 
@@ -957,7 +991,8 @@ def main():
             print("PREFLIGHT=PASS ORIGINAL_PAIR=NOT_RUN")
             return 0
         if (mode not in ("real", "real-virtual-desktop", "input-diagnostic",
-                         "input-virtual-desktop", "surface-virtual-desktop", "check-source")
+                         "input-virtual-desktop", "surface-virtual-desktop",
+                         "surface-virtual-gdi", "check-source")
                 or not DRIVER.is_file() or not FIXED_PINS.is_file()):
             raise ValueError("not configured")
         expected = pins()
@@ -967,7 +1002,7 @@ def main():
         calibration = expected.get("reference_mode") == "native-calibration"
         diagnostic = mode in ("input-diagnostic", "input-virtual-desktop")
         virtual = mode == "real-virtual-desktop"
-        surface_only = mode == "surface-virtual-desktop"
+        surface_only = mode in ("surface-virtual-desktop", "surface-virtual-gdi")
         if (diagnostic or virtual or surface_only) and not calibration:
             raise ValueError("mode requires native calibration")
         cursor = "source_missing"
@@ -1010,7 +1045,8 @@ def main():
             if virtual:
                 env["SR_OPENING_REAL_VIRTUAL"] = "1"
             if surface_only:
-                env["SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC"] = "virtual"
+                env["SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC"] = (
+                    "virtual-gdi" if mode == "surface-virtual-gdi" else "virtual")
             cursor = "source"
             bundles = [(a, "original_zip_sha256", run/"game")]
             (run/"pair").mkdir(mode=0o700)
@@ -1034,7 +1070,7 @@ def main():
             if surface_only:
                 diagnostic_result = published_surface(child.returncode, run/"report.json")
                 if diagnostic_result is not None:
-                    stage, surface_details = diagnostic_result
+                    stage, surface_details, surface_health = diagnostic_result
             else:
                 status, stage = published_status(child.returncode, run/"report.json",
                                                  allow_pair=not diagnostic, input_details=input_details,
@@ -1061,6 +1097,7 @@ def main():
     opening_phase = f" OPENING_STAGE={opening_details['phase']}" if "phase" in opening_details else ""
     if surface_details is not None:
         print(f"OPENING_SURFACE={surface_details}")
+        print(f"OPENING_SURFACE_HEALTH={surface_health}")
     print(f"ORIGINAL_PAIR={status} CURSOR={cursor if stage == 'unverified' else stage}{focus}{xbutton}{opening_phase}")
     return {"PASS": 0, "DIFF": 1}.get(status, 2)
 
