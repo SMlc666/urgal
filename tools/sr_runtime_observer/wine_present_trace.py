@@ -46,6 +46,16 @@ FAMILIES = frozenset({
     "gl_swap", "gl_driver_request", "gdi_requested",
 })
 PRESENT_FAMILIES = FAMILIES - {"gdi_requested", "front_read"}
+FRONT_INTERVALS = frozenset({"zero", "positive", "unknown"})
+
+
+def front_interval(token):
+    # Wine 9 surface.c emits %u. The write callers use 0 or the
+    # interval decoded from Flip flags (0..4). Keep odd but otherwise
+    # recognized rows in front_write, without classifying their interval.
+    if token == b"0":
+        return "zero"
+    return "positive" if token in (b"1", b"2", b"3", b"4") else "unknown"
 
 
 @dataclass(frozen=True)
@@ -141,7 +151,7 @@ class Trace:
             hwnd, flags = (int(g, 16) for g in coop.groups())
             self._bind_row(self.coop, (pid, hwnd, flags))
             return
-        event = None
+        event = interval = None
         if kind == b"trace" and channel == b"ddraw":
             # Later wrappers can funnel into v1; never double count them.
             if func == b"ddraw_surface1_Flip" and FLIP.fullmatch(body):
@@ -156,6 +166,8 @@ class Trace:
                 event = "release_dc"
             elif func == b"ddraw_surface_update_frontbuffer" and (front := FRONT.fullmatch(body)):
                 event = "front_read" if int(front[1], 16) else "front_write"
+                if event == "front_write":
+                    interval = front_interval(front[2])
         elif kind == b"trace" and channel == b"wgl":
             # Driver entry runs before drawable lookup. Do not promote this
             # request to evidence of a successful swap or the target HWND.
@@ -178,7 +190,7 @@ class Trace:
             if len(self.events) == EVENT_LIMIT:
                 self.invalidate("trace_event_limit")
             else:
-                self.events.append((pid, tick, event))
+                self.events.append((pid, tick, event, interval))
 
     def summarize(self, xid, samples):
         """Fixed report only; clock-gap counts are association, not attribution."""
@@ -197,14 +209,16 @@ class Trace:
                 or any(not valid_span(a.last, b.first, MAX_TRANSITION_MS)
                        for a, b in zip(samples, samples[1:]))):
             return {"status": "clock_unverified"}
-        events = [(tick, event) for owner, tick, event in self.events if pid == owner]
+        events = [(tick, event, interval) for owner, tick, event, interval in self.events if pid == owner]
         if not events:
             return {"status": "events_unobserved"}
         # No receipt until a bounded later event from this PID has drained.
         # This limits pipe lag, but does not guarantee completion of all threads.
-        if samples and not any(0 < delta(tick, samples[-1].last) <= 1000 for tick, _ in events):
+        if samples and not any(0 < delta(tick, samples[-1].last) <= 1000 for tick, _, _ in events):
             return {"status": "trace_tail_unobserved"}
-        families = Counter(event for _, event in events)
+        families = Counter(event for _, event, _ in events)
+        intervals = Counter(interval for _, event, interval in events if event == "front_write")
+        interval_onsets, interval_recoveries = Counter(), Counter()
         execution = set(families) & {"gdi_copy", "gl_swap"}
         backend = {"gdi_copy": "gdi_copy_observed", "gl_swap": "gl_swap_observed"}
         renderer = (backend[next(iter(execution))] if len(execution) == 1
@@ -219,15 +233,28 @@ class Trace:
             # Strictly between both sample brackets; endpoints at shared
             # clock granularity are ambiguous, and are excluded.
             gap = delta(b.first, a.last)
-            tally.update({event for tick, event in events
-                          if 0 < delta(tick, a.last) < gap and event in PRESENT_FAMILIES})
-        return {"status": "trace_observed", "renderer": renderer,
+            eligible = [(event, interval) for tick, event, interval in events
+                        if 0 < delta(tick, a.last) < gap and event in PRESENT_FAMILIES]
+            tally.update({event for event, _ in eligible})
+            categories = {interval for event, interval in eligible if event == "front_write"}
+            if categories:
+                # One bucket per existing front_write transition association,
+                # even when a gap contains multiple equal or conflicting requests.
+                category = next(iter(categories)) if len(categories) == 1 else "unknown"
+                (interval_onsets if b.is_black else interval_recoveries)[category] += 1
+        report = {"status": "trace_observed", "renderer": renderer,
                 "cooperative_fullscreen_requested": any(flags & 1 for flags in coop),
                 "cooperative_exclusive_requested": any(flags & 0x10 for flags in coop),
                 "cooperative_normal_requested": any(flags & 8 for flags in coop),
                 "event_counts": dict(families),
                 "transitions": dict(transitions), "black_onset_associations": dict(onsets),
                 "colored_recovery_associations": dict(recoveries)}
+        if intervals:
+            report["front_write_intervals"] = {
+                "events": dict(intervals), "black_onset": dict(interval_onsets),
+                "colored_recovery": dict(interval_recoveries),
+            }
+        return report
 
 
 class LiveTrace:

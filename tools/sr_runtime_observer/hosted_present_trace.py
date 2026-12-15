@@ -6,7 +6,7 @@ import subprocess
 import time
 
 from wine_present_trace import (
-    EVENT_LIMIT, FAMILIES, MAX_BRACKET_MS, MAX_TRANSITION_MS, PRESENT_FAMILIES,
+    EVENT_LIMIT, FAMILIES, FRONT_INTERVALS, MAX_BRACKET_MS, MAX_TRANSITION_MS, PRESENT_FAMILIES,
     SAMPLE_LIMIT, TRACE_FAILURES, LiveTrace, Sample, valid_span,
 )
 
@@ -139,6 +139,25 @@ def count_map(value, keys, limit):
             and sum(value.values()) <= limit)
 
 
+def intervals_valid(value, events, onset, recovery):
+    if not isinstance(value, dict) or set(value) != {"events", *TRANSITIONS}:
+        return False
+    totals = value["events"]
+    front = events.get("front_write", 0)
+    if not front or not count_map(totals, FRONT_INTERVALS, front) or sum(totals.values()) != front:
+        return False
+    for name, association in zip(("black_onset", "colored_recovery"), (onset, recovery)):
+        limit = association.get("front_write", 0)
+        counts = value[name]
+        if not count_map(counts, FRONT_INTERVALS, limit) or sum(counts.values()) != limit:
+            return False
+    used = {key: sum(value[name].get(key, 0) for name in TRANSITIONS) for key in FRONT_INTERVALS}
+    left = [totals.get(key, 0) - used[key] for key in ("zero", "positive")]
+    # An unknown gap uses either an unknown event or (at least) one event of
+    # each known category. A known gap already used one of its own events.
+    return min(left) >= 0 and used["unknown"] <= totals.get("unknown", 0) + min(left)
+
+
 def published(rc, path: Path, read_report):
     """Strict whitelist before any worker value is exposed by the parent."""
     if rc != 2:
@@ -165,9 +184,10 @@ def published(rc, path: Path, read_report):
                     bool(cohort) != (status != "no_samples")):
                 return None
         elif status == "trace_observed":
-            if (phase != "receipt" or set(trace) != {"status", "renderer", *COOP,
-                    "event_counts", "transitions", "black_onset_associations",
-                    "colored_recovery_associations"} or trace["renderer"] not in RENDERERS
+            base_keys = {"status", "renderer", *COOP, "event_counts", "transitions",
+                         "black_onset_associations", "colored_recovery_associations"}
+            if (phase != "receipt" or set(trace) not in (base_keys, base_keys | {"front_write_intervals"})
+                    or trace["renderer"] not in RENDERERS
                     or any(type(trace[key]) is not bool for key in COOP)):
                 return None
             events, transitions = trace["event_counts"], trace["transitions"]
@@ -187,6 +207,9 @@ def published(rc, path: Path, read_report):
                             for n in associations.values())):
                     return None
             if any(onset.get(k, 0) + recovery.get(k, 0) > events.get(k, 0) for k in onset.keys() | recovery.keys()):
+                return None
+            if "front_write_intervals" in trace and not intervals_valid(
+                    trace["front_write_intervals"], events, onset, recovery):
                 return None
         else:
             return None

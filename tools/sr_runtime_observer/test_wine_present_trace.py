@@ -18,9 +18,9 @@ def setup(pid="0024", hwnd="00020034", xid="400001"):
                   f"iface 12345678, window {hwnd}, flags 0x11.", pid=pid))
 
 
-def front(t, read="0", **kw):
+def front(t, read="0", *, interval="0", **kw):
     return log(t, "ddraw", "ddraw_surface_update_frontbuffer",
-               f"surface 1234abcd, rect (0,0)-(640,480), read {read}, swap_interval 0.", **kw)
+               f"surface 1234abcd, rect (0,0)-(640,480), read {read}, swap_interval {interval}.", **kw)
 
 
 def clear(t, flags=1, rgb0="0.00000000e+00"):
@@ -35,6 +35,49 @@ FLIP = lambda t, ver=1: log(t, "ddraw", f"ddraw_surface{ver}_Flip", "iface 1234,
 
 
 class TraceTests(unittest.TestCase):
+    def test_front_intervals_partition_events_and_qualified_gaps(self):
+        t = trace.Trace(armed=False)
+        t.feed(setup() + front(95, interval="0"))
+        t.arm()
+        data = (front(104, interval="0") + front(110, interval="0")
+                + front(114, interval="0") + front(116, interval="2")
+                + front(119, interval="4") + front(121, interval="2")
+                + front(123, "0x1", interval="0") + front(125, interval="0", pid="0036")
+                + front(135, interval="0") + front(140, interval="2")
+                + front(142, interval="99") + front(145, interval="000")
+                + front(146, interval="malformed") + front(150, interval="1"))
+        for start in range(0, len(data), 43):
+            t.feed(data[start:start+43])
+        samples = (trace.Sample(100, 104, False), trace.Sample(116, 118, True),
+                   trace.Sample(130, 132, False), trace.Sample(144, 146, True))
+        report = t.summarize(0x400001, samples)
+        self.assertEqual(report["renderer"], "execution_unobserved")
+        self.assertEqual(report["event_counts"], {"front_write": 11, "front_read": 1})
+        self.assertEqual(report["black_onset_associations"], {"front_write": 2})
+        self.assertEqual(report["colored_recovery_associations"], {"front_write": 1})
+        self.assertEqual(report["front_write_intervals"], {
+            "events": {"zero": 4, "positive": 5, "unknown": 2},
+            "black_onset": {"zero": 1, "unknown": 1},
+            "colored_recovery": {"positive": 1},
+        })
+        empty = trace.Trace()
+        empty.feed(setup() + front(104, read="1", interval="0"))
+        self.assertNotIn("front_write_intervals", empty.summarize(0x400001, ()))
+
+    def test_front_interval_canonical_tokens_and_mixed_gap(self):
+        for token, category in ((b"0", "zero"), (b"1", "positive"), (b"2", "positive"),
+                                (b"3", "positive"), (b"4", "positive"),
+                                (b"5", "unknown"), (b"00", "unknown"), (b"01", "unknown")):
+            with self.subTest(token=token):
+                self.assertEqual(trace.front_interval(token), category)
+        t = trace.Trace()
+        t.feed(setup() + front(110, interval="0") + front(115, interval="1") + GDI(150))
+        samples = (trace.Sample(100, 102, False), trace.Sample(120, 122, True))
+        self.assertEqual(t.summarize(0x400001, samples)["front_write_intervals"], {
+            "events": {"zero": 1, "positive": 1}, "black_onset": {"unknown": 1},
+            "colored_recovery": {},
+        })
+
     def test_owned_wgl_driver_entry_is_a_request_not_backend_completion(self):
         t = trace.Trace(armed=False)
         wgl = lambda tick, body="(0000abcd)", **kw: log(
