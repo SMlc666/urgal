@@ -583,11 +583,13 @@ def inner(run, godot):
     common.update(LC_ALL="ja_JP.UTF-8", SR_PRIVATE_PAIR_ROOT=str(pair), SR_PRIVATE_OPENING_APPROVED="1")
     diagnostic = os.environ.get("SR_OPENING_NATIVE_INPUT_DIAGNOSTIC")
     surface_mode = os.environ.get("SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC")
-    if os.environ.get("SR_OPENING_NATIVE_PRESENT_TRACE") == "1":
+    present_mode = os.environ.get("SR_OPENING_NATIVE_PRESENT_TRACE")
+    if present_mode in ("full", "core"):
         from hosted_present_trace import diagnose
         check_game(game)
         with (run/"report.json").open("xb") as report:
-            return diagnose(owned_role, obs, run, godot, game, common, report)
+            return diagnose(owned_role, obs, run, godot, game, common, report,
+                            core=present_mode == "core")
     if surface_mode in ("virtual", "virtual-gdi", "virtual-windowed"):
         check_game(game)
         with (run/"report.json").open("xb") as report:
@@ -640,7 +642,7 @@ def inner(run, godot):
 def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtual=False,
                present_trace=None):
     if present_trace is not None:
-        from wine_present_trace import DEBUG, LiveTrace
+        from wine_present_trace import DEBUG, DEBUG_CORE, LiveTrace
         if ((name, role, virtual) != ("present-diagnostic", "original", True)
                 or witness is not None or not isinstance(present_trace, LiveTrace)):
             raise ValueError("wrong presentation diagnostic role")
@@ -673,7 +675,8 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
                      "--resolution", "640x480", "res://scenes/main.tscn", "--",
                      f"--game-dir={game}"])
             collector = present_trace if present_trace is not None else witness
-            env = (dict(os.environ, WINEDEBUG=DEBUG) if present_trace is not None else
+            env = (dict(os.environ, WINEDEBUG=DEBUG_CORE if present_trace.core else DEBUG)
+                   if present_trace is not None else
                    dict(os.environ, WINEDEBUG="-all,+x11drv,+cursor,+message")
                    if witness is not None else None)
             process = subprocess.Popen(argv, cwd=game if role == "original" else ROOT,
@@ -1037,7 +1040,7 @@ def main():
         if (mode not in ("real", "real-virtual-desktop", "input-diagnostic",
                          "input-virtual-desktop", "surface-virtual-desktop",
                          "surface-virtual-gdi", "surface-virtual-windowed", "present-trace-virtual",
-                         "check-source")
+                         "present-trace-core-virtual", "check-source")
                 or not DRIVER.is_file() or not FIXED_PINS.is_file()):
             raise ValueError("not configured")
         expected = pins()
@@ -1050,7 +1053,8 @@ def main():
         surface_modes = {"surface-virtual-desktop": "virtual", "surface-virtual-gdi": "virtual-gdi",
                          "surface-virtual-windowed": "virtual-windowed"}
         surface_only = mode in surface_modes
-        trace_only = mode == "present-trace-virtual"
+        trace_modes = {"present-trace-virtual": "full", "present-trace-core-virtual": "core"}
+        trace_only = mode in trace_modes
         if (diagnostic or virtual or surface_only or trace_only) and not calibration:
             raise ValueError("mode requires native calibration")
         cursor = "source_missing"
@@ -1095,7 +1099,7 @@ def main():
             if surface_only:
                 env["SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC"] = surface_modes[mode]
             if trace_only:
-                env["SR_OPENING_NATIVE_PRESENT_TRACE"] = "1"
+                env["SR_OPENING_NATIVE_PRESENT_TRACE"] = trace_modes[mode]
             cursor = "source"
             bundles = [(a, "original_zip_sha256", run/"game")]
             (run/"pair").mkdir(mode=0o700)

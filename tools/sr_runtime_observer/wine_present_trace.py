@@ -8,7 +8,10 @@ import select
 import threading
 
 
+DEBUG_CORE = "-all,+timestamp,+pid,+x11drv,+ddraw,err+winediag"
 DEBUG = "-all,+timestamp,+pid,+x11drv,+ddraw,+d3d,err+winediag"
+TRACE_FAILURES = frozenset({"trace_byte_limit", "trace_line_limit", "trace_binding_limit",
+                            "trace_event_limit", "trace_pipe_error"})
 BYTE_LIMIT, LINE_LIMIT = 16 * 1024 * 1024, 8192
 EVENT_LIMIT, BIND_LIMIT, SAMPLE_LIMIT = 32768, 64, 64
 MASK = (1 << 32) - 1
@@ -67,7 +70,7 @@ class Trace:
     def __init__(self):
         self.tail = b""
         self.bytes = 0
-        self.incomplete = False
+        self.incomplete = None
         self.maps = set()
         self.coop = set()
         self.events = []
@@ -77,24 +80,26 @@ class Trace:
             return   # Caller still drains transport.
         self.bytes += len(chunk)
         if self.bytes > BYTE_LIMIT:
-            self.invalidate()
+            self.invalidate("trace_byte_limit")
             return
         *rows, self.tail = (self.tail + chunk).split(b"\n")
         if len(self.tail) > LINE_LIMIT or any(len(row) > LINE_LIMIT for row in rows):
-            self.invalidate()
+            self.invalidate("trace_line_limit")
             return
         for row in rows:
             if self.incomplete:
                 break
             self._line(row)
 
-    def invalidate(self):
-        self.incomplete = True
+    def invalidate(self, reason):
+        if reason not in TRACE_FAILURES:
+            raise ValueError("unknown trace failure")
+        self.incomplete = self.incomplete or reason
         self.tail = b""
 
     def _bind_row(self, table, entry):
         if len(table) >= BIND_LIMIT and entry not in table:
-            self.invalidate()
+            self.invalidate("trace_binding_limit")
         else:
             table.add(entry)
 
@@ -149,14 +154,14 @@ class Trace:
             event = "gdi_requested"
         if event:
             if len(self.events) == EVENT_LIMIT:
-                self.invalidate()
+                self.invalidate("trace_event_limit")
             else:
                 self.events.append((pid, tick, event))
 
     def summarize(self, xid, samples):
         """Fixed report only; clock-gap counts are association, not attribution."""
         if self.incomplete:
-            return {"status": "trace_incomplete"}
+            return {"status": self.incomplete}
         owners = {(pid, hwnd) for pid, hwnd, mapped in self.maps if mapped == xid and hwnd}
         if len(owners) != 1:
             return {"status": "owner_unverified"}
@@ -204,7 +209,8 @@ class Trace:
 
 
 class LiveTrace:
-    def __init__(self):
+    def __init__(self, *, core=False):
+        self.core = core
         self._trace = Trace()
         self._lock = threading.Lock()
 
@@ -234,7 +240,7 @@ class LiveTrace:
                         self._trace.feed(chunk)
             except (OSError, ValueError):
                 with self._lock:
-                    self._trace.invalidate()
+                    self._trace.invalidate("trace_pipe_error")
 
         reader = threading.Thread(target=drain, name="private-wine-present", daemon=True)
         reader.start()

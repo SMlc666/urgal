@@ -7,7 +7,7 @@ on:
         type: choice
         required: true
         default: rehearse
-        options: [rehearse, real, real-virtual-desktop, input-diagnostic, input-virtual-desktop, surface-virtual-desktop, surface-virtual-gdi, surface-virtual-windowed, present-trace-virtual]
+        options: [rehearse, real, real-virtual-desktop, input-diagnostic, input-virtual-desktop, surface-virtual-desktop, surface-virtual-gdi, surface-virtual-windowed, present-trace-virtual, present-trace-core-virtual]
       drive_source:
         description: Choose one approved original-game Drive source
         type: choice
@@ -41,7 +41,7 @@ jobs:
           PYTHONPATH=tools/sr_runtime_observer /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p 'test_*.py'
           /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py rehearse
   real:
-    if: github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (inputs.mode == 'real' || inputs.mode == 'real-virtual-desktop' || inputs.mode == 'input-diagnostic' || inputs.mode == 'input-virtual-desktop' || inputs.mode == 'surface-virtual-desktop' || inputs.mode == 'surface-virtual-gdi' || inputs.mode == 'surface-virtual-windowed' || inputs.mode == 'present-trace-virtual')
+    if: github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (inputs.mode == 'real' || inputs.mode == 'real-virtual-desktop' || inputs.mode == 'input-diagnostic' || inputs.mode == 'input-virtual-desktop' || inputs.mode == 'surface-virtual-desktop' || inputs.mode == 'surface-virtual-gdi' || inputs.mode == 'surface-virtual-windowed' || inputs.mode == 'present-trace-virtual' || inputs.mode == 'present-trace-core-virtual')
     environment: first-opening-approved
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -73,7 +73,7 @@ jobs:
           "$RUNNER_TEMP/urgal-gdown/bin/python" -m pip install --disable-pip-version-check 'gdown==5.2.0'
           /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py rehearse
       - name: Install pinned Godot and prepare the asset-free port
-        if: inputs.mode != 'present-trace-virtual'
+        if: inputs.mode != 'present-trace-virtual' && inputs.mode != 'present-trace-core-virtual'
         run: |
           bash apps/entis/godot_port/tools/install_ci_godot.sh
           /usr/bin/python3 -B tools/prepare_entis_player.py
@@ -93,12 +93,12 @@ jobs:
           set +e
           /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py "$OPENING_MODE"
           result=$?
-          if [[ "$OPENING_MODE" != "present-trace-virtual" && -f "$RUNNER_TEMP/opening-evidence.tar.gpg" && ! -L "$RUNNER_TEMP/opening-evidence.tar.gpg" ]]; then
+          if [[ "$OPENING_MODE" != "present-trace-virtual" && "$OPENING_MODE" != "present-trace-core-virtual" && -f "$RUNNER_TEMP/opening-evidence.tar.gpg" && ! -L "$RUNNER_TEMP/opening-evidence.tar.gpg" ]]; then
             echo "sealed=true" >> "$GITHUB_OUTPUT"
           fi
           exit "$result"
       - name: Upload encrypted opening evidence
-        if: ${{ !cancelled() && inputs.mode != 'present-trace-virtual' && steps.opening.outputs.sealed == 'true' }}
+        if: ${{ !cancelled() && inputs.mode != 'present-trace-virtual' && inputs.mode != 'present-trace-core-virtual' && steps.opening.outputs.sealed == 'true' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: opening-evidence-${{ github.run_attempt }}

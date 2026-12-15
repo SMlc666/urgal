@@ -84,6 +84,8 @@ class TraceIntegration(unittest.TestCase):
                 self.assertIsNone(publish(row))
             incomplete = dict(positive, phase="sampled", trace={"status": "trace_tail_unobserved"})
             self.assertIsNotNone(publish(incomplete))
+            self.assertIsNotNone(publish(dict(incomplete, trace={"status": "trace_byte_limit"})))
+            self.assertIsNone(publish(dict(incomplete, trace={"status": "trace_raw_private"})))
             early = dict(positive, phase="title_ready", healthy=0, black=0, cohort=0, attempts=0,
                          trace={"status": "no_samples"})
             self.assertIsNotNone(publish(early))
@@ -92,6 +94,10 @@ class TraceIntegration(unittest.TestCase):
             self.assertIsNone(present.published(2, path, hosted.read_report))
 
     def test_trace_entry_never_requires_port_or_publishes_evidence(self):
+        self._assert_entry_isolated("present-trace-virtual", "full")
+        self._assert_entry_isolated("present-trace-core-virtual", "core")
+
+    def _assert_entry_isolated(self, mode, preset):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             binary = base/"urgal-gdown"/"bin"/"python"
@@ -102,7 +108,7 @@ class TraceIntegration(unittest.TestCase):
             output = io.StringIO()
             seen = []
             def run(argv, *, env, **kw):
-                self.assertEqual(env["SR_OPENING_NATIVE_PRESENT_TRACE"], "1")
+                self.assertEqual(env["SR_OPENING_NATIVE_PRESENT_TRACE"], preset)
                 self.assertNotIn("SR_OPENING_NATIVE_INPUT_DIAGNOSTIC", env)
                 self.assertNotIn("SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC", env)
                 self.assertNotIn("SR_OPENING_EVIDENCE_PASSPHRASE", env)
@@ -118,7 +124,7 @@ class TraceIntegration(unittest.TestCase):
 
             old = os.umask(0o077)
             try:
-                with patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", ["script", "present-trace-virtual"]), \
+                with patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", ["script", mode]), \
                      patch.object(hosted, "pins", return_value={"reference_mode": "native-calibration", "original_zip_sha256": "1"*64}), \
                      patch.object(hosted, "fetch"), patch.object(hosted, "unpack"), \
                      patch.object(hosted.subprocess, "run", side_effect=run), \

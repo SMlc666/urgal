@@ -43,3 +43,13 @@ sampling may perturb timing.
 Source references for the fixed assumptions: [Wine 9 clock header](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ntdll/unix/debug.c#L291-L313),
 [DirectDraw presentation route](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c#L1268-L1436),
 [GDI presentation](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/swapchain.c#L1167-L1237).
+
+Use `present-trace-core-virtual` when the full Wine stream cannot be retained.
+It keeps the X11 owner binding and DirectDraw API/primary updates but leaves
+out the high-volume WineD3D channel. As a result, it does not attest the
+normalized clear color or backend copy execution. Both modes distinguish
+byte, line, mapping and event bounds, plus pipe errors, without forwarding
+raw stderr or ever returning a comparison verdict. In the first full trace
+run the native sampler authenticated 48 consecutive samples including 22
+black and 26 healthy, but the old aggregate incomplete code did not identify
+which trace bound or pipe failure was hit.
