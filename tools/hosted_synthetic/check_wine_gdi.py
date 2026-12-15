@@ -12,6 +12,7 @@ import observe
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sr_runtime_observer"))
 from wine_present_trace import LiveTrace, Trace
+from wine_gdi_relay import FixtureRelay
 
 TITLES = ("Urgal Synthetic GDI A", "Urgal Synthetic GDI B")
 BOUNDS = ((20, 30, 160, 120), (270, 30, 160, 120))
@@ -101,6 +102,22 @@ def pixel_pending(observed, expected, prior, phase):
 
 
 class WindowTrace(LiveTrace):
+    def __init__(self, *, relay=False):
+        super().__init__(core=True)
+        if relay:
+            self._trace = FixtureRelay()
+
+    def begin_relay(self, ids, handles, phase):
+        with self._lock:
+            require(verified_maps(self._trace, ids, handles), "relay_window_binding_lost")
+            owner = next(pid for pid, _, xid in self._trace.maps if xid == ids[0])
+            slot = DEST[phase - 1]
+            self._trace.begin(owner, handles[slot], ids[slot], bool(RESULT[phase - 1]))
+
+    def relay_status(self):
+        with self._lock:
+            return self._trace.status()
+
     def bound(self, ids, handles):
         with self._lock:
             return verified_maps(self._trace, ids, handles)
@@ -183,13 +200,44 @@ def wait_until(process, predicate, pending):
     raise StageError(pending() if callable(pending) else pending)
 
 
-def collect(run, path):
+def relay_config(run, env):
+    # isolated_display has just created/validated this per-invocation prefix.
+    if Path(env["WINEPREFIX"]).resolve() != run / "wine16":
+        return False
+    try:
+        result = subprocess.run(
+            ["/usr/bin/wine", "reg", "add", r"HKCU\Software\Wine\Debug",
+             "/v", "RelayInclude", "/t", "REG_SZ", "/d", "gdi32.BitBlt", "/f"],
+            env=dict(env, WINEDEBUG="-all"), stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+        return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def relay_outcome(trace, process):
+    # The standard independent pixel witness has already completed.
+    end = time.monotonic() + .6
+    while True:
+        status = trace.relay_status()
+        if (status != "NOT_RUN_RECEIPT_MISSING" or time.monotonic() >= end or
+                not observe.leader_running(process)):
+            return status
+        observe.STOP.checkpoint()
+        time.sleep(.02)
+
+
+def collect(run, path, *, relay=False):
     with (observe.isolated_display(run, 16), observe.input_trace(run, "gdi") as record,
           observe.input_trace(run, "gdi-control") as control):
         env = record.environment()
         env["URGAL_SYNTH_GDI_CONTROL_WIN"] = control.environment()["URGAL_SYNTH_TRACE_WIN"]
         env["WINEDEBUG"] = "-all,+timestamp,+pid,+x11drv"
-        trace = WindowTrace(core=True)
+        relay_ready = relay and relay_config(run, env)
+        if relay_ready:
+            env["WINEDEBUG"] += ",wine-gdi.exe:+relay,wine-gdi.exe:+win"
+        trace = WindowTrace(relay=relay_ready)
+        relay_statuses = []
         process = subprocess.Popen(["/usr/bin/wine", path], env=env, start_new_session=True,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.PIPE)
@@ -215,6 +263,8 @@ def collect(run, path):
                                 "pre_command_pixels_mismatch")
                         require(tuple(observe.receiver(process, n, require_focus=False) for n in names) ==
                                 owners and trace.bound(ids, hwnds), "pre_command_binding_changed")
+                        if relay_ready:
+                            trace.begin_relay(ids, hwnds, phase)
                         enqueue(control, phase)
                         print(f"SYNTH_GDI_COMMAND={label}:SUBMITTED", flush=True)
 
@@ -241,6 +291,12 @@ def collect(run, path):
                     require(x_image_probe(os.environ["DISPLAY"], BOUNDS, ids) == expected
                             and trace.bound(ids, hwnds), "pixels_or_binding_unstable")
                     print(f"SYNTH_GDI_API={label}:VERIFIED", flush=True)
+                    if relay and phase:
+                        status = relay_outcome(trace, process) if relay_ready else "NOT_RUN_CONFIG"
+                        relay_statuses.append(status)
+                        print(f"SYNTH_GDI_RELAY={label}:{status}", flush=True)
+                if relay:
+                    require(relay_statuses == ["VERIFIED"] * 3, "optional_relay_unverified")
             finally:
                 observe.terminate(process)
 
@@ -314,13 +370,18 @@ if __name__ == "__main__":
         if sys.argv[1:] == ["--self-test"]:
             self_test()
         else:
-            run = Path(sys.argv[1]).resolve(strict=True)
+            argv = sys.argv[1:]
+            relay = argv[:1] == ["--relay"]
+            if relay:
+                argv = argv[1:]
+            require(len(argv) == 1, "gdi_arguments")
+            run = Path(argv[0]).resolve(strict=True)
             path = (run / "wine-gdi.exe").resolve(strict=True)
             require(path.parent == run and path.is_file(), "fixture executable scope")
             gdi = run / "gdi"
             gdi.mkdir(mode=0o700)
             observe.enable_subreaper()
-            collect(gdi, path)
+            collect(gdi, path, relay=relay)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print("SYNTH_GDI_API=BLOCKED " +
               (str(error) if type(error) is StageError else type(error).__name__), file=sys.stderr)
