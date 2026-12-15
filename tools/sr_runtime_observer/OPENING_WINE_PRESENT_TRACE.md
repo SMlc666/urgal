@@ -113,3 +113,34 @@ actual destination, and the independent X11 capture. A healthy source
 and black capture can exclude missing composition for that event but
 cannot by themselves distinguish failed presentation from a wrong
 drawable. No acceptance thresholds or live results change here.
+
+### Producer-side stop control and candidate edges
+
+On the pinned executable, the mounted A01 AVG tree is selected through
+`0x42098E–0x42099F` and parented into the game render root by
+`0x41BBC8–0x41BBCE`. This is a static ownership chain, not a live
+original render observation. Two candidate returns on that root:
+
+| Path | Candidate return before Unlock | Limit |
+| --- | --- | --- |
+| Normal dirty-rectangle draw | `0x41A223`, after `0x41A21E`, Unlock at `0x41A234` | Check that the necessary region was actually covered; a black or unclassified dirty sample is inconclusive. |
+| Normal full draw | `0x4199E6`, after `0x4199E1`, Unlock at `0x4199F1` | Stronger coverage if this path happens naturally; do not force a redraw. |
+
+The `0x41A10A` return is for the transition delegate, not the normal
+settled AVG path. The selected target may be scratch, and this edge is
+before the cursor overlay and possible scratch-to-presentation copy.
+A future producer receipt must verify the stopped instruction, actual
+game/panel tree, exact lock and rendered target, independently
+authenticated story wait and ROI, and bounded quiescence of all
+backing-memory writers. It must also verify resumption. Missing an edge
+or a writer, or seeing a different target, is inconclusive. A halted
+diagnostic is not timing or cadence evidence.
+
+`test_owned_surface_epoch_stop.py` is a Linux **synthetic control**. Its
+own single writer publishes anonymous generated pixels, stops at a
+cooperative edge, and resumes between and after two generations. Tests
+reject the stale generation, the wrong (colored) source, wrong edge,
+bad lock depth and a clock-budget violation. They establish the
+cooperative control only, not Wine quiescence or a live original
+breakpoint. No raw frames, game files, debugger, arbitrary PID, or
+original execution are involved.
