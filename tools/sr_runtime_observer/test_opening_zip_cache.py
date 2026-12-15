@@ -182,19 +182,70 @@ class ZipCacheTests(unittest.TestCase):
                 self.assertFalse((self.root / "workflow-output").exists())
                 self.assertFalse((self.root / cache.CACHE_NAME).exists())
 
-    def _host(self, mode, state, *, wrong_pin=False, mutate=False):
+    @unittest.skipUnless(Path(cache.GPG).is_file(), "GPG integration requires the Linux runner binary")
+    def test_cache_only_authenticated_hit_runs_exactly_one_native_worker_without_fetch_or_seal(self):
+        self.seal()
+        with patch.object(cache.OriginalCache, "seal") as seal:
+            out, downloaded, runner = self._host("surface-virtual-windowed-large", "restore",
+                                                  cache_only="1")
+            seal.assert_not_called()
+        self.assertEqual((downloaded, runner), (0, 1))
+        self.assertIn("OPENING_ORIGINAL_CACHE=HIT", out)
+        self.assertEqual(out.splitlines()[-1], "ORIGINAL_PAIR=NOT_RUN CURSOR=opening_worker_report_unverified")
+        self.assertFalse((self.root / "workflow-output").exists())
+
+    @unittest.skipUnless(Path(cache.GPG).is_file(), "GPG integration requires the Linux runner binary")
+    def test_cache_only_missing_auth_or_pin_failure_never_fetches_runs_or_seals(self):
+        mode = "surface-virtual-windowed-large"
+        unavailable = "ORIGINAL_PAIR=NOT_RUN CURSOR=source_cache_only_unverified"
+
+        def rejected(state, **kwargs):
+            with patch.object(cache.OriginalCache, "seal") as seal:
+                out, downloaded, runner = self._host(mode, state, cache_only="1", **kwargs)
+                seal.assert_not_called()
+            self.assertEqual((downloaded, runner), (0, 0))
+            self.assertEqual(out.splitlines()[-1], unavailable)
+            self.assertFalse((self.root / "workflow-output").exists())
+
+        for state in ("restore", "populate", "disabled", "bad"):
+            with self.subTest(missing_cache_state=state):
+                rejected(state)
+        encrypted = self.seal()
+        rejected("restore", key=SECOND_KEY)
+        rejected("restore", wrong_pin=True)
+        encrypted.write_bytes(b"not authenticated ciphertext")
+        rejected("restore")
+        self.assertEqual(encrypted.read_bytes(), b"not authenticated ciphertext")
+
+    def test_cache_only_rejects_non_native_modes_and_non_boolean_env(self):
+        for mode, flag in (("real", "1"), ("input-diagnostic", "1"), ("rehearse", "1"),
+                           ("surface-virtual-windowed-large", "true"),
+                           ("surface-virtual-windowed-large", ""),
+                           ("surface-virtual-windowed-large", " 1")):
+            with self.subTest(mode=mode, flag=flag):
+                with patch.object(cache.OriginalCache, "restore") as restore, \
+                        patch.object(cache.OriginalCache, "seal") as seal:
+                    out, downloaded, runner = self._host(mode, "restore", cache_only=flag)
+                    restore.assert_not_called()
+                    seal.assert_not_called()
+                self.assertEqual((out.strip(), downloaded, runner),
+                                 ("ORIGINAL_PAIR=NOT_RUN CURSOR=source_cache_only_invalid", 0, 0))
+
+    def _host(self, mode, state, *, wrong_pin=False, mutate=False, cache_only=None, key=TEST_KEY):
         python = self.root / "urgal-gdown/bin/python"
         python.parent.mkdir(parents=True, exist_ok=True)
         python.touch(mode=0o700)
         out = io.StringIO()
         env = {"RUNNER_TEMP": str(self.root), "SR_OPENING_DRIVE_FILE_ID": LOCATOR,
-               "GITHUB_OUTPUT": str(self.root / "workflow-output"), cache.KEY_NAME: TEST_KEY,
+               "GITHUB_OUTPUT": str(self.root / "workflow-output"), cache.KEY_NAME: key,
                cache.MODE_NAME: state}
+        if cache_only is not None:
+            env[hosted.CACHE_ONLY_NAME] = cache_only
 
         def fetch(file_id, bundle, child_env, interpreter):
             self.assertEqual(file_id, LOCATOR)
             self.assertEqual(interpreter, str(python))
-            self.assertFalse(set(child_env) & {cache.KEY_NAME, cache.MODE_NAME, "GITHUB_OUTPUT"})
+            self.assertFalse(set(child_env) & {cache.KEY_NAME, cache.MODE_NAME, hosted.CACHE_ONLY_NAME, "GITHUB_OUTPUT"})
             bundle.write_bytes(self.zip.read_bytes())
 
         matrix_started = 0
@@ -207,7 +258,7 @@ class ZipCacheTests(unittest.TestCase):
         def process(args, *, env, **kwargs):
             run = Path(args[-2])
             self.assertEqual((run / "game/SR.exe").read_bytes(), b"synthetic program")
-            self.assertFalse(set(env) & {cache.KEY_NAME, cache.MODE_NAME, "GITHUB_OUTPUT"})
+            self.assertFalse(set(env) & {cache.KEY_NAME, cache.MODE_NAME, hosted.CACHE_ONLY_NAME, "GITHUB_OUTPUT"})
             if mutate:
                 (run / "original_zip_sha256.zip").write_bytes(b"PK\x03\x04untrusted")
             return SimpleNamespace(returncode=2)
@@ -226,6 +277,7 @@ class ZipCacheTests(unittest.TestCase):
         finally:
             os.umask(old)
         self.assertNotIn(TEST_KEY, out.getvalue())
+        self.assertNotIn(SECOND_KEY, out.getvalue())
         self.assertNotIn(LOCATOR, out.getvalue())
         self.assertNotIn(str(self.root), out.getvalue())
         return out.getvalue(), downloaded.call_count, matrix_started + worker.call_count
@@ -247,6 +299,10 @@ class ZipCacheTests(unittest.TestCase):
         self.assertIn("!cancelled() && steps.opening.outputs.cache_sealed == 'true'", text)
         self.assertIn("outputs.cache-hit == 'true' && 'restore'", text)
         self.assertIn("options: [primary, alternate, third]", text)
+        self.assertIn("cache_only:\n        description: Require a verified cached original "
+                      "(native diagnostic only)\n        type: boolean\n        required: false\n"
+                      "        default: false", text)
+        self.assertIn("SR_OPENING_CACHE_ONLY: ${{ inputs.cache_only && '1' || '0' }}", text)
         self.assertIn('THIRD_LOCATOR_PIN_MISSING ORIGINAL_PAIR=NOT_RUN', text)
         for secret_name in ("SR_OPENING_THIRD_DRIVE_FILE_ID", "SR_OPENING_THIRD_DRIVE_ID_SHA256"):
             self.assertEqual(text.count("inputs.drive_source == 'third' && '" + secret_name + "'"), 2)

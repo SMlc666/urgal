@@ -39,6 +39,7 @@ MAX_TOTAL = 8 * 1024**3
 MAX_REFS = 8 * 1024**2
 DOWNLOAD_BUDGET = 360
 MATRIX_MODE = "original-diagnostic-matrix"
+CACHE_ONLY_NAME = "SR_OPENING_CACHE_ONLY"
 MATRIX_ARM_TIMEOUT = "170s"
 MATRIX_REAP_GRACE = 1.5
 MATRIX_REAP_POLL = .025
@@ -159,6 +160,8 @@ except OSError:
 
 
 class SourceStage(Enum):
+    CACHE_ONLY_INVALID = "source_cache_only_invalid"
+    CACHE_ONLY_UNVERIFIED = "source_cache_only_unverified"
     LOCATOR_INVALID = "source_locator_invalid"
     LOCATOR_PIN_INVALID = "source_locator_pin_invalid"
     LOCATOR_PIN_MISMATCH = "source_locator_pin_mismatch"
@@ -1206,7 +1209,13 @@ def main():
     surface_details = present_details = large_details = None
     try:
         mode = sys.argv[1]
+        cache_choice = os.environ.pop(CACHE_ONLY_NAME, "0")
+        if cache_choice not in ("0", "1"):
+            raise SourceFailure(SourceStage.CACHE_ONLY_INVALID)
+        cache_only = cache_choice == "1"
         if mode == "rehearse":
+            if cache_only:
+                raise SourceFailure(SourceStage.CACHE_ONLY_INVALID)
             import opening_first_route
             import sr_accept
             print("PREFLIGHT=PASS ORIGINAL_PAIR=NOT_RUN")
@@ -1232,6 +1241,8 @@ def main():
         wide_only = mode == "surface-virtual-windowed-large"
         matrix_only = mode == MATRIX_MODE
         native_only = trace_only or wide_only or matrix_only
+        if cache_only and not (native_only and calibration):
+            raise SourceFailure(SourceStage.CACHE_ONLY_INVALID)
         if (diagnostic or virtual or surface_only or native_only) and not calibration:
             raise ValueError("mode requires native calibration")
         cursor = "source_missing"
@@ -1274,10 +1285,12 @@ def main():
             def original_bundle(bundle):
                 if archive_cache.restore(bundle):
                     return
+                if cache_only:
+                    raise SourceFailure(SourceStage.CACHE_ONLY_UNVERIFIED)
                 fetch(a, bundle, env, str(python))
 
             def cache_verified_bundle(bundle):
-                if archive_cache.seal(bundle):
+                if not cache_only and archive_cache.seal(bundle):
                     try:
                         cache_output("cache_sealed", "true")
                     except (KeyError, OSError):  # Cache save remains an optimization only.

@@ -186,6 +186,14 @@ unsampled phase.
 
 ### Encrypted original ZIP cache
 
+For an existing native-only trace, large-window, or diagnostic-matrix run,
+select `cache_only` to prohibit a fresh original-game download. It still
+requires the existing owner/main environment and exact archive
+authentication and digest. A missing or rejected cache ends the diagnostic
+with `ORIGINAL_PAIR=NOT_RUN` and `source_cache_only_unverified` before launching
+the original, without fetching or reseeding the original ZIP. The option is
+off by default and does not apply to paired or rehearsal modes.
+
 The owner/main manual job, in the existing `first-opening-approved`
 environment, can reuse the pinned original ZIP from GitHub Actions cache.
 The sole cached file is `opening-original.zip.gpg`; the exact key is the
