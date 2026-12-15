@@ -287,36 +287,90 @@ func _synthetic_case(simple: bool, wet_new: bool, outgoing_wet: bool = true,
 	return {"old": partition[0], "new": partition[1], "old_source_changed": outgoing_source_changed,
 		"replaced_old_pixels": damaged}
 
-func _unmasked_uniform_stage_boundary() -> void:
+func _uniform_stage_boundary(unmasked: bool, selector: int, mode := "full") -> void:
 	var p := _player()
 	if p == null:
 		need(false, "isolated uniform player")
 		return
 	var sr := p.surface_renderer
 	var vm := p.engine.vm
-	var old := UrgalSurface.new(640, 480, OLD_RGB)
-	old.set_meta(&"hy_has_no_weather_cover", true)
+	var old := UrgalSurface.new(640, 480, OLD_RGB) if unmasked else _rain_source(OLD_RGB, OLD_PANE)
+	if unmasked:
+		old.set_meta(&"hy_has_no_weather_cover", true)
 	sr._surface_cache["EvBG/srbg265"] = old
 	sr._surface_cache["EvBG/srbg271"] = UrgalSurface.new(640, 480, NEW_RGB)
+	sr._surface_cache[HyOriginalLayout.get_fade_mask_path(9)] = UrgalSurface.new(640, 480, Color.GRAY)
+	var actor := UrgalSurface.new(400, 480, Color.TRANSPARENT)
+	actor.image.fill_rect(Rect2i(8, ACTOR.y + 7, 180, 6), Color8(251, 3, 14, 123))
+	sr._surface_cache["EvCG/srchr001"] = actor
 	vm.place_id = 2
-	need(_apply_stage(vm, 260, 0, [-1, -1, -1]), "uniform control starts on the no-cover wet scene")
+	need(_apply_stage(vm, 260, 0, [-1, 1, -1]), "uniform control starts on a wet scene")
 	p._render_current_state()
-	vm.place_id = 0
-	need(_apply_stage(vm, 1270, 3, [-1, -1, -1]), "real uniform Stage enters from the wet scene")
-	need(sr._retained_weather == null, "unmapped uniform Stage never receives kernel-14 old rain")
+	sr._window_weather.x.fill(-1)
+	sr._window_weather.y.fill(-1)
+	sr._window_weather.x[0] = MARK.x
+	sr._window_weather.y[0] = 0
+	sr._window_weather.tick_counter = 0
+	p._render_current_state()
+	p.config_state.effect_mode = int(mode == "simple")
+	vm.place_id = 2 if mode == "same" else 0
+	var started: bool
+	if mode == "actor-only":
+		vm.waiting_click = false
+		vm.pending_bg = 1270
+		vm.code = PackedByteArray([0x65, 0, 0x49, 0])
+		vm.pc = 0
+		vm.stack.assign([-1, 1, selector])
+		started = vm.step()
+	else:
+		started = _apply_stage(vm, 260 if mode == "same" else 1270, selector, [-1, -1, -1])
+	need(started, "uniform control executes the exact stage opcode")
+	var supported := selector in [2, 3] and mode == "full"
+	if selector == 21:
+		need(sr.is_transition_active() and sr._stage_effect.kernel == 13, "StripesB control really starts its own kernel")
+	need((sr._retained_weather != null) == supported, "uniform retained weather eligibility: %d %s" % [selector, mode])
+	if not supported or sr._retained_weather == null:
+		p.free()
+		return
+	need((sr._retained_weather._mask == null) == unmasked, "retained uniform follows the original mask allocation")
 	var frozen_old := sr._prev_stage_surface.image.get_data()
-	var span := p.engine.profile.stage_transition(3).ticks
-	p._process(float(span - 2) / 30.0)
-	need(sr.is_transition_active() and vm.waiting_stage and vm.pc == 2 and
-		sr._retained_weather == null and sr._prev_stage_surface.image.get_data() == frozen_old,
-		"uniform penultimate state keeps the frozen snapshot and blocks dispatch")
-	p._process(2.0 / 30.0)
-	need(sr._retained_weather == null, "uniform terminal does not allocate an old bank")
-	need(not sr.is_transition_active() and vm.waiting_stage and vm.pc == 2 and
-		_pixel(p, MARK) == NEW_RGB, "dry uniform target presents before the Stage wait releases")
+	var span := p.engine.profile.stage_transition(selector).ticks
+	var sample := span / 4
+	p._process(float(sample) / 30.0)
+	need(sr.is_transition_active() and vm.waiting_stage and vm.pc == 2
+		and sr._prev_stage_surface.image.get_data() != frozen_old,
+		"uniform interior retains the moving weather before releasing dispatch")
+	var oracle := UrgalSurface.new(640, 480, OLD_RGB)
+	var bank := sr._retained_weather
+	if unmasked:
+		_independent_unmasked(oracle, bank.particles, 0)
+	else:
+		bank.particles.render_masked_window(oracle, old.image, 0)
+	oracle.blit_alpha(actor, Rect2i(), Vector2i(120, 0))
+	var weight := roundi(sr._transition_progress * 128.0)
+	var live := HySurfaceRenderer.crossfade(oracle.image.get_data(),
+		sr._next_stage_surface.image.get_data(), weight, null)
+	var frozen := HySurfaceRenderer.crossfade(frozen_old, sr._next_stage_surface.image.get_data(), weight, null)
+	need(oracle.image.get_data() == sr._prev_stage_surface.image.get_data(),
+		"uniform sparse repaint equals a whole old-stage rebuild with a partially transparent actor")
+	var pane := Rect2i(8, 100, 192, 200)
+	var actual := p.framebuffer.surface.image.get_region(pane).get_data()
+	var expected := Image.create_from_data(640, 480, false, Image.FORMAT_RGBA8, live).get_region(pane).get_data()
+	var negative := Image.create_from_data(640, 480, false, Image.FORMAT_RGBA8, frozen).get_region(pane).get_data()
+	need(actual == expected and actual != negative, "actual uniform pane equals fresh live composition, not frozen")
+	p._process(float(span - sample) / 30.0)
+	need(sr._retained_weather == null, "uniform terminal clears the bank before clean target paint")
+	if selector == 2:
+		need(span == 16 and not sr.is_transition_active() and vm.waiting_click
+			and not vm.waiting_stage and vm.pc == 4 and _pixel(p, MARK) == NEW_RGB,
+			"kernel 1 draws its clean 16-tick target and preserves existing next-wait behavior")
+		p.free()
+		return
+	need(span == 32 and not sr.is_transition_active() and vm.waiting_stage and vm.pc == 2
+		and _pixel(p, MARK) == NEW_RGB, "dry uniform target presents before the Stage wait releases")
 	p._process(1.0 / 30.0)
-	need(not vm.waiting_stage and vm.pause_phase == SR01ScriptVM.Pause.RELEASED and vm.pc == 2 and
-		_pixel(p, MARK) == NEW_RGB, "release tick will not dispatch or draw stale old rain")
+	need(not vm.waiting_stage and vm.pause_phase == SR01ScriptVM.Pause.RELEASED and vm.pc == 2
+		and _pixel(p, MARK) == NEW_RGB, "release tick will not dispatch or draw stale old rain")
 	p._process(1.0 / 30.0)
 	need(vm.waiting_click and vm.pc == 4 and _pixel(p, MARK) == NEW_RGB,
 		"following tick dispatches the same wait without stale rain")
@@ -370,7 +424,15 @@ func _run() -> void:
 		and not actor_no_cover.get("old_source_changed", true),
 		"new retained no-cover path honors Simple, unchanged stage and actor-only scopes")
 	_unmasked_no_visible_change()
-	_unmasked_uniform_stage_boundary()
+	_uniform_stage_boundary(false, 3)
+	_uniform_stage_boundary(true, 3)
+	_uniform_stage_boundary(false, 2)
+	_uniform_stage_boundary(true, 2)
+	_uniform_stage_boundary(false, 21)
+	_uniform_stage_boundary(false, 0, "cut")
+	_uniform_stage_boundary(false, 3, "simple")
+	_uniform_stage_boundary(false, 3, "same")
+	_uniform_stage_boundary(false, 3, "actor-only")
 	print("D02 PORT ONLY outgoing-no-cover=", old_no_cover, " simple-no-cover=", simple_no_cover)
 	print("D02 PORT ONLY normal-wet-dry=", port_normal, " simple-wet-dry=", port_simple,
 		" normal-wet-wet=", both_wet, " normal-dry-wet=", incoming_control, " simple-wet-wet=", both_simple,
