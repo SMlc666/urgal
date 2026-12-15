@@ -19,6 +19,7 @@ var _last_step := 0
 var _terminal_tick := -1
 var _prepared_usec := -1
 var _last_dispatch_usec := -1
+var _continuous_unscaled_dispatch := false
 
 
 func now_usec() -> int:
@@ -29,9 +30,14 @@ func active() -> bool:
 	return not _target.is_empty()
 
 
+func invalidate_delivery_clock() -> void:
+	_last_dispatch_usec = -1
+	_continuous_unscaled_dispatch = false
+
+
 func cancel() -> void:
 	_prepared_usec = -1
-	_last_dispatch_usec = -1
+	invalidate_delivery_clock()
 	_source = PackedByteArray()
 	_target = PackedByteArray()
 	_rule = PackedByteArray()
@@ -63,7 +69,8 @@ func begin(fb: UrgalFramebuffer, mask: UrgalSurface, draw_offscreen: Callable) -
 	return true
 
 
-func tick(fb: UrgalFramebuffer, codec: Object, delta: float, sync_30 := false) -> void:
+func tick(fb: UrgalFramebuffer, codec: Object, delta: float, sync_30 := false,
+		allow_clock_recovery := false) -> void:
 	# Completion is consumed by the dispatch AFTER the terminal composite.
 	# Catching up multiple ticks in one call is not a second dispatch.
 	# This witnesses the software framebuffer, not OS display scan-out.
@@ -74,8 +81,21 @@ func tick(fb: UrgalFramebuffer, codec: Object, delta: float, sync_30 := false) -
 	var stamp := now_usec()
 	if stamp > _last_dispatch_usec:
 		var available := maxi(0, stamp - _prepared_usec) / 1000000.0
-		_elapsed = minf(_elapsed + maxf(delta, 0.0), available)
+		var effective := maxf(delta, 0.0)
+		var unscaled := allow_clock_recovery and is_equal_approx(Engine.time_scale, 1.0)
+		if unscaled and _continuous_unscaled_dispatch and _last_dispatch_usec >= _prepared_usec:
+			var physics_tick := 1000000.0 / Engine.physics_ticks_per_second
+			var reported_usec := effective * 1000000.0
+			var gap := stamp - _last_dispatch_usec
+			var lost := gap - reported_usec
+			var engine_cap := Engine.max_physics_steps_per_frame * physics_tick
+			# Recover bounded time lost to the active engine's frame cap.
+			# A larger gap might be a suspended epoch, not a render stall.
+			if absf(reported_usec - engine_cap) <= physics_tick and lost > physics_tick and lost <= CYCLE_US:
+				effective = gap / 1000000.0
+		_elapsed = minf(_elapsed + effective, available)
 		_last_dispatch_usec = stamp
+		_continuous_unscaled_dispatch = unscaled
 	var elapsed_us := roundi(_elapsed * 1000000.0)
 	var phase := elapsed_us % CYCLE_US
 	var ticks := int(elapsed_us / CYCLE_US) * 3 + int(phase >= 30000) + int(phase >= 65000)

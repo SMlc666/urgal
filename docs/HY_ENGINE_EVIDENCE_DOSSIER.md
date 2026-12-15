@@ -152,6 +152,21 @@ target is not proof of input ownership. Physical onset and paired live
 ownership remain **NOT_RUN in these controls**. Do not adjust the timer
 from the earlier unpaired latency residual.
 
+A separate foreground long-frame test starts *after* the first composite,
+so it does not reclassify preparation time as animation. The original
+periodic callback (`4DE846 → 4DE708 → 4DEAA0 → 4195A0`) counts in
+states 1–7, and `416886..4168B5` consumes the accumulated ticks. In
+the migrated runtime, an actual injected 180 ms main-loop delay gave
+a shorter engine delta; all 12 full-resource software viewport trials
+across direction, rate and first/repeated use lagged the nominal rule
+step. The scoped recovery catches up only for consecutive, foreground,
+visible, unscaled deliveries near the engine frame cap, within one
+extra timer cycle. Focus, pause and visibility changes break continuity.
+The narrowed port recovered the nominal step in the same 12 software
+trials. This is not a Native Windows presentation or suspension-timing
+claim, and the first dispatch and 30fps terminal rules remain separate.
+
+
 ### AVG MenuWin DFM descriptors and native stagger
 
 `TSubWinUnit` names `MenuWin` and nine child buttons with Tags 0–8.
