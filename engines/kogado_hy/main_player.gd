@@ -1078,7 +1078,8 @@ func _advance_avg_button_animation(delta: float) -> void:
 
 func _process(delta: float) -> void:
 	if _page_wipe.active():
-		_page_wipe.tick(framebuffer, engine.codec, delta, config_state.fps_mode == 2)
+		_page_wipe.tick(framebuffer, engine.codec, delta, config_state.fps_mode == 2,
+			_forms._focused and is_visible_in_tree() and not get_tree().paused)
 		return
 	if app_state == AppState.TITLE_ENTRY:
 		_entry.tick(self, delta)
@@ -1340,6 +1341,11 @@ func _input(event: InputEvent) -> void:
 
 
 func _notification(what: int) -> void:
+	if _page_wipe != null and what in [NOTIFICATION_WM_WINDOW_FOCUS_IN, NOTIFICATION_WM_WINDOW_FOCUS_OUT,
+			NOTIFICATION_APPLICATION_FOCUS_IN, NOTIFICATION_APPLICATION_FOCUS_OUT,
+			NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_APPLICATION_RESUMED, NOTIFICATION_PAUSED,
+			NOTIFICATION_UNPAUSED, NOTIFICATION_VISIBILITY_CHANGED]:
+		_page_wipe.invalidate_delivery_clock()
 	if _forms != null:
 		_forms.window_event(what)
 

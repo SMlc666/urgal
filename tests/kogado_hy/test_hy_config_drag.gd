@@ -94,6 +94,25 @@ func _check_prepared_origin() -> void:
 	_wipe.usec += 200000
 	_wipe.tick(fb, null, 0.007)
 	_expect(is_equal_approx(_wipe._elapsed, 0.007), "A long preparation cannot inflate a shorter delta")
+	var old_scale := Engine.time_scale
+	Engine.time_scale = 1.0
+	var cap := float(Engine.max_physics_steps_per_frame) / Engine.physics_ticks_per_second
+	var lost_usec := 70000
+	for mode in ["foreground", "inactive", "invalidated", "scaled", "oversize"]:
+		_expect(_wipe.begin(fb, rule, paint), "Prepare independent stall: " + mode)
+		_wipe.usec += 30000
+		_wipe.tick(fb, null, 0.030, false, true)
+		var gap := roundi(cap * 1000000.0) + (lost_usec if mode != "oversize" else 200000)
+		_wipe.usec += gap
+		if mode == "invalidated":
+			_wipe.invalidate_delivery_clock()
+		var recover: bool = mode == "foreground"
+		Engine.time_scale = 0.5 if mode == "scaled" else 1.0
+		_wipe.tick(fb, null, cap, false, mode != "inactive")
+		Engine.time_scale = 1.0
+		_expect(is_equal_approx(_wipe._elapsed, 0.030 + (gap / 1000000.0 if recover else cap)),
+			"Only a consecutive unscaled foreground cap recovers elapsed time: " + mode)
+	Engine.time_scale = old_scale
 	_wipe.cancel()
 	var ready_now := func() -> bool: return true
 	_expect(_wipe.begin(fb, rule, ready_now), "Immediate begin after cancel")
