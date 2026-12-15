@@ -1,0 +1,25 @@
+name: Windows native desktop canary (asset-free)
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/windows-native-desktop-canary.yml
+      - tools/hosted_windows_desktop/**
+permissions:
+  contents: read
+jobs:
+  canary:
+    runs-on: windows-2025
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile the fixture and check synthetic rejection cases
+        timeout-minutes: 1
+        shell: cmd
+        run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1 -SelfcheckOnly
+      - name: Verify the runner's native screen and one owned click
+        timeout-minutes: 1
+        shell: cmd
+        run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1
