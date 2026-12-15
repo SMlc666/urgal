@@ -340,14 +340,54 @@ class ZipCacheTests(unittest.TestCase):
                 hosted.set_diagnostic_nosync(alias)
             self.assertEqual(ini.read_bytes(), authored)
 
+    @unittest.skipUnless(Path(cache.GPG).is_file(), "GPG integration requires the Linux runner binary")
+    def test_matched_pair_requires_calibrated_cache_and_cannot_export(self):
+        authored = b"[SR]\r\nFPSMode=Full\r\n"
+        self.digest = make_zip(self.zip, authored)
+        encrypted = self.seal()
+        before = encrypted.read_bytes()
+        mode = hosted.VIRTUAL_PAIR_MODE
+        stale = self.root / "opening-evidence.tar.gpg"
+        with patch.object(cache.OriginalCache, "seal") as seal, \
+                patch("opening_evidence.publish") as publish, \
+                patch.object(hosted, "ORIGINAL_WINDOW_INI", hashlib.sha256(authored).hexdigest()):
+            for cache_flag, nosync, key, references, cursor in (
+                    ("1", "1", TEST_KEY, True, "source_cache_only_invalid"),
+                    ("1", None, TEST_KEY, False, "source_cache_only_invalid"),
+                    ("0", "1", TEST_KEY, False, "source_diagnostic_nosync_invalid"),
+                    ("1", "1", SECOND_KEY, False, "source_cache_only_unverified")):
+                with self.subTest(cursor=cursor, nosync=nosync):
+                    out, fetched, workers = self._host(mode, "restore", cache_only=cache_flag,
+                                                       nosync=nosync, key=key, references=references)
+                    self.assertEqual((fetched, workers), (0, 0))
+                    self.assertEqual(out.splitlines()[-1], "ORIGINAL_PAIR=NOT_RUN CURSOR=" + cursor)
+                    self.assertNotIn("OPENING_FPS_PROFILE=", out)
+            for old_file in (False, True):
+                if old_file:
+                    stale.write_bytes(b"stale")
+                out, fetched, workers = self._host(mode, "restore", cache_only="1", nosync="1",
+                                                   worker_ini=authored.replace(b"=Full", b"=NoSync"))
+                self.assertEqual((fetched, workers), (0, 1))
+                self.assertIn("OPENING_FPS_PROFILE=matched_nosync", out.splitlines())
+                self.assertEqual(out.splitlines()[-1],
+                                 "ORIGINAL_PAIR=NOT_RUN CURSOR=opening_worker_report_unverified")
+                if not old_file:
+                    self.assertFalse(stale.exists())
+            seal.assert_not_called()
+            publish.assert_not_called()
+        self.assertEqual(encrypted.read_bytes(), before)
+        self.assertFalse((self.root / "workflow-output").exists())
+        self.assertEqual((self.root / "opening-evidence.tar.gpg").read_bytes(), b"stale")
+
     def _host(self, mode, state, *, wrong_pin=False, mutate=False, cache_only=None,
-              key=TEST_KEY, nosync=None, worker_ini=None):
+              key=TEST_KEY, nosync=None, worker_ini=None, references=False):
         python = self.root / "urgal-gdown/bin/python"
         python.parent.mkdir(parents=True, exist_ok=True)
         python.touch(mode=0o700)
         out = io.StringIO()
         env = {"RUNNER_TEMP": str(self.root), "SR_OPENING_DRIVE_FILE_ID": LOCATOR,
                "GITHUB_OUTPUT": str(self.root / "workflow-output"), cache.KEY_NAME: key,
+               "GODOT_BIN": str(python),
                cache.MODE_NAME: state}
         if cache_only is not None:
             env[hosted.CACHE_ONLY_NAME] = cache_only
@@ -373,6 +413,13 @@ class ZipCacheTests(unittest.TestCase):
             run = Path(args[-2])
             self.assertEqual((run / "game/SR.exe").read_bytes(), b"synthetic program")
             self.assertFalse(set(env) & restricted)
+            if mode == hosted.VIRTUAL_PAIR_MODE and nosync == "1":
+                self.assertEqual(env[hosted.MATCHED_NOSYNC_WORKER], "1")
+                self.assertEqual(env["SR_OPENING_REAL_VIRTUAL"], "1")
+                self.assertFalse((run / ".seal-enabled").exists())
+                self.assertEqual(args[-1], str(python))
+            else:
+                self.assertNotIn(hosted.MATCHED_NOSYNC_WORKER, env)
             if worker_ini is not None:
                 self.assertEqual((run / "game/SR.ini").read_bytes(), worker_ini)
                 self.assertEqual((run / "original_zip_sha256.zip").read_bytes(), self.zip.read_bytes())
@@ -383,6 +430,9 @@ class ZipCacheTests(unittest.TestCase):
 
         pinned = {"reference_mode": "native-calibration",
                   "original_zip_sha256": "4"*64 if wrong_pin else self.digest}
+        if references:
+            pinned.pop("reference_mode")
+            pinned["references_zip_sha256"] = "b" * 64
         old = os.umask(0o077)
         try:
             with patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out), \
@@ -415,14 +465,16 @@ class ZipCacheTests(unittest.TestCase):
                              ["path: ${{ runner.temp }}/opening-original.zip.gpg"])
             self.assertNotIn(cache.KEY_NAME, block)
         self.assertIn("!cancelled() && steps.opening.outputs.cache_sealed == 'true'", text)
+        self.assertEqual(text.count("&& !inputs.cache_only }}"), 2)
+        self.assertIn('if [[ "$SR_OPENING_CACHE_ONLY" != "1" && ', text)
         self.assertIn("outputs.cache-hit == 'true' && 'restore'", text)
         self.assertIn("options: [primary, alternate, third]", text)
         self.assertIn("cache_only:\n        description: Require a verified cached original "
-                      "(native diagnostic only)\n        type: boolean\n        required: false\n"
+                      "(native diagnostic or matched NoSync pair)\n        type: boolean\n        required: false\n"
                       "        default: false", text)
         self.assertIn("SR_OPENING_CACHE_ONLY: ${{ inputs.cache_only && '1' || '0' }}", text)
         self.assertIn("diagnostic_nosync:\n        description: Use NoSync instead of the authored FPS profile "
-                      "(cache-only core present trace)\n        type: boolean\n        required: false\n"
+                      "(cache-only core present trace or virtual pair)\n        type: boolean\n        required: false\n"
                       "        default: false", text)
         self.assertIn("SR_OPENING_DIAGNOSTIC_NOSYNC: ${{ inputs.diagnostic_nosync && '1' || '0' }}", text)
         self.assertIn('THIRD_LOCATOR_PIN_MISSING ORIGINAL_PAIR=NOT_RUN', text)

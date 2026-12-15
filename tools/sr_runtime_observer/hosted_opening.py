@@ -42,6 +42,8 @@ MATRIX_MODE = "original-diagnostic-matrix"
 CACHE_ONLY_NAME = "SR_OPENING_CACHE_ONLY"
 NOSYNC_NAME = "SR_OPENING_DIAGNOSTIC_NOSYNC"
 CORE_TRACE_MODE = "present-trace-core-virtual"
+VIRTUAL_PAIR_MODE = "real-virtual-desktop"
+MATCHED_NOSYNC_WORKER = "SR_OPENING_WORKER_MATCHED_NOSYNC"
 MATRIX_ARM_TIMEOUT = "170s"
 MATRIX_REAP_GRACE = 1.5
 MATRIX_REAP_POLL = .025
@@ -465,7 +467,8 @@ def classify_report(rc, row, *, allow_pair=True, input_details=None):
     return ("NOT_RUN", "unverified")
 
 
-def published_status(rc, path=None, *, allow_pair=True, input_details=None, opening_details=None):
+def published_status(rc, path=None, *, allow_pair=True, input_details=None, opening_details=None,
+                     matched_nosync=False):
     """Accept only our bounded visual report, never arbitrary child text."""
     if rc not in (0, 1, 2) or path is None or (not allow_pair and rc != 2):
         return ("NOT_RUN", "unverified")
@@ -474,6 +477,11 @@ def published_status(rc, path=None, *, allow_pair=True, input_details=None, open
             row = read_report(report)
         result = classify_report(rc, row, allow_pair=allow_pair, input_details=input_details)
         phase = row.get("opening_phase")
+        nosync_failure = SourceStage.NOSYNC_INI_UNVERIFIED.value
+        if (matched_nosync and allow_pair and rc == 2
+                and phase in ("RESTORE_AFTER_CALIBRATION", "RESTORE_AFTER_ORIGINAL")
+                and row == {"status": "NOT_RUN", "first": nosync_failure, "opening_phase": phase}):
+            result = ("NOT_RUN", nosync_failure)
         if (allow_pair and rc == 2 and opening_details is not None and result[1] != "unverified"
                 and isinstance(phase, str) and phase in OPENING_PHASES):
             opening_details["phase"] = phase
@@ -648,15 +656,29 @@ def set_diagnostic_nosync(game):
         raise SourceFailure(SourceStage.NOSYNC_INI_UNVERIFIED) from err
 
 
-def restore_game(run, game, digest):
+def restore_game(run, game, digest, *, nosync=False):
     # Re-extract from the same approved pinned ZIP after the preceding owned
     # role exits. Do not trust the prior instance's writable game directory.
     shutil.rmtree(game)
     unpack(run/"original_zip_sha256.zip", game, digest)
     check_game(game)
+    if nosync:
+        set_diagnostic_nosync(game)
 
 
 def inner(run, godot):
+    matched_choice = os.environ.pop(MATCHED_NOSYNC_WORKER, "0")
+    matched_nosync = matched_choice == "1"
+    if matched_choice not in ("0", "1") or (
+            matched_nosync and (not godot or os.environ.get("SR_OPENING_REAL_VIRTUAL") != "1"
+                                or any(os.environ.get(key) for key in (
+                                    "SR_OPENING_NATIVE_INPUT_DIAGNOSTIC",
+                                    "SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC",
+                                    "SR_OPENING_NATIVE_PRESENT_TRACE",
+                                    "SR_OPENING_NATIVE_WINDOWED_LARGE"))
+                                or (run/".seal-enabled").exists()
+                                or pins().get("reference_mode") != "native-calibration")):
+        raise ValueError("invalid matched profile worker")
     # Stdout/stderr of this process are discarded by its parent.
     sys.path.insert(0, str(ROOT/"tools/hosted_synthetic"))
     import observe as obs
@@ -723,7 +745,8 @@ def inner(run, godot):
             atlas = None
         return capture_roles(obs, run, godot, game, common, report,
                              atlas=atlas, original_digest=expected["original_zip_sha256"],
-                             **({"virtual": True} if virtual else {}))
+                             **({"virtual": True} if virtual else {}),
+                             **({"matched_nosync": True} if matched_nosync else {}))
 
 
 @contextlib.contextmanager
@@ -1032,11 +1055,19 @@ def role_receipt(report, rc, phase, *, capture_side=None):
 
 
 def capture_roles(obs, run, godot, game, common, report, *,
-                  atlas=None, original_digest=None, virtual=False):
+                  atlas=None, original_digest=None, virtual=False, matched_nosync=False):
     import wine_virtual_desktop as vd
     if virtual and atlas is None:
         raise ValueError("virtual comparison needs native calibration")
+    if matched_nosync and not virtual:
+        raise ValueError("matched NoSync requires a virtual pair")
     virtual_options = {"virtual": True} if virtual else {}
+    restore_options = {"nosync": True} if matched_nosync else {}
+
+    def restore_failure(phase, err):
+        reason = (err.stage.value if matched_nosync and isinstance(err, SourceFailure)
+                  and err.stage is SourceStage.NOSYNC_INI_UNVERIFIED else "opening_stage_failed")
+        return opening_failure(report, phase, reason)
 
     if atlas is not None:
         import native_opening_calibration as cal
@@ -1073,9 +1104,9 @@ def capture_roles(obs, run, godot, game, common, report, *,
         # There is no measurement manifest from the calibration instance.
         # Starts below have distinct profiles and fresh pristine resources.
         try:
-            restore_game(run, game, original_digest)
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-            return opening_failure(report, "RESTORE_AFTER_CALIBRATION", "opening_stage_failed")
+            restore_game(run, game, original_digest, **restore_options)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as err:
+            return restore_failure("RESTORE_AFTER_CALIBRATION", err)
 
     for role in ("original", "port"):
         phase = "ORIGINAL_CAPTURE" if role == "original" else "PORT_CAPTURE"
@@ -1114,10 +1145,10 @@ def capture_roles(obs, run, godot, game, common, report, *,
             return opening_failure(report, phase, reason)
         if role == "original" and atlas is not None:
             try:
-                restore_game(run, game, original_digest)
+                restore_game(run, game, original_digest, **restore_options)
                 (run/"original_zip_sha256.zip").unlink()
-            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-                return opening_failure(report, "RESTORE_AFTER_ORIGINAL", "opening_stage_failed")
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as err:
+                return restore_failure("RESTORE_AFTER_ORIGINAL", err)
     reset_report(report)
     compare_env = dict(common, SR_OPENING_VIRTUAL_PAIR="1") if virtual else common
     try:
@@ -1279,7 +1310,8 @@ def main():
         if nosync_choice not in ("0", "1"):
             raise SourceFailure(SourceStage.NOSYNC_INVALID)
         nosync = nosync_choice == "1"
-        if nosync and (mode != CORE_TRACE_MODE or not cache_only):
+        matched_nosync = nosync and mode == VIRTUAL_PAIR_MODE
+        if nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE) or not cache_only):
             raise SourceFailure(SourceStage.NOSYNC_INVALID)
         if mode == "rehearse":
             if cache_only:
@@ -1288,7 +1320,7 @@ def main():
             import sr_accept
             print("PREFLIGHT=PASS ORIGINAL_PAIR=NOT_RUN")
             return 0
-        if (mode not in ("real", "real-virtual-desktop", "input-diagnostic",
+        if (mode not in ("real", VIRTUAL_PAIR_MODE, "input-diagnostic",
                          "input-virtual-desktop", "surface-virtual-desktop",
                          "surface-virtual-gdi", "surface-virtual-windowed", "present-trace-virtual",
                          CORE_TRACE_MODE, "surface-virtual-windowed-large", MATRIX_MODE, "check-source")
@@ -1300,7 +1332,7 @@ def main():
         b = os.environ.pop("SR_OPENING_REFS_DRIVE_FILE_ID", "")
         calibration = expected.get("reference_mode") == "native-calibration"
         diagnostic = mode in ("input-diagnostic", "input-virtual-desktop")
-        virtual = mode == "real-virtual-desktop"
+        virtual = mode == VIRTUAL_PAIR_MODE
         surface_modes = {"surface-virtual-desktop": "virtual", "surface-virtual-gdi": "virtual-gdi",
                          "surface-virtual-windowed": "virtual-windowed"}
         surface_only = mode in surface_modes
@@ -1309,7 +1341,7 @@ def main():
         wide_only = mode == "surface-virtual-windowed-large"
         matrix_only = mode == MATRIX_MODE
         native_only = trace_only or wide_only or matrix_only
-        if cache_only and not (native_only and calibration):
+        if cache_only and not ((native_only or matched_nosync) and calibration):
             raise SourceFailure(SourceStage.CACHE_ONLY_INVALID)
         if (diagnostic or virtual or surface_only or native_only) and not calibration:
             raise ValueError("mode requires native calibration")
@@ -1335,10 +1367,10 @@ def main():
         original_digest = expected["original_zip_sha256"]
         archive_cache = OriginalCache(temp, original_digest, evidence_key, os.environ.pop(MODE_NAME, ""), MAX_ZIP)
         evidence_path = temp / ARCHIVE_NAME
-        evidence_ready = bool(evidence_key and not (diagnostic or surface_only or native_only) and
+        evidence_ready = bool(evidence_key and not (cache_only or diagnostic or surface_only or native_only) and
                               re.fullmatch(r"[A-Za-z0-9_-]{16}", evidence_key) and
                               not (evidence_path.exists() or evidence_path.is_symlink()))
-        if evidence_key and not (diagnostic or surface_only or native_only or evidence_ready):
+        if evidence_key and not (cache_only or diagnostic or surface_only or native_only or evidence_ready):
             print("OPENING_EVIDENCE=INVALID_CONFIGURATION")
         godot = None if native_only else Path(os.environ["GODOT_BIN"]).resolve(strict=True)
         python = temp/"urgal-gdown"/"bin"/"python"
@@ -1405,7 +1437,10 @@ def main():
                     bundle.unlink()
             if nosync:
                 set_diagnostic_nosync(run/"game")
-            if mode == CORE_TRACE_MODE:
+            if matched_nosync:
+                env[MATCHED_NOSYNC_WORKER] = "1"
+                print("OPENING_FPS_PROFILE=matched_nosync")
+            elif mode == CORE_TRACE_MODE:
                 print("OPENING_FPS_PROFILE=" + ("nosync" if nosync else "authored"))
             cursor = "opening"
             # GNU timeout sends a bounded TERM to the worker, which uses the
@@ -1432,7 +1467,7 @@ def main():
             else:
                 status, stage = published_status(child.returncode, run/"report.json",
                                                  allow_pair=not diagnostic, input_details=input_details,
-                                                 opening_details=opening_details)
+                                                 opening_details=opening_details, matched_nosync=matched_nosync)
             if evidence_ready:
                 try:
                     sealed = publish(run, evidence_path, evidence_key)

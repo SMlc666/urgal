@@ -9,12 +9,12 @@ on:
         default: rehearse
         options: [rehearse, real, real-virtual-desktop, input-diagnostic, input-virtual-desktop, surface-virtual-desktop, surface-virtual-gdi, surface-virtual-windowed, present-trace-virtual, present-trace-core-virtual, surface-virtual-windowed-large, original-diagnostic-matrix]
       cache_only:
-        description: Require a verified cached original (native diagnostic only)
+        description: Require a verified cached original (native diagnostic or matched NoSync pair)
         type: boolean
         required: false
         default: false
       diagnostic_nosync:
-        description: Use NoSync instead of the authored FPS profile (cache-only core present trace)
+        description: Use NoSync instead of the authored FPS profile (cache-only core present trace or virtual pair)
         type: boolean
         required: false
         default: false
@@ -131,19 +131,19 @@ jobs:
           set +e
           /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py "$OPENING_MODE"
           result=$?
-          if [[ "$OPENING_MODE" != "present-trace-virtual" && "$OPENING_MODE" != "present-trace-core-virtual" && "$OPENING_MODE" != "surface-virtual-windowed-large" && "$OPENING_MODE" != "original-diagnostic-matrix" && -f "$RUNNER_TEMP/opening-evidence.tar.gpg" && ! -L "$RUNNER_TEMP/opening-evidence.tar.gpg" ]]; then
+          if [[ "$SR_OPENING_CACHE_ONLY" != "1" && "$OPENING_MODE" != "present-trace-virtual" && "$OPENING_MODE" != "present-trace-core-virtual" && "$OPENING_MODE" != "surface-virtual-windowed-large" && "$OPENING_MODE" != "original-diagnostic-matrix" && -f "$RUNNER_TEMP/opening-evidence.tar.gpg" && ! -L "$RUNNER_TEMP/opening-evidence.tar.gpg" ]]; then
             echo "sealed=true" >> "$GITHUB_OUTPUT"
           fi
           exit "$result"
       - name: Save verified encrypted original ZIP
-        if: ${{ !cancelled() && steps.opening.outputs.cache_sealed == 'true' && steps.opening_cache_key.outputs.key != '' && steps.opening_cache_restore.outputs.cache-hit != 'true' && steps.opening_cache_restore.outputs.cache-matched-key == '' }}
+        if: ${{ !cancelled() && steps.opening.outputs.cache_sealed == 'true' && steps.opening_cache_key.outputs.key != '' && steps.opening_cache_restore.outputs.cache-hit != 'true' && steps.opening_cache_restore.outputs.cache-matched-key == '' && !inputs.cache_only }}
         continue-on-error: true
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: ${{ runner.temp }}/opening-original.zip.gpg
           key: ${{ steps.opening_cache_key.outputs.key }}
       - name: Upload encrypted opening evidence
-        if: ${{ !cancelled() && inputs.mode != 'present-trace-virtual' && inputs.mode != 'present-trace-core-virtual' && inputs.mode != 'surface-virtual-windowed-large' && inputs.mode != 'original-diagnostic-matrix' && steps.opening.outputs.sealed == 'true' }}
+        if: ${{ !cancelled() && inputs.mode != 'present-trace-virtual' && inputs.mode != 'present-trace-core-virtual' && inputs.mode != 'surface-virtual-windowed-large' && inputs.mode != 'original-diagnostic-matrix' && steps.opening.outputs.sealed == 'true' && !inputs.cache_only }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: opening-evidence-${{ github.run_attempt }}

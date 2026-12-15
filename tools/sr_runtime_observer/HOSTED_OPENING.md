@@ -192,7 +192,17 @@ requires the existing owner/main environment and exact archive
 authentication and digest. A missing or rejected cache ends the diagnostic
 with `ORIGINAL_PAIR=NOT_RUN` and `source_cache_only_unverified` before launching
 the original, without fetching or reseeding the original ZIP. The option is
-off by default and does not apply to paired or rehearsal modes.
+off by default and is not accepted by the rehearsal.
+
+For a matched visual diagnostic, select `real-virtual-desktop` with both
+`cache_only` and `diagnostic_nosync`. This requires native calibration from
+the pinned original, not external reference downloads. The diagnostic
+changes only the exact pinned `[SR] FPSMode=Full` field to `NoSync` and
+applies it again after restoring the verified archive between calibration,
+original capture and port capture. Cache-only runs never save a new cache
+or upload captures, even if an old evidence file exists. Ordinary paired
+runs keep their authored configuration. This diagnostic does not establish
+parity at the authored Full setting.
 
 The owner/main manual job, in the existing `first-opening-approved`
 environment, can reuse the pinned original ZIP from GitHub Actions cache.

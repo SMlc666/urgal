@@ -818,6 +818,121 @@ class HostedReadinessTest(unittest.TestCase):
         pe.assert_called_once_with(72, self.base/"SR.exe")
         self.assertFalse(archive.exists())
 
+    def test_matched_worker_consumes_internal_marker_before_runtime_children(self):
+        env = {h.MATCHED_NOSYNC_WORKER: "1", "SR_OPENING_REAL_VIRTUAL": "1"}
+        fake_obs = Mock()
+        def child(_obs, _argv, child_env, _seconds):
+            self.assertNotIn(h.MATCHED_NOSYNC_WORKER, os.environ)
+            self.assertNotIn(h.MATCHED_NOSYNC_WORKER, child_env)
+            return 0
+
+        with patch.dict(os.environ, env, clear=True), patch.dict(sys.modules, {"observe": fake_obs}), \
+                patch.object(h, "check_game"), patch.object(h, "private_child", side_effect=child) as launch, \
+                patch.object(h, "capture_roles", return_value=2) as capture, \
+                patch.object(sys, "path", list(sys.path)):
+            self.assertEqual(h.inner(self.base, "godot"), 2)
+            self.assertEqual(launch.call_count, 2)
+            self.assertTrue(capture.call_args.kwargs["virtual"])
+            self.assertTrue(capture.call_args.kwargs["matched_nosync"])
+
+        for invalid in ({h.MATCHED_NOSYNC_WORKER: "bogus"},
+                        {h.MATCHED_NOSYNC_WORKER: "1"},
+                        dict(env, SR_OPENING_NATIVE_PRESENT_TRACE="core")):
+            with self.subTest(invalid=invalid), patch.dict(os.environ, invalid, clear=True), \
+                    patch.object(h, "private_child") as launch:
+                with self.assertRaisesRegex(ValueError, "invalid matched profile worker"):
+                    h.inner(self.base, "godot")
+                launch.assert_not_called()
+
+    def test_virtual_matched_profile_is_reapplied_after_each_isolated_role(self):
+        self.unpack.side_effect = REAL_UNPACK
+        import native_opening_calibration as cal
+        import opening_first_route as route
+
+        authored = b"[SR]\r\nFPSMode=Full\r\nCaption=\x83\x65\r\n"
+        nosync = authored.replace(b"=Full", b"=NoSync")
+        pe = b"generated fixture binary"
+        archive = self.base / "original_zip_sha256.zip"
+        game = self.base / "game"
+        for matched, bad_handoff in ((False, None), (True, None), (True, 1), (True, 2)):
+            with self.subTest(matched=matched, bad_handoff=bad_handoff):
+                if game.exists():
+                    h.shutil.rmtree(game)
+                with zipfile.ZipFile(archive, "w") as bundle:
+                    bundle.writestr("fixture/SR.exe", pe)
+                    bundle.writestr("fixture/SR.ini", authored)
+                pin = hashlib.sha256(archive.read_bytes()).hexdigest()
+                h.unpack(archive, game, pin)
+                output = self.base / "profile-report"
+                roles, edits, completed = [], [], []
+
+                @contextlib.contextmanager
+                def owned(_obs, run, name, side, _godot, root, common, **options):
+                    self.assertEqual(completed, roles)
+                    self.assertEqual(root, game)
+                    self.assertNotIn(h.MATCHED_NOSYNC_WORKER, common)
+                    self.assertEqual(options, {"virtual": True} if side == "original" else {})
+                    self.assertEqual((game / "SR.ini").read_bytes(), nosync if matched else authored)
+                    self.assertFalse((game / "prior-role-write").exists())
+                    role_home = run / ("generated-home-" + name)
+                    role_home.mkdir()
+                    roles.append(name)
+                    yield Mock(pid=len(roles) + 71), "97"
+                    (game / "SR.ini").write_bytes(b"previous instance changed preferences")
+                    (game / "prior-role-write").touch()
+                    completed.append(name)
+
+                def child(_obs, argv, env, _budget, stdout):
+                    self.assertNotIn(h.MATCHED_NOSYNC_WORKER, env)
+                    if argv[3] == "capture":
+                        row = {"status": "RECORDED_PRIVATE_VISUAL", "side": argv[4]}
+                    else:
+                        self.assertEqual(completed, ["calibration", "original", "port"])
+                        row = {"status": "OBSERVED_VISUAL_PASS", "scope": "sampled_opening_visual_checkpoints",
+                               "checkpoints": h.EXPECTED_CHECKPOINTS, "vm_wait": "NOT_RUN", "audio": "NOT_RUN"}
+                    stdout.write(json.dumps(row).encode("ascii"))
+                    return 0
+
+                edit = h.set_diagnostic_nosync
+
+                def rewritten(root):
+                    self.assertEqual((game / "SR.ini").read_bytes(), authored)
+                    self.assertFalse((game / "prior-role-write").exists())
+                    edits.append(tuple(completed))
+                    if bad_handoff is not None and len(edits) == bad_handoff + 1:
+                        (game / "SR.ini").write_bytes(b"[SR]\r\nFPSMode=unexpected\r\n")
+                    edit(root)
+
+                with patch.dict(os.environ, {"DISPLAY": ":99"}, clear=True), \
+                        patch.object(h, "ORIGINAL_WINDOW_INI", hashlib.sha256(authored).hexdigest()), \
+                        patch.object(h, "ORIGINAL_PE", hashlib.sha256(pe).hexdigest()), \
+                        patch.object(h, "owned_role", owned), patch.object(h, "private_child", child), \
+                        patch.object(h, "set_diagnostic_nosync", side_effect=rewritten), \
+                        patch.object(route, "VirtualOpeningWindow", return_value=Mock(desktop_binding=(31, 32))), \
+                        patch.object(cal, "calibrate"), \
+                        patch.object(cal, "owned_wait", return_value=contextlib.nullcontext(Mock())), \
+                        output.open("w+b") as report:
+                    if matched:
+                        h.set_diagnostic_nosync(game)
+                    rc = h.capture_roles(Mock(), self.base, "godot", game, {}, report, atlas=self.base/"atlas",
+                                         original_digest=pin, virtual=True, matched_nosync=matched)
+                if bad_handoff is None:
+                    self.assertEqual(rc, 0)
+                    self.assertEqual(roles, ["calibration", "original", "port"])
+                    self.assertEqual(edits, [(), ("calibration",), ("calibration", "original")] if matched else [])
+                    self.assertFalse(archive.exists())
+                else:
+                    self.assertEqual(rc, 2)
+                    self.assertEqual(roles, ["calibration", "original"][:bad_handoff])
+                    details = {}
+                    self.assertEqual(h.published_status(2, output, matched_nosync=True, opening_details=details),
+                                     ("NOT_RUN", "source_diagnostic_nosync_ini_unverified"))
+                    self.assertEqual(details, {"phase": ("RESTORE_AFTER_CALIBRATION" if bad_handoff == 1
+                                                         else "RESTORE_AFTER_ORIGINAL")})
+                    self.assertEqual(h.published_status(2, output), ("NOT_RUN", "unverified"))
+                for name in roles:
+                    (self.base / ("generated-home-" + name)).rmdir()
+
     def test_virtual_calibration_hover_failure_cannot_be_a_measured_hover_failure(self):
         import native_opening_calibration as cal
         import opening_first_route as route
