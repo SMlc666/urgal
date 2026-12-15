@@ -40,6 +40,8 @@ MAX_REFS = 8 * 1024**2
 DOWNLOAD_BUDGET = 360
 MATRIX_MODE = "original-diagnostic-matrix"
 CACHE_ONLY_NAME = "SR_OPENING_CACHE_ONLY"
+NOSYNC_NAME = "SR_OPENING_DIAGNOSTIC_NOSYNC"
+CORE_TRACE_MODE = "present-trace-core-virtual"
 MATRIX_ARM_TIMEOUT = "170s"
 MATRIX_REAP_GRACE = 1.5
 MATRIX_REAP_POLL = .025
@@ -162,6 +164,8 @@ except OSError:
 class SourceStage(Enum):
     CACHE_ONLY_INVALID = "source_cache_only_invalid"
     CACHE_ONLY_UNVERIFIED = "source_cache_only_unverified"
+    NOSYNC_INVALID = "source_diagnostic_nosync_invalid"
+    NOSYNC_INI_UNVERIFIED = "source_diagnostic_nosync_ini_unverified"
     LOCATOR_INVALID = "source_locator_invalid"
     LOCATOR_PIN_INVALID = "source_locator_pin_invalid"
     LOCATOR_PIN_MISMATCH = "source_locator_pin_mismatch"
@@ -584,6 +588,64 @@ def set_diagnostic_windowed(game):
             os.replace(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)
+
+
+def diagnostic_nosync_ini(raw):
+    """Return the reviewed single-field edit of the exact authored config."""
+    if hashlib.sha256(raw).hexdigest() != ORIGINAL_WINDOW_INI:
+        raise SourceFailure(SourceStage.NOSYNC_INI_UNVERIFIED)
+    lines = raw.split(b"\r\n")
+    section = b""
+    sr_sections, fps_records, target = 0, 0, None
+    for i, line in enumerate(lines):
+        if b"\r" in line or b"\n" in line:
+            raise SourceFailure(SourceStage.NOSYNC_INI_UNVERIFIED)
+        stripped = line.strip()
+        if stripped.startswith(b"["):
+            section = stripped.lower()
+            sr_sections += section == b"[sr]"
+        elif stripped.partition(b"=")[0].rstrip().lower() == b"fpsmode":
+            fps_records += 1
+            if section == b"[sr]" and line == b"FPSMode=Full" and i < len(lines) - 1:
+                target = i
+    if sr_sections != 1 or fps_records != 1 or target is None:
+        raise SourceFailure(SourceStage.NOSYNC_INI_UNVERIFIED)
+    lines[target] = b"FPSMode=NoSync"
+    return b"\r\n".join(lines)
+
+
+def set_diagnostic_nosync(game):
+    """Edit only the fresh extraction, before any worker can open it."""
+    try:
+        directory = os.open(game, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            parent = os.fstat(directory)
+            if parent.st_uid != os.geteuid() or stat.S_IMODE(parent.st_mode) != 0o700:
+                raise SourceFailure(SourceStage.NOSYNC_INI_UNVERIFIED)
+            fd = os.open("SR.ini", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                         dir_fd=directory)
+            with os.fdopen(fd, "rb") as source:
+                info = os.fstat(source.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                        or info.st_nlink != 1 or info.st_size > 4096):
+                    raise SourceFailure(SourceStage.NOSYNC_INI_UNVERIFIED)
+                updated = diagnostic_nosync_ini(source.read(4097))
+            stage = ".diagnostic-nosync"
+            fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o600, dir_fd=directory)
+            try:
+                with os.fdopen(fd, "wb") as output:
+                    output.write(updated)
+                os.replace(stage, "SR.ini", src_dir_fd=directory, dst_dir_fd=directory)
+            finally:
+                try:
+                    os.unlink(stage, dir_fd=directory)
+                except FileNotFoundError:
+                    pass
+        finally:
+            os.close(directory)
+    except OSError as err:
+        raise SourceFailure(SourceStage.NOSYNC_INI_UNVERIFIED) from err
 
 
 def restore_game(run, game, digest):
@@ -1213,6 +1275,12 @@ def main():
         if cache_choice not in ("0", "1"):
             raise SourceFailure(SourceStage.CACHE_ONLY_INVALID)
         cache_only = cache_choice == "1"
+        nosync_choice = os.environ.pop(NOSYNC_NAME, "0")
+        if nosync_choice not in ("0", "1"):
+            raise SourceFailure(SourceStage.NOSYNC_INVALID)
+        nosync = nosync_choice == "1"
+        if nosync and (mode != CORE_TRACE_MODE or not cache_only):
+            raise SourceFailure(SourceStage.NOSYNC_INVALID)
         if mode == "rehearse":
             if cache_only:
                 raise SourceFailure(SourceStage.CACHE_ONLY_INVALID)
@@ -1223,7 +1291,7 @@ def main():
         if (mode not in ("real", "real-virtual-desktop", "input-diagnostic",
                          "input-virtual-desktop", "surface-virtual-desktop",
                          "surface-virtual-gdi", "surface-virtual-windowed", "present-trace-virtual",
-                         "present-trace-core-virtual", "surface-virtual-windowed-large", MATRIX_MODE, "check-source")
+                         CORE_TRACE_MODE, "surface-virtual-windowed-large", MATRIX_MODE, "check-source")
                 or not DRIVER.is_file() or not FIXED_PINS.is_file()):
             raise ValueError("not configured")
         expected = pins()
@@ -1236,7 +1304,7 @@ def main():
         surface_modes = {"surface-virtual-desktop": "virtual", "surface-virtual-gdi": "virtual-gdi",
                          "surface-virtual-windowed": "virtual-windowed"}
         surface_only = mode in surface_modes
-        trace_modes = {"present-trace-virtual": "full", "present-trace-core-virtual": "core"}
+        trace_modes = {"present-trace-virtual": "full", CORE_TRACE_MODE: "core"}
         trace_only = mode in trace_modes
         wide_only = mode == "surface-virtual-windowed-large"
         matrix_only = mode == MATRIX_MODE
@@ -1335,6 +1403,10 @@ def main():
                 unpack(bundle, dest, expected[key], references=not original)
                 if not calibration and (not original or archive_cache.mode != "populate"):
                     bundle.unlink()
+            if nosync:
+                set_diagnostic_nosync(run/"game")
+            if mode == CORE_TRACE_MODE:
+                print("OPENING_FPS_PROFILE=" + ("nosync" if nosync else "authored"))
             cursor = "opening"
             # GNU timeout sends a bounded TERM to the worker, which uses the
             # same deferred cleanup and owned fixture rules as #107.

@@ -54,6 +54,15 @@ and supply no classification.
 See [front-update branch](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c#L117-L169)
 and [Flip interval conversion](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c#L1215-L1229).
 
+For a one-setting observation, the owner can select `diagnostic_nosync`
+with `present-trace-core-virtual` and `cache_only`. It checks the exact
+authored settings before changing the single FPS mode field in the
+throwaway extraction. It never changes the original ZIP, and is off by
+default. `OPENING_FPS_PROFILE=nosync` records the applied test setting, not a
+readback of the game's active Flip flags. Compare verified wait cohorts and
+request classes; a different black-frame rate does not establish a drawing
+cause or original/port parity.
+
 Source references for the fixed assumptions: [Wine 9 clock header](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ntdll/unix/debug.c#L291-L313),
 [DirectDraw presentation route](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c#L1268-L1436),
 [GDI presentation](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/swapchain.c#L1167-L1237).
