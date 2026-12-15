@@ -36,6 +36,7 @@ var _tables_loaded := false
 var _fraction := 0.0
 var _rng := RandomNumberGenerator.new()
 var _outgoing: Array[Slot] = [null, null, null]
+var _entry_cut: Array[Slot] = []
 var _incoming_marks := PackedInt32Array([0, 0, 0])
 var _phase := MOTION_END
 var _moving_art := false
@@ -126,6 +127,7 @@ func motion_active() -> bool:
 func _end_motion() -> void:
 	_phase = MOTION_END
 	_outgoing.fill(null)
+	_entry_cut.clear()
 	_incoming_marks.fill(0)
 	_moving_art = false
 
@@ -135,12 +137,15 @@ func begin_motion(chars: Array, vfs: UrgalVFS, load_surface: Callable, mode: int
 	_end_motion()
 	if chars.size() != _slots.size():
 		return
-	# Unprotected skip enters an immediate cut before Stage mode 3. Keep
-	# its rendered bank and the Stage barrier, not stale pre-cut donors.
-	# The cut's ancillary native effects are not reproduced here.
+	# 436C4C applies the full cut before 42BA54 applies mode 1/2 to
+	# that new bank. Retain the cut's entry presentation, then let the
+	# first positive delivery choose a terminal or transient phase.
+	# Unrelated full-draw side effects are outside the actor layer.
 	if cut_on_entry:
 		_commit(chars, vfs, load_surface, 0)
-	elif mode == 1 or mode == 2:
+		if mode == 1 or mode == 2:
+			_entry_cut.assign(_slots)
+	if mode == 1 or mode == 2:
 		var lead := 0 if mode == 1 else 2
 		var tail := 2 - lead
 		if _slots[lead].actor_id >= 0:
@@ -152,7 +157,7 @@ func begin_motion(chars: Array, vfs: UrgalVFS, load_surface: Callable, mode: int
 			# an absent actor has no panel to paint even if marked.
 			if (_slots[i].actor_id >= 0 if i == tail else _slots[i].actor_id != 0):
 				_incoming_marks[i] = mark
-	else:
+	elif not cut_on_entry:
 		# 42BA54 mode 0 only retires unequal same-slot records.
 		for i in _slots.size():
 			if _slots[i].actor_id == int(chars[i]):
@@ -212,6 +217,7 @@ func advance(delta: float, enabled: bool, force_motion: bool = false) -> bool:
 					slot.feather_frame = 1 if frame == 3 else frame
 					changed = true
 	if motion_active():
+		_entry_cut.clear()
 		changed = changed or _moving_art
 		_phase += 1
 		if force_motion or _phase == MOTION_END:
@@ -280,6 +286,10 @@ static func origin_for(slot: int, size: Vector2i, height: int) -> Vector2i:
 
 func paint_motion(target: UrgalSurface, load_actor: Callable, height: int) -> void:
 	# Native component order is R,L,C for each bank, old bank first.
+	if not _entry_cut.is_empty():
+		for i in DRAW_ORDER:
+			_paint_motion_panel(target, load_actor, height, _entry_cut[i], i, 0, 0, false)
+		return
 	for i in DRAW_ORDER:
 		if _outgoing[i] != null:
 			_paint_motion_panel(target, load_actor, height, _outgoing[i], i,
