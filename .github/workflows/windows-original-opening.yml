@@ -1,6 +1,13 @@
 name: Windows original opening diagnostic
 on:
   workflow_dispatch:
+    inputs:
+      profile:
+        description: Original display profile for this diagnostic
+        type: choice
+        required: true
+        default: pristine
+        options: [pristine, authored-windowed]
 permissions:
   contents: read
 concurrency:
@@ -129,6 +136,7 @@ jobs:
           py -3.12 -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r tools/sr_runtime_observer/windows_opening_requirements.txt
       - name: Open the authenticated original on the native Windows desktop
         env:
+          WINDOWS_OPENING_PROFILE: ${{ inputs.profile }}
           SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
         shell: pwsh
         run: py -3.12 -B tools/sr_runtime_observer/windows_original_cache.py

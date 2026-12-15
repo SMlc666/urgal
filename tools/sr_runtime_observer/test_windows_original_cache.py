@@ -8,7 +8,7 @@ import zipfile
 
 from hosted_opening import SourceFailure
 from opening_zip_cache import CACHE_NAME, OriginalCache
-from windows_original_cache import (CacheRejected, authenticate_and_unpack, find_gpg, gpg_path,
+from windows_original_cache import (CacheRejected, authenticate_and_unpack, configure_profile, find_gpg, gpg_path,
                                     regular_input, windows_parts)
 
 
@@ -48,6 +48,28 @@ class WindowsCacheTests(unittest.TestCase):
         for invalid in (r"C:relative", r"relative\path", r"\\server\share\dir"):
             with self.subTest(invalid=invalid), self.assertRaises(CacheRejected):
                 gpg_path(invalid, msys=True)
+
+    def test_authored_window_profile_changes_only_pinned_setting(self):
+        clean = b"[display]\r\nWindowMode=OFF\r\nOther=1\r\n"
+        with tempfile.TemporaryDirectory() as folder:
+            game = Path(folder)
+            ini = game / "SR.ini"
+            ini.write_bytes(clean)
+            configure_profile(game, "pristine")
+            self.assertEqual(ini.read_bytes(), clean)
+            for profile, pin in [("other", hashlib.sha256(clean).hexdigest()),
+                                 ("authored-windowed", "0"*64)]:
+                with self.subTest(profile=profile), self.assertRaises(CacheRejected):
+                    configure_profile(game, profile, expected=pin)
+                self.assertEqual(ini.read_bytes(), clean)
+            configure_profile(game, "authored-windowed", expected=hashlib.sha256(clean).hexdigest())
+            self.assertEqual(ini.read_bytes(), clean.replace(b"WindowMode=OFF", b"WindowMode=ON"))
+            self.assertEqual(list(game.iterdir()), [ini])
+            ambiguous = clean + b"WindowMode=OFF\r\n"
+            ini.write_bytes(ambiguous)
+            with self.assertRaises(CacheRejected):
+                configure_profile(game, "authored-windowed", expected=hashlib.sha256(ambiguous).hexdigest())
+            self.assertEqual(ini.read_bytes(), ambiguous)
 
     def test_windows_part_validation(self):
         for name in ["a.dat", "シンフォニック＝レイン", "a b", "CONverted.txt"]:

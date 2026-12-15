@@ -256,5 +256,145 @@ class ReceiverTests(unittest.TestCase):
             self.assertEqual(read.call_count, 3)
 
 
+def _fake_geometry_desktop():
+    api = mod._Desktop.__new__(mod._Desktop)
+    pid, hwnd, tid = 123, 51, 31
+    api.GetForegroundWindow = lambda: hwnd
+
+    def owner(_hwnd, out):
+        out._obj.value = pid
+        return tid
+
+    api.GetWindowThreadProcessId = owner
+    api._session = lambda _pid: 2
+    api._input_desktop = lambda _tid: None
+    api.IsWindowVisible = lambda _hwnd: True
+    api.IsIconic = lambda _hwnd: False
+    api.GetAncestor = lambda _hwnd, _mode: hwnd
+
+    def gui(_tid, out):
+        out._obj.active = out._obj.focus = hwnd
+        return True
+
+    def populate_rect(out, dims):
+        out._obj.left, out._obj.top, out._obj.right, out._obj.bottom = dims
+        return True
+
+    def client_rect(_hwnd, out):
+        return populate_rect(out, (0, 0, 640, 480))
+
+    def map_point(_hwnd, out):
+        out._obj.x += 17
+        out._obj.y += 29
+        return True
+
+    def monitor_info(_handle, out):
+        out._obj.monitor = mod._Rect(0, 0, 800, 600)
+        return True
+
+    api.GetGUIThreadInfo = gui
+    api.DwmGetWindowAttribute = lambda *_args: 0
+    api.GetClientRect = client_rect
+    api.ClientToScreen = map_point
+    api.GetWindowRect = lambda _hwnd, out: populate_rect(out, (5, 10, 680, 520))
+    api.MonitorFromRect = lambda *_args: 63
+    api.GetMonitorInfoW = monitor_info
+    api._guard_z_order = lambda *_args: None
+    api.WindowFromPoint = lambda _point: hwnd
+    return api
+
+
+class GeometryTests(unittest.TestCase):
+    def test_branch_reasons_keep_pixel_rectangle_exact(self):
+        api = _fake_geometry_desktop()
+
+        def wide(_hwnd, out):
+            out._obj.right, out._obj.bottom = 800, 600
+            return True
+
+        def physical(_hwnd, out):
+            out._obj.x *= 2
+            return True
+
+        def narrow_outer(_hwnd, out):
+            out._obj.right, out._obj.bottom = 600, 600
+            return True
+
+        def narrow_monitor(_handle, out):
+            out._obj.monitor = mod._Rect(0, 0, 500, 500)
+            return True
+
+        for function, overrides, stage, expected in (
+            ("GetClientRect", {"return_value": False}, "client_read_failed", None),
+            ("GetClientRect", {"side_effect": wide}, "client_rect_mismatch", (800, 600)),
+            ("ClientToScreen", {"return_value": False}, "client_origin_map_failed", mod.SIZE),
+            ("ClientToScreen", {"side_effect": iter([True, False])}, "client_corner_map_failed", mod.SIZE),
+            ("ClientToScreen", {"side_effect": physical}, "physical_extent_mismatch", mod.SIZE),
+            ("GetWindowRect", {"return_value": False}, "window_rect_read_failed", mod.SIZE),
+            ("MonitorFromRect", {"return_value": None}, "monitor_missing", mod.SIZE),
+            ("GetMonitorInfoW", {"return_value": False}, "monitor_info_read_failed", mod.SIZE),
+            ("GetWindowRect", {"side_effect": narrow_outer}, "outside_window_rect", mod.SIZE),
+            ("GetMonitorInfoW", {"side_effect": narrow_monitor}, "outside_monitor_rect", mod.SIZE),
+        ):
+            with self.subTest(stage=stage), patch.object(api, function, **overrides):
+                with self.assertRaisesRegex(mod._GeometryError, "receiver_geometry_mismatch") as cm:
+                    api.current(123)
+                observed = cm.exception.observation
+                self.assertEqual((observed.stage, observed.client_size), (stage, expected))
+        self.assertEqual(api.current(123).rect, (17, 29, 657, 509))
+
+    def test_changed_foreground_or_invalid_client_suppresses_shape(self):
+        api = _fake_geometry_desktop()
+
+        def giant(_hwnd, out):
+            out._obj.right, out._obj.bottom = 100_000, 600
+            return True
+
+        with patch.object(api, "GetClientRect", side_effect=giant):
+            with self.assertRaises(mod._GeometryError) as cm:
+                api.current(123)
+            self.assertIsNone(cm.exception.observation.client_size)
+            with patch.object(api, "GetForegroundWindow", side_effect=[51, 999]):
+                with self.assertRaisesRegex(mod.DiagnosticError, "receiver_unverified") as lost:
+                    api.current(123)
+                self.assertNotIsInstance(lost.exception, mod._GeometryError)
+
+    def test_only_consecutive_stable_shape_gets_public_receipt(self):
+        valid = mod._GeometryObservation("client_rect_mismatch", (51, 31, 123, (0, 0, 800, 600)), (800, 600))
+        other = mod._GeometryObservation("client_rect_mismatch", (99, 49, 123, (0, 0, 800, 600)), (800, 600))
+        for events, expected in (
+            ([valid, valid], valid),
+            ([valid, other], None),
+            ([valid, None, valid], None),
+        ):
+            with self.subTest(expected=expected):
+                clock, api = _Clock(), _fake_geometry_desktop()
+                issues = [
+                    mod._GeometryError(s) if s is not None else mod.DiagnosticError("receiver_unverified")
+                    for s in events
+                ]
+                issues += [mod.DiagnosticError("receiver_unverified")]*80
+                with patch.object(api, "current", side_effect=issues):
+                    with self.assertRaisesRegex(mod.DiagnosticError, "receiver_geometry_mismatch") as cm:
+                        mod._bind_receiver(api, 123, lambda: None, now=clock.now, sleep=clock.sleep)
+                self.assertEqual(getattr(cm.exception, "observation", None), expected)
+                report = json.loads(mod._Receipt().encode(getattr(cm.exception, "observation", None)))
+                self.assertEqual(report.get("client_size"), [800, 600] if expected else None)
+                self.assertEqual(report.get("geometry_stage"), "client_rect_mismatch" if expected else None)
+                self.assertEqual(report["status"], "NOT_RUN")
+                for forbidden in ("hwnd", "tid", "pid", "agreement", "rect", "owner"):
+                    self.assertNotIn(forbidden, report)
+
+    def test_rejected_geometry_never_blocks_a_subsequent_valid_binding(self):
+        api, clock = _fake_geometry_desktop(), _Clock()
+        valid = api.current(123)
+        wrong = mod._GeometryError(mod._GeometryObservation(
+            "client_rect_mismatch", (51, 31, 123, (0, 0, 800, 600)), (800, 600)))
+        with patch.object(api, "current", side_effect=[wrong, wrong, valid, valid]) as read:
+            self.assertEqual(mod._bind_receiver(api, 123, lambda: None,
+                                               now=clock.now, sleep=clock.sleep).locked, valid)
+            self.assertEqual(read.call_count, 4)
+
+
 if __name__ == "__main__":
     unittest.main()

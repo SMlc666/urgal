@@ -40,6 +40,21 @@ class DiagnosticError(RuntimeError):
 
 
 @dataclass(frozen=True, repr=False)
+class _GeometryObservation:
+    stage: str
+    # Private equality key only: owner/process/thread plus all successfully
+    # sampled rectangles and points. Never serialize this field.
+    agreement: tuple
+    client_size: tuple | None
+
+
+class _GeometryError(DiagnosticError):
+    def __init__(self, observation):
+        self.observation = observation
+        super().__init__("receiver_geometry_mismatch")
+
+
+@dataclass(frozen=True, repr=False)
 class _Window:
     hwnd: int
     tid: int
@@ -59,8 +74,13 @@ class _Receipt:
     black_onset: int = 0
     colored_recovery: int = 0
 
-    def encode(self):
-        return json.dumps({**vars(self), "status": "NOT_RUN"}, sort_keys=True, separators=(",", ":"))
+    def encode(self, geometry=None):
+        report = {**vars(self), "status": "NOT_RUN"}
+        if geometry is not None:
+            report["geometry_stage"] = geometry.stage
+            if geometry.client_size is not None:
+                report["client_size"] = geometry.client_size
+        return json.dumps(report, sort_keys=True, separators=(",", ":"))
 
 
 def _wait_title(window, classify, *, now, sleep):
@@ -361,17 +381,50 @@ class _Desktop:
         if self.DwmGetWindowAttribute(hwnd, 14, _ref(cloaked), _size(cloaked)) or cloaked.value:
             raise DiagnosticError("receiver_unverified")
         rect, outer, p0, p1 = _Rect(), _Rect(), _Point(), _Point(*SIZE)
-        if (not self.GetClientRect(hwnd, _ref(rect)) or rect.tuple() != (0, 0, *SIZE)
-                or not self.ClientToScreen(hwnd, _ref(p0)) or not self.ClientToScreen(hwnd, _ref(p1))
-                or p1.x - p0.x != SIZE[0] or p1.y - p0.y != SIZE[1]
-                or not self.GetWindowRect(hwnd, _ref(outer))):
-            raise DiagnosticError("receiver_geometry_mismatch")
+        observed = [hwnd, tid, pid]
+        client_size = None
+
+        def geometry_failure(stage):
+            # Rejected candidates need the same owned foreground identity at
+            # both ends; never retain a size from a window that just changed.
+            tail_owner = _D()
+            if (self.GetForegroundWindow() != hwnd
+                    or self.GetWindowThreadProcessId(hwnd, _ref(tail_owner)) != tid
+                    or tail_owner.value != pid or self.GetForegroundWindow() != hwnd):
+                raise DiagnosticError("receiver_unverified")
+            raise _GeometryError(_GeometryObservation(stage, tuple(observed), client_size))
+
+        if not self.GetClientRect(hwnd, _ref(rect)):
+            geometry_failure("client_read_failed")
+        observed.append(rect.tuple())
+        width, height = rect.right - rect.left, rect.bottom - rect.top
+        if 0 < width <= 16384 and 0 < height <= 16384:
+            client_size = (width, height)
+        if rect.tuple() != (0, 0, *SIZE):
+            geometry_failure("client_rect_mismatch")
+        if not self.ClientToScreen(hwnd, _ref(p0)):
+            geometry_failure("client_origin_map_failed")
+        observed.append((p0.x, p0.y))
+        if not self.ClientToScreen(hwnd, _ref(p1)):
+            geometry_failure("client_corner_map_failed")
+        observed.append((p1.x, p1.y))
+        if p1.x - p0.x != SIZE[0] or p1.y - p0.y != SIZE[1]:
+            geometry_failure("physical_extent_mismatch")
+        if not self.GetWindowRect(hwnd, _ref(outer)):
+            geometry_failure("window_rect_read_failed")
+        observed.append(outer.tuple())
         crop = (p0.x, p0.y, p1.x, p1.y)
         monitor = self.MonitorFromRect(_ref(_Rect(*crop)), 0)  # MONITOR_DEFAULTTONULL
+        if not monitor:
+            geometry_failure("monitor_missing")
         info = _Monitor(size=_size(_Monitor))
-        if (not monitor or not self.GetMonitorInfoW(monitor, _ref(info))
-                or not _inside(crop, outer.tuple()) or not _inside(crop, info.monitor.tuple())):
-            raise DiagnosticError("receiver_geometry_mismatch")
+        if not self.GetMonitorInfoW(monitor, _ref(info)):
+            geometry_failure("monitor_info_read_failed")
+        observed.extend((monitor, info.monitor.tuple()))
+        if not _inside(crop, outer.tuple()):
+            geometry_failure("outside_window_rect")
+        if not _inside(crop, info.monitor.tuple()):
+            geometry_failure("outside_monitor_rect")
         self._guard_z_order(hwnd, crop)
         for x, y in ((0, 0), (0, 479), (639, 0), (639, 479), (320, 240), START):
             if self.WindowFromPoint(_Point(p0.x + x, p0.y + y)) != hwnd:
@@ -478,6 +531,7 @@ class _Receiver:
 def _bind_receiver(api, pid, require_live, *, now=time.monotonic, sleep=time.sleep):
     deadline = now() + 8
     previous, strongest = None, "receiver_unverified"
+    previous_geometry = retained_geometry = None
     for _ in range(80):
         if now() >= deadline:
             break
@@ -489,11 +543,21 @@ def _bind_receiver(api, pid, require_live, *, now=time.monotonic, sleep=time.sle
             if err.code != "receiver_unverified":
                 strongest = err.code
             previous = None
+            if isinstance(err, _GeometryError):
+                require_live()
+                if previous_geometry == err.observation and retained_geometry is None:
+                    retained_geometry = err.observation
+                previous_geometry = err.observation
+            else:
+                previous_geometry = None
         else:
+            previous_geometry = None
             if previous == candidate:
                 return _Receiver(api, candidate, require_live)
             previous = candidate
         sleep(.10)
+    if strongest == "receiver_geometry_mismatch" and retained_geometry is not None:
+        raise _GeometryError(retained_geometry)
     raise DiagnosticError(strongest)
 
 
@@ -502,20 +566,24 @@ def main(argv=None):
     parser.add_argument("game_dir", type=Path, help="authenticated original staging root")
     args = parser.parse_args(argv)
     receipt = _Receipt()
+    geometry = None
     try:
         desktop = _Desktop()
         with desktop.scope():
             receipt.phase = "desktop_ready"
             with launch_owned_original(args.game_dir, role="original") as original:
                 receipt.phase = "original_launched"
-                _observe(receipt, _bind_receiver(desktop, original.pid, original.require_live), original)
+                receiver = _bind_receiver(desktop, original.pid, original.require_live)
+                _observe(receipt, receiver, original)
     except DiagnosticError as err:
         receipt.reason = err.code
+        if receipt.phase == "original_launched" and isinstance(err, _GeometryError):
+            geometry = err.observation
     except StateError as err:
         receipt.reason = err.code if err.code in REASONS else "internal_error"
     except Exception:
         receipt.reason = "internal_error"
-    print("WINDOWS_OPENING_DIAGNOSTIC=" + receipt.encode() + " ORIGINAL_PAIR=NOT_RUN")
+    print("WINDOWS_OPENING_DIAGNOSTIC=" + receipt.encode(geometry) + " ORIGINAL_PAIR=NOT_RUN")
     # Nonzero means this diagnostic couldn't complete, not a parity failure.
     return 0 if receipt.reason == "receipt" else 2
 
