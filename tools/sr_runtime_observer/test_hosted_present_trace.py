@@ -1,0 +1,158 @@
+from contextlib import contextmanager, nullcontext, redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import hosted_opening as hosted
+import hosted_present_trace as present
+import native_opening_calibration as cal
+import opening_first_route as route
+import opening_x11_diagnostic as xdiag
+
+
+BLACK = xdiag.BLACK
+VISIBLE = b"\x80" + BLACK[1:]
+
+
+def receipt():
+    return {"status": "NOT_RUN", "phase": "receipt", "attempts": 4, "healthy": 2, "black": 2,
+            "cohort": 4, "trace": {"status": "trace_observed", "renderer": "gdi_copy_observed",
+                  "cooperative_fullscreen_requested": True, "cooperative_exclusive_requested": True,
+                  "cooperative_normal_requested": False, "event_counts": {"gdi_copy": 3},
+                  "transitions": {"black_onset": 1, "colored_recovery": 1},
+                  "black_onset_associations": {"gdi_copy": 1}, "colored_recovery_associations": {}}}
+
+
+class TraceIntegration(unittest.TestCase):
+    def test_surface_bracket_requires_uncovered_equal_app_and_root(self):
+        connection = Mock()
+        tick = Mock(side_effect=[100, 101])
+        with patch.object(xdiag, "checked_hierarchy", return_value=False):
+            connection.grab.side_effect = [VISIBLE, VISIBLE, VISIBLE]
+            self.assertEqual(xdiag._trace_bracket(connection, 1, 2, 3, tick), (100, 101, VISIBLE))
+            self.assertEqual([call.args[0] for call in connection.grab.call_args_list], [1, 3, 1])
+            for images in ((VISIBLE, BLACK, VISIBLE), (BLACK, BLACK, VISIBLE)):
+                connection.grab.side_effect = images
+                self.assertIsNone(xdiag._trace_bracket(connection, 1, 2, 3, Mock(return_value=110)))
+        with patch.object(xdiag, "checked_hierarchy", return_value=True):
+            connection.reset_mock()
+            self.assertIsNone(xdiag._trace_bracket(connection, 1, 2, 3, tick))
+            connection.grab.assert_not_called()
+
+    def test_burst_cannot_bridge_cover_nonpause_or_lost_native_bracket(self):
+        vm = Mock(side_effect=[cal.WaitSample.EXACT_WAIT] * 13 + [cal.WaitSample.LATER_PC])
+        rows = ((100, 101, VISIBLE), None, (110, 111, BLACK), (120, 121, VISIBLE),
+                (130, 131, VISIBLE), (140, 141, BLACK), (150, 151, BLACK))
+        read = Mock(side_effect=rows)
+        with patch.object(cal, "calibrated_pause", side_effect=(True, True, False)):
+            attempts, black, healthy, cohort = present.burst(
+                cal, read, vm, Mock(), Mock(), now=lambda: 0., sleep=lambda _: None)
+        self.assertEqual((attempts, black, healthy), (7, 2, 2))
+        self.assertEqual([(s.first, s.is_black) for s in cohort], [(110, True), (120, False)])
+        self.assertTrue(all(c.args == (vm.wine9_tick_ms,) for c in read.call_args_list))
+
+    def test_publish_rejects_raw_fields_cursors_metadata_and_inconsistent_totals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "report.json"
+            def publish(row, rc=2):
+                path.write_text(json.dumps(row), encoding="ascii")
+                return present.published(rc, path, hosted.read_report)
+
+            stage, data = publish(receipt())
+            self.assertEqual(stage, "present_trace_receipt")
+            self.assertEqual(json.loads(data), receipt())
+            positive = receipt()
+            self.assertIsNone(publish(positive, rc=0))
+            for key, value in (("status", "PASS"), ("attempts", True), ("cohort", 5),
+                               ("black", -1), ("phase", "private raw")):
+                self.assertIsNone(publish(dict(positive, **{key: value})))
+            for key, value in (
+                ("raw", "private trace"), ("renderer", "forged"),
+                ("cooperative_normal_requested", 0), ("event_counts", {"gdi_copy": True}),
+                ("black_onset_associations", {"gdi_copy": 2}),
+                ("colored_recovery_associations", {"front_write": 1}),
+                ("transitions", {"black_onset": 4}),
+            ):
+                row = receipt()
+                row["trace"][key] = value
+                self.assertIsNone(publish(row))
+            incomplete = dict(positive, phase="sampled", trace={"status": "trace_tail_unobserved"})
+            self.assertIsNotNone(publish(incomplete))
+            early = dict(positive, phase="title_ready", healthy=0, black=0, cohort=0, attempts=0,
+                         trace={"status": "no_samples"})
+            self.assertIsNotNone(publish(early))
+            self.assertIsNone(publish(dict(early, trace={"status": "trace_incomplete"})))
+            path.write_text('{"status":"PASS","status":"NOT_RUN"}', encoding="ascii")
+            self.assertIsNone(present.published(2, path, hosted.read_report))
+
+    def test_trace_entry_never_requires_port_or_publishes_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            binary = base/"urgal-gdown"/"bin"/"python"
+            binary.parent.mkdir(parents=True)
+            binary.touch(mode=0o700)
+            env = {"RUNNER_TEMP": tmp, "SR_OPENING_DRIVE_FILE_ID": "mock-locator-not-downloaded",
+                   "SR_OPENING_EVIDENCE_PASSPHRASE": "never-forwarded-env"}
+            output = io.StringIO()
+            seen = []
+            def run(argv, *, env, **kw):
+                self.assertEqual(env["SR_OPENING_NATIVE_PRESENT_TRACE"], "1")
+                self.assertNotIn("SR_OPENING_NATIVE_INPUT_DIAGNOSTIC", env)
+                self.assertNotIn("SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC", env)
+                self.assertNotIn("SR_OPENING_EVIDENCE_PASSPHRASE", env)
+                self.assertNotIn("SR_OPENING_DRIVE_FILE_ID", env)
+                self.assertIs(kw["stdout"], hosted.subprocess.DEVNULL)
+                self.assertIs(kw["stderr"], hosted.subprocess.DEVNULL)
+                worker = Path(argv[-2])
+                self.assertEqual(argv[-1], "")
+                self.assertFalse((worker/".seal-enabled").exists())
+                (worker/"report.json").write_text(json.dumps(receipt()), encoding="ascii")
+                seen.append(worker)
+                return SimpleNamespace(returncode=2)
+
+            old = os.umask(0o077)
+            try:
+                with patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", ["script", "present-trace-virtual"]), \
+                     patch.object(hosted, "pins", return_value={"reference_mode": "native-calibration", "original_zip_sha256": "1"*64}), \
+                     patch.object(hosted, "fetch"), patch.object(hosted, "unpack"), \
+                     patch.object(hosted.subprocess, "run", side_effect=run), \
+                     patch("opening_evidence.publish") as publish, redirect_stdout(output):
+                    self.assertEqual(hosted.main(), 2)
+                    publish.assert_not_called()
+            finally:
+                os.umask(old)
+            self.assertEqual(len(seen), 1)
+            self.assertIn("ORIGINAL_PAIR=NOT_RUN CURSOR=present_trace_receipt", output.getvalue())
+            self.assertNotIn(tmp, output.getvalue())
+            self.assertNotIn("never-forwarded", output.getvalue())
+            self.assertFalse(seen[0].exists())
+
+    def test_worker_preserves_title_breadcrumb_and_uses_only_trace_role(self):
+        run = Path("/fixture")
+        obs = SimpleNamespace(STOP=SimpleNamespace(checkpoint=Mock()))
+        calls = []
+
+        @contextmanager
+        def role(*args, **kwargs):
+            calls.append((args[2], args[3], kwargs))
+            yield SimpleNamespace(pid=1), "32"
+
+        output = io.BytesIO()
+        with patch.object(present, "verify_wine9", return_value=True), \
+                patch.object(route, "VirtualOpeningWindow"), patch.dict(os.environ, {"DISPLAY": ":99"}), \
+                patch.object(cal, "owned_wait", return_value=nullcontext(Mock())), \
+                patch.object(cal, "observe_title", return_value=Mock()), \
+                patch.object(cal, "start_verified", side_effect=ValueError("raw private error")):
+            self.assertEqual(present.diagnose(role, obs, run, "", run/"game", {}, output), 2)
+        self.assertEqual(json.loads(output.getvalue())["phase"], "title_ready")
+        self.assertNotIn(b"raw private error", output.getvalue())
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][:2], ("present-diagnostic", "original"))
+        self.assertTrue(calls[0][2]["virtual"])
+        self.assertIsInstance(calls[0][2]["present_trace"], present.LiveTrace)

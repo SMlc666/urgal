@@ -583,6 +583,11 @@ def inner(run, godot):
     common.update(LC_ALL="ja_JP.UTF-8", SR_PRIVATE_PAIR_ROOT=str(pair), SR_PRIVATE_OPENING_APPROVED="1")
     diagnostic = os.environ.get("SR_OPENING_NATIVE_INPUT_DIAGNOSTIC")
     surface_mode = os.environ.get("SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC")
+    if os.environ.get("SR_OPENING_NATIVE_PRESENT_TRACE") == "1":
+        from hosted_present_trace import diagnose
+        check_game(game)
+        with (run/"report.json").open("xb") as report:
+            return diagnose(owned_role, obs, run, godot, game, common, report)
     if surface_mode in ("virtual", "virtual-gdi", "virtual-windowed"):
         check_game(game)
         with (run/"report.json").open("xb") as report:
@@ -632,10 +637,19 @@ def inner(run, godot):
 
 
 @contextlib.contextmanager
-def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtual=False):
+def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtual=False,
+               present_trace=None):
+    if present_trace is not None:
+        from wine_present_trace import DEBUG, LiveTrace
+        if ((name, role, virtual) != ("present-diagnostic", "original", True)
+                or witness is not None or not isinstance(present_trace, LiveTrace)):
+            raise ValueError("wrong presentation diagnostic role")
+    elif name == "present-diagnostic":
+        raise ValueError("missing presentation collector")
     if witness is not None and (name, role) != ("input-diagnostic", "original"):
         raise ValueError("wrong diagnostic role")
-    if virtual and (role != "original" or name not in ("calibration", "original", "input-diagnostic")):
+    if virtual and (role != "original" or name not in (
+            "calibration", "original", "input-diagnostic", "present-diagnostic")):
         raise ValueError("wrong virtual original role")
     sandbox = run/name
     sandbox.mkdir(mode=0o700)
@@ -658,13 +672,15 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
                      "Dummy", "--rendering-method", "gl_compatibility", "--position", "0,0",
                      "--resolution", "640x480", "res://scenes/main.tscn", "--",
                      f"--game-dir={game}"])
-            env = (dict(os.environ, WINEDEBUG="-all,+x11drv,+cursor,+message")
+            collector = present_trace if present_trace is not None else witness
+            env = (dict(os.environ, WINEDEBUG=DEBUG) if present_trace is not None else
+                   dict(os.environ, WINEDEBUG="-all,+x11drv,+cursor,+message")
                    if witness is not None else None)
             process = subprocess.Popen(argv, cwd=game if role == "original" else ROOT,
                                        start_new_session=True, stdin=subprocess.DEVNULL,
-                                       env=env, stderr=subprocess.PIPE if witness is not None else None)
+                                       env=env, stderr=subprocess.PIPE if collector is not None else None)
             try:
-                with witness.reading(process.stderr) if witness is not None else contextlib.nullcontext():
+                with collector.reading(process.stderr) if collector is not None else contextlib.nullcontext():
                     try:
                         xid = role_window(obs, process)
                     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
@@ -1010,7 +1026,7 @@ def main():
     cursor = "preflight"
     status, stage = "NOT_RUN", "unverified"
     input_details, opening_details = {}, {}
-    surface_details = None
+    surface_details = present_details = None
     try:
         mode = sys.argv[1]
         if mode == "rehearse":
@@ -1020,7 +1036,8 @@ def main():
             return 0
         if (mode not in ("real", "real-virtual-desktop", "input-diagnostic",
                          "input-virtual-desktop", "surface-virtual-desktop",
-                         "surface-virtual-gdi", "surface-virtual-windowed", "check-source")
+                         "surface-virtual-gdi", "surface-virtual-windowed", "present-trace-virtual",
+                         "check-source")
                 or not DRIVER.is_file() or not FIXED_PINS.is_file()):
             raise ValueError("not configured")
         expected = pins()
@@ -1033,7 +1050,8 @@ def main():
         surface_modes = {"surface-virtual-desktop": "virtual", "surface-virtual-gdi": "virtual-gdi",
                          "surface-virtual-windowed": "virtual-windowed"}
         surface_only = mode in surface_modes
-        if (diagnostic or virtual or surface_only) and not calibration:
+        trace_only = mode == "present-trace-virtual"
+        if (diagnostic or virtual or surface_only or trace_only) and not calibration:
             raise ValueError("mode requires native calibration")
         cursor = "source_missing"
         if not a or (not calibration and not b):
@@ -1054,16 +1072,16 @@ def main():
         from opening_evidence import ARCHIVE_NAME, KEY_NAME, publish
         evidence_key = os.environ.pop(KEY_NAME, "")
         evidence_path = temp / ARCHIVE_NAME
-        evidence_ready = bool(evidence_key and not diagnostic and not surface_only and
+        evidence_ready = bool(evidence_key and not (diagnostic or surface_only or trace_only) and
                               re.fullmatch(r"[A-Za-z0-9_-]{16}", evidence_key) and
                               not (evidence_path.exists() or evidence_path.is_symlink()))
-        if evidence_key and not (diagnostic or surface_only or evidence_ready):
+        if evidence_key and not (diagnostic or surface_only or trace_only or evidence_ready):
             print("OPENING_EVIDENCE=INVALID_CONFIGURATION")
-        godot = Path(os.environ["GODOT_BIN"]).resolve(strict=True)
+        godot = None if trace_only else Path(os.environ["GODOT_BIN"]).resolve(strict=True)
         python = temp/"urgal-gdown"/"bin"/"python"
         # Keep the venv interpreter's original path so its package resolution
         # still uses that venv. Check both local executables before any fetch.
-        if any(not p.is_file() or not os.access(p, os.X_OK) for p in (godot, python)):
+        if any(not p.is_file() or not os.access(p, os.X_OK) for p in (godot, python) if p is not None):
             raise ValueError("runner executables")
         with tempfile.TemporaryDirectory(prefix="urgal-opening-", dir=temp) as d:
             run = Path(d)
@@ -1076,6 +1094,8 @@ def main():
                 env["SR_OPENING_REAL_VIRTUAL"] = "1"
             if surface_only:
                 env["SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC"] = surface_modes[mode]
+            if trace_only:
+                env["SR_OPENING_NATIVE_PRESENT_TRACE"] = "1"
             cursor = "source"
             bundles = [(a, "original_zip_sha256", run/"game")]
             (run/"pair").mkdir(mode=0o700)
@@ -1093,10 +1113,15 @@ def main():
             # same deferred cleanup and owned fixture rules as #107.
             child = subprocess.run(["/usr/bin/timeout", "--foreground", "--kill-after=35s",
                                     "420s" if calibration else "240s",
-                                    sys.executable, "-B", __file__, "_worker", d, str(godot)],
+                                    sys.executable, "-B", __file__, "_worker", d, str(godot) if godot is not None else ""],
                                    cwd=ROOT, env=env, check=False, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if surface_only:
+            if trace_only:
+                from hosted_present_trace import published
+                diagnostic_result = published(child.returncode, run/"report.json", read_report)
+                if diagnostic_result is not None:
+                    stage, present_details = diagnostic_result
+            elif surface_only:
                 diagnostic_result = published_surface(child.returncode, run/"report.json")
                 if diagnostic_result is not None:
                     stage, surface_details, surface_health = diagnostic_result
@@ -1124,6 +1149,8 @@ def main():
     focus = " NATIVE_START_XFOCUS=ROOT_FALLBACK" if input_details.get("root_focus_fallback") else ""
     xbutton = f" NATIVE_START_XBUTTON={input_details['xbutton']}" if "xbutton" in input_details else ""
     opening_phase = f" OPENING_STAGE={opening_details['phase']}" if "phase" in opening_details else ""
+    if present_details is not None:
+        print(f"OPENING_PRESENT_TRACE={present_details}")
     if surface_details is not None:
         print(f"OPENING_SURFACE={surface_details}")
         print(f"OPENING_SURFACE_HEALTH={surface_health}")

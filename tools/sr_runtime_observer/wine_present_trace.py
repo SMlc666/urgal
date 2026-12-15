@@ -1,0 +1,246 @@
+"""Bounded Wine 9 presentation trace for an already-owned diagnostic run."""
+from collections import Counter
+from contextlib import contextmanager
+from dataclasses import dataclass
+import os
+import re
+import select
+import threading
+
+
+DEBUG = "-all,+timestamp,+pid,+x11drv,+ddraw,+d3d,err+winediag"
+BYTE_LIMIT, LINE_LIMIT = 16 * 1024 * 1024, 8192
+EVENT_LIMIT, BIND_LIMIT, SAMPLE_LIMIT = 32768, 64, 64
+MASK = (1 << 32) - 1
+MAX_BRACKET_MS, MAX_TRANSITION_MS = 50, 200
+HEADER = re.compile(rb" *([0-9]{1,7})\.([0-9]{3}):([0-9a-fA-F]{4,8}):[0-9a-fA-F]{4,8}:"
+                    rb"(trace|err):([a-z0-9_]{1,24}):([A-Za-z0-9_]{1,72}) (.*)")
+PTR = rb"(?:(?:0x)?[0-9a-fA-F]{1,16}|\(nil\)|\(null\))"
+HEX = rb"(?:0x)?([0-9a-fA-F]{1,8})"
+MAP = re.compile(rb"win " + HEX + rb"/" + HEX + rb"(?: .*|\.)?")
+CLIENT = re.compile(HEX + rb" xwin " + HEX + rb"/" + HEX + rb"(?: .*|\.)?")
+COOP = re.compile(rb"iface " + PTR + rb", window " + HEX + rb", flags " + HEX + rb"\.")
+FRONT = re.compile(rb"surface " + PTR + rb", rect .{1,64}, read " + HEX +
+                   rb", swap_interval ([0-9]{1,3})\.")
+FLIP = re.compile(rb"iface " + PTR + rb", src " + PTR + rb", flags " + HEX + rb"\.")
+BLT = re.compile(rb"iface " + PTR + rb", dst_rect .{1,64}, src_surface " + PTR +
+                 rb", src_rect .{1,64}, flags " + HEX + rb", fx " + PTR + rb"\.")
+D3D_COLOR = rb"([+-]?[0-9]\.[0-9]{8}e[+-][0-9]{2,3})"
+CLEAR = re.compile(rb"context " + PTR + rb", view " + PTR + rb", rect .{1,64}, flags " + HEX +
+                   rb", color \{" + rb", ".join([D3D_COLOR] * 4) +
+                   rb"\}, depth " + D3D_COLOR + rb", stencil [0-9]{1,10}\.")
+BLTFAST = re.compile(rb"iface " + PTR + rb", dst_x [0-9]{1,10}, dst_y [0-9]{1,10}, src_surface " +
+                     PTR + rb", src_rect .{1,64}, flags " + HEX + rb"\.")
+UNLOCK = re.compile(rb"iface " + PTR + rb", data " + PTR + rb"\.")
+RELEASE_DC = re.compile(rb"iface " + PTR + rb", dc " + PTR + rb"\.")
+GDI_COPY = re.compile(rb"Copying surface " + PTR + rb" to screen\.")
+PRESENT = re.compile(rb"swapchain " + PTR + rb", src_rect .{1,64}, dst_rect .{1,64}, "
+                     rb"dst_window_override " + PTR + rb", swap_interval [0-9]{1,3}, flags " + HEX + rb"\.")
+FAMILIES = frozenset({
+    "flip", "blt", "fill_request", "bltfast", "unlock", "release_dc",
+    "front_write", "front_read", "clear_zero_rgb", "present_queue", "gdi_copy",
+    "gl_swap", "gdi_requested",
+})
+PRESENT_FAMILIES = FAMILIES - {"gdi_requested", "front_read"}
+
+
+@dataclass(frozen=True)
+class Sample:
+    # Construct only from verified PC134/VM brackets and an independently
+    # observed root/app bracket. Do not represent cover/unstable as colored.
+    first: int
+    last: int
+    is_black: bool
+
+
+def delta(new, old):
+    return (new - old) & MASK
+
+
+def valid_span(first, last, cap):
+    return (type(first) is int and type(last) is int and
+            0 <= first <= MASK and 0 <= last <= MASK and delta(last, first) <= cap)
+
+
+class Trace:
+    """Pure incremental parser; no raw lines or pointer values survive feed."""
+    def __init__(self):
+        self.tail = b""
+        self.bytes = 0
+        self.incomplete = False
+        self.maps = set()
+        self.coop = set()
+        self.events = []
+
+    def feed(self, chunk):
+        if self.incomplete:
+            return   # Caller still drains transport.
+        self.bytes += len(chunk)
+        if self.bytes > BYTE_LIMIT:
+            self.invalidate()
+            return
+        *rows, self.tail = (self.tail + chunk).split(b"\n")
+        if len(self.tail) > LINE_LIMIT or any(len(row) > LINE_LIMIT for row in rows):
+            self.invalidate()
+            return
+        for row in rows:
+            if self.incomplete:
+                break
+            self._line(row)
+
+    def invalidate(self):
+        self.incomplete = True
+        self.tail = b""
+
+    def _bind_row(self, table, entry):
+        if len(table) >= BIND_LIMIT and entry not in table:
+            self.invalidate()
+        else:
+            table.add(entry)
+
+    def _line(self, line):
+        m = HEADER.fullmatch(line.rstrip(b"\r"))
+        if not m:
+            return
+        sec, millis, pid, kind, channel, func, body = m.groups()
+        tick = int(sec) * 1000 + int(millis)
+        if tick > MASK:
+            return
+        pid = int(pid, 16)
+        if kind == b"trace" and channel == b"x11drv":
+            if func == b"map_window" and (mapping := MAP.fullmatch(body)):
+                hwnd, xid = (int(g, 16) for g in mapping.groups())
+                self._bind_row(self.maps, (pid, hwnd, xid))
+            elif func == b"create_client_window" and (mapping := CLIENT.fullmatch(body)):
+                hwnd, xid, _ = (int(g, 16) for g in mapping.groups())
+                self._bind_row(self.maps, (pid, hwnd, xid))
+            return
+        if (kind == b"trace" and channel == b"ddraw" and
+                re.fullmatch(rb"ddraw[1247]_SetCooperativeLevel", func) and (coop := COOP.fullmatch(body))):
+            hwnd, flags = (int(g, 16) for g in coop.groups())
+            self._bind_row(self.coop, (pid, hwnd, flags))
+            return
+        event = None
+        if kind == b"trace" and channel == b"ddraw":
+            # Later wrappers can funnel into v1; never double count them.
+            if func == b"ddraw_surface1_Flip" and FLIP.fullmatch(body):
+                event = "flip"
+            elif func == b"ddraw_surface1_Blt" and (blt := BLT.fullmatch(body)):
+                event = "fill_request" if int(blt[1], 16) & 0x400 else "blt"
+            elif func == b"ddraw_surface7_BltFast" and BLTFAST.fullmatch(body):
+                event = "bltfast"
+            elif func == b"ddraw_surface1_Unlock" and UNLOCK.fullmatch(body):
+                event = "unlock"
+            elif func == b"ddraw_surface7_ReleaseDC" and RELEASE_DC.fullmatch(body):
+                event = "release_dc"
+            elif func == b"ddraw_surface_update_frontbuffer" and (front := FRONT.fullmatch(body)):
+                event = "front_read" if int(front[1], 16) else "front_write"
+        elif kind == b"trace" and channel == b"d3d":
+            if func == b"wined3d_swapchain_present" and PRESENT.fullmatch(body):
+                event = "present_queue"
+            elif func == b"swapchain_gdi_frontbuffer_updated" and GDI_COPY.fullmatch(body):
+                event = "gdi_copy"
+            elif func == b"swapchain_gl_present" and body == b"SwapBuffers called, Starting new frame":
+                event = "gl_swap"
+            elif func == b"wined3d_device_context_clear_rendertarget_view" and (clear := CLEAR.fullmatch(body)):
+                if int(clear[1], 16) & 1 and all(float(clear[i]) == 0 for i in (2, 3, 4)):
+                    event = "clear_zero_rgb"
+        elif kind == b"err" and channel == b"winediag" and body == b"Disabling 3D support.":
+            event = "gdi_requested"
+        if event:
+            if len(self.events) == EVENT_LIMIT:
+                self.invalidate()
+            else:
+                self.events.append((pid, tick, event))
+
+    def summarize(self, xid, samples):
+        """Fixed report only; clock-gap counts are association, not attribution."""
+        if self.incomplete:
+            return {"status": "trace_incomplete"}
+        owners = {(pid, hwnd) for pid, hwnd, mapped in self.maps if mapped == xid and hwnd}
+        if len(owners) != 1:
+            return {"status": "owner_unverified"}
+        pid, hwnd = next(iter(owners))
+        coop = {flags for owner, window, flags in self.coop if (owner, window) == (pid, hwnd)}
+        if not coop:
+            return {"status": "cooperative_path_unverified"}
+        if (len(samples) > SAMPLE_LIMIT or any(
+                not isinstance(s, Sample) or type(s.is_black) is not bool or
+                not valid_span(s.first, s.last, MAX_BRACKET_MS) for s in samples)
+                or any(not valid_span(a.last, b.first, MAX_TRANSITION_MS)
+                       for a, b in zip(samples, samples[1:]))):
+            return {"status": "clock_unverified"}
+        events = [(tick, event) for owner, tick, event in self.events if pid == owner]
+        if not events:
+            return {"status": "events_unobserved"}
+        # No receipt until a bounded later event from this PID has drained.
+        # This limits pipe lag, but does not guarantee completion of all threads.
+        if samples and not any(0 < delta(tick, samples[-1].last) <= 1000 for tick, _ in events):
+            return {"status": "trace_tail_unobserved"}
+        families = Counter(event for _, event in events)
+        execution = set(families) & {"gdi_copy", "gl_swap"}
+        backend = {"gdi_copy": "gdi_copy_observed", "gl_swap": "gl_swap_observed"}
+        renderer = (backend[next(iter(execution))] if len(execution) == 1
+                    else "mixed_execution" if execution else "execution_unobserved")
+        onsets, recoveries = Counter(), Counter()
+        transitions = Counter()
+        for a, b in zip(samples, samples[1:]):
+            if a.is_black == b.is_black:
+                continue
+            transitions["black_onset" if b.is_black else "colored_recovery"] += 1
+            tally = onsets if b.is_black else recoveries
+            # Strictly between both sample brackets; endpoints at shared
+            # clock granularity are ambiguous, and are excluded.
+            gap = delta(b.first, a.last)
+            tally.update({event for tick, event in events
+                          if 0 < delta(tick, a.last) < gap and event in PRESENT_FAMILIES})
+        return {"status": "trace_observed", "renderer": renderer,
+                "cooperative_fullscreen_requested": any(flags & 1 for flags in coop),
+                "cooperative_exclusive_requested": any(flags & 0x10 for flags in coop),
+                "cooperative_normal_requested": any(flags & 8 for flags in coop),
+                "event_counts": dict(families),
+                "transitions": dict(transitions), "black_onset_associations": dict(onsets),
+                "colored_recovery_associations": dict(recoveries)}
+
+
+class LiveTrace:
+    def __init__(self):
+        self._trace = Trace()
+        self._lock = threading.Lock()
+
+    def summarize(self, xid, samples):
+        with self._lock:
+            return self._trace.summarize(xid, samples)
+
+    @contextmanager
+    def reading(self, stream):
+        """Only the dedicated original child's pipe. Never write stderr."""
+        fd = stream.fileno()
+        stop = threading.Event()
+        os.set_blocking(fd, False)
+
+        def drain():
+            try:
+                while not stop.is_set():
+                    if not select.select([fd], [], [], .05)[0]:
+                        continue
+                    try:
+                        chunk = os.read(fd, 16384)
+                    except BlockingIOError:
+                        continue
+                    if not chunk:
+                        break
+                    with self._lock:
+                        self._trace.feed(chunk)
+            except (OSError, ValueError):
+                with self._lock:
+                    self._trace.invalidate()
+
+        reader = threading.Thread(target=drain, name="private-wine-present", daemon=True)
+        reader.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            reader.join()
+            stream.close()

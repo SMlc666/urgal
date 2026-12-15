@@ -1,0 +1,195 @@
+"""Original-only Wine 9 presentation diagnostic; emits no captures."""
+import json
+from pathlib import Path
+import re
+import subprocess
+import time
+
+from wine_present_trace import (
+    EVENT_LIMIT, FAMILIES, MAX_BRACKET_MS, MAX_TRANSITION_MS, PRESENT_FAMILIES,
+    SAMPLE_LIMIT, LiveTrace, Sample, valid_span,
+)
+
+
+ATTEMPTS = 48
+PHASES = frozenset({"fixture", "wine9_verified", "receiver_bound", "title_ready",
+                    "start_released", "exact_wait", "sampled", "receipt"})
+EMPTY_TRACE = frozenset({"no_samples", "trace_incomplete", "owner_unverified",
+                         "cooperative_path_unverified", "clock_unverified",
+                         "events_unobserved", "trace_tail_unobserved"})
+RENDERERS = frozenset({"gdi_copy_observed", "gl_swap_observed", "mixed_execution",
+                       "execution_unobserved"})
+TRANSITIONS = frozenset({"black_onset", "colored_recovery"})
+COOP = frozenset({"cooperative_fullscreen_requested", "cooperative_exclusive_requested",
+                  "cooperative_normal_requested"})
+
+
+def verify_wine9(env):
+    # The workflow uses Ubuntu's signed Wine 9 distribution and absolute
+    # binary. This check gates the fixed ABI clock read; no version text leaks.
+    result = subprocess.run(["/usr/bin/wine", "--version"], env=env, check=True, timeout=4,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL)
+    return bool(re.fullmatch(rb"wine-9\.0(?: \([^\x00-\x1f\x7f]{1,120}\))?\n?", result.stdout))
+
+
+def burst(cal, sampler, vm, title, checkpoint, *, now=time.monotonic, sleep=time.sleep):
+    """Bounded adjacent verified brackets. Never bridge a rejected frame."""
+    from PIL import Image
+    from opening_x11_diagnostic import BLACK
+
+    current, best = [], []
+    attempts = black = healthy = 0
+    deadline = now() + 2
+    while attempts < ATTEMPTS and now() < deadline:
+        checkpoint()
+        if vm() is not cal.WaitSample.EXACT_WAIT:
+            break
+        attempts += 1
+        observed = sampler(vm.wine9_tick_ms)
+        if vm() is not cal.WaitSample.EXACT_WAIT:
+            break
+        accepted = None
+        if observed is not None:
+            first, last, pixels = observed
+            if valid_span(first, last, MAX_BRACKET_MS):
+                is_black = pixels == BLACK
+                if is_black or cal.calibrated_pause(title, Image.frombytes("RGB", cal.SIZE, pixels)):
+                    accepted = Sample(first, last, is_black)
+                    black += int(is_black)
+                    healthy += int(not is_black)
+        if accepted is None:
+            current = []
+        else:
+            if current and not valid_span(current[-1].last, accepted.first, MAX_TRANSITION_MS):
+                current = []
+            current.append(accepted)
+            if len(current) > len(best):
+                best = current[:]
+        sleep(.018)
+    return attempts, black, healthy, best
+
+
+def diagnose(owned_role, obs, run, godot, game, common, report):
+    import os
+    import native_opening_calibration as cal
+    from opening_first_route import VirtualOpeningWindow
+    from opening_x11_diagnostic import trace_sampler
+
+    trace = {"status": "no_samples"}
+    phase = "fixture"
+    attempts = black = healthy = cohort = 0
+    checkpoint = obs.STOP.checkpoint
+    try:
+        if verify_wine9(common):
+            phase = "wine9_verified"
+            live = LiveTrace()
+            with owned_role(obs, run, "present-diagnostic", "original", godot, game,
+                            common, virtual=True, present_trace=live) as (process, xid):
+                window = VirtualOpeningWindow(os.environ["DISPLAY"], int(xid), 16, "original", process.pid)
+                phase = "receiver_bound"
+                window.command("mousemove", "639", "479")
+                with cal.owned_wait(process.pid, game/"SR.exe") as vm:
+                    if vm is not None:
+                        title = cal.observe_title(window, checkpoint)
+                        phase = "title_ready"
+                        cal.start_verified(window, checkpoint)
+                        phase = "start_released"
+                        deadline = time.monotonic() + 24
+                        while time.monotonic() < deadline:
+                            checkpoint()
+                            window.check()
+                            if vm() is cal.WaitSample.EXACT_WAIT:
+                                phase = "exact_wait"
+                                break
+                            time.sleep(.10)
+                        if phase == "exact_wait":
+                            with trace_sampler(window) as sample:
+                                attempted = burst(cal, sample, vm, title, checkpoint)
+                            attempts, black, healthy, samples = attempted
+                            cohort = len(samples)
+                            if cohort:
+                                phase = "sampled"
+                                deadline = time.monotonic() + 1
+                                while True:
+                                    trace = live.summarize(window.xid, samples)
+                                    if (trace["status"] not in {"owner_unverified", "cooperative_path_unverified",
+                                                               "events_unobserved", "trace_tail_unobserved"}
+                                            or time.monotonic() >= deadline):
+                                        break
+                                    checkpoint()
+                                    time.sleep(.025)
+            if phase == "sampled" and trace["status"] == "trace_observed":
+                phase = "receipt"
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        # Do not include exception messages, raw Wine output or screenshots.
+        # A failed teardown/binding cannot leave behind a positive receipt.
+        if trace.get("status") == "trace_observed":
+            trace = {"status": "trace_incomplete"}
+    report.write(json.dumps({"status": "NOT_RUN", "phase": phase, "attempts": attempts,
+                             "healthy": healthy, "black": black, "cohort": cohort,
+                             "trace": trace}, allow_nan=False).encode("ascii"))
+    return 2
+
+
+def count_map(value, keys, limit):
+    return (isinstance(value, dict) and set(value) <= keys
+            and all(type(n) is int and 1 <= n <= limit for n in value.values())
+            and sum(value.values()) <= limit)
+
+
+def published(rc, path: Path, read_report):
+    """Strict whitelist before any worker value is exposed by the parent."""
+    if rc != 2:
+        return None
+    try:
+        with path.open("rb") as report:
+            row = read_report(report)
+        if (not isinstance(row, dict) or set(row) !=
+                {"status", "phase", "attempts", "healthy", "black", "cohort", "trace"}
+                or row["status"] != "NOT_RUN" or row["phase"] not in PHASES):
+            return None
+        phase, attempts, healthy, black, cohort, trace = (row[k] for k in (
+            "phase", "attempts", "healthy", "black", "cohort", "trace"))
+        if (any(type(n) is not int for n in (attempts, healthy, black, cohort))
+                or not 0 <= cohort <= black + healthy <= attempts <= ATTEMPTS
+                or min(black, healthy) < 0
+                or (phase in {"sampled", "receipt"}) != bool(cohort)
+                or (phase not in {"exact_wait", "sampled", "receipt"} and attempts)
+                or not isinstance(trace, dict)):
+            return None
+        status = trace.get("status")
+        if status in EMPTY_TRACE:
+            if set(trace) != {"status"} or phase == "receipt" or (
+                    bool(cohort) != (status != "no_samples")):
+                return None
+        elif status == "trace_observed":
+            if (phase != "receipt" or set(trace) != {"status", "renderer", *COOP,
+                    "event_counts", "transitions", "black_onset_associations",
+                    "colored_recovery_associations"} or trace["renderer"] not in RENDERERS
+                    or any(type(trace[key]) is not bool for key in COOP)):
+                return None
+            events, transitions = trace["event_counts"], trace["transitions"]
+            if (not count_map(events, FAMILIES, EVENT_LIMIT) or not events or
+                    not count_map(transitions, TRANSITIONS, min(cohort, SAMPLE_LIMIT) - 1)):
+                return None
+            executions = set(events) & {"gdi_copy", "gl_swap"}
+            backend = {frozenset(): "execution_unobserved", frozenset({"gdi_copy"}): "gdi_copy_observed",
+                       frozenset({"gl_swap"}): "gl_swap_observed",
+                       frozenset({"gdi_copy", "gl_swap"}): "mixed_execution"}
+            if trace["renderer"] != backend[frozenset(executions)]:
+                return None
+            onset, recovery = trace["black_onset_associations"], trace["colored_recovery_associations"]
+            for associations, transition in ((onset, "black_onset"), (recovery, "colored_recovery")):
+                if (not isinstance(associations, dict) or set(associations) - PRESENT_FAMILIES or
+                        any(type(n) is not int or not 1 <= n <= transitions.get(transition, 0)
+                            for n in associations.values())):
+                    return None
+            if any(onset.get(k, 0) + recovery.get(k, 0) > events.get(k, 0) for k in onset.keys() | recovery.keys()):
+                return None
+        else:
+            return None
+        # All keys and values above have now been typed and allowlisted.
+        return "present_trace_" + phase, json.dumps(row, separators=(",", ":"), sort_keys=True)
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None

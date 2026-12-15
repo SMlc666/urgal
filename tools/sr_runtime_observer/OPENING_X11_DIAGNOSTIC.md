@@ -55,3 +55,34 @@ before changing it, keeping all other bytes intact. This is not a
 scoring mode. A geometry, title or native wait failure in this mode is
 inconclusive; do not construe zero black frames as success unless the
 known first wait was reached and the original actually rendered.
+## Live opening evidence: original full-frame blackouts
+
+The observer retained the actual screens under the repository's encrypted
+evidence mode. In [run 36](https://github.com/SMlc666/urgal/actions/runs/49522620297)
+both capture receipts were complete. The original had 113 wholly black
+frames out of 221 while the port had none. The original also produced a
+fully black screen in its calibration capture inside an authenticated
+first-wait VM bracket. During the timed measurement, normal original
+frames resumed after the first black interruption; the comparison still
+correctly returned `NOT_RUN / compare.original.pause_lost`.
+
+A separate descriptive check matched the first three nonblack frames of
+each rendition at the visible letter-art and first visible pause stages.
+In both stages all 680 background samples were within the existing per-cell
+tolerance of 24 for the nine tested pairings. This is not a parity verdict:
+the samples exclude text/book/HUD and say nothing about unobserved timing,
+transitions or missing frames. The first observed samples must not be
+treated as true onset bounds across black interruptions.
+
+| Controlled run | Observation |
+| --- | --- |
+| [37](https://github.com/SMlc666/urgal/actions/runs/49523987005): no Wine virtual desktop | Did not reach the authenticated first wait. Eight of the final 16 calibration samples were wholly black; the others matched the pressed-title witness. The virtual desktop is not necessary to produce the symptom. |
+| [38](https://github.com/SMlc666/urgal/actions/runs/49527004451): simultaneous root and owned window probe | Five separate exact-wait probes saw both drawables stay wholly black, with no candidate overlap in the checked window ancestry. Three other exact-wait attempts did not reproduce the same bracket and were not counted. |
+| [39](https://github.com/SMlc666/urgal/actions/runs/49529251432): request Wine GDI | Still saw eight black samples in nine exact-wait captures, with both checked drawables black in six probes. No stable visible wait. Backend selection alone did not eliminate this repro. |
+| [40](https://github.com/SMlc666/urgal/actions/runs/49531197782): original game windowed | Retained the Wine virtual desktop and changed the original INI to its windowed setting. No exact-wait sample was acquired. Zero black in this run is inconclusive. |
+
+The original game setting and the Wine virtual desktop are distinct. In
+the pinned executable the startup parser reads `WindowMode` and tests
+`ON`; the resulting flag is negated when passed to
+`TDDraw::SetFullScreen`. The windowed diagnostic does not rewrite the
+game executable or alter the ordinary comparison.

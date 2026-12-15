@@ -28,6 +28,8 @@ CODE = 0x401000
 CODE_FILE = 0x600
 ATLAS_SIZE = (240, 352)
 SIZE = (640, 480)
+# Wine 9 NtGetTickCount reads KUSER_SHARED_DATA.TickCount.LowPart.
+_WINE9_TICK_LOW = 0x7FFE0320
 # Pinned PE32 (SizeOfImage 0x251000; not large-address aware). In the original,
 # 420F06 stores the 421074/433FD8 constructor result via AVG_SLOT_REF;
 # 4210A1 supplies the class, 434324 marks it ready, 435421 reads that flag.
@@ -146,6 +148,13 @@ class OwnedVmReader:
 
     def __call__(self):
         return sample_cursor(self._read)
+
+    def wine9_tick_ms(self):
+        """Clock witness for the separately version-pinned Wine 9 diagnostic."""
+        data = self._read(_WINE9_TICK_LOW, 4)
+        if len(data) != 4:
+            raise OSError("short Wine 9 clock field")
+        return int.from_bytes(data, "little")
 
     def novel_wait_geometry(self):
         """Fixed typed first-wait geometry witness; returns private evidence only."""
