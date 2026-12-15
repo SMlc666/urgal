@@ -26,7 +26,7 @@ def _image(stage):
     return result.tobytes()
 
 
-def _fixture(*, splash=False, hidden_game=False, unknown_class=False):
+def _fixture(*, splash=False, hidden_game=False, unknown_class=False, native_modal=False):
     """Native borderless synthetic window; no originals, credentials or files."""
     if os.name != "nt" or _size(_H) != 8:
         return 2
@@ -129,7 +129,8 @@ def _fixture(*, splash=False, hidden_game=False, unknown_class=False):
                 0, game, "Synthetic hidden game", 0x80000000, (width-SIZE[0])//2,
                 (height-SIZE[1])//2, *SIZE, None, None, module, None):
             return 2
-    name = "TSplashForm" if splash and not unknown_class else "UrgalSyntheticOpeningSmoke"
+    name = ("TApplication" if native_modal else "TSplashForm" if splash and not unknown_class
+            else "UrgalSyntheticOpeningSmoke")
     if not register_class(name):
         return 2
     hwnd = create(0, name, "Synthetic opening fixture", 0x80000000, (width-w)//2, (height-h)//2,
@@ -138,6 +139,12 @@ def _fixture(*, splash=False, hidden_game=False, unknown_class=False):
         return 2
     show(hwnd, 1)  # No forced focus or topmost/window-station changes.
     update(hwnd)
+    if native_modal:
+        message_box = fn(u, "MessageBoxW", _I, _H, text, text, _D)
+        # The observer never sends input to this modal. The parent terminates
+        # only the directly owned fixture when the read-only census passes.
+        message_box(hwnd, "Synthetic fixture only", "Synthetic fixture", 0)
+        return 0
     message = Message()
     while (result := get(_ref(message), None, 0, 0)) > 0:
         translate(_ref(message))
@@ -191,6 +198,7 @@ def _smoke_startup_role():
             ("--fixture-splash", "splash_foreground_game_not_observed"),
             ("--fixture-hidden-game", "splash_foreground_game_hidden_nonforeground"),
             ("--fixture-unknown-foreground", "independent_hidden_game"),
+            ("--fixture-native-modal", "native_modal_topology"),
         ):
             with subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()), arg],
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -199,12 +207,17 @@ def _smoke_startup_role():
                     deadline, previous = time.monotonic() + 4, None
                     while time.monotonic() < deadline and child.poll() is None:
                         current, complete = None, False
-                        if expected == "independent_hidden_game":
+                        if expected in ("independent_hidden_game", "native_modal_topology"):
                             current = desktop.owned_startup_census(child.pid)
                             if current is not None and current == previous:
                                 report = current.report(previous, 0)
-                                complete = (report["game"], report["splash"], report["foreground"]) == (
-                                    "hidden", "not_observed", "other")
+                                if expected == "independent_hidden_game":
+                                    complete = (report["game"], report["splash"], report["foreground"]) == (
+                                        "hidden", "not_observed", "other")
+                                else:
+                                    aux = report.get("foreground_auxiliary", {})
+                                    complete = (aux.get("kind"), aux.get("owner"), aux.get("owner_enabled")) == (
+                                        "native_dialog", "vcl_application", "disabled")
                         else:
                             try:
                                 desktop.current(child.pid)
@@ -235,6 +248,8 @@ def main():
         return _fixture(splash=True, hidden_game=True)
     if sys.argv[1:] == ["--fixture-unknown-foreground"]:
         return _fixture(splash=True, hidden_game=True, unknown_class=True)
+    if sys.argv[1:] == ["--fixture-native-modal"]:
+        return _fixture(splash=True, hidden_game=True, native_modal=True)
     if sys.argv[1:]:
         return 2
     try:
@@ -243,6 +258,8 @@ def main():
         _smoke_startup_role()
         print("WINDOWS_STARTUP_ROLE_SMOKE=splash_and_hidden_game_verified scope=synthetic_fixture ORIGINAL_PAIR=NOT_RUN")
         print("WINDOWS_STARTUP_CENSUS_SMOKE=unknown_foreground_hidden_game_verified "
+              "scope=synthetic_fixture ORIGINAL_PAIR=NOT_RUN")
+        print("WINDOWS_STARTUP_AUXILIARY_SMOKE=native_dialog_owned_by_disabled_application "
               "scope=synthetic_fixture ORIGINAL_PAIR=NOT_RUN")
         reason = "screen_and_input_verified"
     except DiagnosticError as err:

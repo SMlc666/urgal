@@ -592,5 +592,58 @@ class StartupRoleTests(unittest.TestCase):
         read.assert_not_called()
 
 
+    def test_auxiliary_census_reports_modal_topology_not_a_dialog_reason(self):
+        self.nodes[51] = (123, 31, "#32770", "visible")
+        self.nodes[59] = (123, 32, "TGameForm", "hidden")
+        self.nodes[60] = (123, 35, "TSplashForm", "visible")
+        self.nodes[61] = (123, 31, "TApplication", "visible")
+        self.api.GetWindow = lambda h, flag: {51: 61}.get(h) if flag == 4 else None
+        self.api.GetLastActivePopup = lambda h: 51 if h == 61 else h
+        self.api.IsWindowEnabled = lambda h: h not in {60, 61}
+        a, b = [self.api.owned_startup_census(123) for _ in range(2)]
+        public = a.report(b, 2)
+        self.assertEqual(public["foreground"], "other")
+        self.assertEqual(public["foreground_auxiliary"], {
+            "kind": "native_dialog", "owner": "vcl_application", "root_owner": "vcl_application",
+            "owner_enabled": "disabled", "owner_last_active_popup": "foreground_auxiliary",
+            "game_enabled": "enabled", "splash_enabled": "disabled"})
+        self.assertNotIn("#32770", json.dumps(public))
+        self.assertNotIn("TApplication", json.dumps(public))
+        self.api.IsWindowEnabled = lambda _h: True
+        c = self.api.owned_startup_census(123)
+        self.assertNotIn("foreground_auxiliary", a.report(c, 3))
+
+    def test_auxiliary_will_not_read_a_foreign_owner_or_nonallowlisted_class(self):
+        self.nodes[51] = (123, 31, "TApplication", "visible")
+        self.api.GetWindow = lambda h, flag: 80 if (h, flag) == (51, 4) else None
+        with patch.object(self.api, "GetLastActivePopup", create=True,
+                          side_effect=AssertionError("must not inspect foreign popup")):
+            a = self.api.owned_startup_census(123)
+        public = a.report(a, 3)["foreground_auxiliary"]
+        self.assertEqual(public["kind"], "vcl_application")
+        self.assertEqual(public["owner"], "outside_owned_census")
+        self.assertEqual(public["owner_last_active_popup"], "not_observed")
+        self.nodes[51] = (123, 31, "OtherPrivateClass", "visible")
+        x = self.api.owned_startup_census(123)
+        self.assertNotIn("foreground_auxiliary", x.report(x, 4))
+
+    def test_auxiliary_stale_owner_chain_is_not_published(self):
+        self.nodes[51] = (123, 31, "#32770", "visible")
+        self.nodes[55] = (123, 31, "TApplication", "visible")
+        self.api.GetLastActivePopup = lambda _h: 51
+        self.api.IsWindowEnabled = lambda _h: False
+
+        def shifting_owner(window, flag):
+            if (window, flag) == (51, 4):
+                return next(steps)
+            return None
+
+        steps = iter((55, None))
+        self.api.GetWindow = shifting_owner
+        a = self.api.owned_startup_census(123)
+        self.assertIsNotNone(a)
+        self.assertIsNone(a.auxiliary)
+
+
 if __name__ == "__main__":
     unittest.main()
