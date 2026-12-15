@@ -79,7 +79,7 @@ class GeometryTrace(Trace):
         if kind != b"trace":
             return
         pid = int(raw_pid, 16)
-        if channel == b"x11drv" and function == b"create_win_data" and (m := CREATE.fullmatch(body)):
+        if channel == b"x11drv" and function == b"X11DRV_create_win_data" and (m := CREATE.fullmatch(body)):
             hwnd, xid = (int(part, 16) for part in m.groups()[:2])
             win, outer, client = (Box(*map(int, m.groups()[i:i+4])) for i in (2, 6, 10))
             if not xid or not hwnd:
