@@ -1,0 +1,28 @@
+name: Windows DirectSound startup preflight (asset-free)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-directsound-preflight.yml'
+      - 'tools/hosted_windows_directsound/**'
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostic:
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify x86 ABI and run the nonplaying DirectSound API probe
+        timeout-minutes: 2
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $wowShell = Join-Path $env:WINDIR 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe'
+          & $wowShell -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_directsound\run.ps1
+          exit $LASTEXITCODE
