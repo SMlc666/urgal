@@ -42,7 +42,8 @@ def receipt(record, phase):
     rows = data.split(b"\n")[:-1]  # A partial line authorizes nothing.
     if not rows:
         return None, False, False, False
-    for marker in (b"f8_rejected", b"api_dc_unbound", b"api_flush_or_release_failed"):
+    for marker in (b"control_read_failed", b"control_phase_rejected",
+                   b"api_dc_unbound", b"api_flush_or_release_failed"):
         if marker in rows:
             raise StageError(marker.decode("ascii"))
     head = re.fullmatch(rb"ready:(" + LINE + rb"):(" + LINE + rb")", rows[0])
@@ -57,7 +58,7 @@ def receipt(record, phase):
         key, result = 2 + 2 * i, 3 + 2 * i
         if len(rows) <= key:
             break
-        require(rows[key] == b"f8:" + str(i + 1).encode("ascii"), "f8_phase_invalid")
+        require(rows[key] == b"accepted:" + str(i + 1).encode("ascii"), "command_phase_receipt_invalid")
         accepted = i + 1 == phase
         if len(rows) <= result:
             break
@@ -67,6 +68,20 @@ def receipt(record, phase):
         require(int(hit[3]) == RESULT[i], "api_bool_mismatch")
         finished = accepted
     return handles, True, accepted, finished
+
+
+def enqueue(control, phase):
+    # Pread/pwrite have independent offsets across the parent and fixture.
+    # Validate the owned object and the precise prefix before every append;
+    # the fixture opens the file once with GENERIC_READ and no delete sharing.
+    control.assert_owned()
+    require(1 <= phase <= 3, "command_phase_out_of_range")
+    before = b"123"[:phase - 1]
+    require(os.pread(control.fd, 4, 0) == before, "command_prefix_mismatch")
+    require(os.pwrite(control.fd, b"123"[phase - 1:phase], phase - 1) == 1,
+            "command_write_failed")
+    control.assert_owned()
+    require(os.pread(control.fd, 4, 0) == b"123"[:phase], "command_write_unverified")
 
 
 def pixel_pending(observed, expected, prior, phase):
@@ -169,8 +184,10 @@ def wait_until(process, predicate, pending):
 
 
 def collect(run, path):
-    with observe.isolated_display(run, 16), observe.input_trace(run, "gdi") as record:
+    with (observe.isolated_display(run, 16), observe.input_trace(run, "gdi") as record,
+          observe.input_trace(run, "gdi-control") as control):
         env = record.environment()
+        env["URGAL_SYNTH_GDI_CONTROL_WIN"] = control.environment()["URGAL_SYNTH_TRACE_WIN"]
         env["WINEDEBUG"] = "-all,+timestamp,+pid,+x11drv"
         trace = WindowTrace(core=True)
         process = subprocess.Popen(["/usr/bin/wine", path], env=env, start_new_session=True,
@@ -185,7 +202,6 @@ def collect(run, path):
                         "owned geometry")
                 hwnds = wait_until(process, lambda: receipt(record, 0)[0], "ready_receipt_timeout")
                 wait_until(process, lambda: trace.bound(ids, hwnds), "hwnd_xid_binding_timeout")
-                observe.command(["xdotool", "windowfocus", "--sync", names[0]]).check_returncode()
                 labels = ("baseline", "intended", "other", "failed_no_copy")
                 for phase, (expected, label) in enumerate(zip(EXPECTED, labels)):
                     print(f"SYNTH_GDI_PHASE={label}", flush=True)
@@ -194,10 +210,13 @@ def collect(run, path):
                             "receiver_changed")
                     if phase:
                         if phase == 1:
-                            wait_until(process, lambda: receipt(record, 0)[1], "win32_focus_arm_timeout")
-                        require(observe.receiver(process, names[0]) == owners[0], "x11_f8_focus_changed")
-                        require(observe.command(["xdotool", "key", "F8"]).returncode == 0,
-                                "xdotool_f8_failed")
+                            wait_until(process, lambda: receipt(record, 0)[1], "control_timer_arm_timeout")
+                        require(x_image_probe(os.environ["DISPLAY"], BOUNDS, ids) == EXPECTED[phase - 1],
+                                "pre_command_pixels_mismatch")
+                        require(tuple(observe.receiver(process, n, require_focus=False) for n in names) ==
+                                owners and trace.bound(ids, hwnds), "pre_command_binding_changed")
+                        enqueue(control, phase)
+                        print(f"SYNTH_GDI_COMMAND={label}:SUBMITTED", flush=True)
 
                         def api_returned():
                             handles, armed, _, done = receipt(record, phase)
@@ -205,9 +224,9 @@ def collect(run, path):
                             return done
 
                         def api_pending():
-                            return "api_receipt_timeout" if receipt(record, phase)[2] else "f8_not_received"
+                            return "api_receipt_timeout" if receipt(record, phase)[2] else "command_not_received"
 
-                        # One original four-second window for accepted F8 plus API receipt.
+                        # Same four-second window for command accepted plus API receipt.
                         wait_until(process, api_returned, api_pending)
                     image = None
 
@@ -230,12 +249,12 @@ def self_test():
     import tempfile
     with tempfile.TemporaryDirectory() as root, observe.input_trace(Path(root), "gdi-unit") as r:
         head = b"ready:00010001:00010002\n"
-        valid = (head + b"armed\nf8:1\nphase:1:00010001:1\nf8:2\nphase:2:00010002:1\n"
-                 b"f8:3\nphase:3:00010001:0\n")
+        valid = (head + b"armed\naccepted:1\nphase:1:00010001:1\naccepted:2\nphase:2:00010002:1\n"
+                 b"accepted:3\nphase:3:00010001:0\n")
         cases = (
             (head, 0, ((65537, 65538), False, False, False)),
             (head + b"armed\n", 1, ((65537, 65538), True, False, False)),
-            (head + b"armed\nf8:1\n", 1, ((65537, 65538), True, True, False)),
+            (head + b"armed\naccepted:1\n", 1, ((65537, 65538), True, True, False)),
             (valid[:-4], 3, ((65537, 65538), True, True, False)),
             (valid, 3, ((65537, 65538), True, True, True)),
         )
@@ -246,9 +265,9 @@ def self_test():
         failures = (
             (valid.replace(b"phase:2:00010002", b"phase:2:00010001"), "api_destination_mismatch"),
             (valid.replace(b"phase:3:00010001:0", b"phase:3:00010001:1"), "api_bool_mismatch"),
-            (head + b"armed\nf8:1\napi_dc_unbound\n", "api_dc_unbound"),
-            (head + b"armed\nf8_rejected\n", "f8_rejected"),
-            (valid.replace(b"f8:2", b"f8:3"), "f8_phase_invalid"),
+            (head + b"armed\naccepted:1\napi_dc_unbound\n", "api_dc_unbound"),
+            (head + b"armed\ncontrol_phase_rejected\n", "control_phase_rejected"),
+            (valid.replace(b"accepted:2", b"accepted:3"), "command_phase_receipt_invalid"),
         )
         for data, code in failures:
             os.ftruncate(r.fd, 0)
@@ -259,6 +278,20 @@ def self_test():
                 require(str(error) == code, "receipt_reason_control")
             else:
                 raise RuntimeError("invalid receipt accepted")
+    with tempfile.TemporaryDirectory() as root, observe.input_trace(Path(root), "gdi-control-unit") as q:
+        enqueue(q, 1)
+        for bad, reason in ((1, "command_prefix_mismatch"), (3, "command_prefix_mismatch"),
+                            (4, "command_phase_out_of_range")):
+            try:
+                enqueue(q, bad)
+            except StageError as error:
+                require(str(error) == reason, "command_reason_control")
+                require(os.pread(q.fd, 4, 0) == b"1", "invalid_command_modified_file")
+            else:
+                raise RuntimeError("invalid command was accepted")
+        enqueue(q, 2)
+        enqueue(q, 3)
+        require(os.pread(q.fd, 4, 0) == b"123", "monotone_command_control")
     require(pixel_pending(EXPECTED[0], EXPECTED[1], EXPECTED[0], 1) == "pixels_unchanged",
             "unchanged_pixel_control")
     require(pixel_pending((GREEN, EMPTY), EXPECTED[1], EXPECTED[0], 1) == "pixels_roi_color_unexpected",

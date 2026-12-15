@@ -9,7 +9,7 @@
 
 enum { WIDTH = 160, HEIGHT = 120, BOX = 32, PX = 60, PY = 40 };
 static HWND windows[2];
-static HANDLE receipt;
+static HANDLE receipt, control;
 static HDC source;
 static uint32_t *pixels;
 static unsigned phase;
@@ -27,9 +27,43 @@ static unsigned long id(HWND hwnd)
     return (unsigned long)(uintptr_t)hwnd;
 }
 
-static BOOL owns_focus(HWND hwnd)
+static void sample_command(void)
 {
-    return GetFocus() == hwnd && GetActiveWindow() == hwnd && GetForegroundWindow() == hwnd;
+    char command, row[48];
+    DWORD count = 0;
+    if (!ReadFile(control, &command, 1, &count, NULL)) {
+        if (GetLastError() == ERROR_HANDLE_EOF) return;
+        mark("control_read_failed\n");
+        ExitProcess(4);
+    }
+    if (!count) return;
+    if (phase >= 3 || command != (char)('1' + phase)) {
+        mark("control_phase_rejected\n");
+        ExitProcess(4);
+    }
+    ++phase;
+    wsprintfA(row, "accepted:%u\n", phase);
+    mark(row);
+
+    HWND target = windows[phase == 2 ? 1 : 0];
+    HDC dst = GetDC(target);
+    if (!dst || WindowFromDC(dst) != target) {
+        mark("api_dc_unbound\n");
+        if (dst) ReleaseDC(target, dst);
+        ExitProcess(5);
+    }
+    const uint32_t mark_color = phase == 1 ? 0x00ff0000u :
+                                phase == 2 ? 0x0000ff00u : 0x000000ffu;
+    for (unsigned i = 0; i < BOX * BOX; ++i) pixels[i] = mark_color;
+    // Valid owned destination in all cases. The negative uses no source DC.
+    BOOL success = BitBlt(dst, PX, PY, BOX, BOX, phase == 3 ? NULL : source, 0, 0, SRCCOPY);
+    BOOL flushed = GdiFlush();
+    if (!ReleaseDC(target, dst) || (success && !flushed)) {
+        mark("api_flush_or_release_failed\n");
+        ExitProcess(6);
+    }
+    wsprintfA(row, "phase:%u:%08lx:%u\n", phase, id(target), success ? 1u : 0u);
+    mark(row);
 }
 
 static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM key, LPARAM lp)
@@ -41,39 +75,12 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM key, LPARAM lp)
         EndPaint(hwnd, &ps);
         return 0;
     }
-    if (msg == WM_TIMER && key == 1 && hwnd == windows[0] && !armed && owns_focus(hwnd)) {
-        armed = TRUE;
-        KillTimer(hwnd, 1);
-        mark("armed\n");
-        return 0;
-    }
-    if (msg == WM_KEYDOWN && key == VK_F8 && hwnd == windows[0]) {
-        char row[48];
-        if (!armed || !owns_focus(hwnd) || ((uintptr_t)lp & 0x40000000u) || ++phase > 3) {
-            mark("f8_rejected\n");
-            ExitProcess(4);
+    if (msg == WM_TIMER && key == 1 && hwnd == windows[0]) {
+        if (!armed) {
+            armed = TRUE;
+            mark("armed\n");
         }
-        wsprintfA(row, "f8:%u\n", phase);
-        mark(row);
-        HWND target = windows[phase == 2 ? 1 : 0];
-        HDC dst = GetDC(target);
-        if (!dst || WindowFromDC(dst) != target) {
-            mark("api_dc_unbound\n");
-            if (dst) ReleaseDC(target, dst);
-            ExitProcess(5);
-        }
-        const uint32_t mark_color = phase == 1 ? 0x00ff0000u :
-                                    phase == 2 ? 0x0000ff00u : 0x000000ffu;
-        for (unsigned i = 0; i < BOX * BOX; ++i) pixels[i] = mark_color;
-        // Valid owned destination in all cases. The negative uses no source DC.
-        BOOL success = BitBlt(dst, PX, PY, BOX, BOX, phase == 3 ? NULL : source, 0, 0, SRCCOPY);
-        BOOL flushed = GdiFlush();
-        if (!ReleaseDC(target, dst) || (success && !flushed)) {
-            mark("api_flush_or_release_failed\n");
-            ExitProcess(6);
-        }
-        wsprintfA(row, "phase:%u:%08lx:%u\n", phase, id(target), success ? 1u : 0u);
-        mark(row);
+        sample_command();
         return 0;
     }
     return DefWindowProcA(hwnd, msg, key, lp);
@@ -91,6 +98,11 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE prior, LPSTR args, int show)
     receipt = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (receipt == INVALID_HANDLE_VALUE) return 2;
+    size = GetEnvironmentVariableA("URGAL_SYNTH_GDI_CONTROL_WIN", path, MAX_PATH);
+    if (!size || size >= MAX_PATH) return 2;
+    control = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                          NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (control == INVALID_HANDLE_VALUE) return 2;
     cls.lpfnWndProc = proc;
     cls.hInstance = instance;
     cls.lpszClassName = "UrgalSyntheticWineGdi";
@@ -123,13 +135,14 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE prior, LPSTR args, int show)
 
     wsprintfA(row, "ready:%08lx:%08lx\n", id(windows[0]), id(windows[1]));
     mark(row);
-    // External X focus is a prerequisite, not the queue's ready receipt.
+    // An owned timer drives the API test; it does not depend on physical input.
     if (!SetTimer(windows[0], 1, 25, NULL)) return 2;
     BOOL result;
     while ((result = GetMessageA(&msg, NULL, 0, 0)) > 0) DispatchMessageA(&msg);
     SelectObject(source, old);
     DeleteObject(image);
     DeleteDC(source);
+    CloseHandle(control);
     CloseHandle(receipt);
     return result == 0 ? 0 : 7;
 }
