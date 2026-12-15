@@ -48,6 +48,14 @@ func _checkpoint(p: KogadoHyMainPlayer, id: String) -> bool:
 	}
 	if p.app_state == KogadoHyMainPlayer.AppState.AVG:
 		state["message_visible"] = p.avg_mes_visible and vm.message_visible
+		if id.begins_with("a01.start-return."):
+			state["bg_id"] = vm.active_bg
+			state["protected"] = vm.dispatch_override
+			state["stage_wait"] = vm.waiting_stage
+			state["pause_phase"] = SR01ScriptVM.Pause.keys()[vm.pause_phase]
+			state["pause_ticks"] = vm.pause_ticks
+			state["novel_step"] = p.build_avg_render_state().novel_step
+			state["revealing"] = vm.revealing_text
 	if p.app_state == KogadoHyMainPlayer.AppState.TITLE:
 		state["modal"] = p.title_modal
 		state["hover"] = p.title_hovered
@@ -58,7 +66,7 @@ func _checkpoint(p: KogadoHyMainPlayer, id: String) -> bool:
 	return true
 
 
-func _fresh(p: KogadoHyMainPlayer) -> bool:
+func _fresh(p: KogadoHyMainPlayer, trace_opening: bool = false) -> bool:
 	if not _checkpoint(p, "title-default"):
 		return false
 	p.handle_logical_move(Vector2i(620, 460))
@@ -88,6 +96,18 @@ func _fresh(p: KogadoHyMainPlayer) -> bool:
 	var vm := p.engine.vm
 	if p.app_state != KogadoHyMainPlayer.AppState.AVG or vm.current_scene_alias != "a01":
 		return false
+	if trace_opening:
+		# Tick zero is the first AVG frame after a real Start release and its
+		# title loading transitions, not the release's wall-clock timestamp.
+		# The independent verifier checks the recorded stages and timer phases.
+		p.set_process(false)
+		for tick in range(481):
+			if not _checkpoint(p, "a01.start-return.t%04d" % tick):
+				return false
+			if vm.waiting_click and not vm.revealing_text:
+				return vm.pc == 0x86 and vm.dialogue_log.size() == 1
+			p._process(1.0 / 30.0)
+		return false
 	# Sample the two timed stages after their transition, not at the initial
 	# progress-zero frame. No direct VM time writes, click or bulk reveal.
 	p.set_process(false)
@@ -101,6 +121,20 @@ func _fresh(p: KogadoHyMainPlayer) -> bool:
 		if not _checkpoint(p, barrier[3]):
 			return false
 		p._process((float(barrier[2]) - 500.0) / 1000.0)
+		if vm.pc != barrier[0] or vm.pause_ticks != 0 or vm.pause_phase != vm.Pause.TIMER:
+			return false
+		p._process(1.0 / 30.0)
+		if vm.pc != barrier[0] or vm.pause_phase != vm.Pause.RELEASED:
+			return false
+		p._process(1.0 / 30.0)
+	for step in range(6):
+		if vm.pause_phase != vm.Pause.NOVEL_IN or not vm.dialogue_log.is_empty() \
+				or p.build_avg_render_state().novel_step != step:
+			return false
+		p._process(1.0 / 30.0)
+	if vm.pause_phase != vm.Pause.RELEASED or not vm.dialogue_log.is_empty():
+		return false
+	p._process(1.0 / 30.0)
 	if vm.pc != 0x84 or not vm.revealing_text or not vm.dispatch_override:
 		return false
 	for tick in range(120):
@@ -126,7 +160,7 @@ func _prepared_side(p: KogadoHyMainPlayer) -> bool:
 func _record(p: KogadoHyMainPlayer, scenario: String) -> bool:
 	if p.app_state != KogadoHyMainPlayer.AppState.TITLE or p.system_data.has_global_flag(0x3D):
 		return false
-	var ok := _fresh(p) if scenario == "fresh" else _prepared_side(p)
+	var ok := _fresh(p, scenario == "opening-trace") if scenario != "side-profile" else _prepared_side(p)
 	if not ok:
 		return false
 	if rgb_rows.size() == rows.size() and not _write("rgb.json", {"version": 1, "checkpoints": rgb_rows}):
@@ -142,7 +176,7 @@ func _run() -> void:
 	if not out_dir.is_absolute_path() or not DirAccess.dir_exists_absolute(out_dir) \
 			or out_dir.simplify_path().begins_with(ProjectSettings.globalize_path("res://")) \
 			or not OS.get_user_data_dir().simplify_path().begins_with(out_dir.path_join("data/")) \
-			or scenario not in ["fresh", "side-profile"] \
+			or scenario not in ["fresh", "side-profile", "opening-trace"] \
 			or sr.is_empty() or entry not in ["standalone", "launcher"]:
 		push_error("Use the private checkpoint wrapper with a destination outside the checkout")
 		quit(2)

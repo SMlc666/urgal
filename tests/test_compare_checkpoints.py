@@ -71,6 +71,39 @@ class Checkpoints(unittest.TestCase):
         self.assertEqual(delta["max_abs"], 250)
         self.assertAlmostEqual(delta["mae"], 251 / 48)
 
+    def test_first_difference_reports_first_exact_pixel_box(self):
+        labels = ["a01.fade.t0000", "a01.fade.t0001", "a01.fade.t0002"]
+        for folder in (self.ref, self.port):
+            self.write_manifest(folder, [{"id": x, "pixels": f"{i}.png"} for i,x in enumerate(labels)])
+            for i in range(3):
+                Image.new("RGB",(4,3),(132,130,255)).save(folder/f"{i}.png")
+        with Image.open(self.port/"1.png") as img:
+            changed=img.copy()
+        changed.putpixel((2,1),(135,131,248))
+        changed.save(self.port/"1.png")
+        Image.new("RGB",(4,3),(255,0,0)).save(self.port/"2.png")
+        result=subprocess.run([sys.executable,str(TOOL),"--first-difference","--diagnose-wine-rgb565",
+                               str(self.ref/"manifest.json"),str(self.port/"manifest.json")],capture_output=True,text=True)
+        self.assertEqual(result.returncode,1,result.stderr)
+        report=json.loads(result.stdout)
+        self.assertEqual(report["verified_prefix_count"],1)
+        self.assertEqual(report["first_difference"]["id"],labels[1])
+        self.assertEqual(report["first_difference"]["pixels"]["bbox_exclusive"],[2,1,3,2])
+        self.assertTrue(report["first_difference"]["diagnostics"]["wine_rgb565"]["match"])
+        self.assertEqual(len(report["checkpoints"]),1)
+
+    def test_first_difference_stops_at_missing_logical_frame(self):
+        missing=[dict(row) for row in self.rows]
+        missing.insert(1,{"id":"a01.fade.t0001","pixels":"frame.png"})
+        self.write_manifest(self.ref,missing)
+        result=subprocess.run([sys.executable,str(TOOL),"--first-difference",
+                               str(self.ref/"manifest.json"),str(self.port/"manifest.json")],capture_output=True,text=True)
+        self.assertEqual(result.returncode,1,result.stderr)
+        report=json.loads(result.stdout)
+        self.assertEqual(report["verified_prefix_count"],1)
+        self.assertEqual(report["first_difference"],dict(index=1,kind="checkpoint_order",
+                         reference="a01.fade.t0001",candidate="music"))
+
     def test_no_resizing_or_alpha_deletion(self):
         for mode, size in (("RGBA", (3, 4)), ("RGB", (4, 3))):
             Image.new(mode, size).save(self.port / "frame.png")

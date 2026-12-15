@@ -200,25 +200,53 @@ def state(left, right):
     return {"match": changed == 0, "changed_fields": changed, "first_paths": paths}
 
 
-def compare(reference, candidate, *, diagnose_wine_rgb565=False):
+def compare_checkpoint(key, a, b, diagnose_wine_rgb565):
+    entry = {"id": key}
+    for kind, check in (("pixels", pixels), ("pcm", pcm), ("state", state)):
+        if kind not in a and kind not in b:
+            continue
+        if kind not in a or kind not in b:
+            entry[kind] = {"match": False, "missing": "reference" if kind not in a else "candidate"}
+            continue
+        if kind == "pixels" and diagnose_wine_rgb565:
+            entry["diagnostics"] = {}
+            entry[kind] = pixels(a[kind], b[kind], diagnostics=entry["diagnostics"])
+        else:
+            entry[kind] = check(a[kind], b[kind])
+    entry["match"] = all(entry[k]["match"] for k in KINDS if k in entry)
+    return entry
+
+
+def first_difference(left, right, diagnose_wine_rgb565):
+    """Do not search forward past a missing logical tick or shifted event."""
+    from itertools import zip_longest
+
+    report = {"scope": "ordered_prefix", "verified_prefix_count": 0,
+              "first_difference": None, "checkpoints": []}
+    for index, (a, b) in enumerate(zip_longest(left, right)):
+        if a != b:
+            report["first_difference"] = {
+                "index": index, "kind": "checkpoint_order", "reference": a, "candidate": b,
+            }
+            break
+        entry = compare_checkpoint(a, left[a], right[b], diagnose_wine_rgb565)
+        if not entry["match"]:
+            report["first_difference"] = {"index": index, "kind": "observation", **entry}
+            report["checkpoints"].append(entry)
+            break
+        report["verified_prefix_count"] += 1
+    report["match"] = report["first_difference"] is None
+    return report
+
+
+def compare(reference, candidate, *, diagnose_wine_rgb565=False, stop_first=False):
     left, right = manifest(reference), manifest(candidate)
+    if stop_first:
+        return first_difference(left, right, diagnose_wine_rgb565)
     report = {"order_matches": list(left) == list(right), "checkpoints": []}
     for key in dict.fromkeys([*left, *right]):
-        entry = {"id": key}
-        a, b = left.get(key, {}), right.get(key, {})
-        for kind, check in (("pixels", pixels), ("pcm", pcm), ("state", state)):
-            if kind not in a and kind not in b:
-                continue
-            if kind not in a or kind not in b:
-                entry[kind] = {"match": False, "missing": "reference" if kind not in a else "candidate"}
-                continue
-            if kind == "pixels" and diagnose_wine_rgb565:
-                entry["diagnostics"] = {}
-                entry[kind] = pixels(a[kind], b[kind], diagnostics=entry["diagnostics"])
-            else:
-                entry[kind] = check(a[kind], b[kind])
-        entry["match"] = all(entry[k]["match"] for k in KINDS if k in entry)
-        report["checkpoints"].append(entry)
+        report["checkpoints"].append(compare_checkpoint(
+            key, left.get(key, {}), right.get(key, {}), diagnose_wine_rgb565))
     report["match"] = report["order_matches"] and all(row["match"] for row in report["checkpoints"])
     return report
 
@@ -230,10 +258,12 @@ def main():
     parser.add_argument("--diagnose-wine-rgb565", action="store_true",
                         help="also compare an expanded Wine RGB565 reference to a truncated "
                              "and bit-replicated RGB port (does not affect verdict)")
+    parser.add_argument("--first-difference", action="store_true",
+                        help="verify the ordered prefix and report only its first divergent observation")
     args = parser.parse_args()
     try:
         report = compare(args.reference, args.candidate,
-                         diagnose_wine_rgb565=args.diagnose_wine_rgb565)
+                         diagnose_wine_rgb565=args.diagnose_wine_rgb565, stop_first=args.first_difference)
     except (OSError, ValueError, EOFError, wave.Error, RecursionError) as exc:
         print(f"Invalid capture ({type(exc).__name__}): {exc}", file=sys.stderr)
         return 2

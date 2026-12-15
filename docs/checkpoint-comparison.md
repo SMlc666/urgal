@@ -136,3 +136,79 @@ The generated `port-vs-port.json` tests shared behavior between entries,
 **not** original-game parity. For the latter use an independently recorded
 manifest from the original and include only matching observed modalities in
 both manifests. The driver does not record PCM.
+
+For a long frame sequence, label each capture with its semantic event and
+relative **observed logical tick**, such as `a01.fade.t0003`. Use
+`--first-difference --diagnose-wine-rgb565` to report the verified common
+prefix length and the first missing/reordered checkpoint or differing pixel
+box, PCM sample, or state field. An RGB565 match is diagnostic only and does
+not erase a raw RGB difference. This mode does not infer ticks, re-time
+draws, or declare later frames equal; a capture adapter must provide those
+labels from both engines.
+
+
+### Urgal opening tick capture
+
+Set `HY_CAPTURE_OPENING_TRACE=1` when invoking
+`tools/capture_hy_checkpoints.sh` privately. In addition to the usual
+captures, each Urgal entry records its software framebuffer and VM fields at
+production Start return (`a01.start-return.t0000`) and after successive
+`1/30 s` calls from the first AVG frame after title loading until the first
+click wait (up to 481 samples). The verifier checks both 32-tick stage fades,
+both authored timer waits including their zero and release samples, and the
+five-step NovelWin ramp before the first protected append. Prior captures
+without this phase data are not accepted as evidence for the new schedule.
+The visual guard also rejects blank or repeated placeholder art. This is a
+port trace; the real-window original clock remains a separate check.
+These port checks do not establish the original rain cadence or wall time.
+There is no bulk reveal or
+synthetic advance during this sample. The wrapper compares launcher and
+standalone; the counter is for this **port driver**, not an inferred
+original DirectDraw presentation number. Do not align it to original
+wall-clock screenshots without a proven common phase.
+
+
+## Esc at the first letter (private port benchmark, #53 A15)
+
+With a built and imported project, use a fresh process for each pair:
+
+```sh
+KOGADO_SR_DIR= URGAL_SR_DIR=/path/to/SR godot --headless --audio-driver Dummy \
+  --path . --script tools/measure_hy_letter_esc.gd
+```
+
+The probe clicks Start through the viewport, checks both opening waits and
+stops at a01 PC 134 (0x86), with the original letter background and the
+first message waiting for input. It prints two `LETTER_ESC` JSON records:
+the first menu opened in this process (not a cold filesystem) and its first
+reopen. No images, saves or dialogue are exported. It fails on missing data,
+wrong VM/menu progression, missing visual change or redundant texture writes.
+Timing variance alone is **not** a test failure.
+
+- Esc submits one composite with all rows offscreen. The uncovered right
+  edge must match the pre-Esc letter throughout the slide. The first row's
+  image band must differ from the initial composite on the
+  following 30 Hz step, and input becomes ready on step 13. Those are logical
+  steps, not a measured wall-clock wait.
+- `dispatch_us` times the key-down call. `work_to_first_row_us` adds synchronous
+  step time up to the first changed row. `slide_us` sums the 13 step calls,
+  excluding key dispatch and image checks. `step_us` retains individual samples.
+  Texture writes count ImageTexture change notifications, not GPU transfers.
+- Do not use these figures as physical input-to-display latency, original
+  Windows timing, or a conclusion about the user's device.
+
+Godot 4.7 stable Linux headless, Dummy audio, isolated profiles, same private
+assets and native library, six runs per revision in all six orders. Medians in
+milliseconds, first menu / first reopen:
+
+| Revision | Esc dispatch | Work through first row | 13 steps | Writes (dispatch + steps) |
+| --- | ---: | ---: | ---: | ---: |
+| ba6970b before #64 | 11.07 / 7.86 | 20.08 / 15.27 | 104.50 / 107.12 | 2 + 26 |
+| aed7ef0 after #64 | 12.19 / 7.26 | 17.32 / 12.37 | 71.31 / 71.32 | 1 + 13 |
+| 368d464 later main | 13.17 / 7.47 | 19.04 / 12.81 | 71.79 / 74.23 | 1 + 13 |
+
+Only the first two revisions isolate #64. For historical reproduction use
+the pre-correction probe (Git blob `ef9ba09`, which expected extra dimming)
+in all three checkouts. The pre-fix revision emits both samples
+but fails the write-count guard as expected. First-open slide work decreased
+by about 32% across #64; initial dispatch did **not** show a speedup.
