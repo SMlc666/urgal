@@ -179,6 +179,7 @@ class StartRoute(unittest.TestCase):
         virtual.return_value.prepare_start.assert_called_once_with()
         self.assertEqual(capture.call_args.kwargs["seal_guard"], virtual.return_value.verify_input_boundary)
         self.assertEqual(capture.call_args.kwargs["title_guard"], virtual.return_value.require_neutral_title)
+        self.assertIs(capture.call_args.kwargs["acquire_title"], virtual.return_value.acquire_fresh_title)
         self.assertIs(capture.call_args.kwargs["prepare_press"], virtual.return_value.prepare_press)
         original = dict(paired, SR_OPENING_VIRTUAL_ROOT="200", SR_OPENING_VIRTUAL_PARENT="201")
         virtual.return_value.prepare_start.side_effect = native.CalibrationError("native_title_unverified")
@@ -280,6 +281,72 @@ class StartRoute(unittest.TestCase):
                 self.assertEqual(manifest["complete"], not stale)
                 if not stale:
                     self.assertEqual(manifest["events"][0]["sha256"], REFS.ids[0])
+
+    def test_fresh_title_search_requires_both_witnesses_without_resetting_budget(self):
+        off = Image.new("RGB", TITLE.size)
+        partial = TITLE.copy()
+        partial.putpixel(pair.START, (255, 2, 1))
+        # The reference allows the one-pixel change; the native witness does not.
+        REFS.check_title(partial)
+        self.assertRaises(ValueError, REFS.check_title, off)
+
+        exact_bad_grid = Image.new("RGB", TITLE.size, "red")
+        for scenario, samples, expected in (
+            ("settles", [off, partial] * 3 + [TITLE, PAUSE], None),
+            ("both_fail", [off] * 10, first.ORIGINAL_TITLE_REFERENCE),
+            ("exact_but_grid_fails", [exact_bad_grid] + [off] * 9, first.ORIGINAL_TITLE_EXACT_REF),
+        ):
+            with self.subTest(scenario=scenario):
+                w = object.__new__(first.VirtualOpeningWindow)
+                w._prepared, w._title_deadline, w.driver = True, .65, "x11"
+                t = [0.]
+                seen = []
+                def now():
+                    return t[0]
+                def stamp():
+                    return 1_000_000_000 + round(t[0] * 1e9)
+                def sleep(delay):
+                    t[0] += delay
+                def classify(im):
+                    neutral = im.tobytes() in (TITLE.tobytes(), exact_bad_grid.tobytes())
+                    return ("neutral" if neutral else "unknown"), None
+                def arm(clock):
+                    seen.append("arm")
+                    t[0] += .001
+                    return TITLE, clock()
+                def press(_):
+                    seen.append("press")
+                    t[0] += .001
+                w.prepare_press = arm
+                w.grab = Mock(side_effect=samples)
+                w.click = Mock(side_effect=press)
+                w.check = Mock()
+                target = self.out / scenario
+                kw = dict(title_guard=w.require_neutral_title, prepare_press=w.prepare_press,
+                          acquire_title=lambda read, ref: w.acquire_fresh_title(read, ref, now=now, sleep=sleep))
+                with patch.object(native.sr_accept, "classify", side_effect=classify), \
+                        patch.object(pair.time, "monotonic_ns", side_effect=stamp), \
+                        patch.object(pair.time, "sleep"), patch.object(pair, "SAMPLES", 1):
+                    if expected:
+                        with self.assertRaises(ValueError) as exc:
+                            pair.capture(w, "original", REFS, target, **kw)
+                        self.assertEqual(str(exc.exception), "not_title" if expected == first.ORIGINAL_TITLE_REFERENCE else expected)
+                    else:
+                        pair.capture(w, "original", REFS, target, **kw)
+                doc = json.loads((target / "manifest.json").read_text())
+                if expected:
+                    self.assertEqual(seen, [])
+                    self.assertEqual(doc["events"], [])
+                    self.assertFalse(doc["complete"])
+                    self.assertAlmostEqual(t[0], .65)
+                else:
+                    self.assertEqual(seen, ["arm", "press"])
+                    self.assertEqual(doc["events"][0], dict(ns=0, sha256=REFS.ids[0]))
+                    self.assertEqual(doc["pre_press"]["ns"], 1_000_000)
+                    self.assertEqual(doc["events"][1]["ns"], 2_000_000)
+                    self.assertEqual(w.grab.call_count, 8)
+                    self.assertNotIn(pair.digest(off.tobytes()), [row.get("sha256") for row in doc["events"]])
+                    self.assertTrue(doc["complete"])
 
     def test_missing_verified_hover_after_neutral_never_presses(self):
         window = object.__new__(first.VirtualOpeningWindow)

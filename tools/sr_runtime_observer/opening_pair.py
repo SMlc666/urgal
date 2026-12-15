@@ -114,7 +114,7 @@ def measure(samples, refs):
 
 
 def capture(host, role, refs, out, escape=False, project=None, seal_guard=None,
-            title_guard=None, prepare_press=None):
+            title_guard=None, prepare_press=None, acquire_title=None):
     ready = port_preflight.check(project) if role == "port" else None
     out = private(out)
     out.mkdir(mode=0o700, exist_ok=False)
@@ -136,14 +136,24 @@ def capture(host, role, refs, out, escape=False, project=None, seal_guard=None,
         pending.setdefault(key, raw)
         return dict(ns=stamp, sha256=key)
 
-    def frame():
+    def read_frame(stamp):
         host.check()
         image = host.grab().convert("RGB")
-        doc["events"].append(bind_frame(image, clock()))
+        return image, stamp()
+
+    def frame():
+        image, ns = read_frame(clock)
+        doc["events"].append(bind_frame(image, ns))
         return image
 
     try:
-        title = frame()
+        if acquire_title is None:
+            title = frame()
+        else:
+            title, start = acquire_title(lambda: read_frame(time.monotonic_ns), refs.check_title)
+            # Express all evidence in the accepted fresh frame's clock domain.
+            # Earlier failed observations were neither bound nor acted upon.
+            doc["events"].append(bind_frame(title, 0))
         refs.check_title(title)
         if title_guard is not None:
             title_guard(title)
