@@ -26,12 +26,35 @@ jobs:
           /usr/bin/python3 -B tools/hosted_audio_fixture/test_check.py
       - name: Install signed Ubuntu Wine32, virtual audio and X11 dependencies
         run: |
+          set -euo pipefail
           sudo dpkg --add-architecture i386
-          apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
-          sudo apt-get "${apt_sources[@]}" update -qq
-          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends \
-            wine wine32:i386 libpulse0:i386 gcc-mingw-w64-i686-win32 pulseaudio pulseaudio-utils \
-            xvfb xauth x11-utils xdotool libgl1-mesa-dri libglx-mesa0
+          sources="$(mktemp -- "${RUNNER_TEMP}/urgal-noble.XXXXXXXX.sources")"
+          trap 'rm -f -- "$sources"' EXIT
+          # Use Ubuntu's canonical mirror for this job only. Keep the
+          # runner's existing suite, components, and signing keyrings.
+          sed -E 's#https?://azure\.archive\.ubuntu\.com/ubuntu(/)?([[:space:]]|$)#https://archive.ubuntu.com/ubuntu/\2#g' \
+            /etc/apt/sources.list.d/ubuntu.sources > "$sources"
+          test -s "$sources"
+          chmod 644 "$sources"
+          apt_sources=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-
+                       -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          packages=(wine wine32:i386 libpulse0:i386 gcc-mingw-w64-i686-win32 pulseaudio pulseaudio-utils
+                    xvfb xauth x11-utils xdotool libgl1-mesa-dri libglx-mesa0)
+          sudo timeout --kill-after=10s 90s apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update -qq
+          for attempt in 1 2; do
+            echo "Synthetic audio dependencies: download attempt $attempt/2."
+            if sudo timeout --kill-after=10s 165s apt-get "${apt_sources[@]}" install --download-only \
+                  -y --no-install-recommends "${packages[@]}"; then
+              break
+            else
+              status=$?
+              case "$attempt:$status" in
+                1:100|1:124|1:137) continue ;;
+                *) exit "$status" ;;
+              esac
+            fi
+          done
+          sudo apt-get "${apt_sources[@]}" install --no-download -y --no-install-recommends "${packages[@]}"
           test "$(dpkg-query -W -f='${Architecture}:${db:Status-Abbrev}' wine32:i386)" = 'i386:ii '
       - name: Install and verify pinned Godot
         run: bash apps/entis/godot_port/tools/install_ci_godot.sh
