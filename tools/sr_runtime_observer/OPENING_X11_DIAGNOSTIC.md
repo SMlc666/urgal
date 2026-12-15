@@ -36,3 +36,13 @@ A separate live Xvfb test should contrast a visible non-black control,
 a deliberate app black fill, and an overlapping opaque black sibling
 mapped while the original app retains exact focus. If the bracket is
 healthy but all surfaces are black, inspect presentation timing separately.
+
+For the one-variable Wine control, run `surface-virtual-gdi` with the same
+archive and virtual desktop. It requests `WINE_D3D_CONFIG=renderer=gdi` only
+for the original diagnostic process and still cannot emit a comparison
+verdict. The default mode uses the ordinary Wine renderer. Both modes
+also report the number of PE-bracketed exact-wait images, how many of
+those were fully black, and whether the existing visual pause predicate
+held for at least four same-art observations over at least 500 ms.
+Zero black frames without reaching a stable visible wait do not validate
+the alternative renderer.
