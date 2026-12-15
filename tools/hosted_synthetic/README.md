@@ -32,9 +32,12 @@ or non-owned telemetry reports diagnostic_unavailable. The status words never
 satisfy, extend or replace the readiness gate, and no message details, request
 bytes, nonces, paths or identifiers are included in the diagnostic.
 When no readiness reply arrives and the same pre-gate `PeekMessage` marker
-remains, the observer may report `peek_wait=pipe_read|socket_read|poll|futex|unavailable`.
-This is a bounded Linux wait-class observation for the exact owned fixture
-leader, not a Wine stack trace, a peer identity, or extra acceptance evidence.
+remains, `peek_wait` reports a wait class (`pipe_read`, `socket_read`, `poll`,
+`futex`) or a fixed reason: `owner_unknown`, `owner_not_leader`, `anchor_changed`,
+`wait_unreadable`, `wait_changed`, or `wait_unclassified`. A different Window
+owner is never sampled as the leader. A changing sample or an absent/unknown
+kernel wait symbol cannot identify the blocked operation. This does not change
+any receipt/F8 gate and is not a Wine stack trace or peer identity.
 
 This does not activate the Win32 window or repair a missing key. Key
 receipt and captured pixels remain independently checked. This witness is for
