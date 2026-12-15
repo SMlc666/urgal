@@ -40,6 +40,20 @@ boundaries. Tail gating mitigates pipe lag but cannot prove completion of
 all Wine threads. The mode is intentionally separate because logging and
 sampling may perturb timing.
 
+The optional `front_write_intervals` section partitions the existing owned
+`front_write` event total over the same armed trace, including its tail;
+it does not count screenshots. Wine 9 emits a zero interval for a direct
+front update and when translating `DDFLIP_NOVSYNC`. A positive interval
+(1–4) can request a backbuffer copy and queued present only on the
+qualifying swapchain branch. Neither bucket proves the backend, successful
+drawing, or visible pixels. Unsupported but otherwise recognized values
+are `unknown`. The nested maps each count one bucket per existing `front_write`
+association strictly inside the verified cohort's clock gaps; conflicting
+or unknown intervals map to `unknown`. Older receipts omit this section
+and supply no classification.
+See [front-update branch](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c#L117-L169)
+and [Flip interval conversion](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c#L1215-L1229).
+
 Source references for the fixed assumptions: [Wine 9 clock header](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ntdll/unix/debug.c#L291-L313),
 [DirectDraw presentation route](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c#L1268-L1436),
 [GDI presentation](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/swapchain.c#L1167-L1237).

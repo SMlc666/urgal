@@ -93,6 +93,52 @@ class TraceIntegration(unittest.TestCase):
             path.write_text('{"status":"PASS","status":"NOT_RUN"}', encoding="ascii")
             self.assertIsNone(present.published(2, path, hosted.read_report))
 
+    def test_optional_interval_metadata_accepts_legacy_and_rejects_inconsistency(self):
+        from copy import deepcopy
+
+        old = receipt()
+        row = deepcopy(old)
+        t = row["trace"]
+        t["event_counts"]["front_write"] = 4
+        t["black_onset_associations"]["front_write"] = 1
+        t["colored_recovery_associations"]["front_write"] = 1
+        key = "front_write_intervals"
+        t[key] = {"events": {"zero": 2, "positive": 2},
+                  "black_onset": {"zero": 1}, "colored_recovery": {"unknown": 1}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "report.json"
+            def publish(data):
+                path.write_text(json.dumps(data), encoding="ascii")
+                return present.published(2, path, hosted.read_report)
+
+            self.assertEqual(json.loads(publish(old)[1]), old)
+            self.assertNotIn(key, json.loads(publish(old)[1])["trace"])
+            legacy_front = deepcopy(row)
+            del legacy_front["trace"][key]
+            self.assertEqual(json.loads(publish(legacy_front)[1]), legacy_front)
+            self.assertNotIn(key, json.loads(publish(legacy_front)[1])["trace"])
+            self.assertEqual(json.loads(publish(row)[1]), row)
+            for nested, value in (
+                ("events", {"zero": True, "positive": 2, "unknown": 1}),
+                ("events", {"zero": 5}), ("events", {"zero": 2}),
+                ("events", {"zero": 4, "positive": 0}), ("events", {"zero": 3, "1": 1}),
+                ("events", {"zero": 4}),  # impossible mixed/unknown gap
+                ("black_onset", {"positive": 2}), ("black_onset", {}),
+                ("colored_recovery", {"raw": 1}), ("raw_lines", {"zero": 1}),
+            ):
+                trial = deepcopy(row)
+                trial["trace"][key][nested] = value
+                self.assertIsNone(publish(trial))
+            trial = deepcopy(row)
+            trial["trace"][key]["events"] = {"zero": 1, "positive": 3}
+            trial["trace"][key]["colored_recovery"] = {"zero": 1}
+            self.assertIsNone(publish(trial))  # cannot spend one event in two gaps
+            trial = deepcopy(old)
+            trial["trace"][key] = t[key]
+            self.assertIsNone(publish(trial))
+            blocked = dict(old, phase="sampled", trace={"status": "events_unobserved", key: t[key]})
+            self.assertIsNone(publish(blocked))
+
     def test_trace_entry_never_requires_port_or_publishes_evidence(self):
         self._assert_entry_isolated("present-trace-virtual", "full")
         self._assert_entry_isolated("present-trace-core-virtual", "core")
