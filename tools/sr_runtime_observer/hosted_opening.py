@@ -1,8 +1,10 @@
 """Standard hosted opening entry. No game content or private values in output."""
 import contextlib
+import errno
 from enum import Enum, IntEnum
 import hashlib
 import hmac
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -38,6 +40,9 @@ MAX_REFS = 8 * 1024**2
 DOWNLOAD_BUDGET = 360
 MATRIX_MODE = "original-diagnostic-matrix"
 MATRIX_ARM_TIMEOUT = "170s"
+MATRIX_REAP_GRACE = 1.5
+MATRIX_REAP_POLL = .025
+MATRIX_REAP_LIMIT = 256
 
 
 class FetchExit(IntEnum):
@@ -1046,14 +1051,64 @@ def capture_roles(obs, run, godot, game, common, report, *,
 
 
 def matrix_has_no_children():
-    """Accept only kernel ECHILD; an empty nonblocking result can be live."""
+    """Accept only kernel ECHILD; preflight never adopts/reaps by assumption."""
     try:
         os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-    except ChildProcessError:
-        return True
-    except OSError:
-        pass
+    except OSError as err:
+        return err.errno == errno.ECHILD
     return False
+
+
+def matrix_drain_adopted_children(*, grace=MATRIX_REAP_GRACE, now=time.monotonic, sleep=time.sleep):
+    """Only after a normal worker was joined in this isolated subreaper."""
+    deadline = now() + grace
+    for _ in range(MATRIX_REAP_LIMIT):
+        try:
+            # WEXITED without WNOWAIT consumes exited children only. Live
+            # adopted children are never signalled or polled by numeric PID.
+            exited = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG)
+        except OSError as err:
+            return "confirmed" if err.errno == errno.ECHILD else "wait_error"
+        if exited is not None:
+            if now() >= deadline:
+                break
+            continue
+        left = deadline - now()
+        if left <= 0:
+            return "children_still_live"
+        sleep(min(MATRIX_REAP_POLL, left))
+    return "reap_budget"
+
+
+class _MatrixReceiptSnapshot:
+    """Adapt a bounded in-memory snapshot to the existing strict publishers."""
+    def __init__(self, raw):
+        self._raw = raw
+
+    def open(self, mode):
+        if mode != "rb":
+            raise ValueError("unexpected matrix receipt mode")
+        return io.BytesIO(self._raw)
+
+
+def matrix_published(publish, rc, path):
+    # The joined worker normally owns this receipt. If its cleanup failed,
+    # only preserve an immutable typed snapshot, not a mutable path or pipe.
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as report:
+            before = os.fstat(report.fileno())
+            if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.geteuid() or
+                    before.st_nlink != 1 or not 0 < before.st_size <= REPORT_MAX):
+                return None
+            raw = report.read(REPORT_MAX + 1)
+            after = os.fstat(report.fileno())
+            if (len(raw) != before.st_size or after.st_size != before.st_size or
+                    after.st_mtime_ns != before.st_mtime_ns or after.st_ctime_ns != before.st_ctime_ns):
+                return None
+        return publish(rc, _MatrixReceiptSnapshot(raw), read_report)
+    except OSError:
+        return None
 
 
 def run_original_diagnostic_matrix(parent, archive, digest):
@@ -1083,6 +1138,7 @@ def run_original_diagnostic_matrix(parent, archive, digest):
             (run/"pair").mkdir(mode=0o700)
             unpack(archive, run/"game", digest)
             details = None
+            cleanup = None
             try:
                 child = subprocess.Popen(
                     ["/usr/bin/timeout", "--foreground", "--kill-after=35s", MATRIX_ARM_TIMEOUT,
@@ -1105,20 +1161,27 @@ def run_original_diagnostic_matrix(parent, archive, digest):
                     if rc != 2:
                         continue_arms = False
                         stage = "opening_worker_timeout" if rc == 124 else "opening_worker_exit"
-                    elif not matrix_has_no_children():
-                        continue_arms = False
-                        stage = "opening_worker_cleanup_unverified"
                     else:
-                        stage = "opening_worker_report_unverified"
-                        report = run/"report.json"
-                        # Reject special files even for a normal worker exit.
-                        if not report.is_symlink() and report.is_file():
-                            details = publish(rc, report, read_report)
+                        cleanup = matrix_drain_adopted_children()
+                        if cleanup != "confirmed":
+                            continue_arms = False
+                            stage = "opening_worker_cleanup_unverified"
+                        else:
+                            cleanup = None
+                            stage = "opening_worker_report_unverified"
+                        details = matrix_published(publish, rc, run/"report.json")
+        telemetry = ""
         if details is not None:
-            stage, summary = details
+            detail_stage, summary = details
+            if cleanup is None:
+                stage = detail_stage
+            else:
+                telemetry = f" DIAGNOSTIC_CURSOR={detail_stage}"
         else:
             summary = "none"
-        print(f"OPENING_MATRIX_ARM={name} CURSOR={stage} SUMMARY={summary}", flush=True)
+        if cleanup is not None:
+            telemetry = f" CLEANUP={cleanup}" + telemetry
+        print(f"OPENING_MATRIX_ARM={name} CURSOR={stage}{telemetry} SUMMARY={summary}", flush=True)
 
 
 def main():

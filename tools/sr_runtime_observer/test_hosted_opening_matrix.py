@@ -1,8 +1,10 @@
+import errno
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -96,17 +98,29 @@ class MatrixEntryTests(unittest.TestCase):
                 return SimpleNamespace(wait=lambda: 2)
 
             calls = 0
-            def waitid(*args):
+            def waitid(selector, value, flags):
                 nonlocal calls
-                self.assertEqual(args, (os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT))
-                calls += 1
-                if calls == 2 and adopted_child is not None:
-                    if adopted_child == "alive":
+                self.assertEqual((selector, value), (os.P_ALL, 0))
+                if calls == 0:
+                    self.assertEqual(flags, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                else:
+                    self.assertEqual(flags, os.WEXITED | os.WNOHANG)
+                    if len(seen) == 1 and adopted_child == "alive":
                         return None
-                    if adopted_child == "error":
-                        raise PermissionError("private")
-                    return SimpleNamespace(si_pid=123)
-                raise ChildProcessError()
+                    if len(seen) == 1 and adopted_child == "error":
+                        raise PermissionError(errno.EACCES, "private")
+                    if calls == 1 and adopted_child == "zombie":
+                        calls += 1
+                        return SimpleNamespace(si_pid=123)
+                calls += 1
+                raise ChildProcessError(errno.ECHILD, "no children")
+
+            fake_tick = [0.]
+            drain = hosted.matrix_drain_adopted_children
+            def bounded_drain():
+                def sleep(delay):
+                    fake_tick[0] += delay
+                return drain(grace=.05, now=lambda: fake_tick[0], sleep=sleep)
 
             old_mask = os.umask(0o077)
             try:
@@ -117,6 +131,7 @@ class MatrixEntryTests(unittest.TestCase):
                         patch.object(hosted, "fetch", side_effect=fetch) as downloaded, \
                         patch.object(hosted.subprocess, "Popen", side_effect=worker), \
                         patch.object(os, "waitid", side_effect=waitid), \
+                        patch.object(hosted, "matrix_drain_adopted_children", side_effect=bounded_drain), \
                         patch("opening_evidence.publish") as sealed, redirect_stdout(output):
                     self.assertEqual(hosted.main(), 2)
                     sealed.assert_not_called()
@@ -173,11 +188,23 @@ class MatrixEntryTests(unittest.TestCase):
             if first:
                 (run/"report.json").symlink_to(run.parent/"original_zip_sha256.zip")
                 return 2
+        def fifo(first, run):
+            if first:
+                os.mkfifo(run/"report.json")
+                return 2
+        def aliased(first, run):
+            if first:
+                local = run/"wide-report"
+                local.write_text(json.dumps(WIDE))
+                os.link(local, run/"report.json")
+                return 2
         def no_spawn(first, _):
             if first:
                 raise FileNotFoundError("sensitive spawn path")
         for fake, expected in ((malformed, "opening_worker_report_unverified"),
                                (symlink, "opening_worker_report_unverified"),
+                               (fifo, "opening_worker_report_unverified"),
+                               (aliased, "opening_worker_report_unverified"),
                                (no_spawn, "opening_worker_spawn_unavailable")):
             with self.subTest(fake=fake):
                 out, downloads, workers = self.drive(callback=fake)
@@ -198,14 +225,93 @@ class MatrixEntryTests(unittest.TestCase):
                 self.assertIn("OPENING_MATRIX_ARM=present_core CURSOR=prior_arm_cleanup_unverified "
                               "SUMMARY=none", out)
 
-    def test_no_follow_on_with_live_or_waitable_adopted_child(self):
-        for role in ("alive", "zombie", "error"):
+    def test_waitable_adopted_child_is_reaped_before_follow_on(self):
+        out, downloads, workers = self.drive(adopted_child="zombie")
+        self.assertEqual((downloads, workers), (1, 2))
+        self.assertIn("CURSOR=windowed_large_observed SUMMARY=exact=11", out)
+        self.assertIn("CURSOR=present_trace_sampled SUMMARY=", out)
+        self.assertNotIn("123", out)
+
+    def test_no_follow_on_with_live_or_error_but_preserve_typed_receipt(self):
+        for role, reason in (("alive", "children_still_live"), ("error", "wait_error")):
             with self.subTest(role=role):
                 out, downloads, workers = self.drive(adopted_child=role)
                 self.assertEqual((downloads, workers), (1, 1))
-                self.assertIn("CURSOR=opening_worker_cleanup_unverified SUMMARY=none", out)
+                self.assertIn(f"CURSOR=opening_worker_cleanup_unverified CLEANUP={reason} "
+                              "DIAGNOSTIC_CURSOR=windowed_large_observed SUMMARY=exact=11", out)
                 self.assertIn("CURSOR=prior_arm_cleanup_unverified SUMMARY=none", out)
                 self.assertNotIn("private", out)
+
+    def test_unknown_cleanup_never_emits_malformed_receipt(self):
+        def malformed(first, run):
+            if first:
+                (run/"report.json").write_text('{"status":"PASS","raw":"not-for-output"}')
+                return 2
+        out, downloads, workers = self.drive(adopted_child="error", callback=malformed)
+        self.assertEqual((downloads, workers), (1, 1))
+        self.assertIn("CURSOR=opening_worker_cleanup_unverified CLEANUP=wait_error SUMMARY=none", out)
+        self.assertNotIn("not-for-output", out)
+
+    def test_stale_wait_error_and_budget_do_not_imply_terminal_echild(self):
+        with patch.object(os, "waitid", return_value=SimpleNamespace(si_pid=123)) as waiting:
+            result = hosted.matrix_drain_adopted_children(now=lambda: 0., sleep=lambda _: None)
+            self.assertEqual(result, "reap_budget")
+            self.assertEqual(waiting.call_count, hosted.MATRIX_REAP_LIMIT)
+        with patch.object(os, "waitid", side_effect=ChildProcessError(errno.EIO, "private")):
+            self.assertFalse(hosted.matrix_has_no_children())
+            self.assertEqual(hosted.matrix_drain_adopted_children(), "wait_error")
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(os, "waitid"),
+                         "requires Linux child subreaping")
+    def test_linux_kernel_adopts_short_and_still_live_workers(self):
+        # Study the actual kernel in a dedicated subprocess, not the unittest
+        # runner. Two pipe-driven game-free orphans, each with bounded lifetime.
+        script = """
+import os, subprocess, sys, threading
+import hosted_opening as h
+from observe import enable_subreaper
+enable_subreaper()
+assert h.matrix_has_no_children()
+worker_source = '''
+import os, sys
+fd = int(sys.argv[1])
+if os.fork():
+    os._exit(0)
+os.read(fd, 1)
+os._exit(0)
+'''
+for short in (True, False):
+    read_fd, release = os.pipe()
+    try:
+        worker = subprocess.Popen([sys.executable, "-B", "-c", worker_source, str(read_fd)],
+                                  pass_fds=(read_fd,))
+    finally:
+        os.close(read_fd)
+    try:
+        assert worker.wait(timeout=2) == 0
+        assert not h.matrix_has_no_children()
+        if short:
+            timer = threading.Timer(.06, os.write, args=(release, b"x"))
+            timer.start()
+            try:
+                assert h.matrix_drain_adopted_children(grace=1) == "confirmed"
+            finally:
+                timer.join()
+        else:
+            assert h.matrix_drain_adopted_children(grace=.08) == "children_still_live"
+            assert not h.matrix_has_no_children()
+    finally:
+        os.close(release)
+    assert h.matrix_drain_adopted_children(grace=1) == "confirmed"
+    assert h.matrix_has_no_children()
+print("kernel subreaper cases verified")
+"""
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(
+            str(hosted.ROOT/"tools"/d) for d in ("sr_runtime_observer", "hosted_synthetic")))
+        p = subprocess.run([sys.executable, "-B", "-c", script], env=env, capture_output=True,
+                           text=True, timeout=6)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout, "kernel subreaper cases verified\n")
 
     def test_actions_matrix_is_owner_gated_and_never_builds_port_or_uploads(self):
         path = hosted.ROOT/".github/workflows/manual-opening-draft.yml"

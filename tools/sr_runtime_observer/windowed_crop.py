@@ -25,11 +25,19 @@ RESIZE = re.compile(rb"hwnd " + WINHEX + rb" old win " + BOX + rb" old client " 
 CHILD = re.compile(WINHEX + rb" xwin " + WINHEX + rb"/" + WINHEX)
 MAX_BINDINGS = 32
 MAX_DIAGNOSTIC_DIMENSION = 2048
+MAX_MISMATCH_POLLS = 8
 STARTUP_REASONS = frozenset({
     "desktop_config_failed", "process_exited", "visible_candidate_missing",
     "geometry_trace_missing", "geometry_trace_invalid", "crop_geometry_mismatch",
     "receiver_ambiguous", "receiver_owner_unverified", "receiver_focus_unverified",
     "startup_io",
+})
+
+
+CROP_UNRETAINED_REASONS = frozenset({
+    "mismatch_not_bracketed", "trace_unavailable", "trace_changed", "trace_ambiguous",
+    "candidate_lost", "owner_unverified", "live_size_unverified", "live_size_changed", "shape_out_of_bounds",
+    "probe_io",
 })
 
 
@@ -40,13 +48,22 @@ class Invalid(ValueError):
 class WideStartupError(Invalid):
     """Only fixed, publishable reason codes cross the worker boundary."""
 
-    def __init__(self, reason, *, crop_shape=None):
-        if reason not in STARTUP_REASONS or (crop_shape is not None and (
-                reason != "crop_geometry_mismatch" or not valid_crop_shape(crop_shape))):
+    def __init__(self, reason, *, crop_shape=None, crop_unretained=None):
+        if reason not in STARTUP_REASONS:
             raise ValueError("invalid startup observation")
+        if reason == "crop_geometry_mismatch":
+            if crop_shape is None:
+                crop_unretained = crop_unretained or "mismatch_not_bracketed"
+                if crop_unretained not in CROP_UNRETAINED_REASONS:
+                    raise ValueError("invalid crop reason")
+            elif crop_unretained is not None or not valid_crop_shape(crop_shape):
+                raise ValueError("invalid startup shape")
+        elif crop_shape is not None or crop_unretained is not None:
+            raise ValueError("unexpected startup crop observation")
         super().__init__(reason)
         self.reason = reason
         self.crop_shape = crop_shape
+        self.crop_unretained = crop_unretained
 
 
 @dataclass(frozen=True)
@@ -183,17 +200,19 @@ class LiveGeometry(LiveTrace):
             return tuple(eligible), reason
 
 
-    def unique_crop_mismatch(self, ids):
-        """Private exact trace snapshots for one candidate; never serialized."""
+    def crop_mismatch_snapshot(self, ids):
+        """Private exact trace snapshot for one candidate; never serialized."""
         with self._lock:
             trace = self._trace
             layouts = [(xid, layout) for xid in ids if (layout := trace.summarize(xid, ())) is not None]
-            if len(layouts) != 1:
-                return None
+            if len(layouts) > 1:
+                return None, "trace_ambiguous"
+            if not layouts:
+                return None, "trace_unavailable"
             xid, active = layouts[0]
             if check_crop(active.outer, active.client):
-                return None
-            return xid, trace.layouts[xid], trace.pending.get(xid)
+                return None, "trace_changed"
+            return (xid, trace.layouts[xid], trace.pending.get(xid)), None
 
 
 def _visible_xids(obs, process):
@@ -209,7 +228,7 @@ def _visible_xids(obs, process):
 
 def _live_outer_size(obs, xid):
     result = obs.command(["xdotool", "getwindowgeometry", "--shell", str(xid)])
-    if result.returncode or len(result.stdout) > 1024:
+    if result.returncode or result.stderr or len(result.stdout) > 1024:
         return None
     window = re.findall(r"^WINDOW=([1-9][0-9]{0,9})$", result.stdout, re.M)
     width = re.findall(r"^WIDTH=([1-9][0-9]{0,3})$", result.stdout, re.M)
@@ -262,31 +281,92 @@ def valid_crop_shape(shape):
                 and active["client_inside_outer"])
 
 
-def rejected_crop_shape(obs, process, geometry):
-    """Optionally describe a rejected candidate without ever grabbing or focusing it."""
-    try:
-        ids = _visible_xids(obs, process)
-        evidence = geometry.unique_crop_mismatch(ids)
+class RejectedCropHistory:
+    """Latch the first bounded receipt across consecutive normal discovery polls.
+
+    This is evidence about an earlier rejected window, not an identification
+    of the game form. No adjustments, focus, image reads or extra searches.
+    """
+
+    def __init__(self):
+        self.shape = self.previous = None
+        self.unretained = "mismatch_not_bracketed"
+        self.remaining = MAX_MISMATCH_POLLS
+
+    def _reject(self, reason):
+        self.previous = None
+        self.unretained = reason
+
+    def observe(self, obs, process, geometry, ids, reason):
+        if self.shape is not None:
+            return
+        if reason != "crop_geometry_mismatch":
+            if self.previous is not None:
+                self._reject("candidate_lost")
+            return
+        if not self.remaining:
+            return
+        evidence, failure = geometry.crop_mismatch_snapshot(ids)
         if evidence is None:
-            return None
+            self._reject(failure)
+            return
+        self.remaining -= 1
         xid, created, resize = evidence
-        if obs.receiver(process, str(xid), require_focus=False) != process.pid:
-            return None
-        live = _live_outer_size(obs, xid)
-        if live is None or _visible_xids(obs, process) != ids:
-            return None
-        if (_live_outer_size(obs, xid) != live
-                or obs.receiver(process, str(xid), require_focus=False) != process.pid
-                or geometry.unique_crop_mismatch(ids) != evidence):
-            return None
+
+        def owns():
+            try:
+                return obs.receiver(process, str(xid), require_focus=False) == process.pid
+            except RuntimeError:
+                return False
+
+        visible = frozenset(ids)
+        followup = self.previous is not None and self.previous[:2] == (visible, evidence)
+        try:
+            # For a matching continuation, reauthenticate *after* the
+            # second size read. Thus the retained pair is bracketed by
+            # exact ownership at both ends, not only before both reads.
+            if not followup and not owns():
+                self._reject("owner_unverified")
+                return
+            live = _live_outer_size(obs, xid)
+            if followup and not owns():
+                self._reject("owner_unverified")
+                return
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            # A hung optional X command must not repeatedly consume the
+            # exact receiver's discovery window.
+            self.remaining = 0
+            self._reject("probe_io")
+            return
+        if live is None:
+            self._reject("live_size_unverified")
+            return
+        if geometry.crop_mismatch_snapshot(ids)[0] != evidence:
+            self._reject("trace_changed")
+            return
         data = {
             "live_outer": live, "created": bounded_shape(created.outer, created.client),
             "resize_before": bounded_shape(*resize[:2]) if resize else None,
             "resize_after": bounded_shape(*resize[2:]) if resize else None,
         }
-        return data if valid_crop_shape(data) else None
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-        return None
+        if not valid_crop_shape(data):
+            self._reject("shape_out_of_bounds")
+            return
+        sample = visible, evidence, tuple(live)
+        if self.previous == sample:
+            self.shape = data
+            self.previous = None
+        else:
+            previous = self.previous
+            self.previous = sample
+            if previous is None:
+                self.unretained = "mismatch_not_bracketed"
+            elif previous[0] != sample[0]:
+                self.unretained = "candidate_lost"
+            elif previous[1] != sample[1]:
+                self.unretained = "trace_changed"
+            else:
+                self.unretained = "live_size_changed"
 
 
 STARTUP_OBSERVATIONS = ("visible_candidate_missing", "geometry_trace_missing",
@@ -297,6 +377,7 @@ def discover(obs, process, geometry):
     """Bind a sole viewable trace-qualified X container to the Wine leader."""
     deadline = time.monotonic() + 22
     furthest = 0
+    rejected_crop = RejectedCropHistory()
     while time.monotonic() < deadline:
         obs.STOP.checkpoint()
         if not obs.leader_running(process):
@@ -332,14 +413,17 @@ def discover(obs, process, geometry):
             if pid != process.pid:
                 raise WideStartupError("receiver_owner_unverified")
             return xid
+        rejected_crop.observe(obs, process, geometry, ids, reason)
         time.sleep(.10)
     # A disappearing or resized window must not erase the strongest rejected
     # evidence observed during that launch. The code is not a root-cause claim.
     if not obs.leader_running(process):
         raise WideStartupError("process_exited")
     reason = STARTUP_OBSERVATIONS[furthest]
-    shape = rejected_crop_shape(obs, process, geometry) if reason == "crop_geometry_mismatch" else None
-    raise WideStartupError(reason, crop_shape=shape)
+    if reason == "crop_geometry_mismatch":
+        raise WideStartupError(reason, crop_shape=rejected_crop.shape,
+                               crop_unretained=None if rejected_crop.shape is not None else rejected_crop.unretained)
+    raise WideStartupError(reason)
 
 
 def check_crop(outer, client):

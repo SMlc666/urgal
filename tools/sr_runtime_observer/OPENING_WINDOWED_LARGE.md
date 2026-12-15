@@ -36,10 +36,17 @@ a visible candidate had traced bounds but did not meet the existing crop
 requirements. When several incomplete observations occurred, the code
 represents the most specific one observed, not a proven root cause. No
 window IDs, command output, paths, or coordinates are included.
-For a crop mismatch, an optional `crop_shape=` receipt describes one
-uniquely trace-qualified, still-visible rejected candidate. The launch
-leader and its X receiver are reverified without changing focus, with
-matching live X outer sizes and matching trace state around the read.
+For a crop mismatch, an optional `crop_shape=` receipt describes the first
+rejected candidate verified in two consecutive normal discovery polls.
+The polls must agree on the visible set, uniquely trace-qualified X
+receiver, ownership, private trace state and live X outer size. A
+verified historical observation survives the candidate disappearing before
+the discovery deadline; it does not identify the game form and can
+describe an earlier splash. The optional path does not change focus,
+send input or grab a frame. An exact eligible receiver is handled first
+on every poll; historical shapes cannot make a rejected window eligible.
+Optional probes stop after their first I/O error (including timeout), so
+a repeatedly hung diagnostic command cannot consume the discovery window.
 It reports bounded outer/client widths and heights, whether the outer
 rectangle is on the desktop, and whether the client is inside the outer.
 The creation snapshot is independent of the latest matching
@@ -48,8 +55,10 @@ those pairs are not a claim about the X11 outer dimensions; the separate
 live X size is included precisely to distinguish the two. The latest
 accepted-by-parser layout is used only to confirm the rejection, never
 to accept an undersized or out-of-bounds crop. The receipt omits positions,
-IDs and raw logs. Unowned, ambiguous, unstable and unbounded observations
-keep only the original fixed reason.
+IDs and raw logs. Without a receipt, the bounded `crop_unretained=`
+reason reports the last blocker to establishing the bracket, such as
+a vanished candidate, ambiguous trace, unverified ownership or unstable
+read. It does not imply the native title or game form was identified.
 A pre-wait blocker is not parity evidence. No live Wine success is implied
 by the asset-free tests. X server locking and stock Wine logging may
 perturb timing; compare repeated diagnostic behavior, not benchmark time.

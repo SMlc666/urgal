@@ -233,24 +233,50 @@ class WideTests(unittest.TestCase):
         with self.assertRaisesRegex(crop.WideStartupError, "^receiver_ambiguous$"):
             run(valid, "4194305 4194306")
 
-    def test_crop_shape_brackets_a_single_owned_visible_mismatch(self):
+    def test_crop_shape_retains_earliest_verified_splash_after_it_disappears(self):
         process = SimpleNamespace(pid=700)
         obs, geo = Mock(), crop.LiveGeometry()
         obs.leader_running.return_value = True
         obs.receiver.return_value = process.pid
-        obs.command.side_effect = geometry_result
-        geo._trace.feed(creation(client="(72,70)-(712,549)"))
-        self.assertEqual(crop.rejected_crop_shape(obs, process, geo), crop_shape())
-        self.assertEqual(obs.receiver.call_count, 2)
-        self.assertTrue(all(c.kwargs == {"require_focus": False} for c in obs.receiver.call_args_list))
-        # This time the active client is exactly 640×480 but extends outside the outer.
-        geo._trace.feed(changed("(60,40)-(732,570)", "(72,92)-(712,572)"))
-        self.assertEqual(crop.rejected_crop_shape(obs, process, geo), crop_shape(resized=True))
-        with patch.object(crop.time, "monotonic", side_effect=(0, 1, 23)), \
+        geo._trace.feed(creation(outer="(40,30)-(380,300)", client="(50,50)-(370,290)"))
+        splash = iter((True, True, False, False))
+
+        def x_command(argv):
+            if argv[1] == "search" and not next(splash):
+                return subprocess.CompletedProcess(argv, 1, "", "")
+            return geometry_result(argv, width=340, height=270)
+
+        obs.command.side_effect = x_command
+        with patch.object(crop.time, "monotonic", side_effect=(0, 1, 2, 3, 4, 23)), \
                 patch.object(crop.time, "sleep"):
             with self.assertRaises(crop.WideStartupError) as exc:
                 crop.discover(obs, process, geo)
-        self.assertEqual(exc.exception.crop_shape, crop_shape(resized=True))
+        self.assertEqual(exc.exception.reason, "crop_geometry_mismatch")
+        self.assertIsNone(exc.exception.crop_unretained)
+        self.assertEqual(exc.exception.crop_shape["live_outer"], [340, 270])
+        self.assertEqual(exc.exception.crop_shape["created"]["client"], [320, 240])
+        self.assertEqual(obs.receiver.call_count, 2)
+        self.assertTrue(all(c.kwargs == {"require_focus": False} for c in obs.receiver.call_args_list))
+        self.assertEqual([i.args[0][1] for i in obs.command.call_args_list],
+                         ["search", "getwindowgeometry", "search", "getwindowgeometry", "search", "search"])
+
+    def test_crop_shape_retains_valid_resize_evidence_not_later_shapes(self):
+        process = SimpleNamespace(pid=700)
+        obs, geo = Mock(), crop.LiveGeometry()
+        obs.receiver.return_value = process.pid
+        obs.command.side_effect = geometry_result
+        geo._trace.feed(creation(client="(72,70)-(712,549)"))
+        geo._trace.feed(changed("(60,40)-(732,570)", "(72,92)-(712,572)"))
+        history = crop.RejectedCropHistory()
+        for _ in range(2):
+            history.observe(obs, process, geo, {4194305}, "crop_geometry_mismatch")
+        self.assertEqual(history.shape, crop_shape(resized=True))
+        # A later different shape is not used to replace the first receipt.
+        geo._trace.feed(changed("(60,40)-(732,570)", "(72,91)-(713,572)"))
+        for _ in range(crop.MAX_MISMATCH_POLLS + 1):
+            history.observe(obs, process, geo, {4194305}, "crop_geometry_mismatch")
+        self.assertEqual(history.shape, crop_shape(resized=True))
+        self.assertEqual(obs.receiver.call_count, 2)
 
     def test_crop_shape_withholds_mismatched_owners_unstable_and_ambiguous_windows(self):
         process = SimpleNamespace(pid=700)
@@ -259,24 +285,122 @@ class WideTests(unittest.TestCase):
         geo._trace.feed(creation(client="(72,70)-(712,549)"))
         obs.command.side_effect = geometry_result
         obs.receiver.side_effect = [process.pid, 999]
-        self.assertIsNone(crop.rejected_crop_shape(obs, process, geo))
+        history = crop.RejectedCropHistory()
+        history.observe(obs, process, geo, {4194305}, "crop_geometry_mismatch")
+        history.observe(obs, process, geo, {4194305}, "crop_geometry_mismatch")
+        history.observe(obs, process, geo, set(), "visible_candidate_missing")
+        self.assertIsNone(history.shape)
+        self.assertEqual(history.unretained, "owner_unverified")
         obs.receiver.side_effect = None
 
-        def unstable(argv):
-            if argv[1] == "getwindowgeometry" and obs.command.call_count > 2:
-                return geometry_result(argv, width=673)
+        for second, why in ((lambda argv: geometry_result(argv, width=673), "live_size_changed"),
+                            (lambda argv: geometry_result(argv, window="9"), "live_size_unverified"),
+                            (lambda argv: geometry_result(argv, width=2049), "live_size_unverified"),
+                            (lambda argv: subprocess.CompletedProcess(
+                                argv, 0, geometry_result(argv).stdout, "<private X source>"),
+                             "live_size_unverified")):
+            history = crop.RejectedCropHistory()
+            obs.command.side_effect = geometry_result
+            history.observe(obs, process, geo, {4194305}, "crop_geometry_mismatch")
+            obs.command.side_effect = second
+            history.observe(obs, process, geo, {4194305}, "crop_geometry_mismatch")
+            self.assertIsNone(history.shape)
+            self.assertEqual(history.unretained, why)
+        geo._trace.feed(creation(client="(72,70)-(712,549)", xid="400002").replace(b"11abc", b"11def"))
+        history = crop.RejectedCropHistory()
+        history.observe(obs, process, geo, {4194305, 4194306}, "crop_geometry_mismatch")
+        self.assertIsNone(history.shape)
+        self.assertEqual(history.unretained, "trace_ambiguous")
+
+    def test_crop_shape_does_not_delay_exact_receiver_after_unlatched_rejection(self):
+        process = SimpleNamespace(pid=700)
+        obs, geo = Mock(), crop.LiveGeometry()
+        obs.leader_running.return_value = True
+        obs.receiver.return_value = process.pid
+        geo._trace.feed(creation(client="(72,70)-(712,549)"))
+
+        def x_command(argv):
+            if argv[1] == "windowfocus":
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            if argv[1] == "search" and obs.command.call_count > 1:
+                geo._trace.feed(changed("(60,40)-(732,570)", "(72,70)-(712,550)"))
             return geometry_result(argv)
 
-        obs.reset_mock()
-        obs.command.side_effect = unstable
-        self.assertIsNone(crop.rejected_crop_shape(obs, process, geo))
-        obs.command.side_effect = lambda argv: geometry_result(argv, window="9")
-        self.assertIsNone(crop.rejected_crop_shape(obs, process, geo))
-        obs.command.side_effect = lambda argv: geometry_result(argv, width=2049)
-        self.assertIsNone(crop.rejected_crop_shape(obs, process, geo))
-        geo._trace.feed(creation(client="(72,70)-(712,549)", xid="400002").replace(b"11abc", b"11def"))
-        obs.command.side_effect = lambda argv: geometry_result(argv, stdout="4194305 4194306")
-        self.assertIsNone(crop.rejected_crop_shape(obs, process, geo))
+        obs.command.side_effect = x_command
+        with patch.object(crop.time, "monotonic", side_effect=(0, 1, 2)), \
+                patch.object(crop.time, "sleep"):
+            self.assertEqual(crop.discover(obs, process, geo), "4194305")
+        self.assertEqual([i.args[0][1] for i in obs.command.call_args_list],
+                         ["search", "getwindowgeometry", "search", "windowfocus"])
+
+    def test_missing_bracket_and_probe_budget_keep_bounded_fixed_reason(self):
+        obs, geo = Mock(), crop.LiveGeometry()
+        process = SimpleNamespace(pid=700)
+        obs.receiver.return_value = process.pid
+        obs.command.side_effect = geometry_result
+        geo._trace.feed(creation(client="(72,70)-(712,549)"))
+        history = crop.RejectedCropHistory()
+        history.observe(obs, process, geo, {4194305}, "crop_geometry_mismatch")
+        history.observe(obs, process, geo, set(), "visible_candidate_missing")
+        self.assertIsNone(history.shape)
+        self.assertEqual(history.unretained, "candidate_lost")
+        for _ in range(20):
+            history.observe(obs, process, geo, {4194305}, "crop_geometry_mismatch")
+            history.observe(obs, process, geo, set(), "visible_candidate_missing")
+        self.assertIsNone(history.shape)
+        self.assertEqual(obs.receiver.call_count, crop.MAX_MISMATCH_POLLS)
+
+    def test_optional_timeout_is_not_retried_while_discovery_continues(self):
+        obs, geo = Mock(), crop.LiveGeometry()
+        process = SimpleNamespace(pid=700)
+        obs.leader_running.return_value = True
+        obs.receiver.return_value = process.pid
+        geo._trace.feed(creation(client="(72,70)-(712,549)"))
+        searches = iter(("mismatch", "mismatch", "exact"))
+
+        def x_command(argv):
+            if argv[1] == "getwindowgeometry":
+                raise subprocess.TimeoutExpired(argv, 4)
+            if argv[1] == "windowfocus":
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            self.assertEqual(argv[1], "search")
+            if next(searches) == "exact":
+                geo._trace.feed(changed("(60,40)-(732,570)", "(72,70)-(712,550)"))
+            return geometry_result(argv)
+
+        obs.command.side_effect = x_command
+        with patch.object(crop.time, "monotonic", side_effect=(0, 1, 6, 7)), \
+                patch.object(crop.time, "sleep"):
+            self.assertEqual(crop.discover(obs, process, geo), "4194305")
+        self.assertEqual([i.args[0][1] for i in obs.command.call_args_list],
+                         ["search", "getwindowgeometry", "search", "search", "windowfocus"])
+
+    def test_trace_change_during_live_read_and_worker_reason_round_trip(self):
+        obs, geo = Mock(), crop.LiveGeometry()
+        process = SimpleNamespace(pid=700)
+        obs.receiver.return_value = process.pid
+        geo._trace.feed(creation(client="(72,70)-(712,549)"))
+        history = crop.RejectedCropHistory()
+
+        def change_trace(argv):
+            geo._trace.feed(changed("(60,40)-(732,570)", "(72,70)-(712,548)"))
+            return geometry_result(argv)
+
+        obs.command.side_effect = change_trace
+        history.observe(obs, process, geo, {4194305}, "crop_geometry_mismatch")
+        self.assertIsNone(history.shape)
+        self.assertEqual(history.unretained, "trace_changed")
+        error = crop.WideStartupError("crop_geometry_mismatch", crop_unretained=history.unretained)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            report = base/"report.json"
+            with patch.object(job, "verify_wine9", return_value=True), report.open("xb") as stream:
+                self.assertEqual(job.diagnose(Mock(side_effect=error), Mock(), obs, base,
+                                              None, base/"game", {}, stream), 2)
+            self.assertEqual(job.published(2, report, hosted.read_report),
+                             ("windowed_large_window_setting_applied",
+                              "exact=0 black=0 stable=0 startup=crop_geometry_mismatch "
+                              "crop_unretained=trace_changed"))
 
     def test_crop_shape_report_rejects_extra_fields_outliers_and_false_positive(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -353,10 +477,19 @@ class WideTests(unittest.TestCase):
                 self.assertIsNone(publish(dict(row, **{k:v})))
 
             before_bound = dict(row, phase="window_setting_applied", exact=0, black=0, stable=False)
-            for reason in crop.STARTUP_REASONS:
+            for reason in crop.STARTUP_REASONS - {"crop_geometry_mismatch"}:
                 self.assertEqual(publish(dict(before_bound, startup=reason)),
                                  ("windowed_large_window_setting_applied",
                                   f"exact=0 black=0 stable=0 startup={reason}"))
+            mismatch = dict(before_bound, startup="crop_geometry_mismatch")
+            self.assertIsNone(publish(mismatch))
+            for reason in crop.CROP_UNRETAINED_REASONS:
+                self.assertEqual(publish(dict(mismatch, crop_unretained=reason)),
+                                 ("windowed_large_window_setting_applied",
+                                  "exact=0 black=0 stable=0 startup=crop_geometry_mismatch "
+                                  f"crop_unretained={reason}"))
+            for unsafe in ("raw log", "owner_unverified\n22", None, []):
+                self.assertIsNone(publish(dict(mismatch, crop_unretained=unsafe)))
             for invalid in (None, {}, "secret", "startup_io\nraw"):
                 self.assertIsNone(publish(dict(before_bound, startup=invalid)))
 
