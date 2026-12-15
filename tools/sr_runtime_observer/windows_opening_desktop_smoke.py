@@ -1,5 +1,6 @@
 """Asset-free live smoke for the real driver's cross-process screen adapter."""
 import ctypes as ct
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -205,6 +206,9 @@ def _smoke_startup_role():
                                   stderr=subprocess.DEVNULL, env=environment) as child:
                 try:
                     deadline, previous = time.monotonic() + 4, None
+                    previous_message = None
+                    fixture_pin = hashlib.sha256("Synthetic fixture only".encode("utf-16-le")).digest()
+                    fixture_fingerprints = {fixture_pin: "legacy_directx_probe_below_7"}
                     while time.monotonic() < deadline and child.poll() is None:
                         current, complete = None, False
                         if expected in ("independent_hidden_game", "native_modal_topology"):
@@ -216,8 +220,16 @@ def _smoke_startup_role():
                                         "hidden", "not_observed", "other")
                                 else:
                                     aux = report.get("foreground_auxiliary", {})
-                                    complete = (aux.get("kind"), aux.get("owner"), aux.get("owner_enabled")) == (
+                                    topology = (aux.get("kind"), aux.get("owner"), aux.get("owner_enabled")) == (
                                         "native_dialog", "vcl_application", "disabled")
+                                    if topology:
+                                        observed = desktop.read_startup_message(child.pid, current, fixture_fingerprints)
+                                        if observed is not None and observed == previous_message:
+                                            wrong = {bytes(32): "legacy_directx_probe_below_7"}
+                                            complete = desktop.read_startup_message(child.pid, current, wrong) is None
+                                        previous_message = observed
+                                    else:
+                                        previous_message = None
                         else:
                             try:
                                 desktop.current(child.pid)
@@ -229,6 +241,8 @@ def _smoke_startup_role():
                             complete = current is not None and current == previous and current.role == expected
                         if complete and child.poll() is None:
                             break
+                        if current is None or current != previous:
+                            previous_message = None
                         previous = current
                         time.sleep(.10)
                     else:
@@ -260,6 +274,8 @@ def main():
         print("WINDOWS_STARTUP_CENSUS_SMOKE=unknown_foreground_hidden_game_verified "
               "scope=synthetic_fixture ORIGINAL_PAIR=NOT_RUN")
         print("WINDOWS_STARTUP_AUXILIARY_SMOKE=native_dialog_owned_by_disabled_application "
+              "scope=synthetic_fixture ORIGINAL_PAIR=NOT_RUN")
+        print("WINDOWS_STARTUP_MESSAGE_SMOKE=synthetic_exact_read_and_mismatch_verified "
               "scope=synthetic_fixture ORIGINAL_PAIR=NOT_RUN")
         reason = "screen_and_input_verified"
     except DiagnosticError as err:

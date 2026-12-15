@@ -645,5 +645,114 @@ class StartupRoleTests(unittest.TestCase):
         self.assertIsNone(a.auxiliary)
 
 
+    def _text_modal(self):
+        self.nodes[51] = (123, 31, "#32770", "visible")
+        self.nodes[61] = (123, 31, "TApplication", "visible")
+        self.nodes[71] = (123, 31, "Static", "visible")
+        self.nodes[72] = (123, 31, "Static", "visible")
+        self.api.EnumWindows = lambda cb, p: all(cb(h, p) for h in (51, 80, 61))
+        self.api.GetWindow = lambda h, flag: 61 if (h, flag) == (51, 4) else None
+        self.api.GetLastActivePopup = lambda h: 51 if h == 61 else h
+        self.api.IsWindowEnabled = lambda h: h != 61
+        self.api.GetAncestor = lambda h, flag: 51 if h in (71, 72) else h
+        self.api.FindWindowExW = lambda h, after, kind, title: {None: 72, 72: 71}.get(after)
+        self.api.GetWindowLongPtrW = lambda h, flag: 0x40000000 | (3 if h == 72 else 0)
+        self.calls = []
+        self.payload = "Internal synthetic modal text"
+        self.io = "complete"
+
+        def request(child, kind, cap, ptr, flags, timeout, result):
+            self.calls.append((child, kind, cap, flags, timeout))
+            if self.io == "timeout":
+                return 0
+            raw = self.payload.encode("utf-16-le")
+            ct.memmove(ptr, raw, len(raw))
+            result._obj.value = (cap-1) if self.io == "partial" else len(raw)//2
+            if self.io == "reparented":
+                self.api.GetAncestor = lambda h, mode: 80 if h in (71, 72) else h
+            return 1
+
+        self.api.SendMessageTimeoutW = request
+        return self.api.owned_startup_census(123)
+
+    def test_bounded_message_reads_one_static_only_and_no_public_text_or_digest(self):
+        import hashlib
+
+        census = self._text_modal()
+        pin = hashlib.sha256(self.payload.encode("utf-16-le")).digest()
+        good = self.api.read_startup_message(123, census, {pin: "legacy_directx_probe_below_7"})
+        self.assertEqual(good.branch, "legacy_directx_probe_below_7")
+        self.assertEqual(self.calls, [(71, 0x000d, mod._DIALOG_UNITS, 0x23, 80)])
+        self.assertNotIn(self.payload, repr(good))
+        self.assertNotIn(pin.hex(), repr(good))
+        self.assertIsNone(self.api.read_startup_message(123, census, {pin: "invalid_role"}))
+        self.assertIsNone(self.api.read_startup_message(123, census, {b"mismatch": good.branch}))
+
+    def test_message_never_uses_unknown_topology_or_ambiguous_static_child(self):
+        census = self._text_modal()
+        pins = {b"x": "directsound_initialization_failed"}
+        self.api.GetWindowLongPtrW = lambda h, idx: 0x40000000  # two visible text children
+        self.assertIsNone(self.api.read_startup_message(123, census, pins))
+        self.assertEqual(self.calls, [])
+        self.api.GetWindowLongPtrW = lambda h, idx: 0x40000000 | (3 if h == 72 else 0)
+        self.api.IsWindowEnabled = lambda h: True
+        self.assertIsNone(self.api.read_startup_message(123, census, pins))
+        self.assertEqual(self.calls, [])
+
+    def test_message_discards_timeout_truncation_and_loss_after_read(self):
+        import hashlib
+
+        pins = {hashlib.sha256("Internal synthetic modal text".encode("utf-16-le")).digest():
+                "windowed_fullscreen_offer"}
+        for io in ("timeout", "partial", "reparented"):
+            with self.subTest(io=io):
+                census = self._text_modal()
+                self.io = io
+                self.assertIsNone(self.api.read_startup_message(123, census, pins))
+                self.assertEqual(len(self.calls), 1)
+
+    def test_tracking_waits_for_corroborated_topology_and_two_same_message_reads(self):
+        census = self._text_modal()
+        clock = _Clock()
+        track = mod._CensusTracking({b"x": "directdraw_initialization_failed"})
+        result = mod._ModalRead("directdraw_initialization_failed", (51, 31, 71))
+        drift = mod._ModalRead("directdraw_initialization_failed", (51, 31, 99))
+        with patch.object(self.api, "owned_startup_census", return_value=census), patch.object(
+                self.api, "read_startup_message", side_effect=[result, drift, result, result]) as read:
+            for count in range(5):
+                track.observe(self.api, 123, lambda: None, clock.now, 0)
+                if count == 0:
+                    read.assert_not_called()
+                elif count < 4:
+                    self.assertNotIn("message_branch", track.report()["foreground_auxiliary"])
+                clock.sleep(.3)
+            self.assertEqual(read.call_count, 4)
+        report = track.report()["foreground_auxiliary"]
+        self.assertEqual(report["message_branch"], result.branch)
+        self.assertEqual(report["message_elapsed_ms"], 1200)
+        self.assertNotIn("71", json.dumps(report))
+        newer = mod._OwnedCensus(census.roots, ("none",))
+        with patch.object(self.api, "owned_startup_census", return_value=newer):
+            track.observe(self.api, 123, lambda: None, clock.now, 0)
+        self.assertNotIn("foreground_auxiliary", track.report())
+
+class MessageFingerprintTests(unittest.TestCase):
+    def test_native_body_windows_are_bounded_and_ambiguous_map_is_rejected(self):
+        import hashlib
+        import windows_original_state as state
+
+        image = bytearray(max(offset+size+1 for _, offset, size in state._DIALOG_BODIES))
+        expected = {}
+        for i, (branch, offset, size) in enumerate(state._DIALOG_BODIES):
+            raw = bytes((97+i,)) * size
+            image[offset:offset+size] = raw
+            expected[hashlib.sha256(raw.decode("ascii").encode("utf-16-le")).digest()] = branch
+        self.assertEqual(state._dialog_fingerprints(bytes(image),
+                         lambda raw: raw.decode("ascii").encode("utf-16-le")), expected)
+        self.assertEqual(state._dialog_fingerprints(bytes(image), lambda _raw: b"A\x00"), {})
+        self.assertEqual(state._dialog_fingerprints(bytes(image), lambda _raw: b"A"), {})
+        self.assertEqual(state._dialog_fingerprints(bytes(image[:-1]), lambda _raw: b"A\x00"), {})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,7 @@ import argparse
 from contextlib import contextmanager
 import ctypes as ct
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ from PIL import Image
 import native_opening_calibration as cal
 from opening_pair import START
 import sr_accept
-from windows_original_state import launch_owned_original, REASONS, StateError
+from windows_original_state import _DIALOG_BRANCHES, _DIALOG_UNITS, launch_owned_original, REASONS, StateError
 
 
 SIZE = cal.SIZE
@@ -26,6 +27,9 @@ VERIFIED_SPLASH_EXTRA_SECONDS = 8
 STARTUP_POLL_SECONDS = .10
 MAX_ENUM_WINDOWS = 256
 MAX_CENSUS_SAMPLES = 32
+MAX_MODAL_READS = 6
+MAX_MODAL_STATICS = 8
+MODAL_READ_TIMEOUT_MS = 80
 MAX_AUXILIARY_OWNERS = 4
 CENSUS_INTERVAL_SECONDS = .25
 SPLASH_SIZE = (320, 240)
@@ -111,11 +115,30 @@ class _OwnedCensus:
         return result
 
 
+@dataclass(frozen=True, repr=False)
+class _ModalRead:
+    branch: str
+    # Never return/log the input text, digest, or runtime HWNDs.
+    identity: tuple
+
+
+def _verified_native_modal(census):
+    aux = None if census is None else census.auxiliary
+    if (aux is not None and census.foreground[0] == "other"
+            and aux.kind == "native_dialog" and aux.owner == aux.root_owner == "vcl_application"
+            and aux.owner_enabled == "disabled"
+            and aux.owner_last_active_popup == "foreground_auxiliary"):
+        return aux
+    return None
+
+
 class _CensusTracking:
-    def __init__(self):
+    def __init__(self, message_fingerprints=None):
         self._previous = self._retained = None
         self._next = 0.0
-        self._attempts = 0
+        self._attempts = self._message_attempts = 0
+        self._message_fingerprints = message_fingerprints
+        self._message_pending = self._message_retained = None
 
     def observe(self, api, pid, require_live, now, began):
         stamp = now() - began
@@ -126,11 +149,35 @@ class _CensusTracking:
         require_live()
         current = api.owned_startup_census(pid)
         require_live()
-        if current is not None and self._previous is not None and current.roots == self._previous.roots:
-            last_ms = min(round((now() - began) * 1000),
-                          (STARTUP_SECONDS + VERIFIED_SPLASH_EXTRA_SECONDS) * 1000)
-            self._retained = current.report(self._previous, last_ms)
+        previous = self._previous
         self._previous = current
+        if current is None or previous is None or current.roots != previous.roots:
+            self._message_pending = self._message_retained = None
+            return
+        last_ms = self._elapsed(now, began)
+        self._retained = current.report(previous, last_ms)
+        aux = _verified_native_modal(current)
+        if aux is None or current.foreground != previous.foreground or aux != previous.auxiliary:
+            self._message_pending = self._message_retained = None
+            return
+        if (self._message_retained is None and self._message_fingerprints
+                and self._message_attempts < MAX_MODAL_READS):
+            self._message_attempts += 1
+            require_live()
+            sample = api.read_startup_message(pid, current, self._message_fingerprints)
+            require_live()
+            if sample is not None and sample == self._message_pending:
+                self._message_retained = (sample.branch, self._elapsed(now, began))
+            self._message_pending = sample
+        if self._message_retained is not None:
+            branch, observed_ms = self._message_retained
+            self._retained["foreground_auxiliary"].update(
+                message_branch=branch, message_elapsed_ms=observed_ms)
+
+    @staticmethod
+    def _elapsed(now, began):
+        return min(round((now() - began) * 1000),
+                   (STARTUP_SECONDS + VERIFIED_SPLASH_EXTRA_SECONDS) * 1000)
 
     def report(self):
         if self._retained is not None:
@@ -370,6 +417,9 @@ class _Desktop:
             ("EnumWindows", _I, self._enum_proc, ct.c_ssize_t),
             ("GetClassNameW", _I, _H, _H, _I),
             ("GetLastActivePopup", _H, _H), ("IsWindowEnabled", _I, _H),
+            ("FindWindowExW", _H, _H, _H, ct.c_wchar_p, ct.c_wchar_p),
+            ("GetWindowLongPtrW", ct.c_ssize_t, _H, _I),
+            ("SendMessageTimeoutW", ct.c_ssize_t, _H, _D, _U, ct.c_ssize_t, _D, _D, _P(_U)),
             ("GetProcessWindowStation", _H), ("GetThreadDesktop", _H, _D),
             ("OpenInputDesktop", _H, _D, _I, _D), ("CloseDesktop", _I, _H),
             ("GetUserObjectInformationW", _I, _H, _I, _H, _D, _P(_D)),
@@ -528,20 +578,26 @@ class _Desktop:
             raise DiagnosticError("receiver_unverified")
         return _Window(hwnd, tid, pid, crop)
 
-    def _startup_class(self, hwnd):
+    def _class_name(self, hwnd):
         name = ct.create_unicode_buffer(96)
         count = self.GetClassNameW(hwnd, name, len(name))
         if not 0 < count < len(name) - 1 or count != len(name.value):
             return None
+        return name.value
+
+    def _startup_class(self, hwnd):
+        name = self._class_name(hwnd)
+        if name is None:
+            return None
         # These exact class strings occur in the pinned executable's distinct
         # GameForm and SplashForm DFM headers. Never accept a dimension alone.
-        if name.value == "TGameForm":
+        if name == "TGameForm":
             return "game"
-        if name.value == "TSplashForm":
+        if name == "TSplashForm":
             return "splash"
-        if name.value == "#32770":
+        if name == "#32770":
             return "native_dialog"
-        if name.value == "TApplication":
+        if name == "TApplication":
             return "vcl_application"
         return "other"
 
@@ -746,6 +802,70 @@ class _Desktop:
                 focus, auxiliary = ("unverified",), None
         return _OwnedCensus(roots, focus, auxiliary)
 
+    def _modal_text_child(self, hwnd, pid, tid):
+        """Locate exactly one visible text (not icon/bitmap/owner-drawn) Static child."""
+        candidates, eligible, after = set(), None, None
+        for _ in range(MAX_MODAL_STATICS + 1):
+            child = self.FindWindowExW(hwnd, after, "Static", None)
+            if not child:
+                return eligible
+            if child in candidates or len(candidates) == MAX_MODAL_STATICS:
+                return None
+            candidates.add(child)
+            after = child
+            owner = _D()
+            if (self.GetWindowThreadProcessId(child, _ref(owner)) != tid or owner.value != pid
+                    or self.GetAncestor(child, 1) != hwnd or self._class_name(child) != "Static"):
+                return None
+            style = self.GetWindowLongPtrW(child, -16)  # GWL_STYLE
+            if not style & 0x40000000:  # WS_CHILD
+                return None
+            # SS_TYPEMASK; SS_LEFT/CENTER/RIGHT, SS_SIMPLE, SS_LEFTNOWORDWRAP.
+            # In particular SS_ICON can make WM_GETTEXT return a handle.
+            if style & 0x1f in (0, 1, 2, 0x0b, 0x0c) and self.IsWindowVisible(child):
+                if eligible is not None:
+                    return None
+                eligible = child
+        return None
+
+    def read_startup_message(self, pid, census, fingerprints):
+        """One timed read-only query to a single revalidated owned text control."""
+        expected = _verified_native_modal(census)
+        if expected is None:
+            return None
+        hwnd = expected.agreement[0]
+        tid = next((thread for handle, thread, _, _ in census.roots if handle == hwnd), None)
+        if tid is None:
+            return None
+
+        def same_modal():
+            try:
+                self._input_desktop(tid)
+                return (self._session(pid) == self._session(os.getpid())
+                        and self._foreground_auxiliary(hwnd, pid, census.roots) == expected)
+            except DiagnosticError:
+                return False
+
+        if not same_modal() or not (child := self._modal_text_child(hwnd, pid, tid)) or not same_modal():
+            return None
+        text, copied = (ct.c_uint16 * _DIALOG_UNITS)(), _U()
+        try:
+            # Exactly WM_GETTEXT. Do not send keyboard, mouse, button or close
+            # messages. BLOCK | ABORTIFHUNG | ERRORONEXIT; never extend timeout.
+            if not self.SendMessageTimeoutW(child, 0x000d, len(text), ct.addressof(text), 0x23,
+                                            MODAL_READ_TIMEOUT_MS, _ref(copied)):
+                return None
+            count = copied.value
+            if not 0 < count < len(text) - 1 or text[count] or 0 in text[:count]:
+                return None
+            if not same_modal() or self._modal_text_child(hwnd, pid, tid) != child or not same_modal():
+                return None
+            # No stripping, text display, lossy conversion, or normalization.
+            branch = fingerprints.get(hashlib.sha256(ct.string_at(text, count*2)).digest())
+            return _ModalRead(branch, (hwnd, tid, child)) if branch in _DIALOG_BRANCHES else None
+        finally:
+            ct.memset(text, 0, _size(text))
+
     def capture(self, rect):
         w, h = SIZE
         screen = self.GetDC(None)
@@ -841,7 +961,8 @@ class _Receiver:
             raise DiagnosticError("start_input_unverified")
 
 
-def _bind_receiver(api, pid, require_live, *, now=time.monotonic, sleep=time.sleep, startup_probe=False):
+def _bind_receiver(api, pid, require_live, *, now=time.monotonic, sleep=time.sleep,
+                   startup_probe=False, message_fingerprints=None):
     began = now()
     deadline = began + STARTUP_SECONDS
     max_polls = round((STARTUP_SECONDS + VERIFIED_SPLASH_EXTRA_SECONDS) / STARTUP_POLL_SECONDS)
@@ -849,7 +970,7 @@ def _bind_receiver(api, pid, require_live, *, now=time.monotonic, sleep=time.sle
     previous_geometry = retained_geometry = None
     previous_startup = retained_startup = None
     startup_ms = None
-    census = _CensusTracking() if startup_probe else None
+    census = _CensusTracking(message_fingerprints) if startup_probe else None
     in_grace = False
     grace_extra_sample = False
     for _ in range(max_polls):
@@ -932,7 +1053,10 @@ def main(argv=None):
             receipt.phase = "desktop_ready"
             with launch_owned_original(args.game_dir, role="original") as original:
                 receipt.phase = "original_launched"
-                receiver = _bind_receiver(desktop, original.pid, original.require_live, startup_probe=True)
+                receiver = _bind_receiver(
+                    desktop, original.pid, original.require_live, startup_probe=True,
+                    message_fingerprints=original.dialog_fingerprints,
+                )
                 _observe(receipt, receiver, original)
     except DiagnosticError as err:
         receipt.reason = err.code

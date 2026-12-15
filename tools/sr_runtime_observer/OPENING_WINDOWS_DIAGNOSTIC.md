@@ -140,6 +140,58 @@ The asset-free canary adds an owned synthetic Win32 message box with a
 disabled application owner. The only action toward that control is
 read-only window topology; the fixture's parent cleans up the child.
 
+## Exact startup message classification
+
+The fifth authored-windowed [original run](https://github.com/SMlc666/urgal/actions/runs/49595159855)
+corroborated an owned native dialog with a disabled VCL application
+owner, with the splash still visible/disabled and the game form
+hidden/enabled. It made zero opening capture attempts and did not identify
+the message body. This diagnostic decides whether the next occurrence matches
+one of the pinned startup branches without returning the body.
+
+The five allowlisted strings are read **inside the approved runner** from the
+same held on-disk executable already checked by the PE/SHA gate. The locations
+are fixed C-string body slices, not a scan:
+
+| Receipt enum | Disk offset, byte length | Native branch |
+| --- | --- | --- |
+| `early_constructor_generic_failure` | `0x17ff6c`, 22 | Six constructor error sites share byte-identical body and caption; their individual causes are not separable by this message. |
+| `legacy_directx_probe_below_7` | `0x1800d7`, 24 | `0x414136` reports the legacy capability helper's result below `0x700`, not a modern Windows version or DirectX install check. |
+| `directsound_initialization_failed` | `0x18016a`, 35 | DirectSound component not initialized, reported from `0x41538d`. |
+| `directdraw_initialization_failed` | `0x180194`, 34 | Display initialization false, reported from `0x4153e5`. |
+| `windowed_fullscreen_offer` | `0x18021b`, 69 | Separate fallback prompt at `0x415d04`; never answer it. |
+
+The reference bytes are converted with native `MultiByteToWideChar(CP_ACP)`
+for the runner's ANSI decoding of the original's MessageBoxA call, then
+hashed as exact little-endian UTF-16 code units. There is no trimming,
+case folding, alternate encoding guess or newline conversion
+(including for the fullscreen offer). Zero, ambiguous conversion or a
+nonmatching control body gives no classification.
+
+Only after two corroborating modal-topology samples confirm the same owned,
+visible native dialog, direct/root `TApplication` owner, disabled owner and
+last-active-popup relationship will this observer try a body read. It
+requires exactly one visible direct child of the predefined text `Static`
+class, on the same game process and thread, and accepts text types only
+(not icon/bitmap/owner-drawn statics). The scan caps at eight Static
+candidates. Reading issues only `WM_GETTEXT` via
+`SendMessageTimeoutW` (80 ms, six attempts at most per startup, 96 UTF-16
+units). Truncated/empty/unmatched replies, timeouts and a changed parent,
+child, process, input desktop or foreground invalidate the body sample.
+The existing wall-clock startup limit is unchanged. Two matching body
+reads with the same private control identity are required to emit
+`foreground_auxiliary.message_branch` and its corroborated
+`message_elapsed_ms`. That timestamp is the read time, not a claim that
+the same body stayed up throughout startup. No raw text, caption, body
+digest, window, input, or image fields are emitted. This test never sends
+an action, changes focus, or dismisses any dialog.
+
+Win32 references: [WM_GETTEXT](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-gettext),
+[SendMessageTimeoutW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendmessagetimeoutw),
+[MultiByteToWideChar](https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-multibytetowidechar).
+The Windows canary tests an exact generated body and a wrong synthetic
+fingerprint against its own synthetic message box, never original content.
+
 The capture is a screen DC's physical `SRCCOPY` into a bounded RGB DIB,
 not an exclusive DirectDraw backbuffer and not an independent compositor
 oracle. Black on native Windows would not by itself prove an engine drawing
