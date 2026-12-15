@@ -10,7 +10,7 @@ import sys
 import tempfile
 import threading
 
-from hosted_opening import MAX_ZIP, ORIGINAL_PE, SourceFailure, pins, unpack_stream
+from hosted_opening import MAX_ZIP, ORIGINAL_PE, ORIGINAL_WINDOW_INI, SourceFailure, pins, unpack_stream
 from opening_evidence import KEY_NAME
 from opening_zip_cache import CACHE_NAME, CIPHERTEXT_OVERHEAD, GPG_TIMEOUT, KEY, MAX_STATUS, matches_pin
 
@@ -144,6 +144,30 @@ def find_gpg():
     return None
 
 
+def configure_profile(game, profile, *, expected=ORIGINAL_WINDOW_INI):
+    if profile == "pristine":
+        return
+    if profile != "authored-windowed":
+        raise CacheRejected("unverified_profile")
+    # The game root is an authenticated, fresh, private extraction. Do not
+    # alter any user install or run OS-wide display configuration.
+    path = game / "SR.ini"
+    with regular_input(path, 4096) as source:
+        raw = source.read(4097)
+    old, new = b"\r\nWindowMode=OFF\r\n", b"\r\nWindowMode=ON\r\n"
+    if (len(raw) > 4096 or hashlib.sha256(raw).hexdigest() != expected
+            or raw.count(old) != 1 or new in raw):
+        raise CacheRejected("unverified_profile")
+    with tempfile.NamedTemporaryFile(dir=game, prefix=".native-profile-", delete=False) as tmp:
+        pending = Path(tmp.name)
+        try:
+            tmp.write(raw.replace(old, new, 1))
+            tmp.close()
+            os.replace(pending, path)
+        finally:
+            pending.unlink(missing_ok=True)
+
+
 def main():
     key = os.environ.pop(KEY_NAME, "")
     if sys.platform != "win32" or len(sys.argv) != 1:
@@ -161,6 +185,13 @@ def main():
                     raise CacheRejected("exe pin")
             print("WINDOWS_ORIGINAL_CACHE=HIT", flush=True)
             del key
+            profile = os.environ.get("WINDOWS_OPENING_PROFILE", "pristine")
+            try:
+                configure_profile(game, profile)
+            except (OSError, CacheRejected):
+                print("WINDOWS_ORIGINAL_PROFILE=REJECTED ORIGINAL_PAIR=NOT_RUN", flush=True)
+                return 2
+            print(f"WINDOWS_ORIGINAL_PROFILE={profile}", flush=True)
             from windows_opening_diagnostic import main as observe
             return observe([str(game)])
     except CacheRejected as exc:

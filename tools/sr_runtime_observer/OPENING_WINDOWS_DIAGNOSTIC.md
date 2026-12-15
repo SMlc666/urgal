@@ -22,9 +22,11 @@ executable and starts only that executable with the fresh game directory as
 its working directory. No PID, HWND, memory offsets, input commands or
 arbitrary executable can be supplied. No device-side application attachment.
 
-- Keep the game's pristine default profile. Do not force focus, alter the
-  display, switch desktops, run a compatibility shim, or shrink/stretch a
-  candidate rectangle. Require two agreeing observations of the foreground
+- The default profile stays pristine. The manual workflow also accepts
+  `authored-windowed`, a separate experiment that changes the single pinned
+  `WindowMode=OFF` field to `ON` in a fresh extracted copy. It never writes
+  the cached archive or adjusts the host display. Do not force focus, switch
+  desktops, run a compatibility shim, or shrink/stretch a candidate rectangle. Require two agreeing observations of the foreground
   root HWND, exact owner and active/focused GUI thread, visible input
   desktop, DPI-correct 640×480 physical client, one containing monitor and
   unobstructed desktop. Reject higher, visible, overlapping windows unless
@@ -49,7 +51,12 @@ arbitrary executable can be supplied. No device-side application attachment.
   the adjacent cohort and cannot be crossed by an onset/recovery count.
 - Report one finite JSON receipt: phase and typed reason, attempts, black,
   healthy, rejected, longest adjacent cohort, and adjacent black-onset or
-  colored-recovery counts. No filenames, handles, positions, frames, hashes,
+  colored-recovery counts. An initial geometry rejection can include a fixed
+  `geometry_stage` and a bounded `client_size: [width, height]` after two
+  agreeing observations of the still-owned foreground root. These describe
+  a rejected candidate, not necessarily the terminal window or the title.
+  Unavailable or out-of-range dimensions are omitted. No filenames,
+  handles, positions, frames, hashes,
   audio or memory fields are emitted. Exit 0 means diagnostic receipt, not
   parity; exit 2 means not observed (the fixed reason explains the gate).
   `ORIGINAL_PAIR=NOT_RUN` remains unconditional.
@@ -58,7 +65,10 @@ The capture is a screen DC's physical `SRCCOPY` into a bounded RGB DIB,
 not an exclusive DirectDraw backbuffer and not an independent compositor
 oracle. Black on native Windows would not by itself prove an engine drawing
 bug. A failed title/geometry gate does not measure first-wait presentation
-at all. Even a healthy-only receipt is finite, not proof of the absence of
+at all. For example, the first pristine Windows run started the pinned
+original after a cross-OS cache hit but stopped at `receiver_geometry_mismatch`
+with no frames or input. That coarse status did not establish a particular
+window size or measure the renderer. Even a healthy-only receipt is finite, not proof of the absence of
 native blackouts. The driver's generated controls test missing/stale/wrong
 state and captures, wrong ownership, slow samples, and single guarded
 input. They do not replace a real runner execution.
