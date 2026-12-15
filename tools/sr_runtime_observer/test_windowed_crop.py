@@ -19,8 +19,9 @@ def row(fn, channel, body, pid="0024"):
     return f"100.001:{pid}:0038:trace:{channel}:{fn} {body}\n".encode()
 
 
-def creation(outer="(60,40)-(732,570)", client="(72,70)-(712,550)", xid="400001"):
-    return row("create_win_data", "x11drv",
+def creation(outer="(60,40)-(732,570)", client="(72,70)-(712,550)", xid="400001",
+             function="X11DRV_create_win_data"):
+    return row(function, "x11drv",
                f"win 00011abc/{xid} window {outer} whole {outer} client {client}")
 
 
@@ -68,6 +69,15 @@ LAYOUT = crop.Layout(0x11abc, OUT, CLI, (0, 0, 0, 0))
 
 
 class WideTests(unittest.TestCase):
+    def test_wine_9_function_tag_is_exact(self):
+        # Wine 9.0 winex11.drv/window.c logs from X11DRV_create_win_data.
+        # The debug formatter prints the function identifier, not an alias.
+        t = crop.GeometryTrace()
+        t.feed(creation(function="create_win_data"))
+        self.assertIsNone(t.summarize(0x400001, ()))
+        t.feed(creation())
+        self.assertEqual(t.summarize(0x400001, ()), LAYOUT)
+
     def test_exact_crop_resists_wrong_pid_duplicate_and_resize_history(self):
         t = crop.GeometryTrace()
         data = creation()
