@@ -80,6 +80,12 @@ func stage_fade_ticks(selector: int) -> int:
 	return stage_transition(selector).ticks
 
 
+func cold_wait_entry_source(alias: String, pc: int, id: int, digest: PackedByteArray) -> bool:
+	# Native 420744 → 43593F → 426770 → 427920 starts this prefix before the Wait departure.
+	return (alias == get_default_entry_scene() and pc == 22 and id == 1
+		and digest.hex_encode() == "ac7b07850037480e80204287116ce5bbb35fd7590479c801149d474ca7f3da09")
+
+
 func cold_wait_entry_calendar(alias: String, entry_pc: int, wait_pc: int, bg: int, selector: int) -> bool:
 	# Fresh A01 presteps from the hidden BG999 calendar to BG2360 while
 	# the supervisor still owns Wait (420989). Do not infer any other Stage path.

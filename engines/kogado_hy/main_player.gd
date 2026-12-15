@@ -36,6 +36,7 @@ var _page_wipe := preload("res://engines/kogado_hy/hy_page_wipe.gd").new()
 var _entry := preload("res://engines/kogado_hy/hy_title_entry.gd").new()
 var _cold_title_entry := false
 var _cold_wait_entry_pc := -1
+var _cold_wait_audio_events: Variant = null
 var _title_return := preload("res://engines/kogado_hy/hy_title_return.gd").new()
 const ManualMes := preload("res://engines/kogado_hy/hy_manual_mes_visibility.gd")
 var _manual_mes := ManualMes.new()
@@ -49,7 +50,7 @@ var app_state: int = AppState.TITLE:
 				_manual_mes.clear()
 				avg_mes_visible = true
 			if app_state == AppState.TITLE_ENTRY:
-				_entry.clear()
+				_entry.cancel(self)
 			elif app_state == AppState.TITLE_RETURN:
 				_title_return.clear()
 			_avg_modal_base = null
@@ -558,10 +559,19 @@ func _activate_scene(script_file: String, recovered_history := PackedStringArray
 	engine.vm.session_history = session_history
 	audio_mgr.play_rain_pair(engine.vm.rain_audio_id) # reset_execution cleared the previous scene
 	_apply_vm_channel_gains()
+	app_state = AppState.AVG
+	_reset_scene_presentation(script_file)
+	_cold_wait_entry_pc = engine.vm.pc if cold_wait else -1
+	_step_vm_until_pause(256)
+	_cold_wait_entry_pc = -1
+	_render_current_state()
+	return true
+
+
+func _reset_scene_presentation(script_file: String) -> void:
 	avg_current_script = script_file
 	_place_tick_fraction = 0.0
 	avg_place_tick = -1
-	app_state = AppState.AVG
 	_manual_mes.clear()
 	avg_mes_visible = true
 	avg_menu_open = false
@@ -577,13 +587,44 @@ func _activate_scene(script_file: String, recovered_history := PackedStringArray
 	_last_committed_stage_state = {"bg_id": -2, "chars": [-1, -1, -1]}
 	surface_renderer.set_window_weather_stage(_last_committed_stage_state)
 	avg_dirty = true
-	# As long as the supervisor prepares later than native, bind the calendar
-	# at the matching first AVG presentation. Do not move the Stage dispatch.
-	_cold_wait_entry_pc = engine.vm.pc if cold_wait else -1
+
+
+func _can_prepare_cold_wait_prefix() -> bool:
+	var vm := engine.vm
+	return (_cold_title_entry and vm != null and config_state.effect_mode == 0
+		and not Input.is_physical_key_pressed(KEY_CTRL) and engine.profile != null
+		and engine.profile.cold_wait_entry_source(vm.current_scene_alias, vm.pc, vm.script_id, vm.authored_image_sha))
+
+
+func _prepare_cold_wait_prefix(script_file: String) -> bool:
+	var vm := engine.vm
+	vm.native_history = PackedStringArray()
+	vm.session_history = PackedStringArray()
+	_apply_vm_channel_gains()
+	_reset_scene_presentation(script_file)
+	_cold_wait_audio_events = []
+	_cold_wait_entry_pc = vm.pc
 	_step_vm_until_pause(256)
 	_cold_wait_entry_pc = -1
-	_render_current_state()
+	var events: Array = _cold_wait_audio_events
+	_cold_wait_audio_events = null
+	if (app_state != AppState.TITLE_ENTRY or engine.vm != vm or vm.pc != 56 or not vm.waiting_stage
+			or events.size() != 1 or events[0][0] != "RAIN_PAIR" or events[0][1] != [vm.rain_audio_id]
+			or vm.rain_audio_id < 0):
+		return false
+	# 427AAE → 436929 → 418B70 runs before arming Wait departure.
+	# The usual mixer path still rejects a missing or malformed pair.
+	audio_mgr.play_rain_pair(vm.rain_audio_id)
 	return true
+
+
+func _promote_prepared_cold_wait_prefix() -> void:
+	_cold_title_entry = false
+	app_state = AppState.AVG
+	# Preserve the #175 physical-Ctrl bypass at the AVG handoff.
+	if Input.is_physical_key_pressed(KEY_CTRL):
+		surface_renderer.reset_calendar()
+	_render_current_state()
 
 
 func _enter_slot_picker(target: AppState, from_state: AppState) -> void:
@@ -1658,6 +1699,9 @@ func _restore_slot_audio() -> void:
 
 
 func _on_vm_audio(cmd: String, args: Array) -> void:
+	if _cold_wait_audio_events != null:
+		_cold_wait_audio_events.append([cmd, args.duplicate()])
+		return
 	if cmd in ["VOICE_PLAY", "SE_ONCE"] and _skip_unprotected(): # 43654C / 43670C
 		return
 	match cmd:
