@@ -87,7 +87,9 @@ class TraceTests(unittest.TestCase):
                 t = trace.Trace()
                 t.feed(blob)
                 t.feed(setup()+GDI(140))
-                self.assertEqual(t.summarize(0x400001, ()), {"status": "trace_incomplete"})
+                expected = {"LINE_LIMIT": "trace_line_limit", "EVENT_LIMIT": "trace_event_limit",
+                            "BIND_LIMIT": "trace_binding_limit", "BYTE_LIMIT": "trace_byte_limit"}
+                self.assertEqual(t.summarize(0x400001, ()), {"status": expected[cap]})
                 self.assertEqual(t.tail, b"")
 
     def test_actual_nonblocking_pipe_and_reader_cleanup(self):

@@ -7,7 +7,7 @@ import time
 
 from wine_present_trace import (
     EVENT_LIMIT, FAMILIES, MAX_BRACKET_MS, MAX_TRANSITION_MS, PRESENT_FAMILIES,
-    SAMPLE_LIMIT, LiveTrace, Sample, valid_span,
+    SAMPLE_LIMIT, TRACE_FAILURES, LiveTrace, Sample, valid_span,
 )
 
 
@@ -16,7 +16,7 @@ PHASES = frozenset({"fixture", "wine9_verified", "receiver_bound", "title_ready"
                     "start_released", "exact_wait", "sampled", "receipt"})
 EMPTY_TRACE = frozenset({"no_samples", "trace_incomplete", "owner_unverified",
                          "cooperative_path_unverified", "clock_unverified",
-                         "events_unobserved", "trace_tail_unobserved"})
+                         "events_unobserved", "trace_tail_unobserved"}) | TRACE_FAILURES
 RENDERERS = frozenset({"gdi_copy_observed", "gl_swap_observed", "mixed_execution",
                        "execution_unobserved"})
 TRANSITIONS = frozenset({"black_onset", "colored_recovery"})
@@ -70,7 +70,7 @@ def burst(cal, sampler, vm, title, checkpoint, *, now=time.monotonic, sleep=time
     return attempts, black, healthy, best
 
 
-def diagnose(owned_role, obs, run, godot, game, common, report):
+def diagnose(owned_role, obs, run, godot, game, common, report, *, core=False):
     import os
     import native_opening_calibration as cal
     from opening_first_route import VirtualOpeningWindow
@@ -83,7 +83,7 @@ def diagnose(owned_role, obs, run, godot, game, common, report):
     try:
         if verify_wine9(common):
             phase = "wine9_verified"
-            live = LiveTrace()
+            live = LiveTrace(core=core)
             with owned_role(obs, run, "present-diagnostic", "original", godot, game,
                             common, virtual=True, present_trace=live) as (process, xid):
                 window = VirtualOpeningWindow(os.environ["DISPLAY"], int(xid), 16, "original", process.pid)
