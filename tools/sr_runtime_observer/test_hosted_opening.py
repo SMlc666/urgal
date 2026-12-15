@@ -333,7 +333,9 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(mapped["first"], "invalid_evidence")
         self.assertEqual(evaluate(2, **mapped), ("NOT_RUN", "invalid_evidence"))
         self.assertEqual(evaluate(1, **mapped), ("NOT_RUN", "unverified"))
-        for code in ("original.not_title", "port.not_title"):
+        for code in ("original.not_title", "port.not_title",
+                     "original.title_readiness_unverified", "original.title_reference_mismatch",
+                     "original.title_seal_not_neutral"):
             self.assertEqual(evaluate(2, status="ENVIRONMENT_BLOCKED", first=code), ("NOT_RUN", code))
             self.assertEqual(evaluate(1, scope=scope, status="OBSERVED_VISUAL_DIFFERENCE", first=code),
                              ("NOT_RUN", "unverified"))

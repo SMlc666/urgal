@@ -180,14 +180,26 @@ class StartRoute(unittest.TestCase):
         self.assertEqual(capture.call_args.kwargs["seal_guard"], virtual.return_value.verify_input_boundary)
         self.assertEqual(capture.call_args.kwargs["title_guard"], virtual.return_value.require_neutral_title)
         self.assertIs(capture.call_args.kwargs["prepare_press"], virtual.return_value.prepare_press)
+        original = dict(paired, SR_OPENING_VIRTUAL_ROOT="200", SR_OPENING_VIRTUAL_PARENT="201")
+        virtual.return_value.prepare_start.side_effect = native.CalibrationError("native_title_unverified")
+        capture.reset_mock()
+        with self.assertRaisesRegex(ValueError, r"^original\.title_readiness_unverified$"):
+            first.capture(self.root, "original", original, **kwargs)
+        capture.assert_not_called()
+        virtual.return_value.prepare_start.side_effect = None
+
         capture.side_effect = ValueError("not_title")
         with patch.object(first, "prepare_port_title"):
-            for role in ("original", "port"):
-                route = dict(paired)
-                if role == "original":
-                    route.update(SR_OPENING_VIRTUAL_ROOT="200", SR_OPENING_VIRTUAL_PARENT="201")
-                with self.subTest(role=role), self.assertRaisesRegex(ValueError, "^" + role + r"\.not_title$"):
+            for role, route, expected in (
+                ("original", original, r"^original\.title_reference_mismatch$"),
+                ("port", paired, r"^port\.not_title$"),
+            ):
+                with self.subTest(role=role), self.assertRaisesRegex(ValueError, expected):
                     first.capture(self.root, role, route, **kwargs)
+        capture.side_effect = ValueError(first.ORIGINAL_TITLE_NEUTRAL)
+        with self.assertRaisesRegex(ValueError, r"^original\.title_seal_not_neutral$"):
+            first.capture(self.root, "original", original, **kwargs)
+        capture.side_effect = ValueError("not_title")
         with self.assertRaisesRegex(ValueError, "^not_title$"):
             first.capture(self.root, "original", env, **kwargs)
 
@@ -254,7 +266,7 @@ class StartRoute(unittest.TestCase):
                     ready.assert_called_once()
                     kwargs = dict(title_guard=window.require_neutral_title, prepare_press=window.prepare_press)
                     if stale:
-                        with self.assertRaisesRegex(ValueError, "^not_title$"):
+                        with self.assertRaisesRegex(ValueError, r"^original\.title_seal_not_neutral$"):
                             pair.capture(window, "original", REFS, target, **kwargs)
                     else:
                         pair.capture(window, "original", REFS, target, **kwargs)

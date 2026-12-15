@@ -20,6 +20,11 @@ from option_pair import ROLES, Window, private, read_image, require
 import wine_virtual_desktop as vd
 
 
+ORIGINAL_TITLE_READINESS = "original.title_readiness_unverified"
+ORIGINAL_TITLE_REFERENCE = "original.title_reference_mismatch"
+ORIGINAL_TITLE_NEUTRAL = "original.title_seal_not_neutral"
+
+
 def private_root(path):
     require(not path.is_symlink(), "linked_private_root")
     root = private(path)
@@ -115,7 +120,7 @@ class VirtualOpeningWindow(OwnedOpeningWindow):
 
     def require_neutral_title(self, image):
         import native_opening_calibration as cal
-        require(cal.sr_accept.classify(image)[0] == "neutral", "not_title")
+        require(cal.sr_accept.classify(image)[0] == "neutral", ORIGINAL_TITLE_NEUTRAL)
 
     def prepare_press(self, stamp):
         import native_opening_calibration as cal
@@ -214,7 +219,7 @@ def capture(root, role, env=os.environ, *, window_factory=OwnedOpeningWindow,
             window.prepare_start()
         except ValueError as exc:
             if str(exc) == "native_title_unverified":
-                raise ValueError("original.not_title") from None
+                raise ValueError(ORIGINAL_TITLE_READINESS) from None
             raise
         seal.update(seal_guard=window.verify_input_boundary,
                     title_guard=window.require_neutral_title)
@@ -234,7 +239,7 @@ def capture(root, role, env=os.environ, *, window_factory=OwnedOpeningWindow,
         capture_fn(window, role, refs, out / role, project=project, **seal)
     except ValueError as exc:
         if virtual_pair == "1" and str(exc) == "not_title":
-            raise ValueError(role + ".not_title") from None
+            raise ValueError(ORIGINAL_TITLE_REFERENCE if role == "original" else "port.not_title") from None
         raise
     return {"status": "RECORDED_PRIVATE_VISUAL", "side": role}
 
@@ -249,7 +254,8 @@ KNOWN = UNOBSERVED | {"rain.static", "wrong_order", "letter.calendar", "same_run
                       "replayed_opening", "wrong_input", "clock_gap", "clock_duration",
                       "linked_capture", "linked_wait_reference", "invalid_wait_atlas",
                       "unbound_wait", "missing_wait_references", "changed_frame",
-                      "not_title", "original.not_title", "port.not_title", "bad_run", "port.unverified_environment", "wrong_focus",
+                      "not_title", "original.not_title", "port.not_title",
+                      ORIGINAL_TITLE_READINESS, ORIGINAL_TITLE_REFERENCE, ORIGINAL_TITLE_NEUTRAL, "bad_run", "port.unverified_environment", "wrong_focus",
                       "wrong_window_owner", "window_moved", "native_title_unverified",
                       "native_start_hover_unverified", "native_calibration_start_hover_unverified",
                       "original.start_hover_unverified", "prepare_press_invalid",
