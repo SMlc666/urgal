@@ -35,6 +35,22 @@ FLIP = lambda t, ver=1: log(t, "ddraw", f"ddraw_surface{ver}_Flip", "iface 1234,
 
 
 class TraceTests(unittest.TestCase):
+    def test_owned_wgl_driver_entry_is_a_request_not_backend_completion(self):
+        t = trace.Trace(armed=False)
+        wgl = lambda tick, body="(0000abcd)", **kw: log(
+            tick, "wgl", "glxdrv_wglSwapBuffers", body, **kw)
+        t.feed(setup() + wgl(105))
+        t.arm()
+        t.feed(wgl(113) + wgl(114, pid="0025") + wgl(115, "(00000000)")
+               + wgl(116, "((nil))") + wgl(117, "(abcd) extra")
+               + log(118, "wgl", "wglSwapBuffers", "(abcd)") + front(140))
+        result = t.summarize(0x400001, (trace.Sample(100, 110, False),
+                                        trace.Sample(120, 122, True)))
+        self.assertIn("+wgl", trace.DEBUG_CORE.split(","))
+        self.assertEqual(result["renderer"], "execution_unobserved")
+        self.assertEqual(result["event_counts"], {"gl_driver_request": 1, "front_write": 1})
+        self.assertEqual(result["black_onset_associations"], {"gl_driver_request": 1})
+
     def test_owned_mixed_split_lines_and_strict_asymmetric_association(self):
         data = setup() + front(100) + FLIP(111) + FLIP(111, 7) + front(112) + clear(115)
         data += clear(116, flags=2) + clear(117, rgb0="1.00000000e+00")

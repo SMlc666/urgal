@@ -8,7 +8,7 @@ import select
 import threading
 
 
-DEBUG_CORE = "-all,+timestamp,+pid,+x11drv,+ddraw,err+winediag"
+DEBUG_CORE = "-all,+timestamp,+pid,+x11drv,+ddraw,+wgl,err+winediag"
 DEBUG = "-all,+timestamp,+pid,+x11drv,+ddraw,+d3d,err+winediag"
 TRACE_FAILURES = frozenset({"trace_boot_byte_limit", "trace_byte_limit", "trace_line_limit", "trace_binding_limit",
                             "trace_event_limit", "trace_pipe_error"})
@@ -36,13 +36,14 @@ BLTFAST = re.compile(rb"iface " + PTR + rb", dst_x [0-9]{1,10}, dst_y [0-9]{1,10
                      PTR + rb", src_rect .{1,64}, flags " + HEX + rb"\.")
 UNLOCK = re.compile(rb"iface " + PTR + rb", data " + PTR + rb"\.")
 RELEASE_DC = re.compile(rb"iface " + PTR + rb", dc " + PTR + rb"\.")
+WGL_DC = re.compile(rb"\(" + HEX + rb"\)")
 GDI_COPY = re.compile(rb"Copying surface " + PTR + rb" to screen\.")
 PRESENT = re.compile(rb"swapchain " + PTR + rb", src_rect .{1,64}, dst_rect .{1,64}, "
                      rb"dst_window_override " + PTR + rb", swap_interval [0-9]{1,3}, flags " + HEX + rb"\.")
 FAMILIES = frozenset({
     "flip", "blt", "fill_request", "bltfast", "unlock", "release_dc",
     "front_write", "front_read", "clear_zero_rgb", "present_queue", "gdi_copy",
-    "gl_swap", "gdi_requested",
+    "gl_swap", "gl_driver_request", "gdi_requested",
 })
 PRESENT_FAMILIES = FAMILIES - {"gdi_requested", "front_read"}
 
@@ -155,6 +156,12 @@ class Trace:
                 event = "release_dc"
             elif func == b"ddraw_surface_update_frontbuffer" and (front := FRONT.fullmatch(body)):
                 event = "front_read" if int(front[1], 16) else "front_write"
+        elif kind == b"trace" and channel == b"wgl":
+            # Driver entry runs before drawable lookup. Do not promote this
+            # request to evidence of a successful swap or the target HWND.
+            if (func == b"glxdrv_wglSwapBuffers" and (dc := WGL_DC.fullmatch(body))
+                    and int(dc[1], 16)):
+                event = "gl_driver_request"
         elif kind == b"trace" and channel == b"d3d":
             if func == b"wined3d_swapchain_present" and PRESENT.fullmatch(body):
                 event = "present_queue"
