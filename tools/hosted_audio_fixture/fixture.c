@@ -7,10 +7,20 @@
 #include <stdlib.h>
 
 int main(void) {
-    enum { rate = 44100, frames = 3 * rate, leading = rate / 2, trailing = rate / 2 };
+    enum {
+        rate = 44100, frames = 9 * rate / 2,
+        pilot_end = 3 * rate / 2, tone_start = 2 * rate, trailing = rate / 2
+    };
     int16_t *pcm = calloc((size_t)frames * 2, sizeof(*pcm));
     if (pcm == NULL) return 2;
-    for (int i = leading; i < frames - trailing; ++i) {
+    /* The recorder can miss the beginning of an idle stream. A distinct,
+       unscored pilot keeps this single stream active before the required
+       quiet lead, 440 Hz test tone, and quiet tail. */
+    for (int i = 0; i < pilot_end; ++i) {
+        int16_t value = (int16_t)(9000 * sin(6.283185307179586 * 880 * i / rate));
+        pcm[2*i] = pcm[2*i+1] = value;
+    }
+    for (int i = tone_start; i < frames - trailing; ++i) {
         int16_t value = (int16_t)(9000 * sin(6.283185307179586 * 440 * i / rate));
         pcm[2*i] = pcm[2*i+1] = value;
     }
@@ -26,7 +36,7 @@ int main(void) {
     int result = 4;
     int prepared = waveOutPrepareHeader(stream, &block, sizeof(block)) == MMSYSERR_NOERROR;
     if (prepared && waveOutWrite(stream, &block, sizeof(block)) == MMSYSERR_NOERROR) {
-        ULONGLONG until = GetTickCount64() + 5000;
+        ULONGLONG until = GetTickCount64() + 7500;
         while (!(block.dwFlags & WHDR_DONE) && GetTickCount64() < until) Sleep(10);
         if (block.dwFlags & WHDR_DONE) result = 0;
     }
