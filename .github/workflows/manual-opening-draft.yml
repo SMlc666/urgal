@@ -13,6 +13,11 @@ on:
         type: boolean
         required: false
         default: false
+      diagnostic_nosync:
+        description: Use NoSync instead of the authored FPS profile (cache-only core present trace)
+        type: boolean
+        required: false
+        default: false
       drive_source:
         description: Choose one approved original-game Drive source
         type: choice
@@ -43,10 +48,11 @@ jobs:
           sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends python3-pil python3-numpy
       - env:
           OPENING_CACHE_ONLY: ${{ inputs.cache_only && '1' || '0' }}
+          OPENING_DIAGNOSTIC_NOSYNC: ${{ inputs.diagnostic_nosync && '1' || '0' }}
         run: |
           bash tools/asset_free_ci_guard.sh
           PYTHONPATH=tools/sr_runtime_observer /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p 'test_*.py'
-          SR_OPENING_CACHE_ONLY="$OPENING_CACHE_ONLY" /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py rehearse
+          SR_OPENING_CACHE_ONLY="$OPENING_CACHE_ONLY" SR_OPENING_DIAGNOSTIC_NOSYNC="$OPENING_DIAGNOSTIC_NOSYNC" /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py rehearse
   real:
     if: github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (inputs.mode == 'real' || inputs.mode == 'real-virtual-desktop' || inputs.mode == 'input-diagnostic' || inputs.mode == 'input-virtual-desktop' || inputs.mode == 'surface-virtual-desktop' || inputs.mode == 'surface-virtual-gdi' || inputs.mode == 'surface-virtual-windowed' || inputs.mode == 'present-trace-virtual' || inputs.mode == 'present-trace-core-virtual' || inputs.mode == 'surface-virtual-windowed-large' || inputs.mode == 'original-diagnostic-matrix')
     environment: first-opening-approved
@@ -114,6 +120,7 @@ jobs:
           SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
           OPENING_MODE: ${{ inputs.mode }}
           SR_OPENING_CACHE_ONLY: ${{ inputs.cache_only && '1' || '0' }}
+          SR_OPENING_DIAGNOSTIC_NOSYNC: ${{ inputs.diagnostic_nosync && '1' || '0' }}
           SR_OPENING_ORIGINAL_CACHE_MODE: ${{ steps.opening_cache_key.outputs.key != '' && (steps.opening_cache_restore.outputs.cache-hit == 'true' && 'restore' || steps.opening_cache_restore.outputs.cache-matched-key == '' && 'populate' || 'disabled') || 'disabled' }}
           SR_OPENING_DRIVE_FILE_ID: ${{ secrets[inputs.drive_source == 'third' && 'SR_OPENING_THIRD_DRIVE_FILE_ID' || (inputs.drive_source == 'alternate' && 'SR_OPENING_ALTERNATE_DRIVE_FILE_ID' || 'SR_OPENING_DRIVE_FILE_ID')] }}
           SR_OPENING_EXPECTED_DRIVE_ID_SHA256: ${{ secrets[inputs.drive_source == 'third' && 'SR_OPENING_THIRD_DRIVE_ID_SHA256' || (inputs.drive_source == 'alternate' && 'SR_OPENING_ALTERNATE_DRIVE_ID_SHA256' || 'SR_OPENING_EXPECTED_DRIVE_ID_SHA256')] }}

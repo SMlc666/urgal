@@ -22,10 +22,10 @@ LOCATOR = "unit-test-locator-never-print"
 MAX = 1024 * 1024
 
 
-def make_zip(path):
+def make_zip(path, ini=b"synthetic config"):
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("fixture/SR.exe", b"synthetic program")
-        archive.writestr("fixture/SR.ini", b"synthetic config")
+        archive.writestr("fixture/SR.ini", ini)
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
@@ -231,7 +231,117 @@ class ZipCacheTests(unittest.TestCase):
                 self.assertEqual((out.strip(), downloaded, runner),
                                  ("ORIGINAL_PAIR=NOT_RUN CURSOR=source_cache_only_invalid", 0, 0))
 
-    def _host(self, mode, state, *, wrong_pin=False, mutate=False, cache_only=None, key=TEST_KEY):
+    @unittest.skipUnless(Path(cache.GPG).is_file(), "GPG integration requires the Linux runner binary")
+    def test_nosync_and_authored_use_one_worker_and_never_change_the_cache(self):
+        authored = b"[SR]\r\nFPSMode=Full\r\nCaption=\x83\x65\r\n[Other]\r\nFull=other\r\n"
+        nosync = authored.replace(b"FPSMode=Full", b"FPSMode=NoSync")
+        self.digest = make_zip(self.zip, authored)
+        archive = self.zip.read_bytes()
+        encrypted = self.seal()
+        ciphertext = encrypted.read_bytes()
+        with patch.object(hosted, "ORIGINAL_WINDOW_INI", hashlib.sha256(authored).hexdigest()), \
+                patch.object(cache.OriginalCache, "seal") as seal, \
+                patch("opening_evidence.publish") as publish:
+            for choice, expected, label in ((None, authored, "authored"), ("0", authored, "authored"),
+                                             ("1", nosync, "nosync")):
+                with self.subTest(choice=choice):
+                    out, fetched, workers = self._host(hosted.CORE_TRACE_MODE, "restore",
+                                                       cache_only="1", nosync=choice, worker_ini=expected)
+                    self.assertEqual((fetched, workers), (0, 1))
+                    self.assertIn(f"OPENING_FPS_PROFILE={label}", out.splitlines())
+                    self.assertEqual(out.splitlines()[-1],
+                                     "ORIGINAL_PAIR=NOT_RUN CURSOR=opening_worker_report_unverified")
+                    self.assertFalse((self.root / "workflow-output").exists())
+                    self.assertEqual(encrypted.read_bytes(), ciphertext)
+                    self.assertEqual(self.zip.read_bytes(), archive)
+            seal.assert_not_called()
+            publish.assert_not_called()
+
+    @unittest.skipUnless(Path(cache.GPG).is_file(), "GPG integration requires the Linux runner binary")
+    def test_nosync_rejects_unverified_restore_or_config_before_worker(self):
+        authored = b"[SR]\r\nFPSMode=Full\r\n"
+        bad_configs = (b"[Other]\r\nFPSMode=Full\r\n",
+                       b"[SR]\r\nFPSMode=Full\r\nFPSMode=NoSync\r\n",
+                       b"[Other]\r\nfpsmode=Full\r\n[SR]\r\nFPSMode=Full\r\n",
+                       b"[SR]\r\nFPSMode= Full\r\n",
+                       b"[SR]\nFPSMode=Full\n",
+                       b"[SR]\r\nFPSMode=Full\r\n[SR]\r\n",
+                       b"[SR]\r\nFPSMode=Full")
+        encrypted = self.root / cache.CACHE_NAME
+        missing, fetched, workers = self._host(hosted.CORE_TRACE_MODE, "restore",
+                                               cache_only="1", nosync="1")
+        self.assertEqual((fetched, workers), (0, 0))
+        self.assertEqual(missing.splitlines()[-1], "ORIGINAL_PAIR=NOT_RUN CURSOR=source_cache_only_unverified")
+        self.assertNotIn("OPENING_FPS_PROFILE=", missing)
+        cases = [(raw, hashlib.sha256(raw).hexdigest()) for raw in bad_configs]
+        for raw, test_digest in cases + [(authored, "4" * 64)]:
+            with self.subTest(raw=raw, test_digest=test_digest):
+                self.digest = make_zip(self.zip, raw)
+                self.seal()
+                ciphertext = encrypted.read_bytes()
+                with patch.object(hosted, "ORIGINAL_WINDOW_INI", test_digest), \
+                        patch.object(cache.OriginalCache, "seal") as seal, \
+                        patch("opening_evidence.publish") as publish:
+                    out, fetched, workers = self._host(hosted.CORE_TRACE_MODE, "restore",
+                                                       cache_only="1", nosync="1")
+                    seal.assert_not_called()
+                    publish.assert_not_called()
+                self.assertEqual((fetched, workers), (0, 0))
+                self.assertEqual(out.splitlines()[-1],
+                                 "ORIGINAL_PAIR=NOT_RUN CURSOR=source_diagnostic_nosync_ini_unverified")
+                self.assertNotIn("OPENING_FPS_PROFILE=", out)
+                self.assertFalse((self.root / "workflow-output").exists())
+                self.assertEqual(encrypted.read_bytes(), ciphertext)
+                encrypted.unlink()
+
+    def test_nosync_option_requires_exact_boolean_core_trace_and_verified_cache_policy(self):
+        for mode, cache_flag, choice in ((hosted.CORE_TRACE_MODE, "0", "1"),
+                                          ("present-trace-virtual", "1", "1"),
+                                          ("surface-virtual-windowed-large", "1", "1"),
+                                          ("original-diagnostic-matrix", "1", "1"),
+                                          ("rehearse", "0", "1"),
+                                          (hosted.CORE_TRACE_MODE, "1", "true"),
+                                          (hosted.CORE_TRACE_MODE, "1", "")):
+            with self.subTest(mode=mode, cache_flag=cache_flag, choice=choice):
+                with patch.object(cache.OriginalCache, "restore") as restore, \
+                        patch.object(cache.OriginalCache, "seal") as seal, \
+                        patch("opening_evidence.publish") as publish:
+                    out, fetched, workers = self._host(mode, "restore",
+                                                       cache_only=cache_flag, nosync=choice)
+                    restore.assert_not_called()
+                    seal.assert_not_called()
+                    publish.assert_not_called()
+                self.assertEqual((out.strip(), fetched, workers),
+                                 ("ORIGINAL_PAIR=NOT_RUN CURSOR=source_diagnostic_nosync_invalid", 0, 0))
+
+    def test_nosync_rejects_bad_config_nodes_without_touching_targets(self):
+        authored = b"[SR]\r\nFPSMode=Full\r\n"
+        other = self.root / "other.ini"
+        other.write_bytes(authored)
+        game = self.root / "game"
+        game.mkdir(mode=0o700)
+        ini = game / "SR.ini"
+        with patch.object(hosted, "ORIGINAL_WINDOW_INI", hashlib.sha256(authored).hexdigest()):
+            for unsafe in (lambda: ini.symlink_to(other), lambda: os.link(other, ini),
+                           lambda: ini.mkdir(mode=0o700), lambda: os.mkfifo(ini, 0o600)):
+                unsafe()
+                with self.assertRaises(hosted.SourceFailure) as failed:
+                    hosted.set_diagnostic_nosync(game)
+                self.assertEqual(failed.exception.stage, hosted.SourceStage.NOSYNC_INI_UNVERIFIED)
+                self.assertEqual(other.read_bytes(), authored)
+                if ini.is_dir():
+                    ini.rmdir()
+                else:
+                    ini.unlink()
+            alias = self.root / "linked-game"
+            alias.symlink_to(game, target_is_directory=True)
+            ini.write_bytes(authored)
+            with self.assertRaises(hosted.SourceFailure):
+                hosted.set_diagnostic_nosync(alias)
+            self.assertEqual(ini.read_bytes(), authored)
+
+    def _host(self, mode, state, *, wrong_pin=False, mutate=False, cache_only=None,
+              key=TEST_KEY, nosync=None, worker_ini=None):
         python = self.root / "urgal-gdown/bin/python"
         python.parent.mkdir(parents=True, exist_ok=True)
         python.touch(mode=0o700)
@@ -241,11 +351,15 @@ class ZipCacheTests(unittest.TestCase):
                cache.MODE_NAME: state}
         if cache_only is not None:
             env[hosted.CACHE_ONLY_NAME] = cache_only
+        if nosync is not None:
+            env[hosted.NOSYNC_NAME] = nosync
+        restricted = {cache.KEY_NAME, cache.MODE_NAME, hosted.CACHE_ONLY_NAME,
+                      hosted.NOSYNC_NAME, "GITHUB_OUTPUT"}
 
         def fetch(file_id, bundle, child_env, interpreter):
             self.assertEqual(file_id, LOCATOR)
             self.assertEqual(interpreter, str(python))
-            self.assertFalse(set(child_env) & {cache.KEY_NAME, cache.MODE_NAME, hosted.CACHE_ONLY_NAME, "GITHUB_OUTPUT"})
+            self.assertFalse(set(child_env) & restricted)
             bundle.write_bytes(self.zip.read_bytes())
 
         matrix_started = 0
@@ -258,7 +372,11 @@ class ZipCacheTests(unittest.TestCase):
         def process(args, *, env, **kwargs):
             run = Path(args[-2])
             self.assertEqual((run / "game/SR.exe").read_bytes(), b"synthetic program")
-            self.assertFalse(set(env) & {cache.KEY_NAME, cache.MODE_NAME, hosted.CACHE_ONLY_NAME, "GITHUB_OUTPUT"})
+            self.assertFalse(set(env) & restricted)
+            if worker_ini is not None:
+                self.assertEqual((run / "game/SR.ini").read_bytes(), worker_ini)
+                self.assertEqual((run / "original_zip_sha256.zip").read_bytes(), self.zip.read_bytes())
+                self.assertFalse((run / "game/.diagnostic-nosync").exists())
             if mutate:
                 (run / "original_zip_sha256.zip").write_bytes(b"PK\x03\x04untrusted")
             return SimpleNamespace(returncode=2)
@@ -303,6 +421,10 @@ class ZipCacheTests(unittest.TestCase):
                       "(native diagnostic only)\n        type: boolean\n        required: false\n"
                       "        default: false", text)
         self.assertIn("SR_OPENING_CACHE_ONLY: ${{ inputs.cache_only && '1' || '0' }}", text)
+        self.assertIn("diagnostic_nosync:\n        description: Use NoSync instead of the authored FPS profile "
+                      "(cache-only core present trace)\n        type: boolean\n        required: false\n"
+                      "        default: false", text)
+        self.assertIn("SR_OPENING_DIAGNOSTIC_NOSYNC: ${{ inputs.diagnostic_nosync && '1' || '0' }}", text)
         self.assertIn('THIRD_LOCATOR_PIN_MISSING ORIGINAL_PAIR=NOT_RUN', text)
         for secret_name in ("SR_OPENING_THIRD_DRIVE_FILE_ID", "SR_OPENING_THIRD_DRIVE_ID_SHA256"):
             self.assertEqual(text.count("inputs.drive_source == 'third' && '" + secret_name + "'"), 2)
