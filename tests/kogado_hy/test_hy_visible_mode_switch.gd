@@ -51,12 +51,12 @@ func _press(code: int) -> void:
 	_key(code, false)
 
 
-func _button(p: Witness, button: int) -> void:
+func _button(p: Witness, button: int, at := Vector2i(-1, -1)) -> void:
 	for down in [true, false]:
 		var e := InputEventMouseButton.new()
 		e.button_index = button
 		e.pressed = down
-		e.position = p.framebuffer.get_global_rect().get_center()
+		e.position = Vector2(at) if at.x >= 0 else p.framebuffer.get_global_rect().get_center()
 		root.push_input(e, true)
 
 
@@ -272,6 +272,73 @@ func _input_continuity(right: bool) -> void:
 	p._process(TICK)
 	_assert(v.pc == (10 if right else 8) and (v.waiting_click if right else v.pause_ticks == 4),
 		"new AVG delivery uses the proper checkpoint after close")
+	p.free()
+
+
+func _mode_menu_rows(to_novel: bool, released: bool, protected: bool, right: bool) -> void:
+	var p := _new_window_player()
+	if p == null:
+		_assert(false, "mode MenuWin fixture attached")
+		return
+	var tag := "mode MenuWin novel=%s released=%s protected=%s right=%s" % [to_novel, released, protected, right]
+	var v := _seed(p, not to_novel, to_novel, true, 3, 100)
+	_set_protected_switch(v, to_novel, protected)
+	for i in range(1, 10):
+		p.surface_renderer._surface_cache["SR/Menu%02d" % i] = UrgalSurface.new(180, 120, Color.WHITE)
+	_press(KEY_ENTER)
+	if released:
+		for i in range(v.MODE_SWITCH_STEPS + 1):
+			p._process(TICK)
+	var phase := v.Pause.MODE_SWITCH_RELEASED if released else v.Pause.MODE_SWITCH
+	var ticks := v.pause_ticks
+	_assert(v.pause_phase == phase and v.pc == 16 and v.dispatch_override == protected, tag + ": authored checkpoint")
+	if right:
+		_button(p, MOUSE_BUTTON_RIGHT)
+	else:
+		_press(KEY_ESCAPE)
+	var menu := p.system_ui_renderer.menu_win
+	_assert(p.avg_menu_open and menu.phase == menu.Phase.OPENING, tag + ": normal modal opener")
+	p._process(TICK)
+	# A second opener while the modal moves is consumed, not reopened and not
+	# forwarded to AVG. Use the other gesture so both genuine routes are tested.
+	if right:
+		_press(KEY_ESCAPE)
+	else:
+		_button(p, MOUSE_BUTTON_RIGHT)
+	_assert(menu.phase == menu.Phase.OPENING and menu.slide_tick == 1
+		and v.pause_phase == phase and v.pause_ticks == ticks, tag + ": moving modal keeps input ownership")
+	Isolation.deliver_menu_phases(p)
+	var expected := PackedStringArray(["title", "exit"] if released else ["skip", "auto", "title", "exit"])
+	_assert(menu.get_focus_ids() == expected, tag + ": exact enabled row set")
+	for row in menu.get_paint_rows():
+		var id: String = row.id
+		var rect: Rect2i = row.rect
+		var enabled := expected.has(id)
+		_assert(row.interactive == enabled and row.frame == (0 if enabled else 4)
+			and (menu.hit_test(rect.get_center()) == id) == enabled,
+			tag + ": matching tag hits and disabled art for " + id)
+		if id == "auto":
+			var mm := InputEventMouseMotion.new()
+			mm.position = Vector2(rect.get_center())
+			root.push_input(mm, true)
+			_assert((menu.hovered_id == "auto") == enabled, tag + ": Window hover follows row eligibility")
+			if released:
+				_button(p, MOUSE_BUTTON_LEFT, rect.get_center())
+				_assert(menu.is_ready() and menu.tree.capture.is_empty() and not p.avg_auto_mode,
+					tag + ": disabled row never captures or activates")
+	if released:
+		if right:
+			_button(p, MOUSE_BUTTON_RIGHT)
+		else:
+			_press(KEY_ESCAPE)
+	else:
+		# A truly enabled row takes the real press/release route, not just hits.
+		_button(p, MOUSE_BUTTON_LEFT, Vector2i(249, 172))
+		_assert(menu.phase == menu.Phase.CLOSING, tag + ": moving state's Auto row accepts click")
+	Isolation.deliver_menu_phases(p)
+	_assert(not p.avg_menu_open and p.avg_auto_mode == not released and v.pc == 16
+		and v.pause_phase == phase and v.pause_ticks == ticks and not v.mode_switch_advance,
+		tag + ": modal close leaves the frozen handoff and never injects a confirm")
 	p.free()
 
 
@@ -514,6 +581,8 @@ func _run() -> void:
 	_input_continuity(true)
 	for to_novel in [false, true]:
 		for protected in [false, true]:
+			for released in [false, true]:
+				_mode_menu_rows(to_novel, released, protected, to_novel != protected)
 			_held_entry_cut(to_novel, protected, true)
 			for mouse in [false, true]:
 				_confirm_during_handoff(to_novel, protected, mouse, false)
