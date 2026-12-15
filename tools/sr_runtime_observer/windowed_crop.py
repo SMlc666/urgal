@@ -24,6 +24,7 @@ RESIZE = re.compile(rb"hwnd " + WINHEX + rb" old win " + BOX + rb" old client " 
                     rb" new win " + BOX + rb" new client " + BOX)
 CHILD = re.compile(WINHEX + rb" xwin " + WINHEX + rb"/" + WINHEX)
 MAX_BINDINGS = 32
+MAX_DIAGNOSTIC_DIMENSION = 2048
 STARTUP_REASONS = frozenset({
     "desktop_config_failed", "process_exited", "visible_candidate_missing",
     "geometry_trace_missing", "geometry_trace_invalid", "crop_geometry_mismatch",
@@ -39,11 +40,13 @@ class Invalid(ValueError):
 class WideStartupError(Invalid):
     """Only fixed, publishable reason codes cross the worker boundary."""
 
-    def __init__(self, reason):
-        if reason not in STARTUP_REASONS:
-            raise ValueError("invalid startup reason")
+    def __init__(self, reason, *, crop_shape=None):
+        if reason not in STARTUP_REASONS or (crop_shape is not None and (
+                reason != "crop_geometry_mismatch" or not valid_crop_shape(crop_shape))):
+            raise ValueError("invalid startup observation")
         super().__init__(reason)
         self.reason = reason
+        self.crop_shape = crop_shape
 
 
 @dataclass(frozen=True)
@@ -116,9 +119,10 @@ class GeometryTrace(Trace):
             matches = [xid for xid, owner in self.owners.items() if owner == (pid, hwnd)]
             if len(matches) != 1:
                 return
-            win, client = (Box(*map(int, m.groups()[i:i+4])) for i in (9, 13))
+            old_win, old_client, win, client = (
+                Box(*map(int, m.groups()[i:i+4])) for i in (1, 5, 9, 13))
             xid = matches[0]
-            self.pending[xid] = (win, client)
+            self.pending[xid] = (old_win, old_client, win, client)
         elif channel == b"x11drv" and function == b"create_client_window" and (m := CHILD.fullmatch(body)):
             hwnd, xid, child = (int(part, 16) for part in m.groups())
             prior = self.layouts.get(xid)
@@ -136,7 +140,7 @@ class GeometryTrace(Trace):
         captured = self.pending.get(xid)
         if captured is None:
             return prior
-        win, client = captured
+        _, _, win, client = captured
         # X11 whole/visible bounds can differ from Win32 window bounds.
         # Only use the latest NCCALCSIZE on the no-inset path; Xlib must
         # confirm exactly these absolute outer bounds at the actual read.
@@ -179,6 +183,112 @@ class LiveGeometry(LiveTrace):
             return tuple(eligible), reason
 
 
+    def unique_crop_mismatch(self, ids):
+        """Private exact trace snapshots for one candidate; never serialized."""
+        with self._lock:
+            trace = self._trace
+            layouts = [(xid, layout) for xid in ids if (layout := trace.summarize(xid, ())) is not None]
+            if len(layouts) != 1:
+                return None
+            xid, active = layouts[0]
+            if check_crop(active.outer, active.client):
+                return None
+            return xid, trace.layouts[xid], trace.pending.get(xid)
+
+
+def _visible_xids(obs, process):
+    result = obs.command(["xdotool", "search", "--onlyvisible", "--pid", str(process.pid)])
+    # xdotool reports no search match as exit 1 with empty stdout/stderr.
+    if result.returncode and (result.returncode != 1 or result.stdout or result.stderr):
+        raise WideStartupError("startup_io")
+    ids = {int(x) for x in result.stdout.split() if re.fullmatch(r"[1-9][0-9]{0,9}", x)}
+    if len(ids) > MAX_BINDINGS:
+        raise WideStartupError("receiver_ambiguous")
+    return ids
+
+
+def _live_outer_size(obs, xid):
+    result = obs.command(["xdotool", "getwindowgeometry", "--shell", str(xid)])
+    if result.returncode or len(result.stdout) > 1024:
+        return None
+    window = re.findall(r"^WINDOW=([1-9][0-9]{0,9})$", result.stdout, re.M)
+    width = re.findall(r"^WIDTH=([1-9][0-9]{0,3})$", result.stdout, re.M)
+    height = re.findall(r"^HEIGHT=([1-9][0-9]{0,3})$", result.stdout, re.M)
+    if window != [str(xid)] or len(width) != 1 or len(height) != 1:
+        return None
+    size = [int(width[0]), int(height[0])]
+    return size if valid_dimensions(size) else None
+
+
+def bounded_shape(outer, client):
+    return {
+        "outer": list(outer.size), "client": list(client.size),
+        "outer_on_desktop": SCREEN.encloses(outer),
+        "client_inside_outer": outer.encloses(client),
+    }
+
+
+def valid_dimensions(v, *, allow_empty=False):
+    return (type(v) is list and len(v) == 2
+            and all(type(n) is int and (0 if allow_empty else 1) <= n <= MAX_DIAGNOSTIC_DIMENSION
+                    for n in v))
+
+
+def valid_crop_shape(shape):
+    if type(shape) is not dict or set(shape) != {"live_outer", "created", "resize_before", "resize_after"}:
+        return False
+    if not valid_dimensions(shape["live_outer"]):
+        return False
+    before, after = shape["resize_before"], shape["resize_after"]
+    if (before is None) != (after is None):
+        return False
+
+    def rectangle_set(item):
+        return (type(item) is dict and set(item) == {
+                    "outer", "client", "outer_on_desktop", "client_inside_outer"}
+                and valid_dimensions(item["outer"], allow_empty=True)
+                and valid_dimensions(item["client"], allow_empty=True)
+                and type(item["outer_on_desktop"]) is bool
+                and type(item["client_inside_outer"]) is bool
+                and (not item["outer_on_desktop"] or all(0 < a <= b for a, b in zip(item["outer"], DISPLAY)))
+                and (not item["client_inside_outer"] or
+                     all(0 < a <= b for a, b in zip(item["client"], item["outer"]))))
+
+    if not rectangle_set(shape["created"]) or (
+            after is not None and not all(rectangle_set(a) for a in (before, after))):
+        return False
+    active = after if after is not None else shape["created"]
+    return not (tuple(active["client"]) == CLIENT and active["outer_on_desktop"]
+                and active["client_inside_outer"])
+
+
+def rejected_crop_shape(obs, process, geometry):
+    """Optionally describe a rejected candidate without ever grabbing or focusing it."""
+    try:
+        ids = _visible_xids(obs, process)
+        evidence = geometry.unique_crop_mismatch(ids)
+        if evidence is None:
+            return None
+        xid, created, resize = evidence
+        if obs.receiver(process, str(xid), require_focus=False) != process.pid:
+            return None
+        live = _live_outer_size(obs, xid)
+        if live is None or _visible_xids(obs, process) != ids:
+            return None
+        if (_live_outer_size(obs, xid) != live
+                or obs.receiver(process, str(xid), require_focus=False) != process.pid
+                or geometry.unique_crop_mismatch(ids) != evidence):
+            return None
+        data = {
+            "live_outer": live, "created": bounded_shape(created.outer, created.client),
+            "resize_before": bounded_shape(*resize[:2]) if resize else None,
+            "resize_after": bounded_shape(*resize[2:]) if resize else None,
+        }
+        return data if valid_crop_shape(data) else None
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return None
+
+
 STARTUP_OBSERVATIONS = ("visible_candidate_missing", "geometry_trace_missing",
                         "geometry_trace_invalid", "crop_geometry_mismatch")
 
@@ -191,13 +301,7 @@ def discover(obs, process, geometry):
         obs.STOP.checkpoint()
         if not obs.leader_running(process):
             raise WideStartupError("process_exited")
-        result = obs.command(["xdotool", "search", "--onlyvisible", "--pid", str(process.pid)])
-        # xdotool reports no search match as exit 1 with empty stdout/stderr.
-        if result.returncode and (result.returncode != 1 or result.stdout or result.stderr):
-            raise WideStartupError("startup_io")
-        ids = {int(x) for x in result.stdout.split() if re.fullmatch(r"[1-9][0-9]{0,9}", x)}
-        if len(ids) > MAX_BINDINGS:
-            raise WideStartupError("receiver_ambiguous")
+        ids = _visible_xids(obs, process)
         eligible, reason = geometry.startup_snapshot(ids)
         furthest = max(furthest, STARTUP_OBSERVATIONS.index(reason))
         if len(eligible) > 1:
@@ -233,7 +337,9 @@ def discover(obs, process, geometry):
     # evidence observed during that launch. The code is not a root-cause claim.
     if not obs.leader_running(process):
         raise WideStartupError("process_exited")
-    raise WideStartupError(STARTUP_OBSERVATIONS[furthest])
+    reason = STARTUP_OBSERVATIONS[furthest]
+    shape = rejected_crop_shape(obs, process, geometry) if reason == "crop_geometry_mismatch" else None
+    raise WideStartupError(reason, crop_shape=shape)
 
 
 def check_crop(outer, client):

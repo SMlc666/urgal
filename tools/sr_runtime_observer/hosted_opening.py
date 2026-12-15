@@ -36,6 +36,8 @@ MAX_ZIP = 4 * 1024**3
 MAX_TOTAL = 8 * 1024**3
 MAX_REFS = 8 * 1024**2
 DOWNLOAD_BUDGET = 360
+MATRIX_MODE = "original-diagnostic-matrix"
+MATRIX_ARM_TIMEOUT = "170s"
 
 
 class FetchExit(IntEnum):
@@ -1045,6 +1047,82 @@ def capture_roles(obs, run, godot, game, common, report, *,
     return role_receipt(report, result, "COMPARE")
 
 
+def matrix_has_no_children():
+    """Accept only kernel ECHILD; an empty nonblocking result can be live."""
+    try:
+        os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def run_original_diagnostic_matrix(parent, archive, digest):
+    """Reuse only the pinned archive, not a mutable extraction or fixture."""
+    # The parent is isolated to this opt-in matrix. Adopt any leaked worker
+    # descendants even if they started a new session. We never signal them here.
+    sys.path.insert(0, str(ROOT/"tools/hosted_synthetic"))
+    from observe import enable_subreaper
+    from hosted_present_trace import published as present_report
+    from hosted_windowed_large import published as wide_report
+
+    arms = (("windowed_large", "SR_OPENING_NATIVE_WINDOWED_LARGE", "1", wide_report),
+            ("present_core", "SR_OPENING_NATIVE_PRESENT_TRACE", "core", present_report))
+    enable_subreaper()
+    continue_arms = matrix_has_no_children()
+    for name, setting, value, publish in arms:
+        if not continue_arms:
+            print(f"OPENING_MATRIX_ARM={name} CURSOR=prior_arm_cleanup_unverified SUMMARY=none",
+                  flush=True)
+            continue
+        # Sequential extraction and cleanup cap peak disk use to one archive,
+        # one game directory and one Wine fixture. unpack revalidates the
+        # pinned SHA on the same open file it extracts, for each arm.
+        with tempfile.TemporaryDirectory(prefix=name + "-", dir=parent) as raw:
+            run = Path(raw)
+            env = dict(env_for(run), **{setting: value})
+            (run/"pair").mkdir(mode=0o700)
+            unpack(archive, run/"game", digest)
+            details = None
+            try:
+                child = subprocess.Popen(
+                    ["/usr/bin/timeout", "--foreground", "--kill-after=35s", MATRIX_ARM_TIMEOUT,
+                     sys.executable, "-B", __file__, "_worker", raw, ""],
+                    cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                # Failed launch: there is no running worker to overlap.
+                stage = "opening_worker_spawn_unavailable"
+            else:
+                # timeout --foreground watches the worker, not the independent
+                # process groups it owns. After any abnormal exit, do not start
+                # another arm without the worker's normal cleanup contract.
+                try:
+                    rc = child.wait()
+                except (OSError, subprocess.SubprocessError):
+                    continue_arms = False
+                    stage = "opening_worker_exception"
+                else:
+                    if rc != 2:
+                        continue_arms = False
+                        stage = "opening_worker_timeout" if rc == 124 else "opening_worker_exit"
+                    elif not matrix_has_no_children():
+                        continue_arms = False
+                        stage = "opening_worker_cleanup_unverified"
+                    else:
+                        stage = "opening_worker_report_unverified"
+                        report = run/"report.json"
+                        # Reject special files even for a normal worker exit.
+                        if not report.is_symlink() and report.is_file():
+                            details = publish(rc, report, read_report)
+        if details is not None:
+            stage, summary = details
+        else:
+            summary = "none"
+        print(f"OPENING_MATRIX_ARM={name} CURSOR={stage} SUMMARY={summary}", flush=True)
+
+
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "_worker":
         return inner(Path(sys.argv[2]), sys.argv[3])
@@ -1062,7 +1140,7 @@ def main():
         if (mode not in ("real", "real-virtual-desktop", "input-diagnostic",
                          "input-virtual-desktop", "surface-virtual-desktop",
                          "surface-virtual-gdi", "surface-virtual-windowed", "present-trace-virtual",
-                         "present-trace-core-virtual", "surface-virtual-windowed-large", "check-source")
+                         "present-trace-core-virtual", "surface-virtual-windowed-large", MATRIX_MODE, "check-source")
                 or not DRIVER.is_file() or not FIXED_PINS.is_file()):
             raise ValueError("not configured")
         expected = pins()
@@ -1078,7 +1156,8 @@ def main():
         trace_modes = {"present-trace-virtual": "full", "present-trace-core-virtual": "core"}
         trace_only = mode in trace_modes
         wide_only = mode == "surface-virtual-windowed-large"
-        native_only = trace_only or wide_only
+        matrix_only = mode == MATRIX_MODE
+        native_only = trace_only or wide_only or matrix_only
         if (diagnostic or virtual or surface_only or native_only) and not calibration:
             raise ValueError("mode requires native calibration")
         cursor = "source_missing"
@@ -1114,6 +1193,14 @@ def main():
         with tempfile.TemporaryDirectory(prefix="urgal-opening-", dir=temp) as d:
             run = Path(d)
             env = env_for(run)
+            if matrix_only:
+                cursor = "source"
+                archive = run/"original_zip_sha256.zip"
+                fetch(a, archive, env, str(python))
+                cursor = "opening"
+                run_original_diagnostic_matrix(run, archive, expected["original_zip_sha256"])
+                print("ORIGINAL_PAIR=NOT_RUN CURSOR=original_diagnostic_matrix")
+                return 2
             if evidence_ready:
                 (run/".seal-enabled").touch(mode=0o600, exist_ok=False)
             if diagnostic:
