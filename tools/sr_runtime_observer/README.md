@@ -260,3 +260,6 @@ matching waits. It does not verify how either client generated that history.
 
 [Outgoing retained rain](OUTGOING_WEATHER_REPLAY.md) is an offline, separately
 admitted #51 bank replay check; the hosted window-only capture cannot run it.
+
+[Cold first-letter endpoints](LETTER_ENDPOINT_REPLAY.md) is an optional report
+for independently verified full light, actual glyph and routed click evidence.
