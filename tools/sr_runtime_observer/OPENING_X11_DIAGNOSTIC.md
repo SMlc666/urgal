@@ -46,3 +46,12 @@ those were fully black, and whether the existing visual pause predicate
 held for at least four same-art observations over at least 500 ms.
 Zero black frames without reaching a stable visible wait do not validate
 the alternative renderer.
+
+After a repro under both Wine renderers, `surface-virtual-windowed` uses
+the same virtual desktop and ordinary renderer, changing only the
+game's own `WindowMode=OFF` to `ON` in the checkout of the pinned original
+archive on the throwaway runner. It checks the exact authored INI digest
+before changing it, keeping all other bytes intact. This is not a
+scoring mode. A geometry, title or native wait failure in this mode is
+inconclusive; do not construe zero black frames as success unless the
+known first wait was reached and the original actually rendered.

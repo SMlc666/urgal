@@ -1,9 +1,11 @@
+import hashlib
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from hosted_opening import published_surface
+from hosted_opening import published_surface, set_diagnostic_windowed
 
 
 class SurfaceReportTests(unittest.TestCase):
@@ -37,3 +39,19 @@ class SurfaceReportTests(unittest.TestCase):
             self.assertEqual(read({"exact_wait": {}, "other": {}}, first="surface_no_black_observed",
                                   frames=0, black=0, stable=False),
                              ("surface_no_black_observed", "none", "exact=0 black=0 stable=0"))
+
+    def test_windowed_control_only_edits_reviewed_windowmode_field(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "SR.ini"
+            raw = b"[SR]\r\nWindowMode=OFF\r\nOther=exact\r\n"
+            path.write_bytes(raw)
+            with self.assertRaises(ValueError):
+                set_diagnostic_windowed(root)
+            self.assertEqual(path.read_bytes(), raw)
+            with patch("hosted_opening.ORIGINAL_WINDOW_INI", hashlib.sha256(raw).hexdigest()):
+                set_diagnostic_windowed(root)
+                self.assertEqual(path.read_bytes(), raw.replace(b"OFF", b"ON"))
+                with self.assertRaises(ValueError):
+                    set_diagnostic_windowed(root)
+            self.assertEqual(list(root.iterdir()), [path])

@@ -27,6 +27,7 @@ REFS = {"title.png", "pause.png", "wait.png", "wait_atlas.png"}
 # This exact, already pinned release has one additional outer directory.
 # Do not infer allowed depth from a newly supplied pin or reference archive.
 TWO_WRAPPER_ORIGINAL_SHA256 = "ce1b10491809e2fcf4a27e8cbaf798e0427d3c8344b6e9caf78ff8eceb496dc6"
+ORIGINAL_WINDOW_INI = "2b982adc2d84f9a14a2632b4a68e81390a13e3268983dad0ad973d513e923a6d"
 ORIGINAL_PE = "2acc9a82f7b766919f6416f69665be12a43723286696c76fc9cb13be8b64337f"
 EXPECTED_CHECKPOINTS = ["title", "loading", "rain", "letter", "visible_first_pause"]
 REPORT_MAX = 4096
@@ -542,6 +543,28 @@ def check_game(game):
             raise ValueError("original executable")
 
 
+def set_diagnostic_windowed(game):
+    """Change one reviewed byte field in the throwaway original fixture only."""
+    path = game / "SR.ini"
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 4096:
+            raise ValueError("unverified diagnostic settings")
+        raw = source.read(4097)
+    old, new = b"\r\nWindowMode=OFF\r\n", b"\r\nWindowMode=ON\r\n"
+    if hashlib.sha256(raw).hexdigest() != ORIGINAL_WINDOW_INI or raw.count(old) != 1:
+        raise ValueError("unverified diagnostic settings")
+    with tempfile.NamedTemporaryFile(dir=game, prefix=".diagnostic-", delete=False) as stage:
+        tmp = Path(stage.name)
+        try:
+            stage.write(raw.replace(old, new, 1))
+            stage.flush()
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
 def restore_game(run, game, digest):
     # Re-extract from the same approved pinned ZIP after the preceding owned
     # role exits. Do not trust the prior instance's writable game directory.
@@ -560,11 +583,12 @@ def inner(run, godot):
     common.update(LC_ALL="ja_JP.UTF-8", SR_PRIVATE_PAIR_ROOT=str(pair), SR_PRIVATE_OPENING_APPROVED="1")
     diagnostic = os.environ.get("SR_OPENING_NATIVE_INPUT_DIAGNOSTIC")
     surface_mode = os.environ.get("SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC")
-    if surface_mode in ("virtual", "virtual-gdi"):
+    if surface_mode in ("virtual", "virtual-gdi", "virtual-windowed"):
         check_game(game)
         with (run/"report.json").open("xb") as report:
             return diagnose_surface(obs, run, godot, game, common, report,
-                                    gdi=surface_mode == "virtual-gdi")
+                                    gdi=surface_mode == "virtual-gdi",
+                                    windowed=surface_mode == "virtual-windowed")
     if diagnostic in ("1", "virtual"):
         check_game(game)
         with (run/"report.json").open("xb") as report:
@@ -717,7 +741,7 @@ def diagnose_input(obs, run, godot, game, common, report, *, virtual=False):
     return 2
 
 
-def diagnose_surface(obs, run, godot, game, common, report, *, gdi=False):
+def diagnose_surface(obs, run, godot, game, common, report, *, gdi=False, windowed=False):
     """Separate original-only run; video verdicts and capture are never called."""
     import native_opening_calibration as cal
     from opening_first_route import VirtualOpeningWindow
@@ -736,6 +760,10 @@ def diagnose_surface(obs, run, godot, game, common, report, *, gdi=False):
     if gdi:
         common = dict(common, WINE_D3D_CONFIG="renderer=gdi")
     try:
+        if windowed:
+            if gdi:
+                raise ValueError("confounded surface diagnostic")
+            set_diagnostic_windowed(game)
         with owned_role(obs, run, "input-diagnostic", "original", godot, game,
                         common, virtual=True) as (process, xid):
             window = VirtualOpeningWindow(os.environ["DISPLAY"], int(xid), 16,
@@ -992,7 +1020,7 @@ def main():
             return 0
         if (mode not in ("real", "real-virtual-desktop", "input-diagnostic",
                          "input-virtual-desktop", "surface-virtual-desktop",
-                         "surface-virtual-gdi", "check-source")
+                         "surface-virtual-gdi", "surface-virtual-windowed", "check-source")
                 or not DRIVER.is_file() or not FIXED_PINS.is_file()):
             raise ValueError("not configured")
         expected = pins()
@@ -1002,7 +1030,9 @@ def main():
         calibration = expected.get("reference_mode") == "native-calibration"
         diagnostic = mode in ("input-diagnostic", "input-virtual-desktop")
         virtual = mode == "real-virtual-desktop"
-        surface_only = mode in ("surface-virtual-desktop", "surface-virtual-gdi")
+        surface_modes = {"surface-virtual-desktop": "virtual", "surface-virtual-gdi": "virtual-gdi",
+                         "surface-virtual-windowed": "virtual-windowed"}
+        surface_only = mode in surface_modes
         if (diagnostic or virtual or surface_only) and not calibration:
             raise ValueError("mode requires native calibration")
         cursor = "source_missing"
@@ -1045,8 +1075,7 @@ def main():
             if virtual:
                 env["SR_OPENING_REAL_VIRTUAL"] = "1"
             if surface_only:
-                env["SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC"] = (
-                    "virtual-gdi" if mode == "surface-virtual-gdi" else "virtual")
+                env["SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC"] = surface_modes[mode]
             cursor = "source"
             bundles = [(a, "original_zip_sha256", run/"game")]
             (run/"pair").mkdir(mode=0o700)
