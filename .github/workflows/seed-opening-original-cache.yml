@@ -1,0 +1,63 @@
+name: Seed encrypted opening ZIP cache (one-time)
+on:
+  workflow_dispatch:
+    inputs:
+      part_1_sha256:
+        description: Exact SHA-256 of original-seed.gpg.part-01
+        required: true
+        type: string
+      part_2_sha256:
+        description: Exact SHA-256 of original-seed.gpg.part-02
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: approved-first-opening
+  cancel-in-progress: false
+jobs:
+  import:
+    if: github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    environment: first-opening-approved
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Select the pinned original cache key
+        id: key
+        env:
+          SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
+          SR_SEED_PART_1_SHA256: ${{ inputs.part_1_sha256 }}
+          SR_SEED_PART_2_SHA256: ${{ inputs.part_2_sha256 }}
+        run: |
+          set +x
+          /usr/bin/python3 -B tools/sr_runtime_observer/opening_cache_seed.py select
+      - name: Look for the exact encrypted opening ZIP
+        id: restore
+        if: steps.key.outputs.key != ''
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: 2
+        with:
+          path: ${{ runner.temp }}/opening-original.zip.gpg
+          key: ${{ steps.key.outputs.key }}
+      - name: Verify the existing cache or authenticate the fixed seed
+        id: seed
+        env:
+          SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
+          SR_SEED_PART_1_SHA256: ${{ inputs.part_1_sha256 }}
+          SR_SEED_PART_2_SHA256: ${{ inputs.part_2_sha256 }}
+          SR_SEED_CACHE_STATE: ${{ steps.key.outputs.key != '' && (steps.restore.outputs.cache-hit == 'true' && steps.restore.outputs.cache-matched-key == steps.key.outputs.key && 'hit' || steps.restore.outcome == 'success' && steps.restore.outputs.cache-hit != 'true' && steps.restore.outputs.cache-matched-key == '' && 'miss' || 'blocked') || 'blocked' }}
+        run: |
+          set +x
+          umask 077
+          /usr/bin/timeout --foreground --kill-after=10s 900s /usr/bin/python3 -B tools/sr_runtime_observer/opening_cache_seed.py import
+      - name: Save the verified encrypted original ZIP
+        if: ${{ success() && !cancelled() && steps.seed.outputs.cache_sealed == 'true' && steps.key.outputs.key != '' && steps.restore.outputs.cache-hit != 'true' && steps.restore.outputs.cache-matched-key == '' }}
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/opening-original.zip.gpg
+          key: ${{ steps.key.outputs.key }}
