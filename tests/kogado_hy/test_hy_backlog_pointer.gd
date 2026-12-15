@@ -2,6 +2,8 @@ extends SceneTree
 
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 const Points := preload("res://tests/kogado_hy/form_points.gd")
+const A01_DRIVER_STEP := 1.0 / 30.0
+const A01_STAGE_DELIVERY_LIMIT := 128
 var failures := 0
 
 
@@ -108,6 +110,8 @@ func _case(game: String) -> void:
 	_button(p, down, false)
 	_check(p.backlog_scroll == 0 and ui.tree.rect("BacklogPos").position.y == origin.y,
 		"history shorter than a page leaves the thumb at the top")
+	if game.is_empty():
+		_stage_delivery_refusal(p, vm)
 	p.free()
 
 
@@ -212,18 +216,81 @@ func _shortcuts(p: KogadoHyMainPlayer, vm: SR01ScriptVM) -> void:
 	p.avg_skip_mode = false
 
 
-func _advance_first_script(p: KogadoHyMainPlayer) -> void:
-	var remaining := 30000
-	while remaining > 0 and p.avg_current_script == "scr0001":
-		if p.engine.vm.waiting_stage:
-			p._process(p.avg_transition_duration)
-			if p.avg_current_script != "scr0001":
-				return
-		var steps := p.engine.vm.run_steps(remaining, true)
-		if steps == 0 or not p.engine.vm.waiting_stage:
-			return
-		remaining -= steps
+func _stage_delivery_refusal(p: KogadoHyMainPlayer, vm: SR01ScriptVM) -> void:
+	# A real Window Esc routes all three deliveries to the modal, not the
+	# suspended stage. This asset-free witness must refuse after the budget.
+	p.close_system_screen()
+	vm.pc = 56
+	vm.waiting_stage = true
+	_key(KEY_ESCAPE)
+	_check(p.avg_menu_open and not _deliver_stage_release(p, 3) and vm.waiting_stage
+		and vm.pc == 56 and p.system_ui_renderer.menu_win.slide_tick == 3,
+		"bounded stage driver refuses while MenuWin owns every delivery")
 
+
+func _stage_release_pending(p: KogadoHyMainPlayer) -> bool:
+	var vm := p.engine.vm
+	return vm != null and (vm.waiting_stage or vm.pause_phase == SR01ScriptVM.Pause.RELEASED)
+
+
+func _deliver_stage_release(p: KogadoHyMainPlayer, max_deliveries := A01_STAGE_DELIVERY_LIMIT) -> bool:
+	# Keep terminal paint, releasing the wait, and the following runtime
+	# dispatch in ordinary player updates. Analysis mode must not bypass them.
+	for _delivery in range(max_deliveries):
+		if not _stage_release_pending(p):
+			return true
+		if p.app_state != p.AppState.AVG or p.avg_current_script != "scr0001":
+			return false
+		p._process(A01_DRIVER_STEP)
+	return not _stage_release_pending(p)
+
+
+func _first_stage_boundaries(p: KogadoHyMainPlayer) -> bool:
+	var vm := p.engine.vm
+	if vm == null or vm.script_id != 1 or vm.pc != 56 or not vm.waiting_stage \
+			or not p.surface_renderer.is_transition_active():
+		return false
+	# Reproduce the old helper's single terminal delivery. The strict VM
+	# runner must remain blocked; the movie cannot yet have been reached.
+	p._process(p.avg_transition_duration)
+	if vm.pc != 56 or not vm.waiting_stage or p.surface_renderer.is_transition_active() \
+			or vm.waiting_media != SR01ScriptVM.Media.NONE or vm.run_steps(1, false, false, true) != 0:
+		return false
+	p._process(0.0)
+	if vm.pc != 56 or not vm.waiting_stage:
+		return false
+	# A deliberately insufficient budget reports that the handoff remains
+	# incomplete: one positive update releases the wait, but cannot dispatch.
+	if _deliver_stage_release(p, 1) or vm.pc != 56 or vm.waiting_stage \
+			or vm.pause_phase != SR01ScriptVM.Pause.RELEASED or vm.wait_timer_ms != 0:
+		return false
+	p._process(0.0)
+	if vm.pc != 56 or vm.pause_phase != SR01ScriptVM.Pause.RELEASED:
+		return false
+	return _deliver_stage_release(p, 1) and p.engine.vm == vm and vm.pc == 64 \
+		and vm.pause_phase == SR01ScriptVM.Pause.TIMER and vm.wait_timer_ms == 5000
+
+
+func _advance_first_script(p: KogadoHyMainPlayer, until_movie: bool) -> bool:
+	# Analysis still sweeps the dialogue/map branches, but only after
+	# hosted presentation boundaries have actually released.
+	var remaining := 30000
+	for _segment in range(256):
+		if p.avg_current_script != "scr0001":
+			return not until_movie and p.avg_current_script == "scr0002"
+		if p.app_state == p.AppState.OPENING:
+			return until_movie and p.engine.vm.pc == 2472 and p.engine.vm.waiting_media == SR01ScriptVM.Media.OPENING
+		if remaining <= 0 or p.app_state != p.AppState.AVG or p.engine.vm == null:
+			return false
+		if _stage_release_pending(p):
+			if not _deliver_stage_release(p):
+				return false
+			continue
+		var steps := p.engine.vm.run_steps(remaining, true)
+		if steps == 0:
+			return false
+		remaining -= steps
+	return false
 
 # Private Script.pak; fast-forward only the first script. 0x30 must synchronously
 # install the next one via the production signal, not a test-side scene change.
@@ -236,12 +303,22 @@ func _live_scene_change(game: String) -> void:
 	var observed := PackedStringArray()
 	p.engine.vm.dialogue_emitted.connect(func(sp: String, txt: String):
 		observed.append(("" if sp.is_empty() else "【%s】" % sp) + txt.replace("\n", " ")))
-	_advance_first_script(p)
+	if not _first_stage_boundaries(p):
+		_check(false, "a01 first stage keeps terminal, release and next dispatcher boundaries separate")
+		p.free()
+		return
+	if not _advance_first_script(p, true):
+		_check(false, "bounded a01 stage deliveries reach the hosted opening")
+		p.free()
+		return
 	if not Isolation.skip_a01_movie(p):
 		_check(false, "a01 movie blocks until a single click resumes the hosted VM")
 		p.free()
 		return
-	_advance_first_script(p)
+	if not _advance_first_script(p, false):
+		_check(false, "bounded a01 stage deliveries reach the authored scene jump")
+		p.free()
+		return
 	_check(p.avg_current_script == "scr0002" and observed.size() == 227 and p.engine.vm.dialogue_log.is_empty(),
 		"a01 authored jump ends at the start of scr0002")
 	_check(p._backlog_count() == observed.size() and p.engine.vm.session_history == observed,
