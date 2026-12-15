@@ -23,6 +23,7 @@ import wine_virtual_desktop as vd
 ORIGINAL_TITLE_READINESS = "original.title_readiness_unverified"
 ORIGINAL_TITLE_REFERENCE = "original.title_reference_mismatch"
 ORIGINAL_TITLE_NEUTRAL = "original.title_seal_not_neutral"
+ORIGINAL_TITLE_EXACT_REF = "original.title_exact_neutral_reference_mismatch"
 
 
 def private_root(path):
@@ -115,12 +116,45 @@ class VirtualOpeningWindow(OwnedOpeningWindow):
     def prepare_start(self):
         import native_opening_calibration as cal
         self.command("mousemove", "639", "479")
-        cal.observe_title(self, lambda: None)
+        self._title_deadline = time.monotonic() + cal.TITLE_READY_SECONDS
+        cal.observe_title(self, lambda: None, deadline=self._title_deadline)
         self._prepared = True
 
     def require_neutral_title(self, image):
         import native_opening_calibration as cal
         require(cal.sr_accept.classify(image)[0] == "neutral", ORIGINAL_TITLE_NEUTRAL)
+
+    def acquire_fresh_title(self, read, check_reference, *, now=time.monotonic, sleep=time.sleep):
+        require(self._prepared, vd.NO_CHILD)
+        # Keep the one fresh attempt even if readiness consumed the budget.
+        # Only additional observations are bounded by the original deadline.
+        first, saw_exact_mismatch = True, False
+        while first or now() < self._title_deadline:
+            first = False
+            image, ns = read()
+            reference_error = None
+            try:
+                check_reference(image)
+            except ValueError as err:
+                if str(err) != "not_title":
+                    raise
+                reference_error = str(err)
+            try:
+                self.require_neutral_title(image)
+            except ValueError as err:
+                if str(err) != ORIGINAL_TITLE_NEUTRAL:
+                    raise
+                last = reference_error or ORIGINAL_TITLE_NEUTRAL
+            else:
+                if reference_error is None:
+                    return image, ns
+                saw_exact_mismatch = True
+                last = reference_error
+            remaining = self._title_deadline - now()
+            if remaining <= 0:
+                break
+            sleep(min(.10, remaining))
+        raise ValueError(ORIGINAL_TITLE_EXACT_REF if saw_exact_mismatch else last)
 
     def prepare_press(self, stamp):
         import native_opening_calibration as cal
@@ -222,7 +256,8 @@ def capture(root, role, env=os.environ, *, window_factory=OwnedOpeningWindow,
                 raise ValueError(ORIGINAL_TITLE_READINESS) from None
             raise
         seal.update(seal_guard=window.verify_input_boundary,
-                    title_guard=window.require_neutral_title)
+                    title_guard=window.require_neutral_title,
+                    acquire_title=window.acquire_fresh_title)
     else:
         require(not any(value is not None for value in binding), vd.NO_CHILD)
         factory = paired_port_factory if virtual_pair == "1" else window_factory
@@ -255,7 +290,8 @@ KNOWN = UNOBSERVED | {"rain.static", "wrong_order", "letter.calendar", "same_run
                       "linked_capture", "linked_wait_reference", "invalid_wait_atlas",
                       "unbound_wait", "missing_wait_references", "changed_frame",
                       "not_title", "original.not_title", "port.not_title",
-                      ORIGINAL_TITLE_READINESS, ORIGINAL_TITLE_REFERENCE, ORIGINAL_TITLE_NEUTRAL, "bad_run", "port.unverified_environment", "wrong_focus",
+                      ORIGINAL_TITLE_READINESS, ORIGINAL_TITLE_REFERENCE, ORIGINAL_TITLE_NEUTRAL,
+                      ORIGINAL_TITLE_EXACT_REF, "bad_run", "port.unverified_environment", "wrong_focus",
                       "wrong_window_owner", "window_moved", "native_title_unverified",
                       "native_start_hover_unverified", "native_calibration_start_hover_unverified",
                       "original.start_hover_unverified", "prepare_press_invalid",

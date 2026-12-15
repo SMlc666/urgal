@@ -437,10 +437,14 @@ def observe_pause(window, title, vm_wait, checkpoint, *,
     raise CalibrationError(UNSTABLE_PAUSE[interruption])
 
 
-def observe_title(window, checkpoint, *, now=time.monotonic, sleep=time.sleep):
+TITLE_READY_SECONDS = 8
+
+
+def observe_title(window, checkpoint, *, now=time.monotonic, sleep=time.sleep, deadline=None):
     # A newly visible owned window may still be painting its startup frames.
     # A reference requires consecutive matches to the existing strict witness.
-    deadline = now() + 8
+    if deadline is None:
+        deadline = now() + TITLE_READY_SECONDS
     consecutive = 0
     while now() < deadline:
         checkpoint()

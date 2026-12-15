@@ -57,15 +57,21 @@ button-down on the private display even after focus loss; a failed following
 guard aborts before accepting a frame. The original capture's mapped executable
 is checked against the pinned PE. The diagnostic Wine trace is not enabled.
 
-Both sides wait for neutral title readiness outside recording. The capture
-then independently hashes and checks its fresh neutral frame before moving
-onto Start. The original also requires exact native neutral art on that
+Both sides wait for neutral title readiness outside recording. On the
+independent original, a rejected fresh observation can be sampled again
+only within the same eight-second readiness deadline. The accepted fresh
+frame must pass the calibrated grid and the strict neutral witness together;
+only that frame is hashed into the manifest and used as the measurement
+clock origin. The capture proceeds onto Start only after these checks. The original also requires exact native neutral art on that
 frame and exact Start hover art before pressing. Bounded readiness/check
 failures on the independently launched original report the failed gate:
 `original.title_readiness_unverified` (two consecutive neutral frames not
 observed), `original.title_reference_mismatch` (fresh frame fails the
 calibrated art-grid check), or `original.title_seal_not_neutral` (fresh
-frame fails the strict native neutral witness). The port still reports
+frame fails the strict native neutral witness). A fresh frame matching the
+strict native neutral witness but failing the calibrated grid reports
+`original.title_exact_neutral_reference_mismatch` and still cannot be used.
+The port still reports
 `port.not_title`. These are fixed failure labels, not visual differences or
 proof of what the original rendered. Native calibration and measured
 original hover failures remain separate; neither sends a button event
