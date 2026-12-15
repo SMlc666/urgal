@@ -161,7 +161,7 @@ func _modal_frames(game: String) -> void:
 	_check(updates[0] == 13 and p.system_ui_renderer.menu_win.is_ready(), "each menu slide step submits only once")
 	_check(image.get_pixel(8, 8) == before, "menu preserves uncovered upper corner")
 	root.push_input(key, true)
-	p._process(0.5)
+	Isolation.deliver_menu_phases(p)
 	_check(not p.avg_menu_open and p.framebuffer.surface.image.get_pixel(8, 8) == before, "closing restores undimmed stage")
 	updates[0] = 0
 	p.open_backlog()
@@ -178,9 +178,9 @@ func _modal_frames(game: String) -> void:
 	probe.composites = 0
 	root.push_input(key, true)
 	_check(probe.composites == 1 and image.get_pixel(8, 8) == before, "dirty Esc rebuilds the backdrop")
-	p._process(0.5)
+	Isolation.deliver_menu_phases(p)
 	root.push_input(key, true)
-	p._process(0.5)
+	Isolation.deliver_menu_phases(p)
 	# Conversely, changed VM state must invalidate an otherwise clean frame.
 	vm.active_bg = -2
 	root.push_input(key, true)
@@ -205,11 +205,11 @@ func _paused_transition() -> void:
 	var snapshot := p.framebuffer.surface.image.get_region(edge).get_data()
 	_check(p.surface_renderer.is_transition_active() and p.engine.vm.wait_timer_ms == 2900, "mid-transition timer")
 	p.handle_logical_click(Vector2i(320, 240), MOUSE_BUTTON_RIGHT)
-	p._process(0.5)
+	Isolation.deliver_menu_phases(p)
 	_check(p.avg_menu_open and p.engine.vm.wait_timer_ms == 2900 and is_equal_approx(p.avg_transition_elapsed, 0.1)
 		and p.framebuffer.surface.image.get_region(edge).get_data() == snapshot, "menu pauses timer and transition in place")
 	p.handle_logical_click(Vector2i(320, 240), MOUSE_BUTTON_RIGHT)
-	p._process(0.5)
+	Isolation.deliver_menu_phases(p)
 	p._process(0.1)
 	_check(not p.avg_menu_open and p.engine.vm.wait_timer_ms == 2800 and p.framebuffer.surface.image.get_region(edge).get_data() != snapshot,
 		"transition and timer resume after closing")

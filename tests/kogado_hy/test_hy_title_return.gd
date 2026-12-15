@@ -129,7 +129,7 @@ func _avg(p: KogadoHyMainPlayer) -> Image:
 	p.app_state = p.AppState.AVG
 	p._render_current_state()
 	_button(Vector2(5, 5), true, MOUSE_BUTTON_RIGHT)
-	p._process(13.0 / 30.0)
+	Isolation.deliver_menu_phases(p)
 	var save := Vector2.ZERO
 	var leave := Vector2.ZERO
 	for row in p.system_ui_renderer.menu_win.get_paint_rows():
@@ -140,15 +140,15 @@ func _avg(p: KogadoHyMainPlayer) -> Image:
 	_button(save, false)
 	_expect(p.system_ui_renderer.menu_win.is_ready(), "disabled Save cannot commit from a stage wait")
 	_key(KEY_ESCAPE)
-	p._process(13.0 / 30.0)
+	Isolation.deliver_menu_phases(p)
 	_expect(not p.avg_menu_open and p.app_state == p.AppState.AVG, "cancel closes MenuWin without a supervisor return")
 	_button(Vector2(5, 5), true, MOUSE_BUTTON_RIGHT)
-	p._process(13.0 / 30.0)
+	Isolation.deliver_menu_phases(p)
 	_button(leave, true)
 	p._process(20.0 / 30.0)
 	_expect(p.avg_menu_open and p.system_ui_renderer.menu_win.is_ready(), "AVG Title press waits for release")
 	_button(leave, false)
-	p._process(12.0 / 30.0)
+	Isolation.deliver_menu_phases(p, 12)
 	var held := _copy(p)
 	p._process(1.0 / 30.0)
 	return held
