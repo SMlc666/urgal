@@ -18,6 +18,17 @@ from sr_accept import EXE_SHA
 
 ROOT = Path(__file__).resolve().parents[2]
 _FILE_CAP = 3_000_000
+_DIALOG_UNITS = 96
+# Exact disk slices vetted in the pinned image, excluding the C-string NUL.
+# Keep originals out of source and output; the driver compares only Unicode digests.
+_DIALOG_BODIES = (
+    ("early_constructor_generic_failure", 0x17FF6C, 22),
+    ("legacy_directx_probe_below_7", 0x1800D7, 24),
+    ("directsound_initialization_failed", 0x18016A, 35),
+    ("directdraw_initialization_failed", 0x180194, 34),
+    ("windowed_fullscreen_offer", 0x18021B, 69),
+)
+_DIALOG_BRANCHES = frozenset(role for role, _, _ in _DIALOG_BODIES)
 _IMAGE_SIZE = native.PE_END - native.PE_BASE
 _HEADER_SIZE = 0x600
 _SECTION = struct.Struct("<8sIIIIIIHHI")
@@ -258,10 +269,28 @@ def _select_module(api, handle, identity, *, now=time.monotonic, sleep=time.slee
     raise StateError("native_win_module_unverified")
 
 
+def _dialog_fingerprints(pinned_image, to_utf16le):
+    """Derive a closed lookup from the already verified, held executable bytes."""
+    fingerprints = {}
+    for name, offset, length in _DIALOG_BODIES:
+        body = pinned_image[offset:offset+length+1]
+        if len(body) != length+1 or body[-1] != 0 or 0 in body[:-1]:
+            return {}
+        wide = to_utf16le(body[:-1])
+        if not wide or len(wide) % 2 or len(wide) >= 2*(_DIALOG_UNITS-1):
+            return {}
+        digest = hashlib.sha256(wide).digest()
+        if digest in fingerprints:
+            return {}  # never guess between merged/ambiguous platform conversions
+        fingerprints[digest] = name
+    return fingerprints
+
+
 class _OwnedOriginal:
-    def __init__(self, api, reader_handle, identity, probes):
+    def __init__(self, api, reader_handle, identity, probes, dialog_fingerprints=None):
         self._api, self._reader_handle, self._identity = api, reader_handle, identity
         self._probes, self._reader = probes, None
+        self.dialog_fingerprints = dialog_fingerprints or {}
 
     @property
     def pid(self):
@@ -319,14 +348,17 @@ def launch_owned_original(game_dir, *, role):
     with api.locked_file(path) as locked:
         if _pathkey(api.final_file(locked)) != _pathkey(path):
             raise StateError("native_win_image_path_rejected")
-        probes = _pristine_probes(api.file_bytes(locked))
+        image = api.file_bytes(locked)
+        probes = _pristine_probes(image)
+        dialog_fingerprints = _dialog_fingerprints(image, api.dialog_wide)
+        del image
         with tempfile.TemporaryDirectory(prefix="urgal-native-profile-", dir=root.parent) as workspace:
             with api.child(path, str(root), Path(workspace)) as (owner, pid, handle):
                 identity = api.identity(owner)
                 if (identity.pid != pid or not identity.created or identity.guest != 0x14C or
                         identity.host != 0x8664 or _pathkey(identity.path) != _pathkey(path)):
                     raise StateError("native_win_process_unverified")
-                target = _OwnedOriginal(api, handle, identity, probes)
+                target = _OwnedOriginal(api, handle, identity, probes, dialog_fingerprints)
                 try:
                     yield target
                 finally:
@@ -391,6 +423,7 @@ class _Windows:
         bind("GetFinalPathNameByHandleW", _D, _H, _WSTR, _D, _D)
         bind("GetFileInformationByHandle", _B, _H, p(_FileInfo))
         bind("ReadFile", _B, _H, _H, _D, p(_D), _H)
+        bind("MultiByteToWideChar", ct.c_int32, _D, _D, _H, ct.c_int32, _H, ct.c_int32)
         bind("CloseHandle", _B, _H)
         bind("GetSystemWindowsDirectoryW", _D, _WSTR, _D)
         bind("CreateProcessW", _B, _WSTR, _WSTR, _H, _H, _B, _D, _H, _WSTR, p(_Start), p(_Process))
@@ -439,6 +472,14 @@ class _Windows:
                 received.value != len(buffer)):
             raise StateError("native_win_exe_unavailable")
         return buffer.raw
+
+    def dialog_wide(self, raw):
+        source = ct.create_string_buffer(raw)
+        wide = (_W * _DIALOG_UNITS)()
+        # MessageBoxA takes an ANSI C string. Apply the runner's CP_ACP
+        # conversion to the proven body bytes, with no byte/text rewriting.
+        count = self.MultiByteToWideChar(0, 0, source, len(raw), wide, len(wide))
+        return ct.string_at(wide, count * 2) if 0 < count < len(wide)-1 else None
 
     @contextmanager
     def child(self, path, cwd, workspace):
