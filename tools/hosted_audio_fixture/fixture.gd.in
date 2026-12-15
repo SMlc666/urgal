@@ -7,10 +7,10 @@ func _initialize() -> void:
 
 func _play() -> void:
 	const RATE := 44100
-	const FRAMES := 2 * RATE
+	const FRAMES := 3 * RATE
 	var pcm := PackedByteArray()
 	pcm.resize(FRAMES * 4)
-	for i in range(RATE / 4, FRAMES - RATE / 2):
+	for i in range(RATE / 2, FRAMES - RATE / 2):
 		var value := int(9000.0 * sin(TAU * 660.0 * i / RATE))
 		pcm.encode_s16(i * 4, value)
 		pcm.encode_s16(i * 4 + 2, value)

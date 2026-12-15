@@ -7,7 +7,7 @@
 #include <stdlib.h>
 
 int main(void) {
-    enum { rate = 44100, frames = 2 * rate, leading = rate / 4, trailing = rate / 2 };
+    enum { rate = 44100, frames = 3 * rate, leading = rate / 2, trailing = rate / 2 };
     int16_t *pcm = calloc((size_t)frames * 2, sizeof(*pcm));
     if (pcm == NULL) return 2;
     for (int i = leading; i < frames - trailing; ++i) {

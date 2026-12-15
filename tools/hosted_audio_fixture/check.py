@@ -19,6 +19,7 @@ sys.path.insert(0, str(HERE.parent / "hosted_synthetic"))
 import observe as obs
 
 RATE = 44100
+MIN_CAPTURE = RATE * 4 * 2
 MAX_CAPTURE = RATE * 4 * 28
 
 
@@ -63,8 +64,12 @@ def stream_on(rows, binding, endpoint, *, optional=False):
 
 
 def signal_counts(raw, hz):
-    if not 2 * RATE * 4 <= len(raw) <= MAX_CAPTURE or len(raw) % 4:
-        raise ValueError("incomplete_pcm")
+    if len(raw) % 4:
+        raise ValueError("partial_stereo_frame")
+    if len(raw) < MIN_CAPTURE:
+        raise ValueError("short_pcm")
+    if len(raw) > MAX_CAPTURE:
+        raise ValueError("capture_limit")
     pcm = array.array("h")
     pcm.frombytes(raw)
     if sys.byteorder != "little":
@@ -175,10 +180,11 @@ def capture(root, producer, hz):
             raise ValueError("unknown_stream")
         raw_path = root / "disposable-pcm"
         target = stack.enter_context(raw_path.open("xb"))
+        recorder = stack.enter_context(contextlib.ExitStack())
         monitor = launch(["parec", "--device=sr_audio_fixture.monitor", "--raw",
                           "--format=s16le", "--rate=44100", "--channels=2",
                           "--latency-msec=25"], output=target, diagnostic=diag)
-        stack.callback(obs.terminate, monitor)
+        recorder.callback(obs.terminate, monitor)
         deadline = time.monotonic() + 4
         while time.monotonic() < deadline and obs.leader_running(monitor):
             rec = stream_on(pactl("source-outputs"), binding[1], "source", optional=True)
@@ -211,14 +217,29 @@ def capture(root, producer, hz):
             wait_owned(stream, deadline)
             if observed < 3:
                 raise ValueError("producer_unobserved")
-        # Allow a bounded monitor drain; no pipe arrival time is used as a clock.
-        time.sleep(.25)
-        if not obs.leader_running(daemon) or not obs.leader_running(monitor):
-            raise ValueError("collector_exited")
+        # Allow a bounded monitor drain. Neither pipe arrival nor this
+        # timeout is evidence of sample alignment.
+        earliest = time.monotonic() + .3
+        latest = earliest + .8
+        while time.monotonic() < latest:
+            obs.STOP.checkpoint()
+            if not obs.leader_running(daemon) or not obs.leader_running(monitor):
+                raise ValueError("collector_exited")
+            if time.monotonic() >= earliest and raw_path.stat().st_size >= MIN_CAPTURE:
+                break
+            time.sleep(.04)
         if topology(pactl("sinks"), pactl("sources"), modules()) != binding:
             raise ValueError("binding_changed")
+        if stream_on(pactl("source-outputs"), binding[1], "source") != rec:
+            raise ValueError("monitor_changed")
+        # Join the writer before checking PCM length and stereo framing.
+        recorder.close()
         with raw_path.open("rb") as raw:
-            return signal_counts(raw.read(MAX_CAPTURE + 1), hz)
+            data = raw.read(MAX_CAPTURE + 1)
+        if len(data) < MIN_CAPTURE or len(data) % 4:
+            print(f"SYNTHETIC_CAPTURE_FRAMES={len(data) // 4} trailing_bytes={len(data) % 4}",
+                  flush=True)
+        return signal_counts(data, hz)
 
 
 def run(godot, win_fixture):
@@ -251,7 +272,7 @@ def run(godot, win_fixture):
                 tone, quiet = capture(root, producer, hz)
             except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as err:
                 fixed = {"sink_count", "source_count", "index", "null_module", "null_topology",
-                         "stream_count", "stream_binding", "incomplete_pcm", "tone_or_quiet_missing", "module_table",
+                         "stream_count", "stream_binding", "short_pcm", "partial_stereo_frame", "tone_or_quiet_missing", "module_table",
                          "fixture_deadline", "producer_failed", "pactl_failed", "private_socket",
                          "unknown_stream", "monitor_missing", "collector_exited", "monitor_changed",
                          "producer_changed", "capture_limit", "producer_unobserved", "binding_changed"}

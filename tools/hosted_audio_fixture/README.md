@@ -5,7 +5,8 @@ original game, alter the real opening workflow or upload audio. The i686
 fixture uses WinMM through Wine and emits 440 Hz; the Godot fixture uses
 AudioStreamWAV with the PulseAudio output and emits 660 Hz. Each role gets
 its own temporary PulseAudio daemon, socket, null sink and monitor.
-Only fixed synthetic outcomes and counts leave the job.
+Only fixed synthetic outcomes and counts leave the job. The recorder is
+joined before measuring and decoding the PCM snapshot.
 
 The witness requires a reciprocal sink/monitor linked to the same module,
 one recorder bound to that monitor, and observations of at most one
