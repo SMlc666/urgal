@@ -3,6 +3,7 @@ from ctypes import (
     CDLL, CFUNCTYPE, POINTER, Structure, byref, c_char_p, c_int, c_ulong,
     c_uint, c_void_p, cast,
 )
+from contextlib import contextmanager
 from enum import Enum
 from subprocess import SubprocessError
 
@@ -210,3 +211,74 @@ def probe(window, *, expected_black=None):
         return Result.UNKNOWN if bad else observed
     except (OSError, ValueError, SubprocessError):
         return Result.UNKNOWN
+
+
+def _trace_bracket(connection, root, desktop, app, tick):
+    """A colored control, like black, needs identical unobscured root/app bytes."""
+    if checked_hierarchy(connection, root, desktop, app):
+        return None
+    first = tick()
+    root_before = connection.grab(root)
+    child = connection.grab(app)
+    root_after = connection.grab(root)
+    last = tick()
+    if root_before != child or root_before != root_after:
+        return None
+    return first, last, root_before
+
+
+@contextmanager
+def trace_sampler(window):
+    """A single diagnostic X connection; one short server lock per bracket."""
+    from opening_first_route import VirtualOpeningWindow
+
+    if (not isinstance(window, VirtualOpeningWindow)
+            or (window.role, window.depth) != ("original", 16)):
+        raise Unverified("trace window")
+    window.verify_input_boundary()
+    root, desktop = window.desktop_binding
+    api = _bind()
+    api.XGetInputFocus.argtypes = [c_void_p, POINTER(c_ulong), POINTER(c_int)]
+    api.XGetInputFocus.restype = c_int
+    display = api.XOpenDisplay(window.display.encode("ascii"))
+    if not display:
+        raise Unverified("trace display")
+    bad = False
+
+    @ERROR_HANDLER
+    def on_error(_display, _event):
+        nonlocal bad
+        bad = True
+        return 0
+
+    saved = api.XSetErrorHandler(cast(on_error, c_void_p))
+    try:
+        if api.XDefaultRootWindow(display) != root:
+            raise Unverified("trace root")
+        connection = Display(api, display)
+
+        def sample(tick):
+            nonlocal bad
+            bad = False
+            observed = None
+            api.XGrabServer(display)
+            try:
+                focus, revert = c_ulong(), c_int()
+                if (api.XGetInputFocus(display, byref(focus), byref(revert))
+                        and focus.value == window.xid):
+                    observed = _trace_bracket(connection, root, desktop, window.xid, tick)
+                api.XSync(display, False)
+            except (OSError, ValueError, SubprocessError):
+                observed = None
+            finally:
+                api.XUngrabServer(display)
+                api.XSync(display, False)
+            return None if bad else observed
+
+        yield sample
+        window.verify_input_boundary()
+    finally:
+        try:
+            api.XCloseDisplay(display)
+        finally:
+            api.XSetErrorHandler(saved)

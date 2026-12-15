@@ -1,0 +1,45 @@
+# Original-only Wine 9 presentation trace
+
+`present-trace-virtual` is a manual option in the existing approved
+opening workflow. It uses the selected approved Drive source and verified
+original archive and game executable, the existing owned virtual desktop
+and one original game process. Trace mode does not start the port, install
+Godot for this job, publish an artifact, or contribute to a visual parity
+verdict. Its public result is always `ORIGINAL_PAIR=NOT_RUN`.
+
+The game process alone gets the fixed Wine trace preset. The binary's
+Wine 9.0 version is checked before enabling the fixed shared tick read.
+The worker retains no raw stderr files; a bounded nonblocking pipe
+recognizes only approved Wine trace families. PID/HWND/XID relationships
+are used privately to bind the trace to the verified receiver. Only typed
+aggregate fields can leave worker temp through the parent report reader.
+
+After one strictly verified Start action, the worker waits briefly for
+the authenticated exact A01/PC134 wait. For at most two seconds and 48
+attempts it checks the same native wait before and after each individually
+server-bracketed X11 sample. At each sample, the owned app must have focus
+and its mapped root/desktop/app geometry and stacking must be verified.
+Wine ticks immediately bracket root/app/root image reads, and all three
+must match: a healthy sample must also pass the existing native visual
+pause checks, while a black sample must be bytewise all black. The longest
+adjacent eligible sequence is used; a rejected sample or wide clock gap
+breaks the sequence. Generic nonblack window pixels are not a positive
+wait control.
+
+`OPENING_PRESENT_TRACE` gives the last successful scope breadcrumb
+(`fixture`, `wine9_verified`, `receiver_bound`, `title_ready`,
+`start_released`, `exact_wait`, `sampled`, or `receipt`), capped
+counts, and a typed trace status. A receipt means an owned trace was read;
+it does not establish any graphics cause. With no recognized rendering
+path, expect `execution_unobserved`, not an inferred backend.
+`gdi_copy_observed` is a copy attempt, not confirmation that BitBlt
+succeeded. `clear_zero_rgb` is normalized color intent, not proof about
+the visible buffer. An association counts only an eligible event strictly
+between two narrow sample brackets, excluding any timestamp on the
+boundaries. Tail gating mitigates pipe lag but cannot prove completion of
+all Wine threads. The mode is intentionally separate because logging and
+sampling may perturb timing.
+
+Source references for the fixed assumptions: [Wine 9 clock header](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ntdll/unix/debug.c#L291-L313),
+[DirectDraw presentation route](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c#L1268-L1436),
+[GDI presentation](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/swapchain.c#L1167-L1237).

@@ -1,0 +1,116 @@
+import contextlib
+from threading import Thread
+import os
+import unittest
+from unittest.mock import Mock, patch
+
+import native_opening_calibration as native
+import wine_present_trace as trace
+
+
+def log(tick, channel, function, body, *, pid="0024", cls="trace"):
+    return (f"{tick//1000:3}.{tick%1000:03}:{pid}:0038:{cls}:{channel}:{function} {body}\n").encode()
+
+
+def setup(pid="0024", hwnd="00020034", xid="400001"):
+    return (log(100, "x11drv", "map_window", f"win {hwnd}/{xid}", pid=pid)
+            + log(100, "ddraw", "ddraw1_SetCooperativeLevel",
+                  f"iface 12345678, window {hwnd}, flags 0x11.", pid=pid))
+
+
+def front(t, read="0", **kw):
+    return log(t, "ddraw", "ddraw_surface_update_frontbuffer",
+               f"surface 1234abcd, rect (0,0)-(640,480), read {read}, swap_interval 0.", **kw)
+
+
+def clear(t, flags=1, rgb0="0.00000000e+00"):
+    return log(t, "d3d", "wined3d_device_context_clear_rendertarget_view",
+               f"context 1234aaaa, view 1234bbbb, rect (0,0)-(640,480), flags {flags:#x}, "
+               f"color {{{rgb0}, 0.00000000e+00, -0.00000000e+00, 1.00000000e+00}}, "
+               "depth 0.00000000e+00, stencil 0.")
+
+
+GDI = lambda t: log(t, "d3d", "swapchain_gdi_frontbuffer_updated", "Copying surface 1337 to screen.")
+FLIP = lambda t, ver=1: log(t, "ddraw", f"ddraw_surface{ver}_Flip", "iface 1234, src (nil), flags 0.")
+
+
+class TraceTests(unittest.TestCase):
+    def test_owned_mixed_split_lines_and_strict_asymmetric_association(self):
+        data = setup() + front(100) + FLIP(111) + FLIP(111, 7) + front(112) + clear(115)
+        data += clear(116, flags=2) + clear(117, rgb0="1.00000000e+00")
+        data += front(120) + front(125, "0x1") + GDI(130) + GDI(145) + front(149, pid="0036")
+        data += log(90, "winediag", "init", "Disabling 3D support.", cls="err")
+        data += front(180) + b"other software stderr with untrusted values\n"
+        t = trace.Trace()
+        for i in range(0, len(data), 9):
+            t.feed(data[i:i+9])
+        report = t.summarize(0x400001, (trace.Sample(100, 110, False),
+                             trace.Sample(120, 123, True), trace.Sample(150, 152, False)))
+        self.assertEqual(report["renderer"], "gdi_copy_observed")
+        self.assertEqual(report["black_onset_associations"], {"flip": 1, "front_write": 1, "clear_zero_rgb": 1})
+        self.assertEqual(report["colored_recovery_associations"], {"gdi_copy": 1})
+        self.assertEqual(report["transitions"], {"black_onset": 1, "colored_recovery": 1})
+        self.assertEqual(report["event_counts"]["flip"], 1)
+        self.assertNotIn("1234", repr(report))
+        self.assertTrue(report["cooperative_fullscreen_requested"])
+
+    def test_foreign_ambiguity_coop_required_and_declared_gdi_not_execution(self):
+        t = trace.Trace()
+        t.feed(setup() + setup(pid="0025") + GDI(140))
+        self.assertEqual(t.summarize(0x400001, ()), {"status": "owner_unverified"})
+        t = trace.Trace()
+        t.feed(setup().splitlines(keepends=True)[0] + GDI(140))
+        self.assertEqual(t.summarize(0x400001, ()), {"status": "cooperative_path_unverified"})
+        t.feed(setup() + log(150, "winediag", "init", "Disabling 3D support.", cls="err"))
+        t = trace.Trace()
+        t.feed(setup() + log(150, "winediag", "init", "Disabling 3D support.", cls="err"))
+        self.assertEqual(t.summarize(0x400001, ())["renderer"], "execution_unobserved")
+
+    def test_wrap_endpoint_ambiguity_invalid_samples_and_missing_trace_tail(self):
+        t = trace.Trace()
+        t.feed(setup() + front(trace.MASK - 1) + front(0) + GDI(2))
+        rows = (trace.Sample(trace.MASK - 20, trace.MASK - 2, False), trace.Sample(0, 1, True))
+        report = t.summarize(0x400001, rows)
+        self.assertEqual(report["black_onset_associations"], {"front_write": 1})
+        self.assertEqual(trace.delta(0, trace.MASK), 1)
+        self.assertEqual(t.summarize(0x400001, (trace.Sample(1, 54, True),)), {"status":"clock_unverified"})
+        self.assertEqual(t.summarize(0x400001, (trace.Sample(2, 3, True),)), {"status":"trace_tail_unobserved"})
+
+    def test_line_map_event_and_total_budgets_fail_closed(self):
+        for cap, size, blob in (
+            ("LINE_LIMIT", 128, b"Z" * 129),
+            ("EVENT_LIMIT", 1, setup()+front(110)+front(140)),
+            ("BIND_LIMIT", 1, setup()+setup(pid="0025", xid="400002")),
+            ("BYTE_LIMIT", 128, b"Z" * 129),
+        ):
+            with self.subTest(cap=cap), patch.object(trace, cap, size):
+                t = trace.Trace()
+                t.feed(blob)
+                t.feed(setup()+GDI(140))
+                self.assertEqual(t.summarize(0x400001, ()), {"status": "trace_incomplete"})
+                self.assertEqual(t.tail, b"")
+
+    def test_actual_nonblocking_pipe_and_reader_cleanup(self):
+        rfd, wfd = os.pipe()
+        stream = os.fdopen(rfd, "rb")
+        live = trace.LiveTrace()
+        import time
+        with live.reading(stream):
+            os.write(wfd, setup() + GDI(130))
+            os.close(wfd)
+            end = time.monotonic() + .5
+            for _ in range(100):
+                report = live.summarize(0x400001, ())
+                if report.get("renderer") == "gdi_copy_observed" or time.monotonic() >= end:
+                    break
+                time.sleep(.005)
+        self.assertTrue(stream.closed)
+        self.assertEqual(report["renderer"], "gdi_copy_observed")
+
+    def test_wine9_tick_read_fixed_size_little_endian(self):
+        read = Mock(return_value=b"\x78\x56\x34\x12")
+        self.assertEqual(native.OwnedVmReader(read).wine9_tick_ms(), 0x12345678)
+        read.assert_called_once_with(0x7ffe0320, 4)
+        read.return_value = b"\x00\x01\x02"
+        with self.assertRaisesRegex(OSError, "short Wine 9 clock"):
+            native.OwnedVmReader(read).wine9_tick_ms()
