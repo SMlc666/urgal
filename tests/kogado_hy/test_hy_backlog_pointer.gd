@@ -22,6 +22,7 @@ func _run() -> void:
 	var game := OS.get_environment("URGAL_SR_DIR")
 	if not game.is_empty():
 		_case(game)
+		await _window_story_roundtrip(game)
 		await _live_scene_change(game)
 	print("Hy Backlog pointer failures=", failures)
 	quit(0 if failures == 0 else 1)
@@ -339,3 +340,145 @@ func _live_scene_change(game: String) -> void:
 	# Wait for the dummy mixer to release the stopped private streams.
 	await create_timer(0.5).timeout
 	p.free()
+
+
+# Unlike _live_scene_change, this starts at the real Title and reaches both
+# waits through fixed-rate host updates and Window input only.
+func _window_story_roundtrip(game: String) -> void:
+	var p := KogadoHyMainPlayer.new()
+	if not Isolation.attach(root, p) or p.boot_game(game) != OK:
+		_check(false, "boot authored Window Backlog route")
+		p.free()
+		return
+	p.set_process(false)
+	p.framebuffer.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	p.framebuffer.size = Vector2(640, 480)
+	p.framebuffer.position = Vector2.ZERO
+	await process_frame
+	var start := p.surface_renderer.title_rect("start").get_center()
+	if not _check_route(p.app_state == p.AppState.TITLE
+			and p.surface_renderer.hit_test_title(start) == "start", "DFM Start target"):
+		p.free()
+		return
+	_window_mouse(start, true)
+	_check(p.app_state == p.AppState.TITLE, "Start is still at Title on press")
+	_window_mouse(start, false)
+	if not _check_route(p.app_state == p.AppState.TITLE_ENTRY
+			and _host_until(p, func() -> bool: return p.app_state == p.AppState.AVG)
+			and _host_until(p, func() -> bool: return _authored_click_wait(p, 134, 1)),
+			"cold Title reaches settled authored first wait"):
+		p.free()
+		return
+
+	# NovelWin and MesWin are separate presentation modes; exercise both.
+	_window_backlog_roundtrip(p, false)
+	_key(KEY_ENTER)
+	_key(KEY_ENTER, false)
+	if _check_route(_host_until(p, func() -> bool: return _authored_click_wait(p, 174, 2)),
+			"only a new confirm reaches the next authored wait"):
+		_window_backlog_roundtrip(p, true)
+	p.audio_mgr.stop_all()
+	await create_timer(0.5).timeout
+	p.free()
+
+
+func _check_route(ok: bool, label: String) -> bool:
+	_check(ok, label)
+	return ok
+
+
+func _host_until(p: KogadoHyMainPlayer, goal: Callable, max_ticks := 600) -> bool:
+	for i in range(max_ticks):
+		if goal.call():
+			return true
+		p._process(A01_DRIVER_STEP)
+	return goal.call()
+
+
+func _authored_click_wait(p: KogadoHyMainPlayer, pc: int, lines: int) -> bool:
+	var vm := p.engine.vm
+	return p.app_state == p.AppState.AVG and vm != null and vm.script_id == 1 and vm.pc == pc \
+		and vm.waiting_click and not vm.revealing_text and vm.dialogue_log.size() == lines
+
+
+func _window_mouse(pos: Vector2i, pressed: bool) -> void:
+	var event := InputEventMouseButton.new()
+	event.button_index = MOUSE_BUTTON_LEFT
+	event.position = Vector2(pos)
+	event.pressed = pressed
+	root.push_input(event, true)
+
+
+func _wait_witness(p: KogadoHyMainPlayer) -> Array:
+	var vm := p.engine.vm
+	return [vm.get_instance_id(), vm.script_id, vm.pc, vm.pause_phase, vm.waiting_click,
+		vm.revealing_text, vm.novel_mode, vm.active_bg, vm.message_buffer,
+		p.avg_visible_chars, vm.backlog_prefix().duplicate(), vm.dialogue_log.duplicate(true)]
+
+
+func _has_backlog_ink(image: Image, bounds: Rect2i) -> bool:
+	# A text row, not the scrollbar or the dim backdrop. The 78% dim layer
+	# cannot make any underlying channel this bright; authored text can.
+	for y in range(bounds.position.y + 4, bounds.position.y + 46):
+		for x in range(bounds.position.x, bounds.end.x):
+			var ink := image.get_pixel(x, y)
+			if minf(minf(ink.r, ink.g), ink.b) >= 0.9:
+				return true
+	return false
+
+
+func _window_backlog_roundtrip(p: KogadoHyMainPlayer, via_menu: bool) -> void:
+	var vm := p.engine.vm
+	var wait := _wait_witness(p)
+	var avg_image := p.framebuffer.surface.image
+	var avg := avg_image.get_data()
+	var submits := [0]
+	var record_submit := func() -> void: submits[0] += 1
+	p.framebuffer.texture.changed.connect(record_submit)
+	if via_menu:
+		_key(KEY_ESCAPE)
+		_key(KEY_ESCAPE, false)
+		var menu := p.system_ui_renderer.menu_win
+		var menu_ready := func() -> bool: return menu.phase == menu.Phase.READY
+		_check(_host_until(p, menu_ready, 16) and _wait_witness(p) == wait, "MenuWin opens over the same settled wait")
+		var row := Points.menu(p, "backlog")
+		_window_mouse(row, true)
+		_check(menu.phase == menu.Phase.READY and _wait_witness(p) == wait, "Backlog row press leaves the wait owned")
+		_window_mouse(row, false)
+		_check(menu.phase == menu.Phase.CLOSING and p.app_state == p.AppState.AVG
+			and _wait_witness(p) == wait, "Backlog row release queues close, not the next story line")
+		_check(_host_until(p, func() -> bool: return p.app_state == p.AppState.BACKLOG, 16),
+			"MenuWin closing publishes Backlog")
+	else:
+		_key(KEY_UP)
+		_check(p.app_state == p.AppState.BACKLOG, "Window Up opens Backlog at the Novel wait")
+		_key(KEY_UP, false)
+	var binding := p.system_ui_renderer.backlog
+	var text_rect := binding.tree.rect("NovelText")
+	var close := text_rect.get_center()
+	var history := avg_image.get_data()
+	_check(p.app_state == p.AppState.BACKLOG and binding.uses_authored_form and p.backlog_scroll == 0
+		and binding.hit_test(close) == "close" and p._backlog_count() == vm.dialogue_log.size()
+		and _wait_witness(p) == wait and history != avg and submits[0] > 0,
+		"authored history overlay was submitted over the same wait")
+	_check(_has_backlog_ink(avg_image, text_rect), "history paints bright glyphs within the authored text row")
+	var before_hold: int = submits[0]
+	for i in range(12):
+		p._process(A01_DRIVER_STEP)
+	_check(p.app_state == p.AppState.BACKLOG and _wait_witness(p) == wait
+		and avg_image.get_data() == history and submits[0] == before_hold,
+		"delivered ticks do not update the modal or underlying VM")
+	_window_mouse(close, true)
+	_check(p.app_state == p.AppState.AVG and _wait_witness(p) == wait
+		and avg_image.get_data() == avg and submits[0] == before_hold + 1,
+		"close press restores the exact underlying framebuffer and wait")
+	_window_mouse(close, false)
+	p._process(0.0)
+	_check(p.app_state == p.AppState.AVG and _wait_witness(p) == wait
+		and avg_image.get_data() == avg and submits[0] == before_hold + 1,
+		"close release neither advances nor publishes another frame")
+	p._process(A01_DRIVER_STEP)
+	_check(_wait_witness(p) == wait, "next real tick still waits for separate confirmation")
+	p.framebuffer.texture.changed.disconnect(record_submit)
+	print("Authored Window Backlog: pc=", vm.pc, " entries=", vm.dialogue_log.size(),
+		" via_menu=", via_menu, " submissions=", submits[0])
