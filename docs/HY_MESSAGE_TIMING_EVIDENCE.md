@@ -62,3 +62,59 @@ button independently asks for 100 at `447A36`. Existing in-range profile
 values, including values written by older ports, are kept verbatim. There is
 no reliable marker distinguishing old port choices from native imports, so
 these are not reinterpreted, reversed, or rewritten on load.
+
+## Click to first glyph at a later voiced letter advance
+
+The opening visual pair stops at the first settled wait (A01 PC134).
+It does not cover a later click reported as slow. For this check the port
+starts normally, then admits three separate confirmed advances and observes
+settled waits at PC174, PC210 and **PC230**. PC228 is the wait opcode,
+not the already-settled VM cursor. At PC230 the old text is fully visible,
+NovelWait is at (520,72), and no Auto, Skip, or modal owns the input.
+
+The next background down event advances the port; its up event is inert.
+The exact script runs two newlines, requests voice 1004 and then enqueues
+the 25-glyph S5 at TEXT PC248, leaving the reveal at PC250. The first
+software glyph appears in the (60,120) crop, separate from the old book
+and stationary control pixels. The nominal delay is five logical ticks
+at the default text setting; it is not a universal wall-clock constant.
+
+`tools/measure_hy_letter_next.gd` is an opt-in Urgal-only witness. Use the
+approved pinned Japanese original assets, a native codec build and a fresh
+runtime profile. It does not execute the original or write changes to the
+game directory. For example, from the Urgal root:
+
+```sh
+work=$(mktemp -d)
+mkdir -p "$work/data" "$work/cache" "$work/config"
+XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache" XDG_CONFIG_HOME="$work/config" \
+  godot --headless --audio-driver Dummy --path . \
+  --script res://tools/measure_hy_letter_next.gd -- "--game-dir=/path/to/approved-game"
+```
+
+The witness records synchronous input-dispatch and voice-handler work,
+then bounds the first changed glyph crop between the last blank sample
+and the first positive sample after a texture submission. It verifies
+that the original voice entry decoded. For a negative control, select a
+separate disposable copy with only the voice archive omitted and pass
+`--voice-omitted`; it is not accepted as voiced playback. Alternatively,
+`--injected` adds a test-only 250 ms wait at the voice handler while
+using the real file. Do not compare these controls as independent
+physical timing. Failure to observe the exact wait, first glyph, or
+control pixels does not produce a latency result.
+
+The output is an in-process Godot measurement on that test host, not
+original output timing, display scanout, or Android SAF/provider
+performance. A long synchronous voice handler can delay the first
+letter glyph even if frame advancement later spends multiple reveal
+ticks together. A slow phone still needs its own input/storage/render
+trace before assigning the cause.
+
+On Linux with Godot 4.7 and this pinned asset set, repeated independent
+port boots with the voice present spent 4.6–5.1 ms in the voice handler.
+The containing range for input to first glyph over those trials was
+about 150–184 ms. With the test-only +250 ms wait, the containing range
+was about 266–306 ms. Omitted-voice controls around 150–184 ms did not
+reproduce the stall. This distinguishes a possible blocking path from
+the nominal delay without changing the script, reveal speed, or audio
+sequencing and does not identify the Android bottleneck.
