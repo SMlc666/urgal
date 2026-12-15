@@ -28,26 +28,61 @@ LINE = rb"[0-9a-f]{8}"
 
 def require(ok, reason):
     if not ok:
-        raise RuntimeError(reason)  # Only fixed private diagnostics.
+        raise StageError(reason)  # Only fixed private diagnostics.
+
+
+class StageError(RuntimeError):
+    """Fixed receipt labels only; never format process or pixel data."""
 
 
 def receipt(record, phase):
     record.assert_owned()
     data = os.pread(record.fd, 257, 0)
-    require(len(data) <= 256 and 0 <= phase <= 3, "receipt bounds")
+    require(len(data) <= 256 and 0 <= phase <= 3, "receipt_bounds")
     rows = data.split(b"\n")[:-1]  # A partial line authorizes nothing.
-    if len(rows) < phase + 1:
-        return None
-    require(len(rows) == phase + 1, "unexpected receipt phase")
+    if not rows:
+        return None, False, False, False
+    for marker in (b"f8_rejected", b"api_dc_unbound", b"api_flush_or_release_failed"):
+        if marker in rows:
+            raise StageError(marker.decode("ascii"))
     head = re.fullmatch(rb"ready:(" + LINE + rb"):(" + LINE + rb")", rows[0])
-    require(head is not None, "ready receipt")
+    require(head is not None, "ready_receipt_invalid")
     handles = tuple(int(x, 16) for x in head.groups())
-    require(all(handles) and len(set(handles)) == 2, "distinct HWNDs")
+    require(all(handles) and len(set(handles)) == 2, "ready_hwnds_invalid")
+    if len(rows) == 1:
+        return handles, False, False, False
+    require(rows[1] == b"armed" and len(rows) <= 2 + 2 * phase, "phase_receipt_invalid")
+    accepted = finished = False
     for i in range(phase):
-        hit = re.fullmatch(rb"phase:([1-3]):(" + LINE + rb"):([01])", rows[i + 1])
-        require(hit is not None and (int(hit[1]), int(hit[2], 16), int(hit[3])) ==
-                (i + 1, handles[DEST[i]], RESULT[i]), "wrong HWND or BitBlt result")
-    return handles
+        key, result = 2 + 2 * i, 3 + 2 * i
+        if len(rows) <= key:
+            break
+        require(rows[key] == b"f8:" + str(i + 1).encode("ascii"), "f8_phase_invalid")
+        accepted = i + 1 == phase
+        if len(rows) <= result:
+            break
+        hit = re.fullmatch(rb"phase:([1-3]):(" + LINE + rb"):([01])", rows[result])
+        require(hit is not None and int(hit[1]) == i + 1, "api_receipt_invalid")
+        require(int(hit[2], 16) == handles[DEST[i]], "api_destination_mismatch")
+        require(int(hit[3]) == RESULT[i], "api_bool_mismatch")
+        finished = accepted
+    return handles, True, accepted, finished
+
+
+def pixel_pending(observed, expected, prior, phase):
+    if observed is None:
+        return "pixels_not_observed"
+    if observed == prior:
+        return "pixels_unchanged"
+    if phase in (1, 2):
+        i = DEST[phase - 1]
+        roi = observed[i]
+        if (observed[1 - i] == expected[1 - i] and roi[3:] == expected[i][3:]
+                and len(set(roi[:3])) == 1 and roi[0] not in (0, expected[i][0])):
+            # The ROI/other-window pattern fits, but not the required RGB565.
+            # Conversion is only a possibility, never a successful receipt.
+            return "pixels_roi_color_unexpected"
+    return "pixels_pattern_mismatch"
 
 
 class WindowTrace(LiveTrace):
@@ -116,21 +151,21 @@ def x_image_probe(display_name, origin, ids):
         finally:
             api.XUngrabServer(display)
             api.XSync(display, 0)
-        require(not errors and visible == actual, "X root/client mismatch")
+        require(not errors and visible == actual, "pixels_root_client_mismatch")
         return actual
     finally:
         api.XCloseDisplay(display)
         api.XSetErrorHandler(previous)
 
 
-def wait_until(process, predicate):
+def wait_until(process, predicate, pending):
     end = time.monotonic() + 4
     while time.monotonic() < end and observe.leader_running(process):
         observe.STOP.checkpoint()
         if result := predicate():
             return result
         time.sleep(.035)
-    raise RuntimeError("fixture checkpoint timed out")
+    raise StageError(pending() if callable(pending) else pending)
 
 
 def collect(run, path):
@@ -148,23 +183,44 @@ def collect(run, path):
                 owners = tuple(observe.receiver(process, name, require_focus=False) for name in names)
                 require(owners[0] == owners[1] and tuple(map(geometry, names)) == BOUNDS,
                         "owned geometry")
-                hwnds = wait_until(process, lambda: receipt(record, 0))
-                wait_until(process, lambda: trace.bound(ids, hwnds))
+                hwnds = wait_until(process, lambda: receipt(record, 0)[0], "ready_receipt_timeout")
+                wait_until(process, lambda: trace.bound(ids, hwnds), "hwnd_xid_binding_timeout")
                 observe.command(["xdotool", "windowfocus", "--sync", names[0]]).check_returncode()
                 labels = ("baseline", "intended", "other", "failed_no_copy")
                 for phase, (expected, label) in enumerate(zip(EXPECTED, labels)):
+                    print(f"SYNTH_GDI_PHASE={label}", flush=True)
                     require(tuple(observe.receiver(process, n, require_focus=False) for n in names) ==
                             owners and tuple(map(geometry, names)) == BOUNDS and trace.bound(ids, hwnds),
-                            "receiver changed")
+                            "receiver_changed")
                     if phase:
-                        require(observe.receiver(process, names[0]) == owners[0], "fixture F8 focus")
-                        observe.command(["xdotool", "key", "F8"]).check_returncode()
-                        require(wait_until(process, lambda: receipt(record, phase)) == hwnds,
-                                "fixture HWND changed")
-                    wait_until(process, lambda: x_image_probe(os.environ["DISPLAY"], BOUNDS, ids) == expected)
+                        if phase == 1:
+                            wait_until(process, lambda: receipt(record, 0)[1], "win32_focus_arm_timeout")
+                        require(observe.receiver(process, names[0]) == owners[0], "x11_f8_focus_changed")
+                        require(observe.command(["xdotool", "key", "F8"]).returncode == 0,
+                                "xdotool_f8_failed")
+
+                        def api_returned():
+                            handles, armed, _, done = receipt(record, phase)
+                            require(handles == hwnds and armed, "fixture_identity_changed")
+                            return done
+
+                        def api_pending():
+                            return "api_receipt_timeout" if receipt(record, phase)[2] else "f8_not_received"
+
+                        # One original four-second window for accepted F8 plus API receipt.
+                        wait_until(process, api_returned, api_pending)
+                    image = None
+
+                    def pixels_match():
+                        nonlocal image
+                        image = x_image_probe(os.environ["DISPLAY"], BOUNDS, ids)
+                        return image == expected
+
+                    prior = EXPECTED[phase - 1] if phase else None
+                    wait_until(process, pixels_match, lambda: pixel_pending(image, expected, prior, phase))
                     # The second observation is a positive stable output control.
                     require(x_image_probe(os.environ["DISPLAY"], BOUNDS, ids) == expected
-                            and trace.bound(ids, hwnds), "unstable X pixels or identity")
+                            and trace.bound(ids, hwnds), "pixels_or_binding_unstable")
                     print(f"SYNTH_GDI_API={label}:VERIFIED", flush=True)
             finally:
                 observe.terminate(process)
@@ -173,21 +229,42 @@ def collect(run, path):
 def self_test():
     import tempfile
     with tempfile.TemporaryDirectory() as root, observe.input_trace(Path(root), "gdi-unit") as r:
-        valid = b"ready:00010001:00010002\nphase:1:00010001:1\nphase:2:00010002:1\nphase:3:00010001:0\n"
-        os.write(r.fd, valid[:-4])
-        require(receipt(r, 3) is None, "partial positive")
-        os.write(r.fd, valid[-4:])
-        require(receipt(r, 3) == (65537, 65538), "valid receipt")
-        for bad in (valid.replace(b"phase:2:00010002", b"phase:2:00010001"),
-                    valid.replace(b"phase:3:00010001:0", b"phase:3:00010001:1")):
+        head = b"ready:00010001:00010002\n"
+        valid = (head + b"armed\nf8:1\nphase:1:00010001:1\nf8:2\nphase:2:00010002:1\n"
+                 b"f8:3\nphase:3:00010001:0\n")
+        cases = (
+            (head, 0, ((65537, 65538), False, False, False)),
+            (head + b"armed\n", 1, ((65537, 65538), True, False, False)),
+            (head + b"armed\nf8:1\n", 1, ((65537, 65538), True, True, False)),
+            (valid[:-4], 3, ((65537, 65538), True, True, False)),
+            (valid, 3, ((65537, 65538), True, True, True)),
+        )
+        for data, phase, outcome in cases:
             os.ftruncate(r.fd, 0)
-            os.pwrite(r.fd, bad, 0)
+            os.pwrite(r.fd, data, 0)
+            require(receipt(r, phase) == outcome, "receipt_control")
+        failures = (
+            (valid.replace(b"phase:2:00010002", b"phase:2:00010001"), "api_destination_mismatch"),
+            (valid.replace(b"phase:3:00010001:0", b"phase:3:00010001:1"), "api_bool_mismatch"),
+            (head + b"armed\nf8:1\napi_dc_unbound\n", "api_dc_unbound"),
+            (head + b"armed\nf8_rejected\n", "f8_rejected"),
+            (valid.replace(b"f8:2", b"f8:3"), "f8_phase_invalid"),
+        )
+        for data, code in failures:
+            os.ftruncate(r.fd, 0)
+            os.pwrite(r.fd, data, 0)
             try:
                 receipt(r, 3)
-            except RuntimeError:
-                pass
+            except RuntimeError as error:
+                require(str(error) == code, "receipt_reason_control")
             else:
-                raise RuntimeError("invalid record was accepted")
+                raise RuntimeError("invalid receipt accepted")
+    require(pixel_pending(EXPECTED[0], EXPECTED[1], EXPECTED[0], 1) == "pixels_unchanged",
+            "unchanged_pixel_control")
+    require(pixel_pending((GREEN, EMPTY), EXPECTED[1], EXPECTED[0], 1) == "pixels_roi_color_unexpected",
+            "unexpected_color_control")
+    require(pixel_pending((EMPTY, RED), EXPECTED[1], EXPECTED[0], 1) == "pixels_pattern_mismatch",
+            "wrong_window_pixel_control")
     trace = Trace(armed=False)
     trace.feed(b"1.000:00ab:00cc:trace:x11drv:map_window win 00010001/80002.\n"
                b"1.001:00ab:00cc:trace:x11drv:map_window win 00010002/80003.\n")
@@ -213,5 +290,5 @@ if __name__ == "__main__":
             collect(gdi, path)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print("SYNTH_GDI_API=BLOCKED " +
-              (str(error) if type(error) is RuntimeError else type(error).__name__), file=sys.stderr)
+              (str(error) if type(error) is StageError else type(error).__name__), file=sys.stderr)
         sys.exit(1)
