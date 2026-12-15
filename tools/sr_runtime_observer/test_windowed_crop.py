@@ -1,3 +1,4 @@
+import copy
 import io
 import json
 import os
@@ -26,9 +27,9 @@ def creation(outer="(60,40)-(732,570)", client="(72,70)-(712,550)", xid="400001"
                f"win 00011abc/{xid} window {outer} whole {outer} client {client}")
 
 
-def changed(outer, client, pid="0024"):
+def changed(outer, client, pid="0024", *, old_outer="(0,0)-(10,10)", old_client="(0,0)-(1,1)"):
     return row("calc_ncsize", "win",
-               f"hwnd 00011abc old win (0,0)-(10,10) old client (0,0)-(1,1) new win {outer} new client {client}",
+               f"hwnd 00011abc old win {old_outer} old client {old_client} new win {outer} new client {client}",
                pid=pid)
 
 
@@ -67,6 +68,26 @@ class Connection:
 OUT = crop.Box(60, 40, 732, 570)
 CLI = crop.Box(72, 70, 712, 550)
 LAYOUT = crop.Layout(0x11abc, OUT, CLI, (0, 0, 0, 0))
+
+
+def crop_shape(*, resized=False):
+    return {
+        "live_outer": [672, 530],
+        "created": {"outer": [672, 530], "client": [640, 479],
+                    "outer_on_desktop": True, "client_inside_outer": True},
+        "resize_before": {"outer": [10, 10], "client": [1, 1],
+                          "outer_on_desktop": True, "client_inside_outer": True} if resized else None,
+        "resize_after": {"outer": [672, 530], "client": [640, 480],
+                         "outer_on_desktop": True, "client_inside_outer": False} if resized else None,
+    }
+
+
+def geometry_result(argv, *, stdout=None, window="4194305", width=672, height=530):
+    if argv[1] == "getwindowgeometry":
+        detail = f"WINDOW={window}\nX=55\nY=22\nWIDTH={width}\nHEIGHT={height}\nSCREEN=0\n"
+        return subprocess.CompletedProcess(argv, 0, detail, "")
+    assert argv[1] == "search"  # Diagnostic must never focus/input a rejected candidate.
+    return subprocess.CompletedProcess(argv, 0, stdout or "4194305\n", "")
 
 
 class WideTests(unittest.TestCase):
@@ -188,7 +209,9 @@ class WideTests(unittest.TestCase):
         ):
             with self.subTest(reason=reason), self.assertRaisesRegex(crop.WideStartupError, "^"+reason+"$"):
                 run(geo, stdout, stderr, rc)
-        obs.receiver.assert_not_called()
+        # At most the rejected mismatch is probed for identity, never focused.
+        obs.receiver.assert_called_once_with(process, "4194305", require_focus=False)
+        self.assertFalse(any(c.args[0][1] == "windowfocus" for c in obs.command.call_args_list))
 
         obs.leader_running.return_value = False
         with self.assertRaisesRegex(crop.WideStartupError, "^process_exited$"):
@@ -209,6 +232,73 @@ class WideTests(unittest.TestCase):
         valid._trace.feed(creation(xid="400002").replace(b"11abc", b"11def"))
         with self.assertRaisesRegex(crop.WideStartupError, "^receiver_ambiguous$"):
             run(valid, "4194305 4194306")
+
+    def test_crop_shape_brackets_a_single_owned_visible_mismatch(self):
+        process = SimpleNamespace(pid=700)
+        obs, geo = Mock(), crop.LiveGeometry()
+        obs.leader_running.return_value = True
+        obs.receiver.return_value = process.pid
+        obs.command.side_effect = geometry_result
+        geo._trace.feed(creation(client="(72,70)-(712,549)"))
+        self.assertEqual(crop.rejected_crop_shape(obs, process, geo), crop_shape())
+        self.assertEqual(obs.receiver.call_count, 2)
+        self.assertTrue(all(c.kwargs == {"require_focus": False} for c in obs.receiver.call_args_list))
+        # This time the active client is exactly 640×480 but extends outside the outer.
+        geo._trace.feed(changed("(60,40)-(732,570)", "(72,92)-(712,572)"))
+        self.assertEqual(crop.rejected_crop_shape(obs, process, geo), crop_shape(resized=True))
+        with patch.object(crop.time, "monotonic", side_effect=(0, 1, 23)), \
+                patch.object(crop.time, "sleep"):
+            with self.assertRaises(crop.WideStartupError) as exc:
+                crop.discover(obs, process, geo)
+        self.assertEqual(exc.exception.crop_shape, crop_shape(resized=True))
+
+    def test_crop_shape_withholds_mismatched_owners_unstable_and_ambiguous_windows(self):
+        process = SimpleNamespace(pid=700)
+        obs, geo = Mock(), crop.LiveGeometry()
+        obs.receiver.return_value = process.pid
+        geo._trace.feed(creation(client="(72,70)-(712,549)"))
+        obs.command.side_effect = geometry_result
+        obs.receiver.side_effect = [process.pid, 999]
+        self.assertIsNone(crop.rejected_crop_shape(obs, process, geo))
+        obs.receiver.side_effect = None
+
+        def unstable(argv):
+            if argv[1] == "getwindowgeometry" and obs.command.call_count > 2:
+                return geometry_result(argv, width=673)
+            return geometry_result(argv)
+
+        obs.reset_mock()
+        obs.command.side_effect = unstable
+        self.assertIsNone(crop.rejected_crop_shape(obs, process, geo))
+        obs.command.side_effect = lambda argv: geometry_result(argv, window="9")
+        self.assertIsNone(crop.rejected_crop_shape(obs, process, geo))
+        obs.command.side_effect = lambda argv: geometry_result(argv, width=2049)
+        self.assertIsNone(crop.rejected_crop_shape(obs, process, geo))
+        geo._trace.feed(creation(client="(72,70)-(712,549)", xid="400002").replace(b"11abc", b"11def"))
+        obs.command.side_effect = lambda argv: geometry_result(argv, stdout="4194305 4194306")
+        self.assertIsNone(crop.rejected_crop_shape(obs, process, geo))
+
+    def test_crop_shape_report_rejects_extra_fields_outliers_and_false_positive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"report.json"
+            shape = crop_shape(resized=True)
+            row = {"status": "NOT_RUN", "phase": "window_setting_applied", "exact": 0, "black": 0,
+                   "stable": False, "startup": "crop_geometry_mismatch", "crop_shape": shape}
+
+            def publish(value):
+                path.write_text(json.dumps(value))
+                return job.published(2, path, hosted.read_report)
+
+            self.assertEqual(json.loads(publish(row)[1].split(" crop_shape=")[1]), shape)
+            self.assertIsNone(publish(dict(row, startup="receiver_owner_unverified")))
+            for key, value in (("live_outer", [True, 530]), ("live_outer", [2049, 530]),
+                               ("resize_before", None), ("decoded", "<coords, path or XID>")):
+                self.assertIsNone(publish(dict(row, crop_shape=dict(shape, **{key: value}))))
+            for key, value in (("client_inside_outer", True), ("origin", [0, 0]),
+                               ("outer", [-1, 530]), ("outer", [801, 530])):
+                edited = copy.deepcopy(shape)
+                edited["resize_after"][key] = value
+                self.assertIsNone(publish(dict(row, crop_shape=edited)))
 
     def test_wide_role_preserves_config_failure_without_other_role_changes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -252,7 +342,7 @@ class WideTests(unittest.TestCase):
         self.assertFalse(vd._matches_user_reg(base+settings.replace(b"800x600", b"640x480"), large=True))
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"report.json"
-            row = {"status": "NOT_RUN", "phase": "observed", "exact": 11, "black": 2, "stable": True, "startup": None}
+            row = {"status": "NOT_RUN", "phase": "observed", "exact": 11, "black": 2, "stable": True, "startup": None, "crop_shape": None}
             def publish(value, rc=2):
                 path.write_text(json.dumps(value))
                 return job.published(rc, path, hosted.read_report)
@@ -287,7 +377,8 @@ class WideTests(unittest.TestCase):
                 self.assertNotIn("SR_OPENING_EVIDENCE_PASSPHRASE", env)
                 self.assertEqual(argv[-1], "")
                 self.assertFalse((target/".seal-enabled").exists())
-                role = Mock(side_effect=crop.WideStartupError("crop_geometry_mismatch"))
+                role = Mock(side_effect=crop.WideStartupError(
+                    "crop_geometry_mismatch", crop_shape=crop_shape(resized=True)))
                 with patch.object(job, "verify_wine9", return_value=True), \
                         (target/"report.json").open("xb") as report:
                     self.assertEqual(job.diagnose(role, Mock(), Mock(), target, None, target/"game",
@@ -308,4 +399,7 @@ class WideTests(unittest.TestCase):
             self.assertIn("OPENING_WINDOWED_LARGE=exact=0 black=0 stable=0 startup=crop_geometry_mismatch",
                           out.getvalue())
             self.assertIn("ORIGINAL_PAIR=NOT_RUN CURSOR=windowed_large_window_setting_applied", out.getvalue())
+            self.assertIn('"client":[640,479]', out.getvalue())
+            self.assertIn('"client_inside_outer":false', out.getvalue())
+            self.assertNotIn("4194305", out.getvalue())
             self.assertNotIn(tmp, out.getvalue())

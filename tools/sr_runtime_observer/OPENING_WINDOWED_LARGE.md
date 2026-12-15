@@ -36,9 +36,44 @@ a visible candidate had traced bounds but did not meet the existing crop
 requirements. When several incomplete observations occurred, the code
 represents the most specific one observed, not a proven root cause. No
 window IDs, command output, paths, or coordinates are included.
+For a crop mismatch, an optional `crop_shape=` receipt describes one
+uniquely trace-qualified, still-visible rejected candidate. The launch
+leader and its X receiver are reverified without changing focus, with
+matching live X outer sizes and matching trace state around the read.
+It reports bounded outer/client widths and heights, whether the outer
+rectangle is on the desktop, and whether the client is inside the outer.
+The creation snapshot is independent of the latest matching
+`calc_ncsize` old/new pairs, when present. The Win32 window dimensions in
+those pairs are not a claim about the X11 outer dimensions; the separate
+live X size is included precisely to distinguish the two. The latest
+accepted-by-parser layout is used only to confirm the rejection, never
+to accept an undersized or out-of-bounds crop. The receipt omits positions,
+IDs and raw logs. Unowned, ambiguous, unstable and unbounded observations
+keep only the original fixed reason.
 A pre-wait blocker is not parity evidence. No live Wine success is implied
 by the asset-free tests. X server locking and stock Wine logging may
 perturb timing; compare repeated diagnostic behavior, not benchmark time.
 
 Sources: [Wine 9 X11 geometry](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/window.c#L1952-L1963)
 and [Win32 nonclient recalculation](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/win32u/window.c#L2933-L2978).
+
+## Interpreting the original's requested size
+
+The pinned executable's embedded `GameForm` (binary form at file offset
+`0x1f53e8`) declares a borderless 640×480 client. Its distinct
+`SplashForm` (file offset `0x206964`) declares a borderless 320×240
+client. Both forms record 96 pixels per inch. A PID-owned visible
+candidate is therefore not, by itself, proof
+that it is the game canvas. A rejected size provides a diagnostic only
+and cannot authorize input or comparison.
+
+The normal startup call at `0x4153c0–0x4153c9` passes the cached display
+mode back into the routine at `0x415ad8`. Its same-mode branch
+(`0x415ae4–0x415aeb`) skips the explicit resize. The *switch* into
+windowed mode (`0x415b46–0x415ba9`) instead uses Win32 system metrics
+for the fixed frame and caption and calls `SetWindowPos` with outer
+size `640 + 2×SM_CXFIXEDFRAME` by
+`480 + 2×SM_CXFIXEDFRAME + SM_CYCAPTION`. These paths are static
+evidence, not proof which owned window or geometry Wine actually
+returned to the runner. Compare the bounded receipt before changing
+any startup logic or crop requirements.
