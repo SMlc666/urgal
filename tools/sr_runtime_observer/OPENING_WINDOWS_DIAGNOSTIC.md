@@ -85,6 +85,61 @@ no client shape, Start or first-wait frame was measured. That result
 cannot establish that the exact game and splash forms were absent from
 the desktop behind that foreground window.
 
+## Windows startup auxiliary (diagnostic only)
+
+If the independently corroborated foreground is an “other” root, its
+`foreground_auxiliary` can distinguish a native `#32770` dialog from the
+pinned binary's VCL `TApplication` window. Only these two exact runtime
+class matches are emitted as `native_dialog` and `vcl_application`. The
+snapshot follows up to four exact-owned `GW_OWNER` edges. It records the
+direct/root owner role, direct owner enabledness, whether that owner's
+last active popup is the foreground auxiliary, and whether the exact
+game/splash forms are enabled. Another process's window, an unanchored
+owner edge, and all texts and titles stay unread. The owner link, popup
+and enable observations must be rechecked and agree in two complete
+owned-roster samples. This evidence does not by itself identify the
+message or make a visible auxiliary a valid target.
+
+The pinned executable supports **multiple** distinct startup explanations:
+
+- The splash OnCreate handler installs a one-shot idle callback
+  (`0x401953 → 0x4019E8`). Its surviving branch shows the application
+  window (`0x401B89–0x401B96`), then invokes the GameForm constructor
+  (`0x401BC0`), and only after that returns calls Show(GameForm) at
+  `0x401BF8` and Hide(SplashForm) at `0x401C00`. The VCL application
+  window's registered exact class is backed by the pinned WNDCLASS
+  reference `0x5CD13C` (class pointer `0x5CD160 → 0x505D24`), register
+  call `0x506019`, and creation storing the handle at object +0x24
+  (`0x506089–0x506093`). So a visible application auxiliary is not,
+  by itself, evidence of a modal or of a deadlock.
+- GameForm's DFM `OnCreate → FormCreate` resolves to `0x41533C`. A
+  DirectSound initialization failure reports before Show(GameForm)
+  (`0x41538D`); its check is the component's initialized byte and not
+  a single inferred device HRESULT. The component calls imported
+  DirectSoundCreate at `0x4B3B9A` and then configures buffers.
+  A separate DirectDraw initialization failure reports at `0x4153E5`.
+  Both use the VCL error wrapper `0x53F428 → 0x5072E8`, which calls
+  synchronous USER32 MessageBoxA at `0x5073C6` via the exact thunk
+  `0x57C0E4`. It passes Application.Handle and disables eligible visible
+  thread windows before the call. Inside the display-init helper, a
+  separate windowed failure branch at `0x415D04` issues an OK/Cancel
+  fallback prompt; OK recurses into the fullscreen path. The diagnostic
+  does not answer or dismiss it.
+- The [fourth authored-windowed run](https://github.com/SMlc666/urgal/actions/runs/49587266398)
+  observed hidden game, visible splash, and an owned other foreground
+  at 7.875 s with zero accepted attempts. That is compatible with the
+  constructor not yet returning, but the historical run did not sample
+  the auxiliary class, owner topology, any native error, or any renderer
+  output. Until distinguished, there is no evidence-backed audio or
+  display setting to change.
+
+Win32 semantics: [GetWindow and GW_OWNER](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindow),
+[GetLastActivePopup](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getlastactivepopup),
+[IsWindowEnabled](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-iswindowenabled).
+The asset-free canary adds an owned synthetic Win32 message box with a
+disabled application owner. The only action toward that control is
+read-only window topology; the fixture's parent cleans up the child.
+
 The capture is a screen DC's physical `SRCCOPY` into a bounded RGB DIB,
 not an exclusive DirectDraw backbuffer and not an independent compositor
 oracle. Black on native Windows would not by itself prove an engine drawing

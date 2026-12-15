@@ -26,6 +26,7 @@ VERIFIED_SPLASH_EXTRA_SECONDS = 8
 STARTUP_POLL_SECONDS = .10
 MAX_ENUM_WINDOWS = 256
 MAX_CENSUS_SAMPLES = 32
+MAX_AUXILIARY_OWNERS = 4
 CENSUS_INTERVAL_SECONDS = .25
 SPLASH_SIZE = (320, 240)
 BRACKET_NS = 50_000_000
@@ -72,10 +73,29 @@ class _GeometryError(DiagnosticError):
 
 
 @dataclass(frozen=True, repr=False)
+class _ForegroundAuxiliary:
+    # Private identity and raw relationships used only for corroboration.
+    agreement: tuple
+    kind: str
+    owner: str
+    root_owner: str
+    owner_enabled: str
+    owner_last_active_popup: str
+    game_enabled: str
+    splash_enabled: str
+
+    def report(self):
+        return {"kind": self.kind, "owner": self.owner, "root_owner": self.root_owner,
+                "owner_enabled": self.owner_enabled, "owner_last_active_popup": self.owner_last_active_popup,
+                "game_enabled": self.game_enabled, "splash_enabled": self.splash_enabled}
+
+
+@dataclass(frozen=True, repr=False)
 class _OwnedCensus:
     # Private owner-relative identities in sorted order; never serialize.
     roots: tuple
     foreground: tuple
+    auxiliary: _ForegroundAuxiliary | None = None
 
     def report(self, earlier, elapsed_ms):
         result = {"status": "verified", "elapsed_ms": elapsed_ms,
@@ -85,6 +105,9 @@ class _OwnedCensus:
             forms = [item for item in self.roots if item[2] == role]
             result[role] = ("not_observed" if not forms else "multiple" if len(forms) > 1
                             else "present" if role == "other" else forms[0][3])
+        if (self.auxiliary is not None and self.auxiliary == earlier.auxiliary
+                and self.foreground == earlier.foreground and self.foreground[0] == "other"):
+            result["foreground_auxiliary"] = self.auxiliary.report()
         return result
 
 
@@ -346,6 +369,7 @@ class _Desktop:
         bind("user32", [
             ("EnumWindows", _I, self._enum_proc, ct.c_ssize_t),
             ("GetClassNameW", _I, _H, _H, _I),
+            ("GetLastActivePopup", _H, _H), ("IsWindowEnabled", _I, _H),
             ("GetProcessWindowStation", _H), ("GetThreadDesktop", _H, _D),
             ("OpenInputDesktop", _H, _D, _I, _D), ("CloseDesktop", _I, _H),
             ("GetUserObjectInformationW", _I, _H, _I, _H, _D, _P(_D)),
@@ -515,6 +539,10 @@ class _Desktop:
             return "game"
         if name.value == "TSplashForm":
             return "splash"
+        if name.value == "#32770":
+            return "native_dialog"
+        if name.value == "TApplication":
+            return "vcl_application"
         return "other"
 
     def _startup_owned_root(self, hwnd, pid, tid):
@@ -585,6 +613,8 @@ class _Desktop:
                         kind = self._startup_class(candidate)
                         if kind is None:
                             return False
+                        if kind in ("native_dialog", "vcl_application"):
+                            kind = "other"  # preserve the existing census role buckets
                         visibility = "not_measured"
                         if kind in ("game", "splash"):
                             visibility = "hidden"
@@ -611,6 +641,79 @@ class _Desktop:
             return None
         return tuple(sorted(roots))
 
+    def _foreground_auxiliary(self, hwnd, pid, roots):
+        """Read only structural modal evidence from an exact owned foreground root."""
+        owned = {handle: (tid, kind) for handle, tid, kind, _ in roots}
+
+        def valid(handle):
+            return handle in owned and self._startup_owned_root(handle, pid, owned[handle][0])
+
+        if not valid(hwnd) or self.GetForegroundWindow() != hwnd or not self.IsWindowVisible(hwnd):
+            return None
+        kind = self._startup_class(hwnd)
+        if kind not in ("native_dialog", "vcl_application"):
+            return None
+
+        checked = [hwnd]
+
+        def enabled(handle):
+            if not valid(handle):
+                return "unverified"
+            checked.append(handle)
+            return "enabled" if self.IsWindowEnabled(handle) else "disabled"
+
+        def enabled_role(role):
+            matches = [handle for handle, (_, bucket) in owned.items() if bucket == role]
+            return ("not_observed" if not matches else "multiple" if len(matches) > 1
+                    else enabled(matches[0]))
+
+        chain = []
+        head = hwnd
+        chain_end = "unverified"
+        for _ in range(MAX_AUXILIARY_OWNERS):
+            owner = self.GetWindow(head, 4)  # GW_OWNER, never follow external windows
+            if not owner:
+                chain_end = "not_observed"
+                break
+            if owner == hwnd or any(owner == item[0] for item in chain):
+                break
+            if not valid(owner):
+                chain_end = "outside_owned_census"
+                break
+            owner_kind = self._startup_class(owner)
+            if owner_kind is None:
+                break
+            chain.append((owner, owner_kind))
+            checked.append(owner)
+            head = owner
+        owner_label = chain[0][1] if chain else chain_end
+        root_label = (chain[-1][1] if chain else "not_observed") if chain_end == "not_observed" else chain_end
+        owner_enabled, popup_state, popup = "not_observed", "not_observed", None
+        if chain:
+            direct_owner = chain[0][0]
+            owner_enabled = enabled(direct_owner)
+            popup = self.GetLastActivePopup(direct_owner)
+            if popup == hwnd:
+                popup_state = "foreground_auxiliary"
+            elif popup == direct_owner:
+                popup_state = "owner_itself"
+            elif popup:
+                popup_state = "other_popup"  # do not inspect even a reported other popup
+        game_enabled, splash_enabled = enabled_role("game"), enabled_role("splash")
+        if (self.GetForegroundWindow() != hwnd or self._startup_class(hwnd) != kind
+                or not self.IsWindowVisible(hwnd) or not all(valid(handle) for handle in checked)
+                or any(self.GetWindow(source, 4) != owner or self._startup_class(owner) != owner_kind
+                       for source, (owner, owner_kind) in zip([hwnd] + [item[0] for item in chain], chain))
+                or (chain_end == "not_observed" and self.GetWindow(head, 4))
+                or enabled_role("game") != game_enabled or enabled_role("splash") != splash_enabled):
+            return None
+        if chain and (self.GetLastActivePopup(chain[0][0]) != popup
+                      or enabled(chain[0][0]) != owner_enabled):
+            return None
+        return _ForegroundAuxiliary(
+            (hwnd, tuple(chain)), kind, owner_label, root_label,
+            owner_enabled, popup_state, game_enabled, splash_enabled)
+
     def owned_startup_census(self, pid):
         """Observe authored Win32 class buckets independently of focus/geometry."""
         try:
@@ -636,7 +739,12 @@ class _Desktop:
                 focus = match[2], match[:2]  # own identity for cross-snapshot agreement only
             else:
                 focus = ("not_observed_owned_root",)
-        return _OwnedCensus(roots, focus)
+        auxiliary = None
+        if focus[0] == "other":
+            auxiliary = self._foreground_auxiliary(before, pid, roots)
+            if self.GetForegroundWindow() != before:
+                focus, auxiliary = ("unverified",), None
+        return _OwnedCensus(roots, focus, auxiliary)
 
     def capture(self, rect):
         w, h = SIZE
