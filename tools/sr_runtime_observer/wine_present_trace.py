@@ -10,9 +10,9 @@ import threading
 
 DEBUG_CORE = "-all,+timestamp,+pid,+x11drv,+ddraw,err+winediag"
 DEBUG = "-all,+timestamp,+pid,+x11drv,+ddraw,+d3d,err+winediag"
-TRACE_FAILURES = frozenset({"trace_byte_limit", "trace_line_limit", "trace_binding_limit",
+TRACE_FAILURES = frozenset({"trace_boot_byte_limit", "trace_byte_limit", "trace_line_limit", "trace_binding_limit",
                             "trace_event_limit", "trace_pipe_error"})
-BYTE_LIMIT, LINE_LIMIT = 16 * 1024 * 1024, 8192
+BOOT_BYTE_LIMIT, BYTE_LIMIT, LINE_LIMIT = 64 * 1024 * 1024, 16 * 1024 * 1024, 8192
 EVENT_LIMIT, BIND_LIMIT, SAMPLE_LIMIT = 32768, 64, 64
 MASK = (1 << 32) - 1
 MAX_BRACKET_MS, MAX_TRANSITION_MS = 50, 200
@@ -67,9 +67,10 @@ def valid_span(first, last, cap):
 
 class Trace:
     """Pure incremental parser; no raw lines or pointer values survive feed."""
-    def __init__(self):
+    def __init__(self, *, armed=True):
         self.tail = b""
-        self.bytes = 0
+        self.armed = armed
+        self.boot_bytes = self.bytes = 0
         self.incomplete = None
         self.maps = set()
         self.coop = set()
@@ -78,10 +79,16 @@ class Trace:
     def feed(self, chunk):
         if self.incomplete:
             return   # Caller still drains transport.
-        self.bytes += len(chunk)
-        if self.bytes > BYTE_LIMIT:
-            self.invalidate("trace_byte_limit")
-            return
+        if self.armed:
+            self.bytes += len(chunk)
+            if self.bytes > BYTE_LIMIT:
+                self.invalidate("trace_byte_limit")
+                return
+        else:
+            self.boot_bytes += len(chunk)
+            if self.boot_bytes > BOOT_BYTE_LIMIT:
+                self.invalidate("trace_boot_byte_limit")
+                return
         *rows, self.tail = (self.tail + chunk).split(b"\n")
         if len(self.tail) > LINE_LIMIT or any(len(row) > LINE_LIMIT for row in rows):
             self.invalidate("trace_line_limit")
@@ -89,7 +96,15 @@ class Trace:
         for row in rows:
             if self.incomplete:
                 break
-            self._line(row)
+            if self.armed or any(tag in row for tag in (
+                    b":x11drv:map_window ", b":x11drv:create_client_window ",
+                    b"_SetCooperativeLevel ")):
+                self._line(row)
+
+    def arm(self):
+        # Startup uses a separate bounded drain and does not retain draw
+        # events. Preserve the partial line so a split binding stays valid.
+        self.armed = True
 
     def invalidate(self, reason):
         if reason not in TRACE_FAILURES:
@@ -211,8 +226,12 @@ class Trace:
 class LiveTrace:
     def __init__(self, *, core=False):
         self.core = core
-        self._trace = Trace()
+        self._trace = Trace(armed=False)
         self._lock = threading.Lock()
+
+    def arm(self):
+        with self._lock:
+            self._trace.arm()
 
     def summarize(self, xid, samples):
         with self._lock:
