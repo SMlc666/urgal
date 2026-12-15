@@ -35,10 +35,12 @@ jobs:
           py -3.12 -c 'import struct; assert struct.calcsize("P") == 8'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           py -3.12 -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r tools/sr_runtime_observer/windows_opening_requirements.txt
-      - name: Validate the opening adapter and cache with generated fixtures
+      - name: Verify the Python opening adapter on the native desktop
+        timeout-minutes: 1
+        shell: pwsh
+        run: py -3.12 -B tools/sr_runtime_observer/windows_opening_desktop_smoke.py
+      - name: Validate generated opening and cache fixtures
+        if: ${{ !cancelled() }}
         timeout-minutes: 2
         shell: pwsh
-        run: |
-          py -3.12 -B -m unittest discover -s tools/sr_runtime_observer -p "test_windows_*.py"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          py -3.12 -B tools/sr_runtime_observer/windows_opening_desktop_smoke.py
+        run: py -3.12 -B -m unittest discover -s tools/sr_runtime_observer -p "test_windows_*.py"

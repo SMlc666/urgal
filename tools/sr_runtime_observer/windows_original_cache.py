@@ -44,7 +44,7 @@ def regular_input(path, limit):
         raise
 
 
-def read_crypto_status(proc, timeout=GPG_TIMEOUT):
+def read_crypto_status(proc, timeout=GPG_TIMEOUT, *, fixture_diagnostics=None):
     expired = threading.Event()
 
     def stop():
@@ -63,6 +63,8 @@ def read_crypto_status(proc, timeout=GPG_TIMEOUT):
         if len(log) > MAX_STATUS:
             raise CacheRejected("status limit")
         rc = proc.wait(timeout=timeout)
+        if rc and fixture_diagnostics is not None:
+            fixture_diagnostics(log[:2048])
         if expired.is_set():
             raise CacheRejected("gpg_timeout")
         if rc:
@@ -87,7 +89,7 @@ def read_crypto_status(proc, timeout=GPG_TIMEOUT):
         raise CacheRejected("authenticated AES256 required")
 
 
-def authenticate_and_unpack(ciphertext, workspace, key, digest, gpg, *, limit=MAX_ZIP):
+def authenticate_and_unpack(ciphertext, workspace, key, digest, gpg, *, limit=MAX_ZIP, fixture_diagnostics=None):
     if not KEY.fullmatch(key):
         raise CacheRejected("key")
     keyfile = workspace / "passphrase"
@@ -108,7 +110,7 @@ def authenticate_and_unpack(ciphertext, workspace, key, digest, gpg, *, limit=MA
                      str(limit), "--output", "-", "--decrypt"],
                     stdin=source, stdout=target, stderr=subprocess.PIPE,
                 ) as proc:
-                    read_crypto_status(proc)
+                    read_crypto_status(proc, fixture_diagnostics=fixture_diagnostics)
                 keyfile.unlink()
                 if not 0 < os.fstat(target.fileno()).st_size <= limit or not matches_pin(target, digest):
                     raise CacheRejected("pin")

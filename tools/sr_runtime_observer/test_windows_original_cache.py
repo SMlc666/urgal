@@ -78,7 +78,10 @@ class WindowsCacheTests(unittest.TestCase):
                     args = (encrypted, work, candidate_key, candidate_digest, find_gpg())
                     limit = 64 if case == "small-limit" else max_zip
                     if ok:
-                        game = authenticate_and_unpack(*args, limit=limit)
+                        def report_fixture_log(log):
+                            # Never used on real assets or with the workflow password.
+                            print('SYNTHETIC_GPG_FAILURE=' + ascii(log))
+                        game = authenticate_and_unpack(*args, limit=limit, fixture_diagnostics=report_fixture_log)
                         self.assertEqual((game / "data" / "片.dat").read_bytes(), b"fixture asset")
                         self.assertFalse((game / "setup.exe").exists())
                     else:
