@@ -1,0 +1,27 @@
+# A generated line signal with quiet lead-in and tail, not game code.
+extends SceneTree
+
+func _initialize() -> void:
+	call_deferred("_play")
+
+
+func _play() -> void:
+	const RATE := 44100
+	const FRAMES := 2 * RATE
+	var pcm := PackedByteArray()
+	pcm.resize(FRAMES * 4)
+	for i in range(RATE / 4, FRAMES - RATE / 2):
+		var value := int(9000.0 * sin(TAU * 660.0 * i / RATE))
+		pcm.encode_s16(i * 4, value)
+		pcm.encode_s16(i * 4 + 2, value)
+	var tone := AudioStreamWAV.new()
+	tone.format = AudioStreamWAV.FORMAT_16_BITS
+	tone.mix_rate = RATE
+	tone.stereo = true
+	tone.data = pcm
+	var player := AudioStreamPlayer.new()
+	root.add_child(player)
+	player.stream = tone
+	player.play()
+	await player.finished
+	quit(0)
