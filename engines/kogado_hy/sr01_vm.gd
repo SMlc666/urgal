@@ -73,6 +73,7 @@ enum Pause { NONE, TIMER, NOVEL_IN, NOVEL_OUT, RELEASED, MODE_SWITCH, MODE_SWITC
 const MODE_SWITCH_STEPS := 5
 var pause_phase := Pause.NONE
 var pause_ticks := 0
+var mode_switch_advance := false # Transient confirm (AVG +0x81), never a save field.
 var pending_novel_text: Variant = null
 var active_choices: PackedStringArray = PackedStringArray()
 var novel_mode: bool = false
@@ -218,6 +219,7 @@ func reset_execution(func_index: int = 0) -> void:
 	wait_timer_ms = 0
 	pause_phase = Pause.NONE
 	pause_ticks = 0
+	mode_switch_advance = false
 	pending_novel_text = null
 	authored_text_was_read = false
 	_pending_authored_read = ""
@@ -829,6 +831,7 @@ func step(hosted := false) -> bool:
 			if nm != novel_mode:
 				novel_mode = nm
 				message_buffer = ""
+				mode_switch_advance = false
 				if hosted and message_visible:
 					pause_ticks = MODE_SWITCH_STEPS
 					pause_phase = Pause.MODE_SWITCH

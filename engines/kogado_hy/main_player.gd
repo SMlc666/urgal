@@ -995,10 +995,16 @@ func _advance_script_pause(delta: float, skipping: bool) -> bool:
 				vm.pause_ticks -= 1
 			avg_dirty = true
 		SR01ScriptVM.Pause.MODE_SWITCH:
-			# 436470/432318: move one panel phase per delivery. The
-			# existing unprotected skip lease can settle that delivery.
-			if vm.pause_ticks == 0 or skipping:
+			# 4359D6–4359FE: consume the transient confirm or Skip only
+			# on an eligible positive delivery; 436061 releases, not dispatches.
+			var confirm_cut := _mode_switch_confirm_cut()
+			if vm.pause_ticks == 0 or skipping or confirm_cut:
+				if confirm_cut:
+					# 435A86 passes the same cut to the moving calendars.
+					# Settle on this delivery, not their independent fraction.
+					surface_renderer.retarget_mode_calendar(build_avg_render_state(), true)
 				vm.pause_ticks = 0
+				vm.mode_switch_advance = false
 				vm.pause_phase = SR01ScriptVM.Pause.MODE_SWITCH_RELEASED
 			else:
 				vm.pause_ticks -= 1
@@ -1029,6 +1035,17 @@ func _skip_requested() -> bool:
 func _skip_unprotected() -> bool:
 	return app_state == AppState.AVG and not avg_menu_open and _skip_requested() \
 		and engine.vm != null and not engine.vm.dispatch_override and not engine.vm.waiting_choice
+
+
+func mode_switch_owns_input() -> bool:
+	var vm := engine.vm
+	return vm != null and vm.pause_phase in [SR01ScriptVM.Pause.MODE_SWITCH, SR01ScriptVM.Pause.MODE_SWITCH_RELEASED]
+
+
+func _mode_switch_confirm_cut() -> bool:
+	var vm := engine.vm
+	return vm != null and vm.pause_phase == SR01ScriptVM.Pause.MODE_SWITCH \
+		and vm.mode_switch_advance and not vm.dispatch_override and not vm.waiting_choice
 
 
 func manual_mes_owns_input() -> bool:
@@ -1422,6 +1439,15 @@ func _finish_text_reveal(defer_dispatch := false) -> void:
 func advance_or_confirm() -> void:
 	if app_state != AppState.AVG or engine.vm == null or avg_menu_open or manual_mes_owns_input():
 		return
+	if mode_switch_owns_input():
+		# 4369C4 clears persistent Skip/Auto; 4369B0 latches state 5,
+		# not released state 1. Neither input can consume the next wait.
+		avg_dirty = avg_dirty or avg_skip_mode or avg_auto_mode
+		avg_skip_mode = false
+		avg_auto_mode = false
+		if engine.vm.pause_phase == SR01ScriptVM.Pause.MODE_SWITCH:
+			engine.vm.mode_switch_advance = true
+		return
 	if engine.vm.waiting_choice:
 		engine.vm.submit_choice(avg_selected_choice)
 		_step_vm_until_pause(256)
@@ -1459,7 +1485,7 @@ func build_avg_render_state() -> Dictionary:
 	var state := {
 		"novel_step": panel_step, "novel_panel_busy": panel_busy,
 		"mode_switch_step": SR01ScriptVM.MODE_SWITCH_STEPS - vm.pause_ticks if switching else -1,
-		"mode_switch_input": switching or (vm != null and vm.pause_phase == SR01ScriptVM.Pause.MODE_SWITCH_RELEASED),
+		"mode_switch_input": mode_switch_owns_input(),
 		"bg_id": engine.vm.active_bg if engine.vm != null else -2,
 		"chars": engine.vm.active_chars if engine.vm != null else [-1, -1, -1],
 		"novel_mode": engine.vm.novel_mode if engine.vm != null else false,
@@ -1616,7 +1642,13 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 		avg_visible_chars = 0.0
 		avg_hovered_btn = ""
 		surface_renderer.cancel_avg_press()
-		surface_renderer.retarget_mode_calendar(build_avg_render_state())
+		# 436476–4364DA selects both endpoints from raw +82/+84 even
+		# when protected. 42625A still prevents same-delivery dispatch.
+		var cut := _skip_requested()
+		if cut:
+			engine.vm.pause_ticks = 0
+			engine.vm.pause_phase = SR01ScriptVM.Pause.MODE_SWITCH_RELEASED
+		surface_renderer.retarget_mode_calendar(build_avg_render_state(), cut)
 	elif cmd == "PLACE_LABEL":
 		# 00436f58/00433720: only start when enabled and art exists.
 		_place_tick_fraction = 0.0
