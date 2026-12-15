@@ -29,8 +29,12 @@ jobs:
         run: bash apps/entis/godot_port/tools/install_ci_godot.sh
       - name: Test the private comparison tool with synthetic media
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends python3-pil python3-numpy xvfb xauth libgl1-mesa-dri libglx-mesa0
+          # All fixture dependencies come from the signed Ubuntu archives.
+          # Do not query preinstalled vendor feeds for this job.
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${apt_sources[@]}" update -qq
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends python3-pil python3-numpy xvfb xauth libgl1-mesa-dri libglx-mesa0
           /usr/bin/python3 -m unittest discover -s tests -p test_compare_checkpoints.py
           /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_opening_audio_replay.py
           /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_hosted_opening.py
