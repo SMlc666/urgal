@@ -105,6 +105,7 @@ def diagnose(owned_role, obs, run, godot, game, common, report, *, core=False):
                             time.sleep(.10)
                         if phase == "exact_wait":
                             with trace_sampler(window) as sample:
+                                live.arm()
                                 attempted = burst(cal, sample, vm, title, checkpoint)
                             attempts, black, healthy, samples = attempted
                             cohort = len(samples)

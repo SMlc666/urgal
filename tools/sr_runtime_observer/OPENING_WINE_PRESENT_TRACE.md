@@ -53,3 +53,11 @@ raw stderr or ever returning a comparison verdict. In the first full trace
 run the native sampler authenticated 48 consecutive samples including 22
 black and 26 healthy, but the old aggregate incomplete code did not identify
 which trace bound or pipe failure was hit.
+
+The core stream also reached its whole-run byte limit in [run 42](https://github.com/SMlc666/urgal/actions/runs/49535703533),
+despite capturing 48 consecutive first-wait samples (24 black, 24
+healthy). Boot now keeps only the owner mapping and cooperative
+binding, with a separate bounded drain budget; it does not retain any
+pre-wait drawing events. The smaller event budget starts only after
+the exact native wait is identified and the owned X11 sampler is ready.
+A boot byte failure and an armed trace byte failure remain distinct.

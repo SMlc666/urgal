@@ -96,6 +96,7 @@ class TraceTests(unittest.TestCase):
         rfd, wfd = os.pipe()
         stream = os.fdopen(rfd, "rb")
         live = trace.LiveTrace()
+        live.arm()
         import time
         with live.reading(stream):
             os.write(wfd, setup() + GDI(130))
@@ -116,3 +117,21 @@ class TraceTests(unittest.TestCase):
         read.return_value = b"\x00\x01\x02"
         with self.assertRaisesRegex(OSError, "short Wine 9 clock"):
             native.OwnedVmReader(read).wine9_tick_ms()
+
+    def test_startup_spam_does_not_consume_event_or_sample_budget(self):
+        t = trace.Trace(armed=False)
+        boot = setup()+front(90)*7
+        with patch.object(trace, "BYTE_LIMIT", len(front(110))*2):
+            t.feed(boot)
+            self.assertFalse(t.events)
+            self.assertFalse(t.incomplete)
+            t.arm()
+            t.feed(front(110)+front(111))
+            self.assertEqual(t.summarize(0x400001, ())["event_counts"], {"front_write": 2})
+            t.feed(front(112))
+            self.assertEqual(t.summarize(0x400001, ()), {"status": "trace_byte_limit"})
+        limited = trace.Trace(armed=False)
+        with patch.object(trace, "BOOT_BYTE_LIMIT", 4):
+            limited.feed(b"12345")
+        limited.arm()
+        self.assertEqual(limited.summarize(0x400001, ()), {"status": "trace_boot_byte_limit"})
