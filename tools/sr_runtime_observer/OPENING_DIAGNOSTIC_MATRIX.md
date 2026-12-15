@@ -29,7 +29,25 @@ paired comparison in this mode. The expected workflow result remains
 Use the standalone modes when only one measurement is needed. Other
 workflow modes, download pins, and evidence publishing are unchanged.
 
-Even a normal worker exit is insufficient if the parent supervisor
-adopted a fixture child. Only a kernel confirmation that there are no
-children permits the next arm; a live or waitable adopted child leaves
-the remaining arm `NOT_RUN`. The parent does not signal unknown groups.
+Even a normal worker exit is insufficient without checking adopted children.
+After joining a normal worker, the isolated parent subreaper only reaps
+exited children, and waits briefly for live children to exit on their own.
+Only kernel `ECHILD` permits a new arm. A live-child deadline, reap budget,
+or wait error leaves the next arm `NOT_RUN`; no unknown group is signalled.
+In that case the top-level arm cursor still reports unverified cleanup, but
+a valid bounded worker receipt can be preserved with a separate
+`DIAGNOSTIC_CURSOR` label. It is evidence of the worker's diagnostic, not of
+worker cleanup or pair parity.
+
+[Run 52](https://github.com/SMlc666/urgal/actions/runs/49552375993)
+restored and authenticated the encrypted original ZIP cache, but the
+first worker did not establish a clean process boundary and the second
+arm was not started. The strict no-children rule stays in place; an
+already-exited adopted child may be reaped, but a still-live child or
+an unverified wait state still blocks the next arm. A preserved typed
+diagnostic receipt is not evidence that cleanup succeeded.
+
+The standalone wide [run 53](https://github.com/SMlc666/urgal/actions/runs/49553790465)
+again used the cache after the temporary Release and its tag were
+removed. It reported crop mismatch, not a verified game viewport. No
+original-to-port comparison was scored in either run.

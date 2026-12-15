@@ -6,7 +6,8 @@ import time
 
 import native_opening_calibration as cal
 from hosted_present_trace import verify_wine9
-from windowed_crop import STARTUP_REASONS, LiveGeometry, WideStartupError, owned_view, valid_crop_shape
+from windowed_crop import (CROP_UNRETAINED_REASONS, STARTUP_REASONS, LiveGeometry,
+                           WideStartupError, owned_view, valid_crop_shape)
 
 
 PHASES = ("fixture", "wine9_verified", "window_setting_applied", "receiver_bound",
@@ -18,7 +19,7 @@ def diagnose(role, set_setting, obs, run, godot, game, common, report):
     phase = "fixture"
     exact = black = 0
     stable = False
-    startup = crop_shape = None
+    startup = crop_shape = crop_unretained = None
     checkpoint = obs.STOP.checkpoint
     try:
         if verify_wine9(common):
@@ -71,13 +72,15 @@ def diagnose(role, set_setting, obs, run, godot, game, common, report):
         if phase == "window_setting_applied":
             startup = err.reason
             crop_shape = err.crop_shape
+            crop_unretained = err.crop_unretained
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         if phase == "window_setting_applied":
             startup = "startup_io"
-    report.write(json.dumps({"status": "NOT_RUN", "phase": phase, "exact": exact,
-                             "black": black, "stable": stable,
-                             "startup": startup, "crop_shape": crop_shape},
-                            allow_nan=False).encode("ascii"))
+    row = {"status": "NOT_RUN", "phase": phase, "exact": exact, "black": black,
+           "stable": stable, "startup": startup, "crop_shape": crop_shape}
+    if crop_unretained is not None:
+        row["crop_unretained"] = crop_unretained
+    report.write(json.dumps(row, allow_nan=False).encode("ascii"))
     return 2
 
 
@@ -87,8 +90,10 @@ def published(rc, path, read_report):
     try:
         with path.open("rb") as fd:
             row = read_report(fd)
-        if (set(row) != {"status", "phase", "exact", "black", "stable", "startup", "crop_shape"}
-                or row["status"] != "NOT_RUN"):
+        allowed = {"status", "phase", "exact", "black", "stable", "startup", "crop_shape"}
+        if row.get("startup") == "crop_geometry_mismatch" and row.get("crop_shape") is None:
+            allowed.add("crop_unretained")
+        if set(row) != allowed or row["status"] != "NOT_RUN":
             return None
         phase, exact, black, stable = (row[k] for k in ("phase", "exact", "black", "stable"))
         if (phase not in PHASES or type(exact) is not int or type(black) is not int or type(stable) is not bool
@@ -104,9 +109,14 @@ def published(rc, path, read_report):
         shape = row["crop_shape"]
         if shape is not None and (startup != "crop_geometry_mismatch" or not valid_crop_shape(shape)):
             return None
+        unretained = row.get("crop_unretained")
+        if "crop_unretained" in allowed and (type(unretained) is not str or unretained not in CROP_UNRETAINED_REASONS):
+            return None
         details = f"exact={exact} black={black} stable={int(stable)}"
         if startup:
             details += f" startup={startup}"
+        if unretained is not None:
+            details += f" crop_unretained={unretained}"
         if shape is not None:
             details += " crop_shape=" + json.dumps(shape, separators=(",", ":"), sort_keys=True)
         return "windowed_large_" + phase, details
