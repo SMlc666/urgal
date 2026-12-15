@@ -51,6 +51,14 @@ class Mixer extends HyAudioManager:
 		var rec := jobs[job]
 		_finish_async_bgm(rec.path, rec.path, wav if valid else null, rec.generation, rec.ready)
 
+class SubmittedFrame extends UrgalFramebuffer:
+	var submissions := 0
+
+	func present() -> void:
+		submissions += 1
+		super.present()
+
+
 class WaveFixture extends "res://engines/kogado_hy/hy_rhythm_playback.gd":
 	var mixed := 0.0
 	var delay := 0.04
@@ -530,11 +538,76 @@ func _wait_prepare(p: Player) -> void:
 	check(not p._performance.pending, "bounded prepare completion")
 
 
+# Sample the signed-independent scalar RGB8/Q7 kernel, not the renderer
+# under test. At p31, changed pixels can all have full destination weight
+# even while ownership is still Swirl (mask >= 7 reaches weight 128).
+func _original_swirl_samples(got: PackedByteArray, old: PackedByteArray, dst: PackedByteArray,
+		mask: PackedByteArray, phase: int) -> bool:
+	for i in range(0, mask.size(), 257):
+		var q := (17 * clampi(int(mask[i]) + 8 * phase - 240, 0, 15) + 1) >> 1
+		for lane in 4:
+			var pos := 4 * i + lane
+			if got[pos] != (old[pos] * (128 - q) + dst[pos] * q) >> 7:
+				return false
+	return true
+
+
+# Private source only. Disable automatic processing during visual boundary
+# checks; keep the worker and audio server running. Stage setup is not a
+# presented Curtain: Wait and Swirl each own an independent delivery.
+func _original_swirl_terminal(p: Player, code: String) -> bool:
+	p._process(32.0 / 30.0) # Wait p32 is its own presentation.
+	var until := Time.get_ticks_msec() + 15000
+	while p._performance.pending and p._performance._swirl == null and p.musicu_renderer.curtain == null \
+			and Time.get_ticks_msec() < until:
+		p._process(0.0) # Admit a cached decode, not elapsed Swirl time.
+		await process_frame
+	var transport := p._performance
+	var swirl = transport._swirl
+	var renderer := p.musicu_renderer
+	if swirl == null or renderer.curtain == null or renderer.curtain_title == null:
+		check(false, "prepared Free Play must stage Wait → Swirl → Curtain: " + code)
+		return false
+	var fb := p.framebuffer as SubmittedFrame
+	var image := fb.surface.image
+	check(swirl.phase() == 0 and renderer.curtain.steps == 0 and image.get_data() == swirl._source
+		and not transport.can_judge(), "retained Wait owns Swirl phase 0: " + code)
+	p._process(16.0 / 30.0)
+	var mid := image.get_data()
+	check(swirl.phase() == 16 and mid != swirl._source and mid != swirl._target
+		and _original_swirl_samples(mid, swirl._source, swirl._target, swirl._mask, 16)
+		and renderer.curtain.steps == 0 and not transport.can_judge(),
+		"authored Swirl midphase mixes both pages without starting the curtain: " + code)
+	p._process(15.0 / 30.0)
+	check(swirl.phase() == 31 and transport._swirl == swirl and renderer.curtain.steps == 0
+		and _original_swirl_samples(image.get_data(), swirl._source, swirl._target, swirl._mask, 31)
+		and not transport.can_judge(), "Swirl still owns p31 even if the raster has converged: " + code)
+	var published := fb.submissions
+	p._process(1.0 / 30.0)
+	var terminal: bool = transport._swirl == null and renderer.curtain != null and renderer.curtain.steps == 0 \
+		and transport.pending and not transport.can_judge() and not p.audio_mgr.bgm_player.playing \
+		and not p.engine.musicu.is_playing and p.engine.musicu.current_pcm_pos == 0 \
+		and p.engine.musicu.last_judgment == -1 and image.get_data() == swirl._target \
+		and fb.submissions == published + 1
+	check(terminal, "separate Swirl p32 publishes exact Curtain p0 before any chart/audio: " + code)
+	return terminal
+
+
 # Optional private-gate witness. Do not drive the chart clock or use the
 # controller's key method, even in headless/Dummy mode.
 func _original_first_note(game: String) -> void:
 	var p := Player.new()
-	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, p) or p.boot_game(game) != OK:
+	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, p):
+		check(false, "attach original song fixture")
+		p.free()
+		return
+	p.set_process(false)
+	p.framebuffer.free()
+	p.framebuffer = SubmittedFrame.new()
+	p.add_child(p.framebuffer)
+	p.surface_renderer.configure(p.vfs, p.framebuffer)
+	p.framebuffer.resized.connect(p._forms.framebuffer_resized)
+	if p.boot_game(game) != OK:
 		check(false, "boot original song fixture")
 		p.free()
 		return
@@ -561,11 +634,22 @@ func _original_first_note(game: String) -> void:
 	await process_frame
 	key(KEY_D)
 	check(p._performance.pending and p.engine.musicu.last_judgment == -1, "no judgment during prepare")
+	var request := p._performance._request
 	key(KEY_ESCAPE)
-	check(p.app_state == S.SONG_SELECT and not p.audio_mgr.bgm_player.playing, "escape while worker active")
-	# Stop the presentation clock, not the worker. A fast decode must not
-	# start the stream or steal the final frame; ESC discards a staged result.
-	p.set_process(false)
+	check(p.app_state == S.SONG_SELECT and p._performance._request != request
+		and not p._performance.pending and not p._performance._owns_track()
+		and not p.engine.musicu.is_playing, "Escape retires the pending game-song owner")
+	# A title stream is allowed (and expected, 42254D requests Track14),
+	# but it must not be mistaken for the canceled chart's stream.
+	var title_path := p.engine.profile.title_bgm_path(game)
+	var title_until := Time.get_ticks_msec() + 10000
+	while Time.get_ticks_msec() < title_until and not p.audio_mgr.bgm_player.playing:
+		await process_frame
+	check(p.audio_mgr.owns_title_bgm() and p.audio_mgr.bgm_player.playing
+		and p.audio_mgr.last_bgm_path == title_path and title_path.get_file() == "Track14.bgm"
+		and not p._performance.can_judge(), "Escape restores only the authored Title Track14 owner")
+	# A fast decode must not steal the Wait endpoint. ESC also discards a
+	# completed but uncommitted prepared result.
 	key(KEY_ENTER)
 	var deadline_ready := Time.get_ticks_msec() + 10000
 	while p._performance.pending and p._performance._prepared_song.is_empty() and Time.get_ticks_msec() < deadline_ready:
@@ -575,7 +659,6 @@ func _original_first_note(game: String) -> void:
 		and not p.audio_mgr.bgm_player.playing and not p.engine.musicu.is_playing, "staged decode waits for visual endpoint")
 	key(KEY_ESCAPE)
 	check(p.app_state == S.SONG_SELECT and p._performance._prepared_song.is_empty(), "ESC discards staged result")
-	p.set_process(true)
 	# Keep the visible title eligible while making its actual chart undecodable.
 	# An abandoned successful worker must not mask the replacement failure.
 	var empty := DirAccess.create_temp("corrupt-song")
@@ -603,12 +686,12 @@ func _original_first_note(game: String) -> void:
 	key(KEY_ENTER)
 	check(p._performance.pending and image.get_data() == original.get_data(),
 		"retry reuses clean backdrop, not error frame")
-	var prep_deadline := Time.get_ticks_msec() + 15000
-	while p._performance.pending and p.musicu_renderer.curtain == null and Time.get_ticks_msec() < prep_deadline:
-		await process_frame
+	if not await _original_swirl_terminal(p, "SR01"):
+		p.free()
+		return
 	var renderer := p.musicu_renderer
-	check(renderer.curtain != null and renderer.tree.visible("TitleP") and renderer.tree.visible("Curtain18"),
-		"prepared Free Play must enter authored curtain, not jump straight to gameplay")
+	check(renderer.tree.visible("TitleP") and renderer.tree.visible("Curtain18"),
+		"prepared Free Play presents the full lowered curtain")
 	if renderer.curtain != null:
 		key(KEY_D)
 		check(not p._performance.can_judge() and not p.audio_mgr.bgm_player.playing and p.engine.musicu.last_judgment == -1,
@@ -623,6 +706,7 @@ func _original_first_note(game: String) -> void:
 				if pixel.a8 == 255 and image.get_pixel(82 + x, 56 + y) == pixel:
 					opaque += 1
 		check(opaque > 100, "song-specific title pixels visible in DFM bounds")
+	p.set_process(true)
 	await _wait_prepare(p)
 	check(p._performance.can_judge() and p.musicu_keysounds_loaded > 0, "retry commits prepared track with keys")
 	var mc := p.engine.musicu
@@ -647,7 +731,8 @@ func _original_first_note(game: String) -> void:
 			key(KEY_L)
 			print("SR01 first note: raw=", note.chart_key, " shown=", note.key, " audio=", audio, " chart=", mc.current_pcm_pos, " target=", note.pcm_pos,
 				" judgment=", mc.last_judgment, " score=", mc.score)
-			check(mc.score > 0 and note.judged, "natural playback and window event hit first note")
+			check(mc.score == 35 and note.judged and mc.last_judgment == HyMusicuController.Judgment.GREAT,
+				"natural playback and Window L hit the first note for 35 points")
 			key(KEY_ESCAPE)
 			check(p.app_state == S.MUSICU and not p._performance.can_judge(), "closing blocks keyboard")
 			key(KEY_D)
@@ -666,6 +751,7 @@ func _original_first_note(game: String) -> void:
 # Exercise the decoder independently of the profile's unlock table. This is
 # not a claim that a fresh player should be allowed to navigate all 17 songs.
 func _check_preparation_corpus(p: Player) -> void:
+	p.set_process(false)
 	var all_song_ids: Array[int] = []
 	for id in range(1, 21):
 		all_song_ids.append(id)
@@ -675,20 +761,27 @@ func _check_preparation_corpus(p: Player) -> void:
 	var silent := 0
 	for code in catalog:
 		check(p.start_musicu_session(code) and p._performance.pending, "visible prepare (including warm cache): " + code)
-		var deadline := Time.get_ticks_msec() + 15000
-		while p._performance.pending and p.musicu_renderer.curtain == null and Time.get_ticks_msec() < deadline:
-			await process_frame
-		check(p.musicu_renderer.curtain != null and p.musicu_renderer.curtain_title.image.get_size() == Vector2i(480, 188),
+		if not await _original_swirl_terminal(p, code):
+			return
+		check(p.musicu_renderer.curtain_title.image.get_size() == Vector2i(480, 188),
 			"authored intro: " + code)
-		p._process(82.0 / 30.0)
-		check(p._performance.can_judge() and p.audio_mgr.last_bgm_path.get_base_dir().get_file() == code
-			and not p.engine.musicu.notes.is_empty() and p.musicu_keysounds_loaded > 0
-			and p.musicu_renderer.song_bg_surface != null, "prepared song and owned track: " + code)
+		p._process(81.0 / 30.0)
+		check(p.musicu_renderer.curtain != null and p.musicu_renderer.curtain.steps == 81
+			and p._performance.pending and not p._performance.can_judge()
+			and not p.audio_mgr.bgm_player.playing and p.engine.musicu.current_pcm_pos == 0,
+			"the full curtain still owns input at p81: " + code)
+		p._process(1.0 / 30.0)
+		var owned := p._performance.can_judge() and p.audio_mgr.last_bgm_path.get_base_dir().get_file() == code \
+			and not p.engine.musicu.notes.is_empty() and p.musicu_keysounds_loaded > 0 \
+			and p.musicu_renderer.song_bg_surface != null
+		check(owned, "prepared song and owned track: " + code)
+		if not owned:
+			return # Do not inspect pre-projection records or mask a failed gate.
 		check(p.engine.musicu.performance_rank == 1 and not p.engine.musicu.full_auto,
 			"prepare keeps the selected Normal/manual profile: " + code)
 		var required := {}
 		for note in p.engine.musicu.notes:
-			check(note.key in "asdfjkl;" and not note.automatic, "Normal keyboard domain: " + code)
+			check(note.key in "asdfjkl;" and note.has("automatic") and not note.automatic, "Normal keyboard domain: " + code)
 			checked += 1
 			required[String(note.keysound).to_lower()] = true
 			if p.audio_mgr.get_keysound_stream(note.keysound) == null:
