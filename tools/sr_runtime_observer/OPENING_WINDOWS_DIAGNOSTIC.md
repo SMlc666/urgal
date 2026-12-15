@@ -61,6 +61,30 @@ arbitrary executable can be supplied. No device-side application attachment.
   parity; exit 2 means not observed (the fixed reason explains the gate).
   `ORIGINAL_PAIR=NOT_RUN` remains unconditional.
 
+A separate `startup_census` may accompany a failed bind even if there was
+no qualifying foreground geometry. At most 32 samples are taken during
+the existing startup budget, at least 250 ms apart. Each sample checks the
+retained live process before and after, matches the current input desktop
+and session, and enumerates at most 256 top-level candidates. Only roots
+with the exact process owner are checked for class or visibility. Two
+consecutive complete observations agreeing on the owned root identities,
+class buckets and visibility are required before publishing a census.
+The latest corroborated snapshot emits fixed fields `status`, `game`,
+`splash`, `other`, `foreground` and `elapsed_ms`; an aborted, unstable,
+or uncorroborated census reports only `status=unverified`. The foreground
+is reported as `unverified` if it changed within or between those snapshots.
+`not_observed` means no exact class match in that bounded snapshot of the
+runner's current input desktop, not that the form never existed. An unknown
+owned class stays `other` regardless of its dimensions, visibility, or
+foreground status. This supplemental census never extends observation or
+supplies a candidate to the receiver/title/Start/wait gates.
+
+The third authored-windowed [original run](https://github.com/SMlc666/urgal/actions/runs/49575974352)
+retained a rejected `other_class_foreground` observation at about 1.3 s;
+no client shape, Start or first-wait frame was measured. That result
+cannot establish that the exact game and splash forms were absent from
+the desktop behind that foreground window.
+
 The capture is a screen DC's physical `SRCCOPY` into a bounded RGB DIB,
 not an exclusive DirectDraw backbuffer and not an independent compositor
 oracle. Black on native Windows would not by itself prove an engine drawing
@@ -88,6 +112,8 @@ adapter on native Windows. It starts its own cross-process borderless color
 fixture with an allowlisted environment, verifies both physical patterns and
 the missing-input control, and targets only that exact owned fixture. A
 second, read-only census smoke checks a synthetic 320×240 splash first
-without, then with a hidden synthetic game-class window in its own child. Set a
+without, then with a hidden synthetic game-class window in its own child. A
+third child verifies that the independent inventory sees a hidden synthetic
+game class even with an unknown-class foreground. Set a
 one-minute workflow deadline; a noninteractive host fails closed. The
 fixture's success does not establish DirectDraw or original behavior.

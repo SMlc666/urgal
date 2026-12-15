@@ -26,7 +26,7 @@ def _image(stage):
     return result.tobytes()
 
 
-def _fixture(*, splash=False, hidden_game=False):
+def _fixture(*, splash=False, hidden_game=False, unknown_class=False):
     """Native borderless synthetic window; no originals, credentials or files."""
     if os.name != "nt" or _size(_H) != 8:
         return 2
@@ -129,7 +129,7 @@ def _fixture(*, splash=False, hidden_game=False):
                 0, game, "Synthetic hidden game", 0x80000000, (width-SIZE[0])//2,
                 (height-SIZE[1])//2, *SIZE, None, None, module, None):
             return 2
-    name = "TSplashForm" if splash else "UrgalSyntheticOpeningSmoke"
+    name = "TSplashForm" if splash and not unknown_class else "UrgalSyntheticOpeningSmoke"
     if not register_class(name):
         return 2
     hwnd = create(0, name, "Synthetic opening fixture", 0x80000000, (width-w)//2, (height-h)//2,
@@ -190,6 +190,7 @@ def _smoke_startup_role():
         for arg, expected in (
             ("--fixture-splash", "splash_foreground_game_not_observed"),
             ("--fixture-hidden-game", "splash_foreground_game_hidden_nonforeground"),
+            ("--fixture-unknown-foreground", "independent_hidden_game"),
         ):
             with subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()), arg],
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -197,15 +198,23 @@ def _smoke_startup_role():
                 try:
                     deadline, previous = time.monotonic() + 4, None
                     while time.monotonic() < deadline and child.poll() is None:
-                        current = None
-                        try:
-                            desktop.current(child.pid)
-                        except _GeometryError as err:
-                            if err.observation.client_size == SPLASH_SIZE:
-                                current = desktop.startup_role(child.pid, err.observation)
-                        except DiagnosticError:
-                            pass
-                        if current is not None and current == previous and current.role == expected:
+                        current, complete = None, False
+                        if expected == "independent_hidden_game":
+                            current = desktop.owned_startup_census(child.pid)
+                            if current is not None and current == previous:
+                                report = current.report(previous, 0)
+                                complete = (report["game"], report["splash"], report["foreground"]) == (
+                                    "hidden", "not_observed", "other")
+                        else:
+                            try:
+                                desktop.current(child.pid)
+                            except _GeometryError as err:
+                                if err.observation.client_size == SPLASH_SIZE:
+                                    current = desktop.startup_role(child.pid, err.observation)
+                            except DiagnosticError:
+                                pass
+                            complete = current is not None and current == previous and current.role == expected
+                        if complete and child.poll() is None:
                             break
                         previous = current
                         time.sleep(.10)
@@ -224,6 +233,8 @@ def main():
         return _fixture(splash=True)
     if sys.argv[1:] == ["--fixture-hidden-game"]:
         return _fixture(splash=True, hidden_game=True)
+    if sys.argv[1:] == ["--fixture-unknown-foreground"]:
+        return _fixture(splash=True, hidden_game=True, unknown_class=True)
     if sys.argv[1:]:
         return 2
     try:
@@ -231,6 +242,8 @@ def main():
         print("WINDOWS_STARTUP_ROLE_SMOKE=pending scope=synthetic_fixture ORIGINAL_PAIR=NOT_RUN")
         _smoke_startup_role()
         print("WINDOWS_STARTUP_ROLE_SMOKE=splash_and_hidden_game_verified scope=synthetic_fixture ORIGINAL_PAIR=NOT_RUN")
+        print("WINDOWS_STARTUP_CENSUS_SMOKE=unknown_foreground_hidden_game_verified "
+              "scope=synthetic_fixture ORIGINAL_PAIR=NOT_RUN")
         reason = "screen_and_input_verified"
     except DiagnosticError as err:
         reason = err.code

@@ -25,6 +25,8 @@ STARTUP_SECONDS = 8
 VERIFIED_SPLASH_EXTRA_SECONDS = 8
 STARTUP_POLL_SECONDS = .10
 MAX_ENUM_WINDOWS = 256
+MAX_CENSUS_SAMPLES = 32
+CENSUS_INTERVAL_SECONDS = .25
 SPLASH_SIZE = (320, 240)
 BRACKET_NS = 50_000_000
 ADJACENT_NS = 200_000_000
@@ -39,8 +41,9 @@ DESKTOP_REASONS = frozenset({
 
 
 class DiagnosticError(RuntimeError):
-    def __init__(self, code):
+    def __init__(self, code, *, census=None):
         self.code = code if code in DESKTOP_REASONS else "internal_error"
+        self.census = census
         super().__init__(self.code)
 
 
@@ -61,11 +64,57 @@ class _StartupRole:
 
 
 class _GeometryError(DiagnosticError):
-    def __init__(self, observation, startup=None, startup_elapsed_ms=None):
+    def __init__(self, observation, startup=None, startup_elapsed_ms=None, *, census=None):
         self.observation = observation
         self.startup = startup
         self.startup_elapsed_ms = startup_elapsed_ms
-        super().__init__("receiver_geometry_mismatch")
+        super().__init__("receiver_geometry_mismatch", census=census)
+
+
+@dataclass(frozen=True, repr=False)
+class _OwnedCensus:
+    # Private owner-relative identities in sorted order; never serialize.
+    roots: tuple
+    foreground: tuple
+
+    def report(self, earlier, elapsed_ms):
+        result = {"status": "verified", "elapsed_ms": elapsed_ms,
+                  "foreground": self.foreground[0] if self.foreground == earlier.foreground
+                  else "unverified"}
+        for role in ("game", "splash", "other"):
+            forms = [item for item in self.roots if item[2] == role]
+            result[role] = ("not_observed" if not forms else "multiple" if len(forms) > 1
+                            else "present" if role == "other" else forms[0][3])
+        return result
+
+
+class _CensusTracking:
+    def __init__(self):
+        self._previous = self._retained = None
+        self._next = 0.0
+        self._attempts = 0
+
+    def observe(self, api, pid, require_live, now, began):
+        stamp = now() - began
+        if stamp < self._next or self._attempts >= MAX_CENSUS_SAMPLES:
+            return
+        self._next = stamp + CENSUS_INTERVAL_SECONDS
+        self._attempts += 1
+        require_live()
+        current = api.owned_startup_census(pid)
+        require_live()
+        if current is not None and self._previous is not None and current.roots == self._previous.roots:
+            last_ms = min(round((now() - began) * 1000),
+                          (STARTUP_SECONDS + VERIFIED_SPLASH_EXTRA_SECONDS) * 1000)
+            self._retained = current.report(self._previous, last_ms)
+        self._previous = current
+
+    def report(self):
+        if self._retained is not None:
+            return self._retained
+        if self._attempts:
+            return {"status": "unverified"}
+        return None
 
 
 @dataclass(frozen=True, repr=False)
@@ -88,7 +137,7 @@ class _Receipt:
     black_onset: int = 0
     colored_recovery: int = 0
 
-    def encode(self, geometry=None, startup=None, startup_elapsed_ms=None):
+    def encode(self, geometry=None, startup=None, startup_elapsed_ms=None, census=None):
         report = {**vars(self), "status": "NOT_RUN"}
         if geometry is not None:
             report["geometry_stage"] = geometry.stage
@@ -97,6 +146,8 @@ class _Receipt:
         if startup is not None:
             report["startup_role"] = startup.role
             report["startup_elapsed_ms"] = startup_elapsed_ms
+        if census is not None:
+            report["startup_census"] = census
         return json.dumps(report, sort_keys=True, separators=(",", ":"))
 
 
@@ -493,14 +544,31 @@ class _Desktop:
         if geometry.client_size != SPLASH_SIZE:
             return _StartupRole("splash_class_extent_unverified", agree) if foreground() else None
 
+        roots = self._startup_root_scan(pid)
+        if not foreground() or self._startup_class(hwnd) != "splash":
+            return None
+        if roots is None or (hwnd, tid, "splash", "visible") not in roots:
+            return _StartupRole("splash_foreground_census_unverified", agree)
+        games = tuple((window, thread, visibility) for window, thread, kind, visibility in roots
+                      if kind == "game")
+        if len(games) > 1:
+            return _StartupRole("splash_foreground_game_ambiguous", agree + games)
+        if games:
+            return _StartupRole("splash_foreground_game_" + games[0][2] + "_nonforeground",
+                                agree + games)
+        return _StartupRole("splash_foreground_game_not_observed", agree)
+
+    def _startup_root_scan(self, pid):
         enumerated = set()
-        games = []
-        unreadable = False
-        splash_seen = False
+        roots = []
+        stopped = False
 
         @self._enum_proc
         def visit(candidate, _ignored):
-            nonlocal unreadable, splash_seen
+            nonlocal stopped
+            # Default fail-closed: a stopped/bounded/truncated callback may
+            # not turn a partial owned-root list into evidence of absence.
+            stopped = True
             try:
                 if candidate in enumerated or len(enumerated) >= MAX_ENUM_WINDOWS:
                     return False
@@ -508,55 +576,67 @@ class _Desktop:
                 owner = _D()
                 owner_tid = self.GetWindowThreadProcessId(candidate, _ref(owner))
                 if not owner_tid:
-                    unreadable = True
                     return False
-                if owner.value != pid:
-                    return True
-                root = self.GetAncestor(candidate, 2)
-                if not root:
-                    return False
-                if root != candidate:
-                    return True
-                candidate_class = self._startup_class(candidate)
-                if candidate_class is None or not self._startup_owned_root(candidate, pid, owner_tid):
-                    unreadable = True
-                    return False
-                if candidate == hwnd:
-                    if candidate_class != "splash" or owner_tid != tid:
+                if owner.value == pid:
+                    root = self.GetAncestor(candidate, 2)
+                    if not root:
                         return False
-                    splash_seen = True
-                if candidate_class == "game":
-                    visibility = "hidden"
-                    if self.IsWindowVisible(candidate):
-                        if self.IsIconic(candidate):
-                            visibility = "iconic"
-                        else:
-                            cloaked = _D()
-                            if self.DwmGetWindowAttribute(candidate, 14, _ref(cloaked), _size(cloaked)):
-                                unreadable = True
-                                return False
-                            visibility = "cloaked" if cloaked.value else "visible"
-                    if not self._startup_owned_root(candidate, pid, owner_tid):
-                        unreadable = True
-                        return False
-                    games.append((candidate, owner_tid, visibility))
+                    if root == candidate:
+                        kind = self._startup_class(candidate)
+                        if kind is None:
+                            return False
+                        visibility = "not_measured"
+                        if kind in ("game", "splash"):
+                            visibility = "hidden"
+                            if self.IsWindowVisible(candidate):
+                                if self.IsIconic(candidate):
+                                    visibility = "iconic"
+                                else:
+                                    cloaked = _D()
+                                    if self.DwmGetWindowAttribute(candidate, 14, _ref(cloaked), _size(cloaked)):
+                                        return False
+                                    visibility = "cloaked" if cloaked.value else "visible"
+                        if not self._startup_owned_root(candidate, pid, owner_tid):
+                            return False
+                        roots.append((candidate, owner_tid, kind, visibility))
+                stopped = False
                 return True
             except Exception:
                 # No exception may cross the Win32 callback ABI.
-                unreadable = True
                 return False
 
-        complete = self.EnumWindows(visit, 0) and not unreadable and splash_seen
-        if not foreground() or self._startup_class(hwnd) != "splash":
+        if not self.EnumWindows(visit, 0) or stopped:
             return None
-        if not complete:
-            return _StartupRole("splash_foreground_census_unverified", agree)
-        if len(games) > 1:
-            return _StartupRole("splash_foreground_game_ambiguous", agree + tuple(sorted(games)))
-        if games:
-            return _StartupRole("splash_foreground_game_" + games[0][2] + "_nonforeground",
-                                agree + tuple(games))
-        return _StartupRole("splash_foreground_game_not_observed", agree)
+        if any(not self._startup_owned_root(hwnd, pid, tid) for hwnd, tid, _, _ in roots):
+            return None
+        return tuple(sorted(roots))
+
+    def owned_startup_census(self, pid):
+        """Observe authored Win32 class buckets independently of focus/geometry."""
+        try:
+            if self._session(pid) != self._session(os.getpid()):
+                return None
+            self._input_desktop(None)
+            before = self.GetForegroundWindow()
+            roots = self._startup_root_scan(pid)
+            after = self.GetForegroundWindow()
+            self._input_desktop(None)
+            if roots is None:
+                return None
+        except DiagnosticError:
+            return None
+        focus = ("unverified",)
+        if before != after:
+            pass  # role inventory still valid; focus raced this census
+        elif not before:
+            focus = ("none",)
+        else:
+            match = next(((hwnd, tid, kind) for hwnd, tid, kind, _ in roots if hwnd == before), None)
+            if match:
+                focus = match[2], match[:2]  # own identity for cross-snapshot agreement only
+            else:
+                focus = ("not_observed_owned_root",)
+        return _OwnedCensus(roots, focus)
 
     def capture(self, rect):
         w, h = SIZE
@@ -661,6 +741,7 @@ def _bind_receiver(api, pid, require_live, *, now=time.monotonic, sleep=time.sle
     previous_geometry = retained_geometry = None
     previous_startup = retained_startup = None
     startup_ms = None
+    census = _CensusTracking() if startup_probe else None
     in_grace = False
     grace_extra_sample = False
     for _ in range(max_polls):
@@ -703,6 +784,8 @@ def _bind_receiver(api, pid, require_live, *, now=time.monotonic, sleep=time.sle
             else:
                 previous_geometry = None
             previous_startup = startup
+            if census is not None:
+                census.observe(api, pid, require_live, now, began)
             # Only one extra sample to confirm a newly appeared game class
             # while the verified splash retains the foreground. Unknown,
             # changed, or unrelated rejected candidates terminate grace.
@@ -724,8 +807,9 @@ def _bind_receiver(api, pid, require_live, *, now=time.monotonic, sleep=time.sle
             # Publish the geometry associated with the retained role, never a
             # previously rejected window's unrelated dimensions.
             retained_geometry = retained_startup.agreement[0]
-        raise _GeometryError(retained_geometry, retained_startup, startup_ms)
-    raise DiagnosticError(strongest)
+        raise _GeometryError(retained_geometry, retained_startup, startup_ms,
+                             census=census.report() if census is not None else None)
+    raise DiagnosticError(strongest, census=census.report() if census is not None else None)
 
 
 def main(argv=None):
@@ -733,7 +817,7 @@ def main(argv=None):
     parser.add_argument("game_dir", type=Path, help="authenticated original staging root")
     args = parser.parse_args(argv)
     receipt = _Receipt()
-    geometry = startup = startup_ms = None
+    geometry = startup = startup_ms = census = None
     try:
         desktop = _Desktop()
         with desktop.scope():
@@ -744,13 +828,15 @@ def main(argv=None):
                 _observe(receipt, receiver, original)
     except DiagnosticError as err:
         receipt.reason = err.code
-        if receipt.phase == "original_launched" and isinstance(err, _GeometryError):
-            geometry, startup, startup_ms = err.observation, err.startup, err.startup_elapsed_ms
+        if receipt.phase == "original_launched":
+            census = err.census
+            if isinstance(err, _GeometryError):
+                geometry, startup, startup_ms = err.observation, err.startup, err.startup_elapsed_ms
     except StateError as err:
         receipt.reason = err.code if err.code in REASONS else "internal_error"
     except Exception:
         receipt.reason = "internal_error"
-    print("WINDOWS_OPENING_DIAGNOSTIC=" + receipt.encode(geometry, startup, startup_ms) + " ORIGINAL_PAIR=NOT_RUN")
+    print("WINDOWS_OPENING_DIAGNOSTIC=" + receipt.encode(geometry, startup, startup_ms, census) + " ORIGINAL_PAIR=NOT_RUN")
     # Nonzero means this diagnostic couldn't complete, not a parity failure.
     return 0 if receipt.reason == "receipt" else 2
 
