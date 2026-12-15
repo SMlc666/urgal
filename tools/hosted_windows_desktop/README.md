@@ -1,0 +1,49 @@
+# Native Windows desktop canary for #51
+
+This asset-free `windows-2025` job answers one question: can this GitHub-hosted
+runner actually capture screen pixels and deliver a real click to its own
+focused Win32 window? It is intentionally separate from the opening workflow.
+It reads no Drive links or game data, uses no secrets, and uploads no artifact.
+`ORIGINAL_PAIR=NOT_RUN` is printed on every terminal result.
+
+- The live probe requires an interactive visible window station, a positive
+  process session, and matching thread/input desktop names in that station.
+  It does not modify the session, switch desktops, or force foreground focus.
+- A synthetic borderless WinForms fixture paints an exact 640×480 client.
+  Its handle, owning PID/thread, visible foreground/focus, physical client
+  and window bounds, and ownership of all sampled pixels are independently
+  checked around the screen captures. Four 3×3 regions are read with
+  `Graphics.CopyFromScreen` twice before and twice after the expected click.
+  No images, desktop names, identifiers, coordinates or raw errors are emitted.
+- Input is sent only after the focused owner and exact target are verified
+  and the cursor reaches the intended point. An exact, one-time pair of
+  left-down/left-up messages bearing this process's fresh input token must
+  reach the fixture. Its new colors cannot appear without the accepted up.
+- Pure selfcheck validates the data path and deliberately rejects missing
+  input, stale capture and unexpected input. The live probe repeats the
+  missing-input control before sending the click, then replays a saved
+  pre-click marker after the real click and rejects it as stale. Neither
+  control can be passed by a missing real click.
+- The workflow is bounded by one minute per step. A noninteractive or
+  unverifiable host returns a fixed nonzero status instead of making
+  a capture/input claim. Only `screen_and_input_verified` means the
+  fixture screen and input canary passed. This says nothing about legacy
+  DirectDraw rendering, game timing, Android, or original-vs-port parity.
+
+Use the public workflow's **Run workflow** button, or from an interactive
+Windows PowerShell 5.1 test environment:
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1
+```
+
+Append `-SelfcheckOnly` to compile and run the pure verification controls
+without opening a window or sending input. During local live use, do not
+move the mouse or focus another window; the live check expects the fixture
+to take focus naturally. On GitHub, changes under this directory or to the
+workflow also run it for review.
+
+API references: [OpenInputDesktop](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-openinputdesktop),
+[GetMessageExtraInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmessageextrainfo),
+[SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput),
+and [CopyFromScreen](https://learn.microsoft.com/en-us/dotnet/api/system.drawing.graphics.copyfromscreen?view=netframework-4.8.1).
