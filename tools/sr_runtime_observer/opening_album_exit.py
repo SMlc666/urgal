@@ -236,36 +236,47 @@ def measure(ref, held, down, up, captures):
     return _measure_after_source(ref, held, up, captures)
 
 
-def hover_release_source(ref, before, early, held, down, up, native_detail):
-    """An independent transition-only baseline; never grants a pressed image."""
+def hover_release_source_refusal(ref, before, early, held, down, up, native_detail):
+    """Explain a withheld release-only baseline; None proves the source only."""
     check_release_bracket(held, down, up)
-    # check_held must positively identify the refusal class, not an arbitrary
-    # third color. Normal pressed-looking captures use the unchanged scorer.
     try:
         ref.check_held(held, before, down)
     except Unobserved as exc:
-        if str(exc) != "held_button_remains_hover":
-            return False
+        if str(exc) not in HOVER_HELD_STAGES:
+            return "hover_release_source_unverified"
     else:
-        return False
-    if (native_detail != "down_with_pressed_tile" or ref.exit_atlas is None
+        return "hover_release_source_unverified"
+    atlas = ref.exit_atlas
+    if (native_detail != "down_with_pressed_tile" or atlas is None
             or early is None or not valid(early.interval, FRAME_MS)
-            or not down.end <= early.interval.begin < early.interval.end <= held.interval.begin):
-        return False
-    for shot in (before, early, held):
-        if (not ref.page_is(shot.image, "album")
-                or ref.exit_atlas.classify(shot.image) != "hover_tile"):
-            return False
-    # The in-situ image used to fit the transition must remain continuous at
-    # the actual source sample points, including the Wait-heading ROI.
-    points = ref.points + ref.word
+            or not down.end <= early.interval.begin < early.interval.end <= held.interval.begin
+            or not ref.page_is(early.image, "album")
+            or any(atlas.classify(item.image) != "hover_tile" for item in (early, held))):
+        return "hover_release_source_unverified"
+    # A composed before-hover refusal is not enough to prove that the
+    # original left hover. Check the independently authored cells, but
+    # never waive the exact pre-down acquisition bracket or page anchor.
+    if (before is None or not valid(before.interval, FRAME_MS)
+            or not 0 <= down.begin - before.interval.end <= FRAME_MS * NS_MS):
+        return "hover_release_before_clock_unverified"
+    if not ref.page_is(before.image, "album"):
+        return "hover_release_before_album_unverified"
+    if atlas.classify(before.image) != "hover_tile":
+        return "hover_release_before_atlas_unverified"
+    # Keep the frozen source byte-exact at every transition fit point,
+    # including the Wait-heading ROI and the opaque atlas cells. All three
+    # point sets deliberately omit the cursor.
+    points = (*ref.points, *ref.word, *atlas.points)
     pixels = _samples(held.image, points)
-    return all(_samples(item.image, points) == pixels for item in (before, early))
+    if any(_samples(item.image, points) != pixels for item in (before, early)):
+        return "hover_release_source_changed"
+    return None
 
 
 def measure_hover_release(ref, before, early, held, down, up, captures, native_detail):
-    if not hover_release_source(ref, before, early, held, down, up, native_detail):
-        raise Unobserved("hover_release_source_unverified")
+    refusal = hover_release_source_refusal(ref, before, early, held, down, up, native_detail)
+    if refusal is not None:
+        raise Unobserved(refusal)
     if not captures or captures[0].interval.begin < up.end:
         raise Unobserved("noncontiguous_capture")
     return _measure_after_source(ref, held, up, captures)
@@ -347,10 +358,8 @@ def _measure_after_source(ref, held, up, captures):
             "noise_ms":noise_edge,"stable_title_ms":_bounds(stable.begin,prior.end,up)}
 
 
-NATIVE_HELD_STAGES = frozenset((
-    "held_button_matches_neutral", "held_button_unclassified",
-    "held_button_matches_hover", "held_button_remains_hover",
-))
+HOVER_HELD_STAGES = frozenset(("held_button_matches_hover", "held_button_remains_hover"))
+NATIVE_HELD_STAGES = HOVER_HELD_STAGES | {"held_button_matches_neutral", "held_button_unclassified"}
 RESULT_STAGES=frozenset((
     "anchor_geometry","indistinct_pages","wait_anchor_weak","noise_anchor_weak",
     "button_anchor_weak","invalid_release_bracket","held_source_unverified","capture_count",
@@ -367,7 +376,9 @@ RESULT_STAGES=frozenset((
 )) | NATIVE_HELD_STAGES
 KEYS=("first_fade_ms","loading_ms","noise_ms","stable_title_ms")
 HOVER_RELEASE_STAGES = frozenset((
-    "hover_release_source_unverified", "input_scope", "capture_count", "noncontiguous_capture",
+    "hover_release_source_unverified", "hover_release_before_clock_unverified",
+    "hover_release_before_album_unverified", "hover_release_before_atlas_unverified",
+    "hover_release_source_changed", "input_scope", "capture_count", "noncontiguous_capture",
     "unstable_title", "source_reappeared", "fade_reversed", "first_change_unverified",
     "unclassified_transition", "stable_title_unverified_after_source",
     "stable_title_unverified_after_fade", "stable_title_unverified_after_loading",
@@ -416,7 +427,7 @@ def safe_receipt(row):
             if "atlas_button" in extras and not valid_details(side["atlas_button"]):
                 return None
             if "release_only" in extras and (
-                    stage != "held_button_remains_hover" or side.get("native_button") != "down_with_pressed_tile"
+                    stage not in HOVER_HELD_STAGES or side.get("native_button") != "down_with_pressed_tile"
                     or side.get("atlas_button") != {"earlier_sample":"hover_tile","held_sample":"hover_tile"}
                     or not _valid_hover_release(side["release_only"])):
                 return None

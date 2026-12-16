@@ -155,13 +155,23 @@ pressed result already be drawn or scanned out when Button1 is released.
 The missing optical press remains a real witness refusal, not an
 indication that Exit itself failed or that the atlas has no press art.
 
-The optional original-only nested `release_only` field preserves that
-top-level `NOT_RUN / held_button_remains_hover` verbatim. It uses no extra
-input. It requires the already verified same-client Button1 pair at the
+Run 99
+showed the same independent early/held hover and native down, but refused
+as `held_button_matches_hover`: the timestamped pre-down Album frame did
+not satisfy the composed before-hover mask. That does not tell us if the
+opaque native hover pixels agreed before the press.
+
+The optional original-only nested `release_only` field preserves either
+top-level hover refusal verbatim. It uses no extra input. It requires the already verified same-client Button1 pair at the
 approved Album Exit point, exact same authored native object showing
 logical down and tile 2, and correctly ordered pre-down, early-down and
 held acquisitions. All three must agree at outside-cursor transition
-probe points and match the independent opaque hover-tile anchor.
+probe points and match the independent opaque hover-tile anchor. They
+must also be byte-exact on those classified atlas cells. A missing
+pre-down clock, Album page, atlas hover, or exact source continuity
+receives only a fixed nested refusal; the observer does not acquire
+further images on that refusal. A failure of the composed pre-down mask
+alone is not an authored-atlas match.
 Only then can the unchanged Fade → authored Loading → Noise → stable
 Title classifier examine after-release frames using that frozen optical
 source. The first frame must start after the verified release bracket.
