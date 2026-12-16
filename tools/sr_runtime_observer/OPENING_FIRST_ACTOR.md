@@ -6,8 +6,8 @@ disposable NoSync profile. It receives the successful ENV12-to-PC994
 proof in the same live original process. A serialized report cannot
 supply that proof. Existing room, ENV12 and held-button diagnostics are
 unchanged. The new mode does not download, reseal, save a cache, launch
-the port or upload raw evidence. It reports ORIGINAL_PAIR=NOT_RUN; no
-native PC1162 success is claimed until the protected run actually reaches it.
+the port or upload raw evidence. It reports ORIGINAL_PAIR=NOT_RUN; the separate
+first-actor receipt credits only an independently observed native endpoint.
 
 ## From the verified PC994 wait
 
@@ -159,3 +159,69 @@ captures only to exercise the insertion predicate. The three centered
 bands changed 79%, 57%, and 78%, outer controls were unchanged, and
 replaying the same frame failed the insertion check. Neither reference
 screenshot is retained, and neither is a native oracle.
+
+### Native-derived PC1162 apertures
+
+The native adapter cannot accept a serialized receipt as an owned live window
+or infer motion from an object counter. These apertures come from the pinned
+original, not from an Urgal frame.
+
+- **Eye and feather.** Read the exact uncompressed HyPack 0x0300 actor 90
+  PNG, EyeAnime/FeaAnime matching records, BMP eye and PNG feather. Native
+  (42AB00/42AD9E) selects the first matching record; (42AC48) uses
+  the BMP eye when its PNG alternative is absent. The 320×480 actor in
+  slot 1 starts at (160,0) from the native stage origins. Native 42D550
+  draws body, 42D148 eye and 42D2F8 feather. From the source CSV offsets
+  (124,112) and (78,199) and the actual two-cell BMP / three-cell PNG
+  strides, the crops are (284,112) 66×42 and (238,199) 156×43. The opaque
+  body guard (300,259,314,271) is outside both apertures.
+- **Window rain.** Native 436B9D..436BC2/429B08..429B1E transfers
+  period/place/packed stage. The 18:00 period and Place2/BG1260 select
+  Type5 and resolved EvBG PNG265 (429EAA..429F27, 42A329..42A3D8).
+  The chosen (43,227,84,271) rectangle is 1804 alpha255 samples in the
+  original mask; a dry room guard (460,150,500,195) is alpha0 throughout.
+  This tests local vertical change, not exact RGB565 brightness or
+  native timing. Type5 itself uses 42C5C2 and 42DD52→42DD8D→40CB3C.
+- **Colon.** Embedded original TimeWin DFM has width 81, TimeSep
+  local (35,2) of size 11×21, and Hour1/Min2 offsets 0/59 with 22×26
+  size. Native 4327A4 and 432DE6..432E08 write actual settled
+  (640−81,0), not designer X560. That puts the colon at
+  (594,2,605,23) with digit guards (559,0,581,26) and (618,0,640,26).
+  432BE4..432C23 updates TimeSep independently.
+
+The live caller must retain the **same original process/window** after
+PC1162 and verify no cross-input/modal/layout changes around the
+entire passive cohort. Across each acquisition it must require pinned
+ordinary WAIT SNAP1+PC1162, live TAVG mode3 (436ABF→4352D4), Novel off
+(5E13D4), Normal (5FD114), Stage ready (+A1), BG265/Place2/Type5, and
+the independently visible actor, ordinary dialogue and book. Native
+date/time (432958) and dry/body/digit pixels are separate controls.
+The timer's SNAP0/live mode2, a typed actor slot alone, a port image,
+or an older public receipt is not a substitute. No new input is
+authorized by a passive observation, and no crop or raw time is emitted.
+
+## Opt-in live passive bracket (NoSync only)
+
+#103 observed the exact settled original PC1162 endpoint in the same role after
+its strict timer. The default actor selector still stops there and emits the
+same endpoint-only receipt. Set `actor_effects: true` together with
+`story-first-actor-virtual`, cache-only and NoSync to request a separate passive
+readout. No new route, process, input, asset download, sealing or raw capture is
+introduced. In particular, no input is issued at PC1162.
+
+The sidecar starts only in the live terminal callback, with the same role token
+from PC994. It arms XRecord for delivered core key, button and motion events
+for the already verified private client. It waits for RecordEnd and refuses
+intervening traffic; clear key/pointer samples alone are not the receipt. It
+reads the app drawable only when the exact owned 640×480 RGB565 hierarchy is
+uncovered before and after the acquire. Ordinary stabilized text and some
+visible book ink corroborate the bracket. There is no XGrabServer or pixel
+export.
+
+Each image is bracketed by the same exact actor ledger, executable/script/VM,
+live mode 3, no modal, Normal, ordinary non-Novel, resolved Stage265/Place2/
+Type5 and settled visible TimeWin. The four ROIs above and the dry/portrait/
+digit controls are independent. Public rows are limited to fixed scoped
+channel statuses/refusal classes; there is no port, matrix or timing credit.
+A refused side readout does not negate the qualified route endpoint. The
+actual optical sidecar is unrun until a subsequent protected original execution.
