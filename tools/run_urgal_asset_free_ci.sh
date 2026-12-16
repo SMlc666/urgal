@@ -35,6 +35,7 @@ for test in \
     tests/test_virtual_reader.gd \
     tests/test_mobile_launcher.gd \
     tests/test_mobile_fonts.gd \
+    tests/test_hy_perf_probe.gd \
     tests/test_gdext_hy_codec.gd \
     tests/kogado_hy/test_hy_generic_architecture.gd \
     tests/kogado_hy/test_hy_component_tree.gd \

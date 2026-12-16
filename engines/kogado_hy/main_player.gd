@@ -1,5 +1,6 @@
 class_name KogadoHyMainPlayer
 extends Control
+var perf_probe: Variant = null # Debug APK opt-in only.
 
 ## Session host: boot, VM, playback, checkpoints and scene lifecycle.
 ## Form input and action policy share this session, not a second copy of VM state.
@@ -1199,6 +1200,8 @@ func _advance_avg_button_animation(delta: float) -> void:
 
 
 func _process(delta: float) -> void:
+	if perf_probe != null:
+		perf_probe.delivery(self)
 	if app_state != AppState.AVG or avg_menu_open or _page_wipe.active():
 		_auto_clock.invalidate()
 	if _page_wipe.active():
@@ -1431,6 +1434,8 @@ func _process(delta: float) -> void:
 		avg_visible_chars = float(total_chars) if interval == 0 else minf(float(total_chars),
 			avg_visible_chars + delta * 3000.0 / interval)
 		if int(avg_visible_chars) != before:
+			if perf_probe != null:
+				perf_probe.reveal(self)
 			avg_dirty = true
 
 	# Native 4359B8 case 5 returns to dispatch as soon as painting finishes.
@@ -1466,10 +1471,17 @@ func _process(delta: float) -> void:
 func _input(event: InputEvent) -> void:
 	if _page_wipe.active():
 		return
+	if perf_probe != null:
+		perf_probe.route_in(self, event)
 	_forms.route(event)
+	if perf_probe != null:
+		perf_probe.route_out()
 
 
 func _notification(what: int) -> void:
+	if perf_probe != null and what in [NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_APPLICATION_FOCUS_OUT,
+			NOTIFICATION_WM_WINDOW_FOCUS_OUT, NOTIFICATION_VISIBILITY_CHANGED]:
+		perf_probe.break_capture()
 	if _page_wipe != null and what in [NOTIFICATION_WM_WINDOW_FOCUS_IN, NOTIFICATION_WM_WINDOW_FOCUS_OUT,
 			NOTIFICATION_APPLICATION_FOCUS_IN, NOTIFICATION_APPLICATION_FOCUS_OUT,
 			NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_APPLICATION_RESUMED, NOTIFICATION_PAUSED,
@@ -1570,6 +1582,8 @@ func advance_or_confirm() -> void:
 		_render_current_state()
 		return
 	if engine.vm.waiting_click:
+		if perf_probe != null:
+			perf_probe.accepted()
 		engine.vm.resume_click()
 		_step_vm_until_pause(256)
 		_render_current_state()
@@ -1668,11 +1682,16 @@ func _render_current_state() -> void:
 			_paint_modal_backdrop()
 			system_ui_renderer.render_menu_win()
 		else:
+			var compose_start := Time.get_ticks_usec() if perf_probe != null else -1
+			var submit_sequence := framebuffer.perf_submit_sequence if perf_probe != null else -1
 			var state := build_avg_render_state()
 			_presented_avg = {}
-			if surface_renderer.render_avg_frame(state) and not surface_renderer.avg_has_capture():
-				# Character and choice arrays are mutable VM state.
-				_presented_avg = state.duplicate(true)
+			if surface_renderer.render_avg_frame(state):
+				if perf_probe != null:
+					perf_probe.submitted(self, compose_start, submit_sequence)
+				if not surface_renderer.avg_has_capture():
+					# Character and choice arrays are mutable VM state.
+					_presented_avg = state.duplicate(true)
 		avg_dirty = false
 	elif app_state == AppState.MUSICU:
 		if _performance.pending or not _performance.error.is_empty():
@@ -1710,6 +1729,8 @@ func _render_current_state() -> void:
 func _on_vm_dialogue(_speaker: String, text: String) -> void:
 	# Positioning redraws existing rows immediately; reveal only the appended run.
 	avg_visible_chars = float(maxi(0, engine.vm.message_buffer.length() - text.length())) if engine.vm != null else 0.0
+	if perf_probe != null:
+		perf_probe.authored_text(self, int(avg_visible_chars))
 	if engine.vm != null:
 		# SR stores this interval once for the newly appended run. 427549
 		# sets delay zero for leading CP932 8179 (U+3010), independent of mode.
@@ -1722,6 +1743,8 @@ func _on_vm_dialogue(_speaker: String, text: String) -> void:
 		# 436178: skip active at output starts an instant reveal, unlike late skip.
 		if _reveal_interval == 0 or text.begins_with("【") or (engine.vm.dispatch_override and _skip_requested()):
 			avg_visible_chars = float(engine.vm.message_buffer.length())
+			if perf_probe != null:
+				perf_probe.reveal(self)
 	avg_dirty = true
 
 

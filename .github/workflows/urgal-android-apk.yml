@@ -2,6 +2,12 @@ name: Urgal Preview Android ARM64 debug APK
 
 on:
   workflow_dispatch:
+    inputs:
+      perf_probe:
+        description: "Build a separately named APK with the opt-in local Hy performance probe"
+        required: false
+        type: boolean
+        default: false
   pull_request:
     branches: [main]
     paths:
@@ -27,7 +33,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: urgal-apk-${{ github.event.pull_request.number || github.ref }}
+  group: urgal-apk-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.perf_probe == true && '-perf' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -39,6 +45,14 @@ jobs:
       YOSUGA_GAME_DIR: ''
       YOSUGA_BUILD_JOBS: '3'
     steps:
+      - name: Authorize optional diagnostic build
+        if: github.event_name == 'workflow_dispatch' && inputs.perf_probe == true
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = 'refs/heads/main'
+          test "${GITHUB_ACTOR,,}" = "${GITHUB_REPOSITORY_OWNER,,}"
+          test "${GITHUB_TRIGGERING_ACTOR,,}" = "${GITHUB_REPOSITORY_OWNER,,}"
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -88,6 +102,8 @@ jobs:
 
       - name: Export, verify ephemeral debug signature and audit actual APK
         id: audit
+        env:
+          PERF_PROBE: ${{ github.event_name == 'workflow_dispatch' && inputs.perf_probe == true }}
         run: |
           set -euo pipefail
           apps/entis/godot_port/tests/asset_free_checkout_guard.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
@@ -96,8 +112,20 @@ jobs:
           mkdir -p "$XDG_CONFIG_HOME/godot"
           tmp="$(mktemp -d "$RUNNER_TEMP/entis-debug.XXXXXXXX")"
           key="$tmp/debug.keystore"
-          apk="$tmp/Urgal-Preview-debug.apk"
-          trap 'rm -f -- "$key" "$apk" "$apk.idsig"' EXIT
+          suffix=""
+          if [[ "$PERF_PROBE" = "true" ]]; then
+            suffix="-perf"
+          fi
+          apk_name="Urgal-Preview-debug${suffix}.apk"
+          apk="$tmp/$apk_name"
+          preset_backup="$tmp/export_presets.cfg"
+          cleanup() {
+            if [[ -f "$preset_backup" ]]; then
+              cp -- "$preset_backup" "$GITHUB_WORKSPACE/export_presets.cfg"
+            fi
+            rm -f -- "$key" "$apk" "$apk.idsig"
+          }
+          trap cleanup EXIT
           keytool -genkeypair -noprompt -keystore "$key" -storetype JKS \
             -alias androiddebugkey -storepass android -keypass android -keyalg RSA -keysize 2048 \
             -validity 2 -dname 'CN=Android Debug,O=Android,C=US'
@@ -119,7 +147,39 @@ jobs:
           godot -s tests/test_mobile_fonts.gd -- --require-bundled
           grep -Eq '^App fonts: [0-9]+ checks; failures=0$' "$tmp/godot.log"
           grep -F 'CP932: 7325 ink checks' "$tmp/godot.log"
+          if [[ "$PERF_PROBE" = "true" ]]; then
+            # All generated paths resolve relative to the disposable runner
+            # checkout. Change only its export setting, during export only.
+            test -f core/launcher/mobile/hy_perf_probe.gd
+            cp -- export_presets.cfg "$preset_backup"
+            python3 - <<'PY'
+          from pathlib import Path
+
+          preset = Path("export_presets.cfg")
+          data = preset.read_bytes()
+          start = b'[preset.0]\n'
+          current = b'\ncustom_features=""\n'
+          enabled = b'\ncustom_features="urgal_perf_probe"\n'
+          options = b'\n[preset.0.options]\n'
+          header, sep, remainder = data.partition(options)
+          if (not sep or not header.startswith(start) or
+                  b'\nname="Android ARM64"\n' not in header or header.count(current) != 1):
+              raise SystemExit("Unexpected stock Android ARM64 preset")
+          app_id = b'\npackage/unique_name="org.urgal.player.preview"\n'
+          perf_id = b'\npackage/unique_name="org.urgal.player.preview.perf"\n'
+          label = b'\npackage/name="Urgal Preview"\n'
+          perf_label = b'\npackage/name="Urgal Perf Preview"\n'
+          if remainder.count(app_id) != 1 or remainder.count(label) != 1:
+              raise SystemExit("Unexpected stock Android package identity")
+          preset.write_bytes(header.replace(current, enabled, 1) + sep +
+                             remainder.replace(app_id, perf_id, 1).replace(label, perf_label, 1))
+          PY
+          fi
           godot --export-debug "Android ARM64" "$apk"
+          if [[ -f "$preset_backup" ]]; then
+            cp -- "$preset_backup" export_presets.cfg
+          fi
+          git diff --exit-code -- export_presets.cfg
           signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           "$signer" verify --verbose --print-certs "$apk" | tee "$tmp/certs"
           digest="$(keytool -exportcert -alias androiddebugkey -keystore "$key" -storepass android | sha256sum | cut -d' ' -f1)"
@@ -127,22 +187,56 @@ jobs:
           grep -Eq '^Verified using v2 scheme .*: true$' "$tmp/certs"
           grep -Eq '^Verified using v3 scheme .*: true$' "$tmp/certs"
           "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$apk" > "$tmp/badging"
-          grep -Fx "application-label:'Urgal Preview'" "$tmp/badging"
+          audit_mode=()
+          if [[ "$PERF_PROBE" = "true" ]]; then
+            grep -Fx "application-label:'Urgal Perf Preview'" "$tmp/badging"
+            audit_mode=(--perf)
+          else
+            grep -Fx "application-label:'Urgal Preview'" "$tmp/badging"
+          fi
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk"
           "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest print "$apk" > "$tmp/manifest.xml"
-          python3 tools/check_urgal_apk.py "$apk" "$tmp/manifest.xml" "$XDG_DATA_HOME/godot/export_templates/4.7.stable/android_debug.apk"
+          python3 tools/check_urgal_apk.py "$apk" "$tmp/manifest.xml" "$XDG_DATA_HOME/godot/export_templates/4.7.stable/android_debug.apk" "${audit_mode[@]}"
+          python3 - "$apk" "$PERF_PROBE" <<'PY'
+          import io, struct, sys, zipfile
+
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              settings = io.BytesIO(apk.read("assets/project.binary"))
+          if settings.read(4) != b"ECFG":
+              raise SystemExit("Unexpected packaged Godot settings")
+
+          def u32():
+              return struct.unpack("<I", settings.read(4))[0]
+
+          features = []
+          for _ in range(u32()):
+              key = settings.read(u32())
+              value = settings.read(u32())
+              if key == b"_custom_features":
+                  kind, length = struct.unpack_from("<II", value)
+                  if kind != 4 or length > len(value) - 8:
+                      raise SystemExit("Unexpected packaged custom-feature list")
+                  features += value[8:8 + length].split(b",")
+          if (b"urgal_perf_probe" in features) != (sys.argv[2] == "true"):
+              raise SystemExit("Packaged local performance feature does not match the dispatch input")
+          PY
           stage="$(mktemp -d "$RUNNER_TEMP/urgal-audited.XXXXXXXX")"
-          install -m 644 "$apk" "$stage/Urgal-Preview-debug.apk"
-          (cd "$stage" && sha256sum Urgal-Preview-debug.apk | tee SHA256SUMS && sha256sum -c SHA256SUMS)
+          install -m 644 "$apk" "$stage/$apk_name"
+          (cd "$stage" && sha256sum "$apk_name" | tee SHA256SUMS && sha256sum -c SHA256SUMS)
           echo "stage=$stage" >> "$GITHUB_OUTPUT"
+          echo "suffix=$suffix" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$apk_name" >> "$GITHUB_OUTPUT"
+          if [[ "$PERF_PROBE" = "true" ]]; then
+            echo "Optional local Hy performance probe feature enabled. No device run performed." >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo "Audited asset-free ARM64 debug APK with a temporary signing identity. Device launch and SAF not verified." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Retain only the verified debug APK and checksum
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: urgal-preview-arm64-debug-${{ github.run_id }}-${{ github.run_attempt }}
+          name: urgal-preview-arm64-debug${{ steps.audit.outputs.suffix }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ steps.audit.outputs.stage }}/Urgal-Preview-debug.apk
+            ${{ steps.audit.outputs.stage }}/${{ steps.audit.outputs.apk_name }}
             ${{ steps.audit.outputs.stage }}/SHA256SUMS
           if-no-files-found: error
           retention-days: 3
