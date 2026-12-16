@@ -24,6 +24,14 @@ NOT_RUN = {"status":"NOT_RUN","scope":"original","coverage_credit":"NONE",
 REASONS = frozenset((
     "actor_effect_endpoint","actor_effect_scope","actor_effect_bracket","actor_effect_input",
     "actor_effect_native_wait_unverified","actor_effect_visible_anchor_unverified",
+    "actor_effect_native_cursor","actor_effect_native_novel","actor_effect_native_profile",
+    "actor_effect_native_calendar","actor_effect_native_stage_id","actor_effect_native_actors",
+    "actor_effect_native_avg_owner","actor_effect_native_avg_mode","actor_effect_native_modal",
+    "actor_effect_native_stage_owner","actor_effect_native_stage_mode",
+    "actor_effect_native_stage_art","actor_effect_native_place","actor_effect_native_weather",
+    "actor_effect_native_subwin_owner","actor_effect_native_timewin_owner",
+    "actor_effect_native_alias","actor_effect_native_wait_panel","actor_effect_native_time_visible",
+    "actor_effect_native_time_geometry",
     "unverified_passive_cohort","invalid_passive_cohort","changed_control_regions",
 ))
 
@@ -32,8 +40,8 @@ def refusal(reason):
     return {**NOT_RUN,"effects":NOT_RUN["effects"].copy(),"reason":reason}
 
 
-def stable_native(read):
-    """Two pinned typed snapshots. Return an in-process binding, not a report."""
+def stable_native(read, *, diagnostic=False):
+    """Two pinned typed snapshots; a stable refusal stays a typed fixed label."""
     def exact(address, size):
         data = read(address,size)
         if type(data) is not bytes or len(data) != size:
@@ -50,27 +58,75 @@ def stable_native(read):
         return obj
 
     def classify(sid,pc,next_pc,kind,halted,pending):
-        if (sid,pc,next_pc,kind,halted,pending) != (1,1162,1162,1,0,0):
-            return None
-        # Native ordinary click wait, no modal/backlog/Auto/Novel, Normal effects.
-        if (exact(0x5E13D4,1) != b"\0" or exact(0x5FD114,1) != b"\0"
-                or exact(0x5E093C,4) != bytes((11,27,18,0))
-                or u32(BG) != 1260 or unpack("<iii",exact(ACTORS,12)) != (-1,90,-1)):
-            return None
-        avg = typed(AVG_SLOT,AVG_VTABLE,0xb0)
-        if exact(avg+0x55,1) != b"\x03" or exact(avg+0x88,8) != b"\0"*8:
-            return None
-        stage = typed(avg+0x6c,STAGE_VTABLE,0x8b8)
-        sub = typed(avg+0x74,SUBWIN_VTABLE,0x738)
-        timewin = typed(sub+0xcc,PANEL_VTABLE,0x148)
-        if (len({avg,stage,sub,timewin}) != 4 or exact(stage+0xa1,1) != b"\1"
-                or u32(stage+0xdc) != 265 or u32(stage+0x1b8) != 2 or u32(stage+0x1d0) != 5
-                or u32(sub+0x1f8) != 1 or exact(timewin+0x25,1) != b"\1"
-                or unpack("<4i",exact(timewin+0x68,16)) != (559,0,81,26)):
-            return None
+        # A refusal is still only emitted if both complete VM snapshots and
+        # the code hash agree. No field value or address is included.
+        field = "cursor"
+        try:
+            if (sid,pc,next_pc,kind,halted,pending) != (1,1162,1162,1,0,0):
+                return "actor_effect_native_" + field
+            field = "novel"
+            if exact(0x5E13D4,1) != b"\0":
+                return "actor_effect_native_" + field
+            field = "profile"
+            if exact(0x5FD114,1) != b"\0":
+                return "actor_effect_native_" + field
+            field = "calendar"
+            if exact(0x5E093C,4) != bytes((11,27,18,0)):
+                return "actor_effect_native_" + field
+            field = "stage_id"
+            if u32(BG) != 1260:
+                return "actor_effect_native_" + field
+            field = "actors"
+            if unpack("<iii",exact(ACTORS,12)) != (-1,90,-1):
+                return "actor_effect_native_" + field
+            field = "avg_owner"
+            avg = typed(AVG_SLOT,AVG_VTABLE,0xb0)
+            field = "avg_mode"
+            if exact(avg+0x55,1) != b"\x03":
+                return "actor_effect_native_" + field
+            field = "modal"
+            if exact(avg+0x88,8) != b"\0"*8:
+                return "actor_effect_native_" + field
+            field = "stage_owner"
+            stage = typed(avg+0x6c,STAGE_VTABLE,0x8b8)
+            field = "subwin_owner"
+            sub = typed(avg+0x74,SUBWIN_VTABLE,0x738)
+            field = "timewin_owner"
+            timewin = typed(sub+0xcc,PANEL_VTABLE,0x148)
+            field = "alias"
+            if len({avg,stage,sub,timewin}) != 4:
+                return "actor_effect_native_" + field
+            field = "stage_mode"
+            if exact(stage+0xa1,1) != b"\1":
+                return "actor_effect_native_" + field
+            field = "stage_art"
+            if u32(stage+0xdc) != 265:
+                return "actor_effect_native_" + field
+            field = "place"
+            if u32(stage+0x1b8) != 2:
+                return "actor_effect_native_" + field
+            field = "weather"
+            if u32(stage+0x1d0) != 5:
+                return "actor_effect_native_" + field
+            field = "wait_panel"
+            if u32(sub+0x1f8) != 1:
+                return "actor_effect_native_" + field
+            field = "time_visible"
+            if exact(timewin+0x25,1) != b"\1":
+                return "actor_effect_native_" + field
+            field = "time_geometry"
+            if unpack("<4i",exact(timewin+0x68,16)) != (559,0,81,26):
+                return "actor_effect_native_" + field
+        except (OSError, ValueError):
+            return "actor_effect_native_" + field
         return avg,stage,sub,timewin
 
-    return _read_proof(read,classify)
+    result = _read_proof(read,classify)
+    if type(result) is tuple:
+        return result
+    if diagnostic:
+        return result if type(result) is str and result in REASONS else "actor_effect_native_wait_unverified"
+    return None
 
 
 class PassiveActorInput(Recorder):
@@ -129,9 +185,10 @@ def capture_motion(window,native,scope,terminal,checkpoint,verify_owner,*,clock=
         with recorder(window,factory=PassiveActorInput) as listen:
             root,desktop = window.desktop_binding
             display = Display(_bind(),listen.ctrl)
-            binding = stable_native(native._read)
-            if binding is None:
-                return refusal("actor_effect_native_wait_unverified")
+            binding = stable_native(native._read,diagnostic=True)
+            if type(binding) is not tuple:
+                return refusal(binding if type(binding) is str and binding in REASONS
+                               else "actor_effect_native_wait_unverified")
             if _optics(terminal.image,None) != "ordinary_wait_unstable":
                 return refusal("actor_effect_visible_anchor_unverified")
             previous_body = _body(terminal.image)
