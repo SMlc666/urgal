@@ -146,3 +146,32 @@ settled wait, unique delivered down/up, actual new glyph/body and settled
 book with preserved room, actor and clock; abort at any lost or changed
 owner, and never send an input at the final PC1262. No new mode, workflow,
 real input, performance claim or production change is included here.
+
+## Authored port software batch (separate opt-in)
+
+For the exact authorized resource folder used by the other authored tests,
+run the headless software harness with default text speed/NoSync and
+`-- --actor-batch-projection`:
+
+```sh
+URGAL_SR_DIR=/authorized/game godot --headless --audio-driver Dummy --path . \
+  --script tests/kogado_hy/test_hy_opening_story_prefix_live.gd -- --actor-batch-projection
+```
+
+This pins and reads the source plan through the existing offline decoder and
+runs the normal port Start/letter/room path into the actual authored actor
+wait. A single ordinary local Godot input pair per planned edge must visibly
+turn over the composed dialogue body and settle its wait book while retaining
+the room, centered actor and 18:06 clock. The port's authored calendar
+remainder advances by the source-model amount for each edge. The test then
+holds the terminal wait without another input or entering the actor/Novel
+boundary. Negative controls try malformed plan linkage, wrong wait/clock/
+actor and optical copies with unchanged body or removed book. Copies used for
+negative controls never substitute for the live composed port buffer.
+
+The fixed aggregate is port-only offscreen visual/typed model evidence. It
+contains no digests, captured pixels, track data, script text or locators.
+This is **not** XRecord delivery, hosted/window pixels, movie or original
+parity, nor a network/device or Android result. No workflow or default
+product option runs it. The old `--actor-projection` stops at 1162 and
+`--actor-tail-projection` remains the one-edge hosted-projection control.
