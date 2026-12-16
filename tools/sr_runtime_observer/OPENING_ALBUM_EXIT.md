@@ -180,3 +180,25 @@ whole-route parity. Conflicting anchors, changed backgrounds, invalid
 gesture, loosened or absent evidence, lost focus, or unrelated subsequent
 frames cannot supply that positive nested receipt. No new raw output,
 runtime changes, workflow mode or publication path is introduced.
+
+
+### Bounded port transition sampling
+
+The held and original capture paths still use their existing guards. In
+the port only, the already-verified Button1 up immediately triggers the
+first after-release capture, with no new connection, wait or input at
+that edge. That frame is retained as the first transition sample. The
+same pre-opened X11 owner verifier brackets each subsequent capture and
+requires the approved authority, exact focused mapped client, expected
+PID and 640×480 origin/depth. The original capture source (root RGB) and
+the final full owner check are unchanged; the entire XRecord pair must
+still close successfully before scoring. No evidence is salvaged if
+the owner checks or interval checks fail.
+
+Previously each post-up sample included two shell-based window checks
+(six xdotool processes). Any one of these checks, the capture itself,
+or host scheduling can consume the 55ms frame or 110ms inter-frame
+budget. The earlier `noncontiguous_capture` does not identify which
+bound failed. The port now distinguishes fixed acquisition-width,
+gap, clock-order and overall deadline refusals without widening any
+bound. None is a gameplay difference or proof of a performance fix.

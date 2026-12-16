@@ -393,6 +393,130 @@ class Album(unittest.TestCase):
                     self.assertEqual(result.get("release_only"), None if nested is None else
                                      {"status":"NOT_RUN","stage":nested})
 
+    def test_port_sampling_reports_fixed_clock_faults_without_credit(self):
+        down,up = interval(22,27),interval(56,61)
+        base = self.frames()
+        for code,pos,span in (
+            ("capture_frame_too_wide",0,interval(67,123)),  # one over 55ms
+            ("capture_gap_too_wide",0,interval(154,159)),  # one over 110ms after hold
+            ("capture_gap_too_wide",6,interval(326,331)),  # later gap >110ms
+            ("capture_clock_order",0,interval(58,59)),  # overlaps release, not hold
+            ("capture_clock_order",1,interval(70,73)),  # overlaps previous sample
+            ("capture_clock_order",0,interval(72,72)),
+        ):
+            with self.subTest(code=code, pos=pos):
+                captures = base.copy()
+                captures[pos] = Shot(span, captures[pos].image)
+                with self.assertRaisesRegex(Unobserved,"^"+code+"$"):
+                    measure(self.ref,self.held_shot,down,up,captures,port_capture=True)
+                refusal={"status":"NOT_RUN","stage":code}
+                self.assertIsNotNone(safe_receipt({"original":self.score(base),"port":refusal}))
+                self.assertIsNone(safe_receipt({"original":refusal,"port":self.score(base)}))
+        self.assertEqual(measure(self.ref,self.held_shot,down,up,base,port_capture=True),
+                         self.score(base))
+        late = [*base[:-1], *[Shot(interval(n,n+10),self.title) for n in range(375,6150,85)]]
+        with self.assertRaisesRegex(Unobserved,"^capture_deadline$"):
+            measure(self.ref,self.held_shot,down,up,late,port_capture=True)
+        with self.assertRaisesRegex(Unobserved,"^noncontiguous_capture$"):
+            self.score([Shot(interval(67,123),self.held),*base[1:]])
+
+    def test_fast_post_release_sample_contains_read_time_and_owner_checks(self):
+        from unittest.mock import Mock
+        import hosted_album_exit as album
+
+        for loss, grabbed in (("foreign_owner",False),("focus_after",True),
+                              ("stale_authority",True),("ok",True)):
+            with self.subTest(loss=loss):
+                events=[]
+                window=Mock(grab=Mock(side_effect=lambda: events.append("grab") or self.held))
+                def check():
+                    events.append("owner")
+                    count=events.count("owner")
+                    if loss=="foreign_owner" or (loss=="focus_after" and count==2):
+                        raise ValueError("private window detail")
+                def authority(_win):
+                    events.append("authority")
+                    if loss=="stale_authority" and events.count("authority")==2:
+                        raise ValueError("private authority detail")
+                owner=Mock(check=Mock(side_effect=check))
+                with (patch.object(album,"record_authority",side_effect=authority),
+                      patch.object(album.time,"monotonic_ns",side_effect=[67*NS_MS,72*NS_MS])):
+                    if loss=="ok":
+                        shot=album._port_release_shot(window,owner)
+                        self.assertEqual(shot.interval,interval(67,72))
+                        self.assertEqual(shot.image.tobytes(),self.held.tobytes())
+                    else:
+                        with self.assertRaisesRegex(Unobserved,"^input_scope$"):
+                            album._port_release_shot(window,owner)
+                self.assertEqual(window.grab.called,grabbed)
+                self.assertFalse(window.check.called)
+                self.assertEqual(events[0:2],["authority","owner"])
+                if loss in ("ok","stale_authority"):
+                    self.assertEqual(events,["authority","owner","grab","owner","authority"])
+
+    def test_actuate_preserves_early_and_immediate_after_up_order_for_port(self):
+        from contextlib import contextmanager
+        from unittest.mock import Mock
+        import opening_letter_x11 as wire
+        from xrecord_escape import KEY_PRESS, KEY_RELEASE
+
+        actions=[]
+        up=interval(56,61)
+        mouse=Mock(error=False)
+        mouse.send.side_effect=lambda kind: actions.append(kind) or (0 if kind==KEY_PRESS else up.begin)
+        mouse.pair.result.side_effect=lambda: actions.append("pair") or (interval(0,3),up)
+        @contextmanager
+        def owned_recorder(*_a,**_k):
+            yield mouse
+        window=Mock(role="port",depth=24)
+        with (patch.object(wire,"record_scope"),patch.object(wire,"recorder",owned_recorder),
+              patch.object(wire.time,"monotonic_ns",side_effect=[n*NS_MS for n in (0,10,40,60,65)])):
+            result=wire.actuate(window,Mock(return_value="approval"),Mock(),
+                sample=lambda: actions.append("early") or "early",target=ALBUM_EXIT,
+                verify_held=lambda: actions.append("held"),
+                sample_after=lambda: actions.append("first_after_up") or "first")
+        self.assertEqual(actions,[KEY_PRESS,"early","held",KEY_RELEASE,"first_after_up","pair"])
+        self.assertEqual(result,("approval",(interval(0,3),up),["early","first"]))
+        for role,target in (("original",ALBUM_EXIT),("port",wire.ALBUM_ENTRY)):
+            with self.subTest(role=role), self.assertRaisesRegex(Unobserved,"^input_scope$"):
+                wire.actuate(Mock(role=role,depth=24),Mock(),Mock(),sample=Mock(),
+                             target=target,sample_after=Mock())
+
+    def test_port_only_route_keeps_first_post_up_sample_and_final_scope(self):
+        from unittest.mock import Mock
+        import hosted_album_exit as album
+
+        first = self.frames()[0]
+        owner,window=Mock(),Mock(grab=Mock(return_value=self.held))
+        actions=[]
+        def eligible(_window,approve,_checkpoint,*,target,sample=None,
+                     verify_held=None,sample_after=None):
+            if target==ALBUM_EXIT:
+                approve()
+                verify_held()
+                actions.append("delivered_up")
+                return Shot(interval(10,12),self.hover),(interval(22,27),interval(56,61)),[
+                    Shot(interval(28,31),self.held),sample_after()]
+        def continue_after(_ref,first_after,_up,shot,_checkpoint):
+            self.assertEqual(first_after.interval,first.interval)
+            self.assertEqual(first_after.image.tobytes(),first.image.tobytes())
+            self.assertEqual(shot().interval,interval(94,99))
+            actions.append("continued")
+            return [first_after,*self.frames()[1:]]
+        with (patch.object(album,"record_scope",side_effect=lambda _w: actions.append("full_scope")),
+              patch.object(album,"record_authority"), patch.object(album.Window,"command"),
+              patch.object(album,"_page_ready"),
+              patch.object(album,"_click_approval",return_value=Shot(interval(10,12),self.hover)),
+              patch.object(album,"actuate",side_effect=eligible),
+              patch.object(album,"_after_release",side_effect=continue_after),
+              patch.object(album.time,"monotonic_ns",side_effect=[n*NS_MS for n in (35,43,67,72,94,99)])):
+            result=album.route(window,self.ref,"port",Mock(),release_owner=owner)
+        self.assertEqual(result,self.score(self.frames()))
+        self.assertEqual(actions[-3:],["delivered_up","continued","full_scope"])
+        # Port-only fast checks on first and continued sample, legacy checks for hold.
+        self.assertEqual(owner.check.call_count,4)
+        self.assertEqual(window.check.call_count,2)
+
     def test_slow_valid_title_samples_collect_the_required_minimum_cohort(self):
         from unittest.mock import Mock
         import hosted_album_exit as album
@@ -492,10 +616,12 @@ class RouteGate(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from unittest.mock import Mock
         import hosted_album_exit as album
+        import hosted_port_room_route as port
 
         with TemporaryDirectory() as folder:
             root = Path(folder)
             known = []
+            release_owner=Mock()
             @contextmanager
             def verified_role(_obs,run,name,role,*_args,virtual):
                 self.assertEqual(run,root)
@@ -520,8 +646,9 @@ class RouteGate(unittest.TestCase):
             with (patch.dict(os.environ,{"DISPLAY":":100"},clear=True),
                   patch.object(album,"Anchors"),patch.object(album,"read_image"),
                   patch.object(album,"VirtualOpeningWindow"),
-                  patch.object(album,"OwnedOpeningWindow"),
+                  patch.object(album,"OwnedOpeningWindow") as port_window,
                   patch.object(album,"record_scope"),
+                  patch.object(port,"_owner_scope",return_value=nullcontext(release_owner)) as x11,
                   patch.object(album,"owned_wait",return_value=nullcontext(Mock())) as witness,
                   patch.object(album,"route",return_value={"status":"NOT_RUN","stage":"title_neutral"}) as routed):
                 self.assertEqual(album.diagnose(verified_role,Mock(),extract,Mock(),
@@ -531,6 +658,9 @@ class RouteGate(unittest.TestCase):
             self.assertEqual([call.args[2] for call in routed.call_args_list], known)
             self.assertIsNotNone(routed.call_args_list[0].args[4])
             self.assertIsNone(routed.call_args_list[1].args[4])
+            self.assertIsNone(routed.call_args_list[0].kwargs["release_owner"])
+            self.assertIs(routed.call_args_list[1].kwargs["release_owner"],release_owner)
+            x11.assert_called_once_with(port_window.return_value)
 
     def test_cache_refusal_never_fetches_launches_or_seals(self):
         import tempfile

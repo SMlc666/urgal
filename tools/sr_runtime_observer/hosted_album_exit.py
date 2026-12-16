@@ -18,7 +18,7 @@ from opening_album_exit import (
     measure_hover_release, safe_receipt,
 )
 from opening_escape_stable import Interval, NS_MS, Unobserved, valid
-from opening_escape_x11 import record_scope
+from opening_escape_x11 import record_authority, record_scope
 from opening_first_route import OwnedOpeningWindow, VirtualOpeningWindow
 from opening_letter_x11 import ALBUM_ENTRY, ALBUM_EXIT, actuate
 from option_pair import Window, read_image
@@ -64,7 +64,20 @@ def _click_approval(win,ref,state,button=None):
     return shot
 
 
-def route(win,ref,role,checkpoint,native_button=None):
+def _port_release_shot(win, owner):
+    start = time.monotonic_ns()
+    try:
+        record_authority(win)
+        owner.check()
+        im = win.grab().convert("RGB")
+        owner.check()
+        record_authority(win)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise Unobserved("input_scope") from exc
+    return Shot(Interval(start,time.monotonic_ns()),im)
+
+
+def route(win,ref,role,checkpoint,native_button=None,*,release_owner=None):
     record_scope(win)
     Window.command(win,"mousemove","639","479")
     if role=="original":
@@ -103,9 +116,16 @@ def route(win,ref,role,checkpoint,native_button=None):
             post = native_button()
             held.append((present, (pre, post, Interval(start, time.monotonic_ns()))))
 
+    # Leave the press and held sampling unchanged. The first port release
+    # sample is taken in actuate, immediately after verified Button1 up,
+    # exactly as before. Only its read-only owner checks are cheaper.
+    port_release = role == "port" and release_owner is not None
+    def release_shot():
+        return _port_release_shot(win,release_owner)
+    options = {"sample_after":release_shot} if port_release else {}
     # Only an eligible pair can give meaning to a held diagnostic.
     before,(down,up),raw=actuate(win,approve_exit,checkpoint,
-                            sample=shot,target=ALBUM_EXIT,verify_held=verify_held)
+                            sample=shot,target=ALBUM_EXIT,verify_held=verify_held,**options)
     if len(held)!=1 or not raw:
         raise Unobserved("invalid_release_bracket")
     present, held_state = held[0]
@@ -158,10 +178,10 @@ def route(win,ref,role,checkpoint,native_button=None):
                 # Preserve the preexisting held verdict on optional capture loss.
                 refusal["release_only"] = {"status":"NOT_RUN","stage":"input_scope"}
         return refusal
-    samples = _after_release(ref,raw[-1],up,shot,checkpoint)
+    samples = _after_release(ref,raw[-1],up,release_shot if port_release else shot,checkpoint)
     # Focus, hierarchy and receiver lifetime are required, not mere image shape.
     record_scope(win)
-    return measure(ref,present,down,up,samples)
+    return measure(ref,present,down,up,samples,port_capture=port_release)
 
 
 def _after_release(ref, first, up, shot, checkpoint):
@@ -239,8 +259,18 @@ def diagnose(owned_role, restore_game, private_child, obs, run, godot, game, com
                                 # Native diagnostic is optional, optical
                                 # acceptance criteria are unchanged.
                                 pass
+                        owner = None
+                        if not original:
+                            # Prepare one authenticated connection before any
+                            # measured edge; no connection setup after up.
+                            from hosted_port_room_route import _owner_scope
+                            try:
+                                owner = readers.enter_context(_owner_scope(window))
+                            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                                raise Unobserved("input_scope") from exc
                         rows[role]=route(window,ref,role,obs.STOP.checkpoint,
-                                         native.album_exit if native is not None else None)
+                                         native.album_exit if native is not None else None,
+                                         release_owner=owner)
                 except Unobserved as exc:
                     rows[role]=_failure(str(exc))
                 stage="role_cleanup"
