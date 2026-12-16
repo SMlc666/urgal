@@ -38,7 +38,7 @@ jobs:
           chmod 644 "$sources"
           apt_sources=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-
                        -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
-          packages=(wine wine32:i386 libpulse0:i386 gcc-mingw-w64-i686-win32 pulseaudio pulseaudio-utils
+          packages=(wine wine32:i386 libpulse0:i386 gcc-mingw-w64-i686-win32 pulseaudio pulseaudio-utils libpulse-dev
                     xvfb xauth x11-utils xdotool libgl1-mesa-dri libglx-mesa0)
           sudo timeout --kill-after=10s 90s apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update -qq
           for attempt in 1 2; do
@@ -58,6 +58,16 @@ jobs:
           test "$(dpkg-query -W -f='${Architecture}:${db:Status-Abbrev}' wine32:i386)" = 'i386:ii '
       - name: Install and verify pinned Godot
         run: bash apps/entis/godot_port/tools/install_ci_godot.sh
+      - name: Distinguish emitted quiet frames from missing sample data
+        run: |
+          set -eu
+          umask 077
+          work="$(mktemp -d -- "${RUNNER_TEMP}/urgal-quiet-monitor.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          cc -std=c11 -Wall -Wextra -Werror -O2 tools/hosted_audio_fixture/monitor.c -o "$work/monitor" -lpulse
+          "$work/monitor" --self-test
+          /usr/bin/python3 -B tools/hosted_audio_fixture/check_quiet.py --self-test
+          timeout --foreground --kill-after=12s 30s /usr/bin/python3 -B tools/hosted_audio_fixture/check_quiet.py "$work/monitor"
       - name: Verify generated Wine and Godot signals in two private null sinks
         run: |
           set -eu
