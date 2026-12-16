@@ -5,7 +5,7 @@ import subprocess
 import sys
 import time
 
-from opening_escape_stable import NS_MS, Unobserved
+from opening_escape_stable import MAX_ONE_SAMPLE_MS, NS_MS, Unobserved, valid
 from opening_escape_x11 import I, XL, Recorder, record_authority, record_scope, recorder
 from opening_letter_route import TARGET
 from xrecord_escape import FROM_SERVER, KEY_PRESS, KEY_RELEASE, PACKET, EdgePair, KeyReceipt
@@ -15,7 +15,8 @@ BUTTON_PRESS, BUTTON_RELEASE = 4, 5
 BUTTON1_MASK = 1 << 8
 ALBUM_ENTRY, ALBUM_EXIT = (80, 122), (499, 441)
 DATA_LOAD = (80, 72)
-ACTUATION_TARGETS = frozenset((TARGET, ALBUM_ENTRY, ALBUM_EXIT, DATA_LOAD))
+FREE_PLAY = (93, 198)
+ACTUATION_TARGETS = frozenset((TARGET, ALBUM_ENTRY, ALBUM_EXIT, DATA_LOAD, FREE_PLAY))
 
 
 def decode_button(*, category, client_base, swapped, words, raw, owner, window, root, target=TARGET):
@@ -106,6 +107,11 @@ def actuate(window, approve, checkpoint, sample=None, *, target=TARGET, verify_h
         # Frame-level checks precede this by at most one sample period.
         mouse.check_clear(focus=True)
         mouse.check_button(False)
+        if target == FREE_PLAY:
+            frame = getattr(before, "interval", None)
+            if (not valid(frame, MAX_ONE_SAMPLE_MS)
+                    or not 0 <= time.monotonic_ns() - frame.end <= MAX_ONE_SAMPLE_MS * NS_MS):
+                raise Unobserved("input_scope")
         cleanup = True
         try:
             start = mouse.send(KEY_PRESS)

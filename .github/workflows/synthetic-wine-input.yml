@@ -56,9 +56,26 @@ jobs:
         id: install_wine
         run: |
           sudo dpkg --add-architecture i386
-          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update -qq
-          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- install -y --no-install-recommends wine wine32:i386 gcc-mingw-w64-i686-win32 xvfb xauth x11-utils xdotool libgl1-mesa-dri libglx-mesa0 python3-pil python3-numpy libxtst6
-          test "$(dpkg-query -W -f='${Architecture}:${db:Status-Abbrev}' wine32:i386)" = 'i386:ii '
+          # Match the qualified Ubuntu 24.04 Wine build used by the other
+          # generated observers. The previous explicit mirror selector stalled
+          # before package transfer; use the runner's normal apt sources.
+          apt_limits=(-o Acquire::Retries=1 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25)
+          packages=(-y --no-install-recommends wine=9.0~repack-4build3 wine32:i386=9.0~repack-4build3 libwine:i386=9.0~repack-4build3 gcc-mingw-w64-i686-win32 xvfb xauth x11-utils xdotool libgl1-mesa-dri libglx-mesa0 python3-pil python3-numpy libxtst6)
+          sudo timeout --kill-after=5s 70s apt-get "${apt_limits[@]}" -o APT::Update::Error-Mode=any update -qq
+          for attempt in 1 2; do
+            echo "Wine input dependencies: download attempt $attempt/2."
+            if sudo timeout --kill-after=5s 115s apt-get "${apt_limits[@]}" install --download-only "${packages[@]}"; then
+              break
+            else
+              status=$?
+              case "$attempt:$status" in
+                1:100|1:124|1:137) continue ;;
+                *) echo 'Wine input dependencies: download failed; no install attempted.' >&2; exit "$status" ;;
+              esac
+            fi
+          done
+          sudo apt-get "${apt_limits[@]}" install --no-download "${packages[@]}"
+          test "$(dpkg-query -W -f='${Architecture}:${db:Status-Abbrev}:${Version}' wine32:i386)" = 'i386:ii :9.0~repack-4build3'
       - name: Independently check Win32 receipt and the Wine trace
         run: |
           set -euo pipefail
