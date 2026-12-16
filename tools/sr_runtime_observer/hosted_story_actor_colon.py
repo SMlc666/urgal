@@ -1,6 +1,7 @@
 """Safe fixed status-only receipt for the explicit owned colon worker."""
 import hosted_story_actor_pair as prior
 from opening_a01_first_actor import SUCCESS
+from opening_actor_cadence import DIRECTIONS
 from opening_a01_actor_tail_diagnostic import COLON_PORT_FAILURES
 from opening_live_actor_cadence import ColonSession, MISSING, PROFILE
 
@@ -27,8 +28,9 @@ def fixed(row):
         return None
     sides={r:prior.side_row(r,row[r]) for r in ROLES}
     q=row["colon"]
+    qkeys={"comparison",*ROLES}
     if (any(x is None for x in sides.values()) or type(q) is not dict
-            or set(q)!={"comparison",*ROLES}
+            or (set(q)!=qkeys and set(q)!=qkeys|{"direction"})
             or type(q["comparison"]) is not str or q["comparison"] not in VERDICTS
             or any(type(q[r]) is not str or q[r] not in QUALITIES for r in ROLES)):
         return None
@@ -38,12 +40,15 @@ def fixed(row):
             for r in ROLES)
             or (q["comparison"]!="UNKNOWN") != all(q[r]=="QUALIFIED" for r in ROLES)):
         return None
+    if "direction" in q and (q["comparison"]!="DIFFERENT_IN_APERTURE"
+                             or type(q["direction"]) is not str or q["direction"] not in DIRECTIONS):
+        return None
     detail=row.get("port_diagnostic")
     if "port_diagnostic" in row and (type(detail) is not str or detail not in COLON_PORT_FAILURES
             or q["comparison"]!="UNKNOWN" or q["port"]!=MISSING
             or sides["port"]["status"]!="OBSERVED" or sides["port"]["stage"]!=SUCCESS):
         return None
-    return _row({"comparison":q["comparison"],**{r:q[r] for r in ROLES}},sides,detail)
+    return _row(dict(q),sides,detail)
 
 
 def worker_row(sides,scope,session):

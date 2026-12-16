@@ -6,7 +6,7 @@ from math import ceil
 import time
 
 from opening_a01_first_actor import SUCCESS
-from opening_actor_cadence import MAX_QUANTUM_NS, MODE, OwnedTake, _admit, _band
+from opening_actor_cadence import MAX_QUANTUM_NS, MODE, OwnedTake, _admit, _band, band_comparison
 from opening_actor_effects import MS, Take
 from opening_escape_stable import valid
 from opening_native_actor_passive import Endpoint
@@ -104,11 +104,11 @@ class ColonSession:
     def summary(self):
         rows=self._rows if self._fresh() and self._active is None and self._pending is None else {}
         a,b=(rows.get(r,(MISSING,None)) for r in ROLES)
-        result="UNKNOWN"
-        if a[1] is not None and b[1] is not None:
-            result=("DIFFERENT_IN_APERTURE" if a[1][1]<b[1][0] or b[1][1]<a[1][0]
-                    else "COMPATIBLE_IN_APERTURE")
-        return {"profile":PROFILE,"colon":{"comparison":result,"original":a[0],"port":b[0]},
+        result,direction=band_comparison(a[1],b[1])
+        colon={"comparison":result,"original":a[0],"port":b[0]}
+        if direction is not None:
+            colon["direction"]=direction
+        return {"profile":PROFILE,"colon":colon,
                 **({"port_diagnostic":self._port_failure} if rows and self._port_failure is not None else {})}
 
 

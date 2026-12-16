@@ -52,3 +52,27 @@ input checks still bracket the same image, within the same 55 ms acquisition
 and 72 ms state-freshness bounds. A second replacement, refusal or lost bracket
 still yields no observation. This is an observation repair, not a timing
 or gameplay change; the post-END check and input-bearing routes do not retry.
+
+## Interpreting a qualified difference
+
+A disjoint qualified pair may add a fixed direction inside the colon result:
+PORT_SHORTER_IN_APERTURE or ORIGINAL_SHORTER_IN_APERTURE. This means the
+entire sampled full-period band of that role is below the other role's band.
+No direction is emitted for touching, overlapping, unknown or unowned bands.
+No values, ratio, common phase origin, or tolerance are added, and no
+presence, scope, acquisition, scoring or coverage decision changes.
+
+The 32-bit original counts multimedia timer deliveries (4195A0; nominally
+three logical ticks per 100 ms for either the 5 or 10 ms callback setting).
+416886–4168B5 consumes the difference from the previous AVG update; the FPS
+mode selects a different update policy, not a new colon modulus. Ordinary
+TAVG passes elapsed logical ticks at 435A81–435A86 to 4329B0. Its separator
+path 432BE4–432C23 sets the visible flag for the first 15 ticks modulo 30.
+The port uses the same 30 logical ticks per delivered second and 15/30
+boundary, but its source is Godot's idle delta. TimeSep edges request an AVG
+repaint and texture submission in the same callback. A typed state heartbeat
+does not supply a crop; cadence measures the independently read drawable,
+not sidecar file-write rate. Neither successful app submission nor the
+nominal clocks establish the time at which each drawable actually changed.
+Real Godot main-loop stalls and Wine timer/submission timing therefore
+remain distinct hypotheses; direction alone establishes neither as the cause.
