@@ -102,16 +102,25 @@ def _advance(sample, click, checkpoint, *, clock, sleep):
             settled = _settle(sample,expected,checkpoint,outgoing=outgoing,
                               lower=lower,limit=limit,clock=clock,sleep=sleep)
 
+            approved_once = None
+
             def approve():
+                nonlocal approved_once
+                if approved_once is not None:
+                    raise Unobserved("ordinary_input_unverified")
                 frame = sample()
                 span = frame.acquisition.interval
                 if (frame.before != expected or frame.after != expected or not valid(span,FRAME_MS)
                         or not settled <= span.begin < span.end <= clock() < limit
                         or _optics(frame.acquisition.image,outgoing) != "ordinary_wait_unstable"):
                     raise Unobserved("ordinary_wait_lost")
+                approved_once = frame
                 return frame
 
-            approved,(down,up),_ = click(approve)
+            approved, pair, _ = click(approve)
+            if approved_once is None or approved is not approved_once or type(pair) is not tuple or len(pair) != 2:
+                raise Unobserved("ordinary_input_unverified")
+            down, up = pair
             last = approved.acquisition.interval
             if (not valid(down,FRAME_MS) or not valid(up,FRAME_MS)
                     or not last.end <= down.begin < down.end <= up.begin
@@ -121,10 +130,12 @@ def _advance(sample, click, checkpoint, *, clock, sleep):
             outgoing = _body(approved.acquisition.image)
             lower, expected = up.end,next_wait
             limit = min(ceiling,up.end+(1500+cells*50)*NS_MS)
+        if expected != WAITS[-1]:
+            raise Unobserved("ordinary_scope")
         _settle(sample,WAITS[-1],checkpoint,outgoing=outgoing,
                 lower=lower,limit=limit,clock=clock,sleep=sleep)
         return {"status":"OBSERVED","stage":SUCCESS}  # No PC956 gesture.
-    except (OSError,ValueError,subprocess.SubprocessError) as err:
+    except (OSError,ValueError,TypeError,subprocess.SubprocessError) as err:
         reason = str(err) if isinstance(err,Unobserved) and str(err) in FAILURES else "ordinary_input_unverified"
         return {"status":"NOT_RUN","stage":reason,"expected_pc":expected}
 

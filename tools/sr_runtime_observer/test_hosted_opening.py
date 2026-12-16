@@ -1407,6 +1407,94 @@ class HostedReadinessTest(unittest.TestCase):
         self.assertEqual(restores,[{"nosync":True}])
         self.assertEqual(json.loads(report.getvalue())["effects"],actor.EFFECT_STATUS)
 
+    def test_ordinary_pair_entry_has_strict_cache_scope_and_separate_receipt(self):
+        from opening_zip_cache import OriginalCache
+        import hosted_story_room_pair as pair
+
+        mode=h.STORY_ORDINARY_PAIR_MODE
+        base={h.CACHE_ONLY_NAME:"1",h.NOSYNC_NAME:"1","SR_OPENING_DRIVE_FILE_ID":""}
+        self.venv.unlink()
+        for denied in ({h.CACHE_ONLY_NAME:"0"},{h.NOSYNC_NAME:"0"},
+                       {"SR_OPENING_DRIVE_FILE_ID":"nonempty"},{"SR_OPENING_REFS_DRIVE_FILE_ID":"nonempty"},
+                       {h.ENV12_ARM_INPUT:"game-muted"},{h.ACTOR_EFFECTS_INPUT:"1"}):
+            with patch.object(OriginalCache,"restore") as restore, patch.object(h.subprocess,"run") as worker:
+                rc,out=self.entry(mode,**(base|denied))
+                self.assertEqual(rc,2)
+                self.assertNotIn("ORIGINAL_PAIR=PASS",out)
+                restore.assert_not_called()
+                worker.assert_not_called()
+        with patch.object(OriginalCache,"restore",return_value=False), patch.object(h.subprocess,"run") as worker:
+            self.assertEqual(self.entry(mode,**base),(2,"ORIGINAL_PAIR=NOT_RUN CURSOR=source_cache_only_unverified"))
+            worker.assert_not_called()
+        row=pair.paired({"original":pair.ORDINARY_SUCCESS,
+                          "port":{"status":"NOT_RUN","stage":"ordinary_wait_lost","expected_pc":956}},
+                         through_956=True)
+        def worker(argv,**kwargs):
+            run=Path(argv[-2])
+            env=kwargs["env"]
+            self.assertEqual(env[h.STORY_PREFIX_WORKER],"13")
+            self.assertEqual(env[h.MATCHED_NOSYNC_WORKER],"1")
+            self.assertNotIn(h.ENV12_ARM_WORKER,env)
+            self.assertNotIn(h.TITLE_MIX_WORKER,env)
+            self.assertIn("420s",argv)
+            self.assertFalse((run/".seal-enabled").exists())
+            (run/"report.json").write_text(json.dumps(row))
+            return Mock(returncode=2)
+        with patch.object(OriginalCache,"restore",return_value=True), \
+             patch.object(OriginalCache,"seal") as seal, patch("opening_evidence.publish") as upload, \
+             patch.object(h,"set_diagnostic_nosync"), patch.object(h.subprocess,"run",worker):
+            rc,out=self.entry(mode,**base)
+        self.assertEqual(rc,2)
+        self.assertIn("OPENING_FPS_PROFILE=story_ordinary_pair_nosync",out)
+        self.assertIn("OPENING_STORY_ORDINARY_PAIR="+json.dumps(row,separators=(",",":")),out)
+        self.assertIn("ORIGINAL_PAIR=NOT_RUN CURSOR=story_ordinary_pair",out)
+        self.assertNotIn("OPENING_STORY_ROOM_PAIR=",out)
+        self.fetch.assert_not_called()
+        seal.assert_not_called()
+        upload.assert_not_called()
+
+        yaml=(h.ROOT/".github/workflows/manual-opening-draft.yml").read_text()
+        guard=next(line for line in yaml.splitlines() if "inputs.mode == 'real'" in line)
+        self.assertIn(f"inputs.mode == '{mode}'",guard)
+        self.assertIn(") && inputs.cache_only && inputs.diagnostic_nosync",guard)
+        for step in ("Check source presence without fetching","Save verified encrypted original ZIP",
+                     "Upload encrypted opening evidence"):
+            self.assertIn(f"inputs.mode != '{mode}'",yaml.split("- name: "+step,1)[1].splitlines()[1])
+
+    def test_ordinary_pair_uses_fresh_separate_roles_and_same_956_cut(self):
+        import native_opening_calibration as cal
+        import opening_first_route as route
+        import hosted_story_room_pair as pair
+        import hosted_port_room_route as port
+
+        calls=[]
+        (self.base/"original_zip_sha256.zip").touch()
+        report=io.BytesIO()
+        @contextlib.contextmanager
+        def owned(_obs,_run,name,role,*_args,**kw):
+            calls.append((name,role,kw))
+            yield Mock(pid=100+len(calls)),str(900+len(calls))
+        def restored(*_args,**kw):
+            self.assertEqual(kw,{"nosync":True})
+            calls.append("restored")
+        with patch.dict(os.environ,{"DISPLAY":":99"}), patch.object(h,"owned_role",owned), \
+             patch.object(h,"restore_game",restored), patch.object(h,"private_child",return_value=0), \
+             patch.object(route,"VirtualOpeningWindow",return_value=Mock(desktop_binding=(31,32))), \
+             patch.object(cal,"calibrate"), patch.object(cal,"owned_wait",return_value=contextlib.nullcontext(Mock())), \
+             patch.object(h,"role_receipt",return_value=0), \
+             patch.object(pair,"capture_original",return_value=pair.ORDINARY_SUCCESS) as original, \
+             patch.object(port,"capture_port",return_value=pair.ORDINARY_SUCCESS) as port_role:
+            self.assertEqual(h.capture_roles(Mock(),self.base,"godot",self.base,{},report,
+                atlas=self.base/"atlas",original_digest="pin",virtual=True,matched_nosync=True,
+                story_prefix=True,story_room_pair=True,story_ordinary_pair=True),2)
+        self.assertEqual(calls[:4],[("calibration","original",{"virtual":True}),"restored",
+                                   ("original","original",{"virtual":True}),"restored"])
+        self.assertEqual(calls[4][:2],("port","port"))
+        self.assertEqual(original.call_args.kwargs,{"through_956":True})
+        self.assertEqual(port_role.call_args.kwargs,{"through_956":True,"nonce":calls[4][2]["clear_pair_nonce"]})
+        self.assertEqual(json.loads(report.getvalue())["stage"],pair.ORDINARY_STAGE)
+        self.assertNotIn(calls[4][2]["clear_pair_nonce"].encode(),report.getvalue())
+
     def test_room_pair_entry_scope_cache_only_and_worker10(self):
         from opening_zip_cache import OriginalCache
         import hosted_story_room_pair as pair
