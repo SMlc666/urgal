@@ -46,6 +46,8 @@ CORE_TRACE_MODE = "present-trace-core-virtual"
 VIRTUAL_PAIR_MODE = "real-virtual-desktop"
 TITLE_MIX_MODE = "title-mix-virtual"
 TITLE_MIX_WORKER = "SR_OPENING_TITLE_MIX_MONITOR"
+ESCAPE_PAIR_MODE = "escape-panel-virtual"
+ESCAPE_PAIR_WORKER = "SR_OPENING_WORKER_ESCAPE_PANEL"
 MATCHED_NOSYNC_WORKER = "SR_OPENING_WORKER_MATCHED_NOSYNC"
 MATRIX_ARM_TIMEOUT = "170s"
 MATRIX_REAP_GRACE = 1.5
@@ -471,7 +473,7 @@ def classify_report(rc, row, *, allow_pair=True, input_details=None):
 
 
 def published_status(rc, path=None, *, allow_pair=True, input_details=None, opening_details=None,
-                     matched_nosync=False):
+                     matched_nosync=False, escape_probe=False):
     """Accept only our bounded visual report, never arbitrary child text."""
     if rc not in (0, 1, 2) or path is None or (not allow_pair and rc != 2):
         return ("NOT_RUN", "unverified")
@@ -498,6 +500,11 @@ def published_status(rc, path=None, *, allow_pair=True, input_details=None, open
                 if (type(bounds) is list and len(bounds) == 2 and all(type(x) is int for x in bounds)
                         and 0 <= bounds[0] <= bounds[1] <= 23_000 and bounds[1] - bounds[0] <= 500):
                     opening_details["rain_replay"] = replay
+            if escape_probe:
+                from hosted_escape_capture import published
+                panel = published(row.get("escape_panel"))
+                if panel is not None:
+                    opening_details["escape_panel"] = panel
         return result
     except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
         return ("NOT_RUN", "unverified")
@@ -695,6 +702,10 @@ def inner(run, godot):
     title_monitor = os.environ.pop(TITLE_MIX_WORKER, "")
     matched_choice = os.environ.pop(MATCHED_NOSYNC_WORKER, "0")
     matched_nosync = matched_choice == "1"
+    escape_choice = os.environ.pop(ESCAPE_PAIR_WORKER, "0")
+    escape_probe = escape_choice == "1"
+    if escape_choice not in ("0", "1") or (escape_probe and not matched_nosync):
+        raise ValueError("invalid escape probe worker")
     if matched_choice not in ("0", "1") or (
             matched_nosync and (not godot or os.environ.get("SR_OPENING_REAL_VIRTUAL") != "1"
                                 or any(os.environ.get(key) for key in (
@@ -786,7 +797,8 @@ def inner(run, godot):
         return capture_roles(obs, run, godot, game, common, report,
                              atlas=atlas, original_digest=expected["original_zip_sha256"],
                              **({"virtual": True} if virtual else {}),
-                             **({"matched_nosync": True} if matched_nosync else {}))
+                             **({"matched_nosync": True} if matched_nosync else {}),
+                             **({"escape_probe": True} if escape_probe else {}))
 
 
 @contextlib.contextmanager
@@ -1106,12 +1118,16 @@ def role_receipt(report, rc, phase, *, capture_side=None):
 
 
 def capture_roles(obs, run, godot, game, common, report, *,
-                  atlas=None, original_digest=None, virtual=False, matched_nosync=False):
+                  atlas=None, original_digest=None, virtual=False, matched_nosync=False,
+                  escape_probe=False):
     import wine_virtual_desktop as vd
     if virtual and atlas is None:
         raise ValueError("virtual comparison needs native calibration")
     if matched_nosync and not virtual:
         raise ValueError("matched NoSync requires a virtual pair")
+    if escape_probe and (not matched_nosync or (run/".seal-enabled").exists()):
+        raise ValueError("escape probe requires a non-exporting matched NoSync pair")
+    escape_rows = {}
     virtual_options = {"virtual": True} if virtual else {}
     restore_options = {"nosync": True} if matched_nosync else {}
 
@@ -1186,6 +1202,9 @@ def capture_roles(obs, run, godot, game, common, report, *,
                 receipt = role_receipt(report, result, phase, capture_side=role)
                 if receipt != 0:
                     return receipt
+                if escape_probe:
+                    from hosted_escape_capture import receipt as capture_escape_panel
+                    escape_rows[role] = capture_escape_panel(obs, run, game, role, process, xid)
         except RoleStartupError as err:
             reason = str(err) if virtual_original and str(err) in vd.TERMINALS else "driver_startup"
             return opening_failure(report, phase, reason)
@@ -1209,7 +1228,14 @@ def capture_roles(obs, run, godot, game, common, report, *,
                                stdout=report)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         return opening_failure(report, "COMPARE", "opening_stage_failed")
-    return role_receipt(report, result, "COMPARE")
+    receipt = role_receipt(report, result, "COMPARE")
+    if escape_probe and receipt == 0:
+        # An Escape sidecar cannot change the ordinary game-opening verdict.
+        report.seek(0)
+        row = read_report(report)
+        reset_report(report)
+        report.write(json.dumps(dict(row, escape_panel=escape_rows), allow_nan=False).encode("ascii"))
+    return receipt
 
 
 def matrix_has_no_children():
@@ -1376,10 +1402,12 @@ def main():
         if nosync_choice not in ("0", "1"):
             raise SourceFailure(SourceStage.NOSYNC_INVALID)
         nosync = nosync_choice == "1"
-        matched_nosync = nosync and mode == VIRTUAL_PAIR_MODE
+        escape_probe = mode == ESCAPE_PAIR_MODE
+        matched_nosync = nosync and mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE)
         title_mix = mode == TITLE_MIX_MODE
-        if (nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE, TITLE_MIX_MODE) or not cache_only)
-                or (title_mix and (not nosync or not cache_only))):
+        if (nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, ESCAPE_PAIR_MODE)
+                        or not cache_only)
+                or ((title_mix or escape_probe) and (not nosync or not cache_only))):
             raise SourceFailure(SourceStage.NOSYNC_INVALID)
         if mode == "rehearse":
             if cache_only:
@@ -1388,7 +1416,7 @@ def main():
             import sr_accept
             print("PREFLIGHT=PASS ORIGINAL_PAIR=NOT_RUN")
             return 0
-        if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, "input-diagnostic",
+        if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, ESCAPE_PAIR_MODE, "input-diagnostic",
                          "input-virtual-desktop", "surface-virtual-desktop",
                          "surface-virtual-gdi", "surface-virtual-windowed", "present-trace-virtual",
                          CORE_TRACE_MODE, "surface-virtual-windowed-large", MATRIX_MODE, FPS_MATRIX_MODE, "check-source")
@@ -1400,7 +1428,7 @@ def main():
         b = os.environ.pop("SR_OPENING_REFS_DRIVE_FILE_ID", "")
         calibration = expected.get("reference_mode") == "native-calibration"
         diagnostic = mode in ("input-diagnostic", "input-virtual-desktop")
-        virtual = mode == VIRTUAL_PAIR_MODE
+        virtual = mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE)
         surface_modes = {"surface-virtual-desktop": "virtual", "surface-virtual-gdi": "virtual-gdi",
                          "surface-virtual-windowed": "virtual-windowed"}
         surface_only = mode in surface_modes
@@ -1521,6 +1549,8 @@ def main():
                 set_diagnostic_nosync(run/"game")
             if matched_nosync:
                 env[MATCHED_NOSYNC_WORKER] = "1"
+                if escape_probe:
+                    env[ESCAPE_PAIR_WORKER] = "1"
                 print("OPENING_FPS_PROFILE=matched_nosync")
             elif title_mix:
                 print("OPENING_FPS_PROFILE=title_mix_nosync")
@@ -1556,7 +1586,8 @@ def main():
             else:
                 status, stage = published_status(child.returncode, run/"report.json",
                                                  allow_pair=not diagnostic, input_details=input_details,
-                                                 opening_details=opening_details, matched_nosync=matched_nosync)
+                                                 opening_details=opening_details, matched_nosync=matched_nosync,
+                                                 **({"escape_probe": True} if escape_probe else {}))
             if evidence_ready:
                 try:
                     sealed = publish(run, evidence_path, evidence_key)
@@ -1589,6 +1620,8 @@ def main():
         print("OPENING_RAIN_REPLAY=" + json.dumps(opening_details["rain_replay"], separators=(",", ":")))
     if title_mix_details is not None:
         print("OPENING_TITLE_MIX=" + json.dumps(title_mix_details, separators=(",", ":")))
+    if "escape_panel" in opening_details:
+        print("OPENING_ESCAPE_PANEL=" + json.dumps(opening_details["escape_panel"], separators=(",", ":")))
     print(f"ORIGINAL_PAIR={status} CURSOR={cursor if stage == 'unverified' else stage}{focus}{xbutton}{opening_phase}")
     return {"PASS": 0, "DIFF": 1}.get(status, 2)
 

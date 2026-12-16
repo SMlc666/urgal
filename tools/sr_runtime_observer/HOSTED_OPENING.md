@@ -78,6 +78,25 @@ song, prove exact onset, align PCM clocks, or validate any physical
 speaker. The separate `ORIGINAL_PAIR` remains `NOT_RUN`: this mode
 never presses Start or scores the visual game opening.
 
+### Escape panel at the first settled letter
+
+`escape-panel-virtual` also requires both cache-only and NoSync explicitly on
+the existing owner/main protected job. Each role first completes and seals the
+ordinary opening capture. The active role must still show the first letter’s
+qualified visual wait; the original also passes a fresh pinned VM wait
+bracket. Only then can its private X server route the one fixed Escape
+press/release. The driver confirms the receiver and releases on the same
+display even if focus is lost. X RECORD is evidence of server routing,
+not app-handler consumption by itself.
+
+An `OPENING_ESCAPE_PANEL` sidecar is published only after the unchanged
+paired baseline passes. Each side either gives bounded sampled intervals
+from delivered Escape to first row and stable final rows or a fixed
+unobserved stage. A final-frame flash, sparse samples or missing key
+evidence never count as settled motion; two unobserved roles never count
+as parity. Intervals are not physical key-to-scanout latency. No raw
+screens/audio or cache upload is permitted for this mode.
+
 ### Real pair on an owned Wine virtual desktop
 
 The explicit owner-approved `real-virtual-desktop` mode uses separate fresh
