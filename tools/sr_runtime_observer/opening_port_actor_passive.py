@@ -69,11 +69,14 @@ class Book:
         return self.bright and self.transitions >= 4 and sum(n>=3 for n in self.poses.values()) >= 2
 
 
-def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owner,*,clock=time.monotonic_ns,sleep=time.sleep):
+def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owner,*,clock=time.monotonic_ns,sleep=time.sleep,
+                   after_close=None):
     """Use the same verified live PC1162 receiver, never a new role or raw export."""
     def abort(reason="port_actor_bracket"):
         return {**PORT_UNOBSERVED,"effects":PORT_UNOBSERVED["effects"].copy(),"reason":reason}
 
+    if (after_close is not None and not callable(after_close)):
+        raise TypeError("invalid private actor tail continuation")
     if (type(terminal) is not Sample or scope is None or terminal.scope is not scope
             or terminal.before != WAITS[-1] or terminal.after != WAITS[-1] or getattr(owner,"window",None) is not window):
         return abort("port_actor_endpoint")
@@ -110,15 +113,17 @@ def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owne
             frames=Book()  # Neither liveness nor motion may count the unscored anchor.
             checks=0
             no_liveness=False
+            drained=False
 
             def verify(candidate):
-                nonlocal checks,no_liveness
+                nonlocal checks,no_liveness,drained
                 if candidate is not endpoint or checks >= 2:
                     return False
                 checks+=1
                 if checks==1:
                     return True
                 listen.finish()
+                drained = listen.state == "ended" and not listen.error and not listen.pair.invalid
                 verify_owner()
                 no_liveness=not frames.live()
                 return not no_liveness and projection.read("actor")==WAITS[-1]
@@ -128,10 +133,16 @@ def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owne
                 return abort("port_actor_book")
             if checks!=2:
                 return validate(row) or abort()
-        return validate(row) or abort()
+        result = validate(row) or abort()
     except (OSError,ValueError,RuntimeError,TypeError,AttributeError,SubprocessError) as exc:
         reason=str(exc) if isinstance(exc,Unobserved) and str(exc) in PORT_REASONS else "port_actor_bracket"
         return abort(reason)
+    if (after_close is not None and checks == 2 and drained
+            and not listen.context and not listen.error and not listen.pair.invalid
+            and result["status"] == "OBSERVED"):
+        from opening_a01_actor_tail_bridge import PassiveClose
+        after_close(PassiveClose(window,scope,terminal,clock(),owner,projection))
+    return result
 
 
 def validate(row):

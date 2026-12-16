@@ -52,7 +52,12 @@ def stable_native_actor_tail(read, pc):
     return _stable_actor_wait(read,pc)
 
 
-def _stable_actor_wait(read, expected_pc, *, diagnostic=False):
+def native_actor_tail_witness(read):
+    """Private combined state and VM/code identity for one tail sampler."""
+    return _stable_actor_wait(read,None,tail=True)
+
+
+def _stable_actor_wait(read, expected_pc, *, diagnostic=False, tail=False):
     """Two pinned typed snapshots; a stable refusal stays a typed fixed label."""
     def exact(address, size):
         data = read(address,size)
@@ -74,7 +79,12 @@ def _stable_actor_wait(read, expected_pc, *, diagnostic=False):
         # the code hash agree. No field value or address is included.
         field = "cursor"
         try:
-            if (sid,pc,next_pc,kind,halted,pending) != (1,expected_pc,expected_pc,1,0,0):
+            if tail:
+                if (next_pc,kind,halted,pending) != (pc,1,0,0):
+                    return None  # No independent settled state in flight.
+                if sid != 1 or pc not in (1162,1184):
+                    return "actor_tail_unexpected"
+            elif (sid,pc,next_pc,kind,halted,pending) != (1,expected_pc,expected_pc,1,0,0):
                 return "actor_effect_native_" + field
             field = "novel"
             if exact(0x5E13D4,1) != b"\0":
@@ -132,8 +142,14 @@ def _stable_actor_wait(read, expected_pc, *, diagnostic=False):
                 return "actor_effect_native_" + field
         except (OSError, ValueError):
             return "actor_effect_native_" + field
-        return avg,stage,sub,timewin,calendar
+        binding = (avg,stage,sub,timewin,calendar)
+        return (pc,binding) if tail else binding
 
+    if tail:
+        row = _read_proof(read,classify,with_identity=True)
+        if row is not None and (type(row[0]) is tuple or row[0] == 'actor_tail_unexpected'):
+            return row
+        return None
     result = _read_proof(read,classify)
     if type(result) is tuple:
         return result
@@ -187,8 +203,11 @@ class PassiveActorInput(Recorder):
         super().close()
 
 
-def capture_motion(window,native,scope,terminal,checkpoint,verify_owner,*,clock=time.monotonic_ns,sleep=time.sleep):
+def capture_motion(window,native,scope,terminal,checkpoint,verify_owner,*,clock=time.monotonic_ns,sleep=time.sleep,
+                   after_close=None):
     """The verified terminal frame is from the actual in-process story route."""
+    if (after_close is not None and not callable(after_close)):
+        raise TypeError("invalid private actor tail continuation")
     if (not isinstance(window,VirtualOpeningWindow) or type(terminal) is not Sample
             or terminal.scope is not scope or terminal.before != WAITS[-1] or terminal.after != WAITS[-1]):
         return refusal("actor_effect_endpoint")
@@ -231,13 +250,15 @@ def capture_motion(window,native,scope,terminal,checkpoint,verify_owner,*,clock=
             # in-process receiver under the passive listener before starting.
             anchor = Endpoint(scope,sample().interval)
             calls = 0
+            drained = False
             def verify_lease(candidate):
-                nonlocal calls
+                nonlocal calls,drained
                 if candidate is not anchor or calls >= 2:
                     return False
                 calls += 1
                 if calls == 2:
                     listen.finish()  # Drain through END before evaluating crops.
+                    drained = listen.state == "ended" and not listen.error and not listen.pair.invalid
                     verify_owner()
                     return book_seen and stable_native(native._read) == binding
                 return True
@@ -245,10 +266,16 @@ def capture_motion(window,native,scope,terminal,checkpoint,verify_owner,*,clock=
             row = passive(anchor,sample,verify_lease,checkpoint,clock=clock,sleep=sleep)
             if calls != 2 and row["status"] != "NOT_RUN":
                 return refusal("actor_effect_scope")
-        return validate(row) or refusal("actor_effect_bracket")
+        result = validate(row) or refusal("actor_effect_bracket")
     except (OSError, ValueError, RuntimeError, TypeError, AttributeError, SubprocessError) as err:
         reason = str(err) if isinstance(err,Unobserved) and str(err) in REASONS else "actor_effect_bracket"
         return refusal(reason)
+    if (after_close is not None and calls == 2 and drained
+            and not listen.context and not listen.error and not listen.pair.invalid
+            and result["status"] == "OBSERVED"):
+        from opening_a01_actor_tail_bridge import PassiveClose
+        after_close(PassiveClose(window,scope,terminal,clock(),native,native_binding=binding))
+    return result
 
 
 def validate(row):

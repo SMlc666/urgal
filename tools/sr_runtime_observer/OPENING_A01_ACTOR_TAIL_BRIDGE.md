@@ -1,0 +1,44 @@
+# Optional private A01 1162→1184 bridge
+
+No CLI, workflow, production initialization, or default observer calls this bridge.
+This is a separate next-line result, not a mutation of the passive matrix.
+A generated test represents an observation only for synthetic frames/inputs.
+Authored Godot software and live desktop are independent evidence.
+
+* Original/port passive producers can be given a private **after_close**
+  callback. It runs synchronously only for the actual in-process route terminal
+  once all four presence rows qualify, XRecord supplied END, and the previous
+  recorder context/connection is closed without error. A public row/earlier
+  worker cannot substitute. The callback may use the private, one-attempt
+  PassiveClose locally; it must never serialize it.
+* The callback's existing disposable role must already have separate scope
+  approval for the one extra next-line input (not implied by actor passive
+  permission). Use `original(closed, checkpoint, verify_role)` inside that
+  original role or `port(...)` inside the port role, with the same
+  exception-based existing owner checks and, for port, a RoomProjection that
+  was deliberately created with its corresponding private actor-tail flag.
+  Do not enable that flag in shared actor/cadence modes.
+* Original source/target requires two matching pinned Native VM state
+  snapshots around the code hash before and after each same-display app RGB565
+  capture. A VM/code allocation lease and the existing AVG/stage/sub/time
+  identity must stay the same; another stable known cursor explicitly refuses.
+  Port instead brackets its own nonce, non-regressing sequence and fresh state
+  projection around RGB888 capture. Both authenticate geometry, same XID and
+  ancestry, and refuse possible covers before and after framebuffer read.
+  No root crop, scanout guarantee or native equivalence is implied.
+* Fresh source must still show the prior completed body and preserved optics.
+  No input continuity is claimed in the narrow handoff gap before the new
+  recorder starts. The new one-stream leaf re-arms an independent delivered
+  input record, re-establishes its source and approves only its one natural
+  Button1 pair, again checking just before down. At target it requires visible
+  new text, retained stable support and a sealed delivered stream. Unknown
+  transient states do not prove every intermediate cursor. Never send a
+  second gesture, never retry after any refusal, and tear down the role at
+  an unverified delivery or ownership loss. A result reports this single
+  role; do not promote it to whole-game parity or physical display timing.
+
+The worker must separately thread the existing opt-in port projection through
+one **new, reviewed** mode and keep the separate role side result closed until
+both disposable roles have exited. Real protected native/null-input/hosted-X
+controls were not run by this patch. No capture times, process memory,
+addresses, images or commercial material are exported.
