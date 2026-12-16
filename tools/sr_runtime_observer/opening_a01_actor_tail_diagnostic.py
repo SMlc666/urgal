@@ -39,6 +39,18 @@ PASSIVE = PORT_GATE | frozenset((
 ))
 
 
+# Reuse sample detail strings, not the tail route or input mode.
+COLON_PORT_FAILURES = PORT_SAMPLE | frozenset((
+    "port_actor_endpoint", "port_actor_anchor", "port_actor_book",
+    "port_adapter_owner", "port_adapter_anchor_read", "port_adapter_recorder",
+    "port_adapter_exception", "port_adapter_presence_fallback",
+    "port_collect_endpoint", "port_collect_entry_lease", "port_collect_sample_scope",
+    "port_collect_exception", "port_collect_final_lease",
+    "port_passive_record_end_unverified", "port_passive_post_end_owner",
+    "port_passive_post_end_wait", "port_passive_recorder_cleanup",
+))
+
+
 def port_wait_detail(side, quality):
     base=f"port_sample_wait_{side}"
     detailed=f"{base}_{quality}"

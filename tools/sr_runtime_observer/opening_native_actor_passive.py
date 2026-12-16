@@ -18,7 +18,7 @@ class Endpoint:
 
 
 def passive(endpoint, sample, verify_lease, checkpoint, *, clock, sleep, role="original", classify_static=False,
-            cadence=None, cadence_ready=None, sample_diagnostic=None):
+            cadence=None, cadence_ready=None, sample_diagnostic=None, lease_diagnostic=None):
     """Sample only under a caller-owned uninterrupted original acquisition lease.
 
     The callback returns Sample for the same role and independently
@@ -37,15 +37,20 @@ def passive(endpoint, sample, verify_lease, checkpoint, *, clock, sleep, role="o
             sample_diagnostic(detail)
         return refusal("actor_effect_bracket")
 
+    def lease_failure(reason,detail):
+        if lease_diagnostic is not None:
+            lease_diagnostic(detail)
+        return refusal(reason)
+
     if (role not in ("original","port") or (classify_static and role != "port")
             or type(endpoint) is not Endpoint or endpoint.scope is None
             or not valid(endpoint.interval,55) or not callable(sample) or not callable(verify_lease)):
-        return refusal("actor_effect_endpoint")
+        return lease_failure("actor_effect_endpoint","port_collect_endpoint")
     try:
         prior = endpoint.interval.end
         now = clock()
         if not 0 <= now-prior <= 80*MS or verify_lease(endpoint) is not True:
-            return refusal("actor_effect_scope")
+            return lease_failure("actor_effect_scope","port_collect_entry_lease")
         ticket = None
         if cadence is not None and callable(cadence_ready):
             from opening_live_actor_cadence import _bind
@@ -56,7 +61,7 @@ def passive(endpoint, sample, verify_lease, checkpoint, *, clock, sleep, role="o
             checkpoint()
             row = sample()
             if type(row) is not Sample or row.scope is not endpoint.scope:
-                return refusal("actor_effect_scope")
+                return lease_failure("actor_effect_scope","port_collect_sample_scope")
             f = row.interval
             if not valid(f,55):
                 return sample_failure("port_sample_width")
@@ -76,7 +81,7 @@ def passive(endpoint, sample, verify_lease, checkpoint, *, clock, sleep, role="o
                 break
             sleep(.025)
         if verify_lease(endpoint) is not True:
-            return refusal("actor_effect_scope")
+            return lease_failure("actor_effect_scope","port_collect_final_lease")
         take = Take(role,expected,REGIONS,tuple(frames))
         if ticket is not None:
             # The Take was minted here after final recorder/scope checks,
@@ -89,4 +94,4 @@ def passive(endpoint, sample, verify_lease, checkpoint, *, clock, sleep, role="o
                 pass  # An optional cadence refusal cannot erase presence.
         return evaluate(take,verify_take=lambda candidate: candidate is take,classify_static=classify_static)
     except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
-        return refusal("actor_effect_bracket")
+        return lease_failure("actor_effect_bracket","port_collect_exception")

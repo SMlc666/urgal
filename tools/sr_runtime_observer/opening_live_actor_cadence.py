@@ -28,6 +28,7 @@ class _Role:
         self.route=None
         self.accepted=False
         self.recorder_closed=False
+        self.failure=None
         self.result=(MISSING,None)
 
 
@@ -53,6 +54,7 @@ class ColonSession:
         self._active=None
         self._pending=None
         self._rows={}
+        self._port_failure=None
         self._order=0
 
     def _fresh(self):
@@ -74,7 +76,7 @@ class ColonSession:
             self._active=None
             slot.ticket=None
             if self._pending is not slot:
-                slot.result,slot.route=(MISSING,None),None
+                slot.result,slot.route,slot.failure=(MISSING,None),None,None
 
     def complete(self, slot, route, *, exited):
         """Trusted caller only after the independently owned role exited."""
@@ -82,8 +84,8 @@ class ColonSession:
             return False
         self._pending=None  # Never retry or adopt an earlier role receipt.
         result=slot.result if slot.recorder_closed else (MISSING,None)
-        owned_route=slot.route
-        slot.result,slot.route=(MISSING,None),None
+        owned_route,failure=slot.route,slot.failure
+        slot.result,slot.route,slot.failure=(MISSING,None),None,None
         if (exited is not True or route is not owned_route or not self._fresh()
                 or type(route) is not dict or set(route)!={"status","stage","effects"}
                 or route["status"]!="OBSERVED" or route["stage"]!=SUCCESS):
@@ -95,6 +97,8 @@ class ColonSession:
         if validate(route["effects"]) is None:
             return False
         self._rows[slot.role]=result
+        if slot.role=="port" and result[0]==MISSING:
+            self._port_failure=failure
         return True
 
     def summary(self):
@@ -104,7 +108,8 @@ class ColonSession:
         if a[1] is not None and b[1] is not None:
             result=("DIFFERENT_IN_APERTURE" if a[1][1]<b[1][0] or b[1][1]<a[1][0]
                     else "COMPATIBLE_IN_APERTURE")
-        return {"profile":PROFILE,"colon":{"comparison":result,"original":a[0],"port":b[0]}}
+        return {"profile":PROFILE,"colon":{"comparison":result,"original":a[0],"port":b[0]},
+                **({"port_diagnostic":self._port_failure} if rows and self._port_failure is not None else {})}
 
 
 def _bind(slot, endpoint, role, clock):
@@ -144,6 +149,14 @@ def _after_recorder(slot):
     if (type(slot) is _Role and slot.pair._active is slot and slot.accepted
             and slot.pair._fresh()):
         slot.recorder_closed=True
+
+
+def _port_failure(slot, detail):
+    from opening_a01_actor_tail_diagnostic import COLON_PORT_FAILURES
+    if (type(slot) is _Role and slot.role=="port" and slot.pair._active is slot
+            and slot.route is None and slot.failure is None
+            and type(detail) is str and detail in COLON_PORT_FAILURES):
+        slot.failure=detail
 
 
 def _route(slot, row):

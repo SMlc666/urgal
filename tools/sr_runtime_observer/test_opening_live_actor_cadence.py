@@ -246,6 +246,7 @@ class LiveCadence(unittest.TestCase):
                                     patch.object(port_side,"_pixels",side_effect=lambda *_:frame()):
                                 projection=Mock()
                                 projection.read.return_value=1162
+                                projection.read_actor_diagnostic.return_value=(1162,None)
                                 effects=port_side.capture_motion(window,projection,owner,scope,stage,Mock(),verify,
                                                                  clock=clock,sleep=sleep,cadence=slot)
                         self.assertEqual(effects["effects"]["colon"],"OBSERVED")
