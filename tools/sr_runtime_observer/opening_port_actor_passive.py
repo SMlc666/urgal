@@ -86,8 +86,15 @@ def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owne
         if tail_diagnostic is not None:
             tail_diagnostic(stage)
 
+    def cadence_failure(detail):
+        if cadence is not None:
+            from opening_live_actor_cadence import _port_failure
+            _port_failure(cadence,detail)
+
+    diagnose_wait = tail_diagnostic is not None or cadence is not None
+
     def typed_wait():
-        if tail_diagnostic is None:
+        if not diagnose_wait:
             return projection.read("actor"), None
         stamp,quality = projection.read_actor_diagnostic()
         if stamp is not None and stamp != WAITS[-1]:
@@ -97,15 +104,21 @@ def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owne
     note("port_passive_adapter_entry")
     if (type(terminal) is not Sample or scope is None or terminal.scope is not scope
             or terminal.before != WAITS[-1] or terminal.after != WAITS[-1] or getattr(owner,"window",None) is not window):
+        cadence_failure("port_actor_endpoint")
         return abort("port_actor_endpoint")
     closing_qualified_recorder = False
+    outer_failure = "port_adapter_owner"
     try:
         verify_owner()
+        outer_failure = "port_adapter_anchor_read"
         if _optics(terminal.image,None) != "ordinary_wait_unstable":
+            cadence_failure("port_actor_anchor")
             return abort("port_actor_anchor")
         body=_body(terminal.image)
+        outer_failure = "port_adapter_recorder"
         note("port_passive_recorder_start")
         with recorder(window,factory=PassiveActorInput) as listen:
+            outer_failure = "port_adapter_exception"
             note("port_passive_sampling")
             frames=Book()
 
@@ -119,7 +132,7 @@ def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owne
                     phase = "port_sample_wait_before"
                     before,before_quality=typed_wait()
                     if before != WAITS[-1]:
-                        if tail_diagnostic is not None:
+                        if diagnose_wait:
                             from opening_a01_actor_tail_diagnostic import port_wait_detail
                             phase=port_wait_detail("before",before_quality)
                         raise Unobserved("port_actor_image")
@@ -141,7 +154,7 @@ def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owne
                     listen.pump(clock())
                     if after != before:
                         phase = "port_sample_wait_after"
-                        if tail_diagnostic is not None:
+                        if diagnose_wait:
                             from opening_a01_actor_tail_diagnostic import port_wait_detail
                             phase=port_wait_detail("after",after_quality)
                         raise Unobserved("port_actor_image")
@@ -161,6 +174,7 @@ def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owne
                     # Preserve the original exception and outer refusal mapping.
                     # No logging or callback in the measured successful sample.
                     note(phase)
+                    cadence_failure(phase)
                     raise
 
             # The terminal's route approval is in-memory; re-establish the
@@ -179,12 +193,28 @@ def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owne
                 if checks==1:
                     return True
                 note("port_passive_record_end")
-                listen.finish()
+                try:
+                    listen.finish()
+                except (OSError,ValueError,RuntimeError,TypeError,AttributeError,SubprocessError):
+                    cadence_failure("port_passive_record_end_unverified")
+                    raise
                 drained = listen.state == "ended" and not listen.error and not listen.pair.invalid
+                if not drained:
+                    cadence_failure("port_passive_record_end_unverified")
                 note("port_passive_post_end_owner" if drained else "port_passive_record_end_unverified")
-                verify_owner()
+                try:
+                    verify_owner()
+                except (OSError,ValueError,RuntimeError,TypeError,AttributeError,SubprocessError):
+                    cadence_failure("port_passive_post_end_owner")
+                    raise
                 no_liveness=not frames.live()
-                valid_end = not no_liveness and projection.read("actor")==WAITS[-1]
+                try:
+                    valid_end = not no_liveness and projection.read("actor")==WAITS[-1]
+                except (OSError,ValueError,RuntimeError,TypeError,AttributeError,SubprocessError):
+                    cadence_failure("port_passive_post_end_wait")
+                    raise
+                if not valid_end:
+                    cadence_failure("port_actor_book" if no_liveness else "port_passive_post_end_wait")
                 if drained and valid_end:
                     note("port_passive_ended")
                 return valid_end
@@ -193,24 +223,33 @@ def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owne
                   if cadence is not None else {})
             if tail_diagnostic is not None:
                 side["sample_diagnostic"] = note
+            if cadence is not None:
+                side.update(sample_diagnostic=cadence_failure,lease_diagnostic=cadence_failure)
             row=passive(endpoint,sample,verify,checkpoint,clock=clock,sleep=sleep,
                         role="port",classify_static=True,**side)
             if no_liveness:
                 return abort("port_actor_book")
             if checks!=2:
+                cadence_failure("port_adapter_presence_fallback")
                 return validate(row) or abort()
             closing_qualified_recorder = drained
         closing_qualified_recorder = False
-        result = validate(row) or abort()
+        result = validate(row)
+        if result is None:
+            cadence_failure("port_adapter_presence_fallback")
+            result=abort()
     except (OSError,ValueError,RuntimeError,TypeError,AttributeError,SubprocessError) as exc:
         if closing_qualified_recorder:
             note("port_passive_recorder_cleanup")
+        cadence_failure("port_passive_recorder_cleanup" if closing_qualified_recorder else outer_failure)
         reason=str(exc) if isinstance(exc,Unobserved) and str(exc) in PORT_REASONS else "port_actor_bracket"
         return abort(reason)
-    if (cadence is not None and checks == 2 and drained
-            and not listen.context and not listen.error and not listen.pair.invalid):
-        from opening_live_actor_cadence import _after_recorder
-        _after_recorder(cadence)
+    if cadence is not None and checks == 2 and drained:
+        if not listen.context and not listen.error and not listen.pair.invalid:
+            from opening_live_actor_cadence import _after_recorder
+            _after_recorder(cadence)
+        else:
+            cadence_failure("port_passive_recorder_cleanup")
     if after_close is not None and result["status"] == "OBSERVED":
         if checks == 2 and drained and not listen.context and not listen.error and not listen.pair.invalid:
             from opening_a01_actor_tail_bridge import PassiveClose

@@ -1,6 +1,7 @@
 """Safe fixed status-only receipt for the explicit owned colon worker."""
 import hosted_story_actor_pair as prior
 from opening_a01_first_actor import SUCCESS
+from opening_a01_actor_tail_diagnostic import COLON_PORT_FAILURES
 from opening_live_actor_cadence import ColonSession, MISSING, PROFILE
 
 VERDICTS=frozenset(("UNKNOWN","COMPATIBLE_IN_APERTURE","DIFFERENT_IN_APERTURE"))
@@ -9,8 +10,9 @@ QUALITIES=frozenset(("QUALIFIED",MISSING,"CONTROL_CHANGED","CAPTURE_DENSITY",
 ROLES=prior.ROLES
 
 
-def _row(colon,sides):
-    return {"profile":PROFILE,"matrix":"NOT_RUN","coverage_credit":"NONE","colon":colon,**sides}
+def _row(colon,sides,diagnostic=None):
+    return {"profile":PROFILE,"matrix":"NOT_RUN","coverage_credit":"NONE","colon":colon,**sides,
+            **({"port_diagnostic":diagnostic} if diagnostic is not None else {})}
 
 
 def fallback():
@@ -19,7 +21,8 @@ def fallback():
 
 
 def fixed(row):
-    if (type(row) is not dict or set(row)!={"profile","matrix","coverage_credit","colon",*ROLES}
+    keys={"profile","matrix","coverage_credit","colon",*ROLES}
+    if (type(row) is not dict or (set(row)!=keys and set(row)!=keys|{"port_diagnostic"})
             or row["profile"]!=PROFILE or row["matrix"]!="NOT_RUN" or row["coverage_credit"]!="NONE"):
         return None
     sides={r:prior.side_row(r,row[r]) for r in ROLES}
@@ -35,14 +38,20 @@ def fixed(row):
             for r in ROLES)
             or (q["comparison"]!="UNKNOWN") != all(q[r]=="QUALIFIED" for r in ROLES)):
         return None
-    return _row({"comparison":q["comparison"],**{r:q[r] for r in ROLES}},sides)
+    detail=row.get("port_diagnostic")
+    if "port_diagnostic" in row and (type(detail) is not str or detail not in COLON_PORT_FAILURES
+            or q["comparison"]!="UNKNOWN" or q["port"]!=MISSING
+            or sides["port"]["status"]!="OBSERVED" or sides["port"]["stage"]!=SUCCESS):
+        return None
+    return _row({"comparison":q["comparison"],**{r:q[r] for r in ROLES}},sides,detail)
 
 
 def worker_row(sides,scope,session):
     if type(session) is not ColonSession:
         return fallback()
     proof=prior.worker_row(sides,scope)
-    result=_row(session.summary()["colon"],{r:proof[r] for r in ROLES})
+    summary=session.summary()
+    result=_row(summary["colon"],{r:proof[r] for r in ROLES},summary.get("port_diagnostic"))
     return fixed(result) or fallback()
 
 
