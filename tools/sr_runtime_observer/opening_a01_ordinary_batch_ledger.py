@@ -184,6 +184,12 @@ class Ledger:
             failed = 0 if self._state == "unopened" else min(self._ordinal+1,len(self._steps))
         return {"checked_prefix_edges":self._ordinal,"failure_ordinal":failed,"stage":stage}
 
+    def admitted_waits(self):
+        """Private, shape/pin-attested source and targets, never input authority."""
+        if self._reason is not None or self._state == "finished":
+            return ()
+        return (self._steps[0].source, *(edge.target for edge in self._steps))
+
     def _stop(self, stage):
         if self._state != "finished" and self._reason is None:
             self._reason = stage
