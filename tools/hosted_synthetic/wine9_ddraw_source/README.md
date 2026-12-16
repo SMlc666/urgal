@@ -296,15 +296,15 @@ and synchronize/open/reopen events do not start any heavy build. The
 separate cold-smoke labeled event/input cannot start visuals; the explicit visual mode does
 not run the cold-module fixture. Before building it checks the outer AMD64
 dependencies, PE compilation, pure negative controls, and a stock-free
-authenticated 16-bit display. For bootstrap and visual packages the
-outer wrapper uses the same checked-in signed Noble HTTPS archive
-profile; it never reads the runner's source templates or mirror
-lists. Apt authenticates Canonical Release metadata and package hashes
-using the profile's fixed official Ubuntu `Signed-By` path, not an
-additional installed-keyring manifest gate. It refreshes private indexes.
-Fixed update/install reason codes distinguish launch, timeout, signature,
-Release, TLS, transport, package, lock and other failures from missing
-visuals. After building, it copies only that job's
+authenticated 16-bit display. The outer APT wrapper uses only the
+Ubuntu source file already provided by the hosted Noble runner,
+excluding supplementary feeds, and keeps standard job-local lists and
+package cache. It refreshes indexes at bootstrap and again after adding
+i386, not at the later package install. Signed indexes and download-only
+operations have a bounded timeout and one timeout-only retry with the
+same options; the local-cache installation is not timed. Fixed stage
+and reason receipts distinguish update, download, and install failures
+from missing visuals. After building, it copies only that job's
 two exact i386 packages out of the still-live build chroot and installs
 them together on the disposable runner, seals their custody, then invokes
 both generated sequences while the packages are still present. The only

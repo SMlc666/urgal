@@ -161,8 +161,9 @@ checked_outer_apt() {
     # The outer APT wrapper emits only these bounded categories. Never
     # carry the unchecked host/tool stderr or a package path into CI logs.
     grep -Ex \
-        -e 'NOBLE_OUTER_APT=(VERIFIED:(profile|update|install)|REFUSED:(runner|apt_config|profile|workspace|architecture|update|install|cleanup))' \
-        -e 'NOBLE_OUTER_APT_CAUSE=(update|install):(launch|timeout|signature|release|tls|transport|package|lock|other)' \
+        -e 'NOBLE_OUTER_APT=(VERIFIED:(profile|update|download|install)|REFUSED:(runner|apt_config|profile|workspace|architecture|update|download|install))' \
+        -e 'NOBLE_OUTER_APT_RETRY=(update|download):timeout' \
+        -e 'NOBLE_OUTER_APT_CAUSE=(update|download|install):(launch|timeout|signature|release|tls|transport|package|lock|other)' \
         "$work/$stage.log" || :
     return "$status"
 }
@@ -185,8 +186,10 @@ visual_preflight() {
         /bin/sh "$here/cold-display-child.sh" preflight "$scratch" > "$scratch/noise" || return 1
     [[ "$(cat "$scratch/receipt")" == COLD_PREFLIGHT_STREAM_OK ]]
 }
+visual_tools_ready=0
 if [[ "$visual" == 1 ]]; then
     checked_outer_apt visual_tools visual_tools
+    visual_tools_ready=1
     checked visual_preflight visual_preflight
 fi
 checked package_build chroot_build
@@ -221,6 +224,7 @@ if [[ "$visual" == 1 ]]; then
             grep -Fxq "SYNTH_CUSTOM_DDRAW_BASELINE=$sequence:REPRODUCED_DISABLED" "$work/visual_$sequence.log"
     }
     checked visual_packages visual_packages
+    [[ "$visual_tools_ready" == 1 ]]
     checked_outer_apt visual_install bash "$here/apt-noble-outer.sh" visual-install
     checked visual_custody sudo bash "$here/seal-visual-package.sh"
     visual_status=0
