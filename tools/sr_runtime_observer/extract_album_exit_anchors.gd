@@ -75,6 +75,18 @@ func _capture() -> void:
 		if FileAccess.file_exists(path) or image.save_png(path) != OK:
 			quit(2)
 			return
+	# This optional witness exports only the decoded source sheet into the
+	# private run directory. It never paints the component or learns colors
+	# from a screenshot. The required composed anchors above are unchanged.
+	var exit_node := extra._album.node("ExitBtn")
+	if exit_node.get("class") == "THyRGBBtn" and exit_node.props.get("Text") == "AlbumBtnExit.png" \
+			and exit_node.props.get("Parent") == "AlbumPanel" and int(exit_node.props.get("NumBlock", 0)) == 4 \
+			and extra.component_rect("TAlbumMenu", "ExitBtn") == Rect2i(469, 434, 60, 14):
+		var exit_source := title.load_surface("SR/AlbumBtnExit")
+		var exit_path := out.path_join("exit_atlas.png")
+		if exit_source != null and exit_source.image.get_size() == Vector2i(60, 56) \
+				and exit_source.image.get_format() == Image.FORMAT_RGBA8 and not FileAccess.file_exists(exit_path):
+			exit_source.image.save_png(exit_path)
 	var atlas := wait.image.duplicate()
 	atlas.convert(Image.FORMAT_RGB8)
 	var path := out.path_join("wait.png")

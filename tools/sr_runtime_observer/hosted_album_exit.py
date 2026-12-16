@@ -10,6 +10,7 @@ from PIL import Image
 
 from native_album_held import classify
 from native_opening_calibration import CalibrationError, observe_title, owned_wait
+from opening_album_atlas import optional_exit_atlas
 from opening_album_exit import (
     Anchors, FRAME_MS, LIMIT_MS, NATIVE_HELD_STAGES, RESULT_STAGES, Shot,
     check_release_bracket, measure, safe_receipt,
@@ -121,7 +122,19 @@ def route(win,ref,role,checkpoint,native_button=None):
                     and down.begin - before.interval.end <= FRAME_MS * NS_MS
                     and valid(span, FRAME_MS) and down.end <= span.begin and span.end <= up.begin):
                 detail = classify(state, pre, post)
-        return dict(_failure(str(exc)), native_button=detail)
+        refusal = dict(_failure(str(exc)), native_button=detail)
+        atlas = ref.exit_atlas
+        if atlas is not None:
+            earlier = "unverified"
+            if len(raw) == 2:
+                first = raw[0]
+                if (valid(first.interval,FRAME_MS) and down.end <= first.interval.begin
+                        and first.interval.end <= present.interval.begin
+                        and ref.page_is(first.image,"album")):
+                    earlier = atlas.classify(first.image)
+            refusal["atlas_button"] = {"earlier_sample":earlier,
+                                        "held_sample":atlas.classify(present.image)}
+        return refusal
     samples = _after_release(ref,raw[-1],up,shot,checkpoint)
     # Focus, hierarchy and receiver lifetime are required, not mere image shape.
     record_scope(win)
@@ -169,7 +182,8 @@ def diagnose(owned_role, restore_game, private_child, obs, run, godot, game, com
             ref=Anchors(*(read_image(anchors/(x+".png")) for x in ("title","title_album","album","held")),
                         wait,read_image(anchors/"noise.png"),
                         album_hover=read_image(anchors/"album_hover.png")
-                        if (anchors/"album_hover.png").exists() else None)
+                        if (anchors/"album_hover.png").exists() else None,
+                        exit_atlas=optional_exit_atlas(anchors/"exit_atlas.png", ALBUM_EXIT))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         code=str(exc) if isinstance(exc,Unobserved) else "anchor_extract"
         report.write(json.dumps({x:_failure(code) for x in ROLES}).encode("ascii"))

@@ -222,6 +222,45 @@ class Album(unittest.TestCase):
                 self.assertIsNone(safe_receipt({"original":dict(result,native_button="raw"),"port":bare}))
                 self.assertIsNone(safe_receipt({"original":dict(result,stage="input_scope"),"port":bare}))
 
+    def test_atlas_disagrees_without_accepting_refused_original_or_stale_early_frame(self):
+        from unittest.mock import Mock
+        import hosted_album_exit as album
+        from opening_album_atlas import ExitAtlas
+        from test_opening_album_atlas import sheet
+
+        # Independent raw atlas maps the two colors oppositely to the
+        # composed reference on purpose. Reporting it cannot grant parity.
+        raw_atlas=sheet((120,64,70),(196,96,179))
+        ref=Anchors(*self.anchor_inputs, album_hover=self.hover,
+                    exit_atlas=ExitAtlas(raw_atlas, ALBUM_EXIT))
+        before=Shot(interval(10,12), self.hover)
+        for first, earlier in ((Shot(interval(28,31),self.held),"hover_tile"),
+                                (Shot(interval(24,31),self.held),"unverified"),
+                                (Shot(interval(28,31),self.title),"unverified"),
+                                (None,"unverified")):
+            with self.subTest(earlier=earlier, first=first):
+                window=Mock(grab=Mock(return_value=self.hover))
+                def eligible(_window,approve,_checkpoint,*,target,sample=None,verify_held=None):
+                    if target==ALBUM_EXIT:
+                        observed=approve()
+                        verify_held()
+                        raw=[self.held_shot] if first is None else [first,self.held_shot]
+                        return observed,(interval(22,27),interval(56,61)),raw
+                with (patch.object(album,"record_scope"), patch.object(album.Window,"command"),
+                      patch.object(album,"observe_title"), patch.object(album,"_page_ready"),
+                      patch.object(album,"_click_approval",return_value=before),
+                      patch.object(album,"actuate",side_effect=eligible),
+                      patch.object(album.time,"monotonic_ns",side_effect=[35*NS_MS,43*NS_MS])):
+                    result=album.route(window,ref,"original",Mock())
+                self.assertEqual(result["status"],"NOT_RUN")
+                self.assertEqual(result["stage"],"held_button_remains_hover")
+                self.assertEqual(result["atlas_button"],{"earlier_sample":earlier,"held_sample":"pressed_tile"})
+                bare={"status":"NOT_RUN","stage":"held_button_remains_hover"}
+                self.assertIsNotNone(safe_receipt({"original":result,"port":bare}))
+                self.assertIsNone(safe_receipt({"original":bare,"port":result}))
+                bad=dict(result, atlas_button={"earlier_sample":[12,33,55],"held_sample":"pressed_tile"})
+                self.assertIsNone(safe_receipt({"original":bad,"port":bare}))
+
     def test_slow_valid_title_samples_collect_the_required_minimum_cohort(self):
         from unittest.mock import Mock
         import hosted_album_exit as album
