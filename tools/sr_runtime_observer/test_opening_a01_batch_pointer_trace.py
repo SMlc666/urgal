@@ -144,12 +144,12 @@ class FakeServer:
             self.tap.close()
 
     @contextmanager
-    def open(self, pairs=5):
+    def open(self, pairs=5, *, original_five_scope=None):
         with (patch.object(m,"record_connection",side_effect=self.connection) as conn,
               patch.object(m,"record_scope",self.scope)):
             self.conn=conn
             with m.continuous_pointer_trace(self.window,self.r.lease,pairs=pairs,
-                                            verify_fixture=self.fixture,verify_receiver=self.owner) as tap:
+                                            verify_fixture=self.fixture,verify_receiver=self.owner,original_five_scope=original_five_scope) as tap:
                 yield tap
 
     def delivery(self,kind):
@@ -164,6 +164,33 @@ class FakeServer:
 
 
 class ContinuousTraceTests(unittest.TestCase):
+    def test_original_scope_route_uses_fresh_external_checks_without_control_markers(self):
+        from opening_first_route import VirtualOpeningWindow
+        h=FakeServer()
+        w=object.__new__(VirtualOpeningWindow)
+        w.__dict__.update(h.window.__dict__)
+        w.role,w.depth,w.desktop_binding="original",16,(h.root,200)
+        h.window=w
+        h.r.lease=Lease("original",h.r.lease.scope,w,h.r.lease.recorder)
+        scope=Mock()
+        with h.open(original_five_scope=scope) as tap:
+            h.r.advance(1)
+            before=h.seq
+            tap.prefix()
+            self.assertEqual(h.seq,before+1)  # the only GetGeometry is the marker
+            h.pair()
+            self.assertGreater(scope.call_count,5)
+            h.scope.assert_not_called()
+            prior=len(tap._events)
+            scope.side_effect=Unobserved("native_five_scope")
+            seq=h.seq
+            with self.assertRaisesRegex(Unobserved,"batch_trace_receiver"):
+                tap.arm(KEY_PRESS)
+            self.assertEqual(len(tap._events),prior)
+            self.assertEqual(h.seq,seq)
+        with FakeServer().open() as unrelated:
+            self.assertIsNone(unrelated._original_five_scope)
+
     def test_same_context_certifies_all_five_edges_with_separate_generated_ledger(self):
         h=FakeServer()
         r=h.r

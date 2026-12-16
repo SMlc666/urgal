@@ -43,6 +43,8 @@ class JoinedGenerated:
         h.queue.append(lambda:h.pointer(kind,tick=edge_button_tick))
 
     def after_capture(self,batch,**options):
+        if self.fault == "source_capture_slow" and batch._sequence == 1:
+            self.snap.wall_ms = 57
         row = self.unwrapped(**options)
         if options.get("pending_edge") is not None and row is None:
             self.pending_reads += 1
