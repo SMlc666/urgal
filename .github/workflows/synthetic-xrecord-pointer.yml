@@ -7,6 +7,10 @@ on:
       - .github/workflows/synthetic-xrecord-pointer.yml
       - tools/asset_free_ci_guard.sh
       - tools/hosted_synthetic/check_xrecord_pointer.py
+      - tools/hosted_synthetic/godot_seed_draw_fixture.gd
+      - tools/hosted_synthetic/check_godot_seed_drawable.py
+      - tools/sr_runtime_observer/check_a01_godot_seed_process.py
+      - apps/entis/godot_port/tools/install_ci_godot.sh
       - tools/hosted_synthetic/check_a01_seed_private_channel.py
       - tools/hosted_synthetic/test_a01_seed_private_channel.py
       - tools/sr_runtime_observer/opening_a01_port_seed_transfer.py
@@ -26,7 +30,7 @@ permissions:
 jobs:
   synthetic-pointer:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -63,8 +67,8 @@ jobs:
                   -o APT::Get::AllowUnauthenticated=false -o Acquire::Check-Valid-Until=true
                   -o Acquire::Retries=1 -o Acquire::https::Timeout=20 -o Acquire::Languages=none)
           sudo timeout --kill-after=5s 80s apt-get "${limits[@]}" -o APT::Update::Error-Mode=any update -qq
-          # No Wine, emulator, external asset or remote installer.
-          packages=(-y --no-install-recommends xvfb xauth xdotool libx11-6 libxtst6 python3-pil python3-numpy)
+          # No Wine, emulator or game assets.
+          packages=(-y --no-install-recommends xvfb xauth xdotool libx11-6 libxtst6 python3-pil python3-numpy libglx-mesa0 libgl1-mesa-dri)
           sudo timeout --kill-after=5s 80s apt-get "${limits[@]}" install --download-only "${packages[@]}"
           sudo timeout --kill-after=5s 35s apt-get "${limits[@]}" install --no-download "${packages[@]}"
       - name: Verify same-stream XRecord barrier and generated receiver edges
@@ -95,3 +99,17 @@ jobs:
               URGAL_SR_DIR= KOGADO_SR_DIR= YOSUGA_GAME_DIR= \
               timeout --kill-after=10s 40s /usr/bin/python3 -B tools/hosted_synthetic/check_a01_seed_private_channel.py \
               --fixture-x11 /usr/bin/Xvfb
+      - name: Install and verify pinned official Godot 4.7
+        run: bash apps/entis/godot_port/tools/install_ci_godot.sh
+      - name: Observe actual generated Godot app pixels while the seed pipe waits
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d -- "${RUNNER_TEMP}/urgal-synthetic-godot-seed.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -m 700 -- "$work/home" "$work/tmp"
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              /usr/bin/python3 -B tools/hosted_synthetic/check_godot_seed_drawable.py --self-test
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              timeout --kill-after=10s 45s /usr/bin/python3 -B tools/hosted_synthetic/check_godot_seed_drawable.py \
+              --godot "$GODOT_BIN" --xvfb /usr/bin/Xvfb
