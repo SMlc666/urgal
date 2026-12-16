@@ -4,6 +4,7 @@ Only call with the already authenticated, owned Wine PE32 VM reader.
 This reads script code, not strings, never returns addresses or bytes,
 and does not launch a game or prove a rendered / active rhythm session.
 """
+from dataclasses import dataclass
 import hashlib
 import struct
 
@@ -40,8 +41,14 @@ def _heap(pointer, size):
             and (pointer+size <= PE_BASE or pointer >= PE_END))
 
 
-def _read_proof(read, classify):
-    """Return only an internal fixed classifier label from a coherent pinned owner."""
+@dataclass(frozen=True)
+class ActorTimer:
+    """Live countdown for one in-memory PC1072 bracket; never publish it."""
+    remaining: int
+
+
+def _read_proof(read, classify, *, a01_actor_timer=False):
+    """Return only a fixed classifier label (or the specific private PC1072 timer)."""
     def exact(addr, n):
         data = read(addr, n)
         if type(data) is not bytes or len(data) != n:
@@ -59,8 +66,10 @@ def _read_proof(read, classify):
         sid, crc, pc, halted, pending = struct.unpack("<IIiBB",exact(SNAP+0xda4,14))
         if sid not in CODE_PIN or crc != BUILD_CRC or alias != CODE_PIN[sid][0]:
             return None
+        actor_timer = a01_actor_timer and (sid,pc) == (1,1072)
+        avg_span = 0xb0 if actor_timer else 0x6c
         avg = v(AVG_SLOT)
-        if not _heap(avg,0x6c) or v(avg) != AVG_VTABLE or exact(avg+AVG_READY,1) != b"\1":
+        if not _heap(avg,avg_span) or v(avg) != AVG_VTABLE or exact(avg+AVG_READY,1) != b"\1":
             return None
         vm = v(avg+0x68)
         if not _heap(vm,0x6c) or vm == avg:
@@ -76,8 +85,20 @@ def _read_proof(read, classify):
         if label is None or (label == "a02_sr17_handoff" and v(OPERAND) != 217):
             return None
         # The code lease cannot alias either sampled object.
-        if any(code < obj+0x6c and obj < code+size for obj in (avg,vm)):
+        if (code < avg+avg_span and avg < code+size or code < vm+0x6c and vm < code+size):
             return None
+        if actor_timer:
+            # 424A47 clears the save snapshot kind. The timer handler
+            # 4262B2 enters TAVG live mode 2 (4352D5), and 435FC7
+            # consumes this 45-tick countdown, not the SNAP kind.
+            if (kind != 0 or pc != next_pc or halted or pending
+                    or (avg < vm+0x6c and vm < avg+avg_span)
+                    or exact(avg+0x55,1) != b"\x02"):
+                return None
+            remaining, = struct.unpack("<i",exact(avg+0xac,4))
+            if not 0 <= remaining <= 45:
+                return None
+            label = ActorTimer(remaining)
         return label,sid,avg,vm,code,size,pc,next_pc,kind,halted,pending
 
     try:
@@ -87,7 +108,13 @@ def _read_proof(read, classify):
         label,sid,_,_,code,size,*_ = first
         if hashlib.sha256(exact(code,size)).digest() != CODE_PIN[sid][2]:
             return None
-        return label if snapshot() == first else None
+        second = snapshot()
+        if type(label) is ActorTimer:
+            # All stable identity/mode/pin fields still match even if a
+            # logical delivery decrements the bounded counter while hashing.
+            return (second[0] if second is not None and type(second[0]) is ActorTimer
+                    and second[1:] == first[1:] and second[0].remaining <= label.remaining else None)
+        return label if second == first else None
     except (OSError, ValueError, struct.error):
         return None
 

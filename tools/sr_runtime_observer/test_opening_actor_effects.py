@@ -79,9 +79,11 @@ class EffectTest(unittest.TestCase):
 
     def test_route_stamp_static(self):
         for pc, kind, label in tuple((x, 1, f"wait_{x}") for x in WAITS) + (
-                (1072, 2, "timer_1072"), (1072, 1, None), (1134, 1, None), (1796, 1, None)):
+                (1072, 0, "timer_1072"), (1072, 2, None), (1072, 1, None), (1134, 1, None), (1796, 1, None)):
             with self.subTest(cursor=pc, kind=kind):
-                _, _, _, fake, pins = test_native_story_trigger.NativeStoryFixture().fixture(1, pc, kind, 0)
+                avg, _, _, fake, pins = test_native_story_trigger.NativeStoryFixture().fixture(1, pc, kind, 0)
+                from struct import pack
+                fake.update({avg+0x55:b"\x02",avg+0xac:pack("<i",30)})
                 from unittest.mock import patch
                 with patch("native_story_trigger.CODE_PIN", pins):
                     self.assertEqual(stamp_state(lambda addr, _: fake.get(addr, b"")), label)
