@@ -22,8 +22,11 @@ const NOVEL_MARKER := {134: Vector2i(520, 240), 210: Vector2i(420, 48),
 	556: Vector2i(180,48), 596: Vector2i(160,120), 626: Vector2i(520,168),
 	648: Vector2i(380,216), 668: Vector2i(440,48), 688: Vector2i(260,72), 718: Vector2i(160,120)}
 var received_projection := ""
+var test_legacy_write_file := false
 func _write(value: String) -> void:
 	received_projection = value
+	if test_legacy_write_file and not output.is_empty():
+		super._write(value)
 func _initialize() -> void:
 	call_deferred("_run")
 func click(position: Vector2i, down: bool) -> void:
