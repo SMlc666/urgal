@@ -296,11 +296,13 @@ and synchronize/open/reopen events do not start any heavy build. The
 separate cold-smoke labeled event/input cannot start visuals; the explicit visual mode does
 not run the cold-module fixture. Before building it checks the outer AMD64
 dependencies, PE compilation, pure negative controls, and a stock-free
-authenticated 16-bit display. The outer apt steps use only the runner's
-system-owned, signed Noble `ubuntu.sources` as a template. The recognized
-GitHub mirror-list token is never followed: each invocation renders the
-approved suites to fixed Canonical HTTPS archives, refreshes private
-indexes and excludes supplementary Microsoft/other feeds. After building, it copies only that job's
+authenticated 16-bit display. For bootstrap and visual packages the
+outer wrapper uses the same checked-in signed Noble HTTPS archive
+profile; it never reads the runner's source templates or mirror
+lists. It verifies the runner's official Ubuntu keyring against
+its root-owned installed package record and refreshes private Apt
+indexes. Fixed stage codes distinguish profile, keyring, update,
+and install from missing visuals. After building, it copies only that job's
 two exact i386 packages out of the still-live build chroot and installs
 them together on the disposable runner, seals their custody, then invokes
 both generated sequences while the packages are still present. The only

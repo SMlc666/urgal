@@ -2,23 +2,71 @@
 # Fixed signed Ubuntu sources on the disposable hosted outer runner only.
 set -euo pipefail
 export LC_ALL=C
+stage=runner
+apt_tmp=
+finish() {
+    local code=$?
+    trap - EXIT
+    if [[ -n "$apt_tmp" ]] && ! sudo rm -rf --one-file-system -- "$apt_tmp" >/dev/null 2>&1; then
+        echo 'NOBLE_OUTER_APT=REFUSED:cleanup' >&2
+        [[ "$code" != 0 ]] || code=1
+    fi
+    if [[ "$code" != 0 ]]; then printf 'NOBLE_OUTER_APT=REFUSED:%s\n' "$stage" >&2; fi
+    exit "$code"
+}
+trap finish EXIT
 [[ $# == 1 && "${GITHUB_ACTIONS:-}:${GITHUB_REPOSITORY:-}" == true:SMlc666/urgal ]]
+[[ "${RUNNER_ENVIRONMENT:-}:${RUNNER_OS:-}:${RUNNER_ARCH:-}" == github-hosted:Linux:X64 ]]
 case "$1" in bootstrap|visual-tools|visual-install) ;; *) exit 2 ;; esac
 . /etc/os-release
-[[ "$ID:$VERSION_CODENAME:$(dpkg --print-architecture)" == ubuntu:noble:amd64 ]]
+[[ "$ID:$VERSION_CODENAME:$(/usr/bin/dpkg --print-architecture 2>/dev/null)" == ubuntu:noble:amd64 ]]
+
+stage=apt_config
 [[ -z "${APT_CONFIG:-}" ]]
-[[ -z "$(/usr/bin/apt-config shell SNAPSHOT APT::Snapshot)" ]]
+snapshot="$(/usr/bin/apt-config shell SNAPSHOT APT::Snapshot 2>/dev/null)"
+[[ -z "$snapshot" ]]
+stage=profile
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-# The exact mirror template is recognized but its mirror-list file is never
-# opened. Render the signed system profile onto fixed Canonical HTTPS sites.
-profile="$(/usr/bin/python3 -B "$here/apt_noble_outer_profile.py")"
-apt_tmp="$(sudo mktemp -d /tmp/urgal-noble-outer.XXXXXXXX)"
-[[ "$apt_tmp" =~ ^/tmp/urgal-noble-outer\.[a-zA-Z0-9]{8}$ ]]
-trap 'sudo rm -rf --one-file-system -- "$apt_tmp"' EXIT
-printf '%s\n' "$profile" | sudo tee "$apt_tmp/ubuntu.sources" >/dev/null
-sudo mkdir -m 0755 -- "$apt_tmp/lists"
-sudo chmod 0644 "$apt_tmp/ubuntu.sources"
-sudo chmod 0755 "$apt_tmp"
+canonical="$here/apt-noble-canonical.sources"
+profile_digest=220fd108094f7f2b62e28706e3fccf4e77f9e36c9537cb2a73b19098570efba6
+[[ -f "$canonical" && ! -L "$canonical" ]]
+hash="$(/usr/bin/sha256sum -- "$canonical" 2>/dev/null)"
+[[ "${hash%% *}" == "$profile_digest" ]]
+echo 'NOBLE_OUTER_APT=VERIFIED:profile'
+
+stage=keyring
+keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+package=ubuntu-keyring
+[[ -f "$keyring" && ! -L "$keyring" && -s "$keyring" ]]
+# Trust the official keyring already installed in the Ubuntu runner image.
+# Check this file against its installed package record; apt still verifies
+# the network metadata's signature and expiry against that keyring.
+file_metadata="$(/usr/bin/stat -c '%u:%a' -- "$keyring" 2>/dev/null)"
+[[ "$file_metadata" =~ ^0:([0-7]{3,4})$ ]]
+(( (8#${BASH_REMATCH[1]} & 022) == 0 && (8#${BASH_REMATCH[1]} & 004) != 0 ))
+status="$(/usr/bin/dpkg-query -W -f='${Status}' "$package" 2>/dev/null)"
+owner="$(/usr/bin/dpkg-query -S "$keyring" 2>/dev/null)"
+[[ "$status" == 'install ok installed' && "$owner" == "$package: $keyring" ]]
+manifest="$(/usr/bin/dpkg-query --control-path "$package" md5sums 2>/dev/null)"
+[[ "$manifest" == /var/lib/dpkg/info/ubuntu-keyring.md5sums && -f "$manifest" && ! -L "$manifest" ]]
+file_metadata="$(/usr/bin/stat -c '%u:%a' -- "$manifest" 2>/dev/null)"
+[[ "$file_metadata" =~ ^0:([0-7]{3,4})$ ]]
+(( (8#${BASH_REMATCH[1]} & 022) == 0 ))
+expected="$(/usr/bin/awk -v want="${keyring#/}" '$2 == want && NF == 2 { print $1 }' "$manifest" 2>/dev/null)"
+[[ "$expected" =~ ^[a-f0-9]{32}$ ]]
+actual="$(/usr/bin/md5sum -- "$keyring" 2>/dev/null)"
+[[ "${actual%% *}" == "$expected" ]]
+echo 'NOBLE_OUTER_APT=VERIFIED:keyring'
+
+stage=workspace
+directory="$(sudo mktemp -d /tmp/urgal-noble-outer.XXXXXXXX 2>/dev/null)"
+[[ "$directory" =~ ^/tmp/urgal-noble-outer\.[a-zA-Z0-9]{8}$ ]]
+apt_tmp="$directory"
+sudo install -m 0644 -- "$canonical" "$apt_tmp/ubuntu.sources" >/dev/null 2>&1
+hash="$(sudo /usr/bin/sha256sum -- "$apt_tmp/ubuntu.sources" 2>/dev/null)"
+[[ "${hash%% *}" == "$profile_digest" ]]
+sudo mkdir -m 0755 -- "$apt_tmp/lists" >/dev/null 2>&1
+sudo chmod 0755 "$apt_tmp" >/dev/null 2>&1
 signed=(
     -o "Dir::Etc::sourcelist=$apt_tmp/ubuntu.sources" -o Dir::Etc::sourceparts=-
     -o "Dir::State::lists=$apt_tmp/lists/"
@@ -29,10 +77,14 @@ signed=(
     -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
 )
 update() {
-    sudo /usr/bin/timeout --kill-after=10s 90s /usr/bin/apt-get "${signed[@]}" -o APT::Update::Error-Mode=any update -qq
+    stage=update
+    sudo /usr/bin/timeout --kill-after=10s 90s /usr/bin/apt-get "${signed[@]}" -o APT::Update::Error-Mode=any update -qq >/dev/null 2>&1
+    echo 'NOBLE_OUTER_APT=VERIFIED:update'
 }
 install_packages() {
-    sudo /usr/bin/apt-get "${signed[@]}" install -y --no-install-recommends "$@"
+    stage=install
+    sudo /usr/bin/apt-get "${signed[@]}" install -y --no-install-recommends "$@" >/dev/null 2>&1
+    echo 'NOBLE_OUTER_APT=VERIFIED:install'
 }
 case "$1" in
 bootstrap)
@@ -40,7 +92,8 @@ bootstrap)
     install_packages debootstrap=1.0.134ubuntu1 ubuntu-keyring gpgv
     ;;
 visual-tools)
-    sudo dpkg --add-architecture i386
+    stage=architecture
+    sudo /usr/bin/dpkg --add-architecture i386 >/dev/null 2>&1
     update
     install_packages xauth xvfb x11-utils xdotool python3-pil python3-numpy gcc-mingw-w64-i686-win32 \
         libgl1-mesa-dri:i386 libglx-mesa0:i386
