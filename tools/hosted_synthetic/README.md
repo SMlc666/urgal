@@ -119,4 +119,3 @@ instant endpoints and late samples must not qualify.
 This checks an Xvfb receiver and a generated menu, not original Win32
 handler consumption, a live game menu or physical key-to-screen time.
 Only fixed report lines leave CI; no images or X identifiers are uploaded.
-
