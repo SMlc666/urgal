@@ -1,6 +1,10 @@
 import os
+from pathlib import Path
+import re
+import stat
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import hosted_hover_session as session
@@ -42,3 +46,38 @@ class HoverSession(unittest.TestCase):
             bad.trigger_once()
             with self.assertRaisesRegex(session.Refused,"hover_visual_edge_unverified"):
                 bad.observe()
+
+    def test_early_recorder_exit_is_scoped_and_never_scored_as_quiet(self):
+        obs = Mock()
+        obs.owned_anchor.return_value = False
+        faulty = SimpleNamespace(returncode=None)
+        def finish(proc):
+            self.assertIs(proc, faulty)
+            proc.returncode = 9  # positive-length NULL packet
+        obs.terminate.side_effect = finish
+        fixture = Mock()
+        fixture.pactl.return_value = []
+        fixture.launch.return_value = faulty
+        node = SimpleNamespace(st_mode=stat.S_IFSOCK, st_uid=os.getuid())
+        with (patch.dict(os.environ, {"PULSE_SERVER": "unix:/fake/private"}, clear=True),
+              patch.object(Path,"stat",return_value=node),
+              patch.object(session,"graph",return_value=(2,3)),
+              patch.object(session,"ready_producer"), patch.object(session,"classify") as score):
+            edge = Mock()
+            with self.assertRaises(session.Refused) as failure:
+                session.sample(obs, fixture, "/monitor", edge, Mock())
+            self.assertEqual(failure.exception.stage, "monitor_hole")
+            score.assert_not_called()
+            edge.trigger_once.assert_not_called()
+            obs.terminate.assert_called_once_with(faulty)
+
+    def test_ordinal_mapping_agrees_with_the_actual_monitor(self):
+        c = Path(__file__).parents[1]/"hosted_audio_fixture"/"monitor.c"
+        m = re.search(r"enum result\s*\{([^}]+)\}", c.read_text())
+        self.assertIsNotNone(m)
+        names = [name.strip().lower() for name in m[1].split(",")]
+        self.assertEqual(names[0], "ok")
+        for i, name in enumerate(names[1:], start=1):
+            self.assertEqual(session.monitor_failure(i), "monitor_"+name)
+        for strange in (0, -11, 51, None, False, "9"):
+            self.assertEqual(session.monitor_failure(strange), "monitor_exited")

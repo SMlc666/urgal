@@ -114,6 +114,10 @@ hover sound. Only a bounded short burst in the checked prefix qualifies;
 the cue result is window-bounded and identifies neither a track nor
 onset or sample-clock parity. The run never clicks, exports PCM/captures,
 downloads the game, saves cache, or scores visual opening acceptance.
+A failed run can distinguish recorder faults such as a positive-length
+Pulse monitor hole from a capture timeout, slow polling, or window
+ownership loss. The fixed stages never expose PCM or stderr and never
+count a failed capture as silence.
 
 ### Real pair on an owned Wine virtual desktop
 

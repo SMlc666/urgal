@@ -10,7 +10,7 @@ from native_opening_calibration import observe_title
 from opening_first_route import OwnedOpeningWindow, VirtualOpeningWindow
 from option_pair import read_image
 from sr_accept import classify as native_title
-from hosted_hover_session import TitleEdge, sample
+from hosted_hover_session import CAPTURE_STAGES, TitleEdge, sample
 from hosted_title_mix import Refused
 from opening_hover_anchor import BEFORE, PortHover
 from opening_hover_sound import BURST, QUIET, UNOBSERVED, paired
@@ -21,7 +21,7 @@ ROLES = ("original", "port")
 ANCHOR_SCRIPT = Path(__file__).with_name("extract_title_hover_anchors.gd")
 STAGES = frozenset(("hover_anchor", "hover_profile_unverified", "boot", "window", "restore",
                     "stream", "capture", "hover_lead_not_quiet", "hover_neutral_unverified",
-                    "hover_visual_edge_unverified", "hover_repeated_edge"))
+                    "hover_visual_edge_unverified", "hover_repeated_edge")) | CAPTURE_STAGES
 
 
 def ready_neutral(phase, obs):
@@ -79,12 +79,15 @@ def diagnose(owned_role, restore_game, private_child, obs, fixture, run, godot, 
                         window.command("mousemove","639","479")
 
                     def phase():
-                        if original:
-                            window.verify_input_boundary()
-                        else:
-                            window.check()
-                        image = window.grab().convert("RGB")
-                        return native_title(image)[0] if original else expected.observe(image)
+                        try:
+                            if original:
+                                window.verify_input_boundary()
+                            else:
+                                window.check()
+                            image = window.grab().convert("RGB")
+                            return native_title(image)[0] if original else expected.observe(image)
+                        except (ValueError,OSError,RuntimeError,subprocess.SubprocessError) as err:
+                            raise Refused("hover_window_unverified") from err
 
                     def move_once():
                         if original:
