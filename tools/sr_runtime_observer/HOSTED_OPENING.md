@@ -54,6 +54,30 @@ control on authenticated captured footage, not a changed game binary, new
 observed parity, or measurement of a physical display. It is not scored on a
 failed baseline and cannot promote one to a pass.
 
+### Idle title sound (matched NoSync)
+
+`title-mix-virtual` requires both `cache_only=true` and
+`diagnostic_nosync=true` on the existing owner/main protected workflow.
+It never downloads the game or reference bundle, saves the cache, or
+publishes frames or PCM. Original and Urgal start independently on fresh
+copies under the same monitor profile; the pointer is placed outside the
+menu and the driver sends no clicks. The original’s neutral title is
+verified before and throughout capture, and the port’s independently
+captured title must keep matching that reference at periodic samples.
+The role-owned mixer, receiver and gains are checked at bounded intervals;
+only bytes covered by those checks are scored. A muted or attenuated
+monitor never qualifies as quiet. The recorder rejects sample holes
+rather than treating them as silence.
+
+`OPENING_TITLE_MIX` reports whether both sampled windows contain
+sustained audio, the verified port window is all-zero while original
+has signal, or the evidence is insufficient. An all-zero window does
+not establish that a title track never starts. The worker never prints
+audio bytes, identifiers, or stream metadata. This does not identify a
+song, prove exact onset, align PCM clocks, or validate any physical
+speaker. The separate `ORIGINAL_PAIR` remains `NOT_RUN`: this mode
+never presses Start or scores the visual game opening.
+
 ### Real pair on an owned Wine virtual desktop
 
 The explicit owner-approved `real-virtual-desktop` mode uses separate fresh

@@ -36,13 +36,13 @@ def natural(record, key):
     return v
 
 
-def topology(sinks, sources, modules):
+def topology(sinks, sources, modules, *, sink_name="sr_audio_fixture"):
     """Only a reciprocal 44.1 kHz stereo null-sink/monitor with one owning module."""
     sink, src = one(sinks, "sink_count"), one(sources, "source_count")
     sid, mid = natural(sink, "index"), natural(src, "index")
     owner = natural(sink, "owner_module")
     module = one([x for x in modules if isinstance(x, dict) and x.get("index") == owner], "null_module")
-    if (sink.get("name") != "sr_audio_fixture" or src.get("name") != "sr_audio_fixture.monitor"
+    if (sink.get("name") != sink_name or src.get("name") != sink_name + ".monitor"
             or sink.get("driver") != "module-null-sink.c" or src.get("driver") != "module-null-sink.c"
             or sink.get("sample_specification") != "s16le 2ch 44100Hz"
             or sink.get("sample_specification") != src.get("sample_specification")
