@@ -27,7 +27,7 @@ READY = re.compile(rb"GODOT_SEED2_READY (" + HEX + rb") (" + UINT + rb") (" + UI
 ACK = re.compile(rb"GODOT_SEED2_ACK (" + HEX + rb") (" + HEX + rb") (" + UINT + rb") (" +
                  UINT + rb") (" + UINT + rb") (" + OID + rb") (" + OID + rb")")
 SEED = b"actor wait 1162"
-CASES = ("positive","wrong-receiver","stale-generation","trailing")
+CASES = ("positive","wrong-receiver","stale-generation","trailing","early-eof")
 
 
 def need(ok, label):
@@ -97,7 +97,22 @@ def private_bytes(path):
     return raw
 
 
-def run(godot, game, case):
+
+def progress_marker(raw, phase):
+    limits = {"REQUEST": b"REQUEST", "EOF": b"EOF"}
+    row = re.fullmatch(rb"GODOT_SEED2_IDLE_"+limits[phase]+rb" ("+UINT+rb")",raw)
+    need(row is not None,"process_loop_marker")
+    return int(row[1])
+
+
+def frame_marker(raw, challenge, generation, request_count):
+    row=re.fullmatch(rb"GODOT_SEED2_BOUND ("+HEX+rb") ("+UINT+rb") ("+UINT+rb")",raw)
+    need(row is not None and row[1]==challenge and int(row[2])==generation
+         and int(row[3])>request_count,"process_loop_bound")
+    return int(row[3])
+
+
+def run(godot, game, case, *, loop_control=False):
     with tempfile.TemporaryDirectory(prefix="urgal-godot-seed-") as folder:
         private=Path(folder).resolve()
         nonce=secrets.token_hex(16).encode("ascii")
@@ -105,8 +120,9 @@ def run(godot, game, case):
         env={"PATH":"/usr/bin:/bin","HOME":folder,"XDG_DATA_HOME":folder,"XDG_CONFIG_HOME":folder,
              "XDG_CACHE_HOME":folder,"TMPDIR":folder,"LC_ALL":"C.UTF-8","URGAL_SR_DIR":str(game),
              "URGAL_TEST_SEED_PIPE_DIR":str(private),"URGAL_TEST_SEED_PIPE_NONCE":nonce.decode("ascii")}
+        script = "prove_hy_a01_seed_process_loop.gd" if loop_control else "prove_hy_a01_seed_process_pipe.gd"
         app=subprocess.Popen([str(godot),"--headless","--audio-driver","Dummy","--path",str(ROOT),
-                              "--script","tests/kogado_hy/prove_hy_a01_seed_process_pipe.gd",
+                              "--script",f"tests/kogado_hy/{script}",
                               "--","--actor-batch-writer"],env=env,stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=0,umask=0o077)
         try:
@@ -114,9 +130,12 @@ def run(godot, game, case):
             reader=RoomProjection(private/"letter-state",nonce.decode("ascii"),actor_motion=True,env12_enabled=True)
             prior,window_id,vm_id=match_ready(marker(fd_out,100),nonce,app.pid)
             need(owned(app,godot) and reader._payload()==(prior,SEED),"process_legacy_seed")
-            write(fd_in,frame(challenge,nonce,app.pid,prior-int(case=="stale-generation"),
-                              window_id,vm_id+int(case=="wrong-receiver")))
-            refused=case in ("wrong-receiver","stale-generation")
+            request_count = progress_marker(marker(fd_out,4),"REQUEST") if loop_control else 0
+            need(not loop_control or request_count>=4,"process_loop_request_progress")
+            if case != "early-eof":
+                write(fd_in,frame(challenge,nonce,app.pid,prior-int(case=="stale-generation"),
+                                  window_id,vm_id+int(case=="wrong-receiver")))
+            refused=case in ("wrong-receiver","stale-generation","early-eof")
             if refused:
                 app.stdin.close()
                 need(marker(fd_out,4)==b"GODOT_SEED2_REFUSED request","process_request_not_refused")
@@ -126,8 +145,12 @@ def run(godot, game, case):
                 need(private_bytes(private/"letter-state")==b"%s %d %s" % (nonce,prior,SEED),
                      "process_refusal_wrote_seed")
             else:
+                bound = frame_marker(marker(fd_out,4),challenge,prior+1,request_count) if loop_control else 0
                 match_ack(marker(fd_out,4),challenge,nonce,app.pid,prior,window_id,vm_id)
                 need(owned(app,godot) and reader._payload()==(prior+1,SEED),"process_new_seed")
+                if loop_control:
+                    need(progress_marker(marker(fd_out,4),"EOF")>=bound+4 and owned(app,godot),
+                         "process_loop_eof_progress")
                 if case=="trailing":
                     write(fd_in,b"!")
                 app.stdin.close()
@@ -174,6 +197,16 @@ class WireTest(unittest.TestCase):
                 match_ack(replacement,a,b,10,20,30,-40)
 
 
+    def test_loop_markers_require_distinct_new_submitted_frame(self):
+        a=b"a"*32
+        self.assertEqual(progress_marker(b"GODOT_SEED2_IDLE_REQUEST 4","REQUEST"),4)
+        self.assertEqual(frame_marker(b"GODOT_SEED2_BOUND "+a+b" 9 5",a,9,4),5)
+        for row in (b"GODOT_SEED2_BOUND "+a+b" 8 5",b"GODOT_SEED2_BOUND "+a+b" 9 4",
+                    b"GODOT_SEED2_BOUND "+b"b"*32+b" 9 5"):
+            with self.assertRaisesRegex(ValueError,"process_loop_bound"):
+                frame_marker(row,a,9,4)
+
+
 def main():
     if sys.argv[1:]==["--self-test"]:
         unittest.main(argv=[sys.argv[0]])
@@ -182,10 +215,15 @@ def main():
     cli.add_argument("--godot",type=Path,required=True)
     cli.add_argument("--game",type=Path,required=True)
     cli.add_argument("--case",choices=CASES,default="positive")
+    cli.add_argument("--loop-control",action="store_true")
     opt=cli.parse_args()
-    run(opt.godot.resolve(strict=True),opt.game.resolve(strict=True),opt.case)
+    if opt.case=="early-eof" and not opt.loop_control:
+        cli.error("--case early-eof needs --loop-control")
+    run(opt.godot.resolve(strict=True),opt.game.resolve(strict=True),opt.case,loop_control=opt.loop_control)
     verdict="PASS" if opt.case=="positive" else "EXPECTED_REFUSAL"
-    print(f"PORT_A01_GODOT_PIPE={verdict} case={opt.case} stop=1162 no_post_seed_input=true x11=NOT_RUN original=NOT_RUN")
+    label="PORT_A01_GODOT_LOOP" if opt.loop_control else "PORT_A01_GODOT_PIPE"
+    witness=" requested_cpu_submissions=PASS" if opt.loop_control and opt.case=="positive" else ""
+    print(f"{label}={verdict} case={opt.case} stop=1162 no_post_seed_input=true{witness} x11=NOT_RUN original=NOT_RUN")
 
 
 if __name__=="__main__":
