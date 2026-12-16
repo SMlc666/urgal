@@ -12,9 +12,13 @@ from xrecord_escape import FROM_SERVER, KEY_PRESS, KEY_RELEASE, PACKET, KeyRecei
 
 BUTTON_PRESS, BUTTON_RELEASE = 4, 5
 BUTTON1_MASK = 1 << 8
+ALBUM_ENTRY, ALBUM_EXIT = (80, 122), (499, 441)
+ACTUATION_TARGETS = frozenset((TARGET, ALBUM_ENTRY, ALBUM_EXIT))
 
 
-def decode_button(*, category, client_base, swapped, words, raw, owner, window, root):
+def decode_button(*, category, client_base, swapped, words, raw, owner, window, root, target=TARGET):
+    if target not in ACTUATION_TARGETS:
+        return None, "record_wrong_receiver"
     if category != FROM_SERVER:
         return None, "record_not_server_event"
     if client_base != owner or not owner:
@@ -26,7 +30,7 @@ def decode_button(*, category, client_base, swapped, words, raw, owner, window, 
     if kind not in (BUTTON_PRESS, BUTTON_RELEASE) or code != 1:
         return None, "record_wrong_button"
     if (actual_root != root or actual_window != window or child != 0 or same_screen != 1
-            or (rx, ry) != TARGET or (x, y) != TARGET):
+            or (rx, ry) != target or (x, y) != target):
         return None, "record_wrong_receiver"
     if state != (0 if kind == BUTTON_PRESS else BUTTON1_MASK):
         return None, "record_button_modifier"
@@ -39,9 +43,10 @@ def decode_button(*, category, client_base, swapped, words, raw, owner, window, 
 class Mouse(Recorder):
     delivered_types = BUTTON_PRESS, BUTTON_RELEASE
 
-    def __init__(self, x11, xtst, ctrl, data, window):
+    def __init__(self, x11, xtst, ctrl, data, window, *, target=TARGET):
         super().__init__(x11, xtst, ctrl, data, window)
         self.code = 1
+        self.target = target
         call = xtst.XTestFakeButtonEvent
         call.restype, call.argtypes = I, [c.c_void_p, c.c_uint, I, XL]
 
@@ -52,7 +57,7 @@ class Mouse(Recorder):
         return decode_button(category=item.category, client_base=item.id_base,
                              swapped=bool(item.client_swapped), words=item.data_len,
                              raw=c.string_at(item.data, 32), owner=self.owner,
-                             window=self.window.xid, root=self.root)
+                             window=self.window.xid, root=self.root, target=self.target)
 
     def _pointer(self, where, child, mask):
         rr, observed = XL(), XL()
@@ -61,7 +66,7 @@ class Mouse(Recorder):
                                      c.byref(rx), c.byref(ry), c.byref(x), c.byref(y), c.byref(state)):
             return False
         return (rr.value == self.root and observed.value == child and state.value == mask
-                and (rx.value, ry.value) == (x.value, y.value) == TARGET)
+                and (rx.value, ry.value) == (x.value, y.value) == self.target)
 
     def check_button(self, held):
         mask = BUTTON1_MASK if held else 0
@@ -78,10 +83,12 @@ class Mouse(Recorder):
             raise Unobserved("input_send")
 
 
-def actuate(window, approve, checkpoint, sample=None):
+def actuate(window, approve, checkpoint, sample=None, *, target=TARGET, verify_held=None):
     """Single guarded full pair; optional visible captures around the edges."""
+    if target not in ACTUATION_TARGETS or (verify_held is not None and target != ALBUM_EXIT):
+        raise Unobserved("input_scope")
     frames = []
-    with recorder(window, factory=Mouse) as mouse:
+    with recorder(window, factory=lambda *a: Mouse(*a, target=target)) as mouse:
         record_scope(window)
         mouse.pump(time.monotonic_ns())
         mouse.check_clear(focus=True)
@@ -99,6 +106,13 @@ def actuate(window, approve, checkpoint, sample=None):
             # bounded release window. The capture clock is checked later.
             if sample is not None and time.monotonic_ns() < start + 38 * NS_MS:
                 frames.append(sample())
+            if verify_held is not None:
+                probe = start + 40 * NS_MS
+                while time.monotonic_ns() < probe:
+                    mouse.pump(probe)
+                mouse.check_button(True)
+                verify_held()
+                mouse.check_button(True)
             checkpoint()
             while time.monotonic_ns() < deadline:
                 mouse.pump(deadline)

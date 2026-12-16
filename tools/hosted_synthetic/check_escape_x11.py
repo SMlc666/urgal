@@ -14,7 +14,7 @@ import observe as obs
 from opening_escape_stable import Acquired, Interval
 from opening_escape_x11 import bind, observe, record_scope
 from opening_letter_route import Bracket, State, TARGET, measure
-from opening_letter_x11 import BUTTON1_MASK, actuate
+from opening_letter_x11 import ALBUM_ENTRY, ALBUM_EXIT, BUTTON1_MASK, actuate
 from opening_first_route import OwnedOpeningWindow
 
 D, U, I = c.c_void_p, c.c_ulong, c.c_int
@@ -31,7 +31,7 @@ class Event(c.Union):
     _fields_ = [("raw", c.c_long * 24), ("key", KeyEvent)]
 
 
-def child(mouse=False):
+def child(mouse=False, target=TARGET):
     x, _ = bind()
     calls = {
         "XCreateSimpleWindow": (U, [D, U, I, I, c.c_uint, c.c_uint, c.c_uint, U, U]),
@@ -108,7 +108,7 @@ def child(mouse=False):
                     continue
                 expected_state = BUTTON1_MASK if mouse and key.type == first+1 else 0
                 if (key.window != win or key.code != code or key.send_event or key.state != expected_state
-                        or (mouse and (key.x, key.y) != TARGET)):
+                        or (mouse and (key.x, key.y) != target)):
                     raise ValueError("fixture_wrong_edge")
                 if key.type == first and began is None:
                     began = time.monotonic()
@@ -131,14 +131,16 @@ def child(mouse=False):
         x.XCloseDisplay(d)
 
 
-def run(root, mouse=False):
+def run(root, mouse=False, target=TARGET):
     obs.enable_subreaper()
     with obs.isolated_display(root, 24), ExitStack() as stack:
         receipt = root/"receiver"
         diagnosis = root/"receiver-diagnostic"
         fd = stack.enter_context(receipt.open("x+b"))
         err = stack.enter_context(diagnosis.open("x+b"))
-        proc = subprocess.Popen([sys.executable, "-B", __file__, "child", *(["mouse"] if mouse else [])],
+        arg = ("album-entry" if target == ALBUM_ENTRY else
+               "album-exit" if target == ALBUM_EXIT else "mouse" if mouse else None)
+        proc = subprocess.Popen([sys.executable, "-B", __file__, "child", *([arg] if arg else [])],
                                 stdin=subprocess.DEVNULL, stdout=fd, stderr=err,
                                 start_new_session=True)
         stack.callback(obs.terminate, proc)
@@ -168,7 +170,7 @@ def run(root, mouse=False):
         try:
             if mouse:
                 record_scope(window)
-                window.command("mousemove", *map(str, TARGET))
+                window.command("mousemove", *map(str, target))
                 record_scope(window)
 
                 def sample():
@@ -181,7 +183,14 @@ def run(root, mouse=False):
                         state = State(250, "reveal", glyphs=int(image.getpixel((62,123)) >= 220))
                     return Bracket(Acquired(Interval(begin,end), image), state, state)
 
-                before, (down, up), captures = actuate(window, sample, obs.STOP.checkpoint, sample)
+                def held():
+                    # The receiver has processed down and painted away the
+                    # wait icon while Button1 is still physically down.
+                    if sample().before.pc != 250:
+                        raise ValueError("fixture_held_button_missing")
+
+                before, (down, up), captures = actuate(window, sample, obs.STOP.checkpoint, sample,
+                    target=target, verify_held=held if target == ALBUM_EXIT else None)
                 deadline = time.monotonic() + .24
                 while time.monotonic() < deadline:
                     captures.append(sample())
@@ -207,8 +216,10 @@ def run(root, mouse=False):
                 or (mouse and score["status"] != "OBSERVED")
                 or (not mouse and (score["distinct_motion"] < 3 or score["settled_samples"] < 4))):
             raise ValueError("fixture_receipt_missing")
-        print(("SYNTHETIC_LETTER_BUTTON" if mouse else "SYNTHETIC_ESCAPE_X11") +
-              "=PASS APP_RECEIVER=PASS", flush=True)
+        tag = ("SYNTHETIC_ALBUM_ENTRY_BUTTON" if target == ALBUM_ENTRY else
+               "SYNTHETIC_ALBUM_EXIT_BUTTON" if target == ALBUM_EXIT else
+               "SYNTHETIC_LETTER_BUTTON" if mouse else "SYNTHETIC_ESCAPE_X11")
+        print(tag + "=PASS APP_RECEIVER=PASS", flush=True)
 
 
 if __name__ == "__main__":
@@ -219,6 +230,12 @@ if __name__ == "__main__":
             child()
         elif sys.argv[1:] == ["child", "mouse"]:
             child(mouse=True)
+        elif len(sys.argv) == 3 and sys.argv[2] in ("album-entry", "album-exit"):
+            target = ALBUM_ENTRY if sys.argv[2] == "album-entry" else ALBUM_EXIT
+            if sys.argv[1] == "child":
+                child(mouse=True,target=target)
+            else:
+                run(Path(sys.argv[1]),mouse=True,target=target)
         elif len(sys.argv) == 3 and sys.argv[2] == "mouse":
             run(Path(sys.argv[1]), mouse=True)
         elif len(sys.argv) == 2:
@@ -231,7 +248,7 @@ if __name__ == "__main__":
               + "=NOT_RUN reason=" + (reason if reason in {
             "fixture_display", "fixture_unbound", "fixture_baseline_missing", "fixture_receipt_missing",
             "fixture_wrong_edge", "fixture_duplicate_edge", "fixture_event_spam",
-            "input_scope", "keymap_unverified", "record_unavailable", "record_unverified",
+            "fixture_held_button_missing", "input_scope", "keymap_unverified", "record_unavailable", "record_unverified",
             "record_not_server_event", "record_bad_packet", "record_wrong_client", "record_wrong_key",
             "record_wrong_receiver", "record_key_modifier", "record_sequence_unverified",
             "record_down_not_delivered", "record_up_not_delivered",

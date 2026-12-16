@@ -50,6 +50,8 @@ TITLE_HOVER_MODE = "title-hover-sfx-virtual"
 TITLE_HOVER_WORKER = "SR_OPENING_TITLE_HOVER"
 ESCAPE_PAIR_MODE = "escape-panel-virtual"
 ESCAPE_PAIR_WORKER = "SR_OPENING_WORKER_ESCAPE_PANEL"
+ALBUM_EXIT_MODE = "album-exit-virtual"
+ALBUM_EXIT_WORKER = "SR_OPENING_WORKER_ALBUM_EXIT"
 LETTER_PAIR_MODE = "letter-continuation-virtual"
 LETTER_PAIR_WORKER = "SR_OPENING_WORKER_LETTER_ROUTE"
 MATCHED_NOSYNC_WORKER = "SR_OPENING_WORKER_MATCHED_NOSYNC"
@@ -708,6 +710,10 @@ def restore_game(run, game, digest, *, nosync=False):
 
 
 def inner(run, godot):
+    album_choice = os.environ.pop(ALBUM_EXIT_WORKER, "0")
+    if album_choice not in ("0", "1"):
+        raise ValueError("invalid album exit worker")
+    album_exit = album_choice == "1"
     title_monitor = os.environ.pop(TITLE_MIX_WORKER, "")
     hover_choice = os.environ.pop(TITLE_HOVER_WORKER, "0")
     title_hover = hover_choice == "1"
@@ -741,6 +747,13 @@ def inner(run, godot):
                 "SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC", "SR_OPENING_NATIVE_PRESENT_TRACE",
                 "SR_OPENING_NATIVE_WINDOWED_LARGE"))):
         raise ValueError("invalid title mix worker")
+    if album_exit and (not godot or title_monitor or matched_nosync or letter_probe or escape_probe
+            or (run/".seal-enabled").exists() or pins().get("reference_mode") != "native-calibration"
+            or any(os.environ.get(key) for key in (
+                "SR_OPENING_REAL_VIRTUAL", "SR_OPENING_NATIVE_INPUT_DIAGNOSTIC",
+                "SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC", "SR_OPENING_NATIVE_PRESENT_TRACE",
+                "SR_OPENING_NATIVE_WINDOWED_LARGE"))):
+        raise ValueError("invalid album exit fixture")
     # Stdout/stderr of this process are discarded by its parent.
     sys.path.insert(0, str(ROOT/"tools/hosted_synthetic"))
     import observe as obs
@@ -750,6 +763,12 @@ def inner(run, godot):
     common.update(LC_ALL="ja_JP.UTF-8", SR_PRIVATE_PAIR_ROOT=str(pair), SR_PRIVATE_OPENING_APPROVED="1")
     diagnostic = os.environ.get("SR_OPENING_NATIVE_INPUT_DIAGNOSTIC")
     surface_mode = os.environ.get("SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC")
+    if album_exit:
+        from hosted_album_exit import diagnose
+        check_game(game)
+        with (run/"report.json").open("xb") as report:
+            return diagnose(owned_role,restore_game,private_child,obs,run,godot,game,common,report,
+                            pins()["original_zip_sha256"])
     if os.environ.get("SR_OPENING_NATIVE_WINDOWED_LARGE") == "1":
         from hosted_windowed_large import diagnose
         check_game(game)
@@ -1432,7 +1451,7 @@ def main():
     cursor = "preflight"
     status, stage = "NOT_RUN", "unverified"
     input_details, opening_details = {}, {}
-    surface_details = present_details = large_details = title_mix_details = title_hover_details = None
+    surface_details = present_details = large_details = title_mix_details = title_hover_details = album_exit_details = None
     try:
         mode = sys.argv[1]
         cache_choice = os.environ.pop(CACHE_ONLY_NAME, "0")
@@ -1448,10 +1467,11 @@ def main():
         matched_nosync = nosync and mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE)
         title_mix = mode == TITLE_MIX_MODE
         title_hover = mode == TITLE_HOVER_MODE
+        album_exit = mode == ALBUM_EXIT_MODE
         audio_scope = title_mix or title_hover
-        if (nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE)
+        if (nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE)
                         or not cache_only)
-                or ((audio_scope or escape_probe or letter_probe) and (not nosync or not cache_only))):
+                or ((audio_scope or escape_probe or letter_probe or album_exit) and (not nosync or not cache_only))):
             raise SourceFailure(SourceStage.NOSYNC_INVALID)
         if mode == "rehearse":
             if cache_only:
@@ -1460,7 +1480,7 @@ def main():
             import sr_accept
             print("PREFLIGHT=PASS ORIGINAL_PAIR=NOT_RUN")
             return 0
-        if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, "input-diagnostic",
+        if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, "input-diagnostic",
                          "input-virtual-desktop", "surface-virtual-desktop",
                          "surface-virtual-gdi", "surface-virtual-windowed", "present-trace-virtual",
                          CORE_TRACE_MODE, "surface-virtual-windowed-large", MATRIX_MODE, FPS_MATRIX_MODE, "check-source")
@@ -1484,9 +1504,9 @@ def main():
             raise SourceFailure(SourceStage.CACHE_ONLY_INVALID)
         matrix_only = mode in (MATRIX_MODE, FPS_MATRIX_MODE)
         native_only = trace_only or wide_only or matrix_only
-        if cache_only and not ((native_only or matched_nosync or audio_scope) and calibration):
+        if cache_only and not ((native_only or matched_nosync or audio_scope or album_exit) and calibration):
             raise SourceFailure(SourceStage.CACHE_ONLY_INVALID)
-        if (diagnostic or virtual or surface_only or native_only) and not calibration:
+        if (diagnostic or virtual or surface_only or native_only or album_exit) and not calibration:
             raise ValueError("mode requires native calibration")
         cursor = "source_missing"
         if not a or (not calibration and not b):
@@ -1565,6 +1585,8 @@ def main():
                 return 2
             if evidence_ready:
                 (run/".seal-enabled").touch(mode=0o600, exist_ok=False)
+            if album_exit:
+                env[ALBUM_EXIT_WORKER] = "1"
             if diagnostic:
                 env["SR_OPENING_NATIVE_INPUT_DIAGNOSTIC"] = ("virtual" if mode == "input-virtual-desktop" else "1")
             if virtual:
@@ -1600,6 +1622,8 @@ def main():
                 if letter_probe:
                     env[LETTER_PAIR_WORKER] = "1"
                 print("OPENING_FPS_PROFILE=matched_nosync")
+            elif album_exit:
+                print("OPENING_FPS_PROFILE=album_exit_nosync")
             elif title_mix:
                 print("OPENING_FPS_PROFILE=title_mix_nosync")
             elif title_hover:
@@ -1614,7 +1638,12 @@ def main():
                                     sys.executable, "-B", __file__, "_worker", d, str(godot) if godot is not None else ""],
                                    cwd=ROOT, env=env, check=False, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if title_hover:
+            if album_exit:
+                from hosted_album_exit import published
+                album_exit_details = published(child.returncode, run/"report.json", read_report)
+                if album_exit_details is not None:
+                    stage = "album_exit"
+            elif title_hover:
                 from hosted_title_hover import published
                 title_hover_details = published(child.returncode, run/"report.json", read_report)
                 if title_hover_details is not None:
@@ -1676,6 +1705,8 @@ def main():
         print("OPENING_RAIN_REPLAY=" + json.dumps(opening_details["rain_replay"], separators=(",", ":")))
     if title_mix_details is not None:
         print("OPENING_TITLE_MIX=" + json.dumps(title_mix_details, separators=(",", ":")))
+    if album_exit_details is not None:
+        print("OPENING_ALBUM_EXIT=" + json.dumps(album_exit_details, separators=(",", ":")))
     if title_hover_details is not None:
         print("OPENING_TITLE_HOVER=" + json.dumps(title_hover_details, separators=(",", ":")))
     if "escape_panel" in opening_details:

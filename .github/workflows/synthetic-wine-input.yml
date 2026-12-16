@@ -23,6 +23,8 @@ on:
       - tools/sr_runtime_observer/opening_letter_route.py
       - tools/sr_runtime_observer/opening_letter_x11.py
       - tools/sr_runtime_observer/test_opening_letter_route.py
+      - tools/sr_runtime_observer/test_opening_album_exit.py
+      - tools/sr_runtime_observer/opening_album_exit.py
       - tools/sr_runtime_observer/test_opening_escape_stable.py
       - tools/sr_runtime_observer/test_xrecord_escape.py
   workflow_dispatch:
@@ -86,6 +88,11 @@ jobs:
           mkdir -m 700 -- "$work/letter"
           PYTHONPATH=tools/sr_runtime_observer /usr/bin/python3 -B -m unittest test_opening_letter_route
           timeout --foreground --kill-after=30s 100s /usr/bin/python3 -B tools/hosted_synthetic/check_escape_x11.py "$work/letter" mouse
+          PYTHONPATH=tools/sr_runtime_observer /usr/bin/python3 -B -m unittest test_opening_album_exit
+          for arm in album-entry album-exit; do
+            mkdir -m 700 -- "$work/$arm"
+            timeout --foreground --kill-after=30s 100s /usr/bin/python3 -B tools/hosted_synthetic/check_escape_x11.py "$work/$arm" "$arm"
+          done
       - name: Check the Win32 GDI API result against two independently bound X11 windows
         if: ${{ !cancelled() && steps.install_wine.outcome == 'success' }}
         env:
