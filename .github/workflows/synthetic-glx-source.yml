@@ -1,0 +1,37 @@
+name: Synthetic GLX source and window
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/synthetic-glx-source.yml
+      - tools/hosted_synthetic/check_glx_source.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-glx:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify asset-free checkout and install X11 software renderer
+        run: |
+          bash tools/asset_free_ci_guard.sh
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth libx11-6 libgl1 libglx-mesa0 libgl1-mesa-dri
+      - name: Match current GL back buffer to two independent X11 window reads
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d -- "${RUNNER_TEMP}/urgal-synth-glx.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          export HOME="$work" TMPDIR="$work" XDG_CACHE_HOME="$work" XDG_CONFIG_HOME="$work"
+          export LIBGL_ALWAYS_SOFTWARE=1 LC_ALL=C.UTF-8
+          unset DISPLAY XAUTHORITY WAYLAND_DISPLAY
+          timeout --foreground --kill-after=5s 25s xvfb-run -a -s '-screen 0 640x480x24 +extension GLX -nolisten tcp' \
+            python3 -B tools/hosted_synthetic/check_glx_source.py --generated-only
