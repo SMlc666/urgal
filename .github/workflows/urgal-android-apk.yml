@@ -1,4 +1,4 @@
-name: Urgal Preview Android ARM64 debug APK
+name: Urgal Letter Timing Android ARM64 debug APK
 
 on:
   workflow_dispatch:
@@ -96,7 +96,7 @@ jobs:
           mkdir -p "$XDG_CONFIG_HOME/godot"
           tmp="$(mktemp -d "$RUNNER_TEMP/entis-debug.XXXXXXXX")"
           key="$tmp/debug.keystore"
-          apk="$tmp/Urgal-Preview-debug.apk"
+          apk="$tmp/Urgal-Letter-Timing-debug.apk"
           trap 'rm -f -- "$key" "$apk" "$apk.idsig"' EXIT
           keytool -genkeypair -noprompt -keystore "$key" -storetype JKS \
             -alias androiddebugkey -storepass android -keypass android -keyalg RSA -keysize 2048 \
@@ -116,6 +116,8 @@ jobs:
           }
           python3 tools/stage_android_font.py
           godot --import
+          godot -s tests/test_a01_timing_preview.gd
+          grep -Fx 'A01 preview controls: 0 failures' "$tmp/godot.log"
           godot -s tests/test_mobile_fonts.gd -- --require-bundled
           grep -Eq '^App fonts: [0-9]+ checks; failures=0$' "$tmp/godot.log"
           grep -F 'CP932: 7325 ink checks' "$tmp/godot.log"
@@ -127,22 +129,22 @@ jobs:
           grep -Eq '^Verified using v2 scheme .*: true$' "$tmp/certs"
           grep -Eq '^Verified using v3 scheme .*: true$' "$tmp/certs"
           "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$apk" > "$tmp/badging"
-          grep -Fx "application-label:'Urgal Preview'" "$tmp/badging"
+          grep -Fx "application-label:'Urgal Letter Timing'" "$tmp/badging"
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk"
           "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest print "$apk" > "$tmp/manifest.xml"
           python3 tools/check_urgal_apk.py "$apk" "$tmp/manifest.xml" "$XDG_DATA_HOME/godot/export_templates/4.7.stable/android_debug.apk"
           stage="$(mktemp -d "$RUNNER_TEMP/urgal-audited.XXXXXXXX")"
-          install -m 644 "$apk" "$stage/Urgal-Preview-debug.apk"
-          (cd "$stage" && sha256sum Urgal-Preview-debug.apk | tee SHA256SUMS && sha256sum -c SHA256SUMS)
+          install -m 644 "$apk" "$stage/Urgal-Letter-Timing-debug.apk"
+          (cd "$stage" && sha256sum Urgal-Letter-Timing-debug.apk | tee SHA256SUMS && sha256sum -c SHA256SUMS)
           echo "stage=$stage" >> "$GITHUB_OUTPUT"
           echo "Audited asset-free ARM64 debug APK with a temporary signing identity. Device launch and SAF not verified." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Retain only the verified debug APK and checksum
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: urgal-preview-arm64-debug-${{ github.run_id }}-${{ github.run_attempt }}
+          name: urgal-letter-timing-arm64-debug-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ steps.audit.outputs.stage }}/Urgal-Preview-debug.apk
+            ${{ steps.audit.outputs.stage }}/Urgal-Letter-Timing-debug.apk
             ${{ steps.audit.outputs.stage }}/SHA256SUMS
           if-no-files-found: error
           retention-days: 3

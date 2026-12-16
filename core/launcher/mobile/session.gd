@@ -4,6 +4,7 @@ extends Control
 const Library := preload("res://core/launcher/mobile/library.gd")
 const Keys := preload("res://core/launcher/mobile/rhythm_keys.gd")
 const State := KogadoHyMainPlayer.AppState
+var timing := preload("res://core/launcher/mobile/letter_timing.gd").new()
 var library := Library.new()
 var keys := Keys.new()
 var recovery := preload("res://core/launcher/mobile/rhythm_recovery.gd").new()
@@ -20,6 +21,7 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	library.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	add_child(library)
+	timing.install(library)
 	library.play_requested.connect(_play)
 	keys.hide()
 	keys.key_pressed.connect(_send_key)
@@ -76,6 +78,9 @@ func _play(path: String) -> void:
 		return
 	if host.active_player is KogadoHyMainPlayer:
 		host.active_player._performance.touch_controls = true
+		if timing.armed:
+			host.active_player.letter_timing = timing
+			host.active_player.audio_mgr.letter_timing = timing
 	library.current = path
 	library.freshly_picked = false
 	library.hide()
@@ -84,6 +89,7 @@ func _play(path: String) -> void:
 
 
 func returned() -> void:
+	timing.interrupt()
 	_was_rhythm = false
 	keys.hide()
 	recovery.hide()
@@ -146,6 +152,8 @@ func _notification(what: int) -> void:
 	if not is_node_ready() or not is_inside_tree():
 		return
 	var player := host.active_player as KogadoHyMainPlayer
+	if what in [NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_APPLICATION_FOCUS_OUT, NOTIFICATION_WM_GO_BACK_REQUEST]:
+		timing.interrupt()
 	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
 		if player != null:
 			if player.app_state == State.TITLE and player.title_modal.is_empty():

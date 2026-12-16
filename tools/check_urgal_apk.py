@@ -23,17 +23,17 @@ def check_manifest(path):
     manifest = ElementTree.parse(path).getroot()
     android = "{http://schemas.android.com/apk/res/android}"
     app = manifest.find("application")
-    if (manifest.get("package") != "org.urgal.player.preview" or app is None or
+    if (manifest.get("package") != "org.urgal.player.lettertiming" or app is None or
             app.get(android + "debuggable") != "true" or app.get(android + "allowBackup") != "false"):
-        raise ValueError("Expected org.urgal.player.preview debug app with backup disabled")
+        raise ValueError("Expected org.urgal.player.lettertiming debug app with backup disabled")
     permissions = {node.get(android + "name") for node in manifest
                    if node.tag.startswith("uses-permission")}
-    print("Manifest: org.urgal.player.preview, debug, no backup; requested permissions:", permissions)
+    print("Manifest: org.urgal.player.lettertiming, debug, no backup; requested permissions:", permissions)
     if permissions:
         raise ValueError(f"Preview must not request permissions: {permissions}")
     for provider in app.findall("provider"):
         for authority in provider.get(android + "authorities", "").split(";"):
-            if not authority.startswith("org.urgal.player.preview."):
+            if not authority.startswith("org.urgal.player.lettertiming."):
                 raise ValueError("Provider authority must be scoped to the preview app")
 
 

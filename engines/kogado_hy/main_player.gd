@@ -6,6 +6,8 @@ extends Control
 
 signal exit_requested
 
+var letter_timing: Variant = null
+
 enum AppState {
 	OPENING, TITLE, AVG, MUSICU,
 	SAVE_MENU, LOAD_MENU, CONFIG_MENU, BACKLOG,
@@ -1377,6 +1379,8 @@ func _process(delta: float) -> void:
 		avg_visible_chars = float(total_chars) if interval == 0 else minf(float(total_chars),
 			avg_visible_chars + delta * 3000.0 / interval)
 		if int(avg_visible_chars) != before:
+			if letter_timing != null:
+				letter_timing.mark("credit")
 			avg_dirty = true
 
 	# Native 4359B8 case 5 returns to dispatch as soon as painting finishes.
@@ -1412,7 +1416,11 @@ func _process(delta: float) -> void:
 func _input(event: InputEvent) -> void:
 	if _page_wipe.active():
 		return
+	if letter_timing != null and app_state == AppState.AVG:
+		letter_timing.route(self, event)
 	_forms.route(event)
+	if letter_timing != null:
+		letter_timing.after_input(self)
 
 
 func _notification(what: int) -> void:
@@ -1516,6 +1524,8 @@ func advance_or_confirm() -> void:
 		_render_current_state()
 		return
 	if engine.vm.waiting_click:
+		if letter_timing != null:
+			letter_timing.mark("accepted")
 		engine.vm.resume_click()
 		_step_vm_until_pause(256)
 		_render_current_state()
@@ -1618,6 +1628,8 @@ func _render_current_state() -> void:
 			_presented_avg = {}
 			if surface_renderer.render_avg_frame(state) and not surface_renderer.avg_has_capture():
 				# Character and choice arrays are mutable VM state.
+				if letter_timing != null:
+					letter_timing.paint(self)
 				_presented_avg = state.duplicate(true)
 		avg_dirty = false
 	elif app_state == AppState.MUSICU:
@@ -1658,6 +1670,8 @@ func _on_vm_dialogue(_speaker: String, text: String) -> void:
 	# Positioning redraws existing rows immediately; reveal only the appended run.
 	avg_visible_chars = float(maxi(0, engine.vm.message_buffer.length() - text.length())) if engine.vm != null else 0.0
 	if engine.vm != null:
+		if letter_timing != null:
+			letter_timing.text(self)
 		# SR stores this interval once for the newly appended run. 427549
 		# sets delay zero for leading CP932 8179 (U+3010), independent of mode.
 		_reveal_owner_id = engine.vm.get_instance_id()

@@ -28,6 +28,8 @@ class SourcePlacement:
 
 signal placement_changed
 
+var letter_timing: Variant = null
+
 var voice_placement := SourcePlacement.new()
 var se_placement := SourcePlacement.new()
 var env_placement := SourcePlacement.new()
@@ -723,6 +725,9 @@ func play_voice_id(voice_id: int, game_dir: String, script_id: int = 1, p_profil
 	if active_profile == null:
 		push_warning("[HyAudioManager] No HyTitleProfile configured to resolve voice_id=%d" % voice_id)
 		return null
+	var measuring: bool = voice_id == 1004 and script_id == 1 and letter_timing != null and letter_timing.pending
+	if measuring:
+		letter_timing.mark("resolve")
 	var pak_path := active_profile.resolve_voice_pak_path(game_dir, voice_id, script_id)
 	if pak_path.is_empty() or not FileAccess.file_exists(pak_path):
 		return null
@@ -735,14 +740,20 @@ func play_voice_id(voice_id: int, game_dir: String, script_id: int = 1, p_profil
 		candidates.append("%03d%03d" % [pak_num, voice_id])
 		candidates.append("%03d%03d.wav" % [pak_num, voice_id])
 	var raw := PackedByteArray()
+	if measuring:
+		letter_timing.mark("read")
 	for entry in candidates:
 		raw = codec.call("hypack_read_entry", pak_path, entry)
 		if not raw.is_empty():
 			break
 	if raw.is_empty():
 		return null
+	if measuring:
+		letter_timing.mark("decode")
 	var wav := decode_audio_bytes(raw, false)
 	if wav != null and voice_player != null:
+		if measuring:
+			letter_timing.mark("play")
 		last_voice_id = voice_id
 		voice_placement = SourcePlacement.new(pair)
 		placement_changed.emit()
