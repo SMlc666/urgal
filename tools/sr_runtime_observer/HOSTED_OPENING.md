@@ -119,6 +119,17 @@ Pulse monitor hole from a capture timeout, slow polling, or window
 ownership loss. The fixed stages never expose PCM or stderr and never
 count a failed capture as silence.
 
+The transition through parked PC174 is an **ordinary** dialogue interlude,
+not another letter page. Authored A01 consumes the mode-off input at PC140,
+then TEXT at PC170 and WAIT_CLICK at PC172. The port's authorized authored
+baseline at PC174 had a visible MesWin/MesWait and hidden NovelWait. An
+older observer checked the stale letter book rectangle and falsely refused
+this checkpoint ([run 66](https://github.com/SMlc666/urgal/actions/runs/49728223656)).
+The checkpoint now requires the exact state plus visible ordinary text and
+two separately positioned dialogue controls; it still refuses unknown or
+black images. PC230 keeps the existing visible letter book and first-glyph
+guards. The native PC174/PC230 route still requires a new qualified run.
+
 ### Real pair on an owned Wine virtual desktop
 
 The explicit owner-approved `real-virtual-desktop` mode uses separate fresh

@@ -12,8 +12,8 @@ import opening_pair
 from opening_escape_stable import Acquired, Interval, NS_MS, Unobserved
 from opening_escape_x11 import record_scope
 from opening_first_route import OwnedOpeningWindow, VirtualOpeningWindow, opening_refs
-from opening_letter_route import (Bracket, CELL, State, TARGET, WAITS, WITNESSED_REVEAL_PC,
-                                  measure, valid_timing, wait_state)
+from opening_letter_route import (Bracket, CELL, INTERLUDE, State, TARGET, WAITS,
+                                  WITNESSED_REVEAL_PC, interlude_state, measure, valid_timing, wait_state)
 from opening_letter_x11 import actuate
 from option_pair import Window
 
@@ -25,7 +25,7 @@ STAGES = frozenset({
     "record_wrong_receiver", "record_button_modifier", "record_sequence_unverified",
     "record_down_not_delivered", "record_up_not_delivered", "input_send", "keymap_unverified",
     "button_state_unverified", "exact_vm_wait", "wait_174", "wait_210", "wait_230",
-    "wait_order", "target_wait_unverified", "input_clock", "capture_length", "capture_clock",
+    "wait_order", "interlude_vm_unverified", "interlude_visual_unverified", "target_wait_unverified", "input_clock", "capture_length", "capture_clock",
     "background_changed", "first_cell_unverified", "target_cell_not_blank",
     "reveal_unbracketed", "first_ink_unobserved",
 })
@@ -49,7 +49,9 @@ def port_state(path):
             return None
     except OSError:
         return None
-    row = re.fullmatch(rb"wait (134|174|210|230) ([0-9]{2,3}) ([0-9]{2,3})", raw)
+    if raw == b"interlude":
+        return State(INTERLUDE, "interlude")
+    row = re.fullmatch(rb"wait (134|210|230) ([0-9]{2,3}) ([0-9]{2,3})", raw)
     if row:
         pc, x, y = map(int, row.groups())
         return State(pc, "wait", (x, y))
@@ -63,7 +65,8 @@ def route(window, state, refs, checkpoint, *, port):
     def sample():
         t0 = time.monotonic_ns()
         before = state()
-        image = window.grab().convert("L")
+        mode = "RGB" if before == State(INTERLUDE, "interlude") else "L"
+        image = window.grab().convert(mode)
         after = state()
         return Bracket(Acquired(Interval(t0, time.monotonic_ns()), image), before, after)
 
@@ -75,10 +78,13 @@ def route(window, state, refs, checkpoint, *, port):
 
     def settle(pc):
         first_stamp = None
+        had_interlude = False
         deadline = time.monotonic_ns() + (1000 if pc == 134 else 8500) * NS_MS
         while time.monotonic_ns() < deadline:
             checkpoint()
             frame = sample()
+            if pc == INTERLUDE and interlude_state(frame):
+                had_interlude = True
             if (frame.before == frame.after and isinstance(frame.before, State)
                     and frame.before.kind == "wait" and frame.before.pc > pc):
                 raise Unobserved("wait_order")
@@ -89,6 +95,8 @@ def route(window, state, refs, checkpoint, *, port):
             elif frame.acquisition.interval.begin - first_stamp >= 80 * NS_MS:
                 return
             time.sleep(.025)
+        if pc == INTERLUDE:
+            raise Unobserved("interlude_visual_unverified" if had_interlude else "interlude_vm_unverified")
         raise Unobserved("exact_vm_wait" if pc == 134 else "wait_" + str(pc))
 
     def approve(pc):
@@ -96,7 +104,14 @@ def route(window, state, refs, checkpoint, *, port):
         lo = time.monotonic_ns()
         rgb = window.grab().convert("RGB")
         after = state()
-        frame = Bracket(Acquired(Interval(lo, time.monotonic_ns()), rgb.convert("L")), before, after)
+        image = rgb if pc == INTERLUDE else rgb.convert("L")
+        frame = Bracket(Acquired(Interval(lo, time.monotonic_ns()), image), before, after)
+        if pc == INTERLUDE:
+            if not interlude_state(frame):
+                raise Unobserved("interlude_vm_unverified")
+            if not wait_state(frame, pc):
+                raise Unobserved("interlude_visual_unverified")
+            return frame
         if not wait_state(frame, pc) or refs.observe(rgb)[0] not in ("pause", "reveal"):
             raise Unobserved("exact_vm_wait" if pc == 134 else "wait_" + str(pc))
         return frame

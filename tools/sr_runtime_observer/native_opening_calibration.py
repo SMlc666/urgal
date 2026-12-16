@@ -151,7 +151,7 @@ class OwnedVmReader:
 
     def a01_letter_continuation(self):
         """Fixed optical-route states on this authenticated native reader only."""
-        from opening_letter_route import State, WAITS, WITNESSED_REVEAL_PC
+        from opening_letter_route import INTERLUDE, State, WAITS, WITNESSED_REVEAL_PC
 
         def cursor():
             candidate = self._read(SNAP + 0xDA4, 14)
@@ -175,6 +175,12 @@ class OwnedVmReader:
             if first != cursor() or geometry is None:
                 return None
             _, _, _, _, _, _, _, x, y, flags, _ = geometry
+            if pc == INTERLUDE:
+                # A01 clears Novel mode at PC140 before this parked wait.
+                # A stale Novel geometry is not a drawable interlude witness.
+                if kind == 1 and not all(flags[:2]):
+                    return State(pc, "interlude")
+                return State(pc, "progress")
             if pc in WAITS and kind == 1 and all(flags):
                 return State(pc, "wait", (x, y))
             if pc == WITNESSED_REVEAL_PC and all(flags[:2]) and not all(flags[2:]):
