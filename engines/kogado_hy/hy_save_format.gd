@@ -253,6 +253,14 @@ static func build_slot(
 	snap_a[0x949] = day & 0xFF
 	snap_a[0x94A] = hour & 0xFF
 	snap_a[0x94B] = minute & 0xFF
+	var remainder := int(extra.get("calendar_remainder_ms",0))
+	if remainder < 0 or remainder >= HyScriptCalendar.MINUTE_MS:
+		return PackedByteArray()
+	snap_a.encode_s32(0x94C,remainder)
+	var limit: Vector4i = extra.get("calendar_limit",Vector4i.ZERO)
+	if HyScriptCalendar.valid_limit(limit):
+		for i in range(4):
+			snap_a[0x954 + i] = limit[i]
 	snap_a.encode_s32(0x958, rain)
 
 	var scene_alias := String(extra.get("scene_alias", ""))
@@ -512,6 +520,8 @@ static func parse_slot(codec: Object, blob: PackedByteArray, with_text: bool = f
 		"day": raw[0x949],
 		"hour": raw[0x94A],
 		"minute": raw[0x94B],
+		"calendar_remainder_ms": _calendar_remainder(raw),
+		"calendar_limit": _calendar_limit(raw),
 		"rain": raw.decode_s32(0x958),
 		"scene_alias": scene_alias,
 		"script_id": raw.decode_s32(0xDA4),
@@ -580,3 +590,13 @@ static func _parse_read_intervals(data: PackedByteArray) -> Dictionary:
 			off += 4
 		out[sid] = ivs
 	return out
+
+
+static func _calendar_remainder(raw: PackedByteArray) -> int:
+	var value := raw.decode_s32(0x94C)
+	return value if value >= 0 and value < HyScriptCalendar.MINUTE_MS else 0
+
+
+static func _calendar_limit(raw: PackedByteArray) -> Vector4i:
+	var value := Vector4i(raw[0x954],raw[0x955],raw[0x956],raw[0x957])
+	return value if HyScriptCalendar.valid_limit(value) else Vector4i.ZERO

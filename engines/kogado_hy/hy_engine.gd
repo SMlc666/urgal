@@ -255,9 +255,9 @@ func load_scene(alias_or_script: String) -> Dictionary:
 		vm.date_day = d
 	var h := int(rec.get("hour", -1))
 	var mn := int(rec.get("minute", -1))
-	if h >= 0 and mn >= 0:
-		vm.time_hour = h
-		vm.time_minute = mn
+	if m > 0 and d > 0 and h >= 0 and mn >= 0:
+		vm.set_calendar_time(h,mn)
+	vm.calendar_limit = rec.get("calendar_limit",Vector4i.ZERO)
 	return rec
 
 

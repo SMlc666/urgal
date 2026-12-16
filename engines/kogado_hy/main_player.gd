@@ -1050,9 +1050,7 @@ func _advance_script_pause(delta: float, skipping: bool) -> bool:
 		SR01ScriptVM.Pause.RELEASED:
 			vm.pause_phase = SR01ScriptVM.Pause.NONE
 			if vm.pending_novel_text != null:
-				var txt: String = vm.pending_novel_text
-				vm.pending_novel_text = null
-				vm._append_dialogue(txt)
+				vm.commit_pending_novel_text()
 				avg_dirty = true
 			else:
 				if vm.revealing_text:
@@ -1994,6 +1992,7 @@ func save_slot(slot_idx: int) -> Error:
 		"line_idx": vm.dialogue_offset + vm.dialogue_log.size(),
 		"message_visible": vm.message_visible, "novel_mode": vm.novel_mode,
 		"place_id": vm.place_id, "place_label_id": vm.place_label_id, "dispatch_override": vm.dispatch_override,
+		"calendar_remainder_ms": vm.calendar_remainder_ms, "calendar_limit": vm.calendar_limit,
 	}
 	if vm.waiting_map:
 		extra.map_enabled = vm.map_enabled
@@ -2297,6 +2296,8 @@ func _prepare_slot(slot_idx: int, meta: Dictionary, images: Dictionary, checked:
 	vm.date_day = parsed.day
 	vm.time_hour = parsed.hour
 	vm.time_minute = parsed.minute
+	vm.calendar_remainder_ms = parsed.calendar_remainder_ms
+	vm.calendar_limit = parsed.calendar_limit
 	vm.rain_intensity = parsed.rain
 	vm.rain_level = clampi(int(vm.rain_intensity / 50), 0, 4)
 	vm.rain_active = parsed.rain_active
