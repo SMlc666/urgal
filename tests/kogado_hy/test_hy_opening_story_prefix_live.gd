@@ -3,6 +3,7 @@ const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 const OrdinaryBatch := preload("res://tools/sr_runtime_observer/sr01_ordinary_wait_batch.gd")
 const ScriptInventory := preload("res://tools/sr_runtime_observer/sr01_checkpoint_inventory.gd")
 const ScriptInventoryEntry := preload("res://tools/sr_runtime_observer/inventory_sr01_checkpoints.gd")
+const BatchWriter := preload("res://tools/sr_runtime_observer/sr01_port_batch_projection_writer.gd")
 const BATCH_BODY := Rect2i(62,333,480,58)
 const BATCH_BOOK := Rect2i(612,452,20,20)
 const BATCH_SIZE := 5 # Acceptance scope. Individual destinations come only from the planner.
@@ -63,7 +64,8 @@ func _run() -> void:
 	var env12_no_call := args == PackedStringArray(["--env12-no-call"])
 	var env12_check := args == PackedStringArray(["--env12-projection"]) or env12_no_call
 	var actor_tail_check := args == PackedStringArray(["--actor-tail-projection"])
-	var actor_batch_check := args == PackedStringArray(["--actor-batch-projection"])
+	var actor_batch_writer := args == PackedStringArray(["--actor-batch-writer"])
+	var actor_batch_check := args == PackedStringArray(["--actor-batch-projection"]) or actor_batch_writer
 	var actor_check := args == PackedStringArray(["--actor-projection"]) or actor_tail_check or actor_batch_check
 	var room_projection_check := args == PackedStringArray(["--room-projection"]) or env12_check or actor_check
 	var ordinary := args == PackedStringArray(["--ordinary-to-956"]) or room_projection_check
@@ -265,7 +267,7 @@ func _run() -> void:
 					break
 				if actor_tail_check and not _check_actor_tail_projection(vm):
 					break
-				if actor_batch_check and not _check_actor_batch(vm,batch):
+				if actor_batch_check and not _check_actor_batch(vm,batch,actor_batch_writer):
 					break
 				await _finish(0)
 				return
@@ -639,7 +641,88 @@ func _batch_fail(stage: String, ordinal: int) -> bool:
 	return false
 
 
-func _check_actor_batch(vm: SR01ScriptVM, decoded: Dictionary) -> bool:
+
+func _batch_writer_case(vm: SR01ScriptVM, decoded: Dictionary) -> Dictionary:
+	var scope := DirAccess.create_temp("urgal-test-a01-batch-writer")
+	if scope == null or FileAccess.set_unix_permissions(scope.get_current_dir(),448) != OK:
+		return {}
+	var nonce := "0123456789abcdef0123456789abcdef"
+	var prior := 19
+	var path := scope.get_current_dir().path_join("letter-state")
+	var seed := "actor wait %d" % vm.pc
+	var initial := "%s %d %s" % [nonce,prior,seed]
+	var file := FileAccess.open(path,FileAccess.WRITE)
+	if file == null or not file.store_string(initial):
+		return {}
+	file.close()
+	if FileAccess.set_unix_permissions(path,384) != OK:
+		return {}
+	var waits := PackedInt32Array([decoded.plan.seed_wait_pc])
+	for edge in decoded.plan.edges:
+		waits.append(edge.next_wait_pc)
+	var proof := func(client: KogadoHyMainPlayer, view: Window, held: DirAccess, got: PackedInt32Array) -> bool:
+		return client == p and view == root and held == scope and got == waits
+	var no_owner := func(_client: Variant, _view: Variant, _held: Variant, _waits: Variant) -> bool: return false
+	var wrong_plan := func(_client: Variant, _view: Variant, _held: Variant, got: PackedInt32Array) -> bool:
+		return got == PackedInt32Array([int(waits[0])])
+	var foreign := Window.new()
+	var off := BatchWriter.new()
+	var wrong_window := BatchWriter.new().adopt(p,foreign,scope,nonce,prior,proof)
+	foreign.free()
+	if not off.observe(p,root).is_empty() or wrong_window \
+			or BatchWriter.new().adopt(p,root,scope,nonce,prior+1,proof) \
+			or BatchWriter.new().adopt(p,root,scope,nonce,prior,no_owner) \
+			or BatchWriter.new().adopt(p,root,scope,nonce,prior,wrong_plan) \
+			or FileAccess.get_file_as_string(path) != initial:
+		return {}
+	var writer := BatchWriter.new()
+	if not writer.adopt(p,root,scope,nonce,prior,proof):
+		return {}
+	var witness := {"writer":writer,"scope":scope,"path":path,"nonce":nonce,"seq":prior,"token":seed}
+	if _writer_packet(witness) != seed:
+		return {}
+	# Explicit partial-reveal negative on the same receiver; never part
+	# of the positive evidence and do not issue input during the mutation.
+	var visible := p.avg_visible_chars
+	p.avg_visible_chars = 0
+	var refused := _writer_packet(witness) == "other"
+	p.avg_visible_chars = visible
+	if not refused or _writer_packet(witness) != seed:
+		return {}
+	return witness
+
+
+func _writer_packet(witness: Dictionary) -> String:
+	var token: String = witness.writer.observe(p,root)
+	if token.is_empty() or FileAccess.get_unix_permissions(witness.path) != 384:
+		return ""
+	var packet := FileAccess.get_file_as_string(witness.path).split(" ",true,2)
+	if packet.size() != 3 or packet[0] != witness.nonce or packet[2] != token \
+			or not packet[1].is_valid_int() or str(packet[1].to_int()) != packet[1]:
+		return ""
+	var old: int = witness.seq
+	var seq := packet[1].to_int()
+	if seq < old or seq > old+1 or (witness.token != token and seq != old+1):
+		return ""
+	witness.seq = seq
+	witness.token = token
+	return token
+
+
+func _writer_terminal(witness: Dictionary,vm: SR01ScriptVM,end: int) -> bool:
+	if _writer_packet(witness) != "actor batch wait %d" % end:
+		return false
+	# There is no extra input or process tick. After the valid terminal
+	# proof, an artificial out-of-scope cursor may only revoke it.
+	vm.pc = end+2
+	var no_new_wait: bool = witness.writer.observe(p,root).is_empty()
+	vm.pc = end
+	var invalidated := FileAccess.get_file_as_string(witness.path).ends_with(" other")
+	var ceased: bool = witness.writer.observe(p,root).is_empty()
+	witness.writer.close()
+	return no_new_wait and invalidated and ceased
+
+func _check_actor_batch(vm: SR01ScriptVM, decoded: Dictionary, test_writer := false) -> bool:
 	var plan: Dictionary = decoded.plan
 	var seed: int = plan.seed_wait_pc
 	if vm.script_id != 1 or vm.current_scene_alias.to_lower() != "a01" or vm.authored_image_sha != decoded.image \
@@ -648,6 +731,9 @@ func _check_actor_batch(vm: SR01ScriptVM, decoded: Dictionary) -> bool:
 	var room := p.framebuffer.surface.image.duplicate()
 	if not _batch_optics(room,room):
 		return _batch_fail("seed_optics",0)
+	var writer := _batch_writer_case(vm,decoded) if test_writer else {}
+	if test_writer and writer.is_empty():
+		return _batch_fail("writer_seed_or_negative",0)
 	var old := room
 	var accepted := 0
 	var pairs := 0
@@ -658,6 +744,10 @@ func _check_actor_batch(vm: SR01ScriptVM, decoded: Dictionary) -> bool:
 		var target: int = edge.next_wait_pc
 		var charge: int = edge.authored_calendar_ms
 		var before := p.framebuffer.surface.image
+		if test_writer:
+			var source_token := "actor wait %d" % source if accepted == 0 else "actor batch wait %d" % source
+			if _writer_packet(writer) != source_token:
+				return _batch_fail("writer_source",ordinal)
 		if not _batch_wait(vm,source,remainder) or not _batch_optics(before,room) \
 				or _batch_body(before) != _batch_body(old) or remainder + charge >= HyScriptCalendar.MINUTE_MS:
 			return _batch_fail("source",ordinal)
@@ -671,8 +761,14 @@ func _check_actor_batch(vm: SR01ScriptVM, decoded: Dictionary) -> bool:
 		remainder += charge
 		var stable := 0
 		var body := PackedByteArray()
+		var saw_pending := false
 		for _step in range(600):
 			p._process(1.0/60.0)
+			var projection := _writer_packet(writer) if test_writer else ""
+			if test_writer:
+				if projection.is_empty():
+					return _batch_fail("writer_observe",ordinal)
+				saw_pending = saw_pending or projection == "other"
 			if not _batch_owner(vm) or vm.pc < source or vm.pc > target \
 					or (vm.waiting_click and vm.pc not in [source,target]):
 				return _batch_fail("order_or_owner",ordinal)
@@ -680,6 +776,8 @@ func _check_actor_batch(vm: SR01ScriptVM, decoded: Dictionary) -> bool:
 			if not _batch_wait(vm,target,remainder) or not _batch_optics(image,room) or not _batch_turnover(old,image):
 				stable = 0
 				continue
+			if test_writer and (not saw_pending or projection != "actor batch wait %d" % target):
+				return _batch_fail("writer_successor",ordinal)
 			var new_body := _batch_body(image)
 			stable = stable + 1 if stable > 0 and body == new_body else 1
 			body = new_body
@@ -716,5 +814,9 @@ func _check_actor_batch(vm: SR01ScriptVM, decoded: Dictionary) -> bool:
 	if _batch_plan_shape(misplaced) or wrong_wait or wrong_clock or wrong_actor \
 			or not _batch_wait(vm,end,remainder) or _batch_optics(blank_book,room) or _batch_turnover(old,old):
 		return _batch_fail("negative_controls",BATCH_SIZE)
+	if test_writer:
+		if not _writer_terminal(writer,vm,end):
+			return _batch_fail("writer_terminal",BATCH_SIZE)
+		print("PORT_ACTOR_BATCH_WRITER=PASS prepared_edges=5 private_packets=PASS terminal_input=false host_transport=NOT_RUN original=NOT_RUN")
 	print("PORT_ACTOR_BATCH_PROJECTION=PASS planned_edges=5 accepted_edges=5 modeled_pairs=5 terminal_input=false source=authored_software composed_optics=PASS host_transport=NOT_RUN original=NOT_RUN")
 	return true
