@@ -222,3 +222,88 @@ independent, fixed receipts. Any failed cleanup blocks the public accepted
 cold result even if the primary marker was qualified. Absent preflight or
 failed-launch prefixes are not killed. Exceptional teardown recovery is
 separately labeled and not an accepted smoke.
+
+### Generated visual bridge, source scan disabled
+
+The cold receipt remains one unrelated no-visual result. The visual
+entry point is `wine9_ddraw_source/run_visual_baseline.py`, with no game
+or arbitrary PE parameter. It compiles the checked-in generated
+`wine_ddraw_fixture.c` itself. The build-time marker RVA comes from the
+same-job installed package bytes; the rendering PE must prove the marker
+in the actual read-only mapped custom module, with both DirectDraw DLLs
+loaded from the Wine system directory, before emitting its existing
+window/readiness receipt. This is module identity, **not** a live source
+pixel or cooperative marker receipt.
+
+A future explicit generated job should build the paired i386 packages
+inside the same runner's Noble i386 chroot, but install them together
+only on that disposable **Noble amd64** runner. The i386 signed indexes
+lack several dependencies of this existing Python/X11 observer. Do not
+install alongside stock Wine or copy a single DLL into a stock loader.
+Install signed amd64 observer dependencies (`xvfb xauth x11-utils
+xdotool python3-pil python3-numpy libgl1-mesa-dri libglx-mesa0` and
+`gcc-mingw-w64-i686-win32`), enable i386 signed runtime dependencies,
+stage only the root-owned 0644 paired same-job packages beneath a new
+root-owned 0755 `/run/urgal-ddraw-visual`, and install them from that
+directory with no Wine recommendations. The root-only
+`seal-visual-package.sh` does not install or launch anything: it
+compares installed package records and payload hashes against those
+archives, including the package's own loader and server, and creates
+the fixed destination manifest without overwrite.
+
+Invoke the generated runner as the unprivileged job user with the tools'
+normal public tree, a private Actions scratch environment, and a total
+timeout, once per sequence:
+
+```sh
+timeout --foreground --kill-after=25s 220s /usr/bin/python3 -B \
+  tools/hosted_synthetic/wine9_ddraw_source/run_visual_baseline.py
+timeout --foreground --kill-after=25s 220s /usr/bin/python3 -B \
+  tools/hosted_synthetic/wine9_ddraw_source/run_visual_baseline.py --no-withhold
+```
+
+The wrapper never uses the ambient Wine command/registry/server or
+receives a profile log as input. It preserves the pinned
+640×480×16 owned Xvfb, exact HWND↔XID proof, authenticated generated
+phase command bytes, exact public Flip/worker trace and RGB565 raster
+checks. The probe activation and debug channel are absent on both sides.
+Positive (Full-style interval) and NoSync each use a fresh prefix,
+authenticated display, and owned fixture. A stopped or misbound window,
+wrong module, no visual sample, unexpected raster, uncovered-surface
+disagreement or teardown failure cannot qualify a contrast. Positive
+needs an independently held black phase-four failure against the strict
+expected-color oracle and an exact GDI worker-return classification.
+NoSync needs all four visible stages, including exact next-color.
+The published `REPRODUCED_DISABLED` is only that reproduction
+prerequisite. It does not certify phase-four visual parity, explain the
+loss in this generated reproduction, or establish anything about the
+original game. Until both generated sequences qualify, do not start the
+cooperative source scan. No workflow or uploaded output is added here.
+
+
+Locally, `cc -std=c11 -Wall -Wextra -Werror test_custom_visual_identity.c
+-o /tmp/urgal-visual-module-test` exercises the exact PE identity helper
+with generated read-only/bad ABI records; it is not evidence that the
+Win32 fixture compiled, loaded or rendered on the runner. Run the local
+Python controls with `PYTHONPATH=../../sr_runtime_observer:.. python -B -m
+unittest test_visual_baseline test_cold_marker` from this directory.
+
+The optional hosted connector, when enabled by the repository owner, uses
+the separate `generated-wine-visual-baseline` **labeled event** on the
+canonical same-repository diagnostic PR, or the explicit visual dispatch
+input together with the existing build authorization. Head updates
+and synchronize/open/reopen events do not start any heavy build. The
+separate cold-smoke labeled event/input cannot start visuals; the explicit visual mode does
+not run the cold-module fixture. Before building it checks the outer AMD64
+dependencies, PE compilation, pure negative controls, and a stock-free
+authenticated 16-bit display. The outer apt steps use only the runner's
+system-owned, signed Noble `ubuntu.sources` as a template. The recognized
+GitHub mirror-list token is never followed: each invocation renders the
+approved suites to fixed Canonical HTTPS archives, refreshes private
+indexes and excludes supplementary Microsoft/other feeds. After building, it copies only that job's
+two exact i386 packages out of the still-live build chroot and installs
+them together on the disposable runner, seals their custody, then invokes
+both generated sequences while the packages are still present. The only
+published output is the existing bounded profile and comparison receipts;
+packages, trace files, and frames are not artifacts. Nothing invokes the
+cooperative source channel.

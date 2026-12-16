@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# Build-only on an ephemeral GitHub amd64 runner; never on a personal PC.
+# Generated build and optional proofs on an ephemeral GitHub amd64 runner only.
 set -euo pipefail
 export LC_ALL=C
 umask 077
 cold="${URGAL_NOBLE_COLD:-0}"
-[[ "$cold" == 0 || "$cold" == 1 ]]
+visual="${URGAL_NOBLE_VISUAL:-0}"
+[[ "$cold" =~ ^[01]$ && "$visual" =~ ^[01]$ && "$cold:$visual" != 1:1 ]]
 
 [[ "${GITHUB_ACTIONS:-}:${GITHUB_REPOSITORY:-}" == true:SMlc666/urgal ]]
 . /etc/os-release
 [[ "$ID:$VERSION_CODENAME:$(dpkg --print-architecture):$(uname -m)" == ubuntu:noble:amd64:x86_64 ]]
 [[ -n "${RUNNER_TEMP:-}" && -d "$RUNNER_TEMP" ]]
-[[ "$(df -Pk -- "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 8388608 ]] || {
+min_kib=8388608
+[[ "$visual" == 0 ]] || min_kib=12582912
+[[ "$(df -Pk -- "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge "$min_kib" ]] || {
     echo 'SYNTH_WINE_NOBLE_HOSTED=REFUSED:free_disk'; exit 1;
 }
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -21,6 +24,8 @@ archive=https://archive.ubuntu.com/ubuntu
 build_id=1700
 mount_live=0
 root_retained=0
+visual_staged=0
+visual_base=/run/urgal-ddraw-visual
 cleanup() {
     if ((mount_live)) && ! sudo umount -- "$rootfs/proc"; then
         echo 'SYNTH_WINE_NOBLE_HOSTED=CLEANUP_REFUSED'
@@ -29,6 +34,10 @@ cleanup() {
     if ((root_retained)); then
         echo 'SYNTH_WINE_NOBLE_HOSTED=CLEANUP_DEFERRED'
         return 0 # the disposable runner tears down unverified processes
+    fi
+    if ((visual_staged)); then
+        sudo rm -f -- "$visual_base"/{libwine,wine32}_9.0~repack-4build3_i386.deb "$visual_base/critical.sha256"
+        sudo rmdir -- "$visual_base"
     fi
     sudo rm -rf --one-file-system -- "$work"
 }
@@ -137,11 +146,77 @@ if [[ "$cold" == 1 ]]; then
     }
     checked preflight_no_stock_wine no_stock_before_cold
 fi
+no_outer_wine() {
+    local package status
+    [[ ! -e /usr/bin/wine && ! -L /usr/bin/wine && ! -e /usr/lib/wine/wine &&
+       ! -e /usr/lib/i386-linux-gnu/wine/i386-windows/wined3d.dll ]] || return 1
+    for package in wine wine64 libwine:amd64 libwine:i386 wine32:i386; do
+        status="$(dpkg-query -W -f='${db:Status-Abbrev}' "$package" 2>/dev/null)" || continue
+        [[ "$status" != 'ii ' ]] || return 1
+    done
+}
+visual_tools() {
+    no_outer_wine || return 1
+    bash "$here/apt-noble-outer.sh" visual-tools || return 1
+    no_outer_wine
+}
+visual_preflight() {
+    local scratch="$work/visual-preflight"
+    mkdir -m 0700 -- "$scratch" || return 1
+    i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 -mwindows \
+        -DURGAL_CUSTOM_VISUAL_MARKER_RVA=4096 -o "$scratch/wine-ddraw.exe" \
+        "$here/../wine_ddraw_fixture.c" -lddraw -ldxguid -luser32 || return 1
+    cc -std=c11 -Wall -Wextra -Werror -O2 "$here/test_custom_visual_identity.c" \
+        -o "$scratch/identity-control" && "$scratch/identity-control" || return 1
+    PYTHONPATH="$here:$here/..:$here/../../sr_runtime_observer" /usr/bin/python3 -B \
+        -m unittest test_visual_baseline || return 1
+    timeout --kill-after=5s 25s xvfb-run -a -e "$scratch/xvfb.log" -s '-screen 0 640x480x16 -nolisten tcp' \
+        /bin/sh "$here/cold-display-child.sh" preflight "$scratch" > "$scratch/noise" || return 1
+    [[ "$(cat "$scratch/receipt")" == COLD_PREFLIGHT_STREAM_OK ]]
+}
+if [[ "$visual" == 1 ]]; then
+    checked visual_tools visual_tools
+    checked visual_preflight visual_preflight
+fi
 checked package_build chroot_build
 grep -Fxq 'SYNTH_WINE_NOBLE_BUILD=BUILT mode=package runtime=not_run' "$work/package_build.log" || {
     echo 'SYNTH_WINE_NOBLE_HOSTED=REFUSED:build_receipt'; exit 1;
 }
 echo 'SYNTH_WINE_NOBLE_BUILD=BUILT mode=package runtime=not_run'
+
+if [[ "$visual" == 1 ]]; then
+    checked no_outer_wine no_outer_wine
+    visual_packages() {
+        local payload="$rootfs/home/builder/verified-build" name file
+        sudo mkdir -m 0755 -- "$visual_base" || return 1
+        visual_staged=1
+        for name in libwine wine32; do
+            file="${name}_9.0~repack-4build3_i386.deb"
+            sudo test -f "$payload/$file" && sudo test ! -L "$payload/$file" || return 1
+            sudo install -m 0644 -- "$payload/$file" "$visual_base/$file" || return 1
+        done
+    }
+    visual_profile() {
+        local sequence="$1" status=0
+        local -a options=()
+        [[ "$sequence" != no-withhold ]] || options=(--no-withhold)
+        checked "visual_$sequence" timeout --foreground --kill-after=25s 220s /usr/bin/python3 -B \
+            "$here/run_visual_baseline.py" "${options[@]}" || status=$?
+        grep -Ex \
+            -e "SYNTH_CUSTOM_DDRAW=$sequence:(positive|nosync):(next_color|retained_black|stage4_pixels_unverified|stage4_worker_unverified|wrong_module|wrong_window|not_observed)" \
+            -e "SYNTH_CUSTOM_DDRAW_BASELINE=$sequence:(REPRODUCED_DISABLED|NOT_COMPARABLE)" \
+            "$work/visual_$sequence.log" || return 1
+        [[ "$status" == 0 ]] &&
+            grep -Fxq "SYNTH_CUSTOM_DDRAW_BASELINE=$sequence:REPRODUCED_DISABLED" "$work/visual_$sequence.log"
+    }
+    checked visual_packages visual_packages
+    checked visual_install bash "$here/apt-noble-outer.sh" visual-install
+    checked visual_custody sudo bash "$here/seal-visual-package.sh"
+    visual_status=0
+    visual_profile baseline || visual_status=1
+    visual_profile no-withhold || visual_status=1
+    exit "$visual_status"
+fi
 
 [[ "$cold" == 1 ]] || exit 0
 

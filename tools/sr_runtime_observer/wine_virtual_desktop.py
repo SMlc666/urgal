@@ -42,7 +42,7 @@ def _matches_user_reg(text, *, large=False):
     return observed == dict.fromkeys(expected, 1)
 
 
-def configure(run, obs, env=os.environ, *, large=False):
+def configure(run, obs, env=os.environ, *, large=False, private_runtime=None):
     """Mutate only the fresh win32 prefix already selected by isolated_display."""
     prefix = Path(env.get("WINEPREFIX", ""))
     if (prefix != run / "wine16" or prefix.is_symlink() or not prefix.is_absolute()
@@ -52,14 +52,17 @@ def configure(run, obs, env=os.environ, *, large=False):
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise UnverifiedDesktop(UNAVAILABLE)
     desktop, size = (LARGE_DESKTOP, LARGE_SIZE) if large else (DESKTOP, SIZE)
+    loader = "/usr/bin/wine" if private_runtime is None else private_runtime.loader
     for key, name, value in ((KEY + r"\Desktops", desktop, size), (KEY, "Desktop", desktop)):
         obs.STOP.checkpoint()
-        subprocess.run(["/usr/bin/wine", "reg.exe", "add", key, "/v", name,
+        subprocess.run([loader, "reg.exe", "add", key, "/v", name,
                         "/t", "REG_SZ", "/d", value, "/f"],
                        env=dict(env, WINEDEBUG="-all"), stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=12)
     obs.STOP.checkpoint()
-    if obs.wine_cleanup(prefix):
+    cleanup = (obs.wine_cleanup(prefix) if private_runtime is None
+               else obs.wine_cleanup(prefix, server=private_runtime.server))
+    if cleanup:
         raise UnverifiedDesktop(UNAVAILABLE)
     with (prefix/"user.reg").open("rb") as stream:
         text = stream.read(1048577)

@@ -552,12 +552,12 @@ def wait_xvfb(process):
         process.wait(timeout=3)
 
 
-def wine_cleanup(prefix):
+def wine_cleanup(prefix, *, server="wineserver"):
     errors = []
     env = dict(os.environ, WINEPREFIX=str(prefix))
     # A server that already exited can return nonzero from -k. The mandatory
     # completion proof is -w on this invocation's private WINEPREFIX.
-    for argv, mandatory in ((["wineserver", "-k"], False), (["wineserver", "-w"], True)):
+    for argv, mandatory in (([server, "-k"], False), ([server, "-w"], True)):
         try:
             result = subprocess.run(argv, timeout=10, capture_output=True, check=False, env=env)
             if mandatory and result.returncode != 0:
@@ -567,11 +567,11 @@ def wine_cleanup(prefix):
     return errors
 
 
-def finish_display(primary, process, number, auth_dir, wine_prefix):
+def finish_display(primary, process, number, auth_dir, wine_prefix, *, server="wineserver"):
     errors = []
     # Try all cleanup/verification operations regardless of earlier failures.
     if wine_prefix is not None:
-        errors.extend(wine_cleanup(wine_prefix))
+        errors.extend(wine_cleanup(wine_prefix) if server=="wineserver" else wine_cleanup(wine_prefix, server=server))
     if process is not None:
         try:
             wait_xvfb(process)
@@ -594,13 +594,14 @@ def finish_display(primary, process, number, auth_dir, wine_prefix):
         print("Additional synthetic cleanup failure: " + detail, file=sys.stderr)
 
 
-def bootstrap_wine():
+def bootstrap_wine(loader=None):
     # Cancellation during the 45-second install probe cannot eat the
     # cleanup grace. Stop only this direct child; the prefix's independent
     # shutdown subsequently handles any Wine server started before that.
     STOP.checkpoint()
-    argv = ["wineboot", "-u"]
-    process = subprocess.Popen(argv)
+    argv = ["wineboot", "-u"] if loader is None else [loader, "wineboot.exe", "-u"]
+    process = (subprocess.Popen(argv) if loader is None else subprocess.Popen(
+        argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
     primary = None
     try:
         deadline = time.monotonic() + 45
@@ -661,7 +662,7 @@ def registry_ready(directory):
         os.close(fd)
 
 
-def await_win32_registry(prefix, created, seconds=35):
+def await_win32_registry(prefix, created, seconds=35, *, server="wineserver"):
     # wineboot updates the in-memory registry. Wine 9 wineserver publishes
     # the regular file atomically on idle exit or its periodic flush. Probe
     # the exact private inode instead of sleeping blindly or trusting stdout.
@@ -684,9 +685,10 @@ def await_win32_registry(prefix, created, seconds=35):
             if waiter is None:
                 # Passive join only; this is not a request to kill wineserver.
                 # WINEPREFIX chooses the server by the original directory.
-                waiter = subprocess.Popen(["wineserver", "-w"],
+                silence = {} if server=="wineserver" else dict(stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                waiter = subprocess.Popen([server, "-w"],
                                           env=dict(os.environ, WINEPREFIX=str(prefix)),
-                                          stdin=subprocess.DEVNULL)
+                                          stdin=subprocess.DEVNULL, **silence)
             elif (rc := waiter.poll()) not in (None, 0):
                 raise RuntimeError(f"private wineserver readiness wait failed: exit {rc}")
             time.sleep(min(.1, remaining))
@@ -745,7 +747,7 @@ def xvfb_display_command(display, geometry, depth, cookie, *, no_mit_shm=False):
 
 
 @contextlib.contextmanager
-def isolated_display(run, depth, *, size=(640, 480), no_mit_shm=False):
+def isolated_display(run, depth, *, size=(640, 480), no_mit_shm=False, private_runtime=None):
     if size != (640, 480) and (size, depth) != ((800, 600), 16):
         raise ValueError("invalid isolated display profile")
     screen_geometry = f"{size[0]}x{size[1]}"
@@ -801,8 +803,12 @@ def isolated_display(run, depth, *, size=(640, 480), no_mit_shm=False):
         if no_mit_shm and xdpyinfo_mit_shm(info.stdout):
             raise RuntimeError("Xvfb MIT-SHM-off control not verified")
         wine_prefix = prefix  # A failed wineboot can still leave a server.
-        bootstrap_wine()
-        await_win32_registry(prefix, prefix_identity)
+        if private_runtime is None:
+            bootstrap_wine()
+            await_win32_registry(prefix, prefix_identity)
+        else:
+            bootstrap_wine(private_runtime.loader)
+            await_win32_registry(prefix, prefix_identity, server=private_runtime.server)
         STOP.checkpoint()
         print(f"depth{depth}: private Win32 system.reg committed", flush=True)
         yield
@@ -811,7 +817,11 @@ def isolated_display(run, depth, *, size=(640, 480), no_mit_shm=False):
         primary = exc
         raise
     finally:
-        finish_display(primary, process, number, auth_dir, wine_prefix)
+        if private_runtime is None:
+            finish_display(primary, process, number, auth_dir, wine_prefix)
+        else:
+            # A cleanup refusal cannot be accepted as a matched baseline.
+            finish_display(primary, process, number, auth_dir, wine_prefix, server=private_runtime.server)
     STOP.checkpoint()
 
 

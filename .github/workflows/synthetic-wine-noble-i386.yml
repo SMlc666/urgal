@@ -3,7 +3,7 @@ name: Generated Wine Noble i386 build
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, labeled]
+    types: [labeled]
     paths:
       - .github/workflows/synthetic-wine-noble-i386.yml
       - 'tools/hosted_synthetic/wine9_ddraw_source/**'
@@ -16,6 +16,11 @@ on:
         default: false
       run_generated_wine_cold_smoke:
         description: Also load the same-job custom Wine in an empty generated prefix
+        type: boolean
+        required: false
+        default: false
+      run_generated_wine_visual_baseline:
+        description: Run only the same-job generated positive/NoSync visual baseline after build
         type: boolean
         required: false
         default: false
@@ -35,8 +40,9 @@ jobs:
         github.event.pull_request.head.repo.full_name == github.repository &&
         github.event.pull_request.base.repo.full_name == github.repository &&
         github.head_ref == 'dot/51-synthetic-wine-ddraw' &&
-        (github.event.action != 'labeled' ||
-         github.event.label.name == 'generated-wine-cold-smoke')) ||
+        github.event.action == 'labeled' &&
+        (github.event.label.name == 'generated-wine-cold-smoke' ||
+         github.event.label.name == 'generated-wine-visual-baseline')) ||
        (github.event_name == 'workflow_dispatch' &&
         github.ref == 'refs/heads/dot/51-synthetic-wine-ddraw' &&
         inputs.build_generated_wine))
@@ -52,17 +58,16 @@ jobs:
           python3 -B -m unittest discover -s tools/hosted_synthetic/wine9_ddraw_source -p test_cold_marker.py
           bash tools/hosted_synthetic/wine9_ddraw_source/test_cold_lifecycle.sh
       - name: Install signed Ubuntu bootstrap tooling on the ephemeral runner
-        run: |
-          set -euo pipefail
-          . /etc/os-release
-          [[ "$ID:$VERSION_CODENAME:$(dpkg --print-architecture)" == ubuntu:noble:amd64 ]]
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends debootstrap=1.0.134ubuntu1 ubuntu-keyring gpgv
-      - name: Build custom linked Wine i386 with optional generated cold receipt
+        run: bash tools/hosted_synthetic/wine9_ddraw_source/apt-noble-outer.sh bootstrap
+      - name: Build custom Wine i386 with one optional generated proof
         env:
           URGAL_NOBLE_COLD: >-
             ${{ ((github.event_name == 'workflow_dispatch' &&
-                  inputs.run_generated_wine_cold_smoke) ||
-                 (github.event_name == 'pull_request' &&
-                  contains(github.event.pull_request.labels.*.name, 'generated-wine-cold-smoke'))) && '1' || '0' }}
+                  inputs.run_generated_wine_cold_smoke && !inputs.run_generated_wine_visual_baseline) ||
+                 (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+                  github.event.label.name == 'generated-wine-cold-smoke')) && '1' || '0' }}
+          URGAL_NOBLE_VISUAL: >-
+            ${{ ((github.event_name == 'workflow_dispatch' && inputs.run_generated_wine_visual_baseline) ||
+                 (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+                  github.event.label.name == 'generated-wine-visual-baseline')) && '1' || '0' }}
         run: bash tools/hosted_synthetic/wine9_ddraw_source/hosted-build-noble-i386.sh

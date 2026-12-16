@@ -139,6 +139,10 @@ static HANDLE owned_file(const char *variable, DWORD access)
 }
 
 
+#ifdef URGAL_CUSTOM_VISUAL_MARKER_RVA
+#include "wine9_ddraw_source/custom_visual_identity.h"
+#endif
+
 /* Only the optional generated relay arm needs a relocated loaded-module base. */
 static unsigned long wined3d_base(void)
 {
@@ -201,6 +205,11 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR args, int show)
     RECT box;
     require(GetClientRect(hwnd, &box) && box.left == 0 && box.top == 0 && box.right == W && box.bottom == H,
             "blocked:client_extent\n");
+#ifdef URGAL_CUSTOM_VISUAL_MARKER_RVA
+    /* No ready receipt without the exact custom module in this process.
+     * The standalone cold marker smoke is a separate diagnostic. */
+    require(custom_visual_identity(), "blocked:custom_module_identity\n");
+#endif
     char row[64];
     char relay[2];
     if (GetEnvironmentVariableA("URGAL_SYNTH_DDRAW_GDI_SITE", relay, sizeof(relay)) == 1 && relay[0] == '1')

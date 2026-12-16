@@ -28,6 +28,7 @@ BLOCKS = frozenset((
     "lock", "rgb565_layout", "locked_pixels", "unlock", "command_read", "command_order", "flip",
     "status", "status_timeout", "command_open", "profile", "sequence", "window_class", "window", "directdraw",
     "cooperative", "display_mode", "primary", "backbuffer", "client_extent", "timer", "source_probe_arm",
+    "custom_module_identity",
 ))
 QUEUE_INTERVAL = re.compile(PRESENT.pattern.replace(rb"swap_interval [0-9]{1,3}", rb"swap_interval ([0-9]{1,3})"))
 
@@ -300,20 +301,34 @@ def enqueue(control, phase):
     require(os.pread(control.fd,5,0) == prefix[:phase], "command_commit")
 
 
-def collect(run, fixture, profile, sequence, *, detail=False, bridge=False):
-    with (observe.isolated_display(run, 16),
+def collect(run, fixture, profile, sequence, *, detail=False, bridge=False, private_runtime=None):
+    if private_runtime is not None:
+        require(detail and not bridge, "custom_disabled_detail")
+        private_runtime.verify_fixture(fixture)
+    scope = (observe.isolated_display(run, 16) if private_runtime is None else
+             observe.isolated_display(run, 16, private_runtime=private_runtime))
+    with (scope,
           observe.input_trace(run, "ddraw") as record,
           observe.input_trace(run, "ddraw-control") as control):
         env = record.environment()
-        require(verify_package(env), "wine_package")
-        desktop.configure(run, observe, env)
+        if private_runtime is None:
+            require(verify_package(env), "wine_package")
+            desktop.configure(run, observe, env)
+            loader = "/usr/bin/wine"
+        else:
+            private_runtime.verify_fixture(fixture)
+            desktop.configure(run, observe, env, private_runtime=private_runtime)
+            loader = private_runtime.loader
         relay = bridge and profile == "positive"
         configured = relay and verify_wined3d() and gdi_configure(run,env) and not observe.wine_cleanup(run/"wine16")
         trace = Live(detail=detail,bridge=configured)
         env.update(WINEDEBUG=trace.debug,URGAL_SYNTH_DDRAW_SEQUENCE=sequence,
                    URGAL_SYNTH_DDRAW_CONTROL_WIN=control.environment()["URGAL_SYNTH_TRACE_WIN"],
                    URGAL_SYNTH_DDRAW_GDI_SITE="1" if configured else "0")
-        process = subprocess.Popen(["/usr/bin/wine", str(fixture), profile], env=env,
+        if private_runtime is not None:
+            require(not env.get("URGAL_DDRAW_SOURCE_GENERATION") and not env.get("URGAL_SYNTH_DDRAW_COOPERATIVE")
+                    and "urgalddraw" not in env["WINEDEBUG"], "custom_channel_not_disabled")
+        process = subprocess.Popen([loader, str(fixture), profile], env=env,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.PIPE, start_new_session=True)
         with trace.reading(process.stderr):
@@ -348,11 +363,13 @@ def collect(run, fixture, profile, sequence, *, detail=False, bridge=False):
                             if str(exc) != "destination_pixels_unobserved":
                                 raise
                             print(f"SYNTH_DDRAW_DESTINATION_REFUSAL={label}:{stage}:{witness.state()}", flush=True)
+                            snapshots = []
                             for i in (1,2):
                                 observe.STOP.checkpoint()
                                 if not observe.leader_running(process):
                                     break
                                 evidence = deferred_snapshot(target)
+                                snapshots.append(evidence)
                                 print(f"SYNTH_DDRAW_POST_REFUSAL={label}:{stage}:{i}:{evidence}", flush=True)
                                 if i == 1:
                                     time.sleep(.025)
@@ -362,7 +379,20 @@ def collect(run, fixture, profile, sequence, *, detail=False, bridge=False):
                                 if relay:
                                     print(f"SYNTH_DDRAW_STAGE4_GDI={label}:"
                                           f"{trace.gdi(int(xid),hwnd,profile)}", flush=True)
+                            if private_runtime is not None and phase == 4 and profile == "positive":
+                                require(observe.receiver(process,xid) == owner
+                                        and check_route(trace.proof(int(xid),hwnd),profile,phase),
+                                        "custom_receiver_unverified")
+                                return classify_disabled_positive(witness.state(),snapshots,
+                                    trace.execution(int(xid),hwnd,profile))
                             raise
+                        if private_runtime is not None:
+                            # The unchanged timed bracket checks root+client.
+                            # Verify the named desktop as a distinct drawable too.
+                            expected_kind = color_kind(expected)
+                            require(deferred_snapshot(target) ==
+                                    f"agree:root={expected_kind}:desktop={expected_kind}:client={expected_kind}",
+                                    "custom_owned_drawables_disagree")
                         time.sleep(.12 if stage == "withheld" else .018)
                         require(image_matches() and
                                 check_route(trace.proof(int(xid), hwnd),profile,phase) and
@@ -374,8 +404,20 @@ def collect(run, fixture, profile, sequence, *, detail=False, bridge=False):
                             if relay:
                                 print(f"SYNTH_DDRAW_STAGE4_GDI={label}:"
                                       f"{trace.gdi(int(xid),hwnd,profile)}", flush=True)
+                if private_runtime is not None:
+                    return "next_color"
             finally:
                 observe.terminate(process)
+
+
+def classify_disabled_positive(witness, snapshots, execution):
+    """Reproduction prerequisite only; never pass the strict color oracle."""
+    black = "agree:root=black:desktop=black:client=black"
+    if witness != "valid_bracket_only:last=black" or tuple(snapshots) != (black,black):
+        return "stage4_pixels_unverified"
+    if execution != "queued:backend=gdi_copy_entry:worker_return=yes:gl_tail=unobserved":
+        return "stage4_worker_unverified"
+    return "retained_black"
 
 
 def self_test():
