@@ -71,11 +71,25 @@ Other rhythm differences (clef, note feedback and staff) are separate.
   copies it into the unit's two gates: CHAR at +0x227; background
   pictures/sequences at +0x228. On the four visual record kinds in
   `4419AC`, OFF suppresses execution at runtime state 3 (Perform)
-  only. It does not erase the last background or suppress all other
-  phases or sounds. The separate tick gates
-  `43E77F..43E7AA` and `43EE37..43EE63` also require nonzero runtime
-  state and positive delivered ticks. Do not gate clef, score, staff,
-  lyrics, or chart judgment on the backdrop setting.
+  only and skips those records rather than holding them for another
+  phase (`441B0E` still advances the record). WAVE at `441AD6..441AF8`
+  is independent. The separate tick gates `43E77F..43E7AA` and
+  `43EE37..43EE63` also require nonzero runtime state and positive ticks:
+  during Perform, OFF keeps the existing top plane and pauses its
+  active CHAR/BG animation steps.
+- Non-Perform visual commands still dispatch. OFF makes a selected
+  BGPIC/BGANIM change cut rather than crossfade (`43F5CD`); a POS
+  change of an active CHAR snaps rather than interpolating (`43FBEE`).
+  The flag also prevents the **top-plane CERR strip** from reacting to
+  eligible judgments (`4414DA`, `4418F4`, `44192C` guard the
+  `43FA98` call). Those branches do not gate the separate clef and
+  scoring calls immediately before them, or the note's draw-state
+  countdown and bounce (`4416E3`). Do not wire this setting to staff,
+  clef, note bounce, lyrics, score, or keyboard audio.
+- The port accepts the Animation controls and persists `MusicAnime`
+  but has no playback reader for it and no timed top-plane consumer.
+  This is a capability gap, not a demonstrated stock-corpus gameplay
+  bug: the 37 pinned packs do not exercise those timed layers.
 - `421DD1..421DEA` registers `43E6C4` with the supervisor. The native
   10 ms timer (`4132FB` / `41399D`) supplies animation ticks after
   callbacks 3, 6 and 10; the 5 ms alternative (`41583D`) uses 6, 13

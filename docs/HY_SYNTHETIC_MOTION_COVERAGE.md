@@ -14,6 +14,7 @@ parity. OPEN is not a pass for that behavior.
 | Stage soft rule | Real 0x61 stage barrier, old/soft/bright/dark/guard raster at measured ticks, native selector 4 in both caller color directions | Remove sampled interior states while preserving both endpoints |
 | Story and Free Play Musicu | Same generated chart decoded through real HyPack; real 0x7c mode 217 and Free Play Window PLAY; actual D key and two judgment tiers, BG and score guard values | Distinct Event2/Song fixture pixels, paired chart/song identity, actual emitted key result and cross-role lyrics |
 | Config to live Musicu | Click Timer and lyrics Normal/OFF; same timed lyric record in both roles, visible lyric ink only in the enabled role | Test-created glyph bitmap to avoid host fonts |
+| Music Action Animation | Real OFF and OFF→ON clicks; Config Exit persists both types of settings file. Repeat each generated static stage with that single setting changed | Staff pixels before and at D, bounce and clef samples, chart and judgment, and actual Dummy key-voice assignment must remain unchanged within each pair |
 
 The default asset-free runner requires the Auto long-frame and all three
 Musicu checks to pass, and verifies the final Musicu completion marker.
@@ -40,8 +41,12 @@ godot --headless --audio-driver Dummy --path . \
   gates are `--require-story-bg`, `--require-note-bounce`, and
   `--require-clef-motion`. Timing is the port's configured logical timer.
   Motion does not stand in for native chart timing, a sound clock or audible
-  output. `MusicAnime` has no runtime reader on the tested baseline; do not
-  invent which visual layers it should gate without native evidence.
+  output. `MusicAnime` has no runtime reader on the tested baseline.
+  The paired check detects miswiring that suppresses staff effects or sound;
+  it cannot provide positive wiring coverage for the missing timed CHAR/BG
+  consumer. The native phase, tick, and CERR gates are documented in
+  [Musicu top-plane choreography](HY_MUSICU_BACKDROP_EVIDENCE.md).
+  The pinned stock corpus does not exercise those dynamic layers.
 
 Use the normal clean asset-free runner to create the pinned native codec.
 Both fixture directories are generated in temporary storage; there are no
