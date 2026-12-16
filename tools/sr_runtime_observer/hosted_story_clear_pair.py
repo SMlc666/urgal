@@ -36,7 +36,12 @@ class Projection:
         self.strict_file = False
         self.previous_mtime = None
 
-    def _payload(self):
+    def _payload(self, *, audit=None):
+        def refuse(kind):
+            if audit is not None:
+                audit(kind)
+            return None
+
         try:
             fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as stream:
@@ -44,20 +49,25 @@ class Projection:
                 if (not stat.S_ISREG(node.st_mode) or node.st_uid != os.getuid()
                         or not 1 <= node.st_size <= 80
                         or (self.strict_file and (node.st_nlink != 1 or node.st_mode & 0o077))):
-                    return None
+                    return refuse("file_rejected")
                 raw = stream.read(81)
-            if len(raw) != node.st_size or not 0 <= self.wall()-node.st_mtime_ns <= self.max_age_ns:
-                return None
+            if len(raw) != node.st_size:
+                return refuse("file_rejected")
+            age = self.wall()-node.st_mtime_ns
+            if not 0 <= age <= self.max_age_ns:
+                return refuse("future" if age < 0 else "stale")
+        except FileNotFoundError:
+            return refuse("missing")
         except OSError:
-            return None
+            return refuse("read_error")
         parts = raw.split(b" ", 2)
         if (len(parts) != 3 or parts[0] != self.nonce
                 or not re.fullmatch(rb"[1-9][0-9]{0,9}", parts[1])):
-            return None
+            return refuse("protocol")
         seq = int(parts[1])
         if seq < self.previous or (seq == self.previous and (
                 self.previous_raw != raw or (self.strict_file and self.previous_mtime != node.st_mtime_ns))):
-            return None
+            return refuse("sequence")
         self.previous = seq
         self.previous_raw = raw
         self.previous_mtime = node.st_mtime_ns
