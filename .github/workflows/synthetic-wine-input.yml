@@ -89,7 +89,7 @@ jobs:
           PYTHONPATH=tools/sr_runtime_observer /usr/bin/python3 -B -m unittest test_opening_letter_route
           timeout --foreground --kill-after=30s 100s /usr/bin/python3 -B tools/hosted_synthetic/check_escape_x11.py "$work/letter" mouse
           PYTHONPATH=tools/sr_runtime_observer /usr/bin/python3 -B -m unittest test_opening_album_exit
-          for arm in album-entry album-exit; do
+          for arm in album-entry album-exit album-exit-focus-loss; do
             mkdir -m 700 -- "$work/$arm"
             timeout --foreground --kill-after=30s 100s /usr/bin/python3 -B tools/hosted_synthetic/check_escape_x11.py "$work/$arm" "$arm"
           done

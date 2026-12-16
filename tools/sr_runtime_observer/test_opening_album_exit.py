@@ -32,13 +32,15 @@ class Album(unittest.TestCase):
         cls.title = image((30,145,210))
         cls.album = image((216,200,147))
         cls.held = painted(cls.album,(485,434,511,449),(120,64,70))
+        cls.hover = painted(cls.album,(485,434,511,449),(196,96,179))
         hover = painted(cls.title,(60,116,94,130),(230,210,210))
         wait = Image.new("RGB",(240,352))
         draw=ImageDraw.Draw(wait)
         for x in range(1,202,8):
             draw.rectangle((x,4,x+2,40),fill=(226,223,181))
         noise=Image.frombytes("L",(640,480),bytes((x*17+y*33)%256 for y in range(480) for x in range(640)))
-        cls.ref=Anchors(cls.title,hover,cls.album,cls.held,wait,noise.convert("RGB"))
+        cls.anchor_inputs = (cls.title,hover,cls.album,cls.held,wait,noise.convert("RGB"))
+        cls.ref=Anchors(*cls.anchor_inputs,album_hover=cls.hover)
         cls.held_shot=Shot(interval(35,43),cls.held)
         cls.wait0=cls.ref.wait0
         cls.noise=Image.composite(cls.title,cls.wait0,noise.point([
@@ -96,6 +98,92 @@ class Album(unittest.TestCase):
         ):
             with self.subTest(reason=reason), self.assertRaisesRegex(Unobserved, reason):
                 self.ref.check_held(Shot(span,im))
+
+    def test_hover_remains_refusal_even_if_entire_release_route_would_pass(self):
+        held=Shot(interval(35,43),self.hover)
+        before=Shot(interval(14,19),self.hover)
+        with self.assertRaisesRegex(Unobserved,"^held_button_remains_hover$"):
+            self.ref.check_held(held,before,interval(22,27))
+        for stale in (None, Shot(interval(64,69),self.album), Shot(interval(70,74),self.hover),
+                      Shot(interval(0,1),self.hover)):
+            held_later=Shot(interval(77,85),self.hover)
+            with self.subTest(before=stale), self.assertRaisesRegex(
+                    Unobserved,"^held_button_matches_hover$"):
+                self.ref.check_held(held_later,stale,interval(70,72))
+        with self.assertRaisesRegex(Unobserved,"^held_button_matches_hover$"):
+            self.score(self.frames(), held=held)
+        for code in ("held_button_matches_hover","held_button_remains_hover"):
+            side={"status":"NOT_RUN","stage":code}
+            self.assertEqual(safe_receipt({"original":side,"port":side})["original"],side)
+
+    def test_hover_cannot_be_learned_from_live_frame_or_an_ambiguous_anchor(self):
+        for hover in (None,self.album,self.held):
+            ref=Anchors(*self.anchor_inputs,album_hover=hover)
+            with self.assertRaisesRegex(Unobserved,"^held_button_unclassified$"):
+                ref.check_held(Shot(interval(35,43),self.hover))
+            ref.check_held(self.held_shot)
+        cursor_only=painted(self.album,(501,445,511,449),(196,96,179))
+        self.assertFalse(self.ref.exit_hover_is(cursor_only))
+
+    def test_route_does_not_classify_held_image_before_owned_edge_receipts(self):
+        from unittest.mock import Mock
+        import hosted_album_exit as album
+
+        window=Mock(grab=Mock(return_value=self.hover))
+        self.enterContext(patch.object(album,"record_scope"))
+        self.enterContext(patch.object(album.Window,"command"))
+        self.enterContext(patch.object(album,"_page_ready"))
+        ref=Mock(wraps=self.ref)
+        def unverified(_window,_approve,_checkpoint,*,target, sample=None,verify_held=None):
+            if target==ALBUM_EXIT:
+                verify_held()
+                ref.check_held.assert_not_called()
+                raise Unobserved("record_unverified")
+        with patch.object(album,"actuate",side_effect=unverified):
+            with self.assertRaisesRegex(Unobserved,"^record_unverified$"):
+                album.route(window,ref,"port",Mock())
+        ref.check_held.assert_not_called()
+
+        # A correctly ordered but *unbracketed* sample similarly cannot
+        # be reported as a visual hold observation.
+        def unbracketed(_window,_approve,_checkpoint,*,target,sample=None,verify_held=None):
+            if target==ALBUM_EXIT:
+                verify_held()
+                return None,(interval(4,5),interval(6,7)),[self.held_shot]
+        with patch.object(album,"actuate",side_effect=unbracketed):
+            with self.assertRaisesRegex(Unobserved,"^invalid_release_bracket$"):
+                album.route(window,ref,"port",Mock())
+        ref.check_held.assert_not_called()
+
+    def test_lost_held_scope_only_sends_cleanup_up_without_receipt_or_retry(self):
+        from contextlib import contextmanager
+        from unittest.mock import Mock
+        import opening_letter_x11 as wire
+        from xrecord_escape import KEY_PRESS, KEY_RELEASE
+
+        for cause in ("window_owner", "focus"):
+            with self.subTest(cause=cause):
+                actions=[]
+                mouse=Mock(error=False)
+                mouse.send.side_effect=lambda kind: actions.append(("verified",kind)) or 0
+                mouse._send_unchecked.side_effect=lambda kind: actions.append(("cleanup",kind))
+                mouse.check_held_focus.side_effect=(Unobserved("input_scope") if cause=="focus" else None)
+                held=Mock(side_effect=lambda: actions.append(("held",None)))
+                scope=Mock(side_effect=(None,ValueError("wrong_window_owner"))
+                           if cause=="window_owner" else None)
+
+                @contextmanager
+                def owned_recorder(*_args,**_kwargs):
+                    yield mouse
+
+                with (patch.object(wire,"recorder",owned_recorder),
+                      patch.object(wire,"record_scope",scope),
+                      patch.object(wire.time,"monotonic_ns",return_value=80*NS_MS)):
+                    with self.assertRaisesRegex(Unobserved,"^input_scope$"):
+                        wire.actuate(Mock(),Mock(),Mock(),target=ALBUM_EXIT,verify_held=held)
+                self.assertEqual(actions,[("verified",KEY_PRESS),("held",None),("cleanup",KEY_RELEASE)])
+                mouse.pair.result.assert_not_called()
+                self.assertEqual(scope.call_count,2)
 
     def test_late_refusal_names_only_the_last_proved_landmark(self):
         base=self.frames()

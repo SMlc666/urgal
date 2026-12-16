@@ -49,6 +49,8 @@ TITLE_MIX_MODE = "title-mix-virtual"
 TITLE_MIX_WORKER = "SR_OPENING_TITLE_MIX_MONITOR"
 TITLE_HOVER_MODE = "title-hover-sfx-virtual"
 TITLE_HOVER_WORKER = "SR_OPENING_TITLE_HOVER"
+TITLE_CLICK_MODE = "title-click-sfx-virtual"
+TITLE_CLICK_WORKER = "SR_OPENING_TITLE_CLICK"
 ESCAPE_PAIR_MODE = "escape-panel-virtual"
 ESCAPE_PAIR_WORKER = "SR_OPENING_WORKER_ESCAPE_PANEL"
 ALBUM_EXIT_MODE = "album-exit-virtual"
@@ -742,6 +744,10 @@ def inner(run, godot):
     title_hover = hover_choice == "1"
     if hover_choice not in ("0", "1") or (title_hover and not title_monitor):
         raise ValueError("invalid title hover worker")
+    click_choice = os.environ.pop(TITLE_CLICK_WORKER, "0")
+    title_click = click_choice == "1"
+    if click_choice not in ("0", "1") or (title_click and (not title_monitor or title_hover)):
+        raise ValueError("invalid title click worker")
     matched_choice = os.environ.pop(MATCHED_NOSYNC_WORKER, "0")
     matched_nosync = matched_choice == "1"
     escape_choice = os.environ.pop(ESCAPE_PAIR_WORKER, "0")
@@ -820,6 +826,8 @@ def inner(run, godot):
             if album_exit:
                 from hosted_album_exit import editor_failed
                 editor_failed(report)
+            elif title_click:
+                report.write(b'{"status":"NOT_RUN","stage":"click_anchor_editor_import"}')
             else:
                 startup_report(report)
         return 2
@@ -840,6 +848,10 @@ def inner(run, godot):
         if title_monitor:
             sys.path.insert(0, str(ROOT/"tools/hosted_audio_fixture"))
             import check as fixture
+            if title_click:
+                from hosted_title_click import diagnose
+                return diagnose(owned_role,restore_game,private_child,obs,fixture,run,godot,game,
+                                common,report,Path(title_monitor),expected["original_zip_sha256"])
             if title_hover:
                 from hosted_title_hover import diagnose
                 return diagnose(owned_role,restore_game,private_child,obs,fixture,run,godot,game,
@@ -1479,7 +1491,7 @@ def main():
     cursor = "preflight"
     status, stage = "NOT_RUN", "unverified"
     input_details, opening_details = {}, {}
-    surface_details = present_details = large_details = title_mix_details = title_hover_details = album_exit_details = None
+    surface_details = present_details = large_details = title_mix_details = title_hover_details = title_click_details = album_exit_details = None
     try:
         mode = sys.argv[1]
         cache_choice = os.environ.pop(CACHE_ONLY_NAME, "0")
@@ -1496,8 +1508,9 @@ def main():
         title_mix = mode == TITLE_MIX_MODE
         title_hover = mode == TITLE_HOVER_MODE
         album_exit = mode == ALBUM_EXIT_MODE
-        audio_scope = title_mix or title_hover
-        if (nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE)
+        title_click = mode == TITLE_CLICK_MODE
+        audio_scope = title_mix or title_hover or title_click
+        if (nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE)
                         or not cache_only)
                 or ((audio_scope or escape_probe or letter_probe or album_exit) and (not nosync or not cache_only))):
             raise SourceFailure(SourceStage.NOSYNC_INVALID)
@@ -1508,7 +1521,7 @@ def main():
             import sr_accept
             print("PREFLIGHT=PASS ORIGINAL_PAIR=NOT_RUN")
             return 0
-        if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, "input-diagnostic",
+        if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, "input-diagnostic",
                          "input-virtual-desktop", "surface-virtual-desktop",
                          "surface-virtual-gdi", "surface-virtual-windowed", "present-trace-virtual",
                          CORE_TRACE_MODE, WARNING_TRACE_MODE, "surface-virtual-windowed-large", MATRIX_MODE, FPS_MATRIX_MODE, "check-source")
@@ -1581,6 +1594,8 @@ def main():
                 env[TITLE_MIX_WORKER] = str(monitor)
                 if title_hover:
                     env[TITLE_HOVER_WORKER] = "1"
+                if title_click:
+                    env[TITLE_CLICK_WORKER] = "1"
 
             def original_bundle(bundle):
                 if archive_cache.restore(bundle):
@@ -1673,6 +1688,11 @@ def main():
                 album_exit_details = published(child.returncode, run/"report.json", read_report)
                 if album_exit_details is not None:
                     stage = "album_exit"
+            elif title_click:
+                from hosted_title_click import published
+                title_click_details = published(child.returncode, run/"report.json", read_report)
+                if title_click_details is not None:
+                    stage = "title_click"
             elif title_hover:
                 from hosted_title_hover import published
                 title_hover_details = published(child.returncode, run/"report.json", read_report)
@@ -1737,6 +1757,8 @@ def main():
         print("OPENING_TITLE_MIX=" + json.dumps(title_mix_details, separators=(",", ":")))
     if album_exit_details is not None:
         print("OPENING_ALBUM_EXIT=" + json.dumps(album_exit_details, separators=(",", ":")))
+    if title_click_details is not None:
+        print("OPENING_TITLE_CLICK=" + json.dumps(title_click_details, separators=(",", ":")))
     if title_hover_details is not None:
         print("OPENING_TITLE_HOVER=" + json.dumps(title_hover_details, separators=(",", ":")))
     if "escape_panel" in opening_details:

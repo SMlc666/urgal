@@ -1,6 +1,7 @@
 """One contained Button1 delivery pair on an already authenticated display."""
 
 import ctypes as c
+import subprocess
 import sys
 import time
 
@@ -13,7 +14,8 @@ from xrecord_escape import FROM_SERVER, KEY_PRESS, KEY_RELEASE, PACKET, KeyRecei
 BUTTON_PRESS, BUTTON_RELEASE = 4, 5
 BUTTON1_MASK = 1 << 8
 ALBUM_ENTRY, ALBUM_EXIT = (80, 122), (499, 441)
-ACTUATION_TARGETS = frozenset((TARGET, ALBUM_ENTRY, ALBUM_EXIT))
+DATA_LOAD = (80, 72)
+ACTUATION_TARGETS = frozenset((TARGET, ALBUM_ENTRY, ALBUM_EXIT, DATA_LOAD))
 
 
 def decode_button(*, category, client_base, swapped, words, raw, owner, window, root, target=TARGET):
@@ -75,6 +77,13 @@ class Mouse(Recorder):
         if self.error or not self._pointer(self.window.xid, 0, mask):
             raise Unobserved("button_state_unverified")
 
+    def check_held_focus(self):
+        actual, revert = XL(), I()
+        if (not self.x11.XGetInputFocus(self.ctrl, c.byref(actual), c.byref(revert))
+                or actual.value != self.window.xid or self.error):
+            raise Unobserved("input_scope")
+        self.check_button(True)
+
     def _send_unchecked(self, kind):
         if not self.xtst.XTestFakeButtonEvent(self.ctrl, 1, kind == KEY_PRESS, 0):
             raise Unobserved("input_send")
@@ -116,6 +125,15 @@ def actuate(window, approve, checkpoint, sample=None, *, target=TARGET, verify_h
             checkpoint()
             while time.monotonic_ns() < deadline:
                 mouse.pump(deadline)
+            if verify_held is not None:
+                # Re-authenticate the Album hold just before the *eligible*
+                # release. A lost owner/focus still needs cleanup on this
+                # private server, but that cleanup must not arm an X receipt.
+                try:
+                    record_scope(window)
+                except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                    raise Unobserved("input_scope") from exc
+                mouse.check_held_focus()
             mouse.send(KEY_RELEASE)
             cleanup = False
             mouse.check_button(False)
