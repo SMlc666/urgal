@@ -1,13 +1,13 @@
 """Safe fixed status-only receipt for the explicit owned colon worker."""
 import hosted_story_actor_pair as prior
 from opening_a01_first_actor import SUCCESS
-from opening_actor_cadence import DIRECTIONS
+from opening_actor_cadence import DIRECTIONS, PERIOD_DETAILS, PERIOD_REFUSAL
 from opening_a01_actor_tail_diagnostic import COLON_PORT_FAILURES
 from opening_live_actor_cadence import ColonSession, MISSING, PROFILE
 
 VERDICTS=frozenset(("UNKNOWN","COMPATIBLE_IN_APERTURE","DIFFERENT_IN_APERTURE"))
 QUALITIES=frozenset(("QUALIFIED",MISSING,"CONTROL_CHANGED","CAPTURE_DENSITY",
-                     "PHASE_ORDER_OR_MORPHOLOGY","TOO_FEW_CYCLES","NON_PERIODIC_OR_OUT_OF_RANGE"))
+                     "PHASE_ORDER_OR_MORPHOLOGY","TOO_FEW_CYCLES",PERIOD_REFUSAL))
 ROLES=prior.ROLES
 
 
@@ -30,7 +30,7 @@ def fixed(row):
     q=row["colon"]
     qkeys={"comparison",*ROLES}
     if (any(x is None for x in sides.values()) or type(q) is not dict
-            or (set(q)!=qkeys and set(q)!=qkeys|{"direction"})
+            or not qkeys<=set(q)<=qkeys|{"direction","period_refusals"}
             or type(q["comparison"]) is not str or q["comparison"] not in VERDICTS
             or any(type(q[r]) is not str or q[r] not in QUALITIES for r in ROLES)):
         return None
@@ -43,6 +43,13 @@ def fixed(row):
     if "direction" in q and (q["comparison"]!="DIFFERENT_IN_APERTURE"
                              or type(q["direction"]) is not str or q["direction"] not in DIRECTIONS):
         return None
+    if "period_refusals" in q:
+        refusals=q["period_refusals"]
+        if (q["comparison"]!="UNKNOWN" or type(refusals) is not dict
+                or not refusals or not set(refusals)<=set(ROLES)
+                or any(q[r]!=PERIOD_REFUSAL or type(d) is not str or d not in PERIOD_DETAILS
+                       for r,d in refusals.items())):
+            return None
     detail=row.get("port_diagnostic")
     if "port_diagnostic" in row and (type(detail) is not str or detail not in COLON_PORT_FAILURES
             or q["comparison"]!="UNKNOWN" or q["port"]!=MISSING

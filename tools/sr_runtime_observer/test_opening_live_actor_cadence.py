@@ -39,7 +39,8 @@ def capture(clock,role,slot,*,scope=None,dwell=500*MS,ready=True,post=True,sourc
         lo=clock()
         n=index
         index+=1
-        i=(lo-start+phase)//dwell%2
+        t=lo-start+phase
+        i=int(t%(2*dwell)>=dwell//2) if source=="uneven" else t//dwell%2
         frame=Image.new("RGB",(640,480))
         for j,box in enumerate(passive.REGIONS):
             x,y,r,b=box
@@ -98,6 +99,26 @@ class LiveCadence(unittest.TestCase):
                                   **({"direction":direction} if direction is not None else {})}})
                 self.assertEqual(orig["effects"]["effects"]["colon"],"OBSERVED")
                 self.assertFalse(any(isinstance(v,(env.Sample,passive.Take)) for v in pair.__dict__.values()))
+
+    def test_equal_mean_uneven_pixels_diagnosed_only_after_owned_teardown(self):
+        from hosted_story_actor_colon import fixed, fallback
+        from opening_actor_cadence import PERIOD_REFUSAL
+
+        for exited in (True,False):
+            with self.subTest(exited=exited):
+                clock,pair=self.make_pair()
+                a=self.side(clock,pair,"original",source="uneven",exited=exited)
+                b=self.side(clock,pair,"port")
+                q=pair.summary()["colon"]
+                self.assertEqual(q["comparison"],"UNKNOWN")
+                self.assertEqual(q["port"],"QUALIFIED")
+                self.assertEqual(q["original"],PERIOD_REFUSAL if exited else live.MISSING)
+                if exited:
+                    self.assertEqual(q["period_refusals"],{"original":"NO_FEASIBLE_EQUAL_DWELL"})
+                else:
+                    self.assertNotIn("period_refusals",q)
+                report=dict(fallback(),original=a,port=b,colon=q)
+                self.assertEqual(fixed(report),report)
 
     def test_missing_liveness_or_failed_postcheck_does_not_export_take(self):
         for opts in ({"ready":False},{"post":False},{"source":"wrong_scope"},{"source":"wrong_stamp"},
@@ -174,7 +195,7 @@ class LiveCadence(unittest.TestCase):
                 raise RuntimeError("fixture cleanup failure")
         self.assertFalse(pair.complete(slot,row,exited=True))
         self.assertIsNone(slot.route)
-        self.assertEqual(slot.result,(live.MISSING,None))
+        self.assertEqual(slot.result,(live.MISSING,None,None))
         self.side(clock,pair,"port")
         self.assertEqual(pair.summary()["colon"]["comparison"],"UNKNOWN")
 
