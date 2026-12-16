@@ -1,4 +1,5 @@
 """Cache-only Album Exit sidecar: never serialize frames, hashes or raw errors."""
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -7,11 +8,13 @@ import time
 
 from PIL import Image
 
-from native_opening_calibration import observe_title
+from native_album_held import classify
+from native_opening_calibration import CalibrationError, observe_title, owned_wait
 from opening_album_exit import (
-    Anchors, LIMIT_MS, RESULT_STAGES, Shot, check_release_bracket, measure, safe_receipt,
+    Anchors, FRAME_MS, LIMIT_MS, NATIVE_HELD_STAGES, RESULT_STAGES, Shot,
+    check_release_bracket, measure, safe_receipt,
 )
-from opening_escape_stable import Interval, NS_MS, Unobserved
+from opening_escape_stable import Interval, NS_MS, Unobserved, valid
 from opening_escape_x11 import record_scope
 from opening_first_route import OwnedOpeningWindow, VirtualOpeningWindow
 from opening_letter_x11 import ALBUM_ENTRY, ALBUM_EXIT, actuate
@@ -58,7 +61,7 @@ def _click_approval(win,ref,state,button=None):
     return shot
 
 
-def route(win,ref,role,checkpoint):
+def route(win,ref,role,checkpoint,native_button=None):
     record_scope(win)
     Window.command(win,"mousemove","639","479")
     if role=="original":
@@ -78,36 +81,73 @@ def route(win,ref,role,checkpoint):
         win.check()
         return Shot(Interval(start,time.monotonic_ns()),im)
 
+    before_state = None
     held=[]
-    def verify_held():
-        held.append(shot())
+    def approve_exit():
+        nonlocal before_state
+        present = _click_approval(win,ref,"album")
+        if native_button is not None:
+            before_state = (native_button(), time.monotonic_ns())
+        return present
 
-    # Capture the post-up sample in the input owner's verified scope.
-    # The additional early sample while held is never credited as transition.
-    before,(down,up),raw=actuate(win,lambda:_click_approval(win,ref,"album"),checkpoint,
+    def verify_held():
+        if native_button is None:
+            held.append((shot(), None))
+        else:
+            start = time.monotonic_ns()
+            pre = native_button()
+            present = shot()
+            post = native_button()
+            held.append((present, (pre, post, Interval(start, time.monotonic_ns()))))
+
+    # Only an eligible pair can give meaning to a held diagnostic.
+    before,(down,up),raw=actuate(win,approve_exit,checkpoint,
                             sample=shot,target=ALBUM_EXIT,verify_held=verify_held)
     if len(held)!=1 or not raw:
         raise Unobserved("invalid_release_bracket")
-    # Interpret the pictures only after both owned X11 receipts survived.
-    # An unrecorded press or cleanup release must not make a hover diagnosis.
-    check_release_bracket(held[0],down,up)
-    ref.check_held(held[0],before,down)
-    samples=[raw[-1]]
+    present, held_state = held[0]
+    check_release_bracket(present,down,up)
+    try:
+        ref.check_held(present,before,down)
+    except Unobserved as exc:
+        if role != "original" or str(exc) not in NATIVE_HELD_STAGES:
+            raise
+        # Even exact native memory state cannot grant optical parity.
+        detail = "unverified"
+        if before_state is not None and held_state is not None:
+            state, end = before_state
+            pre, post, span = held_state
+            if (valid(before.interval, FRAME_MS) and before.interval.end <= end <= down.begin
+                    and down.begin - before.interval.end <= FRAME_MS * NS_MS
+                    and valid(span, FRAME_MS) and down.end <= span.begin and span.end <= up.begin):
+                detail = classify(state, pre, post)
+        return dict(_failure(str(exc)), native_button=detail)
+    samples = _after_release(ref,raw[-1],up,shot,checkpoint)
+    # Focus, hierarchy and receiver lifetime are required, not mere image shape.
+    record_scope(win)
+    return measure(ref,present,down,up,samples)
+
+
+def _after_release(ref, first, up, shot, checkpoint):
+    samples=[first]
     start_title=None
+    title_count=0
     while len(samples)<192 and time.monotonic_ns()<up.begin+(LIMIT_MS-50)*NS_MS:
         checkpoint()
         current=samples[-1]
         if ref.page_is(current.image,"title"):
-            start_title=start_title or current.interval.begin
-            if current.interval.end-start_title>180*NS_MS:
+            start_title = current.interval.begin if start_title is None else start_title
+            title_count += 1
+            # A long span alone is not a cohort. Slow but temporally valid
+            # captures may span 180ms after only two or three Title samples.
+            if title_count >= 4 and current.interval.end-start_title>180*NS_MS:
                 break
         else:
             start_title=None
+            title_count=0
         time.sleep(.018)
         samples.append(shot())
-    # Focus, hierarchy and receiver lifetime are required, not mere image shape.
-    record_scope(win)
-    return measure(ref,held[0],down,up,samples)
+    return samples
 
 
 def diagnose(owned_role, restore_game, private_child, obs, run, godot, game, common, report, digest):
@@ -152,7 +192,18 @@ def diagnose(owned_role, restore_game, private_child, obs, run, godot, game, com
                 # Capture refusal doesn't contaminate the other independently
                 # restored role, but a teardown refusal does.
                 try:
-                    rows[role]=route(window,ref,role,obs.STOP.checkpoint)
+                    with ExitStack() as readers:
+                        native = None
+                        if original:
+                            try:
+                                record_scope(window)
+                                native = readers.enter_context(owned_wait(proc.pid, game/"SR.exe"))
+                            except (CalibrationError, OSError):
+                                # Native diagnostic is optional, optical
+                                # acceptance criteria are unchanged.
+                                pass
+                        rows[role]=route(window,ref,role,obs.STOP.checkpoint,
+                                         native.album_exit if native is not None else None)
                 except Unobserved as exc:
                     rows[role]=_failure(str(exc))
                 stage="role_cleanup"
