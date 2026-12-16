@@ -108,6 +108,8 @@ class FakeServer:
             self.queue.append(lambda:self.event(m.FROM_CLIENT,client=0x700000,words=2))
         elif self.fault=="wrong_seq":
             self.queue.append(lambda:self.marker(seq-1,tick))
+        elif self.fault=="this_seq":
+            self.queue.append(lambda:self.marker(seq+1,tick))
         elif self.fault=="wrong_drawable":
             self.queue.append(lambda:self.marker(seq,tick,xid=app+1))
         elif self.fault=="pre_marker":
@@ -203,8 +205,10 @@ class ContinuousTraceTests(unittest.TestCase):
         h.xt.XTestFakeKeyEvent.assert_not_called()
 
     def test_only_independent_same_stream_marker_allows_prefix(self):
-        for fault,want in (("no_marker","batch_trace_marker"),("wrong_seq","batch_trace_marker"),
-                           ("wrong_drawable","batch_trace_marker"),("foreign_marker","batch_trace_marker"),
+        for fault,want in (("no_marker","batch_trace_marker_missing"),("wrong_seq","batch_trace_marker_sequence"),
+                           ("this_seq","batch_trace_marker_this_sequence"),
+                           ("wrong_drawable","batch_trace_marker_target"),
+                           ("foreign_marker","batch_trace_marker_missing"),
                            ("pre_marker","batch_trace_unexpected")):
             with self.subTest(fault=fault):
                 h=FakeServer(fault)

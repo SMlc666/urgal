@@ -114,16 +114,22 @@ class PointerTrace(Recorder):
             return
         if (self.state != "ready" or self._marker is None or item.client_swapped != 0
                 or item.data_len != 2 or not item.data):
-            self._reject("batch_trace_marker")
+            self._reject("batch_trace_marker_packet")
             return
         kind,_pad,length,drawable=struct.unpack("=BBHI",c.string_at(item.data,8))
         seq,began=self._marker
-        if (kind != GET_GEOMETRY or length != 2 or drawable != self.window.xid
-                or item.client_seq != seq or not 0 < now-began <= MAX_ACK_MS*NS_MS
-                or not 0 <= item.server_time <= MASK32
+        if kind != GET_GEOMETRY or length != 2 or drawable != self.window.xid:
+            self._reject("batch_trace_marker_target")
+            return
+        if item.client_seq != seq:
+            self._reject("batch_trace_marker_this_sequence"
+                         if item.client_seq == ((seq+1)&MASK32)
+                         else "batch_trace_marker_sequence")
+            return
+        if (not 0 < now-began <= MAX_ACK_MS*NS_MS or not 0 <= item.server_time <= MASK32
                 or any(old is not None and ((item.server_time-old)&MASK32) >= (1<<31)
                        for old in (self._last_marker_tick,self._last_server_tick))):
-            self._reject("batch_trace_marker")
+            self._reject("batch_trace_marker_clock")
             return
         self._last_marker_tick=item.server_time
         self._watermark=(began,item.server_time)
@@ -198,18 +204,20 @@ class PointerTrace(Recorder):
         self._watermark=None
         root,x,y=XL(),I(),I()
         w,h,b,d=(c.c_uint() for _ in range(4))
-        if (not self.x11.XGetGeometry(self.ctrl,self.window.xid,c.byref(root),c.byref(x),c.byref(y),
-                                     c.byref(w),c.byref(h),c.byref(b),c.byref(d))
-                or (root.value,x.value,y.value,w.value,h.value,b.value,d.value)
-                   != (self.root,0,0,640,480,0,self.window.depth)
-                or self.x11.XNextRequest(self.ctrl) != seq+1):
-            self._stop("batch_trace_marker")
+        if not self.x11.XGetGeometry(self.ctrl,self.window.xid,c.byref(root),c.byref(x),c.byref(y),
+                                     c.byref(w),c.byref(h),c.byref(b),c.byref(d)):
+            self._stop("batch_trace_marker_geometry")
+        if ((root.value,x.value,y.value,w.value,h.value,b.value,d.value)
+                != (self.root,0,0,640,480,0,self.window.depth)):
+            self._stop("batch_trace_marker_shape")
+        if self.x11.XNextRequest(self.ctrl) != seq+1:
+            self._stop("batch_trace_marker_request_count")
         stop=began+MAX_ACK_MS*NS_MS
         while self._marker is not None and self._clock() < stop:
             self.pump(stop)
         self.pump(self._clock())
         if self._marker is not None or self._watermark is None or self._clock() > stop:
-            self._stop("batch_trace_marker")
+            self._stop("batch_trace_marker_missing")
         return self._watermark
 
     def _button_ready(self,held):
