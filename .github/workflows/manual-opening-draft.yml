@@ -18,6 +18,11 @@ on:
         type: boolean
         required: false
         default: false
+      actor_effects:
+        description: Sample four passive native effects after the first actor endpoint
+        type: boolean
+        required: false
+        default: false
       env12_arm:
         description: Original Story ENV12 monitor only (independent run)
         type: choice
@@ -37,7 +42,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   rehearse:
-    if: github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.mode == 'rehearse' && (inputs.env12_arm == '' || inputs.env12_arm == 'enabled')
+    if: github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.mode == 'rehearse' && !inputs.actor_effects && (inputs.env12_arm == '' || inputs.env12_arm == 'enabled')
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -60,7 +65,7 @@ jobs:
           PYTHONPATH=tools/sr_runtime_observer /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p 'test_*.py'
           SR_OPENING_CACHE_ONLY="$OPENING_CACHE_ONLY" SR_OPENING_DIAGNOSTIC_NOSYNC="$OPENING_DIAGNOSTIC_NOSYNC" /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening.py rehearse
   real:
-    if: github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (inputs.mode == 'real' || inputs.mode == 'real-virtual-desktop' || ((inputs.mode == 'title-mix-virtual' || inputs.mode == 'title-hover-sfx-virtual' || inputs.mode == 'title-click-sfx-virtual' || inputs.mode == 'escape-panel-virtual' || inputs.mode == 'letter-continuation-virtual' || inputs.mode == 'story-prefix-virtual' || inputs.mode == 'story-prefix-next-virtual' || inputs.mode == 'story-prefix-clear-virtual' || inputs.mode == 'story-clear-pair-virtual' || inputs.mode == 'story-clear-pair-hold-virtual' || inputs.mode == 'story-last-letter-virtual' || inputs.mode == 'story-room-handoff-virtual' || inputs.mode == 'story-ordinary-room-virtual' || inputs.mode == 'story-env12-selection-virtual' || inputs.mode == 'story-env12-monitor-virtual' || inputs.mode == 'story-first-actor-virtual' || inputs.mode == 'story-room-pair-virtual' || inputs.mode == 'album-exit-virtual') && inputs.cache_only && inputs.diagnostic_nosync) || ((inputs.mode == 'free-play-selector-virtual') && inputs.cache_only && inputs.diagnostic_nosync) || inputs.mode == 'input-diagnostic' || inputs.mode == 'input-virtual-desktop' || inputs.mode == 'surface-virtual-desktop' || inputs.mode == 'surface-virtual-gdi' || inputs.mode == 'surface-virtual-windowed' || inputs.mode == 'present-trace-virtual' || inputs.mode == 'present-trace-core-virtual' || ((inputs.mode == 'present-trace-warnings-virtual' || inputs.mode == 'present-trace-warnings-no-shm-virtual') && inputs.cache_only && !inputs.diagnostic_nosync) || inputs.mode == 'surface-virtual-windowed-large' || inputs.mode == 'original-diagnostic-matrix' || inputs.mode == 'original-fps-matrix') && ((inputs.mode == 'story-env12-monitor-virtual' && (inputs.env12_arm == 'no-click' || inputs.env12_arm == 'game-muted')) || inputs.env12_arm == '' || inputs.env12_arm == 'enabled')
+    if: github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (inputs.mode == 'real' || inputs.mode == 'real-virtual-desktop' || ((inputs.mode == 'title-mix-virtual' || inputs.mode == 'title-hover-sfx-virtual' || inputs.mode == 'title-click-sfx-virtual' || inputs.mode == 'escape-panel-virtual' || inputs.mode == 'letter-continuation-virtual' || inputs.mode == 'story-prefix-virtual' || inputs.mode == 'story-prefix-next-virtual' || inputs.mode == 'story-prefix-clear-virtual' || inputs.mode == 'story-clear-pair-virtual' || inputs.mode == 'story-clear-pair-hold-virtual' || inputs.mode == 'story-last-letter-virtual' || inputs.mode == 'story-room-handoff-virtual' || inputs.mode == 'story-ordinary-room-virtual' || inputs.mode == 'story-env12-selection-virtual' || inputs.mode == 'story-env12-monitor-virtual' || inputs.mode == 'story-first-actor-virtual' || inputs.mode == 'story-room-pair-virtual' || inputs.mode == 'album-exit-virtual') && inputs.cache_only && inputs.diagnostic_nosync) || ((inputs.mode == 'free-play-selector-virtual') && inputs.cache_only && inputs.diagnostic_nosync) || inputs.mode == 'input-diagnostic' || inputs.mode == 'input-virtual-desktop' || inputs.mode == 'surface-virtual-desktop' || inputs.mode == 'surface-virtual-gdi' || inputs.mode == 'surface-virtual-windowed' || inputs.mode == 'present-trace-virtual' || inputs.mode == 'present-trace-core-virtual' || ((inputs.mode == 'present-trace-warnings-virtual' || inputs.mode == 'present-trace-warnings-no-shm-virtual') && inputs.cache_only && !inputs.diagnostic_nosync) || inputs.mode == 'surface-virtual-windowed-large' || inputs.mode == 'original-diagnostic-matrix' || inputs.mode == 'original-fps-matrix') && (!inputs.actor_effects || inputs.mode == 'story-first-actor-virtual') && ((inputs.mode == 'story-env12-monitor-virtual' && (inputs.env12_arm == 'no-click' || inputs.env12_arm == 'game-muted')) || inputs.env12_arm == '' || inputs.env12_arm == 'enabled')
     environment: first-opening-approved
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -142,6 +147,7 @@ jobs:
         env:
           SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
           OPENING_MODE: ${{ inputs.mode }}
+          SR_OPENING_ACTOR_EFFECTS: ${{ inputs.actor_effects && '1' || '0' }}
           SR_OPENING_ENV12_ARM: ${{ inputs.mode == 'story-env12-monitor-virtual' && inputs.env12_arm || '' }}
           SR_OPENING_CACHE_ONLY: ${{ inputs.cache_only && '1' || '0' }}
           SR_OPENING_DIAGNOSTIC_NOSYNC: ${{ inputs.diagnostic_nosync && '1' || '0' }}

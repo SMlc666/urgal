@@ -87,7 +87,7 @@ def actor_insert(before, after):
             and all(18*total <= hot for hot,total in map(changed,CORE)))
 
 
-def observe(proof, scope, sample, click, checkpoint, *, clock, sleep):
+def observe(proof, scope, sample, click, checkpoint, *, clock, sleep, passive_effects=None):
     """Seven fixed eligible pairs; no pair at the timer or target."""
     from native_story_trigger import ActorTimer
     from opening_a01_env12 import ActionProof, Sample
@@ -175,7 +175,7 @@ def observe(proof, scope, sample, click, checkpoint, *, clock, sleep):
             elif first is None or gap > GAP_MS*NS_MS:
                 first = f.interval.end
             elif f.interval.begin-first >= 80*NS_MS:
-                return
+                return f
             sleep(.025)
         raise Unobserved("actor_timer_unobserved" if needs_timer and not timer_observed else reason)
 
@@ -215,11 +215,12 @@ def observe(proof, scope, sample, click, checkpoint, *, clock, sleep):
         # exact edges; this is an observation budget, never a wait bypass.
         extra = TIMER_MS if needs_timer else 1500 if old == WAITS[-2] else 0
         limit = min(ceiling,up.end+(1800+cells*50+extra)*NS_MS)
-    settle()  # Terminal is never used as an approval target.
-    return {"status":"OBSERVED","stage":SUCCESS,"effects":dict(EFFECT_STATUS)}
+    terminal = settle()  # Terminal is never used as an approval target.
+    effects = dict(EFFECT_STATUS) if passive_effects is None else passive_effects(terminal)
+    return {"status":"OBSERVED","stage":SUCCESS,"effects":effects}
 
 
-def capture(obs,run,game,process,xid):
+def capture(obs,run,game,process,xid,*,effects=False):
     """Continue only inside the qualified ENV12 role, not from a public row."""
     import subprocess
     import time
@@ -251,8 +252,20 @@ def capture(obs,run,game,process,xid):
 
         try:
             record_scope(window)
+            passive_callback = {}
+            if effects:
+                from hosted_story_actor_motion import capture_motion
+
+                def verify_owner():
+                    if (not obs.owned_anchor(process) or window.expected_pid != process.pid
+                            or window.xid != int(xid)):
+                        raise Unobserved("actor_scope")
+                    record_scope(window)
+
+                passive_callback["passive_effects"] = lambda terminal: capture_motion(
+                    window,native,scope,terminal,checkpoint,verify_owner,clock=clock,sleep=time.sleep)
             row = observe(proof,scope,acquire,lambda approve:actuate(window,approve,checkpoint),
-                          checkpoint,clock=clock,sleep=time.sleep)
+                          checkpoint,clock=clock,sleep=time.sleep,**passive_callback)
             record_scope(window)
             return row
         except (OSError,ValueError,RuntimeError,TypeError,subprocess.SubprocessError) as exc:
@@ -262,14 +275,19 @@ def capture(obs,run,game,process,xid):
     return env12(obs,run,game,process,xid,after_env12=continuation)
 
 
-def published(rc,path,read_report):
+def published(rc,path,read_report,*,effects=False):
     if rc != 2:
         return None
     try:
         with path.open("rb") as report:
             row = read_report(report)
-        if row == {"status":"OBSERVED","stage":SUCCESS,"effects":EFFECT_STATUS}:
+        if not effects and row == {"status":"OBSERVED","stage":SUCCESS,"effects":EFFECT_STATUS}:
             return row
+        if (effects and type(row) is dict and set(row) == {"status","stage","effects"}
+                and row["status"] == "OBSERVED" and row["stage"] == SUCCESS):
+            from hosted_story_actor_motion import validate
+            result = validate(row["effects"])
+            return {**row,"effects":result} if result is not None else None
         if (type(row) is dict and set(row) == {"status","stage"} and row["status"] == "NOT_RUN"
                 and isinstance(row["stage"],str) and row["stage"] in FAILURES):
             return row

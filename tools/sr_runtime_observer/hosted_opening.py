@@ -78,6 +78,8 @@ ENV12_ARMS = ("enabled", "no-click", "game-muted")
 STORY_PREFIX_MODES = (STORY_PREFIX_MODE, STORY_EXTENDED_MODE, STORY_CLEAR_MODE,
                       STORY_CLEAR_PAIR_MODE, STORY_LAST_LETTER_MODE, STORY_CLEAR_HOLD_MODE, STORY_ROOM_MODE, STORY_ORDINARY_MODE, STORY_ENV12_MODE, STORY_ROOM_PAIR_MODE, STORY_FIRST_ACTOR_MODE, STORY_ENV12_MONITOR_MODE)
 STORY_PREFIX_WORKER = "SR_OPENING_WORKER_STORY_PREFIX"
+ACTOR_EFFECTS_INPUT = "SR_OPENING_ACTOR_EFFECTS"
+ACTOR_EFFECTS_WORKER = "SR_OPENING_WORKER_ACTOR_EFFECTS"
 MATCHED_NOSYNC_WORKER = "SR_OPENING_WORKER_MATCHED_NOSYNC"
 MATRIX_ARM_TIMEOUT = "170s"
 MATRIX_REAP_GRACE = 1.5
@@ -788,6 +790,10 @@ def inner(run, godot):
     story_room_pair = story_choice == "10"
     story_env12 = story_choice == "9"
     story_first_actor = story_choice == "11"
+    worker_effects = os.environ.pop(ACTOR_EFFECTS_WORKER,"0")
+    if worker_effects not in ("0","1") or (worker_effects == "1" and not story_first_actor):
+        raise ValueError("invalid scoped actor effects worker")
+    actor_effects = worker_effects == "1"
     story_env12_monitor = story_choice == "12"
     audio_control = os.environ.pop(ENV12_ARM_WORKER, "")
     if audio_control and (not story_env12_monitor or audio_control not in ENV12_ARMS[1:]):
@@ -972,6 +978,7 @@ def inner(run, godot):
                              **({"story_ordinary": True} if story_ordinary else {}),
                              **({"story_env12": True} if story_env12 else {}),
                              **({"story_first_actor": True} if story_first_actor else {}),
+                             **({"actor_effects": True} if actor_effects else {}),
                              **({"story_env12_monitor": True} if story_env12_monitor else {}),
                              **({"story_env12_arm": story_env12_arm} if audio_control else {}),
                              **({"story_room_pair": True} if story_room_pair else {}))
@@ -1321,7 +1328,9 @@ def capture_roles(obs, run, godot, game, common, report, *,
                   atlas=None, original_digest=None, virtual=False, matched_nosync=False,
                   escape_probe=False, letter_probe=False, story_prefix=False, story_extension=False,
                   story_clear=False, story_clear_pair=False, story_late=False, story_clear_hold=False, story_room=False, story_ordinary=False, story_env12=False, story_room_pair=False, story_first_actor=False,
-                  story_env12_monitor=False, story_env12_arm="enabled"):
+                  story_env12_monitor=False, story_env12_arm="enabled", actor_effects=False):
+    if type(actor_effects) is not bool or (actor_effects and not story_first_actor):
+        raise ValueError("invalid scoped actor effects capture")
     if story_env12_arm not in ENV12_ARMS or (not story_env12_monitor and story_env12_arm != "enabled"):
         raise ValueError("invalid scoped story monitor arm")
     import wine_virtual_desktop as vd
@@ -1468,7 +1477,8 @@ def capture_roles(obs, run, godot, game, common, report, *,
                                       **({"arm": story_env12_arm} if story_env12_arm != "enabled" else {}))
                     elif story_first_actor:
                         from opening_a01_first_actor import capture
-                        row = capture(obs, run, game, process, xid)
+                        row = capture(obs, run, game, process, xid,
+                                      **({"effects": True} if actor_effects else {}))
                     elif story_env12:
                         from opening_a01_env12 import capture
                         row = capture(obs, run, game, process, xid)
@@ -1722,6 +1732,10 @@ def main():
         story_ordinary = mode == STORY_ORDINARY_MODE
         story_env12 = mode == STORY_ENV12_MODE
         story_first_actor = mode == STORY_FIRST_ACTOR_MODE
+        requested_effects = os.environ.pop(ACTOR_EFFECTS_INPUT,"0")
+        if requested_effects not in ("0","1") or (requested_effects == "1" and not story_first_actor):
+            raise ValueError("invalid scoped actor effects request")
+        actor_effects = requested_effects == "1"
         story_env12_monitor = mode == STORY_ENV12_MONITOR_MODE
         requested_arm = os.environ.pop(ENV12_ARM_INPUT, "")
         if requested_arm and (not story_env12_monitor or requested_arm not in ENV12_ARMS):
@@ -1908,12 +1922,15 @@ def main():
                     env[ESCAPE_PAIR_WORKER] = "1"
                 if letter_probe:
                     env[LETTER_PAIR_WORKER] = "1"
+                if actor_effects:
+                    env[ACTOR_EFFECTS_WORKER] = "1"
                 if story_prefix:
                     env[STORY_PREFIX_WORKER] = ("12" if story_env12_monitor else "11" if story_first_actor else "10" if story_room_pair else "9" if story_env12 else "8" if story_ordinary
                                                 else "7" if story_room else "6" if story_clear_hold
                                                 else "5" if story_late else "4" if story_clear_pair else "3" if story_clear
                                                 else "2" if story_extension else "1")
                 profile = ("story_env12_monitor_nosync" if story_env12_monitor else
+                           "story_actor_effects_nosync" if actor_effects else
                            "story_first_actor_nosync" if story_first_actor else "story_room_pair_nosync" if story_room_pair else "story_env12_selection_nosync" if story_env12 else "story_ordinary_room_nosync" if story_ordinary
                            else "story_room_handoff_nosync" if story_room
                            else "story_clear_pair_hold_nosync" if story_clear_hold
@@ -1957,7 +1974,8 @@ def main():
                                                 opening_details=opening_details, matched_nosync=True)
             elif story_first_actor:
                 from opening_a01_first_actor import published
-                story_details = published(child.returncode, run/"report.json", read_report)
+                story_details = published(child.returncode, run/"report.json", read_report,
+                                          **({"effects": True} if actor_effects else {}))
                 if story_details is not None:
                     stage = "story_first_actor"
                 elif child.returncode == 2:
