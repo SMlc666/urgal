@@ -137,7 +137,10 @@ def diagnose(owned_role, restore_game, private_child, obs, run, godot, game, com
                 restore_game(run,game,digest,nosync=True)
             stage="role_start"
             original=role=="original"
-            with owned_role(obs,run,"album-exit-"+role,role,godot,game,common,virtual=original) as (proc,xid):
+            # This isolated Album worker has no other original/port
+            # directories. Use the canonical guarded role names instead
+            # of introducing a second allowlist for virtual games.
+            with owned_role(obs,run,role,role,godot,game,common,virtual=original) as (proc,xid):
                 stage="route"
                 window=(VirtualOpeningWindow(os.environ["DISPLAY"],int(xid),16,role,proc.pid)
                         if original else OwnedOpeningWindow(os.environ["DISPLAY"],int(xid),24,role,
