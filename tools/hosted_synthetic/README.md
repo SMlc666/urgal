@@ -106,3 +106,16 @@ the independent client/root pixels and reports separate fixed receipts for the
 intended window, the other window, and failure without a copy. A missing or
 unrecognized receipt is not a verification. This exercises the generated
 two-window fixture, not the original game or its graphics pipeline.
+## Routed Escape control
+
+The asset-free Wine input witness also runs a generated X11 receiver.
+Its window reports its own Escape down and up, then shows three stages
+of a generated menu slide. The separate observer requires a matching
+X RECORD delivery for those two fixed XTest events and waits for at
+least four final acquisitions spanning 90 ms before confirming
+settlement. One-frame flashes, forged or foreign events, a missing keyup,
+instant endpoints and late samples must not qualify.
+
+This checks an Xvfb receiver and a generated menu, not original Win32
+handler consumption, a live game menu or physical key-to-screen time.
+Only fixed report lines leave CI; no images or X identifiers are uploaded.
