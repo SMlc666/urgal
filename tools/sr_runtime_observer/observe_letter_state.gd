@@ -7,11 +7,16 @@ const IMAGE_HASH := "ac7b07850037480e80204287116ce5bbb35fd7590479c801149d474ca7f
 const SCRIPT_CRC := 0x306b85e3
 const TARGET := Vector2i(370, 270)
 const CURSORS := [134, 174, 210, 230]
+const ROOM_NOVEL_WAITS := [484, 504, 536, 556, 596, 626, 648, 668, 688, 718]
+const ROOM_WAIT := [790, 812, 834, 856, 868, 890, 912, 934, 956]
+const ROOM_ERASE := {538:536, 544:536, 546:536, 552:536, 554:536,
+	650:648, 656:648, 658:648, 664:648, 666:648}
 var output := ""
 var last := ""
 var p: KogadoHyMainPlayer
 var prefix := ""
 var clear_pair_nonce := ""
+var room_projection := false
 var sequence := 0
 var last_write_ms := 0
 
@@ -19,9 +24,19 @@ var last_write_ms := 0
 func _initialize() -> void:
 	output = OS.get_environment("SR_OPENING_LETTER_STATE_FILE")
 	clear_pair_nonce = OS.get_environment("SR_OPENING_CLEAR_PAIR_NONCE")
+	var room_opt := OS.get_environment("SR_OPENING_PORT_ROOM_STATE")
+	room_projection = room_opt == "1"
+	if not room_opt.is_empty() and (not room_projection or clear_pair_nonce.is_empty()):
+		quit(2)
+		return
 	if not clear_pair_nonce.is_empty() and (clear_pair_nonce.length() != 32 or not clear_pair_nonce.is_valid_hex_number()):
 		quit(2)
 		return
+	if room_projection:
+		for digit in clear_pair_nonce:
+			if not "0123456789abcdef".contains(digit):
+				quit(2)
+				return
 	if not output.is_absolute_path() or output.get_file() != "letter-state" or FileAccess.file_exists(output):
 		quit(2)
 		return
@@ -76,17 +91,50 @@ func _observe() -> void:
 			or vm.authored_image_sha.hex_encode() != IMAGE_HASH):
 		_write("other")
 		return
+	if room_projection and not vm.halted and not vm.waiting_click:
+		if vm.novel_mode and vm.text_speed == 60 and vm.pause_phase == vm.Pause.NONE and ROOM_ERASE.has(vm.pc):
+			_write("erase %d" % ROOM_ERASE[vm.pc])
+			return
+		if vm.pc == 698 and vm.novel_mode and vm.text_speed == 60 and vm.pause_phase == vm.Pause.TIMER and vm.wait_timer_ms > 0:
+			_write("timer 698")
+			return
+		if vm.pc == 720 and vm.novel_mode and not vm.revealing_text:
+			_write("room 720")
+			return
+		if not vm.novel_mode and not vm.message_visible and not vm.revealing_text:
+			if (vm.pc == 736 or (vm.pc == 758 and vm.active_bg == 1260)) and vm.pause_phase == vm.Pause.TIMER and vm.wait_timer_ms > 0:
+				_write("room %d" % vm.pc)
+				return
+			if vm.pc == 750 and vm.active_bg == 1260:
+				_write("room 750")
+				return
 	if clear_pair and vm.pc in [446, 452, 454, 460, 462] and vm.novel_mode and not vm.waiting_click \
 			and vm.text_speed == 60 and vm.pause_phase == vm.Pause.NONE and vm.message_buffer.length() <= 55:
 		_write("clear")
 		return
-	var candidate_wait: bool = vm.pc in CURSORS or (clear_pair and vm.pc in [272, 302, 322, 342, 372, 402, 424, 444])
+	var candidate_wait: bool = vm.pc in CURSORS or (clear_pair and vm.pc in [272, 302, 322, 342, 372, 402, 424, 444]) \
+			or (room_projection and (vm.pc in ROOM_NOVEL_WAITS or vm.pc in ROOM_WAIT))
 	if candidate_wait and vm.waiting_click and not vm.revealing_text and vm.pause_phase == vm.Pause.NONE \
 			and p.avg_visible_chars == vm.message_buffer.length():
 		if vm.authored_image_sha.hex_encode() != IMAGE_HASH:
 			_write("other")
 			return
-		var tree := p.surface_renderer._avg_panels().tree
+		var panels := p.surface_renderer._avg_panels()
+		var tree := panels.tree
+		if room_projection and (not panels.authored or vm.halted):
+			_write("other")
+			return
+		if room_projection and vm.pc in ROOM_WAIT:
+			if not vm.halted and not vm.novel_mode and vm.message_visible and vm.active_bg == 1260 \
+					and vm.text_speed == 200 and panels.authored and tree.visible("MesWin") and tree.visible("MesWait") \
+					and not tree.visible("NovelWin") and not tree.visible("NovelWait") \
+					and tree.rect("MesWin") == Rect2i(50, 322, 545, 124) \
+					and tree.rect("MesWait") == Rect2i(612, 452, 20, 20) \
+					and p.surface_renderer.hit_test_avg(TARGET, p.build_avg_render_state()).get("type") == "advance":
+				_write("ordinary %d" % vm.pc)
+			else:
+				_write("other")
+			return
 		if vm.pc == 174:
 			if not vm.novel_mode and vm.message_visible and vm.active_bg == 1585 \
 					and tree.visible("MesWin") and tree.visible("MesWait") and not tree.visible("NovelWait") \

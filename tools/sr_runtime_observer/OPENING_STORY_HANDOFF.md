@@ -456,3 +456,58 @@ existing protected cache hit and worker timeout; the additional pre-action
 readiness is at most 1.6 seconds and the post-pair observer at most eight
 seconds. It does not restore, relaunch, re-click, or add an audio sampler
 between PC956 and PC994.
+
+### Paired room handoff to the settled first ordinary wait (PC790)
+
+`story-room-pair-virtual` is a separate owner/main diagnostic: require both
+a verified existing encrypted cache and explicit matched disposable NoSync.
+It does not download an original or external reference, seed/save the
+cache, seal or upload images, or capture audio. The original and port
+run independently with restored inputs, separate home/display/window,
+and their own verified first-wait manifests. The same owned child then
+continues through the typed and optical route to PC790. Existing
+original-only workflows and the PC444 short/held pair remain unchanged.
+
+The port-side seam is `hosted_port_room_route.capture_port`. Its launcher
+enables the existing state projection with a fresh nonce for only the
+owned port child and then runs the normal exported player scene. The role directory must be private,
+the projection must be a fresh single-link owner-only regular file, and
+a replayed sequence cannot become fresh merely by touching its mtime.
+One frozen generation cannot cover the required optical cohort's span.
+Window ownership and optical gates are independent of projection tokens.
+The host brackets every typed-only timer/handoff state with the same
+exact focus, mapped 640×480 origin and PID checks as an RGB sample; a
+lost window never credits that timer. The sampler uses one authenticated
+X11 connection and no per-sample shell commands, retaining the existing
+actuator guard. Both checks count toward the unchanged 55 ms sample
+bound. An over-budget sample is a refusal, not a weaker gate.
+
+The local driver preserves the route through PC536 and PC718 before
+reusing the original observer's room transition and RGB gates. A port
+ordinary token additionally requires the pinned Japanese A01 source,
+normal finished click wait, authored controls, speed 200 at Config 100%,
+BG1260, visible MesWin and MesWait, hidden Novel layers and the safe
+background advance target. At PC790, each role independently resettles under the existing room,
+ordinary panel/body and visible MesWait gates on acquired RGB pixels.
+Neither role clicks PC790; the separate local `through_956=True` facility
+is not used here. The private result reduces to independent typed side
+receipts; `OPENING_STORY_ROOM_PAIR` has status `OBSERVED` only when both
+actually reach the settled endpoint. A refused side cannot count as
+pair evidence. A role refusal can still leave usable evidence for the
+other independently restored side; a failed restore does not start it.
+The job intentionally reports `ORIGINAL_PAIR=NOT_RUN` even for a valid
+endpoint receipt because it is not the generic opening comparator.
+
+This retains the finite 420 s worker limit rather than increasing any
+per-sample or per-route budget. In the worst case bootstrap and both
+routes can exhaust the total cap and yield no endpoint receipt. These
+are observations of an unmodified Japanese desktop route under matched
+NoSync, not frame-by-frame equality, audio, default Full, Android,
+ENV12 or physical display-scanout evidence. A transient sampled cursor
+and state-file timing do not establish physical presentation.
+
+Use `--room-projection` on the existing authored software fixture to
+check the new projection states, room/marker/turnover optical controls
+and wrong-background/wrong-speed refusals. That fixture drives authored
+offscreen frames: it is not evidence that the new same-child X11 mode
+has completed the route or that instrumentation did not affect timing.

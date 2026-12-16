@@ -32,17 +32,21 @@ class Projection:
         self.previous = 0
         self.previous_raw = b""
         self.wait_444 = 0
+        self.max_age_ns = GAP_MS*NS_MS
+        self.strict_file = False
+        self.previous_mtime = None
 
-    def read(self, clear=False, *, mixed=False):
+    def _payload(self):
         try:
             fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as stream:
                 node = os.fstat(stream.fileno())
                 if (not stat.S_ISREG(node.st_mode) or node.st_uid != os.getuid()
-                        or not 1 <= node.st_size <= 80):
+                        or not 1 <= node.st_size <= 80
+                        or (self.strict_file and (node.st_nlink != 1 or node.st_mode & 0o077))):
                     return None
                 raw = stream.read(81)
-            if len(raw) != node.st_size or not 0 <= self.wall()-node.st_mtime_ns <= GAP_MS*NS_MS:
+            if len(raw) != node.st_size or not 0 <= self.wall()-node.st_mtime_ns <= self.max_age_ns:
                 return None
         except OSError:
             return None
@@ -51,11 +55,21 @@ class Projection:
                 or not re.fullmatch(rb"[1-9][0-9]{0,9}", parts[1])):
             return None
         seq = int(parts[1])
-        if seq < self.previous or (seq == self.previous and self.previous_raw != raw):
+        if seq < self.previous or (seq == self.previous and (
+                self.previous_raw != raw or (self.strict_file and self.previous_mtime != node.st_mtime_ns))):
             return None
         self.previous = seq
         self.previous_raw = raw
-        payload = parts[2]
+        self.previous_mtime = node.st_mtime_ns
+        return seq, parts[2]
+
+    def read(self, clear=False, *, mixed=False):
+        token = self._payload()
+        if token is None:
+            return None
+        return self._decode(*token, clear=clear, mixed=mixed)
+
+    def _decode(self, seq, payload, *, clear=False, mixed=False):
         if clear:
             if self.wait_444 and seq > self.wait_444 and payload == b"clear":
                 return LABEL
