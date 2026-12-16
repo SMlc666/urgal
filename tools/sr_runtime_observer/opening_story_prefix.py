@@ -11,7 +11,7 @@ from opening_escape_stable import Acquired, Interval, NS_MS, Unobserved, valid
 from opening_escape_x11 import record_scope
 from opening_first_route import VirtualOpeningWindow, opening_refs
 from opening_letter_route import (Bracket, FRAME_MS, GAP_MS, INTERLUDE, MAX_HOLD_MS,
-                                  State, TARGET, wait_state)
+                                  State, TARGET, novel_book_box, wait_state)
 from opening_letter_x11 import actuate
 from option_pair import Window
 
@@ -27,15 +27,89 @@ OTHER_REFUSALS = frozenset((
 ))
 
 
+# Pinned A01 PC248/258/268 print 25+25+3 ordinary cells between these waits.
+# At authored speed 60, Config100%, 500 units/cell and 100 units/30 Hz
+# logical tick give ~8.83s for text alone; 8.5s cannot cover that route.
+# See OPENING_STORY_HANDOFF.md. Keep the 64s whole-route bound unchanged.
+PC272_WAIT_MS = 10_000
+
+DIAG_272 = frozenset((
+    "vm_unverified", "vm_cursors_disagree", "vm_halted",
+    "previous_click_wait", "previous_other_mode", "between_waits",
+    "after_text_248", "after_text_258", "after_text_268",
+    "target_other_mode", "later_cursor", "other_cursor",
+    "target_unbracketed", "target_geometry_unverified", "target_marker_hidden",
+    "target_marker_outside_grid", "target_black_frame", "target_marker_pixels_missing",
+    "target_visible",
+))
+
+
+class Probe272:
+    """Sample diagnostics on existing acquisitions only; never grant a wait."""
+    def __init__(self, typed, limit):
+        self.typed = typed
+        self.limit = limit
+        self.next_ns = 0
+        self.budget = 18
+        self.last = None
+        self.seen = set()
+
+    def take(self, bracket, visible):
+        now = bracket.acquisition.interval.end
+        if now < self.next_ns or self.budget == 0:
+            return
+        # Reserve the final sample for text that becomes ready near the deadline.
+        if self.budget == 1 and now < self.limit - 350 * NS_MS:
+            return
+        self.next_ns = now + 450 * NS_MS
+        self.budget -= 1
+        state = bracket.before
+        if isinstance(state, State) and state.pc == 272 and state == bracket.after:
+            image = bracket.acquisition.image
+            if visible:
+                label = "target_visible"
+            elif novel_book_box(state, 272) is None:
+                label = "target_marker_outside_grid"
+            elif image.getextrema()[1] == 0:
+                label = "target_black_frame"
+            else:
+                label = "target_marker_pixels_missing"
+        else:
+            try:
+                label = self.typed()
+            except (OSError, ValueError, TypeError):
+                label = "vm_unverified"
+        self.last = label if isinstance(label, str) and label in DIAG_272 else "vm_unverified"
+        self.seen.add(self.last)
+
+    def result(self):
+        if self.last is not None:
+            return {"seen": sorted(self.seen), "last": self.last}
+        return None
+
+
+def valid_probe_272(value):
+    if type(value) is not dict or set(value) != {"seen", "last"}:
+        return False
+    seen, last = value["seen"], value["last"]
+    return (type(seen) is list and 1 <= len(seen) <= len(DIAG_272)
+            and all(type(label) is str and label in DIAG_272 for label in seen)
+            and sorted(set(seen)) == seen and type(last) is str and last in seen)
+
+
 class PrefixRefusal(Unobserved):
-    def __init__(self, stage, expected_pc):
+    def __init__(self, stage, expected_pc, probe=None):
         if stage not in STEP_REFUSALS or type(expected_pc) is not int or expected_pc not in PREFIX_WAITS:
             raise ValueError("invalid fixed story prefix refusal")
         super().__init__(stage)
         self.expected_pc = expected_pc
+        if probe is not None and (stage != "story_prefix_wait_unobserved" or expected_pc != 272
+                                  or not valid_probe_272(probe)):
+            raise ValueError("invalid fixed story probe")
+        self.probe = probe
 
 
-def _cohort(sample, expected, checkpoint, *, lower, clock, sleep, limit):
+def _cohort(sample, expected, checkpoint, *, lower, clock, sleep, limit, probe=None):
     consecutive = None
     previous = lower
     while clock() < limit:
@@ -48,7 +122,10 @@ def _cohort(sample, expected, checkpoint, *, lower, clock, sleep, limit):
         if (bracket.before == bracket.after and isinstance(bracket.before, State)
                 and bracket.before.pc > expected):
             raise Unobserved("story_prefix_skipped_wait")
-        if not wait_state(bracket, expected, allowed=PREFIX_WAITS):
+        visible = wait_state(bracket, expected, allowed=PREFIX_WAITS)
+        if probe is not None:
+            probe.take(bracket, visible)
+        if not visible:
             consecutive = None
         elif consecutive is None or span.begin - previous > GAP_MS * NS_MS:
             consecutive = span.end
@@ -59,13 +136,15 @@ def _cohort(sample, expected, checkpoint, *, lower, clock, sleep, limit):
     raise Unobserved("story_prefix_wait_unobserved")
 
 
-def _run(sample, owned_click, checkpoint, *, clock, sleep):
+def _run(sample, owned_click, checkpoint, *, clock, sleep, diagnostic_272=None):
     lower = clock()
     upper = lower + 64_000 * NS_MS
     for position, expected in enumerate(PREFIX_WAITS):
-        limit = min(upper, clock() + (1600 if position == 0 else 8500) * NS_MS)
+        budget_ms = 1600 if position == 0 else PC272_WAIT_MS if expected == 272 else 8500
+        limit = min(upper, clock() + budget_ms * NS_MS)
+        probe = Probe272(diagnostic_272, limit) if expected == 272 and diagnostic_272 is not None else None
         try:
-            _cohort(sample, expected, checkpoint, lower=lower, clock=clock, sleep=sleep, limit=limit)
+            _cohort(sample, expected, checkpoint, lower=lower, clock=clock, sleep=sleep, limit=limit, probe=probe)
             if position == len(PREFIX_WAITS)-1:
                 return "a01_prefix_through_342"  # No terminal gesture.
 
@@ -96,7 +175,9 @@ def _run(sample, owned_click, checkpoint, *, clock, sleep):
             raise
         except Unobserved as exc:
             if str(exc) in STEP_REFUSALS:
-                raise PrefixRefusal(str(exc), expected) from None
+                details = (probe.result() if probe is not None
+                           and str(exc) == "story_prefix_wait_unobserved" else None)
+                raise PrefixRefusal(str(exc), expected, details) from None
             raise PrefixRefusal("story_prefix_ownership", expected) from None
         except (OSError, ValueError, subprocess.SubprocessError):
             raise PrefixRefusal("story_prefix_ownership", expected) from None
@@ -128,7 +209,8 @@ def observe_a01_prefix(window, native, checkpoint):
     def click(approve):
         return actuate(window, approve, checkpoint)
 
-    observed = _run(sample, click, checkpoint, clock=time.monotonic_ns, sleep=time.sleep)
+    observed = _run(sample, click, checkpoint, clock=time.monotonic_ns, sleep=time.sleep,
+                    diagnostic_272=native.a01_story_prefix_272_diagnostic)
     record_scope(window)
     return observed
 
@@ -149,9 +231,13 @@ def published(rc, path, read_report):
             return None
         if set(row) == {"status", "stage"} and row["stage"] in OTHER_REFUSALS:
             return row
-        if (set(row) == {"status", "stage", "expected_pc"} and row["stage"] in STEP_REFUSALS
+        base = {"status", "stage", "expected_pc"}
+        if (set(row) in (base, base | {"pc272_probe"}) and row["stage"] in STEP_REFUSALS
                 and type(row["expected_pc"]) is int and row["expected_pc"] in PREFIX_WAITS):
-            return row
+            if "pc272_probe" not in row or (
+                    row["stage"] == "story_prefix_wait_unobserved" and row["expected_pc"] == 272
+                    and valid_probe_272(row["pc272_probe"])):
+                return row
     except (OSError, ValueError, TypeError, UnicodeError, RecursionError):
         pass
     return None
@@ -175,7 +261,10 @@ def receipt(obs, run, game, process, xid):
             return {"status": "OBSERVED",
                     "stage": observe_a01_prefix(window, native, obs.STOP.checkpoint)}
     except PrefixRefusal as exc:
-        return {"status": "NOT_RUN", "stage": str(exc), "expected_pc": exc.expected_pc}
+        row = {"status": "NOT_RUN", "stage": str(exc), "expected_pc": exc.expected_pc}
+        if exc.probe is not None:
+            row["pc272_probe"] = exc.probe
+        return row
     except Unobserved as exc:
         if str(exc) in OTHER_REFUSALS:
             stage = str(exc)

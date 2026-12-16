@@ -66,9 +66,9 @@ class Route:
             self.cursor += 1
         return prior, (Interval(base, base+NS_MS), Interval(base+61*NS_MS, self.now)), ()
 
-    def run(self):
+    def run(self, diagnostic=None):
         return _run(self.sample, self.click, lambda: None,
-                    clock=lambda: self.now, sleep=self.sleep)
+                    clock=lambda: self.now, sleep=self.sleep, diagnostic_272=diagnostic)
 
 
 class StoryPrefixTests(unittest.TestCase):
@@ -139,3 +139,104 @@ class StoryPrefixTests(unittest.TestCase):
              patch.object(prefix, "observe_a01_prefix", side_effect=stale):
             self.assertEqual(prefix.receipt(Mock(), Path("/private"), Path("/private/game"), Mock(pid=42), 31),
                              {"status": "NOT_RUN", "stage": "story_prefix_input_clock", "expected_pc": 134})
+
+
+    def test_pc272_dark_or_missing_pixels_remain_refused_and_never_click(self):
+        for optical, label in ((Image.new("L",(640,480)),"target_black_frame"),
+                               (Image.new("L",(640,480),30),"target_marker_pixels_missing")):
+            route=Route()
+            route.images[272]=(State(272,"wait",(120,168)),optical)
+            with self.assertRaisesRegex(prefix.PrefixRefusal,"story_prefix_wait_unobserved") as row:
+                route.run(lambda: self.fail("typed-only probe may not replace exact optical frame"))
+            self.assertEqual(route.approved,4)
+            self.assertEqual(row.exception.expected_pc,272)
+            self.assertEqual(row.exception.probe,{"seen":[label],"last":label})
+
+    def test_pc272_progress_can_be_distinguished_from_stationary_prior_without_retry(self):
+        for labels in (["previous_click_wait"], ["previous_click_wait","between_waits","target_other_mode"]):
+            route=Route()
+            route.images[272]=(None,None)
+            codes=iter(labels)
+            last=labels[-1]
+            calls=[]
+            def sample():
+                calls.append(None)
+                return next(codes,last)
+
+            with self.assertRaisesRegex(prefix.PrefixRefusal,"story_prefix_wait_unobserved") as row:
+                route.run(sample)
+            self.assertEqual(route.approved,4)
+            self.assertLessEqual(len(calls),18)
+            self.assertEqual(row.exception.probe,{"seen":sorted(labels),"last":last})
+
+    def test_pc272_probe_keeps_one_observation_near_deadline(self):
+        probe = prefix.Probe272(lambda: "between_waits", 10_000 * NS_MS)
+        for ms in range(0, 10_000, 25):
+            state, image = (None, None) if ms < 9_500 else frame(272, False)
+            bracket = Bracket(Acquired(Interval(ms * NS_MS, (ms + 1) * NS_MS), image), state, state)
+            probe.take(bracket, False)
+        self.assertEqual(probe.budget, 0)
+        self.assertEqual(probe.result()["last"], "target_black_frame")
+        self.assertEqual(probe.result()["seen"], ["between_waits", "target_black_frame"])
+
+    def test_exact_probe_is_not_a_route_pass_or_eligible_for_other_checkpoints(self):
+        with TemporaryDirectory() as root:
+            path=Path(root)/"report.json"
+            probe={"seen":["between_waits","target_marker_hidden"],"last":"target_marker_hidden"}
+            base={"status":"NOT_RUN","stage":"story_prefix_wait_unobserved","expected_pc":272}
+            for fields, good in (
+                ({"pc272_probe":probe},True),
+                ({"expected_pc":270,"pc272_probe":probe},False),
+                ({"expected_pc":302,"pc272_probe":probe},False),
+                ({"status":"OBSERVED","pc272_probe":probe},False),
+                ({"pc272_probe":dict(probe,last="vm_unverified")},False),
+                ({"pc272_probe":dict(probe,seen=["between_waits","/tmp/frame"])},False),
+                ({"pc272_probe":dict(probe,ms=12)},False),
+            ):
+                row=dict(base,**fields)
+                path.write_text(json.dumps(row))
+                self.assertEqual(prefix.published(2,path,read_report),row if good else None)
+
+
+    def test_pc272_source_budget_fits_53_cells_but_not_a_cached_or_unstable_frame(self):
+        # Keep the native source timing independent from the production
+        # threshold. 53 cells x 5 30Hz ticks, rounded up to milliseconds.
+        nominal_ms=(53*5*1000+29)//30
+
+        class DelayedRoute(Route):
+            def __init__(self, late=False):
+                super().__init__()
+                self.late=late
+                self.eligible_at=0
+
+            def click(self, approve):
+                before, pair, frames=super().click(approve)
+                if self.cursor == 4:
+                    down,up=pair
+                    # Normal reveal starts on down. The forced-late control
+                    # shows a valid-looking marker but less than 80ms remains.
+                    self.eligible_at=(up.end+9_960*NS_MS if self.late
+                                      else down.begin+nominal_ms*NS_MS)
+                return before, pair, frames
+
+            def sample(self):
+                if self.cursor == 4 and self.now < self.eligible_at:
+                    start=self.now
+                    self.sleep(.001)
+                    return Bracket(Acquired(Interval(start,self.now),None),None,None)
+                return super().sample()
+
+        old=DelayedRoute()
+        with patch.object(prefix,"PC272_WAIT_MS",8500):
+            with self.assertRaisesRegex(prefix.PrefixRefusal,"story_prefix_wait_unobserved") as old_row:
+                old.run(lambda: "after_text_268")
+        self.assertEqual((old_row.exception.expected_pc,old.approved),(272,4))
+
+        current=DelayedRoute()
+        self.assertEqual(current.run(lambda: "after_text_268"),"a01_prefix_through_342")
+        self.assertEqual(current.approved,7)
+
+        late=DelayedRoute(late=True)
+        with self.assertRaisesRegex(prefix.PrefixRefusal,"story_prefix_wait_unobserved") as late_row:
+            late.run(lambda: "target_unbracketed")
+        self.assertEqual((late_row.exception.expected_pc,late.approved),(272,4))

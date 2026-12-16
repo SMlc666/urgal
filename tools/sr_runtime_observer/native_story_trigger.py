@@ -34,8 +34,8 @@ def _heap(pointer, size):
             and (pointer+size <= PE_BASE or pointer >= PE_END))
 
 
-def story_state(read):
-    """No best-effort coercions: return a fixed label, or None."""
+def _read_proof(read, classify):
+    """Return only an internal fixed classifier label from a coherent pinned owner."""
     def exact(addr, n):
         data = read(addr, n)
         if type(data) is not bytes or len(data) != n:
@@ -51,8 +51,7 @@ def story_state(read):
         kind = exact(SNAP,1)[0]
         alias = exact(SNAP+0x95c,4)
         sid, crc, pc, halted, pending = struct.unpack("<IIiBB",exact(SNAP+0xda4,14))
-        label = STATE.get((sid,pc,kind,pending))
-        if halted or not label or crc != BUILD_CRC or alias != CODE_PIN[sid][0]:
+        if sid not in CODE_PIN or crc != BUILD_CRC or alias != CODE_PIN[sid][0]:
             return None
         avg = v(AVG_SLOT)
         if not _heap(avg,0x6c) or v(avg) != AVG_VTABLE or exact(avg+AVG_READY,1) != b"\1":
@@ -60,27 +59,62 @@ def story_state(read):
         vm = v(avg+0x68)
         if not _heap(vm,0x6c) or vm == avg:
             return None
-        sid2, = struct.unpack("<I",exact(vm+0x20,4))
+        sid2 = v(vm+0x20)
         crc2 = v(vm+0x30)
         size = v(vm+0x44)
         code = v(vm+0x58)
         next_pc = v(vm+0x68)
-        if (sid2, crc2, size, next_pc) != (sid,crc,CODE_PIN[sid][1],pc) or not _heap(code,size):
+        if (sid2, crc2, size) != (sid,crc,CODE_PIN[sid][1]) or not _heap(code,size):
             return None
-        if label == "a02_sr17_handoff" and v(OPERAND) != 217:
+        label = classify(sid, pc, next_pc, kind, halted, pending)
+        if label is None or (label == "a02_sr17_handoff" and v(OPERAND) != 217):
             return None
         # The code lease cannot alias either sampled object.
         if any(code < obj+0x6c and obj < code+size for obj in (avg,vm)):
             return None
-        return label,sid,avg,vm,code,size
+        return label,sid,avg,vm,code,size,pc,next_pc,kind,halted,pending
 
     try:
         first = snapshot()
         if first is None:
             return None
-        label,sid,_,_,code,size = first
+        label,sid,_,_,code,size,*_ = first
         if hashlib.sha256(exact(code,size)).digest() != CODE_PIN[sid][2]:
             return None
         return label if snapshot() == first else None
     except (OSError, ValueError, struct.error):
         return None
+
+
+def story_state(read):
+    """No best-effort coercions: return a fixed accepted landmark, or None."""
+    def classify(sid, pc, next_pc, kind, halted, pending):
+        if pc == next_pc and not halted:
+            return STATE.get((sid,pc,kind,pending))
+        return None
+
+    return _read_proof(read, classify)
+
+
+def inspect_272(read):
+    """Diagnostic only; categorizes pinned script state without exporting a cursor."""
+    def classify(sid, pc, next_pc, kind, halted, pending):
+        if sid != 1:
+            return None
+        if pc != next_pc:
+            return "vm_cursors_disagree"
+        if halted:
+            return "vm_halted"
+        if pc == 230:
+            return "previous_click_wait" if (kind,pending) == (1,0) else "previous_other_mode"
+        if 230 < pc < 272:
+            # Cursor after an authored TEXT command, not proof a glyph drew.
+            return {250: "after_text_248", 260: "after_text_258",
+                    270: "after_text_268"}.get(pc, "between_waits")
+        if pc == 272:
+            return "target_wait" if (kind,pending) == (1,0) else "target_other_mode"
+        if 272 < pc <= 342:
+            return "later_cursor"
+        return "other_cursor"
+
+    return _read_proof(read, classify) or "vm_unverified"

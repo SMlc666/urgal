@@ -92,3 +92,43 @@ returned. Stop at the typed A01 terminal wait and hand off to
 waits through the exact SR17 selector handoff, and do not credit actual rhythm
 until the correct native owned surface shows distinguishable Story playfield
 pixels. No live original movie, handoff, A02 or rhythm path is asserted here.
+
+### PC230 → PC272 timing and refusal
+
+The first original prefix attempt
+([run 49771209731](https://github.com/SMlc666/urgal/actions/runs/49771209731))
+advanced through the previous waits but reported PC272 unobserved. That
+receipt establishes neither stalled input nor a missing on-screen marker.
+
+The pinned A01 code after the old click wait at opcode PC228 runs newline
+PC230/232, voice dispatch PC240, and TEXT at PC248/258/268, with 25, 25 and
+3 Japanese printable cells and no speed change. The next WAIT opcode is
+PC270; its parked cursor is 272. The code and lengths were checked with the
+original-resource codec without running the Windows original. The archived
+profile uses `UserTextSpeed=100`. With speed 60, the
+[native timing rule](../../docs/HY_MESSAGE_TIMING_EVIDENCE.md) gives 500
+units per cell and 100 units per nominal 30 Hz logical tick: 265 logical
+ticks (about 8.833 s) for the three text segments alone, before dispatch and
+the independently stable wait cohort. In the production authored port
+software route the release-to-settled interval was 539 delivered 60 Hz
+ticks (about 8.983 s); from down it was 543 ticks including four held
+ticks (9.05 s). These are not native wall-clock measurements.
+
+The old 8.5 s PC272 budget is below that nominal route. Use 10 s only
+for PC272, retain the global 64 s ceiling and all other budgets, and do not
+alter game speed, hold, retries, or optical acceptance. Generated tests
+show the 8.5 s budget rejects the source-timed fixture after four inputs,
+10 s completes with exactly seven, and a valid-looking marker too near
+the end to settle is still refused. This fixes an invalid observer budget,
+not a proven original-runtime issue or a guarantee the next run succeeds.
+
+If PC272 is still unobserved, the same owned sampling loop may report a
+fixed optional `pc272_probe`: a set of categories seen and the last sampled
+category, not timestamps, frames, memory contents or actual cursor values.
+Up to 18 sparse diagnostic observations distinguish a previous confirmed
+click wait, known between-wait/text boundaries, an unexpected typed cursor
+or mode, and target readiness that lacks verified geometry, visible marker,
+or a completed stable visual cohort. Diagnostic-only typed states never
+authorize input or validate the route. In particular a TEXT boundary does
+not prove glyphs drew, a previous-wait sample does not prove the click was
+ignored, and an absence of a category is not evidence of absence.
