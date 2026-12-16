@@ -1,4 +1,5 @@
 """One pinned ordinary-dialogue route. Ends before the ENV12 side effect."""
+from dataclasses import dataclass
 import subprocess
 import time
 
@@ -90,7 +91,52 @@ def _settle(sample, expected, checkpoint, *, outgoing, lower, limit, clock, slee
     raise Unobserved(reason)
 
 
-def _advance(sample, click, checkpoint, *, clock, sleep):
+# Actor-pair port diagnostic only. These classifications never authorize
+# input, change a bound, or carry file/clock/image contents.
+PROJECTION_QUALITIES = frozenset(("missing","read_error","file_rejected","future","stale",
+                                  "protocol","sequence","not_ordinary","unavailable"))
+OPTICAL_APPROVAL = {
+    "ordinary_room_art_unobserved": "room_art",
+    "ordinary_panel_unobserved": "panel",
+    "ordinary_marker_unobserved": "marker",
+    "ordinary_turnover_unobserved": "turnover",
+}
+APPROVAL_REASONS = (frozenset(f"projection_{side}_{kind}" for side in ("before","after")
+                              for kind in PROJECTION_QUALITIES)
+                    | frozenset(("projection_changed","projection_wrong_wait","capture_interval",
+                                 "capture_order","dispatch_budget",*OPTICAL_APPROVAL.values())))
+
+
+@dataclass(frozen=True)
+class PortApprovalBracket(Bracket):
+    before_quality: str | None
+    after_quality: str | None
+
+
+class _ApprovalRefusal(Unobserved):
+    def __init__(self,reason):
+        if reason not in APPROVAL_REASONS:
+            raise ValueError("invalid approval refusal")
+        self.reason=reason
+        super().__init__("ordinary_wait_lost")
+
+
+def valid_approval_refusal(row):
+    return (type(row) is dict and set(row)=={"status","stage","expected_pc","reason"}
+            and row["status"]=="NOT_RUN" and row["stage"]=="ordinary_wait_lost"
+            and type(row["expected_pc"]) is int and row["expected_pc"] in WAITS[:-1]
+            and type(row["reason"]) is str and row["reason"] in APPROVAL_REASONS)
+
+
+def _projection_loss(frame):
+    for side in ("before","after"):
+        if getattr(frame,side) is None:
+            kind = getattr(frame,side+"_quality",None) if type(frame) is PortApprovalBracket else None
+            return f"projection_{side}_{kind if kind in PROJECTION_QUALITIES else 'unavailable'}"
+    return "projection_changed" if frame.before != frame.after else "projection_wrong_wait"
+
+
+def _advance(sample, click, checkpoint, *, clock, sleep, diagnose_approval=False):
     start = clock()
     ceiling = start + MAX_MS*NS_MS
     outgoing, lower, limit = None, start, start+1600*NS_MS
@@ -110,10 +156,23 @@ def _advance(sample, click, checkpoint, *, clock, sleep):
                     raise Unobserved("ordinary_input_unverified")
                 frame = sample()
                 span = frame.acquisition.interval
-                if (frame.before != expected or frame.after != expected or not valid(span,FRAME_MS)
-                        or not settled <= span.begin < span.end <= clock() < limit
-                        or _optics(frame.acquisition.image,outgoing) != "ordinary_wait_unstable"):
+                def refuse(reason):
+                    if diagnose_approval:
+                        raise _ApprovalRefusal(reason)
                     raise Unobserved("ordinary_wait_lost")
+
+                if frame.before != expected or frame.after != expected:
+                    refuse(_projection_loss(frame) if diagnose_approval else None)
+                if not valid(span,FRAME_MS):
+                    refuse("capture_interval")
+                now = clock()
+                if not settled <= span.begin < span.end <= now:
+                    refuse("capture_order")
+                if now >= limit:
+                    refuse("dispatch_budget")
+                optics = _optics(frame.acquisition.image,outgoing)
+                if optics != "ordinary_wait_unstable":
+                    refuse(OPTICAL_APPROVAL[optics])
                 approved_once = frame
                 return frame
 
@@ -137,7 +196,8 @@ def _advance(sample, click, checkpoint, *, clock, sleep):
         return {"status":"OBSERVED","stage":SUCCESS}  # No PC956 gesture.
     except (OSError,ValueError,TypeError,subprocess.SubprocessError) as err:
         reason = str(err) if isinstance(err,Unobserved) and str(err) in FAILURES else "ordinary_input_unverified"
-        return {"status":"NOT_RUN","stage":reason,"expected_pc":expected}
+        return {"status":"NOT_RUN","stage":reason,"expected_pc":expected,
+                **({"reason":err.reason} if type(err) is _ApprovalRefusal and diagnose_approval else {})}
 
 
 def capture(obs, run, game, process, xid, *, after_ordinary=None):

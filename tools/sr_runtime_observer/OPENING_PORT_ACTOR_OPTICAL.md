@@ -63,3 +63,20 @@ parity. Timeout, role failures, or incomplete optics cannot establish
 a static difference. No Drive fallback/reseal, raw images, logs,
 notes, or output bundle are exposed. `ORIGINAL_PAIR=NOT_RUN`,
 `matrix=NOT_RUN`, and `coverage_credit=NONE` always remain in force.
+
+### Pre-dispatch refusal (port only)
+
+A qualified wait cohort is not permission to click later. In hosted
+`#116` the port qualified PC812 but failed the fresh approval inside its
+XRecord lease before any PC812 down. The bound for PC790 → PC812 was
+3050 ms (31 × 50 ms plus room for acquisition), not just 1550 ms.
+That run did not identify the failed clause. A new port-only reason
+under `ordinary_wait_lost` distinguishes a before/after projection
+failure, wrong/torn typed wait, capture interval/order, the remaining
+dispatch budget, or room/panel/marker/text-turnover optics. Simultaneous
+failures report the first failing predicate. Stale refers to the
+existing projection file-age check, not a measured performance cause.
+Errors are categorical only: no frames, state payloads, ages or times.
+No deadline, validity threshold, cursor sequence or input approval
+changes. The original-only and other port room modes retain their
+existing report shape.

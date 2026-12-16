@@ -38,8 +38,13 @@ class RoomProjection(Projection):
         self.max_age_ns = 72 * NS_MS
         self.strict_file = True
 
-    def read(self, phase="prefix"):
-        item = self._payload()
+    def read_ordinary_diagnostic(self):
+        quality = []
+        stamp = self.read("ordinary", _audit=quality.append)
+        return stamp, (quality[0] if quality else "not_ordinary" if stamp is None else None)
+
+    def read(self, phase="prefix", *, _audit=None):
+        item = self._payload(audit=_audit) if _audit is not None else self._payload()
         if item is None:
             return None
         seq, payload = item
@@ -175,15 +180,21 @@ def _bracket(window, projection, phase, *, clock, owner):
             raise Unobserved(stage) from exc
 
     check()
-    before = projection.read(phase)
+    diagnose = phase == "ordinary" and getattr(projection,"actor_motion",False) is True
+    before, before_quality = (projection.read_ordinary_diagnostic() if diagnose
+                              else (projection.read(phase), None))
     image = None
     if before is not None and phase != "timer" and not (
             phase == "handoff" and before != room.ROOM_PC):
         mode = "RGB" if phase in ("source", "handoff", "ordinary") or before == State(INTERLUDE, "interlude") else "L"
         image = window.grab().convert(mode)
-    after = projection.read(phase)
+    after, after_quality = (projection.read_ordinary_diagnostic() if diagnose
+                            else (projection.read(phase), None))
     check()
-    return Bracket(Acquired(Interval(lo, clock()), image), before, after)
+    acquired = Acquired(Interval(lo, clock()), image)
+    if diagnose:
+        return ordinary.PortApprovalBracket(acquired,before,after,before_quality,after_quality)
+    return Bracket(acquired, before, after)
 
 
 def _run(window, projection, checkpoint, *, through_956, clock, sleep, owner):
@@ -219,7 +230,8 @@ def _run(window, projection, checkpoint, *, through_956, clock, sleep, owner):
     if result != {"status": "OBSERVED", "stage": room.SUCCESS}:
         return result
     if through_956:
-        result = ordinary._advance(lambda: frame("ordinary"), click, checkpoint, clock=clock, sleep=sleep)
+        diag = {"diagnose_approval": True} if getattr(projection,"actor_motion",False) is True else {}
+        result = ordinary._advance(lambda: frame("ordinary"), click, checkpoint, clock=clock, sleep=sleep, **diag)
     else:
         # Also corroborate the settled MesWait in the observed port frame.
         # Do not click PC790 in the handoff-only path.

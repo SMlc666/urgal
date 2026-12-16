@@ -42,6 +42,8 @@ def side_row(role,row):
         if stage=="port_actor_scope" and role!="port":
             return None
         return row
+    if role=="port" and ordinary.valid_approval_refusal(row):
+        return row
     return ordinary.validate_row(row)
 
 
