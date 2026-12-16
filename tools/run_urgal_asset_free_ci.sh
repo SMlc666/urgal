@@ -90,6 +90,7 @@ for test in \
     tests/kogado_hy/test_hy_stage_water.gd \
     tests/kogado_hy/test_hy_stage_halo.gd \
     tests/kogado_hy/test_hy_weekday.gd \
+    tests/kogado_hy/test_hy_script_calendar.gd \
     tests/kogado_hy/test_hy_place_label.gd \
     tests/test_entis_hosted_player.gd \
     tests/kogado_hy/test_hy_standalone_entry.gd \

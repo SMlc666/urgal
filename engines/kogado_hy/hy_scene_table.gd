@@ -5,7 +5,7 @@ extends RefCounted
 ## Evidenced directly from Script.pak/Scene binary layout:
 ##   Header (8 B): [u32 data_size][u32 entry_count]
 ##   Entry (32 B): [u16 entry_size=32][u16 name_len][u32 script_id][u32 start_pc]
-##                 [u16 mmdd_packed][u16 hhmm_packed][u32 reserved][char name[12]]
+##                 [u16 start_mmdd][u16 start_hhmm][u16 limit_mmdd][u16 limit_hhmm][char name[12]]
 
 var entries_by_name: Dictionary = {} # lowercase alias -> Dictionary
 var entries_ordered: Array[Dictionary] = []
@@ -36,6 +36,9 @@ func parse_bytes(raw: PackedByteArray) -> bool:
 		var start_pc := raw.decode_u32(off + 8)
 		var mmdd := raw.decode_u16(off + 12)
 		var hhmm := raw.decode_u16(off + 14)
+		var limit_md := raw.decode_u16(off + 16)
+		var limit_hm := raw.decode_u16(off + 18)
+		var limit := Vector4i(int(limit_md / 100),limit_md % 100,int(limit_hm / 100),limit_hm % 100)
 		var name_slice := raw.slice(off + 20, off + entry_sz)
 		var nul := name_slice.find(0)
 		if nul >= 0:
@@ -51,6 +54,7 @@ func parse_bytes(raw: PackedByteArray) -> bool:
 				"day": mmdd % 100,
 				"hour": int(hhmm / 100),
 				"minute": hhmm % 100,
+				"calendar_limit": limit if HyScriptCalendar.valid_limit(limit) else Vector4i.ZERO,
 			}
 			entries_by_name[alias.to_lower()] = rec
 			entries_ordered.append(rec)
