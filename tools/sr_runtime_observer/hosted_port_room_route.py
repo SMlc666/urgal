@@ -1,0 +1,250 @@
+"""Opt-in port half of the desktop room route; not a worker or workflow mode."""
+
+from contextlib import contextmanager
+import ctypes as c
+import os
+import re
+import stat
+import subprocess
+import time
+
+import opening_pair
+import opening_story_clear as erase
+import opening_story_prefix as prefix
+import opening_a01_last_letter as last
+import opening_a01_room_handoff as room
+import opening_a01_room_ordinary as ordinary
+from hosted_story_clear_pair import Projection
+from native_story_trigger import CLEAR_WAITS
+from opening_escape_stable import Acquired, Interval, NS_MS, Unobserved
+from opening_escape_x11 import record_scope
+from opening_first_route import OwnedOpeningWindow, opening_refs
+from opening_letter_route import Bracket, INTERLUDE, State, TARGET
+from opening_letter_x11 import actuate
+from opening_x11_diagnostic import Display, ERROR_HANDLER, _bind
+from option_pair import Window
+
+
+class RoomProjection(Projection):
+    """Read only the fixed, fresh, same-role private projection protocol."""
+
+    def __init__(self, path, nonce, **options):
+        super().__init__(path, nonce, **options)
+        # A single state-file generation cannot supply an >=80ms cohort.
+        self.max_age_ns = 72 * NS_MS
+        self.strict_file = True
+
+    def read(self, phase="prefix"):
+        item = self._payload()
+        if item is None:
+            return None
+        seq, payload = item
+        if phase == "clear":
+            return self._decode(seq, payload, clear=True)
+        if phase == "prefix" and payload == b"interlude":
+            return State(INTERLUDE, "interlude")
+        if phase in ("prefix", "last", "source"):
+            hit = re.fullmatch(rb"wait ([0-9]{3}) ([0-9]{2,3}) ([0-9]{2,3})", payload)
+            if hit:
+                pc, x, y = map(int, hit.groups())
+                allowed = CLEAR_WAITS if phase == "prefix" else last.WAITS if phase == "last" else (room.SOURCE_PC,)
+                if pc in allowed and pc != INTERLUDE:
+                    if phase == "prefix" and pc == 444:
+                        self.wait_444 = seq
+                    return State(pc, "wait", (x, y))
+            return None
+        if phase == "timer" and payload == b"timer 698":
+            return ("timer", 698)
+        if phase == "erase":
+            for spec in last.ERASES.values():
+                if payload == f"erase {spec.opcode_pc}".encode("ascii"):
+                    return spec.label
+        if phase == "handoff":
+            for pc in (room.HIDE, room.FIRST_TIMER, room.STAGE, room.ROOM_TIMER):
+                if payload == f"room {pc}".encode("ascii"):
+                    return pc
+            return room.ROOM_PC if payload == b"ordinary 790" else None
+        if phase == "ordinary":
+            match = re.fullmatch(rb"ordinary ([0-9]{3})", payload)
+            if match and int(match[1]) in ordinary.WAITS:
+                return int(match[1])
+        return None
+
+
+class OwnedScope:
+    """Per-frame exact owner check; the installer and actuator keep existing guards."""
+
+    def __init__(self, api, display, window, pid_atom):
+        self.api, self.display = api, display
+        self.window, self.pid_atom = window, pid_atom
+        self.root = api.XDefaultRootWindow(display)
+        self.view = Display(api, display)
+
+    def check(self):
+        api, display = self.api, self.display
+        xid = self.window.xid
+        focus, revert = c.c_ulong(), c.c_int()
+        kind, fmt, count, left = c.c_ulong(), c.c_int(), c.c_ulong(), c.c_ulong()
+        data = c.c_void_p()
+        bad = False
+
+        @ERROR_HANDLER
+        def refuse(_display, _error):
+            nonlocal bad
+            bad = True
+            return 0
+
+        previous = api.XSetErrorHandler(c.cast(refuse, c.c_void_p))
+        try:
+            if not api.XGetInputFocus(display,c.byref(focus),c.byref(revert)) or focus.value != xid:
+                raise Unobserved("ordinary_scope")
+            attr = self.view.attrs(xid)
+            if ((attr.root, attr.width, attr.height, attr.depth, attr.window_class, attr.map_state) !=
+                    (self.root,640,480,24,1,2) or self.view.origin(xid,self.root) != (0,0)):
+                raise Unobserved("ordinary_scope")
+            # Xlib stores a format-32 CARDINAL in an unsigned long on LP64.
+            rc = api.XGetWindowProperty(display,xid,self.pid_atom,0,1,0,6,c.byref(kind),c.byref(fmt),
+                                        c.byref(count),c.byref(left),c.byref(data))
+            if (bad or rc or (kind.value,fmt.value,count.value,left.value) != (6,32,1,0)
+                    or not data or c.cast(data,c.POINTER(c.c_ulong))[0] != self.window.expected_pid):
+                raise Unobserved("ordinary_scope")
+        finally:
+            try:
+                if data:
+                    api.XFree(data)
+            finally:
+                api.XSetErrorHandler(previous)
+
+
+@contextmanager
+def _owner_scope(window):
+    record_scope(window)
+    api = _bind()
+    pointer = c.POINTER
+    ulong, integer, void = c.c_ulong, c.c_int, c.c_void_p
+    funcs = {
+        "XGetInputFocus": (integer,[void,pointer(ulong),pointer(integer)]),
+        "XInternAtom": (ulong,[void,c.c_char_p,integer]),
+        "XGetWindowProperty": (integer,[void,ulong,ulong,c.c_long,c.c_long,integer,ulong,
+                                         pointer(ulong),pointer(integer),pointer(ulong),pointer(ulong),pointer(void)]),
+    }
+    for name,(restype,argtypes) in funcs.items():
+        fn = getattr(api,name)
+        fn.restype,fn.argtypes = restype,argtypes
+    display = api.XOpenDisplay(window.display.encode("ascii"))
+    if not display:
+        raise Unobserved("ordinary_scope")
+    try:
+        pid_atom = api.XInternAtom(display,b"_NET_WM_PID",1)
+        if not pid_atom:
+            raise Unobserved("ordinary_scope")
+        scope = OwnedScope(api,display,window,pid_atom)
+        if not scope.root or scope.root == window.xid:
+            raise Unobserved("ordinary_scope")
+        scope.check()
+        yield scope
+    finally:
+        api.XCloseDisplay(display)
+
+
+def _bracket(window, projection, phase, *, clock, owner):
+    lo = clock()
+    # Timing includes both checks. Even an image-free timer/transient must
+    # not borrow a fresh projection epoch from a lost or replaced window.
+    def check():
+        try:
+            owner.check()
+        except (OSError, ValueError) as exc:
+            stage = ("last_letter_scope" if phase in ("timer", "last", "erase")
+                     else "room_scope" if phase in ("source", "handoff")
+                     else "ordinary_scope" if phase == "ordinary" else "story_prefix_ownership")
+            raise Unobserved(stage) from exc
+
+    check()
+    before = projection.read(phase)
+    image = None
+    if before is not None and phase != "timer" and not (
+            phase == "handoff" and before != room.ROOM_PC):
+        mode = "RGB" if phase in ("source", "handoff", "ordinary") or before == State(INTERLUDE, "interlude") else "L"
+        image = window.grab().convert(mode)
+    after = projection.read(phase)
+    check()
+    return Bracket(Acquired(Interval(lo, clock()), image), before, after)
+
+
+def _run(window, projection, checkpoint, *, through_956, clock, sleep, owner):
+    """Keep one owned X receiver and one state projection for every gate."""
+    record_scope(window)
+    Window.command(window, "mousemove", *map(str, TARGET))
+    record_scope(window)
+    outer = clock() + (last.PREFIX_TO_TERMINAL_MS + room.MAX_MS + ordinary.MAX_MS)*NS_MS
+
+    def frame(phase):
+        return _bracket(window, projection, phase, clock=clock, owner=owner)
+
+    def click(approve, **options):
+        return actuate(window, approve, checkpoint, **options)
+
+    result = prefix._run(lambda: frame("prefix"), click, checkpoint, clock=clock, sleep=sleep,
+                         clear_sample=lambda: frame("clear"))
+    if result.get("status") != "OBSERVED" or result.get("stage") != "a01_prefix_through_536":
+        return result
+
+    def sample_erase(spec):
+        capture = frame("erase")
+        if capture.before == capture.after == spec.label:
+            return capture
+        return Bracket(capture.acquisition, None, None)
+
+    result = last.run(lambda: frame("last"), sample_erase, lambda: frame("timer"), click, checkpoint,
+                      clock=clock, sleep=sleep, outer_limit=outer)
+    if result.get("status") != "OBSERVED" or result.get("stage") != last.SUCCESS:
+        return result
+    result = room._transition(lambda: frame("source"), lambda: frame("handoff"), click, checkpoint,
+                              clock=clock, sleep=sleep)
+    if result != {"status": "OBSERVED", "stage": room.SUCCESS}:
+        return result
+    if through_956:
+        result = ordinary._advance(lambda: frame("ordinary"), click, checkpoint, clock=clock, sleep=sleep)
+    else:
+        # Also corroborate the settled MesWait in the observed port frame.
+        # Do not click PC790 in the handoff-only path.
+        start = clock()
+        try:
+            ordinary._settle(lambda: frame("ordinary"), room.ROOM_PC, checkpoint, outgoing=None,
+                             lower=start, limit=start + 1600*NS_MS, clock=clock, sleep=sleep)
+        except Unobserved as exc:
+            return {"status":"NOT_RUN", "stage":str(exc), "expected_pc":room.ROOM_PC}
+    record_scope(window)
+    return result
+
+
+def capture_port(obs, run, role, process, xid, *, nonce, through_956=False):
+    """Call only inside the single owned port role with port_room_state=True."""
+    reason = "story_prefix_opening"
+    try:
+        if (role != "port" or type(through_956) is not bool or process.poll() is not None
+                or (run/".seal-enabled").exists() or (run/".seal-enabled").is_symlink()):
+            raise Unobserved("ordinary_scope")
+        folder = run/"port"
+        node = folder.lstat()
+        if (not stat.S_ISDIR(node.st_mode) or node.st_uid != os.getuid()
+                or stat.S_IMODE(node.st_mode) != 0o700):
+            raise Unobserved("ordinary_scope")
+        projection = RoomProjection(folder/"letter-state", nonce)
+        refs = opening_refs(run/"pair")
+        opening_pair.inspect(run/"pair"/"opening"/role, role, refs, manifest_version=2,
+                             analyze=lambda rows, refs: opening_pair.measure(rows, refs, first_wait_only=True))
+        reason = "story_prefix_live_scope"
+        window = OwnedOpeningWindow(os.environ["DISPLAY"], int(xid), 24, role, process.pid, exact_focus=True)
+        with _owner_scope(window) as owner:
+            result = _run(window, projection, obs.STOP.checkpoint, through_956=through_956,
+                          clock=time.monotonic_ns, sleep=time.sleep, owner=owner)
+        if process.poll() is None:
+            return result
+    except prefix.PrefixRefusal as exc:
+        return {"status": "NOT_RUN", "stage": str(exc), "expected_pc": exc.expected_pc}
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, IndexError, subprocess.SubprocessError) as exc:
+        if isinstance(exc, Unobserved) and str(exc) == "ordinary_scope":
+            reason = "ordinary_scope"
+    return {"status": "NOT_RUN", "stage": reason}

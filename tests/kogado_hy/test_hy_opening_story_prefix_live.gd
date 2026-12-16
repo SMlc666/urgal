@@ -54,7 +54,8 @@ func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	var extend := args == PackedStringArray(["--extend"])
 	var clear_projection := args == PackedStringArray(["--clear-projection"])
-	var ordinary := args == PackedStringArray(["--ordinary-to-956"])
+	var room_projection_check := args == PackedStringArray(["--room-projection"])
+	var ordinary := args == PackedStringArray(["--ordinary-to-956"]) or room_projection_check
 	var room_handoff := args == PackedStringArray(["--room-handoff"]) or ordinary
 	var last_letter := args == PackedStringArray(["--last-letter"]) or room_handoff
 	var clear := args == PackedStringArray(["--clear"]) or clear_projection or last_letter
@@ -75,7 +76,8 @@ func _run() -> void:
 		print("AUTHORED_LAST_LETTER_REQUIRES_NOSYNC")
 		await _finish(2)
 		return
-	if clear_projection:
+	if clear_projection or room_projection_check:
+		room_projection = room_projection_check
 		clear_pair_nonce = "0123456789abcdef0123456789abcdef"
 		if p.config_state.fps_mode != 0:
 			print("AUTHORED_PORT_PROJECTION_REQUIRES_NOSYNC")
@@ -92,7 +94,9 @@ func _run() -> void:
 	var last_click := -1
 	var offset := 0
 	var timer_ticks := 0
+	var timer_projection_count := 0
 	var room_stamps := {}
+	var room_projection_count := {}
 	var outgoing_body: Image
 	var lowest_book := 400
 	var lowest_turnover := 10000
@@ -108,10 +112,25 @@ func _run() -> void:
 			if last_click != 718 or vm.waiting_click or (vm.pc != 720 and vm.novel_mode) \
 					or (vm.pc in [750,758] and vm.active_bg != 1260):
 				break
+			if room_projection_check:
+				_observe()
+				if received_projection == "room %d" % vm.pc:
+					room_projection_count[vm.pc] = int(room_projection_count.get(vm.pc,0)) + 1
+				elif received_projection != "other" or vm.pc in [720,750] \
+						or (vm.pause_phase == vm.Pause.TIMER and vm.wait_timer_ms > 0):
+					print("AUTHORED_PORT_ROOM_PHASE_PROJECTION_REFUSED pc=", vm.pc)
+					break
 			room_stamps[vm.pc] = int(room_stamps.get(vm.pc,0)) + 1
 		if last_letter and vm != null and vm.pc == 698:
 			if vm.waiting_click or vm.revealing_text or last_click != 688:
 				break
+			if room_projection_check:
+				_observe()
+				if received_projection == "timer 698":
+					timer_projection_count += 1
+				elif received_projection != "other" or (vm.pause_phase == vm.Pause.TIMER and vm.wait_timer_ms > 0):
+					print("AUTHORED_PORT_ROOM_TIMER_PROJECTION_REFUSED")
+					break
 			timer_ticks += 1
 		if vm == null or p.app_state != p.AppState.AVG or vm.script_id != 1 \
 				or not vm.waiting_click or vm.revealing_text or vm.pause_phase != vm.Pause.NONE \
@@ -158,6 +177,29 @@ func _run() -> void:
 					break
 				lowest_turnover = mini(lowest_turnover,mini(delta.x,delta.y))
 			outgoing_body = image.duplicate()
+		if room_projection_check:
+			_observe()
+			var mark: Vector2i = NOVEL_MARKER.get(vm.pc, Vector2i.ZERO)
+			var expect_projection := "ordinary %d" % vm.pc if vm.pc >= 790 else "interlude" if vm.pc == 174 \
+					else "wait %d %d %d" % [vm.pc, mark.x, mark.y]
+			if received_projection != expect_projection:
+				print("AUTHORED_PORT_ROOM_WAIT_PROJECTION_REFUSED pc=", vm.pc)
+				break
+			if vm.pc == 790:
+				# Generated negatives; restore before any natural route click.
+				var expected_bg := vm.active_bg
+				vm.active_bg = -1
+				_observe()
+				var wrong_bg_refused := received_projection == "other"
+				vm.active_bg = expected_bg
+				var expected_speed := vm.text_speed
+				vm.text_speed = 60
+				_observe()
+				var wrong_speed_refused := received_projection == "other"
+				vm.text_speed = expected_speed
+				if not wrong_bg_refused or not wrong_speed_refused:
+					print("AUTHORED_PORT_ROOM_OWNERSHIP_NEGATIVE_FAILED")
+					break
 		if clear_projection and vm.pc <= 444:
 			_observe()
 			var marker: Vector2i = NOVEL_MARKER.get(vm.pc, Vector2i.ZERO)
@@ -187,6 +229,12 @@ func _run() -> void:
 				break
 			if last_letter:
 				print("PORT_TIMER_PC698 no_input_ticks=", timer_ticks)
+			if room_projection_check:
+				if timer_projection_count < 100 or not room_projection_count.has(720) or not room_projection_count.has(750) \
+						or int(room_projection_count.get(736,0)) < 100 or int(room_projection_count.get(758,0)) < 100:
+					print("AUTHORED_PORT_ROOM_PROJECTION_COHORT_REFUSED")
+					break
+				print("AUTHORED_PORT_ROOM_PROJECTION=PASS TRANSPORT=NOT_RUN ON_SCREEN=NOT_RUN")
 			print("[PASS] Authored A01: ", offset, " stable waits, ", offset-1,
 					" delivered clicks; terminal PC", vm.pc, " not clicked")
 			await _finish(0)
@@ -195,7 +243,7 @@ func _run() -> void:
 		if clear and vm.pc == 444:
 			var outgoing := p.framebuffer.surface.image.duplicate()
 			click(TARGET, true)
-			if clear_projection:
+			if clear_projection or room_projection_check:
 				_observe()
 				if received_projection != "clear":
 					print("AUTHORED_PORT_CLEAR_PROJECTION_REFUSED")
@@ -208,6 +256,12 @@ func _run() -> void:
 			var outgoing := p.framebuffer.surface.image.duplicate()
 			var clear_pc := vm.pc
 			click(TARGET, true)
+			if room_projection_check:
+				_observe()
+				if received_projection != "erase %d" % clear_pc:
+					print("AUTHORED_PORT_LATE_ERASE_PROJECTION_REFUSED pc=", clear_pc)
+					click(TARGET, false)
+					break
 			if not _verify_clear(outgoing, LATE_APERTURES[clear_pc], clear_pc+18):
 				click(TARGET, false)
 				break
