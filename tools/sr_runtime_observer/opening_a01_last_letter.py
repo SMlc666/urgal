@@ -179,7 +179,7 @@ def run(sample_wait, sample_erase, sample_timer, click, checkpoint, *, clock, sl
         return {"status":"NOT_RUN","stage":stage,"expected_pc":expected}
 
 
-def capture(obs, run_root, game, process, xid):
+def capture(obs, run_root, game, process, xid, *, after_letter=None):
     """Use the existing validated original prefix before adding any gesture."""
     from opening_story_prefix import receipt
     outer = time.monotonic_ns() + PREFIX_TO_TERMINAL_MS*NS_MS
@@ -221,6 +221,8 @@ def capture(obs, run_root, game, process, xid):
         result = run(lambda: bracket(wait, visual=True), clear, lambda: bracket(typed, visual=False),
                      click, checkpoint, clock=time.monotonic_ns, sleep=time.sleep, outer_limit=outer)
         record_scope(window)
+        if after_letter is not None and result.get("status") == "OBSERVED" and result.get("stage") == SUCCESS:
+            return after_letter(window, native, checkpoint)
         return result
 
     return receipt(obs, run_root, game, process, xid, clear=True, continue_route=continuation)
@@ -231,7 +233,13 @@ def published(rc, path, read_report):
         return None
     try:
         with path.open("rb") as report:
-            row = read_report(report)
+            return validate_row(read_report(report))
+    except (OSError, ValueError, TypeError, UnicodeError, RecursionError):
+        return None
+
+
+def validate_row(row):
+    try:
         if type(row) is not dict:
             return None
         if row.get("status") == "OBSERVED" and set(row) == {"status","stage","erases","timer_696"}:
