@@ -228,7 +228,7 @@ def observe(proof, scope, sample, click, checkpoint, *, clock, sleep, passive_ef
     return {"status":"OBSERVED","stage":SUCCESS,"effects":effects}
 
 
-def capture(obs,run,game,process,xid,*,effects=False):
+def capture(obs,run,game,process,xid,*,effects=False,tail=None):
     """Continue only inside the qualified ENV12 role, not from a public row."""
     import subprocess
     import time
@@ -236,6 +236,9 @@ def capture(obs,run,game,process,xid,*,effects=False):
     from opening_escape_stable import Interval, Unobserved
     from opening_escape_x11 import record_scope
     from opening_letter_x11 import actuate
+
+    if tail is not None and (effects is not True or not callable(tail)):
+        raise ValueError("tail requires the private passive actor route")
 
     def continuation(window,native,checkpoint,proof):
         scope = proof.scope
@@ -271,7 +274,8 @@ def capture(obs,run,game,process,xid,*,effects=False):
                     record_scope(window)
 
                 passive_callback["passive_effects"] = lambda terminal: capture_motion(
-                    window,native,scope,terminal,checkpoint,verify_owner,clock=clock,sleep=time.sleep)
+                    window,native,scope,terminal,checkpoint,verify_owner,clock=clock,sleep=time.sleep,
+                    **({"after_close":lambda closed:tail(closed,checkpoint,verify_owner)} if tail is not None else {}))
             row = observe(proof,scope,acquire,lambda approve:actuate(window,approve,checkpoint),
                           checkpoint,clock=clock,sleep=time.sleep,**passive_callback)
             record_scope(window)
