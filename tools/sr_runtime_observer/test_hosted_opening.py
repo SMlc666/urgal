@@ -156,24 +156,39 @@ class DownloadTypeTest(unittest.TestCase):
 class AptProvisionTest(unittest.TestCase):
     def run_helper(self, scenario, *flags):
         helper = Path(__file__).with_name("install_opening_apt.sh")
-        # Stub only sudo. A hung download uses the real GNU timeout with
-        # scaled durations; the trace still checks actual production budgets.
+        # No actual sudo, apt, dpkg, disk mutation or network. Use the real GNU
+        # timeout (scaled down) to check 124 handling separately from apt 100.
         mock = r"""
 scenario=$1
 opening_helper=$2
 shift 2
 attempts=0
+python3() {
+  printf 'profile\n' >&2
+  if [[ "$scenario" == profile-refused ]]; then return 2; fi
+  printf '%s\n' 'Types: deb' 'URIs: https://archive.ubuntu.com/ubuntu/'
+}
 sudo() {
-  printf 'sudo %s\n' "$*"
+  printf 'sudo %s\n' "$*" >&2
+  case "$1" in
+    mktemp) printf '/tmp/urgal-opening-apt.A1B2C3D4\n'; return 0 ;;
+    tee) cat >/dev/null; return 0 ;;
+  esac
   case " $* " in
-    *" update "*) if [[ "$scenario" == index-fails ]]; then return 100; fi ;;
+    *" update "*)
+      if [[ "$scenario" == index-fails || ( "$scenario" == direct-index-fails && "$*" == *A1B2C3D4* ) ]]; then
+        return 100
+      fi
+      ;;
     *" --download-only "*)
       attempts=$((attempts + 1))
       if [[ "$scenario" == hung || ( "$scenario" == retry && "$attempts" == 1 ) ]]; then
         timeout --kill-after=.05s .05s sleep 30
         return $?
       fi
-      if [[ "$scenario" == apt-fails ]]; then return 100; fi
+      if [[ "$scenario" == apt-fails || ( "$scenario" == direct-index-fails && "$attempts" == 1 )
+            || ( "$scenario" == profile-refused && "$attempts" == 1 )
+            || ( "$scenario" == retry-apt && "$attempts" == 1 ) ]]; then return 100; fi
       if [[ "$scenario" == bad-status ]]; then return 126; fi
       ;;
     *" --no-download "*) if [[ "$scenario" == install-fails ]]; then return 100; fi ;;
@@ -185,37 +200,56 @@ echo continued
 """
         proc = subprocess.run(["bash", "-c", mock, "mock-opening-apt", scenario, str(helper), *flags],
                               capture_output=True, text=True, check=False, timeout=5)
-        calls = [line for line in proc.stdout.splitlines() if line.startswith("sudo ")]
+        calls = [line for line in proc.stderr.splitlines() if line.startswith("sudo ")]
         return proc, calls
 
     def test_index_then_acquire_then_one_offline_install(self):
-        for scenario, attempts in (("ok", 1), ("retry", 2)):
+        run, calls = self.run_helper("ok")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("continued", run.stdout)
+        self.assertNotIn("profile\n", run.stderr)
+        self.assertEqual(calls[:2], ["sudo test -s /etc/apt/sources.list.d/ubuntu.sources",
+                                    "sudo dpkg --add-architecture i386"])
+        self.assertEqual(len(calls), 5)
+        self.assertTrue(calls[2].startswith("sudo timeout --kill-after=10s 90s apt-get "))
+        self.assertTrue(calls[2].endswith(" update -qq"))
+        self.assertTrue(calls[3].startswith("sudo timeout --kill-after=10s 180s apt-get "))
+        self.assertTrue(calls[4].startswith("sudo apt-get "))
+        for call in calls[2:]:
+            self.assertIn("Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources", call)
+            self.assertIn("Dir::Etc::sourceparts=-", call)
+            self.assertIn("Acquire::Retries=2", call)
+            self.assertIn("Acquire::http::Timeout=30", call)
+            self.assertIn("Acquire::https::Timeout=30", call)
+        self.assertIn("-y --no-install-recommends wine wine32:i386 xvfb ", calls[3])
+        self.assertEqual(calls[3].split(" --download-only ")[1], calls[4].split(" --no-download ")[1])
+        self.assertNotIn("libpulse-dev", calls[3])
+
+    def test_retry_changes_only_to_refreshed_authenticated_direct_source(self):
+        prefix = "/tmp/urgal-opening-apt.A1B2C3D4"
+        for scenario in ("retry", "retry-apt"):
             with self.subTest(scenario=scenario):
-                run, calls = self.run_helper(scenario)
+                run, calls = self.run_helper(scenario, "--with-title-monitor")
                 self.assertEqual(run.returncode, 0, run.stderr)
-                self.assertIn("continued", run.stdout)
-                self.assertEqual(calls[:2], ["sudo test -s /etc/apt/sources.list.d/ubuntu.sources",
-                                            "sudo dpkg --add-architecture i386"])
-                self.assertTrue(calls[2].startswith("sudo timeout --kill-after=10s 90s apt-get "))
-                self.assertTrue(calls[2].endswith(" update -qq"))
-                self.assertEqual(len(calls), 4 + attempts)
-                downloads = calls[3:-1]
-                for call in downloads:
-                    self.assertTrue(call.startswith("sudo timeout --kill-after=10s 180s apt-get "))
-                    self.assertIn(" install --download-only ", call)
-                self.assertTrue(calls[-1].startswith("sudo apt-get "))
-                self.assertIn(" install --no-download ", calls[-1])
-                for call in calls[2:]:
-                    self.assertIn("Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources", call)
+                apt = [x for x in calls if "apt-get " in x]
+                self.assertEqual(len(apt), 5)
+                self.assertIn("/etc/apt/sources.list.d/ubuntu.sources", apt[0])
+                self.assertIn("/etc/apt/sources.list.d/ubuntu.sources", apt[1])
+                self.assertTrue(apt[2].endswith(" -o APT::Update::Error-Mode=any update -qq"))
+                for call in apt[2:]:
+                    self.assertIn(f"Dir::Etc::sourcelist={prefix}/ubuntu.sources", call)
+                    self.assertIn(f"Dir::State::lists={prefix}/lists/", call)
                     self.assertIn("Dir::Etc::sourceparts=-", call)
-                    self.assertIn("Acquire::Retries=2", call)
-                    self.assertIn("Acquire::http::Timeout=30", call)
-                    self.assertIn("Acquire::https::Timeout=30", call)
-                for call in calls[3:]:
-                    self.assertIn("-y --no-install-recommends wine wine32:i386 xvfb ", call)
-                    self.assertNotIn("libpulse-dev", call)
-                self.assertTrue(all(call.split(" --download-only ")[1] ==
-                                    calls[-1].split(" --no-download ")[1] for call in downloads))
+                    self.assertIn("Acquire::AllowInsecureRepositories=false", call)
+                    self.assertIn("APT::Get::AllowUnauthenticated=false", call)
+                    self.assertIn("Acquire::Check-Valid-Until=true", call)
+                    self.assertIn("Acquire::https::Verify-Peer=true", call)
+                    self.assertIn("Acquire::https::AllowRedirect=false", call)
+                self.assertTrue(apt[3].startswith("sudo timeout --kill-after=10s 180s apt-get "))
+                self.assertEqual(apt[1].split(" --download-only ")[1], apt[3].split(" --download-only ")[1])
+                self.assertEqual(apt[3].split(" --download-only ")[1], apt[4].split(" --no-download ")[1])
+                self.assertIn("libpulse-dev", apt[4])
+                self.assertEqual(calls[-1], f"sudo rm -rf -- {prefix}")
 
     def test_audio_monitor_dependencies_are_explicit(self):
         run, calls = self.run_helper("ok", "--with-title-monitor")
@@ -227,20 +261,52 @@ echo continued
         self.assertEqual(calls, [])
 
     def test_acquisition_failures_never_install_or_continue(self):
-        for scenario, exit_code, attempts in (("index-fails", 100, 0), ("hung", 124, 2),
-                                              ("apt-fails", 100, 2), ("bad-status", 126, 1)):
+        rows = (("index-fails", 100, 0, False), ("hung", 124, 2, True),
+                ("apt-fails", 100, 2, True), ("bad-status", 126, 1, False),
+                ("direct-index-fails", 100, 1, True), ("profile-refused", 2, 1, False))
+        for scenario, exit_code, attempts, cleanup in rows:
             with self.subTest(scenario=scenario):
                 run, calls = self.run_helper(scenario)
-                self.assertEqual(run.returncode, exit_code)
+                self.assertEqual(run.returncode, exit_code, run.stderr)
                 self.assertNotIn("continued", run.stdout)
                 self.assertEqual(sum(" --download-only " in call for call in calls), attempts)
                 self.assertFalse(any(" --no-download " in call for call in calls))
+                self.assertEqual(any("rm -rf -- " in call for call in calls), cleanup)
 
     def test_install_failure_does_not_retry_dpkg(self):
         run, calls = self.run_helper("install-fails")
         self.assertEqual(run.returncode, 100)
         self.assertNotIn("continued", run.stdout)
         self.assertEqual(sum(" --no-download " in call for call in calls), 1)
+
+    def test_deb822_profile_authority(self):
+        from opening_apt_profile import KEYRING, MIRROR, render
+        source = (f"# Ubuntu release archive\nTypes: deb\nURIs: {MIRROR}\n"
+                  f"Suites: noble noble-updates noble-backports\nComponents: main universe\n"
+                  f"Signed-By: {KEYRING}\n\n"
+                  f"Types: deb\nURIs: {MIRROR}\nSuites: noble-security\n"
+                  f"Components: main restricted\nSigned-By: {KEYRING}\n")
+        out = render(source)
+        self.assertIn("URIs: https://archive.ubuntu.com/ubuntu/\nSuites: noble noble-updates noble-backports\nComponents: main universe\n", out)
+        self.assertIn("URIs: https://security.ubuntu.com/ubuntu/\nSuites: noble-security\nComponents: main restricted\n", out)
+        self.assertNotIn(MIRROR, out)
+        self.assertEqual(out.count(f"Signed-By: {KEYRING}"), 2)
+        for bad in (source.replace(MIRROR, "https://example.com/ubuntu"),
+                    source.replace(KEYRING, "/tmp/foreign.gpg"),
+                    source.replace("noble-updates", "plucky"),
+                    source.replace("main universe", "main foreign"),
+                    source.replace("main universe", "main main"),
+                    source.replace("noble-updates", "noble"),
+                    source.replace("noble-security", "noble-updates"),
+                    source.replace("Types: deb", "Types: deb deb-src"),
+                    source.replace("Types: deb", "Types: deb\nTrusted: yes"),
+                    source.replace("Types: deb", "Types: deb\nCheck-Valid-Until: no"),
+                    source.replace("Types: deb", "Types: deb\nArchitectures: amd64"),
+                    source.replace("Types: deb", "Types: deb\nURIs: https://example.com"),
+                    source.replace("Types: deb", "Types: deb\n Signed-By: alternate"),
+                    source + "\x00"):
+            with self.assertRaises(ValueError):
+                render(bad)
 
 
 class PackageTest(unittest.TestCase):

@@ -24,16 +24,49 @@ install=(-y --no-install-recommends "${packages[@]}")
 echo 'Opening dependencies: refresh signed Ubuntu indexes.'
 sudo timeout --kill-after=10s 90s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update -qq
 
+apt_tmp=
+cleanup() {
+  if [[ -n "$apt_tmp" ]]; then sudo rm -rf -- "$apt_tmp"; fi
+}
+
+use_direct_archive() {
+  local profile candidate
+  profile=$(python3 -B "$(dirname -- "${BASH_SOURCE[0]}")/opening_apt_profile.py") || return $?
+  candidate=$(sudo mktemp -d /tmp/urgal-opening-apt.XXXXXXXX) || return $?
+  if [[ ! "$candidate" =~ ^/tmp/urgal-opening-apt\.[a-zA-Z0-9]{8}$ ]]; then return 2; fi
+  apt_tmp=$candidate
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  # Both sources and index state are fresh and writable only by root/apt.
+  printf '%s\n' "$profile" | sudo tee "$apt_tmp/ubuntu.sources" >/dev/null || return $?
+  sudo chmod 0644 "$apt_tmp/ubuntu.sources" || return $?
+  sudo mkdir -m 0755 -- "$apt_tmp/lists" || return $?
+  sudo chmod 0755 "$apt_tmp" || return $?
+  apt_options[1]="Dir::Etc::sourcelist=$apt_tmp/ubuntu.sources"
+  apt_options+=(
+    -o "Dir::State::lists=$apt_tmp/lists/"
+    -o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false
+    -o Acquire::AllowWeakRepositories=false -o APT::Get::AllowUnauthenticated=false
+    -o Acquire::Check-Valid-Until=true -o Acquire::https::Verify-Peer=true -o Acquire::https::Verify-Host=true
+    -o Acquire::http::AllowRedirect=false -o Acquire::https::AllowRedirect=false
+  )
+  echo 'Opening dependencies: refresh signed direct Ubuntu indexes for the second attempt.'
+  sudo timeout --kill-after=10s 90s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update -qq
+}
+
 for attempt in 1 2; do
   echo "Opening dependencies: download attempt $attempt/2."
   if sudo timeout --kill-after=10s 180s apt-get "${apt_options[@]}" install --download-only "${install[@]}"; then
     break
   else
     status=$?
-    # apt's failure or GNU timeout's expiry/kill can leave valid cached
-    # archives. Retry the exact acquisition once; apt rechecks integrity.
     case "$attempt:$status" in
-      1:100|1:124|1:137) continue ;;
+      1:100|1:124|1:137)
+        if use_direct_archive; then continue; else status=$?; fi
+        echo 'Opening dependencies: direct archive setup failed; no install attempted.' >&2
+        exit "$status"
+        ;;
       *) echo 'Opening dependencies: download failed; no install attempted.' >&2; exit "$status" ;;
     esac
   fi
