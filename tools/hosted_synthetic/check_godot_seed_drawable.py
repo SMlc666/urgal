@@ -24,6 +24,7 @@ TITLE="Urgal Seed Pipe Fixture"
 DONT=("DISPLAY","XAUTHORITY","WAYLAND_DISPLAY","XENVIRONMENT","URGAL_SR_DIR","KOGADO_SR_DIR",
       "YOSUGA_GAME_DIR","WINEPREFIX")
 HEX=rb"[0-9a-f]{32}"
+BIND=re.compile(rb"FX_SEED_BIND ("+HEX+rb") ([1-9][0-9]{0,9}) (19) ([1-9][0-9]{0,18}) ([0-9]{1,10})\n")
 READY=re.compile(rb"FX_SEED_READY ("+HEX+rb") ([1-9][0-9]{0,9}) (19) ([1-9][0-9]{0,18}) ([0-9]{1,10})\n")
 ACK=re.compile(rb"FX_SEED_ACK ("+HEX+rb") ("+HEX+rb") ([1-9][0-9]{0,9}) (19) (20) ([1-9][0-9]{0,18}) ([0-9]{1,10})\n")
 WHITE=((255,255),)*3
@@ -85,7 +86,7 @@ def cohort(sample,phase,gen,token,body=None):
 
 
 def channel_line(app,end,phase):
-    if phase not in ("ready","ack","eof"):
+    if phase not in ("bind","ready","ack","eof"):
         raise ValueError("invalid fixture phase")
     try:
         return read_line(app.stdout.fileno(),end)
@@ -98,7 +99,7 @@ def channel_line(app,end,phase):
 
 
 def cue(app,matcher):
-    phase="ready" if matcher is READY else "ack"
+    phase={BIND:"bind",READY:"ready",ACK:"ack"}[matcher]
     end=time.monotonic_ns()+5_000_000_000
     for _ in range(28):
         line=channel_line(app,end,phase)
@@ -139,9 +140,9 @@ def run(godot,xvfb,*,portable=False,freeze=False):
                               "--script","seed.gd","--",*arg],stdout=subprocess.PIPE,
                              stdin=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0,env=env,umask=0o077)
         stack.callback(stop,app)
-        ready=cue(app,READY)
-        local,xid=int(ready[4]),int(ready[5])
-        need(ready[1]==nonce and int(ready[2])==app.pid and owned(app,godot) and server_owned()
+        binding=cue(app,READY if portable else BIND)
+        local,xid=int(binding[4]),int(binding[5])
+        need(binding[1]==nonce and int(binding[2])==app.pid and owned(app,godot) and server_owned()
              and (xid==0 if portable else 1<xid<=0x1fffffff),"fixture_process_ready")
         if not portable:
             for key,value in creds.items():
@@ -156,6 +157,12 @@ def run(godot,xvfb,*,portable=False,freeze=False):
             focus(creds,xid)
             window=OwnedOpeningWindow(creds["DISPLAY"],xid,24,"port",app.pid,exact_focus=True)
             owner=stack.enter_context(_owner_scope(window))
+            # Administrative focus may precede the first completed draw.
+            # Only the subsequent, same-identity READY and optical cohort
+            # can establish that the generated owner actually drew.
+            ready=cue(app,READY)
+            need(ready.groups()==binding.groups() and owned(app,godot) and server_owned(),
+                 "fixture_ready_retargeted")
 
             def verify():
                 need(owned(app,godot) and server_owned(),"fixture_receiver_lost")
@@ -218,7 +225,7 @@ class OpticalTests(unittest.TestCase):
         from unittest.mock import Mock,patch
         app=Mock()
         with patch(__name__+".read_line",side_effect=Unobserved("fixture_channel_read")):
-            for phase in ("ready","ack","eof"):
+            for phase in ("bind","ready","ack","eof"):
                 for status,suffix in ((None,"waiting"),(2,"refused"),(-11,"exited")):
                     app.poll.return_value=status
                     with self.subTest(phase=phase,status=status):
@@ -226,6 +233,16 @@ class OpticalTests(unittest.TestCase):
                             channel_line(app,50,phase)
             with self.assertRaises(ValueError):
                 channel_line(app,50,"arbitrary-provider-text")
+
+    def test_binding_and_completed_draw_are_distinct(self):
+        same=b" "+b"1"*32+b" 123 19 321 10485\n"
+        bind=BIND.fullmatch(b"FX_SEED_BIND"+same)
+        ready=READY.fullmatch(b"FX_SEED_READY"+same)
+        self.assertIsNone(READY.fullmatch(b"FX_SEED_BIND"+same))
+        self.assertIsNone(BIND.fullmatch(b"FX_SEED_READY"+same))
+        self.assertEqual(bind.groups(),ready.groups())
+        wrong=READY.fullmatch(b"FX_SEED_READY"+same.replace(b" 10485",b" 10486"))
+        self.assertNotEqual(bind.groups(),wrong.groups())
 
     def test_duplicate_frame_cannot_complete_cohort(self):
         from unittest.mock import Mock,patch
