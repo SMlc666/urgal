@@ -4,6 +4,8 @@ from statistics import median
 
 from PIL import Image
 
+from opening_album_atlas import valid_details
+
 from opening_escape_stable import Interval, NS_MS, Unobserved, valid
 from opening_letter_x11 import ALBUM_ENTRY, ALBUM_EXIT
 from native_album_held import INPUT_STATES
@@ -54,8 +56,9 @@ class Shot:
 
 
 class Anchors:
-    def __init__(self, title, title_album, album, held, wait, noise, *, album_hover=None):
+    def __init__(self, title, title_album, album, held, wait, noise, *, album_hover=None, exit_atlas=None):
         self.title, self.album = _rgb(title), _rgb(album)
+        self.exit_atlas = exit_atlas
         self.held, self.hover = _rgb(held), _rgb(title_album)
         noise, atlas = _rgb(noise), _rgb(wait, (240,352))
         self.page = [p for p in _pos((5,5,635,475),13)
@@ -336,10 +339,14 @@ def safe_receipt(row):
             stage = side.get("stage")
             if type(stage) is not str or stage not in RESULT_STAGES:
                 return None
-            if (set(side) != {"status","stage"} and
-                    (set(side) != {"status","stage","native_button"} or role != "original"
-                     or stage not in NATIVE_HELD_STAGES or type(side["native_button"]) is not str
-                     or side["native_button"] not in INPUT_STATES)):
+            extras = set(side)-{"status","stage"}
+            if extras and (role != "original" or stage not in NATIVE_HELD_STAGES
+                           or extras-{"native_button","atlas_button"}):
+                return None
+            if ("native_button" in extras and
+                    (type(side["native_button"]) is not str or side["native_button"] not in INPUT_STATES)):
+                return None
+            if "atlas_button" in extras and not valid_details(side["atlas_button"]):
                 return None
             continue
         if set(side)!={"status",*KEYS} or side["status"]!="OBSERVED":

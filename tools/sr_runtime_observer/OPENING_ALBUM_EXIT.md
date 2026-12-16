@@ -107,3 +107,36 @@ The port reported a short stable-title cohort in the same run. The
 collector now checks both count and elapsed span before voluntary stop.
 The existing scoring, capture-gap limits, caps and true timeout are
 unchanged; a genuine truncated or noncontiguous cohort remains refused.
+
+
+[Run 79](https://github.com/SMlc666/urgal/actions/runs/49773046085)
+reported original `down_with_pressed_tile` but an EXIT appearance
+matching hover. The port qualified all four release landmarks. The
+original observation alone cannot distinguish its engine's generated
+output from an incorrect composed optical reference.
+
+The optional source-atlas diagnostic does not use any composited Urgal
+frame as its reference. The pinned authored EXIT is 60×14 at (469,434),
+with a 60×56 `AlbumBtnExit.png` strip. The native selector chooses focus
+index 1 or down index 2 (4DC32B/4DC316), the setter creates an
+invalidation (4D5B34→4D63A4→4D6344), and the normal draw path computes
+the tile-Y stride as source height / NumBlock × index (4DA61E–4DA67D).
+That code path supplies neither a completed draw nor a present receipt.
+The probe only checks pixels where **both** authored tiles have full
+opacity and differ strongly; it converts source RGB to the same RGB565
+format as the observable X11 picture. It neither estimates an alpha or
+placement from the live frame nor assumes translucent native compositing
+is equal to the port. The 552 discriminating authored cells outside
+the cursor guard are fully opaque.
+
+The original's refused row can publish `atlas_button.earlier_sample` and
+`atlas_button.held_sample` as fixed labels only. The earlier capture was
+already taken when budget allowed; we do not add a sample, change press
+duration, or add a gesture. It needs an ordered, timely pre-release
+Album image. Agreement with the independent hover tile despite app tile 2
+rules against ordinary compositing or crop math in the port reference as
+the *only* explanation. It does not tell whether the native engine
+substituted an input surface, skipped a draw, or presented late. An
+independent pressed-tile match against a composed hover refusal instead
+indicates conflicting references, not parity. Missing/ambiguous optical
+evidence never changes the held-source acceptance gate.
