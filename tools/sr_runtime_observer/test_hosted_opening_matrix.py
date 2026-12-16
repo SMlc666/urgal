@@ -31,6 +31,111 @@ def fake_zip():
     return data.getvalue()
 
 
+class ProfileMatrixTests(unittest.TestCase):
+    def test_same_host_three_clean_arms_and_reap_gate(self):
+        authored = b"[SR]\r\nFPSMode=Full\r\n"
+        nosync = authored.replace(b"=Full", b"=NoSync")
+        for interrupted in (False, True):
+            with self.subTest(interrupted=interrupted), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                archive = root/"original_zip_sha256.zip"
+                with zipfile.ZipFile(archive, "w") as z:
+                    z.writestr("game/SR.exe", GAME_BYTES)
+                    z.writestr("game/SR.ini", authored)
+                pin = hashlib.sha256(archive.read_bytes()).hexdigest()
+                calls = []
+                out = io.StringIO()
+
+                def worker(argv, *, env, **options):
+                    run = Path(argv[-2])
+                    i = len(calls)
+                    self.assertEqual(env["SR_OPENING_NATIVE_PRESENT_TRACE"], "core")
+                    self.assertFalse((run/".seal-enabled").exists())
+                    self.assertEqual((run/"game"/"SR.ini").read_bytes(), nosync if i == 1 else authored)
+                    self.assertEqual(Path(env["HOME"]).parent, run)
+                    self.assertFalse((run/"prior-write").exists())
+                    self.assertTrue(all(not old.exists() for old in calls))
+                    calls.append(run)
+                    (run/"prior-write").touch()
+                    (run/"game"/"SR.ini").write_text("mutated")
+                    (run/"report.json").write_text(json.dumps(CORE), encoding="ascii")
+                    return SimpleNamespace(wait=lambda: 2)
+
+                with patch.object(sys, "path", [str(hosted.ROOT/"tools/hosted_synthetic"), *sys.path]), \
+                        patch.object(hosted, "ORIGINAL_WINDOW_INI", hashlib.sha256(authored).hexdigest()), \
+                        patch.object(hosted, "matrix_has_no_children", return_value=True), \
+                        patch.object(hosted, "matrix_drain_adopted_children",
+                                     side_effect=["confirmed", "children_still_live" if interrupted else "confirmed",
+                                                  "confirmed"]), \
+                        patch("observe.enable_subreaper"), patch.object(hosted.subprocess, "Popen", side_effect=worker), \
+                        patch.object(hosted, "set_diagnostic_nosync", wraps=hosted.set_diagnostic_nosync) as edit, \
+                        patch.object(hosted, "verify_diagnostic_full", wraps=hosted.verify_diagnostic_full) as verify, \
+                        redirect_stdout(out):
+                    hosted.run_original_diagnostic_matrix(root, archive, pin, fps_profiles=True)
+                self.assertEqual(edit.call_count, 1)
+                self.assertEqual(verify.call_count, 1 if interrupted else 2)
+                rows = out.getvalue().splitlines()
+                self.assertEqual([line.split()[0] for line in rows],
+                                 ["OPENING_MATRIX_ARM=full_before", "OPENING_MATRIX_ARM=nosync",
+                                  "OPENING_MATRIX_ARM=full_after"])
+                self.assertEqual(len(calls), 2 if interrupted else 3)
+                self.assertEqual("prior_arm_cleanup_unverified" in rows[-1], interrupted)
+                self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), pin)
+
+
+    def test_each_arm_authenticates_pristine_full_profile_before_launch(self):
+        authored = b"[SR]\r\nFPSMode=Full\r\n"
+        roles = ("full_before", "nosync", "full_after")
+        for arm, kind in ((0, "missing"), (0, "wrong"), (1, "wrong"), (2, "link")):
+            with self.subTest(arm=arm, kind=kind), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                archive = root/"original_zip_sha256.zip"
+                survivor = root/"unowned.ini"
+                survivor.write_bytes(authored)
+                with zipfile.ZipFile(archive, "w") as z:
+                    z.writestr("fixture/SR.exe", GAME_BYTES)
+                    z.writestr("fixture/SR.ini", authored)
+                pin = hashlib.sha256(archive.read_bytes()).hexdigest()
+                real_unpack = hosted.unpack
+                extracted, launched = [], []
+                out = io.StringIO()
+
+                def unpack(source, game, digest):
+                    real_unpack(source, game, digest)
+                    extracted.append(game)
+                    if len(extracted) != arm + 1:
+                        return
+                    ini = game/"SR.ini"
+                    if kind == "wrong":
+                        ini.write_bytes(authored.replace(b"=Full", b"=NoSync"))
+                    else:
+                        ini.unlink()
+                        if kind == "link":
+                            ini.symlink_to(survivor)
+
+                def worker(argv, **_):
+                    run = Path(argv[-2])
+                    launched.append(run)
+                    (run/"report.json").write_text(json.dumps(CORE), encoding="ascii")
+                    return SimpleNamespace(wait=lambda: 2)
+
+                with patch.object(sys, "path", [str(hosted.ROOT/"tools/hosted_synthetic"), *sys.path]), \
+                        patch.object(hosted, "ORIGINAL_WINDOW_INI", hashlib.sha256(authored).hexdigest()), \
+                        patch.object(hosted, "unpack", side_effect=unpack), \
+                        patch.object(hosted, "matrix_has_no_children", return_value=True), \
+                        patch.object(hosted, "matrix_drain_adopted_children", return_value="confirmed"), \
+                        patch("observe.enable_subreaper"), patch.object(hosted.subprocess, "Popen", side_effect=worker), \
+                        redirect_stdout(out), self.assertRaises(hosted.SourceFailure) as caught:
+                    hosted.run_original_diagnostic_matrix(root, archive, pin, fps_profiles=True)
+                self.assertEqual(caught.exception.stage, hosted.SourceStage.NOSYNC_INI_UNVERIFIED)
+                self.assertEqual(len(launched), arm)
+                self.assertEqual(len(extracted), arm + 1)
+                self.assertEqual(out.getvalue().splitlines()[-1], f"OPENING_MATRIX_ARM={roles[arm]} "
+                                 "CURSOR=source_diagnostic_nosync_ini_unverified SUMMARY=none")
+                self.assertEqual(survivor.read_bytes(), authored)
+                self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), pin)
+
+
 class MatrixEntryTests(unittest.TestCase):
     def drive(self, callback=None, *, locator_pin=None, archive_pin=None, adopted_child=None):
         bundle = fake_zip()
@@ -320,15 +425,17 @@ print("kernel subreaper cases verified")
         real = next(c for c in conditions if "inputs.mode == 'real'" in c)
         for gate in ("github.repository == 'SMlc666/urgal'", "github.ref == 'refs/heads/main'",
                      "github.actor == github.repository_owner", "github.triggering_actor == github.repository_owner",
-                     "|| inputs.mode == 'original-diagnostic-matrix'"):
+                     "|| inputs.mode == 'original-diagnostic-matrix'", "|| inputs.mode == 'original-fps-matrix'"):
             self.assertIn(gate, real)
         self.assertIn("environment: first-opening-approved", text)
         self.assertIn("group: approved-first-opening\n  cancel-in-progress: false", text)
-        self.assertIn("surface-virtual-windowed-large, original-diagnostic-matrix]", text)
+        self.assertIn("surface-virtual-windowed-large, original-diagnostic-matrix, original-fps-matrix]", text)
         for name in ("Install pinned Godot and prepare the asset-free port", "Upload encrypted opening evidence"):
             condition = text.split("- name: " + name, 1)[1].splitlines()[1]
-            self.assertIn("inputs.mode != 'original-diagnostic-matrix'", condition)
-        self.assertIn('"$OPENING_MODE" != "original-diagnostic-matrix" && -f', text)
+            for mode in ("original-diagnostic-matrix", "original-fps-matrix"):
+                self.assertIn(f"inputs.mode != '{mode}'", condition)
+        self.assertIn('"$OPENING_MODE" != "original-diagnostic-matrix" && "$OPENING_MODE" != "original-fps-matrix" && -f',
+                      text)
 
 
 if __name__ == "__main__":

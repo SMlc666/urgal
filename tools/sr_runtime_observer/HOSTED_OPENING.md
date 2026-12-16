@@ -204,6 +204,17 @@ or upload captures, even if an old evidence file exists. Ordinary paired
 runs keep their authored configuration. This diagnostic does not establish
 parity at the authored Full setting.
 
+The separate `original-fps-matrix` diagnostic requires `cache_only`
+and native calibration. It runs the same original-only core trace in
+three sequential, clean Wine sessions on one hosted runner: authored
+Full, NoSync, then authored Full again. Only the middle extraction is
+changed, by the same strict one-field policy. Every arm first verifies
+the exact authored Full INI; neither Full arm rewrites it. The next arm requires
+verified cleanup of the previous one. Treat failed collection as
+unobserved, not black or healthy. A difference in sampled condition
+rates on one host is not a physical display measurement, a rendering
+cause, or original/port parity.
+
 The owner/main manual job, in the existing `first-opening-approved`
 environment, can reuse the pinned original ZIP from GitHub Actions cache.
 The sole cached file is `opening-original.zip.gpg`; the exact key is the
