@@ -7,13 +7,13 @@ import ctypes as c
 import struct
 import sys
 
-from opening_escape_x11 import D, I, P
 from xrecord_copyarea import COPY_AREA, CopyRecorder
+import xrecord_shm as shmmod
 
 
 COPY_PLANE = 63
 PUT_IMAGE = 72
-SHM_PUT_IMAGE = 3
+SHM_PUT_IMAGE = shmmod.SHM_PUT_IMAGE
 MAX_GENERATED_WORDS = 9_606  # 160 * 120 * 2 bytes of RGB565 + header
 WIRE = {
     COPY_PLANE: "BBHIIIhhhhHHI",
@@ -21,17 +21,6 @@ WIRE = {
     "SHM": "BBHIIHHHHHHhhBBBBII",
 }
 EXPECTED_WIDTH, EXPECTED_HEIGHT, EXPECTED_DEPTH = 160, 120, 16
-
-
-def supported_opcode(x11, display, name):
-    query = x11.XQueryExtension
-    query.argtypes, query.restype = [D, c.c_char_p, P(I), P(I), P(I)], I
-    major, event, error = I(), I(), I()
-    if not query(display, name, c.byref(major), c.byref(event), c.byref(error)):
-        return None
-    if not 128 <= major.value <= 255:
-        raise ValueError("invalid_x11_extension")
-    return major.value
 
 
 def route(*, header, words, swapped, client, owners, mask, shm, exact):
@@ -62,15 +51,11 @@ def route(*, header, words, swapped, client, owners, mask, shm, exact):
             return None
         kind = "core_upload"
     elif opcode == shm and minor == SHM_PUT_IMAGE:
-        if words != 10 or len(header) != 40:
-            raise ValueError("invalid_shm_upload")
-        (_, _, _, dst, gc, image_w, image_h, sx, sy, w, h, dx, dy, depth, fmt,
-         event, _pad, segment, offset) = struct.unpack(order + WIRE["SHM"], header)
-        if gc & mask != client or segment & mask != client or not dst or event not in (0, 1):
-            raise ValueError("invalid_shm_upload")
-        if (depth != EXPECTED_DEPTH or fmt != 2 or not w or not h or sx + w > image_w
-                or sy + h > image_h or offset & 3):
+        upload = shmmod.decode(header, words=words, opcode=shm, swapped=swapped,
+                               client=client, clients=owners, mask=mask, depth=EXPECTED_DEPTH)
+        if upload is None:
             return None
+        dst, dx, dy, w, h = upload.dst, upload.x, upload.y, upload.width, upload.height
         kind = "shm_upload"
     else:
         raise ValueError("wrong_transport_request")
@@ -90,7 +75,7 @@ class FixtureTransport(CopyRecorder):
         self.shm = None
 
     def _request_ranges(self):
-        self.shm = supported_opcode(self.x11, self.ctrl, b"MIT-SHM")
+        self.shm = shmmod.extension_opcode(self.x11, self.ctrl, b"MIT-SHM")
         fixed = (*super()._request_ranges(), (COPY_PLANE, None), (PUT_IMAGE, None))
         return fixed if self.shm is None else (*fixed, (self.shm, SHM_PUT_IMAGE))
 

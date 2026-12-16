@@ -16,6 +16,7 @@ from opening_escape_x11 import (
     record_connection, record_scope,
 )
 from xres_copy_clients import owned_clients
+import xrecord_shm as shm
 
 
 VERSION = b"9.0~repack-4build3"
@@ -202,11 +203,50 @@ class CopyRecorder:
         return {"status": "exact_target_requests_observed", "counts": counts}
 
 
+class NativeRequests(CopyRecorder):
+    """One protected same-PID stream: Core CopyArea and fixed MIT-SHM only."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.shm_opcode = None
+        self.shm_counts = Counter()
+
+    def _request_ranges(self):
+        self.shm_opcode = shm.extension_opcode(self.x11, self.ctrl, b"MIT-SHM")
+        copyarea = super()._request_ranges()
+        if self.shm_opcode is None:
+            return copyarea
+        return (*copyarea, (self.shm_opcode, shm.SHM_PUT_IMAGE))
+
+    def _request(self, item):
+        if item.data_len == 7:
+            super()._request(item)
+            return
+        if item.data_len != shm.WORDS:
+            raise ValueError("native_transfer_budget")
+        upload = shm.decode(c.string_at(item.data, shm.WORDS * 4), words=item.data_len,
+                            opcode=self.shm_opcode, swapped=bool(item.client_swapped),
+                            client=item.id_base, clients=self.owners, mask=self.mask, depth=16)
+        category = shm.owned_extent(upload, self.dimensions)
+        if category is not None:
+            self.shm_counts[category] += 1
+
+    def shm_result(self):
+        if self.error or self.state != "closed":
+            return {"status": "unavailable"}
+        if self.shm_opcode is None:
+            return {"status": "extension_unavailable"}
+        if not self.shm_counts:
+            return {"status": "exact_target_not_observed"}
+        return {"status": "exact_target_requests_observed",
+                "counts": dict(sorted(self.shm_counts.items()))}
+
+
 @contextmanager
 def watch(window):
     """Actual authored native route uses existing role/focus/ancestry guards."""
     record_scope(window)
-    with record_connection(window.display, lambda *h: CopyRecorder(*h, {window.xid: (640, 480)},
+    with record_connection(window.display, lambda *h: NativeRequests(*h, {window.xid: (640, 480)},
                                                   expected_pid=window.expected_pid)) as tap:
         yield tap
         record_scope(window)

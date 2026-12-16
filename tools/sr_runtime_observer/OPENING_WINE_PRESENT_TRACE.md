@@ -315,9 +315,29 @@ observer inspects only its bounded wire header. The test independently
 reads both windows and requires no qualifying B request from the initial
 A paint or the subsequent failed API operation.
 
-Only the asset-free fixture extends its subscription. The actual native
-warning arm continues to select exactly CopyArea and never intercepts
-original upload packets. Extend that worker only after the generated
-run establishes which fixed-size request is useful and after rechecking
-Full failure reproduction on the same runner. None of these request
-forms certify server completion or a coherent pre-submit source.
+The [qualified Wine fixture execution](https://github.com/SMlc666/urgal/actions/runs/49771654311/job/153331687771)
+observed the window update through `shm_upload_exact_roi`, with no
+qualifying B upload after the failed operation. This identifies a useful
+candidate branch without implying the original uses it.
+
+The already cache-only native Full warning arm can now add `x11_shm`
+from exactly one MIT-SHM extension request type, PutImage. This shares
+the existing XRes same-local-PID/terminal marker scope and CopyArea
+budget. The server request is ten words; the observer copies only that
+fixed 40-byte header. It requires an exact owned drawable, sender-owned
+GC and SHM ID, RGB565-compatible depth/format, and a bounded source
+rectangle entirely inside the declared image with the requested
+destination rectangle entirely inside the actual 640×480 target. Counts
+distinguish a full requested rectangle from a partial one. Missing
+extension, no qualifying request, and broken witnessing stay separate.
+
+No Core PutImage payload is selected in the native run; no attachment,
+shared-memory read, source data, request IDs, or pixels are introduced
+by this witness. It does not force a flush, acknowledge a server
+completion, associate any particular request with a black sample, or
+establish same-generation source pixels. The independent prior
+root/application window capture and native wait remain unchanged.
+Compare Full with and without recording on the same runner before
+interpreting any apparent failure disappearance; a clean instrumented
+cohort is inconclusive. The protected original route is not exercised
+by the generated CI.

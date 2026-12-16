@@ -117,6 +117,40 @@ class TraceIntegration(unittest.TestCase):
                     if valid:
                         self.assertEqual(json.loads(outcome[1]), row)
 
+    def test_mit_shm_receipt_publishes_only_fixed_destination_request_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "report.json"
+            observed = {"status": "exact_target_requests_observed", "counts": {
+                "owned_full_upload_request": 1, "owned_partial_upload_request": 3}}
+            empty = {"status": "exact_target_not_observed"}
+            same_stream = {"status": "exact_target_requests_observed", "counts": {
+                "owned_partial_copy_request": 36}}
+            for copy, upload, allowed in (
+                (same_stream, observed, True),
+                (empty, {"status": "extension_unavailable"}, True),
+                (empty, {"status": "exact_target_not_observed"}, True),
+                ({"status": "unavailable"}, {"status": "unavailable"}, True),
+                ({"status": "unavailable"}, observed, False),
+                (empty, {"status": "unavailable"}, False),
+                (None, observed, False),
+                (empty, {"status": "completed"}, False),
+                (empty, {"status": "exact_target_requests_observed", "counts": {"segment": 1}}, False),
+                (empty, {"status": "exact_target_not_observed", "xid": 2}, False),
+                (same_stream, {"status": "exact_target_requests_observed", "counts": {
+                    "owned_full_upload_request": 1000}}, False),
+            ):
+                with self.subTest(copy=copy, upload=upload):
+                    row = receipt()
+                    trace = row["trace"]
+                    if copy is not None:
+                        trace["x11_copyarea"] = copy
+                    trace["x11_shm"] = upload
+                    path.write_text(json.dumps(row), encoding="ascii")
+                    result = present.published(2, path, hosted.read_report)
+                    self.assertEqual(result is not None, allowed)
+                    if allowed:
+                        self.assertEqual(json.loads(result[1]), row)
+
     def test_optional_interval_metadata_accepts_legacy_and_rejects_inconsistency(self):
         from copy import deepcopy
 
@@ -282,3 +316,46 @@ class TraceIntegration(unittest.TestCase):
         self.assertEqual(calls[0][:2], ("present-diagnostic", "original"))
         self.assertTrue(calls[0][2]["virtual"])
         self.assertIsInstance(calls[0][2]["present_trace"], present.LiveTrace)
+
+    def test_native_warning_entry_runs_one_shared_tap_only_when_qualified(self):
+        run, obs = Path("/fixture"), SimpleNamespace(STOP=SimpleNamespace(checkpoint=Mock()))
+
+        @contextmanager
+        def role(*_args, **_kwargs):
+            yield SimpleNamespace(pid=1), "32"
+
+        for warnings, pinned in ((True, True), (True, False), (False, True)):
+            with self.subTest(warnings=warnings, pinned=pinned):
+                window = Mock(xid=32)
+                vm = Mock(return_value=cal.WaitSample.EXACT_WAIT)
+                tap = Mock()
+                tap.result.return_value = {"status": "exact_target_not_observed"}
+                tap.shm_result.return_value = {"status": "exact_target_requests_observed",
+                                               "counts": {"owned_partial_upload_request": 1}}
+                with (patch.object(present, "verify_wine9", return_value=True),
+                      patch.object(route, "VirtualOpeningWindow", return_value=window),
+                      patch.dict(os.environ, {"DISPLAY": ":99"}),
+                      patch.object(cal, "owned_wait", return_value=nullcontext(vm)),
+                      patch.object(cal, "observe_title"), patch.object(cal, "start_verified"),
+                      patch.object(xdiag, "trace_sampler", return_value=nullcontext(Mock())),
+                      patch.object(present, "burst", return_value=(4, 2, 2, [Mock()] * 4)),
+                      patch.object(present.LiveTrace, "summarize", return_value=receipt()["trace"]),
+                      patch("xrecord_copyarea.verify_package", return_value=pinned) as qualify,
+                      patch("xrecord_copyarea.watch", return_value=nullcontext(tap)) as watch):
+                    output = io.BytesIO()
+                    self.assertEqual(present.diagnose(role, obs, run, "", run/"game", {}, output,
+                                                      warnings=warnings), 2)
+                row = json.loads(output.getvalue())
+                self.assertEqual(row["status"], "NOT_RUN")
+                self.assertEqual(row["phase"], "receipt")
+                self.assertEqual(qualify.call_count, int(warnings))
+                self.assertEqual(watch.call_count, int(pinned and warnings))
+                if pinned and warnings:
+                    self.assertEqual(row["trace"]["x11_copyarea"], tap.result.return_value)
+                    self.assertEqual(row["trace"]["x11_shm"], tap.shm_result.return_value)
+                elif warnings:
+                    self.assertEqual(row["trace"]["x11_copyarea"], {"status": "unavailable"})
+                    self.assertEqual(row["trace"]["x11_shm"], {"status": "unavailable"})
+                else:
+                    self.assertNotIn("x11_copyarea", row["trace"])
+                    self.assertNotIn("x11_shm", row["trace"])
