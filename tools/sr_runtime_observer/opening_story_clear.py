@@ -3,7 +3,8 @@ from PIL import ImageChops, ImageFilter, ImageStat
 
 from opening_escape_stable import NS_MS, Unobserved, geometry, valid
 from opening_letter_route import FRAME_MS, GAP_MS, State, novel_book_box, wait_state
-from opening_letter_x11 import LONG_HOLD_CAP_MS, LONG_HOLD_MS, LONG_LATE_MIN_GAP_MS
+from opening_letter_x11 import (LONG_HOLD_CAP_MS, LONG_HOLD_MS, LONG_LATE_MIN_GAP_MS,
+                                 TIMING_STAGE, StoryClearTimingRefusal)
 
 INK = (58, 172, 580, 226)  # Old lower rows; the new page starts up at y48.
 CONTROLS = ((15, 60, 52, 280), (590, 60, 628, 280))
@@ -186,12 +187,24 @@ def observe(before, down, up, immediate, sample, checkpoint, *, clock, sleep, ar
     if deadline_ns is not None:
         deadline = min(deadline,deadline_ns)
 
+    def timing_refusal(reason):
+        if held is not None:
+            raise StoryClearTimingRefusal(reason)
+        raise Unobserved(TIMING_STAGE)
+
     def check(bracket):
         nonlocal first, previous
         span = bracket.acquisition.interval
-        if (not valid(span,FRAME_MS) or span.begin < previous
-                or span.begin-previous > GAP_MS*NS_MS or span.end > clock() or span.end > deadline):
-            raise Unobserved("story_clear_timing_unverified")
+        if not valid(span,FRAME_MS):
+            timing_refusal("sample_width")
+        if span.begin < previous:
+            timing_refusal("sample_order")
+        if span.begin-previous > GAP_MS*NS_MS:
+            timing_refusal("sample_gap")
+        if span.end > clock():
+            timing_refusal("sample_future")
+        if span.end > deadline:
+            timing_refusal("sample_deadline")
         previous = span.end
         image = bracket.acquisition.image
         if (bracket.before != label or bracket.after != label or not _cleared(base, image, ink, area)
@@ -205,7 +218,10 @@ def observe(before, down, up, immediate, sample, checkpoint, *, clock, sleep, ar
             if held is not None:
                 row["late_held_pixels"] = held
             if not valid_receipt(row, long_hold=held is not None):
-                raise Unobserved("story_clear_timing_unverified")
+                reason = ("receipt_edge_relation" if held is not None
+                          and (held == "erased") != (row["relation"] == "held")
+                          else "receipt_bounds")
+                timing_refusal(reason)
             return row
         return None
 

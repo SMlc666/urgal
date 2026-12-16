@@ -163,6 +163,24 @@ LONG_HOLD_CAP_MS = 290
 LONG_SAMPLE_PERIOD_MS = 24
 LONG_LATE_MIN_GAP_MS = 12
 LONG_TAIL_MS = 20
+TIMING_STAGE = "story_clear_timing_unverified"
+TIMING_REASONS = frozenset((
+    "release_preparation_limit", "post_release_order", "sample_width",
+    "sample_order", "sample_gap", "sample_future", "sample_deadline",
+    "receipt_edge_relation", "receipt_bounds",
+))
+
+
+def valid_timing_reason(reason):
+    return type(reason) is str and reason in TIMING_REASONS
+
+
+class StoryClearTimingRefusal(Unobserved):
+    def __init__(self, reason):
+        if not valid_timing_reason(reason):
+            raise ValueError("invalid timing reason")
+        super().__init__(TIMING_STAGE)
+        self.reason = reason
 
 
 class _LongHoldPair(EdgePair):
@@ -210,7 +228,7 @@ def actuate_story_clear_hold(window, approve, checkpoint, sample):
                 raise Unobserved("input_scope") from exc
             mouse.check_held_focus()
             if clock() > start + (LONG_HOLD_CAP_MS - 30) * NS_MS:
-                raise Unobserved("story_clear_timing_unverified")
+                raise StoryClearTimingRefusal("release_preparation_limit")
             mouse.send(KEY_RELEASE)
             cleanup = False
             mouse.check_button(False)

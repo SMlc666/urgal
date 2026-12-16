@@ -13,7 +13,8 @@ from opening_escape_x11 import record_scope
 from opening_first_route import VirtualOpeningWindow, opening_refs
 from opening_letter_route import (Bracket, FRAME_MS, GAP_MS, INTERLUDE, MAX_HOLD_MS,
                                   State, TARGET, novel_book_box, wait_state)
-from opening_letter_x11 import actuate, actuate_story_clear_hold, LONG_HOLD_CAP_MS
+from opening_letter_x11 import (actuate, actuate_story_clear_hold, LONG_HOLD_CAP_MS,
+                                 TIMING_STAGE, StoryClearTimingRefusal, valid_timing_reason)
 from option_pair import Window
 
 
@@ -102,7 +103,7 @@ def valid_probe_272(value):
 
 
 class PrefixRefusal(Unobserved):
-    def __init__(self, stage, expected_pc, probe=None, *, held_reason=None):
+    def __init__(self, stage, expected_pc, probe=None, *, held_reason=None, timing_reason=None):
         if stage not in STEP_REFUSALS or type(expected_pc) is not int or expected_pc not in CLEAR_WAITS:
             raise ValueError("invalid fixed story prefix refusal")
         super().__init__(stage)
@@ -116,6 +117,10 @@ class PrefixRefusal(Unobserved):
                                         or not opening_story_clear.valid_held_reason(held_reason)):
             raise ValueError("invalid held reason scope")
         self.held_reason = held_reason
+        if timing_reason is not None and (stage != TIMING_STAGE or expected_pc != 444
+                                          or not valid_timing_reason(timing_reason)):
+            raise ValueError("invalid timing reason scope")
+        self.timing_reason = timing_reason
 
 
 def _cohort(sample, expected, checkpoint, *, lower, clock, sleep, limit, probe=None, allowed=PREFIX_WAITS):
@@ -158,6 +163,7 @@ def _run(sample, owned_click, checkpoint, *, clock, sleep, diagnostic_272=None, 
                      else EXTENSION_WAIT_MS.get(expected, CLEAR_WAIT_MS.get(expected, 8500)))
         limit = min(upper, clock() + budget_ms * NS_MS)
         probe = Probe272(diagnostic_272, limit) if expected == 272 and diagnostic_272 is not None else None
+        long_hold = hold_click is not None and expected == 444
         try:
             _cohort(sample, expected, checkpoint, lower=lower, clock=clock, sleep=sleep, limit=limit, probe=probe, allowed=allowed)
             if position == len(allowed)-1 and not stop_at_clear:
@@ -177,7 +183,6 @@ def _run(sample, owned_click, checkpoint, *, clock, sleep, diagnostic_272=None, 
                     opening_story_clear.ink_mask(bracket.acquisition.image)
                 return bracket
 
-            long_hold = hold_click is not None and expected == 444
             try:
                 if long_hold:
                     before, (down, up), frames, after = hold_click(approve)
@@ -185,6 +190,8 @@ def _run(sample, owned_click, checkpoint, *, clock, sleep, diagnostic_272=None, 
                 else:
                     before, (down, up), immediate = owned_click(
                         approve, **({"sample": clear_sample} if clear and expected == 444 else {}))
+            except StoryClearTimingRefusal:
+                raise
             except Unobserved as exc:
                 stage = str(exc)
                 if stage not in STEP_REFUSALS:
@@ -200,7 +207,7 @@ def _run(sample, owned_click, checkpoint, *, clock, sleep, diagnostic_272=None, 
                 raise Unobserved("story_prefix_input_clock")
             if clear and expected == 444:
                 if long_hold and after.acquisition.interval.begin < up.end:
-                    raise Unobserved("story_clear_timing_unverified")
+                    raise StoryClearTimingRefusal("post_release_order")
                 try:
                     held = opening_story_clear.held_pixels(before, down, up, frames) if long_hold else None
                 except opening_story_clear.HeldRefusal as exc:
@@ -213,6 +220,9 @@ def _run(sample, owned_click, checkpoint, *, clock, sleep, diagnostic_272=None, 
             lower = up.end
         except PrefixRefusal:
             raise
+        except StoryClearTimingRefusal as exc:
+            raise PrefixRefusal(TIMING_STAGE, expected,
+                                timing_reason=exc.reason if long_hold else None) from None
         except Unobserved as exc:
             if str(exc) in STEP_REFUSALS:
                 details = (probe.result() if probe is not None
@@ -348,6 +358,8 @@ def receipt(obs, run, game, process, xid, *, extend=False, clear=False, stop_at_
             row["pc272_probe"] = exc.probe
         if exc.held_reason is not None:
             row["held_reason"] = exc.held_reason
+        if exc.timing_reason is not None:
+            row["timing_reason"] = exc.timing_reason
         return row
     except Unobserved as exc:
         if str(exc) in OTHER_REFUSALS:
