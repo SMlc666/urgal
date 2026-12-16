@@ -29,6 +29,7 @@ THIS = Path(__file__).resolve()
 DISPLAY_ENV = ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XAUTHLOCALHOSTNAME")
 ASSET_ENV = ("URGAL_SR_DIR", "KOGADO_SR_DIR", "YOSUGA_GAME_DIR", "WINEPREFIX")
 EDGES = (4, 5)
+PHASE = ["entry"]
 
 
 def require(ok, label):
@@ -162,6 +163,7 @@ def run(directory, negative):
     cookie, empty = directory / "cookie", directory / "empty"
     for file in (cookie, empty):
         file.touch(mode=0o600, exist_ok=False)
+    PHASE[0] = "cookie"
     subprocess.run(["/usr/bin/xauth", "-q", "-f", str(cookie), "source", "-"],
                    input=f"add {display} MIT-MAGIC-COOKIE-1 {secrets.token_hex(16)}\n",
                    text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -170,6 +172,7 @@ def run(directory, negative):
     old = {k: os.environ.get(k) for k in (DISPLAY_ENV[0], DISPLAY_ENV[1])}
     xbin, py = XVFB.resolve(strict=True), Path(sys.executable).resolve(strict=True)
     with ExitStack() as stack:
+        PHASE[0] = "display_start"
         rd, wr = os.pipe()
         try:
             server = subprocess.Popen(
@@ -185,6 +188,7 @@ def run(directory, negative):
             os.close(rd)
             if wr is not None:
                 os.close(wr)
+        PHASE[0] = "display_files"
         server_cookie, server_socket, server_lock = map(fingerprint, (cookie, socket, lock))
         require(stat.S_ISREG(server_cookie[3]) and server_cookie[2] == os.getuid()
                 and stat.S_IMODE(server_cookie[3]) == 0o600
@@ -198,10 +202,12 @@ def run(directory, negative):
 
         require(server_owns(), "fixture_server_owner")
         env["POINTER_FIXTURE_SERVER_PID"] = str(server.pid)
+        PHASE[0] = "empty_cookie_control"
         subprocess.run([sys.executable, "-B", str(THIS), "--empty-test", display],
                        env=dict(env, XAUTHORITY=str(empty)), stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=True)
         require(server_owns(), "fixture_server_owner")
+        PHASE[0] = "receiver_start"
         app = subprocess.Popen([sys.executable, "-B", str(THIS), "--receiver", display],
                                env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=0)
         stack.callback(app.stdout.close)
@@ -215,6 +221,7 @@ def run(directory, negative):
                 stack.callback(os.environ.pop, key, None)
             else:
                 stack.callback(os.environ.__setitem__, key, value)
+        PHASE[0] = "receiver_bind"
         window = OwnedOpeningWindow(display, int(xid), 24, "port", app.pid, exact_focus=True)
         lease = Lease("port", object(), window, object())
 
@@ -224,13 +231,17 @@ def run(directory, negative):
         def receiver(row):
             return row is lease and owned_child(app, py) and window.expected_pid == app.pid
 
+        PHASE[0] = "record_start"
         with continuous_pointer_trace(window, lease, pairs=5,
                                       verify_fixture=fixture, verify_receiver=receiver) as tap:
+            PHASE[0] = "initial_marker"
             before = tap.prefix()
             require(tap.verifies(before) and not before.deliveries, "fixture_start_marker")
             if not negative:
                 print("GENERATED_XRECORD_START_AND_MARKER=PASS", flush=True)
+            PHASE[0] = "unarmed_deliveries" if negative else "armed_deliveries"
             drive(display, lambda: fixture(lease) and receiver(lease), app, tap, negative)
+            PHASE[0] = "unarmed_refusal" if negative else "record_end"
             if negative:
                 try:
                     tap.prefix()
@@ -254,6 +265,7 @@ def main():
     # Internal children can only be pointed at the exact environment written
     # by the parent; this entry point never falls back to an ambient display.
     if len(sys.argv) == 3 and sys.argv[1] in ("--receiver", "--empty-test"):
+        PHASE[0] = "child_preflight"
         display = sys.argv[2]
         require(re.fullmatch(r":[1-9][0-9]{3}", display) and display == os.environ.get("DISPLAY")
                 and Path(os.environ.get("XAUTHORITY", "")).is_absolute(), "fixture_child_arguments")
@@ -270,6 +282,7 @@ def main():
                     Path(f"/proc/{serverpid}/status").read_bytes().splitlines()
                 and Path(f"/tmp/.X{display[1:]}-lock").read_bytes().strip() == serverpid.encode("ascii"),
                 "fixture_child_server")
+        PHASE[0] = "child_connect"
         child(display, sys.argv[1] == "--empty-test")
         return
     require(len(sys.argv) == 1 and not any(os.environ.get(k) for k in DISPLAY_ENV + ASSET_ENV),
@@ -286,9 +299,15 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError) as exc:
+    except (OSError, RuntimeError, ValueError, TypeError, c.ArgumentError, subprocess.SubprocessError) as exc:
         label = str(exc)
-        if not re.fullmatch(r"(?:fixture|batch_trace|input_scope|record)_[0-9a-z_]{1,54}", label):
+        scope = {"input_scope", "wrong_focus", "wrong_window_owner", "not_test_xvfb",
+                 "not_test_geometry", "window_moved", "wrong_fullscreen_target", "bad_target"}
+        if label not in scope and not re.fullmatch(r"(?:fixture|batch_trace|record)_[0-9a-z_]{1,54}", label):
             label = "fixture_transport_or_setup"
-        print(f"GENERATED_XRECORD=UNQUALIFIED reason={label}", file=sys.stderr, flush=True)
+        kind = ("subprocess" if isinstance(exc, subprocess.SubprocessError) else
+                "os" if isinstance(exc, OSError) else
+                "abi" if isinstance(exc, (TypeError, c.ArgumentError)) else "invalid")
+        print(f"GENERATED_XRECORD=UNQUALIFIED stage={PHASE[0]} kind={kind} reason={label}",
+              file=sys.stderr, flush=True)
         raise SystemExit(1) from None
