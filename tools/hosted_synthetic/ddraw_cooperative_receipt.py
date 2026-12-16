@@ -38,25 +38,37 @@ class SourceReceipt:
         self.markers.append((int(pid,16),tid,position,match.groups()))
 
     def receipt(self, backend, *, positive):
+        return self.assess(backend, positive=positive)[0]
+
+    def assess(self, backend, *, positive):
+        """Return only fixed labels, never trace data or identities."""
         if self.tainted:
-            return "source_unverified"
+            return "source_unverified", "marker_invalid"
         if not positive:
-            return "channel_quiet" if not self.markers and self.started is None else "source_unverified"
-        if self.started is None or len(self.markers) != 2:
-            return "source_unverified"
+            return (("channel_quiet", "verified") if not self.markers and self.started is None
+                    else ("source_unverified", "unexpected_channel"))
+        if self.started is None:
+            return "source_unverified", "arm_unverified"
+        if len(self.markers) != 2:
+            return "source_unverified", "markers_absent" if not self.markers else "marker_partial"
         owner, boundary = self.started
         if stage4(backend,owner,positive=True) != EXECUTION:
-            return "source_unverified"
+            return "source_unverified", "worker_unjoined"
         final = [(i,event) for i,event in enumerate(backend) if i >= boundary and event.pid == owner]
         if [event.kind for _,event in final] != ["queue","copy","worker_return"]:
-            return "source_unverified"
+            return "source_unverified", "phase_unjoined"
         (copy_at,copy), (return_at,_) = final[1:]
         if not all(pid == owner and tid == copy.tid and copy_at < index <= return_at
                    for pid,tid,index,_ in self.markers):
-            return "source_unverified"
+            return "source_unverified", "marker_unjoined"
         source, valid = self.markers[0][3]
         target, copied = self.markers[1][3]
-        if target != b"owned" or copied != b"true" or valid != b"1":
-            return "source_unverified"
-        return {b"color_next":"source_next_color",b"matches_prior_black":"source_prior_black",
-                b"other":"source_other"}.get(source,"source_unverified")
+        if target != b"owned":
+            return "source_unverified", "destination_unowned"
+        if copied != b"true":
+            return "source_unverified", "copy_failed"
+        if valid != b"1":
+            return "source_unverified", "sysmem_invalid"
+        result = {b"color_next":"source_next_color",b"matches_prior_black":"source_prior_black",
+                  b"other":"source_other"}.get(source)
+        return (result, "verified") if result else ("source_unverified", "source_layout_unverified")

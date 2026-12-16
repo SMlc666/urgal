@@ -330,7 +330,15 @@ visual run has been qualified by the generated local protocol tests.
 
 The distinct opt-in GitHub label `generated-wine-cooperative-source` runs the
 generated-only `--cooperative` entry point with the same pinned package and
-custody checks. The wrapper prints only the fixed scope and source results.
+custody checks. The wrapper prints only fixed labels. After both disabled
+comparisons qualify, each enabled profile reports
+`SYNTH_CUSTOM_DDRAW_ACTIVE=sequence:profile:optics:source:reason`. For
+example, `markers_absent` means the phase-four monitor found no complete
+custom marker, not that the source was black; `source_layout_unverified`
+means both markers joined but the classifier refused the backing layout.
+These rows diagnose failures and do not replace the two existing
+`SYNTH_CUSTOM_DDRAW_SOURCE` verdicts. No Wine stderr, paths, identifiers,
+or pixels are relayed.
 On that job the two disabled sequences run before any opt-in profile, under
 one bounded experiment. A normal head update or ordinary visual baseline
 does not run the cooperative source probe. Successful Win32 API ownership

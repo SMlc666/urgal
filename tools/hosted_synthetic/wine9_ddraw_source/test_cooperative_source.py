@@ -4,11 +4,13 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 import io
+import subprocess
+import sys
 from contextlib import redirect_stdout
 
+import run_visual_baseline as launcher
 from check_wine_ddraw import DirectDrawTrace
 from ddraw_execution_trace import Event
-import run_visual_baseline as launcher
 
 OWNER, WORKER = 0xab,0xcd
 Q = Event(OWNER,0xcc,"queue",1,1)
@@ -22,14 +24,14 @@ TITLE = {"positive":"retained_black","nosync":"next_color"}
 
 
 class Receipt(TestCase):
-    def replay(self, rows=((SOURCE,7),(DEST,7)), *, trace=OFF+(Q,C,R), boundary=len(OFF), phase=True, partial=False):
+    def replay(self, rows=((SOURCE,7),(DEST,7)), *, trace=OFF+(Q,C,R), boundary=len(OFF), phase=True, partial=False, diagnostic=False):
         from ddraw_cooperative_receipt import SourceReceipt
         proof = SourceReceipt()
         if phase:
             proof.begin(OWNER,boundary,partial=partial)
         for row,index in rows:
             proof.feed(row,index)
-        return proof.receipt(trace,positive=phase)
+        return (proof.assess if diagnostic else proof.receipt)(trace,positive=phase)
 
     def test_actual_generated_api_boundary_shapes(self):
         for label,expected in ((b"color_next","source_next_color"),(b"matches_prior_black","source_prior_black"),
@@ -54,6 +56,23 @@ class Receipt(TestCase):
             self.assertEqual(self.replay(trace=backend),"source_unverified")
         self.assertEqual(self.replay(partial=True),"source_unverified")
 
+    def test_phase_four_refusals_distinguish_missing_messages_join_and_api_predicates(self):
+        cases = (
+            ((), "markers_absent"),
+            (((SOURCE,7),), "marker_partial"),
+            (((DEST,7),(SOURCE,7)), "marker_invalid"),
+            (((SOURCE,6),(DEST,7)), "marker_unjoined"),
+            (((SOURCE,7),(DEST.replace(b"owned",b"unverified"),7)), "destination_unowned"),
+            (((SOURCE,7),(DEST.replace(b"true",b"false"),7)), "copy_failed"),
+            (((SOURCE.replace(b"valid 1",b"valid 0"),7),(DEST,7)), "sysmem_invalid"),
+            (((SOURCE.replace(b"color_next",b"unverified"),7),(DEST,7)), "source_layout_unverified"),
+        )
+        for rows,reason in cases:
+            with self.subTest(reason=reason):
+                self.assertEqual(self.replay(rows,diagnostic=True),("source_unverified",reason))
+        self.assertEqual(self.replay(trace=OFF+(Q,C),diagnostic=True),("source_unverified","worker_unjoined"))
+        self.assertEqual(self.replay(diagnostic=True),("source_next_color","verified"))
+
     def test_transport_parser_rejects_phase_leak_after_arming(self):
         trace = DirectDrawTrace(detail=True,cooperative=True)
         trace.arm()
@@ -68,8 +87,8 @@ class EntryPoint(TestCase):
             calls.append((sequence,profile,cooperative,child.name))
             if not cooperative:
                 return "wrong_window" if off_fail and sequence=="no-withhold" else TITLE[profile]
-            return (("next_color" if wrong else "retained_black"),"source_next_color") if profile=="positive" else (
-                "next_color","channel_quiet")
+            return (("next_color" if wrong else "retained_black"),"source_next_color","verified") if profile=="positive" else (
+                "next_color","channel_quiet","verified")
         import tempfile
         with tempfile.TemporaryDirectory() as root, patch.object(launcher,"private_environment",return_value=Path(root)), (
              patch.object(launcher,"Runtime")),patch.object(launcher.signal,"signal"), (
@@ -86,6 +105,8 @@ class EntryPoint(TestCase):
         self.assertEqual([on for _,_,on,_ in calls],[False]*4+[True]*4)
         self.assertEqual(len({name for *_,name in calls}),8)
         self.assertEqual(out.count(":source_next_color\n"),2)
+        self.assertEqual(out.count(":next_color:channel_quiet:verified\n"),2)
+        self.assertEqual(out.count(":retained_black:source_next_color:verified\n"),2)
 
     def test_no_probing_on_failed_disabled_oracle_or_claim_on_changed_optics(self):
         status,out,calls = self.mock_entry(off_fail=True)
@@ -96,3 +117,60 @@ class EntryPoint(TestCase):
         self.assertEqual(status,1)
         self.assertIn(":probe_perturbation",out)
         self.assertNotIn("source_next_color",out)
+
+
+class GeneratedSubprocess(TestCase):
+    def test_entry_point_filters_active_refusal_and_keeps_independent_nosync(self):
+        # A disposable generated child exercises both sequences, output
+        # capture, and real shell allow-listing. It cannot start Wine.
+        program = """
+import run_visual_baseline as bridge
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+def collect(child, fixture, profile, sequence, *, detail, private_runtime, cooperative):
+    print("fixture raw path /tmp/private-file")
+    if not cooperative:
+        return {"positive":"retained_black","nosync":"next_color"}[profile]
+    if profile == "positive":
+        raise bridge.visual.StageError("source_probe_arm" if sequence == "baseline" else
+                                       "raw stage message /tmp/private-file")
+    return ("next_color","channel_quiet","verified")
+
+with TemporaryDirectory() as work, patch.object(bridge,"private_environment",return_value=Path(work)), \
+     patch.object(bridge,"Runtime"),patch.object(bridge.observe,"enable_subreaper"), \
+     patch.object(bridge.visual,"collect", side_effect=collect):
+    raise SystemExit(bridge.main(["--cooperative"]))
+"""
+        folder = Path(__file__).resolve().parent
+        raw = subprocess.run([sys.executable,"-B","-c",program], cwd=folder, capture_output=True,
+                             text=True, timeout=15)
+        self.assertEqual(raw.returncode,1,raw.stderr)
+        self.assertNotIn("private-file",raw.stdout + raw.stderr)
+        expected = [
+            "SYNTH_CUSTOM_DDRAW_ACTIVE=baseline:positive:not_observed:source_unverified:fixture_arm",
+            "SYNTH_CUSTOM_DDRAW_ACTIVE=baseline:nosync:next_color:channel_quiet:verified",
+            "SYNTH_CUSTOM_DDRAW_ACTIVE=no-withhold:positive:not_observed:source_unverified:internal",
+            "SYNTH_CUSTOM_DDRAW_ACTIVE=no-withhold:nosync:next_color:channel_quiet:verified",
+        ]
+        self.assertEqual([row for row in raw.stdout.splitlines() if "_ACTIVE=" in row],expected)
+        self.assertEqual(raw.stdout.count(":REPRODUCED_DISABLED\n"),2)
+        self.assertEqual(raw.stdout.count(":source_unverified\n"),2)
+        # Use exactly the hosted relay's anchored allow-list (no chroot,
+        # host Wine, Actions metadata, or install), including forged lines.
+        shell = (folder/"hosted-build-noble-i386.sh").read_text().splitlines()
+        line, = (row.strip() for row in shell if "-e 'SYNTH_CUSTOM_DDRAW_ACTIVE=" in row)
+        relayed = subprocess.run(["bash","-c","grep -Ex " + line.removesuffix(chr(92))],
+                                input=raw.stdout + expected[0] + " /tmp/secret\n"
+                                + expected[1].replace("verified","/tmp/secret") + "\n",
+                                capture_output=True,text=True,timeout=10,check=True)
+        self.assertEqual(relayed.stdout.splitlines(),expected)
+
+    def test_real_launcher_refuses_without_actions_or_runtime(self):
+        folder = Path(__file__).resolve().parent
+        raw = subprocess.run([sys.executable,"-B",folder/"run_visual_baseline.py","--cooperative"],
+                            cwd=folder,env={},capture_output=True,text=True,timeout=15)
+        self.assertEqual(raw.returncode,1,raw.stderr)
+        self.assertEqual(raw.stdout.count(":not_run_disabled_control\n"),2)
+        self.assertNotIn("_ACTIVE=",raw.stdout)

@@ -164,9 +164,15 @@ class Live(LiveTrace):
     def source_receipt(self, profile):
         with self._lock:
             trace = self._trace
-            if trace.source is None or trace.incomplete or trace.backend_overflow or trace.tail:
-                return "source_unverified"
-            return trace.source.receipt(trace.backend,positive=profile=="positive")
+            if trace.source is None:
+                return "source_unverified", "channel_unconfigured"
+            if trace.incomplete:
+                return "source_unverified", "trace_incomplete"
+            if trace.backend_overflow:
+                return "source_unverified", "backend_overflow"
+            if trace.tail:
+                return "source_unverified", "trace_partial"
+            return trace.source.assess(trace.backend,positive=profile=="positive")
 
     def begin_bridge(self, xid, hwnd, profile, image_base):
         with self._lock:
@@ -415,7 +421,7 @@ def collect(run, fixture, profile, sequence, *, detail=False, bridge=False, priv
                                         "custom_receiver_unverified")
                                 optical = classify_disabled_positive(witness.state(),snapshots,
                                     trace.execution(int(xid),hwnd,profile))
-                                return (optical,trace.source_receipt(profile)) if cooperative else optical
+                                return (optical,*trace.source_receipt(profile)) if cooperative else optical
                             raise
                         if private_runtime is not None:
                             # The unchanged timed bracket checks root+client.
@@ -436,7 +442,7 @@ def collect(run, fixture, profile, sequence, *, detail=False, bridge=False, priv
                                 print(f"SYNTH_DDRAW_STAGE4_GDI={label}:"
                                       f"{trace.gdi(int(xid),hwnd,profile)}", flush=True)
                 if private_runtime is not None:
-                    return ("next_color",trace.source_receipt(profile)) if cooperative else "next_color"
+                    return ("next_color",*trace.source_receipt(profile)) if cooperative else "next_color"
             finally:
                 observe.terminate(process)
 

@@ -241,7 +241,8 @@ if [[ "$visual" == 1 ]]; then
         grep -Ex \
             -e 'SYNTH_CUSTOM_DDRAW=(baseline|no-withhold):(positive|nosync):(next_color|retained_black|stage4_pixels_unverified|stage4_worker_unverified|wrong_module|wrong_window|not_observed)' \
             -e 'SYNTH_CUSTOM_DDRAW_BASELINE=(baseline|no-withhold):(REPRODUCED_DISABLED|NOT_COMPARABLE)' \
-            -e 'SYNTH_CUSTOM_DDRAW_SOURCE=(baseline|no-withhold):(not_run_disabled_control|source_unverified|source_next_color|source_prior_black|source_other)' \
+            -e 'SYNTH_CUSTOM_DDRAW_SOURCE=(baseline|no-withhold):(not_run_disabled_control|source_unverified|source_next_color|source_prior_black|source_other|probe_perturbation)' \
+            -e 'SYNTH_CUSTOM_DDRAW_ACTIVE=(baseline|no-withhold):(positive|nosync):(next_color|retained_black|stage4_pixels_unverified|stage4_worker_unverified|wrong_module|wrong_window|not_observed):(source_unverified|source_next_color|source_prior_black|source_other|channel_quiet):(verified|marker_invalid|unexpected_channel|arm_unverified|markers_absent|marker_partial|worker_unjoined|phase_unjoined|marker_unjoined|destination_unowned|copy_failed|sysmem_invalid|source_layout_unverified|channel_unconfigured|trace_incomplete|backend_overflow|trace_partial|fixture_arm|fixture_receipt|owner|route|optical|module_identity|fixture_api|subprocess_timeout|subprocess_exit|custody|io|internal|invalid_result)' \
             "$work/visual_cooperative.log" || exit 1
         [[ "$status" == 0 ]]
         for sequence in baseline no-withhold; do

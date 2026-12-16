@@ -28,6 +28,27 @@ FILES = frozenset((MODULE, f"{WIN}/ddraw.dll", f"{WIN}/ntdll.dll", f"{WIN}/wineb
 VERSION = b"9.0~repack-4build3:i386:ii \n"
 RESULTS = frozenset(("next_color", "retained_black", "stage4_pixels_unverified", "stage4_worker_unverified",
                      "wrong_module", "wrong_window", "not_observed"))
+SOURCE_KINDS = frozenset(("source_next_color", "source_prior_black", "source_other"))
+ACTIVE_REASONS = frozenset((
+    "verified", "marker_invalid", "unexpected_channel", "arm_unverified", "markers_absent", "marker_partial",
+    "worker_unjoined", "phase_unjoined", "marker_unjoined", "destination_unowned", "copy_failed",
+    "sysmem_invalid", "source_layout_unverified", "channel_unconfigured", "trace_incomplete",
+    "backend_overflow", "trace_partial",
+))
+STAGE_REASONS = {tag: category for category, tags in (
+    ("fixture_arm", ("source_probe_arm", "custom_channel_inherited", "custom_source_runtime_required",
+                     "custom_disabled_detail")),
+    ("fixture_receipt", ("fixture_ready_missing", "public_api_receipt_unverified", "receipt_bounds",
+                         "fixture_receipt_order", "unknown_refusal")),
+    ("owner", ("fixture_hwnd", "trace_wrong_window", "trace_ambiguous_window", "custom_receiver_unverified",
+               "owned_receiver_changed", "exclusive_binding_unverified")),
+    ("route", ("unexpected_exact_route", "expected_exact_route_unobserved")),
+    ("optical", ("destination_pixels_unobserved", "custom_owned_drawables_disagree",
+                 "destination_or_route_unstable")),
+    ("trace_incomplete", ("trace_incomplete",)),
+    ("module_identity", ("custom_module_identity",)),
+) for tag in tags}
+PRIVATE_ERRORS = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
 
 
 def checked_file(path, *, uid, mode=None, cap=CAP):
@@ -151,21 +172,54 @@ def private_environment():
     return temp
 
 
-def controlled_source(run_profile):
+def active_result(run_profile, name):
     try:
-        positive = run_profile("positive",cooperative=True)
-        nosync = run_profile("nosync",cooperative=True)
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-        return "source_unverified"
-    if (not isinstance(positive,tuple) or len(positive) != 2 or
-            not isinstance(nosync,tuple) or len(nosync) != 2):
-        return "source_unverified"
+        row = run_profile(name,cooperative=True)
+    except PRIVATE_ERRORS as exc:
+        tag = str(exc) if type(exc) is visual.StageError else None
+        if tag is not None:
+            reason = STAGE_REASONS.get(tag, "fixture_api" if tag in visual.BLOCKS else "internal")
+        elif type(exc) is subprocess.TimeoutExpired:
+            reason = "subprocess_timeout"
+        elif type(exc) is subprocess.CalledProcessError:
+            reason = "subprocess_exit"
+        elif type(exc) is ValueError and str(exc) in ("package_changed","package_identity","fixture_identity",
+                                                       "file_custody","file_changed"):
+            reason = "custody"
+        elif isinstance(exc, OSError):
+            reason = "io"
+        else:
+            reason = "internal"
+        return refusal(exc), "source_unverified", reason
+    if type(row) is tuple and len(row) == 3 and all(type(value) is str for value in row):
+        optical,source,reason = row
+        if optical in RESULTS and ((reason == "verified" and
+                (source in SOURCE_KINDS if name == "positive" else source == "channel_quiet"))
+                or (reason in ACTIVE_REASONS - {"verified"} and source == "source_unverified")):
+            return row
+    return "not_observed", "source_unverified", "invalid_result"
+
+
+def controlled_source(run_profile, report):
+    # Each profile is independently actionable. Do not silently discard
+    # the negative arm after a positive refusal; STOP still wins.
+    rows = {}
+    for name in ("positive","nosync"):
+        observe.STOP.checkpoint()
+        rows[name] = active_result(run_profile,name)
+        optical,source,reason = rows[name]
+        if reason == "verified" and optical != ("retained_black" if name == "positive" else "next_color"):
+            # A trace witness is not an accepted source result when the
+            # parallel optical control changed.
+            source,reason = "source_unverified","optical"
+        report(name,optical,source,reason)
+        observe.STOP.checkpoint()
+    positive,nosync = rows["positive"],rows["nosync"]
     if positive[0] == "next_color" or nosync[0] == "retained_black":
         return "probe_perturbation"
-    if positive[0] != "retained_black" or nosync != ("next_color","channel_quiet"):
+    if positive[0] != "retained_black" or nosync != ("next_color","channel_quiet","verified"):
         return "source_unverified"
-    return positive[1] if positive[1] in ("source_next_color","source_prior_black","source_other") else "source_unverified"
-
+    return positive[1] if positive[1] in SOURCE_KINDS else "source_unverified"
 
 def source_after_disabled(run_sequence):
     """One exact package, all disabled controls first, then separate prefixes."""
@@ -175,8 +229,10 @@ def source_after_disabled(run_sequence):
     if all(comparison == "REPRODUCED_DISABLED" for _,comparison in off.values()):
         for sequence in sequences:
             observe.STOP.checkpoint()
-            on[sequence] = controlled_source(lambda name, *, cooperative: run_sequence(
-                sequence,name,cooperative=cooperative))
+            on[sequence] = controlled_source(
+                lambda name, *, cooperative: run_sequence(sequence,name,cooperative=cooperative),
+                lambda name,pixels,source,reason: print(
+                    f"SYNTH_CUSTOM_DDRAW_ACTIVE={sequence}:{name}:{pixels}:{source}:{reason}", flush=True))
     return off,on
 
 
@@ -221,8 +277,7 @@ def main(argv):
         if cooperative:
             print(f"SYNTH_CUSTOM_DDRAW_SOURCE={sequence}:{on[sequence]}")
     if cooperative:
-        return 0 if all(row in ("source_next_color","source_prior_black","source_other")
-                        for row in on.values()) else 1
+        return 0 if all(row in SOURCE_KINDS for row in on.values()) else 1
     return 0 if all(comparison == "REPRODUCED_DISABLED" for _,comparison in off.values()) else 1
 
 
