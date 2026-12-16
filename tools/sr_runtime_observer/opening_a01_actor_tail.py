@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from PIL import ImageChops
 
+from opening_a01_actor_tail_diagnostic import prefix
 from opening_a01_env12 import Sample
 from opening_a01_room_ordinary import _body, _optics
 from opening_escape_stable import Interval, NS_MS, Unobserved, valid
@@ -89,12 +90,18 @@ def observe(seed, sample, verify_owner, act_once, verify_audit, seal_audit, chec
     always stop after the returned result (including refusal), never retry.
     """
     if (type(seed) is not ClosedActorAperture or seed.role not in ROLES or seed.scope is None
-            or type(seed.terminal) is not Sample or seed.terminal.scope is not seed.scope
-            or not valid(seed.terminal.interval, FRESH_MS) or not _typed(seed.terminal, SOURCE)
-            or not _visible(seed.terminal) or type(seed.passive_done_ns) is not int
+            or type(seed.terminal) is not Sample or seed.terminal.scope is not seed.scope):
+        raise prefix("leaf_seed_shape")
+    if not valid(seed.terminal.interval,FRESH_MS):
+        raise prefix("leaf_seed_interval")
+    if not _typed(seed.terminal,SOURCE):
+        raise prefix("leaf_seed_wait")
+    if not _visible(seed.terminal):
+        raise prefix("leaf_seed_optics")
+    if (type(seed.passive_done_ns) is not int
             or not seed.terminal.interval.end <= seed.passive_done_ns <= clock()
             or clock() - seed.passive_done_ns > PRE_MS * NS_MS):
-        raise Unobserved("tail_prefix_unverified")
+        raise prefix("leaf_seed_age")
 
     started = clock()
     previous = seed.passive_done_ns

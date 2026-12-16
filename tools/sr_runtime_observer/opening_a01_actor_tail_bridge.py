@@ -10,9 +10,10 @@ from hosted_port_room_route import OwnedScope, RoomProjection
 from hosted_story_actor_motion import native_actor_tail_witness
 from native_opening_calibration import OwnedVmReader
 from opening_a01_actor_tail import ClosedActorAperture, SOURCE, TARGET, Wait, _preserved, _typed, _visible
+from opening_a01_actor_tail_diagnostic import optical_detail, prefix
 from opening_a01_actor_tail_x11 import observe_owned
 from opening_a01_env12 import Sample
-from opening_a01_room_ordinary import _body
+from opening_a01_room_ordinary import _body, _optics
 from opening_escape_stable import Interval, NS_MS, Unobserved, valid
 from opening_escape_x11 import record_scope
 from opening_first_route import OwnedOpeningWindow, VirtualOpeningWindow
@@ -34,19 +35,33 @@ class PassiveClose:
     _used: bool = field(default=False,init=False,compare=False,repr=False)
 
 
+def _optical_refusal(space, row):
+    image = row.image
+    kind = (_optics(image,None) if getattr(image,"size",None) == (640,480)
+            and getattr(image,"mode",None) == "RGB" else None)
+    return prefix(optical_detail(space,kind))
+
+
 def _check_receipt(closed, role, clock):
-    if (type(closed) is not PassiveClose or closed._used or not isinstance(closed.window, OwnedOpeningWindow)
-            or closed.window.role != role or not closed.window.exact_focus
-            or (role, closed.window.depth) not in (("original",16), ("port",24))
+    if type(closed) is not PassiveClose:
+        raise prefix("receipt_shape")
+    if closed._used:
+        raise prefix("receipt_used")
+    if (not isinstance(closed.window, OwnedOpeningWindow) or closed.window.role != role
+            or not closed.window.exact_focus or (role, closed.window.depth) not in (("original",16), ("port",24))
             or (role == "original") != isinstance(closed.window, VirtualOpeningWindow)
-            or closed.scope is None or type(closed.terminal) is not Sample
-            or closed.terminal.scope is not closed.scope
-            or type(closed.terminal.before) is not int or type(closed.terminal.after) is not int
-            or closed.terminal.before != SOURCE or closed.terminal.after != SOURCE
-            or not valid(closed.terminal.interval,55)
-            or type(closed.done_ns) is not int or closed.terminal.interval.end > closed.done_ns
-            or not 0 <= clock()-closed.done_ns <= 150*NS_MS or not _visible(closed.terminal)):
-        raise Unobserved("tail_prefix_unverified")
+            or closed.scope is None or type(closed.terminal) is not Sample or closed.terminal.scope is not closed.scope):
+        raise prefix("receipt_owner")
+    if (type(closed.terminal.before) is not int or type(closed.terminal.after) is not int
+            or closed.terminal.before != SOURCE or closed.terminal.after != SOURCE):
+        raise prefix("receipt_wait")
+    if not valid(closed.terminal.interval,55):
+        raise prefix("receipt_interval")
+    if (type(closed.done_ns) is not int or closed.terminal.interval.end > closed.done_ns
+            or not 0 <= clock()-closed.done_ns <= 150*NS_MS):
+        raise prefix("receipt_age")
+    if not _visible(closed.terminal):
+        raise _optical_refusal("receipt",closed.terminal)
     object.__setattr__(closed,"_used",True)
 
 
@@ -101,11 +116,20 @@ def _bracket(closed, typed, verify, hierarchy, image, clock):
 
 def _continue(closed, bracket, verify, checkpoint, clock):
     fresh = bracket()
-    if (not _typed(fresh,SOURCE) or not valid(fresh.interval,55)
-            or fresh.interval.begin < closed.done_ns or clock()-closed.done_ns > 150*NS_MS
-            or not _visible(fresh) or not _preserved(closed.terminal.image,fresh.image)
-            or _body(closed.terminal.image) != _body(fresh.image)):
-        raise Unobserved("tail_prefix_unverified")
+    if not _typed(fresh,SOURCE):
+        detail = ("source_wait_missing" if fresh.before is None and fresh.after is None else
+                  "source_wait_torn" if fresh.before != fresh.after else "source_wait_other")
+        raise prefix(detail)
+    if not valid(fresh.interval,55):
+        raise prefix("source_interval")
+    if fresh.interval.begin < closed.done_ns or clock()-closed.done_ns > 150*NS_MS:
+        raise prefix("source_age")
+    if not _visible(fresh):
+        raise _optical_refusal("source",fresh)
+    if not _preserved(closed.terminal.image,fresh.image):
+        raise prefix("source_support")
+    if _body(closed.terminal.image) != _body(fresh.image):
+        raise prefix("source_body")
     # The first role sample after closing the previous aperture is freshly
     # qualified. The old recorder cannot certify events in the narrow gap
     # before this new independent delivered-input context starts.

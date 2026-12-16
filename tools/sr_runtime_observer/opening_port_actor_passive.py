@@ -70,22 +70,33 @@ class Book:
 
 
 def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owner,*,clock=time.monotonic_ns,sleep=time.sleep,
-                   after_close=None):
+                   after_close=None, tail_diagnostic=None):
     """Use the same verified live PC1162 receiver, never a new role or raw export."""
     def abort(reason="port_actor_bracket"):
         return {**PORT_UNOBSERVED,"effects":PORT_UNOBSERVED["effects"].copy(),"reason":reason}
 
     if (after_close is not None and not callable(after_close)):
         raise TypeError("invalid private actor tail continuation")
+    if tail_diagnostic is not None and (after_close is None or not callable(tail_diagnostic)):
+        raise TypeError("invalid port passive tail diagnostic")
+
+    def note(stage):
+        if tail_diagnostic is not None:
+            tail_diagnostic(stage)
+
+    note("port_passive_adapter_entry")
     if (type(terminal) is not Sample or scope is None or terminal.scope is not scope
             or terminal.before != WAITS[-1] or terminal.after != WAITS[-1] or getattr(owner,"window",None) is not window):
         return abort("port_actor_endpoint")
+    closing_qualified_recorder = False
     try:
         verify_owner()
         if _optics(terminal.image,None) != "ordinary_wait_unstable":
             return abort("port_actor_anchor")
         body=_body(terminal.image)
+        note("port_passive_recorder_start")
         with recorder(window,factory=PassiveActorInput) as listen:
+            note("port_passive_sampling")
             frames=Book()
 
             def sample():
@@ -122,26 +133,37 @@ def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owne
                 checks+=1
                 if checks==1:
                     return True
+                note("port_passive_record_end")
                 listen.finish()
                 drained = listen.state == "ended" and not listen.error and not listen.pair.invalid
+                note("port_passive_post_end_owner" if drained else "port_passive_record_end_unverified")
                 verify_owner()
                 no_liveness=not frames.live()
-                return not no_liveness and projection.read("actor")==WAITS[-1]
+                valid_end = not no_liveness and projection.read("actor")==WAITS[-1]
+                if drained and valid_end:
+                    note("port_passive_ended")
+                return valid_end
 
             row=passive(endpoint,sample,verify,checkpoint,clock=clock,sleep=sleep,role="port",classify_static=True)
             if no_liveness:
                 return abort("port_actor_book")
             if checks!=2:
                 return validate(row) or abort()
+            closing_qualified_recorder = drained
+        closing_qualified_recorder = False
         result = validate(row) or abort()
     except (OSError,ValueError,RuntimeError,TypeError,AttributeError,SubprocessError) as exc:
+        if closing_qualified_recorder:
+            note("port_passive_recorder_cleanup")
         reason=str(exc) if isinstance(exc,Unobserved) and str(exc) in PORT_REASONS else "port_actor_bracket"
         return abort(reason)
-    if (after_close is not None and checks == 2 and drained
-            and not listen.context and not listen.error and not listen.pair.invalid
-            and result["status"] == "OBSERVED"):
-        from opening_a01_actor_tail_bridge import PassiveClose
-        after_close(PassiveClose(window,scope,terminal,clock(),owner,projection))
+    if after_close is not None and result["status"] == "OBSERVED":
+        if checks == 2 and drained and not listen.context and not listen.error and not listen.pair.invalid:
+            from opening_a01_actor_tail_bridge import PassiveClose
+            note("port_passive_callback_ready")
+            after_close(PassiveClose(window,scope,terminal,clock(),owner,projection))
+        elif drained:
+            note("port_passive_recorder_cleanup")
     return result
 
 
