@@ -1,4 +1,5 @@
 """Generated DirectDraw request and independent X11 visibility, never original assets."""
+import ctypes as ct
 import os
 from pathlib import Path
 import re
@@ -13,32 +14,35 @@ from check_wine_gdi import StageError, require, wait_until
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sr_runtime_observer"))
 import wine_virtual_desktop as desktop
 from opening_first_route import VirtualOpeningWindow
-from opening_x11_diagnostic import trace_sampler
+from opening_x11_diagnostic import Display, ERROR_HANDLER, _bind, checked_hierarchy, trace_sampler
 from wine_present_trace import FLIP, FRONT, HEADER, PRESENT, LiveTrace, Trace
 from xrecord_copyarea import verify_package
 
 TITLE = "Urgal Synthetic DirectDraw"
 MODES = ("positive", "nosync")
+SEQUENCES = ("baseline", "no-withhold")
 STAGES = ("color", "black", "withheld", "color_next")
 BLOCKS = frozenset((
     "lock", "rgb565_layout", "locked_pixels", "unlock", "command_read", "command_order", "flip",
-    "status", "status_timeout", "command_open", "profile", "window_class", "window", "directdraw",
+    "status", "status_timeout", "command_open", "profile", "sequence", "window_class", "window", "directdraw",
     "cooperative", "display_mode", "primary", "backbuffer", "client_extent", "timer",
 ))
 QUEUE_INTERVAL = re.compile(PRESENT.pattern.replace(rb"swap_interval [0-9]{1,3}", rb"swap_interval ([0-9]{1,3})"))
 
 
-def rows_for(phase):
+def rows_for(phase, sequence="baseline"):
+    if phase == 3 and sequence == "no-withhold":
+        return (b"no-source:3",)
     number = str(phase).encode()
     kind = b"black" if phase == 2 else b"color"
     return (b"source:" + number + b":" + kind,) + ((b"withheld:3",) if phase == 3 else
             (b"return:" + number, b"status:" + number))
 
 
-def fixture_receipt(record, phase):
+def fixture_receipt(record, phase, sequence="baseline"):
     record.assert_owned()
     data = os.pread(record.fd, 257, 0)
-    require(0 <= phase <= 4 and len(data) <= 256, "receipt_bounds")
+    require(0 <= phase <= 4 and sequence in SEQUENCES and len(data) <= 256, "receipt_bounds")
     lines = data.split(b"\n")[:-1]
     for line in lines:
         if line.startswith(b"blocked:"):
@@ -48,14 +52,14 @@ def fixture_receipt(record, phase):
         return None, False
     head = re.fullmatch(rb"ready:([0-9a-f]{8})", lines[0])
     require(head is not None and int(head[1], 16) != 0, "fixture_hwnd")
-    expected = tuple(row for i in range(1, phase+1) for row in rows_for(i))
+    expected = tuple(row for i in range(1, phase+1) for row in rows_for(i,sequence))
     require(tuple(lines[1:]) == expected[:len(lines)-1], "fixture_receipt_order")
     return int(head[1], 16), tuple(lines[1:]) == expected and data.endswith(b"\n")
 
 
-def receipt_pending(record, phase, otherwise):
+def receipt_pending(record, phase, otherwise, sequence="baseline"):
     # Fetch a complete allowlisted failure even if Wine has already returned.
-    fixture_receipt(record,phase)
+    fixture_receipt(record,phase,sequence)
     return otherwise
 
 
@@ -133,6 +137,94 @@ VISIBLE = (
 )
 
 
+def color_kind(data):
+    if data is None:
+        return "unavailable"
+    if data == VISIBLE[1]:
+        return "black"
+    if data == VISIBLE[0]:
+        return "first_color"
+    if data == VISIBLE[3]:
+        return "next_color"
+    return "other"
+
+
+def failure_pixels(root_before, desktop_image, client, root_after):
+    if root_before != root_after:
+        return "root_unstable"
+    status = "agree" if root_before == desktop_image == client else "drawable_divergence"
+    return f"{status}:root={color_kind(root_before)}:desktop={color_kind(desktop_image)}:client={color_kind(client)}"
+
+
+def deferred_snapshot(window):
+    """Failure only: recheck ownership; never substitute for the normal oracle."""
+    try:
+        window.verify_input_boundary()
+        root, desktop_xid = window.desktop_binding
+        api = _bind()
+        api.XGetInputFocus.argtypes = [ct.c_void_p, ct.POINTER(ct.c_ulong), ct.POINTER(ct.c_int)]
+        api.XGetInputFocus.restype = ct.c_int
+        connection = api.XOpenDisplay(window.display.encode("ascii"))
+        if not connection:
+            return "display_unavailable"
+        bad = False
+
+        @ERROR_HANDLER
+        def on_error(_display, _event):
+            nonlocal bad
+            bad = True
+            return 0
+
+        saved = api.XSetErrorHandler(ct.cast(on_error, ct.c_void_p))
+        try:
+            if api.XDefaultRootWindow(connection) != root:
+                return "scope_unverified"
+            view = Display(api,connection)
+            api.XGrabServer(connection)
+            try:
+                focus, revert = ct.c_ulong(), ct.c_int()
+                if not api.XGetInputFocus(connection,ct.byref(focus),ct.byref(revert)) or focus.value != window.xid:
+                    result = "focus_unverified"
+                elif checked_hierarchy(view,root,desktop_xid,window.xid):
+                    result = "cover_possible"
+                else:
+                    result = failure_pixels(view.grab(root),view.grab(desktop_xid),
+                                            view.grab(window.xid),view.grab(root))
+            finally:
+                api.XUngrabServer(connection)
+                api.XSync(connection,False)
+        finally:
+            try:
+                api.XCloseDisplay(connection)
+            finally:
+                api.XSetErrorHandler(saved)
+        window.verify_input_boundary()
+        return "read_unavailable" if bad else result
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return "scope_or_read_unavailable"
+
+
+class DestinationWitness:
+    """Classify already captured inputs only after refusal."""
+    def __init__(self):
+        self.attempted = False
+        self.missing = False
+        self.last = None
+
+    def observe(self, frame, expected):
+        self.attempted = True
+        if frame is None:
+            self.missing = True
+            return False
+        self.last = frame[2]
+        return self.last == expected
+
+    def state(self):
+        mode = ("not_sampled" if not self.attempted else "unavailable_only" if self.last is None
+                else "mixed_availability" if self.missing else "valid_bracket_only")
+        return f"{mode}:last={color_kind(self.last)}"
+
+
 def enqueue(control, phase):
     control.assert_owned()
     prefix = b"1234"
@@ -142,7 +234,7 @@ def enqueue(control, phase):
     require(os.pread(control.fd,5,0) == prefix[:phase], "command_commit")
 
 
-def collect(run, fixture, profile):
+def collect(run, fixture, profile, sequence):
     with (observe.isolated_display(run, 16),
           observe.input_trace(run, "ddraw") as record,
           observe.input_trace(run, "ddraw-control") as control):
@@ -150,15 +242,15 @@ def collect(run, fixture, profile):
         require(verify_package(env), "wine_package")
         desktop.configure(run, observe, env)
         trace = Live()
-        env.update(WINEDEBUG=trace.debug,
+        env.update(WINEDEBUG=trace.debug,URGAL_SYNTH_DDRAW_SEQUENCE=sequence,
                    URGAL_SYNTH_DDRAW_CONTROL_WIN=control.environment()["URGAL_SYNTH_TRACE_WIN"])
         process = subprocess.Popen(["/usr/bin/wine", str(fixture), profile], env=env,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.PIPE, start_new_session=True)
         with trace.reading(process.stderr):
             try:
-                hwnd = wait_until(process, lambda: fixture_receipt(record, 0)[0],
-                                  lambda: receipt_pending(record,0,"fixture_ready_missing"))
+                hwnd = wait_until(process, lambda: fixture_receipt(record, 0, sequence)[0],
+                                  lambda: receipt_pending(record,0,"fixture_ready_missing",sequence))
                 xid = observe.window(process, TITLE)
                 owner = observe.receiver(process, xid)
                 # Use the existing exact virtual-child verifier and root/client
@@ -168,23 +260,37 @@ def collect(run, fixture, profile):
                 tick = lambda: time.monotonic_ns() // 1_000_000
                 trace.arm()
                 with trace_sampler(target) as sample:
-                    def image_matches(expected):
-                        found = sample(tick)
-                        return found is not None and found[2] == expected
-
+                    label = profile if sequence == "baseline" else f"{profile}:{sequence}"
                     for phase, (stage, expected) in enumerate(zip(STAGES, VISIBLE), 1):
+                        witness = DestinationWitness()
+                        def image_matches():
+                            return witness.observe(sample(tick),expected)
                         require(observe.receiver(process, xid) == owner, "owned_receiver_changed")
                         enqueue(control, phase)
-                        wait_until(process, lambda: fixture_receipt(record, phase) == (hwnd, True),
-                                   lambda: receipt_pending(record,phase,"public_api_receipt_unverified"))
+                        wait_until(process, lambda: fixture_receipt(record, phase, sequence) == (hwnd, True),
+                                   lambda: receipt_pending(record,phase,"public_api_receipt_unverified",sequence))
                         wait_until(process, lambda: check_route(trace.proof(int(xid), hwnd),profile,phase),
                                    "expected_exact_route_unobserved")
-                        wait_until(process, lambda: image_matches(expected), "destination_pixels_unobserved")
+                        try:
+                            wait_until(process, image_matches, "destination_pixels_unobserved")
+                        except StageError as exc:
+                            if str(exc) != "destination_pixels_unobserved":
+                                raise
+                            print(f"SYNTH_DDRAW_DESTINATION_REFUSAL={label}:{stage}:{witness.state()}", flush=True)
+                            for i in (1,2):
+                                observe.STOP.checkpoint()
+                                if not observe.leader_running(process):
+                                    break
+                                evidence = deferred_snapshot(target)
+                                print(f"SYNTH_DDRAW_POST_REFUSAL={label}:{stage}:{i}:{evidence}", flush=True)
+                                if i == 1:
+                                    time.sleep(.025)
+                            raise
                         time.sleep(.12 if stage == "withheld" else .018)
-                        require(image_matches(expected) and
+                        require(image_matches() and
                                 check_route(trace.proof(int(xid), hwnd),profile,phase) and
                                 observe.receiver(process, xid) == owner, "destination_or_route_unstable")
-                        print(f"SYNTH_DDRAW={profile}:{stage}:X11_VERIFIED", flush=True)
+                        print(f"SYNTH_DDRAW={label}:{stage}:X11_VERIFIED", flush=True)
             finally:
                 observe.terminate(process)
 
@@ -205,6 +311,34 @@ def self_test():
             require(str(exc) == "rgb565_layout","allowlisted_failed_allocation")
         else:
             raise StageError("failed_allocation_unreported")
+        os.ftruncate(record.fd,0)
+        no_withhold = b"ready:00010002\n" + b"".join(
+            row+b"\n" for phase in range(1,5) for row in rows_for(phase,"no-withhold"))
+        os.pwrite(record.fd,no_withhold,0)
+        require(fixture_receipt(record,4,"no-withhold") == (65538,True),"no_withhold_receipt")
+        try:
+            fixture_receipt(record,4)
+        except StageError:
+            pass
+        else:
+            raise StageError("no_withhold_receipt_accepted_in_baseline")
+        require(all(rows_for(p)==rows_for(p,"no-withhold") for p in (1,2,4)) and
+                rows_for(3) != rows_for(3,"no-withhold"),"only_withheld_preparation_varies")
+    witness = DestinationWitness()
+    require(witness.state()=="not_sampled:last=unavailable","never_sampled")
+    require(not witness.observe(None,VISIBLE[3]) and witness.state()=="unavailable_only:last=unavailable",
+            "unavailable_not_black")
+    require(not witness.observe((1,2,VISIBLE[1]),VISIBLE[3]) and
+            witness.state()=="mixed_availability:last=black","retained_black_valid")
+    require(not DestinationWitness().observe((1,2,VISIBLE[0]),VISIBLE[3]),"prior_color_not_next")
+    black, first, next_frame = VISIBLE[1],VISIBLE[0],VISIBLE[3]
+    require(failure_pixels(black,black,black,black)=="agree:root=black:desktop=black:client=black",
+            "same_bracket_black")
+    require(failure_pixels(black,first,next_frame,black)==
+            "drawable_divergence:root=black:desktop=first_color:client=next_color","drawable_divergence")
+    require(failure_pixels(first,first,first,black)=="root_unstable","root_not_atomic")
+    require(failure_pixels(b"a",b"b",b"c",b"a")==
+            "drawable_divergence:root=other:desktop=other:client=other","different_other_pixels")
     trace = DirectDrawTrace()
     trace.feed(b"1.000:00ab:00cc:trace:x11drv:map_window win 00010002/80002.\n"
                b"1.001:00ab:00cc:trace:ddraw:ddraw7_SetCooperativeLevel iface 1, window 00010002, flags 0x11.\n")
@@ -237,23 +371,28 @@ if __name__ == "__main__":
         if sys.argv[1:] == ["--self-test"]:
             self_test()
         else:
-            require(len(sys.argv) == 2, "arguments")
-            run = Path(sys.argv[1]).resolve(strict=True)
+            argv = sys.argv[1:]
+            sequence = "no-withhold" if argv[:1] == ["--no-withhold"] else "baseline"
+            if sequence == "no-withhold":
+                argv = argv[1:]
+            require(len(argv) == 1, "arguments")
+            run = Path(argv[0]).resolve(strict=True)
             fixture = (run / "wine-ddraw.exe").resolve(strict=True)
             require(fixture.parent == run and fixture.is_file(), "fixture_scope")
             observe.enable_subreaper()
             refused = False
             for profile in MODES:
-                print(f"SYNTH_DDRAW_PROFILE={profile}", flush=True)
-                subdir = run / profile
+                label = profile if sequence == "baseline" else f"{profile}:{sequence}"
+                print(f"SYNTH_DDRAW_PROFILE={label}", flush=True)
+                subdir = run / (profile if sequence == "baseline" else f"{profile}-{sequence}")
                 subdir.mkdir(mode=0o700)
                 try:
-                    collect(subdir, fixture, profile)
+                    collect(subdir, fixture, profile, sequence)
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
                     reason = str(exc) if type(exc) is StageError else type(exc).__name__
                     if type(exc) is RuntimeError and str(exc) == "owned authenticated Xvfb failed to become ready":
                         reason = "owned_xvfb_unavailable"
-                    print(f"SYNTH_DDRAW={profile}:REFUSED:{reason}",file=sys.stderr)
+                    print(f"SYNTH_DDRAW={label}:REFUSED:{reason}",file=sys.stderr)
                     refused = True
                     observe.STOP.checkpoint()
             if refused:

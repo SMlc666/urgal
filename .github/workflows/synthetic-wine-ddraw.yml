@@ -19,7 +19,7 @@ permissions:
 jobs:
   directdraw:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 11
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -44,4 +44,8 @@ jobs:
           i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 -mwindows -o "$work/wine-ddraw.exe" tools/hosted_synthetic/wine_ddraw_fixture.c -lddraw -ldxguid -luser32
           file "$work/wine-ddraw.exe" | grep -Eq 'PE32 executable .*Intel 80386'
           /usr/bin/python3 -B tools/hosted_synthetic/check_wine_ddraw.py --self-test
-          timeout --foreground --kill-after=25s 220s /usr/bin/python3 -X faulthandler -B tools/hosted_synthetic/check_wine_ddraw.py "$work"
+          baseline=0
+          control=0
+          timeout --foreground --kill-after=25s 220s /usr/bin/python3 -X faulthandler -B tools/hosted_synthetic/check_wine_ddraw.py "$work" || baseline=$?
+          timeout --foreground --kill-after=25s 220s /usr/bin/python3 -X faulthandler -B tools/hosted_synthetic/check_wine_ddraw.py --no-withhold "$work" || control=$?
+          test "$baseline" = 0 && test "$control" = 0

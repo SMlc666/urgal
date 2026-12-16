@@ -14,6 +14,7 @@ enum { W = 640, H = 480 };
 static HANDLE receipt, command_file;
 static IDirectDrawSurface7 *front, *back;
 static DWORD flip_flags;
+static BOOL no_withhold;
 static unsigned phase;
 
 static void mark(const char *label)
@@ -77,6 +78,10 @@ static void step(void)
         return;
     require(phase < 4 && command == (char)('1' + phase), "blocked:command_order\n");
     phase++;
+    if (phase == 3 && no_withhold) {
+        mark("no-source:3\n");
+        return;
+    }
     paint(phase <= 2 ? phase - 1 : 2);
     wsprintfA(row, "source:%u:%s\n", phase, phase == 2 ? "black" : "color");
     mark(row);
@@ -139,6 +144,11 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR args, int show)
     require(command_file != INVALID_HANDLE_VALUE, "blocked:command_open\n");
     require(!lstrcmpA(args, "positive") || !lstrcmpA(args, "nosync"), "blocked:profile\n");
     flip_flags = !lstrcmpA(args, "positive") ? 0 : DDFLIP_NOVSYNC;
+    char sequence[16];
+    DWORD count = GetEnvironmentVariableA("URGAL_SYNTH_DDRAW_SEQUENCE", sequence, sizeof(sequence));
+    require(count > 0 && count < sizeof(sequence) &&
+            (!lstrcmpA(sequence, "baseline") || !lstrcmpA(sequence, "no-withhold")), "blocked:sequence\n");
+    no_withhold = !lstrcmpA(sequence, "no-withhold");
 
     const char *title = "Urgal Synthetic DirectDraw";
     WNDCLASSA cls = {.lpfnWndProc = wndproc, .hInstance = instance, .lpszClassName = title};

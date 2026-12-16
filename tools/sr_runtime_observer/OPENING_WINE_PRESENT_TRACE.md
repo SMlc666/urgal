@@ -598,3 +598,23 @@ exact interval branch, ownership, API status or independent pixels
 refuses rather than silently choosing another route. This isolates API
 flags in generated Wine fixtures, not original Full/NoSync configuration,
 native Windows behavior or physical display timing.
+
+The [first hosted generated result](https://github.com/SMlc666/urgal/actions/runs/49818398580/job/153493795938)
+observed the positive arm's color, black and withheld checks, then refused
+the next color at the independent destination-pixel gate. The NoSync arm
+observed all four. That reproduces a generated interval-dependent
+asymmetry on one runner, not the original game's root cause; the initial
+refusal did not tell whether capture was unavailable or what was visible.
+
+The follow-up keeps the old sequence and can run `--no-withhold` in a
+fresh display/prefix per arm. Phase 3 still has the same no-Flip deadline,
+expected black pixels and empty route delta, but does **not** lock or
+prepare the next backbuffer. Phase 4 still fills and presents the same
+second color. Both sequences must independently pass; one cannot
+overwrite a refusal in the other. A fixed failure receipt classifies the
+last qualified sample and makes at most two explicitly **post-refusal**
+read attempts. Only after focus, ownership and ancestry checks do these
+separate root, named desktop and exact child reads in one server bracket,
+and they distinguish equality/divergence, black, prior color, next color,
+other, or an unverified scope/read. They disclose no imagery and cannot
+turn an earlier refusal into acceptance or establish first-frame timing.
