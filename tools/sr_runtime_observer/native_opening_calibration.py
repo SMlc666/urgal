@@ -224,6 +224,11 @@ class OwnedVmReader:
             return State(pc, "interlude") if not all(flags[:2]) else None
         return State(pc, "wait", (x, y)) if all(flags) else None
 
+    def a01_last_letter_stamp(self):
+        from opening_a01_last_letter import stamp_state
+
+        return stamp_state(self._read)
+
     def a01_story_clear_window(self):
         from native_story_trigger import inspect_444_clear
 
