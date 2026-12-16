@@ -1,6 +1,7 @@
 extends SceneTree
 
 const Inventory = preload("res://tools/sr_runtime_observer/sr01_checkpoint_inventory.gd")
+const Batch = preload("res://tools/sr_runtime_observer/sr01_ordinary_wait_batch.gd")
 const ENTRY := 16
 var _failures := 0
 
@@ -131,7 +132,123 @@ func _route_control() -> void:
 
 
 
+func _batch_image(code: PackedByteArray, rows: Array) -> PackedByteArray:
+	var data := _image(code, 1)
+	var start := data.size()
+	for line in rows:
+		var pos := data.size()
+		data.resize(pos + 2)
+		data.encode_u16(pos, line.size() + 3)
+		data.append_array(line)
+		data.append(0)
+	data.encode_u32(44, data.size() - start)
+	data.encode_u32(48, rows.size())
+	return data
+
+
+func _batch_control() -> void:
+	# Synthetic full-width CP932 fragments. Text bytes and indices stay in the fixture.
+	var wide := PackedByteArray([0x82, 0xa0, 0x82, 0xa2, 0x82, 0xa0])
+	var instant := PackedByteArray([0x81, 0x79, 0x82, 0xa0])
+	var halfwidth := PackedByteArray([0xb1, 0x82, 0xa0])
+	var interpolation := "%v".to_ascii_buffer()
+	var glyphs := [wide, instant, halfwidth, interpolation]
+	var clear := _op(0x42)
+	var line1 := _op(0x01, 1) + _op(0x40)
+	var line2 := _op(0x01, 2) + _op(0x40)
+	var newline := _op(0x41)
+	var wait := _op(0x49)
+	var first := clear + line1 + wait
+	var second := clear + line2 + newline + line1 + wait
+	var later := clear + line1 + wait
+	var block := _op(0x68) + _op(0x01, 1) + _op(0x46) + later
+	var seed := ENTRY + wait.size()
+	var source := wait + first + second + block
+	var vm := Inventory.decode(_batch_image(source, glyphs), 1)
+	var batch := Batch.plan(vm, seed)
+	var stop := seed + first.size() + second.size()
+	_check(batch.edges.size() == 2 and batch.last_wait_pc == stop and batch.seed_wait_pc == seed
+		and batch.frontier == {"status": "unresolved", "pc": stop,
+			"reason": "separate_owned_operation", "scope": "actor_bank"},
+		"maximal prefix derived by widths, first actor bank opcode remains untouched")
+	if batch.edges.size() == 2:
+		var first_row: Dictionary = batch.edges[0]
+		var second_row: Dictionary = batch.edges[1]
+		_check(first_row.from_wait_pc == seed and first_row.next_wait_pc == seed + first.size()
+			and first_row.wait_opcode_pc == first_row.next_wait_pc - 2
+			and first_row.grammar == "clear_one_row_wait" and first_row.typewriter_cells == 3,
+			"exact source wait, wait opcode, destination wait and reveal work")
+		_check(second_row.from_wait_pc == first_row.next_wait_pc and second_row.next_wait_pc == stop
+			and second_row.grammar == "clear_two_rows_wait"
+			and second_row.fragments == [{"mode": "instant_prefix", "full_width_cells": 2},
+				{"mode": "typewriter", "full_width_cells": 3}]
+			and second_row.authored_calendar_units == 3 and second_row.typewriter_cells == 3
+			and first_row.reached == "UNKNOWN" and second_row.reached == "UNKNOWN",
+			"per-fragment rendering and noncharged instant prefix")
+	_check(vm.pc == ENTRY and vm.executed_insns == 0 and vm.dialogue_log.is_empty()
+		and batch.last_wait_click == "NOT_AUTHORIZED" and batch.coverage_credit == "NONE",
+		"no authored input or runtime proof")
+	_check(Batch.plan(vm, seed, 1).frontier.reason == "edge_budget"
+		and Batch.plan(vm, seed, 10, 2).frontier.reason == "instruction_budget"
+		and Batch.plan(vm, seed + 4).frontier.reason == "invalid_wait_anchor",
+		"no cap or interior PC can authorize another wait")
+	_check(Batch.pinned_a01_plan(vm, false).frontier.reason == "authored_archive_unverified",
+		"generated image cannot borrow canonical provenance")
+
+	for pair in [
+		[_op(0x01, 3) + _op(0x40), "unsupported_text_cells", "none"],
+		[_op(0x01, 4) + _op(0x40), "unsupported_text_cells", "none"],
+		[_op(0x01, 0) + _op(0x40), "unbound_text_operand", "none"],
+		[_op(0x01, 99) + _op(0x40), "unbound_text_operand", "none"],
+		[_op(0x01, 1) + _op(0x01, 1) + _op(0x40), "unsupported_command_order", "text_layout"],
+		[newline + line1, "unsupported_command_order", "text_layout"],
+		[line1 + newline + line1 + newline + line1, "unsupported_command_order", "text_layout"],
+		[line1 + newline, "unsupported_command_order", "text_layout"],
+		[_op(0x4B), "separate_owned_operation", "audio"],
+		[_op(0x48), "separate_owned_operation", "timer"],
+		[_op(0x47), "separate_owned_operation", "message_layout"],
+		[_op(0x46), "separate_owned_operation", "message_panel_owner"],
+		[_op(0x86), "separate_owned_operation", "screen_state"],
+		[_op(0x69), "separate_owned_operation", "screen_state"],
+		[_op(0x79), "separate_owned_operation", "media"],
+		[_op(0x04, 6), "unmodeled_instruction", "control_flow"],
+		[_op(0x06, 6), "unmodeled_instruction", "control_flow"],
+		[_op(0xA4), "unmodeled_instruction", "unmodeled"],
+	]:
+		var mixed := wait + first + clear
+		mixed.append_array(pair[0])
+		mixed.append_array(wait + second)
+		var red := Batch.plan(Inventory.decode(_batch_image(mixed, glyphs), 1), seed)
+		_check(red.edges.size() == 1 and red.last_wait_pc == seed + first.size()
+			and red.frontier.reason == pair[1] and red.frontier.scope == pair[2],
+			"must not commit partial, unknown or nonhomogeneous edge")
+
+	var speed := _op(0x01, 250) + _op(0x45)
+	var mode := _op(0x01, 0) + _op(0x46)
+	var profile_code := mode + speed + wait + first + block
+	var profile_vm := Inventory.decode(_batch_image(profile_code, glyphs), 1)
+	var profiled_seed := ENTRY + mode.size() + speed.size() + wait.size()
+	_check(Batch._ordinary_seed_speed(profile_vm, profiled_seed) == 250
+		and Batch._ordinary_seed_speed(profile_vm, ENTRY - 2) < 0,
+		"bounded literal speed trace is separate from click eligibility")
+	profile_code = mode + _op(0x04, 6) + speed + wait + first + block
+	profile_vm = Inventory.decode(_batch_image(profile_code, glyphs), 1)
+	_check(Batch._ordinary_seed_speed(profile_vm, profiled_seed + 6) < 0,
+		"branch cannot inherit an inferred speed")
+
+	var public := Batch.public_summary(batch)
+	_check(public.planned_edges == 0 and public.frontier == "UNRESOLVED" and public.size() == 5,
+		"public output cannot promote a generated plan into a canonical plan")
+	batch["provenance"] = "PINNED_SR01_A01"
+	batch["sensitive"] = "DO_NOT_EXPORT"
+	public = Batch.public_summary(batch)
+	_check(public == {"stage": "a01_ordinary_actor_batch", "planned_edges": 2,
+		"frontier": "SEPARATE_ACTOR_BANK", "coverage": "UNKNOWN", "coverage_credit": "NONE"},
+		"fixed public projection excludes private fields")
+
+
 func _initialize() -> void:
+	_batch_control()
 	_route_control()
 	_aggregate_control()
 	var code := _op(0x01, 1) + _op(0x40) + _op(0x01, 5000) + _op(0x48) \
