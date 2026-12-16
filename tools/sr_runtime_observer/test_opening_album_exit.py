@@ -280,12 +280,13 @@ class Album(unittest.TestCase):
             measure(ref,held,down,up,frames)
         changed = painted(self.hover,(12,12,28,26),(216,200,140))
         hover_conflict = painted(self.hover,(465,429,534,454),(120,64,70))
-        for candidate,mode in ((None,logical),(early,"down_with_other_tile"),
-                                (Shot(interval(23,31),self.hover),logical),
-                                (Shot(early.interval,changed),logical),
-                                (Shot(early.interval,hover_conflict),logical)):
-            with self.subTest(candidate=candidate,mode=mode), self.assertRaisesRegex(
-                    Unobserved,"hover_release_source_unverified"):
+        for candidate,mode,reason in (
+                (None,logical,"hover_release_source_unverified"),
+                (early,"down_with_other_tile","hover_release_source_unverified"),
+                (Shot(interval(23,31),self.hover),logical,"hover_release_source_unverified"),
+                (Shot(early.interval,changed),logical,"hover_release_source_changed"),
+                (Shot(early.interval,hover_conflict),logical,"hover_release_source_unverified")):
+            with self.subTest(candidate=candidate,mode=mode), self.assertRaisesRegex(Unobserved,reason):
                 measure_hover_release(ref,pre,candidate,held,down,up,frames,mode)
         with self.assertRaisesRegex(Unobserved,"noncontiguous_capture"):
             measure_hover_release(ref,pre,early,held,down,up,
@@ -300,10 +301,33 @@ class Album(unittest.TestCase):
         bare = {"status":"NOT_RUN","stage":"route"}
         self.assertIsNotNone(safe_receipt({"original":outer,"port":bare}))
         self.assertIsNone(safe_receipt({"original":bare,"port":outer}))
-        for fields in ({"native_button":"unverified"}, {"stage":"held_button_matches_hover"},
+        self.assertIsNotNone(safe_receipt({"original":dict(outer,stage="held_button_matches_hover"),"port":bare}))
+        for fields in ({"native_button":"unverified"}, {"stage":"held_button_matches_neutral"},
                        {"atlas_button":{"earlier_sample":"pressed_tile","held_sample":"hover_tile"}},
                        {"release_only":dict(score, raw="secret")}, {"release_only":dict(score, noise_ms=[1,2])}):
             self.assertIsNone(safe_receipt({"original":dict(outer,**fields),"port":bare}))
+
+    def test_hover_release_before_clock_page_and_atlas_are_independent(self):
+        from opening_album_atlas import ExitAtlas
+        from opening_album_exit import hover_release_source_refusal
+        from test_opening_album_atlas import sheet
+
+        ref = Anchors(*self.anchor_inputs, album_hover=self.hover, exit_atlas=ExitAtlas(
+            sheet((196,96,179),(120,64,70)), ALBUM_EXIT))
+        early=Shot(interval(128,131),self.hover)
+        held=Shot(interval(135,143),self.hover)
+        down,up=interval(122,127),interval(156,161)
+        for before, reason in (
+            (Shot(interval(64,67),self.hover),None),  # exact 55ms pre-end gap
+            (Shot(interval(63,66),self.hover),"hover_release_before_clock_unverified"),
+            (Shot(interval(65,121),self.hover),"hover_release_before_clock_unverified"),
+            (Shot(interval(120,123),self.hover),"hover_release_before_clock_unverified"),
+            (Shot(interval(115,119),self.title),"hover_release_before_album_unverified"),
+            (Shot(interval(115,119),painted(self.album,(499,441,508,446),(196,96,179))),
+             "hover_release_before_atlas_unverified")):
+            with self.subTest(reason=reason):
+                self.assertEqual(hover_release_source_refusal(ref,before,early,held,down,up,
+                    "down_with_pressed_tile"),reason)
 
     def test_live_hover_only_route_uses_no_further_gesture_and_retains_refusal(self):
         from unittest.mock import Mock
@@ -312,34 +336,62 @@ class Album(unittest.TestCase):
         from opening_album_atlas import ExitAtlas
         from test_opening_album_atlas import sheet
 
-        ref = Anchors(*self.anchor_inputs, album_hover=self.hover, exit_atlas=ExitAtlas(
+        # Paint composed-only swatches just above the authored tile.
+        # Removing them defeats the visual pre-hover mask without altering
+        # any independent source or atlas point.
+        hover=painted(self.hover,(469,429,513,433),(196,96,179))
+        ref = Anchors(*self.anchor_inputs, album_hover=hover, exit_atlas=ExitAtlas(
             sheet((196,96,179),(120,64,70)), ALBUM_EXIT))
-        pre, early, post = [Shot(interval(a,b),self.hover) for a,b in ((10,15),(28,31),(67,72))]
-        native = Mock(side_effect=[Snapshot((4,8,12),0,1,1), *([Snapshot((4,8,12),1,1,2)]*2)])
+        self.assertFalse(ref.exit_hover_is(self.hover))
+        self.assertTrue(ref.exit_hover_is(hover))
+        early, post = [Shot(interval(a,b),hover) for a,b in ((28,31),(67,72))]
         frames = self.frames()
-        frames[:3] = [Shot(frame.interval, Image.blend(self.hover,self.wait0,w))
+        frames[:3] = [Shot(frame.interval, Image.blend(hover,self.wait0,w))
                       for frame,w in zip(frames,(0,.125,.50))]
-        actions=[]
-        def verified(_w,approve,_checkpoint,*,target,sample=None,verify_held=None):
-            actions.append(target)
-            if target == ALBUM_EXIT:
-                before=approve()
-                verify_held()
-                return before,(interval(22,27),interval(56,61)),[early,post]
-        window = Mock(grab=Mock(return_value=self.hover))
-        with (patch.object(album,"record_scope"), patch.object(album.Window,"command"),
-              patch.object(album,"observe_title"), patch.object(album,"_page_ready"),
-              patch.object(album,"_click_approval",return_value=pre),
-              patch.object(album,"_after_release",return_value=frames) as read_only,
-              patch.object(album,"actuate",side_effect=verified),
-              patch.object(album.time,"monotonic_ns",side_effect=[t*NS_MS for t in (17,32,35,43,45)])):
-            result = album.route(window, ref, "original", Mock(), native)
+        atlas_pt = ref.exit_atlas.points[0]
+        slight = self.hover.copy()
+        rgb = slight.getpixel(atlas_pt)
+        slight.putpixel(atlas_pt,(rgb[0]+1,*rgb[1:]))
+        self.assertEqual(ref.exit_atlas.classify(slight),"hover_tile")
+        cursor = painted(self.hover,(499,441,508,446),(230,19,76))
         from opening_letter_x11 import ALBUM_ENTRY
-        self.assertEqual(actions,[ALBUM_ENTRY,ALBUM_EXIT])
-        read_only.assert_called_once()
-        self.assertEqual(result["status"],"NOT_RUN")
-        self.assertEqual(result["stage"],"held_button_remains_hover")
-        self.assertEqual(result["release_only"]["status"],"OBSERVED")
+        for before_image, foreign, stage, nested in (
+                (hover,False,"held_button_remains_hover","OBSERVED"),
+                (self.hover,False,"held_button_matches_hover","OBSERVED"),
+                (cursor,False,"held_button_matches_hover","OBSERVED"),
+                (slight,False,"held_button_matches_hover","hover_release_source_changed"),
+                (self.held,False,"held_button_matches_hover","hover_release_before_atlas_unverified"),
+                (self.hover,True,"held_button_matches_hover",None)):
+            with self.subTest(foreign=foreign,nested=nested,stage=stage):
+                pre=Shot(interval(10,15),before_image)
+                native = Mock(side_effect=[Snapshot((4,8,12),0,1,1),
+                    Snapshot((4,8,12),1,1,2), Snapshot((4,8,16 if foreign else 12),1,1,2)])
+                actions=[]
+                def verified(_w,approve,_checkpoint,*,target,sample=None,verify_held=None):
+                    actions.append(target)
+                    if target == ALBUM_EXIT:
+                        before=approve()
+                        verify_held()
+                        return before,(interval(22,27),interval(56,61)),[early,post]
+                window = Mock(grab=Mock(return_value=hover))
+                with (patch.object(album,"record_scope"), patch.object(album.Window,"command"),
+                      patch.object(album,"observe_title"), patch.object(album,"_page_ready"),
+                      patch.object(album,"_click_approval",return_value=pre),
+                      patch.object(album,"_after_release",return_value=frames) as read_only,
+                      patch.object(album,"actuate",side_effect=verified),
+                      patch.object(album.time,"monotonic_ns",side_effect=[t*NS_MS for t in (17,32,35,43,45)])):
+                    result = album.route(window, ref, "original", Mock(), native)
+                self.assertEqual(actions,[ALBUM_ENTRY,ALBUM_EXIT])
+                self.assertEqual(result["status"],"NOT_RUN")
+                self.assertEqual(result["stage"],stage)
+                self.assertIsNotNone(safe_receipt({"original":result,"port":{"status":"NOT_RUN","stage":"route"}}))
+                if nested=="OBSERVED":
+                    read_only.assert_called_once()
+                    self.assertEqual(result["release_only"]["status"],"OBSERVED")
+                else:
+                    read_only.assert_not_called()
+                    self.assertEqual(result.get("release_only"), None if nested is None else
+                                     {"status":"NOT_RUN","stage":nested})
 
     def test_slow_valid_title_samples_collect_the_required_minimum_cohort(self):
         from unittest.mock import Mock

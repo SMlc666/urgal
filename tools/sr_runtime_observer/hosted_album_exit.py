@@ -13,7 +13,8 @@ from native_opening_calibration import CalibrationError, observe_title, owned_wa
 from opening_album_atlas import optional_exit_atlas
 from opening_album_exit import (
     Anchors, FRAME_MS, LIMIT_MS, NATIVE_HELD_STAGES, RESULT_STAGES, Shot,
-    HOVER_RELEASE_STAGES, check_release_bracket, hover_release_source, measure,
+    HOVER_HELD_STAGES, HOVER_RELEASE_STAGES, check_release_bracket,
+    hover_release_source_refusal, measure,
     measure_hover_release, safe_receipt,
 )
 from opening_escape_stable import Interval, NS_MS, Unobserved, valid
@@ -137,9 +138,13 @@ def route(win,ref,role,checkpoint,native_button=None):
                                         "held_sample":atlas.classify(present.image)}
         # This never grants a pressed-image match or adds an input. Only
         # continue read-only acquisition after the same pair has completed.
-        if (len(raw) == 2 and str(exc) == "held_button_remains_hover"
-                and hover_release_source(ref,before,raw[0],present,down,up,detail)):
+        if (len(raw) == 2 and str(exc) in HOVER_HELD_STAGES and detail == "down_with_pressed_tile"
+                and refusal.get("atlas_button") == {"earlier_sample":"hover_tile","held_sample":"hover_tile"}):
             try:
+                source_refusal = hover_release_source_refusal(ref,before,raw[0],present,down,up,detail)
+                if source_refusal is not None:
+                    refusal["release_only"] = {"status":"NOT_RUN","stage":source_refusal}
+                    return refusal
                 samples = _after_release(ref,raw[-1],up,shot,checkpoint)
                 record_scope(win)
                 refusal["release_only"] = measure_hover_release(
