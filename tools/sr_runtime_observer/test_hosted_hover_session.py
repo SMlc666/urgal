@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import subprocess
 import re
 import stat
 import tempfile
@@ -81,3 +82,20 @@ class HoverSession(unittest.TestCase):
             self.assertEqual(session.monitor_failure(i), "monitor_"+name)
         for strange in (0, -11, 51, None, False, "9"):
             self.assertEqual(session.monitor_failure(strange), "monitor_exited")
+
+    def test_adapter_failures_cannot_fall_back_to_false_quiet(self):
+        fixture = Mock()
+        fixture.pactl.side_effect = subprocess.TimeoutExpired(["private", "args"], 1)
+        for field, expected in (("source", "hover_source_query_failed"),
+                                ("sink", "hover_producer_query_failed")):
+            with self.assertRaises(session.Refused) as failure:
+                session.stream_rows(fixture, field)
+            self.assertEqual(failure.exception.stage, expected)
+        edge = session.TitleEdge(lambda:session.BEFORE, Mock(side_effect=ValueError("private")), True)
+        with self.assertRaises(session.Refused) as failure:
+            edge.trigger_once()
+        self.assertEqual(failure.exception.stage, "hover_move_failed")
+        with self.assertRaises(session.Refused) as failure:
+            with session.fixed_boundary("hover_pcm_storage_failed"):
+                raise session.Refused("monitor_hole")
+        self.assertEqual(failure.exception.stage, "monitor_hole")

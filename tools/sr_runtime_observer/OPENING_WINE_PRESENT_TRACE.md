@@ -125,6 +125,26 @@ creation was seen but no accepted attempt), `owned_attempt`, and `budget`
 not rule out a different presentation path or an unrecognized trace.
 Legacy receipts omit the field.
 
+The existing full `+d3d` diagnostic can separately count the exact
+[invalid-context early return](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/swapchain.c#L535-L553),
+entry after the context check, the
+[GDI fallback entry and source DC setup](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/swapchain.c#L370-L427),
+and the existing final tail. This does not label fallback setup as a
+successful copy. All four are bounded same-process timing associations,
+not exact per-window or per-frame calls. The core profile still does
+not enable the larger `d3d` trace. Channel flags and byte limits are
+unchanged.
+
+On [run 64](https://github.com/SMlc666/urgal/actions/runs/49726974510)
+the original had 20 all-black and 28 positively identified healthy
+samples, but full `+d3d` exceeded the boot byte budget. The separate
+`present-trace-warnings-virtual` keeps the core profile and adds only
+`warn+d3d,err+d3d`: exact invalid GL context or GDI fallback failures
+can be distinguished from a mere worker return, without opening all
+D3D trace traffic or increasing a budget. It requires an authenticated
+cache, uses the authored default profile, and never exports raw logs,
+pixels, or materials. An unobserved warning is not a backend attribution.
+
 ### Distinguishing composition from presentation
 
 [Run 54](https://github.com/SMlc666/urgal/actions/runs/49556898126)

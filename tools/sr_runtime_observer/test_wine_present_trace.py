@@ -82,6 +82,62 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(report["black_onset_associations"],
                          {"gl_present_tail": 1, "present_worker_return": 1})
 
+    def test_gl_worker_early_return_and_fallback_are_disjoint_receipts(self):
+        ready = "Presenting DC 1234."
+        invalid = "Invalid context, skipping present."
+        fallback = "swapchain 1357, context 2468, src_rect (0,0)-(640,480), dst_rect (0,0)-(640,480)."
+        source = "Created source DC 1234, bitmap 1235 for backbuffer 1236."
+        t = trace.Trace(armed=False)
+        t.feed(setup() + log(105, "d3d", "swapchain_gl_present", invalid, cls="warn"))
+        t.arm()
+        t.feed(log(106, "d3d", "swapchain_gl_present", invalid, cls="warn", pid="0050")
+               + log(107, "d3d", "swapchain_gl_present", invalid + " extra", cls="warn")
+               + log(110, "d3d", "swapchain_gl_present", invalid, cls="warn")
+               + log(111, "d3d", "swapchain_gl_present", invalid)
+               + log(127, "d3d", "swapchain_gl_present", ready)
+               + log(128, "d3d", "swapchain_blit_gdi", fallback)
+               + log(129, "d3d", "swapchain_blit_gdi", source)
+               + log(130, "d3d", "swapchain_blit_gdi", source.replace("1235", "0"))
+               + front(144))
+        r = t.summarize(0x400001, (trace.Sample(100,101,False), trace.Sample(120,121,True),
+                                  trace.Sample(139,140,False)))
+        self.assertEqual(r["black_onset_associations"], {"gl_present_invalid_context":1})
+        self.assertEqual(r["colored_recovery_associations"], {
+            "gl_present_context_ready":1, "gl_gdi_fallback_entry":1, "gl_gdi_fallback_source_dc":1})
+        self.assertEqual(r["event_counts"], {"front_write":1, **r["black_onset_associations"],
+                                              **r["colored_recovery_associations"]})
+        self.assertEqual(r["renderer"], "execution_unobserved")
+        self.assertNotIn("1234", str(r))
+
+    def test_warning_profile_keeps_only_exact_typed_failure_evidence(self):
+        live = trace.LiveTrace(warnings=True)
+        flags = live.debug.split(",")
+        self.assertIn("warn+d3d",flags)
+        self.assertIn("err+d3d",flags)
+        self.assertNotIn("+d3d",flags)
+        with self.assertRaises(ValueError):
+            trace.LiveTrace(core=True,warnings=True)
+        t = trace.Trace(armed=False)
+        t.feed(setup())
+        t.arm()
+        fail = lambda at, msg, cls="warn", **k: log(at, "d3d", "swapchain_blit_gdi", msg, cls=cls, **k)
+        t.feed(fail(107, "Cannot create a DC for format WINED3DFMT_R5G6B5.")
+               + fail(108, "Failed to create DC, status 0xc000000d.")
+               + fail(109, "Failed to get destination DC.", "err")
+               + fail(110, "Failed to blit.", "err")
+               + fail(111, "Failed to blit.", "warn")
+               + fail(112, "Failed to blit. path=private", "err")
+               + fail(113, "Failed to blit.", "err", pid="0025")
+               + fail(114, "Failed to create DC, status 0.")
+               + front(140))
+        r = t.summarize(0x400001,(trace.Sample(100,101,False),trace.Sample(120,121,True)))
+        self.assertEqual(r["black_onset_associations"], {
+            "gl_gdi_format_unsupported":1, "gl_gdi_source_create_failed":1,
+            "gl_gdi_destination_dc_failed":1, "gl_gdi_blit_failed":1})
+        self.assertEqual(r["renderer"],"execution_unobserved")
+        self.assertNotIn("c000000d",str(r))
+        self.assertNotIn("WINED3DFMT",str(r))
+
     def test_front_intervals_partition_events_and_qualified_gaps(self):
         t = trace.Trace(armed=False)
         t.feed(setup() + front(95, interval="0"))

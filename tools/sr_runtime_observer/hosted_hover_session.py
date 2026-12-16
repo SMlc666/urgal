@@ -1,4 +1,5 @@
 """Private one-edge title-audio exposure; never aligns PCM to an input clock."""
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import stat
@@ -28,7 +29,29 @@ MONITOR_PHASES = {
 CAPTURE_STAGES = frozenset((*MONITOR_PHASES.values(), "monitor_exited",
     "monitor_unowned", "hover_poll_gap", "hover_lead_extent",
     "hover_capture_deadline", "hover_tail_extent", "hover_read_short",
-    "hover_window_unverified"))
+    "hover_window_unverified", "hover_socket_unverified", "hover_source_query_failed",
+    "hover_producer_query_failed", "hover_monitor_spawn_failed", "hover_monitor_session_failed",
+    "hover_pcm_extent_failed", "hover_pcm_storage_failed", "hover_move_failed",
+    "hover_role_cleanup_failed"))
+
+
+@contextmanager
+def fixed_boundary(stage):
+    """Map adapter failures without replacing more specific typed refusals."""
+    if stage not in CAPTURE_STAGES:
+        raise ValueError("unapproved capture stage")
+    try:
+        yield
+    except Refused:
+        raise
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        raise Refused(stage) from exc
+
+
+def stream_rows(fixture, field):
+    with fixed_boundary("hover_source_query_failed" if field == "source" else "hover_producer_query_failed"):
+        return fixture.pactl("source-outputs" if field == "source" else "sink-inputs")
+
 
 
 def monitor_failure(code):
@@ -87,7 +110,8 @@ class TitleEdge:
         self.require_neutral()
         self.triggered = time.monotonic()
         if self.hover:
-            self.move()
+            with fixed_boundary("hover_move_failed"):
+                self.move()
 
     def finish(self):
         if self.triggered is None or self.hover and self.after < 2:
@@ -100,15 +124,19 @@ def sample(obs, fixture, monitor, edge, receiver):
     if not server.startswith("unix:/"):
         raise Refused("stream")
     location = Path(server[5:])
-    node = location.stat(follow_symlinks=False)
+    with fixed_boundary("hover_socket_unverified"):
+        node = location.stat(follow_symlinks=False)
     if not stat.S_ISSOCK(node.st_mode) or node.st_uid != os.getuid():
         raise Refused("stream")
     sid, mid = graph(fixture)
-    if fixture.pactl("source-outputs"):
+    if stream_rows(fixture, "source"):
         raise Refused("stream")
-    producer = ready_producer(obs, fixture, edge.require_neutral, receiver, sid)
-    with tempfile.TemporaryFile(mode="w+b") as pcm:
-        recorder = fixture.launch([str(monitor), MONITOR], output=pcm)
+    # ready_producer uses the same exact sink identity for the lead period.
+    with fixed_boundary("hover_producer_query_failed"):
+        producer = ready_producer(obs, fixture, edge.require_neutral, receiver, sid)
+    with fixed_boundary("hover_pcm_storage_failed"), tempfile.TemporaryFile(mode="w+b") as pcm:
+        with fixed_boundary("hover_monitor_spawn_failed"):
+            recorder = fixture.launch([str(monitor), MONITOR], output=pcm)
         token = last = None
         pre = covered = 0
         limit = time.monotonic() + 10
@@ -116,7 +144,9 @@ def sample(obs, fixture, monitor, edge, receiver):
         try:
             while time.monotonic() < limit:
                 obs.STOP.checkpoint()
-                if not obs.owned_anchor(recorder):
+                with fixed_boundary("hover_monitor_session_failed"):
+                    active = obs.owned_anchor(recorder)
+                if not active:
                     # Leave it unreaped until the scoped cleanup verifies
                     # the group. The exit enum is used only after reaping.
                     raise Refused("monitor_exited")
@@ -125,10 +155,11 @@ def sample(obs, fixture, monitor, edge, receiver):
                 if last is not None and now-last > MAX_POLL_GAP:
                     raise Refused("hover_poll_gap")
                 last = now
-                extent = os.fstat(pcm.fileno()).st_size
-                if stream_token(obs, fixture, fixture.pactl("sink-inputs"), "sink", sid, receiver) != producer:
+                with fixed_boundary("hover_pcm_extent_failed"):
+                    extent = os.fstat(pcm.fileno()).st_size
+                if stream_token(obs, fixture, stream_rows(fixture, "sink"), "sink", sid, receiver) != producer:
                     raise Refused("stream")
-                nodes = fixture.pactl("source-outputs")
+                nodes = stream_rows(fixture, "source")
                 if nodes:
                     current = stream_token(obs, fixture, nodes, "source", mid, recorder)
                     if token is not None and current != token:
@@ -147,11 +178,12 @@ def sample(obs, fixture, monitor, edge, receiver):
             else:
                 raise Refused("hover_capture_deadline")
             edge.finish()
-            now_node = location.stat(follow_symlinks=False)
+            with fixed_boundary("hover_socket_unverified"):
+                now_node = location.stat(follow_symlinks=False)
             if ((node.st_dev,node.st_ino) != (now_node.st_dev,now_node.st_ino)
                     or graph(fixture) != (sid,mid) or time.monotonic()-last > MAX_POLL_GAP
-                    or stream_token(obs, fixture, fixture.pactl("source-outputs"), "source", mid, recorder) != token
-                    or stream_token(obs, fixture, fixture.pactl("sink-inputs"), "sink", sid, receiver) != producer
+                    or stream_token(obs, fixture, stream_rows(fixture, "source"), "source", mid, recorder) != token
+                    or stream_token(obs, fixture, stream_rows(fixture, "sink"), "sink", sid, receiver) != producer
                     or time.monotonic()-last > MAX_POLL_GAP):
                 raise Refused("stream")
         except Refused as exc:

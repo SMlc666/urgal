@@ -69,7 +69,7 @@ def burst(cal, sampler, vm, title, checkpoint, *, now=time.monotonic, sleep=time
     return attempts, black, healthy, best
 
 
-def diagnose(owned_role, obs, run, godot, game, common, report, *, core=False):
+def diagnose(owned_role, obs, run, godot, game, common, report, *, core=False, warnings=False):
     import os
     import native_opening_calibration as cal
     from opening_first_route import VirtualOpeningWindow
@@ -82,7 +82,7 @@ def diagnose(owned_role, obs, run, godot, game, common, report, *, core=False):
     try:
         if verify_wine9(common):
             phase = "wine9_verified"
-            live = LiveTrace(core=core)
+            live = LiveTrace(core=core, warnings=warnings)
             with owned_role(obs, run, "present-diagnostic", "original", godot, game,
                             common, virtual=True, present_trace=live) as (process, xid):
                 window = VirtualOpeningWindow(os.environ["DISPLAY"], int(xid), 16, "original", process.pid)

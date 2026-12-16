@@ -10,7 +10,7 @@ from native_opening_calibration import observe_title
 from opening_first_route import OwnedOpeningWindow, VirtualOpeningWindow
 from option_pair import read_image
 from sr_accept import classify as native_title
-from hosted_hover_session import CAPTURE_STAGES, TitleEdge, sample
+from hosted_hover_session import CAPTURE_STAGES, TitleEdge, fixed_boundary, sample
 from hosted_title_mix import Refused
 from opening_hover_anchor import BEFORE, PortHover
 from opening_hover_sound import BURST, QUIET, UNOBSERVED, paired
@@ -100,7 +100,9 @@ def diagnose(owned_role, restore_game, private_child, obs, fixture, run, godot, 
                     stage = "capture"
                     edge = TitleEdge(phase, move_once, hover=variant!="enabled_idle")
                     rows[role][variant] = sample(obs,fixture,monitor,edge,proc)
-                shutil.rmtree(sandbox)
+                    stage = "hover_role_cleanup_failed"
+                with fixed_boundary("hover_role_cleanup_failed"):
+                    shutil.rmtree(sandbox)
             except (ValueError,OSError,RuntimeError,subprocess.SubprocessError) as err:
                 code = err.stage if isinstance(err,Refused) and err.stage in STAGES else stage
                 report.write(json.dumps(dict(status="NOT_RUN",role=role,arm=variant,stage=code)).encode())
