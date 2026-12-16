@@ -517,6 +517,155 @@ class Album(unittest.TestCase):
         self.assertEqual(owner.check.call_count,4)
         self.assertEqual(window.check.call_count,2)
 
+    def test_original_prehover_checks_native_atlas_and_capture_clock_independently(self):
+        from unittest.mock import Mock
+        import hosted_album_exit as album
+        from native_album_held import Snapshot
+        from opening_album_atlas import ExitAtlas
+        from test_opening_album_atlas import sheet
+
+        ref=Anchors(*self.anchor_inputs,album_hover=self.hover,exit_atlas=ExitAtlas(
+            sheet((196,96,179),(120,64,70)),ALBUM_EXIT))
+        good=Snapshot((4,8,12),0,1,1)
+        for states, pixels, end, reason in (
+                ((good,good),self.hover,8,None),
+                ((good,good),self.held,8,"exit_prehover_atlas_unverified"),
+                ((good,good),self.title,8,"exit_prehover_album_unverified"),
+                ((good,Snapshot((4,8,13),0,1,1)),self.hover,8,"exit_prehover_native_unverified"),
+                ((good,Snapshot((4,8,12),0,0,0)),self.hover,8,"exit_prehover_native_unverified"),
+                ((good,good),self.hover,56,"exit_prehover_clock_unverified")):
+            with self.subTest(reason=reason), patch.object(album,"record_scope"):
+                window=Mock(grab=Mock(return_value=pixels))
+                args=(window,ref,Mock(side_effect=states))
+                clock=Mock(side_effect=[n*NS_MS for n in (0,1,6,end)])
+                if reason is None:
+                    sample, model, _, pts=album._original_hover(*args,clock=clock)
+                    self.assertEqual((sample.interval,model),(interval(1,6),good))
+                    self.assertEqual(len(pts),len(ref.exit_atlas.points))
+                else:
+                    with self.assertRaisesRegex(Unobserved,"^"+reason+"$"):
+                        album._original_hover(*args,clock=clock)
+
+    def test_original_prehover_waits_for_stable_art_or_refuses_without_input(self):
+        from unittest.mock import Mock
+        import hosted_album_exit as album
+
+        for sequence, reason in (
+                (("neutral","good","good","good"),None),
+                (("neutral",),"exit_prehover_atlas_unverified"),
+                (("foreign",),"exit_prehover_unstable")):
+            with self.subTest(reason=reason):
+                clock_ms=[0]
+                reads=[]
+                def sample(*_a,**_k):
+                    pos=len(reads)
+                    step=sequence[min(pos,len(sequence)-1)]
+                    reads.append(step)
+                    start=clock_ms[0]
+                    clock_ms[0]+=6
+                    if step=="neutral":
+                        raise Unobserved("exit_prehover_atlas_unverified")
+                    obj="same" if step=="good" else pos
+                    return Shot(interval(start,start+5),self.hover),obj,clock_ms[0]*NS_MS,(1,2,3)
+                check=Mock()
+                with patch.object(album,"_original_hover",side_effect=sample):
+                    args=(Mock(),Mock(),Mock(),check,Mock())
+                    kwargs=dict(clock=lambda: clock_ms[0]*NS_MS,
+                                sleep=lambda s: clock_ms.__setitem__(0,clock_ms[0]+round(s*1000)))
+                    if reason is None:
+                        self.assertEqual(album._wait_original_hover(*args,**kwargs),("same",(1,2,3)))
+                        self.assertEqual(reads,["neutral","good","good","good"])
+                        self.assertEqual(check.call_count,7)
+                    else:
+                        with self.assertRaisesRegex(Unobserved,"^"+reason+"$"):
+                            album._wait_original_hover(*args,**kwargs)
+                        self.assertLessEqual(clock_ms[0],album.PREHOVER_BUDGET_MS+24)
+        with self.assertRaisesRegex(Unobserved,"^exit_prehover_anchor_unavailable$"):
+            album._wait_original_hover(Mock(),self.ref,Mock(),Mock(),Mock(),clock=Mock(),sleep=Mock())
+
+    def test_original_prehover_checks_fresh_frame_before_any_down(self):
+        from contextlib import contextmanager
+        from unittest.mock import Mock
+        import opening_letter_x11 as wire
+        from xrecord_escape import KEY_PRESS, KEY_RELEASE
+
+        for initial_age, delivered_age in ((55,55),(56,55),(55,56)):
+            with self.subTest(initial_age=initial_age,delivered_age=delivered_age):
+                actions=[]
+                mouse=Mock(error=False)
+                window=Mock(role="original",depth=16)
+                mouse.send.side_effect=lambda kind: actions.append(kind) or 100*NS_MS
+                down_at=45+delivered_age
+                mouse.pair.result.return_value=(interval(down_at,down_at+5),interval(160,165))
+                @contextmanager
+                def owned_recorder(*_a,**_k):
+                    yield mouse
+                def read_only(verify):
+                    verify()
+                    actions.append("preflight")
+                approve=Mock(side_effect=lambda: actions.append("fresh") or Shot(interval(40,45),self.hover))
+                ticks=(0,45+initial_age,110,140,160,170)
+                with (patch.object(wire,"record_scope"),patch.object(wire,"recorder",owned_recorder),
+                      patch.object(wire.time,"monotonic_ns",side_effect=[n*NS_MS for n in ticks])):
+                    opts=dict(target=ALBUM_EXIT,verify_held=lambda: actions.append("hold"),
+                              sample=lambda: actions.append("sample"),preflight=read_only)
+                    sent=["preflight","fresh",KEY_PRESS,"sample","hold",KEY_RELEASE,"sample"]
+                    if (initial_age,delivered_age)==(55,55):
+                        wire.actuate(window,approve,Mock(),**opts)
+                        self.assertEqual(actions,sent)
+                    else:
+                        with self.assertRaisesRegex(Unobserved,"^exit_prehover_fresh_unverified$"):
+                            wire.actuate(window,approve,Mock(),**opts)
+                        self.assertEqual(actions,["preflight","fresh"] if initial_age>55 else sent)
+                        if initial_age>55:
+                            mouse.send.assert_not_called()
+                        mouse._send_unchecked.assert_not_called()
+        with self.assertRaisesRegex(Unobserved,"^input_scope$"):
+            wire.actuate(Mock(role="port",depth=24),Mock(),Mock(),sample=Mock(),
+                         target=ALBUM_EXIT,verify_held=Mock(),preflight=Mock())
+        # An unexpected recorded user/button event during the extra dwell
+        # stops before approve or any generated down/cleanup.
+        mouse=Mock(error=False)
+        mouse.pump.side_effect=(None,None,Unobserved("record_sequence_unverified"))
+        @contextmanager
+        def unexpected_input(*_a,**_k):
+            yield mouse
+        approval=Mock()
+        with (patch.object(wire,"record_scope"),patch.object(wire,"recorder",unexpected_input)):
+            with self.assertRaisesRegex(Unobserved,"^record_sequence_unverified$"):
+                wire.actuate(Mock(role="original",depth=16),approval,Mock(),sample=Mock(),
+                             target=ALBUM_EXIT,verify_held=Mock(),preflight=lambda check: check())
+        approval.assert_not_called()
+        mouse.send.assert_not_called()
+        mouse._send_unchecked.assert_not_called()
+
+        refusal={"status":"NOT_RUN","stage":"exit_prehover_atlas_unverified"}
+        basic={"status":"NOT_RUN","stage":"route"}
+        self.assertIsNotNone(safe_receipt({"original":refusal,"port":basic}))
+        self.assertIsNone(safe_receipt({"original":basic,"port":refusal}))
+
+    def test_original_prehover_fresh_object_change_refuses_exit(self):
+        from unittest.mock import Mock
+        import hosted_album_exit as album
+
+        win=Mock(role="original",depth=16)
+        pressed=[]
+        def actuator(_win,approve,_checkpoint,*,target,preflight=None,**_kw):
+            if target==ALBUM_EXIT:
+                preflight(Mock())
+                approve()
+                pressed.append(target)
+        for mismatch in (("changed",(1,2)),("same",(1,3))):
+            with self.subTest(mismatch=mismatch), (patch.object(album,"record_scope")):
+                present=Shot(interval(10,14),self.hover)
+                with (patch.object(album.Window,"command"),patch.object(album,"observe_title"),
+                      patch.object(album,"_page_ready"),patch.object(album,"actuate",side_effect=actuator),
+                      patch.object(album,"_wait_original_hover",return_value=("same",(1,2))),
+                      patch.object(album,"_original_hover",return_value=(present,mismatch[0],15*NS_MS,mismatch[1]))):
+                    with self.assertRaisesRegex(Unobserved,"^exit_prehover_fresh_unverified$"):
+                        album.route(win,self.ref,"original",Mock(),Mock(),original_prehover=True)
+        self.assertFalse(pressed)
+
     def test_slow_valid_title_samples_collect_the_required_minimum_cohort(self):
         from unittest.mock import Mock
         import hosted_album_exit as album
@@ -660,6 +809,8 @@ class RouteGate(unittest.TestCase):
             self.assertIsNone(routed.call_args_list[1].args[4])
             self.assertIsNone(routed.call_args_list[0].kwargs["release_owner"])
             self.assertIs(routed.call_args_list[1].kwargs["release_owner"],release_owner)
+            self.assertIs(routed.call_args_list[0].kwargs["original_prehover"],True)
+            self.assertIs(routed.call_args_list[1].kwargs["original_prehover"],False)
             x11.assert_called_once_with(port_window.return_value)
 
     def test_cache_refusal_never_fetches_launches_or_seals(self):

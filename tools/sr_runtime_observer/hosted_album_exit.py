@@ -8,12 +8,12 @@ import time
 
 from PIL import Image
 
-from native_album_held import classify
+from native_album_held import Snapshot, classify
 from native_opening_calibration import CalibrationError, observe_title, owned_wait
 from opening_album_atlas import optional_exit_atlas
 from opening_album_exit import (
-    Anchors, FRAME_MS, LIMIT_MS, NATIVE_HELD_STAGES, RESULT_STAGES, Shot,
-    HOVER_HELD_STAGES, HOVER_RELEASE_STAGES, check_release_bracket,
+    Anchors, FRAME_MS, GAP_MS, LIMIT_MS, NATIVE_HELD_STAGES, RESULT_STAGES, Shot,
+    HOVER_HELD_STAGES, HOVER_RELEASE_STAGES, ORIGINAL_PREFLIGHT_STAGES, check_release_bracket,
     hover_release_source_refusal, measure,
     measure_hover_release, safe_receipt,
 )
@@ -77,7 +77,69 @@ def _port_release_shot(win, owner):
     return Shot(Interval(start,time.monotonic_ns()),im)
 
 
-def route(win,ref,role,checkpoint,native_button=None,*,release_owner=None):
+PREHOVER_DWELL_MS = 35
+PREHOVER_BUDGET_MS = 650
+
+
+def _original_hover(win, ref, native_button, *, clock):
+    """One synchronous Album image with typed native hover on both sides."""
+    record_scope(win)
+    outer = clock()
+    pre = native_button()
+    start = clock()
+    im = win.grab().convert("RGB")
+    present = Shot(Interval(start,clock()),im)
+    post, end = native_button(), clock()
+    if not isinstance(pre, Snapshot) or pre != post or (pre.down,pre.focus,pre.tile) != (0,1,1):
+        raise Unobserved("exit_prehover_native_unverified")
+    if (not valid(present.interval,FRAME_MS) or not valid(Interval(outer,end),FRAME_MS)
+            or not outer <= start < present.interval.end <= end):
+        raise Unobserved("exit_prehover_clock_unverified")
+    if not ref.page_is(im,"album"):
+        raise Unobserved("exit_prehover_album_unverified")
+    atlas = ref.exit_atlas
+    if atlas.classify(present.image) != "hover_tile":
+        raise Unobserved("exit_prehover_atlas_unverified")
+    return present, post, end, tuple(present.image.getpixel(p) for p in atlas.points)
+
+
+def _wait_original_hover(win, ref, native_button, check_target, checkpoint, *, clock, sleep):
+    if ref.exit_atlas is None or native_button is None:
+        raise Unobserved("exit_prehover_anchor_unavailable")
+    start = clock()
+    first = last = None
+    first_refusal = None
+    # At 18ms minimum sleeps this cannot need more than the time budget
+    # in samples, even on a synthetic clock that fails to progress.
+    for _ in range(40):
+        if clock()-start >= PREHOVER_BUDGET_MS*NS_MS:
+            break
+        checkpoint()
+        check_target()
+        try:
+            item = _original_hover(win,ref,native_button,clock=clock)
+        except Unobserved as exc:
+            if str(exc) not in ORIGINAL_PREFLIGHT_STAGES:
+                raise
+            first_refusal = first_refusal or str(exc)
+            first = last = None
+        else:
+            check_target()
+            present, model, _, pixels = item
+            if (last is None or (last[1],last[3]) != (model,pixels)
+                    or not 0 <= present.interval.begin-last[0].interval.end <= GAP_MS*NS_MS):
+                first = present.interval
+            elif (present.interval.end-first.end >= PREHOVER_DWELL_MS*NS_MS
+                    and clock()-start <= PREHOVER_BUDGET_MS*NS_MS):
+                return model, pixels
+            last = item
+        sleep(.018)
+    raise Unobserved(first_refusal or "exit_prehover_unstable")
+
+
+def route(win,ref,role,checkpoint,native_button=None,*,release_owner=None,original_prehover=False):
+    if original_prehover and (role != "original" or (win.role,win.depth) != ("original",16)):
+        raise Unobserved("input_scope")
     record_scope(win)
     Window.command(win,"mousemove","639","479")
     if role=="original":
@@ -97,10 +159,26 @@ def route(win,ref,role,checkpoint,native_button=None,*,release_owner=None):
         win.check()
         return Shot(Interval(start,time.monotonic_ns()),im)
 
-    before_state = None
+    before_state = settled = None
     held=[]
+    def preflight(check_target):
+        nonlocal settled
+        settled = _wait_original_hover(win,ref,native_button,check_target,checkpoint,
+                                      clock=time.monotonic_ns,sleep=time.sleep)
+
     def approve_exit():
         nonlocal before_state
+        if original_prehover:
+            try:
+                present, model, end, pixels = _original_hover(win,ref,native_button,clock=time.monotonic_ns)
+            except Unobserved as exc:
+                if str(exc) not in ORIGINAL_PREFLIGHT_STAGES:
+                    raise
+                raise Unobserved("exit_prehover_fresh_unverified") from None
+            if settled != (model,pixels):
+                raise Unobserved("exit_prehover_fresh_unverified")
+            before_state = model, end
+            return present
         present = _click_approval(win,ref,"album")
         if native_button is not None:
             before_state = (native_button(), time.monotonic_ns())
@@ -123,6 +201,8 @@ def route(win,ref,role,checkpoint,native_button=None,*,release_owner=None):
     def release_shot():
         return _port_release_shot(win,release_owner)
     options = {"sample_after":release_shot} if port_release else {}
+    if original_prehover:
+        options["preflight"] = preflight
     # Only an eligible pair can give meaning to a held diagnostic.
     before,(down,up),raw=actuate(win,approve_exit,checkpoint,
                             sample=shot,target=ALBUM_EXIT,verify_held=verify_held,**options)
@@ -270,7 +350,7 @@ def diagnose(owned_role, restore_game, private_child, obs, run, godot, game, com
                                 raise Unobserved("input_scope") from exc
                         rows[role]=route(window,ref,role,obs.STOP.checkpoint,
                                          native.album_exit if native is not None else None,
-                                         release_owner=owner)
+                                         release_owner=owner, original_prehover=original)
                 except Unobserved as exc:
                     rows[role]=_failure(str(exc))
                 stage="role_cleanup"

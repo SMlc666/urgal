@@ -14,6 +14,7 @@ from xrecord_escape import FROM_SERVER, KEY_PRESS, KEY_RELEASE, PACKET, EdgePair
 BUTTON_PRESS, BUTTON_RELEASE = 4, 5
 BUTTON1_MASK = 1 << 8
 ALBUM_ENTRY, ALBUM_EXIT = (80, 122), (499, 441)
+ALBUM_FRAME_MS = 55
 DATA_LOAD = (80, 72)
 FREE_PLAY = (93, 198)
 FREE_PLAY_START = (321, 445)
@@ -104,23 +105,39 @@ class Mouse(Recorder):
 
 
 def actuate(window, approve, checkpoint, sample=None, *, target=TARGET, verify_held=None,
-            sample_after=None, free_play_continuation=False):
+            sample_after=None, free_play_continuation=False, preflight=None):
     """Single guarded full pair; optional visible captures around the edges."""
     if (not _target_allowed(target, free_play_continuation) or (verify_held is not None and target != ALBUM_EXIT)
             or (sample_after is not None and (target != ALBUM_EXIT or sample is None
-                    or verify_held is None or (window.role,window.depth) != ("port",24)))):
+                    or verify_held is None or (window.role,window.depth) != ("port",24)))
+            or (preflight is not None and (target != ALBUM_EXIT or sample is None
+                    or verify_held is None or (window.role,window.depth) != ("original",16)))):
         raise Unobserved("input_scope")
     frames = []
     with recorder(window, factory=lambda *a: Mouse(
             *a, target=target, free_play_continuation=free_play_continuation)) as mouse:
         record_scope(window)
         mouse.pump(time.monotonic_ns())
-        mouse.check_clear(focus=True)
-        mouse.check_button(False)
+
+        def check_target():
+            if preflight is not None:
+                # Drain already-delivered unexpected button events without
+                # waiting. The extra hover dwell does not widen input scope.
+                mouse.pump(0)
+            mouse.check_clear(focus=True)
+            mouse.check_button(False)
+
+        check_target()
+        if preflight is not None:
+            preflight(check_target)
         before = approve()
         # Frame-level checks precede this by at most one sample period.
-        mouse.check_clear(focus=True)
-        mouse.check_button(False)
+        check_target()
+        if preflight is not None:
+            frame = getattr(before, "interval", None)
+            if (not valid(frame, ALBUM_FRAME_MS)
+                    or not 0 <= time.monotonic_ns()-frame.end <= ALBUM_FRAME_MS*NS_MS):
+                raise Unobserved("exit_prehover_fresh_unverified")
         if target in (FREE_PLAY, FREE_PLAY_START):
             frame = getattr(before, "interval", None)
             if (not valid(frame, MAX_ONE_SAMPLE_MS)
@@ -173,6 +190,8 @@ def actuate(window, approve, checkpoint, sample=None, *, target=TARGET, verify_h
             raise Unobserved("record_unverified")
     if mouse.error:
         raise Unobserved("record_unverified")
+    if preflight is not None and not 0 <= pair[0].begin - before.interval.end <= ALBUM_FRAME_MS * NS_MS:
+        raise Unobserved("exit_prehover_fresh_unverified")
     return before, pair, frames
 
 
