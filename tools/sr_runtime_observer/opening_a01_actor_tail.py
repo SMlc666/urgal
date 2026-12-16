@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from PIL import ImageChops
 
-from opening_a01_actor_tail_diagnostic import prefix
+from opening_a01_actor_tail_diagnostic import down as down_refusal, prefix
 from opening_a01_env12 import Sample
 from opening_a01_room_ordinary import _body, _optics
 from opening_escape_stable import Interval, NS_MS, Unobserved, valid
@@ -170,16 +170,23 @@ def observe(seed, sample, verify_owner, act_once, verify_audit, seal_audit, chec
     def before_down(approval):
         nonlocal down_permission
         recheck()
-        if (down_permission is not None or before_click is None or approval is not before_click
-                or not 0 <= clock() - before_click.interval.end <= FRESH_MS * NS_MS
-                or clock() >= pre_limit):
-            raise Unobserved("tail_down_unverified")
+        if down_permission is not None or before_click is None or approval is not before_click:
+            raise down_refusal("down_approval_identity")
+        if not 0 <= clock() - before_click.interval.end <= FRESH_MS * NS_MS:
+            raise down_refusal("down_approval_age")
+        if clock() >= pre_limit:
+            raise down_refusal("down_source_deadline")
         fresh = acquire(pre_limit)
-        if (not _typed(fresh,SOURCE) or not _visible(fresh)
-                or not _preserved(before_click.image,fresh.image)
-                or verify_audit(seed.scope,first_source_begin) is not True
-                or not 0 <= clock() - fresh.interval.end <= FRESH_MS * NS_MS):
-            raise Unobserved("tail_down_unverified")
+        if not _typed(fresh,SOURCE):
+            raise down_refusal("down_source_wait")
+        if not _visible(fresh):
+            raise down_refusal("down_source_optical")
+        if not _preserved(before_click.image,fresh.image):
+            raise down_refusal("down_source_support")
+        if verify_audit(seed.scope,first_source_begin) is not True:
+            raise down_refusal("down_audit_unverified")
+        if not 0 <= clock() - fresh.interval.end <= FRESH_MS * NS_MS:
+            raise down_refusal("down_sample_age")
         down_permission = clock(), fresh.interval.end  # allow exactly one send
 
     if verify_audit(seed.scope,started) is not True:

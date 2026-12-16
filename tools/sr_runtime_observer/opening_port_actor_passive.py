@@ -103,22 +103,51 @@ def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owne
 
             def sample():
                 start=clock()
-                listen.check_clear(focus=True)
-                owner.check()
-                before=projection.read("actor")
-                if before != WAITS[-1] or checked_hierarchy(owner.view,owner.root,None,window.xid,depth=24):
-                    raise Unobserved("port_actor_image")
-                image=_pixels(owner.api,owner.display,window.xid)
-                if checked_hierarchy(owner.view,owner.root,None,window.xid,depth=24):
-                    raise Unobserved("port_actor_image")
-                after=projection.read("actor")
-                owner.check()
-                listen.check_clear(focus=True)
-                listen.pump(clock())
-                if (after != before or not room_art(image) or not interlude_pixels(image) or _body(image) != body):
-                    raise Unobserved("port_actor_image")
-                frames.add(image)
-                return Sample(scope,Interval(start,clock()),WAIT,WAIT,image)
+                phase = "port_sample_focus_before"
+                try:
+                    listen.check_clear(focus=True)
+                    phase = "port_sample_owner_before"
+                    owner.check()
+                    phase = "port_sample_wait_before"
+                    before=projection.read("actor")
+                    if before != WAITS[-1]:
+                        raise Unobserved("port_actor_image")
+                    phase = "port_sample_hierarchy_before"
+                    if checked_hierarchy(owner.view,owner.root,None,window.xid,depth=24):
+                        raise Unobserved("port_actor_image")
+                    phase = "port_sample_image_read"
+                    image=_pixels(owner.api,owner.display,window.xid)
+                    phase = "port_sample_hierarchy_after"
+                    if checked_hierarchy(owner.view,owner.root,None,window.xid,depth=24):
+                        raise Unobserved("port_actor_image")
+                    phase = "port_sample_wait_after"
+                    after=projection.read("actor")
+                    phase = "port_sample_owner_after"
+                    owner.check()
+                    phase = "port_sample_focus_after"
+                    listen.check_clear(focus=True)
+                    phase = "port_sample_input_drain"
+                    listen.pump(clock())
+                    if after != before:
+                        phase = "port_sample_wait_after"
+                        raise Unobserved("port_actor_image")
+                    phase = "port_sample_room"
+                    if not room_art(image):
+                        raise Unobserved("port_actor_image")
+                    phase = "port_sample_panel"
+                    if not interlude_pixels(image):
+                        raise Unobserved("port_actor_image")
+                    phase = "port_sample_body"
+                    if _body(image) != body:
+                        raise Unobserved("port_actor_image")
+                    phase = "port_sample_book"
+                    frames.add(image)
+                    return Sample(scope,Interval(start,clock()),WAIT,WAIT,image)
+                except (OSError,ValueError,RuntimeError,TypeError,AttributeError,SubprocessError):
+                    # Preserve the original exception and outer refusal mapping.
+                    # No logging or callback in the measured successful sample.
+                    note(phase)
+                    raise
 
             # The terminal's route approval is in-memory; re-establish the
             # same stage within the newly armed passive XRecord lease.
@@ -148,6 +177,8 @@ def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owne
 
             side=({"cadence":cadence,"cadence_ready":lambda: drained and frames.live()}
                   if cadence is not None else {})
+            if tail_diagnostic is not None:
+                side["sample_diagnostic"] = note
             row=passive(endpoint,sample,verify,checkpoint,clock=clock,sleep=sleep,
                         role="port",classify_static=True,**side)
             if no_liveness:

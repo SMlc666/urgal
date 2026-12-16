@@ -66,3 +66,31 @@ during its own authenticated lifetime.
 
 The report still carries no raw state, capture bounds, timestamps, paths,
 frames, scripts or exception messages, and always has coverage credit NONE.
+
+## Last down gate and passive-sample refusal diagnostics
+
+The optional tail's role callback checks the live process/window association.
+The capture and delivered-input adapters each perform their own exact X11
+checks at their existing boundaries. The native bracket still checks pinned
+before/after VM state and noncovered app geometry around the RGB565 read.
+The port bracket still checks the exact app PID, before/after nonce state
+and noncovered RGB888 app frame. Passing the already full X11 scope check as
+a process callback made those adapters run the same checks immediately
+again, even though there was no action permitted between them. The passive
+route still passes its full prior receiver check unchanged.
+
+The original's normal last-down path executes four recorder owner checks and
+two capture-side checks: before this split those paths invoked the full X11
+check 16 times in total, now six. It still must pass both capture boundaries,
+the last live receiver and freshness checks, and the independent delivered
+input audit. This is a call-count observation, not a claim that a protected
+runner or an actual player's device now satisfies a timing budget.
+
+The fixed `tail_down_unverified` details separate old approval identity/age,
+source deadline, fresh typed/optical/support checks, independent input audit
+and freshness after that audit. The port passive sample's fixed details
+separate focus, process/window owner, projected wait, hierarchy, image read,
+input drain, stable local optical controls and measured bracket-shape/timing
+refusals. No sample value, timestamp, pixel, window identifier, or exception
+text is exported. Neither change authorizes a retry, changes a tolerance,
+or converts a refusal into an observed game defect.

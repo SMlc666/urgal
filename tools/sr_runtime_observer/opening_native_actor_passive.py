@@ -18,7 +18,7 @@ class Endpoint:
 
 
 def passive(endpoint, sample, verify_lease, checkpoint, *, clock, sleep, role="original", classify_static=False,
-            cadence=None, cadence_ready=None):
+            cadence=None, cadence_ready=None, sample_diagnostic=None):
     """Sample only under a caller-owned uninterrupted original acquisition lease.
 
     The callback returns Sample for the same role and independently
@@ -31,6 +31,11 @@ def passive(endpoint, sample, verify_lease, checkpoint, *, clock, sleep, role="o
     def refusal(reason):
         return {"status":"NOT_RUN", "scope":role, "coverage_credit":"NONE",
                 "matrix":"NOT_RUN", "effects":dict.fromkeys(EFFECTS,"NOT_RUN"), "reason":reason}
+
+    def sample_failure(detail):
+        if sample_diagnostic is not None:
+            sample_diagnostic(detail)
+        return refusal("actor_effect_bracket")
 
     if (role not in ("original","port") or (classify_static and role != "port")
             or type(endpoint) is not Endpoint or endpoint.scope is None
@@ -53,11 +58,16 @@ def passive(endpoint, sample, verify_lease, checkpoint, *, clock, sleep, role="o
             if type(row) is not Sample or row.scope is not endpoint.scope:
                 return refusal("actor_effect_scope")
             f = row.interval
-            if (not valid(f,55) or not 0 <= f.begin-prior <= 80*MS
-                    or not 0 <= clock()-f.end <= 80*MS or f.end > deadline
-                    or row.before != expected or row.after != expected
-                    or getattr(row.image,"mode",None) != "RGB" or row.image.size != (640,480)):
-                return refusal("actor_effect_bracket")
+            if not valid(f,55):
+                return sample_failure("port_sample_width")
+            if not 0 <= f.begin-prior <= 80*MS:
+                return sample_failure("port_sample_cadence")
+            if not 0 <= clock()-f.end <= 80*MS or f.end > deadline:
+                return sample_failure("port_sample_delivery_age")
+            if row.before != expected or row.after != expected:
+                return sample_failure("port_sample_typed_bracket")
+            if getattr(row.image,"mode",None) != "RGB" or row.image.size != (640,480):
+                return sample_failure("port_sample_frame_shape")
             # Consume each image immediately; no public images, crops, or times.
             crops = tuple(row.image.crop(box).tobytes() for box in REGIONS)
             frames.append(Frame(f.begin,f.end,expected,expected,crops))

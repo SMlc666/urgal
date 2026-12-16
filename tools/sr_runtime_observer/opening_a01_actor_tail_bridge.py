@@ -114,7 +114,7 @@ def _bracket(closed, typed, verify, hierarchy, image, clock):
     return Sample(closed.scope,Interval(begin,clock()),before,after,frame if before == after else None)
 
 
-def _continue(closed, bracket, verify, checkpoint, clock):
+def _continue(closed, bracket, verify_process_binding, checkpoint, clock):
     fresh = bracket()
     if not _typed(fresh,SOURCE):
         detail = ("source_wait_missing" if fresh.before is None and fresh.after is None else
@@ -134,25 +134,28 @@ def _continue(closed, bracket, verify, checkpoint, clock):
     # qualified. The old recorder cannot certify events in the narrow gap
     # before this new independent delivered-input context starts.
     seed = ClosedActorAperture(closed.window.role,closed.scope,fresh,clock())
-    return observe_owned(closed.window,seed,bracket,lambda scope: scope is closed.scope and verify(),
+    return observe_owned(closed.window,seed,bracket,lambda scope: scope is closed.scope and verify_process_binding(),
                          checkpoint)
 
 
-def original(closed, checkpoint, verify_role, *, clock=time.monotonic_ns):
+def original(closed, checkpoint, verify_process, *, clock=time.monotonic_ns):
     _check_receipt(closed,"original",clock)
-    if (not callable(verify_role) or type(closed.owner) is not OwnedVmReader
+    if (not callable(verify_process) or type(closed.owner) is not OwnedVmReader
             or closed.projection is not None or type(closed.native_binding) is not tuple
             or len(closed.native_binding) != 5):
         raise Unobserved("tail_scope")
     window = closed.window
 
-    def verify():
-        # The prior worker verifies exact process/xid and pinned Snapshot.
-        # Its exception-based check must still be live, not a cached bool.
-        if verify_role() is not None:
+    def process_binding():
+        # The existing route verifies the live process/XID association.
+        # Snapshot state and window ownership remain checked independently.
+        if verify_process() is not None:
             raise Unobserved("tail_scope")
-        record_scope(window)
         return True
+
+    def verify():
+        process_binding()
+        record_scope(window)
 
     vm_lease = None
 
@@ -188,23 +191,30 @@ def original(closed, checkpoint, verify_role, *, clock=time.monotonic_ns):
             return _bracket(closed,typed,verify,lambda: _same_window(view,root,desktop,window),
                             lambda: _app_image(view,window),clock)
 
-        return _continue(closed,bracket,verify,checkpoint,clock)
+        return _continue(closed,bracket,process_binding,checkpoint,clock)
     finally:
         api.XCloseDisplay(display)
 
 
-def port(closed, checkpoint, verify_role, *, clock=time.monotonic_ns):
+def port(closed, checkpoint, verify_process, *, clock=time.monotonic_ns):
     _check_receipt(closed,"port",clock)
     window,owner,projection = closed.window,closed.owner,closed.projection
-    if (not callable(verify_role) or type(owner) is not OwnedScope or owner.window is not window
+    if (not callable(verify_process) or type(owner) is not OwnedScope or owner.window is not window
             or type(projection) is not RoomProjection or projection.actor_tail is not True
             or projection.actor_motion is not True or projection.previous <= 0 or closed.native_binding != ()):
         raise Unobserved("tail_scope")
 
-    def verify():
-        if verify_role() is not None:
+    def process_binding():
+        if verify_process() is not None:
             raise Unobserved("tail_scope")
+
+    def verify():
+        process_binding()
         record_scope(window)
+        owner.check()
+
+    def xrecord_binding():
+        process_binding()
         owner.check()
         return True
 
@@ -223,4 +233,4 @@ def port(closed, checkpoint, verify_role, *, clock=time.monotonic_ns):
         return _bracket(closed,typed,verify,lambda: _same_window(owner.view,owner.root,None,window),
                         lambda: _app_image(owner.view,window),clock)
 
-    return _continue(closed,bracket,verify,checkpoint,clock)
+    return _continue(closed,bracket,xrecord_binding,checkpoint,clock)
