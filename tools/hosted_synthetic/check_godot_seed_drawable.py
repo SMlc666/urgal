@@ -84,10 +84,24 @@ def cohort(sample,phase,gen,token,body=None):
     raise Unobserved("fixture_x_request_progress" if phase==1 else "fixture_x_eof_progress")
 
 
+def channel_line(app,end,phase):
+    if phase not in ("ready","ack","eof"):
+        raise ValueError("invalid fixture phase")
+    try:
+        return read_line(app.stdout.fileno(),end)
+    except Unobserved as exc:
+        if str(exc)!="fixture_channel_read":
+            raise
+        status=app.poll()
+        edge=("waiting" if status is None else "refused" if status in (1,2) else "exited")
+        raise Unobserved(f"fixture_{phase}_channel_{edge}") from None
+
+
 def cue(app,matcher):
+    phase="ready" if matcher is READY else "ack"
     end=time.monotonic_ns()+5_000_000_000
     for _ in range(28):
-        line=read_line(app.stdout.fileno(),end)
+        line=channel_line(app,end,phase)
         if line.startswith(b"FX_SEED_"):
             row=matcher.fullmatch(line)
             need(row,"fixture_unexpected_cue")
@@ -171,7 +185,7 @@ def run(godot,xvfb,*,portable=False,freeze=False):
                 raise
             need(not freeze,"fixture_frozen_named_pass")
         app.stdin.close() # Only now can the worker observe EOF.
-        need(read_line(app.stdout.fileno(),time.monotonic_ns()+3_000_000_000)==b"FX_SEED_DONE\n"
+        need(channel_line(app,time.monotonic_ns()+3_000_000_000,"eof")==b"FX_SEED_DONE\n"
              and app.wait(timeout=3)==0,"fixture_final")
 
 
@@ -199,6 +213,19 @@ class OpticalTests(unittest.TestCase):
         img=self.picture(1,2,19,bytes(16))
         img.putpixel((252,150),(0,0,254))
         self.assertIsNone(optical(img))
+
+    def test_missing_line_reports_only_fixed_phase_and_child_state(self):
+        from unittest.mock import Mock,patch
+        app=Mock()
+        with patch(__name__+".read_line",side_effect=Unobserved("fixture_channel_read")):
+            for phase in ("ready","ack","eof"):
+                for status,suffix in ((None,"waiting"),(2,"refused"),(-11,"exited")):
+                    app.poll.return_value=status
+                    with self.subTest(phase=phase,status=status):
+                        with self.assertRaisesRegex(Unobserved,f"^fixture_{phase}_channel_{suffix}$"):
+                            channel_line(app,50,phase)
+            with self.assertRaises(ValueError):
+                channel_line(app,50,"arbitrary-provider-text")
 
     def test_duplicate_frame_cannot_complete_cohort(self):
         from unittest.mock import Mock,patch
@@ -230,6 +257,7 @@ def main():
         xvfb=args.xvfb.resolve(strict=True)
         need(xvfb.name=="Xvfb","fixture_wrong_xvfb")
         run(godot,xvfb)
+        print("GENERATED_GODOT_SEED_POSITIVE=OBSERVED",flush=True)
         run(godot,xvfb,freeze=True)
         print("GENERATED_GODOT_SEED_X11=PASS request_draws=4 eof_draws=4 frozen_refused=true input=NONE authored=NOT_RUN")
 
