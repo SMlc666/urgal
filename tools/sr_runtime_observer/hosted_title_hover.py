@@ -58,16 +58,20 @@ def diagnose(owned_role, restore_game, private_child, obs, fixture, run, godot, 
     for role in ROLES:
         rows[role] = {}
         for variant in CASES:
-            sandbox = run/f"hover-{role}-{variant}"
+            # Use the same short namespace as the validated title-mix
+            # worker, one isolated role at a time. Re-extraction and a
+            # fresh mkdir still happen per arm; reuse only the name after
+            # the prior teardown succeeded and its directory was removed.
+            role_name = "title-audio-" + role
+            sandbox = run / role_name
             stage = "restore"
             try:
                 restore_game(run, game, digest)
                 stage = "hover_profile_unverified"
                 set_disposable(game, variant)
                 stage = "boot"
-                sandbox.mkdir(mode=0o700)
                 original = role == "original"
-                with owned_role(obs,sandbox,"title-audio-"+role,role,godot,game,common,
+                with owned_role(obs,run,role_name,role,godot,game,common,
                                 virtual=original,title_audio=True) as (proc,xid):
                     stage = "window"
                     if original:
