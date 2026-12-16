@@ -379,6 +379,27 @@ class ZipCacheTests(unittest.TestCase):
         self.assertFalse((self.root / "workflow-output").exists())
         self.assertEqual((self.root / "opening-evidence.tar.gpg").read_bytes(), b"stale")
 
+    @unittest.skipUnless(Path(cache.GPG).is_file(), "GPG integration requires the Linux runner binary")
+    def test_profile_matrix_needs_cache_and_native_calibration(self):
+        encrypted = self.seal()
+        before = encrypted.read_bytes()
+        mode = hosted.FPS_MATRIX_MODE
+        with patch.object(cache.OriginalCache, "seal") as seal, patch("opening_evidence.publish") as publish:
+            for cache_flag, references, key, nosync, cursor in (
+                    ("0", False, TEST_KEY, None, "source_cache_only_invalid"),
+                    ("1", True, TEST_KEY, None, "source_cache_only_invalid"),
+                    ("1", False, SECOND_KEY, None, "source_cache_only_unverified"),
+                    ("1", False, TEST_KEY, "1", "source_diagnostic_nosync_invalid"),
+                    ("1", False, TEST_KEY, None, "original_fps_matrix")):
+                out, fetched, workers = self._host(mode, "restore", cache_only=cache_flag,
+                                                   references=references, key=key, nosync=nosync)
+                self.assertEqual((fetched, workers), (0, int(cursor == "original_fps_matrix")))
+                self.assertEqual(out.splitlines()[-1], "ORIGINAL_PAIR=NOT_RUN CURSOR=" + cursor)
+            seal.assert_not_called()
+            publish.assert_not_called()
+        self.assertEqual(encrypted.read_bytes(), before)
+        self.assertFalse((self.root/"workflow-output").exists())
+
     def _host(self, mode, state, *, wrong_pin=False, mutate=False, cache_only=None,
               key=TEST_KEY, nosync=None, worker_ini=None, references=False):
         python = self.root / "urgal-gdown/bin/python"
@@ -404,8 +425,9 @@ class ZipCacheTests(unittest.TestCase):
 
         matrix_started = 0
 
-        def matrix(run, bundle, digest):
+        def matrix(run, bundle, digest, *, fps_profiles=False):
             nonlocal matrix_started
+            self.assertEqual(fps_profiles, mode == hosted.FPS_MATRIX_MODE)
             hosted.unpack(bundle, run / "game", digest)
             matrix_started += 1
 

@@ -39,6 +39,7 @@ MAX_TOTAL = 8 * 1024**3
 MAX_REFS = 8 * 1024**2
 DOWNLOAD_BUDGET = 360
 MATRIX_MODE = "original-diagnostic-matrix"
+FPS_MATRIX_MODE = "original-fps-matrix"
 CACHE_ONLY_NAME = "SR_OPENING_CACHE_ONLY"
 NOSYNC_NAME = "SR_OPENING_DIAGNOSTIC_NOSYNC"
 CORE_TRACE_MODE = "present-trace-core-virtual"
@@ -622,8 +623,9 @@ def diagnostic_nosync_ini(raw):
     return b"\r\n".join(lines)
 
 
-def set_diagnostic_nosync(game):
-    """Edit only the fresh extraction, before any worker can open it."""
+@contextlib.contextmanager
+def diagnostic_nosync_target(game):
+    """Authenticate the authored Full profile and hold its private directory."""
     try:
         directory = os.open(game, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -638,22 +640,33 @@ def set_diagnostic_nosync(game):
                         or info.st_nlink != 1 or info.st_size > 4096):
                     raise SourceFailure(SourceStage.NOSYNC_INI_UNVERIFIED)
                 updated = diagnostic_nosync_ini(source.read(4097))
-            stage = ".diagnostic-nosync"
-            fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                         0o600, dir_fd=directory)
-            try:
-                with os.fdopen(fd, "wb") as output:
-                    output.write(updated)
-                os.replace(stage, "SR.ini", src_dir_fd=directory, dst_dir_fd=directory)
-            finally:
-                try:
-                    os.unlink(stage, dir_fd=directory)
-                except FileNotFoundError:
-                    pass
+            yield directory, updated
         finally:
             os.close(directory)
     except OSError as err:
         raise SourceFailure(SourceStage.NOSYNC_INI_UNVERIFIED) from err
+
+
+def verify_diagnostic_full(game):
+    with diagnostic_nosync_target(game):
+        pass
+
+
+def set_diagnostic_nosync(game):
+    """Edit only the fresh extraction, before any worker can open it."""
+    with diagnostic_nosync_target(game) as (directory, updated):
+        stage = ".diagnostic-nosync"
+        fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "wb") as output:
+                output.write(updated)
+            os.replace(stage, "SR.ini", src_dir_fd=directory, dst_dir_fd=directory)
+        finally:
+            try:
+                os.unlink(stage, dir_fd=directory)
+            except FileNotFoundError:
+                pass
 
 
 def restore_game(run, game, digest, *, nosync=False):
@@ -1220,7 +1233,7 @@ def matrix_published(publish, rc, path):
         return None
 
 
-def run_original_diagnostic_matrix(parent, archive, digest):
+def run_original_diagnostic_matrix(parent, archive, digest, *, fps_profiles=False):
     """Reuse only the pinned archive, not a mutable extraction or fixture."""
     # The parent is isolated to this opt-in matrix. Adopt any leaked worker
     # descendants even if they started a new session. We never signal them here.
@@ -1229,11 +1242,15 @@ def run_original_diagnostic_matrix(parent, archive, digest):
     from hosted_present_trace import published as present_report
     from hosted_windowed_large import published as wide_report
 
-    arms = (("windowed_large", "SR_OPENING_NATIVE_WINDOWED_LARGE", "1", wide_report),
-            ("present_core", "SR_OPENING_NATIVE_PRESENT_TRACE", "core", present_report))
+    if fps_profiles:
+        arms = tuple((name, "SR_OPENING_NATIVE_PRESENT_TRACE", "core", present_report, nosync)
+                     for name, nosync in (("full_before", False), ("nosync", True), ("full_after", False)))
+    else:
+        arms = (("windowed_large", "SR_OPENING_NATIVE_WINDOWED_LARGE", "1", wide_report, False),
+                ("present_core", "SR_OPENING_NATIVE_PRESENT_TRACE", "core", present_report, False))
     enable_subreaper()
     continue_arms = matrix_has_no_children()
-    for name, setting, value, publish in arms:
+    for name, setting, value, publish, nosync in arms:
         if not continue_arms:
             print(f"OPENING_MATRIX_ARM={name} CURSOR=prior_arm_cleanup_unverified SUMMARY=none",
                   flush=True)
@@ -1246,6 +1263,15 @@ def run_original_diagnostic_matrix(parent, archive, digest):
             env = dict(env_for(run), **{setting: value})
             (run/"pair").mkdir(mode=0o700)
             unpack(archive, run/"game", digest)
+            if fps_profiles:
+                try:
+                    if nosync:
+                        set_diagnostic_nosync(run/"game")
+                    else:
+                        verify_diagnostic_full(run/"game")
+                except SourceFailure as err:
+                    print(f"OPENING_MATRIX_ARM={name} CURSOR={err.stage.value} SUMMARY=none", flush=True)
+                    raise
             details = None
             cleanup = None
             try:
@@ -1323,7 +1349,7 @@ def main():
         if (mode not in ("real", VIRTUAL_PAIR_MODE, "input-diagnostic",
                          "input-virtual-desktop", "surface-virtual-desktop",
                          "surface-virtual-gdi", "surface-virtual-windowed", "present-trace-virtual",
-                         CORE_TRACE_MODE, "surface-virtual-windowed-large", MATRIX_MODE, "check-source")
+                         CORE_TRACE_MODE, "surface-virtual-windowed-large", MATRIX_MODE, FPS_MATRIX_MODE, "check-source")
                 or not DRIVER.is_file() or not FIXED_PINS.is_file()):
             raise ValueError("not configured")
         expected = pins()
@@ -1339,7 +1365,10 @@ def main():
         trace_modes = {"present-trace-virtual": "full", CORE_TRACE_MODE: "core"}
         trace_only = mode in trace_modes
         wide_only = mode == "surface-virtual-windowed-large"
-        matrix_only = mode == MATRIX_MODE
+        fps_profiles = mode == FPS_MATRIX_MODE
+        if fps_profiles and not cache_only:
+            raise SourceFailure(SourceStage.CACHE_ONLY_INVALID)
+        matrix_only = mode in (MATRIX_MODE, FPS_MATRIX_MODE)
         native_only = trace_only or wide_only or matrix_only
         if cache_only and not ((native_only or matched_nosync) and calibration):
             raise SourceFailure(SourceStage.CACHE_ONLY_INVALID)
@@ -1401,6 +1430,10 @@ def main():
                 archive = run/"original_zip_sha256.zip"
                 original_bundle(archive)
                 cursor = "opening"
+                if fps_profiles:
+                    run_original_diagnostic_matrix(run, archive, original_digest, fps_profiles=True)
+                    print("ORIGINAL_PAIR=NOT_RUN CURSOR=original_fps_matrix")
+                    return 2
                 run_original_diagnostic_matrix(run, archive, original_digest)
                 # Seal only after the isolated worker has finished. This
                 # also rechecks the current ZIP on its private held file.
