@@ -76,3 +76,16 @@ not sidecar file-write rate. Neither successful app submission nor the
 nominal clocks establish the time at which each drawable actually changed.
 Real Godot main-loop stalls and Wine timer/submission timing therefore
 remain distinct hypotheses; direction alone establishes neither as the cause.
+
+## Equal-dwell refusal details
+
+The existing NON_PERIODIC_OR_OUT_OF_RANGE quality may include a fixed
+period_refusals category for that role, after the same verified teardown:
+NO_FEASIBLE_EQUAL_DWELL means the optical edge brackets have no common
+equal-dwell solution; DWELL_BAND_OUTSIDE_DOMAIN means a solution band is
+entirely outside the closed comparison domain; DWELL_BAND_STRADDLES_DOMAIN
+means it admits both in-domain and out-of-domain values, including a boundary
+touch. Neither domain label estimates a point rate. These are reasons the
+sample cannot be used for cadence comparison, not clock/renderer diagnoses.
+No edge bounds or measured period values are published, and a historical
+receipt without a detail remains valid.

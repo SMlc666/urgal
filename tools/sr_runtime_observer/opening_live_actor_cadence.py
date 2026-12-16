@@ -6,7 +6,7 @@ from math import ceil
 import time
 
 from opening_a01_first_actor import SUCCESS
-from opening_actor_cadence import MAX_QUANTUM_NS, MODE, OwnedTake, _admit, _band, band_comparison
+from opening_actor_cadence import MAX_QUANTUM_NS, MODE, OwnedTake, _admit, _band_with_detail, band_comparison
 from opening_actor_effects import MS, Take
 from opening_escape_stable import valid
 from opening_native_actor_passive import Endpoint
@@ -29,7 +29,7 @@ class _Role:
         self.accepted=False
         self.recorder_closed=False
         self.failure=None
-        self.result=(MISSING,None)
+        self.result=(MISSING,None,None)
 
 
 @dataclass(frozen=True)
@@ -76,16 +76,16 @@ class ColonSession:
             self._active=None
             slot.ticket=None
             if self._pending is not slot:
-                slot.result,slot.route,slot.failure=(MISSING,None),None,None
+                slot.result,slot.route,slot.failure=(MISSING,None,None),None,None
 
     def complete(self, slot, route, *, exited):
         """Trusted caller only after the independently owned role exited."""
         if type(slot) is not _Role or slot is not self._pending:
             return False
         self._pending=None  # Never retry or adopt an earlier role receipt.
-        result=slot.result if slot.recorder_closed else (MISSING,None)
+        result=slot.result if slot.recorder_closed else (MISSING,None,None)
         owned_route,failure=slot.route,slot.failure
-        slot.result,slot.route,slot.failure=(MISSING,None),None,None
+        slot.result,slot.route,slot.failure=(MISSING,None,None),None,None
         if (exited is not True or route is not owned_route or not self._fresh()
                 or type(route) is not dict or set(route)!={"status","stage","effects"}
                 or route["status"]!="OBSERVED" or route["stage"]!=SUCCESS):
@@ -103,11 +103,14 @@ class ColonSession:
 
     def summary(self):
         rows=self._rows if self._fresh() and self._active is None and self._pending is None else {}
-        a,b=(rows.get(r,(MISSING,None)) for r in ROLES)
+        a,b=(rows.get(r,(MISSING,None,None)) for r in ROLES)
         result,direction=band_comparison(a[1],b[1])
         colon={"comparison":result,"original":a[0],"port":b[0]}
         if direction is not None:
             colon["direction"]=direction
+        refusals={role:x[2] for role,x in zip(ROLES,(a,b)) if x[2] is not None}
+        if refusals:
+            colon["period_refusals"]=refusals
         return {"profile":PROFILE,"colon":colon,
                 **({"port_diagnostic":self._port_failure} if rows and self._port_failure is not None else {})}
 
@@ -139,9 +142,9 @@ def _verified(ticket, endpoint, take, verify_exact):
     wrap=OwnedTake(slot.pair._scope,slot.scope,take,MODE,slot.pair._quantum)
     refusal=_admit(wrap,slot.role,slot.pair._scope,lambda candidate:candidate is wrap)
     if refusal is None:
-        slot.result=_band(wrap,"colon")
+        slot.result=_band_with_detail(wrap,"colon")
     else:
-        slot.result=(refusal,None)
+        slot.result=(refusal,None,None)
 
 def _after_recorder(slot):
     # Only the two fixed receiver adapters call this after verified END

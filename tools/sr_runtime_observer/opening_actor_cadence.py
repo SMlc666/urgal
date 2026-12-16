@@ -87,33 +87,53 @@ def _fixed_dwell(edges):
     return None if hi is None else (lo,hi)
 
 
-def _band(arm,channel):
+PERIOD_REFUSAL = "NON_PERIODIC_OR_OUT_OF_RANGE"
+PERIOD_DETAILS = frozenset(("NO_FEASIBLE_EQUAL_DWELL", "DWELL_BAND_OUTSIDE_DOMAIN",
+                            "DWELL_BAND_STRADDLES_DOMAIN"))
+
+
+def _dwell_refusal(band, floor, ceiling):
+    if band is None:
+        return "NO_FEASIBLE_EQUAL_DWELL"
+    lo,hi=band
+    if floor<=lo<=hi<=ceiling:
+        return None
+    if hi<floor or ceiling<lo:
+        return "DWELL_BAND_OUTSIDE_DOMAIN"
+    return "DWELL_BAND_STRADDLES_DOMAIN"
+
+
+def _band_with_detail(arm,channel):
     frames=arm.take.frames
     span_floor,span_ceiling=DWELL[channel]
     error=arm.quantum_ns
     # Max possible actual read-to-read spacing, not midpoints. Crossing
     # a whole candidate phase would make the apparent period ambiguous.
     if any(b.end_ns-a.start_ns+2*error>=span_floor for a,b in pairwise(frames)):
-        return "CAPTURE_DENSITY",None
+        return "CAPTURE_DENSITY",None,None
     n=EFFECTS.index(channel)
     seq=tuple(f.crops[n] for f in frames)
     indices=_states(seq)
     poses=_pattern(channel,seq,indices)
     if poses is None:
-        return "PHASE_ORDER_OR_MORPHOLOGY",None
+        return "PHASE_ORDER_OR_MORPHOLOGY",None,None
     if len(indices)-1 < 2*poses+1:
-        return "TOO_FEW_CYCLES",None
+        return "TOO_FEW_CYCLES",None,None
     if channel=="feather" and not _feather(seq):
-        return "PHASE_ORDER_OR_MORPHOLOGY",None
+        return "PHASE_ORDER_OR_MORPHOLOGY",None,None
     # Exact coincident activity in any other effect is not independent.
     if any(indices==_states(tuple(f.crops[m] for f in frames))
            for m in range(len(EFFECTS)) if m!=n):
-        return "PHASE_ORDER_OR_MORPHOLOGY",None
+        return "PHASE_ORDER_OR_MORPHOLOGY",None,None
     dwell=_fixed_dwell(_edges(frames,indices,error))
-    if dwell is None or not span_floor<=dwell[0]<=dwell[1]<=span_ceiling:
-        return "NON_PERIODIC_OR_OUT_OF_RANGE",None
-    return "QUALIFIED",tuple(x*poses for x in dwell)
+    detail=_dwell_refusal(dwell,span_floor,span_ceiling)
+    if detail is not None:
+        return PERIOD_REFUSAL,None,detail
+    return "QUALIFIED",tuple(x*poses for x in dwell),None
 
+
+def _band(arm,channel):
+    return _band_with_detail(arm,channel)[:2]
 
 DIRECTIONS = frozenset(("ORIGINAL_SHORTER_IN_APERTURE", "PORT_SHORTER_IN_APERTURE"))
 
