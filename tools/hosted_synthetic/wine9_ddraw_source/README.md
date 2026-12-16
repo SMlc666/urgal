@@ -93,3 +93,54 @@ headers and an authenticated MinGW toolchain. This is a compile-only
 check, not a linked DLL or a qualified installation. The generated PE32
 fixture and pure classifier also built. No cooperative live source
 label has been observed.
+
+### Build-only feasibility (no runtime claim)
+
+The distro's [official i386 build 27994904](https://api.launchpad.net/1.0/ubuntu/+source/wine/9.0~repack-4build3/+build/27994904)
+was a native i386 chroot on amd64. Its [build log](https://launchpad.net/ubuntu/+source/wine/9.0~repack-4build3/+build/27994904/+files/buildlog_ubuntu-noble-i386.wine_9.0~repack-4build3_BUILDING.txt.gz)
+reports 25m22s and 3,252,560k of build disk after setup, four jobs. Host
+bootstrap, apt, current hardware, and any subsequent display test are extra;
+budget 45 minutes and at least 8 GiB free for a first package proof, not a
+20-minute SLA. That historic unmodified build does not make a new package
+reproducible byte-for-byte.
+
+1. In a disposable **Noble i386** native chroot or existing i386 builder on
+   amd64 (e.g. `linux32`, with signed Noble `main universe` binaries and
+   sources enabled), install `build-essential fakeroot file patch` and run
+   `apt-get build-dep wine=9.0~repack-4build3` as the chroot's package
+   administrator. Read build-deps from its matching source entry; do not try
+   `dpkg-buildpackage -a i386` in the default amd64 runner. In the historic
+   build, GCC was 13.2.0-23ubuntu3, MinGW 13-win32 and Autoconf 2.71-3;
+   current signed package revisions can differ and should be recorded.
+2. Fetch only the three matching public source files into a private staging
+   directory. [Ubuntu source pool](https://archive.ubuntu.com/ubuntu/pool/universe/w/wine/)
+   paths are `wine_9.0~repack-4build3.dsc`, `wine_9.0~repack.orig.tar.xz`,
+   and `wine_9.0~repack-4build3.debian.tar.xz`. The script independently
+   checks their pinned SHA-256 values from the authenticated Noble Release
+   `universe/source/Sources.xz` before extraction. No archive can be
+   substituted based on name alone.
+3. As a normal build user **inside** that chroot, invoke:
+   `./build-noble-i386.sh package "$archives" "$new_workspace"`.
+   `prepare` runs integrity/extraction/patch checks on any Linux host with
+   dpkg-dev; it never builds. `link` is an optional faster **build-only**
+   attempt keeping the same native prerequisites and distro generation, then
+   asking Make for `dlls/wined3d/i386-windows/wined3d.dll`. The ordinary
+   package build produced this target; its standalone dependency closure has
+   not been exercised. Never put a link-only DLL into a packaged Wine.
+4. The package path uses `dpkg-buildpackage -us -uc -B -rfakeroot`. The
+   repacked source has no `configure`: normal debhelper runs
+   `dh_autoreconf -a` → `autoreconf -f -i` before the distro configure
+   override regenerates Unicode, request headers, OpenGL/Vulkan, icons and
+   related sources. There is no need to bring over an upstream-generated
+   configure script. Its verified native flags include `--with-gnutls`,
+   `--without-oss --without-sane --without-netapi --disable-tests`,
+   `--enable-werror --enable-maintainer-mode --with-mingw ZLIB_PE_LIBS=z`,
+   and the distro i386 install directories.
+
+The script requires an actual linked i386 PE DLL with the cooperative marker;
+package mode additionally checks that the marker reached the i386 libwine
+package. Its receipt always says `runtime=not_run`. Keep the custom packages
+and loader together in a disposable test chroot; only a separate generated
+Wine/Xvfb run with the same custom build disabled and enabled can judge
+preserved reproduction and consume a live marker. The build script performs no
+installation, starts no Wine process, and uses no game resources.
