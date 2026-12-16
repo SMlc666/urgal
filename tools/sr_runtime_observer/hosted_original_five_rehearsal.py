@@ -13,6 +13,7 @@ from hosted_story_actor_motion import validate as passive_result
 from opening_a01_actor_tail_bridge import PassiveClose
 from opening_a01_ordinary_batch_ledger import Lease, _outline
 from opening_a01_original_five_arm import WAITS, observe_original_five
+from opening_a01_original_five_diagnostic import fixed, refusal
 from opening_escape_stable import Unobserved
 from opening_first_route import VirtualOpeningWindow
 
@@ -66,13 +67,21 @@ class Attempt:
         self._plan = vetted_plan(plan_rc, plan_output)
         self._process, self._fixture, self._disposed = process, fixture_live, disposed
         self._capture = self._called = self._finished = self._solved = False
+        self._lease_lost = False
+        self._failure = None
+
+    def _live(self):
+        live = self._fixture() is True
+        if not live:
+            self._lease_lost = True
+        return live
 
     def capture(self, obs, run, game):
         if self._capture or self._finished:
             self._solved = False
             raise Unobserved("original_five_once")
         self._capture = True
-        if self._fixture() is not True:
+        if not self._live():
             raise Unobserved("original_five_receiver")
         return actor.capture(obs,run,game,self._process,str(self._expected[1]),effects=True,tail=self._after_close)
 
@@ -90,23 +99,35 @@ class Attempt:
 
             def fixture(epoch):
                 return (type(epoch) is Lease and epoch.receiver is this_window and epoch.scope is closed.scope
-                        and epoch.role == "original" and self._fixture() is True)
+                        and epoch.role == "original" and self._live())
 
             def receiver(epoch):
                 return epoch.receiver is this_window and _receiver(this_window) == self._expected
 
-            if self._fixture() is not True or verify_process() is not None:
+            if not self._live() or verify_process() is not None:
                 raise Unobserved("original_five_receiver")
             row = observe_original_five(closed,plan,checkpoint,verify_plan=lambda p:p is plan and self._plan == p,
                 verify_process=verify_process,verify_fixture=fixture,verify_receiver=receiver)
             self._solved = (type(row) is dict and row == _SEALED and type(row["checked_prefix_edges"]) is int)
-        except _IO_FAILURES:
+        except _IO_FAILURES as exc:
             self._solved = False
+            self._failure = refusal(exc)
         try:
             checkpoint()
         except BaseException:
             self._solved = False
             raise
+
+    def diagnostic(self, row):
+        if self._lease_lost:
+            detail = self._failure or {}
+            return fixed("fixture_lease_lost",detail.get("phase"),detail.get("edge"))
+        if self._called:
+            if self._solved:
+                return fixed("actor_route_after_callback_unverified")
+            return self._failure or fixed("arm_interrupted")
+        endpoint = (type(row) is dict and row.get("status") == "OBSERVED" and row.get("stage") == actor.SUCCESS)
+        return fixed("passive_callback_absent" if endpoint else "actor_endpoint_unverified")
 
     def after_teardown(self, row, checkpoint):
         """Private Boolean only. A future worker must derive a fixed original-only row."""

@@ -7,6 +7,7 @@ from tempfile import TemporaryFile
 
 from hosted_original_five_rehearsal import Attempt, PLAN_LIMIT, vetted_plan
 from opening_first_route import VirtualOpeningWindow
+from opening_a01_original_five_diagnostic import admitted, fixed
 
 MODE = "story-original-five-virtual"
 PROFILE = "a01_original_five_nosync_v1"
@@ -22,12 +23,17 @@ def authorized_ci(env):
             and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch")
 
 
-def result(stage):
+def result(stage, diagnostic=None):
     if stage not in NOT_RUN and stage != "five_edges_observed":
         raise ValueError("invalid original five status")
     observed = stage == "five_edges_observed"
+    if diagnostic is not None:
+        diagnostic = admitted(diagnostic)
+        if stage != "five_edges_unverified" or diagnostic is None:
+            raise ValueError("invalid original five diagnostic")
     return {"profile":PROFILE,"role":"original","status":"OBSERVED" if observed else "NOT_RUN",
-            "stage":stage,"coverage_credit":"NONE",**({"verified_pairs":5} if observed else {})}
+            "stage":stage,"coverage_credit":"NONE",**({"verified_pairs":5} if observed else {}),
+            **({"diagnostic":diagnostic} if diagnostic is not None else {})}
 
 
 def published(rc, path, read_report):
@@ -38,9 +44,9 @@ def published(rc, path, read_report):
             row = read_report(fp)
         if type(row) is not dict or type(row.get("stage")) is not str:
             return None
-        fixed = result(row["stage"])
-        if row == fixed and ("verified_pairs" not in row or type(row["verified_pairs"]) is int):
-            return fixed
+        receipt = result(row["stage"],row.get("diagnostic"))
+        if row == receipt and ("verified_pairs" not in row or type(row["verified_pairs"]) is int):
+            return receipt
     except (OSError, ValueError, RecursionError, TypeError, KeyError, AttributeError):
         pass
     return None
@@ -65,10 +71,10 @@ def capture(h, obs, run, godot, game, common, report):
     """Call only after the protected calibration leg and final reviewed restore."""
     checkpoint = obs.STOP.checkpoint
 
-    def finish(stage):
+    def finish(stage, diagnostic=None):
         checkpoint()
         h.reset_report(report)
-        report.write(json.dumps(result(stage),allow_nan=False).encode("ascii"))
+        report.write(json.dumps(result(stage,diagnostic),allow_nan=False).encode("ascii"))
         return 2
 
     try:
@@ -123,6 +129,10 @@ def capture(h, obs, run, godot, game, common, report):
         return finish("owned_teardown_unverified" if body_complete else "owned_role_unverified")
     if not disposed:
         return finish("owned_teardown_unverified" if ready is not None else "owned_role_unverified")
-    if stage == "five_edges_unverified" and attempt is not None and attempt.after_teardown(row,checkpoint):
-        stage = "five_edges_observed"
-    return finish(stage)
+    if stage != "five_edges_unverified":
+        return finish(stage)
+    if attempt is None:
+        return finish(stage,fixed("arm_scope"))
+    if attempt.after_teardown(row,checkpoint):
+        return finish("five_edges_observed")
+    return finish(stage,attempt.diagnostic(row))

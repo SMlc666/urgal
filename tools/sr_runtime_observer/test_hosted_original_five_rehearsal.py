@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 import hosted_original_five_rehearsal as m
 from hosted_story_actor_motion import EFFECTS, NOT_RUN
 from opening_a01_ordinary_batch_ledger import Lease, Refused
+from opening_a01_actor_tail_diagnostic import prefix
 from opening_escape_stable import Unobserved
 from test_opening_a01_original_five_arm import JoinedGenerated
 from xrecord_escape import KEY_PRESS, KEY_RELEASE
@@ -84,7 +85,67 @@ class HostedOriginalFiveRehearsalTests(unittest.TestCase):
                     with patch.object(m.actor,"capture",return_value=OBSERVED):
                         row=h.attempt.capture(object(),object(),object())
                 self.assertFalse(h.attempt.after_teardown(row,h.check))
+                self.assertEqual(h.attempt.diagnostic(row),{
+                    "reason":{"desktop":"arm_scope","dead":"fixture_lease_lost",
+                              "no_close":"passive_callback_absent"}[fault]})
                 arm.assert_not_called()
+        h=Harness()
+        absent={"status":"NOT_RUN","stage":"actor_timer_unobserved"}
+        with patch.object(m.actor,"capture",return_value=absent),patch.object(m,"observe_original_five") as arm:
+            self.assertIs(h.attempt.capture(object(),object(),object()),absent)
+            self.assertEqual(h.attempt.diagnostic(absent),{"reason":"actor_endpoint_unverified"})
+            arm.assert_not_called()
+
+    def test_active_diagnosis_preserves_phase_not_counter_and_never_retries(self):
+        for fault,reason,phase,events,edge in (
+            ("late_before_down","readback_clock","down_receipt",[],1),
+            ("same_tick_down","trace_same_marker_tick","down_receipt",[KEY_PRESS],1),
+            ("no_up","input_unverified","up_receipt",[KEY_PRESS,KEY_RELEASE],1),
+            ("skip","target_cursor","target_readback",[KEY_PRESS,KEY_RELEASE],1),
+            ("modal","target_cursor","target_readback",[KEY_PRESS,KEY_RELEASE],1),
+            ("end","trace_end_unverified","trace_end",[KEY_PRESS,KEY_RELEASE]*5,None)):
+            h=Harness()
+            h.generated.fault=fault
+            if fault=="end":
+                h.generated.server.fault="no_end"
+            with self.subTest(fault=fault),patch.object(m,"observe_original_five",side_effect=h.local_arm) as arm:
+                row=h.run()
+                self.assertFalse(h.attempt.after_teardown(row,h.check))
+                self.assertEqual(h.attempt.diagnostic(row),
+                                 {"reason":reason,"phase":phase,**({"edge":edge} if edge is not None else {})})
+                self.assertEqual(h.generated.issued,events)
+                with self.assertRaises(Unobserved):
+                    h.run()
+                arm.assert_called_once()
+
+    def test_lost_live_fixture_and_stale_bridge_refusal_are_distinct(self):
+        h=Harness()
+        def fixture_loses(closed,plan,checkpoint,**providers):
+            token=Lease("original",closed.scope,closed.window,object())
+            h.fixture.return_value=False
+            self.assertFalse(providers["verify_fixture"](token))
+            exc=Refused("batch_trace_receiver")
+            exc.original_five_phase,exc.original_five_edge="source_approval",2
+            raise exc
+        with patch.object(m,"observe_original_five",side_effect=fixture_loses) as arm:
+            row = h.run()
+            self.assertFalse(h.attempt.after_teardown(row,h.check))
+            self.assertEqual(h.attempt.diagnostic(row),
+                             {"reason":"fixture_lease_lost","phase":"source_approval","edge":2})
+            self.assertEqual(h.generated.issued,[])
+            arm.assert_called_once()
+        for fault in ("receipt_age","receipt_interval","receipt_owner","receipt_wait"):
+            h=Harness()
+            def broken_receipt(*args,**kw):
+                try:
+                    raise prefix(fault)
+                except Unobserved:
+                    raise Refused("native_batch_receipt")
+            with self.subTest(fault=fault),patch.object(m,"observe_original_five",side_effect=broken_receipt):
+                row=h.run()
+                self.assertFalse(h.attempt.after_teardown(row,h.check))
+                self.assertEqual(h.attempt.diagnostic(row),{"reason":fault})
+                self.assertEqual(h.generated.issued,[])
 
     def test_cancelled_before_close_or_after_arm_is_not_a_retry(self):
         for stop_at in (1,2):
