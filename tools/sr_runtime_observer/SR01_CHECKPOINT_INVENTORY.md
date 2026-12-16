@@ -63,3 +63,51 @@ godot --headless --path . --script tools/sr_runtime_observer/inventory_sr01_chec
 The CLI requires the reviewed SHA-256 and verifies it again before output. It
 does not run the original or port, touch saves, or emit raw program text,
 screenshots, locators, or archived entries.
+
+## A01 after the first actor wait, before the movie
+
+An optional **private static** projection derives the straight-line sequence
+of next parked click waits from the exact archive, without reading a live
+window, issuing input or exposing dialogue/assets. It requires a real
+encoded WAIT at the seed boundary, bounds the scan and checks every opcode.
+Only literal stack preparation and text/layout can be classified
+`text_only`. Separate stage, panel, audio, timer or other scopes get
+`separate_owned_gate`. An unknown opcode, branch, call, other host owner,
+missing operand or invalid boundary refuses traversal. Movie opcode 2470
+is the terminal planning frontier; the preceding interval's pending
+operation kinds are not a completed click wait. Every segment is
+`reached=UNKNOWN` and no plan authorizes an input or provides coverage credit.
+
+```sh
+godot --headless --path . --script tools/sr_runtime_observer/inventory_sr01_checkpoints.gd -- /authorized/directory/Script.pak --a01-actor-tail
+```
+
+The first independently useful candidate is one opt-in gesture after an
+actually owned, settled PC1162, ending at PC1184 **without clicking there**.
+Confirm typed source and target, the independently owned down/up pair,
+the outgoing/settled body turnover and book/ordinary layout, plus stable
+actor/room guards. Carry over the existing #51 PC1162 passive-effect receipt
+at its original scope; never interleave the proposed click with those
+passive apertures. A matching PC with the old body, an occult/clipped
+message, a blank/same-image marker, a second click, or a later PC is not a
+successful visual or authored checkpoint. Untouched controls must hold
+the same settled PC1162. An actor or weather pixel can change under its
+existing passive animation, so do not require full-frame equality.
+
+Separate source-derived calendar arithmetic starts from A01's 374750 ms
+at PC1162, with speed 200 (150 authored story ms per eligible cell). The
+successive text-only edges reach 1184, 1206, 1228, 1240 and 1262; the
+subminute remainders are respectively 20450, 25250, 31700, 34250 and 35900
+ms. These aren't delays or measured runtime precision. The displayed time
+stays 11/27 18:06, and no stage command changes the active original room
+1260, centered actor90 and empty flanks before PC1262. Live roles still
+need their own typed and optical observations; do not demand a native
+exact subminute field without an independently authenticated read.
+
+The next separate gate clears the actor bank at 1262, changes message mode
+at 1270 and first settles at 1294. Its negative controls are actor retained,
+wrong/absent Novel panel, or crop disappearance without the next valid
+settled cursor. Later, actor+voice, background/clock, BGM and SE edges
+require different scoped observers. A silent media/audio transport must
+never be inferred from an opcode. Stop before the movie until a distinct
+media owner and playback evidence are supplied.
