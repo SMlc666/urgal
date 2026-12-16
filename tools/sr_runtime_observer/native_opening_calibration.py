@@ -224,6 +224,11 @@ class OwnedVmReader:
             return State(pc, "interlude") if not all(flags[:2]) else None
         return State(pc, "wait", (x, y)) if all(flags) else None
 
+    def a01_ordinary_room_stamp(self):
+        from opening_a01_room_ordinary import stamp_wait
+
+        return stamp_wait(self._read)
+
     def a01_room_stamp(self):
         from opening_a01_room_handoff import stamp_state
 

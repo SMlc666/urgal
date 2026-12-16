@@ -1065,6 +1065,44 @@ class HostedReadinessTest(unittest.TestCase):
         self.assertNotIn(nonce,report.getvalue().decode("ascii"))
         self.assertEqual(json.loads(report.getvalue())["status"],"NOT_RUN")
 
+    def test_ordinary_room_entry_uses_only_cache_and_worker8(self):
+        from opening_zip_cache import OriginalCache
+        mode=h.STORY_ORDINARY_MODE
+        base={h.CACHE_ONLY_NAME:"1",h.NOSYNC_NAME:"1","SR_OPENING_DRIVE_FILE_ID":""}
+        self.venv.unlink()
+        for key in (h.CACHE_ONLY_NAME,h.NOSYNC_NAME):
+            with patch.object(OriginalCache,"restore") as restore:
+                self.assertEqual(self.entry(mode,**dict(base,**{key:"0"})),
+                                 (2,"ORIGINAL_PAIR=NOT_RUN CURSOR=source_diagnostic_nosync_invalid"))
+                restore.assert_not_called()
+        with patch.object(OriginalCache,"restore",return_value=False):
+            self.assertEqual(self.entry(mode,**base),(2,"ORIGINAL_PAIR=NOT_RUN CURSOR=source_cache_only_unverified"))
+
+        def worker(argv,**kwargs):
+            run=Path(argv[-2])
+            self.assertEqual(kwargs["env"][h.STORY_PREFIX_WORKER],"8")
+            self.assertIn("420s",argv)
+            self.assertFalse((run/".seal-enabled").exists())
+            (run/"report.json").write_text('{"status":"OBSERVED","stage":"a01_ordinary_through_956"}')
+            return Mock(returncode=2)
+
+        with patch.object(OriginalCache,"restore",return_value=True), \
+             patch.object(OriginalCache,"seal") as seal, patch("opening_evidence.publish") as upload, \
+             patch.object(h,"set_diagnostic_nosync"), patch.object(h.subprocess,"run",worker):
+            rc,out=self.entry(mode,**base)
+        self.assertEqual(rc,2)
+        self.assertIn("OPENING_FPS_PROFILE=story_ordinary_room_nosync",out)
+        self.assertIn("OPENING_STORY_ORDINARY_ROOM=",out)
+        self.assertIn("ORIGINAL_PAIR=NOT_RUN CURSOR=story_ordinary_room",out)
+        self.fetch.assert_not_called()
+        seal.assert_not_called()
+        upload.assert_not_called()
+        yaml=(h.ROOT/".github/workflows/manual-opening-draft.yml").read_text()
+        guard=next(line for line in yaml.splitlines() if "inputs.mode == 'real'" in line)
+        for token in ("|| inputs.mode == 'story-ordinary-room-virtual'","inputs.cache_only",
+                      "inputs.diagnostic_nosync","refs/heads/main","github.repository_owner"):
+            self.assertIn(token,guard)
+
     def test_room_entry_preserves_cache_only_original_and_fixed_report(self):
         from opening_zip_cache import OriginalCache
         mode=h.STORY_ROOM_MODE

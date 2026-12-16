@@ -176,7 +176,7 @@ def _transition(sample_novel, sample_room, click, checkpoint, *, clock, sleep):
         return {"status":"NOT_RUN","stage":stage}
 
 
-def capture(obs, run, game, process, xid):
+def capture(obs, run, game, process, xid, *, after_room=None):
     from opening_a01_last_letter import capture as last_letter
 
     def continuation(window, native, checkpoint):
@@ -217,6 +217,8 @@ def capture(obs, run, game, process, xid):
             result = _transition(lambda:frame(True), lambda:frame(False), click, checkpoint,
                                  clock=time.monotonic_ns, sleep=time.sleep)
             record_scope(window)
+            if after_room is not None and result.get("status") == "OBSERVED" and result.get("stage") == SUCCESS:
+                return after_room(window,native,checkpoint)
             return result
         except (OSError,ValueError,subprocess.SubprocessError):
             return {"status":"NOT_RUN","stage":"room_scope"}
@@ -229,7 +231,13 @@ def published(rc, path, read_report):
         return None
     try:
         with path.open("rb") as report:
-            row = read_report(report)
+            return validate_row(read_report(report))
+    except (OSError,ValueError,TypeError,UnicodeError,RecursionError):
+        return None
+
+
+def validate_row(row):
+    try:
         if type(row) is not dict:
             return None
         if row == {"status":"OBSERVED","stage":SUCCESS}:
