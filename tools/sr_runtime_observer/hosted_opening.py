@@ -46,6 +46,8 @@ CORE_TRACE_MODE = "present-trace-core-virtual"
 VIRTUAL_PAIR_MODE = "real-virtual-desktop"
 TITLE_MIX_MODE = "title-mix-virtual"
 TITLE_MIX_WORKER = "SR_OPENING_TITLE_MIX_MONITOR"
+TITLE_HOVER_MODE = "title-hover-sfx-virtual"
+TITLE_HOVER_WORKER = "SR_OPENING_TITLE_HOVER"
 ESCAPE_PAIR_MODE = "escape-panel-virtual"
 ESCAPE_PAIR_WORKER = "SR_OPENING_WORKER_ESCAPE_PANEL"
 MATCHED_NOSYNC_WORKER = "SR_OPENING_WORKER_MATCHED_NOSYNC"
@@ -700,6 +702,10 @@ def restore_game(run, game, digest, *, nosync=False):
 
 def inner(run, godot):
     title_monitor = os.environ.pop(TITLE_MIX_WORKER, "")
+    hover_choice = os.environ.pop(TITLE_HOVER_WORKER, "0")
+    title_hover = hover_choice == "1"
+    if hover_choice not in ("0", "1") or (title_hover and not title_monitor):
+        raise ValueError("invalid title hover worker")
     matched_choice = os.environ.pop(MATCHED_NOSYNC_WORKER, "0")
     matched_nosync = matched_choice == "1"
     escape_choice = os.environ.pop(ESCAPE_PAIR_WORKER, "0")
@@ -776,6 +782,10 @@ def inner(run, godot):
         if title_monitor:
             sys.path.insert(0, str(ROOT/"tools/hosted_audio_fixture"))
             import check as fixture
+            if title_hover:
+                from hosted_title_hover import diagnose
+                return diagnose(owned_role,restore_game,private_child,obs,fixture,run,godot,game,
+                                common,report,Path(title_monitor),expected["original_zip_sha256"])
             from hosted_title_mix import diagnose
             return diagnose(owned_role, restore_game, obs, fixture, run, godot,
                             game, common, report, Path(title_monitor), expected["original_zip_sha256"])
@@ -1391,7 +1401,7 @@ def main():
     cursor = "preflight"
     status, stage = "NOT_RUN", "unverified"
     input_details, opening_details = {}, {}
-    surface_details = present_details = large_details = title_mix_details = None
+    surface_details = present_details = large_details = title_mix_details = title_hover_details = None
     try:
         mode = sys.argv[1]
         cache_choice = os.environ.pop(CACHE_ONLY_NAME, "0")
@@ -1405,9 +1415,11 @@ def main():
         escape_probe = mode == ESCAPE_PAIR_MODE
         matched_nosync = nosync and mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE)
         title_mix = mode == TITLE_MIX_MODE
-        if (nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, ESCAPE_PAIR_MODE)
+        title_hover = mode == TITLE_HOVER_MODE
+        audio_scope = title_mix or title_hover
+        if (nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, ESCAPE_PAIR_MODE)
                         or not cache_only)
-                or ((title_mix or escape_probe) and (not nosync or not cache_only))):
+                or ((audio_scope or escape_probe) and (not nosync or not cache_only))):
             raise SourceFailure(SourceStage.NOSYNC_INVALID)
         if mode == "rehearse":
             if cache_only:
@@ -1416,7 +1428,7 @@ def main():
             import sr_accept
             print("PREFLIGHT=PASS ORIGINAL_PAIR=NOT_RUN")
             return 0
-        if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, ESCAPE_PAIR_MODE, "input-diagnostic",
+        if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, ESCAPE_PAIR_MODE, "input-diagnostic",
                          "input-virtual-desktop", "surface-virtual-desktop",
                          "surface-virtual-gdi", "surface-virtual-windowed", "present-trace-virtual",
                          CORE_TRACE_MODE, "surface-virtual-windowed-large", MATRIX_MODE, FPS_MATRIX_MODE, "check-source")
@@ -1440,7 +1452,7 @@ def main():
             raise SourceFailure(SourceStage.CACHE_ONLY_INVALID)
         matrix_only = mode in (MATRIX_MODE, FPS_MATRIX_MODE)
         native_only = trace_only or wide_only or matrix_only
-        if cache_only and not ((native_only or matched_nosync or title_mix) and calibration):
+        if cache_only and not ((native_only or matched_nosync or audio_scope) and calibration):
             raise SourceFailure(SourceStage.CACHE_ONLY_INVALID)
         if (diagnostic or virtual or surface_only or native_only) and not calibration:
             raise ValueError("mode requires native calibration")
@@ -1480,13 +1492,15 @@ def main():
         with tempfile.TemporaryDirectory(prefix="urgal-opening-", dir=temp) as d:
             run = Path(d)
             env = env_for(run)
-            if title_mix:
+            if audio_scope:
                 monitor = temp/"urgal-opening-audio-monitor"
                 node = monitor.stat(follow_symlinks=False)
                 if (not stat.S_ISREG(node.st_mode) or node.st_uid != os.getuid()
                         or stat.S_IMODE(node.st_mode) != 0o700):
                     raise ValueError("title monitor unavailable")
                 env[TITLE_MIX_WORKER] = str(monitor)
+                if title_hover:
+                    env[TITLE_HOVER_WORKER] = "1"
 
             def original_bundle(bundle):
                 if archive_cache.restore(bundle):
@@ -1545,7 +1559,7 @@ def main():
                 unpack(bundle, dest, expected[key], references=not original)
                 if not calibration and (not original or archive_cache.mode != "populate"):
                     bundle.unlink()
-            if nosync:
+            if nosync and not title_hover:
                 set_diagnostic_nosync(run/"game")
             if matched_nosync:
                 env[MATCHED_NOSYNC_WORKER] = "1"
@@ -1554,6 +1568,8 @@ def main():
                 print("OPENING_FPS_PROFILE=matched_nosync")
             elif title_mix:
                 print("OPENING_FPS_PROFILE=title_mix_nosync")
+            elif title_hover:
+                print("OPENING_FPS_PROFILE=title_hover_nosync")
             elif mode == CORE_TRACE_MODE:
                 print("OPENING_FPS_PROFILE=" + ("nosync" if nosync else "authored"))
             cursor = "opening"
@@ -1564,7 +1580,12 @@ def main():
                                     sys.executable, "-B", __file__, "_worker", d, str(godot) if godot is not None else ""],
                                    cwd=ROOT, env=env, check=False, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if title_mix:
+            if title_hover:
+                from hosted_title_hover import published
+                title_hover_details = published(child.returncode, run/"report.json", read_report)
+                if title_hover_details is not None:
+                    stage = "title_hover"
+            elif title_mix:
                 from hosted_title_mix import published
                 title_mix_details = published(child.returncode, run/"report.json", read_report)
                 if title_mix_details is not None:
@@ -1620,6 +1641,8 @@ def main():
         print("OPENING_RAIN_REPLAY=" + json.dumps(opening_details["rain_replay"], separators=(",", ":")))
     if title_mix_details is not None:
         print("OPENING_TITLE_MIX=" + json.dumps(title_mix_details, separators=(",", ":")))
+    if title_hover_details is not None:
+        print("OPENING_TITLE_HOVER=" + json.dumps(title_hover_details, separators=(",", ":")))
     if "escape_panel" in opening_details:
         print("OPENING_ESCAPE_PANEL=" + json.dumps(opening_details["escape_panel"], separators=(",", ":")))
     print(f"ORIGINAL_PAIR={status} CURSOR={cursor if stage == 'unverified' else stage}{focus}{xbutton}{opening_phase}")

@@ -97,6 +97,24 @@ evidence never count as settled motion; two unobserved roles never count
 as parity. Intervals are not physical key-to-scanout latency. No raw
 screens/audio or cache upload is permitted for this mode.
 
+### Title Start hover sound, with controlled background and stimulus
+
+`title-hover-sfx-virtual` requires the same owner/main cache-only gate and
+an explicit NoSync choice. In each fresh extraction, derive a temporary
+profile from the exact authored Full INI, with BGM disabled on both
+sides. Each side has separate enabled-hover, enabled-idle and muted-hover
+arms. Only the enabled/muted hover arms move the pointer to Start, once
+and without pressing it. Original uses the pinned neutral/hover visuals;
+Urgal uses a port-only DFM/atlas anchor that excludes the note cursor.
+
+Pre-input audio must be near quiet on the verified private graph.
+A sustained bed, a disconnected/attenuated stream, failed hover visual
+or quiet/no-hover controls that are not quiet cannot establish the
+hover sound. Only a bounded short burst in the checked prefix qualifies;
+the cue result is window-bounded and identifies neither a track nor
+onset or sample-clock parity. The run never clicks, exports PCM/captures,
+downloads the game, saves cache, or scores visual opening acceptance.
+
 ### Real pair on an owned Wine virtual desktop
 
 The explicit owner-approved `real-virtual-desktop` mode uses separate fresh
