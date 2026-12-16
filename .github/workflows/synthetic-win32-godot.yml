@@ -31,6 +31,14 @@ on:
         options:
           - normal-first
           - omit-first
+      win32_server_lifecycle:
+        description: Diagnostic Wineserver restart between the two Win32 roles
+        required: true
+        type: choice
+        default: reuse
+        options:
+          - reuse
+          - restart-between
 
 permissions:
   contents: read
@@ -62,4 +70,5 @@ jobs:
       - name: Build and observe the public synthetic fixtures
         env:
           SYNTHETIC_WIN32_ROLE_ORDER: ${{ inputs.win32_role_order || (github.event_name == 'pull_request' && 'omit-first' || 'normal-first') }}
-        run: bash tools/hosted_synthetic/run.sh "$GODOT_BIN" "$SYNTHETIC_WIN32_ROLE_ORDER"
+          SYNTHETIC_WIN32_SERVER_LIFECYCLE: ${{ inputs.win32_server_lifecycle || 'reuse' }}
+        run: bash tools/hosted_synthetic/run.sh "$GODOT_BIN" "$SYNTHETIC_WIN32_ROLE_ORDER" "$SYNTHETIC_WIN32_SERVER_LIFECYCLE"

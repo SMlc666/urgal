@@ -1,6 +1,8 @@
 """Public synthetic only: pair externally observed, explicitly clocked X11 checkpoints."""
 import contextlib
 import ctypes
+import errno
+import fcntl
 import re
 import secrets
 import shutil
@@ -19,6 +21,7 @@ WIN32_ROLE_ORDERS = {
     "normal-first": WIN32_GATE_ROLES,
     "omit-first": WIN32_GATE_ROLES[::-1],
 }
+WIN32_SERVER_LIFECYCLES = ("reuse", "restart-between")
 WIN32_GATE_MASK = 15
 WIN32_GATE_MAX_AGE = .4
 # The pinned official Godot editor is a debug build. Window::_update_displayed_title
@@ -552,19 +555,80 @@ def wait_xvfb(process):
         process.wait(timeout=3)
 
 
-def wine_cleanup(prefix):
+def wine_cleanup(prefix, *, require_stop=False):
     errors = []
     env = dict(os.environ, WINEPREFIX=str(prefix))
-    # A server that already exited can return nonzero from -k. The mandatory
-    # completion proof is -w on this invocation's private WINEPREFIX.
-    for argv, mandatory in ((["wineserver", "-k"], False), (["wineserver", "-w"], True)):
+    # A server that already exited can return nonzero from -k. Final cleanup
+    # only requires -w; a controlled restart must also witness a successful stop.
+    for argv, mandatory in ((["wineserver", "-k"], require_stop), (["wineserver", "-w"], True)):
         try:
             result = subprocess.run(argv, timeout=10, capture_output=True, check=False, env=env)
             if mandatory and result.returncode != 0:
-                errors.append("private wineserver -w returned nonzero")
+                errors.append(f"private wineserver {argv[1]} returned nonzero")
         except (OSError, subprocess.TimeoutExpired):
             errors.append("private " + " ".join(argv) + " did not finish")
     return errors
+
+
+def wine_linux_lock(identity):
+    # Wine 9.0 Linux: server/request.c derives this from the config directory
+    # fstat, and uses a POSIX write lock on its first byte.
+    return Path("/tmp") / f".wine-{os.getuid()}" / f"server-{identity.st_dev:x}-{identity.st_ino:x}" / "lock"
+
+
+def wine_lock_is_held(fd):
+    try:
+        fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, 0, os.SEEK_SET)
+    except OSError as exc:
+        if exc.errno not in (errno.EACCES, errno.EAGAIN):
+            raise
+        return True
+    fcntl.lockf(fd, fcntl.LOCK_UN, 1, 0, os.SEEK_SET)
+    return False
+
+
+def restart_private_wineserver(prefix, identity, display, authority):
+    """Stop only the exact prefix this display initialized, then verify exit."""
+
+    def verify_binding():
+        current = prefix.stat(follow_symlinks=False)
+        if (os.environ.get("WINEPREFIX") != str(prefix)
+                or os.environ.get("DISPLAY") != display
+                or os.environ.get("XAUTHORITY") != str(authority)
+                or not stat.S_ISDIR(current.st_mode) or current.st_uid != os.geteuid()
+                or stat.S_IMODE(current.st_mode) != 0o700 or not os.path.samestat(identity, current)):
+            raise RuntimeError("controlled Wine restart lost its owned display or prefix")
+
+    STOP.checkpoint()
+    verify_binding()
+    path = wine_linux_lock(identity)
+    for parent in (path.parent, path.parent.parent):
+        info = parent.stat(follow_symlinks=False)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise RuntimeError("controlled Wine restart did not find owned lock directories")
+    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        held_identity = os.fstat(fd)
+
+        def verify_lock():
+            if (not stat.S_ISREG(held_identity.st_mode) or held_identity.st_uid != os.geteuid()
+                    or stat.S_IMODE(held_identity.st_mode) != 0o600
+                    or not os.path.samestat(held_identity, path.stat(follow_symlinks=False))):
+                raise RuntimeError("controlled Wine restart lost the owned server lock")
+
+        verify_lock()
+        if not wine_lock_is_held(fd):
+            raise RuntimeError("controlled Wine restart found no active server lock")
+        errors = wine_cleanup(prefix, require_stop=True)
+        verify_binding()
+        verify_lock()
+        STOP.checkpoint()
+        if errors:
+            raise RuntimeError("controlled Wine restart unverified: " + "; ".join(errors))
+        if wine_lock_is_held(fd):
+            raise RuntimeError("controlled Wine restart did not release the server lock")
+    finally:
+        os.close(fd)
 
 
 def finish_display(primary, process, number, auth_dir, wine_prefix):
@@ -766,7 +830,7 @@ def isolated_display(run, depth, *, size=(640, 480)):
         await_win32_registry(prefix, prefix_identity)
         STOP.checkpoint()
         print(f"depth{depth}: private Win32 system.reg committed", flush=True)
-        yield
+        yield lambda: restart_private_wineserver(prefix, prefix_identity, display, cookie)
         STOP.checkpoint()
     except BaseException as exc:
         primary = exc
@@ -780,17 +844,23 @@ def observe_deadline(signum, frame):
     STOP.record("synthetic observation exceeded its checkpoint budget")
 
 
-def main(out, depth, godot, xprobe, fixture, win32_order="normal-first"):
+def main(out, depth, godot, xprobe, fixture, win32_order="normal-first", server_lifecycle="reuse"):
     if depth not in (16, 24):
         raise ValueError("unsupported synthetic display depth")
     if win32_order not in WIN32_ROLE_ORDERS:
         raise ValueError("unsupported synthetic Win32 role order")
+    if server_lifecycle not in WIN32_SERVER_LIFECYCLES:
+        raise ValueError("unsupported synthetic Win32 server lifecycle")
     result = Path(out)
-    with isolated_display(result.parent, depth):
+    controlled = server_lifecycle == "restart-between"
+    with isolated_display(result.parent, depth) as restart:
+        if controlled and not callable(restart):
+            raise RuntimeError("controlled Wine restart has no owned display")
         signal.signal(signal.SIGALRM, observe_deadline)
-        signal.alarm(86)
+        signal.alarm(106 if controlled else 86)
         try:
-            output = sample(depth, godot, xprobe, fixture, result.parent, win32_order)
+            output = sample(depth, godot, xprobe, fixture, result.parent, win32_order,
+                            restart_between=restart if controlled else None)
             STOP.checkpoint()
         finally:
             signal.alarm(0)
@@ -800,7 +870,7 @@ def main(out, depth, godot, xprobe, fixture, win32_order="normal-first"):
     print(f"depth{depth}: synthetic fixtures observed; owned Wine/Xvfb/authority cleanup verified")
 
 
-def sample(depth, godot, xprobe, fixture, run, win32_order="normal-first"):
+def sample(depth, godot, xprobe, fixture, run, win32_order="normal-first", *, restart_between=None):
     roles = WIN32_ROLE_ORDERS.get(win32_order)
     if roles is None:
         raise ValueError("unsupported synthetic Win32 role order")
@@ -810,7 +880,11 @@ def sample(depth, godot, xprobe, fixture, run, win32_order="normal-first"):
     # or which fixture must fail the independent wipe comparison.
     print(f"depth{depth}: Win32 role order {' then '.join(roles)}", flush=True)
     win32 = {}
-    for role in roles:
+    for index, role in enumerate(roles):
+        if index == 1 and restart_between is not None:
+            print(f"depth{depth}: controlled restart after {roles[0]} before {role}", flush=True)
+            restart_between()
+            print(f"depth{depth}: private wineserver lock released; same prefix and display", flush=True)
         omit = role == "win32-omit"
         args = ["wine", fixture, "omit-reveal"] if omit else ["wine", fixture]
         win32[role] = collect(args, "Urgal Synthetic Win32", xprobe,

@@ -83,6 +83,25 @@ is needed to distinguish role behavior from host variation. Neither a single
 reversal nor a passing result identifies a cause, and a blocked observation
 remains a failure. This is not an automatic retry and changes no budgets.
 
+To test whether the second-role pre-F8 stall depends on a live shared
+Wineserver, choose `win32_server_lifecycle=restart-between` on a manual run
+(or pass it as the third script argument after the role order). After the
+first role's last checkpoint and owned process-group cleanup, the observer
+requires a successful stop and bounded wait on only the already owned private
+prefix. It also checks the exact owned Wine 9 Linux lock byte held before
+and free after the commands, independently of the wait command exit code
+([Wine 9 lock implementation](https://github.com/wine-mirror/wine/blob/wine-9.0/server/request.c#L570-L733),
+[command exits](https://github.com/wine-mirror/wine/blob/wine-9.0/server/main.c#L73-L90)).
+The second fixture relaunches Wine naturally, without replacing the
+prefix, Xvfb display or authority. If the stop cannot be observed (including a
+server already gone), the diagnostic blocks before role two rather than
+silently falling back to reuse. Both pixel oracles, every input gate, and all
+per-checkpoint deadlines still apply. Only this opt-in adds 20 seconds to
+the outer budgets for the two server commands. Compare the same order/revision
+with `reuse`, the unchanged PR/push/CLI default. A difference would implicate
+some aspect of the restart boundary, which can also allow registry flushes
+and change timing. It would not identify the responsible Wine call.
+
 The script gives each display a bounded 240-second watchdog with a 50-second
 forced-stop margin. Each fixture has a fresh session and process group. The
 Linux subreaper holds its unreaped leader as the group identity until descent

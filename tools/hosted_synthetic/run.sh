@@ -9,6 +9,12 @@ case "$win32_order" in
   normal-first|omit-first) ;;
   *) echo "Expected normal-first or omit-first for the synthetic Win32 role order." >&2; exit 2;;
 esac
+server_lifecycle="${3-reuse}"
+case "$server_lifecycle" in
+  reuse) display_budget=240 ;;
+  restart-between) display_budget=260 ;;
+  *) echo "Expected reuse or restart-between for the synthetic Win32 server lifecycle." >&2; exit 2;;
+esac
 godot="$(realpath -- "${1:?expected the approved Godot 4.7 executable}")"
 test -x "$godot"
 [[ "$("$godot" --version)" == 4.7.stable.official* ]]
@@ -47,8 +53,8 @@ python3 -B -m unittest discover -s tools/hosted_synthetic -p test_observe.py
 # + 7s owned Xvfb wait, 4s Xauth, and command overhead.
 # The hard watchdog leaves room to finish the in-process finally on TERM.
 for depth in 16 24; do
-  timeout --foreground --kill-after=50s 240s python3 -B "$tool/observe.py" "$run/results$depth" "$depth" \
-    "$godot" "$run/x11-pixels" "$run/witness.exe" "$win32_order"
+  timeout --foreground --kill-after=50s "${display_budget}s" python3 -B "$tool/observe.py" "$run/results$depth" "$depth" \
+    "$godot" "$run/x11-pixels" "$run/witness.exe" "$win32_order" "$server_lifecycle"
   cat -- "$run/results$depth"
 done
 printf '%s\n' 'NATIVE_SYNTHETIC_RUN: PE32, authenticated Xvfb depth16/24, Godot24, omitted-wipe red' \

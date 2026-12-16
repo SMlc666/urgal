@@ -107,6 +107,146 @@ class ShutdownTests(unittest.TestCase):
             self.assertEqual([c.args for c in alarm.call_args_list], [(86,), (0,)])
 
 
+class Win32ServerLifecycleTests(unittest.TestCase):
+    @staticmethod
+    def fake_lock(run):
+        private = Path(run) / "private"
+        private.mkdir(mode=0o700)
+        owner = private / "server"
+        owner.mkdir(mode=0o700)
+        lock = owner / "lock"
+        lock.touch(mode=0o600)
+        return lock
+
+    def test_successful_commands_cannot_pass_while_kernel_lock_still_held(self):
+        with tempfile.TemporaryDirectory() as run:
+            prefix = Path(run) / "wine16"
+            prefix.mkdir(mode=0o700)
+            lock = self.fake_lock(run)
+            env = dict(WINEPREFIX=str(prefix), DISPLAY=":120", XAUTHORITY="/test/cookie")
+            script = ("import fcntl,os,sys;"
+                      "fd=os.open(sys.argv[1],os.O_RDWR);"
+                      "fcntl.lockf(fd,fcntl.LOCK_EX,1);"
+                      "print('ready',flush=True);sys.stdin.read()")
+            with subprocess.Popen([sys.executable, "-c", script, str(lock)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+                try:
+                    self.assertTrue(select.select([child.stdout], [], [], 3)[0])
+                    self.assertEqual(child.stdout.readline(), "ready\n")
+                    with patch.dict(obs.os.environ, env), patch.object(obs, "wine_linux_lock", return_value=lock), \
+                            patch.object(obs, "wine_cleanup", return_value=[]) as cleanup:
+                        with self.assertRaisesRegex(RuntimeError, "did not release the server lock"):
+                            obs.restart_private_wineserver(prefix, prefix.stat(), ":120", "/test/cookie")
+                        cleanup.assert_called_once_with(prefix, require_stop=True)
+                finally:
+                    child.terminate()
+                    child.wait(timeout=3)
+            with patch.dict(obs.os.environ, env), patch.object(obs, "wine_linux_lock", return_value=lock), \
+                    patch.object(obs, "wine_cleanup") as cleanup:
+                with self.assertRaisesRegex(RuntimeError, "found no active server lock"):
+                    obs.restart_private_wineserver(prefix, prefix.stat(), ":120", "/test/cookie")
+                cleanup.assert_not_called()
+
+    def test_restart_uses_owned_prefix_and_requires_both_commands(self):
+        with tempfile.TemporaryDirectory() as run:
+            prefix = Path(run) / "wine16"
+            prefix.mkdir(mode=0o700)
+            env = dict(WINEPREFIX=str(prefix), DISPLAY=":120", XAUTHORITY="/test/cookie")
+            lock = self.fake_lock(run)
+            for results in ((0, 0), (1, 0), (0, 1)):
+                with self.subTest(results=results), patch.dict(obs.os.environ, env), \
+                        patch.object(obs, "wine_linux_lock", return_value=lock), \
+                        patch.object(obs, "wine_lock_is_held", side_effect=(True, False)), \
+                        patch.object(obs.subprocess, "run", side_effect=[
+                            subprocess.CompletedProcess(["wineserver", flag], result)
+                            for flag, result in zip(("-k", "-w"), results)
+                        ]) as run_command:
+                    if results == (0, 0):
+                        obs.restart_private_wineserver(prefix, prefix.stat(), ":120", "/test/cookie")
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "controlled Wine restart unverified"):
+                            obs.restart_private_wineserver(prefix, prefix.stat(), ":120", "/test/cookie")
+                    self.assertEqual([c.args[0] for c in run_command.call_args_list],
+                                     [["wineserver", "-k"], ["wineserver", "-w"]])
+                    self.assertTrue(all(c.kwargs["env"]["WINEPREFIX"] == str(prefix)
+                                        for c in run_command.call_args_list))
+
+    def test_rebound_prefix_cannot_stop_and_replaced_prefix_after_stop_fails(self):
+        with tempfile.TemporaryDirectory() as run:
+            prefix = Path(run) / "wine16"
+            prefix.mkdir(mode=0o700)
+            identity = prefix.stat()
+            env = dict(WINEPREFIX=str(Path(run) / "other"), DISPLAY=":120", XAUTHORITY="/test/cookie")
+            with patch.dict(obs.os.environ, env), patch.object(obs, "wine_cleanup") as cleanup:
+                with self.assertRaisesRegex(RuntimeError, "lost its owned display or prefix"):
+                    obs.restart_private_wineserver(prefix, identity, ":120", "/test/cookie")
+                cleanup.assert_not_called()
+
+            def replace(*args, **kwargs):
+                prefix.rename(Path(run) / "old-prefix")
+                prefix.mkdir(mode=0o700)
+                return []
+
+            env["WINEPREFIX"] = str(prefix)
+            lock = self.fake_lock(run)
+            with patch.dict(obs.os.environ, env), patch.object(obs, "wine_linux_lock", return_value=lock), \
+                    patch.object(obs, "wine_lock_is_held", return_value=True), \
+                    patch.object(obs, "wine_cleanup", side_effect=replace) as cleanup:
+                with self.assertRaisesRegex(RuntimeError, "lost its owned display or prefix"):
+                    obs.restart_private_wineserver(prefix, identity, ":120", "/test/cookie")
+                cleanup.assert_called_once_with(prefix, require_stop=True)
+
+    def test_controlled_order_and_fail_closed_before_second_role(self):
+        for order, roles in obs.WIN32_ROLE_ORDERS.items():
+            for fail in (False, True):
+                with self.subTest(order=order, fail=fail):
+                    events = []
+
+                    def collect(*args):
+                        events.append(args[-1])
+                        return args[3]
+
+                    def between():
+                        events.append("restart")
+                        if fail:
+                            raise RuntimeError("restart unverified")
+
+                    with patch.object(obs, "enable_subreaper"), patch.object(obs, "collect", side_effect=collect), \
+                            contextlib.redirect_stdout(io.StringIO()) as log:
+                        if fail:
+                            with self.assertRaisesRegex(RuntimeError, "restart unverified"):
+                                obs.sample(24, "godot", "probe", "fixture", Path("synthetic"), order,
+                                           restart_between=between)
+                        else:
+                            lines = obs.sample(24, "godot", "probe", "fixture", Path("synthetic"), order,
+                                               restart_between=between)
+                            self.assertEqual(lines[1:3], [f"win32={obs.EXPECTED}", f"win32_omit={obs.OMITTED}"])
+                    self.assertEqual(events, [roles[0], "restart"] if fail else
+                                     [roles[0], "restart", roles[1], "godot"])
+                    self.assertEqual("wineserver lock released" in log.getvalue(), not fail)
+
+    def test_entrypoint_selects_owned_control_and_default_does_not_borrow_it(self):
+        for profile, budget in (("reuse", 86), ("restart-between", 106)):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as run:
+                result = Path(run) / "out"
+                restart = Mock()
+                with patch.object(obs, "isolated_display", return_value=contextlib.nullcontext(restart)), \
+                        patch.object(obs, "sample", return_value=["observed"]) as sample, \
+                        patch.object(obs.signal, "signal"), patch.object(obs.signal, "alarm") as alarm, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    obs.main(result, 16, "godot", "probe", "fixture", server_lifecycle=profile)
+                self.assertEqual(result.read_text(), "observed\n")
+                sample.assert_called_once_with(16, "godot", "probe", "fixture", Path(run), "normal-first",
+                                               restart_between=restart if profile == "restart-between" else None)
+                self.assertEqual([c.args for c in alarm.call_args_list], [(budget,), (0,)])
+
+    def test_bad_lifecycle_does_not_construct_display(self):
+        with patch.object(obs, "isolated_display") as display:
+            with self.assertRaisesRegex(ValueError, "unsupported synthetic Win32 server lifecycle"):
+                obs.main("/synthetic/out", 24, "godot", "probe", "fixture", server_lifecycle="--unsafe")
+            display.assert_not_called()
+
+
 class Win32RoleOrderTests(unittest.TestCase):
     def test_crossover_keeps_both_oracles_roles_and_canonical_results(self):
         run = Path("synthetic")
