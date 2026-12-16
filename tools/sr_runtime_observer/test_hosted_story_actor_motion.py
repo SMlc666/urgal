@@ -93,6 +93,8 @@ class ActorMotion(unittest.TestCase):
                 self.assertEqual(m.stable_native_actor_tail(read,pc) is not None,pc in (1162,1184))
                 self.assertIsNone(m.stable_native_actor_tail(read,1184 if pc == 1162 else 1162))
                 self.assertIsNone(m.stable_native_actor_tail(read,True))
+                expected = (pc,(avg,stage,sub,tw,bytes((11,27,18,6)))) if pc != 1206 else "actor_tail_unexpected"
+                self.assertEqual(m.native_actor_tail_witness(read),(expected,(1,avg,vm,code,len(mem[code]))))
                 for addr,value in ((vm+0x68,p(pc+2)),(0x5E093C,bytes((11,27,18,7))),
                                    (m.ACTORS,struct.pack("<iii",-1,-1,-1)),(code,b"\0"*3584)):
                     changed = {**mem,addr:value}
