@@ -253,12 +253,14 @@ def _run(window, projection, checkpoint, *, through_956, clock, sleep, owner):
     return result
 
 
-def capture_port(obs, run, role, process, xid, *, nonce, through_956=False, after_ordinary=None, actor_motion=False):
+def capture_port(obs, run, role, process, xid, *, nonce, through_956=False, after_ordinary=None,
+                 actor_motion=False, actor_tail=False):
     """Call only inside the single owned port role with port_room_state=True."""
     reason = "story_prefix_opening"
     try:
         if (role != "port" or type(through_956) is not bool or process.poll() is not None
                 or type(actor_motion) is not bool or (actor_motion and after_ordinary is None)
+                or type(actor_tail) is not bool or (actor_tail and not actor_motion)
                 or (after_ordinary is not None and (not through_956 or not callable(after_ordinary)))
                 or (run/".seal-enabled").exists() or (run/".seal-enabled").is_symlink()):
             raise Unobserved("ordinary_scope")
@@ -268,7 +270,8 @@ def capture_port(obs, run, role, process, xid, *, nonce, through_956=False, afte
                 or stat.S_IMODE(node.st_mode) != 0o700):
             raise Unobserved("ordinary_scope")
         projection = RoomProjection(folder/"letter-state", nonce, env12_enabled=after_ordinary is not None,
-                                    **({"actor_motion":True} if actor_motion else {}))
+                                    **({"actor_motion":True} if actor_motion else {}),
+                                    **({"actor_tail":True} if actor_tail else {}))
         refs = opening_refs(run/"pair")
         opening_pair.inspect(run/"pair"/"opening"/role, role, refs, manifest_version=2,
                              analyze=lambda rows, refs: opening_pair.measure(rows, refs, first_wait_only=True))

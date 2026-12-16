@@ -50,7 +50,7 @@ def acquire(window, projection, owner, scope, phase, *, clock):
     return env.Sample(scope,Interval(lo,clock()),before,after,image)
 
 
-def capture_after_ordinary(obs, run, process, window, projection, owner, prefix, *, passive=None):
+def capture_after_ordinary(obs, run, process, window, projection, owner, prefix, *, passive=None, tail=None):
     """Stay on the same already-owned port role from PC956 to PC1162."""
     from hosted_port_room_route import RoomProjection, OwnedScope
     if (type(window) is not OwnedOpeningWindow or window.role != "port" or window.depth != 24
@@ -61,6 +61,8 @@ def capture_after_ordinary(obs, run, process, window, projection, owner, prefix,
             or projection.path != run/"port"/"letter-state" or
             prefix != {"status":"OBSERVED","stage":SUCCESS}
             or (passive is not None and not callable(passive))
+            or ((tail is not None) != projection.actor_tail)
+            or (tail is not None and (not callable(tail) or passive is None))
             or (run/".seal-enabled").exists() or (run/".seal-enabled").is_symlink()):
         return {"status":"NOT_RUN","stage":"port_actor_scope"}
     checkpoint, clock, sleep=obs.STOP.checkpoint,time.monotonic_ns,time.sleep
@@ -80,7 +82,8 @@ def capture_after_ordinary(obs, run, process, window, projection, owner, prefix,
 
     def observed_terminal(terminal):
         return ({"status":"NOT_RUN","stage":"port_actor_motion_awaits_qualified_capture"}
-                if passive is None else passive(window,projection,owner,scope,terminal,checkpoint,verify))
+                if passive is None else passive(window,projection,owner,scope,terminal,checkpoint,verify,
+                    **({"after_close":lambda closed:tail(closed,checkpoint,verify)} if tail is not None else {})))
 
     try:
         verify()
@@ -92,10 +95,12 @@ def capture_after_ordinary(obs, run, process, window, projection, owner, prefix,
         return {"status":"NOT_RUN","stage":code}
 
 
-def capture_port(obs, run, process, xid, *, nonce, passive=None):
+def capture_port(obs, run, process, xid, *, nonce, passive=None, tail=None):
     """Call only from an already launched explicit actor-projection port role."""
     from hosted_port_room_route import capture_port as room_route
     def continuation(window, projection, owner, prefix):
-        return capture_after_ordinary(obs,run,process,window,projection,owner,prefix,passive=passive)
+        return capture_after_ordinary(obs,run,process,window,projection,owner,prefix,passive=passive,
+                                      **({"tail":tail} if tail is not None else {}))
     return room_route(obs,run,"port",process,xid,nonce=nonce,through_956=True,
-                      after_ordinary=continuation,actor_motion=True)
+                      after_ordinary=continuation,actor_motion=True,
+                      **({"actor_tail":True} if tail is not None else {}))

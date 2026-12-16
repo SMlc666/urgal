@@ -75,6 +75,8 @@ STORY_ORDINARY_MODE = "story-ordinary-room-virtual"
 STORY_ENV12_MODE = "story-env12-selection-virtual"
 STORY_FIRST_ACTOR_MODE = "story-first-actor-virtual"
 STORY_ACTOR_PAIR_MODE = "story-actor-motion-pair-virtual"
+STORY_ACTOR_TAIL_MODE = "story-actor-next-line-pair-virtual"
+PORT_ACTOR_TAIL_STATE = "SR_OPENING_PORT_ACTOR_TAIL_STATE"
 STORY_ACTOR_PAIR_BUDGET = "540s"
 STORY_ENV12_MONITOR_MODE = "story-env12-monitor-virtual"
 STORY_PORT_ENV12_MONITOR_MODE = "story-port-env12-monitor-virtual"
@@ -82,7 +84,7 @@ ENV12_ARM_INPUT = "SR_OPENING_ENV12_ARM"
 ENV12_ARM_WORKER = "SR_OPENING_WORKER_ENV12_ARM"
 ENV12_ARMS = ("enabled", "no-click", "game-muted")
 STORY_PREFIX_MODES = (STORY_PREFIX_MODE, STORY_EXTENDED_MODE, STORY_CLEAR_MODE,
-                      STORY_CLEAR_PAIR_MODE, STORY_LAST_LETTER_MODE, STORY_CLEAR_HOLD_MODE, STORY_ROOM_MODE, STORY_ORDINARY_MODE, STORY_ENV12_MODE, STORY_ROOM_PAIR_MODE, STORY_FIRST_ACTOR_MODE, STORY_ENV12_MONITOR_MODE, STORY_ORDINARY_PAIR_MODE, STORY_PORT_ENV12_MONITOR_MODE, STORY_ACTOR_PAIR_MODE)
+                      STORY_CLEAR_PAIR_MODE, STORY_LAST_LETTER_MODE, STORY_CLEAR_HOLD_MODE, STORY_ROOM_MODE, STORY_ORDINARY_MODE, STORY_ENV12_MODE, STORY_ROOM_PAIR_MODE, STORY_FIRST_ACTOR_MODE, STORY_ENV12_MONITOR_MODE, STORY_ORDINARY_PAIR_MODE, STORY_PORT_ENV12_MONITOR_MODE, STORY_ACTOR_PAIR_MODE, STORY_ACTOR_TAIL_MODE)
 STORY_PREFIX_WORKER = "SR_OPENING_WORKER_STORY_PREFIX"
 ACTOR_EFFECTS_INPUT = "SR_OPENING_ACTOR_EFFECTS"
 ACTOR_EFFECTS_WORKER = "SR_OPENING_WORKER_ACTOR_EFFECTS"
@@ -764,7 +766,7 @@ def restore_game(run, game, digest, *, nosync=False):
 
 
 def prepare_actor_pair_game(run):
-    """Authenticate and freshly extract before worker 15 starts any child."""
+    """Authenticate and freshly extract before either actor pair worker starts a child."""
     from hosted_story_env12_monitor import PRIVATE as MONITOR
     game, monitor = run/"game", run/MONITOR
     node = run.stat(follow_symlinks=False)
@@ -807,13 +809,14 @@ def inner(run, godot):
     if letter_choice not in ("0", "1") or (letter_probe and (not matched_nosync or escape_probe)):
         raise ValueError("invalid letter probe worker")
     story_choice = os.environ.pop(STORY_PREFIX_WORKER, "0")
-    story_prefix = story_choice in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15")
+    story_prefix = story_choice in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16")
     story_ordinary_pair = story_choice == "13"
     story_port_env12 = story_choice == "14"
     story_room_pair = story_choice in ("10", "13")
     story_env12 = story_choice == "9"
     story_first_actor = story_choice == "11"
-    story_actor_pair = story_choice == "15"
+    story_actor_pair = story_choice in ("15","16")
+    story_actor_tail = story_choice == "16"
     worker_effects = os.environ.pop(ACTOR_EFFECTS_WORKER,"0")
     if worker_effects not in ("0","1") or (worker_effects == "1" and not story_first_actor):
         raise ValueError("invalid scoped actor effects worker")
@@ -830,7 +833,7 @@ def inner(run, godot):
     story_clear_pair = story_choice in ("4", "6")
     story_extension = story_choice == "2"
     story_clear = story_choice == "3"
-    if story_choice not in ("0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15") or (story_prefix and (
+    if (story_choice != "0" and not story_prefix) or (story_prefix and (
             not matched_nosync or letter_probe or escape_probe or album_exit or title_monitor)):
         raise ValueError("invalid story prefix worker")
     if matched_choice not in ("0", "1") or (
@@ -869,7 +872,8 @@ def inner(run, godot):
                 "SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC", "SR_OPENING_NATIVE_PRESENT_TRACE",
                 "SR_OPENING_NATIVE_WINDOWED_LARGE"))):
         raise ValueError("invalid Free Play fixture")
-    if story_actor_pair and ((run/".seal-enabled").is_symlink() or any(os.environ.get(key) for key in (
+    if story_actor_pair and ((run/".seal-enabled").is_symlink() or (story_actor_tail and PORT_ACTOR_TAIL_STATE in os.environ)
+                            or any(os.environ.get(key) for key in (
             CACHE_ONLY_NAME, NOSYNC_NAME, ACTOR_EFFECTS_INPUT, ENV12_ARM_INPUT,
             "SR_OPENING_EVIDENCE_PASSPHRASE", "SR_OPENING_DRIVE_FILE_ID",
             "SR_OPENING_EXPECTED_DRIVE_ID_SHA256", "SR_OPENING_REFS_DRIVE_FILE_ID",
@@ -1024,14 +1028,17 @@ def inner(run, godot):
                              **({"story_room_pair": True} if story_room_pair else {}),
                              **({"story_ordinary_pair": True} if story_ordinary_pair else {}),
                              **({"story_port_env12": True} if story_port_env12 else {}),
-                             **({"story_actor_pair": True} if story_actor_pair else {}))
+                             **({"story_actor_pair": True} if story_actor_pair else {}),
+                             **({"story_actor_tail": True} if story_actor_tail else {}))
 
 
 @contextlib.contextmanager
 def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtual=False,
                present_trace=None, windowed_geometry=None, title_audio=False, letter_state=False,
                no_mit_shm=False, clear_pair_nonce=None, port_room_state=False, port_env12_state=False,
-               port_actor_state=False):
+               port_actor_state=False, port_actor_tail_state=False):
+    if type(port_actor_tail_state) is not bool or (port_actor_tail_state and port_actor_state is not True):
+        raise ValueError("wrong port actor tail role")
     if type(port_actor_state) is not bool or (port_actor_state and (
             (name, role, virtual) != ("port", "port", False) or port_env12_state
             or not port_room_state or not letter_state or clear_pair_nonce is None or title_audio
@@ -1092,6 +1099,7 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
     os.environ.pop("SR_OPENING_PORT_ROOM_STATE", None)
     os.environ.pop("SR_OPENING_PORT_ENV12_STATE", None)
     os.environ.pop("SR_OPENING_PORT_ACTOR_STATE", None)
+    os.environ.pop(PORT_ACTOR_TAIL_STATE, None)
     os.environ["LC_ALL"] = "ja_JP.UTF-8"
     started = False
     try:
@@ -1129,6 +1137,8 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
                     os.environ["SR_OPENING_PORT_ENV12_STATE"] = "1"
                 if port_actor_state:
                     os.environ["SR_OPENING_PORT_ACTOR_STATE"] = "1"
+                if port_actor_tail_state:
+                    os.environ[PORT_ACTOR_TAIL_STATE] = "1"
             collector = windowed_geometry if large else present_trace if present_trace is not None else witness
             env = (dict(os.environ, WINEDEBUG=WINDOWED_DEBUG) if large else
                    dict(os.environ, WINEDEBUG=present_trace.debug)
@@ -1391,7 +1401,9 @@ def capture_roles(obs, run, godot, game, common, report, *,
                   escape_probe=False, letter_probe=False, story_prefix=False, story_extension=False,
                   story_clear=False, story_clear_pair=False, story_late=False, story_clear_hold=False, story_room=False, story_ordinary=False, story_env12=False, story_room_pair=False, story_first_actor=False,
                   story_env12_monitor=False, story_env12_arm="enabled", actor_effects=False,
-                  story_ordinary_pair=False, story_port_env12=False, story_actor_pair=False):
+                  story_ordinary_pair=False, story_port_env12=False, story_actor_pair=False, story_actor_tail=False):
+    if type(story_actor_tail) is not bool or (story_actor_tail and story_actor_pair is not True):
+        raise ValueError("next-line mode requires the paired actor worker")
     if type(story_actor_pair) is not bool or (story_actor_pair and (
             atlas is None or game != run/"game" or not original_digest or (run/".seal-enabled").is_symlink())):
         raise ValueError("actor motion pair requires an independent calibrated copy")
@@ -1425,10 +1437,15 @@ def capture_roles(obs, run, godot, game, common, report, *,
     actor_sides, actor_scope = {}, object() if story_actor_pair else None
     if story_actor_pair:
         import hosted_story_actor_pair as actor_pair
+    tail_sides = {}
+    if story_actor_tail:
+        import hosted_story_next_line_pair as tail_pair
 
     def save_actor_pair():
         reset_report(report)
-        report.write(json.dumps(actor_pair.worker_row(actor_sides,actor_scope), allow_nan=False).encode("ascii"))
+        row = (tail_pair.worker_row(tail_sides,actor_scope) if story_actor_tail else
+               actor_pair.worker_row(actor_sides,actor_scope))
+        report.write(json.dumps(row, allow_nan=False).encode("ascii"))
         return 2  # Scoped side differences only; no overall parity or coverage credit.
 
     monitor_profile = None
@@ -1518,7 +1535,8 @@ def capture_roles(obs, run, godot, game, common, report, *,
         phase = "ORIGINAL_CAPTURE" if role == "original" else "PORT_CAPTURE"
         virtual_original = virtual and role == "original"
         launched_driver = False
-        actor_route = None
+        actor_route = tail_attempt = None
+        role_exited = False
         try:
             with owned_role(obs, run, role, role, godot, game, common,
                             **(virtual_options if virtual_original else {}),
@@ -1527,7 +1545,8 @@ def capture_roles(obs, run, godot, game, common, report, *,
                             **({"clear_pair_nonce": clear_nonce} if clear_nonce is not None and role == "port" else {}),
                             **({"port_room_state": True} if (story_room_pair or story_port_env12 or story_actor_pair) and role == "port" else {}),
                             **({"port_env12_state": True} if story_port_env12 and role == "port" else {}),
-                            **({"port_actor_state": True} if story_actor_pair and role == "port" else {})) as (process, xid):
+                            **({"port_actor_state": True} if story_actor_pair and role == "port" else {}),
+                            **({"port_actor_tail_state": True} if story_actor_tail and role == "port" else {})) as (process, xid):
                 env = dict(os.environ, SR_OPENING_WINDOW=xid, SR_OPENING_OWNER_PID=str(process.pid))
                 if virtual:
                     env["SR_OPENING_VIRTUAL_PAIR"] = "1"
@@ -1553,13 +1572,17 @@ def capture_roles(obs, run, godot, game, common, report, *,
                         raise room_pair.RoleRefusal("room_pair_opening_prefix")
                     return receipt
                 if story_actor_pair:
+                    tail_options = {}
+                    if story_actor_tail:
+                        tail_attempt = tail_pair.Attempt(role,process,xid)
+                        tail_options["tail"] = tail_attempt
                     if role == "original":
                         from opening_a01_first_actor import capture
-                        actor_route = capture(obs,run,game,process,xid,effects=True)
+                        actor_route = capture(obs,run,game,process,xid,effects=True,**tail_options)
                     else:
                         from opening_port_actor_passive import capture_motion
                         from opening_port_actor_route import capture_port
-                        actor_route = capture_port(obs,run,process,xid,nonce=clear_nonce,passive=capture_motion)
+                        actor_route = capture_port(obs,run,process,xid,nonce=clear_nonce,passive=capture_motion,**tail_options)
                 elif story_room_pair:
                     if role == "original":
                         room_rows[role] = room_pair.capture_original(
@@ -1618,6 +1641,7 @@ def capture_roles(obs, run, godot, game, common, report, *,
                 if letter_probe:
                     from hosted_letter_capture import receipt as capture_letter
                     letter_rows[role] = capture_letter(obs, run, game, role, process, xid)
+            role_exited = True
         except RoleStartupError as err:
             if story_actor_pair:
                 actor_route = actor_pair.refusal("actor_pair_role_startup")
@@ -1640,7 +1664,17 @@ def capture_roles(obs, run, godot, game, common, report, *,
         if story_actor_pair:
             # Only an exited owned role may yield a side for this in-process pair.
             obs.STOP.checkpoint()
-            actor_sides[role] = actor_pair.owned(actor_scope,role,actor_route)
+            if story_actor_tail:
+                if role_exited and tail_attempt is not None:
+                    tail_sides[role] = tail_attempt.after_teardown(actor_scope,actor_route)
+                else:
+                    tail_sides[role] = tail_pair.Side(actor_scope,role,tail_pair.refusal(role,"role_teardown_unverified"))
+                    if role == "original":
+                        tail_sides["port"] = tail_pair.Side(actor_scope,"port",
+                            tail_pair.refusal("port","prior_role_teardown_unverified"))
+                        return save_actor_pair()
+            else:
+                actor_sides[role] = actor_pair.owned(actor_scope,role,actor_route)
         if story_room_pair:
             # Cancellation must not launch or prepare a second role.
             obs.STOP.checkpoint()
@@ -1650,7 +1684,10 @@ def capture_roles(obs, run, godot, game, common, report, *,
                 (run/"original_zip_sha256.zip").unlink()
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as err:
                 if story_actor_pair:
-                    actor_sides["port"] = actor_pair.owned(actor_scope,"port",actor_pair.refusal("actor_pair_restore_before_port"))
+                    if story_actor_tail:
+                        tail_sides["port"] = tail_pair.Side(actor_scope,"port",tail_pair.refusal("port","restore_before_port"))
+                    else:
+                        actor_sides["port"] = actor_pair.owned(actor_scope,"port",actor_pair.refusal("actor_pair_restore_before_port"))
                     return save_actor_pair()
                 if story_room_pair:
                     room_rows["port"] = {"status": "NOT_RUN", "stage": "room_pair_restore_before_port"}
@@ -1844,6 +1881,7 @@ def main():
     surface_details = present_details = large_details = title_mix_details = title_hover_details = title_click_details = album_exit_details = None
     story_prefix = story_clear_pair = story_late = story_clear_hold = story_room = story_ordinary = story_env12 = story_room_pair = story_ordinary_pair = story_first_actor = story_env12_monitor = story_port_env12 = story_actor_pair = False
     story_details = free_play_details = None
+    story_actor_tail = False
     free_play_first_note = False
     story_env12_arm = "enabled"
     try:
@@ -1861,7 +1899,8 @@ def main():
         story_ordinary = mode == STORY_ORDINARY_MODE
         story_env12 = mode == STORY_ENV12_MODE
         story_first_actor = mode == STORY_FIRST_ACTOR_MODE
-        story_actor_pair = mode == STORY_ACTOR_PAIR_MODE
+        story_actor_tail = mode == STORY_ACTOR_TAIL_MODE
+        story_actor_pair = mode in (STORY_ACTOR_PAIR_MODE, STORY_ACTOR_TAIL_MODE)
         requested_effects = os.environ.pop(ACTOR_EFFECTS_INPUT,"0")
         if requested_effects not in ("0","1") or (requested_effects == "1" and not story_first_actor):
             raise ValueError("invalid scoped actor effects request")
@@ -2035,7 +2074,7 @@ def main():
                 if original:
                     original_bundle(bundle)
                     if story_actor_pair:
-                        # Worker 15 verifies and extracts the same cached ZIP before boot.
+                        # The actor worker authenticates and extracts the cached ZIP before boot.
                         continue
                 else:
                     fetch(file_id, bundle, env, str(python))
@@ -2059,11 +2098,12 @@ def main():
                 if actor_effects:
                     env[ACTOR_EFFECTS_WORKER] = "1"
                 if story_prefix:
-                    env[STORY_PREFIX_WORKER] = ("15" if story_actor_pair else "14" if story_port_env12 else "13" if story_ordinary_pair else "12" if story_env12_monitor else "11" if story_first_actor else "10" if story_room_pair else "9" if story_env12 else "8" if story_ordinary
+                    env[STORY_PREFIX_WORKER] = ("16" if story_actor_tail else "15" if story_actor_pair else "14" if story_port_env12 else "13" if story_ordinary_pair else "12" if story_env12_monitor else "11" if story_first_actor else "10" if story_room_pair else "9" if story_env12 else "8" if story_ordinary
                                                 else "7" if story_room else "6" if story_clear_hold
                                                 else "5" if story_late else "4" if story_clear_pair else "3" if story_clear
                                                 else "2" if story_extension else "1")
-                profile = ("story_actor_motion_pair_nosync" if story_actor_pair else
+                profile = ("story_actor_next_line_pair_nosync" if story_actor_tail else
+                           "story_actor_motion_pair_nosync" if story_actor_pair else
                            "story_port_env12_monitor_nosync" if story_port_env12 else
                            "story_env12_monitor_nosync" if story_env12_monitor else
                            "story_actor_effects_nosync" if actor_effects else
@@ -2117,10 +2157,13 @@ def main():
                     _, stage = published_status(child.returncode, run/"report.json",
                                                 opening_details=opening_details, matched_nosync=True)
             elif story_actor_pair:
-                from hosted_story_actor_pair import published
+                if story_actor_tail:
+                    from hosted_story_next_line_pair import published
+                else:
+                    from hosted_story_actor_pair import published
                 story_details = published(child.returncode,run/"report.json",read_report)
                 if story_details is not None:
-                    stage = "story_actor_motion_pair"
+                    stage = "story_actor_next_line_pair" if story_actor_tail else "story_actor_motion_pair"
                 elif child.returncode == 2:
                     _, stage = published_status(child.returncode,run/"report.json",
                                                 opening_details=opening_details,matched_nosync=True)
@@ -2278,7 +2321,10 @@ def main():
     if "letter_continuation" in opening_details:
         print("OPENING_LETTER_CONTINUATION=" + json.dumps(opening_details["letter_continuation"], separators=(",", ":")))
     if story_actor_pair and story_details is None:
-        from hosted_story_actor_pair import fallback
+        if story_actor_tail:
+            from hosted_story_next_line_pair import fallback
+        else:
+            from hosted_story_actor_pair import fallback
         story_details = fallback()
     if story_port_env12 and story_details is None:
         from hosted_port_env12_monitor import REFUSAL
@@ -2290,6 +2336,7 @@ def main():
         key = ("OPENING_STORY_PORT_ENV12_MONITOR" if story_port_env12 else
                "OPENING_STORY_ENV12_MONITOR" if story_env12_monitor else
                "OPENING_STORY_FIRST_ACTOR" if story_first_actor else
+               "OPENING_STORY_ACTOR_NEXT_LINE_PAIR" if story_actor_tail else
                "OPENING_STORY_ACTOR_MOTION_PAIR" if story_actor_pair else
                "OPENING_STORY_ORDINARY_PAIR" if story_ordinary_pair else
                "OPENING_STORY_ROOM_PAIR" if story_room_pair else
