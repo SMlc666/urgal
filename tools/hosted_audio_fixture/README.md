@@ -27,3 +27,20 @@ does not pass the #51 game-audio gate or test physical playback.
 See the upstream PulseAudio [pactl JSON encoder](https://github.com/pulseaudio/pulseaudio/blob/v17.0/src/utils/pactl.c)
 for the reciprocal `monitor_source` field on both endpoint kinds and why
 module IDs come from the short tabular output rather than JSON.
+
+
+## A quiet stream is not a missing packet
+
+A prerecorded or gap-filled zero cannot be evidence of silence. The
+reference PulseAudio [raw recorder](https://github.com/pulseaudio/pulseaudio/blob/v16.1/src/utils/pacat.c)
+writes zero bytes for a hole. The separate bounded `libpulse` monitor
+treats a positive-length NULL packet, overflow, a source move or
+suspension, and a partial stereo frame as a failed take. The unit
+control exercises both a synthetic hole and real frame bytes instead
+of claiming to force a hole on the hosted runner.
+
+The live, asset-free control plays a generated pilot followed by zero
+PCM through one continuously bound virtual stream. It requires the
+pilot, then two seconds of complete quiet frames in the same take.
+No audio file is published, and the result neither identifies the
+game's title music nor calibrates a hardware or input-release clock.
