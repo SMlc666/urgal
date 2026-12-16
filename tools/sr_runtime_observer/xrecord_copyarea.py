@@ -15,6 +15,7 @@ from opening_escape_x11 import (
     CALLBACK, I, P, RECORD_END, RECORD_START, Range, Range8, XL,
     record_connection, record_scope,
 )
+from xres_copy_clients import owned_clients
 
 
 VERSION = b"9.0~repack-4build3"
@@ -43,9 +44,10 @@ def verify_package(env):
         return False
 
 
-def decode(*, client_base, expected_base, mask, swapped, raw, dimensions, exact=None):
+def decode(*, client_base, expected_base, mask, swapped, raw, dimensions, exact=None, owner_bases=None):
     """Validate wire size in the caller before copying private bytes."""
-    if not client_base or client_base != expected_base or type(swapped) is not bool or len(raw) != 28:
+    bases = (expected_base,) if owner_bases is None else owner_bases
+    if not client_base or client_base not in bases or type(swapped) is not bool or len(raw) != 28:
         raise ValueError("copyarea_packet")
     wire = PACKET[(sys.byteorder == "big") ^ swapped]
     op, _pad, n, src, dst, gc, sx, sy, dx, dy, width, height = wire.unpack(raw)
@@ -59,7 +61,7 @@ def decode(*, client_base, expected_base, mask, swapped, raw, dimensions, exact=
     dw, dh = dimensions[dst]
     if dx >= dw or dy >= dh or dx + width <= 0 or dy + height <= 0:
         return None, None
-    if src & mask != expected_base or gc & mask != expected_base:
+    if src & mask not in bases or gc & mask != client_base:
         return dst, "other_source_copy_request"
     if (dx, dy, width, height) == (0, 0, dw, dh):
         return dst, "owned_full_copy_request"
@@ -67,10 +69,12 @@ def decode(*, client_base, expected_base, mask, swapped, raw, dimensions, exact=
 
 
 class CopyRecorder:
-    def __init__(self, x11, xtst, ctrl, data, dimensions, *, exact=None):
+    def __init__(self, x11, xtst, ctrl, data, dimensions, *, exact=None, expected_pid=None):
         self.x11, self.xtst, self.ctrl, self.data = x11, xtst, ctrl, data
         self.dimensions = dimensions
         self.exact = exact
+        self.expected_pid = expected_pid
+        self.owners = ()
         self.error = False
         self.state = "off"
         self.context = 0
@@ -103,7 +107,7 @@ class CopyRecorder:
                 return
             dest, kind = decode(client_base=item.id_base, expected_base=self.owner, mask=self.mask,
                                 swapped=bool(item.client_swapped), raw=c.string_at(item.data, 28),
-                                dimensions=self.dimensions, exact=self.exact)
+                                dimensions=self.dimensions, exact=self.exact, owner_bases=self.owners)
             if kind:
                 self.counts[dest, kind] += 1
         except (ValueError, TypeError, OSError):
@@ -117,13 +121,15 @@ class CopyRecorder:
         if (not root or not self.owner or self.x11.XDefaultRootWindow(self.data) != root
                 or not self.xtst.XRecordQueryVersion(self.ctrl, c.byref(I()), c.byref(I()))):
             raise Unobserved("copyarea_unavailable")
+        self.owners = self._owners_now()
         allowed = self.xtst.XRecordAllocRange()
         if not allowed:
             raise Unobserved("copyarea_unavailable")
         try:
             allowed.contents.requests = Range8(COPY_AREA, COPY_AREA)
             self.context = self.xtst.XRecordCreateContext(
-                self.ctrl, 0, c.byref(XL(self.owner)), 1, c.byref(allowed), 1)
+                self.ctrl, 0, (XL * len(self.owners))(*self.owners), len(self.owners),
+                c.byref(allowed), 1)
             self.x11.XSync(self.ctrl, 0)
         finally:
             self.x11.XFree(allowed)
@@ -133,6 +139,12 @@ class CopyRecorder:
         if (not self.xtst.XRecordEnableContextAsync(self.data, self.context, self.callback_handle, None)
                 or self.state != "ready" or self.error):
             raise Unobserved("copyarea_unavailable")
+
+    def _owners_now(self):
+        if self.expected_pid is None:
+            return (self.owner,)  # Direct synthetic parser controls only.
+        return owned_clients(self.x11, self.ctrl, self.expected_pid,
+                             windows=self.dimensions, mask=self.mask)
 
     def pump(self, timeout=0):
         fd = self.x11.XConnectionNumber(self.data)
@@ -155,6 +167,12 @@ class CopyRecorder:
                 self.error = True
                 break
             self.pump(remaining)
+        if not self.error:
+            try:
+                if self._owners_now() != self.owners:
+                    self.error = True
+            except (OSError, Unobserved):
+                self.error = True
         self.xtst.XRecordFreeContext(self.ctrl, self.context)
         self.x11.XSync(self.ctrl, 0)
         self.context = 0
@@ -173,6 +191,7 @@ class CopyRecorder:
 def watch(window):
     """Actual authored native route uses existing role/focus/ancestry guards."""
     record_scope(window)
-    with record_connection(window.display, lambda *h: CopyRecorder(*h, {window.xid: (640, 480)})) as tap:
+    with record_connection(window.display, lambda *h: CopyRecorder(*h, {window.xid: (640, 480)},
+                                                  expected_pid=window.expected_pid)) as tap:
         yield tap
         record_scope(window)

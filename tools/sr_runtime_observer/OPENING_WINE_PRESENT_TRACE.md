@@ -252,8 +252,12 @@ by [run 69](https://github.com/SMlc666/urgal/actions/runs/49732570605);
 that earlier run did not use this witness.
 
 An authenticated X RECORD connection selects only core CopyArea requests
-from the verified window's client resource base, with a fixed length
-decoder, request budget, and terminal record marker. The guarded native
+from the verified Wine process's own live client bases, with a fixed
+length decoder, request budget, and terminal record marker. X-Resource
+1.2 binds both window creation and GDI request connections to the same
+local process using server-side transport PID, not a mutable property.
+The bounded owned base set must match at the end; there is no all-client
+recording fallback. The guarded native
 wait and owned target lifetime are checked around the window capture
 cohort; only a positive-size destination intersection is counted.
 Public output is fixed counts (owned full requested rectangle, owned
@@ -280,3 +284,14 @@ readback, extra GL waits or pixel payload copies, but Xvfb still
 duplicates request records. If black disappears or cannot be reproduced
 against the no-tap Full control on the same host, mark the instrumented
 attempt inconclusive, not fixed.
+
+The first generated [run](https://github.com/SMlc666/urgal/actions/runs/49769143297)
+passed the pinned Wine API and independent B-window pixels but not the
+exact wire receipt. In upstream Wine 9
+[`x11drv_main.c`](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/x11drv_main.c#L669-L677)
+opens a process-wide GDI X connection independently of its
+[per-thread connection](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/x11drv_main.c#L772-L784).
+The old monitor selected the window's resource allocator only, which
+is not sufficient to cover the GDI request path. Even with both
+authenticated connections, the exact generated test does not accept
+a different source, destination or rectangle.

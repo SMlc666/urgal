@@ -268,7 +268,7 @@ def collect(run, path, *, relay=False, copyarea=False):
                     a, b = ids
                     tap = copy_scope.enter_context(record_connection(display, lambda *h:
                         CopyRecorder(*h, {a: (160, 120), b: (160, 120)},
-                                     exact=(a, b, 60, 40, 60, 40, 32, 32))))
+                                     exact=(a, b, 60, 40, 60, 40, 32, 32), expected_pid=owners[0])))
                 for phase, (expected, label) in enumerate(zip(expected_pixels, labels)):
                     print(f"SYNTH_GDI_PHASE={label}", flush=True)
                     require(tuple(observe.receiver(process, n, require_focus=False) for n in names) ==
@@ -316,9 +316,13 @@ def collect(run, path, *, relay=False, copyarea=False):
                             tap.pump(.01)
                             if tap.error or tap.counts[ids[1], "owned_partial_copy_request"] > wanted:
                                 break
-                        require(not tap.error and
-                                tap.counts[ids[1], "owned_partial_copy_request"] == wanted,
-                                "copyarea_owned_request_unverified")
+                        exact_count = tap.counts[ids[1], "owned_partial_copy_request"]
+                        if tap.error or exact_count != wanted:
+                            state = "invalid" if tap.error else "unmatched"
+                            print(f"SYNTH_COPYAREA_ROUTE={label}:{state} "
+                                  f"clients={len(tap.owners)} requests={tap.total} exact={exact_count}",
+                                  flush=True)
+                            raise StageError("copyarea_owned_request_unverified")
                         print(f"SYNTH_COPYAREA={label}:VERIFIED", flush=True)
                     if relay and phase:
                         status = relay_outcome(trace, process) if relay_ready else "NOT_RUN_CONFIG"

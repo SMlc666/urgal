@@ -6,6 +6,8 @@ from unittest.mock import Mock, patch
 
 from opening_escape_x11 import Intercept, RECORD_END, RECORD_START
 import xrecord_copyarea as tap
+from xres_copy_clients import select_owner
+from opening_escape_stable import Unobserved
 
 
 A, B, C, GC = 0x200011, 0x200012, 0x200013, 0x200001
@@ -50,6 +52,7 @@ class CopyArea(unittest.TestCase):
         x, record = Mock(), Mock()
         record.XRecordIdBaseMask.return_value = MASK
         fixture = tap.CopyRecorder(x, record, 1, 2, {B: (640, 480)})
+        fixture.owners = (OWNER,)
         fixture.state = "starting"
         start = Intercept(category=RECORD_START)
         fixture.callback(None, ctypes.pointer(start))
@@ -82,6 +85,30 @@ class CopyArea(unittest.TestCase):
                 self.assertTrue(fixture.error)
                 fixture.state = "closed"
                 self.assertEqual(fixture.result(), {"status": "unavailable"})
+
+    def test_separate_gdi_connection_must_be_authenticated_to_the_same_pid(self):
+        gdi, another = 0x400000, 0x600000
+        bases = {OWNER, gdi, another}
+        for rows, allow in (
+            ([(OWNER, 77), (gdi, 77), (another, 99)], (OWNER, gdi)),
+            ([(OWNER, 77), (gdi, 88)], (OWNER,)),
+        ):
+            self.assertEqual(select_owner(bases, rows, expected_pid=77, window_bases={OWNER},
+                                          mask=MASK), allow)
+        for rows in ([(gdi, 77)], [(OWNER, 88), (gdi, 77)],
+                     [(OWNER, 77), (OWNER, 77)], [(OWNER, 77), (0x800000, 77)]):
+            with self.assertRaises(Unobserved):
+                select_owner(bases, rows, expected_pid=77, window_bases={OWNER}, mask=MASK)
+        packet = raw(gc=gdi | 1)
+        exact = (A, B, 0, 0, 0, 0, 640, 480)
+        kwargs = dict(client_base=gdi, expected_base=OWNER, mask=MASK, swapped=False,
+                      dimensions={B: (640, 480)}, exact=exact)
+        self.assertEqual(tap.decode(raw=packet, owner_bases=(OWNER, gdi), **kwargs),
+                         (B, "owned_full_copy_request"))
+        with self.assertRaises(ValueError):
+            tap.decode(raw=packet, owner_bases=(OWNER,), **kwargs)
+        self.assertEqual(tap.decode(raw=raw(gc=another | 1), owner_bases=(OWNER, gdi), **kwargs),
+                         (B, "other_source_copy_request"))
 
     def test_exact_package_not_version_string_alone(self):
         module = Mock()

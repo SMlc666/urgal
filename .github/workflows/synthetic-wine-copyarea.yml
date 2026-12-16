@@ -9,6 +9,7 @@ on:
       - tools/hosted_synthetic/wine_gdi_fixture.c
       - tools/sr_runtime_observer/opening_escape_x11.py
       - tools/sr_runtime_observer/xrecord_copyarea.py
+      - tools/sr_runtime_observer/xres_copy_clients.py
       - tools/sr_runtime_observer/test_xrecord_copyarea.py
   workflow_dispatch:
 
@@ -28,7 +29,7 @@ jobs:
           bash tools/asset_free_ci_guard.sh
           sudo dpkg --add-architecture i386
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends wine=9.0~repack-4build3 wine32:i386=9.0~repack-4build3 libwine:i386=9.0~repack-4build3 gcc-mingw-w64-i686-win32 xvfb xauth x11-utils xdotool libgl1-mesa-dri libglx-mesa0 python3-pil python3-numpy libxtst6
+          sudo apt-get install -y --no-install-recommends wine=9.0~repack-4build3 wine32:i386=9.0~repack-4build3 libwine:i386=9.0~repack-4build3 gcc-mingw-w64-i686-win32 xvfb xauth x11-utils xdotool libgl1-mesa-dri libglx-mesa0 python3-pil python3-numpy libxtst6 libxres1
       - name: Verify actual Wine X11 CopyArea request and independently read both windows
         run: |
           set -euo pipefail
