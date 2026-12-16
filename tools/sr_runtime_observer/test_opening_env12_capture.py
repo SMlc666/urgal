@@ -162,6 +162,7 @@ class Lifecycle:
         self.kind,self.fault=kind,fault
         self.halted=self.closed=False
         self.actions=0
+        self.idle_polls=0
         self.applied=False
         self.receiver=object()
         self.recorder=SimpleNamespace(returncode=None)
@@ -177,7 +178,10 @@ class Lifecycle:
     def launch(self,args,output):
         assert args == [str(self.monitor),"sr_probe.monitor"]
         final_extent=self.bytes_at(8100)
-        raw=bytes(final_extent) if self.kind!="enabled" else bytes(self.bytes_at(2100))+tone(final_extent-self.bytes_at(2100))
+        if self.fault=="noisy-baseline":
+            raw=tone(final_extent)
+        else:
+            raw=bytes(final_extent) if self.kind!="enabled" else bytes(self.bytes_at(2100))+tone(final_extent-self.bytes_at(2100))
         output.write(raw)
         output.flush()
         return self.recorder
@@ -197,6 +201,8 @@ class Lifecycle:
             def health(self):
                 if m.fault=="poll-drop" and m.actions:
                     raise Refused("env_audio_monitor_exited")
+                if m.fault=="late-producer":
+                    raise Refused("env_audio_producer_missing")
             def polls(self):
                 self.health()
                 last = min(8100,int(m.now/NS_MS)-5)
@@ -216,7 +222,12 @@ class Lifecycle:
         return ActionProof(scope,span(1098),span(1108),span(1166),span(1510),span(4020))
 
     def idle(self):
-        return Interval(self.now-2*NS_MS,self.now-NS_MS)
+        self.idle_polls+=1
+        if self.fault=="idle-gap" and self.idle_polls==5:
+            self.now+=460*NS_MS
+        start=self.now
+        self.now+=NS_MS
+        return Interval(start,self.now)
 
     def cleanup(self,obs,rec):
         assert obs is self.obs and rec is self.recorder
@@ -256,6 +267,22 @@ class CaptureTests(unittest.TestCase):
                 pcs=[call.args[-1] for call in live.call_args_list]
                 self.assertIn(956,pcs)
                 self.assertEqual(994 in pcs,kind!="idle")
+                self.assertEqual(list((m.box/"tmp").iterdir()),[])
+
+    def test_control_quiet_is_not_credited_for_missing_producer_gap_or_noisy_lead(self):
+        for kind,fault,reason in (
+            ("idle","idle-gap","env_audio_idle_unverified"),
+            ("idle","late-producer","env_audio_producer_missing"),
+            ("muted","late-producer","env_audio_producer_missing"),
+            ("idle","noisy-baseline","env_audio_background_lead"),
+            ("muted","noisy-baseline","env_audio_background_lead"),
+        ):
+            with self.subTest(kind=kind,fault=fault),TemporaryDirectory() as temp:
+                m=Lifecycle(Path(temp),kind,fault)
+                with self.assertRaisesRegex(Refused,reason):
+                    self.execute(m)
+                self.assertTrue(m.closed and m.halted)
+                self.assertEqual(m.actions,0)
                 self.assertEqual(list((m.box/"tmp").iterdir()),[])
 
     def test_dropped_monitor_and_unapproved_action_both_clean_up_without_verdict(self):

@@ -70,6 +70,9 @@ STORY_ORDINARY_MODE = "story-ordinary-room-virtual"
 STORY_ENV12_MODE = "story-env12-selection-virtual"
 STORY_FIRST_ACTOR_MODE = "story-first-actor-virtual"
 STORY_ENV12_MONITOR_MODE = "story-env12-monitor-virtual"
+ENV12_ARM_INPUT = "SR_OPENING_ENV12_ARM"
+ENV12_ARM_WORKER = "SR_OPENING_WORKER_ENV12_ARM"
+ENV12_ARMS = ("enabled", "no-click", "game-muted")
 STORY_PREFIX_MODES = (STORY_PREFIX_MODE, STORY_EXTENDED_MODE, STORY_CLEAR_MODE,
                       STORY_CLEAR_PAIR_MODE, STORY_LAST_LETTER_MODE, STORY_CLEAR_HOLD_MODE, STORY_ROOM_MODE, STORY_ORDINARY_MODE, STORY_ENV12_MODE, STORY_ROOM_PAIR_MODE, STORY_FIRST_ACTOR_MODE, STORY_ENV12_MONITOR_MODE)
 STORY_PREFIX_WORKER = "SR_OPENING_WORKER_STORY_PREFIX"
@@ -780,6 +783,10 @@ def inner(run, godot):
     story_env12 = story_choice == "9"
     story_first_actor = story_choice == "11"
     story_env12_monitor = story_choice == "12"
+    audio_control = os.environ.pop(ENV12_ARM_WORKER, "")
+    if audio_control and (not story_env12_monitor or audio_control not in ENV12_ARMS[1:]):
+        raise ValueError("invalid original monitor control worker")
+    story_env12_arm = audio_control or "enabled"
     story_ordinary = story_choice == "8"
     story_room = story_choice == "7"
     story_late = story_choice == "5"
@@ -819,7 +826,7 @@ def inner(run, godot):
         from opening_env12_audio_capture import _monitor
         from hosted_story_env12_monitor import PRIVATE
         if ((run/".seal-enabled").is_symlink() or any(os.environ.get(key) for key in (
-                CACHE_ONLY_NAME, NOSYNC_NAME, "SR_OPENING_DRIVE_FILE_ID",
+                CACHE_ONLY_NAME, NOSYNC_NAME, ENV12_ARM_INPUT, "SR_OPENING_DRIVE_FILE_ID",
                 "SR_OPENING_EXPECTED_DRIVE_ID_SHA256", "SR_OPENING_REFS_DRIVE_FILE_ID",
                 "PULSE_SERVER", "PULSE_SINK", "PULSE_SOURCE"))):
             raise ValueError("invalid original monitor worker")
@@ -942,6 +949,7 @@ def inner(run, godot):
                              **({"story_env12": True} if story_env12 else {}),
                              **({"story_first_actor": True} if story_first_actor else {}),
                              **({"story_env12_monitor": True} if story_env12_monitor else {}),
+                             **({"story_env12_arm": story_env12_arm} if audio_control else {}),
                              **({"story_room_pair": True} if story_room_pair else {}))
 
 
@@ -1289,7 +1297,9 @@ def capture_roles(obs, run, godot, game, common, report, *,
                   atlas=None, original_digest=None, virtual=False, matched_nosync=False,
                   escape_probe=False, letter_probe=False, story_prefix=False, story_extension=False,
                   story_clear=False, story_clear_pair=False, story_late=False, story_clear_hold=False, story_room=False, story_ordinary=False, story_env12=False, story_room_pair=False, story_first_actor=False,
-                  story_env12_monitor=False):
+                  story_env12_monitor=False, story_env12_arm="enabled"):
+    if story_env12_arm not in ENV12_ARMS or (not story_env12_monitor and story_env12_arm != "enabled"):
+        raise ValueError("invalid scoped story monitor arm")
     import wine_virtual_desktop as vd
     if virtual and atlas is None:
         raise ValueError("virtual comparison needs native calibration")
@@ -1308,7 +1318,7 @@ def capture_roles(obs, run, godot, game, common, report, *,
         raise ValueError("story prefix requires non-exporting original NoSync calibration")
     if story_env12_monitor and (atlas is None or game != run/"game" or (run/".seal-enabled").is_symlink()):
         raise ValueError("original monitor requires an independent calibrated copy")
-    enabled_monitor = None
+    monitor_profile = None
     escape_rows, letter_rows, clear_rows, room_rows = {}, {}, {}, {}
     room_pair = None
     if story_room_pair:
@@ -1368,9 +1378,10 @@ def capture_roles(obs, run, godot, game, common, report, *,
         # Starts below have distinct profiles and fresh pristine resources.
         try:
             if story_env12_monitor:
-                from hosted_story_env12_monitor import prepare_enabled
+                from hosted_story_env12_monitor import prepare_arm, prepare_enabled
                 restore_game(run, game, original_digest)
-                enabled_monitor = prepare_enabled(run)
+                monitor_profile = (prepare_enabled(run) if story_env12_arm == "enabled"
+                                   else prepare_arm(run, story_env12_arm))
             else:
                 restore_game(run, game, original_digest, **restore_options)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as err:
@@ -1429,7 +1440,8 @@ def capture_roles(obs, run, godot, game, common, report, *,
                         sys.path.insert(0, str(ROOT/"tools/hosted_audio_fixture"))
                         import check as fixture
                         from hosted_story_env12_monitor import capture
-                        row = capture(obs, fixture, run, game, process, xid, enabled_monitor)
+                        row = capture(obs, fixture, run, game, process, xid, monitor_profile,
+                                      **({"arm": story_env12_arm} if story_env12_arm != "enabled" else {}))
                     elif story_first_actor:
                         from opening_a01_first_actor import capture
                         row = capture(obs, run, game, process, xid)
@@ -1672,6 +1684,7 @@ def main():
     surface_details = present_details = large_details = title_mix_details = title_hover_details = title_click_details = album_exit_details = None
     story_prefix = story_clear_pair = story_late = story_clear_hold = story_room = story_ordinary = story_env12 = story_room_pair = story_first_actor = story_env12_monitor = False
     story_details = None
+    story_env12_arm = "enabled"
     try:
         mode = sys.argv[1]
         story_prefix = mode in STORY_PREFIX_MODES
@@ -1685,6 +1698,10 @@ def main():
         story_env12 = mode == STORY_ENV12_MODE
         story_first_actor = mode == STORY_FIRST_ACTOR_MODE
         story_env12_monitor = mode == STORY_ENV12_MONITOR_MODE
+        requested_arm = os.environ.pop(ENV12_ARM_INPUT, "")
+        if requested_arm and (not story_env12_monitor or requested_arm not in ENV12_ARMS):
+            raise ValueError("invalid story monitor arm")
+        story_env12_arm = requested_arm or "enabled"
         story_room_pair = mode == STORY_ROOM_PAIR_MODE
         cache_choice = os.environ.pop(CACHE_ONLY_NAME, "0")
         if cache_choice not in ("0", "1"):
@@ -1854,6 +1871,8 @@ def main():
             if story_env12_monitor:
                 from hosted_story_env12_monitor import stage_monitor
                 stage_monitor(temp, run)
+                if story_env12_arm != "enabled":
+                    env[ENV12_ARM_WORKER] = story_env12_arm
             if nosync and not title_hover:
                 set_diagnostic_nosync(run/"game")
             if matched_nosync:
@@ -1896,8 +1915,8 @@ def main():
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if story_env12_monitor:
                 from hosted_story_env12_monitor import observed, published
-                story_details = published(child.returncode, run/"report.json", read_report)
-                if observed(story_details):
+                story_details = published(child.returncode, run/"report.json", read_report, arm=story_env12_arm)
+                if observed(story_details, arm=story_env12_arm):
                     stage = "story_env12_monitor"
             elif story_room_pair:
                 from hosted_story_room_pair import published
@@ -2051,8 +2070,8 @@ def main():
     if "letter_continuation" in opening_details:
         print("OPENING_LETTER_CONTINUATION=" + json.dumps(opening_details["letter_continuation"], separators=(",", ":")))
     if story_env12_monitor and story_details is None:
-        from hosted_story_env12_monitor import REFUSAL
-        story_details = REFUSAL.copy()
+        from hosted_story_env12_monitor import refusal
+        story_details = refusal(story_env12_arm)
     if story_details is not None:
         key = ("OPENING_STORY_ENV12_MONITOR" if story_env12_monitor else
                "OPENING_STORY_FIRST_ACTOR" if story_first_actor else

@@ -608,24 +608,40 @@ three-arm host mode. If the total cannot fit, report one arm as one arm
 or design explicitly authorized separately attested executions; do not
 reuse the enabled state for the muted control, restore into PC956, or
 omit the quiet controls to meet a CI timeout. The successful synthetic
-fixture covers enabled/muted/no-click lifecycle and ownership; this
-adapter has not run a real Pulse capture or changed real settings.
+fixture covers enabled/muted/no-click lifecycle and ownership; it does not
+exercise actual Wine or Pulse transport or change real settings.
 
-### Protected single original enabled arm
+### Protected original monitor arms
 
 `story-env12-monitor-virtual` (worker selector 12) requires reviewed owner/main,
 cache-only, and NoSync, with no locator, export, or cache write. It installs
 the same independently provisioned, self-tested monitor fixture as the title
 audio tests. The pristine original calibration still uses its ordinary
 NoSync profile. After calibration exits, the worker re-extracts the same
-digest-verified ZIP and derives one independent enabled profile before
-starting the new original role. Only that private copy has BGM, voice and
-rear at 0 with front SE at 100; no default or user setting is written.
+digest-verified ZIP and derives exactly one independent profile before
+starting the new original role. The default `env12_arm=enabled` retains
+exactly the previous behavior and receipt. Two opt-in controls are scoped
+to this workflow mode only:
 
-The existing optical PC956 route, fresh XRecord approval, selected timer and
-ordinary PC994 terminal remain required. Actual native gains and zero raw
-position are checked on the admitted game before down and in the post-tail
-terminal. The recorder has a quiet owned lead, independent bounded Pulse
+- `no-click`: BGM/Voice/Rear=0 and front SE=100. After the owned PC956
+  prefix, there is no action callback and no injected input. A passive
+  XRecord subscription to the exact client's keys/buttons stays live
+  across the lead and hold, and any delivered key/button invalidates the
+  trial. Repeat bracketed typed PC956 and independently visible ordinary
+  room observations through a bounded hold of at least 6.5 seconds; a
+  blinking book on an otherwise positively attested wait isn't a lost wait.
+- `game-muted`: BGM/Voice/Rear=0 and **game master** SE=0 in the freshly
+  derived profile and live native reads. Execute the same single approved
+  natural click, selected parked timer and untouched PC994 optical stop.
+
+Each invocation calibrates then re-extracts afresh. None changes the
+user's or default profile, reuses a clicked instance, or mutes the Pulse
+sink, monitor or stream to simulate game-layer quiet.
+
+Both action arms require the existing optical PC956 route, fresh XRecord
+approval, selected timer and ordinary PC994 terminal. Actual native gains
+and zero raw position are checked before down and in the post-tail terminal,
+or repeatedly at PC956 for the no-click control. The recorder has a quiet owned lead, independent bounded Pulse
 polling and an owned tail. It never clicks PC994. Browser, port, or desktop
 audio does not stand in for the original process. The monitor and raw PCM
 remain in the disposable role; recorder/role shutdown and temp teardown
@@ -633,11 +649,14 @@ discard them. No game recorder media is exported.
 
 The only public sidecar outcomes are fixed `env12_monitor_unverified`,
 `OWNED_MONITOR_SIGNAL` or `OWNED_MONITOR_NEAR_QUIET` (observed rows always carry
-`clock=UNMAPPED`). One enabled arm cannot attribute energy to ENV12, say the
-game event was audible, establish onset, or compare either runtime with the
-other. The separately restored no-click and game-muted arms must be admitted
-independently before an attribution test; they are deliberately not hosted
-by this mode. Generated fixtures cover wrong/missing passwords via the
+`clock=UNMAPPED`). Every control result also carries its own fixed
+`arm` label; neither a default receipt nor the other control's receipt can
+substitute. A refusal, absent producer or selected id does not count as
+quiet. No isolated arm attributes energy to ENV12, demonstrates audibility,
+establishes onset, or compares either runtime with the other. A separate
+correlation still requires independently admitted and comparable coverage,
+with quiet results on both controls; a control that reports signal is
+evidence against isolation, not a confirmation. Generated fixtures cover wrong/missing passwords via the
 existing authenticated cache path, absence of source fallback/public media,
 fixed manifest acceptance, staging symlinks, route and timing refusal, and
 monitor cleanup. The worker ceiling remains 420 seconds; real headroom and

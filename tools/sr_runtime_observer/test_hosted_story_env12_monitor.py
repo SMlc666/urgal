@@ -1,5 +1,6 @@
 """Generated private files and callback controls; no game, Pulse, or job launch."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -64,6 +65,8 @@ class EnabledMonitorTest(unittest.TestCase):
         for bad in ({host.STORY_PREFIX_WORKER:"13"},{host.MATCHED_NOSYNC_WORKER:"0"},
                     {host.TITLE_MIX_WORKER:"injected"},{host.ALBUM_EXIT_WORKER:"1"},
                     {host.ESCAPE_PAIR_WORKER:"1"},{host.LETTER_PAIR_WORKER:"1"},
+                    {host.STORY_PREFIX_WORKER:"9",host.ENV12_ARM_WORKER:"no-click"},
+                    {host.ENV12_ARM_WORKER:"unexpected"},{host.ENV12_ARM_INPUT:"no-click"},
                     {"SR_OPENING_NATIVE_PRESENT_TRACE":"warnings"},
                     {"SR_OPENING_DRIVE_FILE_ID":"injected"},{"PULSE_SERVER":"injected"},{}):
             with self.subTest(bad=bad), patch.dict(os.environ,selected|bad,clear=True), \
@@ -117,3 +120,72 @@ class EnabledMonitorTest(unittest.TestCase):
             self.assertEqual(mon.capture(obs,Mock(),self.run,self.game,process,"54",enabled),mon.REFUSAL)
             record.assert_not_called()
             click.assert_not_called()
+
+    def test_control_receipts_never_accept_default_or_other_arm(self):
+        for arm in ("no-click","game-muted"):
+            accepted={"status":"OBSERVED","stage":"OWNED_MONITOR_NEAR_QUIET","clock":"UNMAPPED","arm":arm}
+            path=self.run/"report.json"
+            path.write_text(json.dumps(accepted))
+            self.assertEqual(mon.published(2,path,host.read_report,arm=arm),accepted)
+            self.assertEqual(mon.published(2,path,host.read_report),mon.REFUSAL)
+            self.assertEqual(mon.published(124,path,host.read_report,arm=arm),mon.refusal(arm))
+            for bad in (dict(accepted, arm="enabled"), dict(accepted, stage="AUDIBLE"),
+                        dict(accepted, sample="private"), {k:v for k,v in accepted.items() if k!="arm"}):
+                path.write_text(json.dumps(bad))
+                self.assertEqual(mon.published(2,path,host.read_report,arm=arm),mon.refusal(arm))
+
+    def test_independent_muted_derivation_and_mislabeled_profile_never_launch(self):
+        from opening_env12_audio_profile import prepare
+        reference=prepare(BASE)["enabled"].ini
+        muted=mon.prepare_arm(self.run,"game-muted")
+        self.assertEqual(muted.kind,"muted")
+        self.assertEqual(muted.ini,reference.replace(b"VolumeSE=100",b"VolumeSE=0"))
+        self.assertEqual((muted.profile.bgm,muted.profile.voice,muted.profile.rear,muted.profile.se),(0,0,0,0))
+        with patch.object(ordinary,"capture") as route:
+            self.assertEqual(mon.capture(Mock(),Mock(),self.run,self.game,Mock(),"53",muted,
+                                         arm="no-click"),mon.refusal("no-click"))
+            route.assert_not_called()
+
+    def test_no_click_provisions_only_passive_observer_and_rejects_delivered_input(self):
+        from contextlib import nullcontext
+        from opening_a01_env12 import Sample, Stamp
+        from opening_escape_stable import Interval, Unobserved
+        from test_opening_a01_room_ordinary import Model
+        prepared=mon.prepare_arm(self.run,"no-click")
+        self.assertIn(b"VolumeSE=100\r\n",prepared.ini)
+        owner=Mock(pid=21)
+        obs,native=Mock(),Mock()
+        window=Mock(expected_pid=21,xid=53)
+        listener=Mock()
+        def route(*_args,after_ordinary):
+            return after_ordinary(window,native,Mock(),{"status":"OBSERVED","stage":ordinary.SUCCESS})
+        samples=[]
+        scope=object()
+        def frame(*args,**kwargs):
+            samples.append(args[2])
+            return Sample(scope,Interval(1,2),Stamp.PRE_READY,Stamp.PRE_READY,Model().pages[0])
+        def capture(*_args,**kwargs):
+            self.assertNotIn("take_action",kwargs)
+            self.assertIs(kwargs["prepared"],prepared)
+            self.assertEqual(kwargs["verify_idle"](),Interval(1,2))
+            return Verdict("idle",prepared.profile,kwargs["scope"],"NEAR_QUIET",1,())
+        with patch.object(ordinary,"capture",route), patch.object(mon,"capture_arm",capture), \
+                patch.object(mon,"_sample_owned",frame), patch.object(mon,"record_scope"), \
+                patch.object(mon,"recorder",return_value=nullcontext(listener)) as passive, \
+                patch.object(mon,"observe_owned_original") as action:
+            row=mon.capture(obs,Mock(),self.run,self.game,owner,"53",prepared,arm="no-click")
+            passive.assert_called_once_with(window,factory=mon.PassiveInput)
+            self.assertEqual(row,{"status":"OBSERVED","stage":"OWNED_MONITOR_NEAR_QUIET",
+                                  "clock":"UNMAPPED","arm":"no-click"})
+            action.assert_not_called()
+            self.assertEqual(len(samples),3)
+            self.assertTrue(all(s is samples[0] for s in samples))
+            listener.pump.side_effect=Unobserved("env_audio_idle_input")
+            refused=mon.capture(obs,Mock(),self.run,self.game,owner,"53",prepared,arm="no-click")
+            self.assertEqual(refused,mon.refusal("no-click"))
+            action.assert_not_called()
+        self.assertEqual(mon.PassiveInput.delivered_types,(2,5))
+        passive=object.__new__(mon.PassiveInput)
+        self.assertEqual(passive.decode(None),(None,"env_audio_idle_input"))
+        with self.assertRaises(Unobserved):
+            passive.send(2)
