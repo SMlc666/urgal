@@ -1,0 +1,164 @@
+"""Matched NoSync desktop A01 PC444 sidecar, not gameplay parity or scanout."""
+import os
+import re
+import stat
+import subprocess
+import time
+
+import opening_pair
+from native_story_trigger import EXTENDED_WAITS
+from opening_escape_stable import Acquired, Interval, NS_MS, Unobserved
+from opening_escape_x11 import record_scope
+from opening_first_route import OwnedOpeningWindow, opening_refs
+from opening_letter_route import Bracket, GAP_MS, INTERLUDE, State, TARGET
+from opening_letter_x11 import actuate
+from opening_story_clear import LABEL, valid_receipt
+from opening_story_prefix import OTHER_REFUSALS, STEP_REFUSALS, _run, receipt
+from option_pair import Window
+
+NONCE_ENV = "SR_OPENING_CLEAR_PAIR_NONCE"
+STAGE = "a01_pc444_erase"
+ROLES = ("original", "port")
+
+
+class Projection:
+    """Private fixed port state (not proof of visible pixels)."""
+    def __init__(self, path, nonce, *, wall=time.time_ns):
+        if not re.fullmatch("[0-9a-f]{32}", nonce):
+            raise ValueError("invalid clear nonce")
+        self.path = path
+        self.nonce = nonce.encode("ascii")
+        self.wall = wall
+        self.previous = 0
+        self.previous_raw = b""
+        self.wait_444 = 0
+
+    def read(self, clear=False):
+        try:
+            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                node = os.fstat(stream.fileno())
+                if (not stat.S_ISREG(node.st_mode) or node.st_uid != os.getuid()
+                        or not 1 <= node.st_size <= 80):
+                    return None
+                raw = stream.read(81)
+            if len(raw) != node.st_size or not 0 <= self.wall()-node.st_mtime_ns <= GAP_MS*NS_MS:
+                return None
+        except OSError:
+            return None
+        parts = raw.split(b" ", 2)
+        if (len(parts) != 3 or parts[0] != self.nonce
+                or not re.fullmatch(rb"[1-9][0-9]{0,9}", parts[1])):
+            return None
+        seq = int(parts[1])
+        if seq < self.previous or (seq == self.previous and self.previous_raw != raw):
+            return None
+        self.previous = seq
+        self.previous_raw = raw
+        payload = parts[2]
+        if clear:
+            return LABEL if self.wait_444 and seq > self.wait_444 and payload == b"clear" else None
+        if payload == b"interlude":
+            return State(INTERLUDE, "interlude")
+        row = re.fullmatch(rb"wait ([0-9]{3}) ([0-9]{2,3}) ([0-9]{2,3})", payload)
+        if row:
+            pc, x, y = map(int, row.groups())
+            if pc in EXTENDED_WAITS and pc != INTERLUDE:
+                if pc == 444:
+                    self.wait_444 = seq
+                return State(pc, "wait", (x, y))
+        return None
+
+
+def capture(obs, run, game, role, process, xid, *, nonce=None):
+    if role == "original" and nonce is None:
+        return receipt(obs, run, game, process, xid, clear=True, stop_at_clear=True)
+    if role != "port" or nonce is None:
+        raise ValueError("invalid PC444 role")
+    stage = "story_prefix_opening"
+    try:
+        refs = opening_refs(run/"pair")
+        opening_pair.inspect(run/"pair"/"opening"/role, role, refs, manifest_version=2,
+                             analyze=lambda captured, refs: opening_pair.measure(captured, refs, first_wait_only=True))
+        stage = "story_prefix_live_scope"
+        window = OwnedOpeningWindow(os.environ["DISPLAY"], int(xid), 24, role, process.pid, exact_focus=True)
+        projection = Projection(run/"port"/"letter-state", nonce)
+        record_scope(window)
+        Window.command(window, "mousemove", *map(str, TARGET))
+        record_scope(window)
+
+        def sample(clear=False):
+            lo = time.monotonic_ns()
+            before = projection.read(clear)
+            image = None
+            if before is not None:
+                window.check()
+                mode = "RGB" if before == State(INTERLUDE, "interlude") else "L"
+                image = window.grab().convert(mode)
+                window.check()
+            after = projection.read(clear)
+            return Bracket(Acquired(Interval(lo, time.monotonic_ns()), image), before, after)
+
+        def click(approve, **options):
+            return actuate(window, approve, obs.STOP.checkpoint, **options)
+
+        from opening_story_prefix import PrefixRefusal
+        try:
+            result = _run(sample, click, obs.STOP.checkpoint, clock=time.monotonic_ns,
+                          sleep=time.sleep, clear_sample=lambda: sample(True), stop_at_clear=True)
+        except PrefixRefusal as exc:
+            return {"status": "NOT_RUN", "stage": str(exc), "expected_pc": exc.expected_pc}
+        record_scope(window)
+        return result
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, IndexError, subprocess.SubprocessError):
+        return {"status": "NOT_RUN", "stage": stage}
+
+
+def valid_side(row):
+    if type(row) is not dict:
+        return False
+    if set(row) == {"status", "stage", "erase"}:
+        return row["status"] == "OBSERVED" and row["stage"] == STAGE and valid_receipt(row["erase"])
+    if row.get("status") != "NOT_RUN" or type(row.get("stage")) is not str:
+        return False
+    if set(row) == {"status", "stage"}:
+        return row["stage"] in OTHER_REFUSALS
+    if set(row) in ({"status", "stage", "expected_pc"}, {"status", "stage", "expected_pc", "pc272_probe"}):
+        pc = row["expected_pc"]
+        stage = row["stage"]
+        if type(pc) is not int or pc not in EXTENDED_WAITS or stage not in STEP_REFUSALS:
+            return False
+        if stage.startswith("story_clear_") and pc != 444:
+            return False
+        if "pc272_probe" in row:
+            from opening_story_prefix import valid_probe_272
+            return pc == 272 and stage == "story_prefix_wait_unobserved" and valid_probe_272(row["pc272_probe"])
+        return True
+    return False
+
+
+def paired(sides):
+    if type(sides) is not dict or set(sides) != set(ROLES) or not all(valid_side(sides[r]) for r in ROLES):
+        raise ValueError("invalid clear sides")
+    out = {"status": "NOT_RUN", "stage": STAGE, **sides}
+    if all(sides[r]["status"] == "OBSERVED" for r in ROLES):
+        out["status"] = "OBSERVED"
+        for edge in ("down", "up"):
+            key = f"first_sample_from_{edge}_ms"
+            a, b = (sides[r]["erase"][key] for r in ROLES)
+            out[f"{edge}_sample_order"] = ("original_earlier" if a[1] < b[0]
+                                          else "port_earlier" if b[1] < a[0] else "overlap")
+    return out
+
+
+def published(rc, path, read_report):
+    if rc != 2:
+        return None
+    try:
+        with path.open("rb") as f:
+            row = read_report(f)
+        if row == paired({r: row[r] for r in ROLES}):
+            return row
+    except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError):
+        pass
+    return None

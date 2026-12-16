@@ -217,3 +217,49 @@ eligible old ink pixels with both margin images unchanged; the cursor was
 462. The next release-to-settled intervals were 557/224/367 delivered
 60 Hz ticks. These are Urgal/Godot software observations, not original
 timings. The authored movie at PC2472 remains a separate, unexecuted gate.
+
+### Matched desktop NoSync: outgoing Novel page at PC444
+
+`story-clear-pair-virtual` is a separate owner/main, cache-only NoSync
+diagnostic. It does not change any original-only Story prefix modes. Each role
+must first produce its own valid, fresh opening capture. Wine original and
+Godot run in separate owned 640×480 displays in one invocation, with a
+verified restore and disposable NoSync INI before each role. Godot additionally
+refuses the typed witness unless it actually loaded NoSync and text speed 100.
+The only terminal gesture is the existing XRecord-verified Button1 pair at
+PC444, after 12 consecutive authored waits in order. It does not visit the
+PC484 wait. There is no export, cache write, fallback download, or broad
+`ORIGINAL_PAIR` verdict.
+
+Wine retains its pinned source state reader. Godot's sidecar is a fixed
+read-only state projection emitted after the normal application's draw
+callback. The private projection binds a fresh per-role nonce, bounded
+heartbeat, increasing sequence, pinned script/CRC, actual settled marker
+geometry and the immediate post-clear cursor window only. A PC444 wait is
+not a valid clear state: the sequence of the bracketed clear must advance
+past the final typed wait. Both sides still need the same independent optical
+proof: outgoing lower-page ink, two unchanged art controls, and two
+eligible erased acquisitions in the typed clear window. Proof fails closed on
+unowned, stale or out-of-order events, lost state, or missing pixels. The
+port projection does not establish what X11 has presented; the independent
+owned screen acquisition remains mandatory.
+
+`OPENING_STORY_CLEAR_PAIR` publishes both validated side results, plus
+`down_sample_order` and `up_sample_order` only when both sides observed
+the clear. Each order is strictly separated or overlap (including touching
+bounds). These are relative acquisition intervals for the first confirmed
+samples, **not exact erase onset, presentation latency, parity, or a fix**.
+Each role can independently return NOT_RUN; the combined report then has no
+ordering. No pixels, event clocks, raw state, or nonce are included.
+The fixed deadline/optical apertures from the original-only PC444 probe
+are unchanged; a later page such as PC718 requires an independent optical
+aperture and ownership/mode transition evidence rather than reusing PC444's
+old-ink thresholds blindly.
+
+Local authored software-only control, after the regular Godot editor import,
+with a disposable pinned asset copy configured NoSync:
+`URGAL_SR_DIR=/local/disposable/game godot --headless --audio-driver Dummy --script tests/kogado_hy/test_hy_opening_story_prefix_live.gd -- --clear-projection`.
+It exercises the same typed projector and confirms normal port clear pixels,
+but not the X server or Wine. The regular observer Python suite covers the
+bounded route, acquisition failure cases, receipt publishing, handshake,
+and cache-only role orchestration with generated data.

@@ -1,8 +1,7 @@
-extends SceneTree
+extends "res://tools/sr_runtime_observer/observe_letter_state.gd"
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 ## Optional authored-resource software test. Dummy audio and offscreen
 ## production frames do not establish the Wine window outcome.
-const TARGET := Vector2i(370, 270)
 const PREFIX := [134, 174, 210, 230, 272, 302, 322, 342]
 const NEXT := [372, 402, 424, 444]
 const POST_CLEAR := [484, 504, 536]
@@ -11,7 +10,9 @@ const NOVEL_MARKER := {134: Vector2i(520, 240), 210: Vector2i(420, 48),
 	322: Vector2i(380, 48), 342: Vector2i(560, 72), 372: Vector2i(240, 120),
 	402: Vector2i(160, 168), 424: Vector2i(480, 216), 444: Vector2i(300, 240), 484: Vector2i(160, 96),
 	504: Vector2i(500, 120), 536: Vector2i(280, 192)}
-var p: KogadoHyMainPlayer
+var received_projection := ""
+func _write(value: String) -> void:
+	received_projection = value
 func _initialize() -> void:
 	call_deferred("_run")
 func click(position: Vector2i, down: bool) -> void:
@@ -48,7 +49,8 @@ func _verify_clear(before: Image) -> bool:
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	var extend := args == PackedStringArray(["--extend"])
-	var clear := args == PackedStringArray(["--clear"])
+	var clear_projection := args == PackedStringArray(["--clear-projection"])
+	var clear := args == PackedStringArray(["--clear"]) or clear_projection
 	if not extend and not clear and not args.is_empty():
 		quit(2)
 		return
@@ -58,6 +60,12 @@ func _run() -> void:
 		quit(2)
 		return
 	p.set_process(false)
+	if clear_projection:
+		clear_pair_nonce = "0123456789abcdef0123456789abcdef"
+		if p.config_state.fps_mode != 0:
+			print("AUTHORED_PORT_PROJECTION_REQUIRES_NOSYNC")
+			await _finish(2)
+			return
 	p.framebuffer.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	p.framebuffer.position = Vector2.ZERO
 	p.framebuffer.size = Vector2(640,480)
@@ -93,6 +101,13 @@ func _run() -> void:
 		stable += 1
 		if stable < 6:
 			continue
+		if clear_projection and vm.pc <= 444:
+			_observe()
+			var marker: Vector2i = NOVEL_MARKER.get(vm.pc, Vector2i.ZERO)
+			var expected := "interlude" if vm.pc == 174 else "wait %d %d %d" % [vm.pc, marker.x, marker.y]
+			if received_projection != expected:
+				print("AUTHORED_PORT_PROJECTION_REFUSED pc=", vm.pc)
+				break
 		last_click = vm.pc
 		offset += 1
 		if offset == plan.size():
@@ -104,6 +119,12 @@ func _run() -> void:
 		if clear and vm.pc == 444:
 			var outgoing := p.framebuffer.surface.image.duplicate()
 			click(TARGET, true)
+			if clear_projection:
+				_observe()
+				if received_projection != "clear":
+					print("AUTHORED_PORT_CLEAR_PROJECTION_REFUSED")
+					click(TARGET, false)
+					break
 			if not _verify_clear(outgoing):
 				click(TARGET, false)
 				break
@@ -112,4 +133,12 @@ func _run() -> void:
 		for _frame in range(4):
 			p._process(1.0 / 60.0)
 		click(TARGET, false)
+		if clear_projection and last_click == 444:
+			_observe()
+			if received_projection != "clear":
+				print("AUTHORED_PORT_RELEASE_PROJECTION_REFUSED")
+				break
+			print("[PASS] Authored port projection: 12 normal waits, PC444 held and post-release clear")
+			await _finish(0)
+			return
 	await _finish(1)

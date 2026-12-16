@@ -11,10 +11,17 @@ var output := ""
 var last := ""
 var p: KogadoHyMainPlayer
 var prefix := ""
+var clear_pair_nonce := ""
+var sequence := 0
+var last_write_ms := 0
 
 
 func _initialize() -> void:
 	output = OS.get_environment("SR_OPENING_LETTER_STATE_FILE")
+	clear_pair_nonce = OS.get_environment("SR_OPENING_CLEAR_PAIR_NONCE")
+	if not clear_pair_nonce.is_empty() and (clear_pair_nonce.length() != 32 or not clear_pair_nonce.is_valid_hex_number()):
+		quit(2)
+		return
 	if not output.is_absolute_path() or output.get_file() != "letter-state" or FileAccess.file_exists(output):
 		quit(2)
 		return
@@ -36,20 +43,26 @@ func _begin() -> void:
 
 
 func _write(value: String) -> void:
-	if value == last:
+	var now := Time.get_ticks_msec()
+	if value == last and (clear_pair_nonce.is_empty() or value == "other" or now - last_write_ms < 40):
 		return
+	var encoded := value
+	if not clear_pair_nonce.is_empty():
+		sequence += 1
+		encoded = "%s %d %s" % [clear_pair_nonce, sequence, value]
 	var tmp := output + ".next"
 	var sink := FileAccess.open(tmp, FileAccess.WRITE)
 	if sink == null:
 		quit(2)
 		return
-	sink.store_string(value)
+	sink.store_string(encoded)
 	var status := sink.get_error()
 	sink.close()
 	if status != OK or DirAccess.rename_absolute(tmp, output) != OK:
 		quit(2)
 		return
 	last = value
+	last_write_ms = now
 
 
 func _observe() -> void:
@@ -58,7 +71,17 @@ func _observe() -> void:
 			or p.avg_skip_mode or p.avg_auto_mode:
 		_write("other")
 		return
-	if vm.pc in CURSORS and vm.waiting_click and not vm.revealing_text and vm.pause_phase == vm.Pause.NONE \
+	var clear_pair := not clear_pair_nonce.is_empty()
+	if clear_pair and (p.config_state.fps_mode != 0 or p.config_state.text_speed != 100
+			or vm.authored_image_sha.hex_encode() != IMAGE_HASH):
+		_write("other")
+		return
+	if clear_pair and vm.pc in [446, 452, 454, 460, 462] and vm.novel_mode and not vm.waiting_click \
+			and vm.text_speed == 60 and vm.pause_phase == vm.Pause.NONE and vm.message_buffer.length() <= 55:
+		_write("clear")
+		return
+	var candidate_wait: bool = vm.pc in CURSORS or (clear_pair and vm.pc in [272, 302, 322, 342, 372, 402, 424, 444])
+	if candidate_wait and vm.waiting_click and not vm.revealing_text and vm.pause_phase == vm.Pause.NONE \
 			and p.avg_visible_chars == vm.message_buffer.length():
 		if vm.authored_image_sha.hex_encode() != IMAGE_HASH:
 			_write("other")
@@ -78,14 +101,14 @@ func _observe() -> void:
 				or p.surface_renderer.hit_test_avg(TARGET, p.build_avg_render_state()).get("type") != "advance":
 			_write("other")
 			return
-		if vm.pc == 230:
+		if vm.pc == 230 or (clear_pair and vm.pc == 444):
 			if vm.text_speed != 60 or p.config_state.text_speed != 100:
 				_write("other")
 				return
 			prefix = vm.message_buffer
 		_write("wait %d %d %d" % [vm.pc, book.position.x, book.position.y])
 		return
-	if vm.pc == 250 and vm.novel_mode and vm.revealing_text and not vm.waiting_click and not prefix.is_empty() \
+	if not clear_pair and vm.pc == 250 and vm.novel_mode and vm.revealing_text and not vm.waiting_click and not prefix.is_empty() \
 			and vm.message_buffer.begins_with(prefix) and p.audio_mgr.last_voice_id == 1004:
 		var start := vm.message_buffer.length() - 25
 		# Exactly the two authored newline cells precede the new 25-cell text.

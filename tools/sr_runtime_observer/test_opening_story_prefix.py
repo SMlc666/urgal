@@ -328,14 +328,19 @@ class StoryPrefixTests(unittest.TestCase):
                 self.sleep(.001)
                 return Bracket(Acquired(Interval(lo,self.now),self.next),LABEL,LABEL)
 
-            def run(self):
+            def run(self, *, stop=False):
                 return _run(self.sample,self.click,lambda:None,clock=lambda:self.now,
-                            sleep=self.sleep,clear_sample=self.clear_sample)
+                            sleep=self.sleep,clear_sample=self.clear_sample,stop_at_clear=stop)
 
         route=ClearRoute()
         result=route.run()
         self.assertEqual(result["stage"],"a01_prefix_through_536")
         self.assertEqual((route.approved,route.with_capture),(14,1))
+        route=ClearRoute()
+        result=route.run(stop=True)
+        self.assertEqual(result["stage"],"a01_pc444_erase")
+        self.assertEqual((route.approved,route.with_capture),(12,1))
+        self.assertEqual(route.plan[route.cursor],484)  # no PC484 observation or click
         for changes,approved,stage in (({"no_ink":True},11,"story_clear_old_ink_unobserved"),
                                        ({"no_erase":True},12,"story_clear_optical_unobserved")):
             route=ClearRoute(**changes)
