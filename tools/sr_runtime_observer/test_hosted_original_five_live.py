@@ -296,7 +296,8 @@ class HostTests(unittest.TestCase):
         cache=next(line for line in lines if line.strip().startswith("SR_OPENING_ORIGINAL_CACHE_MODE:"))
         self.assertIn(excluded,cache)
         self.assertIn("steps.opening_cache_restore.outputs.cache-matched-key == steps.opening_cache_key.outputs.key",cache)
-        self.assertIn(excluded+" && steps.opening_cache_restore.outputs.cache-matched-key == '' && 'populate'",cache)
+        self.assertIn(excluded+" || (steps.opening_cache_restore.outputs.cache-hit == 'true' && "
+                      "steps.opening_cache_restore.outputs.cache-matched-key == steps.opening_cache_key.outputs.key)) && (",cache)
 
     def test_wrong_private_display_roles_refuse_before_spawn(self):
         for name,side,virt,extra in (("calibration","original",True,{}),("port","port",True,{}),
