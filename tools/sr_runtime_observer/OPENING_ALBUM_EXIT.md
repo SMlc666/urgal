@@ -46,3 +46,11 @@ its neutral, held, fade, loading, Noise, and stable-title pictures with
 this classifier. That check used known virtual times and programmatic
 input; it does not replace the live X11 input, original-window capture,
 or hosted two-side comparison.
+
+A clean workflow checkout must import the Godot project before attempting
+the reference script. In [run 68](https://github.com/SMlc666/urgal/actions/runs/49731607087)
+the Album-only branch skipped the common editor import and both roles
+remained at `anchor_extract`. A cold fixture reproduced a missing
+global-class parser error and emitted no anchor; the same assets passed
+after the standard import. The fix keeps the existing cache/input gates
+and reports `anchor_editor_import` if that prerequisite fails.

@@ -24,6 +24,10 @@ def _failure(code):
     return {"status":"NOT_RUN","stage":code if code in RESULT_STAGES else "route"}
 
 
+def editor_failed(report):
+    report.write(json.dumps({role:_failure("anchor_editor_import") for role in ROLES}).encode("ascii"))
+
+
 def _page_ready(win, ref, state, checkpoint, *, dwell=250, timeout=7, button=None):
     deadline=time.monotonic()+timeout
     first=0
