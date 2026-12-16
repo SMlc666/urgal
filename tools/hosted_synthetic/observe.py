@@ -707,8 +707,45 @@ def await_win32_registry(prefix, created, seconds=35):
                 print(f"Additional synthetic Wine readiness cleanup failure: {exc}", file=sys.stderr)
 
 
+def xdpyinfo_mit_shm(text):
+    """Read the complete named extension table, rejecting incomplete observations."""
+    if len(text) > 262144:
+        raise ValueError("X extension list unverified")
+    lines = text.splitlines()
+    headers = [(i, m) for i, line in enumerate(lines)
+               if (m := re.fullmatch(r"number of extensions:\s+([1-9][0-9]{0,2})", line))]
+    if len(headers) != 1:
+        raise ValueError("X extension list unverified")
+    i, match = headers[0]
+    end = i + 1 + int(match[1])
+    if end >= len(lines) or not re.fullmatch(r"default screen number:\s+[0-9]+", lines[end]):
+        raise ValueError("X extension list unverified")
+    names = set()
+    for line in lines[i + 1:end]:
+        # xdpyinfo prints exactly four indent spaces and the full Xlib
+        # name. Xorg's XGE name legitimately contains spaces; do not
+        # treat extra tokens after MIT-SHM as a different extension.
+        entry = re.fullmatch(r" {4}(Generic Event Extension|[A-Za-z0-9][A-Za-z0-9_+.-]*)", line)
+        if entry is None or entry[1] in names:
+            raise ValueError("X extension list unverified")
+        names.add(entry[1])
+    # Known enabled extensions authenticate a successful full enumeration, not
+    # a blank reply, unsupported query, or an accidental non-RECORD display.
+    if not {"RECORD", "SYNC", "XTEST"} <= names:
+        raise ValueError("X extension list unverified")
+    return "MIT-SHM" in names
+
+
+def xvfb_display_command(display, geometry, depth, cookie, *, no_mit_shm=False):
+    if type(no_mit_shm) is not bool or (no_mit_shm and (geometry, depth) != ("640x480", 16)):
+        raise ValueError("invalid MIT-SHM diagnostic display")
+    command = ["Xvfb", display, "-screen", "0", f"{geometry}x{depth}",
+               "-nolisten", "tcp", "-auth", cookie]
+    return command + ["-extension", "MIT-SHM"] if no_mit_shm else command
+
+
 @contextlib.contextmanager
-def isolated_display(run, depth, *, size=(640, 480)):
+def isolated_display(run, depth, *, size=(640, 480), no_mit_shm=False):
     if size != (640, 480) and (size, depth) != ((800, 600), 16):
         raise ValueError("invalid isolated display profile")
     screen_geometry = f"{size[0]}x{size[1]}"
@@ -729,8 +766,8 @@ def isolated_display(run, depth, *, size=(640, 480)):
                        text=True, capture_output=True, timeout=4, check=True)
         STOP.checkpoint()
         with (run / f"xvfb{depth}.log").open("xb") as log:
-            process = subprocess.Popen(["Xvfb", display, "-screen", "0", f"{screen_geometry}x{depth}",
-                                        "-nolisten", "tcp", "-auth", cookie],
+            process = subprocess.Popen(xvfb_display_command(display, screen_geometry, depth, cookie,
+                                                            no_mit_shm=no_mit_shm),
                                        stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         prefix = run / f"wine{depth}"
         prefix.mkdir(mode=0o700, exist_ok=False)
@@ -761,6 +798,8 @@ def isolated_display(run, depth, *, size=(640, 480)):
         STOP.checkpoint()
         if unauth.returncode != 1:
             raise RuntimeError("empty-cookie X client was not demonstrably rejected")
+        if no_mit_shm and xdpyinfo_mit_shm(info.stdout):
+            raise RuntimeError("Xvfb MIT-SHM-off control not verified")
         wine_prefix = prefix  # A failed wineboot can still leave a server.
         bootstrap_wine()
         await_win32_registry(prefix, prefix_identity)

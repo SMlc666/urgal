@@ -300,7 +300,7 @@ The [second Wine fixture execution](https://github.com/SMlc666/urgal/actions/run
 again proved the A→B output and authenticated both local Wine X
 connections, but received zero core CopyArea requests. A Win32 BitBlt
 success and visible pixels do not force an X CopyArea: Wine can flush
-a [window surface using either MIT-SHM or plain PutImage](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/bitblt.c#L1906-L1964),
+a [window surface using either MIT-SHM or plain PutImage](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/bitblt.c#L1838-L1857),
 and the driver also has a CopyPlane path.
 
 The generated test can now identify which of those bounded request
@@ -405,7 +405,7 @@ whether or when an upload completed.
 emits the optional image-write completion event only if the request asks
 for it. The event speaks to the X server's use of the upload, not to
 physical display or source-generation ownership. The corresponding
-[Wine 9 window surface path](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/bitblt.c#L1948-L1964)
+[Wine 9 window surface path](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/bitblt.c#L1838-L1857)
 passes `False` and calls `XFlush`, not a round-trip waiting for the server.
 
 The existing fixed-header receipt now counts how many **already
@@ -431,3 +431,44 @@ plus a competing write, and independently read the target drawable.
 Such ordering still does not certify coherent source pixels, GPU
 completion, composition or scanout. Never inject an extra round-trip
 into the original to manufacture the condition.
+
+### Same authored Full diagnostic with MIT-SHM disabled
+
+`present-trace-warnings-no-shm-virtual` is an explicit owner/main,
+cache-only control with `diagnostic_nosync=false`. It verifies the exact
+unchanged authored Full `SR.ini` using the existing read-only profile
+check. The only changed runtime input is the owned 640×480 RGB565
+Xvfb's `-extension MIT-SHM`. Before Wine is bootstrapped, the authenticated
+server must return a complete extension table with MIT-SHM absent (and
+RECORD, SYNC, and XTEST still present). The empty-cookie query must still
+be rejected. The actual game input/wait, package, trace, sample checks,
+and screenshot handling are unchanged.
+
+The control publishes `xvfb_mit_shm=verified_absent` only with a complete
+existing exact-wait trace and the owned XRecord observer independently
+reporting `x11_shm.status=extension_unavailable`. Unobserved uploads,
+missing telemetry, and a blocked launch do not establish absence; such
+an arm has only `shm_control_unverified`, no qualified capture counts
+or artifacts. Original downloads, cache saves and evidence uploads
+remain ineligible.
+
+This control tests whether MIT-SHM is **necessary** for the black frames
+on the hosted default Full path. Reproducing exact black with the extension
+verified off rules out necessity in that condition; losing the symptom does
+not identify a cause or a user-facing cure. A comparison against an
+earlier hosted run is observational, not paired on one runner. Wine's
+[window-surface code](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/bitblt.c#L1838-L1857)
+uses the same GDI display and a core XPutImage fallback before XFlush.
+The known [setup synchronization](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/window.c#L1510-L1532)
+and [thread-display focus query](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/event.c#L699-L709)
+do not establish a natural steady-frame round-trip on the upload
+connection.
+
+For an independent asset-free on/off precheck (no Wine or game):
+
+```sh
+xvfb-run -a -s '-screen 0 640x480x16 -nolisten tcp' \
+  python3 -B tools/hosted_synthetic/test_xvfb_shm_profile.py on
+xvfb-run -a -s '-screen 0 640x480x16 -nolisten tcp -extension MIT-SHM' \
+  python3 -B tools/hosted_synthetic/test_xvfb_shm_profile.py off
+```
