@@ -111,3 +111,38 @@ settled cursor. Later, actor+voice, background/clock, BGM and SE edges
 require different scoped observers. A silent media/audio transport must
 never be inferred from an opcode. Stop before the movie until a distinct
 media owner and playback evidence are supplied.
+
+## First homogeneous ordinary actor batch
+
+`--a01-ordinary-batch` emits a fixed planning stage, edge count and frontier
+category only. `--a01-ordinary-batch-detail` is a private local review view of
+typed numeric edges, fragment modes and authored work budgets, not a
+published parity verdict. Both reuse the reviewed archive pin, exact scene
+index, script 1 decoder, and final archive recheck. Neither logs script words,
+text, script digests, captures or the input path.
+
+A separate strict straight-line planner starts at the encoded WAIT anchor
+and admits only CLEAR, one literal-backed full-width TEXT fragment, optionally
+one authored NEWLINE and another literal-backed fragment, then WAIT. It does
+not infer that mode, scene, panel, ownership or any clicks were observed.
+Normal typewriter fragments and the leading CP932 8179 instant-prefix
+fragment are distinct; unsupported widths, formatting, text operands and
+command order do not become a partial per-edge result. Other opcodes stop
+the batch at their first encoded boundary. In particular, generic
+`text_only` route skeleton edges are not sufficient for this narrower grain.
+
+The pinned A01 prefix's last literal speed and normal-mode settings are
+recovered without running the earlier waits. These bound each accepted edge's
+logical reveal work, excluding the instant fragment, and compute authored
+calendar charge separately. They are not a wall-time prediction, don't
+shrink the existing one-edge observer's 1.6 s source or 9 s target bounds,
+and should not be used to avoid verifying actual new text and the book.
+
+The exact batch derives PC1162 → 1184 → 1206 → 1228 → 1240 → 1262. It stops
+before the actor-bank command at 1262; the subsequent Novel owner change
+and first separate wait 1294 are not admitted. Each edge remains unreached.
+A future online implementation must independently prove each role's previous
+settled wait, unique delivered down/up, actual new glyph/body and settled
+book with preserved room, actor and clock; abort at any lost or changed
+owner, and never send an input at the final PC1262. No new mode, workflow,
+real input, performance claim or production change is included here.

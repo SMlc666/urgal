@@ -3,6 +3,7 @@ extends SceneTree
 ## Read-only offline adapter through Urgal's existing codec and scene decoder.
 ## Only aggregate metadata leaves the tool; never mounts or launches the engine.
 const Inventory = preload("res://tools/sr_runtime_observer/sr01_checkpoint_inventory.gd")
+const Batch = preload("res://tools/sr_runtime_observer/sr01_ordinary_wait_batch.gd")
 const PIN := "30eee69612687ca0a649660f2ed9521bc682fce2c156c97c380b2784ae945871"
 var _archive: HyPackVFSProvider
 var _scene: HySceneTable
@@ -33,7 +34,9 @@ func _failed(code: String) -> void:
 func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
 	var actor_tail := args.size() == 2 and args[1] == "--a01-actor-tail"
-	if (args.size() != 1 and not actor_tail) or args[0].get_file() != "Script.pak" or not args[0].is_absolute_path():
+	var ordinary_detail := args.size() == 2 and args[1] == "--a01-ordinary-batch-detail"
+	var ordinary_batch := ordinary_detail or (args.size() == 2 and args[1] == "--a01-ordinary-batch")
+	if (args.size() != 1 and not actor_tail and not ordinary_batch) or args[0].get_file() != "Script.pak" or not args[0].is_absolute_path():
 		_failed("args")
 		return
 	var file := FileAccess.open(args[0], FileAccess.READ)
@@ -56,6 +59,18 @@ func _initialize() -> void:
 		if raw.decode_u16(8 + i * 32) != 32:
 			_failed("scene_shape")
 			return
+	if ordinary_batch:
+		var a01 := _resolve("a01")
+		if a01.is_empty() or a01.vm.script_id != 1 or FileAccess.get_sha256(args[0]) != PIN:
+			_failed("ordinary_batch_seed")
+			return
+		var batch := Batch.pinned_a01_plan(a01.vm, true)
+		if FileAccess.get_sha256(args[0]) != PIN:
+			_failed("archive_changed")
+			return
+		print("SR01_ORDINARY_BATCH=", JSON.stringify(batch if ordinary_detail else Batch.public_summary(batch)))
+		quit()
+		return
 	if actor_tail:
 		var a01 := _resolve("a01")
 		if a01.is_empty() or a01.vm.script_id != 1 or FileAccess.get_sha256(args[0]) != PIN:
