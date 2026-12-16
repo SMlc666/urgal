@@ -263,3 +263,51 @@ It exercises the same typed projector and confirms normal port clear pixels,
 but not the X server or Wine. The regular observer Python suite covers the
 bounded route, acquisition failure cases, receipt publishing, handshake,
 and cache-only role orchestration with generated data.
+
+### Original-only end of open letter, PC536 → PC718
+
+`story-last-letter-virtual` is an independent owner/main, verified-cache-only
+NoSync diagnostic. It reuses the complete original-only PC536 validated
+prefix, then follows this fixed `scr0001` continuation on the same owned
+window. It never launches the port, bypasses a wait, or clicks at PC718.
+Terminal PC718 is deliberately before the next panel-hide/ordinary-mode
+room handoff. It says nothing about that handoff, audio or parity.
+
+| Old → next parked click wait | Timed full-width cells | Other prerequisite |
+| --- | ---: | --- |
+| 536 → 556 | 6 | PC536 clear; coherent cursor 538/544/546/552/554 |
+| 556 → 596 | 55 | — |
+| 596 → 626 | 48 | — |
+| 626 → 648 | 16 | — |
+| 648 → 668 | 19 | PC648 clear; coherent cursor 650/656/658/664/666 |
+| 668 → 688 | 10 | — |
+| 688 → 718 | 5 | PC696 literal 2000 ms timer; PC698 typed stationary cohort, no new input |
+
+All waits need the same owned XRecord input path, pinned live script and
+independent stable visible wait-book gate. Book locations are taken from
+live native control geometry, not port coordinates. The two erase windows
+need the existing old-ink and unchanged-art acceptance criteria with
+different old-text-only apertures: `[58,120,580,144)` for PC536,
+`[58,144,580,168)` for PC648. Neither intersects the new page's first
+row at y48 or the outgoing book. The authored software port erased 917/917
+and 1077/1077 qualifying ink pixels in those apertures, respectively;
+native visibility of the same regions is unverified. The observer returns
+NOT_RUN if the independent evidence is absent; it does not lower the
+threshold or infer a clear from the script cursor. Cursor PC698 is observed
+for at least 80 ms between distinct coherent acquisitions, not inferred
+from elapsed time alone; this observes the source-pinned post-timer cursor
+hold, not a measurement of its full native duration. The preceding owned
+gesture's release may finish after the timer has begun; there is no new
+gesture until a later independently eligible wait (PC718 is not clicked).
+
+Budgets are derived from authored text and the separate literal timer with
+bounded per-edge slack. The added route uses at most 41 seconds and is
+also limited by 157 seconds from starting the original-only prefix.
+The protected worker’s 420-second ceiling is unchanged. Successful output
+`OPENING_STORY_LAST_LETTER` contains only the fixed status, two bounded
+erase receipts and the stationary timer classification. It never reports
+a broad `ORIGINAL_PAIR` pass or exports frames, cache entries or audio.
+
+Author-resource software control, after Godot editor import, with the same
+disposable NoSync configuration as described above:
+`URGAL_SR_DIR=/local/disposable/game godot --headless --audio-driver Dummy --script tests/kogado_hy/test_hy_opening_story_prefix_live.gd -- --last-letter`.

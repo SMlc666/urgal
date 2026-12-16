@@ -257,6 +257,13 @@ def published(rc, path, read_report, *, extend=False, clear=False):
     try:
         with path.open("rb") as report:
             row = read_report(report)
+        return validate_row(row, extend=extend, clear=clear)
+    except (OSError, ValueError, TypeError, UnicodeError, RecursionError):
+        return None
+
+
+def validate_row(row, *, extend=False, clear=False):
+    try:
         if clear:
             if (type(row) is dict and set(row) == {"status","stage","erase"}
                     and row["status"] == "OBSERVED" and row["stage"] == "a01_prefix_through_536"
@@ -283,7 +290,7 @@ def published(rc, path, read_report, *, extend=False, clear=False):
     return None
 
 
-def receipt(obs, run, game, process, xid, *, extend=False, clear=False, stop_at_clear=False):
+def receipt(obs, run, game, process, xid, *, extend=False, clear=False, stop_at_clear=False, continue_route=None):
     """Adapter for the existing owned original callback; no launch or report IO."""
     stage = "story_prefix_opening"
     try:
@@ -302,6 +309,10 @@ def receipt(obs, run, game, process, xid, *, extend=False, clear=False, stop_at_
                                         **({"extend": True} if extend else {}),
                                         **({"clear": True} if clear else {}),
                                         **({"stop_at_clear": True} if stop_at_clear else {}))
+            if continue_route is not None:
+                if not clear or stop_at_clear or extend or not isinstance(result, dict) or result.get("stage") != "a01_prefix_through_536":
+                    raise Unobserved("story_prefix_invalid_plan")
+                return continue_route(window, native, obs.STOP.checkpoint)
             return result if clear else {"status": "OBSERVED", "stage": result}
     except PrefixRefusal as exc:
         row = {"status": "NOT_RUN", "stage": str(exc), "expected_pc": exc.expected_pc}

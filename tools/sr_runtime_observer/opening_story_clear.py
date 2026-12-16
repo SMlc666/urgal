@@ -10,12 +10,12 @@ MAX_CLEAR_MS = 600
 LABEL = "clear_script_window"
 
 
-def ink_mask(image):
+def ink_mask(image, *, area=INK):
     """Use this owned run's outgoing bright lower-page pixels only."""
     if not geometry(image):
         raise Unobserved("story_clear_old_ink_unobserved")
-    width = INK[2]-INK[0]
-    ink = [(i, value) for i, value in enumerate(image.crop(INK).tobytes()) if value >= 220]
+    width = area[2]-area[0]
+    ink = [(i, value) for i, value in enumerate(image.crop(area).tobytes()) if value >= 220]
     if (len(ink) < 128 or len({i//width//6 for i,_ in ink}) < 2
             or len({i%width//64 for i,_ in ink}) < 3
             or any(ImageStat.Stat(image.crop(box)).mean[0] < 15 for box in CONTROLS)):
@@ -28,10 +28,10 @@ def _same_art(base, current):
                and ImageStat.Stat(current.crop(box)).mean[0] >= 15 for box in CONTROLS)
 
 
-def _cleared(base, current, ink):
+def _cleared(base, current, ink, area):
     if not geometry(current) or not _same_art(base,current):
         return False
-    raw = current.crop(INK).tobytes()
+    raw = current.crop(area).tobytes()
     return sum(raw[i] <= 170 and old-raw[i] >= 55 for i,old in ink)*100 >= len(ink)*85
 
 
@@ -56,13 +56,15 @@ def valid_receipt(row):
             and 0 <= down[1]-up[1] <= 130)
 
 
-def observe(before, down, up, immediate, sample, checkpoint, *, clock, sleep):
+def observe(before, down, up, immediate, sample, checkpoint, *, clock, sleep, area=INK, label=LABEL, deadline_ns=None):
     """Receive an already verified owned pair. Do not send any further input."""
     base = before.acquisition.image
-    ink = ink_mask(base)
+    ink = ink_mask(base, area=area)
     first = None
     previous = down.end
     deadline = up.begin + MAX_CLEAR_MS*NS_MS
+    if deadline_ns is not None:
+        deadline = min(deadline,deadline_ns)
 
     def check(bracket):
         nonlocal first, previous
@@ -71,7 +73,7 @@ def observe(before, down, up, immediate, sample, checkpoint, *, clock, sleep):
                 or span.begin-previous > GAP_MS*NS_MS or span.end > clock() or span.end > deadline):
             raise Unobserved("story_clear_timing_unverified")
         previous = span.end
-        if bracket.before != LABEL or bracket.after != LABEL or not _cleared(base,bracket.acquisition.image,ink):
+        if bracket.before != label or bracket.after != label or not _cleared(base, bracket.acquisition.image, ink, area):
             first = None
         elif first is None:
             first = span

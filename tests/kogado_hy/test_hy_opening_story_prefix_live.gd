@@ -5,11 +5,15 @@ const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 const PREFIX := [134, 174, 210, 230, 272, 302, 322, 342]
 const NEXT := [372, 402, 424, 444]
 const POST_CLEAR := [484, 504, 536]
+const LAST_LETTER := [556, 596, 626, 648, 668, 688, 718]
+const LATE_APERTURES := {536:Rect2i(58,120,522,24), 648:Rect2i(58,144,522,24)}
 const NOVEL_MARKER := {134: Vector2i(520, 240), 210: Vector2i(420, 48),
 	230: Vector2i(520, 72), 272: Vector2i(120, 168), 302: Vector2i(260, 216),
 	322: Vector2i(380, 48), 342: Vector2i(560, 72), 372: Vector2i(240, 120),
 	402: Vector2i(160, 168), 424: Vector2i(480, 216), 444: Vector2i(300, 240), 484: Vector2i(160, 96),
-	504: Vector2i(500, 120), 536: Vector2i(280, 192)}
+	504: Vector2i(500, 120), 536: Vector2i(280, 192),
+	556: Vector2i(180,48), 596: Vector2i(160,120), 626: Vector2i(520,168),
+	648: Vector2i(380,216), 668: Vector2i(440,48), 688: Vector2i(260,72), 718: Vector2i(160,120)}
 var received_projection := ""
 func _write(value: String) -> void:
 	received_projection = value
@@ -27,12 +31,12 @@ func _finish(code: int) -> void:
 	p.free()
 	quit(code)
 
-func _verify_clear(before: Image) -> bool:
+func _verify_clear(before: Image, aperture := Rect2i(58,172,522,54), expected_pc := 462) -> bool:
 	var after := p.framebuffer.surface.image
 	var eligible := 0
 	var removed := 0
-	for y in range(172, 226):
-		for x in range(58, 580):
+	for y in range(aperture.position.y, aperture.end.y):
+		for x in range(aperture.position.x, aperture.end.x):
 			var b := before.get_pixel(x, y).get_luminance() * 255
 			var a := after.get_pixel(x, y).get_luminance() * 255
 			if b >= 220:
@@ -44,22 +48,27 @@ func _verify_clear(before: Image) -> bool:
 		if before.get_region(box).get_data() != after.get_region(box).get_data():
 			art_same = false
 	print("PORT_CLEAR old_ink=", eligible, " removed=", removed, " stable_art=", art_same, " pc=", p.engine.vm.pc)
-	return eligible >= 128 and removed == eligible and art_same and p.engine.vm.pc == 462
+	return eligible >= 128 and removed == eligible and art_same and p.engine.vm.pc == expected_pc
 
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	var extend := args == PackedStringArray(["--extend"])
 	var clear_projection := args == PackedStringArray(["--clear-projection"])
-	var clear := args == PackedStringArray(["--clear"]) or clear_projection
+	var last_letter := args == PackedStringArray(["--last-letter"])
+	var clear := args == PackedStringArray(["--clear"]) or clear_projection or last_letter
 	if not extend and not clear and not args.is_empty():
 		quit(2)
 		return
-	var plan := PREFIX + NEXT + POST_CLEAR if clear else PREFIX + NEXT if extend else PREFIX
+	var plan := PREFIX + NEXT + POST_CLEAR + LAST_LETTER if last_letter else PREFIX + NEXT + POST_CLEAR if clear else PREFIX + NEXT if extend else PREFIX
 	p = KogadoHyMainPlayer.new()
 	if not Isolation.attach(root,p) or p.boot_game(OS.get_environment("URGAL_SR_DIR")) != OK:
 		quit(2)
 		return
 	p.set_process(false)
+	if last_letter and (p.config_state.fps_mode != 0 or p.config_state.text_speed != 100):
+		print("AUTHORED_LAST_LETTER_REQUIRES_NOSYNC")
+		await _finish(2)
+		return
 	if clear_projection:
 		clear_pair_nonce = "0123456789abcdef0123456789abcdef"
 		if p.config_state.fps_mode != 0:
@@ -76,9 +85,19 @@ func _run() -> void:
 	var stable := 0
 	var last_click := -1
 	var offset := 0
-	for tick in range(6000):
+	var timer_ticks := 0
+	var pinned := false
+	for tick in range(9000 if last_letter else 6000):
 		p._process(1.0/60.0)
 		var vm := p.engine.vm
+		if last_letter and not pinned and vm != null and vm.script_id == 1:
+			pinned = vm.authored_image_sha.hex_encode() == IMAGE_HASH
+			if not pinned:
+				break
+		if last_letter and vm != null and vm.pc == 698:
+			if vm.waiting_click or vm.revealing_text or last_click != 688:
+				break
+			timer_ticks += 1
 		if vm == null or p.app_state != p.AppState.AVG or vm.script_id != 1 \
 				or not vm.waiting_click or vm.revealing_text or vm.pause_phase != vm.Pause.NONE \
 				or p.avg_visible_chars != vm.message_buffer.length():
@@ -111,6 +130,10 @@ func _run() -> void:
 		last_click = vm.pc
 		offset += 1
 		if offset == plan.size():
+			if last_letter and timer_ticks < 100:
+				break
+			if last_letter:
+				print("PORT_TIMER_PC698 no_input_ticks=", timer_ticks)
 			print("[PASS] Authored A01: ", offset, " stable waits, ", offset-1,
 					" delivered clicks; terminal PC", vm.pc, " not clicked")
 			await _finish(0)
@@ -126,6 +149,13 @@ func _run() -> void:
 					click(TARGET, false)
 					break
 			if not _verify_clear(outgoing):
+				click(TARGET, false)
+				break
+		elif last_letter and LATE_APERTURES.has(vm.pc):
+			var outgoing := p.framebuffer.surface.image.duplicate()
+			var clear_pc := vm.pc
+			click(TARGET, true)
+			if not _verify_clear(outgoing, LATE_APERTURES[clear_pc], clear_pc+18):
 				click(TARGET, false)
 				break
 		else:
