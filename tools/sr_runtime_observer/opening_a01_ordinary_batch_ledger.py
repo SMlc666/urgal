@@ -308,6 +308,23 @@ class Ledger:
                 or now-self._settled_end > PRE_MS*NS_MS):
             self._stop("readback_stale")
         self._authorized,self._state = now,"delivery"
+        self._send_clock_used = False
+
+    @_guarded
+    def confirm_fresh_send(self, token):
+        """Check the exact approval clock after the independent tap arms.
+
+        The tap checks receiver and pointer on arm; the actuator has its own
+        live-process check. This cheap check does not signal that input
+        delivered, and does not consume or advance the delivery ledger.
+        """
+        if self._reason is not None:
+            raise Refused(self._reason)
+        if self._state != "delivery" or token is not self._permission or self._send_clock_used:
+            self._stop("permission_unverified")
+        if not 0 <= self._clock()-self._authorized <= FRESH_MS*NS_MS:
+            self._stop("readback_stale")
+        self._send_clock_used = True
 
     @_guarded
     def settle(self, token, first, second, trace):

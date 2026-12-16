@@ -5,10 +5,12 @@ existing ledger owns all release deadlines, exact pair budgets and END.
 """
 from contextlib import contextmanager
 from dataclasses import replace
+from struct import pack
 from weakref import WeakSet
 
-from hosted_story_actor_motion import native_actor_batch_witness
-from native_opening_calibration import OwnedVmReader
+from hosted_story_actor_motion import ACTORS, BG, native_actor_batch_witness
+from native_opening_calibration import AVG_SLOT, OwnedVmReader
+from native_story_trigger import _read_proof
 from opening_a01_actor_tail import ClosedActorAperture, FRESH_MS, SOURCE, Wait
 from opening_a01_actor_tail_bridge import PassiveClose, _app_image, _bracket, _check_receipt, _same_window
 from opening_a01_ordinary_batch_ledger import Ledger, Lease, Readback, Refused
@@ -68,9 +70,37 @@ class _OriginalBatch:
         self._verify()
         return True
 
-    def _typed(self):
+    def _pending_intact(self, edge):
+        # Read only enduring constraints already pinned by the passive and
+        # settled native witnesses. Do not infer a GIF/timer/reveal mode or
+        # allow a changed actor, modal, profile, or VM lease to become "busy".
+        read = self._closed.owner._read
+        avg,stage,sub,time,calendar = self._closed.native_binding
+        old,target = edge
+
+        def u32(value):
+            return value.to_bytes(4,"little")
+
+        def classify(sid,pc,next_pc,kind,halted,pending):
+            if (sid != 1 or halted or pending or not old <= pc <= next_pc <= target
+                    or pc % 2 or next_pc % 2 or kind not in (0,1)):
+                return None
+            if (read(AVG_SLOT,4) != u32(avg) or read(avg+0x6c,4) != u32(stage)
+                    or read(avg+0x74,4) != u32(sub) or read(sub+0xcc,4) != u32(time)
+                    or read(avg+0x88,8) != bytes(8) or read(0x5E13D4,1) != b"\0"
+                    or read(0x5FD114,1) != b"\0" or read(0x5E093C,4) != calendar
+                    or read(BG,4) != u32(1260) or read(ACTORS,12) != pack("<iii",-1,90,-1)):
+                return None
+            return "pending_ordinary_edge"
+
+        proof = _read_proof(read,classify,with_identity=True)
+        return proof == ("pending_ordinary_edge",self._vm_lease)
+
+    def _typed(self, pending_edge=None):
         row = native_actor_batch_witness(self._closed.owner._read,self._waits)
         if row is None:
+            if pending_edge is not None and not self._pending_intact(pending_edge):
+                self.ledger._stop("native_batch_transition")
             return None  # Not a stable, independently pinned ordinary wait.
         stamp,allocation = row
         if stamp == "actor_tail_unexpected":
@@ -84,8 +114,12 @@ class _OriginalBatch:
             self._vm_lease = allocation
         return Wait(pc)
 
-    def readback(self):
-        """Take one owned RGB565 frame, never a root/fallback screenshot."""
+    def readback(self, *, pending_edge=None):
+        """Read exact app RGB; pending reveal sampling never mints a row."""
+        if pending_edge is not None and (type(pending_edge) is not tuple or len(pending_edge) != 2
+                or any(type(pc) is not int for pc in pending_edge)
+                or pending_edge not in tuple(zip(self._waits,self._waits[1:]))):
+            self.ledger._stop("native_batch_capture")
         if not self._active or not self.ledger.admitted_waits():
             self.ledger._stop("native_batch_inactive")
         window = self._closed.window
@@ -93,10 +127,17 @@ class _OriginalBatch:
         try:
             if window.desktop_binding != self._desktop_binding:
                 self.ledger._stop("native_batch_receiver")
-            frame = _bracket(self._closed,self._typed,self._verify,
+            frame = _bracket(self._closed,lambda: self._typed(pending_edge),self._verify,
                              lambda: _same_window(self._view,root,desktop,window),
                              lambda: _app_image(self._view,window), self._clock)
+            if pending_edge is not None and not valid(frame.interval,FRESH_MS):
+                self.ledger._stop("native_batch_readback_clock")
             if frame.before is None or frame.before != frame.after:
+                if pending_edge is not None:
+                    old,new = pending_edge
+                    observed = (frame.before,frame.after)
+                    if observed in ((None,None),(Wait(old),None),(None,Wait(new))):
+                        return None  # No row and no ledger eligibility across a transition.
                 self.ledger._stop("native_batch_unsettled")
             if not valid(frame.interval,FRESH_MS):
                 self.ledger._stop("native_batch_readback_clock")
