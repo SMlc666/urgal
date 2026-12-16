@@ -53,7 +53,7 @@ class Shot:
 
 
 class Anchors:
-    def __init__(self, title, title_album, album, held, wait, noise):
+    def __init__(self, title, title_album, album, held, wait, noise, *, album_hover=None):
         self.title, self.album = _rgb(title), _rgb(album)
         self.held, self.hover = _rgb(held), _rgb(title_album)
         noise, atlas = _rgb(noise), _rgb(wait, (240,352))
@@ -65,7 +65,19 @@ class Anchors:
         self.title_points = _samples(self.title,self.page)
         self.album_points = _samples(self.album,self.page)
         self.entry = self._button(self.title,self.hover,(28,107,220,143),ALBUM_ENTRY)
-        self.exit = self._button(self.album,self.held,(465,429,534,454),ALBUM_EXIT)
+        exit_roi = (465,429,534,454)
+        self.exit = self._button(self.album,self.held,exit_roi,ALBUM_EXIT)
+        self.exit_hover = None
+        if album_hover is not None:
+            album_hover = _rgb(album_hover)
+            try:
+                self.exit_hover = (self._button(self.album,album_hover,exit_roi,ALBUM_EXIT),
+                                   self._button(self.held,album_hover,exit_roi,ALBUM_EXIT))
+            except Unobserved as exc:
+                if str(exc) != "button_anchor_weak":
+                    raise
+                # A weak new diagnostic never invalidates the old gate.
+
         # Use the exact atlas bounds and keep heading cells independent of
         # variants on the little character. The full Wait frame is not a
         # generic dark/blank-screen acceptance rule.
@@ -129,7 +141,20 @@ class Anchors:
         actual = _samples(im,pts)
         return _ratio(actual,b,23)>=.86 and _ratio(actual,a,23)<=.14
 
-    def check_held(self, shot):
+    @staticmethod
+    def _button_matches(im, anchor, *, alternative=True):
+        pts, a, b = anchor
+        if not alternative:
+            a, b = b, a
+        actual = _samples(im,pts)
+        return _ratio(actual,b,23)>=.86 and _ratio(actual,a,23)<=.14
+
+    def exit_hover_is(self, im):
+        return self.exit_hover is not None and all(
+            self._button_matches(im, anchor) for anchor in self.exit_hover
+        )
+
+    def check_held(self, shot, before=None, down=None):
         """Keep the held-source gate intact; distinguish why it refused."""
         if not valid(shot.interval, FRAME_MS):
             raise Unobserved("held_acquisition_slow")
@@ -139,9 +164,16 @@ class Anchors:
             raise Unobserved(reason)
         if self.button_is(im, "held"):
             return
-        pts, neutral, pressed = self.exit
-        actual = _samples(im, pts)
-        if _ratio(actual, neutral, 23) >= .86 and _ratio(actual, pressed, 23) <= .14:
+        # Hover is diagnostic only and cannot replace the down-style gate.
+        # The two independent masks avoid calling a third style "hover" just
+        # because it differs from one of the known endpoints.
+        if self.exit_hover_is(im):
+            if (before is not None and down is not None and valid(before.interval, FRAME_MS)
+                    and 0 <= down.begin - before.interval.end <= FRAME_MS * NS_MS
+                    and self.page_is(before.image, "album") and self.exit_hover_is(_rgb(before.image))):
+                raise Unobserved("held_button_remains_hover")
+            raise Unobserved("held_button_matches_hover")
+        if self._button_matches(im, self.exit, alternative=False):
             raise Unobserved("held_button_matches_neutral")
         raise Unobserved("held_button_unclassified")
 
@@ -188,11 +220,14 @@ def _bounds(begin,end,edge):
     return [(begin-edge.end)//NS_MS, (end-edge.begin+NS_MS-1)//NS_MS]
 
 
-def measure(ref, held, down, up, captures):
+def check_release_bracket(held, down, up):
     if (not valid(down, FRAME_MS) or not valid(up, FRAME_MS)
-            or not valid(held.interval,FRAME_MS) or not down.end<=held.interval.begin
+            or not valid(held.interval,130) or not down.end<=held.interval.begin
             or not held.interval.end<=up.begin or up.end-down.begin>130*NS_MS):
         raise Unobserved("invalid_release_bracket")
+
+def measure(ref, held, down, up, captures):
+    check_release_bracket(held, down, up)
     ref.check_held(held)
     if not 4<=len(captures)<=192:
         raise Unobserved("capture_count")
@@ -273,7 +308,7 @@ RESULT_STAGES=frozenset((
     "anchor_geometry","indistinct_pages","wait_anchor_weak","noise_anchor_weak",
     "button_anchor_weak","invalid_release_bracket","held_source_unverified","capture_count",
     "held_acquisition_slow","held_frame_black","held_album_unverified","held_button_matches_neutral",
-    "held_button_unclassified",
+    "held_button_unclassified","held_button_matches_hover","held_button_remains_hover",
     "noncontiguous_capture","unstable_title","source_reappeared","fade_reversed",
     "first_change_unverified","unclassified_transition","stable_title_unverified",
     "stable_title_unverified_after_source","stable_title_unverified_after_fade",

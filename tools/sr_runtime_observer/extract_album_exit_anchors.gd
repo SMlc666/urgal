@@ -52,6 +52,13 @@ func _capture() -> void:
 		quit(2)
 		return
 	var ap := fb.surface.image.duplicate()
+	# Keep the existing press reference independent of this optional third
+	# style. A later live comparison never learns hover from the sampled route.
+	extra.release_album(EXIT, 0)
+	extra.set_album_button_hover(EXIT)
+	var ah: Image = null
+	if extra.render_album(0):
+		ah = fb.surface.image.duplicate()
 	var wait := title.load_surface("SR/Wait")
 	var noise := title.load_surface(engine.profile.title_return_rule())
 	if wait == null or wait.image.get_size() != Vector2i(240, 352) \
@@ -59,6 +66,8 @@ func _capture() -> void:
 		quit(2)
 		return
 	var images := {"title": t0.image, "title_album": ta.image, "album": a0, "held": ap, "noise": noise.image}
+	if ah != null:
+		images["album_hover"] = ah
 	for name: String in images:
 		var path := out.path_join(name + ".png")
 		var image: Image = images[name].duplicate()

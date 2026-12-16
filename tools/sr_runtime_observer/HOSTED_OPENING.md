@@ -97,6 +97,27 @@ evidence never count as settled motion; two unobserved roles never count
 as parity. Intervals are not physical key-to-scanout latency. No raw
 screens/audio or cache upload is permitted for this mode.
 
+### Title Data Load click sound
+
+`title-click-sfx-virtual` uses the owner/main cache-only NoSync gates and
+private virtual monitors. It observes three clean arms per role: enabled
+click, enabled idle and muted click, all already hovering Data Load before
+capture. BGM is disabled in every freshly derived profile. The lead must be
+quiet. An already-hovered idle arm sends no events and must stay on the same
+hover; each clicked arm demands one owned, focus-checked X RECORD Button 1
+press/release and a stable Load modal after that pair. The modal proof
+independently matches three separated opaque regions of the authored panel,
+excluding the pointer, slots and moving thumb; visually unchanged hover,
+an unverified receiver, or a lost modal is not a successful exposure.
+
+`OPENING_TITLE_CLICK` publishes only fixed classifications. The bounded
+burst versus quiet test can establish a *click-associated burst* when both
+quiet controls pass, not its sample identity, waveform, press-vs-release
+trigger, clock alignment, hardware latency or game-wide audio parity. Raw
+frames and PCM are never exported. This mode never downloads or saves the
+asset cache, generates evidence artifacts, starts a story, loads a save, or
+changes overall `ORIGINAL_PAIR` from `NOT_RUN`.
+
 ### Title Start hover sound, with controlled background and stimulus
 
 `title-hover-sfx-virtual` requires the same owner/main cache-only gate and

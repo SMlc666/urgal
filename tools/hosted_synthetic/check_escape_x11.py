@@ -11,7 +11,7 @@ OBS = Path(__file__).resolve().parent
 sys.path.insert(0, str(OBS.parent/"sr_runtime_observer"))
 
 import observe as obs
-from opening_escape_stable import Acquired, Interval
+from opening_escape_stable import Acquired, Interval, Unobserved
 from opening_escape_x11 import bind, observe, record_scope
 from opening_letter_route import Bracket, State, TARGET, measure
 from opening_letter_x11 import ALBUM_ENTRY, ALBUM_EXIT, BUTTON1_MASK, actuate
@@ -131,7 +131,46 @@ def child(mouse=False, target=TARGET):
         x.XCloseDisplay(d)
 
 
-def run(root, mouse=False, target=TARGET):
+def prove_cleanup(window, approve, sample, held):
+    """On the generated display only, drop focus after the held image."""
+    x11, _ = bind()
+    focus = x11.XSetInputFocus
+    focus.restype, focus.argtypes = I, [D, U, I, U]
+    control = x11.XOpenDisplay(window.display.encode("ascii"))
+    if not control:
+        raise ValueError("fixture_display")
+    count = 0
+    try:
+        def lose_focus():
+            nonlocal count
+            held()
+            count += 1
+            focus(control, 1, 0, 0)  # PointerRoot, no replacement target.
+            x11.XSync(control, 0)
+
+        try:
+            actuate(window, approve, obs.STOP.checkpoint, sample,
+                    target=ALBUM_EXIT, verify_held=lose_focus)
+        except Unobserved as exc:
+            if str(exc) != "input_scope" or count != 1:
+                raise
+        else:
+            raise ValueError("fixture_lost_focus_scored")
+
+        # The recovery up may reach the generated receiver via the server's
+        # implicit button grab. It must clear state but cannot score a pair.
+        root = x11.XDefaultRootWindow(control)
+        actual, child = U(), U()
+        mask = c.c_uint()
+        if (not x11.XQueryPointer(control, root, c.byref(actual), c.byref(child),
+                                   *(c.byref(I()) for _ in range(4)), c.byref(mask))
+                or actual.value != root or mask.value):
+            raise ValueError("fixture_cleanup_button_stuck")
+    finally:
+        x11.XCloseDisplay(control)
+
+
+def run(root, mouse=False, target=TARGET, *, focus_loss=False):
     obs.enable_subreaper()
     with obs.isolated_display(root, 24), ExitStack() as stack:
         receipt = root/"receiver"
@@ -189,6 +228,20 @@ def run(root, mouse=False, target=TARGET):
                     if sample().before.pc != 250:
                         raise ValueError("fixture_held_button_missing")
 
+                if focus_loss:
+                    prove_cleanup(window, sample, sample, held)
+                    # Wait beyond the child polling period to prove no
+                    # additional down/up gesture was queued.
+                    time.sleep(.12)
+                    events = receipt.read_bytes().splitlines()
+                    if events not in ([b"FIXTURE_READY", b"RECEIVER_KEYDOWN"],
+                                      [b"FIXTURE_READY", b"RECEIVER_KEYDOWN", b"RECEIVER_KEYUP"]):
+                        raise ValueError("fixture_duplicate_edge")
+                    if b"fixture_duplicate_edge" in diagnosis.read_bytes():
+                        raise ValueError("fixture_duplicate_edge")
+                    print("SYNTHETIC_ALBUM_EXIT_FOCUS_LOSS=REJECTED CLEANUP=VERIFIED", flush=True)
+                    return
+
                 before, (down, up), captures = actuate(window, sample, obs.STOP.checkpoint, sample,
                     target=target, verify_held=held if target == ALBUM_EXIT else None)
                 deadline = time.monotonic() + .24
@@ -230,12 +283,13 @@ if __name__ == "__main__":
             child()
         elif sys.argv[1:] == ["child", "mouse"]:
             child(mouse=True)
-        elif len(sys.argv) == 3 and sys.argv[2] in ("album-entry", "album-exit"):
+        elif len(sys.argv) == 3 and sys.argv[2] in ("album-entry", "album-exit", "album-exit-focus-loss"):
             target = ALBUM_ENTRY if sys.argv[2] == "album-entry" else ALBUM_EXIT
             if sys.argv[1] == "child":
                 child(mouse=True,target=target)
             else:
-                run(Path(sys.argv[1]),mouse=True,target=target)
+                run(Path(sys.argv[1]),mouse=True,target=target,
+                    focus_loss=sys.argv[2]=="album-exit-focus-loss")
         elif len(sys.argv) == 3 and sys.argv[2] == "mouse":
             run(Path(sys.argv[1]), mouse=True)
         elif len(sys.argv) == 2:
@@ -248,7 +302,8 @@ if __name__ == "__main__":
               + "=NOT_RUN reason=" + (reason if reason in {
             "fixture_display", "fixture_unbound", "fixture_baseline_missing", "fixture_receipt_missing",
             "fixture_wrong_edge", "fixture_duplicate_edge", "fixture_event_spam",
-            "fixture_held_button_missing", "input_scope", "keymap_unverified", "record_unavailable", "record_unverified",
+            "fixture_held_button_missing", "fixture_lost_focus_scored", "fixture_cleanup_button_stuck",
+            "input_scope", "keymap_unverified", "record_unavailable", "record_unverified",
             "record_not_server_event", "record_bad_packet", "record_wrong_client", "record_wrong_key",
             "record_wrong_receiver", "record_key_modifier", "record_sequence_unverified",
             "record_down_not_delivered", "record_up_not_delivered",

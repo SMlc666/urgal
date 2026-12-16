@@ -69,3 +69,20 @@ acquisition, wrong Album or wrong/unknown EXIT style, plus late traces
 whose last qualified landmark was source, fade, loading, or Noise.
 A short terminal cohort is reported separately. This changes no visual
 threshold, gesture length, or acceptance criterion.
+
+[Run 75](https://github.com/SMlc666/urgal/actions/runs/49737656176)
+observed all four port landmarks, but the original had a timely, nonblack
+Album image whose EXIT pixels matched neither the neutral nor the pressed
+reference. To distinguish a held image that still looks hovered from an
+unknown style, the extractor independently paints the DFM hover state.
+A diagnostic hover match needs separable neutral/hover **and** pressed/hover
+pixel masks outside the cursor footprint. If the bounded pre-down image
+also matches that hover state, the stage is `held_button_remains_hover`;
+otherwise it is only `held_button_matches_hover`. These remain refusals.
+A missing or indistinct hover reference does not waive the pressed gate.
+A held-image diagnosis is issued only after the complete, owned X11 button
+pair and the acquisition order are verified. Loss of scope after the held
+sample uses an uncredited cleanup release, never a second gesture. This does
+not prove that the
+native handler executed, the app selected a particular tile, or the
+transition is missing.

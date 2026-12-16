@@ -8,7 +8,9 @@ import time
 from PIL import Image
 
 from native_opening_calibration import observe_title
-from opening_album_exit import Anchors, LIMIT_MS, RESULT_STAGES, Shot, measure, safe_receipt
+from opening_album_exit import (
+    Anchors, LIMIT_MS, RESULT_STAGES, Shot, check_release_bracket, measure, safe_receipt,
+)
 from opening_escape_stable import Interval, NS_MS, Unobserved
 from opening_escape_x11 import record_scope
 from opening_first_route import OwnedOpeningWindow, VirtualOpeningWindow
@@ -78,16 +80,18 @@ def route(win,ref,role,checkpoint):
 
     held=[]
     def verify_held():
-        present=shot()
-        ref.check_held(present)
-        held.append(present)
+        held.append(shot())
 
     # Capture the post-up sample in the input owner's verified scope.
     # The additional early sample while held is never credited as transition.
-    _,(down,up),raw=actuate(win,lambda:_click_approval(win,ref,"album"),checkpoint,
+    before,(down,up),raw=actuate(win,lambda:_click_approval(win,ref,"album"),checkpoint,
                             sample=shot,target=ALBUM_EXIT,verify_held=verify_held)
     if len(held)!=1 or not raw:
         raise Unobserved("invalid_release_bracket")
+    # Interpret the pictures only after both owned X11 receipts survived.
+    # An unrecorded press or cleanup release must not make a hover diagnosis.
+    check_release_bracket(held[0],down,up)
+    ref.check_held(held[0],before,down)
     samples=[raw[-1]]
     start_title=None
     while len(samples)<192 and time.monotonic_ns()<up.begin+(LIMIT_MS-50)*NS_MS:
@@ -123,7 +127,9 @@ def diagnose(owned_role, restore_game, private_child, obs, run, godot, game, com
             if wait.format!="PNG" or wait.size!=(240,352) or wait.mode!="RGB" or getattr(wait,"is_animated",False):
                 raise Unobserved("anchor_extract")
             ref=Anchors(*(read_image(anchors/(x+".png")) for x in ("title","title_album","album","held")),
-                        wait,read_image(anchors/"noise.png"))
+                        wait,read_image(anchors/"noise.png"),
+                        album_hover=read_image(anchors/"album_hover.png")
+                        if (anchors/"album_hover.png").exists() else None)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         code=str(exc) if isinstance(exc,Unobserved) else "anchor_extract"
         report.write(json.dumps({x:_failure(code) for x in ROLES}).encode("ascii"))
