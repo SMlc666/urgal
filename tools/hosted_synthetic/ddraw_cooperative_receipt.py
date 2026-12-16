@@ -4,7 +4,14 @@ import re
 from ddraw_execution_trace import stage4
 from wine_present_trace import HEADER
 
-SOURCE = re.compile(rb"generation 4 source (unverified|color_next|matches_prior_black|other) sysmem_valid ([01])\.")
+LAYOUT_FAILURES = frozenset((
+    "create_subresource", "create_storage", "create_format", "create_extent", "create_span", "creation_unbound",
+    "dc_binding", "source_rect", "destination_offset", "source_mapping", "source_allocation", "source_format",
+    "selected_bitmap", "dib_query", "dib_address", "dib_shape", "dib_masks", "scan_span",
+))
+SOURCE = re.compile(
+    rb"generation 4 source (unverified|color_next|matches_prior_black|other) sysmem_valid ([01]) layout ("
+    + b"|".join(x.encode() for x in sorted(LAYOUT_FAILURES | {"verified", "not_checked"})) + rb")\.")
 DESTINATION = re.compile(rb"generation 4 destination (owned|unverified) copy (true|false)\.")
 EXECUTION = "queued:backend=gdi_copy_entry:worker_return=yes:gl_tail=unobserved"
 
@@ -61,8 +68,12 @@ class SourceReceipt:
         if not all(pid == owner and tid == copy.tid and copy_at < index <= return_at
                    for pid,tid,index,_ in self.markers):
             return "source_unverified", "marker_unjoined"
-        source, valid = self.markers[0][3]
+        source, valid, layout = self.markers[0][3]
         target, copied = self.markers[1][3]
+        layout = layout.decode("ascii")
+        if ((layout == "verified") != (source != b"unverified")
+                or (layout == "not_checked") != (target != b"owned" or valid != b"1")):
+            return "source_unverified", "marker_invalid"
         if target != b"owned":
             return "source_unverified", "destination_unowned"
         if copied != b"true":
@@ -71,4 +82,4 @@ class SourceReceipt:
             return "source_unverified", "sysmem_invalid"
         result = {b"color_next":"source_next_color",b"matches_prior_black":"source_prior_black",
                   b"other":"source_other"}.get(source)
-        return (result, "verified") if result else ("source_unverified", "source_layout_unverified")
+        return (result, "verified") if result else ("source_unverified", "layout_" + layout)

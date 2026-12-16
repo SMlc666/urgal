@@ -1,6 +1,6 @@
 --- a/dlls/wined3d/wined3d_private.h
 +++ b/dlls/wined3d/wined3d_private.h
-@@ -3370,6 +3370,14 @@
+@@ -3370,6 +3370,15 @@ struct wined3d_texture
      {
          HBITMAP bitmap;
          HDC dc;
@@ -11,11 +11,12 @@
 +            HBITMAP bitmap;
 +            const void *bits;
 +            unsigned int size, pitch;
++            const char *refused; /* Fixed diagnostic label; never pixel data. */
 +        } urgal_ddraw_source;
      } *dc_info;
 
      struct wined3d_texture_sub_resource
-@@ -4036,6 +4044,7 @@
+@@ -4036,6 +4045,7 @@ struct wined3d_swapchain
 
      struct wined3d_swapchain_state state;
      HWND win_handle;
@@ -25,18 +26,23 @@
  void wined3d_swapchain_activate(struct wined3d_swapchain *swapchain, BOOL activate);
 --- a/dlls/wined3d/texture.c
 +++ b/dlls/wined3d/texture.c
-@@ -1222,6 +1222,22 @@
+@@ -1222,6 +1222,27 @@ static void wined3d_texture_create_dc(void *object)
      dc_info->dc = desc.hDc;
      dc_info->bitmap = desc.hBitmap;
 
 +    memset(&dc_info->urgal_ddraw_source, 0, sizeof(dc_info->urgal_ddraw_source));
-+    if (!sub_resource_idx && !data.buffer_object && desc.pMemory
-+            && desc.pMemory == texture->resource.heap_memory
-+            && texture->resource.map_binding == WINED3D_LOCATION_SYSMEM
-+            && !texture->sub_resources[0].offset && !texture->sub_resources[0].user_memory
-+            && desc.Format == D3DDDIFMT_R5G6B5 && desc.Width == 640 && desc.Height == 480
-+            && desc.Pitch >= 640 * 2 && desc.Pitch <= 4096
-+            && texture->sub_resources[0].size >= desc.Pitch * 480)
++    if (sub_resource_idx || texture->sub_resources[0].offset || texture->sub_resources[0].user_memory)
++        dc_info->urgal_ddraw_source.refused = "create_subresource";
++    else if (data.buffer_object || !desc.pMemory || desc.pMemory != texture->resource.heap_memory
++            || texture->resource.map_binding != WINED3D_LOCATION_SYSMEM)
++        dc_info->urgal_ddraw_source.refused = "create_storage";
++    else if (desc.Format != D3DDDIFMT_R5G6B5)
++        dc_info->urgal_ddraw_source.refused = "create_format";
++    else if (desc.Width != 640 || desc.Height != 480)
++        dc_info->urgal_ddraw_source.refused = "create_extent";
++    else if (desc.Pitch < 640 * 2 || desc.Pitch > 4096 || texture->sub_resources[0].size < desc.Pitch * 480)
++        dc_info->urgal_ddraw_source.refused = "create_span";
++    else
 +    {
 +        dc_info->urgal_ddraw_source.dc = desc.hDc;
 +        dc_info->urgal_ddraw_source.bitmap = desc.hBitmap;
@@ -48,7 +54,7 @@
      TRACE("Created DC %p, bitmap %p for texture %p, %u.\n", dc_info->dc, dc_info->bitmap, texture, sub_resource_idx);
  }
 
-@@ -1259,6 +1275,7 @@
+@@ -1259,6 +1280,7 @@ static void wined3d_texture_destroy_dc(void *object)
          ERR("Failed to destroy dc, status %#lx.\n", status);
      dc_info->dc = NULL;
      dc_info->bitmap = NULL;
@@ -70,7 +76,7 @@
 
  void wined3d_swapchain_cleanup(struct wined3d_swapchain *swapchain)
  {
-@@ -1272,8 +1274,82 @@ static const struct wined3d_swapchain_ops swapchain_vk_ops =
+@@ -1272,8 +1274,105 @@ static const struct wined3d_swapchain_ops swapchain_vk_ops =
      swapchain_frontbuffer_updated,
  };
 
@@ -118,29 +124,51 @@
 +}
 +
 +static enum urgal_ddraw_source_kind urgal_ddraw_classify_gdi_source(struct wined3d_swapchain *swapchain,
-+        const struct wined3d_dc_info *front, HDC src, HDC dst, const RECT *rect, const POINT *offset)
++        const struct wined3d_dc_info *front, HDC src, HDC dst, const RECT *rect, const POINT *offset,
++        const char **layout)
 +{
 +    const struct urgal_ddraw_source *bound = &front->urgal_ddraw_source;
 +    const struct wined3d_texture *texture = swapchain->front_buffer;
 +    const struct wined3d_texture_sub_resource *sub = &texture->sub_resources[0];
++    enum urgal_ddraw_source_kind source;
 +    DIBSECTION dib;
 +
++    if (bound->refused)
++        *layout = bound->refused;
++    else if (!bound->bits)
++        *layout = "creation_unbound";
++    else if (!src || !dst || src != bound->dc || front->bitmap != bound->bitmap)
++        *layout = "dc_binding";
++    else if (rect->left || rect->top || rect->right != 640 || rect->bottom != 480)
++        *layout = "source_rect";
++    else if (offset->x || offset->y)
++        *layout = "destination_offset";
++    else if (!(sub->locations & WINED3D_LOCATION_SYSMEM) || texture->resource.map_count || sub->map_count
++            || sub->offset || sub->user_memory || texture->resource.map_binding != WINED3D_LOCATION_SYSMEM)
++        *layout = "source_mapping";
++    else if (texture->resource.heap_memory != bound->bits || sub->size != bound->size)
++        *layout = "source_allocation";
++    else if (texture->resource.format->ddi_format != D3DDDIFMT_R5G6B5)
++        *layout = "source_format";
++    else if (GetCurrentObject(src, OBJ_BITMAP) != (HGDIOBJ)bound->bitmap)
++        *layout = "selected_bitmap";
 +    /* GetObjectW normalizes stride and orientation: use the verified
 +     * D3DKMT creation pitch and known top-down layout, not those fields. */
-+    if (src && dst && (sub->locations & WINED3D_LOCATION_SYSMEM) && src == bound->dc && front->bitmap == bound->bitmap
-+            && rect->left == 0 && rect->top == 0 && rect->right == 640 && rect->bottom == 480
-+            && !offset->x && !offset->y && !texture->resource.map_count && !sub->map_count
-+            && !sub->offset && !sub->user_memory && bound->bits
-+            && texture->resource.map_binding == WINED3D_LOCATION_SYSMEM
-+            && texture->resource.heap_memory == bound->bits
-+            && texture->resource.format->ddi_format == D3DDDIFMT_R5G6B5
-+            && sub->size == bound->size && GetCurrentObject(src, OBJ_BITMAP) == (HGDIOBJ)bound->bitmap
-+            && GetObjectW(bound->bitmap, sizeof(dib), &dib) == (INT)sizeof(dib)
-+            && dib.dsBm.bmBits == bound->bits && dib.dsBm.bmWidth == 640 && dib.dsBm.bmHeight == 480
-+            && dib.dsBm.bmBitsPixel == 16 && dib.dsBm.bmPlanes == 1
-+            && dib.dsBmih.biCompression == BI_BITFIELDS && dib.dsBitfields[0] == 0xf800
-+            && dib.dsBitfields[1] == 0x07e0 && dib.dsBitfields[2] == 0x001f)
-+        return urgal_ddraw_classify565(bound->bits, bound->size, bound->pitch);
++    else if (GetObjectW(bound->bitmap, sizeof(dib), &dib) != (INT)sizeof(dib))
++        *layout = "dib_query";
++    else if (dib.dsBm.bmBits != bound->bits)
++        *layout = "dib_address";
++    else if (dib.dsBm.bmWidth != 640 || dib.dsBm.bmHeight != 480 || dib.dsBm.bmBitsPixel != 16 || dib.dsBm.bmPlanes != 1)
++        *layout = "dib_shape";
++    else if (dib.dsBmih.biCompression != BI_BITFIELDS || dib.dsBitfields[0] != 0xf800
++            || dib.dsBitfields[1] != 0x07e0 || dib.dsBitfields[2] != 0x001f)
++        *layout = "dib_masks";
++    else
++    {
++        source = urgal_ddraw_classify565(bound->bits, bound->size, bound->pitch);
++        *layout = source == URGAL_DDRAW_UNVERIFIED ? "scan_span" : "verified";
++        return source;
++    }
 +    return URGAL_DDRAW_UNVERIFIED;
 +}
 +
@@ -148,12 +176,13 @@
  {
 +    static const char * const label[] = {"unverified", "color_next", "matches_prior_black", "other"};
 +    enum urgal_ddraw_source_kind source = URGAL_DDRAW_UNVERIFIED;
++    const char *layout = "not_checked";
 +    BOOL probe, owned = FALSE, copied;
 +    unsigned int sysmem = 0;
      struct wined3d_dc_info *front;
      POINT offset = {0, 0};
      HDC src_dc, dst_dc;
-@@ -1306,9 +1382,23 @@ static void swapchain_gdi_frontbuffer_updated(struct wined3d_swapchain *swapchai
+@@ -1306,9 +1405,23 @@ static void swapchain_gdi_frontbuffer_updated(struct wined3d_swapchain *swapchai
              swapchain->front_buffer->resource.height);
      IntersectRect(&draw_rect, &draw_rect, &swapchain->front_buffer_update);
 
@@ -163,7 +192,7 @@
 +    {
 +        sysmem = !!(swapchain->front_buffer->sub_resources[0].locations & WINED3D_LOCATION_SYSMEM);
 +        if (sysmem)
-+            source = urgal_ddraw_classify_gdi_source(swapchain, front, src_dc, dst_dc, &draw_rect, &offset);
++            source = urgal_ddraw_classify_gdi_source(swapchain, front, src_dc, dst_dc, &draw_rect, &offset, &layout);
 +    }
 +
 +    copied = BitBlt(dst_dc, draw_rect.left - offset.x, draw_rect.top - offset.y,
@@ -171,14 +200,14 @@
              src_dc, draw_rect.left, draw_rect.top, SRCCOPY);
 +    if (probe)
 +    {
-+        TRACE_(urgalddraw)("generation 4 source %s sysmem_valid %u.\n", label[source], sysmem);
++        TRACE_(urgalddraw)("generation 4 source %s sysmem_valid %u layout %s.\n", label[source], sysmem, layout);
 +        TRACE_(urgalddraw)("generation 4 destination %s copy %s.\n",
 +                owned ? "owned" : "unverified", copied ? "true" : "false");
 +    }
      ReleaseDC(window, dst_dc);
 
      SetRectEmpty(&swapchain->front_buffer_update);
-@@ -1318,6 +1408,7 @@ static void swapchain_gdi_present(struct wined3d_swapchain *swapchain,
+@@ -1318,6 +1431,7 @@ static void swapchain_gdi_present(struct wined3d_swapchain *swapchain,
          const RECT *src_rect, const RECT *dst_rect, unsigned int swap_interval, uint32_t flags)
  {
      struct wined3d_dc_info *front, *back;
@@ -186,7 +215,7 @@
      HBITMAP bitmap;
      void *data;
      HDC dc;
-@@ -1328,20 +1419,25 @@ static void swapchain_gdi_present(struct wined3d_swapchain *swapchain,
+@@ -1328,20 +1442,25 @@ static void swapchain_gdi_present(struct wined3d_swapchain *swapchain,
      /* Flip the surface data. */
      dc = front->dc;
      bitmap = front->bitmap;

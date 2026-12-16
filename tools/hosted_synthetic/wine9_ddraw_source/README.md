@@ -334,8 +334,11 @@ custody checks. The wrapper prints only fixed labels. After both disabled
 comparisons qualify, each enabled profile reports
 `SYNTH_CUSTOM_DDRAW_ACTIVE=sequence:profile:optics:source:reason`. For
 example, `markers_absent` means the phase-four monitor found no complete
-custom marker, not that the source was black; `source_layout_unverified`
-means both markers joined but the classifier refused the backing layout.
+custom marker, not that the source was black. A `layout_*` refusal
+means both markers joined but a creation or live guard refused the
+backing layout: for example, `layout_create_extent` is the original DIB
+extent gate, and `layout_source_rect` is the rectangle gate on the actual
+BitBlt path. Neither classifies a partial raster or guesses its pitch.
 These rows diagnose failures and do not replace the two existing
 `SYNTH_CUSTOM_DDRAW_SOURCE` verdicts. No Wine stderr, paths, identifiers,
 or pixels are relayed.

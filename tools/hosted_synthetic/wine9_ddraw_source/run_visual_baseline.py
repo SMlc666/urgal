@@ -17,6 +17,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import check_wine_ddraw as visual
 import observe
+from ddraw_cooperative_receipt import LAYOUT_FAILURES
 
 BASE = Path("/run/urgal-ddraw-visual")
 WIN = "usr/lib/i386-linux-gnu/wine/i386-windows"
@@ -32,9 +33,8 @@ SOURCE_KINDS = frozenset(("source_next_color", "source_prior_black", "source_oth
 ACTIVE_REASONS = frozenset((
     "verified", "marker_invalid", "unexpected_channel", "arm_unverified", "markers_absent", "marker_partial",
     "worker_unjoined", "phase_unjoined", "marker_unjoined", "destination_unowned", "copy_failed",
-    "sysmem_invalid", "source_layout_unverified", "channel_unconfigured", "trace_incomplete",
-    "backend_overflow", "trace_partial",
-))
+    "sysmem_invalid", "channel_unconfigured", "trace_incomplete", "backend_overflow", "trace_partial",
+)) | {"layout_" + item for item in LAYOUT_FAILURES}
 STAGE_REASONS = {tag: category for category, tags in (
     ("fixture_arm", ("source_probe_arm", "custom_channel_inherited", "custom_source_runtime_required",
                      "custom_disabled_detail")),

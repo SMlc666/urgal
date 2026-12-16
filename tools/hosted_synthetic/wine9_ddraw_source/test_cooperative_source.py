@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 import io
+import re
 import subprocess
 import sys
 from contextlib import redirect_stdout
@@ -18,7 +19,7 @@ C = Event(OWNER,WORKER,"copy")
 R = Event(OWNER,WORKER,"worker_return")
 OFF = (Q,C,Q,C,R)
 TRACE = b"1.000:00ab:00cd:trace:urgalddraw:swapchain_gdi_frontbuffer_updated "
-SOURCE = TRACE + b"generation 4 source color_next sysmem_valid 1."
+SOURCE = TRACE + b"generation 4 source color_next sysmem_valid 1 layout verified."
 DEST = TRACE + b"generation 4 destination owned copy true."
 TITLE = {"positive":"retained_black","nosync":"next_color"}
 
@@ -62,16 +63,26 @@ class Receipt(TestCase):
             (((SOURCE,7),), "marker_partial"),
             (((DEST,7),(SOURCE,7)), "marker_invalid"),
             (((SOURCE,6),(DEST,7)), "marker_unjoined"),
-            (((SOURCE,7),(DEST.replace(b"owned",b"unverified"),7)), "destination_unowned"),
+            (((SOURCE.replace(b"color_next sysmem_valid 1 layout verified", b"unverified sysmem_valid 0 layout not_checked"),7),
+              (DEST.replace(b"owned",b"unverified"),7)), "destination_unowned"),
             (((SOURCE,7),(DEST.replace(b"true",b"false"),7)), "copy_failed"),
-            (((SOURCE.replace(b"valid 1",b"valid 0"),7),(DEST,7)), "sysmem_invalid"),
-            (((SOURCE.replace(b"color_next",b"unverified"),7),(DEST,7)), "source_layout_unverified"),
+            (((SOURCE.replace(b"color_next sysmem_valid 1 layout verified",
+                              b"unverified sysmem_valid 0 layout not_checked"),7),(DEST,7)), "sysmem_invalid"),
+            (((SOURCE.replace(b"color_next",b"unverified"),7),(DEST,7)), "marker_invalid"),
+            (((SOURCE.replace(b"layout verified",b"layout arbitrary"),7),(DEST,7)), "marker_invalid"),
+            (((SOURCE.replace(b"layout verified",b"layout create_extent"),7),(DEST,7)), "marker_invalid"),
         )
         for rows,reason in cases:
             with self.subTest(reason=reason):
                 self.assertEqual(self.replay(rows,diagnostic=True),("source_unverified",reason))
         self.assertEqual(self.replay(trace=OFF+(Q,C),diagnostic=True),("source_unverified","worker_unjoined"))
         self.assertEqual(self.replay(diagnostic=True),("source_next_color","verified"))
+        from ddraw_cooperative_receipt import LAYOUT_FAILURES
+        for reason in LAYOUT_FAILURES:
+            row = SOURCE.replace(b"color_next",b"unverified").replace(b"verified.",reason.encode()+b".")
+            with self.subTest(reason=reason):
+                self.assertEqual(self.replay(((row,7),(DEST,7)),diagnostic=True),
+                                 ("source_unverified","layout_"+reason))
 
     def test_transport_parser_rejects_phase_leak_after_arming(self):
         trace = DirectDrawTrace(detail=True,cooperative=True)
@@ -134,8 +145,9 @@ def collect(child, fixture, profile, sequence, *, detail, private_runtime, coope
     if not cooperative:
         return {"positive":"retained_black","nosync":"next_color"}[profile]
     if profile == "positive":
-        raise bridge.visual.StageError("source_probe_arm" if sequence == "baseline" else
-                                       "raw stage message /tmp/private-file")
+        if sequence == "baseline":
+            return ("retained_black","source_unverified","layout_create_extent")
+        raise bridge.visual.StageError("raw stage message /tmp/private-file")
     return ("next_color","channel_quiet","verified")
 
 with TemporaryDirectory() as work, patch.object(bridge,"private_environment",return_value=Path(work)), \
@@ -149,7 +161,7 @@ with TemporaryDirectory() as work, patch.object(bridge,"private_environment",ret
         self.assertEqual(raw.returncode,1,raw.stderr)
         self.assertNotIn("private-file",raw.stdout + raw.stderr)
         expected = [
-            "SYNTH_CUSTOM_DDRAW_ACTIVE=baseline:positive:not_observed:source_unverified:fixture_arm",
+            "SYNTH_CUSTOM_DDRAW_ACTIVE=baseline:positive:retained_black:source_unverified:layout_create_extent",
             "SYNTH_CUSTOM_DDRAW_ACTIVE=baseline:nosync:next_color:channel_quiet:verified",
             "SYNTH_CUSTOM_DDRAW_ACTIVE=no-withhold:positive:not_observed:source_unverified:internal",
             "SYNTH_CUSTOM_DDRAW_ACTIVE=no-withhold:nosync:next_color:channel_quiet:verified",
@@ -166,6 +178,22 @@ with TemporaryDirectory() as work, patch.object(bridge,"private_environment",ret
                                 + expected[1].replace("verified","/tmp/secret") + "\n",
                                 capture_output=True,text=True,timeout=10,check=True)
         self.assertEqual(relayed.stdout.splitlines(),expected)
+
+    def test_exact_wine_labels_match_private_parser_and_public_relay(self):
+        from ddraw_cooperative_receipt import LAYOUT_FAILURES
+        folder = Path(__file__).resolve().parent
+        patch_text = (folder/"wine-noble-cooperative-source.patch").read_text()
+        c_labels = set(re.findall(r'^\+ +(?:\*layout|dc_info->urgal_ddraw_source.refused) = "([a-z_]+)";$',
+                                  patch_text,re.M))
+        c_labels.update(re.findall(r'^\+ +\*layout = .* \? "([a-z_]+)" : "verified";$',patch_text,re.M))
+        self.assertEqual(c_labels,LAYOUT_FAILURES)
+        line, = (row.strip() for row in (folder/"hosted-build-noble-i386.sh").read_text().splitlines()
+                 if "-e 'SYNTH_CUSTOM_DDRAW_ACTIVE=" in row)
+        rows = [f"SYNTH_CUSTOM_DDRAW_ACTIVE=baseline:positive:retained_black:source_unverified:layout_{label}"
+                for label in sorted(LAYOUT_FAILURES)]
+        scoped = subprocess.run(["bash","-c","grep -Ex " + line.removesuffix(chr(92))],
+                                input="\n".join(rows)+"\n",capture_output=True,text=True,timeout=10,check=True)
+        self.assertEqual(scoped.stdout.splitlines(),rows)
 
     def test_real_launcher_refuses_without_actions_or_runtime(self):
         folder = Path(__file__).resolve().parent
