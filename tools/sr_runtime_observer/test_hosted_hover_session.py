@@ -1,4 +1,5 @@
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import re
@@ -65,12 +66,52 @@ class HoverSession(unittest.TestCase):
               patch.object(session,"graph",return_value=(2,3)),
               patch.object(session,"ready_producer"), patch.object(session,"classify") as score):
             edge = Mock()
-            with self.assertRaises(session.Refused) as failure:
-                session.sample(obs, fixture, "/monitor", edge, Mock())
+            with patch.object(session, "private_pcm", side_effect=lambda _path: tempfile.TemporaryFile()):
+                with self.assertRaises(session.Refused) as failure:
+                    session.sample(obs, fixture, "/monitor", edge, Mock(), pcm_dir=Path("/test"))
             self.assertEqual(failure.exception.stage, "monitor_hole")
             score.assert_not_called()
             edge.trigger_once.assert_not_called()
             obs.terminate.assert_called_once_with(faulty)
+
+    def test_next_fresh_role_does_not_use_the_cached_deleted_tempdir(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        # CPython caches the first candidate, even if os.environ changes.
+        # Model the three original arms followed by the first port arm.
+        old = root / "title-audio-original" / "tmp"
+        new = root / "title-audio-port" / "tmp"
+        with patch.object(tempfile, "tempdir", None):
+            for i in range(3):
+                old.mkdir(parents=True, mode=0o700)
+                with patch.dict(os.environ, {"TMPDIR": str(old)}):
+                    self.assertEqual(tempfile.gettempdir(), str(old))
+                    with session.private_pcm(old) as pcm:
+                        pcm.write(bytes(3))
+                    self.assertEqual(list(old.iterdir()), [])
+                shutil.rmtree(old.parent)
+            new.mkdir(parents=True, mode=0o700)
+            with patch.dict(os.environ, {"TMPDIR": str(new)}):
+                self.assertEqual(tempfile.gettempdir(), str(old))
+                with self.assertRaises(FileNotFoundError):
+                    with tempfile.TemporaryFile():
+                        pass
+                with session.private_pcm(new) as pcm:
+                    pcm.write(b"generated")
+                    self.assertEqual(os.fstat(pcm.fileno()).st_uid, os.getuid())
+                self.assertEqual(list(new.iterdir()), [])
+
+    def test_refuses_symlink_shared_and_relative_capture_dirs(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        other = root / "other"
+        other.mkdir()
+        other.chmod(0o755)
+        linked = root / "linked"
+        linked.symlink_to(root, target_is_directory=True)
+        for bad in (Path("."), other, linked, root / "absent"):
+            with self.subTest(path=bad), self.assertRaises(session.Refused) as failure:
+                with session.private_pcm(bad):
+                    self.fail("unowned capture storage should not be opened")
+            self.assertEqual(failure.exception.stage, "hover_pcm_storage_failed")
 
     def test_ordinal_mapping_agrees_with_the_actual_monitor(self):
         c = Path(__file__).parents[1]/"hosted_audio_fixture"/"monitor.c"

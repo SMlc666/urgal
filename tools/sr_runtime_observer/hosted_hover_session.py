@@ -31,7 +31,8 @@ CAPTURE_STAGES = frozenset((*MONITOR_PHASES.values(), "monitor_exited",
     "hover_capture_deadline", "hover_tail_extent", "hover_read_short",
     "hover_window_unverified", "hover_socket_unverified", "hover_source_query_failed",
     "hover_producer_query_failed", "hover_monitor_spawn_failed", "hover_monitor_session_failed",
-    "hover_pcm_extent_failed", "hover_pcm_storage_failed", "hover_move_failed",
+    "hover_pcm_extent_failed", "hover_pcm_storage_failed", "hover_pcm_read_failed",
+    "hover_move_failed",
     "hover_role_cleanup_failed"))
 
 
@@ -71,7 +72,8 @@ def untouched_lead(fd, extent):
     # Do not seek on the inherited open file description while C writes.
     # A seek would also change the child process's file offset.
     import array
-    data = os.pread(fd, extent, 0)
+    with fixed_boundary("hover_pcm_read_failed"):
+        data = os.pread(fd, extent, 0)
     if len(data) != extent:
         raise Refused("hover_read_short")
     import sys
@@ -119,7 +121,20 @@ class TitleEdge:
         self.observe()
 
 
-def sample(obs, fixture, monitor, edge, receiver):
+def private_pcm(directory):
+    """Use the current role's anonymous file, not Python's cached tempdir."""
+    with fixed_boundary("hover_pcm_storage_failed"):
+        directory = Path(directory)
+        if not directory.is_absolute():
+            raise Refused("hover_pcm_storage_failed")
+        node = directory.stat(follow_symlinks=False)
+        if (not stat.S_ISDIR(node.st_mode) or node.st_uid != os.getuid()
+                or stat.S_IMODE(node.st_mode) != 0o700):
+            raise Refused("hover_pcm_storage_failed")
+        return tempfile.TemporaryFile(mode="w+b", dir=directory)
+
+
+def sample(obs, fixture, monitor, edge, receiver, *, pcm_dir):
     server = os.environ.get("PULSE_SERVER", "")
     if not server.startswith("unix:/"):
         raise Refused("stream")
@@ -134,7 +149,7 @@ def sample(obs, fixture, monitor, edge, receiver):
     # ready_producer uses the same exact sink identity for the lead period.
     with fixed_boundary("hover_producer_query_failed"):
         producer = ready_producer(obs, fixture, edge.require_neutral, receiver, sid)
-    with fixed_boundary("hover_pcm_storage_failed"), tempfile.TemporaryFile(mode="w+b") as pcm:
+    with private_pcm(pcm_dir) as pcm:
         with fixed_boundary("hover_monitor_spawn_failed"):
             recorder = fixture.launch([str(monitor), MONITOR], output=pcm)
         token = last = None
@@ -202,8 +217,9 @@ def sample(obs, fixture, monitor, edge, receiver):
             raise Refused(monitor_failure(recorder.returncode))
         if not MIN_TAIL <= covered-pre <= MAX_TAIL or covered % STEREO_FRAME:
             raise Refused("hover_tail_extent")
-        pcm.seek(0)
-        data = pcm.read(covered)
+        with fixed_boundary("hover_pcm_read_failed"):
+            pcm.seek(0)
+            data = pcm.read(covered)
         if len(data) != covered:
             raise Refused("hover_read_short")
         return classify(data, pre)
