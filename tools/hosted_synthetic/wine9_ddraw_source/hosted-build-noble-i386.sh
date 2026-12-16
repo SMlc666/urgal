@@ -95,6 +95,37 @@ chroot_build() {
         PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HOME=/home/builder \
         /input/build-noble-i386.sh package /input/archives /home/builder/verified-build
 }
+# Bail before the long custom build if the stock-free generated
+# infrastructure (including a live authenticated Xvfb) is not usable.
+cold_as_builder() {
+    sudo linux32 chroot --userspec="$build_id:$build_id" "$rootfs" /usr/bin/env -i \
+        PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HOME=/home/builder \
+        /input/runtime/run-cold-wine.sh "$1"
+}
+cold_checked() {
+    local stage="$1" status=0
+    shift
+    checked "$stage" "$@" || status=$?
+    # Never relay stderr, paths, hashes, package data or display details.
+    grep -Ex 'SYNTH_WINE_NOBLE_COLD_STAGE=(VERIFIED:preflight|REFUSED:(arch|identity|devices|tools|workspace|manifest|marker|pe_compile|display_auth|stream_separation|display_start|wine_exec|pe_load|pe_path|pe_image|pe_bounds|pe_marker|pe_adjacent|receipt|teardown))' \
+        "$work/$stage.log" || :
+    return "$status"
+}
+cold_helpers() {
+    sudo install -d -m 0755 -- "$rootfs/input/runtime" || return 1
+    sudo install -m 0644 -- "$here/cold_marker.py" "$here/cold_wine_fixture.c" \
+        "$here/cold-display-child.sh" "$rootfs/input/runtime/" || return 1
+    sudo install -m 0755 -- "$here/run-cold-wine.sh" "$rootfs/input/runtime/" || return 1
+}
+if [[ "$cold" == 1 ]]; then
+    checked cold_tools chroot_admin apt-get install -y --no-install-recommends python3 xauth xvfb x11-utils
+    checked cold_helpers cold_helpers
+    cold_checked cold_preflight cold_as_builder preflight
+    grep -Fxq 'SYNTH_WINE_NOBLE_COLD_STAGE=VERIFIED:preflight' "$work/cold_preflight.log" || {
+        echo 'SYNTH_WINE_NOBLE_HOSTED=REFUSED:preflight_receipt'; exit 1;
+    }
+    checked preflight_no_stock_wine no_stock_before_cold
+fi
 checked package_build chroot_build
 grep -Fxq 'SYNTH_WINE_NOBLE_BUILD=BUILT mode=package runtime=not_run' "$work/package_build.log" || {
     echo 'SYNTH_WINE_NOBLE_HOSTED=REFUSED:build_receipt'; exit 1;
@@ -114,21 +145,13 @@ cold_packages() {
         sudo test -f "$payload/$name" && sudo test ! -L "$payload/$name" || return 1
         sudo install -m 0644 -- "$payload/$name" "$rootfs/input/runtime/$name" || return 1
     done
-    sudo install -m 0644 -- "$here/cold_marker.py" "$here/cold_wine_fixture.c" "$rootfs/input/runtime/" || return 1
-    sudo install -m 0755 -- "$here/run-cold-wine.sh" "$rootfs/input/runtime/" || return 1
 }
 checked no_stock_runtime no_stock_before_cold
 checked cold_packages cold_packages
 checked cold_install chroot_admin apt-get install -y --no-install-recommends \
-    /input/runtime/libwine_9.0~repack-4build3_i386.deb /input/runtime/wine32_9.0~repack-4build3_i386.deb \
-    python3 xauth xvfb
+    /input/runtime/libwine_9.0~repack-4build3_i386.deb /input/runtime/wine32_9.0~repack-4build3_i386.deb
 checked cold_custody chroot_admin /input/runtime/run-cold-wine.sh verify-package
-cold_boot() {
-    sudo linux32 chroot --userspec="$build_id:$build_id" "$rootfs" /usr/bin/env -i \
-        PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HOME=/home/builder \
-        /input/runtime/run-cold-wine.sh run-generated
-}
-checked cold_boot cold_boot
+cold_checked cold_boot cold_as_builder run-generated
 grep -Fxq 'SYNTH_WINE_NOBLE_COLD=LOADED marker=exact adjacent=rejected' "$work/cold_boot.log" || {
     echo 'SYNTH_WINE_NOBLE_HOSTED=REFUSED:cold_receipt'; exit 1;
 }

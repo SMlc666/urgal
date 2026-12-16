@@ -183,3 +183,22 @@ passing smoke. The output is `visual=not_run`: neither control renders
 the known DDraw phase or classifies its pixels. The asset-free amd64
 observer/custom i386 runtime bridge and baseline-must-reproduce gates remain
 a separate next stage.
+
+The cold option first exercises the actual chroot tools as the builder
+**before** the long custom package build: the expected native architecture,
+user/home, Linux device and entropy access, fixture compilation, cookie
+authentication (including a denied unauthenticated client), 16-bit Xvfb,
+and local receipt stream separation. A failed preflight never starts the
+Wine build. This infrastructure check does not run Wine. After the build,
+the refusal vocabulary distinguishes package manifest, marker lookup,
+compile, display startup, Wine process, fixed in-PE checks, exact receipt
+and teardown. Only this bounded vocabulary reaches the public Action log.
+
+The earlier generic `cold_boot` refusal did not prove that the PE ran.
+Noble's `xvfb-run` combines its subprocess's stdout and stderr, and Wine
+can print fresh-prefix messages on stderr even with tracing disabled.
+The fixture's stdout must be redirected **inside** the wrapper, separately
+from that infrastructure output; the generated preflight exercises that
+separation with deliberate stderr noise. The final receipt admits one
+exact line terminated by LF or Windows CRT CRLF, and never accepts
+a loader failure as the shifted-marker negative.

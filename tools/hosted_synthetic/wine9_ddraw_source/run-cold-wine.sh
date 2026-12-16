@@ -4,7 +4,6 @@ set -euo pipefail
 export LC_ALL=C
 umask 077
 
-[[ "$(dpkg --print-architecture):$(uname -m)" == i386:i686 ]]
 root=/input/runtime
 ver='9.0~repack-4build3'
 win32=usr/lib/i386-linux-gnu/wine/i386-windows
@@ -14,7 +13,7 @@ receipt='SYNTH_WINE_NOBLE_COLD=LOADED marker=exact adjacent=rejected'
 cd /
 case "${1:-}" in
 verify-package)
-    [[ $# == 1 && "$EUID" == 0 ]]
+    [[ "$(dpkg --print-architecture):$(uname -m)" == i386:i686 && $# == 1 && "$EUID" == 0 ]]
     # Bind dpkg's installed full file manifests to these exact same-job files;
     # then independently verify critical packaged bytes with SHA-256.
     for name in libwine wine32; do
@@ -43,33 +42,97 @@ verify-package)
     chmod 0444 "$root/critical.sha256.tmp"
     mv -T -- "$root/critical.sha256.tmp" "$root/critical.sha256"
     ;;
-run-generated)
-    [[ $# == 1 && "$EUID" == 1700 && "$HOME" == /home/builder ]]
-    [[ -f "$root/critical.sha256" && ! -L "$root/critical.sha256" && -O /home/builder ]]
-    sha256sum --check --strict --quiet "$root/critical.sha256"
-    rva="$(python3 -B "$root/cold_marker.py" "/$mod")"
-    [[ "$rva" =~ ^[1-9][0-9]{0,7}$ ]]
+preflight|run-generated)
+    phase=arch
+    work=
+    finish() {
+        local code=$?
+        trap - EXIT
+        if [[ -n "$work" && -d "$work/prefix" ]]; then
+            if ! timeout 10s /usr/lib/wine/wineserver32 -w; then
+                timeout 6s /usr/lib/wine/wineserver32 -k || true
+                if ! timeout 6s /usr/lib/wine/wineserver32 -w; then
+                    echo 'SYNTH_WINE_NOBLE_COLD_STAGE=REFUSED:teardown'
+                    exit 1
+                fi
+                phase=teardown
+                code=1
+            fi
+        fi
+        if [[ -n "$work" ]] && ! rm -rf -- "$work"; then
+            phase=teardown
+            code=1
+        fi
+        if ((code != 0)); then
+            echo "SYNTH_WINE_NOBLE_COLD_STAGE=REFUSED:$phase"
+            exit "$code"
+        fi
+    }
+    trap finish EXIT
+    [[ "$(dpkg --print-architecture):$(uname -m)" == i386:i686 ]]
+    phase=identity
+    [[ $# == 1 && "$EUID" == 1700 && "$HOME" == /home/builder && -O /home/builder ]]
+    phase=devices
+    [[ -c /dev/null && -c /dev/urandom ]]
+    dd if=/dev/urandom of=/dev/null bs=1 count=1 status=none
+    phase=tools
+    for tool in xauth Xvfb xvfb-run mcookie xdpyinfo i686-w64-mingw32-gcc python3; do
+        command -v "$tool" >/dev/null
+    done
+    phase=workspace
     work="$(mktemp -d -- "$HOME/cold-wine.XXXXXXXX")"
     export WINEPREFIX="$work/prefix" WINEARCH=win32 WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml='
     export TMPDIR="$work" XDG_RUNTIME_DIR="$work"
     unset DISPLAY XAUTHORITY WAYLAND_DISPLAY
-    finish() {
-        local code=$?
-        trap - EXIT
-        if [[ -d "$WINEPREFIX" ]] && ! timeout 10s /usr/lib/wine/wineserver32 -w; then
-            timeout 6s /usr/lib/wine/wineserver32 -k || true
-            timeout 6s /usr/lib/wine/wineserver32 -w || exit 1
-            code=1  # exceptional teardown is not an accepted smoke
-        fi
-        rm -rf -- "$work"
-        if ((code != 0)); then exit "$code"; fi
-    }
-    trap finish EXIT
+    rva=4096
+    if [[ "$1" == run-generated ]]; then
+        phase=manifest
+        [[ -f "$root/critical.sha256" && ! -L "$root/critical.sha256" ]]
+        sha256sum --check --strict --quiet "$root/critical.sha256"
+        phase=marker
+        rva="$(python3 -B "$root/cold_marker.py" "/$mod")"
+        [[ "$rva" =~ ^[1-9][0-9]{0,7}$ ]]
+    fi
+    phase=pe_compile
     i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 \
         "-DEXPECTED_MARKER_RVA=$rva" -o "$work/cold-wine.exe" "$root/cold_wine_fixture.c"
-    timeout --kill-after=5s 75s xvfb-run -a -s '-screen 0 640x480x16 -nolisten tcp' \
-        /usr/lib/wine/wine "$work/cold-wine.exe" > "$work/receipt"
-    [[ "$(cat "$work/receipt")" == "$receipt" ]]
+    if [[ "$1" == preflight ]]; then
+        phase=display_auth
+        timeout --kill-after=5s 25s xvfb-run -a -e "$work/xvfb.log" -s '-screen 0 640x480x16 -nolisten tcp' \
+            /bin/sh "$root/cold-display-child.sh" preflight "$work" > "$work/noise"
+        phase=stream_separation
+        [[ "$(cat "$work/receipt")" == COLD_PREFLIGHT_STREAM_OK ]]
+        grep -Fxq generated_stderr_noise "$work/noise"
+        phase=teardown
+        finish
+        echo 'SYNTH_WINE_NOBLE_COLD_STAGE=VERIFIED:preflight'
+        exit 0
+    fi
+    phase=display_start
+    if ! timeout --kill-after=5s 75s xvfb-run -a -e "$work/xvfb.log" -s '-screen 0 640x480x16 -nolisten tcp' \
+        /bin/sh "$root/cold-display-child.sh" wine "$work" > "$work/noise"; then
+        if [[ -f "$work/entered" ]]; then
+            phase=wine_exec
+            if [[ -f "$work/receipt" && "$(wc -c < "$work/receipt")" -le 120 ]]; then
+                pe_result="$(cat "$work/receipt")"
+                case "${pe_result%$'\r'}" in
+                    COLD_PE_REFUSED:load) phase=pe_load;;
+                    COLD_PE_REFUSED:path) phase=pe_path;;
+                    COLD_PE_REFUSED:image) phase=pe_image;;
+                    COLD_PE_REFUSED:bounds) phase=pe_bounds;;
+                    COLD_PE_REFUSED:marker) phase=pe_marker;;
+                    COLD_PE_REFUSED:adjacent) phase=pe_adjacent;;
+                esac
+            fi
+        fi
+        exit 1
+    fi
+    phase=receipt
+    # PE console CRT can emit CRLF; require the exact single payload after
+    # changing only line terminators. Do not read or publish the noise log.
+    cmp -s "$work/receipt" <(printf '%s\n' "$receipt") ||
+        cmp -s "$work/receipt" <(printf '%s\r\n' "$receipt")
+    phase=teardown
     finish
     echo "$receipt"
     ;;
