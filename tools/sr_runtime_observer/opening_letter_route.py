@@ -66,10 +66,10 @@ def interlude_pixels(image):
     return True
 
 
-def wait_state(frame, pc):
+def wait_state(frame, pc, *, allowed=WAITS):
     if pc == INTERLUDE:
         return interlude_state(frame) and interlude_pixels(frame.acquisition.image)
-    if (not isinstance(frame, Bracket) or pc not in WAITS
+    if (not isinstance(frame, Bracket) or pc not in allowed
             or not valid(frame.acquisition.interval, FRAME_MS)
             or not geometry(frame.acquisition.image)
             or not isinstance(frame.before, State) or frame.before != frame.after):

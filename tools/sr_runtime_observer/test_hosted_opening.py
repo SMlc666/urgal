@@ -847,6 +847,107 @@ class HostedReadinessTest(unittest.TestCase):
         pe.assert_called_once_with(72, self.base/"SR.exe")
         self.assertFalse(archive.exists())
 
+    def test_story_prefix_protected_cache_only_output_and_no_download(self):
+        from opening_zip_cache import OriginalCache
+        import opening_story_prefix as story
+
+        self.venv.unlink()
+        base = {h.CACHE_ONLY_NAME: "1", h.NOSYNC_NAME: "1", "SR_OPENING_DRIVE_FILE_ID": ""}
+
+        for bad in ({h.CACHE_ONLY_NAME: "0"}, {h.NOSYNC_NAME: "0"}):
+            with self.subTest(bad=bad), patch.object(OriginalCache, "restore") as restore:
+                args = dict(base, **bad)
+                self.assertEqual(self.entry(h.STORY_PREFIX_MODE, **args),
+                                 (2, "ORIGINAL_PAIR=NOT_RUN CURSOR=source_diagnostic_nosync_invalid"))
+                restore.assert_not_called()
+
+        with patch.object(OriginalCache, "restore", return_value=False), \
+                patch.object(OriginalCache, "seal") as seal, patch("opening_evidence.publish") as publish, \
+                patch.object(h.subprocess, "run") as child:
+            self.assertEqual(self.entry(h.STORY_PREFIX_MODE, **base),
+                             (2, "ORIGINAL_PAIR=NOT_RUN CURSOR=source_cache_only_unverified"))
+            seal.assert_not_called()
+            publish.assert_not_called()
+            child.assert_not_called()
+        self.fetch.assert_not_called()
+        self.unpack.assert_not_called()
+
+        def worker(argv, **kw):
+            run = Path(argv[-2])
+            self.assertFalse((run/".seal-enabled").exists())
+            self.assertEqual(kw["env"][h.STORY_PREFIX_WORKER], "1")
+            self.assertEqual(kw["env"][h.MATCHED_NOSYNC_WORKER], "1")
+            self.assertNotIn("SR_OPENING_DRIVE_FILE_ID", kw["env"])
+            (run/"report.json").write_text(json.dumps(story.OBSERVED))
+            return Mock(returncode=2)
+
+        with patch.object(OriginalCache, "restore", return_value=True), \
+                patch.object(OriginalCache, "seal") as seal, patch("opening_evidence.publish") as publish, \
+                patch.object(h, "set_diagnostic_nosync") as profile, patch.object(h.subprocess, "run", worker):
+            rc, output = self.entry(h.STORY_PREFIX_MODE, **base)
+            self.assertEqual(rc, 2)
+            self.assertIn("OPENING_FPS_PROFILE=story_prefix_nosync", output)
+            self.assertIn('OPENING_STORY_PREFIX={"status":"OBSERVED","stage":"a01_prefix_through_342"}', output)
+            self.assertIn("ORIGINAL_PAIR=NOT_RUN CURSOR=story_prefix", output)
+            profile.assert_called_once()
+            seal.assert_not_called()
+            publish.assert_not_called()
+        self.fetch.assert_not_called()
+        self.unpack.assert_called_once()
+
+    def test_story_prefix_only_calibrates_and_captures_original_after_owned_start(self):
+        import native_opening_calibration as cal
+        import opening_first_route as route
+        import opening_story_prefix as story
+
+        report, launches, commands = io.BytesIO(), [], []
+
+        @contextlib.contextmanager
+        def owned(_obs, _run, name, side, *_rest, **options):
+            launches.append(("open", name, side, options))
+            yield Mock(pid=72), "97"
+            launches.append(("close", name))
+
+        def child(_obs, argv, env, _budget, stdout):
+            command = tuple(argv[3:])
+            commands.append(command)
+            self.assertEqual(command, ("capture", "original"))
+            self.assertEqual(env["SR_OPENING_VIRTUAL_PAIR"], "1")
+            stdout.write(b'{"status":"RECORDED_PRIVATE_VISUAL","side":"original"}')
+            return 0
+
+        with patch.dict(os.environ, {"DISPLAY": ":99"}), patch.object(h, "owned_role", owned), \
+                patch.object(h, "private_child", child), patch.object(h, "restore_game") as restore, \
+                patch.object(route, "VirtualOpeningWindow", return_value=Mock(desktop_binding=(31, 32))), \
+                patch.object(cal, "calibrate"), patch.object(cal, "owned_wait", return_value=contextlib.nullcontext(Mock())), \
+                patch.object(story, "receipt", return_value=story.OBSERVED) as record:
+            self.assertEqual(h.capture_roles(Mock(), self.base, "godot", self.base, {}, report,
+                             atlas=self.base/"atlas", original_digest="pin", virtual=True,
+                             matched_nosync=True, story_prefix=True), 2)
+        self.assertEqual(launches, [
+            ("open", "calibration", "original", {"virtual": True}), ("close", "calibration"),
+            ("open", "original", "original", {"virtual": True}), ("close", "original"),
+        ])
+        self.assertEqual(commands, [("capture", "original")])
+        restore.assert_called_once_with(self.base, self.base, "pin", nosync=True)
+        record.assert_called_once()
+        self.assertEqual(json.loads(report.getvalue()), story.OBSERVED)
+
+    def test_story_workflow_owner_and_secret_constraints(self):
+        source = (h.ROOT/".github/workflows/manual-opening-draft.yml").read_text()
+        guard = next(line for line in source.splitlines() if "inputs.mode == 'real'" in line)
+        for token in ("github.repository == 'SMlc666/urgal'", "github.ref == 'refs/heads/main'",
+                      "github.actor == github.repository_owner", "github.triggering_actor == github.repository_owner",
+                      "|| inputs.mode == 'story-prefix-virtual'", "&& inputs.cache_only && inputs.diagnostic_nosync"):
+            self.assertIn(token, guard)
+        for step in ("Check source presence without fetching", "Save verified encrypted original ZIP",
+                     "Upload encrypted opening evidence"):
+            self.assertIn("inputs.mode != 'story-prefix-virtual'", source.split("- name: "+step,1)[1].splitlines()[1])
+        step = source.split("- name: Observe the reviewed opening",1)[1].split("- name: Save verified encrypted",1)[0]
+        for credential in ("SR_OPENING_DRIVE_FILE_ID", "SR_OPENING_EXPECTED_DRIVE_ID_SHA256",
+                           "SR_OPENING_REFS_DRIVE_FILE_ID"):
+            self.assertIn(credential+": ${{ inputs.mode != 'story-prefix-virtual'", step)
+
     def test_matched_worker_consumes_internal_marker_before_runtime_children(self):
         env = {h.MATCHED_NOSYNC_WORKER: "1", "SR_OPENING_REAL_VIRTUAL": "1"}
         fake_obs = Mock()

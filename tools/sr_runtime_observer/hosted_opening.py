@@ -57,6 +57,8 @@ ALBUM_EXIT_MODE = "album-exit-virtual"
 ALBUM_EXIT_WORKER = "SR_OPENING_WORKER_ALBUM_EXIT"
 LETTER_PAIR_MODE = "letter-continuation-virtual"
 LETTER_PAIR_WORKER = "SR_OPENING_WORKER_LETTER_ROUTE"
+STORY_PREFIX_MODE = "story-prefix-virtual"
+STORY_PREFIX_WORKER = "SR_OPENING_WORKER_STORY_PREFIX"
 MATCHED_NOSYNC_WORKER = "SR_OPENING_WORKER_MATCHED_NOSYNC"
 MATRIX_ARM_TIMEOUT = "170s"
 MATRIX_REAP_GRACE = 1.5
@@ -758,6 +760,11 @@ def inner(run, godot):
     letter_probe = letter_choice == "1"
     if letter_choice not in ("0", "1") or (letter_probe and (not matched_nosync or escape_probe)):
         raise ValueError("invalid letter probe worker")
+    story_choice = os.environ.pop(STORY_PREFIX_WORKER, "0")
+    story_prefix = story_choice == "1"
+    if story_choice not in ("0", "1") or (story_prefix and (
+            not matched_nosync or letter_probe or escape_probe or album_exit or title_monitor)):
+        raise ValueError("invalid story prefix worker")
     if matched_choice not in ("0", "1") or (
             matched_nosync and (not godot or os.environ.get("SR_OPENING_REAL_VIRTUAL") != "1"
                                 or any(os.environ.get(key) for key in (
@@ -879,7 +886,8 @@ def inner(run, godot):
                              **({"virtual": True} if virtual else {}),
                              **({"matched_nosync": True} if matched_nosync else {}),
                              **({"escape_probe": True} if escape_probe else {}),
-                             **({"letter_probe": True} if letter_probe else {}))
+                             **({"letter_probe": True} if letter_probe else {}),
+                             **({"story_prefix": True} if story_prefix else {}))
 
 
 @contextlib.contextmanager
@@ -1208,7 +1216,7 @@ def role_receipt(report, rc, phase, *, capture_side=None):
 
 def capture_roles(obs, run, godot, game, common, report, *,
                   atlas=None, original_digest=None, virtual=False, matched_nosync=False,
-                  escape_probe=False, letter_probe=False):
+                  escape_probe=False, letter_probe=False, story_prefix=False):
     import wine_virtual_desktop as vd
     if virtual and atlas is None:
         raise ValueError("virtual comparison needs native calibration")
@@ -1218,6 +1226,9 @@ def capture_roles(obs, run, godot, game, common, report, *,
         raise ValueError("escape probe requires a non-exporting matched NoSync pair")
     if letter_probe and (escape_probe or not matched_nosync or (run/".seal-enabled").exists()):
         raise ValueError("letter probe requires a non-exporting matched NoSync pair")
+    if story_prefix and (escape_probe or letter_probe or not matched_nosync
+                         or (run/".seal-enabled").exists()):
+        raise ValueError("story prefix requires non-exporting original NoSync calibration")
     escape_rows, letter_rows = {}, {}
     virtual_options = {"virtual": True} if virtual else {}
     restore_options = {"nosync": True} if matched_nosync else {}
@@ -1266,7 +1277,7 @@ def capture_roles(obs, run, godot, game, common, report, *,
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as err:
             return restore_failure("RESTORE_AFTER_CALIBRATION", err)
 
-    for role in ("original", "port"):
+    for role in (("original",) if story_prefix else ("original", "port")):
         phase = "ORIGINAL_CAPTURE" if role == "original" else "PORT_CAPTURE"
         virtual_original = virtual and role == "original"
         launched_driver = False
@@ -1294,6 +1305,12 @@ def capture_roles(obs, run, godot, game, common, report, *,
                 receipt = role_receipt(report, result, phase, capture_side=role)
                 if receipt != 0:
                     return receipt
+                if story_prefix:
+                    from opening_story_prefix import receipt as capture_story
+                    row = capture_story(obs, run, game, process, xid)
+                    reset_report(report)
+                    report.write(json.dumps(row, allow_nan=False).encode("ascii"))
+                    return 2  # Original-only; never compare or claim paired parity.
                 if escape_probe:
                     from hosted_escape_capture import receipt as capture_escape_panel
                     escape_rows[role] = capture_escape_panel(obs, run, game, role, process, xid)
@@ -1492,8 +1509,11 @@ def main():
     status, stage = "NOT_RUN", "unverified"
     input_details, opening_details = {}, {}
     surface_details = present_details = large_details = title_mix_details = title_hover_details = title_click_details = album_exit_details = None
+    story_prefix = False
+    story_details = None
     try:
         mode = sys.argv[1]
+        story_prefix = mode == STORY_PREFIX_MODE
         cache_choice = os.environ.pop(CACHE_ONLY_NAME, "0")
         if cache_choice not in ("0", "1"):
             raise SourceFailure(SourceStage.CACHE_ONLY_INVALID)
@@ -1504,15 +1524,15 @@ def main():
         nosync = nosync_choice == "1"
         escape_probe = mode == ESCAPE_PAIR_MODE
         letter_probe = mode == LETTER_PAIR_MODE
-        matched_nosync = nosync and mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE)
+        matched_nosync = nosync and mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, STORY_PREFIX_MODE)
         title_mix = mode == TITLE_MIX_MODE
         title_hover = mode == TITLE_HOVER_MODE
         album_exit = mode == ALBUM_EXIT_MODE
         title_click = mode == TITLE_CLICK_MODE
         audio_scope = title_mix or title_hover or title_click
-        if (nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE)
+        if (nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, STORY_PREFIX_MODE)
                         or not cache_only)
-                or ((audio_scope or escape_probe or letter_probe or album_exit) and (not nosync or not cache_only))):
+                or ((audio_scope or escape_probe or letter_probe or album_exit or story_prefix) and (not nosync or not cache_only))):
             raise SourceFailure(SourceStage.NOSYNC_INVALID)
         if mode == "rehearse":
             if cache_only:
@@ -1521,7 +1541,7 @@ def main():
             import sr_accept
             print("PREFLIGHT=PASS ORIGINAL_PAIR=NOT_RUN")
             return 0
-        if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, "input-diagnostic",
+        if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, STORY_PREFIX_MODE, "input-diagnostic",
                          "input-virtual-desktop", "surface-virtual-desktop",
                          "surface-virtual-gdi", "surface-virtual-windowed", "present-trace-virtual",
                          CORE_TRACE_MODE, WARNING_TRACE_MODE, "surface-virtual-windowed-large", MATRIX_MODE, FPS_MATRIX_MODE, "check-source")
@@ -1533,7 +1553,7 @@ def main():
         b = os.environ.pop("SR_OPENING_REFS_DRIVE_FILE_ID", "")
         calibration = expected.get("reference_mode") == "native-calibration"
         diagnostic = mode in ("input-diagnostic", "input-virtual-desktop")
-        virtual = mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE)
+        virtual = mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, STORY_PREFIX_MODE)
         surface_modes = {"surface-virtual-desktop": "virtual", "surface-virtual-gdi": "virtual-gdi",
                          "surface-virtual-windowed": "virtual-windowed"}
         surface_only = mode in surface_modes
@@ -1550,9 +1570,9 @@ def main():
         if (diagnostic or virtual or surface_only or native_only or album_exit) and not calibration:
             raise ValueError("mode requires native calibration")
         cursor = "source_missing"
-        if not a or (not calibration and not b):
+        if not story_prefix and (not a or (not calibration and not b)):
             raise ValueError("missing private source")
-        if a_pin:
+        if a_pin and not story_prefix:
             if not re.fullmatch("[0-9a-f]{64}", a_pin):
                 raise SourceFailure(SourceStage.LOCATOR_PIN_INVALID)
             if not hmac.compare_digest(hashlib.sha256(a.encode("utf-8")).hexdigest(), a_pin):
@@ -1580,7 +1600,7 @@ def main():
         python = temp/"urgal-gdown"/"bin"/"python"
         # Keep the venv interpreter's original path so its package resolution
         # still uses that venv. Check both local executables before any fetch.
-        if any(not p.is_file() or not os.access(p, os.X_OK) for p in (godot, python) if p is not None):
+        if any(not p.is_file() or not os.access(p, os.X_OK) for p in (godot, None if story_prefix else python) if p is not None):
             raise ValueError("runner executables")
         with tempfile.TemporaryDirectory(prefix="urgal-opening-", dir=temp) as d:
             run = Path(d)
@@ -1664,7 +1684,9 @@ def main():
                     env[ESCAPE_PAIR_WORKER] = "1"
                 if letter_probe:
                     env[LETTER_PAIR_WORKER] = "1"
-                print("OPENING_FPS_PROFILE=matched_nosync")
+                if story_prefix:
+                    env[STORY_PREFIX_WORKER] = "1"
+                print("OPENING_FPS_PROFILE=" + ("story_prefix_nosync" if story_prefix else "matched_nosync"))
             elif album_exit:
                 print("OPENING_FPS_PROFILE=album_exit_nosync")
             elif title_mix:
@@ -1683,7 +1705,17 @@ def main():
                                     sys.executable, "-B", __file__, "_worker", d, str(godot) if godot is not None else ""],
                                    cwd=ROOT, env=env, check=False, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if album_exit:
+            if story_prefix:
+                from opening_story_prefix import published
+                story_details = published(child.returncode, run/"report.json", read_report)
+                if story_details is not None:
+                    stage = "story_prefix"
+                elif child.returncode == 2:
+                    # Existing strict, fixed opening failure labels only. No
+                    # success table or port role is eligible in this mode.
+                    _, stage = published_status(child.returncode, run/"report.json",
+                                                opening_details=opening_details, matched_nosync=True)
+            elif album_exit:
                 from hosted_album_exit import published
                 album_exit_details = published(child.returncode, run/"report.json", read_report)
                 if album_exit_details is not None:
@@ -1765,6 +1797,8 @@ def main():
         print("OPENING_ESCAPE_PANEL=" + json.dumps(opening_details["escape_panel"], separators=(",", ":")))
     if "letter_continuation" in opening_details:
         print("OPENING_LETTER_CONTINUATION=" + json.dumps(opening_details["letter_continuation"], separators=(",", ":")))
+    if story_details is not None:
+        print("OPENING_STORY_PREFIX=" + json.dumps(story_details, separators=(",", ":")))
     print(f"ORIGINAL_PAIR={status} CURSOR={cursor if stage == 'unverified' else stage}{focus}{xbutton}{opening_phase}")
     return {"PASS": 0, "DIFF": 1}.get(status, 2)
 

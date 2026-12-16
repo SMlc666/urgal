@@ -190,6 +190,29 @@ class OwnedVmReader:
         except (OSError, ValueError, struct.error):
             return None
 
+    def story_landmark(self):
+        """Fixed A01/A02 predicates, never an arbitrary native-read surface."""
+        from native_story_trigger import story_state
+
+        return story_state(self._read)
+
+    def a01_story_prefix_wait(self):
+        """Bracket the typed snapshot and live dialogue controls."""
+        from native_story_trigger import PREFIX_LABELS
+        from opening_letter_route import INTERLUDE, State
+
+        before = self.story_landmark()
+        pc = next((pc for pc, label in PREFIX_LABELS.items() if label == before), None)
+        if pc is None:
+            return None
+        geometry = self.novel_wait_geometry()
+        if geometry is None or self.story_landmark() != before:
+            return None
+        _, _, _, _, _, _, _, x, y, flags, _ = geometry
+        if pc == INTERLUDE:
+            return State(pc, "interlude") if not all(flags[:2]) else None
+        return State(pc, "wait", (x, y)) if all(flags) else None
+
     def wine9_tick_ms(self):
         """Clock witness for the separately version-pinned Wine 9 diagnostic."""
         data = self._read(_WINE9_TICK_LOW, 4)
