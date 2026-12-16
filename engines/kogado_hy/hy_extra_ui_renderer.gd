@@ -282,7 +282,8 @@ func _load_song_card(game_dir: String, codec: Object, song_code: String) -> void
 	_song_info_cache[song_code] = UrgalSurface.from_bytes(d_raw) if not d_raw.is_empty() else null
 
 
-func render_song_select(game_dir: String, codec: Object, code: String, hovered_id: String = "", anim_tick: int = 0, pressed_id: String = "") -> bool:
+func render_song_select(game_dir: String, codec: Object, code: String, hovered_id := "",
+		anim_tick := 0, pressed_id := "", publish := true) -> bool:
 	if surface_renderer == null or surface_renderer.framebuffer == null:
 		return false
 	var dst := surface_renderer.framebuffer.surface
@@ -293,7 +294,8 @@ func render_song_select(game_dir: String, codec: Object, code: String, hovered_i
 	for action: String in _song_actions:
 		_song.set_state(_song_actions[action], {"hovered": action == hovered_id, "pressed": action == pressed_id, "ticks": anim_tick})
 	_song.paint(dst, _song_asset.bind(code))
-	surface_renderer.framebuffer.present()
+	if publish:
+		surface_renderer.framebuffer.present()
 	return true
 
 

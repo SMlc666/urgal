@@ -756,17 +756,40 @@ func free_play_songs() -> PackedStringArray:
 	return engine.profile.free_play_songs(engine.game_dir, system_data.unlocked_bgm)
 
 
+func submit_free_play() -> bool:
+	if app_state != AppState.TITLE:
+		return false
+	var rule := engine.profile.free_play_entry_rule() if engine.profile != null else ""
+	return _open_song_select("", rule)
+
+
 func open_song_select(resume_code := "") -> bool:
+	return _open_song_select(resume_code, "")
+
+
+func _open_song_select(resume_code: String, entry_rule: String) -> bool:
 	_forms.clear_song_select_pointer()
 	song_sel_codes = free_play_songs()
 	song_sel_index = maxi(0, song_sel_codes.find(resume_code))
 	if song_sel_codes.is_empty():
 		enter_title()
 		return false
+	if not entry_rule.is_empty():
+		surface_renderer.move_title_cursor(Vector2i(-1, -1), false)
 	app_state = AppState.SONG_SELECT
 	_start_title_bgm() # 42254D: also restarts after an actual performance.
+	if not entry_rule.is_empty():
+		if surface_renderer.paint_title_base(title_hovered) and _page_wipe.begin(
+				framebuffer, surface_renderer.load_surface(entry_rule), _paint_song_selector.bind(false), true):
+			framebuffer.present() # 41F908 captures the released source, not the held tile.
+			return true
 	_render_current_state()
 	return true
+
+
+func _paint_song_selector(publish: bool) -> bool:
+	return extra_ui_renderer.render_song_select(engine.game_dir, engine.codec, selected_song_code(),
+		song_sel_hovered, _forms._song_select_ticks, extra_ui_renderer.captured_song_select(), publish)
 
 
 func open_album_menu() -> void:
@@ -1640,8 +1663,7 @@ func _render_current_state() -> void:
 		elif avg_menu_open:
 			system_ui_renderer.render_menu_win(true)
 	elif app_state == AppState.SONG_SELECT:
-		extra_ui_renderer.render_song_select(engine.game_dir, engine.codec, selected_song_code(),
-			song_sel_hovered, _forms._song_select_ticks, extra_ui_renderer.captured_song_select())
+		_paint_song_selector(true)
 	elif app_state == AppState.ALBUM_MENU:
 		extra_ui_renderer.render_album(album_page, album_hovered_slot, album_viewing_cg, system_data.get_good_end_count(), system_data.get_bad_end_count(), system_data.unlocked_cgs, album_viewing_variant)
 	elif app_state == AppState.MUSIC_MODE:

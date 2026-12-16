@@ -17,6 +17,7 @@ var _size := Vector2i.ZERO
 var _elapsed := 0.0
 var _last_step := 0
 var _terminal_tick := -1
+var _publish_terminal := false
 var _prepared_usec := -1
 var _last_dispatch_usec := -1
 var _continuous_unscaled_dispatch := false
@@ -43,7 +44,8 @@ func cancel() -> void:
 	_rule = PackedByteArray()
 
 
-func begin(fb: UrgalFramebuffer, mask: UrgalSurface, draw_offscreen: Callable) -> bool:
+func begin(fb: UrgalFramebuffer, mask: UrgalSurface, draw_offscreen: Callable,
+		publish_terminal := false) -> bool:
 	cancel()
 	if mask == null or not mask.is_valid() or mask.image.get_size() != fb.logical_size or mask.image.has_mipmaps():
 		return false
@@ -54,6 +56,7 @@ func begin(fb: UrgalFramebuffer, mask: UrgalSurface, draw_offscreen: Callable) -
 	fb.surface = original
 	if not drawn:
 		return false
+	_publish_terminal = publish_terminal
 	_size = fb.logical_size
 	_source = original.image.get_data()
 	_target = page.image.get_data()
@@ -120,7 +123,7 @@ func tick(fb: UrgalFramebuffer, codec: Object, delta: float, sync_30 := false,
 		else:
 			pixels = _software_blend(step)
 	# Some masks (including Star) saturate before the input gate expires.
-	if pixels != fb.surface.image.get_data():
+	if (step == 255 and _publish_terminal) or pixels != fb.surface.image.get_data():
 		fb.surface.image.set_data(fb.logical_size.x, fb.logical_size.y, false, Image.FORMAT_RGBA8, pixels)
 		fb.present()
 	_last_step = step

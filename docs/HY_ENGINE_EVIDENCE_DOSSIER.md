@@ -167,6 +167,40 @@ trials. This is not a Native Windows presentation or suspension-timing
 claim, and the first dispatch and 30fps terminal rules remain separate.
 
 
+### Title → Free Play selector Windmill (#51)
+
+Title's `443070` callback plays the UI sound and posts event 4. The ordinary
+fresh SRSys enables only SR01 (`403B51..403B6B`); `448196..448318` filters the
+installed packs before selector indexing. `42254D` requests looped Track14
+before the transition. `4176BF..4176EC` keeps the current track when its index
+and loop match; do not restart an already-owned Title loop.
+
+`42255C..422560 → 41F908` snapshots the outgoing front and the prepared
+selector. **Supervisor selector 27** selects `FadeMask14_Windmill.bmp` at
+`41F7A1`, kernel 14; **Stage selector 26** is a different namespace.
+The mode-7 path at `41C13D..41C176` presents the source before progressing;
+there is no separate Wait page here. `412488..41250A` uses logical step
+`8p` on the interior and copies the complete target at p32. The draw sets
+the terminal flag; its later consumption at `41B6B9..41B6D9` returns to
+mode 1 and signals the wait entered at `41F863`. Only afterward does
+`422578` attach the selector before entering the ordinary UI loop.
+
+The port reuses the released-page wipe compositor and its Full/NoSync vs
+30fps terminal delivery rules. The selector is composed offscreen, then the
+released cursor-free Title is submitted before interior Windmill phases;
+p32 submits even when the mask has already converged. Early inputs are not
+transferred into the selector. Invalid or missing mask art falls back to the
+existing direct selection, and an empty selection stays at Title. A direct
+selector reopen, retry, or return is not a Title Free Play activation. In
+particular, PLAY's Wait → supervisor 20 Swirl → Musicu Curtain is unchanged.
+
+`test_hy_freeplay_windmill.gd` uses Window mouse/key input, an independent
+scalar mask sample, early/late input probes, malformed and early-saturation
+controls, and a controlled game timer. Its optional locally supplied SR
+resources also check the real DFM, Windmill pixels and unchanged ownership
+of Track14. These are software/dummy-mixer checks, not original executable
+display, audio output or physical frame cadence measurements.
+
 ### AVG MenuWin DFM descriptors and native stagger
 
 `TSubWinUnit` names `MenuWin` and nine child buttons with Tags 0–8.
