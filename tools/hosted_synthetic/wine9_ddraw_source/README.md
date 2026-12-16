@@ -355,3 +355,14 @@ change requires updating all three layers; the previous format is not evidence
 for this build. The generated test binds these checks to the patched trace
 source. A failed package job prints one fixed last checkpoint so the next
 run can distinguish compile failure from a linked or packaged marker refusal.
+
+The hosted generated run 14 accepted the rebuilt package but refused source
+classification as `layout_source_allocation` on both positive runs (with and
+without fixture withholding); its NoSync controls advanced and stayed quiet.
+That earlier label combined two checks. The build now separately classifies
+pointer inequality, allocation-span inequality, or both. All three still
+refuse before reading pixels. In this Wine build, the GDI flip rotates
+DC/bitmap, heap address and the private probe's creation receipt; it does
+not rotate the subresource span with those fields. This explains why a
+span mismatch is plausible but does not establish which check failed on
+run 14, or what the original game's Full presentation did.
