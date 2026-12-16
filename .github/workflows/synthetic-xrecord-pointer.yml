@@ -7,6 +7,9 @@ on:
       - .github/workflows/synthetic-xrecord-pointer.yml
       - tools/asset_free_ci_guard.sh
       - tools/hosted_synthetic/check_xrecord_pointer.py
+      - tools/hosted_synthetic/check_a01_seed_private_channel.py
+      - tools/hosted_synthetic/test_a01_seed_private_channel.py
+      - tools/sr_runtime_observer/opening_a01_port_seed_transfer.py
       - tools/sr_runtime_observer/opening_a01_batch_pointer_trace.py
       - tools/sr_runtime_observer/test_opening_a01_batch_pointer_trace.py
       - tools/sr_runtime_observer/opening_a01_ordinary_batch_ledger.py
@@ -77,3 +80,18 @@ jobs:
           env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
               URGAL_SR_DIR= KOGADO_SR_DIR= YOSUGA_GAME_DIR= \
               timeout --kill-after=10s 40s /usr/bin/python3 -B tools/hosted_synthetic/check_xrecord_pointer.py
+      - name: Qualify an owned generated no-input seed handoff
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d -- "${RUNNER_TEMP}/urgal-synthetic-seed.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -m 700 -- "$work/home" "$work/tmp"
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              URGAL_SR_DIR= KOGADO_SR_DIR= YOSUGA_GAME_DIR= \
+              timeout --kill-after=10s 40s /usr/bin/python3 -B -m unittest discover \
+              -s tools/hosted_synthetic -p test_a01_seed_private_channel.py
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              URGAL_SR_DIR= KOGADO_SR_DIR= YOSUGA_GAME_DIR= \
+              timeout --kill-after=10s 40s /usr/bin/python3 -B tools/hosted_synthetic/check_a01_seed_private_channel.py \
+              --fixture-x11 /usr/bin/Xvfb
