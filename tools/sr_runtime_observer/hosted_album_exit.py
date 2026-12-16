@@ -8,7 +8,7 @@ import time
 from PIL import Image
 
 from native_opening_calibration import observe_title
-from opening_album_exit import Anchors, FRAME_MS, LIMIT_MS, RESULT_STAGES, Shot, measure, safe_receipt
+from opening_album_exit import Anchors, LIMIT_MS, RESULT_STAGES, Shot, measure, safe_receipt
 from opening_escape_stable import Interval, NS_MS, Unobserved
 from opening_escape_x11 import record_scope
 from opening_first_route import OwnedOpeningWindow, VirtualOpeningWindow
@@ -79,9 +79,7 @@ def route(win,ref,role,checkpoint):
     held=[]
     def verify_held():
         present=shot()
-        if (present.interval.end-present.interval.begin>FRAME_MS*NS_MS
-                or not ref.page_is(present.image,"album") or not ref.button_is(present.image,"held")):
-            raise Unobserved("held_source_unverified")
+        ref.check_held(present)
         held.append(present)
 
     # Capture the post-up sample in the input owner's verified scope.
