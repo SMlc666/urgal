@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from PIL import Image, ImageDraw
-from native_story_trigger import PREFIX_WAITS
+from native_story_trigger import EXTENDED_WAITS, PREFIX_WAITS
 from opening_escape_stable import Acquired, Interval, NS_MS, Unobserved
 from opening_letter_route import (Bracket, INTERLUDE_ACTIONS, INTERLUDE_CLOSE,
                                   INTERLUDE_TEXT, State)
@@ -31,19 +31,21 @@ def frame(pc, label=True):
 
 
 class Route:
-    def __init__(self, behavior=None):
+    def __init__(self, behavior=None, *, extend=False):
         self.now = 1_000 * NS_MS
         self.cursor = 0
         self.approved = 0
         self.behavior = behavior
         self.during_approval = False
-        self.images = {pc: frame(pc, behavior != "dark") for pc in PREFIX_WAITS}
+        self.extend = extend
+        self.plan = EXTENDED_WAITS if extend else PREFIX_WAITS
+        self.images = {pc: frame(pc, behavior != "dark") for pc in self.plan}
 
     def sleep(self, seconds):
         self.now += round(seconds * 1000) * NS_MS
 
     def sample(self):
-        state, image = self.images[PREFIX_WAITS[self.cursor]]
+        state, image = self.images[self.plan[self.cursor]]
         start = self.now
         self.sleep(.001)
         if self.during_approval and self.behavior == "ownership":
@@ -68,7 +70,7 @@ class Route:
 
     def run(self, diagnostic=None):
         return _run(self.sample, self.click, lambda: None,
-                    clock=lambda: self.now, sleep=self.sleep, diagnostic_272=diagnostic)
+                    clock=lambda: self.now, sleep=self.sleep, diagnostic_272=diagnostic, extend=self.extend)
 
 
 class StoryPrefixTests(unittest.TestCase):
@@ -240,3 +242,54 @@ class StoryPrefixTests(unittest.TestCase):
         with self.assertRaisesRegex(prefix.PrefixRefusal,"story_prefix_wait_unobserved") as late_row:
             late.run(lambda: "target_unbracketed")
         self.assertEqual((late_row.exception.expected_pc,late.approved),(272,4))
+
+
+    def test_extended_plan_fits_authored_ticks_and_refuses_wrong_marker_without_retry(self):
+        class ExtendedRoute(Route):
+            def __init__(self, wrong=False):
+                super().__init__(extend=True)
+                self.eligible_at=0
+                self.wrong=wrong
+
+            def click(self, approve):
+                before, (down,up), samples=super().click(approve)
+                pc=self.plan[self.cursor]
+                # Independent source bound: number of 30Hz ticks needed by
+                # each line at 5 ticks/cell. A fourth source case at 444
+                # also checks there is no twelfth click.
+                cells={372:34,402:30,424:21,444:12}.get(pc,0)
+                self.eligible_at=down.begin + ((cells*5*1000+29)//30)*NS_MS
+                return before, (down,up), samples
+
+            def sample(self):
+                if self.now < self.eligible_at:
+                    lo=self.now
+                    self.sleep(.001)
+                    return Bracket(Acquired(Interval(lo,self.now),None),None,None)
+                if self.wrong and self.plan[self.cursor] == 402:
+                    st,im=frame(402,label=False)
+                    lo=self.now
+                    self.sleep(.001)
+                    return Bracket(Acquired(Interval(lo,self.now),im),st,st)
+                return super().sample()
+
+        full=ExtendedRoute()
+        self.assertEqual(full.run(),"a01_prefix_through_444")
+        self.assertEqual(full.approved,11)
+        wrong=ExtendedRoute(wrong=True)
+        with self.assertRaisesRegex(prefix.PrefixRefusal,"story_prefix_wait_unobserved") as caught:
+            wrong.run()
+        self.assertEqual((caught.exception.expected_pc,wrong.approved),(402,9))
+
+    def test_publisher_keeps_extended_scope_distinct(self):
+        with TemporaryDirectory() as root:
+            path=Path(root)/"report.json"
+            for row, old_ok, next_ok in (
+                (prefix.OBSERVED,True,False),
+                (prefix.OBSERVED_EXTENDED,False,True),
+                ({"status":"NOT_RUN","stage":"story_prefix_wait_unobserved","expected_pc":444},False,True),
+                ({"status":"NOT_RUN","stage":"story_prefix_wait_unobserved","expected_pc":446},False,False),
+            ):
+                path.write_text(json.dumps(row))
+                self.assertEqual(prefix.published(2,path,read_report),row if old_ok else None)
+                self.assertEqual(prefix.published(2,path,read_report,extend=True),row if next_ok else None)

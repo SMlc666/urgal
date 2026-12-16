@@ -132,3 +132,41 @@ or a completed stable visual cohort. Diagnostic-only typed states never
 authorize input or validate the route. In particular a TEXT boundary does
 not prove glyphs drew, a previous-wait sample does not prove the click was
 ignored, and an absence of a category is not evidence of absence.
+
+### Opt-in next four Novel waits
+
+The verified `story-prefix-virtual` mode still stops at PC342. The separately
+selected `story-prefix-next-virtual` uses the same authorized cache-only,
+original-only NoSync policy and original prefix. It may admit four more
+ordinary gestures in that same process, each with the same typed/pixel
+and owned-pair gates, and stops at the settled PC444 wait without clicking.
+A success receipt is `a01_prefix_through_444`; the original opening-pair
+result is still NOT_RUN. The default/extended publishers do not accept
+one another's success labels.
+
+The next pinned script segments are:
+
+| From → waiting cursor | TEXT PCs | Printable cells | Nominal typewriter at S60/P100 | Guard |
+| --- | --- | ---: | ---: | ---: |
+| 342 → 372 | 358, 368 | 25+9 | 5.667 s | 7.0 s |
+| 372 → 402 | 388, 398 | 25+5 | 5.000 s | 6.5 s |
+| 402 → 424 | 420 | 21 | 3.500 s | 5.0 s |
+| 424 → 444 | 440 | 12 | 2.000 s | 3.5 s |
+
+These are source-derived text-only floors with bounded observational slack,
+not measured original times. In a production authored Urgal software run
+the next four release-to-settled intervals were 346, 307, 214 and 124
+delivered 60 Hz ticks, respectively. The extended route has its own 90 s
+ceiling; no changes to the prior 64 s mode. Its optional authored port test
+uses the same entry point as above plus `-- --extend`.
+
+All four new checkpoints are typed A01 click waits in Novel mode, not a
+film or choice. The marker's actual native geometry and independent window
+pixels must still pass; the port marker positions are not copied into
+the native classifier. Source PC444 starts a page-clear opcode (`0x42`) after
+the wait, so the extended route does not erase that page. The much later
+authored movie boundary PC2472 is a different owner/mode/optical gate.
+A future extension must prove an actual typed native media mode with its
+live owned decoded frame before permitting one normal movie dismissal;
+a script cursor or black frame alone authorizes no input. No film, A02,
+or original runtime observation is attributed to this new scope yet.
