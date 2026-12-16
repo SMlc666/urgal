@@ -5,7 +5,7 @@ from subprocess import SubprocessError
 
 from native_opening_calibration import AVG_SLOT, AVG_VTABLE, PANEL_VTABLE, SUBWIN_VTABLE
 from native_story_trigger import _heap, _read_proof
-from opening_actor_effects import EFFECTS, WAIT
+from opening_actor_effects import EFFECTS, NATIVE_WAIT
 from opening_a01_env12 import Sample
 from opening_a01_first_actor import ACTORS, BG, WAITS
 from opening_a01_room_ordinary import MES_BOOK, _body, _optics, interlude_pixels, room_art
@@ -71,7 +71,8 @@ def stable_native(read, *, diagnostic=False):
             if exact(0x5FD114,1) != b"\0":
                 return "actor_effect_native_" + field
             field = "calendar"
-            if exact(0x5E093C,4) != bytes((11,27,18,0)):
+            calendar = exact(0x5E093C,4)
+            if calendar != bytes(NATIVE_WAIT[5:9]):
                 return "actor_effect_native_" + field
             field = "stage_id"
             if u32(BG) != 1260:
@@ -119,7 +120,7 @@ def stable_native(read, *, diagnostic=False):
                 return "actor_effect_native_" + field
         except (OSError, ValueError):
             return "actor_effect_native_" + field
-        return avg,stage,sub,timewin
+        return avg,stage,sub,timewin,calendar
 
     result = _read_proof(read,classify)
     if type(result) is tuple:
@@ -212,7 +213,7 @@ def capture_motion(window,native,scope,terminal,checkpoint,verify_owner,*,clock=
                         or _body(image) != previous_body):
                     raise Unobserved("actor_effect_bracket")
                 book_seen |= sum(image.crop(MES_BOOK).convert("L").histogram()[220:]) >= 40
-                return Sample(scope,Interval(begin,clock()),WAIT,WAIT,image)
+                return Sample(scope,Interval(begin,clock()),NATIVE_WAIT,NATIVE_WAIT,image)
 
             # Setup can take longer than a frame. Requalify the exact same
             # in-process receiver under the passive listener before starting.
