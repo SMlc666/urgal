@@ -111,7 +111,7 @@ class XSyncValue(c.Structure):
 
 
 class SystemCounter(c.Structure):
-    _fields_ = [("counter", c.c_ulong), ("name", c.c_char_p), ("resolution", XSyncValue)]
+    _fields_ = [("name", c.c_char_p), ("counter", c.c_ulong), ("resolution", XSyncValue)]
 
 
 class ServerClock:

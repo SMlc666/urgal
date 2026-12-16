@@ -380,3 +380,15 @@ small guard delay around these deliberate synthetic observations; the
 original worker does not. Exact live hosted testing is still necessary:
 running a diagnostic can change scheduling, so disappearance of black
 requires a same-host no-probe comparison and is not a repair.
+
+[The first generated clock attempt](https://github.com/SMlc666/urgal/actions/runs/49775787473/job/153345921255)
+failed before the fixture phases in Python. Its foreign-function
+binding had swapped the name-pointer and counter-ID fields of
+`XSyncSystemCounter`; accessing the name could therefore dereference
+an XID as a pointer. The corrected layout follows the
+[X.Org C binding](https://xorg.freedesktop.org/archive/X11R7.6/doc/libXext/synclib.html).
+Generated CI compares every used field offset, size and alignment
+against a program built with the distro Xlib headers, rejects the old
+reversed layout, and then separately exercises the C and ctypes
+SERVERTIME queries under private Xvfb. Both the standalone check and the
+full generated fixture run with Python's fault handler enabled.
