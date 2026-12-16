@@ -36,3 +36,28 @@
 
 - **原版静态证据：** `0x7C` 的实际表项是 `426C9C`（早期笔记的 `426C68` 属于 `0x7A`，不要照抄）。续跑原因 4 时 `4358BE` 把结果推回脚本栈；正常结算的值来自 `441C3C`，是 0–59 的最终人气槽。结果状态、Free Play 排名分数和脚本返回寄存器是不同东西；后者由后续脚本指令自行写入。
 - **移植验收：** [结果回传回归](../tests/kogado_hy/test_hy_rhythm_result.gd)。这不证明头一键的真实音频判定、退出按键时机或联网排行。
+
+## Settled room rendering cost
+
+The Type 5 window effect adds `alpha >> 3` to each masked pixel. Areas
+outside the precomputed alpha support therefore cannot change the frame.
+Clip only that scan in the live masked room pass. Keep mask identity,
+random state, per-tick simulation, unmasked weather, and retained outgoing
+weather independent.
+
+During a settled ordinary dialogue, the frame art is blended over the
+already painted backdrop. A repeated, eligible full-frame-art region
+can reuse the previous blend only if the source art and the backdrop
+region match byte for byte, including alpha. Retain the normal
+compositor for partial/clipped, animated, and non-settled draws. Do not
+reuse buttons, text, or the page indicator through this cache.
+
+On a generated 640×480 room at 60 host deliveries per second, the sparse
+window raster's Linux CPU median fell from 0.65 to 0.16 ms; that change
+alone reduced full software composition from 7.11 to 6.44 ms. For the
+independent frame cache, a predominantly transparent rim control fell by
+roughly 0.6–0.8 ms in full CPU composition. The dense rain control had no
+repeatable gain. The paired runs matched the entire RGBA sequence, frame
+submission indices, and random-state progression. These are generated
+desktop CPU measurements, not Android FPS, a GPU upload benchmark, or
+evidence about the first glyph after tapping to continue.

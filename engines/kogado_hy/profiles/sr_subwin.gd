@@ -28,11 +28,20 @@ var _mes_text_key := []
 var _mes_text_font: HyBitmapFont
 var _mes_text_base := PackedByteArray()
 var _mes_text_result: Image
+# Both the incoming RGBA and the immutable-looking panel art are checked
+# byte-for-byte. No assumed equivalence to a different alpha compositor.
+var _mes_frame_rect := Rect2i()
+var _mes_frame_source := PackedByteArray()
+var _mes_frame_base := PackedByteArray()
+var _mes_frame_result: Image
 
 
 func bind(form: Dictionary, load_surface: Callable, codec: Object = null) -> void:
 	_painted_buttons.clear()
 	_clear_mes_text_cache()
+	_mes_frame_source = PackedByteArray()
+	_mes_frame_base = PackedByteArray()
+	_mes_frame_result = null
 	_tone_codec = codec
 	_load = load_surface
 	authored = form.get("class") == "TSubWinUnit" and _build(form)
@@ -451,7 +460,7 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 	elif tree.visible("MesWin"):
 		tree.set_state("MesBack", {"alpha": clampi(int(state.get("mes_alpha", 191)), 0, 255)})
 		_paint("MesBack", dst)
-		_paint("MesFrame", dst)
+		_draw_mes_frame(dst, bool(state.get("waiting_click", false)))
 		tree.set_state("MesRain", {"blit": dst.image.blit_rect})
 		_paint("MesRain", dst)
 		for id in buttons:
@@ -485,6 +494,46 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 		tree.paint_node(wait_id, dst, _load)
 	if tree.visible("SelWin"):
 		_draw_choices(dst, font, state)
+
+
+func _draw_mes_frame(dst: UrgalSurface, settled: bool) -> void:
+	# Avoid a full 545×120 Godot blend on repeated room waits, but retain
+	# normal paint for unusual DFM forms, transitions, clips and aliases.
+	var id := "MesFrame"
+	var panel := tree.node(id)
+	var settings: Dictionary = panel.state
+	var image := dst.image
+	if not settled or panel["class"] != "THyRGBPanel" or not tree.visible(id) \
+			or int(settings.blocks) != 1 or String(settings.asset).is_empty() \
+			or settings.has("tile") or settings.has("blit") or settings.get("offset", Vector2i.ZERO) != Vector2i.ZERO \
+			or int(settings.get("alpha", 255)) != 255 or image.get_format() != Image.FORMAT_RGBA8 or image.has_mipmaps():
+		_paint(id, dst)
+		return
+	var bounds := tree.rect(id)
+	var art: UrgalSurface = _load.call(settings.asset)
+	if art == null or not art.is_valid() or art.image == image or art.image.get_format() != Image.FORMAT_RGBA8 \
+			or art.get_width() > 640 or art.get_height() > 120 or art.image.has_mipmaps():
+		_paint(id, dst)
+		return
+	bounds.size = bounds.size.min(art.image.get_size())
+	if not bounds.has_area() or not Rect2i(Vector2i.ZERO, image.get_size()).encloses(bounds):
+		_paint(id, dst)
+		return
+	var source_rect := Rect2i(Vector2i.ZERO, bounds.size)
+	var source := art.image.get_data() if bounds.size == art.image.get_size() else art.image.get_region(source_rect).get_data()
+	var before := image.get_region(bounds).get_data()
+	var repeats := _mes_frame_rect == bounds and _mes_frame_source == source and _mes_frame_base == before
+	if repeats and _mes_frame_result != null:
+		tree.set_state(id, {"frame": 0})
+		image.blit_rect(_mes_frame_result, source_rect, bounds.position)
+		return
+	_paint(id, dst)
+	_mes_frame_rect = bounds
+	_mes_frame_source = source
+	_mes_frame_base = before
+	# Animated art or motion under the frame frequently misses. Promote
+	# only after the identical input repeats; do not capture every miss.
+	_mes_frame_result = image.get_region(bounds) if repeats else null
 
 
 func _clear_mes_text_cache() -> void:

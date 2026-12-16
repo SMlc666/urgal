@@ -402,6 +402,52 @@ func _window_weather_pixels() -> void:
 	p.free()
 
 
+class ClipWitness extends HyRainEffect:
+	var seen := Rect2i()
+	func render_masked_window(dst: UrgalSurface, alpha: Image, tier: int, clip := Rect2i()) -> void:
+		seen = clip
+		super.render_masked_window(dst, alpha, tier, clip)
+
+
+func _window_support_clip() -> void:
+	var sr := HySurfaceRenderer.new()
+	var target := UrgalSurface.new(640, 480)
+	var oracle := UrgalSurface.new(640, 480)
+	var rain := ClipWitness.new(0, true)
+	sr._window_weather = rain
+	var bg := Color8(63, 109, 248)
+	var zero := Color8(bg.r8, bg.g8, bg.b8, 0)
+	var state := {"bg_id": 1260, "stage_asset": 265, "masked_window_rain": true}
+	for bounds: Rect2i in [Rect2i(37, 63, 77, 128), Rect2i(491, 277, 149, 203), Rect2i(0, 0, 640, 480)]:
+		var asset := UrgalSurface.new(640, 480, zero)
+		asset.image.fill_rect(bounds, Color8(bg.r8, bg.g8, bg.b8, 96))
+		# Lift boundary, overlap, inclusive edge and saturation.
+		asset.image.set_pixelv(bounds.position, Color8(bg.r8, bg.g8, bg.b8, 8))
+		asset.image.set_pixelv(bounds.position + Vector2i(1, 1), Color8(bg.r8, bg.g8, bg.b8, 7))
+		sr._surface_cache["EvBG/srbg265"] = asset
+		sr.set_window_weather_stage(state)
+		sr._render_stage_to(target, state, true)
+		for tier in range(5):
+			state.rain_level = tier
+			rain.x[0] = bounds.position.x
+			rain.y[0] = bounds.position.y - 240
+			rain.x[1] = bounds.end.x - 1
+			rain.y[1] = bounds.end.y - 1
+			rain.x[2] = rain.x[1]
+			rain.y[2] = rain.y[1]
+			oracle.image.fill(bg)
+			var exact := HyRainEffect.new()
+			exact.x = rain.x
+			exact.y = rain.y
+			exact.render_masked_window(oracle, asset.image, tier) # unbounded reference
+			sr._render_stage_to(target, state, true)
+			check(rain.seen == bounds, "live stage passes the current immutable alpha support clip")
+			check(target.image.get_data() == oracle.image.get_data(),
+				"bounded and unbounded Type 5 render exact RGBA at tier %d" % tier)
+			check(sr.advance_window_weather(2.0 / 30.0, false), "seed still advances and marks damage")
+
+
+
 func _run() -> void:
 	var sr := HySurfaceRenderer.new()
 	var fb := UrgalFramebuffer.new()
@@ -409,6 +455,7 @@ func _run() -> void:
 	_cold_calendar_deliveries(sr)
 	_clock_pixels(sr, fb)
 	_window_weather_pixels()
+	_window_support_clip()
 	var base := UrgalSurface.new(640, 480, Color8(221, 175, 139))
 	sr._surface_cache["EvBG/srbg585"] = base
 	sr._surface_cache["EvBG/srbg360"] = UrgalSurface.new(640, 480, Color.CYAN)

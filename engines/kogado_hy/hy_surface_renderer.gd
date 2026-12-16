@@ -39,6 +39,7 @@ var _window_weather: HyRainEffect
 var _window_weather_asset := -1
 var _window_weather_source: Image
 var _window_weather_mask: Image
+var _window_weather_bounds := Rect2i()
 var _window_weather_unmasked := false
 var _window_weather_unmasked_ink := false
 var _window_weather_fraction := 0.0
@@ -584,6 +585,7 @@ func _bind_window_weather_source(source: Image, unmasked := false) -> void:
 		return
 	_window_weather_source = source
 	_window_weather_mask = null
+	_window_weather_bounds = Rect2i()
 	_window_weather_unmasked = unmasked
 	_window_weather_unmasked_ink = false
 	if _retained_weather == null:
@@ -598,7 +600,9 @@ func _bind_window_weather_source(source: Image, unmasked := false) -> void:
 				_window_weather_unmasked_ink = true
 				break
 	else:
-		_window_weather_mask = _window_mask_with_ink(source)
+		_window_weather_bounds = _window_mask_bounds_with_ink(source)
+		if _window_weather_bounds.has_area():
+			_window_weather_mask = source
 	if unmasked or _window_weather_mask != null:
 		# 429F2D and 42A721 avoid reseeding while selector and art agree.
 		if _window_weather == null:
@@ -607,19 +611,19 @@ func _bind_window_weather_source(source: Image, unmasked := false) -> void:
 			_window_weather.reset()
 
 
-static func _window_mask_with_ink(source: Image) -> Image:
+static func _window_mask_bounds_with_ink(source: Image) -> Rect2i:
 	# Masks with A<8 everywhere cannot add a single RGB byte in Type 5.
 	var bounds := source.get_used_rect().intersection(Rect2i(0, 0, WIDTH, HEIGHT))
 	if not bounds.has_area():
-		return null
+		return Rect2i()
 	var bytes := source.get_data()
 	var stride := source.get_width() * 4
 	for y in range(bounds.position.y, bounds.end.y):
 		var row := y * stride
 		for x in range(bounds.position.x, bounds.end.x):
 			if bytes[row + x * 4 + 3] >= 8:
-				return source
-	return null
+				return bounds
+	return Rect2i()
 
 
 func advance_window_weather(delta: float, simple: bool) -> bool:
@@ -691,7 +695,9 @@ func _render_stage_to(target: UrgalSurface, state: Dictionary, bind_weather: boo
 			if record_weather != null:
 				record_weather.base = _stage_base_color
 		elif weather_source == _window_weather_mask:
-			_window_weather.render_masked_window(target, weather_source, tier)
+			# Loaded stage sources are immutable. Outside the already
+			# validated alpha support, the native lift is always zero.
+			_window_weather.render_masked_window(target, weather_source, tier, _window_weather_bounds)
 			if record_weather != null:
 				record_weather.base = _stage_base_color
 
