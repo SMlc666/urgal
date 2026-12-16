@@ -11,7 +11,7 @@ from opening_escape_stable import Acquired, Interval, NS_MS, Unobserved
 from opening_escape_x11 import record_scope
 from opening_first_route import OwnedOpeningWindow, opening_refs
 from opening_letter_route import Bracket, GAP_MS, INTERLUDE, State, TARGET
-from opening_letter_x11 import actuate
+from opening_letter_x11 import actuate, actuate_story_clear_hold
 from opening_story_clear import LABEL, valid_receipt
 from opening_story_prefix import OTHER_REFUSALS, STEP_REFUSALS, _run, receipt
 from option_pair import Window
@@ -33,7 +33,7 @@ class Projection:
         self.previous_raw = b""
         self.wait_444 = 0
 
-    def read(self, clear=False):
+    def read(self, clear=False, *, mixed=False):
         try:
             fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as stream:
@@ -57,7 +57,10 @@ class Projection:
         self.previous_raw = raw
         payload = parts[2]
         if clear:
-            return LABEL if self.wait_444 and seq > self.wait_444 and payload == b"clear" else None
+            if self.wait_444 and seq > self.wait_444 and payload == b"clear":
+                return LABEL
+            if not mixed:
+                return None
         if payload == b"interlude":
             return State(INTERLUDE, "interlude")
         row = re.fullmatch(rb"wait ([0-9]{3}) ([0-9]{2,3}) ([0-9]{2,3})", payload)
@@ -70,9 +73,9 @@ class Projection:
         return None
 
 
-def capture(obs, run, game, role, process, xid, *, nonce=None):
+def capture(obs, run, game, role, process, xid, *, nonce=None, long_hold=False):
     if role == "original" and nonce is None:
-        return receipt(obs, run, game, process, xid, clear=True, stop_at_clear=True)
+        return receipt(obs, run, game, process, xid, clear=True, stop_at_clear=True, long_hold=long_hold)
     if role != "port" or nonce is None:
         raise ValueError("invalid PC444 role")
     stage = "story_prefix_opening"
@@ -87,25 +90,30 @@ def capture(obs, run, game, role, process, xid, *, nonce=None):
         Window.command(window, "mousemove", *map(str, TARGET))
         record_scope(window)
 
-        def sample(clear=False):
+        def sample(clear=False, *, mixed=False):
             lo = time.monotonic_ns()
-            before = projection.read(clear)
+            before = projection.read(clear, mixed=mixed)
             image = None
             if before is not None:
                 window.check()
                 mode = "RGB" if before == State(INTERLUDE, "interlude") else "L"
                 image = window.grab().convert(mode)
                 window.check()
-            after = projection.read(clear)
+            after = projection.read(clear, mixed=mixed)
             return Bracket(Acquired(Interval(lo, time.monotonic_ns()), image), before, after)
 
         def click(approve, **options):
             return actuate(window, approve, obs.STOP.checkpoint, **options)
 
+        def hold_click(approve):
+            return actuate_story_clear_hold(window, approve, obs.STOP.checkpoint,
+                                            lambda: sample(True, mixed=True))
+
         from opening_story_prefix import PrefixRefusal
         try:
             result = _run(sample, click, obs.STOP.checkpoint, clock=time.monotonic_ns,
-                          sleep=time.sleep, clear_sample=lambda: sample(True), stop_at_clear=True)
+                          sleep=time.sleep, clear_sample=lambda: sample(True), stop_at_clear=True,
+                          hold_click=hold_click if long_hold else None)
         except PrefixRefusal as exc:
             return {"status": "NOT_RUN", "stage": str(exc), "expected_pc": exc.expected_pc}
         record_scope(window)
@@ -114,11 +122,11 @@ def capture(obs, run, game, role, process, xid, *, nonce=None):
         return {"status": "NOT_RUN", "stage": stage}
 
 
-def valid_side(row):
+def valid_side(row, *, long_hold=False):
     if type(row) is not dict:
         return False
     if set(row) == {"status", "stage", "erase"}:
-        return row["status"] == "OBSERVED" and row["stage"] == STAGE and valid_receipt(row["erase"])
+        return row["status"] == "OBSERVED" and row["stage"] == STAGE and valid_receipt(row["erase"], long_hold=long_hold)
     if row.get("status") != "NOT_RUN" or type(row.get("stage")) is not str:
         return False
     if set(row) == {"status", "stage"}:
@@ -128,7 +136,7 @@ def valid_side(row):
         stage = row["stage"]
         if type(pc) is not int or pc not in EXTENDED_WAITS or stage not in STEP_REFUSALS:
             return False
-        if stage.startswith("story_clear_") and pc != 444:
+        if stage.startswith("story_clear_") and (pc != 444 or (stage == "story_clear_held_coverage" and not long_hold)):
             return False
         if "pc272_probe" in row:
             from opening_story_prefix import valid_probe_272
@@ -137,10 +145,12 @@ def valid_side(row):
     return False
 
 
-def paired(sides):
-    if type(sides) is not dict or set(sides) != set(ROLES) or not all(valid_side(sides[r]) for r in ROLES):
+def paired(sides, *, long_hold=False):
+    if type(sides) is not dict or set(sides) != set(ROLES) or not all(valid_side(sides[r], long_hold=long_hold) for r in ROLES):
         raise ValueError("invalid clear sides")
     out = {"status": "NOT_RUN", "stage": STAGE, **sides}
+    if long_hold:
+        out["intervention"] = "hold_button1_220ms"
     if all(sides[r]["status"] == "OBSERVED" for r in ROLES):
         out["status"] = "OBSERVED"
         for edge in ("down", "up"):
@@ -151,13 +161,13 @@ def paired(sides):
     return out
 
 
-def published(rc, path, read_report):
+def published(rc, path, read_report, *, long_hold=False):
     if rc != 2:
         return None
     try:
         with path.open("rb") as f:
             row = read_report(f)
-        if row == paired({r: row[r] for r in ROLES}):
+        if row == paired({r: row[r] for r in ROLES}, long_hold=long_hold):
             return row
     except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError):
         pass

@@ -311,3 +311,26 @@ a broad `ORIGINAL_PAIR` pass or exports frames, cache entries or audio.
 Author-resource software control, after Godot editor import, with the same
 disposable NoSync configuration as described above:
 `URGAL_SR_DIR=/local/disposable/game godot --headless --audio-driver Dummy --script tests/kogado_hy/test_hy_opening_story_prefix_live.gd -- --last-letter`.
+
+### Optional matched PC444 long-hold intervention
+
+The owner/main-only `story-clear-pair-hold-virtual` workflow mode requires
+`cache_only=true` and `diagnostic_nosync=true` and retains the ordinary
+`story-clear-pair-virtual` mode unchanged. Both roles take exactly the same
+earlier route as the short gesture; only the PC444 click is scheduled for
+a 220 ms hold. Delivered server events must authenticate the same button,
+receiver and coordinates with a server-held duration of at least 200 ms
+within the 290 ms budget. Ownership, focus and Button1 held state bracket
+periodic independent captures. Focus loss/invalid input receives cleanup
+only and cannot produce an eligible release.
+
+The fixed receipt reports `late_held_pixels: old_ink|erased` only after a
+bounded series and the last two separated late samples agree, using each
+run's own settled PC444 ink plus background controls and typed state. A
+qualifying clear still requires the existing repeated independent optical
+proof before timing is published. A sparse/torn series, unrelated fade,
+unmatched state or changed button returns a bounded refusal. Late
+retention means "present in those held captures", not "proved present until
+release"; held erase means "already erased in verified held captures", not
+strict onset or scanout. Matching results are not gameplay parity. No raw
+pictures, source resources, drive fetch, or cache upload are enabled.

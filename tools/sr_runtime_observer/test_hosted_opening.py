@@ -977,13 +977,18 @@ class HostedReadinessTest(unittest.TestCase):
             self.assertIn("inputs.mode != 'story-prefix-clear-virtual'",source.split("- name: "+step,1)[1].splitlines()[1])
 
     def test_clear_pair_entry_cache_only_no_download_or_public_media(self):
+        for long_hold in (False, True):
+            with self.subTest(long_hold=long_hold):
+                self.assert_clear_pair_entry(long_hold=long_hold)
+
+    def assert_clear_pair_entry(self, *, long_hold):
         from hosted_story_clear_pair import paired
         from opening_zip_cache import OriginalCache
-        mode=h.STORY_CLEAR_PAIR_MODE
+        mode=h.STORY_CLEAR_HOLD_MODE if long_hold else h.STORY_CLEAR_PAIR_MODE
         base={h.CACHE_ONLY_NAME:"1",h.NOSYNC_NAME:"1","SR_OPENING_DRIVE_FILE_ID":""}
         stopped={"status":"NOT_RUN","stage":"story_prefix_wait_unobserved","expected_pc":444}
-        row=paired({"original": stopped,"port": stopped})
-        self.venv.unlink()
+        row=paired({"original": stopped,"port": stopped}, long_hold=long_hold)
+        self.venv.unlink(missing_ok=True)
         for key in (h.CACHE_ONLY_NAME,h.NOSYNC_NAME):
             with patch.object(OriginalCache,"restore") as restore:
                 self.assertEqual(self.entry(mode,**dict(base,**{key:"0"})),
@@ -994,7 +999,7 @@ class HostedReadinessTest(unittest.TestCase):
 
         def worker(argv,**kwargs):
             run=Path(argv[-2])
-            self.assertEqual(kwargs["env"][h.STORY_PREFIX_WORKER],"4")
+            self.assertEqual(kwargs["env"][h.STORY_PREFIX_WORKER],"6" if long_hold else "4")
             self.assertFalse((run/".seal-enabled").exists())
             (run/"report.json").write_text(json.dumps(row))
             return Mock(returncode=2)
@@ -1004,20 +1009,20 @@ class HostedReadinessTest(unittest.TestCase):
              patch.object(h,"set_diagnostic_nosync"), patch.object(h.subprocess,"run",worker):
             rc,out=self.entry(mode,**base)
         self.assertEqual(rc,2)
-        self.assertIn("OPENING_FPS_PROFILE=story_clear_pair_nosync",out)
+        self.assertIn("OPENING_FPS_PROFILE=story_clear_pair_hold_nosync" if long_hold else "OPENING_FPS_PROFILE=story_clear_pair_nosync",out)
         self.assertIn("OPENING_STORY_CLEAR_PAIR=",out)
-        self.assertIn("ORIGINAL_PAIR=NOT_RUN CURSOR=story_clear_pair",out)
+        self.assertIn("ORIGINAL_PAIR=NOT_RUN CURSOR=story_clear_pair_hold" if long_hold else "ORIGINAL_PAIR=NOT_RUN CURSOR=story_clear_pair",out)
         self.fetch.assert_not_called()
         seal.assert_not_called()
         upload.assert_not_called()
         source=(h.ROOT/".github/workflows/manual-opening-draft.yml").read_text()
         guard=next(line for line in source.splitlines() if "inputs.mode == 'real'" in line)
-        self.assertIn("|| inputs.mode == 'story-clear-pair-virtual'",guard)
+        self.assertIn(f"|| inputs.mode == '{mode}'",guard)
         for token in ("inputs.cache_only","inputs.diagnostic_nosync","refs/heads/main","github.repository_owner"):
             self.assertIn(token,guard)
         for step in ("Check source presence without fetching","Save verified encrypted original ZIP",
                      "Upload encrypted opening evidence"):
-            self.assertIn("inputs.mode != 'story-clear-pair-virtual'",source.split("- name: "+step,1)[1].splitlines()[1])
+            self.assertIn(f"inputs.mode != '{mode}'",source.split("- name: "+step,1)[1].splitlines()[1])
 
     def test_clear_pair_worker_binds_distinct_owned_roles_fresh_restore_and_port_projection(self):
         import native_opening_calibration as cal

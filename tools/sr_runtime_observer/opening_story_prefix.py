@@ -13,7 +13,7 @@ from opening_escape_x11 import record_scope
 from opening_first_route import VirtualOpeningWindow, opening_refs
 from opening_letter_route import (Bracket, FRAME_MS, GAP_MS, INTERLUDE, MAX_HOLD_MS,
                                   State, TARGET, novel_book_box, wait_state)
-from opening_letter_x11 import actuate
+from opening_letter_x11 import actuate, actuate_story_clear_hold, LONG_HOLD_CAP_MS
 from option_pair import Window
 
 
@@ -21,7 +21,7 @@ STEP_REFUSALS = frozenset((
     "story_prefix_capture_clock", "story_prefix_skipped_wait",
     "story_prefix_wait_unobserved", "story_prefix_wait_lost",
     "story_prefix_input_clock", "story_prefix_input_unverified", "story_prefix_ownership",
-    "story_clear_old_ink_unobserved", "story_clear_timing_unverified", "story_clear_optical_unobserved",
+    "story_clear_held_coverage", "story_clear_old_ink_unobserved", "story_clear_timing_unverified", "story_clear_optical_unobserved",
 ))
 OTHER_REFUSALS = frozenset((
     "story_prefix_opening", "story_prefix_live_scope", "story_prefix_reader",
@@ -140,10 +140,10 @@ def _cohort(sample, expected, checkpoint, *, lower, clock, sleep, limit, probe=N
     raise Unobserved("story_prefix_wait_unobserved")
 
 
-def _run(sample, owned_click, checkpoint, *, clock, sleep, diagnostic_272=None, extend=False, clear_sample=None, stop_at_clear=False):
+def _run(sample, owned_click, checkpoint, *, clock, sleep, diagnostic_272=None, extend=False, clear_sample=None, stop_at_clear=False, hold_click=None):
     lower = clock()
     clear = clear_sample is not None
-    if stop_at_clear and not clear:
+    if (stop_at_clear and not clear) or (hold_click is not None and not stop_at_clear):
         raise Unobserved("story_prefix_invalid_plan")
     allowed = EXTENDED_WAITS if stop_at_clear else CLEAR_WAITS if clear else EXTENDED_WAITS if extend else PREFIX_WAITS
     upper = lower + (90_000 if stop_at_clear else 115_000 if clear else 90_000 if extend else 64_000) * NS_MS
@@ -172,9 +172,14 @@ def _run(sample, owned_click, checkpoint, *, clock, sleep, diagnostic_272=None, 
                     opening_story_clear.ink_mask(bracket.acquisition.image)
                 return bracket
 
+            long_hold = hold_click is not None and expected == 444
             try:
-                before, (down, up), immediate = owned_click(
-                    approve, **({"sample": clear_sample} if clear and expected == 444 else {}))
+                if long_hold:
+                    before, (down, up), frames, after = hold_click(approve)
+                    immediate = [*frames, after]
+                else:
+                    before, (down, up), immediate = owned_click(
+                        approve, **({"sample": clear_sample} if clear and expected == 444 else {}))
             except Unobserved as exc:
                 stage = str(exc)
                 if stage not in STEP_REFUSALS:
@@ -182,14 +187,18 @@ def _run(sample, owned_click, checkpoint, *, clock, sleep, diagnostic_272=None, 
                              else "story_prefix_input_unverified")
                 raise PrefixRefusal(stage, expected) from None
             last = before.acquisition.interval
+            limit_hold = LONG_HOLD_CAP_MS if long_hold else MAX_HOLD_MS
             if (not valid(down, FRAME_MS) or not valid(up, FRAME_MS)
                     or not last.end <= down.begin < down.end <= up.begin
                     or down.begin - last.end > GAP_MS * NS_MS
-                    or up.end - down.begin > MAX_HOLD_MS * NS_MS or up.end > clock()):
+                    or up.end - down.begin > limit_hold * NS_MS or up.end > clock()):
                 raise Unobserved("story_prefix_input_clock")
             if clear and expected == 444:
+                if long_hold and after.acquisition.interval.begin < up.end:
+                    raise Unobserved("story_clear_timing_unverified")
+                held = opening_story_clear.held_pixels(before, down, up, frames) if long_hold else None
                 erase = opening_story_clear.observe(before, down, up, immediate, clear_sample,
-                                                     checkpoint, clock=clock, sleep=sleep)
+                                                     checkpoint, clock=clock, sleep=sleep, held=held)
                 if stop_at_clear:
                     return {"status": "OBSERVED", "stage": "a01_pc444_erase", "erase": erase}
             lower = up.end
@@ -206,7 +215,7 @@ def _run(sample, owned_click, checkpoint, *, clock, sleep, diagnostic_272=None, 
     raise Unobserved("story_prefix_invalid_plan")
 
 
-def observe_a01_prefix(window, native, checkpoint, *, extend=False, clear=False, stop_at_clear=False):
+def observe_a01_prefix(window, native, checkpoint, *, extend=False, clear=False, stop_at_clear=False, long_hold=False):
     """Stop at the selected fixed end point, or first refusal."""
     if not isinstance(window, VirtualOpeningWindow) or not isinstance(native, OwnedVmReader):
         raise Unobserved("story_scope")
@@ -228,21 +237,29 @@ def observe_a01_prefix(window, native, checkpoint, *, extend=False, clear=False,
         after = native.a01_story_prefix_wait(extend=extend, clear=clear)
         return Bracket(Acquired(Interval(lo, time.monotonic_ns()), image), before, after)
 
-    def clear_sample():
+    def clear_state(mixed):
+        label = native.a01_story_clear_window()
+        return label if label is not None or not mixed else native.a01_story_prefix_wait(clear=True)
+
+    def clear_sample(mixed=False):
         lo = time.monotonic_ns()
-        before = native.a01_story_clear_window()
+        before = clear_state(mixed)
         window.check()
         image = window.grab().convert("L")
         window.check()
-        after = native.a01_story_clear_window()
+        after = clear_state(mixed)
         return Bracket(Acquired(Interval(lo,time.monotonic_ns()),image),before,after)
 
     def click(approve, **options):
         return actuate(window, approve, checkpoint, **options)
 
+    def hold_click(approve):
+        return actuate_story_clear_hold(window, approve, checkpoint, lambda: clear_sample(True))
+
     observed = _run(sample, click, checkpoint, clock=time.monotonic_ns, sleep=time.sleep,
                     diagnostic_272=native.a01_story_prefix_272_diagnostic, extend=extend,
-                    clear_sample=clear_sample if clear else None, stop_at_clear=stop_at_clear)
+                    clear_sample=clear_sample if clear else None, stop_at_clear=stop_at_clear,
+                    hold_click=hold_click if long_hold else None)
     record_scope(window)
     return observed
 
@@ -278,6 +295,7 @@ def validate_row(row, *, extend=False, clear=False):
             return row
         base = {"status", "stage", "expected_pc"}
         if (set(row) in (base, base | {"pc272_probe"}) and row["stage"] in STEP_REFUSALS
+                and row["stage"] != "story_clear_held_coverage"
                 and type(row["expected_pc"]) is int
                 and row["expected_pc"] in (CLEAR_WAITS if clear else EXTENDED_WAITS if extend else PREFIX_WAITS)
                 and (not row["stage"].startswith("story_clear_") or (clear and row["expected_pc"] == 444))):
@@ -290,7 +308,7 @@ def validate_row(row, *, extend=False, clear=False):
     return None
 
 
-def receipt(obs, run, game, process, xid, *, extend=False, clear=False, stop_at_clear=False, continue_route=None):
+def receipt(obs, run, game, process, xid, *, extend=False, clear=False, stop_at_clear=False, continue_route=None, long_hold=False):
     """Adapter for the existing owned original callback; no launch or report IO."""
     stage = "story_prefix_opening"
     try:
@@ -308,9 +326,10 @@ def receipt(obs, run, game, process, xid, *, extend=False, clear=False, stop_at_
             result = observe_a01_prefix(window, native, obs.STOP.checkpoint,
                                         **({"extend": True} if extend else {}),
                                         **({"clear": True} if clear else {}),
-                                        **({"stop_at_clear": True} if stop_at_clear else {}))
+                                        **({"stop_at_clear": True} if stop_at_clear else {}),
+                                        **({"long_hold": True} if long_hold else {}))
             if continue_route is not None:
-                if not clear or stop_at_clear or extend or not isinstance(result, dict) or result.get("stage") != "a01_prefix_through_536":
+                if not clear or stop_at_clear or extend or long_hold or not isinstance(result, dict) or result.get("stage") != "a01_prefix_through_536":
                     raise Unobserved("story_prefix_invalid_plan")
                 return continue_route(window, native, obs.STOP.checkpoint)
             return result if clear else {"status": "OBSERVED", "stage": result}

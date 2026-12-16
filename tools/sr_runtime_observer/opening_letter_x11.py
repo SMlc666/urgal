@@ -8,7 +8,7 @@ import time
 from opening_escape_stable import NS_MS, Unobserved
 from opening_escape_x11 import I, XL, Recorder, record_scope, recorder
 from opening_letter_route import TARGET
-from xrecord_escape import FROM_SERVER, KEY_PRESS, KEY_RELEASE, PACKET, KeyReceipt
+from xrecord_escape import FROM_SERVER, KEY_PRESS, KEY_RELEASE, PACKET, EdgePair, KeyReceipt
 
 
 BUTTON_PRESS, BUTTON_RELEASE = 4, 5
@@ -154,3 +154,70 @@ def actuate(window, approve, checkpoint, sample=None, *, target=TARGET, verify_h
     if mouse.error:
         raise Unobserved("record_unverified")
     return before, pair, frames
+
+
+# Only the separate PC444 diagnostic uses this schedule; ordinary actions
+# retain the 60 ms schedule and 130 ms edge budget.
+LONG_HOLD_MS = 220
+LONG_HOLD_CAP_MS = 290
+LONG_SAMPLE_PERIOD_MS = 24
+LONG_TAIL_MS = 20
+
+
+class _LongHoldPair(EdgePair):
+    min_hold_ms = 200
+    max_hold_ms = LONG_HOLD_CAP_MS
+
+
+def actuate_story_clear_hold(window, approve, checkpoint, sample):
+    """One verified long delivered Button1 pair; cleanup never earns evidence."""
+    frames = []
+    clock = time.monotonic_ns
+    with recorder(window, factory=Mouse) as mouse:
+        mouse.pair = _LongHoldPair()
+        record_scope(window)
+        mouse.pump(clock())
+        mouse.check_clear(focus=True)
+        mouse.check_button(False)
+        before = approve()
+        mouse.check_clear(focus=True)
+        mouse.check_button(False)
+        cleanup = True
+        try:
+            start = mouse.send(KEY_PRESS)
+            release_at = start + LONG_HOLD_MS * NS_MS
+            sample_until = release_at - LONG_TAIL_MS * NS_MS
+            while clock() < sample_until and len(frames) < 10:
+                checkpoint()
+                mouse.pump(clock())
+                due = clock() + LONG_SAMPLE_PERIOD_MS * NS_MS
+                mouse.check_held_focus()
+                frames.append(sample())
+                mouse.check_held_focus()
+                while clock() < min(due, sample_until):
+                    mouse.pump(min(due, sample_until))
+            while clock() < release_at:
+                mouse.pump(release_at)
+            checkpoint()
+            try:
+                record_scope(window)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                raise Unobserved("input_scope") from exc
+            mouse.check_held_focus()
+            if clock() > start + (LONG_HOLD_CAP_MS - 30) * NS_MS:
+                raise Unobserved("story_clear_timing_unverified")
+            mouse.send(KEY_RELEASE)
+            cleanup = False
+            mouse.check_button(False)
+            mouse.check_clear(focus=True)
+            after = sample()
+            mouse.pump(clock())
+        finally:
+            if cleanup:
+                mouse._send_unchecked(KEY_RELEASE)
+        pair = mouse.pair.result()
+        if pair is None or mouse.error:
+            raise Unobserved("record_unverified")
+    if mouse.error or mouse.pair.invalid:
+        raise Unobserved("record_unverified")
+    return before, pair, frames, after

@@ -52,6 +52,9 @@ def decode(**fields):
 
 class EdgePair:
     """Latches ambiguity; receipt clocks bracket the driver, not display timing."""
+    min_hold_ms = 1
+    max_hold_ms = MAX_HELD_MS
+
     def __init__(self):
         self.expected = None
         self.edges = []
@@ -79,7 +82,7 @@ class EdgePair:
         if self.edges:
             press, first = self.edges[0]
             server_held = (record.server_tick - press.server_tick) & 0xffffffff
-            if (not 1 <= server_held <= MAX_HELD_MS or received - first.begin > MAX_HELD_MS * NS_MS
+            if (not self.min_hold_ms <= server_held <= self.max_hold_ms or received - first.begin > self.max_hold_ms * NS_MS
                     or (record.client_base, record.receiver, record.root, record.code) !=
                     (press.client_base, press.receiver, press.root, press.code)):
                 self.invalid = True
