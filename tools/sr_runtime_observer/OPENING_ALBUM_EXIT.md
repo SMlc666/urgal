@@ -86,3 +86,24 @@ sample uses an uncredited cleanup release, never a second gesture. This does
 not prove that the
 native handler executed, the app selected a particular tile, or the
 transition is missing.
+
+
+[Run 77](https://github.com/SMlc666/urgal/actions/runs/49769720963)
+had a verified original X11 button pair but the held image matched only
+hover. To separate app state from visible output without accepting hover,
+the original worker optionally reads the pinned TAlbumMenu `ExitBtn`
+through the existing owned and version-verified process reader. It
+validates the exact form/button types, parent, authored geometry and
+properties, and checks the same object before down and on both sides of
+the held pixel sample. Only a fixed `native_button` category accompanies
+an otherwise refused held appearance. The `+0x51` down flag is written by
+the logical button press branch before dispatch (4D87BE); the style
+selector separately consults that flag and focus (4DC220/4DC316); the
+current crop tile is `+0x7C`. The observed not-down state does not rule out
+a brief transition between samples. A down flag and tile also do not
+prove which image was presented or that the release handler executed.
+
+The port reported a short stable-title cohort in the same run. The
+collector now checks both count and elapsed span before voluntary stop.
+The existing scoring, capture-gap limits, caps and true timeout are
+unchanged; a genuine truncated or noncontiguous cohort remains refused.

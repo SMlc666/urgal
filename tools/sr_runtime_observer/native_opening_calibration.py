@@ -149,6 +149,12 @@ class OwnedVmReader:
     def __call__(self):
         return sample_cursor(self._read)
 
+    def album_exit(self):
+        # Fixed read-only probe; this is not a generic address reader.
+        from native_album_held import sample
+
+        return sample(self._read)
+
     def a01_letter_continuation(self):
         """Fixed optical-route states on this authenticated native reader only."""
         from opening_letter_route import INTERLUDE, State, WAITS, WITNESSED_REVEAL_PC

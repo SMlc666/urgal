@@ -6,6 +6,7 @@ from PIL import Image
 
 from opening_escape_stable import Interval, NS_MS, Unobserved, valid
 from opening_letter_x11 import ALBUM_ENTRY, ALBUM_EXIT
+from native_album_held import INPUT_STATES
 
 SIZE = (640, 480)
 CURSOR_GUARD = 29
@@ -304,11 +305,14 @@ def measure(ref, held, down, up, captures):
             "noise_ms":noise_edge,"stable_title_ms":_bounds(stable.begin,prior.end,up)}
 
 
+NATIVE_HELD_STAGES = frozenset((
+    "held_button_matches_neutral", "held_button_unclassified",
+    "held_button_matches_hover", "held_button_remains_hover",
+))
 RESULT_STAGES=frozenset((
     "anchor_geometry","indistinct_pages","wait_anchor_weak","noise_anchor_weak",
     "button_anchor_weak","invalid_release_bracket","held_source_unverified","capture_count",
-    "held_acquisition_slow","held_frame_black","held_album_unverified","held_button_matches_neutral",
-    "held_button_unclassified","held_button_matches_hover","held_button_remains_hover",
+    "held_acquisition_slow","held_frame_black","held_album_unverified",
     "noncontiguous_capture","unstable_title","source_reappeared","fade_reversed",
     "first_change_unverified","unclassified_transition","stable_title_unverified",
     "stable_title_unverified_after_source","stable_title_unverified_after_fade",
@@ -318,18 +322,24 @@ RESULT_STAGES=frozenset((
     "role_start","role_cleanup","input_scope","title_neutral","title_album_hover","album_enter",
     "record_unavailable","record_unverified","record_down_not_delivered","record_up_not_delivered",
     "button_state_unverified","record_wrong_receiver","input_send","route",
-))
+)) | NATIVE_HELD_STAGES
 KEYS=("first_fade_ms","loading_ms","noise_ms","stable_title_ms")
 
 
 def safe_receipt(row):
     if type(row) is not dict or set(row)!={"original","port"}:
         return None
-    for side in row.values():
+    for role, side in row.items():
         if type(side) is not dict:
             return None
-        if set(side)=={"status","stage"} and side["status"]=="NOT_RUN":
-            if type(side["stage"]) is not str or side["stage"] not in RESULT_STAGES:
+        if side.get("status") == "NOT_RUN":
+            stage = side.get("stage")
+            if type(stage) is not str or stage not in RESULT_STAGES:
+                return None
+            if (set(side) != {"status","stage"} and
+                    (set(side) != {"status","stage","native_button"} or role != "original"
+                     or stage not in NATIVE_HELD_STAGES or type(side["native_button"]) is not str
+                     or side["native_button"] not in INPUT_STATES)):
                 return None
             continue
         if set(side)!={"status",*KEYS} or side["status"]!="OBSERVED":

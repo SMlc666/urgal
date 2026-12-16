@@ -185,6 +185,59 @@ class Album(unittest.TestCase):
                 mouse.pair.result.assert_not_called()
                 self.assertEqual(scope.call_count,2)
 
+    def test_native_button_refusal_is_typed_and_requires_same_bracket(self):
+        from unittest.mock import Mock
+        import hosted_album_exit as album
+        from native_album_held import Snapshot
+
+        owned = (100,200,300)
+        pre_state = Snapshot(owned,0,1,1)
+        held_state = Snapshot(owned,1,1,2)
+        before=Shot(interval(10,12), self.hover)
+        for late, moved, detail in ((False,False,"down_with_pressed_tile"),
+                                    (True,False,"unverified"),
+                                    (False,True,"unverified")):
+            with self.subTest(late=late,moved=moved):
+                native = Mock(side_effect=[pre_state,held_state,
+                              Snapshot((100,200,304),1,1,2) if moved else held_state])
+                window=Mock(grab=Mock(return_value=self.hover))
+                def eligible(_window,approve,_checkpoint,*,target,sample=None,verify_held=None):
+                    if target==ALBUM_EXIT:
+                        observed=approve()
+                        verify_held()
+                        return observed,(interval(22,27),interval(56,61)),[self.held_shot]
+
+                ticks = [13,30,35,43,57 if late else 47]
+                with (patch.object(album,"record_scope"), patch.object(album.Window,"command"),
+                      patch.object(album,"observe_title"), patch.object(album,"_page_ready"),
+                      patch.object(album,"_click_approval",return_value=before),
+                      patch.object(album,"actuate",side_effect=eligible),
+                      patch.object(album.time,"monotonic_ns",side_effect=[t*NS_MS for t in ticks])):
+                    result=album.route(window,self.ref,"original",Mock(),native)
+                self.assertEqual(result,{"status":"NOT_RUN","stage":"held_button_remains_hover",
+                                         "native_button":detail})
+                bare={"status":"NOT_RUN","stage":"held_button_remains_hover"}
+                self.assertIsNotNone(safe_receipt({"original":result,"port":bare}))
+                self.assertIsNone(safe_receipt({"original":bare,"port":result}))
+                self.assertIsNone(safe_receipt({"original":dict(result,native_button="raw"),"port":bare}))
+                self.assertIsNone(safe_receipt({"original":dict(result,stage="input_scope"),"port":bare}))
+
+    def test_slow_valid_title_samples_collect_the_required_minimum_cohort(self):
+        from unittest.mock import Mock
+        import hosted_album_exit as album
+
+        early=self.frames()[:5]
+        title=[Shot(interval(ms,ms+8),self.title) for ms in (210,300,390,470)]
+        captures=[*early,*title]
+        with (patch.object(album.time,"monotonic_ns",return_value=800*NS_MS),
+              patch.object(album.time,"sleep")):
+            provider=Mock(side_effect=captures[1:])
+            samples=album._after_release(self.ref,captures[0],interval(56,61),provider,Mock())
+        self.assertEqual(len(samples),len(captures))
+        self.assertEqual(self.score(samples)["status"],"OBSERVED")
+        with self.assertRaisesRegex(Unobserved,"^stable_title_unverified_short_cohort$"):
+            self.score(samples[:-1])
+
     def test_late_refusal_names_only_the_last_proved_landmark(self):
         base=self.frames()
         source=[Shot(x.interval,self.held) for x in base]
@@ -262,7 +315,7 @@ class RouteGate(unittest.TestCase):
                                           for r in ("original","port")})
 
     def test_album_uses_the_existing_canonical_virtual_role_allowlist(self):
-        from contextlib import contextmanager
+        from contextlib import contextmanager, nullcontext
         from io import BytesIO
         from pathlib import Path
         from tempfile import TemporaryDirectory
@@ -297,10 +350,16 @@ class RouteGate(unittest.TestCase):
                   patch.object(album,"Anchors"),patch.object(album,"read_image"),
                   patch.object(album,"VirtualOpeningWindow"),
                   patch.object(album,"OwnedOpeningWindow"),
-                  patch.object(album,"route",return_value={"status":"NOT_RUN","stage":"title_neutral"})):
+                  patch.object(album,"record_scope"),
+                  patch.object(album,"owned_wait",return_value=nullcontext(Mock())) as witness,
+                  patch.object(album,"route",return_value={"status":"NOT_RUN","stage":"title_neutral"}) as routed):
                 self.assertEqual(album.diagnose(verified_role,Mock(),extract,Mock(),
                     root,"godot",root/"game",{},out,"a"*64),2)
             self.assertEqual(known,["original","port"])
+            witness.assert_called_once_with(10,root/"game"/"SR.exe")
+            self.assertEqual([call.args[2] for call in routed.call_args_list], known)
+            self.assertIsNotNone(routed.call_args_list[0].args[4])
+            self.assertIsNone(routed.call_args_list[1].args[4])
 
     def test_cache_refusal_never_fetches_launches_or_seals(self):
         import tempfile
