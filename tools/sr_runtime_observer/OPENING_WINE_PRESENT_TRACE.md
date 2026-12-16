@@ -212,3 +212,31 @@ bad lock depth and a clock-budget violation. They establish the
 cooperative control only, not Wine quiescence or a live original
 breakpoint. No raw frames, game files, debugger, arbitrary PID, or
 original execution are involved.
+
+### Generated GLX back-buffer control
+
+The opt-in synthetic GLX runner opens two non-overlapping, owned windows
+on a disposable Xvfb. In a single owned, double-buffered context it reads
+the current default `GL_BACK` immediately before each known swap. A
+separate authenticated X11 connection reads both window drawables. Every
+raster is checked in full: two different asymmetric generated patterns
+detect stale generations and upside-down reads. The control also shows
+a black source that replaces a nonblack frame, a healthy but withheld
+source while both windows remain black, and a healthy source presented
+only to the other window. A mismatched current drawable is rejected
+before source read. Only case labels are emitted.
+
+The fixture establishes neither that Wine called GLX nor that its
+swapchain uses the fixture's framebuffer, drawable, or dispatch order.
+The readback synchronizes work and can perturb scheduling; a future
+instrumented Full run must preserve the failure and establish native
+wait, actual context/target and generation independently before
+interpreting an original source pixel. The observed X11 client drawable
+is not physical scanout. The fixture never starts Wine or the original.
+
+Do not assume a generic ELF symbol interposer sees this path. [Wine's
+X11 OpenGL driver](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/opengl.c)
+resolves GL operations through a specific libGL handle and a GLX function
+table. The generated control calls GLX directly; it does not validate a
+Wine hook. A driver-side diagnostic needs explicit branch coverage and
+must distinguish an unobserved call from an observed black source.
