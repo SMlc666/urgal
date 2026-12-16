@@ -7,10 +7,14 @@ var _root_id := 0
 var _vm_id := 0
 
 
+func _seed_backend() -> String:
+	return "headless"
+
+
 func _initialize() -> void:
 	var path := OS.get_environment("URGAL_TEST_SEED_PIPE_DIR")
 	_fixture_nonce = OS.get_environment("URGAL_TEST_SEED_PIPE_NONCE")
-	if DisplayServer.get_name() != "headless" or OS.get_cmdline_user_args() != PackedStringArray(["--actor-batch-writer"]) \
+	if DisplayServer.get_name().to_lower() != _seed_backend() or OS.get_cmdline_user_args() != PackedStringArray(["--actor-batch-writer"]) \
 			or OS.get_stdin_type() != OS.STD_HANDLE_PIPE or OS.get_stdout_type() != OS.STD_HANDLE_PIPE \
 			or not path.begins_with("/") or path.simplify_path() != path \
 			or not path.get_file().begins_with("urgal-godot-seed-") \

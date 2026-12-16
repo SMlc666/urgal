@@ -270,6 +270,21 @@ echo continued
         self.assertIn("libpulse-dev", apt[4])
         self.assertEqual(calls[-1], f"sudo rm -rf -- {prefix}")
 
+    def test_port_only_profile_never_prepares_native_runtime(self):
+        run, calls = self.run_helper("retry-apt", "--port-seed-graphical")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("profile\n", run.stderr)
+        self.assertFalse(any(" add-architecture " in row or " wine" in row or
+                             "libpulse" in row or "pulseaudio" in row for row in calls))
+        acquire = [row.split(" --download-only ")[1] for row in calls if " --download-only " in row]
+        install = [row.split(" --no-download ")[1] for row in calls if " --no-download " in row]
+        self.assertEqual(acquire, install * 2)
+        self.assertIn("xvfb xauth", install[0])
+        self.assertIn("libgl1-mesa-dri", install[0])
+        refused, calls = self.run_helper("ok", "--port-seed-graphical", "--with-title-monitor")
+        self.assertEqual(refused.returncode, 2)
+        self.assertEqual(calls, [])
+
     def test_audio_monitor_dependencies_are_explicit(self):
         run, calls = self.run_helper("ok", "--with-title-monitor")
         self.assertEqual(run.returncode, 0, run.stderr)
