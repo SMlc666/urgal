@@ -302,9 +302,14 @@ excluding supplementary feeds, and keeps standard job-local lists and
 package cache. It refreshes indexes at bootstrap and again after adding
 i386, not at the later package install. Signed indexes and download-only
 operations have a bounded timeout and one timeout-only retry with the
-same options; the local-cache installation is not timed. Fixed stage
-and reason receipts distinguish update, download, and install failures
-from missing visuals. After building, it copies only that job's
+same options. Final installs are untimed. Repository tooling is
+cache-only; the two positional same-job archives use ordinary install
+after staging, since `--no-download` can lose their absolute local paths.
+An unprivileged two-marker-package control exercises those exact local
+argument semantics before compiling Wine, without host packages or
+network sources. Fixed stage and reason receipts distinguish archive
+resolution and dpkg refusals from update/download failures and missing
+visuals. After building, it copies only that job's
 two exact i386 packages out of the still-live build chroot and installs
 them together on the disposable runner, seals their custody, then invokes
 both generated sequences while the packages are still present. The only

@@ -19,7 +19,7 @@ fake_query() { printf 'forbidden dpkg-query\n' >&2; return 99; }
 sudo() {
     case "$1" in
     /usr/bin/dpkg) printf 'ARCH %q\n' "$*" >> "$MOCK_LOG";;
-    /usr/bin/apt-get|/usr/bin/timeout)
+    /usr/bin/env|/usr/bin/timeout)
         printf 'APT' >> "$MOCK_LOG"; printf ' %q' "$@" >> "$MOCK_LOG"; printf '\n' >> "$MOCK_LOG"
         for item; do
             if [[ "$item" == "${FAIL:-}" ]]; then
@@ -86,6 +86,10 @@ class OuterApt(unittest.TestCase):
         yaml=WORKFLOW.read_text()
         self.assertIn("run: bash tools/hosted_synthetic/wine9_ddraw_source/apt-noble-outer.sh bootstrap",yaml)
         self.assertNotIn("apt-get",yaml)
+        gate=script.split("visual_preflight() {\n",1)[1].split("\n}",1)[0]
+        self.assertIn('bash "$here/test-apt-local-deb-posargs.sh" || return 1',gate)
+        self.assertLess(script.index("    checked visual_preflight visual_preflight"),
+                        script.index("checked package_build chroot_build"))
 
     def test_actual_modes_reuse_signed_state_and_leave_dpkg_untimed(self):
         for mode in ("bootstrap","visual-tools","visual-install"):
@@ -104,10 +108,17 @@ class OuterApt(unittest.TestCase):
                 self.assertEqual(len(calls),2+int(refresh))
                 download,install=calls[-2:]
                 self.assertIn("--download-only",download)
-                self.assertIn("--no-download",install)
-                self.assertEqual(install[1],"/usr/bin/apt-get")
+                self.assertEqual("--no-download" in install,mode!="visual-install")
+                self.assertEqual(install[1:4],["/usr/bin/env","DEBIAN_FRONTEND=noninteractive","/usr/bin/apt-get"])
+                if mode=="visual-install":
+                    local=["/run/urgal-ddraw-visual/"+name+"_9.0~repack-4build3_i386.deb"
+                           for name in ("libwine","wine32")]
+                    self.assertEqual(download[-2:],local)
+                    self.assertEqual(install[-2:],local)
+                    self.assertNotIn("--download-only",install)
                 for command in calls[:-1]:
-                    self.assertEqual(command[1:6],["/usr/bin/timeout","--kill-after=10s","180s","/usr/bin/apt-get","-o"])
+                    self.assertEqual(command[1:8],["/usr/bin/timeout","--kill-after=10s","180s",
+                        "/usr/bin/env","DEBIAN_FRONTEND=noninteractive","/usr/bin/apt-get","-o"])
                 expected={f"Dir::Etc::sourcelist={SOURCE}","Dir::Etc::sourceparts=-",
                     "Acquire::AllowInsecureRepositories=false","Acquire::AllowDowngradeToInsecureRepositories=false",
                     "Acquire::AllowWeakRepositories=false","APT::Get::AllowUnauthenticated=false",
@@ -173,6 +184,8 @@ checked() {
             ("--download-only","download","Unable to locate package",100,"package"),
             ("--no-download","install","Version unavailable",100,"other"),
             ("--no-download","install","Could not get lock",100,"lock"),
+            ("--no-download","install","Internal Error, Pathname to install is not absolute",100,"local_archive"),
+            ("--no-download","install","Sub-process /usr/bin/dpkg returned an error code (1)",100,"dpkg"),
         )
         for marker,stage,error,code,cause in cases:
             with self.subTest(stage=stage,error=error,code=code):

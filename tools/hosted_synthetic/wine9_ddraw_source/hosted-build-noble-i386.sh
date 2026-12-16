@@ -163,7 +163,7 @@ checked_outer_apt() {
     grep -Ex \
         -e 'NOBLE_OUTER_APT=(VERIFIED:(profile|update|download|install)|REFUSED:(runner|apt_config|profile|workspace|architecture|update|download|install))' \
         -e 'NOBLE_OUTER_APT_RETRY=(update|download):timeout' \
-        -e 'NOBLE_OUTER_APT_CAUSE=(update|download|install):(launch|timeout|signature|release|tls|transport|package|lock|other)' \
+        -e 'NOBLE_OUTER_APT_CAUSE=(update|download|install):(launch|timeout|signature|release|tls|transport|package|lock|local_archive|dpkg|other)' \
         "$work/$stage.log" || :
     return "$status"
 }
@@ -175,6 +175,7 @@ visual_tools() {
 visual_preflight() {
     local scratch="$work/visual-preflight"
     mkdir -m 0700 -- "$scratch" || return 1
+    bash "$here/test-apt-local-deb-posargs.sh" || return 1
     i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 -mwindows \
         -DURGAL_CUSTOM_VISUAL_MARKER_RVA=4096 -o "$scratch/wine-ddraw.exe" \
         "$here/../wine_ddraw_fixture.c" -lddraw -ldxguid -luser32 || return 1
@@ -190,7 +191,10 @@ visual_tools_ready=0
 if [[ "$visual" == 1 ]]; then
     checked_outer_apt visual_tools visual_tools
     visual_tools_ready=1
-    checked visual_preflight visual_preflight
+    visual_preflight_status=0
+    checked visual_preflight visual_preflight || visual_preflight_status=$?
+    grep -Ex 'SYNTH_NOBLE_LOCAL_APT=(PASS|REFUSED)' "$work/visual_preflight.log" || :
+    [[ "$visual_preflight_status" == 0 ]]
 fi
 checked package_build chroot_build
 grep -Fxq 'SYNTH_WINE_NOBLE_BUILD=BUILT mode=package runtime=not_run' "$work/package_build.log" || {

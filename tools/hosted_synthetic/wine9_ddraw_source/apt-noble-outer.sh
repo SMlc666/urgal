@@ -44,7 +44,11 @@ apt_run() {
         124|137) kind=timeout ;;
         125|126|127) kind=launch ;;
         *)
-            if grep -Eiq 'NO_PUBKEY|EXPKEYSIG|BADSIG|missing key|not signed|signature.*(invalid|could not|failed)' "$apt_errors"; then
+            if grep -Eiq 'Pathname to install is not absolute|unsupported file.*\.deb|could not open.*\.deb|cannot access archive.*\.deb' "$apt_errors"; then
+                kind=local_archive
+            elif grep -Eiq 'Sub-process .*dpkg.*returned an error|dpkg: error|error processing archive' "$apt_errors"; then
+                kind=dpkg
+            elif grep -Eiq 'NO_PUBKEY|EXPKEYSIG|BADSIG|missing key|not signed|signature.*(invalid|could not|failed)' "$apt_errors"; then
                 kind=signature
             elif grep -Eiq 'Release file.*(expired|not valid|not found)|does not have a Release file' "$apt_errors"; then
                 kind=release
@@ -64,7 +68,7 @@ apt_run() {
 }
 bounded_network() {
     local rc=0
-    if apt_run sudo /usr/bin/timeout --kill-after=10s 180s /usr/bin/apt-get "${signed[@]}" "$@"; then
+    if apt_run sudo /usr/bin/timeout --kill-after=10s 180s /usr/bin/env DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get "${signed[@]}" "$@"; then
         return 0
     else
         rc=$?
@@ -72,7 +76,7 @@ bounded_network() {
     case "$rc" in
         124|137)
             printf 'NOBLE_OUTER_APT_RETRY=%s:timeout\n' "$stage"
-            apt_run sudo /usr/bin/timeout --kill-after=10s 180s /usr/bin/apt-get "${signed[@]}" "$@" ;;
+            apt_run sudo /usr/bin/timeout --kill-after=10s 180s /usr/bin/env DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get "${signed[@]}" "$@" ;;
         *) return "$rc" ;;
     esac
 }
@@ -82,31 +86,40 @@ update() {
     echo 'NOBLE_OUTER_APT=VERIFIED:update'
 }
 install_packages() {
+    local policy="$1"
+    shift
+    local -a final_options=()
+    case "$policy" in
+        cache-only) final_options=(--no-download) ;;
+        local-files) ;;  # Positional .deb acquisition must keep its absolute path.
+        *) return 2 ;;
+    esac
     stage=download
     bounded_network install --download-only -y --no-install-recommends "$@"
     echo 'NOBLE_OUTER_APT=VERIFIED:download'
     stage=install
     # Do not interrupt dpkg; only the download-only and index steps have
-    # an outer deadline. Install from this same job's signed APT cache.
-    apt_run sudo /usr/bin/apt-get "${signed[@]}" install --no-download -y --no-install-recommends "$@"
+    # an outer deadline. Normal positional install can reuse the cache
+    # while still resolving the two known local archive paths.
+    apt_run sudo /usr/bin/env DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get "${signed[@]}" install "${final_options[@]}" -y --no-install-recommends "$@"
     echo 'NOBLE_OUTER_APT=VERIFIED:install'
 }
 case "$1" in
 bootstrap)
     update
-    install_packages debootstrap=1.0.134ubuntu1 ubuntu-keyring gpgv
+    install_packages cache-only debootstrap=1.0.134ubuntu1 ubuntu-keyring gpgv
     ;;
 visual-tools)
     stage=architecture
     sudo /usr/bin/dpkg --add-architecture i386 >/dev/null 2>&1
     update
-    install_packages xauth xvfb x11-utils xdotool python3-pil python3-numpy gcc-mingw-w64-i686-win32 \
+    install_packages cache-only xauth xvfb x11-utils xdotool python3-pil python3-numpy gcc-mingw-w64-i686-win32 \
         libgl1-mesa-dri:i386 libglx-mesa0:i386
     ;;
 visual-install)
     # The visual-only connector calls this after its own successful
     # visual-tools refresh with i386 enabled on the same disposable host.
     base=/run/urgal-ddraw-visual
-    install_packages "$base/libwine_9.0~repack-4build3_i386.deb" "$base/wine32_9.0~repack-4build3_i386.deb"
+    install_packages local-files "$base/libwine_9.0~repack-4build3_i386.deb" "$base/wine32_9.0~repack-4build3_i386.deb"
     ;;
 esac
