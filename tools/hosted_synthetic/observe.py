@@ -746,8 +746,61 @@ def xvfb_display_command(display, geometry, depth, cookie, *, no_mit_shm=False):
     return command + ["-extension", "MIT-SHM"] if no_mit_shm else command
 
 
+class _DisplayLease:
+    """In-process liveness for an already authenticated, owned Xvfb.
+
+    Not an authentication oracle by itself, and not a replacement for the
+    observer's separate per-window receiver and delivery checks.
+    """
+    __slots__ = ("_process", "_display", "_cookie", "_nodes", "_active")
+
+    @staticmethod
+    def _stamp(path, valid_type):
+        info = path.stat(follow_symlinks=False)
+        if not valid_type(info.st_mode) or info.st_uid != os.geteuid():
+            raise ValueError("owned display file type or owner changed")
+        return (info.st_dev, info.st_ino, info.st_mode, info.st_ctime_ns)
+
+    def __init__(self, process, display, cookie, lock, socket):
+        self._process, self._display, self._cookie = process, display, cookie
+        self._nodes = tuple((path, check, self._stamp(path, check))
+                            for path, check in ((cookie.parent, stat.S_ISDIR),
+                                                (cookie, stat.S_ISREG),
+                                                (lock, stat.S_ISREG),
+                                                (socket, stat.S_ISSOCK)))
+        self._active = True
+        if (self._nodes[1][2][2] & 0o077
+                or lock.read_text(encoding="ascii").strip() != str(process.pid)
+                or not self.live()):
+            raise RuntimeError("owned display lease was not established")
+
+    def live(self):
+        if not self._active:
+            return False
+        try:
+            # Do not reap the exact child that finish_display owns. Once any
+            # authority check is lost, later restoration must not re-arm it.
+            self._active = (
+                os.environ.get("DISPLAY") == self._display
+                and os.environ.get("XAUTHORITY") == str(self._cookie)
+                and os.waitid(os.P_PID, self._process.pid,
+                              os.WEXITED | os.WNOHANG | os.WNOWAIT) is None
+                and all(self._stamp(path, check) == stamp for path, check, stamp in self._nodes)
+            )
+        except (OSError, ValueError):
+            self._active = False
+        return self._active
+
+    def _revoke(self):
+        self._active = False
+
+
 @contextlib.contextmanager
-def isolated_display(run, depth, *, size=(640, 480), no_mit_shm=False, private_runtime=None):
+def isolated_display(run, depth, *, size=(640, 480), no_mit_shm=False,
+                     private_runtime=None, private_lease=None):
+    if private_lease is not None and (not callable(private_lease) or private_runtime is not None
+                                     or (size, depth, no_mit_shm) != ((640, 480), 16, False)):
+        raise ValueError("invalid private display lease")
     if size != (640, 480) and (size, depth) != ((800, 600), 16):
         raise ValueError("invalid isolated display profile")
     screen_geometry = f"{size[0]}x{size[1]}"
@@ -758,6 +811,7 @@ def isolated_display(run, depth, *, size=(640, 480), no_mit_shm=False, private_r
     process = None
     wine_prefix = None
     primary = None
+    lease = None
     try:
         cookie, empty_cookie = auth_dir / "cookie", auth_dir / "no-cookie"
         cookie.touch(mode=0o600, exist_ok=False)
@@ -802,6 +856,8 @@ def isolated_display(run, depth, *, size=(640, 480), no_mit_shm=False, private_r
             raise RuntimeError("empty-cookie X client was not demonstrably rejected")
         if no_mit_shm and xdpyinfo_mit_shm(info.stdout):
             raise RuntimeError("Xvfb MIT-SHM-off control not verified")
+        if private_lease is not None:
+            lease = _DisplayLease(process, display, cookie, lock, socket)
         wine_prefix = prefix  # A failed wineboot can still leave a server.
         if private_runtime is None:
             bootstrap_wine()
@@ -811,12 +867,19 @@ def isolated_display(run, depth, *, size=(640, 480), no_mit_shm=False, private_r
             await_win32_registry(prefix, prefix_identity, server=private_runtime.server)
         STOP.checkpoint()
         print(f"depth{depth}: private Win32 system.reg committed", flush=True)
+        if lease is not None:
+            if not lease.live():
+                raise RuntimeError("owned display lease was lost during bootstrap")
+            private_lease(lease.live)
+            STOP.checkpoint()
         yield
         STOP.checkpoint()
     except BaseException as exc:
         primary = exc
         raise
     finally:
+        if lease is not None:
+            lease._revoke()
         if private_runtime is None:
             finish_display(primary, process, number, auth_dir, wine_prefix)
         else:
@@ -835,15 +898,27 @@ def main(out, depth, godot, xprobe, fixture, win32_order="normal-first"):
     if win32_order not in WIN32_ROLE_ORDERS:
         raise ValueError("unsupported synthetic Win32 role order")
     result = Path(out)
-    with isolated_display(result.parent, depth):
+    # A real 16-bit generated display tests the same private ownership
+    # predicate before and after fixture traffic, without a second Wine boot.
+    display_checks = []
+    options = {"private_lease": display_checks.append} if depth == 16 else {}
+    with isolated_display(result.parent, depth, **options):
+        if depth == 16 and (len(display_checks) != 1 or not display_checks[0]()):
+            raise RuntimeError("generated private display lease was not live at entry")
         signal.signal(signal.SIGALRM, observe_deadline)
         signal.alarm(86)
         try:
             output = sample(depth, godot, xprobe, fixture, result.parent, win32_order)
+            if depth == 16 and not display_checks[0]():
+                raise RuntimeError("generated private display lease was lost in fixture")
             STOP.checkpoint()
         finally:
             signal.alarm(0)
     STOP.checkpoint()
+    if depth == 16:
+        if display_checks[0]():
+            raise RuntimeError("generated private display lease survived teardown")
+        print("GENERATED_PRIVATE_XVFB_LEASE=VERIFIED_AND_REVOKED", flush=True)
     result.write_text("\n".join(output) + "\n", encoding="utf-8")
     STOP.checkpoint()
     print(f"depth{depth}: synthetic fixtures observed; owned Wine/Xvfb/authority cleanup verified")

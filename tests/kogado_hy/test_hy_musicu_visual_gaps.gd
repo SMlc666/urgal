@@ -172,7 +172,18 @@ func _motion(p: KogadoHyMainPlayer, early := true) -> Dictionary:
 	var before_clef := image.get_region(clef).get_data()
 	var clean_clef := _count_color(image, clef, CLEF_INK)
 	var note_was_visible := image.get_pixel(x, y) == NOTE_INK
+	var cursor := mc.current_pcm_pos
+	var key_voice_before := p.audio_mgr._pool_cursor
+	var staff_before := image.get_region(Rect2i(0, 300, 640, 180)).get_data()
+	_need(mc.score == 0 and not mc.notes[0].judged and "key1" not in p.audio_mgr._keysound_ids,
+		"pre-key negative control: no award or queued key sound")
 	_key(KEY_D)
+	var staff_at_hit := image.get_region(Rect2i(0, 300, 640, 180)).get_data()
+	var key1 := p.audio_mgr.get_keysound_stream("key1")
+	var slot := p.audio_mgr._keysound_ids.find("key1")
+	var one_key_voice := p.audio_mgr._pool_cursor == key_voice_before + 1 and key1 != null \
+		and slot >= 0 and p.audio_mgr.keysound_pool[slot].stream == key1
+	_need(one_key_voice, "one actual Window D dispatch assigns the decoded key1 voice")
 	var clef_bytes := image.get_region(clef).get_data()
 	var hit_clef := _count_color(image, clef, CLEF_INK)
 	var moved := image.get_pixel(x, y - 16) == NOTE_INK or image.get_pixel(x, y + 16) == NOTE_INK
@@ -188,7 +199,28 @@ func _motion(p: KogadoHyMainPlayer, early := true) -> Dictionary:
 	return {"visibility":note_was_visible, "judged":mc.notes[0].judged,
 		"score":mc.score, "hit":mc.notes[0].judgment, "moved16": moved, "samples":frames,
 		"clef_changed":clef_bytes != before_clef, "clef_grew":hit_clef > clean_clef,
-		"clef_shrank":hit_clef < clean_clef}
+		"clef_shrank":hit_clef < clean_clef, "key1_voice":one_key_voice,
+		"cursor_at_key":cursor, "gauge":mc.gauge, "streak":mc.streak, "counts":mc.counts.duplicate(),
+		"staff_before":staff_before, "staff_at_hit":staff_at_hit}
+
+
+func _check_anime_option(p: KogadoHyMainPlayer, enabled: bool) -> void:
+	# A default-ON fixture alone cannot detect the ON callback being lost.
+	_click_config(p, "anime_off")
+	_need(p.config_state.anime_on == 0, "actual Music Anime OFF click selects OFF")
+	if enabled:
+		_click_config(p, "anime_on")
+		_need(p.config_state.anime_on == 1, "actual Music Anime ON click restores ON from OFF")
+	_click_config(p, "cfg_exit")
+	var json := HyConfigState.new()
+	var ini := HyConfigState.new()
+	var ini_text := p.saves.read_bytes("SR.ini").get_string_from_ascii()
+	ini.from_sr_ini(ini_text)
+	var expected := int(enabled)
+	_need(json.load_from_sandbox(p.saves) and json.anime_on == expected
+		and ("MusicAnime=ON" if enabled else "MusicAnime=OFF") in ini_text.replace("\r", "").split("\n")
+		and ini.anime_on == expected and p.config_state.anime_on == expected,
+		"actual Config Exit persists selected MusicAnime in both JSON and SR.ini: " + str(enabled))
 
 
 func _count_color(img: Image, rect: Rect2i, color: Color) -> int:
@@ -208,8 +240,10 @@ func _run() -> void:
 		_need(false, "asset-free Musicu needs the built official native codec and the fixture directory")
 		quit(1)
 		return
-	var observed: Array[Dictionary] = []
-	for story in [true, false]:
+	var observed := {}
+	for mode in [[true, true], [true, false], [false, true], [false, false]]:
+		var story: bool = mode[0]
+		var anime: bool = mode[1]
 		var p := _new_player()
 		if p == null:
 			_need(false, "isolated Musicu player")
@@ -217,7 +251,7 @@ func _run() -> void:
 		p.open_config_menu(p.AppState.TITLE)
 		_click_config(p, "timing_timer")
 		_click_config(p, "word_normal" if story else "word_off")
-		_click_config(p, "cfg_exit")
+		_check_anime_option(p, anime)
 		_need(p.app_state == p.AppState.TITLE and p.config_state.timing_mode == 1
 			and p.config_state.word_mode == (0 if story else 2), "actual Config applies timer and role-specific lyric controls")
 		if story:
@@ -244,17 +278,29 @@ func _run() -> void:
 			and p.engine.musicu.active_lyric == ("L" if story else "")
 			and (glyphs > 0 if story else glyphs == 0),
 			"actual Config lyrics propagate to timed state and real program raster (story=%s, pixels=%d)" % [story, glyphs])
+		var chart: Array = p.engine.musicu.notes.duplicate(true)
 		var role := _motion(p, story)
 		role.bg = bg
-		observed.append(role)
-		_need(role.visibility and role.judged and role.hit == (HyMusicuController.Judgment.GREAT if story else HyMusicuController.Judgment.BAD)
-			and role.score == (35 if story else 0), "actual Window key judges the same chart and note: " + str(role))
+		_need(image.get_pixelv(BG_SAMPLE) == bg, "generated static above-staff art remains unchanged at hit and playback")
+		role.chart = chart
+		# Generated static SongBG has no choreography. In either setting,
+		# the note must still react and the actual chart/audio roles match.
+		_need(chart.size() == 2 and chart[0].key == "d" and chart[0].pcm_pos == 0
+			and chart[0].keysound == "key1" and role.visibility and role.judged
+			and role.hit == (HyMusicuController.Judgment.GREAT if story else HyMusicuController.Judgment.BAD)
+			and role.score == (35 if story else 0),
+			"actual Window key judges the same chart and note (story=%s, anime=%s)" % [story, anime])
+		if anime:
+			observed[story] = role
+		else:
+			_need(observed.has(story) and observed[story] == role,
+				"MusicAnime OFF preserves static art, staff raster, bounce, clef, score and key voice for identical role: " + str(story))
 		p._performance.retire()
 		p.audio_mgr.stop_all()
 		p.free()
 	if observed.size() == 2:
-		var story := observed[0]
-		var free := observed[1]
+		var story: Dictionary = observed[true]
+		var free: Dictionary = observed[false]
 		_need(free.bg == FREE_BG, "Free Play renders Song.pak synthetic pixels")
 		_contract("story Event2 background distinct from same chart Free Play", story.bg == STORY_BG, strict or "--require-story-bg" in args)
 		_contract("judged hit note remains visible at ±16 px and visits at least one other nonzero local offset",
@@ -262,6 +308,8 @@ func _run() -> void:
 		_contract("GClef GREAT expands and BAD shrinks on actual key route",
 			story.clef_changed and story.clef_grew and free.clef_changed and free.clef_shrank,
 			strict or "--require-clef-motion" in args)
+	_need(observed.size() == 2, "both independent MusicAnime ON/OFF stage pairs must complete")
+	print("MusicAnime Config persistence and static Musicu invariants: ", "PASS" if failures == 0 else "FAIL")
 	# Let the Dummy mixer retire its stopped WAV playbacks; this is
 	# teardown only, not a timing assertion or sample in the oracle.
 	await create_timer(0.15).timeout

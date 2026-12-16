@@ -5,7 +5,7 @@ import subprocess
 import sys
 import time
 
-from opening_escape_stable import NS_MS, Unobserved
+from opening_escape_stable import MAX_ONE_SAMPLE_MS, NS_MS, Unobserved, valid
 from opening_escape_x11 import I, XL, Recorder, record_authority, record_scope, recorder
 from opening_letter_route import TARGET
 from xrecord_escape import FROM_SERVER, KEY_PRESS, KEY_RELEASE, PACKET, EdgePair, KeyReceipt
@@ -14,12 +14,22 @@ from xrecord_escape import FROM_SERVER, KEY_PRESS, KEY_RELEASE, PACKET, EdgePair
 BUTTON_PRESS, BUTTON_RELEASE = 4, 5
 BUTTON1_MASK = 1 << 8
 ALBUM_ENTRY, ALBUM_EXIT = (80, 122), (499, 441)
+ALBUM_FRAME_MS = 55
 DATA_LOAD = (80, 72)
-ACTUATION_TARGETS = frozenset((TARGET, ALBUM_ENTRY, ALBUM_EXIT, DATA_LOAD))
+FREE_PLAY = (93, 198)
+FREE_PLAY_START = (321, 445)
+ACTUATION_TARGETS = frozenset((TARGET, ALBUM_ENTRY, ALBUM_EXIT, DATA_LOAD, FREE_PLAY))
 
 
-def decode_button(*, category, client_base, swapped, words, raw, owner, window, root, target=TARGET):
-    if target not in ACTUATION_TARGETS:
+def _target_allowed(target, free_play_continuation):
+    # The existing selector-only allowlist (and all other modes) is unchanged.
+    return (target == FREE_PLAY_START if free_play_continuation is True
+            else free_play_continuation is False and target in ACTUATION_TARGETS)
+
+
+def decode_button(*, category, client_base, swapped, words, raw, owner, window, root, target=TARGET,
+                  free_play_continuation=False):
+    if not _target_allowed(target, free_play_continuation):
         return None, "record_wrong_receiver"
     if category != FROM_SERVER:
         return None, "record_not_server_event"
@@ -45,10 +55,11 @@ def decode_button(*, category, client_base, swapped, words, raw, owner, window, 
 class Mouse(Recorder):
     delivered_types = BUTTON_PRESS, BUTTON_RELEASE
 
-    def __init__(self, x11, xtst, ctrl, data, window, *, target=TARGET):
+    def __init__(self, x11, xtst, ctrl, data, window, *, target=TARGET, free_play_continuation=False):
         super().__init__(x11, xtst, ctrl, data, window)
         self.code = 1
         self.target = target
+        self.free_play_continuation = free_play_continuation
         call = xtst.XTestFakeButtonEvent
         call.restype, call.argtypes = I, [c.c_void_p, c.c_uint, I, XL]
 
@@ -59,7 +70,8 @@ class Mouse(Recorder):
         return decode_button(category=item.category, client_base=item.id_base,
                              swapped=bool(item.client_swapped), words=item.data_len,
                              raw=c.string_at(item.data, 32), owner=self.owner,
-                             window=self.window.xid, root=self.root, target=self.target)
+                             window=self.window.xid, root=self.root, target=self.target,
+                             free_play_continuation=self.free_play_continuation)
 
     def _pointer(self, where, child, mask):
         rr, observed = XL(), XL()
@@ -92,20 +104,45 @@ class Mouse(Recorder):
             raise Unobserved("input_send")
 
 
-def actuate(window, approve, checkpoint, sample=None, *, target=TARGET, verify_held=None):
+def actuate(window, approve, checkpoint, sample=None, *, target=TARGET, verify_held=None,
+            sample_after=None, free_play_continuation=False, preflight=None):
     """Single guarded full pair; optional visible captures around the edges."""
-    if target not in ACTUATION_TARGETS or (verify_held is not None and target != ALBUM_EXIT):
+    if (not _target_allowed(target, free_play_continuation) or (verify_held is not None and target != ALBUM_EXIT)
+            or (sample_after is not None and (target != ALBUM_EXIT or sample is None
+                    or verify_held is None or (window.role,window.depth) != ("port",24)))
+            or (preflight is not None and (target != ALBUM_EXIT or sample is None
+                    or verify_held is None or (window.role,window.depth) != ("original",16)))):
         raise Unobserved("input_scope")
     frames = []
-    with recorder(window, factory=lambda *a: Mouse(*a, target=target)) as mouse:
+    with recorder(window, factory=lambda *a: Mouse(
+            *a, target=target, free_play_continuation=free_play_continuation)) as mouse:
         record_scope(window)
         mouse.pump(time.monotonic_ns())
-        mouse.check_clear(focus=True)
-        mouse.check_button(False)
+
+        def check_target():
+            if preflight is not None:
+                # Drain already-delivered unexpected button events without
+                # waiting. The extra hover dwell does not widen input scope.
+                mouse.pump(0)
+            mouse.check_clear(focus=True)
+            mouse.check_button(False)
+
+        check_target()
+        if preflight is not None:
+            preflight(check_target)
         before = approve()
         # Frame-level checks precede this by at most one sample period.
-        mouse.check_clear(focus=True)
-        mouse.check_button(False)
+        check_target()
+        if preflight is not None:
+            frame = getattr(before, "interval", None)
+            if (not valid(frame, ALBUM_FRAME_MS)
+                    or not 0 <= time.monotonic_ns()-frame.end <= ALBUM_FRAME_MS*NS_MS):
+                raise Unobserved("exit_prehover_fresh_unverified")
+        if target in (FREE_PLAY, FREE_PLAY_START):
+            frame = getattr(before, "interval", None)
+            if (not valid(frame, MAX_ONE_SAMPLE_MS)
+                    or not 0 <= time.monotonic_ns() - frame.end <= MAX_ONE_SAMPLE_MS * NS_MS):
+                raise Unobserved("input_scope")
         cleanup = True
         try:
             start = mouse.send(KEY_PRESS)
@@ -143,7 +180,7 @@ def actuate(window, approve, checkpoint, sample=None, *, target=TARGET, verify_h
             else:
                 # Retain the immediate post-up image before slower external
                 # ownership checks. The caller rechecks scope before credit.
-                frames.append(sample())
+                frames.append((sample if sample_after is None else sample_after)())
             mouse.pump(time.monotonic_ns())
         finally:
             if cleanup:
@@ -153,6 +190,8 @@ def actuate(window, approve, checkpoint, sample=None, *, target=TARGET, verify_h
             raise Unobserved("record_unverified")
     if mouse.error:
         raise Unobserved("record_unverified")
+    if preflight is not None and not 0 <= pair[0].begin - before.interval.end <= ALBUM_FRAME_MS * NS_MS:
+        raise Unobserved("exit_prehover_fresh_unverified")
     return before, pair, frames
 
 

@@ -52,6 +52,8 @@ func _run() -> void:
 		check(p.app_state == State.ENDING and not vm.halted, "active roll cannot execute 7B")
 		p._process(3.2)
 	check(vm.pc == 12 and vm.halted and p.app_state == State.TITLE, "credits completion releases 7B")
+	check(p.opening_stop == p.OpeningStop.LOGO_DEADLINE and p.opening_dispatch_owner_matched,
+		"scripted logo timeout resumes existing owner but is not EOF")
 	check(p.system_data.sys_global_flags.is_empty(), "media never awards an ending")
 	vm.reset_execution()
 	vm.code = PackedByteArray([0x7A, 0, 0x7B, 0])
@@ -59,11 +61,83 @@ func _run() -> void:
 	check(vm.run_steps(10, false, false) == 1 and vm.halted and vm.pc == 2 and p.app_state == State.TITLE,
 		"invalid variant must not alias a valid ending or continue")
 	p.free()
+	_generated_opening_causes()
 	var game := OS.get_environment("URGAL_SR_DIR")
 	if not game.is_empty():
 		_real(game)
 	print("SR01 media handoffs: failures=", failures)
 	quit(1 if failures else 0)
+
+
+class GeneratedMovieDecoder extends RefCounted:
+	var frames_left := 1
+	var invalid_rgba := false
+
+	func decode_video_frame_rgba() -> PackedByteArray:
+		if frames_left <= 0:
+			return PackedByteArray()
+		frames_left -= 1
+		var rgba := PackedByteArray()
+		rgba.resize(4 if invalid_rgba else 16)
+		rgba.fill(0xf0)
+		return rgba
+
+	func get_width() -> int:
+		return 2
+
+	func get_height() -> int:
+		return 2
+
+	func decode_audio_pcm(_samples: int) -> PackedByteArray:
+		return PackedByteArray()
+
+	func close() -> void:
+		pass
+
+
+func _generated_opening_causes() -> void:
+	for scenario in ["untagged_end", "frame_rejected", "host_deadline", "changed_route"]:
+		var p := Probe.new()
+		var vm := SR01ScriptVM.new()
+		p.engine.vm = vm
+		p._ensure_initialized()
+		p._connect_vm_signals()
+		p.app_state = State.AVG
+		vm.code = PackedByteArray([0x79, 0, 1, 0, 0xd0, 7, 0, 0, 0x48, 0, 0x49, 0])
+		p._step_vm_until_pause()
+		check(p.app_state == State.OPENING and vm.pc == 2, "generated movie owns static wait")
+		if scenario == "changed_route":
+			vm.script_checksum += 1 # Same instance and waiting mode; different script identity.
+			p.finish_opening()
+			check(not p.opening_dispatch_owner_matched and p.opening_stop == p.OpeningStop.UNSPECIFIED,
+				"do not attach end evidence to a changed script identity")
+		else:
+			var decoder := GeneratedMovieDecoder.new()
+			decoder.invalid_rgba = scenario == "frame_rejected"
+			p.opening_decoder = decoder
+			p.opening_mpeg_active = true
+			p.opening_duration = 190.0
+			p._process(p.opening_frame_interval)
+			if scenario == "frame_rejected":
+				check(p.opening_stop == p.OpeningStop.LOCAL_FRAME_REJECTED and p.opening_frames_decoded == 0,
+					"explicit malformed image distinct from empty result")
+			else:
+				check(p.opening_frames_decoded == 1 and p.opening_stop == p.OpeningStop.NONE,
+					"generated decoder delivers one real software frame")
+				if scenario == "untagged_end":
+					p._process(p.opening_frame_interval)
+					check(p.opening_stop == p.OpeningStop.DECODER_TERMINATION_UNTYPED
+						and p.opening_last_step == p.OpeningStep.DECODER_EMPTY_UNTYPED,
+						"valid frame then empty payload never means clean EOF")
+				else:
+					p.opening_elapsed = p.opening_duration
+					p._process(0.0)
+					check(p.opening_stop == p.OpeningStop.MPEG_DEADLINE and p.opening_frames_decoded == 1,
+						"host deadline gets no decoder completion credit")
+			check(p.opening_dispatch_owner_matched, "matched movie script owner")
+		check(p.app_state == State.AVG and vm.pc == 10 and vm.wait_timer_ms == 2000,
+			"diagnostic does not alter existing resume or timer")
+		p.free()
 
 
 func _real(game: String) -> void:

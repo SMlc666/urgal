@@ -36,6 +36,35 @@ class StateProtocol(unittest.TestCase):
         self.write(25, "ordinary 994")
         self.assertIsNone(self.project.read("ordinary"))
 
+    def test_env12_requires_distinct_same_nonce_port_opt_in_tokens(self):
+        from opening_a01_env12 import Stamp
+        enabled=port.RoomProjection(self.path,self.nonce,wall=lambda:self.wall,env12_enabled=True)
+        self.write(1,"ordinary 956")
+        self.assertEqual(self.project.read("ordinary"),956)
+        self.assertIsNone(enabled.read("ordinary"))
+        self.assertIsNone(enabled.read("env12"))
+        self.write(2,"env12 pre",nonce="f"*32)
+        self.assertIsNone(enabled.read("env12"))
+        for seq,value,stamp in ((2,"env12 pre",Stamp.PRE_READY),(3,"env12 timer",Stamp.TIMER_SELECTED),
+                                (4,"env12 final",Stamp.FINAL_SELECTED)):
+            self.write(seq,value)
+            self.assertEqual(enabled.read("env12"),stamp)
+            self.assertEqual(enabled.read("ordinary"),956 if seq==2 else None)
+            self.assertIsNone(self.project.read("env12"))
+        self.write(3,"env12 final")
+        self.assertIsNone(enabled.read("env12"))
+
+    def test_terminal_cannot_replay_an_earlier_generation_or_borrow_other_role(self):
+        self.write(17,"ordinary 934")
+        self.assertEqual(self.project.read("ordinary"),934)
+        for seq,other in ((16,None),(17,None),(18,"f"*32)):
+            self.write(seq,"ordinary 956",nonce=other)
+            self.assertIsNone(self.project.read("ordinary"))
+        self.write(18,"ordinary 956")
+        self.assertEqual(self.project.read("ordinary"),956)
+        self.write(19,"ordinary 994")
+        self.assertIsNone(self.project.read("ordinary"))
+
     def test_old_novel_wait_and_transition_tokens_are_not_substitutable(self):
         cases = [(1,"wait 444 300 240","prefix",State(444,"wait",(300,240))),
                  (2,"clear","clear",port.erase.LABEL),
@@ -127,6 +156,11 @@ class LauncherScope(unittest.TestCase):
         import hosted_opening as launch
         for name, role, kwargs in (
             ("port","port",{"port_room_state":True}),
+            ("port","port",{"port_env12_state":True}),
+            ("port","port",{"port_env12_state":1,"port_room_state":True,
+                             "clear_pair_nonce":"a"*32,"letter_state":True}),
+            ("original","original",{"port_env12_state":True,"port_room_state":True,
+                                     "clear_pair_nonce":"a"*32,"letter_state":True}),
             ("port","port",{"port_room_state":1,"clear_pair_nonce":"a"*32,"letter_state":True}),
             ("original","original",{"port_room_state":True,"clear_pair_nonce":"a"*32,"letter_state":True}),
             ("port","port",{"port_room_state":True,"clear_pair_nonce":"q"*32,"letter_state":True}),

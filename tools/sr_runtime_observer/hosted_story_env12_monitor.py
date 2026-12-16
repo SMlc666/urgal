@@ -1,4 +1,5 @@
 """Independent disposable original-only ENV12 monitor arms."""
+from dataclasses import replace
 import os
 from pathlib import Path
 import stat
@@ -85,9 +86,10 @@ def stage_monitor(temp, run):
         os.close(directory)
 
 
-def prepare_arm(run, arm):
+def prepare_arm(run, arm, *, role="original"):
     """Called once, after the worker re-extracts the pinned pristine ZIP."""
-    if arm not in ARM_KINDS or not run.is_absolute() or not run.name.startswith("urgal-opening-"):
+    if (arm not in ARM_KINDS or role not in ("original","port") or (role == "port" and arm != "enabled")
+            or not run.is_absolute() or not run.name.startswith("urgal-opening-")):
         raise Refused("env_audio_scope")
     root = os.open(run, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -125,7 +127,7 @@ def prepare_arm(run, arm):
     finally:
         os.close(root)
     check_private_copy(run, prepared)
-    return prepared
+    return prepared if role == "original" else replace(prepared, profile=replace(prepared.profile, role="port"))
 
 
 def prepare_enabled(run):

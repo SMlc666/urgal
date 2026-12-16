@@ -7,7 +7,10 @@ EFFECTS = ("blink", "feather", "window_rain", "colon")
 GUARDS = ("clock_left", "clock_right", "room_ink", "actor_ink")
 # A future trusted acquisition producer must independently verify this exact
 # settled, input-free ordinary AVG state. The port fixture is not that producer.
+# Port/generated fixture still uses the scene-entry minute. Original native
+# story time advances on TEXT/TIMER to minute 6 before this wait.
 WAIT = ("a01", 1, 1162, 1260, 90, 11, 27, 18, 0, "ordinary-normal-wait")
+NATIVE_WAIT = ("a01", 1, 1162, 1260, 90, 11, 27, 18, 6, "ordinary-normal-wait")
 MS = 1_000_000
 
 
@@ -35,7 +38,8 @@ def _rect(box):
 
 def _valid(take, verifier):
     if (type(take) is not Take or take.role not in ("original", "port", "generated")
-            or take.stage != WAIT or type(take.regions) is not tuple
+            or take.stage != (NATIVE_WAIT if take.role == "original" else WAIT)
+            or type(take.regions) is not tuple
             or len(take.regions) != len(EFFECTS) + len(GUARDS) or not all(map(_rect, take.regions))
             or type(take.frames) is not tuple or not 90 <= len(take.frames) <= 256
             or not callable(verifier)):
@@ -53,7 +57,7 @@ def _valid(take, verifier):
         if (type(f) is not Frame or type(f.start_ns) is not int or type(f.end_ns) is not int
                 or not 0 <= f.start_ns < f.end_ns <= (1 << 63) - 1 or f.end_ns - f.start_ns > 55 * MS
                 or (previous is not None and not 0 <= f.start_ns - previous <= 80 * MS)
-                or f.before != WAIT or f.after != WAIT or type(f.crops) is not tuple
+                or f.before != take.stage or f.after != take.stage or type(f.crops) is not tuple
                 or len(f.crops) != len(sizes)
                 or any(type(a) is not bytes or len(a) != b for a, b in zip(f.crops, sizes))):
             return False
@@ -126,24 +130,30 @@ def _streaks(a, b, width):
     return len(strong) >= 3
 
 
-def _colon(seq, time):
-    indices = _states(seq)
-    if len(set(seq)) != 2 or len(indices) < 7 or not _localized(seq[indices[0]], seq[indices[1]], 3):
+def _colon_ink(seq, indices):
+    if len(set(seq)) != 2 or len(indices) < 2 or not _localized(seq[indices[0]], seq[indices[1]], 3):
         return False
-    # Two fixed ink shapes are necessary but not sufficient: one must have
-    # more bright ink and the interior periods must be plausible, recurring.
     a, b = (seq[i] for i in indices[:2])
     light = lambda z: sum(min(z[i:i+3]) >= 180 for i in range(0, len(z), 3))
+    return abs(light(a) - light(b)) >= 3
+
+
+def _colon(seq, time):
+    indices = _states(seq)
+    if len(indices) < 7 or not _colon_ink(seq, indices):
+        return False
+    # Existing presence-only gate. Cadence may be sampled in a different
+    # declared test envelope without changing this qualification.
     gaps = [time[j] - time[i] for i, j in pairwise(indices[1:])]
-    return abs(light(a) - light(b)) >= 3 and all(250 * MS <= g <= 780 * MS for g in gaps)
+    return all(250 * MS <= g <= 780 * MS for g in gaps)
 
 
-def evaluate(take, *, verify_take=None):
+def evaluate(take, *, verify_take=None, classify_static=False):
     """Return independent sampled observations, never coverage or parity."""
     missing = dict.fromkeys(EFFECTS, "NOT_RUN")
     result = {"status": "NOT_RUN", "matrix": "NOT_RUN", "coverage_credit": "NONE", "effects": missing}
     try:
-        if not _valid(take, verify_take):
+        if not _valid(take, verify_take) or (classify_static and take.role != "port"):
             return dict(result, reason="unverified_passive_cohort")
         f = take.frames
         if any(q.crops[len(EFFECTS):] != f[0].crops[len(EFFECTS):] for q in f[1:]):
@@ -159,8 +169,13 @@ def evaluate(take, *, verify_take=None):
         # not credit those together as independently sampled effects.
         independent = tuple(k and all(changed[i] != other for j, other in enumerate(changed) if j != i)
                             for i, k in enumerate(ok))
-        effects = {key: "OBSERVED" if val else "NOT_RUN" for key, val in zip(EFFECTS, independent)}
-        status = "OBSERVED" if all(independent) else "PARTIAL" if any(independent) else "NOT_RUN"
+        effects = {}
+        for i, key in enumerate(EFFECTS):
+            effects[key] = ("OBSERVED" if independent[i] else
+                            "CHANGED_UNCLASSIFIED" if changed[i] else "STATIC") if classify_static else (
+                            "OBSERVED" if independent[i] else "NOT_RUN")
+        status = ("OBSERVED" if all(independent) else "PARTIAL"
+                  if any(v != "NOT_RUN" for v in effects.values()) else "NOT_RUN")
         return dict(result, status=status, scope=take.role, effects=effects)
     except (ValueError, TypeError, AttributeError, KeyError, OSError):
         return dict(result, reason="invalid_passive_cohort")

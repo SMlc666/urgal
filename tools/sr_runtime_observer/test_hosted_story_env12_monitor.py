@@ -62,7 +62,7 @@ class EnabledMonitorTest(unittest.TestCase):
 
     def test_worker12_cannot_adopt_incidental_scopes_before_boot(self):
         selected={host.STORY_PREFIX_WORKER:"12",host.MATCHED_NOSYNC_WORKER:"1","SR_OPENING_REAL_VIRTUAL":"1"}
-        for bad in ({host.STORY_PREFIX_WORKER:"13"},{host.MATCHED_NOSYNC_WORKER:"0"},
+        for bad in ({host.STORY_PREFIX_WORKER:"99"},{host.MATCHED_NOSYNC_WORKER:"0"},
                     {host.TITLE_MIX_WORKER:"injected"},{host.ALBUM_EXIT_WORKER:"1"},
                     {host.ESCAPE_PAIR_WORKER:"1"},{host.LETTER_PAIR_WORKER:"1"},
                     {host.STORY_PREFIX_WORKER:"9",host.ENV12_ARM_WORKER:"no-click"},

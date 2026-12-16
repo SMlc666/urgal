@@ -58,6 +58,8 @@ class Model:
                 stamp=ordinary.WAITS[2]
             elif self.bad=="stale-clock":
                 back=200*NS_MS
+        if self.bad=="crossed-env" and p==len(ordinary.WAITS)-1:
+            stamp=994
         lo=self.now
         self.sleep(.004)
         return Bracket(Acquired(Interval(lo-back,self.now-back),image),stamp,stamp)
@@ -100,6 +102,26 @@ class OrdinaryRoomTest(unittest.TestCase):
                 r=Model(bad=bad)
                 self.assertEqual(r.run(),{"status":"NOT_RUN","stage":reason,"expected_pc":812})
                 self.assertEqual(r.approved,[790])
+
+    def test_missing_stale_or_reused_actuation_approval_is_uncredited(self):
+        for fault in ("missing","substituted","repeated"):
+            with self.subTest(fault=fault):
+                r=Model()
+                def act(approve):
+                    if fault=="substituted":
+                        approve()
+                    if fault=="repeated":
+                        approve()
+                        approve()
+                    return r.click(r.frame)
+                row=ordinary._advance(r.frame,act,lambda:None,clock=lambda:r.now,sleep=r.sleep)
+                self.assertEqual(row,{"status":"NOT_RUN","stage":"ordinary_input_unverified","expected_pc":790})
+                self.assertNotIn(956,r.approved)
+
+    def test_a_later_state_cannot_certify_unacted_terminal(self):
+        r=Model(bad="crossed-env")
+        self.assertEqual(r.run(),{"status":"NOT_RUN","stage":"ordinary_wait_unobserved","expected_pc":956})
+        self.assertEqual(r.approved,list(ordinary.WAITS[:-1]))
 
     def test_ordinary_native_stamp_binds_code_and_excludes_env_timer_and_its_next_wait(self):
         for pc,kind,result in ((790,1,790),(812,1,812),(956,1,956),(956,0,None),

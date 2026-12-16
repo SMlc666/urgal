@@ -47,7 +47,7 @@ class ActorTimer:
     remaining: int
 
 
-def _read_proof(read, classify, *, a01_actor_timer=False):
+def _read_proof(read, classify, *, a01_actor_timer=False, with_identity=False):
     """Return only a fixed classifier label (or the specific private PC1072 timer)."""
     def exact(addr, n):
         data = read(addr, n)
@@ -114,7 +114,9 @@ def _read_proof(read, classify, *, a01_actor_timer=False):
             # logical delivery decrements the bounded counter while hashing.
             return (second[0] if second is not None and type(second[0]) is ActorTimer
                     and second[1:] == first[1:] and second[0].remaining <= label.remaining else None)
-        return label if second == first else None
+        if second != first:
+            return None
+        return (label,first[1:6]) if with_identity else label
     except (OSError, ValueError, struct.error):
         return None
 

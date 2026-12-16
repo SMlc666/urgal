@@ -45,6 +45,7 @@ func _expect(ok: bool, label: String) -> void:
 
 
 func _run() -> void:
+	_check_word_mode_ini()
 	_check_prepared_origin()
 	_case("")
 	var game := OS.get_environment("URGAL_SR_DIR")
@@ -701,6 +702,25 @@ func _move(_p: KogadoHyMainPlayer, pos: Vector2, held: bool = false) -> void:
 	e.position = pos
 	e.button_mask = MOUSE_BUTTON_MASK_LEFT if held else 0
 	root.push_input(e, true)
+
+
+func _check_word_mode_ini() -> void:
+	var canonical := ["Normal", "HighQuality", "Nothing"]
+	var inputs := {"Normal": 0, "HighQuality": 1, "Nothing": 2, "hIgHqUaLiTy": 1,
+		"NOTHING": 2, "High": 1, "OFF": 2, "HighQualityExtra": 0}
+	for token: String in inputs:
+		var cfg := HyConfigState.new()
+		var mode: int = inputs[token]
+		cfg.word_mode = (mode + 1) % 3
+		cfg.from_sr_ini("[SR]\r\nMusicWordMode=%s\r\n" % token)
+		_expect(cfg.word_mode == mode, "MusicWordMode import: " + token)
+		var exported := cfg.to_sr_ini()
+		_expect(exported.contains("\r\nMusicWordMode=%s\r\n" % canonical[mode]),
+			"canonical MusicWordMode export: " + token)
+		var restored := HyConfigState.new()
+		restored.from_sr_ini(exported)
+		_expect(restored.word_mode == mode and restored.to_dict()["word_mode"] == mode,
+			"MusicWordMode round trip and numeric JSON mode: " + token)
 
 
 func _opacity(p: KogadoHyMainPlayer, original: bool) -> void:

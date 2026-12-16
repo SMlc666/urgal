@@ -7,14 +7,14 @@ from PIL import Image
 from opening_album_atlas import valid_details
 
 from opening_escape_stable import Interval, NS_MS, Unobserved, valid
-from opening_letter_x11 import ALBUM_ENTRY, ALBUM_EXIT
+from opening_letter_x11 import ALBUM_ENTRY, ALBUM_EXIT, ALBUM_FRAME_MS
 from native_album_held import INPUT_STATES
 
 SIZE = (640, 480)
 CURSOR_GUARD = 29
 LIMIT_MS = 6000
 GAP_MS = 110
-FRAME_MS = 55
+FRAME_MS = ALBUM_FRAME_MS
 FPS_TICK = range(1, 32)
 
 
@@ -230,10 +230,10 @@ def check_release_bracket(held, down, up):
             or not held.interval.end<=up.begin or up.end-down.begin>130*NS_MS):
         raise Unobserved("invalid_release_bracket")
 
-def measure(ref, held, down, up, captures):
+def measure(ref, held, down, up, captures, *, port_capture=False):
     check_release_bracket(held, down, up)
     ref.check_held(held)
-    return _measure_after_source(ref, held, up, captures)
+    return _measure_after_source(ref, held, up, captures, port_capture=port_capture)
 
 
 def hover_release_source_refusal(ref, before, early, held, down, up, native_detail):
@@ -282,7 +282,7 @@ def measure_hover_release(ref, before, early, held, down, up, captures, native_d
     return _measure_after_source(ref, held, up, captures)
 
 
-def _measure_after_source(ref, held, up, captures):
+def _measure_after_source(ref, held, up, captures, *, port_capture=False):
     if not 4<=len(captures)<=192:
         raise Unobserved("capture_count")
     source = _samples(held.image,ref.points)
@@ -293,11 +293,22 @@ def _measure_after_source(ref, held, up, captures):
     stable_count=0
     prev_weight=0
     stages_seen=set()
-    for shot in captures:
+    for i, shot in enumerate(captures):
         span=shot.interval
-        if (not valid(span,FRAME_MS) or span.begin<prior.end or span.begin-prior.end>GAP_MS*NS_MS
-                or span.end-up.begin>LIMIT_MS*NS_MS):
-            raise Unobserved("noncontiguous_capture")
+        timing = None
+        if (not isinstance(span,Interval) or type(span.begin) is not int or type(span.end) is not int
+                or not 0 <= span.begin < span.end):
+            timing = "capture_clock_order"
+        elif span.end-span.begin>FRAME_MS*NS_MS:
+            timing = "capture_frame_too_wide"
+        elif span.begin<prior.end or (port_capture and i==0 and span.begin<up.end):
+            timing = "capture_clock_order"
+        elif span.begin-prior.end>GAP_MS*NS_MS:
+            timing = "capture_gap_too_wide"
+        elif span.end-up.begin>LIMIT_MS*NS_MS:
+            timing = "capture_deadline"
+        if timing is not None:
+            raise Unobserved(timing if port_capture else "noncontiguous_capture")
         im=_rgb(shot.image)
         pix=_samples(im,ref.points)
         prior_before=prior
@@ -360,6 +371,15 @@ def _measure_after_source(ref, held, up, captures):
 
 HOVER_HELD_STAGES = frozenset(("held_button_matches_hover", "held_button_remains_hover"))
 NATIVE_HELD_STAGES = HOVER_HELD_STAGES | {"held_button_matches_neutral", "held_button_unclassified"}
+ORIGINAL_PREFLIGHT_STAGES = frozenset((
+    "exit_prehover_anchor_unavailable", "exit_prehover_native_unverified",
+    "exit_prehover_atlas_unverified", "exit_prehover_album_unverified",
+    "exit_prehover_clock_unverified", "exit_prehover_unstable",
+    "exit_prehover_fresh_unverified",
+))
+PORT_CAPTURE_STAGES = frozenset((
+    "capture_frame_too_wide", "capture_gap_too_wide", "capture_clock_order", "capture_deadline",
+))
 RESULT_STAGES=frozenset((
     "anchor_geometry","indistinct_pages","wait_anchor_weak","noise_anchor_weak",
     "button_anchor_weak","invalid_release_bracket","held_source_unverified","capture_count",
@@ -373,7 +393,7 @@ RESULT_STAGES=frozenset((
     "role_start","role_cleanup","input_scope","title_neutral","title_album_hover","album_enter",
     "record_unavailable","record_unverified","record_down_not_delivered","record_up_not_delivered",
     "button_state_unverified","record_wrong_receiver","input_send","route",
-)) | NATIVE_HELD_STAGES
+)) | NATIVE_HELD_STAGES | PORT_CAPTURE_STAGES | ORIGINAL_PREFLIGHT_STAGES
 KEYS=("first_fade_ms","loading_ms","noise_ms","stable_title_ms")
 HOVER_RELEASE_STAGES = frozenset((
     "hover_release_source_unverified", "hover_release_before_clock_unverified",
@@ -415,7 +435,9 @@ def safe_receipt(row):
             return None
         if side.get("status") == "NOT_RUN":
             stage = side.get("stage")
-            if type(stage) is not str or stage not in RESULT_STAGES:
+            if (type(stage) is not str or stage not in RESULT_STAGES
+                    or (stage in PORT_CAPTURE_STAGES and role != "port")
+                    or (stage in ORIGINAL_PREFLIGHT_STAGES and role != "original")):
                 return None
             extras = set(side)-{"status","stage"}
             if extras and (role != "original" or stage not in NATIVE_HELD_STAGES

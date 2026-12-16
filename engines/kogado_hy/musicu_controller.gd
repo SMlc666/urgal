@@ -41,6 +41,7 @@ var current_pcm_pos: int = 0
 var _judgment_start := 0
 var duration_pcm: int = 0
 var show_lyrics := true
+var lyric_high_quality := false
 var automatic_sounds: Array[String] = []
 var performance_rank := 1
 var full_auto := false

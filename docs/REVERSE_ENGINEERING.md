@@ -7,8 +7,11 @@ Urgal 的逆向结论以本仓库为准。改动原版兼容行为的 PR，应�
 - [Hy 核心与作品层的证据总表](HY_ENGINE_EVIDENCE_DOSSIER.md)：引擎边界、VM、存档、菜单与音频。
 - [Hy 输入、日历与音游：历史逆向笔记](HY_RUNTIME_RESEARCH_NOTES.md)：Config、选曲、Save/Load、MenuWin、星期计算与剧情音游的原版契约。
 - [Hy 消息时序](HY_MESSAGE_TIMING_EVIDENCE.md) · [对话框裁剪](HY_MESWIN_MANUAL_CROP.md) · [人物横向坐标](HY_ACTOR_HORIZONTAL_GEOMETRY.md) · [系统 UI 音效](HY_SYSTEM_UI_SOUND_EVIDENCE.md) · [已读记录](hy-authored-read.md)。
+- [Hy 剧情逻辑时钟](HY_SCRIPT_CALENDAR.md)：原版 TEXT/TIMER 累计、场景上限与存档字段。
+- [Hy 开场影片与剧情交接](../tools/sr_runtime_observer/OPENING_MOVIE_FRONTIER.md)：原版电影阶段的归属、回到剧情的检查点和结束原因。
 - [Hy 转场内的窗雨双层](HY_WEATHER_STAGE_BANKS.md)：原版 WeatherBack 切换、更新条件和离屏验证边界。
 - [Hy 合成动画覆盖](HY_SYNTHETIC_MOTION_COVERAGE.md) · [双端检查点对照方法](checkpoint-comparison.md)：验证能证明什么，哪些路径还没跑到。
+- [Hy Musicu 歌词画质](HY_MUSICU_LYRIC_QUALITY.md)：原版的双倍字形、字影合成和三档验证。
 - [Hy Musicu 音游上半屏](HY_MUSICU_BACKDROP_EVIDENCE.md)：角色图层、动作脚本、开关与背景转场的原版证据。
 - [Entis 宿主行为](entis-hosted-player.md) · [Entis 迁移记录](entis_gls_migration_guide.md)。
 

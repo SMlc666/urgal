@@ -156,24 +156,40 @@ class DownloadTypeTest(unittest.TestCase):
 class AptProvisionTest(unittest.TestCase):
     def run_helper(self, scenario, *flags):
         helper = Path(__file__).with_name("install_opening_apt.sh")
-        # Stub only sudo. A hung download uses the real GNU timeout with
-        # scaled durations; the trace still checks actual production budgets.
+        # No actual sudo, apt, dpkg, disk mutation or network. Use the real GNU
+        # timeout (scaled down) to check 124 handling separately from apt 100.
         mock = r"""
 scenario=$1
 opening_helper=$2
 shift 2
 attempts=0
+python3() {
+  printf 'profile\n' >&2
+  if [[ "$scenario" == profile-refused ]]; then return 2; fi
+  printf '%s\n' 'Types: deb' 'URIs: https://archive.ubuntu.com/ubuntu/'
+}
 sudo() {
-  printf 'sudo %s\n' "$*"
+  printf 'sudo %s\n' "$*" >&2
+  case "$1" in
+    mktemp) printf '/tmp/urgal-opening-apt.A1B2C3D4\n'; return 0 ;;
+    tee) cat >/dev/null; return 0 ;;
+  esac
   case " $* " in
-    *" update "*) if [[ "$scenario" == index-fails ]]; then return 100; fi ;;
+    *" update "*)
+      if [[ "$scenario" == index-fails || ( "$scenario" == direct-index-fails && "$*" == *A1B2C3D4* ) ]]; then
+        return 100
+      fi
+      ;;
     *" --download-only "*)
       attempts=$((attempts + 1))
-      if [[ "$scenario" == hung || ( "$scenario" == retry && "$attempts" == 1 ) ]]; then
+      if [[ "$scenario" == hung || ( ( "$scenario" == retry || "$scenario" == deadline-then-apt-fails ) && "$attempts" == 1 ) ]]; then
         timeout --kill-after=.05s .05s sleep 30
         return $?
       fi
-      if [[ "$scenario" == apt-fails ]]; then return 100; fi
+      if [[ "$scenario" == retry-killed && "$attempts" == 1 ]]; then return 137; fi
+      if [[ "$scenario" == apt-fails || "$scenario" == deadline-then-apt-fails || ( "$scenario" == direct-index-fails && "$attempts" == 1 )
+            || ( "$scenario" == profile-refused && "$attempts" == 1 )
+            || ( "$scenario" == retry-apt && "$attempts" == 1 ) ]]; then return 100; fi
       if [[ "$scenario" == bad-status ]]; then return 126; fi
       ;;
     *" --no-download "*) if [[ "$scenario" == install-fails ]]; then return 100; fi ;;
@@ -185,37 +201,89 @@ echo continued
 """
         proc = subprocess.run(["bash", "-c", mock, "mock-opening-apt", scenario, str(helper), *flags],
                               capture_output=True, text=True, check=False, timeout=5)
-        calls = [line for line in proc.stdout.splitlines() if line.startswith("sudo ")]
+        calls = [line for line in proc.stderr.splitlines() if line.startswith("sudo ")]
         return proc, calls
 
     def test_index_then_acquire_then_one_offline_install(self):
-        for scenario, attempts in (("ok", 1), ("retry", 2)):
+        run, calls = self.run_helper("ok")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("continued", run.stdout)
+        self.assertNotIn("profile\n", run.stderr)
+        self.assertEqual(calls[:2], ["sudo test -s /etc/apt/sources.list.d/ubuntu.sources",
+                                    "sudo dpkg --add-architecture i386"])
+        self.assertEqual(len(calls), 5)
+        self.assertTrue(calls[2].startswith("sudo timeout --kill-after=10s 90s apt-get "))
+        self.assertTrue(calls[2].endswith(" update -qq"))
+        self.assertTrue(calls[3].startswith("sudo timeout --kill-after=10s 180s apt-get "))
+        self.assertTrue(calls[4].startswith("sudo apt-get "))
+        for call in calls[2:]:
+            self.assertIn("Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources", call)
+            self.assertIn("Dir::Etc::sourceparts=-", call)
+            self.assertIn("Acquire::Retries=2", call)
+            self.assertIn("Acquire::http::Timeout=30", call)
+            self.assertIn("Acquire::https::Timeout=30", call)
+        self.assertIn("-y --no-install-recommends wine wine32:i386 xvfb ", calls[3])
+        self.assertEqual(calls[3].split(" --download-only ")[1], calls[4].split(" --no-download ")[1])
+        self.assertNotIn("libpulse-dev", calls[3])
+
+    def test_deadline_or_kill_retries_once_with_the_existing_signed_cache(self):
+        for scenario in ("retry", "retry-killed"):
             with self.subTest(scenario=scenario):
-                run, calls = self.run_helper(scenario)
+                run, calls = self.run_helper(scenario, "--with-title-monitor")
                 self.assertEqual(run.returncode, 0, run.stderr)
-                self.assertIn("continued", run.stdout)
-                self.assertEqual(calls[:2], ["sudo test -s /etc/apt/sources.list.d/ubuntu.sources",
-                                            "sudo dpkg --add-architecture i386"])
-                self.assertTrue(calls[2].startswith("sudo timeout --kill-after=10s 90s apt-get "))
-                self.assertTrue(calls[2].endswith(" update -qq"))
-                self.assertEqual(len(calls), 4 + attempts)
-                downloads = calls[3:-1]
-                for call in downloads:
-                    self.assertTrue(call.startswith("sudo timeout --kill-after=10s 180s apt-get "))
-                    self.assertIn(" install --download-only ", call)
-                self.assertTrue(calls[-1].startswith("sudo apt-get "))
-                self.assertIn(" install --no-download ", calls[-1])
-                for call in calls[2:]:
+                self.assertNotIn("profile\n", run.stderr)
+                apt = [x for x in calls if "apt-get " in x]
+                self.assertEqual(len(apt), 4)
+                self.assertTrue(apt[0].endswith(" update -qq"))
+                self.assertEqual(apt[1].replace(" 180s apt-get ", " 300s apt-get "), apt[2])
+                for call in apt:
                     self.assertIn("Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources", call)
                     self.assertIn("Dir::Etc::sourceparts=-", call)
-                    self.assertIn("Acquire::Retries=2", call)
-                    self.assertIn("Acquire::http::Timeout=30", call)
-                    self.assertIn("Acquire::https::Timeout=30", call)
-                for call in calls[3:]:
-                    self.assertIn("-y --no-install-recommends wine wine32:i386 xvfb ", call)
-                    self.assertNotIn("libpulse-dev", call)
-                self.assertTrue(all(call.split(" --download-only ")[1] ==
-                                    calls[-1].split(" --no-download ")[1] for call in downloads))
+                    self.assertIn("APT::Get::AllowUnauthenticated=false", call)
+                    self.assertIn("Acquire::https::Verify-Host=true", call)
+                    self.assertNotIn("Dir::State::lists=", call)
+                    self.assertNotIn("Dir::Cache::archives=", call)
+                self.assertEqual(apt[2].split(" --download-only ")[1], apt[3].split(" --no-download ")[1])
+                self.assertFalse(any("rm -rf" in call for call in calls))
+
+    def test_retry_changes_only_to_refreshed_authenticated_direct_source(self):
+        prefix = "/tmp/urgal-opening-apt.A1B2C3D4"
+        run, calls = self.run_helper("retry-apt", "--with-title-monitor")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        apt = [x for x in calls if "apt-get " in x]
+        self.assertEqual(len(apt), 5)
+        self.assertIn("/etc/apt/sources.list.d/ubuntu.sources", apt[0])
+        self.assertIn("/etc/apt/sources.list.d/ubuntu.sources", apt[1])
+        self.assertTrue(apt[2].endswith(" -o APT::Update::Error-Mode=any update -qq"))
+        for call in apt[2:]:
+            self.assertIn(f"Dir::Etc::sourcelist={prefix}/ubuntu.sources", call)
+            self.assertIn(f"Dir::State::lists={prefix}/lists/", call)
+            self.assertIn("Dir::Etc::sourceparts=-", call)
+            self.assertIn("Acquire::AllowInsecureRepositories=false", call)
+            self.assertIn("APT::Get::AllowUnauthenticated=false", call)
+            self.assertIn("Acquire::Check-Valid-Until=true", call)
+            self.assertIn("Acquire::https::Verify-Peer=true", call)
+            self.assertIn("Acquire::https::AllowRedirect=false", call)
+        self.assertTrue(apt[3].startswith("sudo timeout --kill-after=10s 300s apt-get "))
+        self.assertEqual(apt[1].split(" --download-only ")[1], apt[3].split(" --download-only ")[1])
+        self.assertEqual(apt[3].split(" --download-only ")[1], apt[4].split(" --no-download ")[1])
+        self.assertIn("libpulse-dev", apt[4])
+        self.assertEqual(calls[-1], f"sudo rm -rf -- {prefix}")
+
+    def test_port_only_profile_never_prepares_native_runtime(self):
+        run, calls = self.run_helper("retry-apt", "--port-seed-graphical")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("profile\n", run.stderr)
+        self.assertFalse(any(" add-architecture " in row or " wine" in row or
+                             "libpulse" in row or "pulseaudio" in row for row in calls))
+        acquire = [row.split(" --download-only ")[1] for row in calls if " --download-only " in row]
+        install = [row.split(" --no-download ")[1] for row in calls if " --no-download " in row]
+        self.assertEqual(acquire, install * 2)
+        self.assertIn("xvfb xauth", install[0])
+        self.assertIn("libgl1-mesa-dri", install[0])
+        refused, calls = self.run_helper("ok", "--port-seed-graphical", "--with-title-monitor")
+        self.assertEqual(refused.returncode, 2)
+        self.assertEqual(calls, [])
 
     def test_audio_monitor_dependencies_are_explicit(self):
         run, calls = self.run_helper("ok", "--with-title-monitor")
@@ -227,20 +295,80 @@ echo continued
         self.assertEqual(calls, [])
 
     def test_acquisition_failures_never_install_or_continue(self):
-        for scenario, exit_code, attempts in (("index-fails", 100, 0), ("hung", 124, 2),
-                                              ("apt-fails", 100, 2), ("bad-status", 126, 1)):
+        rows = (("index-fails", 100, 0, False), ("hung", 124, 2, False),
+                ("deadline-then-apt-fails", 100, 2, False),
+                ("apt-fails", 100, 2, True), ("bad-status", 126, 1, False),
+                ("direct-index-fails", 100, 1, True), ("profile-refused", 2, 1, False))
+        for scenario, exit_code, attempts, cleanup in rows:
             with self.subTest(scenario=scenario):
                 run, calls = self.run_helper(scenario)
-                self.assertEqual(run.returncode, exit_code)
+                self.assertEqual(run.returncode, exit_code, run.stderr)
                 self.assertNotIn("continued", run.stdout)
                 self.assertEqual(sum(" --download-only " in call for call in calls), attempts)
                 self.assertFalse(any(" --no-download " in call for call in calls))
+                self.assertEqual(any("rm -rf -- " in call for call in calls), cleanup)
 
     def test_install_failure_does_not_retry_dpkg(self):
         run, calls = self.run_helper("install-fails")
         self.assertEqual(run.returncode, 100)
         self.assertNotIn("continued", run.stdout)
         self.assertEqual(sum(" --no-download " in call for call in calls), 1)
+
+    def test_deb822_profile_authority(self):
+        from opening_apt_profile import KEYRING, MIRROR, render
+        source = (f"# Ubuntu release archive\nTypes: deb\nURIs: {MIRROR}\n"
+                  f"Suites: noble noble-updates noble-backports\nComponents: main universe\n"
+                  f"Signed-By: {KEYRING}\n\n"
+                  f"Types: deb\nURIs: {MIRROR}\nSuites: noble-security\n"
+                  f"Components: main restricted\nSigned-By: {KEYRING}\n")
+        out = render(source)
+        self.assertIn("URIs: https://archive.ubuntu.com/ubuntu/\nSuites: noble noble-updates noble-backports\nComponents: main universe\n", out)
+        self.assertIn("URIs: https://security.ubuntu.com/ubuntu/\nSuites: noble-security\nComponents: main restricted\n", out)
+        self.assertNotIn(MIRROR, out)
+        self.assertEqual(out.count(f"Signed-By: {KEYRING}"), 2)
+        azure = source.replace(MIRROR, "http://azure.archive.ubuntu.com/ubuntu", 1).replace(
+            MIRROR, "http://security.ubuntu.com/ubuntu/")
+        canonical = azure.replace("http://azure.archive.ubuntu.com/ubuntu", "https://archive.ubuntu.com/ubuntu/")
+        self.assertEqual(render(azure), out)
+        self.assertEqual(render(canonical), out)
+        for bad in (source.replace(MIRROR, "https://example.com/ubuntu"),
+                    azure.replace("http://azure.archive.ubuntu.com/ubuntu", "http://azure.archive.ubuntu.com.evil/ubuntu"),
+                    azure.replace("http://azure.archive.ubuntu.com/ubuntu", "https://archive.ubuntu.com:443/ubuntu"),
+                    source.replace(MIRROR, "http://security.ubuntu.com/ubuntu/"),
+                    source.replace(KEYRING, "/tmp/foreign.gpg"),
+                    source.replace("noble-updates", "plucky"),
+                    source.replace("main universe", "main foreign"),
+                    source.replace("main universe", "main main"),
+                    source.replace("noble-updates", "noble"),
+                    source.replace("noble-security", "noble-updates"),
+                    source.replace("Types: deb", "Types: deb deb-src"),
+                    source.replace("Types: deb", "Types: deb\nTrusted: yes"),
+                    source.replace("Types: deb", "Types: deb\nCheck-Valid-Until: no"),
+                    source.replace("Types: deb", "Types: deb\nArchitectures: amd64"),
+                    source.replace("Types: deb", "Types: deb\nURIs: https://example.com"),
+                    source.replace("Types: deb", "Types: deb\n Signed-By: alternate"),
+                    source + "\x00"):
+            with self.assertRaises(ValueError):
+                render(bad)
+
+
+    def test_profile_preflight_emits_fixed_reasons_only(self):
+        import opening_apt_profile as p
+        with patch.dict(p.os.environ, p.RUNNER), patch.object(p, "root_file") as file, \
+                patch.object(p.subprocess, "run") as config, contextlib.redirect_stderr(io.StringIO()) as stderr:
+            file.return_value = b"ID=ubuntu\nVERSION_CODENAME=noble\n"
+            # Never leak a setting or path appended by the apt-config probe.
+            config.return_value = Mock(stdout=b"NOT_FOR_OUTPUT", stderr=b"")
+            self.assertEqual(p.main(), 2)
+            self.assertEqual(stderr.getvalue(),
+                             "Opening dependencies: direct Ubuntu archive profile refused (snapshot_configured).\n")
+            stderr.seek(0)
+            stderr.truncate()
+            file.side_effect = [b"ID=ubuntu\nVERSION_CODENAME=noble\n", b"key", b"Foreign: NOT_FOR_OUTPUT\n"]
+            config.return_value = Mock(stdout=b"", stderr=b"")
+            self.assertEqual(p.main(), 2)
+            self.assertEqual(stderr.getvalue(),
+                             "Opening dependencies: direct Ubuntu archive profile refused (source_field).\n")
 
 
 class PackageTest(unittest.TestCase):
@@ -1340,6 +1468,263 @@ class HostedReadinessTest(unittest.TestCase):
         self.assertEqual(captures,[(72,"97")])
         self.assertEqual(restores,[{"nosync":True}])
         self.assertEqual(json.loads(report.getvalue())["effects"],actor.EFFECT_STATUS)
+
+    def test_actor_pair_public_entry_is_cache_only_nosync_and_fixed_budget(self):
+        from opening_zip_cache import OriginalCache
+        import hosted_story_actor_pair as pair
+        mode=h.STORY_ACTOR_PAIR_MODE
+        base={h.CACHE_ONLY_NAME:"1",h.NOSYNC_NAME:"1","SR_OPENING_DRIVE_FILE_ID":""}
+        self.venv.unlink()
+        for bad in ({h.CACHE_ONLY_NAME:"0"},{h.NOSYNC_NAME:"0"},{h.ACTOR_EFFECTS_INPUT:"1"},
+                    {h.ENV12_ARM_INPUT:"enabled"},{"SR_OPENING_REFS_DRIVE_FILE_ID":"not-empty"}):
+            with patch.object(OriginalCache,"restore") as restore, patch.object(h.subprocess,"run") as worker:
+                rc,out=self.entry(mode,**(base|bad))
+                self.assertEqual(rc,2)
+                self.assertIn("ORIGINAL_PAIR=NOT_RUN",out)
+                restore.assert_not_called()
+                worker.assert_not_called()
+        with patch.object(OriginalCache,"restore",return_value=False), patch.object(h.subprocess,"run") as worker:
+            rc,out=self.entry(mode,**base)
+            self.assertEqual(rc,2)
+            self.assertIn("source_cache_only_unverified",out)
+            worker.assert_not_called()
+        row=pair.fallback()
+        for code in (2,124):
+            def launch(argv,**kwargs):
+                run=Path(argv[-2])
+                env=kwargs["env"]
+                self.assertEqual(env[h.STORY_PREFIX_WORKER],"15")
+                self.assertEqual(env[h.MATCHED_NOSYNC_WORKER],"1")
+                self.assertIn("540s",argv)
+                self.assertFalse((run/"game").exists())  # The worker extracts after pin verification.
+                self.assertFalse((run/".seal-enabled").exists())
+                for key in (h.ACTOR_EFFECTS_WORKER,h.ENV12_ARM_WORKER,h.TITLE_MIX_WORKER,
+                            "SR_OPENING_DRIVE_FILE_ID","SR_OPENING_REFS_DRIVE_FILE_ID"):
+                    self.assertNotIn(key,env)
+                (run/"report.json").write_text(json.dumps(row))
+                return Mock(returncode=code)
+            with patch.object(OriginalCache,"restore",return_value=True), \
+                 patch.object(OriginalCache,"seal") as seal, patch("opening_evidence.publish") as upload, \
+                 patch.object(h,"set_diagnostic_nosync"), patch.object(h.subprocess,"run",launch):
+                rc,out=self.entry(mode,**base)
+            self.assertEqual(rc,2)
+            self.assertIn("OPENING_STORY_ACTOR_MOTION_PAIR="+json.dumps(row,separators=(",",":")),out)
+            self.assertIn("ORIGINAL_PAIR=NOT_RUN",out)
+            self.assertIn("story_actor_motion_pair" if code==2 else "opening_worker_timeout",out)
+            self.assertNotIn("OPENING_STORY_FIRST_ACTOR=",out)
+            seal.assert_not_called()
+            upload.assert_not_called()
+        self.fetch.assert_not_called()
+        self.unpack.assert_not_called()
+        yaml=(h.ROOT/".github/workflows/manual-opening-draft.yml").read_text()
+        real=next(line for line in yaml.splitlines() if "inputs.mode == 'real'" in line)
+        self.assertIn(f"inputs.mode == '{mode}'",real)
+        for text in ("github.actor == github.repository_owner","github.triggering_actor == github.repository_owner",
+                     "github.ref == 'refs/heads/main'",") && inputs.cache_only && inputs.diagnostic_nosync"):
+            self.assertIn(text,real)
+        for item in ("Check source presence without fetching","Save verified encrypted original ZIP",
+                     "Upload encrypted opening evidence"):
+            self.assertIn(f"inputs.mode != '{mode}'",yaml.split("- name: "+item,1)[1].splitlines()[1])
+        for key in ("SR_OPENING_DRIVE_FILE_ID","SR_OPENING_EXPECTED_DRIVE_ID_SHA256","SR_OPENING_REFS_DRIVE_FILE_ID"):
+            line=next(line for line in yaml.split("- name: Observe the reviewed opening",1)[1].splitlines()
+                      if key+":" in line)
+            self.assertIn(f"inputs.mode != '{mode}'",line)
+
+    def test_port_env12_entry_is_fixed_worker14_cache_only_no_artifact(self):
+        from opening_zip_cache import OriginalCache
+        import hosted_port_env12_monitor as port
+        from hosted_story_env12_monitor import INSTALLED, PRIVATE
+
+        mode=h.STORY_PORT_ENV12_MONITOR_MODE
+        base={h.CACHE_ONLY_NAME:"1",h.NOSYNC_NAME:"1","SR_OPENING_DRIVE_FILE_ID":""}
+        self.venv.unlink()
+        for bad in ({h.CACHE_ONLY_NAME:"0"},{h.NOSYNC_NAME:"0"},
+                    {"SR_OPENING_DRIVE_FILE_ID":"nonempty"},
+                    {h.ENV12_ARM_INPUT:"enabled"},{h.ACTOR_EFFECTS_INPUT:"1"}):
+            with patch.object(OriginalCache,"restore") as restore, patch.object(h.subprocess,"run") as worker:
+                rc,out=self.entry(mode,**(base|bad))
+                self.assertEqual(rc,2)
+                self.assertIn("port_env12_monitor_unverified",out)
+                restore.assert_not_called()
+                worker.assert_not_called()
+        with patch.object(OriginalCache,"restore",return_value=False), patch.object(h.subprocess,"run") as worker:
+            rc,out=self.entry(mode,**base)
+            self.assertEqual(rc,2)
+            self.assertIn("source_cache_only_unverified",out)
+            worker.assert_not_called()
+        source=self.base/INSTALLED
+        source.write_bytes(b"generated monitor never executed")
+        source.chmod(0o700)
+        row={"status":"OBSERVED","stage":"OWNED_MONITOR_SIGNAL","role":"port","clock":"UNMAPPED"}
+        for i,value in enumerate((row,dict(row,role="original"),dict(row,clock="MAPPED"),
+                                  dict(row,waveform="private"))):
+            def worker(argv,**kwargs):
+                run=Path(argv[-2])
+                env=kwargs["env"]
+                self.assertEqual(env[h.STORY_PREFIX_WORKER],"14")
+                self.assertEqual(env[h.MATCHED_NOSYNC_WORKER],"1")
+                self.assertEqual((run/PRIVATE).read_bytes(),source.read_bytes())
+                for key in (h.TITLE_MIX_WORKER,h.ENV12_ARM_WORKER,"SR_OPENING_DRIVE_FILE_ID",
+                            "SR_OPENING_REFS_DRIVE_FILE_ID","PULSE_SERVER","SR_OPENING_PORT_ENV12_STATE"):
+                    self.assertNotIn(key,env)
+                self.assertFalse((run/".seal-enabled").exists())
+                self.assertIn("420s",argv)
+                (run/"report.json").write_text(json.dumps(value))
+                return Mock(returncode=2)
+            with patch.object(OriginalCache,"restore",return_value=True), \
+                 patch.object(OriginalCache,"seal") as seal, patch("opening_evidence.publish") as upload, \
+                 patch.object(h,"set_diagnostic_nosync"), patch.object(h.subprocess,"run",worker):
+                rc,out=self.entry(mode,**base)
+            self.assertEqual(rc,2)
+            expected=row if i==0 else port.REFUSAL
+            self.assertIn("OPENING_STORY_PORT_ENV12_MONITOR="+json.dumps(expected,separators=(",",":")),out)
+            self.assertIn("ORIGINAL_PAIR=NOT_RUN",out)
+            self.assertNotIn("OPENING_STORY_ENV12_MONITOR=",out)
+            self.assertNotIn("waveform",out)
+            seal.assert_not_called()
+            upload.assert_not_called()
+        self.fetch.assert_not_called()
+        yaml=(h.ROOT/".github/workflows/manual-opening-draft.yml").read_text()
+        condition=next(line for line in yaml.splitlines() if "inputs.mode == 'real'" in line)
+        self.assertIn(f"inputs.mode == '{mode}'",condition)
+        for fragment in ("github.actor == github.repository_owner","github.triggering_actor == github.repository_owner",
+                         "github.ref == 'refs/heads/main'",") && inputs.cache_only && inputs.diagnostic_nosync"):
+            self.assertIn(fragment,condition)
+        for step in ("Check source presence without fetching","Save verified encrypted original ZIP",
+                     "Upload encrypted opening evidence"):
+            self.assertIn(f"inputs.mode != '{mode}'",yaml.split("- name: "+step,1)[1].splitlines()[1])
+        for key in ("OPENING_TITLE_AUDIO","OPENING_STORY_CACHE_ONLY"):
+            self.assertIn(f"inputs.mode == '{mode}'",next(line for line in yaml.splitlines() if key+":" in line))
+
+    def test_port_env12_private_calibration_then_only_one_prepared_port_role(self):
+        import native_opening_calibration as cal
+        import opening_first_route as route
+        import hosted_port_env12_monitor as port
+        from hosted_story_env12_monitor import PRIVATE
+
+        report,calls=io.BytesIO(),[]
+        game=self.base/"game"
+        @contextlib.contextmanager
+        def owned(_obs,_run,name,role,*_args,**kw):
+            calls.append((name,role,kw))
+            yield Mock(pid=32),"93"
+        def restore(run,folder,pin,**kw):
+            self.assertEqual((run,folder,pin,kw),(self.base,game,"pin",{}))
+            calls.append("restore-pristine")
+        def prepare(run):
+            self.assertEqual(run,self.base)
+            calls.append("port-profile")
+            return "fixture"
+        def live(_obs,fixture,run,process,xid,*,nonce,monitor,prepared):
+            self.assertEqual((run,process.pid,xid,monitor,prepared),
+                             (self.base,32,"93",self.base/PRIVATE,"fixture"))
+            self.assertTrue(callable(fixture.launch))
+            self.assertEqual(nonce,calls[3][2]["clear_pair_nonce"])
+            return port.REFUSAL.copy()
+        with patch.dict(os.environ,{"DISPLAY":":99"}), patch.object(h,"owned_role",owned), \
+             patch.object(h,"restore_game",restore), patch.object(h,"private_child",return_value=0), \
+             patch.object(route,"VirtualOpeningWindow",return_value=Mock()),patch.object(cal,"calibrate"), \
+             patch.object(h,"role_receipt",return_value=0), \
+             patch.object(port,"prepare_port_enabled",prepare), patch.object(port,"capture_port",live):
+            self.assertEqual(h.capture_roles(Mock(),self.base,"godot",game,{},report,
+                atlas=self.base/"atlas",original_digest="pin",virtual=True,matched_nosync=True,
+                story_prefix=True,story_port_env12=True),2)
+        self.assertEqual(calls[:3],[("calibration","original",{"virtual":True}),"restore-pristine","port-profile"])
+        self.assertEqual(calls[3][:2],("port","port"))
+        kw=calls[3][2]
+        self.assertRegex(kw["clear_pair_nonce"],r"^[0-9a-f]{32}$")
+        for key in ("port_room_state","port_env12_state","letter_state"):
+            self.assertIs(kw[key],True)
+        self.assertNotIn(kw["clear_pair_nonce"].encode(),report.getvalue())
+        self.assertEqual(json.loads(report.getvalue()),port.REFUSAL)
+
+    def test_ordinary_pair_entry_has_strict_cache_scope_and_separate_receipt(self):
+        from opening_zip_cache import OriginalCache
+        import hosted_story_room_pair as pair
+
+        mode=h.STORY_ORDINARY_PAIR_MODE
+        base={h.CACHE_ONLY_NAME:"1",h.NOSYNC_NAME:"1","SR_OPENING_DRIVE_FILE_ID":""}
+        self.venv.unlink()
+        for denied in ({h.CACHE_ONLY_NAME:"0"},{h.NOSYNC_NAME:"0"},
+                       {"SR_OPENING_DRIVE_FILE_ID":"nonempty"},{"SR_OPENING_REFS_DRIVE_FILE_ID":"nonempty"},
+                       {h.ENV12_ARM_INPUT:"game-muted"},{h.ACTOR_EFFECTS_INPUT:"1"}):
+            with patch.object(OriginalCache,"restore") as restore, patch.object(h.subprocess,"run") as worker:
+                rc,out=self.entry(mode,**(base|denied))
+                self.assertEqual(rc,2)
+                self.assertNotIn("ORIGINAL_PAIR=PASS",out)
+                restore.assert_not_called()
+                worker.assert_not_called()
+        with patch.object(OriginalCache,"restore",return_value=False), patch.object(h.subprocess,"run") as worker:
+            self.assertEqual(self.entry(mode,**base),(2,"ORIGINAL_PAIR=NOT_RUN CURSOR=source_cache_only_unverified"))
+            worker.assert_not_called()
+        row=pair.paired({"original":pair.ORDINARY_SUCCESS,
+                          "port":{"status":"NOT_RUN","stage":"ordinary_wait_lost","expected_pc":956}},
+                         through_956=True)
+        def worker(argv,**kwargs):
+            run=Path(argv[-2])
+            env=kwargs["env"]
+            self.assertEqual(env[h.STORY_PREFIX_WORKER],"13")
+            self.assertEqual(env[h.MATCHED_NOSYNC_WORKER],"1")
+            self.assertNotIn(h.ENV12_ARM_WORKER,env)
+            self.assertNotIn(h.TITLE_MIX_WORKER,env)
+            self.assertIn("420s",argv)
+            self.assertFalse((run/".seal-enabled").exists())
+            (run/"report.json").write_text(json.dumps(row))
+            return Mock(returncode=2)
+        with patch.object(OriginalCache,"restore",return_value=True), \
+             patch.object(OriginalCache,"seal") as seal, patch("opening_evidence.publish") as upload, \
+             patch.object(h,"set_diagnostic_nosync"), patch.object(h.subprocess,"run",worker):
+            rc,out=self.entry(mode,**base)
+        self.assertEqual(rc,2)
+        self.assertIn("OPENING_FPS_PROFILE=story_ordinary_pair_nosync",out)
+        self.assertIn("OPENING_STORY_ORDINARY_PAIR="+json.dumps(row,separators=(",",":")),out)
+        self.assertIn("ORIGINAL_PAIR=NOT_RUN CURSOR=story_ordinary_pair",out)
+        self.assertNotIn("OPENING_STORY_ROOM_PAIR=",out)
+        self.fetch.assert_not_called()
+        seal.assert_not_called()
+        upload.assert_not_called()
+
+        yaml=(h.ROOT/".github/workflows/manual-opening-draft.yml").read_text()
+        guard=next(line for line in yaml.splitlines() if "inputs.mode == 'real'" in line)
+        self.assertIn(f"inputs.mode == '{mode}'",guard)
+        self.assertIn(") && inputs.cache_only && inputs.diagnostic_nosync",guard)
+        for step in ("Check source presence without fetching","Save verified encrypted original ZIP",
+                     "Upload encrypted opening evidence"):
+            self.assertIn(f"inputs.mode != '{mode}'",yaml.split("- name: "+step,1)[1].splitlines()[1])
+
+    def test_ordinary_pair_uses_fresh_separate_roles_and_same_956_cut(self):
+        import native_opening_calibration as cal
+        import opening_first_route as route
+        import hosted_story_room_pair as pair
+        import hosted_port_room_route as port
+
+        calls=[]
+        (self.base/"original_zip_sha256.zip").touch()
+        report=io.BytesIO()
+        @contextlib.contextmanager
+        def owned(_obs,_run,name,role,*_args,**kw):
+            calls.append((name,role,kw))
+            yield Mock(pid=100+len(calls)),str(900+len(calls))
+        def restored(*_args,**kw):
+            self.assertEqual(kw,{"nosync":True})
+            calls.append("restored")
+        with patch.dict(os.environ,{"DISPLAY":":99"}), patch.object(h,"owned_role",owned), \
+             patch.object(h,"restore_game",restored), patch.object(h,"private_child",return_value=0), \
+             patch.object(route,"VirtualOpeningWindow",return_value=Mock(desktop_binding=(31,32))), \
+             patch.object(cal,"calibrate"), patch.object(cal,"owned_wait",return_value=contextlib.nullcontext(Mock())), \
+             patch.object(h,"role_receipt",return_value=0), \
+             patch.object(pair,"capture_original",return_value=pair.ORDINARY_SUCCESS) as original, \
+             patch.object(port,"capture_port",return_value=pair.ORDINARY_SUCCESS) as port_role:
+            self.assertEqual(h.capture_roles(Mock(),self.base,"godot",self.base,{},report,
+                atlas=self.base/"atlas",original_digest="pin",virtual=True,matched_nosync=True,
+                story_prefix=True,story_room_pair=True,story_ordinary_pair=True),2)
+        self.assertEqual(calls[:4],[("calibration","original",{"virtual":True}),"restored",
+                                   ("original","original",{"virtual":True}),"restored"])
+        self.assertEqual(calls[4][:2],("port","port"))
+        self.assertEqual(original.call_args.kwargs,{"through_956":True})
+        self.assertEqual(port_role.call_args.kwargs,{"through_956":True,"nonce":calls[4][2]["clear_pair_nonce"]})
+        self.assertEqual(json.loads(report.getvalue())["stage"],pair.ORDINARY_STAGE)
+        self.assertNotIn(calls[4][2]["clear_pair_nonce"].encode(),report.getvalue())
 
     def test_room_pair_entry_scope_cache_only_and_worker10(self):
         from opening_zip_cache import OriginalCache

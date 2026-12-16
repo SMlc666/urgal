@@ -8,6 +8,10 @@ extends TextureRect
 var logical_size: Vector2i = Vector2i(640, 480)
 var surface: UrgalSurface = null
 var _texture: ImageTexture = null
+var perf_sample := false
+var perf_submit_begin := -1
+var perf_submit_end := -1
+var perf_submit_sequence := 0
 
 
 func _init() -> void:
@@ -26,11 +30,16 @@ func configure(width: int, height: int) -> void:
 func present() -> void:
 	if surface == null or not surface.is_valid():
 		return
+	if perf_sample:
+		perf_submit_begin = Time.get_ticks_usec()
 	if _texture == null or _texture.get_width() != logical_size.x or _texture.get_height() != logical_size.y:
 		_texture = ImageTexture.create_from_image(surface.image)
 		texture = _texture
 	else:
 		_texture.update(surface.image)
+	if perf_sample:
+		perf_submit_end = Time.get_ticks_usec()
+		perf_submit_sequence += 1
 
 
 func screen_to_logical(screen_pos: Vector2) -> Vector2i:

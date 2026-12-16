@@ -51,3 +51,29 @@ class RoomPairReport(unittest.TestCase):
             self.assertEqual(pair.capture_original(Mock(),Mock(),Mock(),Mock(),"91"),
                              {"status":"NOT_RUN","stage":"ordinary_marker_unobserved","expected_pc":790})
             advance.assert_not_called()
+
+    def test_ordinary_pair_needs_both_exact_endpoints_and_rejects_cross_mode_receipt(self):
+        success=pair.ORDINARY_SUCCESS
+        failed={"status":"NOT_RUN","stage":"ordinary_skipped_wait","expected_pc":912}
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/"r"
+            for port,status in ((success,"OBSERVED"),(failed,"NOT_RUN")):
+                good=pair.paired({"original":success,"port":port},through_956=True)
+                self.assertEqual((good["stage"],good["status"]),(pair.ORDINARY_STAGE,status))
+                path.write_text(json.dumps(good))
+                self.assertEqual(pair.published(2,path,read_report,through_956=True),good)
+                self.assertIsNone(pair.published(2,path,read_report))
+                self.assertIsNone(pair.published(0,path,read_report,through_956=True))
+                for forged in (pair.SIDE_SUCCESS, dict(failed,expected_pc=994),dict(success, audio="claimed")):
+                    path.write_text(json.dumps(dict(good,port=forged)))
+                    self.assertIsNone(pair.published(2,path,read_report,through_956=True))
+
+    def test_original_extended_dispatch_is_the_existing_ordinary_route_without_continuation(self):
+        original=Mock(pid=53)
+        wanted=pair.ORDINARY_SUCCESS
+        with patch.object(pair.ordinary,"capture",return_value=wanted) as route, \
+                patch.object(pair.room,"capture") as handoff:
+            args=(Mock(),Mock(),Mock(),original,"97")
+            self.assertEqual(pair.capture_original(*args,through_956=True),wanted)
+            route.assert_called_once_with(*args)
+            handoff.assert_not_called()

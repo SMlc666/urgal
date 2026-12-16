@@ -280,7 +280,11 @@ func from_sr_ini(ini_text: String) -> void:
 				rank = 0 if v == "Easy" else (2 if v == "Hard" else 1)
 			"MusicAutoMode": auto_free = 1 if v == "Auto" else 0
 			"MusicWordMode":
-				word_mode = 2 if v == "OFF" else (1 if v == "High" else 0)
+				# High and OFF are legacy Urgal exports.
+				match v.to_upper():
+					"HIGHQUALITY", "HIGH": word_mode = 1
+					"NOTHING", "OFF": word_mode = 2
+					_: word_mode = 0
 			"MusicAnime": anime_on = 1 if v == "ON" else 0
 			"MusicTimingMode": timing_mode = 1 if v == "Timer" else 0
 
@@ -288,7 +292,7 @@ func from_sr_ini(ini_text: String) -> void:
 func to_sr_ini() -> String:
 	var fps_s := "NoSync" if fps_mode == 0 else ("30" if fps_mode == 2 else "Full")
 	var rank_s := "Easy" if rank == 0 else ("Hard" if rank == 2 else "Normal")
-	var word_s := "OFF" if word_mode == 2 else ("High" if word_mode == 1 else "Normal")
+	var word_s := "Nothing" if word_mode == 2 else ("HighQuality" if word_mode == 1 else "Normal")
 	var wait_ms := clampi(auto_delay, 0, AUTO_DELAY_MAX_MS)
 	var lines := PackedStringArray([
 		"[SR]",

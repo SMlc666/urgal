@@ -180,3 +180,82 @@ whole-route parity. Conflicting anchors, changed backgrounds, invalid
 gesture, loosened or absent evidence, lost focus, or unrelated subsequent
 frames cannot supply that positive nested receipt. No new raw output,
 runtime changes, workflow mode or publication path is introduced.
+
+
+### Bounded port transition sampling
+
+The held and original capture paths still use their existing guards. In
+the port only, the already-verified Button1 up immediately triggers the
+first after-release capture, with no new connection, wait or input at
+that edge. That frame is retained as the first transition sample. The
+same pre-opened X11 owner verifier brackets each subsequent capture and
+requires the approved authority, exact focused mapped client, expected
+PID and 640×480 origin/depth. The original capture source (root RGB) and
+the final full owner check are unchanged; the entire XRecord pair must
+still close successfully before scoring. No evidence is salvaged if
+the owner checks or interval checks fail.
+
+Previously each post-up sample included two shell-based window checks
+(six xdotool processes). Any one of these checks, the capture itself,
+or host scheduling can consume the 55ms frame or 110ms inter-frame
+budget. The earlier `noncontiguous_capture` does not identify which
+bound failed. The port now distinguishes fixed acquisition-width,
+gap, clock-order and overall deadline refusals without widening any
+bound. None is a gameplay difference or proof of a performance fix.
+
+
+### Original EXIT hover preflight
+
+In run 110 the port observed all four release landmarks. Original
+native state reported logical down/tile 2 while both down-side images
+looked like the authored hover tile; the earlier pre-down frame still
+did not match that atlas. This run therefore did not establish the
+original transition. An earlier original transition observation and
+this port observation are not a paired result.
+
+The original Album route now treats settled natural hover as an explicit
+test precondition, not part of stock release latency. After the pointer
+moves to the same approved EXIT coordinate, the existing recorder only
+reads the no-button state, focus and exact receiver/local/root pointer.
+The stable cohort needs at least two Album frames spanning 35ms with
+the same verified unpressed native button and its focus tile, and exact
+agreement on the independent opaque authored atlas cells outside the
+cursor. It must be proven within 650ms; a blocked owner check cannot
+earn a late success. A fresh framed acquisition inside
+press approval must still match the cohort, and the existing guard then
+rechecks target and frame age before issuing the sole down. Missing,
+stale, changed or ambiguous evidence refuses the diagnostic rather than
+reusing an old frame. A cohort does not grant pressed art. The up
+capture, classifier thresholds, port route and normal runtime are
+unchanged; failed hover does not retry a click.
+
+### Standalone common-weight heading discriminator
+
+The existing first-qualified Loading timestamps do not establish the
+same visual phase. During release-to-Wait0, the heading classifier must
+distinguish faint lit pixels from the dark hypothesis. With identical
+generated draw ticks, RGB888 and RGB565 can pass that gate at different
+ticks; with the pinned scalar RGB565 blend, the generated controls can
+shift the first qualifying heading by two ticks. This is not a reason
+to add a runtime delay, weaken the existing score, or claim that either
+format alone caused a hosted sample.
+
+`album_common_weight.classify` is an offline optical discriminator, not
+wired to the observer. A candidate caller must first prove the existing
+owned Album source, ordered release and actual fade acquisitions; this
+helper has no ownership, input, clock, or direct presentation witness.
+It fits weight using only high-contrast background points outside the
+entire Wait-atlas rectangle. Each format must independently have just
+one candidate weight, and the two weights must match in the conservative
+early 16–48 range. A set which merely contains the other role's weight
+does not qualify. Matching headings at an admitted weight do not exclude
+different visibility in earlier, excluded low-weight frames. The
+lit-versus-dark heading sample is separate, with
+uncertainty over admitted internal RGB565 blend models, reconstructed
+source bins, and a one-code range for the authored destination color.
+Disagreement between admitted models gives `heading_unverified`.
+A heading-absent result means that independent optical evidence matched
+the dark model at that common weight. Even that would not prove why a
+native pixel was absent or when scanout changed. No pixel, source
+identity, weight, timestamp, or status is exported from the existing
+live receipt; the standalone helper returns a fixed label only.

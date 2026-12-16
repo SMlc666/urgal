@@ -6,8 +6,8 @@ disposable NoSync profile. It receives the successful ENV12-to-PC994
 proof in the same live original process. A serialized report cannot
 supply that proof. Existing room, ENV12 and held-button diagnostics are
 unchanged. The new mode does not download, reseal, save a cache, launch
-the port or upload raw evidence. It reports ORIGINAL_PAIR=NOT_RUN; no
-native PC1162 success is claimed until the protected run actually reaches it.
+the port or upload raw evidence. It reports ORIGINAL_PAIR=NOT_RUN; the separate
+first-actor receipt credits only an independently observed native endpoint.
 
 ## From the verified PC994 wait
 
@@ -17,7 +17,7 @@ b7bb83e1e9d5fe18e63e60aa498d54e0644ed0c0a34df29bf9a0697d0144c7f8.
 The locally retained original archive was decoded without executing the
 Windows binary. PC994–1162 contains no jump, external call, choice,
 movie, Novel-mode or clock-setting opcode. BG1260, Place 2 and the
-A01 entry date/time 11/27 18:00 persist.
+the same date and evening stage persist; the native story clock advances (see below).
 
 | Confirm ready wait → next ready wait | TEXT PCs | Timed full-width cells | Other authored effects |
 |---|---|---:|---|
@@ -159,3 +159,131 @@ captures only to exercise the insertion predicate. The three centered
 bands changed 79%, 57%, and 78%, outer controls were unchanged, and
 replaying the same frame failed the insertion check. Neither reference
 screenshot is retained, and neither is a native oracle.
+
+### Native-derived PC1162 apertures
+
+The native adapter cannot accept a serialized receipt as an owned live window
+or infer motion from an object counter. These apertures come from the pinned
+original, not from an Urgal frame.
+
+- **Eye and feather.** Read the exact uncompressed HyPack 0x0300 actor 90
+  PNG, EyeAnime/FeaAnime matching records, BMP eye and PNG feather. Native
+  (42AB00/42AD9E) selects the first matching record; (42AC48) uses
+  the BMP eye when its PNG alternative is absent. The 320×480 actor in
+  slot 1 starts at (160,0) from the native stage origins. Native 42D550
+  draws body, 42D148 eye and 42D2F8 feather. From the source CSV offsets
+  (124,112) and (78,199) and the actual two-cell BMP / three-cell PNG
+  strides, the crops are (284,112) 66×42 and (238,199) 156×43. The opaque
+  body guard (300,259,314,271) is outside both apertures.
+- **Window rain.** Native 436B9D..436BC2/429B08..429B1E transfers
+  period/place/packed stage. The 18:00 period and Place2/BG1260 select
+  Type5 and resolved EvBG PNG265 (429EAA..429F27, 42A329..42A3D8).
+  The chosen (43,227,84,271) rectangle is 1804 alpha255 samples in the
+  original mask; a dry room guard (460,150,500,195) is alpha0 throughout.
+  This tests local vertical change, not exact RGB565 brightness or
+  native timing. Type5 itself uses 42C5C2 and 42DD52→42DD8D→40CB3C.
+- **Colon.** Embedded original TimeWin DFM has width 81, TimeSep
+  local (35,2) of size 11×21, and Hour1/Min2 offsets 0/59 with 22×26
+  size. Native 4327A4 and 432DE6..432E08 write actual settled
+  (640−81,0), not designer X560. That puts the colon at
+  (594,2,605,23) with digit guards (559,0,581,26) and (618,0,640,26).
+  432BE4..432C23 updates TimeSep independently.
+
+The live caller must retain the **same original process/window** after
+PC1162 and verify no cross-input/modal/layout changes around the
+entire passive cohort. Across each acquisition it must require pinned
+ordinary WAIT SNAP1+PC1162, live TAVG mode3 (436ABF→4352D4), Novel off
+(5E13D4), Normal (5FD114), Stage ready (+A1), BG265/Place2/Type5, and
+the independently visible actor, ordinary dialogue and book. Native
+date/time (432958) and dry/body/digit pixels are separate controls.
+The timer's SNAP0/live mode2, a typed actor slot alone, a port image,
+or an older public receipt is not a substitute. No new input is
+authorized by a passive observation, and no crop or raw time is emitted.
+
+## Opt-in live passive bracket (NoSync only)
+
+#103 observed the exact settled original PC1162 endpoint in the same role after
+its strict timer. The default actor selector still stops there and emits the
+same endpoint-only receipt. Set `actor_effects: true` together with
+`story-first-actor-virtual`, cache-only and NoSync to request a separate passive
+readout. No new route, process, input, asset download, sealing or raw capture is
+introduced. In particular, no input is issued at PC1162.
+
+The sidecar starts only in the live terminal callback, with the same role token
+from PC994. It arms XRecord for delivered core key, button and motion events
+for the already verified private client. It waits for RecordEnd and refuses
+intervening traffic; clear key/pointer samples alone are not the receipt. It
+reads the app drawable only when the exact owned 640×480 RGB565 hierarchy is
+uncovered before and after the acquire. Ordinary stabilized text and some
+visible book ink corroborate the bracket. There is no XGrabServer or pixel
+export.
+
+Each image is bracketed by the same exact actor ledger, executable/script/VM,
+live mode 3, no modal, Normal, ordinary non-Novel, resolved Stage265/Place2/
+Type5 and settled visible TimeWin. The four ROIs above and the dry/portrait/
+digit controls are independent. Public rows are limited to fixed scoped
+channel statuses/refusal classes; there is no port, matrix or timing credit.
+A refused side readout does not negate the qualified route endpoint. The
+actual optical sidecar is unrun until a subsequent protected original execution.
+
+The first original passive attempt (#108) preserved the verified same-role
+PC1162 endpoint but refused before image acquisition. That original diagnostic
+combined several native guards under one classification; it did not identify
+which field failed. The follow-up returns only the first fixed guard category
+when both source/VM snapshots, identity and verified code agree on the category.
+It does not publish any native field value, address, sample or timing and does
+not change any success predicate. Nonrepeatable mismatch or code/VM binding
+failure remains the generic native-wait refusal. Calendar is an independent
+check: native TEXT (42758D..4275E8) and TIMER (42629C..4262B2) can both advance
+fractional story time via 405708 before minute rollover at 40574F; absence of
+an explicit time-setting opcode alone is not a live-time witness.
+
+### Native calendar at this exact settled wait
+
+The source-pinned A01 Scene.tbl entry uses script 1, entry PC22, packed
+11/27 and 18:00, with no authored end bound. 424272–424296 initializes the
+one-based date and clock; the time setter 4057F8 resets the fractional clock
+via 4056E8. The pinned A01 code reaches PC1162 by a straight-line route,
+without DATE_SET, TIME_SET, calendar deltas or a named jump. At 405708
+the only execution callers are TEXT and TIMER. For TEXT, 42758D–4275E8
+adds floor(30000 / script speed) times floor(CP932 byte length / 2).
+No authored TEXT in this prefix contains the native two escape delimiters;
+three speaker-leading strings (PC1002, 1098, 1148) begin CP932 8179 and
+42755F–427587 exempts their 16 cells from the addition.
+
+The authored total is 560 × 500 + (531 − 16) × 150 + 17,500 = 374,750
+story milliseconds (the last term is the seven TIMER operands). 40574F
+carries one displayed minute per 60,000. Consequently the original expected
+calendar at PC1162 is **11/27 18:06** and still belongs to period 1 under
+405524. This is a source-derived expectation, not a time field disclosed by
+#111: that execution identified only the calendar guard that refused.
+
+The native-only optical sidecar binds that exact calendar in its private
+same-role lease before/after each sample. Port evidence stays separately
+typed even when both endpoint times are 18:06. Neither adjacent minute
+nor another date, hour, scene, owner or panel is accepted. The optical
+clock digits and room/portrait guards must stay fixed across the cohort.
+No raw date value or timestamp is added to public rows.
+
+### Port-side checkpoint (separate bridge, not a paired verdict)
+
+An opt-in port projection continues the naturally owned PC956 role. It
+records the typed ENV12 selection/timer/PC994 state without borrowing the
+isolated ENV12 audio-arm gain or PCM checks. The existing XRecord driver
+still requires one independently owned input pair for ENV12, then exactly
+seven ordinary pairs down the actor route; neither timer nor PC1162 is an
+input target. The role-specific port countdown comes from its own live
+VM timer state. A native countdown written into that route is refused.
+
+Before the TEXT/TIMER accumulator, a port-only software run from Title
+(38 settled accepts) reached PC1162 with BG1260, centered actor90 and the
+wrong 11/27 18:00 scene-entry clock. The v2 pair requires the fixed port
+runtime and independently checks the exact minute at each typed actor
+wait. It does not inject six minutes or establish live-host parity by
+presence alone. See [the scoped same-worker comparator](OPENING_PORT_ACTOR_OPTICAL.md).
+
+The authored software proof can run via `test_hy_opening_story_prefix_live.gd --
+--actor-projection` using the existing approved disposable game input,
+NoSync settings and built native codec. Default A01 room and both existing
+ENV12 monitor roles remain unchanged. No game files, pixels, times or raw
+state are added to public logs.

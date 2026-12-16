@@ -28,14 +28,38 @@ from option_pair import Window
 class RoomProjection(Projection):
     """Read only the fixed, fresh, same-role private projection protocol."""
 
-    def __init__(self, path, nonce, **options):
+    def __init__(self, path, nonce, *, env12_enabled=False, actor_motion=False, actor_tail=False,
+                 actor_reopen_dir=None, **options):
+        if (type(env12_enabled) is not bool or type(actor_motion) is not bool or type(actor_tail) is not bool
+                or (actor_motion and not env12_enabled) or (actor_tail and not actor_motion)):
+            raise ValueError("invalid port ENV12 projection")
         super().__init__(path, nonce, **options)
+        self.env12_enabled = env12_enabled
+        self.actor_motion = actor_motion
+        self.actor_tail = actor_tail
+        self.actor_reopen_dir = actor_reopen_dir
         # A single state-file generation cannot supply an >=80ms cohort.
         self.max_age_ns = 72 * NS_MS
         self.strict_file = True
 
-    def read(self, phase="prefix"):
-        item = self._payload()
+    def read_ordinary_diagnostic(self):
+        quality = []
+        stamp = self.read("ordinary", _audit=quality.append)
+        return stamp, (quality[0] if quality else "not_ordinary" if stamp is None else None)
+
+    def read_actor_diagnostic(self, *, reopen_check=None):
+        quality = []
+        directory = getattr(self, "actor_reopen_dir", None)
+        reopen = (directory, reopen_check) if directory is not None and reopen_check is not None else None
+        stamp = self.read("actor", _audit=quality.append, _actor_reopen=reopen)
+        return stamp, quality[0] if quality else None
+
+    def read(self, phase="prefix", *, _audit=None, _actor_reopen=None):
+        options = ({"audit":_audit,"distinguish_unlinked":True} if _audit is not None and phase=="actor"
+                   else {"audit":_audit} if _audit is not None else {})
+        if phase == "actor" and self.actor_motion and _actor_reopen is not None:
+            options["actor_reopen"] = _actor_reopen
+        item = self._payload(**options)
         if item is None:
             return None
         seq, payload = item
@@ -64,10 +88,29 @@ class RoomProjection(Projection):
                 if payload == f"room {pc}".encode("ascii"):
                     return pc
             return room.ROOM_PC if payload == b"ordinary 790" else None
+        if phase == "actor_tail":
+            if not self.actor_tail:
+                return None
+            # Keep the exact PC1162 prior actor token and add one distinct
+            # tail-only packet; never widen the previous actor whitelist.
+            return {b"actor wait 1162":1162, b"actor tail wait 1184":1184}.get(payload)
+        if self.actor_motion and phase in ("env12","actor"):
+            from opening_port_actor_route import decode
+            stamp=decode(payload,phase)
+            if phase=="actor" and stamp is None and _audit is not None:
+                _audit("not_actor")
+            return stamp
+        if phase == "env12" and self.env12_enabled:
+            from opening_a01_env12 import Stamp
+            return {b"env12 pre": Stamp.PRE_READY, b"env12 timer": Stamp.TIMER_SELECTED,
+                    b"env12 final": Stamp.FINAL_SELECTED}.get(payload)
         if phase == "ordinary":
+            if self.env12_enabled and payload == (b"actor env pre" if self.actor_motion else b"env12 pre"):
+                return 956
             match = re.fullmatch(rb"ordinary ([0-9]{3})", payload)
             if match and int(match[1]) in ordinary.WAITS:
-                return int(match[1])
+                pc = int(match[1])
+                return None if self.env12_enabled and pc == 956 else pc
         return None
 
 
@@ -161,15 +204,21 @@ def _bracket(window, projection, phase, *, clock, owner):
             raise Unobserved(stage) from exc
 
     check()
-    before = projection.read(phase)
+    diagnose = phase == "ordinary" and getattr(projection,"actor_motion",False) is True
+    before, before_quality = (projection.read_ordinary_diagnostic() if diagnose
+                              else (projection.read(phase), None))
     image = None
     if before is not None and phase != "timer" and not (
             phase == "handoff" and before != room.ROOM_PC):
         mode = "RGB" if phase in ("source", "handoff", "ordinary") or before == State(INTERLUDE, "interlude") else "L"
         image = window.grab().convert(mode)
-    after = projection.read(phase)
+    after, after_quality = (projection.read_ordinary_diagnostic() if diagnose
+                            else (projection.read(phase), None))
     check()
-    return Bracket(Acquired(Interval(lo, clock()), image), before, after)
+    acquired = Acquired(Interval(lo, clock()), image)
+    if diagnose:
+        return ordinary.PortApprovalBracket(acquired,before,after,before_quality,after_quality)
+    return Bracket(acquired, before, after)
 
 
 def _run(window, projection, checkpoint, *, through_956, clock, sleep, owner):
@@ -205,7 +254,8 @@ def _run(window, projection, checkpoint, *, through_956, clock, sleep, owner):
     if result != {"status": "OBSERVED", "stage": room.SUCCESS}:
         return result
     if through_956:
-        result = ordinary._advance(lambda: frame("ordinary"), click, checkpoint, clock=clock, sleep=sleep)
+        diag = {"diagnose_approval": True} if getattr(projection,"actor_motion",False) is True else {}
+        result = ordinary._advance(lambda: frame("ordinary"), click, checkpoint, clock=clock, sleep=sleep, **diag)
     else:
         # Also corroborate the settled MesWait in the observed port frame.
         # Do not click PC790 in the handoff-only path.
@@ -219,11 +269,15 @@ def _run(window, projection, checkpoint, *, through_956, clock, sleep, owner):
     return result
 
 
-def capture_port(obs, run, role, process, xid, *, nonce, through_956=False):
+def capture_port(obs, run, role, process, xid, *, nonce, through_956=False, after_ordinary=None,
+                 actor_motion=False, actor_tail=False):
     """Call only inside the single owned port role with port_room_state=True."""
     reason = "story_prefix_opening"
     try:
         if (role != "port" or type(through_956) is not bool or process.poll() is not None
+                or type(actor_motion) is not bool or (actor_motion and after_ordinary is None)
+                or type(actor_tail) is not bool or (actor_tail and not actor_motion)
+                or (after_ordinary is not None and (not through_956 or not callable(after_ordinary)))
                 or (run/".seal-enabled").exists() or (run/".seal-enabled").is_symlink()):
             raise Unobserved("ordinary_scope")
         folder = run/"port"
@@ -231,7 +285,9 @@ def capture_port(obs, run, role, process, xid, *, nonce, through_956=False):
         if (not stat.S_ISDIR(node.st_mode) or node.st_uid != os.getuid()
                 or stat.S_IMODE(node.st_mode) != 0o700):
             raise Unobserved("ordinary_scope")
-        projection = RoomProjection(folder/"letter-state", nonce)
+        projection = RoomProjection(folder/"letter-state", nonce, env12_enabled=after_ordinary is not None,
+                                    **({"actor_motion":True,"actor_reopen_dir":(node.st_dev,node.st_ino)} if actor_motion else {}),
+                                    **({"actor_tail":True} if actor_tail else {}))
         refs = opening_refs(run/"pair")
         opening_pair.inspect(run/"pair"/"opening"/role, role, refs, manifest_version=2,
                              analyze=lambda rows, refs: opening_pair.measure(rows, refs, first_wait_only=True))
@@ -240,6 +296,9 @@ def capture_port(obs, run, role, process, xid, *, nonce, through_956=False):
         with _owner_scope(window) as owner:
             result = _run(window, projection, obs.STOP.checkpoint, through_956=through_956,
                           clock=time.monotonic_ns, sleep=time.sleep, owner=owner)
+            if (after_ordinary is not None and process.poll() is None
+                    and result == {"status": "OBSERVED", "stage": ordinary.SUCCESS}):
+                result = after_ordinary(window, projection, owner, result)
         if process.poll() is None:
             return result
     except prefix.PrefixRefusal as exc:

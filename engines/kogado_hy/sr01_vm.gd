@@ -24,7 +24,7 @@ const IMM32_OPCODES: Array[int] = [0x01, 0x03, 0x04, 0x05, 0x06]
 # Native 4052DC reads signed month offsets at 57DDB4 (one-based).
 # This authored calendar is not derived from a Gregorian year.
 const WEEKDAY_MONTH_OFFSETS: PackedInt32Array = [61, 92, 130, 161, 191, 222, 252, 283, 314, 334, 0, 30]
-const DAYS_IN_MONTH: PackedInt32Array = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+const DAYS_IN_MONTH := HyScriptCalendar.DAYS
 
 var script_id: int = 0
 var script_checksum: int = 0
@@ -35,6 +35,7 @@ var _pending_authored_read := ""
 var current_scene_alias: String = ""
 var code: PackedByteArray = PackedByteArray()
 var strings: PackedStringArray = PackedStringArray()
+var _authored_text_units := PackedInt32Array()
 var functions: Array[Dictionary] = []
 
 var pc: int = 0
@@ -75,6 +76,7 @@ var pause_phase := Pause.NONE
 var pause_ticks := 0
 var mode_switch_advance := false # Transient confirm (AVG +0x81), never a save field.
 var pending_novel_text: Variant = null
+var _pending_novel_time_ms := 0
 var active_choices: PackedStringArray = PackedStringArray()
 var novel_mode: bool = false
 var message_visible: bool = false # SR10 +13E1, independent of user hide
@@ -119,6 +121,8 @@ var date_month: int = 0
 var date_day: int = 0
 var time_hour: int = 0
 var time_minute: int = 0
+var calendar_remainder_ms := 0 # Native SR10 +0x94C.
+var calendar_limit := Vector4i.ZERO # Native SR10 +0x954 through +0x957.
 
 var executed_insns: int = 0
 var dialogue_log: Array[Dictionary] = []
@@ -158,17 +162,21 @@ func load_script(data: PackedByteArray) -> bool:
 	# Parse 1-based Shift-JIS string table via UrgalCp932Decoder
 	strings.clear()
 	strings.append("")
+	_authored_text_units = PackedInt32Array([0])
 	if str_size > 0 and str_off + str_size <= data.size():
 		var pos := str_off
 		for _i in range(str_cnt):
 			if pos + 2 > str_off + str_size:
 				break
 			var slen := data.decode_u16(pos)
+			if slen < 2 or pos + slen > str_off + str_size:
+				break
 			var raw_s := data.slice(pos + 2, pos + slen)
 			var nul := raw_s.find(0)
 			if nul >= 0:
 				raw_s = raw_s.slice(0, nul)
 			strings.append(UrgalCp932Decoder.decode(raw_s))
+			_authored_text_units.append(HyScriptCalendar.text_units(raw_s))
 			pos += slen
 
 	# Parse function headers inside code section
@@ -221,6 +229,7 @@ func reset_execution(func_index: int = 0) -> void:
 	pause_ticks = 0
 	mode_switch_advance = false
 	pending_novel_text = null
+	_pending_novel_time_ms = 0
 	authored_text_was_read = false
 	_pending_authored_read = ""
 	waiting_stage = false
@@ -311,7 +320,8 @@ func has_named_call() -> bool:
 
 func _image() -> Dictionary:
 	return {"id": script_id, "checksum": script_checksum, "code": code,
-		"strings": strings, "functions": functions, "authored_image_sha": authored_image_sha}
+		"strings": strings, "text_units": _authored_text_units,
+		"functions": functions, "authored_image_sha": authored_image_sha}
 
 
 func _use_image(image: Dictionary) -> void:
@@ -319,6 +329,7 @@ func _use_image(image: Dictionary) -> void:
 	script_checksum = image.checksum
 	code = image.code
 	strings = image.strings
+	_authored_text_units = image.text_units
 	functions = image.functions
 	authored_image_sha = image.authored_image_sha
 
@@ -506,8 +517,28 @@ func _add_days(delta_days: int) -> void:
 	date_day = d
 
 
+func _calendar_now() -> Vector4i:
+	return Vector4i(date_month,date_day,time_hour,time_minute)
+
+
+func _at_or_before_calendar_limit() -> bool:
+	if not HyScriptCalendar.valid_limit(calendar_limit):
+		return true
+	return not HyScriptCalendar.later(_calendar_now(), calendar_limit)
+
+
+func _clamp_calendar_limit() -> void:
+	if _at_or_before_calendar_limit():
+		return
+	date_month = calendar_limit.x
+	date_day = calendar_limit.y
+	time_hour = calendar_limit.z
+	time_minute = calendar_limit.w
+	calendar_remainder_ms = 0
+
+
 func _add_minutes(delta_minutes: int) -> void:
-	if delta_minutes == 0:
+	if delta_minutes == 0 or not _at_or_before_calendar_limit():
 		return
 	var total := time_hour * 60 + time_minute + delta_minutes
 	var day_carry := 0
@@ -521,6 +552,42 @@ func _add_minutes(delta_minutes: int) -> void:
 	time_minute = total % 60
 	if day_carry != 0:
 		_add_days(day_carry)
+	_clamp_calendar_limit()
+
+
+func _add_script_time(ms: int) -> void:
+	# 405708 operates on signed native milliseconds, not AVG tick delivery.
+	if ms == 0 or not _at_or_before_calendar_limit():
+		return
+	var total := calendar_remainder_ms + ms
+	if total > 2147483647:
+		total -= 4294967296
+	calendar_remainder_ms = total
+	# Native normalizes one minute at a time; the first cap crossing
+	# clears the live remainder and terminates the carry loop.
+	while calendar_remainder_ms < 0:
+		calendar_remainder_ms += HyScriptCalendar.MINUTE_MS
+		_add_minutes(-1)
+	while calendar_remainder_ms >= HyScriptCalendar.MINUTE_MS:
+		calendar_remainder_ms -= HyScriptCalendar.MINUTE_MS
+		_add_minutes(1)
+
+
+func _script_text_time(index: int) -> int:
+	if text_speed <= 0 or index <= 0 or index >= _authored_text_units.size():
+		return 0
+	@warning_ignore("integer_division")
+	return _authored_text_units[index] * (30000 / text_speed)
+
+
+func set_calendar_time(hour: int, minute: int) -> void:
+	# 405524/405638 validate the components independently. The authored
+	# dl10 start uses 9030: inherit the hour, explicitly set minute 30.
+	if hour >= 0 and hour < 24:
+		time_hour = hour
+	if minute >= 0 and minute < 60:
+		time_minute = minute
+	calendar_remainder_ms = 0 # 4057F8 always clears subminute time.
 
 
 func _stage_set_char(char_id: int, slot: int) -> void:
@@ -636,7 +703,17 @@ func complete_authored_text() -> void:
 	_pending_authored_read = ""
 
 
-func _append_dialogue(txt: String) -> void:
+func commit_pending_novel_text() -> void:
+	if pending_novel_text == null:
+		return
+	var txt: String = pending_novel_text
+	var elapsed := _pending_novel_time_ms
+	pending_novel_text = null
+	_pending_novel_time_ms = 0
+	_append_dialogue(txt,elapsed)
+
+
+func _append_dialogue(txt: String, calendar_ms: int = 0) -> void:
 	# 00406264 appends to this row. A newline is explicit (0x41).
 	message_buffer += txt
 	message_visible = true # 427324 shows the panel on output
@@ -644,6 +721,8 @@ func _append_dialogue(txt: String) -> void:
 	trim_backlog()
 	# 42613C -> 427324 -> 436178 paints; only 4262C0 requests state 3.
 	revealing_text = true
+	# 4275E8 charges the authored output once, when committed to the panel.
+	_add_script_time(calendar_ms)
 	dialogue_emitted.emit(speaker, txt)
 
 
@@ -803,9 +882,10 @@ func step(hosted := false) -> bool:
 			if hosted and novel_mode and not message_visible:
 				# 42613C queues output; 427324 appends only after the panel opens.
 				pending_novel_text = txt
+				_pending_novel_time_ms = _script_text_time(sidx)
 				_begin_novel_panel(true)
 			else:
-				_append_dialogue(txt)
+				_append_dialogue(txt,_script_text_time(sidx))
 		0x41:
 			message_buffer += "\n"
 		0x42: # 4261E8 -> 427650 -> 40633C clears without a click wait.
@@ -847,6 +927,7 @@ func step(hosted := false) -> bool:
 			_position_text(column, row)
 		0x48:
 			var ms := _pop()
+			_add_script_time(ms) # 4262A3: before timer admission, even when skipped.
 			wait_timer_ms = maxi(0, ms)
 			if hosted:
 				# 436944 floors milliseconds to AVG ticks, with a one-tick minimum.
@@ -998,8 +1079,7 @@ func step(hosted := false) -> bool:
 		0x71: stack.append(get_weekday())
 		0x72:
 			var hhmm := _pop()
-			time_hour = int(hhmm / 100)
-			time_minute = hhmm % 100
+			set_calendar_time(int(hhmm / 100),hhmm % 100)
 			stage_command.emit("TIME_SET", [time_hour, time_minute])
 		0x73: stack.append(time_hour * 100 + time_minute)
 		0x74: stack.append(time_hour)
@@ -1066,7 +1146,9 @@ func step(hosted := false) -> bool:
 			map_triggered.emit()
 		0x81:
 			var delta_days := _pop()
-			_add_days(delta_days)
+			if _at_or_before_calendar_limit():
+				_add_days(delta_days)
+				_clamp_calendar_limit()
 			stage_command.emit("DATE_SET", [date_month, date_day])
 		0x82:
 			var delta_mins := _pop()
@@ -1128,9 +1210,7 @@ func run_steps(max_steps: int = 500, auto_click: bool = true, auto_choice: bool 
 			# The explicit analysis driver may take over after a hosted stage.
 			pause_phase = Pause.NONE
 			pause_ticks = 0
-			if pending_novel_text != null:
-				_append_dialogue(pending_novel_text)
-				pending_novel_text = null
+			commit_pending_novel_text()
 		if waiting_media != Media.NONE:
 			# Only an unhosted analysis VM can fast-forward a media call.
 			if not auto_click or movie_triggered.has_connections() or ending_triggered.has_connections():

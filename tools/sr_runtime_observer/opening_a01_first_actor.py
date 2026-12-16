@@ -87,13 +87,21 @@ def actor_insert(before, after):
             and all(18*total <= hot for hot,total in map(changed,CORE)))
 
 
-def observe(proof, scope, sample, click, checkpoint, *, clock, sleep):
+def observe(proof, scope, sample, click, checkpoint, *, clock, sleep, passive_effects=None, timer_role="original"):
     """Seven fixed eligible pairs; no pair at the timer or target."""
     from native_story_trigger import ActorTimer
     from opening_a01_env12 import ActionProof, Sample
     from opening_a01_room_ordinary import _body, _optics
     from opening_escape_stable import NS_MS, Unobserved, valid
     from opening_letter_route import FRAME_MS, GAP_MS, MAX_HOLD_MS
+
+    if timer_role == "original":
+        timer_type = ActorTimer
+    elif timer_role == "port":
+        from opening_port_actor_route import PortTimer
+        timer_type = PortTimer
+    else:
+        raise Unobserved("actor_scope")
 
     if (type(proof) is not ActionProof or scope is None or proof.scope is not scope
             or not valid(proof.terminal,FRAME_MS) or proof.terminal.end > clock()
@@ -122,7 +130,7 @@ def observe(proof, scope, sample, click, checkpoint, *, clock, sleep):
         gap = span.begin-previous
         previous = span.end
         stamp = None
-        if type(f.before) is ActorTimer and type(f.after) is ActorTimer:
+        if type(f.before) is timer_type and type(f.after) is timer_type:
             start,end = f.before.remaining,f.after.remaining
             if type(start) is int and type(end) is int and 0 <= end <= start <= 45:
                 stamp = TIMER_PC
@@ -175,7 +183,7 @@ def observe(proof, scope, sample, click, checkpoint, *, clock, sleep):
             elif first is None or gap > GAP_MS*NS_MS:
                 first = f.interval.end
             elif f.interval.begin-first >= 80*NS_MS:
-                return
+                return f
             sleep(.025)
         raise Unobserved("actor_timer_unobserved" if needs_timer and not timer_observed else reason)
 
@@ -215,11 +223,12 @@ def observe(proof, scope, sample, click, checkpoint, *, clock, sleep):
         # exact edges; this is an observation budget, never a wait bypass.
         extra = TIMER_MS if needs_timer else 1500 if old == WAITS[-2] else 0
         limit = min(ceiling,up.end+(1800+cells*50+extra)*NS_MS)
-    settle()  # Terminal is never used as an approval target.
-    return {"status":"OBSERVED","stage":SUCCESS,"effects":dict(EFFECT_STATUS)}
+    terminal = settle()  # Terminal is never used as an approval target.
+    effects = dict(EFFECT_STATUS) if passive_effects is None else passive_effects(terminal)
+    return {"status":"OBSERVED","stage":SUCCESS,"effects":effects}
 
 
-def capture(obs,run,game,process,xid):
+def capture(obs,run,game,process,xid,*,effects=False,tail=None,cadence=None):
     """Continue only inside the qualified ENV12 role, not from a public row."""
     import subprocess
     import time
@@ -227,6 +236,11 @@ def capture(obs,run,game,process,xid):
     from opening_escape_stable import Interval, Unobserved
     from opening_escape_x11 import record_scope
     from opening_letter_x11 import actuate
+
+    if cadence is not None and (effects is not True or tail is not None):
+        raise ValueError("colon cadence requires the original passive role without actor tail")
+    if tail is not None and (effects is not True or not callable(tail)):
+        raise ValueError("tail requires the private passive actor route")
 
     def continuation(window,native,checkpoint,proof):
         scope = proof.scope
@@ -251,25 +265,51 @@ def capture(obs,run,game,process,xid):
 
         try:
             record_scope(window)
+            passive_callback = {}
+            if effects:
+                from hosted_story_actor_motion import capture_motion
+
+                def verify_process():
+                    if (not obs.owned_anchor(process) or window.expected_pid != process.pid
+                            or window.xid != int(xid)):
+                        raise Unobserved("actor_scope")
+
+                def verify_owner():
+                    verify_process()
+                    record_scope(window)
+
+                passive_callback["passive_effects"] = lambda terminal: capture_motion(
+                    window,native,scope,terminal,checkpoint,verify_owner,clock=clock,sleep=time.sleep,
+                    **({"after_close":lambda closed:tail(closed,checkpoint,verify_process)} if tail is not None else {}),
+                    **({"cadence":cadence} if cadence is not None else {}))
             row = observe(proof,scope,acquire,lambda approve:actuate(window,approve,checkpoint),
-                          checkpoint,clock=clock,sleep=time.sleep)
+                          checkpoint,clock=clock,sleep=time.sleep,**passive_callback)
             record_scope(window)
             return row
         except (OSError,ValueError,RuntimeError,TypeError,subprocess.SubprocessError) as exc:
             why = str(exc) if isinstance(exc,Unobserved) and str(exc) in FAILURES else "actor_scope"
             return {"status":"NOT_RUN","stage":why}
 
-    return env12(obs,run,game,process,xid,after_env12=continuation)
+    row=env12(obs,run,game,process,xid,after_env12=continuation)
+    if cadence is not None:
+        from opening_live_actor_cadence import _route
+        _route(cadence,row)
+    return row
 
 
-def published(rc,path,read_report):
+def published(rc,path,read_report,*,effects=False):
     if rc != 2:
         return None
     try:
         with path.open("rb") as report:
             row = read_report(report)
-        if row == {"status":"OBSERVED","stage":SUCCESS,"effects":EFFECT_STATUS}:
+        if not effects and row == {"status":"OBSERVED","stage":SUCCESS,"effects":EFFECT_STATUS}:
             return row
+        if (effects and type(row) is dict and set(row) == {"status","stage","effects"}
+                and row["status"] == "OBSERVED" and row["stage"] == SUCCESS):
+            from hosted_story_actor_motion import validate
+            result = validate(row["effects"])
+            return {**row,"effects":result} if result is not None else None
         if (type(row) is dict and set(row) == {"status","stage"} and row["status"] == "NOT_RUN"
                 and isinstance(row["stage"],str) and row["stage"] in FAILURES):
             return row

@@ -115,8 +115,15 @@ jobs:
 
       - name: Install native build and Mesa/Xvfb dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
+          apt_options=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourceparts=-
+            -o Acquire::AllowInsecureRepositories=false
+            -o Acquire::AllowWeakRepositories=false
+            -o APT::Get::AllowUnauthenticated=false
+          )
+          sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          sudo apt-get "${apt_options[@]}" install --no-install-recommends -y \
             build-essential binutils cmake curl git patch python3 unzip \
             xvfb xauth libgl1-mesa-dri libglx-mesa0 mesa-utils
 
@@ -217,8 +224,15 @@ jobs:
 
       - name: Install native compiler and sanitizer runtimes
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y build-essential binutils cmake curl git patch python3 unzip
+          apt_options=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourceparts=-
+            -o Acquire::AllowInsecureRepositories=false
+            -o Acquire::AllowWeakRepositories=false
+            -o APT::Get::AllowUnauthenticated=false
+          )
+          sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          sudo apt-get "${apt_options[@]}" install --no-install-recommends -y build-essential binutils cmake curl git patch python3 unzip
 
       - name: Restore pinned Godot 4.7 archive cache
         uses: actions/cache@v4
