@@ -1,5 +1,11 @@
 extends "res://tools/sr_runtime_observer/observe_letter_state.gd"
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
+const OrdinaryBatch := preload("res://tools/sr_runtime_observer/sr01_ordinary_wait_batch.gd")
+const ScriptInventory := preload("res://tools/sr_runtime_observer/sr01_checkpoint_inventory.gd")
+const ScriptInventoryEntry := preload("res://tools/sr_runtime_observer/inventory_sr01_checkpoints.gd")
+const BATCH_BODY := Rect2i(62,333,480,58)
+const BATCH_BOOK := Rect2i(612,452,20,20)
+const BATCH_SIZE := 5 # Acceptance scope. Individual destinations come only from the planner.
 ## Optional authored-resource software test. Dummy audio and offscreen
 ## production frames do not establish the Wine window outcome.
 const PREFIX := [134, 174, 210, 230, 272, 302, 322, 342]
@@ -57,7 +63,8 @@ func _run() -> void:
 	var env12_no_call := args == PackedStringArray(["--env12-no-call"])
 	var env12_check := args == PackedStringArray(["--env12-projection"]) or env12_no_call
 	var actor_tail_check := args == PackedStringArray(["--actor-tail-projection"])
-	var actor_check := args == PackedStringArray(["--actor-projection"]) or actor_tail_check
+	var actor_batch_check := args == PackedStringArray(["--actor-batch-projection"])
+	var actor_check := args == PackedStringArray(["--actor-projection"]) or actor_tail_check or actor_batch_check
 	var room_projection_check := args == PackedStringArray(["--room-projection"]) or env12_check or actor_check
 	var ordinary := args == PackedStringArray(["--ordinary-to-956"]) or room_projection_check
 	var room_handoff := args == PackedStringArray(["--room-handoff"]) or ordinary
@@ -71,8 +78,14 @@ func _run() -> void:
 		plan.append(790)
 	if ordinary:
 		plan.append_array([812,834,856,868,890,912,934,956])
+	var game := OS.get_environment("URGAL_SR_DIR")
+	var batch := _load_actor_batch(game) if actor_batch_check else {}
+	if actor_batch_check and batch.is_empty():
+		_batch_fail("plan",0)
+		quit(2)
+		return
 	p = KogadoHyMainPlayer.new()
-	if not Isolation.attach(root,p) or p.boot_game(OS.get_environment("URGAL_SR_DIR")) != OK:
+	if not Isolation.attach(root,p) or p.boot_game(game) != OK:
 		quit(2)
 		return
 	p.set_process(false)
@@ -251,6 +264,8 @@ func _run() -> void:
 				if not _check_actor_projection(vm):
 					break
 				if actor_tail_check and not _check_actor_tail_projection(vm):
+					break
+				if actor_batch_check and not _check_actor_batch(vm,batch):
 					break
 				await _finish(0)
 				return
@@ -521,3 +536,185 @@ func _check_actor_tail_projection(vm: SR01ScriptVM) -> bool:
 		print("PORT_ACTOR_TAIL_PROJECTION=PASS 1162_to_1184 extra_pairs=1 terminal_input=false source=authored_software optical_host=NOT_RUN")
 		return true
 	return false
+
+
+func _batch_plan_shape(plan: Dictionary) -> bool:
+	var edges: Variant = plan.get("edges")
+	var frontier: Variant = plan.get("frontier")
+	if plan.get("provenance") != "PINNED_SR01_A01" or plan.get("coverage_credit") != "NONE" \
+			or plan.get("last_wait_click") != "NOT_AUTHORIZED" or not edges is Array or edges.size() != BATCH_SIZE \
+			or not frontier is Dictionary or frontier.get("status") != "unresolved" \
+			or frontier.get("reason") != "separate_owned_operation" or frontier.get("scope") != "actor_bank":
+		return false
+	var source := OrdinaryBatch.A01_SEED_WAIT
+	if plan.get("seed_wait_pc") != source:
+		return false
+	for edge in edges:
+		if not edge is Dictionary or edge.get("from_wait_pc") != source or edge.get("reached") != "UNKNOWN":
+			return false
+		var target: Variant = edge.get("next_wait_pc")
+		var delta: Variant = edge.get("authored_calendar_ms")
+		if not target is int or target <= source or edge.get("wait_opcode_pc") != target - 2 \
+				or not delta is int or delta < 0 or delta >= HyScriptCalendar.MINUTE_MS:
+			return false
+		source = target
+	return plan.get("last_wait_pc") == source and frontier.get("pc") == source
+
+
+func _load_actor_batch(game: String) -> Dictionary:
+	# Read only the exact authorized Script.pak, without using the live VM
+	# or emitting an archive locator, image digest or any authored text.
+	if game.is_empty() or not game.is_absolute_path():
+		return {}
+	var path := game.path_join("Script.pak")
+	var file := FileAccess.open(path,FileAccess.READ)
+	if file == null or file.get_length() > 8 * 1024 * 1024 or FileAccess.get_sha256(path) != ScriptInventoryEntry.PIN:
+		return {}
+	file.close()
+	var archive := HyPackVFSProvider.new()
+	if not archive.open(path) or archive.get_entry_count() != 186:
+		return {}
+	# The exact pack's A01 script slot is independently pinned by the offline
+	# planner; the live path below must also resolve A01 itself to this image.
+	var decoded := ScriptInventory.decode(archive.read_entry_bounded("scr0001",ScriptInventory.MAX_IMAGE),1)
+	if decoded == null or FileAccess.get_sha256(path) != ScriptInventoryEntry.PIN:
+		return {}
+	var plan := OrdinaryBatch.pinned_a01_plan(decoded,true)
+	if not _batch_plan_shape(plan) or FileAccess.get_sha256(path) != ScriptInventoryEntry.PIN:
+		return {}
+	return {"plan":plan,"image":decoded.authored_image_sha}
+
+
+func _batch_owner(vm: SR01ScriptVM) -> bool:
+	if p.engine.vm != vm or p.app_state != p.AppState.AVG or p.avg_menu_open or p._page_wipe.active() \
+			or p.avg_auto_mode or p.avg_skip_mode or vm.halted or vm.novel_mode or vm.waiting_stage \
+			or vm.waiting_media != vm.Media.NONE or vm.waiting_choice or vm.waiting_rhythm \
+			or vm.text_speed != 200 or vm.active_bg != 1260 or vm.active_chars != [-1,90,-1] \
+			or vm.place_id != 2 or vm.active_env_id >= 0 or vm.date_month != 11 or vm.date_day != 27 \
+			or vm.time_hour != 18 or vm.time_minute != 6:
+		return false
+	var stage := p._last_committed_stage_state
+	return stage.get("bg_id") == 1260 and stage.get("stage_asset") == 265 \
+		and stage.get("chars") == [-1,90,-1] and stage.get("masked_window_rain") == true \
+		and not p.surface_renderer.is_transition_active() and not p.surface_renderer.stage_actors.motion_active()
+
+
+func _batch_wait(vm: SR01ScriptVM, expected: int, remainder: int) -> bool:
+	if not _batch_owner(vm) or vm.pc != expected or vm.calendar_remainder_ms != remainder \
+			or not vm.waiting_click or vm.pause_phase != vm.Pause.NONE or vm.revealing_text \
+			or not vm.message_visible or vm.visibility_yield or p.avg_visible_chars != vm.message_buffer.length():
+		return false
+	var panels := p.surface_renderer._avg_panels()
+	var tree := panels.tree
+	return panels.authored and tree.visible("MesWin") and tree.visible("MesWait") \
+		and not tree.visible("NovelWin") and not tree.visible("NovelWait") \
+		and tree.rect("MesWin") == Rect2i(50,322,545,124) and tree.rect("MesWait") == BATCH_BOOK \
+		and tree.visible("TimeWin") and tree.rect("TimeWin") == Rect2i(559,0,81,26) \
+		and tree.rect("TimeSep") == Rect2i(594,2,11,21) \
+		and p.surface_renderer.hit_test_avg(TARGET,p.build_avg_render_state()).get("type") == "advance"
+
+
+func _batch_optics(image: Image, room: Image) -> bool:
+	if image == null or image.get_size() != Vector2i(640,480) or not _room_optics(image) \
+			or not _tail_guard_pixels(room,image):
+		return false
+	var bright := 0
+	for y in range(BATCH_BOOK.position.y,BATCH_BOOK.end.y):
+		for x in range(BATCH_BOOK.position.x,BATCH_BOOK.end.x):
+			bright += int(_room_luma(image.get_pixel(x,y)) >= 220)
+	return bright >= 40
+
+
+func _batch_body(image: Image) -> PackedByteArray:
+	return image.get_region(BATCH_BODY).get_data()
+
+
+func _batch_turnover(old: Image, next: Image) -> bool:
+	var churn := _ordinary_turnover(old,next)
+	return mini(churn.x,churn.y) >= 30
+
+
+func _batch_fail(stage: String, ordinal: int) -> bool:
+	print("PORT_ACTOR_BATCH_PROJECTION=NOT_RUN stage=",stage," ordinal=",ordinal)
+	return false
+
+
+func _check_actor_batch(vm: SR01ScriptVM, decoded: Dictionary) -> bool:
+	var plan: Dictionary = decoded.plan
+	var seed: int = plan.seed_wait_pc
+	if vm.script_id != 1 or vm.current_scene_alias.to_lower() != "a01" or vm.authored_image_sha != decoded.image \
+			or received_projection != "actor wait %d" % seed or not _batch_wait(vm,seed,vm.calendar_remainder_ms):
+		return _batch_fail("seed",0)
+	var room := p.framebuffer.surface.image.duplicate()
+	if not _batch_optics(room,room):
+		return _batch_fail("seed_optics",0)
+	var old := room
+	var accepted := 0
+	var pairs := 0
+	var remainder := vm.calendar_remainder_ms
+	for edge in plan.edges:
+		var ordinal := accepted + 1
+		var source: int = edge.from_wait_pc
+		var target: int = edge.next_wait_pc
+		var charge: int = edge.authored_calendar_ms
+		var before := p.framebuffer.surface.image
+		if not _batch_wait(vm,source,remainder) or not _batch_optics(before,room) \
+				or _batch_body(before) != _batch_body(old) or remainder + charge >= HyScriptCalendar.MINUTE_MS:
+			return _batch_fail("source",ordinal)
+		# One ordinary local Godot event pair; no XTest, injected VM cursor or
+		# forced text. The next edge cannot arm until this one settles.
+		click(TARGET,true)
+		for _hold in range(4):
+			p._process(1.0/60.0)
+		click(TARGET,false)
+		pairs += 1
+		remainder += charge
+		var stable := 0
+		var body := PackedByteArray()
+		for _step in range(600):
+			p._process(1.0/60.0)
+			if not _batch_owner(vm) or vm.pc < source or vm.pc > target \
+					or (vm.waiting_click and vm.pc not in [source,target]):
+				return _batch_fail("order_or_owner",ordinal)
+			var image := p.framebuffer.surface.image
+			if not _batch_wait(vm,target,remainder) or not _batch_optics(image,room) or not _batch_turnover(old,image):
+				stable = 0
+				continue
+			var new_body := _batch_body(image)
+			stable = stable + 1 if stable > 0 and body == new_body else 1
+			body = new_body
+			if stable >= 6:
+				old = image.duplicate()
+				accepted += 1
+				break
+		if accepted != ordinal:
+			return _batch_fail("target",ordinal)
+	# Do not click the terminal wait. Hold the settled terminal for a further
+	# software cohort and validate it never starts the separate actor gate.
+	var end: int = plan.last_wait_pc
+	for _quiet in range(12):
+		p._process(1.0/60.0)
+		var image := p.framebuffer.surface.image
+		if not _batch_wait(vm,end,remainder) or not _batch_optics(image,room) or _batch_body(image) != _batch_body(old):
+			return _batch_fail("terminal",BATCH_SIZE)
+	if accepted != BATCH_SIZE or pairs != BATCH_SIZE:
+		return _batch_fail("count",BATCH_SIZE)
+
+	# Rejection controls use copies or restored fields, never as positive
+	# optical evidence and never with an extra scene tick or action.
+	var blank_book := old.duplicate()
+	blank_book.fill_rect(BATCH_BOOK,Color.BLACK)
+	var misplaced := plan.duplicate(true)
+	misplaced.edges[1].from_wait_pc = plan.seed_wait_pc
+	var wrong_wait := _batch_wait(vm,end + 2,remainder)
+	vm.time_minute = 7
+	var wrong_clock := _batch_wait(vm,end,remainder)
+	vm.time_minute = 6
+	vm.active_chars[1] = -1
+	var wrong_actor := _batch_wait(vm,end,remainder)
+	vm.active_chars[1] = 90
+	if _batch_plan_shape(misplaced) or wrong_wait or wrong_clock or wrong_actor \
+			or not _batch_wait(vm,end,remainder) or _batch_optics(blank_book,room) or _batch_turnover(old,old):
+		return _batch_fail("negative_controls",BATCH_SIZE)
+	print("PORT_ACTOR_BATCH_PROJECTION=PASS planned_edges=5 accepted_edges=5 modeled_pairs=5 terminal_input=false source=authored_software composed_optics=PASS host_transport=NOT_RUN original=NOT_RUN")
+	return true
