@@ -103,6 +103,17 @@ class NativeStoryFixture(unittest.TestCase):
                  patch.object(native,"novel_wait_geometry",return_value=geometry):
                 self.assertEqual(native.a01_story_prefix_272_diagnostic(),expected)
 
+    def test_extended_waits_never_authorize_default_scope_or_other_modal_states(self):
+        for pc in (372,402,424,444):
+            with self.subTest(pc=pc):
+                _,_,_,fields,pins=self.fixture(1,pc,1,0)
+                with patch.object(n,"CODE_PIN",pins):
+                    read=lambda a,_: fields.get(a,b"")
+                    self.assertIsNone(n.story_state(read))
+                    self.assertEqual(n.story_state(read,extend=True),n.EXTENDED_LABELS[pc])
+                    fields[n.SNAP]=b"\3"
+                    self.assertIsNone(n.story_state(read,extend=True))
+
 
 if __name__ == "__main__":
     unittest.main()

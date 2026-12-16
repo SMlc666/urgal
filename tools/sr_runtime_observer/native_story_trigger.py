@@ -25,6 +25,9 @@ STATE = {
 PREFIX_WAITS = (134, 174, 210, 230, 272, 302, 322, 342)
 PREFIX_LABELS = {pc: "a01_start_wait" if pc == 134 else f"a01_wait_{pc}" for pc in PREFIX_WAITS}
 STATE.update({(1, pc, 1, 0): label for pc, label in PREFIX_LABELS.items()})
+EXTENDED_WAITS = PREFIX_WAITS + (372, 402, 424, 444)
+EXTENDED_LABELS = {**PREFIX_LABELS, **{pc: f"a01_wait_{pc}" for pc in EXTENDED_WAITS[len(PREFIX_WAITS):]}}
+EXTENSION_STATE = {(1, pc, 1, 0): EXTENDED_LABELS[pc] for pc in EXTENDED_WAITS[len(PREFIX_WAITS):]}
 BUILD_CRC = 0x306b85e3
 OPERAND = 0x5ee874
 
@@ -86,11 +89,12 @@ def _read_proof(read, classify):
         return None
 
 
-def story_state(read):
+def story_state(read, *, extend=False):
     """No best-effort coercions: return a fixed accepted landmark, or None."""
     def classify(sid, pc, next_pc, kind, halted, pending):
         if pc == next_pc and not halted:
-            return STATE.get((sid,pc,kind,pending))
+            stamp = (sid,pc,kind,pending)
+            return STATE.get(stamp) or (EXTENSION_STATE.get(stamp) if extend else None)
         return None
 
     return _read_proof(read, classify)

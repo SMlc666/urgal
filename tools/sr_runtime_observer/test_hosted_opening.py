@@ -895,6 +895,46 @@ class HostedReadinessTest(unittest.TestCase):
         self.fetch.assert_not_called()
         self.unpack.assert_called_once()
 
+    def test_story_extension_requires_cache_only_nosync_and_its_exact_receipt(self):
+        from opening_zip_cache import OriginalCache
+        import opening_story_prefix as story
+        mode = h.STORY_EXTENDED_MODE
+        self.venv.unlink()
+        base = {h.CACHE_ONLY_NAME: "1", h.NOSYNC_NAME: "1", "SR_OPENING_DRIVE_FILE_ID": ""}
+        for key in (h.CACHE_ONLY_NAME, h.NOSYNC_NAME):
+            with patch.object(OriginalCache, "restore") as restore:
+                self.assertEqual(self.entry(mode, **dict(base, **{key: "0"})),
+                                 (2, "ORIGINAL_PAIR=NOT_RUN CURSOR=source_diagnostic_nosync_invalid"))
+                restore.assert_not_called()
+
+        for row, eligible in ((story.OBSERVED,False),(story.OBSERVED_EXTENDED,True)):
+            def worker(argv, **kwargs):
+                run=Path(argv[-2])
+                self.assertEqual(kwargs["env"][h.STORY_PREFIX_WORKER],"2")
+                self.assertFalse((run/".seal-enabled").exists())
+                (run/"report.json").write_text(json.dumps(row))
+                return Mock(returncode=2)
+
+            with patch.object(OriginalCache,"restore",return_value=True), \
+                 patch.object(OriginalCache,"seal") as seal, patch("opening_evidence.publish") as publish, \
+                 patch.object(h,"set_diagnostic_nosync"), patch.object(h.subprocess,"run",worker):
+                rc,output=self.entry(mode,**base)
+                self.assertEqual(rc,2)
+                self.assertIn("OPENING_FPS_PROFILE=story_prefix_next_nosync",output)
+                self.assertEqual("a01_prefix_through_444" in output,eligible)
+                self.assertNotIn("a01_prefix_through_342",output)
+                self.assertIn("ORIGINAL_PAIR=NOT_RUN",output)
+                seal.assert_not_called()
+                publish.assert_not_called()
+        self.fetch.assert_not_called()
+
+        source=(h.ROOT/".github/workflows/manual-opening-draft.yml").read_text()
+        guard=next(line for line in source.splitlines() if "inputs.mode == 'real'" in line)
+        self.assertIn("|| inputs.mode == 'story-prefix-next-virtual'",guard)
+        for step in ("Check source presence without fetching", "Save verified encrypted original ZIP",
+                     "Upload encrypted opening evidence"):
+            self.assertIn("inputs.mode != 'story-prefix-next-virtual'",source.split("- name: "+step,1)[1].splitlines()[1])
+
     def test_story_prefix_only_calibrates_and_captures_original_after_owned_start(self):
         import native_opening_calibration as cal
         import opening_first_route as route

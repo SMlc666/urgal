@@ -4,9 +4,11 @@ const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 ## production frames do not establish the Wine window outcome.
 const TARGET := Vector2i(370, 270)
 const PREFIX := [134, 174, 210, 230, 272, 302, 322, 342]
+const NEXT := [372, 402, 424, 444]
 const NOVEL_MARKER := {134: Vector2i(520, 240), 210: Vector2i(420, 48),
 	230: Vector2i(520, 72), 272: Vector2i(120, 168), 302: Vector2i(260, 216),
-	322: Vector2i(380, 48), 342: Vector2i(560, 72)}
+	322: Vector2i(380, 48), 342: Vector2i(560, 72), 372: Vector2i(240, 120),
+	402: Vector2i(160, 168), 424: Vector2i(480, 216), 444: Vector2i(300, 240)}
 var p: KogadoHyMainPlayer
 func _initialize() -> void:
 	call_deferred("_run")
@@ -23,6 +25,12 @@ func _finish(code: int) -> void:
 	quit(code)
 
 func _run() -> void:
+	var args := OS.get_cmdline_user_args()
+	var extend := args == PackedStringArray(["--extend"])
+	if not extend and not args.is_empty():
+		quit(2)
+		return
+	var plan := PREFIX + NEXT if extend else PREFIX
 	p = KogadoHyMainPlayer.new()
 	if not Isolation.attach(root,p) or p.boot_game(OS.get_environment("URGAL_SR_DIR")) != OK:
 		quit(2)
@@ -48,7 +56,7 @@ func _run() -> void:
 			continue
 		if vm.pc == last_click:
 			continue
-		if vm.pc != PREFIX[offset]:
+		if vm.pc != plan[offset]:
 			break
 		var tree := p.surface_renderer._avg_panels().tree
 		var advance: Variant = p.surface_renderer.hit_test_avg(TARGET, p.build_avg_render_state()).get("type")
@@ -65,8 +73,9 @@ func _run() -> void:
 			continue
 		last_click = vm.pc
 		offset += 1
-		if offset == PREFIX.size():
-			print("[PASS] Authored A01: eight stable successive waits, seven delivered clicks, terminal PC342 not clicked")
+		if offset == plan.size():
+			print("[PASS] Authored A01: ", offset, " stable waits, ", offset-1,
+					" delivered clicks; terminal PC", vm.pc, " not clicked")
 			await _finish(0)
 			return
 		stable = 0

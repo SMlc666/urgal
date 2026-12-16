@@ -202,17 +202,21 @@ class OwnedVmReader:
 
         return story_state(self._read)
 
-    def a01_story_prefix_wait(self):
+    def a01_story_prefix_wait(self, *, extend=False):
         """Bracket the typed snapshot and live dialogue controls."""
-        from native_story_trigger import PREFIX_LABELS
+        from native_story_trigger import EXTENDED_LABELS, PREFIX_LABELS, story_state
         from opening_letter_route import INTERLUDE, State
 
-        before = self.story_landmark()
-        pc = next((pc for pc, label in PREFIX_LABELS.items() if label == before), None)
+        def stamp():
+            return story_state(self._read, extend=True) if extend else self.story_landmark()
+
+        labels = EXTENDED_LABELS if extend else PREFIX_LABELS
+        before = stamp()
+        pc = next((pc for pc, label in labels.items() if label == before), None)
         if pc is None:
             return None
         geometry = self.novel_wait_geometry()
-        if geometry is None or self.story_landmark() != before:
+        if geometry is None or stamp() != before:
             return None
         _, _, _, _, _, _, _, x, y, flags, _ = geometry
         if pc == INTERLUDE:
