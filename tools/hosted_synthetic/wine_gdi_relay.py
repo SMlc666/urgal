@@ -19,6 +19,10 @@ CALL = re.compile(RELAY + rb"Call gdi32\.BitBlt\((" + D + rb"(?:," + D
                   + rb"){8})\) ret=(" + D + rb")", re.IGNORECASE)
 RET = re.compile(RELAY + rb"Ret  gdi32\.BitBlt\(\) retval=(" + D
                  + rb") ret=(" + D + rb")", re.IGNORECASE)
+STRETCH_CALL = re.compile(RELAY + rb"Call gdi32\.StretchBlt\((" + D + rb"(?:," + D
+                          + rb"){10})\) ret=(" + D + rb")", re.IGNORECASE)
+STRETCH_RET = re.compile(RELAY + rb"Ret  gdi32\.StretchBlt\(\) retval=(" + D
+                         + rb") ret=(" + D + rb")", re.IGNORECASE)
 SLOTS = 16
 MAX_PHASE_BYTES = 16384
 
@@ -26,8 +30,14 @@ MAX_PHASE_BYTES = 16384
 class FixtureRelay(Trace):
     """Capture only current-phase numeric receipts; keep base HWND/XID accounting."""
 
-    def __init__(self):
+    def __init__(self, *, stretch=False):
+        if type(stretch) is not bool:
+            raise ValueError("fixture operation")
         super().__init__(armed=True)
+        self.stretch = stretch
+        self.call = STRETCH_CALL if stretch else CALL
+        self.ret = STRETCH_RET if stretch else RET
+        self.marker = b"gdi32.stretchblt" if stretch else b"gdi32.bitblt"
         self.phase = None
         self.installed = {}
 
@@ -83,11 +93,17 @@ class FixtureRelay(Trace):
             else:
                 p["getdc"][dc] = (thread, hwnd)
             return
-        if call := CALL.fullmatch(row):
+        if call := self.call.fullmatch(row):
             owner, thread, args, site = call.groups()
             if int(owner, 16) != p["owner"]:
                 return
-            dc, dx, dy, width, height, source, sx, sy, rop = (int(v, 16) for v in args.split(b","))
+            fields = [int(v, 16) for v in args.split(b",")]
+            dc, dx, dy, width, height, source, sx, sy = fields[:8]
+            source_geometry = tuple(fields[8:-1])
+            rop = fields[-1]
+            if source_geometry != ((16, 16) if self.stretch else ()):
+                p["invalid"] = True
+                return
             thread = int(thread, 16)
             fresh = p["bindings"].get(dc) == (thread, p["xid"])
             current_dc = p["getdc"].get(dc)
@@ -101,7 +117,7 @@ class FixtureRelay(Trace):
             else:
                 p["pending"] = (thread, int(site, 16), dc)
             return
-        if ret := RET.fullmatch(row):
+        if ret := self.ret.fullmatch(row):
             owner, thread, value, site = (int(v, 16) for v in ret.groups())
             if owner != p["owner"]:
                 return
@@ -111,9 +127,9 @@ class FixtureRelay(Trace):
                 p["pending"] = None
                 p["result"] = True
             return
-        # Wrong syntax on a BitBlt relay from the bound Wine process cannot
+        # Wrong syntax on the selected relay from the bound process cannot
         # amount to completion. Other processes/channels never count.
-        if (b"gdi32.bitblt" in row.lower() or
+        if (self.marker in row.lower() or
                 b":trace:x11drv:X11DRV_ExtEscape SET_DRAWABLE hdc " in row):
             head = re.match(PREFIX, row)
             if head and int(head[1], 16) == p["owner"]:

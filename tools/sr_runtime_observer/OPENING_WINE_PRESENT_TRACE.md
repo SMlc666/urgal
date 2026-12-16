@@ -212,3 +212,60 @@ bad lock depth and a clock-budget violation. They establish the
 cooperative control only, not Wine quiescence or a live original
 breakpoint. No raw frames, game files, debugger, arbitrary PID, or
 original execution are involved.
+
+### Same-frame source candidates after the scratch copy
+
+The pinned original's initialization at `0x4AD244–0x4AD265` selects
+`TDDraw+0x5C`: the optional offscreen surface at `+0x58`, the flip
+backbuffer at `+0x54`, or the front surface at `+0x50`. It is not
+necessarily a persistent CPU buffer. The outer composition target is
+not necessarily the actual surface passed to the subsequent Flip.
+
+Two narrower source stops, still **static candidates**:
+
+| Observed path | Before Unlock of the copy destination | Required forward proof |
+| --- | --- | --- |
+| Full scratch copy from player `+0x31C` | `0x4CA216` under the copy at `0x419DA7` | Exact return chain, successful copy to `TDDraw+0x5C`, then the corresponding presentation call at `0x419DD0`. |
+| Dirty scratch copy | `0x41AB53`, with `EAX` the locked `TDDraw+0x5C` object | Required ROI actually covered by damage, the successful acquired lock, then the matching submission at `0x41AC9F`. Direct rendering can skip this site. |
+
+`0x4ABD40–0x4ABD64` records the DirectDraw lock's address and pitch
+in the wrapper. The final COM Unlock at `0x4ABDDA` invalidates that
+lease **before** the wrapper clears the flag and leaves the old fields.
+An asynchronously sampled flag, pointer, and pitch cannot prove the
+lease, even if a repeated read agrees. A synchronous stopped witness
+must prove the instruction, owner, exact surface identity and coverage,
+and then resume; if the stop changes the Full outcome, discard that
+attempt. A further offscreen-to-backbuffer copy can still differ from
+the source sampled here.
+
+Wine 9's [DirectDraw front-update path](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c#L117-L166)
+distinguishes a positive-interval backbuffer blit plus queued present,
+a zero-interval frontbuffer blit, and screen-DC `BitBlt` when it does
+not own the swapchain window. A screen DC from `GetDC(NULL)` must not
+earn a window-owned receipt. If the real run instead positively
+identifies the [GL-to-GDI fallback](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/swapchain.c#L370-L427),
+that path already materializes source system memory before creating
+a DC from it. A typed tap there would not require adding a GPU readback.
+Stock Wine ignores the existing SYSMEM load result in this fallback;
+a DC backed by stale memory is possible, so qualify successful loading
+and the matching source generation as well as creation. It still needs
+an independent destination/transfer result and an X11 pixel bracket.
+Neither the traced worker return nor the unconditional
+GL-present tail proves that the fallback (or a true GLX swap) ran.
+
+### Scaled GDI transfer qualifier (asset-free)
+
+The Win32 probe has an independent `wine_gdi_stretch_relay` option to
+exercise the distinction between the GL fallback's
+[`StretchBlt` path](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/swapchain.c#L370-L427)
+and a plain `BitBlt`. A generated, owned 16×16 image is scaled to 32×32.
+The callback verifies the destination HWND and BOOL, while the relay
+requires all 11 arguments and the matching thread/return address. Two
+independently scoped X11 windows check the intended destination, another
+destination, and unchanged pixels on the expected failed transfer. A
+BitBlt call cannot stand in for a StretchBlt receipt.
+
+This qualifies a synthetic route: the actual original's renderer
+operation, pointer lifetime and black pixels still require a separately
+verified owned game trace. Neither this fixture nor the core black-frame
+probe reads a GPU back buffer or measures physical display timing.

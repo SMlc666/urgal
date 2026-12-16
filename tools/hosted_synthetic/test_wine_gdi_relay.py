@@ -83,6 +83,26 @@ def run():
         t.feed(bind.replace(b"0x2010", f"0x{dc + 1:x}".encode()))
     t.begin(OWNER, HWNDA, A, True)
     require(t.status() == "NOT_RUN_TRACE_LIMIT", "historic_binding_limit")
+    stretch = CALL.replace(b"BitBlt", b"StretchBlt").replace(
+        b",00cc0020)", b",00000010,00000010,00cc0020)")
+    stretch_ret = RET.replace(b"BitBlt", b"StretchBlt")
+    for xid, ok in ((A, True), (B, True), (A, False)):
+        fixture = FixtureRelay(stretch=True)
+        fixture.begin(OWNER, HWNDA if xid == A else HWNDB, xid, ok)
+        fixture.feed(BIND % xid + stretch % (0x3050 if ok else 0) + stretch_ret % int(ok))
+        require(fixture.status() == OK, "stretch_fresh_receipt")
+    for block, status in (
+        (bind + call + ret, MISSING),  # plain BitBlt is a different entry
+        ((BIND % B) + stretch % 0x3050 + stretch_ret % 1, BAD),
+        (bind + stretch.replace(b"00000010,00000010", b"00000011,00000010") % 0x3050 + stretch_ret % 1, BAD),
+        (bind + stretch % 0x3050 + (stretch_ret % 1).replace(b"00cc:", b"00dd:"), BAD),
+        (bind + stretch % 0x3050 + stretch_ret % 0, BAD),
+    ):
+        fixture = FixtureRelay(stretch=True)
+        fixture.begin(OWNER, HWNDA, A, True)
+        fixture.feed(block)
+        require(fixture.status() == status, "stretch_negative_control")
+    print("SYNTH_GDI_STRETCH_PARSER=VERIFIED")
     print("SYNTH_GDI_RELAY_PARSER=VERIFIED")
 
 

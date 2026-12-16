@@ -13,7 +13,7 @@ static HANDLE receipt, control;
 static HDC source;
 static uint32_t *pixels;
 static unsigned phase;
-static BOOL armed;
+static BOOL armed, stretch;
 
 static void mark(const char *line)
 {
@@ -56,7 +56,10 @@ static void sample_command(void)
                                 phase == 2 ? 0x0000ff00u : 0x000000ffu;
     for (unsigned i = 0; i < BOX * BOX; ++i) pixels[i] = mark_color;
     // Valid owned destination in all cases. The negative uses no source DC.
-    BOOL success = BitBlt(dst, PX, PY, BOX, BOX, phase == 3 ? NULL : source, 0, 0, SRCCOPY);
+    HDC from = phase == 3 ? NULL : source;
+    BOOL success = stretch ?
+        StretchBlt(dst, PX, PY, BOX, BOX, from, 0, 0, BOX / 2, BOX / 2, SRCCOPY) :
+        BitBlt(dst, PX, PY, BOX, BOX, from, 0, 0, SRCCOPY);
     BOOL flushed = GdiFlush();
     if (!ReleaseDC(target, dst) || (success && !flushed)) {
         mark("api_flush_or_release_failed\n");
@@ -93,7 +96,10 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE prior, LPSTR args, int show)
     char path[MAX_PATH], row[48];
     MSG msg;
     (void)prior; (void)args; (void)show;
-    DWORD size = GetEnvironmentVariableA("URGAL_SYNTH_TRACE_WIN", path, MAX_PATH);
+    DWORD size = GetEnvironmentVariableA("URGAL_SYNTH_GDI_FIXTURE_STRETCH", path, MAX_PATH);
+    if (size && (size != 1 || path[0] != '1')) return 2;
+    stretch = size == 1;
+    size = GetEnvironmentVariableA("URGAL_SYNTH_TRACE_WIN", path, MAX_PATH);
     if (!size || size >= MAX_PATH) return 2;
     receipt = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
