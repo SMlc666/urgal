@@ -44,13 +44,39 @@ and actor 90 alone in the middle slot at PC1162. Neither a pending actor
 nor a typed cursor over a stale image can pass.
 
 On the sixth gesture, PUSH 1500 at PC1064 and timer 0x48 at PC1070
-park at PC1072. Native 436944 converts the operand to 45 logical ticks;
-43699C..4369A6 stores the countdown and enters mode 2. Observe the exact
-coherent parked timer; do not click. The same process then runs PUSH 13,
-short-form looping BGM 0x8A at PC1078, short ENV stop 0x8F at PC1080,
-clear at PC1082, and voice 1022 through 0x4B at PC1090. This documents
-commands, not decoded or audible output. Resume input only at a settled
-ordinary PC1112 after WAIT PC1110.
+park at PC1072. Two separate state fields matter:
+
+- VM dispatch at 424A40..424A47 sets the save snapshot kind (SNAP[0]) to
+  zero via 404F20. 0x48's handler at 42628C..4262BD pops the duration,
+  calls 405708 for elapsed story time, calls 436944 and yields. It
+  does not set SNAP[0] to 2. The following click-wait handler separately
+  sets SNAP[0] to 1 at 4262D6..4262DD.
+- 436944 converts 1500 ms to 45 logical ticks, writes the countdown to
+  live TAVG+0xAC at 43699C, then selects live AVG mode 2 (4352D5 writes
+  TAVG+0x55). The live dispatch arm beginning 435FBA subtracts time from
+  that same countdown and exits the mode once it goes negative.
+
+The actor timer witness requires SNAP kind 0 and, in the same pinned
+PC1072/source/owner bracket, live mode 2 and a sane 0–45 countdown.
+State and code identity must agree on both sides. The countdown may
+decrease between reads; an increase/reset is not eligible. Require a
+separate ordered cohort spanning at least 80 ms with observed progress
+before crediting the timer; a frozen count or an arrival at PC1112
+without it refuses the route. Never click while the timer is parked.
+The one-second post-release minimum before PC1112 can be credited is
+unchanged. Earlier room timers (PC736/758), last-letter PC698 and ENV12
+PC972 retain their existing source/route predicates.
+
+Run #100 reported actor_timer_unobserved with the former predicate
+requiring SNAP kind 2. The source disproves that discriminator, but the
+generic refusal does not independently show that #100 reached the live
+timer, its countdown or how the original clock behaved. No observation
+with the corrected predicate is claimed here.
+
+After the timer the script runs PUSH 13, short-form looping BGM 0x8A at
+PC1078, short ENV stop 0x8F at PC1080, clear at PC1082, and voice 1022
+through 0x4B at PC1090. This documents commands, not decoded or audible
+output. Resume input only at a settled ordinary PC1112 after WAIT PC1110.
 
 The seventh gesture clears at PC1112 and pushes (90, 1, 2) before
 CHARA_SET_DRAW 0x65 at PC1132. Native 42792C routes raw 2 through the

@@ -13,19 +13,20 @@ TIMER_PC, TIMER_MS = 1072, 1500
 
 def stamp_state(read):
     """Typed PC receipt only; even a confirmed ready cursor cannot authorize input."""
-    from native_story_trigger import _read_proof
+    from native_story_trigger import ActorTimer, _read_proof
 
     def classify(sid, pc, next_pc, kind, halted, pending):
         if sid != 1 or pc != next_pc or halted or pending:
             return None
-        # 436944 -> 43699C -> 4352D4 mode 2 for the exact 1500 ms VM timer.
-        if pc == TIMER_PC and kind == 2:
+        # Snapshot kind zero; live mode/counter are verified separately.
+        if pc == TIMER_PC and kind == 0:
             return "timer_1072"
         if pc in WAITS and kind == 1:
             return f"wait_{pc}"
         return None
 
-    return _read_proof(read, classify)
+    label = _read_proof(read, classify, a01_actor_timer=True)
+    return "timer_1072" if type(label) is ActorTimer else label
 
 # Original active (not pending) background and three actor slots.
 BG = 0x5E13B0             # 4278AC..4278B1; consumed at 436C9C.
@@ -48,7 +49,7 @@ def native_stamp(read):
     def classify(sid, pc, next_pc, kind, halted, pending):
         if sid != 1 or pc != next_pc or halted or pending:
             return None
-        if not ((pc in WAITS and kind == 1) or (pc == TIMER_PC and kind == 2)):
+        if not ((pc in WAITS and kind == 1) or (pc == TIMER_PC and kind == 0)):
             return None
         background, = unpack("<i", read(BG,4))
         left, center, right = unpack("<iii", read(ACTORS,12))
@@ -59,7 +60,7 @@ def native_stamp(read):
             return None
         return pc
 
-    return _read_proof(read,classify)
+    return _read_proof(read,classify,a01_actor_timer=True)
 
 
 # The centered slot axis is x=320 from native x=160*(slot+1); these
@@ -88,6 +89,7 @@ def actor_insert(before, after):
 
 def observe(proof, scope, sample, click, checkpoint, *, clock, sleep):
     """Seven fixed eligible pairs; no pair at the timer or target."""
+    from native_story_trigger import ActorTimer
     from opening_a01_env12 import ActionProof, Sample
     from opening_a01_room_ordinary import _body, _optics
     from opening_escape_stable import NS_MS, Unobserved, valid
@@ -119,7 +121,15 @@ def observe(proof, scope, sample, click, checkpoint, *, clock, sleep):
             raise Unobserved("actor_clock")
         gap = span.begin-previous
         previous = span.end
-        stamp = f.before if type(f.before) is int and f.before == f.after and f.before in order else None
+        stamp = None
+        if type(f.before) is ActorTimer and type(f.after) is ActorTimer:
+            start,end = f.before.remaining,f.after.remaining
+            if type(start) is int and type(end) is int and 0 <= end <= start <= 45:
+                stamp = TIMER_PC
+            else:
+                raise Unobserved("actor_route_regressed")
+        elif type(f.before) is int and f.before == f.after and f.before in order and f.before != TIMER_PC:
+            stamp = f.before
         return f, stamp, gap
 
     def eligible(f,stamp):
@@ -128,7 +138,7 @@ def observe(proof, scope, sample, click, checkpoint, *, clock, sleep):
 
     def settle():
         nonlocal timer_observed
-        first = timer_first = None
+        first = timer_first = timer_first_count = timer_last_count = None
         target_seen = False
         reason = "actor_wait_unobserved"
         while clock() < limit:
@@ -141,9 +151,13 @@ def observe(proof, scope, sample, click, checkpoint, *, clock, sleep):
             if stamp == TIMER_PC:
                 if not needs_timer or target_seen:
                     raise Unobserved("actor_route_regressed")
+                count = f.after.remaining
+                if timer_last_count is not None and f.before.remaining > timer_last_count:
+                    raise Unobserved("actor_route_regressed")
+                timer_last_count = count
                 if timer_first is None or gap > GAP_MS*NS_MS:
-                    timer_first = f.interval.end
-                elif f.interval.begin-timer_first >= 80*NS_MS:
+                    timer_first, timer_first_count = f.interval.end, count
+                elif f.interval.begin-timer_first >= 80*NS_MS and count < timer_first_count:
                     timer_observed = True
             else:
                 timer_first = None
