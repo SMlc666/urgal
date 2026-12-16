@@ -1,0 +1,43 @@
+name: Synthetic X11 RGB565 source and drawable
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/synthetic-x11-rgb565-source.yml
+      - tools/hosted_synthetic/x11_rgb565_source.c
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rgb565-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify asset-free checkout and install X11 fixtures
+        run: |
+          bash tools/asset_free_ci_guard.sh
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential libx11-dev xvfb xauth x11-utils
+      - name: Verify layout and complete versus unjoined generated source submissions
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d -- "$RUNNER_TEMP/urgal-rgb565.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          export HOME="$work" TMPDIR="$work" LC_ALL=C.UTF-8
+          unset DISPLAY XAUTHORITY WAYLAND_DISPLAY
+          cc -std=c11 -Wall -Wextra -Werror -O2 -pthread tools/hosted_synthetic/x11_rgb565_source.c -lX11 -o "$work/witness"
+          "$work/witness" --self-test
+          touch "$work/empty"
+          timeout --foreground --kill-after=5s 25s xvfb-run -a -s '-screen 0 640x480x16 -nolisten tcp -extension MIT-SHM'             bash -euc '
+              rc=0
+              XAUTHORITY="$1/empty" xdpyinfo >/dev/null 2>&1 || rc=$?
+              test "$rc" = 1
+              "$1/witness" --generated-xvfb
+            ' bash "$work"

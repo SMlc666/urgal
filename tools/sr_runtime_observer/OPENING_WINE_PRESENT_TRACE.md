@@ -537,3 +537,35 @@ control for a future branch-bound tap, not authorization to hook
 Wine, read original source memory, record original Core PutImage
 payloads, or add a round trip to the authored run. No strict source-
 to-commit association is available from the current native receipts.
+
+#### Generated CPU source-to-window control
+
+The separate `Synthetic X11 RGB565 source and drawable` workflow builds
+`tools/hosted_synthetic/x11_rgb565_source.c`. It uses only generated
+values, an authenticated disposable RGB565 Xvfb with MIT-SHM absent,
+a producer mutex, exact full source geometry and a padded pitch. It
+checks the whole current raster at the non-SHM XPutImage call without
+exporting pixels; the generated writer's XSync and request bounds must
+agree with that exact generation and destination before independent
+reader root → window → root comparisons can qualify it. The controls
+include visible black and colored uploads; withheld, partial, wrong
+destination/writer, mixed-writer and pixel-identical stale inputs;
+returned work with only a peer round trip; and a completed upload whose
+drawable is subsequently covered. These are generated visibility checks,
+not original rendering, GPU readback, physical scanout or a justification
+to add a native fence.
+
+On Wine 9 the positive-interval [DirectDraw screen write](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c#L117-L137)
+selects a swap-chain back buffer, issues the immediate-context 2D blit,
+and then submits Present. The [command-stream 2D execution](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/cs.c#L2463-L2495)
+dispatches the texture blit from its op; queueing and worker return are
+not backend completion. A future source-side diagnosis would need a
+qualified execute path in the exact deployed Wine build. If the current
+source is already CPU-mapped, [the software-blit source mapping](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/surface.c#L667-L687)
+supplies format, subresource and pitch after any conversion and just
+before its existing read. An already-current, direct non-BO
+[SYSMEM texture location](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/texture.c#L4151-L4156)
+may be another branch-bound candidate. A stale alias, nearby timestamp,
+unverified worker return, or newly forced GPU readback is not a source
+witness. No exact current generation, correct target, and completion
+joined to independent pixels means `FRAME_NOT_JOINED`.
