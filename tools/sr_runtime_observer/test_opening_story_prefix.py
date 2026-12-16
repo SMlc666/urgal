@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from PIL import Image, ImageDraw
-from native_story_trigger import EXTENDED_WAITS, PREFIX_WAITS
+from native_story_trigger import CLEAR_WAITS, EXTENDED_WAITS, PREFIX_WAITS
 from opening_escape_stable import Acquired, Interval, NS_MS, Unobserved
 from opening_letter_route import (Bracket, INTERLUDE_ACTIONS, INTERLUDE_CLOSE,
                                   INTERLUDE_TEXT, State)
@@ -293,3 +293,67 @@ class StoryPrefixTests(unittest.TestCase):
                 path.write_text(json.dumps(row))
                 self.assertEqual(prefix.published(2,path,read_report),row if old_ok else None)
                 self.assertEqual(prefix.published(2,path,read_report,extend=True),row if next_ok else None)
+
+
+    def test_clear_scope_requires_owned_clear_and_admits_no_blind_next_click(self):
+        from test_opening_story_clear import pictures
+        from opening_story_clear import LABEL
+
+        class ClearRoute(Route):
+            def __init__(self, *, no_ink=False, no_erase=False):
+                super().__init__()
+                self.plan=CLEAR_WAITS
+                self.images={pc:frame(pc) for pc in self.plan}
+                ink,blank=pictures()
+                # The same approved frame needs both old lower-page ink and
+                # the distinct live NovelWait marker.
+                approved=blank.copy() if no_ink else ink.copy()
+                ImageDraw.Draw(approved).rectangle((520,72,539,91),fill=255)
+                self.images[444]=(State(444,"wait",(520,72)),approved)
+                self.next=approved if no_erase else blank
+                self.with_capture=0
+
+            def click(self, approve, **options):
+                prior,pair,_=super().click(approve)
+                if options:
+                    self.with_capture+=1
+                    self.assert_scope(options)
+                return prior,pair,()
+
+            def assert_scope(self, options):
+                assert set(options)=={"sample"} and self.plan[self.cursor]==484
+
+            def clear_sample(self):
+                lo=self.now
+                self.sleep(.001)
+                return Bracket(Acquired(Interval(lo,self.now),self.next),LABEL,LABEL)
+
+            def run(self):
+                return _run(self.sample,self.click,lambda:None,clock=lambda:self.now,
+                            sleep=self.sleep,clear_sample=self.clear_sample)
+
+        route=ClearRoute()
+        result=route.run()
+        self.assertEqual(result["stage"],"a01_prefix_through_536")
+        self.assertEqual((route.approved,route.with_capture),(14,1))
+        for changes,approved,stage in (({"no_ink":True},11,"story_clear_old_ink_unobserved"),
+                                       ({"no_erase":True},12,"story_clear_optical_unobserved")):
+            route=ClearRoute(**changes)
+            with self.assertRaisesRegex(prefix.PrefixRefusal,"^"+stage+"$") as caught:
+                route.run()
+            self.assertEqual((caught.exception.expected_pc,route.approved),(444,approved))
+
+    def test_publisher_requires_bounded_clear_receipt_only_in_the_clear_scope(self):
+        with TemporaryDirectory() as root:
+            path=Path(root)/"report.json"
+            good={"status":"OBSERVED","stage":"a01_prefix_through_536","erase":{
+                "first_sample_from_down_ms":[8,14], "first_sample_from_up_ms":[-48,-41], "relation":"held"}}
+            for row,eligible in (
+                (good,True), (prefix.OBSERVED_EXTENDED,False),
+                (dict(good,erase=dict(good["erase"],relation="after_release")),False),
+                ({"status":"NOT_RUN","stage":"story_clear_optical_unobserved","expected_pc":444},True),
+                ({"status":"NOT_RUN","stage":"story_clear_optical_unobserved","expected_pc":484},False),
+            ):
+                path.write_text(json.dumps(row))
+                self.assertEqual(prefix.published(2,path,read_report,clear=True),row if eligible else None)
+                self.assertIsNone(prefix.published(2,path,read_report) if row!=prefix.OBSERVED else None)

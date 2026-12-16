@@ -4,9 +4,10 @@ import subprocess
 import time
 
 import opening_pair
+import opening_story_clear
 
 from native_opening_calibration import OwnedVmReader, owned_wait
-from native_story_trigger import EXTENDED_WAITS, PREFIX_WAITS
+from native_story_trigger import CLEAR_WAITS, EXTENDED_WAITS, PREFIX_WAITS
 from opening_escape_stable import Acquired, Interval, NS_MS, Unobserved, valid
 from opening_escape_x11 import record_scope
 from opening_first_route import VirtualOpeningWindow, opening_refs
@@ -20,6 +21,7 @@ STEP_REFUSALS = frozenset((
     "story_prefix_capture_clock", "story_prefix_skipped_wait",
     "story_prefix_wait_unobserved", "story_prefix_wait_lost",
     "story_prefix_input_clock", "story_prefix_input_unverified", "story_prefix_ownership",
+    "story_clear_old_ink_unobserved", "story_clear_timing_unverified", "story_clear_optical_unobserved",
 ))
 OTHER_REFUSALS = frozenset((
     "story_prefix_opening", "story_prefix_live_scope", "story_prefix_reader",
@@ -33,6 +35,7 @@ OTHER_REFUSALS = frozenset((
 # See OPENING_STORY_HANDOFF.md. Keep the 64s whole-route bound unchanged.
 PC272_WAIT_MS = 10_000
 EXTENSION_WAIT_MS = {372: 7000, 402: 6500, 424: 5000, 444: 3500}
+CLEAR_WAIT_MS = {484: 10700, 504: 5000, 536: 7500}
 
 DIAG_272 = frozenset((
     "vm_unverified", "vm_cursors_disagree", "vm_halted",
@@ -100,7 +103,7 @@ def valid_probe_272(value):
 
 class PrefixRefusal(Unobserved):
     def __init__(self, stage, expected_pc, probe=None):
-        if stage not in STEP_REFUSALS or type(expected_pc) is not int or expected_pc not in EXTENDED_WAITS:
+        if stage not in STEP_REFUSALS or type(expected_pc) is not int or expected_pc not in CLEAR_WAITS:
             raise ValueError("invalid fixed story prefix refusal")
         super().__init__(stage)
         self.expected_pc = expected_pc
@@ -137,20 +140,24 @@ def _cohort(sample, expected, checkpoint, *, lower, clock, sleep, limit, probe=N
     raise Unobserved("story_prefix_wait_unobserved")
 
 
-def _run(sample, owned_click, checkpoint, *, clock, sleep, diagnostic_272=None, extend=False):
+def _run(sample, owned_click, checkpoint, *, clock, sleep, diagnostic_272=None, extend=False, clear_sample=None):
     lower = clock()
-    allowed = EXTENDED_WAITS if extend else PREFIX_WAITS
-    # The original 64s scope is unchanged. The explicit longer scope adds
-    # at most 22s of stage residence for its four additional waits.
-    upper = lower + (90_000 if extend else 64_000) * NS_MS
+    clear = clear_sample is not None
+    allowed = CLEAR_WAITS if clear else EXTENDED_WAITS if extend else PREFIX_WAITS
+    upper = lower + (115_000 if clear else 90_000 if extend else 64_000) * NS_MS
+    erase = None
     for position, expected in enumerate(allowed):
         budget_ms = (1600 if position == 0 else PC272_WAIT_MS if expected == 272
-                     else EXTENSION_WAIT_MS.get(expected, 8500))
+                     else EXTENSION_WAIT_MS.get(expected, CLEAR_WAIT_MS.get(expected, 8500)))
         limit = min(upper, clock() + budget_ms * NS_MS)
         probe = Probe272(diagnostic_272, limit) if expected == 272 and diagnostic_272 is not None else None
         try:
             _cohort(sample, expected, checkpoint, lower=lower, clock=clock, sleep=sleep, limit=limit, probe=probe, allowed=allowed)
             if position == len(allowed)-1:
+                if clear:
+                    if not opening_story_clear.valid_receipt(erase):
+                        raise Unobserved("story_prefix_invalid_plan")
+                    return {"status": "OBSERVED", "stage": "a01_prefix_through_536", "erase": erase}
                 return "a01_prefix_through_444" if extend else "a01_prefix_through_342"  # No terminal gesture.
 
             def approve():
@@ -159,10 +166,13 @@ def _run(sample, owned_click, checkpoint, *, clock, sleep, diagnostic_272=None, 
                 if (not wait_state(bracket, expected, allowed=allowed)
                         or span.begin < lower or span.end > clock() or clock() >= upper):
                     raise Unobserved("story_prefix_wait_lost")
+                if clear and expected == 444:
+                    opening_story_clear.ink_mask(bracket.acquisition.image)
                 return bracket
 
             try:
-                before, (down, up), _ = owned_click(approve)
+                before, (down, up), immediate = owned_click(
+                    approve, **({"sample": clear_sample} if clear and expected == 444 else {}))
             except Unobserved as exc:
                 stage = str(exc)
                 if stage not in STEP_REFUSALS:
@@ -175,6 +185,9 @@ def _run(sample, owned_click, checkpoint, *, clock, sleep, diagnostic_272=None, 
                     or down.begin - last.end > GAP_MS * NS_MS
                     or up.end - down.begin > MAX_HOLD_MS * NS_MS or up.end > clock()):
                 raise Unobserved("story_prefix_input_clock")
+            if clear and expected == 444:
+                erase = opening_story_clear.observe(before, down, up, immediate, clear_sample,
+                                                     checkpoint, clock=clock, sleep=sleep)
             lower = up.end
         except PrefixRefusal:
             raise
@@ -189,8 +202,8 @@ def _run(sample, owned_click, checkpoint, *, clock, sleep, diagnostic_272=None, 
     raise Unobserved("story_prefix_invalid_plan")
 
 
-def observe_a01_prefix(window, native, checkpoint, *, extend=False):
-    """Stop at settled 342 (444 only in the longer scope), or first refusal."""
+def observe_a01_prefix(window, native, checkpoint, *, extend=False, clear=False):
+    """Stop at the selected fixed end point, or first refusal."""
     if not isinstance(window, VirtualOpeningWindow) or not isinstance(native, OwnedVmReader):
         raise Unobserved("story_scope")
     record_scope(window)
@@ -199,7 +212,7 @@ def observe_a01_prefix(window, native, checkpoint, *, extend=False):
 
     def sample():
         lo = time.monotonic_ns()
-        before = native.a01_story_prefix_wait(extend=extend)
+        before = native.a01_story_prefix_wait(extend=extend, clear=clear)
         # Avoid fetching an unrelated/busy frame. A matching typed state
         # still needs independent optical corroboration after it settles.
         if before is None:
@@ -208,14 +221,24 @@ def observe_a01_prefix(window, native, checkpoint, *, extend=False):
         window.check()
         image = window.grab().convert(mode)
         window.check()
-        after = native.a01_story_prefix_wait(extend=extend)
+        after = native.a01_story_prefix_wait(extend=extend, clear=clear)
         return Bracket(Acquired(Interval(lo, time.monotonic_ns()), image), before, after)
 
-    def click(approve):
-        return actuate(window, approve, checkpoint)
+    def clear_sample():
+        lo = time.monotonic_ns()
+        before = native.a01_story_clear_window()
+        window.check()
+        image = window.grab().convert("L")
+        window.check()
+        after = native.a01_story_clear_window()
+        return Bracket(Acquired(Interval(lo,time.monotonic_ns()),image),before,after)
+
+    def click(approve, **options):
+        return actuate(window, approve, checkpoint, **options)
 
     observed = _run(sample, click, checkpoint, clock=time.monotonic_ns, sleep=time.sleep,
-                    diagnostic_272=native.a01_story_prefix_272_diagnostic, extend=extend)
+                    diagnostic_272=native.a01_story_prefix_272_diagnostic, extend=extend,
+                    clear_sample=clear_sample if clear else None)
     record_scope(window)
     return observed
 
@@ -224,13 +247,18 @@ OBSERVED = {"status": "OBSERVED", "stage": "a01_prefix_through_342"}
 OBSERVED_EXTENDED = {"status": "OBSERVED", "stage": "a01_prefix_through_444"}
 
 
-def published(rc, path, read_report, *, extend=False):
+def published(rc, path, read_report, *, extend=False, clear=False):
     if rc != 2:
         return None
     try:
         with path.open("rb") as report:
             row = read_report(report)
-        if row == (OBSERVED_EXTENDED if extend else OBSERVED):
+        if clear:
+            if (type(row) is dict and set(row) == {"status","stage","erase"}
+                    and row["status"] == "OBSERVED" and row["stage"] == "a01_prefix_through_536"
+                    and opening_story_clear.valid_receipt(row["erase"])):
+                return row
+        elif row == (OBSERVED_EXTENDED if extend else OBSERVED):
             return row
         if (type(row) is not dict or row.get("status") != "NOT_RUN"
                 or type(row.get("stage")) is not str):
@@ -240,7 +268,8 @@ def published(rc, path, read_report, *, extend=False):
         base = {"status", "stage", "expected_pc"}
         if (set(row) in (base, base | {"pc272_probe"}) and row["stage"] in STEP_REFUSALS
                 and type(row["expected_pc"]) is int
-                and row["expected_pc"] in (EXTENDED_WAITS if extend else PREFIX_WAITS)):
+                and row["expected_pc"] in (CLEAR_WAITS if clear else EXTENDED_WAITS if extend else PREFIX_WAITS)
+                and (not row["stage"].startswith("story_clear_") or (clear and row["expected_pc"] == 444))):
             if "pc272_probe" not in row or (
                     row["stage"] == "story_prefix_wait_unobserved" and row["expected_pc"] == 272
                     and valid_probe_272(row["pc272_probe"])):
@@ -250,7 +279,7 @@ def published(rc, path, read_report, *, extend=False):
     return None
 
 
-def receipt(obs, run, game, process, xid, *, extend=False):
+def receipt(obs, run, game, process, xid, *, extend=False, clear=False):
     """Adapter for the existing owned original callback; no launch or report IO."""
     stage = "story_prefix_opening"
     try:
@@ -265,9 +294,10 @@ def receipt(obs, run, game, process, xid, *, extend=False):
         with owned_wait(process.pid, game/"SR.exe") as native:
             if native is None:
                 raise Unobserved("story_prefix_reader")
-            return {"status": "OBSERVED",
-                    "stage": observe_a01_prefix(window, native, obs.STOP.checkpoint,
-                                                **({"extend": True} if extend else {}))}
+            result = observe_a01_prefix(window, native, obs.STOP.checkpoint,
+                                        **({"extend": True} if extend else {}),
+                                        **({"clear": True} if clear else {}))
+            return result if clear else {"status": "OBSERVED", "stage": result}
     except PrefixRefusal as exc:
         row = {"status": "NOT_RUN", "stage": str(exc), "expected_pc": exc.expected_pc}
         if exc.probe is not None:

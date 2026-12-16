@@ -5,10 +5,12 @@ const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 const TARGET := Vector2i(370, 270)
 const PREFIX := [134, 174, 210, 230, 272, 302, 322, 342]
 const NEXT := [372, 402, 424, 444]
+const POST_CLEAR := [484, 504, 536]
 const NOVEL_MARKER := {134: Vector2i(520, 240), 210: Vector2i(420, 48),
 	230: Vector2i(520, 72), 272: Vector2i(120, 168), 302: Vector2i(260, 216),
 	322: Vector2i(380, 48), 342: Vector2i(560, 72), 372: Vector2i(240, 120),
-	402: Vector2i(160, 168), 424: Vector2i(480, 216), 444: Vector2i(300, 240)}
+	402: Vector2i(160, 168), 424: Vector2i(480, 216), 444: Vector2i(300, 240), 484: Vector2i(160, 96),
+	504: Vector2i(500, 120), 536: Vector2i(280, 192)}
 var p: KogadoHyMainPlayer
 func _initialize() -> void:
 	call_deferred("_run")
@@ -24,13 +26,33 @@ func _finish(code: int) -> void:
 	p.free()
 	quit(code)
 
+func _verify_clear(before: Image) -> bool:
+	var after := p.framebuffer.surface.image
+	var eligible := 0
+	var removed := 0
+	for y in range(172, 226):
+		for x in range(58, 580):
+			var b := before.get_pixel(x, y).get_luminance() * 255
+			var a := after.get_pixel(x, y).get_luminance() * 255
+			if b >= 220:
+				eligible += 1
+				if a <= 170 and b-a >= 55:
+					removed += 1
+	var art_same := true
+	for box: Rect2i in [Rect2i(15,60,37,220), Rect2i(590,60,38,220)]:
+		if before.get_region(box).get_data() != after.get_region(box).get_data():
+			art_same = false
+	print("PORT_CLEAR old_ink=", eligible, " removed=", removed, " stable_art=", art_same, " pc=", p.engine.vm.pc)
+	return eligible >= 128 and removed == eligible and art_same and p.engine.vm.pc == 462
+
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	var extend := args == PackedStringArray(["--extend"])
-	if not extend and not args.is_empty():
+	var clear := args == PackedStringArray(["--clear"])
+	if not extend and not clear and not args.is_empty():
 		quit(2)
 		return
-	var plan := PREFIX + NEXT if extend else PREFIX
+	var plan := PREFIX + NEXT + POST_CLEAR if clear else PREFIX + NEXT if extend else PREFIX
 	p = KogadoHyMainPlayer.new()
 	if not Isolation.attach(root,p) or p.boot_game(OS.get_environment("URGAL_SR_DIR")) != OK:
 		quit(2)
@@ -79,7 +101,14 @@ func _run() -> void:
 			await _finish(0)
 			return
 		stable = 0
-		click(TARGET, true)
+		if clear and vm.pc == 444:
+			var outgoing := p.framebuffer.surface.image.duplicate()
+			click(TARGET, true)
+			if not _verify_clear(outgoing):
+				click(TARGET, false)
+				break
+		else:
+			click(TARGET, true)
 		for _frame in range(4):
 			p._process(1.0 / 60.0)
 		click(TARGET, false)

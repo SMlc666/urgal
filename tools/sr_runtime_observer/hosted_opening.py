@@ -59,7 +59,8 @@ LETTER_PAIR_MODE = "letter-continuation-virtual"
 LETTER_PAIR_WORKER = "SR_OPENING_WORKER_LETTER_ROUTE"
 STORY_PREFIX_MODE = "story-prefix-virtual"
 STORY_EXTENDED_MODE = "story-prefix-next-virtual"
-STORY_PREFIX_MODES = (STORY_PREFIX_MODE, STORY_EXTENDED_MODE)
+STORY_CLEAR_MODE = "story-prefix-clear-virtual"
+STORY_PREFIX_MODES = (STORY_PREFIX_MODE, STORY_EXTENDED_MODE, STORY_CLEAR_MODE)
 STORY_PREFIX_WORKER = "SR_OPENING_WORKER_STORY_PREFIX"
 MATCHED_NOSYNC_WORKER = "SR_OPENING_WORKER_MATCHED_NOSYNC"
 MATRIX_ARM_TIMEOUT = "170s"
@@ -763,9 +764,10 @@ def inner(run, godot):
     if letter_choice not in ("0", "1") or (letter_probe and (not matched_nosync or escape_probe)):
         raise ValueError("invalid letter probe worker")
     story_choice = os.environ.pop(STORY_PREFIX_WORKER, "0")
-    story_prefix = story_choice in ("1", "2")
+    story_prefix = story_choice in ("1", "2", "3")
     story_extension = story_choice == "2"
-    if story_choice not in ("0", "1", "2") or (story_prefix and (
+    story_clear = story_choice == "3"
+    if story_choice not in ("0", "1", "2", "3") or (story_prefix and (
             not matched_nosync or letter_probe or escape_probe or album_exit or title_monitor)):
         raise ValueError("invalid story prefix worker")
     if matched_choice not in ("0", "1") or (
@@ -891,7 +893,8 @@ def inner(run, godot):
                              **({"escape_probe": True} if escape_probe else {}),
                              **({"letter_probe": True} if letter_probe else {}),
                              **({"story_prefix": True} if story_prefix else {}),
-                             **({"story_extension": True} if story_extension else {}))
+                             **({"story_extension": True} if story_extension else {}),
+                             **({"story_clear": True} if story_clear else {}))
 
 
 @contextlib.contextmanager
@@ -1220,7 +1223,7 @@ def role_receipt(report, rc, phase, *, capture_side=None):
 
 def capture_roles(obs, run, godot, game, common, report, *,
                   atlas=None, original_digest=None, virtual=False, matched_nosync=False,
-                  escape_probe=False, letter_probe=False, story_prefix=False, story_extension=False):
+                  escape_probe=False, letter_probe=False, story_prefix=False, story_extension=False, story_clear=False):
     import wine_virtual_desktop as vd
     if virtual and atlas is None:
         raise ValueError("virtual comparison needs native calibration")
@@ -1230,8 +1233,8 @@ def capture_roles(obs, run, godot, game, common, report, *,
         raise ValueError("escape probe requires a non-exporting matched NoSync pair")
     if letter_probe and (escape_probe or not matched_nosync or (run/".seal-enabled").exists()):
         raise ValueError("letter probe requires a non-exporting matched NoSync pair")
-    if story_extension and not story_prefix:
-        raise ValueError("story extension requires the original prefix")
+    if (story_clear and story_extension) or ((story_clear or story_extension) and not story_prefix):
+        raise ValueError("one story extension requires the original prefix")
     if story_prefix and (escape_probe or letter_probe or not matched_nosync
                          or (run/".seal-enabled").exists()):
         raise ValueError("story prefix requires non-exporting original NoSync calibration")
@@ -1314,7 +1317,8 @@ def capture_roles(obs, run, godot, game, common, report, *,
                 if story_prefix:
                     from opening_story_prefix import receipt as capture_story
                     row = capture_story(obs, run, game, process, xid,
-                                        **({"extend": True} if story_extension else {}))
+                                        **({"extend": True} if story_extension else {}),
+                                        **({"clear": True} if story_clear else {}))
                     reset_report(report)
                     report.write(json.dumps(row, allow_nan=False).encode("ascii"))
                     return 2  # Original-only; never compare or claim paired parity.
@@ -1522,6 +1526,7 @@ def main():
         mode = sys.argv[1]
         story_prefix = mode in STORY_PREFIX_MODES
         story_extension = mode == STORY_EXTENDED_MODE
+        story_clear = mode == STORY_CLEAR_MODE
         cache_choice = os.environ.pop(CACHE_ONLY_NAME, "0")
         if cache_choice not in ("0", "1"):
             raise SourceFailure(SourceStage.CACHE_ONLY_INVALID)
@@ -1693,8 +1698,8 @@ def main():
                 if letter_probe:
                     env[LETTER_PAIR_WORKER] = "1"
                 if story_prefix:
-                    env[STORY_PREFIX_WORKER] = "2" if story_extension else "1"
-                profile = ("story_prefix_next_nosync" if story_extension
+                    env[STORY_PREFIX_WORKER] = "3" if story_clear else "2" if story_extension else "1"
+                profile = ("story_prefix_clear_nosync" if story_clear else "story_prefix_next_nosync" if story_extension
                            else "story_prefix_nosync" if story_prefix else "matched_nosync")
                 print("OPENING_FPS_PROFILE=" + profile)
             elif album_exit:
@@ -1718,9 +1723,10 @@ def main():
             if story_prefix:
                 from opening_story_prefix import published
                 story_details = published(child.returncode, run/"report.json", read_report,
-                                          extend=story_extension)
+                                          extend=story_extension, clear=story_clear)
                 if story_details is not None:
-                    stage = "story_prefix_next" if story_extension else "story_prefix"
+                    stage = ("story_prefix_clear" if story_clear else
+                             "story_prefix_next" if story_extension else "story_prefix")
                 elif child.returncode == 2:
                     # Existing strict, fixed opening failure labels only. No
                     # success table or port role is eligible in this mode.

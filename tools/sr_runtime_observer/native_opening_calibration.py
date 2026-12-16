@@ -202,15 +202,16 @@ class OwnedVmReader:
 
         return story_state(self._read)
 
-    def a01_story_prefix_wait(self, *, extend=False):
+    def a01_story_prefix_wait(self, *, extend=False, clear=False):
         """Bracket the typed snapshot and live dialogue controls."""
-        from native_story_trigger import EXTENDED_LABELS, PREFIX_LABELS, story_state
+        from native_story_trigger import CLEAR_LABELS, EXTENDED_LABELS, PREFIX_LABELS, story_state
         from opening_letter_route import INTERLUDE, State
 
         def stamp():
-            return story_state(self._read, extend=True) if extend else self.story_landmark()
+            return (story_state(self._read, extend=extend, clear=clear)
+                    if extend or clear else self.story_landmark())
 
-        labels = EXTENDED_LABELS if extend else PREFIX_LABELS
+        labels = CLEAR_LABELS if clear else EXTENDED_LABELS if extend else PREFIX_LABELS
         before = stamp()
         pc = next((pc for pc, label in labels.items() if label == before), None)
         if pc is None:
@@ -222,6 +223,11 @@ class OwnedVmReader:
         if pc == INTERLUDE:
             return State(pc, "interlude") if not all(flags[:2]) else None
         return State(pc, "wait", (x, y)) if all(flags) else None
+
+    def a01_story_clear_window(self):
+        from native_story_trigger import inspect_444_clear
+
+        return inspect_444_clear(self._read)
 
     def a01_story_prefix_272_diagnostic(self):
         """Non-crediting diagnostic for an already owned original at PC272."""

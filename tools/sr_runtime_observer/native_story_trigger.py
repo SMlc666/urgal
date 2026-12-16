@@ -27,7 +27,10 @@ PREFIX_LABELS = {pc: "a01_start_wait" if pc == 134 else f"a01_wait_{pc}" for pc 
 STATE.update({(1, pc, 1, 0): label for pc, label in PREFIX_LABELS.items()})
 EXTENDED_WAITS = PREFIX_WAITS + (372, 402, 424, 444)
 EXTENDED_LABELS = {**PREFIX_LABELS, **{pc: f"a01_wait_{pc}" for pc in EXTENDED_WAITS[len(PREFIX_WAITS):]}}
+CLEAR_WAITS = EXTENDED_WAITS + (484, 504, 536)
+CLEAR_LABELS = {**EXTENDED_LABELS, **{pc: f"a01_wait_{pc}" for pc in CLEAR_WAITS[len(EXTENDED_WAITS):]}}
 EXTENSION_STATE = {(1, pc, 1, 0): EXTENDED_LABELS[pc] for pc in EXTENDED_WAITS[len(PREFIX_WAITS):]}
+CLEAR_STATE = {(1, pc, 1, 0): CLEAR_LABELS[pc] for pc in CLEAR_WAITS[len(EXTENDED_WAITS):]}
 BUILD_CRC = 0x306b85e3
 OPERAND = 0x5ee874
 
@@ -89,12 +92,13 @@ def _read_proof(read, classify):
         return None
 
 
-def story_state(read, *, extend=False):
+def story_state(read, *, extend=False, clear=False):
     """No best-effort coercions: return a fixed accepted landmark, or None."""
     def classify(sid, pc, next_pc, kind, halted, pending):
         if pc == next_pc and not halted:
             stamp = (sid,pc,kind,pending)
-            return STATE.get(stamp) or (EXTENSION_STATE.get(stamp) if extend else None)
+            return (STATE.get(stamp) or (EXTENSION_STATE.get(stamp) if extend or clear else None)
+                    or (CLEAR_STATE.get(stamp) if clear else None))
         return None
 
     return _read_proof(read, classify)
@@ -122,3 +126,14 @@ def inspect_272(read):
         return "other_cursor"
 
     return _read_proof(read, classify) or "vm_unverified"
+
+
+
+def inspect_444_clear(read):
+    """Typed immediate post-clear cursor only; no optical or draw claim."""
+    def classify(sid, pc, next_pc, kind, halted, pending):
+        if sid == 1 and pc == next_pc and not halted and not pending and pc in (446,452,454,460,462):
+            return "clear_script_window"
+        return None
+
+    return _read_proof(read, classify)
