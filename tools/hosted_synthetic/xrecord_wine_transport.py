@@ -7,7 +7,7 @@ import ctypes as c
 import struct
 import sys
 
-from xrecord_copyarea import COPY_AREA, CopyRecorder
+from xrecord_copyarea import COPY_AREA, CopyRecorder, NativeRequests
 import xrecord_shm as shmmod
 
 
@@ -68,7 +68,7 @@ def route(*, header, words, swapped, client, owners, mask, shm, exact):
     return f"{kind}_{extent}"
 
 
-class FixtureTransport(CopyRecorder):
+class FixtureTransport(NativeRequests):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.routes = Counter()
@@ -76,7 +76,7 @@ class FixtureTransport(CopyRecorder):
 
     def _request_ranges(self):
         self.shm = shmmod.extension_opcode(self.x11, self.ctrl, b"MIT-SHM")
-        fixed = (*super()._request_ranges(), (COPY_PLANE, None), (PUT_IMAGE, None))
+        fixed = (*CopyRecorder._request_ranges(self), (COPY_PLANE, None), (PUT_IMAGE, None))
         return fixed if self.shm is None else (*fixed, (self.shm, SHM_PUT_IMAGE))
 
     def _request(self, item):
@@ -98,3 +98,6 @@ class FixtureTransport(CopyRecorder):
                       client=item.id_base, owners=self.owners, mask=self.mask, shm=self.shm, exact=self.exact)
         if found:
             self.routes[found] += 1
+            # The generated receipt's positively controlled extent is its
+            # known red ROI, not the native game's full-window criterion.
+            self._stamp(item, found.startswith("shm_upload_"))

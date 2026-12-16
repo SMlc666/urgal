@@ -151,6 +151,33 @@ class TraceIntegration(unittest.TestCase):
                     if allowed:
                         self.assertEqual(json.loads(result[1]), row)
 
+    def test_mit_shm_alignment_is_bounded_by_visible_gaps_and_full_requests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "report.json"
+            for alignment, valid in (
+                ({"status": "clock_unavailable"}, True),
+                ({"status": "calibrated", "unique": {"black_onset": 1},
+                  "ambiguous": {"colored_recovery": 1}}, True),
+                ({"status": "calibrated", "unique": {"black_onset": 1, "colored_recovery": 1},
+                  "ambiguous": {}}, False),
+                ({"status": "calibrated", "unique": {"black_onset": 1},
+                  "ambiguous": {"black_onset": 1}}, False),
+                ({"status": "calibrated", "unique": {}, "ambiguous": {"unknown": 1}}, False),
+                ({"status": "clock_unavailable", "server_time": 52}, False),
+            ):
+                row = receipt()
+                row["trace"].update({
+                    "x11_copyarea": {"status": "exact_target_not_observed"},
+                    "x11_shm": {"status": "exact_target_requests_observed",
+                                "counts": {"owned_full_upload_request": 1}},
+                    "x11_shm_alignment": alignment,
+                })
+                path.write_text(json.dumps(row), encoding="ascii")
+                result = present.published(2, path, hosted.read_report)
+                self.assertEqual(result is not None, valid)
+                if valid:
+                    self.assertEqual(json.loads(result[1]), row)
+
     def test_optional_interval_metadata_accepts_legacy_and_rejects_inconsistency(self):
         from copy import deepcopy
 
@@ -330,6 +357,7 @@ class TraceIntegration(unittest.TestCase):
                 vm = Mock(return_value=cal.WaitSample.EXACT_WAIT)
                 tap = Mock()
                 tap.result.return_value = {"status": "exact_target_not_observed"}
+                tap.alignment.return_value = {"status": "calibrated", "unique": {}, "ambiguous": {}}
                 tap.shm_result.return_value = {"status": "exact_target_requests_observed",
                                                "counts": {"owned_partial_upload_request": 1}}
                 with (patch.object(present, "verify_wine9", return_value=True),
@@ -353,6 +381,7 @@ class TraceIntegration(unittest.TestCase):
                 if pinned and warnings:
                     self.assertEqual(row["trace"]["x11_copyarea"], tap.result.return_value)
                     self.assertEqual(row["trace"]["x11_shm"], tap.shm_result.return_value)
+                    self.assertEqual(row["trace"]["x11_shm_alignment"], tap.alignment.return_value)
                 elif warnings:
                     self.assertEqual(row["trace"]["x11_copyarea"], {"status": "unavailable"})
                     self.assertEqual(row["trace"]["x11_shm"], {"status": "unavailable"})
