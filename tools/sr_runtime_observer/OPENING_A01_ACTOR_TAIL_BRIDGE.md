@@ -42,3 +42,27 @@ one **new, reviewed** mode and keep the separate role side result closed until
 both disposable roles have exited. Real protected native/null-input/hosted-X
 controls were not run by this patch. No capture times, process memory,
 addresses, images or commercial material are exported.
+
+## Read-only refusal diagnostics for the next-line pair
+
+The original's `tail_prefix_unverified` means the optional callback was
+entered after the owned passive aperture closed, and then refused **before**
+any authorized down event. It is not evidence of a game regression. The
+fixed `diagnostic` field separates receipt ownership/cursor/lease/optics,
+fresh typed Cursor/interval/lease/room/panel/book/body/support checks, and
+the one-stream leaf's seed recheck. A source acquisition interval exceeding
+55 ms is different from an expired 150 ms passive-to-source lease. A missing
+typed state is different from a state changed across the pixel read.
+Neither admits a new retry or relaxes a threshold.
+
+The port's `passive_unqualified` does not say whether the preceding story
+gate reached PC1162, whether all four passive effects qualified, whether
+the recorder supplied END and closed, or whether a callback result was
+discarded once the outer route became invalid. A fixed subreason separates
+those cases; `callback_started_route_rejected` specifically cannot attest
+that no click was attempted. Existing role teardown refusals also cannot
+attest non-delivery. A ready recorder/observer can constrain input only
+during its own authenticated lifetime.
+
+The report still carries no raw state, capture bounds, timestamps, paths,
+frames, scripts or exception messages, and always has coverage credit NONE.

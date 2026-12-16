@@ -172,7 +172,10 @@ class TestPrivateOwnedRole(unittest.TestCase):
 class TestPassiveClose(unittest.TestCase):
     def test_both_producers_only_handoff_after_drain_close_and_valid_presence(self):
         for role in ("original","port"):
-            for context_status in ("complete","no_end","cleanup_error","partial"):
+            cases = ("complete","no_end","cleanup_error","partial")
+            if role == "port":
+                cases += ("cleanup_raise",)
+            for context_status in cases:
                 with self.subTest(role=role,context_status=context_status):
                     self.check_role(role,context_status)
 
@@ -193,6 +196,8 @@ class TestPassiveClose(unittest.TestCase):
                 listener.state = "closing"  # Actual base Recorder.close resets state.
                 listener.context = 0
                 listener.error = context_status == "cleanup_error"
+                if context_status == "cleanup_raise":
+                    raise OSError("private cleanup detail")
 
         def modeled_passive(endpoint,sample,verify,*_,**__):
             assert verify(endpoint)
@@ -220,17 +225,28 @@ class TestPassiveClose(unittest.TestCase):
             common = (r.g.scope,r.closed.terminal,lambda:None,r.verify)
             options = dict(after_close=callback,clock=lambda:r.g.now,sleep=r.g.sleep)
             if role == "port":
+                phase = Mock()
+                options["tail_diagnostic"] = phase
                 with (patch.object(mod,"_pixels",return_value=r.g.pages[0]),
                       patch.object(mod.Book,"live",return_value=True),
                       patch.object(m.RoomProjection,"read",return_value=1162),
                       patch.object(m.OwnedScope,"check")):
                     result = mod.capture_motion(r.window,r.projection,r.owner,*common,**options)
+                diagnostics = [entry.args[0] for entry in phase.call_args_list]
+                self.assertEqual(diagnostics[:4],["port_passive_adapter_entry","port_passive_recorder_start",
+                                                   "port_passive_sampling","port_passive_record_end"])
+                self.assertEqual(diagnostics[-1],{
+                    "complete":"port_passive_callback_ready","no_end":"port_passive_record_end_unverified",
+                    "cleanup_error":"port_passive_recorder_cleanup","partial":"port_passive_ended",
+                    "cleanup_raise":"port_passive_recorder_cleanup",
+                }[context_status])
             else:
                 with (patch.object(mod,"Display") as display,
                       patch.object(mod,"_bind"),
                       patch.object(mod,"stable_native",return_value=BINDING)):
                     display.return_value.grab.return_value = r.g.pages[0].tobytes()
                     result = mod.capture_motion(r.window,r.owner,*common,**options)
-        self.assertEqual(result["status"],"PARTIAL" if context_status == "partial" else "OBSERVED",result)
+        expected = {"partial":"PARTIAL","cleanup_raise":"NOT_RUN"}.get(context_status,"OBSERVED")
+        self.assertEqual(result["status"],expected,result)
         self.assertEqual(callback.call_count,int(context_status == "complete"))
         listener.send.assert_not_called()

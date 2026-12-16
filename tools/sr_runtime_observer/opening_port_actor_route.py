@@ -81,9 +81,14 @@ def capture_after_ordinary(obs, run, process, window, projection, owner, prefix,
         return actuate(window,approve,checkpoint)
 
     def observed_terminal(terminal):
+        options = {}
+        if tail is not None:
+            options["after_close"] = lambda closed:tail(closed,checkpoint,verify)
+            note = getattr(tail,"note_passive",None)
+            if note is not None:
+                options["tail_diagnostic"] = note
         return ({"status":"NOT_RUN","stage":"port_actor_motion_awaits_qualified_capture"}
-                if passive is None else passive(window,projection,owner,scope,terminal,checkpoint,verify,
-                    **({"after_close":lambda closed:tail(closed,checkpoint,verify)} if tail is not None else {})))
+                if passive is None else passive(window,projection,owner,scope,terminal,checkpoint,verify,**options))
 
     try:
         verify()

@@ -2,7 +2,10 @@
 from dataclasses import dataclass
 from subprocess import SubprocessError
 
-from hosted_story_actor_pair import side_row
+from hosted_story_actor_pair import ROLE_FAILURES, side_row
+from opening_a01_actor_tail_diagnostic import PORT_GATE, allowed
+from opening_a01_env12 import FAILURES as ENV_GATE_FAILURES
+from opening_a01_first_actor import FAILURES as ACTOR_GATE_FAILURES
 from opening_escape_stable import Unobserved
 
 PROFILE = "a01_actor_next_line_v1"
@@ -19,8 +22,11 @@ REASONS = frozenset((
 ))
 
 
-def refusal(role, reason):
-    return {"role":role, "stage":STAGE, "status":"NOT_RUN", "reason":reason, "coverage_credit":"NONE"}
+def refusal(role, reason, diagnostic=None):
+    row = {"role":role, "stage":STAGE, "status":"NOT_RUN", "reason":reason, "coverage_credit":"NONE"}
+    if allowed(role,reason,diagnostic):
+        row["diagnostic"] = diagnostic
+    return row
 
 
 def found(role):
@@ -34,8 +40,8 @@ def fixed(role, row):
     if row == found(role):
         return found(role)
     reason = row.get("reason")
-    if type(reason) is str and reason in REASONS and row == refusal(role,reason):
-        return refusal(role,reason)
+    if type(reason) is str and reason in REASONS and row == refusal(role,reason,row.get("diagnostic")):
+        return refusal(role,reason,row.get("diagnostic"))
     return None
 
 
@@ -51,6 +57,11 @@ class Attempt:
     def __init__(self, role, process, xid):
         self.role,self.process,self.xid = role,process,int(xid)
         self.started,self.duplicate,self.result = False,False,None
+        self.passive_gate = None
+
+    def note_passive(self, gate):
+        if self.role == "port" and type(gate) is str and gate in PORT_GATE:
+            self.passive_gate = gate
 
     def __call__(self, closed, checkpoint, verify_role):
         from opening_a01_actor_tail_bridge import PassiveClose, original, port
@@ -68,7 +79,7 @@ class Attempt:
             self.result = found(self.role) if row == found(self.role) else refusal(self.role,"bridge_unverified")
         except (OSError, ValueError, RuntimeError, TypeError, AttributeError, SubprocessError) as err:
             reason = str(err) if type(err) is Unobserved and str(err) in REASONS else "bridge_unverified"
-            self.result = refusal(self.role,reason)
+            self.result = refusal(self.role,reason,getattr(err,"diagnostic",None))
         # A cancellation deliberately propagates at worker checkpoint; never
         # let a caught capture error start a second role after a stop request.
         checkpoint()
@@ -77,10 +88,29 @@ class Attempt:
         if self.duplicate:
             return Side(scope,self.role,refusal(self.role,"tail_repeat_approval"))
         route = side_row(self.role,actor_route)
-        if (route is None or route.get("status") != "OBSERVED"
-                or route.get("effects",{}).get("status") != "OBSERVED"):
-            return Side(scope,self.role,refusal(self.role,"passive_unqualified"))
-        return Side(scope,self.role,self.result or refusal(self.role,"passive_unqualified"))
+        passive = route.get("effects",{}) if route is not None and route.get("status") == "OBSERVED" else {}
+        if passive.get("status") != "OBSERVED":
+            if self.started:
+                detail = "callback_started_route_rejected"
+            elif route is None:
+                detail = "route_unvalidated"
+            elif route.get("status") != "OBSERVED":
+                stage = route.get("stage")
+                detail = ("route_scope" if stage in ROLE_FAILURES or stage == "port_actor_scope" else
+                          "route_env12" if stage in ENV_GATE_FAILURES else
+                          "route_actor" if stage in ACTOR_GATE_FAILURES else "route_room")
+            elif passive.get("status") == "PARTIAL":
+                detail = "passive_partial"
+            elif self.passive_gate in ("port_passive_recorder_start","port_passive_record_end",
+                                        "port_passive_record_end_unverified","port_passive_post_end_owner",
+                                        "port_passive_recorder_cleanup"):
+                detail = self.passive_gate
+            else:
+                reason = passive.get("reason")
+                detail = reason if allowed(self.role,"passive_unqualified",reason) else "passive_not_run"
+            return Side(scope,self.role,refusal(self.role,"passive_unqualified",detail))
+        detail = "callback_result_missing" if self.started else self.passive_gate or "callback_absent"
+        return Side(scope,self.role,self.result or refusal(self.role,"passive_unqualified",detail))
 
 
 def _reduce(rows):
