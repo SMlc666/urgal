@@ -656,3 +656,31 @@ source witness either: it can load/map a different location after the
 operation. A current CPU source at the actual executed Wine branch,
 correct destination/generation and independent completion remain
 separate requirements.
+
+The [first hosted generated stage-4 route trace](https://github.com/SMlc666/urgal/actions/runs/49821942144/job/153506407794)
+reported a positive queue, GDI copy entry and returned worker, with no GL
+tail. The black root/desktop/client raster still refused. The
+[Wine 9 no-3D backend](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/swapchain.c#L1167-L1237)
+exchanges the two DC/bitmap/memory slots and calls the front-buffer
+updater's GetDCEx → BitBlt → ReleaseDC, ignoring BitBlt's BOOL. Neither
+the copy-entry line nor the worker return establishes that a copy
+succeeded, used the expected destination, or carried the known source.
+
+For the generated positive profile only, the manual
+`ddraw_stage4_gdi` setting (CLI `--gdi-relay`) adds the i386 BitBlt
+relay grammar previously exercised by the generated two-window route,
+filtering the callee to `gdi32.BitBlt` and callers to `wined3d.dll`
+in the disposable fixture prefix. The package PE hash and the generated
+process's private loaded system-module base must bind the return address
+to the qualified build's exact RVA `0xdc47f`, just after BitBlt in the
+front-buffer updater (there are other BitBlt sites in Wined3D). Only one
+call/return pair between the fourth-phase exact GDI worker markers can
+qualify. Return site/thread must agree, and current GetDCEx/HWND plus SET_DRAWABLE can classify a
+fresh exact drawable or a revalidated cached DC return. A different
+exact HWND, an alternate drawable, or a missing mapping is not silently
+treated as the sampled client. The fixed receipt can distinguish a false
+return, an empty/other copy rectangle, and a mapped true return without
+exporting handles or pixels. A true return is not display completion;
+the source DC's pixel generation is still unverified. The independent
+pixel gate and its refusal remain unchanged, and an unavailable or
+ambiguous relay does not replace them.

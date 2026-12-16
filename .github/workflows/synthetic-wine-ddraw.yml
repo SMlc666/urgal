@@ -8,6 +8,9 @@ on:
       - tools/hosted_synthetic/wine_ddraw_fixture.c
       - tools/hosted_synthetic/check_wine_ddraw.py
       - tools/hosted_synthetic/ddraw_execution_trace.py
+      - tools/hosted_synthetic/ddraw_gdi_route.py
+      - tools/hosted_synthetic/test_ddraw_gdi_route.py
+      - tools/hosted_synthetic/wine_gdi_relay.py
       - tools/hosted_synthetic/observe.py
       - tools/sr_runtime_observer/wine_present_trace.py
       - tools/sr_runtime_observer/wine_virtual_desktop.py
@@ -16,6 +19,11 @@ on:
     inputs:
       ddraw_stage4_detail:
         description: Baseline only with private, bounded Wine worker/WGL route diagnostics
+        type: boolean
+        required: false
+        default: false
+      ddraw_stage4_gdi:
+        description: Also correlate the generated positive phase-four Wined3D BitBlt relay
         type: boolean
         required: false
         default: false
@@ -40,6 +48,7 @@ jobs:
       - name: Observe separately bound generated positive and NoSync Flip profiles
         env:
           DDRAW_STAGE4_DETAIL: ${{ github.event_name == 'workflow_dispatch' && inputs.ddraw_stage4_detail && '1' || '0' }}
+          DDRAW_STAGE4_GDI: ${{ github.event_name == 'workflow_dispatch' && inputs.ddraw_stage4_gdi && '1' || '0' }}
           DDRAW_STAGE4_PR_DETAIL: ${{ github.event_name == 'pull_request' && github.repository == 'SMlc666/urgal' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'dot/51-synthetic-wine-ddraw' && '1' || '0' }}
         run: |
           set -euo pipefail
@@ -54,6 +63,11 @@ jobs:
           i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 -mwindows -o "$work/wine-ddraw.exe" tools/hosted_synthetic/wine_ddraw_fixture.c -lddraw -ldxguid -luser32
           file "$work/wine-ddraw.exe" | grep -Eq 'PE32 executable .*Intel 80386'
           /usr/bin/python3 -B tools/hosted_synthetic/check_wine_ddraw.py --self-test
+          PYTHONPATH=tools/sr_runtime_observer:tools/hosted_synthetic /usr/bin/python3 -B -m unittest test_ddraw_gdi_route
+          if [[ "$DDRAW_STAGE4_GDI" = 1 ]]; then
+            timeout --foreground --kill-after=25s 220s /usr/bin/python3 -X faulthandler -B tools/hosted_synthetic/check_wine_ddraw.py --gdi-relay "$work"
+            exit $?
+          fi
           if [[ "$DDRAW_STAGE4_DETAIL" = 1 ]]; then
             timeout --foreground --kill-after=25s 220s /usr/bin/python3 -X faulthandler -B tools/hosted_synthetic/check_wine_ddraw.py --trace-detail "$work"
             exit $?
@@ -66,6 +80,6 @@ jobs:
           if [[ "$DDRAW_STAGE4_PR_DETAIL" = 1 ]]; then
             mkdir -m 700 -- "$work/execution"
             cp -- "$work/wine-ddraw.exe" "$work/execution/wine-ddraw.exe"
-            timeout --foreground --kill-after=25s 115s /usr/bin/python3 -X faulthandler -B tools/hosted_synthetic/check_wine_ddraw.py --trace-detail "$work/execution" || detail=$?
+            timeout --foreground --kill-after=25s 115s /usr/bin/python3 -X faulthandler -B tools/hosted_synthetic/check_wine_ddraw.py --gdi-relay "$work/execution" || detail=$?
           fi
           test "$baseline" = 0 && test "$control" = 0 && test "$detail" = 0

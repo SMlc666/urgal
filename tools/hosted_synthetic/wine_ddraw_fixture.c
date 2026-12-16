@@ -133,6 +133,23 @@ static HANDLE owned_file(const char *variable, DWORD access)
                        FILE_ATTRIBUTE_NORMAL, NULL);
 }
 
+
+/* Only the optional generated relay arm needs a relocated loaded-module base. */
+static unsigned long wined3d_base(void)
+{
+    static const char dll[] = "\\wined3d.dll";
+    char expected[MAX_PATH], loaded[MAX_PATH];
+    UINT size = GetSystemDirectoryA(expected, MAX_PATH);
+    HMODULE module = GetModuleHandleA(dll + 1);
+    if (!module || !size || size + sizeof(dll) > MAX_PATH)
+        return 0;
+    lstrcatA(expected, dll);
+    DWORD count = GetModuleFileNameA(module, loaded, MAX_PATH);
+    if (!count || count >= MAX_PATH || lstrcmpiA(expected, loaded))
+        return 0;
+    return (unsigned long)(uintptr_t)module;
+}
+
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR args, int show)
 {
     (void)previous;
@@ -175,7 +192,11 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR args, int show)
     require(GetClientRect(hwnd, &box) && box.left == 0 && box.top == 0 && box.right == W && box.bottom == H,
             "blocked:client_extent\n");
     char row[64];
-    wsprintfA(row, "ready:%08lx\n", (unsigned long)(uintptr_t)hwnd);
+    char relay[2];
+    if (GetEnvironmentVariableA("URGAL_SYNTH_DDRAW_GDI_SITE", relay, sizeof(relay)) == 1 && relay[0] == '1')
+        wsprintfA(row, "ready:%08lx:%08lx\n", (unsigned long)(uintptr_t)hwnd, wined3d_base());
+    else
+        wsprintfA(row, "ready:%08lx\n", (unsigned long)(uintptr_t)hwnd);
     mark(row);
     require(SetTimer(hwnd, 1, 16, NULL) != 0, "blocked:timer\n");
 

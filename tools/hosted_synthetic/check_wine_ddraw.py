@@ -18,6 +18,7 @@ from opening_x11_diagnostic import Display, ERROR_HANDLER, _bind, checked_hierar
 from wine_present_trace import FLIP, FRONT, HEADER, PRESENT, LiveTrace, Trace
 from xrecord_copyarea import verify_package
 from ddraw_execution_trace import event as execution_event, self_test as execution_test, stage4 as execution_stage4
+from ddraw_gdi_route import Bridge, configure as gdi_configure, verify_wined3d
 
 TITLE = "Urgal Synthetic DirectDraw"
 MODES = ("positive", "nosync")
@@ -40,7 +41,7 @@ def rows_for(phase, sequence="baseline"):
             (b"return:" + number, b"status:" + number))
 
 
-def fixture_receipt(record, phase, sequence="baseline"):
+def fixture_receipt(record, phase, sequence="baseline", *, module=False):
     record.assert_owned()
     data = os.pread(record.fd, 257, 0)
     require(0 <= phase <= 4 and sequence in SEQUENCES and len(data) <= 256, "receipt_bounds")
@@ -51,37 +52,54 @@ def fixture_receipt(record, phase, sequence="baseline"):
             raise StageError(tag if tag in BLOCKS else "unknown_refusal")
     if not lines:
         return None, False
-    head = re.fullmatch(rb"ready:([0-9a-f]{8})", lines[0])
+    header = rb"ready:([0-9a-f]{8})" + (rb":[0-9a-f]{8}" if module else b"")
+    head = re.fullmatch(header, lines[0])
     require(head is not None and int(head[1], 16) != 0, "fixture_hwnd")
     expected = tuple(row for i in range(1, phase+1) for row in rows_for(i,sequence))
     require(tuple(lines[1:]) == expected[:len(lines)-1], "fixture_receipt_order")
     return int(head[1], 16), tuple(lines[1:]) == expected and data.endswith(b"\n")
 
 
-def receipt_pending(record, phase, otherwise, sequence="baseline"):
+def module_base(record):
+    record.assert_owned()
+    data = os.pread(record.fd,257,0)
+    first,sep,_ = data.partition(b"\n")
+    match = re.fullmatch(rb"ready:[0-9a-f]{8}:([0-9a-f]{8})",first)
+    return int(match[1],16) if len(data)<=256 and sep and match else 0
+
+
+def receipt_pending(record, phase, otherwise, sequence="baseline", *, module=False):
     # Fetch a complete allowlisted failure even if Wine has already returned.
-    fixture_receipt(record,phase,sequence)
+    fixture_receipt(record,phase,sequence,module=module)
     return otherwise
 
 
 class DirectDrawTrace(Trace):
     """Reuse bounded Wine grammar; retain exact intervals privately for this fixture."""
-    def __init__(self, *, detail=False):
+    def __init__(self, *, detail=False, bridge=False):
         super().__init__(armed=False)
         self.routes = []
         self.detail = detail
         self.backend = []
         self.backend_overflow = False
+        self.bridge = Bridge() if bridge else None
 
     def _line(self, row):
         super()._line(row)
-        if self.incomplete or not self.armed or (hit := HEADER.fullmatch(row)) is None:
+        if self.incomplete or not self.armed:
             return
-        if self.detail and not self.backend_overflow and (observed := execution_event(row)) is not None:
+        observed = execution_event(row) if self.detail else None
+        if self.bridge:
+            self.bridge.feed(row,observed)
+        if not self.backend_overflow and observed is not None:
             if len(self.backend) == 96:
                 self.backend_overflow = True
             else:
                 self.backend.append(observed)
+        # Relay lines intentionally have no trace/channel/function header.
+        hit = HEADER.fullmatch(row)
+        if hit is None:
+            return
         _, _, pid, kind, channel, fn, body = hit.groups()
         if kind != b"trace":
             return
@@ -101,11 +119,13 @@ class DirectDrawTrace(Trace):
 
 
 class Live(LiveTrace):
-    def __init__(self, *, detail=False):
+    def __init__(self, *, detail=False, bridge=False):
         super().__init__()
-        self._trace = DirectDrawTrace(detail=detail)
+        self._trace = DirectDrawTrace(detail=detail,bridge=bridge)
         if detail:
             self.debug += ",+wgl"
+        if bridge:
+            self.debug += ",wine-ddraw.exe:+relay,wine-ddraw.exe:+win"
 
     def proof(self, xid, hwnd):
         with self._lock:
@@ -123,6 +143,28 @@ class Live(LiveTrace):
                 return "not_joined"
             pid, _ = next((p,h) for p,h,x in self._trace.maps if x == xid)
             return execution_stage4(self._trace.backend,pid,positive=profile=="positive")
+
+
+    def begin_bridge(self, xid, hwnd, profile, image_base):
+        with self._lock:
+            trace = self._trace
+            if not trace.bridge or profile != "positive":
+                return
+            try:
+                if check_route(route_proof(trace,xid,hwnd),profile,3):
+                    pid, _ = next((p,h) for p,h,x in trace.maps if x == xid)
+                    trace.bridge.begin(pid,hwnd,xid,image_base,partial=bool(trace.tail))
+            except StageError:
+                pass  # An optional bridge cannot invalidate the optical check.
+
+    def gdi(self, xid, hwnd, profile):
+        if not self._trace.bridge:
+            return "relay_configuration_unverified"
+        if self.execution(xid,hwnd,profile) != (
+                "queued:backend=gdi_copy_entry:worker_return=yes:gl_tail=unobserved"):
+            return "not_joined"
+        with self._lock:
+            return self._trace.bridge.receipt()
 
 
 def route_proof(trace, xid, hwnd):
@@ -258,23 +300,26 @@ def enqueue(control, phase):
     require(os.pread(control.fd,5,0) == prefix[:phase], "command_commit")
 
 
-def collect(run, fixture, profile, sequence, *, detail=False):
+def collect(run, fixture, profile, sequence, *, detail=False, bridge=False):
     with (observe.isolated_display(run, 16),
           observe.input_trace(run, "ddraw") as record,
           observe.input_trace(run, "ddraw-control") as control):
         env = record.environment()
         require(verify_package(env), "wine_package")
         desktop.configure(run, observe, env)
-        trace = Live(detail=detail)
+        relay = bridge and profile == "positive"
+        configured = relay and verify_wined3d() and gdi_configure(run,env) and not observe.wine_cleanup(run/"wine16")
+        trace = Live(detail=detail,bridge=configured)
         env.update(WINEDEBUG=trace.debug,URGAL_SYNTH_DDRAW_SEQUENCE=sequence,
-                   URGAL_SYNTH_DDRAW_CONTROL_WIN=control.environment()["URGAL_SYNTH_TRACE_WIN"])
+                   URGAL_SYNTH_DDRAW_CONTROL_WIN=control.environment()["URGAL_SYNTH_TRACE_WIN"],
+                   URGAL_SYNTH_DDRAW_GDI_SITE="1" if configured else "0")
         process = subprocess.Popen(["/usr/bin/wine", str(fixture), profile], env=env,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.PIPE, start_new_session=True)
         with trace.reading(process.stderr):
             try:
-                hwnd = wait_until(process, lambda: fixture_receipt(record, 0, sequence)[0],
-                                  lambda: receipt_pending(record,0,"fixture_ready_missing",sequence))
+                hwnd = wait_until(process, lambda: fixture_receipt(record, 0, sequence, module=configured)[0],
+                                  lambda: receipt_pending(record,0,"fixture_ready_missing",sequence,module=configured))
                 xid = observe.window(process, TITLE)
                 owner = observe.receiver(process, xid)
                 # Use the existing exact virtual-child verifier and root/client
@@ -290,9 +335,11 @@ def collect(run, fixture, profile, sequence, *, detail=False):
                         def image_matches():
                             return witness.observe(sample(tick),expected)
                         require(observe.receiver(process, xid) == owner, "owned_receiver_changed")
+                        if configured and phase == 4:
+                            trace.begin_bridge(int(xid),hwnd,profile,module_base(record))
                         enqueue(control, phase)
-                        wait_until(process, lambda: fixture_receipt(record, phase, sequence) == (hwnd, True),
-                                   lambda: receipt_pending(record,phase,"public_api_receipt_unverified",sequence))
+                        wait_until(process, lambda: fixture_receipt(record, phase, sequence, module=configured) == (hwnd, True),
+                                   lambda: receipt_pending(record,phase,"public_api_receipt_unverified",sequence,module=configured))
                         wait_until(process, lambda: check_route(trace.proof(int(xid), hwnd),profile,phase),
                                    "expected_exact_route_unobserved")
                         try:
@@ -312,6 +359,9 @@ def collect(run, fixture, profile, sequence, *, detail=False):
                             if detail and phase == 4:
                                 print(f"SYNTH_DDRAW_STAGE4_EXECUTION={label}:"
                                       f"{trace.execution(int(xid),hwnd,profile)}", flush=True)
+                                if relay:
+                                    print(f"SYNTH_DDRAW_STAGE4_GDI={label}:"
+                                          f"{trace.gdi(int(xid),hwnd,profile)}", flush=True)
                             raise
                         time.sleep(.12 if stage == "withheld" else .018)
                         require(image_matches() and
@@ -321,6 +371,9 @@ def collect(run, fixture, profile, sequence, *, detail=False):
                         if detail and phase == 4:
                             print(f"SYNTH_DDRAW_STAGE4_EXECUTION={label}:"
                                   f"{trace.execution(int(xid),hwnd,profile)}", flush=True)
+                            if relay:
+                                print(f"SYNTH_DDRAW_STAGE4_GDI={label}:"
+                                      f"{trace.gdi(int(xid),hwnd,profile)}", flush=True)
             finally:
                 observe.terminate(process)
 
@@ -403,7 +456,8 @@ if __name__ == "__main__":
             self_test()
         else:
             argv = sys.argv[1:]
-            detail = argv[:1] == ["--trace-detail"]
+            bridge = argv[:1] == ["--gdi-relay"]
+            detail = bridge or argv[:1] == ["--trace-detail"]
             if detail:
                 argv = argv[1:]
             sequence = "no-withhold" if argv[:1] == ["--no-withhold"] else "baseline"
@@ -421,7 +475,7 @@ if __name__ == "__main__":
                 subdir = run / (profile if sequence == "baseline" else f"{profile}-{sequence}")
                 subdir.mkdir(mode=0o700)
                 try:
-                    collect(subdir, fixture, profile, sequence, detail=detail)
+                    collect(subdir, fixture, profile, sequence, detail=detail, bridge=bridge)
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
                     reason = str(exc) if type(exc) is StageError else type(exc).__name__
                     if type(exc) is RuntimeError and str(exc) == "owned authenticated Xvfb failed to become ready":
