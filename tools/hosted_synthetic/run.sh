@@ -40,6 +40,7 @@ fi
 
 bash native/build_linux.sh
 python3 -B -m unittest discover -s tools/hosted_synthetic -p test_observe.py
+python3 -B -m unittest discover -s tools/hosted_synthetic -p test_xvfb_private_lease.py
 
 # Per depth: 10s start + 4s unauth + 47s boot/stop + 37s private registry
 # readiness/waiter stop + 86s observation plus one bounded probe.
