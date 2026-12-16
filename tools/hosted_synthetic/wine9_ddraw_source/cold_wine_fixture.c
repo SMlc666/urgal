@@ -9,7 +9,7 @@
 #error EXPECTED_MARKER_RVA must come from the exact packaged custom Wine PE
 #endif
 
-static const unsigned char marker[] = "generation 4 source %s sysmem_valid %u.\n";
+static const unsigned char marker[] = "generation 4 source %s sysmem_valid %u layout %s.\n";
 
 static int equal_marker(const volatile unsigned char *bytes, size_t n)
 {

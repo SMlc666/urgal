@@ -1,4 +1,5 @@
 """Generated, bounded PE marker controls; no Wine execution."""
+from pathlib import Path
 import struct
 import unittest
 
@@ -21,6 +22,26 @@ def image(*, section=b".rdata\0\0", flags=0x40000040, machine=0x14C, virt=128):
 
 
 class ColdPeTests(unittest.TestCase):
+    def test_all_custody_checks_match_the_exact_compiled_trace_format(self):
+        here = Path(__file__).parent
+        trace = MARKER[:-2].decode("ascii")
+        for name, exact in (
+            ("wine-noble-cooperative-source.patch", f'TRACE_(urgalddraw)("{trace}\\n"'),
+            ("build-noble-i386.sh", f"grep -Fxq '{trace}'"),
+            ("custom_visual_identity.h", f'"{trace}\\n"'),
+            ("cold_wine_fixture.c", f'"{trace}\\n"'),
+            ("test_custom_visual_identity.c", f'"{trace}\\n"'),
+        ):
+            with self.subTest(name=name):
+                content = (here / name).read_text(encoding="utf-8")
+                self.assertEqual(content.count(exact), 2 if name == "build-noble-i386.sh" else 1)
+                self.assertNotIn("sysmem_valid %u.", content)
+
+    def test_legacy_marker_is_not_current_build_evidence(self):
+        legacy = b"generation 4 source %s sysmem_valid %u.\n\0"
+        with self.assertRaisesRegex(ValueError, "marker_not_unique"):
+            marker_rva(image().replace(MARKER, legacy.ljust(len(MARKER), b"\0")))
+
     def test_current_readonly_section(self):
         self.assertEqual(marker_rva(image()), 0x2010)
 

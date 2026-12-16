@@ -64,7 +64,7 @@ static size_t VirtualQuery(const void *ptr, MEMORY_BASIC_INFORMATION *info, size
 
 int main(void)
 {
-    const char marker[] = "generation 4 source %s sysmem_valid %u.\n";
+    const char marker[] = "generation 4 source %s sysmem_valid %u layout %s.\n";
     memcpy(data+URGAL_CUSTOM_VISUAL_MARKER_RVA,marker,sizeof(marker));
     assert(custom_visual_identity());
     loaded=other; assert(!custom_visual_identity());

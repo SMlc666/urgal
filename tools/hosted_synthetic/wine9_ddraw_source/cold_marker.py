@@ -3,7 +3,7 @@ import struct
 import sys
 from pathlib import Path
 
-MARKER = b"generation 4 source %s sysmem_valid %u.\n\0"
+MARKER = b"generation 4 source %s sysmem_valid %u layout %s.\n\0"
 CAP = 64 * 1024 * 1024
 
 

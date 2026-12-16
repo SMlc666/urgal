@@ -346,3 +346,12 @@ On that job the two disabled sequences run before any opt-in profile, under
 one bounded experiment. A normal head update or ordinary visual baseline
 does not run the cooperative source probe. Successful Win32 API ownership
 and return still do not prove an actual X11 copy or original-game parity.
+
+### Package marker and trace format
+
+The package build, cold PE RVA check and generated fixture's mapped-module
+check use the exact current format, including `layout %s`. A trace format
+change requires updating all three layers; the previous format is not evidence
+for this build. The generated test binds these checks to the patched trace
+source. A failed package job prints one fixed last checkpoint so the next
+run can distinguish compile failure from a linked or packaged marker refusal.

@@ -199,7 +199,17 @@ if [[ "$cold" == 1 ]]; then
     }
     checked preflight_no_stock_wine no_stock_before_cold
 fi
-checked package_build chroot_build
+if ! checked package_build chroot_build; then
+    # Report only the last fixed inner checkpoint, never compiler or file text.
+    for phase in packaged_marker_verified linked_marker_verified compile_finished compile_started; do
+        if grep -Fxq "SYNTH_WINE_NOBLE_PACKAGE=$phase" "$work/package_build.log"; then
+            printf 'SYNTH_WINE_NOBLE_HOSTED=LAST_PACKAGE_CHECKPOINT:%s\n' "$phase"
+            exit 1
+        fi
+    done
+    echo 'SYNTH_WINE_NOBLE_HOSTED=LAST_PACKAGE_CHECKPOINT:before_compile'
+    exit 1
+fi
 grep -Fxq 'SYNTH_WINE_NOBLE_BUILD=BUILT mode=package runtime=not_run' "$work/package_build.log" || {
     echo 'SYNTH_WINE_NOBLE_HOSTED=REFUSED:build_receipt'; exit 1;
 }

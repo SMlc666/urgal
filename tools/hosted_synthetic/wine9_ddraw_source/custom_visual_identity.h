@@ -14,7 +14,7 @@ static int custom_visual_system_module(HMODULE module, const wchar_t *filename)
 
 static int custom_visual_identity(void)
 {
-    static const unsigned char marker[] = "generation 4 source %s sysmem_valid %u.\n";
+    static const unsigned char marker[] = "generation 4 source %s sysmem_valid %u layout %s.\n";
     HMODULE dll = GetModuleHandleW(L"wined3d.dll");
     uintptr_t base = (uintptr_t)dll, rva = URGAL_CUSTOM_VISUAL_MARKER_RVA;
     MEMORY_BASIC_INFORMATION mem;

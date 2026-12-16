@@ -59,7 +59,9 @@ if [[ "$mode" == link ]]; then
     make -C include
     make -j4 dlls/wined3d/i386-windows/wined3d.dll
 else
+    echo 'SYNTH_WINE_NOBLE_PACKAGE=compile_started'
     dpkg-buildpackage -us -uc -B -rfakeroot
+    echo 'SYNTH_WINE_NOBLE_PACKAGE=compile_finished'
 fi
 
 module=dlls/wined3d/i386-windows/wined3d.dll
@@ -68,15 +70,17 @@ i686-w64-mingw32-objdump -p "$module" > "$workspace/wined3d-pe.txt"
 grep -Eq '^Magic[[:space:]]+010b[[:space:]]+\(PE32\)' "$workspace/wined3d-pe.txt"
 # Accept the exact generated-only classifier as linked, not only a PE by name.
 i686-w64-mingw32-strings "$module" > "$workspace/wined3d-strings.txt"
-grep -Fq 'generation 4 source %s sysmem_valid %u.' "$workspace/wined3d-strings.txt"
+grep -Fxq 'generation 4 source %s sysmem_valid %u layout %s.' "$workspace/wined3d-strings.txt"
 if [[ "$mode" == package ]]; then
+    echo 'SYNTH_WINE_NOBLE_PACKAGE=linked_marker_verified'
     [[ "$(dpkg-deb -f "../libwine_${version}_i386.deb" Architecture)" == i386 ]]
     [[ "$(dpkg-deb -f "../wine32_${version}_i386.deb" Architecture)" == i386 ]]
     # The distro strips its installed PE; it need not have the same SHA.
     dpkg-deb --fsys-tarfile "../libwine_${version}_i386.deb" |
         tar -xOf - ./usr/lib/i386-linux-gnu/wine/i386-windows/wined3d.dll > "$workspace/wined3d-packaged.dll"
     i686-w64-mingw32-strings "$workspace/wined3d-packaged.dll" > "$workspace/wined3d-packaged-strings.txt"
-    grep -Fq 'generation 4 source %s sysmem_valid %u.' "$workspace/wined3d-packaged-strings.txt"
+    grep -Fxq 'generation 4 source %s sysmem_valid %u layout %s.' "$workspace/wined3d-packaged-strings.txt"
+    echo 'SYNTH_WINE_NOBLE_PACKAGE=packaged_marker_verified'
     sha256sum "$workspace/wined3d-packaged.dll"
 fi
 sha256sum "$module"
