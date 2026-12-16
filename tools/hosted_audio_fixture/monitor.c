@@ -12,6 +12,7 @@
 
 #define PCM_LIMIT (44100u * 4u * 28u)
 #define TIMEOUT_SEC 24
+#define RECORD_FRAGMENT (44100u * 4u / 40u)
 
 enum result {
     OK, BAD_CONFIG, WRONG_STREAM, CONTEXT_LOST, STREAM_LOST, MOVED,
@@ -154,7 +155,15 @@ static int record(const char *server, const char *source) {
             pa_stream_set_suspended_callback(stream, stream_suspended, &m);
             pa_stream_set_overflow_callback(stream, stream_overflow, &m);
             pa_stream_set_read_callback(stream, stream_read, &m);
-            if (pa_stream_connect_record(stream, source, NULL, PA_STREAM_DONT_MOVE) < 0)
+            /* Default server-selected batching is unsuitable for a short
+               evidence window. Ask for 25 ms end-to-end recording latency. */
+            pa_buffer_attr attr = {
+                .maxlength = (uint32_t)-1, .tlength = (uint32_t)-1,
+                .prebuf = (uint32_t)-1, .minreq = (uint32_t)-1,
+                .fragsize = RECORD_FRAGMENT
+            };
+            if (pa_stream_connect_record(stream, source, &attr,
+                                         PA_STREAM_DONT_MOVE | PA_STREAM_ADJUST_LATENCY) < 0)
                 reject(&m, STREAM_LOST);
         }
         if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 ||
@@ -184,6 +193,7 @@ int main(int argc, char **argv) {
     if (argc != 2 || !server || strncmp(server, "unix:/", 6) ||
         (strcmp(argv[1], "sr_audio_fixture.monitor") && strcmp(argv[1], "sr_probe.monitor")))
         return BAD_CONFIG;
+    if (setvbuf(stdout, NULL, _IONBF, 0)) return BAD_CONFIG;
     const char *const reason[] = {
         "ok", "bad_config", "wrong_stream", "context_lost", "stream_lost", "moved",
         "suspended", "overflow", "bad_peek", "hole", "bad_frame", "limit",

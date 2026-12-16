@@ -147,6 +147,9 @@ def run(monitor):
                     break
                 time.sleep(.06)
             else:
+                captured = min(capture.stat().st_size, 5 * SEC_BYTES)
+                print(f"SYNTHETIC_QUIET_CAPTURE frames={captured // 4} required={5 * RATE}",
+                      flush=True)
                 raise ValueError("pcm_duration_unverified")
             inode = socket.stat(follow_symlinks=False)
             if ((info.st_dev, info.st_ino) != (inode.st_dev, inode.st_ino) or
