@@ -211,6 +211,7 @@ func apply_mix() -> void:
 	if _owns_track():
 		_source.volume_db = host.audio_mgr._native_gain_db(host.config_state.main_vol)
 		host.engine.musicu.show_lyrics = host.config_state.word_mode != 2
+		host.engine.musicu.lyric_high_quality = host.config_state.word_mode == 1
 
 
 func _finished() -> void:
