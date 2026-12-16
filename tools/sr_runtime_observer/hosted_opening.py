@@ -764,12 +764,6 @@ def inner(run, godot):
     common.update(LC_ALL="ja_JP.UTF-8", SR_PRIVATE_PAIR_ROOT=str(pair), SR_PRIVATE_OPENING_APPROVED="1")
     diagnostic = os.environ.get("SR_OPENING_NATIVE_INPUT_DIAGNOSTIC")
     surface_mode = os.environ.get("SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC")
-    if album_exit:
-        from hosted_album_exit import diagnose
-        check_game(game)
-        with (run/"report.json").open("xb") as report:
-            return diagnose(owned_role,restore_game,private_child,obs,run,godot,game,common,report,
-                            pins()["original_zip_sha256"])
     if os.environ.get("SR_OPENING_NATIVE_WINDOWED_LARGE") == "1":
         from hosted_windowed_large import diagnose
         check_game(game)
@@ -801,7 +795,11 @@ def inner(run, godot):
         editor_ok = False
     if not editor_ok:
         with (run/"report.json").open("xb") as report:
-            startup_report(report)
+            if album_exit:
+                from hosted_album_exit import editor_failed
+                editor_failed(report)
+            else:
+                startup_report(report)
         return 2
     check_game(game)
     expected = pins()
@@ -810,6 +808,13 @@ def inner(run, godot):
     if virtual and not calibration:
         raise ValueError("virtual comparison requires native calibration")
     with (run/"report.json").open("x+b") as report:
+        if album_exit:
+            # The private anchor script references imported global classes
+            # and resources. A cold checkout must pass the same editor
+            # bootstrap as every other authored port-backed observer first.
+            from hosted_album_exit import diagnose
+            return diagnose(owned_role,restore_game,private_child,obs,run,godot,game,common,report,
+                            expected["original_zip_sha256"])
         if title_monitor:
             sys.path.insert(0, str(ROOT/"tools/hosted_audio_fixture"))
             import check as fixture

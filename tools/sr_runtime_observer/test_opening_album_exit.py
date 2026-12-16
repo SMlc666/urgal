@@ -108,6 +108,41 @@ class RouteGate(unittest.TestCase):
                 launch.assert_not_called()
                 self.assertIn("source_diagnostic_nosync_invalid",out.call_args.args[0])
 
+    def test_album_cold_worker_requires_editor_import_before_any_renderer(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        import hosted_album_exit as album
+
+        for code in (0, 2):
+            with TemporaryDirectory() as folder:
+                run = Path(folder)
+                boot = SimpleNamespace(enable_subreaper=Mock())
+                def launched(*_):
+                    private.assert_called_once()
+                    self.assertIn("--editor", private.call_args.args[1])
+                    self.assertIn("--quit", private.call_args.args[1])
+                    return 2
+                with (patch.dict(os.environ,{hosted.ALBUM_EXIT_WORKER:"1"},clear=True),
+                      patch.dict(sys.modules,{"observe":boot}),
+                      patch.object(hosted,"pins",return_value={"reference_mode":"native-calibration",
+                                                               "original_zip_sha256":"1"*64}),
+                      patch.object(hosted,"check_game") as check_game,
+                      patch.object(hosted,"private_child",return_value=code) as private,
+                      patch.object(album,"diagnose",side_effect=launched) as diag):
+                    self.assertEqual(hosted.inner(run,"fixture-godot"),2)
+                    private.assert_called_once()
+                    if code == 0:
+                        check_game.assert_called_once_with(run/"game")
+                        diag.assert_called_once()
+                    else:
+                        check_game.assert_not_called()
+                        diag.assert_not_called()
+                        self.assertEqual(album.published(2,run/"report.json",hosted.read_report),
+                                         {r:{"status":"NOT_RUN","stage":"anchor_editor_import"}
+                                          for r in ("original","port")})
+
     def test_cache_refusal_never_fetches_launches_or_seals(self):
         import tempfile
         from pathlib import Path

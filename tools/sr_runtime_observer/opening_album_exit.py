@@ -255,7 +255,7 @@ RESULT_STAGES=frozenset((
     "button_anchor_weak","invalid_release_bracket","held_source_unverified","capture_count",
     "noncontiguous_capture","unstable_title","source_reappeared","fade_reversed",
     "first_change_unverified","unclassified_transition","stable_title_unverified",
-    "fade_unobserved","loading_unobserved","noise_unobserved","anchor_extract","role_restore",
+    "fade_unobserved","loading_unobserved","noise_unobserved","anchor_extract","anchor_editor_import","role_restore",
     "role_start","role_cleanup","input_scope","title_neutral","title_album_hover","album_enter",
     "record_unavailable","record_unverified","record_down_not_delivered","record_up_not_delivered",
     "button_state_unverified","record_wrong_receiver","input_send","route",
