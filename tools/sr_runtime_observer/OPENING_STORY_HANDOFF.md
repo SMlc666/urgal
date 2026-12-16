@@ -426,3 +426,33 @@ without dispatching them. Use a disposable NoSync profile alongside the
 approved resource archives and pinned original executable. Godot reads the
 binary's authored forms without executing it; the fixture refuses a
 fallback component layout.
+
+### ENV12 original selection, PC956 → PC994
+
+`story-env12-selection-virtual` is a separate owner/main verified-cache-only
+NoSync diagnostic. The existing ordinary room mode still stops at PC956.
+This mode only receives the successful PC956 endpoint in the same
+in-memory original window/process. A failed prefix never gets another
+gesture. It rechecks the coherent PC956 original state, envelope of
+room/body/controls/book pixels and that ENV12 was not already selected
+before authorizing one normal XRecord-verified down/up pair.
+
+The exact short-form ENV opcode at PC962 calls through 42703A to 436804,
+then the native handler at 42703F stores the ID at SNAP+0xE850. At parked
+PC972, repeatable coherent reads must show slot 12, not an inference from
+the elapsed time or an unobserved PC964 transient. Full window ancestry
+and X authority are revalidated at the continuation and owned actuation
+boundaries. Each read, even without an RGB frame, is separately bracketed
+by exact owned window, PID, focus and geometry checks. Finally exact PC994
+must retain slot 12,
+stable visible room/dialogue/book evidence and actual text turnover.
+The original remains unclicked at PC994.
+
+The fixed report describes an original-only script selection observation
+or a controlled refusal. It does **not** attest decoded or audible output,
+audio latency, rendered parity, or anything on port/Android. Raw frames,
+scope tokens and acquisition clocks are not exported. This uses the
+existing protected cache hit and worker timeout; the additional pre-action
+readiness is at most 1.6 seconds and the post-pair observer at most eight
+seconds. It does not restore, relaunch, re-click, or add an audio sampler
+between PC956 and PC994.
