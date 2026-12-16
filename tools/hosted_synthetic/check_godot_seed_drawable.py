@@ -31,6 +31,10 @@ WHITE=((255,255),)*3
 BLACK=((0,0),)*3
 BODY=(80,130,560,350)
 DEADLINE=3.2
+# A pinned graphical child may need to preload Mesa before its script can
+# publish BIND on a cold runner. No draw/ACK/EOF evidence is timed here.
+BIND_BOOT_NS=12_000_000_000
+DRAW_CUE_NS=5_000_000_000
 
 
 def need(ok,label):
@@ -100,7 +104,7 @@ def channel_line(app,end,phase):
 
 def cue(app,matcher):
     phase={BIND:"bind",READY:"ready",ACK:"ack"}[matcher]
-    end=time.monotonic_ns()+5_000_000_000
+    end=time.monotonic_ns()+(BIND_BOOT_NS if matcher is BIND else DRAW_CUE_NS)
     for _ in range(28):
         line=channel_line(app,end,phase)
         if line.startswith(b"FX_SEED_"):
@@ -233,6 +237,20 @@ class OpticalTests(unittest.TestCase):
                             channel_line(app,50,phase)
             with self.assertRaises(ValueError):
                 channel_line(app,50,"arbitrary-provider-text")
+
+    def test_extra_cold_boot_time_is_only_for_the_pre_capture_binding(self):
+        from unittest.mock import Mock,patch
+        app=Mock()
+        tail=b" "+b"1"*32+b" 123 19 321 10485\n"
+        for expression,phase,message,budget in (
+            (BIND,"bind",b"FX_SEED_BIND"+tail,12_000_000_000),
+            (READY,"ready",b"FX_SEED_READY"+tail,5_000_000_000),
+            (ACK,"ack",b"FX_SEED_ACK "+b"2"*32+b" "+b"1"*32+b" 123 19 20 321 10485\n",5_000_000_000),
+        ):
+            with self.subTest(phase=phase), patch("time.monotonic_ns",return_value=73), \
+                 patch(__name__+".channel_line",return_value=message) as line:
+                self.assertIsNotNone(cue(app,expression))
+                line.assert_called_once_with(app,73+budget,phase)
 
     def test_binding_and_completed_draw_are_distinct(self):
         same=b" "+b"1"*32+b" 123 19 321 10485\n"
