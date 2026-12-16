@@ -77,14 +77,21 @@ def child():
         stage = -1
         began = None
         released = False
+        ignored = 0
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
             while x.XPending(d):
                 event = Event()
                 x.XNextEvent(d, c.byref(event))
                 key = event.key
-                if (key.window != win or key.code != code or key.send_event
-                        or key.state != 0 or key.type not in (2, 3)):
+                if key.type not in (2, 3):
+                    # Key mapping/protocol notifications may precede the
+                    # fixed gesture; they are not application key receipt.
+                    ignored += 1
+                    if ignored > 32:
+                        raise ValueError("fixture_event_spam")
+                    continue
+                if key.window != win or key.code != code or key.send_event or key.state != 0:
                     raise ValueError("fixture_wrong_edge")
                 if key.type == 2 and began is None:
                     began = time.monotonic()
@@ -108,9 +115,11 @@ def run(root):
     obs.enable_subreaper()
     with obs.isolated_display(root, 24), ExitStack() as stack:
         receipt = root/"receiver"
+        diagnosis = root/"receiver-diagnostic"
         fd = stack.enter_context(receipt.open("x+b"))
+        err = stack.enter_context(diagnosis.open("x+b"))
         proc = subprocess.Popen([sys.executable, "-B", __file__, "child"],
-                                stdin=subprocess.DEVNULL, stdout=fd, stderr=subprocess.DEVNULL,
+                                stdin=subprocess.DEVNULL, stdout=fd, stderr=err,
                                 start_new_session=True)
         stack.callback(obs.terminate, proc)
         until = time.monotonic() + 5
@@ -145,6 +154,11 @@ def run(root):
             print("SYNTHETIC_ESCAPE_RECEIVER ready=%d down=%d up=%d" % tuple(
                 line in observed for line in (b"FIXTURE_READY", b"RECEIVER_KEYDOWN", b"RECEIVER_KEYUP")),
                   flush=True)
+            err.seek(0)
+            clue = err.read(160).decode("ascii", "replace").strip()
+            for reason in ("fixture_wrong_edge", "fixture_duplicate_edge", "fixture_event_spam"):
+                if clue == "SYNTHETIC_ESCAPE_X11=NOT_RUN reason=" + reason:
+                    print("SYNTHETIC_ESCAPE_RECEIVER_STATUS=" + reason, flush=True)
             raise
         if (receipt.read_bytes().splitlines() != [b"FIXTURE_READY", b"RECEIVER_KEYDOWN", b"RECEIVER_KEYUP"]
                 or score["distinct_motion"] < 3 or score["settled_samples"] < 4):
@@ -166,6 +180,7 @@ if __name__ == "__main__":
         reason = str(err)
         print("SYNTHETIC_ESCAPE_X11=NOT_RUN reason=" + (reason if reason in {
             "fixture_display", "fixture_unbound", "fixture_baseline_missing", "fixture_receipt_missing",
+            "fixture_wrong_edge", "fixture_duplicate_edge", "fixture_event_spam",
             "input_scope", "keymap_unverified", "record_unavailable", "record_unverified",
             "record_not_server_event", "record_bad_packet", "record_wrong_client", "record_wrong_key",
             "record_wrong_receiver", "record_key_modifier", "record_sequence_unverified",
