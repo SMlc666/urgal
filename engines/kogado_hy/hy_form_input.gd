@@ -373,7 +373,7 @@ func _title_button(pos: Vector2i, down: bool) -> void:
 		action = renderer.release_title(pos, modal)
 		player.title_hovered = renderer.hit_test_title(pos, modal)
 	# The transition or modal owns the release frame and cursor handoff.
-	if action in ["load", "config"]:
+	if action in ["load", "config", "free_play"]:
 		commands.title(action)
 		return
 	renderer.render_title_screen(player.title_hovered, player.title_pressed, modal)

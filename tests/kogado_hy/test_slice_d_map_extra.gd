@@ -30,6 +30,10 @@ func _run() -> void:
 	# 1. Title BtnFreePlay -> cycle unlocked songs -> launch SR02 -> exit back
 	player.system_data.unlock_bgm(2)
 	assert(player.handle_logical_click(player.surface_renderer.title_rect("free_play").get_center(), MOUSE_BUTTON_LEFT) == "open_song_select", "FreePlay must open SONG_SELECT")
+	var selector_deadline := Time.get_ticks_msec() + 4000
+	while player._page_wipe.active() and Time.get_ticks_msec() < selector_deadline:
+		await process_frame
+	assert(not player._page_wipe.active(), "Wait for Title Windmill before selector input")
 	assert(player.handle_logical_click(extra.component_rect("TSongSelectMenu", "BtnNext").get_center(), MOUSE_BUTTON_LEFT) == "ssel_next" and player.song_sel_index == 1, "BtnNext failed")
 	assert(player.handle_logical_click(extra.component_rect("TSongSelectMenu", "BtnPlay").get_center(), MOUSE_BUTTON_LEFT) == "ssel_play_SR02" and player.app_state == KogadoHyMainPlayer.AppState.MUSICU, "BtnPlay SR02 failed")
 	var ready_deadline := Time.get_ticks_msec() + 15000

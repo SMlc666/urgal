@@ -96,6 +96,12 @@ func title_wait_page() -> WaitPage:
 	return preload("res://engines/kogado_hy/profiles/sr_wait_page.gd").new()
 
 
+func free_play_entry_rule() -> String:
+	# 422560 -> 41F908, supervisor selector 27 -> 41F7A1 / kernel 14.
+	# StageUnit's Windmill selector and PLAY's Swirl use different routes.
+	return "SR/FadeMask14_Windmill.bmp"
+
+
 func title_return_rule() -> String:
 	# 41FE9E selector 29 -> 41F811 / literal 583AC3.
 	return "SR/FadeMask16_Noise.bmp"

@@ -373,7 +373,7 @@ func _activate_title_action(action: String) -> String:
 			player.open_music_mode()
 			return "open_music"
 		"free_play":
-			return "open_song_select" if player.open_song_select() else "ssel_unavailable"
+			return "open_song_select" if player.submit_free_play() else "ssel_unavailable"
 		"config":
 			player.open_config_menu(AppState.TITLE)
 			return "open_config"

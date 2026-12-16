@@ -664,9 +664,14 @@ func _original_first_note(game: String) -> void:
 	p.config_state.rank = 1
 	p.config_state.auto_free = 0
 	p.config_state.timing_mode = 0
+	var selector_wipe := preload("res://tests/kogado_hy/manual_page_wipe.gd").new()
+	p._page_wipe = selector_wipe
 	p.title_hovered = "free_play"
 	key(KEY_ENTER)
-	check(p.app_state == S.SONG_SELECT, "window Enter opens Free Play")
+	check(p.app_state == S.SONG_SELECT and selector_wipe.active(), "window Enter opens Free Play through Windmill")
+	selector_wipe.advance(p, 1.1)
+	selector_wipe.advance(p, 0.04)
+	check(not selector_wipe.active(), "selector opens after the separate Windmill terminal delivery")
 	var original: Image = p.framebuffer.surface.image.duplicate()
 	var started := Time.get_ticks_usec()
 	key(KEY_ENTER)

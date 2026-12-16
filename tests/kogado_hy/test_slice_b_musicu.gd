@@ -41,6 +41,10 @@ func _run() -> void:
 	# 1. Title BtnFreePlay (80, 198) -> TSongSelectMenu -> BtnPlay (310, 442) -> MUSICU (SR01)
 	var click_res := player.handle_logical_click(Vector2i(80, 198), MOUSE_BUTTON_LEFT)
 	assert(click_res == "open_song_select" and player.app_state == KogadoHyMainPlayer.AppState.SONG_SELECT, "Expected SONG_SELECT, got: " + click_res)
+	var selector_deadline := Time.get_ticks_msec() + 4000
+	while player._page_wipe.active() and Time.get_ticks_msec() < selector_deadline:
+		await process_frame
+	assert(not player._page_wipe.active(), "Wait for Title Windmill before selector input")
 	var play_res := player.handle_logical_click(Vector2i(310, 442), MOUSE_BUTTON_LEFT)
 	assert(play_res == "ssel_play_SR01" and player.app_state == KogadoHyMainPlayer.AppState.MUSICU, "Expected MUSICU state, got: " + play_res)
 	var ready_deadline := Time.get_ticks_msec() + 15000

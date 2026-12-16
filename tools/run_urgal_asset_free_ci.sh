@@ -61,6 +61,7 @@ for test in \
     tests/kogado_hy/test_hy_rhythm_playback.gd \
     tests/kogado_hy/test_hy_keysound_polyphony.gd \
     tests/kogado_hy/test_hy_musicu_visual_gaps.gd \
+    tests/kogado_hy/test_hy_freeplay_windmill.gd \
     tests/kogado_hy/test_hy_freeplay_swirl.gd \
     tests/kogado_hy/test_hy_rhythm_result.gd \
     tests/kogado_hy/test_hy_vm_scheduler.gd \

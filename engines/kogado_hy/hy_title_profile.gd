@@ -46,6 +46,11 @@ func title_return_rule() -> String:
 	return ""
 
 
+# Only authored Title Free Play entry may opt in, not restore/retry callers.
+func free_play_entry_rule() -> String:
+	return ""
+
+
 func get_game_id() -> String:
 	return "generic_kogado_hy"
 
