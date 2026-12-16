@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Inspect the actual unified APK, not an export preset or a loose build."""
+import argparse
 from hashlib import sha256
 from pathlib import Path
-import sys
 import struct
 from xml.etree import ElementTree
 from zipfile import ZipFile
@@ -19,21 +19,23 @@ PROTECTED = (".noa", ".pak", ".bmp", ".csx", ".eri", ".mei", ".mio", ".adp",
              ".exe", ".mpg", ".bgm", ".sav", ".keystore", ".jks", ".zip", ".7z")
 
 
-def check_manifest(path):
+def check_manifest(path, perf=False):
+    package = "org.urgal.player.preview.perf" if perf else "org.urgal.player.preview"
     manifest = ElementTree.parse(path).getroot()
     android = "{http://schemas.android.com/apk/res/android}"
     app = manifest.find("application")
-    if (manifest.get("package") != "org.urgal.player.preview" or app is None or
+    if (manifest.get("package") != package or app is None or
             app.get(android + "debuggable") != "true" or app.get(android + "allowBackup") != "false"):
-        raise ValueError("Expected org.urgal.player.preview debug app with backup disabled")
+        raise ValueError(f"Expected {package} debug app with backup disabled")
     permissions = {node.get(android + "name") for node in manifest
                    if node.tag.startswith("uses-permission")}
-    print("Manifest: org.urgal.player.preview, debug, no backup; requested permissions:", permissions)
+    print(f"Manifest: {package}, debug, no backup; requested permissions:", permissions)
     if permissions:
         raise ValueError(f"Preview must not request permissions: {permissions}")
     for provider in app.findall("provider"):
         for authority in provider.get(android + "authorities", "").split(";"):
-            if not authority.startswith("org.urgal.player.preview."):
+            if (not authority.startswith(package + ".") or
+                    (not perf and authority.startswith("org.urgal.player.preview.perf."))):
                 raise ValueError("Provider authority must be scoped to the preview app")
 
 
@@ -56,8 +58,8 @@ def check_elf(name, elf):
     print(f"{name}: ARM64, {loads} aligned load segments, SHA-256 {sha256(elf).hexdigest()}")
 
 
-def inspect(path, manifest, template, root=ROOT):
-    check_manifest(manifest)
+def inspect(path, manifest, template, root=ROOT, *, perf=False):
+    check_manifest(manifest, perf)
     with ZipFile(path) as apk:
         names = set(apk.namelist())
         if apk.testzip() or len(names) != len(apk.namelist()):
@@ -69,7 +71,10 @@ def inspect(path, manifest, template, root=ROOT):
                     "assets/core/launcher/mobile/library.gdc", "assets/core/launcher/mobile/session.gdc",
                     "assets/core/launcher/mobile/rhythm_recovery.gdc",
                     "assets/engines/kogado_hy/hy_pe_forms.gdc",
-                    "assets/engines/kogado_hy/main_player.gdc", "assets/" + ENTIS + "hosted_player.gdc",
+                    "assets/engines/kogado_hy/main_player.gdc",
+                    "assets/engines/kogado_hy/hy_surface_renderer.gdc",
+                    "assets/engines/kogado_hy/profiles/sr_subwin.gdc",
+                    "assets/addons/urgal_core/render/urgal_framebuffer.gdc", "assets/" + ENTIS + "hosted_player.gdc",
                     "assets/" + ENTIS + "scripts/android_game_import.gdc",
                     "assets/" + ENTIS + "scripts/adv_player.gdc"}
         required.update(("assets/" + FILE, "assets/" + LICENSE, "assets/core/launcher/mobile/font_panel.gdc",
@@ -104,10 +109,18 @@ def inspect(path, manifest, template, root=ROOT):
         for lib, source in LIBS.items():
             elf = (root / source).read_bytes()
             check_elf(lib, elf)
+            if lib == "liburgal_native.so" and b"partial_alpha_rgba\x00" not in elf:
+                raise ValueError("ARM64 Urgal native renderer API is missing")
             if apk.read("lib/arm64-v8a/" + lib) != elf:
                 raise ValueError(f"Packaged library differs from build: {lib}")
         print(f"PASS unified APK: {len(names)} entries, both extensions registered")
 
 
 if __name__ == "__main__":
-    inspect(*sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("apk")
+    parser.add_argument("manifest")
+    parser.add_argument("template")
+    parser.add_argument("--perf", action="store_true", help="require the side-by-side diagnostic package")
+    args = parser.parse_args()
+    inspect(args.apk, args.manifest, args.template, perf=args.perf)

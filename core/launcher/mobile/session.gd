@@ -11,6 +11,7 @@ var host: Variant
 var _paused_here := false
 var _was_rhythm := false
 var _rollback := false
+var _perf: Variant
 
 
 func _ready() -> void:
@@ -20,6 +21,9 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	library.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	add_child(library)
+	if OS.has_feature("android") and OS.has_feature("debug") and OS.has_feature("urgal_perf_probe"):
+		_perf = load("res://core/launcher/mobile/hy_perf_probe.gd").new()
+		_perf.install(library)
 	library.play_requested.connect(_play)
 	keys.hide()
 	keys.key_pressed.connect(_send_key)
@@ -76,6 +80,8 @@ func _play(path: String) -> void:
 		return
 	if host.active_player is KogadoHyMainPlayer:
 		host.active_player._performance.touch_controls = true
+		if _perf != null:
+			_perf.bind_player(host.active_player)
 	library.current = path
 	library.freshly_picked = false
 	library.hide()
@@ -84,6 +90,8 @@ func _play(path: String) -> void:
 
 
 func returned() -> void:
+	if _perf != null:
+		_perf.returned()
 	_was_rhythm = false
 	keys.hide()
 	recovery.hide()
