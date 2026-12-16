@@ -86,8 +86,61 @@ func _pair(panel: RefCounted, font: VisitFont, make_frame: Callable, state: Dict
 	_check(hot.image.get_data() == fresh.image.get_data(), label + ": full RGBA8 cold/hot identical")
 
 
+class FrameVisitSurface extends UrgalSurface:
+	var visited := 0
+	func blit_alpha(src: UrgalSurface, area: Rect2i, dest: Vector2i, alpha := 255) -> void:
+		if src != null and src.has_meta("mes_frame_probe"):
+			visited += 1
+		super.blit_alpha(src, area, dest, alpha)
+
+
+func _frame_pair(panel: RefCounted, font: VisitFont, state: Dictionary, color: Color, expected: int,
+		label: String, width: int = 640) -> void:
+	var hot := FrameVisitSurface.new(width, 480, color)
+	var fresh := FrameVisitSurface.new(width, 480, color)
+	panel.draw(hot, font, state)
+	var reference := _panel()
+	reference.tree.set_rect("MesFrame", panel.tree.node("MesFrame").local)
+	reference.draw(fresh, font, state)
+	_check(hot.visited == expected and fresh.visited == 1, label + ": actual cover blend visit")
+	_check(hot.image.get_data() == fresh.image.get_data(), label + ": whole alpha and RGB exact")
+
+
+func _frame_cache(font: VisitFont) -> void:
+	var art := UrgalSurface.new(545, 120, Color8(107, 154, 216, 85))
+	art.set_meta("mes_frame_probe", true)
+	art.image.fill_rect(Rect2i(20, 31, 52, 30), Color8(78, 46, 118, 0))
+	assets[Layout.MES_FRAME_RES] = art
+	var panel := _panel()
+	_frame_pair(panel, font, STATE, BASE, 1, "first frame")
+	_frame_pair(panel, font, STATE, BASE, 1, "confirm repeated base")
+	_frame_pair(panel, font, STATE, BASE, 0, "settled frame")
+	_frame_pair(panel, font, STATE, Color8(BASE.r8, BASE.g8, BASE.b8, 19), 1, "base alpha-only change")
+	_frame_pair(panel, font, STATE, BASE, 1, "returned base")
+	_frame_pair(panel, font, STATE, BASE, 1, "returned base confirmation")
+	_frame_pair(panel, font, STATE, BASE, 0, "returned base warm")
+	art.image.set_pixel(13, 14, Color8(107, 154, 216, 224))
+	_frame_pair(panel, font, STATE, BASE, 1, "same art object source alpha mutation")
+	_frame_pair(panel, font, STATE, BASE, 1, "new source confirmation")
+	_frame_pair(panel, font, STATE, BASE, 0, "new source warm")
+	var no_wait := STATE.merged({"waiting_click": false}, true)
+	_frame_pair(panel, font, no_wait, BASE, 1, "revealing path always paints")
+	_frame_pair(panel, font, STATE, BASE, 1, "clipped frame stays on standard compositor", 580)
+	var rect: Rect2i = panel.tree.node("MesFrame").local
+	rect.position.x -= 2
+	panel.tree.set_rect("MesFrame", rect)
+	_frame_pair(panel, font, STATE, BASE, 1, "geometry change")
+	_frame_pair(panel, font, STATE, BASE, 1, "geometry confirms")
+	_frame_pair(panel, font, STATE, BASE, 0, "geometry warm")
+	panel.bind({}, _asset)
+	_frame_pair(panel, font, STATE, BASE, 1, "new form resets frame output")
+	assets.erase(Layout.MES_FRAME_RES)
+
+
+
 func _run() -> void:
 	var font := VisitFont.new()
+	_frame_cache(font)
 	var panel := _panel()
 	var original := _frame.bind(BASE, false, -1, false)
 	_pair(panel, font, original, STATE, true, "first fill")
