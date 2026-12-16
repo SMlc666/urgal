@@ -139,6 +139,34 @@ class TraceIntegration(unittest.TestCase):
             blocked = dict(old, phase="sampled", trace={"status": "events_unobserved", key: t[key]})
             self.assertIsNone(publish(blocked))
 
+    def test_x11_surface_status_is_fixed_and_matches_owned_events(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "report.json"
+            event = "x11_surface_flush_attempt"
+
+            def publish(state, count=None, *, include=True, associate=False):
+                row = receipt()
+                trace = row["trace"]
+                if include:
+                    trace["x11_surface"] = state
+                if count is not None:
+                    trace["event_counts"][event] = count
+                if associate:
+                    trace["black_onset_associations"][event] = 1
+                path.write_text(json.dumps(row), encoding="ascii")
+                return present.published(2, path, hosted.read_report)
+
+            for state in ("no_owned_attempt", "target_unbound", "budget"):
+                self.assertIsNotNone(publish(state))
+                self.assertIsNone(publish(state, 1))
+            self.assertIsNotNone(publish("owned_attempt", 1, associate=True))
+            self.assertIsNone(publish("owned_attempt"))
+            self.assertIsNone(publish("owned_attempt", True))
+            self.assertIsNone(publish(None, 1, include=False))
+            self.assertIsNone(publish("budget", associate=True))
+            self.assertIsNone(publish({"raw": "not public"}))
+            self.assertIsNone(publish("private-pointer"))
+
     def test_trace_entry_never_requires_port_or_publishes_evidence(self):
         self._assert_entry_isolated("present-trace-virtual", "full")
         self._assert_entry_isolated("present-trace-core-virtual", "core")

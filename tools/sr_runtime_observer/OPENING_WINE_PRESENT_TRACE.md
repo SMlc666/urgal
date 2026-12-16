@@ -109,6 +109,22 @@ timed frame. It is attributed to the observed Wine process, not to a
 specific drawable. Neither line observes scanout, GPU/X server completion,
 or same-frame source pixels. All phase, clock, and byte limits still apply.
 
+An optional fixed counter can recognize the already enabled X11 driver's
+[surface flush entry](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/bitblt.c#L1800-L1855).
+`x11_surface_flush_attempt` requires a typed successful surface creation,
+the exact sampled X drawable, private process/pointer lifetime and source
+buffer identity, and bounded intersecting 640×480 geometry. A destroyed,
+wrong-drawable, malformed, or ambiguously recreated surface is not
+counted. The event precedes the actual graphics transfer, and says nothing
+about SHM vs core transfer, completed presentation, or whether the pixels
+it hands off are black. No pointer or intermediate pixel data is reported.
+The optional `x11_surface` field distinguishes `target_unbound` (no
+accepted creation for the sampled drawable), `no_owned_attempt` (such a
+creation was seen but no accepted attempt), `owned_attempt`, and `budget`
+(the bound on this optional observer was reached). A negative state does
+not rule out a different presentation path or an unrecognized trace.
+Legacy receipts omit the field.
+
 ### Distinguishing composition from presentation
 
 [Run 54](https://github.com/SMlc666/urgal/actions/runs/49556898126)

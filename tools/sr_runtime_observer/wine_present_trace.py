@@ -20,8 +20,16 @@ HEADER = re.compile(rb" *([0-9]{1,7})\.([0-9]{3}):([0-9a-fA-F]{4,8}):[0-9a-fA-F]
                     rb"(trace|err):([a-z0-9_]{1,24}):([A-Za-z0-9_]{1,72}) (.*)")
 PTR = rb"(?:(?:0x)?[0-9a-fA-F]{1,16}|\(nil\)|\(null\))"
 HEX = rb"(?:0x)?([0-9a-fA-F]{1,8})"
+POINTER = rb"(?:0x)?([0-9a-fA-F]{1,16})"
+COORD = rb"(-?[0-9]{1,6})"
+RECT = rb"\(" + COORD + b"," + COORD + rb"\)-\(" + COORD + b"," + COORD + rb"\)"
 MAP = re.compile(rb"win " + HEX + rb"/" + HEX + rb"(?: .*|\.)?")
 CLIENT = re.compile(HEX + rb" xwin " + HEX + rb"/" + HEX + rb"(?: .*|\.)?")
+SURFACE_CREATE = re.compile(rb"created " + POINTER + b" for " + HEX + b" " + RECT +
+                            b" bits " + POINTER + b"-" + POINTER + b" image " + POINTER)
+SURFACE_FLUSH = re.compile(rb"flushing " + POINTER + b" ([0-9]{1,5})x([0-9]{1,5}) bounds " +
+                           RECT + b" bits " + POINTER)
+SURFACE_FREE = re.compile(rb"freeing " + POINTER + b" bits " + PTR)
 COOP = re.compile(rb"iface " + PTR + rb", window " + HEX + rb", flags " + HEX + rb"\.")
 FRONT = re.compile(rb"surface " + PTR + rb", rect .{1,64}, read " + HEX +
                    rb", swap_interval ([0-9]{1,3})\.")
@@ -45,6 +53,7 @@ FAMILIES = frozenset({
     "flip", "blt", "fill_request", "bltfast", "unlock", "release_dc",
     "front_write", "front_read", "clear_zero_rgb", "present_queue", "gdi_copy",
     "gl_present_tail", "gl_driver_request", "present_worker_return", "gdi_requested",
+    "x11_surface_flush_attempt",
 })
 PRESENT_FAMILIES = FAMILIES - {"gdi_requested", "front_read"}
 FRONT_INTERVALS = frozenset({"zero", "positive", "unknown"})
@@ -78,7 +87,7 @@ def valid_span(first, last, cap):
 
 
 class Trace:
-    """Pure incremental parser; no raw lines or pointer values survive feed."""
+    """Pure incremental parser; lifetimes hold private pointers, reports never do."""
     def __init__(self, *, armed=True):
         self.tail = b""
         self.armed = armed
@@ -86,6 +95,10 @@ class Trace:
         self.incomplete = None
         self.maps = set()
         self.coop = set()
+        self.surfaces = {}
+        self.surface_unavailable = False
+        self.surface_events = []
+        self.surface_seen = set()
         self.events = []
 
     def feed(self, chunk):
@@ -110,6 +123,7 @@ class Trace:
                 break
             if self.armed or any(tag in row for tag in (
                     b":x11drv:map_window ", b":x11drv:create_client_window ",
+                    b":x11drv:create_surface ", b":x11drv:x11drv_surface_destroy ",
                     b"_SetCooperativeLevel ")):
                 self._line(row)
 
@@ -130,6 +144,12 @@ class Trace:
         else:
             table.add(entry)
 
+    def _suppress_surfaces(self):
+        self.surfaces.clear()
+        self.surface_events.clear()
+        self.surface_seen.clear()
+        self.surface_unavailable = True
+
     def _line(self, line):
         m = HEADER.fullmatch(line.rstrip(b"\r"))
         if not m:
@@ -139,6 +159,7 @@ class Trace:
         if tick > MASK:
             return
         pid = int(pid, 16)
+        event = interval = None
         if kind == b"trace" and channel == b"x11drv":
             if func == b"map_window" and (mapping := MAP.fullmatch(body)):
                 hwnd, xid = (int(g, 16) for g in mapping.groups())
@@ -146,13 +167,41 @@ class Trace:
             elif func == b"create_client_window" and (mapping := CLIENT.fullmatch(body)):
                 hwnd, xid, _ = (int(g, 16) for g in mapping.groups())
                 self._bind_row(self.maps, (pid, hwnd, xid))
-            return
+            elif (not self.surface_unavailable and func == b"create_surface"
+                  and (creation := SURFACE_CREATE.fullmatch(body))):
+                ptr, xid = (int(creation[i], 16) for i in (1, 2))
+                left, top, right, bottom = (int(creation[i]) for i in (3, 4, 5, 6))
+                bits, end, image = (int(creation[i], 16) for i in (7, 8, 9))
+                if ptr:
+                    key = pid, ptr
+                    if key in self.surfaces:
+                        self.surfaces[key] = None  # Ambiguous lifetime until a destroy.
+                    elif len(self.surfaces) >= BIND_LIMIT:
+                        # This optional breadcrumb must not invalidate the
+                        # independently bounded DirectDraw/worker receipt.
+                        self._suppress_surfaces()
+                    else:
+                        binding = ((xid, bits) if xid and bits and image and end > bits
+                                   and (right-left, bottom-top) == (640, 480) else None)
+                        self.surfaces[key] = binding
+                        if binding is not None:
+                            if (pid, xid) not in self.surface_seen and len(self.surface_seen) >= BIND_LIMIT:
+                                self._suppress_surfaces()
+                            else:
+                                self.surface_seen.add((pid, xid))
+            elif func == b"x11drv_surface_destroy" and (dead := SURFACE_FREE.fullmatch(body)):
+                self.surfaces.pop((pid, int(dead[1], 16)), None)
+            elif func == b"x11drv_surface_flush" and (flush := SURFACE_FLUSH.fullmatch(body)):
+                bound = self.surfaces.get((pid, int(flush[1], 16)))
+                width, height, left, top, right, bottom = [int(flush[i]) for i in range(2, 8)]
+                if (bound is not None and int(flush[8], 16) == bound[1] and (width, height) == (640, 480)
+                        and max(0, left) < min(width, right) and max(0, top) < min(height, bottom)):
+                    event, interval = "x11_surface_flush_attempt", bound[0]
         if (kind == b"trace" and channel == b"ddraw" and
                 re.fullmatch(rb"ddraw[1247]_SetCooperativeLevel", func) and (coop := COOP.fullmatch(body))):
             hwnd, flags = (int(g, 16) for g in coop.groups())
             self._bind_row(self.coop, (pid, hwnd, flags))
             return
-        event = interval = None
         if kind == b"trace" and channel == b"ddraw":
             # Later wrappers can funnel into v1; never double count them.
             if func == b"ddraw_surface1_Flip" and FLIP.fullmatch(body):
@@ -194,7 +243,12 @@ class Trace:
                     event = "clear_zero_rgb"
         elif kind == b"err" and channel == b"winediag" and body == b"Disabling 3D support.":
             event = "gdi_requested"
-        if event:
+        if event == "x11_surface_flush_attempt":
+            if len(self.surface_events) >= EVENT_LIMIT // 4:
+                self._suppress_surfaces()
+            else:
+                self.surface_events.append((pid, tick, interval))
+        elif event:
             if len(self.events) == EVENT_LIMIT:
                 self.invalidate("trace_event_limit")
             else:
@@ -218,6 +272,11 @@ class Trace:
                        for a, b in zip(samples, samples[1:]))):
             return {"status": "clock_unverified"}
         events = [(tick, event, interval) for owner, tick, event, interval in self.events if pid == owner]
+        surface = [(tick, "x11_surface_flush_attempt", None) for owner, tick, drawable in self.surface_events
+                   if not self.surface_unavailable and owner == pid and drawable == xid]
+        surface_budget = self.surface_unavailable or len(events) + len(surface) > EVENT_LIMIT
+        if not surface_budget:
+            events.extend(surface)
         if not events:
             return {"status": "events_unobserved"}
         # No receipt until a bounded later event from this PID has drained.
@@ -253,7 +312,9 @@ class Trace:
                 "cooperative_normal_requested": any(flags & 8 for flags in coop),
                 "event_counts": dict(families),
                 "transitions": dict(transitions), "black_onset_associations": dict(onsets),
-                "colored_recovery_associations": dict(recoveries)}
+                "colored_recovery_associations": dict(recoveries),
+                "x11_surface": ("budget" if surface_budget else "owned_attempt" if surface
+                                else "no_owned_attempt" if (pid, xid) in self.surface_seen else "target_unbound")}
         if intervals:
             report["front_write_intervals"] = {
                 "events": dict(intervals), "black_onset": dict(interval_onsets),
