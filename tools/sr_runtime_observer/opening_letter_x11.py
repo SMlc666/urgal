@@ -93,9 +93,12 @@ class Mouse(Recorder):
             raise Unobserved("input_send")
 
 
-def actuate(window, approve, checkpoint, sample=None, *, target=TARGET, verify_held=None):
+def actuate(window, approve, checkpoint, sample=None, *, target=TARGET, verify_held=None,
+            sample_after=None):
     """Single guarded full pair; optional visible captures around the edges."""
-    if target not in ACTUATION_TARGETS or (verify_held is not None and target != ALBUM_EXIT):
+    if (target not in ACTUATION_TARGETS or (verify_held is not None and target != ALBUM_EXIT)
+            or (sample_after is not None and (target != ALBUM_EXIT or sample is None
+                    or verify_held is None or (window.role,window.depth) != ("port",24)))):
         raise Unobserved("input_scope")
     frames = []
     with recorder(window, factory=lambda *a: Mouse(*a, target=target)) as mouse:
@@ -149,7 +152,7 @@ def actuate(window, approve, checkpoint, sample=None, *, target=TARGET, verify_h
             else:
                 # Retain the immediate post-up image before slower external
                 # ownership checks. The caller rechecks scope before credit.
-                frames.append(sample())
+                frames.append((sample if sample_after is None else sample_after)())
             mouse.pump(time.monotonic_ns())
         finally:
             if cleanup:
