@@ -28,11 +28,12 @@ from option_pair import Window
 class RoomProjection(Projection):
     """Read only the fixed, fresh, same-role private projection protocol."""
 
-    def __init__(self, path, nonce, *, env12_enabled=False, **options):
-        if type(env12_enabled) is not bool:
+    def __init__(self, path, nonce, *, env12_enabled=False, actor_motion=False, **options):
+        if type(env12_enabled) is not bool or type(actor_motion) is not bool or (actor_motion and not env12_enabled):
             raise ValueError("invalid port ENV12 projection")
         super().__init__(path, nonce, **options)
         self.env12_enabled = env12_enabled
+        self.actor_motion = actor_motion
         # A single state-file generation cannot supply an >=80ms cohort.
         self.max_age_ns = 72 * NS_MS
         self.strict_file = True
@@ -67,12 +68,15 @@ class RoomProjection(Projection):
                 if payload == f"room {pc}".encode("ascii"):
                     return pc
             return room.ROOM_PC if payload == b"ordinary 790" else None
+        if self.actor_motion and phase in ("env12","actor"):
+            from opening_port_actor_route import decode
+            return decode(payload,phase)
         if phase == "env12" and self.env12_enabled:
             from opening_a01_env12 import Stamp
             return {b"env12 pre": Stamp.PRE_READY, b"env12 timer": Stamp.TIMER_SELECTED,
                     b"env12 final": Stamp.FINAL_SELECTED}.get(payload)
         if phase == "ordinary":
-            if self.env12_enabled and payload == b"env12 pre":
+            if self.env12_enabled and payload == (b"actor env pre" if self.actor_motion else b"env12 pre"):
                 return 956
             match = re.fullmatch(rb"ordinary ([0-9]{3})", payload)
             if match and int(match[1]) in ordinary.WAITS:
@@ -229,11 +233,12 @@ def _run(window, projection, checkpoint, *, through_956, clock, sleep, owner):
     return result
 
 
-def capture_port(obs, run, role, process, xid, *, nonce, through_956=False, after_ordinary=None):
+def capture_port(obs, run, role, process, xid, *, nonce, through_956=False, after_ordinary=None, actor_motion=False):
     """Call only inside the single owned port role with port_room_state=True."""
     reason = "story_prefix_opening"
     try:
         if (role != "port" or type(through_956) is not bool or process.poll() is not None
+                or type(actor_motion) is not bool or (actor_motion and after_ordinary is None)
                 or (after_ordinary is not None and (not through_956 or not callable(after_ordinary)))
                 or (run/".seal-enabled").exists() or (run/".seal-enabled").is_symlink()):
             raise Unobserved("ordinary_scope")
@@ -242,7 +247,8 @@ def capture_port(obs, run, role, process, xid, *, nonce, through_956=False, afte
         if (not stat.S_ISDIR(node.st_mode) or node.st_uid != os.getuid()
                 or stat.S_IMODE(node.st_mode) != 0o700):
             raise Unobserved("ordinary_scope")
-        projection = RoomProjection(folder/"letter-state", nonce, env12_enabled=after_ordinary is not None)
+        projection = RoomProjection(folder/"letter-state", nonce, env12_enabled=after_ordinary is not None,
+                                    **({"actor_motion":True} if actor_motion else {}))
         refs = opening_refs(run/"pair")
         opening_pair.inspect(run/"pair"/"opening"/role, role, refs, manifest_version=2,
                              analyze=lambda rows, refs: opening_pair.measure(rows, refs, first_wait_only=True))

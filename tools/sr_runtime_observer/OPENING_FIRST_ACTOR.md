@@ -259,8 +259,31 @@ calendar at PC1162 is **11/27 18:06** and still belongs to period 1 under
 #111: that execution identified only the calendar guard that refused.
 
 The native-only optical sidecar binds that exact calendar in its private
-same-role lease before/after each sample; the port/generated 18:00 fixture
-is separately typed and cannot admit an original. Neither adjacent minute
+same-role lease before/after each sample. Port evidence stays separately
+typed even when both endpoint times are 18:06. Neither adjacent minute
 nor another date, hour, scene, owner or panel is accepted. The optical
 clock digits and room/portrait guards must stay fixed across the cohort.
 No raw date value or timestamp is added to public rows.
+
+### Port-side checkpoint (separate bridge, not a paired verdict)
+
+An opt-in port projection continues the naturally owned PC956 role. It
+records the typed ENV12 selection/timer/PC994 state without borrowing the
+isolated ENV12 audio-arm gain or PCM checks. The existing XRecord driver
+still requires one independently owned input pair for ENV12, then exactly
+seven ordinary pairs down the actor route; neither timer nor PC1162 is an
+input target. The role-specific port countdown comes from its own live
+VM timer state. A native countdown written into that route is refused.
+
+Before the TEXT/TIMER accumulator, a port-only software run from Title
+(38 settled accepts) reached PC1162 with BG1260, centered actor90 and the
+wrong 11/27 18:00 scene-entry clock. The v2 pair requires the fixed port
+runtime and independently checks the exact minute at each typed actor
+wait. It does not inject six minutes or establish live-host parity by
+presence alone. See [the scoped same-worker comparator](OPENING_PORT_ACTOR_OPTICAL.md).
+
+The authored software proof can run via `test_hy_opening_story_prefix_live.gd --
+--actor-projection` using the existing approved disposable game input,
+NoSync settings and built native codec. Default A01 room and both existing
+ENV12 monitor roles remain unchanged. No game files, pixels, times or raw
+state are added to public logs.

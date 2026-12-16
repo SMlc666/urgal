@@ -87,13 +87,21 @@ def actor_insert(before, after):
             and all(18*total <= hot for hot,total in map(changed,CORE)))
 
 
-def observe(proof, scope, sample, click, checkpoint, *, clock, sleep, passive_effects=None):
+def observe(proof, scope, sample, click, checkpoint, *, clock, sleep, passive_effects=None, timer_role="original"):
     """Seven fixed eligible pairs; no pair at the timer or target."""
     from native_story_trigger import ActorTimer
     from opening_a01_env12 import ActionProof, Sample
     from opening_a01_room_ordinary import _body, _optics
     from opening_escape_stable import NS_MS, Unobserved, valid
     from opening_letter_route import FRAME_MS, GAP_MS, MAX_HOLD_MS
+
+    if timer_role == "original":
+        timer_type = ActorTimer
+    elif timer_role == "port":
+        from opening_port_actor_route import PortTimer
+        timer_type = PortTimer
+    else:
+        raise Unobserved("actor_scope")
 
     if (type(proof) is not ActionProof or scope is None or proof.scope is not scope
             or not valid(proof.terminal,FRAME_MS) or proof.terminal.end > clock()
@@ -122,7 +130,7 @@ def observe(proof, scope, sample, click, checkpoint, *, clock, sleep, passive_ef
         gap = span.begin-previous
         previous = span.end
         stamp = None
-        if type(f.before) is ActorTimer and type(f.after) is ActorTimer:
+        if type(f.before) is timer_type and type(f.after) is timer_type:
             start,end = f.before.remaining,f.after.remaining
             if type(start) is int and type(end) is int and 0 <= end <= start <= 45:
                 stamp = TIMER_PC

@@ -97,8 +97,10 @@ class Display:
         return _grab565(self.api, self.display, xid, 0, 0, *SIZE).tobytes()
 
 
-def checked_hierarchy(connection, root, desktop, app):
+def checked_hierarchy(connection, root, desktop, app, *, depth=16):
     """Return possible occlusion, not proof that the rectangle painted black."""
+    if depth not in (16,24):
+        raise Unverified("client depth")
     chain = (root, desktop, app) if desktop is not None else (root, app)
     if not all(chain) or len(set(chain)) != len(chain):
         raise Unverified("binding")
@@ -119,7 +121,7 @@ def checked_hierarchy(connection, root, desktop, app):
     for xid in chain:
         attrs = connection.attrs(xid)
         if ((attrs.root, attrs.width, attrs.height, attrs.map_state, attrs.window_class,
-             attrs.depth, attrs.border_width) != (root, *SIZE, 2, 1, 16, 0)
+             attrs.depth, attrs.border_width) != (root, *SIZE, 2, 1, depth, 0)
                 or connection.origin(xid, root) != (0, 0)):
             raise Unverified("client")
     # XQueryTree lists children bottom to top. An inferior of app can also

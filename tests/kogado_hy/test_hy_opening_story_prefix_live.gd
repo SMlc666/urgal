@@ -56,7 +56,8 @@ func _run() -> void:
 	var clear_projection := args == PackedStringArray(["--clear-projection"])
 	var env12_no_call := args == PackedStringArray(["--env12-no-call"])
 	var env12_check := args == PackedStringArray(["--env12-projection"]) or env12_no_call
-	var room_projection_check := args == PackedStringArray(["--room-projection"]) or env12_check
+	var actor_check := args == PackedStringArray(["--actor-projection"])
+	var room_projection_check := args == PackedStringArray(["--room-projection"]) or env12_check or actor_check
 	var ordinary := args == PackedStringArray(["--ordinary-to-956"]) or room_projection_check
 	var room_handoff := args == PackedStringArray(["--room-handoff"]) or ordinary
 	var last_letter := args == PackedStringArray(["--last-letter"]) or room_handoff
@@ -81,6 +82,7 @@ func _run() -> void:
 	if clear_projection or room_projection_check:
 		room_projection = room_projection_check
 		env12_projection = env12_check
+		actor_projection = actor_check
 		clear_pair_nonce = "0123456789abcdef0123456789abcdef"
 		if p.config_state.fps_mode != 0:
 			print("AUTHORED_PORT_PROJECTION_REQUIRES_NOSYNC")
@@ -185,8 +187,11 @@ func _run() -> void:
 			var mark: Vector2i = NOVEL_MARKER.get(vm.pc, Vector2i.ZERO)
 			var expect_projection := "ordinary %d" % vm.pc if vm.pc >= 790 else "interlude" if vm.pc == 174 \
 					else "wait %d %d %d" % [vm.pc, mark.x, mark.y]
-			if env12_check and vm.pc == 956:
-				expect_projection = "env12 pre"
+			if vm.pc == 956:
+				if env12_check:
+					expect_projection = "env12 pre"
+				elif actor_check:
+					expect_projection = "actor env pre"
 			if received_projection != expect_projection:
 				print("AUTHORED_PORT_ROOM_WAIT_PROJECTION_REFUSED pc=", vm.pc)
 				break
@@ -240,6 +245,11 @@ func _run() -> void:
 					print("AUTHORED_PORT_ROOM_PROJECTION_COHORT_REFUSED")
 					break
 				print("AUTHORED_PORT_ROOM_PROJECTION=PASS TRANSPORT=NOT_RUN ON_SCREEN=NOT_RUN")
+			if actor_check:
+				if not _check_actor_projection(vm):
+					break
+				await _finish(0)
+				return
 			if env12_check:
 				if not await _check_env12(vm, env12_no_call):
 					break
@@ -368,3 +378,65 @@ func _check_env12(vm: SR01ScriptVM, no_call: bool) -> bool:
 					" stop=994 terminal_clicks=0 transport=NOT_RUN clock=UNMAPPED")
 			return true
 	return false
+
+func _check_actor_projection(vm: SR01ScriptVM) -> bool:
+	var waits := [956, 994, 1016, 1028, 1040, 1052, 1064, 1112, 1162]
+	var timer_hits := {972:0, 1072:0}
+	if vm.time_minute != 5:
+		return false
+	for i in range(waits.size() - 1):
+		if vm.pc != int(waits[i]) or not vm.waiting_click or vm.revealing_text:
+			return false
+		click(TARGET, true)
+		click(TARGET, false)
+		var settled := false
+		for _step in range(480):
+			p._process(1.0 / 60.0)
+			_observe()
+			if timer_hits.has(vm.pc) and vm.pause_phase == vm.Pause.TIMER:
+				var token := "actor env timer" if vm.pc == 972 else "actor timer %d" % vm.pause_ticks
+				if received_projection != token:
+					return false
+				timer_hits[vm.pc] += 1
+			if vm.pc == int(waits[i+1]) and vm.waiting_click and not vm.revealing_text \
+					and p.avg_visible_chars == vm.message_buffer.length():
+				var token := "actor env final" if vm.pc == 994 else "actor wait %d" % vm.pc
+				if received_projection != token or not _room_optics(p.framebuffer.surface.image):
+					return false
+				# Only these two adjacent authored waits straddle the minute.
+				if vm.pc in [1028, 1040]:
+					var expected_minute := 5 if vm.pc == 1028 else 6
+					if vm.time_minute != expected_minute:
+						return false
+					vm.time_minute = 6 if vm.pc == 1028 else 5
+					_observe()
+					var wrong_early_minute_rejected := received_projection == "other"
+					vm.time_minute = expected_minute
+					_observe()
+					if not wrong_early_minute_rejected or received_projection != token:
+						return false
+				settled = true
+				break
+		if not settled:
+			return false
+	if int(timer_hits[972]) < 60 or int(timer_hits[1072]) < 45:
+		return false
+	# Endpoint state/geometry guards do not fabricate an effect and never
+	# approve another gesture. The old 18:00 behavior must be rejected.
+	vm.time_minute = 0
+	_observe()
+	var minute_rejected := received_projection == "other"
+	vm.time_minute = 6
+	vm.active_chars[1] = -1
+	_observe()
+	var actor_rejected := received_projection == "other"
+	vm.active_chars[1] = 90
+	p.config_state.effect_mode = 1
+	_observe()
+	var simple_rejected := received_projection == "other"
+	p.config_state.effect_mode = 0
+	_observe()
+	if not minute_rejected or not actor_rejected or not simple_rejected or received_projection != "actor wait 1162":
+		return false
+	print("PORT_FIRST_ACTOR_PROJECTION=PASS terminal_input=false source=authored_software optical_host=NOT_RUN")
+	return true

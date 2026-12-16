@@ -142,12 +142,12 @@ def _colon(seq, time):
     return abs(light(a) - light(b)) >= 3 and all(250 * MS <= g <= 780 * MS for g in gaps)
 
 
-def evaluate(take, *, verify_take=None):
+def evaluate(take, *, verify_take=None, classify_static=False):
     """Return independent sampled observations, never coverage or parity."""
     missing = dict.fromkeys(EFFECTS, "NOT_RUN")
     result = {"status": "NOT_RUN", "matrix": "NOT_RUN", "coverage_credit": "NONE", "effects": missing}
     try:
-        if not _valid(take, verify_take):
+        if not _valid(take, verify_take) or (classify_static and take.role != "port"):
             return dict(result, reason="unverified_passive_cohort")
         f = take.frames
         if any(q.crops[len(EFFECTS):] != f[0].crops[len(EFFECTS):] for q in f[1:]):
@@ -163,8 +163,13 @@ def evaluate(take, *, verify_take=None):
         # not credit those together as independently sampled effects.
         independent = tuple(k and all(changed[i] != other for j, other in enumerate(changed) if j != i)
                             for i, k in enumerate(ok))
-        effects = {key: "OBSERVED" if val else "NOT_RUN" for key, val in zip(EFFECTS, independent)}
-        status = "OBSERVED" if all(independent) else "PARTIAL" if any(independent) else "NOT_RUN"
+        effects = {}
+        for i, key in enumerate(EFFECTS):
+            effects[key] = ("OBSERVED" if independent[i] else
+                            "CHANGED_UNCLASSIFIED" if changed[i] else "STATIC") if classify_static else (
+                            "OBSERVED" if independent[i] else "NOT_RUN")
+        status = ("OBSERVED" if all(independent) else "PARTIAL"
+                  if any(v != "NOT_RUN" for v in effects.values()) else "NOT_RUN")
         return dict(result, status=status, scope=take.role, effects=effects)
     except (ValueError, TypeError, AttributeError, KeyError, OSError):
         return dict(result, reason="invalid_passive_cohort")
