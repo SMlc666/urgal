@@ -1,5 +1,7 @@
 """Generated port-only scope tests; no X11, Pulse or protected run."""
+import contextlib
 import hashlib
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -96,3 +98,26 @@ class PortEnv12Monitor(unittest.TestCase):
         self.assertEqual(row,port.REFUSAL)
         self.assertTrue(capture.call_args.kwargs["through_956"])
         self.assertTrue(callable(capture.call_args.kwargs["after_ordinary"]))
+
+    def test_owned_player_pulseaudio_is_explicit_not_inherited(self):
+        for enabled in (False,True):
+            nonce="ab"*16
+            case=self.run/("enabled" if enabled else "default")
+            case.mkdir()
+            obs=Mock()
+            obs.isolated_display.return_value=contextlib.nullcontext()
+            events=[]
+            def launch(argv,*_args,**_kwargs):
+                events.append((argv,list(os.environ.keys()),os.environ.get("SR_OPENING_PORT_ENV12_STATE")))
+                return Mock()
+            with patch.dict(os.environ,{"SR_OPENING_PORT_ENV12_STATE":"injected"}), \
+                    patch.object(host,"native_null_sink",return_value=contextlib.nullcontext()) as sound, \
+                    patch.object(host,"role_window",return_value="93"), patch.object(host.subprocess,"Popen",launch):
+                with host.owned_role(obs,case,"port","port","godot",self.run/"game",
+                                     {"SR_OPENING_PORT_ENV12_STATE":"injected"},letter_state=True,
+                                     clear_pair_nonce=nonce,port_room_state=True,port_env12_state=enabled):
+                    pass
+            argv,env,expected=events[0]
+            self.assertEqual(argv[argv.index("--audio-driver")+1],"PulseAudio" if enabled else "Dummy")
+            self.assertEqual(expected,"1" if enabled else None)
+            self.assertEqual(sound.call_count,int(enabled))

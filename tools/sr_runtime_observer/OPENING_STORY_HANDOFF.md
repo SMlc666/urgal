@@ -682,10 +682,14 @@ receipt gives the first bounded refusal per role or two observed endpoints.
 It exposes no frames, nonce or timestamps. This does not compare pixels,
 establish visual or audio parity, select ENV12, or validate Android.
 
-### Port-only ENV12 monitor sidecar (unwired)
+### Protected port-only ENV12 monitor sidecar
 
-The desktop Player sidecar is not a workflow mode. It must be run inside a
-new owned port role with an exact fresh private nonce, `port_room_state` and
+`story-port-env12-monitor-virtual` (selector 14) only accepts owner/main,
+verified cache-only and NoSync. It uses the pre-existing original role
+solely for private visual calibration, then restores the authenticated
+ZIP and measures one new port role. It has no original measurement
+result, source fallback, cache rewrite or artifact upload. The owned
+port role has an exact fresh private nonce, `port_room_state` and
 `port_env12_state` both enabled, and the existing scoped letter-state
 driver. The Player explicitly requires the PulseAudio driver for this
 projection. A normal paired PC956 invocation has neither the opt-in nor

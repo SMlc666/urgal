@@ -1407,6 +1407,114 @@ class HostedReadinessTest(unittest.TestCase):
         self.assertEqual(restores,[{"nosync":True}])
         self.assertEqual(json.loads(report.getvalue())["effects"],actor.EFFECT_STATUS)
 
+    def test_port_env12_entry_is_fixed_worker14_cache_only_no_artifact(self):
+        from opening_zip_cache import OriginalCache
+        import hosted_port_env12_monitor as port
+        from hosted_story_env12_monitor import INSTALLED, PRIVATE
+
+        mode=h.STORY_PORT_ENV12_MONITOR_MODE
+        base={h.CACHE_ONLY_NAME:"1",h.NOSYNC_NAME:"1","SR_OPENING_DRIVE_FILE_ID":""}
+        self.venv.unlink()
+        for bad in ({h.CACHE_ONLY_NAME:"0"},{h.NOSYNC_NAME:"0"},
+                    {"SR_OPENING_DRIVE_FILE_ID":"nonempty"},
+                    {h.ENV12_ARM_INPUT:"enabled"},{h.ACTOR_EFFECTS_INPUT:"1"}):
+            with patch.object(OriginalCache,"restore") as restore, patch.object(h.subprocess,"run") as worker:
+                rc,out=self.entry(mode,**(base|bad))
+                self.assertEqual(rc,2)
+                self.assertIn("port_env12_monitor_unverified",out)
+                restore.assert_not_called()
+                worker.assert_not_called()
+        with patch.object(OriginalCache,"restore",return_value=False), patch.object(h.subprocess,"run") as worker:
+            rc,out=self.entry(mode,**base)
+            self.assertEqual(rc,2)
+            self.assertIn("source_cache_only_unverified",out)
+            worker.assert_not_called()
+        source=self.base/INSTALLED
+        source.write_bytes(b"generated monitor never executed")
+        source.chmod(0o700)
+        row={"status":"OBSERVED","stage":"OWNED_MONITOR_SIGNAL","role":"port","clock":"UNMAPPED"}
+        for i,value in enumerate((row,dict(row,role="original"),dict(row,clock="MAPPED"),
+                                  dict(row,waveform="private"))):
+            def worker(argv,**kwargs):
+                run=Path(argv[-2])
+                env=kwargs["env"]
+                self.assertEqual(env[h.STORY_PREFIX_WORKER],"14")
+                self.assertEqual(env[h.MATCHED_NOSYNC_WORKER],"1")
+                self.assertEqual((run/PRIVATE).read_bytes(),source.read_bytes())
+                for key in (h.TITLE_MIX_WORKER,h.ENV12_ARM_WORKER,"SR_OPENING_DRIVE_FILE_ID",
+                            "SR_OPENING_REFS_DRIVE_FILE_ID","PULSE_SERVER","SR_OPENING_PORT_ENV12_STATE"):
+                    self.assertNotIn(key,env)
+                self.assertFalse((run/".seal-enabled").exists())
+                self.assertIn("420s",argv)
+                (run/"report.json").write_text(json.dumps(value))
+                return Mock(returncode=2)
+            with patch.object(OriginalCache,"restore",return_value=True), \
+                 patch.object(OriginalCache,"seal") as seal, patch("opening_evidence.publish") as upload, \
+                 patch.object(h,"set_diagnostic_nosync"), patch.object(h.subprocess,"run",worker):
+                rc,out=self.entry(mode,**base)
+            self.assertEqual(rc,2)
+            expected=row if i==0 else port.REFUSAL
+            self.assertIn("OPENING_STORY_PORT_ENV12_MONITOR="+json.dumps(expected,separators=(",",":")),out)
+            self.assertIn("ORIGINAL_PAIR=NOT_RUN",out)
+            self.assertNotIn("OPENING_STORY_ENV12_MONITOR=",out)
+            self.assertNotIn("waveform",out)
+            seal.assert_not_called()
+            upload.assert_not_called()
+        self.fetch.assert_not_called()
+        yaml=(h.ROOT/".github/workflows/manual-opening-draft.yml").read_text()
+        condition=next(line for line in yaml.splitlines() if "inputs.mode == 'real'" in line)
+        self.assertIn(f"inputs.mode == '{mode}'",condition)
+        for fragment in ("github.actor == github.repository_owner","github.triggering_actor == github.repository_owner",
+                         "github.ref == 'refs/heads/main'",") && inputs.cache_only && inputs.diagnostic_nosync"):
+            self.assertIn(fragment,condition)
+        for step in ("Check source presence without fetching","Save verified encrypted original ZIP",
+                     "Upload encrypted opening evidence"):
+            self.assertIn(f"inputs.mode != '{mode}'",yaml.split("- name: "+step,1)[1].splitlines()[1])
+        for key in ("OPENING_TITLE_AUDIO","OPENING_STORY_CACHE_ONLY"):
+            self.assertIn(f"inputs.mode == '{mode}'",next(line for line in yaml.splitlines() if key+":" in line))
+
+    def test_port_env12_private_calibration_then_only_one_prepared_port_role(self):
+        import native_opening_calibration as cal
+        import opening_first_route as route
+        import hosted_port_env12_monitor as port
+        from hosted_story_env12_monitor import PRIVATE
+
+        report,calls=io.BytesIO(),[]
+        game=self.base/"game"
+        @contextlib.contextmanager
+        def owned(_obs,_run,name,role,*_args,**kw):
+            calls.append((name,role,kw))
+            yield Mock(pid=32),"93"
+        def restore(run,folder,pin,**kw):
+            self.assertEqual((run,folder,pin,kw),(self.base,game,"pin",{}))
+            calls.append("restore-pristine")
+        def prepare(run):
+            self.assertEqual(run,self.base)
+            calls.append("port-profile")
+            return "fixture"
+        def live(_obs,fixture,run,process,xid,*,nonce,monitor,prepared):
+            self.assertEqual((run,process.pid,xid,monitor,prepared),
+                             (self.base,32,"93",self.base/PRIVATE,"fixture"))
+            self.assertTrue(callable(fixture.launch))
+            self.assertEqual(nonce,calls[3][2]["clear_pair_nonce"])
+            return port.REFUSAL.copy()
+        with patch.dict(os.environ,{"DISPLAY":":99"}), patch.object(h,"owned_role",owned), \
+             patch.object(h,"restore_game",restore), patch.object(h,"private_child",return_value=0), \
+             patch.object(route,"VirtualOpeningWindow",return_value=Mock()),patch.object(cal,"calibrate"), \
+             patch.object(h,"role_receipt",return_value=0), \
+             patch.object(port,"prepare_port_enabled",prepare), patch.object(port,"capture_port",live):
+            self.assertEqual(h.capture_roles(Mock(),self.base,"godot",game,{},report,
+                atlas=self.base/"atlas",original_digest="pin",virtual=True,matched_nosync=True,
+                story_prefix=True,story_port_env12=True),2)
+        self.assertEqual(calls[:3],[("calibration","original",{"virtual":True}),"restore-pristine","port-profile"])
+        self.assertEqual(calls[3][:2],("port","port"))
+        kw=calls[3][2]
+        self.assertRegex(kw["clear_pair_nonce"],r"^[0-9a-f]{32}$")
+        for key in ("port_room_state","port_env12_state","letter_state"):
+            self.assertIs(kw[key],True)
+        self.assertNotIn(kw["clear_pair_nonce"].encode(),report.getvalue())
+        self.assertEqual(json.loads(report.getvalue()),port.REFUSAL)
+
     def test_ordinary_pair_entry_has_strict_cache_scope_and_separate_receipt(self):
         from opening_zip_cache import OriginalCache
         import hosted_story_room_pair as pair

@@ -1,4 +1,4 @@
-"""Unwired port-only ENV12 monitor continuation for the live PC956 role.
+"""Port-only ENV12 monitor continuation for the live PC956 role.
 
 The caller must launch the normal Player on owned PulseAudio, supply a
 fresh private INI derived from the exact authored ZIP and opt in to
@@ -109,8 +109,22 @@ def capture_port(obs, fixture, run, process, xid, *, nonce, monitor, prepared):
 
     row = room_route(obs,run,"port",process,xid,nonce=nonce,through_956=True,
                      after_ordinary=continuation)
-    if (type(row) is dict and set(row) == {"status","stage","role","clock"}
+    return row if observed(row) else REFUSAL.copy()
+
+
+def observed(row):
+    return (type(row) is dict and set(row) == {"status","stage","role","clock"}
             and (row["status"],row["role"],row["clock"]) == ("OBSERVED","port",UNMAPPED)
-            and row["stage"] in STAGES.values()):
-        return row
+            and row["stage"] in STAGES.values())
+
+
+def published(rc, path, read_report):
+    if rc == 2:
+        try:
+            with path.open("rb") as source:
+                row = read_report(source)
+            if observed(row):
+                return row
+        except (OSError,ValueError):
+            pass
     return REFUSAL.copy()
