@@ -90,6 +90,7 @@ for test in \
     tests/kogado_hy/test_hy_stage_water.gd \
     tests/kogado_hy/test_hy_stage_halo.gd \
     tests/kogado_hy/test_hy_weekday.gd \
+    tools/sr_runtime_observer/test_sr01_checkpoint_inventory.gd \
     tests/kogado_hy/test_hy_script_calendar.gd \
     tests/kogado_hy/test_hy_place_label.gd \
     tests/test_entis_hosted_player.gd \
@@ -152,6 +153,11 @@ for test in \
     if [[ "$test" == tests/kogado_hy/test_hy_keysound_polyphony.gd ]] &&
             ! grep -Fxq 'Hy keysound polyphony: observations=9 failures=0' "$log"; then
         echo 'Hy keysound polyphony did not complete all software PCM observations.' >&2
+        exit 1
+    fi
+    if [[ "$test" == tools/sr_runtime_observer/test_sr01_checkpoint_inventory.gd ]] &&
+            ! grep -Fxq 'SR01_INVENTORY_GENERATED_TEST failures=0' "$log"; then
+        echo 'SR01 checkpoint inventory did not finish all generated controls.' >&2
         exit 1
     fi
     # Godot may log a script failure without returning a nonzero process code.
