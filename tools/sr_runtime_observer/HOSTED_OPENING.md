@@ -118,6 +118,13 @@ A failed run can distinguish recorder faults such as a positive-length
 Pulse monitor hole from a capture timeout, slow polling, or window
 ownership loss. The fixed stages never expose PCM or stderr and never
 count a failed capture as silence.
+The [first exact socket failure](https://github.com/SMlc666/urgal/actions/runs/49732637636)
+occurred under a nested title-hover role name. The Linux Unix socket path
+length is checked in bytes before starting the daemon. Like the title-mix
+worker, hover uses one short role name at a time, with a clean private
+directory for each arm. A valid Pulse response cannot stand in for
+identity of the actual owned filesystem socket; the daemon and recorder
+must agree on that exact path.
 
 The transition through parked PC174 is an **ordinary** dialogue interlude,
 not another letter page. Authored A01 consumes the mode-off input at PC140,

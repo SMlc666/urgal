@@ -572,12 +572,30 @@ def private_child(obs, argv, env, seconds, stdout=subprocess.DEVNULL):
         obs.terminate(child)
 
 
+# Linux sockaddr_un.sun_path has 108 bytes including the NUL. Both
+# PulseAudio's Unix listener and client truncate to this field; never
+# accept a pactl reply as proof the requested filesystem path exists.
+def pulse_socket_path(sandbox):
+    sock = sandbox / "pulse" / "native"
+    if not sock.is_absolute() or not 0 < len(os.fsencode(sock)) <= 107:
+        raise ValueError("owned Pulse socket path is out of bounds")
+    return sock
+
+
+def owned_pulse_socket(sock):
+    try:
+        node = sock.stat(follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    return (node.st_dev, node.st_ino) if stat.S_ISSOCK(node.st_mode) and node.st_uid == os.getuid() else None
+
+
 @contextlib.contextmanager
 def native_null_sink(obs, sandbox):
     """Match the existing original's DirectSound startup on headless hosts."""
-    folder = sandbox / "pulse"
+    sock = pulse_socket_path(sandbox)
+    folder = sock.parent
     folder.mkdir(mode=0o700)
-    sock = folder / "native"
     os.environ.update(PULSE_RUNTIME_PATH=str(folder), PULSE_SERVER="unix:" + str(sock))
     process = subprocess.Popen([
         "pulseaudio", "-n", "--daemonize=no", "--exit-idle-time=-1",
@@ -587,15 +605,19 @@ def native_null_sink(obs, sandbox):
     ], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
        stderr=subprocess.DEVNULL)
     try:
+        token = None
         for _ in range(30):
             obs.STOP.checkpoint()
-            if sock.is_socket() or not obs.leader_running(process):
+            token = owned_pulse_socket(sock)
+            if token is not None or not obs.leader_running(process):
                 break
             time.sleep(.2)
+        if token is None:
+            raise RuntimeError("owned Pulse socket unavailable")
         check = obs.command(["pactl", "list", "short", "sinks"])
-        if check.returncode != 0 or not any(
-                len(row.split()) >= 2 and row.split()[1] == "sr_probe"
-                for row in check.stdout.splitlines()):
+        if (check.returncode != 0 or token != owned_pulse_socket(sock)
+                or not any(len(row.split()) >= 2 and row.split()[1] == "sr_probe"
+                           for row in check.stdout.splitlines())):
             raise RuntimeError("original null sink unavailable")
         yield
     finally:
