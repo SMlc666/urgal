@@ -56,6 +56,8 @@ ESCAPE_PAIR_MODE = "escape-panel-virtual"
 ESCAPE_PAIR_WORKER = "SR_OPENING_WORKER_ESCAPE_PANEL"
 ALBUM_EXIT_MODE = "album-exit-virtual"
 ALBUM_EXIT_WORKER = "SR_OPENING_WORKER_ALBUM_EXIT"
+FREE_PLAY_MODE = "free-play-selector-virtual"
+FREE_PLAY_WORKER = "SR_OPENING_WORKER_FREE_PLAY_SELECTOR"
 LETTER_PAIR_MODE = "letter-continuation-virtual"
 LETTER_PAIR_WORKER = "SR_OPENING_WORKER_LETTER_ROUTE"
 STORY_PREFIX_MODE = "story-prefix-virtual"
@@ -754,6 +756,10 @@ def restore_game(run, game, digest, *, nosync=False):
 
 
 def inner(run, godot):
+    free_play_choice = os.environ.pop(FREE_PLAY_WORKER, "0")
+    if free_play_choice not in ("0", "1"):
+        raise ValueError("invalid Free Play worker")
+    free_play = free_play_choice == "1"
     album_choice = os.environ.pop(ALBUM_EXIT_WORKER, "0")
     if album_choice not in ("0", "1"):
         raise ValueError("invalid album exit worker")
@@ -822,6 +828,17 @@ def inner(run, godot):
                 "SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC", "SR_OPENING_NATIVE_PRESENT_TRACE",
                 "SR_OPENING_NATIVE_WINDOWED_LARGE"))):
         raise ValueError("invalid album exit fixture")
+    if free_play and (not godot or album_exit or title_monitor or matched_nosync
+            or letter_probe or escape_probe or story_prefix
+            or (run/".seal-enabled").exists() or (run/".seal-enabled").is_symlink()
+            or pins().get("reference_mode") != "native-calibration"
+            or any(os.environ.get(key) for key in (
+                CACHE_ONLY_NAME, NOSYNC_NAME, "SR_OPENING_EVIDENCE_PASSPHRASE",
+                "SR_OPENING_DRIVE_FILE_ID", "SR_OPENING_EXPECTED_DRIVE_ID_SHA256", "SR_OPENING_REFS_DRIVE_FILE_ID",
+                "SR_OPENING_REAL_VIRTUAL", "SR_OPENING_NATIVE_INPUT_DIAGNOSTIC",
+                "SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC", "SR_OPENING_NATIVE_PRESENT_TRACE",
+                "SR_OPENING_NATIVE_WINDOWED_LARGE"))):
+        raise ValueError("invalid Free Play fixture")
     if story_env12_monitor:
         from opening_env12_audio_capture import _monitor
         from hosted_story_env12_monitor import PRIVATE
@@ -879,7 +896,10 @@ def inner(run, godot):
         editor_ok = False
     if not editor_ok:
         with (run/"report.json").open("xb") as report:
-            if album_exit:
+            if free_play:
+                from hosted_free_play_pair import editor_failed
+                editor_failed(report)
+            elif album_exit:
                 from hosted_album_exit import editor_failed
                 editor_failed(report)
             elif title_click:
@@ -894,6 +914,10 @@ def inner(run, godot):
     if virtual and not calibration:
         raise ValueError("virtual comparison requires native calibration")
     with (run/"report.json").open("x+b") as report:
+        if free_play:
+            from hosted_free_play_pair import diagnose
+            return diagnose(owned_role, restore_game, private_child, diagnostic_nosync_ini, matrix_drain_adopted_children,
+                            obs, run, godot, game, common, report, expected["original_zip_sha256"], MAX_ZIP)
         if album_exit:
             # The private anchor script references imported global classes
             # and resources. A cold checkout must pass the same editor
@@ -1683,10 +1707,11 @@ def main():
     input_details, opening_details = {}, {}
     surface_details = present_details = large_details = title_mix_details = title_hover_details = title_click_details = album_exit_details = None
     story_prefix = story_clear_pair = story_late = story_clear_hold = story_room = story_ordinary = story_env12 = story_room_pair = story_first_actor = story_env12_monitor = False
-    story_details = None
+    story_details = free_play_details = None
     story_env12_arm = "enabled"
     try:
         mode = sys.argv[1]
+        free_play = mode == FREE_PLAY_MODE
         story_prefix = mode in STORY_PREFIX_MODES
         story_extension = mode == STORY_EXTENDED_MODE
         story_clear = mode == STORY_CLEAR_MODE
@@ -1719,9 +1744,9 @@ def main():
         album_exit = mode == ALBUM_EXIT_MODE
         title_click = mode == TITLE_CLICK_MODE
         audio_scope = title_mix or title_hover or title_click
-        if (nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, *STORY_PREFIX_MODES)
+        if (nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, FREE_PLAY_MODE, *STORY_PREFIX_MODES)
                         or not cache_only)
-                or ((audio_scope or escape_probe or letter_probe or album_exit or story_prefix) and (not nosync or not cache_only))):
+                or ((audio_scope or escape_probe or letter_probe or album_exit or free_play or story_prefix) and (not nosync or not cache_only))):
             raise SourceFailure(SourceStage.NOSYNC_INVALID)
         if mode == "rehearse":
             if cache_only:
@@ -1730,7 +1755,7 @@ def main():
             import sr_accept
             print("PREFLIGHT=PASS ORIGINAL_PAIR=NOT_RUN")
             return 0
-        if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, *STORY_PREFIX_MODES, "input-diagnostic",
+        if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, FREE_PLAY_MODE, *STORY_PREFIX_MODES, "input-diagnostic",
                          "input-virtual-desktop", "surface-virtual-desktop",
                          "surface-virtual-gdi", "surface-virtual-windowed", "present-trace-virtual",
                          CORE_TRACE_MODE, WARNING_TRACE_MODE, WARNING_TRACE_NO_SHM_MODE, "surface-virtual-windowed-large", MATRIX_MODE, FPS_MATRIX_MODE, "check-source")
@@ -1740,8 +1765,8 @@ def main():
         a = os.environ.pop("SR_OPENING_DRIVE_FILE_ID", "")
         a_pin = os.environ.pop("SR_OPENING_EXPECTED_DRIVE_ID_SHA256", "")
         b = os.environ.pop("SR_OPENING_REFS_DRIVE_FILE_ID", "")
-        if story_env12_monitor and (a or a_pin or b):
-            raise ValueError("original monitor has no locator")
+        if (story_env12_monitor or free_play) and (a or a_pin or b):
+            raise ValueError("cache-only scope has no locator")
         calibration = expected.get("reference_mode") == "native-calibration"
         diagnostic = mode in ("input-diagnostic", "input-virtual-desktop")
         virtual = mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, *STORY_PREFIX_MODES)
@@ -1757,12 +1782,12 @@ def main():
             raise SourceFailure(SourceStage.CACHE_ONLY_INVALID)
         matrix_only = mode in (MATRIX_MODE, FPS_MATRIX_MODE)
         native_only = trace_only or wide_only or matrix_only
-        if cache_only and not ((native_only or matched_nosync or audio_scope or album_exit) and calibration):
+        if cache_only and not ((native_only or matched_nosync or audio_scope or album_exit or free_play) and calibration):
             raise SourceFailure(SourceStage.CACHE_ONLY_INVALID)
-        if (diagnostic or virtual or surface_only or native_only or album_exit) and not calibration:
+        if (diagnostic or virtual or surface_only or native_only or album_exit or free_play) and not calibration:
             raise ValueError("mode requires native calibration")
         cursor = "source_missing"
-        if not story_prefix and (not a or (not calibration and not b)):
+        if not (story_prefix or free_play) and (not a or (not calibration and not b)):
             raise ValueError("missing private source")
         if a_pin and not story_prefix:
             if not re.fullmatch("[0-9a-f]{64}", a_pin):
@@ -1792,7 +1817,7 @@ def main():
         python = temp/"urgal-gdown"/"bin"/"python"
         # Keep the venv interpreter's original path so its package resolution
         # still uses that venv. Check both local executables before any fetch.
-        if any(not p.is_file() or not os.access(p, os.X_OK) for p in (godot, None if story_prefix else python) if p is not None):
+        if any(not p.is_file() or not os.access(p, os.X_OK) for p in (godot, None if story_prefix or free_play else python) if p is not None):
             raise ValueError("runner executables")
         with tempfile.TemporaryDirectory(prefix="urgal-opening-", dir=temp) as d:
             run = Path(d)
@@ -1842,6 +1867,8 @@ def main():
                 (run/".seal-enabled").touch(mode=0o600, exist_ok=False)
             if album_exit:
                 env[ALBUM_EXIT_WORKER] = "1"
+            if free_play:
+                env[FREE_PLAY_WORKER] = "1"
             if diagnostic:
                 env["SR_OPENING_NATIVE_INPUT_DIAGNOSTIC"] = ("virtual" if mode == "input-virtual-desktop" else "1")
             if virtual:
@@ -1897,6 +1924,8 @@ def main():
                 print("OPENING_FPS_PROFILE=" + profile)
             elif album_exit:
                 print("OPENING_FPS_PROFILE=album_exit_nosync")
+            elif free_play:
+                print("OPENING_FPS_PROFILE=free_play_selector_nosync")
             elif title_mix:
                 print("OPENING_FPS_PROFILE=title_mix_nosync")
             elif title_hover:
@@ -1986,6 +2015,11 @@ def main():
                     # success table or port role is eligible in this mode.
                     _, stage = published_status(child.returncode, run/"report.json",
                                                 opening_details=opening_details, matched_nosync=True)
+            elif free_play:
+                from hosted_free_play_pair import published
+                free_play_details = published(child.returncode, run/"report.json", read_report)
+                if free_play_details is not None:
+                    stage = "free_play_selector"
             elif album_exit:
                 from hosted_album_exit import published
                 album_exit_details = published(child.returncode, run/"report.json", read_report)
@@ -2059,6 +2093,8 @@ def main():
         print("OPENING_RAIN_REPLAY=" + json.dumps(opening_details["rain_replay"], separators=(",", ":")))
     if title_mix_details is not None:
         print("OPENING_TITLE_MIX=" + json.dumps(title_mix_details, separators=(",", ":")))
+    if free_play_details is not None:
+        print("OPENING_FREE_PLAY_SELECTOR=" + json.dumps(free_play_details, separators=(",", ":")))
     if album_exit_details is not None:
         print("OPENING_ALBUM_EXIT=" + json.dumps(album_exit_details, separators=(",", ":")))
     if title_click_details is not None:
