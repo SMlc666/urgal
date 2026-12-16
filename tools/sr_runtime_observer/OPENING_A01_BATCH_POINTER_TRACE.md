@@ -23,7 +23,7 @@ generic device audit or application-handler acknowledgement.
 A prefix requires a fresh same-stream fiducial. The observer reads
 GetGeometry on its own control connection and waits for the exact request
 on the XRecord data stream, matching major opcode, length, target,
-control-client base and the recorded preceding request sequence. Clock
+control-client base and one exact request sequence. Clock
 fields use the protocol flags rather than a cross-connection XSync
 assumption. The resulting local coverage bound is the **start** of that
 marked read; neither receipt time nor marker time is a presentation time.
@@ -40,8 +40,11 @@ send, and discard the role on uncertain input delivery.
 
 See [X.Org Record protocol, headers and contexts](https://www.x.org/docs/Xext/record.pdf)
 and [X.Org libXtst Record interface](https://xorg.freedesktop.org/archive/current/doc/libXtst/recordlib.html).
-The documented sequence is the preceding request; actual Xvfb/library
-conformance and protected timing are intentionally unverified here. The
+The protocol describes the preceding sequence. In the generated Noble
+Xvfb/libXtst [marker discriminator](https://github.com/SMlc666/urgal/actions/runs/49894171157/job/153762844267),
+the exact request instead reported its current sequence. This fixture uses
+only the observed relationship and refuses the preceding value; no
+protected timing or general Xserver conformance is claimed. The
 local generated test uses fake scope/transport receipts only and calls no
 X server or input API. This cannot prove protection against unrecorded
 device activity, physical input, or a malicious peer in a shared desktop;

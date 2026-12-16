@@ -122,8 +122,8 @@ class PointerTrace(Recorder):
             self._reject("batch_trace_marker_target")
             return
         if item.client_seq != seq:
-            self._reject("batch_trace_marker_this_sequence"
-                         if item.client_seq == ((seq+1)&MASK32)
+            self._reject("batch_trace_marker_preceding_sequence"
+                         if item.client_seq == ((seq-1)&MASK32)
                          else "batch_trace_marker_sequence")
             return
         if (not 0 < now-began <= MAX_ACK_MS*NS_MS or not 0 <= item.server_time <= MASK32
@@ -200,7 +200,10 @@ class PointerTrace(Recorder):
         # our own control client and independently seen on the data stream.
         seq=self.x11.XNextRequest(self.ctrl)
         began=self._clock()
-        self._marker=((seq-1)&MASK32,began)
+        # The generated Noble Xvfb/libXtst transport reports this request's
+        # sequence (job 153762844267), not the spec's preceding sequence.
+        # Accept exactly one relationship, never either value.
+        self._marker=(seq&MASK32,began)
         self._watermark=None
         root,x,y=XL(),I(),I()
         w,h,b,d=(c.c_uint() for _ in range(4))
