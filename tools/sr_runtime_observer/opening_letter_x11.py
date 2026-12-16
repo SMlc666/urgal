@@ -161,6 +161,7 @@ def actuate(window, approve, checkpoint, sample=None, *, target=TARGET, verify_h
 LONG_HOLD_MS = 220
 LONG_HOLD_CAP_MS = 290
 LONG_SAMPLE_PERIOD_MS = 24
+LONG_LATE_MIN_GAP_MS = 12
 LONG_TAIL_MS = 20
 
 
@@ -193,6 +194,10 @@ def actuate_story_clear_hold(window, approve, checkpoint, sample):
                 due = clock() + LONG_SAMPLE_PERIOD_MS * NS_MS
                 mouse.check_held_focus()
                 frames.append(sample())
+                # Start-to-start pacing alone can let a slow acquisition
+                # consume the entire required edge-to-edge spacing. The
+                # oracle still checks the actual measured brackets.
+                due = max(due, clock() + (LONG_LATE_MIN_GAP_MS + 1) * NS_MS)
                 mouse.check_held_focus()
                 while clock() < min(due, sample_until):
                     mouse.pump(min(due, sample_until))

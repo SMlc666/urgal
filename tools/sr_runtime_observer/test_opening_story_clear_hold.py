@@ -169,48 +169,72 @@ class LongClearTests(TestCase):
         for options in ({"ticks": 60}, {"wrong": True}, {"duplicate": True}, {"armed": False}):
             self.assertIsNone(pair(action._LongHoldPair, **options))
 
+    def actuate_generated(self, *, duration=2, lose=False):
+        now, calls, pieces = [10*NS_MS], [], []
+        class Mouse:
+            error = False
+            def pump(self, deadline):
+                now[0] = max(now[0],deadline)
+            def check_clear(self, *, focus):
+                assert focus
+            def check_button(self, held):
+                assert not held
+            def check_held_focus(self):
+                if lose and now[0] >= 220*NS_MS:
+                    raise Unobserved("input_scope")
+            def send(self, kind):
+                calls.append(("eligible",kind))
+                t=now[0]
+                self.pair.arm(kind,t)
+                now[0]+=2*NS_MS
+                self.pair.event(KeyReceipt(10,11,12,1,kind,t//NS_MS),now[0])
+                return t
+            def _send_unchecked(self, kind):
+                calls.append(("cleanup",kind))
+        def sample():
+            start=now[0]//NS_MS
+            width=duration if type(duration) is int else duration[min(len(pieces),len(duration)-1)]
+            now[0]+=width*NS_MS
+            pieces.append(start)
+            return shot(start,start+width,self.ink,self.wait,self.wait)
+        with patch.object(action.time, "monotonic_ns", lambda:now[0]), \
+                patch.object(action, "recorder", lambda *a,**k:nullcontext(Mouse())), \
+                patch.object(action, "record_scope"):
+            run = lambda: action.actuate_story_clear_hold(None,lambda:self.before,lambda:None,sample)
+            if lose:
+                with self.assertRaisesRegex(Unobserved,"input_scope"):
+                    run()
+                result = None
+            else:
+                result = run()
+        self.assertEqual(calls,[("eligible",KEY_PRESS),("cleanup" if lose else "eligible",KEY_RELEASE)])
+        return result,pieces
+
     def test_actual_actuator_sends_one_pair_or_cleanup_only_on_failed_focus(self):
         for lose in (False, True):
             with self.subTest(lost=lose):
-                now, calls, pieces = [10*NS_MS], [], []
-                class Mouse:
-                    error = False
-                    def pump(self, deadline):
-                        now[0] = max(now[0],deadline)
-                    def check_clear(self, *, focus):
-                        assert focus
-                    def check_button(self, held):
-                        assert not held
-                    def check_held_focus(self):
-                        if lose and now[0] >= 220*NS_MS:
-                            raise Unobserved("input_scope")
-                    def send(self, kind):
-                        calls.append(("eligible",kind))
-                        t=now[0]
-                        self.pair.arm(kind,t)
-                        now[0]+=2*NS_MS
-                        self.pair.event(KeyReceipt(10,11,12,1,kind,t//NS_MS),now[0])
-                        return t
-                    def _send_unchecked(self, kind):
-                        calls.append(("cleanup",kind))
-                def sample():
-                    start=now[0]//NS_MS
-                    now[0]+=2*NS_MS
-                    pieces.append(start)
-                    return shot(start,start+2,self.ink,self.wait,self.wait)
-                with patch.object(action.time, "monotonic_ns", lambda:now[0]), \
-                        patch.object(action, "recorder", lambda *a,**k:nullcontext(Mouse())), \
-                        patch.object(action, "record_scope"):
-                    if lose:
-                        with self.assertRaisesRegex(Unobserved,"input_scope"):
-                            action.actuate_story_clear_hold(None, lambda:self.before,lambda:None,sample)
-                    else:
-                        _, (down,up), frames, after = action.actuate_story_clear_hold(
-                            None, lambda:self.before,lambda:None,sample)
-                        self.assertEqual(held_pixels(self.before,down,up,frames),"old_ink")
-                        self.assertGreaterEqual(after.acquisition.interval.begin,up.end)
-                self.assertEqual(calls,[("eligible",KEY_PRESS),("cleanup" if lose else "eligible",KEY_RELEASE)])
+                result,pieces = self.actuate_generated(lose=lose)
                 self.assertGreaterEqual(len(pieces),8)
+                if result is not None:
+                    _, (down,up), frames, after = result
+                    self.assertEqual(held_pixels(self.before,down,up,frames),"old_ink")
+                    self.assertGreaterEqual(after.acquisition.interval.begin,up.end)
+
+    def test_slow_acquisitions_still_leave_a_verified_gap_before_next_sample(self):
+        for durations in (15, 24, (35,35,35,35,15)):
+            with self.subTest(durations=durations):
+                (before,(down,up),frames,_),_ = self.actuate_generated(duration=durations)
+                spans = [row.acquisition.interval for row in frames]
+                self.assertTrue(all(b.begin-a.end >= 12*NS_MS for a,b in zip(spans,spans[1:])))
+                self.assertEqual(up.begin-down.begin,220*NS_MS)
+                self.assertEqual(held_pixels(before,down,up,frames),"old_ink")
+
+    def test_long_acquisitions_without_two_late_samples_are_still_refused(self):
+        (before,(down,up),frames,_),_ = self.actuate_generated(duration=39)
+        self.assertEqual(up.begin-down.begin,220*NS_MS)
+        with self.assertRaises(HeldRefusal) as caught:
+            held_pixels(before,down,up,frames)
+        self.assertEqual(caught.exception.reason,"late_count")
 
 
 class HoldScope(TestCase):

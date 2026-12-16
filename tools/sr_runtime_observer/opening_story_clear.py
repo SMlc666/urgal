@@ -3,7 +3,7 @@ from PIL import ImageChops, ImageFilter, ImageStat
 
 from opening_escape_stable import NS_MS, Unobserved, geometry, valid
 from opening_letter_route import FRAME_MS, GAP_MS, State, novel_book_box, wait_state
-from opening_letter_x11 import LONG_HOLD_CAP_MS, LONG_HOLD_MS
+from opening_letter_x11 import LONG_HOLD_CAP_MS, LONG_HOLD_MS, LONG_LATE_MIN_GAP_MS
 
 INK = (58, 172, 580, 226)  # Old lower rows; the new page starts up at y48.
 CONTROLS = ((15, 60, 52, 280), (590, 60, 628, 280))
@@ -168,7 +168,7 @@ def held_pixels(before, down, up, frames):
         raise HeldRefusal(late[-1][2] or late[-2][2])
     if late[-2][0] != late[-1][0]:
         raise HeldRefusal("late_disagrees")
-    if late[-1][1].begin-late[-2][1].end < 12*NS_MS:
+    if late[-1][1].begin-late[-2][1].end < LONG_LATE_MIN_GAP_MS*NS_MS:
         raise HeldRefusal("late_spacing")
     if up.begin-last_end > 65*NS_MS:
         raise HeldRefusal("tail_gap")
