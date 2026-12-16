@@ -7,11 +7,18 @@ on:
       - .github/workflows/synthetic-wine-ddraw.yml
       - tools/hosted_synthetic/wine_ddraw_fixture.c
       - tools/hosted_synthetic/check_wine_ddraw.py
+      - tools/hosted_synthetic/ddraw_execution_trace.py
       - tools/hosted_synthetic/observe.py
       - tools/sr_runtime_observer/wine_present_trace.py
       - tools/sr_runtime_observer/wine_virtual_desktop.py
       - tools/sr_runtime_observer/opening_x11_diagnostic.py
   workflow_dispatch:
+    inputs:
+      ddraw_stage4_detail:
+        description: Baseline only with private, bounded Wine worker/WGL route diagnostics
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -31,6 +38,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends wine=9.0~repack-4build3 wine32:i386=9.0~repack-4build3 libwine:i386=9.0~repack-4build3 gcc-mingw-w64-i686-win32 xvfb xauth x11-utils xdotool python3-pil python3-numpy libgl1-mesa-dri libglx-mesa0
       - name: Observe separately bound generated positive and NoSync Flip profiles
+        env:
+          DDRAW_STAGE4_DETAIL: ${{ github.event_name == 'workflow_dispatch' && inputs.ddraw_stage4_detail && '1' || '0' }}
+          DDRAW_STAGE4_PR_DETAIL: ${{ github.event_name == 'pull_request' && github.repository == 'SMlc666/urgal' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'dot/51-synthetic-wine-ddraw' && '1' || '0' }}
         run: |
           set -euo pipefail
           umask 077
@@ -44,8 +54,18 @@ jobs:
           i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 -mwindows -o "$work/wine-ddraw.exe" tools/hosted_synthetic/wine_ddraw_fixture.c -lddraw -ldxguid -luser32
           file "$work/wine-ddraw.exe" | grep -Eq 'PE32 executable .*Intel 80386'
           /usr/bin/python3 -B tools/hosted_synthetic/check_wine_ddraw.py --self-test
+          if [[ "$DDRAW_STAGE4_DETAIL" = 1 ]]; then
+            timeout --foreground --kill-after=25s 220s /usr/bin/python3 -X faulthandler -B tools/hosted_synthetic/check_wine_ddraw.py --trace-detail "$work"
+            exit $?
+          fi
           baseline=0
           control=0
           timeout --foreground --kill-after=25s 220s /usr/bin/python3 -X faulthandler -B tools/hosted_synthetic/check_wine_ddraw.py "$work" || baseline=$?
           timeout --foreground --kill-after=25s 220s /usr/bin/python3 -X faulthandler -B tools/hosted_synthetic/check_wine_ddraw.py --no-withhold "$work" || control=$?
-          test "$baseline" = 0 && test "$control" = 0
+          detail=0
+          if [[ "$DDRAW_STAGE4_PR_DETAIL" = 1 ]]; then
+            mkdir -m 700 -- "$work/execution"
+            cp -- "$work/wine-ddraw.exe" "$work/execution/wine-ddraw.exe"
+            timeout --foreground --kill-after=25s 115s /usr/bin/python3 -X faulthandler -B tools/hosted_synthetic/check_wine_ddraw.py --trace-detail "$work/execution" || detail=$?
+          fi
+          test "$baseline" = 0 && test "$control" = 0 && test "$detail" = 0

@@ -17,6 +17,7 @@ from opening_first_route import VirtualOpeningWindow
 from opening_x11_diagnostic import Display, ERROR_HANDLER, _bind, checked_hierarchy, trace_sampler
 from wine_present_trace import FLIP, FRONT, HEADER, PRESENT, LiveTrace, Trace
 from xrecord_copyarea import verify_package
+from ddraw_execution_trace import event as execution_event, self_test as execution_test, stage4 as execution_stage4
 
 TITLE = "Urgal Synthetic DirectDraw"
 MODES = ("positive", "nosync")
@@ -65,14 +66,22 @@ def receipt_pending(record, phase, otherwise, sequence="baseline"):
 
 class DirectDrawTrace(Trace):
     """Reuse bounded Wine grammar; retain exact intervals privately for this fixture."""
-    def __init__(self):
+    def __init__(self, *, detail=False):
         super().__init__(armed=False)
         self.routes = []
+        self.detail = detail
+        self.backend = []
+        self.backend_overflow = False
 
     def _line(self, row):
         super()._line(row)
         if self.incomplete or not self.armed or (hit := HEADER.fullmatch(row)) is None:
             return
+        if self.detail and not self.backend_overflow and (observed := execution_event(row)) is not None:
+            if len(self.backend) == 96:
+                self.backend_overflow = True
+            else:
+                self.backend.append(observed)
         _, _, pid, kind, channel, fn, body = hit.groups()
         if kind != b"trace":
             return
@@ -92,13 +101,28 @@ class DirectDrawTrace(Trace):
 
 
 class Live(LiveTrace):
-    def __init__(self):
+    def __init__(self, *, detail=False):
         super().__init__()
-        self._trace = DirectDrawTrace()
+        self._trace = DirectDrawTrace(detail=detail)
+        if detail:
+            self.debug += ",+wgl"
 
     def proof(self, xid, hwnd):
         with self._lock:
             return route_proof(self._trace, xid, hwnd)
+
+    def execution(self, xid, hwnd, profile):
+        with self._lock:
+            if self._trace.incomplete or self._trace.backend_overflow:
+                return "not_joined"
+            try:
+                route = route_proof(self._trace,xid,hwnd)
+                if not check_route(route,profile,4):
+                    return "not_joined"
+            except StageError:
+                return "not_joined"
+            pid, _ = next((p,h) for p,h,x in self._trace.maps if x == xid)
+            return execution_stage4(self._trace.backend,pid,positive=profile=="positive")
 
 
 def route_proof(trace, xid, hwnd):
@@ -234,14 +258,14 @@ def enqueue(control, phase):
     require(os.pread(control.fd,5,0) == prefix[:phase], "command_commit")
 
 
-def collect(run, fixture, profile, sequence):
+def collect(run, fixture, profile, sequence, *, detail=False):
     with (observe.isolated_display(run, 16),
           observe.input_trace(run, "ddraw") as record,
           observe.input_trace(run, "ddraw-control") as control):
         env = record.environment()
         require(verify_package(env), "wine_package")
         desktop.configure(run, observe, env)
-        trace = Live()
+        trace = Live(detail=detail)
         env.update(WINEDEBUG=trace.debug,URGAL_SYNTH_DDRAW_SEQUENCE=sequence,
                    URGAL_SYNTH_DDRAW_CONTROL_WIN=control.environment()["URGAL_SYNTH_TRACE_WIN"])
         process = subprocess.Popen(["/usr/bin/wine", str(fixture), profile], env=env,
@@ -285,12 +309,18 @@ def collect(run, fixture, profile, sequence):
                                 print(f"SYNTH_DDRAW_POST_REFUSAL={label}:{stage}:{i}:{evidence}", flush=True)
                                 if i == 1:
                                     time.sleep(.025)
+                            if detail and phase == 4:
+                                print(f"SYNTH_DDRAW_STAGE4_EXECUTION={label}:"
+                                      f"{trace.execution(int(xid),hwnd,profile)}", flush=True)
                             raise
                         time.sleep(.12 if stage == "withheld" else .018)
                         require(image_matches() and
                                 check_route(trace.proof(int(xid), hwnd),profile,phase) and
                                 observe.receiver(process, xid) == owner, "destination_or_route_unstable")
                         print(f"SYNTH_DDRAW={label}:{stage}:X11_VERIFIED", flush=True)
+                        if detail and phase == 4:
+                            print(f"SYNTH_DDRAW_STAGE4_EXECUTION={label}:"
+                                  f"{trace.execution(int(xid),hwnd,profile)}", flush=True)
             finally:
                 observe.terminate(process)
 
@@ -362,6 +392,7 @@ def self_test():
     require(check_route((("flip",8),("front_write",0)),"nosync",1),"exact_nosync")
     require(check_route(target()*2,"positive",3),"omitted_flip_does_not_add_route")
     require(VISIBLE[0] != VISIBLE[-1] and not any(VISIBLE[1]),"independent_generated_colors")
+    execution_test(require)
     print("SYNTH_DDRAW=GENERATED_RECEIPT_CONTROLS_PASS")
 
 
@@ -372,6 +403,9 @@ if __name__ == "__main__":
             self_test()
         else:
             argv = sys.argv[1:]
+            detail = argv[:1] == ["--trace-detail"]
+            if detail:
+                argv = argv[1:]
             sequence = "no-withhold" if argv[:1] == ["--no-withhold"] else "baseline"
             if sequence == "no-withhold":
                 argv = argv[1:]
@@ -387,7 +421,7 @@ if __name__ == "__main__":
                 subdir = run / (profile if sequence == "baseline" else f"{profile}-{sequence}")
                 subdir.mkdir(mode=0o700)
                 try:
-                    collect(subdir, fixture, profile, sequence)
+                    collect(subdir, fixture, profile, sequence, detail=detail)
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
                     reason = str(exc) if type(exc) is StageError else type(exc).__name__
                     if type(exc) is RuntimeError and str(exc) == "owned authenticated Xvfb failed to become ready":

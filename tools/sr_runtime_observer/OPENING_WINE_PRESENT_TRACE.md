@@ -618,3 +618,41 @@ separate root, named desktop and exact child reads in one server bracket,
 and they distinguish equality/divergence, black, prior color, next color,
 other, or an unverified scope/read. They disclose no imagery and cannot
 turn an earlier refusal into acceptance or establish first-frame timing.
+
+[The hosted follow-up](https://github.com/SMlc666/urgal/actions/runs/49819879143/job/153499043066)
+found an actual black phase-4 raster, not just missing samples: the
+positive arm's last qualified bracket was black and both deferred
+root/desktop/child brackets agreed on black, independently in the
+baseline and no-withhold sequences. Both generated NoSync sequences
+recovered to the exact second color. Skipping phase-3 CPU preparation
+therefore did not prevent this generated failure. This does not show the
+source consumed at the failing phase-4 backend or explain the original.
+
+A manual, generated-only `ddraw_stage4_detail` workflow input (CLI
+`--trace-detail`) reruns the baseline with a bounded private `+wgl`
+trace. Ordinary PR checks do not enable it, and a black independent
+destination remains a failure. The fourth-phase label requires the
+existing exact HWND/XID and route receipts, one pinned swapchain and
+submission thread, earlier qualified generation boundaries, and an
+unambiguous worker thread/ordered backend sequence. It exposes neither
+handles nor raw trace, and can say `not_joined` if the exact stage cannot
+be bound. A WGL entry qualifies only when its HDC matches the exact
+same-thread GL context-ready line; it is not a server exchange.
+
+This ordering follows Wine 9, not guesses from the tail's wording:
+[command-stream Present](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/cs.c#L627-L683)
+calls the backend before its optional frame-duration message, which
+normally has no first-frame value. The
+[GL path and fallback](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/swapchain.c#L536-L589)
+share a tail after either GL or GDI fallback, and the
+[X11 WGL entry](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/opengl.c#L3109-L3178)
+logs before drawable lookup, then can take materially different GLX,
+copy or flush routes. Even a matched driver entry and returned worker
+cannot distinguish exchanged black from a stale or already-black source.
+Real X11 exchange evidence would need an independently bound exact
+drawable and route-specific request/completion; no single GLX message is
+required by every path. A post-flip primary DirectDraw lock is not that
+source witness either: it can load/map a different location after the
+operation. A current CPU source at the actual executed Wine branch,
+correct destination/generation and independent completion remain
+separate requirements.
