@@ -357,3 +357,96 @@ static func walk(vm: SR01ScriptVM, start_pc: int, load_next: Callable = Callable
 			return _result(rows, vm, pc, "stack_budget")
 		pc = next
 	return _result(rows, vm, pc, "instruction_budget")
+
+
+const ROUTE_MAX_WAITS := 64
+const ROUTE_TEXT_OPS := [0x40, 0x41, 0x42, 0x47]
+
+
+static func _route_report(vm: SR01ScriptVM, start_pc: int, stops: Array, last_wait: int,
+		pc: int, reason: String, pending_scopes: Dictionary = {}) -> Dictionary:
+	var scopes := pending_scopes.keys()
+	scopes.sort()
+	return {"script": vm.script_id, "seed_wait_pc": start_pc, "coverage": "UNKNOWN",
+		"coverage_credit": "NONE", "evidence": "AUTHORED_ROUTE_SKELETON_ONLY",
+		"segments": stops, "frontier": {"status": "unresolved", "pc": pc, "reason": reason,
+			"after_wait_pc": last_wait, "pending_operation_kinds": scopes}}
+
+
+## Derive exact next ordinary click-wait boundaries from a decoded authored
+## function. Only straight-line, locally bound operands are supported here;
+## neither an operation kind nor a wait cursor is an actuator authorization.
+static func route_skeleton(vm: SR01ScriptVM, start_parked_pc: int, budget: int = MAX_STEPS,
+		max_waits: int = ROUTE_MAX_WAITS) -> Dictionary:
+	var stops: Array = []
+	var anchor_op := start_parked_pc - 2
+	var bounds := _bounds(vm, anchor_op)
+	if not bounds.has(anchor_op) or bounds[anchor_op] != start_parked_pc \
+			or vm.code.decode_u16(anchor_op) != 0x49:
+		return _route_report(vm, start_parked_pc, stops, start_parked_pc, start_parked_pc, "invalid_wait_anchor")
+	var pc := start_parked_pc
+	var last_wait := start_parked_pc
+	var scopes := {}
+	var stack: Array[int] = []
+	var text_commands := 0
+	var layout_commands := 0
+	var draw_ops := 0
+	for i in range(clampi(budget, 0, MAX_STEPS)):
+		if stops.size() >= clampi(max_waits, 0, ROUTE_MAX_WAITS):
+			return _route_report(vm, start_parked_pc, stops, last_wait, pc, "wait_budget", scopes)
+		if not bounds.has(pc):
+			return _route_report(vm, start_parked_pc, stops, last_wait, pc, "instruction_boundary", scopes)
+		var op := vm.code.decode_u16(pc)
+		var next: int = bounds[pc]
+		if op == 0x00:
+			pass
+		elif op == 0x01:
+			stack.append(vm.code.decode_s32(pc + 2))
+			if stack.size() > MAX_STACK:
+				return _route_report(vm, start_parked_pc, stops, last_wait, pc, "stack_budget", scopes)
+		elif op == 0x49:
+			if not stack.is_empty() or (text_commands == 0 and scopes.is_empty()):
+				return _route_report(vm, start_parked_pc, stops, last_wait, pc, "unsafe_wait_shape", scopes)
+			var ordered_scopes := scopes.keys()
+			ordered_scopes.sort()
+			stops.append({"from_parked_pc": last_wait, "wait_opcode_pc": pc, "next_parked_pc": next,
+				"kind": "text_only" if scopes.is_empty() else "separate_owned_gate",
+				"operation_kinds": ordered_scopes, "text_commands": text_commands,
+				"layout_commands": layout_commands, "stage_commands": draw_ops,
+				"reached": "UNKNOWN"})
+			last_wait = next
+			scopes.clear()
+			text_commands = 0
+			layout_commands = 0
+			draw_ops = 0
+		elif op in OBS and OBS[op][1] not in ["media", "choice", "scene", "rhythm", "input"]:
+			var count: int = OBS[op][0]
+			if stack.size() < count:
+				return _route_report(vm, start_parked_pc, stops, last_wait, pc, "unbound_operand", scopes)
+			if op == 0x40:
+				if stack.back() <= 0 or stack.back() >= vm.strings.size():
+					return _route_report(vm, start_parked_pc, stops, last_wait, pc, "unbound_text", scopes)
+				text_commands += 1
+			elif op in ROUTE_TEXT_OPS:
+				layout_commands += 1
+			else:
+				var kind: String = OBS[op][1]
+				var detail: String = OBS[op][2]
+				if kind == "audio":
+					scopes["audio_" + String(AUDIO_LAYER.get(detail, "unknown"))] = true
+				elif kind == "visual":
+					scopes[String(VISUAL_BUCKET.get(detail, "visual_unknown"))] = true
+				else:
+					scopes[kind] = true
+					if kind == "stage":
+						draw_ops += 1
+				if not _rain_context(op, stack.back() if count > 0 else null).is_empty():
+					scopes["conditional_rain_context"] = true
+			stack.resize(stack.size() - count)
+		else:
+			# Do not finish a media/choice/scene segment, infer an action
+			# after it or follow unrelated stack/control instructions.
+			var reason := "media_not_entered" if op in [0x79, 0x7A] else "unsafe_unmodeled_instruction"
+			return _route_report(vm, start_parked_pc, stops, last_wait, pc, reason, scopes)
+		pc = next
+	return _route_report(vm, start_parked_pc, stops, last_wait, pc, "instruction_budget", scopes)

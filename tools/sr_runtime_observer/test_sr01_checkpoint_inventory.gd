@@ -95,7 +95,44 @@ func _aggregate_control() -> void:
 		and counts.coverage_credit == "NONE", "actor-bank, place, rain layer, invalid tier not RAIN_PAIR")
 
 
+func _route_control() -> void:
+	var txt := _op(0x01, 1) + _op(0x40)
+	var code := _op(0x49) + txt + _op(0x49) + txt + _op(0x49) \
+		+ _op(0x68) + _op(0x01, 1) + _op(0x46) + _op(0x01, 350) + _op(0x4B) + txt + _op(0x49) \
+		+ _op(0x8B) + _op(0x01, 1) + _op(0x64) + _op(0x79)
+	var vm := Inventory.decode(_image(code, 4, ["generated-route-line-NOT_IN_REPORT"]), 4)
+	var plan := Inventory.route_skeleton(vm, ENTRY + 2)
+	var segments: Array = plan.segments
+	_check(plan.coverage_credit == "NONE" and segments.size() == 3 and vm.executed_insns == 0,
+		"ordered route is not an actuator or evidence")
+	_check(segments.size() == 3 and segments[0].kind == "text_only" and segments[0].from_parked_pc == 18
+		and segments[0].wait_opcode_pc == 26 and segments[0].next_parked_pc == 28
+		and segments[1].from_parked_pc == 28 and segments[1].next_parked_pc == 38,
+		"derive and retain individual settled wait boundaries")
+	_check(segments.size() == 3 and segments[2].kind == "separate_owned_gate" and segments[2].reached == "UNKNOWN"
+		and segments[2].operation_kinds == ["audio_voice", "message_panel_request", "stage"],
+		"actor, panel and audio may not be crossed as text")
+	_check(plan.frontier.reason == "media_not_entered"
+		and plan.frontier.pending_operation_kinds == ["audio_bgm", "conditional_rain_context", "stage"]
+		and not JSON.stringify(plan).contains("generated-route-line-NOT_IN_REPORT"),
+		"pre-movie effects remain unconfirmed; plan never enters movie")
+	_check(Inventory.route_skeleton(vm, ENTRY + 4).frontier.reason == "invalid_wait_anchor",
+		"never promote an operand interior to a wait")
+	_check(Inventory.route_skeleton(vm, ENTRY + 2, 100, 1).frontier.reason == "wait_budget",
+		"bounded prefixes do not authorize another action")
+	var invalid := Inventory.decode(_image(_op(0x49) + _op(0x06, 6) + txt + _op(0x49),
+		4, ["generated"]), 4)
+	plan = Inventory.route_skeleton(invalid, ENTRY + 2)
+	_check(plan.frontier.reason == "unsafe_unmodeled_instruction" and plan.segments.is_empty(),
+		"calls must not be treated as an invisible text segment")
+	invalid = Inventory.decode(_image(_op(0x49) + _op(0x40) + _op(0x49), 4), 4)
+	_check(Inventory.route_skeleton(invalid, ENTRY + 2).frontier.reason == "unbound_operand",
+		"text requires its local operand")
+
+
+
 func _initialize() -> void:
+	_route_control()
 	_aggregate_control()
 	var code := _op(0x01, 1) + _op(0x40) + _op(0x01, 5000) + _op(0x48) \
 		+ _op(0x01, 12) + _op(0x01, 0) + _op(0x62) + _op(0x01, 33) + _op(0x4B) + _op(0x49) + _op(0x0F)

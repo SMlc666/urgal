@@ -32,7 +32,8 @@ func _failed(code: String) -> void:
 
 func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
-	if args.size() != 1 or args[0].get_file() != "Script.pak" or not args[0].is_absolute_path():
+	var actor_tail := args.size() == 2 and args[1] == "--a01-actor-tail"
+	if (args.size() != 1 and not actor_tail) or args[0].get_file() != "Script.pak" or not args[0].is_absolute_path():
 		_failed("args")
 		return
 	var file := FileAccess.open(args[0], FileAccess.READ)
@@ -55,6 +56,14 @@ func _initialize() -> void:
 		if raw.decode_u16(8 + i * 32) != 32:
 			_failed("scene_shape")
 			return
+	if actor_tail:
+		var a01 := _resolve("a01")
+		if a01.is_empty() or a01.vm.script_id != 1 or FileAccess.get_sha256(args[0]) != PIN:
+			_failed("actor_tail_seed")
+			return
+		print("SR01_ROUTE_SKELETON=", JSON.stringify(Inventory.route_skeleton(a01.vm, 1162)))
+		quit()
+		return
 	var reviews: Array = []
 	for alias in ["a01", "a02", "a03"]:
 		var start := _resolve(alias)
