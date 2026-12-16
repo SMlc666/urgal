@@ -27,7 +27,7 @@ STAGES = ("color", "black", "withheld", "color_next")
 BLOCKS = frozenset((
     "lock", "rgb565_layout", "locked_pixels", "unlock", "command_read", "command_order", "flip",
     "status", "status_timeout", "command_open", "profile", "sequence", "window_class", "window", "directdraw",
-    "cooperative", "display_mode", "primary", "backbuffer", "client_extent", "timer",
+    "cooperative", "display_mode", "primary", "backbuffer", "client_extent", "timer", "source_probe_arm",
 ))
 QUEUE_INTERVAL = re.compile(PRESENT.pattern.replace(rb"swap_interval [0-9]{1,3}", rb"swap_interval ([0-9]{1,3})"))
 

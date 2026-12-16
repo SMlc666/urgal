@@ -684,3 +684,16 @@ exporting handles or pixels. A true return is not display completion;
 the source DC's pixel generation is still unverified. The independent
 pixel gate and its refusal remain unchanged, and an unavailable or
 ambiguous relay does not replace them.
+
+The [generated stage-4 relay](https://github.com/SMlc666/urgal/actions/runs/49824828987/job/153516819319)
+subsequently qualified a true full-origin SRCCOPY with an exact cached
+destination HDC. All three independent X11 surfaces still agreed on
+black. That rules out a false return or unbound destination for this
+generated call; it does not verify what the renderer selected as source.
+
+The [disposable cooperative source recipe](../hosted_synthetic/wine9_ddraw_source/README.md)
+contains a test-only patch against the exact signed Noble Wine source.
+It carries actual DIB creation provenance and classifies the selected
+direct CPU raster before the existing phase-4 copy. It is not yet a
+linked or live-run custom Wine path, and remains separate from exact
+X11 request/completion and original-game evidence.

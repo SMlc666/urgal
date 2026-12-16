@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/synthetic-wine-ddraw.yml
       - tools/hosted_synthetic/wine_ddraw_fixture.c
+      - 'tools/hosted_synthetic/wine9_ddraw_source/**'
       - tools/hosted_synthetic/check_wine_ddraw.py
       - tools/hosted_synthetic/ddraw_execution_trace.py
       - tools/hosted_synthetic/ddraw_gdi_route.py
@@ -63,6 +64,8 @@ jobs:
           i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 -mwindows -o "$work/wine-ddraw.exe" tools/hosted_synthetic/wine_ddraw_fixture.c -lddraw -ldxguid -luser32
           file "$work/wine-ddraw.exe" | grep -Eq 'PE32 executable .*Intel 80386'
           /usr/bin/python3 -B tools/hosted_synthetic/check_wine_ddraw.py --self-test
+          cc -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -o "$work/source565-controls" tools/hosted_synthetic/wine9_ddraw_source/test_source565.c
+          "$work/source565-controls"
           PYTHONPATH=tools/sr_runtime_observer:tools/hosted_synthetic /usr/bin/python3 -B -m unittest test_ddraw_gdi_route
           if [[ "$DDRAW_STAGE4_GDI" = 1 ]]; then
             timeout --foreground --kill-after=25s 220s /usr/bin/python3 -X faulthandler -B tools/hosted_synthetic/check_wine_ddraw.py --gdi-relay "$work"

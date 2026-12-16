@@ -15,6 +15,7 @@ static HANDLE receipt, command_file;
 static IDirectDrawSurface7 *front, *back;
 static DWORD flip_flags;
 static BOOL no_withhold;
+static BOOL cooperative_source;
 static unsigned phase;
 
 static void mark(const char *label)
@@ -89,6 +90,10 @@ static void step(void)
         mark("withheld:3\n");
         return;
     }
+    // Cooperative disposable-Wine test only. The command stream may run
+    // after Flip returns, so keep this final-generation tag until teardown.
+    if (cooperative_source && phase == 4)
+        require(SetEnvironmentVariableA("URGAL_DDRAW_SOURCE_GENERATION","4"), "blocked:source_probe_arm\n");
     require(IDirectDrawSurface7_Flip(front, NULL, flip_flags) == DD_OK, "blocked:flip\n");
     wsprintfA(row, "return:%u\n", phase);
     mark(row);
@@ -161,6 +166,11 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR args, int show)
     require(command_file != INVALID_HANDLE_VALUE, "blocked:command_open\n");
     require(!lstrcmpA(args, "positive") || !lstrcmpA(args, "nosync"), "blocked:profile\n");
     flip_flags = !lstrcmpA(args, "positive") ? 0 : DDFLIP_NOVSYNC;
+    char source_opt_in[2];
+    cooperative_source = !flip_flags && GetEnvironmentVariableA("URGAL_SYNTH_DDRAW_COOPERATIVE",
+            source_opt_in,sizeof(source_opt_in)) == 1 && source_opt_in[0] == '1';
+    if (cooperative_source && GetEnvironmentVariableA("URGAL_DDRAW_SOURCE_GENERATION",NULL,0))
+        require(SetEnvironmentVariableA("URGAL_DDRAW_SOURCE_GENERATION",NULL), "blocked:source_probe_arm\n");
     char sequence[16];
     DWORD count = GetEnvironmentVariableA("URGAL_SYNTH_DDRAW_SEQUENCE", sequence, sizeof(sequence));
     require(count > 0 && count < sizeof(sequence) &&

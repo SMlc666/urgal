@@ -1,0 +1,172 @@
+--- a/dlls/wined3d/wined3d_private.h
++++ b/dlls/wined3d/wined3d_private.h
+@@ -3370,6 +3370,14 @@
+     {
+         HBITMAP bitmap;
+         HDC dc;
++        /* Cooperative generated test build only: creation-time CPU DIB backing. */
++        struct urgal_ddraw_source
++        {
++            HDC dc;
++            HBITMAP bitmap;
++            const void *bits;
++            unsigned int size, pitch;
++        } urgal_ddraw_source;
+     } *dc_info;
+
+     struct wined3d_texture_sub_resource
+@@ -4036,6 +4044,7 @@
+
+     struct wined3d_swapchain_state state;
+     HWND win_handle;
++    bool urgal_ddraw_source_in_present;
+ };
+
+ void wined3d_swapchain_activate(struct wined3d_swapchain *swapchain, BOOL activate);
+--- a/dlls/wined3d/texture.c
++++ b/dlls/wined3d/texture.c
+@@ -1222,6 +1222,22 @@
+     dc_info->dc = desc.hDc;
+     dc_info->bitmap = desc.hBitmap;
+
++    memset(&dc_info->urgal_ddraw_source, 0, sizeof(dc_info->urgal_ddraw_source));
++    if (!sub_resource_idx && !data.buffer_object && desc.pMemory
++            && desc.pMemory == texture->resource.heap_memory
++            && texture->resource.map_binding == WINED3D_LOCATION_SYSMEM
++            && !texture->sub_resources[0].offset && !texture->sub_resources[0].user_memory
++            && desc.Format == D3DDDIFMT_R5G6B5 && desc.Width == 640 && desc.Height == 480
++            && desc.Pitch >= 640 * 2 && desc.Pitch <= 4096
++            && texture->sub_resources[0].size >= desc.Pitch * 480)
++    {
++        dc_info->urgal_ddraw_source.dc = desc.hDc;
++        dc_info->urgal_ddraw_source.bitmap = desc.hBitmap;
++        dc_info->urgal_ddraw_source.bits = desc.pMemory;
++        dc_info->urgal_ddraw_source.size = texture->sub_resources[0].size;
++        dc_info->urgal_ddraw_source.pitch = desc.Pitch;
++    }
++
+     TRACE("Created DC %p, bitmap %p for texture %p, %u.\n", dc_info->dc, dc_info->bitmap, texture, sub_resource_idx);
+ }
+
+@@ -1259,6 +1275,7 @@
+         ERR("Failed to destroy dc, status %#lx.\n", status);
+     dc_info->dc = NULL;
+     dc_info->bitmap = NULL;
++    memset(&dc_info->urgal_ddraw_source, 0, sizeof(dc_info->urgal_ddraw_source));
+
+     wined3d_texture_get_bo_address(texture, sub_resource_idx, &data, texture->resource.map_binding);
+     if (data.buffer_object)
+--- a/dlls/wined3d/swapchain.c
++++ b/dlls/wined3d/swapchain.c
+@@ -23,9 +23,11 @@
+ #include "wined3d_private.h"
+ #include "wined3d_gl.h"
+ #include "wined3d_vk.h"
++#include "urgal_ddraw_source565.h"
+
+ WINE_DEFAULT_DEBUG_CHANNEL(d3d);
+ WINE_DECLARE_DEBUG_CHANNEL(d3d_perf);
++WINE_DECLARE_DEBUG_CHANNEL(urgalddraw);
+
+ void wined3d_swapchain_cleanup(struct wined3d_swapchain *swapchain)
+ {
+@@ -1272,6 +1274,56 @@
+     swapchain_frontbuffer_updated,
+ };
+
++/* Artificial PE fixture only, after its host starts generation four. */
++static BOOL urgal_ddraw_source_enabled(void)
++{
++    WCHAR generation[2], executable[MAX_PATH];
++    const WCHAR *name = executable;
++    DWORD i, length;
++
++    if (!TRACE_ON(urgalddraw)
++            || GetEnvironmentVariableW(L"URGAL_DDRAW_SOURCE_GENERATION", generation, ARRAY_SIZE(generation)) != 1
++            || generation[0] != '4')
++        return FALSE;
++    if (!(length = GetModuleFileNameW(NULL, executable, ARRAY_SIZE(executable)))
++            || length >= ARRAY_SIZE(executable))
++        return FALSE;
++    for (i = 0; i < length; ++i)
++        if (executable[i] == '\\' || executable[i] == '/')
++            name = &executable[i + 1];
++    return !lstrcmpiW(name, L"wine-ddraw.exe");
++}
++
++static void urgal_ddraw_classify_gdi_source(struct wined3d_swapchain *swapchain,
++        const struct wined3d_dc_info *front, HDC src, HDC dst, const RECT *rect, const POINT *offset)
++{
++    const struct urgal_ddraw_source *bound = &front->urgal_ddraw_source;
++    const struct wined3d_texture *texture = swapchain->front_buffer;
++    const struct wined3d_texture_sub_resource *sub = &texture->sub_resources[0];
++    static const char * const label[] = {"unverified", "color_next", "matches_prior_black", "other"};
++    enum urgal_ddraw_source_kind kind = URGAL_DDRAW_UNVERIFIED;
++    BOOL sysmem = !!(sub->locations & WINED3D_LOCATION_SYSMEM);
++    DIBSECTION dib;
++
++    /* GetObjectW normalizes stride and orientation: use the verified
++     * D3DKMT creation pitch and known top-down layout, not those fields. */
++    if (src && dst && src == bound->dc && front->bitmap == bound->bitmap
++            && rect->left == 0 && rect->top == 0 && rect->right == 640 && rect->bottom == 480
++            && !offset->x && !offset->y && !texture->resource.map_count && !sub->map_count
++            && !sub->offset && !sub->user_memory && bound->bits
++            && texture->resource.map_binding == WINED3D_LOCATION_SYSMEM
++            && texture->resource.heap_memory == bound->bits
++            && texture->resource.format->ddi_format == D3DDDIFMT_R5G6B5
++            && sub->size == bound->size && GetCurrentObject(src, OBJ_BITMAP) == (HGDIOBJ)bound->bitmap
++            && GetObjectW(bound->bitmap, sizeof(dib), &dib) == (INT)sizeof(dib)
++            && dib.dsBm.bmBits == bound->bits && dib.dsBm.bmWidth == 640 && dib.dsBm.bmHeight == 480
++            && dib.dsBm.bmBitsPixel == 16 && dib.dsBm.bmPlanes == 1
++            && dib.dsBmih.biCompression == BI_BITFIELDS && dib.dsBitfields[0] == 0xf800
++            && dib.dsBitfields[1] == 0x07e0 && dib.dsBitfields[2] == 0x001f)
++        kind = urgal_ddraw_classify565(bound->bits, bound->size, bound->pitch);
++    TRACE_(urgalddraw)("generation 4 source %s sysmem_valid %u.\n", label[kind], (unsigned int)sysmem);
++}
++
+ static void swapchain_gdi_frontbuffer_updated(struct wined3d_swapchain *swapchain)
+ {
+     struct wined3d_dc_info *front;
+@@ -1306,6 +1358,8 @@
+             swapchain->front_buffer->resource.height);
+     IntersectRect(&draw_rect, &draw_rect, &swapchain->front_buffer_update);
+
++    if (swapchain->urgal_ddraw_source_in_present && urgal_ddraw_source_enabled())
++        urgal_ddraw_classify_gdi_source(swapchain, front, src_dc, dst_dc, &draw_rect, &offset);
+     BitBlt(dst_dc, draw_rect.left - offset.x, draw_rect.top - offset.y,
+             draw_rect.right - draw_rect.left, draw_rect.bottom - draw_rect.top,
+             src_dc, draw_rect.left, draw_rect.top, SRCCOPY);
+@@ -1318,6 +1372,7 @@
+         const RECT *src_rect, const RECT *dst_rect, unsigned int swap_interval, uint32_t flags)
+ {
+     struct wined3d_dc_info *front, *back;
++    struct urgal_ddraw_source urgal_source;
+     HBITMAP bitmap;
+     void *data;
+     HDC dc;
+@@ -1328,20 +1383,25 @@
+     /* Flip the surface data. */
+     dc = front->dc;
+     bitmap = front->bitmap;
++    urgal_source = front->urgal_ddraw_source;
+     data = swapchain->front_buffer->resource.heap_memory;
+
+     front->dc = back->dc;
+     front->bitmap = back->bitmap;
++    front->urgal_ddraw_source = back->urgal_ddraw_source;
+     swapchain->front_buffer->resource.heap_memory = swapchain->back_buffers[0]->resource.heap_memory;
+
+     back->dc = dc;
+     back->bitmap = bitmap;
++    back->urgal_ddraw_source = urgal_source;
+     swapchain->back_buffers[0]->resource.heap_memory = data;
+
+     SetRect(&swapchain->front_buffer_update, 0, 0,
+             swapchain->front_buffer->resource.width,
+             swapchain->front_buffer->resource.height);
++    swapchain->urgal_ddraw_source_in_present = swap_interval == 1;
+     swapchain_gdi_frontbuffer_updated(swapchain);
++    swapchain->urgal_ddraw_source_in_present = false;
+ }
+
+ static const struct wined3d_swapchain_ops swapchain_no3d_ops =
