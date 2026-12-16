@@ -1,4 +1,5 @@
 """Original-only Wine 9 presentation diagnostic; emits no captures."""
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import re
@@ -76,10 +77,15 @@ def diagnose(owned_role, obs, run, godot, game, common, report, *, core=False, w
     from opening_x11_diagnostic import trace_sampler
 
     trace = {"status": "no_samples"}
+    copyarea = None
     phase = "fixture"
     attempts = black = healthy = cohort = 0
     checkpoint = obs.STOP.checkpoint
     try:
+        copy_package = False
+        if warnings:
+            from xrecord_copyarea import verify_package, watch
+            copy_package = verify_package(common)
         if verify_wine9(common):
             phase = "wine9_verified"
             live = LiveTrace(core=core, warnings=warnings)
@@ -103,9 +109,23 @@ def diagnose(owned_role, obs, run, godot, game, common, report, *, core=False, w
                                 break
                             time.sleep(.10)
                         if phase == "exact_wait":
-                            with trace_sampler(window) as sample:
-                                live.arm()
-                                attempted = burst(cal, sample, vm, title, checkpoint)
+                            # Only the already cache-only worker's warning arm
+                            # enables this passive, exact-package X11 observer.
+                            tap = None
+                            with ExitStack() as copy_scope:
+                                if warnings:
+                                    copyarea = {"status": "unavailable"}
+                                    if copy_package and vm() is cal.WaitSample.EXACT_WAIT:
+                                        try:
+                                            tap = copy_scope.enter_context(watch(window))
+                                        except (OSError, ValueError, RuntimeError):
+                                            pass
+
+                                with trace_sampler(window) as sample:
+                                    live.arm()
+                                    attempted = burst(cal, sample, vm, title, checkpoint)
+                            if tap is not None and vm() is cal.WaitSample.EXACT_WAIT:
+                                copyarea = tap.result()
                             attempts, black, healthy, samples = attempted
                             cohort = len(samples)
                             if cohort:
@@ -121,6 +141,8 @@ def diagnose(owned_role, obs, run, godot, game, common, report, *, core=False, w
                                     time.sleep(.025)
             if phase == "sampled" and trace["status"] == "trace_observed":
                 phase = "receipt"
+                if copyarea is not None:
+                    trace["x11_copyarea"] = copyarea
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         # Do not include exception messages, raw Wine output or screenshots.
         # A failed teardown/binding cannot leave behind a positive receipt.
@@ -185,7 +207,7 @@ def published(rc, path: Path, read_report):
         elif status == "trace_observed":
             base_keys = {"status", "renderer", *COOP, "event_counts", "transitions",
                          "black_onset_associations", "colored_recovery_associations"}
-            if (phase != "receipt" or not base_keys <= set(trace) <= (base_keys | {"front_write_intervals", "x11_surface"})
+            if (phase != "receipt" or not base_keys <= set(trace) <= (base_keys | {"front_write_intervals", "x11_surface", "x11_copyarea"})
                     or trace["renderer"] not in RENDERERS
                     or any(type(trace[key]) is not bool for key in COOP)):
                 return None
@@ -200,6 +222,19 @@ def published(rc, path: Path, read_report):
                     return None
             elif "x11_surface_flush_attempt" in events:
                 return None
+            if "x11_copyarea" in trace:
+                from xrecord_copyarea import KINDS, REQUESTS_MAX
+                copyarea = trace["x11_copyarea"]
+                if not isinstance(copyarea, dict):
+                    return None
+                state = copyarea.get("status")
+                if state == "exact_target_requests_observed":
+                    if (set(copyarea) != {"status", "counts"} or not copyarea["counts"]
+                            or not count_map(copyarea["counts"], KINDS, REQUESTS_MAX)):
+                        return None
+                elif (state not in ("unavailable", "exact_target_not_observed")
+                      or set(copyarea) != {"status"}):
+                    return None
             if trace["renderer"] != ("gdi_copy_observed" if "gdi_copy" in events else "execution_unobserved"):
                 return None
             onset, recovery = trace["black_onset_associations"], trace["colored_recovery_associations"]

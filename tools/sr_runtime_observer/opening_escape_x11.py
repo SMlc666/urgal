@@ -234,8 +234,15 @@ class Recorder:
 @contextmanager
 def recorder(window, *, factory=Recorder):
     record_scope(window)
+    with record_connection(window.display, lambda *handles: factory(*handles, window)) as instance:
+        yield instance
+
+
+@contextmanager
+def record_connection(display, factory):
+    """Shared private-Xvfb transport; callers must verify scope and lifetime."""
     x11, xtst = bind()
-    name = window.display.encode("ascii")
+    name = display.encode("ascii")
     with_handles = []
     instance = None
     previous = None
@@ -246,7 +253,7 @@ def recorder(window, *, factory=Recorder):
             if not handle:
                 raise Unobserved("record_unavailable")
             with_handles.append(handle)
-        instance = factory(x11, xtst, *with_handles, window)
+        instance = factory(x11, xtst, *with_handles)
 
         @ERROR
         def handler(*_):

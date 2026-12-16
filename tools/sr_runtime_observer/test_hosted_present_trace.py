@@ -93,6 +93,30 @@ class TraceIntegration(unittest.TestCase):
             path.write_text('{"status":"PASS","status":"NOT_RUN"}', encoding="ascii")
             self.assertIsNone(present.published(2, path, hosted.read_report))
 
+    def test_copyarea_receipt_has_no_raw_fields_ids_or_unbounded_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "report.json"
+            for fragment, valid in (
+                ({"status": "unavailable"}, True),
+                ({"status": "exact_target_not_observed"}, True),
+                ({"status": "exact_target_requests_observed",
+                  "counts": {"owned_full_copy_request": 12, "owned_partial_copy_request": 4}}, True),
+                ({"status": "exact_target_requests_observed", "counts": {}}, False),
+                ({"status": "exact_target_requests_observed",
+                  "counts": {"owned_full_copy_request": 1000, "owned_partial_copy_request": 25}}, False),
+                ({"status": "exact_target_requests_observed", "counts": {"xid": 1}}, False),
+                ({"status": "exact_target_not_observed", "source": 1}, False),
+                ({"status": "source_black"}, False),
+            ):
+                with self.subTest(fragment=fragment):
+                    row = receipt()
+                    row["trace"]["x11_copyarea"] = fragment
+                    path.write_text(json.dumps(row), encoding="ascii")
+                    outcome = present.published(2, path, hosted.read_report)
+                    self.assertEqual(outcome is not None, valid)
+                    if valid:
+                        self.assertEqual(json.loads(outcome[1]), row)
+
     def test_optional_interval_metadata_accepts_legacy_and_rejects_inconsistency(self):
         from copy import deepcopy
 

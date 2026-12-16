@@ -1,4 +1,5 @@
 """Synthetic Win32 BitBlt receipts + independent owned X11 pixels (not swapchain proof)."""
+from contextlib import ExitStack
 import ctypes as ct
 import os
 from pathlib import Path
@@ -227,12 +228,15 @@ def relay_outcome(trace, process):
         time.sleep(.02)
 
 
-def collect(run, path, *, relay=False):
+def collect(run, path, *, relay=False, copyarea=False):
     with (observe.isolated_display(run, 16), observe.input_trace(run, "gdi") as record,
           observe.input_trace(run, "gdi-control") as control):
         env = record.environment()
         env["URGAL_SYNTH_GDI_CONTROL_WIN"] = control.environment()["URGAL_SYNTH_TRACE_WIN"]
         env["WINEDEBUG"] = "-all,+timestamp,+pid,+x11drv"
+        if copyarea:
+            from xrecord_copyarea import CopyRecorder, record_connection, verify_package
+            require(verify_package(env), "copyarea_package_unverified")
         relay_ready = relay and relay_config(run, env)
         if relay_ready:
             env["WINEDEBUG"] += ",wine-gdi.exe:+relay,wine-gdi.exe:+win"
@@ -241,7 +245,7 @@ def collect(run, path, *, relay=False):
         process = subprocess.Popen(["/usr/bin/wine", path], env=env, start_new_session=True,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.PIPE)
-        with trace.reading(process.stderr):
+        with trace.reading(process.stderr), ExitStack() as copy_scope:
             try:
                 names = tuple(observe.window(process, title) for title in TITLES)
                 ids = tuple(map(int, names))
@@ -251,7 +255,21 @@ def collect(run, path, *, relay=False):
                 hwnds = wait_until(process, lambda: receipt(record, 0)[0], "ready_receipt_timeout")
                 wait_until(process, lambda: trace.bound(ids, hwnds), "hwnd_xid_binding_timeout")
                 labels = ("baseline", "intended", "other", "failed_no_copy")
-                for phase, (expected, label) in enumerate(zip(EXPECTED, labels)):
+                expected_pixels = EXPECTED if not copyarea else (EXPECTED[0], EXPECTED[1],
+                                                               (RED, RED), (RED, RED))
+                tap = None
+                if copyarea:
+                    from native_input_trace import owned_root_xid
+                    from xserver_button import _scope as display_scope
+                    display = os.environ["DISPLAY"]
+                    # The X RECORD resource base has already been verified against
+                    # both Win32 HWND/XID pairs and the private Wine process.
+                    display_scope(os.environ, owned_root_xid(env), ids[0], (0, 0))
+                    a, b = ids
+                    tap = copy_scope.enter_context(record_connection(display, lambda *h:
+                        CopyRecorder(*h, {a: (160, 120), b: (160, 120)},
+                                     exact=(a, b, 60, 40, 60, 40, 32, 32))))
+                for phase, (expected, label) in enumerate(zip(expected_pixels, labels)):
                     print(f"SYNTH_GDI_PHASE={label}", flush=True)
                     require(tuple(observe.receiver(process, n, require_focus=False) for n in names) ==
                             owners and tuple(map(geometry, names)) == BOUNDS and trace.bound(ids, hwnds),
@@ -259,7 +277,7 @@ def collect(run, path, *, relay=False):
                     if phase:
                         if phase == 1:
                             wait_until(process, lambda: receipt(record, 0)[1], "control_timer_arm_timeout")
-                        require(x_image_probe(os.environ["DISPLAY"], BOUNDS, ids) == EXPECTED[phase - 1],
+                        require(x_image_probe(os.environ["DISPLAY"], BOUNDS, ids) == expected_pixels[phase - 1],
                                 "pre_command_pixels_mismatch")
                         require(tuple(observe.receiver(process, n, require_focus=False) for n in names) ==
                                 owners and trace.bound(ids, hwnds), "pre_command_binding_changed")
@@ -285,16 +303,32 @@ def collect(run, path, *, relay=False):
                         image = x_image_probe(os.environ["DISPLAY"], BOUNDS, ids)
                         return image == expected
 
-                    prior = EXPECTED[phase - 1] if phase else None
+                    prior = expected_pixels[phase - 1] if phase else None
                     wait_until(process, pixels_match, lambda: pixel_pending(image, expected, prior, phase))
                     # The second observation is a positive stable output control.
                     require(x_image_probe(os.environ["DISPLAY"], BOUNDS, ids) == expected
                             and trace.bound(ids, hwnds), "pixels_or_binding_unstable")
                     print(f"SYNTH_GDI_API={label}:VERIFIED", flush=True)
+                    if tap is not None and phase:
+                        wanted = int(phase >= 2)
+                        end = time.monotonic() + .3
+                        while time.monotonic() < end:
+                            tap.pump(.01)
+                            if tap.error or tap.counts[ids[1], "owned_partial_copy_request"] > wanted:
+                                break
+                        require(not tap.error and
+                                tap.counts[ids[1], "owned_partial_copy_request"] == wanted,
+                                "copyarea_owned_request_unverified")
+                        print(f"SYNTH_COPYAREA={label}:VERIFIED", flush=True)
                     if relay and phase:
                         status = relay_outcome(trace, process) if relay_ready else "NOT_RUN_CONFIG"
                         relay_statuses.append(status)
                         print(f"SYNTH_GDI_RELAY={label}:{status}", flush=True)
+                if tap is not None:
+                    copy_scope.close()
+                    require(tap.result() == {"status": "exact_target_requests_observed",
+                                             "counts": {"owned_partial_copy_request": 1}},
+                            "copyarea_end_unverified")
                 if relay:
                     require(relay_statuses == ["VERIFIED"] * 3, "optional_relay_unverified")
             finally:
@@ -372,7 +406,8 @@ if __name__ == "__main__":
         else:
             argv = sys.argv[1:]
             relay = argv[:1] == ["--relay"]
-            if relay:
+            copyarea = argv[:1] == ["--copyarea"]
+            if relay or copyarea:
                 argv = argv[1:]
             require(len(argv) == 1, "gdi_arguments")
             run = Path(argv[0]).resolve(strict=True)
@@ -381,7 +416,7 @@ if __name__ == "__main__":
             gdi = run / "gdi"
             gdi.mkdir(mode=0o700)
             observe.enable_subreaper()
-            collect(gdi, path, relay=relay)
+            collect(gdi, path, relay=relay, copyarea=copyarea)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print("SYNTH_GDI_API=BLOCKED " +
               (str(error) if type(error) is StageError else type(error).__name__), file=sys.stderr)

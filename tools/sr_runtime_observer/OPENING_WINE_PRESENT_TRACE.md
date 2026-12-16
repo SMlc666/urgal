@@ -240,3 +240,43 @@ resolves GL operations through a specific libGL handle and a GLX function
 table. The generated control calls GLX directly; it does not validate a
 Wine hook. A driver-side diagnostic needs explicit branch coverage and
 must distinguish an unobserved call from an observed black source.
+
+### Exact Wine 9 passive X11 CopyArea producer
+
+The cache-only authored Full warning arm can add one optional
+`x11_copyarea` receipt during the verified first-letter wait. It qualifies
+both Ubuntu Noble `libwine:i386` and `wine32:i386` at
+`9.0~repack-4build3`, and verifies the exact shipped i386 Unix
+`winex11.so` before arming. These are the package revisions installed
+by [run 69](https://github.com/SMlc666/urgal/actions/runs/49732570605);
+that earlier run did not use this witness.
+
+An authenticated X RECORD connection selects only core CopyArea requests
+from the verified window's client resource base, with a fixed length
+decoder, request budget, and terminal record marker. The guarded native
+wait and owned target lifetime are checked around the window capture
+cohort; only a positive-size destination intersection is counted.
+Public output is fixed counts (owned full requested rectangle, owned
+partial, or other source), exact target unobserved, or unavailable.
+The request size is not proof of actual clipping or rendering. No
+request payload, IDs, screenshots or original bytes are exported.
+
+Wine 9 uses CopyArea both for
+[the GL child/pixmap flush escape](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/init.c#L246-L259)
+and [the same-format GDI copy](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/bitblt.c#L809-L848).
+The request does not distinguish these branches, prove success, identify
+source pixels, or establish a window sample's same-generation identity.
+A direct GL swap, different drawable, MIT-SHM, other request or probing
+failure may be unobserved. No copy is therefore not a renderer outcome.
+
+The separate asset-free `Synthetic Wine CopyArea route` workflow uses
+the same pinned backend: reset two owned windows, paint a red patch in
+A, copy that exact window-DC patch into B, and verify both X windows
+independently. The generated scope accepts only that exact A→B request.
+A NULL-source API failure must not add another matching request.
+This exercises the transport and ownership gate, not a GLX branch or
+native game parity. The passive tap avoids game/driver changes, GL
+readback, extra GL waits or pixel payload copies, but Xvfb still
+duplicates request records. If black disappears or cannot be reproduced
+against the no-tap Full control on the same host, mark the instrumented
+attempt inconclusive, not fixed.
