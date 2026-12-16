@@ -334,3 +334,37 @@ retention means "present in those held captures", not "proved present until
 release"; held erase means "already erased in verified held captures", not
 strict onset or scanout. Matching results are not gameplay parity. No raw
 pictures, source resources, drive fetch, or cache upload are enabled.
+
+### Original-only room handoff, PC718 → PC790
+
+`story-room-handoff-virtual` is a separate owner/main, verified-cache-only
+NoSync mode. It reuses the successful original-only PC718 prefix in the
+same owned process/window while leaving the existing PC718 mode unchanged.
+Only the settled, optically corroborated PC718 gets one delivered Button1
+pair. The passive observer then needs these ordered source-pinned states:
+
+| Witness | Source interpretation and bound |
+| --- | --- |
+| PC720 | observed immediately after hide at PC718; not a visible-animation claim |
+| PC736 | after ordinary mode PC726 and literal timer PC734; former Novel parent not both visible/enabled; two coherent samples separated by at least 80 ms |
+| PC750 | observed after room commit selector 3 at PC748; not a rendered transition claim |
+| PC758 | after literal timer PC756; no visible Novel parent; two coherent samples separated by at least 80 ms |
+| PC790 | after speed PC764, show PC766, and 33 timed cells; exact typed click wait with Novel hidden and a stable ordinary room image |
+
+If a transient cursor is missed, the mode explicitly refuses rather than
+crediting it from a later cursor. PC790 is never clicked. The final RGB
+gate uses the already known ordinary Mes window alignment (including the
+text body, separate close/control regions) and disjoint coarse artwork
+checks for the window, wardrobe, calendar region and upper strip. Those
+art tests distinguish stale letter, black, and an ordinary panel over the
+wrong/incomplete room, without requiring matching port pixels. The terminal
+typed cursor, artwork and ordinary-panel failures have separate fixed
+refusals. There is no audio result, broad parity result, evidence export,
+download fallback or cache write. The handoff is capped at 11 seconds from
+release, with the existing 420-second protected worker cap unchanged.
+
+The optional authored software control `--room-handoff` for
+`tests/kogado_hy/test_hy_opening_story_prefix_live.gd` uses pinned authored
+assets and a disposable NoSync configuration. It proves only normal port
+input and offscreen behavior, including the visible room-art controls;
+it does not establish stable native cursor samples or native pixels.

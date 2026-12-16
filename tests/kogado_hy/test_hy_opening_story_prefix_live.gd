@@ -54,12 +54,15 @@ func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	var extend := args == PackedStringArray(["--extend"])
 	var clear_projection := args == PackedStringArray(["--clear-projection"])
-	var last_letter := args == PackedStringArray(["--last-letter"])
+	var room_handoff := args == PackedStringArray(["--room-handoff"])
+	var last_letter := args == PackedStringArray(["--last-letter"]) or room_handoff
 	var clear := args == PackedStringArray(["--clear"]) or clear_projection or last_letter
 	if not extend and not clear and not args.is_empty():
 		quit(2)
 		return
 	var plan := PREFIX + NEXT + POST_CLEAR + LAST_LETTER if last_letter else PREFIX + NEXT + POST_CLEAR if clear else PREFIX + NEXT if extend else PREFIX
+	if room_handoff:
+		plan.append(790)
 	p = KogadoHyMainPlayer.new()
 	if not Isolation.attach(root,p) or p.boot_game(OS.get_environment("URGAL_SR_DIR")) != OK:
 		quit(2)
@@ -86,14 +89,20 @@ func _run() -> void:
 	var last_click := -1
 	var offset := 0
 	var timer_ticks := 0
+	var room_stamps := {}
 	var pinned := false
-	for tick in range(9000 if last_letter else 6000):
+	for tick in range(10000 if room_handoff else 9000 if last_letter else 6000):
 		p._process(1.0/60.0)
 		var vm := p.engine.vm
 		if last_letter and not pinned and vm != null and vm.script_id == 1:
 			pinned = vm.authored_image_sha.hex_encode() == IMAGE_HASH
 			if not pinned:
 				break
+		if room_handoff and vm != null and vm.pc in [720, 736, 750, 758]:
+			if last_click != 718 or vm.waiting_click or (vm.pc != 720 and vm.novel_mode) \
+					or (vm.pc in [750,758] and vm.active_bg != 1260):
+				break
+			room_stamps[vm.pc] = int(room_stamps.get(vm.pc,0)) + 1
 		if last_letter and vm != null and vm.pc == 698:
 			if vm.waiting_click or vm.revealing_text or last_click != 688:
 				break
@@ -111,7 +120,7 @@ func _run() -> void:
 		var advance: Variant = p.surface_renderer.hit_test_avg(TARGET, p.build_avg_render_state()).get("type")
 		if advance != "advance":
 			break
-		if vm.pc == 174:
+		if vm.pc in [174,790]:
 			if vm.novel_mode or tree.visible("NovelWait") or not tree.visible("MesWin") or not tree.visible("MesWait"):
 				break
 		elif not vm.novel_mode or not tree.visible("NovelWait") \
@@ -130,6 +139,13 @@ func _run() -> void:
 		last_click = vm.pc
 		offset += 1
 		if offset == plan.size():
+			if room_handoff:
+				if not room_stamps.has(720) or not room_stamps.has(750) \
+						or int(room_stamps.get(736,0)) < 100 or int(room_stamps.get(758,0)) < 100 \
+						or vm.active_bg != 1260 or tree.rect("MesWin") != Rect2i(50,322,545,124) \
+						or not _room_optics(p.framebuffer.surface.image):
+					break
+				print("PORT_ROOM_PC790 observed=true hide_and_commit=true timers=", [room_stamps[736],room_stamps[758]])
 			if last_letter and timer_ticks < 100:
 				break
 			if last_letter:
@@ -172,3 +188,40 @@ func _run() -> void:
 			await _finish(0)
 			return
 	await _finish(1)
+
+
+func _room_optics(image: Image) -> bool:
+	# Numeric authored software control; no art/pixels are written or exported.
+	var boxes := [Rect2i(15,90,92,180),Rect2i(145,115,105,165),Rect2i(418,94,90,137),Rect2i(5,10,615,30),
+		Rect2i(62,333,480,58),Rect2i(573,322,27,28),Rect2i(573,397,30,64)]
+	var fractions: Array[float] = []
+	var means: Array[float] = []
+	for i in range(boxes.size()):
+		var box: Rect2i = boxes[i]
+		var step := 4 if i < 4 else 1
+		var bright := 0
+		var count := 0
+		var total := 0
+		var sum := 0
+		for y in range(box.position.y,box.end.y,step):
+			for x in range(box.position.x,box.end.x,step):
+				var color := image.get_pixel(x,y)
+				var r := roundi(color.r*255)
+				var g := roundi(color.g*255)
+				var b := roundi(color.b*255)
+				var lum := (77*r+150*g+29*b+128) >> 8
+				match i:
+					0: count += int(lum >= 125 and maxi(r,maxi(g,b))-mini(r,mini(g,b)) <= 32)
+					1: count += int(r >= 100 and r-g >= 15 and g-b >= 10)
+					2: count += int(r >= 144 and g >= 122 and g-b >= 30)
+					_: count += int(b >= 55 and b-r >= 24)
+				bright += int(lum >= 210)
+				sum += lum
+				total += 1
+		if i == 4 and bright < 75 or i == 5 and (bright < 4 or count < 35) \
+				or i == 6 and (bright < 6 or count < 85):
+			return false
+		fractions.append(float(count)*100.0/total)
+		means.append(float(sum)/total)
+	return fractions[0] >= 45.0 and fractions[1] >= 45.0 and fractions[2] >= 10.0 \
+			and fractions[3] >= 45.0 and means[0]-means[1] >= 35.0 and means[0]-means[2] >= 20.0
