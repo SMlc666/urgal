@@ -136,7 +136,16 @@ def run(root):
                 raise ValueError("fixture_baseline_missing")
             return Acquired(Interval(begin, end), image)
 
-        score = observe(window, approve, obs.STOP.checkpoint)
+        try:
+            score = observe(window, approve, obs.STOP.checkpoint)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            # Report fixture-only receipt presence, never raw transport data.
+            with receipt.open("rb") as witness:
+                observed = set(witness.read(256).splitlines())
+            print("SYNTHETIC_ESCAPE_RECEIVER ready=%d down=%d up=%d" % tuple(
+                line in observed for line in (b"FIXTURE_READY", b"RECEIVER_KEYDOWN", b"RECEIVER_KEYUP")),
+                  flush=True)
+            raise
         if (receipt.read_bytes().splitlines() != [b"FIXTURE_READY", b"RECEIVER_KEYDOWN", b"RECEIVER_KEYUP"]
                 or score["distinct_motion"] < 3 or score["settled_samples"] < 4):
             raise ValueError("fixture_receipt_missing")
@@ -158,6 +167,9 @@ if __name__ == "__main__":
         print("SYNTHETIC_ESCAPE_X11=NOT_RUN reason=" + (reason if reason in {
             "fixture_display", "fixture_unbound", "fixture_baseline_missing", "fixture_receipt_missing",
             "input_scope", "keymap_unverified", "record_unavailable", "record_unverified",
+            "record_not_server_event", "record_bad_packet", "record_wrong_client", "record_wrong_key",
+            "record_wrong_receiver", "record_key_modifier", "record_sequence_unverified",
+            "record_down_not_delivered", "record_up_not_delivered",
             "input_send", "input_or_baseline", "capture_clock", "capture_length",
             "no_stable_panel", "motion_unobserved", "first_row_unobserved"} else "environment"), file=sys.stderr)
         sys.exit(2)

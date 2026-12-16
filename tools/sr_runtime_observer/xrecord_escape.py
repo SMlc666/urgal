@@ -24,20 +24,30 @@ class KeyReceipt:
     server_tick: int
 
 
-def decode(*, category, client_base, swapped, words, raw,
-           expected_base, expected_window, expected_root, expected_code):
-    if (category != FROM_SERVER or client_base != expected_base or not client_base
-            or type(swapped) is not bool or words != 8 or len(raw) != 32):
-        return None
+def checked_decode(*, category, client_base, swapped, words, raw,
+                   expected_base, expected_window, expected_root, expected_code):
+    if category != FROM_SERVER:
+        return None, "record_not_server_event"
+    if client_base != expected_base or not client_base:
+        return None, "record_wrong_client"
+    if type(swapped) is not bool or words != 8 or len(raw) != 32:
+        return None, "record_bad_packet"
     big = (sys.byteorder == "big") ^ swapped
     (kind, code, _seq, tick, root, window, _child,
      _rx, _ry, _x, _y, state, same_screen, _pad) = PACKET[big].unpack(raw)
     # Literal core event type rejects XSendEvent's high bit. No XI/device
     # event, cross-screen routing, extra buttons or modifier traffic qualify.
-    if (kind not in (KEY_PRESS, KEY_RELEASE) or code != expected_code or
-            root != expected_root or window != expected_window or same_screen != 1 or state != 0):
-        return None
-    return KeyReceipt(client_base, window, root, code, kind, tick)
+    if kind not in (KEY_PRESS, KEY_RELEASE) or code != expected_code:
+        return None, "record_wrong_key"
+    if root != expected_root or window != expected_window or same_screen != 1:
+        return None, "record_wrong_receiver"
+    if state != 0:
+        return None, "record_key_modifier"
+    return KeyReceipt(client_base, window, root, code, kind, tick), None
+
+
+def decode(**fields):
+    return checked_decode(**fields)[0]
 
 
 class EdgePair:

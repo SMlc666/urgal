@@ -9,7 +9,7 @@ import stat
 import time
 
 from opening_escape_stable import Acquired, Interval, NS_MS, Unobserved, geometry, measure, valid
-from xrecord_escape import EdgePair, KEY_PRESS, KEY_RELEASE, decode
+from xrecord_escape import EdgePair, KEY_PRESS, KEY_RELEASE, checked_decode
 
 
 XL = c.c_ulong
@@ -103,6 +103,7 @@ class Recorder:
         self.pair = EdgePair()
         self.state = "off"
         self.error = False
+        self.refusal = None
         self.context = 0
         self.root = self.x11.XDefaultRootWindow(self.ctrl)
         self.mask = self.xtst.XRecordIdBaseMask(self.ctrl)
@@ -113,6 +114,7 @@ class Recorder:
     def callback(self, _, pointer):
         try:
             if not pointer:
+                self.refusal = "record_bad_packet"
                 self.pair.invalid = True
                 return
             item = pointer.contents
@@ -122,15 +124,20 @@ class Recorder:
             if item.category == RECORD_END and self.state == "closing":
                 return
             if item.data_len != 8 or not item.data or item.client_swapped not in (0, 1):
+                self.refusal = "record_bad_packet"
                 self.pair.invalid = True
                 return
-            self.pair.event(decode(category=item.category, client_base=item.id_base,
-                                   swapped=bool(item.client_swapped), words=item.data_len,
-                                   raw=c.string_at(item.data, 32), expected_base=self.owner,
-                                   expected_window=self.window.xid, expected_root=self.root,
-                                   expected_code=self.code), time.monotonic_ns())
+            event, refusal = checked_decode(category=item.category, client_base=item.id_base,
+                                            swapped=bool(item.client_swapped), words=item.data_len,
+                                            raw=c.string_at(item.data, 32), expected_base=self.owner,
+                                            expected_window=self.window.xid, expected_root=self.root,
+                                            expected_code=self.code)
+            self.pair.event(event, time.monotonic_ns())
+            if self.pair.invalid and self.refusal is None:
+                self.refusal = refusal or "record_sequence_unverified"
         except Exception:
             self.pair.invalid = True
+            self.refusal = self.refusal or "record_bad_packet"
         finally:
             if pointer:
                 self.xtst.XRecordFreeData(pointer)
@@ -168,7 +175,7 @@ class Recorder:
 
     def pump(self, deadline):
         if self.error or self.pair.invalid:
-            raise Unobserved("record_unverified")
+            raise Unobserved(self.refusal or "record_unverified")
         fd = self.x11.XConnectionNumber(self.data)
         if fd < 0:
             raise Unobserved("record_unverified")
@@ -176,7 +183,7 @@ class Recorder:
         if select.select([fd], [], [], timeout)[0]:
             self.xtst.XRecordProcessReplies(self.data)
         if self.error or self.pair.invalid:
-            raise Unobserved("record_unverified")
+            raise Unobserved(self.refusal or "record_unverified")
 
     def check_clear(self, *, focus):
         keymap = (c.c_ubyte * 32)()
@@ -206,7 +213,7 @@ class Recorder:
         while self.pair.expected is not None and time.monotonic_ns() < now + 45*NS_MS:
             self.pump(now + 45*NS_MS)
         if self.pair.expected is not None:
-            raise Unobserved("record_unverified")
+            raise Unobserved("record_down_not_delivered" if kind == KEY_PRESS else "record_up_not_delivered")
         return now
 
     def _send_unchecked(self, kind):
