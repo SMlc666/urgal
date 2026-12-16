@@ -661,3 +661,23 @@ existing authenticated cache path, absence of source fallback/public media,
 fixed manifest acceptance, staging symlinks, route and timing refusal, and
 monitor cleanup. The worker ceiling remains 420 seconds; real headroom and
 producer admission are not established by these fixtures.
+
+### Paired ordinary room waits through untouched PC956
+
+`story-ordinary-room-pair-virtual` (selector 13) is a separate owner/main,
+cache-only, NoSync desktop observation. `story-room-pair-virtual` still stops
+at PC790. The new mode reuses the exact calibrated original and private port
+room drivers; original and port roles start separately and re-extract the
+same authenticated ZIP between roles. The port VM projection needs its
+own fresh nonce, monotonic records and matching window owner, independently
+corroborated by live room, panel, text turnover and wait-marker pixels.
+The original uses the source-pinned native cursor and independent optics.
+
+Each role has the same bounded nine ordinary waits:
+790, 812, 834, 856, 868, 890, 912, 934, and 956. There are eight owned
+gestures in this tranche (32-second ceiling); the final wait is observed
+without clicking it. An omitted/replayed approval, stale sample, lost role,
+skipped wait or image failure cannot certify the route. The fixed public
+receipt gives the first bounded refusal per role or two observed endpoints.
+It exposes no frames, nonce or timestamps. This does not compare pixels,
+establish visual or audio parity, select ENV12, or validate Android.

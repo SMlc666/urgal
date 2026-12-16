@@ -36,6 +36,17 @@ class StateProtocol(unittest.TestCase):
         self.write(25, "ordinary 994")
         self.assertIsNone(self.project.read("ordinary"))
 
+    def test_terminal_cannot_replay_an_earlier_generation_or_borrow_other_role(self):
+        self.write(17,"ordinary 934")
+        self.assertEqual(self.project.read("ordinary"),934)
+        for seq,other in ((16,None),(17,None),(18,"f"*32)):
+            self.write(seq,"ordinary 956",nonce=other)
+            self.assertIsNone(self.project.read("ordinary"))
+        self.write(18,"ordinary 956")
+        self.assertEqual(self.project.read("ordinary"),956)
+        self.write(19,"ordinary 994")
+        self.assertIsNone(self.project.read("ordinary"))
+
     def test_old_novel_wait_and_transition_tokens_are_not_substitutable(self):
         cases = [(1,"wait 444 300 240","prefix",State(444,"wait",(300,240))),
                  (2,"clear","clear",port.erase.LABEL),
