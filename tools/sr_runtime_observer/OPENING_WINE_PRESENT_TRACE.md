@@ -569,3 +569,32 @@ may be another branch-bound candidate. A stale alias, nearby timestamp,
 unverified worker return, or newly forced GPU readback is not a source
 witness. No exact current generation, correct target, and completion
 joined to independent pixels means `FRAME_NOT_JOINED`.
+
+#### Generated Wine 9 DirectDraw Flip profiles
+
+The independent, asset-free `Synthetic Wine 9 DirectDraw Flip` job builds
+a PE32 DirectDraw7 fixture and uses a fresh authenticated 640×480×16
+Wine virtual desktop for each arm. The only intentional API difference is
+`Flip(front, NULL, 0)` versus `Flip(front, NULL, DDFLIP_NOVSYNC)`. In
+[Wine 9's flag decoder](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c#L1215-L1229)
+these select 1 and 0. A [primary flip](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c#L1289-L1295)
+requires exclusive mode; this [dispatch after renaming](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c#L1352-L1365)
+then calls the front-buffer update. The [qualified foreground update](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c#L117-L137)
+queues Present only with a positive interval. A different live route
+does not count as this specific arm passing.
+
+The fixture writes and reads back a known full raster **while its actual
+attached RGB565 back buffer is locked**, then presents colored and black
+controls, paints another source without flipping, and finally presents
+that second color. A result requires the exact owned HWND/XID and
+cooperative trace, exact ordered Flip/front-write/Present request shape
+for the arm, and two independent uncovered root → client → root
+comparisons of the entire raster. The DirectDraw Flip return and bounded
+GetFlipStatus result are recorded as API statuses only; neither is
+backend completion or scanout. In the [Wine 9 implementation](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c#L3099-L3120)
+the latter already returns success for this flag without waiting for a
+backend event. A missing mode, RGB565 allocation,
+exact interval branch, ownership, API status or independent pixels
+refuses rather than silently choosing another route. This isolates API
+flags in generated Wine fixtures, not original Full/NoSync configuration,
+native Windows behavior or physical display timing.
