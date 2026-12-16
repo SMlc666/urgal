@@ -97,6 +97,17 @@ def record_scope(window):
 
 
 class Recorder:
+    delivered_types = (KEY_PRESS, KEY_RELEASE)
+
+    def valid_code(self):
+        return 8 <= self.code <= 255
+
+    def decode(self, item):
+        return checked_decode(category=item.category, client_base=item.id_base,
+                              swapped=bool(item.client_swapped), words=item.data_len,
+                              raw=c.string_at(item.data, 32), expected_base=self.owner,
+                              expected_window=self.window.xid, expected_root=self.root,
+                              expected_code=self.code)
     def __init__(self, x11, xtst, cdisplay, ddisplay, window):
         self.x11, self.xtst = x11, xtst
         self.ctrl, self.data, self.window = cdisplay, ddisplay, window
@@ -127,11 +138,7 @@ class Recorder:
                 self.refusal = "record_bad_packet"
                 self.pair.invalid = True
                 return
-            event, refusal = checked_decode(category=item.category, client_base=item.id_base,
-                                            swapped=bool(item.client_swapped), words=item.data_len,
-                                            raw=c.string_at(item.data, 32), expected_base=self.owner,
-                                            expected_window=self.window.xid, expected_root=self.root,
-                                            expected_code=self.code)
+            event, refusal = self.decode(item)
             self.pair.event(event, time.monotonic_ns())
             if self.pair.invalid and self.refusal is None:
                 self.refusal = refusal or "record_sequence_unverified"
@@ -144,14 +151,14 @@ class Recorder:
 
     def start(self):
         if (not self.root or not self.owner or self.x11.XDefaultRootWindow(self.data) != self.root
-                or not 8 <= self.code <= 255 or not self.xtst.XRecordQueryVersion(self.ctrl, c.byref(I()), c.byref(I()))
+                or not self.valid_code() or not self.xtst.XRecordQueryVersion(self.ctrl, c.byref(I()), c.byref(I()))
                 or not self.xtst.XTestQueryExtension(self.ctrl, *(c.byref(I()) for _ in range(4)))):
             raise Unobserved("record_unavailable")
         allowed = self.xtst.XRecordAllocRange()
         if not allowed:
             raise Unobserved("record_unavailable")
         try:
-            allowed.contents.delivered = Range8(KEY_PRESS, KEY_RELEASE)
+            allowed.contents.delivered = Range8(*self.delivered_types)
             # Select only the verified window's client resource-ID base.
             self.context = self.xtst.XRecordCreateContext(self.ctrl, 0, c.byref(XL(self.owner)),
                                                            1, c.byref(allowed), 1)
@@ -225,7 +232,7 @@ class Recorder:
 
 
 @contextmanager
-def recorder(window):
+def recorder(window, *, factory=Recorder):
     record_scope(window)
     x11, xtst = bind()
     name = window.display.encode("ascii")
@@ -239,7 +246,7 @@ def recorder(window):
             if not handle:
                 raise Unobserved("record_unavailable")
             with_handles.append(handle)
-        instance = Recorder(x11, xtst, *with_handles, window)
+        instance = factory(x11, xtst, *with_handles, window)
 
         @ERROR
         def handler(*_):

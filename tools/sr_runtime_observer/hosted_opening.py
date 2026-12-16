@@ -50,6 +50,8 @@ TITLE_HOVER_MODE = "title-hover-sfx-virtual"
 TITLE_HOVER_WORKER = "SR_OPENING_TITLE_HOVER"
 ESCAPE_PAIR_MODE = "escape-panel-virtual"
 ESCAPE_PAIR_WORKER = "SR_OPENING_WORKER_ESCAPE_PANEL"
+LETTER_PAIR_MODE = "letter-continuation-virtual"
+LETTER_PAIR_WORKER = "SR_OPENING_WORKER_LETTER_ROUTE"
 MATCHED_NOSYNC_WORKER = "SR_OPENING_WORKER_MATCHED_NOSYNC"
 MATRIX_ARM_TIMEOUT = "170s"
 MATRIX_REAP_GRACE = 1.5
@@ -475,7 +477,7 @@ def classify_report(rc, row, *, allow_pair=True, input_details=None):
 
 
 def published_status(rc, path=None, *, allow_pair=True, input_details=None, opening_details=None,
-                     matched_nosync=False, escape_probe=False):
+                     matched_nosync=False, escape_probe=False, letter_probe=False):
     """Accept only our bounded visual report, never arbitrary child text."""
     if rc not in (0, 1, 2) or path is None or (not allow_pair and rc != 2):
         return ("NOT_RUN", "unverified")
@@ -507,6 +509,11 @@ def published_status(rc, path=None, *, allow_pair=True, input_details=None, open
                 panel = published(row.get("escape_panel"))
                 if panel is not None:
                     opening_details["escape_panel"] = panel
+            if letter_probe:
+                from hosted_letter_capture import published
+                letter = published(row.get("letter_continuation"))
+                if letter is not None:
+                    opening_details["letter_continuation"] = letter
         return result
     except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
         return ("NOT_RUN", "unverified")
@@ -712,6 +719,10 @@ def inner(run, godot):
     escape_probe = escape_choice == "1"
     if escape_choice not in ("0", "1") or (escape_probe and not matched_nosync):
         raise ValueError("invalid escape probe worker")
+    letter_choice = os.environ.pop(LETTER_PAIR_WORKER, "0")
+    letter_probe = letter_choice == "1"
+    if letter_choice not in ("0", "1") or (letter_probe and (not matched_nosync or escape_probe)):
+        raise ValueError("invalid letter probe worker")
     if matched_choice not in ("0", "1") or (
             matched_nosync and (not godot or os.environ.get("SR_OPENING_REAL_VIRTUAL") != "1"
                                 or any(os.environ.get(key) for key in (
@@ -808,12 +819,16 @@ def inner(run, godot):
                              atlas=atlas, original_digest=expected["original_zip_sha256"],
                              **({"virtual": True} if virtual else {}),
                              **({"matched_nosync": True} if matched_nosync else {}),
-                             **({"escape_probe": True} if escape_probe else {}))
+                             **({"escape_probe": True} if escape_probe else {}),
+                             **({"letter_probe": True} if letter_probe else {}))
 
 
 @contextlib.contextmanager
 def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtual=False,
-               present_trace=None, windowed_geometry=None, title_audio=False):
+               present_trace=None, windowed_geometry=None, title_audio=False, letter_state=False):
+    if letter_state and ((name, role, virtual) != ("port", "port", False)
+                         or title_audio or any(x is not None for x in (witness, present_trace, windowed_geometry))):
+        raise ValueError("wrong letter state role")
     if title_audio:
         if ((name, role, virtual) not in (("title-audio-original", "original", True),
                                           ("title-audio-port", "port", False))
@@ -870,6 +885,11 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
                      "--rendering-method", "gl_compatibility", "--position", "0,0",
                      "--resolution", "640x480", "res://scenes/main.tscn", "--",
                      f"--game-dir={game}"])
+            if letter_state:
+                # Run the same scene through a read-only fixed state projection.
+                idx = argv.index("res://scenes/main.tscn")
+                argv[idx:idx+1] = ["--script", "res://tools/sr_runtime_observer/observe_letter_state.gd"]
+                os.environ["SR_OPENING_LETTER_STATE_FILE"] = str(sandbox/"letter-state")
             collector = windowed_geometry if large else present_trace if present_trace is not None else witness
             env = (dict(os.environ, WINEDEBUG=WINDOWED_DEBUG) if large else
                    dict(os.environ, WINEDEBUG=DEBUG_CORE if present_trace.core else DEBUG)
@@ -1129,7 +1149,7 @@ def role_receipt(report, rc, phase, *, capture_side=None):
 
 def capture_roles(obs, run, godot, game, common, report, *,
                   atlas=None, original_digest=None, virtual=False, matched_nosync=False,
-                  escape_probe=False):
+                  escape_probe=False, letter_probe=False):
     import wine_virtual_desktop as vd
     if virtual and atlas is None:
         raise ValueError("virtual comparison needs native calibration")
@@ -1137,7 +1157,9 @@ def capture_roles(obs, run, godot, game, common, report, *,
         raise ValueError("matched NoSync requires a virtual pair")
     if escape_probe and (not matched_nosync or (run/".seal-enabled").exists()):
         raise ValueError("escape probe requires a non-exporting matched NoSync pair")
-    escape_rows = {}
+    if letter_probe and (escape_probe or not matched_nosync or (run/".seal-enabled").exists()):
+        raise ValueError("letter probe requires a non-exporting matched NoSync pair")
+    escape_rows, letter_rows = {}, {}
     virtual_options = {"virtual": True} if virtual else {}
     restore_options = {"nosync": True} if matched_nosync else {}
 
@@ -1191,7 +1213,8 @@ def capture_roles(obs, run, godot, game, common, report, *,
         launched_driver = False
         try:
             with owned_role(obs, run, role, role, godot, game, common,
-                            **(virtual_options if virtual_original else {})) as (process, xid):
+                            **(virtual_options if virtual_original else {}),
+                            **({"letter_state": True} if letter_probe and role == "port" else {})) as (process, xid):
                 env = dict(os.environ, SR_OPENING_WINDOW=xid, SR_OPENING_OWNER_PID=str(process.pid))
                 if virtual:
                     env["SR_OPENING_VIRTUAL_PAIR"] = "1"
@@ -1215,6 +1238,9 @@ def capture_roles(obs, run, godot, game, common, report, *,
                 if escape_probe:
                     from hosted_escape_capture import receipt as capture_escape_panel
                     escape_rows[role] = capture_escape_panel(obs, run, game, role, process, xid)
+                if letter_probe:
+                    from hosted_letter_capture import receipt as capture_letter
+                    letter_rows[role] = capture_letter(obs, run, game, role, process, xid)
         except RoleStartupError as err:
             reason = str(err) if virtual_original and str(err) in vd.TERMINALS else "driver_startup"
             return opening_failure(report, phase, reason)
@@ -1245,6 +1271,11 @@ def capture_roles(obs, run, godot, game, common, report, *,
         row = read_report(report)
         reset_report(report)
         report.write(json.dumps(dict(row, escape_panel=escape_rows), allow_nan=False).encode("ascii"))
+    if letter_probe and receipt == 0:
+        report.seek(0)
+        row = read_report(report)
+        reset_report(report)
+        report.write(json.dumps(dict(row, letter_continuation=letter_rows), allow_nan=False).encode("ascii"))
     return receipt
 
 
@@ -1413,13 +1444,14 @@ def main():
             raise SourceFailure(SourceStage.NOSYNC_INVALID)
         nosync = nosync_choice == "1"
         escape_probe = mode == ESCAPE_PAIR_MODE
-        matched_nosync = nosync and mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE)
+        letter_probe = mode == LETTER_PAIR_MODE
+        matched_nosync = nosync and mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE)
         title_mix = mode == TITLE_MIX_MODE
         title_hover = mode == TITLE_HOVER_MODE
         audio_scope = title_mix or title_hover
-        if (nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, ESCAPE_PAIR_MODE)
+        if (nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE)
                         or not cache_only)
-                or ((audio_scope or escape_probe) and (not nosync or not cache_only))):
+                or ((audio_scope or escape_probe or letter_probe) and (not nosync or not cache_only))):
             raise SourceFailure(SourceStage.NOSYNC_INVALID)
         if mode == "rehearse":
             if cache_only:
@@ -1428,7 +1460,7 @@ def main():
             import sr_accept
             print("PREFLIGHT=PASS ORIGINAL_PAIR=NOT_RUN")
             return 0
-        if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, ESCAPE_PAIR_MODE, "input-diagnostic",
+        if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, "input-diagnostic",
                          "input-virtual-desktop", "surface-virtual-desktop",
                          "surface-virtual-gdi", "surface-virtual-windowed", "present-trace-virtual",
                          CORE_TRACE_MODE, "surface-virtual-windowed-large", MATRIX_MODE, FPS_MATRIX_MODE, "check-source")
@@ -1440,7 +1472,7 @@ def main():
         b = os.environ.pop("SR_OPENING_REFS_DRIVE_FILE_ID", "")
         calibration = expected.get("reference_mode") == "native-calibration"
         diagnostic = mode in ("input-diagnostic", "input-virtual-desktop")
-        virtual = mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE)
+        virtual = mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE)
         surface_modes = {"surface-virtual-desktop": "virtual", "surface-virtual-gdi": "virtual-gdi",
                          "surface-virtual-windowed": "virtual-windowed"}
         surface_only = mode in surface_modes
@@ -1565,6 +1597,8 @@ def main():
                 env[MATCHED_NOSYNC_WORKER] = "1"
                 if escape_probe:
                     env[ESCAPE_PAIR_WORKER] = "1"
+                if letter_probe:
+                    env[LETTER_PAIR_WORKER] = "1"
                 print("OPENING_FPS_PROFILE=matched_nosync")
             elif title_mix:
                 print("OPENING_FPS_PROFILE=title_mix_nosync")
@@ -1608,7 +1642,8 @@ def main():
                 status, stage = published_status(child.returncode, run/"report.json",
                                                  allow_pair=not diagnostic, input_details=input_details,
                                                  opening_details=opening_details, matched_nosync=matched_nosync,
-                                                 **({"escape_probe": True} if escape_probe else {}))
+                                                 **({"escape_probe": True} if escape_probe else {}),
+                                                 **({"letter_probe": True} if letter_probe else {}))
             if evidence_ready:
                 try:
                     sealed = publish(run, evidence_path, evidence_key)
@@ -1645,6 +1680,8 @@ def main():
         print("OPENING_TITLE_HOVER=" + json.dumps(title_hover_details, separators=(",", ":")))
     if "escape_panel" in opening_details:
         print("OPENING_ESCAPE_PANEL=" + json.dumps(opening_details["escape_panel"], separators=(",", ":")))
+    if "letter_continuation" in opening_details:
+        print("OPENING_LETTER_CONTINUATION=" + json.dumps(opening_details["letter_continuation"], separators=(",", ":")))
     print(f"ORIGINAL_PAIR={status} CURSOR={cursor if stage == 'unverified' else stage}{focus}{xbutton}{opening_phase}")
     return {"PASS": 0, "DIFF": 1}.get(status, 2)
 

@@ -20,6 +20,9 @@ on:
       - tools/sr_runtime_observer/opening_escape_stable.py
       - tools/sr_runtime_observer/opening_escape_x11.py
       - tools/sr_runtime_observer/xrecord_escape.py
+      - tools/sr_runtime_observer/opening_letter_route.py
+      - tools/sr_runtime_observer/opening_letter_x11.py
+      - tools/sr_runtime_observer/test_opening_letter_route.py
       - tools/sr_runtime_observer/test_opening_escape_stable.py
       - tools/sr_runtime_observer/test_xrecord_escape.py
   workflow_dispatch:
@@ -80,6 +83,9 @@ jobs:
           unset DISPLAY XAUTHORITY WAYLAND_DISPLAY
           PYTHONPATH=tools/sr_runtime_observer /usr/bin/python3 -B -m unittest test_xrecord_escape test_opening_escape_stable
           timeout --foreground --kill-after=30s 100s /usr/bin/python3 -B tools/hosted_synthetic/check_escape_x11.py "$work"
+          mkdir -m 700 -- "$work/letter"
+          PYTHONPATH=tools/sr_runtime_observer /usr/bin/python3 -B -m unittest test_opening_letter_route
+          timeout --foreground --kill-after=30s 100s /usr/bin/python3 -B tools/hosted_synthetic/check_escape_x11.py "$work/letter" mouse
       - name: Check the Win32 GDI API result against two independently bound X11 windows
         if: ${{ !cancelled() && steps.install_wine.outcome == 'success' }}
         env:

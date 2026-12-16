@@ -1,0 +1,124 @@
+"""One contained Button1 delivery pair on an already authenticated display."""
+
+import ctypes as c
+import sys
+import time
+
+from opening_escape_stable import NS_MS, Unobserved
+from opening_escape_x11 import I, XL, Recorder, record_scope, recorder
+from opening_letter_route import TARGET
+from xrecord_escape import FROM_SERVER, KEY_PRESS, KEY_RELEASE, PACKET, KeyReceipt
+
+
+BUTTON_PRESS, BUTTON_RELEASE = 4, 5
+BUTTON1_MASK = 1 << 8
+
+
+def decode_button(*, category, client_base, swapped, words, raw, owner, window, root):
+    if category != FROM_SERVER:
+        return None, "record_not_server_event"
+    if client_base != owner or not owner:
+        return None, "record_wrong_client"
+    if type(swapped) is not bool or words != 8 or len(raw) != 32:
+        return None, "record_bad_packet"
+    (kind, code, _seq, tick, actual_root, actual_window, child,
+     rx, ry, x, y, state, same_screen, _pad) = PACKET[(sys.byteorder == "big") ^ swapped].unpack(raw)
+    if kind not in (BUTTON_PRESS, BUTTON_RELEASE) or code != 1:
+        return None, "record_wrong_button"
+    if (actual_root != root or actual_window != window or child != 0 or same_screen != 1
+            or (rx, ry) != TARGET or (x, y) != TARGET):
+        return None, "record_wrong_receiver"
+    if state != (0 if kind == BUTTON_PRESS else BUTTON1_MASK):
+        return None, "record_button_modifier"
+    # Exact allowed mouse packets share the bounded pair's press/release
+    # state machine through these private normalized tags.
+    return KeyReceipt(owner, window, root, 1,
+                      KEY_PRESS if kind == BUTTON_PRESS else KEY_RELEASE, tick), None
+
+
+class Mouse(Recorder):
+    delivered_types = BUTTON_PRESS, BUTTON_RELEASE
+
+    def __init__(self, x11, xtst, ctrl, data, window):
+        super().__init__(x11, xtst, ctrl, data, window)
+        self.code = 1
+        call = xtst.XTestFakeButtonEvent
+        call.restype, call.argtypes = I, [c.c_void_p, c.c_uint, I, XL]
+
+    def valid_code(self):
+        return self.code == 1
+
+    def decode(self, item):
+        return decode_button(category=item.category, client_base=item.id_base,
+                             swapped=bool(item.client_swapped), words=item.data_len,
+                             raw=c.string_at(item.data, 32), owner=self.owner,
+                             window=self.window.xid, root=self.root)
+
+    def _pointer(self, where, child, mask):
+        rr, observed = XL(), XL()
+        rx, ry, x, y, state = I(), I(), I(), I(), c.c_uint()
+        if not self.x11.XQueryPointer(self.ctrl, where, c.byref(rr), c.byref(observed),
+                                     c.byref(rx), c.byref(ry), c.byref(x), c.byref(y), c.byref(state)):
+            return False
+        return (rr.value == self.root and observed.value == child and state.value == mask
+                and (rx.value, ry.value) == (x.value, y.value) == TARGET)
+
+    def check_button(self, held):
+        mask = BUTTON1_MASK if held else 0
+        # Child hierarchy is already checked by record_scope. Recheck the
+        # exact receiving window and the actual pointer at each edge.
+        if self.error or not self._pointer(self.window.xid, 0, mask):
+            raise Unobserved("button_state_unverified")
+
+    def _send_unchecked(self, kind):
+        if not self.xtst.XTestFakeButtonEvent(self.ctrl, 1, kind == KEY_PRESS, 0):
+            raise Unobserved("input_send")
+        self.x11.XSync(self.ctrl, 0)
+        if self.error:
+            raise Unobserved("input_send")
+
+
+def actuate(window, approve, checkpoint, sample=None):
+    """Single guarded full pair; optional visible captures around the edges."""
+    frames = []
+    with recorder(window, factory=Mouse) as mouse:
+        record_scope(window)
+        mouse.pump(time.monotonic_ns())
+        mouse.check_clear(focus=True)
+        mouse.check_button(False)
+        before = approve()
+        # Frame-level checks precede this by at most one sample period.
+        mouse.check_clear(focus=True)
+        mouse.check_button(False)
+        cleanup = True
+        try:
+            start = mouse.send(KEY_PRESS)
+            mouse.check_button(True)
+            deadline = start + 60 * NS_MS
+            # One acquisition before release only when it still leaves a
+            # bounded release window. The capture clock is checked later.
+            if sample is not None and time.monotonic_ns() < start + 38 * NS_MS:
+                frames.append(sample())
+            checkpoint()
+            while time.monotonic_ns() < deadline:
+                mouse.pump(deadline)
+            mouse.send(KEY_RELEASE)
+            cleanup = False
+            mouse.check_button(False)
+            mouse.check_clear(focus=True)
+            if sample is None:
+                record_scope(window)
+            else:
+                # Retain the immediate post-up image before slower external
+                # ownership checks. The caller rechecks scope before credit.
+                frames.append(sample())
+            mouse.pump(time.monotonic_ns())
+        finally:
+            if cleanup:
+                mouse._send_unchecked(KEY_RELEASE)
+        pair = mouse.pair.result()
+        if pair is None or mouse.error:
+            raise Unobserved("record_unverified")
+    if mouse.error:
+        raise Unobserved("record_unverified")
+    return before, pair, frames
