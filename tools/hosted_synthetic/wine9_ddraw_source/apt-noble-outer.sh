@@ -4,9 +4,11 @@ set -euo pipefail
 export LC_ALL=C
 stage=runner
 apt_tmp=
+apt_errors=
 finish() {
     local code=$?
     trap - EXIT
+    if [[ -n "$apt_errors" ]]; then rm -f -- "$apt_errors"; fi
     if [[ -n "$apt_tmp" ]] && ! sudo rm -rf --one-file-system -- "$apt_tmp" >/dev/null 2>&1; then
         echo 'NOBLE_OUTER_APT=REFUSED:cleanup' >&2
         [[ "$code" != 0 ]] || code=1
@@ -34,30 +36,9 @@ hash="$(/usr/bin/sha256sum -- "$canonical" 2>/dev/null)"
 [[ "${hash%% *}" == "$profile_digest" ]]
 echo 'NOBLE_OUTER_APT=VERIFIED:profile'
 
-stage=keyring
-keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
-package=ubuntu-keyring
-[[ -f "$keyring" && ! -L "$keyring" && -s "$keyring" ]]
-# Trust the official keyring already installed in the Ubuntu runner image.
-# Check this file against its installed package record; apt still verifies
-# the network metadata's signature and expiry against that keyring.
-file_metadata="$(/usr/bin/stat -c '%u:%a' -- "$keyring" 2>/dev/null)"
-[[ "$file_metadata" =~ ^0:([0-7]{3,4})$ ]]
-(( (8#${BASH_REMATCH[1]} & 022) == 0 && (8#${BASH_REMATCH[1]} & 004) != 0 ))
-status="$(/usr/bin/dpkg-query -W -f='${Status}' "$package" 2>/dev/null)"
-owner="$(/usr/bin/dpkg-query -S "$keyring" 2>/dev/null)"
-[[ "$status" == 'install ok installed' && "$owner" == "$package: $keyring" ]]
-manifest="$(/usr/bin/dpkg-query --control-path "$package" md5sums 2>/dev/null)"
-[[ "$manifest" == /var/lib/dpkg/info/ubuntu-keyring.md5sums && -f "$manifest" && ! -L "$manifest" ]]
-file_metadata="$(/usr/bin/stat -c '%u:%a' -- "$manifest" 2>/dev/null)"
-[[ "$file_metadata" =~ ^0:([0-7]{3,4})$ ]]
-(( (8#${BASH_REMATCH[1]} & 022) == 0 ))
-expected="$(/usr/bin/awk -v want="${keyring#/}" '$2 == want && NF == 2 { print $1 }' "$manifest" 2>/dev/null)"
-[[ "$expected" =~ ^[a-f0-9]{32}$ ]]
-actual="$(/usr/bin/md5sum -- "$keyring" 2>/dev/null)"
-[[ "${actual%% *}" == "$expected" ]]
-echo 'NOBLE_OUTER_APT=VERIFIED:keyring'
-
+# Apt verifies the Canonical Release signature using the one Signed-By
+# path in the fixed profile. Do not require a second, distribution-specific
+# installed keyring package name, file shape, or metadata manifest.
 stage=workspace
 directory="$(sudo mktemp -d /tmp/urgal-noble-outer.XXXXXXXX 2>/dev/null)"
 [[ "$directory" =~ ^/tmp/urgal-noble-outer\.[a-zA-Z0-9]{8}$ ]]
@@ -67,6 +48,7 @@ hash="$(sudo /usr/bin/sha256sum -- "$apt_tmp/ubuntu.sources" 2>/dev/null)"
 [[ "${hash%% *}" == "$profile_digest" ]]
 sudo mkdir -m 0755 -- "$apt_tmp/lists" >/dev/null 2>&1
 sudo chmod 0755 "$apt_tmp" >/dev/null 2>&1
+apt_errors="$(mktemp /tmp/urgal-noble-apt.XXXXXXXX 2>/dev/null)"
 signed=(
     -o "Dir::Etc::sourcelist=$apt_tmp/ubuntu.sources" -o Dir::Etc::sourceparts=-
     -o "Dir::State::lists=$apt_tmp/lists/"
@@ -76,14 +58,40 @@ signed=(
     -o Acquire::http::AllowRedirect=false -o Acquire::https::AllowRedirect=false
     -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
 )
+apt_run() {
+    local rc=0 kind=other
+    "$@" >/dev/null 2>"$apt_errors" || rc=$?
+    if ((rc == 0)); then return 0; fi
+    case "$rc" in
+        124|137) kind=timeout ;;
+        125|126|127) kind=launch ;;
+        *)
+            if grep -Eiq 'NO_PUBKEY|EXPKEYSIG|BADSIG|missing key|not signed|signature.*(invalid|could not|failed)' "$apt_errors"; then
+                kind=signature
+            elif grep -Eiq 'Release file.*(expired|not valid|not found)|does not have a Release file' "$apt_errors"; then
+                kind=release
+            elif grep -Eiq 'certificate verification|TLS (connection|handshake)|certificate.*(expired|trusted)' "$apt_errors"; then
+                kind=tls
+            elif grep -Eiq 'could not resolve|temporary failure resolving|connection failed|failed to fetch|[45][0-9]{2} (Forbidden|Not Found|Bad Gateway|Service Unavailable)' "$apt_errors"; then
+                kind=transport
+            elif grep -Eiq 'unable to locate package|has no installation candidate|version .* not found|unmet dependencies' "$apt_errors"; then
+                kind=package
+            elif grep -Eiq 'could not get lock|unable to acquire.*lock' "$apt_errors"; then
+                kind=lock
+            fi
+            ;;
+    esac
+    printf 'NOBLE_OUTER_APT_CAUSE=%s:%s\n' "$stage" "$kind" >&2
+    return "$rc"
+}
 update() {
     stage=update
-    sudo /usr/bin/timeout --kill-after=10s 90s /usr/bin/apt-get "${signed[@]}" -o APT::Update::Error-Mode=any update -qq >/dev/null 2>&1
+    apt_run sudo /usr/bin/timeout --kill-after=10s 90s /usr/bin/apt-get "${signed[@]}" -o APT::Update::Error-Mode=any update -qq
     echo 'NOBLE_OUTER_APT=VERIFIED:update'
 }
 install_packages() {
     stage=install
-    sudo /usr/bin/apt-get "${signed[@]}" install -y --no-install-recommends "$@" >/dev/null 2>&1
+    apt_run sudo /usr/bin/apt-get "${signed[@]}" install -y --no-install-recommends "$@"
     echo 'NOBLE_OUTER_APT=VERIFIED:install'
 }
 case "$1" in

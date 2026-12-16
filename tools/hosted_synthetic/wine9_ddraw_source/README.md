@@ -299,10 +299,12 @@ dependencies, PE compilation, pure negative controls, and a stock-free
 authenticated 16-bit display. For bootstrap and visual packages the
 outer wrapper uses the same checked-in signed Noble HTTPS archive
 profile; it never reads the runner's source templates or mirror
-lists. It verifies the runner's official Ubuntu keyring against
-its root-owned installed package record and refreshes private Apt
-indexes. Fixed stage codes distinguish profile, keyring, update,
-and install from missing visuals. After building, it copies only that job's
+lists. Apt authenticates Canonical Release metadata and package hashes
+using the profile's fixed official Ubuntu `Signed-By` path, not an
+additional installed-keyring manifest gate. It refreshes private indexes.
+Fixed update/install reason codes distinguish launch, timeout, signature,
+Release, TLS, transport, package, lock and other failures from missing
+visuals. After building, it copies only that job's
 two exact i386 packages out of the still-live build chroot and installs
 them together on the disposable runner, seals their custody, then invokes
 both generated sequences while the packages are still present. The only

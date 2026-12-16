@@ -155,6 +155,17 @@ no_outer_wine() {
         [[ "$status" != 'ii ' ]] || return 1
     done
 }
+checked_outer_apt() {
+    local stage="$1" status=0
+    checked "$@" || status=$?
+    # The outer APT wrapper emits only these bounded categories. Never
+    # carry the unchecked host/tool stderr or a package path into CI logs.
+    grep -Ex \
+        -e 'NOBLE_OUTER_APT=(VERIFIED:(profile|update|install)|REFUSED:(runner|apt_config|profile|workspace|architecture|update|install|cleanup))' \
+        -e 'NOBLE_OUTER_APT_CAUSE=(update|install):(launch|timeout|signature|release|tls|transport|package|lock|other)' \
+        "$work/$stage.log" || :
+    return "$status"
+}
 visual_tools() {
     no_outer_wine || return 1
     bash "$here/apt-noble-outer.sh" visual-tools || return 1
@@ -175,7 +186,7 @@ visual_preflight() {
     [[ "$(cat "$scratch/receipt")" == COLD_PREFLIGHT_STREAM_OK ]]
 }
 if [[ "$visual" == 1 ]]; then
-    checked visual_tools visual_tools
+    checked_outer_apt visual_tools visual_tools
     checked visual_preflight visual_preflight
 fi
 checked package_build chroot_build
@@ -210,7 +221,7 @@ if [[ "$visual" == 1 ]]; then
             grep -Fxq "SYNTH_CUSTOM_DDRAW_BASELINE=$sequence:REPRODUCED_DISABLED" "$work/visual_$sequence.log"
     }
     checked visual_packages visual_packages
-    checked visual_install bash "$here/apt-noble-outer.sh" visual-install
+    checked_outer_apt visual_install bash "$here/apt-noble-outer.sh" visual-install
     checked visual_custody sudo bash "$here/seal-visual-package.sh"
     visual_status=0
     visual_profile baseline || visual_status=1
