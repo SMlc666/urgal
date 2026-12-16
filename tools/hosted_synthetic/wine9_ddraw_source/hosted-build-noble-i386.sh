@@ -20,10 +20,15 @@ keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
 archive=https://archive.ubuntu.com/ubuntu
 build_id=1700
 mount_live=0
+root_retained=0
 cleanup() {
     if ((mount_live)) && ! sudo umount -- "$rootfs/proc"; then
         echo 'SYNTH_WINE_NOBLE_HOSTED=CLEANUP_REFUSED'
         return 0 # never recurse into a mount which could not be detached
+    fi
+    if ((root_retained)); then
+        echo 'SYNTH_WINE_NOBLE_HOSTED=CLEANUP_DEFERRED'
+        return 0 # the disposable runner tears down unverified processes
     fi
     sudo rm -rf --one-file-system -- "$work"
 }
@@ -107,14 +112,20 @@ cold_checked() {
     shift
     checked "$stage" "$@" || status=$?
     # Never relay stderr, paths, hashes, package data or display details.
-    grep -Ex 'SYNTH_WINE_NOBLE_COLD_STAGE=(VERIFIED:preflight|REFUSED:(arch|identity|devices|tools|workspace|manifest|marker|pe_compile|display_auth|stream_separation|display_start|wine_exec|pe_load|pe_path|pe_image|pe_bounds|pe_marker|pe_adjacent|receipt|teardown))' \
+    grep -Ex \
+        -e 'SYNTH_WINE_NOBLE_COLD_STAGE=(VERIFIED:(preflight|marker_receipt)|REFUSED:(arch|identity|devices|tools|workspace|manifest|marker|pe_compile|display_auth|stream_separation|display_start|wine_exec|pe_load|pe_path|pe_image|pe_bounds|pe_marker|pe_adjacent|receipt))' \
+        -e 'SYNTH_WINE_NOBLE_COLD_SERVER=(VERIFIED:wait|NOT_RUN:no_prefix|REFUSED:(wait_timeout_recovered|wait_timeout_unresolved|wait_exec|wait_signal|wait_exit|prefix_scope|missing_prefix))' \
+        -e 'SYNTH_WINE_NOBLE_COLD_SCRATCH=(VERIFIED:removed|NOT_RUN:(not_created|retained)|REFUSED:remove)' \
         "$work/$stage.log" || :
+    if grep -Fxq 'SYNTH_WINE_NOBLE_COLD_SCRATCH=NOT_RUN:retained' "$work/$stage.log"; then
+        root_retained=1
+    fi
     return "$status"
 }
 cold_helpers() {
     sudo install -d -m 0755 -- "$rootfs/input/runtime" || return 1
     sudo install -m 0644 -- "$here/cold_marker.py" "$here/cold_wine_fixture.c" \
-        "$here/cold-display-child.sh" "$rootfs/input/runtime/" || return 1
+        "$here/cold-display-child.sh" "$here/cold-lifecycle.sh" "$rootfs/input/runtime/" || return 1
     sudo install -m 0755 -- "$here/run-cold-wine.sh" "$rootfs/input/runtime/" || return 1
 }
 if [[ "$cold" == 1 ]]; then

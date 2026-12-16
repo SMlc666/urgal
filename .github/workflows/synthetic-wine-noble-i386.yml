@@ -50,6 +50,7 @@ jobs:
         run: |
           bash tools/asset_free_ci_guard.sh
           python3 -B -m unittest discover -s tools/hosted_synthetic/wine9_ddraw_source -p test_cold_marker.py
+          bash tools/hosted_synthetic/wine9_ddraw_source/test_cold_lifecycle.sh
       - name: Install signed Ubuntu bootstrap tooling on the ephemeral runner
         run: |
           set -euo pipefail

@@ -202,3 +202,23 @@ from that infrastructure output; the generated preflight exercises that
 separation with deliberate stderr noise. The final receipt admits one
 exact line terminated by LF or Windows CRT CRLF, and never accepts
 a loader failure as the shifted-marker negative.
+
+The next exact package run had passed the authenticated display preflight
+and package custody, but reported only a generically masked teardown
+refusal. Ubuntu Noble's `debian/patches/fixes/temporary-directory.patch`
+changes `include/wine/server_tmpdir.h`: when `/run/user/<uid>` is absent,
+it borrows the `TMPDIR` pointer from `secure_getenv` and frees it. A
+separate local generated no-client control ran the official signed i386
+`wineserver32` under QEMU: an owned empty Wine prefix with `TMPDIR` set
+aborted with status 134 (`free(): invalid pointer`); its fresh counterpart
+with the variable absent exited zero. An absent prefix exited zero either
+way. This proves a scope-specific distro failure mechanism, not where the
+previous hosted run first failed. Unset `TMPDIR` only for the Wine process
+and same-prefix wineserver children; Xvfb, authorization and tooling retain
+the private temporary directory.
+
+The primary fixture result, server teardown and scratch removal now have
+independent, fixed receipts. Any failed cleanup blocks the public accepted
+cold result even if the primary marker was qualified. Absent preflight or
+failed-launch prefixes are not killed. Exceptional teardown recovery is
+separately labeled and not an accepted smoke.

@@ -45,28 +45,32 @@ verify-package)
 preflight|run-generated)
     phase=arch
     work=
+    cold_result=
+    . "$root/cold-lifecycle.sh"
+    cold_prefix_scope() {
+        [[ -n "$work" ]] || return 1
+        [[ "${WINEPREFIX:-}" == "$work/prefix" && -d "$work" && -O "$work" && ! -L "$work" ]] || return 2
+        [[ ! -L "$WINEPREFIX" ]] || return 2
+        [[ -e "$WINEPREFIX" ]] || return 1
+        [[ -d "$WINEPREFIX" && -O "$WINEPREFIX" ]] || return 2
+    }
+    cold_server_wait() {
+        # Ubuntu Noble Wine's server_tmpdir fallback frees a borrowed
+        # secure_getenv("TMPDIR") pointer. Only Wine children unset it.
+        timeout --kill-after=2s "${1}s" env -u TMPDIR /usr/lib/wine/wineserver32 -w
+    }
+    cold_server_stop() {
+        timeout --kill-after=2s 6s env -u TMPDIR /usr/lib/wine/wineserver32 -k
+    }
+    cold_scratch_remove() {
+        [[ "$work" == "$HOME"/cold-wine.* && -d "$work" && -O "$work" && ! -L "$work" ]] || return 1
+        rm -rf -- "$work"
+    }
     finish() {
-        local code=$?
+        local code=$? final=0
         trap - EXIT
-        if [[ -n "$work" && -d "$work/prefix" ]]; then
-            if ! timeout 10s /usr/lib/wine/wineserver32 -w; then
-                timeout 6s /usr/lib/wine/wineserver32 -k || true
-                if ! timeout 6s /usr/lib/wine/wineserver32 -w; then
-                    echo 'SYNTH_WINE_NOBLE_COLD_STAGE=REFUSED:teardown'
-                    exit 1
-                fi
-                phase=teardown
-                code=1
-            fi
-        fi
-        if [[ -n "$work" ]] && ! rm -rf -- "$work"; then
-            phase=teardown
-            code=1
-        fi
-        if ((code != 0)); then
-            echo "SYNTH_WINE_NOBLE_COLD_STAGE=REFUSED:$phase"
-            exit "$code"
-        fi
+        cold_finalize "$code" || final=$?
+        exit "$final"
     }
     trap finish EXIT
     [[ "$(dpkg --print-architecture):$(uname -m)" == i386:i686 ]]
@@ -103,9 +107,7 @@ preflight|run-generated)
         phase=stream_separation
         [[ "$(cat "$work/receipt")" == COLD_PREFLIGHT_STREAM_OK ]]
         grep -Fxq generated_stderr_noise "$work/noise"
-        phase=teardown
-        finish
-        echo 'SYNTH_WINE_NOBLE_COLD_STAGE=VERIFIED:preflight'
+        cold_result=preflight
         exit 0
     fi
     phase=display_start
@@ -132,9 +134,7 @@ preflight|run-generated)
     # changing only line terminators. Do not read or publish the noise log.
     cmp -s "$work/receipt" <(printf '%s\n' "$receipt") ||
         cmp -s "$work/receipt" <(printf '%s\r\n' "$receipt")
-    phase=teardown
-    finish
-    echo "$receipt"
+    cold_result=marker_receipt
     ;;
 *) exit 2;;
 esac

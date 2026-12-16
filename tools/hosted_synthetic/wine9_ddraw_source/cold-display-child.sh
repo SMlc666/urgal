@@ -16,7 +16,8 @@ preflight)
     ;;
 wine)
     echo COLD_DISPLAY_CHILD_ENTERED > "$work/entered"
-    exec /usr/lib/wine/wine "$work/cold-wine.exe" > "$work/receipt"
+    # Keep TMPDIR private for Xvfb/xauth, but do not pass it to Noble Wine.
+    exec env -u TMPDIR /usr/lib/wine/wine "$work/cold-wine.exe" > "$work/receipt"
     ;;
 *) exit 2;;
 esac
