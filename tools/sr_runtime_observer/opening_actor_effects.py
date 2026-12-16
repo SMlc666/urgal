@@ -130,16 +130,22 @@ def _streaks(a, b, width):
     return len(strong) >= 3
 
 
-def _colon(seq, time):
-    indices = _states(seq)
-    if len(set(seq)) != 2 or len(indices) < 7 or not _localized(seq[indices[0]], seq[indices[1]], 3):
+def _colon_ink(seq, indices):
+    if len(set(seq)) != 2 or len(indices) < 2 or not _localized(seq[indices[0]], seq[indices[1]], 3):
         return False
-    # Two fixed ink shapes are necessary but not sufficient: one must have
-    # more bright ink and the interior periods must be plausible, recurring.
     a, b = (seq[i] for i in indices[:2])
     light = lambda z: sum(min(z[i:i+3]) >= 180 for i in range(0, len(z), 3))
+    return abs(light(a) - light(b)) >= 3
+
+
+def _colon(seq, time):
+    indices = _states(seq)
+    if len(indices) < 7 or not _colon_ink(seq, indices):
+        return False
+    # Existing presence-only gate. Cadence may be sampled in a different
+    # declared test envelope without changing this qualification.
     gaps = [time[j] - time[i] for i, j in pairwise(indices[1:])]
-    return abs(light(a) - light(b)) >= 3 and all(250 * MS <= g <= 780 * MS for g in gaps)
+    return all(250 * MS <= g <= 780 * MS for g in gaps)
 
 
 def evaluate(take, *, verify_take=None, classify_static=False):
