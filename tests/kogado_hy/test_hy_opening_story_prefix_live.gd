@@ -54,7 +54,9 @@ func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	var extend := args == PackedStringArray(["--extend"])
 	var clear_projection := args == PackedStringArray(["--clear-projection"])
-	var room_projection_check := args == PackedStringArray(["--room-projection"])
+	var env12_no_call := args == PackedStringArray(["--env12-no-call"])
+	var env12_check := args == PackedStringArray(["--env12-projection"]) or env12_no_call
+	var room_projection_check := args == PackedStringArray(["--room-projection"]) or env12_check
 	var ordinary := args == PackedStringArray(["--ordinary-to-956"]) or room_projection_check
 	var room_handoff := args == PackedStringArray(["--room-handoff"]) or ordinary
 	var last_letter := args == PackedStringArray(["--last-letter"]) or room_handoff
@@ -78,6 +80,7 @@ func _run() -> void:
 		return
 	if clear_projection or room_projection_check:
 		room_projection = room_projection_check
+		env12_projection = env12_check
 		clear_pair_nonce = "0123456789abcdef0123456789abcdef"
 		if p.config_state.fps_mode != 0:
 			print("AUTHORED_PORT_PROJECTION_REQUIRES_NOSYNC")
@@ -182,6 +185,8 @@ func _run() -> void:
 			var mark: Vector2i = NOVEL_MARKER.get(vm.pc, Vector2i.ZERO)
 			var expect_projection := "ordinary %d" % vm.pc if vm.pc >= 790 else "interlude" if vm.pc == 174 \
 					else "wait %d %d %d" % [vm.pc, mark.x, mark.y]
+			if env12_check and vm.pc == 956:
+				expect_projection = "env12 pre"
 			if received_projection != expect_projection:
 				print("AUTHORED_PORT_ROOM_WAIT_PROJECTION_REFUSED pc=", vm.pc)
 				break
@@ -235,6 +240,11 @@ func _run() -> void:
 					print("AUTHORED_PORT_ROOM_PROJECTION_COHORT_REFUSED")
 					break
 				print("AUTHORED_PORT_ROOM_PROJECTION=PASS TRANSPORT=NOT_RUN ON_SCREEN=NOT_RUN")
+			if env12_check:
+				if not await _check_env12(vm, env12_no_call):
+					break
+				await _finish(0)
+				return
 			print("[PASS] Authored A01: ", offset, " stable waits, ", offset-1,
 					" delivered clicks; terminal PC", vm.pc, " not clicked")
 			await _finish(0)
@@ -331,3 +341,30 @@ func _ordinary_turnover(before: Image, after: Image) -> Vector2i:
 			changed.x += int(a >= 210 and b <= 165)
 			changed.y += int(b >= 210 and a <= 165)
 	return changed
+
+func _check_env12(vm: SR01ScriptVM, no_call: bool) -> bool:
+	if vm.pc != 956 or received_projection != "env12 pre" or not _env12_state(vm, false):
+		return false
+	if no_call:
+		vm.audio_command.disconnect(p._on_vm_audio)
+	click(TARGET, true)
+	click(TARGET, false)
+	var timer_hits := 0
+	for i in range(450):
+		p._process(1.0/60.0)
+		_observe()
+		if vm.pc == 972 and vm.pause_phase == vm.Pause.TIMER and vm.wait_timer_ms > 0:
+			if received_projection != ("other" if no_call else "env12 timer"):
+				return false
+			timer_hits += 1
+		if vm.pc == 994 and vm.waiting_click and not vm.revealing_text \
+				and p.avg_visible_chars == vm.message_buffer.length():
+			if timer_hits < 90 or vm.active_env_id != 12 or vm.active_env_pair != Vector2i.ZERO \
+					or received_projection != ("other" if no_call else "env12 final"):
+				return false
+			if not no_call and not _room_optics(p.framebuffer.surface.image):
+				return false
+			print("PORT_ENV12_PROJECTION=", "NO_CALL_REFUSED" if no_call else "SELECTED",
+					" stop=994 terminal_clicks=0 transport=NOT_RUN clock=UNMAPPED")
+			return true
+	return false

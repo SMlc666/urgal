@@ -131,8 +131,9 @@ def _bounds_ready(rows,cut,terminal):
 
 
 def _capture_arm(obs,fixture,*,run,sandbox,monitor,receiver,scope,read,prefix,prepared,
-                verify_owner,verify_idle=None,take_action=None,clock=time.monotonic_ns,sleep=time.sleep):
-    """One private already-owned original arm; returns a no-PCM Verdict.
+                verify_owner,verify_idle=None,take_action=None,verify_port=None,
+                clock=time.monotonic_ns,sleep=time.sleep):
+    """One private already-owned arm; returns a no-PCM Verdict.
 
     take_action(scope, health, approve_audio) is the existing ENV12 action
     primitive behind its owner. Its actual XRecord approval must call
@@ -149,6 +150,19 @@ def _capture_arm(obs,fixture,*,run,sandbox,monitor,receiver,scope,read,prefix,pr
     run,sandbox,monitor = Path(run),Path(sandbox),Path(monitor)
     if sandbox.parent != run:
         raise Refused("env_audio_scope")
+    if prepared.profile.role == "port":
+        if (sandbox != run/"port" or prepared.kind != "enabled" or read is not None
+                or not callable(verify_port)):
+            raise Refused("env_audio_scope")
+    elif verify_port is not None:
+        raise Refused("env_audio_scope")
+
+    def check_stage(pc):
+        if verify_port is None:
+            live_controls(read,prepared,pc)
+        else:
+            verify_port(pc)
+
     try:
         socket_path = pulse_socket_path(sandbox)
         server = "unix:"+str(socket_path)
@@ -158,7 +172,7 @@ def _capture_arm(obs,fixture,*,run,sandbox,monitor,receiver,scope,read,prefix,pr
         _monitor(monitor,run)
         check_private_copy(run,prepared)
         verify_owner()
-        live_controls(read,prepared,PRE_PC)
+        check_stage(PRE_PC)
         frozen_env = dict(os.environ)
         preflight = TimedPulse(fixture,frozen_env,clock()+GAP*NS_MS,clock)
         endpoints=graph(preflight)
@@ -204,9 +218,9 @@ def _capture_arm(obs,fixture,*,run,sandbox,monitor,receiver,scope,read,prefix,pr
 
         def idle_check():
             nonlocal last_idle_end
-            live_controls(read,prepared,PRE_PC)
+            check_stage(PRE_PC)
             span=verify_idle()
-            live_controls(read,prepared,PRE_PC)
+            check_stage(PRE_PC)
             if (not valid(span,55) or span.end > clock() or clock()-span.end > GAP*NS_MS
                     or (last_idle_end is not None and not 0 <= span.begin-last_idle_end <= GAP*NS_MS)):
                 raise Refused("env_audio_idle_unverified")
@@ -257,7 +271,7 @@ def _capture_arm(obs,fixture,*,run,sandbox,monitor,receiver,scope,read,prefix,pr
                     # The existing action callback binds window ownership.
                     # Here the independent game-layer controls are cheap
                     # native reads, never Pulse queries or file reads.
-                    live_controls(read,prepared,PRE_PC)
+                    check_stage(PRE_PC)
                     approved_at=clock()
                 health()
                 proof=take_action(scope,health,approve_audio)
@@ -267,7 +281,7 @@ def _capture_arm(obs,fixture,*,run,sandbox,monitor,receiver,scope,read,prefix,pr
                         or not proof.approval.begin <= approved_at <= proof.down.begin):
                     raise Refused("env_audio_action_unverified")
                 verify_owner()
-                live_controls(read,prepared,TERMINAL_PC)
+                check_stage(TERMINAL_PC)
                 while True:
                     health()
                     rows=poller.polls()
@@ -275,7 +289,7 @@ def _capture_arm(obs,fixture,*,run,sandbox,monitor,receiver,scope,read,prefix,pr
                         break
                     sleep(.04)
                 verify_owner()
-                live_controls(read,prepared,TERMINAL_PC)
+                check_stage(TERMINAL_PC)
             poller.close()
             started=False
             poller.health()

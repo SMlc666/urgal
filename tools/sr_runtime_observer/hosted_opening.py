@@ -1001,7 +1001,13 @@ def inner(run, godot):
 @contextlib.contextmanager
 def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtual=False,
                present_trace=None, windowed_geometry=None, title_audio=False, letter_state=False,
-               no_mit_shm=False, clear_pair_nonce=None, port_room_state=False):
+               no_mit_shm=False, clear_pair_nonce=None, port_room_state=False, port_env12_state=False):
+    if type(port_env12_state) is not bool or (port_env12_state and (
+            (name, role, virtual) != ("port", "port", False)
+            or not port_room_state or not letter_state or clear_pair_nonce is None or title_audio
+            or witness is not None or present_trace is not None or windowed_geometry is not None
+            or no_mit_shm)):
+        raise ValueError("wrong port environment monitor role")
     if type(port_room_state) is not bool or (port_room_state and clear_pair_nonce is None):
         raise ValueError("missing scoped port room projection")
     if clear_pair_nonce is not None and (not letter_state or not re.fullmatch("[0-9a-f]{32}", clear_pair_nonce)):
@@ -1048,14 +1054,15 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
     os.environ.update(env_for(sandbox))
     # This opt-in cannot be enabled by a caller's incidental environment.
     os.environ.pop("SR_OPENING_PORT_ROOM_STATE", None)
+    os.environ.pop("SR_OPENING_PORT_ENV12_STATE", None)
     os.environ["LC_ALL"] = "ja_JP.UTF-8"
     started = False
     try:
-        sound = native_null_sink(obs, sandbox) if role == "original" or title_audio else contextlib.nullcontext()
+        sound = native_null_sink(obs, sandbox) if role == "original" or title_audio or port_env12_state else contextlib.nullcontext()
         large = windowed_geometry is not None
         dimensions = {"size": (800, 600)} if large else {"no_mit_shm": True} if no_mit_shm else {}
         with sound, obs.isolated_display(sandbox, 16 if role == "original" else 24, **dimensions):
-            if title_audio:
+            if title_audio or port_env12_state:
                 os.environ.update(PULSE_SINK="sr_probe", PULSE_SOURCE="sr_probe.monitor")
             if virtual:
                 import wine_virtual_desktop as vd
@@ -1067,7 +1074,7 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
                     raise RoleStartupError(vd.UNAVAILABLE) from None
             argv = (["/usr/bin/wine", str(game/"SR.exe")] if role == "original" else
                     [godot, "--path", str(ROOT), "--display-driver", "x11", "--audio-driver",
-                     "PulseAudio" if title_audio else "Dummy",
+                     "PulseAudio" if title_audio or port_env12_state else "Dummy",
                      "--rendering-method", "gl_compatibility", "--position", "0,0",
                      "--resolution", "640x480", "res://scenes/main.tscn", "--",
                      f"--game-dir={game}"])
@@ -1081,6 +1088,8 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
                     os.environ[NONCE_ENV] = clear_pair_nonce
                 if port_room_state:
                     os.environ["SR_OPENING_PORT_ROOM_STATE"] = "1"
+                if port_env12_state:
+                    os.environ["SR_OPENING_PORT_ENV12_STATE"] = "1"
             collector = windowed_geometry if large else present_trace if present_trace is not None else witness
             env = (dict(os.environ, WINEDEBUG=WINDOWED_DEBUG) if large else
                    dict(os.environ, WINEDEBUG=present_trace.debug)

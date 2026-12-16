@@ -1,4 +1,5 @@
 """Synthetic profile, monitor lease, clock, and cleanup controls; no Pulse or game."""
+from dataclasses import replace
 import hashlib
 import os
 from pathlib import Path
@@ -149,9 +150,9 @@ class PollerTests(unittest.TestCase):
 
 
 class Lifecycle:
-    def __init__(self,run,kind,fault=None):
-        self.run=run
-        self.box=run/"original"
+    def __init__(self,run,kind,fault=None,*,role="original"):
+        self.run,self.role=run,role
+        self.box=run/role
         self.box.mkdir()
         (self.box/"tmp").mkdir(mode=0o700)
         self.monitor=run/"monitor"
@@ -239,6 +240,12 @@ class CaptureTests(unittest.TestCase):
     def execute(self,scenario):
         m=scenario
         case=prepare()[m.kind]
+        if m.role=="port":
+            case=replace(case,profile=replace(case.profile,role="port"))
+        read=object() if m.role=="original" else None
+        check_port=Mock()
+        if m.fault=="stale-port-endpoint":
+            check_port.side_effect=(None,None,Refused("env_audio_scope"))
         preflight=Mock()
         preflight.pactl.side_effect=lambda field: [] if field=="source-outputs" else [{"fake":"producer"}]
         with patch.dict(os.environ,{"PULSE_SERVER":m.server}), \
@@ -248,11 +255,28 @@ class CaptureTests(unittest.TestCase):
              patch.object(capture,"check_private_copy"), patch.object(capture,"_Poller",side_effect=m.make_poller), \
              patch.object(capture,"stop_recorder",side_effect=m.cleanup):
             result=capture.capture_arm(m.obs,m.fixture,run=m.run,sandbox=m.box,monitor=m.monitor,
-                receiver=m.receiver,scope=m.scope,read=object(),
+                receiver=m.receiver,scope=m.scope,read=read,
                 prefix={"status":"OBSERVED","stage":capture.PREFIX},prepared=case,
+                verify_port=check_port if m.role=="port" else None,
                 verify_owner=lambda:None,verify_idle=m.idle if m.kind=="idle" else None,
                 take_action=m.action if m.kind!="idle" else None,clock=m.clock,sleep=m.sleep)
-        return result,live
+        return result,check_port if m.role=="port" else live
+
+    def test_generated_owned_port_signal_and_stale_terminal_refusal(self):
+        with TemporaryDirectory() as temp:
+            m=Lifecycle(Path(temp),"enabled",role="port")
+            result,check=self.execute(m)
+            self.assertEqual((result.signal,result.profile.role,m.actions),("SIGNAL","port",1))
+            self.assertEqual([c.args[0] for c in check.call_args_list],[956,956,994,994])
+            self.assertFalse(hasattr(result,"pcm"))
+            self.assertTrue(m.closed and m.halted)
+        with TemporaryDirectory() as temp:
+            m=Lifecycle(Path(temp),"enabled","stale-port-endpoint",role="port")
+            with self.assertRaisesRegex(Refused,"env_audio_scope"):
+                self.execute(m)
+            self.assertEqual(m.actions,1)
+            self.assertTrue(m.closed and m.halted)
+            self.assertEqual(list((m.box/"tmp").iterdir()),[])
 
     def test_owned_recorder_lead_and_tail_positive_verdict_retains_no_pcm(self):
         for kind,wanted in (("enabled","SIGNAL"),("muted","NEAR_QUIET"),("idle","NEAR_QUIET")):
