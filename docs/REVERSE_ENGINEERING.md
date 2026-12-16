@@ -11,6 +11,7 @@ Urgal 的逆向结论以本仓库为准。改动原版兼容行为的 PR，应�
 - [Hy 开场影片与剧情交接](../tools/sr_runtime_observer/OPENING_MOVIE_FRONTIER.md)：原版电影阶段的归属、回到剧情的检查点和结束原因。
 - [Hy 转场内的窗雨双层](HY_WEATHER_STAGE_BANKS.md)：原版 WeatherBack 切换、更新条件和离屏验证边界。
 - [Hy 合成动画覆盖](HY_SYNTHETIC_MOTION_COVERAGE.md) · [双端检查点对照方法](checkpoint-comparison.md)：验证能证明什么，哪些路径还没跑到。
+- [Hy Musicu 歌词画质](HY_MUSICU_LYRIC_QUALITY.md)：原版的双倍字形、字影合成和三档验证。
 - [Hy Musicu 音游上半屏](HY_MUSICU_BACKDROP_EVIDENCE.md)：角色图层、动作脚本、开关与背景转场的原版证据。
 - [Entis 宿主行为](entis-hosted-player.md) · [Entis 迁移记录](entis_gls_migration_guide.md)。
 

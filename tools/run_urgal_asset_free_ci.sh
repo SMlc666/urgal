@@ -61,6 +61,7 @@ for test in \
     tests/kogado_hy/test_hy_rhythm_playback.gd \
     tests/kogado_hy/test_hy_keysound_polyphony.gd \
     tests/kogado_hy/test_hy_musicu_visual_gaps.gd \
+    tests/kogado_hy/test_hy_musicu_lyric_quality.gd \
     tests/kogado_hy/test_hy_freeplay_windmill.gd \
     tests/kogado_hy/test_hy_freeplay_swirl.gd \
     tests/kogado_hy/test_hy_rhythm_result.gd \
@@ -145,6 +146,11 @@ for test in \
             echo 'Musicu visual probes did not complete all three strict checks.' >&2
             exit 1
         fi
+    fi
+    if [[ "$test" == tests/kogado_hy/test_hy_musicu_lyric_quality.gd ]] && \
+            { ! grep -Fxq 'Musicu lyric quality: failures=0' "$log" || grep -Eq 'SCRIPT ERROR|Parse Error' "$log"; }; then
+        echo 'Musicu lyric quality test exited before completing.'
+        exit 1
     fi
     if [[ "$test" == tests/kogado_hy/test_hy_escape_phases.gd ]] && ! grep -q '^A15 Escape phases: trials=3 failures=0$' "$log"; then
         echo 'Hy Escape timing witness exited before all controls.' >&2

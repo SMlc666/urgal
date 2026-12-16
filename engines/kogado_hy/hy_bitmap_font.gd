@@ -60,6 +60,10 @@ func _refresh_faces() -> void:
 		_metrics = _reference_face.get_rids()[0]
 
 
+func scaled_face(px: int) -> HyBitmapFont:
+	return HyBitmapFont.new(px, _faces, _reference_face)
+
+
 func glyph_revision() -> int:
 	return _glyph_revision
 

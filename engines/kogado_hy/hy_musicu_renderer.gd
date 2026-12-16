@@ -4,9 +4,11 @@ extends RefCounted
 ## DFM panels own placement, visibility and composition. The controller still
 ## owns gameplay; its live values only select frames and custom draw content.
 const Curtain := preload("res://engines/kogado_hy/profiles/sr_song_curtain.gd")
+const LyricRaster := preload("res://engines/kogado_hy/hy_musicu_lyric_raster.gd")
 const ComponentTree := preload("res://engines/kogado_hy/hy_component_tree.gd")
 const Binding := preload("res://engines/kogado_hy/hy_musicu_binding.gd")
 var tree := ComponentTree.new()
+var _lyric_raster := LyricRaster.new()
 var uses_authored_form := false
 
 const PCM_PER_PIXEL := 441
@@ -183,7 +185,10 @@ func render_musicu_frame(mc: HyMusicuController, anim_tick: int = 0, publish: bo
 					_render_scrolling_notes(mc, tree.rect(id))
 			"WordPDraw":
 				if not mc.active_lyric.is_empty() and surface_renderer.font != null:
-					surface_renderer.font.draw_text_wrapped(dst, mc.active_lyric, tree.rect(id), Color.WHITE, Color(0, 0, 0, 0.9), 24)
+					if mc.lyric_high_quality:
+						_lyric_raster.draw(dst, mc.active_lyric, tree.rect(id), surface_renderer.font)
+					else:
+						surface_renderer.font.draw_text_wrapped(dst, mc.active_lyric, tree.rect(id), Color.WHITE, Color(0, 0, 0, 0.9), 24)
 	if publish:
 		fb.present()
 	return true
