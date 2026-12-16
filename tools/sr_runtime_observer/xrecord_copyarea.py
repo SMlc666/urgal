@@ -17,6 +17,7 @@ from opening_escape_x11 import (
 )
 from xres_copy_clients import owned_clients
 import xrecord_shm as shm
+from x11_request_clock import Request, ServerClock, associate, is_tick
 
 
 VERSION = b"9.0~repack-4build3"
@@ -24,6 +25,7 @@ WINEX11 = Path("/usr/lib/i386-linux-gnu/wine/i386-unix/winex11.so")
 WINEX11_SHA256 = "a82d317ae74e0e8c31defdec9fac10738eeb9d18e0c683de0dfebe98cdc549bc"
 COPY_AREA = 62
 FROM_CLIENT = 1
+FROM_CLIENT_TIME = 2  # XRecordFromClientTime
 REQUESTS_MAX = 1024
 KINDS = {"owned_full_copy_request", "owned_partial_copy_request", "other_source_copy_request"}
 PACKET = {False: struct.Struct("<BBHIIIhhhhHH"), True: struct.Struct(">BBHIIIhhhhHH")}
@@ -125,6 +127,9 @@ class CopyRecorder:
     def _request_ranges(self):
         return ((COPY_AREA, None),)
 
+    def _datum_flags(self):
+        return 0
+
     def start(self):
         root = self.x11.XDefaultRootWindow(self.ctrl)
         if (not root or not self.owner or self.x11.XDefaultRootWindow(self.data) != root
@@ -143,7 +148,7 @@ class CopyRecorder:
                 else:
                     allowed.contents.ext_requests = ExtRange(Range8(opcode, opcode), Range16(minor, minor))
             self.context = self.xtst.XRecordCreateContext(
-                self.ctrl, 0, (XL * len(self.owners))(*self.owners), len(self.owners),
+                self.ctrl, self._datum_flags(), (XL * len(self.owners))(*self.owners), len(self.owners),
                 (P(Range) * len(ranges))(*ranges), len(ranges))
             self.x11.XSync(self.ctrl, 0)
         finally:
@@ -210,6 +215,30 @@ class NativeRequests(CopyRecorder):
         super().__init__(*args, **kwargs)
         self.shm_opcode = None
         self.shm_counts = Counter()
+        self.requests = []
+        self.clock = None
+        self.before = self.after = None
+
+    def _datum_flags(self):
+        return FROM_CLIENT_TIME
+
+    def begin_clock(self, tick):
+        self.clock = ServerClock(self.ctrl)
+        self.before = self.clock.anchor(tick)
+
+    def finish_clock(self, tick):
+        if self.clock is not None and self.before is not None:
+            self.after = self.clock.anchor(tick)
+
+    def _stamp(self, item, full):
+        if not is_tick(item.server_time):
+            raise ValueError("invalid_record_server_time")
+        self.requests.append(Request(item.server_time, full))
+
+    def alignment(self, samples):
+        if self.error or self.state != "closed":
+            return {"status": "clock_unavailable"}
+        return associate(self.before, self.after, samples, self.requests)
 
     def _request_ranges(self):
         self.shm_opcode = shm.extension_opcode(self.x11, self.ctrl, b"MIT-SHM")
@@ -220,7 +249,10 @@ class NativeRequests(CopyRecorder):
 
     def _request(self, item):
         if item.data_len == 7:
+            before = self.counts.total()
             super()._request(item)
+            if self.counts.total() != before:
+                self._stamp(item, False)
             return
         if item.data_len != shm.WORDS:
             raise ValueError("native_transfer_budget")
@@ -230,6 +262,7 @@ class NativeRequests(CopyRecorder):
         category = shm.owned_extent(upload, self.dimensions)
         if category is not None:
             self.shm_counts[category] += 1
+            self._stamp(item, category == "owned_full_upload_request")
 
     def shm_result(self):
         if self.error or self.state != "closed":

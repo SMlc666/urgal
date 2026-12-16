@@ -5,7 +5,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from opening_escape_x11 import Intercept, RECORD_END, RECORD_START
-from xrecord_copyarea import COPY_AREA, NativeRequests
+from xrecord_copyarea import COPY_AREA, FROM_CLIENT_TIME, NativeRequests
+from x11_request_clock import Request
 from xrecord_shm import SHM_PUT_IMAGE, Upload, decode, owned_extent
 
 
@@ -78,18 +79,20 @@ class FixedMITSHM(unittest.TestCase):
         rec.callback(None, ctypes.pointer(Intercept(category=RECORD_START)))
         return rec
 
-    def send(self, rec, data, words=10):
+    def send(self, rec, data, words=10, stamp=200):
         b = ctypes.create_string_buffer(data)
         rec.callback(None, ctypes.pointer(Intercept(id_base=OWNER, category=1,
-                                                     data=ctypes.addressof(b), data_len=words)))
+                                                     data=ctypes.addressof(b), data_len=words, server_time=stamp)))
 
     def test_receipt_requires_end_and_drops_all_counts_on_malformed(self):
         for invalid in (False, True):
             rec = self.recorder()
             self.send(rec, header())
-            self.send(rec, header(dx=8, dy=9, w=32, h=32))
+            self.send(rec, header(dx=8, dy=9, w=32, h=32), stamp=201)
             self.send(rec, header(dest=0x200004))
             self.assertEqual(rec.shm_result(), {"status": "unavailable"})
+            self.assertEqual(rec._datum_flags(), FROM_CLIENT_TIME)
+            self.assertEqual(rec.requests, [Request(200, True), Request(201, False)])
             if invalid:
                 self.send(rec, header(seg=0x600005))
             rec.state = "closing"

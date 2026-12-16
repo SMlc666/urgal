@@ -341,3 +341,54 @@ Compare Full with and without recording on the same runner before
 interpreting any apparent failure disappearance; a clean instrumented
 cohort is inconclusive. The protected original route is not exercised
 by the generated CI.
+
+### Bounded X11 request/visible-change timing
+
+[Authored Full run 80](https://github.com/SMlc666/urgal/actions/runs/49773983808/job/153339665920)
+produced 23 black and 25 healthy window samples and 27 qualified
+full-target MIT-SHM requests. It did not associate these requests
+with particular transitions. The renderer and same-generation source
+remained unobserved.
+
+The additional optional receipt uses
+[XRecordFromClientTime](https://xorg.freedesktop.org/archive/X11R7.7/doc/libXtst/recordlib.html)
+for a server timestamp on each request, not the local time when Python
+drains the record stream. Two read-only
+[XSync SERVERTIME](https://xorg.freedesktop.org/archive/X11R7.7/doc/xextproto/sync.html)
+queries bracket the existing capture burst. Before and after each
+query the worker reads the same Wine tick field used to bracket the
+root/application screenshots; the two clock offsets must agree within
+bounded round-trip and advertised-resolution uncertainty (plus one
+Wine tick). No timestamp, offset, PID, XID, or segment identifier is
+published. Missing, overlong, wrapped inconsistently or disjoint
+calibration cannot produce an association.
+
+A positive count requires one full-target MIT-SHM request whose
+**entire** calibrated time interval falls strictly between adjacent,
+independently verified opposite-color captures. A possible second
+full/partial upload or CopyArea request, or an interval touching a
+capture boundary, makes the gap ambiguous instead. No gap across a
+rejected capture is considered. Absence of qualifying requests is not
+evidence that no graphics work ran. These are associations with the
+earliest observed black onset or recovery, not submit-to-scanout timing,
+source-pixel evidence, completion, or causation.
+
+The generated-only pinned Wine control brackets a known isolated B
+window recovery before and after its exact MIT-SHM ROI request and
+checks the no-request initial/failed API controls. It may insert a
+small guard delay around these deliberate synthetic observations; the
+original worker does not. Exact live hosted testing is still necessary:
+running a diagnostic can change scheduling, so disappearance of black
+requires a same-host no-probe comparison and is not a repair.
+
+[The first generated clock attempt](https://github.com/SMlc666/urgal/actions/runs/49775787473/job/153345921255)
+failed before the fixture phases in Python. Its foreign-function
+binding had swapped the name-pointer and counter-ID fields of
+`XSyncSystemCounter`; accessing the name could therefore dereference
+an XID as a pointer. The corrected layout follows the
+[X.Org C binding](https://xorg.freedesktop.org/archive/X11R7.6/doc/libXext/synclib.html).
+Generated CI compares every used field offset, size and alignment
+against a program built with the distro Xlib headers, rejects the old
+reversed layout, and then separately exercises the C and ctypes
+SERVERTIME queries under private Xvfb. Both the standalone check and the
+full generated fixture run with Python's fault handler enabled.

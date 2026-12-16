@@ -12,7 +12,7 @@ import time
 import observe
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sr_runtime_observer"))
-from wine_present_trace import LiveTrace, Trace
+from wine_present_trace import LiveTrace, MASK, Sample, Trace
 from wine_gdi_relay import FixtureRelay
 
 TITLES = ("Urgal Synthetic GDI A", "Urgal Synthetic GDI B")
@@ -260,6 +260,8 @@ def collect(run, path, *, relay=False, copyarea=False):
                                                                (RED, RED), (RED, RED))
                 tap = None
                 expected_routes = {}
+                timed_transition = []
+                tick = lambda: (time.monotonic_ns() // 1_000_000) & MASK
                 if copyarea:
                     from native_input_trace import owned_root_xid
                     from xserver_button import _scope as display_scope
@@ -271,6 +273,7 @@ def collect(run, path, *, relay=False, copyarea=False):
                     tap = copy_scope.enter_context(record_connection(display, lambda *h:
                         FixtureTransport(*h, {a: (160, 120), b: (160, 120)},
                                      exact=(a, b, 60, 40, 60, 40, 32, 32), expected_pid=owners[0])))
+                    tap.begin_clock(tick)
                 for phase, (expected, label) in enumerate(zip(expected_pixels, labels)):
                     print(f"SYNTH_GDI_PHASE={label}", flush=True)
                     require(tuple(observe.receiver(process, n, require_focus=False) for n in names) ==
@@ -279,8 +282,14 @@ def collect(run, path, *, relay=False, copyarea=False):
                     if phase:
                         if phase == 1:
                             wait_until(process, lambda: receipt(record, 0)[1], "control_timer_arm_timeout")
+                        # Intentionally isolated generated control. The real
+                        # game does not insert either delay or timing probe.
+                        lo = tick()
                         require(x_image_probe(os.environ["DISPLAY"], BOUNDS, ids) == expected_pixels[phase - 1],
                                 "pre_command_pixels_mismatch")
+                        if tap is not None and phase == 2:
+                            timed_transition.append(Sample(lo, tick(), True))
+                            time.sleep(.012)
                         require(tuple(observe.receiver(process, n, require_focus=False) for n in names) ==
                                 owners and trace.bound(ids, hwnds), "pre_command_binding_changed")
                         if relay_ready:
@@ -308,8 +317,13 @@ def collect(run, path, *, relay=False, copyarea=False):
                     prior = expected_pixels[phase - 1] if phase else None
                     wait_until(process, pixels_match, lambda: pixel_pending(image, expected, prior, phase))
                     # The second observation is a positive stable output control.
+                    if tap is not None and phase == 2:
+                        time.sleep(.012)
+                    lo = tick()
                     require(x_image_probe(os.environ["DISPLAY"], BOUNDS, ids) == expected
                             and trace.bound(ids, hwnds), "pixels_or_binding_unstable")
+                    if tap is not None and phase == 2:
+                        timed_transition.append(Sample(lo, tick(), False))
                     print(f"SYNTH_GDI_API={label}:VERIFIED", flush=True)
                     if tap is not None and phase:
                         end = time.monotonic() + .3
@@ -339,9 +353,15 @@ def collect(run, path, *, relay=False, copyarea=False):
                         relay_statuses.append(status)
                         print(f"SYNTH_GDI_RELAY={label}:{status}", flush=True)
                 if tap is not None:
+                    tap.finish_clock(tick)
                     copy_scope.close()
                     require(not tap.error and tap.state == "closed" and dict(tap.routes) == expected_routes,
                             "fixture_transport_end_unverified")
+                    alignment = tap.alignment(timed_transition)
+                    require(alignment == {"status": "calibrated", "unique": {"colored_recovery": 1},
+                                          "ambiguous": {}}, "fixture_shm_clock_alignment_unverified")
+                    print("SYNTH_TRANSPORT_CLOCK=single_shm_request_between_two_window_samples:VERIFIED",
+                          flush=True)
                 if relay:
                     require(relay_statuses == ["VERIFIED"] * 3, "optional_relay_unverified")
             finally:

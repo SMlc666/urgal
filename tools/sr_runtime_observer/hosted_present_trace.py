@@ -77,7 +77,7 @@ def diagnose(owned_role, obs, run, godot, game, common, report, *, core=False, w
     from opening_x11_diagnostic import trace_sampler
 
     trace = {"status": "no_samples"}
-    copyarea = shm = None
+    copyarea = shm = shm_alignment = None
     phase = "fixture"
     attempts = black = healthy = cohort = 0
     checkpoint = obs.STOP.checkpoint
@@ -118,15 +118,23 @@ def diagnose(owned_role, obs, run, godot, game, common, report, *, core=False, w
                                     if copy_package and vm() is cal.WaitSample.EXACT_WAIT:
                                         try:
                                             tap = copy_scope.enter_context(watch(window))
+                                            tap.begin_clock(vm.wine9_tick_ms)
                                         except (OSError, ValueError, RuntimeError):
                                             pass
 
                                 with trace_sampler(window) as sample:
                                     live.arm()
                                     attempted = burst(cal, sample, vm, title, checkpoint)
+                                if tap is not None:
+                                    try:
+                                        tap.finish_clock(vm.wine9_tick_ms)
+                                    except (OSError, ValueError, RuntimeError):
+                                        pass
                             if tap is not None and vm() is cal.WaitSample.EXACT_WAIT:
                                 copyarea = tap.result()
                                 shm = tap.shm_result()
+                                if shm["status"] == "exact_target_requests_observed":
+                                    shm_alignment = tap.alignment(attempted[3])
                             attempts, black, healthy, samples = attempted
                             cohort = len(samples)
                             if cohort:
@@ -145,6 +153,8 @@ def diagnose(owned_role, obs, run, godot, game, common, report, *, core=False, w
                 if copyarea is not None:
                     trace["x11_copyarea"] = copyarea
                     trace["x11_shm"] = shm
+                    if shm_alignment is not None:
+                        trace["x11_shm_alignment"] = shm_alignment
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         # Do not include exception messages, raw Wine output or screenshots.
         # A failed teardown/binding cannot leave behind a positive receipt.
@@ -173,6 +183,22 @@ def x11_request_count(value, keys, maximum, *, extension=False):
     empty = ("unavailable", "exact_target_not_observed", "extension_unavailable") if extension else (
         "unavailable", "exact_target_not_observed")
     return 0 if status in empty and set(value) == {"status"} else None
+
+
+def valid_alignment(report, shm, transitions):
+    if (not isinstance(report, dict) or not isinstance(shm, dict)
+            or shm.get("status") != "exact_target_requests_observed"):
+        return False
+    if report == {"status": "clock_unavailable"}:
+        return True
+    if report.get("status") != "calibrated" or set(report) != {"status", "unique", "ambiguous"}:
+        return False
+    unique, ambiguous = report["unique"], report["ambiguous"]
+    for field in (unique, ambiguous):
+        if not count_map(field, TRANSITIONS, sum(transitions.values())):
+            return False
+    return (sum(unique.values()) <= shm["counts"].get("owned_full_upload_request", 0)
+            and all(unique.get(k, 0) + ambiguous.get(k, 0) <= transitions.get(k, 0) for k in TRANSITIONS))
 
 
 def intervals_valid(value, events, onset, recovery):
@@ -223,7 +249,7 @@ def published(rc, path: Path, read_report):
             base_keys = {"status", "renderer", *COOP, "event_counts", "transitions",
                          "black_onset_associations", "colored_recovery_associations"}
             if (phase != "receipt" or not base_keys <= set(trace) <= (base_keys | {"front_write_intervals", "x11_surface",
-                                                                      "x11_copyarea", "x11_shm"})
+                                                                      "x11_copyarea", "x11_shm", "x11_shm_alignment"})
                     or trace["renderer"] not in RENDERERS
                     or any(type(trace[key]) is not bool for key in COOP)):
                 return None
@@ -262,6 +288,9 @@ def published(rc, path: Path, read_report):
                             for n in associations.values())):
                     return None
             if any(onset.get(k, 0) + recovery.get(k, 0) > events.get(k, 0) for k in onset.keys() | recovery.keys()):
+                return None
+            if "x11_shm_alignment" in trace and not valid_alignment(
+                    trace["x11_shm_alignment"], shm, transitions):
                 return None
             if "front_write_intervals" in trace and not intervals_valid(
                     trace["front_write_intervals"], events, onset, recovery):
