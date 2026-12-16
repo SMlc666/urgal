@@ -169,7 +169,7 @@ class LongClearTests(TestCase):
         for options in ({"ticks": 60}, {"wrong": True}, {"duplicate": True}, {"armed": False}):
             self.assertIsNone(pair(action._LongHoldPair, **options))
 
-    def actuate_generated(self, *, duration=2, lose=False):
+    def actuate_generated(self, *, duration=2, lose=False, prepare_delay=0):
         now, calls, pieces = [10*NS_MS], [], []
         class Mouse:
             error = False
@@ -197,17 +197,27 @@ class LongClearTests(TestCase):
             now[0]+=width*NS_MS
             pieces.append(start)
             return shot(start,start+width,self.ink,self.wait,self.wait)
+        checks = [0]
+        def scope(_):
+            checks[0] += 1
+            if checks[0] == 2:
+                now[0] += prepare_delay * NS_MS
         with patch.object(action.time, "monotonic_ns", lambda:now[0]), \
                 patch.object(action, "recorder", lambda *a,**k:nullcontext(Mouse())), \
-                patch.object(action, "record_scope"):
+                patch.object(action, "record_scope", scope):
             run = lambda: action.actuate_story_clear_hold(None,lambda:self.before,lambda:None,sample)
             if lose:
                 with self.assertRaisesRegex(Unobserved,"input_scope"):
                     run()
                 result = None
+            elif prepare_delay:
+                with self.assertRaises(action.StoryClearTimingRefusal) as caught:
+                    run()
+                self.assertEqual(caught.exception.reason,"release_preparation_limit")
+                result = None
             else:
                 result = run()
-        self.assertEqual(calls,[("eligible",KEY_PRESS),("cleanup" if lose else "eligible",KEY_RELEASE)])
+        self.assertEqual(calls,[("eligible",KEY_PRESS),("cleanup" if lose or prepare_delay else "eligible",KEY_RELEASE)])
         return result,pieces
 
     def test_actual_actuator_sends_one_pair_or_cleanup_only_on_failed_focus(self):
@@ -236,6 +246,59 @@ class LongClearTests(TestCase):
             held_pixels(before,down,up,frames)
         self.assertEqual(caught.exception.reason,"late_count")
 
+    def test_timing_reason_identifies_release_preparation_and_not_cleanup_evidence(self):
+        result,_ = self.actuate_generated(prepare_delay=41)
+        self.assertIsNone(result)
+
+    def test_timing_reason_names_observer_gate_only_for_long_hold(self):
+        cases = {
+            "sample_width": (shot(15,71,self.clear),100,None),
+            "sample_order": (shot(11,14,self.clear),100,None),
+            "sample_gap": (shot(133,134,self.clear),200,None),
+            "sample_future": (shot(45,55,self.clear),54,None),
+            "sample_deadline": (shot(50,54,self.clear),100,52*NS_MS),
+        }
+        for reason,(bracket,now,deadline) in cases.items():
+            for held in ("old_ink",None):
+                with self.subTest(reason=reason,held=held), self.assertRaises(Unobserved) as caught:
+                    observe(self.before,self.down,self.up,[bracket],lambda:None,lambda:None,
+                            clock=lambda:now*NS_MS,sleep=lambda _:None,deadline_ns=deadline,held=held)
+                self.assertEqual(str(caught.exception),action.TIMING_STAGE)
+                self.assertEqual(getattr(caught.exception,"reason",None),reason if held else None)
+
+    def test_receipt_relation_change_and_defensive_bounds_have_separate_reasons(self):
+        series = self.series(old=True)
+        series[-2] = shot(186,190,self.clear)
+        series[-1] = shot(207,211,self.clear)
+        held = held_pixels(self.before,self.down,self.up,series)
+        self.assertEqual(held,"erased")
+        later = [*series, shot(234,237,None,None,None),
+                 shot(250,253,self.clear), shot(287,290,self.clear)]
+        with self.assertRaises(action.StoryClearTimingRefusal) as caught:
+            observe(self.before,self.down,self.up,later,lambda:None,lambda:None,
+                    clock=lambda:300*NS_MS,sleep=lambda _:None,held=held)
+        self.assertEqual(caught.exception.reason,"receipt_edge_relation")
+        with self.assertRaises(action.StoryClearTimingRefusal) as caught:
+            observe(self.before,self.down,span(100,102),
+                    [shot(105,108,self.clear),shot(145,148,self.clear)],lambda:None,lambda:None,
+                    clock=lambda:300*NS_MS,sleep=lambda _:None,held="old_ink")
+        self.assertEqual(caught.exception.reason,"receipt_bounds")
+
+    def test_detached_post_up_bracket_refuses_without_optical_credit(self):
+        route = Route(extend=True)
+        route.images[444] = self.wait,self.ink
+        def hold(approve):
+            pre = approve()
+            start = route.now//NS_MS+1
+            route.now = (start+226)*NS_MS
+            return pre, (span(start,start+2),span(start+220,start+223)), [], shot(
+                start+221,start+224,self.clear)
+        with self.assertRaises(PrefixRefusal) as caught:
+            _run(route.sample,route.click,lambda:None,clock=lambda:route.now,sleep=route.sleep,
+                 clear_sample=lambda:self.fail("unverified erase"),stop_at_clear=True,hold_click=hold)
+        self.assertEqual((caught.exception.expected_pc,caught.exception.timing_reason),
+                         (444,"post_release_order"))
+
 
 class HoldScope(TestCase):
     def test_held_refusal_cannot_be_exposed_as_a_short_or_original_only_prefix(self):
@@ -250,3 +313,18 @@ class HoldScope(TestCase):
         self.assertFalse(pair.valid_side(dict(row, expected_pc=424), long_hold=True))
         self.assertFalse(pair.valid_side(dict(row, stage="story_prefix_ownership"), long_hold=True))
         self.assertFalse(pair.valid_side({k:v for k,v in row.items() if k != "held_reason"}, long_hold=True))
+
+    def test_timing_reason_is_allowlisted_only_on_matched_long_hold_refusal(self):
+        import hosted_story_clear_pair as pair
+        import opening_story_prefix as prefix
+        old = {"status":"NOT_RUN","stage":action.TIMING_STAGE,"expected_pc":444}
+        row = dict(old,timing_reason="release_preparation_limit")
+        self.assertTrue(pair.valid_side(old))
+        self.assertTrue(pair.valid_side(old,long_hold=True))
+        self.assertEqual(prefix.validate_row(old,clear=True),old)
+        self.assertIsNone(prefix.validate_row(row,clear=True))
+        self.assertFalse(pair.valid_side(row))
+        self.assertTrue(pair.valid_side(row,long_hold=True))
+        for bad in (dict(row,expected_pc=424),dict(row,timing_reason="/tmp/frame"),
+                    dict(row,stage="story_prefix_ownership"),dict(row,held_reason="sample_width")):
+            self.assertFalse(pair.valid_side(bad,long_hold=True))

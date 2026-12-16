@@ -336,7 +336,13 @@ strict onset or scanout. If the held-sample gate refuses after a verified
 pair, `held_reason` names the first rejecting count, timing, state or
 optical gate from a fixed allowlist. No reason is attached to unverified
 input or cleanup. This uses the previously gathered samples, not an
-additional capture, and is not an erase observation. Matching results are not gameplay parity. No raw
+additional capture, and is not an erase observation. A separate `timing_reason`
+on long-hold timing refusal identifies release preparation, immediate post-up
+ordering, frame-clock checks, or final receipt consistency. A release-preparation
+refusal means any release was cleanup, not an eligible input witness. A future
+late-held-only report would need a fresh ownership check and a verified pair;
+it must remain distinct from first-erase timing and never count as paired
+latency. These reason labels disclose no timestamps or pixels. Matching results are not gameplay parity. No raw
 pictures, source resources, drive fetch, or cache upload are enabled.
 
 ### Original-only room handoff, PC718 → PC790
