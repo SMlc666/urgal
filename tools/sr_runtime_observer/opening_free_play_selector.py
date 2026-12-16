@@ -47,6 +47,15 @@ class FreePlaySelector:
     def _matches(frame, points):
         return 100 * sum(_delta(frame[x, y], value) <= 12 for x, y, value in points) >= 95 * len(points)
 
+    def cards(self, image):
+        """Independent SR01 card identity, without assuming a PLAY focus phase."""
+        try:
+            frame = _image(image).load()
+        except ValueError:
+            return False
+        points = self._points[:2] + self._points[3:]
+        return all(self._matches(frame, p) for p in points)
+
     def observe(self, image):
         try:
             frame = _image(image).load()

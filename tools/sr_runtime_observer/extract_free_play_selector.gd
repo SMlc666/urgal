@@ -84,9 +84,16 @@ func _extract() -> bool:
 	if extra.song_action_enabled("play") or not extra.render_song_select(game, engine.codec, "SR01"):
 		return false
 	captures["disabled"] = fb.surface.image.duplicate()
+	if not _extend_captures(engine, title, extra, game, captures):
+		return false
 	for name: String in captures:
 		var image: Image = captures[name]
 		image.convert(Image.FORMAT_RGB8)
 		if image.save_png(out.path_join(name + ".png")) != OK:
 			return false
+	return true
+
+
+func _extend_captures(_engine: UrgalKogadoHyEngine, _title: HySurfaceRenderer,
+		_extra: HyExtraUiRenderer, _game: String, _captures: Dictionary) -> bool:
 	return true
