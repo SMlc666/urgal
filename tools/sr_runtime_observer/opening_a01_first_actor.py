@@ -269,15 +269,18 @@ def capture(obs,run,game,process,xid,*,effects=False,tail=None,cadence=None):
             if effects:
                 from hosted_story_actor_motion import capture_motion
 
-                def verify_owner():
+                def verify_process():
                     if (not obs.owned_anchor(process) or window.expected_pid != process.pid
                             or window.xid != int(xid)):
                         raise Unobserved("actor_scope")
+
+                def verify_owner():
+                    verify_process()
                     record_scope(window)
 
                 passive_callback["passive_effects"] = lambda terminal: capture_motion(
                     window,native,scope,terminal,checkpoint,verify_owner,clock=clock,sleep=time.sleep,
-                    **({"after_close":lambda closed:tail(closed,checkpoint,verify_owner)} if tail is not None else {}),
+                    **({"after_close":lambda closed:tail(closed,checkpoint,verify_process)} if tail is not None else {}),
                     **({"cadence":cadence} if cadence is not None else {}))
             row = observe(proof,scope,acquire,lambda approve:actuate(window,approve,checkpoint),
                           checkpoint,clock=clock,sleep=time.sleep,**passive_callback)

@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from subprocess import SubprocessError
 
 from hosted_story_actor_pair import ROLE_FAILURES, side_row
-from opening_a01_actor_tail_diagnostic import PORT_GATE, allowed
+from opening_a01_actor_tail_diagnostic import PORT_GATE, PORT_SAMPLE, allowed
 from opening_a01_env12 import FAILURES as ENV_GATE_FAILURES
 from opening_a01_first_actor import FAILURES as ACTOR_GATE_FAILURES
 from opening_escape_stable import Unobserved
@@ -63,7 +63,7 @@ class Attempt:
         if self.role == "port" and type(gate) is str and gate in PORT_GATE:
             self.passive_gate = gate
 
-    def __call__(self, closed, checkpoint, verify_role):
+    def __call__(self, closed, checkpoint, verify_process):
         from opening_a01_actor_tail_bridge import PassiveClose, original, port
         if self.started:
             self.duplicate = True
@@ -75,7 +75,7 @@ class Attempt:
                     or self.process.poll() is not None):
                 raise Unobserved("tail_scope")
             receiver = original if self.role == "original" else port
-            row = receiver(closed,checkpoint,verify_role)
+            row = receiver(closed,checkpoint,verify_process)
             self.result = found(self.role) if row == found(self.role) else refusal(self.role,"bridge_unverified")
         except (OSError, ValueError, RuntimeError, TypeError, AttributeError, SubprocessError) as err:
             reason = str(err) if type(err) is Unobserved and str(err) in REASONS else "bridge_unverified"
@@ -101,9 +101,10 @@ class Attempt:
                           "route_actor" if stage in ACTOR_GATE_FAILURES else "route_room")
             elif passive.get("status") == "PARTIAL":
                 detail = "passive_partial"
-            elif self.passive_gate in ("port_passive_recorder_start","port_passive_record_end",
-                                        "port_passive_record_end_unverified","port_passive_post_end_owner",
-                                        "port_passive_recorder_cleanup"):
+            elif (self.passive_gate in PORT_SAMPLE
+                    or self.passive_gate in ("port_passive_recorder_start","port_passive_record_end",
+                                             "port_passive_record_end_unverified","port_passive_post_end_owner",
+                                             "port_passive_recorder_cleanup")):
                 detail = self.passive_gate
             else:
                 reason = passive.get("reason")

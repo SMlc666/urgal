@@ -53,20 +53,22 @@ class TailMouse(Mouse):
         super().close()
 
 
-def observe_owned(window, seed, capture, verify_role, checkpoint):
+def observe_owned(window, seed, capture, verify_process_binding, checkpoint):
     """Use one private delivered-input stream from fresh source to sealed target.
 
     This is not a launcher or a public approval receiver. The trusted
     caller must continue its same process/renderer ownership, construct
     seed only after passive recorder close, and tear down the private role
-    on any error. capture() independently brackets this same receiver and
-    returns a typed leaf Sample for that role's native or port projection.
+    on any error. The private binding callback checks the live process and
+    any separate role-local owner, not record_scope again. This adapter
+    always checks its own X scope. capture() independently brackets both
+    ends of the typed state and frame with ownership checks.
     """
     if (not isinstance(window,OwnedOpeningWindow) or type(seed) is not ClosedActorAperture
             or seed.scope is None or seed.role != window.role or not window.exact_focus
             or (seed.role,window.depth) not in (("original",16),("port",24))
             or (seed.role == "original") != isinstance(window,VirtualOpeningWindow)
-            or verify_role(seed.scope) is not True):
+            or verify_process_binding(seed.scope) is not True):
         raise Unobserved("tail_scope")
     record_scope(window)
     with recorder(window,factory=TailMouse) as listener:
@@ -74,7 +76,7 @@ def observe_owned(window, seed, capture, verify_role, checkpoint):
         active_from = clock()
 
         def owned(scope):
-            if scope is not seed.scope or verify_role(scope) is not True:
+            if scope is not seed.scope or verify_process_binding(scope) is not True:
                 return False
             record_scope(window)
             return True

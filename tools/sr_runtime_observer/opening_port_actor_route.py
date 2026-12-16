@@ -73,9 +73,12 @@ def capture_after_ordinary(obs, run, process, window, projection, owner, prefix,
     checkpoint, clock, sleep=obs.STOP.checkpoint,time.monotonic_ns,time.sleep
     scope=object()
 
-    def verify():
+    def verify_process():
         if not obs.owned_anchor(process) or process.poll() is not None:
             raise Unobserved("port_actor_scope")
+
+    def verify():
+        verify_process()
         record_scope(window)
         owner.check()
 
@@ -88,7 +91,7 @@ def capture_after_ordinary(obs, run, process, window, projection, owner, prefix,
     def observed_terminal(terminal):
         options = {}
         if tail is not None:
-            options["after_close"] = lambda closed:tail(closed,checkpoint,verify)
+            options["after_close"] = lambda closed:tail(closed,checkpoint,verify_process)
             note = getattr(tail,"note_passive",None)
             if note is not None:
                 options["tail_diagnostic"] = note

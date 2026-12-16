@@ -8,7 +8,20 @@ PREFIX = frozenset((
     "source_image", "source_room", "source_panel", "source_marker", "source_support", "source_body",
     "leaf_seed_shape", "leaf_seed_interval", "leaf_seed_wait", "leaf_seed_optics", "leaf_seed_age",
 ))
-PORT_GATE = frozenset((
+DOWN = frozenset((
+    "down_approval_identity", "down_approval_age", "down_source_deadline",
+    "down_source_wait", "down_source_optical", "down_source_support",
+    "down_audit_unverified", "down_sample_age",
+))
+PORT_SAMPLE = frozenset((
+    "port_sample_focus_before", "port_sample_owner_before", "port_sample_wait_before",
+    "port_sample_hierarchy_before", "port_sample_image_read", "port_sample_hierarchy_after",
+    "port_sample_wait_after", "port_sample_owner_after", "port_sample_focus_after",
+    "port_sample_input_drain", "port_sample_room", "port_sample_panel", "port_sample_body",
+    "port_sample_book", "port_sample_width", "port_sample_cadence", "port_sample_delivery_age",
+    "port_sample_typed_bracket", "port_sample_frame_shape",
+))
+PORT_GATE = PORT_SAMPLE | frozenset((
     "port_passive_adapter_entry", "port_passive_recorder_start", "port_passive_sampling",
     "port_passive_record_end", "port_passive_record_end_unverified", "port_passive_post_end_owner",
     "port_passive_ended", "port_passive_recorder_cleanup", "port_passive_callback_ready",
@@ -28,6 +41,14 @@ def prefix(detail):
     return err
 
 
+def down(detail):
+    if detail not in DOWN:
+        raise ValueError("invalid before-down diagnostic")
+    err = Unobserved("tail_down_unverified")
+    err.diagnostic = detail
+    return err
+
+
 def optical_detail(space, kind):
     suffix = {
         "ordinary_room_art_unobserved":"room",
@@ -42,6 +63,8 @@ def allowed(role, reason, detail):
         return False
     if reason == "tail_prefix_unverified":
         return detail in PREFIX
+    if reason == "tail_down_unverified":
+        return detail in DOWN
     if reason == "passive_unqualified":
         if role == "port":
             from opening_port_actor_passive import PORT_REASONS
