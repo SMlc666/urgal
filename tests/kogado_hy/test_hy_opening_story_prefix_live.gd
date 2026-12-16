@@ -56,7 +56,8 @@ func _run() -> void:
 	var clear_projection := args == PackedStringArray(["--clear-projection"])
 	var env12_no_call := args == PackedStringArray(["--env12-no-call"])
 	var env12_check := args == PackedStringArray(["--env12-projection"]) or env12_no_call
-	var actor_check := args == PackedStringArray(["--actor-projection"])
+	var actor_tail_check := args == PackedStringArray(["--actor-tail-projection"])
+	var actor_check := args == PackedStringArray(["--actor-projection"]) or actor_tail_check
 	var room_projection_check := args == PackedStringArray(["--room-projection"]) or env12_check or actor_check
 	var ordinary := args == PackedStringArray(["--ordinary-to-956"]) or room_projection_check
 	var room_handoff := args == PackedStringArray(["--room-handoff"]) or ordinary
@@ -83,6 +84,7 @@ func _run() -> void:
 		room_projection = room_projection_check
 		env12_projection = env12_check
 		actor_projection = actor_check
+		actor_tail_projection = actor_tail_check
 		clear_pair_nonce = "0123456789abcdef0123456789abcdef"
 		if p.config_state.fps_mode != 0:
 			print("AUTHORED_PORT_PROJECTION_REQUIRES_NOSYNC")
@@ -247,6 +249,8 @@ func _run() -> void:
 				print("AUTHORED_PORT_ROOM_PROJECTION=PASS TRANSPORT=NOT_RUN ON_SCREEN=NOT_RUN")
 			if actor_check:
 				if not _check_actor_projection(vm):
+					break
+				if actor_tail_check and not _check_actor_tail_projection(vm):
 					break
 				await _finish(0)
 				return
@@ -440,3 +444,80 @@ func _check_actor_projection(vm: SR01ScriptVM) -> bool:
 		return false
 	print("PORT_FIRST_ACTOR_PROJECTION=PASS terminal_input=false source=authored_software optical_host=NOT_RUN")
 	return true
+
+func _tail_guard_pixels(before: Image, after: Image) -> bool:
+	# Same disjoint fixed guards as the controller; do not require static eyes,
+	# feathers, clock colon or window rain during the text transition.
+	for box: Rect2i in [Rect2i(559,0,22,26),Rect2i(618,0,22,26),
+			Rect2i(460,150,40,45),Rect2i(300,259,14,12)]:
+		var changed := 0
+		for y in range(box.position.y,box.end.y):
+			for x in range(box.position.x,box.end.x):
+				var a := before.get_pixel(x,y)
+				var b := after.get_pixel(x,y)
+				if maxf(absf(a.r-b.r),maxf(absf(a.g-b.g),absf(a.b-b.b))) >= 32.0/255.0:
+					changed += 1
+		if 20*changed > box.get_area():
+			return false
+	return true
+
+
+func _check_actor_tail_projection(vm: SR01ScriptVM) -> bool:
+	_observe()
+	if not actor_tail_projection or not actor_projection or vm.pc != 1162 \
+			or received_projection != "actor wait 1162" or vm.code.decode_u16(1162) != 0x42 \
+			or vm.code.decode_u16(1170) != 0x40 or vm.code.decode_u16(1172) != 0x41 \
+			or vm.code.decode_u16(1180) != 0x40 or vm.code.decode_u16(1182) != 0x49:
+		return false
+	var outgoing := p.framebuffer.surface.image.duplicate()
+	if not _room_optics(outgoing):
+		return false
+	# Exactly one additional modeled ordinary event pair. Never use XTest,
+	# global skip, manual PC movement, force-reveal or another input.
+	click(TARGET,true)
+	for _hold in range(4):
+		p._process(1.0/60.0)
+	click(TARGET,false)
+	var stable := 0
+	for _step in range(600):
+		p._process(1.0/60.0)
+		_observe()
+		if p.engine.vm != vm or vm.pc > 1184 or vm.pc < 1162 or p.app_state != p.AppState.AVG:
+			return false
+		if received_projection != "actor tail wait 1184":
+			stable = 0
+			continue
+		var image := p.framebuffer.surface.image
+		var turnover := _ordinary_turnover(outgoing,image)
+		var book := 0
+		for y in range(452,472):
+			for x in range(612,632):
+				book += int(_room_luma(image.get_pixel(x,y)) >= 220)
+		if mini(turnover.x,turnover.y) < 30 or book < 40 or not _room_optics(image) \
+				or not _tail_guard_pixels(outgoing,image):
+			stable = 0
+			continue
+		stable += 1
+		if stable < 6:
+			continue
+		# Producer negatives after the only click. Restore state without
+		# processing a frame or delivering another event.
+		actor_tail_projection = false
+		_observe()
+		var opt_in_required := received_projection == "other"
+		actor_tail_projection = true
+		vm.time_minute = 7
+		_observe()
+		var adjacent_minute_refused := received_projection == "other"
+		vm.time_minute = 6
+		vm.active_chars[1] = -1
+		_observe()
+		var missing_actor_refused := received_projection == "other"
+		vm.active_chars[1] = 90
+		_observe()
+		if not opt_in_required or not adjacent_minute_refused or not missing_actor_refused \
+				or received_projection != "actor tail wait 1184" or vm.pc != 1184:
+			return false
+		print("PORT_ACTOR_TAIL_PROJECTION=PASS 1162_to_1184 extra_pairs=1 terminal_input=false source=authored_software optical_host=NOT_RUN")
+		return true
+	return false

@@ -28,12 +28,14 @@ from option_pair import Window
 class RoomProjection(Projection):
     """Read only the fixed, fresh, same-role private projection protocol."""
 
-    def __init__(self, path, nonce, *, env12_enabled=False, actor_motion=False, **options):
-        if type(env12_enabled) is not bool or type(actor_motion) is not bool or (actor_motion and not env12_enabled):
+    def __init__(self, path, nonce, *, env12_enabled=False, actor_motion=False, actor_tail=False, **options):
+        if (type(env12_enabled) is not bool or type(actor_motion) is not bool or type(actor_tail) is not bool
+                or (actor_motion and not env12_enabled) or (actor_tail and not actor_motion)):
             raise ValueError("invalid port ENV12 projection")
         super().__init__(path, nonce, **options)
         self.env12_enabled = env12_enabled
         self.actor_motion = actor_motion
+        self.actor_tail = actor_tail
         # A single state-file generation cannot supply an >=80ms cohort.
         self.max_age_ns = 72 * NS_MS
         self.strict_file = True
@@ -73,6 +75,12 @@ class RoomProjection(Projection):
                 if payload == f"room {pc}".encode("ascii"):
                     return pc
             return room.ROOM_PC if payload == b"ordinary 790" else None
+        if phase == "actor_tail":
+            if not self.actor_tail:
+                return None
+            # Keep the exact PC1162 prior actor token and add one distinct
+            # tail-only packet; never widen the previous actor whitelist.
+            return {b"actor wait 1162":1162, b"actor tail wait 1184":1184}.get(payload)
         if self.actor_motion and phase in ("env12","actor"):
             from opening_port_actor_route import decode
             return decode(payload,phase)

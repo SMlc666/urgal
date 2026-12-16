@@ -24,6 +24,7 @@ var clear_pair_nonce := ""
 var room_projection := false
 var env12_projection := false
 var actor_projection := false
+var actor_tail_projection := false
 var sequence := 0
 var last_write_ms := 0
 
@@ -53,6 +54,11 @@ func _initialize() -> void:
 	var actor_opt := OS.get_environment("SR_OPENING_PORT_ACTOR_STATE")
 	actor_projection = actor_opt == "1"
 	if not actor_opt.is_empty() and (not actor_projection or not room_projection or env12_projection):
+		quit(2)
+		return
+	var tail_opt := OS.get_environment("SR_OPENING_PORT_ACTOR_TAIL_STATE")
+	actor_tail_projection = tail_opt == "1"
+	if not tail_opt.is_empty() and (not actor_tail_projection or not actor_projection):
 		quit(2)
 		return
 	if not output.is_absolute_path() or output.get_file() != "letter-state" or FileAccess.file_exists(output):
@@ -109,7 +115,8 @@ func _observe() -> void:
 			or vm.authored_image_sha.hex_encode() != IMAGE_HASH):
 		_write("other")
 		return
-	if actor_projection and (vm.pc in ACTOR_ROUTE_WAITS or vm.pc in ACTOR_ROUTE_TIMERS):
+	if actor_projection and (vm.pc in ACTOR_ROUTE_WAITS or vm.pc in ACTOR_ROUTE_TIMERS \
+			or (actor_tail_projection and vm.pc == 1184)):
 		_write(_actor_route(vm))
 		return
 	if env12_projection and vm.pc == 972:
@@ -227,15 +234,16 @@ func _env12_state(vm: SR01ScriptVM, selected: bool) -> bool:
 ## exact authored PC boundary (before 1040), not on host wall time.
 ## Original endpoint and both optical acquisitions remain independent.
 func _actor_route(vm: SR01ScriptVM) -> String:
+	var tail := actor_tail_projection and vm.pc == 1184
 	if vm.halted or vm.novel_mode or vm.waiting_stage or vm.visibility_yield \
 			or vm.active_bg != 1260 or vm.place_id != 2 or vm.text_speed != 200 \
 			or vm.date_month != 11 or vm.date_day != 27 or vm.time_hour != 18 \
-			or vm.time_minute != int(ACTOR_V2_MINUTE.get(vm.pc, -1)) \
+			or vm.time_minute != (6 if tail else int(ACTOR_V2_MINUTE.get(vm.pc, -1))) \
 			or p.config_state.effect_mode != 0 or p.avg_menu_open or p._page_wipe.active():
 		return "other"
 	var r := p.surface_renderer
 	var stage := p._last_committed_stage_state
-	var chars := [-1, 90, -1] if vm.pc == 1162 else [-1, -1, -1]
+	var chars := [-1, 90, -1] if vm.pc == 1162 or tail else [-1, -1, -1]
 	if vm.active_chars != chars or stage.get("chars", []) != chars or stage.get("bg_id", -1) != 1260 \
 			or stage.get("stage_asset", -1) != 265 or not stage.get("masked_window_rain", false) \
 			or r.is_transition_active() or r.stage_actors.motion_active():
@@ -271,7 +279,7 @@ func _actor_route(vm: SR01ScriptVM) -> String:
 	# The endpoint's clock panel geometry is a coverage guard. Do not
 	# require a loaded eye/feather or active rain mask; missing effects
 	# in these known apertures are precisely what the optical arm tests.
-	if vm.pc == 1162:
+	if vm.pc == 1162 or tail:
 		if not tree.visible("TimeWin") or tree.rect("TimeWin") != Rect2i(559, 0, 81, 26) \
 				or tree.rect("TimeSep") != Rect2i(594, 2, 11, 21):
 			return "other"
@@ -279,7 +287,7 @@ func _actor_route(vm: SR01ScriptVM) -> String:
 		if body == null or body.get_width() != 320 or body.get_height() != 480 \
 				or r.StageActors.origin_for(1, Vector2i(320,480), 480) != Vector2i(160,0):
 			return "other"
-	return "actor wait %d" % vm.pc
+	return "actor tail wait 1184" if tail else "actor wait %d" % vm.pc
 
 
 func _actor_route_env(vm: SR01ScriptVM, selected: bool) -> bool:

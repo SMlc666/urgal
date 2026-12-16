@@ -73,6 +73,31 @@ class ActorMotion(unittest.TestCase):
                     changed = {**mem,addr:bad}
                     self.assertIsNone(m.stable_native(lambda a,n:changed.get(a,b"")))
 
+    def test_tail_has_two_cursors_and_does_not_widen_passive_reader(self):
+        for pc in (1162,1184,1206):
+            avg,vm,code,mem,pins = NativeStoryFixture().fixture(1,pc,1,0)
+            stage,sub,tw = 0x731000,0x732000,0x733000
+            p = lambda value: struct.pack("<I",value)
+            mem.update({
+                0x5E13D4:b"\0",0x5FD114:b"\0",0x5E093C:bytes((11,27,18,6)),
+                m.BG:p(1260),m.ACTORS:struct.pack("<iii",-1,90,-1),
+                avg+0x55:b"\x03",avg+0x88:b"\0"*8,avg+0x6c:p(stage),avg+0x74:p(sub),
+                stage:p(m.STAGE_VTABLE),stage+0xa1:b"\1",stage+0xdc:p(265),
+                stage+0x1b8:p(2),stage+0x1d0:p(5),
+                sub:p(m.SUBWIN_VTABLE),sub+0xcc:p(tw),sub+0x1f8:p(1),
+                tw:p(m.PANEL_VTABLE),tw+0x25:b"\1",tw+0x68:struct.pack("<4i",559,0,81,26),
+            })
+            read = lambda addr,n: mem.get(addr,b"")
+            with patch.object(native_story,"CODE_PIN",pins):
+                self.assertEqual(m.stable_native(read) is not None,pc == 1162)
+                self.assertEqual(m.stable_native_actor_tail(read,pc) is not None,pc in (1162,1184))
+                self.assertIsNone(m.stable_native_actor_tail(read,1184 if pc == 1162 else 1162))
+                self.assertIsNone(m.stable_native_actor_tail(read,True))
+                for addr,value in ((vm+0x68,p(pc+2)),(0x5E093C,bytes((11,27,18,7))),
+                                   (m.ACTORS,struct.pack("<iii",-1,-1,-1)),(code,b"\0"*3584)):
+                    changed = {**mem,addr:value}
+                    self.assertIsNone(m.stable_native_actor_tail(lambda a,n:changed.get(a,b""),pc))
+
     def test_listener_end_receipt_is_mandatory_and_readonly(self):
         listener = object.__new__(m.PassiveActorInput)
         listener.ctrl,listener.context,listener.error,listener.state = 1,2,False,"ready"
