@@ -36,7 +36,7 @@ class Projection:
         self.strict_file = False
         self.previous_mtime = None
 
-    def _payload(self, *, audit=None):
+    def _payload(self, *, audit=None, distinguish_unlinked=False):
         def refuse(kind):
             if audit is not None:
                 audit(kind)
@@ -48,8 +48,12 @@ class Projection:
                 node = os.fstat(stream.fileno())
                 if (not stat.S_ISREG(node.st_mode) or node.st_uid != os.getuid()
                         or not 1 <= node.st_size <= 80
-                        or (self.strict_file and (node.st_nlink != 1 or node.st_mode & 0o077))):
+                        or (self.strict_file and node.st_mode & 0o077)):
                     return refuse("file_rejected")
+                if self.strict_file and node.st_nlink != 1:
+                    # A held former inode may already be unlinked by rename.
+                    # Keep rejecting it; only the actor sampler names it.
+                    return refuse("unlinked_inode" if distinguish_unlinked and node.st_nlink == 0 else "file_rejected")
                 raw = stream.read(81)
             if len(raw) != node.st_size:
                 return refuse("file_rejected")

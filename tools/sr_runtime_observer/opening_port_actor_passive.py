@@ -86,6 +86,14 @@ def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owne
         if tail_diagnostic is not None:
             tail_diagnostic(stage)
 
+    def typed_wait():
+        if tail_diagnostic is None:
+            return projection.read("actor"), None
+        stamp,quality = projection.read_actor_diagnostic()
+        if stamp is not None and stamp != WAITS[-1]:
+            quality="wrong_cursor"
+        return stamp,quality
+
     note("port_passive_adapter_entry")
     if (type(terminal) is not Sample or scope is None or terminal.scope is not scope
             or terminal.before != WAITS[-1] or terminal.after != WAITS[-1] or getattr(owner,"window",None) is not window):
@@ -109,8 +117,11 @@ def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owne
                     phase = "port_sample_owner_before"
                     owner.check()
                     phase = "port_sample_wait_before"
-                    before=projection.read("actor")
+                    before,before_quality=typed_wait()
                     if before != WAITS[-1]:
+                        if tail_diagnostic is not None:
+                            from opening_a01_actor_tail_diagnostic import port_wait_detail
+                            phase=port_wait_detail("before",before_quality)
                         raise Unobserved("port_actor_image")
                     phase = "port_sample_hierarchy_before"
                     if checked_hierarchy(owner.view,owner.root,None,window.xid,depth=24):
@@ -121,7 +132,7 @@ def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owne
                     if checked_hierarchy(owner.view,owner.root,None,window.xid,depth=24):
                         raise Unobserved("port_actor_image")
                     phase = "port_sample_wait_after"
-                    after=projection.read("actor")
+                    after,after_quality=typed_wait()
                     phase = "port_sample_owner_after"
                     owner.check()
                     phase = "port_sample_focus_after"
@@ -130,6 +141,9 @@ def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owne
                     listen.pump(clock())
                     if after != before:
                         phase = "port_sample_wait_after"
+                        if tail_diagnostic is not None:
+                            from opening_a01_actor_tail_diagnostic import port_wait_detail
+                            phase=port_wait_detail("after",after_quality)
                         raise Unobserved("port_actor_image")
                     phase = "port_sample_room"
                     if not room_art(image):

@@ -13,7 +13,13 @@ DOWN = frozenset((
     "down_source_wait", "down_source_optical", "down_source_support",
     "down_audit_unverified", "down_sample_age",
 ))
-PORT_SAMPLE = frozenset((
+PORT_WAIT_QUALITIES = frozenset((
+    "missing", "read_error", "file_rejected", "unlinked_inode", "future", "stale",
+    "protocol", "sequence", "not_actor", "wrong_cursor",
+))
+PORT_WAIT = frozenset(f"port_sample_wait_{side}_{quality}" for side in ("before","after")
+                      for quality in PORT_WAIT_QUALITIES)
+PORT_SAMPLE = PORT_WAIT | frozenset((
     "port_sample_focus_before", "port_sample_owner_before", "port_sample_wait_before",
     "port_sample_hierarchy_before", "port_sample_image_read", "port_sample_hierarchy_after",
     "port_sample_wait_after", "port_sample_owner_after", "port_sample_focus_after",
@@ -31,6 +37,12 @@ PASSIVE = PORT_GATE | frozenset((
     "passive_not_run", "passive_partial", "callback_absent", "callback_result_missing",
     "callback_started_route_rejected",
 ))
+
+
+def port_wait_detail(side, quality):
+    base=f"port_sample_wait_{side}"
+    detailed=f"{base}_{quality}"
+    return detailed if detailed in PORT_WAIT else base
 
 
 def prefix(detail):
