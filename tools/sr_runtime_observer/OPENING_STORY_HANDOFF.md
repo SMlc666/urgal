@@ -170,3 +170,50 @@ A future extension must prove an actual typed native media mode with its
 live owned decoded frame before permitting one normal movie dismissal;
 a script cursor or black frame alone authorizes no input. No film, A02,
 or original runtime observation is attributed to this new scope yet.
+
+### Opt-in first page erase and next three waits
+
+`story-prefix-clear-virtual` is a third, separate original-only mode.
+The first two stops and clocks are unchanged. The new mode requires the
+same owner/main protected cache-only and diagnostic NoSync profile, and
+reuses the normal twelve-wait route before the single additional owned
+PC444 gesture. Source opcode 0x42 at PC444 follows 4261E8 → 427650 →
+40633C/4362A4: it clears the existing message without another click
+wait. This is not a movie or a verified renderer present event.
+
+The pre-down frame must have both its normal typed/visible wait and
+sufficient bright old lower-page text. The sampler freezes those
+coordinates from this owned run only. It checks independent disjoint
+margin regions for unchanged art and requires most old ink to be erased
+on two suitably separated captures with authenticated A01 code/cursors
+in the immediate new-page window (446/452/454/460/462). These are observed
+control regions, not certification of the entire background. It
+refuses changed art, black/old ink, stale acquisitions or a torn typed
+bracket. No authored Urgal pixels are used as native anchors. The receipt
+contains bounded first qualifying **sample** intervals relative to both
+owned mouse edges and labels it held, release-bracket or after-release.
+The sampled frame is not necessarily the earliest rendered/physical
+frame, and pre/post sampling that misses the effect does not prove it's
+absent. Only after this independent erase gate is satisfied can the
+same run proceed through the three later waits:
+
+| From → waiting cursor | TEXT PCs | Printable cells | Nominal at S60/P100 | Guard |
+| --- | --- | ---: | ---: | ---: |
+| 444 → 484 | 460, 470, 480 | 25+25+5 | 9.167 s | 10.7 s |
+| 484 → 504 | 500 | 22 | 3.667 s | 5.0 s |
+| 504 → 536 | 522, 532 | 25+11 | 6.0 s | 7.5 s |
+
+The separate 115 s overall ceiling covers this tranche. There are no
+retries; a stop or missing optical evidence fails closed at the fixed
+stage. PC536 is settled but not clicked: its next command is another
+page clear. A valid emitted stage is `a01_prefix_through_536` with the
+bounded erase receipt; `ORIGINAL_PAIR` remains NOT_RUN. These are original-
+only stage observations in a protected run, not whole-game or paired
+parity results.
+
+The authored software test is the same entry point with `-- --clear`.
+In its pinned run the immediate normal down at PC444 removed all 645
+eligible old ink pixels with both margin images unchanged; the cursor was
+462. The next release-to-settled intervals were 557/224/367 delivered
+60 Hz ticks. These are Urgal/Godot software observations, not original
+timings. The authored movie at PC2472 remains a separate, unexecuted gate.

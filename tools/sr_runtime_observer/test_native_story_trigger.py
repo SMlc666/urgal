@@ -114,6 +114,21 @@ class NativeStoryFixture(unittest.TestCase):
                     fields[n.SNAP]=b"\3"
                     self.assertIsNone(n.story_state(read,extend=True))
 
+    def test_clear_witness_separates_immediate_clear_from_later_wait(self):
+        for pc, pending, clear_cursor, allowed_wait in (
+            (444,0,None,False),(446,0,"clear_script_window",False),
+            (462,0,"clear_script_window",False),(462,1,None,False),
+            (464,0,None,False),(484,0,None,True),(536,0,None,True),
+        ):
+            with self.subTest(pc=pc,pending=pending):
+                _,_,_,fields,pins=self.fixture(1,pc,1,pending)
+                with patch.object(n,"CODE_PIN",pins):
+                    read=lambda a,_: fields.get(a,b"")
+                    self.assertEqual(n.inspect_444_clear(read),clear_cursor)
+                    if allowed_wait:
+                        self.assertIsNone(n.story_state(read,extend=True))
+                        self.assertEqual(n.story_state(read,clear=True),n.CLEAR_LABELS[pc])
+
 
 if __name__ == "__main__":
     unittest.main()

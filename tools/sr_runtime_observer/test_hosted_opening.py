@@ -935,6 +935,47 @@ class HostedReadinessTest(unittest.TestCase):
                      "Upload encrypted opening evidence"):
             self.assertIn("inputs.mode != 'story-prefix-next-virtual'",source.split("- name: "+step,1)[1].splitlines()[1])
 
+    def test_story_clear_mode_requires_protected_cache_and_fixed_optical_receipt(self):
+        from opening_zip_cache import OriginalCache
+        mode=h.STORY_CLEAR_MODE
+        base={h.CACHE_ONLY_NAME:"1",h.NOSYNC_NAME:"1","SR_OPENING_DRIVE_FILE_ID":""}
+        self.venv.unlink()
+        for key in (h.CACHE_ONLY_NAME,h.NOSYNC_NAME):
+            with patch.object(OriginalCache,"restore") as restore:
+                self.assertEqual(self.entry(mode,**dict(base,**{key:"0"})),
+                                 (2,"ORIGINAL_PAIR=NOT_RUN CURSOR=source_diagnostic_nosync_invalid"))
+                restore.assert_not_called()
+        with patch.object(OriginalCache,"restore",return_value=False):
+            self.assertEqual(self.entry(mode,**base),(2,"ORIGINAL_PAIR=NOT_RUN CURSOR=source_cache_only_unverified"))
+        for with_erase in (False,True):
+            def worker(argv,**kwargs):
+                run=Path(argv[-2])
+                self.assertEqual(kwargs["env"][h.STORY_PREFIX_WORKER],"3")
+                self.assertFalse((run/".seal-enabled").exists())
+                row={"status":"OBSERVED","stage":"a01_prefix_through_536"}
+                if with_erase:
+                    row["erase"]={"first_sample_from_down_ms":[8,14],
+                                  "first_sample_from_up_ms":[-48,-41],"relation":"held"}
+                (run/"report.json").write_text(json.dumps(row))
+                return Mock(returncode=2)
+            with patch.object(OriginalCache,"restore",return_value=True), \
+                 patch.object(OriginalCache,"seal") as seal, patch("opening_evidence.publish") as publish, \
+                 patch.object(h,"set_diagnostic_nosync"), patch.object(h.subprocess,"run",worker):
+                rc,out=self.entry(mode,**base)
+                self.assertEqual(rc,2)
+                self.assertIn("OPENING_FPS_PROFILE=story_prefix_clear_nosync",out)
+                self.assertEqual("a01_prefix_through_536" in out,with_erase)
+                self.assertIn("ORIGINAL_PAIR=NOT_RUN",out)
+                seal.assert_not_called()
+                publish.assert_not_called()
+        self.fetch.assert_not_called()
+        source=(h.ROOT/".github/workflows/manual-opening-draft.yml").read_text()
+        guard=next(line for line in source.splitlines() if "inputs.mode == 'real'" in line)
+        self.assertIn("|| inputs.mode == 'story-prefix-clear-virtual'",guard)
+        for step in ("Check source presence without fetching","Save verified encrypted original ZIP",
+                     "Upload encrypted opening evidence"):
+            self.assertIn("inputs.mode != 'story-prefix-clear-virtual'",source.split("- name: "+step,1)[1].splitlines()[1])
+
     def test_story_prefix_only_calibrates_and_captures_original_after_owned_start(self):
         import native_opening_calibration as cal
         import opening_first_route as route
