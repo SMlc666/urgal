@@ -107,6 +107,26 @@ class EnvTests(unittest.TestCase):
         self.assertLess(proof.timer.end,proof.terminal.begin)
         self.assertFalse(hasattr(proof,"audible"))
 
+    def test_monitor_approval_is_inside_optical_approval_before_down(self):
+        for fault, blocked, expected in ((None,False,(1,1)),(None,True,(1,0)),
+                                         ("preselected",False,(0,0)),("repeated-approval",False,(1,0))):
+            r=Model(fault)
+            reviewed=[]
+            def audio():
+                reviewed.append(r.now)
+                if blocked:
+                    raise ValueError("fixed private control")
+            if expected[1]:
+                proof=env.observe_once(PREFIX,r.scope,r.acquire,r.click,lambda:None,
+                                       clock=lambda:r.now,sleep=r.sleep,approve_audio=audio)
+                self.assertEqual(reviewed,[proof.approval.end])
+                self.assertLessEqual(reviewed[0],proof.down.begin)
+            else:
+                with self.assertRaises(Unobserved):
+                    env.observe_once(PREFIX,r.scope,r.acquire,r.click,lambda:None,
+                                     clock=lambda:r.now,sleep=r.sleep,approve_audio=audio)
+            self.assertEqual((len(reviewed),r.edges),expected)
+
     def test_missing_optical_prefix_or_preselected_or_unbracketed_never_clicks(self):
         for fault,prefix,reason in (
             (None,{"status":"NOT_RUN","stage":"ordinary_marker_unobserved"},"env_prefix_unverified"),

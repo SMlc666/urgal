@@ -514,3 +514,131 @@ has completed the route or that instrumentation did not affect timing.
 
 [First centered actor and passive effects](OPENING_FIRST_ACTOR.md) is a
 separate opt-in source-pinned original-only continuation beyond PC994.
+
+### ENV12 audio: private admission/audit seam (not a hosted mode)
+
+PC962 short form requests immediate **looped** environment playback of
+`srse012.wav` through 436804→4186C0. It uses a separate environment
+source, not the SE buffer it shares the archive with. Native 42701B/42702A
+read the pending coordinates at SNAP+0xE860/0xE864. No positional ENV
+opcode appears in the source-pinned A01 prefix to PC994, but a future
+live control still has to verify both coordinates are zero in each arm.
+Zero placement uses front VolumeSE; positive Z would instead use
+VolumeRear. Rain uses a separate Rear-master path, and BGM and voice have
+their own masters (see HY_ENGINE_EVIDENCE_DOSSIER.md). Absence of an
+explicit authored BGM opcode near PC962 does not prove an idle mix:
+there can be carried title music or stage-derived rain on the same
+application stream. A correct typed slot alone says nothing about that mix.
+
+`opening_env12_audio_audit.py` is local plumbing only. It queries the
+existing authenticated Pulse graph and stream binding of **already
+running** roles; it cannot start a recorder or deliver an input.
+Use the actual in-memory PC956→PC994 ActionProof and its unexportable
+scope object in enabled and muted arms, and a separately verified
+no-click PC956 hold in the idle arm. The recorder and actual producer
+must be admitted before that owned action, on the same reciprocal
+null-sink/monitor and same socket identity. Every retained poll must
+continue to bind that producer/recorder and non-muted graph. Empty or
+late producer/recorder, owner replacement, holes/drops, short PCM,
+quiet-but-stalled writes, and uncovered lead or tail are separate
+refusals, not evidence of silence.
+
+For the initial attribution control, use three independently restored
+disposable profiles of the same derivation. All three have game
+VolumeBGM, VolumeVoice and VolumeRear at zero; only source-appropriate
+game VolumeSE changes from 100 to zero in the muted action arm. The
+selector must still be observed in the muted game. Leave the application
+sink-input, sink, and monitor unmuted and compare the same producer gains
+across those arms. Muting a whole Pulse application stream or its
+monitor can demonstrate transport silence, but cannot isolate ENV12.
+The in-game front mute is still a shared SE master: unrelated action
+sounds on it can change too. The audit therefore also insists on quiet
+lead, covered matched quiet controls and sustained tail energy. It
+reports only action-associated monitor signal (or observed near quiet),
+never waveform identity, speaker output, or port/native parity.
+
+The retained PCM lead cut is an extent known before the delivered
+gesture, not an audio timestamp. The tail must have both bounded wall
+coverage through the typed terminal and subsequent frame-count growth.
+A nonquiet lead or unrelated signal in either control cannot certify
+ENV12. The audit always emits clock=UNMAPPED for an accepted result;
+there is no PCM-to-monotonic clock mapping or audible-onset estimate.
+Only fixed classifications may leave the audit; no PCM, PID, route
+token, socket data, absolute times or extents are exported. No profile
+writer, capture launcher or hosted mode is added here. All audio tests
+use generated PCM and synthetic ownership/query evidence.
+
+### Unwired ENV12 private capture adapter
+
+The source-profile control and capture adapter are local library seams, not
+another hosted selector. The profile helper takes the byte-pinned authored
+Full INI, derives NoSync plus three matched volume vectors **in memory**,
+and has no writer. Before and after a capture it checks only the authenticated
+private extraction's game/SR.ini against those bytes: exact canonical keys,
+owner-only directory/file, no links or replaced inode. It also independently
+checks the running pinned original. TGameForm's slot and VMT are
+5DC740→58155C and 583650→58369C; the four master fields are +4A8 (BGM),
++4B0 (Voice), +4B8 (SE), +4C8 (Rear). ENV's script percentage is +4C0;
+the front ENV buffer reads +4B8 at 4188D4 with Z≤0. The same bracketed
+read verifies both pending coordinates at SNAP+E860/E864 at PC956, then
+both retained coordinates at SNAP+E858/E85C and slot 12 at PC994. Parsed
+settings alone cannot attest the controls an original process is using.
+
+The adapter requires the already-owned original null sink under its
+private role, its pre-admitted producer, and the trusted compiled monitor.c
+in its private run. It uses the existing session launch/cleanup and
+anonymous private PCM file, and never opens a public recording path.
+Private read-only graph/stream queries repeat in a bounded transport
+thread on the same socket and authenticated producer/recorder identity.
+The action's health callback reads a lock-protected fault flag only.
+The existing XRecord action callback must invoke the native-control
+approval after fresh PC956 optical approval and before the actual down
+bracket, then return the same-scope ActionProof. The passive idle arm
+instead repeatedly requires the exact owned optical PC956 hold and has
+no action callback. Neither arm clicks PC994. A timeout, drop, missing
+producer, changed graph, bad profile, or missing fresh action approval
+prevents a verdict; recorders are stopped under the existing owned
+session cleanup. The adapter returns only an in-memory audited verdict
+and leaves no PCM in that verdict. No common sample clock is inferred.
+
+This budgets one short recording around the endpoint (up to 13 s, on top
+of the already completed prefix), not three full original playthroughs
+inside 420 s. Obtain actual isolated-arm wall times before attempting a
+three-arm host mode. If the total cannot fit, report one arm as one arm
+or design explicitly authorized separately attested executions; do not
+reuse the enabled state for the muted control, restore into PC956, or
+omit the quiet controls to meet a CI timeout. The successful synthetic
+fixture covers enabled/muted/no-click lifecycle and ownership; this
+adapter has not run a real Pulse capture or changed real settings.
+
+### Protected single original enabled arm
+
+`story-env12-monitor-virtual` (worker selector 12) requires reviewed owner/main,
+cache-only, and NoSync, with no locator, export, or cache write. It installs
+the same independently provisioned, self-tested monitor fixture as the title
+audio tests. The pristine original calibration still uses its ordinary
+NoSync profile. After calibration exits, the worker re-extracts the same
+digest-verified ZIP and derives one independent enabled profile before
+starting the new original role. Only that private copy has BGM, voice and
+rear at 0 with front SE at 100; no default or user setting is written.
+
+The existing optical PC956 route, fresh XRecord approval, selected timer and
+ordinary PC994 terminal remain required. Actual native gains and zero raw
+position are checked on the admitted game before down and in the post-tail
+terminal. The recorder has a quiet owned lead, independent bounded Pulse
+polling and an owned tail. It never clicks PC994. Browser, port, or desktop
+audio does not stand in for the original process. The monitor and raw PCM
+remain in the disposable role; recorder/role shutdown and temp teardown
+discard them. No game recorder media is exported.
+
+The only public sidecar outcomes are fixed `env12_monitor_unverified`,
+`OWNED_MONITOR_SIGNAL` or `OWNED_MONITOR_NEAR_QUIET` (observed rows always carry
+`clock=UNMAPPED`). One enabled arm cannot attribute energy to ENV12, say the
+game event was audible, establish onset, or compare either runtime with the
+other. The separately restored no-click and game-muted arms must be admitted
+independently before an attribution test; they are deliberately not hosted
+by this mode. Generated fixtures cover wrong/missing passwords via the
+existing authenticated cache path, absence of source fallback/public media,
+fixed manifest acceptance, staging symlinks, route and timing refusal, and
+monitor cleanup. The worker ceiling remains 420 seconds; real headroom and
+producer admission are not established by these fixtures.

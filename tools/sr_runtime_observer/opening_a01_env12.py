@@ -91,7 +91,7 @@ def _verify(frame,scope,previous,current,limit):
     return span,state
 
 
-def observe_once(prefix, scope, sample, click, checkpoint, *, clock, sleep):
+def observe_once(prefix, scope, sample, click, checkpoint, *, clock, sleep, approve_audio=None):
     """Require the prior same-role PC956 route and the existing owned click.
 
     The parent keeps custody of the successful prefix, live role and scope
@@ -135,6 +135,8 @@ def observe_once(prefix, scope, sample, click, checkpoint, *, clock, sleep):
         if (state is not Stamp.PRE_READY or clock() >= pre_limit
                 or _optics(row.image,None) != "ordinary_wait_unstable"):
             raise Unobserved("env_pre_lost")
+        if approve_audio is not None:
+            approve_audio()
         approved_once = row
         return row
 
@@ -213,7 +215,7 @@ def _sample_owned(window,native,scope,*,clock,verify):
     return Sample(scope,Interval(lo,clock()),before,after,image)
 
 
-def observe_owned_original(window,native,prefix,scope,checkpoint):
+def observe_owned_original(window,native,prefix,scope,checkpoint,*,approve_audio=None):
     """Use the original reader and XRecord only inside the prior owned session."""
     from native_opening_calibration import OwnedVmReader
     from opening_first_route import VirtualOpeningWindow
@@ -234,7 +236,8 @@ def observe_owned_original(window,native,prefix,scope,checkpoint):
     def click(approve):
         return actuate(window,approve,checkpoint)
 
-    result = observe_once(prefix,scope,acquire,click,checkpoint,clock=time.monotonic_ns,sleep=time.sleep)
+    result = observe_once(prefix,scope,acquire,click,checkpoint,clock=time.monotonic_ns,sleep=time.sleep,
+                          **({"approve_audio": approve_audio} if approve_audio is not None else {}))
     record_scope(window)
     return result
 

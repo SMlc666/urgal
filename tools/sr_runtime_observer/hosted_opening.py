@@ -69,8 +69,9 @@ STORY_ROOM_PAIR_MODE = "story-room-pair-virtual"
 STORY_ORDINARY_MODE = "story-ordinary-room-virtual"
 STORY_ENV12_MODE = "story-env12-selection-virtual"
 STORY_FIRST_ACTOR_MODE = "story-first-actor-virtual"
+STORY_ENV12_MONITOR_MODE = "story-env12-monitor-virtual"
 STORY_PREFIX_MODES = (STORY_PREFIX_MODE, STORY_EXTENDED_MODE, STORY_CLEAR_MODE,
-                      STORY_CLEAR_PAIR_MODE, STORY_LAST_LETTER_MODE, STORY_CLEAR_HOLD_MODE, STORY_ROOM_MODE, STORY_ORDINARY_MODE, STORY_ENV12_MODE, STORY_ROOM_PAIR_MODE, STORY_FIRST_ACTOR_MODE)
+                      STORY_CLEAR_PAIR_MODE, STORY_LAST_LETTER_MODE, STORY_CLEAR_HOLD_MODE, STORY_ROOM_MODE, STORY_ORDINARY_MODE, STORY_ENV12_MODE, STORY_ROOM_PAIR_MODE, STORY_FIRST_ACTOR_MODE, STORY_ENV12_MONITOR_MODE)
 STORY_PREFIX_WORKER = "SR_OPENING_WORKER_STORY_PREFIX"
 MATCHED_NOSYNC_WORKER = "SR_OPENING_WORKER_MATCHED_NOSYNC"
 MATRIX_ARM_TIMEOUT = "170s"
@@ -774,10 +775,11 @@ def inner(run, godot):
     if letter_choice not in ("0", "1") or (letter_probe and (not matched_nosync or escape_probe)):
         raise ValueError("invalid letter probe worker")
     story_choice = os.environ.pop(STORY_PREFIX_WORKER, "0")
-    story_prefix = story_choice in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11")
+    story_prefix = story_choice in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12")
     story_room_pair = story_choice == "10"
     story_env12 = story_choice == "9"
     story_first_actor = story_choice == "11"
+    story_env12_monitor = story_choice == "12"
     story_ordinary = story_choice == "8"
     story_room = story_choice == "7"
     story_late = story_choice == "5"
@@ -785,7 +787,7 @@ def inner(run, godot):
     story_clear_pair = story_choice in ("4", "6")
     story_extension = story_choice == "2"
     story_clear = story_choice == "3"
-    if story_choice not in ("0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11") or (story_prefix and (
+    if story_choice not in ("0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12") or (story_prefix and (
             not matched_nosync or letter_probe or escape_probe or album_exit or title_monitor)):
         raise ValueError("invalid story prefix worker")
     if matched_choice not in ("0", "1") or (
@@ -813,6 +815,15 @@ def inner(run, godot):
                 "SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC", "SR_OPENING_NATIVE_PRESENT_TRACE",
                 "SR_OPENING_NATIVE_WINDOWED_LARGE"))):
         raise ValueError("invalid album exit fixture")
+    if story_env12_monitor:
+        from opening_env12_audio_capture import _monitor
+        from hosted_story_env12_monitor import PRIVATE
+        if ((run/".seal-enabled").is_symlink() or any(os.environ.get(key) for key in (
+                CACHE_ONLY_NAME, NOSYNC_NAME, "SR_OPENING_DRIVE_FILE_ID",
+                "SR_OPENING_EXPECTED_DRIVE_ID_SHA256", "SR_OPENING_REFS_DRIVE_FILE_ID",
+                "PULSE_SERVER", "PULSE_SINK", "PULSE_SOURCE"))):
+            raise ValueError("invalid original monitor worker")
+        _monitor(run/PRIVATE, run)
     # Stdout/stderr of this process are discarded by its parent.
     sys.path.insert(0, str(ROOT/"tools/hosted_synthetic"))
     import observe as obs
@@ -930,6 +941,7 @@ def inner(run, godot):
                              **({"story_ordinary": True} if story_ordinary else {}),
                              **({"story_env12": True} if story_env12 else {}),
                              **({"story_first_actor": True} if story_first_actor else {}),
+                             **({"story_env12_monitor": True} if story_env12_monitor else {}),
                              **({"story_room_pair": True} if story_room_pair else {}))
 
 
@@ -1276,7 +1288,8 @@ def role_receipt(report, rc, phase, *, capture_side=None):
 def capture_roles(obs, run, godot, game, common, report, *,
                   atlas=None, original_digest=None, virtual=False, matched_nosync=False,
                   escape_probe=False, letter_probe=False, story_prefix=False, story_extension=False,
-                  story_clear=False, story_clear_pair=False, story_late=False, story_clear_hold=False, story_room=False, story_ordinary=False, story_env12=False, story_room_pair=False, story_first_actor=False):
+                  story_clear=False, story_clear_pair=False, story_late=False, story_clear_hold=False, story_room=False, story_ordinary=False, story_env12=False, story_room_pair=False, story_first_actor=False,
+                  story_env12_monitor=False):
     import wine_virtual_desktop as vd
     if virtual and atlas is None:
         raise ValueError("virtual comparison needs native calibration")
@@ -1286,13 +1299,16 @@ def capture_roles(obs, run, godot, game, common, report, *,
         raise ValueError("escape probe requires a non-exporting matched NoSync pair")
     if letter_probe and (escape_probe or not matched_nosync or (run/".seal-enabled").exists()):
         raise ValueError("letter probe requires a non-exporting matched NoSync pair")
-    if ((story_clear_hold and not story_clear_pair) or sum((story_clear, story_extension, story_clear_pair, story_late, story_room, story_ordinary, story_env12, story_room_pair, story_first_actor)) > 1
-            or ((story_clear or story_extension or story_clear_pair or story_late or story_room or story_ordinary or story_env12 or story_room_pair or story_first_actor) and not story_prefix)):
+    if ((story_clear_hold and not story_clear_pair) or sum((story_clear, story_extension, story_clear_pair, story_late, story_room, story_ordinary, story_env12, story_room_pair, story_first_actor, story_env12_monitor)) > 1
+            or ((story_clear or story_extension or story_clear_pair or story_late or story_room or story_ordinary or story_env12 or story_room_pair or story_first_actor or story_env12_monitor) and not story_prefix)):
         raise ValueError("one story extension requires the original prefix")
     if story_prefix and (escape_probe or letter_probe or not matched_nosync
                          or (run/".seal-enabled").exists()
                          or ((story_room_pair or story_first_actor) and (run/".seal-enabled").is_symlink())):
         raise ValueError("story prefix requires non-exporting original NoSync calibration")
+    if story_env12_monitor and (atlas is None or game != run/"game" or (run/".seal-enabled").is_symlink()):
+        raise ValueError("original monitor requires an independent calibrated copy")
+    enabled_monitor = None
     escape_rows, letter_rows, clear_rows, room_rows = {}, {}, {}, {}
     room_pair = None
     if story_room_pair:
@@ -1351,7 +1367,12 @@ def capture_roles(obs, run, godot, game, common, report, *,
         # There is no measurement manifest from the calibration instance.
         # Starts below have distinct profiles and fresh pristine resources.
         try:
-            restore_game(run, game, original_digest, **restore_options)
+            if story_env12_monitor:
+                from hosted_story_env12_monitor import prepare_enabled
+                restore_game(run, game, original_digest)
+                enabled_monitor = prepare_enabled(run)
+            else:
+                restore_game(run, game, original_digest, **restore_options)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as err:
             return restore_failure("RESTORE_AFTER_CALIBRATION", err)
 
@@ -1404,7 +1425,12 @@ def capture_roles(obs, run, godot, game, common, report, *,
                                                      nonce=clear_nonce if role == "port" else None,
                                                      **({"long_hold":True} if story_clear_hold else {}))
                 elif story_prefix:
-                    if story_first_actor:
+                    if story_env12_monitor:
+                        sys.path.insert(0, str(ROOT/"tools/hosted_audio_fixture"))
+                        import check as fixture
+                        from hosted_story_env12_monitor import capture
+                        row = capture(obs, fixture, run, game, process, xid, enabled_monitor)
+                    elif story_first_actor:
                         from opening_a01_first_actor import capture
                         row = capture(obs, run, game, process, xid)
                     elif story_env12:
@@ -1644,7 +1670,7 @@ def main():
     status, stage = "NOT_RUN", "unverified"
     input_details, opening_details = {}, {}
     surface_details = present_details = large_details = title_mix_details = title_hover_details = title_click_details = album_exit_details = None
-    story_prefix = story_clear_pair = story_late = story_clear_hold = story_room = story_ordinary = story_env12 = story_room_pair = story_first_actor = False
+    story_prefix = story_clear_pair = story_late = story_clear_hold = story_room = story_ordinary = story_env12 = story_room_pair = story_first_actor = story_env12_monitor = False
     story_details = None
     try:
         mode = sys.argv[1]
@@ -1658,6 +1684,7 @@ def main():
         story_ordinary = mode == STORY_ORDINARY_MODE
         story_env12 = mode == STORY_ENV12_MODE
         story_first_actor = mode == STORY_FIRST_ACTOR_MODE
+        story_env12_monitor = mode == STORY_ENV12_MONITOR_MODE
         story_room_pair = mode == STORY_ROOM_PAIR_MODE
         cache_choice = os.environ.pop(CACHE_ONLY_NAME, "0")
         if cache_choice not in ("0", "1"):
@@ -1696,6 +1723,8 @@ def main():
         a = os.environ.pop("SR_OPENING_DRIVE_FILE_ID", "")
         a_pin = os.environ.pop("SR_OPENING_EXPECTED_DRIVE_ID_SHA256", "")
         b = os.environ.pop("SR_OPENING_REFS_DRIVE_FILE_ID", "")
+        if story_env12_monitor and (a or a_pin or b):
+            raise ValueError("original monitor has no locator")
         calibration = expected.get("reference_mode") == "native-calibration"
         diagnostic = mode in ("input-diagnostic", "input-virtual-desktop")
         virtual = mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, *STORY_PREFIX_MODES)
@@ -1822,6 +1851,9 @@ def main():
                 unpack(bundle, dest, expected[key], references=not original)
                 if not calibration and (not original or archive_cache.mode != "populate"):
                     bundle.unlink()
+            if story_env12_monitor:
+                from hosted_story_env12_monitor import stage_monitor
+                stage_monitor(temp, run)
             if nosync and not title_hover:
                 set_diagnostic_nosync(run/"game")
             if matched_nosync:
@@ -1831,11 +1863,12 @@ def main():
                 if letter_probe:
                     env[LETTER_PAIR_WORKER] = "1"
                 if story_prefix:
-                    env[STORY_PREFIX_WORKER] = ("11" if story_first_actor else "10" if story_room_pair else "9" if story_env12 else "8" if story_ordinary
+                    env[STORY_PREFIX_WORKER] = ("12" if story_env12_monitor else "11" if story_first_actor else "10" if story_room_pair else "9" if story_env12 else "8" if story_ordinary
                                                 else "7" if story_room else "6" if story_clear_hold
                                                 else "5" if story_late else "4" if story_clear_pair else "3" if story_clear
                                                 else "2" if story_extension else "1")
-                profile = ("story_first_actor_nosync" if story_first_actor else "story_room_pair_nosync" if story_room_pair else "story_env12_selection_nosync" if story_env12 else "story_ordinary_room_nosync" if story_ordinary
+                profile = ("story_env12_monitor_nosync" if story_env12_monitor else
+                           "story_first_actor_nosync" if story_first_actor else "story_room_pair_nosync" if story_room_pair else "story_env12_selection_nosync" if story_env12 else "story_ordinary_room_nosync" if story_ordinary
                            else "story_room_handoff_nosync" if story_room
                            else "story_clear_pair_hold_nosync" if story_clear_hold
                            else "story_last_letter_nosync" if story_late else "story_clear_pair_nosync" if story_clear_pair
@@ -1861,7 +1894,12 @@ def main():
                                     sys.executable, "-B", __file__, "_worker", d, str(godot) if godot is not None else ""],
                                    cwd=ROOT, env=env, check=False, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if story_room_pair:
+            if story_env12_monitor:
+                from hosted_story_env12_monitor import observed, published
+                story_details = published(child.returncode, run/"report.json", read_report)
+                if observed(story_details):
+                    stage = "story_env12_monitor"
+            elif story_room_pair:
                 from hosted_story_room_pair import published
                 story_details = published(child.returncode, run/"report.json", read_report)
                 if story_details is not None:
@@ -2012,8 +2050,12 @@ def main():
         print("OPENING_ESCAPE_PANEL=" + json.dumps(opening_details["escape_panel"], separators=(",", ":")))
     if "letter_continuation" in opening_details:
         print("OPENING_LETTER_CONTINUATION=" + json.dumps(opening_details["letter_continuation"], separators=(",", ":")))
+    if story_env12_monitor and story_details is None:
+        from hosted_story_env12_monitor import REFUSAL
+        story_details = REFUSAL.copy()
     if story_details is not None:
-        key = ("OPENING_STORY_FIRST_ACTOR" if story_first_actor else
+        key = ("OPENING_STORY_ENV12_MONITOR" if story_env12_monitor else
+               "OPENING_STORY_FIRST_ACTOR" if story_first_actor else
                "OPENING_STORY_ROOM_PAIR" if story_room_pair else
                "OPENING_STORY_ENV12_SELECTION" if story_env12 else
                "OPENING_STORY_ORDINARY_ROOM" if story_ordinary else
