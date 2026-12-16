@@ -1065,6 +1065,84 @@ class HostedReadinessTest(unittest.TestCase):
         self.assertNotIn(nonce,report.getvalue().decode("ascii"))
         self.assertEqual(json.loads(report.getvalue())["status"],"NOT_RUN")
 
+    def test_env12_selection_entry_uses_only_cache_and_worker9(self):
+        from opening_zip_cache import OriginalCache
+        mode=h.STORY_ENV12_MODE
+        base={h.CACHE_ONLY_NAME:"1",h.NOSYNC_NAME:"1","SR_OPENING_DRIVE_FILE_ID":""}
+        self.venv.unlink()
+        for key in (h.CACHE_ONLY_NAME,h.NOSYNC_NAME):
+            with patch.object(OriginalCache,"restore") as restore:
+                self.assertEqual(self.entry(mode,**dict(base,**{key:"0"})),
+                                 (2,"ORIGINAL_PAIR=NOT_RUN CURSOR=source_diagnostic_nosync_invalid"))
+                restore.assert_not_called()
+        with patch.object(OriginalCache,"restore",return_value=False):
+            self.assertEqual(self.entry(mode,**base),(2,"ORIGINAL_PAIR=NOT_RUN CURSOR=source_cache_only_unverified"))
+
+        rows=(
+            '{"status":"OBSERVED","stage":"a01_env12_selected_through_994"}',
+            '{"status":"NOT_RUN","stage":"env_wrong_selection"}',
+        )
+        for row in rows:
+            def worker(argv,**kwargs):
+                run=Path(argv[-2])
+                env=kwargs["env"]
+                self.assertEqual(env[h.STORY_PREFIX_WORKER],"9")
+                self.assertNotIn(h.TITLE_MIX_WORKER,env)
+                self.assertIn("420s",argv)
+                self.assertFalse((run/".seal-enabled").exists())
+                (run/"report.json").write_text(row)
+                return Mock(returncode=2)
+
+            with patch.object(OriginalCache,"restore",return_value=True), \
+                 patch.object(OriginalCache,"seal") as seal, patch("opening_evidence.publish") as upload, \
+                 patch.object(h,"set_diagnostic_nosync"), patch.object(h.subprocess,"run",worker):
+                rc,out=self.entry(mode,**base)
+            self.assertEqual(rc,2)
+            self.assertIn("OPENING_FPS_PROFILE=story_env12_selection_nosync",out)
+            self.assertIn("OPENING_STORY_ENV12_SELECTION="+row,out)
+            self.assertIn("ORIGINAL_PAIR=NOT_RUN CURSOR=story_env12_selection",out)
+            self.fetch.assert_not_called()
+            seal.assert_not_called()
+            upload.assert_not_called()
+        yaml=(h.ROOT/".github/workflows/manual-opening-draft.yml").read_text()
+        guard=next(line for line in yaml.splitlines() if "inputs.mode == 'real'" in line)
+        for token in ("|| inputs.mode == 'story-env12-selection-virtual'","inputs.cache_only",
+                      "inputs.diagnostic_nosync","refs/heads/main","github.repository_owner"):
+            self.assertIn(token,guard)
+
+    def test_env12_worker_only_uses_the_original_owned_session(self):
+        import native_opening_calibration as cal
+        import opening_first_route as route
+        import opening_a01_env12 as env12
+
+        report, roles = io.BytesIO(), []
+        proc=Mock(pid=72)
+        @contextlib.contextmanager
+        def owned(_obs, _run, name, side, *_rest, **options):
+            roles.append((name,side,options))
+            yield proc, "97"
+
+        def child(_obs, argv, env, _budget, stdout):
+            self.assertEqual(tuple(argv[3:]), ("capture","original"))
+            self.assertEqual(env["SR_OPENING_OWNER_PID"],"72")
+            stdout.write(b'{"status":"RECORDED_PRIVATE_VISUAL","side":"original"}')
+            return 0
+
+        wanted={"status":"OBSERVED","stage":env12.SUCCESS}
+        observer=Mock()
+        with patch.dict(os.environ, {"DISPLAY": ":99"}), patch.object(h,"owned_role",owned), \
+             patch.object(h,"private_child",child), patch.object(h,"restore_game") as restore, \
+             patch.object(route,"VirtualOpeningWindow",return_value=Mock(desktop_binding=(31,32))), \
+             patch.object(cal,"calibrate"), patch.object(cal,"owned_wait",return_value=contextlib.nullcontext(Mock())), \
+             patch.object(env12,"capture",return_value=wanted) as continuation:
+            self.assertEqual(h.capture_roles(observer,self.base,"godot",self.base,{},report,
+                atlas=self.base/"atlas",original_digest="pin",virtual=True,matched_nosync=True,
+                story_prefix=True,story_env12=True),2)
+        self.assertEqual(roles,[("calibration","original",{"virtual":True}),("original","original",{"virtual":True})])
+        restore.assert_called_once_with(self.base,self.base,"pin",nosync=True)
+        continuation.assert_called_once_with(observer,self.base,self.base,proc,"97")
+        self.assertEqual(json.loads(report.getvalue()),wanted)
+
     def test_ordinary_room_entry_uses_only_cache_and_worker8(self):
         from opening_zip_cache import OriginalCache
         mode=h.STORY_ORDINARY_MODE

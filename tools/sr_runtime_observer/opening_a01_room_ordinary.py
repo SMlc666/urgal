@@ -129,7 +129,7 @@ def _advance(sample, click, checkpoint, *, clock, sleep):
         return {"status":"NOT_RUN","stage":reason,"expected_pc":expected}
 
 
-def capture(obs, run, game, process, xid):
+def capture(obs, run, game, process, xid, *, after_ordinary=None):
     from opening_a01_room_handoff import capture as room
 
     def continuation(window,native,checkpoint):
@@ -160,6 +160,8 @@ def capture(obs, run, game, process, xid):
             record_scope(window)
             row = _advance(sample,click,checkpoint,clock=time.monotonic_ns,sleep=time.sleep)
             record_scope(window)
+            if after_ordinary is not None and row == {"status":"OBSERVED","stage":SUCCESS}:
+                return after_ordinary(window,native,checkpoint,row)
             return row
         except (OSError,ValueError,subprocess.SubprocessError):
             return {"status":"NOT_RUN","stage":"ordinary_scope"}
@@ -172,7 +174,13 @@ def published(rc,path,read_report):
         return None
     try:
         with path.open("rb") as report:
-            row = read_report(report)
+            return validate_row(read_report(report))
+    except (OSError,ValueError,TypeError,UnicodeError,RecursionError):
+        return None
+
+
+def validate_row(row):
+    try:
         if type(row) is not dict:
             return None
         if row == {"status":"OBSERVED","stage":SUCCESS}:
