@@ -2,13 +2,16 @@
 # Ubuntu 24.04 hosted real opening only. Never time out a dpkg install.
 set -euo pipefail
 
-if (($# > 1)) || { (($# == 1)) && [[ "$1" != "--with-title-monitor" ]]; }; then
+profile=${1:-}
+if (($# > 1)) || { (($# == 1)) && [[ "$profile" != "--with-title-monitor" && "$profile" != "--port-seed-graphical" ]]; }; then
   echo 'Opening dependencies: unsupported option.' >&2
   exit 2
 fi
 source_file=/etc/apt/sources.list.d/ubuntu.sources
 sudo test -s "$source_file"
-sudo dpkg --add-architecture i386
+if [[ "$profile" != "--port-seed-graphical" ]]; then
+  sudo dpkg --add-architecture i386
+fi
 apt_options=(
   -o "Dir::Etc::sourcelist=$source_file" -o Dir::Etc::sourceparts=-
   -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
@@ -21,7 +24,15 @@ packages=(
   libglx-mesa0 libpulse0:i386 pulseaudio pulseaudio-utils
   fonts-noto-cjk locales python3-pil python3-numpy python3-venv
 )
-if (($#)); then packages+=(libpulse-dev); fi
+case "$profile" in
+  --with-title-monitor) packages+=(libpulse-dev) ;;
+  --port-seed-graphical)
+    # No Wine/Pulse or foreign architecture. The fixture owns a disposable
+    # Xvfb and software GL; it never launches the native role.
+    packages=(xvfb xauth x11-utils xdotool libx11-6 libxtst6 libxres1
+              libgl1-mesa-dri libglx-mesa0 fonts-noto-cjk python3-pil python3-numpy)
+    ;;
+esac
 install=(-y --no-install-recommends "${packages[@]}")
 
 echo 'Opening dependencies: refresh signed Ubuntu indexes.'
@@ -33,8 +44,8 @@ cleanup() {
 }
 
 use_direct_archive() {
-  local profile candidate
-  profile=$(python3 -B "$(dirname -- "${BASH_SOURCE[0]}")/opening_apt_profile.py") || return $?
+  local fallback_profile candidate
+  fallback_profile=$(python3 -B "$(dirname -- "${BASH_SOURCE[0]}")/opening_apt_profile.py") || return $?
   candidate=$(sudo mktemp -d /tmp/urgal-opening-apt.XXXXXXXX) || return $?
   if [[ ! "$candidate" =~ ^/tmp/urgal-opening-apt\.[a-zA-Z0-9]{8}$ ]]; then return 2; fi
   apt_tmp=$candidate
@@ -42,7 +53,7 @@ use_direct_archive() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
   # Both sources and index state are fresh and writable only by root/apt.
-  printf '%s\n' "$profile" | sudo tee "$apt_tmp/ubuntu.sources" >/dev/null || return $?
+  printf '%s\n' "$fallback_profile" | sudo tee "$apt_tmp/ubuntu.sources" >/dev/null || return $?
   sudo chmod 0644 "$apt_tmp/ubuntu.sources" || return $?
   sudo mkdir -m 0755 -- "$apt_tmp/lists" || return $?
   sudo chmod 0755 "$apt_tmp" || return $?

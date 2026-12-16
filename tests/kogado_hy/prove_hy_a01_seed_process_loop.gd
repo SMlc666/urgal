@@ -113,6 +113,12 @@ func _loop_refuse(stage: String) -> void:
 	await _close_case(1 if joined else 2)
 
 
+## Headless keeps the stock no-draw behavior; only the separate explicit
+## graphical fixture overrides this test-only hook.
+func _seed_postdraw(_phase: String) -> bool:
+	return true
+
+
 func _finish(code: int) -> void:
 	if code != 0 or not _same_receiver():
 		await _loop_refuse("loop_setup")
@@ -142,6 +148,9 @@ func _finish(code: int) -> void:
 	if idle != WAIT_SUBMISSIONS:
 		await _loop_refuse("loop_request_progress")
 		return
+	if not await _seed_postdraw("REQUEST") or _mail.view()[1]:
+		await _loop_refuse("loop_request_draw")
+		return
 	print("GODOT_SEED2_IDLE_REQUEST ",_submissions)
 	var after_request := _mail.view()
 	while not after_request[1] and Time.get_ticks_msec()-start < FIXTURE_WATCHDOG_MS:
@@ -164,6 +173,9 @@ func _finish(code: int) -> void:
 	if not _deferred_ok or not _same_receiver():
 		await _loop_refuse("queued")
 		return
+	if not await _seed_postdraw("BOUND") or _mail.view()[3]:
+		await _loop_refuse("loop_bound_draw")
+		return
 	var bound := _submissions
 	print("GODOT_SEED2_BOUND %s %d %d" % [challenge,_confirmed_generation,bound])
 	print("GODOT_SEED2_ACK %s %s %d %d %d %d %d" % [
@@ -172,6 +184,9 @@ func _finish(code: int) -> void:
 		if _mail.view()[3] or not await _submit_seed() or _mail.view()[3]:
 			await _loop_refuse("loop_early_eof")
 			return
+	if not await _seed_postdraw("EOF") or _mail.view()[3]:
+		await _loop_refuse("loop_eof_draw")
+		return
 	print("GODOT_SEED2_IDLE_EOF ",_submissions)
 	start = Time.get_ticks_msec()
 	var final := _mail.view()
