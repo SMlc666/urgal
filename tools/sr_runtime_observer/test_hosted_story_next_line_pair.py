@@ -130,7 +130,7 @@ class TestStoryNextLinePair(unittest.TestCase):
     def test_worker_slot16_rejects_mixed_modes_and_unpinned_archive_before_children(self):
         env={h.STORY_PREFIX_WORKER:"16",h.MATCHED_NOSYNC_WORKER:"1","SR_OPENING_REAL_VIRTUAL":"1"}
         pins={"reference_mode":"native-calibration","original_zip_sha256":"pin"}
-        for bad in ({h.STORY_PREFIX_WORKER:"17"},{h.MATCHED_NOSYNC_WORKER:"0"},
+        for bad in ({h.STORY_PREFIX_WORKER:"99"},{h.MATCHED_NOSYNC_WORKER:"0"},
                     {h.ACTOR_EFFECTS_WORKER:"1"},{h.ENV12_ARM_WORKER:"no-click"},
                     {h.PORT_ACTOR_TAIL_STATE:"1"},{"SR_OPENING_DRIVE_FILE_ID":"nonempty"},
                     {"PULSE_SERVER":"not-empty"}):

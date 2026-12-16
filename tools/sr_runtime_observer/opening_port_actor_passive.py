@@ -70,11 +70,13 @@ class Book:
 
 
 def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owner,*,clock=time.monotonic_ns,sleep=time.sleep,
-                   after_close=None, tail_diagnostic=None):
+                   after_close=None, tail_diagnostic=None,cadence=None):
     """Use the same verified live PC1162 receiver, never a new role or raw export."""
     def abort(reason="port_actor_bracket"):
         return {**PORT_UNOBSERVED,"effects":PORT_UNOBSERVED["effects"].copy(),"reason":reason}
 
+    if cadence is not None and (after_close is not None or tail_diagnostic is not None):
+        raise ValueError("colon cadence and actor tail diagnostics are mutually exclusive")
     if (after_close is not None and not callable(after_close)):
         raise TypeError("invalid private actor tail continuation")
     if tail_diagnostic is not None and (after_close is None or not callable(tail_diagnostic)):
@@ -144,7 +146,10 @@ def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owne
                     note("port_passive_ended")
                 return valid_end
 
-            row=passive(endpoint,sample,verify,checkpoint,clock=clock,sleep=sleep,role="port",classify_static=True)
+            side=({"cadence":cadence,"cadence_ready":lambda: drained and frames.live()}
+                  if cadence is not None else {})
+            row=passive(endpoint,sample,verify,checkpoint,clock=clock,sleep=sleep,
+                        role="port",classify_static=True,**side)
             if no_liveness:
                 return abort("port_actor_book")
             if checks!=2:
@@ -157,6 +162,10 @@ def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owne
             note("port_passive_recorder_cleanup")
         reason=str(exc) if isinstance(exc,Unobserved) and str(exc) in PORT_REASONS else "port_actor_bracket"
         return abort(reason)
+    if (cadence is not None and checks == 2 and drained
+            and not listen.context and not listen.error and not listen.pair.invalid):
+        from opening_live_actor_cadence import _after_recorder
+        _after_recorder(cadence)
     if after_close is not None and result["status"] == "OBSERVED":
         if checks == 2 and drained and not listen.context and not listen.error and not listen.pair.invalid:
             from opening_a01_actor_tail_bridge import PassiveClose

@@ -66,3 +66,48 @@ Run the independent generated controls with:
 PYTHONPATH=tools/sr_runtime_observer python3 -B -m unittest \
   test_opening_actor_cadence test_opening_actor_effects
 ~~~
+
+## Optional private colon bridge (not wired to any worker)
+
+A future protected NoSync/Normal worker may create a single ColonSession
+in process. For each independently owned receiver, create the one-shot
+slot only after that ownership exists: first original, then port. Pass
+the original slot to opening_a01_first_actor.capture(effects=True,
+cadence=slot) or the port slot to opening_port_actor_route.capture_port
+(cadence=slot, nonce=the existing port nonce). The port's fixed passive
+callback is selected internally, not supplied by a new caller.
+
+Inside the existing PC1162 listener the current Endpoint, role and
+monotonic producer clock are bound before collecting. The cadence hook
+is invoked only after the existing post-verification returns, including
+XRecord END, exact ongoing focus/owner/typed stage and liveness.
+Both roles require locally recurrent book pixels for cadence; missing
+recurrence on the original still allows its existing motion-presence
+result. No sleeps, frame count, stage/cursor checks, or gestures change.
+The interval already wraps the received X acquisition, rather than
+treating the grab as instantaneous. Unknown timestamp resolution or a
+different producer clock cannot be scored.
+
+Only the exact Take minted by that completed passive callback may be
+reduced. It is immediately reduced in process to an immutable role-local
+period band plus a categorical quality label. No raw Take, per-sample
+clock, image or callback is retained by the pair or written to any
+artifact/report. The completed role wrapper separately binds its exact
+outward typed route row in memory, whether or not timing was acquired.
+Cadence separately requires both a drained XRecord END and clean
+recorder destruction. A cleanup failure withholds cadence even when
+existing presence remains observed. Cadence is mutually exclusive
+with actor-tail/after-close admission at both route and receiver entry,
+so enabling cadence cannot authorize a terminal click. After the role
+block and owned teardown both succeed, call session.complete(slot,row,exited=True). On teardown
+failure consume the slot with exited=False; never pass True for work not
+owned and reaped by this worker. A prior result or equivalent JSON row
+cannot substitute for the in-memory identity.
+
+Session expiry, reused scope/slot, absent role, failed teardown or a
+missing final bracket cannot yield a comparison. The session stores
+only the two small period bands in memory and its own operational
+deadline; the final summary returns fixed colon labels only. Existing
+motion presence, route statuses, matrix/coverage and any future
+cadence result remain separate. No feather capture score or protected
+activation is provided by this leaf.

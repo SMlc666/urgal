@@ -76,6 +76,7 @@ STORY_ENV12_MODE = "story-env12-selection-virtual"
 STORY_FIRST_ACTOR_MODE = "story-first-actor-virtual"
 STORY_ACTOR_PAIR_MODE = "story-actor-motion-pair-virtual"
 STORY_ACTOR_TAIL_MODE = "story-actor-next-line-pair-virtual"
+STORY_ACTOR_COLON_MODE = "story-actor-colon-cadence-virtual"
 PORT_ACTOR_TAIL_STATE = "SR_OPENING_PORT_ACTOR_TAIL_STATE"
 STORY_ACTOR_PAIR_BUDGET = "540s"
 STORY_ENV12_MONITOR_MODE = "story-env12-monitor-virtual"
@@ -84,7 +85,7 @@ ENV12_ARM_INPUT = "SR_OPENING_ENV12_ARM"
 ENV12_ARM_WORKER = "SR_OPENING_WORKER_ENV12_ARM"
 ENV12_ARMS = ("enabled", "no-click", "game-muted")
 STORY_PREFIX_MODES = (STORY_PREFIX_MODE, STORY_EXTENDED_MODE, STORY_CLEAR_MODE,
-                      STORY_CLEAR_PAIR_MODE, STORY_LAST_LETTER_MODE, STORY_CLEAR_HOLD_MODE, STORY_ROOM_MODE, STORY_ORDINARY_MODE, STORY_ENV12_MODE, STORY_ROOM_PAIR_MODE, STORY_FIRST_ACTOR_MODE, STORY_ENV12_MONITOR_MODE, STORY_ORDINARY_PAIR_MODE, STORY_PORT_ENV12_MONITOR_MODE, STORY_ACTOR_PAIR_MODE, STORY_ACTOR_TAIL_MODE)
+                      STORY_CLEAR_PAIR_MODE, STORY_LAST_LETTER_MODE, STORY_CLEAR_HOLD_MODE, STORY_ROOM_MODE, STORY_ORDINARY_MODE, STORY_ENV12_MODE, STORY_ROOM_PAIR_MODE, STORY_FIRST_ACTOR_MODE, STORY_ENV12_MONITOR_MODE, STORY_ORDINARY_PAIR_MODE, STORY_PORT_ENV12_MONITOR_MODE, STORY_ACTOR_PAIR_MODE, STORY_ACTOR_TAIL_MODE, STORY_ACTOR_COLON_MODE)
 STORY_PREFIX_WORKER = "SR_OPENING_WORKER_STORY_PREFIX"
 ACTOR_EFFECTS_INPUT = "SR_OPENING_ACTOR_EFFECTS"
 ACTOR_EFFECTS_WORKER = "SR_OPENING_WORKER_ACTOR_EFFECTS"
@@ -809,14 +810,15 @@ def inner(run, godot):
     if letter_choice not in ("0", "1") or (letter_probe and (not matched_nosync or escape_probe)):
         raise ValueError("invalid letter probe worker")
     story_choice = os.environ.pop(STORY_PREFIX_WORKER, "0")
-    story_prefix = story_choice in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16")
+    story_prefix = story_choice in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17")
     story_ordinary_pair = story_choice == "13"
     story_port_env12 = story_choice == "14"
     story_room_pair = story_choice in ("10", "13")
     story_env12 = story_choice == "9"
     story_first_actor = story_choice == "11"
-    story_actor_pair = story_choice in ("15","16")
+    story_actor_pair = story_choice in ("15","16","17")
     story_actor_tail = story_choice == "16"
+    story_actor_colon = story_choice == "17"
     worker_effects = os.environ.pop(ACTOR_EFFECTS_WORKER,"0")
     if worker_effects not in ("0","1") or (worker_effects == "1" and not story_first_actor):
         raise ValueError("invalid scoped actor effects worker")
@@ -872,7 +874,7 @@ def inner(run, godot):
                 "SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC", "SR_OPENING_NATIVE_PRESENT_TRACE",
                 "SR_OPENING_NATIVE_WINDOWED_LARGE"))):
         raise ValueError("invalid Free Play fixture")
-    if story_actor_pair and ((run/".seal-enabled").is_symlink() or (story_actor_tail and PORT_ACTOR_TAIL_STATE in os.environ)
+    if story_actor_pair and ((run/".seal-enabled").is_symlink() or ((story_actor_tail or story_actor_colon) and PORT_ACTOR_TAIL_STATE in os.environ)
                             or any(os.environ.get(key) for key in (
             CACHE_ONLY_NAME, NOSYNC_NAME, ACTOR_EFFECTS_INPUT, ENV12_ARM_INPUT,
             "SR_OPENING_EVIDENCE_PASSPHRASE", "SR_OPENING_DRIVE_FILE_ID",
@@ -1029,7 +1031,8 @@ def inner(run, godot):
                              **({"story_ordinary_pair": True} if story_ordinary_pair else {}),
                              **({"story_port_env12": True} if story_port_env12 else {}),
                              **({"story_actor_pair": True} if story_actor_pair else {}),
-                             **({"story_actor_tail": True} if story_actor_tail else {}))
+                             **({"story_actor_tail": True} if story_actor_tail else {}),
+                             **({"story_actor_colon": True} if story_actor_colon else {}))
 
 
 @contextlib.contextmanager
@@ -1401,7 +1404,11 @@ def capture_roles(obs, run, godot, game, common, report, *,
                   escape_probe=False, letter_probe=False, story_prefix=False, story_extension=False,
                   story_clear=False, story_clear_pair=False, story_late=False, story_clear_hold=False, story_room=False, story_ordinary=False, story_env12=False, story_room_pair=False, story_first_actor=False,
                   story_env12_monitor=False, story_env12_arm="enabled", actor_effects=False,
-                  story_ordinary_pair=False, story_port_env12=False, story_actor_pair=False, story_actor_tail=False):
+                  story_ordinary_pair=False, story_port_env12=False, story_actor_pair=False, story_actor_tail=False,
+                  story_actor_colon=False):
+    if type(story_actor_colon) is not bool or (story_actor_colon and (
+            story_actor_pair is not True or story_actor_tail is not False)):
+        raise ValueError("colon cadence requires a passive actor pair without tail")
     if type(story_actor_tail) is not bool or (story_actor_tail and story_actor_pair is not True):
         raise ValueError("next-line mode requires the paired actor worker")
     if type(story_actor_pair) is not bool or (story_actor_pair and (
@@ -1440,10 +1447,15 @@ def capture_roles(obs, run, godot, game, common, report, *,
     tail_sides = {}
     if story_actor_tail:
         import hosted_story_next_line_pair as tail_pair
+    if story_actor_colon:
+        import hosted_story_actor_colon as colon_pair
+        from opening_live_actor_cadence import ColonSession, MODE
+        colon_session=ColonSession(mode=MODE)
 
     def save_actor_pair():
         reset_report(report)
-        row = (tail_pair.worker_row(tail_sides,actor_scope) if story_actor_tail else
+        row = (colon_pair.worker_row(actor_sides,actor_scope,colon_session) if story_actor_colon else
+               tail_pair.worker_row(tail_sides,actor_scope) if story_actor_tail else
                actor_pair.worker_row(actor_sides,actor_scope))
         report.write(json.dumps(row, allow_nan=False).encode("ascii"))
         return 2  # Scoped side differences only; no overall parity or coverage credit.
@@ -1535,7 +1547,7 @@ def capture_roles(obs, run, godot, game, common, report, *,
         phase = "ORIGINAL_CAPTURE" if role == "original" else "PORT_CAPTURE"
         virtual_original = virtual and role == "original"
         launched_driver = False
-        actor_route = tail_attempt = None
+        actor_route = tail_attempt = colon_slot = None
         role_exited = False
         try:
             with owned_role(obs, run, role, role, godot, game, common,
@@ -1571,7 +1583,15 @@ def capture_roles(obs, run, godot, game, common, report, *,
                     if story_room_pair:
                         raise room_pair.RoleRefusal("room_pair_opening_prefix")
                     return receipt
-                if story_actor_pair:
+                if story_actor_colon:
+                    with colon_session.role(role) as colon_slot:
+                        if role == "original":
+                            from opening_a01_first_actor import capture
+                            actor_route = capture(obs,run,game,process,xid,effects=True,cadence=colon_slot)
+                        else:
+                            from opening_port_actor_route import capture_port
+                            actor_route = capture_port(obs,run,process,xid,nonce=clear_nonce,cadence=colon_slot)
+                elif story_actor_pair:
                     tail_options = {}
                     if story_actor_tail:
                         tail_attempt = tail_pair.Attempt(role,process,xid)
@@ -1664,7 +1684,17 @@ def capture_roles(obs, run, godot, game, common, report, *,
         if story_actor_pair:
             # Only an exited owned role may yield a side for this in-process pair.
             obs.STOP.checkpoint()
-            if story_actor_tail:
+            if story_actor_colon:
+                admitted = (colon_slot is not None and
+                            colon_session.complete(colon_slot,actor_route,exited=role_exited))
+                actor_sides[role] = actor_pair.owned(actor_scope,role,actor_route)
+                if not admitted:
+                    if actor_sides[role].route["status"] == "OBSERVED":
+                        actor_sides[role] = actor_pair.owned(actor_scope,role,actor_pair.refusal("actor_pair_role_scope"))
+                    if role == "original":
+                        actor_sides["port"] = actor_pair.owned(actor_scope,"port",actor_pair.refusal())
+                        return save_actor_pair()
+            elif story_actor_tail:
                 if role_exited and tail_attempt is not None:
                     tail_sides[role] = tail_attempt.after_teardown(actor_scope,actor_route)
                 else:
@@ -1881,7 +1911,7 @@ def main():
     surface_details = present_details = large_details = title_mix_details = title_hover_details = title_click_details = album_exit_details = None
     story_prefix = story_clear_pair = story_late = story_clear_hold = story_room = story_ordinary = story_env12 = story_room_pair = story_ordinary_pair = story_first_actor = story_env12_monitor = story_port_env12 = story_actor_pair = False
     story_details = free_play_details = None
-    story_actor_tail = False
+    story_actor_tail = story_actor_colon = False
     free_play_first_note = False
     story_env12_arm = "enabled"
     try:
@@ -1900,7 +1930,8 @@ def main():
         story_env12 = mode == STORY_ENV12_MODE
         story_first_actor = mode == STORY_FIRST_ACTOR_MODE
         story_actor_tail = mode == STORY_ACTOR_TAIL_MODE
-        story_actor_pair = mode in (STORY_ACTOR_PAIR_MODE, STORY_ACTOR_TAIL_MODE)
+        story_actor_colon = mode == STORY_ACTOR_COLON_MODE
+        story_actor_pair = mode in (STORY_ACTOR_PAIR_MODE, STORY_ACTOR_TAIL_MODE, STORY_ACTOR_COLON_MODE)
         requested_effects = os.environ.pop(ACTOR_EFFECTS_INPUT,"0")
         if requested_effects not in ("0","1") or (requested_effects == "1" and not story_first_actor):
             raise ValueError("invalid scoped actor effects request")
@@ -2098,11 +2129,12 @@ def main():
                 if actor_effects:
                     env[ACTOR_EFFECTS_WORKER] = "1"
                 if story_prefix:
-                    env[STORY_PREFIX_WORKER] = ("16" if story_actor_tail else "15" if story_actor_pair else "14" if story_port_env12 else "13" if story_ordinary_pair else "12" if story_env12_monitor else "11" if story_first_actor else "10" if story_room_pair else "9" if story_env12 else "8" if story_ordinary
+                    env[STORY_PREFIX_WORKER] = ("17" if story_actor_colon else "16" if story_actor_tail else "15" if story_actor_pair else "14" if story_port_env12 else "13" if story_ordinary_pair else "12" if story_env12_monitor else "11" if story_first_actor else "10" if story_room_pair else "9" if story_env12 else "8" if story_ordinary
                                                 else "7" if story_room else "6" if story_clear_hold
                                                 else "5" if story_late else "4" if story_clear_pair else "3" if story_clear
                                                 else "2" if story_extension else "1")
-                profile = ("story_actor_next_line_pair_nosync" if story_actor_tail else
+                profile = ("story_actor_colon_cadence_nosync" if story_actor_colon else
+                           "story_actor_next_line_pair_nosync" if story_actor_tail else
                            "story_actor_motion_pair_nosync" if story_actor_pair else
                            "story_port_env12_monitor_nosync" if story_port_env12 else
                            "story_env12_monitor_nosync" if story_env12_monitor else
@@ -2157,13 +2189,16 @@ def main():
                     _, stage = published_status(child.returncode, run/"report.json",
                                                 opening_details=opening_details, matched_nosync=True)
             elif story_actor_pair:
-                if story_actor_tail:
+                if story_actor_colon:
+                    from hosted_story_actor_colon import published
+                elif story_actor_tail:
                     from hosted_story_next_line_pair import published
                 else:
                     from hosted_story_actor_pair import published
                 story_details = published(child.returncode,run/"report.json",read_report)
                 if story_details is not None:
-                    stage = "story_actor_next_line_pair" if story_actor_tail else "story_actor_motion_pair"
+                    stage = ("story_actor_colon_cadence" if story_actor_colon else
+                             "story_actor_next_line_pair" if story_actor_tail else "story_actor_motion_pair")
                 elif child.returncode == 2:
                     _, stage = published_status(child.returncode,run/"report.json",
                                                 opening_details=opening_details,matched_nosync=True)
@@ -2321,7 +2356,9 @@ def main():
     if "letter_continuation" in opening_details:
         print("OPENING_LETTER_CONTINUATION=" + json.dumps(opening_details["letter_continuation"], separators=(",", ":")))
     if story_actor_pair and story_details is None:
-        if story_actor_tail:
+        if story_actor_colon:
+            from hosted_story_actor_colon import fallback
+        elif story_actor_tail:
             from hosted_story_next_line_pair import fallback
         else:
             from hosted_story_actor_pair import fallback
@@ -2336,6 +2373,7 @@ def main():
         key = ("OPENING_STORY_PORT_ENV12_MONITOR" if story_port_env12 else
                "OPENING_STORY_ENV12_MONITOR" if story_env12_monitor else
                "OPENING_STORY_FIRST_ACTOR" if story_first_actor else
+               "OPENING_STORY_ACTOR_COLON_CADENCE" if story_actor_colon else
                "OPENING_STORY_ACTOR_NEXT_LINE_PAIR" if story_actor_tail else
                "OPENING_STORY_ACTOR_MOTION_PAIR" if story_actor_pair else
                "OPENING_STORY_ORDINARY_PAIR" if story_ordinary_pair else

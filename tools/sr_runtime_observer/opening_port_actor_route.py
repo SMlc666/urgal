@@ -50,8 +50,13 @@ def acquire(window, projection, owner, scope, phase, *, clock):
     return env.Sample(scope,Interval(lo,clock()),before,after,image)
 
 
-def capture_after_ordinary(obs, run, process, window, projection, owner, prefix, *, passive=None, tail=None):
+def capture_after_ordinary(obs, run, process, window, projection, owner, prefix, *, passive=None, tail=None, cadence=None):
     """Stay on the same already-owned port role from PC956 to PC1162."""
+    if cadence is not None:
+        if tail is not None or passive is not None:
+            raise ValueError("colon cadence requires the fixed port passive callback without actor tail")
+        from opening_port_actor_passive import capture_motion
+        passive=capture_motion
     from hosted_port_room_route import RoomProjection, OwnedScope
     if (type(window) is not OwnedOpeningWindow or window.role != "port" or window.depth != 24
             or not window.exact_focus or window.expected_pid != process.pid
@@ -87,6 +92,8 @@ def capture_after_ordinary(obs, run, process, window, projection, owner, prefix,
             note = getattr(tail,"note_passive",None)
             if note is not None:
                 options["tail_diagnostic"] = note
+        if cadence is not None:
+            options["cadence"] = cadence
         return ({"status":"NOT_RUN","stage":"port_actor_motion_awaits_qualified_capture"}
                 if passive is None else passive(window,projection,owner,scope,terminal,checkpoint,verify,**options))
 
@@ -100,12 +107,19 @@ def capture_after_ordinary(obs, run, process, window, projection, owner, prefix,
         return {"status":"NOT_RUN","stage":code}
 
 
-def capture_port(obs, run, process, xid, *, nonce, passive=None, tail=None):
+def capture_port(obs, run, process, xid, *, nonce, passive=None, tail=None, cadence=None):
     """Call only from an already launched explicit actor-projection port role."""
+    if cadence is not None and (tail is not None or passive is not None):
+        raise ValueError("colon cadence requires the fixed port passive callback without actor tail")
     from hosted_port_room_route import capture_port as room_route
     def continuation(window, projection, owner, prefix):
         return capture_after_ordinary(obs,run,process,window,projection,owner,prefix,passive=passive,
-                                      **({"tail":tail} if tail is not None else {}))
-    return room_route(obs,run,"port",process,xid,nonce=nonce,through_956=True,
-                      after_ordinary=continuation,actor_motion=True,
-                      **({"actor_tail":True} if tail is not None else {}))
+                                      **({"tail":tail} if tail is not None else {}),
+                                      **({"cadence":cadence} if cadence is not None else {}))
+    row=room_route(obs,run,"port",process,xid,nonce=nonce,through_956=True,
+                   after_ordinary=continuation,actor_motion=True,
+                   **({"actor_tail":True} if tail is not None else {}))
+    if cadence is not None:
+        from opening_live_actor_cadence import _route
+        _route(cadence,row)
+    return row
