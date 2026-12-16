@@ -58,6 +58,57 @@ host_tools() {
     gpgv --version >/dev/null
 }
 checked host_tools host_tools
+no_outer_wine() {
+    local package status
+    [[ ! -e /usr/bin/wine && ! -L /usr/bin/wine && ! -e /usr/lib/wine/wine &&
+       ! -e /usr/lib/i386-linux-gnu/wine/i386-windows/wined3d.dll ]] || return 1
+    for package in wine wine64 libwine:amd64 libwine:i386 wine32:i386; do
+        status="$(dpkg-query -W -f='${db:Status-Abbrev}' "$package" 2>/dev/null)" || continue
+        [[ "$status" != 'ii ' ]] || return 1
+    done
+}
+checked_outer_apt() {
+    local stage="$1" status=0
+    checked "$@" || status=$?
+    # The outer APT wrapper emits only these bounded categories. Never
+    # carry the unchecked host/tool stderr or a package path into CI logs.
+    grep -Ex \
+        -e 'NOBLE_OUTER_APT=(VERIFIED:(profile|update|download|install)|REFUSED:(runner|apt_config|profile|workspace|architecture|update|download|install))' \
+        -e 'NOBLE_OUTER_APT_RETRY=(update|download):timeout' \
+        -e 'NOBLE_OUTER_APT_CAUSE=(update|download|install):(launch|timeout|signature|release|tls|transport|package|lock|local_archive|dpkg|other)' \
+        "$work/$stage.log" || :
+    return "$status"
+}
+visual_tools() {
+    no_outer_wine || return 1
+    bash "$here/apt-noble-outer.sh" visual-tools || return 1
+    no_outer_wine
+}
+visual_preflight() {
+    local scratch="$work/visual-preflight"
+    mkdir -m 0700 -- "$scratch" || return 1
+    bash "$here/test-apt-local-deb-posargs.sh" || return 1
+    i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 -mwindows \
+        -DURGAL_CUSTOM_VISUAL_MARKER_RVA=4096 -o "$scratch/wine-ddraw.exe" \
+        "$here/../wine_ddraw_fixture.c" -lddraw -ldxguid -luser32 || return 1
+    cc -std=c11 -Wall -Wextra -Werror -O2 "$here/test_custom_visual_identity.c" \
+        -o "$scratch/identity-control" && "$scratch/identity-control" || return 1
+    PYTHONPATH="$here:$here/..:$here/../../sr_runtime_observer" /usr/bin/python3 -B \
+        -m unittest test_visual_baseline || return 1
+    timeout --kill-after=5s 25s xvfb-run -a -e "$scratch/xvfb.log" -s '-screen 0 640x480x16 -nolisten tcp' \
+        /bin/sh "$here/cold-display-child.sh" preflight "$scratch" > "$scratch/noise" || return 1
+    [[ "$(cat "$scratch/receipt")" == COLD_PREFLIGHT_STREAM_OK ]]
+}
+visual_tools_ready=0
+# Reject outer proofs before debootstrap, chroot build dependencies or compilation.
+if [[ "$visual" == 1 ]]; then
+    checked_outer_apt visual_tools visual_tools
+    visual_tools_ready=1
+    visual_preflight_status=0
+    checked visual_preflight visual_preflight || visual_preflight_status=$?
+    grep -Ex 'SYNTH_NOBLE_LOCAL_APT=(PASS|REFUSED:(identity|workspace|config|build_(base|dependent)|controls_(base|dependent)|download|install|marker):(phase_failure|control_directory_mode|local_archive_path|permission|dpkg|dependency))' "$work/visual_preflight.log" || :
+    [[ "$visual_preflight_status" == 0 ]]
+fi
 # Run with native i386 personality, not an amd64 Wine or WOW64 build.
 checked bootstrap sudo linux32 debootstrap --arch=i386 --variant=buildd --components=main \
     --include=ca-certificates,ubuntu-keyring --force-check-gpg --keyring="$keyring" noble "$rootfs" "$archive"
@@ -145,56 +196,6 @@ if [[ "$cold" == 1 ]]; then
         echo 'SYNTH_WINE_NOBLE_HOSTED=REFUSED:preflight_receipt'; exit 1;
     }
     checked preflight_no_stock_wine no_stock_before_cold
-fi
-no_outer_wine() {
-    local package status
-    [[ ! -e /usr/bin/wine && ! -L /usr/bin/wine && ! -e /usr/lib/wine/wine &&
-       ! -e /usr/lib/i386-linux-gnu/wine/i386-windows/wined3d.dll ]] || return 1
-    for package in wine wine64 libwine:amd64 libwine:i386 wine32:i386; do
-        status="$(dpkg-query -W -f='${db:Status-Abbrev}' "$package" 2>/dev/null)" || continue
-        [[ "$status" != 'ii ' ]] || return 1
-    done
-}
-checked_outer_apt() {
-    local stage="$1" status=0
-    checked "$@" || status=$?
-    # The outer APT wrapper emits only these bounded categories. Never
-    # carry the unchecked host/tool stderr or a package path into CI logs.
-    grep -Ex \
-        -e 'NOBLE_OUTER_APT=(VERIFIED:(profile|update|download|install)|REFUSED:(runner|apt_config|profile|workspace|architecture|update|download|install))' \
-        -e 'NOBLE_OUTER_APT_RETRY=(update|download):timeout' \
-        -e 'NOBLE_OUTER_APT_CAUSE=(update|download|install):(launch|timeout|signature|release|tls|transport|package|lock|local_archive|dpkg|other)' \
-        "$work/$stage.log" || :
-    return "$status"
-}
-visual_tools() {
-    no_outer_wine || return 1
-    bash "$here/apt-noble-outer.sh" visual-tools || return 1
-    no_outer_wine
-}
-visual_preflight() {
-    local scratch="$work/visual-preflight"
-    mkdir -m 0700 -- "$scratch" || return 1
-    bash "$here/test-apt-local-deb-posargs.sh" || return 1
-    i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 -mwindows \
-        -DURGAL_CUSTOM_VISUAL_MARKER_RVA=4096 -o "$scratch/wine-ddraw.exe" \
-        "$here/../wine_ddraw_fixture.c" -lddraw -ldxguid -luser32 || return 1
-    cc -std=c11 -Wall -Wextra -Werror -O2 "$here/test_custom_visual_identity.c" \
-        -o "$scratch/identity-control" && "$scratch/identity-control" || return 1
-    PYTHONPATH="$here:$here/..:$here/../../sr_runtime_observer" /usr/bin/python3 -B \
-        -m unittest test_visual_baseline || return 1
-    timeout --kill-after=5s 25s xvfb-run -a -e "$scratch/xvfb.log" -s '-screen 0 640x480x16 -nolisten tcp' \
-        /bin/sh "$here/cold-display-child.sh" preflight "$scratch" > "$scratch/noise" || return 1
-    [[ "$(cat "$scratch/receipt")" == COLD_PREFLIGHT_STREAM_OK ]]
-}
-visual_tools_ready=0
-if [[ "$visual" == 1 ]]; then
-    checked_outer_apt visual_tools visual_tools
-    visual_tools_ready=1
-    visual_preflight_status=0
-    checked visual_preflight visual_preflight || visual_preflight_status=$?
-    grep -Ex 'SYNTH_NOBLE_LOCAL_APT=(PASS|REFUSED)' "$work/visual_preflight.log" || :
-    [[ "$visual_preflight_status" == 0 ]]
 fi
 checked package_build chroot_build
 grep -Fxq 'SYNTH_WINE_NOBLE_BUILD=BUILT mode=package runtime=not_run' "$work/package_build.log" || {
