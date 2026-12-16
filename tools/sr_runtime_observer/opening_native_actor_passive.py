@@ -1,7 +1,7 @@
-"""Optional original-only PC1162 passive crop adapter; does not acquire or advance input."""
+"""PC1162 passive crop adapter for a separately qualified desktop role."""
 from dataclasses import dataclass
 
-from opening_actor_effects import EFFECTS, Frame, MS, Take, NATIVE_WAIT, evaluate
+from opening_actor_effects import EFFECTS, Frame, MS, Take, NATIVE_WAIT, WAIT, evaluate
 from opening_a01_env12 import Sample
 from opening_escape_stable import valid
 
@@ -17,19 +17,22 @@ class Endpoint:
     interval: object
 
 
-def passive(endpoint, sample, verify_lease, checkpoint, *, clock, sleep):
+def passive(endpoint, sample, verify_lease, checkpoint, *, clock, sleep, role="original", classify_static=False):
     """Sample only under a caller-owned uninterrupted original acquisition lease.
 
-    The callback returns Sample for the same original scope, with independently
-    verified ordinary Normal native wait before and after that image; the
+    The callback returns Sample for the same role and independently
+    verifies its ordinary Normal wait before and after that image. The
     adapter cannot attest a peer, a stage from screenshots, or no input by itself.
-    The explicitly selected original-only workflow provides those checks.
+    The caller must also verify independent frame liveness before port static credit.
     """
+    expected = NATIVE_WAIT if role == "original" else WAIT
+
     def refusal(reason):
-        return {"status":"NOT_RUN", "scope":"original", "coverage_credit":"NONE",
+        return {"status":"NOT_RUN", "scope":role, "coverage_credit":"NONE",
                 "matrix":"NOT_RUN", "effects":dict.fromkeys(EFFECTS,"NOT_RUN"), "reason":reason}
 
-    if (type(endpoint) is not Endpoint or endpoint.scope is None
+    if (role not in ("original","port") or (classify_static and role != "port")
+            or type(endpoint) is not Endpoint or endpoint.scope is None
             or not valid(endpoint.interval,55) or not callable(sample) or not callable(verify_lease)):
         return refusal("actor_effect_endpoint")
     try:
@@ -47,19 +50,19 @@ def passive(endpoint, sample, verify_lease, checkpoint, *, clock, sleep):
             f = row.interval
             if (not valid(f,55) or not 0 <= f.begin-prior <= 80*MS
                     or not 0 <= clock()-f.end <= 80*MS or f.end > deadline
-                    or row.before != NATIVE_WAIT or row.after != NATIVE_WAIT
+                    or row.before != expected or row.after != expected
                     or getattr(row.image,"mode",None) != "RGB" or row.image.size != (640,480)):
                 return refusal("actor_effect_bracket")
             # Consume each image immediately; no public images, crops, or times.
             crops = tuple(row.image.crop(box).tobytes() for box in REGIONS)
-            frames.append(Frame(f.begin,f.end,NATIVE_WAIT,NATIVE_WAIT,crops))
+            frames.append(Frame(f.begin,f.end,expected,expected,crops))
             prior = f.end
             if len(frames) >= 90 and f.end-frames[0].start_ns >= 6_500*MS:
                 break
             sleep(.025)
         if verify_lease(endpoint) is not True:
             return refusal("actor_effect_scope")
-        take = Take("original",NATIVE_WAIT,REGIONS,tuple(frames))
-        return evaluate(take,verify_take=lambda candidate: candidate is take)
+        take = Take(role,expected,REGIONS,tuple(frames))
+        return evaluate(take,verify_take=lambda candidate: candidate is take,classify_static=classify_static)
     except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
         return refusal("actor_effect_bracket")

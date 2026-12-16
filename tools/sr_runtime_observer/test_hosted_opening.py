@@ -1407,6 +1407,67 @@ class HostedReadinessTest(unittest.TestCase):
         self.assertEqual(restores,[{"nosync":True}])
         self.assertEqual(json.loads(report.getvalue())["effects"],actor.EFFECT_STATUS)
 
+    def test_actor_pair_public_entry_is_cache_only_nosync_and_fixed_budget(self):
+        from opening_zip_cache import OriginalCache
+        import hosted_story_actor_pair as pair
+        mode=h.STORY_ACTOR_PAIR_MODE
+        base={h.CACHE_ONLY_NAME:"1",h.NOSYNC_NAME:"1","SR_OPENING_DRIVE_FILE_ID":""}
+        self.venv.unlink()
+        for bad in ({h.CACHE_ONLY_NAME:"0"},{h.NOSYNC_NAME:"0"},{h.ACTOR_EFFECTS_INPUT:"1"},
+                    {h.ENV12_ARM_INPUT:"enabled"},{"SR_OPENING_REFS_DRIVE_FILE_ID":"not-empty"}):
+            with patch.object(OriginalCache,"restore") as restore, patch.object(h.subprocess,"run") as worker:
+                rc,out=self.entry(mode,**(base|bad))
+                self.assertEqual(rc,2)
+                self.assertIn("ORIGINAL_PAIR=NOT_RUN",out)
+                restore.assert_not_called()
+                worker.assert_not_called()
+        with patch.object(OriginalCache,"restore",return_value=False), patch.object(h.subprocess,"run") as worker:
+            rc,out=self.entry(mode,**base)
+            self.assertEqual(rc,2)
+            self.assertIn("source_cache_only_unverified",out)
+            worker.assert_not_called()
+        row=pair.fallback()
+        for code in (2,124):
+            def launch(argv,**kwargs):
+                run=Path(argv[-2])
+                env=kwargs["env"]
+                self.assertEqual(env[h.STORY_PREFIX_WORKER],"15")
+                self.assertEqual(env[h.MATCHED_NOSYNC_WORKER],"1")
+                self.assertIn("540s",argv)
+                self.assertFalse((run/"game").exists())  # The worker extracts after pin verification.
+                self.assertFalse((run/".seal-enabled").exists())
+                for key in (h.ACTOR_EFFECTS_WORKER,h.ENV12_ARM_WORKER,h.TITLE_MIX_WORKER,
+                            "SR_OPENING_DRIVE_FILE_ID","SR_OPENING_REFS_DRIVE_FILE_ID"):
+                    self.assertNotIn(key,env)
+                (run/"report.json").write_text(json.dumps(row))
+                return Mock(returncode=code)
+            with patch.object(OriginalCache,"restore",return_value=True), \
+                 patch.object(OriginalCache,"seal") as seal, patch("opening_evidence.publish") as upload, \
+                 patch.object(h,"set_diagnostic_nosync"), patch.object(h.subprocess,"run",launch):
+                rc,out=self.entry(mode,**base)
+            self.assertEqual(rc,2)
+            self.assertIn("OPENING_STORY_ACTOR_MOTION_PAIR="+json.dumps(row,separators=(",",":")),out)
+            self.assertIn("ORIGINAL_PAIR=NOT_RUN",out)
+            self.assertIn("story_actor_motion_pair" if code==2 else "opening_worker_timeout",out)
+            self.assertNotIn("OPENING_STORY_FIRST_ACTOR=",out)
+            seal.assert_not_called()
+            upload.assert_not_called()
+        self.fetch.assert_not_called()
+        self.unpack.assert_not_called()
+        yaml=(h.ROOT/".github/workflows/manual-opening-draft.yml").read_text()
+        real=next(line for line in yaml.splitlines() if "inputs.mode == 'real'" in line)
+        self.assertIn(f"inputs.mode == '{mode}'",real)
+        for text in ("github.actor == github.repository_owner","github.triggering_actor == github.repository_owner",
+                     "github.ref == 'refs/heads/main'",") && inputs.cache_only && inputs.diagnostic_nosync"):
+            self.assertIn(text,real)
+        for item in ("Check source presence without fetching","Save verified encrypted original ZIP",
+                     "Upload encrypted opening evidence"):
+            self.assertIn(f"inputs.mode != '{mode}'",yaml.split("- name: "+item,1)[1].splitlines()[1])
+        for key in ("SR_OPENING_DRIVE_FILE_ID","SR_OPENING_EXPECTED_DRIVE_ID_SHA256","SR_OPENING_REFS_DRIVE_FILE_ID"):
+            line=next(line for line in yaml.split("- name: Observe the reviewed opening",1)[1].splitlines()
+                      if key+":" in line)
+            self.assertIn(f"inputs.mode != '{mode}'",line)
+
     def test_port_env12_entry_is_fixed_worker14_cache_only_no_artifact(self):
         from opening_zip_cache import OriginalCache
         import hosted_port_env12_monitor as port

@@ -9,6 +9,11 @@ const TARGET := Vector2i(370, 270)
 const CURSORS := [134, 174, 210, 230]
 const ROOM_NOVEL_WAITS := [484, 504, 536, 556, 596, 626, 648, 668, 688, 718]
 const ROOM_WAIT := [790, 812, 834, 856, 868, 890, 912, 934, 956]
+const ACTOR_ROUTE_WAITS := [956, 994, 1016, 1028, 1040, 1052, 1064, 1112, 1162]
+const ACTOR_ROUTE_TIMERS := [972, 1072]
+## a01_actor_motion_v2, exact authored TEXT/TIMER calendar after dispatch.
+const ACTOR_V2_MINUTE := {956:5, 972:5, 994:5, 1016:5, 1028:5,
+	1040:6, 1052:6, 1064:6, 1072:6, 1112:6, 1162:6}
 const ROOM_ERASE := {538:536, 544:536, 546:536, 552:536, 554:536,
 	650:648, 656:648, 658:648, 664:648, 666:648}
 var output := ""
@@ -18,6 +23,7 @@ var prefix := ""
 var clear_pair_nonce := ""
 var room_projection := false
 var env12_projection := false
+var actor_projection := false
 var sequence := 0
 var last_write_ms := 0
 
@@ -42,6 +48,11 @@ func _initialize() -> void:
 	env12_projection = env12_opt == "1"
 	if not env12_opt.is_empty() and (not env12_projection or not room_projection
 			or AudioServer.get_driver_name() != "PulseAudio"):
+		quit(2)
+		return
+	var actor_opt := OS.get_environment("SR_OPENING_PORT_ACTOR_STATE")
+	actor_projection = actor_opt == "1"
+	if not actor_opt.is_empty() and (not actor_projection or not room_projection or env12_projection):
 		quit(2)
 		return
 	if not output.is_absolute_path() or output.get_file() != "letter-state" or FileAccess.file_exists(output):
@@ -97,6 +108,9 @@ func _observe() -> void:
 	if clear_pair and (p.config_state.fps_mode != 0 or p.config_state.text_speed != 100
 			or vm.authored_image_sha.hex_encode() != IMAGE_HASH):
 		_write("other")
+		return
+	if actor_projection and (vm.pc in ACTOR_ROUTE_WAITS or vm.pc in ACTOR_ROUTE_TIMERS):
+		_write(_actor_route(vm))
 		return
 	if env12_projection and vm.pc == 972:
 		_write("env12 timer" if not vm.waiting_click and vm.pause_phase == vm.Pause.TIMER
@@ -208,3 +222,74 @@ func _env12_state(vm: SR01ScriptVM, selected: bool) -> bool:
 			and audio.last_env_id == 12 and audio.env_placement.raw == Vector2i.ZERO \
 			and audio._env_gain == 100 and is_zero_approx(host.volume_db) \
 			and wav.loop_mode == AudioStreamWAV.LOOP_FORWARD
+
+## Fixed port-only story projection. A01 crosses 18:05 to 18:06 at the
+## exact authored PC boundary (before 1040), not on host wall time.
+## Original endpoint and both optical acquisitions remain independent.
+func _actor_route(vm: SR01ScriptVM) -> String:
+	if vm.halted or vm.novel_mode or vm.waiting_stage or vm.visibility_yield \
+			or vm.active_bg != 1260 or vm.place_id != 2 or vm.text_speed != 200 \
+			or vm.date_month != 11 or vm.date_day != 27 or vm.time_hour != 18 \
+			or vm.time_minute != int(ACTOR_V2_MINUTE.get(vm.pc, -1)) \
+			or p.config_state.effect_mode != 0 or p.avg_menu_open or p._page_wipe.active():
+		return "other"
+	var r := p.surface_renderer
+	var stage := p._last_committed_stage_state
+	var chars := [-1, 90, -1] if vm.pc == 1162 else [-1, -1, -1]
+	if vm.active_chars != chars or stage.get("chars", []) != chars or stage.get("bg_id", -1) != 1260 \
+			or stage.get("stage_asset", -1) != 265 or not stage.get("masked_window_rain", false) \
+			or r.is_transition_active() or r.stage_actors.motion_active():
+		return "other"
+	if vm.pc == 956 or vm.pc == 972 or vm.pc == 994:
+		# Selection ledger, not PCM, monitor controls or even audio driver.
+		if not _actor_route_env(vm, vm.pc != 956):
+			return "other"
+	elif vm.pc < 1112 and vm.active_env_id != 12:
+		return "other"
+	elif vm.pc >= 1112 and vm.active_env_id >= 0:
+		return "other"
+	if vm.pc in ACTOR_ROUTE_TIMERS:
+		if vm.waiting_click or vm.revealing_text or vm.pause_phase != vm.Pause.TIMER \
+				or vm.pause_ticks < 0 or vm.pause_ticks > (60 if vm.pc == 972 else 45):
+			return "other"
+		return "actor env timer" if vm.pc == 972 else "actor timer %d" % vm.pause_ticks
+	if not vm.waiting_click or vm.revealing_text or vm.pause_phase != vm.Pause.NONE \
+			or not vm.message_visible or p.avg_visible_chars != vm.message_buffer.length():
+		return "other"
+	var panels := r._avg_panels()
+	var tree := panels.tree
+	if not panels.authored or not tree.visible("MesWin") or not tree.visible("MesWait") \
+			or tree.visible("NovelWin") or tree.visible("NovelWait") \
+			or tree.rect("MesWin") != Rect2i(50, 322, 545, 124) \
+			or tree.rect("MesWait") != Rect2i(612, 452, 20, 20) \
+			or r.hit_test_avg(TARGET, p.build_avg_render_state()).get("type") != "advance":
+		return "other"
+	if vm.pc == 956:
+		return "actor env pre"
+	if vm.pc == 994:
+		return "actor env final"
+	# The endpoint's clock panel geometry is a coverage guard. Do not
+	# require a loaded eye/feather or active rain mask; missing effects
+	# in these known apertures are precisely what the optical arm tests.
+	if vm.pc == 1162:
+		if not tree.visible("TimeWin") or tree.rect("TimeWin") != Rect2i(559, 0, 81, 26) \
+				or tree.rect("TimeSep") != Rect2i(594, 2, 11, 21):
+			return "other"
+		var body := r._resolve_char_surface(90)
+		if body == null or body.get_width() != 320 or body.get_height() != 480 \
+				or r.StageActors.origin_for(1, Vector2i(320,480), 480) != Vector2i(160,0):
+			return "other"
+	return "actor wait %d" % vm.pc
+
+
+func _actor_route_env(vm: SR01ScriptVM, selected: bool) -> bool:
+	if vm.event_log.size() > 256 or vm.pending_env_pair != Vector2i.ZERO:
+		return false
+	var dispatches := 0
+	for entry in vm.event_log:
+		if entry.get("op") == "ENV_PLAY":
+			if entry.get("id") != 12 or entry.get("flag") != false:
+				return false
+			dispatches += 1
+	return (dispatches == 1 and vm.active_env_id == 12 and vm.active_env_pair == Vector2i.ZERO) \
+		if selected else dispatches == 0 and vm.active_env_id != 12
