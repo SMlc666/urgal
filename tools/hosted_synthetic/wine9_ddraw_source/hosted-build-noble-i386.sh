@@ -3,6 +3,8 @@
 set -euo pipefail
 export LC_ALL=C
 umask 077
+cold="${URGAL_NOBLE_COLD:-0}"
+[[ "$cold" == 0 || "$cold" == 1 ]]
 
 [[ "${GITHUB_ACTIONS:-}:${GITHUB_REPOSITORY:-}" == true:SMlc666/urgal ]]
 . /etc/os-release
@@ -64,10 +66,13 @@ EOF_APT
 checked apt_index chroot_admin apt-get update
 checked apt_tools chroot_admin apt-get install -y --no-install-recommends build-essential fakeroot file patch
 checked apt_wine_builddeps chroot_admin apt-get build-dep -y --no-install-recommends wine=9.0~repack-4build3
-checked no_stock_wine chroot_admin /bin/sh -ec '
-    test ! -e /usr/lib/wine/wine
-    test ! -e /usr/lib/i386-linux-gnu/wine/i386-windows/wined3d.dll
-    test ! -e /usr/bin/wine'
+no_stock_before_cold() {
+    chroot_admin /bin/sh -ec '
+        test ! -e /usr/lib/wine/wine
+        test ! -e /usr/lib/i386-linux-gnu/wine/i386-windows/wined3d.dll
+        test ! -e /usr/bin/wine'
+}
+checked no_stock_wine no_stock_before_cold
 checked builder_user chroot_admin useradd --create-home --uid "$build_id" --user-group builder
 mkdir -- "$work/archives"
 fetch_exact_sources() {
@@ -95,3 +100,36 @@ grep -Fxq 'SYNTH_WINE_NOBLE_BUILD=BUILT mode=package runtime=not_run' "$work/pac
     echo 'SYNTH_WINE_NOBLE_HOSTED=REFUSED:build_receipt'; exit 1;
 }
 echo 'SYNTH_WINE_NOBLE_BUILD=BUILT mode=package runtime=not_run'
+
+[[ "$cold" == 1 ]] || exit 0
+
+# The cold PE needs only Wine + private Xvfb, both published for i386.
+# Do not put these build products on the ambient host; use this job's chroot.
+cold_packages() {
+    local payload="$rootfs/home/builder/verified-build"
+    local version=9.0~repack-4build3 name
+    sudo install -d -m 0755 -- "$rootfs/input/runtime" || return 1
+    for name in libwine wine32; do
+        name="${name}_${version}_i386.deb"
+        sudo test -f "$payload/$name" && sudo test ! -L "$payload/$name" || return 1
+        sudo install -m 0644 -- "$payload/$name" "$rootfs/input/runtime/$name" || return 1
+    done
+    sudo install -m 0644 -- "$here/cold_marker.py" "$here/cold_wine_fixture.c" "$rootfs/input/runtime/" || return 1
+    sudo install -m 0755 -- "$here/run-cold-wine.sh" "$rootfs/input/runtime/" || return 1
+}
+checked no_stock_runtime no_stock_before_cold
+checked cold_packages cold_packages
+checked cold_install chroot_admin apt-get install -y --no-install-recommends \
+    /input/runtime/libwine_9.0~repack-4build3_i386.deb /input/runtime/wine32_9.0~repack-4build3_i386.deb \
+    python3 xauth xvfb
+checked cold_custody chroot_admin /input/runtime/run-cold-wine.sh verify-package
+cold_boot() {
+    sudo linux32 chroot --userspec="$build_id:$build_id" "$rootfs" /usr/bin/env -i \
+        PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HOME=/home/builder \
+        /input/runtime/run-cold-wine.sh run-generated
+}
+checked cold_boot cold_boot
+grep -Fxq 'SYNTH_WINE_NOBLE_COLD=LOADED marker=exact adjacent=rejected' "$work/cold_boot.log" || {
+    echo 'SYNTH_WINE_NOBLE_HOSTED=REFUSED:cold_receipt'; exit 1;
+}
+echo 'SYNTH_WINE_NOBLE_COLD=LOADED marker=exact adjacent=rejected visual=not_run'

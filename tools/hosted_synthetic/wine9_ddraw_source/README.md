@@ -158,3 +158,28 @@ signed Noble `main universe`. `linux32` is required before entering the
 chroot; the actual build user is unprivileged. Build logs, archive bytes, and
 packages stay in the disposable runner; only fixed stage receipts and
 `runtime=not_run` are emitted. The chroot never installs or launches Wine.
+
+### Optional generated cold-module smoke
+
+The build-only default still never installs or launches Wine. On the same
+canonical diagnostic PR, the explicit `generated-wine-cold-smoke` label (or
+the additional workflow dispatch input once the workflow is registered) also
+tests whether the custom build can load into an empty Wine prefix. This
+stage uses only that job's **paired** native i386 `libwine` and `wine32`,
+installed in the disposable build chroot with Ubuntu's signed i386 Xvfb,
+not ambient or packaged stock Wine. It binds the installed package records to
+the fresh archives and independently checks SHA-256 of the PE and Unix
+modules, loader and server. No package, digest or raw log is uploaded.
+
+The small generated PE loads only the named `wined3d.dll`, then separately
+checks its expected Win32 path, image allocation, read-only mapped memory,
+and the unique marker at the exact RVA derived from the package. A shifted
+probe is an actual second bounded read in **the same already loaded module**
+and must mismatch. The generated PE cannot emit the accepted receipt unless
+both controls execute; package, loader, Xvfb or early runtime failures cannot
+count as a negative. Xvfb is cookie-authenticated and time-bounded within
+the same chroot, and an exceptional wineserver cleanup cannot count as a
+passing smoke. The output is `visual=not_run`: neither control renders
+the known DDraw phase or classifies its pixels. The asset-free amd64
+observer/custom i386 runtime bridge and baseline-must-reproduce gates remain
+a separate next stage.
