@@ -14,7 +14,7 @@ apt_options=(
   -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
 )
 packages=(
-  wine wine32:i386 xvfb xauth x11-utils xdotool libx11-dev libgl1-mesa-dri
+  wine wine32:i386 xvfb xauth x11-utils xdotool libx11-dev libxtst6 libxres1 libgl1-mesa-dri
   libglx-mesa0 libpulse0:i386 pulseaudio pulseaudio-utils
   fonts-noto-cjk locales python3-pil python3-numpy python3-venv
 )

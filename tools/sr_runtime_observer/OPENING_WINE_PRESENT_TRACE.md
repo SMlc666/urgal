@@ -240,3 +240,104 @@ resolves GL operations through a specific libGL handle and a GLX function
 table. The generated control calls GLX directly; it does not validate a
 Wine hook. A driver-side diagnostic needs explicit branch coverage and
 must distinguish an unobserved call from an observed black source.
+
+### Exact Wine 9 passive X11 CopyArea producer
+
+The cache-only authored Full warning arm can add one optional
+`x11_copyarea` receipt during the verified first-letter wait. It qualifies
+both Ubuntu Noble `libwine:i386` and `wine32:i386` at
+`9.0~repack-4build3`, and verifies the exact shipped i386 Unix
+`winex11.so` before arming. These are the package revisions installed
+by [run 69](https://github.com/SMlc666/urgal/actions/runs/49732570605);
+that earlier run did not use this witness.
+
+An authenticated X RECORD connection selects only core CopyArea requests
+from the verified Wine process's own live client bases, with a fixed
+length decoder, request budget, and terminal record marker. X-Resource
+1.2 binds both window creation and GDI request connections to the same
+local process using server-side transport PID, not a mutable property.
+The bounded owned base set must match at the end; there is no all-client
+recording fallback. The guarded native
+wait and owned target lifetime are checked around the window capture
+cohort; only a positive-size destination intersection is counted.
+Public output is fixed counts (owned full requested rectangle, owned
+partial, or other source), exact target unobserved, or unavailable.
+The request size is not proof of actual clipping or rendering. No
+request payload, IDs, screenshots or original bytes are exported.
+
+Wine 9 uses CopyArea both for
+[the GL child/pixmap flush escape](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/init.c#L246-L259)
+and [the same-format GDI copy](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/bitblt.c#L809-L848).
+The request does not distinguish these branches, prove success, identify
+source pixels, or establish a window sample's same-generation identity.
+A direct GL swap, different drawable, MIT-SHM, other request or probing
+failure may be unobserved. No copy is therefore not a renderer outcome.
+
+The separate asset-free `Synthetic Wine CopyArea route` workflow uses
+the same pinned backend: reset two owned windows, paint a red patch in
+A, copy that exact window-DC patch into B, and verify both X windows
+independently. The generated scope accepts only that exact A→B request.
+A NULL-source API failure must not add another matching request.
+This exercises the transport and ownership gate, not a GLX branch or
+native game parity. The passive tap avoids game/driver changes, GL
+readback, extra GL waits or pixel payload copies, but Xvfb still
+duplicates request records. If black disappears or cannot be reproduced
+against the no-tap Full control on the same host, mark the instrumented
+attempt inconclusive, not fixed.
+
+The first generated [run](https://github.com/SMlc666/urgal/actions/runs/49769143297)
+passed the pinned Wine API and independent B-window pixels but not the
+exact wire receipt. In upstream Wine 9
+[`x11drv_main.c`](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/x11drv_main.c#L669-L677)
+opens a process-wide GDI X connection independently of its
+[per-thread connection](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/x11drv_main.c#L772-L784).
+The old monitor selected the window's resource allocator only, which
+is not sufficient to cover the GDI request path. Even with both
+authenticated connections, the exact generated test does not accept
+a different source, destination or rectangle.
+
+The [second Wine fixture execution](https://github.com/SMlc666/urgal/actions/runs/49770204338/job/153326732889)
+again proved the A→B output and authenticated both local Wine X
+connections, but received zero core CopyArea requests. A Win32 BitBlt
+success and visible pixels do not force an X CopyArea: Wine can flush
+a [window surface using either MIT-SHM or plain PutImage](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/bitblt.c#L1906-L1964),
+and the driver also has a CopyPlane path.
+
+The generated test can now identify which of those bounded request
+forms actually targeted B during the already-verified A→B Win32 arm.
+CopyArea and CopyPlane require the exact A→B source, destination and
+rectangle. Uploads can establish only the destination and its exact or
+covering rectangle, never X drawable A as their source. MIT-SHM must
+reference a segment allocated by the authenticated request sender; only
+its fixed packet header is used. For Core PutImage, the X RECORD server
+does duplicate the generated request, including its pixels, but the
+observer inspects only its bounded wire header. The test independently
+reads both windows and requires no qualifying B request from the initial
+A paint or the subsequent failed API operation.
+
+The [qualified Wine fixture execution](https://github.com/SMlc666/urgal/actions/runs/49771654311/job/153331687771)
+observed the window update through `shm_upload_exact_roi`, with no
+qualifying B upload after the failed operation. This identifies a useful
+candidate branch without implying the original uses it.
+
+The already cache-only native Full warning arm can now add `x11_shm`
+from exactly one MIT-SHM extension request type, PutImage. This shares
+the existing XRes same-local-PID/terminal marker scope and CopyArea
+budget. The server request is ten words; the observer copies only that
+fixed 40-byte header. It requires an exact owned drawable, sender-owned
+GC and SHM ID, RGB565-compatible depth/format, and a bounded source
+rectangle entirely inside the declared image with the requested
+destination rectangle entirely inside the actual 640×480 target. Counts
+distinguish a full requested rectangle from a partial one. Missing
+extension, no qualifying request, and broken witnessing stay separate.
+
+No Core PutImage payload is selected in the native run; no attachment,
+shared-memory read, source data, request IDs, or pixels are introduced
+by this witness. It does not force a flush, acknowledge a server
+completion, associate any particular request with a black sample, or
+establish same-generation source pixels. The independent prior
+root/application window capture and native wait remain unchanged.
+Compare Full with and without recording on the same runner before
+interpreting any apparent failure disappearance; a clean instrumented
+cohort is inconclusive. The protected original route is not exercised
+by the generated CI.

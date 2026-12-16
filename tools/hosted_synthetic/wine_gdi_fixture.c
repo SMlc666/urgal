@@ -56,7 +56,24 @@ static void sample_command(void)
                                 phase == 2 ? 0x0000ff00u : 0x000000ffu;
     for (unsigned i = 0; i < BOX * BOX; ++i) pixels[i] = mark_color;
     // Valid owned destination in all cases. The negative uses no source DC.
+#ifdef SYNTH_COPYAREA
+    // Force the supported same-format window-DC path, not a DIB image upload.
+    // Phase 1 paints the generated red source; phase 2 copies from it.
+    HDC window_source = phase == 2 ? GetDC(windows[0]) : NULL;
+    if (phase == 2 && (!window_source || WindowFromDC(window_source) != windows[0])) {
+        mark("api_dc_unbound\n");
+        ExitProcess(5);
+    }
+    BOOL success = BitBlt(dst, PX, PY, BOX, BOX,
+                          phase == 2 ? window_source : phase == 3 ? NULL : source,
+                          phase == 2 ? PX : 0, phase == 2 ? PY : 0, SRCCOPY);
+    if (window_source && !ReleaseDC(windows[0], window_source)) {
+        mark("api_flush_or_release_failed\n");
+        ExitProcess(6);
+    }
+#else
     BOOL success = BitBlt(dst, PX, PY, BOX, BOX, phase == 3 ? NULL : source, 0, 0, SRCCOPY);
+#endif
     BOOL flushed = GdiFlush();
     if (!ReleaseDC(target, dst) || (success && !flushed)) {
         mark("api_flush_or_release_failed\n");
