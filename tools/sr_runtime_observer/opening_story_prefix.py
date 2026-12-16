@@ -102,7 +102,7 @@ def valid_probe_272(value):
 
 
 class PrefixRefusal(Unobserved):
-    def __init__(self, stage, expected_pc, probe=None):
+    def __init__(self, stage, expected_pc, probe=None, *, held_reason=None):
         if stage not in STEP_REFUSALS or type(expected_pc) is not int or expected_pc not in CLEAR_WAITS:
             raise ValueError("invalid fixed story prefix refusal")
         super().__init__(stage)
@@ -111,6 +111,11 @@ class PrefixRefusal(Unobserved):
                                   or not valid_probe_272(probe)):
             raise ValueError("invalid fixed story probe")
         self.probe = probe
+        if held_reason is not None and (stage != opening_story_clear.HELD_STAGE
+                                        or expected_pc != 444
+                                        or not opening_story_clear.valid_held_reason(held_reason)):
+            raise ValueError("invalid held reason scope")
+        self.held_reason = held_reason
 
 
 def _cohort(sample, expected, checkpoint, *, lower, clock, sleep, limit, probe=None, allowed=PREFIX_WAITS):
@@ -196,7 +201,11 @@ def _run(sample, owned_click, checkpoint, *, clock, sleep, diagnostic_272=None, 
             if clear and expected == 444:
                 if long_hold and after.acquisition.interval.begin < up.end:
                     raise Unobserved("story_clear_timing_unverified")
-                held = opening_story_clear.held_pixels(before, down, up, frames) if long_hold else None
+                try:
+                    held = opening_story_clear.held_pixels(before, down, up, frames) if long_hold else None
+                except opening_story_clear.HeldRefusal as exc:
+                    raise PrefixRefusal(opening_story_clear.HELD_STAGE, expected,
+                                        held_reason=exc.reason) from None
                 erase = opening_story_clear.observe(before, down, up, immediate, clear_sample,
                                                      checkpoint, clock=clock, sleep=sleep, held=held)
                 if stop_at_clear:
@@ -337,6 +346,8 @@ def receipt(obs, run, game, process, xid, *, extend=False, clear=False, stop_at_
         row = {"status": "NOT_RUN", "stage": str(exc), "expected_pc": exc.expected_pc}
         if exc.probe is not None:
             row["pc272_probe"] = exc.probe
+        if exc.held_reason is not None:
+            row["held_reason"] = exc.held_reason
         return row
     except Unobserved as exc:
         if str(exc) in OTHER_REFUSALS:

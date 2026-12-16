@@ -8,10 +8,10 @@ from PIL import Image, ImageDraw
 import opening_letter_x11 as action
 from opening_escape_stable import NS_MS, Unobserved
 from opening_letter_route import State
-from opening_story_clear import INK, LABEL, held_pixels, observe, valid_receipt
+from opening_story_clear import CONTROLS, INK, LABEL, HeldRefusal, held_pixels, observe, valid_receipt
 from test_opening_story_clear import pictures, shot, span
 from test_opening_story_prefix import Route
-from opening_story_prefix import _run
+from opening_story_prefix import PrefixRefusal, _run
 from native_story_trigger import EXTENDED_WAITS
 from xrecord_escape import EdgePair, KeyReceipt, KEY_PRESS, KEY_RELEASE
 
@@ -52,24 +52,47 @@ class LongClearTests(TestCase):
                 self.assertFalse(valid_receipt(dict(row, late_held_pixels="forged"), long_hold=True))
                 self.assertFalse(valid_receipt(dict(row, first_sample_from_down_ms=[0,1]), long_hold=True))
 
-    def test_coverage_negative_sparse_late_clock_wrong_state_fade_or_restored_ink(self):
+    def test_coverage_refusal_names_the_actual_gate(self):
         series = self.series(old=True)
-        black = Image.new("L", (640,480), 0)
-        wrong = State(424, "wait", self.wait.book)
+        side_fade = self.clear.copy()
+        side_fade.paste(90,CONTROLS[0])
         central_fade = self.clear.copy()
         central_fade.paste(95,INK)
-        bad = (series[:4], series[:1]+series[5:],
-               [*series[:-1], shot(232,234,self.ink,self.wait,self.wait)],
-               [*series[:-1], shot(207,211,self.ink,self.wait,wrong)],
-               [*series[:-1], shot(207,211,black,LABEL,LABEL)],
-               [*series[:-1], shot(207,211,central_fade,LABEL,LABEL)],
-               [*series[:-1], shot(207,211,Image.new("L", (640,480), 130),LABEL,LABEL)],
-               [shot(18,22,self.clear), *series[1:]])
-        for i, frames in enumerate(bad):
-            with self.subTest(i=i), self.assertRaisesRegex(Unobserved, "story_clear_held_coverage"):
+        no_marker = self.ink.copy()
+        no_marker.paste(70,(520,240,540,260))
+        no_ink = self.clear.copy()
+        ImageDraw.Draw(no_ink).rectangle((520,240,533,249),fill=240)
+        bad = {
+            "sample_count": series[:3],
+            "sample_width": [shot(18,59,self.ink,self.wait,self.wait), *series[2:]],
+            "sample_gap": series[:1]+series[5:],
+            "sample_order": [*series[:-1], shot(232,234,self.ink,self.wait,self.wait)],
+            "late_count": series[:5],
+            "late_spacing": [*series[:-1], shot(195,199,self.ink,self.wait,self.wait)],
+            "tail_gap": [*series[:6], shot(156,160,self.ink,self.wait,self.wait)],
+            "typed_window": [*series[:-1], shot(207,211,self.ink,self.wait,State(424,"wait",self.wait.book))],
+            "image_geometry": [*series[:-1], shot(207,211,Image.new("L",(10,10)),LABEL,LABEL)],
+            "center_art": [*series[:-1], shot(207,211,central_fade)],
+            "side_art": [*series[:-1], shot(207,211,side_fade)],
+            "clear_ink": [*series[:-1], shot(207,211,self.ink)],
+            "wait_marker": [*series[:-1], shot(207,211,no_marker,self.wait,self.wait)],
+            "wait_ink": [*series[:-1], shot(207,211,no_ink,self.wait,self.wait)],
+            "late_disagrees": [*series[:-1], shot(207,211,self.clear)],
+            "ink_reappeared": [shot(18,22,self.clear), *series[1:]],
+        }
+        for reason, frames in bad.items():
+            with self.subTest(reason=reason), self.assertRaises(HeldRefusal) as caught:
                 held_pixels(self.before, self.down, self.up, frames)
-        with self.assertRaisesRegex(Unobserved, "story_clear_held_coverage"):
+            self.assertEqual(caught.exception.reason,reason)
+        with self.assertRaises(HeldRefusal) as caught:
             held_pixels(self.before, self.down, span(228,230), series)
+        self.assertEqual(caught.exception.reason,"edge_duration")
+        bright = self.ink.point(lambda value: max(value,180))
+        bright_series = [shot(f.acquisition.interval.begin//NS_MS,f.acquisition.interval.end//NS_MS,
+                              bright,self.wait,self.wait) for f in series]
+        with self.assertRaises(HeldRefusal) as caught:
+            held_pixels(shot(0,5,bright,self.wait,self.wait),self.down,self.up,bright_series)
+        self.assertEqual(caught.exception.reason,"center_reference")
 
     def test_whole_route_dispatches_long_hold_only_at_target_and_never_again(self):
         for old in (True, False):
@@ -102,6 +125,31 @@ class LongClearTests(TestCase):
                 self.assertEqual(previous,list(EXTENDED_WAITS))
                 self.assertEqual(row["status"],"OBSERVED")
                 self.assertEqual(row["erase"]["late_held_pixels"],"old_ink" if old else "erased")
+
+    def test_refusal_after_proven_pair_only_and_no_retry(self):
+        for input_failed in (False,True):
+            route = Route(extend=True)
+            route.images[444] = self.wait,self.ink
+            calls = []
+            def hold(approve):
+                pre = approve()
+                calls.append("hold")
+                if input_failed:
+                    raise Unobserved("input_scope")
+                start = route.now//NS_MS+1
+                route.now = (start+226)*NS_MS
+                return pre, (span(start,start+2),span(start+220,start+223)), [], shot(
+                    start+224,start+226,self.clear)
+            def after():
+                self.fail("refused input must not reach the erase observer")
+            with self.subTest(input_failed=input_failed), self.assertRaises(PrefixRefusal) as caught:
+                _run(route.sample,route.click,lambda:None,clock=lambda:route.now,sleep=route.sleep,
+                     clear_sample=after,stop_at_clear=True,hold_click=hold)
+            self.assertEqual(calls,["hold"])
+            self.assertEqual(caught.exception.expected_pc,444)
+            self.assertEqual(caught.exception.held_reason,None if input_failed else "sample_count")
+            self.assertEqual(str(caught.exception),"story_prefix_ownership" if input_failed
+                             else "story_clear_held_coverage")
 
     def test_short_bogus_duplicate_wrong_receiver_and_unarmed_cleanup_fail_pair(self):
         def edge(kind, tick, *, window=11):
@@ -169,7 +217,12 @@ class HoldScope(TestCase):
     def test_held_refusal_cannot_be_exposed_as_a_short_or_original_only_prefix(self):
         import hosted_story_clear_pair as pair
         import opening_story_prefix as prefix
-        row = {"status": "NOT_RUN", "stage": "story_clear_held_coverage", "expected_pc": 444}
+        row = {"status": "NOT_RUN", "stage": "story_clear_held_coverage", "expected_pc": 444,
+               "held_reason": "sample_width"}
         self.assertIsNone(prefix.validate_row(row, clear=True))
         self.assertFalse(pair.valid_side(row))
         self.assertTrue(pair.valid_side(row, long_hold=True))
+        self.assertFalse(pair.valid_side(dict(row, held_reason="/tmp/frame"), long_hold=True))
+        self.assertFalse(pair.valid_side(dict(row, expected_pc=424), long_hold=True))
+        self.assertFalse(pair.valid_side(dict(row, stage="story_prefix_ownership"), long_hold=True))
+        self.assertFalse(pair.valid_side({k:v for k,v in row.items() if k != "held_reason"}, long_hold=True))
