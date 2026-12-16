@@ -173,22 +173,31 @@ def run(directory, negative):
     xbin, py = XVFB.resolve(strict=True), Path(sys.executable).resolve(strict=True)
     with ExitStack() as stack:
         PHASE[0] = "display_start"
-        rd, wr = os.pipe()
+        # -displayfd suppresses Xorg's lock file. Its normal readiness
+        # notification does not; still prove PID, lock, socket and cookie.
+        ready = False
+
+        def notified(_signal, _frame):
+            nonlocal ready
+            ready = True
+
+        previous = signal.signal(signal.SIGUSR1, notified)
         try:
             server = subprocess.Popen(
-                [str(xbin), display, "-nolisten", "tcp", "-noreset", "-auth", str(cookie),
-                 "-screen", "0", "640x480x24", "-displayfd", str(wr)],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                pass_fds=(wr,))
+                ["/bin/sh", "-c", 'trap "" USR1; exec "$@"', "xvfb-fixture",
+                 str(xbin), display, "-nolisten", "tcp", "-noreset", "-auth", str(cookie),
+                 "-screen", "0", "640x480x24"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             stack.callback(stop, server)
-            os.close(wr)
-            wr = None
-            require(readline(rd, 8) == number.encode("ascii"), "fixture_displayfd")
+            deadline = time.monotonic() + 8
+            while not ready and server.poll() is None and time.monotonic() < deadline:
+                time.sleep(.02)
+            require(ready and server.poll() is None, "fixture_display_ready")
         finally:
-            os.close(rd)
-            if wr is not None:
-                os.close(wr)
+            signal.signal(signal.SIGUSR1, previous)
         PHASE[0] = "display_files"
+        require(all(os.path.lexists(path) for path in (cookie, socket, lock)),
+                "fixture_missing_display_file")
         server_cookie, server_socket, server_lock = map(fingerprint, (cookie, socket, lock))
         require(stat.S_ISREG(server_cookie[3]) and server_cookie[2] == os.getuid()
                 and stat.S_IMODE(server_cookie[3]) == 0o600
