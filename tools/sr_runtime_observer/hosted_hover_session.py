@@ -16,16 +16,41 @@ MAX_LEAD = RATE*6
 MIN_TAIL = RATE*8
 MAX_TAIL = RATE*16
 
+# Ordinals in the pinned in-tree tools/hosted_audio_fixture/monitor.c.
+# Export fixed stages only, never stderr, a path, or a PCM extent.
+MONITOR_PHASES = {
+    1: "monitor_bad_config", 2: "monitor_wrong_stream", 3: "monitor_context_lost",
+    4: "monitor_stream_lost", 5: "monitor_moved", 6: "monitor_suspended",
+    7: "monitor_overflow", 8: "monitor_bad_peek", 9: "monitor_hole",
+    10: "monitor_bad_frame", 11: "monitor_limit", 12: "monitor_bad_drop",
+    13: "monitor_output_failed", 14: "monitor_timed_out", 15: "monitor_no_data",
+}
+CAPTURE_STAGES = frozenset((*MONITOR_PHASES.values(), "monitor_exited",
+    "monitor_unowned", "hover_poll_gap", "hover_lead_extent",
+    "hover_capture_deadline", "hover_tail_extent", "hover_read_short",
+    "hover_window_unverified"))
+
+
+def monitor_failure(code):
+    return MONITOR_PHASES.get(code, "monitor_exited") if type(code) is int else "monitor_exited"
+
+
+def stop_recorder(obs, recorder):
+    try:
+        obs.terminate(recorder)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        raise Refused("monitor_unowned") from exc
+
 
 def untouched_lead(fd, extent):
     if extent % STEREO_FRAME or not MIN_LEAD <= extent <= MAX_LEAD:
-        raise Refused("capture")
+        raise Refused("hover_lead_extent")
     # Do not seek on the inherited open file description while C writes.
     # A seek would also change the child process's file offset.
     import array
     data = os.pread(fd, extent, 0)
     if len(data) != extent:
-        raise Refused("capture")
+        raise Refused("hover_read_short")
     import sys
     pcm = array.array("h", data)
     if sys.byteorder != "little":
@@ -92,11 +117,13 @@ def sample(obs, fixture, monitor, edge, receiver):
             while time.monotonic() < limit:
                 obs.STOP.checkpoint()
                 if not obs.owned_anchor(recorder):
-                    raise Refused("capture")
+                    # Leave it unreaped until the scoped cleanup verifies
+                    # the group. The exit enum is used only after reaping.
+                    raise Refused("monitor_exited")
                 edge.observe()
                 now = time.monotonic()
                 if last is not None and now-last > MAX_POLL_GAP:
-                    raise Refused("capture")
+                    raise Refused("hover_poll_gap")
                 last = now
                 extent = os.fstat(pcm.fileno()).st_size
                 if stream_token(obs, fixture, fixture.pactl("sink-inputs"), "sink", sid, receiver) != producer:
@@ -118,7 +145,7 @@ def sample(obs, fixture, monitor, edge, receiver):
                     break
                 time.sleep(.06)
             else:
-                raise Refused("capture")
+                raise Refused("hover_capture_deadline")
             edge.finish()
             now_node = location.stat(follow_symlinks=False)
             if ((node.st_dev,node.st_ino) != (now_node.st_dev,now_node.st_ino)
@@ -127,12 +154,24 @@ def sample(obs, fixture, monitor, edge, receiver):
                     or stream_token(obs, fixture, fixture.pactl("sink-inputs"), "sink", sid, receiver) != producer
                     or time.monotonic()-last > MAX_POLL_GAP):
                 raise Refused("stream")
-        finally:
-            obs.terminate(recorder)
-        if recorder.returncode != 0 or not MIN_TAIL <= covered-pre <= MAX_TAIL or covered % STEREO_FRAME:
-            raise Refused("capture")
+        except Refused as exc:
+            stop_recorder(obs, recorder)
+            # A competing error while the recorder was alive (e.g. graph
+            # ownership or visual proof lost) still stands on its own.
+            if exc.stage == "monitor_exited":
+                raise Refused(monitor_failure(recorder.returncode)) from exc
+            raise
+        except BaseException:
+            stop_recorder(obs, recorder)
+            raise
+        else:
+            stop_recorder(obs, recorder)
+        if recorder.returncode != 0:
+            raise Refused(monitor_failure(recorder.returncode))
+        if not MIN_TAIL <= covered-pre <= MAX_TAIL or covered % STEREO_FRAME:
+            raise Refused("hover_tail_extent")
         pcm.seek(0)
         data = pcm.read(covered)
         if len(data) != covered:
-            raise Refused("capture")
+            raise Refused("hover_read_short")
         return classify(data, pre)

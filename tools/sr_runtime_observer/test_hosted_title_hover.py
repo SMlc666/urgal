@@ -47,3 +47,15 @@ class TitleHoverHosted(unittest.TestCase):
             report.write_text(json.dumps(row))
             self.assertEqual(hover.published(2,report,opening.read_report),accepted)
             self.assertIsNone(hover.published(0,report,opening.read_report))
+
+    def test_public_failure_uses_only_pinned_enum_even_for_recorder_holes(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        report = directory/"report"
+        base = dict(status="NOT_RUN", role="original", arm="enabled_hover")
+        for stage, accepted in (("monitor_hole",True), ("hover_poll_gap",True),
+                                ("unknown private content",False), ("monitor_52",False)):
+            row = dict(base, stage=stage)
+            report.write_text(json.dumps(row))
+            self.assertEqual(hover.published(2,report,opening.read_report), row if accepted else None)
+        report.write_text(json.dumps(dict(base, stage="monitor_hole", returncode=9)))
+        self.assertIsNone(hover.published(2,report,opening.read_report))
