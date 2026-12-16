@@ -57,6 +57,8 @@ ESCAPE_PAIR_WORKER = "SR_OPENING_WORKER_ESCAPE_PANEL"
 ALBUM_EXIT_MODE = "album-exit-virtual"
 ALBUM_EXIT_WORKER = "SR_OPENING_WORKER_ALBUM_EXIT"
 FREE_PLAY_MODE = "free-play-selector-virtual"
+FREE_PLAY_FIRST_NOTE_MODE = "free-play-first-note-virtual"
+FREE_PLAY_MODES = (FREE_PLAY_MODE, FREE_PLAY_FIRST_NOTE_MODE)
 FREE_PLAY_WORKER = "SR_OPENING_WORKER_FREE_PLAY_SELECTOR"
 LETTER_PAIR_MODE = "letter-continuation-virtual"
 LETTER_PAIR_WORKER = "SR_OPENING_WORKER_LETTER_ROUTE"
@@ -760,9 +762,10 @@ def restore_game(run, game, digest, *, nosync=False):
 
 def inner(run, godot):
     free_play_choice = os.environ.pop(FREE_PLAY_WORKER, "0")
-    if free_play_choice not in ("0", "1"):
+    if free_play_choice not in ("0", "1", "2"):
         raise ValueError("invalid Free Play worker")
-    free_play = free_play_choice == "1"
+    free_play = free_play_choice != "0"
+    free_play_first_note = free_play_choice == "2"
     album_choice = os.environ.pop(ALBUM_EXIT_WORKER, "0")
     if album_choice not in ("0", "1"):
         raise ValueError("invalid album exit worker")
@@ -841,7 +844,7 @@ def inner(run, godot):
             or (run/".seal-enabled").exists() or (run/".seal-enabled").is_symlink()
             or pins().get("reference_mode") != "native-calibration"
             or any(os.environ.get(key) for key in (
-                CACHE_ONLY_NAME, NOSYNC_NAME, "SR_OPENING_EVIDENCE_PASSPHRASE",
+                CACHE_ONLY_NAME, NOSYNC_NAME, "SR_OPENING_EVIDENCE_PASSPHRASE", "SR_FREE_PLAY_CONTINUATION",
                 "SR_OPENING_DRIVE_FILE_ID", "SR_OPENING_EXPECTED_DRIVE_ID_SHA256", "SR_OPENING_REFS_DRIVE_FILE_ID",
                 "SR_OPENING_REAL_VIRTUAL", "SR_OPENING_NATIVE_INPUT_DIAGNOSTIC",
                 "SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC", "SR_OPENING_NATIVE_PRESENT_TRACE",
@@ -910,7 +913,10 @@ def inner(run, godot):
         with (run/"report.json").open("xb") as report:
             if free_play:
                 from hosted_free_play_pair import editor_failed
-                editor_failed(report)
+                if free_play_first_note:
+                    editor_failed(report, continuation=True)
+                else:
+                    editor_failed(report)
             elif album_exit:
                 from hosted_album_exit import editor_failed
                 editor_failed(report)
@@ -929,7 +935,8 @@ def inner(run, godot):
         if free_play:
             from hosted_free_play_pair import diagnose
             return diagnose(owned_role, restore_game, private_child, diagnostic_nosync_ini, matrix_drain_adopted_children,
-                            obs, run, godot, game, common, report, expected["original_zip_sha256"], MAX_ZIP)
+                            obs, run, godot, game, common, report, expected["original_zip_sha256"], MAX_ZIP,
+                            **({"continuation": True} if free_play_first_note else {}))
         if album_exit:
             # The private anchor script references imported global classes
             # and resources. A cold checkout must pass the same editor
@@ -1732,10 +1739,12 @@ def main():
     surface_details = present_details = large_details = title_mix_details = title_hover_details = title_click_details = album_exit_details = None
     story_prefix = story_clear_pair = story_late = story_clear_hold = story_room = story_ordinary = story_env12 = story_room_pair = story_ordinary_pair = story_first_actor = story_env12_monitor = False
     story_details = free_play_details = None
+    free_play_first_note = False
     story_env12_arm = "enabled"
     try:
         mode = sys.argv[1]
-        free_play = mode == FREE_PLAY_MODE
+        free_play = mode in FREE_PLAY_MODES
+        free_play_first_note = mode == FREE_PLAY_FIRST_NOTE_MODE
         story_prefix = mode in STORY_PREFIX_MODES
         story_extension = mode == STORY_EXTENDED_MODE
         story_clear = mode == STORY_CLEAR_MODE
@@ -1773,7 +1782,7 @@ def main():
         album_exit = mode == ALBUM_EXIT_MODE
         title_click = mode == TITLE_CLICK_MODE
         audio_scope = title_mix or title_hover or title_click
-        if (nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, FREE_PLAY_MODE, *STORY_PREFIX_MODES)
+        if (nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, *FREE_PLAY_MODES, *STORY_PREFIX_MODES)
                         or not cache_only)
                 or ((audio_scope or escape_probe or letter_probe or album_exit or free_play or story_prefix) and (not nosync or not cache_only))):
             raise SourceFailure(SourceStage.NOSYNC_INVALID)
@@ -1784,7 +1793,7 @@ def main():
             import sr_accept
             print("PREFLIGHT=PASS ORIGINAL_PAIR=NOT_RUN")
             return 0
-        if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, FREE_PLAY_MODE, *STORY_PREFIX_MODES, "input-diagnostic",
+        if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, *FREE_PLAY_MODES, *STORY_PREFIX_MODES, "input-diagnostic",
                          "input-virtual-desktop", "surface-virtual-desktop",
                          "surface-virtual-gdi", "surface-virtual-windowed", "present-trace-virtual",
                          CORE_TRACE_MODE, WARNING_TRACE_MODE, WARNING_TRACE_NO_SHM_MODE, "surface-virtual-windowed-large", MATRIX_MODE, FPS_MATRIX_MODE, "check-source")
@@ -1897,7 +1906,7 @@ def main():
             if album_exit:
                 env[ALBUM_EXIT_WORKER] = "1"
             if free_play:
-                env[FREE_PLAY_WORKER] = "1"
+                env[FREE_PLAY_WORKER] = "2" if free_play_first_note else "1"
             if diagnostic:
                 env["SR_OPENING_NATIVE_INPUT_DIAGNOSTIC"] = ("virtual" if mode == "input-virtual-desktop" else "1")
             if virtual:
@@ -1958,7 +1967,8 @@ def main():
             elif album_exit:
                 print("OPENING_FPS_PROFILE=album_exit_nosync")
             elif free_play:
-                print("OPENING_FPS_PROFILE=free_play_selector_nosync")
+                profile = "free_play_first_note_nosync" if free_play_first_note else "free_play_selector_nosync"
+                print("OPENING_FPS_PROFILE=" + profile)
             elif title_mix:
                 print("OPENING_FPS_PROFILE=title_mix_nosync")
             elif title_hover:
@@ -2052,9 +2062,10 @@ def main():
                                                 opening_details=opening_details, matched_nosync=True)
             elif free_play:
                 from hosted_free_play_pair import published
-                free_play_details = published(child.returncode, run/"report.json", read_report)
+                free_play_details = published(child.returncode, run/"report.json", read_report,
+                                              **({"continuation": True} if free_play_first_note else {}))
                 if free_play_details is not None:
-                    stage = "free_play_selector"
+                    stage = "free_play_first_note" if free_play_first_note else "free_play_selector"
             elif album_exit:
                 from hosted_album_exit import published
                 album_exit_details = published(child.returncode, run/"report.json", read_report)
@@ -2129,7 +2140,8 @@ def main():
     if title_mix_details is not None:
         print("OPENING_TITLE_MIX=" + json.dumps(title_mix_details, separators=(",", ":")))
     if free_play_details is not None:
-        print("OPENING_FREE_PLAY_SELECTOR=" + json.dumps(free_play_details, separators=(",", ":")))
+        channel = "OPENING_FREE_PLAY_FIRST_NOTE" if free_play_first_note else "OPENING_FREE_PLAY_SELECTOR"
+        print(channel + "=" + json.dumps(free_play_details, separators=(",", ":")))
     if album_exit_details is not None:
         print("OPENING_ALBUM_EXIT=" + json.dumps(album_exit_details, separators=(",", ":")))
     if title_click_details is not None:
