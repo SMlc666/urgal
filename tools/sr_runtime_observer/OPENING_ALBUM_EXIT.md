@@ -228,3 +228,34 @@ stale, changed or ambiguous evidence refuses the diagnostic rather than
 reusing an old frame. A cohort does not grant pressed art. The up
 capture, classifier thresholds, port route and normal runtime are
 unchanged; failed hover does not retry a click.
+
+### Standalone common-weight heading discriminator
+
+The existing first-qualified Loading timestamps do not establish the
+same visual phase. During release-to-Wait0, the heading classifier must
+distinguish faint lit pixels from the dark hypothesis. With identical
+generated draw ticks, RGB888 and RGB565 can pass that gate at different
+ticks; with the pinned scalar RGB565 blend, the generated controls can
+shift the first qualifying heading by two ticks. This is not a reason
+to add a runtime delay, weaken the existing score, or claim that either
+format alone caused a hosted sample.
+
+`album_common_weight.classify` is an offline optical discriminator, not
+wired to the observer. A candidate caller must first prove the existing
+owned Album source, ordered release and actual fade acquisitions; this
+helper has no ownership, input, clock, or direct presentation witness.
+It fits weight using only high-contrast background points outside the
+entire Wait-atlas rectangle. Each format must independently have just
+one candidate weight, and the two weights must match in the conservative
+early 16–48 range. A set which merely contains the other role's weight
+does not qualify. Matching headings at an admitted weight do not exclude
+different visibility in earlier, excluded low-weight frames. The
+lit-versus-dark heading sample is separate, with
+uncertainty over admitted internal RGB565 blend models, reconstructed
+source bins, and a one-code range for the authored destination color.
+Disagreement between admitted models gives `heading_unverified`.
+A heading-absent result means that independent optical evidence matched
+the dark model at that common weight. Even that would not prove why a
+native pixel was absent or when scanout changed. No pixel, source
+identity, weight, timestamp, or status is exported from the existing
+live receipt; the standalone helper returns a fixed label only.
