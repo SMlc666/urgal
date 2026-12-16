@@ -149,6 +149,41 @@ class OwnedVmReader:
     def __call__(self):
         return sample_cursor(self._read)
 
+    def a01_letter_continuation(self):
+        """Fixed optical-route states on this authenticated native reader only."""
+        from opening_letter_route import State, WAITS, WITNESSED_REVEAL_PC
+
+        def cursor():
+            candidate = self._read(SNAP + 0xDA4, 14)
+            kind = self._read(SNAP, 1)
+            if (len(candidate) != 14 or len(kind) != 1
+                    or self._read(SNAP + 0x95C, 4) != b"a01\0"):
+                return None
+            script, crc, pc, halted, pending = struct.unpack("<IIiBB", candidate)
+            if (script, crc, halted, pending) != (1, 0x306B85E3, 0, 0):
+                return None
+            return pc, kind[0]
+
+        try:
+            first = cursor()
+            if first is None:
+                return None
+            pc, kind = first
+            if not WAITS[0] <= pc <= WITNESSED_REVEAL_PC:
+                return None
+            geometry = self.novel_wait_geometry()
+            if first != cursor() or geometry is None:
+                return None
+            _, _, _, _, _, _, _, x, y, flags, _ = geometry
+            if pc in WAITS and kind == 1 and all(flags):
+                return State(pc, "wait", (x, y))
+            if pc == WITNESSED_REVEAL_PC and all(flags[:2]) and not all(flags[2:]):
+                # PC color observation, not an independent character count.
+                return State(pc, "reveal")
+            return State(pc, "progress")
+        except (OSError, ValueError, struct.error):
+            return None
+
     def wine9_tick_ms(self):
         """Clock witness for the separately version-pinned Wine 9 diagnostic."""
         data = self._read(_WINE9_TICK_LOW, 4)

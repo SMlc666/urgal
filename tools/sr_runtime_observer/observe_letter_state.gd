@@ -1,0 +1,88 @@
+extends SceneTree
+
+## Private hosted projection of fixed route states. Runs the normal player
+## scene and never synthesizes input, changes timing, or dumps text/pixels.
+const MAIN = preload("res://scenes/main.tscn")
+const IMAGE_HASH := "ac7b07850037480e80204287116ce5bbb35fd7590479c801149d474ca7f3da09"
+const SCRIPT_CRC := 0x306b85e3
+const TARGET := Vector2i(370, 270)
+const CURSORS := [134, 174, 210, 230]
+var output := ""
+var last := ""
+var p: KogadoHyMainPlayer
+var prefix := ""
+
+
+func _initialize() -> void:
+	output = OS.get_environment("SR_OPENING_LETTER_STATE_FILE")
+	if not output.is_absolute_path() or output.get_file() != "letter-state" or FileAccess.file_exists(output):
+		quit(2)
+		return
+	call_deferred("_begin")
+
+
+func _begin() -> void:
+	if change_scene_to_packed(MAIN) != OK:
+		quit(2)
+		return
+	await scene_changed
+	p = current_scene as KogadoHyMainPlayer
+	if p == null:
+		quit(2)
+		return
+	# Sample after the normal scene submits this frame; don't claim the
+	# separate X server has already committed the same pixels.
+	RenderingServer.frame_post_draw.connect(_observe)
+
+
+func _write(value: String) -> void:
+	if value == last:
+		return
+	var tmp := output + ".next"
+	var sink := FileAccess.open(tmp, FileAccess.WRITE)
+	if sink == null:
+		quit(2)
+		return
+	sink.store_string(value)
+	var status := sink.get_error()
+	sink.close()
+	if status != OK or DirAccess.rename_absolute(tmp, output) != OK:
+		quit(2)
+		return
+	last = value
+
+
+func _observe() -> void:
+	var vm := p.engine.vm
+	if vm == null or p.app_state != p.AppState.AVG or vm.script_id != 1 or vm.script_checksum != SCRIPT_CRC \
+			or not vm.novel_mode or p.avg_skip_mode or p.avg_auto_mode:
+		_write("other")
+		return
+	if vm.pc in CURSORS and vm.waiting_click and not vm.revealing_text and vm.pause_phase == vm.Pause.NONE \
+			and p.avg_visible_chars == vm.message_buffer.length():
+		if vm.authored_image_sha.hex_encode() != IMAGE_HASH:
+			_write("other")
+			return
+		var tree := p.surface_renderer._avg_panels().tree
+		var book := tree.rect("NovelWait")
+		if not tree.visible("NovelWait") or book.size != Vector2i(20, 20) \
+				or p.surface_renderer.hit_test_avg(TARGET, p.build_avg_render_state()).get("type") != "advance":
+			_write("other")
+			return
+		if vm.pc == 230:
+			if vm.text_speed != 60 or p.config_state.text_speed != 100:
+				_write("other")
+				return
+			prefix = vm.message_buffer
+		_write("wait %d %d %d" % [vm.pc, book.position.x, book.position.y])
+		return
+	if vm.pc == 250 and vm.revealing_text and not vm.waiting_click and not prefix.is_empty() \
+			and vm.message_buffer.begins_with(prefix) and p.audio_mgr.last_voice_id == 1004:
+		var start := vm.message_buffer.length() - 25
+		# Exactly the two authored newline cells precede the new 25-cell text.
+		if start == prefix.length() + 2:
+			var visible := int(p.avg_visible_chars) - start
+			if visible >= 0:
+				_write("reveal %d" % mini(visible, 2))
+				return
+	_write("other")

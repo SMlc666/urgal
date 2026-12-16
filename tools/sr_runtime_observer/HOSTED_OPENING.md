@@ -331,3 +331,45 @@ HTTPS byte endpoint once. Its response, not a gdown message or a
 successful short range alone, determines full-transfer status. A
 confirmed quota HTML page, HTTP 429, denial, redirect or incorrect ZIP
 still fails closed.
+
+### A01 later-letter click to first ink (optional matched NoSync)
+
+`letter-continuation-virtual` is owner/main, verified-cache-only and explicitly
+matched diagnostic NoSync. This comparator runs the unmodified Japanese desktop
+game script on both sides; it does not exercise the Chinese translation patch
+or the reported Android device. It first performs the ordinary paired opening. Once
+each role's complete prefix capture authenticates, it continues that same owned
+instance through exact naturally settled A01 cursors 134, 174, 210 and 230.
+PC228 is the final wait opcode, not the parked cursor. Do not click while the
+prior sentence is still appearing, or treat a later cursor as a substitute for
+an unobserved stop. A missed, skipped or unverified bracket stops that role.
+
+Native A01 identity uses the existing read-only pinned executable VM witness
+and independently checked NovelWait pixels. The port loads its normal scene
+through an opt-in narrow state observer with fixed bounded tokens, checking
+the pinned script, no Auto/Skip, a safe background target and a settled message.
+The observer writes small private state changes after Godot draws; it does not
+record text, paths from gameplay, frames or audio. Both roles use a single
+guarded left-button pair at each stop, with a distinct down and up delivered to
+the expected game drawable. X11's record is routing evidence, not an
+application ACK. The asset-free Xvfb canary independently requires the generated
+receiver to confirm both events and the expected rendered change.
+
+At the last stop the book is at (520,72). The click runs the two authored
+newlines, voice 1004, then the TEXT instruction at PC248. A successful receipt
+requires a last unchanged (60,120) cell followed by two independently
+observed same-cell acquisitions with first-glyph ink at continuation PC250,
+unchanged neighboring glyph cells, and unchanged background controls. The
+port role also checks exactly one visible cell of the new segment. The native
+role does not infer a glyph counter from PC alone. No row is emitted as
+observed solely because the click delivered or the script advanced.
+
+`OPENING_LETTER_CONTINUATION` reports per-role bounded down-to-ink and
+release-to-ink acquisition intervals or a fixed refusal. A negative
+release-relative interval is possible if the first visible response precedes
+release. These are software acquisition intervals, not physical scanout,
+Android/provider latency, or audio onset. The port projection's small writes
+on state transitions and the capture/observation cadence can perturb the
+measured interval; interpret it as instrumented acquisition evidence. The ordinary five-checkpoint verdict
+does not depend on optional continuation success. This mode does not fetch,
+upload, reseal or save the original, and never publishes raw capture data.
