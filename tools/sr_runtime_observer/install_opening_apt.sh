@@ -2,6 +2,10 @@
 # Ubuntu 24.04 hosted real opening only. Never time out a dpkg install.
 set -euo pipefail
 
+if (($# > 1)) || { (($# == 1)) && [[ "$1" != "--with-title-monitor" ]]; }; then
+  echo 'Opening dependencies: unsupported option.' >&2
+  exit 2
+fi
 source_file=/etc/apt/sources.list.d/ubuntu.sources
 sudo test -s "$source_file"
 sudo dpkg --add-architecture i386
@@ -14,6 +18,7 @@ packages=(
   libglx-mesa0 libpulse0:i386 pulseaudio pulseaudio-utils
   fonts-noto-cjk locales python3-pil python3-numpy python3-venv
 )
+if (($#)); then packages+=(libpulse-dev); fi
 install=(-y --no-install-recommends "${packages[@]}")
 
 echo 'Opening dependencies: refresh signed Ubuntu indexes.'

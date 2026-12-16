@@ -44,6 +44,8 @@ CACHE_ONLY_NAME = "SR_OPENING_CACHE_ONLY"
 NOSYNC_NAME = "SR_OPENING_DIAGNOSTIC_NOSYNC"
 CORE_TRACE_MODE = "present-trace-core-virtual"
 VIRTUAL_PAIR_MODE = "real-virtual-desktop"
+TITLE_MIX_MODE = "title-mix-virtual"
+TITLE_MIX_WORKER = "SR_OPENING_TITLE_MIX_MONITOR"
 MATCHED_NOSYNC_WORKER = "SR_OPENING_WORKER_MATCHED_NOSYNC"
 MATRIX_ARM_TIMEOUT = "170s"
 MATRIX_REAP_GRACE = 1.5
@@ -690,6 +692,7 @@ def restore_game(run, game, digest, *, nosync=False):
 
 
 def inner(run, godot):
+    title_monitor = os.environ.pop(TITLE_MIX_WORKER, "")
     matched_choice = os.environ.pop(MATCHED_NOSYNC_WORKER, "0")
     matched_nosync = matched_choice == "1"
     if matched_choice not in ("0", "1") or (
@@ -702,6 +705,14 @@ def inner(run, godot):
                                 or (run/".seal-enabled").exists()
                                 or pins().get("reference_mode") != "native-calibration")):
         raise ValueError("invalid matched profile worker")
+    if title_monitor and (
+            not godot or matched_nosync or pins().get("reference_mode") != "native-calibration"
+            or (run/".seal-enabled").exists()
+            or any(os.environ.get(key) for key in (
+                "SR_OPENING_REAL_VIRTUAL", "SR_OPENING_NATIVE_INPUT_DIAGNOSTIC",
+                "SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC", "SR_OPENING_NATIVE_PRESENT_TRACE",
+                "SR_OPENING_NATIVE_WINDOWED_LARGE"))):
+        raise ValueError("invalid title mix worker")
     # Stdout/stderr of this process are discarded by its parent.
     sys.path.insert(0, str(ROOT/"tools/hosted_synthetic"))
     import observe as obs
@@ -751,6 +762,12 @@ def inner(run, godot):
     if virtual and not calibration:
         raise ValueError("virtual comparison requires native calibration")
     with (run/"report.json").open("x+b") as report:
+        if title_monitor:
+            sys.path.insert(0, str(ROOT/"tools/hosted_audio_fixture"))
+            import check as fixture
+            from hosted_title_mix import diagnose
+            return diagnose(owned_role, restore_game, obs, fixture, run, godot,
+                            game, common, report, Path(title_monitor), expected["original_zip_sha256"])
         if calibration:
             atlas = run/"native-wait.png"
             env = dict(common, SR_OPENING_WAIT_PAK=str(game/"SR.pak"),
@@ -774,7 +791,14 @@ def inner(run, godot):
 
 @contextlib.contextmanager
 def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtual=False,
-               present_trace=None, windowed_geometry=None):
+               present_trace=None, windowed_geometry=None, title_audio=False):
+    if title_audio:
+        if ((name, role, virtual) not in (("title-audio-original", "original", True),
+                                          ("title-audio-port", "port", False))
+                or any(x is not None for x in (witness, present_trace, windowed_geometry))):
+            raise ValueError("wrong title audio role")
+    elif name.startswith("title-audio-"):
+        raise ValueError("unapproved title audio")
     if windowed_geometry is not None:
         from windowed_crop import DEBUG as WINDOWED_DEBUG, LiveGeometry, WideStartupError, discover
         if ((name, role, virtual) != ("windowed-large-diagnostic", "original", True)
@@ -793,7 +817,8 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
     if witness is not None and (name, role) != ("input-diagnostic", "original"):
         raise ValueError("wrong diagnostic role")
     if virtual and (role != "original" or name not in (
-            "calibration", "original", "input-diagnostic", "present-diagnostic", "windowed-large-diagnostic")):
+            "calibration", "original", "input-diagnostic", "present-diagnostic", "windowed-large-diagnostic",
+            "title-audio-original")):
         raise ValueError("wrong virtual original role")
     sandbox = run/name
     sandbox.mkdir(mode=0o700)
@@ -803,10 +828,12 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
     os.environ["LC_ALL"] = "ja_JP.UTF-8"
     started = False
     try:
-        sound = native_null_sink(obs, sandbox) if role == "original" else contextlib.nullcontext()
+        sound = native_null_sink(obs, sandbox) if role == "original" or title_audio else contextlib.nullcontext()
         large = windowed_geometry is not None
         dimensions = {"size": (800, 600)} if large else {}
         with sound, obs.isolated_display(sandbox, 16 if role == "original" else 24, **dimensions):
+            if title_audio:
+                os.environ.update(PULSE_SINK="sr_probe", PULSE_SOURCE="sr_probe.monitor")
             if virtual:
                 import wine_virtual_desktop as vd
                 try:
@@ -817,7 +844,8 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
                     raise RoleStartupError(vd.UNAVAILABLE) from None
             argv = (["/usr/bin/wine", str(game/"SR.exe")] if role == "original" else
                     [godot, "--path", str(ROOT), "--display-driver", "x11", "--audio-driver",
-                     "Dummy", "--rendering-method", "gl_compatibility", "--position", "0,0",
+                     "PulseAudio" if title_audio else "Dummy",
+                     "--rendering-method", "gl_compatibility", "--position", "0,0",
                      "--resolution", "640x480", "res://scenes/main.tscn", "--",
                      f"--game-dir={game}"])
             collector = windowed_geometry if large else present_trace if present_trace is not None else witness
@@ -1337,7 +1365,7 @@ def main():
     cursor = "preflight"
     status, stage = "NOT_RUN", "unverified"
     input_details, opening_details = {}, {}
-    surface_details = present_details = large_details = None
+    surface_details = present_details = large_details = title_mix_details = None
     try:
         mode = sys.argv[1]
         cache_choice = os.environ.pop(CACHE_ONLY_NAME, "0")
@@ -1349,7 +1377,9 @@ def main():
             raise SourceFailure(SourceStage.NOSYNC_INVALID)
         nosync = nosync_choice == "1"
         matched_nosync = nosync and mode == VIRTUAL_PAIR_MODE
-        if nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE) or not cache_only):
+        title_mix = mode == TITLE_MIX_MODE
+        if (nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE, TITLE_MIX_MODE) or not cache_only)
+                or (title_mix and (not nosync or not cache_only))):
             raise SourceFailure(SourceStage.NOSYNC_INVALID)
         if mode == "rehearse":
             if cache_only:
@@ -1358,7 +1388,7 @@ def main():
             import sr_accept
             print("PREFLIGHT=PASS ORIGINAL_PAIR=NOT_RUN")
             return 0
-        if (mode not in ("real", VIRTUAL_PAIR_MODE, "input-diagnostic",
+        if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, "input-diagnostic",
                          "input-virtual-desktop", "surface-virtual-desktop",
                          "surface-virtual-gdi", "surface-virtual-windowed", "present-trace-virtual",
                          CORE_TRACE_MODE, "surface-virtual-windowed-large", MATRIX_MODE, FPS_MATRIX_MODE, "check-source")
@@ -1382,7 +1412,7 @@ def main():
             raise SourceFailure(SourceStage.CACHE_ONLY_INVALID)
         matrix_only = mode in (MATRIX_MODE, FPS_MATRIX_MODE)
         native_only = trace_only or wide_only or matrix_only
-        if cache_only and not ((native_only or matched_nosync) and calibration):
+        if cache_only and not ((native_only or matched_nosync or title_mix) and calibration):
             raise SourceFailure(SourceStage.CACHE_ONLY_INVALID)
         if (diagnostic or virtual or surface_only or native_only) and not calibration:
             raise ValueError("mode requires native calibration")
@@ -1422,6 +1452,13 @@ def main():
         with tempfile.TemporaryDirectory(prefix="urgal-opening-", dir=temp) as d:
             run = Path(d)
             env = env_for(run)
+            if title_mix:
+                monitor = temp/"urgal-opening-audio-monitor"
+                node = monitor.stat(follow_symlinks=False)
+                if (not stat.S_ISREG(node.st_mode) or node.st_uid != os.getuid()
+                        or stat.S_IMODE(node.st_mode) != 0o700):
+                    raise ValueError("title monitor unavailable")
+                env[TITLE_MIX_WORKER] = str(monitor)
 
             def original_bundle(bundle):
                 if archive_cache.restore(bundle):
@@ -1485,6 +1522,8 @@ def main():
             if matched_nosync:
                 env[MATCHED_NOSYNC_WORKER] = "1"
                 print("OPENING_FPS_PROFILE=matched_nosync")
+            elif title_mix:
+                print("OPENING_FPS_PROFILE=title_mix_nosync")
             elif mode == CORE_TRACE_MODE:
                 print("OPENING_FPS_PROFILE=" + ("nosync" if nosync else "authored"))
             cursor = "opening"
@@ -1495,7 +1534,12 @@ def main():
                                     sys.executable, "-B", __file__, "_worker", d, str(godot) if godot is not None else ""],
                                    cwd=ROOT, env=env, check=False, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if wide_only:
+            if title_mix:
+                from hosted_title_mix import published
+                title_mix_details = published(child.returncode, run/"report.json", read_report)
+                if title_mix_details is not None:
+                    stage = "title_mix"
+            elif wide_only:
                 from hosted_windowed_large import published
                 diagnostic_result = published(child.returncode, run/"report.json", read_report)
                 if diagnostic_result is not None:
@@ -1543,6 +1587,8 @@ def main():
         print(f"OPENING_SURFACE_HEALTH={surface_health}")
     if "rain_replay" in opening_details:
         print("OPENING_RAIN_REPLAY=" + json.dumps(opening_details["rain_replay"], separators=(",", ":")))
+    if title_mix_details is not None:
+        print("OPENING_TITLE_MIX=" + json.dumps(title_mix_details, separators=(",", ":")))
     print(f"ORIGINAL_PAIR={status} CURSOR={cursor if stage == 'unverified' else stage}{focus}{xbutton}{opening_phase}")
     return {"PASS": 0, "DIFF": 1}.get(status, 2)
 

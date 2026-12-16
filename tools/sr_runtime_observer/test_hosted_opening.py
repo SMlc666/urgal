@@ -154,12 +154,14 @@ class DownloadTypeTest(unittest.TestCase):
 
 
 class AptProvisionTest(unittest.TestCase):
-    def run_helper(self, scenario):
+    def run_helper(self, scenario, *flags):
         helper = Path(__file__).with_name("install_opening_apt.sh")
         # Stub only sudo. A hung download uses the real GNU timeout with
         # scaled durations; the trace still checks actual production budgets.
         mock = r"""
 scenario=$1
+opening_helper=$2
+shift 2
 attempts=0
 sudo() {
   printf 'sudo %s\n' "$*"
@@ -178,10 +180,10 @@ sudo() {
   esac
   return 0
 }
-source "$2"
+source "$opening_helper"
 echo continued
 """
-        proc = subprocess.run(["bash", "-c", mock, "mock-opening-apt", scenario, str(helper)],
+        proc = subprocess.run(["bash", "-c", mock, "mock-opening-apt", scenario, str(helper), *flags],
                               capture_output=True, text=True, check=False, timeout=5)
         calls = [line for line in proc.stdout.splitlines() if line.startswith("sudo ")]
         return proc, calls
@@ -211,8 +213,18 @@ echo continued
                     self.assertIn("Acquire::https::Timeout=30", call)
                 for call in calls[3:]:
                     self.assertIn("-y --no-install-recommends wine wine32:i386 xvfb ", call)
+                    self.assertNotIn("libpulse-dev", call)
                 self.assertTrue(all(call.split(" --download-only ")[1] ==
                                     calls[-1].split(" --no-download ")[1] for call in downloads))
+
+    def test_audio_monitor_dependencies_are_explicit(self):
+        run, calls = self.run_helper("ok", "--with-title-monitor")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertTrue(any(" --download-only " in x and " libpulse-dev" in x for x in calls))
+        self.assertTrue(any(" --no-download " in x and " libpulse-dev" in x for x in calls))
+        run, calls = self.run_helper("ok", "--unknown")
+        self.assertEqual(run.returncode, 2)
+        self.assertEqual(calls, [])
 
     def test_acquisition_failures_never_install_or_continue(self):
         for scenario, exit_code, attempts in (("index-fails", 100, 0), ("hung", 124, 2),
