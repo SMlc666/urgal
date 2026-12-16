@@ -77,3 +77,19 @@ disposal. It does **not** time the actual Wine host, verify its transport
 ordering anew, or establish original live five-line coverage. The existing
 420-second worker and native frame/edge limits are unchanged; no live timing
 margin is established.
+
+
+### Fixed refusal diagnostics
+
+After the original's opening prefix qualifies, `five_edges_unverified` may
+carry a fixed `diagnostic` object. Its `reason` distinguishes an unqualified
+actor endpoint, an actor endpoint without a passive-close callback, an
+invalid/expired receipt, lost fixture/receiver, trace setup/order (including an equal marker/event server tick), input,
+source/target readback, or the terminal RECORD_END. When an already-running
+arm refused, `phase` labels the attempted check (`active_anchor`,
+`source_approval`, `down_receipt`, `up_receipt`, `target_readback`,
+`target_settle`, or `trace_end`). An `edge` is the attempted index 1–5
+only during an edge phase, not a click receipt, a partial verified count, or
+a proven game cursor. No raw clock, script, pixel, process, path, or error
+text can appear. The diagnostic is discarded if role teardown is unverified.
+Success has the unchanged fixed receipt and never carries a diagnostic.

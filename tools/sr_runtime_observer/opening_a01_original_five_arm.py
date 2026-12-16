@@ -6,6 +6,7 @@ import time
 from opening_a01_actor_tail import MAX_HOLD_MS, POST_MS, STABLE_MS, _preserved, _visible
 from opening_a01_actor_tail_bridge import PassiveClose
 from opening_a01_batch_pointer_trace import continuous_pointer_trace
+from opening_a01_original_five_diagnostic import INTERNAL
 from opening_a01_native_batch_readbacks import native_batch_readbacks
 from opening_a01_ordinary_batch_ledger import Lease, Refused, _outline
 from opening_a01_room_ordinary import _body
@@ -96,21 +97,28 @@ def _target(batch, tap, source, wanted, deadline, checkpoint, *, clock, sleep):
 
 def _drive(batch, tap, send, checkpoint, *, clock, sleep):
     """No send follows refusal; the caller must tear down the disposable role."""
+    position = ["active_anchor",None]
     try:
-        return _drive_route(batch,tap,send,checkpoint,clock=clock,sleep=sleep)
-    except Refused:
+        try:
+            return _drive_route(batch,tap,send,checkpoint,position,clock=clock,sleep=sleep)
+        except Refused:
+            raise
+        except Unobserved as exc:
+            reason = str(exc)
+            if reason == "batch_trace_order" and getattr(tap,"_same_marker_tick",False) is True:
+                reason = "batch_trace_same_marker_tick"
+            if reason not in _FAILURES and reason not in INTERNAL:
+                reason = "native_five_interrupted"
+            batch.ledger._stop(reason)
+        except (OSError,ValueError,RuntimeError,TypeError,AttributeError):
+            batch.ledger._stop("native_five_interrupted")
+    except Refused as exc:
+        # Read only on refusal, after the attempt is already stopped.
+        exc.original_five_phase,exc.original_five_edge = position
         raise
-    except Unobserved as exc:
-        # These are internal fixed transport/route stages, not provider data.
-        reason = str(exc)
-        if reason not in _FAILURES:
-            reason = "native_five_interrupted"
-        batch.ledger._stop(reason)
-    except (OSError,ValueError,RuntimeError,TypeError,AttributeError):
-        batch.ledger._stop("native_five_interrupted")
 
 
-def _drive_route(batch, tap, send, checkpoint, *, clock, sleep):
+def _drive_route(batch, tap, send, checkpoint, position, *, clock, sleep):
     ledger = batch.ledger
     if ledger.admitted_waits() != WAITS:
         raise Unobserved("native_five_plan")
@@ -120,12 +128,14 @@ def _drive_route(batch, tap, send, checkpoint, *, clock, sleep):
     while clock() < stable_at:
         checkpoint()
         tap.pump(min(stable_at,clock()+POLL_MS*NS_MS))
-    for wanted in WAITS[1:]:
+    for ordinal,wanted in enumerate(WAITS[1:],1):
+        position[:] = "source_approval",ordinal
         checkpoint()
         source = batch.readback()
         token = ledger.authorize(source,tap.prefix())
         fresh = batch.readback()
         ledger.preflight(token,fresh,tap.prefix())
+        position[0] = "down_receipt"
         tap.arm(KEY_PRESS)
         held_from = clock()
         send(KEY_PRESS,lambda: ledger.confirm_fresh_send(token))
@@ -135,6 +145,7 @@ def _drive_route(batch, tap, send, checkpoint, *, clock, sleep):
             checkpoint()
             tap.pump(min(release_at,clock()+POLL_MS*NS_MS))
         checkpoint()
+        position[0] = "up_receipt"
         tap.arm(KEY_RELEASE)
 
         def verify_release_clock():
@@ -145,9 +156,12 @@ def _drive_route(batch, tap, send, checkpoint, *, clock, sleep):
         tap.receive()
         receipt=tap.prefix()
         deadline = receipt.deliveries[-1].interval.end + POST_MS*NS_MS
+        position[0] = "target_readback"
         first,last = _target(batch,tap,fresh,wanted,deadline,checkpoint,clock=clock,sleep=sleep)
+        position[0] = "target_settle"
         ledger.settle(token,first,last,tap.prefix())
     # Exact same-stream END after final PC1262. No terminal button arm path.
+    position[:] = "trace_end",None
     return ledger.finish(tap.seal())
 
 

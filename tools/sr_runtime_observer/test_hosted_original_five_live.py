@@ -77,7 +77,8 @@ class HostTests(unittest.TestCase):
                 self.assertFalse(fixture_live()); self.assertTrue(disposed())
                 self.assertEqual(row,{"generated":True})
                 return fault != "edge"
-            return Mock(capture=active,after_teardown=seal)
+            return Mock(capture=active,after_teardown=seal,
+                        diagnostic=lambda _ : {"reason":"input_unverified","phase":"up_receipt","edge":2})
 
         def verify_prefix(*args,**kw):
             events.append("prefix")
@@ -93,7 +94,8 @@ class HostTests(unittest.TestCase):
               patch("native_opening_calibration.owned_wait",return_value=nullcontext(object())),
               patch.object(m,"Attempt",side_effect=attempt)):
             self.assertEqual(m.capture(worker,obs,BASE,"godot",GAME,{},report),2)
-        self.assertEqual(json.loads(report.getvalue()),m.result(stage))
+        detail = {"reason":"input_unverified","phase":"up_receipt","edge":2} if fault == "edge" else None
+        self.assertEqual(json.loads(report.getvalue()),m.result(stage,detail))
         self.assertNotIn(b"private",report.getvalue())
         expected = {
             "planner":["plan"],
@@ -275,6 +277,21 @@ class HostTests(unittest.TestCase):
         fail=m.result("five_edges_unverified")
         self.assertNotIn("verified_pairs",fail)
         self.assertEqual(m.published(2,path,lambda _:fail),fail)
+
+    def test_private_diagnostic_schema_is_exact_bounded_and_failure_only(self):
+        path=Mock(); path.open.side_effect=lambda *_:io.BytesIO()
+        reason={"reason":"readback_clock","phase":"down_receipt","edge":1}
+        row=m.result("five_edges_unverified",reason)
+        self.assertEqual(m.published(2,path,lambda _:row),row)
+        self.assertNotIn("verified_pairs",row)
+        cases=({**reason,"edge":False},{**reason,"edge":6},{**reason,"edge":1.0},{**reason,"edge":None},
+               {**reason,"script":"private"},{**reason,"reason":"raw/provider/path"},
+               {**reason,"phase":"trace_end"},{"reason":"trace_end_unverified","phase":"trace_end","edge":5},
+               {"reason":"fixture_lease_lost","phase":None})
+        for diagnostic in cases:
+            self.assertIsNone(m.published(2,path,lambda _:{**row,"diagnostic":diagnostic}))
+        for stage in ("five_edges_observed","owned_teardown_unverified","worker_not_run"):
+            self.assertIsNone(m.published(2,path,lambda _:{**m.result(stage),"diagnostic":reason}))
 
     def test_workflow_explicitly_guards_original_five_and_suppresses_all_exports(self):
         workflow=h.ROOT/".github/workflows/manual-opening-draft.yml"

@@ -39,7 +39,8 @@ class JoinedGenerated:
             self.snap.mem[native.SNAP] = b"\0"
             if self.fault == "modal" and self.next_page == 1:
                 self.snap.mem[self.snap.avg+0x88] = bytes([1])+bytes(7)
-        h.queue.append(lambda:h.pointer(kind))
+        edge_button_tick = h.tap._expected[2] if self.fault == "same_tick_down" and kind == KEY_PRESS else None
+        h.queue.append(lambda:h.pointer(kind,tick=edge_button_tick))
 
     def after_capture(self,batch,**options):
         row = self.unwrapped(**options)

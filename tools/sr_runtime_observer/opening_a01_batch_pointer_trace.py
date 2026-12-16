@@ -38,6 +38,7 @@ class PointerTrace(Recorder):
         self._ready_from,self._last_server_tick,self._last_marker_tick = None,None,None
         self._marker,self._watermark,self._expected = None,None,None
         self._events,self._issued = [],None
+        self._same_marker_tick = False
 
     def send(self,*_):
         raise Unobserved("batch_trace_read_only")
@@ -156,6 +157,11 @@ class PointerTrace(Recorder):
         if (kind != record.kind or not 0 < now-began <= MAX_ACK_MS*NS_MS
                 or not 1 <= ((tick-watermark) & MASK32) <= MAX_ACK_MS
                 or (self._last_server_tick is not None and not 0 < ((tick-self._last_server_tick) & MASK32) < (1<<31))):
+            # Diagnostic only, for one otherwise well-formed delivered edge.
+            # The same-tick rejection and all existing ordering gates stand.
+            self._same_marker_tick = (kind == record.kind and 0 < now-began <= MAX_ACK_MS*NS_MS
+                                      and tick == watermark and (self._last_server_tick is None
+                                      or 0 < ((tick-self._last_server_tick) & MASK32) < (1<<31)))
             self._reject("batch_trace_order")
             return
         if kind == KEY_RELEASE:

@@ -75,6 +75,7 @@ var _nonce := ""
 var _token := ""
 var _portable := false
 var _freeze := false
+var _bound := false
 var _ready := false
 var _ack := false
 var _error := ""
@@ -118,9 +119,26 @@ func _initialize() -> void:
 	process_frame.connect(_step)
 
 
+func _binding_marker() -> void:
+	if _portable or _bound:
+		return
+	var xid := DisplayServer.window_get_native_handle(DisplayServer.WINDOW_HANDLE)
+	if xid <= 1:
+		return
+	_bound = true
+	print("FX_SEED_BIND %s %d %d %d %d" % [
+		_nonce,OS.get_process_id(),OLD_GENERATION,root.get_instance_id(),xid])
+
+
 func _ready_marker() -> void:
 	if _ready:
 		return
+	# A native handle is a candidate for administrative focus, not a
+	# rendering receipt. Keep READY dependent on a completed first draw.
+	if not _portable:
+		_binding_marker()
+		if not _bound:
+			return
 	var xid := 0 if _portable else DisplayServer.window_get_native_handle(DisplayServer.WINDOW_HANDLE)
 	if not _portable and xid <= 1:
 		_error = "drawable"
@@ -149,6 +167,8 @@ func _draw_complete() -> void:
 func _step() -> void:
 	if _portable:
 		_ready_marker()
+	else:
+		_binding_marker()
 	var row := _reader.view()
 	if not _error.is_empty():
 		if row[2] and not _thread.is_alive():
