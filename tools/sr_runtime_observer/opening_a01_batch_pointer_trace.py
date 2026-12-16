@@ -31,7 +31,8 @@ class PointerTrace(Recorder):
     check_button = Mouse.check_button
     check_held_focus = Mouse.check_held_focus
 
-    def __init__(self,x11,xtst,ctrl,data,window,lease,max_pairs,verify_binding,*,clock=time.monotonic_ns):
+    def __init__(self,x11,xtst,ctrl,data,window,lease,max_pairs,verify_binding,*,clock=time.monotonic_ns,
+                 original_five_scope=None):
         super().__init__(x11,xtst,ctrl,data,window)
         self._epoch,self._max,self._binding,self._clock = lease,max_pairs,verify_binding,clock
         self._context_id,self._control_base = None,None
@@ -39,6 +40,7 @@ class PointerTrace(Recorder):
         self._marker,self._watermark,self._expected = None,None,None
         self._events,self._issued = [],None
         self._same_marker_tick = False
+        self._original_five_scope = original_five_scope
 
     def send(self,*_):
         raise Unobserved("batch_trace_read_only")
@@ -61,7 +63,10 @@ class PointerTrace(Recorder):
         try:
             if self._binding() is not True:
                 self._stop("batch_trace_receiver")
-            record_scope(self.window)
+            if self._original_five_scope is None:
+                record_scope(self.window)
+            else:
+                self._original_five_scope()
         except (OSError,ValueError,RuntimeError,TypeError,AttributeError):
             self._stop("batch_trace_receiver")
 
@@ -325,14 +330,16 @@ class PointerTrace(Recorder):
 
 
 @contextmanager
-def continuous_pointer_trace(window, lease, *, pairs, verify_fixture, verify_receiver):
+def continuous_pointer_trace(window, lease, *, pairs, verify_fixture, verify_receiver, original_five_scope=None):
     """Private, unwired fixture-only tap. No authority follows from the window's name."""
     if (not isinstance(window,OwnedOpeningWindow) or type(lease) is not Lease or lease.receiver is not window
             or lease.scope is None or lease.recorder is None or lease.role not in ROLES or lease.role != window.role
             or not window.exact_focus or (window.role,window.depth) not in (("original",16),("port",24))
             or (window.role == "original") != isinstance(window,VirtualOpeningWindow)
             or type(pairs) is not int or not 1 <= pairs <= MAX_EDGES
-            or not callable(verify_fixture) or not callable(verify_receiver)):
+            or not callable(verify_fixture) or not callable(verify_receiver)
+            or (original_five_scope is not None and
+                (window.role != "original" or pairs != 5 or not callable(original_five_scope)))):
         raise Unobserved("batch_trace_fixture")
 
     def receiver_key():
@@ -351,6 +358,10 @@ def continuous_pointer_trace(window, lease, *, pairs, verify_fixture, verify_rec
         admitted = False
     if not admitted:
         raise Unobserved("batch_trace_fixture")
-    record_scope(window)
-    with record_connection(window.display,lambda *a:PointerTrace(*a,window,lease,pairs,binding)) as tap:
+    if original_five_scope is None:
+        record_scope(window)
+    else:
+        original_five_scope()
+    options = {"original_five_scope":original_five_scope} if original_five_scope is not None else {}
+    with record_connection(window.display,lambda *a:PointerTrace(*a,window,lease,pairs,binding,**options)) as tap:
         yield tap

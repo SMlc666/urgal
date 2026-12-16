@@ -76,7 +76,7 @@ class Rehearsal:
         return self.r.pages[self.page].tobytes()
 
     @contextmanager
-    def open(self, *, verify=True, lease=None):
+    def open(self, *, verify=True, lease=None, original_five_fixture=None):
         def grab(view,app):
             return self.frame(view,app)
         with (patch.object(n,"CODE_PIN",self.pins),
@@ -88,7 +88,7 @@ class Rehearsal:
                   verify_plan=lambda plan:verify and plan == self.r.expected,
                   verify_process=self.process,
                   verify_trace=lambda row:any(row is t for t in self.r.traces),
-                  clock=lambda:self.r.now) as batch):
+                  clock=lambda:self.r.now,original_five_fixture=original_five_fixture) as batch):
             yield batch
 
     def begin(self, batch):
@@ -117,6 +117,28 @@ class Rehearsal:
 
 
 class TestNativeBatchReadbacks(unittest.TestCase):
+    def test_original_five_uses_same_drawable_after_one_legacy_check_and_latches_loss(self):
+        h=Rehearsal()
+        fixture=Mock(return_value=True)
+        fresh_guard=Mock()
+        with patch("opening_a01_original_five_scope.OriginalFiveScope",return_value=fresh_guard) as scope:
+            with h.open(original_five_fixture=fixture) as batch:
+                scope.assert_called_once_with(batch._view,h.window,h.r.lease,fixture)
+                self.assertEqual(scope.call_args.args[0].display,171)
+                h.begin(batch)
+                h.approve(batch,0)
+                batch.trace_scope()
+                self.assertGreater(fresh_guard.check.call_count,6)
+                h.scope.assert_called_once_with(h.window)
+                fresh_guard.check.side_effect=ValueError("generated stale focus")
+                with self.assertRaisesRegex(model.Refused,"native_batch_receiver"):
+                    batch.trace_scope()
+                with self.assertRaises(model.Refused):
+                    batch.readback()
+            with self.assertRaisesRegex(model.Refused,"native_batch_receiver"):
+                batch.trace_scope()
+        h.api.XCloseDisplay.assert_called_once_with(171)
+
     def test_five_owned_snapshot_pairs_and_end_without_terminal_input(self):
         for plan in (outline(),outline(1162,(12,12,22,12,22))):
             with self.subTest(terminal=plan["last_wait_pc"]):

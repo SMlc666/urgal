@@ -23,6 +23,7 @@ class _OriginalBatch:
     def __init__(self, closed, outline, lease, verify_plan, verify_process, verify_trace, clock):
         self._closed,self._lease,self._clock = closed,lease,clock
         self._process,self._view,self._active = verify_process,None,False
+        self._fast_scope = None
         self._vm_lease,self._sequence = None,0
         self._readbacks = WeakSet()
         self._anchor = None
@@ -62,7 +63,19 @@ class _OriginalBatch:
     def _verify(self):
         if self._receiver_key(self._closed.window) != self._receiver or self._process() is not None:
             self.ledger._stop("native_batch_receiver")
-        record_scope(self._closed.window)
+        if self._fast_scope is None:
+            record_scope(self._closed.window)
+        else:
+            try:
+                self._fast_scope.check()
+            except (OSError,ValueError,RuntimeError,TypeError,AttributeError):
+                self.ledger._stop("native_batch_receiver")
+
+    def trace_scope(self):
+        """Fresh drawable-side query, never the recorder's control/data socket."""
+        if not self._active or self._fast_scope is None:
+            raise Refused("native_batch_receiver")
+        self._verify()
 
     def _owned(self, scope):
         if not self._active or scope is not self._lease:
@@ -152,13 +165,16 @@ class _OriginalBatch:
 
 
 @contextmanager
-def native_batch_readbacks(closed, outline, lease, *, verify_plan, verify_process, verify_trace, clock):
+def native_batch_readbacks(closed, outline, lease, *, verify_plan, verify_process, verify_trace, clock,
+                           original_five_fixture=None):
     """Bind readbacks to an already-owned role. This does not create a recorder.
 
     The caller must supply an independent continuous trace verifier and use
     ledger.open/authorize/preflight/settle/finish exactly. Nothing here sends,
     polls for readiness or delivery, or implicitly restarts a disposable role.
     """
+    if original_five_fixture is not None and not callable(original_five_fixture):
+        raise Refused("native_batch_receiver")
     batch = _OriginalBatch(closed,outline,lease,verify_plan,verify_process,verify_trace,clock)
     window = closed.window
     try:
@@ -177,9 +193,12 @@ def native_batch_readbacks(closed, outline, lease, *, verify_plan, verify_proces
             batch.ledger._stop("native_batch_receiver")
         batch._desktop_binding = (root,desktop)
         batch._view = Display(api,display)
+        if original_five_fixture is not None:
+            from opening_a01_original_five_scope import OriginalFiveScope
+            batch._fast_scope = OriginalFiveScope(batch._view,window,lease,original_five_fixture)
         batch._active = True
         yield batch
     finally:
         batch._active = False
-        batch._view = None
+        batch._view = batch._fast_scope = None
         api.XCloseDisplay(display)

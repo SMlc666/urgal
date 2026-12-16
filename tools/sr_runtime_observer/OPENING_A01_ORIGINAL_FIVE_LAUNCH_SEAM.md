@@ -93,3 +93,24 @@ only during an edge phase, not a click receipt, a partial verified count, or
 a proven game cursor. No raw clock, script, pixel, process, path, or error
 text can appear. The diagnostic is discarded if role teardown is unverified.
 Success has the unchanged fixed receipt and never carries a diagnostic.
+
+
+### Receiver checks during the fixed freshness windows
+
+One legacy focus/PID/geometry/desktop verification still precedes the
+original-five acquisition. Its timed readbacks, ledger ownership checks and
+continuous pointer scope then query the same authenticated *drawable*
+connection rather than repeatedly starting `xdotool` and `xwininfo`. On each
+check, the owned process and live display/cookie/socket lease must still
+match, focus must be the exact original app child, the PID property must be
+one 32-bit CARDINAL, and the same root→desktop→app geometry, visibility,
+stacking and named 640×480×16 desktop must independently qualify. The
+desktop name follows xdotool's preferred `_NET_WM_NAME` with fallback
+`WM_NAME` only when empty. No focus or PID/title value is cached: only fixed
+atom IDs and the identity tuple from the already-authenticated receiver are
+retained. Existing image hierarchy checks remain; the XRecord control and
+data connections aren't reused by these queries, and expected marker
+sequences, dwell/hold, deadline and freshness gates are unchanged. An
+overlong acquisition and expiration between source approval/send can
+therefore report `acquisition_span` and `authorization_freshness` independently,
+without exporting time samples.

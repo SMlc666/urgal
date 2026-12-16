@@ -7,6 +7,9 @@ on:
       - .github/workflows/synthetic-xrecord-pointer.yml
       - tools/asset_free_ci_guard.sh
       - tools/hosted_synthetic/check_xrecord_pointer.py
+      - tools/hosted_synthetic/check_original_five_scope.py
+      - tools/sr_runtime_observer/opening_a01_original_five_scope.py
+      - tools/sr_runtime_observer/test_opening_a01_original_five_scope.py
       - tools/hosted_synthetic/godot_seed_draw_fixture.gd
       - tools/hosted_synthetic/check_godot_seed_drawable.py
       - tools/sr_runtime_observer/check_a01_godot_seed_process.py
@@ -68,7 +71,7 @@ jobs:
                   -o Acquire::Retries=1 -o Acquire::https::Timeout=20 -o Acquire::Languages=none)
           sudo timeout --kill-after=5s 80s apt-get "${limits[@]}" -o APT::Update::Error-Mode=any update -qq
           # No Wine, emulator or game assets.
-          packages=(-y --no-install-recommends xvfb xauth xdotool libx11-6 libxtst6 python3-pil python3-numpy libglx-mesa0 libgl1-mesa-dri)
+          packages=(-y --no-install-recommends xvfb xauth xdotool x11-utils libx11-6 libxtst6 python3-pil python3-numpy libglx-mesa0 libgl1-mesa-dri)
           sudo timeout --kill-after=5s 80s apt-get "${limits[@]}" install --download-only "${packages[@]}"
           sudo timeout --kill-after=5s 35s apt-get "${limits[@]}" install --no-download "${packages[@]}"
       - name: Verify same-stream XRecord barrier and generated receiver edges
@@ -84,6 +87,19 @@ jobs:
           env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
               URGAL_SR_DIR= KOGADO_SR_DIR= YOSUGA_GAME_DIR= \
               timeout --kill-after=10s 40s /usr/bin/python3 -B tools/hosted_synthetic/check_xrecord_pointer.py
+      - name: Compare original-five X11 ownership checks without game data
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d -- "${RUNNER_TEMP}/urgal-synthetic-original-five.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -m 700 -- "$work/home" "$work/tmp"
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              PYTHONPATH=tools/sr_runtime_observer \
+              /usr/bin/python3 -B -m unittest test_opening_a01_original_five_scope
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              PYTHONPATH=tools/sr_runtime_observer \
+              timeout --kill-after=10s 40s /usr/bin/python3 -B tools/hosted_synthetic/check_original_five_scope.py
       - name: Qualify an owned generated no-input seed handoff
         run: |
           set -euo pipefail

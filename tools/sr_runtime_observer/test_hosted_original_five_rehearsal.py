@@ -98,7 +98,8 @@ class HostedOriginalFiveRehearsalTests(unittest.TestCase):
 
     def test_active_diagnosis_preserves_phase_not_counter_and_never_retries(self):
         for fault,reason,phase,events,edge in (
-            ("late_before_down","readback_clock","down_receipt",[],1),
+            ("source_capture_slow","acquisition_span","source_approval",[],1),
+            ("late_before_down","authorization_freshness","down_receipt",[],1),
             ("same_tick_down","trace_same_marker_tick","down_receipt",[KEY_PRESS],1),
             ("no_up","input_unverified","up_receipt",[KEY_PRESS,KEY_RELEASE],1),
             ("skip","target_cursor","target_readback",[KEY_PRESS,KEY_RELEASE],1),

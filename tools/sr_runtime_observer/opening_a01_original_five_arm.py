@@ -11,7 +11,7 @@ from opening_a01_native_batch_readbacks import native_batch_readbacks
 from opening_a01_ordinary_batch_ledger import Lease, Refused, _outline
 from opening_a01_room_ordinary import _body
 from opening_escape_stable import NS_MS, Unobserved
-from opening_escape_x11 import I, XL, record_scope
+from opening_escape_x11 import I, XL
 from xrecord_escape import KEY_PRESS, KEY_RELEASE
 
 WAITS = (1162, 1184, 1206, 1228, 1240, 1262)
@@ -183,13 +183,12 @@ def observe_original_five(closed, outline, checkpoint, *, verify_plan, verify_pr
     active = None
     with native_batch_readbacks(closed,outline,lease,verify_plan=verify_plan,
           verify_process=verify_process,verify_trace=lambda row: active is not None and active.verifies(row),
-          clock=clock) as batch:
+          clock=clock,original_five_fixture=verify_fixture) as batch:
         def verify_live(epoch):
             return (epoch is lease and clock()-closed.done_ns >= 0 and verify_process() is None
                     and verify_receiver(epoch) is True)
-        record_scope(closed.window)
         with continuous_pointer_trace(closed.window,lease,pairs=len(WAITS)-1,
-                verify_fixture=verify_fixture,verify_receiver=verify_live) as tap:
+                verify_fixture=verify_fixture,verify_receiver=verify_live,original_five_scope=batch.trace_scope) as tap:
             active = tap
             with _sender(tap,verify_process) as send:
                 return _drive(batch,tap,send,checkpoint,clock=clock,sleep=sleep)

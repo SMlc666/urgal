@@ -280,7 +280,7 @@ class HostTests(unittest.TestCase):
 
     def test_private_diagnostic_schema_is_exact_bounded_and_failure_only(self):
         path=Mock(); path.open.side_effect=lambda *_:io.BytesIO()
-        reason={"reason":"readback_clock","phase":"down_receipt","edge":1}
+        reason={"reason":"authorization_freshness","phase":"down_receipt","edge":1}
         row=m.result("five_edges_unverified",reason)
         self.assertEqual(m.published(2,path,lambda _:row),row)
         self.assertNotIn("verified_pairs",row)
