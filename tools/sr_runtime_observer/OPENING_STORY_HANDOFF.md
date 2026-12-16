@@ -511,3 +511,6 @@ check the new projection states, room/marker/turnover optical controls
 and wrong-background/wrong-speed refusals. That fixture drives authored
 offscreen frames: it is not evidence that the new same-child X11 mode
 has completed the route or that instrumentation did not affect timing.
+
+[First centered actor and passive effects](OPENING_FIRST_ACTOR.md) is a
+separate opt-in source-pinned original-only continuation beyond PC994.

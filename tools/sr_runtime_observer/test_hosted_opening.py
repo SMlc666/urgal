@@ -1065,6 +1065,93 @@ class HostedReadinessTest(unittest.TestCase):
         self.assertNotIn(nonce,report.getvalue().decode("ascii"))
         self.assertEqual(json.loads(report.getvalue())["status"],"NOT_RUN")
 
+    def test_first_actor_entry_scope_cache_only_worker11_and_report(self):
+        from opening_zip_cache import OriginalCache
+        import opening_a01_first_actor as actor
+
+        mode = h.STORY_FIRST_ACTOR_MODE
+        base = {h.CACHE_ONLY_NAME:"1",h.NOSYNC_NAME:"1","SR_OPENING_DRIVE_FILE_ID":""}
+        self.venv.unlink()
+        for name in (h.CACHE_ONLY_NAME,h.NOSYNC_NAME):
+            with patch.object(OriginalCache,"restore") as restore:
+                self.assertEqual(self.entry(mode,**dict(base,**{name:"0"})),
+                                 (2,"ORIGINAL_PAIR=NOT_RUN CURSOR=source_diagnostic_nosync_invalid"))
+                restore.assert_not_called()
+        with patch.object(OriginalCache,"restore",return_value=False), patch.object(h.subprocess,"run") as launch:
+            self.assertEqual(self.entry(mode,**base),(2,"ORIGINAL_PAIR=NOT_RUN CURSOR=source_cache_only_unverified"))
+            launch.assert_not_called()
+        row = {"status":"OBSERVED","stage":actor.SUCCESS,"effects":actor.EFFECT_STATUS}
+
+        def worker(argv,**kwargs):
+            run=Path(argv[-2])
+            env=kwargs["env"]
+            self.assertEqual(env[h.STORY_PREFIX_WORKER],"11")
+            self.assertEqual(env[h.MATCHED_NOSYNC_WORKER],"1")
+            for name in (h.TITLE_MIX_WORKER,"SR_OPENING_DRIVE_FILE_ID","SR_OPENING_REFS_DRIVE_FILE_ID"):
+                self.assertNotIn(name,env)
+            self.assertIn("420s",argv)
+            self.assertFalse((run/".seal-enabled").exists())
+            (run/"report.json").write_text(json.dumps(row))
+            return Mock(returncode=2)
+
+        with patch.object(OriginalCache,"restore",return_value=True), \
+             patch.object(OriginalCache,"seal") as seal, patch("opening_evidence.publish") as upload, \
+             patch.object(h,"set_diagnostic_nosync"), patch.object(h.subprocess,"run",worker):
+            rc,out=self.entry(mode,**base)
+        self.assertEqual(rc,2)
+        self.assertIn("OPENING_FPS_PROFILE=story_first_actor_nosync",out)
+        self.assertIn("OPENING_STORY_FIRST_ACTOR="+json.dumps(row,separators=(",",":")),out)
+        self.assertIn("ORIGINAL_PAIR=NOT_RUN CURSOR=story_first_actor",out)
+        self.fetch.assert_not_called()
+        seal.assert_not_called()
+        upload.assert_not_called()
+
+        yaml=(h.ROOT/".github/workflows/manual-opening-draft.yml").read_text()
+        guard=next(line for line in yaml.splitlines() if "inputs.mode == 'real'" in line)
+        self.assertIn(f"inputs.mode == '{mode}'",guard)
+        for label in ("github.repository == 'SMlc666/urgal'","github.ref == 'refs/heads/main'",
+                      "github.actor == github.repository_owner","github.triggering_actor == github.repository_owner",
+                      ") && inputs.cache_only && inputs.diagnostic_nosync"):
+            self.assertIn(label,guard)
+        source_gate = yaml.split("- name: Check source presence without fetching",1)[1].split("- name:",1)[0]
+        self.assertIn(f"inputs.mode != '{mode}'",source_gate.split("env:",1)[0])
+        for line in yaml.split("- name: Observe the reviewed opening",1)[1].splitlines():
+            if any(x in line for x in ("SR_OPENING_DRIVE_FILE_ID:","SR_OPENING_EXPECTED_DRIVE_ID_SHA256:",
+                                       "SR_OPENING_REFS_DRIVE_FILE_ID:","outputs.cache_sealed == 'true'",
+                                       "outputs.sealed == 'true'")):
+                self.assertIn(f"inputs.mode != '{mode}'",line)
+
+    def test_first_actor_continuation_has_only_same_original_role(self):
+        import native_opening_calibration as cal
+        import opening_first_route as route
+        import opening_a01_first_actor as actor
+
+        report, launches, captures, restores = io.BytesIO(), [], [], []
+        (self.base/"original_zip_sha256.zip").touch()
+
+        @contextlib.contextmanager
+        def owned(_obs, _run, name, side, *_rest, **options):
+            launches.append((name,side,options))
+            yield Mock(pid=72), "97"
+
+        def capture(_obs, _run, _game, process, xid):
+            captures.append((process.pid,xid))
+            return {"status":"OBSERVED","stage":actor.SUCCESS,"effects":actor.EFFECT_STATUS}
+
+        with patch.dict(os.environ, {"DISPLAY": ":99"}), patch.object(h, "owned_role", owned), \
+                patch.object(h, "private_child", return_value=0), \
+                patch.object(h, "restore_game", lambda *a,**k:restores.append(k)), \
+                patch.object(route, "VirtualOpeningWindow", return_value=Mock(desktop_binding=(31,32))), \
+                patch.object(cal, "calibrate"), patch.object(cal, "owned_wait", return_value=contextlib.nullcontext(Mock())), \
+                patch.object(actor, "capture", capture), patch.object(h, "role_receipt", return_value=0):
+            self.assertEqual(h.capture_roles(Mock(), self.base, "godot", self.base, {}, report,
+                             atlas=self.base/"atlas", original_digest="pin", virtual=True,
+                             matched_nosync=True, story_prefix=True,story_first_actor=True), 2)
+        self.assertEqual([(n,s) for n,s,_ in launches],[("calibration","original"),("original","original")])
+        self.assertEqual(captures,[(72,"97")])
+        self.assertEqual(restores,[{"nosync":True}])
+        self.assertEqual(json.loads(report.getvalue())["effects"],actor.EFFECT_STATUS)
+
     def test_room_pair_entry_scope_cache_only_and_worker10(self):
         from opening_zip_cache import OriginalCache
         import hosted_story_room_pair as pair

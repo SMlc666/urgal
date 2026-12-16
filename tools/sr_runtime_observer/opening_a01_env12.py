@@ -239,7 +239,7 @@ def observe_owned_original(window,native,prefix,scope,checkpoint):
     return result
 
 
-def capture(obs,run,game,process,xid):
+def capture(obs,run,game,process,xid,*,after_env12=None):
     """Admit the continuation only from the successful in-memory PC956 call."""
     from opening_a01_room_ordinary import capture as ordinary
 
@@ -252,7 +252,8 @@ def capture(obs,run,game,process,xid):
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as err:
             code = str(err) if isinstance(err,Unobserved) and str(err) in FAILURES else "env_scope"
             return {"status":"NOT_RUN","stage":code}
-        return {"status":"OBSERVED","stage":SUCCESS}
+        row = {"status":"OBSERVED","stage":SUCCESS}
+        return after_env12(window,native,checkpoint,proof) if after_env12 is not None else row
 
     return ordinary(obs,run,game,process,xid,after_ordinary=continuation)
 
