@@ -225,3 +225,15 @@ digit controls are independent. Public rows are limited to fixed scoped
 channel statuses/refusal classes; there is no port, matrix or timing credit.
 A refused side readout does not negate the qualified route endpoint. The
 actual optical sidecar is unrun until a subsequent protected original execution.
+
+The first original passive attempt (#108) preserved the verified same-role
+PC1162 endpoint but refused before image acquisition. That original diagnostic
+combined several native guards under one classification; it did not identify
+which field failed. The follow-up returns only the first fixed guard category
+when both source/VM snapshots, identity and verified code agree on the category.
+It does not publish any native field value, address, sample or timing and does
+not change any success predicate. Nonrepeatable mismatch or code/VM binding
+failure remains the generic native-wait refusal. Calendar is an independent
+check: native TEXT (42758D..4275E8) and TIMER (42629C..4262B2) can both advance
+fractional story time via 405708 before minute rollover at 40574F; absence of
+an explicit time-setting opcode alone is not a live-time witness.
