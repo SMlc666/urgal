@@ -486,6 +486,16 @@ def published_status(rc, path=None, *, allow_pair=True, input_details=None, open
         if (allow_pair and rc == 2 and opening_details is not None and result[1] != "unverified"
                 and isinstance(phase, str) and phase in OPENING_PHASES):
             opening_details["phase"] = phase
+        if matched_nosync and opening_details is not None and result == ("PASS", "first_visual_pause"):
+            replay = row.get("rain_control")
+            if type(replay) is dict and replay in ({"status": "NOT_RUN"}, {"status": "MISSED"}):
+                opening_details["rain_replay"] = replay
+            elif (type(replay) is dict and set(replay) == {"status", "first", "rain_onset_bounds_ms"}
+                  and replay["status"] == "DETECTED" and replay["first"] == "rain.static"):
+                bounds = replay["rain_onset_bounds_ms"]
+                if (type(bounds) is list and len(bounds) == 2 and all(type(x) is int for x in bounds)
+                        and 0 <= bounds[0] <= bounds[1] <= 23_000 and bounds[1] - bounds[0] <= 500):
+                    opening_details["rain_replay"] = replay
         return result
     except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
         return ("NOT_RUN", "unverified")
@@ -1164,6 +1174,8 @@ def capture_roles(obs, run, godot, game, common, report, *,
                 return restore_failure("RESTORE_AFTER_ORIGINAL", err)
     reset_report(report)
     compare_env = dict(common, SR_OPENING_VIRTUAL_PAIR="1") if virtual else common
+    if matched_nosync:
+        compare_env["SR_OPENING_RAIN_REPLAY"] = "1"
     try:
         result = private_child(obs, [sys.executable, "-B", str(DRIVER), "compare"], compare_env, 35,
                                stdout=report)
@@ -1529,6 +1541,8 @@ def main():
     if surface_details is not None:
         print(f"OPENING_SURFACE={surface_details}")
         print(f"OPENING_SURFACE_HEALTH={surface_health}")
+    if "rain_replay" in opening_details:
+        print("OPENING_RAIN_REPLAY=" + json.dumps(opening_details["rain_replay"], separators=(",", ":")))
     print(f"ORIGINAL_PAIR={status} CURSOR={cursor if stage == 'unverified' else stage}{focus}{xbutton}{opening_phase}")
     return {"PASS": 0, "DIFF": 1}.get(status, 2)
 

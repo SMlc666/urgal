@@ -298,6 +298,23 @@ class PackageTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "^source_reference_layout$"):
                 self.isolate(entries, ref=True)
 
+    def test_rain_probe_metadata_is_bounded_and_only_for_matched_nosync(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "report.json"
+        base = dict(scope="sampled_opening_visual_checkpoints", status="OBSERVED_VISUAL_PASS",
+                    checkpoints=h.EXPECTED_CHECKPOINTS, vm_wait="NOT_RUN", audio="NOT_RUN")
+        proof = dict(status="DETECTED", first="rain.static", rain_onset_bounds_ms=[1000, 1100])
+        for mode, hint, accepted in (
+                (True, proof, proof), (False, proof, None),
+                (True, {**proof, "bytes": "invalid"}, None),
+                (True, {**proof, "rain_onset_bounds_ms": [0, True]}, None),
+                (True, {**proof, "rain_onset_bounds_ms": [0, 501]}, None),
+                (True, {**proof, "rain_onset_bounds_ms": [1200, 1100]}, None)):
+            path.write_text(json.dumps({**base, "rain_control": hint}), encoding="utf-8")
+            detail = {}
+            self.assertEqual(h.published_status(0, path, matched_nosync=mode, opening_details=detail),
+                             ("PASS", "first_visual_pause"))
+            self.assertEqual(detail.get("rain_replay"), accepted)
+
     def test_ambiguous_or_malformed_child_json_cannot_publish_a_difference(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "report.json"
         fields = '"scope":"sampled_opening_visual_checkpoints","first":"rain.art"'

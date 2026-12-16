@@ -345,7 +345,7 @@ def sanitized(result, scope):
     return {**base, "status": "ENVIRONMENT_BLOCKED"}
 
 
-def compare(root, *, virtual_pair=False):
+def compare(root, *, virtual_pair=False, rain_control=False):
     root = private_root(root)
     scope = "sampled_opening_visual_checkpoints"
     for role in ROLES:
@@ -373,9 +373,13 @@ def compare(root, *, virtual_pair=False):
         return early
     if opening["status"] != "OBSERVED_VISUAL_PASS":
         return opening
-    return {"status": "OBSERVED_VISUAL_PASS", "scope": scope,
-            "checkpoints": ["title", "loading", "rain", "letter", "visible_first_pause"],
-            "vm_wait": "NOT_RUN", "audio": "NOT_RUN"}
+    result = {"status": "OBSERVED_VISUAL_PASS", "scope": scope,
+              "checkpoints": ["title", "loading", "rain", "letter", "visible_first_pause"],
+              "vm_wait": "NOT_RUN", "audio": "NOT_RUN"}
+    if rain_control:
+        from opening_rain_control import detect
+        result["rain_control"] = detect(root / "opening" / "port", refs, **version)
+    return result
 
 
 def main(argv=None, env=os.environ):
@@ -387,7 +391,10 @@ def main(argv=None, env=os.environ):
             if argv == ["compare"]:
                 mode = env.get("SR_OPENING_VIRTUAL_PAIR")
                 require(mode in (None, "1"), "bad_run")
-                result = compare(root, virtual_pair=True) if mode == "1" else compare(root)
+                control = env.get("SR_OPENING_RAIN_REPLAY")
+                require(control in (None, "1") and (control is None or mode == "1"), "bad_run")
+                result = (compare(root, virtual_pair=True, **({"rain_control": True} if control else {}))
+                          if mode == "1" else compare(root))
             elif len(argv) == 2 and argv[0] == "capture" and argv[1] in ROLES:
                 result = capture(root, argv[1], env)
     except (OSError, ValueError, TypeError, KeyError, IndexError, RuntimeError,

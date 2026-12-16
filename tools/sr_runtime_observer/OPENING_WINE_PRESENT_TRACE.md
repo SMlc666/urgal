@@ -96,9 +96,18 @@ that bound, the core preset now also listens to Wine 9's narrower WGL
 channel. The exact [GLX driver's SwapBuffers entry](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/opengl.c#L3109-L3125)
 can yield `gl_driver_request` from the owning process. That line precedes
 drawable resolution; it neither proves use of the intended HWND nor
-promotes the renderer to `gl_swap_observed`. An absent marker leaves the
-backend unverified. The full preset and all phase/clock/byte checks stay
-unchanged.
+identifies the backend. An absent marker leaves the backend unverified.
+
+Wine 9’s [GL present tail](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/swapchain.c#L553-L587)
+banner follows both GDI fallback and WGL dispatch. The diagnostic now
+counts it as `gl_present_tail`, not as a GL swap. Interpret old
+`gl_swap_observed` logs only as having reached that ambiguous tail.
+The narrow `frametime` channel emits `present_worker_return` from
+[the command worker](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/cs.c#L662-L683)
+after its selected present operation returns, if there was a prior
+timed frame. It is attributed to the observed Wine process, not to a
+specific drawable. Neither line observes scanout, GPU/X server completion,
+or same-frame source pixels. All phase, clock, and byte limits still apply.
 
 ### Distinguishing composition from presentation
 

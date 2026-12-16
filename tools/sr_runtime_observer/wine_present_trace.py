@@ -8,8 +8,8 @@ import select
 import threading
 
 
-DEBUG_CORE = "-all,+timestamp,+pid,+x11drv,+ddraw,+wgl,err+winediag"
-DEBUG = "-all,+timestamp,+pid,+x11drv,+ddraw,+d3d,err+winediag"
+DEBUG_CORE = "-all,+timestamp,+pid,+x11drv,+ddraw,+wgl,+frametime,err+winediag"
+DEBUG = "-all,+timestamp,+pid,+x11drv,+ddraw,+d3d,+frametime,err+winediag"
 TRACE_FAILURES = frozenset({"trace_boot_byte_limit", "trace_byte_limit", "trace_line_limit", "trace_binding_limit",
                             "trace_event_limit", "trace_pipe_error"})
 BOOT_BYTE_LIMIT, BYTE_LIMIT, LINE_LIMIT = 64 * 1024 * 1024, 16 * 1024 * 1024, 8192
@@ -37,13 +37,14 @@ BLTFAST = re.compile(rb"iface " + PTR + rb", dst_x [0-9]{1,10}, dst_y [0-9]{1,10
 UNLOCK = re.compile(rb"iface " + PTR + rb", data " + PTR + rb"\.")
 RELEASE_DC = re.compile(rb"iface " + PTR + rb", dc " + PTR + rb"\.")
 WGL_DC = re.compile(rb"\(" + HEX + rb"\)")
+FRAME_DURATION = re.compile("Frame duration ([0-9]{1,10}) μs\\.".encode("utf-8"))
 GDI_COPY = re.compile(rb"Copying surface " + PTR + rb" to screen\.")
 PRESENT = re.compile(rb"swapchain " + PTR + rb", src_rect .{1,64}, dst_rect .{1,64}, "
                      rb"dst_window_override " + PTR + rb", swap_interval [0-9]{1,3}, flags " + HEX + rb"\.")
 FAMILIES = frozenset({
     "flip", "blt", "fill_request", "bltfast", "unlock", "release_dc",
     "front_write", "front_read", "clear_zero_rgb", "present_queue", "gdi_copy",
-    "gl_swap", "gl_driver_request", "gdi_requested",
+    "gl_present_tail", "gl_driver_request", "present_worker_return", "gdi_requested",
 })
 PRESENT_FAMILIES = FAMILIES - {"gdi_requested", "front_read"}
 FRONT_INTERVALS = frozenset({"zero", "positive", "unknown"})
@@ -174,13 +175,20 @@ class Trace:
             if (func == b"glxdrv_wglSwapBuffers" and (dc := WGL_DC.fullmatch(body))
                     and int(dc[1], 16)):
                 event = "gl_driver_request"
+        elif kind == b"trace" and channel == b"frametime":
+            # Wine 9 cs.c prints this only after the selected present op
+            # returns. The line carries neither HWND nor display completion.
+            if (func == b"wined3d_cs_exec_present" and (frame := FRAME_DURATION.fullmatch(body))
+                    and int(frame[1]) <= MASK):
+                event = "present_worker_return"
         elif kind == b"trace" and channel == b"d3d":
             if func == b"wined3d_swapchain_present" and PRESENT.fullmatch(body):
                 event = "present_queue"
             elif func == b"swapchain_gdi_frontbuffer_updated" and GDI_COPY.fullmatch(body):
                 event = "gdi_copy"
             elif func == b"swapchain_gl_present" and body == b"SwapBuffers called, Starting new frame":
-                event = "gl_swap"
+                # Same banner follows both the GDI fallback and WGL branches.
+                event = "gl_present_tail"
             elif func == b"wined3d_device_context_clear_rendertarget_view" and (clear := CLEAR.fullmatch(body)):
                 if int(clear[1], 16) & 1 and all(float(clear[i]) == 0 for i in (2, 3, 4)):
                     event = "clear_zero_rgb"
@@ -219,10 +227,7 @@ class Trace:
         families = Counter(event for _, event, _ in events)
         intervals = Counter(interval for _, event, interval in events if event == "front_write")
         interval_onsets, interval_recoveries = Counter(), Counter()
-        execution = set(families) & {"gdi_copy", "gl_swap"}
-        backend = {"gdi_copy": "gdi_copy_observed", "gl_swap": "gl_swap_observed"}
-        renderer = (backend[next(iter(execution))] if len(execution) == 1
-                    else "mixed_execution" if execution else "execution_unobserved")
+        renderer = "gdi_copy_observed" if "gdi_copy" in families else "execution_unobserved"
         onsets, recoveries = Counter(), Counter()
         transitions = Counter()
         for a, b in zip(samples, samples[1:]):
