@@ -42,7 +42,9 @@ jobs:
         github.head_ref == 'dot/51-synthetic-wine-ddraw' &&
         github.event.action == 'labeled' &&
         (github.event.label.name == 'generated-wine-cold-smoke' ||
-         github.event.label.name == 'generated-wine-visual-baseline')) ||
+         github.event.label.name == 'generated-wine-visual-baseline' ||
+         (github.event.label.name == 'generated-wine-cooperative-source' &&
+          github.actor == github.repository_owner && github.triggering_actor == github.repository_owner))) ||
        (github.event_name == 'workflow_dispatch' &&
         github.ref == 'refs/heads/dot/51-synthetic-wine-ddraw' &&
         inputs.build_generated_wine))
@@ -69,5 +71,9 @@ jobs:
           URGAL_NOBLE_VISUAL: >-
             ${{ ((github.event_name == 'workflow_dispatch' && inputs.run_generated_wine_visual_baseline) ||
                  (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
-                  github.event.label.name == 'generated-wine-visual-baseline')) && '1' || '0' }}
+                  (github.event.label.name == 'generated-wine-visual-baseline' ||
+                   github.event.label.name == 'generated-wine-cooperative-source'))) && '1' || '0' }}
+          URGAL_NOBLE_COOPERATIVE: >-
+            ${{ (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+                 github.event.label.name == 'generated-wine-cooperative-source') && '1' || '0' }}
         run: bash tools/hosted_synthetic/wine9_ddraw_source/hosted-build-noble-i386.sh

@@ -19,6 +19,7 @@ from wine_present_trace import FLIP, FRONT, HEADER, PRESENT, LiveTrace, Trace
 from xrecord_copyarea import verify_package
 from ddraw_execution_trace import event as execution_event, self_test as execution_test, stage4 as execution_stage4
 from ddraw_gdi_route import Bridge, configure as gdi_configure, verify_wined3d
+from ddraw_cooperative_receipt import SourceReceipt
 
 TITLE = "Urgal Synthetic DirectDraw"
 MODES = ("positive", "nosync")
@@ -77,16 +78,19 @@ def receipt_pending(record, phase, otherwise, sequence="baseline", *, module=Fal
 
 class DirectDrawTrace(Trace):
     """Reuse bounded Wine grammar; retain exact intervals privately for this fixture."""
-    def __init__(self, *, detail=False, bridge=False):
+    def __init__(self, *, detail=False, bridge=False, cooperative=False):
         super().__init__(armed=False)
         self.routes = []
         self.detail = detail
         self.backend = []
         self.backend_overflow = False
         self.bridge = Bridge() if bridge else None
+        self.source = SourceReceipt() if cooperative else None
 
     def _line(self, row):
         super()._line(row)
+        if self.source:
+            self.source.feed(row, len(self.backend))
         if self.incomplete or not self.armed:
             return
         observed = execution_event(row) if self.detail else None
@@ -120,9 +124,11 @@ class DirectDrawTrace(Trace):
 
 
 class Live(LiveTrace):
-    def __init__(self, *, detail=False, bridge=False):
+    def __init__(self, *, detail=False, bridge=False, cooperative=False):
         super().__init__()
-        self._trace = DirectDrawTrace(detail=detail,bridge=bridge)
+        self._trace = DirectDrawTrace(detail=detail,bridge=bridge,cooperative=cooperative)
+        if cooperative:
+            self.debug += ",wine-ddraw.exe:+urgalddraw"
         if detail:
             self.debug += ",+wgl"
         if bridge:
@@ -145,6 +151,22 @@ class Live(LiveTrace):
             pid, _ = next((p,h) for p,h,x in self._trace.maps if x == xid)
             return execution_stage4(self._trace.backend,pid,positive=profile=="positive")
 
+
+    def begin_source(self, xid, hwnd, profile):
+        with self._lock:
+            trace = self._trace
+            if trace.source is None or profile != "positive":
+                return
+            if check_route(route_proof(trace,xid,hwnd),profile,3):
+                pid, _ = next((p,h) for p,h,x in trace.maps if x == xid)
+                trace.source.begin(pid,len(trace.backend),partial=bool(trace.tail))
+
+    def source_receipt(self, profile):
+        with self._lock:
+            trace = self._trace
+            if trace.source is None or trace.incomplete or trace.backend_overflow or trace.tail:
+                return "source_unverified"
+            return trace.source.receipt(trace.backend,positive=profile=="positive")
 
     def begin_bridge(self, xid, hwnd, profile, image_base):
         with self._lock:
@@ -301,7 +323,8 @@ def enqueue(control, phase):
     require(os.pread(control.fd,5,0) == prefix[:phase], "command_commit")
 
 
-def collect(run, fixture, profile, sequence, *, detail=False, bridge=False, private_runtime=None):
+def collect(run, fixture, profile, sequence, *, detail=False, bridge=False, private_runtime=None, cooperative=False):
+    require(not cooperative or private_runtime is not None, "custom_source_runtime_required")
     if private_runtime is not None:
         require(detail and not bridge, "custom_disabled_detail")
         private_runtime.verify_fixture(fixture)
@@ -321,13 +344,18 @@ def collect(run, fixture, profile, sequence, *, detail=False, bridge=False, priv
             loader = private_runtime.loader
         relay = bridge and profile == "positive"
         configured = relay and verify_wined3d() and gdi_configure(run,env) and not observe.wine_cleanup(run/"wine16")
-        trace = Live(detail=detail,bridge=configured)
+        trace = Live(detail=detail,bridge=configured,cooperative=cooperative)
         env.update(WINEDEBUG=trace.debug,URGAL_SYNTH_DDRAW_SEQUENCE=sequence,
                    URGAL_SYNTH_DDRAW_CONTROL_WIN=control.environment()["URGAL_SYNTH_TRACE_WIN"],
                    URGAL_SYNTH_DDRAW_GDI_SITE="1" if configured else "0")
         if private_runtime is not None:
-            require(not env.get("URGAL_DDRAW_SOURCE_GENERATION") and not env.get("URGAL_SYNTH_DDRAW_COOPERATIVE")
-                    and "urgalddraw" not in env["WINEDEBUG"], "custom_channel_not_disabled")
+            require(not any(key in env for key in ("URGAL_DDRAW_SOURCE_GENERATION","URGAL_DDRAW_SOURCE_OWNER",
+                                                   "URGAL_SYNTH_DDRAW_COOPERATIVE")),
+                    "custom_channel_inherited")
+            if cooperative and profile == "positive":
+                env["URGAL_SYNTH_DDRAW_COOPERATIVE"] = "1"
+            if not cooperative:
+                require("urgalddraw" not in env["WINEDEBUG"], "custom_channel_not_disabled")
         process = subprocess.Popen([loader, str(fixture), profile], env=env,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.PIPE, start_new_session=True)
@@ -352,6 +380,8 @@ def collect(run, fixture, profile, sequence, *, detail=False, bridge=False, priv
                         require(observe.receiver(process, xid) == owner, "owned_receiver_changed")
                         if configured and phase == 4:
                             trace.begin_bridge(int(xid),hwnd,profile,module_base(record))
+                        if cooperative and phase == 4:
+                            trace.begin_source(int(xid),hwnd,profile)
                         enqueue(control, phase)
                         wait_until(process, lambda: fixture_receipt(record, phase, sequence, module=configured) == (hwnd, True),
                                    lambda: receipt_pending(record,phase,"public_api_receipt_unverified",sequence,module=configured))
@@ -383,8 +413,9 @@ def collect(run, fixture, profile, sequence, *, detail=False, bridge=False, priv
                                 require(observe.receiver(process,xid) == owner
                                         and check_route(trace.proof(int(xid),hwnd),profile,phase),
                                         "custom_receiver_unverified")
-                                return classify_disabled_positive(witness.state(),snapshots,
+                                optical = classify_disabled_positive(witness.state(),snapshots,
                                     trace.execution(int(xid),hwnd,profile))
+                                return (optical,trace.source_receipt(profile)) if cooperative else optical
                             raise
                         if private_runtime is not None:
                             # The unchanged timed bracket checks root+client.
@@ -405,7 +436,7 @@ def collect(run, fixture, profile, sequence, *, detail=False, bridge=False, priv
                                 print(f"SYNTH_DDRAW_STAGE4_GDI={label}:"
                                       f"{trace.gdi(int(xid),hwnd,profile)}", flush=True)
                 if private_runtime is not None:
-                    return "next_color"
+                    return ("next_color",trace.source_receipt(profile)) if cooperative else "next_color"
             finally:
                 observe.terminate(process)
 

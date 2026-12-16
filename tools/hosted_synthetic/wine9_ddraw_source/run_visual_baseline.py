@@ -1,4 +1,4 @@
-"""Generated-only, probe-disabled custom Wine RGB565 comparison."""
+"""Generated-only, independently observed custom Wine RGB565 comparison."""
 from contextlib import redirect_stderr, redirect_stdout
 from hashlib import sha256
 import io
@@ -151,10 +151,43 @@ def private_environment():
     return temp
 
 
+def controlled_source(run_profile):
+    try:
+        positive = run_profile("positive",cooperative=True)
+        nosync = run_profile("nosync",cooperative=True)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return "source_unverified"
+    if (not isinstance(positive,tuple) or len(positive) != 2 or
+            not isinstance(nosync,tuple) or len(nosync) != 2):
+        return "source_unverified"
+    if positive[0] == "next_color" or nosync[0] == "retained_black":
+        return "probe_perturbation"
+    if positive[0] != "retained_black" or nosync != ("next_color","channel_quiet"):
+        return "source_unverified"
+    return positive[1] if positive[1] in ("source_next_color","source_prior_black","source_other") else "source_unverified"
+
+
+def source_after_disabled(run_sequence):
+    """One exact package, all disabled controls first, then separate prefixes."""
+    sequences = ("baseline","no-withhold")
+    off = {sequence:paired(lambda name: run_sequence(sequence,name)) for sequence in sequences}
+    on = {sequence:"not_run_disabled_control" for sequence in sequences}
+    if all(comparison == "REPRODUCED_DISABLED" for _,comparison in off.values()):
+        for sequence in sequences:
+            observe.STOP.checkpoint()
+            on[sequence] = controlled_source(lambda name, *, cooperative: run_sequence(
+                sequence,name,cooperative=cooperative))
+    return off,on
+
+
 def main(argv):
-    if argv not in ([],["--no-withhold"]):
+    if argv not in ([],["--no-withhold"],["--cooperative"]):
         return 2
-    sequence = "no-withhold" if argv else "baseline"
+    cooperative = argv == ["--cooperative"]
+    sequences = ("baseline","no-withhold") if cooperative else ("no-withhold" if argv else "baseline",)
+    off = {sequence:({"positive":"not_observed","nosync":"not_observed"},"NOT_COMPARABLE")
+           for sequence in sequences}
+    on = {sequence:"not_run_disabled_control" for sequence in sequences}
     try:
         temp = private_environment()
         observe.enable_subreaper()
@@ -164,22 +197,33 @@ def main(argv):
             root=Path(work)
             fixture=runtime.compile_fixture(root)
 
-            def profile(name):
-                child=root/name
+            def run_sequence(sequence,name,*,cooperative=False):
+                child = root/f"{sequence}-{name}-{'on' if cooperative else 'off'}"
                 child.mkdir(mode=0o700)
                 with (child/"fixture.log").open("x") as log, redirect_stdout(log), redirect_stderr(log):
-                    row = visual.collect(child,fixture,name,sequence,detail=True,private_runtime=runtime)
+                    row = visual.collect(child,fixture,name,sequence,detail=True,private_runtime=runtime,
+                                         cooperative=cooperative)
                     runtime.verify_fixture(fixture)
                     return row
 
-            rows, comparison=paired(profile)
+            if cooperative:
+                off,on = source_after_disabled(run_sequence)
+            else:
+                sequence, = sequences
+                off[sequence] = paired(lambda name: run_sequence(sequence,name))
     except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-        rows, comparison={"positive":"not_observed","nosync":"not_observed"}, "NOT_COMPARABLE"
-    for name in ("positive","nosync"):
-        print(f"SYNTH_CUSTOM_DDRAW={sequence}:{name}:{rows[name]}")
-    print(f"SYNTH_CUSTOM_DDRAW_BASELINE={sequence}:{comparison}")
-    # Separate prerequisite, not a visual-parity pass or source receipt.
-    return 0 if comparison=="REPRODUCED_DISABLED" else 1
+        pass
+    for sequence in sequences:
+        rows,comparison = off[sequence]
+        for name in ("positive","nosync"):
+            print(f"SYNTH_CUSTOM_DDRAW={sequence}:{name}:{rows[name]}")
+        print(f"SYNTH_CUSTOM_DDRAW_BASELINE={sequence}:{comparison}")
+        if cooperative:
+            print(f"SYNTH_CUSTOM_DDRAW_SOURCE={sequence}:{on[sequence]}")
+    if cooperative:
+        return 0 if all(row in ("source_next_color","source_prior_black","source_other")
+                        for row in on.values()) else 1
+    return 0 if all(comparison == "REPRODUCED_DISABLED" for _,comparison in off.values()) else 1
 
 
 if __name__ == "__main__":

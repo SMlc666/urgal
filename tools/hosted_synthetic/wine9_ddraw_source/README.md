@@ -52,20 +52,23 @@ separate logical-location bit, not proof of presentation or freshness.
    probe-disabled run of the same generated fixture under the same
    custom build first. It must still reproduce the positive-black vs
    NoSync-color contrast to credit any instrumented observation.
-4. Opt in with `URGAL_SYNTH_DDRAW_COOPERATIVE=1` on the known
-   `wine-ddraw.exe` and enable its `urgalddraw` Wine debug channel only
-   on that generated process. The PE clears an inherited phase tag and
-   sets it just before positive phase-4 Flip, keeping it active while
-   the worker can execute. The patched no-3D path emits only a fixed
-   classification just before the existing BitBlt. Require one marker
-   on the same worker within the proven generation's exact GDI copy and
-   completion-bracket candidate, independent exact X11 observations
-   still black, and the unchanged strict oracle. Compare against an
-   explicit black and color fixture source and reject duplicate or
-   unbound markers. The patched DLL needs its own exact returned-site
-   RVA and module digest; **do not reuse** the distro binary's hash or
-   RVA 0xdc47f in `--gdi-relay`. Until the custom runner and these gates
-   are validated, there is no live source receipt.
+4. Only after the owner reviews this separate diagnostic, invoke
+   `run_visual_baseline.py --cooperative` in the same sealed generated
+   package environment. It reruns both disabled sequences first. If
+   either reproduction fails, it does not enable the source channel.
+   Each enabled sequence uses fresh positive and NoSync profiles and
+   the same generated PE and installed package; the channel is
+   positive-only at the phase-four API (NoSync is the quiet control).
+   The authenticated PE arms the opt-in with its already-created HWND.
+   At the existing copy, Wine requires that HWND to equal the
+   swapchain's destination and `WindowFromDC` of the actual BitBlt DC.
+   The source classification is read before the unmodified copy; it
+   and the actual API Boolean are traced after it. Only one fixed
+   source+copy pair between the authenticated phase-four copy-entry and
+   returned worker may qualify. The exact HWND↔XID and root,
+   named-desktop, and client X11 evidence are obtained independently.
+   Neither the API Boolean nor the HWND comparison claims an X server
+   request, completion fence, or scanout. No stock DLL RVA is assumed.
 5. Source classification, X11 request/route, server completion and
    independent root/child pixels remain separate. A next-color source
    plus continued black would narrow the generated loss to a later
@@ -314,5 +317,21 @@ two exact i386 packages out of the still-live build chroot and installs
 them together on the disposable runner, seals their custody, then invokes
 both generated sequences while the packages are still present. The only
 published output is the existing bounded profile and comparison receipts;
-packages, trace files, and frames are not artifacts. Nothing invokes the
-cooperative source channel.
+packages, trace files, and frames are not artifacts. The hosted
+connector still does not invoke the new source diagnostic or change
+its trigger; the optional entry point is standalone. Source classifications
+are fixed: `source_next_color`, `source_prior_black` or `source_other`
+all mean a qualified source at a true API-owned BitBlt alongside
+independent continued-black evidence, not delivery. A visibly changed
+contrast is `probe_perturbation`, and ambiguity, missing worker/label,
+or unavailable evidence is `source_unverified`. No linked enabled
+visual run has been qualified by the generated local protocol tests.
+
+
+The distinct opt-in GitHub label `generated-wine-cooperative-source` runs the
+generated-only `--cooperative` entry point with the same pinned package and
+custody checks. The wrapper prints only the fixed scope and source results.
+On that job the two disabled sequences run before any opt-in profile, under
+one bounded experiment. A normal head update or ordinary visual baseline
+does not run the cooperative source probe. Successful Win32 API ownership
+and return still do not prove an actual X11 copy or original-game parity.

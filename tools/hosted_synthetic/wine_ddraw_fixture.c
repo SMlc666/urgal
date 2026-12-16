@@ -16,6 +16,7 @@ static IDirectDrawSurface7 *front, *back;
 static DWORD flip_flags;
 static BOOL no_withhold;
 static BOOL cooperative_source;
+static HWND source_hwnd;
 static unsigned phase;
 
 static void mark(const char *label)
@@ -92,8 +93,12 @@ static void step(void)
     }
     // Cooperative disposable-Wine test only. The command stream may run
     // after Flip returns, so keep this final-generation tag until teardown.
-    if (cooperative_source && phase == 4)
-        require(SetEnvironmentVariableA("URGAL_DDRAW_SOURCE_GENERATION","4"), "blocked:source_probe_arm\n");
+    if (cooperative_source && phase == 4) {
+        char owner[16];
+        wsprintfA(owner, "%08lx", (unsigned long)(uintptr_t)source_hwnd);
+        require(SetEnvironmentVariableA("URGAL_DDRAW_SOURCE_OWNER", owner)
+                && SetEnvironmentVariableA("URGAL_DDRAW_SOURCE_GENERATION","4"), "blocked:source_probe_arm\n");
+    }
     require(IDirectDrawSurface7_Flip(front, NULL, flip_flags) == DD_OK, "blocked:flip\n");
     wsprintfA(row, "return:%u\n", phase);
     mark(row);
@@ -173,8 +178,9 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR args, int show)
     char source_opt_in[2];
     cooperative_source = !flip_flags && GetEnvironmentVariableA("URGAL_SYNTH_DDRAW_COOPERATIVE",
             source_opt_in,sizeof(source_opt_in)) == 1 && source_opt_in[0] == '1';
-    if (cooperative_source && GetEnvironmentVariableA("URGAL_DDRAW_SOURCE_GENERATION",NULL,0))
-        require(SetEnvironmentVariableA("URGAL_DDRAW_SOURCE_GENERATION",NULL), "blocked:source_probe_arm\n");
+    if (cooperative_source)
+        require(!GetEnvironmentVariableA("URGAL_DDRAW_SOURCE_GENERATION",NULL,0)
+                && !GetEnvironmentVariableA("URGAL_DDRAW_SOURCE_OWNER",NULL,0), "blocked:source_probe_arm\n");
     char sequence[16];
     DWORD count = GetEnvironmentVariableA("URGAL_SYNTH_DDRAW_SEQUENCE", sequence, sizeof(sequence));
     require(count > 0 && count < sizeof(sequence) &&
@@ -186,6 +192,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR args, int show)
     require(RegisterClassA(&cls), "blocked:window_class\n");
     HWND hwnd = CreateWindowExA(0, title, title, WS_POPUP, 0, 0, W, H, NULL, NULL, instance, NULL);
     require(hwnd != NULL, "blocked:window\n");
+    source_hwnd = hwnd;
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
     SetFocus(hwnd);

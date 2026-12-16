@@ -5,7 +5,9 @@ export LC_ALL=C
 umask 077
 cold="${URGAL_NOBLE_COLD:-0}"
 visual="${URGAL_NOBLE_VISUAL:-0}"
-[[ "$cold" =~ ^[01]$ && "$visual" =~ ^[01]$ && "$cold:$visual" != 1:1 ]]
+cooperative="${URGAL_NOBLE_COOPERATIVE:-0}"
+[[ "$cold" =~ ^[01]$ && "$visual" =~ ^[01]$ && "$cooperative" =~ ^[01]$ &&
+   "$cold:$visual" != 1:1 && "$cooperative:$visual" != 1:0 ]]
 
 [[ "${GITHUB_ACTIONS:-}:${GITHUB_REPOSITORY:-}" == true:SMlc666/urgal ]]
 . /etc/os-release
@@ -94,7 +96,7 @@ visual_preflight() {
     cc -std=c11 -Wall -Wextra -Werror -O2 "$here/test_custom_visual_identity.c" \
         -o "$scratch/identity-control" && "$scratch/identity-control" || return 1
     PYTHONPATH="$here:$here/..:$here/../../sr_runtime_observer" /usr/bin/python3 -B \
-        -m unittest test_visual_baseline || return 1
+        -m unittest test_visual_baseline test_cooperative_source || return 1
     timeout --kill-after=5s 25s xvfb-run -a -e "$scratch/xvfb.log" -s '-screen 0 640x480x16 -nolisten tcp' \
         /bin/sh "$here/cold-display-child.sh" preflight "$scratch" > "$scratch/noise" || return 1
     [[ "$(cat "$scratch/receipt")" == COLD_PREFLIGHT_STREAM_OK ]]
@@ -232,6 +234,23 @@ if [[ "$visual" == 1 ]]; then
     [[ "$visual_tools_ready" == 1 ]]
     checked_outer_apt visual_install bash "$here/apt-noble-outer.sh" visual-install
     checked visual_custody sudo bash "$here/seal-visual-package.sh"
+    if [[ "$cooperative" == 1 ]]; then
+        status=0
+        checked visual_cooperative timeout --foreground --kill-after=25s 420s /usr/bin/python3 -B \
+            "$here/run_visual_baseline.py" --cooperative || status=$?
+        grep -Ex \
+            -e 'SYNTH_CUSTOM_DDRAW=(baseline|no-withhold):(positive|nosync):(next_color|retained_black|stage4_pixels_unverified|stage4_worker_unverified|wrong_module|wrong_window|not_observed)' \
+            -e 'SYNTH_CUSTOM_DDRAW_BASELINE=(baseline|no-withhold):(REPRODUCED_DISABLED|NOT_COMPARABLE)' \
+            -e 'SYNTH_CUSTOM_DDRAW_SOURCE=(baseline|no-withhold):(not_run_disabled_control|source_unverified|source_next_color|source_prior_black|source_other)' \
+            "$work/visual_cooperative.log" || exit 1
+        [[ "$status" == 0 ]]
+        for sequence in baseline no-withhold; do
+            grep -Fxq "SYNTH_CUSTOM_DDRAW_BASELINE=$sequence:REPRODUCED_DISABLED" "$work/visual_cooperative.log"
+            grep -Exq "SYNTH_CUSTOM_DDRAW_SOURCE=$sequence:(source_next_color|source_prior_black|source_other)" \
+                "$work/visual_cooperative.log"
+        done
+        exit 0
+    fi
     visual_status=0
     visual_profile baseline || visual_status=1
     visual_profile no-withhold || visual_status=1

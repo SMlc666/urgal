@@ -70,7 +70,7 @@
 
  void wined3d_swapchain_cleanup(struct wined3d_swapchain *swapchain)
  {
-@@ -1272,6 +1274,56 @@
+@@ -1272,8 +1274,82 @@ static const struct wined3d_swapchain_ops swapchain_vk_ops =
      swapchain_frontbuffer_updated,
  };
 
@@ -94,20 +94,40 @@
 +    return !lstrcmpiW(name, L"wine-ddraw.exe");
 +}
 +
-+static void urgal_ddraw_classify_gdi_source(struct wined3d_swapchain *swapchain,
++/* The fixture supplies its actual freshly created Win32 owner only when it
++ * arms phase four. Never publish either the owner or the DC handle. */
++static BOOL urgal_ddraw_owned_destination(HWND window, HDC dc)
++{
++    WCHAR owner[9];
++    unsigned int i, digit;
++    ULONG value = 0;
++
++    if (!window || !dc || GetEnvironmentVariableW(L"URGAL_DDRAW_SOURCE_OWNER", owner, ARRAY_SIZE(owner)) != 8)
++        return FALSE;
++    for (i = 0; i < 8; ++i)
++    {
++        if (owner[i] >= '0' && owner[i] <= '9')
++            digit = owner[i] - '0';
++        else if (owner[i] >= 'a' && owner[i] <= 'f')
++            digit = owner[i] - 'a' + 10;
++        else
++            return FALSE;
++        value = value * 16 + digit;
++    }
++    return (ULONG_PTR)window == value && WindowFromDC(dc) == window;
++}
++
++static enum urgal_ddraw_source_kind urgal_ddraw_classify_gdi_source(struct wined3d_swapchain *swapchain,
 +        const struct wined3d_dc_info *front, HDC src, HDC dst, const RECT *rect, const POINT *offset)
 +{
 +    const struct urgal_ddraw_source *bound = &front->urgal_ddraw_source;
 +    const struct wined3d_texture *texture = swapchain->front_buffer;
 +    const struct wined3d_texture_sub_resource *sub = &texture->sub_resources[0];
-+    static const char * const label[] = {"unverified", "color_next", "matches_prior_black", "other"};
-+    enum urgal_ddraw_source_kind kind = URGAL_DDRAW_UNVERIFIED;
-+    BOOL sysmem = !!(sub->locations & WINED3D_LOCATION_SYSMEM);
 +    DIBSECTION dib;
 +
 +    /* GetObjectW normalizes stride and orientation: use the verified
 +     * D3DKMT creation pitch and known top-down layout, not those fields. */
-+    if (src && dst && src == bound->dc && front->bitmap == bound->bitmap
++    if (src && dst && (sub->locations & WINED3D_LOCATION_SYSMEM) && src == bound->dc && front->bitmap == bound->bitmap
 +            && rect->left == 0 && rect->top == 0 && rect->right == 640 && rect->bottom == 480
 +            && !offset->x && !offset->y && !texture->resource.map_count && !sub->map_count
 +            && !sub->offset && !sub->user_memory && bound->bits
@@ -120,23 +140,45 @@
 +            && dib.dsBm.bmBitsPixel == 16 && dib.dsBm.bmPlanes == 1
 +            && dib.dsBmih.biCompression == BI_BITFIELDS && dib.dsBitfields[0] == 0xf800
 +            && dib.dsBitfields[1] == 0x07e0 && dib.dsBitfields[2] == 0x001f)
-+        kind = urgal_ddraw_classify565(bound->bits, bound->size, bound->pitch);
-+    TRACE_(urgalddraw)("generation 4 source %s sysmem_valid %u.\n", label[kind], (unsigned int)sysmem);
++        return urgal_ddraw_classify565(bound->bits, bound->size, bound->pitch);
++    return URGAL_DDRAW_UNVERIFIED;
 +}
 +
  static void swapchain_gdi_frontbuffer_updated(struct wined3d_swapchain *swapchain)
  {
++    static const char * const label[] = {"unverified", "color_next", "matches_prior_black", "other"};
++    enum urgal_ddraw_source_kind source = URGAL_DDRAW_UNVERIFIED;
++    BOOL probe, owned = FALSE, copied;
++    unsigned int sysmem = 0;
      struct wined3d_dc_info *front;
-@@ -1306,6 +1358,8 @@
+     POINT offset = {0, 0};
+     HDC src_dc, dst_dc;
+@@ -1306,9 +1382,23 @@ static void swapchain_gdi_frontbuffer_updated(struct wined3d_swapchain *swapchai
              swapchain->front_buffer->resource.height);
      IntersectRect(&draw_rect, &draw_rect, &swapchain->front_buffer_update);
 
-+    if (swapchain->urgal_ddraw_source_in_present && urgal_ddraw_source_enabled())
-+        urgal_ddraw_classify_gdi_source(swapchain, front, src_dc, dst_dc, &draw_rect, &offset);
-     BitBlt(dst_dc, draw_rect.left - offset.x, draw_rect.top - offset.y,
+-    BitBlt(dst_dc, draw_rect.left - offset.x, draw_rect.top - offset.y,
++    probe = swapchain->urgal_ddraw_source_in_present && urgal_ddraw_source_enabled();
++    if (probe && (owned = urgal_ddraw_owned_destination(window, dst_dc)))
++    {
++        sysmem = !!(swapchain->front_buffer->sub_resources[0].locations & WINED3D_LOCATION_SYSMEM);
++        if (sysmem)
++            source = urgal_ddraw_classify_gdi_source(swapchain, front, src_dc, dst_dc, &draw_rect, &offset);
++    }
++
++    copied = BitBlt(dst_dc, draw_rect.left - offset.x, draw_rect.top - offset.y,
              draw_rect.right - draw_rect.left, draw_rect.bottom - draw_rect.top,
              src_dc, draw_rect.left, draw_rect.top, SRCCOPY);
-@@ -1318,6 +1372,7 @@
++    if (probe)
++    {
++        TRACE_(urgalddraw)("generation 4 source %s sysmem_valid %u.\n", label[source], sysmem);
++        TRACE_(urgalddraw)("generation 4 destination %s copy %s.\n",
++                owned ? "owned" : "unverified", copied ? "true" : "false");
++    }
+     ReleaseDC(window, dst_dc);
+
+     SetRectEmpty(&swapchain->front_buffer_update);
+@@ -1318,6 +1408,7 @@ static void swapchain_gdi_present(struct wined3d_swapchain *swapchain,
          const RECT *src_rect, const RECT *dst_rect, unsigned int swap_interval, uint32_t flags)
  {
      struct wined3d_dc_info *front, *back;
@@ -144,7 +186,7 @@
      HBITMAP bitmap;
      void *data;
      HDC dc;
-@@ -1328,20 +1383,25 @@
+@@ -1328,20 +1419,25 @@ static void swapchain_gdi_present(struct wined3d_swapchain *swapchain,
      /* Flip the surface data. */
      dc = front->dc;
      bitmap = front->bitmap;
