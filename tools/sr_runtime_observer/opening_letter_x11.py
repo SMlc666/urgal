@@ -6,7 +6,7 @@ import sys
 import time
 
 from opening_escape_stable import NS_MS, Unobserved
-from opening_escape_x11 import I, XL, Recorder, record_scope, recorder
+from opening_escape_x11 import I, XL, Recorder, record_authority, record_scope, recorder
 from opening_letter_route import TARGET
 from xrecord_escape import FROM_SERVER, KEY_PRESS, KEY_RELEASE, PACKET, EdgePair, KeyReceipt
 
@@ -188,13 +188,79 @@ class _LongHoldPair(EdgePair):
     max_hold_ms = LONG_HOLD_CAP_MS
 
 
+class _PortReleaseScope:
+    """Read the same exact port-window predicates on the input connection."""
+
+    def __init__(self, mouse):
+        from opening_x11_diagnostic import Attributes, Display
+        self.mouse = mouse
+        self.view = Display(mouse.x11,mouse.ctrl)
+        p, d = c.POINTER, c.c_void_p
+        # Use the recorder's authenticated connection and active error latch.
+        for name, result, args in (
+            ("XInternAtom", XL, [d, c.c_char_p, I]),
+            ("XGetWindowAttributes", I, [d, XL, p(Attributes)]),
+            ("XTranslateCoordinates", I, [d, XL, XL, I, I, p(I), p(I), p(XL)]),
+            ("XQueryTree", I, [d, XL, p(XL), p(XL), p(p(XL)), p(c.c_uint)]),
+            ("XGetWindowProperty", I, [d, XL, XL, c.c_long, c.c_long, I, XL,
+                                       p(XL), p(I), p(XL), p(XL), p(d)]),
+        ):
+            function = getattr(mouse.x11,name)
+            function.restype, function.argtypes = result,args
+        self.pid_atom = mouse.x11.XInternAtom(mouse.ctrl,b"_NET_WM_PID",1)
+        if not self.pid_atom or not mouse.root or mouse.error:
+            raise Unobserved("input_scope")
+
+    def check(self):
+        mouse = self.mouse
+        window, api, display = mouse.window, mouse.x11, mouse.ctrl
+        record_authority(window)
+        xid = window.xid
+        focus, revert = XL(), I()
+        if (mouse.error or not api.XGetInputFocus(display,c.byref(focus),c.byref(revert))
+                or focus.value != xid or xid == mouse.root):
+            raise Unobserved("input_scope")
+        attr = self.view.attrs(xid)
+        if ((attr.root,attr.width,attr.height,attr.depth,attr.window_class,attr.map_state)
+                != (mouse.root,640,480,24,1,2)):
+            raise Unobserved("input_scope")
+        # xdotool uses parent-relative x/y for a direct root child; with a
+        # zero-width border its root translation is the same. Preserve its
+        # exact coordinate semantics even for a bordered window.
+        if attr.border_width and self.view.tree(xid)[1] == mouse.root:
+            origin = attr.x, attr.y
+        else:
+            origin = self.view.origin(xid,mouse.root)
+        if origin != (0,0) or mouse.error:
+            raise Unobserved("input_scope")
+        data = c.c_void_p()
+        kind, fmt, count, left = XL(), I(), XL(), XL()
+        try:
+            result = api.XGetWindowProperty(display,xid,self.pid_atom,0,1,0,6,c.byref(kind),
+                                            c.byref(fmt),c.byref(count),c.byref(left),c.byref(data))
+            # Xlib represents format-32 data as longs, including on LP64.
+            if (result or mouse.error or (kind.value,fmt.value,count.value,left.value) != (6,32,1,0)
+                    or not data or c.cast(data,c.POINTER(XL))[0] != window.expected_pid):
+                raise Unobserved("input_scope")
+        finally:
+            if data:
+                api.XFree(data)
+
+
 def actuate_story_clear_hold(window, approve, checkpoint, sample):
     """One verified long delivered Button1 pair; cleanup never earns evidence."""
+    from opening_first_route import OwnedOpeningWindow
     frames = []
     clock = time.monotonic_ns
     with recorder(window, factory=Mouse) as mouse:
         mouse.pair = _LongHoldPair()
         record_scope(window)
+        port_scope = None
+        if type(window) is OwnedOpeningWindow and (window.role,window.depth) == ("port",24):
+            try:
+                port_scope = _PortReleaseScope(mouse)
+            except (OSError, ValueError, AttributeError) as exc:
+                raise Unobserved("input_scope") from exc
         mouse.pump(clock())
         mouse.check_clear(focus=True)
         mouse.check_button(False)
@@ -223,7 +289,10 @@ def actuate_story_clear_hold(window, approve, checkpoint, sample):
                 mouse.pump(release_at)
             checkpoint()
             try:
-                record_scope(window)
+                if port_scope is None:
+                    record_scope(window)
+                else:
+                    port_scope.check()
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 raise Unobserved("input_scope") from exc
             mouse.check_held_focus()

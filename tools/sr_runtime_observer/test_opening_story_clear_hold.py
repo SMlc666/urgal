@@ -169,7 +169,9 @@ class LongClearTests(TestCase):
         for options in ({"ticks": 60}, {"wrong": True}, {"duplicate": True}, {"armed": False}):
             self.assertIsNone(pair(action._LongHoldPair, **options))
 
-    def actuate_generated(self, *, duration=2, lose=False, prepare_delay=0):
+    def actuate_generated(self, *, duration=2, lose=False, prepare_delay=0,
+                          port=False, direct_delay=0, direct_failure=False):
+        from opening_first_route import OwnedOpeningWindow
         now, calls, pieces = [10*NS_MS], [], []
         class Mouse:
             error = False
@@ -202,22 +204,45 @@ class LongClearTests(TestCase):
             checks[0] += 1
             if checks[0] == 2:
                 now[0] += prepare_delay * NS_MS
+        window = object.__new__(OwnedOpeningWindow) if port else None
+        if port:
+            window.role,window.depth = "port",24
+        direct_log = []
+        class Direct:
+            def __init__(self, _):
+                direct_log.append(("setup",now[0]))
+                now[0] += NS_MS
+            def check(self):
+                direct_log.append(("guard",now[0]))
+                now[0] += direct_delay*NS_MS
+                if direct_failure:
+                    raise Unobserved("input_scope")
         with patch.object(action.time, "monotonic_ns", lambda:now[0]), \
                 patch.object(action, "recorder", lambda *a,**k:nullcontext(Mouse())), \
-                patch.object(action, "record_scope", scope):
-            run = lambda: action.actuate_story_clear_hold(None,lambda:self.before,lambda:None,sample)
-            if lose:
+                patch.object(action, "record_scope", scope), patch.object(action,"_PortReleaseScope",Direct):
+            run = lambda: action.actuate_story_clear_hold(window,lambda:self.before,lambda:None,sample)
+            if lose or direct_failure:
                 with self.assertRaisesRegex(Unobserved,"input_scope"):
                     run()
                 result = None
-            elif prepare_delay:
+            elif prepare_delay and not port:
                 with self.assertRaises(action.StoryClearTimingRefusal) as caught:
                     run()
                 self.assertEqual(caught.exception.reason,"release_preparation_limit")
                 result = None
             else:
                 result = run()
-        self.assertEqual(calls,[("eligible",KEY_PRESS),("cleanup" if lose or prepare_delay else "eligible",KEY_RELEASE)])
+        self.assertEqual(calls,[("eligible",KEY_PRESS),("eligible" if result else "cleanup",KEY_RELEASE)])
+        if port:
+            self.assertEqual(checks[0],1)  # No subprocess-backed check at release.
+            self.assertEqual([what for what,_ in direct_log],["setup","guard"])
+            if result:
+                _,(down,up),_,_ = result
+                self.assertLessEqual(direct_log[0][1],down.begin)
+                self.assertEqual(direct_log[1][1]-down.begin,220*NS_MS)
+                self.assertEqual(up.begin-direct_log[1][1],direct_delay*NS_MS)
+        else:
+            self.assertEqual(direct_log,[])
         return result,pieces
 
     def test_actual_actuator_sends_one_pair_or_cleanup_only_on_failed_focus(self):
@@ -238,6 +263,16 @@ class LongClearTests(TestCase):
                 self.assertTrue(all(b.begin-a.end >= 12*NS_MS for a,b in zip(spans,spans[1:])))
                 self.assertEqual(up.begin-down.begin,220*NS_MS)
                 self.assertEqual(held_pixels(before,down,up,frames),"old_ink")
+
+    def test_exact_port_release_guard_reuses_connection_and_times_out_closed(self):
+        old,_ = self.actuate_generated(prepare_delay=41)
+        self.assertIsNone(old)
+        faster,_ = self.actuate_generated(port=True,prepare_delay=41,direct_delay=4)
+        before,(down,up),frames,_ = faster
+        self.assertEqual(up.begin-down.begin,224*NS_MS)
+        self.assertEqual(held_pixels(before,down,up,frames),"old_ink")
+        lost,_ = self.actuate_generated(port=True,direct_delay=4,direct_failure=True)
+        self.assertIsNone(lost)
 
     def test_long_acquisitions_without_two_late_samples_are_still_refused(self):
         (before,(down,up),frames,_),_ = self.actuate_generated(duration=39)

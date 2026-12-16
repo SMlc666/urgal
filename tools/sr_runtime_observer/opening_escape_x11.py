@@ -78,8 +78,8 @@ def bind():
     return x11, xtst
 
 
-def record_scope(window):
-    from opening_first_route import OwnedOpeningWindow, VirtualOpeningWindow
+def record_authority(window):
+    from opening_first_route import OwnedOpeningWindow
     if (not isinstance(window, OwnedOpeningWindow) or not window.exact_focus
             or not re.fullmatch(":[1-9][0-9]{0,4}", window.display)
             or type(window.xid) is not int or not 1 < window.xid <= 0x1fffffff
@@ -90,6 +90,11 @@ def record_scope(window):
     if (not cookie.is_absolute() or not stat.S_ISREG(node.st_mode)
             or node.st_uid != os.getuid() or node.st_mode & 0o077):
         raise Unobserved("input_scope")
+
+
+def record_scope(window):
+    from opening_first_route import VirtualOpeningWindow
+    record_authority(window)
     if isinstance(window, VirtualOpeningWindow):
         window.verify_input_boundary()
     else:
