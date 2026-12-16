@@ -178,6 +178,38 @@ class TraceIntegration(unittest.TestCase):
                 if valid:
                     self.assertEqual(json.loads(result[1]), row)
 
+    def test_completion_event_request_count_is_bounded_and_never_a_completion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "report.json"
+            counts = {"owned_full_upload_request": 3, "owned_partial_upload_request": 1}
+            valid = {"status": "exact_target_requests_observed", "counts": counts}
+            for field, allowed in (
+                ({}, True),  # Legacy receipts leave the bit unknown, not false.
+                ({"completion_event_requests": 0}, True),
+                ({"completion_event_requests": 4}, True),
+                ({"completion_event_requests": -1}, False),
+                ({"completion_event_requests": 5}, False),
+                ({"completion_event_requests": False}, False),
+                ({"completion_event_requests": {"count": 1}}, False),
+                ({"completion_events_observed": 1}, False),
+                ({"completion_event_requests": 0, "segment": 1}, False),
+            ):
+                row = receipt()
+                row["trace"].update({
+                    "x11_copyarea": {"status": "exact_target_not_observed"},
+                    "x11_shm": dict(valid, **field),
+                })
+                path.write_text(json.dumps(row), encoding="ascii")
+                result = present.published(2, path, hosted.read_report)
+                self.assertEqual(result is not None, allowed)
+                if allowed:
+                    self.assertEqual(json.loads(result[1]), row)
+            for family in ("x11_copyarea", "x11_shm"):
+                row = receipt()
+                row["trace"][family] = {"status": "exact_target_not_observed", "completion_event_requests": 0}
+                path.write_text(json.dumps(row), encoding="ascii")
+                self.assertIsNone(present.published(2, path, hosted.read_report))
+
     def test_optional_interval_metadata_accepts_legacy_and_rejects_inconsistency(self):
         from copy import deepcopy
 

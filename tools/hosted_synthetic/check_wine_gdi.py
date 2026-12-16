@@ -362,6 +362,11 @@ def collect(run, path, *, relay=False, copyarea=False):
                                           "ambiguous": {}}, "fixture_shm_clock_alignment_unverified")
                     print("SYNTH_TRANSPORT_CLOCK=single_shm_request_between_two_window_samples:VERIFIED",
                           flush=True)
+                    # This qualifies only the original request's optional
+                    # event flag, not a server completion or visible scanout.
+                    require(dict(tap.roi_shm_flags) == {False: 1},
+                            "fixture_shm_completion_request_flag_unverified")
+                    print("SYNTH_MIT_SHM_COMPLETION_EVENT_REQUEST=not_requested:VERIFIED", flush=True)
                 if relay:
                     require(relay_statuses == ["VERIFIED"] * 3, "optional_relay_unverified")
             finally:

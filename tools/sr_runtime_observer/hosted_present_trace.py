@@ -177,9 +177,16 @@ def x11_request_count(value, keys, maximum, *, extension=False):
         return None
     status = value.get("status")
     if status == "exact_target_requests_observed":
-        if set(value) != {"status", "counts"} or not value["counts"] or not count_map(value["counts"], keys, maximum):
+        required = {"status", "counts"}
+        allowed = required | {"completion_event_requests"} if extension else required
+        if not required <= set(value) <= allowed or not value["counts"] or not count_map(value["counts"], keys, maximum):
             return None
-        return sum(value["counts"].values())
+        total = sum(value["counts"].values())
+        if "completion_event_requests" in value:
+            n = value["completion_event_requests"]
+            if type(n) is not int or not 0 <= n <= total:
+                return None
+        return total
     empty = ("unavailable", "exact_target_not_observed", "extension_unavailable") if extension else (
         "unavailable", "exact_target_not_observed")
     return 0 if status in empty and set(value) == {"status"} else None
