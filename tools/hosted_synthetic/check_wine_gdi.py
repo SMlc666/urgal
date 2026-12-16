@@ -102,10 +102,10 @@ def pixel_pending(observed, expected, prior, phase):
 
 
 class WindowTrace(LiveTrace):
-    def __init__(self, *, relay=False):
+    def __init__(self, *, relay=False, stretch=False):
         super().__init__(core=True)
         if relay:
-            self._trace = FixtureRelay()
+            self._trace = FixtureRelay(stretch=stretch)
 
     def begin_relay(self, ids, handles, phase):
         with self._lock:
@@ -200,14 +200,15 @@ def wait_until(process, predicate, pending):
     raise StageError(pending() if callable(pending) else pending)
 
 
-def relay_config(run, env):
+def relay_config(run, env, *, stretch=False):
     # isolated_display has just created/validated this per-invocation prefix.
     if Path(env["WINEPREFIX"]).resolve() != run / "wine16":
         return False
     try:
         result = subprocess.run(
             ["/usr/bin/wine", "reg", "add", r"HKCU\Software\Wine\Debug",
-             "/v", "RelayInclude", "/t", "REG_SZ", "/d", "gdi32.BitBlt", "/f"],
+             "/v", "RelayInclude", "/t", "REG_SZ", "/d",
+             "gdi32.StretchBlt" if stretch else "gdi32.BitBlt", "/f"],
             env=dict(env, WINEDEBUG="-all"), stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
         return result.returncode == 0
@@ -227,16 +228,18 @@ def relay_outcome(trace, process):
         time.sleep(.02)
 
 
-def collect(run, path, *, relay=False):
+def collect(run, path, *, relay=False, stretch=False):
     with (observe.isolated_display(run, 16), observe.input_trace(run, "gdi") as record,
           observe.input_trace(run, "gdi-control") as control):
         env = record.environment()
         env["URGAL_SYNTH_GDI_CONTROL_WIN"] = control.environment()["URGAL_SYNTH_TRACE_WIN"]
         env["WINEDEBUG"] = "-all,+timestamp,+pid,+x11drv"
-        relay_ready = relay and relay_config(run, env)
+        if stretch:
+            env["URGAL_SYNTH_GDI_FIXTURE_STRETCH"] = "1"
+        relay_ready = relay and relay_config(run, env, stretch=stretch)
         if relay_ready:
             env["WINEDEBUG"] += ",wine-gdi.exe:+relay,wine-gdi.exe:+win"
-        trace = WindowTrace(relay=relay_ready)
+        trace = WindowTrace(relay=relay_ready, stretch=stretch)
         relay_statuses = []
         process = subprocess.Popen(["/usr/bin/wine", path], env=env, start_new_session=True,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -294,7 +297,8 @@ def collect(run, path, *, relay=False):
                     if relay and phase:
                         status = relay_outcome(trace, process) if relay_ready else "NOT_RUN_CONFIG"
                         relay_statuses.append(status)
-                        print(f"SYNTH_GDI_RELAY={label}:{status}", flush=True)
+                        prefix = "SYNTH_GDI_STRETCH_RELAY" if stretch else "SYNTH_GDI_RELAY"
+                        print(f"{prefix}={label}:{status}", flush=True)
                 if relay:
                     require(relay_statuses == ["VERIFIED"] * 3, "optional_relay_unverified")
             finally:
@@ -371,7 +375,8 @@ if __name__ == "__main__":
             self_test()
         else:
             argv = sys.argv[1:]
-            relay = argv[:1] == ["--relay"]
+            stretch = argv[:1] == ["--stretch-relay"]
+            relay = stretch or argv[:1] == ["--relay"]
             if relay:
                 argv = argv[1:]
             require(len(argv) == 1, "gdi_arguments")
@@ -381,7 +386,7 @@ if __name__ == "__main__":
             gdi = run / "gdi"
             gdi.mkdir(mode=0o700)
             observe.enable_subreaper()
-            collect(gdi, path, relay=relay)
+            collect(gdi, path, relay=relay, stretch=stretch)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print("SYNTH_GDI_API=BLOCKED " +
               (str(error) if type(error) is StageError else type(error).__name__), file=sys.stderr)
