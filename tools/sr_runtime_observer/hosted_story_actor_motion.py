@@ -204,8 +204,10 @@ class PassiveActorInput(Recorder):
 
 
 def capture_motion(window,native,scope,terminal,checkpoint,verify_owner,*,clock=time.monotonic_ns,sleep=time.sleep,
-                   after_close=None):
+                   after_close=None,cadence=None):
     """The verified terminal frame is from the actual in-process story route."""
+    if cadence is not None and after_close is not None:
+        raise ValueError("colon cadence and actor tail are mutually exclusive")
     if (after_close is not None and not callable(after_close)):
         raise TypeError("invalid private actor tail continuation")
     if (not isinstance(window,VirtualOpeningWindow) or type(terminal) is not Sample
@@ -225,9 +227,13 @@ def capture_motion(window,native,scope,terminal,checkpoint,verify_owner,*,clock=
                 return refusal("actor_effect_visible_anchor_unverified")
             previous_body = _body(terminal.image)
             book_seen = False
+            book = None
+            if cadence is not None:
+                from opening_port_actor_passive import Book
+                book = Book()
 
             def sample():
-                nonlocal book_seen
+                nonlocal book_seen,book
                 begin = clock()
                 listen.check_clear(focus=True)
                 before = stable_native(native._read)
@@ -244,11 +250,19 @@ def capture_motion(window,native,scope,terminal,checkpoint,verify_owner,*,clock=
                         or _body(image) != previous_body):
                     raise Unobserved("actor_effect_bracket")
                 book_seen |= sum(image.crop(MES_BOOK).convert("L").histogram()[220:]) >= 40
-                return Sample(scope,Interval(begin,clock()),NATIVE_WAIT,NATIVE_WAIT,image)
+                ended=clock()
+                if book is not None:
+                    try:
+                        book.add(image)
+                    except (OSError,ValueError,TypeError,RuntimeError):
+                        book=None  # Cadence liveness only, not presence.
+                return Sample(scope,Interval(begin,ended),NATIVE_WAIT,NATIVE_WAIT,image)
 
             # Setup can take longer than a frame. Requalify the exact same
             # in-process receiver under the passive listener before starting.
             anchor = Endpoint(scope,sample().interval)
+            if book is not None:
+                book=Book()  # The anchor does not count as sampled liveness.
             calls = 0
             drained = False
             def verify_lease(candidate):
@@ -263,13 +277,19 @@ def capture_motion(window,native,scope,terminal,checkpoint,verify_owner,*,clock=
                     return book_seen and stable_native(native._read) == binding
                 return True
 
-            row = passive(anchor,sample,verify_lease,checkpoint,clock=clock,sleep=sleep)
+            side = ({"cadence":cadence,"cadence_ready":lambda: drained and book is not None and book.live()}
+                    if cadence is not None else {})
+            row = passive(anchor,sample,verify_lease,checkpoint,clock=clock,sleep=sleep,**side)
             if calls != 2 and row["status"] != "NOT_RUN":
                 return refusal("actor_effect_scope")
         result = validate(row) or refusal("actor_effect_bracket")
     except (OSError, ValueError, RuntimeError, TypeError, AttributeError, SubprocessError) as err:
         reason = str(err) if isinstance(err,Unobserved) and str(err) in REASONS else "actor_effect_bracket"
         return refusal(reason)
+    if (cadence is not None and calls == 2 and drained
+            and not listen.context and not listen.error and not listen.pair.invalid):
+        from opening_live_actor_cadence import _after_recorder
+        _after_recorder(cadence)
     if (after_close is not None and calls == 2 and drained
             and not listen.context and not listen.error and not listen.pair.invalid
             and result["status"] == "OBSERVED"):

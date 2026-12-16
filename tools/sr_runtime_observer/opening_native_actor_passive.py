@@ -17,7 +17,8 @@ class Endpoint:
     interval: object
 
 
-def passive(endpoint, sample, verify_lease, checkpoint, *, clock, sleep, role="original", classify_static=False):
+def passive(endpoint, sample, verify_lease, checkpoint, *, clock, sleep, role="original", classify_static=False,
+            cadence=None, cadence_ready=None):
     """Sample only under a caller-owned uninterrupted original acquisition lease.
 
     The callback returns Sample for the same role and independently
@@ -40,6 +41,10 @@ def passive(endpoint, sample, verify_lease, checkpoint, *, clock, sleep, role="o
         now = clock()
         if not 0 <= now-prior <= 80*MS or verify_lease(endpoint) is not True:
             return refusal("actor_effect_scope")
+        ticket = None
+        if cadence is not None and callable(cadence_ready):
+            from opening_live_actor_cadence import _bind
+            ticket = _bind(cadence,endpoint,role,clock)
         frames = []
         deadline = now + 9_000*MS
         while len(frames) < 256 and clock() < deadline:
@@ -63,6 +68,15 @@ def passive(endpoint, sample, verify_lease, checkpoint, *, clock, sleep, role="o
         if verify_lease(endpoint) is not True:
             return refusal("actor_effect_scope")
         take = Take(role,expected,REGIONS,tuple(frames))
+        if ticket is not None:
+            # The Take was minted here after final recorder/scope checks,
+            # not by a previous role, an earlier closure or report reader.
+            from opening_live_actor_cadence import _verified
+            try:
+                if cadence_ready() is True:
+                    _verified(ticket,endpoint,take,lambda exact: exact is take)
+            except (OSError,ValueError,TypeError,RuntimeError,AttributeError):
+                pass  # An optional cadence refusal cannot erase presence.
         return evaluate(take,verify_take=lambda candidate: candidate is take,classify_static=classify_static)
     except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
         return refusal("actor_effect_bracket")
