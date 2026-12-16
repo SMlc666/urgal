@@ -28,7 +28,9 @@ def write_signal(path):
         samples.byteswap()
     with path.open("xb") as out:
         out.write(samples.tobytes())
-        out.write(bytes(6 * SEC_BYTES))
+        # Keep the owned producer alive across capture startup/batching; the
+        # scored prefix and its contiguous-quiet requirement do not change.
+        out.write(bytes(10 * SEC_BYTES))
 
 
 def continuous_quiet_after_pilot(raw):
@@ -120,12 +122,6 @@ def run(monitor):
             raise ValueError("unexpected_stream")
         generated = root/"generated"
         write_signal(generated)
-        producer = launch(["pacat", "--playback", "--raw", "--device=sr_audio_fixture",
-                           "--format=s16le", "--rate=44100", "--channels=2", "--latency-msec=25",
-                           str(generated)])
-        stack.callback(obs.terminate, producer)
-        prod_idx = wait_stream(daemon, producer, "sink", "sink-inputs", sink)
-
         capture = root/"retained"
         output = stack.enter_context(capture.open("xb"))
         err = stack.enter_context((root/"diagnostic").open("x+b"))
@@ -135,7 +131,12 @@ def run(monitor):
         caught = None
         try:
             rec_idx = wait_stream(daemon, recorder, "source", "source-outputs", source)
-            deadline = time.monotonic() + 6
+            producer = launch(["pacat", "--playback", "--raw", "--device=sr_audio_fixture",
+                               "--format=s16le", "--rate=44100", "--channels=2", "--latency-msec=25",
+                               str(generated)])
+            stack.callback(obs.terminate, producer)
+            prod_idx = wait_stream(daemon, producer, "sink", "sink-inputs", sink)
+            deadline = time.monotonic() + 9
             while time.monotonic() < deadline:
                 obs.STOP.checkpoint()
                 if (not obs.leader_running(daemon) or not obs.leader_running(producer) or
