@@ -86,6 +86,19 @@ class StartRoute(unittest.TestCase):
         self.assertEqual(pair.compare(self.out, REFS)["status"], "PASS")
 
     @patch.object(pair, "SAMPLES", 46)
+    def test_sensitivity_replay_freezes_rain_tiles_without_editing_receipt(self):
+        self.record("original")
+        self.record("port")
+        manifest = self.out / "port" / "manifest.json"
+        before = manifest.read_bytes()
+        result = first.compare(self.root, rain_control=True)
+        self.assertEqual(result["status"], "OBSERVED_VISUAL_PASS")
+        self.assertEqual(result["rain_control"],
+                         {"status": "DETECTED", "first": "rain.static", "rain_onset_bounds_ms": [1300, 1400]})
+        self.assertEqual(manifest.read_bytes(), before)
+        self.assertNotIn("rain_control", first.compare(self.root))
+
+    @patch.object(pair, "SAMPLES", 46)
     def test_same_endpoints_missing_rain_is_red(self):
         self.record("original")
         self.record("port", cut="rain")

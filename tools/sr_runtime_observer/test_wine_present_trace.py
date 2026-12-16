@@ -35,6 +35,26 @@ FLIP = lambda t, ver=1: log(t, "ddraw", f"ddraw_surface{ver}_Flip", "iface 1234,
 
 
 class TraceTests(unittest.TestCase):
+    def test_present_tail_and_worker_return_do_not_prove_the_backend(self):
+        t = trace.Trace(armed=False)
+        t.feed(setup() + log(105, "frametime", "wined3d_cs_exec_present", "Frame duration 33298 μs."))
+        t.arm()
+        t.feed(log(113, "d3d", "swapchain_gl_present", "SwapBuffers called, Starting new frame")
+               + log(116, "frametime", "wined3d_cs_exec_present", "Frame duration 33331 μs.")
+               + log(117, "frametime", "wined3d_cs_exec_present", "Frame duration 33331 μs.",
+                     pid="0025")
+               + log(118, "frametime", "wined3d_cs_exec_present", "Frame duration 4294967296 μs.")
+               + log(119, "frametime", "wined3d_cs_exec_present", "Frame duration 1 μs. extra")
+               + front(140))
+        report = t.summarize(0x400001, (trace.Sample(100, 110, False),
+                                         trace.Sample(120, 122, True)))
+        self.assertIn("+frametime", trace.DEBUG_CORE.split(","))
+        self.assertEqual(report["renderer"], "execution_unobserved")
+        self.assertEqual(report["event_counts"],
+                         {"gl_present_tail": 1, "present_worker_return": 1, "front_write": 1})
+        self.assertEqual(report["black_onset_associations"],
+                         {"gl_present_tail": 1, "present_worker_return": 1})
+
     def test_front_intervals_partition_events_and_qualified_gaps(self):
         t = trace.Trace(armed=False)
         t.feed(setup() + front(95, interval="0"))

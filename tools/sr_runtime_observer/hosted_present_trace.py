@@ -17,8 +17,7 @@ PHASES = frozenset({"fixture", "wine9_verified", "receiver_bound", "title_ready"
 EMPTY_TRACE = frozenset({"no_samples", "trace_incomplete", "owner_unverified",
                          "cooperative_path_unverified", "clock_unverified",
                          "events_unobserved", "trace_tail_unobserved"}) | TRACE_FAILURES
-RENDERERS = frozenset({"gdi_copy_observed", "gl_swap_observed", "mixed_execution",
-                       "execution_unobserved"})
+RENDERERS = frozenset({"gdi_copy_observed", "execution_unobserved"})
 TRANSITIONS = frozenset({"black_onset", "colored_recovery"})
 COOP = frozenset({"cooperative_fullscreen_requested", "cooperative_exclusive_requested",
                   "cooperative_normal_requested"})
@@ -194,11 +193,7 @@ def published(rc, path: Path, read_report):
             if (not count_map(events, FAMILIES, EVENT_LIMIT) or not events or
                     not count_map(transitions, TRANSITIONS, min(cohort, SAMPLE_LIMIT) - 1)):
                 return None
-            executions = set(events) & {"gdi_copy", "gl_swap"}
-            backend = {frozenset(): "execution_unobserved", frozenset({"gdi_copy"}): "gdi_copy_observed",
-                       frozenset({"gl_swap"}): "gl_swap_observed",
-                       frozenset({"gdi_copy", "gl_swap"}): "mixed_execution"}
-            if trace["renderer"] != backend[frozenset(executions)]:
+            if trace["renderer"] != ("gdi_copy_observed" if "gdi_copy" in events else "execution_unobserved"):
                 return None
             onset, recovery = trace["black_onset_associations"], trace["colored_recovery_associations"]
             for associations, transition in ((onset, "black_onset"), (recovery, "colored_recovery")):
