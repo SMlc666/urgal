@@ -88,9 +88,16 @@ Wineserver, choose `win32_server_lifecycle=restart-between` on a manual run
 (or pass it as the third script argument after the role order). After the
 first role's last checkpoint and owned process-group cleanup, the observer
 requires a successful stop and bounded wait on only the already owned private
-prefix. It also checks the exact owned Wine 9 Linux lock byte held before
-and free after the commands, independently of the wait command exit code
-([Wine 9 lock implementation](https://github.com/wine-mirror/wine/blob/wine-9.0/server/request.c#L570-L733),
+prefix. The manual arm accepts only Noble's installed `wine32:i386`
+`9.0~repack-4build3`, not another Wine release or a loader override. In that
+[package's Debian source](https://packages.ubuntu.com/source/noble/wine),
+`debian/patches/fixes/temporary-directory.patch` replaces the upstream
+temporary directory: use `/run/user/<uid>/wine` when that runtime directory
+opens, otherwise the same owned run's `TMPDIR` plus the basename in the
+prefix's read-only `wineserver` marker. No directory search is performed.
+The exact owned POSIX lock byte must be held before and free after the
+commands, independently of the wait command exit code
+([Wine 9 lock implementation](https://github.com/wine-mirror/wine/blob/wine-9.0/server/request.c#L650-L733),
 [command exits](https://github.com/wine-mirror/wine/blob/wine-9.0/server/main.c#L73-L90)).
 The second fixture relaunches Wine naturally, without replacing the
 prefix, Xvfb display or authority. If the stop cannot be observed (including a

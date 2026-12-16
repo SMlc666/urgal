@@ -118,6 +118,60 @@ class Win32ServerLifecycleTests(unittest.TestCase):
         lock.touch(mode=0o600)
         return lock
 
+    def test_noble_run_user_route_precedes_marker_route(self):
+        with tempfile.TemporaryDirectory() as run:
+            prefix = Path(run) / "prefix"
+            prefix.mkdir(mode=0o700)
+            runtime = Path(run) / "runtime"
+            current = runtime / str(os.getuid())
+            current.mkdir(parents=True, mode=0o700)
+            identity = prefix.stat()
+            with patch.dict(obs.os.environ, {"TMPDIR": "/not-the-owned-root"}):
+                actual = obs.wine_noble_lock(prefix, identity, runtime_parent=runtime)
+            suffix = f"server-{identity.st_dev:x}-{identity.st_ino:x}"
+            self.assertEqual(actual, (current / "wine" / suffix / "lock", "noble_run_user"))
+
+    def test_noble_missing_runtime_uses_only_owned_prefix_marker(self):
+        with tempfile.TemporaryDirectory() as run:
+            root = Path(run)
+            prefix = root / "prefix"
+            prefix.mkdir(mode=0o700)
+            marker = prefix / "wineserver"
+            marker.write_bytes(b"wine-z3Ab0a")
+            marker.chmod(0o400)
+            identity = prefix.stat()
+            suffix = f"server-{identity.st_dev:x}-{identity.st_ino:x}"
+            with patch.dict(obs.os.environ, {"TMPDIR": run}):
+                args = (prefix, identity)
+                runtime = {"runtime_parent": root / "absent-run-user"}
+                self.assertEqual(obs.wine_noble_lock(*args, **runtime),
+                                 (root / "wine-z3Ab0a" / suffix / "lock", "noble_prefix_tmpdir"))
+                marker.chmod(0o600)
+                marker.write_bytes(b"wine-../bad")
+                marker.chmod(0o400)
+                with self.assertRaisesRegex(RuntimeError, "tmpdir_marker_invalid"):
+                    obs.wine_noble_lock(*args, **runtime)
+                saved = root / "not-a-marker"
+                marker.rename(saved)
+                marker.symlink_to(saved)
+                with self.assertRaisesRegex(RuntimeError, "tmpdir_marker_unavailable"):
+                    obs.wine_noble_lock(*args, **runtime)
+            with patch.dict(obs.os.environ, {"TMPDIR": "/not-owned"}):
+                with self.assertRaisesRegex(RuntimeError, "tmpdir_unbound"):
+                    obs.wine_noble_lock(prefix, identity, runtime_parent=root / "absent-run-user")
+
+    def test_unknown_package_or_loader_override_cannot_enter_controlled_display(self):
+        for installed, overrides in (("i386:9.0~repack-4build3:ii ", {"WINESERVER": "/other"}),
+                                     ("i386:9.0~repack-4build4:ii ", {}),
+                                     ("amd64:9.0~repack-4build3:ii ", {})):
+            with self.subTest(installed=installed, overrides=overrides), \
+                    patch.object(obs, "command", return_value=Mock(stdout=installed, returncode=0)), \
+                    patch.dict(obs.os.environ, overrides), patch.object(obs, "isolated_display") as display:
+                with self.assertRaisesRegex(RuntimeError, "unsupported_wine_package"):
+                    obs.main("/synthetic/out", 24, "godot", "probe", "fixture",
+                             server_lifecycle="restart-between")
+                display.assert_not_called()
+
     def test_successful_commands_cannot_pass_while_kernel_lock_still_held(self):
         with tempfile.TemporaryDirectory() as run:
             prefix = Path(run) / "wine16"
@@ -133,7 +187,7 @@ class Win32ServerLifecycleTests(unittest.TestCase):
                 try:
                     self.assertTrue(select.select([child.stdout], [], [], 3)[0])
                     self.assertEqual(child.stdout.readline(), "ready\n")
-                    with patch.dict(obs.os.environ, env), patch.object(obs, "wine_linux_lock", return_value=lock), \
+                    with patch.dict(obs.os.environ, env), patch.object(obs, "wine_noble_lock", return_value=(lock, "noble_generated")), \
                             patch.object(obs, "wine_cleanup", return_value=[]) as cleanup:
                         with self.assertRaisesRegex(RuntimeError, "did not release the server lock"):
                             obs.restart_private_wineserver(prefix, prefix.stat(), ":120", "/test/cookie")
@@ -141,7 +195,7 @@ class Win32ServerLifecycleTests(unittest.TestCase):
                 finally:
                     child.terminate()
                     child.wait(timeout=3)
-            with patch.dict(obs.os.environ, env), patch.object(obs, "wine_linux_lock", return_value=lock), \
+            with patch.dict(obs.os.environ, env), patch.object(obs, "wine_noble_lock", return_value=(lock, "noble_generated")), \
                     patch.object(obs, "wine_cleanup") as cleanup:
                 with self.assertRaisesRegex(RuntimeError, "found no active server lock"):
                     obs.restart_private_wineserver(prefix, prefix.stat(), ":120", "/test/cookie")
@@ -155,7 +209,7 @@ class Win32ServerLifecycleTests(unittest.TestCase):
             lock = self.fake_lock(run)
             for results in ((0, 0), (1, 0), (0, 1)):
                 with self.subTest(results=results), patch.dict(obs.os.environ, env), \
-                        patch.object(obs, "wine_linux_lock", return_value=lock), \
+                        patch.object(obs, "wine_noble_lock", return_value=(lock, "noble_generated")), \
                         patch.object(obs, "wine_lock_is_held", side_effect=(True, False)), \
                         patch.object(obs.subprocess, "run", side_effect=[
                             subprocess.CompletedProcess(["wineserver", flag], result)
@@ -189,7 +243,7 @@ class Win32ServerLifecycleTests(unittest.TestCase):
 
             env["WINEPREFIX"] = str(prefix)
             lock = self.fake_lock(run)
-            with patch.dict(obs.os.environ, env), patch.object(obs, "wine_linux_lock", return_value=lock), \
+            with patch.dict(obs.os.environ, env), patch.object(obs, "wine_noble_lock", return_value=(lock, "noble_generated")), \
                     patch.object(obs, "wine_lock_is_held", return_value=True), \
                     patch.object(obs, "wine_cleanup", side_effect=replace) as cleanup:
                 with self.assertRaisesRegex(RuntimeError, "lost its owned display or prefix"):
@@ -231,11 +285,13 @@ class Win32ServerLifecycleTests(unittest.TestCase):
                 result = Path(run) / "out"
                 restart = Mock()
                 with patch.object(obs, "isolated_display", return_value=contextlib.nullcontext(restart)), \
+                        patch.object(obs, "verify_noble_wine") as version, \
                         patch.object(obs, "sample", return_value=["observed"]) as sample, \
                         patch.object(obs.signal, "signal"), patch.object(obs.signal, "alarm") as alarm, \
                         contextlib.redirect_stdout(io.StringIO()):
                     obs.main(result, 16, "godot", "probe", "fixture", server_lifecycle=profile)
                 self.assertEqual(result.read_text(), "observed\n")
+                self.assertEqual(version.call_count, int(profile == "restart-between"))
                 sample.assert_called_once_with(16, "godot", "probe", "fixture", Path(run), "normal-first",
                                                restart_between=restart if profile == "restart-between" else None)
                 self.assertEqual([c.args for c in alarm.call_args_list], [(budget,), (0,)])

@@ -570,10 +570,55 @@ def wine_cleanup(prefix, *, require_stop=False):
     return errors
 
 
-def wine_linux_lock(identity):
-    # Wine 9.0 Linux: server/request.c derives this from the config directory
-    # fstat, and uses a POSIX write lock on its first byte.
-    return Path("/tmp") / f".wine-{os.getuid()}" / f"server-{identity.st_dev:x}-{identity.st_ino:x}" / "lock"
+def verify_noble_wine():
+    result = command(["dpkg-query", "-W", "-f=${Architecture}:${Version}:${db:Status-Abbrev}",
+                      "wine32:i386"])
+    if (result.returncode or result.stdout != "i386:9.0~repack-4build3:ii "
+            or any(name in os.environ for name in ("WINESERVER", "WINELOADER"))):
+        raise RuntimeError("controlled Wine restart blocked [unsupported_wine_package]")
+
+
+def wine_noble_lock(prefix, identity, *, runtime_parent=Path("/run/user")):
+    # Noble wine 9.0~repack-4build3 ships Debian's temporary-directory.patch.
+    # The Wine server chooses /run/user/<uid>/wine iff that user directory opens;
+    # otherwise its prefix marker records a generated basename under TMPDIR.
+    runtime = runtime_parent / str(os.getuid())
+    try:
+        runtime_fd = os.open(runtime, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        expected_tmp = prefix.parent
+        if not expected_tmp.is_absolute() or os.environ.get("TMPDIR") != str(expected_tmp):
+            raise RuntimeError("controlled Wine restart blocked [tmpdir_unbound]") from None
+        try:
+            tmp = expected_tmp.stat(follow_symlinks=False)
+            if (not stat.S_ISDIR(tmp.st_mode) or tmp.st_uid != os.geteuid()
+                    or stat.S_IMODE(tmp.st_mode) != 0o700):
+                raise RuntimeError("controlled Wine restart blocked [tmpdir_unowned]")
+            fd = os.open(prefix / "wineserver", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                anchor = os.fstat(fd)
+                if (not stat.S_ISREG(anchor.st_mode) or anchor.st_uid != os.geteuid()
+                        or stat.S_IMODE(anchor.st_mode) != 0o400 or anchor.st_size != 11):
+                    raise RuntimeError("controlled Wine restart blocked [tmpdir_marker_unowned]")
+                marker = os.read(fd, 12)
+                if not re.fullmatch(rb"wine-[A-Za-z0-9]{6}", marker):
+                    raise RuntimeError("controlled Wine restart blocked [tmpdir_marker_invalid]")
+            finally:
+                os.close(fd)
+        except OSError:
+            raise RuntimeError("controlled Wine restart blocked [tmpdir_marker_unavailable]") from None
+        root, strategy = expected_tmp / marker.decode("ascii"), "noble_prefix_tmpdir"
+    except OSError:
+        raise RuntimeError("controlled Wine restart blocked [runtime_directory_unavailable]") from None
+    else:
+        try:
+            info = os.fstat(runtime_fd)
+            if info.st_uid != os.geteuid():
+                raise RuntimeError("controlled Wine restart blocked [runtime_directory_unowned]")
+        finally:
+            os.close(runtime_fd)
+        root, strategy = runtime / "wine", "noble_run_user"
+    return root / f"server-{identity.st_dev:x}-{identity.st_ino:x}" / "lock", strategy
 
 
 def wine_lock_is_held(fd):
@@ -601,12 +646,17 @@ def restart_private_wineserver(prefix, identity, display, authority):
 
     STOP.checkpoint()
     verify_binding()
-    path = wine_linux_lock(identity)
-    for parent in (path.parent, path.parent.parent):
-        info = parent.stat(follow_symlinks=False)
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
-            raise RuntimeError("controlled Wine restart did not find owned lock directories")
-    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    path, strategy = wine_noble_lock(prefix, identity)
+    print(f"controlled Wine restart lock strategy={strategy}", flush=True)
+    try:
+        for parent in (path.parent, path.parent.parent):
+            info = parent.stat(follow_symlinks=False)
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                    or stat.S_IMODE(info.st_mode) != 0o700):
+                raise RuntimeError("controlled Wine restart blocked [server_lock_directory_unowned]")
+        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise RuntimeError("controlled Wine restart blocked [server_lock_path_unavailable]") from None
     try:
         held_identity = os.fstat(fd)
 
@@ -616,12 +666,20 @@ def restart_private_wineserver(prefix, identity, display, authority):
                     or not os.path.samestat(held_identity, path.stat(follow_symlinks=False))):
                 raise RuntimeError("controlled Wine restart lost the owned server lock")
 
-        verify_lock()
+        try:
+            verify_lock()
+        except OSError:
+            raise RuntimeError("controlled Wine restart blocked [server_lock_lost]") from None
         if not wine_lock_is_held(fd):
             raise RuntimeError("controlled Wine restart found no active server lock")
         errors = wine_cleanup(prefix, require_stop=True)
         verify_binding()
-        verify_lock()
+        if wine_noble_lock(prefix, identity) != (path, strategy):
+            raise RuntimeError("controlled Wine restart blocked [server_lock_route_changed]")
+        try:
+            verify_lock()
+        except OSError:
+            raise RuntimeError("controlled Wine restart blocked [server_lock_lost]") from None
         STOP.checkpoint()
         if errors:
             raise RuntimeError("controlled Wine restart unverified: " + "; ".join(errors))
@@ -853,6 +911,8 @@ def main(out, depth, godot, xprobe, fixture, win32_order="normal-first", server_
         raise ValueError("unsupported synthetic Win32 server lifecycle")
     result = Path(out)
     controlled = server_lifecycle == "restart-between"
+    if controlled:
+        verify_noble_wine()
     with isolated_display(result.parent, depth) as restart:
         if controlled and not callable(restart):
             raise RuntimeError("controlled Wine restart has no owned display")
