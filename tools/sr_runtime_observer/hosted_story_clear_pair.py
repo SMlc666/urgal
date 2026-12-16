@@ -12,7 +12,7 @@ from opening_escape_x11 import record_scope
 from opening_first_route import OwnedOpeningWindow, opening_refs
 from opening_letter_route import Bracket, GAP_MS, INTERLUDE, State, TARGET
 from opening_letter_x11 import actuate, actuate_story_clear_hold
-from opening_story_clear import LABEL, valid_receipt
+from opening_story_clear import HELD_STAGE, LABEL, valid_held_reason, valid_receipt
 from opening_story_prefix import OTHER_REFUSALS, STEP_REFUSALS, _run, receipt
 from option_pair import Window
 
@@ -115,7 +115,10 @@ def capture(obs, run, game, role, process, xid, *, nonce=None, long_hold=False):
                           sleep=time.sleep, clear_sample=lambda: sample(True), stop_at_clear=True,
                           hold_click=hold_click if long_hold else None)
         except PrefixRefusal as exc:
-            return {"status": "NOT_RUN", "stage": str(exc), "expected_pc": exc.expected_pc}
+            row = {"status": "NOT_RUN", "stage": str(exc), "expected_pc": exc.expected_pc}
+            if exc.held_reason is not None:
+                row["held_reason"] = exc.held_reason
+            return row
         record_scope(window)
         return result
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, IndexError, subprocess.SubprocessError):
@@ -131,12 +134,16 @@ def valid_side(row, *, long_hold=False):
         return False
     if set(row) == {"status", "stage"}:
         return row["stage"] in OTHER_REFUSALS
+    if row["stage"] == HELD_STAGE:
+        return (long_hold and set(row) == {"status", "stage", "expected_pc", "held_reason"}
+                and type(row["expected_pc"]) is int and row["expected_pc"] == 444
+                and valid_held_reason(row["held_reason"]))
     if set(row) in ({"status", "stage", "expected_pc"}, {"status", "stage", "expected_pc", "pc272_probe"}):
         pc = row["expected_pc"]
         stage = row["stage"]
         if type(pc) is not int or pc not in EXTENDED_WAITS or stage not in STEP_REFUSALS:
             return False
-        if stage.startswith("story_clear_") and (pc != 444 or (stage == "story_clear_held_coverage" and not long_hold)):
+        if stage.startswith("story_clear_") and pc != 444:
             return False
         if "pc272_probe" in row:
             from opening_story_prefix import valid_probe_272

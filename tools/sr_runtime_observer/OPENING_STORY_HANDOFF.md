@@ -332,7 +332,11 @@ proof before timing is published. A sparse/torn series, unrelated fade,
 unmatched state or changed button returns a bounded refusal. Late
 retention means "present in those held captures", not "proved present until
 release"; held erase means "already erased in verified held captures", not
-strict onset or scanout. Matching results are not gameplay parity. No raw
+strict onset or scanout. If the held-sample gate refuses after a verified
+pair, `held_reason` names the first rejecting count, timing, state or
+optical gate from a fixed allowlist. No reason is attached to unverified
+input or cleanup. This uses the previously gathered samples, not an
+additional capture, and is not an erase observation. Matching results are not gameplay parity. No raw
 pictures, source resources, drive fetch, or cache upload are enabled.
 
 ### Original-only room handoff, PC718 → PC790

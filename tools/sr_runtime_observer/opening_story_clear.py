@@ -2,13 +2,32 @@
 from PIL import ImageChops, ImageFilter, ImageStat
 
 from opening_escape_stable import NS_MS, Unobserved, geometry, valid
-from opening_letter_route import FRAME_MS, GAP_MS, wait_state
+from opening_letter_route import FRAME_MS, GAP_MS, State, novel_book_box, wait_state
 from opening_letter_x11 import LONG_HOLD_CAP_MS, LONG_HOLD_MS
 
 INK = (58, 172, 580, 226)  # Old lower rows; the new page starts up at y48.
 CONTROLS = ((15, 60, 52, 280), (590, 60, 628, 280))
 MAX_CLEAR_MS = 600
 LABEL = "clear_script_window"
+HELD_STAGE = "story_clear_held_coverage"
+HELD_REASONS = frozenset((
+    "sample_count", "edge_duration", "sample_width", "sample_order", "sample_gap",
+    "late_count", "late_spacing", "tail_gap", "late_disagrees", "ink_reappeared",
+    "image_geometry", "center_reference", "center_art", "side_art",
+    "typed_window", "wait_marker", "wait_ink", "clear_ink",
+))
+
+
+def valid_held_reason(reason):
+    return type(reason) is str and reason in HELD_REASONS
+
+
+class HeldRefusal(Unobserved):
+    def __init__(self, reason):
+        if not valid_held_reason(reason):
+            raise ValueError("invalid held refusal")
+        super().__init__(HELD_STAGE)
+        self.reason = reason
 
 
 def ink_mask(image, *, area=INK):
@@ -32,6 +51,10 @@ def _same_art(base, current):
 def _cleared(base, current, ink, area):
     if not geometry(current) or not _same_art(base,current):
         return False
+    return _removed(current, ink, area)
+
+
+def _removed(current, ink, area):
     raw = current.crop(area).tobytes()
     return sum(raw[i] <= 170 and old-raw[i] >= 55 for i,old in ink)*100 >= len(ink)*85
 
@@ -84,42 +107,71 @@ def valid_receipt(row, *, long_hold=False):
             and 0 <= down[1]-up[1] <= cap)
 
 
+def _held_kind(frame, base, ink, art):
+    image = frame.acquisition.image
+    if image is None and frame.before is None and frame.after is None:
+        return None, "typed_window"
+    if not geometry(image):
+        return None, "image_geometry"
+    if len(art) < 384:
+        return None, "center_reference"
+    if not _held_art_continuity(art,image):
+        return None, "center_art"
+    if frame.before == LABEL == frame.after:
+        if not _same_art(base,image):
+            return None, "side_art"
+        return ("erased", None) if _removed(image,ink,INK) else (None, "clear_ink")
+    state = frame.before
+    if (not isinstance(state, State) or state != frame.after or state.pc != 444
+            or state.kind != "wait" or state.glyphs is not None or novel_book_box(state,444) is None):
+        return None, "typed_window"
+    if not wait_state(frame,444,allowed=(444,)):
+        return None, "wait_marker"
+    if not _same_art(base,image):
+        return None, "side_art"
+    raw = image.crop(INK).tobytes()
+    if sum(abs(raw[i]-old) <= 20 for i,old in ink)*100 >= len(ink)*90:
+        return "old_ink", None
+    return None, "wait_ink"
+
+
 def held_pixels(before, down, up, frames):
-    """Separate, continuous held-coverage witness; no strict onset inference."""
+    """Classify existing verified samples only; reasons confer no timing credit."""
     base = before.acquisition.image
     ink = ink_mask(base)
-    if (not 4 <= len(frames) <= 10 or up.begin-down.begin < LONG_HOLD_MS*NS_MS
-            or up.end-down.begin > LONG_HOLD_CAP_MS*NS_MS):
-        raise Unobserved("story_clear_held_coverage")
+    if not 4 <= len(frames) <= 10:
+        raise HeldRefusal("sample_count")
+    if up.begin-down.begin < LONG_HOLD_MS*NS_MS or up.end-down.begin > LONG_HOLD_CAP_MS*NS_MS:
+        raise HeldRefusal("edge_duration")
     art = _hold_art_reference(base)
     last_end = down.end
     late = []
     previous_kind = None
     for frame in frames:
         span = frame.acquisition.interval
-        if (not valid(span, 40) or not last_end <= span.begin <= span.end <= up.begin
-                or span.begin-last_end > 60*NS_MS):
-            raise Unobserved("story_clear_held_coverage")
+        if not valid(span,40):
+            raise HeldRefusal("sample_width")
+        if not last_end <= span.begin <= span.end <= up.begin:
+            raise HeldRefusal("sample_order")
+        if span.begin-last_end > 60*NS_MS:
+            raise HeldRefusal("sample_gap")
         last_end = span.end
-        image = frame.acquisition.image
-        kind = None
-        if not _held_art_continuity(art,image):
-            pass
-        elif frame.before == LABEL == frame.after and _cleared(base, image, ink, INK):
-            kind = "erased"
-        elif wait_state(frame, 444, allowed=(444,)) and _same_art(base, image):
-            raw = image.crop(INK).tobytes()
-            if sum(abs(raw[i]-old) <= 20 for i,old in ink)*100 >= len(ink)*90:
-                kind = "old_ink"
+        kind, reason = _held_kind(frame,base,ink,art)
         if kind == "old_ink" and previous_kind == "erased":
-            raise Unobserved("story_clear_held_coverage")
+            raise HeldRefusal("ink_reappeared")
         previous_kind = kind or previous_kind
         if span.begin >= down.end + 120*NS_MS:
-            late.append((kind, span))
-    if (len(late) < 2 or late[-1][0] is None or late[-2][0] != late[-1][0]
-            or late[-1][1].begin-late[-2][1].end < 12*NS_MS
-            or up.begin-last_end > 65*NS_MS):
-        raise Unobserved("story_clear_held_coverage")
+            late.append((kind,span,reason))
+    if len(late) < 2:
+        raise HeldRefusal("late_count")
+    if late[-1][0] is None or late[-2][0] is None:
+        raise HeldRefusal(late[-1][2] or late[-2][2])
+    if late[-2][0] != late[-1][0]:
+        raise HeldRefusal("late_disagrees")
+    if late[-1][1].begin-late[-2][1].end < 12*NS_MS:
+        raise HeldRefusal("late_spacing")
+    if up.begin-last_end > 65*NS_MS:
+        raise HeldRefusal("tail_gap")
     return late[-1][0]
 
 
