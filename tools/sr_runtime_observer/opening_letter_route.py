@@ -78,12 +78,19 @@ def wait_state(frame, pc, *, allowed=WAITS):
     if (state.pc != pc or state.kind != "wait" or state.glyphs is not None
             or type(state.book) is not tuple or len(state.book) != 2):
         return False
+    box = novel_book_box(state, pc)
+    return box is not None and sum(frame.acquisition.image.crop(box).histogram()[220:]) >= 40
+
+
+def novel_book_box(state, pc):
+    """Exact shared novel-marker geometry predicate, independent of brightness."""
+    if not isinstance(state, State) or type(state.book) is not tuple or len(state.book) != 2:
+        return None
     x, y = state.book
     if (type(x) is not int or type(y) is not int or not 60 <= x <= 580 or not 48 <= y <= 408
             or (x - 60) % 20 or (y - 48) % 24 or (pc == 230 and state.book != (520, 72))):
-        return False
-    image = frame.acquisition.image
-    return sum(image.crop((x, y, x + 20, y + 20)).histogram()[220:]) >= 40
+        return None
+    return (x, y, x+20, y+20)
 
 
 def _same(a, b, area):

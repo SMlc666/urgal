@@ -58,6 +58,51 @@ class NativeStoryFixture(unittest.TestCase):
             return f.get(addr,b"")
         with patch.object(n,"CODE_PIN",pins):
             self.assertIsNone(n.story_state(read))
+    def test_diagnoses_272_route_without_granting_new_states(self):
+        for pc, next_pc, kind, halted, expected in (
+            (230,230,1,0,"previous_click_wait"), (230,230,0,0,"previous_other_mode"),
+            (248,248,0,0,"between_waits"), (250,250,0,0,"after_text_248"),
+            (260,260,0,0,"after_text_258"), (270,270,0,0,"after_text_268"),
+            (272,272,0,0,"target_other_mode"),
+            (272,272,1,0,"target_wait"), (272,270,1,0,"vm_cursors_disagree"),
+            (272,272,1,1,"vm_halted"), (304,304,1,0,"later_cursor"),
+        ):
+            with self.subTest(pc=pc,next_pc=next_pc,kind=kind,halted=halted):
+                _,vm,_,fields,pins=self.fixture(1,pc,kind,0)
+                fields[vm+0x68]=struct.pack("<I",next_pc)
+                fields[n.SNAP+0xDA4]=struct.pack("<IIiBB",1,n.BUILD_CRC,pc,halted,0)
+                with patch.object(n,"CODE_PIN",pins):
+                    read=lambda a,_: fields.get(a,b"")
+                    self.assertEqual(n.inspect_272(read),expected)
+                    strict=n.story_state(read)
+                    if expected in ("previous_click_wait","target_wait"):
+                        self.assertEqual(strict,n.PREFIX_LABELS[pc])
+                    else:
+                        self.assertIsNone(strict)
+
+    def test_unknown_script_or_torn_diagnostic_never_infers_progress(self):
+        _,vm,code,fields,pins=self.fixture(1,250,0,0)
+        def read(addr,_):
+            if addr==code:
+                fields[vm+0x68]=struct.pack("<I",251)
+            return fields.get(addr,b"")
+        with patch.object(n,"CODE_PIN",pins):
+            self.assertEqual(n.inspect_272(read),"vm_unverified")
+
+    def test_272_geometry_failure_remains_separate_from_pinned_wait(self):
+        from native_opening_calibration import OwnedVmReader
+        native=OwnedVmReader(lambda *_: b"")
+        for stamps, flags, expected in (
+            (["previous_click_wait"],None,"previous_click_wait"),
+            (["target_wait","target_wait"],None,"target_geometry_unverified"),
+            (["target_wait","target_wait"],(1,1,0,1),"target_marker_hidden"),
+            (["target_wait","between_waits"],(1,1,1,1),"target_unbracketed"),
+        ):
+            geometry=(*([0]*9), flags, "fixed") if flags else None
+            with patch.object(n,"inspect_272",side_effect=stamps), \
+                 patch.object(native,"novel_wait_geometry",return_value=geometry):
+                self.assertEqual(native.a01_story_prefix_272_diagnostic(),expected)
+
 
 if __name__ == "__main__":
     unittest.main()

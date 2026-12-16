@@ -219,6 +219,22 @@ class OwnedVmReader:
             return State(pc, "interlude") if not all(flags[:2]) else None
         return State(pc, "wait", (x, y)) if all(flags) else None
 
+    def a01_story_prefix_272_diagnostic(self):
+        """Non-crediting diagnostic for an already owned original at PC272."""
+        from native_story_trigger import inspect_272
+
+        before = inspect_272(self._read)
+        if before != "target_wait":
+            return before
+        geometry = self.novel_wait_geometry()
+        if inspect_272(self._read) != before:
+            return "target_unbracketed"
+        if geometry is None:
+            return "target_geometry_unverified"
+        if not all(geometry[-2]):
+            return "target_marker_hidden"
+        return "target_unbracketed"
+
     def wine9_tick_ms(self):
         """Clock witness for the separately version-pinned Wine 9 diagnostic."""
         data = self._read(_WINE9_TICK_LOW, 4)
