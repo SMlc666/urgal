@@ -55,7 +55,7 @@ func _write(value: String) -> void:
 func _observe() -> void:
 	var vm := p.engine.vm
 	if vm == null or p.app_state != p.AppState.AVG or vm.script_id != 1 or vm.script_checksum != SCRIPT_CRC \
-			or not vm.novel_mode or p.avg_skip_mode or p.avg_auto_mode:
+			or p.avg_skip_mode or p.avg_auto_mode:
 		_write("other")
 		return
 	if vm.pc in CURSORS and vm.waiting_click and not vm.revealing_text and vm.pause_phase == vm.Pause.NONE \
@@ -64,8 +64,17 @@ func _observe() -> void:
 			_write("other")
 			return
 		var tree := p.surface_renderer._avg_panels().tree
+		if vm.pc == 174:
+			if not vm.novel_mode and vm.message_visible and vm.active_bg == 1585 \
+					and tree.visible("MesWin") and tree.visible("MesWait") and not tree.visible("NovelWait") \
+					and tree.rect("MesWin") == Rect2i(50, 322, 545, 124) \
+					and p.surface_renderer.hit_test_avg(TARGET, p.build_avg_render_state()).get("type") == "advance":
+				_write("interlude")
+			else:
+				_write("other")
+			return
 		var book := tree.rect("NovelWait")
-		if not tree.visible("NovelWait") or book.size != Vector2i(20, 20) \
+		if not vm.novel_mode or not tree.visible("NovelWait") or book.size != Vector2i(20, 20) \
 				or p.surface_renderer.hit_test_avg(TARGET, p.build_avg_render_state()).get("type") != "advance":
 			_write("other")
 			return
@@ -76,7 +85,7 @@ func _observe() -> void:
 			prefix = vm.message_buffer
 		_write("wait %d %d %d" % [vm.pc, book.position.x, book.position.y])
 		return
-	if vm.pc == 250 and vm.revealing_text and not vm.waiting_click and not prefix.is_empty() \
+	if vm.pc == 250 and vm.novel_mode and vm.revealing_text and not vm.waiting_click and not prefix.is_empty() \
 			and vm.message_buffer.begins_with(prefix) and p.audio_mgr.last_voice_id == 1004:
 		var start := vm.message_buffer.length() - 25
 		# Exactly the two authored newline cells precede the new 25-cell text.

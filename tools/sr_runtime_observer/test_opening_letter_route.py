@@ -13,7 +13,7 @@ from PIL import Image, ImageDraw
 import hosted_letter_capture as hosted
 import native_opening_calibration as cal
 from opening_escape_stable import Acquired, Interval, NS_MS, Unobserved
-from opening_letter_route import Bracket, State, TARGET, measure, wait_state
+from opening_letter_route import Bracket, INTERLUDE, State, TARGET, measure, wait_state
 from opening_letter_x11 import BUTTON1_MASK, BUTTON_PRESS, BUTTON_RELEASE, decode_button
 from xrecord_escape import EdgePair, FROM_SERVER, KEY_PRESS, KEY_RELEASE, PACKET
 
@@ -75,6 +75,27 @@ class VisualWitness(unittest.TestCase):
         self.assertFalse(wait_state(make(40,48,State(230,"wait",(520,96))), 230))
         self.assertFalse(wait_state(make(40,48,WAIT,after=State(250,"reveal")), 230))
 
+    def test_pc174_is_ordinary_visible_dialogue_not_a_novel_book(self):
+        orig = State(INTERLUDE, "interlude")
+        im = Image.new("RGB", (640,480), (11,12,19))
+        drawn = ImageDraw.Draw(im)
+        drawn.rectangle((64,338,375,346), fill=(246,246,246))
+        drawn.rectangle((580,333,590,342), fill=(12,44,130))
+        drawn.rectangle((580,419,591,432), fill=(12,44,130))
+        drawn.rectangle((583,336,585,338), fill=(242,242,247))
+        drawn.rectangle((583,425,587,427), fill=(242,242,247))
+        frame = lambda image, before=orig, after=orig: Bracket(
+            Acquired(interval(20,30), image), before, after)
+        self.assertTrue(wait_state(frame(im), INTERLUDE))
+        self.assertFalse(wait_state(frame(im.convert("L")), INTERLUDE))
+        self.assertFalse(wait_state(frame(im, after=State(174,"progress")), INTERLUDE))
+        self.assertFalse(wait_state(frame(im, State(174,"wait",(520,240))), INTERLUDE))
+        self.assertFalse(wait_state(frame(image()), INTERLUDE))
+        for area in ((62,333,542,390), (573,322,599,349), (573,397,602,460)):
+            spoiled = im.copy()
+            ImageDraw.Draw(spoiled).rectangle(area, fill=(12,44,130))
+            self.assertFalse(wait_state(frame(spoiled), INTERLUDE))
+
     def test_signed_release_interval(self):
         early = [make(75, 81, State(250,"reveal",glyphs=0), book=False),
                  make(96, 103, PORT_1, book=False, glyph=True),
@@ -130,6 +151,11 @@ class Provenance(unittest.TestCase):
         reader = cal.OwnedVmReader(read)
         with patch.object(reader,"novel_wait_geometry",side_effect=lambda:(1,2,3,4,5,1,23,520,72,current[2],"private")):
             self.assertEqual(reader.a01_letter_continuation(), WAIT)
+            current[:] = [174,1,b"\1\1\1\1",0,0]
+            self.assertEqual(reader.a01_letter_continuation(), State(174,"progress"))
+            current[2] = b"\0\1\0\1"
+            self.assertEqual(reader.a01_letter_continuation(), State(174,"interlude"))
+            current[2] = b"\1\1\1\1"
             current[0] = 228
             self.assertEqual(reader.a01_letter_continuation(), State(228,"progress"))
             current[:] = [250,1,b"\1\1\0\1",0,0]
@@ -145,7 +171,8 @@ class Provenance(unittest.TestCase):
             root = Path(tmp)
             fp = root/"letter-state"
             for string, expected in (("wait 230 520 72",WAIT), ("wait 228 520 72",None),
-                                     ("reveal 1",PORT_1), ("secret"*40,None), ("reveal 1\n",None)):
+                                     ("reveal 1",PORT_1), ("secret"*40,None), ("reveal 1\n",None),
+                                     ("interlude",State(174,"interlude")), ("wait 174 520 240",None)):
                 fp.write_text(string, encoding="ascii")
                 self.assertEqual(hosted.port_state(fp),expected)
             fp.unlink()

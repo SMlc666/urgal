@@ -8,6 +8,13 @@ from opening_escape_stable import Acquired, Interval, NS_MS, Unobserved, geometr
 
 
 WAITS = (134, 174, 210, 230)
+INTERLUDE = 174
+# Within the ordinary Mes text window and its separately positioned
+# right-hand controls; never use the stale NovelWait rectangle at PC174.
+INTERLUDE_TEXT = (62, 333, 542, 391)
+INTERLUDE_CLOSE = (573, 322, 600, 350)
+INTERLUDE_ACTIONS = (573, 397, 603, 461)
+
 WITNESSED_REVEAL_PC = 250
 TARGET = (370, 270)
 CELL = (60, 120, 80, 144)
@@ -35,7 +42,33 @@ class Bracket:
     after: State | None
 
 
+def interlude_state(frame):
+    return (isinstance(frame, Bracket) and valid(frame.acquisition.interval, FRAME_MS)
+            and frame.before == frame.after == State(INTERLUDE, "interlude"))
+
+
+def interlude_pixels(image):
+    # Exact A01 VM state is mandatory as well. Three disjoint regions
+    # corroborate visible ordinary dialogue rather than another letter
+    # or a black/uncovered frame. Only a local pixels predicate, not
+    # published imagery or pixel parity across the two renderers.
+    if image.mode != "RGB" or image.size != (640, 480):
+        return False
+    luma = image.crop(INTERLUDE_TEXT).convert("L")
+    if sum(luma.histogram()[210:]) < 75:
+        return False
+    for area, min_blue, min_highlight in ((INTERLUDE_CLOSE, 35, 4), (INTERLUDE_ACTIONS, 85, 6)):
+        control = image.crop(area)
+        channels = control.tobytes()
+        if (sum(b >= 55 and b-r >= 24 for r, b in zip(channels[::3], channels[2::3])) < min_blue
+                or sum(control.convert("L").histogram()[210:]) < min_highlight):
+            return False
+    return True
+
+
 def wait_state(frame, pc):
+    if pc == INTERLUDE:
+        return interlude_state(frame) and interlude_pixels(frame.acquisition.image)
     if (not isinstance(frame, Bracket) or pc not in WAITS
             or not valid(frame.acquisition.interval, FRAME_MS)
             or not geometry(frame.acquisition.image)
