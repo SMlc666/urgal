@@ -202,3 +202,29 @@ budget. The earlier `noncontiguous_capture` does not identify which
 bound failed. The port now distinguishes fixed acquisition-width,
 gap, clock-order and overall deadline refusals without widening any
 bound. None is a gameplay difference or proof of a performance fix.
+
+
+### Original EXIT hover preflight
+
+In run 110 the port observed all four release landmarks. Original
+native state reported logical down/tile 2 while both down-side images
+looked like the authored hover tile; the earlier pre-down frame still
+did not match that atlas. This run therefore did not establish the
+original transition. An earlier original transition observation and
+this port observation are not a paired result.
+
+The original Album route now treats settled natural hover as an explicit
+test precondition, not part of stock release latency. After the pointer
+moves to the same approved EXIT coordinate, the existing recorder only
+reads the no-button state, focus and exact receiver/local/root pointer.
+The stable cohort needs at least two Album frames spanning 35ms with
+the same verified unpressed native button and its focus tile, and exact
+agreement on the independent opaque authored atlas cells outside the
+cursor. It must be proven within 650ms; a blocked owner check cannot
+earn a late success. A fresh framed acquisition inside
+press approval must still match the cohort, and the existing guard then
+rechecks target and frame age before issuing the sole down. Missing,
+stale, changed or ambiguous evidence refuses the diagnostic rather than
+reusing an old frame. A cohort does not grant pressed art. The up
+capture, classifier thresholds, port route and normal runtime are
+unchanged; failed hover does not retry a click.

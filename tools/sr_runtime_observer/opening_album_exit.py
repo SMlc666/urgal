@@ -7,14 +7,14 @@ from PIL import Image
 from opening_album_atlas import valid_details
 
 from opening_escape_stable import Interval, NS_MS, Unobserved, valid
-from opening_letter_x11 import ALBUM_ENTRY, ALBUM_EXIT
+from opening_letter_x11 import ALBUM_ENTRY, ALBUM_EXIT, ALBUM_FRAME_MS
 from native_album_held import INPUT_STATES
 
 SIZE = (640, 480)
 CURSOR_GUARD = 29
 LIMIT_MS = 6000
 GAP_MS = 110
-FRAME_MS = 55
+FRAME_MS = ALBUM_FRAME_MS
 FPS_TICK = range(1, 32)
 
 
@@ -371,6 +371,12 @@ def _measure_after_source(ref, held, up, captures, *, port_capture=False):
 
 HOVER_HELD_STAGES = frozenset(("held_button_matches_hover", "held_button_remains_hover"))
 NATIVE_HELD_STAGES = HOVER_HELD_STAGES | {"held_button_matches_neutral", "held_button_unclassified"}
+ORIGINAL_PREFLIGHT_STAGES = frozenset((
+    "exit_prehover_anchor_unavailable", "exit_prehover_native_unverified",
+    "exit_prehover_atlas_unverified", "exit_prehover_album_unverified",
+    "exit_prehover_clock_unverified", "exit_prehover_unstable",
+    "exit_prehover_fresh_unverified",
+))
 PORT_CAPTURE_STAGES = frozenset((
     "capture_frame_too_wide", "capture_gap_too_wide", "capture_clock_order", "capture_deadline",
 ))
@@ -387,7 +393,7 @@ RESULT_STAGES=frozenset((
     "role_start","role_cleanup","input_scope","title_neutral","title_album_hover","album_enter",
     "record_unavailable","record_unverified","record_down_not_delivered","record_up_not_delivered",
     "button_state_unverified","record_wrong_receiver","input_send","route",
-)) | NATIVE_HELD_STAGES | PORT_CAPTURE_STAGES
+)) | NATIVE_HELD_STAGES | PORT_CAPTURE_STAGES | ORIGINAL_PREFLIGHT_STAGES
 KEYS=("first_fade_ms","loading_ms","noise_ms","stable_title_ms")
 HOVER_RELEASE_STAGES = frozenset((
     "hover_release_source_unverified", "hover_release_before_clock_unverified",
@@ -430,7 +436,8 @@ def safe_receipt(row):
         if side.get("status") == "NOT_RUN":
             stage = side.get("stage")
             if (type(stage) is not str or stage not in RESULT_STAGES
-                    or (stage in PORT_CAPTURE_STAGES and role != "port")):
+                    or (stage in PORT_CAPTURE_STAGES and role != "port")
+                    or (stage in ORIGINAL_PREFLIGHT_STAGES and role != "original")):
                 return None
             extras = set(side)-{"status","stage"}
             if extras and (role != "original" or stage not in NATIVE_HELD_STAGES
