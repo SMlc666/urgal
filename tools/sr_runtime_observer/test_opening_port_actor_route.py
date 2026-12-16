@@ -51,6 +51,27 @@ class PortActorRouteTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             RoomProjection(None,"1"*32,actor_motion=True)
 
+    def test_tail_scope_requires_opt_in_and_never_widens_ordinary_actor_protocol(self):
+        for opt,phase,packet,want in (
+            (False,"actor_tail",b"actor wait 1162",None),
+            (False,"actor_tail",b"actor tail wait 1184",None),
+            (True,"actor_tail",b"actor wait 1162",1162),
+            (True,"actor_tail",b"actor tail wait 1184",1184),
+            (True,"actor_tail",b"actor wait 1184",None),
+            (True,"actor_tail",b"actor tail wait 1206",None),
+            (True,"actor_tail",b"actor tail wait 1184 surplus",None),
+            (True,"actor",b"actor tail wait 1184",None),
+            (True,"actor",b"actor wait 1162",1162),
+            (True,"ordinary",b"actor tail wait 1184",None),
+        ):
+            with self.subTest(opt=opt,phase=phase,packet=packet):
+                proj = RoomProjection(None,"1"*32,env12_enabled=True,actor_motion=True,actor_tail=opt)
+                proj._payload = Mock(return_value=(5,packet))
+                self.assertEqual(proj.read(phase),want)
+        for bad in (True,1):
+            with self.assertRaises(ValueError):
+                RoomProjection(None,"1"*32,env12_enabled=True,actor_motion=False,actor_tail=bad)
+
     def test_natural_timer_and_wait_gates_never_actuate_terminal(self):
         for profile,converted,expected in (("port",True,None),("port",False,"actor_timer_unobserved"),
                                            ("original",True,"actor_timer_unobserved")):

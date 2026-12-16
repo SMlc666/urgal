@@ -41,6 +41,18 @@ def refusal(reason):
 
 
 def stable_native(read, *, diagnostic=False):
+    """Unchanged PC1162 passive entry point."""
+    return _stable_actor_wait(read,1162,diagnostic=diagnostic)
+
+
+def stable_native_actor_tail(read, pc):
+    """Typed endpoint only. Does not own a window, a frame or an action."""
+    if type(pc) is not int or pc not in (1162,1184):
+        return None
+    return _stable_actor_wait(read,pc)
+
+
+def _stable_actor_wait(read, expected_pc, *, diagnostic=False):
     """Two pinned typed snapshots; a stable refusal stays a typed fixed label."""
     def exact(address, size):
         data = read(address,size)
@@ -62,7 +74,7 @@ def stable_native(read, *, diagnostic=False):
         # the code hash agree. No field value or address is included.
         field = "cursor"
         try:
-            if (sid,pc,next_pc,kind,halted,pending) != (1,1162,1162,1,0,0):
+            if (sid,pc,next_pc,kind,halted,pending) != (1,expected_pc,expected_pc,1,0,0):
                 return "actor_effect_native_" + field
             field = "novel"
             if exact(0x5E13D4,1) != b"\0":
