@@ -36,25 +36,66 @@ class Projection:
         self.strict_file = False
         self.previous_mtime = None
 
-    def _payload(self, *, audit=None, distinguish_unlinked=False):
+    def _payload(self, *, audit=None, distinguish_unlinked=False, actor_reopen=None):
         def refuse(kind):
             if audit is not None:
                 audit(kind)
             return None
 
+        def acceptable(node):
+            return (stat.S_ISREG(node.st_mode) and node.st_uid == os.getuid()
+                    and 1 <= node.st_size <= 80
+                    and (not self.strict_file or not node.st_mode & 0o077))
+
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+        recovered = False
         try:
-            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+            fd = os.open(self.path, flags)
             with os.fdopen(fd, "rb") as stream:
                 node = os.fstat(stream.fileno())
-                if (not stat.S_ISREG(node.st_mode) or node.st_uid != os.getuid()
-                        or not 1 <= node.st_size <= 80
-                        or (self.strict_file and node.st_mode & 0o077)):
+                if not acceptable(node):
                     return refuse("file_rejected")
                 if self.strict_file and node.st_nlink != 1:
-                    # A held former inode may already be unlinked by rename.
-                    # Keep rejecting it; only the actor sampler names it.
-                    return refuse("unlinked_inode" if distinguish_unlinked and node.st_nlink == 0 else "file_rejected")
-                raw = stream.read(81)
+                    if node.st_nlink != 0 or actor_reopen is None or self.previous <= 0:
+                        return refuse("unlinked_inode" if distinguish_unlinked and node.st_nlink == 0
+                                      else "file_rejected")
+                    # Keep the rejected fd held, but never read it.
+                    expected_dir, claim = actor_reopen
+                    check = claim()
+                    directory = os.open(self.path.parent, flags | os.O_DIRECTORY)
+                    try:
+                        def owned(d):
+                            return ((d.st_dev, d.st_ino) == expected_dir and stat.S_ISDIR(d.st_mode)
+                                    and d.st_uid == os.getuid() and stat.S_IMODE(d.st_mode) == 0o700)
+                        if not owned(os.fstat(directory)):
+                            return refuse("file_rejected")
+                        successor_fd = os.open(self.path.name, flags, dir_fd=directory)
+                        with os.fdopen(successor_fd, "rb") as successor:
+                            fresh = os.fstat(successor.fileno())
+                            if (not acceptable(fresh) or (fresh.st_dev, fresh.st_ino) ==
+                                    (node.st_dev, node.st_ino)):
+                                return refuse("file_rejected")
+                            if fresh.st_nlink != 1:
+                                return refuse("unlinked_inode" if fresh.st_nlink == 0 else "file_rejected")
+                            raw = successor.read(81)
+                            check()
+                            if not owned(self.path.parent.lstat()):
+                                return refuse("file_rejected")
+                            after = os.fstat(successor.fileno())
+                            if after.st_nlink == 0:
+                                return refuse("unlinked_inode")
+                            if (not acceptable(after) or after.st_nlink != 1
+                                    or (after.st_size, after.st_mtime_ns, after.st_ctime_ns) !=
+                                    (fresh.st_size, fresh.st_mtime_ns, fresh.st_ctime_ns)):
+                                return refuse("file_rejected")
+                            current = os.stat(self.path.name, dir_fd=directory, follow_symlinks=False)
+                            if (current.st_dev, current.st_ino) != (after.st_dev, after.st_ino):
+                                return refuse("file_rejected")
+                            node, recovered = after, True
+                    finally:
+                        os.close(directory)
+                else:
+                    raw = stream.read(81)
             if len(raw) != node.st_size:
                 return refuse("file_rejected")
             age = self.wall()-node.st_mtime_ns
@@ -70,7 +111,7 @@ class Projection:
             return refuse("protocol")
         seq = int(parts[1])
         if seq < self.previous or (seq == self.previous and (
-                self.previous_raw != raw or (self.strict_file and self.previous_mtime != node.st_mtime_ns))):
+                recovered or self.previous_raw != raw or (self.strict_file and self.previous_mtime != node.st_mtime_ns))):
             return refuse("sequence")
         self.previous = seq
         self.previous_raw = raw

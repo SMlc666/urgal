@@ -9,7 +9,7 @@ from opening_a01_env12 import Sample
 from opening_a01_first_actor import SUCCESS, WAITS
 from opening_a01_room_ordinary import MES_BOOK, _body, _optics, interlude_pixels, room_art
 from opening_actor_effects import EFFECTS, WAIT, _localized
-from opening_escape_stable import Interval, Unobserved
+from opening_escape_stable import Interval, MAX_ONE_SAMPLE_MS, NS_MS, Unobserved
 from opening_escape_x11 import recorder
 from opening_native_actor_passive import Endpoint, passive
 from opening_x11_diagnostic import checked_hierarchy
@@ -93,10 +93,13 @@ def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owne
 
     diagnose_wait = tail_diagnostic is not None or cadence is not None
 
-    def typed_wait():
-        if not diagnose_wait:
+    def typed_wait(reopen_check):
+        if getattr(projection, "actor_reopen_dir", None) is not None:
+            stamp,quality = projection.read_actor_diagnostic(reopen_check=reopen_check)
+        elif diagnose_wait:
+            stamp,quality = projection.read_actor_diagnostic()
+        else:
             return projection.read("actor"), None
-        stamp,quality = projection.read_actor_diagnostic()
         if stamp is not None and stamp != WAITS[-1]:
             quality="wrong_cursor"
         return stamp,quality
@@ -125,12 +128,33 @@ def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owne
             def sample():
                 start=clock()
                 phase = "port_sample_focus_before"
+
+                reopen_started = False
+
+                def claim_reopen():
+                    nonlocal reopen_started
+                    if reopen_started:
+                        raise Unobserved("actor_effect_bracket")
+                    reopen_started = True
+
+                    def check():
+                        # Failure-only checks, inside the same acquisition.
+                        if not 0 <= clock()-start <= MAX_ONE_SAMPLE_MS*NS_MS:
+                            raise Unobserved("actor_effect_bracket")
+                        owner.check()
+                        listen.check_clear(focus=True)
+                        if not 0 <= clock()-start <= MAX_ONE_SAMPLE_MS*NS_MS:
+                            raise Unobserved("actor_effect_bracket")
+
+                    check()
+                    return check
+
                 try:
                     listen.check_clear(focus=True)
                     phase = "port_sample_owner_before"
                     owner.check()
                     phase = "port_sample_wait_before"
-                    before,before_quality=typed_wait()
+                    before,before_quality=typed_wait(claim_reopen)
                     if before != WAITS[-1]:
                         if diagnose_wait:
                             from opening_a01_actor_tail_diagnostic import port_wait_detail
@@ -145,7 +169,7 @@ def capture_motion(window,projection,owner,scope,terminal,checkpoint,verify_owne
                     if checked_hierarchy(owner.view,owner.root,None,window.xid,depth=24):
                         raise Unobserved("port_actor_image")
                     phase = "port_sample_wait_after"
-                    after,after_quality=typed_wait()
+                    after,after_quality=typed_wait(claim_reopen)
                     phase = "port_sample_owner_after"
                     owner.check()
                     phase = "port_sample_focus_after"

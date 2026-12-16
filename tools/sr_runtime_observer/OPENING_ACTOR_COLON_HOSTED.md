@@ -38,3 +38,17 @@ the projection or change any timing, ownership, capture, or input gate.
 This does not localize a specific failure in #127 or #121: those runs
 only reported actor_effect_bracket from the port; the original's
 non-periodic observation is independent.
+
+### Port projection replacement
+
+The Godot observer publishes its latest typed projection by atomic rename. A
+passive RGB bracket may open the old generation immediately before publication
+and see its held inode unlinked. The port PC1162 observer never reads that inode.
+Only this refusal permits one attempt per acquisition to open a different,
+still-linked generation in the same pinned private directory. The successor
+must be the current named entry, fresh, same-nonce and strictly newer than the
+last authenticated generation. Both endpoint reads and the owned receiver and
+input checks still bracket the same image, within the same 55 ms acquisition
+and 72 ms state-freshness bounds. A second replacement, refusal or lost bracket
+still yields no observation. This is an observation repair, not a timing
+or gameplay change; the post-END check and input-bearing routes do not retry.

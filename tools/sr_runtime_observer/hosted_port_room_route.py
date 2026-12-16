@@ -28,7 +28,8 @@ from option_pair import Window
 class RoomProjection(Projection):
     """Read only the fixed, fresh, same-role private projection protocol."""
 
-    def __init__(self, path, nonce, *, env12_enabled=False, actor_motion=False, actor_tail=False, **options):
+    def __init__(self, path, nonce, *, env12_enabled=False, actor_motion=False, actor_tail=False,
+                 actor_reopen_dir=None, **options):
         if (type(env12_enabled) is not bool or type(actor_motion) is not bool or type(actor_tail) is not bool
                 or (actor_motion and not env12_enabled) or (actor_tail and not actor_motion)):
             raise ValueError("invalid port ENV12 projection")
@@ -36,6 +37,7 @@ class RoomProjection(Projection):
         self.env12_enabled = env12_enabled
         self.actor_motion = actor_motion
         self.actor_tail = actor_tail
+        self.actor_reopen_dir = actor_reopen_dir
         # A single state-file generation cannot supply an >=80ms cohort.
         self.max_age_ns = 72 * NS_MS
         self.strict_file = True
@@ -45,14 +47,18 @@ class RoomProjection(Projection):
         stamp = self.read("ordinary", _audit=quality.append)
         return stamp, (quality[0] if quality else "not_ordinary" if stamp is None else None)
 
-    def read_actor_diagnostic(self):
+    def read_actor_diagnostic(self, *, reopen_check=None):
         quality = []
-        stamp = self.read("actor", _audit=quality.append)
+        directory = getattr(self, "actor_reopen_dir", None)
+        reopen = (directory, reopen_check) if directory is not None and reopen_check is not None else None
+        stamp = self.read("actor", _audit=quality.append, _actor_reopen=reopen)
         return stamp, quality[0] if quality else None
 
-    def read(self, phase="prefix", *, _audit=None):
+    def read(self, phase="prefix", *, _audit=None, _actor_reopen=None):
         options = ({"audit":_audit,"distinguish_unlinked":True} if _audit is not None and phase=="actor"
                    else {"audit":_audit} if _audit is not None else {})
+        if phase == "actor" and self.actor_motion and _actor_reopen is not None:
+            options["actor_reopen"] = _actor_reopen
         item = self._payload(**options)
         if item is None:
             return None
@@ -280,7 +286,7 @@ def capture_port(obs, run, role, process, xid, *, nonce, through_956=False, afte
                 or stat.S_IMODE(node.st_mode) != 0o700):
             raise Unobserved("ordinary_scope")
         projection = RoomProjection(folder/"letter-state", nonce, env12_enabled=after_ordinary is not None,
-                                    **({"actor_motion":True} if actor_motion else {}),
+                                    **({"actor_motion":True,"actor_reopen_dir":(node.st_dev,node.st_ino)} if actor_motion else {}),
                                     **({"actor_tail":True} if actor_tail else {}))
         refs = opening_refs(run/"pair")
         opening_pair.inspect(run/"pair"/"opening"/role, role, refs, manifest_version=2,
