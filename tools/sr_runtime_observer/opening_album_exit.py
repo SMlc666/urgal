@@ -233,6 +233,45 @@ def check_release_bracket(held, down, up):
 def measure(ref, held, down, up, captures):
     check_release_bracket(held, down, up)
     ref.check_held(held)
+    return _measure_after_source(ref, held, up, captures)
+
+
+def hover_release_source(ref, before, early, held, down, up, native_detail):
+    """An independent transition-only baseline; never grants a pressed image."""
+    check_release_bracket(held, down, up)
+    # check_held must positively identify the refusal class, not an arbitrary
+    # third color. Normal pressed-looking captures use the unchanged scorer.
+    try:
+        ref.check_held(held, before, down)
+    except Unobserved as exc:
+        if str(exc) != "held_button_remains_hover":
+            return False
+    else:
+        return False
+    if (native_detail != "down_with_pressed_tile" or ref.exit_atlas is None
+            or early is None or not valid(early.interval, FRAME_MS)
+            or not down.end <= early.interval.begin < early.interval.end <= held.interval.begin):
+        return False
+    for shot in (before, early, held):
+        if (not ref.page_is(shot.image, "album")
+                or ref.exit_atlas.classify(shot.image) != "hover_tile"):
+            return False
+    # The in-situ image used to fit the transition must remain continuous at
+    # the actual source sample points, including the Wait-heading ROI.
+    points = ref.points + ref.word
+    pixels = _samples(held.image, points)
+    return all(_samples(item.image, points) == pixels for item in (before, early))
+
+
+def measure_hover_release(ref, before, early, held, down, up, captures, native_detail):
+    if not hover_release_source(ref, before, early, held, down, up, native_detail):
+        raise Unobserved("hover_release_source_unverified")
+    if not captures or captures[0].interval.begin < up.end:
+        raise Unobserved("noncontiguous_capture")
+    return _measure_after_source(ref, held, up, captures)
+
+
+def _measure_after_source(ref, held, up, captures):
     if not 4<=len(captures)<=192:
         raise Unobserved("capture_count")
     source = _samples(held.image,ref.points)
@@ -327,6 +366,34 @@ RESULT_STAGES=frozenset((
     "button_state_unverified","record_wrong_receiver","input_send","route",
 )) | NATIVE_HELD_STAGES
 KEYS=("first_fade_ms","loading_ms","noise_ms","stable_title_ms")
+HOVER_RELEASE_STAGES = frozenset((
+    "hover_release_source_unverified", "input_scope", "capture_count", "noncontiguous_capture",
+    "unstable_title", "source_reappeared", "fade_reversed", "first_change_unverified",
+    "unclassified_transition", "stable_title_unverified_after_source",
+    "stable_title_unverified_after_fade", "stable_title_unverified_after_loading",
+    "stable_title_unverified_after_noise", "stable_title_unverified_short_cohort",
+    "fade_unobserved", "loading_unobserved", "noise_unobserved",
+))
+
+
+def _valid_observed(side):
+    if type(side) is not dict or set(side)!={"status",*KEYS} or side["status"]!="OBSERVED":
+        return False
+    prev=-130
+    for key in KEYS:
+        pair=side[key]
+        if (type(pair) is not list or len(pair)!=2 or any(type(x) is not int for x in pair)
+                or not -130<=pair[0]<=pair[1]<=LIMIT_MS or pair[1]<prev):
+            return False
+        prev=pair[1]
+    return True
+
+
+def _valid_hover_release(value):
+    return (_valid_observed(value) or
+            (type(value) is dict and set(value) == {"status","stage"}
+             and value["status"] == "NOT_RUN" and type(value["stage"]) is str
+             and value["stage"] in HOVER_RELEASE_STAGES))
 
 
 def safe_receipt(row):
@@ -341,21 +408,19 @@ def safe_receipt(row):
                 return None
             extras = set(side)-{"status","stage"}
             if extras and (role != "original" or stage not in NATIVE_HELD_STAGES
-                           or extras-{"native_button","atlas_button"}):
+                           or extras-{"native_button","atlas_button","release_only"}):
                 return None
             if ("native_button" in extras and
                     (type(side["native_button"]) is not str or side["native_button"] not in INPUT_STATES)):
                 return None
             if "atlas_button" in extras and not valid_details(side["atlas_button"]):
                 return None
-            continue
-        if set(side)!={"status",*KEYS} or side["status"]!="OBSERVED":
-            return None
-        prev=-130
-        for key in KEYS:
-            pair=side[key]
-            if (type(pair) is not list or len(pair)!=2 or any(type(x) is not int for x in pair)
-                    or not -130<=pair[0]<=pair[1]<=LIMIT_MS or pair[1]<prev):
+            if "release_only" in extras and (
+                    stage != "held_button_remains_hover" or side.get("native_button") != "down_with_pressed_tile"
+                    or side.get("atlas_button") != {"earlier_sample":"hover_tile","held_sample":"hover_tile"}
+                    or not _valid_hover_release(side["release_only"])):
                 return None
-            prev=pair[1]
+            continue
+        if not _valid_observed(side):
+            return None
     return row

@@ -13,7 +13,8 @@ from native_opening_calibration import CalibrationError, observe_title, owned_wa
 from opening_album_atlas import optional_exit_atlas
 from opening_album_exit import (
     Anchors, FRAME_MS, LIMIT_MS, NATIVE_HELD_STAGES, RESULT_STAGES, Shot,
-    check_release_bracket, measure, safe_receipt,
+    HOVER_RELEASE_STAGES, check_release_bracket, hover_release_source, measure,
+    measure_hover_release, safe_receipt,
 )
 from opening_escape_stable import Interval, NS_MS, Unobserved, valid
 from opening_escape_x11 import record_scope
@@ -134,6 +135,23 @@ def route(win,ref,role,checkpoint,native_button=None):
                     earlier = atlas.classify(first.image)
             refusal["atlas_button"] = {"earlier_sample":earlier,
                                         "held_sample":atlas.classify(present.image)}
+        # This never grants a pressed-image match or adds an input. Only
+        # continue read-only acquisition after the same pair has completed.
+        if (len(raw) == 2 and str(exc) == "held_button_remains_hover"
+                and hover_release_source(ref,before,raw[0],present,down,up,detail)):
+            try:
+                samples = _after_release(ref,raw[-1],up,shot,checkpoint)
+                record_scope(win)
+                refusal["release_only"] = measure_hover_release(
+                    ref,before,raw[0],present,down,up,samples,detail)
+            except Unobserved as diagnostic:
+                checkpoint()  # Do not absorb a requested stop.
+                refusal["release_only"] = {"status":"NOT_RUN","stage":
+                    str(diagnostic) if str(diagnostic) in HOVER_RELEASE_STAGES else "input_scope"}
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                checkpoint()
+                # Preserve the preexisting held verdict on optional capture loss.
+                refusal["release_only"] = {"status":"NOT_RUN","stage":"input_scope"}
         return refusal
     samples = _after_release(ref,raw[-1],up,shot,checkpoint)
     # Focus, hierarchy and receiver lifetime are required, not mere image shape.
