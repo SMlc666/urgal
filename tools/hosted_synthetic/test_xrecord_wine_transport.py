@@ -2,7 +2,7 @@ import struct
 import sys
 import unittest
 
-from xrecord_wine_transport import COPY_PLANE, PUT_IMAGE, SHM_PUT_IMAGE, WIRE, route
+from xrecord_wine_transport import COPY_PLANE, PUT_IMAGE, SHM_PUT_IMAGE, WIRE, Route, route
 
 
 A, B, GC, SEG, SENDER = 0x200011, 0x200012, 0x400001, 0x400002, 0x400000
@@ -11,12 +11,12 @@ EXACT = (A, B, 60, 40, 60, 40, 32, 32)
 
 
 class GeneratedTransfer(unittest.TestCase):
-    def wire(self, kind, fields, words, *, expected=None, swapped=False, sender=SENDER):
+    def wire(self, kind, fields, words, *, expected=None, swapped=False, sender=SENDER, completion=None):
         order = ">" if (sys.byteorder == "big") ^ swapped else "<"
         header = struct.pack(order + WIRE[kind], *fields)
         result = route(header=header, words=words, swapped=swapped, client=sender,
                        owners=(0x200000, SENDER), mask=MASK, shm=SHM, exact=EXACT)
-        self.assertEqual(result, expected)
+        self.assertEqual(result, Route(expected, completion) if expected is not None else None)
 
     def test_copyplane_keeps_exact_source_and_destination(self):
         for source, target, sx, label in ((A, B, 60, "copyplane_exact_direction"),
@@ -36,12 +36,15 @@ class GeneratedTransfer(unittest.TestCase):
     def test_shm_putimage_requires_current_geometry_and_owned_segment(self):
         self.wire("SHM", (SHM, SHM_PUT_IMAGE, 10, B, GC, 160, 120,
                           60, 40, 32, 32, 60, 40, 16, 2, 0, 0, SEG, 0), 10,
-                  expected="shm_upload_exact_roi")
+                  expected="shm_upload_exact_roi", completion=False)
         self.wire("SHM", (SHM, SHM_PUT_IMAGE, 10, B, GC, 160, 120,
                           0, 0, 160, 120, 0, 0, 16, 2, 0, 0, SEG, 0), 10,
-                  expected="shm_upload_covers_roi", swapped=True)
+                  expected="shm_upload_covers_roi", swapped=True, completion=False)
         self.wire("SHM", (SHM, SHM_PUT_IMAGE, 10, B, GC, 160, 120,
                           145, 40, 32, 32, 60, 40, 16, 2, 0, 0, SEG, 0), 10)
+        self.wire("SHM", (SHM, SHM_PUT_IMAGE, 10, B, GC, 160, 120,
+                          60, 40, 32, 32, 60, 40, 16, 2, 1, 0, SEG, 0), 10,
+                  expected="shm_upload_exact_roi", completion=True)
         with self.assertRaises(ValueError):
             self.wire("SHM", (SHM, SHM_PUT_IMAGE, 10, B, GC, 160, 120,
                               60, 40, 32, 32, 60, 40, 16, 2, 0, 0, 0x600001, 0), 10)

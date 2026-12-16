@@ -4,6 +4,7 @@ Native/original workers never import this module or subscribe to uploads.
 """
 from collections import Counter
 import ctypes as c
+from dataclasses import dataclass
 import struct
 import sys
 
@@ -23,6 +24,12 @@ WIRE = {
 EXPECTED_WIDTH, EXPECTED_HEIGHT, EXPECTED_DEPTH = 160, 120, 16
 
 
+@dataclass(frozen=True)
+class Route:
+    kind: str
+    completion_requested: bool | None = None
+
+
 def route(*, header, words, swapped, client, owners, mask, shm, exact):
     if not client or client not in owners or type(swapped) is not bool or not 1 <= words <= MAX_GENERATED_WORDS:
         raise ValueError("invalid_transport")
@@ -31,6 +38,7 @@ def route(*, header, words, swapped, client, owners, mask, shm, exact):
     if length != words:
         raise ValueError("invalid_transport")
     a, b, ex_sx, ex_sy, ex_dx, ex_dy, ex_w, ex_h = exact
+    completion_requested = None
     if opcode == COPY_PLANE:
         if words != 8 or len(header) != 32:
             raise ValueError("invalid_copyplane")
@@ -38,7 +46,7 @@ def route(*, header, words, swapped, client, owners, mask, shm, exact):
         if (gc & mask != client or not src or not dst or plane == 0 or plane & (plane - 1)):
             raise ValueError("invalid_copyplane")
         if (src, dst, sx, sy, dx, dy, w, h) == exact:
-            return "copyplane_exact_direction"
+            return Route("copyplane_exact_direction")
         return None
     if opcode == PUT_IMAGE:
         if words < 7 or len(header) != 24:
@@ -57,6 +65,7 @@ def route(*, header, words, swapped, client, owners, mask, shm, exact):
             return None
         dst, dx, dy, w, h = upload.dst, upload.x, upload.y, upload.width, upload.height
         kind = "shm_upload"
+        completion_requested = upload.completion_requested
     else:
         raise ValueError("wrong_transport_request")
     if dst != b or not (0 <= dx <= ex_dx and 0 <= dy <= ex_dy
@@ -65,7 +74,7 @@ def route(*, header, words, swapped, client, owners, mask, shm, exact):
         return None
     extent = "exact_roi" if (dx, dy, w, h) == (ex_dx, ex_dy, ex_w, ex_h) else "covers_roi"
     # This is destination-bearing only. The source is memory, not XID A.
-    return f"{kind}_{extent}"
+    return Route(f"{kind}_{extent}", completion_requested)
 
 
 class FixtureTransport(NativeRequests):
@@ -73,6 +82,7 @@ class FixtureTransport(NativeRequests):
         super().__init__(*args, **kwargs)
         self.routes = Counter()
         self.shm = None
+        self.roi_shm_flags = Counter()
 
     def _request_ranges(self):
         self.shm = shmmod.extension_opcode(self.x11, self.ctrl, b"MIT-SHM")
@@ -97,7 +107,9 @@ class FixtureTransport(NativeRequests):
         found = route(header=c.string_at(item.data, size), words=item.data_len, swapped=bool(item.client_swapped),
                       client=item.id_base, owners=self.owners, mask=self.mask, shm=self.shm, exact=self.exact)
         if found:
-            self.routes[found] += 1
+            self.routes[found.kind] += 1
+            if found.completion_requested is not None:
+                self.roi_shm_flags[found.completion_requested] += 1
             # The generated receipt's positively controlled extent is its
             # known red ROI, not the native game's full-window criterion.
-            self._stamp(item, found.startswith("shm_upload_"))
+            self._stamp(item, found.kind.startswith("shm_upload_"))

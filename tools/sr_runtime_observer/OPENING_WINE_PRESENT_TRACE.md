@@ -392,3 +392,42 @@ against a program built with the distro Xlib headers, rejects the old
 reversed layout, and then separately exercises the C and ctypes
 SERVERTIME queries under private Xvfb. Both the standalone check and the
 full generated fixture run with Python's fault handler enabled.
+
+### Can the original upload provide a completion event?
+
+[Authored Full run 83](https://github.com/SMlc666/urgal/actions/runs/49777981662/job/153353506128)
+found two unique full-upload request associations with black onsets and
+three ambiguous colored recoveries. The older receipt did not retain
+the optional completion-request bit. The associations do not establish
+whether or when an upload completed.
+
+[MIT-SHM](https://xorg.freedesktop.org/archive/X11R7.7/doc/xextproto/shm.html)
+emits the optional image-write completion event only if the request asks
+for it. The event speaks to the X server's use of the upload, not to
+physical display or source-generation ownership. The corresponding
+[Wine 9 window surface path](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/bitblt.c#L1948-L1964)
+passes `False` and calls `XFlush`, not a round-trip waiting for the server.
+
+The existing fixed-header receipt now counts how many **already
+qualified** uploads requested this event. An explicit zero excludes the
+optional event as a witness for that observed request set; a missing
+field in older receipts is unknown. Neither zero nor a positive
+request count means completion was measured. The asset-free Wine
+fixture requires the selected MIT-SHM B-window upload to have the
+flag off, independently of its existing window pixels and timing
+checks. Header tests also exercise the flag-on case. No subscription,
+shared-memory access or timing operation is added to the original
+worker.
+
+If the flag is off, a next passive order witness would be a **natural**
+[Xlib server round-trip](https://xorg.freedesktop.org/archive/current/doc/libX11/libX11/libX11.html)
+after the upload on the **same** authenticated X client connection.
+A request and its bounded matching reply must be tied to that connection
+lifetime and unambiguous sequence, with any matching error or competing
+qualified write handled before a positive result. A read from a second
+X connection does not alone order the producer's requests. Test first
+with generated same-connection and different-connection round-trips,
+plus a competing write, and independently read the target drawable.
+Such ordering still does not certify coherent source pixels, GPU
+completion, composition or scanout. Never inject an extra round-trip
+into the original to manufacture the condition.

@@ -23,6 +23,7 @@ class Upload:
     y: int
     width: int
     height: int
+    completion_requested: bool = False
 
 
 def extension_opcode(x11, display, name):
@@ -51,7 +52,7 @@ def decode(header, *, words, opcode, swapped, client, clients, mask, depth):
             or not 0 < image_h <= MAX_IMAGE or sx + w > image_w or sy + h > image_h
             or offset & 3):
         return None
-    return Upload(dst, dx, dy, w, h)
+    return Upload(dst, dx, dy, w, h, bool(event))
 
 
 def owned_extent(upload, dimensions):

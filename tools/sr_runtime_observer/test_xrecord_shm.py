@@ -35,8 +35,10 @@ class FixedMITSHM(unittest.TestCase):
             self.assertEqual(owned_extent(parse(header(swapped=other), swapped=other), DIMENSIONS),
                              "owned_full_upload_request")
         roi = parse(header(sx=60, sy=40, dx=60, dy=40, w=32, h=32, event=1))
-        self.assertEqual(roi, Upload(WINDOW, 60, 40, 32, 32))
+        self.assertEqual(roi, Upload(WINDOW, 60, 40, 32, 32, True))
         self.assertEqual(owned_extent(roi, DIMENSIONS), "owned_partial_upload_request")
+        self.assertFalse(parse(header(event=0)).completion_requested)
+        self.assertTrue(parse(header(event=1, swapped=True), swapped=True).completion_requested)
 
     def test_refuses_foreign_resources_and_noncanonical_headers(self):
         for bad in (header(major=146), header(minor=4), header(words=11), header(gc=0x600003),
@@ -88,8 +90,8 @@ class FixedMITSHM(unittest.TestCase):
         for invalid in (False, True):
             rec = self.recorder()
             self.send(rec, header())
-            self.send(rec, header(dx=8, dy=9, w=32, h=32), stamp=201)
-            self.send(rec, header(dest=0x200004))
+            self.send(rec, header(dx=8, dy=9, w=32, h=32, event=1), stamp=201)
+            self.send(rec, header(dest=0x200004, event=1))
             self.assertEqual(rec.shm_result(), {"status": "unavailable"})
             self.assertEqual(rec._datum_flags(), FROM_CLIENT_TIME)
             self.assertEqual(rec.requests, [Request(200, True), Request(201, False)])
@@ -100,5 +102,7 @@ class FixedMITSHM(unittest.TestCase):
             if invalid:
                 self.assertEqual(rec.shm_result(), {"status": "unavailable"})
             else:
-                self.assertEqual(rec.shm_result(), {"status": "exact_target_requests_observed", "counts":
-                                 {"owned_full_upload_request": 1, "owned_partial_upload_request": 1}})
+                self.assertEqual(rec.shm_result(), {"status": "exact_target_requests_observed",
+                                 "completion_event_requests": 1,
+                                 "counts": {"owned_full_upload_request": 1,
+                                            "owned_partial_upload_request": 1}})

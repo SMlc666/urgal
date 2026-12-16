@@ -215,6 +215,7 @@ class NativeRequests(CopyRecorder):
         super().__init__(*args, **kwargs)
         self.shm_opcode = None
         self.shm_counts = Counter()
+        self.shm_completion_requests = 0
         self.requests = []
         self.clock = None
         self.before = self.after = None
@@ -262,6 +263,7 @@ class NativeRequests(CopyRecorder):
         category = shm.owned_extent(upload, self.dimensions)
         if category is not None:
             self.shm_counts[category] += 1
+            self.shm_completion_requests += int(upload.completion_requested)
             self._stamp(item, category == "owned_full_upload_request")
 
     def shm_result(self):
@@ -272,7 +274,8 @@ class NativeRequests(CopyRecorder):
         if not self.shm_counts:
             return {"status": "exact_target_not_observed"}
         return {"status": "exact_target_requests_observed",
-                "counts": dict(sorted(self.shm_counts.items()))}
+                "counts": dict(sorted(self.shm_counts.items())),
+                "completion_event_requests": self.shm_completion_requests}
 
 
 @contextmanager
