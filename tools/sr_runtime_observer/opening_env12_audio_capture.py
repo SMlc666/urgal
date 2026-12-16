@@ -200,19 +200,24 @@ def _capture_arm(obs,fixture,*,run,sandbox,monitor,receiver,scope,read,prefix,pr
                 raise Refused("env_audio_capture_deadline")
             poller.health()
 
+        last_idle_end = None
+
         def idle_check():
-            verify_owner()
+            nonlocal last_idle_end
             live_controls(read,prepared,PRE_PC)
             span=verify_idle()
-            verify_owner()
             live_controls(read,prepared,PRE_PC)
-            if not valid(span,55) or span.end > clock() or clock()-span.end > GAP*NS_MS:
+            if (not valid(span,55) or span.end > clock() or clock()-span.end > GAP*NS_MS
+                    or (last_idle_end is not None and not 0 <= span.begin-last_idle_end <= GAP*NS_MS)):
                 raise Refused("env_audio_idle_unverified")
+            last_idle_end = span.end
             return span
 
         started=False
         refusal=None
         try:
+            if prepared.kind=="idle":
+                idle_check()
             poller.start()
             started=True
             while not _ready(poller.polls()):
@@ -241,6 +246,7 @@ def _capture_arm(obs,fixture,*,run,sandbox,monitor,receiver,scope,read,prefix,pr
                         break
                     sleep(.06)
                 proof=IdleHold(scope,anchor,idle_check())
+                verify_owner()
             else:
                 approved_at=None
                 def approve_audio():

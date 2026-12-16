@@ -1138,6 +1138,47 @@ class HostedReadinessTest(unittest.TestCase):
             self.assertIn(f"inputs.mode != '{mode}'",next(line for line in yaml.splitlines()
                                                         if name+":" in line and "story-prefix-virtual" in line))
 
+    def test_env12_explicit_controls_are_distinct_and_worker_input_is_closed(self):
+        from opening_zip_cache import OriginalCache
+        import hosted_story_env12_monitor as mon
+
+        mode=h.STORY_ENV12_MONITOR_MODE
+        base={h.CACHE_ONLY_NAME:"1",h.NOSYNC_NAME:"1","SR_OPENING_DRIVE_FILE_ID":""}
+        self.venv.unlink()
+        with patch.object(OriginalCache,"restore") as restore:
+            for selected,arm in ((mode,"bad"),(h.STORY_ROOM_MODE,"no-click"),("rehearse","game-muted")):
+                self.assertEqual(self.entry(selected,**(base|{h.ENV12_ARM_INPUT:arm}))[0],2)
+            restore.assert_not_called()
+        for arm in ("no-click","game-muted"):
+            receipt={"status":"OBSERVED","stage":"OWNED_MONITOR_NEAR_QUIET","clock":"UNMAPPED","arm":arm}
+            refused=mon.refusal(arm)
+            with patch.object(OriginalCache,"restore",return_value=False):
+                rc,out=self.entry(mode,**(base|{h.ENV12_ARM_INPUT:arm}))
+            self.assertEqual(rc,2)
+            self.assertIn(json.dumps(refused,separators=(",",":")),out)
+            def worker(argv,**kwargs):
+                run=Path(argv[-2])
+                self.assertEqual(kwargs["env"][h.STORY_PREFIX_WORKER],"12")
+                self.assertEqual(kwargs["env"][h.ENV12_ARM_WORKER],arm)
+                self.assertNotIn(h.ENV12_ARM_INPUT,kwargs["env"])
+                self.assertIn("420s",argv)
+                self.assertFalse((run/".seal-enabled").exists())
+                (run/"report.json").write_text(json.dumps(receipt))
+                return Mock(returncode=2)
+            with patch.object(OriginalCache,"restore",return_value=True), \
+                 patch.object(OriginalCache,"seal") as seal, patch("opening_evidence.publish") as upload, \
+                 patch.object(mon,"stage_monitor"), patch.object(h,"set_diagnostic_nosync"), \
+                 patch.object(h.subprocess,"run",worker):
+                rc,out=self.entry(mode,**(base|{h.ENV12_ARM_INPUT:arm}))
+            self.assertEqual(rc,2)
+            self.assertIn(json.dumps(receipt,separators=(",",":")),out)
+            seal.assert_not_called()
+            upload.assert_not_called()
+        self.fetch.assert_not_called()
+        yaml=(h.ROOT/".github/workflows/manual-opening-draft.yml").read_text()
+        self.assertIn("options: [enabled, no-click, game-muted]",yaml)
+        self.assertIn(f"inputs.mode == '{mode}' && inputs.env12_arm || ''",yaml)
+
     def test_env12_monitor_uses_only_post_calibration_pristine_enabled_copy(self):
         import native_opening_calibration as cal
         import opening_first_route as route
@@ -1178,6 +1219,40 @@ class HostedReadinessTest(unittest.TestCase):
         self.assertEqual(calls,[("calibration","original",{"virtual":True}),"restore-full","prepare-enabled",
                                 ("original","original",{"virtual":True}),("capture",72,"97","fixture profile")])
         self.assertEqual(json.loads(report.getvalue()),mon.REFUSAL)
+
+    def test_env12_controls_use_pristine_profile_and_no_second_measuring_role(self):
+        import native_opening_calibration as cal
+        import opening_first_route as route
+        import hosted_story_env12_monitor as mon
+
+        for arm in ("no-click","game-muted"):
+            game=self.base/"game"
+            report,calls=io.BytesIO(),[]
+            @contextlib.contextmanager
+            def owned(_obs,_run,name,side,*_rest,**options):
+                invokes=(name,side,options)
+                calls.append(invokes)
+                yield Mock(pid=72),"97"
+
+            def capture(_obs,_fixture,run,root,process,xid,prepared,*,arm):
+                self.assertEqual((run,root,process.pid,xid),(self.base,game,72,"97"))
+                calls.append(("capture",arm,prepared))
+                return mon.refusal(arm)
+            with patch.dict(os.environ,{"DISPLAY":":99"}), patch.object(h,"owned_role",owned), \
+                    patch.object(h,"private_child",return_value=0), patch.object(h,"restore_game") as restore, \
+                    patch.object(route,"VirtualOpeningWindow",return_value=Mock(desktop_binding=(31,32))), \
+                    patch.object(cal,"calibrate"), patch.object(cal,"owned_wait",return_value=contextlib.nullcontext(Mock())), \
+                    patch.object(mon,"capture",capture), patch.object(mon,"prepare_arm",return_value="fixture") as prepare, \
+                    patch.object(h,"role_receipt",return_value=0):
+                self.assertEqual(h.capture_roles(Mock(),self.base,"godot",game,{},report,
+                                 atlas=self.base/"atlas",original_digest="pin",virtual=True,
+                                 matched_nosync=True,story_prefix=True,story_env12_monitor=True,
+                                 story_env12_arm=arm),2)
+            restore.assert_called_once_with(self.base,game,"pin")
+            prepare.assert_called_once_with(self.base,arm)
+            self.assertEqual(calls,[("calibration","original",{"virtual":True}),
+                                    ("original","original",{"virtual":True}),("capture",arm,"fixture")])
+            self.assertEqual(json.loads(report.getvalue()),mon.refusal(arm))
 
     def test_first_actor_entry_scope_cache_only_worker11_and_report(self):
         from opening_zip_cache import OriginalCache
