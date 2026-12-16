@@ -12,6 +12,9 @@ var _rids: Array[RID] = []
 var _font_size: int = 20
 var _glyph_cache: Dictionary = {}
 var _metrics := RID()
+var _reference_face: Font
+var _glyph_revision := 0
+var _faces_dirty := false
 var missing: Dictionary = {}
 
 
@@ -30,16 +33,52 @@ func _init(font_size: int = 20, explicit_faces: Variant = null, reference_face: 
 		])
 		system.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
 		_faces.append(system)
+	_reference_face = reference_face
+	for face in _faces:
+		if not face.changed.is_connected(_on_face_changed):
+			face.changed.connect(_on_face_changed)
+	_refresh_faces()
+
+
+func _on_face_changed() -> void:
+	_glyph_revision += 1
+	_faces_dirty = true
+
+
+func _refresh_faces() -> void:
+	_faces_dirty = false
+	_glyph_cache.clear()
+	missing.clear()
+	_rids.clear()
+	_metrics = RID()
 	for face in _faces:
 		for rid in face.get_rids():
 			if rid.is_valid() and not _rids.has(rid):
 				_rids.append(rid)
 	# The user may change ink, not the reference advances or line breaks.
-	if reference_face != null and _faces.has(reference_face) and not reference_face.get_rids().is_empty():
-		_metrics = reference_face.get_rids()[0]
+	if _reference_face != null and _faces.has(_reference_face) and not _reference_face.get_rids().is_empty():
+		_metrics = _reference_face.get_rids()[0]
+
+
+func glyph_revision() -> int:
+	return _glyph_revision
+
+
+func has_stable_glyphs(text: String) -> bool:
+	if _faces_dirty:
+		return false
+	# A returned placeholder can be a transient failure to read an atlas
+	# image. _get_glyph deliberately does not cache those records.
+	for i in text.length():
+		var cp := text.unicode_at(i)
+		if cp != 0x0a and cp != 0x0d and not _glyph_cache.has(cp):
+			return false
+	return true
 
 
 func is_ready() -> bool:
+	if _faces_dirty:
+		_refresh_faces()
 	return not _rids.is_empty()
 
 
@@ -115,6 +154,8 @@ func _draw_text(dst: UrgalSurface, text: String, rect: Rect2i, color: Color, sha
 
 
 func _get_glyph(codepoint: int) -> Dictionary:
+	if _faces_dirty:
+		_refresh_faces()
 	if _glyph_cache.has(codepoint):
 		return _glyph_cache[codepoint]
 	var ts := TextServerManager.get_primary_interface()

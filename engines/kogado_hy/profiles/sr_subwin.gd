@@ -23,10 +23,16 @@ var _tone_codec: Object
 var _tone_input := PackedByteArray()
 var _tone_result: Image
 var _cached_tone := -1
+# A single settled MesText panel; never reuse an inferred transparent ink layer.
+var _mes_text_key := []
+var _mes_text_font: HyBitmapFont
+var _mes_text_base := PackedByteArray()
+var _mes_text_result: Image
 
 
 func bind(form: Dictionary, load_surface: Callable, codec: Object = null) -> void:
 	_painted_buttons.clear()
+	_clear_mes_text_cache()
 	_tone_codec = codec
 	_load = load_surface
 	authored = form.get("class") == "TSubWinUnit" and _build(form)
@@ -468,8 +474,8 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 		local.position = bounds.position - tree.rect(wait.parent).position + Vector2i(layout.cursor) * NOVEL_CELL
 		tree.set_rect("NovelWait", local)
 	elif tree.visible(text_id) and not message.is_empty():
-		font.draw_text_wrapped(dst, message, tree.rect(text_id), Color.WHITE, Color(0, 0, 0, 0.85),
-			Layout.MES_LINE_HEIGHT, visible_chars)
+		_draw_mes_text(dst, font, message, tree.rect(text_id), visible_chars,
+			bool(state.get("waiting_click", false)))
 	var wait_id := "NovelWait" if novel else "MesWait"
 	var waiting := bool(state.get("waiting_click", false)) and (novel or tree.visible("MesWin"))
 	tree.set_state("MesWait", {"visible": waiting and not novel})
@@ -479,6 +485,43 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 		tree.paint_node(wait_id, dst, _load)
 	if tree.visible("SelWin"):
 		_draw_choices(dst, font, state)
+
+
+func _clear_mes_text_cache() -> void:
+	_mes_text_key.clear()
+	_mes_text_font = null
+	_mes_text_base = PackedByteArray()
+	_mes_text_result = null
+
+
+func _draw_mes_text(dst: UrgalSurface, font: HyBitmapFont, message: String, bounds: Rect2i,
+		visible_chars: int, waiting: bool) -> void:
+	var partial := visible_chars >= 0 and visible_chars < message.length()
+	var image := dst.image
+	if not waiting or partial or image.get_format() != Image.FORMAT_RGBA8 or image.has_mipmaps() \
+			or not bounds.has_area() or bounds.size.x > 640 or bounds.size.y > 120 \
+			or not Rect2i(Vector2i.ZERO, image.get_size()).encloses(bounds):
+		font.draw_text_wrapped(dst, message, bounds, Color.WHITE, Color(0, 0, 0, 0.85),
+			Layout.MES_LINE_HEIGHT, visible_chars)
+		return
+	var revision := font.glyph_revision()
+	var key := [message, bounds, revision]
+	var base := image.get_region(bounds).get_data()
+	if _mes_text_result != null and _mes_text_font == font and _mes_text_key == key and _mes_text_base == base:
+		image.blit_rect(_mes_text_result, Rect2i(Vector2i.ZERO, bounds.size), bounds.position)
+		return
+	# Use the same rounded RGBA8 composition for both paths, including alpha
+	# and overlapping ink/shadows. Only the pre-ink ROI, not BG/actor state,
+	# establishes equivalence: rain, transparency or sprites may change it.
+	font.draw_text_wrapped(dst, message, bounds, Color.WHITE, Color(0, 0, 0, 0.85),
+		Layout.MES_LINE_HEIGHT, visible_chars)
+	if font.glyph_revision() == revision and font.has_stable_glyphs(message):
+		_mes_text_font = font
+		_mes_text_key = key
+		_mes_text_base = base
+		_mes_text_result = image.get_region(bounds)
+	else:
+		_clear_mes_text_cache()
 
 
 func _draw_choices(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
