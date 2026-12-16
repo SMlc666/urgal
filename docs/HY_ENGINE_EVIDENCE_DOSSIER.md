@@ -38,8 +38,8 @@ Evidenced by the 7 SR title units (`srdata.c`, `srfunc_sreffect.c`, `vm_opcodes.
 | Opcode | `SR.exe` VA | Verified Semantics | Status |
 |---|---|---|---|
 | `0x76` / `0x77` | `0x00426a00` / `0x00426a1c` | `SET_PLACE_ID(0..5)` / `GET_PLACE_ID()` | **PORTED** |
-| `0x79` | `0x00426c50` | `ENDING_TRIGGER` (`func_0x0043715c(AvgUnit)`) | **PORTED** |
-| `0x7A` | `0x00426c68` | `PLAY_MOVIE(id)` (`DAT_005ee874 = pop(); func_0x00437170`) | **PORTED** |
+| `0x79` | `0x00426c50` | `PLAY_OPENING_MOVIE()` (`0x0043715c` → supervisor event 2 → MovieUnit) | **PORTED** |
+| `0x7A` | `0x00426c68` | `PLAY_ENDING(variant)` (`DAT_005ee874 = pop(); 0x00437170` → supervisor event 3) | **PORTED** |
 | `0x7B` | `0x00426c94` | `RETURN_TO_TITLE` (`DAT_005e0da4 = 1`) | **PORTED** |
 | `0x7C` | `0x00426c9c` | `MUSICU_START(val)` (`song = val % 100`, `mode = val / 100`, wait mode 4) | **PORTED** |
 | `0x7D` / `0x7E` / `0x7F` | `0x00426cd4`–`0x00426cfc` | `MAP_DISABLE_ALL` / `MAP_ENABLE_ALL` / `MAP_SET(idx, bool)` (`DAT_005ee864[0..15]`) | **PORTED** |
@@ -63,9 +63,11 @@ slot restore must retain the active profile's bank.
 
 Album initialization (0x45290E..0x4529DD) counts 0x3C/3B/3A/38/36/34 for
 GoodEndNum (+0xBC) and 0x39/37/35 for BadEndNum (+0xC4). Music visibility
-and one Good End share 0x3C. SideWin's 0x3D is not counted. 0x79
-(0x426C50 -> 0x43715C) requests credits without supplying a route ID;
-showing or skipping credits must not itself manufacture a completion.
+and one Good End share 0x3C. SideWin's 0x3D is not counted. 0x7A
+(0x426C68 → 0x437170) supplies a credits presentation variant, not a
+route-completion flag; showing or skipping credits does not add one.
+See the [opening movie ownership evidence](../tools/sr_runtime_observer/OPENING_MOVIE_FRONTIER.md)
+for the separate 0x79 event.
 No inferred legacy flag is removed: previously introduced bits cannot
 be distinguished from authored progress based on the bitfield alone.
 

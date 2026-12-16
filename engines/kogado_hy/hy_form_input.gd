@@ -2,6 +2,7 @@ extends RefCounted
 
 ## Route gestures and focus lifetime before dispatching semantic actions.
 const AppState = KogadoHyMainPlayer.AppState
+const OpeningStop = KogadoHyMainPlayer.OpeningStop
 
 const FormActions = preload("res://engines/kogado_hy/hy_form_actions.gd")
 
@@ -749,7 +750,7 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 				return "menu_" + action
 		return ""
 	if player.app_state == AppState.OPENING:
-		player.finish_opening()
+		player.finish_opening(OpeningStop.MOUSE_DISMISS)
 		return "opening_skip"
 	if player.app_state == AppState.ENDING:
 		# Only a mouse button press dismisses the ending, not wheel input.
@@ -919,7 +920,7 @@ func _handle_key(keycode: int) -> void:
 			commands.try_open_map_menu()
 		return
 	if player.app_state == AppState.OPENING:
-		player.finish_opening()
+		player.finish_opening(OpeningStop.KEY_DISMISS)
 		return
 	if player.app_state == AppState.ENDING:
 		if keycode == KEY_ESCAPE or keycode == KEY_ENTER or keycode == KEY_SPACE:

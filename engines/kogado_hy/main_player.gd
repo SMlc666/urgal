@@ -194,6 +194,18 @@ var _music_source: AudioStreamPlayer
 var _music_eof := Callable()
 
 # Opening & Ending state (SROP.mpg / Cap_Logo + TEndingUnit ED_Credit01..18 + ED_Logo)
+# Ephemeral, process-local attribution only; never part of a save or a
+# presentation/EOF claim. The existing decoder has no typed EOF result.
+enum OpeningSource { NONE, ASSET_UNAVAILABLE, CODEC_UNAVAILABLE, OPEN_REFUSED, FIRST_FRAME_UNUSABLE, MPEG }
+enum OpeningStep { NONE, FRAME, DECODER_EMPTY_UNTYPED, LOCAL_FRAME_REJECTED }
+enum OpeningStop { NONE, UNSPECIFIED, MOUSE_DISMISS, KEY_DISMISS, MPEG_DEADLINE,
+	LOGO_DEADLINE, DECODER_TERMINATION_UNTYPED, LOCAL_FRAME_REJECTED }
+var opening_source := OpeningSource.NONE
+var opening_last_step := OpeningStep.NONE
+var opening_stop := OpeningStop.NONE
+var opening_dispatch_owner_matched := false
+var _opening_dispatch_identity: Array[int] = []
+
 var has_opening_mpg: bool = false
 var opening_elapsed: float = 0.0
 var opening_duration: float = 4.0
@@ -366,10 +378,12 @@ func stop_opening_mpeg() -> void:
 
 
 func _step_opening_mpeg_frame() -> bool:
+	opening_last_step = OpeningStep.LOCAL_FRAME_REJECTED
 	if opening_decoder == null or framebuffer == null or framebuffer.surface == null:
 		return false
 	var rgba: PackedByteArray = opening_decoder.call("decode_video_frame_rgba")
 	if rgba.is_empty():
+		opening_last_step = OpeningStep.DECODER_EMPTY_UNTYPED
 		return false
 	var vw: int = int(opening_decoder.call("get_width"))
 	var vh: int = int(opening_decoder.call("get_height"))
@@ -385,11 +399,17 @@ func _step_opening_mpeg_frame() -> bool:
 	if not pcm.is_empty():
 		audio_mgr.push_video_pcm_bytes(pcm)
 		opening_audio_samples_pushed += pcm.size() / 4
+	opening_last_step = OpeningStep.FRAME
 	return true
 
 
 func start_opening() -> void:
 	stop_opening_mpeg()
+	opening_source = OpeningSource.ASSET_UNAVAILABLE
+	opening_last_step = OpeningStep.NONE
+	opening_stop = OpeningStop.NONE
+	opening_dispatch_owner_matched = false
+	_opening_dispatch_identity.clear()
 	opening_elapsed = 0.0
 	opening_frame_accum = 0.0
 	opening_frames_decoded = 0
@@ -397,8 +417,12 @@ func start_opening() -> void:
 	opening_simd_target = ""
 	app_state = AppState.OPENING
 	var mpg_path := UrgalResourcePath.child(engine.game_dir, "SROP.mpg")
-	if has_opening_mpg and FileAccess.file_exists(mpg_path) and ClassDB.class_exists(&"UrgalMpeg1Decoder"):
+	var available := has_opening_mpg and FileAccess.file_exists(mpg_path)
+	if available:
+		opening_source = OpeningSource.CODEC_UNAVAILABLE
+	if available and ClassDB.class_exists(&"UrgalMpeg1Decoder"):
 		var dec: Object = ClassDB.instantiate(&"UrgalMpeg1Decoder")
+		opening_source = OpeningSource.OPEN_REFUSED
 		if dec != null and int(dec.call("open_file", mpg_path)) == 1:
 			opening_decoder = dec
 			opening_mpeg_active = true
@@ -410,8 +434,10 @@ func start_opening() -> void:
 			audio_mgr.start_video_audio_stream(sr if sr > 0 else 44100)
 			apply_config()
 			if _step_opening_mpeg_frame():
+				opening_source = OpeningSource.MPEG
 				return
 			# A readable container need not contain a usable first picture.
+			opening_source = OpeningSource.FIRST_FRAME_UNUSABLE
 			stop_opening_mpeg()
 	opening_duration = 4.0
 	_render_current_state()
@@ -440,9 +466,15 @@ func start_ending(p_ending_id: int = 0, bgm_track: int = -1) -> void:
 	_render_current_state()
 
 
-func finish_opening() -> void:
+func finish_opening(reason: OpeningStop = OpeningStop.UNSPECIFIED) -> void:
 	if app_state != AppState.OPENING:
 		return
+	var vm := engine.vm
+	opening_dispatch_owner_matched = vm != null and vm.get_instance_id() == _media_owner_id \
+		and vm.waiting_media == SR01ScriptVM.Media.OPENING \
+		and _opening_dispatch_identity == [_media_owner_id, vm.script_id, vm.script_checksum, vm.pc]
+	opening_stop = reason
+	_opening_dispatch_identity.clear()
 	stop_opening_mpeg()
 	_finish_media(SR01ScriptVM.Media.OPENING)
 
@@ -1207,13 +1239,14 @@ func _process(delta: float) -> void:
 				opening_frame_accum -= opening_frame_interval
 				max_catchup -= 1
 				if not _step_opening_mpeg_frame():
-					finish_opening()
+					finish_opening(OpeningStop.DECODER_TERMINATION_UNTYPED
+						if opening_last_step == OpeningStep.DECODER_EMPTY_UNTYPED else OpeningStop.LOCAL_FRAME_REJECTED)
 					return
 			if opening_elapsed >= opening_duration:
-				finish_opening()
+				finish_opening(OpeningStop.MPEG_DEADLINE)
 		else:
 			if opening_elapsed >= opening_duration:
-				finish_opening()
+				finish_opening(OpeningStop.LOGO_DEADLINE)
 			else:
 				_render_current_state()
 		return
@@ -1911,8 +1944,10 @@ func _on_vm_ending(p_ending_id: int) -> void:
 
 
 func _on_vm_movie(_movie_id: int) -> void:
-	_media_owner_id = engine.vm.get_instance_id()
+	var vm := engine.vm
+	_media_owner_id = vm.get_instance_id()
 	start_opening()
+	_opening_dispatch_identity.assign([_media_owner_id, vm.script_id, vm.script_checksum, vm.pc])
 
 
 func _on_vm_return_title() -> void:

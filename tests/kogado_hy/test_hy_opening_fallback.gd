@@ -57,6 +57,8 @@ func _case(game: String) -> void:
 	p.start_opening()
 	var first := dst.get_data()
 	_check(not p.opening_mpeg_active and p.opening_decoder == null, "forced no movie")
+	_check(p.opening_source == p.OpeningSource.ASSET_UNAVAILABLE and p.opening_stop == p.OpeningStop.NONE,
+		"fallback has a typed source, no terminal cause on entry")
 	_check(first != stale and first != black, "fresh visible logo on entry")
 	p._process(p.opening_duration / 8.0)
 	var rising := dst.get_data()
@@ -67,12 +69,20 @@ func _case(game: String) -> void:
 	_check(dst.get_data() == rising and rising != stale, "symmetric fade out")
 	p._process(p.opening_duration / 8.0)
 	_check(p.app_state == p.AppState.TITLE and dst.get_data() == title, "timeout restores title")
+	_check(p.opening_stop == p.OpeningStop.LOGO_DEADLINE and not p.opening_dispatch_owner_matched,
+		"logo timeout is not a scripted decoder end")
+	p.finish_opening(p.OpeningStop.KEY_DISMISS)
+	_check(p.opening_stop == p.OpeningStop.LOGO_DEADLINE, "finished receipt is not rewritten")
 	p.start_opening()
 	p.handle_logical_move(Vector2i(240, 200))
 	_check(dst.get_data() == first, "motion cannot blank the restarted logo")
 	_check(p.handle_logical_click(Vector2i(320, 240)) == "opening_skip", "click skip")
 	_check(p.app_state == p.AppState.TITLE and dst.get_data() == title, "click restores title")
+	_check(p.opening_stop == p.OpeningStop.MOUSE_DISMISS and not p.opening_dispatch_owner_matched,
+		"mouse dismissal is not natural completion")
 	p.start_opening()
 	p._handle_key(KEY_ESCAPE)
 	_check(p.app_state == p.AppState.TITLE and dst.get_data() == title, "escape restores title")
+	_check(p.opening_stop == p.OpeningStop.KEY_DISMISS and not p.opening_dispatch_owner_matched,
+		"keyboard dismissal is distinct from mouse and timeout")
 	p.free()
