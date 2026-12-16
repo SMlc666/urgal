@@ -472,3 +472,68 @@ xvfb-run -a -s '-screen 0 640x480x16 -nolisten tcp' \
 xvfb-run -a -s '-screen 0 640x480x16 -nolisten tcp -extension MIT-SHM' \
   python3 -B tools/hosted_synthetic/test_xvfb_shm_profile.py off
 ```
+
+### After verified MIT-SHM-off: source boundary and remaining unknowns
+
+[Authored Full run 87](https://github.com/SMlc666/urgal/actions/runs/49784614884/job/153376321297)
+verified MIT-SHM absent, reproduced 14 exact black and 33 healthy
+accepted samples, and observed positive-interval front-write requests
+near all five onsets and all five recoveries in its contiguous cohort.
+The exact-target CopyArea and live renderer execution remained
+unobserved. This excludes MIT-SHM as a necessary condition on this
+hosted path. It does not identify a producer, source pixel, or commit.
+
+The Wine surface trace's `target_unbound` says **no qualified create at
+the exact sampled XID**, not “no windows, no surfaces, no uploads.”
+The receipt requires an owned Wine PID/HWND mapping, exact allocated
+640×480 extent, nonnull buffer/image addresses, a nonambiguous pointer
+lifetime and, separately for a flush, a matching bits pointer and
+intersecting bounds. In Wine 9 `window.c`, `get_surface_rect` clips to
+the virtual screen and aligns the allocation by 32; the regular
+`X11DRV_WindowPosChanging` allocation is for `whole_window`, skips the
+root/embedded/client-window cases, and can reuse an allocation or draw
+direct rather than create a window surface. `create_client_window` has
+both whole and client XIDs, not interchangeable identities. The
+verified app→desktop→root bracket is not permission to sample an
+unbound child, ancestor or sibling. If adding metadata, separately
+count no recognized create, the exact XID at a different allocation
+extent, and an independently proved same-HWND alternate drawable.
+None of those is a source witness or a reason to loosen acceptance.
+
+For the CPU path, the nearest coherent candidate is the whole input
+image at the exact locked [Wine surface flush call](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/bitblt.c#L1838-L1857),
+after any conversion to `surface->image` but before `XPutImage` splits
+it. On the qualified Noble i386 `winex11.so` the static call/return
+offsets for that branch are `0xa0a0`/`0xa0a5` (executable segment
+file offset equals virtual offset); the alternative MIT-SHM call is at
+`0x9f81` and both branches lead to `XFlush` at `0x9f92`. These are
+static branch candidates only. Other call sites of XPutImage, the
+direct-draw or GL path, and all unidentified lifetimes remain unknown.
+A positive interval and the present worker return do not prove this
+branch executed.
+
+Do **not** substitute a whole-frame guess from one representative
+Core PutImage packet. In [Xlib PutImage.c](https://github.com/mirror/libX11/blob/master/src/PutImage.c),
+`PutSubImage` bounds each request by the normal request size (capped at
+65,536 four-byte words minus the header) and slices by rows. A complete
+640×480 RGB565 upload is 614,400 bytes, at least three requests (up to
+204 rows per request at that cap). Wire fragments do not carry an
+upstream generation identifier, so adjacent matching rectangles, a
+current pixmap read, or absence of protocol errors do not bind the
+source from one submitted frame. The source-level XPutImage return
+and XFlush do not confirm server completion.
+
+The next **conditional generated** test should issue a known complete
+non-SHM XPutImage from a locked RGB565 image and classify only
+black/nonblack at the call boundary (no storage of pixels). Bind a
+single writer and exact target; compare against independent drawable
+and root reads after a deliberate same-writer round trip **in the
+generated fixture only**. Test both a genuinely black source and a
+colored source with the correct target, plus withheld/wrong target,
+wrong image extent, stale generation and mixed/competing fragments.
+An old nonblack source followed by a newer black generation cannot
+qualify by geometry or equal sequence proximity. This supplies a
+control for a future branch-bound tap, not authorization to hook
+Wine, read original source memory, record original Core PutImage
+payloads, or add a round trip to the authored run. No strict source-
+to-commit association is available from the current native receipts.
