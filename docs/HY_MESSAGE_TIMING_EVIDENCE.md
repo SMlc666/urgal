@@ -118,3 +118,22 @@ was about 266–306 ms. Omitted-voice controls around 150–184 ms did not
 reproduce the stall. This distinguishes a possible blocking path from
 the nominal delay without changing the script, reveal speed, or audio
 sequencing and does not identify the Android bottleneck.
+
+## Reusing an already drawn MesText panel
+
+Room weather, clock and the wait icon can make the panel redraw while
+its message is fully visible. The software path retains one settled
+MesText region, with the exact RGBA8 pixels before and after ink. It
+reuses the result only for the same bounds, text, font object and font
+revision, when every underlying byte matches. Changes in alpha, sprites
+or font fallback can therefore invalidate reuse. A transient glyph-atlas
+miss never enters this cache. The normal reveal, novel text and wait
+icon paths remain independent.
+
+The generated software test compared 70 cached/uncached full frames
+including translucent glyphs, changing underlay alpha, font revision and
+the moving wait atlas. All RGBA bytes were identical and the hot path
+visited no glyphs. On the measured Linux run the isolated text draw
+median was 5.52 ms cold versus 0.153 ms hot (p95 7.011 vs 0.387 ms).
+This measures the text workload alone; neither Android frame pacing nor
+time from tapping to the next character was measured here.

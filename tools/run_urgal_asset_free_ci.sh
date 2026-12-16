@@ -66,6 +66,7 @@ for test in \
     tests/kogado_hy/test_hy_vm_scheduler.gd \
     tests/kogado_hy/test_hy_reveal_wait.gd \
     tests/kogado_hy/test_hy_reveal_dirty.gd \
+    tests/kogado_hy/test_hy_mes_text_cache.gd \
     tests/kogado_hy/test_hy_ctrl_hold_skip.gd \
     tests/kogado_hy/test_hy_authored_read.gd \
     tests/kogado_hy/test_hy_native_text_speed.gd \
