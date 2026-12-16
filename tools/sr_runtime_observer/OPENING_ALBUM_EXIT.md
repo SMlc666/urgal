@@ -1,0 +1,48 @@
+# Album EXIT to Title, optional #51 witness
+
+`album-exit-virtual` uses the protected owner/main dispatch and already
+authenticated original cache. Require `cache_only: true` and explicitly
+matched NoSync. It runs independently of first-opening and letter
+acceptance, and always leaves `ORIGINAL_PAIR=NOT_RUN`. Only the fixed
+`OPENING_ALBUM_EXIT` row publishes per-side observations or a fixed
+refusal stage. No pixels, hashes, audio, assets, or cache write is allowed.
+
+The authored guide is [the port reproduced in #102](https://github.com/SMlc666/urgal/pull/102):
+the return supervisor freezes the last presented source, fades to Wait0
+using 32 weights of four on a 128-level blend (41F8C0), may advance the
+Wait heartbeat (41F300), and then reveals Title with selector 29
+(41F811 / 41F847, `FadeMask16_Noise.bmp`, kernel 14). The private extractor
+uses the exact staged EXE/resources, requires authored TTitleMenu and
+TAlbumMenu actions at the two fixed points, and builds independent Title,
+Album, pressed artwork, Wait and Noise references. It never learns a
+destination reference from the frames used to score the route.
+
+The route checks a settled Title, the Album action's anchored hover,
+an owned Button1 press/release and settled Album, then a pressed EXIT
+image within the down/up bracket. Every live capture rechecks that the
+known window remains focused, owned, and at the expected geometry.
+The physical input edge is an X server receipt into that client, not a
+native app-handler timestamp. A cursor footprint is excluded from the
+pixel controls. Initial changed samples must fit a common outgoing to
+Wait0 blend across independent screen cells. Loading needs the actual
+Wait heading pattern, not simply a dark frame. The reveal must match
+both retained and revealed cells of the authored Noise mask, plus a
+stable complete Title. A cut directly to Title, non-spatial dissolve,
+lost focus, missed witness, stalled sampling, stale Album image, or
+malformed receipt cannot establish the full route.
+
+Elapsed fields describe time bounds around the **first qualified sampled**
+fade, loading and Noise evidence, and the stable Title interval; they
+are not intended as a guarantee that the first hardware-presented
+transition frame was captured. The lower bounds may be slightly
+negative because the X server's bounded delivery interval overlaps
+image acquisition. Roles are independent; no threshold loosening implies
+parity. Native and port loading/Noise evidence remain unverified until
+an actual protected run reports both role receipts. This runner is
+not a Windows, handset, non-NoSync, or physical scanout measurement.
+
+The independently run asset-backed Urgal software compositor qualified
+its neutral, held, fade, loading, Noise, and stable-title pictures with
+this classifier. That check used known virtual times and programmatic
+input; it does not replace the live X11 input, original-window capture,
+or hosted two-side comparison.

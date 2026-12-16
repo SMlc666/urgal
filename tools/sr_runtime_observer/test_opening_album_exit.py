@@ -1,0 +1,143 @@
+import os
+from copy import deepcopy
+import sys
+import unittest
+from unittest.mock import patch
+
+from PIL import Image, ImageDraw
+
+import hosted_opening as hosted
+from opening_album_exit import Anchors, Interval, NS_MS, Shot, Unobserved, measure, safe_receipt
+from opening_letter_x11 import ALBUM_EXIT, decode_button
+from xrecord_escape import PACKET
+
+
+def interval(a,b):
+    return Interval(a*NS_MS,b*NS_MS)
+
+
+def image(color):
+    return Image.new("RGB",(640,480),color)
+
+
+def painted(im,box,shade):
+    out=im.copy()
+    ImageDraw.Draw(out).rectangle(box,fill=shade)
+    return out
+
+
+class Album(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.title = image((30,145,210))
+        cls.album = image((216,200,147))
+        cls.held = painted(cls.album,(485,434,511,449),(120,64,70))
+        hover = painted(cls.title,(60,116,94,130),(230,210,210))
+        wait = Image.new("RGB",(240,352))
+        draw=ImageDraw.Draw(wait)
+        for x in range(1,202,8):
+            draw.rectangle((x,4,x+2,40),fill=(226,223,181))
+        noise=Image.frombytes("L",(640,480),bytes((x*17+y*33)%256 for y in range(480) for x in range(640)))
+        cls.ref=Anchors(cls.title,hover,cls.album,cls.held,wait,noise.convert("RGB"))
+        cls.held_shot=Shot(interval(35,43),cls.held)
+        cls.wait0=cls.ref.wait0
+        cls.noise=Image.composite(cls.title,cls.wait0,noise.point([
+            17*min(15,max(0,m+120-240)) for m in range(256)]))
+
+    def frames(self):
+        pairs=[(67,self.held),(95,Image.blend(self.held,self.wait0,.125)),
+               (125,Image.blend(self.held,self.wait0,.50)),(153,self.wait0),
+               (189,self.noise),(210,self.title),(260,self.title),(310,self.title),(375,self.title)]
+        return [Shot(interval(n,n+5),im) for n,im in pairs]
+
+    def score(self,frames,held=None,up=None):
+        return measure(self.ref,self.held_shot if held is None else held,interval(22,27),
+                       interval(56,61) if up is None else up,frames)
+
+    def test_held_fade_loading_noise_stable_are_independent(self):
+        result=self.score(self.frames())
+        self.assertEqual(result["first_fade_ms"],[6,44])
+        self.assertEqual(result["noise_ms"],[92,138])
+        self.assertEqual(result["status"],"OBSERVED")
+        self.assertIsNotNone(safe_receipt({"original":result,"port":result}))
+        unknown=deepcopy(result)
+        unknown["frame"]="private pixel"
+        self.assertIsNone(safe_receipt({"original":unknown,"port":result}))
+
+    def test_unheld_direct_cut_unrelated_blend_and_missing_loading_fail(self):
+        base=self.frames()
+        with self.assertRaisesRegex(Unobserved,"held_source_unverified"):
+            self.score(base,held=Shot(interval(35,43),self.album))
+        with self.assertRaisesRegex(Unobserved,"noncontiguous_capture|fade_unobserved"):
+            self.score([base[0],*base[5:]])
+        for position, im in ((1,image((0,0,0))),(4,Image.blend(self.wait0,self.title,.5))):
+            rows=base.copy()
+            rows[position]=Shot(rows[position].interval,im)
+            with self.assertRaises(Unobserved):
+                self.score(rows)
+        no_wait=base.copy()
+        for i,weight in ((1,.125),(2,.5),(3,1.0)):
+            no_wait[i]=Shot(no_wait[i].interval,Image.blend(self.held,image((0,0,0)),weight))
+        with self.assertRaises(Unobserved):
+            self.score(no_wait)
+        with self.assertRaisesRegex(Unobserved,"invalid_release_bracket"):
+            self.score(base,up=interval(38,42))
+        with self.assertRaisesRegex(Unobserved,"stable_title_unverified"):
+            self.score(base[:-1])
+
+    def test_owned_button_decoder_refuses_correct_event_on_chosen_other_target(self):
+        bo=sys.byteorder=="big"
+        x,y=ALBUM_EXIT
+        raw=PACKET[bo].pack(4,1,0,100,2,0x200002,0,x,y,x,y,0,1,0)
+        payload={"category":0,"client_base":0x200000,"swapped":False,"words":8,
+                 "raw":raw,"owner":0x200000,"window":0x200002,"root":2}
+        self.assertIsNotNone(decode_button(**payload,target=ALBUM_EXIT)[0])
+        self.assertIsNone(decode_button(**payload,target=(500,440))[0])
+        self.assertIsNone(decode_button(**payload)[0])
+
+
+class RouteGate(unittest.TestCase):
+    def test_no_cache_or_nosync_fails_before_source(self):
+        for env in ({},{hosted.CACHE_ONLY_NAME:"1"},{hosted.NOSYNC_NAME:"1"}):
+            with patch.dict(os.environ,env,clear=True), patch.object(sys,"argv",["x",hosted.ALBUM_EXIT_MODE]), \
+                    patch.object(hosted,"pins") as pins,patch.object(hosted,"fetch") as fetch, \
+                    patch.object(hosted.subprocess,"run") as launch,patch("builtins.print") as out:
+                self.assertEqual(hosted.main(),2)
+                pins.assert_not_called()
+                fetch.assert_not_called()
+                launch.assert_not_called()
+                self.assertIn("source_diagnostic_nosync_invalid",out.call_args.args[0])
+
+    def test_cache_refusal_never_fetches_launches_or_seals(self):
+        import tempfile
+        from pathlib import Path
+        import opening_zip_cache as cache
+        from hosted_album_exit import published
+
+        folder=Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("godot","urgal-gdown/bin/python"):
+            p=folder/name
+            p.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+            p.touch(mode=0o700)
+        env={"RUNNER_TEMP":str(folder),"GODOT_BIN":str(folder/"godot"),
+             "SR_OPENING_DRIVE_FILE_ID":"A"*24,hosted.CACHE_ONLY_NAME:"1",hosted.NOSYNC_NAME:"1"}
+        old=os.umask(0o077)
+        try:
+            with patch.dict(os.environ,env,clear=True), patch.object(sys,"argv",["x",hosted.ALBUM_EXIT_MODE]), \
+                 patch.object(hosted,"pins",return_value={"reference_mode":"native-calibration","original_zip_sha256":"1"*64}), \
+                 patch.object(cache.OriginalCache,"restore",return_value=False) as restore, \
+                 patch.object(cache.OriginalCache,"seal") as seal, patch.object(hosted,"fetch") as fetch, \
+                 patch.object(hosted.subprocess,"run") as launch,patch("builtins.print") as out:
+                self.assertEqual(hosted.main(),2)
+                restore.assert_called_once()
+                for called in (seal,fetch,launch):
+                    called.assert_not_called()
+                self.assertIn("source_cache_only_unverified",out.call_args.args[0])
+        finally:
+            os.umask(old)
+        f=folder/"receipt.json"
+        f.write_text('{"original":{"status":"NOT_RUN","stage":"anchor_extract"},"port":{"status":"NOT_RUN","stage":"held_source_unverified"}}')
+        self.assertIsNotNone(published(2,f,hosted.read_report))
+        self.assertIsNone(published(0,f,hosted.read_report))
+        f.write_text('{"original":{"status":"NOT_RUN","stage":"anchor_extract","raw":"private"},"port":{"status":"NOT_RUN","stage":"held_source_unverified"}}')
+        self.assertIsNone(published(2,f,hosted.read_report))
