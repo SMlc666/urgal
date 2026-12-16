@@ -54,10 +54,19 @@ def stable_native_actor_tail(read, pc):
 
 def native_actor_tail_witness(read):
     """Private combined state and VM/code identity for one tail sampler."""
-    return _stable_actor_wait(read,None,tail=True)
+    return _stable_actor_wait(read,None,tail_waits=(1162,1184))
 
 
-def _stable_actor_wait(read, expected_pc, *, diagnostic=False, tail=False):
+def native_actor_batch_witness(read, admitted_waits):
+    """Private typed wait evidence; only the ledger may grant the next input."""
+    if (type(admitted_waits) is not tuple or not 2 <= len(admitted_waits) <= 33
+            or any(type(pc) is not int or not 0 < pc < 3584 or pc % 2 for pc in admitted_waits)
+            or any(a >= b for a,b in zip(admitted_waits,admitted_waits[1:]))):
+        return None
+    return _stable_actor_wait(read,None,tail_waits=admitted_waits)
+
+
+def _stable_actor_wait(read, expected_pc, *, diagnostic=False, tail_waits=None):
     """Two pinned typed snapshots; a stable refusal stays a typed fixed label."""
     def exact(address, size):
         data = read(address,size)
@@ -79,10 +88,10 @@ def _stable_actor_wait(read, expected_pc, *, diagnostic=False, tail=False):
         # the code hash agree. No field value or address is included.
         field = "cursor"
         try:
-            if tail:
+            if tail_waits is not None:
                 if (next_pc,kind,halted,pending) != (pc,1,0,0):
                     return None  # No independent settled state in flight.
-                if sid != 1 or pc not in (1162,1184):
+                if sid != 1 or pc not in tail_waits:
                     return "actor_tail_unexpected"
             elif (sid,pc,next_pc,kind,halted,pending) != (1,expected_pc,expected_pc,1,0,0):
                 return "actor_effect_native_" + field
@@ -143,9 +152,9 @@ def _stable_actor_wait(read, expected_pc, *, diagnostic=False, tail=False):
         except (OSError, ValueError):
             return "actor_effect_native_" + field
         binding = (avg,stage,sub,timewin,calendar)
-        return (pc,binding) if tail else binding
+        return (pc,binding) if tail_waits is not None else binding
 
-    if tail:
+    if tail_waits is not None:
         row = _read_proof(read,classify,with_identity=True)
         if row is not None and (type(row[0]) is tuple or row[0] == 'actor_tail_unexpected'):
             return row
