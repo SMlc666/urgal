@@ -1,0 +1,175 @@
+"""Generated PC444 intervention controls; no original inputs, assets or display."""
+from contextlib import nullcontext
+from unittest import TestCase
+from unittest.mock import patch
+
+from PIL import Image, ImageDraw
+
+import opening_letter_x11 as action
+from opening_escape_stable import NS_MS, Unobserved
+from opening_letter_route import State
+from opening_story_clear import INK, LABEL, held_pixels, observe, valid_receipt
+from test_opening_story_clear import pictures, shot, span
+from test_opening_story_prefix import Route
+from opening_story_prefix import _run
+from native_story_trigger import EXTENDED_WAITS
+from xrecord_escape import EdgePair, KeyReceipt, KEY_PRESS, KEY_RELEASE
+
+
+class LongClearTests(TestCase):
+    def setUp(self):
+        self.ink, self.clear = pictures()
+        self.wait = State(444, "wait", (520, 240))
+        ImageDraw.Draw(self.ink).rectangle((520, 240, 533, 249), fill=240)
+        self.before = shot(0, 5, self.ink, self.wait, self.wait)
+        self.down, self.up = span(10, 12), span(230, 233)
+
+    def series(self, *, old):
+        image, label = (self.ink, self.wait) if old else (self.clear, LABEL)
+        return [shot(n, n+4, image, label, label) for n in (18, 42, 66, 90, 114, 138, 162, 186, 207)]
+
+    def result(self, *, old):
+        frames = self.series(old=old)
+        held = held_pixels(self.before, self.down, self.up, frames)
+        now = 240 * NS_MS
+        def sleep(seconds):
+            nonlocal now
+            now += round(1000*seconds)*NS_MS
+        def sample():
+            start = now//NS_MS
+            sleep(.002)
+            return shot(start, start+2, self.clear)
+        return observe(self.before, self.down, self.up, [*frames, shot(235, 237, self.clear)],
+                       sample, lambda: None, clock=lambda: now, sleep=sleep, held=held)
+
+    def test_retained_late_vs_erased_late_with_independent_pixels_and_bounds(self):
+        for old, kind, relation in ((True, "old_ink", "after_release"), (False, "erased", "held")):
+            with self.subTest(kind=kind):
+                row = self.result(old=old)
+                self.assertEqual((row["late_held_pixels"], row["relation"]), (kind, relation))
+                self.assertTrue(valid_receipt(row, long_hold=True))
+                self.assertFalse(valid_receipt(row))  # Not credited by the standard mode.
+                self.assertFalse(valid_receipt(dict(row, late_held_pixels="forged"), long_hold=True))
+                self.assertFalse(valid_receipt(dict(row, first_sample_from_down_ms=[0,1]), long_hold=True))
+
+    def test_coverage_negative_sparse_late_clock_wrong_state_fade_or_restored_ink(self):
+        series = self.series(old=True)
+        black = Image.new("L", (640,480), 0)
+        wrong = State(424, "wait", self.wait.book)
+        central_fade = self.clear.copy()
+        central_fade.paste(95,INK)
+        bad = (series[:4], series[:1]+series[5:],
+               [*series[:-1], shot(232,234,self.ink,self.wait,self.wait)],
+               [*series[:-1], shot(207,211,self.ink,self.wait,wrong)],
+               [*series[:-1], shot(207,211,black,LABEL,LABEL)],
+               [*series[:-1], shot(207,211,central_fade,LABEL,LABEL)],
+               [*series[:-1], shot(207,211,Image.new("L", (640,480), 130),LABEL,LABEL)],
+               [shot(18,22,self.clear), *series[1:]])
+        for i, frames in enumerate(bad):
+            with self.subTest(i=i), self.assertRaisesRegex(Unobserved, "story_clear_held_coverage"):
+                held_pixels(self.before, self.down, self.up, frames)
+        with self.assertRaisesRegex(Unobserved, "story_clear_held_coverage"):
+            held_pixels(self.before, self.down, span(228,230), series)
+
+    def test_whole_route_dispatches_long_hold_only_at_target_and_never_again(self):
+        for old in (True, False):
+            with self.subTest(old=old):
+                route = Route(extend=True)
+                route.images[444] = self.wait, self.ink
+                previous = []
+                def ordinary(approve, **options):
+                    self.assertEqual(options, {})
+                    previous.append(route.plan[route.cursor])
+                    return route.click(approve)
+                def long(approve):
+                    pre = approve()
+                    previous.append(route.plan[route.cursor])
+                    base = route.now//NS_MS + 1
+                    frames = []
+                    for n in (8, 32, 56, 80, 104, 128, 152, 176, 197):
+                        state = self.wait if old else LABEL
+                        image = self.ink if old else self.clear
+                        frames.append(shot(base+n,base+n+4,image,state,state))
+                    route.now = (base+228)*NS_MS
+                    return pre, (span(base,base+2),span(base+220,base+223)), frames, shot(
+                        base+225,base+227,self.clear)
+                def clear():
+                    begin = route.now//NS_MS
+                    route.sleep(.002)
+                    return shot(begin,begin+2,self.clear)
+                row = _run(route.sample,ordinary,lambda:None,clock=lambda:route.now,
+                           sleep=route.sleep,clear_sample=clear,stop_at_clear=True,hold_click=long)
+                self.assertEqual(previous,list(EXTENDED_WAITS))
+                self.assertEqual(row["status"],"OBSERVED")
+                self.assertEqual(row["erase"]["late_held_pixels"],"old_ink" if old else "erased")
+
+    def test_short_bogus_duplicate_wrong_receiver_and_unarmed_cleanup_fail_pair(self):
+        def edge(kind, tick, *, window=11):
+            return KeyReceipt(10, window, 12, 1, kind, tick)
+        def pair(cls, *, ticks=220, wrong=False, duplicate=False, armed=True):
+            result = cls()
+            self.assertTrue(result.arm(KEY_PRESS, 10*NS_MS))
+            result.event(edge(KEY_PRESS, 100), 12*NS_MS)
+            if duplicate:
+                result.event(edge(KEY_PRESS, 101), 13*NS_MS)
+            elif armed:
+                self.assertTrue(result.arm(KEY_RELEASE, 230*NS_MS))
+            result.event(edge(KEY_RELEASE, 100+ticks, window=22 if wrong else 11), 233*NS_MS)
+            return result.result()
+        self.assertEqual(pair(action._LongHoldPair), (self.down, self.up))
+        self.assertIsNone(pair(EdgePair))
+        for options in ({"ticks": 60}, {"wrong": True}, {"duplicate": True}, {"armed": False}):
+            self.assertIsNone(pair(action._LongHoldPair, **options))
+
+    def test_actual_actuator_sends_one_pair_or_cleanup_only_on_failed_focus(self):
+        for lose in (False, True):
+            with self.subTest(lost=lose):
+                now, calls, pieces = [10*NS_MS], [], []
+                class Mouse:
+                    error = False
+                    def pump(self, deadline):
+                        now[0] = max(now[0],deadline)
+                    def check_clear(self, *, focus):
+                        assert focus
+                    def check_button(self, held):
+                        assert not held
+                    def check_held_focus(self):
+                        if lose and now[0] >= 220*NS_MS:
+                            raise Unobserved("input_scope")
+                    def send(self, kind):
+                        calls.append(("eligible",kind))
+                        t=now[0]
+                        self.pair.arm(kind,t)
+                        now[0]+=2*NS_MS
+                        self.pair.event(KeyReceipt(10,11,12,1,kind,t//NS_MS),now[0])
+                        return t
+                    def _send_unchecked(self, kind):
+                        calls.append(("cleanup",kind))
+                def sample():
+                    start=now[0]//NS_MS
+                    now[0]+=2*NS_MS
+                    pieces.append(start)
+                    return shot(start,start+2,self.ink,self.wait,self.wait)
+                with patch.object(action.time, "monotonic_ns", lambda:now[0]), \
+                        patch.object(action, "recorder", lambda *a,**k:nullcontext(Mouse())), \
+                        patch.object(action, "record_scope"):
+                    if lose:
+                        with self.assertRaisesRegex(Unobserved,"input_scope"):
+                            action.actuate_story_clear_hold(None, lambda:self.before,lambda:None,sample)
+                    else:
+                        _, (down,up), frames, after = action.actuate_story_clear_hold(
+                            None, lambda:self.before,lambda:None,sample)
+                        self.assertEqual(held_pixels(self.before,down,up,frames),"old_ink")
+                        self.assertGreaterEqual(after.acquisition.interval.begin,up.end)
+                self.assertEqual(calls,[("eligible",KEY_PRESS),("cleanup" if lose else "eligible",KEY_RELEASE)])
+                self.assertGreaterEqual(len(pieces),8)
+
+
+class HoldScope(TestCase):
+    def test_held_refusal_cannot_be_exposed_as_a_short_or_original_only_prefix(self):
+        import hosted_story_clear_pair as pair
+        import opening_story_prefix as prefix
+        row = {"status": "NOT_RUN", "stage": "story_clear_held_coverage", "expected_pc": 444}
+        self.assertIsNone(prefix.validate_row(row, clear=True))
+        self.assertFalse(pair.valid_side(row))
+        self.assertTrue(pair.valid_side(row, long_hold=True))

@@ -63,7 +63,9 @@ STORY_EXTENDED_MODE = "story-prefix-next-virtual"
 STORY_CLEAR_MODE = "story-prefix-clear-virtual"
 STORY_CLEAR_PAIR_MODE = "story-clear-pair-virtual"
 STORY_LAST_LETTER_MODE = "story-last-letter-virtual"
-STORY_PREFIX_MODES = (STORY_PREFIX_MODE, STORY_EXTENDED_MODE, STORY_CLEAR_MODE, STORY_CLEAR_PAIR_MODE, STORY_LAST_LETTER_MODE)
+STORY_CLEAR_HOLD_MODE = "story-clear-pair-hold-virtual"
+STORY_PREFIX_MODES = (STORY_PREFIX_MODE, STORY_EXTENDED_MODE, STORY_CLEAR_MODE,
+                      STORY_CLEAR_PAIR_MODE, STORY_LAST_LETTER_MODE, STORY_CLEAR_HOLD_MODE)
 STORY_PREFIX_WORKER = "SR_OPENING_WORKER_STORY_PREFIX"
 MATCHED_NOSYNC_WORKER = "SR_OPENING_WORKER_MATCHED_NOSYNC"
 MATRIX_ARM_TIMEOUT = "170s"
@@ -767,12 +769,13 @@ def inner(run, godot):
     if letter_choice not in ("0", "1") or (letter_probe and (not matched_nosync or escape_probe)):
         raise ValueError("invalid letter probe worker")
     story_choice = os.environ.pop(STORY_PREFIX_WORKER, "0")
-    story_prefix = story_choice in ("1", "2", "3", "4", "5")
+    story_prefix = story_choice in ("1", "2", "3", "4", "5", "6")
     story_late = story_choice == "5"
-    story_clear_pair = story_choice == "4"
+    story_clear_hold = story_choice == "6"
+    story_clear_pair = story_choice in ("4", "6")
     story_extension = story_choice == "2"
     story_clear = story_choice == "3"
-    if story_choice not in ("0", "1", "2", "3", "4", "5") or (story_prefix and (
+    if story_choice not in ("0", "1", "2", "3", "4", "5", "6") or (story_prefix and (
             not matched_nosync or letter_probe or escape_probe or album_exit or title_monitor)):
         raise ValueError("invalid story prefix worker")
     if matched_choice not in ("0", "1") or (
@@ -909,7 +912,9 @@ def inner(run, godot):
                              **({"story_extension": True} if story_extension else {}),
                              **({"story_clear": True} if story_clear else {}),
                              **({"story_clear_pair": True} if story_clear_pair else {}),
-                             **({"story_late": True} if story_late else {}))
+                             **({"story_late": True} if story_late else {}),
+
+                             **({"story_clear_hold": True} if story_clear_hold else {}))
 
 
 @contextlib.contextmanager
@@ -1249,7 +1254,7 @@ def role_receipt(report, rc, phase, *, capture_side=None):
 def capture_roles(obs, run, godot, game, common, report, *,
                   atlas=None, original_digest=None, virtual=False, matched_nosync=False,
                   escape_probe=False, letter_probe=False, story_prefix=False, story_extension=False,
-                  story_clear=False, story_clear_pair=False, story_late=False):
+                  story_clear=False, story_clear_pair=False, story_late=False, story_clear_hold=False):
     import wine_virtual_desktop as vd
     if virtual and atlas is None:
         raise ValueError("virtual comparison needs native calibration")
@@ -1259,7 +1264,7 @@ def capture_roles(obs, run, godot, game, common, report, *,
         raise ValueError("escape probe requires a non-exporting matched NoSync pair")
     if letter_probe and (escape_probe or not matched_nosync or (run/".seal-enabled").exists()):
         raise ValueError("letter probe requires a non-exporting matched NoSync pair")
-    if (sum((story_clear, story_extension, story_clear_pair, story_late)) > 1
+    if ((story_clear_hold and not story_clear_pair) or sum((story_clear, story_extension, story_clear_pair, story_late)) > 1
             or ((story_clear or story_extension or story_clear_pair or story_late) and not story_prefix)):
         raise ValueError("one story extension requires the original prefix")
     if story_prefix and (escape_probe or letter_probe or not matched_nosync
@@ -1350,7 +1355,8 @@ def capture_roles(obs, run, godot, game, common, report, *,
                 if story_clear_pair:
                     from hosted_story_clear_pair import capture as capture_pc444
                     clear_rows[role] = capture_pc444(obs, run, game, role, process, xid,
-                                                     nonce=clear_nonce if role == "port" else None)
+                                                     nonce=clear_nonce if role == "port" else None,
+                                                     **({"long_hold":True} if story_clear_hold else {}))
                 elif story_prefix:
                     if story_late:
                         from opening_a01_last_letter import capture
@@ -1386,7 +1392,7 @@ def capture_roles(obs, run, godot, game, common, report, *,
     reset_report(report)
     if story_clear_pair:
         from hosted_story_clear_pair import paired
-        report.write(json.dumps(paired(clear_rows), allow_nan=False).encode("ascii"))
+        report.write(json.dumps(paired(clear_rows, long_hold=story_clear_hold), allow_nan=False).encode("ascii"))
         return 2  # A specific paired acquisition report, not opening/gameplay parity.
     compare_env = dict(common, SR_OPENING_VIRTUAL_PAIR="1") if virtual else common
     if matched_nosync:
@@ -1565,14 +1571,15 @@ def main():
     status, stage = "NOT_RUN", "unverified"
     input_details, opening_details = {}, {}
     surface_details = present_details = large_details = title_mix_details = title_hover_details = title_click_details = album_exit_details = None
-    story_prefix = story_clear_pair = story_late = False
+    story_prefix = story_clear_pair = story_late = story_clear_hold = False
     story_details = None
     try:
         mode = sys.argv[1]
         story_prefix = mode in STORY_PREFIX_MODES
         story_extension = mode == STORY_EXTENDED_MODE
         story_clear = mode == STORY_CLEAR_MODE
-        story_clear_pair = mode == STORY_CLEAR_PAIR_MODE
+        story_clear_pair = mode in (STORY_CLEAR_PAIR_MODE, STORY_CLEAR_HOLD_MODE)
+        story_clear_hold = mode == STORY_CLEAR_HOLD_MODE
         story_late = mode == STORY_LAST_LETTER_MODE
         cache_choice = os.environ.pop(CACHE_ONLY_NAME, "0")
         if cache_choice not in ("0", "1"):
@@ -1746,10 +1753,11 @@ def main():
                 if letter_probe:
                     env[LETTER_PAIR_WORKER] = "1"
                 if story_prefix:
-                    env[STORY_PREFIX_WORKER] = ("5" if story_late else "4" if story_clear_pair else "3" if story_clear
+                    env[STORY_PREFIX_WORKER] = ("6" if story_clear_hold else "5" if story_late
+                                                else "4" if story_clear_pair else "3" if story_clear
                                                 else "2" if story_extension else "1")
-                profile = ("story_last_letter_nosync" if story_late else "story_clear_pair_nosync" if story_clear_pair
-                           else "story_prefix_clear_nosync" if story_clear
+                profile = ("story_clear_pair_hold_nosync" if story_clear_hold else "story_last_letter_nosync" if story_late
+                           else "story_clear_pair_nosync" if story_clear_pair else "story_prefix_clear_nosync" if story_clear
                            else "story_prefix_next_nosync" if story_extension
                            else "story_prefix_nosync" if story_prefix else "matched_nosync")
                 print("OPENING_FPS_PROFILE=" + profile)
@@ -1781,9 +1789,9 @@ def main():
                                                 opening_details=opening_details, matched_nosync=True)
             elif story_clear_pair:
                 from hosted_story_clear_pair import published
-                story_details = published(child.returncode, run/"report.json", read_report)
+                story_details = published(child.returncode, run/"report.json", read_report, long_hold=story_clear_hold)
                 if story_details is not None:
-                    stage = "story_clear_pair"
+                    stage = "story_clear_pair_hold" if story_clear_hold else "story_clear_pair"
                 elif child.returncode == 2:
                     _, stage = published_status(child.returncode, run/"report.json",
                                                 opening_details=opening_details, matched_nosync=True)
