@@ -129,6 +129,22 @@ class Anchors:
         actual = _samples(im,pts)
         return _ratio(actual,b,23)>=.86 and _ratio(actual,a,23)<=.14
 
+    def check_held(self, shot):
+        """Keep the held-source gate intact; distinguish why it refused."""
+        if not valid(shot.interval, FRAME_MS):
+            raise Unobserved("held_acquisition_slow")
+        im = _rgb(shot.image)
+        if not self.page_is(im, "album"):
+            reason = "held_frame_black" if im.getbbox() is None else "held_album_unverified"
+            raise Unobserved(reason)
+        if self.button_is(im, "held"):
+            return
+        pts, neutral, pressed = self.exit
+        actual = _samples(im, pts)
+        if _ratio(actual, neutral, 23) >= .86 and _ratio(actual, pressed, 23) <= .14:
+            raise Unobserved("held_button_matches_neutral")
+        raise Unobserved("held_button_unclassified")
+
     def wait_is(self,im, pixels):
         return (_ratio(pixels,self.waitpoints[0],23)>=.95
                 and _ratio(_samples(im,self.word),self.waitword,35)>=.85
@@ -177,8 +193,7 @@ def measure(ref, held, down, up, captures):
             or not valid(held.interval,FRAME_MS) or not down.end<=held.interval.begin
             or not held.interval.end<=up.begin or up.end-down.begin>130*NS_MS):
         raise Unobserved("invalid_release_bracket")
-    if (not ref.page_is(held.image,"album") or not ref.button_is(held.image,"held")):
-        raise Unobserved("held_source_unverified")
+    ref.check_held(held)
     if not 4<=len(captures)<=192:
         raise Unobserved("capture_count")
     source = _samples(held.image,ref.points)
@@ -238,8 +253,12 @@ def measure(ref, held, down, up, captures):
             raise Unobserved("first_change_unverified")
         if not load_edge or not noise_edge:
             raise Unobserved("unclassified_transition")
-    if stable is None or stable_count<4 or prior.end-stable.begin<150*NS_MS:
-        raise Unobserved("stable_title_unverified")
+    if stable is None:
+        last_proved = ("noise" if noise_edge else "loading" if load_edge
+                       else "fade" if fade_edge else "source")
+        raise Unobserved("stable_title_unverified_after_" + last_proved)
+    if stable_count<4 or prior.end-stable.begin<150*NS_MS:
+        raise Unobserved("stable_title_unverified_short_cohort")
     if fade_edge is None or len(stages_seen)<2:
         raise Unobserved("fade_unobserved")
     if load_edge is None:
@@ -253,8 +272,13 @@ def measure(ref, held, down, up, captures):
 RESULT_STAGES=frozenset((
     "anchor_geometry","indistinct_pages","wait_anchor_weak","noise_anchor_weak",
     "button_anchor_weak","invalid_release_bracket","held_source_unverified","capture_count",
+    "held_acquisition_slow","held_frame_black","held_album_unverified","held_button_matches_neutral",
+    "held_button_unclassified",
     "noncontiguous_capture","unstable_title","source_reappeared","fade_reversed",
     "first_change_unverified","unclassified_transition","stable_title_unverified",
+    "stable_title_unverified_after_source","stable_title_unverified_after_fade",
+    "stable_title_unverified_after_loading","stable_title_unverified_after_noise",
+    "stable_title_unverified_short_cohort",
     "fade_unobserved","loading_unobserved","noise_unobserved","anchor_extract","anchor_editor_import","role_restore",
     "role_start","role_cleanup","input_scope","title_neutral","title_album_hover","album_enter",
     "record_unavailable","record_unverified","record_down_not_delivered","record_up_not_delivered",

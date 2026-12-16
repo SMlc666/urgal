@@ -66,7 +66,7 @@ class Album(unittest.TestCase):
 
     def test_unheld_direct_cut_unrelated_blend_and_missing_loading_fail(self):
         base=self.frames()
-        with self.assertRaisesRegex(Unobserved,"held_source_unverified"):
+        with self.assertRaisesRegex(Unobserved,"held_button_matches_neutral"):
             self.score(base,held=Shot(interval(35,43),self.album))
         with self.assertRaisesRegex(Unobserved,"noncontiguous_capture|fade_unobserved"):
             self.score([base[0],*base[5:]])
@@ -82,8 +82,38 @@ class Album(unittest.TestCase):
             self.score(no_wait)
         with self.assertRaisesRegex(Unobserved,"invalid_release_bracket"):
             self.score(base,up=interval(38,42))
-        with self.assertRaisesRegex(Unobserved,"stable_title_unverified"):
+        with self.assertRaisesRegex(Unobserved,"stable_title_unverified_short_cohort"):
             self.score(base[:-1])
+
+    def test_first_held_refusal_distinguishes_capture_shape_and_button(self):
+        for im, span, reason in (
+            (self.held, interval(10,75), "held_acquisition_slow"),
+            (image((0,0,0)), interval(35,43), "held_frame_black"),
+            (self.title, interval(35,43), "held_album_unverified"),
+            (self.album, interval(35,43), "held_button_matches_neutral"),
+            (painted(self.album,(485,434,511,449),(80,130,155)),
+             interval(35,43), "held_button_unclassified"),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(Unobserved, reason):
+                self.ref.check_held(Shot(span,im))
+
+    def test_late_refusal_names_only_the_last_proved_landmark(self):
+        base=self.frames()
+        source=[Shot(x.interval,self.held) for x in base]
+        no_word = Image.blend(self.held, image((0,0,0)), .5)
+        for rows, stage in (
+            (source, "source"),
+            ([base[0], *[Shot(x.interval, no_word) for x in base[1:4]]], "fade"),
+            (base[:4], "loading"),
+            (base[:5], "noise"),
+        ):
+            with self.subTest(stage=stage), self.assertRaisesRegex(
+                    Unobserved, "stable_title_unverified_after_"+stage):
+                self.score(rows)
+            status={"status":"NOT_RUN","stage":"stable_title_unverified_after_"+stage}
+            self.assertEqual(safe_receipt({"original":status,"port":status})["port"],status)
+        bad={"status":"NOT_RUN","stage":"stable_title_unverified_after_raw"}
+        self.assertIsNone(safe_receipt({"original":bad,"port":bad}))
 
     def test_owned_button_decoder_refuses_correct_event_on_chosen_other_target(self):
         bo=sys.byteorder=="big"

@@ -60,3 +60,12 @@ passed the anchor prerequisite, then stopped at `role_start`: this
 Album-only sidecar had supplied an unapproved virtual role name.
 Use the canonical original/port names in this dedicated worker, without
 changing the shared virtual role allowlist or scoring any missed route.
+
+[Run 73](https://github.com/SMlc666/urgal/actions/runs/49735748270)
+reached both live roles: the original stopped at the held-source proof
+and the port stopped at the final stable-title proof. Neither is a
+game difference. The fixed refusal stages now distinguish slow/black
+acquisition, wrong Album or wrong/unknown EXIT style, plus late traces
+whose last qualified landmark was source, fade, loading, or Noise.
+A short terminal cohort is reported separately. This changes no visual
+threshold, gesture length, or acceptance criterion.
