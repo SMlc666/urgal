@@ -17,6 +17,7 @@ var p: KogadoHyMainPlayer
 var prefix := ""
 var clear_pair_nonce := ""
 var room_projection := false
+var env12_projection := false
 var sequence := 0
 var last_write_ms := 0
 
@@ -37,6 +38,12 @@ func _initialize() -> void:
 			if not "0123456789abcdef".contains(digit):
 				quit(2)
 				return
+	var env12_opt := OS.get_environment("SR_OPENING_PORT_ENV12_STATE")
+	env12_projection = env12_opt == "1"
+	if not env12_opt.is_empty() and (not env12_projection or not room_projection
+			or AudioServer.get_driver_name() != "PulseAudio"):
+		quit(2)
+		return
 	if not output.is_absolute_path() or output.get_file() != "letter-state" or FileAccess.file_exists(output):
 		quit(2)
 		return
@@ -91,6 +98,10 @@ func _observe() -> void:
 			or vm.authored_image_sha.hex_encode() != IMAGE_HASH):
 		_write("other")
 		return
+	if env12_projection and vm.pc == 972:
+		_write("env12 timer" if not vm.waiting_click and vm.pause_phase == vm.Pause.TIMER
+				and vm.wait_timer_ms > 0 and _env12_state(vm, true) else "other")
+		return
 	if room_projection and not vm.halted and not vm.waiting_click:
 		if vm.novel_mode and vm.text_speed == 60 and vm.pause_phase == vm.Pause.NONE and ROOM_ERASE.has(vm.pc):
 			_write("erase %d" % ROOM_ERASE[vm.pc])
@@ -113,7 +124,7 @@ func _observe() -> void:
 		_write("clear")
 		return
 	var candidate_wait: bool = vm.pc in CURSORS or (clear_pair and vm.pc in [272, 302, 322, 342, 372, 402, 424, 444]) \
-			or (room_projection and (vm.pc in ROOM_NOVEL_WAITS or vm.pc in ROOM_WAIT))
+			or (room_projection and (vm.pc in ROOM_NOVEL_WAITS or vm.pc in ROOM_WAIT)) or (env12_projection and vm.pc == 994)
 	if candidate_wait and vm.waiting_click and not vm.revealing_text and vm.pause_phase == vm.Pause.NONE \
 			and p.avg_visible_chars == vm.message_buffer.length():
 		if vm.authored_image_sha.hex_encode() != IMAGE_HASH:
@@ -124,14 +135,19 @@ func _observe() -> void:
 		if room_projection and (not panels.authored or vm.halted):
 			_write("other")
 			return
-		if room_projection and vm.pc in ROOM_WAIT:
+		if room_projection and (vm.pc in ROOM_WAIT or (env12_projection and vm.pc == 994)):
 			if not vm.halted and not vm.novel_mode and vm.message_visible and vm.active_bg == 1260 \
 					and vm.text_speed == 200 and panels.authored and tree.visible("MesWin") and tree.visible("MesWait") \
 					and not tree.visible("NovelWin") and not tree.visible("NovelWait") \
 					and tree.rect("MesWin") == Rect2i(50, 322, 545, 124) \
 					and tree.rect("MesWait") == Rect2i(612, 452, 20, 20) \
 					and p.surface_renderer.hit_test_avg(TARGET, p.build_avg_render_state()).get("type") == "advance":
-				_write("ordinary %d" % vm.pc)
+				if env12_projection and vm.pc in [956,994] and not _env12_state(vm, vm.pc == 994):
+					_write("other")
+				elif env12_projection and vm.pc in [956,994]:
+					_write("env12 pre" if vm.pc == 956 else "env12 final")
+				else:
+					_write("ordinary %d" % vm.pc)
 			else:
 				_write("other")
 			return
@@ -166,3 +182,29 @@ func _observe() -> void:
 				_write("reveal %d" % mini(visible, 2))
 				return
 	_write("other")
+
+## No PCM, timeline or names leave this read-only projection.
+func _env12_state(vm: SR01ScriptVM, selected: bool) -> bool:
+	var cfg := p.config_state
+	var audio := p.audio_mgr
+	if vm.halted or vm.novel_mode or vm.active_bg != 1260 or vm.text_speed != 200 \
+			or cfg.bgm_vol != 0 or cfg.voice_vol != 0 or cfg.rear_vol != 0 or cfg.se_vol != 100 \
+			or vm.env_volume_pct != 100 or vm.pending_env_pair != Vector2i.ZERO \
+			or audio._env_target != 100 or vm.event_log.size() > 256:
+		return false
+	var dispatches := 0
+	for entry in vm.event_log:
+		if entry.get("op") == "ENV_PLAY":
+			if entry.get("id") != 12 or entry.get("flag") != false:
+				return false
+			dispatches += 1
+	if not selected:
+		return dispatches == 0 and vm.active_env_id != 12 and audio.last_env_id != 12
+	var host := audio.env_player
+	if host == null or not host.playing or not host.stream is AudioStreamWAV:
+		return false
+	var wav := host.stream as AudioStreamWAV
+	return dispatches == 1 and vm.active_env_id == 12 and vm.active_env_pair == Vector2i.ZERO \
+			and audio.last_env_id == 12 and audio.env_placement.raw == Vector2i.ZERO \
+			and audio._env_gain == 100 and is_zero_approx(host.volume_db) \
+			and wav.loop_mode == AudioStreamWAV.LOOP_FORWARD

@@ -681,3 +681,39 @@ skipped wait or image failure cannot certify the route. The fixed public
 receipt gives the first bounded refusal per role or two observed endpoints.
 It exposes no frames, nonce or timestamps. This does not compare pixels,
 establish visual or audio parity, select ENV12, or validate Android.
+
+### Protected port-only ENV12 monitor sidecar
+
+`story-port-env12-monitor-virtual` (selector 14) only accepts owner/main,
+verified cache-only and NoSync. It uses the pre-existing original role
+solely for private visual calibration, then restores the authenticated
+ZIP and measures one new port role. It has no original measurement
+result, source fallback, cache rewrite or artifact upload. The owned
+port role has an exact fresh private nonce, `port_room_state` and
+`port_env12_state` both enabled, and the existing scoped letter-state
+driver. The Player explicitly requires the PulseAudio driver for this
+projection. A normal paired PC956 invocation has neither the opt-in nor
+the distinct `env12 pre` token; it continues to stop without input.
+
+Starting from the exact re-extracted authored Full INI, the private port
+copy derives NoSync, BGM/Voice/Rear=0 and front SE=100, checks the same
+bytes before and after the trial, and independently checks the actual
+Player settings. The live typed projection requires A01's pinned code,
+the ordinary room, no preselected ENV12, and zero pending position. After
+the existing single owned XRecord click, PC972 must be parked on its
+timer and PC994 must settle with its ordinary text/marker transition.
+Both post-action brackets require one authored ENV12 VM command, zero
+active and Player placement, and the actual Player loop loaded/playing
+at the front gain—not merely the selector, and never merely the monitor
+classifying audio. The final wait is not clicked.
+
+The sidecar reuses the isolated Pulse graph, admitted exact receiver and
+monitor processes, quiet lead/bounded tail and disposable private PCM.
+No plaintext product audio, captured metrics, nonce or time intervals
+are exported. `OWNED_MONITOR_SIGNAL`/`OWNED_MONITOR_NEAR_QUIET`, if observed,
+only classify this one owned port transport with `clock=UNMAPPED`; no
+native equivalence, speaker output, onset, or effect attribution follows.
+The authored Godot/Dummy controls `--env12-projection` and
+`--env12-no-call` verify the positive route and refusal when only the
+VM-to-audio-manager handler is disconnected, even though the VM still
+selects the event. They do not run Pulse or prove displayed pixels.
