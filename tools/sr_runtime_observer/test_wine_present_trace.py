@@ -35,6 +35,33 @@ FLIP = lambda t, ver=1: log(t, "ddraw", f"ddraw_surface{ver}_Flip", "iface 1234,
 
 
 class TraceTests(unittest.TestCase):
+    def test_x11_attempt_requires_live_surface_bound_to_sampled_window(self):
+        tr = trace.Trace(armed=False)
+        create = lambda at, xid="400001", **kw: log(
+            at, "x11drv", "create_surface",
+            f"created 1234 for {xid} (0,0)-(640,480) bits 440000-4d6000 image 440000", **kw)
+        flush = lambda at, bits="440000", **kw: log(
+            at, "x11drv", "x11drv_surface_flush",
+            f"flushing 1234 640x480 bounds (0,10)-(640,470) bits {bits}", **kw)
+        dead = lambda at: log(at, "x11drv", "x11drv_surface_destroy", "freeing 1234 bits 440000")
+        tr.feed(setup() + create(101) + flush(104))
+        tr.arm()
+        tr.feed(flush(107) + flush(108, "441000") + flush(109, pid="0077")
+                + dead(110) + flush(111) + create(112, "400002") + flush(115)
+                + create(116) + flush(117) + dead(118) + create(119) + flush(121) + front(140))
+        report = tr.summarize(0x400001, (trace.Sample(100, 102, False), trace.Sample(130, 131, True)))
+        self.assertEqual(report["event_counts"], {"x11_surface_flush_attempt":2, "front_write":1})
+        self.assertEqual(report["black_onset_associations"], {"x11_surface_flush_attempt":1})
+        self.assertEqual(report["renderer"], "execution_unobserved")
+        self.assertEqual(report["x11_surface"], "owned_attempt")
+        self.assertNotIn("440000", str(report))
+        with patch.object(trace, "BIND_LIMIT", 1):
+            tr.feed(log(143, "x11drv", "create_surface",
+                        "created 5678 for 400001 (0,0)-(640,480) bits 450000-4e6000 image 450000"))
+        optional = tr.summarize(0x400001, ())
+        self.assertEqual(optional["event_counts"], {"front_write":1})
+        self.assertEqual(optional["x11_surface"], "budget")
+
     def test_present_tail_and_worker_return_do_not_prove_the_backend(self):
         t = trace.Trace(armed=False)
         t.feed(setup() + log(105, "frametime", "wined3d_cs_exec_present", "Frame duration 33298 μs."))

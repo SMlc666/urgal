@@ -185,13 +185,20 @@ def published(rc, path: Path, read_report):
         elif status == "trace_observed":
             base_keys = {"status", "renderer", *COOP, "event_counts", "transitions",
                          "black_onset_associations", "colored_recovery_associations"}
-            if (phase != "receipt" or set(trace) not in (base_keys, base_keys | {"front_write_intervals"})
+            if (phase != "receipt" or not base_keys <= set(trace) <= (base_keys | {"front_write_intervals", "x11_surface"})
                     or trace["renderer"] not in RENDERERS
                     or any(type(trace[key]) is not bool for key in COOP)):
                 return None
             events, transitions = trace["event_counts"], trace["transitions"]
             if (not count_map(events, FAMILIES, EVENT_LIMIT) or not events or
                     not count_map(transitions, TRANSITIONS, min(cohort, SAMPLE_LIMIT) - 1)):
+                return None
+            if "x11_surface" in trace:
+                state = trace["x11_surface"]
+                if (state not in ("owned_attempt", "no_owned_attempt", "target_unbound", "budget")
+                        or (state == "owned_attempt") != bool(events.get("x11_surface_flush_attempt"))):
+                    return None
+            elif "x11_surface_flush_attempt" in events:
                 return None
             if trace["renderer"] != ("gdi_copy_observed" if "gdi_copy" in events else "execution_unobserved"):
                 return None
