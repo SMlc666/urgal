@@ -125,6 +125,15 @@ worker, hover uses one short role name at a time, with a clean private
 directory for each arm. A valid Pulse response cannot stand in for
 identity of the actual owned filesystem socket; the daemon and recorder
 must agree on that exact path.
+The subsequent [first port arm](https://github.com/SMlc666/urgal/actions/runs/49734780298)
+reached a different refusal, `hover_pcm_storage_failed`. CPython's default
+temporary directory is process-cached: after the original role is removed,
+the port can still inherit the obsolete default despite its new `TMPDIR`.
+The regression recreates each original arm, removes the old directory,
+then checks the port with the stale default still in effect. The capture
+now explicitly opens its anonymous file in the current role's owner-only
+directory and distinguishes file creation from read failures. This does
+not classify any failed arm as silence.
 
 The transition through parked PC174 is an **ordinary** dialogue interlude,
 not another letter page. Authored A01 consumes the mode-off input at PC140,

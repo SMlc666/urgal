@@ -107,9 +107,11 @@ class TitleHoverHosted(unittest.TestCase):
               patch.object(hover,"read_image"),patch.object(hover,"PortHover"),
               patch.object(hover,"VirtualOpeningWindow"),patch.object(hover,"OwnedOpeningWindow"),
               patch.object(hover,"observe_title"),patch.object(hover,"ready_neutral"),patch.object(hover,"set_disposable"),
-              patch.object(hover,"sample",return_value=QUIET)):
+              patch.object(hover,"sample",return_value=QUIET) as probe):
             self.assertEqual(hover.diagnose(owned,restore,Mock(return_value=0),obs,Mock(),
                 directory,"fixture-godot",directory/"game",{},out,directory/"monitor","a"*64),2)
         self.assertEqual(seen,["original"]*3+["port"]*3)
         self.assertEqual(restore.call_count,6)
+        self.assertEqual([call.kwargs.get("pcm_dir") for call in probe.call_args_list],
+                         [directory / ("title-audio-" + role) / "tmp" for role in seen])
         self.assertFalse(any((directory/("title-audio-"+r)).exists() for r in seen))

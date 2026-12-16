@@ -103,7 +103,7 @@ def diagnose(owned_role, restore_game, private_child, obs, fixture, run, godot, 
                     ready_neutral(phase, obs)
                     stage = "capture"
                     edge = TitleEdge(phase, move_once, hover=variant!="enabled_idle")
-                    rows[role][variant] = sample(obs,fixture,monitor,edge,proc)
+                    rows[role][variant] = sample(obs,fixture,monitor,edge,proc,pcm_dir=sandbox/"tmp")
                     stage = "hover_role_cleanup_failed"
                 with fixed_boundary("hover_role_cleanup_failed"):
                     shutil.rmtree(sandbox)
