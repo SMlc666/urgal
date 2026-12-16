@@ -56,3 +56,32 @@ Asset-free controls (Pillow and existing generated room fixture only):
 ```sh
 PYTHONPATH=tools/sr_runtime_observer python3 -B -m unittest test_opening_a01_actor_tail
 ```
+
+### Private port state read refusals at the passive actor hold
+
+In hosted #122 the port refused the typed before-sample wait at
+PC1162. No frame was acquired and no next-line input was sent on
+that failed sample. The broad diagnostic cannot identify whether the
+producer stopped refreshing, a packet was unreadable/rejected, or the
+typed wait changed. Existing original and earlier effect captures are
+not evidence of the failed sample.
+
+The actor writer publishes atomic replacement files from Godot's
+frame-post-draw callback, uses increasing same-role sequence numbers,
+and attempts an unchanged non-other heartbeat only after 40ms. The
+reader accepts a held inode only if its ownership/shape/link count are
+valid, the wall mtime is at most 72ms old, the nonce matches, and a
+same-sequence file is the same bytes and mtime. For example, if frame
+deliveries were 30Hz, writes at 0/66.7ms and a skipped eligible frame
+can leave a read past 72ms since the last publication. This is
+a possible mechanism, not a measurement of the failed run. A rename
+after open and before fstat can also leave the old held inode with
+link count zero. That case remains refused; it is named
+unlinked_inode rather than assuming why the inode changed.
+
+The tail diagnostic distinguishes before/after, then missing,
+stale/future, read/shape/link refusal, nonce/protocol or sequence,
+fresh non-actor packet, and another typed actor cursor. No raw
+sequences, cursor values, timestamps or payloads are printed. The
+writer, freshness, ownership, sample geometry, frame limits,
+acceptance and click order are unchanged. There is no retry.

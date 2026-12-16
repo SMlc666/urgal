@@ -45,8 +45,15 @@ class RoomProjection(Projection):
         stamp = self.read("ordinary", _audit=quality.append)
         return stamp, (quality[0] if quality else "not_ordinary" if stamp is None else None)
 
+    def read_actor_diagnostic(self):
+        quality = []
+        stamp = self.read("actor", _audit=quality.append)
+        return stamp, quality[0] if quality else None
+
     def read(self, phase="prefix", *, _audit=None):
-        item = self._payload(audit=_audit) if _audit is not None else self._payload()
+        options = ({"audit":_audit,"distinguish_unlinked":True} if _audit is not None and phase=="actor"
+                   else {"audit":_audit} if _audit is not None else {})
+        item = self._payload(**options)
         if item is None:
             return None
         seq, payload = item
@@ -83,7 +90,10 @@ class RoomProjection(Projection):
             return {b"actor wait 1162":1162, b"actor tail wait 1184":1184}.get(payload)
         if self.actor_motion and phase in ("env12","actor"):
             from opening_port_actor_route import decode
-            return decode(payload,phase)
+            stamp=decode(payload,phase)
+            if phase=="actor" and stamp is None and _audit is not None:
+                _audit("not_actor")
+            return stamp
         if phase == "env12" and self.env12_enabled:
             from opening_a01_env12 import Stamp
             return {b"env12 pre": Stamp.PRE_READY, b"env12 timer": Stamp.TIMER_SELECTED,
