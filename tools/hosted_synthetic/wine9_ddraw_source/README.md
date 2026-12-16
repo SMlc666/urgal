@@ -144,3 +144,17 @@ and loader together in a disposable test chroot; only a separate generated
 Wine/Xvfb run with the same custom build disabled and enabled can judge
 preserved reproduction and consume a live marker. The build script performs no
 installation, starts no Wine process, and uses no game resources.
+
+### Hosted build-only job
+
+`Generated Wine Noble i386 build` is limited to the canonical same-repository
+`dot/51-synthetic-wine-ddraw` draft branch against `main`; explicit dispatch
+also requires that ref and a true build-only input. No protected secrets are
+referenced; there is no cache, artifact, or game download. It bootstraps a
+native-signature-checked Noble i386 `buildd` chroot using Ubuntu's
+`debootstrap=1.0.134ubuntu1`, the installed Ubuntu archive keyring and its
+fixed HTTPS archive, then resolves exact source-version build dependencies via
+signed Noble `main universe`. `linux32` is required before entering the
+chroot; the actual build user is unprivileged. Build logs, archive bytes, and
+packages stay in the disposable runner; only fixed stage receipts and
+`runtime=not_run` are emitted. The chroot never installs or launches Wine.
