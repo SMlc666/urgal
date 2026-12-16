@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 from dataclasses import replace
 from PIL import Image
-from opening_actor_effects import EFFECTS, MS
+from opening_actor_effects import EFFECTS, MS, NATIVE_WAIT, WAIT, evaluate
 from opening_a01_env12 import Sample
 from opening_escape_stable import Interval
 import test_opening_actor_effects as effects_test
@@ -41,7 +41,8 @@ def run(case=None, **scene_opts):
     start=now[0]
     now[0]+=MS
     return Sample(object() if case=="wrong_lease" and n==7 else scope,
-        Interval(start,now[0]),row.before,None if case=="torn" and n==7 else row.after,frame)
+        Interval(start,now[0]),NATIVE_WAIT,
+        (None if case=="torn" and n==7 else WAIT if case=="port_clock" and n==7 else NATIVE_WAIT),frame)
   def sleep(_): now[0]+=32*MS
   return mod.passive(anchor,sample,lambda lease:lease is anchor and (case!="identity_lost" or index[0]==0),lambda:None,clock=lambda:now[0],sleep=sleep)
 class NativePassiveAdapterTest(unittest.TestCase):
@@ -59,6 +60,10 @@ class NativePassiveAdapterTest(unittest.TestCase):
         self.assertEqual(run("wrong_lease")["reason"],"actor_effect_scope")
         self.assertEqual(run("identity_lost")["reason"],"actor_effect_scope")
         self.assertEqual(run("torn")["reason"],"actor_effect_bracket")
+        self.assertEqual(run("port_clock")["reason"],"actor_effect_bracket")
+        port_timed = replace(effects_test.scene(), role="original")
+        self.assertEqual(evaluate(port_timed,verify_take=lambda _:True)["reason"],
+                         "unverified_passive_cohort")
 
     def test_morphology_and_controls(self):
         self.assertEqual(run(global_flash=True)["reason"],"changed_control_regions")

@@ -19,7 +19,7 @@ class ActorMotion(unittest.TestCase):
         stage,sub,tw = 0x731000,0x732000,0x733000
         p = lambda value: struct.pack("<I",value)
         mem.update({
-            0x5E13D4:b"\0",0x5FD114:b"\0",0x5E093C:bytes((11,27,18,0)),
+            0x5E13D4:b"\0",0x5FD114:b"\0",0x5E093C:bytes((11,27,18,6)),
             m.BG:p(1260),m.ACTORS:struct.pack("<iii",-1,90,-1),
             avg+0x55:b"\x03",avg+0x88:b"\0"*8,avg+0x6c:p(stage),avg+0x74:p(sub),
             stage:p(m.STAGE_VTABLE),stage+0xa1:b"\1",stage+0xdc:p(265),
@@ -28,12 +28,15 @@ class ActorMotion(unittest.TestCase):
             tw:p(m.PANEL_VTABLE),tw+0x25:b"\1",tw+0x68:struct.pack("<4i",559,0,81,26),
         })
         with patch.object(native_story,"CODE_PIN",pins):
-            self.assertEqual(m.stable_native(lambda addr,n:mem.get(addr,b"")),(avg,stage,sub,tw))
+            self.assertEqual(m.stable_native(lambda addr,n:mem.get(addr,b"")),(avg,stage,sub,tw,bytes((11,27,18,6))))
             self.assertEqual(m.stable_native(lambda addr,n:mem.get(addr,b""),diagnostic=True),
-                             (avg,stage,sub,tw))
+                             (avg,stage,sub,tw,bytes((11,27,18,6))))
             for addr,bad,field in (
                 (0x5E13D4,b"\1","novel"),(0x5FD114,b"\1","profile"),
-                (0x5E093C,bytes((11,27,18,1)),"calendar"),(m.BG,p(265),"stage_id"),
+                *((0x5E093C,bytes(wrong),"calendar") for wrong in (
+                    (11,27,18,0),(11,27,18,5),(11,27,18,7),(11,27,18,60),(11,27,18,255),
+                    (11,28,18,6),(10,27,18,6),(11,27,17,6),(11,27,19,6))),
+                (m.BG,p(265),"stage_id"),
                 (m.ACTORS,struct.pack("<iii",-2,90,-1),"actors"),(avg+0x55,b"\x02","avg_mode"),
                 (avg+0x88,p(2)+p(2),"modal"),(avg+0x6c,p(avg),"stage_owner"),
                 (avg+0x74,p(avg),"subwin_owner"),(sub+0xcc,p(avg),"timewin_owner"),
@@ -162,6 +165,12 @@ class ActorMotion(unittest.TestCase):
             listen.finish.assert_called_once()
             hierarchy.return_value=True
             self.assertEqual(run()["reason"],"actor_effect_bracket")
+            hierarchy.return_value=False
+            identity=(1,2,3,4,bytes((11,27,18,6)))
+            shifted=(1,2,3,4,bytes((11,27,18,7)))
+            stable.side_effect=[identity]*8+[shifted]
+            self.assertEqual(run()["reason"],"actor_effect_bracket")
+            stable.side_effect=None
             stable.return_value=None
             self.assertEqual(run()["reason"],"actor_effect_native_wait_unverified")
             listen.send.assert_not_called()

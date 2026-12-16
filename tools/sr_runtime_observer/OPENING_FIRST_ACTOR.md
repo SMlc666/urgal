@@ -17,7 +17,7 @@ b7bb83e1e9d5fe18e63e60aa498d54e0644ed0c0a34df29bf9a0697d0144c7f8.
 The locally retained original archive was decoded without executing the
 Windows binary. PC994–1162 contains no jump, external call, choice,
 movie, Novel-mode or clock-setting opcode. BG1260, Place 2 and the
-A01 entry date/time 11/27 18:00 persist.
+the same date and evening stage persist; the native story clock advances (see below).
 
 | Confirm ready wait → next ready wait | TEXT PCs | Timed full-width cells | Other authored effects |
 |---|---|---:|---|
@@ -237,3 +237,30 @@ failure remains the generic native-wait refusal. Calendar is an independent
 check: native TEXT (42758D..4275E8) and TIMER (42629C..4262B2) can both advance
 fractional story time via 405708 before minute rollover at 40574F; absence of
 an explicit time-setting opcode alone is not a live-time witness.
+
+### Native calendar at this exact settled wait
+
+The source-pinned A01 Scene.tbl entry uses script 1, entry PC22, packed
+11/27 and 18:00, with no authored end bound. 424272–424296 initializes the
+one-based date and clock; the time setter 4057F8 resets the fractional clock
+via 4056E8. The pinned A01 code reaches PC1162 by a straight-line route,
+without DATE_SET, TIME_SET, calendar deltas or a named jump. At 405708
+the only execution callers are TEXT and TIMER. For TEXT, 42758D–4275E8
+adds floor(30000 / script speed) times floor(CP932 byte length / 2).
+No authored TEXT in this prefix contains the native two escape delimiters;
+three speaker-leading strings (PC1002, 1098, 1148) begin CP932 8179 and
+42755F–427587 exempts their 16 cells from the addition.
+
+The authored total is 560 × 500 + (531 − 16) × 150 + 17,500 = 374,750
+story milliseconds (the last term is the seven TIMER operands). 40574F
+carries one displayed minute per 60,000. Consequently the original expected
+calendar at PC1162 is **11/27 18:06** and still belongs to period 1 under
+405524. This is a source-derived expectation, not a time field disclosed by
+#111: that execution identified only the calendar guard that refused.
+
+The native-only optical sidecar binds that exact calendar in its private
+same-role lease before/after each sample; the port/generated 18:00 fixture
+is separately typed and cannot admit an original. Neither adjacent minute
+nor another date, hour, scene, owner or panel is accepted. The optical
+clock digits and room/portrait guards must stay fixed across the cohort.
+No raw date value or timestamp is added to public rows.

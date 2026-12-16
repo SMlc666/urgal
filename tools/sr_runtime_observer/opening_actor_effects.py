@@ -7,7 +7,10 @@ EFFECTS = ("blink", "feather", "window_rain", "colon")
 GUARDS = ("clock_left", "clock_right", "room_ink", "actor_ink")
 # A future trusted acquisition producer must independently verify this exact
 # settled, input-free ordinary AVG state. The port fixture is not that producer.
+# Port/generated fixture still uses the scene-entry minute. Original native
+# story time advances on TEXT/TIMER to minute 6 before this wait.
 WAIT = ("a01", 1, 1162, 1260, 90, 11, 27, 18, 0, "ordinary-normal-wait")
+NATIVE_WAIT = ("a01", 1, 1162, 1260, 90, 11, 27, 18, 6, "ordinary-normal-wait")
 MS = 1_000_000
 
 
@@ -35,7 +38,8 @@ def _rect(box):
 
 def _valid(take, verifier):
     if (type(take) is not Take or take.role not in ("original", "port", "generated")
-            or take.stage != WAIT or type(take.regions) is not tuple
+            or take.stage != (NATIVE_WAIT if take.role == "original" else WAIT)
+            or type(take.regions) is not tuple
             or len(take.regions) != len(EFFECTS) + len(GUARDS) or not all(map(_rect, take.regions))
             or type(take.frames) is not tuple or not 90 <= len(take.frames) <= 256
             or not callable(verifier)):
@@ -53,7 +57,7 @@ def _valid(take, verifier):
         if (type(f) is not Frame or type(f.start_ns) is not int or type(f.end_ns) is not int
                 or not 0 <= f.start_ns < f.end_ns <= (1 << 63) - 1 or f.end_ns - f.start_ns > 55 * MS
                 or (previous is not None and not 0 <= f.start_ns - previous <= 80 * MS)
-                or f.before != WAIT or f.after != WAIT or type(f.crops) is not tuple
+                or f.before != take.stage or f.after != take.stage or type(f.crops) is not tuple
                 or len(f.crops) != len(sizes)
                 or any(type(a) is not bytes or len(a) != b for a, b in zip(f.crops, sizes))):
             return False

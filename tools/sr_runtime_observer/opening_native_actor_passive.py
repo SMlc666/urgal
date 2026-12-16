@@ -1,7 +1,7 @@
 """Optional original-only PC1162 passive crop adapter; does not acquire or advance input."""
 from dataclasses import dataclass
 
-from opening_actor_effects import EFFECTS, Frame, MS, Take, WAIT, evaluate
+from opening_actor_effects import EFFECTS, Frame, MS, Take, NATIVE_WAIT, evaluate
 from opening_a01_env12 import Sample
 from opening_escape_stable import valid
 
@@ -21,7 +21,7 @@ def passive(endpoint, sample, verify_lease, checkpoint, *, clock, sleep):
     """Sample only under a caller-owned uninterrupted original acquisition lease.
 
     The callback returns Sample for the same original scope, with independently
-    verified ordinary Normal native WAIT before and after that image; the
+    verified ordinary Normal native wait before and after that image; the
     adapter cannot attest a peer, a stage from screenshots, or no input by itself.
     The explicitly selected original-only workflow provides those checks.
     """
@@ -47,19 +47,19 @@ def passive(endpoint, sample, verify_lease, checkpoint, *, clock, sleep):
             f = row.interval
             if (not valid(f,55) or not 0 <= f.begin-prior <= 80*MS
                     or not 0 <= clock()-f.end <= 80*MS or f.end > deadline
-                    or row.before != WAIT or row.after != WAIT
+                    or row.before != NATIVE_WAIT or row.after != NATIVE_WAIT
                     or getattr(row.image,"mode",None) != "RGB" or row.image.size != (640,480)):
                 return refusal("actor_effect_bracket")
             # Consume each image immediately; no public images, crops, or times.
             crops = tuple(row.image.crop(box).tobytes() for box in REGIONS)
-            frames.append(Frame(f.begin,f.end,WAIT,WAIT,crops))
+            frames.append(Frame(f.begin,f.end,NATIVE_WAIT,NATIVE_WAIT,crops))
             prior = f.end
             if len(frames) >= 90 and f.end-frames[0].start_ns >= 6_500*MS:
                 break
             sleep(.025)
         if verify_lease(endpoint) is not True:
             return refusal("actor_effect_scope")
-        take = Take("original",WAIT,REGIONS,tuple(frames))
+        take = Take("original",NATIVE_WAIT,REGIONS,tuple(frames))
         return evaluate(take,verify_take=lambda candidate: candidate is take)
     except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
         return refusal("actor_effect_bracket")
