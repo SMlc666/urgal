@@ -56,3 +56,39 @@ Generated test:
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools/sr_runtime_observer \
   python -m unittest test_opening_a01_ordinary_batch_ledger
 ```
+
+### Staged original arm (not a live result)
+
+`opening_a01_original_five_arm.observe_original_five` joins the original
+read-only Snapshot/DFM and app RGB565 adapter to the continuous delivered
+XRecord stream, only after a fresh same-role passive-close receipt. Its
+independent actuator uses one fresh private X connection and has no access
+to fabricate recorded events. The caller supplies the independently
+verified pinned authored detail plan and must attest the same live
+receiver, process and disposable display at every boundary. Prepare the
+private `--a01-ordinary-batch-detail` plan before the passive observer
+retires; loading or verifying it afterwards consumes the freshness
+margin. This staging introduces no worker, workflow, launcher or publisher.
+
+The arm recognizes only 1162 → 1184 → 1206 → 1228 → 1240 → 1262.
+Each ordinary down passes the source, ledger-preflight, fresh-clock,
+and pointer receiver checks. Release uses the same bounded 60 ms gesture;
+the exact independent receipt, not issuance, is consumed by the ledger.
+A pending render mints no frame or permission: it still requires the
+pinned VM allocation, same ordinary edge, profile, calendar, actor/room
+and no modal. The next click requires the new ordinary body/marker,
+unchanged controls, a stable typed target cohort and an independently
+covered stream interval. A skipped or regressed wait, changed owner,
+missing pair/END, interruption or expired acquisition latches a refusal.
+No click is armed at PC1262. The host must dispose the isolated role on
+error; it must not retry the same passive receipt or send an unverified
+cleanup gesture.
+
+The joined generated tests exercise the typed native fixture, app-frame
+adapter and continuous XRecord parser, with five synthetic deliveries and
+negative controls. They give no real-original or port coverage. The
+existing real single-edge PC1162→1184 evidence is unchanged. A separately
+reviewed host integration still needs to bind the protected no-export
+fixture and private plan/receiver lifetimes, then establish the actual
+pending-state sample budget and same-stream phases on the hosted
+original. No time threshold was relaxed for staging.
