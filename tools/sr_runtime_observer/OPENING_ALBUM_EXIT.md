@@ -140,3 +140,33 @@ substituted an input surface, skipped a draw, or presented late. An
 independent pressed-tile match against a composed hover refusal instead
 indicates conflicting references, not parity. Missing/ambiguous optical
 evidence never changes the held-source acceptance gate.
+
+### Optional optical release only, never a pressed-style pass
+
+[Run 82](https://github.com/SMlc666/urgal/actions/runs/49776567070)
+reported both early and held authored hover pixels for the exact original
+gesture, although the same owned native button was logically down with
+crop index 2. The port observed all four landmarks. The pinned DFM's
+normal/focus/selected/down/disabled counts are 1/1/0/1/1: focus index 1
+and down index 2 are different authored cells. The [authored Exit callback](../../docs/HY_SYSTEM_UI_SOUND_EVIDENCE.md)
+(`TAlbumMenu::ExitBtnClick`, 452F90) and supervisor evidence establish
+the release route, not a requirement that a
+pressed result already be drawn or scanned out when Button1 is released.
+The missing optical press remains a real witness refusal, not an
+indication that Exit itself failed or that the atlas has no press art.
+
+The optional original-only nested `release_only` field preserves that
+top-level `NOT_RUN / held_button_remains_hover` verbatim. It uses no extra
+input. It requires the already verified same-client Button1 pair at the
+approved Album Exit point, exact same authored native object showing
+logical down and tile 2, and correctly ordered pre-down, early-down and
+held acquisitions. All three must agree at outside-cursor transition
+probe points and match the independent opaque hover-tile anchor.
+Only then can the unchanged Fade → authored Loading → Noise → stable
+Title classifier examine after-release frames using that frozen optical
+source. The first frame must start after the verified release bracket.
+A nested observation does not establish the pressed effect, clock or
+whole-route parity. Conflicting anchors, changed backgrounds, invalid
+gesture, loosened or absent evidence, lost focus, or unrelated subsequent
+frames cannot supply that positive nested receipt. No new raw output,
+runtime changes, workflow mode or publication path is introduced.
