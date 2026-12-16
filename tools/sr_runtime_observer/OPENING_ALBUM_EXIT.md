@@ -54,3 +54,9 @@ remained at `anchor_extract`. A cold fixture reproduced a missing
 global-class parser error and emitted no anchor; the same assets passed
 after the standard import. The fix keeps the existing cache/input gates
 and reports `anchor_editor_import` if that prerequisite fails.
+
+[Run 71](https://github.com/SMlc666/urgal/actions/runs/49733643652)
+passed the anchor prerequisite, then stopped at `role_start`: this
+Album-only sidecar had supplied an unapproved virtual role name.
+Use the canonical original/port names in this dedicated worker, without
+changing the shared virtual role allowlist or scoring any missed route.

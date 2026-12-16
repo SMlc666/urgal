@@ -143,6 +143,47 @@ class RouteGate(unittest.TestCase):
                                          {r:{"status":"NOT_RUN","stage":"anchor_editor_import"}
                                           for r in ("original","port")})
 
+    def test_album_uses_the_existing_canonical_virtual_role_allowlist(self):
+        from contextlib import contextmanager
+        from io import BytesIO
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock
+        import hosted_album_exit as album
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            known = []
+            @contextmanager
+            def verified_role(_obs,run,name,role,*_args,virtual):
+                self.assertEqual(run,root)
+                self.assertEqual(name,role)
+                self.assertEqual(virtual,role=="original")
+                known.append(role)
+                yield Mock(pid=10),42
+            # The real owned-role guard refuses the old arbitrary virtual
+            # name without provisioning any Wine, audio, or X11 processes.
+            with self.assertRaisesRegex(ValueError,"wrong virtual original role"):
+                with hosted.owned_role(Mock(),root,"album-exit-original","original",
+                                       "godot",root/"game",{},virtual=True):
+                    self.fail("unexpected launched role")
+
+            out = BytesIO()
+            # Mock only the independently tested anchor extraction/parser,
+            # not the actual role handoff arguments under test.
+            png = root/"album-anchors"/"wait.png"
+            def extract(*_):
+                Image.new("RGB",(240,352)).save(png)
+                return 0
+            with (patch.dict(os.environ,{"DISPLAY":":100"},clear=True),
+                  patch.object(album,"Anchors"),patch.object(album,"read_image"),
+                  patch.object(album,"VirtualOpeningWindow"),
+                  patch.object(album,"OwnedOpeningWindow"),
+                  patch.object(album,"route",return_value={"status":"NOT_RUN","stage":"title_neutral"})):
+                self.assertEqual(album.diagnose(verified_role,Mock(),extract,Mock(),
+                    root,"godot",root/"game",{},out,"a"*64),2)
+            self.assertEqual(known,["original","port"])
+
     def test_cache_refusal_never_fetches_launches_or_seals(self):
         import tempfile
         from pathlib import Path
