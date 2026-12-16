@@ -84,7 +84,9 @@ class LiveCadence(unittest.TestCase):
         return row
 
     def test_real_capture_collects_bounded_jitter_and_detects_known_negative(self):
-        for speed,expected in ((500,"COMPATIBLE_IN_APERTURE"),(250,"DIFFERENT_IN_APERTURE")):
+        for speed,expected,direction in ((500,"COMPATIBLE_IN_APERTURE",None),
+                (250,"DIFFERENT_IN_APERTURE","PORT_SHORTER_IN_APERTURE"),
+                (1000,"DIFFERENT_IN_APERTURE","ORIGINAL_SHORTER_IN_APERTURE")):
             with self.subTest(speed=speed):
                 clock,pair=self.make_pair()
                 orig=self.side(clock,pair,"original",source="jitter")
@@ -92,7 +94,8 @@ class LiveCadence(unittest.TestCase):
                 self.side(clock,pair,"port",dwell=speed*MS)
                 out=pair.summary()
                 self.assertEqual(out,{"profile":live.PROFILE,"colon":{"comparison":expected,
-                                  "original":"QUALIFIED","port":"QUALIFIED"}})
+                                  "original":"QUALIFIED","port":"QUALIFIED",
+                                  **({"direction":direction} if direction is not None else {})}})
                 self.assertEqual(orig["effects"]["effects"]["colon"],"OBSERVED")
                 self.assertFalse(any(isinstance(v,(env.Sample,passive.Take)) for v in pair.__dict__.values()))
 

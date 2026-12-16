@@ -115,6 +115,20 @@ def _band(arm,channel):
     return "QUALIFIED",tuple(x*poses for x in dwell)
 
 
+DIRECTIONS = frozenset(("ORIGINAL_SHORTER_IN_APERTURE", "PORT_SHORTER_IN_APERTURE"))
+
+
+def band_comparison(original, port):
+    """Return a verdict and the ordering of disjoint *sampled period* bands."""
+    if original is None or port is None:
+        return "UNKNOWN",None
+    if original[1]<port[0]:
+        return "DIFFERENT_IN_APERTURE","ORIGINAL_SHORTER_IN_APERTURE"
+    if port[1]<original[0]:
+        return "DIFFERENT_IN_APERTURE","PORT_SHORTER_IN_APERTURE"
+    return "COMPATIBLE_IN_APERTURE",None
+
+
 def compare(scope, *, original=None,port=None,verify_owned=None):
     """Compare independently bracketed period bands, not phase or onset."""
     arms={"original":original,"port":port}
@@ -128,12 +142,6 @@ def compare(scope, *, original=None,port=None,verify_owned=None):
         bands={}
         for r,arm in arms.items():
             roles[r],bands[r]=((admission[r],None) if admission[r] is not None else _band(arm,effect))
-        a,b=bands["original"],bands["port"]
-        if a is None or b is None:
-            verdict="UNKNOWN"
-        elif a[1]<b[0] or b[1]<a[0]:
-            verdict="DIFFERENT_IN_APERTURE"
-        else:
-            verdict="COMPATIBLE_IN_APERTURE"
+        verdict,_=band_comparison(bands["original"],bands["port"])
         result[effect]={"comparison":verdict,**roles}
     return result
