@@ -182,11 +182,12 @@ sudo() {
       ;;
     *" --download-only "*)
       attempts=$((attempts + 1))
-      if [[ "$scenario" == hung || ( "$scenario" == retry && "$attempts" == 1 ) ]]; then
+      if [[ "$scenario" == hung || ( ( "$scenario" == retry || "$scenario" == deadline-then-apt-fails ) && "$attempts" == 1 ) ]]; then
         timeout --kill-after=.05s .05s sleep 30
         return $?
       fi
-      if [[ "$scenario" == apt-fails || ( "$scenario" == direct-index-fails && "$attempts" == 1 )
+      if [[ "$scenario" == retry-killed && "$attempts" == 1 ]]; then return 137; fi
+      if [[ "$scenario" == apt-fails || "$scenario" == deadline-then-apt-fails || ( "$scenario" == direct-index-fails && "$attempts" == 1 )
             || ( "$scenario" == profile-refused && "$attempts" == 1 )
             || ( "$scenario" == retry-apt && "$attempts" == 1 ) ]]; then return 100; fi
       if [[ "$scenario" == bad-status ]]; then return 126; fi
@@ -225,31 +226,49 @@ echo continued
         self.assertEqual(calls[3].split(" --download-only ")[1], calls[4].split(" --no-download ")[1])
         self.assertNotIn("libpulse-dev", calls[3])
 
-    def test_retry_changes_only_to_refreshed_authenticated_direct_source(self):
-        prefix = "/tmp/urgal-opening-apt.A1B2C3D4"
-        for scenario in ("retry", "retry-apt"):
+    def test_deadline_or_kill_retries_once_with_the_existing_signed_cache(self):
+        for scenario in ("retry", "retry-killed"):
             with self.subTest(scenario=scenario):
                 run, calls = self.run_helper(scenario, "--with-title-monitor")
                 self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertNotIn("profile\n", run.stderr)
                 apt = [x for x in calls if "apt-get " in x]
-                self.assertEqual(len(apt), 5)
-                self.assertIn("/etc/apt/sources.list.d/ubuntu.sources", apt[0])
-                self.assertIn("/etc/apt/sources.list.d/ubuntu.sources", apt[1])
-                self.assertTrue(apt[2].endswith(" -o APT::Update::Error-Mode=any update -qq"))
-                for call in apt[2:]:
-                    self.assertIn(f"Dir::Etc::sourcelist={prefix}/ubuntu.sources", call)
-                    self.assertIn(f"Dir::State::lists={prefix}/lists/", call)
+                self.assertEqual(len(apt), 4)
+                self.assertTrue(apt[0].endswith(" update -qq"))
+                self.assertEqual(apt[1].replace(" 180s apt-get ", " 300s apt-get "), apt[2])
+                for call in apt:
+                    self.assertIn("Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources", call)
                     self.assertIn("Dir::Etc::sourceparts=-", call)
-                    self.assertIn("Acquire::AllowInsecureRepositories=false", call)
                     self.assertIn("APT::Get::AllowUnauthenticated=false", call)
-                    self.assertIn("Acquire::Check-Valid-Until=true", call)
-                    self.assertIn("Acquire::https::Verify-Peer=true", call)
-                    self.assertIn("Acquire::https::AllowRedirect=false", call)
-                self.assertTrue(apt[3].startswith("sudo timeout --kill-after=10s 180s apt-get "))
-                self.assertEqual(apt[1].split(" --download-only ")[1], apt[3].split(" --download-only ")[1])
-                self.assertEqual(apt[3].split(" --download-only ")[1], apt[4].split(" --no-download ")[1])
-                self.assertIn("libpulse-dev", apt[4])
-                self.assertEqual(calls[-1], f"sudo rm -rf -- {prefix}")
+                    self.assertIn("Acquire::https::Verify-Host=true", call)
+                    self.assertNotIn("Dir::State::lists=", call)
+                    self.assertNotIn("Dir::Cache::archives=", call)
+                self.assertEqual(apt[2].split(" --download-only ")[1], apt[3].split(" --no-download ")[1])
+                self.assertFalse(any("rm -rf" in call for call in calls))
+
+    def test_retry_changes_only_to_refreshed_authenticated_direct_source(self):
+        prefix = "/tmp/urgal-opening-apt.A1B2C3D4"
+        run, calls = self.run_helper("retry-apt", "--with-title-monitor")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        apt = [x for x in calls if "apt-get " in x]
+        self.assertEqual(len(apt), 5)
+        self.assertIn("/etc/apt/sources.list.d/ubuntu.sources", apt[0])
+        self.assertIn("/etc/apt/sources.list.d/ubuntu.sources", apt[1])
+        self.assertTrue(apt[2].endswith(" -o APT::Update::Error-Mode=any update -qq"))
+        for call in apt[2:]:
+            self.assertIn(f"Dir::Etc::sourcelist={prefix}/ubuntu.sources", call)
+            self.assertIn(f"Dir::State::lists={prefix}/lists/", call)
+            self.assertIn("Dir::Etc::sourceparts=-", call)
+            self.assertIn("Acquire::AllowInsecureRepositories=false", call)
+            self.assertIn("APT::Get::AllowUnauthenticated=false", call)
+            self.assertIn("Acquire::Check-Valid-Until=true", call)
+            self.assertIn("Acquire::https::Verify-Peer=true", call)
+            self.assertIn("Acquire::https::AllowRedirect=false", call)
+        self.assertTrue(apt[3].startswith("sudo timeout --kill-after=10s 300s apt-get "))
+        self.assertEqual(apt[1].split(" --download-only ")[1], apt[3].split(" --download-only ")[1])
+        self.assertEqual(apt[3].split(" --download-only ")[1], apt[4].split(" --no-download ")[1])
+        self.assertIn("libpulse-dev", apt[4])
+        self.assertEqual(calls[-1], f"sudo rm -rf -- {prefix}")
 
     def test_audio_monitor_dependencies_are_explicit(self):
         run, calls = self.run_helper("ok", "--with-title-monitor")
@@ -261,7 +280,8 @@ echo continued
         self.assertEqual(calls, [])
 
     def test_acquisition_failures_never_install_or_continue(self):
-        rows = (("index-fails", 100, 0, False), ("hung", 124, 2, True),
+        rows = (("index-fails", 100, 0, False), ("hung", 124, 2, False),
+                ("deadline-then-apt-fails", 100, 2, False),
                 ("apt-fails", 100, 2, True), ("bad-status", 126, 1, False),
                 ("direct-index-fails", 100, 1, True), ("profile-refused", 2, 1, False))
         for scenario, exit_code, attempts, cleanup in rows:
@@ -291,7 +311,15 @@ echo continued
         self.assertIn("URIs: https://security.ubuntu.com/ubuntu/\nSuites: noble-security\nComponents: main restricted\n", out)
         self.assertNotIn(MIRROR, out)
         self.assertEqual(out.count(f"Signed-By: {KEYRING}"), 2)
+        azure = source.replace(MIRROR, "http://azure.archive.ubuntu.com/ubuntu", 1).replace(
+            MIRROR, "http://security.ubuntu.com/ubuntu/")
+        canonical = azure.replace("http://azure.archive.ubuntu.com/ubuntu", "https://archive.ubuntu.com/ubuntu/")
+        self.assertEqual(render(azure), out)
+        self.assertEqual(render(canonical), out)
         for bad in (source.replace(MIRROR, "https://example.com/ubuntu"),
+                    azure.replace("http://azure.archive.ubuntu.com/ubuntu", "http://azure.archive.ubuntu.com.evil/ubuntu"),
+                    azure.replace("http://azure.archive.ubuntu.com/ubuntu", "https://archive.ubuntu.com:443/ubuntu"),
+                    source.replace(MIRROR, "http://security.ubuntu.com/ubuntu/"),
                     source.replace(KEYRING, "/tmp/foreign.gpg"),
                     source.replace("noble-updates", "plucky"),
                     source.replace("main universe", "main foreign"),
@@ -307,6 +335,25 @@ echo continued
                     source + "\x00"):
             with self.assertRaises(ValueError):
                 render(bad)
+
+
+    def test_profile_preflight_emits_fixed_reasons_only(self):
+        import opening_apt_profile as p
+        with patch.dict(p.os.environ, p.RUNNER), patch.object(p, "root_file") as file, \
+                patch.object(p.subprocess, "run") as config, contextlib.redirect_stderr(io.StringIO()) as stderr:
+            file.return_value = b"ID=ubuntu\nVERSION_CODENAME=noble\n"
+            # Never leak a setting or path appended by the apt-config probe.
+            config.return_value = Mock(stdout=b"NOT_FOR_OUTPUT", stderr=b"")
+            self.assertEqual(p.main(), 2)
+            self.assertEqual(stderr.getvalue(),
+                             "Opening dependencies: direct Ubuntu archive profile refused (snapshot_configured).\n")
+            stderr.seek(0)
+            stderr.truncate()
+            file.side_effect = [b"ID=ubuntu\nVERSION_CODENAME=noble\n", b"key", b"Foreign: NOT_FOR_OUTPUT\n"]
+            config.return_value = Mock(stdout=b"", stderr=b"")
+            self.assertEqual(p.main(), 2)
+            self.assertEqual(stderr.getvalue(),
+                             "Opening dependencies: direct Ubuntu archive profile refused (source_field).\n")
 
 
 class PackageTest(unittest.TestCase):
