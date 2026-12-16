@@ -44,6 +44,7 @@ CACHE_ONLY_NAME = "SR_OPENING_CACHE_ONLY"
 NOSYNC_NAME = "SR_OPENING_DIAGNOSTIC_NOSYNC"
 CORE_TRACE_MODE = "present-trace-core-virtual"
 WARNING_TRACE_MODE = "present-trace-warnings-virtual"
+WARNING_TRACE_NO_SHM_MODE = "present-trace-warnings-no-shm-virtual"
 VIRTUAL_PAIR_MODE = "real-virtual-desktop"
 TITLE_MIX_MODE = "title-mix-virtual"
 TITLE_MIX_WORKER = "SR_OPENING_TITLE_MIX_MONITOR"
@@ -810,12 +811,20 @@ def inner(run, godot):
         with (run/"report.json").open("xb") as report:
             return diagnose(owned_role, set_diagnostic_windowed, obs, run, godot, game, common, report)
     present_mode = os.environ.get("SR_OPENING_NATIVE_PRESENT_TRACE")
-    if present_mode in ("full", "core", "warnings"):
+    if present_mode in ("full", "core", "warnings", "warnings-no-shm"):
         from hosted_present_trace import diagnose
         check_game(game)
+        no_mit_shm = present_mode == "warnings-no-shm"
+        if no_mit_shm:
+            if (godot or (run/".seal-enabled").exists() or diagnostic or surface_mode
+                    or os.environ.get("SR_OPENING_REAL_VIRTUAL") or
+                    pins().get("reference_mode") != "native-calibration"):
+                raise ValueError("invalid MIT-SHM-off diagnostic")
+            verify_diagnostic_full(game)  # Authenticated original bytes; never write SR.ini.
         with (run/"report.json").open("xb") as report:
             return diagnose(owned_role, obs, run, godot, game, common, report,
-                            core=present_mode == "core", warnings=present_mode == "warnings")
+                            core=present_mode == "core", warnings=present_mode in ("warnings", "warnings-no-shm"),
+                            **({"no_mit_shm": True} if no_mit_shm else {}))
     if surface_mode in ("virtual", "virtual-gdi", "virtual-windowed"):
         check_game(game)
         with (run/"report.json").open("xb") as report:
@@ -899,7 +908,8 @@ def inner(run, godot):
 
 @contextlib.contextmanager
 def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtual=False,
-               present_trace=None, windowed_geometry=None, title_audio=False, letter_state=False):
+               present_trace=None, windowed_geometry=None, title_audio=False, letter_state=False,
+               no_mit_shm=False):
     if letter_state and ((name, role, virtual) != ("port", "port", False)
                          or title_audio or any(x is not None for x in (witness, present_trace, windowed_geometry))):
         raise ValueError("wrong letter state role")
@@ -919,12 +929,16 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
     elif name == "windowed-large-diagnostic":
         raise ValueError("missing window geometry collector")
     if present_trace is not None:
-        from wine_present_trace import LiveTrace
+        from wine_present_trace import DEBUG_WARNINGS, LiveTrace
         if ((name, role, virtual) != ("present-diagnostic", "original", True)
                 or witness is not None or not isinstance(present_trace, LiveTrace)):
             raise ValueError("wrong presentation diagnostic role")
     elif name == "present-diagnostic":
         raise ValueError("missing presentation collector")
+    if type(no_mit_shm) is not bool or (no_mit_shm and (
+            present_trace is None or present_trace.debug != DEBUG_WARNINGS or windowed_geometry is not None
+            or witness is not None or title_audio or letter_state)):
+        raise ValueError("wrong MIT-SHM-off diagnostic display")
     if witness is not None and (name, role) != ("input-diagnostic", "original"):
         raise ValueError("wrong diagnostic role")
     if virtual and (role != "original" or name not in (
@@ -941,7 +955,7 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
     try:
         sound = native_null_sink(obs, sandbox) if role == "original" or title_audio else contextlib.nullcontext()
         large = windowed_geometry is not None
-        dimensions = {"size": (800, 600)} if large else {}
+        dimensions = {"size": (800, 600)} if large else {"no_mit_shm": True} if no_mit_shm else {}
         with sound, obs.isolated_display(sandbox, 16 if role == "original" else 24, **dimensions):
             if title_audio:
                 os.environ.update(PULSE_SINK="sr_probe", PULSE_SOURCE="sr_probe.monitor")
@@ -1557,7 +1571,7 @@ def main():
         if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, *STORY_PREFIX_MODES, "input-diagnostic",
                          "input-virtual-desktop", "surface-virtual-desktop",
                          "surface-virtual-gdi", "surface-virtual-windowed", "present-trace-virtual",
-                         CORE_TRACE_MODE, WARNING_TRACE_MODE, "surface-virtual-windowed-large", MATRIX_MODE, FPS_MATRIX_MODE, "check-source")
+                         CORE_TRACE_MODE, WARNING_TRACE_MODE, WARNING_TRACE_NO_SHM_MODE, "surface-virtual-windowed-large", MATRIX_MODE, FPS_MATRIX_MODE, "check-source")
                 or not DRIVER.is_file() or not FIXED_PINS.is_file()):
             raise ValueError("not configured")
         expected = pins()
@@ -1570,11 +1584,12 @@ def main():
         surface_modes = {"surface-virtual-desktop": "virtual", "surface-virtual-gdi": "virtual-gdi",
                          "surface-virtual-windowed": "virtual-windowed"}
         surface_only = mode in surface_modes
-        trace_modes = {"present-trace-virtual": "full", CORE_TRACE_MODE: "core", WARNING_TRACE_MODE: "warnings"}
+        trace_modes = {"present-trace-virtual": "full", CORE_TRACE_MODE: "core", WARNING_TRACE_MODE: "warnings",
+                       WARNING_TRACE_NO_SHM_MODE: "warnings-no-shm"}
         trace_only = mode in trace_modes
         wide_only = mode == "surface-virtual-windowed-large"
         fps_profiles = mode == FPS_MATRIX_MODE
-        if (fps_profiles or mode == WARNING_TRACE_MODE) and not cache_only:
+        if (fps_profiles or mode in (WARNING_TRACE_MODE, WARNING_TRACE_NO_SHM_MODE)) and not cache_only:
             raise SourceFailure(SourceStage.CACHE_ONLY_INVALID)
         matrix_only = mode in (MATRIX_MODE, FPS_MATRIX_MODE)
         native_only = trace_only or wide_only or matrix_only
@@ -1710,7 +1725,7 @@ def main():
                 print("OPENING_FPS_PROFILE=title_hover_nosync")
             elif trace_only:
                 print("OPENING_FPS_PROFILE=" + ("nosync" if nosync else "authored"))
-                if mode == WARNING_TRACE_MODE:
+                if mode in (WARNING_TRACE_MODE, WARNING_TRACE_NO_SHM_MODE):
                     print("OPENING_PRESENT_LOG_PROFILE=core_with_d3d_warnings")
             cursor = "opening"
             # GNU timeout sends a bounded TERM to the worker, which uses the
@@ -1759,7 +1774,8 @@ def main():
                     stage, large_details = diagnostic_result
             elif trace_only:
                 from hosted_present_trace import published
-                diagnostic_result = published(child.returncode, run/"report.json", read_report)
+                diagnostic_result = published(child.returncode, run/"report.json", read_report,
+                                              **({"no_mit_shm": True} if mode == WARNING_TRACE_NO_SHM_MODE else {}))
                 if diagnostic_result is not None:
                     stage, present_details = diagnostic_result
             elif surface_only:

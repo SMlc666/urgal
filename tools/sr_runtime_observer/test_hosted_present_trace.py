@@ -288,19 +288,21 @@ class TraceIntegration(unittest.TestCase):
         self._assert_entry_isolated("present-trace-virtual", "full")
         self._assert_entry_isolated("present-trace-core-virtual", "core")
         self._assert_entry_isolated("present-trace-warnings-virtual", "warnings")
+        self._assert_entry_isolated("present-trace-warnings-no-shm-virtual", "warnings-no-shm")
 
     def test_warning_trace_requires_cache_and_authored_profile(self):
-        for env, stage in (({}, "source_cache_only_invalid"),
-                           ({hosted.CACHE_ONLY_NAME: "1", hosted.NOSYNC_NAME: "1"},
-                            "source_diagnostic_nosync_invalid")):
-            with patch.dict(os.environ, env, clear=True), \
-                 patch.object(sys,"argv",["observer","present-trace-warnings-virtual"]), \
-                 patch.object(hosted,"fetch") as fetch, \
-                 patch.object(hosted.subprocess,"run") as run, redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(hosted.main(),2)
-                self.assertIn("CURSOR="+stage,out.getvalue())
-                fetch.assert_not_called()
-                run.assert_not_called()
+        for mode in (hosted.WARNING_TRACE_MODE, hosted.WARNING_TRACE_NO_SHM_MODE):
+            for env, stage in (({}, "source_cache_only_invalid"),
+                               ({hosted.CACHE_ONLY_NAME: "1", hosted.NOSYNC_NAME: "1"},
+                                "source_diagnostic_nosync_invalid")):
+                with patch.dict(os.environ, env, clear=True), \
+                     patch.object(sys, "argv", ["observer", mode]), \
+                     patch.object(hosted, "fetch") as fetch, \
+                     patch.object(hosted.subprocess, "run") as run, redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(hosted.main(), 2)
+                    self.assertIn("CURSOR="+stage, out.getvalue())
+                    fetch.assert_not_called()
+                    run.assert_not_called()
 
 
     def _assert_entry_isolated(self, mode, preset):
@@ -311,7 +313,7 @@ class TraceIntegration(unittest.TestCase):
             binary.touch(mode=0o700)
             env = {"RUNNER_TEMP": tmp, "SR_OPENING_DRIVE_FILE_ID": "mock-locator-not-downloaded",
                    "SR_OPENING_EVIDENCE_PASSPHRASE": "never-forwarded-env"}
-            if preset == "warnings":
+            if preset.startswith("warnings"):
                 env[hosted.CACHE_ONLY_NAME] = "1"
             output = io.StringIO()
             seen = []
@@ -326,7 +328,12 @@ class TraceIntegration(unittest.TestCase):
                 worker = Path(argv[-2])
                 self.assertEqual(argv[-1], "")
                 self.assertFalse((worker/".seal-enabled").exists())
-                (worker/"report.json").write_text(json.dumps(receipt()), encoding="ascii")
+                row = receipt()
+                if preset == "warnings-no-shm":
+                    row["xvfb_mit_shm"] = "verified_absent"
+                    row["trace"]["x11_copyarea"] = {"status": "exact_target_not_observed"}
+                    row["trace"]["x11_shm"] = {"status": "extension_unavailable"}
+                (worker/"report.json").write_text(json.dumps(row), encoding="ascii")
                 seen.append(worker)
                 return SimpleNamespace(returncode=2)
 
@@ -335,13 +342,13 @@ class TraceIntegration(unittest.TestCase):
                 with patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", ["script", mode]), \
                      patch.object(hosted, "pins", return_value={"reference_mode": "native-calibration", "original_zip_sha256": "1"*64}), \
                      patch.object(hosted, "fetch") as fetch, patch.object(hosted, "unpack"), \
-                     patch("opening_zip_cache.OriginalCache.restore", return_value=preset == "warnings"), \
+                     patch("opening_zip_cache.OriginalCache.restore", return_value=preset.startswith("warnings")), \
                      patch("opening_zip_cache.OriginalCache.seal") as seal, \
                      patch.object(hosted.subprocess, "run", side_effect=run), \
                      patch("opening_evidence.publish") as publish, redirect_stdout(output):
                     self.assertEqual(hosted.main(), 2)
                     publish.assert_not_called()
-                    if preset == "warnings":
+                    if preset.startswith("warnings"):
                         fetch.assert_not_called()
                         seal.assert_not_called()
             finally:
@@ -420,3 +427,66 @@ class TraceIntegration(unittest.TestCase):
                 else:
                     self.assertNotIn("x11_copyarea", row["trace"])
                     self.assertNotIn("x11_shm", row["trace"])
+
+    def test_no_shm_report_requires_complete_absence_not_unobserved_or_unavailable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "report.json"
+            for (state, xstate), valid in (
+                (("verified_absent", "extension_unavailable"), True),
+                (("verified_absent", "exact_target_not_observed"), False),
+                (("verified_absent", "unavailable"), False),
+                (("unverified", "extension_unavailable"), False),
+            ):
+                row = receipt()
+                row["xvfb_mit_shm"] = state
+                row["trace"]["x11_copyarea"] = {
+                    "status": "unavailable" if xstate == "unavailable" else "exact_target_not_observed"}
+                row["trace"]["x11_shm"] = {"status": xstate}
+                path.write_text(json.dumps(row), encoding="ascii")
+                self.assertEqual(present.published(2, path, hosted.read_report, no_mit_shm=True) is not None, valid)
+                self.assertIsNone(present.published(2, path, hosted.read_report))
+            row = {"status": "NOT_RUN", "phase": "shm_control_unverified", "attempts": 0,
+                   "black": 0, "healthy": 0, "cohort": 0, "trace": {"status": "no_samples"},
+                   "xvfb_mit_shm": "unverified"}
+            path.write_text(json.dumps(row), encoding="ascii")
+            self.assertIsNotNone(present.published(2, path, hosted.read_report, no_mit_shm=True))
+            self.assertIsNone(present.published(2, path, hosted.read_report))
+            row["xvfb_mit_shm"] = "verified_absent"
+            path.write_text(json.dumps(row), encoding="ascii")
+            self.assertIsNone(present.published(2, path, hosted.read_report, no_mit_shm=True))
+
+    def test_no_shm_worker_only_publishes_qualified_absence(self):
+        run, obs = Path("/fixture"), SimpleNamespace(STOP=SimpleNamespace(checkpoint=Mock()))
+        calls = []
+
+        @contextmanager
+        def role(*args, **kwargs):
+            calls.append((args[2], args[3], kwargs))
+            yield SimpleNamespace(pid=1), "32"
+
+        for xstate, verified in (("extension_unavailable", True), ("exact_target_not_observed", False)):
+            with self.subTest(xstate=xstate):
+                window = Mock(xid=32)
+                vm = Mock(return_value=cal.WaitSample.EXACT_WAIT)
+                tap = Mock()
+                tap.result.return_value = {"status": "exact_target_not_observed"}
+                tap.shm_result.return_value = {"status": xstate}
+                with (patch.object(present, "verify_wine9", return_value=True),
+                      patch.object(route, "VirtualOpeningWindow", return_value=window),
+                      patch.dict(os.environ, {"DISPLAY": ":99"}),
+                      patch.object(cal, "owned_wait", return_value=nullcontext(vm)),
+                      patch.object(cal, "observe_title"), patch.object(cal, "start_verified"),
+                      patch.object(xdiag, "trace_sampler", return_value=nullcontext(Mock())),
+                      patch.object(present, "burst", return_value=(4, 2, 2, [Mock()] * 4)),
+                      patch.object(present.LiveTrace, "summarize", return_value=receipt()["trace"]),
+                      patch("xrecord_copyarea.verify_package", return_value=True),
+                      patch("xrecord_copyarea.watch", return_value=nullcontext(tap))):
+                    output = io.BytesIO()
+                    self.assertEqual(present.diagnose(role, obs, run, "", run/"game", {}, output,
+                                                      warnings=True, no_mit_shm=True), 2)
+                row = json.loads(output.getvalue())
+                self.assertEqual(row["xvfb_mit_shm"], "verified_absent" if verified else "unverified")
+                self.assertEqual(row["phase"], "receipt" if verified else "shm_control_unverified")
+                self.assertEqual(row["cohort"], 4 if verified else 0)
+                self.assertEqual(calls[-1][:2], ("present-diagnostic", "original"))
+                self.assertIs(calls[-1][2]["no_mit_shm"], True)

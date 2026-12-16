@@ -14,7 +14,7 @@ from wine_present_trace import (
 
 ATTEMPTS = 48
 PHASES = frozenset({"fixture", "wine9_verified", "receiver_bound", "title_ready",
-                    "start_released", "exact_wait", "sampled", "receipt"})
+                    "start_released", "exact_wait", "sampled", "receipt", "shm_control_unverified"})
 EMPTY_TRACE = frozenset({"no_samples", "trace_incomplete", "owner_unverified",
                          "cooperative_path_unverified", "clock_unverified",
                          "events_unobserved", "trace_tail_unobserved"}) | TRACE_FAILURES
@@ -70,12 +70,14 @@ def burst(cal, sampler, vm, title, checkpoint, *, now=time.monotonic, sleep=time
     return attempts, black, healthy, best
 
 
-def diagnose(owned_role, obs, run, godot, game, common, report, *, core=False, warnings=False):
+def diagnose(owned_role, obs, run, godot, game, common, report, *, core=False, warnings=False, no_mit_shm=False):
     import os
     import native_opening_calibration as cal
     from opening_first_route import VirtualOpeningWindow
     from opening_x11_diagnostic import trace_sampler
 
+    if type(no_mit_shm) is not bool or (no_mit_shm and (not warnings or core)):
+        raise ValueError("invalid MIT-SHM-off presentation arm")
     trace = {"status": "no_samples"}
     copyarea = shm = shm_alignment = None
     phase = "fixture"
@@ -90,7 +92,8 @@ def diagnose(owned_role, obs, run, godot, game, common, report, *, core=False, w
             phase = "wine9_verified"
             live = LiveTrace(core=core, warnings=warnings)
             with owned_role(obs, run, "present-diagnostic", "original", godot, game,
-                            common, virtual=True, present_trace=live) as (process, xid):
+                            common, virtual=True, present_trace=live,
+                            **({"no_mit_shm": True} if no_mit_shm else {})) as (process, xid):
                 window = VirtualOpeningWindow(os.environ["DISPLAY"], int(xid), 16, "original", process.pid)
                 phase = "receiver_bound"
                 window.command("mousemove", "639", "479")
@@ -160,9 +163,21 @@ def diagnose(owned_role, obs, run, godot, game, common, report, *, core=False, w
         # A failed teardown/binding cannot leave behind a positive receipt.
         if trace.get("status") == "trace_observed":
             trace = {"status": "trace_incomplete"}
-    report.write(json.dumps({"status": "NOT_RUN", "phase": phase, "attempts": attempts,
-                             "healthy": healthy, "black": black, "cohort": cohort,
-                             "trace": trace}, allow_nan=False).encode("ascii"))
+    if no_mit_shm:
+        # The existing Xvfb guard verified its authenticated extension list
+        # before Wine boot; require the independent owned RECORD path to
+        # reach a complete receipt and also report the extension unavailable.
+        if phase == "receipt" and trace.get("x11_shm") == {"status": "extension_unavailable"}:
+            state = "verified_absent"
+        else:
+            phase, state = "shm_control_unverified", "unverified"
+            attempts = black = healthy = cohort = 0
+            trace = {"status": "no_samples"}
+    row = {"status": "NOT_RUN", "phase": phase, "attempts": attempts, "healthy": healthy,
+           "black": black, "cohort": cohort, "trace": trace}
+    if no_mit_shm:
+        row["xvfb_mit_shm"] = state
+    report.write(json.dumps(row, allow_nan=False).encode("ascii"))
     return 2
 
 
@@ -227,16 +242,26 @@ def intervals_valid(value, events, onset, recovery):
     return min(left) >= 0 and used["unknown"] <= totals.get("unknown", 0) + min(left)
 
 
-def published(rc, path: Path, read_report):
+def published(rc, path: Path, read_report, *, no_mit_shm=False):
     """Strict whitelist before any worker value is exposed by the parent."""
     if rc != 2:
         return None
     try:
         with path.open("rb") as report:
             row = read_report(report)
-        if (not isinstance(row, dict) or set(row) !=
-                {"status", "phase", "attempts", "healthy", "black", "cohort", "trace"}
+        fields = {"status", "phase", "attempts", "healthy", "black", "cohort", "trace"}
+        if no_mit_shm:
+            fields.add("xvfb_mit_shm")
+        if (not isinstance(row, dict) or set(row) != fields
                 or row["status"] != "NOT_RUN" or row["phase"] not in PHASES):
+            return None
+        if no_mit_shm:
+            if row["phase"] == "receipt":
+                if row["xvfb_mit_shm"] != "verified_absent":
+                    return None
+            elif row["phase"] != "shm_control_unverified" or row["xvfb_mit_shm"] != "unverified":
+                return None
+        elif row["phase"] == "shm_control_unverified":
             return None
         phase, attempts, healthy, black, cohort, trace = (row[k] for k in (
             "phase", "attempts", "healthy", "black", "cohort", "trace"))
@@ -248,6 +273,9 @@ def published(rc, path: Path, read_report):
                 or not isinstance(trace, dict)):
             return None
         status = trace.get("status")
+        if no_mit_shm and (trace.get("x11_shm") != {"status": "extension_unavailable"}
+                           if phase == "receipt" else trace != {"status": "no_samples"}):
+            return None
         if status in EMPTY_TRACE:
             if set(trace) != {"status"} or phase == "receipt" or (
                     bool(cohort) != (status != "no_samples")):
