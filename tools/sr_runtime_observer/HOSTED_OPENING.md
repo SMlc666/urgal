@@ -63,13 +63,16 @@ publishes frames or PCM. Original and Urgal start independently on fresh
 copies under the same monitor profile; the pointer is placed outside the
 menu and the driver sends no clicks. The original’s neutral title is
 verified before and throughout capture, and the port’s independently
-captured title must keep matching that reference. Each role must stay
-on its sole checked mixer and stream, and the recorder rejects sample
-holes rather than treating them as silence.
+captured title must keep matching that reference at periodic samples.
+The role-owned mixer, receiver and gains are checked at bounded intervals;
+only bytes covered by those checks are scored. A muted or attenuated
+monitor never qualifies as quiet. The recorder rejects sample holes
+rather than treating them as silence.
 
 `OPENING_TITLE_MIX` reports whether both sampled windows contain
 sustained audio, the verified port window is all-zero while original
-has signal, or the evidence is insufficient. The worker never prints
+has signal, or the evidence is insufficient. An all-zero window does
+not establish that a title track never starts. The worker never prints
 audio bytes, identifiers, or stream metadata. This does not identify a
 song, prove exact onset, align PCM clocks, or validate any physical
 speaker. The separate `ORIGINAL_PAIR` remains `NOT_RUN`: this mode

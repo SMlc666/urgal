@@ -30,5 +30,5 @@ class TitleMix(unittest.TestCase):
     def test_quiet_original_and_unproved_stream_are_not_parity(self):
         self.assertEqual(mix.paired_status(mix.QUIET, mix.QUIET), "NOT_RUN")
         self.assertEqual(mix.paired_status(mix.SIGNAL, mix.UNOBSERVED), "NOT_RUN")
-        self.assertEqual(mix.paired_status(mix.SIGNAL, mix.QUIET), "PORT_QUIET_WHILE_NATIVE_SIGNAL")
+        self.assertEqual(mix.paired_status(mix.SIGNAL, mix.QUIET), "PORT_ZERO_IN_OBSERVED_WINDOW")
         self.assertEqual(mix.paired_status(mix.SIGNAL, mix.SIGNAL), "BOTH_SIGNAL")

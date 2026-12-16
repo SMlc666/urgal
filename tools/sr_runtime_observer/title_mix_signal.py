@@ -46,5 +46,5 @@ def paired_status(native, port):
     if native == SIGNAL and port == SIGNAL:
         return "BOTH_SIGNAL"
     if native == SIGNAL and port == QUIET:
-        return "PORT_QUIET_WHILE_NATIVE_SIGNAL"
+        return "PORT_ZERO_IN_OBSERVED_WINDOW"
     return "NOT_RUN"

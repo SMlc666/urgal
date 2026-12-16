@@ -11,6 +11,16 @@ import hosted_title_mix as title
 
 
 class TitleMixHosted(unittest.TestCase):
+    def test_unchecked_recorder_tail_cannot_turn_zero_into_signal(self):
+        from test_title_mix_signal import synth
+        zeros = bytes(title.MIN_CAPTURE)
+        last = io.BytesIO(zeros + synth(1.0)[:title.MIN_CAPTURE])
+        self.assertEqual(title.classify_covered(last, len(zeros)), "QUIET")
+        with self.assertRaises(title.Refused):
+            title.classify_covered(io.BytesIO(zeros[:-4]), len(zeros))
+        with self.assertRaises(title.Refused):
+            title.classify_covered(last, len(zeros)+1)
+
     def test_graph_requires_unattenuated_input_and_output(self):
         f = Mock()
         levels = {"front-left":{"value":65536}, "front-right":{"value":65536}}
@@ -25,14 +35,16 @@ class TitleMixHosted(unittest.TestCase):
 
     def test_worker_role_refuses_unverified_pulse_producer(self):
         obs, fixture, owner = Mock(), Mock(), Mock(pid=1234)
-        row = {"corked": False, "properties": {"application.process.id": "4567"}}
+        row = {"corked": False, "properties": {"application.process.id": "4567"},
+               "volume":{"front-left":{"value":65536}, "front-right":{"value":65536}}}
         fixture.one.return_value = row
         fixture.stream_on.return_value = 37
         with patch.object(title.os, "getsid", return_value=1234) as sid, \
                 patch.object(title.os, "getpgid", return_value=1234) as gid, \
                 patch.object(title.Path, "stat", return_value=Mock(st_uid=os.getuid())) as stat:
             args = obs, fixture, [row], "sink", 9, owner
-            self.assertEqual(title.stream_token(*args), (37, 4567))
+            self.assertEqual(title.stream_token(*args), (37, 4567, (("front-left", 65536), ("front-right", 65536))))
+            self.assertEqual(title.stream_token(obs, fixture, [row], "source", 9, owner), (37, 4567, (("front-left", 65536), ("front-right", 65536))))
             for attribute, invalid in ((sid, 567), (gid, 567), (stat, Mock(st_uid=os.getuid()+1))):
                 with self.subTest(attribute=attribute):
                     value = attribute.return_value
@@ -44,6 +56,24 @@ class TitleMixHosted(unittest.TestCase):
                 row["properties"] = invalid
                 with self.assertRaises(title.Refused):
                     title.stream_token(*args)
+
+    def test_silent_or_attenuated_capture_stream_is_not_a_quiet_verdict(self):
+        obs, fixture, owner = Mock(), Mock(), Mock(pid=1234)
+        row = {"corked":False, "properties":{"application.process.id":"1234"}}
+        fixture.one.return_value = row
+        fixture.stream_on.return_value = 37
+        with patch.object(title.os, "getsid", return_value=1234), \
+                patch.object(title.os, "getpgid", return_value=1234), \
+                patch.object(title.Path, "stat", return_value=Mock(st_uid=os.getuid())):
+            for value in (None, "65536", False, -1, 0, 32768):
+                row["volume"] = {"front-left":{"value":value}, "front-right":{"value":65536}}
+                with self.assertRaises(title.Refused):
+                    title.stream_token(obs, fixture, [row], "source", 9, owner)
+            row["volume"]["front-left"]["value"] = 32768
+            self.assertEqual(title.stream_token(obs, fixture, [row], "sink", 9, owner), (37, 1234, (("front-left", 32768), ("front-right", 65536))))
+            row["volume"]["front-left"]["value"] = 0
+            with self.assertRaises(title.Refused):
+                title.stream_token(obs, fixture, [row], "sink", 9, owner)
 
     def test_publisher_does_not_promote_dual_silence_or_arbitrary_metadata(self):
         dir_ = Path(self.enterContext(tempfile.TemporaryDirectory()))

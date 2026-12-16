@@ -19,6 +19,7 @@ SINK = "sr_probe"
 MONITOR = SINK + ".monitor"
 STAGES = frozenset(("restore", "boot", "window", "stream", "capture"))
 MAX_POLL_GAP = .45
+PA_VOLUME_NORM = 65536
 
 
 class Refused(ValueError):
@@ -47,18 +48,33 @@ def pid_from(properties):
     return int(pid)
 
 
+def stream_gains(row, *, unity):
+    volume = row.get("volume")
+    if type(volume) is not dict or len(volume) != 2:
+        return ()
+    channels = []
+    for name, chan in sorted(volume.items()):
+        value = chan.get("value") if type(chan) is dict else None
+        if type(value) is not int or not 1 <= value <= 0x7fffffff or (unity and value != PA_VOLUME_NORM):
+            return ()
+        channels.append((name, value))
+    return tuple(channels)
+
+
 def stream_token(obs, fixture, rows, field, endpoint, owner):
     try:
         row = fixture.one(rows, "stream")
         token = fixture.stream_on(rows, endpoint, field)
         pid = pid_from(row.get("properties"))
-        if (row.get("corked") is not False or not obs.owned_anchor(owner)
+        gains = stream_gains(row, unity=field == "source")
+        if (row.get("corked") is not False or not gains
+                or not obs.owned_anchor(owner)
                 or os.getsid(pid) != owner.pid or os.getpgid(pid) != owner.pid
                 or Path(f"/proc/{pid}").stat().st_uid != os.getuid()):
             raise Refused("stream")
     except (OSError, RuntimeError, ValueError) as err:
         raise Refused("stream") from err
-    return token, pid
+    return token, pid, gains
 
 
 def graph(fixture):
@@ -68,10 +84,7 @@ def graph(fixture):
         # The virtual daemon has fresh settings. Refuse a muted or attenuated
         # source/sink instead of mistaking a capture configuration for silence.
         for row in (sinks[0], sources[0]):
-            volume = row.get("volume")
-            if (row.get("mute") is not False or type(volume) is not dict or not volume
-                    or any(type(chan) is not dict or chan.get("value") != 65536
-                           for chan in volume.values())):
+            if row.get("mute") is not False or not stream_gains(row, unity=True):
                 raise Refused("stream")
         return sid, mid
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as err:
@@ -99,6 +112,16 @@ def ready_producer(obs, fixture, stage, receiver, sink):
     raise Refused("stream")
 
 
+def classify_covered(output, length):
+    if type(length) is not int or length % 4 or not MIN_CAPTURE <= length <= MAX_CAPTURE:
+        raise Refused("capture")
+    output.seek(0)
+    data = output.read(length)
+    if len(data) != length:
+        raise Refused("capture")
+    return classify_pcm(data)
+
+
 def capture(obs, fixture, monitor, stage, receiver):
     server = os.environ.get("PULSE_SERVER", "")
     if not server.startswith("unix:/"):
@@ -117,6 +140,7 @@ def capture(obs, fixture, monitor, stage, receiver):
         deadline = time.monotonic() + 9
         entry = last = None
         observations = 0
+        covered = 0
         try:
             while time.monotonic() < deadline:
                 obs.STOP.checkpoint()
@@ -127,6 +151,7 @@ def capture(obs, fixture, monitor, stage, receiver):
                 if last is not None and now - last > MAX_POLL_GAP:
                     raise Refused("capture")
                 last = now
+                extent = os.fstat(output.fileno()).st_size
                 if stream_token(obs, fixture, fixture.pactl("sink-inputs"), "sink", sink, receiver) != producer:
                     raise Refused("stream")
                 rows = fixture.pactl("source-outputs")
@@ -138,7 +163,10 @@ def capture(obs, fixture, monitor, stage, receiver):
                     observations += 1
                 elif entry is not None or now >= ready:
                     raise Refused("stream")
-                if observations >= 12 and os.fstat(output.fileno()).st_size >= MIN_CAPTURE:
+                # Do not score recorder bytes collected after the last owned
+                # stream check, including the drain during termination.
+                covered = extent
+                if observations >= 12 and covered >= MIN_CAPTURE:
                     break
                 time.sleep(.08)
             else:
@@ -150,12 +178,13 @@ def capture(obs, fixture, monitor, stage, receiver):
             if (stream_token(obs, fixture, fixture.pactl("source-outputs"), "source", source, recorder) != entry
                     or stream_token(obs, fixture, fixture.pactl("sink-inputs"), "sink", sink, receiver) != producer):
                 raise Refused("stream")
+            if last is None or time.monotonic() - last > MAX_POLL_GAP:
+                raise Refused("capture")
         finally:
             obs.terminate(recorder)
         if recorder.returncode != 0:
             raise Refused("capture")
-        output.seek(0)
-        return classify_pcm(output.read(MAX_CAPTURE + 1))
+        return classify_covered(output, covered)
 
 
 def diagnose(owned_role, restore_game, obs, fixture, run, godot, game, common, report, monitor, digest):
