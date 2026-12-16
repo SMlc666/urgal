@@ -295,3 +295,29 @@ The old monitor selected the window's resource allocator only, which
 is not sufficient to cover the GDI request path. Even with both
 authenticated connections, the exact generated test does not accept
 a different source, destination or rectangle.
+
+The [second Wine fixture execution](https://github.com/SMlc666/urgal/actions/runs/49770204338/job/153326732889)
+again proved the A→B output and authenticated both local Wine X
+connections, but received zero core CopyArea requests. A Win32 BitBlt
+success and visible pixels do not force an X CopyArea: Wine can flush
+a [window surface using either MIT-SHM or plain PutImage](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/bitblt.c#L1906-L1964),
+and the driver also has a CopyPlane path.
+
+The generated test can now identify which of those bounded request
+forms actually targeted B during the already-verified A→B Win32 arm.
+CopyArea and CopyPlane require the exact A→B source, destination and
+rectangle. Uploads can establish only the destination and its exact or
+covering rectangle, never X drawable A as their source. MIT-SHM must
+reference a segment allocated by the authenticated request sender; only
+its fixed packet header is used. For Core PutImage, the X RECORD server
+does duplicate the generated request, including its pixels, but the
+observer inspects only its bounded wire header. The test independently
+reads both windows and requires no qualifying B request from the initial
+A paint or the subsequent failed API operation.
+
+Only the asset-free fixture extends its subscription. The actual native
+warning arm continues to select exactly CopyArea and never intercepts
+original upload packets. Extend that worker only after the generated
+run establishes which fixed-size request is useful and after rechecking
+Full failure reproduction on the same runner. None of these request
+forms certify server completion or a coherent pre-submit source.

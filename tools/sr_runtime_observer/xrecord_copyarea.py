@@ -12,7 +12,7 @@ import time
 
 from opening_escape_stable import Unobserved
 from opening_escape_x11 import (
-    CALLBACK, I, P, RECORD_END, RECORD_START, Range, Range8, XL,
+    CALLBACK, ExtRange, I, P, RECORD_END, RECORD_START, Range, Range8, Range16, XL,
     record_connection, record_scope,
 )
 from xres_copy_clients import owned_clients
@@ -101,20 +101,28 @@ class CopyRecorder:
                 self.error = True
                 return
             self.total += 1
-            if (item.category != FROM_CLIENT or item.data_len != 7 or not item.data
-                    or item.client_swapped not in (0, 1)):
+            if (item.category != FROM_CLIENT or not item.data or item.client_swapped not in (0, 1)
+                    or item.id_base not in self.owners):
                 self.error = True
                 return
-            dest, kind = decode(client_base=item.id_base, expected_base=self.owner, mask=self.mask,
-                                swapped=bool(item.client_swapped), raw=c.string_at(item.data, 28),
-                                dimensions=self.dimensions, exact=self.exact, owner_bases=self.owners)
-            if kind:
-                self.counts[dest, kind] += 1
+            self._request(item)
         except (ValueError, TypeError, OSError):
             self.error = True
         finally:
             if ptr:
                 self.xtst.XRecordFreeData(ptr)
+
+    def _request(self, item):
+        if item.data_len != 7:
+            raise ValueError("copyarea_packet")
+        dest, kind = decode(client_base=item.id_base, expected_base=self.owner, mask=self.mask,
+                            swapped=bool(item.client_swapped), raw=c.string_at(item.data, 28),
+                            dimensions=self.dimensions, exact=self.exact, owner_bases=self.owners)
+        if kind:
+            self.counts[dest, kind] += 1
+
+    def _request_ranges(self):
+        return ((COPY_AREA, None),)
 
     def start(self):
         root = self.x11.XDefaultRootWindow(self.ctrl)
@@ -122,17 +130,24 @@ class CopyRecorder:
                 or not self.xtst.XRecordQueryVersion(self.ctrl, c.byref(I()), c.byref(I()))):
             raise Unobserved("copyarea_unavailable")
         self.owners = self._owners_now()
-        allowed = self.xtst.XRecordAllocRange()
-        if not allowed:
-            raise Unobserved("copyarea_unavailable")
+        ranges = []
         try:
-            allowed.contents.requests = Range8(COPY_AREA, COPY_AREA)
+            for opcode, minor in self._request_ranges():
+                allowed = self.xtst.XRecordAllocRange()
+                if not allowed:
+                    raise Unobserved("copyarea_unavailable")
+                ranges.append(allowed)
+                if minor is None:
+                    allowed.contents.requests = Range8(opcode, opcode)
+                else:
+                    allowed.contents.ext_requests = ExtRange(Range8(opcode, opcode), Range16(minor, minor))
             self.context = self.xtst.XRecordCreateContext(
                 self.ctrl, 0, (XL * len(self.owners))(*self.owners), len(self.owners),
-                c.byref(allowed), 1)
+                (P(Range) * len(ranges))(*ranges), len(ranges))
             self.x11.XSync(self.ctrl, 0)
         finally:
-            self.x11.XFree(allowed)
+            for allowed in ranges:
+                self.x11.XFree(allowed)
         if not self.context or self.error:
             raise Unobserved("copyarea_unavailable")
         self.state = "starting"
