@@ -61,7 +61,8 @@ LETTER_PAIR_WORKER = "SR_OPENING_WORKER_LETTER_ROUTE"
 STORY_PREFIX_MODE = "story-prefix-virtual"
 STORY_EXTENDED_MODE = "story-prefix-next-virtual"
 STORY_CLEAR_MODE = "story-prefix-clear-virtual"
-STORY_PREFIX_MODES = (STORY_PREFIX_MODE, STORY_EXTENDED_MODE, STORY_CLEAR_MODE)
+STORY_CLEAR_PAIR_MODE = "story-clear-pair-virtual"
+STORY_PREFIX_MODES = (STORY_PREFIX_MODE, STORY_EXTENDED_MODE, STORY_CLEAR_MODE, STORY_CLEAR_PAIR_MODE)
 STORY_PREFIX_WORKER = "SR_OPENING_WORKER_STORY_PREFIX"
 MATCHED_NOSYNC_WORKER = "SR_OPENING_WORKER_MATCHED_NOSYNC"
 MATRIX_ARM_TIMEOUT = "170s"
@@ -765,10 +766,11 @@ def inner(run, godot):
     if letter_choice not in ("0", "1") or (letter_probe and (not matched_nosync or escape_probe)):
         raise ValueError("invalid letter probe worker")
     story_choice = os.environ.pop(STORY_PREFIX_WORKER, "0")
-    story_prefix = story_choice in ("1", "2", "3")
+    story_prefix = story_choice in ("1", "2", "3", "4")
+    story_clear_pair = story_choice == "4"
     story_extension = story_choice == "2"
     story_clear = story_choice == "3"
-    if story_choice not in ("0", "1", "2", "3") or (story_prefix and (
+    if story_choice not in ("0", "1", "2", "3", "4") or (story_prefix and (
             not matched_nosync or letter_probe or escape_probe or album_exit or title_monitor)):
         raise ValueError("invalid story prefix worker")
     if matched_choice not in ("0", "1") or (
@@ -903,13 +905,16 @@ def inner(run, godot):
                              **({"letter_probe": True} if letter_probe else {}),
                              **({"story_prefix": True} if story_prefix else {}),
                              **({"story_extension": True} if story_extension else {}),
-                             **({"story_clear": True} if story_clear else {}))
+                             **({"story_clear": True} if story_clear else {}),
+                             **({"story_clear_pair": True} if story_clear_pair else {}))
 
 
 @contextlib.contextmanager
 def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtual=False,
                present_trace=None, windowed_geometry=None, title_audio=False, letter_state=False,
-               no_mit_shm=False):
+               no_mit_shm=False, clear_pair_nonce=None):
+    if clear_pair_nonce is not None and (not letter_state or not re.fullmatch("[0-9a-f]{32}", clear_pair_nonce)):
+        raise ValueError("invalid clear projection")
     if letter_state and ((name, role, virtual) != ("port", "port", False)
                          or title_audio or any(x is not None for x in (witness, present_trace, windowed_geometry))):
         raise ValueError("wrong letter state role")
@@ -978,6 +983,9 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
                 idx = argv.index("res://scenes/main.tscn")
                 argv[idx:idx+1] = ["--script", "res://tools/sr_runtime_observer/observe_letter_state.gd"]
                 os.environ["SR_OPENING_LETTER_STATE_FILE"] = str(sandbox/"letter-state")
+                if clear_pair_nonce is not None:
+                    from hosted_story_clear_pair import NONCE_ENV
+                    os.environ[NONCE_ENV] = clear_pair_nonce
             collector = windowed_geometry if large else present_trace if present_trace is not None else witness
             env = (dict(os.environ, WINEDEBUG=WINDOWED_DEBUG) if large else
                    dict(os.environ, WINEDEBUG=present_trace.debug)
@@ -1237,7 +1245,8 @@ def role_receipt(report, rc, phase, *, capture_side=None):
 
 def capture_roles(obs, run, godot, game, common, report, *,
                   atlas=None, original_digest=None, virtual=False, matched_nosync=False,
-                  escape_probe=False, letter_probe=False, story_prefix=False, story_extension=False, story_clear=False):
+                  escape_probe=False, letter_probe=False, story_prefix=False, story_extension=False,
+                  story_clear=False, story_clear_pair=False):
     import wine_virtual_desktop as vd
     if virtual and atlas is None:
         raise ValueError("virtual comparison needs native calibration")
@@ -1247,12 +1256,13 @@ def capture_roles(obs, run, godot, game, common, report, *,
         raise ValueError("escape probe requires a non-exporting matched NoSync pair")
     if letter_probe and (escape_probe or not matched_nosync or (run/".seal-enabled").exists()):
         raise ValueError("letter probe requires a non-exporting matched NoSync pair")
-    if (story_clear and story_extension) or ((story_clear or story_extension) and not story_prefix):
+    if (sum((story_clear, story_extension, story_clear_pair)) > 1
+            or ((story_clear or story_extension or story_clear_pair) and not story_prefix)):
         raise ValueError("one story extension requires the original prefix")
     if story_prefix and (escape_probe or letter_probe or not matched_nosync
                          or (run/".seal-enabled").exists()):
         raise ValueError("story prefix requires non-exporting original NoSync calibration")
-    escape_rows, letter_rows = {}, {}
+    escape_rows, letter_rows, clear_rows = {}, {}, {}
     virtual_options = {"virtual": True} if virtual else {}
     restore_options = {"nosync": True} if matched_nosync else {}
 
@@ -1300,14 +1310,20 @@ def capture_roles(obs, run, godot, game, common, report, *,
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as err:
             return restore_failure("RESTORE_AFTER_CALIBRATION", err)
 
-    for role in (("original",) if story_prefix else ("original", "port")):
+    clear_nonce = None
+    if story_clear_pair:
+        import secrets
+        clear_nonce = secrets.token_hex(16)
+    for role in (("original",) if story_prefix and not story_clear_pair else ("original", "port")):
         phase = "ORIGINAL_CAPTURE" if role == "original" else "PORT_CAPTURE"
         virtual_original = virtual and role == "original"
         launched_driver = False
         try:
             with owned_role(obs, run, role, role, godot, game, common,
                             **(virtual_options if virtual_original else {}),
-                            **({"letter_state": True} if letter_probe and role == "port" else {})) as (process, xid):
+                            **({"letter_state": True} if (letter_probe or story_clear_pair) and role == "port" else {}),
+                            **({"clear_pair_nonce": clear_nonce} if story_clear_pair and role == "port"
+                               else {})) as (process, xid):
                 env = dict(os.environ, SR_OPENING_WINDOW=xid, SR_OPENING_OWNER_PID=str(process.pid))
                 if virtual:
                     env["SR_OPENING_VIRTUAL_PAIR"] = "1"
@@ -1328,7 +1344,11 @@ def capture_roles(obs, run, godot, game, common, report, *,
                 receipt = role_receipt(report, result, phase, capture_side=role)
                 if receipt != 0:
                     return receipt
-                if story_prefix:
+                if story_clear_pair:
+                    from hosted_story_clear_pair import capture as capture_pc444
+                    clear_rows[role] = capture_pc444(obs, run, game, role, process, xid,
+                                                     nonce=clear_nonce if role == "port" else None)
+                elif story_prefix:
                     from opening_story_prefix import receipt as capture_story
                     row = capture_story(obs, run, game, process, xid,
                                         **({"extend": True} if story_extension else {}),
@@ -1357,6 +1377,10 @@ def capture_roles(obs, run, godot, game, common, report, *,
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as err:
                 return restore_failure("RESTORE_AFTER_ORIGINAL", err)
     reset_report(report)
+    if story_clear_pair:
+        from hosted_story_clear_pair import paired
+        report.write(json.dumps(paired(clear_rows), allow_nan=False).encode("ascii"))
+        return 2  # A specific paired acquisition report, not opening/gameplay parity.
     compare_env = dict(common, SR_OPENING_VIRTUAL_PAIR="1") if virtual else common
     if matched_nosync:
         compare_env["SR_OPENING_RAIN_REPLAY"] = "1"
@@ -1534,13 +1558,14 @@ def main():
     status, stage = "NOT_RUN", "unverified"
     input_details, opening_details = {}, {}
     surface_details = present_details = large_details = title_mix_details = title_hover_details = title_click_details = album_exit_details = None
-    story_prefix = False
+    story_prefix = story_clear_pair = False
     story_details = None
     try:
         mode = sys.argv[1]
         story_prefix = mode in STORY_PREFIX_MODES
         story_extension = mode == STORY_EXTENDED_MODE
         story_clear = mode == STORY_CLEAR_MODE
+        story_clear_pair = mode == STORY_CLEAR_PAIR_MODE
         cache_choice = os.environ.pop(CACHE_ONLY_NAME, "0")
         if cache_choice not in ("0", "1"):
             raise SourceFailure(SourceStage.CACHE_ONLY_INVALID)
@@ -1713,8 +1738,10 @@ def main():
                 if letter_probe:
                     env[LETTER_PAIR_WORKER] = "1"
                 if story_prefix:
-                    env[STORY_PREFIX_WORKER] = "3" if story_clear else "2" if story_extension else "1"
-                profile = ("story_prefix_clear_nosync" if story_clear else "story_prefix_next_nosync" if story_extension
+                    env[STORY_PREFIX_WORKER] = ("4" if story_clear_pair else "3" if story_clear
+                                                else "2" if story_extension else "1")
+                profile = ("story_clear_pair_nosync" if story_clear_pair else "story_prefix_clear_nosync" if story_clear
+                           else "story_prefix_next_nosync" if story_extension
                            else "story_prefix_nosync" if story_prefix else "matched_nosync")
                 print("OPENING_FPS_PROFILE=" + profile)
             elif album_exit:
@@ -1735,7 +1762,15 @@ def main():
                                     sys.executable, "-B", __file__, "_worker", d, str(godot) if godot is not None else ""],
                                    cwd=ROOT, env=env, check=False, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if story_prefix:
+            if story_clear_pair:
+                from hosted_story_clear_pair import published
+                story_details = published(child.returncode, run/"report.json", read_report)
+                if story_details is not None:
+                    stage = "story_clear_pair"
+                elif child.returncode == 2:
+                    _, stage = published_status(child.returncode, run/"report.json",
+                                                opening_details=opening_details, matched_nosync=True)
+            elif story_prefix:
                 from opening_story_prefix import published
                 story_details = published(child.returncode, run/"report.json", read_report,
                                           extend=story_extension, clear=story_clear)
@@ -1831,7 +1866,8 @@ def main():
     if "letter_continuation" in opening_details:
         print("OPENING_LETTER_CONTINUATION=" + json.dumps(opening_details["letter_continuation"], separators=(",", ":")))
     if story_details is not None:
-        print("OPENING_STORY_PREFIX=" + json.dumps(story_details, separators=(",", ":")))
+        key = "OPENING_STORY_CLEAR_PAIR" if story_clear_pair else "OPENING_STORY_PREFIX"
+        print(key + "=" + json.dumps(story_details, separators=(",", ":")))
     print(f"ORIGINAL_PAIR={status} CURSOR={cursor if stage == 'unverified' else stage}{focus}{xbutton}{opening_phase}")
     return {"PASS": 0, "DIFF": 1}.get(status, 2)
 

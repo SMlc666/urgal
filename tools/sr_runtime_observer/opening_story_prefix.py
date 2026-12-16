@@ -140,11 +140,13 @@ def _cohort(sample, expected, checkpoint, *, lower, clock, sleep, limit, probe=N
     raise Unobserved("story_prefix_wait_unobserved")
 
 
-def _run(sample, owned_click, checkpoint, *, clock, sleep, diagnostic_272=None, extend=False, clear_sample=None):
+def _run(sample, owned_click, checkpoint, *, clock, sleep, diagnostic_272=None, extend=False, clear_sample=None, stop_at_clear=False):
     lower = clock()
     clear = clear_sample is not None
-    allowed = CLEAR_WAITS if clear else EXTENDED_WAITS if extend else PREFIX_WAITS
-    upper = lower + (115_000 if clear else 90_000 if extend else 64_000) * NS_MS
+    if stop_at_clear and not clear:
+        raise Unobserved("story_prefix_invalid_plan")
+    allowed = EXTENDED_WAITS if stop_at_clear else CLEAR_WAITS if clear else EXTENDED_WAITS if extend else PREFIX_WAITS
+    upper = lower + (90_000 if stop_at_clear else 115_000 if clear else 90_000 if extend else 64_000) * NS_MS
     erase = None
     for position, expected in enumerate(allowed):
         budget_ms = (1600 if position == 0 else PC272_WAIT_MS if expected == 272
@@ -153,7 +155,7 @@ def _run(sample, owned_click, checkpoint, *, clock, sleep, diagnostic_272=None, 
         probe = Probe272(diagnostic_272, limit) if expected == 272 and diagnostic_272 is not None else None
         try:
             _cohort(sample, expected, checkpoint, lower=lower, clock=clock, sleep=sleep, limit=limit, probe=probe, allowed=allowed)
-            if position == len(allowed)-1:
+            if position == len(allowed)-1 and not stop_at_clear:
                 if clear:
                     if not opening_story_clear.valid_receipt(erase):
                         raise Unobserved("story_prefix_invalid_plan")
@@ -188,6 +190,8 @@ def _run(sample, owned_click, checkpoint, *, clock, sleep, diagnostic_272=None, 
             if clear and expected == 444:
                 erase = opening_story_clear.observe(before, down, up, immediate, clear_sample,
                                                      checkpoint, clock=clock, sleep=sleep)
+                if stop_at_clear:
+                    return {"status": "OBSERVED", "stage": "a01_pc444_erase", "erase": erase}
             lower = up.end
         except PrefixRefusal:
             raise
@@ -202,7 +206,7 @@ def _run(sample, owned_click, checkpoint, *, clock, sleep, diagnostic_272=None, 
     raise Unobserved("story_prefix_invalid_plan")
 
 
-def observe_a01_prefix(window, native, checkpoint, *, extend=False, clear=False):
+def observe_a01_prefix(window, native, checkpoint, *, extend=False, clear=False, stop_at_clear=False):
     """Stop at the selected fixed end point, or first refusal."""
     if not isinstance(window, VirtualOpeningWindow) or not isinstance(native, OwnedVmReader):
         raise Unobserved("story_scope")
@@ -238,7 +242,7 @@ def observe_a01_prefix(window, native, checkpoint, *, extend=False, clear=False)
 
     observed = _run(sample, click, checkpoint, clock=time.monotonic_ns, sleep=time.sleep,
                     diagnostic_272=native.a01_story_prefix_272_diagnostic, extend=extend,
-                    clear_sample=clear_sample if clear else None)
+                    clear_sample=clear_sample if clear else None, stop_at_clear=stop_at_clear)
     record_scope(window)
     return observed
 
@@ -279,7 +283,7 @@ def published(rc, path, read_report, *, extend=False, clear=False):
     return None
 
 
-def receipt(obs, run, game, process, xid, *, extend=False, clear=False):
+def receipt(obs, run, game, process, xid, *, extend=False, clear=False, stop_at_clear=False):
     """Adapter for the existing owned original callback; no launch or report IO."""
     stage = "story_prefix_opening"
     try:
@@ -296,7 +300,8 @@ def receipt(obs, run, game, process, xid, *, extend=False, clear=False):
                 raise Unobserved("story_prefix_reader")
             result = observe_a01_prefix(window, native, obs.STOP.checkpoint,
                                         **({"extend": True} if extend else {}),
-                                        **({"clear": True} if clear else {}))
+                                        **({"clear": True} if clear else {}),
+                                        **({"stop_at_clear": True} if stop_at_clear else {}))
             return result if clear else {"status": "OBSERVED", "stage": result}
     except PrefixRefusal as exc:
         row = {"status": "NOT_RUN", "stage": str(exc), "expected_pc": exc.expected_pc}

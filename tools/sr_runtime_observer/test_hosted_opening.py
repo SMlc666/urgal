@@ -976,6 +976,90 @@ class HostedReadinessTest(unittest.TestCase):
                      "Upload encrypted opening evidence"):
             self.assertIn("inputs.mode != 'story-prefix-clear-virtual'",source.split("- name: "+step,1)[1].splitlines()[1])
 
+    def test_clear_pair_entry_cache_only_no_download_or_public_media(self):
+        from hosted_story_clear_pair import paired
+        from opening_zip_cache import OriginalCache
+        mode=h.STORY_CLEAR_PAIR_MODE
+        base={h.CACHE_ONLY_NAME:"1",h.NOSYNC_NAME:"1","SR_OPENING_DRIVE_FILE_ID":""}
+        stopped={"status":"NOT_RUN","stage":"story_prefix_wait_unobserved","expected_pc":444}
+        row=paired({"original": stopped,"port": stopped})
+        self.venv.unlink()
+        for key in (h.CACHE_ONLY_NAME,h.NOSYNC_NAME):
+            with patch.object(OriginalCache,"restore") as restore:
+                self.assertEqual(self.entry(mode,**dict(base,**{key:"0"})),
+                                 (2,"ORIGINAL_PAIR=NOT_RUN CURSOR=source_diagnostic_nosync_invalid"))
+                restore.assert_not_called()
+        with patch.object(OriginalCache,"restore",return_value=False):
+            self.assertEqual(self.entry(mode,**base),(2,"ORIGINAL_PAIR=NOT_RUN CURSOR=source_cache_only_unverified"))
+
+        def worker(argv,**kwargs):
+            run=Path(argv[-2])
+            self.assertEqual(kwargs["env"][h.STORY_PREFIX_WORKER],"4")
+            self.assertFalse((run/".seal-enabled").exists())
+            (run/"report.json").write_text(json.dumps(row))
+            return Mock(returncode=2)
+
+        with patch.object(OriginalCache,"restore",return_value=True), \
+             patch.object(OriginalCache,"seal") as seal, patch("opening_evidence.publish") as upload, \
+             patch.object(h,"set_diagnostic_nosync"), patch.object(h.subprocess,"run",worker):
+            rc,out=self.entry(mode,**base)
+        self.assertEqual(rc,2)
+        self.assertIn("OPENING_FPS_PROFILE=story_clear_pair_nosync",out)
+        self.assertIn("OPENING_STORY_CLEAR_PAIR=",out)
+        self.assertIn("ORIGINAL_PAIR=NOT_RUN CURSOR=story_clear_pair",out)
+        self.fetch.assert_not_called()
+        seal.assert_not_called()
+        upload.assert_not_called()
+        source=(h.ROOT/".github/workflows/manual-opening-draft.yml").read_text()
+        guard=next(line for line in source.splitlines() if "inputs.mode == 'real'" in line)
+        self.assertIn("|| inputs.mode == 'story-clear-pair-virtual'",guard)
+        for token in ("inputs.cache_only","inputs.diagnostic_nosync","refs/heads/main","github.repository_owner"):
+            self.assertIn(token,guard)
+        for step in ("Check source presence without fetching","Save verified encrypted original ZIP",
+                     "Upload encrypted opening evidence"):
+            self.assertIn("inputs.mode != 'story-clear-pair-virtual'",source.split("- name: "+step,1)[1].splitlines()[1])
+
+    def test_clear_pair_worker_binds_distinct_owned_roles_fresh_restore_and_port_projection(self):
+        import native_opening_calibration as cal
+        import opening_first_route as route
+        import hosted_story_clear_pair as cp
+
+        report, launches, captures, restores = io.BytesIO(), [], [], []
+        (self.base/"original_zip_sha256.zip").touch()
+
+        @contextlib.contextmanager
+        def owned(_obs, _run, name, side, *_rest, **options):
+            launches.append((name,side,options))
+            yield Mock(pid=72 if side=="original" else 73), "97" if side=="original" else "98"
+
+        def child(_obs, argv, env, _budget, stdout):
+            _, side = argv[3:]
+            self.assertEqual(env["SR_OPENING_VIRTUAL_PAIR"], "1")
+            stdout.write(json.dumps({"status":"RECORDED_PRIVATE_VISUAL","side":side}).encode("ascii"))
+            return 0
+
+        def capture(_obs, _run, _game, role, process, xid, *, nonce):
+            captures.append((role,process.pid,xid,nonce))
+            return {"status":"NOT_RUN","stage":"story_prefix_wait_unobserved","expected_pc":444}
+
+        with patch.dict(os.environ, {"DISPLAY": ":99"}), patch.object(h, "owned_role", owned), \
+                patch.object(h, "private_child", child), patch.object(h, "restore_game", lambda *a,**k:restores.append(k)), \
+                patch.object(route, "VirtualOpeningWindow", return_value=Mock(desktop_binding=(31, 32))), \
+                patch.object(cal, "calibrate"), patch.object(cal, "owned_wait", return_value=contextlib.nullcontext(Mock())), \
+                patch.object(cp, "capture", capture), patch.object(h, "role_receipt", return_value=0):
+            self.assertEqual(h.capture_roles(Mock(), self.base, "godot", self.base, {}, report,
+                             atlas=self.base/"atlas", original_digest="pin", virtual=True,
+                             matched_nosync=True, story_prefix=True,story_clear_pair=True), 2)
+        self.assertEqual([(n,s) for n,s,_ in launches],[("calibration","original"),("original","original"),("port","port")])
+        self.assertEqual(captures[0],("original",72,"97",None))
+        nonce=launches[2][2]["clear_pair_nonce"]
+        self.assertRegex(nonce,r"^[0-9a-f]{32}$")
+        self.assertIs(launches[2][2]["letter_state"],True)
+        self.assertEqual(captures[1],("port",73,"98",nonce))
+        self.assertEqual(restores,[{"nosync":True},{"nosync":True}])
+        self.assertNotIn(nonce,report.getvalue().decode("ascii"))
+        self.assertEqual(json.loads(report.getvalue())["status"],"NOT_RUN")
+
     def test_story_prefix_only_calibrates_and_captures_original_after_owned_start(self):
         import native_opening_calibration as cal
         import opening_first_route as route
