@@ -10,6 +10,9 @@ import threading
 
 DEBUG_CORE = "-all,+timestamp,+pid,+x11drv,+ddraw,+wgl,+frametime,err+winediag"
 DEBUG = "-all,+timestamp,+pid,+x11drv,+ddraw,+d3d,+frametime,err+winediag"
+# Full +d3d exhausted the startup byte budget in run 64. Retain the stock
+# core channels and add only d3d warnings/errors, not the verbose trace.
+DEBUG_WARNINGS = DEBUG_CORE + ",warn+d3d,err+d3d"
 TRACE_FAILURES = frozenset({"trace_boot_byte_limit", "trace_byte_limit", "trace_line_limit", "trace_binding_limit",
                             "trace_event_limit", "trace_pipe_error"})
 BOOT_BYTE_LIMIT, BYTE_LIMIT, LINE_LIMIT = 64 * 1024 * 1024, 16 * 1024 * 1024, 8192
@@ -17,7 +20,7 @@ EVENT_LIMIT, BIND_LIMIT, SAMPLE_LIMIT = 32768, 64, 64
 MASK = (1 << 32) - 1
 MAX_BRACKET_MS, MAX_TRANSITION_MS = 50, 200
 HEADER = re.compile(rb" *([0-9]{1,7})\.([0-9]{3}):([0-9a-fA-F]{4,8}):[0-9a-fA-F]{4,8}:"
-                    rb"(trace|err):([a-z0-9_]{1,24}):([A-Za-z0-9_]{1,72}) (.*)")
+                    rb"(trace|warn|err):([a-z0-9_]{1,24}):([A-Za-z0-9_]{1,72}) (.*)")
 PTR = rb"(?:(?:0x)?[0-9a-fA-F]{1,16}|\(nil\)|\(null\))"
 HEX = rb"(?:0x)?([0-9a-fA-F]{1,8})"
 POINTER = rb"(?:0x)?([0-9a-fA-F]{1,16})"
@@ -47,6 +50,15 @@ RELEASE_DC = re.compile(rb"iface " + PTR + rb", dc " + PTR + rb"\.")
 WGL_DC = re.compile(rb"\(" + HEX + rb"\)")
 FRAME_DURATION = re.compile("Frame duration ([0-9]{1,10}) μs\\.".encode("utf-8"))
 GDI_COPY = re.compile(rb"Copying surface " + PTR + rb" to screen\.")
+GL_PRESENT_DC = re.compile(rb"Presenting DC " + POINTER + rb"\.")
+GL_GDI_ENTRY = re.compile(rb"swapchain " + POINTER + rb", context " + POINTER
+                          + rb", src_rect .{1,64}, dst_rect .{1,64}\.")
+GL_GDI_SOURCE = re.compile(rb"Created source DC " + POINTER + rb", bitmap " + POINTER
+                           + rb" for backbuffer " + POINTER + rb"\.")
+GL_GDI_BAD_FORMAT = re.compile(rb"Cannot create a DC for format [0-9A-Za-z_ ()-]{1,80}\.")
+GL_GDI_BAD_SOURCE = re.compile(rb"Failed to create DC, status " + HEX + rb"\.")
+
+
 PRESENT = re.compile(rb"swapchain " + PTR + rb", src_rect .{1,64}, dst_rect .{1,64}, "
                      rb"dst_window_override " + PTR + rb", swap_interval [0-9]{1,3}, flags " + HEX + rb"\.")
 FAMILIES = frozenset({
@@ -54,6 +66,10 @@ FAMILIES = frozenset({
     "front_write", "front_read", "clear_zero_rgb", "present_queue", "gdi_copy",
     "gl_present_tail", "gl_driver_request", "present_worker_return", "gdi_requested",
     "x11_surface_flush_attempt",
+    "gl_present_context_ready", "gl_present_invalid_context",
+    "gl_gdi_fallback_entry", "gl_gdi_fallback_source_dc",
+    "gl_gdi_format_unsupported", "gl_gdi_source_create_failed",
+    "gl_gdi_destination_dc_failed", "gl_gdi_blit_failed",
 })
 PRESENT_FAMILIES = FAMILIES - {"gdi_requested", "front_read"}
 FRONT_INTERVALS = frozenset({"zero", "positive", "unknown"})
@@ -235,12 +251,34 @@ class Trace:
                 event = "present_queue"
             elif func == b"swapchain_gdi_frontbuffer_updated" and GDI_COPY.fullmatch(body):
                 event = "gdi_copy"
+            elif func == b"swapchain_gl_present" and (match := GL_PRESENT_DC.fullmatch(body)):
+                if int(match[1], 16):
+                    event = "gl_present_context_ready"
+            elif func == b"swapchain_blit_gdi" and (match := GL_GDI_ENTRY.fullmatch(body)):
+                if all(int(field, 16) for field in match.groups()):
+                    event = "gl_gdi_fallback_entry"
+            elif func == b"swapchain_blit_gdi" and (match := GL_GDI_SOURCE.fullmatch(body)):
+                if all(int(field, 16) for field in match.groups()):
+                    event = "gl_gdi_fallback_source_dc"
             elif func == b"swapchain_gl_present" and body == b"SwapBuffers called, Starting new frame":
                 # Same banner follows both the GDI fallback and WGL branches.
                 event = "gl_present_tail"
             elif func == b"wined3d_device_context_clear_rendertarget_view" and (clear := CLEAR.fullmatch(body)):
                 if int(clear[1], 16) & 1 and all(float(clear[i]) == 0 for i in (2, 3, 4)):
                     event = "clear_zero_rgb"
+        elif (kind == b"warn" and channel == b"d3d" and func == b"swapchain_gl_present"
+              and body == b"Invalid context, skipping present."):
+            # Worker can return after this path without drawable work.
+            event = "gl_present_invalid_context"
+        elif channel == b"d3d" and func == b"swapchain_blit_gdi":
+            if kind == b"warn" and GL_GDI_BAD_FORMAT.fullmatch(body):
+                event = "gl_gdi_format_unsupported"
+            elif kind == b"warn" and (bad := GL_GDI_BAD_SOURCE.fullmatch(body)) and int(bad[1], 16):
+                event = "gl_gdi_source_create_failed"
+            elif kind == b"err" and body == b"Failed to get destination DC.":
+                event = "gl_gdi_destination_dc_failed"
+            elif kind == b"err" and body == b"Failed to blit.":
+                event = "gl_gdi_blit_failed"
         elif kind == b"err" and channel == b"winediag" and body == b"Disabling 3D support.":
             event = "gdi_requested"
         if event == "x11_surface_flush_attempt":
@@ -324,8 +362,10 @@ class Trace:
 
 
 class LiveTrace:
-    def __init__(self, *, core=False):
-        self.core = core
+    def __init__(self, *, core=False, warnings=False):
+        if core and warnings:
+            raise ValueError("ambiguous trace profile")
+        self.debug = DEBUG_WARNINGS if warnings else DEBUG_CORE if core else DEBUG
         self._trace = Trace(armed=False)
         self._lock = threading.Lock()
 

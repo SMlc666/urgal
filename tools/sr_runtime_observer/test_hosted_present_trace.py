@@ -170,6 +170,21 @@ class TraceIntegration(unittest.TestCase):
     def test_trace_entry_never_requires_port_or_publishes_evidence(self):
         self._assert_entry_isolated("present-trace-virtual", "full")
         self._assert_entry_isolated("present-trace-core-virtual", "core")
+        self._assert_entry_isolated("present-trace-warnings-virtual", "warnings")
+
+    def test_warning_trace_requires_cache_and_authored_profile(self):
+        for env, stage in (({}, "source_cache_only_invalid"),
+                           ({hosted.CACHE_ONLY_NAME: "1", hosted.NOSYNC_NAME: "1"},
+                            "source_diagnostic_nosync_invalid")):
+            with patch.dict(os.environ, env, clear=True), \
+                 patch.object(sys,"argv",["observer","present-trace-warnings-virtual"]), \
+                 patch.object(hosted,"fetch") as fetch, \
+                 patch.object(hosted.subprocess,"run") as run, redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(hosted.main(),2)
+                self.assertIn("CURSOR="+stage,out.getvalue())
+                fetch.assert_not_called()
+                run.assert_not_called()
+
 
     def _assert_entry_isolated(self, mode, preset):
         with tempfile.TemporaryDirectory() as tmp:
@@ -179,6 +194,8 @@ class TraceIntegration(unittest.TestCase):
             binary.touch(mode=0o700)
             env = {"RUNNER_TEMP": tmp, "SR_OPENING_DRIVE_FILE_ID": "mock-locator-not-downloaded",
                    "SR_OPENING_EVIDENCE_PASSPHRASE": "never-forwarded-env"}
+            if preset == "warnings":
+                env[hosted.CACHE_ONLY_NAME] = "1"
             output = io.StringIO()
             seen = []
             def run(argv, *, env, **kw):
@@ -200,11 +217,16 @@ class TraceIntegration(unittest.TestCase):
             try:
                 with patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", ["script", mode]), \
                      patch.object(hosted, "pins", return_value={"reference_mode": "native-calibration", "original_zip_sha256": "1"*64}), \
-                     patch.object(hosted, "fetch"), patch.object(hosted, "unpack"), \
+                     patch.object(hosted, "fetch") as fetch, patch.object(hosted, "unpack"), \
+                     patch("opening_zip_cache.OriginalCache.restore", return_value=preset == "warnings"), \
+                     patch("opening_zip_cache.OriginalCache.seal") as seal, \
                      patch.object(hosted.subprocess, "run", side_effect=run), \
                      patch("opening_evidence.publish") as publish, redirect_stdout(output):
                     self.assertEqual(hosted.main(), 2)
                     publish.assert_not_called()
+                    if preset == "warnings":
+                        fetch.assert_not_called()
+                        seal.assert_not_called()
             finally:
                 os.umask(old)
             self.assertEqual(len(seen), 1)

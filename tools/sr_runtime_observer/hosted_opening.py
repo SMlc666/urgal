@@ -43,6 +43,7 @@ FPS_MATRIX_MODE = "original-fps-matrix"
 CACHE_ONLY_NAME = "SR_OPENING_CACHE_ONLY"
 NOSYNC_NAME = "SR_OPENING_DIAGNOSTIC_NOSYNC"
 CORE_TRACE_MODE = "present-trace-core-virtual"
+WARNING_TRACE_MODE = "present-trace-warnings-virtual"
 VIRTUAL_PAIR_MODE = "real-virtual-desktop"
 TITLE_MIX_MODE = "title-mix-virtual"
 TITLE_MIX_WORKER = "SR_OPENING_TITLE_MIX_MONITOR"
@@ -775,12 +776,12 @@ def inner(run, godot):
         with (run/"report.json").open("xb") as report:
             return diagnose(owned_role, set_diagnostic_windowed, obs, run, godot, game, common, report)
     present_mode = os.environ.get("SR_OPENING_NATIVE_PRESENT_TRACE")
-    if present_mode in ("full", "core"):
+    if present_mode in ("full", "core", "warnings"):
         from hosted_present_trace import diagnose
         check_game(game)
         with (run/"report.json").open("xb") as report:
             return diagnose(owned_role, obs, run, godot, game, common, report,
-                            core=present_mode == "core")
+                            core=present_mode == "core", warnings=present_mode == "warnings")
     if surface_mode in ("virtual", "virtual-gdi", "virtual-windowed"):
         check_game(game)
         with (run/"report.json").open("xb") as report:
@@ -864,7 +865,7 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
     elif name == "windowed-large-diagnostic":
         raise ValueError("missing window geometry collector")
     if present_trace is not None:
-        from wine_present_trace import DEBUG, DEBUG_CORE, LiveTrace
+        from wine_present_trace import LiveTrace
         if ((name, role, virtual) != ("present-diagnostic", "original", True)
                 or witness is not None or not isinstance(present_trace, LiveTrace)):
             raise ValueError("wrong presentation diagnostic role")
@@ -911,7 +912,7 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
                 os.environ["SR_OPENING_LETTER_STATE_FILE"] = str(sandbox/"letter-state")
             collector = windowed_geometry if large else present_trace if present_trace is not None else witness
             env = (dict(os.environ, WINEDEBUG=WINDOWED_DEBUG) if large else
-                   dict(os.environ, WINEDEBUG=DEBUG_CORE if present_trace.core else DEBUG)
+                   dict(os.environ, WINEDEBUG=present_trace.debug)
                    if present_trace is not None else
                    dict(os.environ, WINEDEBUG="-all,+x11drv,+cursor,+message")
                    if witness is not None else None)
@@ -1483,7 +1484,7 @@ def main():
         if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, "input-diagnostic",
                          "input-virtual-desktop", "surface-virtual-desktop",
                          "surface-virtual-gdi", "surface-virtual-windowed", "present-trace-virtual",
-                         CORE_TRACE_MODE, "surface-virtual-windowed-large", MATRIX_MODE, FPS_MATRIX_MODE, "check-source")
+                         CORE_TRACE_MODE, WARNING_TRACE_MODE, "surface-virtual-windowed-large", MATRIX_MODE, FPS_MATRIX_MODE, "check-source")
                 or not DRIVER.is_file() or not FIXED_PINS.is_file()):
             raise ValueError("not configured")
         expected = pins()
@@ -1496,11 +1497,11 @@ def main():
         surface_modes = {"surface-virtual-desktop": "virtual", "surface-virtual-gdi": "virtual-gdi",
                          "surface-virtual-windowed": "virtual-windowed"}
         surface_only = mode in surface_modes
-        trace_modes = {"present-trace-virtual": "full", CORE_TRACE_MODE: "core"}
+        trace_modes = {"present-trace-virtual": "full", CORE_TRACE_MODE: "core", WARNING_TRACE_MODE: "warnings"}
         trace_only = mode in trace_modes
         wide_only = mode == "surface-virtual-windowed-large"
         fps_profiles = mode == FPS_MATRIX_MODE
-        if fps_profiles and not cache_only:
+        if (fps_profiles or mode == WARNING_TRACE_MODE) and not cache_only:
             raise SourceFailure(SourceStage.CACHE_ONLY_INVALID)
         matrix_only = mode in (MATRIX_MODE, FPS_MATRIX_MODE)
         native_only = trace_only or wide_only or matrix_only
@@ -1628,8 +1629,10 @@ def main():
                 print("OPENING_FPS_PROFILE=title_mix_nosync")
             elif title_hover:
                 print("OPENING_FPS_PROFILE=title_hover_nosync")
-            elif mode == CORE_TRACE_MODE:
+            elif trace_only:
                 print("OPENING_FPS_PROFILE=" + ("nosync" if nosync else "authored"))
+                if mode == WARNING_TRACE_MODE:
+                    print("OPENING_PRESENT_LOG_PROFILE=core_with_d3d_warnings")
             cursor = "opening"
             # GNU timeout sends a bounded TERM to the worker, which uses the
             # same deferred cleanup and owned fixture rules as #107.
