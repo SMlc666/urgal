@@ -372,3 +372,51 @@ The optional authored software control `--room-handoff` for
 assets and a disposable NoSync configuration. It proves only normal port
 input and offscreen behavior, including the visible room-art controls;
 it does not establish stable native cursor samples or native pixels.
+
+### Ordinary room dialogue, PC790 → PC956 (before ENV12)
+
+`story-ordinary-room-virtual` is a separate owner/main verified-cache-only
+NoSync original-only mode. It follows the strict room handoff in the same
+owned session, leaving the existing PC790 mode terminal untouched. It
+issues eight owned natural gestures, at 790/812/834/856/868/890/912/934,
+then stops at PC956, without clicking it, loading a save, enabling Skip,
+or making a choice. The pinned script clears the ordinary body before
+each of these eight new texts (31/40/36/23/47/42/32/46 timed full-width
+cells). Speed 200 from PC764 gives 150 interval units at Config 100%; the
+native 30 Hz logical update advances 100 units, nominally 50 ms per cell.
+Each wait gets this source budget plus 1.5 seconds of slack, bounded by
+32 seconds for the whole added route. The protected 420 s ceiling is
+unchanged.
+
+Each wait retains the typed A01/CRC and exact code pin, ordinary-mode
+ownership (Novel parent not both visible/enabled), independently visible
+room art and ordinary body/right controls, and an actual bright component
+inside the MesWait crop (612,452,20×20). After each click, both the loss of
+old bright text pixels and new bright text pixels must qualify before
+another gesture. A typed cursor over a stale dialogue image cannot pass.
+These are within-run text changes, not equality with port pixels or proof
+of an erase-onset time. Refusals carry a fixed reason and expected
+cursor; the mode publishes no screenshots, audio, or cache entries.
+
+The next distinct boundary is **not crossed** by this mode:
+
+- At PC956 the script would push the literal environment slot 12. PC962
+  executes short-form environment play (0x8E), with immediate continuation
+  cursor PC964. PC964 pushes 2000; PC970 invokes the timer, with parked
+  cursor PC972. PC972 clears the ordinary body; the next wait opcode PC992
+  parks at PC994.
+- This is pinned bytecode evidence, not proof the original dispatched or
+  played audio. A separate explicitly selected probe could own exactly one
+  PC956 gesture, passively require coherent source-pinned PC964 and ordered
+  PC972 timer observations, then require a visible stable PC994 without
+  clicking it. A missed transient is unobserved rather than inferred;
+  game audio still needs an independent owned capture and quiet control.
+
+The authored `--ordinary-to-956` option of
+`tests/kogado_hy/test_hy_opening_story_prefix_live.gd` checks the ordinary
+software frames, direct controls, markers and old/new text turnover. It
+also checks these ENV and timer operands directly in the pinned source
+without dispatching them. Use a disposable NoSync profile alongside the
+approved resource archives and pinned original executable. Godot reads the
+binary's authored forms without executing it; the fixture refuses a
+fallback component layout.

@@ -54,7 +54,8 @@ func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	var extend := args == PackedStringArray(["--extend"])
 	var clear_projection := args == PackedStringArray(["--clear-projection"])
-	var room_handoff := args == PackedStringArray(["--room-handoff"])
+	var ordinary := args == PackedStringArray(["--ordinary-to-956"])
+	var room_handoff := args == PackedStringArray(["--room-handoff"]) or ordinary
 	var last_letter := args == PackedStringArray(["--last-letter"]) or room_handoff
 	var clear := args == PackedStringArray(["--clear"]) or clear_projection or last_letter
 	if not extend and not clear and not args.is_empty():
@@ -63,6 +64,8 @@ func _run() -> void:
 	var plan := PREFIX + NEXT + POST_CLEAR + LAST_LETTER if last_letter else PREFIX + NEXT + POST_CLEAR if clear else PREFIX + NEXT if extend else PREFIX
 	if room_handoff:
 		plan.append(790)
+	if ordinary:
+		plan.append_array([812,834,856,868,890,912,934,956])
 	p = KogadoHyMainPlayer.new()
 	if not Isolation.attach(root,p) or p.boot_game(OS.get_environment("URGAL_SR_DIR")) != OK:
 		quit(2)
@@ -90,8 +93,11 @@ func _run() -> void:
 	var offset := 0
 	var timer_ticks := 0
 	var room_stamps := {}
+	var outgoing_body: Image
+	var lowest_book := 400
+	var lowest_turnover := 10000
 	var pinned := false
-	for tick in range(10000 if room_handoff else 9000 if last_letter else 6000):
+	for tick in range(12000 if ordinary else 10000 if room_handoff else 9000 if last_letter else 6000):
 		p._process(1.0/60.0)
 		var vm := p.engine.vm
 		if last_letter and not pinned and vm != null and vm.script_id == 1:
@@ -120,7 +126,7 @@ func _run() -> void:
 		var advance: Variant = p.surface_renderer.hit_test_avg(TARGET, p.build_avg_render_state()).get("type")
 		if advance != "advance":
 			break
-		if vm.pc in [174,790]:
+		if vm.pc == 174 or vm.pc >= 790:
 			if vm.novel_mode or tree.visible("NovelWait") or not tree.visible("MesWin") or not tree.visible("MesWait"):
 				break
 		elif not vm.novel_mode or not tree.visible("NovelWait") \
@@ -129,6 +135,29 @@ func _run() -> void:
 		stable += 1
 		if stable < 6:
 			continue
+		if ordinary and vm.pc >= 790:
+			var marker := Rect2i(612,452,20,20)
+			if vm.active_bg != 1260 or vm.text_speed != 200 or not p.surface_renderer._avg_panels().authored \
+					or not tree.visible("MesWait") or tree.rect("MesWait") != marker \
+					or not _room_optics(p.framebuffer.surface.image):
+				print("PORT_ORDINARY_GATE_REFUSED pc=",vm.pc," bg=",vm.active_bg," speed=",vm.text_speed," authored=",p.surface_renderer._avg_panels().authored," marker=",tree.rect("MesWait")," visible=",tree.visible("MesWait")," optics=",_room_optics(p.framebuffer.surface.image))
+				break
+			var image := p.framebuffer.surface.image
+			var book := 0
+			for y in range(marker.position.y,marker.end.y):
+				for x in range(marker.position.x,marker.end.x):
+					book += int(_room_luma(image.get_pixel(x,y)) >= 220)
+			if book < 40:
+				print("PORT_ORDINARY_MARKER_REFUSED pc=",vm.pc," bright=",book)
+				break
+			lowest_book = mini(lowest_book,book)
+			if outgoing_body != null:
+				var delta := _ordinary_turnover(outgoing_body,image)
+				if mini(delta.x,delta.y) < 30:
+					print("PORT_ORDINARY_TURNOVER_REFUSED pc=",vm.pc," ink=",delta)
+					break
+				lowest_turnover = mini(lowest_turnover,mini(delta.x,delta.y))
+			outgoing_body = image.duplicate()
 		if clear_projection and vm.pc <= 444:
 			_observe()
 			var marker: Vector2i = NOVEL_MARKER.get(vm.pc, Vector2i.ZERO)
@@ -145,7 +174,15 @@ func _run() -> void:
 						or vm.active_bg != 1260 or tree.rect("MesWin") != Rect2i(50,322,545,124) \
 						or not _room_optics(p.framebuffer.surface.image):
 					break
-				print("PORT_ROOM_PC790 observed=true hide_and_commit=true timers=", [room_stamps[736],room_stamps[758]])
+				print("PORT_ROOM observed=true hide_and_commit=true timers=", [room_stamps[736],room_stamps[758]])
+			if ordinary:
+				if vm.pc != 956 or vm.code.decode_u16(956) != 0x01 or vm.code.decode_s32(958) != 12 \
+						or vm.code.decode_u16(962) != 0x8e or vm.code.decode_u16(964) != 0x01 \
+						or vm.code.decode_s32(966) != 2000 or vm.code.decode_u16(970) != 0x48 \
+						or vm.code.decode_u16(972) != 0x42 or vm.code.decode_u16(992) != 0x49:
+					break
+				print("PORT_ORDINARY_PC956 min_book=",lowest_book," min_turnover=",lowest_turnover,
+					" ENV12_source_dispatch=962 timer=970 next_wait=994 not_clicked=true")
 			if last_letter and timer_ticks < 100:
 				break
 			if last_letter:
@@ -225,3 +262,18 @@ func _room_optics(image: Image) -> bool:
 		means.append(float(sum)/total)
 	return fractions[0] >= 45.0 and fractions[1] >= 45.0 and fractions[2] >= 10.0 \
 			and fractions[3] >= 45.0 and means[0]-means[1] >= 35.0 and means[0]-means[2] >= 20.0
+
+
+func _room_luma(color: Color) -> int:
+	return (77*roundi(color.r*255)+150*roundi(color.g*255)+29*roundi(color.b*255)+128) >> 8
+
+
+func _ordinary_turnover(before: Image, after: Image) -> Vector2i:
+	var changed := Vector2i.ZERO
+	for y in range(333,391):
+		for x in range(62,542):
+			var a := _room_luma(before.get_pixel(x,y))
+			var b := _room_luma(after.get_pixel(x,y))
+			changed.x += int(a >= 210 and b <= 165)
+			changed.y += int(b >= 210 and a <= 165)
+	return changed
