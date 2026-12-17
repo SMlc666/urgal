@@ -443,3 +443,12 @@ the same worker function. Other texture/cleanup paths can also reach heap
 release, so do not infer the caller from a later location flag. A qualified
 copy and a prior logical release are not proof of uploaded bytes, kernel
 page state, or original-game causation.
+
+A refined `released_before_guard_present_discard_first` or
+`released_before_guard_present_discard_second` qualifies only after exactly
+two tracked-swapchain discard attempts before the phase-four copy guard
+and with two earlier authenticated GDI workers on the same swapchain. They
+are fixture presents 1 and 2 (step 3 cannot enqueue a present). Failed,
+unattributed, reused-address or uncertain history retains the older
+classification. This is a passive chronology control, not a pin, DIB
+refresh, change to copy or upload, or claim about the original game.

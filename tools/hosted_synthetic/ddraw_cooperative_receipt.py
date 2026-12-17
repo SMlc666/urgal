@@ -16,7 +16,9 @@ SOURCE = re.compile(
     rb"generation 4 source (unverified|color_next|matches_prior_black|other) sysmem_valid ([01]) layout ("
     + b"|".join(x.encode() for x in sorted(LAYOUT_FAILURES | {"verified", "not_checked"})) + rb")\.")
 CREATION_TAG_REFUSAL = "layout_source_allocation_pointer_creation_tag"
-BIRTH = frozenset(("untracked","ambiguous","live_retained","live_owner_unbound",
+DISCARD_ORDINAL_BIRTH = frozenset(("released_before_guard_present_discard_first",
+                                  "released_before_guard_present_discard_second"))
+BIRTH = DISCARD_ORDINAL_BIRTH | frozenset(("untracked","ambiguous","live_retained","live_owner_unbound",
                    "released","released_address_reused","release_pending","release_failed",
                    "released_before_guard_present_discard","released_before_guard_unattributed"))
 ACTIVE = frozenset(("untracked","ambiguous","front_owner","back_owner"))
@@ -93,6 +95,13 @@ class SourceReceipt:
         if birth is not None and ("layout_"+layout != CREATION_TAG_REFUSAL
                                   or not valid_lifetime((birth.decode(),active.decode()))):
             return "source_unverified", "marker_invalid"
+        # Independently require one GDI copy on each of the three authenticated
+        # queues. In this fixture those are phases 1, 2, and 4, never phase 3.
+        if birth is not None and birth.decode() in DISCARD_ORDINAL_BIRTH:
+            earlier = [event.kind for event in backend[:boundary] if event.pid == owner
+                       and event.kind != "worker_return"]
+            if earlier != ["queue","copy","queue","copy"]:
+                return "source_unverified", "phase_unjoined"
         if ((layout == "verified") != (source != b"unverified")
                 or (layout == "not_checked") != (target != b"owned" or valid != b"1")):
             return "source_unverified", "marker_invalid"

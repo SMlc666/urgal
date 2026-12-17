@@ -118,6 +118,31 @@ class Receipt(TestCase):
                 else:
                     self.assertIsNone(lifetime)
 
+    def test_discard_ordinal_requires_both_prior_gdi_workers(self):
+        from ddraw_cooperative_receipt import CREATION_TAG_REFUSAL, SourceReceipt
+        source = SOURCE.replace(b"color_next sysmem_valid 1 layout verified",
+                                b"unverified sysmem_valid 1 layout source_allocation_pointer_creation_tag")
+        gl = Event(OWNER,WORKER,"gl_context",3)
+        fallback = Event(OWNER,WORKER,"fallback")
+        gl_tail = Event(OWNER,WORKER,"gl_tail")
+        other_backend = (Q,C,Q,gl,fallback,gl_tail,R)
+        for earlier,want in ((OFF,True), (other_backend,False)):
+            for suffix in ("first","second"):
+                with self.subTest(earlier=earlier,suffix=suffix):
+                    label = "released_before_guard_present_discard_"+suffix
+                    dst = DEST[:-1]+b" lifetime "+label.encode()+b" active back_owner."
+                    proof = SourceReceipt()
+                    proof.begin(OWNER,len(earlier))
+                    proof.feed(source,len(earlier)+2)
+                    proof.feed(dst,len(earlier)+2)
+                    verdict = proof.assess(earlier+(Q,C,R),positive=True)
+                    if want:
+                        self.assertEqual(verdict,("source_unverified",CREATION_TAG_REFUSAL))
+                        self.assertEqual(proof.qualified_lifetime(verdict),(label,"back_owner"))
+                    else:
+                        self.assertEqual(verdict,("source_unverified","phase_unjoined"))
+                        self.assertIsNone(proof.qualified_lifetime(verdict))
+
     def test_transport_parser_rejects_phase_leak_after_arming(self):
         trace = DirectDrawTrace(detail=True,cooperative=True)
         trace.arm()
@@ -224,6 +249,11 @@ with TemporaryDirectory() as work, patch.object(bridge,"private_environment",ret
                                  +control.replace("positive","nosync")+"\n",
                                  capture_output=True,text=True,timeout=10,check=True)
         self.assertEqual(relayed.stdout, control+"\n")
+        lines = [control.replace("discard:",f"discard_{suffix}:") for suffix in ("first","second")]
+        relayed = subprocess.run(["bash","-c","grep -Ex " + line.removesuffix(chr(92))],
+                                 input="\n".join(lines+[control.replace("discard:","discard_third:"),""]),
+                                 capture_output=True,text=True,timeout=10,check=True)
+        self.assertEqual(relayed.stdout.splitlines(),lines)
         for optical,nosync,lifetime,wanted in (
                 ("retained_black",("next_color","channel_quiet","verified"),
                  ("released_before_guard_present_discard","back_owner"),True),

@@ -89,18 +89,35 @@ static void test_release_before_guard(void)
     };
     struct urgal_ddraw_lifetime r;
     size_t i;
+    unsigned int count;
+    static const enum urgal_ddraw_epoch_state ordinals[] = {
+        URGAL_EPOCH_RELEASED_PRESENT_DISCARD_FIRST, URGAL_EPOCH_RELEASED_PRESENT_DISCARD_SECOND,
+    };
+    static const char *const labels[] = {
+        "released_before_guard_present_discard_first", "released_before_guard_present_discard_second",
+    };
+
+    for (i = 0; i < sizeof(ordinals) / sizeof(*ordinals); ++i)
+        for (count = 0; count < 4; ++count)
+        {
+            r = urgal_ddraw_lifetime_with_guard(1, 2, 1, ordinals[i], 1, ordinals[i], count, no, b);
+            require(!strcmp(r.birth, count == 2 ? labels[i] : "released_before_guard_present_discard"),
+                    "exactly_two_prior_attempts_for_ordinal");
+        }
+    r = urgal_ddraw_lifetime_with_guard(1, 2, 2, ordinals[0], 1, ordinals[0], 2, no, b);
+    require(!strcmp(r.birth, "released"), "foreign_epoch_has_no_ordinal");
 
     for (i = 0; i < sizeof(cases) / sizeof(*cases); ++i)
     {
-        r = urgal_ddraw_lifetime_with_guard(1, 2, cases[i].pre_epoch, cases[i].pre, 1, cases[i].post, no, b);
+        r = urgal_ddraw_lifetime_with_guard(1, 2, cases[i].pre_epoch, cases[i].pre, 1, cases[i].post, 2, no, b);
         require(!strcmp(r.birth, cases[i].expected) && !strcmp(r.active, "back_owner"), "before_guard_exact_epoch");
     }
 
     r = urgal_ddraw_lifetime_with_guard(1, 2, 1, URGAL_EPOCH_RELEASED_PRESENT_DISCARD,
-            1, URGAL_EPOCH_RELEASED_PRESENT_DISCARD, reused, b);
+            1, URGAL_EPOCH_RELEASED_PRESENT_DISCARD, 2, reused, b);
     require(!strcmp(r.birth, "released_address_reused"), "reused_must_not_hide_new_owner");
     r = urgal_ddraw_lifetime_with_guard(1, 2, 1, URGAL_EPOCH_RELEASED_PRESENT_DISCARD,
-            1, URGAL_EPOCH_RELEASED_PRESENT_DISCARD, b, b);
+            1, URGAL_EPOCH_RELEASED_PRESENT_DISCARD, 2, b, b);
     require(!strcmp(r.birth, "ambiguous"), "contradiction_must_not_prove_release_order");
 }
 
