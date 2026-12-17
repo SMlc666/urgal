@@ -76,8 +76,9 @@ jobs:
           work="$(mktemp -d -- "${RUNNER_TEMP}/urgal-queue-clock.XXXXXXXX")"
           trap 'rm -rf -- "$work"' EXIT
           cc -std=c11 -Wall -Wextra -Werror -O2 tools/hosted_audio_fixture/queue_monitor.c -o "$work/queue-monitor" -lpulse
+          cc -std=c11 -Wall -Wextra -Werror -O2 tools/hosted_audio_fixture/queue_player.c -o "$work/queue-player" -lpulse
           /usr/bin/python3 -B tools/hosted_audio_fixture/check_queue_clock.py --self-test
-          timeout --foreground --kill-after=12s 32s /usr/bin/python3 -B tools/hosted_audio_fixture/check_queue_clock.py "$work/queue-monitor"
+          timeout --foreground --kill-after=12s 32s /usr/bin/python3 -B tools/hosted_audio_fixture/check_queue_clock.py "$work/queue-monitor" "$work/queue-player"
       - name: Verify generated Wine and Godot signals in two private null sinks
         run: |
           set -eu

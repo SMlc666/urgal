@@ -14,6 +14,7 @@ import tempfile
 import time
 
 from check import RATE, environment, launch, modules, obs, pactl, stream_on, topology, wait_owned
+from queue_pilot import pilot, self_test as pilot_self_test, waveform
 from queue_clock_probe import (AFTER, BEFORE, ActionBracket, MAX_EXTENT, QueueReply,
                                Span, queue_sample_span, relation)
 
@@ -125,29 +126,37 @@ def socket_key(path):
     return node.st_dev, node.st_ino
 
 
-def admit(kind, target, endpoint, process, optional=False):
-    if not obs.leader_running(process) or namespace(process.pid) != namespace(os.getpid()):
+def admit(kind, target, endpoint, process, optional=False, loading=False):
+    if not obs.leader_running(process):
+        raise ValueError("prebuffer_producer_refused" if kind == "sink-inputs" else "process_owner")
+    if namespace(process.pid) != namespace(os.getpid()):
         raise ValueError("process_owner")
     rows = pactl(kind)
     idx = stream_on(rows, target, endpoint, optional=optional)
-    if idx is not None and (rows[0].get("corked") is not False or
-            rows[0].get("properties", {}).get("application.process.id") != str(process.pid)):
-        raise ValueError("stream_owner")
+    if idx is not None:
+        if (rows[0].get("properties", {}).get("application.process.id") != str(process.pid)
+                or rows[0].get("sample_specification") != "s16le 2ch 44100Hz"):
+            raise ValueError("stream_owner")
+        corked = rows[0].get("corked")
+        if loading and corked is True:
+            return None
+        if corked is not False:
+            raise ValueError("stream_owner")
     return idx
 
 
-def wait_stream(kind, target, endpoint, process):
+def wait_stream(kind, target, endpoint, process, *, loading=False):
     deadline = time.monotonic() + 2
     while time.monotonic() < deadline:
         obs.STOP.checkpoint()
-        index = admit(kind, target, endpoint, process, optional=True)
+        index = admit(kind, target, endpoint, process, optional=True, loading=loading)
         if index is not None:
             return index
         time.sleep(.03)
     raise ValueError("stream_admission")
 
 
-def run(monitor):
+def run(monitor, player):
     os.umask(0o077)
     obs.enable_subreaper()
     with tempfile.TemporaryDirectory(prefix="urgal-queue-clock-", dir="/tmp") as raw, contextlib.ExitStack() as stack:
@@ -170,8 +179,9 @@ def run(monitor):
         pair = topology(pactl("sinks"), pactl("sources"), modules())
         if pactl("sink-inputs") != [] or pactl("source-outputs") != []:
             raise ValueError("dirty_start")
+        generated = waveform()
         with (root / "generated").open("xb") as f:
-            f.write(put_tones())
+            f.write(generated)
         output = stack.enter_context((root / "retained").open("x+b"))
         trace = stack.enter_context((root / "trace").open("x+b"))
         recorder_stack = stack.enter_context(contextlib.ExitStack())
@@ -187,11 +197,10 @@ def run(monitor):
         if namespace(helper.pid) != namespace(os.getpid()):
             raise ValueError("clock_namespace")
         lease = object()
-        producer = launch(["pacat", "--playback", "--raw", "--device=sr_audio_fixture",
-                           "--format=s16le", "--rate=44100", "--channels=2", "--latency-msec=25",
-                           str(root / "generated")])
-        stack.callback(obs.terminate, producer)
-        producer_index = wait_stream("sink-inputs", pair[0], "sink", producer)
+        producer_stack = stack.enter_context(contextlib.ExitStack())
+        producer = launch([str(player), str(root / "generated")])
+        producer_stack.callback(obs.terminate, producer)
+        producer_index = wait_stream("sink-inputs", pair[0], "sink", producer, loading=True)
         start = mono()
         action = None
         while mono() - start < OBSERVATION_SECONDS * NS:
@@ -217,6 +226,9 @@ def run(monitor):
             raise ValueError("terminal_binding")
 
         recorder_stack.close()
+        producer_stack.close()
+        if producer.returncode != 0:
+            raise ValueError("prebuffer_producer_refused")
         if recorder.returncode != 0:
             raise ValueError("recorder_refused")
         rows = timing_rows(os.pread(trace.fileno(), TRACE_LIMIT + 1, 0), rec, pair[1], lease)
@@ -226,7 +238,7 @@ def run(monitor):
         # A final drained suffix may be newer than the last timing request.
         # That suffix cannot be used by the bracket reader.
         extent = min(len(pcm), rows[-1].write_index)
-        early, late = markers(pcm[:extent])
+        early, late = pilot(pcm, generated, extent)
         if (relation(lease, queue_sample_span(lease, rows, extent, early), action) != BEFORE
                 or relation(lease, queue_sample_span(lease, rows, extent, late), action) != AFTER):
             raise ValueError("queue_order")
@@ -234,7 +246,22 @@ def run(monitor):
 
 
 def self_test():
-    early, late = markers(put_tones())
+    pilot_self_test()
+    old = put_tones()
+    early, late = markers(old)
+    # Replay the two previously opaque classifier outcomes using generated data.
+    b = RATE * 4 // 50
+    for data, reason in (
+        (old[:(LATE_BEGIN // 2 + 7) * b], "generated_late_short"),
+        (old[:43 * b] + bytes(b) + old[44 * b:], "generated_early_split"),
+    ):
+        try:
+            markers(data)
+        except ValueError as err:
+            if str(err) == reason:
+                continue
+            raise
+        raise AssertionError(reason)
     if not EARLY_BEGIN * RATE * 4 // 100 < early < EARLY_END * RATE * 4 // 100 or not (
             LATE_BEGIN * RATE * 4 // 100 < late < LATE_END * RATE * 4 // 100):
         raise ValueError("synthetic_marker_control")
@@ -260,13 +287,14 @@ if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["--self-test"]:
             self_test()
-        elif len(sys.argv) == 2:
-            monitor = Path(sys.argv[1]).resolve(strict=True)
-            meta = monitor.stat()
-            if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid()
-                    or not 0 < meta.st_size <= 1024 * 1024):
-                raise ValueError("monitor_pin")
-            run(monitor)
+        elif len(sys.argv) == 3:
+            monitor, player = (Path(arg).resolve(strict=True) for arg in sys.argv[1:])
+            for executable in (monitor, player):
+                meta = executable.stat()
+                if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid()
+                        or not 0 < meta.st_size <= 1024 * 1024):
+                    raise ValueError("monitor_pin")
+            run(monitor, player)
         else:
             raise ValueError("arguments")
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -278,7 +306,11 @@ if __name__ == "__main__":
             "trace_shape", "trace_owner", "action_pipe", "socket_owner",
             "process_owner", "stream_owner", "stream_admission", "clock_namespace",
             "dirty_start", "lease_changed", "terminal_binding", "recorder_refused",
-            "queue_order", "monitor_pin", "arguments",
+            "queue_order", "monitor_pin", "arguments", "prebuffer_producer_refused",
+            "pilot_extent", "pilot_offset_changed", "pilot_payload_changed",
+            "pilot_retained_short", "pilot_queue_prefix_short",
+            "pilot_early_absent", "pilot_bridge_absent", "pilot_late_absent", "pilot_tail_absent",
+            "pilot_early_ambiguous", "pilot_bridge_ambiguous", "pilot_late_ambiguous", "pilot_tail_ambiguous",
         })
         label = str(exc) if type(exc) is ValueError and str(exc) in categories else "fixture_environment"
         print("SYNTHETIC_LIVE_RECORD_QUEUE_ORDER=NOT_RUN reason=" + label, flush=True)
