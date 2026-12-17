@@ -65,3 +65,10 @@ verified letter and the following settled message. This diagnostic
 includes the ordinary advance and reveal; it does not measure input
 delivery, the first visible glyph, audio, or display completion. It is
 not a pass/fail timing tolerance.
+
+The same dispatcher reports the retained ordinary-message interval from
+`TSubWin+0x1f0` and the game's text delay percentage. A retained interval
+of zero is meaningful; `-1` means absent or invalid. Native Mes setup at
+`0x43136c` stores zero if the parent MesWin is hidden at entry; this is
+one possible cause, not something a later observation of the skip flag can
+establish. Pacing values are diagnostic only and do not change route matching.

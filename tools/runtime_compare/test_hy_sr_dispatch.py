@@ -54,6 +54,7 @@ def memory(*, patched=False):
     return [
         (DISPATCH, list(bytes.fromhex("558bec83c4d0535657" if not patched else "cc8bec83c4d0535657"))),
         (0x587AB8, packed(AVG)), (AVG, packed(0x588204)), (AVG + 0x54, [1, 1]),
+        (AVG + 0x82, [0, 0, 0]), (0x5FD10C, packed(100)), (SUB + 0x1F0, packed(150)),
         (AVG + 0x68, packed(VM)), (AVG + 0x74, packed(SUB)),
         (SUB, packed(0x5875EC)), (SUB + 0xA8, packed(PANEL, TEXT)),
         (SUB + 0x50, packed(MBACK)), (SUB + 0x58, packed(MTEXT, MWAIT)), (SUB + 0x78, packed(MES)),
@@ -133,6 +134,11 @@ class HyDispatchTests(unittest.TestCase):
         self.assertEqual((a["message_controls_known"], a["message_text_visible"],
                           a["message_wait_visible"], a["novel_wait_visible"]), (True, True, True, False))
         self.assertEqual((b["message_controls_known"], b["message_wait_visible"]), (False, False))
+        self.assertEqual((a["message_cell_delay_units"], a["user_delay_percent"],
+                          a["message_skip_at_observation"]), (150, 100, False))
+        self.assertEqual(b["message_cell_delay_units"], -1)
+        instant = host_row(run(invocation(pc=172, tail=[(SUB + 0x1F0, packed(0))]))["messages"][0])
+        self.assertEqual(instant["fields"]["message_cell_delay_units"], 0)
 
     def test_wrong_site_context_and_process_create_no_evidence(self):
         for settings in (dict(patched=True), dict(arch="x64"), dict(size=0x260000), dict(wrong_path=True)):

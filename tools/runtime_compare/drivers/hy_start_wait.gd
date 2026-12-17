@@ -66,6 +66,10 @@ func _run() -> void:
 			_tap(player.framebuffer.get_global_rect().get_center())
 			deadline = Time.get_ticks_msec() + 22000
 			continue
+		if advanced:
+			print("HY_PORT_PACING cell_delay_units=%d user_delay_percent=%d skip_at_wait=%d" % [
+				player._typewriter_interval(), player.config_state.text_speed, int(player.avg_skip_mode),
+			])
 		host.stop_game()
 		print("HY_PORT_WAIT=OBSERVED start_pairs=1 advance_pairs=%d" % int(advanced))
 		quit(0)
