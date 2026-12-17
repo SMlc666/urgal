@@ -12,7 +12,7 @@ const BUTTON_TYPE = BASE + 0x1c9e94;
 let listener = null;
 const STAGES = [
     'no_pump', 'pump_seen', 'common_wait', 'wait_context',
-    'owner_verified', 'title_verified', 'panel_verified', 'start_verified', 'ready'
+    'owner_verified', 'title_verified', 'panel_verified', 'menu_verified', 'start_verified', 'ready'
 ];
 let stage = 0;
 const reached = n => { stage = Math.max(stage, n); };
@@ -48,16 +48,21 @@ function titleReady(owner, hyp) {
     if (!typed(title, TITLE_TYPE, 0xb0) || u8(title + 0xa4) !== 1)
         return null;
     reached(5);
-    const root = u32(hyp + 0x4d8), panel = u32(title + 0x50), start = u32(title + 0x58);
+    const root = u32(hyp + 0x4d8), panel = u32(title + 0x50);
+    const menu = u32(title + 0x54), start = u32(title + 0x58);
     if (root === panel || title === panel || !data(root, 4)
         || !typed(panel, PANEL_TYPE, 0x30) || u32(panel + 0x2c) !== root || !active(panel))
         return null;
     reached(6);
-    if (root === start || title === start || !typed(start, BUTTON_TYPE, 0x30)
-        || u32(start + 0x2c) !== panel || u32(title + 0xac) !== start || !active(start))
+    if (menu === root || menu === panel || !typed(menu, PANEL_TYPE, 0x30)
+        || u32(menu + 0x2c) !== panel || !active(menu))
         return null;
     reached(7);
-    return [owner, hyp, title, root, panel, start];
+    if (root === start || title === start || !typed(start, BUTTON_TYPE, 0x30)
+        || u32(start + 0x2c) !== menu || u32(title + 0xac) !== start || !active(start))
+        return null;
+    reached(8);
+    return [owner, hyp, title, root, panel, menu, start];
 }
 
 function matches(site, expected) {
@@ -100,7 +105,7 @@ rpc.exports = {
                     if (second === null || !first.every((value, index) => value === second[index]))
                         return;
                     terminal = true;
-                    reached(8);
+                    reached(9);
                     send({schema: 1, event: 'hy.ui.pump', fields: {surface: 'title', start_ready: true}});
                 } catch (_) {
                     terminal = true;
