@@ -9,19 +9,19 @@ checks x86 Windows, main module path/base/size and the exact code anchors.
 For disk build `2acc9a82…`, `0x4167e4` is the common UI pump. At its entry,
 `0x41f11e` / return `0x41f123` identifies the native blocking UI wrapper. It
 supplies the global Hypatia renderer in EAX, and the waiting supervisor in
-EDX (copied from EBX); the prologue retains the title supervisor in its
-saved EBX and uses a 0x34-byte EBP-to-ESP span at this call. `0x41f0f5` clears
-the completion byte `+0x34`. The supervisor global
+EDX (copied from EBX). `0x41f0f5` clears the completion byte `+0x34`.
+The supervisor global
 `[0x5dc744] → 0x583954` is bound at `0x4158aa..0x4158b5` to the constructor's
 type (`0x584824`), and dispatch through `0x41eec0` uses that same instance.
-That global must agree with both registers and the saved stack owner. At
-`0x41f123` the wrapper loops only when
+That global must agree with both owner registers, and the renderer global
+must agree with EAX. At `0x41f123` the wrapper loops only when
 `+0x0c` and `+0x34` remain clear.
 
 For the first enabled surface, its direct wrapper caller return
 `0x41fed0` is after init, transition, panel attachment and input setup, not
-during startup. `0x41febe` clears the supervisor's title-close byte
-`+0x39`. The global at `0x5dc75c` binds the typed TTitleMenu
+during startup. This call site is evidence for the component state, not
+an admission requirement: one common pump can serve several surfaces.
+`0x41febe` clears the supervisor's title-close byte `+0x39`. The global at `0x5dc75c` binds the typed TTitleMenu
 (`0x58a4e4`); its initialized byte at `+0xa4` and copied button pointer
 `+0xac` come from `0x442c6c`. Its RTTI field table at `0x58a520` names
 the panel at `+0x50` and BtnStart at `+0x58`. The panel was attached
@@ -32,8 +32,9 @@ and validity samples reject torn readiness.
 
 A single first admitted callback per launched process reports
 `{"schema":1,"event":"hy.ui.pump","fields":{"surface":"title","start_ready":true}}`.
-Different caller, pending/closing owner, hidden/disabled button or changed
-binding gives no admission. An unreadable admitted context emits one fixed
+A different immediate caller than the common blocking wrapper, a
+pending/closing owner, a detached or hidden/disabled component, or a
+changed binding gives no admission. An unreadable admitted context emits one fixed
 `context_unavailable`; host decoder rejects other shapes, injected data,
 and untyped values. Addresses and samples never cross the callback wire.
 The adapter offers a host receipt timestamp only. More surfaces may add
@@ -55,8 +56,8 @@ only the logical checkpoint comparison and fixed failure reasons.
 For diagnosis only, the host may read `progress()` before owned-process
 cleanup, displaying only one fixed stage name from `hy_sr_ui_pump.PROGRESS`.
 It reports the furthest proof reached: `no_pump`, `pump_seen`, `common_wait`,
-`title_caller` (bounded wrapper frame and top-level caller), `title_frame`
-(saved/runtime owner and renderer argument form), `owner_verified`
+`wait_context` (live owner and renderer arguments at the common wait),
+`owner_verified`
 (global and state checks), `title_verified`, `panel_verified`,
 `start_verified` (one full sample), or `ready` (second matching sample).
 No intermediate stage authorizes input. The accessor reads no game

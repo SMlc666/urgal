@@ -3,7 +3,6 @@
 
 const BASE = 0x400000, IMAGE_SIZE = 0x251000;
 const PUMP = BASE + 0x167e4, WAIT_RETURN = BASE + 0x1f123;
-const TITLE_RETURN = BASE + 0x1fed0;
 const HYP_SLOT = BASE + 0x1dc740, HYP_GLOBAL = BASE + 0x18155c;
 const OWNER_SLOT = BASE + 0x1dc744, OWNER_GLOBAL = BASE + 0x183954;
 const TITLE_SLOT = BASE + 0x1dc75c, TITLE_GLOBAL = BASE + 0x18a080;
@@ -12,7 +11,7 @@ const TITLE_TYPE = BASE + 0x18a4e4, PANEL_TYPE = BASE + 0x1c9d20;
 const BUTTON_TYPE = BASE + 0x1c9e94;
 let listener = null;
 const STAGES = [
-    'no_pump', 'pump_seen', 'common_wait', 'title_caller', 'title_frame',
+    'no_pump', 'pump_seen', 'common_wait', 'wait_context',
     'owner_verified', 'title_verified', 'panel_verified', 'start_verified', 'ready'
 ];
 let stage = 0;
@@ -44,21 +43,21 @@ function titleReady(owner, hyp) {
         || !typed(owner, OWNER_TYPE, 0x3c) || u8(owner + 0x0c) !== 0
         || u8(owner + 0x34) !== 0 || u8(owner + 0x39) !== 0)
         return null;
-    reached(5);
+    reached(4);
     const title = boundGlobal(TITLE_SLOT, TITLE_GLOBAL);
     if (!typed(title, TITLE_TYPE, 0xb0) || u8(title + 0xa4) !== 1)
         return null;
-    reached(6);
+    reached(5);
     const root = u32(hyp + 0x4d8), panel = u32(title + 0x50), start = u32(title + 0x58);
     if (root === panel || title === panel || !data(root, 4)
         || !typed(panel, PANEL_TYPE, 0x30) || u32(panel + 0x2c) !== root || !active(panel))
         return null;
-    reached(7);
+    reached(6);
     if (root === start || title === start || !typed(start, BUTTON_TYPE, 0x30)
         || u32(start + 0x2c) !== panel || u32(title + 0xac) !== start || !active(start))
         return null;
-    reached(8);
-    return [title, root, panel, start];
+    reached(7);
+    return [owner, hyp, title, root, panel, start];
 }
 
 function matches(site, expected) {
@@ -75,8 +74,7 @@ rpc.exports = {
             || module.base.toUInt32() !== BASE || module.size !== IMAGE_SIZE
             || typeof expectedPath !== 'string' || windowsPath(module.path) !== windowsPath(expectedPath)
             || !matches(PUMP, [0x55, 0x8b, 0xec, 0x83, 0xc4, 0xd8, 0x53, 0x56, 0x57])
-            || !matches(WAIT_RETURN - 5, [0xe8, 0xc1, 0x76, 0xff, 0xff])
-            || !matches(TITLE_RETURN - 5, [0xe8, 0x10, 0xf2, 0xff, 0xff]))
+            || !matches(WAIT_RETURN - 5, [0xe8, 0xc1, 0x76, 0xff, 0xff]))
             return false;
 
         let terminal = false;
@@ -87,25 +85,22 @@ rpc.exports = {
                 if (this.returnAddress.toUInt32() !== WAIT_RETURN) return;
                 reached(2);
                 try {
-                    const {esp, ebp, eax, ebx, edx} = this.context;
-                    const frame = ebp.toUInt32(), stack = esp.toUInt32();
+                    const {eax, ebx, edx} = this.context;
                     const hyp = eax.toUInt32(), owner = edx.toUInt32();
-                    // At the direct CALL the wrapper has allocated 0x24 bytes, saved three
-                    // registers, and pushed the pump return. No broad stack scan is used.
-                    if (!data(stack, 0x3c) || frame - stack !== 0x34 || u32(frame + 4) !== TITLE_RETURN)
+                    // The common wrapper supplies the live renderer and owner.
+                    // Detect the title by its active typed component tree, not
+                    // the wrapper's outer caller or a specific stack frame.
+                    if (!data(owner, 0x3c) || ebx.toUInt32() !== owner
+                        || !data(hyp, 0x4dc) || hyp === owner)
                         return;
                     reached(3);
-                    if (!data(owner, 0x3c) || ebx.toUInt32() !== owner
-                        || u32(frame - 0x28) !== owner || !data(hyp, 0x4dc) || hyp === owner)
-                        return;
-                    reached(4);
                     const first = titleReady(owner, hyp);
                     if (first === null) return;
                     const second = titleReady(owner, hyp);
                     if (second === null || !first.every((value, index) => value === second[index]))
                         return;
                     terminal = true;
-                    reached(9);
+                    reached(8);
                     send({schema: 1, event: 'hy.ui.pump', fields: {surface: 'title', start_ready: true}});
                 } catch (_) {
                     terminal = true;

@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 from bind_hy_letter_profile import bind_port_tree
 from compare import compare, load_profile, Refused
@@ -28,9 +29,16 @@ def compare_owned(game, godot, run, codec):
         return not_run("unverified_port_tree")
     profile = load_profile(io.BytesIO(json.dumps(bind_port_tree(tree)).encode()))
     try:
-        native = subprocess.run([sys.executable, "-B", str(HERE / "capture_hy_inline.py"), str(game), tree],
-                                cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                timeout=125, check=False)
+        argv = [sys.executable, "-B", str(HERE / "capture_hy_inline.py"), str(game), tree]
+        # A terminated Windows capture child is not required to close every
+        # descendant's inherited stdout handle before its receipt is readable.
+        with tempfile.TemporaryFile(dir=run) as capture_stdout:
+            native = subprocess.run(argv, cwd=ROOT, stdin=subprocess.DEVNULL,
+                                    stdout=capture_stdout, timeout=125, check=False)
+            capture_stdout.seek(0)
+            original_trace = capture_stdout.read(65537)
+        if len(original_trace) > 65536:
+            return not_run("original_trace_unavailable")
     except subprocess.TimeoutExpired:
         return not_run("original_host_timeout")
     if native.returncode:
@@ -68,7 +76,7 @@ def compare_owned(game, godot, run, codec):
     with (run / "trace/runtime.jsonl").open("rb") as f:
         rows = project(profile, "right", f)
     right = io.BytesIO("".join(json.dumps(row) + "\n" for row in rows).encode())
-    outcome = compare(profile, io.BytesIO(native.stdout), right)
+    outcome = compare(profile, io.BytesIO(original_trace), right)
     outcome["port_tree"] = tree
     return outcome, {"pass":0, "diff":1, "not_run":2}[outcome["status"]]
 
