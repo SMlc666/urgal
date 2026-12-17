@@ -38,8 +38,8 @@ class Tests(unittest.TestCase):
                 h.inner(Path("/not-read"),"/not-executed")
 
     def test_outer_uses_cache_restore_without_lookup_or_export_and_passes_no_capability(self):
-        for cached in (False,True):
-            with self.subTest(cached=cached), tempfile.TemporaryDirectory() as d:
+        for room,cached in ((False,False),(False,True),(True,False),(True,True)):
+            with self.subTest(room=room,cached=cached), tempfile.TemporaryDirectory() as d:
                 temp=Path(d).resolve()
                 godot=temp/"yzk2godot-godot-4.7"/mode.seed.GODOT_NAME
                 godot.parent.mkdir()
@@ -52,16 +52,16 @@ class Tests(unittest.TestCase):
                     self.assertEqual(cmd[-3],"_worker")
                     self.assertEqual(cmd[-1],str(godot))
                     raw=kw["env"]
-                    self.assertEqual(raw[h.PORT_NATURAL_PC134_WORKER],"1")
+                    self.assertEqual(raw[h.PORT_NATURAL_PC134_WORKER],"room" if room else "1")
                     self.assertEqual(raw[h.MATCHED_NOSYNC_WORKER],"1")
                     self.assertTrue(mode.authorized_worker(raw))
                     self.assertNotIn(mode.seed.KEY_NAME,raw)
                     run=Path(cmd[-2])
                     self.assertFalse(os.path.lexists(run/".seal-enabled"))
-                    (run/"report.json").write_text(json.dumps(mode.result(mode.OBSERVED)))
+                    (run/"report.json").write_text(json.dumps(mode.result(mode.ROOM_OBSERVED,room=True) if room else mode.result(mode.OBSERVED)))
                     return SimpleNamespace(returncode=2)
                 output=io.StringIO()
-                with (patch.dict(os.environ,env,clear=True),patch.object(sys,"argv",["hosted.py",mode.MODE]),
+                with (patch.dict(os.environ,env,clear=True),patch.object(sys,"argv",["hosted.py",mode.ROOM_MODE if room else mode.MODE]),
                       patch("opening_zip_cache.OriginalCache",return_value=cache),
                       patch("opening_evidence.publish") as seal,patch.object(h,"fetch") as fetch,
                       patch.object(h,"unpack"),patch.object(h,"set_diagnostic_nosync"),
@@ -70,6 +70,8 @@ class Tests(unittest.TestCase):
                     code=h.main()
                 self.assertEqual(code,0 if cached else 2)
                 self.assertIn("ORIGINAL_PAIR=NOT_RUN",output.getvalue())
+                self.assertIn("OPENING_STORY_PORT_NATURAL_PC790=" if room else
+                              "OPENING_STORY_PORT_NATURAL_PC134=",output.getvalue())
                 self.assertNotIn("test-only",output.getvalue())
                 self.assertEqual(launched.call_count,int(cached))
                 cache.restore.assert_called_once()

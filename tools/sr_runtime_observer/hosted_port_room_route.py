@@ -195,7 +195,7 @@ def _owner_scope(window, *, depth=24):
         api.XCloseDisplay(display)
 
 
-def _bracket(window, projection, phase, *, clock, owner):
+def _bracket(window, projection, phase, *, clock, owner, grab=None):
     lo = clock()
     # Timing includes both checks. Even an image-free timer/transient must
     # not borrow a fresh projection epoch from a lost or replaced window.
@@ -216,7 +216,7 @@ def _bracket(window, projection, phase, *, clock, owner):
     if before is not None and phase != "timer" and not (
             phase == "handoff" and before != room.ROOM_PC):
         mode = "RGB" if phase in ("source", "handoff", "ordinary") or before == State(INTERLUDE, "interlude") else "L"
-        image = window.grab().convert(mode)
+        image = (window.grab() if grab is None else grab()).convert(mode)
     after, after_quality = (projection.read_ordinary_diagnostic() if diagnose
                             else (projection.read(phase), None))
     check()
@@ -226,17 +226,22 @@ def _bracket(window, projection, phase, *, clock, owner):
     return Bracket(acquired, before, after)
 
 
-def _run(window, projection, checkpoint, *, through_956, clock, sleep, owner):
+def _run(window, projection, checkpoint, *, through_956, clock, sleep, owner, grab=None):
     """Keep one owned X receiver and one state projection for every gate."""
+    if grab is not None:
+        owner.check()
     record_scope(window)
     Window.command(window, "mousemove", *map(str, TARGET))
     record_scope(window)
     outer = clock() + (last.PREFIX_TO_TERMINAL_MS + room.MAX_MS + ordinary.MAX_MS)*NS_MS
 
     def frame(phase):
-        return _bracket(window, projection, phase, clock=clock, owner=owner)
+        return _bracket(window, projection, phase, clock=clock, owner=owner,
+                        **({"grab":grab} if grab is not None else {}))
 
     def click(approve, **options):
+        if grab is not None:
+            owner.check()
         return actuate(window, approve, checkpoint, **options)
 
     result = prefix._run(lambda: frame("prefix"), click, checkpoint, clock=clock, sleep=sleep,
@@ -271,6 +276,8 @@ def _run(window, projection, checkpoint, *, through_956, clock, sleep, owner):
         except Unobserved as exc:
             return {"status":"NOT_RUN", "stage":str(exc), "expected_pc":room.ROOM_PC}
     record_scope(window)
+    if grab is not None:
+        owner.check()
     return result
 
 
