@@ -103,3 +103,20 @@ generated optics. The preceding passive observer's original-resource
 port-only Window test is still separate evidence; no original process
 or native key was used. Neither the score procedure nor the current
 native-frame-rate and audio paths are tested generically by this probe.
+
+The generated Godot rhythm playback suite also checks the port-side
+callback on SR01 coordinates in an invented O/I/L chart and a controlled
+mix head, with no original files. A modeled Window key traverses
+`KogadoHyMainPlayer._input → HyFormInput.route → tick(0.0) →
+handle_musicu_key`. The test-only listener observes entry and return of
+the same request and controller; judgment reads the dispatch-time
+`_judgment_start`/current interval. It checks 0→35 and 0→8 on the first
+projected L, distinguishes a 35-point neighboring K, and follows the
+same row's modeled logical draw offsets. Release/echo, a wrong key,
+and a late event cannot supply a first-L commit.
+
+This is a CPU-side port fixture, not a physical input receipt, native
+judge call, scanout, or cross-end score/bounce result. Neither the port
+test nor the generated C callback reader supplies the independent
+owned X RECORD packet and same real native call-frame receipt still
+needed by the potential live route.
