@@ -17,6 +17,10 @@ from native import hy_sr_dispatch as vm, hy_sr_ui_pump as ui
 from native.windows_game_input import observe_owned_window, tap_owned_client
 
 VERSION = "17.25.2"
+# The pinned original waits for the ~189-second SROP.mpg before loading
+# the title. The post-click VM wait keeps its own previous 100-second budget.
+TITLE_TIMEOUT, WAIT_TIMEOUT = 230, 100
+CAPTURE_TIMEOUT = TITLE_TIMEOUT + WAIT_TIMEOUT + 25
 STAGED_CONFIG = "cf0c30e5bd81828a4197b6ce6371b03b733e3ac8bb71888b9509c64c5c9645d9"
 
 
@@ -32,9 +36,8 @@ def verified_game(game):
     return game, game / "SR.exe"
 
 
-def observe(device, cwd, exe, profile, already_exited, *, timeout=100, progress=lambda _phase: None):
+def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT, progress=lambda _phase: None):
     start = monotonic_ns()
-    deadline = monotonic() + timeout
     inbox, overflow, detached, exited = Queue(maxsize=256), Event(), Event(), Event()
     progress("spawn")
     child = device.spawn([str(exe)], cwd=str(cwd), stdio="pipe")
@@ -68,6 +71,7 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=100, progress=
         progress("resume")
         device.resume(child)
         progress("wait_title")
+        deadline = monotonic() + timeout
         pressed = False
         press_at = None
         next_window_check = monotonic() + 1
@@ -103,6 +107,7 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=100, progress=
                 if error:
                     return None, error
                 pressed = True
+                deadline = monotonic() + WAIT_TIMEOUT
                 progress("wait_script")
             else:
                 selected = normalize_state(profile, "left", row)

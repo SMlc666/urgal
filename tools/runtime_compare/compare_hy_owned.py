@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 from bind_hy_letter_profile import bind_port_tree
+from capture_hy_inline import CAPTURE_TIMEOUT
 from compare import compare, load_profile, Refused
 from compare_entis_owned import command, ROOT, HERE
 from normalize_observation import project
@@ -34,7 +35,7 @@ def compare_owned(game, godot, run, codec):
         # descendant's inherited stdout handle before its receipt is readable.
         with tempfile.TemporaryFile(dir=run) as capture_stdout:
             native = subprocess.run(argv, cwd=ROOT, stdin=subprocess.DEVNULL,
-                                    stdout=capture_stdout, timeout=125, check=False)
+                                    stdout=capture_stdout, timeout=CAPTURE_TIMEOUT, check=False)
             capture_stdout.seek(0)
             original_trace = capture_stdout.read(65537)
         if len(original_trace) > 65536:
