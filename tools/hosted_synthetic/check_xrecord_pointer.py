@@ -127,10 +127,14 @@ def key_child(x, xt, d, win, root, next_event):
     for kind in (KEY_PRESS, KEY_RELEASE):
         next_event(d, c.byref(event))
         e = Button.from_buffer(event)  # XKeyEvent shares the XButtonEvent core ABI.
-        require(e.type == kind and e.window == win and e.root == root and not e.subwindow
-                and not e.send_event and e.same_screen == 1
-                and e.state == 0 and score == (0 if kind == KEY_PRESS else 35),
-                "fixture_wrong_key_event")
+        if e.type == 34:  # Core X11 MappingNotify, not a physical key edge.
+            raise ValueError("fixture_key_child_mapping_notify")
+        require(e.type == kind, "fixture_key_child_edge_kind")
+        require(e.window == win and e.root == root and not e.subwindow,
+                "fixture_key_child_receiver")
+        require(not e.send_event and e.same_screen == 1, "fixture_key_child_flags")
+        require(e.state == 0, "fixture_key_child_modifiers")
+        require(score == (0 if kind == KEY_PRESS else 35), "fixture_key_child_score")
         if e.button != code:
             # The generated owner can consume an unrelated key, but never score it.
             signal.pause()
