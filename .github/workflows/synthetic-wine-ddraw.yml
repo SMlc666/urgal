@@ -1,0 +1,88 @@
+name: Synthetic Wine 9 DirectDraw Flip
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/synthetic-wine-ddraw.yml
+      - tools/hosted_synthetic/wine_ddraw_fixture.c
+      - 'tools/hosted_synthetic/wine9_ddraw_source/**'
+      - tools/hosted_synthetic/check_wine_ddraw.py
+      - tools/hosted_synthetic/ddraw_execution_trace.py
+      - tools/hosted_synthetic/ddraw_gdi_route.py
+      - tools/hosted_synthetic/test_ddraw_gdi_route.py
+      - tools/hosted_synthetic/wine_gdi_relay.py
+      - tools/hosted_synthetic/observe.py
+      - tools/sr_runtime_observer/wine_present_trace.py
+      - tools/sr_runtime_observer/wine_virtual_desktop.py
+      - tools/sr_runtime_observer/opening_x11_diagnostic.py
+  workflow_dispatch:
+    inputs:
+      ddraw_stage4_detail:
+        description: Baseline only with private, bounded Wine worker/WGL route diagnostics
+        type: boolean
+        required: false
+        default: false
+      ddraw_stage4_gdi:
+        description: Also correlate the generated positive phase-four Wined3D BitBlt relay
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  directdraw:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 11
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify asset-free checkout and install qualified Wine and a PE32 compiler
+        run: |
+          bash tools/asset_free_ci_guard.sh
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wine=9.0~repack-4build3 wine32:i386=9.0~repack-4build3 libwine:i386=9.0~repack-4build3 gcc-mingw-w64-i686-win32 xvfb xauth x11-utils xdotool python3-pil python3-numpy libgl1-mesa-dri libglx-mesa0
+      - name: Observe separately bound generated positive and NoSync Flip profiles
+        env:
+          DDRAW_STAGE4_DETAIL: ${{ github.event_name == 'workflow_dispatch' && inputs.ddraw_stage4_detail && '1' || '0' }}
+          DDRAW_STAGE4_GDI: ${{ github.event_name == 'workflow_dispatch' && inputs.ddraw_stage4_gdi && '1' || '0' }}
+          DDRAW_STAGE4_PR_DETAIL: ${{ github.event_name == 'pull_request' && github.repository == 'SMlc666/urgal' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'dot/51-synthetic-wine-ddraw' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d -- "$RUNNER_TEMP/urgal-ddraw.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          export HOME="$work/home" TMPDIR="$work/tmp" XDG_CACHE_HOME="$work/cache" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" XDG_STATE_HOME="$work/state"
+          mkdir -p -- "$HOME" "$TMPDIR" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
+          export URGAL_SR_DIR='' KOGADO_SR_DIR='' YOSUGA_GAME_DIR=''
+          export LIBGL_ALWAYS_SOFTWARE=1 WINEARCH=win32 WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml=' LC_ALL=C.UTF-8
+          unset DISPLAY XAUTHORITY WAYLAND_DISPLAY
+          i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 -mwindows -o "$work/wine-ddraw.exe" tools/hosted_synthetic/wine_ddraw_fixture.c -lddraw -ldxguid -luser32
+          file "$work/wine-ddraw.exe" | grep -Eq 'PE32 executable .*Intel 80386'
+          /usr/bin/python3 -B tools/hosted_synthetic/check_wine_ddraw.py --self-test
+          cc -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -o "$work/source565-controls" tools/hosted_synthetic/wine9_ddraw_source/test_source565.c
+          "$work/source565-controls"
+          PYTHONPATH=tools/sr_runtime_observer:tools/hosted_synthetic /usr/bin/python3 -B -m unittest test_ddraw_gdi_route
+          if [[ "$DDRAW_STAGE4_GDI" = 1 ]]; then
+            timeout --foreground --kill-after=25s 220s /usr/bin/python3 -X faulthandler -B tools/hosted_synthetic/check_wine_ddraw.py --gdi-relay "$work"
+            exit $?
+          fi
+          if [[ "$DDRAW_STAGE4_DETAIL" = 1 ]]; then
+            timeout --foreground --kill-after=25s 220s /usr/bin/python3 -X faulthandler -B tools/hosted_synthetic/check_wine_ddraw.py --trace-detail "$work"
+            exit $?
+          fi
+          baseline=0
+          control=0
+          timeout --foreground --kill-after=25s 220s /usr/bin/python3 -X faulthandler -B tools/hosted_synthetic/check_wine_ddraw.py "$work" || baseline=$?
+          timeout --foreground --kill-after=25s 220s /usr/bin/python3 -X faulthandler -B tools/hosted_synthetic/check_wine_ddraw.py --no-withhold "$work" || control=$?
+          detail=0
+          if [[ "$DDRAW_STAGE4_PR_DETAIL" = 1 ]]; then
+            mkdir -m 700 -- "$work/execution"
+            cp -- "$work/wine-ddraw.exe" "$work/execution/wine-ddraw.exe"
+            timeout --foreground --kill-after=25s 115s /usr/bin/python3 -X faulthandler -B tools/hosted_synthetic/check_wine_ddraw.py --gdi-relay "$work/execution" || detail=$?
+          fi
+          test "$baseline" = 0 && test "$control" = 0 && test "$detail" = 0

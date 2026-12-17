@@ -1,0 +1,79 @@
+name: Generated Wine Noble i386 build
+
+on:
+  pull_request:
+    branches: [main]
+    types: [labeled]
+    paths:
+      - .github/workflows/synthetic-wine-noble-i386.yml
+      - 'tools/hosted_synthetic/wine9_ddraw_source/**'
+  workflow_dispatch:
+    inputs:
+      build_generated_wine:
+        description: Build-only, from the same-repository DirectDraw diagnostic branch
+        type: boolean
+        required: true
+        default: false
+      run_generated_wine_cold_smoke:
+        description: Also load the same-job custom Wine in an empty generated prefix
+        type: boolean
+        required: false
+        default: false
+      run_generated_wine_visual_baseline:
+        description: Run only the same-job generated positive/NoSync visual baseline after build
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: synthetic-noble-i386-directdraw
+  cancel-in-progress: false
+
+jobs:
+  build-only:
+    if: >-
+      github.repository == 'SMlc666/urgal' &&
+      ((github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.base.repo.full_name == github.repository &&
+        github.head_ref == 'dot/51-synthetic-wine-ddraw' &&
+        github.event.action == 'labeled' &&
+        (github.event.label.name == 'generated-wine-cold-smoke' ||
+         github.event.label.name == 'generated-wine-visual-baseline' ||
+         (github.event.label.name == 'generated-wine-cooperative-source' &&
+          github.actor == github.repository_owner && github.triggering_actor == github.repository_owner))) ||
+       (github.event_name == 'workflow_dispatch' &&
+        github.ref == 'refs/heads/dot/51-synthetic-wine-ddraw' &&
+        inputs.build_generated_wine))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify asset-free checkout
+        run: |
+          bash tools/asset_free_ci_guard.sh
+          python3 -B -m unittest discover -s tools/hosted_synthetic/wine9_ddraw_source -p test_cold_marker.py
+          bash tools/hosted_synthetic/wine9_ddraw_source/test_cold_lifecycle.sh
+      - name: Install signed Ubuntu bootstrap tooling on the ephemeral runner
+        run: bash tools/hosted_synthetic/wine9_ddraw_source/apt-noble-outer.sh bootstrap
+      - name: Build custom Wine i386 with one optional generated proof
+        env:
+          URGAL_NOBLE_COLD: >-
+            ${{ ((github.event_name == 'workflow_dispatch' &&
+                  inputs.run_generated_wine_cold_smoke && !inputs.run_generated_wine_visual_baseline) ||
+                 (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+                  github.event.label.name == 'generated-wine-cold-smoke')) && '1' || '0' }}
+          URGAL_NOBLE_VISUAL: >-
+            ${{ ((github.event_name == 'workflow_dispatch' && inputs.run_generated_wine_visual_baseline) ||
+                 (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+                  (github.event.label.name == 'generated-wine-visual-baseline' ||
+                   github.event.label.name == 'generated-wine-cooperative-source'))) && '1' || '0' }}
+          URGAL_NOBLE_COOPERATIVE: >-
+            ${{ (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+                 github.event.label.name == 'generated-wine-cooperative-source') && '1' || '0' }}
+        run: bash tools/hosted_synthetic/wine9_ddraw_source/hosted-build-noble-i386.sh

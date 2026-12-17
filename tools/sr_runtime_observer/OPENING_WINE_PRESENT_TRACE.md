@@ -569,3 +569,131 @@ may be another branch-bound candidate. A stale alias, nearby timestamp,
 unverified worker return, or newly forced GPU readback is not a source
 witness. No exact current generation, correct target, and completion
 joined to independent pixels means `FRAME_NOT_JOINED`.
+
+#### Generated Wine 9 DirectDraw Flip profiles
+
+The independent, asset-free `Synthetic Wine 9 DirectDraw Flip` job builds
+a PE32 DirectDraw7 fixture and uses a fresh authenticated 640×480×16
+Wine virtual desktop for each arm. The only intentional API difference is
+`Flip(front, NULL, 0)` versus `Flip(front, NULL, DDFLIP_NOVSYNC)`. In
+[Wine 9's flag decoder](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c#L1215-L1229)
+these select 1 and 0. A [primary flip](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c#L1289-L1295)
+requires exclusive mode; this [dispatch after renaming](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c#L1352-L1365)
+then calls the front-buffer update. The [qualified foreground update](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c#L117-L137)
+queues Present only with a positive interval. A different live route
+does not count as this specific arm passing.
+
+The fixture writes and reads back a known full raster **while its actual
+attached RGB565 back buffer is locked**, then presents colored and black
+controls, paints another source without flipping, and finally presents
+that second color. A result requires the exact owned HWND/XID and
+cooperative trace, exact ordered Flip/front-write/Present request shape
+for the arm, and two independent uncovered root → client → root
+comparisons of the entire raster. The DirectDraw Flip return and bounded
+GetFlipStatus result are recorded as API statuses only; neither is
+backend completion or scanout. In the [Wine 9 implementation](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c#L3099-L3120)
+the latter already returns success for this flag without waiting for a
+backend event. A missing mode, RGB565 allocation,
+exact interval branch, ownership, API status or independent pixels
+refuses rather than silently choosing another route. This isolates API
+flags in generated Wine fixtures, not original Full/NoSync configuration,
+native Windows behavior or physical display timing.
+
+The [first hosted generated result](https://github.com/SMlc666/urgal/actions/runs/49818398580/job/153493795938)
+observed the positive arm's color, black and withheld checks, then refused
+the next color at the independent destination-pixel gate. The NoSync arm
+observed all four. That reproduces a generated interval-dependent
+asymmetry on one runner, not the original game's root cause; the initial
+refusal did not tell whether capture was unavailable or what was visible.
+
+The follow-up keeps the old sequence and can run `--no-withhold` in a
+fresh display/prefix per arm. Phase 3 still has the same no-Flip deadline,
+expected black pixels and empty route delta, but does **not** lock or
+prepare the next backbuffer. Phase 4 still fills and presents the same
+second color. Both sequences must independently pass; one cannot
+overwrite a refusal in the other. A fixed failure receipt classifies the
+last qualified sample and makes at most two explicitly **post-refusal**
+read attempts. Only after focus, ownership and ancestry checks do these
+separate root, named desktop and exact child reads in one server bracket,
+and they distinguish equality/divergence, black, prior color, next color,
+other, or an unverified scope/read. They disclose no imagery and cannot
+turn an earlier refusal into acceptance or establish first-frame timing.
+
+[The hosted follow-up](https://github.com/SMlc666/urgal/actions/runs/49819879143/job/153499043066)
+found an actual black phase-4 raster, not just missing samples: the
+positive arm's last qualified bracket was black and both deferred
+root/desktop/child brackets agreed on black, independently in the
+baseline and no-withhold sequences. Both generated NoSync sequences
+recovered to the exact second color. Skipping phase-3 CPU preparation
+therefore did not prevent this generated failure. This does not show the
+source consumed at the failing phase-4 backend or explain the original.
+
+A manual, generated-only `ddraw_stage4_detail` workflow input (CLI
+`--trace-detail`) reruns the baseline with a bounded private `+wgl`
+trace. Ordinary PR checks do not enable it, and a black independent
+destination remains a failure. The fourth-phase label requires the
+existing exact HWND/XID and route receipts, one pinned swapchain and
+submission thread, earlier qualified generation boundaries, and an
+unambiguous worker thread/ordered backend sequence. It exposes neither
+handles nor raw trace, and can say `not_joined` if the exact stage cannot
+be bound. A WGL entry qualifies only when its HDC matches the exact
+same-thread GL context-ready line; it is not a server exchange.
+
+This ordering follows Wine 9, not guesses from the tail's wording:
+[command-stream Present](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/cs.c#L627-L683)
+calls the backend before its optional frame-duration message, which
+normally has no first-frame value. The
+[GL path and fallback](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/swapchain.c#L536-L589)
+share a tail after either GL or GDI fallback, and the
+[X11 WGL entry](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/winex11.drv/opengl.c#L3109-L3178)
+logs before drawable lookup, then can take materially different GLX,
+copy or flush routes. Even a matched driver entry and returned worker
+cannot distinguish exchanged black from a stale or already-black source.
+Real X11 exchange evidence would need an independently bound exact
+drawable and route-specific request/completion; no single GLX message is
+required by every path. A post-flip primary DirectDraw lock is not that
+source witness either: it can load/map a different location after the
+operation. A current CPU source at the actual executed Wine branch,
+correct destination/generation and independent completion remain
+separate requirements.
+
+The [first hosted generated stage-4 route trace](https://github.com/SMlc666/urgal/actions/runs/49821942144/job/153506407794)
+reported a positive queue, GDI copy entry and returned worker, with no GL
+tail. The black root/desktop/client raster still refused. The
+[Wine 9 no-3D backend](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/swapchain.c#L1167-L1237)
+exchanges the two DC/bitmap/memory slots and calls the front-buffer
+updater's GetDCEx → BitBlt → ReleaseDC, ignoring BitBlt's BOOL. Neither
+the copy-entry line nor the worker return establishes that a copy
+succeeded, used the expected destination, or carried the known source.
+
+For the generated positive profile only, the manual
+`ddraw_stage4_gdi` setting (CLI `--gdi-relay`) adds the i386 BitBlt
+relay grammar previously exercised by the generated two-window route,
+filtering the callee to `gdi32.BitBlt` and callers to `wined3d.dll`
+in the disposable fixture prefix. The package PE hash and the generated
+process's private loaded system-module base must bind the return address
+to the qualified build's exact RVA `0xdc47f`, just after BitBlt in the
+front-buffer updater (there are other BitBlt sites in Wined3D). Only one
+call/return pair between the fourth-phase exact GDI worker markers can
+qualify. Return site/thread must agree, and current GetDCEx/HWND plus SET_DRAWABLE can classify a
+fresh exact drawable or a revalidated cached DC return. A different
+exact HWND, an alternate drawable, or a missing mapping is not silently
+treated as the sampled client. The fixed receipt can distinguish a false
+return, an empty/other copy rectangle, and a mapped true return without
+exporting handles or pixels. A true return is not display completion;
+the source DC's pixel generation is still unverified. The independent
+pixel gate and its refusal remain unchanged, and an unavailable or
+ambiguous relay does not replace them.
+
+The [generated stage-4 relay](https://github.com/SMlc666/urgal/actions/runs/49824828987/job/153516819319)
+subsequently qualified a true full-origin SRCCOPY with an exact cached
+destination HDC. All three independent X11 surfaces still agreed on
+black. That rules out a false return or unbound destination for this
+generated call; it does not verify what the renderer selected as source.
+
+The [disposable cooperative source recipe](../hosted_synthetic/wine9_ddraw_source/README.md)
+contains a test-only patch against the exact signed Noble Wine source.
+It carries actual DIB creation provenance and classifies the selected
+direct CPU raster before the existing phase-4 copy. It is not yet a
+linked or live-run custom Wine path, and remains separate from exact
+X11 request/completion and original-game evidence.
