@@ -96,7 +96,8 @@ render endpoint. It does not apply the JA-JP compatibility sidecar, build
 Godot, run the port, or schedule a keyboard action.
 
 - The common UI pump (same `4167E4` hook as the title readiness route) checks
-  the exact typed foreground route. `TTitleMenu +6Ch` is BtnFreePlay, whose
+  the exact typed foreground route. The Delphi published field `TTitleMenu +68h`
+  is BtnFreePlay (`+6Ch` is the distinct BtnRank), whose
   bound owner/callback posts event 4 (`443070`). Its live parent path is
   Root → TitleMenuPanel → TitleMenu → BtnFreePlay. After Windmill,
   `422168` attaches SongSelPanel in `TSongSelectMenu`, global slot

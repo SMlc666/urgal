@@ -5,16 +5,16 @@ const probe = vm.runInNewContext(source + '\nhySrFreePlayProbe');
 const f = (surface, change, hovered = true, viaPump = false) => {
     const title = surface === 'title', hyp = 0x2100000, owner = 0x2101000, form = 0x2102000;
     const root = 0x2103000, panel = 0x2104000, menu = 0x2105000, btn = 0x2106000;
-    const list = 0x2107000, rows = 0x2108000, str = 0x2109000;
+    const rank = 0x2106100, list = 0x2107000, rows = 0x2108000, str = 0x2109000;
     const m = new Map();
     const u32 = p => m.get(p) ?? 0;
-    Object.assign(m, {u32, u8: p => u32(p) & 255, root, panel, menu, btn, form, list, rows, str, hyp, owner});
+    Object.assign(m, {u32, u8: p => u32(p) & 255, root, panel, menu, btn, rank, form, list, rows, str, hyp, owner});
     const ctx = {hyp, owner, ebx: owner, returnAddress: 0x41f123};
     const write = (p, values) => Object.entries(values).forEach(([off, v]) => m.set(p + Number(off), v));
     write(0x5dc740,{0:0x58155c,4:0x583954,0x1c:0x58a080,0x2c:0x58c624});
     m.set(0x58155c,hyp).set(0x583954,owner).set(0x58a080,title ? form : 0).set(0x58c624,title ? 0 : form);
     write(hyp,{0x4d8:root}); write(owner,{0:0x584824});
-    if (title) write(form,{0:0x58a4e4,0xa4:1,0x50:panel,0x54:menu,0x6c:btn});
+    if (title) write(form,{0:0x58a4e4,0xa4:1,0x50:panel,0x54:menu,0x68:btn,0x6c:rank});
     else write(form,{0:0x58cbac,0x70:1,0x80:1,0x50:panel,0x64:btn,0x78:list});
     write(list,{0:0x5193f4,0x10:1,0xc:rows});
     write(rows,{0:str}); write(str,{[-4]:4,0:0x31305253});
@@ -24,6 +24,11 @@ const f = (surface, change, hovered = true, viaPump = false) => {
     geom(panel,0x5c9d20,root,title ? menu : btn,17,30,250,300);
     if (title) geom(menu,0x5c9d20,panel,btn,20,30,200,240);
     geom(btn,0x5c9e94,title ? menu : panel,0,15,18,70,30);
+    // Both native siblings exist: fields are published by the pinned PE.
+    if (title) {
+        geom(rank,0x5c9e94,menu,0,15,55,70,30);
+        write(rank,{0xb0:0x4430d8,0xb4:form,0x148:1});
+    }
     write(btn,{0xb0:title ? 0x443070 : 0x44924c,0xb4:form,0x148:1});
     if (!hovered) write(panel,{0x58:0});
     if (change) change(m,ctx);
@@ -54,6 +59,9 @@ const f = (surface, change, hovered = true, viaPump = false) => {
 const enter = f('title'), select = f('free_play_selector');
 assert.deepEqual(enter,{point:[87,93],hovered:true});
 assert.deepEqual(select,{point:[67,63],hovered:true});
+assert.equal(f('title',m=>m.set(m.form+0x68,m.rank)),null);
+assert.equal(f('title',m=>m.set(m.btn+0xb0,0x4430d8)),null);
+assert.deepEqual(f('title',m=>m.set(m.menu+0x58,m.rank)),{...enter,hovered:false});
 assert.deepEqual(f('free_play_selector',null,false),{point:[67,63],hovered:false});
 assert.deepEqual(f('title',m => m.set(m.btn+0x6c,19)),{point:[87,94],hovered:true});
 assert.deepEqual(f('title',m => m.set(m.btn+0x68,180)),{point:[227,93],hovered:true});
@@ -91,4 +99,4 @@ assert.deepEqual(f('title',null,true,true),
 assert.deepEqual(f('free_play_selector',null,true,true),
     [{observation:1,surface:'free_play_selector',...select},{observation:2,surface:'free_play_selector',...select}]);
 assert.deepEqual(f('free_play_selector',m=>m.set(m.form+0x70,0),true,true), [null,null]);
-console.log('Hy Free Play typed snapshot: 5 positive / 27 negative; 3 installed-pump controls');
+console.log('Hy Free Play typed snapshot: 6 positive / 29 negative; 3 installed-pump controls');
