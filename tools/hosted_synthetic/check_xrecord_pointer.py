@@ -118,17 +118,43 @@ def callback_rows(event, invocation, score):
     return invocation, pick, commit, slot, before, neighbor["score"], prior, after
 
 
+class Mapping(c.Structure):
+    _fields_ = [("type", I), ("serial", XL), ("send_event", I), ("display", D),
+                ("window", XL), ("request", I), ("first_keycode", I), ("count", I)]
+
+
+def read_fixture_key(next_event, d, buffer, kind, refresh):
+    # A fresh XTEST keyboard can notify its mapping before the first delivery.
+    # It is not an edge. Keep the allowance bounded to the first key only.
+    for prior in range(3):
+        next_event(d, c.byref(buffer))
+        e = Button.from_buffer(buffer)
+        if e.type != 34:  # Core MappingNotify belongs to XMappingEvent.
+            return e
+        m = Mapping.from_buffer(buffer)
+        require(kind == KEY_PRESS and prior < 2 and not m.send_event and m.display == d
+                and m.request in (0, 1), "fixture_key_child_mapping_notify")
+        require(refresh(m), "fixture_key_child_keymap_changed")
+    raise ValueError("fixture_key_child_mapping_notify")
+
+
 def key_child(x, xt, d, win, root, next_event):
     event = (c.c_long * 24)()
     code = x.XKeysymToKeycode(d, ord("l"))
+    other = x.XKeysymToKeycode(d, ord("k"))
+    require(8 <= code <= 255 and 8 <= other <= 255 and code != other, "fixture_keymap")
     base = win & xt.XRecordIdBaseMask(d)
     require(base, "fixture_key_client_base")
+    x.XRefreshKeyboardMapping.restype = I
+    x.XRefreshKeyboardMapping.argtypes = [c.POINTER(Mapping)]
+
+    def refresh(mapping):
+        x.XRefreshKeyboardMapping(c.byref(mapping))
+        return (x.XKeysymToKeycode(d, ord("l")), x.XKeysymToKeycode(d, ord("k"))) == (code, other)
+
     score = 0
     for kind in (KEY_PRESS, KEY_RELEASE):
-        next_event(d, c.byref(event))
-        e = Button.from_buffer(event)  # XKeyEvent shares the XButtonEvent core ABI.
-        if e.type == 34:  # Core X11 MappingNotify, not a physical key edge.
-            raise ValueError("fixture_key_child_mapping_notify")
+        e = read_fixture_key(next_event, d, event, kind, refresh)
         require(e.type == kind, "fixture_key_child_edge_kind")
         require(e.window == win and e.root == root and not e.subwindow,
                 "fixture_key_child_receiver")

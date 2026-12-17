@@ -49,6 +49,32 @@ class KeyJoin(unittest.TestCase):
             os.close(write)
             os.close(read)
 
+    def test_mapping_notice_is_not_a_key_or_a_permitted_changed_mapping(self):
+        import ctypes as c
+        from check_xrecord_pointer import Button, Mapping, read_fixture_key
+        d = 37
+        buffer = (c.c_long * 24)()
+        key = Button(type=KEY_PRESS)
+        mapping = Mapping(type=34, display=d, request=1)
+        synthetic = Mapping(type=34, display=d, request=1, send_event=1)
+
+        def read(items, kind=KEY_PRESS, refresh=lambda _: True):
+            it = iter(items)
+            def next_event(_d, pointer):
+                value = next(it)
+                c.memmove(pointer, c.byref(value), c.sizeof(value))
+            return read_fixture_key(next_event, d, buffer, kind, refresh)
+
+        self.assertEqual(read((mapping, mapping, key)).type, KEY_PRESS)
+        for records, kind, refresh in (
+            ((mapping,), KEY_RELEASE, lambda _: True),
+            ((mapping,) * 3, KEY_PRESS, lambda _: True),
+            ((synthetic,), KEY_PRESS, lambda _: True),
+            ((mapping,), KEY_PRESS, lambda _: False),
+        ):
+            with self.assertRaisesRegex(ValueError, "fixture_key_child_(mapping_notify|keymap_changed)"):
+                read(records, kind, refresh)
+
     def test_missing_repeated_or_late_delivery(self):
         for rows in ((), (self.down,), (self.down, self.down, self.up),
                      (self.up, self.down), (self.down, self.down)):
