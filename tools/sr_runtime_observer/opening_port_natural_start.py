@@ -121,6 +121,11 @@ class _StartWindow(PairedPortOpeningWindow):
         self._hook=hook
         super().__init__(display,xid,depth,role,pid,exact_focus=True)
 
+    def check(self):
+        if self._hook._checkpoint is not None:
+            self._hook._checkpoint()
+        return super().check()
+
     def click(self,point):
         self._hook._record_click(self,point)
 
@@ -134,8 +139,10 @@ class PortNaturalStart:
     This receives a Start edge only. It proves no letter VM state/timing,
     grants no further input and is not reconstructible from replay output.
     """
-    def __init__(self,role_epoch,verify_role):
-        need(type(role_epoch) is object and callable(verify_role),"natural_port_start_scope")
+    def __init__(self,role_epoch,verify_role,*,checkpoint=None):
+        need(type(role_epoch) is object and callable(verify_role)
+             and (checkpoint is None or callable(checkpoint)),"natural_port_start_scope")
+        self._checkpoint=checkpoint
         self._epoch,self._verify_role=role_epoch,verify_role
         self._window=None
         self._key=object()

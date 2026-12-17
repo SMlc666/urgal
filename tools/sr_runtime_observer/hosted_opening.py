@@ -80,6 +80,8 @@ STORY_ACTOR_TAIL_MODE = "story-actor-next-line-pair-virtual"
 STORY_ACTOR_COLON_MODE = "story-actor-colon-cadence-virtual"
 STORY_ORIGINAL_FIVE_MODE = "story-original-five-virtual"
 ORIGINAL_FIVE_WORKER = "SR_OPENING_WORKER_ORIGINAL_FIVE_SCOPED"
+PORT_NATURAL_PC134_WORKER = "SR_OPENING_PORT_NATURAL_PC134_WORKER"
+PORT_NATURAL_PC134_MODE = "story-port-natural-pc134-virtual"
 PORT_ACTOR_TAIL_STATE = "SR_OPENING_PORT_ACTOR_TAIL_STATE"
 STORY_ACTOR_PAIR_BUDGET = "540s"
 STORY_ENV12_MONITOR_MODE = "story-env12-monitor-virtual"
@@ -827,6 +829,16 @@ def inner(run, godot):
     five_scope = os.environ.pop(ORIGINAL_FIVE_WORKER, "")
     if five_scope != ("1" if story_original_five else ""):
         raise ValueError("invalid original five worker scope")
+    port_pause_choice = os.environ.pop(PORT_NATURAL_PC134_WORKER, "")
+    port_natural_pc134 = port_pause_choice == "1"
+    if port_pause_choice not in ("", "1"):
+        raise ValueError("invalid port first pause worker flag")
+    if port_natural_pc134:
+        from hosted_port_natural_pc134 import authorized_worker
+        if (not authorized_worker(os.environ) or not matched_nosync or
+                any((story_prefix, escape_probe, letter_probe, free_play, title_monitor, album_exit)) or
+                os.path.lexists(run/".seal-enabled") or pins().get("reference_mode") != "native-calibration"):
+            raise ValueError("invalid port first pause worker")
     worker_effects = os.environ.pop(ACTOR_EFFECTS_WORKER,"0")
     if worker_effects not in ("0","1") or (worker_effects == "1" and not story_first_actor):
         raise ValueError("invalid scoped actor effects worker")
@@ -1056,14 +1068,23 @@ def inner(run, godot):
                              **({"story_actor_pair": True} if story_actor_pair else {}),
                              **({"story_actor_tail": True} if story_actor_tail else {}),
                              **({"story_actor_colon": True} if story_actor_colon else {}),
-                             **({"story_original_five": True} if story_original_five else {}))
+                             **({"story_original_five": True} if story_original_five else {}),
+                             **({"port_natural_pc134": True} if port_natural_pc134 else {}))
 
 
 @contextlib.contextmanager
 def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtual=False,
                present_trace=None, windowed_geometry=None, title_audio=False, letter_state=False,
                no_mit_shm=False, clear_pair_nonce=None, port_room_state=False, port_env12_state=False,
-               port_actor_state=False, port_actor_tail_state=False, private_display_lease=None):
+               port_actor_state=False, port_actor_tail_state=False, private_display_lease=None,
+               port_prefix_lease=None):
+    if port_prefix_lease is not None and (
+            not callable(port_prefix_lease) or (name,role,virtual) != ("port","port",False)
+            or letter_state is not True or port_room_state is not True
+            or not re.fullmatch("[0-9a-f]{32}",clear_pair_nonce or "")
+            or any(x is not None for x in (private_display_lease,witness,present_trace,windowed_geometry))
+            or any((no_mit_shm,title_audio,port_env12_state,port_actor_state,port_actor_tail_state))):
+        raise ValueError("wrong private port first-pause display role")
     if private_display_lease is not None and (
             not callable(private_display_lease) or (name,role,virtual) != ("original","original",True)
             or any(x is not None for x in (witness,present_trace,windowed_geometry,clear_pair_nonce))
@@ -1141,6 +1162,8 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
         dimensions = {"size": (800, 600)} if large else {"no_mit_shm": True} if no_mit_shm else {}
         if private_display_lease is not None:
             dimensions["private_lease"] = private_display_lease
+        if port_prefix_lease is not None:
+            dimensions["port_private_lease"] = port_prefix_lease
         with sound, obs.isolated_display(sandbox, 16 if role == "original" else 24, **dimensions):
             if title_audio or port_env12_state:
                 os.environ.update(PULSE_SINK="sr_probe", PULSE_SOURCE="sr_probe.monitor")
@@ -1437,7 +1460,15 @@ def capture_roles(obs, run, godot, game, common, report, *,
                   story_clear=False, story_clear_pair=False, story_late=False, story_clear_hold=False, story_room=False, story_ordinary=False, story_env12=False, story_room_pair=False, story_first_actor=False,
                   story_env12_monitor=False, story_env12_arm="enabled", actor_effects=False,
                   story_ordinary_pair=False, story_port_env12=False, story_actor_pair=False, story_actor_tail=False,
-                  story_actor_colon=False, story_original_five=False):
+                  story_actor_colon=False, story_original_five=False, port_natural_pc134=False):
+    if type(port_natural_pc134) is not bool or (port_natural_pc134 and (
+            not (matched_nosync and virtual) or atlas is None or
+            game != run/"game" or not original_digest or os.path.lexists(run/".seal-enabled")
+            or any((escape_probe,letter_probe,story_prefix,story_extension,story_clear,story_clear_pair,
+                    story_late,story_clear_hold,story_room,story_ordinary,story_env12,story_room_pair,
+                    story_first_actor,story_env12_monitor,actor_effects,story_ordinary_pair,story_port_env12,
+                    story_actor_pair,story_actor_tail,story_actor_colon,story_original_five)))):
+        raise ValueError("wrong port first pause capture role")
     if type(story_original_five) is not bool or (story_original_five and (
             not (story_prefix and matched_nosync and virtual) or atlas is None
             or game != run/"game" or not original_digest or os.path.lexists(run/".seal-enabled")
@@ -1578,6 +1609,9 @@ def capture_roles(obs, run, godot, game, common, report, *,
 
     if story_original_five:
         from hosted_original_five import capture
+        return capture(sys.modules[__name__],obs,run,godot,game,common,report)
+    if port_natural_pc134:
+        from hosted_port_natural_pc134 import capture
         return capture(sys.modules[__name__],obs,run,godot,game,common,report)
 
     clear_nonce = None
@@ -1955,11 +1989,15 @@ def main():
     surface_details = present_details = large_details = title_mix_details = title_hover_details = title_click_details = album_exit_details = None
     story_prefix = story_clear_pair = story_late = story_clear_hold = story_room = story_ordinary = story_env12 = story_room_pair = story_ordinary_pair = story_first_actor = story_env12_monitor = story_port_env12 = story_actor_pair = False
     story_details = free_play_details = None
-    story_actor_tail = story_actor_colon = story_original_five = False
+    story_actor_tail = story_actor_colon = story_original_five = port_natural_pc134 = False
     free_play_first_note = free_play_passive = False
     story_env12_arm = "enabled"
     try:
         mode = sys.argv[1]
+        port_natural_pc134 = mode == PORT_NATURAL_PC134_MODE
+        if port_natural_pc134:
+            from hosted_port_natural_pc134 import authorize_outer
+            authorize_outer(os.environ,sys.argv[1:])
         story_port_env12 = mode == STORY_PORT_ENV12_MONITOR_MODE
         free_play = mode in FREE_PLAY_MODES
         free_play_first_note = mode == FREE_PLAY_FIRST_NOTE_MODE
@@ -2007,15 +2045,15 @@ def main():
         nosync = nosync_choice == "1"
         escape_probe = mode == ESCAPE_PAIR_MODE
         letter_probe = mode == LETTER_PAIR_MODE
-        matched_nosync = nosync and mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, *STORY_PREFIX_MODES)
+        matched_nosync = nosync and mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, *STORY_PREFIX_MODES, PORT_NATURAL_PC134_MODE)
         title_mix = mode == TITLE_MIX_MODE
         title_hover = mode == TITLE_HOVER_MODE
         album_exit = mode == ALBUM_EXIT_MODE
         title_click = mode == TITLE_CLICK_MODE
         audio_scope = title_mix or title_hover or title_click
-        if (nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, *FREE_PLAY_MODES, *STORY_PREFIX_MODES)
+        if (nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, *FREE_PLAY_MODES, *STORY_PREFIX_MODES, PORT_NATURAL_PC134_MODE)
                         or not cache_only)
-                or ((audio_scope or escape_probe or letter_probe or album_exit or free_play or story_prefix) and (not nosync or not cache_only))):
+                or ((audio_scope or escape_probe or letter_probe or album_exit or free_play or story_prefix or port_natural_pc134) and (not nosync or not cache_only))):
             raise SourceFailure(SourceStage.NOSYNC_INVALID)
         if mode == "rehearse":
             if cache_only:
@@ -2024,7 +2062,7 @@ def main():
             import sr_accept
             print("PREFLIGHT=PASS ORIGINAL_PAIR=NOT_RUN")
             return 0
-        if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, *FREE_PLAY_MODES, *STORY_PREFIX_MODES, "input-diagnostic",
+        if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, *FREE_PLAY_MODES, *STORY_PREFIX_MODES, PORT_NATURAL_PC134_MODE, "input-diagnostic",
                          "input-virtual-desktop", "surface-virtual-desktop",
                          "surface-virtual-gdi", "surface-virtual-windowed", "present-trace-virtual",
                          CORE_TRACE_MODE, WARNING_TRACE_MODE, WARNING_TRACE_NO_SHM_MODE, "surface-virtual-windowed-large", MATRIX_MODE, FPS_MATRIX_MODE, "check-source")
@@ -2034,11 +2072,11 @@ def main():
         a = os.environ.pop("SR_OPENING_DRIVE_FILE_ID", "")
         a_pin = os.environ.pop("SR_OPENING_EXPECTED_DRIVE_ID_SHA256", "")
         b = os.environ.pop("SR_OPENING_REFS_DRIVE_FILE_ID", "")
-        if (story_env12_monitor or free_play or story_ordinary_pair or story_port_env12 or story_actor_pair or story_original_five) and (a or a_pin or b):
+        if (story_env12_monitor or free_play or story_ordinary_pair or story_port_env12 or story_actor_pair or story_original_five or port_natural_pc134) and (a or a_pin or b):
             raise ValueError("cache-only scope has no locator")
         calibration = expected.get("reference_mode") == "native-calibration"
         diagnostic = mode in ("input-diagnostic", "input-virtual-desktop")
-        virtual = mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, *STORY_PREFIX_MODES)
+        virtual = mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, *STORY_PREFIX_MODES, PORT_NATURAL_PC134_MODE)
         surface_modes = {"surface-virtual-desktop": "virtual", "surface-virtual-gdi": "virtual-gdi",
                          "surface-virtual-windowed": "virtual-windowed"}
         surface_only = mode in surface_modes
@@ -2056,7 +2094,7 @@ def main():
         if (diagnostic or virtual or surface_only or native_only or album_exit or free_play) and not calibration:
             raise ValueError("mode requires native calibration")
         cursor = "source_missing"
-        if not (story_prefix or free_play) and (not a or (not calibration and not b)):
+        if not (story_prefix or free_play or port_natural_pc134) and (not a or (not calibration and not b)):
             raise ValueError("missing private source")
         if a_pin and not story_prefix:
             if not re.fullmatch("[0-9a-f]{64}", a_pin):
@@ -2076,7 +2114,7 @@ def main():
         evidence_key = os.environ.pop(KEY_NAME, "")
         original_digest = expected["original_zip_sha256"]
         archive_cache = OriginalCache(temp, original_digest, evidence_key, os.environ.pop(MODE_NAME, ""), MAX_ZIP)
-        if (story_original_five or free_play_passive) and archive_cache.mode != "restore":
+        if (story_original_five or free_play_passive or port_natural_pc134) and archive_cache.mode != "restore":
             raise SourceFailure(SourceStage.CACHE_ONLY_UNVERIFIED)
         evidence_path = temp / ARCHIVE_NAME
         evidence_ready = bool(evidence_key and not (cache_only or diagnostic or surface_only or native_only) and
@@ -2088,7 +2126,13 @@ def main():
         python = temp/"urgal-gdown"/"bin"/"python"
         # Keep the venv interpreter's original path so its package resolution
         # still uses that venv. Check both local executables before any fetch.
-        if any(not p.is_file() or not os.access(p, os.X_OK) for p in (godot, None if story_prefix or free_play else python) if p is not None):
+        if port_natural_pc134:
+            from hosted_opening_port_seed import GODOT_NAME
+            expected_godot = temp/"yzk2godot-godot-4.7"/GODOT_NAME
+            if godot != expected_godot or os.environ["GODOT_BIN"] != str(expected_godot):
+                raise ValueError("unpinned port first pause Godot")
+        if any(not p.is_file() or not os.access(p, os.X_OK)
+               for p in (godot, None if story_prefix or free_play or port_natural_pc134 else python) if p is not None):
             raise ValueError("runner executables")
         with tempfile.TemporaryDirectory(prefix="urgal-opening-", dir=temp) as d:
             run = Path(d)
@@ -2178,6 +2222,10 @@ def main():
                 set_diagnostic_nosync(run/"game")
             if matched_nosync:
                 env[MATCHED_NOSYNC_WORKER] = "1"
+                if port_natural_pc134:
+                    from hosted_opening_port_seed import GITHUB_SCOPE
+                    env.update(GITHUB_SCOPE)  # Already validated; no secrets or input capabilities.
+                    env[PORT_NATURAL_PC134_WORKER] = "1"
                 if story_original_five:
                     env[ORIGINAL_FIVE_WORKER] = "1"
                 if escape_probe:
@@ -2191,7 +2239,8 @@ def main():
                                                 else "7" if story_room else "6" if story_clear_hold
                                                 else "5" if story_late else "4" if story_clear_pair else "3" if story_clear
                                                 else "2" if story_extension else "1")
-                profile = ("story_original_five_nosync" if story_original_five else
+                profile = ("port_natural_pc134_nosync" if port_natural_pc134 else
+                           "story_original_five_nosync" if story_original_five else
                            "story_actor_colon_cadence_nosync" if story_actor_colon else
                            "story_actor_next_line_pair_nosync" if story_actor_tail else
                            "story_actor_motion_pair_nosync" if story_actor_pair else
@@ -2229,7 +2278,15 @@ def main():
                                     sys.executable, "-B", __file__, "_worker", d, str(godot) if godot is not None else ""],
                                    cwd=ROOT, env=env, check=False, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if story_port_env12:
+            if port_natural_pc134:
+                from hosted_port_natural_pc134 import published
+                story_details = published(child.returncode,run/"report.json",read_report)
+                if story_details is not None:
+                    stage = "port_natural_pc134"
+                elif child.returncode == 2:
+                    _, stage = published_status(child.returncode,run/"report.json",
+                                                opening_details=opening_details,matched_nosync=True)
+            elif story_port_env12:
                 from hosted_port_env12_monitor import observed, published
                 story_details = published(child.returncode, run/"report.json", read_report)
                 if observed(story_details):
@@ -2425,6 +2482,9 @@ def main():
         print("OPENING_ESCAPE_PANEL=" + json.dumps(opening_details["escape_panel"], separators=(",", ":")))
     if "letter_continuation" in opening_details:
         print("OPENING_LETTER_CONTINUATION=" + json.dumps(opening_details["letter_continuation"], separators=(",", ":")))
+    if port_natural_pc134 and story_details is None:
+        from hosted_port_natural_pc134 import result
+        story_details = result("worker_not_run")
     if story_original_five and story_details is None:
         from hosted_original_five import result
         story_details = result("worker_not_run")
@@ -2443,7 +2503,8 @@ def main():
         from hosted_story_env12_monitor import refusal
         story_details = refusal(story_env12_arm)
     if story_details is not None:
-        key = ("OPENING_STORY_PORT_ENV12_MONITOR" if story_port_env12 else
+        key = ("OPENING_STORY_PORT_NATURAL_PC134" if port_natural_pc134 else
+               "OPENING_STORY_PORT_ENV12_MONITOR" if story_port_env12 else
                "OPENING_STORY_ENV12_MONITOR" if story_env12_monitor else
                "OPENING_STORY_ORIGINAL_FIVE" if story_original_five else
                "OPENING_STORY_FIRST_ACTOR" if story_first_actor else
@@ -2459,6 +2520,9 @@ def main():
                "OPENING_STORY_CLEAR_PAIR" if story_clear_pair else "OPENING_STORY_PREFIX")
         print(key + "=" + json.dumps(story_details, separators=(",", ":")))
     print(f"ORIGINAL_PAIR={status} CURSOR={cursor if stage == 'unverified' else stage}{focus}{xbutton}{opening_phase}")
+    if port_natural_pc134:
+        from hosted_port_natural_pc134 import OBSERVED, result
+        return 0 if story_details == result(OBSERVED) else 2
     if story_original_five:
         from hosted_original_five import result
         # Diagnostic success does not promote the independent original-only
