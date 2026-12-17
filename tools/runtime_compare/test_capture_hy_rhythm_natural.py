@@ -90,7 +90,8 @@ class HostTests(unittest.TestCase):
             data = {"schema":1,"event":wire_event,"fields":fields} if isinstance(fields,dict) else fields
             device.handlers["message"]({"type":"send","payload":data}, None)
 
-        def tap(pid, *, point, size, before_press, recheck, expected_window):
+        def tap(pid, *, point, size, before_press, recheck, expected_window, uncoalesced_move):
+            self.assertIs(uncoalesced_move, point == SELECTOR)
             nonlocal stamp
             self.assertEqual((pid,size,recheck,expected_window),(41,(640,480),True,99))
             if point == SELECTOR:
@@ -175,6 +176,7 @@ class HostTests(unittest.TestCase):
             (dict(refused_before_hover="native_input_geometry_refused"), "client_geometry"),
             (dict(refused_before_hover="native_input_foreground_refused"), "foreground_owner"),
             (dict(refused_before_hover="native_input_target_refused"), "cursor_placement"),
+            (dict(refused_before_hover="native_input_move_refused"), "cursor_move"),
             (dict(refused_after_hover="native_input_target_refused"), "same_window_recheck"),
             (dict(refused_after_hover="native_input_down_refused"), "mouse_down"),
             (dict(refused_after_hover="unexpected internal text"), "other"),

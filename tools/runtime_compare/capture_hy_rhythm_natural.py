@@ -149,6 +149,7 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                         "native_input_geometry_refused": "client_geometry",
                         "native_input_down_refused": "mouse_down",
                         "native_input_up_unverified": "mouse_up_or_focus",
+                        "native_input_move_refused": "cursor_move",
                     }.get(error, "other")
                 # Only fixed stage labels leave the probe: no coordinates,
                 # window handles, exceptions, or unexpected callback text.
@@ -182,7 +183,7 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                 except Exception:
                     pass  # Not part of the original readiness or click gate.
             error = tap_owned_client(child, size=(640,480), point=point, before_press=admit,
-                                     recheck=True, expected_window=bound_window)
+                                     recheck=True, expected_window=bound_window, uncoalesced_move=playing)
             if error is None:
                 progress(("observe_first_key_window" if predictive else "wait_first_timeout")
                          if playing else "wait_selector")

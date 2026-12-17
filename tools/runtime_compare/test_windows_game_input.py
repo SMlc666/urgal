@@ -95,3 +95,81 @@ class OwnedInputTests(unittest.TestCase):
         self.assertEqual(action.tap_owned_client(33,size=(800,600),point=(401,336),api=f,
                          recheck=True,expected_window=8), "native_input_foreground_refused")
         self.assertEqual((f.moves,f.flags),([],[]))
+
+
+class UncoalescedMoveTests(unittest.TestCase):
+    class Motion(WindowFixture):
+        desktop = (-1920, -200, 3200, 1280)
+        fault = None
+
+        def GetSystemMetrics(self, metric):
+            return self.desktop[metric - 76]
+
+        def WindowFromPoint(self, p):
+            if (p.x, p.y) == (300, 376):
+                return 8 if self.fault == "stage_other" else 9
+            return super().WindowFromPoint(p)
+
+        def SendInput(self, n, input_ptr, size):
+            result = super().SendInput(n, input_ptr, size)
+            if self.flags[-1] == action._ABSOLUTE_UNCOALESCED_MOVE:
+                if self.fault == "send":
+                    return 0
+                event = input_ptr._obj.mouse
+                assert event.data == 0  # movement has no wheel or button payload
+                vx, vy, vw, vh = self.desktop
+                if self.fault != "position":
+                    self.point = (vx + event.dx * vw // 65536, vy + event.dy * vh // 65536)
+            return result
+
+    def click(self, f, before):
+        return action.tap_owned_client(33,size=(800,600),point=(401,336),api=f,
+            before_press=before,recheck=True,expected_window=8,
+            uncoalesced_move=True,sleep=lambda _:None)
+
+    def test_move_on_negative_origin_enters_fresh_hover_before_any_down(self):
+        f = self.Motion()
+        def hover():
+            self.assertEqual((f.point, f.flags), ((301,376), [0xe001]))
+            return True
+        self.assertIsNone(self.click(f,hover))
+        self.assertEqual((f.moves, f.flags), ([], [0xe001,2,4]))
+
+    def test_stationary_stages_one_owned_pixel_and_makes_one_exact_arrival(self):
+        f = self.Motion()
+        f.point = (301,376)
+        self.assertIsNone(self.click(f,lambda: f.point == (301,376)))
+        self.assertEqual((f.moves, f.flags), ([(300,376)], [0xe001,2,4]))
+
+    def test_refuses_unsupported_mapping_wrong_stage_unaccepted_move_or_landing(self):
+        for fault, expected, flags in (
+            ("geometry","native_input_move_refused",[]),
+            ("stage_other","native_input_move_refused",[]),
+            ("send","native_input_move_refused",[0xe001]),
+            ("position","native_input_target_refused",[0xe001]),
+        ):
+            with self.subTest(fault=fault):
+                f = self.Motion()
+                f.fault = fault
+                if fault == "geometry": f.desktop = (-300,40,65537,900)
+                if fault == "stage_other": f.point = (301,376)
+                result = self.click(f,lambda: self.fail("hover guard called after failed move"))
+                self.assertEqual((result, f.moves, f.flags), (expected, [], flags))
+
+    def test_missing_hover_or_moved_window_after_hover_never_presses(self):
+        for refuse, expected in ((True,"native_input_unexpected_prior_event"),
+                                 (False,"native_input_target_refused")):
+            f = self.Motion()
+            def hover():
+                if not refuse: f.foreground = 9
+                return not refuse
+            self.assertEqual(self.click(f,hover),expected)
+            self.assertEqual(f.flags,[0xe001])
+
+    def test_virtual_axis_endpoints_round_trip_and_outside_refuses(self):
+        for extent in (1, 1920, 65536):
+            for offset in (0, extent//2, extent-1):
+                self.assertEqual(action._absolute_coordinate(offset-1900,-1900,extent)
+                                 * extent // 65536,offset)
+        self.assertIsNone(action._absolute_coordinate(-1901,-1900,1920))
+        self.assertIsNone(action._absolute_coordinate(20,-1900,1920))

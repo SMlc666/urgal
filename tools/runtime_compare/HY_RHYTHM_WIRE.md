@@ -223,3 +223,15 @@ pause the original at this hook, send an L based on the natural
 control's elapsed time, or mistake this packet for a keyed judgment,
 score, rendered bounce, or permission to send a key. This is a prerequisite
 discriminator; the stock Windows passive run must still be performed.
+
+
+The stock-Windows rhythm selector requests one normal absolute virtual-desktop
+move with `MOUSEEVENTF_MOVE_NOCOALESCE`, at the same typed Play point. The
+title and other callers retain their existing cursor placement. When already
+at Play, the driver stages one pixel left inside the same owned client hit
+surface to make the exact arrival a real move; there is no fallback or repeat.
+Before sending it validates virtual-desktop mapping, client geometry and
+window ownership, then verifies the actual cursor landed at the exact point.
+A [Win32 motion event](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-mouseinput)
+is not proof of engine acceptance: the same newer typed native hover and the
+post-hover ownership and geometry checks still gate the single Play click.
