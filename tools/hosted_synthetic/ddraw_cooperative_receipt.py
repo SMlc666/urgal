@@ -17,7 +17,8 @@ SOURCE = re.compile(
     + b"|".join(x.encode() for x in sorted(LAYOUT_FAILURES | {"verified", "not_checked"})) + rb")\.")
 CREATION_TAG_REFUSAL = "layout_source_allocation_pointer_creation_tag"
 DISCARD_ORDINAL_BIRTH = frozenset(("released_before_guard_present_discard_first",
-                                  "released_before_guard_present_discard_second"))
+                                  "released_before_guard_present_discard_second",
+                                  "released_first_ingress_active"))
 BIRTH = DISCARD_ORDINAL_BIRTH | frozenset(("untracked","ambiguous","live_retained","live_owner_unbound",
                    "released","released_address_reused","release_pending","release_failed",
                    "released_before_guard_present_discard","released_before_guard_unattributed"))
@@ -31,7 +32,8 @@ DESTINATION = re.compile(
 def valid_lifetime(extra):
     return (type(extra) is tuple and len(extra) == 2 and all(type(item) is str for item in extra)
             and extra[0] in BIRTH and extra[1] in ACTIVE
-            and ((extra[0] == "ambiguous") == (extra[1] == "ambiguous")))
+            and ((extra[0] == "ambiguous") == (extra[1] == "ambiguous"))
+            and (extra[0] != "released_first_ingress_active" or extra[1] == "back_owner"))
 
 
 EXECUTION = "queued:backend=gdi_copy_entry:worker_return=yes:gl_tail=unobserved"

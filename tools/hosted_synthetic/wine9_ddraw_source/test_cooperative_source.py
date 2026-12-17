@@ -143,6 +143,28 @@ class Receipt(TestCase):
                         self.assertEqual(verdict,("source_unverified","phase_unjoined"))
                         self.assertIsNone(proof.qualified_lifetime(verdict))
 
+    def test_ingress_witness_requires_prior_route_and_matching_active_owner(self):
+        from ddraw_cooperative_receipt import CREATION_TAG_REFUSAL, SourceReceipt
+        source = SOURCE.replace(b"color_next sysmem_valid 1 layout verified",
+                                b"unverified sysmem_valid 1 layout source_allocation_pointer_creation_tag")
+        report = DEST[:-1]+b" lifetime released_first_ingress_active active back_owner."
+        for s,d,want in ((source,report,True),
+                         (SOURCE,report,False),
+                         (source,report.replace(b"back_owner",b"front_owner"),False),
+                         (source,report.replace(b"back_owner",b"untracked"),False),
+                         (source,report.replace(b"copy true",b"copy false"),False)):
+            with self.subTest(destination=d):
+                proof = SourceReceipt()
+                proof.begin(OWNER,len(OFF))
+                proof.feed(s,7)
+                proof.feed(d,7)
+                verdict = proof.assess(OFF+(Q,C,R),positive=True)
+                if want:
+                    self.assertEqual(verdict,("source_unverified",CREATION_TAG_REFUSAL))
+                    self.assertEqual(proof.qualified_lifetime(verdict),("released_first_ingress_active","back_owner"))
+                else:
+                    self.assertIsNone(proof.qualified_lifetime(verdict))
+
     def test_transport_parser_rejects_phase_leak_after_arming(self):
         trace = DirectDrawTrace(detail=True,cooperative=True)
         trace.arm()
@@ -242,7 +264,14 @@ with TemporaryDirectory() as work, patch.object(bridge,"private_environment",ret
         from ddraw_cooperative_receipt import CREATION_TAG_REFUSAL
         folder = Path(__file__).resolve().parent
         line, = (r.strip() for r in (folder/"hosted-build-noble-i386.sh").read_text().splitlines()
-                 if "-e 'SYNTH_CUSTOM_DDRAW_LIFETIME=" in r)
+                 if "-e 'SYNTH_CUSTOM_DDRAW_LIFETIME=" in r and "released_first_ingress_active" not in r)
+        ingress_line, = (r.strip() for r in (folder/"hosted-build-noble-i386.sh").read_text().splitlines()
+                         if "-e 'SYNTH_CUSTOM_DDRAW_LIFETIME=" in r and "released_first_ingress_active" in r)
+        ingress = "SYNTH_CUSTOM_DDRAW_LIFETIME=baseline:positive:released_first_ingress_active:back_owner"
+        ingress_relay = subprocess.run(["bash","-c","grep -Ex " + ingress_line.removesuffix(chr(92))],
+                                       input="\n".join([ingress,ingress.replace("back_owner","front_owner"),""]),
+                                       capture_output=True,text=True,timeout=10,check=True)
+        self.assertEqual(ingress_relay.stdout.splitlines(),[ingress])
         control = "SYNTH_CUSTOM_DDRAW_LIFETIME=baseline:positive:released_before_guard_present_discard:back_owner"
         relayed = subprocess.run(["bash","-c","grep -Ex " + line.removesuffix(chr(92))],
                                  input=control+"\n"+control.replace("back_owner","0x16")+"\n"

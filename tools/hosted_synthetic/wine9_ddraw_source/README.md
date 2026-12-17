@@ -452,3 +452,17 @@ are fixture presents 1 and 2 (step 3 cannot enqueue a present). Failed,
 unattributed, reused-address or uncertain history retains the older
 classification. This is a passive chronology control, not a pin, DIB
 refresh, change to copy or upload, or claim about the original game.
+
+A preservation-only control is not sound here: backing liveness would
+change, but the persistent selected DIB would still differ from the active
+view, and deferred release can change replacement allocation. Do not pin,
+retain, redirect or inspect the refused image. The closest read-only
+control is `released_first_ingress_active:back_owner` when the same
+first-discard refusal also has one completed unscaled 640x480 RGB565
+CPU copy into a tracked live allocation in the final fixture aperture,
+and that exact allocation is the current front view, retained as a back
+owner and distinct from the selected DIB's birth. A missing, partial,
+extra, reused or unowned ingress does not qualify. It refines the existing
+receipt only under the previous controls and copy/optical custody. This
+proves a CPU copy into a joined active view, not its pixel values, the
+bytes GDI used, a presentation fix, or original-game behavior.

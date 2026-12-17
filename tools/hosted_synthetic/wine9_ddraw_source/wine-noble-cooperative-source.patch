@@ -1,6 +1,6 @@
 --- a/dlls/wined3d/wined3d_private.h
 +++ b/dlls/wined3d/wined3d_private.h
-@@ -3200,6 +3200,7 @@
+@@ -3200,6 +3200,7 @@ struct wined3d_resource
      UINT size;
      unsigned int priority;
      void *heap_pointer;
@@ -8,18 +8,20 @@
      void *heap_memory;
 
      uint32_t pin_sysmem : 1;
-@@ -3251,6 +3252,10 @@
+@@ -3251,6 +3252,12 @@ void resource_unload(struct wined3d_resource *resource);
  HRESULT wined3d_resource_check_box_dimensions(struct wined3d_resource *resource,
          unsigned int sub_resource_idx, const struct wined3d_box *box);
  void wined3d_resource_free_sysmem(struct wined3d_resource *resource);
 +void urgal_ddraw_resource_discard_sysmem(struct wined3d_resource *resource, unsigned int present_ordinal);
 +void urgal_ddraw_texture_present_discard(struct wined3d_texture *texture, unsigned int present_ordinal);
++BOOL urgal_ddraw_ingress_begin(const struct wined3d_texture *texture);
++void urgal_ddraw_ingress_end(const struct wined3d_texture *texture, const void *view);
 +unsigned int urgal_ddraw_epoch_state(unsigned int epoch);
 +ULONG_PTR urgal_ddraw_owner_address(const struct wined3d_resource *resource);
  const struct wined3d_format *wined3d_resource_get_decompress_format(
          const struct wined3d_resource *resource);
  unsigned int wined3d_resource_get_sample_count(const struct wined3d_resource *resource);
-@@ -3370,6 +3375,16 @@
+@@ -3370,6 +3377,16 @@ struct wined3d_texture
      {
          HBITMAP bitmap;
          HDC dc;
@@ -36,12 +38,13 @@
      } *dc_info;
 
      struct wined3d_texture_sub_resource
-@@ -4036,6 +4051,8 @@
+@@ -4036,6 +4053,9 @@ struct wined3d_swapchain
 
      struct wined3d_swapchain_state state;
      HWND win_handle;
 +    bool urgal_ddraw_source_in_present;
 +    unsigned int urgal_ddraw_discard_count; /* Saturated tracked attempts on this swapchain. */
++    unsigned int urgal_ddraw_ingress_attempts, urgal_ddraw_ingress_epoch;
  };
 
  void wined3d_swapchain_activate(struct wined3d_swapchain *swapchain, BOOL activate);
@@ -59,7 +62,7 @@
 
  static void resource_check_usage(uint32_t usage, unsigned int access)
  {
-@@ -210,6 +212,7 @@
+@@ -210,6 +212,7 @@ HRESULT resource_init(struct wined3d_resource *resource, struct wined3d_device *
      resource->map_binding = WINED3D_LOCATION_SYSMEM;
      resource->heap_pointer = NULL;
      resource->heap_memory = NULL;
@@ -67,7 +70,7 @@
 
      /* Check that we have enough video ram left */
      if (!(access & WINED3D_RESOURCE_ACCESS_CPU) && usage & WINED3DUSAGE_VIDMEM_ACCOUNTING)
-@@ -330,6 +333,49 @@
+@@ -330,6 +333,49 @@ void CDECL wined3d_resource_preload(struct wined3d_resource *resource)
      wined3d_cs_emit_preload_resource(resource->device->cs, resource);
  }
 
@@ -117,7 +120,7 @@
  static BOOL wined3d_resource_allocate_sysmem(struct wined3d_resource *resource)
  {
      /* Overallocate and add padding to the allocated pointer, to guard against
-@@ -347,6 +393,7 @@
+@@ -347,6 +393,7 @@ static BOOL wined3d_resource_allocate_sysmem(struct wined3d_resource *resource)
 
      resource->heap_memory = (void *)(((ULONG_PTR)mem + align) & ~(RESOURCE_ALIGNMENT - 1));
      resource->heap_pointer = mem;
@@ -125,7 +128,7 @@
 
      return TRUE;
  }
-@@ -359,14 +406,41 @@
+@@ -359,14 +406,41 @@ BOOL wined3d_resource_prepare_sysmem(struct wined3d_resource *resource)
      return wined3d_resource_allocate_sysmem(resource);
  }
 
@@ -171,7 +174,7 @@
  GLbitfield wined3d_resource_gl_storage_flags(const struct wined3d_resource *resource)
 --- a/dlls/wined3d/texture.c
 +++ b/dlls/wined3d/texture.c
-@@ -659,7 +659,7 @@
+@@ -659,7 +659,7 @@ static void texture2d_depth_blt_fbo(const struct wined3d_device *device, struct
      checkGLcall("glBlitFramebuffer()");
  }
 
@@ -180,7 +183,7 @@
  {
      struct wined3d_texture_sub_resource *sub_resource;
      unsigned int i, sub_count;
-@@ -683,11 +683,14 @@
+@@ -683,11 +683,14 @@ static void wined3d_texture_evict_sysmem(struct wined3d_texture *texture)
                      i, texture);
          sub_resource->locations &= ~WINED3D_LOCATION_SYSMEM;
      }
@@ -198,7 +201,7 @@
  {
      struct wined3d_texture_sub_resource *sub_resource;
      DWORD previous_locations;
-@@ -700,11 +703,21 @@
+@@ -700,11 +703,21 @@ void wined3d_texture_validate_location(struct wined3d_texture *texture,
      sub_resource->locations |= location;
      if (previous_locations == WINED3D_LOCATION_SYSMEM && location != WINED3D_LOCATION_SYSMEM
              && !--texture->sysmem_count)
@@ -221,7 +224,7 @@
  static void wined3d_texture_set_dirty(struct wined3d_texture *texture)
  {
      texture->flags &= ~(WINED3D_TEXTURE_RGB_VALID | WINED3D_TEXTURE_SRGB_VALID);
-@@ -1222,6 +1235,29 @@
+@@ -1222,6 +1235,29 @@ static void wined3d_texture_create_dc(void *object)
      dc_info->dc = desc.hDc;
      dc_info->bitmap = desc.hBitmap;
 
@@ -251,7 +254,7 @@
      TRACE("Created DC %p, bitmap %p for texture %p, %u.\n", dc_info->dc, dc_info->bitmap, texture, sub_resource_idx);
  }
 
-@@ -1259,6 +1295,7 @@
+@@ -1259,6 +1295,7 @@ static void wined3d_texture_destroy_dc(void *object)
          ERR("Failed to destroy dc, status %#lx.\n", status);
      dc_info->dc = NULL;
      dc_info->bitmap = NULL;
@@ -261,7 +264,7 @@
      if (data.buffer_object)
 --- a/dlls/wined3d/cs.c
 +++ b/dlls/wined3d/cs.c
-@@ -701,7 +701,20 @@
+@@ -701,7 +701,20 @@ static void wined3d_cs_exec_present(struct wined3d_cs *cs, const void *data)
      /* Discard buffers if the swap effect allows it. */
      back_buffer = swapchain->back_buffers[desc->backbuffer_count - 1];
      if (desc->swap_effect == WINED3D_SWAP_EFFECT_DISCARD || desc->swap_effect == WINED3D_SWAP_EFFECT_FLIP_DISCARD)
@@ -283,6 +286,36 @@
 
      if (dsv && dsv->resource->type != WINED3D_RTYPE_BUFFER)
      {
+--- a/dlls/wined3d/surface.c
++++ b/dlls/wined3d/surface.c
+@@ -666,6 +666,7 @@ static HRESULT surface_cpu_blt(struct wined3d_texture *dst_texture, unsigned int
+     HRESULT hr = WINED3D_OK;
+     BOOL same_sub_resource;
+     BOOL upload = FALSE;
++    BOOL urgal_ingress = urgal_ddraw_ingress_begin(dst_texture);
+     DWORD map_binding;
+     const BYTE *sbase;
+     const BYTE *sbuf;
+@@ -835,6 +836,19 @@ static HRESULT surface_cpu_blt(struct wined3d_texture *dst_texture, unsigned int
+                         sbuf += src_map.row_pitch;
+                         dbuf += dst_map.row_pitch;
+                     }
++                    if (urgal_ingress && !same_sub_resource && !upload && !converted_texture
++                            && !src_sub_resource_idx && !dst_sub_resource_idx
++                            && !src_box->left && !src_box->top && !dst_box->left && !dst_box->top
++                            && !src_box->front && src_box->back == 1 && !dst_box->front && dst_box->back == 1
++                            && dst_width == 640 && dst_height == 480 && bpp == 2
++                            && src_format->ddi_format == D3DDDIFMT_R5G6B5 && dst_format->ddi_format == D3DDDIFMT_R5G6B5
++                            && dst_map.row_pitch >= 1280 && dst_map.row_pitch <= 4096
++                            && dst_texture->sub_resources[0].size >= dst_map.row_pitch * dst_height
++                            && !dst_texture->sub_resources[0].offset && !dst_texture->sub_resources[0].user_memory
++                            && !dst_data.buffer_object && dst_data.addr == dst_map.data
++                            && dst_texture->resource.map_binding == WINED3D_LOCATION_SYSMEM
++                            && (dst_texture->sub_resources[0].locations & WINED3D_LOCATION_SYSMEM))
++                        urgal_ddraw_ingress_end(dst_texture, dst_map.data);
+                 }
+                 else if (dst_box->top > src_box->top)
+                 {
 --- a/dlls/wined3d/swapchain.c
 +++ b/dlls/wined3d/swapchain.c
 @@ -23,9 +23,11 @@
@@ -297,7 +330,7 @@
 
  void wined3d_swapchain_cleanup(struct wined3d_swapchain *swapchain)
  {
-@@ -1272,8 +1274,150 @@
+@@ -1272,8 +1274,186 @@ static const struct wined3d_swapchain_ops swapchain_vk_ops =
      swapchain_frontbuffer_updated,
  };
 
@@ -319,6 +352,37 @@
 +        if (executable[i] == '\\' || executable[i] == '/')
 +            name = &executable[i + 1];
 +    return !lstrcmpiW(name, L"wine-ddraw.exe");
++}
++
++/* Record metadata from the existing CPU copy, never read from a mapped
++ * buffer here. A second attempt invalidates the one-use witness. */
++BOOL urgal_ddraw_ingress_begin(const struct wined3d_texture *texture)
++{
++    struct wined3d_swapchain *swapchain = texture->swapchain;
++
++    if (!swapchain || swapchain->urgal_ddraw_discard_count != 2
++            || swapchain->state.desc.backbuffer_count != 1 || !swapchain->back_buffers
++            || swapchain->back_buffers[0] != texture || !urgal_ddraw_source_enabled())
++        return FALSE;
++
++    swapchain->urgal_ddraw_ingress_epoch = 0;
++    if (swapchain->urgal_ddraw_ingress_attempts)
++    {
++        swapchain->urgal_ddraw_ingress_attempts = 2;
++        return FALSE;
++    }
++    swapchain->urgal_ddraw_ingress_attempts = 1;
++    return TRUE;
++}
++
++void urgal_ddraw_ingress_end(const struct wined3d_texture *texture, const void *view)
++{
++    const struct wined3d_resource *owner = &texture->resource;
++    unsigned int epoch = owner->urgal_ddraw_epoch;
++
++    if (view && view == owner->heap_memory && (ULONG_PTR)view == urgal_ddraw_owner_address(owner)
++            && urgal_ddraw_epoch_state(epoch) == URGAL_EPOCH_LIVE)
++        texture->swapchain->urgal_ddraw_ingress_epoch = epoch;
 +}
 +
 +/* The fixture supplies its actual freshly created Win32 owner only when it
@@ -428,13 +492,18 @@
 +{
 +    const struct urgal_ddraw_source *birth = &front->urgal_ddraw_source;
 +    const struct wined3d_resource *active = &swapchain->front_buffer->resource;
++    struct urgal_ddraw_owner_token back_owner;
++    struct urgal_ddraw_lifetime result;
 +
 +    if (swapchain->state.desc.backbuffer_count != 1 || !swapchain->back_buffers || !swapchain->back_buffers[0])
 +        return (struct urgal_ddraw_lifetime){"untracked", "untracked"};
-+    return urgal_ddraw_lifetime_with_guard((uintptr_t)birth->bits, (uintptr_t)active->heap_memory,
++    back_owner = urgal_ddraw_retained_owner(&swapchain->back_buffers[0]->resource);
++    result = urgal_ddraw_lifetime_with_guard((uintptr_t)birth->bits, (uintptr_t)active->heap_memory,
 +            pre_epoch, pre_state, birth->epoch, urgal_ddraw_epoch_state(birth->epoch),
-+            swapchain->urgal_ddraw_discard_count, urgal_ddraw_retained_owner(active),
-+            urgal_ddraw_retained_owner(&swapchain->back_buffers[0]->resource));
++            swapchain->urgal_ddraw_discard_count, urgal_ddraw_retained_owner(active), back_owner);
++    result.birth = urgal_ddraw_ingress_join(result.birth, swapchain->urgal_ddraw_ingress_attempts,
++            swapchain->urgal_ddraw_ingress_epoch, birth->epoch, (uintptr_t)active->heap_memory, back_owner);
++    return result;
 +}
 +
  static void swapchain_gdi_frontbuffer_updated(struct wined3d_swapchain *swapchain)
@@ -448,7 +517,7 @@
      struct wined3d_dc_info *front;
      POINT offset = {0, 0};
      HDC src_dc, dst_dc;
-@@ -1306,9 +1450,34 @@
+@@ -1306,9 +1486,34 @@ static void swapchain_gdi_frontbuffer_updated(struct wined3d_swapchain *swapchai
              swapchain->front_buffer->resource.height);
      IntersectRect(&draw_rect, &draw_rect, &swapchain->front_buffer_update);
 
@@ -484,7 +553,7 @@
      ReleaseDC(window, dst_dc);
 
      SetRectEmpty(&swapchain->front_buffer_update);
-@@ -1318,6 +1487,7 @@
+@@ -1318,6 +1523,7 @@ static void swapchain_gdi_present(struct wined3d_swapchain *swapchain,
          const RECT *src_rect, const RECT *dst_rect, unsigned int swap_interval, uint32_t flags)
  {
      struct wined3d_dc_info *front, *back;
@@ -492,7 +561,7 @@
      HBITMAP bitmap;
      void *data;
      HDC dc;
-@@ -1328,20 +1498,25 @@
+@@ -1328,20 +1534,25 @@ static void swapchain_gdi_present(struct wined3d_swapchain *swapchain,
      /* Flip the surface data. */
      dc = front->dc;
      bitmap = front->bitmap;
@@ -518,7 +587,7 @@
  }
 
  static const struct wined3d_swapchain_ops swapchain_no3d_ops =
-@@ -1613,6 +1788,11 @@
+@@ -1613,6 +1824,12 @@ static HRESULT wined3d_swapchain_init(struct wined3d_swapchain *swapchain, struc
          }
      }
 
@@ -526,6 +595,7 @@
 +     * back allocation does not get tracked. Disabled/exhausted is 3. */
 +    swapchain->urgal_ddraw_discard_count = swapchain->state.desc.backbuffer_count == 1
 +            && swapchain->back_buffers[0]->resource.urgal_ddraw_epoch ? 0 : 3;
++    swapchain->urgal_ddraw_ingress_attempts = swapchain->urgal_ddraw_ingress_epoch = 0;
 +
      /* Swapchains share the depth/stencil buffer, so only create a single depthstencil surface. */
      if (desc->enable_auto_depth_stencil)

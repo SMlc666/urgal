@@ -117,6 +117,16 @@ static inline struct urgal_ddraw_lifetime urgal_ddraw_lifetime_with_guard(uintpt
     return r;
 }
 
+static inline const char *urgal_ddraw_ingress_join(const char *birth_label, unsigned int attempts,
+        unsigned int written_epoch, unsigned int birth_epoch, uintptr_t active, struct urgal_ddraw_owner_token back)
+{
+    if (!strcmp(birth_label, "released_before_guard_present_discard_first")
+            && attempts == 1 && written_epoch && birth_epoch && written_epoch != birth_epoch
+            && active && back.epoch == written_epoch && back.address == active && back.state == URGAL_EPOCH_LIVE)
+        return "released_first_ingress_active";
+    return birth_label;
+}
+
 static inline enum urgal_ddraw_source_kind urgal_ddraw_classify565(const void *bits, size_t size, unsigned int pitch)
 {
     static const unsigned int expected[] = {0x07ff, 0xffe0, 0xf81f, 0x001f};

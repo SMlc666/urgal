@@ -121,6 +121,29 @@ static void test_release_before_guard(void)
     require(!strcmp(r.birth, "ambiguous"), "contradiction_must_not_prove_release_order");
 }
 
+static void test_ingress_witness(void)
+{
+    static const char first[] = "released_before_guard_present_discard_first";
+    static const char other[] = "released_before_guard_present_discard_second";
+    static const char joined[] = "released_first_ingress_active";
+    const struct urgal_ddraw_owner_token live = {16, 7, URGAL_EPOCH_LIVE};
+    const struct urgal_ddraw_owner_token reused = {16, 8, URGAL_EPOCH_LIVE};
+    const struct urgal_ddraw_owner_token released = {16, 7, URGAL_EPOCH_RELEASED};
+    const struct urgal_ddraw_owner_token no = {0};
+
+    require(!strcmp(urgal_ddraw_ingress_join(first, 1, 7, 5, 16, live), joined), "live_ingress_exact_epoch");
+    require(!strcmp(urgal_ddraw_ingress_join(first, 0, 7, 5, 16, live), first), "missing_ingress");
+    require(!strcmp(urgal_ddraw_ingress_join(first, 2, 7, 5, 16, live), first), "duplicate_or_partial_ingress");
+    require(!strcmp(urgal_ddraw_ingress_join(first, 1, 0, 5, 16, live), first), "untracked_ingress");
+    require(!strcmp(urgal_ddraw_ingress_join(first, 1, 7, 0, 16, live), first), "untracked_birth");
+    require(!strcmp(urgal_ddraw_ingress_join(first, 1, 7, 7, 16, live), first), "same_birth");
+    require(!strcmp(urgal_ddraw_ingress_join(first, 1, 7, 5, 24, live), first), "different_active_view");
+    require(!strcmp(urgal_ddraw_ingress_join(first, 1, 7, 5, 16, released), first), "released_ingress");
+    require(!strcmp(urgal_ddraw_ingress_join(first, 1, 7, 5, 16, reused), first), "reused_ingress_address");
+    require(!strcmp(urgal_ddraw_ingress_join(first, 1, 7, 5, 16, no), first), "unknown_owner");
+    require(!strcmp(urgal_ddraw_ingress_join(other, 1, 7, 5, 16, live), other), "different_discard");
+}
+
 int main(void)
 {
     const unsigned int pattern[] = {0x07ff, 0xffe0, 0xf81f, 0x001f};
@@ -156,6 +179,7 @@ int main(void)
     test_pointer_provenance();
     test_lifetime_provenance();
     test_release_before_guard();
+    test_ingress_witness();
     puts("SYNTH_DDRAW_SOURCE565_TEST=PASS");
     return 0;
 }
