@@ -56,3 +56,21 @@ DBCS flag, exact stored lead-byte table and nonempty final message span.
 A successful run is compatibility evidence, not stock-render or
 physical display parity. Generated unit tests cover the gates; actual
 Frida installation and qualification require a separate real Windows run.
+
+### Later voiced letter route
+
+`hy-sr-voiced-ja-jp-compatibility` is a separate opt-in profile using
+the same compatibility layer, original generic VM observation, and port
+`hy.wait.presented` event. It starts from the title and reaches the five
+A01 settled waits at **134, 174, 210, 230, 272** with one advance per
+preceding observed wait. The matching WAIT_CLICK opcodes are 132, 172,
+208, 228, and 270. Exact checkpoint identities distinguish adjacent Novel
+waits so a skipped or repeated wait is not accepted. The nonempty Mes span
+is required only at the ordinary PC174 checkpoint.
+
+Pinned A01 bytecode shows the PC230 advance executes two newlines,
+VOICE_PLAY 1004 at PC240, and TEXT PC248 (25 glyphs) at authored speed 60.
+PC250 is the first reveal cursor, not a click wait. Two further authored
+TEXT runs (PC258, PC268) reach the actual next settled wait at PC272
+without another gesture. This profile reports navigation and UI state,
+not audible output, first-ink timing, display parity, or Android validation.

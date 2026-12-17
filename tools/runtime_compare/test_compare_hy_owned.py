@@ -22,3 +22,25 @@ class HyWaitGapTests(unittest.TestCase):
                             "x"*65536 + "\n" + good):
                 path.write_text(payload, encoding="utf-8")
                 self.assertIsNone(port_pacing_receipt(path))
+
+
+class HyVoicedRouteTests(unittest.TestCase):
+    def test_opt_in_route_binds_distinct_checkpoints_without_changing_stock(self):
+        from bind_hy_letter_profile import bind_port_tree, port_wait_plan, VOICED_PROFILE
+        from compare import load_profile
+        import io
+        import json
+
+        tree = "1" * 40
+        for opts in ({}, {"advance": True}, {"adapted": True}):
+            with self.assertRaises(ValueError):
+                bind_port_tree(tree, voiced=True, **opts)
+        stock = bind_port_tree(tree, advance=True)
+        self.assertEqual([r["where"] for r in stock["route"]], [{"style": "letter"}, {"style": "message"}])
+        voiced = load_profile(io.BytesIO(json.dumps(bind_port_tree(
+            tree, advance=True, adapted=True, voiced=True)).encode()))
+        self.assertEqual(voiced["id"], VOICED_PROFILE)
+        self.assertNotEqual(voiced["left"]["adapter"], stock["left"]["adapter"])
+        self.assertEqual(port_wait_plan(voiced), [(134, "novel"), (174, "message"), (210, "novel"),
+                                                   (230, "novel"), (272, "novel")])
+        self.assertEqual([row["where"]["checkpoint"] for row in voiced["route"]], [134,174,210,230,272])

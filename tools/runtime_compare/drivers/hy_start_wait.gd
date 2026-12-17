@@ -1,5 +1,9 @@
 extends SceneTree
-## One normal Start, with one optional advance after the exact letter wait.
+## One normal Start, then one optional advance per authenticated wait.
+const SCENE := "a01"
+const SCRIPT := 1
+const CRC := 0x306b85e3
+const IMAGE := "ac7b07850037480e80204287116ce5bbb35fd7590479c801149d474ca7f3da09"
 const LAUNCHER := preload("res://scenes/urgal_main.tscn")
 
 func _initialize() -> void:
@@ -10,7 +14,8 @@ func _run() -> void:
 	var game := OS.get_environment("URGAL_PRIVATE_HY_GAME")
 	var output := OS.get_environment(UrgalRuntimeTrace.DIRECTORY_ENV)
 	var saves := OS.get_environment("URGAL_PRIVATE_HY_SAVES")
-	if game.is_empty() or output.is_empty() or saves.is_empty():
+	var plan := _wait_plan()
+	if game.is_empty() or output.is_empty() or saves.is_empty() or plan.is_empty():
 		print("HY_PORT_WAIT=NOT_RUN stage=configuration")
 		quit(2)
 		return
@@ -47,51 +52,87 @@ func _run() -> void:
 		quit(2)
 		return
 	var trace := output.path_join(UrgalRuntimeTrace.BASENAME)
-	var advance := OS.get_environment("URGAL_HY_ADVANCE_ONCE") == "1"
-	var advanced := false
+	var next := 0
 	var deadline := Time.get_ticks_msec() + 55000
 	while Time.get_ticks_msec() < deadline:
 		await create_timer(0.05).timeout
-		var target := 174 if advanced else 134
-		var style := "message" if advanced else "novel"
-		if not _has_wait(trace, target, style):
+		var ready := _wait_prefix(trace, plan)
+		if ready < 0 or ready > next + 1:
+			break
+		if ready <= next:
 			continue
-		if advance and not advanced:
-			var vm := player.engine.vm
-			if (vm == null or vm.current_scene_alias != "a01" or vm.script_id != 1 or vm.pc != 134
-					or not vm.novel_mode or not vm.waiting_click or vm.revealing_text
-					or player.surface_renderer.is_transition_active()):
-				break
-			advanced = true
-			_tap(player.framebuffer.get_global_rect().get_center())
-			deadline = Time.get_ticks_msec() + 22000
-			continue
-		if advanced:
+		var vm := player.engine.vm
+		var pc := int(plan[next][0])
+		var style: String = plan[next][1]
+		if (vm == null or vm.current_scene_alias != SCENE or vm.script_id != SCRIPT
+				or vm.script_checksum != CRC or vm.authored_image_sha.hex_encode() != IMAGE
+				or vm.pc != pc or vm.novel_mode != (style == "novel")
+				or not vm.waiting_click or vm.revealing_text or vm.pause_phase != vm.Pause.NONE
+				or player.avg_auto_mode or player.avg_skip_mode
+				or player.surface_renderer.is_transition_active()):
+			break
+		if style == "message":
 			print("HY_PORT_PACING cell_delay_units=%d user_delay_percent=%d total_chars=%d skip_at_wait=%d" % [
 				player._typewriter_interval(), player.config_state.text_speed,
-				player.engine.vm.message_buffer.length(), int(player.avg_skip_mode),
+				vm.message_buffer.length(), int(player.avg_skip_mode),
 			])
-		host.stop_game()
-		print("HY_PORT_WAIT=OBSERVED start_pairs=1 advance_pairs=%d" % int(advanced))
-		quit(0)
-		return
+		next += 1
+		if next == plan.size():
+			host.stop_game()
+			print("HY_PORT_WAIT=OBSERVED start_pairs=1 advance_pairs=%d" % (next - 1))
+			quit(0)
+			return
+		# The longer letter path uses the same background point as the port-only
+		# witness. Check actual hit ownership, not merely a screen rectangle.
+		var logical := Vector2i(370, 270) if plan.size() == 5 else Vector2i(320, 240)
+		if player.surface_renderer.hit_test_avg(logical, player.build_avg_render_state()).get("type") != "advance":
+			break
+		_tap(player.framebuffer.get_global_rect().get_center() + (Vector2(logical) - Vector2(320, 240)) * scale)
+		deadline = Time.get_ticks_msec() + 22000
 	host.stop_game()
 	print("HY_PORT_WAIT=NOT_RUN stage=settled_wait")
 	quit(2)
 
 
-func _has_wait(path: String, pc: int, style: String) -> bool:
+func _wait_plan() -> Array:
+	var encoded := OS.get_environment("URGAL_HY_WAIT_ROUTE")
+	if encoded.is_empty():
+		# Retain the original standalone driver entry, not used by the paired run.
+		return [[134, "novel"], [174, "message"]] if OS.get_environment("URGAL_HY_ADVANCE_ONCE") == "1" else [[134, "novel"]]
+	var plan: Variant = JSON.parse_string(encoded)
+	if not plan is Array or plan.size() not in [1, 2, 5]:
+		return []
+	var last := -1
+	for stop: Variant in plan:
+		if (not stop is Array or stop.size() != 2 or typeof(stop[0]) != TYPE_FLOAT
+				or stop[0] != floorf(stop[0]) or stop[0] <= last or stop[0] > 65535
+				or stop[1] not in ["novel", "message"]):
+			return []
+		last = int(stop[0])
+	return plan
+
+
+func _wait_prefix(path: String, plan: Array) -> int:
 	if not FileAccess.file_exists(path):
-		return false
-	for line in FileAccess.get_file_as_string(path).split("\n", false):
+		return 0
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null or file.get_length() > 65536:
+		return -1
+	var observed := 0
+	for line in file.get_as_text().split("\n", false):
 		var row: Variant = JSON.parse_string(line)
-		if not row is Dictionary or row.get("event") != "hy.wait.presented":
+		if not row is Dictionary:
+			return -1
+		if row.get("event") != "hy.wait.presented":
 			continue
-		var fields: Dictionary = row.get("fields", {})
-		if (fields.get("alias") == "a01" and fields.get("script") == 1
-				and fields.get("pc") == pc and fields.get("presentation") == style):
-			return true
-	return false
+		var fields: Variant = row.get("fields")
+		if (observed == plan.size() or not fields is Dictionary
+				or fields.get("alias") != SCENE or fields.get("script") != SCRIPT
+				or fields.get("image") != IMAGE or fields.get("crc") != CRC
+				or fields.get("pc") != plan[observed][0] or fields.get("presentation") != plan[observed][1]):
+			return -1
+		observed += 1
+	return observed
 
 
 func _tap(pos: Vector2) -> void:

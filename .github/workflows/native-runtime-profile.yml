@@ -12,7 +12,7 @@ on:
         description: Original game profile
         type: choice
         required: true
-        options: [entis-yosuga, hy-sr, hy-sr-next, hy-sr-next-ja-jp-compatibility]
+        options: [entis-yosuga, hy-sr, hy-sr-next, hy-sr-next-ja-jp-compatibility, hy-sr-voiced-ja-jp-compatibility]
 permissions:
   contents: read
 jobs:
@@ -47,7 +47,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Provision and preflight the Windows render endpoint
-        if: inputs.profile == 'hy-sr' || inputs.profile == 'hy-sr-next' || inputs.profile == 'hy-sr-next-ja-jp-compatibility'
+        if: inputs.profile == 'hy-sr' || inputs.profile == 'hy-sr-next' || inputs.profile == 'hy-sr-next-ja-jp-compatibility' || inputs.profile == 'hy-sr-voiced-ja-jp-compatibility'
         shell: pwsh
         run: ./tools/runtime_compare/windows_render/run.ps1
       - name: Compare the two owned runtimes through the game profile
@@ -59,9 +59,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $id = ''
-          $hyProfiles = @('hy-sr', 'hy-sr-next', 'hy-sr-next-ja-jp-compatibility')
+          $compatProfiles = @('hy-sr-next-ja-jp-compatibility', 'hy-sr-voiced-ja-jp-compatibility')
+          $hyProfiles = @('hy-sr', 'hy-sr-next') + $compatProfiles
           $compat = @()
-          if ($env:GAME_PROFILE -ceq 'hy-sr-next-ja-jp-compatibility') {
+          if ($env:GAME_PROFILE -cin $compatProfiles) {
             $compat = @('--ja-jp-compatibility')
             Write-Output 'HY_ORIGINAL_EXECUTION=JA_JP_COMPATIBILITY_EXPERIMENT'
           }
@@ -117,8 +118,11 @@ jobs:
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               $codec = Join-Path $build 'Release/urgal_native.dll'
               $route = @()
-              if ($env:GAME_PROFILE -cin @('hy-sr-next', 'hy-sr-next-ja-jp-compatibility')) {
+              if ($env:GAME_PROFILE -cne 'hy-sr') {
                 $route = @('--advance-once')
+              }
+              if ($env:GAME_PROFILE -ceq 'hy-sr-voiced-ja-jp-compatibility') {
+                $route += '--voiced-letter'
               }
               & py -3.12 -B tools/runtime_compare/compare_hy_owned.py "$game" "$godot" "$run" "$codec" @route @compat
               exit $LASTEXITCODE

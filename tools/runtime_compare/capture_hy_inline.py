@@ -11,7 +11,7 @@ import sys
 from threading import Event
 from time import monotonic, monotonic_ns
 
-from bind_hy_letter_profile import bind_port_tree
+from bind_hy_letter_profile import bind_port_tree, VOICED_FLAG, VOICED_PROFILE, VOICED_STOPS
 from compare import load_profile, normalize_state
 from native import hy_sr_dispatch as vm, hy_sr_ui_pump as ui
 from native import hy_sr_codepage as cp
@@ -41,6 +41,13 @@ def verified_game(game, *, adapted=False):
 
 def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
             progress=lambda _phase: None, adapted=False):
+    route = profile["route"]
+    voiced = profile["id"] == VOICED_PROFILE
+    allowed_lengths = (len(VOICED_STOPS),) if voiced else (1, 2)
+    if len(route) not in allowed_lengths:
+        return None, "inline_unexpected_checkpoint"
+    if voiced and not adapted:
+        return None, "inline_compatibility_unverified"
     start = monotonic_ns()
     inbox, overflow, detached, exited = Queue(maxsize=256), Event(), Event(), Event()
     progress("spawn")
@@ -133,7 +140,6 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
                 if selected is not None:
                     if not pressed or press_at is None or t_us < press_at:
                         return None, "inline_unexpected_prior_event"
-                    route = profile["route"]
                     expected = route[len(checkpoints)]
                     if selected["event"] != expected["expect"] or selected["fields"] != expected["where"]:
                         return None, "inline_unexpected_checkpoint"
@@ -152,31 +158,29 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
                         )
                     if not fields["dbcs_enabled"] or not fields["cp932_lead_table"]:
                         return None, "inline_text_host_incompatible"
+                    if expected["where"]["style"] == "message":
+                        tag = "HY_COMPATIBILITY_PACING" if adapted else "HY_ORIGINAL_PACING"
+                        print(
+                            f"{tag} cell_delay_units={fields['message_cell_delay_units']} "
+                            f"user_delay_percent={fields['user_delay_percent']} "
+                            f"added_cells={fields['message_added_cells']} "
+                            f"skip_at_wait={int(fields['message_skip_at_observation'])}",
+                            file=sys.stderr, flush=True,
+                        )
+                        # Only the ordinary-message milestone has this span.
+                        if fields["message_added_cells"] <= 0:
+                            return None, "inline_expected_message_unobserved"
                     if origin is None:
                         origin = selected["t_us"]
                     selected["t_us"] -= origin
                     checkpoints.append(selected)
                     progress("wait_observed")
                     if len(checkpoints) == len(route):
-                        if len(route) == 2:
-                            tag = "HY_COMPATIBILITY_PACING" if adapted else "HY_ORIGINAL_PACING"
-                            print(
-                                f"{tag} cell_delay_units={fields['message_cell_delay_units']} "
-                                f"user_delay_percent={fields['user_delay_percent']} "
-                                f"added_cells={fields['message_added_cells']} "
-                                f"skip_at_wait={int(fields['message_skip_at_observation'])}",
-                                file=sys.stderr, flush=True,
-                            )
-                            # This profile ends at an authored nonempty
-                            # message (not an intentionally empty wait).
-                            if fields["message_added_cells"] <= 0:
-                                return None, "inline_expected_message_unobserved"
                         return checkpoints, None
-                    # Only the fixed, explicitly selected two-wait route may
-                    # perform this ordinary advance. Never retry a click.
-                    if len(route) != 2 or len(checkpoints) != 1:
-                        return None, "inline_unexpected_checkpoint"
-                    error = tap_owned_client(child, size=(640, 480), point=(320, 240), before_press=arm)
+                    # Exactly one owned gesture after each authenticated
+                    # semantic wait, no retry and none at the final wait.
+                    point = (370, 270) if voiced else (320, 240)
+                    error = tap_owned_client(child, size=(640, 480), point=point, before_press=arm)
                     if error:
                         return None, error
                     deadline = monotonic() + WAIT_TIMEOUT
@@ -238,12 +242,15 @@ def main():
     parser.add_argument("verified_port_tree")
     parser.add_argument("--advance-once", action="store_true")
     parser.add_argument(cp.FLAG, action="store_true")
+    parser.add_argument(VOICED_FLAG, action="store_true")
     args = parser.parse_args()
     adapted = args.ja_jp_compatibility
     if adapted and not args.advance_once:
         parser.error("the compatibility experiment requires --advance-once")
-    p = load_profile(io.BytesIO(json.dumps(bind_port_tree(args.verified_port_tree,
-                                                         advance=args.advance_once, adapted=adapted)).encode()))
+    if args.voiced_letter and not adapted:
+        parser.error("the voiced route requires the explicit compatibility flag")
+    p = load_profile(io.BytesIO(json.dumps(bind_port_tree(args.verified_port_tree, advance=args.advance_once,
+                                                         adapted=adapted, voiced=args.voiced_letter)).encode()))
     closed = False
 
     def report(phase):
