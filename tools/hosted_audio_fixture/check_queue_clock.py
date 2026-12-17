@@ -70,9 +70,15 @@ def markers(data):
 
     def run(hz):
         hits = [n for n, tag in enumerate(tags) if tag == hz]
-        if (len(hits) < 12 or hits != list(range(hits[0], hits[-1] + 1))
-                or hits[0] < 6 or any(tags[n] != 0 for n in range(hits[0] - 6, hits[0] - 2))):
-            raise ValueError("generated_marker")
+        role = "early" if hz == TARGETS[0] else "late"
+        if not hits:
+            raise ValueError("generated_" + role + "_absent")
+        if len(hits) < 12:
+            raise ValueError("generated_" + role + "_short")
+        if hits != list(range(hits[0], hits[-1] + 1)):
+            raise ValueError("generated_" + role + "_split")
+        if hits[0] < 6 or any(tags[n] != 0 for n in range(hits[0] - 6, hits[0] - 2)):
+            raise ValueError("generated_" + role + "_lead")
         return hits[0], hits[-1], (hits[0] + 4) * block * 4
 
     first, second = (run(hz) for hz in TARGETS)
@@ -261,7 +267,9 @@ if __name__ == "__main__":
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         # Fixed categories only: never print raw diagnostics, samples or paths.
         categories = frozenset({
-            "pcm_extent", "generated_marker", "marker_order", "trace_extent",
+            "pcm_extent", "marker_order", "trace_extent",
+            "generated_early_absent", "generated_early_short", "generated_early_split", "generated_early_lead",
+            "generated_late_absent", "generated_late_short", "generated_late_split", "generated_late_lead",
             "trace_shape", "trace_owner", "action_pipe", "socket_owner",
             "process_owner", "stream_owner", "stream_admission", "clock_namespace",
             "dirty_start", "lease_changed", "terminal_binding", "recorder_refused",
