@@ -141,6 +141,27 @@ class PortNaturalStart:
         self._key=object()
         self._attempted=False
         self._proof=None
+        self._prefix_bound=None
+        self._prefix_ready=None
+
+    def _bind_prefix(self,key,root):
+        need(self._prefix_bound is None and self._window is None and not self._attempted,
+             "natural_pc134_scope")
+        self._prefix_bound=key,root
+
+    def _claim_prefix(self,key,proof):
+        accepted=self._prefix_ready
+        self._prefix_ready=None # A failed claim consumes this one opportunity.
+        need(accepted is not None and accepted[0] is key and accepted[1] is proof
+             and type(proof) is _DeliveredStart and proof.key is self._key,
+             "natural_pc134_start")
+        self._verify_prefix_receiver(proof.window,accepted[2])
+        return proof.window,accepted[2]
+
+    def _verify_prefix_receiver(self,window,binding):
+        need(type(window) is _StartWindow and window is self._window
+             and self._identity(window)==binding and self._verify_role(window) is self._epoch,
+             "natural_pc134_scope")
 
     def _factory(self,display,xid,depth,role,pid):
         need(self._window is None and not self._attempted and (depth,role)==(24,"port"),
@@ -188,7 +209,9 @@ class PortNaturalStart:
     def capture_opening(self,root,env):
         """Same-process entry for the reviewed private role; no new workflow."""
         need(self._window is None and not self._attempted
-             and env.get("SR_OPENING_VIRTUAL_PAIR")=="1","natural_port_start_scope")
+             and env.get("SR_OPENING_VIRTUAL_PAIR")=="1"
+             and (self._prefix_bound is None or root==self._prefix_bound[1]),
+             "natural_port_start_scope")
         try:
             result=opening.capture(root,"port",env,paired_port_factory=self._factory)
             need(result=={"status":"RECORDED_PRIVATE_VISUAL","side":"port"} and self._proof is not None,
@@ -198,8 +221,11 @@ class PortNaturalStart:
             refs=opening.opening_refs(root)
             opening_pair.inspect(root/"opening"/"port","port",refs,manifest_version=2,
                                  analyze=lambda samples,r:opening_pair.measure(samples,r,first_wait_only=True))
+            binding=self._proof[1]
             proof=self._take(self._window)
             need(proof is not None,"natural_port_start_scope")
+            if self._prefix_bound is not None:
+                self._prefix_ready=self._prefix_bound[0],proof,binding
             return proof
         finally:
             self._proof=None
