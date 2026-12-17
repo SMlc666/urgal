@@ -22,6 +22,11 @@ TARGETS = (900, 1400)
 TRACE_LIMIT = 256 * 170
 NS = 1_000_000_000
 ACTION = b"!"
+PRODUCER_SECONDS = 10
+OBSERVATION_SECONDS = 8
+ACTION_NS = 3500 * 1_000_000
+EARLY_BEGIN, EARLY_END = 55, 110
+LATE_BEGIN, LATE_END = 450, 530
 
 
 def mono():
@@ -34,11 +39,11 @@ ECHO = ("import os; os.write(1,b'R'); "
 
 def put_tones():
     out = array.array("h")
-    # Bounded continuous producer (including generated zeros) for 7 seconds.
-    # Two unambiguous markers lie well before/after the independent pipe action.
-    for i in range(7 * RATE):
-        hz = (900 if 55 * RATE // 100 <= i < 110 * RATE // 100 else
-              1400 if 300 * RATE // 100 <= i < 360 * RATE // 100 else 0)
+    # The hosted fixture retained fewer than twelve late-tone blocks.
+    # Leave a post-tone observation tail; never reduce marker or queue gates.
+    for i in range(PRODUCER_SECONDS * RATE):
+        hz = (900 if EARLY_BEGIN * RATE // 100 <= i < EARLY_END * RATE // 100 else
+              1400 if LATE_BEGIN * RATE // 100 <= i < LATE_END * RATE // 100 else 0)
         v = round(8000 * math.sin(math.tau * hz * i / RATE)) if hz else 0
         out.extend((v, v))
     if sys.byteorder != "little":
@@ -189,14 +194,14 @@ def run(monitor):
         producer_index = wait_stream("sink-inputs", pair[0], "sink", producer)
         start = mono()
         action = None
-        while mono() - start < 5 * NS:
+        while mono() - start < OBSERVATION_SECONDS * NS:
             obs.STOP.checkpoint()
             if (not obs.leader_running(daemon) or socket_key(socket) != owner
                     or admit("sink-inputs", pair[0], "sink", producer) != producer_index
                     or admit("source-outputs", pair[1], "source", recorder) != rec
                     or os.fstat(trace.fileno()).st_size > TRACE_LIMIT or os.fstat(output.fileno()).st_size != 0):
                 raise ValueError("lease_changed")
-            if action is None and mono() - start >= 2 * NS:
+            if action is None and mono() - start >= ACTION_NS:
                 # Real owned local action, independent of recorder/pilot data.
                 begin = mono()
                 if os.write(helper.stdin.fileno(), ACTION) != 1:
@@ -230,8 +235,8 @@ def run(monitor):
 
 def self_test():
     early, late = markers(put_tones())
-    if not 55 * RATE * 4 // 100 < early < 110 * RATE * 4 // 100 or not (
-            300 * RATE * 4 // 100 < late < 360 * RATE * 4 // 100):
+    if not EARLY_BEGIN * RATE * 4 // 100 < early < EARLY_END * RATE * 4 // 100 or not (
+            LATE_BEGIN * RATE * 4 // 100 < late < LATE_END * RATE * 4 // 100):
         raise ValueError("synthetic_marker_control")
     for data in (bytes(len(put_tones())), put_tones()[:-1], put_tones()[:2 * RATE * 4]):
         try:
