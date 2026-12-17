@@ -24,6 +24,12 @@ class DraftSeedTests(unittest.TestCase):
     def setUp(self):
         self.pins = ((8, "1" * 64), (9, "2" * 64))
 
+    def test_github_token_is_opaque_and_accepts_stateless_lengths(self):
+        for valid in ("ghs_" + "A" * 36, "ghs_123_" + "x" * 510 + ".y-z"):
+            self.assertTrue(seed._token_usable(valid))
+        for invalid in ("", "with space", "with\r\nnew-header", "含", "x" * 4097, None):
+            self.assertFalse(seed._token_usable(invalid))
+
     def test_accepts_only_two_distinct_owner_pins(self):
         data = {"release": 7, "parts": [
             {"sha256": self.pins[0][1]}, {"sha256": self.pins[1][1]},
