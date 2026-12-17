@@ -21,7 +21,7 @@ on:
       entis_config_source:
         description: Original ZIP source (Entis Config only)
         type: choice
-        options: [drive, cache, warm-cache]
+        options: [drive, cache, warm-cache, warm-draft]
         default: drive
 permissions:
   contents: read
@@ -136,7 +136,7 @@ jobs:
           key: ${{ steps.keys.outputs.portable }}
           enableCrossOsArchive: true
   entis_cache_seed:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.profile == 'entis-yosuga-config' && (inputs.entis_config_source == 'cache' || inputs.entis_config_source == 'warm-cache')
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.profile == 'entis-yosuga-config' && (inputs.entis_config_source == 'cache' || inputs.entis_config_source == 'warm-cache' || inputs.entis_config_source == 'warm-draft')
     environment: first-opening-approved
     concurrency:
       group: native-entis-yosuga-encrypted-cache
@@ -163,13 +163,23 @@ jobs:
           enableCrossOsArchive: true
           lookup-only: true
       - name: Authenticate the alternate ZIP and encrypt only on cache miss
-        if: steps.portable.outputs.cache-hit != 'true' || steps.portable.outputs.cache-matched-key != steps.keys.outputs.portable
+        if: inputs.entis_config_source != 'warm-draft' && (steps.portable.outputs.cache-hit != 'true' || steps.portable.outputs.cache-matched-key != steps.keys.outputs.portable)
         env:
           ENTIS_YOSUGA_ALTERNATE_FILE_ID: ${{ secrets.ENTIS_YOSUGA_ALTERNATE_FILE_ID }}
           SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
         run: |
           umask 077
           python3 -B tools/runtime_compare/native_entis_cache.py seed .urgal-native-entis-cache/yosuga-original.zip.gpg
+      - name: Import only the exact draft ciphertext on cache miss
+        if: inputs.entis_config_source == 'warm-draft' && (steps.portable.outputs.cache-hit != 'true' || steps.portable.outputs.cache-matched-key != steps.keys.outputs.portable)
+        env:
+          ENTIS_YOSUGA_SEED_MANIFEST: ${{ secrets.ENTIS_YOSUGA_SEED_MANIFEST }}
+          ENTIS_YOSUGA_SEED_PASSPHRASE: ${{ secrets.ENTIS_YOSUGA_SEED_PASSPHRASE }}
+          ENTIS_DRAFT_TOKEN: ${{ secrets.ENTIS_YOSUGA_DRAFT_READ_TOKEN || github.token }}
+          SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
+        run: |
+          umask 077
+          python3 -B tools/runtime_compare/native_entis_cache.py seed-draft .urgal-native-entis-cache/yosuga-original.zip.gpg
       - name: Save only authenticated portable Entis ciphertext
         if: steps.portable.outputs.cache-hit != 'true' || steps.portable.outputs.cache-matched-key != steps.keys.outputs.portable
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
@@ -205,7 +215,7 @@ jobs:
       ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
       (!( inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache' ) || needs.hy_cache_relay.result == 'success') &&
       (!( inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' ) || needs.entis_cache_seed.result == 'success') &&
-      !( inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'warm-cache' ) }}
+      !( inputs.profile == 'entis-yosuga-config' && (inputs.entis_config_source == 'warm-cache' || inputs.entis_config_source == 'warm-draft') ) }}
     environment: first-opening-approved
     runs-on: windows-2025
     timeout-minutes: 20
