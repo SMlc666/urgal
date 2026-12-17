@@ -19,7 +19,7 @@ ROW="wait 134 520 240"
 
 
 class GeneratedPause:
-    def __init__(self,stack,fault=None,*,retain_room=False):
+    def __init__(self,stack,fault=None,*,retain_room=False,natural_actor=False):
         self.run=Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
         (self.run/"port").mkdir(mode=0o700)
         (self.run/"pair").mkdir(mode=0o700)
@@ -27,7 +27,8 @@ class GeneratedPause:
         self.fault=fault
         self.start=GeneratedStart("no_end" if fault=="before_end" else None)
         self.start.hook._window=None
-        self.gate=gate.PortNaturalFirstPause(self.start.hook,self.run,NONCE,retain_room=retain_room)
+        self.gate=gate.PortNaturalFirstPause(self.start.hook,self.run,NONCE,retain_room=retain_room,
+                                            natural_actor=natural_actor)
         self.clock_ms,self.seq=1000,4
         self.base=1_000_000_000_000_000
         self.window=self.start.window

@@ -21,6 +21,17 @@ PROFILE = "a01_port_natural_pc134_nosync_v1"
 OBSERVED = "pc134_observed"
 ROOM_OBSERVED = "pc790_observed"
 ROOM_PROFILE = "a01_port_natural_pc790_nosync_v1"
+ACTOR_PROFILE = "a01_port_natural_pc1162_nosync_v1"
+ACTOR_OBSERVED = "pc1162_observed"
+ACTOR_LANDMARKS = ("pc134","pc790","pc956","env12","pc1162")
+ACTOR_PHASES = {
+    "actor_ordinary": "actor_ordinary_unverified",
+    "actor_env": "actor_env_unverified",
+    "actor_endpoint": "actor_endpoint_unverified",
+}
+NO_LANDMARK = {"worker_not_run","source_unverified","owned_role_unverified",
+               "opening_prefix_unverified","pc134_unverified","owned_teardown_unverified",
+               "private_cleanup_unverified"}
 STAGES = frozenset((
     "worker_not_run","source_unverified","unverified_calibration","owned_role_unverified",
     "opening_prefix_unverified","pc134_unverified","owned_teardown_unverified","private_cleanup_unverified",
@@ -60,17 +71,17 @@ _ROOM_ADMISSION_KEY=object()
 
 
 class _RoomAdmission:
-    __slots__=("key","run","godot","used")
+    __slots__=("key","run","godot","used","actor")
 
-    def __init__(self,run,godot,key):
-        self.key,self.run,self.godot,self.used=key,run,godot,False
+    def __init__(self,run,godot,key,actor):
+        self.key,self.run,self.godot,self.used,self.actor=key,run,godot,False,actor
 
 
-def admit_room(env,run,godot):
+def admit_room(env,run,godot,*,actor=False):
     """Mint only at the already qualified inner worker entry, before calibration."""
-    if not authorized_worker(env):
+    if type(actor) is not bool or not authorized_worker(env):
         raise Unobserved("port_natural_room_scope")
-    return _RoomAdmission(run,godot,_ROOM_ADMISSION_KEY)
+    return _RoomAdmission(run,godot,_ROOM_ADMISSION_KEY,actor)
 
 
 def valid_room_admission(admission,run,godot):
@@ -90,6 +101,37 @@ def result(stage,*,room=False):
     if stage==success:
         row.update(start_pairs=1,terminal_input="NONE")
     return row
+
+
+def actor_result(stage,landmarks=()):
+    """Only fixed milestones; refuse a receipt incompatible with its stage."""
+    count=len(landmarks)
+    if tuple(landmarks)!=ACTOR_LANDMARKS[:count]:
+        raise ValueError("unordered natural landmarks")
+    if stage==ACTOR_OBSERVED:
+        allowed=(5,)
+    elif stage in ROOM_WORKER_FAILURES or stage in NO_LANDMARK:
+        allowed=(0,)
+    elif stage=="pc790_unverified":
+        allowed=(0,1)
+    elif stage in ROOM_ROUTE_FAILURES.values():
+        allowed=(1,)
+    elif stage==ACTOR_PHASES["actor_ordinary"]:
+        allowed=(2,)
+    elif stage==ACTOR_PHASES["actor_env"]:
+        allowed=(3,)
+    elif stage==ACTOR_PHASES["actor_endpoint"]:
+        allowed=(4,)
+    else:
+        raise ValueError("invalid natural actor status")
+    if count not in allowed:
+        raise ValueError("invalid natural actor landmarks")
+    m={"profile":ACTOR_PROFILE,"role":"port",
+       "status":"OBSERVED" if stage==ACTOR_OBSERVED else "NOT_RUN",
+       "stage":stage,"coverage_credit":"NONE","landmarks":list(landmarks)}
+    if stage==ACTOR_OBSERVED:
+        m.update(start_pairs=1,terminal_input="NONE")
+    return m
 
 
 def published(rc,path,read_report,*,room=False):
@@ -113,9 +155,9 @@ def _published_row(row,*,room):
     return None
 
 
-def room_worker_result(rc,path,read_report,*,limit):
+def room_worker_result(rc,path,read_report,*,limit,actor=False):
     """Fixed room-only exit/receipt classification; never reads stderr."""
-    fail=lambda reason: result(reason,room=True)
+    fail=actor_result if actor else lambda reason: result(reason,room=True)
     if type(rc) is not int or rc!=2:
         return fail("room_worker_timeout" if type(rc) is int and rc==124 else "room_worker_untrusted_exit")
     try:
@@ -157,7 +199,17 @@ def room_worker_result(rc,path,read_report,*,limit):
             if (row["opening_phase"]=="RESTORE_AFTER_CALIBRATION"
                     and row["first"] in {"opening_stage_failed","source_diagnostic_nosync_ini_unverified"}):
                 return fail("room_restore_unverified")
-        checked=_published_row(row,room=True)
+        if actor:
+            if (type(row) is not dict or type(row.get("stage")) is not str
+                    or type(row.get("landmarks")) is not list
+                    or len(row["landmarks"])>len(ACTOR_LANDMARKS)
+                    or any(type(x) is not str for x in row["landmarks"])):
+                return fail("room_worker_report_invalid")
+            checked=actor_result(row["stage"],row["landmarks"])
+            if row!=checked or ("start_pairs" in row and type(row["start_pairs"]) is not int):
+                return fail("room_worker_report_invalid")
+        else:
+            checked=_published_row(row,room=True)
         if checked is not None and checked["stage"] not in ROOM_WORKER_FAILURES:
             return checked
     except _IO:
@@ -222,18 +274,30 @@ def capture_room(h,obs,run,godot,game,common,report,*,admission=None):
     if not valid_room_admission(admission,run,godot):
         raise Unobserved("port_natural_room_scope")
     admission.used=True
-    return _capture(h,obs,run,godot,game,common,report,to_room=True)
+    return _capture(h,obs,run,godot,game,common,report,to_room=True,
+                    **({"actor":True} if admission.actor else {}))
 
 
-def _capture(h,obs,run,godot,game,common,report,*,to_room):
+def _capture(h,obs,run,godot,game,common,report,*,to_room,actor=False):
     checkpoint=obs.STOP.checkpoint
+    landmarks=[]
+
+    def mark(value):
+        if len(landmarks)>=len(ACTOR_LANDMARKS) or value!=ACTOR_LANDMARKS[len(landmarks)]:
+            raise Unobserved("natural_actor_landmarks")
+        landmarks.append(value)
 
     def finish(stage):
         checkpoint()
         if os.path.lexists(run/".seal-enabled"):
             stage="private_cleanup_unverified"
         h.reset_report(report)
-        report.write(json.dumps(result(stage,room=to_room),allow_nan=False).encode("ascii"))
+        if actor:
+            evidence=() if stage in NO_LANDMARK else landmarks
+            row=actor_result(stage,evidence)
+        else:
+            row=result(stage,room=to_room)
+        report.write(json.dumps(row,allow_nan=False).encode("ascii"))
         return 2 # Scoped observation only. Never an ORIGINAL_PAIR pass.
 
     try:
@@ -261,13 +325,14 @@ def _capture(h,obs,run,godot,game,common,report,*,to_room):
 
     def route_phase(phase):
         nonlocal stage
-        stage=ROOM_ROUTE_FAILURES[phase]
+        stage=(ROOM_ROUTE_FAILURES | ACTOR_PHASES)[phase] if actor else ROOM_ROUTE_FAILURES[phase]
 
     def observe_role():
         nonlocal process,exited_body,stage
         with h.owned_role(obs,run,"port","port",godot,game,common,
                           letter_state=True,clear_pair_nonce=nonce,port_room_state=True,
-                          port_prefix_lease=bind_display) as (process,xid):
+                          port_prefix_lease=bind_display,
+                          **({"port_actor_state":True,"port_natural_actor_state":True} if actor else {})) as (process,xid):
             step()
             if display_live is None or display_live() is not True:
                 raise Unobserved("port_natural_display")
@@ -285,7 +350,8 @@ def _capture(h,obs,run,godot,game,common,report,*,to_room):
 
             hook=PortNaturalStart(epoch,role,checkpoint=step)
             first=PortNaturalFirstPause(hook,run,nonce,
-                                        **({"retain_room":True} if to_room else {}))
+                                        **({"retain_room":True} if to_room else {}),
+                                        **({"natural_actor":True} if actor else {}))
             stage="opening_prefix_unverified"
             start=hook.capture_opening(run/"pair",scope) # Same process, not the legacy capture child.
             stage="pc134_unverified"
@@ -295,9 +361,18 @@ def _capture(h,obs,run,godot,game,common,report,*,to_room):
                 raise Unobserved("port_natural_pause")
             if to_room:
                 stage="pc790_unverified"
-                if first.continue_to_room(pause,step,phase_changed=route_phase) is not True or role(pause.window) is not epoch:
-                    raise Unobserved("port_natural_room")
-                stage=ROOM_OBSERVED
+                if actor:
+                    continued=first.continue_to_actor(pause,step,phase_changed=route_phase,landmark=mark)
+                    if continued is not True or tuple(landmarks)!=ACTOR_LANDMARKS:
+                        raise Unobserved("port_natural_actor")
+                    if role(pause.window) is not epoch:
+                        stage="owned_role_unverified"
+                        raise Unobserved("port_natural_actor")
+                    stage=ACTOR_OBSERVED
+                else:
+                    if first.continue_to_room(pause,step,phase_changed=route_phase) is not True or role(pause.window) is not epoch:
+                        raise Unobserved("port_natural_room")
+                    stage=ROOM_OBSERVED
             else:
                 stage=OBSERVED
             exited_body=True

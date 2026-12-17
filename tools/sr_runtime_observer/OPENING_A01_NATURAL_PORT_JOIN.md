@@ -1,13 +1,39 @@
 # Natural Start → A01 port batch: integration plan
 
+Current authored evidence (Dec 17, 2026): [run 159](https://github.com/SMlc666/urgal/actions/runs/50055579224)
+observed one natural Start input and PC134 letter/typed wait in the same
+port window. The existing original reference calibration is not a paired
+opening run. The standalone five-edge port fixture below begins at a
+modeled preseed; these two findings have not been joined into one
+authored natural session. [Run 161](https://github.com/SMlc666/urgal/actions/runs/50062213498)
+extended the same authored port viewport to the first room wait at PC790,
+then stopped without a terminal click. This does not establish original
+route parity or actor-to-five continuity.
+
 Evidence lanes remain separate. Port #155 (run 50040512059, job
 154261167537, a834df98) saw five physical viewport input pairs from
 PC1162 through PC1262 **after modeled preseed**. Its preseed uses authored
 script progression with locally modeled gestures and 1/60 steps, not a
 natural title click. It does not simply inject a saved PC either. Native
 #148 established five inputs in its own original role; the two workers
-are not a single hosted paired replay. This plan changes no published
-scope, workflow, Python, GDScript, assets or runtime policy.
+are not a single hosted paired replay. The continuation keeps the existing hosted entry and scope; the first
+natural actor endpoint still requires a real hosted run.
+
+## One natural route, internal checkpoints
+
+Extend the existing natural port worker and its single reviewed hosted
+entry. Establish the route plan and any producer flags at cold launch;
+do not retrofit a producer at an already-reached checkpoint. PC134 and
+PC790 remain internal stop points for targeted regressions. The end-to-end
+run should retain the same game process, window, VM and projection
+authority, and pass ordered checkpoint receipts forward rather than
+restart or turn a public JSON row into a state seed.
+
+Keep the first refusal alongside the last proved stage. A worker
+refusal is not a gameplay divergence. Report gameplay differences only
+after independent observations of the same expected point. Preserve
+relevant pre/post frames and state privately inside already approved
+scope; any public report stays fixed and non-sensitive.
 
 ## 1. Make the real port title-to-PC1162 prefix a one-use custody proof
 

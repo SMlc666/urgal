@@ -38,13 +38,13 @@ def decode(payload, phase):
     return None
 
 
-def acquire(window, projection, owner, scope, phase, *, clock):
+def acquire(window, projection, owner, scope, phase, *, clock, grab=None):
     lo=clock()
     owner.check()
     before=projection.read(phase)
     visible = (before in (env.Stamp.PRE_READY,env.Stamp.FINAL_SELECTED) if phase=="env12"
                else type(before) is int and before in actor.WAITS)
-    image=window.grab().convert("RGB") if visible else None
+    image=(window.grab() if grab is None else grab()).convert("RGB") if visible else None
     after=projection.read(phase)
     owner.check()
     return env.Sample(scope,Interval(lo,clock()),before,after,image)

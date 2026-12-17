@@ -64,10 +64,11 @@ class PortNaturalFirstPause:
     Run/nonce must be the already authorized app producer's private route.
     This helper cannot launch, write, repair, refocus, or dispatch input.
     """
-    def __init__(self,start,run,nonce,*,retain_room=False):
+    def __init__(self,start,run,nonce,*,retain_room=False,natural_actor=False):
         need(type(start) is PortNaturalStart and isinstance(run,Path)
              and type(nonce) is str and re.fullmatch("[a-f0-9]{32}",nonce)
-             and type(retain_room) is bool,
+             and type(retain_room) is bool and type(natural_actor) is bool
+             and (not natural_actor or retain_room),
              "natural_pc134_scope")
         self._start,self._run,self._nonce=start,run,nonce
         self._port=run/"port"
@@ -76,6 +77,7 @@ class PortNaturalFirstPause:
         self._key=object()
         self._used=False
         self._retain_room=retain_room
+        self._natural_actor=natural_actor
         self._room_ready=None
         start._bind_prefix(self._key,run/"pair")
 
@@ -102,7 +104,9 @@ class PortNaturalFirstPause:
         window,binding=self._start._claim_prefix(self._key,proof)
         self._directory()
         refs=opening_refs(self._run/"pair")
-        projection=RoomProjection(self._path,self._nonce,wall=wall)
+        projection=RoomProjection(self._path,self._nonce,wall=wall,
+                                  **({"natural_actor":True,"actor_motion":True,"env12_enabled":True}
+                                     if self._natural_actor else {}))
         scope=object()
 
         def verify(owner):
@@ -172,12 +176,18 @@ class PortNaturalFirstPause:
         return self._continue_to_room(pause,checkpoint,clock=time.monotonic_ns,sleep=time.sleep,
                                       phase_changed=phase_changed)
 
-    def _continue_to_room(self,pause,checkpoint,*,clock,sleep,phase_changed=None):
+    def continue_to_actor(self,pause,checkpoint,*,phase_changed=None,landmark=None):
+        """Actor-only entry on an explicitly actor-capable natural role."""
+        need(self._natural_actor and (landmark is None or callable(landmark)),"natural_actor_scope")
+        return self._continue_to_room(pause,checkpoint,clock=time.monotonic_ns,sleep=time.sleep,
+                                      phase_changed=phase_changed,to_actor=True,landmark=landmark)
+
+    def _continue_to_room(self,pause,checkpoint,*,clock,sleep,phase_changed=None,to_actor=False,landmark=None):
         import hosted_port_room_route as room_route
 
         ready=self._room_ready
         self._room_ready=None # No retry, even for a refused claim or transient.
-        need(self._retain_room and callable(checkpoint) and ready is not None
+        need(self._retain_room and to_actor is self._natural_actor and callable(checkpoint) and ready is not None
              and type(pause) is _FirstPause and pause is ready[0],
              "natural_room_pause")
         _,window,binding,projection=ready
@@ -200,9 +210,20 @@ class PortNaturalFirstPause:
             bound.check()
             self._wait(projection) # Same monotonic generation history as the observed pause.
             bound.check()
+            if to_actor and landmark is not None:
+                landmark("pc134")
             row=room_route._run(window,projection,retained,through_956=False,
                                 clock=clock,sleep=sleep,owner=bound,
                                 grab=lambda: _app_image(owner.view,window),
                                 **({"phase_changed":phase_changed} if phase_changed is not None else {}))
             bound.check()
-            return type(row) is dict and row == {"status":"OBSERVED","stage":room_route.room.SUCCESS}
+            if type(row) is not dict or row != {"status":"OBSERVED","stage":room_route.room.SUCCESS}:
+                return False
+            if not to_actor:
+                return True
+            # Same projection object and display connection: no reread or reset
+            # of the nonce timeline, and no public PC790 row can invoke this.
+            from opening_port_natural_actor import observe_after_room
+            return observe_after_room(
+                window,projection,bound,retained,clock=clock,sleep=sleep,
+                grab=lambda: _app_image(owner.view,window),phase_changed=phase_changed,landmark=landmark)
