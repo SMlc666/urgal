@@ -23,7 +23,8 @@ class HyProfileProjectionTests(unittest.TestCase):
             kind = rule["source"]
             fields = dict(rule["where"])
             if side == "left":
-                fields["message_finished"] = True
+                fields.update({key:False for key in p["state_maps"][side]["sources"][kind]
+                               if key not in fields})
                 pc = "after_pc"
             else:
                 pc = "pc"

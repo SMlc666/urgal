@@ -12,7 +12,7 @@ on:
         description: Original game profile
         type: choice
         required: true
-        options: [entis-yosuga, hy-sr]
+        options: [entis-yosuga, hy-sr, hy-sr-next]
 permissions:
   contents: read
 jobs:
@@ -44,7 +44,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Provision and preflight the Windows render endpoint
-        if: inputs.profile == 'hy-sr'
+        if: inputs.profile == 'hy-sr' || inputs.profile == 'hy-sr-next'
         shell: pwsh
         run: ./tools/runtime_compare/windows_render/run.ps1
       - name: Compare the two owned runtimes through the game profile
@@ -60,7 +60,7 @@ jobs:
             $id = $env:ENTIS_DRIVE_ID
             $size = 2717528042
             $stage = 'stage_entis_original.py'
-          } elseif ($env:GAME_PROFILE -ceq 'hy-sr') {
+          } elseif ($env:GAME_PROFILE -cin @('hy-sr', 'hy-sr-next')) {
             $id = $env:HY_DRIVE_ID
             $size = 2460626478
             $stage = 'stage_hy_original.py'
@@ -100,14 +100,16 @@ jobs:
             Expand-Archive -LiteralPath $godotZip -DestinationPath $godotRoot
             Remove-Item -LiteralPath $godotZip
             $godot = Join-Path $godotRoot 'Godot_v4.7-stable_win64_console.exe'
-            if ($env:GAME_PROFILE -ceq 'hy-sr') {
+            if ($env:GAME_PROFILE -cin @('hy-sr', 'hy-sr-next')) {
               $build = Join-Path $run 'urgal-native'
               cmake -S native -B "$build" -A x64 -DURGAL_CODEC_USE_HIGHWAY=OFF
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               cmake --build "$build" --config Release --target urgal_native --parallel 4
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               $codec = Join-Path $build 'Release/urgal_native.dll'
-              & py -3.12 -B tools/runtime_compare/compare_hy_owned.py "$game" "$godot" "$run" "$codec"
+              $route = @()
+              if ($env:GAME_PROFILE -ceq 'hy-sr-next') { $route = @('--advance-once') }
+              & py -3.12 -B tools/runtime_compare/compare_hy_owned.py "$game" "$godot" "$run" "$codec" @route
               exit $LASTEXITCODE
             }
             & py -3.12 -B tools/runtime_compare/compare_entis_owned.py "$game" "$godot" "$run"

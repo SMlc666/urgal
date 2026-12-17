@@ -21,21 +21,23 @@ def not_run(reason):
     return {"status":"not_run","first":{"kind":reason}}, 2
 
 
-def compare_owned(game, godot, run, codec):
+def compare_owned(game, godot, run, codec, *, advance=False):
     candidate = command(["git", "rev-parse", "HEAD^{tree}"], 10, capture=True)
     tree = candidate.stdout.strip().decode("ascii", errors="replace")
     if candidate.returncode or not re.fullmatch(r"[0-9a-f]{40}", tree):
         return not_run("unverified_port_tree")
     if command(["git", "diff", "--quiet", "HEAD", "--"], 10).returncode:
         return not_run("unverified_port_tree")
-    profile = load_profile(io.BytesIO(json.dumps(bind_port_tree(tree)).encode()))
+    profile = load_profile(io.BytesIO(json.dumps(bind_port_tree(tree, advance=advance)).encode()))
     try:
         argv = [sys.executable, "-B", str(HERE / "capture_hy_inline.py"), str(game), tree]
+        if advance:
+            argv.append("--advance-once")
         # A terminated Windows capture child is not required to close every
         # descendant's inherited stdout handle before its receipt is readable.
         with tempfile.TemporaryFile(dir=run) as capture_stdout:
             native = subprocess.run(argv, cwd=ROOT, stdin=subprocess.DEVNULL,
-                                    stdout=capture_stdout, timeout=CAPTURE_TIMEOUT, check=False)
+                                    stdout=capture_stdout, timeout=CAPTURE_TIMEOUT + (100 if advance else 0), check=False)
             capture_stdout.seek(0)
             original_trace = capture_stdout.read(65537)
         if len(original_trace) > 65536:
@@ -54,6 +56,7 @@ def compare_owned(game, godot, run, codec):
                 "URGAL_RUNTIME_TRACE_DIR": "trace", "URGAL_PRIVATE_HY_SAVES":"saves"}
     env = os.environ | {"URGAL_SR_DIR":"", "KOGADO_SR_DIR":"", "YOSUGA_GAME_DIR":"",
                         "URGAL_RUNTIME_TRACE_EVENTS":"hy.wait.presented",
+                        "URGAL_HY_ADVANCE_ONCE":"1" if advance else "",
                         "URGAL_PRIVATE_HY_GAME":str(game), "URGAL_RUNTIME_TRACE_BUILD":tree}
     for key, name in prospect.items():
         destination = run / name
@@ -71,7 +74,7 @@ def compare_owned(game, godot, run, codec):
     shutil.copyfile(codec, installed)
     driver = HERE / "drivers" / "hy_start_wait.gd"
     port = command(base + ["--log-file", str(run / "godot.log"), "--script", str(driver)],
-                   80, env=env)
+                   105 if advance else 80, env=env)
     if port.returncode:
         return not_run("port_wait_unavailable")
     with (run / "trace/runtime.jsonl").open("rb") as f:
@@ -86,9 +89,11 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     for name in ("game", "godot", "run", "codec"):
         cli.add_argument(name, type=Path)
+    cli.add_argument("--advance-once", action="store_true")
     a = cli.parse_args()
     try:
-        outcome, code = compare_owned(*(f.resolve(strict=True) for f in (a.game, a.godot, a.run, a.codec)))
+        outcome, code = compare_owned(*(f.resolve(strict=True) for f in (a.game, a.godot, a.run, a.codec)),
+                                      advance=a.advance_once)
     except (OSError, ValueError, subprocess.TimeoutExpired, Refused):
         outcome, code = not_run("capture_unavailable")
     print(json.dumps(outcome, sort_keys=True, separators=(",",":")))

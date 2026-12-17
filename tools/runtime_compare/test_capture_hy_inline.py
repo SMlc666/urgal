@@ -13,7 +13,7 @@ class HyOwnedFlow(unittest.TestCase):
         predicate = profile["state_maps"]["left"]["rules"][0]["where"]
         rows = {
             "ui":{"schema":1,"event":host.ui.RAW_EVENT,"fields":{"surface":"title","start_ready":True}},
-            "vm":{"schema":1,"event":host.vm.RAW_EVENT,"fields":dict(predicate,message_finished=False)},
+            "vm":{"schema":2,"event":host.vm.RAW_EVENT,"fields":{field: predicate.get(field, False) for field in host.vm.FIELD_TYPES}},
         }
         p = Path("hy") / "SR.exe"
         for branch in ("complete", "unexpected_wait", "repeated_title"):
@@ -47,7 +47,7 @@ class HyOwnedFlow(unittest.TestCase):
                     mock.assert_called_once()
                     if branch == "complete":
                         self.assertEqual((row,reason),(
-                            {"event":"dialogue.waiting","t_us":0,"fields":{"style":"letter"}},None))
+                            [{"event":"dialogue.waiting","t_us":0,"fields":{"style":"letter"}}],None))
                     else:
                         self.assertEqual((row,reason),(None,"inline_input_anchor_unavailable"))
 
@@ -91,3 +91,48 @@ class HyOwnedFlow(unittest.TestCase):
         self.assertEqual(len(click_at), 1)
         self.assertGreaterEqual(click_at[0], 188.95)
         self.assertAlmostEqual(now - click_at[0], 100, places=5)
+
+    def test_two_wait_route_only_advances_after_letter(self):
+        profile = host.load_profile(io.BytesIO(json.dumps(host.bind_port_tree("1"*40, advance=True)).encode()))
+        rules = profile["state_maps"]["left"]["rules"]
+        ui_payload = {"schema":1, "event":host.ui.RAW_EVENT,
+                      "fields":{"surface":"title", "start_ready":True}}
+
+        def vm_payload(i):
+            def zero(t):
+                return {"str":"none", "int":0, "bool":False}[t]
+            return {"schema":2, "event":host.vm.RAW_EVENT,
+                    "fields":{**{k:zero(t) for k,t in host.vm.FIELD_TYPES.items()}, **rules[i]["where"]}}
+
+        for first in (0, 1):
+            with self.subTest(first=first):
+                dev, scripts = Mock(), [Mock(), Mock()]
+                dev.spawn.return_value = 123
+                session = dev.attach.return_value
+                session.is_detached = False
+                session.create_script.side_effect = scripts
+                for script in scripts:
+                    script.exports_sync.install.return_value = True
+
+                def emit(index, payload):
+                    scripts[index].on.call_args.args[1]({"type":"send", "payload":payload}, None)
+
+                dev.resume.side_effect = lambda _: emit(0, ui_payload)
+                points = []
+
+                def click(_pid, *, size, point, before_press):
+                    self.assertTrue(before_press())
+                    points.append(point)
+                    emit(1, vm_payload(first if len(points) == 1 else 1))
+
+                with patch.object(host, "tap_owned_client", side_effect=click):
+                    rows, reason = host.observe(dev, Path("hy"), Path("hy/SR.exe"), profile, ProcessLookupError)
+                if first == 0:
+                    self.assertIsNone(reason)
+                    self.assertEqual([r["fields"]["style"] for r in rows], ["letter", "message"])
+                    self.assertEqual(rows[0]["t_us"], 0)
+                    self.assertGreaterEqual(rows[1]["t_us"], 0)
+                    self.assertEqual(points, [(103, 48), (320, 240)])
+                else:
+                    self.assertEqual((rows, reason), (None, "inline_unexpected_checkpoint"))
+                    self.assertEqual(points, [(103, 48)])

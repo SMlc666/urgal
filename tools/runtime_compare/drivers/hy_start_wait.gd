@@ -1,5 +1,5 @@
 extends SceneTree
-## Normal viewport Start input exactly once; the profile selects the wait.
+## One normal Start, with one optional advance after the exact letter wait.
 const LAUNCHER := preload("res://scenes/urgal_main.tscn")
 
 func _initialize() -> void:
@@ -40,6 +40,56 @@ func _run() -> void:
 		quit(2)
 		return
 	var pos := box.get_center() + (Vector2(start.get_center()) - Vector2(320, 240)) * scale
+	_tap(pos)
+	if player.app_state == player.AppState.TITLE:
+		print("HY_PORT_WAIT=NOT_RUN stage=start_dispatch")
+		host.stop_game()
+		quit(2)
+		return
+	var trace := output.path_join(UrgalRuntimeTrace.BASENAME)
+	var advance := OS.get_environment("URGAL_HY_ADVANCE_ONCE") == "1"
+	var advanced := false
+	var deadline := Time.get_ticks_msec() + 55000
+	while Time.get_ticks_msec() < deadline:
+		await create_timer(0.05).timeout
+		var target := 174 if advanced else 134
+		var style := "message" if advanced else "novel"
+		if not _has_wait(trace, target, style):
+			continue
+		if advance and not advanced:
+			var vm := player.engine.vm
+			if (vm == null or vm.current_scene_alias != "a01" or vm.script_id != 1 or vm.pc != 134
+					or not vm.novel_mode or not vm.waiting_click or vm.revealing_text
+					or player.surface_renderer.is_transition_active()):
+				break
+			advanced = true
+			_tap(player.framebuffer.get_global_rect().get_center())
+			deadline = Time.get_ticks_msec() + 22000
+			continue
+		host.stop_game()
+		print("HY_PORT_WAIT=OBSERVED start_pairs=1 advance_pairs=%d" % int(advanced))
+		quit(0)
+		return
+	host.stop_game()
+	print("HY_PORT_WAIT=NOT_RUN stage=settled_wait")
+	quit(2)
+
+
+func _has_wait(path: String, pc: int, style: String) -> bool:
+	if not FileAccess.file_exists(path):
+		return false
+	for line in FileAccess.get_file_as_string(path).split("\n", false):
+		var row: Variant = JSON.parse_string(line)
+		if not row is Dictionary or row.get("event") != "hy.wait.presented":
+			continue
+		var fields: Dictionary = row.get("fields", {})
+		if (fields.get("alias") == "a01" and fields.get("script") == 1
+				and fields.get("pc") == pc and fields.get("presentation") == style):
+			return true
+	return false
+
+
+func _tap(pos: Vector2) -> void:
 	var move := InputEventMouseMotion.new()
 	move.position = pos
 	root.push_input(move, true)
@@ -53,20 +103,3 @@ func _run() -> void:
 	up.button_index = MOUSE_BUTTON_LEFT
 	up.pressed = false
 	root.push_input(up, true)
-	if player.app_state == player.AppState.TITLE:
-		print("HY_PORT_WAIT=NOT_RUN stage=start_dispatch")
-		host.stop_game()
-		quit(2)
-		return
-	var trace := output.path_join(UrgalRuntimeTrace.BASENAME)
-	var deadline := Time.get_ticks_msec() + 55000
-	while Time.get_ticks_msec() < deadline:
-		await create_timer(0.05).timeout
-		if FileAccess.get_file_as_string(trace).contains('"event":"hy.wait.presented"'):
-			host.stop_game()
-			print("HY_PORT_WAIT=OBSERVED start_pairs=1 terminal_input=NONE")
-			quit(0)
-			return
-	host.stop_game()
-	print("HY_PORT_WAIT=NOT_RUN stage=settled_wait")
-	quit(2)

@@ -74,6 +74,8 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
         deadline = monotonic() + timeout
         pressed = False
         press_at = None
+        checkpoints = []
+        origin = None
         next_window_check = monotonic() + 1
         last_window = None
         window_reports = 0
@@ -92,16 +94,17 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
                         window_reports += 1
                 continue
             row = channel.decode_message(msg, data, t_us)
+
+            def arm():
+                nonlocal press_at
+                if overflow.is_set() or detached.is_set() or not inbox.empty():
+                    return False
+                press_at = (monotonic_ns() - start) // 1000
+                return True
+
             if channel is ui:
                 if row["event"] != ui.RAW_EVENT or row["fields"] != {"surface": "title", "start_ready": True} or pressed:
                     return None, "inline_input_anchor_unavailable"
-                def arm():
-                    nonlocal press_at
-                    if overflow.is_set() or detached.is_set() or not inbox.empty():
-                        return False
-                    press_at = (monotonic_ns() - start) // 1000
-                    return True
-
                 progress("title_ready")
                 error = tap_owned_client(child, size=(640, 480), point=(103, 48), before_press=arm)
                 if error:
@@ -114,9 +117,26 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
                 if selected is not None:
                     if not pressed or press_at is None or t_us < press_at:
                         return None, "inline_unexpected_prior_event"
-                    selected["t_us"] = 0
+                    route = profile["route"]
+                    expected = route[len(checkpoints)]
+                    if selected["event"] != expected["expect"] or selected["fields"] != expected["where"]:
+                        return None, "inline_unexpected_checkpoint"
+                    if origin is None:
+                        origin = selected["t_us"]
+                    selected["t_us"] -= origin
+                    checkpoints.append(selected)
                     progress("wait_observed")
-                    return selected, None
+                    if len(checkpoints) == len(route):
+                        return checkpoints, None
+                    # Only the fixed, explicitly selected two-wait route may
+                    # perform this ordinary advance. Never retry a click.
+                    if len(route) != 2 or len(checkpoints) != 1:
+                        return None, "inline_unexpected_checkpoint"
+                    error = tap_owned_client(child, size=(640, 480), point=(320, 240), before_press=arm)
+                    if error:
+                        return None, error
+                    deadline = monotonic() + WAIT_TIMEOUT
+                    progress("wait_after_advance")
         if not pressed:
             progress("query_ui")
             try:
@@ -172,8 +192,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game", type=Path)
     parser.add_argument("verified_port_tree")
+    parser.add_argument("--advance-once", action="store_true")
     args = parser.parse_args()
-    p = load_profile(io.BytesIO(json.dumps(bind_port_tree(args.verified_port_tree)).encode()))
+    p = load_profile(io.BytesIO(json.dumps(bind_port_tree(args.verified_port_tree, advance=args.advance_once)).encode()))
     closed = False
 
     def report(phase):
@@ -181,14 +202,15 @@ def main():
         closed = phase == "closed"
         print("HY_NATIVE_PHASE=" + phase, file=sys.stderr, flush=True)
 
-    row, reason = capture(args.game, p, progress=report)
+    rows, reason = capture(args.game, p, progress=report)
     print(json.dumps({"schema":1, "adapter":vm.ADAPTER, "fingerprint":vm.FINGERPRINT,
-                      "status":"ready" if row is not None else "unavailable"}, separators=(",", ":")))
-    rc = 2 if row is None else 0
-    if row is None:
+                      "status":"ready" if rows is not None else "unavailable"}, separators=(",", ":")))
+    rc = 2 if rows is None else 0
+    if rows is None:
         print(reason, file=sys.stderr, flush=True)
     else:
-        print(json.dumps(row, separators=(",", ":")))
+        for row in rows:
+            print(json.dumps(row, separators=(",", ":")))
         print('{"end":true}')
     sys.stdout.flush()
     # The capture child is a dedicated CLI. Only after our game process

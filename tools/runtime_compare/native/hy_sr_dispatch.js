@@ -65,6 +65,20 @@ function controls(avg, fields) {
     fields.novel_panel_visible = known && shown(panel);
     fields.novel_text_visible = known && shown(text);
     fields.novel_wait_visible = known && shown(marker);
+
+    // Published TSubWinUnit fields. The regular wait marker is a root sibling,
+    // while the text belongs to MesBack inside MesWin.
+    const mesPanel = sub && typed(sub + 0x78, PANEL_TYPE, 0x30);
+    const mesBack = sub && typed(sub + 0x50, PANEL_TYPE, 0x30);
+    const mesText = sub && typed(sub + 0x58, PANEL_TYPE, 0x30);
+    const mesWait = sub && typed(sub + 0x5c, BUTTON_TYPE, 0x30);
+    const mesKnown = !!(mesPanel && mesBack && mesText && mesWait
+        && mesPanel !== mesBack && mesPanel !== mesText && mesBack !== mesText
+        && u32(mesBack + 0x2c) === mesPanel && u32(mesText + 0x2c) === mesBack);
+    fields.message_controls_known = mesKnown;
+    fields.message_panel_visible = mesKnown && shown(mesPanel) && shown(mesBack);
+    fields.message_text_visible = mesKnown && shown(mesText);
+    fields.message_wait_visible = mesKnown && shown(mesWait);
 }
 
 function liveAvg(receiver) {
@@ -115,7 +129,7 @@ rpc.exports = {
                         return;
                     vmState('after', fields);
                     controls(avg, fields);
-                    send({schema: 1, event: 'hy.vm.dispatch', fields});
+                    send({schema: 2, event: 'hy.vm.dispatch', fields});
                 } catch (_) {
                     refuse();
                 }
