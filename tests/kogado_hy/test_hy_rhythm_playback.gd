@@ -3,6 +3,9 @@ extends SceneTree
 ## Drive the player's actual keyboard route and a controlled mixer completion.
 ## No manual jumps of chart time. Production cold/old completion handling is used.
 const S = KogadoHyMainPlayer.AppState
+# Coordinates only. The test plays generated chart/mixer data, never SR01.
+const FIRST_L := 869395
+const NEIGHBOR_K := 888294
 var failures := 0
 
 class Bank extends RefCounted:
@@ -74,12 +77,32 @@ class WaveFixture extends "res://engines/kogado_hy/hy_rhythm_playback.gd":
 
 class TestEngine extends UrgalKogadoHyEngine:
 	var valid_chart := true
+	var generated_first_l := false
 	func load_song(_code: String) -> bool:
+		if generated_first_l:
+			var chart := "%d,0,key1,o\n%d,0,key2,i\n1000000,0,key3,o" % [FIRST_L, NEIGHBOR_K]
+			return musicu.load_chart_bytes(chart.to_ascii_buffer())
 		return musicu.load_chart_bytes(("0,0,@,visible\n0,0,key1,e\n88200,1,key2,q" if valid_chart else "0,0,k,d\nbad,0,k,s").to_ascii_buffer())
 
 class Player extends KogadoHyMainPlayer:
+	var observe_generated_judge := false
+	var judge_calls: Array[Dictionary] = []
+
 	func _ready() -> void:
 		_ensure_initialized()
+
+	func _judge_snapshot() -> Array:
+		var mc := engine.musicu
+		return [_performance._request, mc.get_instance_id(), mc._judgment_start, mc.current_pcm_pos,
+			mc.score, mc.gauge, mc.streak, mc.notes[0].duplicate(), mc.notes[1].duplicate()]
+
+	func handle_musicu_key(ch: String) -> Dictionary:
+		if not observe_generated_judge:
+			return super.handle_musicu_key(ch)
+		var before := _judge_snapshot()
+		var result := super.handle_musicu_key(ch)
+		judge_calls.append({"key": ch, "before": before, "after": _judge_snapshot(), "result": result.duplicate()})
+		return result
 
 
 func _initialize() -> void:
@@ -294,6 +317,7 @@ func _run() -> void:
 			check(mc.gauge == 22 and mc.score == 0 and mixer.played == ["key1", "key2"], "Free auto across frame gap")
 		key(KEY_ESCAPE)
 	_test_wave(p, mixer, mc)
+	_test_generated_first_l(p, mixer, engine)
 	DirAccess.remove_absolute(song.path_join("song.adp"))
 	key(KEY_ENTER)
 	p._process(0.5)
@@ -317,6 +341,90 @@ func _run() -> void:
 	await create_timer(0.6).timeout # Drain queued mixer releases before tearing down the runner.
 	print("Hy rhythm playback failures=", failures)
 	quit(0 if failures == 0 else 1)
+
+func _test_generated_first_l(p: Player, mixer: Mixer, engine: TestEngine) -> void:
+	# Scoped CPU fixture: genuine Godot Window route, modeled mixer time.
+	# This has no X RECORD receipt or optical/native coverage.
+	var mc := engine.musicu
+	var wave := WaveFixture.new(p)
+	p._performance = wave
+	p.config_state.rank = 1
+	p.config_state.timing_mode = 0
+	p.config_state.auto_free = 0
+	engine.generated_first_l = true
+	for scenario in ["great", "good", "none", "wrong_key", "late", "neighbor"]:
+		key(KEY_ENTER)
+		mixer.complete(mixer.jobs.size() - 1, true, 160000)
+		if not p._performance.can_judge() or mc.notes.size() != 3:
+			check(false, "generated first-L chart owned after prepared PLAY")
+			key(KEY_ESCAPE)
+			break
+		var before_pcm := FIRST_L + (3000 if scenario == "good" else -2400)
+		var current := FIRST_L + (5000 if scenario == "good" else 2200)
+		if scenario == "neighbor":
+			before_pcm = NEIGHBOR_K - 800
+			current = NEIGHBOR_K + 400
+		wave.mixed = wave.delay + float(before_pcm) / 88200.0
+		p._process(0.01)
+		check(mc.current_pcm_pos == before_pcm and mc.score == 0
+			and mc.notes[0].pcm_pos == FIRST_L and mc.notes[0].key == "l"
+			and mc.notes[1].pcm_pos == NEIGHBOR_K and mc.notes[1].key == "k",
+			"generated exact first and neighbor at previous paint: " + scenario)
+		if scenario == "late":
+			current = FIRST_L + 14500
+			wave.mixed = wave.delay + float(current) / 88200.0
+			p._process(0.01)
+			p._process(0.01) # A second real delivery closes the old interval.
+		wave.mixed = wave.delay + float(current) / 88200.0
+		p.judge_calls.clear()
+		p.observe_generated_judge = true
+		if scenario == "none":
+			for echo in [false, true]:
+				var event := InputEventKey.new()
+				event.keycode = KEY_L
+				event.pressed = echo # release, then autorepeat, neither judges
+				event.echo = echo
+				root.push_input(event)
+		else:
+			key(KEY_K if scenario in ["wrong_key", "neighbor"] else KEY_L)
+		p.observe_generated_judge = false
+		if scenario == "none":
+			check(p.judge_calls.is_empty() and mc.score == 0 and not mc.notes[0].judged,
+				"generated release/echo cannot create a judge callback")
+		elif p.judge_calls.size() != 1:
+			check(false, "one generated Window press yields at most one sampled callback: " + scenario)
+		else:
+			var call: Dictionary = p.judge_calls[0]
+			var pre: Array = call.before
+			var post: Array = call.after
+			check(pre.slice(0,4) == post.slice(0,4) and pre[0] == wave._request
+				and pre[1] == mc.get_instance_id()
+				and pre[2] == (current if scenario == "late" else before_pcm + 1) and pre[3] == current,
+				"same callback uses dispatch-time clock and exact request/controller: " + scenario)
+			if scenario in ["great", "good"]:
+				var great: bool = scenario == "great"
+				var tier := HyMusicuController.Judgment.GREAT if great else HyMusicuController.Judgment.GOOD
+				check(pre.slice(4,7) == [0,20,0] and not pre[7].judged
+					and post.slice(4,7) == ([35,21,1] if great else [8,20,0])
+					and call.key == "l" and int(call.result.get("judgment", -1)) == tier and post[7].judgment == tier
+					and pre[8] == post[8] and not mc.notes[2].judged,
+					"award commits only the first L, not its neighbor or later L: " + scenario)
+				for phase in range(5):
+					check(mc.notes[0].judgment == tier and mc.note_visual_y(mc.notes[0]) == 16 - 4 * phase
+						and mc.note_visual_y(mc.notes[1]) == 0, "same generated note state, not sampled pixels")
+					wave.mixed = wave.delay + float(current + 441 * (phase+1)) / 88200.0
+					p._process(1.0 / 30.0)
+			elif scenario == "neighbor":
+				check(call.key == "k" and call.result.matched and post[4] == 35
+					and post[8].judged and post[7].judgment == HyMusicuController.Judgment.MISS,
+					"same numeric award on K is not a first-L receipt")
+			else:
+				check(not call.result.matched and pre[4] == 0 and post[4] == 0
+					and pre[7] == post[7] and pre[8] == post[8],
+					"wrong or late key cannot mint a first-L commit: " + scenario)
+		key(KEY_ESCAPE)
+	engine.generated_first_l = false
+
 
 func _test_wave(p: Player, mixer: Mixer, mc: HyMusicuController) -> void:
 	# Feed known mix-head times through both real Window input and process.
