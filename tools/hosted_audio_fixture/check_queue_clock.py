@@ -258,7 +258,15 @@ if __name__ == "__main__":
             run(monitor)
         else:
             raise ValueError("arguments")
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-        # Never print raw process diagnostics, PCM, timing rows or paths.
-        print("SYNTHETIC_LIVE_RECORD_QUEUE_ORDER=NOT_RUN", flush=True)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        # Fixed categories only: never print raw diagnostics, samples or paths.
+        categories = frozenset({
+            "pcm_extent", "generated_marker", "marker_order", "trace_extent",
+            "trace_shape", "trace_owner", "action_pipe", "socket_owner",
+            "process_owner", "stream_owner", "stream_admission", "clock_namespace",
+            "dirty_start", "lease_changed", "terminal_binding", "recorder_refused",
+            "queue_order", "monitor_pin", "arguments",
+        })
+        label = str(exc) if type(exc) is ValueError and str(exc) in categories else "fixture_environment"
+        print("SYNTHETIC_LIVE_RECORD_QUEUE_ORDER=NOT_RUN reason=" + label, flush=True)
         raise SystemExit(2) from None
