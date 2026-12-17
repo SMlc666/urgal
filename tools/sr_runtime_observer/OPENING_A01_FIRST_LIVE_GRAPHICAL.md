@@ -1,6 +1,6 @@
 # Graphical port-only first dialogue edge
 
-Explicit test/observer only. No current workflow chooses this fixture.
+Explicit test/observer only. The protected workflow mode is documented below.
 Use only the pinned Godot 4.7, imported checkout with native extension,
 and the already authenticated fresh NoSync extraction; the local helper
 does not fetch/cache/publish resources. It independently runs the existing
@@ -43,13 +43,10 @@ port-only success is printed. Failure does not retry, refocus, or issue
 an unverified cleanup release. No private file/raw frames/tokens are
 published, and the first accepted target is never clicked.
 
-A future protected adapter must use the owner/main approved environment,
-exact encrypted cache hit, private NoSync materialization and pinned
-binary installer used by the existing port-seed job; choose this new
-explicit role and exact fixed script/plan rather than changing existing
-selector defaults. Validate the actual path before adding a workflow.
 Generated tests cover marker/cursor custody and source/order refusal;
-they do not substitute for a real graphical run.
+they do not substitute for a real graphical run. The protected job uses
+the explicit role and fixed script/plan below without changing existing
+selector defaults.
 
 ## Protected owner/main mode
 
