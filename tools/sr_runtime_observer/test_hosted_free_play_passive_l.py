@@ -1,5 +1,5 @@
 """Protected routing and cleanup with an entirely generated ZIP/window."""
-from contextlib import ExitStack, contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout
 import io
 import json
 import os
@@ -140,6 +140,67 @@ class Worker(TestCase):
                                             hosted.MAX_ZIP,passive=True),2)
             self.assertEqual(act.call_count,move.call_count)
             return (json.loads(report.getvalue()) if report.getvalue() else None),calls
+
+
+    def test_shared_anchor_refusals_never_launch_or_arm_roles(self):
+        controls = (
+            ("mkdir","anchor_directory_unverified"),
+            (hosted.ChildStop.TIMEOUT,"anchor_child_timeout"),
+            (hosted.ChildStop.SIGNALLED,"anchor_child_signalled"),
+            (True,"anchor_child_unverified"),
+            ("private path","anchor_child_unverified"),
+            (2,"anchor_child_unverified"),
+            *passive.ANCHOR_EXIT.items(),
+            ("inventory","anchor_inventory_unverified"),
+            ("selector","anchor_selector_refs_unverified"),
+            ("passive","anchor_passive_refs_unverified"),
+            ("stencil","anchor_passive_stencil"),
+            ("score","anchor_passive_score_stencil"),
+        )
+        for fault,wanted in controls:
+            with self.subTest(fault=fault):
+                anchors = mock.MagicMock(spec=Path)
+                anchors.is_symlink.return_value = False
+                anchors.iterdir.return_value = [Path(p) for p in sidecar.PASSIVE_REFS
+                                               if fault!="inventory" or p!="sr_clef.png"]
+                if fault=="mkdir":
+                    anchors.mkdir.side_effect=OSError("/private/raw/path")
+                root=mock.MagicMock(spec=Path)
+                root.__truediv__.return_value=anchors
+                conf=mock.Mock(return_value="confirmed")
+                obs=SimpleNamespace(STOP=SimpleNamespace(checkpoint=mock.Mock()))
+                failure={"passive":OSError("/private/raw/path"),
+                         "stencil":passive.Unobserved("passive_l_anchor_stencil"),
+                         "score":passive.Unobserved("passive_l_anchor_score")}.get(fault)
+                launch=mock.Mock(side_effect=AssertionError("role launched before shared anchors"))
+                extract=mock.Mock(return_value=0 if fault in {"inventory","selector","passive","stencil","score"}
+                                  else fault)
+                report=io.BytesIO()
+                with mock.patch.object(sidecar,"held_file",return_value=nullcontext((object(),None))),\
+                     mock.patch.object(sidecar,"matches_pin",return_value=True),\
+                     mock.patch.object(sidecar,"fresh_game"),\
+                     mock.patch.object(sidecar.References,"load",
+                        side_effect=ValueError("/private/raw/path") if fault=="selector" else None),\
+                     mock.patch.object(passive.witness.References,"load",side_effect=failure):
+                    self.assertEqual(sidecar.diagnose(launch,launch,extract,None,conf,obs,root,"/godot",
+                        object(),{},report,"generated",128,passive=True),2)
+                launch.assert_not_called()
+                row=role(passive.result(passive.NOT_ARMED),wanted)
+                self.assertEqual(json.loads(report.getvalue()),passive.receipt(row,row))
+                self.assertNotIn(b"/private",report.getvalue())
+                self.assertEqual(extract.call_count,0 if fault=="mkdir" else 1)
+
+    def test_detailed_anchor_labels_only_in_passive_and_never_with_credited_role(self):
+        row=role(passive.result(passive.NOT_ARMED),"anchor_hit_asset")
+        self.assertEqual(passive.receipt(row,row)["coverage_credit"],"NONE")
+        with self.assertRaises(ValueError):
+            passive.receipt(row,role(asdict(AFTER)))
+        with self.assertRaises(ValueError):
+            sidecar.receipt("anchor_hit_asset","anchor_hit_asset")
+        with self.assertRaises(ValueError):
+            sidecar.continuation_receipt(
+                {"selector":"anchor_hit_asset","first_note":sidecar.NOT_ARMED},
+                {"selector":"anchor_hit_asset","first_note":sidecar.NOT_ARMED})
 
     def test_full_entry_flow_shares_single_play_reaps_then_reopens_fresh_port(self):
         row,calls = self.run_roles()

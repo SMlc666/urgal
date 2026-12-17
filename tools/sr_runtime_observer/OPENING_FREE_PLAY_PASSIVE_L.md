@@ -76,3 +76,14 @@ role and stale-gap counterexamples. Generated worker tests additionally
 cover the actual shared PLAY seam, disjoint roles, protected mode routing
 and cleanup/refusal. No original or port live acquisition,
 native judge, audio timing, Android, or public result is implied.
+
+### Shared anchor refusal
+
+An `anchor_*` result on both rows with `passive_l_not_armed` can arise
+before **either** window launches. This mode now distinguishes a bounded
+extractor timeout/signal/unknown exit, pinned input and authored
+geometry/art/PNG checks, the exact output inventory, the selector
+references, and the passive reference or score/stencil checks. Only
+static categories are public; neither child output, paths, chart details
+nor pixels are relayed. Unconfirmed child teardown still suppresses all
+rows. Selector-only and first-note modes keep their old labels.

@@ -195,6 +195,15 @@ class Ledger:
             self._reason = stage
         raise Refused(self._reason or stage)
 
+    def _stale_readback(self, reason):
+        # Preserve the shared public refusal and reducer state. Only the
+        # opt-in port diagnostic may inspect this fixed local subtype.
+        try:
+            self._stop("readback_stale")
+        except Refused as exc:
+            exc.readback_freshness = reason
+            raise
+
     def _require(self, state):
         if self._reason is not None:
             raise Refused(self._reason)
@@ -237,9 +246,12 @@ class Ledger:
             self._stop("readback_unverified")
         sample = frame.sample
         now = self._clock()
-        if (not valid(sample.interval,FRESH_MS) or sample.interval.begin < max(lower,self._frame_end)
-                or not 0 <= now-sample.interval.end <= age*NS_MS):
-            self._stop("readback_stale")
+        if not valid(sample.interval,FRESH_MS):
+            self._stale_readback("sample_span_unverified")
+        if sample.interval.begin < max(lower,self._frame_end):
+            self._stale_readback("sample_order_unverified")
+        if not 0 <= now-sample.interval.end <= age*NS_MS:
+            self._stale_readback("sample_age_unverified")
         if not self._typed(sample.before,wanted) or not self._typed(sample.after,wanted):
             self._stop("typed_wait_unverified")
         self._seq,self._frame_end = frame.sequence,sample.interval.end
@@ -304,9 +316,12 @@ class Ledger:
         self._record(trace,len(self._seen),fresh.interval.end)
         self._owned()
         now = self._clock()
-        if (now-self._approval_end > FRESH_MS*NS_MS or now-fresh.interval.end > FRESH_MS*NS_MS
-                or now-self._settled_end > PRE_MS*NS_MS):
-            self._stop("readback_stale")
+        if now-self._approval_end > FRESH_MS*NS_MS:
+            self._stale_readback("approval_age_unverified")
+        if now-fresh.interval.end > FRESH_MS*NS_MS:
+            self._stale_readback("preflight_sample_age_unverified")
+        if now-self._settled_end > PRE_MS*NS_MS:
+            self._stale_readback("settled_cohort_age_unverified")
         self._authorized,self._state = now,"delivery"
         self._send_clock_used = False
 

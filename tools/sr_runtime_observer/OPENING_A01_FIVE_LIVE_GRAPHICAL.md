@@ -95,3 +95,10 @@ later than W within the original receive bound, and cannot precede W2.
 No progress, a foreign or queued delivery, or an expired guard stops the
 whole attempt without adding any retry. The old hold and release guards
 stand; the one-edge port and original role grants are unchanged.
+
+The first `fresh_authorize`/`fresh_preflight` guard refusal precedes the
+recorder's button Arm and cannot be evidence of a delivered gesture.
+The optional stale subtype distinguishes capture span, ordering and age
+at ledger read from the final preflight's approval, sample or settled
+cohort age. If several checks fail, the first existing predicate wins.
+No elapsed number is emitted and no input or timing rule is changed.

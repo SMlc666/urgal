@@ -47,7 +47,7 @@ class References:
                 if min(map(len,groups)) >= 16:
                     self.shapes[x,dy] = groups
         if any((x,0) not in self.shapes for x in (238,239,280,400,504,616)):
-            raise Unobserved("passive_l_anchors")
+            raise Unobserved("passive_l_anchor_stencil")
 
         atlas,frame = _pixels(score_atlas,(12,200)),_pixels(score_frame,(154,180))
         zero = tuple(atlas[u,v] for v in range(20) for u in range(12))
@@ -57,7 +57,7 @@ class References:
             tile = zero if col == 0 else tuple(frame[x+u,60+v] for v in range(20) for u in range(12))
             other_digits = digits[1:] if col == 0 else digits
             if any(sum(_delta(a,b) > 26 for a,b in zip(tile,bits)) < 30 for bits in other_digits):
-                raise Unobserved("passive_l_anchors")
+                raise Unobserved("passive_l_anchor_score")
             self.score.append([(x+u,360+v,tile[12*v+u]) for v in range(20) for u in range(12)])
 
     @classmethod

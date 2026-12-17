@@ -8,8 +8,11 @@ from dataclasses import dataclass
 import re
 import subprocess
 
+from opening_a01_ordinary_batch_ledger import Refused
+
 
 EDGE_PHASES = frozenset(("source_approval","app_arm_write","app_arm_echo","fresh_approval",
+                         "fresh_authorize","fresh_preflight",
                          "down_arm","down_send","down_receipt","hold","up_arm","up_send","up_receipt",
                          "ack_prefix","app_ack","target_pending","target_pixels","target_settle","target_echo"))
 PHASES = EDGE_PHASES | {"setup","display_start","app_ready","role_binding","seed_anchor",
@@ -56,6 +59,12 @@ _GROUPS = {
     "app_refused": ("port_batch_app_refused",),
 }
 BY_TAG = {tag: reason for reason, tags in _GROUPS.items() for tag in tags}
+_SAMPLE_FRESHNESS = frozenset(("sample_span_unverified","sample_order_unverified","sample_age_unverified"))
+_FRESHNESS = {
+    "fresh_authorize": _SAMPLE_FRESHNESS,
+    "fresh_preflight": _SAMPLE_FRESHNESS | {"approval_age_unverified","preflight_sample_age_unverified",
+                                          "settled_cohort_age_unverified"},
+}
 
 
 @dataclass(frozen=True)
@@ -80,7 +89,8 @@ def fixed(tag,phase,edge,reason):
     expected = BY_TAG[tag]
     if tag in _GROUPS["approval_unverified"] and phase in ("down_send","up_send"):
         expected = "permission_before_send"
-    if (reason!=expected and not (tag=="batch_trace_order"
+    scoped_freshness = tag=="readback_stale" and reason in _FRESHNESS.get(phase,())
+    if (reason!=expected and not scoped_freshness and not (tag=="batch_trace_order"
             and phase in ("down_receipt","up_receipt") and reason=="trace_same_marker_tick")):
         return None
     return Detail(tag,phase,edge,reason)
@@ -114,6 +124,10 @@ class Failure:
         reason = BY_TAG[tag]
         if tag in _GROUPS["approval_unverified"] and self.phase in ("down_send","up_send"):
             reason = "permission_before_send"
+        if tag=="readback_stale" and type(exc) is Refused:
+            freshness = getattr(exc,"readback_freshness",None)
+            if type(freshness) is str and freshness in _FRESHNESS.get(self.phase,()):
+                reason = freshness
         if (tag=="batch_trace_order" and self.phase in ("down_receipt","up_receipt")
                 and getattr(tap,"refusal",None)==tag and getattr(tap,"_same_marker_tick",None) is True):
             reason = "trace_same_marker_tick"
