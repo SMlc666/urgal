@@ -10,6 +10,7 @@ const OWNER_TYPE = BASE + 0x184824;
 const TITLE_TYPE = BASE + 0x18a4e4, PANEL_TYPE = BASE + 0x1c9d20;
 const BUTTON_TYPE = BASE + 0x1c9e94;
 let listener = null;
+let navigationSnapshot = null, navigationSequence = 0;
 const STAGES = [
     'no_pump', 'pump_seen', 'common_wait', 'wait_context',
     'owner_verified', 'title_verified', 'panel_verified', 'menu_verified', 'start_verified', 'ready'
@@ -72,7 +73,8 @@ function matches(site, expected) {
 
 rpc.exports = {
     progress() { return STAGES[stage]; },
-    install(expectedPath) {
+    latestTarget() { return navigationSnapshot; },
+    install(expectedPath, navTag) {
         const module = Process.mainModule;
         const windowsPath = name => name.replace(/^\\\\\?\\/, '').toLowerCase();
         if (listener !== null || Process.platform !== 'windows' || Process.arch !== 'ia32'
@@ -82,10 +84,15 @@ rpc.exports = {
             || !matches(WAIT_RETURN - 5, [0xe8, 0xc1, 0x76, 0xff, 0xff]))
             return false;
 
+        if (navTag !== undefined && (typeof navTag !== 'string' || !/^[A-Za-z0-9]{4}$/.test(navTag)
+            || typeof hySrFreePlayProbe !== 'function')) return false;
+        const chartTag = navTag === undefined ? null
+            : [...navTag].reduce((n, c, i) => (n | (c.charCodeAt(0) << (8 * i))) >>> 0, 0);
         let terminal = false;
         listener = Interceptor.attach(ptr(PUMP), {
             onEnter() {
                 if (terminal) return;
+                navigationSnapshot = null;
                 reached(1);
                 if (this.returnAddress.toUInt32() !== WAIT_RETURN) return;
                 reached(2);
@@ -99,6 +106,17 @@ rpc.exports = {
                         || !data(hyp, 0x4dc) || hyp === owner)
                         return;
                     reached(3);
+                    if (chartTag !== null) {
+                        const ctx = {hyp, owner, ebx: ebx.toUInt32(), returnAddress: WAIT_RETURN};
+                        for (const surface of ['title','free_play_selector']) {
+                            const state = hySrFreePlayProbe({u32,u8}, ctx, surface, chartTag);
+                            if (state !== null && navigationSequence < 0xfffffffe) {
+                                navigationSnapshot = {observation: ++navigationSequence, surface, ...state};
+                                break;
+                            }
+                        }
+                        return;
+                    }
                     const first = titleReady(owner, hyp);
                     if (first === null) return;
                     const second = titleReady(owner, hyp);

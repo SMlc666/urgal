@@ -1,0 +1,92 @@
+'use strict';
+// Profile-only typed state for the digest-pinned Hy SR.exe. No hooks or input.
+// Use from the existing 4167E4 common-wait interceptor, on the game thread.
+function hySrFreePlayProbe(m, ctx, surface, chartTag) {
+    const {u32, u8} = m;
+    const {hyp, owner, ebx, returnAddress} = ctx;
+    const PANEL = 0x5c9d20, BUTTON = 0x5c9e94;
+    const data = (p, n) => Number.isInteger(p) && p % 4 === 0 && p >= 0x10000
+        && p <= 0x80000000 - n && (p + n <= 0x400000 || p >= 0x651000);
+    const typed = (p, vmt, size) => data(p, size) && u32(p) === vmt;
+    const global = (slot, address) => u32(slot) === address ? u32(address) : 0;
+    const read = () => {
+        if (returnAddress !== 0x41f123 || ebx !== owner || hyp === owner
+            || !data(hyp, 0x4dc) || global(0x5dc740, 0x58155c) !== hyp
+            || global(0x5dc744, 0x583954) !== owner || !typed(owner, 0x584824, 0x49)
+            || u8(owner + 0xc) !== 0 || u8(owner + 0x34) !== 0)
+            return null;
+
+        const root = u32(hyp + 0x4d8);
+        let form, path, click, chart = [];
+        if (surface === 'title') {
+            form = global(0x5dc75c, 0x58a080);
+            if (!typed(form, 0x58a4e4, 0xb0) || u8(form + 0xa4) !== 1 || u8(owner + 0x39) !== 0)
+                return null;
+            path = [root, u32(form + 0x50), u32(form + 0x54), u32(form + 0x6c)];
+            click = 0x443070;
+        } else if (surface === 'free_play_selector') {
+            form = global(0x5dc76c, 0x58c624);
+            if (!typed(form, 0x58cbac, 0x85) || u8(form + 0x70) !== 1
+                || u8(form + 0x80) !== 1 || u32(form + 0x7c) !== 0
+                || u8(0x5fd120) !== 0 || u8(0x5fd121) !== 0 || u8(0x57dd6e) !== 0)
+                return null;
+            // BtnPlayClick resolves this TStringList row; +0x81 is still empty
+            // until the click itself, so reading that field here is incorrect.
+            const list = u32(form + 0x78);
+            if (!typed(list, 0x5193f4, 0x30) || u32(list + 0x10) !== 1)
+                return null;
+            const rows = u32(list + 0xc);
+            if (!data(rows, 8)) return null;
+            const str = u32(rows);
+            if (!data(str - 4, 8) || u32(str - 4) !== 4 || u32(str) !== chartTag) return null;
+            chart = [list, rows, str];
+            path = [root, u32(form + 0x50), u32(form + 0x64)];
+            click = 0x44924c;
+        } else {
+            return null;
+        }
+
+        if (path.includes(form) || path.includes(hyp) || path.includes(owner)
+            || new Set(path).size !== path.length)
+            return null;
+        let originX = 0, originY = 0, left = 1, top = 1, right = 639, bottom = 479;
+        let hovered = true;
+        const witness = [hyp, owner, form, ...chart];
+        for (let i = 0; i < path.length; i++) {
+            const p = path[i], target = i + 1 === path.length;
+            if (!typed(p, target ? BUTTON : PANEL, target ? 0x149 : 0x78)
+                || u8(p + 0x24) !== 1 || u8(p + 0x25) !== 1 || u8(p + 0x27) !== 1
+                || u32(p + 0x54) !== 0 || u32(p + 0x2c) !== (i === 0 ? 0 : path[i - 1]))
+                return null;
+            if (target && (u32(p + 0xb0) !== click || u32(p + 0xb4) !== form
+                || u8(p + 0x148) !== 1))
+                return null;
+            const x = u32(p + 0x68) | 0, y = u32(p + 0x6c) | 0;
+            const w = u32(p + 0x70) | 0, h = u32(p + 0x74) | 0;
+            if (Math.abs(x) > 640 || Math.abs(y) > 480 || w <= 0 || h <= 0 || w > 640 || h > 480
+                || (i === 0 && (x !== 0 || y !== 0 || w !== 640 || h !== 480)))
+                return null;
+            witness.push(p, x, y, w, h);
+            originX += x;
+            originY += y;
+            left = Math.max(left, originX);
+            top = Math.max(top, originY);
+            right = Math.min(right, originX + w);
+            bottom = Math.min(bottom, originY + h);
+            if (!target && u32(p + 0x58) !== path[i + 1]) hovered = false;
+        }
+        if (right - left < 3 || bottom - top < 3) return null;
+        return { point: [Math.floor((left + right) / 2), Math.floor((top + bottom) / 2)],
+            hovered, witness };
+    };
+    try {
+        const a = read(), b = read();
+        if (!a || !b || a.hovered !== b.hovered
+            || a.witness.some((v, i) => v !== b.witness[i]))
+            return null;
+        // Pointers and chart memory never leave the child.
+        return { point: a.point, hovered: a.hovered };
+    } catch (_) {
+        return null;
+    }
+}

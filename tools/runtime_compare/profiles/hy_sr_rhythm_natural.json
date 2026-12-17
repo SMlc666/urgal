@@ -1,0 +1,11 @@
+{
+  "pack_sha256": "621af95d03f3d6ad9a049dbd5bf086a5f13ba01a1c488c1992ea65ed252cc79b",
+  "observer": {
+    "mode": "natural",
+    "tag": "SR01",
+    "count": 252,
+    "scan": 38,
+    "target": {"index": 0, "clock": 869395, "lane": 6},
+    "next": {"index": 1, "clock": 888294, "lane": 5}
+  }
+}

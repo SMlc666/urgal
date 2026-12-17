@@ -1,0 +1,243 @@
+// Observer only: the authenticated host owns process creation, digest and input.
+'use strict';
+
+const BASE = 0x400000, SIZE = 0x251000;
+const START = 0x421be4, FRAME = 0x441200, KEY = 0x44183c, SCORE = 0x4410e8;
+const FREE_PLAY = 0x4221d7, PERFORM = 0x43e9c8, BUFFERED = 0x4415d2, IMMEDIATE = 0x44162f;
+const MISS = 0x4414c8, KEY_ZERO = 0x4418eb;
+const SCORERS = [KEY_ZERO, 0x441920, 0x441954, 0x441977];
+const UNIT_SLOT = 0x5dc750, UNIT_GLOBAL = 0x5882d0, UNIT_TYPE = 0x589a78;
+const MAX_CURSOR = 0x7fffffff;
+const registered = [];
+let stage = 'not_installed';
+let terminal = false;
+
+const u8 = p => ptr(p).readU8();
+const u32 = p => ptr(p).readU32();
+const s32 = p => ptr(p).readS32();
+const reg = (c, k) => c[k].toUInt32();
+const ra = c => c.returnAddress.toUInt32();
+const integer = (n, lo, hi) => Number.isInteger(n) && n >= lo && n <= hi;
+const storage = (p, n) => (p & 3) === 0 && p >= 0x10000 && p <= 0x80000000 - n
+    && (p + n <= BASE || p >= BASE + SIZE);
+
+function record(value, keys) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+        && Object.keys(value).sort().join(',') === keys;
+}
+
+function valid(c) {
+    const row = r => record(r, 'clock,index,lane') && integer(r.index, 0, c.count - 1)
+        && integer(r.clock, 1, MAX_CURSOR - 14112) && integer(r.lane, 0, 7);
+    return record(c, 'count,mode,next,scan,tag,target') && typeof c.mode === 'string' && /^(natural|keyboard)$/.test(c.mode) && typeof c.tag === 'string' && /^[A-Za-z0-9]{4}$/.test(c.tag)
+        && integer(c.count, 2, 65536) && integer(c.scan, 0x1e, 0x27)
+        && row(c.target) && row(c.next)
+        && c.next.index === c.target.index + 1 && c.next.clock > c.target.clock;
+}
+
+function matches(p, expected) {
+    const bytes = new Uint8Array(ptr(p).readByteArray(expected.length));
+    return bytes.length === expected.length && bytes.every((b, i) => b === expected[i]);
+}
+
+function isCall(ret, target) {
+    return u8(ret - 5) === 0xe8 && s32(ret - 4) === target - ret;
+}
+
+function invariant(test) {
+    if (!test) throw new Error();
+}
+
+function typedUnit(unit) {
+    return storage(unit, 0x4d10) && u32(UNIT_SLOT) === UNIT_GLOBAL && u32(UNIT_GLOBAL) === unit
+        && u32(unit) === UNIT_TYPE;
+}
+
+function role(unit) {
+    return typedUnit(unit) && u8(unit + 0x135) === 3 && u8(unit + 0x224) === 0
+        && u8(unit + 0x225) === 0 && s32(unit + 0x238) === 0;
+}
+
+const chartTag = tag => [...tag].reduce((n, c, i) => (n | (c.charCodeAt(0) << (8 * i))) >>> 0, 0);
+const rowAt = (chart, i) => chart + 28 * i;
+const rowMatches = (p, r) => u32(p) === r.clock && s32(p + 0xc) === r.lane;
+const ordinary = p => s32(p + 8) >= 0 && u8(p + 0x14) === 0;
+const rowState = p => s32(p + 0x18);
+const fresh = unit => s32(unit + 0x2018) === 0 && s32(unit + 0x2014) === 20
+    && s32(unit + 0x201c) === 0;
+
+function install(path, config) {
+    const module = Process.mainModule;
+    const winPath = s => s.replace(/^\\\\\?\\/, '').toLowerCase();
+    if (stage !== 'not_installed' || Process.platform !== 'windows' || Process.arch !== 'ia32'
+        || Process.pointerSize !== 4 || module.base.toUInt32() !== BASE || module.size !== SIZE
+        || typeof path !== 'string' || !/^[a-z]:\\.+\\sr\.exe$/i.test(winPath(path))
+        || winPath(path) !== winPath(module.path) || !valid(config))
+        return false;
+    const tag = chartTag(config.tag);
+    const {target, next, count, scan, mode} = config;
+    let session = null;
+    function finish(value) {
+        if (!terminal) {
+            stage = typeof value === 'string' ? value : 'complete';
+            terminal = true;
+            send(value);
+        }
+    }
+    const guarded = f => function() {
+        if (!terminal) {
+            try { f.call(this); } catch (_) { finish('context_unavailable'); }
+        }
+    };
+    function hook(p, entry, exit) {
+        registered.push(Interceptor.attach(ptr(p), {onEnter: guarded(entry), onLeave: guarded(exit)}));
+    }
+    function context(invocation) {
+        return session && session.thread === invocation.threadId && session.frame;
+    }
+    function sameFrame(frame) {
+        const {unit, chart, row} = frame;
+        return role(unit) && u32(unit + 0xbe0) === chart && s32(unit + 0xbe4) === count
+            && u32(unit + 0x229) === tag && rowMatches(row, target)
+            && rowMatches(rowAt(chart, next.index), next) && ordinary(row);
+    }
+    function timing(frame, ebp) {
+        invariant(ebp === frame.ebp);
+        const current = u32(ebp - 0x30);
+        invariant(integer(current, frame.previous, MAX_CURSOR));
+        return target.clock <= frame.previous ? frame.previous - target.clock + 1
+            : Math.max(0, target.clock - current);
+    }
+    try {
+        if (!matches(START, [0x55,0x8b,0xec,0x83,0xc4,0xc8,0x53,0x56,0x57])
+            || !matches(FRAME, [0x55,0x8b,0xec,0x81,0xc4,0x60,0xff,0xff,0xff,0x53,0x56,0x57])
+            || !matches(KEY, [0x53,0x56,0x8b,0xf2,0x8b,0xd8,0x57,0x55])
+            || !matches(SCORE, [0x53,0x56,0x8b,0xd8,0x33,0xc0,0x83,0xfa,0x03])
+            || !matches(0x4414eb, [0xc7,0x46,0x18,0x01,0x00,0x00,0x00])
+            || !matches(0x44189f, [0xc7,0x44,0xaa,0x18,0x05,0x00,0x00,0x00])
+            || !isCall(FREE_PLAY, START) || !isCall(PERFORM, FRAME)
+            || !isCall(BUFFERED, KEY) || !isCall(IMMEDIATE, KEY)
+            || ![MISS, ...SCORERS].every(ret => isCall(ret, SCORE))
+            || s32(0x57dc7c + scan * 4) !== target.lane)
+            return false;
+        hook(START, function() {
+            if (ra(this) !== FREE_PLAY || reg(this.context, 'edx') !== 1) return;
+            invariant(session === null);
+            session = {thread: this.threadId, first: true, frame: null};
+            this.session = session;
+            stage = 'free_play_entered';
+        }, function() {
+            if (this.session && session === this.session)
+                finish(this.session.first ? 'phase_unobserved' : 'trial_unobserved');
+        });
+        hook(FRAME, function() {
+            if (ra(this) !== PERFORM || !session || session.thread !== this.threadId) return;
+            const unit = reg(this.context, 'eax');
+            const esp = reg(this.context, 'esp');
+            invariant(session.frame === null && role(unit) && storage(esp - 0xa4, 0xa8));
+            const chart = u32(unit + 0xbe0);
+            invariant(storage(chart, 28 * count));
+            const frame = {unit, chart, ebp: esp - 4, row: rowAt(chart, target.index), key: null,
+                award: null, previous: u32(unit + 0xbf0)};
+            invariant(sameFrame(frame) && integer(frame.previous, 0, MAX_CURSOR));
+            if (session.first) {
+                invariant(frame.previous === 0 && rowState(frame.row) === 0 && fresh(unit));
+                for (let i = 0; i < target.index; i++) invariant(!ordinary(rowAt(chart, i)));
+                session.first = false;
+                session.unit = unit;
+                session.chart = chart;
+                stage = 'perform_verified';
+            }
+            invariant(unit === session.unit && chart === session.chart && rowState(frame.row) === 0);
+            session.frame = this.frame = frame;
+        }, function() {
+            const frame = context(this);
+            if (!this.frame || this.frame !== frame) return;
+            session.frame = null;
+            invariant(sameFrame(frame) && frame.key === null);
+            if (!frame.award) {
+                invariant(rowState(frame.row) === 0);
+                return;
+            }
+            const a = frame.award;
+            invariant(a.trigger === 'timeout' ? rowState(frame.row) === 1 : a.keyCommitted);
+            if ((mode === 'natural') !== (a.trigger === 'timeout')) {
+                finish('trial_mismatch');
+                return;
+            }
+            finish({schema: 1, event: 'hy.rhythm.judgment', fields: {
+                trigger: a.trigger, tier: a.tier, score_before: a.before,
+                score_after: a.after, motion: 'unresolved'
+            }});
+        });
+        hook(KEY, function() {
+            const frame = context(this), ret = ra(this);
+            if (!frame || (ret !== BUFFERED && ret !== IMMEDIATE)) return;
+            const c = this.context, lane = reg(c, 'edx');
+            invariant(reg(c, 'eax') === frame.unit && integer(lane, 0, 29));
+            const index = s32(frame.unit + 0x1c14 + lane * 4);
+            if (index !== target.index) return;
+            // Other device or target consumption during this tracking window is
+            // not evidence of a buffered keyboard observation.
+            invariant(ret === BUFFERED && frame.key === null && frame.award === null
+                && lane === target.lane && sameFrame(frame) && rowState(frame.row) === 0);
+            const data = reg(c, 'esi'), offset = data - (frame.unit + 0x1d08);
+            const recordIndex = reg(c, 'edi'), count = s32(frame.ebp - 0x44);
+            invariant(integer(count, 1, 32) && recordIndex < count && offset === 16 * recordIndex
+                && u32(data - 4) === scan && (u8(data) & 0x80) === 0x80);
+            const tier = s32(frame.unit + 0x1c8c + 4 * lane);
+            const distance = timing(frame, reg(c, 'ebp'));
+            invariant(tier === (distance <= 1764 ? 3 : distance <= 7056 ? 2 : distance <= 14112 ? 1 : -1)
+                && integer(tier, 1, 3));
+            frame.key = this.key = {tier};
+        }, function() {
+            if (!this.key) return;
+            const frame = context(this);
+            invariant(frame && frame.key === this.key && frame.award && frame.award.trigger === 'buffered_edge'
+                && rowState(frame.row) === 5 && s32(frame.unit + 0x1c8c + 4 * target.lane) === -1);
+            frame.key = null;
+            frame.award.keyCommitted = true;
+        });
+        hook(SCORE, function() {
+            const frame = context(this), ret = ra(this);
+            if (!frame || (ret !== MISS && !SCORERS.includes(ret))) return;
+            const c = this.context;
+            invariant(reg(c, 'eax') === frame.unit);
+            const tier = reg(c, 'edx');
+            if (ret === MISS) {
+                const ebp = reg(c, 'ebp');
+                invariant(ebp === frame.ebp);
+                if (s32(ebp - 0x3c) !== target.index) return;
+                invariant(tier === 0 && frame.award === null && frame.key === null && sameFrame(frame)
+                    && reg(c, 'esi') === frame.row && reg(c, 'ebx') === frame.unit
+                    && rowState(frame.row) === 0 && frame.previous >= target.clock && timing(frame, ebp) > 14112);
+                this.award = {trigger: 'timeout', tier, before: s32(frame.unit + 0x2018)};
+            } else {
+                if (!frame.key) return;
+                invariant(tier === frame.key.tier && SCORERS[tier] === ret && frame.award === null
+                    && sameFrame(frame) && reg(c, 'ebx') === frame.unit
+                    && reg(c, 'ebp') === 7 * target.index && reg(c, 'edi') === target.index
+                    && reg(c, 'esi') === target.lane && rowState(frame.row) === 5);
+                this.award = {trigger: 'buffered_edge', tier, before: s32(frame.unit + 0x2018)};
+            }
+            invariant(fresh(frame.unit));
+            this.frame = frame;
+        }, function() {
+            if (!this.award) return;
+            const frame = context(this);
+            invariant(frame === this.frame && frame.award === null && sameFrame(frame));
+            this.award.after = s32(frame.unit + 0x2018);
+            invariant(this.award.before === 0 && this.award.after === [0, 0, 8, 35][this.award.tier]);
+            frame.award = this.award;
+        });
+        Interceptor.flush();
+        stage = 'waiting_free_play';
+        return true;
+    } catch (_) {
+        for (const item of registered.splice(0)) item.detach();
+        stage = 'install_refused';
+        return false;
+    }
+}
+
+rpc.exports = {install, progress: () => stage};

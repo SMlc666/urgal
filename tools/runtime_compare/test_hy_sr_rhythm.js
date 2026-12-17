@@ -1,0 +1,193 @@
+// node --test tools/runtime_compare/test_hy_sr_rhythm.js
+// Generated registers/memory/source bytes, no native process or full game data.
+'use strict';
+const {readFileSync} = require('node:fs');
+const {join} = require('node:path');
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const source = readFileSync(join(__dirname, 'native/hy_sr_rhythm.js'), 'utf8');
+
+function setup(overrides = {}, alter = () => {}) {
+    const mem = new Map(), hooks = new Map(), results = [];
+    const byte = (p, v) => { mem.set(p, v & 255); };
+    const read = p => {
+        assert(mem.has(p), 'fixture did not author this read');
+        return mem.get(p);
+    };
+    const word = (p, v) => { for (let i = 0; i < 4; i++) byte(p + i, v >> (8 * i)); };
+    const num = p => (read(p) | read(p+1)<<8 | read(p+2)<<16 | read(p+3)<<24);
+    function ptr(p) { return {
+        toUInt32: () => p >>> 0, readU8: () => read(p), readS32: () => num(p), readU32: () => num(p) >>> 0,
+        readByteArray: n => Uint8Array.from({length:n}, (_, i) => read(p + i)).buffer
+    }; }
+    const enter = (at, ret, registers, threadId = 11) => {
+        const v = {threadId, returnAddress:ptr(ret),
+            context:Object.fromEntries(Object.entries(registers).map(([r, n]) => [r, ptr(n)]))};
+        hooks.get(at).onEnter.call(v);
+        return () => hooks.get(at).onLeave.call(v);
+    };
+    const START = 0x421be4, FRAME = 0x441200, KEY = 0x44183c, SCORE = 0x4410e8;
+    const PATH = 'C:\\test\\SR.exe';
+    const UNIT = 0x10010000, CHART = 0x10020000, EBP = 0x10030000;
+    const SLICE = UNIT + 0x1d08, lane = 4, scan = 0x24, clock = 100000;
+    const role = {mode:'keyboard', count:2, tag:'FAKE', scan,
+        target:{index:0, clock,lane}, next:{index:1,clock:clock+20000,lane:5}, ...overrides};
+    const pcode = [
+        [START, [0x55,0x8b,0xec,0x83,0xc4,0xc8,0x53,0x56,0x57]],
+        [FRAME, [0x55,0x8b,0xec,0x81,0xc4,0x60,0xff,0xff,0xff,0x53,0x56,0x57]],
+        [KEY, [0x53,0x56,0x8b,0xf2,0x8b,0xd8,0x57,0x55]], [SCORE,[0x53,0x56,0x8b,0xd8,0x33,0xc0,0x83,0xfa,0x03]],
+        [0x4414eb,[0xc7,0x46,0x18,0x01,0,0,0]], [0x44189f,[0xc7,0x44,0xaa,0x18,5,0,0,0]]
+    ];
+    for (const [p, bytes] of pcode) bytes.forEach((v, i) => byte(p + i, v));
+    for (const [site, target] of [[0x4221d7,START], [0x43e9c8,FRAME], [0x4415d2,KEY], [0x44162f,KEY],
+        ...[0x4414c8,0x4418eb,0x441920,0x441954,0x441977].map(p => [p,SCORE])]) {
+        byte(site - 5,0xe8); word(site - 4,target-site);
+    }
+    word(0x57dc7c+scan*4,lane);
+    const PROCESS = {mainModule:{base:ptr(0x400000),size:0x251000,path:PATH},
+        platform:'windows',arch:'ia32',pointerSize:4};
+    const mutation = {Process: PROCESS, installPath: PATH, byte, word, role};
+    alter(mutation);
+    const v = {Process:mutation.Process, ptr, rpc:{},
+        Interceptor:{attach(p, h) { hooks.set(p.toUInt32(),h); return {detach:() => hooks.delete(p.toUInt32())}; },
+                     flush() {}},
+        send: x => results.push(JSON.parse(JSON.stringify(x)))};
+    vm.runInNewContext(source,v);
+    const installed = v.rpc.exports.install(mutation.installPath, role);
+    word(0x5dc750,0x5882d0); word(0x5882d0,UNIT); word(UNIT,0x589a78);
+    byte(UNIT+0x135,3); byte(UNIT+0x224,0); byte(UNIT+0x225,0); word(UNIT+0x238,0);
+    word(UNIT+0xbe0,CHART); word(UNIT+0xbe4,2); word(UNIT+0x229,0x454b4146);
+    word(UNIT+0xbf0,0); word(UNIT+0x2018,0); word(UNIT+0x2014,20); word(UNIT+0x201c,0);
+    for (const [offset, n] of [[0,clock],[8,1],[12,lane],[24,0],[28,clock+20000],[28+12,5]])
+        word(CHART+offset,n);
+    byte(CHART+0x14,0);
+    word(UNIT+0x1c14+lane*4,0);
+    word(SLICE-4,scan); byte(SLICE,0x80);
+
+    const start = (ret=0x4221d7, mode=1, tid=11) => enter(START,ret,{edx:mode},tid);
+    const frame = (ret=0x43e9c8, tid=11) => enter(FRAME,ret,{eax:UNIT,esp:EBP+4},tid);
+    function prerun() { start(); frame()(); assert.equal(v.rpc.exports.progress(),'perform_verified'); }
+    function key(tier, options = {}) {
+        word(EBP-0x30,clock-[0,8000,3000,100][tier]);
+        // Only the relative relation to previous/current matters here.
+        word(UNIT+0xbf0, clock-12000);
+        word(UNIT+0x1c8c+lane*4,tier);
+        const endFrame = frame();
+        word(EBP-0x44, options.count ?? 1);
+        const endKey = enter(KEY,options.ret || 0x4415d2,{eax:UNIT,edx:lane,
+            esi:options.data ?? SLICE,ebp:EBP,edi:options.index ?? 0});
+        word(CHART+0x18,5);
+        const endScore = enter(SCORE,options.scoreRet || [0,0x441920,0x441954,0x441977][tier],
+            {eax:UNIT,ebx:UNIT,edx:tier,esi:lane,edi:0,ebp:0});
+        word(UNIT+0x2018,[0,0,8,35][tier]);
+        endScore();
+        word(UNIT+0x1c8c+lane*4,-1);
+        endKey();
+        endFrame();
+    }
+    function miss({row=0, state=1, award=true} = {}) {
+        word(UNIT+0xbf0,clock+14500); word(EBP-0x30,clock+15000); word(EBP-0x3c,row);
+        const endFrame = frame();
+        const endScore = enter(SCORE,0x4414c8,{eax:UNIT,ebx:UNIT,edx:0,esi:CHART+28*row,ebp:EBP});
+        if (award) endScore();
+        word(CHART+0x18,state);
+        endFrame();
+    }
+    return {start,frame,enter,key,miss,results,word,byte,prerun,installed,progress:v.rpc.exports.progress,
+        UNIT, EBP, CHART, SLICE,lane};
+}
+
+const verdict = (trigger,tier,score_after) => ({schema:1,event:'hy.rhythm.judgment',
+    fields:{trigger,tier,score_before:0,score_after,motion:'unresolved'}});
+
+test('pinned platform, staging path, phase caller instruction and prologues', () => {
+    for (const change of [
+        m => { m.Process.arch='x64'; }, m => { m.Process.platform='linux'; },
+        m => { m.Process.pointerSize=8; }, m => { m.Process.mainModule.size--; },
+        m => { m.installPath='C:\\different\\SR.exe'; }, m => m.byte(0x4410e8,0xcc),
+        m => m.byte(0x4415d2-4,0), m => { m.role.next.lane=29; },
+    ]) {
+        const f = setup({},change);
+        assert.equal(f.installed,false);
+        assert.deepEqual(f.results,[]);
+    }
+});
+
+for (const [tier,score] of [[1,0],[2,8],[3,35]]) {
+    test('pinned keyboard path yields distinct tier '+tier, () => {
+        const f = setup();
+        assert.equal(f.installed,true);
+        f.prerun(); f.key(tier);
+        assert.deepEqual(f.results,[verdict('buffered_edge',tier,score)]);
+    });
+}
+
+test('natural timeout is actual row expiry, not absence of score', () => {
+    const f = setup({mode:'natural'});
+    f.prerun(); f.miss();
+    assert.deepEqual(f.results,[verdict('timeout',0,0)]);
+    const bad = setup({mode:'natural'});
+    bad.prerun(); bad.key(1);
+    assert.deepEqual(bad.results,['trial_mismatch']);
+});
+
+test('wrong architecture sources, earlier UI/story, other thread and wrong score return do not attach a receipt', () => {
+    const f = setup({mode:'natural'});
+    f.start(0x420c81,0)();
+    f.frame()();
+    f.start();
+    f.frame(0x43e9c8,55)();
+    f.frame(0x43e9c7)();
+    const endFrame = f.frame();
+    f.enter(0x4410e8,0x441954,{eax:f.UNIT,edx:2},55)();
+    f.enter(0x4410e8,0x441955,{eax:f.UNIT,edx:2})();
+    endFrame();
+    assert.deepEqual(f.results,[]);
+    f.miss();
+    assert.deepEqual(f.results,[verdict('timeout',0,0)]);
+});
+
+test('earlier other-row timeout cannot be credited to target', () => {
+    const f=setup({mode:'natural'});
+    f.prerun(); f.miss({row:1,state:0});
+    assert.deepEqual(f.results,[]);
+    f.miss();
+    assert.deepEqual(f.results,[verdict('timeout',0,0)]);
+});
+
+test('reject wrong buffer/register/scan/edge and optional immediate source', () => {
+    for (const [mutate, opts] of [
+        [f => f.word(f.SLICE-4,0x23),{}], [f => f.byte(f.SLICE,0),{}],
+        [() => {},{data:0x10080000}], [() => {},{data:0x10010000+0x1d09}],
+        [() => {},{ret:0x44162f}], [() => {},{scoreRet:0x441955}],
+        [() => {},{count:0}], [() => {},{count:33}], [() => {},{index:1,count:2}],
+    ]) {
+        const f=setup();
+        f.prerun(); mutate(f); f.key(2,opts);
+        assert.deepEqual(f.results,['context_unavailable']);
+    }
+});
+
+test('caller may not start observation late or replace row / chart', () => {
+    for (const mutate of [
+        f => f.word(f.UNIT+0xbf0,3),
+        f => f.word(f.UNIT+0x229,0),
+        f => f.word(f.CHART+28,999),
+        f => f.word(f.UNIT+0xbe0,0x11110000),
+        f => f.byte(f.UNIT+0x225,1),
+        f => f.word(f.UNIT,0x589a79),
+    ]) {
+        const f=setup();
+        f.start(); mutate(f); f.frame()();
+        assert.deepEqual(f.results,['context_unavailable']);
+    }
+});
+
+test('missing score exit or missing row commit does not look like timeout', () => {
+    for (const change of [{state:0}, {award:false}]) {
+        const f=setup({mode:'natural'});
+        f.prerun(); f.miss(change);
+        assert.deepEqual(f.results,['context_unavailable']);
+    }
+});

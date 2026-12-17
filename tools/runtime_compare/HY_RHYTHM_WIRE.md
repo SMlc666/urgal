@@ -1,0 +1,133 @@
+# Hy playable-note observations (source contract draft)
+
+Source: PE32 SHA-256 `2acc9a82f7b766919f6416f69665be12a43723286696c76fc9cb13be8b64337f`.
+Static VAs below assume image base `00400000`; probes verify that layout
+in the exact owned child. No live original capture was made in this draft. Use a Hy-only profile, not a shared
+engine profile. Avoid any song-, first-letter-, or note-specific function.
+
+| Native family | Source observation |
+| --- | --- |
+| Perform update | `441200` receives `EAX=Musicu unit`, `EDX=logical tick delta` from `43E9C3`; return PC `43E9C8`. Perform byte `unit+135h=3`; use chart-load/phase generation plus same-thread active invocation. Countdown tick delta is stored at `[EBP-2Ch]`. |
+| Chart / candidate | Unit `+BE0h` points to rows, `+BE4h` is row count; stride `1Ch`. Row `+0/+8h/+Ch/+14h/+18h` are authored clock / sample eligibility / lane / authored shortcut / draw state. The previous cursor lives at `unit+BF0h` and the *current* cursor in outer update `[EBP-30h]`. `+1C14h+4*lane` and `+1C8Ch+4*lane` are candidate row and tier. Do not resample the tables after consumption. |
+| Manual dispatch | Entry `44183C` receives unit in EAX and lane in EDX. Distinguish keyboard buffered caller return `4415D2` from optional immediate-device edge return `44162F`; only first proves a keyboard L. Buffered ESI is `&DIDEVICEOBJECTDATA.dwData`, `[ESI-4]` scancode, `[ESI]&80h` down. For first-L actual run only, require scan `26h`, lane 6 and the selected row; a port-rendered L is not input evidence. The buffered record stride is 16. `44189F` writes state 5 before tier branching, `441983` clears the consumed tier. |
+| Natural timeout | `4414B2..4414EB` selects tier 0 on a normal unconsumed row (`+14h=0`, `+18h=0`) already behind the grace window. Outer ESI identifies the row, `[EBP-3Ch]` its ordinal. After the score/gauge calls `4414EB` changes the row state to 1. Authored automatic rows and lyric-only rows have separate branches and must not be recorded as a manual key or a natural miss. |
+| Actual score procedure | `4410E8`, EAX unit/EDX tier; independently read signed `unit+2018h` on entry/return. `44115F` actually adds the amount. Natural score call returns to `4414C8`, manual BAD/GOOD/GREAT return to `441920/441954/441977`. There is also a keyed tier-0 return at `4418EB`; it does not establish a natural timeout and the draft reducer deliberately excludes it. Gauge at `+2014h`, streak at `+201Ch`; first fresh 0/20/0 yields 0 for miss/BAD, 8 for GOOD, 35 for GREAT. Score caps at 999999999. |
+| Draw-list association | At `44174B..441792` the updater stores x, y, sprite, lane into the `unit+C00h` record (stride 16), then increments `unit+1C00h`. At the increment, EDI is already advanced 16, ESI still points to the chart row, and `[EBP-3Ch]` is the ordinal; the record for that row is `EDI-10h`. `441641..441667` sets up a fresh list (actual count clear at `441661`). A synchronous paint during list construction must use the row association valid for its exact list generation. |
+| Actual staff composition | `43F17C` receives the same unit in EAX and paints only during phase 3. Read x/y/sprite/lane from its current 16-byte list record in EBX. Actual clip-eligible glyph blit calls: `43F325` (head), `43F451/43F53D` (stem branches). A draw-state write, a submitted list record, or invalidation alone is not a composed note. The invalidation seen at `441746` is **before** that record is written; `4D6344` may call renderer paths synchronously. Do not credit a stale rect or prior row, or infer a complete paint from one clip. Composition is not physical presentation. |
+
+At `4416D9..4416F2`, lane baseline is looked up using lane modulo 10;
+submitted Y is baseline plus `4 * (state-1)` if state is greater than 1,
+otherwise baseline. At `441798..4417AA` state decrements by the delivered
+ticks and clamps at 1. Thus an ordinary manual hit can show offsets
+16/12/8/4/0; coalesced ticks can skip offsets and do **not** prove absence.
+The keyed BAD path can start that same draw-state animation with no score.
+A natural timeout is a different judgment and does not arm the animation.
+Character CERR and the animated clef are different families and excluded.
+
+For a future native test: use the ordinary keyboard in fresh Free Play
+Normal/manual, run one natural miss first, then a separate eligible trial
+for the first L. Admit only the exact loaded chart and row (A/B note identity
+controls with row, authored clock and lane); join input, judge, opt-in
+score trace and clipped paint by same chart generation, same judge call
+and committed list identity, not timestamps or pixels alone. On both
+sides, retain the independent verdicts for tier, observed score change
+and composition. To prove no bounce, observe a qualified paint or explicit
+non-submission throughout the entire four-tick recovery, including both
+ends; missing, coalesced, unavailable and partial paints are unresolved.
+One displaced submit is not a trajectory. Keep raw pointers process-local.
+
+`test_hy_rhythm_receipt.py` checks these rules with **generated receipts
+only**; it does not start Free Play or simulate a live sample.
+
+## Minimal installed observer draft
+
+`native/hy_sr_rhythm.js` adds a **judgment and score only** path. Its four
+function entries are the shared Musicu session, Perform update, keyboard
+consume, and score procedure. The host must already own the freshly launched
+process, verify the executable SHA-256 at the exact local path, and load
+this observer before resuming that process. The observer pins Windows i386
+path, image layout, prologues, and relevant relative CALL encodings. It
+neither launches/steers the game nor hooks or attributes painting.
+
+The supplied profile parameters are local input, not output:
+`{mode, tag, count, scan, target, next}`, with `target` and `next` both
+`{index, clock, lane}`. These come from a separately authenticated chart
+and route. Require exactly one fresh Free Play session: the synchronous
+`421BE4` session called at `4221D2` with EDX=1, not the story caller at
+`420C7C` with EDX=0. The native unit originates from the global chain
+`5DC750 → 5882D0 → TMusicUnit` (VMT `589A78` through the constructor at
+`421F6D`). `438718` copies the selected four chart bytes to unit+229h;
+`438431` sets the fresh unit's archive selector to zero (Free Play does not
+apply the story override). Pin this tag, chart length, first ordinary
+target, and independent following row each time, with Normal/manual flags,
+same unit/chart and same active game thread. First Perform must start with
+previous cursor zero, target unconsumed and fresh score/gauge/streak.
+
+A buffered observation checks the actual fetched record index and count
+(not exported: EDI and outer `[EBP-44h]`), its location inside
+the unit's 32-entry buffered keyboard array, down/scancode, selected lane
+and row, and the genuine current and previous cursor intervals. The score
+call must be same-thread and inside the matching key entry, with correct
+return PC, tier, saved unit, scaled row registers, and genuine pre/post
+score. The key must commit state 5 and clear its tier before return.
+Expiry instead requires the natural timeout score call, same frame and
+row while it is unconsumed and past the grace interval, then state 1 at
+Perform return. A timeout verdict means **native timeout path**, not
+proof of OS-wide input absence. Use a separately controlled no-input trial
+for that claim. A mismatched terminal trial is not retried or credited.
+
+The output contains only `trigger/tier/score_before/score_after/motion`.
+No chart tags/row IDs, keycodes, pointers, cursor positions, runtime text,
+raw bytes, or detailed exception content leave the observer. `motion`
+is always `unresolved` here. No compositor or screen parity, sound,
+hardware display, key release, or actual Windows result is implied.
+
+Generated checks:
+```sh
+python3 -B -m unittest discover -s tools/runtime_compare -p 'test_hy*rhythm*.py'
+node --test tools/runtime_compare/test_hy_sr_rhythm.js
+```
+
+## Owned original natural trial
+
+The explicit owner/main Windows profile `hy-sr-rhythm-natural` uses the
+existing pinned archive, original WindowMode staging and signed virtual
+render endpoint. It does not apply the JA-JP compatibility sidecar, build
+Godot, run the port, or schedule a keyboard action.
+
+- The common UI pump (same `4167E4` hook as the title readiness route) checks
+  the exact typed foreground route. `TTitleMenu +6Ch` is BtnFreePlay, whose
+  bound owner/callback posts event 4 (`443070`). Its live parent path is
+  Root → TitleMenuPanel → TitleMenu → BtnFreePlay. After Windmill,
+  `422168` attaches SongSelPanel in `TSongSelectMenu`, global slot
+  `5DC76C`, bound global `58C624`, VMT `58CBAC`. The equivalent ranking form
+  via `422560` is not accepted here.
+- The selector's BtnPlay (`+64h`, callback `44924C`) resolves the current
+  row of its own TStringList at `+78h` via the index at `+7Ch`. Do not read
+  `+81h` as if it held the selected chart before PLAY, since the callback
+  writes it at `4492BF`. Before either tap, obtain the control midpoint
+  from the live clipped panel chain, move the pointer normally, then
+  recheck with a newer pump sample that the actual HitTest hover chain
+  (`4D839D`, parent `+58h`) names that target. The driver checks the same
+  foreground window/client/coordinate again before down. Both pairs share
+  the initial admitted foreground HWND; no retries, authored coordinate
+  fallback, arrows, L key, settings edit, or application method invocation.
+- The fixture profile pins the selected four-byte SR01 key, exact packed
+  digest, native Normal/manual, chart row count and two small first/next
+  clock/lane anchors. The latter are verified from the pinned chart with
+  the original `57DC24` key projection (`43C4E3..43C50F`) and
+  `43C6BD` counting semantics (nonempty, non-comment rows, including
+  lyrics), not learned from the measured note or fabricated UI samples.
+  This configuration is SR-specific; the reusable rhythm functions do not
+  have an SR01- or note-specific hook. No chart data or target coordinates
+  are emitted in the workflow result.
+- Only a real phase-3 session's independent timeout receipt after both
+  normal pointer pairs have completed can produce a verdict. Distinguish
+  missing title or selector target, refused input, Perform never reached,
+  observer refusal and timeout unobserved. Motion stays unresolved.
+
+Run the generated entry-point and source checks with:
+```sh
+python -B -m unittest discover -s tools/runtime_compare
+node --test tools/runtime_compare/test_hy_sr_freeplay_probe.cjs tools/runtime_compare/test_hy_sr_rhythm.js
+```

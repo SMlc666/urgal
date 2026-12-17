@@ -76,3 +76,22 @@ class OwnedInputTests(unittest.TestCase):
             f.foreground=foreground
             self.assertIsNotNone(action.tap_owned_client(33,size=size,point=(401,336),api=f,sleep=lambda _:None))
             self.assertEqual((f.moves,f.flags),([],[]))
+
+    def test_refuses_window_or_pointer_moved_while_waiting_for_semantic_hover(self):
+        for change in (lambda f:setattr(f,"foreground",9), lambda f:setattr(f,"point",(5,5))):
+            f = WindowFixture()
+            def before():
+                change(f)
+                return True
+            with self.subTest(change=change):
+                self.assertEqual(action.tap_owned_client(33,size=(800,600),point=(401,336),api=f,
+                                 before_press=before,recheck=True,expected_window=8),
+                                 "native_input_target_refused")
+                self.assertEqual(f.flags,[])
+
+    def test_same_child_does_not_authorize_switching_the_bound_window(self):
+        f = WindowFixture()
+        f.foreground = 9
+        self.assertEqual(action.tap_owned_client(33,size=(800,600),point=(401,336),api=f,
+                         recheck=True,expected_window=8), "native_input_foreground_refused")
+        self.assertEqual((f.moves,f.flags),([],[]))

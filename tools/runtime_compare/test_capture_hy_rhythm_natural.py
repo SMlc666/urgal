@@ -1,0 +1,131 @@
+import contextlib
+import io
+import json
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import capture_hy_rhythm_natural as host
+
+
+MISS = dict(trigger="timeout", tier=0, score_before=0, score_after=0, motion="unresolved")
+TITLE, SELECTOR = (19, 48), (623, 412)  # generated; not game coordinates
+def target(n, kind, p, hover):
+    return dict(observation=n, surface=kind, point=list(p), hovered=hover)
+
+TARGETS = [target(1, "title", TITLE, False), target(2, "title", TITLE, True),
+           target(3, "free_play_selector", SELECTOR, False),
+           target(4, "free_play_selector", SELECTOR, True)]
+
+
+class Device:
+    def __init__(self, targets, final_stage):
+        self.actions, self.handlers = [], {}
+        self.snapshots = iter(targets)
+        self.phase = "waiting_free_play"
+        self.final_stage = final_stage
+        self.is_detached = False
+        self.scripts = 0
+
+    def spawn(self, argv, **kwargs):
+        self.actions.append(("spawn", argv, kwargs))
+        return 41
+
+    def attach(self, pid):
+        self.actions.append(("attach",pid))
+        return self
+
+    def on(self, event, handler):
+        self.handlers[event] = handler
+
+    def create_script(self, text):
+        nav = self.scripts == 0
+        self.scripts += 1
+
+        def install(exe, cfg):
+            self.actions.append(("install", exe, nav))
+            return nav and cfg == "SR01" or not nav and cfg["mode"] == "natural"
+        return SimpleNamespace(exports_sync=SimpleNamespace(
+            install=install, progress=lambda: self.phase,
+            latest_target=lambda: next(self.snapshots, None)),
+            on=self.on, load=lambda: None)
+
+    def resume(self,pid): self.actions.append(("resume",pid))
+    def kill(self,pid): self.actions.append(("kill",pid))
+    def detach(self): self.actions.append(("detach",))
+
+
+class HostTests(unittest.TestCase):
+    def drive(self, targets=TARGETS, *, failure_edge=None, payload=MISS, early=False,
+              bypass=False, final_stage="perform_verified"):
+        device = Device(targets, final_stage)
+        pressed, stages = [], []
+
+        def notify(fields):
+            if fields is None:
+                return
+            data = {"schema":1,"event":"hy.rhythm.judgment","fields":fields} if isinstance(fields,dict) else fields
+            device.handlers["message"]({"type":"send","payload":data}, None)
+
+        def tap(pid, *, point, size, before_press, recheck, expected_window):
+            self.assertEqual((pid,size,recheck,expected_window),(41,(640,480),True,99))
+            if point == SELECTOR and early:
+                notify(payload)
+            if bypass:
+                return None
+            if not before_press():
+                return "native_input_unexpected_prior_event"
+            pressed.append(point)
+            if point == SELECTOR:
+                device.phase = device.final_stage
+                notify(payload)
+            return "native_input_up_unverified" if point == failure_edge else None
+
+        tick = 0
+        def now():
+            nonlocal tick
+            tick += .2
+            return tick
+
+        code = json.loads(host.PROFILE.read_text())["observer"]
+        with (patch.object(host, "tap_owned_client", side_effect=tap),
+              patch.object(host, "foreground_owned_client", return_value=99)):
+            value = host.observe(device, Path("/fixture"), Path("/fixture/SR.exe"), code, ValueError,
+                                 progress=stages.append, now=now, wait=lambda _:None, timeout=5)
+        self.assertEqual(device.actions[-2:], [("kill",41),("detach",)])
+        self.assertEqual(stages[-1], "closed")
+        return value, pressed, stages
+
+    def test_only_two_verified_clicks_before_native_timeout(self):
+        (award, failure), pressed, stages = self.drive()
+        self.assertEqual((award,failure,pressed),(MISS,None,[TITLE,SELECTOR]))
+        self.assertEqual(stages,["attach","wait_title","wait_selector","wait_first_timeout","closed"])
+
+    def test_early_or_failed_release_prevents_receipt_credit(self):
+        cases = (dict(early=True),dict(failure_edge=SELECTOR),dict(failure_edge=TITLE),dict(bypass=True))
+        for args in cases:
+            with self.subTest(args=args):
+                (award, _), _, _ = self.drive(**args)
+                self.assertIsNone(award)
+
+    def test_missing_target_phase_and_observer_refusal_are_distinct(self):
+        cases = [(dict(targets=[]),"title_target_unavailable"),
+                 (dict(targets=TARGETS[:2]),"free_play_selector_target_unavailable"),
+                 (dict(payload="phase_unobserved",final_stage="phase_unobserved"),"perform_not_reached"),
+                 (dict(payload="trial_unobserved",final_stage="trial_unobserved"),"timeout_unobserved"),
+                 (dict(payload="context_unavailable",final_stage="context_unavailable"),"observer_refused"),
+                 (dict(payload=dict(MISS,motion="bounce")),"observer_refused")]
+        for args, expected in cases:
+            with self.subTest(args=args):
+                self.assertEqual(self.drive(**args)[0],(None,expected))
+
+    def test_main_serializes_only_validated_scalars(self):
+        output = io.StringIO()
+        with (patch.object(host,"capture",return_value=(MISS,None)),
+              patch("sys.argv",["capture_hy_rhythm_natural.py","/fixture"]),
+              contextlib.redirect_stdout(output)):
+            self.assertEqual(host.main(),0)
+        name, value = output.getvalue().split("=",1)
+        self.assertEqual(name,"HY_RHYTHM_NATURAL")
+        self.assertEqual(json.loads(value),MISS)

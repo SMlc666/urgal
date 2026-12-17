@@ -86,7 +86,15 @@ def observe_owned_window(pid, *, size, api=None):
         return "unknown"
 
 
-def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_press=None):
+def foreground_owned_client(pid, *, api=None):
+    """Return only the current foreground handle owned by this child."""
+    u = api if api is not None else _user()
+    window = u.GetForegroundWindow()
+    return window if _belongs(u, window, pid) else None
+
+
+def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_press=None, recheck=False,
+                     expected_window=None):
     """Send one pointer pair, only inside the expected foreground client size."""
     u = api if api is not None else _user()
     w, h = size
@@ -94,7 +102,7 @@ def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_pre
     if not 0 < x < w - 1 or not 0 < y < h - 1:
         return "native_input_point_refused"
     window = u.GetForegroundWindow()
-    if not _belongs(u, window, pid):
+    if not _belongs(u, window, pid) or (expected_window is not None and window != expected_window):
         return "native_input_foreground_refused"
     rect = _Rect()
     p = _Point(x, y)
@@ -115,6 +123,19 @@ def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_pre
 
     if before_press is not None and not before_press():
         return "native_input_unexpected_prior_event"
+    if recheck:
+        # A native semantic hover guard may wait; do not send through a moved
+        # client/point or lost focus even if that guard just returned true.
+        rect2 = _Rect()
+        same_point = _Point(x, y)
+        if (u.GetForegroundWindow() != window or not _belongs(u, window, pid)
+                or not u.GetClientRect(window, C.byref(rect2))
+                or (rect2.left, rect2.top, rect2.right, rect2.bottom) != (0, 0, w, h)
+                or not u.ClientToScreen(window, C.byref(same_point))
+                or (same_point.x, same_point.y) != (p.x, p.y)
+                or not u.GetCursorPos(C.byref(actual)) or (actual.x, actual.y) != (p.x, p.y)
+                or not _belongs(u, u.WindowFromPoint(actual), pid)):
+            return "native_input_target_refused"
     if not send(0x0002):  # MOUSEEVENTF_LEFTDOWN
         return "native_input_down_refused"
     success = False
