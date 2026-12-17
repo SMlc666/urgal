@@ -31,12 +31,29 @@ def settled_wait_gap(left, right):
     return {"original_ms": gap(left), "port_ms": gap(right)}
 
 
+VOICED_INK = re.compile(r"HY_PORT_VOICED_CPU_INK lower_us=([0-9]{1,7}) upper_us=([0-9]{1,7})")
+
+
+def port_voiced_ink_receipt(path):
+    """Accept one fixed bounded offscreen CPU ink bracket, never the log."""
+    text = port_fixed_log(path)
+    if text is None:
+        return None
+    rows = [match for line in text.splitlines() if (match := VOICED_INK.fullmatch(line))]
+    if len(rows) != 1:
+        return None
+    lower, upper = map(int, rows[0].groups())
+    if not (0 <= lower <= upper <= 2_000_000):
+        return None
+    return {"lower_us": lower, "upper_us": upper}
+
+
 PORT_PACING = re.compile(r"HY_PORT_PACING cell_delay_units=(?:[0-9]{1,4}|[12][0-9]{4}|30000)"
                          r" user_delay_percent=(?:[0-9]{1,2}|100) total_chars=[0-9]{1,4} skip_at_wait=[01]")
 
 
-def port_pacing_receipt(path):
-    # Never publish the Godot log; copy only one explicitly validated scalar line.
+def port_fixed_log(path):
+    # A private read for consumers that whitelist individual scalar receipts.
     try:
         with path.open("rb") as stream:
             data = stream.read(65537)
@@ -44,12 +61,20 @@ def port_pacing_receipt(path):
         return None
     if len(data) > 65536:
         return None
-    lines = [line for line in data.decode("utf-8", errors="replace").splitlines()
-             if PORT_PACING.fullmatch(line)]
+    return data.decode("utf-8", errors="replace")
+
+
+def port_pacing_receipt(path):
+    text = port_fixed_log(path)
+    if text is None:
+        return None
+    lines = [line for line in text.splitlines() if PORT_PACING.fullmatch(line)]
     return lines[0] if len(lines) == 1 else None
 
 
-def compare_owned(game, godot, run, codec, *, advance=False, adapted=False, voiced=False):
+def compare_owned(game, godot, run, codec, *, advance=False, adapted=False, voiced=False, measure_voiced=False):
+    if measure_voiced and not voiced:
+        return not_run("voiced_probe_requires_voiced_route")
     if voiced and not (advance and adapted):
         return not_run("compatibility_fixture_unverified")
     if adapted and (not advance or game != run / "game"):
@@ -94,6 +119,7 @@ def compare_owned(game, godot, run, codec, *, advance=False, adapted=False, voic
     env = os.environ | {"URGAL_SR_DIR":"", "KOGADO_SR_DIR":"", "YOSUGA_GAME_DIR":"",
                         "URGAL_RUNTIME_TRACE_EVENTS":"hy.wait.presented",
                         "URGAL_HY_WAIT_ROUTE":json.dumps(port_wait_plan(profile), separators=(",", ":")),
+                        "URGAL_HY_MEASURE_VOICED_INK":"1" if measure_voiced else "",
                         "URGAL_PRIVATE_HY_GAME":str(game), "URGAL_RUNTIME_TRACE_BUILD":tree}
     for key, name in prospect.items():
         destination = run / name
@@ -124,6 +150,12 @@ def compare_owned(game, godot, run, codec, *, advance=False, adapted=False, voic
         gap = "compatibility_settled_wait_gap_ms" if adapted else "settled_wait_gap_ms"
         outcome[gap] = settled_wait_gap(
             [json.loads(line) for line in original_trace.splitlines()], rows)
+    if measure_voiced and outcome["status"] == "pass":
+        ink = port_voiced_ink_receipt(run / "godot.log")
+        if ink is None:
+            print("HY_PORT_VOICED_CPU_INK=UNAVAILABLE", flush=True)
+        else:
+            outcome["port_voiced_offscreen_cpu_ink_us"] = ink
     outcome["port_tree"] = tree
     return outcome, {"pass":0, "diff":1, "not_run":2}[outcome["status"]]
 
@@ -135,14 +167,18 @@ def main():
     cli.add_argument("--advance-once", action="store_true")
     cli.add_argument(FLAG, action="store_true")
     cli.add_argument(VOICED_FLAG, action="store_true")
+    cli.add_argument("--measure-voiced-ink", action="store_true")
     a = cli.parse_args()
     if a.ja_jp_compatibility and not a.advance_once:
         cli.error("the compatibility experiment requires --advance-once")
     if a.voiced_letter and not a.ja_jp_compatibility:
         cli.error("the voiced route requires the explicit compatibility flag")
+    if a.measure_voiced_ink and not a.voiced_letter:
+        cli.error("the offscreen ink witness requires --voiced-letter")
     try:
         outcome, code = compare_owned(*(f.resolve(strict=True) for f in (a.game, a.godot, a.run, a.codec)),
-                                      advance=a.advance_once, adapted=a.ja_jp_compatibility, voiced=a.voiced_letter)
+                                      advance=a.advance_once, adapted=a.ja_jp_compatibility, voiced=a.voiced_letter,
+                                      measure_voiced=a.measure_voiced_ink)
     except (OSError, ValueError, subprocess.TimeoutExpired, Refused):
         outcome, code = not_run("capture_unavailable")
     if a.ja_jp_compatibility:

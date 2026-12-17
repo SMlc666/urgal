@@ -74,3 +74,28 @@ PC250 is the first reveal cursor, not a click wait. Two further authored
 TEXT runs (PC258, PC268) reach the actual next settled wait at PC272
 without another gesture. This profile reports navigation and UI state,
 not audible output, first-ink timing, display parity, or Android validation.
+
+The paired CLI can optionally add `--measure-voiced-ink` to this
+voiced route. It sets a port-only witness flag; ordinary routes and the
+default voiced route do not sample pixels. This is **offscreen CPU first
+ink**, not Windows SendInput, presentation, scanout, or handset timing.
+It stamps immediately before submitting the port mouse-down, checks
+a passive voice 1004 request and a successfully decoded stream, then
+brackets the first newly inked letter ROI between the last blank sample
+and first positive sample. The control ROI must be unchanged and the
+positive ROI must correspond to the first logical character and persist
+on the next observation. An ambiguous or missed first glyph, changed
+control, or failed voice decode cannot produce a receipt or retry the
+gesture. The optional numeric `port_voiced_offscreen_cpu_ink_us` pair is
+reported only after the existing complete route passes, with no bitmap,
+text, or raw logs. Unavailability is not a route failure.
+
+The hosted voiced experiment reports the optional boundaries independently.
+`HY_COMPATIBILITY_FIRST_MASK_INK` is host monotonic time from its authenticated
+pre-`SendInput` grant to the original's first verified timed offscreen
+text-mask write receipt. The port result `port_voiced_offscreen_cpu_ink_us`
+brackets the first actual changed glyph crop, from a timestamp immediately
+before the authenticated Godot mouse-down injection. These are not scanout,
+screen frame time, matched input transport, original audio, or Android
+measurements. An unavailable boundary is not a route failure and must not
+be replaced by the time when the next whole wait settles.

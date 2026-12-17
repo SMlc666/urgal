@@ -251,3 +251,86 @@ class HyOwnedFlow(unittest.TestCase):
         rows, error = host.observe(dev, Path("hy"), Path("hy/SR.exe"), route, ProcessLookupError)
         self.assertEqual((rows, error), (None, "inline_compatibility_unverified"))
         dev.spawn.assert_not_called()
+
+    def test_voiced_ink_is_optional_once_and_not_in_normalized_route(self):
+        profile = host.load_profile(io.BytesIO(json.dumps(host.bind_port_tree(
+            "1"*40, advance=True, adapted=True, voiced=True)).encode()))
+        rules = profile["state_maps"]["left"]["rules"]
+        notice = {"schema": 1, "event": "hy.text.mask_ink", "fields": {"style": "novel"}}
+        compare_rows = None
+        for case in ("present", "absent", "bad_event", "wrong_style", "duplicate", "before_grant",
+                     "out_of_window", "install_refused", "arm_refused"):
+            with self.subTest(case=case):
+                dev, scripts = Mock(), [Mock(), Mock(), Mock(), Mock()]
+                dev.spawn.return_value = 123
+                session = dev.attach.return_value
+                session.is_detached = False
+                session.create_script.side_effect = scripts
+                for script in scripts:
+                    script.exports_sync.install.return_value = True
+                scripts[2].exports_sync.receipt.return_value = "adapter_applied"
+                scripts[3].exports_sync.install.return_value = case != "install_refused"
+                clock = [1000]
+                points = []
+
+                def emit(i, payload, data=None):
+                    scripts[i].on.call_args.args[1]({"type": "send", "payload": payload}, data)
+
+                def arm(style):
+                    self.assertEqual(style, "novel")
+                    self.assertEqual(len(points), 4)
+                    if case == "before_grant":
+                        emit(3, notice)
+                    return case != "arm_refused"
+
+                scripts[3].exports_sync.arm.side_effect = arm
+                dev.resume.side_effect = lambda _: emit(0, {"schema": 1, "event": host.ui.RAW_EVENT,
+                    "fields": {"surface": "title", "start_ready": True}})
+
+                def click(pid, *, size, point, before_press):
+                    clock[0] += 10
+                    self.assertTrue(before_press())
+                    press_us = clock[0]
+                    i = len(points)
+                    points.append(point)
+                    if i == 4:
+                        clock[0] += 151_778
+                        if case in ("present", "duplicate"):
+                            emit(3, notice)
+                            if case == "duplicate":
+                                emit(3, notice)
+                        elif case == "bad_event":
+                            emit(3, dict(notice, debug="PRIVATE_NOT_PUBLIC"))
+                        elif case == "wrong_style":
+                            emit(3, dict(notice, fields={"style": "message"}))
+                        elif case == "out_of_window":
+                            clock[0] = press_us + 22_000_001
+                            emit(3, notice)
+                    clock[0] = max(clock[0], press_us + 23_000_000)
+                    fields = {name: {"str": "none", "int": 0, "bool": False}[kind]
+                              for name, kind in host.vm.FIELD_TYPES.items()}
+                    fields.update(rules[i]["where"], dbcs_enabled=True, cp932_lead_table=True,
+                                  message_added_cells=23 if i == 1 else 0)
+                    emit(1, {"schema": host.vm.SCHEMA, "event": host.vm.RAW_EVENT, "fields": fields})
+
+                sink = io.StringIO()
+                with (patch.object(host, "tap_owned_client", side_effect=click),
+                      patch.object(host, "monotonic_ns", side_effect=lambda: clock[0] * 1000),
+                      patch.object(host.sys, "stderr", sink)):
+                    rows, error = host.observe(dev, Path("hy"), Path("hy/SR.exe"), profile,
+                                               ProcessLookupError, adapted=True)
+                self.assertIsNone(error)
+                self.assertEqual(points, [(103, 48)] + [(370, 270)] * 4)
+                self.assertEqual([r["fields"]["checkpoint"] for r in rows], [134, 174, 210, 230, 272])
+                if compare_rows is None:
+                    compare_rows = rows
+                self.assertEqual(rows, compare_rows)
+                result = [line for line in sink.getvalue().splitlines() if "FIRST_MASK_INK" in line]
+                self.assertEqual(result, ["HY_COMPATIBILITY_FIRST_MASK_INK input_to_mask_us=151778"
+                                          if case == "present" else
+                                          "HY_COMPATIBILITY_FIRST_MASK_INK=UNAVAILABLE"])
+                self.assertNotIn("PRIVATE_NOT_PUBLIC", sink.getvalue())
+                if case == "install_refused":
+                    scripts[3].exports_sync.arm.assert_not_called()
+                else:
+                    scripts[3].exports_sync.arm.assert_called_once_with("novel")
