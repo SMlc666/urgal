@@ -1,4 +1,4 @@
-"""Fetch only the explicit Entis mirror and stage an authenticated cache ZIP."""
+"""Import only the selected Entis source and stage an authenticated cache ZIP."""
 import os
 from pathlib import Path
 import re
@@ -42,17 +42,28 @@ def main():
     args = sys.argv[1:]
     key = os.environ.pop(KEY_ENV, "")
     source_id = os.environ.pop(ID_ENV, "")
+    manifest = os.environ.pop("ENTIS_YOSUGA_SEED_MANIFEST", "")
+    seed_key = os.environ.pop("ENTIS_YOSUGA_SEED_PASSPHRASE", "")
+    draft_token = os.environ.pop("ENTIS_DRAFT_TOKEN", "")
     try:
         _key_bytes(key)
         if args == ["key"]:
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as out:
                 out.write(f"portable={PORTABLE_KEY}\n")
-        elif len(args) == 2 and args[0] == "seed":
+        elif len(args) == 2 and args[0] in ("seed", "seed-draft"):
             if os.name != "posix":
                 raise CacheRefused("PROVIDER_UNAVAILABLE")
             with tempfile.TemporaryDirectory(prefix="entis-native-source-", dir=os.environ["RUNNER_TEMP"]) as temp:
                 archive = Path(temp) / "source.zip"
-                fetch(source_id, archive)
+                if args[0] == "seed-draft":
+                    from native_entis_draft_seed import import_zip
+
+                    _key_bytes(seed_key)
+                    if seed_key == key:
+                        raise CacheRefused("DRAFT_KEY_NOT_INDEPENDENT")
+                    import_zip(Path(temp), archive, manifest, draft_token, seed_key)
+                else:
+                    fetch(source_id, archive)
                 seal(archive, Path(args[1]), key, size=ZIP_SIZE, digest=ZIP_SHA256)
             print("ENTIS_CACHE_SEED=AUTHENTICATED", flush=True)
         elif len(args) == 3 and args[0] == "restore":
