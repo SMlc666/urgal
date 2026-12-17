@@ -24,6 +24,9 @@ jobs:
         with:
           persist-credentials: false
       - run: py -3.12 -B -m unittest discover -s tools/runtime_compare -q
+      - name: Measure Japanese code-page compatibility in Win32
+        shell: pwsh
+        run: ./tools/runtime_compare/windows_codepage/run.ps1
       - name: Build the Windows Hy codec
         shell: pwsh
         run: |

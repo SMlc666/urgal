@@ -2,6 +2,7 @@
 from pathlib import Path
 import re
 
+SCHEMA = 5
 EXE_SHA256 = "2acc9a82f7b766919f6416f69665be12a43723286696c76fc9cb13be8b64337f"
 ADAPTER = "hy_sr_native_v1"
 FINGERPRINT = "sha256:" + EXE_SHA256
@@ -14,6 +15,7 @@ FIELD_TYPES = {
        for field, kind in (("alias", "str"), ("script", "int"), ("crc", "int"),
                            ("pc", "int"), ("kind", "int"), ("halted", "bool"), ("pending", "bool"))},
     "avg_before_mode": "int", "avg_mode": "int", "yielded": "bool",
+    "dbcs_enabled": "bool", "cp932_lead_table": "bool",
     "message_finished": "bool", "message_controls_known": "bool",
     "message_added_cells": "int", "message_cell_delay_units": "int", "user_delay_percent": "int",
     "message_skip_at_observation": "bool", "message_panel_visible": "bool", "message_text_visible": "bool", "message_wait_visible": "bool",
@@ -57,7 +59,7 @@ def decode_message(message, data, t_us):
     if payload == "context_unavailable":
         raise DispatchUnavailable("inline_context_unavailable")
     if (type(payload) is not dict or payload.keys() != {"schema", "event", "fields"}
-            or type(payload["schema"]) is not int or payload["schema"] != 4
+            or type(payload["schema"]) is not int or payload["schema"] != SCHEMA
             or payload["event"] != RAW_EVENT):
         raise DispatchUnavailable("inline_message_unavailable")
     fields = payload["fields"]

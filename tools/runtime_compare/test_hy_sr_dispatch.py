@@ -54,6 +54,7 @@ def memory(*, patched=False):
     return [
         (DISPATCH, list(bytes.fromhex("558bec83c4d0535657" if not patched else "cc8bec83c4d0535657"))),
         (0x587AB8, packed(AVG)), (AVG, packed(0x588204)), (AVG + 0x54, [1, 1]),
+        (0x5FF65C, [1]), (0x5CD398, [0] * 16 + [254, 255, 255, 255] + [0] * 8 + [255, 255, 255, 31]),
         (AVG + 0x82, [0, 0, 0]), (0x5FD10C, packed(100)), (SUB + 0x1E8, packed(4, 27, 150)),
         (AVG + 0x68, packed(VM)), (AVG + 0x74, packed(SUB)),
         (SUB, packed(0x5875EC)), (SUB + 0xA8, packed(PANEL, TEXT)),
@@ -140,6 +141,14 @@ class HyDispatchTests(unittest.TestCase):
         self.assertEqual(b["message_cell_delay_units"], -1)
         instant = host_row(run(invocation(pc=172, tail=[(SUB + 0x1F0, packed(0))]))["messages"][0])
         self.assertEqual(instant["fields"]["message_cell_delay_units"], 0)
+
+    def test_locale_receipt_validates_flag_and_whole_table_independently(self):
+        disabled = invocation(tail=[(0x5FF65C, [0])])
+        other_table = invocation(tail=[(0x5FF65C, [1]), (0x5CD398 + 31, [0x3f])])
+        result = run(invocation(), disabled, other_table)
+        fields = [host_row(p)["fields"] for p in result["messages"]]
+        self.assertEqual([(f["dbcs_enabled"], f["cp932_lead_table"]) for f in fields],
+                         [(True, True), (False, True), (True, False)])
 
     def test_wrong_site_context_and_process_create_no_evidence(self):
         for settings in (dict(patched=True), dict(arch="x64"), dict(size=0x260000), dict(wrong_path=True)):

@@ -113,7 +113,11 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
                 deadline = monotonic() + WAIT_TIMEOUT
                 progress("wait_script")
             else:
-                selected = normalize_state(profile, "left", row)
+                fields = row["fields"]
+                # Host-qualification fields are not normalized game state.
+                source = {**row, "fields": {key: value for key, value in fields.items()
+                                            if key not in ("dbcs_enabled", "cp932_lead_table")}}
+                selected = normalize_state(profile, "left", source)
                 if selected is not None:
                     if not pressed or press_at is None or t_us < press_at:
                         return None, "inline_unexpected_prior_event"
@@ -122,13 +126,20 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
                     if selected["event"] != expected["expect"] or selected["fields"] != expected["where"]:
                         return None, "inline_unexpected_checkpoint"
                     if origin is None:
+                        print(
+                            f"HY_ORIGINAL_TEXT_HOST dbcs_enabled={int(fields['dbcs_enabled'])} "
+                            f"cp932_lead_table={int(fields['cp932_lead_table'])}",
+                            file=sys.stderr, flush=True,
+                        )
+                    if not fields["dbcs_enabled"] or not fields["cp932_lead_table"]:
+                        return None, "inline_text_host_incompatible"
+                    if origin is None:
                         origin = selected["t_us"]
                     selected["t_us"] -= origin
                     checkpoints.append(selected)
                     progress("wait_observed")
                     if len(checkpoints) == len(route):
                         if len(route) == 2:
-                            fields = row["fields"]
                             print(
                                 f"HY_ORIGINAL_PACING cell_delay_units={fields['message_cell_delay_units']} "
                                 f"user_delay_percent={fields['user_delay_percent']} "
@@ -136,6 +147,10 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
                                 f"skip_at_wait={int(fields['message_skip_at_observation'])}",
                                 file=sys.stderr, flush=True,
                             )
+                            # This profile ends at an authored nonempty
+                            # message (not an intentionally empty wait).
+                            if fields["message_added_cells"] <= 0:
+                                return None, "inline_expected_message_unobserved"
                         return checkpoints, None
                     # Only the fixed, explicitly selected two-wait route may
                     # perform this ordinary advance. Never retry a click.

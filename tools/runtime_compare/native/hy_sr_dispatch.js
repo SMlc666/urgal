@@ -50,6 +50,14 @@ function vmState(prefix, fields) {
 }
 
 function controls(avg, fields) {
+    // Delphi RTL initializes this flag and its GetCPInfo(CP_ACP) lead-byte
+    // bitset at 0x526e43..0x526e94. The game's byte classifier consults both.
+    fields.dbcs_enabled = flag(u8(BASE + 0x1ff65c));
+    const actual = new Uint8Array(ptr(BASE + 0x1cd398).readByteArray(32));
+    const cp932 = new Uint8Array(32);
+    for (const [first, last] of [[0x81, 0x9f], [0xe0, 0xfc]])
+        for (let b = first; b <= last; ++b) cp932[b >> 3] |= 1 << (b & 7);
+    fields.cp932_lead_table = actual.every((byte, i) => byte === cp932[i]);
     fields.avg_mode = u8(avg + 0x55);
     const sub = typed(avg + 0x74, SUBWIN_TYPE, 0x239);
     fields.message_finished = sub !== 0 && u8(sub + 0x108) === 1;
@@ -140,7 +148,7 @@ rpc.exports = {
                         return;
                     vmState('after', fields);
                     controls(avg, fields);
-                    send({schema: 4, event: 'hy.vm.dispatch', fields});
+                    send({schema: 5, event: 'hy.vm.dispatch', fields});
                 } catch (_) {
                     refuse();
                 }
