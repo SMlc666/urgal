@@ -115,6 +115,7 @@ for test in \
     tests/test_hy_title_music_visibility.gd \
     tests/test_hy_title_keyboard.gd \
     tests/kogado_hy/test_hy_launcher.gd \
+    tests/kogado_hy/prove_hy_a01_live_event_order.gd \
     tests/kogado_hy/test_slice_g_mpeg1_srop.gd; do
     printf '\n--- Running %s ---\n' "$test"
     log="$run/${test##*/}.log"
@@ -165,6 +166,11 @@ for test in \
     if [[ "$test" == tools/sr_runtime_observer/test_sr01_checkpoint_inventory.gd ]] &&
             ! grep -Fxq 'SR01_INVENTORY_GENERATED_TEST failures=0' "$log"; then
         echo 'SR01 checkpoint inventory did not finish all generated controls.' >&2
+        exit 1
+    fi
+    if [[ "$test" == tests/kogado_hy/prove_hy_a01_live_event_order.gd ]] &&
+            ! grep -Fxq 'PORT_A01_LIVE_EVENT_ORDER=PASS' "$log"; then
+        echo 'Hy A01 live event parser did not finish the generated controls.' >&2
         exit 1
     fi
     # Godot may log a script failure without returning a nonzero process code.

@@ -62,6 +62,15 @@ func _no_target() -> bool:
 	return not FileAccess.get_file_as_string(_path).contains("actor batch wait")
 
 
+## Optional test-only transport hooks. The original local witness is unchanged.
+func _ack_transport() -> bool:
+	return true
+
+
+func _end_transport() -> bool:
+	return true
+
+
 func _prove_first() -> bool:
 	_verify_queued.call_deferred()
 	await deferred_check_done
@@ -98,7 +107,7 @@ func _prove_first() -> bool:
 		return false
 	if _control_case == "forged_ack":
 		return not _first_gate.confirm_first_pair(ticket,RefCounted.new()) and _no_target()
-	if not _first_gate.confirm_first_pair(ticket,_pair_model) \
+	if not await _ack_transport() or not _first_gate.confirm_first_pair(ticket,_pair_model) \
 			or _first_gate.confirm_first_pair(ticket,_pair_model):
 		return false
 	if _control_case == "focus_after_ack":
@@ -126,7 +135,7 @@ func _prove_first() -> bool:
 		if stable >= 6:
 			_local_steady = true
 			break
-	if not _local_steady or not _first_gate.finish_first(ticket,_target_model):
+	if not _local_steady or not await _end_transport() or not _first_gate.finish_first(ticket,_target_model):
 		return false
 	return not _first_gate.preflight_first(ticket) and _first_gate.observe_first(ticket).is_empty() \
 		and _first_gate.begin_first(offer,_authority,_verify_first) == null
