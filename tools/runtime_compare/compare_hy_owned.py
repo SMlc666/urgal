@@ -27,12 +27,15 @@ def compare_owned(game, godot, run, codec):
     if command(["git", "diff", "--quiet", "HEAD", "--"], 10).returncode:
         return not_run("unverified_port_tree")
     profile = load_profile(io.BytesIO(json.dumps(bind_port_tree(tree)).encode()))
-    native = command([sys.executable, "-B", str(HERE / "capture_hy_inline.py"), str(game), tree],
-                     125, capture=True, diagnostics=True)
+    try:
+        native = subprocess.run([sys.executable, "-B", str(HERE / "capture_hy_inline.py"), str(game), tree],
+                                cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                timeout=125, check=False)
+    except subprocess.TimeoutExpired:
+        return not_run("original_host_timeout")
     if native.returncode:
-        reason = native.stderr.decode("ascii", errors="replace").strip()
-        return not_run(reason if re.fullmatch(r"(inline|native|unsupported)_[a-z0-9_]{1,55}", reason)
-                       else "original_trace_unavailable")
+        # The child prints only a fixed reason and stage markers on stderr.
+        return not_run("original_trace_unavailable")
     print("HY_ORIGINAL_WAIT=OBSERVED", flush=True)
     if command([sys.executable, str(ROOT / "tools/prepare_entis_player.py")], 55).returncode:
         return not_run("port_prepare_failed")
