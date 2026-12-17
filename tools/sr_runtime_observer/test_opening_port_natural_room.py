@@ -207,12 +207,16 @@ class WorkerRoom(unittest.TestCase):
     def test_worker_continues_inside_owned_role_once_then_validates_teardown(self):
         for mode,stage in ((None,hosted.ROOM_OBSERVED),("refused","pc790_unverified"),
                            ("not_first_pause","pc134_unverified"),("lease","owned_teardown_unverified"),
-                           ("bad_route","room_last_letter_unverified")):
+                           ("bad_route","room_last_letter_unverified"),
+                           ("actor_ok",hosted.ACTOR_OBSERVED),
+                           ("actor_refused","actor_env_unverified"),
+                           ("actor_lease","owned_teardown_unverified")):
             with self.subTest(mode=mode),tempfile.TemporaryDirectory() as scratch:
                 run=Path(scratch).resolve()
                 proc=Mock(pid=os.getpid())
                 proc.poll.return_value=None
                 win=SimpleNamespace(display=":903",expected_pid=proc.pid,xid=22,env={"XAUTHORITY":"/private/cookie"})
+                actor=mode in ("actor_ok","actor_refused","actor_lease")
                 real=pc134._FirstPause(win,object())
                 seen=[]
                 live=False
@@ -225,26 +229,46 @@ class WorkerRoom(unittest.TestCase):
                         phase_changed("last_letter")
                         raise IndexError("private arbitrary exception")
                     return mode!="refused"
+                def actor_continuation(pause,checkpoint,*,phase_changed,landmark):
+                    self.assertIs(pause,real)
+                    self.assertTrue(live)
+                    seen.append("continue")
+                    checkpoint()
+                    landmark("pc134")
+                    phase_changed("settled_wait")
+                    landmark("pc790")
+                    phase_changed("actor_ordinary")
+                    landmark("pc956")
+                    phase_changed("actor_env")
+                    if mode=="actor_refused":
+                        return False
+                    landmark("env12")
+                    phase_changed("actor_endpoint")
+                    landmark("pc1162")
+                    return True
                 @contextmanager
                 def owned(*args,**kw):
                     nonlocal live
                     seen.append("launch")
+                    for k in ("port_actor_state","port_natural_actor_state"):
+                        self.assertIs(kw.get(k,False),actor)
                     live=True
                     kw["port_prefix_lease"](lambda:live)
                     try:
                         with patch.dict(os.environ,DISPLAY=win.display,XAUTHORITY=win.env["XAUTHORITY"]):
                             yield proc,str(win.xid)
                     finally:
-                        if mode!="lease":
+                        if mode not in ("lease","actor_lease"):
                             live=False
                             proc.poll.return_value=0
                 def start(*args,**kw):
                     seen.append("start")
                     return SimpleNamespace(window=win)
-                def first(*args,retain_room):
+                def first(*args,retain_room,natural_actor=False):
                     self.assertTrue(retain_room)
+                    self.assertIs(natural_actor,actor)
                     return SimpleNamespace(observe=lambda *a: None if mode=="not_first_pause" else real,
-                                           continue_to_room=continuation)
+                                           continue_to_room=continuation,continue_to_actor=actor_continuation)
                 h=SimpleNamespace(owned_role=owned,ROOT=run,matrix_drain_adopted_children=lambda:"confirmed",
                                   matrix_has_no_children=lambda:True,reset_report=hosted_opening.reset_report)
                 obs=SimpleNamespace(STOP=SimpleNamespace(checkpoint=Mock()),owned_anchor=lambda p: p is proc)
@@ -254,11 +278,17 @@ class WorkerRoom(unittest.TestCase):
                       patch.object(hosted,"PortNaturalStart",return_value=SimpleNamespace(capture_opening=start)),
                       patch.object(hosted,"PortNaturalFirstPause",side_effect=first)):
                     godot=Path(sys.executable)
-                    admission=hosted.admit_room(os.environ,run,godot)
+                    admission=hosted.admit_room(os.environ,run,godot,actor=actor)
                     self.assertEqual(hosted.capture_room(h,obs,run,godot,run/"game",{},buf,
                                                          admission=admission),2)
                 self.assertEqual(seen,["launch","start"]+([] if mode=="not_first_pause" else ["continue"]))
-                self.assertEqual(json.loads(buf.getvalue()),hosted.result(stage,room=True))
+                if actor:
+                    milestones=hosted.ACTOR_LANDMARKS if mode=="actor_ok" else (
+                        hosted.ACTOR_LANDMARKS[:3] if mode=="actor_refused" else ())
+                    expected=hosted.actor_result(stage,milestones)
+                else:
+                    expected=hosted.result(stage,room=True)
+                self.assertEqual(json.loads(buf.getvalue()),expected)
                 self.assertNotIn(b"/private",buf.getvalue())
                 self.assertNotIn(b"private arbitrary exception",buf.getvalue())
                 cleanup.assert_called_once_with(run)

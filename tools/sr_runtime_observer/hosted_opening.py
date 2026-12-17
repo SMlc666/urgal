@@ -85,6 +85,7 @@ PORT_NATURAL_PC134_MODE = "story-port-natural-pc134-virtual"
 PORT_NATURAL_ROOM_MODE = "story-port-natural-pc790-virtual"
 PORT_NATURAL_MODES = (PORT_NATURAL_PC134_MODE, PORT_NATURAL_ROOM_MODE)
 PORT_ACTOR_TAIL_STATE = "SR_OPENING_PORT_ACTOR_TAIL_STATE"
+PORT_NATURAL_ACTOR_STATE = "SR_OPENING_PORT_NATURAL_ACTOR_STATE"
 STORY_ACTOR_PAIR_BUDGET = "540s"
 STORY_ENV12_MONITOR_MODE = "story-env12-monitor-virtual"
 STORY_PORT_ENV12_MONITOR_MODE = "story-port-env12-monitor-virtual"
@@ -874,7 +875,7 @@ def inner(run, godot):
     room_admission = None
     if port_natural_room:
         from hosted_port_natural_pc134 import admit_room
-        room_admission = admit_room(os.environ,run,godot)
+        room_admission = admit_room(os.environ,run,godot,actor=True)
     if title_monitor and (
             not godot or matched_nosync or pins().get("reference_mode") != "native-calibration"
             or (run/".seal-enabled").exists()
@@ -1085,13 +1086,17 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
                present_trace=None, windowed_geometry=None, title_audio=False, letter_state=False,
                no_mit_shm=False, clear_pair_nonce=None, port_room_state=False, port_env12_state=False,
                port_actor_state=False, port_actor_tail_state=False, private_display_lease=None,
-               port_prefix_lease=None):
+               port_prefix_lease=None, port_natural_actor_state=False):
+    if type(port_natural_actor_state) is not bool or (port_natural_actor_state and (
+            port_prefix_lease is None or port_actor_state is not True or port_actor_tail_state)):
+        raise ValueError("wrong private natural actor plan")
     if port_prefix_lease is not None and (
             not callable(port_prefix_lease) or (name,role,virtual) != ("port","port",False)
             or letter_state is not True or port_room_state is not True
             or not re.fullmatch("[0-9a-f]{32}",clear_pair_nonce or "")
             or any(x is not None for x in (private_display_lease,witness,present_trace,windowed_geometry))
-            or any((no_mit_shm,title_audio,port_env12_state,port_actor_state,port_actor_tail_state))):
+            or port_actor_state is not port_natural_actor_state
+            or any((no_mit_shm,title_audio,port_env12_state,port_actor_tail_state))):
         raise ValueError("wrong private port first-pause display role")
     if private_display_lease is not None and (
             not callable(private_display_lease) or (name,role,virtual) != ("original","original",True)
@@ -1162,6 +1167,7 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
     os.environ.pop("SR_OPENING_PORT_ENV12_STATE", None)
     os.environ.pop("SR_OPENING_PORT_ACTOR_STATE", None)
     os.environ.pop(PORT_ACTOR_TAIL_STATE, None)
+    os.environ.pop(PORT_NATURAL_ACTOR_STATE, None)
     os.environ["LC_ALL"] = "ja_JP.UTF-8"
     started = False
     try:
@@ -1205,6 +1211,8 @@ def owned_role(obs, run, name, role, godot, game, common, *, witness=None, virtu
                     os.environ["SR_OPENING_PORT_ACTOR_STATE"] = "1"
                 if port_actor_tail_state:
                     os.environ[PORT_ACTOR_TAIL_STATE] = "1"
+                if port_natural_actor_state:
+                    os.environ[PORT_NATURAL_ACTOR_STATE] = "1"
             collector = windowed_geometry if large else present_trace if present_trace is not None else witness
             env = (dict(os.environ, WINEDEBUG=WINDOWED_DEBUG) if large else
                    dict(os.environ, WINEDEBUG=present_trace.debug)
@@ -2258,7 +2266,7 @@ def main():
                                                 else "7" if story_room else "6" if story_clear_hold
                                                 else "5" if story_late else "4" if story_clear_pair else "3" if story_clear
                                                 else "2" if story_extension else "1")
-                profile = ("port_natural_pc790_nosync" if port_natural_room else
+                profile = ("port_natural_pc1162_nosync" if port_natural_room else
                            "port_natural_pc134_nosync" if port_natural_pc134 else
                            "story_original_five_nosync" if story_original_five else
                            "story_actor_colon_cadence_nosync" if story_actor_colon else
@@ -2300,8 +2308,8 @@ def main():
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if port_natural_room:
                 from hosted_port_natural_pc134 import room_worker_result
-                story_details = room_worker_result(child.returncode,run/"report.json",read_report,limit=REPORT_MAX)
-                stage = "port_natural_pc790"
+                story_details = room_worker_result(child.returncode,run/"report.json",read_report,limit=REPORT_MAX,actor=True)
+                stage = "port_natural_pc1162"
             elif port_natural_pc134:
                 from hosted_port_natural_pc134 import published
                 story_details = published(child.returncode,run/"report.json",read_report)
@@ -2507,8 +2515,8 @@ def main():
     if "letter_continuation" in opening_details:
         print("OPENING_LETTER_CONTINUATION=" + json.dumps(opening_details["letter_continuation"], separators=(",", ":")))
     if port_natural_pc134 and story_details is None:
-        from hosted_port_natural_pc134 import result
-        story_details = result("worker_not_run",room=True) if port_natural_room else result("worker_not_run")
+        from hosted_port_natural_pc134 import actor_result, result
+        story_details = actor_result("worker_not_run") if port_natural_room else result("worker_not_run")
     if story_original_five and story_details is None:
         from hosted_original_five import result
         story_details = result("worker_not_run")
@@ -2527,7 +2535,7 @@ def main():
         from hosted_story_env12_monitor import refusal
         story_details = refusal(story_env12_arm)
     if story_details is not None:
-        key = ("OPENING_STORY_PORT_NATURAL_PC790" if port_natural_room else
+        key = ("OPENING_STORY_PORT_NATURAL_ROUTE" if port_natural_room else
                "OPENING_STORY_PORT_NATURAL_PC134" if port_natural_pc134 else
                "OPENING_STORY_PORT_ENV12_MONITOR" if story_port_env12 else
                "OPENING_STORY_ENV12_MONITOR" if story_env12_monitor else
@@ -2546,8 +2554,8 @@ def main():
         print(key + "=" + json.dumps(story_details, separators=(",", ":")))
     print(f"ORIGINAL_PAIR={status} CURSOR={cursor if stage == 'unverified' else stage}{focus}{xbutton}{opening_phase}")
     if port_natural_pc134:
-        from hosted_port_natural_pc134 import OBSERVED, ROOM_OBSERVED, result
-        expected = result(ROOM_OBSERVED,room=True) if port_natural_room else result(OBSERVED)
+        from hosted_port_natural_pc134 import ACTOR_LANDMARKS, ACTOR_OBSERVED, OBSERVED, actor_result, result
+        expected = actor_result(ACTOR_OBSERVED,ACTOR_LANDMARKS) if port_natural_room else result(OBSERVED)
         return 0 if story_details == expected else 2
     if story_original_five:
         from hosted_original_five import result

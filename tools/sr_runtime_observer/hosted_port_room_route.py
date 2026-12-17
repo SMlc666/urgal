@@ -29,15 +29,19 @@ class RoomProjection(Projection):
     """Read only the fixed, fresh, same-role private projection protocol."""
 
     def __init__(self, path, nonce, *, env12_enabled=False, actor_motion=False, actor_tail=False,
-                 actor_reopen_dir=None, **options):
+                 actor_reopen_dir=None, natural_actor=False, **options):
         if (type(env12_enabled) is not bool or type(actor_motion) is not bool or type(actor_tail) is not bool
-                or (actor_motion and not env12_enabled) or (actor_tail and not actor_motion)):
+                or type(natural_actor) is not bool
+                or (actor_motion and not env12_enabled) or (actor_tail and not actor_motion)
+                or (natural_actor and (not actor_motion or actor_tail or actor_reopen_dir is not None))):
             raise ValueError("invalid port ENV12 projection")
         super().__init__(path, nonce, **options)
         self.env12_enabled = env12_enabled
         self.actor_motion = actor_motion
         self.actor_tail = actor_tail
         self.actor_reopen_dir = actor_reopen_dir
+        self.natural_actor = natural_actor
+        self.natural_room_ack = 0
         # A single state-file generation cannot supply an >=80ms cohort.
         self.max_age_ns = 72 * NS_MS
         self.strict_file = True
@@ -59,10 +63,24 @@ class RoomProjection(Projection):
                    else {"audit":_audit} if _audit is not None else {})
         if phase == "actor" and self.actor_motion and _actor_reopen is not None:
             options["actor_reopen"] = _actor_reopen
+        if self.natural_actor:
+            audit=options.get("audit")
+
+            def check_packet(reason):
+                if reason in ("protocol","sequence"):
+                    raise Unobserved("natural_actor_projection")
+                if audit is not None:
+                    audit(reason)
+            options["audit"]=check_packet
         item = self._payload(**options)
         if item is None:
             return None
         seq, payload = item
+        if self.natural_actor and phase in ("handoff","ordinary") and payload==b"actor room 790":
+            self.natural_room_ack=seq
+            return room.ROOM_PC
+        if (self.natural_actor and phase in ("handoff","ordinary") and payload==b"ordinary 790"):
+            return None # No legacy 790 stamp can acknowledge the actor producer.
         if phase == "clear":
             return self._decode(seq, payload, clear=True)
         if phase == "prefix" and payload == b"interlude":

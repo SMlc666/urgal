@@ -25,6 +25,7 @@ var room_projection := false
 var env12_projection := false
 var actor_projection := false
 var actor_tail_projection := false
+var natural_actor_projection := false
 var sequence := 0
 var last_write_ms := 0
 
@@ -59,6 +60,12 @@ func _initialize() -> void:
 	var tail_opt := OS.get_environment("SR_OPENING_PORT_ACTOR_TAIL_STATE")
 	actor_tail_projection = tail_opt == "1"
 	if not tail_opt.is_empty() and (not actor_tail_projection or not actor_projection):
+		quit(2)
+		return
+	var natural_actor_opt := OS.get_environment("SR_OPENING_PORT_NATURAL_ACTOR_STATE")
+	natural_actor_projection = natural_actor_opt == "1"
+	if not natural_actor_opt.is_empty() and (not natural_actor_projection or not actor_projection
+			or actor_tail_projection or AudioServer.get_driver_name() != "Dummy"):
 		quit(2)
 		return
 	if not output.is_absolute_path() or output.get_file() != "letter-state" or FileAccess.file_exists(output):
@@ -167,6 +174,8 @@ func _observe() -> void:
 					_write("other")
 				elif env12_projection and vm.pc in [956,994]:
 					_write("env12 pre" if vm.pc == 956 else "env12 final")
+				elif natural_actor_projection and vm.pc == 790:
+					_write("actor room 790")
 				else:
 					_write("ordinary %d" % vm.pc)
 			else:

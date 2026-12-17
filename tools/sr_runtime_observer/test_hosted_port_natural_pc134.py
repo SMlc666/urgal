@@ -58,7 +58,7 @@ class Tests(unittest.TestCase):
                     self.assertNotIn(mode.seed.KEY_NAME,raw)
                     run=Path(cmd[-2])
                     self.assertFalse(os.path.lexists(run/".seal-enabled"))
-                    (run/"report.json").write_text(json.dumps(mode.result(mode.ROOM_OBSERVED,room=True) if room else mode.result(mode.OBSERVED)))
+                    (run/"report.json").write_text(json.dumps(mode.actor_result(mode.ACTOR_OBSERVED,mode.ACTOR_LANDMARKS) if room else mode.result(mode.OBSERVED)))
                     return SimpleNamespace(returncode=2)
                 output=io.StringIO()
                 with (patch.dict(os.environ,env,clear=True),patch.object(sys,"argv",["hosted.py",mode.ROOM_MODE if room else mode.MODE]),
@@ -70,7 +70,7 @@ class Tests(unittest.TestCase):
                     code=h.main()
                 self.assertEqual(code,0 if cached else 2)
                 self.assertIn("ORIGINAL_PAIR=NOT_RUN",output.getvalue())
-                self.assertIn("OPENING_STORY_PORT_NATURAL_PC790=" if room else
+                self.assertIn("OPENING_STORY_PORT_NATURAL_ROUTE=" if room else
                               "OPENING_STORY_PORT_NATURAL_PC134=",output.getvalue())
                 self.assertNotIn("test-only",output.getvalue())
                 self.assertEqual(launched.call_count,int(cached))

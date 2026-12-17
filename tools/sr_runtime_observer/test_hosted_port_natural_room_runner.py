@@ -29,14 +29,15 @@ class RunnerTests(unittest.TestCase):
         def restore(*_args,**kwargs):
             self.assertEqual(kwargs,{"nosync":True})
             order.append("restore")
-        def take(_h,_obs,got_run,got_godot,game,common,report,*,to_room):
+        def take(_h,_obs,got_run,got_godot,game,common,report,*,to_room,actor):
             self.assertEqual((got_run,got_godot,game,to_room),(run,godot,run/"game",True))
+            self.assertIs(actor,True)
             # This exact check refused before the patch; the room code must
             # accept prior scoped authorization, not rehydrate this env.
             self.assertFalse(room.authorized_worker(os.environ))
             self.assertFalse(set(room.seed.GITHUB_SCOPE).intersection(common))
             order.append("admitted-after-calibration")
-            report.write(json.dumps(room.result("pc790_unverified",room=True)).encode())
+            report.write(json.dumps(room.actor_result("pc790_unverified",["pc134"])).encode())
             return 2
         obs=SimpleNamespace(enable_subreaper=Mock(),STOP=SimpleNamespace(checkpoint=Mock()),
                             isolated_display=display,terminate=Mock())
@@ -108,3 +109,33 @@ class RunnerTests(unittest.TestCase):
         path.unlink()
         path.symlink_to("unverified")
         self.assertEqual(parse()["stage"],"room_worker_report_unavailable")
+
+
+    def test_actor_public_receipt_cannot_infer_endpoint_from_room_or_relabel_order(self):
+        path=Path(self.enterContext(tempfile.TemporaryDirectory()))/"report.json"
+        good=room.actor_result(room.ACTOR_OBSERVED,room.ACTOR_LANDMARKS)
+        partial=room.actor_result("actor_env_unverified",["pc134","pc790","pc956"])
+        cases=[
+            (good,room.ACTOR_OBSERVED),
+            (partial,"actor_env_unverified"),
+            (room.result(room.ROOM_OBSERVED,room=True),"room_worker_report_invalid"),
+            ({**good,"start_pairs":True},"room_worker_report_invalid"),
+            ({**good,"terminal_input":"click"},"room_worker_report_invalid"),
+            ({**good,"landmarks":["pc134","pc790"]},"room_worker_report_invalid"),
+            ({**good,"landmarks":list(reversed(room.ACTOR_LANDMARKS))},"room_worker_report_invalid"),
+            ({**good,"landmarks":["pc134"]*5},"room_worker_report_invalid"),
+            ({**partial,"landmarks":partial["landmarks"]+["pc1162"]},"room_worker_report_invalid"),
+            ({**partial,"landmarks":[],"raw":"secret-text"},"room_worker_report_invalid"),
+            (room.actor_result("owned_teardown_unverified"),"owned_teardown_unverified"),
+            ({"status":"NOT_RUN","first":"driver_startup"},"room_editor_unverified"),
+        ]
+        for row,stage in cases:
+            with self.subTest(stage=stage,row=row):
+                path.write_text(json.dumps(row))
+                path.chmod(0o600)
+                reported=room.room_worker_result(2,path,runner.read_report,limit=runner.REPORT_MAX,actor=True)
+                self.assertEqual(reported["stage"],stage)
+                self.assertEqual(reported["profile"],room.ACTOR_PROFILE)
+                self.assertNotIn("secret-text",json.dumps(reported))
+        self.assertEqual(room.room_worker_result(124,path,runner.read_report,limit=runner.REPORT_MAX,actor=True),
+                         room.actor_result("room_worker_timeout"))
