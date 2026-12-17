@@ -127,6 +127,14 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
                     checkpoints.append(selected)
                     progress("wait_observed")
                     if len(checkpoints) == len(route):
+                        if len(route) == 2:
+                            fields = row["fields"]
+                            print(
+                                f"HY_ORIGINAL_PACING cell_delay_units={fields['message_cell_delay_units']} "
+                                f"user_delay_percent={fields['user_delay_percent']} "
+                                f"skip_at_wait={int(fields['message_skip_at_observation'])}",
+                                file=sys.stderr, flush=True,
+                            )
                         return checkpoints, None
                     # Only the fixed, explicitly selected two-wait route may
                     # perform this ordinary advance. Never retry a click.

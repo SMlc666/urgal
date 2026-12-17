@@ -13,7 +13,7 @@ class HyOwnedFlow(unittest.TestCase):
         predicate = profile["state_maps"]["left"]["rules"][0]["where"]
         rows = {
             "ui":{"schema":1,"event":host.ui.RAW_EVENT,"fields":{"surface":"title","start_ready":True}},
-            "vm":{"schema":2,"event":host.vm.RAW_EVENT,"fields":{field: predicate.get(field, False) for field in host.vm.FIELD_TYPES}},
+            "vm":{"schema":3,"event":host.vm.RAW_EVENT,"fields":{field: predicate.get(field, 0 if kind == "int" else False) for field,kind in host.vm.FIELD_TYPES.items()}},
         }
         p = Path("hy") / "SR.exe"
         for branch in ("complete", "unexpected_wait", "repeated_title"):
@@ -101,7 +101,7 @@ class HyOwnedFlow(unittest.TestCase):
         def vm_payload(i):
             def zero(t):
                 return {"str":"none", "int":0, "bool":False}[t]
-            return {"schema":2, "event":host.vm.RAW_EVENT,
+            return {"schema":3, "event":host.vm.RAW_EVENT,
                     "fields":{**{k:zero(t) for k,t in host.vm.FIELD_TYPES.items()}, **rules[i]["where"]}}
 
         for first in (0, 1):

@@ -23,7 +23,7 @@ class HyProfileProjectionTests(unittest.TestCase):
             kind = rule["source"]
             fields = dict(rule["where"])
             if side == "left":
-                fields.update({key:False for key in p["state_maps"][side]["sources"][kind]
+                fields.update({key:(0 if field_kind == "int" else False) for key,field_kind in p["state_maps"][side]["sources"][kind].items()
                                if key not in fields})
                 pc = "after_pc"
             else:
