@@ -13,7 +13,7 @@ class HyOwnedFlow(unittest.TestCase):
         predicate = profile["state_maps"]["left"]["rules"][0]["where"]
         rows = {
             "ui":{"schema":1,"event":host.ui.RAW_EVENT,"fields":{"surface":"title","start_ready":True}},
-            "vm":{"schema":4,"event":host.vm.RAW_EVENT,"fields":{field: predicate.get(field, 0 if kind == "int" else False) for field,kind in host.vm.FIELD_TYPES.items()}},
+            "vm":{"schema":host.vm.SCHEMA,"event":host.vm.RAW_EVENT,"fields":{field: predicate.get(field, True if field in ("dbcs_enabled", "cp932_lead_table") else 0 if kind == "int" else False) for field,kind in host.vm.FIELD_TYPES.items()}},
         }
         p = Path("hy") / "SR.exe"
         for branch in ("complete", "unexpected_wait", "repeated_title"):
@@ -98,14 +98,18 @@ class HyOwnedFlow(unittest.TestCase):
         ui_payload = {"schema":1, "event":host.ui.RAW_EVENT,
                       "fields":{"surface":"title", "start_ready":True}}
 
-        def vm_payload(i):
+        def vm_payload(i, *, dbcs=True, cp932=True, cells=23):
             def zero(t):
                 return {"str":"none", "int":0, "bool":False}[t]
-            return {"schema":4, "event":host.vm.RAW_EVENT,
-                    "fields":{**{k:zero(t) for k,t in host.vm.FIELD_TYPES.items()}, **rules[i]["where"]}}
+            return {"schema":host.vm.SCHEMA, "event":host.vm.RAW_EVENT,
+                    "fields":{**{k:zero(t) for k,t in host.vm.FIELD_TYPES.items()}, **rules[i]["where"],
+                               "dbcs_enabled": dbcs, "cp932_lead_table": cp932,
+                               "message_added_cells": cells}}
 
-        for first in (0, 1):
-            with self.subTest(first=first):
+        for first, dbcs, cp932, cells in ((0, True, True, 23), (1, True, True, 23),
+                                          (0, False, True, 23), (0, True, False, 23),
+                                          (0, True, True, 0), (0, True, True, -1)):
+            with self.subTest(first=first, dbcs=dbcs, cp932=cp932, cells=cells):
                 dev, scripts = Mock(), [Mock(), Mock()]
                 dev.spawn.return_value = 123
                 session = dev.attach.return_value
@@ -123,11 +127,17 @@ class HyOwnedFlow(unittest.TestCase):
                 def click(_pid, *, size, point, before_press):
                     self.assertTrue(before_press())
                     points.append(point)
-                    emit(1, vm_payload(first if len(points) == 1 else 1))
+                    emit(1, vm_payload(first if len(points) == 1 else 1, dbcs=dbcs, cp932=cp932, cells=cells))
 
                 with patch.object(host, "tap_owned_client", side_effect=click):
                     rows, reason = host.observe(dev, Path("hy"), Path("hy/SR.exe"), profile, ProcessLookupError)
-                if first == 0:
+                if not dbcs or not cp932:
+                    self.assertEqual((rows, reason), (None, "inline_text_host_incompatible"))
+                    self.assertEqual(points, [(103, 48)])
+                elif cells <= 0:
+                    self.assertEqual((rows, reason), (None, "inline_expected_message_unobserved"))
+                    self.assertEqual(points, [(103, 48), (320, 240)])
+                elif first == 0:
                     self.assertIsNone(reason)
                     self.assertEqual([r["fields"]["style"] for r in rows], ["letter", "message"])
                     self.assertEqual(rows[0]["t_us"], 0)

@@ -77,3 +77,22 @@ The retained native cell span is the difference between the end and
 previous endpoint of the appended ordinary-message run
 (`TSubWin+0x1ec` minus `+0x1e8`). It counts logical cells, not visible
 ink or paint calls. Logs include only the numeric diagnostic receipt.
+
+A selected native text wait is usable only if the resident Delphi runtime
+has double-byte classification enabled and its complete lead-byte table
+matches CP932. This is measured in the verified original process, not from
+the runner's console encoding. The table is built from `GetCPInfo(CP_ACP)`
+behind `GetSystemMetrics(SM_DBCSENABLED)` at `0x526e43..0x526e94`, and
+both Novel and Mes input use its classifier (`0x5269ec`). Missing or wrong
+qualification refuses before a follow-up advance or timing comparison.
+A passing qualification shows the classifier's setup, not glyph pixels:
+the original uses `TextOutA` on the paint path, which must be verified
+separately from code-page setup before asserting visible-text parity.
+
+The first reproducible two-wait measurements on hosted Windows
+([run 41](https://github.com/SMlc666/urgal/actions/runs/50126985060)) are
+logical navigation results only. The native retained span was zero even
+though the verified authored message contains 23 CP932 character pairs
+and an ordinary wait does not reset the message endpoints. Do not use
+those intervals as timing evidence. The two-wait route now also refuses
+a missing or empty span for its explicitly nonempty final message.
