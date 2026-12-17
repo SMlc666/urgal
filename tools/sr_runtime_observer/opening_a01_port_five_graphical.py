@@ -62,15 +62,17 @@ class BatchRows(Rows):
             if (self.pending and (before,after)==((self.gen+1,b"other"),(self.gen+2,target))):
                 if row.before is None and row.after is None:
                     reason="target_publish_after_inner"
-                    # The inner bracket did not even sample a drawable.
-                    # Only this exact captured exception can transfer the
-                    # file transition, never a string or stale receipt.
-                    if row.image is None and self._join_packet is None:
-                        self._pending_publication=(exc,after)
                 elif row.before is None and row.after==expected:
                     reason="target_publish_within_inner"
                 elif row.before==row.after==expected:
                     reason="target_publish_before_inner"
+                # When the first inner read was pending, _bracket never
+                # sampled pixels, irrespective of when the target published
+                # after that read. Transfer only this exception/packet once;
+                # neither this bracket nor its timestamps qualify the target.
+                if (row.before is None and (row.after is None or row.after==expected)
+                        and row.image is None and self._join_packet is None):
+                    self._pending_publication=(exc,after)
             elif (self.pending and before[1]==after[1]==target
                     and self.gen+2<=before[0]<after[0] and row.before==row.after==expected):
                 reason="target_generation_advanced"
