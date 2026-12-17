@@ -45,7 +45,7 @@ def compare_owned(game, godot, run, *, prior_original_trace=None):
     # The original executable and Godot port start on this exact authored
     # fixture. The original trace contains no memory bytes or game assets.
     if prior_original_trace is None:
-        original = command([sys.executable, "-B", str(HERE / "capture_entis_title.py"),
+        original = command([sys.executable, "-B", str(HERE / "capture_entis_inline.py"),
                             str(game)], 115, capture=True, diagnostics=True)
         source_trace = original.stdout
     else:
@@ -58,7 +58,7 @@ def compare_owned(game, godot, run, *, prior_original_trace=None):
     if original is not None and original.returncode:
         outcome = compare(profile, io.BytesIO(source_trace), io.BytesIO())
         diagnostic = original.stderr.decode("ascii", errors="replace").strip()
-        if outcome["first"] and re.fullmatch(r"(?:native|unsupported)_[a-z0-9_]{1,60}", diagnostic):
+        if outcome["first"] and re.fullmatch(r"(?:native|inline|unsupported)_[a-z0-9_]{1,60}", diagnostic):
             outcome["first"]["native_reason"] = diagnostic
         return outcome, 2
     if command([sys.executable, str(ROOT / "tools/prepare_entis_player.py")], 55).returncode:
@@ -79,7 +79,7 @@ def compare_owned(game, godot, run, *, prior_original_trace=None):
         return {"status": "not_run", "first": {"kind": "port_trace_unavailable"}}, 2
     with (trace_dir / "runtime.jsonl").open("rb") as right:
         outcome = compare(profile, io.BytesIO(source_trace), right)
-    outcome["original"] = "provided_receipt" if prior_original_trace is not None else "owned_windows_capture"
+    outcome["original"] = "provided_receipt" if prior_original_trace is not None else "owned_windows_inline"
     outcome["port_tree"] = tree
     return outcome, {"pass": 0, "diff": 1, "not_run": 2}[outcome["status"]]
 

@@ -58,6 +58,11 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 2 }
             Remove-Item -LiteralPath $zip
             Remove-Item Env:ORIGINAL_DRIVE_ID
+            & py -3.12 -m pip --isolated install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes --index-url https://pypi.org/simple -r tools/runtime_compare/native/windows_inline_requirements.txt
+            if ($LASTEXITCODE -ne 0) {
+              Write-Output 'NATIVE_PROFILE=INLINE_PROVIDER_UNAVAILABLE'
+              exit 2
+            }
             $godotZip = Join-Path $run 'godot.zip'
             $godotRoot = Join-Path $run 'godot'
             & curl.exe --silent --fail --location --max-redirs 4 --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 150 --max-filesize 83764371 --output "$godotZip" 'https://github.com/godotengine/godot-builds/releases/download/4.7-stable/Godot_v4.7-stable_win64.exe.zip'
