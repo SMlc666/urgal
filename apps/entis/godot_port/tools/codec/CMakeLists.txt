@@ -80,6 +80,12 @@ if(YZK_CODEC_USE_HIGHWAY)
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON POSITION_INDEPENDENT_CODE ON)
 endif()
 
+# CMake copies the glob below into VerifyGlobs.cmake. Backslashes in
+# Windows shell paths would become string escapes in that generated script.
+if(CMAKE_HOST_WIN32 AND DEFINED AU_SOURCE_DIR)
+  file(TO_CMAKE_PATH "${AU_SOURCE_DIR}" AU_SOURCE_DIR)
+endif()
+
 if(NOT DEFINED AU_SOURCE_DIR OR NOT EXISTS "${AU_SOURCE_DIR}/src/dec/entis/common/erisan_decoder.cc")
   message(FATAL_ERROR "AU_SOURCE_DIR must point to the pinned arc_unpacker source tree")
 endif()
