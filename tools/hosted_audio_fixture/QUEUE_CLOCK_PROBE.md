@@ -1,0 +1,53 @@
+# Generated server record-queue order witness
+
+Run `python3 -B tools/hosted_audio_fixture/queue_clock_probe.py --self-test`.
+This uses only synthetic records and checks a relative-order reducer,
+not a live PulseAudio clock or any game audio. No workflow, game receipt,
+or existing recorder is wired to it. An ENV12 monitor row remains
+`clock=UNMAPPED`.
+
+A file-size increment describes bytes already written by the recorder,
+not where a frame was at the time of the user's action. For the pinned
+native PulseAudio protocol v17 source, the
+[record-stream queue starts at offset zero](https://github.com/pulseaudio/pulseaudio/blob/v17.0/src/pulsecore/protocol-native.c#L589-L601),
+[packets use a zero-offset relative send before dropping that same queue range](https://github.com/pulseaudio/pulseaudio/blob/v17.0/src/pulsecore/protocol-native.c#L1254-L1267),
+and a fresh
+[record-latency reply returns the queue write/read indices](https://github.com/pulseaudio/pulseaudio/blob/v17.0/src/pulsecore/protocol-native.c#L2923-L2960).
+The instance and continuity controls still have to be proved by a
+future producer; a
+[failed server queue push](https://github.com/pulseaudio/pulseaudio/blob/v17.0/src/pulsecore/protocol-native.c#L369-L379)
+does not provide a sink-frame gap counter. A file byte is therefore an
+accepted record-queue position, not a lossless sink sample clock.
+
+For monotonic request/callback brackets on one fresh lease, an exclusive
+write index at or before the target excludes it; a later index beyond it
+includes it. Use the first bracket's **begin** and the later bracket's
+**end**; an event near either unknown sampling instant is indeterminate.
+The generated case intentionally delays client PCM visibility past the
+action even though the same frame is proved to have entered the server
+queue before it. Other controls cover after, overlap, foreign leases,
+missing/invalid indices, an unobserved frame, and excessive transport
+gap/lag. No estimate from `pa_timing_info.timestamp` (wall clock and
+a synchronization heuristic) or `pa_stream_get_time` is required.
+
+The next asset-free transport check is an opt-in standalone recorder
+on the existing private generated null sink: one outstanding explicit
+`pa_stream_update_timing_info` request; bracket that call and its exact
+successful callback with `CLOCK_MONOTONIC`; emit private fixed counters
+with stream identity only after validating fresh noncorrupt record
+indices, exact PCM format, an unbroken zero-origin recorder, and all
+current hole/move/suspend/overflow/ownership guards. A separate owned
+generated producer supplies a known transition; verify the bracket
+with and without delayed file output, and reject an epoch replacement.
+Discard private counters and PCM. Confirm the recorder and input observer
+share the same monotonic namespace before using their brackets together.
+
+Even a successful live fixture would order accepted queue position
+against an owned action, not identify ENV12 or measure hearing/first
+mix. Product onset would separately need original and port source/mixer
+anchors bound to the selected audio event, format and route-matched
+no-input/game-muted controls, stable clock ownership, and a justified
+bound through any render/transport buffer. A selected VM opcode or
+`AudioStreamPlayer.play()`/driver enqueue by itself is not the first
+rendered sample. Nothing here changes the original, port, or hardware
+clock verdict.
