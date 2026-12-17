@@ -77,9 +77,12 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
         play_arm_ns = None
         bound_window = None
         observer_failure = None
+        hover_refusal = "hover_missing"
 
         def await_target(surface, after, point):
+            nonlocal hover_refusal
             if point is not None:
+                hover_refusal = "hover_missing"
                 budget = 1.5
             else:
                 budget = max(0, title_deadline - now()) if surface == "title" else 12
@@ -89,9 +92,20 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                 if (type(row) is dict and row.keys() == {"observation","surface","point","hovered"}
                         and type(row["point"]) is list):
                     value = Target(row["observation"], row["surface"], tuple(row["point"]), row["hovered"])
-                    if value.valid_after(surface, after) and (point is None or (value.hovered and value.point == point)):
-                        return value
+                    if value.valid_after(surface, after):
+                        if point is None or (value.hovered and value.point == point):
+                            return value
+                        hover_refusal = ("hover_not_target" if value.point == point
+                                         else "hover_geometry_changed")
+                    elif (point is not None and hover_refusal == "hover_missing"
+                          and value.valid_after(surface, 0)):
+                        hover_refusal = "hover_stale"
                 wait(.02)
+            if point is not None:
+                if unreadable():
+                    hover_refusal = "observer_unreadable"
+                elif not inbox.empty():
+                    hover_refusal = "observer_pending"
             return None
 
         def tap(point, gate):
@@ -99,24 +113,54 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
             nonlocal play_arm_ns, bound_window
             playing = tap.count == 1
             tap.count += 1
+            refusal = "other"
+            hover_admitted = False
 
             def admit():
-                nonlocal play_arm_ns
-                if (not gate() or unreadable() or not inbox.empty()
-                        or native.exports_sync.progress() != "waiting_free_play"):
-                    return False
-                if playing:
-                    play_arm_ns = monotonic_ns() - start
-                return True
+                nonlocal play_arm_ns, refusal, hover_admitted
+                if not gate():
+                    refusal = hover_refusal
+                elif unreadable():
+                    refusal = "observer_unreadable"
+                elif not inbox.empty():
+                    refusal = "observer_pending"
+                elif native.exports_sync.progress() != "waiting_free_play":
+                    refusal = "observer_phase_changed"
+                else:
+                    if playing:
+                        play_arm_ns = monotonic_ns() - start
+                    hover_admitted = True
+                    return True
+                return False
+
+            def report_input_failure(error):
+                if error == "native_input_target_refused":
+                    reason = "same_window_recheck" if hover_admitted else "cursor_placement"
+                elif error == "native_input_unexpected_prior_event":
+                    reason = refusal
+                else:
+                    reason = {
+                        "native_input_point_refused": "invalid_point",
+                        "native_input_foreground_refused": "foreground_owner",
+                        "native_input_geometry_refused": "client_geometry",
+                        "native_input_down_refused": "mouse_down",
+                        "native_input_up_unverified": "mouse_up_or_focus",
+                    }.get(error, "other")
+                # Only fixed stage labels leave the probe: no coordinates,
+                # window handles, exceptions, or unexpected callback text.
+                progress(("selector_input_" if playing else "title_input_") + reason)
 
             if bound_window is None and not playing:
                 bound_window = foreground_owned_client(child)
             if bound_window is None:
+                report_input_failure("native_input_foreground_refused")
                 return "native_input_foreground_refused"
             error = tap_owned_client(child, size=(640,480), point=point, before_press=admit,
                                      recheck=True, expected_window=bound_window)
             if error is None:
                 progress("wait_first_timeout" if playing else "wait_selector")
+            else:
+                report_input_failure(error)
             return error
 
         tap.count = 0
