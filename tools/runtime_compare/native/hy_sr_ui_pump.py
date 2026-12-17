@@ -8,7 +8,7 @@ RAW_EVENT = "hy.ui.pump"
 FIELD_TYPES = {"surface": "str", "start_ready": "bool"}
 PROGRESS = frozenset({
     "no_pump", "pump_seen", "common_wait", "wait_context",
-    "owner_verified", "title_verified", "panel_verified", "start_verified", "ready",
+    "owner_verified", "title_verified", "panel_verified", "menu_verified", "start_verified", "ready",
 })
 
 

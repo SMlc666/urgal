@@ -7,7 +7,7 @@ import unittest
 from native import hy_sr_ui_pump as pump
 
 BASE, PUMP, WRAPPER, TITLE_RETURN = 0x400000, 0x4167E4, 0x41F123, 0x41FED0
-STACK, OWNER, HYP, TITLE, ROOT, PANEL, START = range(0x700000, 0x707000, 0x1000)
+STACK, OWNER, HYP, TITLE, ROOT, PANEL, START, MENU = range(0x700000, 0x708000, 0x1000)
 FRAME = STACK + 0x34
 HYP_GLOBAL, OWNER_GLOBAL, TITLE_GLOBAL = 0x58155C, 0x583954, 0x58A080
 PAYLOAD = {"schema": 1, "event": pump.RAW_EVENT, "fields": {"surface": "title", "start_ready": True}}
@@ -65,9 +65,11 @@ def memory():
         (0x5DC75C, u32(TITLE_GLOBAL)), (TITLE_GLOBAL, u32(TITLE)),
         (OWNER + 0x0C, [0]), (OWNER + 0x34, [0]), (OWNER + 0x39, [0]),
         (HYP + 0x4D8, u32(ROOT)), (TITLE, u32(0x58A4E4)), (TITLE + 0xA4, [1]),
-        (TITLE + 0x50, u32(PANEL)), (TITLE + 0x58, u32(START)), (TITLE + 0xAC, u32(START)),
+        (TITLE + 0x50, u32(PANEL)), (TITLE + 0x54, u32(MENU)),
+        (TITLE + 0x58, u32(START)), (TITLE + 0xAC, u32(START)),
         (PANEL, u32(0x5C9D20)), (PANEL + 0x24, [1, 1]), (PANEL + 0x2C, u32(ROOT)),
-        (START, u32(0x5C9E94)), (START + 0x24, [1, 1]), (START + 0x2C, u32(PANEL)),
+        (MENU, u32(0x5C9D20)), (MENU + 0x24, [1, 1]), (MENU + 0x2C, u32(PANEL)),
+        (START, u32(0x5C9E94)), (START + 0x24, [1, 1]), (START + 0x2C, u32(MENU)),
     ]
 
 
@@ -128,13 +130,13 @@ class HyUIPumpHookTests(unittest.TestCase):
             (), (call(caller=WRAPPER - 5),), (call(edx=ROOT),),
             (call((OWNER_GLOBAL, u32(ROOT))),),
             (call((TITLE + 0xA4, [0])),), (call((PANEL + 0x24, [0])),),
-            (call((START + 0x25, [0])),),
+            (call((MENU + 0x25, [0])),), (call((START + 0x25, [0])),),
             (call(tear=dict(at=HYP_GLOBAL, n=2, rows=[(OWNER + 0x34, [1])])),),
             (call(),),
         ]
         stages = (
             "no_pump", "pump_seen", "common_wait", "wait_context",
-            "owner_verified", "title_verified", "panel_verified", "start_verified", "ready",
+            "owner_verified", "title_verified", "panel_verified", "menu_verified", "start_verified", "ready",
         )
         self.assertEqual(pump.PROGRESS, frozenset(stages))
         for calls, stage in zip(arguments, stages, strict=True):
@@ -143,7 +145,7 @@ class HyUIPumpHookTests(unittest.TestCase):
                 self.assertEqual(observed["progress"], stage)
                 self.assertEqual(observed["messages"], [PAYLOAD] if stage == "ready" else [])
         self.assertEqual(run(call((START + 0x25, [0])), call(caller=WRAPPER - 5))["progress"],
-                         "panel_verified")
+                         "menu_verified")
 
     def test_active_surface_follows_state_not_parent_frame(self):
         def frame(*state):
@@ -155,6 +157,13 @@ class HyUIPumpHookTests(unittest.TestCase):
         for state in ((PANEL + 0x2C, u32(0)), (PANEL + 0x25, [0]), (OWNER + 0x39, [1])):
             with self.subTest(state=state):
                 self.assertEqual(run(frame(state))["messages"], [])
+
+    def test_title_uses_the_authored_nested_parent_chain(self):
+        self.assertEqual(run(call())["messages"], [PAYLOAD])
+        for state in ((START + 0x2C, u32(PANEL)), (MENU + 0x2C, u32(ROOT)),
+                      (TITLE + 0x54, u32(PANEL)), (MENU + 0x24, [0])):
+            with self.subTest(state=state):
+                self.assertEqual(run(call(state))["messages"], [])
 
     def test_fake_or_unavailable_start_is_not_ready(self):
         for bad in ((START, u32(0x5C9D20)), (TITLE + 0xA4, [0]), (TITLE + 0xAC, u32(ROOT)),

@@ -24,10 +24,12 @@ an admission requirement: one common pump can serve several surfaces.
 `0x41febe` clears the supervisor's title-close byte `+0x39`. The global at `0x5dc75c` binds the typed TTitleMenu
 (`0x58a4e4`); its initialized byte at `+0xa4` and copied button pointer
 `+0xac` come from `0x442c6c`. Its RTTI field table at `0x58a520` names
-the panel at `+0x50` and BtnStart at `+0x58`. The panel was attached
+the outer TitleMenuPanel at `+0x50`, inner TitleMenu at `+0x54`,
+and BtnStart at `+0x58`. The outer panel was attached
 to Hypatia's `+0x4d8` root through `0x41bb98 → 0x4d4e4c` and the native
-component parent slot is `+0x2c`. Panel and button must each be enabled
-and visible (component `+0x24/+0x25`). Two consecutive matching identity
+component parent slot is `+0x2c`. The embedded DFM declares
+`TitleMenuPanel → TitleMenu → BtnStart`, not a direct button child.
+Both panels and the button must be enabled and visible (component `+0x24/+0x25`). Two consecutive matching identity
 and validity samples reject torn readiness.
 
 A single first admitted callback per launched process reports
@@ -58,7 +60,7 @@ cleanup, displaying only one fixed stage name from `hy_sr_ui_pump.PROGRESS`.
 It reports the furthest proof reached: `no_pump`, `pump_seen`, `common_wait`,
 `wait_context` (live owner and renderer arguments at the common wait),
 `owner_verified`
-(global and state checks), `title_verified`, `panel_verified`,
+(global and state checks), `title_verified`, `panel_verified` (outer), `menu_verified` (inner),
 `start_verified` (one full sample), or `ready` (second matching sample).
 No intermediate stage authorizes input. The accessor reads no game
 memory, exposes no native values, and sends no extra callback messages.
