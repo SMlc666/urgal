@@ -1,0 +1,65 @@
+name: Native runtime profile
+on:
+  pull_request:
+    paths:
+      - .github/workflows/native-runtime-profile.yml
+      - tools/runtime_compare/**
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Original game profile
+        type: choice
+        required: true
+        options: [entis-yosuga]
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: py -3.12 -B -m unittest discover -s tools/runtime_compare -q
+  capture:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    environment: first-opening-approved
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Capture the selected owned original game
+        shell: pwsh
+        env:
+          GAME_PROFILE: ${{ inputs.profile }}
+          ORIGINAL_DRIVE_ID: ${{ secrets.ENTIS_YOSUGA_TEST_FILE_ID }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GAME_PROFILE -cne 'entis-yosuga' -or
+              $env:ORIGINAL_DRIVE_ID -cnotmatch '^[A-Za-z0-9_-]{20,100}$') {
+            Write-Output 'NATIVE_PROFILE=SOURCE_UNAVAILABLE'
+            exit 2
+          }
+          $run = Join-Path $env:RUNNER_TEMP ('urgal-native-' + [Guid]::NewGuid())
+          New-Item -ItemType Directory -Path $run | Out-Null
+          try {
+            $zip = Join-Path $run 'source.zip'
+            $game = Join-Path $run 'game'
+            $url = 'https://drive.usercontent.google.com/download?id=' + $env:ORIGINAL_DRIVE_ID + '&export=download&confirm=t'
+            & curl.exe --silent --fail --proto '=https' --connect-timeout 20 --max-time 720 --max-filesize 2717528042 --output "$zip" "$url"
+            if ($LASTEXITCODE -ne 0) {
+              Write-Output 'NATIVE_PROFILE=SOURCE_DOWNLOAD_UNVERIFIED'
+              exit 2
+            }
+            & py -3.12 -B tools/runtime_compare/stage_entis_original.py "$zip" "$game"
+            if ($LASTEXITCODE -ne 0) { exit 2 }
+            Remove-Item -LiteralPath $zip
+            Remove-Item Env:ORIGINAL_DRIVE_ID
+            & py -3.12 -B tools/runtime_compare/capture_entis_title.py "$game"
+            exit $LASTEXITCODE
+          } finally {
+            Remove-Item -LiteralPath $run -Recurse -Force
+          }
