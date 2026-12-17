@@ -18,6 +18,11 @@ on:
         type: choice
         options: [third, alternate, primary, cache]
         default: third
+      entis_config_source:
+        description: Original ZIP source (Entis Config only)
+        type: choice
+        options: [drive, cache, warm-cache]
+        default: drive
 permissions:
   contents: read
 jobs:
@@ -130,9 +135,77 @@ jobs:
           path: .urgal-native-hy-cache/opening-original.zip.gpg
           key: ${{ steps.keys.outputs.portable }}
           enableCrossOsArchive: true
+  entis_cache_seed:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.profile == 'entis-yosuga-config' && (inputs.entis_config_source == 'cache' || inputs.entis_config_source == 'warm-cache')
+    environment: first-opening-approved
+    concurrency:
+      group: native-entis-yosuga-encrypted-cache
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    outputs:
+      portable_key: ${{ steps.keys.outputs.portable }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Select the exact Entis encrypted ZIP cache key
+        id: keys
+        env:
+          SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
+        run: python3 -B tools/runtime_compare/native_entis_cache.py key
+      - name: Look for the exact portable Entis ZIP
+        id: portable
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: .urgal-native-entis-cache/yosuga-original.zip.gpg
+          key: ${{ steps.keys.outputs.portable }}
+          enableCrossOsArchive: true
+          lookup-only: true
+      - name: Authenticate the alternate ZIP and encrypt only on cache miss
+        if: steps.portable.outputs.cache-hit != 'true' || steps.portable.outputs.cache-matched-key != steps.keys.outputs.portable
+        env:
+          ENTIS_YOSUGA_ALTERNATE_FILE_ID: ${{ secrets.ENTIS_YOSUGA_ALTERNATE_FILE_ID }}
+          SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
+        run: |
+          umask 077
+          python3 -B tools/runtime_compare/native_entis_cache.py seed .urgal-native-entis-cache/yosuga-original.zip.gpg
+      - name: Save only authenticated portable Entis ciphertext
+        if: steps.portable.outputs.cache-hit != 'true' || steps.portable.outputs.cache-matched-key != steps.keys.outputs.portable
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: .urgal-native-entis-cache/yosuga-original.zip.gpg
+          key: ${{ steps.keys.outputs.portable }}
+          enableCrossOsArchive: true
+      - name: Verify the saved cache through an exact lookup
+        if: steps.portable.outputs.cache-hit != 'true' || steps.portable.outputs.cache-matched-key != steps.keys.outputs.portable
+        id: persisted
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: .urgal-native-entis-cache/yosuga-original.zip.gpg
+          key: ${{ steps.keys.outputs.portable }}
+          enableCrossOsArchive: true
+          lookup-only: true
+      - name: Require either the old or newly verified exact cache
+        env:
+          EXISTING_EXACT: ${{ steps.portable.outputs.cache-hit == 'true' && steps.portable.outputs.cache-matched-key == steps.keys.outputs.portable }}
+          SAVED_EXACT: ${{ steps.persisted.outputs.cache-hit == 'true' && steps.persisted.outputs.cache-matched-key == steps.keys.outputs.portable }}
+        run: |
+          if [ "$EXISTING_EXACT" = true ]; then
+            echo 'ENTIS_CACHE_SEED=EXISTING_EXACT'
+          elif [ "$SAVED_EXACT" = true ]; then
+            echo 'ENTIS_CACHE_SEED=SAVED_EXACT'
+          else
+            echo 'ENTIS_CACHE_SEED=PORTABLE_MISS'
+            exit 2
+          fi
   capture:
-    needs: hy_cache_relay
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (!( inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache' ) || needs.hy_cache_relay.result == 'success') }}
+    needs: [hy_cache_relay, entis_cache_seed]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      (!( inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache' ) || needs.hy_cache_relay.result == 'success') &&
+      (!( inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' ) || needs.entis_cache_seed.result == 'success') &&
+      !( inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'warm-cache' ) }}
     environment: first-opening-approved
     runs-on: windows-2025
     timeout-minutes: 20
@@ -141,7 +214,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Select bundled Windows cache tools
-        if: inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache'
+        if: (inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache') || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache')
         shell: pwsh
         run: ./tools/runtime_compare/native/windows_cache_tools.ps1
       - name: Restore the exact portable ciphertext
@@ -162,6 +235,24 @@ jobs:
         run: |
           if ($env:CACHE_EXACT -cne 'true') { Write-Output 'HY_CACHE=PORTABLE_MISS'; exit 2 }
           Write-Output 'HY_CACHE=EXACT_HIT'
+      - name: Restore the exact portable Entis ciphertext
+        if: inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache'
+        id: entis_cache
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: 2
+        with:
+          path: .urgal-native-entis-cache/yosuga-original.zip.gpg
+          key: ${{ needs.entis_cache_seed.outputs.portable_key }}
+          enableCrossOsArchive: true
+      - name: Refuse a missing or non-exact Entis cache before running the game
+        if: inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache'
+        env:
+          CACHE_EXACT: ${{ steps.entis_cache.outputs.cache-hit == 'true' && steps.entis_cache.outputs.cache-matched-key == needs.entis_cache_seed.outputs.portable_key }}
+        shell: pwsh
+        run: |
+          if ($env:CACHE_EXACT -cne 'true') { Write-Output 'ENTIS_CACHE=PORTABLE_MISS'; exit 2 }
+          Write-Output 'ENTIS_CACHE=EXACT_HIT'
       - name: Provision and preflight the Windows render endpoint
         if: inputs.profile == 'hy-sr' || inputs.profile == 'hy-sr-next' || inputs.profile == 'hy-sr-next-ja-jp-compatibility' || inputs.profile == 'hy-sr-voiced-ja-jp-compatibility' || inputs.profile == 'hy-sr-rhythm-natural'
         shell: pwsh
@@ -170,9 +261,10 @@ jobs:
         shell: pwsh
         env:
           GAME_PROFILE: ${{ inputs.profile }}
-          ENTIS_DRIVE_ID: ${{ secrets.ENTIS_YOSUGA_TEST_FILE_ID }}
+          ENTIS_DRIVE_ID: ${{ !( inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' ) && secrets.ENTIS_YOSUGA_TEST_FILE_ID || '' }}
+          ENTIS_CONFIG_SOURCE: ${{ inputs.entis_config_source }}
           HY_DRIVE_ID: ${{ secrets.SR_OPENING_THIRD_DRIVE_FILE_ID }}
-          SR_OPENING_EVIDENCE_PASSPHRASE: ${{ inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache' && secrets.SR_OPENING_EVIDENCE_PASSPHRASE || '' }}
+          SR_OPENING_EVIDENCE_PASSPHRASE: ${{ ((inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache') || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache')) && secrets.SR_OPENING_EVIDENCE_PASSPHRASE || '' }}
           HY_RHYTHM_SOURCE: ${{ inputs.hy_rhythm_source }}
           HY_PRIMARY_DRIVE_ID: ${{ inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'primary' && secrets.SR_OPENING_DRIVE_FILE_ID || '' }}
           HY_ALTERNATE_DRIVE_ID: ${{ inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'alternate' && secrets.SR_OPENING_ALTERNATE_DRIVE_FILE_ID || '' }}
@@ -197,6 +289,11 @@ jobs:
           }
           $hyRhythm = $env:GAME_PROFILE -ceq 'hy-sr-rhythm-natural'
           $fromCache = $hyRhythm -and $env:HY_RHYTHM_SOURCE -ceq 'cache'
+          $entisFromCache = $env:GAME_PROFILE -ceq 'entis-yosuga-config' -and $env:ENTIS_CONFIG_SOURCE -ceq 'cache'
+          if ($entisFromCache) {
+            $entisCacheKey = $env:SR_OPENING_EVIDENCE_PASSPHRASE
+            Remove-Item Env:SR_OPENING_EVIDENCE_PASSPHRASE -ErrorAction SilentlyContinue
+          }
           if ($hyRhythm) {
             switch -CaseSensitive ($env:HY_RHYTHM_SOURCE) {
               'third' { }
@@ -208,7 +305,7 @@ jobs:
             Write-Output ('HY_RHYTHM_SOURCE_SELECTION=' + $env:HY_RHYTHM_SOURCE)
           }
           Remove-Item Env:HY_DRIVE_ID, Env:ENTIS_DRIVE_ID, Env:HY_PRIMARY_DRIVE_ID, Env:HY_ALTERNATE_DRIVE_ID -ErrorAction SilentlyContinue
-          if (!$fromCache -and $id -cnotmatch '^[A-Za-z0-9_-]{20,100}$') {
+          if (!$fromCache -and !$entisFromCache -and $id -cnotmatch '^[A-Za-z0-9_-]{20,100}$') {
             Write-Output 'NATIVE_PROFILE=SOURCE_UNAVAILABLE'
             exit 2
           }
@@ -228,7 +325,17 @@ jobs:
             }
             $zip = Join-Path $run 'source.zip'
             $game = Join-Path $run 'game'
-            if ($fromCache) {
+            if ($entisFromCache) {
+              $env:SR_OPENING_EVIDENCE_PASSPHRASE = $entisCacheKey
+              try {
+                & py -3.12 -B tools/runtime_compare/native_entis_cache.py restore ".urgal-native-entis-cache/yosuga-original.zip.gpg" "$zip"
+                $cacheExit = $LASTEXITCODE
+              } finally {
+                Remove-Item Env:SR_OPENING_EVIDENCE_PASSPHRASE -ErrorAction SilentlyContinue
+                $entisCacheKey = $null
+              }
+              if ($cacheExit -ne 0) { exit 2 }
+            } elseif ($fromCache) {
               & py -3.12 -B tools/runtime_compare/native_hy_cache.py restore ".urgal-native-hy-cache/opening-original.zip.gpg" "$zip"
               $cacheExit = $LASTEXITCODE
               Remove-Item Env:SR_OPENING_EVIDENCE_PASSPHRASE -ErrorAction SilentlyContinue
