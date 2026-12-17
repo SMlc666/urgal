@@ -1,0 +1,83 @@
+class_name UrgalRuntimeTrace
+extends RefCounted
+
+## Optional test transport. The observing runner supplies a fresh directory
+## and a verified source tree ID; the writer does not authenticate the build.
+## Gameplay must not read, branch on, or wait for trace records.
+const DIRECTORY_ENV := "URGAL_RUNTIME_TRACE_DIR"
+const BUILD_ENV := "URGAL_RUNTIME_TRACE_BUILD"
+const BASENAME := "runtime.jsonl"
+const TOKEN_CHARS := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-"
+const HEX := "0123456789abcdef"
+
+var _file: FileAccess
+var _first_event_usec := -1
+
+
+static func _token(value: String, alphabet: String, limit: int) -> bool:
+	if value.is_empty() or value.length() > limit:
+		return false
+	for character in value:
+		if not alphabet.contains(character):
+			return false
+	return true
+
+
+static func begin(adapter: String) -> UrgalRuntimeTrace:
+	var directory := OS.get_environment(DIRECTORY_ENV)
+	if directory.is_empty():
+		return null
+	var build := OS.get_environment(BUILD_ENV)
+	if build.length() != 40 or not _token(build, HEX, 40) or not _token(adapter, TOKEN_CHARS, 64):
+		push_warning("Runtime trace requires a verified Git tree ID and adapter token.")
+		return null
+	if not directory.begins_with("/") or directory.simplify_path() != directory:
+		push_warning("Runtime trace requires an absolute local directory.")
+		return null
+	var output := directory.path_join(BASENAME)
+	var folder := DirAccess.open(directory)
+	if folder == null or folder.is_link(BASENAME) or folder.file_exists(BASENAME) or folder.dir_exists(BASENAME):
+		push_warning("Runtime trace requires a fresh output file in the run directory.")
+		return null
+	var file := FileAccess.open(output, FileAccess.WRITE)
+	if file == null:
+		push_warning("Runtime trace output is unavailable.")
+		return null
+	var sink := UrgalRuntimeTrace.new()
+	sink._file = file
+	sink._write({"schema": 1, "adapter": adapter, "fingerprint": build, "status": "ready"})
+	return sink if sink._file != null else null
+
+
+func record(event: String, fields: Dictionary) -> void:
+	if _file == null or not _token(event, TOKEN_CHARS, 80) or fields.size() > 16:
+		return
+	for key in fields:
+		if not key is String or not _token(key, TOKEN_CHARS, 64):
+			return
+		var value: Variant = fields[key]
+		if not (value is bool or value is int or (value is String and _token(value, TOKEN_CHARS, 128))):
+			return
+	var now := Time.get_ticks_usec()
+	if _first_event_usec < 0:
+		_first_event_usec = now
+	_write({"event": event, "t_us": now - _first_event_usec, "fields": fields})
+
+
+func finish() -> void:
+	if _file != null:
+		_write({"end": true})
+		_close()
+
+
+func _write(row: Dictionary) -> void:
+	_file.store_line(JSON.stringify(row))
+	_file.flush()
+	if _file.get_error() != OK:
+		_close() # Never pretend a failed stream reached its terminal record.
+
+
+func _close() -> void:
+	if _file != null:
+		_file.close()
+		_file = null

@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "hy_sr_generated",
+  "left": {"adapter": "hy_native_stub_v1", "fingerprint": "hy-sr-native-stub-1"},
+  "right": {"adapter": "hy_port_v1", "fingerprint": "urgal-hy-fixture-1"},
+  "events": {
+    "scene.ready": {"fields": {"scene": "str"}},
+    "dialogue.waiting": {"fields": {"style": "str"}, "max_delta_us": 30000}
+  },
+  "route": [
+    {"expect": "scene.ready", "where": {"scene": "title"}, "then": "start"},
+    {"expect": "dialogue.waiting", "where": {"style": "letter"}}
+  ]
+}

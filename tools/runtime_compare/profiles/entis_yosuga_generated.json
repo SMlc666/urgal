@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "id": "entis_yosuga_generated",
+  "left": {"adapter": "entis_native_stub_v1", "fingerprint": "entis-yosuga-native-stub-1"},
+  "right": {"adapter": "entis_port_v1", "fingerprint": "urgal-entis-fixture-1"},
+  "events": {
+    "scene.ready": {"fields": {"scene": "str"}},
+    "menu.selection": {"fields": {"entry": "str"}},
+    "dialogue.waiting": {"fields": {"can_advance": "bool"}}
+  },
+  "route": [
+    {"expect": "scene.ready", "where": {"scene": "title"}, "then": "select_new_game"},
+    {"expect": "menu.selection", "where": {"entry": "new_game"}, "then": "confirm"},
+    {"expect": "dialogue.waiting", "where": {"can_advance": true}}
+  ]
+}

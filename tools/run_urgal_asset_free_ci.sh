@@ -10,6 +10,7 @@ export URGAL_SR_DIR='' KOGADO_SR_DIR='' YOSUGA_GAME_DIR=''
 bash tools/asset_free_ci_guard.sh
 python3 tools/prepare_entis_player.py
 python3 tools/prepare_entis_player.py --check
+python3 -B -m unittest discover -s tools/runtime_compare -q
 
 # Isolate Godot caches and save fixtures from the checkout and subsequent runs.
 run="$(mktemp -d -- "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/urgal-asset-free.XXXXXXXX")"
@@ -97,6 +98,7 @@ for test in \
     tests/kogado_hy/test_hy_script_calendar.gd \
     tests/kogado_hy/test_hy_place_label.gd \
     tests/test_entis_hosted_player.gd \
+    tests/test_runtime_trace.gd \
     tests/kogado_hy/test_hy_standalone_entry.gd \
     tests/test_hy_native_text.gd \
     tests/test_hy_vm_resume.gd \

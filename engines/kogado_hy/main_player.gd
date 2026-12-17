@@ -1,6 +1,8 @@
 class_name KogadoHyMainPlayer
 extends Control
 var perf_probe: Variant = null # Debug APK opt-in only.
+var _runtime_trace: UrgalRuntimeTrace
+var _runtime_trace_title := false
 
 ## Session host: boot, VM, playback, checkpoints and scene lifecycle.
 ## Form input and action policy share this session, not a second copy of VM state.
@@ -259,6 +261,10 @@ func _ready() -> void:
 
 func boot_game(sr_dir: String) -> Error:
 	_ensure_initialized()
+	if _runtime_trace == null and is_inside_tree():
+		_runtime_trace = UrgalRuntimeTrace.begin("hy_port_v1")
+		if _runtime_trace != null:
+			tree_exiting.connect(_runtime_trace.finish, CONNECT_ONE_SHOT)
 	_title_presented = false
 	var err := engine.boot(sr_dir)
 	if err != OK:
@@ -508,6 +514,13 @@ func enter_title() -> void:
 	_prepare_title_state(AppState.TITLE)
 	_start_title_bgm()
 	_title_presented = surface_renderer.render_title_screen(title_hovered, title_pressed, title_modal)
+	_note_runtime_trace_title()
+
+
+func _note_runtime_trace_title() -> void:
+	if _runtime_trace != null and not _runtime_trace_title and is_title_boot_ready():
+		_runtime_trace_title = true
+		_runtime_trace.record("scene.ready", {"scene": "title"})
 
 
 func submit_title_return() -> void:

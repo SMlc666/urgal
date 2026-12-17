@@ -1,6 +1,8 @@
 extends "res://scripts/adv_player.gd"
 ## Only the launch boundary differs. AdvPlayer still owns host, VM and scheduling.
 var entry_baseline := -1
+var _runtime_trace: UrgalRuntimeTrace
+var _runtime_trace_title := false
 
 
 func _uses_android_app_shell() -> bool:
@@ -20,6 +22,9 @@ func initialize_hosted() -> bool:
 	if OS.has_feature("android"):
 		var layout := preload("res://engines/entis_gls/generated/scripts/native_text_layout.gd")
 		layout.host_fallback = preload("res://addons/urgal_core/text/game_fonts.gd").bundled()
+	_runtime_trace = UrgalRuntimeTrace.begin("entis_port_v1")
+	if _runtime_trace != null:
+		tree_exiting.connect(_runtime_trace.finish, CONNECT_ONE_SHOT)
 	_start_engine()
 	return is_initialized and is_running and entry_baseline >= 0
 
@@ -38,6 +43,21 @@ func _begin_native_application(entry: String, context: String) -> bool:
 		return false
 	entry_baseline = vm.executed_instructions
 	return true
+
+
+func _publish_runtime_canvas() -> void:
+	super._publish_runtime_canvas()
+	if _runtime_trace == null or _runtime_trace_title or not is_title_mode or _presentation_held:
+		return
+	# Startup logos and top-level main also use title mode. The authored
+	# Title/GetCommand continuation must own an input-ready host window.
+	if not _native_stack_contains("Title") or not _native_stack_contains("GetCommand"):
+		return
+	var window := vm.native_ui_host_window()
+	if window == null or not _native_window_ready_for_input(window):
+		return
+	_runtime_trace_title = true
+	_runtime_trace.record("scene.ready", {"scene": "title"})
 
 
 func executed_entry_instructions() -> int:
