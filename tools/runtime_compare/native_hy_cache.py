@@ -143,22 +143,51 @@ def relay(source, target, key):
         shutil.copyfileobj(inp, out, 1024 * 1024)
 
 
-def seed_canary(target):
+def seal(source, target, key, *, size, digest):
+    """Move only authenticated ciphertext into the portable cache path."""
+    pass_input = _key_bytes(key)
+    if not _regular(source) or source.stat().st_size != size:
+        raise CacheRefused("PIN_UNVERIFIED")
+    with source.open("rb") as raw:
+        if raw.read(4) != b"PK\x03\x04":
+            raise CacheRefused("PIN_UNVERIFIED")
+        raw.seek(0)
+        if hashlib.file_digest(raw, "sha256").hexdigest() != digest:
+            raise CacheRefused("PIN_UNVERIFIED")
+
     target.parent.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="hy-canary-", dir=os.environ["RUNNER_TEMP"]) as tmp:
+    with tempfile.TemporaryDirectory(prefix="native-seal-", dir=os.environ["RUNNER_TEMP"]) as tmp:
         home = Path(tmp)
-        src = home / "synthetic.zip"
+        cipher = home / "sealed.gpg"
+        with cipher.open("xb") as output, (home / "encrypt-status").open("w+b") as status:
+            done = subprocess.run(
+                _command() + [
+                    "--rfc4880", "--force-mdc", "--cipher-algo", "AES256", "--compress-algo", "none",
+                    "--s2k-mode", "3", "--s2k-digest-algo", "SHA512", "--s2k-count", "65011712",
+                    "--status-fd", "2", "--output", "-", "--symmetric", source.absolute().as_posix(),
+                ],
+                input=pass_input, stdout=output, stderr=status, cwd=home, timeout=240, check=False,
+            )
+            oversized = os.fstat(status.fileno()).st_size > 65536
+            status.seek(0)
+            lines = status.read(65536).splitlines()
+        if (done.returncode != 0 or oversized
+                or lines.count(b"[GNUPG:] BEGIN_ENCRYPTION 2 9") != 1
+                or lines.count(b"[GNUPG:] END_ENCRYPTION") != 1):
+            raise CacheRefused("ENCRYPT_UNVERIFIED")
+        # Check the actual bytes we will publish, not merely the command options.
+        check = home / "round-trip.zip"
+        decrypt(cipher, check, key, size=size, digest=digest)
+        check.unlink()
+        with cipher.open("rb") as inp, target.open("xb") as out:
+            shutil.copyfileobj(inp, out, 1024 * 1024)
+
+
+def seed_canary(target):
+    with tempfile.TemporaryDirectory(prefix="hy-canary-", dir=os.environ["RUNNER_TEMP"]) as tmp:
+        src = Path(tmp) / "synthetic.zip"
         src.write_bytes(CANARY_DATA)
-        done = subprocess.run(
-            _command() + [
-                "--rfc4880", "--force-mdc", "--cipher-algo", "AES256", "--compress-algo", "none",
-                "--output", target.absolute().as_posix(), "--symmetric", src.as_posix(),
-            ],
-            input=_key_bytes(CANARY_KEY), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=home,
-            timeout=30, check=False,
-        )
-        if done.returncode != 0 or not _regular(target):
-            raise CacheRefused("CANARY_SEED_UNVERIFIED")
+        seal(src, target, CANARY_KEY, size=len(CANARY_DATA), digest=hashlib.sha256(CANARY_DATA).hexdigest())
 
 
 def verify_canary(source):
