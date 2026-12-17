@@ -45,6 +45,7 @@ if (out.ready) for (const call of sample.calls) {
     hook.onEnter.call({returnAddress:ptr(call.caller),context:
         Object.fromEntries(Object.entries(call.context).map(([reg, at])=>[reg, ptr(at)]))});
 }
+out.progress = scope.rpc.exports.progress();
 console.log(JSON.stringify(out));
 """
 
@@ -105,14 +106,14 @@ class HyUIPumpWireTests(unittest.TestCase):
 @unittest.skipUnless(shutil.which("node"), "Node required for generated Gum fixture")
 class HyUIPumpHookTests(unittest.TestCase):
     def test_one_shared_pump_hook_and_one_admission_despite_idle_repetitions(self):
-        self.assertEqual(run(*([call()] * 30)), dict(ready=True, sites=[PUMP], messages=[PAYLOAD]))
+        self.assertEqual(run(*([call()] * 30)), dict(ready=True, sites=[PUMP], messages=[PAYLOAD], progress="ready"))
 
     def test_wrong_build_platform_path_or_landmark(self):
         for settings in (dict(arch="x64"), dict(platform="linux"), dict(wrongPath=True), dict(size=0),
                          dict(rows=[(PUMP, [0xCC])]), dict(rows=[(WRAPPER - 5, [0xCC])]),
                          dict(rows=[(TITLE_RETURN - 5, [0xCC])])):
             with self.subTest(settings=settings):
-                self.assertEqual(run(call(), **settings), dict(ready=False, sites=[], messages=[]))
+                self.assertEqual(run(call(), **settings), dict(ready=False, sites=[], messages=[], progress="no_pump"))
 
     def test_common_pump_other_contexts_and_bad_owner_never_admit(self):
         for bad in (call(caller=WRAPPER - 3), call((FRAME + 4, u32(TITLE_RETURN - 5))),
@@ -123,6 +124,28 @@ class HyUIPumpHookTests(unittest.TestCase):
                     call((OWNER + 0x34, [1])), call((OWNER + 0x39, [1]))):
             with self.subTest(call=bad):
                 self.assertEqual(run(bad)["messages"], [])
+
+    def test_progress_is_bounded_monotone_and_never_admits_on_partial_proof(self):
+        arguments = [
+            (), (call(caller=WRAPPER - 5),), (call(ebp=FRAME + 4),),
+            (call(edx=ROOT),), (call((OWNER_GLOBAL, u32(ROOT))),),
+            (call((TITLE + 0xA4, [0])),), (call((PANEL + 0x24, [0])),),
+            (call((START + 0x25, [0])),),
+            (call(tear=dict(at=HYP_GLOBAL, n=2, rows=[(OWNER + 0x34, [1])])),),
+            (call(),),
+        ]
+        stages = (
+            "no_pump", "pump_seen", "common_wait", "title_caller", "title_frame",
+            "owner_verified", "title_verified", "panel_verified", "start_verified", "ready",
+        )
+        self.assertEqual(pump.PROGRESS, frozenset(stages))
+        for calls, stage in zip(arguments, stages, strict=True):
+            with self.subTest(stage=stage):
+                observed = run(*calls)
+                self.assertEqual(observed["progress"], stage)
+                self.assertEqual(observed["messages"], [PAYLOAD] if stage == "ready" else [])
+        self.assertEqual(run(call((START + 0x25, [0])), call(caller=WRAPPER - 5))["progress"],
+                         "panel_verified")
 
     def test_fake_or_unavailable_start_is_not_ready(self):
         for bad in ((START, u32(0x5C9D20)), (TITLE + 0xA4, [0]), (TITLE + 0xAC, u32(ROOT)),

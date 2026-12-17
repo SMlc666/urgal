@@ -36,6 +36,33 @@ class WindowFixture:
 
 
 class OwnedInputTests(unittest.TestCase):
+    def test_passive_window_classes_do_not_send_input(self):
+        class Windows(WindowFixture):
+            windows = [8, 50]
+            dialog = False
+            visible = True
+
+            def EnumWindows(self, callback, data):
+                return all(callback(window, data) for window in self.windows)
+
+            def IsWindowVisible(self, _window):
+                return self.visible
+
+            def GetClassNameW(self, _window, name, _size):
+                name.value = "#32770" if self.dialog else "GameSurface"
+                return len(name.value)
+
+        f = Windows()
+        self.assertEqual(action.observe_owned_window(33, size=(800, 600), api=f), "foreground_expected")
+        f.foreground = 50
+        self.assertEqual(action.observe_owned_window(33, size=(640, 480), api=f), "background_other")
+        f.dialog = True
+        self.assertEqual(action.observe_owned_window(33, size=(800, 600), api=f), "dialog")
+        f.visible = False
+        self.assertEqual(action.observe_owned_window(33, size=(800, 600), api=f), "hidden")
+        self.assertEqual(action.observe_owned_window(1000, size=(800, 600), api=f), "absent")
+        self.assertEqual((f.moves, f.flags), ([], []))
+
     def test_pair_targets_only_the_owned_expected_client(self):
         f = WindowFixture()
         self.assertIsNone(action.tap_owned_client(33,size=(800,600),point=(401,336),api=f,sleep=lambda _:None))

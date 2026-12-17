@@ -3,6 +3,7 @@ import ctypes as C
 import time
 
 LONG, DWORD, HANDLE = C.c_int32, C.c_uint32, C.c_void_p
+_ENUM = getattr(C, "WINFUNCTYPE", C.CFUNCTYPE)(C.c_int, HANDLE, C.c_ssize_t)
 
 
 class _Point(C.Structure):
@@ -26,6 +27,9 @@ def _user():
     u = C.WinDLL("user32", use_last_error=True)
     apis = {
         "GetForegroundWindow": ([], HANDLE),
+        "EnumWindows": ([_ENUM, C.c_ssize_t], C.c_int),
+        "IsWindowVisible": ([HANDLE], C.c_int),
+        "GetClassNameW": ([HANDLE, C.POINTER(C.c_wchar), C.c_int], C.c_int),
         "GetWindowThreadProcessId": ([HANDLE, C.POINTER(DWORD)], DWORD),
         "GetClientRect": ([HANDLE, C.POINTER(_Rect)], C.c_int),
         "ClientToScreen": ([HANDLE, C.POINTER(_Point)], C.c_int),
@@ -44,6 +48,42 @@ def _belongs(u, window, pid):
     owner = DWORD(0)
     return bool(window and u.GetWindowThreadProcessId(window, C.byref(owner))
                 and owner.value == pid)
+
+
+def observe_owned_window(pid, *, size, api=None):
+    """Fixed state categories for our own child, without titles or pixels."""
+    try:
+        u = _user() if api is None else api
+        foreground = u.GetForegroundWindow()
+        candidates = set()
+
+        @_ENUM
+        def visit(window, _):
+            if not _belongs(u, window, pid):
+                return 1
+            if not u.IsWindowVisible(window):
+                candidates.add("hidden")
+                return 1
+            class_name = C.create_unicode_buffer(32)
+            if u.GetClassNameW(window, class_name, len(class_name)) and class_name.value == "#32770":
+                candidates.add("dialog")
+                return 1
+            rect = _Rect()
+            if not u.GetClientRect(window, C.byref(rect)):
+                candidates.add("unknown")
+                return 1
+            expected = (rect.left, rect.top, rect.right, rect.bottom) == (0, 0, *size)
+            focus = window == foreground
+            candidates.add(("foreground" if focus else "background") + ("_expected" if expected else "_other"))
+            return 1
+
+        if not u.EnumWindows(visit, 0):
+            return "unknown"
+        return next((kind for kind in ("dialog", "foreground_expected", "background_expected",
+                                       "foreground_other", "background_other", "hidden", "unknown")
+                     if kind in candidates), "absent")
+    except (OSError, TypeError, ValueError):
+        return "unknown"
 
 
 def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_press=None):

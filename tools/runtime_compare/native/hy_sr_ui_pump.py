@@ -6,6 +6,10 @@ from .hy_sr_dispatch import ADAPTER, EXE_SHA256, FINGERPRINT, DispatchUnavailabl
 SCRIPT = Path(__file__).with_name("hy_sr_ui_pump.js")
 RAW_EVENT = "hy.ui.pump"
 FIELD_TYPES = {"surface": "str", "start_ready": "bool"}
+PROGRESS = frozenset({
+    "no_pump", "pump_seen", "common_wait", "title_caller", "title_frame",
+    "owner_verified", "title_verified", "panel_verified", "start_verified", "ready",
+})
 
 
 def decode_message(message, data, t_us):

@@ -14,7 +14,7 @@ from time import monotonic, monotonic_ns
 from bind_hy_letter_profile import bind_port_tree
 from compare import load_profile, normalize_state
 from native import hy_sr_dispatch as vm, hy_sr_ui_pump as ui
-from native.windows_game_input import tap_owned_client
+from native.windows_game_input import observe_owned_window, tap_owned_client
 
 VERSION = "17.25.2"
 STAGED_CONFIG = "cf0c30e5bd81828a4197b6ce6371b03b733e3ac8bb71888b9509c64c5c9645d9"
@@ -70,12 +70,22 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=100, progress=
         progress("wait_title")
         pressed = False
         press_at = None
+        next_window_check = monotonic() + 1
+        last_window = None
+        window_reports = 0
         while monotonic() < deadline:
             if overflow.is_set() or detached.is_set():
                 return None, "inline_stream_unavailable"
             try:
                 channel, msg, data, t_us = inbox.get(timeout=max(0, min(.1, deadline-monotonic())))
             except Empty:
+                if not pressed and monotonic() >= next_window_check and window_reports < 8:
+                    window = observe_owned_window(child, size=(640, 480))
+                    next_window_check = monotonic() + 2
+                    if window != last_window:
+                        progress("window_" + window)
+                        last_window = window
+                        window_reports += 1
                 continue
             row = channel.decode_message(msg, data, t_us)
             if channel is ui:
@@ -102,6 +112,15 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=100, progress=
                     selected["t_us"] = 0
                     progress("wait_observed")
                     return selected, None
+        if not pressed:
+            progress("query_ui")
+            try:
+                furthest = scripts[0].exports_sync.progress()
+                if type(furthest) is not str or furthest not in ui.PROGRESS:
+                    furthest = "unknown"
+            except Exception:
+                furthest = "unknown"
+            progress("ui_" + furthest)
         return None, "inline_wait_timeout" if pressed else "inline_title_timeout"
     finally:
         progress("stop_child")
@@ -150,16 +169,29 @@ def main():
     parser.add_argument("verified_port_tree")
     args = parser.parse_args()
     p = load_profile(io.BytesIO(json.dumps(bind_port_tree(args.verified_port_tree)).encode()))
-    row, reason = capture(args.game, p, progress=lambda phase: print(
-        "HY_NATIVE_PHASE=" + phase, file=sys.stderr, flush=True))
+    closed = False
+
+    def report(phase):
+        nonlocal closed
+        closed = phase == "closed"
+        print("HY_NATIVE_PHASE=" + phase, file=sys.stderr, flush=True)
+
+    row, reason = capture(args.game, p, progress=report)
     print(json.dumps({"schema":1, "adapter":vm.ADAPTER, "fingerprint":vm.FINGERPRINT,
-                      "status":"ready" if row is not None else "unavailable"}, separators=(",",":")))
+                      "status":"ready" if row is not None else "unavailable"}, separators=(",", ":")))
+    rc = 2 if row is None else 0
     if row is None:
-        print(reason, file=sys.stderr)
-        return 2
-    print(json.dumps(row, separators=(",",":")))
-    print('{"end":true}')
-    return 0
+        print(reason, file=sys.stderr, flush=True)
+    else:
+        print(json.dumps(row, separators=(",", ":")))
+        print('{"end":true}')
+    sys.stdout.flush()
+    # The capture child is a dedicated CLI. Only after our game process
+    # has been stopped and its session detached, avoid Frida's Windows
+    # interpreter-shutdown threads delaying delivery of the completed result.
+    if closed and os.name == "nt":
+        os._exit(rc)
+    return rc
 
 
 if __name__ == "__main__":
