@@ -1,0 +1,21 @@
+# Windows virtual render endpoint smoke
+
+This is a one-time endpoint evaluation on an ephemeral Windows Server runner.
+It uses [VB-Audio's official unmodified evaluation package](https://vb-audio.com/Cable/),
+without redistribution, repackaging, or including it in Urgal's installer. The
+vendor's [download-and-test terms and distribution information](https://shop.vb-audio.com/en/win-apps/11-vb-cable.html)
+are separate from long-running server use/licensing. No purchase or persistent
+installation is made here.
+
+The stock Windows kernel trust policy must validate Microsoft's hardware catalog
+and the x64 driver membership before SetupAPI creates the device. No test signing,
+trust store import, forced driver rank, security changes, remote audio, or network
+audio. The normal Audio and Endpoint Builder services can start only for the job.
+A request to reboot, install failure, or missing default endpoint stops the test.
+
+A real success requires the same active VB-CABLE render endpoint for both
+Core Audio default roles, then a fresh stock WOW64 DirectSound probe passing
+device creation, cooperative level, primary 3D buffer, format, caps and listener.
+Only positive HRESULTs are not enough; the test requires S_OK at all six gates.
+The probe emits no device identifier, game code, or audio samples. Only after
+a green endpoint and DirectSound receipt should the Hy runner use this path.

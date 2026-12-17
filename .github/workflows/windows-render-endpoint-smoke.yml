@@ -1,0 +1,20 @@
+name: Windows virtual render endpoint smoke
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/windows-render-endpoint-smoke.yml
+      - tools/runtime_compare/windows_render/**
+permissions:
+  contents: read
+jobs:
+  endpoint:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify a driver-backed endpoint and stock DirectSound
+        shell: pwsh
+        run: ./tools/runtime_compare/windows_render/run.ps1

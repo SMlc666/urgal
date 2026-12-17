@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(urgal_render_registration LANGUAGES CXX)
+add_executable(register_cable register_cable.cpp)
+target_compile_features(register_cable PRIVATE cxx_std_17)
+target_link_libraries(register_cable PRIVATE setupapi newdev)
