@@ -41,6 +41,21 @@ class OwnedInputTests(unittest.TestCase):
             windows = [8, 50]
             dialog = False
             visible = True
+            directsound = False
+
+            def GetWindowTextW(self, _window, name, _size):
+                name.value = "Error"
+                return len(name.value)
+
+            def EnumChildWindows(self, window, callback, data):
+                return callback(9, data)
+
+            def SendMessageTimeoutW(self, _, message, limit, address, flags, timeout, count):
+                wanted = "DirectSound initialization failed" if self.directsound else "do not export me"
+                assert message == 0xD and flags == 0x2 and timeout == 60 and len(wanted) < limit
+                C.memmove(address, C.create_unicode_buffer(wanted), C.sizeof(C.create_unicode_buffer(wanted)))
+                count._obj.value = len(wanted)
+                return 1
 
             def EnumWindows(self, callback, data):
                 return all(callback(window, data) for window in self.windows)
@@ -48,8 +63,8 @@ class OwnedInputTests(unittest.TestCase):
             def IsWindowVisible(self, _window):
                 return self.visible
 
-            def GetClassNameW(self, _window, name, _size):
-                name.value = "#32770" if self.dialog else "GameSurface"
+            def GetClassNameW(self, window, name, _size):
+                name.value = "Static" if window == 9 else "#32770" if self.dialog else "GameSurface"
                 return len(name.value)
 
         f = Windows()
@@ -58,6 +73,8 @@ class OwnedInputTests(unittest.TestCase):
         self.assertEqual(action.observe_owned_window(33, size=(640, 480), api=f), "background_other")
         f.dialog = True
         self.assertEqual(action.observe_owned_window(33, size=(800, 600), api=f), "dialog")
+        f.directsound = True
+        self.assertEqual(action.observe_owned_window(33, size=(800, 600), api=f), "dialog_directsound")
         f.visible = False
         self.assertEqual(action.observe_owned_window(33, size=(800, 600), api=f), "hidden")
         self.assertEqual(action.observe_owned_window(1000, size=(800, 600), api=f), "absent")

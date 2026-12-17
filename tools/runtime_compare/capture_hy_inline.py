@@ -86,6 +86,8 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=100, progress=
                         progress("window_" + window)
                         last_window = window
                         window_reports += 1
+                    if window == "dialog_directsound":
+                        return None, "inline_original_directsound"
                 continue
             row = channel.decode_message(msg, data, t_us)
             if channel is ui:
@@ -167,6 +169,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game", type=Path)
     parser.add_argument("verified_port_tree")
+    parser.add_argument("--result", type=Path)
     args = parser.parse_args()
     p = load_profile(io.BytesIO(json.dumps(bind_port_tree(args.verified_port_tree)).encode()))
     closed = False
@@ -177,15 +180,23 @@ def main():
         print("HY_NATIVE_PHASE=" + phase, file=sys.stderr, flush=True)
 
     row, reason = capture(args.game, p, progress=report)
-    print(json.dumps({"schema":1, "adapter":vm.ADAPTER, "fingerprint":vm.FINGERPRINT,
-                      "status":"ready" if row is not None else "unavailable"}, separators=(",", ":")))
+    records = [{"schema":1, "adapter":vm.ADAPTER, "fingerprint":vm.FINGERPRINT,
+                "status":"ready" if row is not None else "unavailable"}]
     rc = 2 if row is None else 0
     if row is None:
         print(reason, file=sys.stderr, flush=True)
     else:
-        print(json.dumps(row, separators=(",", ":")))
-        print('{"end":true}')
-    sys.stdout.flush()
+        records.extend((row, {"end":True}))
+    result = "".join(json.dumps(item, separators=(",", ":")) + "\n" for item in records)
+    if args.result is None:
+        print(result, end="", flush=True)
+    else:
+        # A descendant must not retain a captured stdout pipe on Windows.
+        with args.result.open("x", encoding="ascii", newline="\n") as stream:
+            stream.write(result)
+            stream.flush()
+            os.fsync(stream.fileno())
+        print("HY_NATIVE_PHASE=result_written", file=sys.stderr, flush=True)
     # The capture child is a dedicated CLI. Only after our game process
     # has been stopped and its session detached, avoid Frida's Windows
     # interpreter-shutdown threads delaying delivery of the completed result.

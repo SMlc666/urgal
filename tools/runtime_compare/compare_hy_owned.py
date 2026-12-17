@@ -27,14 +27,19 @@ def compare_owned(game, godot, run, codec):
     if command(["git", "diff", "--quiet", "HEAD", "--"], 10).returncode:
         return not_run("unverified_port_tree")
     profile = load_profile(io.BytesIO(json.dumps(bind_port_tree(tree)).encode()))
+    trace = run / "native_trace.jsonl"
     try:
-        native = subprocess.run([sys.executable, "-B", str(HERE / "capture_hy_inline.py"), str(game), tree],
-                                cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                timeout=125, check=False)
+        native = subprocess.run([sys.executable, "-B", str(HERE / "capture_hy_inline.py"), str(game), tree,
+                                 "--result", str(trace)], cwd=ROOT, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, timeout=125, check=False)
     except subprocess.TimeoutExpired:
         return not_run("original_host_timeout")
     if native.returncode:
         # The child prints only a fixed reason and stage markers on stderr.
+        return not_run("original_trace_unavailable")
+    with trace.open("rb") as f:
+        native_trace = f.read(8193)
+    if len(native_trace) > 8192:
         return not_run("original_trace_unavailable")
     print("HY_ORIGINAL_WAIT=OBSERVED", flush=True)
     if command([sys.executable, str(ROOT / "tools/prepare_entis_player.py")], 55).returncode:
@@ -68,7 +73,7 @@ def compare_owned(game, godot, run, codec):
     with (run / "trace/runtime.jsonl").open("rb") as f:
         rows = project(profile, "right", f)
     right = io.BytesIO("".join(json.dumps(row) + "\n" for row in rows).encode())
-    outcome = compare(profile, io.BytesIO(native.stdout), right)
+    outcome = compare(profile, io.BytesIO(native_trace), right)
     outcome["port_tree"] = tree
     return outcome, {"pass":0, "diff":1, "not_run":2}[outcome["status"]]
 

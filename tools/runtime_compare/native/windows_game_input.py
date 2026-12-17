@@ -28,8 +28,14 @@ def _user():
     apis = {
         "GetForegroundWindow": ([], HANDLE),
         "EnumWindows": ([_ENUM, C.c_ssize_t], C.c_int),
+        "EnumChildWindows": ([HANDLE, _ENUM, C.c_ssize_t], C.c_int),
+        "SendMessageTimeoutW": (
+            [HANDLE, DWORD, C.c_size_t, C.c_ssize_t, DWORD, DWORD, C.POINTER(C.c_size_t)],
+            C.c_ssize_t,
+        ),
         "IsWindowVisible": ([HANDLE], C.c_int),
         "GetClassNameW": ([HANDLE, C.POINTER(C.c_wchar), C.c_int], C.c_int),
+        "GetWindowTextW": ([HANDLE, C.POINTER(C.c_wchar), C.c_int], C.c_int),
         "GetWindowThreadProcessId": ([HANDLE, C.POINTER(DWORD)], DWORD),
         "GetClientRect": ([HANDLE, C.POINTER(_Rect)], C.c_int),
         "ClientToScreen": ([HANDLE, C.POINTER(_Point)], C.c_int),
@@ -50,6 +56,36 @@ def _belongs(u, window, pid):
                 and owner.value == pid)
 
 
+def _dialog_kind(u, window, pid):
+    # Read only the visible, standard Static labels of the owned dialog.
+    # Never emit strings, window titles, paths, or original surface content.
+    heading = C.create_unicode_buffer(32)
+    if not u.GetWindowTextW(window, heading, len(heading)) or heading.value.casefold() != "error":
+        return "dialog"
+    result = "dialog"
+    samples = 0
+
+    @_ENUM
+    def visit(control, _):
+        nonlocal result, samples
+        if not _belongs(u, control, pid) or not u.IsWindowVisible(control):
+            return 1
+        kind = C.create_unicode_buffer(32)
+        if not u.GetClassNameW(control, kind, len(kind)) or kind.value != "Static":
+            return 1
+        samples += 1
+        text = C.create_unicode_buffer(192)
+        count = C.c_size_t()
+        if u.SendMessageTimeoutW(control, 0x000D, len(text), C.addressof(text), 0x2, 60, C.byref(count)):
+            if "directsound" in text.value.casefold():
+                result = "dialog_directsound"
+                return 0
+        return int(samples < 8)
+
+    u.EnumChildWindows(window, visit, 0)
+    return result
+
+
 def observe_owned_window(pid, *, size, api=None):
     """Fixed state categories for our own child, without titles or pixels."""
     try:
@@ -66,7 +102,7 @@ def observe_owned_window(pid, *, size, api=None):
                 return 1
             class_name = C.create_unicode_buffer(32)
             if u.GetClassNameW(window, class_name, len(class_name)) and class_name.value == "#32770":
-                candidates.add("dialog")
+                candidates.add(_dialog_kind(u, window, pid))
                 return 1
             rect = _Rect()
             if not u.GetClientRect(window, C.byref(rect)):
@@ -79,7 +115,7 @@ def observe_owned_window(pid, *, size, api=None):
 
         if not u.EnumWindows(visit, 0):
             return "unknown"
-        return next((kind for kind in ("dialog", "foreground_expected", "background_expected",
+        return next((kind for kind in ("dialog_directsound", "dialog", "foreground_expected", "background_expected",
                                        "foreground_other", "background_other", "hidden", "unknown")
                      if kind in candidates), "absent")
     except (OSError, TypeError, ValueError):
