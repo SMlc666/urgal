@@ -794,10 +794,15 @@ class _DisplayLease:
 
 
 @contextlib.contextmanager
-def isolated_display(run, depth, *, size=(640, 480), no_mit_shm=False, private_lease=None):
+def isolated_display(run, depth, *, size=(640, 480), no_mit_shm=False, private_lease=None,
+                     port_private_lease=None):
     if private_lease is not None and (not callable(private_lease)
                                      or (size, depth, no_mit_shm) != ((640, 480), 16, False)):
         raise ValueError("invalid private display lease")
+    if port_private_lease is not None and (private_lease is not None or not callable(port_private_lease)
+                                          or (size, depth, no_mit_shm) != ((640, 480), 24, False)):
+        raise ValueError("invalid port private display lease")
+    deliver_lease = private_lease if port_private_lease is None else port_private_lease
     if size != (640, 480) and (size, depth) != ((800, 600), 16):
         raise ValueError("invalid isolated display profile")
     screen_geometry = f"{size[0]}x{size[1]}"
@@ -853,7 +858,7 @@ def isolated_display(run, depth, *, size=(640, 480), no_mit_shm=False, private_l
             raise RuntimeError("empty-cookie X client was not demonstrably rejected")
         if no_mit_shm and xdpyinfo_mit_shm(info.stdout):
             raise RuntimeError("Xvfb MIT-SHM-off control not verified")
-        if private_lease is not None:
+        if deliver_lease is not None:
             lease = _DisplayLease(process, display, cookie, lock, socket)
         wine_prefix = prefix  # A failed wineboot can still leave a server.
         bootstrap_wine()
@@ -863,7 +868,7 @@ def isolated_display(run, depth, *, size=(640, 480), no_mit_shm=False, private_l
         if lease is not None:
             if not lease.live():
                 raise RuntimeError("owned display lease was lost during bootstrap")
-            private_lease(lease.live)
+            deliver_lease(lease.live)
             STOP.checkpoint()
         yield
         STOP.checkpoint()
