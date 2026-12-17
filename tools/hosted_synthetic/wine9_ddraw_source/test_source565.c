@@ -34,6 +34,38 @@ static void test_pointer_provenance(void)
                         cases[i].expected), "pointer_metadata_truth_table");
 }
 
+static void expect_lifetime(uintptr_t dib, uintptr_t active, unsigned int birth, enum urgal_ddraw_epoch_state state,
+        struct urgal_ddraw_owner_token front, struct urgal_ddraw_owner_token back,
+        const char *birth_label, const char *active_label)
+{
+    struct urgal_ddraw_lifetime r = urgal_ddraw_lifetime_assess(dib, active, birth, state, front, back);
+    require(!strcmp(r.birth,birth_label) && !strcmp(r.active,active_label), "lifetime_truth_table");
+}
+
+static void test_lifetime_provenance(void)
+{
+    const struct urgal_ddraw_owner_token a = {1, 1, URGAL_EPOCH_LIVE}, b = {2, 2, URGAL_EPOCH_LIVE};
+    const struct urgal_ddraw_owner_token reused = {1, 3, URGAL_EPOCH_LIVE};
+    const struct urgal_ddraw_owner_token no = {0};
+    const struct urgal_ddraw_owner_token claimed = {2, 2, URGAL_EPOCH_RELEASING};
+
+    /* Marker identities are symbolic integers, never real raster addresses. */
+    expect_lifetime(1,2,1,URGAL_EPOCH_LIVE,a,b,"live_retained","back_owner"); /* rotate view, not owner */
+    expect_lifetime(1,2,1,URGAL_EPOCH_LIVE,b,a,"live_retained","front_owner");
+    expect_lifetime(1,2,1,URGAL_EPOCH_LIVE,no,b,"live_owner_unbound","back_owner");
+    expect_lifetime(1,2,1,URGAL_EPOCH_RELEASING,no,b,"release_pending","back_owner");
+    expect_lifetime(1,2,1,URGAL_EPOCH_RELEASE_FAILED,no,b,"release_failed","back_owner");
+    expect_lifetime(1,2,1,URGAL_EPOCH_RELEASED,no,b,"released","back_owner");
+    expect_lifetime(1,2,1,URGAL_EPOCH_RELEASED,reused,b,"released_address_reused","back_owner");
+    expect_lifetime(1,2,1,URGAL_EPOCH_RELEASED,a,b,"ambiguous","ambiguous"); /* contradictory old token */
+    expect_lifetime(1,2,1,URGAL_EPOCH_RELEASED,reused,a,"ambiguous","ambiguous"); /* two owner records */
+    expect_lifetime(1,2,1,URGAL_EPOCH_RELEASED,no,claimed,"released","untracked");
+    expect_lifetime(1,2,0,URGAL_EPOCH_UNTRACKED,no,b,"untracked","back_owner"); /* cap or no birth proof */
+    expect_lifetime(1,2,0,URGAL_EPOCH_UNTRACKED,no,no,"untracked","untracked"); /* disabled */
+    expect_lifetime(1,1,1,URGAL_EPOCH_RELEASED,no,reused,"untracked","untracked"); /* out of this refusal */
+    expect_lifetime(1,0,1,URGAL_EPOCH_RELEASED,reused,no,"untracked","untracked");
+}
+
 int main(void)
 {
     const unsigned int pattern[] = {0x07ff, 0xffe0, 0xf81f, 0x001f};
@@ -67,6 +99,7 @@ int main(void)
 
     free(data);
     test_pointer_provenance();
+    test_lifetime_provenance();
     puts("SYNTH_DDRAW_SOURCE565_TEST=PASS");
     return 0;
 }

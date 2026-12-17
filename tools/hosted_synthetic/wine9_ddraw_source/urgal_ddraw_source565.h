@@ -26,6 +26,60 @@ static inline const char *urgal_ddraw_refused_pointer_label(uintptr_t dib, uintp
     return "source_allocation_pointer_neither";
 }
 
+enum urgal_ddraw_epoch_state
+{
+    URGAL_EPOCH_UNTRACKED,
+    URGAL_EPOCH_LIVE,
+    URGAL_EPOCH_RELEASING,
+    URGAL_EPOCH_RELEASED,
+    URGAL_EPOCH_RELEASE_FAILED,
+};
+
+struct urgal_ddraw_owner_token
+{
+    uintptr_t address;
+    unsigned int epoch;
+    enum urgal_ddraw_epoch_state state;
+};
+
+struct urgal_ddraw_lifetime
+{
+    const char *birth, *active;
+};
+
+/* Address comparisons only. A retained owner record is not a pixel lease. */
+static inline struct urgal_ddraw_lifetime urgal_ddraw_lifetime_assess(uintptr_t dib, uintptr_t active,
+        unsigned int birth_epoch, enum urgal_ddraw_epoch_state birth_state,
+        struct urgal_ddraw_owner_token front, struct urgal_ddraw_owner_token back)
+{
+    const int fl = front.epoch && front.address && front.state == URGAL_EPOCH_LIVE;
+    const int bl = back.epoch && back.address && back.state == URGAL_EPOCH_LIVE;
+    const int fa = fl && front.address == active, ba = bl && back.address == active;
+    struct urgal_ddraw_lifetime r = {"untracked", "untracked"};
+
+    if (!dib || !active || dib == active)
+        return r;
+
+    if ((fl && bl && (front.epoch == back.epoch || front.address == back.address))
+            || (!birth_epoch && birth_state != URGAL_EPOCH_UNTRACKED)
+            || (fl && front.epoch == birth_epoch && (front.address != dib || birth_state != URGAL_EPOCH_LIVE))
+            || (bl && back.epoch == birth_epoch && (back.address != dib || birth_state != URGAL_EPOCH_LIVE)))
+        return (struct urgal_ddraw_lifetime){"ambiguous", "ambiguous"};
+
+    r.active = fa ? "front_owner" : ba ? "back_owner" : "untracked";
+    if (birth_epoch && birth_state == URGAL_EPOCH_LIVE)
+        r.birth = ((fl && front.epoch == birth_epoch) || (bl && back.epoch == birth_epoch))
+                ? "live_retained" : "live_owner_unbound";
+    else if (birth_epoch && birth_state == URGAL_EPOCH_RELEASED)
+        r.birth = ((fl && front.address == dib) || (bl && back.address == dib))
+                ? "released_address_reused" : "released";
+    else if (birth_epoch && birth_state == URGAL_EPOCH_RELEASING)
+        r.birth = "release_pending";
+    else if (birth_epoch && birth_state == URGAL_EPOCH_RELEASE_FAILED)
+        r.birth = "release_failed";
+    return r;
+}
+
 static inline enum urgal_ddraw_source_kind urgal_ddraw_classify565(const void *bits, size_t size, unsigned int pitch)
 {
     static const unsigned int expected[] = {0x07ff, 0xffe0, 0xf81f, 0x001f};

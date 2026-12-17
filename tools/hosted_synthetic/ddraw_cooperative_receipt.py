@@ -15,7 +15,22 @@ LAYOUT_FAILURES = frozenset((
 SOURCE = re.compile(
     rb"generation 4 source (unverified|color_next|matches_prior_black|other) sysmem_valid ([01]) layout ("
     + b"|".join(x.encode() for x in sorted(LAYOUT_FAILURES | {"verified", "not_checked"})) + rb")\.")
-DESTINATION = re.compile(rb"generation 4 destination (owned|unverified) copy (true|false)\.")
+CREATION_TAG_REFUSAL = "layout_source_allocation_pointer_creation_tag"
+BIRTH = frozenset(("untracked","ambiguous","live_retained","live_owner_unbound",
+                   "released","released_address_reused","release_pending","release_failed"))
+ACTIVE = frozenset(("untracked","ambiguous","front_owner","back_owner"))
+DESTINATION = re.compile(
+    rb"generation 4 destination (owned|unverified) copy (true|false)"
+    + rb"(?: lifetime (" + b"|".join(x.encode() for x in sorted(BIRTH)) + rb") active ("
+    + b"|".join(x.encode() for x in sorted(ACTIVE)) + rb"))?\.")
+
+
+def valid_lifetime(extra):
+    return (type(extra) is tuple and len(extra) == 2 and all(type(item) is str for item in extra)
+            and extra[0] in BIRTH and extra[1] in ACTIVE
+            and ((extra[0] == "ambiguous") == (extra[1] == "ambiguous")))
+
+
 EXECUTION = "queued:backend=gdi_copy_entry:worker_return=yes:gl_tail=unobserved"
 
 
@@ -72,8 +87,11 @@ class SourceReceipt:
                    for pid,tid,index,_ in self.markers):
             return "source_unverified", "marker_unjoined"
         source, valid, layout = self.markers[0][3]
-        target, copied = self.markers[1][3]
+        target, copied, birth, active = self.markers[1][3]
         layout = layout.decode("ascii")
+        if birth is not None and ("layout_"+layout != CREATION_TAG_REFUSAL
+                                  or not valid_lifetime((birth.decode(),active.decode()))):
+            return "source_unverified", "marker_invalid"
         if ((layout == "verified") != (source != b"unverified")
                 or (layout == "not_checked") != (target != b"owned" or valid != b"1")):
             return "source_unverified", "marker_invalid"
@@ -86,3 +104,10 @@ class SourceReceipt:
         result = {b"color_next":"source_next_color",b"matches_prior_black":"source_prior_black",
                   b"other":"source_other"}.get(source)
         return (result, "verified") if result else ("source_unverified", "layout_" + layout)
+
+    def qualified_lifetime(self, result):
+        if result == ("source_unverified", CREATION_TAG_REFUSAL):
+            _, _, birth, active = self.markers[1][3]
+            if birth is not None:
+                return birth.decode(),active.decode()
+        return None

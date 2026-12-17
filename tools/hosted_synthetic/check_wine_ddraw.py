@@ -172,7 +172,9 @@ class Live(LiveTrace):
                 return "source_unverified", "backend_overflow"
             if trace.tail:
                 return "source_unverified", "trace_partial"
-            return trace.source.assess(trace.backend,positive=profile=="positive")
+            result = trace.source.assess(trace.backend,positive=profile=="positive")
+            lifetime = trace.source.qualified_lifetime(result)
+            return (*result,lifetime) if lifetime is not None else result
 
     def begin_bridge(self, xid, hwnd, profile, image_base):
         with self._lock:

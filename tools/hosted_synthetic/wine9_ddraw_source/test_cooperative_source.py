@@ -86,6 +86,31 @@ class Receipt(TestCase):
                 self.assertEqual(self.replay(((row,7),(DEST,7)),diagnostic=True),
                                  ("source_unverified","layout_"+reason))
 
+    def test_lifetime_requires_exact_refusal_join_and_fixed_labels(self):
+        from ddraw_cooperative_receipt import CREATION_TAG_REFUSAL, SourceReceipt
+        source = SOURCE.replace(b"color_next sysmem_valid 1 layout verified",
+                                b"unverified sysmem_valid 1 layout source_allocation_pointer_creation_tag")
+        combined = DEST[:-1]+b" lifetime released_address_reused active back_owner."
+        for s,d,at,want in ((source,combined,7,"released_address_reused"),
+                            (SOURCE,combined,7,None),
+                            (source,combined.replace(b"true",b"false"),7,None),
+                            (source,combined.replace(b"back_owner",b"0x123"),7,None),
+                            (source,combined.replace(b"back_owner",b"ambiguous"),7,None),
+                            (source,combined.replace(b":00cd:",b":00cf:"),7,None),
+                            (source,combined,8,None)):
+            with self.subTest(destination=d,position=at):
+                proof = SourceReceipt()
+                proof.begin(OWNER,len(OFF))
+                proof.feed(s,7)
+                proof.feed(d,at)
+                verdict = proof.assess(OFF+(Q,C,R),positive=True)
+                lifetime = proof.qualified_lifetime(verdict)
+                if want:
+                    self.assertEqual(verdict,("source_unverified",CREATION_TAG_REFUSAL))
+                    self.assertEqual(lifetime,(want,"back_owner"))
+                else:
+                    self.assertIsNone(lifetime)
+
     def test_transport_parser_rejects_phase_leak_after_arming(self):
         trace = DirectDrawTrace(detail=True,cooperative=True)
         trace.arm()
@@ -180,6 +205,33 @@ with TemporaryDirectory() as work, patch.object(bridge,"private_environment",ret
                                 + expected[1].replace("verified","/tmp/secret") + "\n",
                                 capture_output=True,text=True,timeout=10,check=True)
         self.assertEqual(relayed.stdout.splitlines(),expected)
+
+    def test_lifetime_public_line_requires_both_positive_join_and_quiet_nosync(self):
+        from ddraw_cooperative_receipt import CREATION_TAG_REFUSAL
+        folder = Path(__file__).resolve().parent
+        line, = (r.strip() for r in (folder/"hosted-build-noble-i386.sh").read_text().splitlines()
+                 if "-e 'SYNTH_CUSTOM_DDRAW_LIFETIME=" in r)
+        control = "SYNTH_CUSTOM_DDRAW_LIFETIME=baseline:positive:released_address_reused:back_owner"
+        relayed = subprocess.run(["bash","-c","grep -Ex " + line.removesuffix(chr(92))],
+                                 input=control+"\n"+control.replace("back_owner","0x16")+"\n"
+                                 +control.replace("positive","nosync")+"\n",
+                                 capture_output=True,text=True,timeout=10,check=True)
+        self.assertEqual(relayed.stdout, control+"\n")
+        for optical,nosync,lifetime,wanted in (
+                ("retained_black",("next_color","channel_quiet","verified"),("released_address_reused","back_owner"),True),
+                ("next_color",("next_color","channel_quiet","verified"),("released_address_reused","back_owner"),False),
+                ("retained_black",("next_color","source_unverified","marker_invalid"),("released","front_owner"),False),
+                ("retained_black",("next_color","channel_quiet","verified"),("released","0x123"),False)):
+            active = ("source_unverified",CREATION_TAG_REFUSAL,lifetime)
+            observed = []
+            report = []
+            status = launcher.controlled_source(
+                lambda name, **_: (optical,*active) if name == "positive" else nosync,
+                lambda *row: observed.append(row), lambda *row: report.append(row))
+            self.assertNotIn(status,launcher.SOURCE_KINDS)
+            self.assertEqual(report,[lifetime] if wanted else [])
+            if wanted:
+                self.assertEqual(observed[0],("positive","retained_black","source_unverified",CREATION_TAG_REFUSAL))
 
     def test_exact_wine_labels_match_private_parser_and_public_relay(self):
         from ddraw_cooperative_receipt import LAYOUT_FAILURES

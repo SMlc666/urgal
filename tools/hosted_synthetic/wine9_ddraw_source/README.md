@@ -385,3 +385,41 @@ On that exact former pointer refusal, only the selected bitmap and
 describe identity only. Each remains `source_unverified`; none permits
 source pixel reads or relays addresses. No conclusion transfers to the
 original game's Full mode from this generated fixture alone.
+
+### Generated allocation-lifetime discriminator
+
+Run 16 observed `layout_source_allocation_pointer_creation_tag` in both
+positive profiles: the selected DIB reported its creation address, not
+the texture's current aligned address. Neither value establishes the
+allocation's lifetime or any pixel contents.
+
+In pinned Noble Wine, Draw's swap effect is DISCARD (`ddraw.c:587`).
+The no3d present swaps the DC, HBITMAP and aligned view, but not the
+allocation owner (`swapchain.c:1328-1339`). After the copy, the worker
+marks the back location DISCARDED (`cs.c:699-704`); only conditional
+SYSMEM eviction actually asks the allocator to release it
+(`texture.c:662-703`, `resource.c:362-369`). Later preparation can
+allocate a new generation. The memory-DIB wrapper does not own that
+allocation (`win32u/dib.c:1578-1594,1654-1700`). These are separate
+operations: marking discarded does not prove eviction, freeing the
+DIB wrapper does not prove freeing its memory, and a successful
+HeapFree does not prove page decommit or the sampled pixels.
+
+This extension tracks at most 16 non-reused epochs for this explicitly
+enabled positive RGB565 OWNDC fixture. The epoch identifies the allocator
+owner; the DIB's creation epoch is recorded only when its address really
+matches that owner. The sampler sees only whether the recorded birth is
+live, released, still releasing, release-failed, untracked or ambiguous,
+plus whether one of the retained front/back owners accounts for the
+current view. `released_address_reused` needs an observed successful
+release and a different retained live epoch with the same creation address.
+Missing/exhausted metadata is untracked. An equal current view and DIB
+address is outside this former pointer-refusal diagnostic; it is not
+reclassified as a separate lifetime here.
+
+Only if both disabled cases qualify, the active positive still retains
+black with the exact creation-tag refusal, and active NoSync stays quiet
+and colored does the adapter publish a fixed `SYNTH_CUSTOM_DDRAW_LIFETIME`
+line for that sequence. The old source refusal and exit gate are
+unchanged. Nothing dereferences a refused buffer, exports an address,
+changes the copy, or transfers any conclusion to the original game.

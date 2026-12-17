@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import check_wine_ddraw as visual
 import observe
-from ddraw_cooperative_receipt import LAYOUT_FAILURES
+from ddraw_cooperative_receipt import CREATION_TAG_REFUSAL, LAYOUT_FAILURES, valid_lifetime
 
 BASE = Path("/run/urgal-ddraw-visual")
 WIN = "usr/lib/i386-linux-gnu/wine/i386-windows"
@@ -191,8 +191,11 @@ def active_result(run_profile, name):
         else:
             reason = "internal"
         return refusal(exc), "source_unverified", reason
-    if type(row) is tuple and len(row) == 3 and all(type(value) is str for value in row):
-        optical,source,reason = row
+    if type(row) is tuple and len(row) in (3,4) and all(type(value) is str for value in row[:3]):
+        optical,source,reason = row[:3]
+        if len(row) == 4 and (name != "positive" or reason != CREATION_TAG_REFUSAL
+                              or not valid_lifetime(row[3])):
+            return "not_observed", "source_unverified", "invalid_result"
         if optical in RESULTS and ((reason == "verified" and
                 (source in SOURCE_KINDS if name == "positive" else source == "channel_quiet"))
                 or (reason in ACTIVE_REASONS - {"verified"} and source == "source_unverified")):
@@ -200,14 +203,14 @@ def active_result(run_profile, name):
     return "not_observed", "source_unverified", "invalid_result"
 
 
-def controlled_source(run_profile, report):
+def controlled_source(run_profile, report, report_lifetime):
     # Each profile is independently actionable. Do not silently discard
     # the negative arm after a positive refusal; STOP still wins.
     rows = {}
     for name in ("positive","nosync"):
         observe.STOP.checkpoint()
         rows[name] = active_result(run_profile,name)
-        optical,source,reason = rows[name]
+        optical,source,reason = rows[name][:3]
         if reason == "verified" and optical != ("retained_black" if name == "positive" else "next_color"):
             # A trace witness is not an accepted source result when the
             # parallel optical control changed.
@@ -219,6 +222,8 @@ def controlled_source(run_profile, report):
         return "probe_perturbation"
     if positive[0] != "retained_black" or nosync != ("next_color","channel_quiet","verified"):
         return "source_unverified"
+    if len(positive) == 4:
+        report_lifetime(*positive[3])
     return positive[1] if positive[1] in SOURCE_KINDS else "source_unverified"
 
 def source_after_disabled(run_sequence):
@@ -232,7 +237,9 @@ def source_after_disabled(run_sequence):
             on[sequence] = controlled_source(
                 lambda name, *, cooperative: run_sequence(sequence,name,cooperative=cooperative),
                 lambda name,pixels,source,reason: print(
-                    f"SYNTH_CUSTOM_DDRAW_ACTIVE={sequence}:{name}:{pixels}:{source}:{reason}", flush=True))
+                    f"SYNTH_CUSTOM_DDRAW_ACTIVE={sequence}:{name}:{pixels}:{source}:{reason}", flush=True),
+                lambda birth,active: print(
+                    f"SYNTH_CUSTOM_DDRAW_LIFETIME={sequence}:positive:{birth}:{active}", flush=True))
     return off,on
 
 
