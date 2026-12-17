@@ -159,7 +159,7 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                         ("cursor", ("point", "elsewhere", "unknown"), "unknown"),
                         ("route", ("target", "root_empty", "root_other", "selector_empty",
                                    "selector_other", "unknown"), "unknown"),
-                        ("queue", ("exact", "other", "unobserved"), "unobserved"),
+                        ("queue", ("exact", "exact_drained", "other", "unobserved"), "unobserved"),
                     )
                     values = []
                     for name, allowed, fallback in choices:

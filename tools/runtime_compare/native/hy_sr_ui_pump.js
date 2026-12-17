@@ -130,12 +130,15 @@ rpc.exports = {
                         for (const surface of ['title','free_play_selector']) {
                             const observed = selectorHover;
                             const evidence = surface === 'free_play_selector' && observed !== null
-                                && hyp === observed.hyp ? (point, cursor, route, queue) => {
-                                    if (point[0] !== observed.point[0] || point[1] !== observed.point[1]) return;
+                                && hyp === observed.hyp ? (point, cursor, route, queue, witness, mode, count, exactSingle) => {
+                                    if (observed.queue === 'exact_drained'
+                                        || point[0] !== observed.point[0] || point[1] !== observed.point[1]) return;
                                     observed.cursor = cursor;
                                     observed.route = route;
                                     if (observed.queueEligible && queue !== 'unobserved'
                                         && observed.queue !== 'exact') observed.queue = queue;
+                                    if (observed.queueEligible && exactSingle)
+                                        this.selectorDrain = {ctx, observed, witness, mode};
                                 } : null;
                             const state = hySrFreePlayProbe({u32,u8}, ctx, surface, chartTag, evidence);
                             if (state !== null && navigationSequence < 0xfffffffe) {
@@ -158,6 +161,25 @@ rpc.exports = {
                     terminal = true;
                     send('context_unavailable');
                 }
+            },
+            onLeave() {
+                const bracket = this.selectorDrain;
+                if (!bracket || terminal || bracket.observed !== selectorHover
+                    || selectorHover.queue === 'exact_drained') return;
+                const {ctx, observed, witness, mode} = bracket;
+                // 4167E4 may schedule 41B5F8 -> 416B80. Only observe the
+                // pending exact move's queue before/after the same pump;
+                // zero afterward is not proof of callback dispatch.
+                hySrFreePlayProbe({u32,u8}, ctx, 'free_play_selector', chartTag,
+                    (point, cursor, route, _queue, after, afterMode, count) => {
+                        if (afterMode !== mode || count !== 0 || u8(ctx.hyp + 0x2d8) !== mode
+                            || u32(ctx.hyp + 0x388) !== 0
+                            || point[0] !== observed.point[0] || point[1] !== observed.point[1]
+                            || after.length !== witness.length || !witness.every((v, i) => v === after[i])) return;
+                        observed.queue = 'exact_drained';
+                        observed.cursor = cursor;
+                        observed.route = route;
+                    });
             }
         });
         Interceptor.flush();

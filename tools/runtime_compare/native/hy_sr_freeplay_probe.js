@@ -97,7 +97,7 @@ function hySrFreePlayProbe(m, ctx, surface, chartTag, evidence = null) {
         if (surface === 'free_play_selector' && evidence) {
             try {
                 const route = a.hoverRoute === b.hoverRoute ? a.hoverRoute : 'unknown';
-                let cursor = 'unknown', queue = 'unobserved';
+                let cursor = 'unknown', queue = 'unobserved', exactSingle = false;
                 const atPoint = (x, y) => x === a.point[0] && y === a.point[1];
                 // 419680 stores a sprite origin from a sampled client cursor.
                 const spriteShift = (u32(hyp + 0x328) | 0) >= 4 ? 15 : 0;
@@ -113,11 +113,13 @@ function hySrFreePlayProbe(m, ctx, surface, chartTag, evidence = null) {
                         const qx = u32(front + 4), qy = u32(front + 8);
                         if (u8(hyp + 0x2d8) === mode && u32(hyp + 0x388) === count
                             && u32(hyp + 0x360) === front && u8(front) === 0
-                            && u32(front + 4) === qx && u32(front + 8) === qy)
+                            && u32(front + 4) === qx && u32(front + 8) === qy) {
                             queue = atPoint(qx | 0, qy | 0) ? 'exact' : 'other';
+                            exactSingle = queue === 'exact' && count === 1;
+                        }
                     }
                 }
-                evidence(a.point, cursor, route, queue);
+                evidence(a.point, cursor, route, queue, a.witness, mode, count, exactSingle);
             } catch (_) { /* optional diagnostic never blocks admission */ }
         }
         return { point: a.point, hovered: a.hovered };
