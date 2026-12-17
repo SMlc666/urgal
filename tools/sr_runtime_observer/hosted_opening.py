@@ -82,6 +82,8 @@ STORY_ORIGINAL_FIVE_MODE = "story-original-five-virtual"
 ORIGINAL_FIVE_WORKER = "SR_OPENING_WORKER_ORIGINAL_FIVE_SCOPED"
 PORT_NATURAL_PC134_WORKER = "SR_OPENING_PORT_NATURAL_PC134_WORKER"
 PORT_NATURAL_PC134_MODE = "story-port-natural-pc134-virtual"
+PORT_NATURAL_ROOM_MODE = "story-port-natural-pc790-virtual"
+PORT_NATURAL_MODES = (PORT_NATURAL_PC134_MODE, PORT_NATURAL_ROOM_MODE)
 PORT_ACTOR_TAIL_STATE = "SR_OPENING_PORT_ACTOR_TAIL_STATE"
 STORY_ACTOR_PAIR_BUDGET = "540s"
 STORY_ENV12_MONITOR_MODE = "story-env12-monitor-virtual"
@@ -830,8 +832,9 @@ def inner(run, godot):
     if five_scope != ("1" if story_original_five else ""):
         raise ValueError("invalid original five worker scope")
     port_pause_choice = os.environ.pop(PORT_NATURAL_PC134_WORKER, "")
-    port_natural_pc134 = port_pause_choice == "1"
-    if port_pause_choice not in ("", "1"):
+    port_natural_pc134 = port_pause_choice in ("1", "room")
+    port_natural_room = port_pause_choice == "room"
+    if port_pause_choice not in ("", "1", "room"):
         raise ValueError("invalid port first pause worker flag")
     if port_natural_pc134:
         from hosted_port_natural_pc134 import authorized_worker
@@ -1069,7 +1072,8 @@ def inner(run, godot):
                              **({"story_actor_tail": True} if story_actor_tail else {}),
                              **({"story_actor_colon": True} if story_actor_colon else {}),
                              **({"story_original_five": True} if story_original_five else {}),
-                             **({"port_natural_pc134": True} if port_natural_pc134 else {}))
+                             **({"port_natural_pc134": True} if port_natural_pc134 else {}),
+                             **({"port_natural_room": True} if port_natural_room else {}))
 
 
 @contextlib.contextmanager
@@ -1460,7 +1464,9 @@ def capture_roles(obs, run, godot, game, common, report, *,
                   story_clear=False, story_clear_pair=False, story_late=False, story_clear_hold=False, story_room=False, story_ordinary=False, story_env12=False, story_room_pair=False, story_first_actor=False,
                   story_env12_monitor=False, story_env12_arm="enabled", actor_effects=False,
                   story_ordinary_pair=False, story_port_env12=False, story_actor_pair=False, story_actor_tail=False,
-                  story_actor_colon=False, story_original_five=False, port_natural_pc134=False):
+                  story_actor_colon=False, story_original_five=False, port_natural_pc134=False, port_natural_room=False):
+    if type(port_natural_room) is not bool or (port_natural_room and port_natural_pc134 is not True):
+        raise ValueError("wrong natural port room capture role")
     if type(port_natural_pc134) is not bool or (port_natural_pc134 and (
             not (matched_nosync and virtual) or atlas is None or
             game != run/"game" or not original_digest or os.path.lexists(run/".seal-enabled")
@@ -1611,8 +1617,8 @@ def capture_roles(obs, run, godot, game, common, report, *,
         from hosted_original_five import capture
         return capture(sys.modules[__name__],obs,run,godot,game,common,report)
     if port_natural_pc134:
-        from hosted_port_natural_pc134 import capture
-        return capture(sys.modules[__name__],obs,run,godot,game,common,report)
+        from hosted_port_natural_pc134 import capture, capture_room
+        return (capture_room if port_natural_room else capture)(sys.modules[__name__],obs,run,godot,game,common,report)
 
     clear_nonce = None
     if story_clear_pair or story_room_pair or story_port_env12 or story_actor_pair:
@@ -1989,15 +1995,16 @@ def main():
     surface_details = present_details = large_details = title_mix_details = title_hover_details = title_click_details = album_exit_details = None
     story_prefix = story_clear_pair = story_late = story_clear_hold = story_room = story_ordinary = story_env12 = story_room_pair = story_ordinary_pair = story_first_actor = story_env12_monitor = story_port_env12 = story_actor_pair = False
     story_details = free_play_details = None
-    story_actor_tail = story_actor_colon = story_original_five = port_natural_pc134 = False
+    story_actor_tail = story_actor_colon = story_original_five = port_natural_pc134 = port_natural_room = False
     free_play_first_note = free_play_passive = False
     story_env12_arm = "enabled"
     try:
         mode = sys.argv[1]
-        port_natural_pc134 = mode == PORT_NATURAL_PC134_MODE
+        port_natural_pc134 = mode in PORT_NATURAL_MODES
+        port_natural_room = mode == PORT_NATURAL_ROOM_MODE
         if port_natural_pc134:
             from hosted_port_natural_pc134 import authorize_outer
-            authorize_outer(os.environ,sys.argv[1:])
+            authorize_outer(os.environ,sys.argv[1:], **({"room": True} if port_natural_room else {}))
         story_port_env12 = mode == STORY_PORT_ENV12_MONITOR_MODE
         free_play = mode in FREE_PLAY_MODES
         free_play_first_note = mode == FREE_PLAY_FIRST_NOTE_MODE
@@ -2045,13 +2052,13 @@ def main():
         nosync = nosync_choice == "1"
         escape_probe = mode == ESCAPE_PAIR_MODE
         letter_probe = mode == LETTER_PAIR_MODE
-        matched_nosync = nosync and mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, *STORY_PREFIX_MODES, PORT_NATURAL_PC134_MODE)
+        matched_nosync = nosync and mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, *STORY_PREFIX_MODES, *PORT_NATURAL_MODES)
         title_mix = mode == TITLE_MIX_MODE
         title_hover = mode == TITLE_HOVER_MODE
         album_exit = mode == ALBUM_EXIT_MODE
         title_click = mode == TITLE_CLICK_MODE
         audio_scope = title_mix or title_hover or title_click
-        if (nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, *FREE_PLAY_MODES, *STORY_PREFIX_MODES, PORT_NATURAL_PC134_MODE)
+        if (nosync and (mode not in (CORE_TRACE_MODE, VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, *FREE_PLAY_MODES, *STORY_PREFIX_MODES, *PORT_NATURAL_MODES)
                         or not cache_only)
                 or ((audio_scope or escape_probe or letter_probe or album_exit or free_play or story_prefix or port_natural_pc134) and (not nosync or not cache_only))):
             raise SourceFailure(SourceStage.NOSYNC_INVALID)
@@ -2062,7 +2069,7 @@ def main():
             import sr_accept
             print("PREFLIGHT=PASS ORIGINAL_PAIR=NOT_RUN")
             return 0
-        if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, *FREE_PLAY_MODES, *STORY_PREFIX_MODES, PORT_NATURAL_PC134_MODE, "input-diagnostic",
+        if (mode not in ("real", VIRTUAL_PAIR_MODE, TITLE_MIX_MODE, TITLE_HOVER_MODE, TITLE_CLICK_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, ALBUM_EXIT_MODE, *FREE_PLAY_MODES, *STORY_PREFIX_MODES, *PORT_NATURAL_MODES, "input-diagnostic",
                          "input-virtual-desktop", "surface-virtual-desktop",
                          "surface-virtual-gdi", "surface-virtual-windowed", "present-trace-virtual",
                          CORE_TRACE_MODE, WARNING_TRACE_MODE, WARNING_TRACE_NO_SHM_MODE, "surface-virtual-windowed-large", MATRIX_MODE, FPS_MATRIX_MODE, "check-source")
@@ -2076,7 +2083,7 @@ def main():
             raise ValueError("cache-only scope has no locator")
         calibration = expected.get("reference_mode") == "native-calibration"
         diagnostic = mode in ("input-diagnostic", "input-virtual-desktop")
-        virtual = mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, *STORY_PREFIX_MODES, PORT_NATURAL_PC134_MODE)
+        virtual = mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, *STORY_PREFIX_MODES, *PORT_NATURAL_MODES)
         surface_modes = {"surface-virtual-desktop": "virtual", "surface-virtual-gdi": "virtual-gdi",
                          "surface-virtual-windowed": "virtual-windowed"}
         surface_only = mode in surface_modes
@@ -2225,7 +2232,7 @@ def main():
                 if port_natural_pc134:
                     from hosted_opening_port_seed import GITHUB_SCOPE
                     env.update(GITHUB_SCOPE)  # Already validated; no secrets or input capabilities.
-                    env[PORT_NATURAL_PC134_WORKER] = "1"
+                    env[PORT_NATURAL_PC134_WORKER] = "room" if port_natural_room else "1"
                 if story_original_five:
                     env[ORIGINAL_FIVE_WORKER] = "1"
                 if escape_probe:
@@ -2239,7 +2246,8 @@ def main():
                                                 else "7" if story_room else "6" if story_clear_hold
                                                 else "5" if story_late else "4" if story_clear_pair else "3" if story_clear
                                                 else "2" if story_extension else "1")
-                profile = ("port_natural_pc134_nosync" if port_natural_pc134 else
+                profile = ("port_natural_pc790_nosync" if port_natural_room else
+                           "port_natural_pc134_nosync" if port_natural_pc134 else
                            "story_original_five_nosync" if story_original_five else
                            "story_actor_colon_cadence_nosync" if story_actor_colon else
                            "story_actor_next_line_pair_nosync" if story_actor_tail else
@@ -2280,9 +2288,10 @@ def main():
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if port_natural_pc134:
                 from hosted_port_natural_pc134 import published
-                story_details = published(child.returncode,run/"report.json",read_report)
+                story_details = published(child.returncode,run/"report.json",read_report,
+                                          **({"room": True} if port_natural_room else {}))
                 if story_details is not None:
-                    stage = "port_natural_pc134"
+                    stage = "port_natural_pc790" if port_natural_room else "port_natural_pc134"
                 elif child.returncode == 2:
                     _, stage = published_status(child.returncode,run/"report.json",
                                                 opening_details=opening_details,matched_nosync=True)
@@ -2484,7 +2493,7 @@ def main():
         print("OPENING_LETTER_CONTINUATION=" + json.dumps(opening_details["letter_continuation"], separators=(",", ":")))
     if port_natural_pc134 and story_details is None:
         from hosted_port_natural_pc134 import result
-        story_details = result("worker_not_run")
+        story_details = result("worker_not_run",room=True) if port_natural_room else result("worker_not_run")
     if story_original_five and story_details is None:
         from hosted_original_five import result
         story_details = result("worker_not_run")
@@ -2503,7 +2512,8 @@ def main():
         from hosted_story_env12_monitor import refusal
         story_details = refusal(story_env12_arm)
     if story_details is not None:
-        key = ("OPENING_STORY_PORT_NATURAL_PC134" if port_natural_pc134 else
+        key = ("OPENING_STORY_PORT_NATURAL_PC790" if port_natural_room else
+               "OPENING_STORY_PORT_NATURAL_PC134" if port_natural_pc134 else
                "OPENING_STORY_PORT_ENV12_MONITOR" if story_port_env12 else
                "OPENING_STORY_ENV12_MONITOR" if story_env12_monitor else
                "OPENING_STORY_ORIGINAL_FIVE" if story_original_five else
@@ -2521,8 +2531,9 @@ def main():
         print(key + "=" + json.dumps(story_details, separators=(",", ":")))
     print(f"ORIGINAL_PAIR={status} CURSOR={cursor if stage == 'unverified' else stage}{focus}{xbutton}{opening_phase}")
     if port_natural_pc134:
-        from hosted_port_natural_pc134 import OBSERVED, result
-        return 0 if story_details == result(OBSERVED) else 2
+        from hosted_port_natural_pc134 import OBSERVED, ROOM_OBSERVED, result
+        expected = result(ROOM_OBSERVED,room=True) if port_natural_room else result(OBSERVED)
+        return 0 if story_details == expected else 2
     if story_original_five:
         from hosted_original_five import result
         # Diagnostic success does not promote the independent original-only

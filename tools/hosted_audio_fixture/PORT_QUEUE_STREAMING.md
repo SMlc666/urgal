@@ -48,8 +48,8 @@ The fixture checks aliased/named descriptors are refused without a Pulse
 source-output. It then checks one private sink and one reciprocal monitor,
 one admitted producer and recorder, ownership through terminal checks,
 and the observer/recorder/producer/daemon/helper monotonic namespace.
-The recorder is admitted before the producer uncorks. Its PCM and fresh
-timing replies must first show a live streaming prefix. Pulse's
+The recorder is admitted before the producer uncorks. Null-sink idle before
+playback is not treated as evidence of captured quiet. Pulse's
 [null sink renders to its existing scheduling horizon](https://github.com/pulseaudio/pulseaudio/blob/v17.0/src/modules/module-null-sink.c#L231-L258)
 and [arms its next timer at that timestamp](https://github.com/pulseaudio/pulseaudio/blob/v17.0/src/modules/module-null-sink.c#L278-L293);
 the [monitor's requested latency participates in the sink's minimum](https://github.com/pulseaudio/pulseaudio/blob/v17.0/src/pulsecore/sink.c#L3139-L3154).

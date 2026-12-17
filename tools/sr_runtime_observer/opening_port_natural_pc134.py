@@ -64,9 +64,10 @@ class PortNaturalFirstPause:
     Run/nonce must be the already authorized app producer's private route.
     This helper cannot launch, write, repair, refocus, or dispatch input.
     """
-    def __init__(self,start,run,nonce):
+    def __init__(self,start,run,nonce,*,retain_room=False):
         need(type(start) is PortNaturalStart and isinstance(run,Path)
-             and type(nonce) is str and re.fullmatch("[a-f0-9]{32}",nonce),
+             and type(nonce) is str and re.fullmatch("[a-f0-9]{32}",nonce)
+             and type(retain_room) is bool,
              "natural_pc134_scope")
         self._start,self._run,self._nonce=start,run,nonce
         self._port=run/"port"
@@ -74,6 +75,8 @@ class PortNaturalFirstPause:
         self._root_id,self._port_id=directory(run),directory(self._port)
         self._key=object()
         self._used=False
+        self._retain_room=retain_room
+        self._room_ready=None
         start._bind_prefix(self._key,run/"pair")
 
     def _directory(self):
@@ -148,10 +151,56 @@ class PortNaturalFirstPause:
                     verify(owner)
                     done=clock()
                     need(hi<=done<=deadline and done-hi<=FRAME_MS*NS_MS,"natural_pc134_clock")
-                    return _FirstPause(window,scope)
+                    pause=_FirstPause(window,scope)
+                    if self._retain_room:
+                        self._room_ready=(pause,window,binding,projection)
+                    return pause
                 prior=interval
                 sleep(POLL_MS/1000)
         raise Unobserved("natural_pc134_cohort")
 
     def observe(self,proof,checkpoint):
         return self._observe(proof,checkpoint,clock=time.monotonic_ns,sleep=time.sleep,wall=time.time_ns)
+
+
+    def continue_to_room(self,pause,checkpoint):
+        """One shot inside the same worker, after the Start recorder closed.
+
+        A fresh exact PC134 read still gates route entry, but no prior optical
+        frame is replayed and no image/summary is allowed to grant a click.
+        """
+        return self._continue_to_room(pause,checkpoint,clock=time.monotonic_ns,sleep=time.sleep)
+
+    def _continue_to_room(self,pause,checkpoint,*,clock,sleep):
+        import hosted_port_room_route as room_route
+
+        ready=self._room_ready
+        self._room_ready=None # No retry, even for a refused claim or transient.
+        need(self._retain_room and callable(checkpoint) and ready is not None
+             and type(pause) is _FirstPause and pause is ready[0],
+             "natural_room_pause")
+        _,window,binding,projection=ready
+        need(pause.window is window,"natural_room_pause")
+
+        def retained():
+            checkpoint()
+            self._directory()
+            self._start._verify_prefix_receiver(window,binding)
+
+        retained()
+        with _owner_scope(window) as owner:
+            class ExactOwner:
+                def check(self):
+                    retained()
+                    owner.check()
+                    _same_window(owner.view,owner.root,None,window)
+
+            bound=ExactOwner()
+            bound.check()
+            self._wait(projection) # Same monotonic generation history as the observed pause.
+            bound.check()
+            row=room_route._run(window,projection,retained,through_956=False,
+                                clock=clock,sleep=sleep,owner=bound,
+                                grab=lambda: _app_image(owner.view,window))
+            bound.check()
+            return type(row) is dict and row == {"status":"OBSERVED","stage":room_route.room.SUCCESS}

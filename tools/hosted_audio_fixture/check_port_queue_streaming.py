@@ -206,13 +206,11 @@ def run(recorder_binary, player_binary, *, producer_first=False):
             recorder, recorder_id = start_recorder()
         else:
             recorder, recorder_id = start_recorder()
-            warm, _ = wait_quiet(owned, raw_trace, baseline=0, added=RATE*FRAME//20,
-                                 recorder=recorder_id, source=pair[1], generation=generation,
-                                 until=mono()+LEAD_NS, pcm_short="startup_pcm_short",
-                                 timing_short="startup_timing_short")
-            read_quiet(raw_pcm, warm)
-            # With the 25-ms monitor already rendering, the long prebuffered
-            # producer cannot render its initial block before capture attaches.
+            # The owned monitor is attached before starting playback. A null
+            # sink with no playback need not emit PCM yet; it proves no quiet.
+            # Require actual sample and fresh queue evidence only after both
+            # streams are active, with the original pre-action threshold.
+            owned()
             producer, producer_id, begin = start_producer()
         clock = binding((daemon,producer,recorder,helper))
         baseline = owned()
