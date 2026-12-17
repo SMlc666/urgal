@@ -1,0 +1,94 @@
+const assert = require('node:assert/strict'), fs = require('node:fs'), vm = require('node:vm');
+const source = fs.readFileSync(__dirname + '/native/hy_sr_freeplay_probe.js', 'utf8');
+const pump = fs.readFileSync(__dirname + '/native/hy_sr_ui_pump.js', 'utf8');
+const probe = vm.runInNewContext(source + '\nhySrFreePlayProbe');
+const f = (surface, change, hovered = true, viaPump = false) => {
+    const title = surface === 'title', hyp = 0x2100000, owner = 0x2101000, form = 0x2102000;
+    const root = 0x2103000, panel = 0x2104000, menu = 0x2105000, btn = 0x2106000;
+    const list = 0x2107000, rows = 0x2108000, str = 0x2109000;
+    const m = new Map();
+    const u32 = p => m.get(p) ?? 0;
+    Object.assign(m, {u32, u8: p => u32(p) & 255, root, panel, menu, btn, form, list, rows, str, hyp, owner});
+    const ctx = {hyp, owner, ebx: owner, returnAddress: 0x41f123};
+    const write = (p, values) => Object.entries(values).forEach(([off, v]) => m.set(p + Number(off), v));
+    write(0x5dc740,{0:0x58155c,4:0x583954,0x1c:0x58a080,0x2c:0x58c624});
+    m.set(0x58155c,hyp).set(0x583954,owner).set(0x58a080,title ? form : 0).set(0x58c624,title ? 0 : form);
+    write(hyp,{0x4d8:root}); write(owner,{0:0x584824});
+    if (title) write(form,{0:0x58a4e4,0xa4:1,0x50:panel,0x54:menu,0x6c:btn});
+    else write(form,{0:0x58cbac,0x70:1,0x80:1,0x50:panel,0x64:btn,0x78:list});
+    write(list,{0:0x5193f4,0x10:1,0xc:rows});
+    write(rows,{0:str}); write(str,{[-4]:4,0:0x31305253});
+    const geom = (p,t,parent,hover,x,y,w,h) => write(p,{0:t,0x24:1,0x25:1,0x27:1,0x2c:parent,0x58:hover,
+        0x68:x,0x6c:y,0x70:w,0x74:h});
+    geom(root,0x5c9d20,0,panel,0,0,640,480);
+    geom(panel,0x5c9d20,root,title ? menu : btn,17,30,250,300);
+    if (title) geom(menu,0x5c9d20,panel,btn,20,30,200,240);
+    geom(btn,0x5c9e94,title ? menu : panel,0,15,18,70,30);
+    write(btn,{0xb0:title ? 0x443070 : 0x44924c,0xb4:form,0x148:1});
+    if (!hovered) write(panel,{0x58:0});
+    if (change) change(m,ctx);
+    if (!viaPump) return JSON.parse(JSON.stringify(probe(m,ctx,surface,0x31305253)));
+    let enter;
+    const code = {
+        0x4167e4: [0x55, 0x8b, 0xec, 0x83, 0xc4, 0xd8, 0x53, 0x56, 0x57],
+        0x41f11e: [0xe8, 0xc1, 0x76, 0xff, 0xff],
+    };
+    const ptr = p => ({readU32:()=>m.u32(p), readU8:()=>m.u8(p),
+        readByteArray:()=>Uint8Array.from(code[p]), toUInt32:()=>p});
+    const path = 'C:\\Fixtures\\SR.exe', rpc = {};
+    vm.runInNewContext(source + '\n' + pump, {ptr, rpc, send:()=>assert.fail('streamed target'),
+        Interceptor:{attach(p,c) { assert.equal(p.toUInt32(),0x4167e4); enter=c.onEnter; },flush(){}},
+        Process:{platform:'windows',arch:'ia32',mainModule:{base:ptr(0x400000),size:0x251000,path}}});
+    assert.equal(rpc.exports.install(path,'SR01'),true);
+    assert.equal(rpc.exports.latestTarget(),null);
+    const hook = returnAddress => enter.call({returnAddress:ptr(returnAddress),
+        context:{eax:ptr(hyp),edx:ptr(owner),ebx:ptr(ctx.ebx)}});
+    hook(ctx.returnAddress);
+    const a = rpc.exports.latestTarget();
+    hook(ctx.returnAddress);
+    const b = rpc.exports.latestTarget();
+    hook(0x421e1d);
+    assert.equal(rpc.exports.latestTarget(),null);
+    return JSON.parse(JSON.stringify([a,b]));
+};
+const enter = f('title'), select = f('free_play_selector');
+assert.deepEqual(enter,{point:[87,93],hovered:true});
+assert.deepEqual(select,{point:[67,63],hovered:true});
+assert.deepEqual(f('free_play_selector',null,false),{point:[67,63],hovered:false});
+assert.deepEqual(f('title',m => m.set(m.btn+0x6c,19)),{point:[87,94],hovered:true});
+assert.deepEqual(f('title',m => m.set(m.btn+0x68,180)),{point:[227,93],hovered:true});
+[
+    (m,c) => c.returnAddress=0x421e1d, // wrong wait family
+    (m,c) => c.ebx=m.form,
+    m => m.set(0x5dc744,0x58c624),
+    m => m.set(0x5dc76c,0x58cd38), // ranking global
+    m => m.set(m.owner+0x34,1), // already posted/resolving
+    m => m.set(m.form+0x80,0), // no playable row
+    m => m.set(m.form+0x7c,1), // different selection
+    m => m.set(m.form,0x58d100), // ranking VMT
+    m => m.set(m.list+0x10,2),
+    m => m.set(m.list,0x5c9d20),
+    m => m.set(m.str,0x32305253), // wrong title chart
+    m => m.set(m.str-4,5),
+    m => m.set(0x5fd120,1), // difficulty changed
+    m => m.set(0x5fd121,1), // autoplay
+    m => m.set(0x57dd6e,1), // forced autoplay
+    m => m.set(m.btn+0x2c,m.root),
+    m => m.set(m.panel+0x54,m.btn), // captured route overrides hit-test
+    m => m.set(m.btn+0x27,0), // rejects hit-test
+    m => m.set(m.btn+0x25,0), // hidden
+    m => m.set(m.btn+0x148,0), // OnClick disabled
+    m => m.set(m.btn+0xb0,0x4492ec), // Exit, not Play
+    m => m.set(m.btn+0xb4,m.hyp),
+    m => m.set(m.btn+0x70,0),
+    m => m.set(m.btn+0x68,480), // outside parent clip
+    m => m.set(m.form+0x64,m.panel), // alias/cycle
+    m => { const u=m.u32; let n=0; m.u32 = p => p===m.btn+0x68 ? u(p)+n++ : u(p); }, // torn layout
+    m => { const u=m.u32; m.u32 = p => { if (p===m.rows) throw Error('unreadable'); return u(p); }; },
+].forEach((negative,i)=>assert.equal(f('free_play_selector',negative),null,'negative '+i));
+assert.deepEqual(f('title',null,true,true),
+    [{observation:1,surface:'title',...enter},{observation:2,surface:'title',...enter}]);
+assert.deepEqual(f('free_play_selector',null,true,true),
+    [{observation:1,surface:'free_play_selector',...select},{observation:2,surface:'free_play_selector',...select}]);
+assert.deepEqual(f('free_play_selector',m=>m.set(m.form+0x70,0),true,true), [null,null]);
+console.log('Hy Free Play typed snapshot: 5 positive / 27 negative; 3 installed-pump controls');

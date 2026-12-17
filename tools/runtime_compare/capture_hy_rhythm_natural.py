@@ -1,0 +1,221 @@
+"""Observe one natural chart timeout in a fresh, owned Windows SR.exe child."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+from queue import Empty, Full, Queue
+import struct
+import sys
+from threading import Event
+from time import monotonic, monotonic_ns, sleep
+
+from capture_hy_inline import TITLE_TIMEOUT, VERSION, verified_game
+from native import hy_sr_rhythm as rhythm, hy_sr_ui_pump as ui
+from native.hy_rhythm_receipt import Row
+from native.hy_sr_freeplay_navigation import Target, run_free_play_route
+from native.windows_game_input import foreground_owned_client, tap_owned_client
+
+PROFILE = Path(__file__).with_name("profiles") / "hy_sr_rhythm_natural.json"
+
+
+def _profile(game):
+    spec = json.loads(PROFILE.read_text(encoding="utf-8"))
+    config = spec["observer"]
+    if config["mode"] != "natural" or config["tag"] != "SR01":
+        raise ValueError("chart_profile_unavailable")
+    pack = game / "Song" / config["tag"] / "Song.pak"
+    if pack.resolve(strict=True) != pack or not pack.is_file() or pack.stat().st_size != 234114:
+        raise ValueError("chart_profile_unavailable")
+    with pack.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != spec["pack_sha256"]:
+            raise ValueError("chart_profile_unavailable")
+    # Fresh unlock/config state, not a copied save from an earlier role.
+    if any(p.suffix.casefold() == ".sav" for p in game.iterdir()):
+        raise ValueError("chart_profile_unavailable")
+    return config
+
+
+def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
+            wait=sleep, timeout=TITLE_TIMEOUT):
+    inbox, overflow, detached, dead = Queue(maxsize=2), Event(), Event(), Event()
+    start = monotonic_ns()
+    session = None
+    award = None
+    child = device.spawn([str(exe)], cwd=str(cwd), stdio="pipe")
+
+    def unreadable():
+        return overflow.is_set() or detached.is_set()
+
+    def receipt(message, data):
+        try:
+            inbox.put_nowait((message, data, monotonic_ns() - start))
+        except Full:
+            overflow.set()
+
+    def disconnected(reason, *_):
+        if reason == "process-terminated":
+            dead.set()
+        detached.set()
+
+    try:
+        progress("attach")
+        session = device.attach(child)
+        session.on("detached", disconnected)
+        probe = ui.SCRIPT.with_name("hy_sr_freeplay_probe.js").read_text(encoding="utf-8")
+        nav = session.create_script(probe + "\n" + ui.SCRIPT.read_text(encoding="utf-8"))
+        native = session.create_script(rhythm.SCRIPT.read_text(encoding="utf-8"))
+        native.on("message", receipt)
+        nav.load()
+        native.load()
+        if (nav.exports_sync.install(str(exe), config["tag"]) is not True
+                or native.exports_sync.install(str(exe), config) is not True):
+            return None, "site_unavailable"
+        progress("wait_title")
+        device.resume(child)
+        title_deadline = now() + timeout
+        play_arm_ns = None
+        bound_window = None
+        observer_failure = None
+
+        def await_target(surface, after, point):
+            if point is not None:
+                budget = 1.5
+            else:
+                budget = max(0, title_deadline - now()) if surface == "title" else 12
+            deadline = now() + budget
+            while not unreadable() and inbox.empty() and now() < deadline:
+                row = nav.exports_sync.latest_target()
+                if (type(row) is dict and row.keys() == {"observation","surface","point","hovered"}
+                        and type(row["point"]) is list):
+                    value = Target(row["observation"], row["surface"], tuple(row["point"]), row["hovered"])
+                    if value.valid_after(surface, after) and (point is None or (value.hovered and value.point == point)):
+                        return value
+                wait(.02)
+            return None
+
+        def tap(point, gate):
+            # Counts requested pairs, not game actions. Failure stops the route.
+            nonlocal play_arm_ns, bound_window
+            playing = tap.count == 1
+            tap.count += 1
+
+            def admit():
+                nonlocal play_arm_ns
+                if (not gate() or unreadable() or not inbox.empty()
+                        or native.exports_sync.progress() != "waiting_free_play"):
+                    return False
+                if playing:
+                    play_arm_ns = monotonic_ns() - start
+                return True
+
+            if bound_window is None and not playing:
+                bound_window = foreground_owned_client(child)
+            if bound_window is None:
+                return "native_input_foreground_refused"
+            error = tap_owned_client(child, size=(640,480), point=point, before_press=admit,
+                                     recheck=True, expected_window=bound_window)
+            if error is None:
+                progress("wait_first_timeout" if playing else "wait_selector")
+            return error
+
+        tap.count = 0
+
+        def await_perform(_seq):
+            nonlocal award, observer_failure
+            target = config["target"]
+            row = Row(1, target["index"], target["clock"], target["lane"])
+            deadline = now() + 32
+            while not unreadable() and now() < deadline:
+                try:
+                    message, data, stamp = inbox.get(timeout=min(.1, max(0, deadline - now())))
+                except Empty:
+                    continue
+                if play_arm_ns is None or stamp <= play_arm_ns or unreadable():
+                    observer_failure = "observer_refused"
+                    return False
+                try:
+                    rhythm.decode_message(message, data, target=row, mode="natural")
+                except rhythm.RhythmUnavailable:
+                    label = message.get("payload") if type(message) is dict else None
+                    observer_failure = ("perform_not_reached" if label == "phase_unobserved"
+                                        else "timeout_unobserved" if label == "trial_unobserved"
+                                        else "observer_refused")
+                    return False
+                award = dict(message["payload"]["fields"])
+                return not unreadable()
+            return False
+
+        outcome = run_free_play_route(await_target, tap, await_perform)
+        if outcome != "perform":
+            progress_state = native.exports_sync.progress()
+            if progress_state in ("waiting_free_play", "free_play_entered", "perform_verified",
+                                  "context_unavailable", "trial_mismatch", "phase_unobserved", "trial_unobserved"):
+                progress(progress_state)
+            if outcome == "perform_unobserved":
+                if observer_failure is not None:
+                    outcome = observer_failure
+                elif unreadable() or progress_state in ("context_unavailable", "trial_mismatch"):
+                    outcome = "observer_refused"
+                elif progress_state in ("waiting_free_play", "free_play_entered", "phase_unobserved"):
+                    outcome = "perform_not_reached"
+                else:
+                    outcome = "timeout_unobserved"
+            return None, outcome
+        return award, None
+    finally:
+        try:
+            if not dead.is_set():
+                device.kill(child)
+        except exited_error:
+            pass
+        finally:
+            if session is not None and not session.is_detached:
+                session.detach()
+        progress("closed")
+
+
+def capture(game, progress):
+    if os.name != "nt" or struct.calcsize("P") != 8:
+        return None, "host_unavailable"
+    try:
+        cwd, exe = verified_game(game, adapted=False)
+        config = _profile(cwd)
+    except (OSError, ValueError, KeyError):
+        return None, "stock_fixture_unverified"
+    try:
+        import frida
+        if frida.__version__ != VERSION:
+            return None, "provider_unavailable"
+        return observe(frida.get_local_device(), cwd, exe, config, frida.ProcessNotFoundError, progress=progress)
+    except ImportError:
+        return None, "provider_unavailable"
+    except Exception:
+        return None, "host_unavailable"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("game", type=Path)
+    args = parser.parse_args()
+    closed = False
+
+    def progress(category):
+        nonlocal closed
+        if category == "closed":
+            closed = True
+        print("HY_RHYTHM_NATIVE_PHASE=" + category, file=sys.stderr, flush=True)
+
+    verdict, failure = capture(args.game, progress)
+    if verdict is None:
+        print("HY_RHYTHM_NATURAL=" + failure, flush=True)
+    else:
+        print("HY_RHYTHM_NATURAL=" + json.dumps(verdict, separators=(",",":")), flush=True)
+    code = 2 if verdict is None else 0
+    if closed and os.name == "nt":
+        os._exit(code)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

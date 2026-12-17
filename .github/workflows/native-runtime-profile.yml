@@ -12,7 +12,7 @@ on:
         description: Original game profile
         type: choice
         required: true
-        options: [entis-yosuga, entis-yosuga-config, hy-sr, hy-sr-next, hy-sr-next-ja-jp-compatibility, hy-sr-voiced-ja-jp-compatibility]
+        options: [entis-yosuga, entis-yosuga-config, hy-sr, hy-sr-next, hy-sr-next-ja-jp-compatibility, hy-sr-voiced-ja-jp-compatibility, hy-sr-rhythm-natural]
 permissions:
   contents: read
 jobs:
@@ -24,6 +24,7 @@ jobs:
         with:
           persist-credentials: false
       - run: py -3.12 -B -m unittest discover -s tools/runtime_compare -q
+      - run: node --test tools/runtime_compare/test_hy_sr_freeplay_probe.cjs tools/runtime_compare/test_hy_sr_rhythm.js
       - name: Measure Japanese code-page compatibility in Win32
         shell: pwsh
         run: ./tools/runtime_compare/windows_codepage/run.ps1
@@ -47,10 +48,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Provision and preflight the Windows render endpoint
-        if: inputs.profile == 'hy-sr' || inputs.profile == 'hy-sr-next' || inputs.profile == 'hy-sr-next-ja-jp-compatibility' || inputs.profile == 'hy-sr-voiced-ja-jp-compatibility'
+        if: inputs.profile == 'hy-sr' || inputs.profile == 'hy-sr-next' || inputs.profile == 'hy-sr-next-ja-jp-compatibility' || inputs.profile == 'hy-sr-voiced-ja-jp-compatibility' || inputs.profile == 'hy-sr-rhythm-natural'
         shell: pwsh
         run: ./tools/runtime_compare/windows_render/run.ps1
-      - name: Compare the two owned runtimes through the game profile
+      - name: Run the selected owned game profile
         shell: pwsh
         env:
           GAME_PROFILE: ${{ inputs.profile }}
@@ -60,7 +61,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $id = ''
           $compatProfiles = @('hy-sr-next-ja-jp-compatibility', 'hy-sr-voiced-ja-jp-compatibility')
-          $hyProfiles = @('hy-sr', 'hy-sr-next') + $compatProfiles
+          $hyProfiles = @('hy-sr', 'hy-sr-next', 'hy-sr-rhythm-natural') + $compatProfiles
           $compat = @()
           if ($env:GAME_PROFILE -cin $compatProfiles) {
             $compat = @('--ja-jp-compatibility')
@@ -130,6 +131,10 @@ jobs:
               $godot = Join-Path $codecRoot 'godot/Godot_v4.7-stable_win64_console.exe'
               $codec = Join-Path $codecRoot 'build/Release/yzk_codec.dll'
               & py -3.12 -B tools/runtime_compare/compare_entis_owned.py "$game" "$godot" "$run" --route config --windows-codec "$codec"
+              exit $LASTEXITCODE
+            }
+            if ($env:GAME_PROFILE -ceq 'hy-sr-rhythm-natural') {
+              & py -3.12 -B tools/runtime_compare/capture_hy_rhythm_natural.py "$game"
               exit $LASTEXITCODE
             }
             $godotZip = Join-Path $run 'godot.zip'
