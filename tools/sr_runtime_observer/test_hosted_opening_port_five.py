@@ -132,6 +132,47 @@ class PortFiveProtectedTest(unittest.TestCase):
             self.assertIn("ORIGINAL_PAIR=NOT_RUN",out.getvalue())
             self.assertEqual("PRESEED=MODELED PORT_GRAPHICAL=OBSERVED VERIFIED_PAIRS=5 TERMINAL_INPUT=NONE" in out.getvalue(),ok)
 
+    def test_exact_failure_only_schema_and_public_output(self):
+        base=b"PORT_A01_FIVE_LIVE=NOT_RUN stage=batch_trace_order"
+        row=base+b" phase=down_receipt edge=2 reason=trace_same_marker_tick\n"
+        failure=five.verified_result(2,row)
+        self.assertEqual(failure[0],"input_or_transport_unverified")
+        self.assertEqual(five.verified_result(2,base+b"\n"),"input_or_transport_unverified")
+        for rc,report in ((0,row),(124,row),(2,row+row),(2,row.replace(b"edge=2",b"edge=6")),
+                          (2,row.replace(b" edge=2",b"")),
+                          (2,row.replace(b"down_receipt",b"down_arm")),
+                          (2,row.replace(b"batch_trace_order",b"batch_trace_late")),
+                          (2,row.replace(b"down_receipt",b"role_teardown")),
+                          (2,row.replace(b"trace_same_marker_tick",b"secret_path_or_token"))):
+            with self.subTest(report=report,rc=rc):
+                self.assertEqual(five.verified_result(rc,report),"five_edges_unverified")
+        with patch.object(five,"run",return_value=failure),redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(five.main(),2)
+        self.assertEqual(out.getvalue(),
+            "OPENING_STORY_PORT_FIVE=NOT_RUN STAGE=input_or_transport_unverified PRESEED=NOT_RUN "
+            "PORT_GRAPHICAL=NOT_RUN ORIGINAL_PAIR=NOT_RUN DETAIL_PHASE=down_receipt DETAIL_EDGE=2 "
+            "DETAIL_REASON=trace_same_marker_tick\n")
+
+    def test_child_detail_can_only_escape_after_confirmed_cleanup(self):
+        obs=Mock()
+        for clean in (True,False):
+            report=io.BytesIO(b"PORT_A01_FIVE_LIVE=NOT_RUN stage=port_batch_process_exit"
+                              b" phase=process_exit reason=retirement_unverified\n")
+            with patch.object(five,"matrix_has_no_children",return_value=True),\
+                 patch.object(five,"matrix_drain_adopted_children",
+                              side_effect=["confirmed","confirmed" if clean else "unverified"]),\
+                 patch.object(five,"private_child",side_effect=[0,2]),\
+                 patch.object(seed,"private_env",return_value={"PATH":"/usr/bin:/bin"}),\
+                 patch.object(seed,"handle_cancel",return_value=nullcontext()),\
+                 patch.object(five.tempfile,"TemporaryFile",return_value=report):
+                result=five.run_owned(Path("/synthetic/private"),Path("/synthetic/private/game"),
+                                      Path("/synthetic/godot"),obs)
+            if clean:
+                self.assertEqual(result[0],"terminal_or_retirement_unverified")
+                self.assertEqual(result[1].phase,"process_exit")
+            else:
+                self.assertEqual(result,"owned_children_unverified")
+
 
 if __name__=="__main__":
     unittest.main()

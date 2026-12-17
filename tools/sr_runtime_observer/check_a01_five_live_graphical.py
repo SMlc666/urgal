@@ -4,7 +4,6 @@ import argparse
 from contextlib import ExitStack
 import os
 from pathlib import Path
-import re
 import secrets
 import select
 import subprocess
@@ -21,6 +20,7 @@ import hosted_opening as opening
 from hosted_free_play_pair import fresh_game
 from hosted_port_room_route import _owner_scope
 from opening_a01_port_batch_wire import marker, need
+from opening_a01_port_five_diagnostic import Failure, ERRORS
 from opening_a01_port_five_graphical import Role, observe_owned_port_batch
 from opening_first_route import OwnedOpeningWindow
 
@@ -54,12 +54,12 @@ class Cues:
         raise ValueError("port_batch_cue_limit")
 
 
-def run(godot,game,xvfb):
+def run(godot,game,xvfb,*,failure):
     """Caller supplies the authorized, private pinned NoSync extraction."""
     need(not any(os.environ.get(k) for k in (*AMBIENT,"XENVIRONMENT")),"port_batch_ambient")
     need(all(isinstance(p,Path) and p.is_absolute() for p in (godot,game,xvfb))
          and xvfb.name=="Xvfb","port_batch_paths")
-    with ExitStack() as stack:
+    with ExitStack() as stack, failure.remember():
         folder=Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="urgal-first-edge-"))).resolve()
         err=stack.enter_context(tempfile.TemporaryFile(dir=folder))
         fresh_game(game,opening.diagnostic_nosync_ini)
@@ -68,6 +68,7 @@ def run(godot,game,xvfb):
         rc,payload=planner_output(opening,obs,folder,godot,game)
         plan=vetted_plan(rc,payload)
         obs.STOP.checkpoint()
+        failure.at("display_start")
         _,creds,server_owned=_display(stack,folder,xvfb)
         challenge,nonce=[secrets.token_hex(16).encode("ascii") for _ in range(2)]
         env={"PATH":"/usr/bin:/bin","HOME":str(folder),"TMPDIR":str(folder),"LC_ALL":"C.UTF-8",
@@ -78,6 +79,7 @@ def run(godot,game,xvfb):
         args=[str(godot),"--display-driver","x11","--rendering-method","gl_compatibility","--audio-driver","Dummy",
               "--resolution","640x480","--position","0,0","--path",str(ROOT),"--script",str(SCRIPT),
               "--","--actor-batch-writer"]
+        failure.at("app_ready")
         app=subprocess.Popen(args,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=err,bufsize=0,umask=0o077)
         stack.callback(stop,app)
         out=Cues(app.stdout.fileno())
@@ -105,7 +107,8 @@ def run(godot,game,xvfb):
 
         role=Role(window,owner,app,godot,game,folder/"letter-state",challenge,nonce,ready,verify_fixture,verify_live)
         result=observe_owned_port_batch(role,plan,lambda p:p is plan,lambda:out.next(.150),out.next,
-                                        lambda:out.next(.095),checkpoint)
+                                        lambda:out.next(.095),checkpoint,failure=failure)
+        failure.at("process_exit")
         checkpoint()
         need(result==RESULT and app.wait(timeout=4)==0,"port_batch_process_exit")
         err.seek(0)
@@ -113,26 +116,28 @@ def run(godot,game,xvfb):
         tail=app.stdout.read(1281)
         need(len(log)<16385 and b"SCRIPT ERROR" not in log and b"ObjectDB instances" not in log
              and len(tail)<1281 and b"BA01 " not in tail,"port_batch_process_tail")
+        failure.at("role_teardown")
     need(opening.matrix_drain_adopted_children()=="confirmed","port_batch_owned_cleanup")
     return result
 
 
-def main():
+def main(failure):
     p=argparse.ArgumentParser(description=__doc__)
     for name in ("godot","game","xvfb"):
         p.add_argument("--"+name,required=True,type=Path)
     a=p.parse_args()
     with handle_cancel(obs):
-        row=run(*(v.resolve(strict=True) for v in (a.godot,a.game,a.xvfb)))
+        row=run(*(v.resolve(strict=True) for v in (a.godot,a.game,a.xvfb)),failure=failure)
         obs.STOP.checkpoint()
     need(row==RESULT,"port_batch_result")
     print("PORT_A01_FIVE_LIVE=OBSERVED PRESEED=MODELED ROLE=port PAIRS=5 TERMINAL_INPUT=NONE ORIGINAL=NOT_RUN")
 
 
 if __name__=="__main__":
+    failure=Failure()
     try:
-        main()
-    except (OSError,ValueError,TypeError,RuntimeError,subprocess.SubprocessError) as err:
-        why=str(err)
-        print("PORT_A01_FIVE_LIVE=NOT_RUN stage="+(why if re.fullmatch(r"[a-z_]{2,75}",why) else "port_batch_setup"))
+        main(failure)
+    except ERRORS as err:
+        failure.record(err)
+        print(failure.child_row())
         raise SystemExit(2) from None

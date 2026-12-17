@@ -1,18 +1,17 @@
 """Protected, bounded port-only five-edge graphical fixture."""
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
 
 import hosted_opening_port_seed as seed
+from opening_a01_port_five_diagnostic import MAX_REPORT, Detail, fixed, parse
 from hosted_opening import ROOT, matrix_drain_adopted_children, matrix_has_no_children, private_child
 
 MODE = "story-port-five-graphical-virtual"
 FIXTURE = ROOT/"tools/sr_runtime_observer/check_a01_five_live_graphical.py"
 SUCCESS = b"PORT_A01_FIVE_LIVE=OBSERVED PRESEED=MODELED ROLE=port PAIRS=5 TERMINAL_INPUT=NONE ORIGINAL=NOT_RUN\n"
-ROW = re.compile(rb"PORT_A01_FIVE_LIVE=NOT_RUN stage=([a-z_]{2,75})\n")
 STAGES = seed.STAGES | frozenset(("owned_children_unverified","editor_bootstrap_unverified",
                                  "five_edges_unverified","private_display_unverified","live_role_unverified",
                                  "input_or_transport_unverified","seed_or_target_unverified",
@@ -31,14 +30,20 @@ def verify_scope(env, args):
 
 
 def verified_result(rc, report):
-    if type(rc) is not int or type(report) is not bytes or len(report)>160:
+    if type(rc) is not int or type(report) is not bytes or len(report)>MAX_REPORT:
         return "five_edges_unverified"
     if rc==0 and report==SUCCESS:
         return "five_edges_observed"
-    row = ROW.fullmatch(report) if rc==2 else None
+    row = parse(report) if rc==2 else None
     if row is None:
         return "five_edges_unverified"
-    tag = row[1]
+    tag,detail = row
+    stage = stage_for(tag)
+    return (stage,detail) if detail is not None else stage
+
+
+def stage_for(tag):
+    tag = tag.encode("ascii")
     if tag in {b"fixture_x_start",b"fixture_x_owner",b"fixture_x_display_occupied",b"fixture_x_empty_cookie"}:
         return "private_display_unverified"
     if tag in {b"live_setup_owner",b"live_setup_window",b"port_batch_setup_scope",b"port_batch_setup_server",
@@ -90,7 +95,7 @@ def run_owned(run, game, godot, obs):
             return "owned_children_unverified"
         obs.STOP.checkpoint()
         report.seek(0)
-        return verified_result(rc,report.read(161))
+        return verified_result(rc,report.read(MAX_REPORT+1))
 
 
 def run(env, args):
@@ -119,11 +124,20 @@ def main():
         stage = str(exc) if str(exc) in STAGES else "source_or_cleanup_unverified"
     except (OSError,KeyError,ValueError,RuntimeError,TypeError,subprocess.SubprocessError):
         stage = "source_or_cleanup_unverified"
+    detail = None
+    if type(stage) is tuple:
+        band, row = stage
+        if (type(row) is Detail and fixed(row.tag,row.phase,row.edge,row.reason)==row
+                and band==stage_for(row.tag) and band in STAGES):
+            stage,detail = band,row
+        else:
+            stage = "five_edges_unverified"
     success = stage=="five_edges_observed"
     print("OPENING_STORY_PORT_FIVE="+("OBSERVED" if success else "NOT_RUN")+" STAGE="+stage
           +(" PRESEED=MODELED PORT_GRAPHICAL=OBSERVED VERIFIED_PAIRS=5 TERMINAL_INPUT=NONE" if success
             else " PRESEED=NOT_RUN PORT_GRAPHICAL=NOT_RUN")
-          +" ORIGINAL_PAIR=NOT_RUN",flush=True)
+          +" ORIGINAL_PAIR=NOT_RUN"
+          +(detail.fields(lambda key:"DETAIL_"+key.upper()) if detail is not None else ""),flush=True)
     return 0 if success else 2
 
 
