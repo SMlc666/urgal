@@ -30,6 +30,24 @@ def settled_wait_gap(left, right):
     return {"original_ms": gap(left), "port_ms": gap(right)}
 
 
+PORT_PACING = re.compile(r"HY_PORT_PACING cell_delay_units=(?:[0-9]{1,4}|[12][0-9]{4}|30000)"
+                         r" user_delay_percent=(?:[0-9]{1,2}|100) total_chars=[0-9]{1,4} skip_at_wait=[01]")
+
+
+def port_pacing_receipt(path):
+    # Never publish the Godot log; copy only one explicitly validated scalar line.
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(65537)
+    except OSError:
+        return None
+    if len(data) > 65536:
+        return None
+    lines = [line for line in data.decode("utf-8", errors="replace").splitlines()
+             if PORT_PACING.fullmatch(line)]
+    return lines[0] if len(lines) == 1 else None
+
+
 def compare_owned(game, godot, run, codec, *, advance=False):
     candidate = command(["git", "rev-parse", "HEAD^{tree}"], 10, capture=True)
     tree = candidate.stdout.strip().decode("ascii", errors="replace")
@@ -91,6 +109,8 @@ def compare_owned(game, godot, run, codec, *, advance=False):
     right = io.BytesIO("".join(json.dumps(row) + "\n" for row in rows).encode())
     outcome = compare(profile, io.BytesIO(original_trace), right)
     if advance and outcome["status"] == "pass":
+        pacing = port_pacing_receipt(run / "godot.log")
+        print(pacing or "HY_PORT_PACING=UNAVAILABLE", flush=True)
         outcome["settled_wait_gap_ms"] = settled_wait_gap(
             [json.loads(line) for line in original_trace.splitlines()], rows)
     outcome["port_tree"] = tree
