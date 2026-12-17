@@ -429,9 +429,10 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height, MeiChromaSampling
         int minimum = 255;
         int maximum = 0;
     };
+    using SpatialBlocks = std::array<std::array<int8_t, kBlockArea>, 16>;
     const auto reconstruct_rows = [&](size_t first_row, size_t end_row,
         LumaRange *row_luma) noexcept {
-        std::array<std::array<int8_t, kBlockArea>, 16> spatial;
+        SpatialBlocks spatial;
         for (size_t by = first_row; by < end_row; ++by) {
             int &row_minimum = row_luma ? row_luma[by].minimum : minimum_luma;
             int &row_maximum = row_luma ? row_luma[by].maximum : maximum_luma;

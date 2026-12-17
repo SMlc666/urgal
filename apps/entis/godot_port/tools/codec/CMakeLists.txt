@@ -164,7 +164,9 @@ endif()
 target_include_directories(yzk_codec_core_objects BEFORE PRIVATE "${YZK_ERISAN_INCLUDE_DIR}")
 target_include_directories(yzk_codec_core_objects PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${AU_SOURCE_DIR}/src")
 if(MSVC)
-  target_compile_options(yzk_codec_core_objects PRIVATE /FIcstdint)
+  # The pinned arc_unpacker registry header uses std::string without
+  # including <string>; GNU's other headers supply it transitively.
+  target_compile_options(yzk_codec_core_objects PRIVATE /FIcstdint /FIstring)
   target_compile_definitions(yzk_codec_core_objects PRIVATE NOMINMAX)
 else()
   target_compile_options(yzk_codec_core_objects PRIVATE -include cstdint)
