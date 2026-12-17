@@ -134,6 +134,47 @@ class PassiveL(TestCase):
         with self.assertRaisesRegex(Unobserved,"passive_l_owner"):
             self.push(obs,2325,233)
 
+
+    def test_terminal_optics_do_not_reopen_an_owned_scored_path(self):
+        for fault,reason in (("none",passive.CLEAR_SUPPORT),("foreign",passive.UNKNOWN_PIXELS),
+                             ("floor",passive.SEARCH_FLOOR)):
+            for role,rgb565 in (("original",True),("port",False)):
+                with self.subTest(fault=fault,role=role):
+                    obs=self.begin(role,rgb565=rgb565)
+                    self.through(obs,205,rgb565=rgb565)
+                    self.assertEqual(obs.x,205)
+                    self.assertTrue(obs.beyond)
+                    self.assertIsNone(obs.done)
+                    image=self.p.render(None,rgb565=rgb565)
+                    if fault=="foreign":
+                        x,y,_=self.ref.shapes[205,0][0][0]
+                        image.putpixel((x,y),tuple((128+c)%256 for c in image.getpixel((x,y))))
+                    result=self.push(obs,2495 if fault=="floor" else 2485,image=image)
+                    self.assertEqual((result.reason,result.beyond_window,result.disappearance,result.native_miss),
+                                     (reason,"STILL_VISIBLE","UNRESOLVED","NOT_VERIFIED"))
+                    with self.assertRaisesRegex(Unobserved,"passive_l_owner"):
+                        self.push(obs,2510,201)  # a later image can never resume this track
+
+    def test_generated_clef_support_losses_are_not_actual_occlusion(self):
+        g=self.p.first
+        clef=Image.new("RGB",(64,160),(2,2,2))  # generated full conservative occlusion
+        ref=passive.References(g.ref,g.staff,g.stem,g.letter,clef,self.p.score_atlas,self.p.score_frame)
+        image=self.p.render(None)
+        self.assertEqual(ref.unresolved_terminal(image,205,4),passive.CLEF_SUPPORT)
+        self.assertEqual(ref.unresolved_terminal(image,205,8),passive.SEARCH_FLOOR)
+
+    def test_host_refuses_terminal_explanation_without_already_verified_beyond(self):
+        from dataclasses import asdict
+        import hosted_free_play_passive_l as host
+        label=passive.CLEAR_SUPPORT
+        bare=passive.Result("OBSERVED","SAMPLED_BOTH_SIDES","NOT_VERIFIED","UNRESOLVED",label)
+        with self.assertRaises(ValueError):
+            host.checked(asdict(bare),selector=host.OBSERVED)
+        good=replace(bare,beyond_window="STILL_VISIBLE")
+        self.assertEqual(host.checked(asdict(good),selector=host.OBSERVED)["disappearance"],"UNRESOLVED")
+        with self.assertRaises(ValueError):
+            host.checked(asdict(replace(good,native_miss="OBSERVED")),selector=host.OBSERVED)
+
     def test_frozen_and_foreign_stem_or_letter_cannot_pass(self):
         obs = self.begin()
         with self.assertRaisesRegex(Unobserved,"passive_l_frozen"):

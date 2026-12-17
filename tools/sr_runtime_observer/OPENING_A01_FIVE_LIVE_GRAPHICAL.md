@@ -105,16 +105,18 @@ No elapsed number is emitted and no input or timing rule is changed.
 
 A target projection can advance from its exact pending row to its
 exact next generation before, inside, or after the inner X11 sampling
-bracket but within its outer file receipt. These are fixed refused
+bracket but within its outer file receipt. These are fixed torn-bracket
 subtypes, not an observation of stable pixels. A newer generation with
 the same target on every typed read is distinguished from a promotion.
 Any other changed projection remains an unclassified tear. The worker still denies any
 tear except the narrowly proven pending publication below.
 
-A single pending-to-exact-target publication **after** an inner bracket
-that observed pending twice and did not read a drawable may be joined
-before any accepted target sample or SETTLED cue. It carries no pixels
-or timestamps. The next independent brackets must use the exact
+A single pending-to-exact-target publication can be joined if the inner
+bracket began in pending and never requested a drawable. The second
+typed read may still be pending or may already prove the exact target.
+Publication before the first inner read remains refused. The join is
+allowed only before any accepted target sample or SETTLED cue, and
+carries no pixels or timestamps. The next independent brackets use the exact
 promoted generation, retain room and actor, and corroborate changed
 stable body and the child cue within the original release-based
 deadline. A second tear, different generation, owner/recorder loss,

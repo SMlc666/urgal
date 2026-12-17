@@ -17,10 +17,10 @@ REFUSALS = frozenset((
     "passive_l_shifted_note","passive_l_motion","passive_l_frozen","passive_l_scope","passive_l_aperture",
     "passive_l_window_cover","passive_l_capture_transport",
 ))
-TRACK_REASONS = frozenset((
-    "passive_l_sample_gap","passive_l_follow_deadline","passive_l_note_unresolved",
+TRACK_REASONS = witness.NOTE_UNRESOLVED_REASONS | {
+    "passive_l_sample_gap","passive_l_follow_deadline",
     "passive_l_visible_at_left_boundary","passive_l_capture_incomplete",
-))
+}
 FAULTS = (OSError,ValueError,RuntimeError,SubprocessError)
 # Pinned private Godot child: no stdout/stderr or exception strings escape.
 ANCHOR_EXIT = {
@@ -73,7 +73,9 @@ def checked(detail, *, selector):
             or beyond not in (ABSENT,"STILL_VISIBLE") or disappearance not in (ABSENT,"UNRESOLVED")
             or detail["native_miss"] != ABSENT or (crossing != ABSENT and approach == ABSENT)
             or (beyond != ABSENT and crossing == ABSENT)
-            or (disappearance == "UNRESOLVED") != (reason == "passive_l_note_unresolved")):
+            or (disappearance == "UNRESOLVED") != (reason in witness.NOTE_UNRESOLVED_REASONS)
+            or (reason in witness.NOTE_UNRESOLVED_REASONS-{witness.NOTE_UNRESOLVED}
+                and beyond != "STILL_VISIBLE")):
         raise ValueError("invalid passive state")
     if selector != OBSERVED:
         if detail != result(NOT_ARMED):

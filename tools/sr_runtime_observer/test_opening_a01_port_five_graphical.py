@@ -3,6 +3,9 @@ from contextlib import contextmanager
 import os
 import struct
 import unittest
+from unittest.mock import patch
+
+import opening_a01_port_first_graphical as first_graphical
 
 from opening_a01_ordinary_batch_ledger import Ledger, _outline
 from opening_a01_port_batch_wire import BatchWire, Binding
@@ -31,6 +34,7 @@ class Session:
         self.armed_images=0
         self.pending_reads=0
         self.settled_reads=0
+        self.edge1_image_reads=[]
 
     def model_event(self,kind,check):
         self.h.tap.prepare_dispatch(kind)
@@ -56,6 +60,17 @@ class Session:
             self.phase="pending"
             self.started=self.r.now
             self.pending_reads=0
+        if self.phase=="pending" and self.active[0]==1 and (self.fault or "").startswith("within_"):
+            self.pending_reads+=1
+            placement=3 if self.fault=="within_before_inner" else 4
+            if self.pending_reads==placement:
+                increment=2 if self.fault=="within_wrong_generation" else 1
+                target=self.active[1]+2 if self.fault=="within_wrong_target" else self.active[1]
+                self.current=(self.current[0]+increment,b"actor batch wait %d"%target)
+                if self.fault=="within_late":
+                    self.r.advance(g.POST_MS+1)
+            if self.fault=="within_foreign" and self.pending_reads==6:
+                return b"%s %d %s"%(b"c"*32,*self.current)
         if self.phase=="pending" and self.active[0]==4:
             self.pending_reads+=1
             placement={"tear_before_inner":3,"tear_within_inner":4,"tear_after_inner":5,
@@ -82,6 +97,8 @@ class Session:
 
     def image(self):
         self.r.advance(2)
+        if self.active[0]==1:
+            self.edge1_image_reads.append((self.phase,self.pending_reads))
         if self.phase=="armed":
             self.armed_images+=1
             if self.fault=="source_span" and self.armed_images==1:
@@ -200,7 +217,6 @@ class PortBatchGraphicalTest(unittest.TestCase):
     def test_edge_four_projection_promotion_is_never_stable_or_another_click(self):
         for fault,reason in (
             ("tear_before_inner","target_publish_before_inner"),
-            ("tear_within_inner","target_publish_within_inner"),
             ("tear_unknown","target_bracket_torn_unclassified"),
             ("tear_target_heartbeat","target_generation_advanced"),
         ):
@@ -245,6 +261,52 @@ class PortBatchGraphicalTest(unittest.TestCase):
                 self.assertEqual(f.sent,[KEY_PRESS,KEY_RELEASE]*3)
                 self.assertEqual(f.writes[-1][:2],(b"ACK",3))
                 self.assertFalse(f.retired)
+
+    def test_exact_edge_one_publication_within_inner_requires_fresh_target_pixels(self):
+        f=Session("within_positive")
+        with f.handle() as run:
+            self.assertEqual(run(),{"status":"OBSERVED","stage":"port_five_retired",
+                                    "verified_pairs":5,"preseed":"MODELED"})
+        # The two inner projections disagree at reads 3/4. In production
+        # that bracket sees None first and never even asks for X pixels.
+        # Only later independently stable samples qualified the first edge.
+        self.assertNotIn(("pending",3),f.edge1_image_reads)
+        self.assertNotIn(("pending",4),f.edge1_image_reads)
+        self.assertGreaterEqual(len(f.edge1_image_reads),2)
+        self.assertEqual(f.sent,[KEY_PRESS,KEY_RELEASE]*5)
+        self.assertEqual([(kind,i) for kind,i,_ in f.writes],
+                         [(kind,i) for i in range(1,6) for kind in (b"ARM",b"ACK")]+[(b"END",5)])
+        self.assertTrue(f.retired)
+
+    def test_edge_one_other_inner_placements_and_bad_packets_still_refuse(self):
+        for fault,why,reason in (
+            ("within_before_inner","port_live_torn","target_publish_before_inner"),
+            ("within_wrong_generation","port_live_torn","target_bracket_torn_unclassified"),
+            ("within_wrong_target","port_batch_projection",None),
+            ("within_foreign","port_live_projection",None),
+            ("within_late","port_live_torn","target_publish_within_inner"),
+            ("within_forged_pixels","port_live_torn","target_publish_within_inner"),
+        ):
+            with self.subTest(fault=fault):
+                f=Session(fault)
+                bracket=first_graphical._bracket
+
+                def insert_inadmissible_image(*args):
+                    r=bracket(*args)
+                    if fault=="within_forged_pixels" and r.before is None and r.after==g.Wait(f.edges[0].target):
+                        from dataclasses import replace
+                        return replace(r,image=f.r.pages[1])
+                    return r
+
+                with patch.object(first_graphical,"_bracket",insert_inadmissible_image):
+                    with f.handle() as run,self.assertRaisesRegex(Unobserved,f"^{why}$"):
+                        run()
+                self.assertEqual(f.sent,[KEY_PRESS,KEY_RELEASE])
+                self.assertEqual(f.writes[-1][:2],(b"ACK",1))
+                self.assertFalse(f.retired)
+                if reason is not None:
+                    detail=f.diagnostic.detail
+                    self.assertEqual((detail.phase,detail.edge,detail.reason),("target_pixels",1,reason))
 
     def test_phase_exact_before_cleanup_and_no_inferred_input(self):
         controls=(

@@ -28,6 +28,14 @@ SCORE_FRACTION = .96
 MIN_SCORE_SUPPORT = 3
 ROLES = ("original","port")
 NOT_VERIFIED = "NOT_VERIFIED"
+NOTE_UNRESOLVED = "passive_l_note_unresolved"
+SEARCH_FLOOR = "passive_l_terminal_search_floor"
+CLEF_SUPPORT = "passive_l_terminal_clef_support_limited"
+UNKNOWN_SUPPORT = "passive_l_terminal_support_incomplete"
+CLEAR_SUPPORT = "passive_l_terminal_staff_on_support"
+UNKNOWN_PIXELS = "passive_l_terminal_appearance_unresolved"
+NOTE_UNRESOLVED_REASONS = frozenset((NOTE_UNRESOLVED,SEARCH_FLOOR,CLEF_SUPPORT,UNKNOWN_SUPPORT,
+                                    CLEAR_SUPPORT,UNKNOWN_PIXELS))
 
 
 @dataclass(frozen=True)
@@ -78,6 +86,8 @@ class References:
         stem = {(x,y): stem[27+x,66+y] for x in range(27) for y in range(66)
                 if stem[27+x,66+y] != stem[0,0] and (x,y) not in glyph}
         self.shapes = {}
+        self._clef_limited = set()
+        self._staff = staff.copy()
         for x in range(FIRST_TRACK_X,640):
             for dy in DRAW_OFFSETS:
                 groups = []
@@ -88,6 +98,12 @@ class References:
                     groups.append(points[::max(1,len(points)//28)])
                 if min(map(len,groups)) >= 16:
                     self.shapes[x,dy] = groups
+                elif cursor_bin(x)[0] > NOTE_PCM+BAD and all(
+                        sum(x+dx < 640 and _delta(c,sheet[x+dx-154,Y_BASE+dy+y-300]) >= 28
+                            for (dx,y),c in ink.items()) >= 16 for ink in (stem,glyph)):
+                    # Both passes had support before the conservative
+                    # union of possible clef phases removed it.
+                    self._clef_limited.add((x,dy))
         if any((x,0) not in self.shapes for x in (238,239,280,400,504,616)):
             raise Unobserved("passive_l_anchor_stencil")
 
@@ -114,6 +130,39 @@ class References:
                       if (shape := self.shapes.get((x,dy)))
                       and all(_matches(px, group, 15, .89) for group in shape)]
         return candidates[0] if len(candidates) == 1 else None
+
+    def unresolved_terminal(self, image, last_x, limit):
+        """Classify one already-refused sample; never return a tracked note.
+
+        This is an optical statement over the existing motion and model
+        support, not evidence of removal, actual clef phase, or native MISS.
+        """
+        if last_x-limit < FIRST_TRACK_X:
+            return SEARCH_FLOOR
+        keys = [(x,dy) for x in range(last_x-limit,last_x+1) for dy in DRAW_OFFSETS]
+        missing = [k for k in keys if k not in self.shapes]
+        if missing:
+            return CLEF_SUPPORT if all(k in self._clef_limited for k in missing) else UNKNOWN_SUPPORT
+
+        px = _pixels(image)
+        staff = _pixels(self._staff,(486,180))
+        for key in keys:
+            excludes = False
+            for group in self.shapes[key]:
+                disjoint = 0
+                for x,y,ink in group:
+                    base = staff[x-154,y-300]
+                    if _delta(px[x,y],base) > 13:
+                        return UNKNOWN_PIXELS
+                    # The raw background radius (13) and the existing
+                    # foreground radius (15) must be strictly disjoint.
+                    disjoint += int(_delta(base,ink)>28)
+                # A glyph whose best matching count cannot reach the exact
+                # foreground floor is excluded only within this aperture.
+                excludes |= len(group)-disjoint < .89*len(group)
+            if not excludes:
+                return UNKNOWN_SUPPORT
+        return CLEAR_SUPPORT
 
 
 @dataclass(frozen=True)
@@ -199,7 +248,9 @@ class Observer:
         if track is None:
             # May be unknown foreground, overlapping clef or clipped stencil.
             # Never skip that frame to attach a later note to this track.
-            self.done = self.result("passive_l_note_unresolved",absent=True)
+            reason = (self.ref.unresolved_terminal(shot.image,self.x,self._motion_limit(t))
+                      if self.beyond else NOTE_UNRESOLVED)
+            self.done = self.result(reason,absent=True)
             return self.done
         x,dy = track
         if dy:
@@ -209,14 +260,16 @@ class Observer:
             self.done = self.result("passive_l_visible_at_left_boundary")
         return self.done
 
+    def _motion_limit(self,t):
+        elapsed = t.end-self.previous.begin
+        return min(MAX_ADVANCE,(elapsed*PIXELS_PER_SEC+10**9-1)//10**9+2)
+
     def _advance(self,x,t):
         if self.first is None:
             self.first = self.change = t
         else:
-            elapsed = t.end-self.previous.begin
-            limit = min(MAX_ADVANCE,(elapsed*PIXELS_PER_SEC+10**9-1)//10**9+2)
             step = self.x-x
-            if step < 0 or step > limit:
+            if step < 0 or step > self._motion_limit(t):
                 raise Unobserved("passive_l_motion")
             if not step and t.end-self.change.end > MAX_HOLD_MS*NS_MS:
                 raise Unobserved("passive_l_frozen")

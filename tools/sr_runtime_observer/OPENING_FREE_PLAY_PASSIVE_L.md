@@ -102,3 +102,20 @@ guard passes. The same rule refuses digit zero painted into a higher
 blank cell if its authored appearance is distinguishable, and fails
 reference preparation closed if it cannot be distinguished. This is
 appearance only, not a new native score or miss claim.
+
+After both the crossing and the beyond-BAD visibility are already
+verified, a terminal unresolved sample may describe a limitation of
+the optical aperture. The existing bracket-to-bracket motion bound
+defines possible same-note origins. If that range reaches below the
+observer's x198 floor, no clean-support claim is made (the actual
+staff starts clipping at x163, not x198). The union of possible clef
+cels can also remove otherwise adequate source template support; that
+is a support limitation, not proof that the captured clef hid the note.
+Only when all admissible positions and known offsets have adequate
+two-pass support outside that union, and the sample agrees with the
+authored staff at all those points, can the report say that the staff
+is clear **on that support**. At least one required foreground pass
+per template must be excluded by nonoverlapping RGB tolerances.
+The same role's already checked score, clock and recorder still apply.
+No new sample, action, gap repair, native disappearance or miss
+classification, and no advancement to another note is authorized.
