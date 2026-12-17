@@ -178,3 +178,48 @@ overlap that point. Runtime routing or host delivery may still differ.
 Neither the diagnostic nor the source-only artwork observation changes
 the point, the 1.5 s budget, required fresh native hover, owned-window
 checks, or one-pair input rule.
+
+
+## Optional passive first-key window (no input)
+
+`capture_hy_rhythm_natural.py --observe-first-key-window GAME_DIR` uses
+the same launch-owned, pinned stock Windows child, Normal/manual SR01
+profile and two ordinary menu clicks. It sends no keys and will not
+retry the route. The existing default command and natural judgment
+packet stay unchanged.
+
+On the exact PE32 image above, the candidate and tier come from chart
+cursor math at `441385..44150C`. Then `4415E3` calls `440E64` to
+poll the system keyboard (`GUID_SysKeyboard` created into
+`unit+248h` at `43A6D5..43A6F3`). At `440E8B`, the stdcall
+`GetDeviceData` has returned: EAX still contains the actual HRESULT,
+the wrapper's stack-local count is live, and the active Perform thread,
+unit, caller, original source bytes, and exact outer frame are pinned.
+Do not substitute the wrapper's final EAX: it maps a lost device and an
+empty successful queue to the same zero. The observer adds only this
+generic read-only post-poll instruction hook, with no code or data edits
+beyond the normal interceptor and no scene-specific address. Window
+ownership or visible rendering by itself does not prove a keyboard poll.
+
+A clean candidate requires `DI_OK`, zero buffered records, the
+keyboard method in an OS DirectInput module, the exact row and
+clock-derived tier, and a later `unit+BF0h` match to the observed
+current cursor (native commit `44181C`). Each successive frame starts
+from that exact cursor. Both native chart clock modes are distinctly
+reported (`timer` or `stream`); a backwards cursor, source switch,
+missing read, mismatched score/row or torn commit cannot earn a report.
+A single record or multiple records fail the passive trial instead of
+correlating one of the records to this probe. Loss or overflow in the
+eligible period is reported separately from a clean poll.
+
+The fixed output prefix is `HY_RHYTHM_KEY_WINDOW=`. The packet distinguishes
+the best clean **candidate** tier and whether a nonzero cursor interval was
+wholly inside GOOD. Even a single large step across the whole window can
+produce a GREAT candidate by the native interval math, so it does not
+prove an interior interval. `timing: future_poll_unbounded` is intentional:
+there is no upper bound yet for host notification, ordinary input
+dispatch, and delivery to the **next** qualifying native poll. Do not
+pause the original at this hook, send an L based on the natural
+control's elapsed time, or mistake this packet for a keyed judgment,
+score, rendered bounce, or permission to send a key. This is a prerequisite
+discriminator; the stock Windows passive run must still be performed.
