@@ -28,6 +28,7 @@ class Session:
         self.edges=_outline(self.r.plan)
         self.active=None,None
         self.diagnostic=Failure()
+        self.armed_images=0
 
     def model_event(self,kind,check):
         self.h.tap.prepare_dispatch(kind)
@@ -56,6 +57,12 @@ class Session:
 
     def image(self):
         self.r.advance(2)
+        if self.phase=="armed":
+            self.armed_images+=1
+            if self.fault=="source_span" and self.armed_images==1:
+                self.r.advance(60)
+            if self.fault=="approval_age" and self.armed_images==2:
+                self.r.advance(52)
         index=len(self.wire.seen)//2
         if self.phase in ("pending","armed"):
             index=index-1 if self.phase=="pending" else index
@@ -77,6 +84,7 @@ class Session:
     def arm_cue(self):
         i,src,target,seq=self._drain(b"ARM")
         self.phase="armed"
+        self.armed_images=0
         if self.fault=="direction" and i==2:
             src,target=target,src
         if self.fault=="generation" and i==2:
@@ -164,6 +172,8 @@ class PortBatchGraphicalTest(unittest.TestCase):
             ("direction","app_arm_echo","cue_unverified",2,2),
             ("missing","up_receipt","trace_late",2,4),
             ("arm","down_arm","trace_not_ready",1,0),
+            ("source_span","fresh_authorize","sample_span_unverified",1,0),
+            ("approval_age","fresh_preflight","approval_age_unverified",1,0),
             ("ack_channel","app_ack","transport_unverified",1,2),
             ("pending","target_pending","pending_unverified",1,2),
             ("extra","record_end","trace_order",None,10),

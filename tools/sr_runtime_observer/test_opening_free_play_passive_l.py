@@ -45,6 +45,17 @@ class PassiveL(TestCase):
                 return result
         return obs.finish()
 
+
+    def test_unseparable_authored_shape_and_zero_score_refuse_separately(self):
+        g = self.p.first
+        clear = Image.new("RGB",g.stem.size,g.stem.getpixel((0,0)))
+        with self.assertRaisesRegex(Unobserved,"^passive_l_anchor_stencil$"):
+            passive.References(g.ref,g.staff,clear,g.letter,self.p.clef,self.p.score_atlas,self.p.score_frame)
+        repeated = self.p.score_atlas.copy()
+        repeated.paste(repeated.crop((0,0,12,20)),(0,20))
+        with self.assertRaisesRegex(Unobserved,"^passive_l_anchor_score$"):
+            passive.References(g.ref,g.staff,g.stem,g.letter,self.p.clef,repeated,self.p.score_frame)
+
     def test_same_exact_moving_l_zero_award_reaches_both_sides_and_far_bin(self):
         for role,rgb565 in (("original",True),("port",False)):
             with self.subTest(role=role):

@@ -120,7 +120,7 @@ def diagnose(owned_role, restore_game, private_child, diagnostic_nosync_ini, rea
                 raise Unobserved(stage)
         stage = "fresh_profile_unverified"
         fresh_game(game, diagnostic_nosync_ini)
-        stage = "anchor_extract"
+        stage = "anchor_directory_unverified" if passive else "anchor_extract"
         anchors.mkdir(mode=0o700)
         env = dict(common, SR_FREE_PLAY_GAME=str(game), SR_FREE_PLAY_ANCHORS=str(anchors),
                    SR_FREE_PLAY_APPROVED="1")
@@ -128,21 +128,34 @@ def diagnose(owned_role, restore_game, private_child, diagnostic_nosync_ini, rea
             env["SR_FREE_PLAY_CONTINUATION"] = "1"
         if passive:
             env.update(SR_FREE_PLAY_PASSIVE_PROBE="1", SR_FREE_PLAY_HIT_PROBE="1")  # Authored anchors only.
-        if private_child(obs, [godot, "--path", str(script.parents[2]), "--headless",
-                               "--audio-driver", "Dummy", "--script", str(script)], env, 40) != 0:
+        if passive:
+            stage = "anchor_child_unverified"
+        status = private_child(obs, [godot, "--path", str(script.parents[2]), "--headless",
+                                    "--audio-driver", "Dummy", "--script", str(script)], env, 40)
+        if status != 0 or (passive and type(status) is not int):
+            if passive:
+                stage = passive_l.anchor_child_stage(status)
             raise Unobserved(stage)
         if reap_children() != "confirmed":
             stage = "anchor_cleanup"
             raise Unobserved(stage)
+        if passive:
+            stage = "anchor_inventory_unverified"
         if anchors.is_symlink() or frozenset(p.name for p in anchors.iterdir()) != expected_refs:
             raise Unobserved(stage)
+        if passive:
+            stage = "anchor_selector_refs_unverified"
         refs = References.load(anchors)
         note_refs = first_note.References.load(anchors) if continuation else None
-        passive_refs = passive_l.witness.References.load(anchors) if passive else None
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        if passive:
+            stage = "anchor_passive_refs_unverified"
+            passive_refs = passive_l.witness.References.load(anchors)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         obs.STOP.checkpoint()
         if passive and (stage == "anchor_cleanup" or reap_children() != "confirmed"):
             return 2  # An unsettled reader never produces publicly relayable role rows.
+        if passive and stage == "anchor_passive_refs_unverified":
+            stage = passive_l.anchor_reference_stage(exc)
         return _write(report, {role: _role_stage(stage, continuation, passive) for role in ROLES},
                       continuation=continuation,passive=passive)
 

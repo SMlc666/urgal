@@ -6,7 +6,7 @@ func _extend_captures(engine: UrgalKogadoHyEngine, title: HySurfaceRenderer,
 		extra: HyExtraUiRenderer, game: String, captures: Dictionary) -> bool:
 	if OS.get_environment("SR_FREE_PLAY_CONTINUATION") != "1" \
 			or extra.song_select_focus_period("play") != 12:
-		return false
+		return _reject_anchor(BAD_NOTE_FORM)
 	var renderer := HyMusicuRenderer.new()
 	renderer.configure(title)
 	if not renderer.set_musicu_form(engine.get_dfm_form("TMusicUnit")) \
@@ -14,7 +14,7 @@ func _extend_captures(engine: UrgalKogadoHyEngine, title: HySurfaceRenderer,
 			or renderer.tree.event_name("SheetP", "OnDraw") != "SheetPDraw" \
 			or renderer.tree.rect("BGPanel") != Rect2i(0, 0, 640, 300) \
 			or renderer.tree.rect("SheetP") != Rect2i(154, 300, 486, 180):
-		return false
+		return _reject_anchor(BAD_NOTE_FORM)
 
 	# Native loads the BGPIC selected by Init. This pinned pack must contain
 	# precisely the supported static arrangement, with no timed mutations.
@@ -22,7 +22,7 @@ func _extend_captures(engine: UrgalKogadoHyEngine, title: HySurfaceRenderer,
 	var wrong := HyPackVFSProvider.new()
 	if not song.open(engine.song_archive_path("SR01"), engine.codec) \
 			or not wrong.open(engine.song_archive_path("SR02"), engine.codec):
-		return false
+		return _reject_anchor(BAD_NOTE_ART)
 	var shape := PackedStringArray()
 	for raw: String in UrgalCp932Decoder.decode(song.read_entry("Anime.txt")).split("\n"):
 		var line := raw.split("//", true, 1)[0].replace(" ", "").replace("\t", "").strip_edges()
@@ -30,31 +30,31 @@ func _extend_captures(engine: UrgalKogadoHyEngine, title: HySurfaceRenderer,
 			shape.append(line.to_lower())
 	if shape != PackedStringArray(["[load]", "bgpic,0,songbg.jpg", "[init]", "t0,bgpic,0,0",
 			"[before]", "[perform]", "[after]"]):
-		return false
+		return _reject_anchor(BAD_NOTE_ART)
 	var art := song.read_entry("songbg.jpg")
 	if art.is_empty() or art != song.read_entry("songbg"):
-		return false
+		return _reject_anchor(BAD_NOTE_ART)
 	var bg := UrgalSurface.from_bytes(art)
 	var negative := UrgalSurface.from_bytes(wrong.read_entry("songbg"))
 	if not _save_asset(captures, "sr01_init_picture", bg, Vector2i(640, 300)) \
 			or not _save_asset(captures, "sr02_picture_control", negative, Vector2i(640, 300)):
-		return false
+		return _reject_anchor(BAD_NOTE_ART)
 	for rec: Array in [["sr_staff", "SR/SongSheet", Vector2i(486, 180)],
 			["sr_stem_atlas", "SR/SongNote", Vector2i(135, 132)],
 			["sr_letter_atlas", "SR/SongAlphabet", Vector2i(270, 69)]]:
 		if not _save_asset(captures, rec[0], title.load_surface(rec[1]), rec[2]):
-			return false
+			return _reject_anchor(BAD_NOTE_ART)
 
 	# Read the source note independently of the player's parser/projection.
 	if not _verify_chart(game, song.read_entry("song")):
-		return false
+		return _reject_anchor(BAD_NOTE_CHART)
 
 	extra._song.set_state("BtnPlay", {"enabled": true})
 	if extra.hit_test_song_select(Vector2i(321, 445)) != "play":
-		return false
+		return _reject_anchor(BAD_NOTE_FORM)
 	for phase in range(3):
 		if not extra.render_song_select(game, engine.codec, "SR01", "play", 4*phase, "", false):
-			return false
+			return _reject_anchor(BAD_NOTE_ART)
 		captures["sr01_play_focus_%d" % phase] = title.framebuffer.surface.image.duplicate()
 	return true
 

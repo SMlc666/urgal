@@ -167,6 +167,44 @@ class BatchTest(unittest.TestCase):
             r.ledger.authorize(None,None)
         self.assertEqual(len(r.issued),n)
 
+
+    def test_fixed_freshness_subtypes_keep_old_reason_and_stop_before_input(self):
+        for fault,wanted in (
+            ("span","sample_span_unverified"),("order","sample_order_unverified"),
+            ("age","sample_age_unverified"),("approval","approval_age_unverified"),
+            ("cohort","settled_cohort_age_unverified"),
+        ):
+            with self.subTest(fault=fault):
+                r=Generated("port")
+                r.open()
+                if fault in ("approval","cohort"):
+                    if fault=="cohort":
+                        r.advance(model.PRE_MS-4)
+                        token=r.ledger.authorize(r.frame(1162,0),r.tape())
+                        r.advance(1)
+                    else:
+                        token=r.prepare(0)
+                        r.advance(model.FRESH_MS-1)
+                    operation=lambda:r.preflight(0,token)
+                else:
+                    if fault!="order":
+                        r.advance(model.STABLE_MS)
+                    frame=r.frame(1162,0,fault="stale_capture" if fault=="span" else None)
+                    if fault=="order":
+                        frame=replace(frame,sample=replace(frame.sample,
+                            interval=Interval(frame.sample.interval.begin-NS_MS,frame.sample.interval.end)))
+                        r.frames.append(frame)
+                    if fault=="age":
+                        r.advance(model.FRESH_MS+1)
+                    operation=lambda:r.ledger.authorize(frame,r.tape())
+                with self.assertRaisesRegex(model.Refused,"^readback_stale$") as rejection:
+                    operation()
+                self.assertEqual(rejection.exception.readback_freshness,wanted)
+                self.assertEqual(r.ledger.summary()["stage"],"readback_stale")
+                self.assertEqual((r.issued,r.delivered),([],[]))
+                with self.assertRaisesRegex(model.Refused,"^readback_stale$"):
+                    r.ledger.authorize(None,None)
+
     def test_five_receipts_derived_from_both_canonical_shape_and_other_positions(self):
         for role in ("original","port"):
             for plan in (outline(),outline(620,(12,22,12,22,12))):

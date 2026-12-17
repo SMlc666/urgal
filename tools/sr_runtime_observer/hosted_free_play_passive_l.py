@@ -1,5 +1,6 @@
 """Protected first-L passive receipt and one-use same-role PLAY handoff."""
 from dataclasses import asdict
+from enum import Enum
 from subprocess import SubprocessError
 
 import opening_free_play_passive_l as witness
@@ -21,6 +22,32 @@ TRACK_REASONS = frozenset((
     "passive_l_visible_at_left_boundary","passive_l_capture_incomplete",
 ))
 FAULTS = (OSError,ValueError,RuntimeError,SubprocessError)
+# Pinned private Godot child: no stdout/stderr or exception strings escape.
+ANCHOR_EXIT = {
+    61:"anchor_pins_or_scope",62:"anchor_engine_boot",63:"anchor_title",
+    64:"anchor_selector_form",65:"anchor_selector_paint",66:"anchor_note_form",
+    67:"anchor_note_art",68:"anchor_note_chart",69:"anchor_hit_form",
+    70:"anchor_hit_asset",71:"anchor_passive_score_form",72:"anchor_png_write",
+}
+ANCHOR_STOP = {"opening_child_timeout":"anchor_child_timeout",
+               "opening_child_signalled":"anchor_child_signalled"}
+ANCHOR_LOAD = {"passive_l_anchor_stencil":"anchor_passive_stencil",
+               "passive_l_anchor_score":"anchor_passive_score_stencil"}
+ANCHOR_STAGES = (frozenset(ANCHOR_EXIT.values()) | frozenset(ANCHOR_STOP.values())
+                 | frozenset(ANCHOR_LOAD.values()) | {"anchor_child_unverified",
+                    "anchor_directory_unverified","anchor_inventory_unverified",
+                    "anchor_selector_refs_unverified","anchor_passive_refs_unverified"})
+
+
+def anchor_child_stage(status):
+    if isinstance(status,Enum) and type(status.value) is str:
+        return ANCHOR_STOP.get(status.value,"anchor_child_unverified")
+    return ANCHOR_EXIT.get(status,"anchor_child_unverified") if type(status) is int else "anchor_child_unverified"
+
+
+def anchor_reference_stage(exc):
+    return (ANCHOR_LOAD.get(str(exc),"anchor_passive_refs_unverified") if type(exc) is Unobserved
+            else "anchor_passive_refs_unverified")
 
 
 def authorized_ci(env):
@@ -58,9 +85,12 @@ def receipt(original, port):
     from hosted_free_play_pair import REPORT_STAGES
     for row in (original,port):
         if (type(row) is not dict or set(row) != {"selector","passive_l"}
-                or type(row["selector"]) is not str or row["selector"] not in REPORT_STAGES):
+                or type(row["selector"]) is not str or row["selector"] not in REPORT_STAGES | ANCHOR_STAGES):
             raise ValueError("invalid passive role")
         checked(row["passive_l"],selector=row["selector"])
+    if (any(row["selector"] in ANCHOR_STAGES for row in (original,port))
+            and original["selector"] != port["selector"]):
+        raise ValueError("passive anchors are shared before either role")
     both = all(row["passive_l"]["crossing"] == "SAMPLED_BOTH_SIDES" for row in (original,port))
     return {"profile":PROFILE,"status":"BOTH_CROSSINGS_SAMPLED" if both else "NOT_RUN","coverage_credit":"NONE",
             **dict(zip(ROLES,(original,port)))}

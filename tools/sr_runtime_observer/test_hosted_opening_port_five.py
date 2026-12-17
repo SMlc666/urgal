@@ -167,6 +167,23 @@ class PortFiveProtectedTest(unittest.TestCase):
                 self.assertEqual((detail.phase,detail.edge,detail.reason),(phase,2,reason))
                 self.assertEqual(five.verified_result(0,report),"five_edges_unverified")
 
+
+    def test_stale_detail_scope_and_legacy_report(self):
+        tag=b"PORT_A01_FIVE_LIVE=NOT_RUN stage=readback_stale"
+        legacy=tag+b" phase=fresh_approval edge=1 reason=approval_unverified\n"
+        self.assertEqual(five.verified_result(2,legacy)[1].phase,"fresh_approval")
+        parts=tag+b" phase=fresh_preflight edge=1 reason=approval_age_unverified\n"
+        stage,detail=five.verified_result(2,parts)
+        self.assertEqual(stage,"five_edges_unverified")
+        self.assertEqual((detail.phase,detail.edge,detail.reason),
+                         ("fresh_preflight",1,"approval_age_unverified"))
+        for row in (parts.replace(b"fresh_preflight",b"fresh_authorize"),
+                    parts.replace(b"fresh_preflight",b"down_send"),
+                    parts.replace(b"readback_stale",b"permission_unverified"),
+                    parts.replace(b"approval_age_unverified",b"time_over_55ms"),
+                    parts.replace(b"edge=1",b"edge=0")):
+            self.assertEqual(five.verified_result(2,row),"five_edges_unverified")
+
     def test_child_detail_can_only_escape_after_confirmed_cleanup(self):
         obs=Mock()
         for clean in (True,False):

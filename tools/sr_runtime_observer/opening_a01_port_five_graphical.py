@@ -150,7 +150,9 @@ def _drive(rows,ledger,anchor,tap,wire,send,armed_cue,target_cue,retired_cue,che
         need(r.sample.interval.begin>=before.sample.interval.end
              and _body(r.sample.image)==_body(before.sample.image)
              and _preserved(before.sample.image,r.sample.image),"port_batch_source_changed")
+        failure.at("fresh_authorize",ordinal)
         token=ledger.authorize(r,tap.prefix())
+        failure.at("fresh_preflight",ordinal)
         fresh=_source(rows,step.source)
         ledger.preflight(token,fresh,tap.prefix())
 
