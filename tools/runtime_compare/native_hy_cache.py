@@ -32,12 +32,13 @@ def _regular(path):
     )
 
 
-def _command(home):
+def _command():
     if not GPG.is_file():
         raise CacheRefused("PROVIDER_UNAVAILABLE")
     return [
-        str(GPG), "--no-options", "--no-default-keyring", "--homedir", home.as_posix(),
-        "--batch", "--yes",
+        # Git for Windows GPG can misinterpret a drive-letter --homedir.
+        # Run in the already-created disposable home and use a relative dot.
+        str(GPG), "--no-options", "--no-keyring", "--homedir", ".", "--batch", "--yes",
         "--no-tty", "--pinentry-mode", "loopback", "--no-symkey-cache",
         "--passphrase-fd", "0",
     ]
@@ -99,11 +100,11 @@ def decrypt(source, target, key, *, size=ZIP_SIZE, digest=ZIP_SHA256, canary_dia
         # symmetric decryption and does not open a public keyring.
         with candidate.open("xb") as output, (home / "status").open("w+b") as status:
             done = subprocess.run(
-                _command(home) + [
+                _command() + [
                     "--status-fd", "2", "--max-output", str(size),
                     "--output", "-", "--decrypt", source.absolute().as_posix(),
                 ],
-                input=pass_input, stdout=output, stderr=status, timeout=240, check=False,
+                input=pass_input, stdout=output, stderr=status, cwd=home, timeout=240, check=False,
             )
             oversized = os.fstat(status.fileno()).st_size > 65536
             status.seek(0)
@@ -149,11 +150,11 @@ def seed_canary(target):
         src = home / "synthetic.zip"
         src.write_bytes(CANARY_DATA)
         done = subprocess.run(
-            _command(home) + [
+            _command() + [
                 "--rfc4880", "--force-mdc", "--cipher-algo", "AES256", "--compress-algo", "none",
                 "--output", target.absolute().as_posix(), "--symmetric", src.as_posix(),
             ],
-            input=_key_bytes(CANARY_KEY), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            input=_key_bytes(CANARY_KEY), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=home,
             timeout=30, check=False,
         )
         if done.returncode != 0 or not _regular(target):
