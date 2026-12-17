@@ -59,3 +59,9 @@ field table, MesWin is +0x78, MesBack +0x50, MesText +0x58 and MesWait
 +0x5c. The authored tree places MesText under MesBack under MesWin; the
 marker is a separate sibling. A wrong parent is not a ready message wait.
 Godot emits both presentation kinds at the same settled-frame boundary.
+
+The two-wait route reports the observer-clock interval between the
+verified letter and the following settled message. This diagnostic
+includes the ordinary advance and reveal; it does not measure input
+delivery, the first visible glyph, audio, or display completion. It is
+not a pass/fail timing tolerance.

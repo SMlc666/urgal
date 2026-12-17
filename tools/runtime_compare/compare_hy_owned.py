@@ -21,6 +21,15 @@ def not_run(reason):
     return {"status":"not_run","first":{"kind":reason}}, 2
 
 
+def settled_wait_gap(left, right):
+    # Both streams have already passed the exact two-wait comparison.
+    # These are observer-clock intervals, not first-glyph or scanout times.
+    def gap(rows):
+        first, second = rows[1:3]
+        return (second["t_us"] - first["t_us"] + 500) // 1000
+    return {"original_ms": gap(left), "port_ms": gap(right)}
+
+
 def compare_owned(game, godot, run, codec, *, advance=False):
     candidate = command(["git", "rev-parse", "HEAD^{tree}"], 10, capture=True)
     tree = candidate.stdout.strip().decode("ascii", errors="replace")
@@ -81,6 +90,9 @@ def compare_owned(game, godot, run, codec, *, advance=False):
         rows = project(profile, "right", f)
     right = io.BytesIO("".join(json.dumps(row) + "\n" for row in rows).encode())
     outcome = compare(profile, io.BytesIO(original_trace), right)
+    if advance and outcome["status"] == "pass":
+        outcome["settled_wait_gap_ms"] = settled_wait_gap(
+            [json.loads(line) for line in original_trace.splitlines()], rows)
     outcome["port_tree"] = tree
     return outcome, {"pass":0, "diff":1, "not_run":2}[outcome["status"]]
 
