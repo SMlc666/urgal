@@ -18,6 +18,10 @@ on:
         type: choice
         options: [third, alternate, primary, cache]
         default: third
+      hy_observe_first_key_window:
+        description: Observe first key window (Hy rhythm only; sends no key)
+        type: boolean
+        default: false
       entis_config_source:
         description: Original ZIP source (Entis Config only)
         type: choice
@@ -276,6 +280,7 @@ jobs:
           HY_DRIVE_ID: ${{ secrets.SR_OPENING_THIRD_DRIVE_FILE_ID }}
           SR_OPENING_EVIDENCE_PASSPHRASE: ${{ ((inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache') || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache')) && secrets.SR_OPENING_EVIDENCE_PASSPHRASE || '' }}
           HY_RHYTHM_SOURCE: ${{ inputs.hy_rhythm_source }}
+          HY_OBSERVE_FIRST_KEY_WINDOW: ${{ inputs.hy_observe_first_key_window }}
           HY_PRIMARY_DRIVE_ID: ${{ inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'primary' && secrets.SR_OPENING_DRIVE_FILE_ID || '' }}
           HY_ALTERNATE_DRIVE_ID: ${{ inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'alternate' && secrets.SR_OPENING_ALTERNATE_DRIVE_FILE_ID || '' }}
         run: |
@@ -390,7 +395,11 @@ jobs:
               exit $LASTEXITCODE
             }
             if ($env:GAME_PROFILE -ceq 'hy-sr-rhythm-natural') {
-              & py -3.12 -B tools/runtime_compare/capture_hy_rhythm_natural.py "$game"
+              $rhythmArgs = @()
+              if ($env:HY_OBSERVE_FIRST_KEY_WINDOW -ceq 'true') {
+                $rhythmArgs += '--observe-first-key-window'
+              }
+              & py -3.12 -B tools/runtime_compare/capture_hy_rhythm_natural.py "$game" @rhythmArgs
               exit $LASTEXITCODE
             }
             $godotZip = Join-Path $run 'godot.zip'

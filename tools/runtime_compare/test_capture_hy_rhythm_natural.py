@@ -10,6 +10,8 @@ import capture_hy_rhythm_natural as host
 
 
 MISS = dict(trigger="timeout", tier=0, score_before=0, score_after=0, motion="unresolved")
+PREDICTIVE = dict(clock_source="stream", best_clean_candidate="good", interior_good_interval=True,
+                  device_refused=False, timing="future_poll_unbounded")
 TITLE, SELECTOR = (19, 48), (623, 412)  # generated; not game coordinates
 def target(n, kind, p, hover):
     return dict(observation=n, surface=kind, point=list(p), hovered=hover)
@@ -45,7 +47,7 @@ class Device:
 
         def install(exe, cfg):
             self.actions.append(("install", exe, nav))
-            return nav and cfg == "SR01" or not nav and cfg["mode"] == "natural"
+            return nav and cfg == "SR01" or not nav and cfg["mode"] in ("natural", "predictive")
         return SimpleNamespace(exports_sync=SimpleNamespace(
             install=install, progress=lambda: self.phase,
             latest_target=lambda: next(self.snapshots, None)),
@@ -60,7 +62,8 @@ class HostTests(unittest.TestCase):
     def drive(self, targets=TARGETS, *, failure_edge=None, payload=MISS, early=False,
               bypass=False, coincident=False, final_stage="perform_verified",
               refused_before_hover=None, refused_after_hover=None,
-              detach_before_hover=False, phase_before_press=None, hover_details=None):
+              detach_before_hover=False, phase_before_press=None, hover_details=None,
+              mode="natural", wire_event="hy.rhythm.judgment"):
         device = Device(targets, final_stage)
         pressed, stages = [], []
         stamp = 1000
@@ -84,7 +87,7 @@ class HostTests(unittest.TestCase):
         def notify(fields):
             if fields is None:
                 return
-            data = {"schema":1,"event":"hy.rhythm.judgment","fields":fields} if isinstance(fields,dict) else fields
+            data = {"schema":1,"event":wire_event,"fields":fields} if isinstance(fields,dict) else fields
             device.handlers["message"]({"type":"send","payload":data}, None)
 
         def tap(pid, *, point, size, before_press, recheck, expected_window):
@@ -122,6 +125,7 @@ class HostTests(unittest.TestCase):
             return tick
 
         code = json.loads(host.PROFILE.read_text())["observer"]
+        code["mode"] = mode
         with (patch.object(host, "tap_owned_client", side_effect=tap),
               patch.object(host, "foreground_owned_client", return_value=99),
               patch.object(host, "monotonic_ns", side_effect=now_ns)):
@@ -135,6 +139,22 @@ class HostTests(unittest.TestCase):
         (award, failure), pressed, stages = self.drive()
         self.assertEqual((award,failure,pressed),(MISS,None,[TITLE,SELECTOR]))
         self.assertEqual(stages,["attach","wait_title","wait_selector","wait_first_timeout","closed"])
+
+    def test_predictive_stage_has_only_two_navigation_clicks_and_no_key(self):
+        args = dict(mode="predictive", wire_event="hy.rhythm.key-window")
+        (award, failure), pressed, stages = self.drive(payload=PREDICTIVE, **args)
+        self.assertEqual((award, failure, pressed), (PREDICTIVE, None, [TITLE, SELECTOR]))
+        self.assertIn("observe_first_key_window", stages)
+        (award, failure), pressed, _ = self.drive(payload="predictive_input_seen", **args)
+        self.assertEqual((award, failure, pressed), (None, "predictive_input_seen", [TITLE, SELECTOR]))
+        for bad_wire in (dict(timing="ready"), dict(interior_good_interval=1),
+                         dict(best_clean_candidate="bad"), dict(clock_source="wall_clock"), dict(key_sent=1)):
+            (award, failure), _, _ = self.drive(payload={**PREDICTIVE, **bad_wire}, **args)
+            self.assertEqual((award, failure), (None, "observer_refused"))
+        for mode, wire, wrong in (("natural", "hy.rhythm.key-window", PREDICTIVE),
+                                  ("predictive", "hy.rhythm.judgment", MISS)):
+            (award, failure), _, _ = self.drive(mode=mode, payload=wrong, wire_event=wire)
+            self.assertEqual((award, failure), (None, "observer_refused"))
 
     def test_early_or_failed_release_prevents_receipt_credit(self):
         cases = (dict(early=True),dict(failure_edge=SELECTOR),dict(failure_edge=TITLE),dict(bypass=True))

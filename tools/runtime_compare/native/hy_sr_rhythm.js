@@ -5,6 +5,8 @@ const BASE = 0x400000, SIZE = 0x251000;
 const START = 0x421be4, FRAME = 0x441200, KEY = 0x44183c, SCORE = 0x4410e8;
 const FREE_PLAY = 0x4221d7, PERFORM = 0x43e9c8, BUFFERED = 0x4415d2, IMMEDIATE = 0x44162f;
 const MISS = 0x4414c8, KEY_ZERO = 0x4418eb;
+const POLL = 0x440e64, POLL_RETURN = 0x440e8b, PERFORM_POLL = 0x4415e8;
+const KEYBOARD_GUID = [0x61,0x2b,0x1d,0x6f,0xa0,0xd5,0xcf,0x11,0xbf,0xc7,0x44,0x45,0x53,0x54,0,0];
 const SCORERS = [KEY_ZERO, 0x441920, 0x441954, 0x441977];
 const UNIT_SLOT = 0x5dc750, UNIT_GLOBAL = 0x5882d0, UNIT_TYPE = 0x589a78;
 const MAX_CURSOR = 0x7fffffff;
@@ -29,7 +31,7 @@ function record(value, keys) {
 function valid(c) {
     const row = r => record(r, 'clock,index,lane') && integer(r.index, 0, c.count - 1)
         && integer(r.clock, 1, MAX_CURSOR - 14112) && integer(r.lane, 0, 7);
-    return record(c, 'count,mode,next,scan,tag,target') && typeof c.mode === 'string' && /^(natural|keyboard)$/.test(c.mode) && typeof c.tag === 'string' && /^[A-Za-z0-9]{4}$/.test(c.tag)
+    return record(c, 'count,mode,next,scan,tag,target') && typeof c.mode === 'string' && /^(natural|keyboard|predictive)$/.test(c.mode) && typeof c.tag === 'string' && /^[A-Za-z0-9]{4}$/.test(c.tag)
         && integer(c.count, 2, 65536) && integer(c.scan, 0x1e, 0x27)
         && row(c.target) && row(c.next)
         && c.next.index === c.target.index + 1 && c.next.clock > c.target.clock;
@@ -76,6 +78,8 @@ function install(path, config) {
         return false;
     const tag = chartTag(config.tag);
     const {target, next, count, scan, mode} = config;
+    const predictive = mode === 'predictive';
+    const forecast = {best: 0, inside_good: false, device_refused: false};
     let session = null;
     function finish(value) {
         if (!terminal) {
@@ -101,13 +105,66 @@ function install(path, config) {
             && u32(unit + 0x229) === tag && rowMatches(row, target)
             && rowMatches(rowAt(chart, next.index), next) && ordinary(row);
     }
-    function timing(frame, ebp) {
-        invariant(ebp === frame.ebp);
-        const current = u32(ebp - 0x30);
+    function distanceFor(frame, current) {
         invariant(integer(current, frame.previous, MAX_CURSOR));
         return target.clock <= frame.previous ? frame.previous - target.clock + 1
             : Math.max(0, target.clock - current);
     }
+    function timing(frame, ebp) {
+        invariant(ebp === frame.ebp);
+        return distanceFor(frame, u32(ebp - 0x30));
+    }
+    const tierFor = d => d <= 1764 ? 3 : d <= 7056 ? 2 : d <= 14112 ? 1 : 0;
+
+    // Only passive. This is after GetDeviceData returned, not the next poll.
+    function observePoll() {
+        const frame = context(this);
+        const c = this.context, esp = reg(c, 'esp');
+        if (!frame || esp !== frame.ebp - 0xb8 || u32(esp + 8) !== PERFORM_POLL) return;
+        invariant(reg(c, 'ebp') === frame.ebp && reg(c, 'ebx') === frame.unit
+            && sameFrame(frame) && frame.poll === undefined && frame.award?.trigger !== 'buffered_edge');
+        const current = u32(frame.ebp - 0x30);
+        const tier = tierFor(distanceFor(frame, current));
+        const mode = u8(frame.unit + 0x218), stream = u32(frame.unit + 0xbec);
+        invariant(integer(mode, 0, 1) && (mode === 0 || stream !== 0));
+        const clock = mode === 0 ? 'timer' : 'stream';
+        if (!session.clock) {
+            session.clock = clock;
+            session.stream = mode === 0 ? 0 : stream;
+        }
+        invariant(session.clock === clock && (mode === 0 || session.stream === stream));
+        frame.poll = current;
+
+        if (reg(c, 'eax') !== 0) {
+            if (tier !== 0) forecast.device_refused = true; // includes buffer overflow
+            return;
+        }
+        const count = u32(esp);
+        invariant(integer(count, 0, 32));
+        if (count !== 0) {
+            finish('predictive_input_seen'); // never attribute one edge of an unknown/double dose
+            return;
+        }
+
+        if (!tier || frame.award || u32(frame.unit + 0x1c14 + target.lane * 4) !== target.index)
+            return;
+        invariant(rowState(frame.row) === 0 && fresh(frame.unit)
+            && s32(frame.unit + 0x1c8c + target.lane * 4) === tier);
+        const device = u32(frame.unit + 0x248);
+        invariant(storage(device, 4));
+        const vtable = u32(device);
+        invariant(integer(vtable, 0x10000, 0x7fffffd4) && (vtable & 3) === 0);
+        const entry = u32(vtable + 0x28);
+        const module = Process.findModuleByAddress(ptr(entry));
+        invariant(module && /^dinput8?\.dll$/i.test(module.name)
+            && /[\\/](?:syswow64|system32)[\\/]dinput8?\.dll$/i.test(module.path));
+        forecast.best = Math.max(forecast.best, tier);
+        // A coarse update spanning the entire GOOD window may still generate
+        // GREAT by interval geometry, but is not a measured interior interval.
+        if (frame.previous >= target.clock - 7056 && current <= target.clock + 7055
+            && current > frame.previous) forecast.inside_good = true;
+    }
+
     try {
         if (!matches(START, [0x55,0x8b,0xec,0x83,0xc4,0xc8,0x53,0x56,0x57])
             || !matches(FRAME, [0x55,0x8b,0xec,0x81,0xc4,0x60,0xff,0xff,0xff,0x53,0x56,0x57])
@@ -120,6 +177,14 @@ function install(path, config) {
             || ![MISS, ...SCORERS].every(ret => isCall(ret, SCORE))
             || s32(0x57dc7c + scan * 4) !== target.lane)
             return false;
+        if (predictive && (!isCall(PERFORM_POLL, POLL)
+            || !matches(POLL, [0x53,0x51,0x8b,0xd8,0xc7,0x04,0x24,0x20,0,0,0])
+            || !matches(POLL_RETURN-3, [0xff,0x50,0x28,0x3d,0x1e,0,0x07,0x80,0x74,0x07])
+            || !matches(0x441819, [0x8b,0x4d,0xd0,0x89,0x8b,0xf0,0x0b,0,0])
+            || !matches(0x43a6d5, [0x6a,0,0x8d,0x93,0x48,0x02,0,0,0x52,0x68,0xc0,0xd7,0x5c,0,0x68,0x20,0xd7,0x5c,0])
+            || !matches(0x5cd720, KEYBOARD_GUID)))
+            return false;
+        if (predictive) registered.push(Interceptor.attach(ptr(POLL_RETURN), guarded(observePoll)));
         hook(START, function() {
             if (ra(this) !== FREE_PLAY || reg(this.context, 'edx') !== 1) return;
             invariant(session === null);
@@ -149,18 +214,34 @@ function install(path, config) {
                 stage = 'perform_verified';
             }
             invariant(unit === session.unit && chart === session.chart && rowState(frame.row) === 0);
+            if (predictive) invariant(session.committed === undefined || session.committed === frame.previous);
             session.frame = this.frame = frame;
         }, function() {
             const frame = context(this);
             if (!this.frame || this.frame !== frame) return;
             session.frame = null;
             invariant(sameFrame(frame) && frame.key === null);
+            if (predictive) {
+                invariant(frame.poll !== undefined && u32(frame.unit + 0xbf0) === frame.poll);
+                session.committed = frame.poll;
+            }
             if (!frame.award) {
                 invariant(rowState(frame.row) === 0);
                 return;
             }
             const a = frame.award;
             invariant(a.trigger === 'timeout' ? rowState(frame.row) === 1 : a.keyCommitted);
+            if (predictive) {
+                invariant(a.trigger === 'timeout');
+                finish({schema: 1, event: 'hy.rhythm.key-window', fields: {
+                    clock_source: session.clock,
+                    best_clean_candidate: ['none', 'bad', 'good', 'great'][forecast.best],
+                    interior_good_interval: forecast.inside_good,
+                    device_refused: forecast.device_refused,
+                    timing: 'future_poll_unbounded'
+                }});
+                return;
+            }
             if ((mode === 'natural') !== (a.trigger === 'timeout')) {
                 finish('trial_mismatch');
                 return;
@@ -187,7 +268,7 @@ function install(path, config) {
                 && u32(data - 4) === scan && (u8(data) & 0x80) === 0x80);
             const tier = s32(frame.unit + 0x1c8c + 4 * lane);
             const distance = timing(frame, reg(c, 'ebp'));
-            invariant(tier === (distance <= 1764 ? 3 : distance <= 7056 ? 2 : distance <= 14112 ? 1 : -1)
+            invariant(tier === tierFor(distance)
                 && integer(tier, 1, 3));
             frame.key = this.key = {tier};
         }, function() {

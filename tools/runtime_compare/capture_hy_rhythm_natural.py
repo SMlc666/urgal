@@ -1,4 +1,4 @@
-"""Observe one natural chart timeout in a fresh, owned Windows SR.exe child."""
+"""Observe a natural timeout or passive key window in a fresh, owned Windows SR.exe child."""
 import argparse
 import hashlib
 import json
@@ -38,6 +38,10 @@ def _profile(game):
 
 def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
             wait=sleep, timeout=TITLE_TIMEOUT):
+    mode = config["mode"]
+    if mode not in ("natural", "predictive"):
+        return None, "stock_fixture_unverified"
+    predictive = mode == "predictive"
     inbox, overflow, detached, dead = Queue(maxsize=2), Event(), Event(), Event()
     start = monotonic_ns()
     session = None
@@ -180,7 +184,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
             error = tap_owned_client(child, size=(640,480), point=point, before_press=admit,
                                      recheck=True, expected_window=bound_window)
             if error is None:
-                progress("wait_first_timeout" if playing else "wait_selector")
+                progress(("observe_first_key_window" if predictive else "wait_first_timeout")
+                         if playing else "wait_selector")
             else:
                 report_input_failure(error)
             return error
@@ -201,11 +206,15 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                     observer_failure = "observer_refused"
                     return False
                 try:
-                    rhythm.decode_message(message, data, target=row, mode="natural")
+                    if predictive:
+                        rhythm.decode_key_window(message, data)
+                    else:
+                        rhythm.decode_message(message, data, target=row, mode="natural")
                 except rhythm.RhythmUnavailable:
                     label = message.get("payload") if type(message) is dict else None
                     observer_failure = ("perform_not_reached" if label == "phase_unobserved"
                                         else "timeout_unobserved" if label == "trial_unobserved"
+                                        else "predictive_input_seen" if predictive and label == "predictive_input_seen"
                                         else "observer_refused")
                     return False
                 award = dict(message["payload"]["fields"])
@@ -241,12 +250,14 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
         progress("closed")
 
 
-def capture(game, progress):
+def capture(game, progress, *, predictive=False):
     if os.name != "nt" or struct.calcsize("P") != 8:
         return None, "host_unavailable"
     try:
         cwd, exe = verified_game(game, adapted=False)
         config = _profile(cwd)
+        if predictive:
+            config = {**config, "mode": "predictive"}
     except (OSError, ValueError, KeyError):
         return None, "stock_fixture_unverified"
     try:
@@ -263,6 +274,8 @@ def capture(game, progress):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game", type=Path)
+    parser.add_argument("--observe-first-key-window", action="store_true",
+                        help="observe native poll and chart eligibility only; never sends a key")
     args = parser.parse_args()
     closed = False
 
@@ -272,11 +285,13 @@ def main():
             closed = True
         print("HY_RHYTHM_NATIVE_PHASE=" + category, file=sys.stderr, flush=True)
 
-    verdict, failure = capture(args.game, progress)
-    if verdict is None:
-        print("HY_RHYTHM_NATURAL=" + failure, flush=True)
+    if args.observe_first_key_window:
+        verdict, failure = capture(args.game, progress, predictive=True)
+        label = "HY_RHYTHM_KEY_WINDOW="
     else:
-        print("HY_RHYTHM_NATURAL=" + json.dumps(verdict, separators=(",",":")), flush=True)
+        verdict, failure = capture(args.game, progress)
+        label = "HY_RHYTHM_NATURAL="
+    print(label + (failure if verdict is None else json.dumps(verdict, separators=(",",":"))), flush=True)
     code = 2 if verdict is None else 0
     if closed and os.name == "nt":
         os._exit(code)
