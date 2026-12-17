@@ -51,3 +51,13 @@ The original stops at the selected VM wait; the Godot side runs the
 same authored asset set independently through its real input path.
 It needs the Hy codec on Windows as well as Linux. The summary exposes
 only the logical checkpoint comparison and fixed failure reasons.
+
+For diagnosis only, the host may read `progress()` before owned-process
+cleanup, displaying only one fixed stage name from `hy_sr_ui_pump.PROGRESS`.
+It reports the furthest proof reached: `no_pump`, `pump_seen`, `common_wait`,
+`title_caller` (bounded wrapper frame and top-level caller), `title_frame`
+(saved/runtime owner and renderer argument form), `owner_verified`
+(global and state checks), `title_verified`, `panel_verified`,
+`start_verified` (one full sample), or `ready` (second matching sample).
+No intermediate stage authorizes input. The accessor reads no game
+memory, exposes no native values, and sends no extra callback messages.

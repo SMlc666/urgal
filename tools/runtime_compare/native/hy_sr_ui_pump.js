@@ -11,6 +11,12 @@ const OWNER_TYPE = BASE + 0x184824;
 const TITLE_TYPE = BASE + 0x18a4e4, PANEL_TYPE = BASE + 0x1c9d20;
 const BUTTON_TYPE = BASE + 0x1c9e94;
 let listener = null;
+const STAGES = [
+    'no_pump', 'pump_seen', 'common_wait', 'title_caller', 'title_frame',
+    'owner_verified', 'title_verified', 'panel_verified', 'start_verified', 'ready'
+];
+let stage = 0;
+const reached = n => { stage = Math.max(stage, n); };
 
 const u8 = address => ptr(address).readU8();
 const u32 = address => ptr(address).readU32();
@@ -38,15 +44,20 @@ function titleReady(owner, hyp) {
         || !typed(owner, OWNER_TYPE, 0x3c) || u8(owner + 0x0c) !== 0
         || u8(owner + 0x34) !== 0 || u8(owner + 0x39) !== 0)
         return null;
+    reached(5);
     const title = boundGlobal(TITLE_SLOT, TITLE_GLOBAL);
     if (!typed(title, TITLE_TYPE, 0xb0) || u8(title + 0xa4) !== 1)
         return null;
+    reached(6);
     const root = u32(hyp + 0x4d8), panel = u32(title + 0x50), start = u32(title + 0x58);
-    if (root === panel || root === start || title === panel || title === start
-        || !data(root, 4) || !typed(panel, PANEL_TYPE, 0x30) || !typed(start, BUTTON_TYPE, 0x30)
-        || u32(panel + 0x2c) !== root || u32(start + 0x2c) !== panel
-        || u32(title + 0xac) !== start || !active(panel) || !active(start))
+    if (root === panel || title === panel || !data(root, 4)
+        || !typed(panel, PANEL_TYPE, 0x30) || u32(panel + 0x2c) !== root || !active(panel))
         return null;
+    reached(7);
+    if (root === start || title === start || !typed(start, BUTTON_TYPE, 0x30)
+        || u32(start + 0x2c) !== panel || u32(title + 0xac) !== start || !active(start))
+        return null;
+    reached(8);
     return [title, root, panel, start];
 }
 
@@ -56,6 +67,7 @@ function matches(site, expected) {
 }
 
 rpc.exports = {
+    progress() { return STAGES[stage]; },
     install(expectedPath) {
         const module = Process.mainModule;
         const windowsPath = name => name.replace(/^\\\\\?\\/, '').toLowerCase();
@@ -70,24 +82,30 @@ rpc.exports = {
         let terminal = false;
         listener = Interceptor.attach(ptr(PUMP), {
             onEnter() {
-                if (terminal || this.returnAddress.toUInt32() !== WAIT_RETURN) return;
+                if (terminal) return;
+                reached(1);
+                if (this.returnAddress.toUInt32() !== WAIT_RETURN) return;
+                reached(2);
                 try {
                     const {esp, ebp, eax, ebx, edx} = this.context;
                     const frame = ebp.toUInt32(), stack = esp.toUInt32();
                     const hyp = eax.toUInt32(), owner = edx.toUInt32();
                     // At the direct CALL the wrapper has allocated 0x24 bytes, saved three
                     // registers, and pushed the pump return. No broad stack scan is used.
-                    if (!data(stack, 0x3c) || frame - stack !== 0x34
-                        || u32(frame + 4) !== TITLE_RETURN || !data(owner, 0x3c)
-                        || ebx.toUInt32() !== owner || u32(frame - 0x28) !== owner
-                        || !data(hyp, 0x4dc) || hyp === owner)
+                    if (!data(stack, 0x3c) || frame - stack !== 0x34 || u32(frame + 4) !== TITLE_RETURN)
                         return;
+                    reached(3);
+                    if (!data(owner, 0x3c) || ebx.toUInt32() !== owner
+                        || u32(frame - 0x28) !== owner || !data(hyp, 0x4dc) || hyp === owner)
+                        return;
+                    reached(4);
                     const first = titleReady(owner, hyp);
                     if (first === null) return;
                     const second = titleReady(owner, hyp);
                     if (second === null || !first.every((value, index) => value === second[index]))
                         return;
                     terminal = true;
+                    reached(9);
                     send({schema: 1, event: 'hy.ui.pump', fields: {surface: 'title', start_ready: true}});
                 } catch (_) {
                     terminal = true;
