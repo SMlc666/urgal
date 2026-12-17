@@ -32,29 +32,38 @@ class Ink:
 
     def __init__(self, blank, settled, cell, refs):
         x, y, right, bottom = cell
-        if not (TEXT[0] <= x < right <= TEXT[2] and TEXT[1] <= y < bottom <= TEXT[3]
+        # Keep the established strip as the control and admit at most one
+        # 24px row of extension solely for the independently supplied cell.
+        # Example: a source-drawn row at y240 ends at y264, below TEXT.
+        if not (TEXT[0] <= x < right <= TEXT[2] and TEXT[1] <= y < TEXT[3]
+                and y < bottom <= TEXT[3] + 24
                 and 8 <= right - x <= 26 and 8 <= bottom - y <= 30
                 and refs.observe(blank)[0] == "reveal" and refs.observe(settled)[0] == "pause"):
             raise ValueError("unverified_first_cell")
-        # Ink must agree with the later settled glyph, never only a transient
-        # brightening in a tone change. Ignore the moved NovelWait icon.
-        self.blank = blank.convert("L").crop(TEXT).tobytes()
-        self.settled = settled.convert("L").crop(TEXT).tobytes()
-        width = TEXT[2] - TEXT[0]
-        stencil = _ink_mask(self.blank, self.settled)
-        self.inside = tuple(i for i, yes in enumerate(stencil) if yes
-                            and x <= TEXT[0] + i % width < right and y <= TEXT[1] + i // width < bottom)
-        self.outside = tuple(i for i, yes in enumerate(stencil) if yes and i not in self.inside)
+        self.box = (TEXT[0], TEXT[1], TEXT[2], max(TEXT[3], bottom))
+        self.blank = blank.convert("L").crop(self.box).tobytes()
+        self.settled = settled.convert("L").crop(self.box).tobytes()
+        width = self.box[2] - self.box[0]
+        cell = {i for i in range(len(self.blank))
+                if x <= self.box[0] + i % width < right and y <= self.box[1] + i // width < bottom}
+        # Do not promote unrelated pixels just because the cell extends
+        # the enclosing crop. Only that cell and the old strip can vote.
+        control_domain = set(range(width * (TEXT[3] - TEXT[1]))) | cell
+        stencil = {i for i, yes in enumerate(_ink_mask(self.blank, self.settled))
+                   if yes and i in control_domain}
+        self.inside = tuple(sorted(stencil & cell))
+        self.outside = tuple(sorted(stencil - cell))
         if len(self.inside) < 12 or len(self.outside) < 50:
             raise ValueError("unverified_first_cell")
-        mask = set(self.inside + self.outside)
-        self.control = tuple(i for i in range(len(self.blank)) if i not in mask)
+        self.control = tuple(sorted(control_domain - stencil))
+        self.domain = tuple(sorted(control_domain))
 
     def matches_settled(self, lum):
-        return lum.crop(TEXT).tobytes() == self.settled
+        pixels = lum.crop(self.box).tobytes()
+        return all(pixels[i] == self.settled[i] for i in self.domain)
 
     def classify(self, lum):
-        pixels = lum.crop(TEXT).tobytes()
+        pixels = lum.crop(self.box).tobytes()
         if sum(abs(pixels[i] - self.blank[i]) > 18 for i in self.control) > 12:
             return None
         if sum(pixels[i] - self.blank[i] >= 38 for i in self.outside) > 2:
@@ -88,8 +97,7 @@ def _bracket(shots, states, confirm=None):
 def _interval(before, after):
     if after.end - before.begin > MAX_ADJACENT_NS:
         return None
-    # Integer outward rounding: the read can occur anywhere in its bracket.
-    return before.begin // MS, (after.end + MS - 1) // MS
+    return before.begin, after.end
 
 
 def _cohort(shots):
@@ -102,8 +110,8 @@ def _cohort(shots):
             and all(a.end < b.begin for a, b in zip(shots, shots[1:])))
 
 
-def observe(shots, refs, *, ink=None):
-    """Screen-only per-role intervals; None means unobserved, never parity.
+def observe_ns(shots, refs, *, ink=None):
+    """Screen-only per-role nanosecond intervals; no ownership or parity claim.
 
     Input has to be bounded, already owned/certified, same-role observations
     around one Start release. This function cannot attest ownership. A legacy
@@ -160,6 +168,36 @@ def observe(shots, refs, *, ink=None):
                 out["visible_pause"] = _interval(shots[i - 1], shots[i])
             break
     return out
+
+
+def outward_ms(interval):
+    if interval is None:
+        return None
+    lower, upper = interval
+    return lower // MS, -(-upper // MS)
+
+
+def observe(shots, refs, *, ink=None):
+    """Legacy standalone view in whole milliseconds, rounded outward."""
+    return {phase: outward_ms(interval) for phase, interval
+            in observe_ns(shots, refs, ink=ink).items()}
+
+
+def _span(value):
+    return (type(value) is tuple and len(value) == 2
+            and all(type(x) is int and 0 <= x <= MAX_SPAN_NS for x in value)
+            and value[0] < value[1])
+
+
+def after_delivered_release(event, release):
+    """Local-clock subtraction only; caller must authenticate the release.
+
+    A malformed or overlapping bracket is not a proven after-release
+    phase. Do not pass host command return or X server ticks as this input.
+    """
+    if not _span(event) or not _span(release) or release[1] > event[0]:
+        return None
+    return event[0] - release[1], event[1] - release[0]
 
 
 def phase_duration(left, right):
