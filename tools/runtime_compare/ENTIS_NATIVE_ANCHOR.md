@@ -109,3 +109,26 @@ Keep native state `unavailable` until the first live fingerprinted Title
 poll actually matches on Windows and a live same-method off-Title poll is
 rejected. The hosted port's Title checkpoint and these static/generated
 native results are separate facts, not an original/port pass.
+
+## Inline-interceptor title pilot
+
+The Windows title experiment can instead launch the exact owned executable with
+the pinned Frida client, verify that the injected agent sees the same IA32
+main module and expected queue-helper bytes, and install just the fixed
+Gum Interceptor at the existing native poll entry. The agent uses the
+original return address and IA32 EDI; script qualification is identical to
+the native title reducer above. It never changes arguments, return values
+or game data. Gum manages its temporary executable trampoline; the original
+on-disk EXE/CSX are not patched. No debugger breakpoint or fallback is used
+by this CLI. The only positive agent message is the fixed title marker;
+raw bytes, addresses, paths, dialogue and screenshots never enter the trace.
+Neither successful installation nor the generated Gum fixture is a native
+game observation. Running the actual original game on Windows with the
+inline provider is required to verify that path.
+
+The earlier [paired logical-title run](https://github.com/SMlc666/urgal/actions/runs/50074706761)
+used the old Windows acquisition backend. It is a baseline, not proof
+that inline acquisition works. The current workflow chooses only the
+inline backend for Entis. The command-poll marker does not prove that the
+visible port menu was assembled without its media codec or that timing
+matches the original.
