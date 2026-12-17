@@ -1,0 +1,4 @@
+[
+  {"family": "window.poll", "where": {"continuation": 159791}, "marker": "title"},
+  {"family": "script.call", "where": {"entry": 36739, "continuation": 152043}, "marker": "new_game"}
+]

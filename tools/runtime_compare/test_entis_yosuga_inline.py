@@ -3,7 +3,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from native import windows_yosuga_inline as inline
 from test_entis_yosuga_native import _Snapshot
@@ -14,9 +14,12 @@ from test_entis_yosuga_native import _Snapshot
 _GUM_FIXTURE = r"""
 const fs = require('fs'), vm = require('vm');
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-const mem = new Map(input.mem.flatMap(([start, bytes]) => bytes.map((b, i) => [start + i, b])));
-const output = { messages: [], installs: [] };
-let callback;
+let mem;
+function load(slices) {
+    mem = new Map(slices.flatMap(([start, bytes]) => bytes.map((b, i) => [start + i, b])));
+}
+const output = { messages: [], installs: [], detached: [] };
+const hooks = new Map();
 function ptr(address) {
     function read(count) {
         const slice = Array.from({length: count}, (_, i) => mem.get(address + i));
@@ -36,18 +39,26 @@ const scope = {
                mainModule: { base: ptr(0x400000), size: 0x1d0000, path }},
     Interceptor: {
         attach(site, listener) {
-            output.installs.push(site.toUInt32());
-            callback = listener.onEnter;
-            return {};
+            const address = site.toUInt32();
+            output.installs.push(address);
+            if (input.failSecond && output.installs.length === 2) throw new Error();
+            hooks.set(address, listener);
+            return {detach: () => { output.detached.push(address); hooks.delete(address); }};
         },
         flush() {}
     }
 };
+load(input.siteBytes);
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), scope);
-output.ready = scope.rpc.exports.install(input.wrongPath ? 'C:\\Other\\yosuga.exe' : path);
+output.ready = scope.rpc.exports.install(input.wrongPath ? 'C:\\Other\\yosuga.exe' : path, input.rules);
 if (output.ready) {
-    for (const status of input.callers) {
-        callback.call({returnAddress: ptr(status), context: {edi: ptr(input.ctx)}});
+    for (const step of input.steps) {
+        load(step.mem);
+        if (step.family === 'script.call') {
+            hooks.get(0x41aa50).call({context: {eax: ptr(step.entry), ebp: ptr(step.ctx)}});
+        } else {
+            hooks.get(0x45bcc0).onEnter.call({returnAddress: ptr(step.caller), context: {edi: ptr(step.ctx)}});
+        }
     }
 }
 console.log(JSON.stringify(output));
@@ -57,34 +68,66 @@ console.log(JSON.stringify(output));
 class YosugaInlineTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node required for generated Gum fixture")
     def test_in_process_checks(self):
-        def run(snapshot, *, patch=False, arch="ia32", callers=None, wrong_path=False):
-            site = 0x45BCC0
-            snapshot.mem[site] = bytes.fromhex("518b4424108b54240c" if not patch else "cc8b4424108b54240c")
-            callers = callers or [0x448615, 0x448615]
-            sample = dict(mem=[(k, list(v)) for k, v in snapshot.mem.items()],
-                          arch=arch, ctx=snapshot.edi, callers=callers, wrongPath=wrong_path)
+        rules = json.loads(inline.SCRIPT.with_name("entis_yosuga_family_rules.json").read_text())
+        sites = [0x45BCC0, 0x41AA50]
+
+        def step(snapshot=None, caller=0x448615):
+            snapshot = snapshot or _Snapshot()
+            return dict(family="window.poll", caller=caller, ctx=snapshot.edi,
+                        mem=[(k, list(v)) for k, v in snapshot.mem.items()])
+
+        def script_call(entry=0x8F83, continuation=0x251EB, *, torn=False):
+            snapshot = _Snapshot()
+            snapshot.words(snapshot.edi + 0xBC, entry + int(torn))
+            snapshot.words(snapshot.values + 32, snapshot.saved)
+            snapshot.words(snapshot.saved + 0x1C, continuation)
+            return dict(family="script.call", entry=entry, ctx=snapshot.edi,
+                        mem=[(k, list(v)) for k, v in snapshot.mem.items()])
+
+        def run(*steps, route=rules[:1], patch=False, arch="ia32", wrong_path=False, fail_second=False):
+            site_bytes = ["518b4424108b54240c", "8b456485c0760f" if not patch else "cc456485c0760f"]
+            sample = dict(siteBytes=[(site, list(bytes.fromhex(raw))) for site, raw in zip(sites, site_bytes)],
+                          steps=steps, arch=arch, wrongPath=wrong_path, rules=route, failSecond=fail_second)
             out = subprocess.run(["node", "-e", _GUM_FIXTURE, str(inline.SCRIPT)],
                                  input=json.dumps(sample), text=True, capture_output=True, check=True)
             return json.loads(out.stdout)
 
-        good = _Snapshot()
-        self.assertEqual(run(good, callers=[0x448FF0, 0x4485D5, 0x448615]),
-                         dict(ready=True, installs=[0x45BCC0], messages=["title"]))
+        self.assertEqual(run(step(caller=0x448FF0), step(caller=0x4485D5), step()),
+                         dict(ready=True, installs=sites, messages=["title"], detached=[]))
         for continuation in (0x14C9D, 0x16EE8, 0x29968, 0x37622):
             with self.subTest(continuation=hex(continuation)):
-                s = _Snapshot()
-                s.words(s.saved + 0x1C, continuation)
-                self.assertIsNone(s.observe())
-                self.assertEqual(run(s)["messages"], [])
-        self.assertEqual(run(_Snapshot(), callers=[0x448FF0])["messages"], [])
+                snapshot = _Snapshot()
+                snapshot.words(snapshot.saved + 0x1C, continuation)
+                self.assertIsNone(snapshot.observe())
+                self.assertEqual(run(step(snapshot))["messages"], [])
         invalid = _Snapshot()
         invalid.words(invalid.frame + 0x3C, 0)
-        self.assertEqual(run(invalid)["messages"], ["context_unavailable"])
+        self.assertEqual(run(step(invalid))["messages"], ["context_unavailable"])
         invalid = _Snapshot()
         del invalid.mem[invalid.image + 0x27011]
-        self.assertEqual(run(invalid)["messages"], ["context_unavailable"])
-        for control in (dict(patch=True), dict(wrong_path=True), dict(arch="x64")):
-            self.assertEqual(run(_Snapshot(), **control), dict(ready=False, installs=[], messages=[]))
+        self.assertEqual(run(step(invalid))["messages"], ["context_unavailable"])
+        for control in (dict(patch=True), dict(wrong_path=True), dict(arch="x64"),
+                        dict(route=[dict(rules[0], rva=0x45BCC0)]),
+                        dict(route=[dict(rules[0], where={"continuation": 0x45BCC0, "address": 0x45BCC0})]),
+                        dict(route=[rules[0], rules[0]])):
+            self.assertEqual(run(**control), dict(ready=False, installs=[], messages=[], detached=[]))
+        self.assertEqual(run(fail_second=True),
+                         dict(ready=False, installs=sites, messages=[], detached=[sites[0]]))
+
+        # A real source-derived alternate continuation (Continue/re-entry) can
+        # reach the same virtual function, but cannot stand in for Starting.
+        call = script_call()
+        self.assertEqual(run(call, step(), script_call(continuation=0x2525F),
+                             script_call(entry=0x8F84), call, call, route=rules),
+                         dict(ready=True, installs=sites, messages=["title", "new_game"], detached=[]))
+        self.assertEqual(run(step(), script_call(torn=True), call, route=rules)["messages"],
+                         ["title", "context_unavailable"])
+        self.assertEqual(run(step(), script_call(continuation=0x2525F), route=rules)["messages"], ["title"])
+        # The same two installed sites can be reused without any game/scene
+        # special case by an independently described alternative route.
+        reroute = [dict(rules[1], marker="another_call", where={"entry": 0x8F83, "continuation": 0x2525F})]
+        self.assertEqual(run(call, script_call(continuation=0x2525F), route=reroute),
+                         dict(ready=True, installs=sites, messages=["another_call"], detached=[]))
 
     def test_owned_lifecycle(self):
         class AlreadyExited(Exception):
@@ -127,7 +170,7 @@ class YosugaInlineTests(unittest.TestCase):
                     self.assertEqual(inline._owned(device, path.parent, path, 0, AlreadyExited), expected)
                 device.spawn.assert_called_once_with([str(path)], cwd=str(path.parent), stdio="pipe")
                 device.attach.assert_called_once_with(123)
-                script.exports_sync.install.assert_called_once_with(str(path))
+                script.exports_sync.install.assert_called_once_with(str(path), json.loads(inline.RULES.read_text())[:1])
                 if branch == "refused":
                     device.resume.assert_not_called()
                 else:
@@ -142,3 +185,41 @@ class YosugaInlineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_new_game_requires_physical_start(self):
+        for early in (False, True):
+            with self.subTest(early=early):
+                path = Path("fixture") / "yosuga.exe"
+                dev = Mock()
+                dev.spawn.return_value = 123
+                session = dev.attach.return_value
+                session.is_detached = False
+                script = session.create_script.return_value
+                script.exports_sync.install.return_value = True
+
+                def emit(marker):
+                    script.on.call_args.args[1]({"type": "send", "payload": marker}, None)
+
+                def resume(_):
+                    emit("title")
+                    if early:
+                        emit("new_game")
+
+                def tap(pid, *, size, point, before_press):
+                    self.assertEqual((pid, size, point), (123, (800, 600), (401, 336)))
+                    if not before_press():
+                        return "native_input_unexpected_prior_event"
+                    emit("new_game")
+                    return None
+
+                dev.resume.side_effect = resume
+                with patch.object(inline, "tap_owned_client", side_effect=tap) as mocked:
+                    rows, reason = inline._owned(dev, path.parent, path, 1, ProcessLookupError, new_game=True)
+                mocked.assert_called_once()
+                if early:
+                    self.assertIsNone(rows)
+                    self.assertEqual(reason, "native_input_unexpected_prior_event")
+                else:
+                    self.assertIsNone(reason)
+                    self.assertEqual([(r["event"], r["fields"]["scene"]) for r in rows],
+                                     [("scene.ready", "title"), ("scene.entered", "00_Z000")])

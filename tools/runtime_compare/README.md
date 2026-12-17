@@ -82,3 +82,23 @@ traces with `compare.py`; do not put original resources in the repository.
 When deliberately testing a new port build, bind a copy of the profile's
 right-side fingerprint to that verified build tree. Do not copy a
 fingerprint from an unverified trace.
+
+## Map engine observations to game checkpoints
+
+An optional state's mapping is scoped to one side of a game profile. In
+the profile's state_maps, a side declares its source event types under
+sources. Its rules name a source event, where conditions on scalar fields,
+the normalized event to emit, and which values to copy or set. For example,
+the same VM dispatch observer can report two authored waits. Changing
+the tested wait only changes the profile's predicate and route, not
+the original process hook. A malformed source row or overlapping rules
+fails explicitly instead of choosing an arbitrary match.
+
+The adapter calls normalize_state with its typed source row. The output
+is the same existing normalized event and the comparator still accepts
+only normalized traces. The mapping never refers to a native function,
+address, file path or command, and never accesses the original process.
+The bounded original observer belongs to the fixed engine/build adapter;
+the selection and comparison belong to the independently authored game
+profile. An entirely new signal family, such as audio commands, may still
+require one additional shared observer on that engine.

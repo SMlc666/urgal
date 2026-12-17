@@ -58,11 +58,64 @@ def _scalar(kind, value):
     return kind != "int" or -(2**63) <= value < 2**63
 
 
+def _field_types(fields):
+    return type(fields) is dict and len(fields) <= 32 and all(
+        _match(NAME, k) and type(t) is str and t in KINDS for k, t in fields.items())
+
+
+def _validate_state_maps(maps, events):
+    _require(type(maps) is dict and maps.keys() <= set(SIDES), "state_maps_shape")
+    for side in maps.values():
+        _require(_keys(side, ("sources", "rules")), "state_side_shape")
+        sources, rules = side["sources"], side["rules"]
+        _require(type(sources) is dict and 0 < len(sources) <= 32 and all(
+            _match(NAME, k) and _field_types(v) for k, v in sources.items()), "state_source_schema")
+        _require(type(rules) is list and 0 < len(rules) <= 128, "state_rules_size")
+        for rule in rules:
+            _require(_keys(rule, ("source", "emit"), ("where", "copy", "values"))
+                     and _match(NAME, rule["source"]) and rule["source"] in sources
+                     and _match(NAME, rule["emit"]) and rule["emit"] in events, "state_rule_shape")
+            origin, target = sources[rule["source"]], events[rule["emit"]]["fields"]
+            where, copy, values = (rule.get(k, {}) for k in ("where", "copy", "values"))
+            _require(type(where) is dict and all(k in origin and _scalar(origin[k], v)
+                                               for k, v in where.items()), "state_rule_conditions")
+            _require(type(copy) is dict and type(values) is dict and not copy.keys() & values.keys()
+                     and (copy.keys() | values.keys()) == target.keys()
+                     and all(type(v) is str and v in origin and origin[v] == target[k] for k,v in copy.items())
+                     and all(_scalar(target[k],v) for k,v in values.items()), "state_rule_output")
+
+
+def normalize_state(profile, side, row):
+    """Map a typed observation to a semantic event or ignore an unselected state.
+
+    Does not read a target or drive input. The launcher verifies the game/build
+    independently; a tested build's collector fixes its own observation sites.
+    """
+    _require(type(side) is str and side in SIDES, "state_side_not_declared")
+    mapping = profile.get("state_maps", {}).get(side)
+    _require(mapping is not None, "state_side_not_declared")
+    _require(_keys(row, ("event", "t_us", "fields")) and _us(row["t_us"])
+             and _match(NAME, row["event"]) and row["event"] in mapping["sources"], "state_record_shape")
+    fields = row["fields"]
+    schema = mapping["sources"][row["event"]]
+    _require(type(fields) is dict and fields.keys() == schema.keys()
+             and all(_scalar(schema[k], v) for k,v in fields.items()), "state_record_fields")
+    matches = [r for r in mapping["rules"] if r["source"] == row["event"] and all(
+        fields[k] == v for k,v in r.get("where", {}).items())]
+    _require(len(matches) <= 1, "ambiguous_state_rules")
+    if not matches:
+        return None
+    rule = matches[0]
+    selected = dict(rule.get("values", {}))
+    selected.update((k,fields[v]) for k,v in rule.get("copy", {}).items())
+    return {"event": rule["emit"], "t_us": row["t_us"], "fields": selected}
+
+
 def load_profile(stream):
     raw = stream.read(8 * MAX_BYTES + 1)
     _require(len(raw) <= 8 * MAX_BYTES, "profile_too_large")
     p = _json(raw)
-    _require(_keys(p, ("schema", "id", "left", "right", "events", "route")),
+    _require(_keys(p, ("schema", "id", "left", "right", "events", "route"), ("state_maps",)),
              "profile_shape")
     _require(type(p["schema"]) is int and p["schema"] == 1, "unsupported_schema")
     _require(_match(NAME, p["id"]), "profile_id")
@@ -78,9 +131,7 @@ def load_profile(stream):
         _require(_match(NAME, name) and _keys(event, ("fields",), ("max_delta_us",)),
                  "event_schema")
         fields = event["fields"]
-        _require(type(fields) is dict and len(fields) <= 32 and all(
-            _match(NAME, k) and type(t) is str and t in KINDS for k, t in fields.items()),
-            "field_schema")
+        _require(_field_types(fields), "field_schema")
         _require("max_delta_us" not in event or _us(event["max_delta_us"]), "timing_schema")
     for step in route:
         _require(_keys(step, ("expect",), ("where", "then"))
@@ -90,6 +141,8 @@ def load_profile(stream):
         _require(type(where) is dict and all(k in fields and _scalar(fields[k], v)
                                            for k, v in where.items()), "route_fields")
         _require("then" not in step or _match(NAME, step["then"]), "route_action")
+    if "state_maps" in p:
+        _validate_state_maps(p["state_maps"], events)
     return p
 
 
