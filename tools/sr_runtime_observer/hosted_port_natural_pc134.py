@@ -14,9 +14,12 @@ from opening_port_natural_pc134 import PortNaturalFirstPause, _FirstPause
 from opening_port_natural_start import PortNaturalStart
 
 MODE = "story-port-natural-pc134-virtual"
+ROOM_MODE = "story-port-natural-pc790-virtual"
 WORKER = "SR_OPENING_PORT_NATURAL_PC134_WORKER"
 PROFILE = "a01_port_natural_pc134_nosync_v1"
 OBSERVED = "pc134_observed"
+ROOM_OBSERVED = "pc790_observed"
+ROOM_PROFILE = "a01_port_natural_pc790_nosync_v1"
 STAGES = frozenset((
     "worker_not_run","source_unverified","unverified_calibration","owned_role_unverified",
     "opening_prefix_unverified","pc134_unverified","owned_teardown_unverified","private_cleanup_unverified",
@@ -24,8 +27,8 @@ STAGES = frozenset((
 _IO = (OSError,ValueError,RuntimeError,TypeError,KeyError,AttributeError,SubprocessError)
 
 
-def authorize_outer(env,args):
-    seed.require(args==[MODE],"mode_refused")
+def authorize_outer(env,args,*,room=False):
+    seed.require(type(room) is bool and args==[ROOM_MODE if room else MODE],"mode_refused")
     # Exact owner/main/environment + cache restore/NoSync, no input locator,
     # ambient display or probe. This is not the modeled port seed mode.
     seed.verify_scope(env,[seed.MODE])
@@ -43,17 +46,20 @@ def authorized_worker(env):
                 "PULSE_SERVER","PULSE_SINK","PULSE_SOURCE")))
 
 
-def result(stage):
-    if stage != OBSERVED and stage not in STAGES:
+def result(stage,*,room=False):
+    success=ROOM_OBSERVED if room else OBSERVED
+    valid_stages=STAGES | {"pc790_unverified"} if room else STAGES
+    if stage != success and stage not in valid_stages:
         raise ValueError("invalid port pause status")
-    row={"profile":PROFILE,"role":"port","status":"OBSERVED" if stage==OBSERVED else "NOT_RUN",
+    row={"profile":ROOM_PROFILE if room else PROFILE,"role":"port",
+         "status":"OBSERVED" if stage==success else "NOT_RUN",
          "stage":stage,"coverage_credit":"NONE"}
-    if stage==OBSERVED:
+    if stage==success:
         row.update(start_pairs=1,terminal_input="NONE")
     return row
 
 
-def published(rc,path,read_report):
+def published(rc,path,read_report,*,room=False):
     if type(rc) is not int or rc!=2:
         return None
     try:
@@ -61,7 +67,7 @@ def published(rc,path,read_report):
             row=read_report(stream)
         if type(row) is not dict or type(row.get("stage")) is not str:
             return None
-        checked=result(row["stage"])
+        checked=result(row["stage"],room=room)
         if row==checked and ("start_pairs" not in row or type(row["start_pairs"]) is int):
             return checked
     except _IO:
@@ -112,6 +118,21 @@ def _wipe_port_frames(run):
 
 def capture(h,obs,run,godot,game,common,report):
     """Called only by capture_roles after its real calibration + exact restore."""
+    return _capture(h,obs,run,godot,game,common,report,to_room=False)
+
+
+def capture_room(h,obs,run,godot,game,common,report):
+    """Separate worker entry; no ordinary callback or report can invoke it.
+
+    The caller retains exact owner/main, cache-only NoSync and private
+    native reference calibration admission before entering it.
+    """
+    if not authorized_worker(os.environ):
+        raise Unobserved("port_natural_room_scope")
+    return _capture(h,obs,run,godot,game,common,report,to_room=True)
+
+
+def _capture(h,obs,run,godot,game,common,report,*,to_room):
     checkpoint=obs.STOP.checkpoint
 
     def finish(stage):
@@ -119,7 +140,7 @@ def capture(h,obs,run,godot,game,common,report):
         if os.path.lexists(run/".seal-enabled"):
             stage="private_cleanup_unverified"
         h.reset_report(report)
-        report.write(json.dumps(result(stage),allow_nan=False).encode("ascii"))
+        report.write(json.dumps(result(stage,room=to_room),allow_nan=False).encode("ascii"))
         return 2 # Scoped observation only. Never an ORIGINAL_PAIR pass.
 
     try:
@@ -166,7 +187,8 @@ def capture(h,obs,run,godot,game,common,report):
                 return None
 
             hook=PortNaturalStart(epoch,role,checkpoint=step)
-            first=PortNaturalFirstPause(hook,run,nonce)
+            first=PortNaturalFirstPause(hook,run,nonce,
+                                        **({"retain_room":True} if to_room else {}))
             stage="opening_prefix_unverified"
             start=hook.capture_opening(run/"pair",scope) # Same process, not the legacy capture child.
             stage="pc134_unverified"
@@ -174,7 +196,13 @@ def capture(h,obs,run,godot,game,common,report):
             if (type(pause) is not _FirstPause or pause.window is not start.window
                     or role(pause.window) is not epoch):
                 raise Unobserved("port_natural_pause")
-            stage=OBSERVED
+            if to_room:
+                stage="pc790_unverified"
+                if first.continue_to_room(pause,step) is not True or role(pause.window) is not epoch:
+                    raise Unobserved("port_natural_room")
+                stage=ROOM_OBSERVED
+            else:
+                stage=OBSERVED
             exited_body=True
 
     try:
