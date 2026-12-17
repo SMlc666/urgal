@@ -302,7 +302,14 @@ def published(rc,path,read_report,*,effects=False):
         return None
     try:
         with path.open("rb") as report:
-            row = read_report(report)
+            return validate_row(read_report(report),effects=effects)
+    except (OSError,ValueError,TypeError,AttributeError,RecursionError):
+        return None
+
+
+def validate_row(row,*,effects=False):
+    """Validate this same route result without serializing a private worker row."""
+    try:
         if not effects and row == {"status":"OBSERVED","stage":SUCCESS,"effects":EFFECT_STATUS}:
             return row
         if (effects and type(row) is dict and set(row) == {"status","stage","effects"}
@@ -317,7 +324,7 @@ def published(rc,path,read_report,*,effects=False):
         if (type(row) is dict and set(row) == {"status","stage"} and row["status"] == "NOT_RUN"
                 and isinstance(row["stage"],str) and row["stage"] in prior_failures):
             return row
-        from opening_a01_room_ordinary import validate_row
-        return validate_row(row)
+        from opening_a01_room_ordinary import validate_row as ordinary_result
+        return ordinary_result(row)
     except (OSError,ValueError,TypeError,AttributeError,RecursionError):
         return None

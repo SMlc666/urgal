@@ -87,13 +87,15 @@ class HostedOriginalFiveRehearsalTests(unittest.TestCase):
                 self.assertFalse(h.attempt.after_teardown(row,h.check))
                 self.assertEqual(h.attempt.diagnostic(row),{
                     "reason":{"desktop":"arm_scope","dead":"fixture_lease_lost",
-                              "no_close":"passive_callback_absent"}[fault]})
+                              "no_close":"passive_callback_absent"}[fault],
+                    **({"prelude_stage":"passive_observed_without_callback"} if fault == "no_close" else {})})
                 arm.assert_not_called()
         h=Harness()
         absent={"status":"NOT_RUN","stage":"actor_timer_unobserved"}
         with patch.object(m.actor,"capture",return_value=absent),patch.object(m,"observe_original_five") as arm:
             self.assertIs(h.attempt.capture(object(),object(),object()),absent)
-            self.assertEqual(h.attempt.diagnostic(absent),{"reason":"actor_endpoint_unverified"})
+            self.assertEqual(h.attempt.diagnostic(absent),
+                             {"reason":"actor_endpoint_unverified","prelude_stage":"actor_timer_unobserved"})
             arm.assert_not_called()
 
     def test_active_diagnosis_preserves_phase_not_counter_and_never_retries(self):

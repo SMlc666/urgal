@@ -13,7 +13,7 @@ from hosted_story_actor_motion import validate as passive_result
 from opening_a01_actor_tail_bridge import PassiveClose
 from opening_a01_ordinary_batch_ledger import Lease, _outline
 from opening_a01_original_five_arm import WAITS, observe_original_five
-from opening_a01_original_five_diagnostic import fixed, refusal
+from opening_a01_original_five_diagnostic import fixed, prelude, refusal
 from opening_escape_stable import Unobserved
 from opening_first_route import VirtualOpeningWindow
 
@@ -124,10 +124,9 @@ class Attempt:
             return fixed("fixture_lease_lost",detail.get("phase"),detail.get("edge"))
         if self._called:
             if self._solved:
-                return fixed("actor_route_after_callback_unverified")
+                return prelude(row,callback_observed=True)
             return self._failure or fixed("arm_interrupted")
-        endpoint = (type(row) is dict and row.get("status") == "OBSERVED" and row.get("stage") == actor.SUCCESS)
-        return fixed("passive_callback_absent" if endpoint else "actor_endpoint_unverified")
+        return prelude(row)
 
     def after_teardown(self, row, checkpoint):
         """Private Boolean only. A future worker must derive a fixed original-only row."""

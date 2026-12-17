@@ -114,3 +114,14 @@ sequences, dwell/hold, deadline and freshness gates are unchanged. An
 overlong acquisition and expiration between source approval/send can
 therefore report `acquisition_span` and `authorization_freshness` independently,
 without exporting time samples.
+
+
+The actor prelude's existing in-process route result also preserves one
+allowlisted `prelude_stage` on an attempted-original failure. This is a
+validated existing story-prefix, letter, room, ordinary-wait, environment,
+or actor stop label from the very same role, not an inference from the
+opening-prefix checkpoint. Its reducer discards the route's expected cursor,
+probe detail, and other fields. A qualified actor endpoint without callback
+instead reports an allowlisted passive-effect refusal, partial effects, or
+observed effects without callback. Prelude labels are never combined with
+active five-edge phases, placed on a success, or written before teardown.
