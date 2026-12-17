@@ -87,3 +87,18 @@ references, and the passive reference or score/stencil checks. Only
 static categories are public; neither child output, paths, chart details
 nor pixels are relayed. Unconfirmed child teardown still suppresses all
 rows. Selector-only and first-note modes keep their old labels.
+
+The authored score guard treats the ones crop as the atlas zero and
+all eight higher crops as the underlying frame, consistent with the
+zero/leading-cell order in the port's Musicu renderer. Every 12×20
+crop must still match at least 96% of its baseline within per-channel
+distance 13. Each independently authored alternative must supply at
+least three pixels more than 26 away from that crop's baseline; fewer
+cannot tolerate even one bad pixel. The baseline must also win a
+strict majority of these distinct points, so a sparse glyph cannot
+hide under the full-crop threshold. Alternatives with 19 or more
+such pixels already satisfy that majority whenever the whole-crop
+guard passes. The same rule refuses digit zero painted into a higher
+blank cell if its authored appearance is distinguishable, and fails
+reference preparation closed if it cannot be distinguished. This is
+appearance only, not a new native score or miss claim.

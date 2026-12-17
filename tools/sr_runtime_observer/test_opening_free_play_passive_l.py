@@ -53,8 +53,66 @@ class PassiveL(TestCase):
             passive.References(g.ref,g.staff,clear,g.letter,self.p.clef,self.p.score_atlas,self.p.score_frame)
         repeated = self.p.score_atlas.copy()
         repeated.paste(repeated.crop((0,0,12,20)),(0,20))
-        with self.assertRaisesRegex(Unobserved,"^passive_l_anchor_score$"):
+        with self.assertRaisesRegex(Unobserved,"^passive_l_anchor_score_ones$"):
             passive.References(g.ref,g.staff,g.stem,g.letter,self.p.clef,repeated,self.p.score_frame)
+
+
+    def test_sparse_authored_score_ink_beats_dense_same_background(self):
+        g = self.p.first
+        # The old source gate demanded 30 points and the raw .96 check
+        # alone would accept this five-pixel digit change as an unchanged tile.
+        points = [(x,5) for x in range(5)]
+        rgb565 = [i&248 for i in range(256)]+[i&252 for i in range(256)]+[i&248 for i in range(256)]
+        for name,x in (("changed_ones",123),("changed_higher",19)):
+            with self.subTest(name=name):
+                atlas,plate=self.p.score_atlas.copy(),self.p.score_frame.copy()
+                if name=="changed_ones":
+                    atlas.paste(atlas.crop((0,0,12,20)),(0,160))
+                    for u,v in points:
+                        old=atlas.getpixel((u,160+v))
+                        atlas.putpixel((u,160+v),tuple(255-c for c in old))
+                else:
+                    plate.paste(atlas.crop((0,160,12,180)),(x,60))
+                    for u,v in points:
+                        old=plate.getpixel((x+u,60+v))
+                        plate.putpixel((x+u,60+v),tuple(255-c for c in old))
+                baseline=self.p.render(609)
+                baseline.paste(plate,(0,300))
+                baseline.paste(atlas.crop((0,0,12,20)),(123,360))
+                alternative=atlas.crop((0,160,12,180))
+                bad=baseline.copy()
+                bad.paste(alternative,(x,360))
+                tile_delta=sum(baseline.getpixel((x+u,360+v))!=bad.getpixel((x+u,360+v))
+                               for u in range(12) for v in range(20))
+                self.assertEqual(tile_delta,5)
+                self.assertGreaterEqual((240-tile_delta)/240,.96)
+                ref=passive.References(g.ref,g.staff,g.stem,g.letter,self.p.clef,atlas,plate)
+                noisy=baseline.copy()
+                noisy.putpixel((x,365),bad.getpixel((x,365)))  # tolerate one genuine bad cell
+                for mask in (None,rgb565):
+                    apply=lambda im:im if mask is None else im.point(mask)
+                    self.assertEqual(ref.inspect(apply(baseline),()),None)
+                    self.assertEqual(ref.inspect(apply(noisy),()),None)
+                    with self.assertRaisesRegex(Unobserved,"^passive_l_zero_score$"):
+                        ref.inspect(apply(bad),())
+                if name=="changed_higher":
+                    equal=plate.copy()
+                    equal.paste(alternative,(x,60))  # optically identical high digit
+                    with self.assertRaisesRegex(Unobserved,"^passive_l_anchor_score_higher$"):
+                        passive._zero_score_tiles(atlas.load(),equal.load())
+
+    def test_sparse_tie_and_full_tile_noise_are_still_refused(self):
+        points=tuple((i,0,(30,30,30)) for i in range(240))
+        witness=passive._ScoreTile(points,(frozenset(range(4)),))
+        img=Image.new("RGB",(240,1),(30,30,30))
+        img.putpixel((0,0),(200,200,200))
+        self.assertTrue(witness.zero(img.load()))
+        img.putpixel((1,0),(200,200,200))
+        self.assertFalse(witness.zero(img.load()))  # two of four is no winner
+        img=Image.new("RGB",(240,1),(30,30,30))
+        for i in range(60,70):
+            img.putpixel((i,0),(200,200,200))
+        self.assertFalse(witness.zero(img.load()))  # whole-tile floor unchanged
 
     def test_same_exact_moving_l_zero_award_reaches_both_sides_and_far_bin(self):
         for role,rgb565 in (("original",True),("port",False)):
