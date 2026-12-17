@@ -48,7 +48,31 @@ def _key_bytes(key):
     return (key + "\n").encode("ascii")
 
 
-def decrypt(source, target, key, *, size=ZIP_SIZE, digest=ZIP_SHA256):
+def _canary_failure(code, status, diagnostic):
+    # Fixed labels only; no raw subprocess paths, messages, or data.
+    states = {
+        "option": (b"invalid option", b"unknown option"),
+        "agent": (b"agent",),
+        "pinentry": (b"pinentry",),
+        "permissions": (b"permission denied", b"access is denied"),
+        "open": (b"can't open", b"no such file", b"cannot open"),
+        "key": (b"bad session key", b"bad passphrase"),
+        "limit": (b"limit", b"larger than"),
+    }
+    kind = next((k for k, values in states.items() if any(x in diagnostic.lower() for x in values)), "other")
+    tags = tuple(
+        tag for tag in (
+            b"NEED_PASSPHRASE_SYM", b"DECRYPTION_INFO", b"GOODMDC", b"DECRYPTION_OKAY",
+            b"DECRYPTION_FAILED", b"NODATA", b"ERROR", b"FAILURE",
+        ) if any(line.split()[1:2] == [tag] for line in status)
+    )
+    info = next((x.removeprefix(b"[GNUPG:] DECRYPTION_INFO ") for x in status
+                 if re.fullmatch(rb"\[GNUPG:\] DECRYPTION_INFO [0-9 ]{1,12}", x)), b"unknown")
+    print(f"HY_CACHE_CANARY_CRYPTO=exit:{code} class:{kind} "
+          f"status:{b','.join(tags).decode('ascii')} info:{info.decode('ascii')}")
+
+
+def decrypt(source, target, key, *, size=ZIP_SIZE, digest=ZIP_SHA256, canary_diagnostic=False):
     pass_input = _key_bytes(key)
     if not source.exists() or not _regular(source) or not size < source.stat().st_size <= size + OVERHEAD:
         raise CacheRefused("CIPHERTEXT_UNVERIFIED")
@@ -59,21 +83,25 @@ def decrypt(source, target, key, *, size=ZIP_SIZE, digest=ZIP_SHA256):
     with tempfile.TemporaryDirectory(prefix="hy-gpg-", dir=target.parent) as tmp:
         home = Path(tmp)
         candidate = home / "content.zip"
-        with (home / "status").open("w+b") as status:
+        with (home / "status").open("w+b") as status, (home / "diagnostic").open("w+b") as diagnostic:
             done = subprocess.run(
                 _command(home) + [
                     "--status-fd", "1", "--max-output", str(size),
                     "--output", candidate.as_posix(), "--decrypt", source.absolute().as_posix(),
                 ],
-                input=pass_input, stdout=status, stderr=subprocess.DEVNULL, timeout=240, check=False,
+                input=pass_input, stdout=status, stderr=diagnostic if canary_diagnostic else subprocess.DEVNULL,
+                timeout=240, check=False,
             )
-            if done.returncode != 0 or os.fstat(status.fileno()).st_size > 65536:
-                raise CacheRefused("DECRYPT_UNVERIFIED")
+            oversized = os.fstat(status.fileno()).st_size > 65536
             status.seek(0)
             lines = status.read(65536).splitlines()
+            diagnostic.seek(0)
+            detail = diagnostic.read(4096) if canary_diagnostic else b""
         required = (b"[GNUPG:] DECRYPTION_INFO 2 9 0", b"[GNUPG:] GOODMDC", b"[GNUPG:] DECRYPTION_OKAY")
-        if (any(lines.count(witness) != 1 for witness in required)
+        if (done.returncode != 0 or oversized or any(lines.count(witness) != 1 for witness in required)
                 or sum(line.startswith(b"[GNUPG:] DECRYPTION_INFO ") for line in lines) != 1):
+            if canary_diagnostic:
+                _canary_failure(done.returncode, lines, detail)
             raise CacheRefused("DECRYPT_UNVERIFIED")
         if not candidate.exists() or not _regular(candidate) or candidate.stat().st_size != size:
             raise CacheRefused("PIN_UNVERIFIED")
@@ -126,7 +154,7 @@ def verify_canary(source):
         actual = root / "verified.zip"
         size = len(CANARY_DATA)
         pin = hashlib.sha256(CANARY_DATA).hexdigest()
-        decrypt(source, actual, CANARY_KEY, size=size, digest=pin)
+        decrypt(source, actual, CANARY_KEY, size=size, digest=pin, canary_diagnostic=True)
         if actual.read_bytes() != CANARY_DATA:
             raise CacheRefused("PIN_UNVERIFIED")
         truncated = root / "truncated.gpg"
