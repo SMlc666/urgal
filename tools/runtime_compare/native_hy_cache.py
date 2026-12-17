@@ -36,7 +36,8 @@ def _command(home):
     if not GPG.is_file():
         raise CacheRefused("PROVIDER_UNAVAILABLE")
     return [
-        str(GPG), "--no-options", "--homedir", home.as_posix(), "--batch", "--yes",
+        str(GPG), "--no-options", "--no-default-keyring", "--homedir", home.as_posix(),
+        "--batch", "--yes",
         "--no-tty", "--pinentry-mode", "loopback", "--no-symkey-cache",
         "--passphrase-fd", "0",
     ]
@@ -94,8 +95,8 @@ def decrypt(source, target, key, *, size=ZIP_SIZE, digest=ZIP_SHA256, canary_dia
     with tempfile.TemporaryDirectory(prefix="hy-gpg-", dir=target.parent) as tmp:
         home = Path(tmp)
         candidate = home / "content.zip"
-        # Gpg4win authenticated the packet but returned an output-file
-        # error on the runner. Python owns the binary destination instead.
+        # Python opens the private binary output file; GPG only needs
+        # symmetric decryption and does not open a public keyring.
         with candidate.open("xb") as output, (home / "status").open("w+b") as status:
             done = subprocess.run(
                 _command(home) + [
