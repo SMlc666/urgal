@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "entis_yosuga_title_r1",
+  "left": {
+    "adapter": "entis_yosuga_native_v1",
+    "fingerprint": "sha256:dcfda53443f02fead45a1bee1ae6998e75c2f499cc046f76548dc85614bf4aaf"
+  },
+  "right": {
+    "adapter": "entis_port_v1",
+    "fingerprint": "7d7d05c2699b34ac2a23151b7bc9c7f23157010e"
+  },
+  "events": {
+    "scene.ready": {"fields": {"scene": "str"}}
+  },
+  "route": [
+    {"expect": "scene.ready", "where": {"scene": "title"}}
+  ]
+}

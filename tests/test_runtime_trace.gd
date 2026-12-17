@@ -65,6 +65,13 @@ func _trace_at(dir: String, build: String = TREE) -> void:
 
 
 func _run() -> void:
+	_check(UrgalRuntimeTrace._is_local_trace_path("C:/isolated/trace", true)
+		and not UrgalRuntimeTrace._is_local_trace_path("C:/isolated/trace", false)
+		and UrgalRuntimeTrace._is_local_trace_path("/tmp/isolated/trace", false),
+		"Only the host's local absolute paths can receive trace data")
+	for invalid in ["res://trace", "user://trace", "//server/share", "C:relative", "/tmp/../trace"]:
+		_check(not UrgalRuntimeTrace._is_local_trace_path(invalid, true),
+			"Trace path must be local and normalized")
 	var state := DirAccess.create_temp("urgal-runtime-trace")
 	if state == null:
 		quit(1)

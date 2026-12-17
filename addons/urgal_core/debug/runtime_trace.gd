@@ -23,6 +23,15 @@ static func _token(value: String, alphabet: String, limit: int) -> bool:
 	return true
 
 
+static func _is_local_trace_path(path: String, windows: bool) -> bool:
+	if path.simplify_path() != path:
+		return false
+	if path.begins_with("/"):
+		return not path.begins_with("//")
+	return windows and path.length() >= 3 and path.substr(1, 2) == ":/" \
+		and "abcdefghijklmnopqrstuvwxyz".contains(path[0].to_lower())
+
+
 static func begin(adapter: String) -> UrgalRuntimeTrace:
 	var directory := OS.get_environment(DIRECTORY_ENV)
 	if directory.is_empty():
@@ -31,7 +40,7 @@ static func begin(adapter: String) -> UrgalRuntimeTrace:
 	if build.length() != 40 or not _token(build, HEX, 40) or not _token(adapter, TOKEN_CHARS, 64):
 		push_warning("Runtime trace requires a verified Git tree ID and adapter token.")
 		return null
-	if not directory.begins_with("/") or directory.simplify_path() != directory:
+	if not _is_local_trace_path(directory, OS.has_feature("windows")):
 		push_warning("Runtime trace requires an absolute local directory.")
 		return null
 	var output := directory.path_join(BASENAME)

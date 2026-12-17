@@ -60,3 +60,25 @@ input. A wrong or missing waypoint stops immediately without dispatching that
 step's action. Process ownership, timeouts, safe action semantics, and terminal
 emission are the adapter's responsibility. The comparison CLI never executes
 an action, even if its profile names one.
+
+## Authored checkpoint: Entis/Yosuga
+
+[`entis_yosuga_title_r1.json`](profiles/entis_yosuga_title_r1.json) binds
+the original executable and the exact Godot tree used for the first
+authored checkpoint. It is not a synthetic example and does not set
+a timing tolerance. The [native Windows run](https://github.com/SMlc666/urgal/actions/runs/50071956350)
+reported one title event while observing the original game process. The
+headless Godot run on the same original resource build reported one title
+event through the opt-in engine hook. Both traces had a terminal record.
+Running this comparator over those two semantic traces produced:
+
+```json
+{"counts":{"compared":1,"expected":1,"left":1,"right":1},"first":null,"profile":"entis_yosuga_title_r1","status":"pass"}
+```
+
+The result covers readiness at the title, not frame output, audio, timing,
+route completion, or a real non-title control. Use paths to your private
+traces with `compare.py`; do not put original resources in the repository.
+When deliberately testing a new port build, bind a copy of the profile's
+right-side fingerprint to that verified build tree. Do not copy a
+fingerprint from an unverified trace.
