@@ -87,6 +87,36 @@ class C10(unittest.TestCase):
         self.assertIsNone(subject.observe(shots(a), REFS, ink=INK)["rain_body"])
         self.assertIsNone(subject.observe(shots(scene()[1:]), REFS, ink=INK)["rain_body"])
 
+    def test_full_first_cell_captures_bottom_row_without_extending_control_strip(self):
+        lower_row = (104, 263, 122, 263)
+        full_cell = (104, 240, 124, 264)
+        first = paint(REVEAL, lower_row)
+        done = paint(PAUSE, lower_row)
+        quiet = (104, 240, 124, 263)
+        done.paste(REVEAL.crop(quiet), quiet[:2])
+        ink = subject.Ink(REVEAL, done, full_cell, REFS)
+        self.assertTrue(ink.classify(first.convert("L")))
+        self.assertFalse(ink.classify(REVEAL.convert("L")))
+        self.assertTrue(ink.matches_settled(paint(done, (180, 263, 219, 263)).convert("L")))
+        self.assertFalse(ink.matches_settled(PAUSE.convert("L")))
+        with self.assertRaisesRegex(ValueError, "unverified_first_cell"):
+            subject.Ink(REVEAL, done, (104, 240, 124, 263), REFS)
+
+    def test_paired_deltas_subtract_nested_capture_and_release_before_rounding(self):
+        role = []
+        for offset, release_offset in ((471_431, 253_174), (147_488, 377_779)):
+            shifted = [subject.Shot(s.begin+offset, s.end+offset, s.rgb) for s in shots(scene())]
+            event = subject.observe_ns(shifted, REFS, ink=INK)["first_ink_cell"]
+            release = (120_300 + release_offset, 566_700 + release_offset)
+            role.append(subject.after_delivered_release(event, release))
+        self.assertEqual(role, [(2_000_651_557, 2_111_097_957), (2_000_203_009, 2_110_649_409)])
+        self.assertEqual(subject.outward_ms(subject.paired_delta(*role)), (-111, 110))
+        self.assertEqual(subject.paired_delta(*map(subject.outward_ms, role)), (-112, 111))
+        for release in (None, (False, 1), (400, 200), (0, 0), (0, subject.MAX_SPAN_NS+1), (99, 103)):
+            self.assertIsNone(subject.after_delivered_release((101, 102), release))
+        self.assertIsNone(subject.after_delivered_release((0, 10), (12, 20)))
+        self.assertEqual(subject.after_delivered_release((20, 36), (16, 20)), (0, 20))
+
     def test_gap_overlap_and_missing_pause_do_not_manufacture_bounds(self):
         row = shots(scene())
         corrupted = row[:]
