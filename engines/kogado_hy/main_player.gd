@@ -3,6 +3,7 @@ extends Control
 var perf_probe: Variant = null # Debug APK opt-in only.
 var _runtime_trace: UrgalRuntimeTrace
 var _runtime_trace_title := false
+var _runtime_trace_wait_key := ""
 
 ## Session host: boot, VM, playback, checkpoints and scene lifecycle.
 ## Form input and action policy share this session, not a second copy of VM state.
@@ -521,6 +522,32 @@ func _note_runtime_trace_title() -> void:
 	if _runtime_trace != null and not _runtime_trace_title and is_title_boot_ready():
 		_runtime_trace_title = true
 		_runtime_trace.record("scene.ready", {"scene": "title"})
+
+
+func _note_runtime_trace_dialogue(state: Dictionary) -> void:
+	if _runtime_trace == null or not _runtime_trace.accepts("hy.wait.presented"):
+		return
+	var vm := engine.vm
+	if vm == null or engine.profile == null or vm.halted or not vm.waiting_click or vm.revealing_text \
+			or vm.pause_phase != SR01ScriptVM.Pause.NONE or avg_auto_mode or avg_skip_mode \
+			or not state.mes_visible or state.manual_mes_cut >= 0 or state.message.is_empty() \
+			or state.visible_chars != state.message.length() or surface_renderer.is_transition_active():
+		_runtime_trace_wait_key = ""
+		return
+	var panels := surface_renderer._avg_panels()
+	var style := engine.profile.runtime_trace_dialogue_style(vm, panels.tree, panels.authored)
+	if style.is_empty() or vm.authored_image_sha.size() != 32:
+		_runtime_trace_wait_key = ""
+		return
+	var image := vm.authored_image_sha.hex_encode()
+	var key := "%s:%d:%s:%d:%s" % [vm.current_scene_alias, vm.script_id, image, vm.pc, style]
+	if key == _runtime_trace_wait_key:
+		return
+	_runtime_trace_wait_key = key
+	_runtime_trace.record("hy.wait.presented", {
+		"alias": vm.current_scene_alias, "script": vm.script_id, "image": image,
+		"crc": vm.script_checksum, "pc": vm.pc, "presentation": style
+	})
 
 
 func submit_title_return() -> void:
@@ -1708,6 +1735,7 @@ func _render_current_state() -> void:
 				if not surface_renderer.avg_has_capture():
 					# Character and choice arrays are mutable VM state.
 					_presented_avg = state.duplicate(true)
+					_note_runtime_trace_dialogue(state)
 		avg_dirty = false
 	elif app_state == AppState.MUSICU:
 		if _performance.pending or not _performance.error.is_empty():

@@ -182,10 +182,6 @@ class YosugaInlineTests(unittest.TestCase):
                     device.kill.assert_called_once_with(123)
                     session.detach.assert_called_once()
 
-
-if __name__ == "__main__":
-    unittest.main()
-
     def test_new_game_requires_physical_start(self):
         for early in (False, True):
             with self.subTest(early=early):
@@ -223,3 +219,7 @@ if __name__ == "__main__":
                     self.assertIsNone(reason)
                     self.assertEqual([(r["event"], r["fields"]["scene"]) for r in rows],
                                      [("scene.ready", "title"), ("scene.entered", "00_Z000")])
+
+
+if __name__ == "__main__":
+    unittest.main()
