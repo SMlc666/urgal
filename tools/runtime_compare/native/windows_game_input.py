@@ -4,6 +4,7 @@ import time
 
 LONG, DWORD, HANDLE = C.c_int32, C.c_uint32, C.c_void_p
 _ENUM = getattr(C, "WINFUNCTYPE", C.CFUNCTYPE)(C.c_int, HANDLE, C.c_ssize_t)
+_ABSOLUTE_UNCOALESCED_MOVE = 0x8000 | 0x4000 | 0x2000 | 0x0001  # ABSOLUTE, VIRTUALDESK, MOVE_NOCOALESCE, MOVE
 
 
 class _Point(C.Structure):
@@ -36,6 +37,7 @@ def _user():
         "WindowFromPoint": ([_Point], HANDLE),
         "SetCursorPos": ([LONG, LONG], C.c_int),
         "GetCursorPos": ([C.POINTER(_Point)], C.c_int),
+        "GetSystemMetrics": ([C.c_int], C.c_int),
         "SendInput": ([DWORD, C.POINTER(_Input), C.c_int], DWORD),
     }
     for name, (args, result) in apis.items():
@@ -93,8 +95,17 @@ def foreground_owned_client(pid, *, api=None):
     return window if _belongs(u, window, pid) else None
 
 
+def _absolute_coordinate(pixel, origin, extent):
+    """Find a normalized coordinate that lands in this virtual-desktop pixel."""
+    offset = pixel - origin
+    if not 0 <= offset < extent <= 65536:
+        return None
+    value = (offset * 65536 + extent - 1) // extent
+    return value if value < 65536 and (value * extent) // 65536 == offset else None
+
+
 def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_press=None, recheck=False,
-                     expected_window=None):
+                     expected_window=None, uncoalesced_move=False):
     """Send one pointer pair, only inside the expected foreground client size."""
     u = api if api is not None else _user()
     w, h = size
@@ -110,16 +121,50 @@ def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_pre
             or (rect.left, rect.top, rect.right, rect.bottom) != (0, 0, w, h)
             or not u.ClientToScreen(window, C.byref(p))):
         return "native_input_geometry_refused"
-    if not _belongs(u, u.WindowFromPoint(p), pid) or not u.SetCursorPos(p.x, p.y):
+    hit_window = u.WindowFromPoint(p)
+    if not _belongs(u, hit_window, pid):
         return "native_input_target_refused"
     actual = _Point()
-    if (not u.GetCursorPos(C.byref(actual)) or (actual.x, actual.y) != (p.x, p.y)
-            or u.GetForegroundWindow() != window or not _belongs(u, u.WindowFromPoint(actual), pid)):
+
+    def send(flags, dx=0, dy=0):
+        event = _Input(0, _Mouse(dx=dx, dy=dy, flags=flags))
+        return u.SendInput(1, C.byref(event), C.sizeof(event)) == 1
+
+    if uncoalesced_move:
+        if expected_window is None or not recheck or before_press is None:
+            return "native_input_move_refused"
+        # SM_X/Y/CX/CYVIRTUALSCREEN, including negative monitor origins.
+        desktop = tuple(u.GetSystemMetrics(metric) for metric in (76, 77, 78, 79))
+        vx, vy, vw, vh = desktop
+        dx, dy = _absolute_coordinate(p.x, vx, vw), _absolute_coordinate(p.y, vy, vh)
+        if dx is None or dy is None or not u.GetCursorPos(C.byref(actual)):
+            return "native_input_move_refused"
+        if (actual.x, actual.y) == (p.x, p.y):
+            # Only stage when already stationary. x-1 is in the client and
+            # adjacent to the typed interior point; require the same hit window.
+            stage = _Point(x - 1, y)
+            if (u.GetForegroundWindow() != window or not u.ClientToScreen(window, C.byref(stage))
+                    or (stage.x, stage.y) == (p.x, p.y) or u.WindowFromPoint(stage) != hit_window
+                    or not u.SetCursorPos(stage.x, stage.y) or not u.GetCursorPos(C.byref(actual))
+                    or (actual.x, actual.y) != (stage.x, stage.y)):
+                return "native_input_move_refused"
+        mapped = _Point(x, y)
+        if (u.GetForegroundWindow() != window or not _belongs(u, window, pid)
+                or not u.GetClientRect(window, C.byref(rect))
+                or (rect.left, rect.top, rect.right, rect.bottom) != (0, 0, w, h)
+                or not u.ClientToScreen(window, C.byref(mapped))
+                or (mapped.x, mapped.y) != (p.x, p.y)
+                or u.WindowFromPoint(mapped) != hit_window or not _belongs(u, hit_window, pid)
+                or tuple(u.GetSystemMetrics(metric) for metric in (76, 77, 78, 79)) != desktop
+                or not send(_ABSOLUTE_UNCOALESCED_MOVE, dx, dy)):
+            return "native_input_move_refused"
+    elif not u.SetCursorPos(p.x, p.y):
         return "native_input_target_refused"
 
-    def send(flags):
-        event = _Input(0, _Mouse(flags=flags))
-        return u.SendInput(1, C.byref(event), C.sizeof(event)) == 1
+    if (not u.GetCursorPos(C.byref(actual)) or (actual.x, actual.y) != (p.x, p.y)
+            or u.GetForegroundWindow() != window or not _belongs(u, u.WindowFromPoint(actual), pid)
+            or (uncoalesced_move and u.WindowFromPoint(actual) != hit_window)):
+        return "native_input_target_refused"
 
     if before_press is not None and not before_press():
         return "native_input_unexpected_prior_event"
@@ -134,7 +179,8 @@ def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_pre
                 or not u.ClientToScreen(window, C.byref(same_point))
                 or (same_point.x, same_point.y) != (p.x, p.y)
                 or not u.GetCursorPos(C.byref(actual)) or (actual.x, actual.y) != (p.x, p.y)
-                or not _belongs(u, u.WindowFromPoint(actual), pid)):
+                or not _belongs(u, u.WindowFromPoint(actual), pid)
+                or (uncoalesced_move and u.WindowFromPoint(actual) != hit_window)):
             return "native_input_target_refused"
     if not send(0x0002):  # MOUSEEVENTF_LEFTDOWN
         return "native_input_down_refused"
