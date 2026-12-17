@@ -32,7 +32,9 @@ ANCHOR_EXIT = {
 ANCHOR_STOP = {"opening_child_timeout":"anchor_child_timeout",
                "opening_child_signalled":"anchor_child_signalled"}
 ANCHOR_LOAD = {"passive_l_anchor_stencil":"anchor_passive_stencil",
-               "passive_l_anchor_score":"anchor_passive_score_stencil"}
+               "passive_l_anchor_score":"anchor_passive_score_stencil",
+               "passive_l_anchor_score_ones":"anchor_passive_score_ones",
+               "passive_l_anchor_score_higher":"anchor_passive_score_higher"}
 ANCHOR_STAGES = (frozenset(ANCHOR_EXIT.values()) | frozenset(ANCHOR_STOP.values())
                  | frozenset(ANCHOR_LOAD.values()) | {"anchor_child_unverified",
                     "anchor_directory_unverified","anchor_inventory_unverified",

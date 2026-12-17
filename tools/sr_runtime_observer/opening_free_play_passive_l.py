@@ -1,5 +1,6 @@
 """Opt-in private first-L optical readout. No launcher or input actuator."""
 from dataclasses import dataclass
+from math import ceil
 import time
 
 from opening_album_exit import Shot
@@ -21,8 +22,49 @@ FOLLOW_MS = 2750
 BAD = 14112  # inclusive 441487
 FIRST_TRACK_X = 198
 SCORE_XS = (123,110,97,84,71,58,45,32,19)  # TMusicUnit Score00..08.
+SCORE_TOLERANCE = 13
+SCORE_FRACTION = .96
+# Require a majority with room for one bad pixel, even for a tiny glyph stroke.
+MIN_SCORE_SUPPORT = 3
 ROLES = ("original","port")
 NOT_VERIFIED = "NOT_VERIFIED"
+
+
+@dataclass(frozen=True)
+class _ScoreTile:
+    pixels: tuple
+    sparse_alternatives: tuple
+
+    def zero(self, pixels):
+        misses = {i for i,(x,y,rgb) in enumerate(self.pixels)
+                  if _delta(pixels[x,y],rgb) > SCORE_TOLERANCE}
+        if len(self.pixels)-len(misses) < SCORE_FRACTION*len(self.pixels):
+            return False
+        # The baseline must win a strict majority on every small authored
+        # discriminator. Ties cannot turn a noisy digit into a zero.
+        return all(2*len(misses & ink)<len(ink) for ink in self.sparse_alternatives)
+
+
+def _zero_score_tiles(atlas,frame):
+    digits = tuple(tuple(atlas[u,v+20*n] for v in range(20) for u in range(12)) for n in range(10))
+    tiles = []
+    for col,x in enumerate(SCORE_XS):
+        baseline = digits[0] if not col else tuple(frame[x+u,60+v] for v in range(20) for u in range(12))
+        alternatives = digits[1:] if not col else digits
+        budget = len(baseline)-ceil(SCORE_FRACTION*len(baseline))
+        sparse = []
+        for alternative in alternatives:
+            # Two radius-13 RGB (L-infinity) neighborhoods cannot overlap
+            # at any point separated by >26, including in RGB565 captures.
+            ink = frozenset(i for i,(a,b) in enumerate(zip(baseline,alternative,strict=True))
+                            if _delta(a,b)>2*SCORE_TOLERANCE)
+            if len(ink)<MIN_SCORE_SUPPORT:
+                raise Unobserved("passive_l_anchor_score_ones" if not col else "passive_l_anchor_score_higher")
+            if len(ink)<=2*budget:
+                sparse.append(ink)
+        tile = tuple((x+u,360+v,baseline[12*v+u]) for v in range(20) for u in range(12))
+        tiles.append(_ScoreTile(tile,tuple(sparse)))
+    return tuple(tiles)
 
 
 class References:
@@ -50,15 +92,7 @@ class References:
             raise Unobserved("passive_l_anchor_stencil")
 
         atlas,frame = _pixels(score_atlas,(12,200)),_pixels(score_frame,(154,180))
-        zero = tuple(atlas[u,v] for v in range(20) for u in range(12))
-        digits = tuple(tuple(atlas[u,v+20*n] for v in range(20) for u in range(12)) for n in range(10))
-        self.score = []
-        for col,x in enumerate(SCORE_XS):
-            tile = zero if col == 0 else tuple(frame[x+u,60+v] for v in range(20) for u in range(12))
-            other_digits = digits[1:] if col == 0 else digits
-            if any(sum(_delta(a,b) > 26 for a,b in zip(tile,bits)) < 30 for bits in other_digits):
-                raise Unobserved("passive_l_anchor_score")
-            self.score.append([(x+u,360+v,tile[12*v+u]) for v in range(20) for u in range(12)])
+        self.score = _zero_score_tiles(atlas,frame)
 
     @classmethod
     def load(cls,path):
@@ -74,7 +108,7 @@ class References:
         if not (all(_matches(px, p, 21, .91) for p in self.entry._top)
                 and all(_matches(px, p, 15, .85) for p in self.entry._staff)):
             raise Unobserved("passive_l_context")
-        if not all(_matches(px,tile,13,.96) for tile in self.score):
+        if not all(tile.zero(px) for tile in self.score):
             raise Unobserved("passive_l_zero_score")
         candidates = [(x,dy) for x in positions for dy in DRAW_OFFSETS
                       if (shape := self.shapes.get((x,dy)))

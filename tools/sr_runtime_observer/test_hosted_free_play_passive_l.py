@@ -156,6 +156,8 @@ class Worker(TestCase):
             ("passive","anchor_passive_refs_unverified"),
             ("stencil","anchor_passive_stencil"),
             ("score","anchor_passive_score_stencil"),
+            ("score_ones","anchor_passive_score_ones"),
+            ("score_higher","anchor_passive_score_higher"),
         )
         for fault,wanted in controls:
             with self.subTest(fault=fault):
@@ -171,9 +173,11 @@ class Worker(TestCase):
                 obs=SimpleNamespace(STOP=SimpleNamespace(checkpoint=mock.Mock()))
                 failure={"passive":OSError("/private/raw/path"),
                          "stencil":passive.Unobserved("passive_l_anchor_stencil"),
-                         "score":passive.Unobserved("passive_l_anchor_score")}.get(fault)
+                         "score":passive.Unobserved("passive_l_anchor_score"),
+                         "score_ones":passive.Unobserved("passive_l_anchor_score_ones"),
+                         "score_higher":passive.Unobserved("passive_l_anchor_score_higher")}.get(fault)
                 launch=mock.Mock(side_effect=AssertionError("role launched before shared anchors"))
-                extract=mock.Mock(return_value=0 if fault in {"inventory","selector","passive","stencil","score"}
+                extract=mock.Mock(return_value=0 if fault in {"inventory","selector","passive","stencil","score","score_ones","score_higher"}
                                   else fault)
                 report=io.BytesIO()
                 with mock.patch.object(sidecar,"held_file",return_value=nullcontext((object(),None))),\
