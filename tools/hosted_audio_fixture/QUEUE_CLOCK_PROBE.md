@@ -2,8 +2,8 @@
 
 Run `python3 -B tools/hosted_audio_fixture/queue_clock_probe.py --self-test`.
 This uses only synthetic records and checks a relative-order reducer,
-not a live PulseAudio clock or any game audio. No workflow, game receipt,
-or existing recorder is wired to it. An ENV12 monitor row remains
+not a live PulseAudio clock or any game audio. A separate generated fixture
+can use it; no game receipt or existing recorder is wired to it. An ENV12 monitor row remains
 `clock=UNMAPPED`.
 
 A file-size increment describes bytes already written by the recorder,
@@ -30,17 +30,50 @@ missing/invalid indices, an unobserved frame, and excessive transport
 gap/lag. No estimate from `pa_timing_info.timestamp` (wall clock and
 a synchronization heuristic) or `pa_stream_get_time` is required.
 
-The next asset-free transport check is an opt-in standalone recorder
-on the existing private generated null sink: one outstanding explicit
-`pa_stream_update_timing_info` request; bracket that call and its exact
-successful callback with `CLOCK_MONOTONIC`; emit private fixed counters
-with stream identity only after validating fresh noncorrupt record
-indices, exact PCM format, an unbroken zero-origin recorder, and all
-current hole/move/suspend/overflow/ownership guards. A separate owned
-generated producer supplies a known transition; verify the bracket
-with and without delayed file output, and reject an epoch replacement.
-Discard private counters and PCM. Confirm the recorder and input observer
-share the same monotonic namespace before using their brackets together.
+## Opt-in generated transport
+
+The sibling `queue_monitor.c` supplies this transport without changing the
+ordinary recorder. It accepts only the generated private null sink, requests
+fresh timing info one operation at a time, and timestamps the invocation and
+callback with `CLOCK_MONOTONIC`. The record **write** index is the boundary;
+libpulse [adjusts the reported record read index for local queued bytes](https://github.com/pulseaudio/pulseaudio/blob/v17.0/src/pulse/stream.c#L1950-L1956),
+so the read index is only a consistency check. v16.1 has the same
+[record write-index reply](https://github.com/pulseaudio/pulseaudio/blob/v16.1/src/pulsecore/protocol-native.c#L2923-L2960).
+Samples start at the newly created stream's zero origin and use its admitted
+s16le/44100/stereo format. A known hole, move, suspension, overflow, corrupt
+index, late reply, epoch replacement, or ownership loss is a refusal.
+
+The driver admits exactly one owned generated producer and recorder, checks
+the daemon/client/echo-child monotonic namespace, and brackets a real echo
+round-trip to an independently owned helper between two generated markers.
+Before uncorking, the native producer submits the complete ten-second
+generated fixture and independently confirms zero playback read index and
+full write index in a fresh timing reply. Move, suspension, overrun or
+underrun is a producer refusal. Unlike raw `pacat --latency-msec=25`,
+there is no event-loop replenishment during capture. The original
+[pacat raw callback](https://github.com/pulseaudio/pulseaudio/blob/v17.0/src/utils/pacat.c#L173-L184)
+queues an I/O event and
+[does not report underruns without verbose mode](https://github.com/pulseaudio/pulseaudio/blob/v17.0/src/utils/pacat.c#L368-L373).
+That is a possible old failure mechanism, not a diagnosis of the old runs.
+
+The recorder retains every accepted byte in memory until termination.
+Four unique stereo landmarks must share one offset, and every intervening
+sample in the expected pilot must match exactly. This intentionally refuses
+lossy mixing and changes of gain, channels, or alignment: it is only for the
+specified generated null-sink fixture. The retained payload and the
+timestamped committed prefix are checked separately. Inserting zero frames,
+deleting frames, corrupting frames without a shift, truncating captured PCM,
+and merely truncating the committed prefix are distinct negative controls.
+The ordinary output file is still empty at the action. Neither queue
+bracket is issued unless the complete witness contour is retained and
+committed. Raw audio, timestamps, and topology stay in the disposable fixture.
+
+Use the existing asset-free audio CI job, or compile with
+`cc -std=c11 -Wall -Wextra -Werror -O2 tools/hosted_audio_fixture/queue_monitor.c -o "$tmp/queue-monitor" -lpulse`,
+and `cc -std=c11 -Wall -Wextra -Werror -O2 tools/hosted_audio_fixture/queue_player.c -o "$tmp/queue-player" -lpulse`,
+then run `python3 -B tools/hosted_audio_fixture/check_queue_clock.py --self-test`
+and `python3 -B tools/hosted_audio_fixture/check_queue_clock.py "$tmp/queue-monitor" "$tmp/queue-player"`.
+Neither generated outcome changes any game receipt or proves audible onset.
 
 Even a successful live fixture would order accepted queue position
 against an owned action, not identify ENV12 or measure hearing/first
