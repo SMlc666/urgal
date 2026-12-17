@@ -118,16 +118,35 @@ class YosugaInlineTests(unittest.TestCase):
         # reach the same virtual function, but cannot stand in for Starting.
         call = script_call()
         self.assertEqual(run(call, step(), script_call(continuation=0x2525F),
-                             script_call(entry=0x8F84), call, call, route=rules),
+                             script_call(entry=0x8F84), call, call, route=rules[:2]),
                          dict(ready=True, installs=sites, messages=["title", "new_game"], detached=[]))
-        self.assertEqual(run(step(), script_call(torn=True), call, route=rules)["messages"],
+        self.assertEqual(run(step(), script_call(torn=True), call, route=rules[:2])["messages"],
                          ["title", "context_unavailable"])
-        self.assertEqual(run(step(), script_call(continuation=0x2525F), route=rules)["messages"], ["title"])
+        self.assertEqual(run(step(), script_call(continuation=0x2525F), route=rules[:2])["messages"], ["title"])
         # The same two installed sites can be reused without any game/scene
         # special case by an independently described alternative route.
         reroute = [dict(rules[1], marker="another_call", where={"entry": 0x8F83, "continuation": 0x2525F})]
         self.assertEqual(run(call, script_call(continuation=0x2525F), route=reroute),
                          dict(ready=True, installs=sites, messages=["another_call"], detached=[]))
+
+        def config_poll():
+            snapshot = _Snapshot()
+            snapshot.words(snapshot.saved + 0x1C, 0x37622)
+            snapshot.mem[snapshot.image + 0x37604] = snapshot.mem[snapshot.image + 0x27011]
+            return step(snapshot)
+
+        config_route = [rules[0], rules[2]]
+        config = config_poll()
+        self.assertEqual(run(config, step(), call, script_call(continuation=0x2525F), config, config,
+                             route=config_route),
+                         dict(ready=True, installs=sites, messages=["title", "config"], detached=[]))
+        self.assertEqual(run(step(), call, script_call(continuation=0x2525F),
+                             route=config_route)["messages"], ["title"])
+        self.assertEqual(run(step(), config, call, route=rules[:2])["messages"], ["title", "new_game"])
+        invalid_config = _Snapshot()
+        invalid_config.words(invalid_config.saved + 0x1C, 0x37622)
+        self.assertEqual(run(step(), step(invalid_config), route=config_route)["messages"],
+                         ["title", "context_unavailable"])
 
     def test_owned_lifecycle(self):
         class AlreadyExited(Exception):
@@ -210,7 +229,7 @@ class YosugaInlineTests(unittest.TestCase):
 
                 dev.resume.side_effect = resume
                 with patch.object(inline, "tap_owned_client", side_effect=tap) as mocked:
-                    rows, reason = inline._owned(dev, path.parent, path, 1, ProcessLookupError, new_game=True)
+                    rows, reason = inline._owned(dev, path.parent, path, 1, ProcessLookupError, route="new_game")
                 mocked.assert_called_once()
                 if early:
                     self.assertIsNone(rows)
@@ -219,6 +238,49 @@ class YosugaInlineTests(unittest.TestCase):
                     self.assertIsNone(reason)
                     self.assertEqual([(r["event"], r["fields"]["scene"]) for r in rows],
                                      [("scene.ready", "title"), ("scene.entered", "00_Z000")])
+
+
+    def test_config_requires_owned_title_and_its_normal_click(self):
+        path = Path("fixture") / "yosuga.exe"
+        for early, marker, wanted in (
+            (True, "config", "native_input_unexpected_prior_event"),
+            (False, "new_game", "inline_message_unavailable"),
+            (False, "config", None),
+        ):
+            with self.subTest(early=early, marker=marker):
+                device = Mock()
+                device.spawn.return_value = 123
+                session = device.attach.return_value
+                session.is_detached = False
+                script = session.create_script.return_value
+                script.exports_sync.install.return_value = True
+
+                def send(name):
+                    script.on.call_args.args[1]({"type": "send", "payload": name}, None)
+
+                def resume(_):
+                    send("title")
+                    if early:
+                        send(marker)
+
+                def tap(pid, *, size, point, before_press):
+                    self.assertEqual((pid, size, point), (123, (800, 600), (401, 398)))
+                    if not before_press():
+                        return "native_input_unexpected_prior_event"
+                    send(marker)
+                    return None
+
+                device.resume.side_effect = resume
+                with patch.object(inline, "tap_owned_client", side_effect=tap) as mocked:
+                    rows, reason = inline._owned(device, path.parent, path, 1, ProcessLookupError, route="config")
+                mocked.assert_called_once()
+                rules = json.loads(inline.RULES.read_text())
+                script.exports_sync.install.assert_called_once_with(str(path), [rules[0], rules[2]])
+                self.assertEqual(reason, wanted)
+                if wanted:
+                    self.assertIsNone(rows)
+                else:
+                    self.assertEqual([r["fields"] for r in rows], [{"scene":"title"}, {"scene":"config"}])
 
 
 if __name__ == "__main__":

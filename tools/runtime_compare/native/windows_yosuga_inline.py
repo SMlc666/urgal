@@ -16,7 +16,14 @@ FILES = (("yosuga.exe", yosuga.EXE_SHA256), ("system/yosuga.csx", yosuga.CSX_SHA
 FRIDA_VERSION = "17.25.2"
 SCRIPT = Path(__file__).with_name("entis_yosuga_title.js")
 RULES = SCRIPT.with_name("entis_yosuga_family_rules.json")
-ROUTE = SCRIPT.parent.parent / "profiles" / "entis_yosuga_new_game_r2.json"
+PROFILES = SCRIPT.parent.parent / "profiles"
+# Only fixed authored controls, always on the exact 800x600 owned client.
+# The case-selected terminal marker and its gate never loosen the title check.
+ROUTES = {
+    "title": (None, None),
+    "new_game": ("entis_yosuga_new_game_r2.json", (401, 336)),
+    "config": ("entis_yosuga_config_r1.template.json", (401, 398)),
+}
 TITLE = {"event": "scene.ready", "t_us": 0, "fields": {"scene": "title"}}
 
 
@@ -36,7 +43,7 @@ def _verify(game):
     return base, base / FILES[0][0]
 
 
-def observe(game, timeout=90, *, new_game=False):
+def observe(game, timeout=90, *, route="title"):
     """Never attaches by an external process id or name; no hardware fallback."""
     if os.name != "nt" or struct.calcsize("P") != 8:
         return None, "native_host_unavailable"
@@ -52,23 +59,30 @@ def observe(game, timeout=90, *, new_game=False):
         return None, "inline_dependency_unavailable"
     try:
         return _owned(frida.get_local_device(), cwd, exe, timeout, frida.ProcessNotFoundError,
-                      new_game=new_game)
+                      route=route)
     except CleanupUnavailable:
         return None, "inline_cleanup_unavailable"
     except Exception:  # Frida/RPC/file errors can contain private paths.
         return None, "inline_host_unavailable"
 
 
-def _owned(device, cwd, exe, timeout, already_exited, *, new_game=False):
-    rules = json.loads(RULES.read_text(encoding="utf-8"))
-    if not new_game:
-        rules = rules[:1]
-    expected = [r["marker"] for r in rules]
-    if expected != (["title", "new_game"] if new_game else ["title"]):
+def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
+    if route not in ROUTES:
         return None, "inline_profile_unavailable"
+    profile_name, point = ROUTES[route]
+    expected = ["title"] if profile_name is None else ["title", route]
+    catalog = {}
+    for rule in json.loads(RULES.read_text(encoding="utf-8")):
+        name = rule["marker"]
+        if name in catalog:
+            return None, "inline_profile_unavailable"
+        catalog[name] = rule
+    if any(marker not in catalog for marker in expected):
+        return None, "inline_profile_unavailable"
+    rules = [catalog[marker] for marker in expected]
     profile = None
-    if new_game:
-        with ROUTE.open("rb") as f:
+    if profile_name is not None:
+        with (PROFILES / profile_name).open("rb") as f:
             profile = load_profile(f)
     results = Queue(maxsize=len(expected)+1)
     lock = Lock()
@@ -131,7 +145,7 @@ def _owned(device, cwd, exe, timeout, already_exited, *, new_game=False):
                 marker, reason = results.get(timeout=max(0,until-monotonic()))
                 if reason or marker != marker_expected:
                     return None, reason or "inline_message_unavailable"
-                if not new_game:
+                if profile is None:
                     return TITLE, None
                 tick = monotonic_ns()
                 if first is None:
@@ -142,13 +156,12 @@ def _owned(device, cwd, exe, timeout, already_exited, *, new_game=False):
                     return None, "inline_profile_unavailable"
                 flow.append(row)
                 if len(flow) == 1:
-                    # Exact authored 800x600 Start layout, after native Title state.
-                    refusal = tap_owned_client(pid,size=(800,600),point=(401,336), before_press=arm_press)
+                    refusal = tap_owned_client(pid, size=(800, 600), point=point, before_press=arm_press)
                     if refusal:
                         return None, refusal
             return flow, None
         except Empty:
-            return None, "inline_route_timeout" if new_game else "inline_title_timeout"
+            return None, "inline_route_timeout" if profile is not None else "inline_title_timeout"
     finally:
         # No PID lookup, no fallback. Kill only the child we just created.
         try:

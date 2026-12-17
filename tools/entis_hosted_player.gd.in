@@ -3,6 +3,8 @@ extends "res://scripts/adv_player.gd"
 var entry_baseline := -1
 var _runtime_trace: UrgalRuntimeTrace
 var _runtime_trace_title := false
+var _runtime_trace_config := false
+const YOSUGA_CONFIG_POLL_RETURN := 0x37622
 
 
 func _uses_android_app_shell() -> bool:
@@ -47,7 +49,10 @@ func _begin_native_application(entry: String, context: String) -> bool:
 
 func _publish_runtime_canvas() -> void:
 	super._publish_runtime_canvas()
-	if _runtime_trace == null or _runtime_trace_title or not is_title_mode or _presentation_held:
+	if _runtime_trace == null or not is_title_mode or _presentation_held:
+		return
+	if _runtime_trace_title:
+		_note_runtime_trace_config()
 		return
 	# Startup logos and top-level main also use title mode. The authored
 	# Title/GetCommand continuation must own an input-ready host window.
@@ -58,6 +63,21 @@ func _publish_runtime_canvas() -> void:
 		return
 	_runtime_trace_title = true
 	_runtime_trace.record("scene.ready", {"scene": "title"})
+
+
+func _note_runtime_trace_config() -> void:
+	if _runtime_trace_config or vm.call_stack.size() < 2:
+		return
+	var poll = vm.call_stack.back()
+	var caller = vm.call_stack[-2]
+	if poll.name != "GetCommand" or poll.return_ip != YOSUGA_CONFIG_POLL_RETURN \
+			or caller.name != "ConfigWindow::run":
+		return
+	var window := vm.native_ui_host_window()
+	if window == null or not _native_window_ready_for_input(window):
+		return
+	_runtime_trace_config = true
+	_runtime_trace.record("scene.ready", {"scene": "config"})
 
 
 func executed_entry_instructions() -> int:
