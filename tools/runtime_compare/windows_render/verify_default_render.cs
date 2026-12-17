@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 
 public static class UrgalRenderEndpoint
 {
@@ -58,7 +59,7 @@ public static class UrgalRenderEndpoint
         } finally { PropVariantClear(ref value); }
     }
 
-    private static string ApprovedCable(IntPtr device, ref uint labeled, ref uint adapterMatched)
+    private static string ApprovedCable(IntPtr device, ref uint labeled, ref uint adapterMatched, ref uint standard, ref uint multichannel)
     {
         IntPtr store = IntPtr.Zero, id = IntPtr.Zero;
         try {
@@ -70,10 +71,18 @@ public static class UrgalRenderEndpoint
             bool vendorAdapter = String.Equals(adapter, "VB-Audio Virtual Cable", StringComparison.OrdinalIgnoreCase)
                 || String.Equals(adapter, "VB-Audio Point", StringComparison.OrdinalIgnoreCase);
             if (vendorAdapter) adapterMatched++;
-            if (!String.Equals(name, "CABLE Input (VB-Audio Virtual Cable)", StringComparison.OrdinalIgnoreCase)
-                && !String.Equals(name, "CABLE Input (VB-Audio Point)", StringComparison.OrdinalIgnoreCase)
-                && !(String.Equals(name, "CABLE Input", StringComparison.OrdinalIgnoreCase) && vendorAdapter))
+            if (name == null || !vendorAdapter) return null;
+            // The pinned INF publishes CABLE Input and CABLE In 16 Ch.
+            // Windows may append its own adapter display suffix (including
+            // instance numbers); only inspect the endpoint label before it.
+            string label = name.Split('(')[0].Trim();
+            label = Regex.Replace(label, @"^\d+\s*-\s*", "");
+            label = Regex.Replace(label, @"\s+", " ");
+            if (String.Equals(label, "CABLE In 16 Ch", StringComparison.OrdinalIgnoreCase))
+                multichannel++;
+            if (!String.Equals(label, "CABLE Input", StringComparison.OrdinalIgnoreCase))
                 return null;
+            standard++;
             if (Bind<Id>(device, 5)(device, out id) != 0 || id == IntPtr.Zero)
                 return null;
             return Marshal.PtrToStringUni(id);
@@ -92,8 +101,8 @@ public static class UrgalRenderEndpoint
             uint state;
             if (Bind<State>(device, 6)(device, out state) != 0 || state != 1)
                 return null;
-            uint labeled = 0, adapterMatched = 0;
-            return ApprovedCable(device, ref labeled, ref adapterMatched);
+            uint labeled = 0, adapterMatched = 0, standard = 0, multichannel = 0;
+            return ApprovedCable(device, ref labeled, ref adapterMatched, ref standard, ref multichannel);
         } finally {
             if (device != IntPtr.Zero) Marshal.Release(device);
         }
@@ -115,7 +124,7 @@ public static class UrgalRenderEndpoint
             if (Bind<Count>(collection, 3)(collection, out size) != 0 || size > 64)
                 return "render_count_unavailable";
             string only = null;
-            uint inactive = 0, active = 0, labeled = 0, adapterMatched = 0;
+            uint inactive = 0, active = 0, labeled = 0, adapterMatched = 0, standard = 0, multichannel = 0;
             for (uint i=0; i<size; i++) {
                 IntPtr device = IntPtr.Zero;
                 try {
@@ -124,7 +133,7 @@ public static class UrgalRenderEndpoint
                     uint state;
                     if (Bind<State>(device, 6)(device, out state) != 0) return "render_state_unavailable";
                     if (state == 1) active++;
-                    string port = ApprovedCable(device, ref labeled, ref adapterMatched);
+                    string port = ApprovedCable(device, ref labeled, ref adapterMatched, ref standard, ref multichannel);
                     if (String.IsNullOrEmpty(port)) continue;
                     if (state != 1) { inactive++; continue; }
                     if (only != null) return "cable_ambiguous";
@@ -133,7 +142,7 @@ public static class UrgalRenderEndpoint
                     if (device != IntPtr.Zero) Marshal.Release(device);
                 }
             }
-            counts = String.Format("total={0} active={1} cable_label={2} vendor_adapter={3}", size, active, labeled, adapterMatched);
+            counts = String.Format("total={0} active={1} cable_label={2} vendor_adapter={3} standard_label={4} multichannel_label={5}", size, active, labeled, adapterMatched, standard, multichannel);
             if (only == null) return inactive != 0 ? "cable_inactive" : size == 0 ? "no_render_endpoints" : "no_cable_match";
             if (OnlyCableIsDefault(enumeration, only)) return "already_default";
             cls = Policy;
