@@ -269,24 +269,27 @@ class ContinuationRefusal(Unobserved):
     """The selector was observed; the separately authorized PLAY leg refused."""
 
 
-def route(window, selection, refs, role, checkpoint, *, continuation=False):
+def route(window, selection, refs, role, checkpoint, *, continuation=False, after_play=None):
     """Only a fresh owned selector in this invocation can arm physical PLAY.
 
     Requires a protected caller supplying independent pinned clean stock
     Normal/NoSync profile provenance. No hosted workflow is wired here.
     """
-    if continuation is not True or role not in ROLES or getattr(window,"role",None) != role:
+    if (continuation is not True or role not in ROLES or getattr(window,"role",None) != role
+            or (after_play is not None and not callable(after_play))):
         raise Unobserved("input_scope")
     first = selector_route(window, selection, role, checkpoint)
     if first != SELECTOR_OBSERVED:
         return first, "play_not_armed"
     try:
+        if after_play is not None:
+            return first, _play_after_selector(window, selection, refs, checkpoint, after_play=after_play)
         return first, _play_after_selector(window, selection, refs, checkpoint)
     except Unobserved as exc:
         raise ContinuationRefusal(str(exc)) from None
 
 
-def _play_after_selector(window, selection, refs, checkpoint):
+def _play_after_selector(window, selection, refs, checkpoint, *, after_play=None):
     record_scope(window)
     neutral = _shot(window)
     if not valid(neutral.interval, FRAME_MS) or selection.selector.observe(neutral.image) != READY:
@@ -315,6 +318,11 @@ def _play_after_selector(window, selection, refs, checkpoint):
 
     before, (down, up), edges = actuate(window, approve, checkpoint, sample=lambda: _shot(window),
                                       target=FREE_PLAY_START, free_play_continuation=True)
+    if after_play is not None:
+        record_scope(window)
+        if not edges:
+            raise Unobserved("gameplay_capture_clock")
+        return after_play(window,before,down,up,checkpoint)
     scorer = Scorer(refs, selection.selector, before, down, up)
     record_scope(window)
     if not edges:
