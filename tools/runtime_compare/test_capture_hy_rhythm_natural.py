@@ -58,9 +58,13 @@ class Device:
 
 class HostTests(unittest.TestCase):
     def drive(self, targets=TARGETS, *, failure_edge=None, payload=MISS, early=False,
-              bypass=False, final_stage="perform_verified"):
+              bypass=False, coincident=False, final_stage="perform_verified"):
         device = Device(targets, final_stage)
         pressed, stages = [], []
+        stamp = 1000
+
+        def now_ns():
+            return stamp
 
         def notify(fields):
             if fields is None:
@@ -69,6 +73,7 @@ class HostTests(unittest.TestCase):
             device.handlers["message"]({"type":"send","payload":data}, None)
 
         def tap(pid, *, point, size, before_press, recheck, expected_window):
+            nonlocal stamp
             self.assertEqual((pid,size,recheck,expected_window),(41,(640,480),True,99))
             if point == SELECTOR and early:
                 notify(payload)
@@ -79,6 +84,10 @@ class HostTests(unittest.TestCase):
             pressed.append(point)
             if point == SELECTOR:
                 device.phase = device.final_stage
+                # Model event ordering explicitly: real Windows counters can
+                # return the same value for consecutive calls in this mock.
+                if not coincident:
+                    stamp += 100
                 notify(payload)
             return "native_input_up_unverified" if point == failure_edge else None
 
@@ -90,7 +99,8 @@ class HostTests(unittest.TestCase):
 
         code = json.loads(host.PROFILE.read_text())["observer"]
         with (patch.object(host, "tap_owned_client", side_effect=tap),
-              patch.object(host, "foreground_owned_client", return_value=99)):
+              patch.object(host, "foreground_owned_client", return_value=99),
+              patch.object(host, "monotonic_ns", side_effect=now_ns)):
             value = host.observe(device, Path("/fixture"), Path("/fixture/SR.exe"), code, ValueError,
                                  progress=stages.append, now=now, wait=lambda _:None, timeout=5)
         self.assertEqual(device.actions[-2:], [("kill",41),("detach",)])
@@ -108,6 +118,11 @@ class HostTests(unittest.TestCase):
             with self.subTest(args=args):
                 (award, _), _, _ = self.drive(**args)
                 self.assertIsNone(award)
+
+    def test_same_clock_tick_does_not_prove_a_later_receipt(self):
+        outcome, pressed, _ = self.drive(coincident=True)
+        self.assertEqual(outcome, (None, "observer_refused"))
+        self.assertEqual(pressed,[TITLE,SELECTOR])
 
     def test_missing_target_phase_and_observer_refusal_are_distinct(self):
         cases = [(dict(targets=[]),"title_target_unavailable"),
