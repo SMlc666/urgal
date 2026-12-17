@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Private asset-free Pulse queue transport. No product inputs or PCM egress."""
+import array
+import contextlib
+import math
+import os
+from pathlib import Path
+import re
+import select
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+from check import RATE, environment, launch, modules, obs, pactl, stream_on, topology, wait_owned
+from queue_clock_probe import (AFTER, BEFORE, ActionBracket, MAX_EXTENT, QueueReply,
+                               Span, queue_sample_span, relation)
+
+SOURCE = "sr_audio_fixture.monitor"
+TARGETS = (900, 1400)
+TRACE_LIMIT = 256 * 170
+NS = 1_000_000_000
+ACTION = b"!"
+
+
+def mono():
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+
+ECHO = ("import os; os.write(1,b'R'); "
+        "b=os.read(0,1); "
+        "raise SystemExit(0 if b==b'!' and os.write(1,b)==1 else 2)")
+
+
+def put_tones():
+    out = array.array("h")
+    # Bounded continuous producer (including generated zeros) for 7 seconds.
+    # Two unambiguous markers lie well before/after the independent pipe action.
+    for i in range(7 * RATE):
+        hz = (900 if 55 * RATE // 100 <= i < 110 * RATE // 100 else
+              1400 if 300 * RATE // 100 <= i < 360 * RATE // 100 else 0)
+        v = round(8000 * math.sin(math.tau * hz * i / RATE)) if hz else 0
+        out.extend((v, v))
+    if sys.byteorder != "little":
+        out.byteswap()
+    return out.tobytes()
+
+
+def markers(data):
+    if not 0 < len(data) <= MAX_EXTENT or len(data) % 4:
+        raise ValueError("pcm_extent")
+    pcm = array.array("h", data)
+    if sys.byteorder != "little":
+        pcm.byteswap()
+    block = RATE // 50
+    # Only a marked interior frame, never a claimed first audible sample.
+    tags = []
+    for start in range(0, len(pcm) - 2 * block + 1, 2 * block):
+        left = pcm[start:start + 2 * block:2]
+        right = pcm[start + 1:start + 2 * block:2]
+        if max(abs(v) for v in left) < 64 and max(abs(v) for v in right) < 64:
+            tags.append(0)
+            continue
+        tag = []
+        for channel in (left, right):
+            crossings = sum(a <= 0 < b for a, b in zip(channel, channel[1:]))
+            tag.append(next((hz for hz in TARGETS if max(channel) >= 2000
+                             and min(channel) <= -2000 and abs(50 * crossings - hz) <= 75), -1))
+        tags.append(tag[0] if tag[0] == tag[1] else -1)
+
+    def run(hz):
+        hits = [n for n, tag in enumerate(tags) if tag == hz]
+        if (len(hits) < 12 or hits != list(range(hits[0], hits[-1] + 1))
+                or hits[0] < 6 or any(tags[n] != 0 for n in range(hits[0] - 6, hits[0] - 2))):
+            raise ValueError("generated_marker")
+        return hits[0], hits[-1], (hits[0] + 4) * block * 4
+
+    first, second = (run(hz) for hz in TARGETS)
+    if first[1] >= second[0] or any(tags[n] != 0 for n in
+            range(first[1] + 3, second[0] - 2)):
+        raise ValueError("marker_order")
+    return first[2], second[2]
+
+
+def timing_rows(raw, rec, source, lease):
+    lines = raw.splitlines()
+    if (len(raw) > TRACE_LIMIT or not raw.endswith(b"\n") or not 3 <= len(lines) <= 256):
+        raise ValueError("trace_extent")
+    reply = []
+    for line in lines:
+        if not re.fullmatch(rb"Q(?: (?:0|[1-9][0-9]{0,19})){8}", line):
+            raise ValueError("trace_shape")
+        seq, got_rec, got_source, begin, end, client, read, write = map(int, line.split()[1:])
+        if (got_rec, got_source) != (rec, source):
+            raise ValueError("trace_owner")
+        reply.append(QueueReply(lease, seq, Span(begin, end), client, read, write))
+    return tuple(reply)
+
+
+def namespace(pid):
+    identity = Path(f"/proc/{pid}/ns/time").stat()
+    return identity.st_dev, identity.st_ino
+
+
+def wait_byte(pipe, value, within):
+    if not select.select([pipe], [], [], within)[0] or os.read(pipe.fileno(), 1) != value:
+        raise ValueError("action_pipe")
+
+
+def socket_key(path):
+    node = path.stat(follow_symlinks=False)
+    if not stat.S_ISSOCK(node.st_mode) or node.st_uid != os.getuid():
+        raise ValueError("socket_owner")
+    return node.st_dev, node.st_ino
+
+
+def admit(kind, target, endpoint, process, optional=False):
+    if not obs.leader_running(process) or namespace(process.pid) != namespace(os.getpid()):
+        raise ValueError("process_owner")
+    rows = pactl(kind)
+    idx = stream_on(rows, target, endpoint, optional=optional)
+    if idx is not None and (rows[0].get("corked") is not False or
+            rows[0].get("properties", {}).get("application.process.id") != str(process.pid)):
+        raise ValueError("stream_owner")
+    return idx
+
+
+def wait_stream(kind, target, endpoint, process):
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        obs.STOP.checkpoint()
+        index = admit(kind, target, endpoint, process, optional=True)
+        if index is not None:
+            return index
+        time.sleep(.03)
+    raise ValueError("stream_admission")
+
+
+def run(monitor):
+    os.umask(0o077)
+    obs.enable_subreaper()
+    with tempfile.TemporaryDirectory(prefix="urgal-queue-clock-", dir="/tmp") as raw, contextlib.ExitStack() as stack:
+        root = Path(raw)
+        os.environ.clear()
+        os.environ.update(environment(root))
+        socket = Path(os.environ["PULSE_RUNTIME_PATH"]) / "native"
+        daemon = launch(["pulseaudio", "-n", "--daemonize=no", "--use-pid-file=no",
+                         "--exit-idle-time=-1", "--disable-shm=true", "--log-target=stderr",
+                         "--load=module-native-protocol-unix socket=" + str(socket) + " auth-anonymous=1",
+                         "--load=module-null-sink sink_name=sr_audio_fixture rate=44100 channels=2 format=s16le"])
+        stack.callback(obs.terminate, daemon)
+        deadline = time.monotonic() + 3
+        while not socket.is_socket() and obs.leader_running(daemon) and time.monotonic() < deadline:
+            obs.STOP.checkpoint()
+            time.sleep(.03)
+        owner = socket_key(socket)
+        if namespace(daemon.pid) != namespace(os.getpid()):
+            raise ValueError("clock_namespace")
+        pair = topology(pactl("sinks"), pactl("sources"), modules())
+        if pactl("sink-inputs") != [] or pactl("source-outputs") != []:
+            raise ValueError("dirty_start")
+        with (root / "generated").open("xb") as f:
+            f.write(put_tones())
+        output = stack.enter_context((root / "retained").open("x+b"))
+        trace = stack.enter_context((root / "trace").open("x+b"))
+        recorder_stack = stack.enter_context(contextlib.ExitStack())
+        recorder = launch([str(monitor), SOURCE], output=output, diagnostic=trace)
+        recorder_stack.callback(obs.terminate, recorder)
+        rec = wait_stream("source-outputs", pair[1], "source", recorder)
+        helper = subprocess.Popen([sys.executable, "-I", "-B", "-c", ECHO], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+        stack.callback(obs.terminate, helper)
+        stack.enter_context(helper.stdin)
+        stack.enter_context(helper.stdout)
+        wait_byte(helper.stdout, b"R", .7)
+        if namespace(helper.pid) != namespace(os.getpid()):
+            raise ValueError("clock_namespace")
+        lease = object()
+        producer = launch(["pacat", "--playback", "--raw", "--device=sr_audio_fixture",
+                           "--format=s16le", "--rate=44100", "--channels=2", "--latency-msec=25",
+                           str(root / "generated")])
+        stack.callback(obs.terminate, producer)
+        producer_index = wait_stream("sink-inputs", pair[0], "sink", producer)
+        start = mono()
+        action = None
+        while mono() - start < 5 * NS:
+            obs.STOP.checkpoint()
+            if (not obs.leader_running(daemon) or socket_key(socket) != owner
+                    or admit("sink-inputs", pair[0], "sink", producer) != producer_index
+                    or admit("source-outputs", pair[1], "source", recorder) != rec
+                    or os.fstat(trace.fileno()).st_size > TRACE_LIMIT or os.fstat(output.fileno()).st_size != 0):
+                raise ValueError("lease_changed")
+            if action is None and mono() - start >= 2 * NS:
+                # Real owned local action, independent of recorder/pilot data.
+                begin = mono()
+                if os.write(helper.stdin.fileno(), ACTION) != 1:
+                    raise ValueError("action_pipe")
+                wait_byte(helper.stdout, ACTION, .030)
+                action = ActionBracket(lease, Span(begin, mono()))
+            time.sleep(.075)
+        wait_owned(helper, time.monotonic() + .7)
+        if (action is None or socket_key(socket) != owner
+                or topology(pactl("sinks"), pactl("sources"), modules()) != pair
+                or admit("sink-inputs", pair[0], "sink", producer) != producer_index
+                or admit("source-outputs", pair[1], "source", recorder) != rec):
+            raise ValueError("terminal_binding")
+
+        recorder_stack.close()
+        if recorder.returncode != 0:
+            raise ValueError("recorder_refused")
+        rows = timing_rows(os.pread(trace.fileno(), TRACE_LIMIT + 1, 0), rec, pair[1], lease)
+        pcm = os.pread(output.fileno(), MAX_EXTENT + 1, 0)
+        if not 0 < len(pcm) <= MAX_EXTENT or len(pcm) % 4:
+            raise ValueError("pcm_extent")
+        # A final drained suffix may be newer than the last timing request.
+        # That suffix cannot be used by the bracket reader.
+        extent = min(len(pcm), rows[-1].write_index)
+        early, late = markers(pcm[:extent])
+        if (relation(lease, queue_sample_span(lease, rows, extent, early), action) != BEFORE
+                or relation(lease, queue_sample_span(lease, rows, extent, late), action) != AFTER):
+            raise ValueError("queue_order")
+    print("SYNTHETIC_LIVE_RECORD_QUEUE_ORDER=PASS DELAYED_FILE=PASS GAME_AUDIO_CLOCK=UNMAPPED", flush=True)
+
+
+def self_test():
+    early, late = markers(put_tones())
+    if not 55 * RATE * 4 // 100 < early < 110 * RATE * 4 // 100 or not (
+            300 * RATE * 4 // 100 < late < 360 * RATE * 4 // 100):
+        raise ValueError("synthetic_marker_control")
+    for data in (bytes(len(put_tones())), put_tones()[:-1], put_tones()[:2 * RATE * 4]):
+        try:
+            markers(data)
+        except ValueError:
+            continue
+        raise ValueError("synthetic_missing_marker")
+    good = b"Q 1 2 3 100 110 0 0 4\nQ 2 2 3 120 130 4 4 8\nQ 3 2 3 140 150 8 8 12\n"
+    if len(timing_rows(good, 2, 3, object())) != 3:
+        raise ValueError("synthetic_trace_control")
+    for bad in (good[:-1], good.replace(b"Q 2 2", b"Q 2 5"), good.replace(b" 120 ", b" -1 ")):
+        try:
+            timing_rows(bad, 2, 3, object())
+        except ValueError:
+            continue
+        raise ValueError("synthetic_foreign_or_torn_trace")
+    print("SYNTHETIC_LIVE_QUEUE_CONTROLS=PASS", flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:] == ["--self-test"]:
+            self_test()
+        elif len(sys.argv) == 2:
+            monitor = Path(sys.argv[1]).resolve(strict=True)
+            meta = monitor.stat()
+            if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid()
+                    or not 0 < meta.st_size <= 1024 * 1024):
+                raise ValueError("monitor_pin")
+            run(monitor)
+        else:
+            raise ValueError("arguments")
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        # Never print raw process diagnostics, PCM, timing rows or paths.
+        print("SYNTHETIC_LIVE_RECORD_QUEUE_ORDER=NOT_RUN", flush=True)
+        raise SystemExit(2) from None

@@ -69,6 +69,15 @@ jobs:
           "$work/monitor" --self-test
           /usr/bin/python3 -B tools/hosted_audio_fixture/check_quiet.py --self-test
           timeout --foreground --kill-after=12s 30s /usr/bin/python3 -B tools/hosted_audio_fixture/check_quiet.py "$work/monitor"
+      - name: Bracket accepted queue positions around an independent generated action
+        run: |
+          set -eu
+          umask 077
+          work="$(mktemp -d -- "${RUNNER_TEMP}/urgal-queue-clock.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          cc -std=c11 -Wall -Wextra -Werror -O2 tools/hosted_audio_fixture/queue_monitor.c -o "$work/queue-monitor" -lpulse
+          /usr/bin/python3 -B tools/hosted_audio_fixture/check_queue_clock.py --self-test
+          timeout --foreground --kill-after=12s 32s /usr/bin/python3 -B tools/hosted_audio_fixture/check_queue_clock.py "$work/queue-monitor"
       - name: Verify generated Wine and Godot signals in two private null sinks
         run: |
           set -eu
