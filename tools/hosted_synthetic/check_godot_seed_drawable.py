@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,9 @@ from check_a01_godot_seed_process import frame, owned, write
 from hosted_port_room_route import _owner_scope
 from opening_a01_actor_tail_bridge import _app_image, _same_window
 from opening_escape_stable import Unobserved
+from opening_escape_x11 import recorder
+from hosted_story_actor_motion import PassiveActorInput
+from opening_a01_port_first_graphical import inherited_pipe
 from opening_first_route import OwnedOpeningWindow
 
 HERE=Path(__file__).resolve().parent
@@ -27,6 +31,10 @@ HEX=rb"[0-9a-f]{32}"
 BIND=re.compile(rb"FX_SEED_BIND ("+HEX+rb") ([1-9][0-9]{0,9}) (19) ([1-9][0-9]{0,18}) ([0-9]{1,10})\n")
 READY=re.compile(rb"FX_SEED_READY ("+HEX+rb") ([1-9][0-9]{0,9}) (19) ([1-9][0-9]{0,18}) ([0-9]{1,10})\n")
 ACK=re.compile(rb"FX_SEED_ACK ("+HEX+rb") ("+HEX+rb") ([1-9][0-9]{0,9}) (19) (20) ([1-9][0-9]{0,18}) ([0-9]{1,10})\n")
+ID=rb"("+HEX+rb" [1-9][0-9]{0,9} [1-9][0-9]{0,18} [1-9][0-9]{0,9} [1-9][0-9]{0,18} -?[1-9][0-9]{0,18})"
+CUSTODY_READY=re.compile(rb"FX_CUSTODY_READY "+ID+rb"\n")
+CUSTODY_OLD=re.compile(rb"FX_CUSTODY_OLD "+ID+rb" ([1-9][0-9]{0,2})\n")
+CUSTODY_FENCED=re.compile(rb"FX_CUSTODY_FENCED ("+HEX+rb") "+ID+rb" ([1-9][0-9]{0,2})\n")
 WHITE=((255,255),)*3
 BLACK=((0,0),)*3
 BODY=(80,130,560,350)
@@ -102,11 +110,13 @@ def channel_line(app,end,phase):
         raise Unobserved(f"fixture_{phase}_channel_{edge}") from None
 
 
-def cue(app,matcher):
+def cue(app,matcher,*,custody=False):
     phase={BIND:"bind",READY:"ready",ACK:"ack"}[matcher]
     end=time.monotonic_ns()+(BIND_BOOT_NS if matcher is BIND else DRAW_CUE_NS)
     for _ in range(28):
         line=channel_line(app,end,phase)
+        if custody:
+            need(not line.startswith(b"FX_CUSTODY_"),"fixture_custody_order")
         if line.startswith(b"FX_SEED_"):
             row=matcher.fullmatch(line)
             need(row,"fixture_unexpected_cue")
@@ -121,7 +131,56 @@ def focus(env,xid):
                    timeout=2,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 
 
-def run(godot,xvfb,*,portable=False,freeze=False):
+def old_packet(path):
+    try:
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+        with os.fdopen(fd,"rb") as inp:
+            node=os.fstat(inp.fileno())
+            need(stat.S_ISREG(node.st_mode) and node.st_uid==os.getuid()
+                 and stat.S_IMODE(node.st_mode)==0o600 and 0<node.st_size<=192,"fixture_writer_file")
+            raw=inp.read(193)
+            need(len(raw)==node.st_size,"fixture_writer_file")
+    except OSError as exc:
+        raise Unobserved("fixture_writer_file") from exc
+    row=CUSTODY_OLD.fullmatch(raw)
+    need(row is not None,"fixture_writer_file")
+    return row[1],int(row[2])
+
+
+def custody_ready(app,nonce,local,xid):
+    row=CUSTODY_READY.fullmatch(channel_line(app,time.monotonic_ns()+DRAW_CUE_NS,"ready"))
+    need(row is not None,"fixture_custody_ready")
+    parts=row[1].split()
+    need(parts[:4]==[nonce,str(app.pid).encode(),str(local).encode(),str(xid).encode()]
+         and len(set(parts[4:]+parts[2:3]))==3,"fixture_custody_identity")
+    return row[1]
+
+
+def record_ended(tap):
+    need(type(tap) is PassiveActorInput and tap.state=="ended" and tap.context
+         and not tap.error and not tap.pair.invalid,"fixture_recorder_end")
+    return tap
+
+
+def retired(tap,ended):
+    # Recorder.close() changes ended→closing after retiring the context.
+    # The exact object must already have seen END *inside* the with-block.
+    need(type(tap) is PassiveActorInput and tap is ended and tap.state=="closing"
+         and not tap.context and not tap.error and not tap.pair.invalid,"fixture_recorder_end")
+
+
+def custody_fence(app,challenge,identity,path,minimum):
+    row=CUSTODY_FENCED.fullmatch(channel_line(app,time.monotonic_ns()+DRAW_CUE_NS,"ack"))
+    need(row is not None and row[1]==challenge.hex().encode() and row[2]==identity
+         and int(row[3])>=minimum,"fixture_custody_fence")
+    expected=identity,int(row[3])
+    need(old_packet(path)==expected,"fixture_writer_not_fenced")
+    return expected
+
+
+def run(godot,xvfb,*,portable=False,freeze=False,custody=None):
+    need(custody in (None,"valid","leak","wrong_identity","duplicate") and
+         (custody is None or not (portable or freeze)),"fixture_wrong_mode")
     with ExitStack() as stack:
         scope=Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="urgal-godot-draw-"))).resolve()
         project=scope/"project"
@@ -139,12 +198,13 @@ def run(godot,xvfb,*,portable=False,freeze=False):
              "TMPDIR":str(scope),"LIBGL_ALWAYS_SOFTWARE":"1","URGAL_SYNTHETIC_SEED_NONCE":nonce.decode("ascii")}
         env.update(creds)
         flavor=["--headless"] if portable else ["--display-driver","x11","--resolution","640x480","--position","0,0"]
-        arg=["--portable"] if portable else ["--freeze-control"] if freeze else []
+        arg=(["--portable"] if portable else ["--freeze-control"] if freeze else
+             ["--custody-still-writing"] if custody=="leak" else ["--custody"] if custody else [])
         app=subprocess.Popen([str(godot),*flavor,"--audio-driver","Dummy","--path",str(project),
                               "--script","seed.gd","--",*arg],stdout=subprocess.PIPE,
                              stdin=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0,env=env,umask=0o077)
         stack.callback(stop,app)
-        binding=cue(app,READY if portable else BIND)
+        binding=cue(app,READY if portable else BIND,custody=bool(custody))
         local,xid=int(binding[4]),int(binding[5])
         need(binding[1]==nonce and int(binding[2])==app.pid and owned(app,godot) and server_owned()
              and (xid==0 if portable else 1<xid<=0x1fffffff),"fixture_process_ready")
@@ -164,7 +224,7 @@ def run(godot,xvfb,*,portable=False,freeze=False):
             # Administrative focus may precede the first completed draw.
             # Only the subsequent, same-identity READY and optical cohort
             # can establish that the generated owner actually drew.
-            ready=cue(app,READY)
+            ready=cue(app,READY,custody=bool(custody))
             need(ready.groups()==binding.groups() and owned(app,godot) and server_owned(),
                  "fixture_ready_retargeted")
 
@@ -180,14 +240,68 @@ def run(godot,xvfb,*,portable=False,freeze=False):
                 verify()
                 return frame_image
 
-            stable=cohort(sample,1,19,bytes(16))
+            if custody:
+                verify()
+                who=custody_ready(app,nonce,local,xid)
+                path=project/"fixture-writer"
+                before=old_packet(path)
+                need(before[0]==who,"fixture_custody_identity")
+                with recorder(window,factory=PassiveActorInput) as listen:
+                    listen.check_clear(focus=True)
+
+                    def recorded_sample():
+                        listen.pump(time.monotonic_ns())
+                        return sample()
+
+                    stable=cohort(recorded_sample,1,19,bytes(16))
+                    now=old_packet(path)
+                    need(now[0]==who and now[1]>before[1],"fixture_writer_progress")
+                    listen.finish() # Real RECORD_END on the active RECORD connection.
+                    ended=record_ended(listen)
+                retired(listen,ended) # Not just disconnect/error/quiet state.
+                verify()
+                need(inherited_pipe(app,app.stdin),"fixture_custody_pipe")
+            else:
+                stable=cohort(sample,1,19,bytes(16))
         fd=app.stdin.fileno()
-        write(fd,frame(challenge.hex().encode("ascii"),nonce,app.pid,19,local,xid))
-        ack=cue(app,ACK)
+        request=frame(challenge.hex().encode("ascii"),nonce,app.pid,19,local,
+                      xid+int(custody=="wrong_identity"))
+        write(fd,request)
+        if custody in ("wrong_identity","duplicate"):
+            if custody=="duplicate":
+                write(fd,request)
+            app.stdin.close()
+            end=time.monotonic_ns()+DRAW_CUE_NS
+            for _ in range(8):
+                line=channel_line(app,end,"eof")
+                need(line!=b"FX_SEED_DONE\n","fixture_replayed_handoff")
+                if line in (b"FX_SEED_REFUSED identity\n",b"FX_SEED_REFUSED eof\n"):
+                    expected=b"FX_SEED_REFUSED identity\n" if custody=="wrong_identity" else b"FX_SEED_REFUSED eof\n"
+                    need(line==expected and app.wait(timeout=3)==1,"fixture_custody_bad_control")
+                    return
+            raise Unobserved("fixture_custody_bad_control")
+        ack=cue(app,ACK,custody=bool(custody))
         need(ack[1]==challenge.hex().encode("ascii") and ack[2]==nonce
              and (int(ack[3]),int(ack[6]),int(ack[7]))==(app.pid,local,xid)
              and owned(app,godot) and server_owned(),"fixture_seed_ack")
-        if not portable:
+        if custody:
+            def fenced_sample():
+                need(old_packet(path)==frozen,"fixture_writer_not_fenced")
+                rgb=sample()
+                need(old_packet(path)==frozen,"fixture_writer_not_fenced")
+                return rgb
+
+            try:
+                frozen=custody_fence(app,challenge,who,path,now[1])
+                cohort(fenced_sample,2,20,challenge,stable)
+                need(custody!="leak","fixture_still_writing_pass")
+                verify()
+                need(inherited_pipe(app,app.stdin) and old_packet(path)==frozen,"fixture_custody_fence")
+            except Unobserved as exc:
+                if custody=="leak" and str(exc)=="fixture_writer_not_fenced":
+                    return
+                raise
+        if not portable and not custody:
             try:
                 cohort(sample,2,20,challenge,stable)
             except Unobserved as exc:
@@ -198,6 +312,8 @@ def run(godot,xvfb,*,portable=False,freeze=False):
         app.stdin.close() # Only now can the worker observe EOF.
         need(channel_line(app,time.monotonic_ns()+3_000_000_000,"eof")==b"FX_SEED_DONE\n"
              and app.wait(timeout=3)==0,"fixture_final")
+        if custody:
+            need(old_packet(path)==frozen,"fixture_writer_not_fenced")
 
 
 class OpticalTests(unittest.TestCase):
@@ -262,6 +378,56 @@ class OpticalTests(unittest.TestCase):
         wrong=READY.fullmatch(b"FX_SEED_READY"+same.replace(b" 10485",b" 10486"))
         self.assertNotEqual(bind.groups(),wrong.groups())
 
+    def test_custody_refuses_before_end_and_until_record_context_closes(self):
+        from types import SimpleNamespace
+        tap=object.__new__(PassiveActorInput)
+        tap.state,tap.context,tap.error,tap.pair="ready",13,False,SimpleNamespace(invalid=False)
+        for state,context,error,invalid in (("ready",13,False,False),("ending",13,False,False),
+                                              ("ended",0,False,False),("ended",13,True,False),
+                                              ("ended",13,False,True),("closing",0,False,False)):
+            with self.subTest(state=state,context=context,error=error,invalid=invalid):
+                tap.state,tap.context,tap.error,tap.pair.invalid=state,context,error,invalid
+                with self.assertRaisesRegex(Unobserved,"^fixture_recorder_end$"):
+                    record_ended(tap)
+        tap.state,tap.context,tap.error,tap.pair.invalid="ended",13,False,False
+        proof=record_ended(tap)
+        with self.assertRaisesRegex(Unobserved,"^fixture_recorder_end$"):
+            retired(tap,proof)
+        tap.state,tap.context="closing",0
+        for other in (None,object(),SimpleNamespace(**vars(tap))):
+            with self.assertRaisesRegex(Unobserved,"^fixture_recorder_end$"):
+                retired(tap,other)
+        self.assertIsNone(retired(tap,proof))
+
+    def test_fence_must_agree_with_exact_scene_vm_and_retired_writer(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        who=b"b"*32+b" 123 31 77 32 -33"
+        challenge=b"a"*16
+        req=b"FX_CUSTODY_FENCED "+challenge.hex().encode()+b" "+who+b" 19\n"
+        fake=SimpleNamespace()
+        with patch(__name__+".channel_line",return_value=req),patch(__name__+".old_packet",return_value=(who,19)):
+            self.assertEqual(custody_fence(fake,challenge,who,None,19),(who,19))
+        for row,key,number,why in (
+            (req,who,20,"fixture_writer_not_fenced"),
+            (req.replace(b" 32 -33 ",b" 32 -34 "),who,19,"fixture_custody_fence"),
+            (req.replace(b" 32 -33 ",b" 34 -33 "),who,19,"fixture_custody_fence"),
+            (req.replace(b" 77 ",b" 78 "),who,19,"fixture_custody_fence"),
+            (req.replace(b" 19\n",b" 18\n"),who,19,"fixture_custody_fence"),
+        ):
+            with self.subTest(why=why,row=row):
+                with patch(__name__+".channel_line",return_value=row),patch(__name__+".old_packet",return_value=(key,number)):
+                    with self.assertRaisesRegex(Unobserved,f"^{why}$"):
+                        custody_fence(fake,challenge,who,None,19)
+
+    def test_custody_cue_before_ready_or_ack_is_a_refusal_not_skipped(self):
+        from unittest.mock import Mock,patch
+        app=Mock()
+        for matcher in (BIND,READY,ACK):
+            with patch(__name__+".channel_line",return_value=b"FX_CUSTODY_FENCED early\n"):
+                with self.assertRaisesRegex(Unobserved,"^fixture_custody_order$"):
+                    cue(app,matcher,custody=True)
+
     def test_duplicate_frame_cannot_complete_cohort(self):
         from unittest.mock import Mock,patch
         nonce=bytes(range(16))
@@ -281,7 +447,9 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--godot",type=Path,required=True)
     parser.add_argument("--xvfb",type=Path,default=Path("/usr/bin/Xvfb"))
-    parser.add_argument("--portable",action="store_true")
+    cases=parser.add_mutually_exclusive_group()
+    cases.add_argument("--portable",action="store_true")
+    cases.add_argument("--custody",action="store_true")
     args=parser.parse_args()
     need(not any(os.environ.get(k) for k in DONT),"fixture_ambient")
     godot=args.godot.resolve(strict=True)
@@ -291,10 +459,15 @@ def main():
     else:
         xvfb=args.xvfb.resolve(strict=True)
         need(xvfb.name=="Xvfb","fixture_wrong_xvfb")
-        run(godot,xvfb)
-        print("GENERATED_GODOT_SEED_POSITIVE=OBSERVED",flush=True)
-        run(godot,xvfb,freeze=True)
-        print("GENERATED_GODOT_SEED_X11=PASS request_draws=4 eof_draws=4 frozen_refused=true input=NONE authored=NOT_RUN")
+        if args.custody:
+            for case in ("valid","leak","wrong_identity","duplicate"):
+                run(godot,xvfb,custody=case)
+            print("GENERATED_GODOT_CUSTODY=PASS recorder_end=true writer_fenced=true refused_controls=3 input=NONE authored=NOT_RUN")
+        else:
+            run(godot,xvfb)
+            print("GENERATED_GODOT_SEED_POSITIVE=OBSERVED",flush=True)
+            run(godot,xvfb,freeze=True)
+            print("GENERATED_GODOT_SEED_X11=PASS request_draws=4 eof_draws=4 frozen_refused=true input=NONE authored=NOT_RUN")
 
 
 if __name__=="__main__":
