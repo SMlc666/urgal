@@ -7,7 +7,7 @@ on:
         type: choice
         required: true
         default: rehearse
-        options: [rehearse, real, real-virtual-desktop, title-mix-virtual, title-hover-sfx-virtual, title-click-sfx-virtual, escape-panel-virtual, letter-continuation-virtual, story-prefix-virtual, story-prefix-next-virtual, story-prefix-clear-virtual, story-clear-pair-virtual, story-clear-pair-hold-virtual, story-last-letter-virtual, story-room-handoff-virtual, story-ordinary-room-virtual, story-env12-selection-virtual, story-env12-monitor-virtual, story-port-env12-monitor-virtual, story-room-pair-virtual, story-ordinary-room-pair-virtual, story-first-actor-virtual, story-actor-motion-pair-virtual, story-actor-next-line-pair-virtual, story-actor-colon-cadence-virtual, story-original-five-virtual, story-port-seed-graphical-virtual, album-exit-virtual, free-play-selector-virtual, free-play-first-note-virtual, input-diagnostic, input-virtual-desktop, surface-virtual-desktop, surface-virtual-gdi, surface-virtual-windowed, present-trace-virtual, present-trace-core-virtual, present-trace-warnings-virtual, present-trace-warnings-no-shm-virtual, surface-virtual-windowed-large, original-diagnostic-matrix, original-fps-matrix]
+        options: [rehearse, real, real-virtual-desktop, title-mix-virtual, title-hover-sfx-virtual, title-click-sfx-virtual, escape-panel-virtual, letter-continuation-virtual, story-prefix-virtual, story-prefix-next-virtual, story-prefix-clear-virtual, story-clear-pair-virtual, story-clear-pair-hold-virtual, story-last-letter-virtual, story-room-handoff-virtual, story-ordinary-room-virtual, story-env12-selection-virtual, story-env12-monitor-virtual, story-port-env12-monitor-virtual, story-room-pair-virtual, story-ordinary-room-pair-virtual, story-first-actor-virtual, story-actor-motion-pair-virtual, story-actor-next-line-pair-virtual, story-actor-colon-cadence-virtual, story-original-five-virtual, story-port-seed-graphical-virtual, story-port-first-edge-graphical-virtual, album-exit-virtual, free-play-selector-virtual, free-play-first-note-virtual, input-diagnostic, input-virtual-desktop, surface-virtual-desktop, surface-virtual-gdi, surface-virtual-windowed, present-trace-virtual, present-trace-core-virtual, present-trace-warnings-virtual, present-trace-warnings-no-shm-virtual, surface-virtual-windowed-large, original-diagnostic-matrix, original-fps-matrix]
       cache_only:
         description: Require a verified cached original (native diagnostic or matched NoSync pair)
         type: boolean
@@ -183,7 +183,7 @@ jobs:
           retention-days: 7
 
   port-seed:
-    if: github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.mode == 'story-port-seed-graphical-virtual' && inputs.cache_only && inputs.diagnostic_nosync && !inputs.actor_effects && (inputs.env12_arm == '' || inputs.env12_arm == 'enabled') && inputs.drive_source == 'primary'
+    if: github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (inputs.mode == 'story-port-seed-graphical-virtual' || inputs.mode == 'story-port-first-edge-graphical-virtual') && inputs.cache_only && inputs.diagnostic_nosync && !inputs.actor_effects && (inputs.env12_arm == '' || inputs.env12_arm == 'enabled') && inputs.drive_source == 'primary'
     environment: first-opening-approved
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -197,6 +197,11 @@ jobs:
           bash tools/asset_free_ci_guard.sh
           test -f tools/sr_runtime_observer/hosted_opening_port_seed.py
           test -f tests/kogado_hy/prove_hy_a01_seed_graphical.gd
+      - name: Require the distinct graphical first-edge fixture
+        if: inputs.mode == 'story-port-first-edge-graphical-virtual'
+        run: |
+          test -f tools/sr_runtime_observer/hosted_opening_port_first_edge.py
+          test -f tests/kogado_hy/prove_hy_a01_first_live_graphical.gd
       - name: Select the exact encrypted original cache
         id: opening_cache_key
         env:
@@ -216,10 +221,15 @@ jobs:
           key: ${{ steps.opening_cache_key.outputs.key }}
       - name: Refuse to provision without the exact cache hit
         env:
+          PORT_FIRST_EDGE: ${{ inputs.mode == 'story-port-first-edge-graphical-virtual' && '1' || '0' }}
           CACHE_HIT: ${{ steps.opening_cache_key.outputs.key != '' && steps.opening_cache_restore.outputs.cache-hit == 'true' && steps.opening_cache_restore.outputs.cache-matched-key == steps.opening_cache_key.outputs.key && '1' || '0' }}
         run: |
           if [[ "$CACHE_HIT" != 1 ]]; then
-            echo 'OPENING_STORY_PORT_SEED=NOT_RUN STAGE=cache_unverified ORIGINAL_PAIR=NOT_RUN POST_SEED_INPUT=NONE'
+            if [[ "$PORT_FIRST_EDGE" == 1 ]]; then
+              echo 'OPENING_STORY_PORT_FIRST_EDGE=NOT_RUN STAGE=cache_unverified PRESEED=NOT_RUN POST_SEED_GRAPHICAL=NOT_RUN ORIGINAL_PAIR=NOT_RUN'
+            else
+              echo 'OPENING_STORY_PORT_SEED=NOT_RUN STAGE=cache_unverified ORIGINAL_PAIR=NOT_RUN POST_SEED_INPUT=NONE'
+            fi
             exit 2
           fi
       - name: Install only the port X11 and Godot dependencies
@@ -229,6 +239,7 @@ jobs:
           /usr/bin/python3 -B tools/prepare_entis_player.py
           bash native/build_linux.sh
       - name: Observe the authored port handoff without post-seed input
+        if: inputs.mode == 'story-port-seed-graphical-virtual'
         env:
           SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
           SR_OPENING_CACHE_ONLY: '1'
@@ -238,3 +249,14 @@ jobs:
           set +x
           umask 077
           /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening_port_seed.py story-port-seed-graphical-virtual
+      - name: Observe the owned port first edge after the modeled preseed
+        if: inputs.mode == 'story-port-first-edge-graphical-virtual'
+        env:
+          SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
+          SR_OPENING_CACHE_ONLY: '1'
+          SR_OPENING_DIAGNOSTIC_NOSYNC: '1'
+          SR_OPENING_ORIGINAL_CACHE_MODE: restore
+        run: |
+          set +x
+          umask 077
+          /usr/bin/python3 -B tools/sr_runtime_observer/hosted_opening_port_first_edge.py story-port-first-edge-graphical-virtual
