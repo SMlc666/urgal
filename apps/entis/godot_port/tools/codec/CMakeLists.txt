@@ -80,6 +80,12 @@ if(YZK_CODEC_USE_HIGHWAY)
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON POSITION_INDEPENDENT_CODE ON)
 endif()
 
+# CMake copies the glob below into VerifyGlobs.cmake. Backslashes in
+# Windows shell paths would become string escapes in that generated script.
+if(CMAKE_HOST_WIN32 AND DEFINED AU_SOURCE_DIR)
+  file(TO_CMAKE_PATH "${AU_SOURCE_DIR}" AU_SOURCE_DIR)
+endif()
+
 if(NOT DEFINED AU_SOURCE_DIR OR NOT EXISTS "${AU_SOURCE_DIR}/src/dec/entis/common/erisan_decoder.cc")
   message(FATAL_ERROR "AU_SOURCE_DIR must point to the pinned arc_unpacker source tree")
 endif()
@@ -157,7 +163,14 @@ if(YZK_CODEC_USE_HIGHWAY)
 endif()
 target_include_directories(yzk_codec_core_objects BEFORE PRIVATE "${YZK_ERISAN_INCLUDE_DIR}")
 target_include_directories(yzk_codec_core_objects PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${AU_SOURCE_DIR}/src")
-target_compile_options(yzk_codec_core_objects PRIVATE -include cstdint)
+if(MSVC)
+  # The pinned arc_unpacker registry header uses std::string without
+  # including <string>; GNU's other headers supply it transitively.
+  target_compile_options(yzk_codec_core_objects PRIVATE /FIcstdint /FIstring)
+  target_compile_definitions(yzk_codec_core_objects PRIVATE NOMINMAX)
+else()
+  target_compile_options(yzk_codec_core_objects PRIVATE -include cstdint)
+endif()
 foreach(kernel IN ITEMS IDCT FILTER PREDICTION)
   if(YZK_CODEC_EXPERIMENTAL_MEI_${kernel})
     target_compile_definitions(yzk_codec_core_objects PRIVATE YZK_CODEC_EXPERIMENTAL_MEI_${kernel})
@@ -381,8 +394,12 @@ if(YZK_CODEC_USE_HIGHWAY)
   target_link_libraries(yzk_codec PRIVATE yzk_codec_mei_highway hwy)
 endif()
 target_compile_features(yzk_codec PRIVATE cxx_std_17)
-target_compile_options(yzk_codec PRIVATE -include cstdint)
-target_link_options(yzk_codec PRIVATE -Wl,--no-undefined)
+if(MSVC)
+  target_compile_options(yzk_codec PRIVATE /FIcstdint)
+else()
+  target_compile_options(yzk_codec PRIVATE -include cstdint)
+  target_link_options(yzk_codec PRIVATE -Wl,--no-undefined)
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # godot-cpp links a static C++ runtime. Its GNU-unique locale facet IDs
   # must not interpose on other GDExtensions using the shared libstdc++.
