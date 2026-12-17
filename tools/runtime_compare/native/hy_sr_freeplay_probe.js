@@ -22,7 +22,8 @@ function hySrFreePlayProbe(m, ctx, surface, chartTag) {
             form = global(0x5dc75c, 0x58a080);
             if (!typed(form, 0x58a4e4, 0xb0) || u8(form + 0xa4) !== 1 || u8(owner + 0x39) !== 0)
                 return null;
-            path = [root, u32(form + 0x50), u32(form + 0x54), u32(form + 0x6c)];
+            // Delphi published fields: BtnFreePlay is +0x68; BtnRank is +0x6c.
+            path = [root, u32(form + 0x50), u32(form + 0x54), u32(form + 0x68)];
             click = 0x443070;
         } else if (surface === 'free_play_selector') {
             form = global(0x5dc76c, 0x58c624);
