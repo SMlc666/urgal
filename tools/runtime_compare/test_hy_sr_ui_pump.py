@@ -110,15 +110,13 @@ class HyUIPumpHookTests(unittest.TestCase):
 
     def test_wrong_build_platform_path_or_landmark(self):
         for settings in (dict(arch="x64"), dict(platform="linux"), dict(wrongPath=True), dict(size=0),
-                         dict(rows=[(PUMP, [0xCC])]), dict(rows=[(WRAPPER - 5, [0xCC])]),
-                         dict(rows=[(TITLE_RETURN - 5, [0xCC])])):
+                         dict(rows=[(PUMP, [0xCC])]), dict(rows=[(WRAPPER - 5, [0xCC])])):
             with self.subTest(settings=settings):
                 self.assertEqual(run(call(), **settings), dict(ready=False, sites=[], messages=[], progress="no_pump"))
 
     def test_common_pump_other_contexts_and_bad_owner_never_admit(self):
-        for bad in (call(caller=WRAPPER - 3), call((FRAME + 4, u32(TITLE_RETURN - 5))),
-                    call(ebp=FRAME + 8), call(edx=ROOT), call(ebx=ROOT), call(eax=ROOT),
-                    call((FRAME - 0x28, u32(ROOT))), call(edx=1, ebx=1),
+        for bad in (call(caller=WRAPPER - 3), call(edx=ROOT), call(ebx=ROOT), call(eax=ROOT),
+                    call(edx=1, ebx=1),
                     call((0x5DC740, u32(OWNER))), call((OWNER_GLOBAL, u32(ROOT))),
                     call((OWNER, u32(0x584800))), call((OWNER + 0x0C, [1])),
                     call((OWNER + 0x34, [1])), call((OWNER + 0x39, [1]))):
@@ -127,15 +125,15 @@ class HyUIPumpHookTests(unittest.TestCase):
 
     def test_progress_is_bounded_monotone_and_never_admits_on_partial_proof(self):
         arguments = [
-            (), (call(caller=WRAPPER - 5),), (call(ebp=FRAME + 4),),
-            (call(edx=ROOT),), (call((OWNER_GLOBAL, u32(ROOT))),),
+            (), (call(caller=WRAPPER - 5),), (call(edx=ROOT),),
+            (call((OWNER_GLOBAL, u32(ROOT))),),
             (call((TITLE + 0xA4, [0])),), (call((PANEL + 0x24, [0])),),
             (call((START + 0x25, [0])),),
             (call(tear=dict(at=HYP_GLOBAL, n=2, rows=[(OWNER + 0x34, [1])])),),
             (call(),),
         ]
         stages = (
-            "no_pump", "pump_seen", "common_wait", "title_caller", "title_frame",
+            "no_pump", "pump_seen", "common_wait", "wait_context",
             "owner_verified", "title_verified", "panel_verified", "start_verified", "ready",
         )
         self.assertEqual(pump.PROGRESS, frozenset(stages))
@@ -146,6 +144,17 @@ class HyUIPumpHookTests(unittest.TestCase):
                 self.assertEqual(observed["messages"], [PAYLOAD] if stage == "ready" else [])
         self.assertEqual(run(call((START + 0x25, [0])), call(caller=WRAPPER - 5))["progress"],
                          "panel_verified")
+
+    def test_active_surface_follows_state_not_parent_frame(self):
+        def frame(*state):
+            return call((FRAME + 4, u32(0x41FF2C)), (FRAME - 0x28, u32(ROOT)), *state,
+                        ebp=0, esp=0)
+        self.assertEqual(run(frame())["messages"], [PAYLOAD])
+        # A stale title object behind a different active surface may still be
+        # allocated. Detached or hidden components must not authorize a click.
+        for state in ((PANEL + 0x2C, u32(0)), (PANEL + 0x25, [0]), (OWNER + 0x39, [1])):
+            with self.subTest(state=state):
+                self.assertEqual(run(frame(state))["messages"], [])
 
     def test_fake_or_unavailable_start_is_not_ready(self):
         for bad in ((START, u32(0x5C9D20)), (TITLE + 0xA4, [0]), (TITLE + 0xAC, u32(ROOT)),

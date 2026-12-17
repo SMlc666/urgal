@@ -7,7 +7,7 @@ SCRIPT = Path(__file__).with_name("hy_sr_ui_pump.js")
 RAW_EVENT = "hy.ui.pump"
 FIELD_TYPES = {"surface": "str", "start_ready": "bool"}
 PROGRESS = frozenset({
-    "no_pump", "pump_seen", "common_wait", "title_caller", "title_frame",
+    "no_pump", "pump_seen", "common_wait", "wait_context",
     "owner_verified", "title_verified", "panel_verified", "start_verified", "ready",
 })
 
