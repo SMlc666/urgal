@@ -15,6 +15,7 @@ from bind_hy_letter_profile import bind_port_tree, VOICED_FLAG, VOICED_PROFILE, 
 from compare import load_profile, normalize_state
 from native import hy_sr_dispatch as vm, hy_sr_ui_pump as ui
 from native import hy_sr_codepage as cp
+from native.hy_sr_text_ink import TextInk
 from native.windows_game_input import observe_owned_window, tap_owned_client
 
 VERSION = "17.25.2"
@@ -54,9 +55,12 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
     child = device.spawn([str(exe)], cwd=str(cwd), stdio="pipe")
     session = None
 
+    def host_usec():
+        return (monotonic_ns() - start) // 1000
+
     def received(channel, message, data):
         try:
-            inbox.put_nowait((channel, message, data, (monotonic_ns() - start) // 1000))
+            inbox.put_nowait((channel, message, data, host_usec()))
         except Full:
             overflow.set()
 
@@ -87,6 +91,9 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
             progress("install_compatibility")
             if compat.exports_sync.install(str(exe)) is not True:
                 return None, "inline_compatibility_site_unavailable"
+        ink = TextInk() if voiced else None
+        if ink is not None:
+            ink.install(session, exe, host_usec)
         progress("resume")
         device.resume(child)
         progress("wait_title")
@@ -118,7 +125,16 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
                 nonlocal press_at
                 if overflow.is_set() or detached.is_set() or not inbox.empty():
                     return False
-                press_at = (monotonic_ns() - start) // 1000
+                # Only the last gesture leaves the selected voiced letter's
+                # penultimate wait. Arm outside the native hook's scene data.
+                target_edge = (ink is not None and len(checkpoints) == len(route) - 1
+                               and checkpoints[-1]["fields"].get("checkpoint") == VOICED_STOPS[-2][1])
+                measure_edge = target_edge and ink.arm()
+                if target_edge and (overflow.is_set() or detached.is_set() or not inbox.empty()):
+                    return False
+                press_at = host_usec()
+                if measure_edge:
+                    ink.grant(press_at)
                 return True
 
             if channel is ui:
@@ -176,6 +192,8 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
                     checkpoints.append(selected)
                     progress("wait_observed")
                     if len(checkpoints) == len(route):
+                        if ink is not None:
+                            print(ink.finish(t_us), file=sys.stderr, flush=True)
                         return checkpoints, None
                     # Exactly one owned gesture after each authenticated
                     # semantic wait, no retry and none at the final wait.

@@ -122,7 +122,7 @@ jobs:
                 $route = @('--advance-once')
               }
               if ($env:GAME_PROFILE -ceq 'hy-sr-voiced-ja-jp-compatibility') {
-                $route += '--voiced-letter'
+                $route += @('--voiced-letter', '--measure-voiced-ink')
               }
               & py -3.12 -B tools/runtime_compare/compare_hy_owned.py "$game" "$godot" "$run" "$codec" @route @compat
               exit $LASTEXITCODE

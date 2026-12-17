@@ -5,6 +5,7 @@ const SCRIPT := 1
 const CRC := 0x306b85e3
 const IMAGE := "ac7b07850037480e80204287116ce5bbb35fd7590479c801149d474ca7f3da09"
 const LAUNCHER := preload("res://scenes/urgal_main.tscn")
+const VOICED_INK := preload("res://tools/runtime_compare/drivers/hy_voiced_ink.gd")
 
 func _initialize() -> void:
 	call_deferred("_run")
@@ -52,6 +53,8 @@ func _run() -> void:
 		quit(2)
 		return
 	var trace := output.path_join(UrgalRuntimeTrace.BASENAME)
+	var measure_voiced := plan.size() == 5 and OS.get_environment("URGAL_HY_MEASURE_VOICED_INK") == "1"
+	var ink_receipt := {}
 	var next := 0
 	var deadline := Time.get_ticks_msec() + 55000
 	while Time.get_ticks_msec() < deadline:
@@ -78,6 +81,8 @@ func _run() -> void:
 			])
 		next += 1
 		if next == plan.size():
+			if not ink_receipt.is_empty():
+				print("HY_PORT_VOICED_CPU_INK lower_us=%d upper_us=%d" % [ink_receipt.lower_us, ink_receipt.upper_us])
 			host.stop_game()
 			print("HY_PORT_WAIT=OBSERVED start_pairs=1 advance_pairs=%d" % (next - 1))
 			quit(0)
@@ -87,7 +92,15 @@ func _run() -> void:
 		var logical := Vector2i(370, 270) if plan.size() == 5 else Vector2i(320, 240)
 		if player.surface_renderer.hit_test_avg(logical, player.build_avg_render_state()).get("type") != "advance":
 			break
-		_tap(player.framebuffer.get_global_rect().get_center() + (Vector2(logical) - Vector2(320, 240)) * scale)
+		var cursor := player.framebuffer.get_global_rect().get_center() + (Vector2(logical) - Vector2(320, 240)) * scale
+		if measure_voiced and pc == 230:
+			var witness := await VOICED_INK.observe(self, player, func(mark: Callable) -> void: _tap(cursor, mark))
+			if not witness.clicked:
+				break
+			if witness.has("lower_us"):
+				ink_receipt = witness
+		else:
+			_tap(cursor)
 		deadline = Time.get_ticks_msec() + 22000
 	host.stop_game()
 	print("HY_PORT_WAIT=NOT_RUN stage=settled_wait")
@@ -135,7 +148,7 @@ func _wait_prefix(path: String, plan: Array) -> int:
 	return observed
 
 
-func _tap(pos: Vector2) -> void:
+func _tap(pos: Vector2, mark: Callable = Callable()) -> void:
 	var move := InputEventMouseMotion.new()
 	move.position = pos
 	root.push_input(move, true)
@@ -143,6 +156,8 @@ func _tap(pos: Vector2) -> void:
 	down.position = pos
 	down.button_index = MOUSE_BUTTON_LEFT
 	down.pressed = true
+	if mark.is_valid():
+		mark.call()
 	root.push_input(down, true)
 	var up := InputEventMouseButton.new()
 	up.position = pos
