@@ -16,11 +16,13 @@ class PassiveL(TestCase):
         cls.p = Pixels()
         g = cls.p.first
         cls.ref = passive.References(g.ref,g.staff,g.stem,g.letter,cls.p.clef,cls.p.score_atlas,cls.p.score_frame)
+        clear_clef = Image.new("RGB",(64,160),(0,255,0))
+        cls.left_ref = passive.References(g.ref,g.staff,g.stem,g.letter,clear_clef,cls.p.score_atlas,cls.p.score_frame)
 
-    def new(self,role="original"):
+    def new(self,role="original",*,ref=None):
         g = self.p.first
         scope = object()
-        obs = passive.Observer(self.ref,g.selector.selector,scope,role,frame(30,g.selected),
+        obs = passive.Observer(self.ref if ref is None else ref,g.selector.selector,scope,role,frame(30,g.selected),
                                Interval(46*NS_MS,52*NS_MS),Interval(104*NS_MS,110*NS_MS))
         return obs
 
@@ -28,8 +30,8 @@ class PassiveL(TestCase):
         return obs.push(passive.OwnedShot(obs.scope,obs.role,frame(
             time,image if image is not None else self.p.render(x,rgb565=rgb565),width=3)))
 
-    def begin(self,role="original",*,rgb565=False):
-        obs = self.new(role)
+    def begin(self,role="original",*,rgb565=False,ref=None):
+        obs = self.new(role,ref=ref)
         for t in (125,180,232,284):
             self.assertIsNone(self.push(obs,t,rgb565=rgb565))
         for t,x in ((345,629),(365,625),(385,621),(405,617),(425,613)):
@@ -136,8 +138,7 @@ class PassiveL(TestCase):
 
 
     def test_terminal_optics_do_not_reopen_an_owned_scored_path(self):
-        for fault,reason in (("none",passive.CLEAR_SUPPORT),("foreign",passive.UNKNOWN_PIXELS),
-                             ("floor",passive.SEARCH_FLOOR)):
+        for fault,reason in (("none",passive.CLEAR_SUPPORT),("foreign",passive.UNKNOWN_PIXELS)):
             for role,rgb565 in (("original",True),("port",False)):
                 with self.subTest(fault=fault,role=role):
                     obs=self.begin(role,rgb565=rgb565)
@@ -149,7 +150,7 @@ class PassiveL(TestCase):
                     if fault=="foreign":
                         x,y,_=self.ref.shapes[205,0][0][0]
                         image.putpixel((x,y),tuple((128+c)%256 for c in image.getpixel((x,y))))
-                    result=self.push(obs,2495 if fault=="floor" else 2485,image=image)
+                    result=self.push(obs,2485,image=image)
                     self.assertEqual((result.reason,result.beyond_window,result.disappearance,result.native_miss),
                                      (reason,"STILL_VISIBLE","UNRESOLVED","NOT_VERIFIED"))
                     with self.assertRaisesRegex(Unobserved,"passive_l_owner"):
@@ -161,7 +162,62 @@ class PassiveL(TestCase):
         ref=passive.References(g.ref,g.staff,g.stem,g.letter,clef,self.p.score_atlas,self.p.score_frame)
         image=self.p.render(None)
         self.assertEqual(ref.unresolved_terminal(image,205,4),passive.CLEF_SUPPORT)
-        self.assertEqual(ref.unresolved_terminal(image,205,8),passive.SEARCH_FLOOR)
+        self.assertEqual(ref.unresolved_terminal(image,169,8),passive.SEARCH_FLOOR)
+
+
+    def left_ready(self,role,rgb565,*,to_boundary):
+        obs=self.begin(role,rgb565=rgb565,ref=self.left_ref)
+        self.through(obs,205,rgb565=rgb565)
+        self.assertTrue(obs.beyond)
+        self.assertEqual(obs.x,205)
+        if to_boundary:
+            for i,x in enumerate(range(201,172,-4)):
+                image=self.p.render(x,clef=False,rgb565=rgb565)
+                self.assertIsNone(self.push(obs,2485+20*i,image=image))
+            self.assertIsNone(self.push(obs,2640,image=self.p.render(170,clef=False,rgb565=rgb565)))
+            self.assertEqual(obs.x,170)
+        return obs
+
+    def test_same_scrolling_l_reaches_exact_authored_clipped_aperture(self):
+        for role,rgb565 in (("original",True),("port",False)):
+            with self.subTest(role=role):
+                obs=self.left_ready(role,rgb565,to_boundary=True)
+                image=self.p.render(163,clef=False,rgb565=rgb565)
+                result=self.push(obs,2660,image=image)
+                self.assertEqual(obs.x,163)
+                self.assertEqual((result.reason,result.crossing,result.beyond_window,result.disappearance,result.native_miss),
+                                 ("passive_l_visible_at_left_boundary","SAMPLED_BOTH_SIDES","STILL_VISIBLE",
+                                  "NOT_VERIFIED","NOT_VERIFIED"))
+                with self.assertRaisesRegex(Unobserved,"passive_l_owner"):
+                    self.push(obs,2675,image=self.p.render(160,clef=False,rgb565=rgb565))
+
+    def test_new_left_aperture_stops_foreign_or_ambiguous_candidate(self):
+        for fault in ("foreign","ambiguous"):
+            with self.subTest(fault=fault):
+                # Build an independently distinguishable false competitor,
+                # or make two different origins have the same two-pass model.
+                aliases={(196,0):self.left_ref.shapes[197,0]} if fault=="ambiguous" else {}
+                with mock.patch.dict(self.left_ref.shapes,aliases):
+                    obs=self.left_ready("port",False,to_boundary=False)
+                    self.assertIsNone(self.push(obs,2485,image=self.p.render(201,clef=False)))
+                    bad=self.p.render(197,clef=False,draws=(0,) if fault=="foreign" else (0,1))
+                    result=self.push(obs,2505,image=bad)
+                    self.assertEqual((result.disappearance,result.native_miss),("UNRESOLVED","NOT_VERIFIED"))
+                    self.assertEqual(obs.x,201)
+                    with self.assertRaisesRegex(Unobserved,"passive_l_owner"):
+                        self.push(obs,2525,image=self.p.render(193,clef=False))
+
+    def test_possible_origins_under_clip_censor_and_keep_score_gate(self):
+        obs=self.left_ready("original",True,to_boundary=True)
+        clipped=self.p.render(163,clef=False,rgb565=True)
+        result=self.push(obs,2665,image=clipped)
+        self.assertEqual((result.reason,result.disappearance),(passive.SEARCH_FLOOR,"UNRESOLVED"))
+        self.assertEqual(obs.x,170)
+        obs=self.left_ready("original",True,to_boundary=True)
+        changed=clipped.copy()
+        changed.paste(self.p.score_atlas.crop((0,60,12,80)),(123,360))
+        with self.assertRaisesRegex(Unobserved,"passive_l_zero_score"):
+            self.push(obs,2665,image=changed)
 
     def test_host_refuses_terminal_explanation_without_already_verified_beyond(self):
         from dataclasses import asdict
