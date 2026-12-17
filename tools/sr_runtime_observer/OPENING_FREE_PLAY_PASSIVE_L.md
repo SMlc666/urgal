@@ -104,13 +104,18 @@ reference preparation closed if it cannot be distinguished. This is
 appearance only, not a new native score or miss claim.
 
 After both the crossing and the beyond-BAD visibility are already
-verified, a terminal unresolved sample may describe a limitation of
-the optical aperture. The existing bracket-to-bracket motion bound
-defines possible same-note origins. If that range reaches below the
-observer's x198 floor, no clean-support claim is made (the actual
-staff starts clipping at x163, not x198). The union of possible clef
-cels can also remove otherwise adequate source template support; that
-is a support limitation, not proof that the captured clef hid the note.
+verified, the existing bracket-to-bracket motion bound can admit a
+narrower, signed continuation from the old observer floor x198 toward
+the authored staff clip x163. The two template passes are clipped to
+SheetP with its authored +9px left inset, excluding the union of all
+modeled clef cels. Every possible continuing origin and modeled offset
+within the existing time/motion aperture must still have independent
+stem and glyph support before a unique match can count. If plausible
+origins reach left of x163, or a possible masked rival lacks support,
+stop instead of selecting a surviving template. The union can remove
+otherwise adequate template support; that does not prove that the
+captured clef hid the note. A unique origin at x163 verifies visibility
+on that sample only, not the note's disappearance or full lifetime.
 Only when all admissible positions and known offsets have adequate
 two-pass support outside that union, and the sample agrees with the
 authored staff at all those points, can the report say that the staff

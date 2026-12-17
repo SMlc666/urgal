@@ -20,7 +20,11 @@ MAX_ADVANCE = 12
 MAX_HOLD_MS = 100
 FOLLOW_MS = 2750
 BAD = 14112  # inclusive 441487
-FIRST_TRACK_X = 198
+FIRST_TRACK_X = 198  # Conservative ingress/ordinary approach aperture.
+# TMusicUnit SheetP x154/y300; the authored renderer adds a 9px inset
+# before either note pass. This is a crop edge, not note lifetime.
+SHEET_X, SHEET_Y = 154,300
+SHEET_CLIP_LEFT,SHEET_RIGHT,SHEET_BOTTOM = 163,640,480
 SCORE_XS = (123,110,97,84,71,58,45,32,19)  # TMusicUnit Score00..08.
 SCORE_TOLERANCE = 13
 SCORE_FRACTION = .96
@@ -88,19 +92,23 @@ class References:
         self.shapes = {}
         self._clef_limited = set()
         self._staff = staff.copy()
-        for x in range(FIRST_TRACK_X,640):
+        def staff_support(px,py,color):
+            return (SHEET_CLIP_LEFT<=px<SHEET_RIGHT and SHEET_Y<=py<SHEET_BOTTOM
+                    and _delta(color,sheet[px-SHEET_X,py-SHEET_Y])>=28)
+
+        for x in range(SHEET_CLIP_LEFT,SHEET_RIGHT):
             for dy in DRAW_OFFSETS:
                 groups = []
                 for ink in (stem,glyph):
                     points = [(x+dx,Y_BASE+dy+y,c) for (dx,y),c in sorted(ink.items())
-                              if x+dx < 640 and (x+dx,Y_BASE+dy+y) not in covers
-                              and _delta(c,sheet[x+dx-154,Y_BASE+dy+y-300]) >= 28]
+                              if (x+dx,Y_BASE+dy+y) not in covers
+                              and staff_support(x+dx,Y_BASE+dy+y,c)]
                     groups.append(points[::max(1,len(points)//28)])
                 if min(map(len,groups)) >= 16:
                     self.shapes[x,dy] = groups
                 elif cursor_bin(x)[0] > NOTE_PCM+BAD and all(
-                        sum(x+dx < 640 and _delta(c,sheet[x+dx-154,Y_BASE+dy+y-300]) >= 28
-                            for (dx,y),c in ink.items()) >= 16 for ink in (stem,glyph)):
+                        sum(staff_support(x+dx,Y_BASE+dy+y,c) for (dx,y),c in ink.items()) >= 16
+                        for ink in (stem,glyph)):
                     # Both passes had support before the conservative
                     # union of possible clef phases removed it.
                     self._clef_limited.add((x,dy))
@@ -131,27 +139,35 @@ class References:
                       and all(_matches(px, group, 15, .89) for group in shape)]
         return candidates[0] if len(candidates) == 1 else None
 
+    def terminal_extent(self,last_x,limit):
+        """The post-BAD continuation needs support for every plausible origin."""
+        if last_x-limit < SHEET_CLIP_LEFT:
+            return (),SEARCH_FLOOR
+        extent=range(last_x-limit,last_x+1)
+        missing=[(x,dy) for x in extent for dy in DRAW_OFFSETS if (x,dy) not in self.shapes]
+        if missing:
+            reason=CLEF_SUPPORT if all(k in self._clef_limited for k in missing) else UNKNOWN_SUPPORT
+            return (),reason
+        return extent,None
+
     def unresolved_terminal(self, image, last_x, limit):
         """Classify one already-refused sample; never return a tracked note.
 
         This is an optical statement over the existing motion and model
         support, not evidence of removal, actual clef phase, or native MISS.
         """
-        if last_x-limit < FIRST_TRACK_X:
-            return SEARCH_FLOOR
-        keys = [(x,dy) for x in range(last_x-limit,last_x+1) for dy in DRAW_OFFSETS]
-        missing = [k for k in keys if k not in self.shapes]
-        if missing:
-            return CLEF_SUPPORT if all(k in self._clef_limited for k in missing) else UNKNOWN_SUPPORT
+        extent,limited=self.terminal_extent(last_x,limit)
+        if limited:
+            return limited
 
         px = _pixels(image)
         staff = _pixels(self._staff,(486,180))
-        for key in keys:
+        for key in ((x,dy) for x in extent for dy in DRAW_OFFSETS):
             excludes = False
             for group in self.shapes[key]:
                 disjoint = 0
                 for x,y,ink in group:
-                    base = staff[x-154,y-300]
+                    base = staff[x-SHEET_X,y-SHEET_Y]
                     if _delta(px[x,y],base) > 13:
                         return UNKNOWN_PIXELS
                     # The raw background radius (13) and the existing
@@ -243,12 +259,19 @@ class Observer:
                 self.qualified = True
             return None
 
-        extent = range(max(FIRST_TRACK_X,self.x-MAX_ADVANCE),min(639,self.x+2)+1)
+        extent = range(max(FIRST_TRACK_X,self.x-MAX_ADVANCE),min(SHEET_RIGHT-1,self.x+2)+1)
+        limited=None
+        limit=self._motion_limit(t)
+        if self.beyond and self.x-limit < FIRST_TRACK_X:
+            # Separate passive extension only after the same L has already
+            # crossed BAD. A hidden contender is not evidence of uniqueness.
+            extent,limited=self.ref.terminal_extent(self.x,limit)
+        # Even a censored aperture still checks the same role's context and
+        # entire zero-score baseline; no weaker score or identity may pass.
         track = self.ref.inspect(shot.image,extent)
         if track is None:
-            # May be unknown foreground, overlapping clef or clipped stencil.
             # Never skip that frame to attach a later note to this track.
-            reason = (self.ref.unresolved_terminal(shot.image,self.x,self._motion_limit(t))
+            reason = (limited or self.ref.unresolved_terminal(shot.image,self.x,limit)
                       if self.beyond else NOTE_UNRESOLVED)
             self.done = self.result(reason,absent=True)
             return self.done
@@ -256,7 +279,7 @@ class Observer:
         if dy:
             raise Unobserved("passive_l_shifted_note")
         self._advance(x,t)
-        if x <= FIRST_TRACK_X:
+        if x == SHEET_CLIP_LEFT:
             self.done = self.result("passive_l_visible_at_left_boundary")
         return self.done
 
