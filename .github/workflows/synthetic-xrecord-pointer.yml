@@ -7,6 +7,8 @@ on:
       - .github/workflows/synthetic-xrecord-pointer.yml
       - tools/asset_free_ci_guard.sh
       - tools/hosted_synthetic/check_xrecord_pointer.py
+      - tools/hosted_synthetic/generated_key_callback_join.py
+      - tools/hosted_synthetic/test_generated_key_callback_join.py
       - tools/hosted_synthetic/check_original_five_scope.py
       - tools/sr_runtime_observer/opening_a01_original_five_scope.py
       - tools/sr_runtime_observer/test_opening_a01_original_five_scope.py
@@ -88,6 +90,12 @@ jobs:
           env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
               URGAL_SR_DIR= KOGADO_SR_DIR= YOSUGA_GAME_DIR= \
               timeout --kill-after=10s 40s /usr/bin/python3 -B tools/hosted_synthetic/check_xrecord_pointer.py
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              URGAL_SR_DIR= KOGADO_SR_DIR= YOSUGA_GAME_DIR= PYTHONPATH=tools/sr_runtime_observer \
+              /usr/bin/python3 -B -m unittest discover -s tools/hosted_synthetic -p test_generated_key_callback_join.py
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              URGAL_SR_DIR= KOGADO_SR_DIR= YOSUGA_GAME_DIR= \
+              timeout --kill-after=10s 40s /usr/bin/python3 -B tools/hosted_synthetic/check_xrecord_pointer.py --key-callback
       - name: Compare original-five X11 ownership checks without game data
         run: |
           set -euo pipefail

@@ -21,7 +21,8 @@ from opening_escape_stable import Unobserved
 from opening_escape_x11 import D, I, XL, bind
 from opening_first_route import OwnedOpeningWindow
 from opening_letter_route import TARGET
-from xrecord_escape import KEY_PRESS, KEY_RELEASE
+from xrecord_escape import KEY_PRESS, KEY_RELEASE, KeyReceipt
+from generated_key_callback_join import AppEdge, joined, key_trace
 
 
 XVFB = Path("/usr/bin/Xvfb")
@@ -37,10 +38,10 @@ def require(ok, label):
         raise ValueError(label)
 
 
-def readline(fd, seconds):
+def readline(fd, seconds, cap=32):
     deadline = time.monotonic() + seconds
     row = b""
-    while len(row) < 32 and select.select([fd], [], [], max(0, deadline-time.monotonic()))[0]:
+    while len(row) < cap and select.select([fd], [], [], max(0, deadline-time.monotonic()))[0]:
         part = os.read(fd, 1)
         if part == b"\n":
             return row
@@ -69,7 +70,7 @@ def stop(proc):
             proc.wait(timeout=2)
 
 
-def setup_receiver(x, display):
+def setup_receiver(x, display, keyboard=False):
     def call(name, result, *args):
         fun = getattr(x, name)
         fun.restype, fun.argtypes = result, list(args)
@@ -81,7 +82,7 @@ def setup_receiver(x, display):
     atom = call("XInternAtom", XL, D, c.c_char_p, I)(display, b"_NET_WM_PID", 0)
     pid = XL(os.getpid())
     call("XChangeProperty", I, D, XL, XL, XL, I, I, D, I)(display, win, atom, 6, 32, 0, c.byref(pid), 1)
-    call("XSelectInput", I, D, XL, c.c_long)(display, win, 12)
+    call("XSelectInput", I, D, XL, c.c_long)(display, win, 3 if keyboard else 12)
     call("XMapWindow", I, D, XL)(display, win)
     call("XSetInputFocus", I, D, XL, I, XL)(display, win, 2, 0)
     call("XWarpPointer", I, D, XL, XL, I, I, c.c_uint, c.c_uint, I, I)(
@@ -97,8 +98,51 @@ class Button(c.Structure):
         ("state", c.c_uint), ("button", c.c_uint), ("same_screen", I)]
 
 
-def child(display, rejected):
-    x, _ = bind()
+def callback_rows(event, invocation, score):
+    # Enter one generated synchronous callback with this exact consumed XNextEvent
+    # object. Score/row witnesses are model values, not a game's judgment.
+    live = sys._getframe()
+    rows = [{"score": score}, {"score": 9}]
+    selected, neighbor = rows
+    before = neighbor["score"]
+
+    def sample(row):
+        require(sys._getframe(1) is live and row is selected and event.type == KEY_PRESS,
+                "fixture_callback_frame")
+        return invocation, rows.index(row), row["score"]
+
+    pick, slot, prior = sample(selected)
+    selected["score"] += 35
+    commit, final_slot, after = sample(selected)
+    require(slot == final_slot and selected is not neighbor, "fixture_callback_row")
+    return invocation, pick, commit, slot, before, neighbor["score"], prior, after
+
+
+def key_child(x, xt, d, win, root, next_event):
+    event = (c.c_long * 24)()
+    code = x.XKeysymToKeycode(d, ord("l"))
+    base = win & xt.XRecordIdBaseMask(d)
+    require(base, "fixture_key_client_base")
+    score = 0
+    for kind in (KEY_PRESS, KEY_RELEASE):
+        next_event(d, c.byref(event))
+        e = Button.from_buffer(event)  # XKeyEvent shares the XButtonEvent core ABI.
+        require(e.type == kind and e.window == win and e.root == root and not e.subwindow
+                and not e.send_event and e.same_screen == 1
+                and e.state == 0 and score == (0 if kind == KEY_PRESS else 35),
+                "fixture_wrong_key_event")
+        if e.button != code:
+            # The generated owner can consume an unrelated key, but never score it.
+            signal.pause()
+            return
+        row = callback_rows(e, 1, score) if kind == KEY_PRESS else (0, 0, 0, -1, 9, 9, score, score)
+        score = row[-1]
+        wire = (base, e.window, e.root, e.button, kind, e.time, *row)
+        os.write(1, (" ".join(map(str, wire)) + "\n").encode("ascii"))
+
+
+def child(display, rejected, keyboard=False):
+    x, xt = bind()
     d = x.XOpenDisplay(display.encode("ascii"))
     if rejected:
         if d:
@@ -107,8 +151,12 @@ def child(display, rejected):
         return
     require(d, "fixture_open")
     try:
-        win, root, next_event = setup_receiver(x, d)
+        win, root, next_event = setup_receiver(x, d, keyboard)
         os.write(1, f"{win}\n".encode("ascii"))
+        if keyboard:
+            key_child(x, xt, d, win, root, next_event)
+            signal.pause()
+            return
         event = (c.c_long * 24)()
         for i in range(10):
             next_event(d, c.byref(event))
@@ -155,7 +203,45 @@ def drive(display, verify, receiver, trace, negative):
         x.XCloseDisplay(d)
 
 
-def run(directory, negative):
+def app_edge(fd):
+    wire = readline(fd, 2, 128)
+    require(re.fullmatch(rb"[0-9]{1,10}(?: -?[0-9]{1,10}){13}", wire), "fixture_key_wire")
+    base, win, root, code, kind, tick, *values = map(int, wire.split())
+    return AppEdge(KeyReceipt(base, win, root, code, kind, tick), *values)
+
+
+def drive_key(display, verify, receiver, trace, negative):
+    require(verify(), "fixture_key_lease")
+    x, xt = bind()
+    d = x.XOpenDisplay(display.encode("ascii"))
+    require(d, "fixture_driver_open")
+    try:
+        require(xt.XTestQueryExtension(d, *(c.byref(I()) for _ in range(4))), "fixture_no_xtest")
+        code = x.XKeysymToKeycode(d, ord("k" if negative else "l"))
+        require(8 <= code <= 255 and (code == trace.code) is not negative, "fixture_keymap")
+        rows = []
+        for kind in (KEY_PRESS, KEY_RELEASE):
+            require(verify(), "fixture_key_lease")
+            trace.expect(kind)
+            trace.authorize_fixture_send()
+            require(verify() and xt.XTestFakeKeyEvent(d, code, kind == KEY_PRESS, 0), "fixture_send")
+            x.XSync(d, 0)
+            if negative:
+                try:
+                    trace.take()
+                except Unobserved as exc:
+                    require(str(exc) == "fixture_key_delivery", "fixture_key_wrong_negative")
+                    return
+                raise ValueError("fixture_key_negative_admitted")
+            trace.take()
+            rows.append(app_edge(receiver.stdout.fileno()))
+        sealed = trace.finish()
+        require(joined(True, sealed, tuple(rows)), "fixture_key_join")
+    finally:
+        x.XCloseDisplay(d)
+
+
+def run(directory, negative, keyboard=False):
     number = str(1800 + secrets.randbelow(8000))
     lock, socket = Path(f"/tmp/.X{number}-lock"), Path(f"/tmp/.X11-unix/X{number}")
     require(not os.path.lexists(lock) and not os.path.lexists(socket), "fixture_display_occupied")
@@ -217,7 +303,7 @@ def run(directory, negative):
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=True)
         require(server_owns(), "fixture_server_owner")
         PHASE[0] = "receiver_start"
-        app = subprocess.Popen([sys.executable, "-B", str(THIS), "--receiver", display],
+        app = subprocess.Popen([sys.executable, "-B", str(THIS), "--key-receiver" if keyboard else "--receiver", display],
                                env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=0)
         stack.callback(app.stdout.close)
         stack.callback(stop, app)
@@ -241,6 +327,13 @@ def run(directory, negative):
             return row is lease and owned_child(app, py) and window.expected_pid == app.pid
 
         PHASE[0] = "record_start"
+        if keyboard:
+            def verify():
+                return fixture(lease) and receiver(lease)
+            with key_trace(window, lease, verify) as trace:
+                drive_key(display, verify, app, trace, negative)
+            require(server.poll() is None and app.poll() is None, "fixture_child_died_before_close")
+            return
         with continuous_pointer_trace(window, lease, pairs=5,
                                       verify_fixture=fixture, verify_receiver=receiver) as tap:
             PHASE[0] = "initial_marker"
@@ -273,7 +366,7 @@ def terminate(_signum, _frame):
 def main():
     # Internal children can only be pointed at the exact environment written
     # by the parent; this entry point never falls back to an ambient display.
-    if len(sys.argv) == 3 and sys.argv[1] in ("--receiver", "--empty-test"):
+    if len(sys.argv) == 3 and sys.argv[1] in ("--receiver", "--empty-test", "--key-receiver"):
         PHASE[0] = "child_preflight"
         display = sys.argv[2]
         require(re.fullmatch(r":[1-9][0-9]{3}", display) and display == os.environ.get("DISPLAY")
@@ -292,15 +385,20 @@ def main():
                 and Path(f"/tmp/.X{display[1:]}-lock").read_bytes().strip() == serverpid.encode("ascii"),
                 "fixture_child_server")
         PHASE[0] = "child_connect"
-        child(display, sys.argv[1] == "--empty-test")
+        child(display, sys.argv[1] == "--empty-test", sys.argv[1] == "--key-receiver")
         return
-    require(len(sys.argv) == 1 and not any(os.environ.get(k) for k in DISPLAY_ENV + ASSET_ENV),
+    keyboard = sys.argv[1:] == ["--key-callback"]
+    require((len(sys.argv) == 1 or keyboard) and not any(os.environ.get(k) for k in DISPLAY_ENV + ASSET_ENV),
             "fixture_ambient_environment")
     print("ORIGINAL_GAME_AND_PROTECTED_ROUTE=NOT_RUN", flush=True)
     signal.signal(signal.SIGTERM, terminate)
     for negative in (False, True):
         with tempfile.TemporaryDirectory(prefix="urgal-xrecord-proof-") as root:
-            run(Path(root).resolve(), negative)
+            run(Path(root).resolve(), negative, keyboard)
+        if keyboard:
+            print("GENERATED_XRECORD_WRONG_KEY_REJECT=PASS" if negative else
+                  "GENERATED_XRECORD_KEY_CALLBACK_AND_END=PASS", flush=True)
+            continue
         print("GENERATED_XRECORD_UNARMED_REJECT=PASS" if negative else
               "GENERATED_XRECORD_FIVE_BUTTON1_PAIRS_AND_END=PASS", flush=True)
 
