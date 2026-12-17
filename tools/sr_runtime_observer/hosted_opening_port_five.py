@@ -52,7 +52,8 @@ def stage_for(tag):
     if tag in {b"port_batch_hold_stale",b"port_batch_pair",b"port_batch_tape",b"port_batch_arm_echo",
                b"port_batch_order",b"port_batch_channel",b"port_batch_marker_identity",
                b"batch_trace_not_ready",b"batch_trace_unexpected",b"batch_trace_end",b"batch_trace_late",
-               b"batch_trace_order"}:
+               b"batch_trace_order",b"batch_trace_tick_barrier_unobserved",b"batch_trace_tick_barrier_dispatch",
+               b"batch_trace_tick_barrier_early_delivery",b"batch_trace_tick_barrier_stale_delivery"}:
         return "input_or_transport_unverified"
     if tag in {b"port_batch_source",b"port_batch_source_changed",b"port_batch_pending",b"port_batch_target",
                b"port_batch_target_lost",b"port_batch_target_unobserved",b"port_batch_target_packet",

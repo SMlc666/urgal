@@ -87,3 +87,11 @@ same server tick as its own marker. Other `trace_order` refusals are not
 classified as same-tick. This does not change either admission or input.
 The overall NOT_RUN status and requirement for clean disposal remain;
 no partial parity, timings, private identifiers or capture data escape.
+
+For all ten button deliveries in this five-edge port mode only, the
+recorder now brackets a read-only marker W with an independently authenticated
+later marker W2 before the actuator. The button tick must still be strictly
+later than W within the original receive bound, and cannot precede W2.
+No progress, a foreign or queued delivery, or an expired guard stops the
+whole attempt without adding any retry. The old hold and release guards
+stand; the one-edge port and original role grants are unchanged.

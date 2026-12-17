@@ -153,6 +153,20 @@ class PortFiveProtectedTest(unittest.TestCase):
             "PORT_GRAPHICAL=NOT_RUN ORIGINAL_PAIR=NOT_RUN DETAIL_PHASE=down_receipt DETAIL_EDGE=2 "
             "DETAIL_REASON=trace_same_marker_tick\n")
 
+    def test_port_five_tick_barrier_fixed_refusal_reasons(self):
+        for phase,tag,reason in (
+            ("up_arm","batch_trace_tick_barrier_unobserved","trace_tick_progress_unverified"),
+            ("up_send","batch_trace_tick_barrier_dispatch","trace_dispatch_unverified"),
+            ("up_send","batch_trace_tick_barrier_early_delivery","trace_before_dispatch"),
+            ("up_receipt","batch_trace_tick_barrier_stale_delivery","trace_before_tick_floor"),
+        ):
+            with self.subTest(tag=tag):
+                report=(f"PORT_A01_FIVE_LIVE=NOT_RUN stage={tag} phase={phase} edge=2 reason={reason}\n").encode()
+                stage,detail=five.verified_result(2,report)
+                self.assertEqual(stage,"input_or_transport_unverified")
+                self.assertEqual((detail.phase,detail.edge,detail.reason),(phase,2,reason))
+                self.assertEqual(five.verified_result(0,report),"five_edges_unverified")
+
     def test_child_detail_can_only_escape_after_confirmed_cleanup(self):
         obs=Mock()
         for clean in (True,False):
