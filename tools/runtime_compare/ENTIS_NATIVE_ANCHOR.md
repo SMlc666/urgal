@@ -161,3 +161,22 @@ is emitted, in route order and at most once. The second marker proves a
 script transfer, not rendered scene readiness, visual parity or dialogue.
 The new family and new-game route need a Windows re-run; the previous
 single-site original title proof does not stand in for this route.
+
+
+## Title to Config
+
+The same window poll recognizes ConfigWindow::run's authored GetCommand.
+Its call is at CSX offset 0x37604 (mode 5, two arguments) and returns to
+0x37622. After semantic Title, the Config route permits exactly one
+ordinary press/release at the authored Config button interior (401,398)
+on the verified owned 800x600 client. Start or Continue entering
+ScenarioLoop does not satisfy this window-poll checkpoint. Neither hook
+address nor decoder changes between the New Game and Config routes.
+
+The hosted port emits the same normalized Config checkpoint only after
+its owned Config window is ready and the immediate GetCommand frame
+returns to that authored caller. This is a logical menu checkpoint, not
+proof that every Config control is implemented or rendered identically.
+The profile template's right fingerprint must be bound to the exact
+candidate tree before a dual-end comparison. Generated controls alone
+are not proof of the new original Windows route.

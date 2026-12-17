@@ -111,6 +111,8 @@ jobs:
             # This follow-up emits only the two fixed logical checkpoints.
             # The port Start route requires the Linux codec, not this Windows title run.
             & py -3.12 -B tools/runtime_compare/capture_entis_inline.py "$game" --new-game
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & py -3.12 -B tools/runtime_compare/capture_entis_inline.py "$game" --route config
             exit $LASTEXITCODE
           } finally {
             Remove-Item -LiteralPath $run -Recurse -Force
