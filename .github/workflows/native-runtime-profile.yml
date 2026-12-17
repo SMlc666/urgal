@@ -75,6 +75,10 @@ jobs:
             Remove-Item -LiteralPath $godotZip
             $godot = Join-Path $godotRoot 'Godot_v4.7-stable_win64_console.exe'
             & py -3.12 -B tools/runtime_compare/compare_entis_owned.py "$game" "$godot" "$run"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            # This follow-up emits only the two fixed logical checkpoints.
+            # The port Start route requires the Linux codec, not this Windows title run.
+            & py -3.12 -B tools/runtime_compare/capture_entis_inline.py "$game" --new-game
             exit $LASTEXITCODE
           } finally {
             Remove-Item -LiteralPath $run -Recurse -Force

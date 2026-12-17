@@ -1,16 +1,22 @@
 """Fixed read-only semantic observation in the Frida-owned original game child."""
 import hashlib
+import json
 import os
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Lock
 import struct
+from time import monotonic, monotonic_ns
 
 from adapters import entis_yosuga_native as yosuga
+from compare import load_profile, normalize_state
+from native.windows_game_input import tap_owned_client
 
 FILES = (("yosuga.exe", yosuga.EXE_SHA256), ("system/yosuga.csx", yosuga.CSX_SHA256))
 FRIDA_VERSION = "17.25.2"
 SCRIPT = Path(__file__).with_name("entis_yosuga_title.js")
+RULES = SCRIPT.with_name("entis_yosuga_family_rules.json")
+ROUTE = SCRIPT.parent.parent / "profiles" / "entis_yosuga_new_game_r2.json"
 TITLE = {"event": "scene.ready", "t_us": 0, "fields": {"scene": "title"}}
 
 
@@ -30,7 +36,7 @@ def _verify(game):
     return base, base / FILES[0][0]
 
 
-def observe(game, timeout=90):
+def observe(game, timeout=90, *, new_game=False):
     """Never attaches by an external process id or name; no hardware fallback."""
     if os.name != "nt" or struct.calcsize("P") != 8:
         return None, "native_host_unavailable"
@@ -45,35 +51,58 @@ def observe(game, timeout=90):
     if frida.__version__ != FRIDA_VERSION:
         return None, "inline_dependency_unavailable"
     try:
-        return _owned(frida.get_local_device(), cwd, exe, timeout, frida.ProcessNotFoundError)
+        return _owned(frida.get_local_device(), cwd, exe, timeout, frida.ProcessNotFoundError,
+                      new_game=new_game)
     except CleanupUnavailable:
         return None, "inline_cleanup_unavailable"
     except Exception:  # Frida/RPC/file errors can contain private paths.
         return None, "inline_host_unavailable"
 
 
-def _owned(device, cwd, exe, timeout, already_exited):
-    results = Queue(maxsize=1)
+def _owned(device, cwd, exe, timeout, already_exited, *, new_game=False):
+    rules = json.loads(RULES.read_text(encoding="utf-8"))
+    if not new_game:
+        rules = rules[:1]
+    expected = [r["marker"] for r in rules]
+    if expected != (["title", "new_game"] if new_game else ["title"]):
+        return None, "inline_profile_unavailable"
+    profile = None
+    if new_game:
+        with ROUTE.open("rb") as f:
+            profile = load_profile(f)
+    results = Queue(maxsize=len(expected)+1)
     lock = Lock()
+    received = 0
     settled = False
+    press_armed = False
 
-    def offer(value):
+    def arm_press():
+        nonlocal press_armed
+        with lock:
+            press_armed = not settled and received == 1
+            return press_armed
+
+    def offer_error(reason):
         nonlocal settled
         with lock:
             if not settled:
                 settled = True
-                results.put_nowait(value)
+                results.put_nowait((None, reason))
 
     def message(event, data):
-        if event.get("type") == "send" and data is None:
-            marker = event.get("payload")
-            if marker == "title":
-                offer((TITLE, None))
+        nonlocal received, settled
+        marker = event.get("payload") if event.get("type") == "send" and data is None else None
+        with lock:
+            if settled:
                 return
-            if marker == "context_unavailable":
-                offer((None, "inline_context_unavailable"))
-                return
-        offer((None, "inline_message_unavailable"))
+            if marker == expected[received] and (received == 0 or press_armed):
+                received += 1
+                settled = received == len(expected)
+                results.put_nowait((marker, None))
+            else:
+                settled = True
+                diagnostic = "inline_context_unavailable" if marker == "context_unavailable" else "inline_message_unavailable"
+                results.put_nowait((None, diagnostic))
 
     # This local, suspended spawn is the only entry to a process in this module.
     pid = device.spawn([str(exe)], cwd=str(cwd), stdio="pipe")
@@ -83,7 +112,7 @@ def _owned(device, cwd, exe, timeout, already_exited):
     def detached(reason, *_):
         nonlocal child_exited
         child_exited = reason == "process-terminated"
-        offer((None, "inline_child_detached"))
+        offer_error("inline_child_detached")
 
     try:
         session = device.attach(pid)
@@ -91,13 +120,35 @@ def _owned(device, cwd, exe, timeout, already_exited):
         script = session.create_script(SCRIPT.read_text(encoding="utf-8"))
         script.on("message", message)
         script.load()
-        if script.exports_sync.install(str(exe)) is not True:
+        if script.exports_sync.install(str(exe), rules) is not True:
             return None, "inline_site_unavailable"
         device.resume(pid)
+        until = monotonic()+timeout
+        flow = []
+        first = None
         try:
-            return results.get(timeout=timeout)
+            for marker_expected in expected:
+                marker, reason = results.get(timeout=max(0,until-monotonic()))
+                if reason or marker != marker_expected:
+                    return None, reason or "inline_message_unavailable"
+                if not new_game:
+                    return TITLE, None
+                tick = monotonic_ns()
+                if first is None:
+                    first = tick
+                row = normalize_state(profile,"left",{
+                    "event":"entis.marker","t_us":(tick-first)//1000,"fields":{"name":marker}})
+                if row is None:
+                    return None, "inline_profile_unavailable"
+                flow.append(row)
+                if len(flow) == 1:
+                    # Exact authored 800x600 Start layout, after native Title state.
+                    refusal = tap_owned_client(pid,size=(800,600),point=(401,336), before_press=arm_press)
+                    if refusal:
+                        return None, refusal
+            return flow, None
         except Empty:
-            return None, "inline_title_timeout"
+            return None, "inline_route_timeout" if new_game else "inline_title_timeout"
     finally:
         # No PID lookup, no fallback. Kill only the child we just created.
         try:

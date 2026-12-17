@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "id": "entis_yosuga_new_game_r2",
+  "left": {"adapter":"entis_yosuga_native_v1","fingerprint":"sha256:dcfda53443f02fead45a1bee1ae6998e75c2f499cc046f76548dc85614bf4aaf"},
+  "right": {"adapter":"entis_port_v1","fingerprint":"6f6f515d3d2d22a12b7644f8c7966248cbd7ef8b"},
+  "events": {
+    "scene.ready": {"fields":{"scene":"str"}},
+    "scene.entered": {"fields":{"scene":"str"}}
+  },
+  "route": [
+    {"expect":"scene.ready","where":{"scene":"title"},"then":"select_new_game"},
+    {"expect":"scene.entered","where":{"scene":"00_Z000"}}
+  ],
+  "state_maps": {
+    "left": {
+      "sources": {"entis.marker":{"name":"str"}},
+      "rules": [
+        {"source":"entis.marker","where":{"name":"title"},"emit":"scene.ready","values":{"scene":"title"}},
+        {"source":"entis.marker","where":{"name":"new_game"},"emit":"scene.entered","values":{"scene":"00_Z000"}}
+      ]
+    }
+  }
+}

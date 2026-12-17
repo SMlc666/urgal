@@ -132,3 +132,32 @@ that inline acquisition works. The current workflow chooses only the
 inline backend for Entis. The command-poll marker does not prove that the
 visible port menu was assembled without its media codec or that timing
 matches the original.
+
+## Reusable inline event families
+
+The Entis adapter installs the same two sites for this executable in
+every route. Its facts are internal to the agent and contain at most
+VM-image-relative offsets, not process addresses.
+
+| Family | Fixed native site | Bounded observation |
+| --- | --- | --- |
+| `window.poll` | RVA `0x5bcc0`, native Window.GetCommand's actual queue helper | Verifies the native caller, live GetCommand wrapper, current frame and typed immediate continuation. The caller instruction immediately preceding the continuation must genuinely invoke GetCommand. Valid for more than the title; a poll alone does not prove a physical frame, user input or the queue contents. |
+| `script.call` | RVA `0x1aa50`, the common resolved-CSX-call commit in the interpreter, before loading the current frame | Entry in EAX must agree with the committed image cursor at EBP+0xbc. The top value is the typed continuation stored by the interpreter immediately before the transfer. This observes resolved script calls, not all branches or returns. |
+
+These fixed sites use Frida's normal function listener and instruction
+probe respectively. The latter reads IA32 registers, not a fabricated
+arguments view. Its preceding path at `0x1aa13–0x1aa4f` pushes the numeric
+continuation then commits the resolved script entry; the trampoline begins
+with the two complete, straight-line instructions at `0x1aa50–0x1aa54`.
+No breakpoint, per-scene machine-code hook, script scan, or arbitrary
+profile-supplied read is involved.
+
+The Yosuga-only data rules select a command poll returning to Title
+(`0x2702f`) and a committed `ScenarioLoop` call at entry `0x8f83`, returning
+to the new-game branch of `Starting` at `0x251eb`. The pinned CSX's calling
+branch passes the authored scene ID `00_Z000`; other callers of the same
+ScenarioLoop do not satisfy the continuation. Only the selected marker
+is emitted, in route order and at most once. The second marker proves a
+script transfer, not rendered scene readiness, visual parity or dialogue.
+The new family and new-game route need a Windows re-run; the previous
+single-site original title proof does not stand in for this route.
