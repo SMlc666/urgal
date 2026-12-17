@@ -145,8 +145,14 @@ def _fetch_part(asset, target, size, sha, token, deadline):
         _read_part(response, target, size, sha, deadline)
 
 
+def _token_usable(token):
+    # GitHub's stateless Actions installation tokens are about 520 bytes;
+    # keep the credential opaque and disallow malformed HTTP header bytes.
+    return type(token) is str and 0 < len(token) <= 4096 and all(33 <= ord(c) <= 126 for c in token)
+
+
 def import_zip(root, archive, value, token, seed_key):
-    if not re.fullmatch(r"[A-Za-z0-9_.-]{20,200}", token):
+    if not _token_usable(token):
         raise CacheRefused("DRAFT_TOKEN_UNAVAILABLE")
     release, digests = _manifest(value)
     parts = _draft_parts(release, digests, token)
