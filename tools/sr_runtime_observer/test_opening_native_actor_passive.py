@@ -7,7 +7,7 @@ from opening_a01_env12 import Sample
 from opening_escape_stable import Interval
 import test_opening_actor_effects as effects_test
 import opening_native_actor_passive as mod
-def run(case=None, **scene_opts):
+def run(case=None, *, verified_cohort=None, **scene_opts):
   with patch.object(effects_test,"REGIONS",mod.REGIONS):
     take=effects_test.scene(**scene_opts)
   if case=="cross_talk":
@@ -44,7 +44,7 @@ def run(case=None, **scene_opts):
         Interval(start,now[0]),NATIVE_WAIT,
         (None if case=="torn" and n==7 else WAIT if case=="port_clock" and n==7 else NATIVE_WAIT),frame)
   def sleep(_): now[0]+=32*MS
-  return mod.passive(anchor,sample,lambda lease:lease is anchor and (case!="identity_lost" or index[0]==0),lambda:None,clock=lambda:now[0],sleep=sleep)
+  return mod.passive(anchor,sample,lambda lease:lease is anchor and (case!="identity_lost" or index[0]==0),lambda:None,clock=lambda:now[0],sleep=sleep,verified_cohort=verified_cohort)
 class NativePassiveAdapterTest(unittest.TestCase):
     def test_independent_generated_samples(self):
         self.assertEqual(run()["effects"],dict.fromkeys(EFFECTS,"OBSERVED"))
@@ -55,6 +55,17 @@ class NativePassiveAdapterTest(unittest.TestCase):
                 out=run(missing=key)
                 self.assertEqual(out["status"],"PARTIAL")
                 self.assertEqual(out["effects"],{x:"NOT_RUN" if x==key else "OBSERVED" for x in EFFECTS})
+
+    def test_cohort_witness_only_for_qualified_checked_result_identity(self):
+        witnessed=[]
+        verify=lambda endpoint,result:witnessed.append((endpoint,result))
+        result=run(missing="feather",verified_cohort=verify)
+        self.assertEqual(result["status"],"PARTIAL")
+        self.assertIs(witnessed[0][1],result)
+        for case,args in (("identity_lost",{}),("torn",{}),(None,{"global_flash":True})):
+            witnessed.clear()
+            self.assertEqual(run(case,verified_cohort=verify,**args)["status"],"NOT_RUN")
+            self.assertEqual(witnessed,[])
 
     def test_role_and_stage_are_bracketed(self):
         self.assertEqual(run("wrong_lease")["reason"],"actor_effect_scope")

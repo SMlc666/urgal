@@ -145,3 +145,18 @@ hold checks remain immediately before the actuator. Port and other default
 recorders keep the existing single marker. The Synthetic XRecord PR workflow
 also verifies this mode on a generated 16-bit receiver with no blind sleeps
 or game resources; the default scope comparator still sends no input.
+
+
+### Dialogue is not a four-effect parity claim
+
+Only the explicit original-five route may enter from a `PARTIAL` effect
+result. It receives a private one-shot grant only after the same-role
+collector accepted a valid, unchanged-control cohort and its final lease
+proved the cohort's book, same native binding/owner, drained RECORD_END,
+and closed recorder with no error or invalid input. The grant binds the
+exact close and evaluator result to the same attempt; a public or copied
+effect row cannot authorize a new input or claim the attempt afterward.
+The existing fresh source/optical, one-use bridge and click guards are
+unchanged. A `NOT_RUN` cohort, missing book/lease, or unstable controls still
+refuses input. The default actor tail still requires all effects observed.
+Missing effects stay `NOT_RUN`; a five-pair receipt is dialogue only.
