@@ -97,8 +97,24 @@ jobs:
             $zip = Join-Path $run 'source.zip'
             $game = Join-Path $run 'game'
             $url = 'https://drive.usercontent.google.com/download?id=' + $id + '&export=download&confirm=t'
-            & curl.exe --silent --fail --proto '=https' --connect-timeout 20 --max-time 720 --max-filesize $size --output "$zip" "$url"
-            if ($LASTEXITCODE -ne 0) {
+            if ($pairedConfig) {
+              # No headers, URLs, response bodies, or secret IDs in the log.
+              $receipt = & curl.exe --silent --fail --proto '=https' --connect-timeout 20 --max-time 720 --max-filesize $size --write-out '%{response_code} %{size_download}' --output "$zip" "$url"
+              $downloadExit = $LASTEXITCODE
+              if ($receipt -cmatch '^([0-9]{3}) ([0-9]{1,10})$') {
+                Write-Output ('ENTIS_DOWNLOAD http=' + $Matches[1] + ' bytes=' + $Matches[2])
+              } else {
+                Write-Output 'ENTIS_DOWNLOAD=UNOBSERVED'
+              }
+              if ($downloadExit -eq 0 -and (Test-Path -LiteralPath $zip -PathType Leaf)) {
+                & py -3.12 -B tools/runtime_compare/entis_download_receipt.py "$zip" "$size"
+                if ($LASTEXITCODE -ne 0) { exit 2 }
+              }
+            } else {
+              & curl.exe --silent --fail --proto '=https' --connect-timeout 20 --max-time 720 --max-filesize $size --output "$zip" "$url"
+              $downloadExit = $LASTEXITCODE
+            }
+            if ($downloadExit -ne 0) {
               Write-Output 'NATIVE_PROFILE=SOURCE_DOWNLOAD_UNVERIFIED'
               exit 2
             }
