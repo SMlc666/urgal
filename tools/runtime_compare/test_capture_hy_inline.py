@@ -197,3 +197,57 @@ class HyOwnedFlow(unittest.TestCase):
                 self.assertEqual(len(points), clicks)
                 self.assertEqual(session.create_script.call_count, 3)
                 self.assertEqual(rows is not None, result is None)
+
+    def test_voiced_route_preserves_identity_stops_and_one_click_per_wait(self):
+        profile = host.load_profile(io.BytesIO(json.dumps(host.bind_port_tree(
+            "1"*40, advance=True, adapted=True, voiced=True)).encode()))
+        rules = profile["state_maps"]["left"]["rules"]
+        for arrivals, message_cells, expected_clicks, expected_error in (
+            ([0, 1, 2, 3, 4], 23, 5, None),
+            ([0, 1, 3], 23, 3, "inline_unexpected_checkpoint"),
+            ([0, 1, 2, 2], 23, 4, "inline_unexpected_checkpoint"),
+            ([0, 1], 0, 2, "inline_expected_message_unobserved"),
+        ):
+            with self.subTest(arrivals=arrivals, message_cells=message_cells):
+                dev, scripts = Mock(), [Mock(), Mock(), Mock()]
+                dev.spawn.return_value = 123
+                session = dev.attach.return_value
+                session.is_detached = False
+                session.create_script.side_effect = scripts
+                for script in scripts:
+                    script.exports_sync.install.return_value = True
+                scripts[2].exports_sync.receipt.return_value = "adapter_applied"
+
+                def emit(index, payload):
+                    scripts[index].on.call_args.args[1]({"type":"send", "payload":payload}, None)
+
+                dev.resume.side_effect = lambda _: emit(0, {"schema":1, "event":host.ui.RAW_EVENT,
+                                                           "fields":{"surface":"title","start_ready":True}})
+                points = []
+
+                def click(pid, *, size, point, before_press):
+                    self.assertTrue(before_press())
+                    current = arrivals[len(points)]
+                    points.append(point)
+                    fields = {key: {"str":"none", "int":0, "bool":False}[kind]
+                              for key, kind in host.vm.FIELD_TYPES.items()}
+                    fields.update(rules[current]["where"], dbcs_enabled=True, cp932_lead_table=True,
+                                  message_added_cells=message_cells if current == 1 else 0)
+                    emit(1, {"schema": host.vm.SCHEMA, "event": host.vm.RAW_EVENT, "fields": fields})
+
+                with patch.object(host, "tap_owned_client", side_effect=click):
+                    rows, error = host.observe(dev, Path("hy"), Path("hy/SR.exe"), profile,
+                                               ProcessLookupError, adapted=True)
+                self.assertEqual(error, expected_error)
+                self.assertEqual(points, [(103,48)] + [(370,270)] * (expected_clicks - 1))
+                if expected_error is None:
+                    self.assertEqual([r["fields"]["checkpoint"] for r in rows], [134,174,210,230,272])
+                else:
+                    self.assertIsNone(rows)
+
+    def test_voiced_route_does_not_launch_stock_process(self):
+        dev = Mock()
+        route = host.bind_port_tree("1"*40, advance=True, adapted=True, voiced=True)
+        rows, error = host.observe(dev, Path("hy"), Path("hy/SR.exe"), route, ProcessLookupError)
+        self.assertEqual((rows, error), (None, "inline_compatibility_unverified"))
+        dev.spawn.assert_not_called()
