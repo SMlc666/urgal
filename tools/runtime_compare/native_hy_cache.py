@@ -68,8 +68,19 @@ def _canary_failure(code, status, diagnostic):
     )
     info = next((x.removeprefix(b"[GNUPG:] DECRYPTION_INFO ") for x in status
                  if re.fullmatch(rb"\[GNUPG:\] DECRYPTION_INFO [0-9 ]{1,12}", x)), b"unknown")
+    error_sites = [line.decode("ascii") for line in status
+                   if re.fullmatch(rb"\[GNUPG:\] (ERROR|FAILURE) [a-zA-Z0-9_.-]{1,80} [0-9]{1,12}", line)]
     print(f"HY_CACHE_CANARY_CRYPTO=exit:{code} class:{kind} "
           f"status:{b','.join(tags).decode('ascii')} info:{info.decode('ascii')}")
+    for item in error_sites:
+        print("HY_CACHE_CANARY_CODE=" + item)
+    # In the synthetic canary only, keep the error words and replace
+    # quoted arguments with a placeholder. The content/key are generated.
+    for line in diagnostic.splitlines():
+        if line.startswith(b"gpg: ") and not line.startswith(b"[GNUPG:]"):
+            clean = re.sub(rb"""["'`][^"'`]*["'`]""", b"<argument>", line)
+            if b"\\" not in clean and b"/" not in clean:
+                print("HY_CACHE_CANARY_PROVIDER=" + clean[:200].decode("ascii", "replace"))
 
 
 def decrypt(source, target, key, *, size=ZIP_SIZE, digest=ZIP_SHA256, canary_diagnostic=False):
