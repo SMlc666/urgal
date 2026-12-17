@@ -83,20 +83,20 @@ def decrypt(source, target, key, *, size=ZIP_SIZE, digest=ZIP_SHA256, canary_dia
     with tempfile.TemporaryDirectory(prefix="hy-gpg-", dir=target.parent) as tmp:
         home = Path(tmp)
         candidate = home / "content.zip"
-        with (home / "status").open("w+b") as status, (home / "diagnostic").open("w+b") as diagnostic:
+        # Gpg4win authenticated the packet but returned an output-file
+        # error on the runner. Python owns the binary destination instead.
+        with candidate.open("xb") as output, (home / "status").open("w+b") as status:
             done = subprocess.run(
                 _command(home) + [
-                    "--status-fd", "1", "--max-output", str(size),
-                    "--output", candidate.as_posix(), "--decrypt", source.absolute().as_posix(),
+                    "--status-fd", "2", "--max-output", str(size),
+                    "--output", "-", "--decrypt", source.absolute().as_posix(),
                 ],
-                input=pass_input, stdout=status, stderr=diagnostic if canary_diagnostic else subprocess.DEVNULL,
-                timeout=240, check=False,
+                input=pass_input, stdout=output, stderr=status, timeout=240, check=False,
             )
             oversized = os.fstat(status.fileno()).st_size > 65536
             status.seek(0)
-            lines = status.read(65536).splitlines()
-            diagnostic.seek(0)
-            detail = diagnostic.read(4096) if canary_diagnostic else b""
+            detail = status.read(65536)
+            lines = [line for line in detail.splitlines() if line.startswith(b"[GNUPG:] ")]
         required = (b"[GNUPG:] DECRYPTION_INFO 2 9 0", b"[GNUPG:] GOODMDC", b"[GNUPG:] DECRYPTION_OKAY")
         if (done.returncode != 0 or oversized or any(lines.count(witness) != 1 for witness in required)
                 or sum(line.startswith(b"[GNUPG:] DECRYPTION_INFO ") for line in lines) != 1):
