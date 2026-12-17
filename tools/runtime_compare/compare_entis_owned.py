@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 from adapters import entis_yosuga_native as native
-from compare import compare, load_profile
+from compare import Refused, compare, load_profile, read_trace
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
@@ -44,10 +44,25 @@ def compare_owned(game, godot, run, *, prior_original_trace=None):
     trace_dir.mkdir()
     # The original executable and Godot port start on this exact authored
     # fixture. The original trace contains no memory bytes or game assets.
+    native_route = None
     if prior_original_trace is None:
         original = command([sys.executable, "-B", str(HERE / "capture_entis_title.py"),
-                            str(game)], 115, capture=True, diagnostics=True)
+                            str(game), "--new-game"], 115, capture=True, diagnostics=True)
         source_trace = original.stdout
+        if not original.returncode:
+            path = HERE / "profiles" / "entis_yosuga_new_game_r2.json"
+            with path.open("rb") as f:
+                route = load_profile(f)
+            records = read_trace(route, "left", io.BytesIO(source_trace))
+            if len(records) != 2 or [(r["event"], r["fields"]) for r in records] != [
+                    ("scene.ready", {"scene": "title"}), ("scene.entered", {"scene": "00_Z000"})]:
+                return {"status": "not_run", "first": {"kind": "native_route_unverified"}}, 2
+            native_route = records
+            print("NATIVE_ENTIS_ROUTE=" + json.dumps(native_route, separators=(",", ":")), flush=True)
+            # The unmodified Windows port build lacks the media codec. Compare
+            # only the independently declared title checkpoint on this host.
+            rows = [{"schema": 1, **route["left"], "status": "ready"}, records[0], {"end": True}]
+            source_trace = ("".join(json.dumps(row, separators=(",", ":"))+"\n" for row in rows)).encode()
     else:
         # Used to cross-check an existing authenticated native receipt on Linux.
         with prior_original_trace.open("rb") as f:
@@ -81,6 +96,9 @@ def compare_owned(game, godot, run, *, prior_original_trace=None):
         outcome = compare(profile, io.BytesIO(source_trace), right)
     outcome["original"] = "provided_receipt" if prior_original_trace is not None else "owned_windows_capture"
     outcome["port_tree"] = tree
+    if native_route is not None:
+        outcome["observed_native_route"] = native_route
+        outcome["native_route_port"] = "not_compared"
     return outcome, {"pass": 0, "diff": 1, "not_run": 2}[outcome["status"]]
 
 
@@ -95,7 +113,7 @@ def main():
         summary, rc = compare_owned(a.game.resolve(strict=True), a.godot.resolve(strict=True),
                                     a.run.resolve(strict=True),
                                     prior_original_trace=a.prior_original_trace)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+    except (OSError, Refused, ValueError, subprocess.TimeoutExpired):
         summary, rc = {"status": "not_run", "first": {"kind": "capture_unavailable"}}, 2
     print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
     return rc

@@ -5,6 +5,7 @@ extends SceneTree
 const LAUNCHER := preload("res://scenes/urgal_main.tscn")
 const HY := preload("res://tests/kogado_hy/test_hy_launcher.gd")
 const CSX := preload("res://tests/test_entis_hosted_player.gd")
+const VM := preload("res://engines/entis_gls/generated/scripts/csx_vm.gd")
 const TREE := "0123456789abcdef0123456789abcdef01234567"
 var failures := 0
 
@@ -62,6 +63,25 @@ func _trace_at(dir: String, build: String = TREE) -> void:
 	DirAccess.make_dir_recursive_absolute(dir)
 	OS.set_environment(UrgalRuntimeTrace.DIRECTORY_ENV, dir)
 	OS.set_environment(UrgalRuntimeTrace.BUILD_ENV, build)
+
+
+# Synthetic candidate frames test the real hosted projection hook's filter.
+# They do not prove that an original or port accepted a New Game input.
+func _probe_new_game_hook(player: Variant, trace_dir: String) -> void:
+	for step in [[0x2525F, "00_Z000"], [0x251EB, "00_Z005"], [0x251EB, "00_Z000"], [0x251EB, "00_Z000"]]:
+		var frame := VM.StackFrame.new("ScenarioLoop", int(step[0]))
+		frame.add_local("func", step[1])
+		player.vm.call_stack.push_back(frame)
+		player._publish_runtime_canvas()
+		player.vm.call_stack.pop_back()
+		if step[0] != 0x251EB or step[1] != "00_Z000":
+			_check(_rows(trace_dir).size() == 2, "Wrong caller or scene must not emit new-game checkpoint")
+	var rows := _rows(trace_dir)
+	if rows.size() != 3:
+		_check(false, "Emit only one new-game route checkpoint")
+	elif rows[2].get("event") != "scene.entered" or int(rows[2].get("t_us", -1)) <= 0 \
+			or rows[2].get("fields") != {"scene": "00_Z000"}:
+		_check(false, "Wrong new-game checkpoint shape")
 
 
 func _run() -> void:
@@ -122,12 +142,17 @@ func _run() -> void:
 				await process_frame
 			_check(player._native_stack_contains("Title") and player._native_stack_contains("GetCommand"),
 				"Generated CSX must actually execute Title → GetCommand")
+			if polled:
+				_probe_new_game_hook(player, entis_trace)
 		host.stop_game()
 		var expected := [_header("entis_port_v1")]
 		if polled:
 			expected.append({"event": "scene.ready", "t_us": 0.0, "fields": {"scene": "title"}})
 		expected.append({"end": true})
-		_check(_rows(entis_trace) == expected, "Wrong Entis trace for command poll=%s: %s" % [polled, _rows(entis_trace)])
+		var rows := _rows(entis_trace)
+		if polled and rows.size() == 4:
+			rows.remove_at(2) # Validated separately; clock is live.
+		_check(rows == expected, "Wrong Entis trace for command poll=%s: %s" % [polled, _rows(entis_trace)])
 
 	var hy_rows := [_header("hy_port_v1"), {"event": "scene.ready", "t_us": 0.0, "fields": {"scene": "title"}}, {"end": true}]
 	_check(_rows(hy_trace) == hy_rows, "Hy must publish one title and one terminal row: %s" % [_rows(hy_trace)])

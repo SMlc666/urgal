@@ -109,3 +109,48 @@ Keep native state `unavailable` until the first live fingerprinted Title
 poll actually matches on Windows and a live same-method off-Title poll is
 rejected. The hosted port's Title checkpoint and these static/generated
 native results are separate facts, not an original/port pass.
+
+## Next route waypoint: Title → actual new-game script entry
+
+The pinned authored script selects `ID_START` in `Title` at CSX
+`0x270a4–0x270e9`. The dispatcher in `Starting` loads the fixed new-game
+argument `00_Z000` at `0x251b4`, then calls `ScenarioLoop` at
+`0x251c9 → 0x251eb`. Its five other `ScenarioLoop` transfers resume at
+`0x2525f`, `0x25342`, `0x25458`, `0x254b6`, or `0x25514`; none
+qualifies, including a Continue with a matching scene name.
+
+After observing Title and performing one correctly targeted Start input
+against that same application, the capture host can watch executable RVA
+`0x1aa50` (after `0x1aa4a` writes resolved script PC). At that site
+`EAX` and `[EBP+0xbc]` must both be the resolved `ScenarioLoop` entry
+`0x8f83`; `EBP` is the context. The call's saved continuation has just
+been pushed; before CSX Enter, it is the top typed value
+`[ctx+0x30][[ctx+0x34]-1]`. The decoder checks type and `0x251eb`, plus
+the expected two call/argument instructions in the qualified image.
+No global stack search or raw scenario contents are needed.
+
+The matching hosted Entis hook observes the live `ScenarioLoop` frame
+with `return_ip=0x251eb` and the same formal argument before emitting
+`scene.entered {"scene":"00_Z000"}`. This means the new-game branch was
+entered, not that the first scene finished loading, rendered or waits
+for dialogue. Do not compare transfer microseconds until the two
+boundaries and runner clocks have been qualified. The completed native
+Title run does not itself establish this waypoint.
+
+An authored live negative for the original Title classifier is the
+same command-poll helper after opening the real `ID_CONFIG` control:
+`ConfigWindow::run` calls the shared `GetCommand` at
+`0x37604 → 0x37622`. Its wrapper PC remains `0x8b40`, but its immediate
+saved caller must not produce a Title event. Tests cover this return
+address and the analogous `AdvScreen::hitret` and `startSelect` callers
+with generated memory. Real action and non-title capture remain to run.
+
+The pinned authored Godot client, with its actual Entis codec enabled,
+has exercised one normal pointer pair on Start and generated
+`scene.entered(00_Z000)`. An independent real Config pointer pair
+reached the other callsite without emitting a new-game event. The
+original title poll has already been observed on Windows; native Start
+and Config input parity are not established by those port controls.
+The new Windows observer only attempts the one Start pair in the
+owned 800×600 client, after its exact original Title poll. See
+[Microsoft's native input contract](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput).

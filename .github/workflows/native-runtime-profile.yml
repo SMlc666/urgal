@@ -10,7 +10,7 @@ on:
         description: Original game profile
         type: choice
         required: true
-        options: [entis-yosuga]
+        options: [entis-yosuga, hy-sr]
 permissions:
   contents: read
 jobs:
@@ -35,11 +35,15 @@ jobs:
         shell: pwsh
         env:
           GAME_PROFILE: ${{ inputs.profile }}
-          ORIGINAL_DRIVE_ID: ${{ secrets.ENTIS_YOSUGA_TEST_FILE_ID }}
+          ENTIS_DRIVE_ID: ${{ secrets.ENTIS_YOSUGA_TEST_FILE_ID }}
+          HY_DRIVE_ID: ${{ secrets.SR_OPENING_THIRD_DRIVE_FILE_ID }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:GAME_PROFILE -cne 'entis-yosuga' -or
-              $env:ORIGINAL_DRIVE_ID -cnotmatch '^[A-Za-z0-9_-]{20,100}$') {
+          $isHy = $env:GAME_PROFILE -ceq 'hy-sr'
+          $sourceId = if ($isHy) { $env:HY_DRIVE_ID } else { $env:ENTIS_DRIVE_ID }
+          Remove-Item Env:ENTIS_DRIVE_ID, Env:HY_DRIVE_ID -ErrorAction SilentlyContinue
+          if ($env:GAME_PROFILE -cnotin @('entis-yosuga', 'hy-sr') -or
+              $sourceId -cnotmatch '^[A-Za-z0-9_-]{20,100}$') {
             Write-Output 'NATIVE_PROFILE=SOURCE_UNAVAILABLE'
             exit 2
           }
@@ -48,16 +52,21 @@ jobs:
           try {
             $zip = Join-Path $run 'source.zip'
             $game = Join-Path $run 'game'
-            $url = 'https://drive.usercontent.google.com/download?id=' + $env:ORIGINAL_DRIVE_ID + '&export=download&confirm=t'
-            & curl.exe --silent --fail --proto '=https' --connect-timeout 20 --max-time 720 --max-filesize 2717528042 --output "$zip" "$url"
+            $url = 'https://drive.usercontent.google.com/download?id=' + $sourceId + '&export=download&confirm=t'
+            $limit = if ($isHy) { 2460626478 } else { 2717528042 }
+            & curl.exe --silent --fail --proto '=https' --connect-timeout 20 --max-time 720 --max-filesize "$limit" --output "$zip" "$url"
             if ($LASTEXITCODE -ne 0) {
               Write-Output 'NATIVE_PROFILE=SOURCE_DOWNLOAD_UNVERIFIED'
               exit 2
             }
-            & py -3.12 -B tools/runtime_compare/stage_entis_original.py "$zip" "$game"
+            $stage = if ($isHy) { 'stage_hy_original.py' } else { 'stage_entis_original.py' }
+            & py -3.12 -B "tools/runtime_compare/$stage" "$zip" "$game"
             if ($LASTEXITCODE -ne 0) { exit 2 }
             Remove-Item -LiteralPath $zip
-            Remove-Item Env:ORIGINAL_DRIVE_ID
+            if ($isHy) {
+              & py -3.12 -B tools/runtime_compare/capture_hy_letter.py "$game"
+              exit $LASTEXITCODE
+            }
             $godotZip = Join-Path $run 'godot.zip'
             $godotRoot = Join-Path $run 'godot'
             & curl.exe --silent --fail --location --max-redirs 4 --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 150 --max-filesize 83764371 --output "$godotZip" 'https://github.com/godotengine/godot-builds/releases/download/4.7-stable/Godot_v4.7-stable_win64.exe.zip'

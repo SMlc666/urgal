@@ -124,5 +124,54 @@ class YosugaNativeTests(unittest.TestCase):
             adapter.observe_title(fail, **s.args)
 
 
+class NewGameTests(unittest.TestCase):
+    def sample(self, continuation=0x251EB):
+        s = _Snapshot()
+        s.words(s.edi + 0xBC, 0x8F83)
+        s.words(s.values + 32, s.saved)
+        s.words(s.saved + 0x1C, continuation)
+        s.mem[s.image + 0x251C9] = bytes.fromhex(
+            "0805010000000c0000005300630065006e006100720069006f004c006f006f007000")
+        s.mem[s.image + 0x251B4] = bytes.fromhex("02000607000000300030005f005a00300030003000")
+        args = {"base": s.base, "eip": s.base + 0x1AA50, "eax": 0x8F83, "ebp": s.edi,
+                "exe_sha256": adapter.EXE_SHA256, "csx_sha256": adapter.CSX_SHA256, "t_us": 123}
+        return s, args
+
+    def test_new_game_emits_after_the_resolved_transfer(self):
+        s, args = self.sample()
+        self.assertEqual(adapter.observe_new_game(s.read, **args),
+                         {"event": "scene.entered", "t_us": 123, "fields": {"scene": "00_Z000"}})
+        self.assertEqual(len(s.reads), 10)
+        self.assertLessEqual(max(n for _, n in s.reads), 34)
+
+    def test_every_other_starting_scenario_loop_branch_is_not_new_game(self):
+        for caller in (0x2525F, 0x25342, 0x25458, 0x254B6, 0x25514):
+            with self.subTest(caller=caller):
+                s, args = self.sample(caller)
+                # The stale correct value beneath the top of stack must not win.
+                s.words(s.values + 28, s.saved + 0x40)
+                s.words(s.saved + 0x5C, 0x251EB)
+                self.assertIsNone(adapter.observe_new_game(s.read, **args))
+                self.assertNotIn((s.values + 28, 4), s.reads)
+
+    def test_wrong_target_and_site_never_read(self):
+        for field in ("eip", "eax"):
+            s, args = self.sample()
+            args[field] += 1
+            self.assertIsNone(adapter.observe_new_game(s.read, **args))
+            self.assertEqual(s.reads, [])
+
+    def test_unsupported_layout_is_not_a_different_story(self):
+        for address in (0x251C9, 0x251B4):
+            s, args = self.sample()
+            s.mem[s.image + address] = b"\x00" * len(s.mem[s.image + address])
+            with self.assertRaisesRegex(adapter.EvidenceUnavailable, "unexpected_new_game_call"):
+                adapter.observe_new_game(s.read, **args)
+        s, args = self.sample()
+        s.words(s.edi + 0xBC, 0x251EB)
+        with self.assertRaisesRegex(adapter.EvidenceUnavailable, "uncommitted_script_transfer"):
+            adapter.observe_new_game(s.read, **args)
+
+
 if __name__ == "__main__":
     unittest.main()

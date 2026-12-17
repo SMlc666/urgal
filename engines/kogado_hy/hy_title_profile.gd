@@ -8,6 +8,7 @@ extends RefCounted
 
 
 const WaitPage := preload("res://engines/kogado_hy/hy_wait_page.gd")
+const TraceControls := preload("res://engines/kogado_hy/hy_component_tree.gd")
 
 # Default profiles preserve the legacy stage path. A concrete profile can
 # opt in to a blocking uniform blend or resolve the whole stage descriptor.
@@ -29,6 +30,11 @@ func cold_wait_entry_source(_alias: String, _pc: int, _id: int, _digest: PackedB
 
 func cold_wait_entry_calendar(_alias: String, _entry_pc: int, _wait_pc: int, _bg: int, _selector: int) -> bool:
 	return false
+
+
+# Optional authored meaning for a settled, already submitted AVG checkpoint.
+func runtime_trace_dialogue_style(_vm: SR01ScriptVM, _tree: TraceControls, _authored: bool) -> String:
+	return ""
 
 
 func title_wait_page() -> WaitPage:

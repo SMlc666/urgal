@@ -26,3 +26,11 @@ Entis project or changing CSX execution.
 `tests/test_runtime_trace.gd` exercises both real hosted producer paths
 with tiny generated packs and bytecode. It does not prove an original memory
 adapter, compare either original game, or measure display/audio latency.
+
+The Entis Yosuga new-game waypoint additionally checks the actual
+`ScenarioLoop` frame, authored new-game branch and `00_Z000` argument.
+It is recorded only after the title waypoint and does not claim first
+dialogue or rendering readiness. For a real menu input route, load the
+verified Linux YzkCodec with `tools/prepare_entis_player.py --linux-codec`
+or the equivalent platform build. An extension-free run can report the
+logical Title poll while the compressed skin failed to provide buttons.

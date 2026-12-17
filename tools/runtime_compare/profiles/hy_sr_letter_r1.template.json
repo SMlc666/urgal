@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "hy_sr_letter_r1",
+  "left": {
+    "adapter": "hy_sr_native_v1",
+    "fingerprint": "sha256:2acc9a82f7b766919f6416f69665be12a43723286696c76fc9cb13be8b64337f"
+  },
+  "right": {
+    "adapter": "hy_port_v1",
+    "fingerprint": null
+  },
+  "events": {
+    "dialogue.waiting": {"fields": {"style": "str"}}
+  },
+  "route": [
+    {"expect": "dialogue.waiting", "where": {"style": "letter"}}
+  ]
+}

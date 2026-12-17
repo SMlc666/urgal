@@ -3,6 +3,7 @@ extends Control
 var perf_probe: Variant = null # Debug APK opt-in only.
 var _runtime_trace: UrgalRuntimeTrace
 var _runtime_trace_title := false
+var _runtime_trace_dialogue := false
 
 ## Session host: boot, VM, playback, checkpoints and scene lifecycle.
 ## Form input and action policy share this session, not a second copy of VM state.
@@ -521,6 +522,22 @@ func _note_runtime_trace_title() -> void:
 	if _runtime_trace != null and not _runtime_trace_title and is_title_boot_ready():
 		_runtime_trace_title = true
 		_runtime_trace.record("scene.ready", {"scene": "title"})
+
+
+func _note_runtime_trace_dialogue(state: Dictionary) -> void:
+	if _runtime_trace == null or _runtime_trace_dialogue or not _runtime_trace.accepts("dialogue.waiting"):
+		return
+	var vm := engine.vm
+	if vm == null or engine.profile == null or vm.halted or not vm.waiting_click or vm.revealing_text \
+			or vm.pause_phase != SR01ScriptVM.Pause.NONE or avg_auto_mode or avg_skip_mode \
+			or not state.mes_visible or state.manual_mes_cut >= 0 or state.message.is_empty() \
+			or state.visible_chars != state.message.length() or surface_renderer.is_transition_active():
+		return
+	var panels := surface_renderer._avg_panels()
+	var style := engine.profile.runtime_trace_dialogue_style(vm, panels.tree, panels.authored)
+	if not style.is_empty():
+		_runtime_trace_dialogue = true
+		_runtime_trace.record("dialogue.waiting", {"style": style})
 
 
 func submit_title_return() -> void:
@@ -1708,6 +1725,7 @@ func _render_current_state() -> void:
 				if not surface_renderer.avg_has_capture():
 					# Character and choice arrays are mutable VM state.
 					_presented_avg = state.duplicate(true)
+					_note_runtime_trace_dialogue(state)
 		avg_dirty = false
 	elif app_state == AppState.MUSICU:
 		if _performance.pending or not _performance.error.is_empty():

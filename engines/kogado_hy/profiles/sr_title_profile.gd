@@ -17,6 +17,7 @@ const PeForms := preload("res://engines/kogado_hy/hy_pe_forms.gd")
 const TitlePanels := preload("res://engines/kogado_hy/profiles/sr_title_panels.gd")
 const TITLE_MUSIC_VISIBLE_FLAG := 0x3C
 const TITLE_SIDE_SELECTOR_FLAG := 0x3D
+const A01_IMAGE_SHA := "ac7b07850037480e80204287116ce5bbb35fd7590479c801149d474ca7f3da09"
 
 
 # SR.exe 448196..448318 filters before navigation, not just before PLAY.
@@ -83,13 +84,23 @@ func stage_fade_ticks(selector: int) -> int:
 func cold_wait_entry_source(alias: String, pc: int, id: int, digest: PackedByteArray) -> bool:
 	# Native 420744 → 43593F → 426770 → 427920 starts this prefix before the Wait departure.
 	return (alias == get_default_entry_scene() and pc == 22 and id == 1
-		and digest.hex_encode() == "ac7b07850037480e80204287116ce5bbb35fd7590479c801149d474ca7f3da09")
+		and digest.hex_encode() == A01_IMAGE_SHA)
 
 
 func cold_wait_entry_calendar(alias: String, entry_pc: int, wait_pc: int, bg: int, selector: int) -> bool:
 	# Fresh A01 presteps from the hidden BG999 calendar to BG2360 while
 	# the supervisor still owns Wait (420989). Do not infer any other Stage path.
 	return alias == get_default_entry_scene() and entry_pc == 22 and wait_pc == 56 and bg == 2360 and selector == 3
+
+
+func runtime_trace_dialogue_style(vm: SR01ScriptVM, tree: TraceControls, authored: bool) -> String:
+	# The first click wait follows the authored A01 opcode at 132.
+	if vm.current_scene_alias == "a01" and vm.script_id == 1 and vm.pc == 134 \
+			and vm.script_checksum == 0x306B85E3 and vm.authored_image_sha.hex_encode() == A01_IMAGE_SHA \
+			and vm.active_bg == 1585 and vm.novel_mode and vm.message_visible \
+			and authored and tree.visible("NovelWin") and tree.visible("NovelText") and tree.visible("NovelWait"):
+		return "letter"
+	return ""
 
 
 func title_wait_page() -> WaitPage:
