@@ -66,6 +66,44 @@ static void test_lifetime_provenance(void)
     expect_lifetime(1,0,1,URGAL_EPOCH_RELEASED,reused,no,"untracked","untracked");
 }
 
+static void test_release_before_guard(void)
+{
+    const struct urgal_ddraw_owner_token b = {2, 2, URGAL_EPOCH_LIVE}, no = {0};
+    const struct urgal_ddraw_owner_token reused = {1, 3, URGAL_EPOCH_LIVE};
+    const struct
+    {
+        unsigned int pre_epoch;
+        enum urgal_ddraw_epoch_state pre, post;
+        const char *expected;
+    } cases[] =
+    {
+        {1, URGAL_EPOCH_RELEASED_PRESENT_DISCARD, URGAL_EPOCH_RELEASED_PRESENT_DISCARD,
+            "released_before_guard_present_discard"},
+        {1, URGAL_EPOCH_RELEASED, URGAL_EPOCH_RELEASED, "released_before_guard_unattributed"},
+        {1, URGAL_EPOCH_LIVE, URGAL_EPOCH_RELEASED_PRESENT_DISCARD, "released"},
+        {1, URGAL_EPOCH_RELEASING, URGAL_EPOCH_RELEASED_PRESENT_DISCARD, "released"},
+        {2, URGAL_EPOCH_RELEASED_PRESENT_DISCARD, URGAL_EPOCH_RELEASED_PRESENT_DISCARD, "released"},
+        {0, URGAL_EPOCH_UNTRACKED, URGAL_EPOCH_RELEASED_PRESENT_DISCARD, "released"},
+        {1, URGAL_EPOCH_RELEASED, URGAL_EPOCH_RELEASED_PRESENT_DISCARD, "released"},
+        {1, URGAL_EPOCH_RELEASE_FAILED, URGAL_EPOCH_RELEASE_FAILED, "release_failed"},
+    };
+    struct urgal_ddraw_lifetime r;
+    size_t i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(*cases); ++i)
+    {
+        r = urgal_ddraw_lifetime_with_guard(1, 2, cases[i].pre_epoch, cases[i].pre, 1, cases[i].post, no, b);
+        require(!strcmp(r.birth, cases[i].expected) && !strcmp(r.active, "back_owner"), "before_guard_exact_epoch");
+    }
+
+    r = urgal_ddraw_lifetime_with_guard(1, 2, 1, URGAL_EPOCH_RELEASED_PRESENT_DISCARD,
+            1, URGAL_EPOCH_RELEASED_PRESENT_DISCARD, reused, b);
+    require(!strcmp(r.birth, "released_address_reused"), "reused_must_not_hide_new_owner");
+    r = urgal_ddraw_lifetime_with_guard(1, 2, 1, URGAL_EPOCH_RELEASED_PRESENT_DISCARD,
+            1, URGAL_EPOCH_RELEASED_PRESENT_DISCARD, b, b);
+    require(!strcmp(r.birth, "ambiguous"), "contradiction_must_not_prove_release_order");
+}
+
 int main(void)
 {
     const unsigned int pattern[] = {0x07ff, 0xffe0, 0xf81f, 0x001f};
@@ -100,6 +138,7 @@ int main(void)
     free(data);
     test_pointer_provenance();
     test_lifetime_provenance();
+    test_release_before_guard();
     puts("SYNTH_DDRAW_SOURCE565_TEST=PASS");
     return 0;
 }

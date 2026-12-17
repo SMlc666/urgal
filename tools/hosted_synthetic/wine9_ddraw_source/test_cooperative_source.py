@@ -91,7 +91,14 @@ class Receipt(TestCase):
         source = SOURCE.replace(b"color_next sysmem_valid 1 layout verified",
                                 b"unverified sysmem_valid 1 layout source_allocation_pointer_creation_tag")
         combined = DEST[:-1]+b" lifetime released_address_reused active back_owner."
+        present = combined.replace(b"released_address_reused",b"released_before_guard_present_discard")
+        unattributed = combined.replace(b"released_address_reused",b"released_before_guard_unattributed")
         for s,d,at,want in ((source,combined,7,"released_address_reused"),
+                            (source,present,7,"released_before_guard_present_discard"),
+                            (source,unattributed,7,"released_before_guard_unattributed"),
+                            (source,present.replace(b"before_guard",b"after_guard"),7,None),
+                            (SOURCE,present,7,None),
+                            (source,present,8,None),
                             (SOURCE,combined,7,None),
                             (source,combined.replace(b"true",b"false"),7,None),
                             (source,combined.replace(b"back_owner",b"0x123"),7,None),
@@ -211,13 +218,17 @@ with TemporaryDirectory() as work, patch.object(bridge,"private_environment",ret
         folder = Path(__file__).resolve().parent
         line, = (r.strip() for r in (folder/"hosted-build-noble-i386.sh").read_text().splitlines()
                  if "-e 'SYNTH_CUSTOM_DDRAW_LIFETIME=" in r)
-        control = "SYNTH_CUSTOM_DDRAW_LIFETIME=baseline:positive:released_address_reused:back_owner"
+        control = "SYNTH_CUSTOM_DDRAW_LIFETIME=baseline:positive:released_before_guard_present_discard:back_owner"
         relayed = subprocess.run(["bash","-c","grep -Ex " + line.removesuffix(chr(92))],
                                  input=control+"\n"+control.replace("back_owner","0x16")+"\n"
                                  +control.replace("positive","nosync")+"\n",
                                  capture_output=True,text=True,timeout=10,check=True)
         self.assertEqual(relayed.stdout, control+"\n")
         for optical,nosync,lifetime,wanted in (
+                ("retained_black",("next_color","channel_quiet","verified"),
+                 ("released_before_guard_present_discard","back_owner"),True),
+                ("retained_black",("next_color","channel_quiet","verified"),
+                 ("released_before_guard_unattributed","back_owner"),True),
                 ("retained_black",("next_color","channel_quiet","verified"),("released_address_reused","back_owner"),True),
                 ("next_color",("next_color","channel_quiet","verified"),("released_address_reused","back_owner"),False),
                 ("retained_black",("next_color","source_unverified","marker_invalid"),("released","front_owner"),False),

@@ -17,7 +17,8 @@ SOURCE = re.compile(
     + b"|".join(x.encode() for x in sorted(LAYOUT_FAILURES | {"verified", "not_checked"})) + rb")\.")
 CREATION_TAG_REFUSAL = "layout_source_allocation_pointer_creation_tag"
 BIRTH = frozenset(("untracked","ambiguous","live_retained","live_owner_unbound",
-                   "released","released_address_reused","release_pending","release_failed"))
+                   "released","released_address_reused","release_pending","release_failed",
+                   "released_before_guard_present_discard","released_before_guard_unattributed"))
 ACTIVE = frozenset(("untracked","ambiguous","front_owner","back_owner"))
 DESTINATION = re.compile(
     rb"generation 4 destination (owned|unverified) copy (true|false)"

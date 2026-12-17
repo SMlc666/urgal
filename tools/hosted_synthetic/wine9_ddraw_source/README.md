@@ -423,3 +423,23 @@ and colored does the adapter publish a fixed `SYNTH_CUSTOM_DDRAW_LIFETIME`
 line for that sequence. The old source refusal and exit gate are
 unchanged. Nothing dereferences a refused buffer, exports an address,
 changes the copy, or transfers any conclusion to the original game.
+
+The generated control distinguishes two extra fixed birth results:
+`released_before_guard_present_discard` records successful logical release
+by the command stream's **post-present backbuffer discard** path before the
+same DIB birth epoch's later source guard, while
+`released_before_guard_unattributed` records the same order without that
+specific caller. Texture discard's location flag by itself is not release;
+the qualified eviction must actually reach a successful heap operation. If
+the two snapshots disagree, the original `released` result remains and
+does not timestamp release before the guard. An address reused by another
+known allocation and contradictory owner records retain their original
+classifications. The probe does not read refused buffers or run on a game.
+
+In the pinned Wine source the command stream submits the present backend
+before its own post-present discard (cs.c:699–704 before patch); that
+discard can release an epoch visible to a *later* present, not earlier in
+the same worker function. Other texture/cleanup paths can also reach heap
+release, so do not infer the caller from a later location flag. A qualified
+copy and a prior logical release are not proof of uploaded bytes, kernel
+page state, or original-game causation.

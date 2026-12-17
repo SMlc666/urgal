@@ -4,6 +4,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 enum urgal_ddraw_source_kind
 {
@@ -33,6 +34,7 @@ enum urgal_ddraw_epoch_state
     URGAL_EPOCH_RELEASING,
     URGAL_EPOCH_RELEASED,
     URGAL_EPOCH_RELEASE_FAILED,
+    URGAL_EPOCH_RELEASED_PRESENT_DISCARD,
 };
 
 struct urgal_ddraw_owner_token
@@ -70,13 +72,33 @@ static inline struct urgal_ddraw_lifetime urgal_ddraw_lifetime_assess(uintptr_t 
     if (birth_epoch && birth_state == URGAL_EPOCH_LIVE)
         r.birth = ((fl && front.epoch == birth_epoch) || (bl && back.epoch == birth_epoch))
                 ? "live_retained" : "live_owner_unbound";
-    else if (birth_epoch && birth_state == URGAL_EPOCH_RELEASED)
+    else if (birth_epoch && (birth_state == URGAL_EPOCH_RELEASED
+            || birth_state == URGAL_EPOCH_RELEASED_PRESENT_DISCARD))
         r.birth = ((fl && front.address == dib) || (bl && back.address == dib))
                 ? "released_address_reused" : "released";
     else if (birth_epoch && birth_state == URGAL_EPOCH_RELEASING)
         r.birth = "release_pending";
     else if (birth_epoch && birth_state == URGAL_EPOCH_RELEASE_FAILED)
         r.birth = "release_failed";
+    return r;
+}
+
+/* Two observations must agree on the non-recycled DIB birth epoch.
+ * A live or mismatched pre-guard record cannot certify chronology. */
+static inline struct urgal_ddraw_lifetime urgal_ddraw_lifetime_with_guard(uintptr_t dib, uintptr_t active,
+        unsigned int pre_epoch, enum urgal_ddraw_epoch_state pre_state,
+        unsigned int birth_epoch, enum urgal_ddraw_epoch_state birth_state,
+        struct urgal_ddraw_owner_token front, struct urgal_ddraw_owner_token back)
+{
+    struct urgal_ddraw_lifetime r = urgal_ddraw_lifetime_assess(dib, active, birth_epoch, birth_state, front, back);
+
+    if (pre_epoch && pre_epoch == birth_epoch && pre_state == birth_state && !strcmp(r.birth, "released"))
+    {
+        if (birth_state == URGAL_EPOCH_RELEASED_PRESENT_DISCARD)
+            r.birth = "released_before_guard_present_discard";
+        else if (birth_state == URGAL_EPOCH_RELEASED)
+            r.birth = "released_before_guard_unattributed";
+    }
     return r;
 }
 
