@@ -60,10 +60,23 @@ class HostTests(unittest.TestCase):
     def drive(self, targets=TARGETS, *, failure_edge=None, payload=MISS, early=False,
               bypass=False, coincident=False, final_stage="perform_verified",
               refused_before_hover=None, refused_after_hover=None,
-              detach_before_hover=False, phase_before_press=None):
+              detach_before_hover=False, phase_before_press=None, hover_details=None):
         device = Device(targets, final_stage)
         pressed, stages = [], []
         stamp = 1000
+        original_create = device.create_script
+
+        def create(text):
+            script = original_create(text)
+            if device.scripts == 1:
+                def arm(x, y):
+                    self.assertEqual((x,y), SELECTOR)
+                    return True
+                script.exports_sync.arm_selector_hover = arm
+                script.exports_sync.selector_hover_evidence = lambda: hover_details
+            return script
+
+        device.create_script = create
 
         def now_ns():
             return stamp
@@ -154,6 +167,24 @@ class HostTests(unittest.TestCase):
                 self.assertEqual([s for s in stages if s.startswith("selector_input_")],
                                  ["selector_input_" + reason])
                 self.assertNotIn("wait_first_timeout", stages)
+
+    def test_selector_hover_diagnostic_is_one_bounded_triplet_only(self):
+        for evidence, expected in (
+            (dict(cursor="point",route="selector_other",queue="exact"),
+             "selector_hover_evidence:point:selector_other:exact"),
+            (dict(cursor="raw",route="handle",queue="(x,y)"),
+             "selector_hover_evidence:unknown:unknown:unobserved"),
+            (None,"selector_hover_evidence:unknown:unknown:unobserved"),
+        ):
+            with self.subTest(expected=expected):
+                result, pressed, stages = self.drive(
+                    targets=TARGETS[:3]+[target(4,"free_play_selector",SELECTOR,False)],
+                    hover_details=evidence,
+                )
+                self.assertEqual(result,(None,"free_play_selector_input_refused"))
+                self.assertEqual(pressed,[TITLE])
+                self.assertEqual([s for s in stages if s.startswith("selector_hover_evidence:")],
+                                 [expected])
 
     def test_unverified_selector_release_cannot_credit_a_queued_receipt(self):
         (award, failure), pressed, stages = self.drive(failure_edge=SELECTOR)

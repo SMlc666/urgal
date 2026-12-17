@@ -1,7 +1,7 @@
 'use strict';
 // Profile-only typed state for the digest-pinned Hy SR.exe. No hooks or input.
 // Use from the existing 4167E4 common-wait interceptor, on the game thread.
-function hySrFreePlayProbe(m, ctx, surface, chartTag) {
+function hySrFreePlayProbe(m, ctx, surface, chartTag, evidence = null) {
     const {u32, u8} = m;
     const {hyp, owner, ebx, returnAddress} = ctx;
     const PANEL = 0x5c9d20, BUTTON = 0x5c9e94;
@@ -51,7 +51,7 @@ function hySrFreePlayProbe(m, ctx, surface, chartTag) {
             || new Set(path).size !== path.length)
             return null;
         let originX = 0, originY = 0, left = 1, top = 1, right = 639, bottom = 479;
-        let hovered = true;
+        let hovered = true, hoverRoute = 'target';
         const witness = [hyp, owner, form, ...chart];
         for (let i = 0; i < path.length; i++) {
             const p = path[i], target = i + 1 === path.length;
@@ -74,18 +74,52 @@ function hySrFreePlayProbe(m, ctx, surface, chartTag) {
             top = Math.max(top, originY);
             right = Math.min(right, originX + w);
             bottom = Math.min(bottom, originY + h);
-            if (!target && u32(p + 0x58) !== path[i + 1]) hovered = false;
+            if (!target) {
+                const underCursor = u32(p + 0x58);
+                if (underCursor !== path[i + 1]) {
+                    if (hovered)
+                        hoverRoute = (i === 0 ? 'root_' : 'selector_') + (underCursor ? 'other' : 'empty');
+                    hovered = false;
+                }
+            }
         }
         if (right - left < 3 || bottom - top < 3) return null;
         return { point: [Math.floor((left + right) / 2), Math.floor((top + bottom) / 2)],
-            hovered, witness };
+            hovered, hoverRoute, witness };
     };
     try {
         const a = read(), b = read();
         if (!a || !b || a.hovered !== b.hovered
             || a.witness.some((v, i) => v !== b.witness[i]))
             return null;
-        // Pointers and chart memory never leave the child.
+        // Diagnostics do not affect target eligibility, and no new source
+        // bytes, pointers or coordinates are sent from the child.
+        if (surface === 'free_play_selector' && evidence) {
+            try {
+                const route = a.hoverRoute === b.hoverRoute ? a.hoverRoute : 'unknown';
+                let cursor = 'unknown', queue = 'unobserved';
+                const atPoint = (x, y) => x === a.point[0] && y === a.point[1];
+                // 419680 stores a sprite origin from a sampled client cursor.
+                const spriteShift = (u32(hyp + 0x328) | 0) >= 4 ? 15 : 0;
+                const x = (u32(hyp + 0x32c) | 0) + spriteShift;
+                const y = (u32(hyp + 0x330) | 0) + spriteShift;
+                cursor = atPoint(x, y) ? 'point' : 'elsewhere';
+                // Move record at FIFO front only. A pump may acquire and drain
+                // a message internally; unread/past events are not evidence.
+                const mode = u8(hyp + 0x2d8), count = u32(hyp + 0x388);
+                if ((mode === 2 || mode === 4) && count > 0 && count <= 64) {
+                    const front = u32(hyp + 0x360);
+                    if (data(front, 24) && u8(front) === 0) {
+                        const qx = u32(front + 4), qy = u32(front + 8);
+                        if (u8(hyp + 0x2d8) === mode && u32(hyp + 0x388) === count
+                            && u32(hyp + 0x360) === front && u8(front) === 0
+                            && u32(front + 4) === qx && u32(front + 8) === qy)
+                            queue = atPoint(qx | 0, qy | 0) ? 'exact' : 'other';
+                    }
+                }
+                evidence(a.point, cursor, route, queue);
+            } catch (_) { /* optional diagnostic never blocks admission */ }
+        }
         return { point: a.point, hovered: a.hovered };
     } catch (_) {
         return null;
