@@ -146,3 +146,54 @@ class HyOwnedFlow(unittest.TestCase):
                 else:
                     self.assertEqual((rows, reason), (None, "inline_unexpected_checkpoint"))
                     self.assertEqual(points, [(103, 48)])
+
+    def test_compatibility_receipt_never_replaces_stock_text_qualification(self):
+        profile = host.load_profile(io.BytesIO(json.dumps(host.bind_port_tree(
+            "1"*40, advance=True, adapted=True)).encode()))
+        predicates = [rule["where"] for rule in profile["state_maps"]["left"]["rules"]]
+        for metric, dbcs, cp932, cells, result, clicks in (
+            ("adapter_applied", True, True, 23, None, 2),
+            ("metric_unchanged", True, True, 23, None, 2),
+            ("unavailable", True, True, 23, "inline_compatibility_unverified", 1),
+            ("adapter_applied", False, True, 23, "inline_text_host_incompatible", 1),
+            ("adapter_applied", True, False, 23, "inline_text_host_incompatible", 1),
+            ("adapter_applied", True, True, 0, "inline_expected_message_unobserved", 2),
+        ):
+            with self.subTest(metric=metric, dbcs=dbcs, cp932=cp932, cells=cells):
+                dev, scripts = Mock(), [Mock(), Mock(), Mock()]
+                dev.spawn.return_value = 123
+                session = dev.attach.return_value
+                session.is_detached = False
+                session.create_script.side_effect = scripts
+                for script in scripts:
+                    script.exports_sync.install.return_value = True
+                scripts[2].exports_sync.receipt.return_value = metric
+
+                def emit(i, payload):
+                    scripts[i].on.call_args.args[1]({"type": "send", "payload": payload}, None)
+
+                def resume(_):
+                    scripts[2].exports_sync.install.assert_called_once_with(str(Path("hy/SR.exe")))
+                    emit(0, {"schema": 1, "event": host.ui.RAW_EVENT,
+                             "fields": {"surface": "title", "start_ready": True}})
+
+                dev.resume.side_effect = resume
+                points = []
+
+                def click(pid, *, size, point, before_press):
+                    self.assertTrue(before_press())
+                    which = len(points)
+                    points.append(point)
+                    fields = {name: {"str": "none", "int": 0, "bool": False}[kind]
+                              for name, kind in host.vm.FIELD_TYPES.items()}
+                    fields.update(predicates[which], dbcs_enabled=dbcs, cp932_lead_table=cp932,
+                                  message_added_cells=cells)
+                    emit(1, {"schema": host.vm.SCHEMA, "event": host.vm.RAW_EVENT, "fields": fields})
+
+                with patch.object(host, "tap_owned_client", side_effect=click):
+                    rows, reason = host.observe(dev, Path("hy"), Path("hy/SR.exe"),
+                                                profile, ProcessLookupError, adapted=True)
+                self.assertEqual(reason, result)
+                self.assertEqual(len(points), clicks)
+                self.assertEqual(session.create_script.call_count, 3)
+                self.assertEqual(rows is not None, result is None)

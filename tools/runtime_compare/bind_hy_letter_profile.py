@@ -4,12 +4,16 @@ import json
 from pathlib import Path
 import re
 
+from native.hy_sr_codepage import ADAPTER
+
 TEMPLATE = Path(__file__).with_name("profiles") / "hy_sr_letter_r1.template.json"
 
 
-def bind_port_tree(tree, *, advance=False):
+def bind_port_tree(tree, *, advance=False, adapted=False):
     if type(tree) is not str or re.fullmatch(r"[0-9a-f]{40}", tree) is None:
         raise ValueError("expected a verified Git tree SHA")
+    if adapted and not advance:
+        raise ValueError("compatibility experiment requires the two-wait route")
     profile = json.loads(TEMPLATE.read_text(encoding="utf-8"))
     profile["right"]["fingerprint"] = tree
     if advance:
@@ -31,6 +35,9 @@ def bind_port_tree(tree, *, advance=False):
         right.append({"source": "hy.wait.presented",
                       "where": {**right[0]["where"], "pc": 174, "presentation": "message"},
                       "emit": "dialogue.waiting", "values": {"style": "message"}})
+    if adapted:
+        profile["id"] = "hy_sr_letter_to_message_ja_jp_compat_v1"
+        profile["left"]["adapter"] = ADAPTER
     return profile
 
 

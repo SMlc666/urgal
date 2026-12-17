@@ -14,6 +14,7 @@ from time import monotonic, monotonic_ns
 from bind_hy_letter_profile import bind_port_tree
 from compare import load_profile, normalize_state
 from native import hy_sr_dispatch as vm, hy_sr_ui_pump as ui
+from native import hy_sr_codepage as cp
 from native.windows_game_input import observe_owned_window, tap_owned_client
 
 VERSION = "17.25.2"
@@ -24,7 +25,7 @@ CAPTURE_TIMEOUT = TITLE_TIMEOUT + WAIT_TIMEOUT + 25
 STAGED_CONFIG = "cf0c30e5bd81828a4197b6ce6371b03b733e3ac8bb71888b9509c64c5c9645d9"
 
 
-def verified_game(game):
+def verified_game(game, *, adapted=False):
     game = Path(game).resolve(strict=True)
     for name, expected in (("SR.exe", vm.EXE_SHA256), ("SR.ini", STAGED_CONFIG)):
         path = game / name
@@ -33,10 +34,13 @@ def verified_game(game):
         with path.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
                 raise ValueError("unsupported_native_build")
+    if not cp.verify_manifest(game, adapted):
+        raise ValueError("unverified_original_manifest")
     return game, game / "SR.exe"
 
 
-def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT, progress=lambda _phase: None):
+def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
+            progress=lambda _phase: None, adapted=False):
     start = monotonic_ns()
     inbox, overflow, detached, exited = Queue(maxsize=256), Event(), Event(), Event()
     progress("spawn")
@@ -68,6 +72,14 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
             if script.exports_sync.install(str(exe)) is not True:
                 return None, "inline_site_unavailable"
             scripts.append(script)
+        compat = None
+        if adapted:
+            progress("load_compatibility")
+            compat = session.create_script(cp.SCRIPT.read_text(encoding="utf-8"))
+            compat.load()
+            progress("install_compatibility")
+            if compat.exports_sync.install(str(exe)) is not True:
+                return None, "inline_compatibility_site_unavailable"
         progress("resume")
         device.resume(child)
         progress("wait_title")
@@ -125,9 +137,16 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
                     expected = route[len(checkpoints)]
                     if selected["event"] != expected["expect"] or selected["fields"] != expected["where"]:
                         return None, "inline_unexpected_checkpoint"
+                    if compat is not None:
+                        receipt = compat.exports_sync.receipt()
+                        if receipt not in ("adapter_applied", "metric_unchanged"):
+                            return None, "inline_compatibility_unverified"
+                        if origin is None:
+                            print("HY_COMPATIBILITY_METRIC=" + receipt, file=sys.stderr, flush=True)
                     if origin is None:
+                        tag = "HY_COMPATIBILITY_TEXT_HOST" if adapted else "HY_ORIGINAL_TEXT_HOST"
                         print(
-                            f"HY_ORIGINAL_TEXT_HOST dbcs_enabled={int(fields['dbcs_enabled'])} "
+                            f"{tag} dbcs_enabled={int(fields['dbcs_enabled'])} "
                             f"cp932_lead_table={int(fields['cp932_lead_table'])}",
                             file=sys.stderr, flush=True,
                         )
@@ -140,8 +159,9 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
                     progress("wait_observed")
                     if len(checkpoints) == len(route):
                         if len(route) == 2:
+                            tag = "HY_COMPATIBILITY_PACING" if adapted else "HY_ORIGINAL_PACING"
                             print(
-                                f"HY_ORIGINAL_PACING cell_delay_units={fields['message_cell_delay_units']} "
+                                f"{tag} cell_delay_units={fields['message_cell_delay_units']} "
                                 f"user_delay_percent={fields['user_delay_percent']} "
                                 f"added_cells={fields['message_added_cells']} "
                                 f"skip_at_wait={int(fields['message_skip_at_observation'])}",
@@ -185,12 +205,12 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
         progress("closed")
 
 
-def capture(game, profile, *, progress=lambda _phase: None):
+def capture(game, profile, *, progress=lambda _phase: None, adapted=False):
     if os.name != "nt" or struct.calcsize("P") != 8:
         return None, "native_host_unavailable"
     progress("verify")
     try:
-        cwd, exe = verified_game(game)
+        cwd, exe = verified_game(game, adapted=adapted)
     except (OSError, ValueError):
         return None, "unsupported_native_build"
     try:
@@ -202,7 +222,7 @@ def capture(game, profile, *, progress=lambda _phase: None):
     try:
         progress("provider")
         return observe(frida.get_local_device(), cwd, exe, profile, frida.ProcessNotFoundError,
-                       progress=progress)
+                       progress=progress, adapted=adapted)
     except vm.DispatchUnavailable as err:
         reason = str(err)
         if reason in ("inline_message_unavailable", "inline_state_unavailable", "inline_context_unavailable"):
@@ -217,17 +237,24 @@ def main():
     parser.add_argument("game", type=Path)
     parser.add_argument("verified_port_tree")
     parser.add_argument("--advance-once", action="store_true")
+    parser.add_argument(cp.FLAG, action="store_true")
     args = parser.parse_args()
-    p = load_profile(io.BytesIO(json.dumps(bind_port_tree(args.verified_port_tree, advance=args.advance_once)).encode()))
+    adapted = args.ja_jp_compatibility
+    if adapted and not args.advance_once:
+        parser.error("the compatibility experiment requires --advance-once")
+    p = load_profile(io.BytesIO(json.dumps(bind_port_tree(args.verified_port_tree,
+                                                         advance=args.advance_once, adapted=adapted)).encode()))
     closed = False
 
     def report(phase):
         nonlocal closed
         closed = phase == "closed"
-        print("HY_NATIVE_PHASE=" + phase, file=sys.stderr, flush=True)
+        tag = "HY_COMPATIBILITY_NATIVE_PHASE=" if adapted else "HY_NATIVE_PHASE="
+        print(tag + phase, file=sys.stderr, flush=True)
 
-    rows, reason = capture(args.game, p, progress=report)
-    print(json.dumps({"schema":1, "adapter":vm.ADAPTER, "fingerprint":vm.FINGERPRINT,
+    rows, reason = capture(args.game, p, progress=report, adapted=adapted)
+    adapter = cp.ADAPTER if adapted else vm.ADAPTER
+    print(json.dumps({"schema":1, "adapter":adapter, "fingerprint":vm.FINGERPRINT,
                       "status":"ready" if rows is not None else "unavailable"}, separators=(",", ":")))
     rc = 2 if rows is None else 0
     if rows is None:

@@ -24,3 +24,35 @@ change system settings, install fonts, or access game files.
 References: [Fusion application manifest](https://learn.microsoft.com/en-us/windows/win32/sbscs/application-manifests#activecodepage),
 [DBCS system metric](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsystemmetrics),
 and [GetCPInfo](https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-getcpinfo).
+
+## Opt-in owned-runtime experiment, not a stock baseline
+
+Select `hy-sr-next-ja-jp-compatibility` explicitly in the owner-dispatched
+Windows workflow. This profile uses the unchanged, archive-pinned
+`SR.exe` and the Windows loader's disposable `SR.exe.manifest` sidecar
+with `activeCodePage=ja-JP`. Stock Hy modes do not stage the sidecar
+and refuse a fixture that contains it.
+
+Win32 canary run 50129495241 observed process ACP 932, Japanese lead
+bytes, the generated CP932 decode and a Japanese-font GDI A/W match
+with the sidecar, but system metric 42 remained zero. The compatibility
+adapter runs only in this profile on the owned x86 process. It validates
+the path, image shape and exact bytes. The owning Python launcher checks
+the EXE and INI hashes and exact sidecar before spawning. Delphi's
+`push 42` at `0x526e43` precedes the CALL at `0x526e45` to the
+`GetSystemMetrics` thunk `0x57c030`; the return address is
+`0x526e4a`, not a byte inside that CALL. Other arguments and callers
+are untouched. The hook installs before resuming the child; API exports
+are resolved only after the first authentic call returns. Direct checks require ACP 932, exact CP_ACP lead ranges,
+generated valid fixture decode and invalid trail rejection. A genuine
+nonzero return is untouched. A zero return is adapted only for that
+verified call; a later Delphi reinitialization runs the same guard.
+This does not change the executable file, operating-system locale,
+security settings, or audio implementation.
+
+The wire adapter ID, normalized profile and timing report key are
+different from stock; the harness still requires the read-only native
+DBCS flag, exact stored lead-byte table and nonempty final message span.
+A successful run is compatibility evidence, not stock-render or
+physical display parity. Generated unit tests cover the gates; actual
+Frida installation and qualification require a separate real Windows run.
