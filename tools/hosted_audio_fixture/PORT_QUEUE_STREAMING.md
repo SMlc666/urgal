@@ -48,8 +48,27 @@ The fixture checks aliased/named descriptors are refused without a Pulse
 source-output. It then checks one private sink and one reciprocal monitor,
 one admitted producer and recorder, ownership through terminal checks,
 and the observer/recorder/producer/daemon/helper monotonic namespace.
-Capture exists and is truly quiet in the actual live PCM descriptor before
-the independent owned pipe action. Both generated markers, and the exact
+The recorder is admitted before the producer uncorks. Its PCM and fresh
+timing replies must first show a live streaming prefix. Pulse's
+[null sink renders to its existing scheduling horizon](https://github.com/pulseaudio/pulseaudio/blob/v17.0/src/modules/module-null-sink.c#L231-L258)
+and [arms its next timer at that timestamp](https://github.com/pulseaudio/pulseaudio/blob/v17.0/src/modules/module-null-sink.c#L278-L293);
+the [monitor's requested latency participates in the sink's minimum](https://github.com/pulseaudio/pulseaudio/blob/v17.0/src/pulsecore/sink.c#L3139-L3154).
+If the long-prebuffer producer starts first, it can pre-render a long
+initial block before the short-latency monitor exists. That explains a
+possible startup stall, not a claimed diagnosis of any specific old run.
+
+Exactly one producer then joins that same recorder. At least 600 ms of
+additional real frame-aligned PCM must appear under their shared lease,
+be fully readable and quiet before the independently owned pipe action,
+and be covered by a fresh, continuous server reply prefix. The passive
+startup frames cannot fill that 600 ms requirement. Queue timing must
+later prove a sample from the admitted quiet prefix was accepted before
+the action; file growth alone is not used as a clock. Distinct fixed
+codes classify shortage of PCM vs authoritative timing, malformed or
+stale trace, EOF, nonquiet samples and failure of the independent order.
+An optional generated-only comparison prepends
+`--producer-first-control` to the same invocation. It uses exactly the
+same quiet/origin/timing gates and never retries the alternate order. Both generated markers, and the exact
 landmarks and every sample between them, must be found in the same PCM
 whose accepted queue positions were bracketed **after** that action; the
 final queue index must cover the entire stopped PCM file. This verifies

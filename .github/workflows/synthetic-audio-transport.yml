@@ -25,6 +25,7 @@ jobs:
           bash tools/asset_free_ci_guard.sh
           /usr/bin/python3 -B tools/hosted_audio_fixture/test_check.py
           /usr/bin/python3 -B tools/hosted_audio_fixture/queue_clock_probe.py --self-test
+          /usr/bin/python3 -B tools/hosted_audio_fixture/test_port_queue_streaming.py
       - name: Install signed Ubuntu Wine32, virtual audio and X11 dependencies
         run: |
           set -euo pipefail
