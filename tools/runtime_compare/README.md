@@ -1,0 +1,62 @@
+# Runtime profile comparison v1
+
+One comparator, separate game/build profiles. `profiles/` contains **generated**
+Hy and Entis examples with different route decisions. They show the protocol,
+not results from either original game. On the capture side, an adapter
+for a permitted process can normalize its read-only observations into
+the same records as Urgal's engine hooks without sharing addresses or script
+IDs. The comparator does not launch games, open process memory, or use pictures.
+
+Run both examples from the repository root:
+
+```sh
+out="$(mktemp -d)"
+python3 tools/runtime_compare/demo.py "$out"
+for id in hy_sr_generated entis_yosuga_generated; do
+  python3 tools/runtime_compare/compare.py \
+    "tools/runtime_compare/profiles/$id.json" \
+    "$out/$id.left.jsonl" "$out/$id.right.jsonl"
+done
+python3 -m unittest discover -s tools/runtime_compare
+```
+
+Each profile specifies `schema`, `id`, the two approved `adapter` /
+`fingerprint` pairs, an `events` field/type allowlist, and its ordered `route`.
+A step's `expect` names a normalized event. Optional `where` pins selected
+field values, and optional `then` names a logical adapter action. Actions and
+field maps are not shared templates. Build fingerprints are exact labels:
+the launcher/adapter must verify the real executable or source tree before
+claiming a label. No addresses, paths, eval, or commands belong in a profile.
+
+Strict UTF-8 JSONL trace from an adapter, with each row newline-terminated:
+
+```json
+{"schema":1,"adapter":"hy_port_v1","fingerprint":"urgal-hy-fixture-1","status":"ready"}
+{"event":"scene.ready","t_us":0,"fields":{"scene":"title"}}
+{"event":"dialogue.waiting","t_us":381000,"fields":{"style":"letter"}}
+{"end":true}
+```
+
+Events carry only declared `bool`, signed 64-bit `int`, or short identifier
+`str` fields, not copied text or media. `t_us` is an integer non-decreasing
+offset from the first event in each trace; equal timestamps retain file order.
+When an event's profile entry has `max_delta_us`, compare the two relative
+times against that limit. Otherwise ignore timing. If an adapter cannot
+observe, it writes a single header with status `unavailable` and no more
+records. A ready trace with no terminal row is incomplete, even if all
+recorded waypoints happen to match. A completed short trace is a missing
+event, not an unavailable adapter.
+
+The CLI prints counts and the first actionable discrepancy. Exit codes:
+`0` pass; `1` observed mismatch (missing, out of order, wrong payload, late);
+`2` unavailable, incomplete or invalid evidence. Matching only proves the
+declared checkpoints. A timing miss says which side was later relative to its
+own first event, not why. The report does not copy payload values.
+
+`replay(profile, side, stream, actions)` is the small API for a trusted
+launcher. Its adapter supplies the live stream and a code-registered table of
+no-argument actions. An unknown action rejects the entire route before any
+input. A wrong or missing waypoint stops immediately without dispatching that
+step's action. Process ownership, timeouts, safe action semantics, and terminal
+emission are the adapter's responsibility. The comparison CLI never executes
+an action, even if its profile names one.
