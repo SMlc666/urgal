@@ -125,3 +125,23 @@ probe detail, and other fields. A qualified actor endpoint without callback
 instead reports an allowlisted passive-effect refusal, partial effects, or
 observed effects without callback. Prelude labels are never combined with
 active five-edge phases, placed on a success, or written before teardown.
+
+
+### Independent next-server-tick proof before dispatch
+
+The original-five scope alone proves a later server millisecond before it
+arms a delivered Button1 request. It keeps the first exact independent
+XRecord GetGeometry request as its strict positive receipt watermark. A
+second ordered request must show a strictly later server tick inside the
+existing acknowledgement window and an additional bounded per-arm aperture.
+A same-tick response causes a short cancellable recorder poll and another
+read-only request, never an input or a wait substituted for evidence.
+If the tick does not move, a newer scope fails, or any input arrives before
+the separate actuator's pre-send gate, the attempt refuses without a resend.
+The receiver packet still needs the same exact client, window, kind,
+modifiers, positive delta to the first marker, monotonic delivery and hold
+evidence; it cannot predate the newer marker. Existing source freshness and
+hold checks remain immediately before the actuator. Port and other default
+recorders keep the existing single marker. The Synthetic XRecord PR workflow
+also verifies this mode on a generated 16-bit receiver with no blind sleeps
+or game resources; the default scope comparator still sends no input.

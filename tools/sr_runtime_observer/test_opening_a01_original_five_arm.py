@@ -4,12 +4,13 @@ No X server, Wine, real game image, or host authority runs in these tests.
 """
 from contextlib import contextmanager
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import opening_a01_actor_tail_bridge as bridge
 import opening_a01_native_batch_readbacks as readbacks
 import opening_a01_original_five_arm as arm
 from opening_a01_ordinary_batch_ledger import Refused
+from opening_a01_original_five_diagnostic import refusal
 import native_story_trigger as native
 from test_opening_a01_batch_pointer_trace import FakeServer
 from test_opening_a01_native_batch_readbacks import Rehearsal
@@ -84,6 +85,45 @@ class JoinedGenerated:
 
 
 class OriginalFiveTests(unittest.TestCase):
+    def test_bounded_tick_failure_is_not_conflated_with_early_stale_or_dispatch_failure(self):
+        for internal,label in (
+            ("unobserved","trace_tick_not_advanced"),
+            ("dispatch","trace_tick_dispatch_unqualified"),
+            ("early_delivery","trace_tick_early_delivery"),
+            ("stale_delivery","trace_tick_stale_delivery"),
+        ):
+            with self.subTest(internal=internal):
+                error=Refused("batch_trace_tick_barrier_"+internal)
+                error.original_five_phase,error.original_five_edge="down_receipt",1
+                self.assertEqual(refusal(error),{"reason":label,"phase":"down_receipt","edge":1})
+    def test_independent_sender_checks_ready_then_unchanged_freshness_before_fake(self):
+        tap=Mock()
+        tap.root,tap.ctrl,tap.data=20,21,22
+        tap.window.display=":91"
+        tap.error=False
+        tap.x11.XOpenDisplay.return_value=23
+        tap.x11.XDefaultRootWindow.return_value=20
+        tap.xtst.XTestQueryExtension.return_value=1
+        tap.xtst.XTestFakeButtonEvent.return_value=1
+        calls=[]
+        tap.prepare_dispatch.side_effect=lambda kind:calls.append(("proof",kind))
+        tap.xtst.XTestFakeButtonEvent.side_effect=lambda *_:calls.append(("fake",None)) or 1
+        with arm._sender(tap,lambda:None) as send:
+            def stale():
+                calls.append(("stale",None))
+                raise Refused("readback_stale")
+            with self.assertRaisesRegex(Refused,"readback_stale"):
+                send(KEY_PRESS,stale)
+            self.assertEqual(calls,[("proof",KEY_PRESS),("stale",None)])
+            tap.xtst.XTestFakeButtonEvent.assert_not_called()
+        calls.clear()
+        tap.prepare_dispatch.side_effect=lambda _: (_ for _ in ()).throw(Refused("barrier_unverified"))
+        with arm._sender(tap,lambda:None) as send:
+            with self.assertRaisesRegex(Refused,"barrier_unverified"):
+                send(KEY_PRESS,lambda:calls.append(("fresh",None)))
+        self.assertEqual(calls,[])
+        tap.xtst.XTestFakeButtonEvent.assert_not_called()
+
     def test_joined_mock_inputs_visible_targets_and_same_stream_end(self):
         h=JoinedGenerated()
         with h.open() as (batch,tap):

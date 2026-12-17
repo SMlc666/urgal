@@ -14,7 +14,7 @@ import tempfile
 import time
 
 from check_xrecord_pointer import (
-    ASSET_ENV, DISPLAY_ENV, THIS as AUTH_PROBE, XVFB, fingerprint, owned_child, require, stop, terminate,
+    ASSET_ENV, DISPLAY_ENV, THIS as AUTH_PROBE, XVFB, Button, fingerprint, owned_child, require, stop, terminate,
 )
 from opening_a01_ordinary_batch_ledger import Lease
 from opening_a01_original_five_scope import OriginalFiveScope
@@ -28,7 +28,69 @@ PHASE = ["entry"]
 D,L,I,U = c.c_void_p,c.c_ulong,c.c_int,c.c_uint
 
 
-def compare(display, cookie, server_owns):
+def tick_barrier(x,d,window,lease,fast,server_owns):
+    from opening_a01_actor_tail import FRESH_MS, MAX_HOLD_MS
+    from opening_a01_batch_pointer_trace import MASK32, continuous_pointer_trace
+    from opening_a01_original_five_arm import _sender
+    from opening_escape_stable import NS_MS
+    from opening_letter_route import TARGET
+    from xrecord_escape import KEY_PRESS, KEY_RELEASE
+
+    for name,result,args in (
+        ("XSelectInput",I,[D,L,c.c_long]),("XWarpPointer",I,[D,L,L,I,I,U,U,I,I]),
+        ("XCheckTypedWindowEvent",I,[D,L,I,D]),
+    ):
+        f=getattr(x,name)
+        f.restype,f.argtypes=result,args
+    require(server_owns(),"tick_fixture_owner")
+    child=window.xid
+    x.XSelectInput(d,child,12)  # ButtonPressMask | ButtonReleaseMask
+    x.XWarpPointer(d,0,child,0,0,0,0,*TARGET)
+    x.XSync(d,0)
+
+    def process():
+        require(server_owns(),"tick_fixture_owner")
+
+    event=(c.c_long*24)()
+    with continuous_pointer_trace(window,lease,pairs=5,
+                                  verify_fixture=lambda row:row is lease and server_owns(),
+                                  verify_receiver=lambda row:row is lease and window.expected_pid==os.getpid(),
+                                  original_five_scope=fast.check) as tap:
+        with _sender(tap,process) as send:
+            for _ in range(5):
+                source_approved=time.monotonic_ns()
+                held_from=None
+                for kind,wire in ((KEY_PRESS,4),(KEY_RELEASE,5)):
+                    PHASE[0]="tick_barrier_down" if kind==KEY_PRESS else "tick_barrier_up"
+                    tap.arm(kind)
+                    _,_,first=tap._expected
+                    later=tap._dispatch_floor
+                    require(type(later) is int and 0 < ((later-first)&MASK32) < (1<<31),"tick_proof_missing")
+                    if kind==KEY_PRESS:
+                        held_from=time.monotonic_ns()
+
+                    def check_fresh():
+                        now=time.monotonic_ns()
+                        require((0 <= now-source_approved <= FRESH_MS*NS_MS) if kind==KEY_PRESS else
+                                (0 <= now-held_from <= MAX_HOLD_MS*NS_MS),"tick_fixture_freshness")
+
+                    send(kind,check_fresh)
+                    tap.receive()
+                    x.XSync(d,0)
+                    require(x.XCheckTypedWindowEvent(d,child,wire,c.byref(event)),"tick_application_receipt")
+                    e=Button.from_buffer(event)
+                    require(e.type==wire and not e.send_event and e.button==1
+                            and e.window==child and e.root==window.desktop_binding[0] and not e.subwindow
+                            and (e.x,e.y)==(e.root_x,e.root_y)==TARGET and e.same_screen==1
+                            and e.state==(0 if wire==4 else 256),"tick_application_receipt")
+                require(tap.verifies(tap.prefix()),"tick_prefix")
+        PHASE[0]="tick_barrier_end"
+        trace=tap.seal()
+        require(tap.verifies(trace) and len(trace.deliveries)==10 and trace.sealed,"tick_terminal_receipt")
+        require(not any(x.XCheckTypedWindowEvent(d,child,t,c.byref(event)) for t in (4,5)),"tick_extra_input")
+
+
+def compare(display, cookie, server_owns, *, tick_only=False):
     x=_bind()
     d=x.XOpenDisplay(display.encode("ascii"))
     require(d,"drawable_open")
@@ -80,6 +142,9 @@ def compare(display, cookie, server_owns):
         stack.callback(x.XCloseDisplay,read)
         fast=OriginalFiveScope(Display(x,read),window,lease,
                                lambda row:row is lease and server_owns())
+        if tick_only:
+            tick_barrier(x,d,window,lease,fast,server_owns)
+            return None
         old=lambda:record_scope(window)
         times=([],[])
         for _ in range(25):
@@ -148,7 +213,7 @@ def compare(display, cookie, server_owns):
         return tuple(median(rows)/1e6 for rows in times)
 
 
-def run(directory):
+def run(directory, *, tick_only=False):
     number=str(1800+secrets.randbelow(8000))
     lock,socket=Path(f"/tmp/.X{number}-lock"),Path(f"/tmp/.X11-unix/X{number}")
     require(not os.path.lexists(lock) and not os.path.lexists(socket),"display_occupied")
@@ -202,14 +267,20 @@ def run(directory):
                env=dict(os.environ,XAUTHORITY=str(empty),POINTER_FIXTURE_SERVER_PID=str(server.pid)),
                stdin=sp.DEVNULL,stdout=sp.DEVNULL,stderr=sp.DEVNULL,timeout=3,check=True)
         PHASE[0]="positive"
-        return compare(display,cookie,server_owns)
+        return compare(display,cookie,server_owns,tick_only=tick_only)
 
 
 def main():
-    require(len(sys.argv)==1 and not any(os.environ.get(k) for k in DISPLAY_ENV+ASSET_ENV),"unexpected_environment")
+    args=sys.argv[1:]
+    require(args in ([],["--tick-barrier"]) and not any(os.environ.get(k) for k in DISPLAY_ENV+ASSET_ENV),
+            "unexpected_environment")
     signal.signal(signal.SIGTERM,terminate)
     with tempfile.TemporaryDirectory(prefix="urgal-xrecord-proof-") as root:
-        before,after=run(Path(root).resolve())
+        result=run(Path(root).resolve(),tick_only=bool(args))
+    if args:
+        print("GENERATED_ORIGINAL_FIVE_TICK_BARRIER=PASS VERIFIED_PAIRS=5 ORIGINAL_GAME=NOT_RUN",flush=True)
+        return
+    before,after=result
     print("GENERATED_ORIGINAL_FIVE_SCOPE=PASS POSITIVE=25 BOTH_REFUSALS=5 FAST_ONLY_REFUSALS=3 "
           f"LEGACY_MEDIAN_MS={before:.3f} FAST_MEDIAN_MS={after:.3f} ORIGINAL_GAME=NOT_RUN",flush=True)
 

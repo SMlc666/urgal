@@ -44,6 +44,7 @@ def _sender(tap, verify_process):
         def send(kind, check_send_clock):
             if kind not in (KEY_PRESS,KEY_RELEASE) or verify_process() is not None:
                 raise Unobserved("native_five_sender")
+            tap.prepare_dispatch(kind)
             check_send_clock()
             if not fake(display,1,kind == KEY_PRESS,0):
                 raise Unobserved("native_five_sender")
