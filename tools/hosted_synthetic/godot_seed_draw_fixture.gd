@@ -81,6 +81,18 @@ var _ack := false
 var _error := ""
 var _last_mark := 0
 var _started := 0
+var _custody := false
+var _leak := false
+var _fenced := false
+var _old_serial := 0
+var _old_frame := 0
+var _old_path := ""
+var _writer_acked := false
+var _scene_owner: Canvas
+var _vm := RefCounted.new() # Generated identity only, no game VM.
+var _vm_owner: RefCounted
+var _root_owner: Window
+var _anchor_xid := 0
 
 
 static func _hex32(value: String) -> bool:
@@ -97,10 +109,15 @@ func _initialize() -> void:
 	var mode := OS.get_cmdline_user_args()
 	_portable = mode == PackedStringArray(["--portable"])
 	_freeze = mode == PackedStringArray(["--freeze-control"])
+	_leak = mode == PackedStringArray(["--custody-still-writing"])
+	_custody = mode == PackedStringArray(["--custody"]) or _leak
 	if not _hex32(_nonce) or OS.get_stdin_type()!=OS.STD_HANDLE_PIPE or OS.get_stdout_type()!=OS.STD_HANDLE_PIPE \
+ \
 			or (_portable and DisplayServer.get_name()!="headless") \
+ \
 			or (not _portable and DisplayServer.get_name().to_lower()!="x11") \
-			or (not mode.is_empty() and not _portable and not _freeze):
+ \
+			or (not mode.is_empty() and not _portable and not _freeze and not _custody):
 		quit(2)
 		return
 	root.title = TITLE
@@ -109,6 +126,15 @@ func _initialize() -> void:
 	root.unresizable = true
 	_scene = Canvas.new()
 	root.add_child(_scene)
+	if _custody:
+		_scene_owner = _scene
+		_vm_owner = _vm
+		_root_owner = root
+		_old_path = ProjectSettings.globalize_path("res://fixture-writer")
+		if FileAccess.file_exists(_old_path) or FileAccess.file_exists(_old_path + ".next"):
+			quit(2)
+			return
+		RenderingServer.frame_post_draw.connect(_old_delivery)
 	_scene.queue_redraw()
 	if not _portable:
 		RenderingServer.frame_post_draw.connect(_draw_complete)
@@ -126,6 +152,8 @@ func _binding_marker() -> void:
 	if xid <= 1:
 		return
 	_bound = true
+	if _custody:
+		_anchor_xid = xid
 	print("FX_SEED_BIND %s %d %d %d %d" % [
 		_nonce,OS.get_process_id(),OLD_GENERATION,root.get_instance_id(),xid])
 
@@ -143,9 +171,67 @@ func _ready_marker() -> void:
 	if not _portable and xid <= 1:
 		_error = "drawable"
 		return
+	if _custody and _old_serial == 0:
+		_old_delivery()
+		if not _error.is_empty() or _old_serial == 0:
+			return
 	_ready = true
 	print("FX_SEED_READY %s %d %d %d %d" % [
 		_nonce,OS.get_process_id(),OLD_GENERATION,root.get_instance_id(),xid])
+	if _custody:
+		print("FX_CUSTODY_READY " + _identity())
+
+
+func _identity() -> String:
+	return "%s %d %d %d %d %d" % [
+		_nonce,OS.get_process_id(),root.get_instance_id(),_anchor_xid,
+		_scene.get_instance_id(),_vm.get_instance_id()]
+
+
+func _same_owner() -> bool:
+	return root == _root_owner and _scene == _scene_owner and _vm == _vm_owner \
+		and _scene.get_parent() == root and _anchor_xid > 1 \
+		and _anchor_xid == DisplayServer.window_get_native_handle(DisplayServer.WINDOW_HANDLE) \
+		and root.position == Vector2i.ZERO and root.size == Vector2i(640,480)
+
+
+func _old_write() -> void:
+	_old_serial += 1
+	if not _same_owner() or _old_serial > 255 or FileAccess.file_exists(_old_path + ".next"):
+		_error = "writer"
+		return
+	var dst := FileAccess.open(_old_path + ".next", FileAccess.WRITE)
+	if dst == null:
+		_error = "writer"
+		return
+	var stored := dst.store_string("FX_CUSTODY_OLD %s %d\n" % [_identity(),_old_serial])
+	dst.flush()
+	var status := dst.get_error()
+	dst.close()
+	if not stored or status != OK or FileAccess.set_unix_permissions(_old_path + ".next",384) != OK \
+			or DirAccess.rename_absolute(_old_path + ".next",_old_path) != OK:
+		_error = "writer"
+
+
+func _old_delivery() -> void:
+	if _fenced or not _bound or _old_frame == _scene.serial:
+		return
+	_old_frame = _scene.serial
+	_old_write()
+
+
+func _fence() -> bool:
+	if _fenced or not _same_owner() or not root.has_focus() or _old_serial == 0 \
+			or not RenderingServer.frame_post_draw.is_connected(_old_delivery):
+		return false
+	_fenced = true # Blocks queued invocations before disconnection.
+	RenderingServer.frame_post_draw.disconnect(_old_delivery)
+	if RenderingServer.frame_post_draw.is_connected(_old_delivery):
+		return false
+	# Exercise the actual callback after the fence, as if already queued.
+	# No writes from this deferred invocation are authorized.
+	_old_delivery.call_deferred()
+	return true
 
 
 func _ack_marker() -> void:
@@ -155,6 +241,9 @@ func _ack_marker() -> void:
 	var xid := 0 if _portable else DisplayServer.window_get_native_handle(DisplayServer.WINDOW_HANDLE)
 	print("FX_SEED_ACK %s %s %d %d %d %d %d" % [
 		_token,_nonce,OS.get_process_id(),OLD_GENERATION,_scene.generation,root.get_instance_id(),xid])
+	if _custody and _fenced and _same_owner() and root.has_focus():
+		print("FX_CUSTODY_FENCED %s %s %d" % [_token,_identity(),_old_serial])
+		_writer_acked = true
 
 
 func _draw_complete() -> void:
@@ -162,6 +251,8 @@ func _draw_complete() -> void:
 		_ready_marker()
 	elif _scene.drawn_phase == 2 and _scene.drawn_generation == OLD_GENERATION+1:
 		_ack_marker()
+		if _leak and _writer_acked:
+			_old_write() # Deliberate fixture-only still-writing counterexample.
 
 
 func _step() -> void:
@@ -188,6 +279,9 @@ func _step() -> void:
 		if bytes!=expected.to_ascii_buffer():
 			_error = "identity"
 			return
+		if _custody and not _fence():
+			_error = "fence"
+			return
 		_token = fields[1]
 		_scene.phase = 2
 		_scene.generation = OLD_GENERATION+1
@@ -203,7 +297,7 @@ func _step() -> void:
 		_scene.queue_redraw()
 	if row[2] and not _thread.is_alive():
 		_thread.wait_to_finish()
-		if _ack and row[3]:
+		if _ack and row[3] and (not _custody or (_writer_acked and _same_owner() and root.has_focus())):
 			print("FX_SEED_DONE")
 			quit()
 		else:

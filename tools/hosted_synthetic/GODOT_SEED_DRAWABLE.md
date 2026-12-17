@@ -42,3 +42,21 @@ Portable mode uses a real headless Godot child and the same bounded
 pipe framing but explicitly does **not** qualify any draw. The final
 command needs a local listener-capable Xvfb and must be run with no
 DISPLAY, XAUTHORITY, assets or ambient session.
+
+## Generated writer custody and recorder retirement
+
+The additional `--custody` case keeps that same generated Godot drawable
+and inherited pipe. A real scoped passive XRecord context observes the
+old writer while its private file and actual render counters advance.
+The host requires the stream's RECORD_END and context closure before
+sending the one private fence request. The Godot main thread fences the
+old writer, disconnects its post-draw callback and makes a queued
+invocation harmless. The opaque challenge, same PID/XID, scene and
+synthetic VM identity, and exact last generation of the old file all
+agree with the fence acknowledgement. While actual post-fence app
+pixels carry the challenge through four changing render counters, the
+old file must stay byte-for-byte unchanged through EOF and child exit.
+Wrong receiver, duplicate request, and intentionally still-writing
+fixture controls cannot obtain a success receipt. No receiver is armed
+after the fence and no input is sent. This fixture has no authored game
+or claim about a natural opening.

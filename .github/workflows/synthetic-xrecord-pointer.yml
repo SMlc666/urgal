@@ -133,3 +133,6 @@ jobs:
           env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
               timeout --kill-after=10s 45s /usr/bin/python3 -B tools/hosted_synthetic/check_godot_seed_drawable.py \
               --godot "$GODOT_BIN" --xvfb /usr/bin/Xvfb
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              timeout --kill-after=10s 75s /usr/bin/python3 -B tools/hosted_synthetic/check_godot_seed_drawable.py \
+              --godot "$GODOT_BIN" --xvfb /usr/bin/Xvfb --custody
