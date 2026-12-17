@@ -34,6 +34,8 @@ class BatchRows(Rows):
         self.source=edges[0].source
         self.gen=source_gen
         self.pending=False
+        self._pending_publication=None
+        self._join_packet=None
 
     def packet_at_source(self):
         return self.gen, ((b"actor wait %d" if self.i==0 else b"actor batch wait %d") % self.source)
@@ -60,6 +62,11 @@ class BatchRows(Rows):
             if (self.pending and (before,after)==((self.gen+1,b"other"),(self.gen+2,target))):
                 if row.before is None and row.after is None:
                     reason="target_publish_after_inner"
+                    # The inner bracket did not even sample a drawable.
+                    # Only this exact captured exception can transfer the
+                    # file transition, never a string or stale receipt.
+                    if row.image is None and self._join_packet is None:
+                        self._pending_publication=(exc,after)
                 elif row.before is None and row.after==expected:
                     reason="target_publish_within_inner"
                 elif row.before==row.after==expected:
@@ -69,6 +76,17 @@ class BatchRows(Rows):
                 reason="target_generation_advanced"
             exc.port_batch_projection_detail=reason
             raise
+        if self._join_packet is not None:
+            need(after==self._join_packet,"port_batch_target_packet")
+
+    def join_pending_publication(self,exc):
+        proof=self._pending_publication
+        self._pending_publication=None
+        if (proof is None or proof[0] is not exc or not self.pending or self._join_packet is not None
+                or proof[1]!=(self.gen+2,b"actor batch wait %d"%self.next) or self.last!=proof[1]):
+            return False
+        self._join_packet=proof[1]
+        return True
 
     def see_pending(self):
         row=self.packet()
@@ -80,7 +98,9 @@ class BatchRows(Rows):
 
     def finish_edge(self):
         gen,token=self.packet()
-        need(self.pending and gen>=self.gen+2 and token==b"actor batch wait %d"%self.next,"port_batch_target_packet")
+        need(self.pending and gen>=self.gen+2 and token==b"actor batch wait %d"%self.next
+             and (self._join_packet is None or (gen,token)==self._join_packet),"port_batch_target_packet")
+        self._join_packet=None
         self.gen,self.source,self.pending=gen,self.next,False
         self.i+=1
         if self.i<len(self.edges):
@@ -111,14 +131,33 @@ def _finish_pixels(rows,tap,step,source,last_release,target_marker,checkpoint,at
     first=None
     mark=None
     old=_body(source.sample.image)
+    joined=False
     while clock()<until:
         checkpoint()
         tap.pump(clock())
         mark=mark or target_marker()
-        frame=rows.capture()
+        try:
+            frame=rows.capture()
+        except Unobserved as exc:
+            if (joined or first is not None or mark is not None or clock()>=until
+                    or not rows.join_pending_publication(exc)):
+                raise
+            joined=True
+            # No pixels or timestamps are carried over. Continue the same
+            # original observation budget and never arm/send another pair.
+            _wait(until,tap,checkpoint,clock=clock,sleep=sleep)
+            continue
+        if joined:
+            need(clock()<=until and frame is not None and frame.sample.interval.end<=until,
+                 "port_batch_target_clock")
         if frame is not None:
             need(frame.sample.before==Wait(step.target),"port_batch_target")
-            visible=_visible(frame.sample,old) and _preserved(source.sample.image,frame.sample.image)
+            visible=_visible(frame.sample,old)
+            if joined:
+                need(_preserved(source.sample.image,frame.sample.image) and (visible or mark is None),
+                     "port_batch_target_lost")
+            else:
+                visible=visible and _preserved(source.sample.image,frame.sample.image)
             if first is None and visible:
                 first=frame
             elif first is not None:
