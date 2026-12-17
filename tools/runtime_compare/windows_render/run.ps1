@@ -55,23 +55,35 @@ try {
     Write-Output 'WINDOWS_RENDER_PHASE=register_device'
     & (Join-Path $build 'Release/register_cable.exe') "$inf"
     Require-Native 'register'
+    $missingStates = @('cable_inactive', 'no_render_endpoints', 'no_cable_match')
     $selection = 'pending'
-    foreach ($n in 1..24) {
-        $selection = [UrgalRenderEndpoint]::SelectOneActiveCable()
-        if ($selection -notin @('cable_inactive', 'no_render_endpoints', 'no_cable_match')) { break }
-        Start-Sleep -Milliseconds 500
-    }
-    Write-Output "WINDOWS_RENDER_SELECTION=$selection"
-    if ($selection -notin @('selected', 'already_default')) {
-        # Classify the expected media devnode without dumping other device names or IDs.
-        $devices = @(Get-PnpDevice -PresentOnly -Class MEDIA -ErrorAction SilentlyContinue |
-            Where-Object { $_.FriendlyName -eq 'VB-Audio Virtual Cable' })
-        if ($devices.Count -eq 1) {
-            $problem = Get-PnpDeviceProperty -InstanceId $devices[0].InstanceId -KeyName 'DEVPKEY_Device_ProblemCode' -ErrorAction SilentlyContinue
-            if ($null -ne $problem -and ($problem.Data -is [uint32] -or $problem.Data -is [int32])) {
-                Write-Output ('WINDOWS_RENDER_PNP_PROBLEM={0}' -f $problem.Data)
-            }
+    $counts = ''
+    foreach ($phase in @('initial', 'services_refreshed')) {
+        foreach ($n in 1..24) {
+            $selection = [UrgalRenderEndpoint]::SelectOneActiveCable([ref]$counts)
+            if ($selection -notin $missingStates) { break }
+            Start-Sleep -Milliseconds 500
         }
+        Write-Output "WINDOWS_RENDER_SELECTION=$selection phase=$phase $counts"
+        if ($phase -ne 'initial' -or $selection -notin $missingStates) { break }
+
+        # Refresh enumeration once only, and only after the exact signed media
+        # devnode is present and reports no PnP problem.
+        $devices = @(Get-PnpDevice -PresentOnly -Class MEDIA -ErrorAction SilentlyContinue |
+            Where-Object {
+                $ids = Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName 'DEVPKEY_Device_HardwareIds' -ErrorAction SilentlyContinue
+                $null -ne $ids -and @($ids.Data) -contains 'VBAudioVACWDM'
+            })
+        if ($devices.Count -ne 1) { break }
+        $problem = Get-PnpDeviceProperty -InstanceId $devices[0].InstanceId -KeyName 'DEVPKEY_Device_ProblemCode' -ErrorAction SilentlyContinue
+        if ($null -eq $problem -or ($problem.Data -isnot [uint32] -and $problem.Data -isnot [int32])) { break }
+        Write-Output ('WINDOWS_RENDER_PNP_PROBLEM={0}' -f $problem.Data)
+        if ($problem.Data -ne 0) { break }
+        Stop-Service -Name Audiosrv
+        Restart-Service -Name AudioEndpointBuilder
+        Start-Service -Name Audiosrv
+    }
+    if ($selection -notin @('selected', 'already_default')) {
         throw 'windows-render: no verified active default cable'
     }
     $ready = 0
