@@ -12,9 +12,11 @@ from opening_first_route import OwnedOpeningWindow, VirtualOpeningWindow
 from opening_free_play_pair import OBSERVED, ROLES, STAGES, References, route
 from opening_zip_cache import held_file, matches_pin
 import opening_free_play_first_note as first_note
+import hosted_free_play_passive_l as passive_l
 
 SCRIPT = Path(__file__).with_name("extract_free_play_selector.gd")
 CONTINUATION_SCRIPT = SCRIPT.with_name("extract_free_play_first_note.gd")
+PASSIVE_SCRIPT = SCRIPT.with_name("extract_free_play_passive_l.gd")
 REPORT_STAGES = STAGES | {
     "anchor_editor_import", "archive_unverified", "anchor_cleanup", "fresh_profile_unverified", "role_restore",
     "role_start", "role_cleanup", "route", "prior_role_unverified",
@@ -26,6 +28,7 @@ CONTINUATION_REFS = EXPECTED_REFS | frozenset(x + ".png" for x in (
     "sr01_init_picture", "sr02_picture_control", "sr_staff", "sr_stem_atlas", "sr_letter_atlas",
     "sr01_play_focus_0", "sr01_play_focus_1", "sr01_play_focus_2",
 ))
+PASSIVE_REFS = CONTINUATION_REFS | frozenset(("sr_score_frame.png","sr_score_atlas.png","sr_clef.png"))
 CONTINUATION_STAGES = frozenset(first_note.RESULTS.values()) | {
     first_note.NO_STAFF, first_note.NO_NOTE, first_note.WRONG_NOTE_ORDER,
     "play_unverified", "play_input_unverified", "gameplay_capture_clock", "gameplay_geometry", "gameplay_route",
@@ -57,19 +60,21 @@ def continuation_receipt(original, port):
     return {"status": "OBSERVED" if passed else "NOT_RUN", "original": original, "port": port}
 
 
-def _write(report, rows, *, continuation=False):
-    formatter = continuation_receipt if continuation else receipt
+def _write(report, rows, *, continuation=False, passive=False):
+    formatter = passive_l.receipt if passive else continuation_receipt if continuation else receipt
     report.write(json.dumps(formatter(*(rows[x] for x in ROLES)), separators=(",", ":")).encode("ascii"))
     return 2  # Only the dedicated status can credit Free Play, never ORIGINAL_PAIR.
 
 
-def _role_stage(stage, continuation):
+def _role_stage(stage, continuation, passive=False):
+    if passive:
+        return {"selector":stage,"passive_l":passive_l.result(passive_l.NOT_ARMED)}
     return {"selector": stage, "first_note": NOT_ARMED} if continuation else stage
 
 
-def editor_failed(report, *, continuation=False):
-    return _write(report, {role: _role_stage("anchor_editor_import", continuation) for role in ROLES},
-                  continuation=continuation)
+def editor_failed(report, *, continuation=False, passive=False):
+    return _write(report, {role: _role_stage("anchor_editor_import", continuation, passive) for role in ROLES},
+                  continuation=continuation,passive=passive)
 
 
 def fresh_game(game, diagnostic_nosync_ini):
@@ -102,12 +107,12 @@ def fresh_game(game, diagnostic_nosync_ini):
 
 
 def diagnose(owned_role, restore_game, private_child, diagnostic_nosync_ini, reap_children,
-             obs, run, godot, game, common, report, digest, max_zip, *, continuation=False):
-    if type(continuation) is not bool:
+             obs, run, godot, game, common, report, digest, max_zip, *, continuation=False, passive=False):
+    if type(continuation) is not bool or type(passive) is not bool or (passive and continuation):
         raise ValueError("invalid Free Play continuation scope")
     anchors = run/"free-play-anchors"
-    script = CONTINUATION_SCRIPT if continuation else SCRIPT
-    expected_refs = CONTINUATION_REFS if continuation else EXPECTED_REFS
+    script = PASSIVE_SCRIPT if passive else CONTINUATION_SCRIPT if continuation else SCRIPT
+    expected_refs = PASSIVE_REFS if passive else CONTINUATION_REFS if continuation else EXPECTED_REFS
     stage = "archive_unverified"
     try:
         with held_file(run/"original_zip_sha256.zip", max_zip, restored=True) as (archive, _):
@@ -119,8 +124,10 @@ def diagnose(owned_role, restore_game, private_child, diagnostic_nosync_ini, rea
         anchors.mkdir(mode=0o700)
         env = dict(common, SR_FREE_PLAY_GAME=str(game), SR_FREE_PLAY_ANCHORS=str(anchors),
                    SR_FREE_PLAY_APPROVED="1")
-        if continuation:
+        if continuation or passive:
             env["SR_FREE_PLAY_CONTINUATION"] = "1"
+        if passive:
+            env.update(SR_FREE_PLAY_PASSIVE_PROBE="1", SR_FREE_PLAY_HIT_PROBE="1")  # Authored anchors only.
         if private_child(obs, [godot, "--path", str(script.parents[2]), "--headless",
                                "--audio-driver", "Dummy", "--script", str(script)], env, 40) != 0:
             raise Unobserved(stage)
@@ -131,10 +138,13 @@ def diagnose(owned_role, restore_game, private_child, diagnostic_nosync_ini, rea
             raise Unobserved(stage)
         refs = References.load(anchors)
         note_refs = first_note.References.load(anchors) if continuation else None
+        passive_refs = passive_l.witness.References.load(anchors) if passive else None
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         obs.STOP.checkpoint()
-        return _write(report, {role: _role_stage(stage, continuation) for role in ROLES},
-                      continuation=continuation)
+        if passive and (stage == "anchor_cleanup" or reap_children() != "confirmed"):
+            return 2  # An unsettled reader never produces publicly relayable role rows.
+        return _write(report, {role: _role_stage(stage, continuation, passive) for role in ROLES},
+                      continuation=continuation,passive=passive)
 
     rows = {}
     role_pids = set()
@@ -149,7 +159,7 @@ def diagnose(owned_role, restore_game, private_child, diagnostic_nosync_ini, rea
             fresh_game(game, diagnostic_nosync_ini)
             stage = "role_start"
             with owned_role(obs, run, role, role, godot, game, common, virtual=original) as (proc, xid):
-                if continuation:
+                if continuation or passive:
                     if type(proc.pid) is not int or proc.pid < 2 or proc.pid in role_pids:
                         raise Unobserved("role_start")
                     role_pids.add(proc.pid)
@@ -161,7 +171,24 @@ def diagnose(owned_role, restore_game, private_child, diagnostic_nosync_ini, rea
                     if original:
                         record_scope(window)
                         observe_title(window, obs.STOP.checkpoint)
-                    if continuation:
+                    if passive:
+                        handoff = passive_l.Handoff(obs,window,proc,passive_refs,refs.selector)
+                        selector, evidence = first_note.route(window,refs,passive_refs.entry,role,obs.STOP.checkpoint,
+                                                              continuation=True,after_play=handoff)
+                        if selector == OBSERVED:
+                            if not handoff.used or handoff.duplicate:
+                                raise first_note.ContinuationRefusal("passive_l_scope")
+                            row = {"selector":selector,"passive_l":evidence}
+                            try:
+                                passive_l.receipt(row,row)
+                            except ValueError:
+                                raise first_note.ContinuationRefusal("passive_l_scope") from None
+                        else:
+                            if handoff.used or evidence != NOT_ARMED:
+                                raise Unobserved("passive_l_scope")
+                            row = _role_stage(selector,False,True)
+                        rows[role] = row
+                    elif continuation:
                         selector, note = first_note.route(window, refs, note_refs, role, obs.STOP.checkpoint,
                                                          continuation=True)
                         row = {"selector": selector, "first_note": note}
@@ -170,37 +197,43 @@ def diagnose(owned_role, restore_game, private_child, diagnostic_nosync_ini, rea
                     else:
                         rows[role] = route(window, refs, role, obs.STOP.checkpoint)
                 except CalibrationError:
-                    rows[role] = _role_stage("title_neutral", continuation)
+                    rows[role] = _role_stage("title_neutral", continuation, passive)
                 except first_note.ContinuationRefusal as exc:
                     obs.STOP.checkpoint()
-                    if not continuation:
+                    if not (continuation or passive):
                         raise
                     label = str(exc)
                     stage_note = (label if label in {"play_unverified", "gameplay_capture_clock", "gameplay_geometry"}
                                   else "play_input_unverified" if label in INPUT_STAGES | {"input_scope", "input_unverified"}
                                   else "gameplay_route")
-                    rows[role] = {"selector": OBSERVED, "first_note": stage_note}
+                    rows[role] = ({"selector":OBSERVED,"passive_l":passive_l.result(
+                        label if label in passive_l.REFUSALS else stage_note)} if passive else
+                        {"selector":OBSERVED,"first_note":stage_note})
                 except Unobserved as exc:
                     obs.STOP.checkpoint()
                     label = str(exc)
                     stage_selector = (label if label in STAGES else
                                       "input_unverified" if label in INPUT_STAGES else "route")
-                    rows[role] = _role_stage(stage_selector, continuation)
+                    rows[role] = _role_stage(stage_selector, continuation, passive)
                 stage = "role_cleanup"
             if reap_children() != "confirmed":
                 raise Unobserved("role_cleanup")
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             obs.STOP.checkpoint()
-            rows[role] = _role_stage(stage, continuation)
+            if passive and (stage == "role_cleanup" or reap_children() != "confirmed"):
+                return 2
+            rows[role] = _role_stage(stage, continuation, passive)
             # Without proven teardown, the next independently restored role
             # may not start. A witnessed optical/input refusal can continue.
             for missing in ROLES:
-                rows.setdefault(missing, _role_stage("prior_role_unverified", continuation))
+                rows.setdefault(missing, _role_stage("prior_role_unverified", continuation, passive))
             break
-    return _write(report, rows, continuation=continuation)
+    if passive:
+        obs.STOP.checkpoint()
+    return _write(report, rows, continuation=continuation,passive=passive)
 
 
-def published(rc, path, read_report, *, continuation=False):
+def published(rc, path, read_report, *, continuation=False, passive=False):
     if rc != 2:
         return None
     try:
@@ -210,9 +243,10 @@ def published(rc, path, read_report, *, continuation=False):
             if not stat.S_ISREG(node.st_mode) or node.st_nlink != 1 or node.st_uid != os.geteuid():
                 return None
             row = read_report(report)
-        if type(row) is not dict or set(row) != {"status", *ROLES}:
+        keys = {"status", *ROLES} | ({"profile","coverage_credit"} if passive else set())
+        if type(row) is not dict or set(row) != keys:
             return None
-        formatter = continuation_receipt if continuation else receipt
+        formatter = passive_l.receipt if passive else continuation_receipt if continuation else receipt
         expected = formatter(*(row[x] for x in ROLES))
         return expected if row == expected else None
     except (OSError, ValueError, TypeError, RecursionError):

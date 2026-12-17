@@ -117,9 +117,10 @@ class RoomProjection(Projection):
 class OwnedScope:
     """Per-frame exact owner check; the installer and actuator keep existing guards."""
 
-    def __init__(self, api, display, window, pid_atom):
+    def __init__(self, api, display, window, pid_atom, *, depth=24):
         self.api, self.display = api, display
         self.window, self.pid_atom = window, pid_atom
+        self.depth = depth
         self.root = api.XDefaultRootWindow(display)
         self.view = Display(api, display)
 
@@ -143,7 +144,7 @@ class OwnedScope:
                 raise Unobserved("ordinary_scope")
             attr = self.view.attrs(xid)
             if ((attr.root, attr.width, attr.height, attr.depth, attr.window_class, attr.map_state) !=
-                    (self.root,640,480,24,1,2) or self.view.origin(xid,self.root) != (0,0)):
+                    (self.root,640,480,self.depth,1,2) or self.view.origin(xid,self.root) != (0,0)):
                 raise Unobserved("ordinary_scope")
             # Xlib stores a format-32 CARDINAL in an unsigned long on LP64.
             rc = api.XGetWindowProperty(display,xid,self.pid_atom,0,1,0,6,c.byref(kind),c.byref(fmt),
@@ -160,7 +161,10 @@ class OwnedScope:
 
 
 @contextmanager
-def _owner_scope(window):
+def _owner_scope(window, *, depth=24):
+    if (depth not in (16,24) or (depth == 16 and (
+            window.role != "original" or window.depth != 16))):
+        raise Unobserved("ordinary_scope")
     record_scope(window)
     api = _bind()
     pointer = c.POINTER
@@ -181,7 +185,8 @@ def _owner_scope(window):
         pid_atom = api.XInternAtom(display,b"_NET_WM_PID",1)
         if not pid_atom:
             raise Unobserved("ordinary_scope")
-        scope = OwnedScope(api,display,window,pid_atom)
+        scope = (OwnedScope(api,display,window,pid_atom) if depth == 24
+                 else OwnedScope(api,display,window,pid_atom,depth=depth))
         if not scope.root or scope.root == window.xid:
             raise Unobserved("ordinary_scope")
         scope.check()

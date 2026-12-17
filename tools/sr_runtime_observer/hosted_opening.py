@@ -58,7 +58,8 @@ ALBUM_EXIT_MODE = "album-exit-virtual"
 ALBUM_EXIT_WORKER = "SR_OPENING_WORKER_ALBUM_EXIT"
 FREE_PLAY_MODE = "free-play-selector-virtual"
 FREE_PLAY_FIRST_NOTE_MODE = "free-play-first-note-virtual"
-FREE_PLAY_MODES = (FREE_PLAY_MODE, FREE_PLAY_FIRST_NOTE_MODE)
+FREE_PLAY_PASSIVE_L_MODE = "free-play-passive-first-l-virtual"
+FREE_PLAY_MODES = (FREE_PLAY_MODE, FREE_PLAY_FIRST_NOTE_MODE, FREE_PLAY_PASSIVE_L_MODE)
 FREE_PLAY_WORKER = "SR_OPENING_WORKER_FREE_PLAY_SELECTOR"
 LETTER_PAIR_MODE = "letter-continuation-virtual"
 LETTER_PAIR_WORKER = "SR_OPENING_WORKER_LETTER_ROUTE"
@@ -784,10 +785,11 @@ def prepare_actor_pair_game(run):
 
 def inner(run, godot):
     free_play_choice = os.environ.pop(FREE_PLAY_WORKER, "0")
-    if free_play_choice not in ("0", "1", "2"):
+    if free_play_choice not in ("0", "1", "2", "3"):
         raise ValueError("invalid Free Play worker")
     free_play = free_play_choice != "0"
     free_play_first_note = free_play_choice == "2"
+    free_play_passive = free_play_choice == "3"
     album_choice = os.environ.pop(ALBUM_EXIT_WORKER, "0")
     if album_choice not in ("0", "1"):
         raise ValueError("invalid album exit worker")
@@ -880,6 +882,10 @@ def inner(run, godot):
                 "SR_OPENING_NATIVE_SURFACE_DIAGNOSTIC", "SR_OPENING_NATIVE_PRESENT_TRACE",
                 "SR_OPENING_NATIVE_WINDOWED_LARGE"))):
         raise ValueError("invalid Free Play fixture")
+    if free_play_passive and any(key in os.environ for key in (
+            "SR_FREE_PLAY_PASSIVE_PROBE", "SR_FREE_PLAY_HIT_PROBE", "DISPLAY", "XAUTHORITY", "WINEPREFIX",
+            "PULSE_SERVER", "PULSE_SINK", "PULSE_SOURCE")):
+        raise ValueError("invalid passive Free Play fixture")
     if story_actor_pair and ((run/".seal-enabled").is_symlink() or ((story_actor_tail or story_actor_colon) and PORT_ACTOR_TAIL_STATE in os.environ)
                             or any(os.environ.get(key) for key in (
             CACHE_ONLY_NAME, NOSYNC_NAME, ACTOR_EFFECTS_INPUT, ENV12_ARM_INPUT,
@@ -960,7 +966,10 @@ def inner(run, godot):
         with (run/"report.json").open("xb") as report:
             if free_play:
                 from hosted_free_play_pair import editor_failed
-                if free_play_first_note:
+                if free_play_passive:
+                    if matrix_drain_adopted_children() == "confirmed":
+                        editor_failed(report, passive=True)
+                elif free_play_first_note:
                     editor_failed(report, continuation=True)
                 else:
                     editor_failed(report)
@@ -983,7 +992,7 @@ def inner(run, godot):
             from hosted_free_play_pair import diagnose
             return diagnose(owned_role, restore_game, private_child, diagnostic_nosync_ini, matrix_drain_adopted_children,
                             obs, run, godot, game, common, report, expected["original_zip_sha256"], MAX_ZIP,
-                            **({"continuation": True} if free_play_first_note else {}))
+                            **({"passive": True} if free_play_passive else {"continuation": True} if free_play_first_note else {}))
         if album_exit:
             # The private anchor script references imported global classes
             # and resources. A cold checkout must pass the same editor
@@ -1947,13 +1956,18 @@ def main():
     story_prefix = story_clear_pair = story_late = story_clear_hold = story_room = story_ordinary = story_env12 = story_room_pair = story_ordinary_pair = story_first_actor = story_env12_monitor = story_port_env12 = story_actor_pair = False
     story_details = free_play_details = None
     story_actor_tail = story_actor_colon = story_original_five = False
-    free_play_first_note = False
+    free_play_first_note = free_play_passive = False
     story_env12_arm = "enabled"
     try:
         mode = sys.argv[1]
         story_port_env12 = mode == STORY_PORT_ENV12_MONITOR_MODE
         free_play = mode in FREE_PLAY_MODES
         free_play_first_note = mode == FREE_PLAY_FIRST_NOTE_MODE
+        free_play_passive = mode == FREE_PLAY_PASSIVE_L_MODE
+        if free_play_passive:
+            from hosted_free_play_passive_l import authorized_ci
+            if not authorized_ci(os.environ):
+                raise ValueError("invalid owner-only passive Free Play dispatch")
         story_prefix = mode in STORY_PREFIX_MODES
         story_extension = mode == STORY_EXTENDED_MODE
         story_clear = mode == STORY_CLEAR_MODE
@@ -2062,7 +2076,7 @@ def main():
         evidence_key = os.environ.pop(KEY_NAME, "")
         original_digest = expected["original_zip_sha256"]
         archive_cache = OriginalCache(temp, original_digest, evidence_key, os.environ.pop(MODE_NAME, ""), MAX_ZIP)
-        if story_original_five and archive_cache.mode != "restore":
+        if (story_original_five or free_play_passive) and archive_cache.mode != "restore":
             raise SourceFailure(SourceStage.CACHE_ONLY_UNVERIFIED)
         evidence_path = temp / ARCHIVE_NAME
         evidence_ready = bool(evidence_key and not (cache_only or diagnostic or surface_only or native_only) and
@@ -2125,7 +2139,7 @@ def main():
             if album_exit:
                 env[ALBUM_EXIT_WORKER] = "1"
             if free_play:
-                env[FREE_PLAY_WORKER] = "2" if free_play_first_note else "1"
+                env[FREE_PLAY_WORKER] = "3" if free_play_passive else "2" if free_play_first_note else "1"
             if diagnostic:
                 env["SR_OPENING_NATIVE_INPUT_DIAGNOSTIC"] = ("virtual" if mode == "input-virtual-desktop" else "1")
             if virtual:
@@ -2196,7 +2210,8 @@ def main():
             elif album_exit:
                 print("OPENING_FPS_PROFILE=album_exit_nosync")
             elif free_play:
-                profile = "free_play_first_note_nosync" if free_play_first_note else "free_play_selector_nosync"
+                profile = ("free_play_passive_first_l_nosync" if free_play_passive else
+                           "free_play_first_note_nosync" if free_play_first_note else "free_play_selector_nosync")
                 print("OPENING_FPS_PROFILE=" + profile)
             elif title_mix:
                 print("OPENING_FPS_PROFILE=title_mix_nosync")
@@ -2319,9 +2334,10 @@ def main():
             elif free_play:
                 from hosted_free_play_pair import published
                 free_play_details = published(child.returncode, run/"report.json", read_report,
-                                              **({"continuation": True} if free_play_first_note else {}))
+                                              **({"passive": True} if free_play_passive else {"continuation": True} if free_play_first_note else {}))
                 if free_play_details is not None:
-                    stage = "free_play_first_note" if free_play_first_note else "free_play_selector"
+                    stage = ("free_play_passive_first_l" if free_play_passive else
+                             "free_play_first_note" if free_play_first_note else "free_play_selector")
             elif album_exit:
                 from hosted_album_exit import published
                 album_exit_details = published(child.returncode, run/"report.json", read_report)
@@ -2396,7 +2412,8 @@ def main():
     if title_mix_details is not None:
         print("OPENING_TITLE_MIX=" + json.dumps(title_mix_details, separators=(",", ":")))
     if free_play_details is not None:
-        channel = "OPENING_FREE_PLAY_FIRST_NOTE" if free_play_first_note else "OPENING_FREE_PLAY_SELECTOR"
+        channel = ("OPENING_FREE_PLAY_PASSIVE_FIRST_L" if free_play_passive else
+                   "OPENING_FREE_PLAY_FIRST_NOTE" if free_play_first_note else "OPENING_FREE_PLAY_SELECTOR")
         print(channel + "=" + json.dumps(free_play_details, separators=(",", ":")))
     if album_exit_details is not None:
         print("OPENING_ALBUM_EXIT=" + json.dumps(album_exit_details, separators=(",", ":")))
