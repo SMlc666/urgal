@@ -13,6 +13,10 @@ on:
       - tools/sr_runtime_observer/opening_a01_original_five_scope.py
       - tools/sr_runtime_observer/test_opening_a01_original_five_scope.py
       - tools/hosted_synthetic/godot_seed_draw_fixture.gd
+      - tools/hosted_synthetic/godot_port_natural_start_fixture.gd
+      - tools/hosted_synthetic/check_port_natural_start.py
+      - tools/sr_runtime_observer/opening_port_natural_start.py
+      - tools/sr_runtime_observer/test_opening_port_natural_start.py
       - tools/hosted_synthetic/check_godot_seed_drawable.py
       - tools/sr_runtime_observer/check_a01_godot_seed_process.py
       - apps/entis/godot_port/tools/install_ci_godot.sh
@@ -144,3 +148,8 @@ jobs:
           env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
               timeout --kill-after=10s 75s /usr/bin/python3 -B tools/hosted_synthetic/check_godot_seed_drawable.py \
               --godot "$GODOT_BIN" --xvfb /usr/bin/Xvfb --custody
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              /usr/bin/python3 -B tools/hosted_synthetic/check_port_natural_start.py --self-test
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              timeout --kill-after=10s 40s /usr/bin/python3 -B tools/hosted_synthetic/check_port_natural_start.py \
+              --godot "$GODOT_BIN" --xvfb /usr/bin/Xvfb
