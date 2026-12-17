@@ -293,6 +293,68 @@ class HostTests(unittest.TestCase):
         for stage in ("five_edges_observed","owned_teardown_unverified","worker_not_run"):
             self.assertIsNone(m.published(2,path,lambda _:{**m.result(stage),"diagnostic":reason}))
 
+    def test_prelude_reports_only_existing_validated_source_failures(self):
+        from opening_a01_original_five_diagnostic import prelude
+        cases = (
+            ("actor_clock",{}),("actor_visibility_unobserved",{}),("env_input_unverified",{}),
+            ("env_timer_unobserved",{}),("ordinary_scope",{}),("ordinary_marker_unobserved",{"expected_pc":790}),
+            ("room_second_timer_unobserved",{}),("last_letter_wait_unobserved",{"expected_pc":688}),
+            ("story_prefix_wait_unobserved",{"expected_pc":272}),("story_prefix_reader",{}),
+        )
+        for stage,extra in cases:
+            with self.subTest(stage=stage):
+                route={"status":"NOT_RUN","stage":stage,**extra}
+                reduced={"reason":"actor_endpoint_unverified","prelude_stage":stage}
+                self.assertEqual(prelude(route),reduced)
+                public=m.result("five_edges_unverified",reduced)
+                path=Mock(); path.open.side_effect=lambda *_:io.BytesIO()
+                self.assertEqual(m.published(2,path,lambda _:public),public)
+                self.assertNotIn("expected_pc",json.dumps(public))
+                self.assertNotIn("verified_pairs",public)
+                self.assertEqual(prelude(route,callback_observed=True),
+                                 {"reason":"actor_route_after_callback_unverified","prelude_stage":stage})
+        for refused in (
+            {"status":"NOT_RUN","stage":"actor_clock","expected_pc":1162},
+            {"status":"NOT_RUN","stage":"ordinary_marker_unobserved"},
+            {"status":"NOT_RUN","stage":"ordinary_marker_unobserved","expected_pc":0},
+            {"status":"NOT_RUN","stage":"last_letter_timer_unobserved","expected_pc":688},
+            {"status":"NOT_RUN","stage":"room_scope","image":"private"},
+            {"status":"NOT_RUN","stage":"voice/cue/unsanitized"},
+        ):
+            self.assertEqual(prelude(refused),{"reason":"actor_endpoint_unverified"})
+
+    def test_landed_actor_requires_qualified_effects_shape_and_no_callback(self):
+        from opening_a01_original_five_diagnostic import prelude
+        from opening_a01_first_actor import SUCCESS
+        from hosted_story_actor_motion import NOT_RUN, refusal
+        for effects,stage in (
+            (refusal("actor_effect_bracket"),"actor_effect_bracket"),
+            (NOT_RUN,"passive_effects_unqualified"),
+            ({**NOT_RUN,"status":"PARTIAL","effects":{
+                **NOT_RUN["effects"],next(iter(NOT_RUN["effects"])):"OBSERVED"}},"passive_effects_partial"),
+            ({**NOT_RUN,"status":"OBSERVED","effects":dict.fromkeys(NOT_RUN["effects"],"OBSERVED")},
+             "passive_observed_without_callback"),
+        ):
+            row={"status":"OBSERVED","stage":SUCCESS,"effects":effects}
+            self.assertEqual(prelude(row),{"reason":"passive_callback_absent","prelude_stage":stage})
+            self.assertEqual(prelude(row,callback_observed=True),{"reason":"actor_route_after_callback_unverified"})
+        rejected={"status":"OBSERVED","stage":SUCCESS,"effects":{**NOT_RUN,"reason":"arbitrary"}}
+        self.assertEqual(prelude(rejected),{"reason":"actor_endpoint_unverified"})
+        self.assertEqual(prelude({"status":"OBSERVED","stage":SUCCESS}),{"reason":"actor_endpoint_unverified"})
+
+    def test_public_prelude_stage_never_accepts_other_route_fields_or_edge(self):
+        path=Mock(); path.open.side_effect=lambda *_:io.BytesIO()
+        good=m.result("five_edges_unverified",{"reason":"actor_endpoint_unverified","prelude_stage":"ordinary_scope"})
+        self.assertEqual(m.published(2,path,lambda _:good),good)
+        for fields in (
+            {"prelude_stage":"actor_effect_calendar"}, {"prelude_stage":"story_clear_held_coverage"},
+            {"prelude_stage":1162}, {"prelude_stage":None}, {"expected_pc":790},
+            {"phase":"source_approval","edge":1}, {"phase":"active_anchor"}, {"edge":1},
+            {"reason":"passive_callback_absent"}, {"reason":"acquisition_span"},
+        ):
+            forged={**good,"diagnostic":{**good["diagnostic"],**fields}}
+            self.assertIsNone(m.published(2,path,lambda _:forged))
+
     def test_workflow_explicitly_guards_original_five_and_suppresses_all_exports(self):
         workflow=h.ROOT/".github/workflows/manual-opening-draft.yml"
         lines=workflow.read_text().splitlines()

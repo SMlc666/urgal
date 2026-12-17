@@ -41,10 +41,47 @@ REASONS = frozenset(_GROUPS) | RECEIPT | {
 }
 
 
-def fixed(reason, phase=None, edge=None):
+def _prelude_stages(reason):
+    if reason == "passive_callback_absent":
+        from hosted_story_actor_motion import REASONS as passive
+        return passive | {"passive_effects_partial","passive_effects_unqualified",
+                          "passive_observed_without_callback"}
+    if reason in ("actor_endpoint_unverified","actor_route_after_callback_unverified"):
+        from opening_a01_first_actor import FAILURES as actor
+        from opening_a01_env12 import FAILURES as env
+        from opening_a01_room_ordinary import FAILURES as ordinary
+        from opening_a01_room_handoff import FAILURES as room
+        from opening_a01_last_letter import FAILURES as letter
+        from opening_story_prefix import OTHER_REFUSALS, STEP_REFUSALS
+        return (actor | env | ordinary | room | letter | OTHER_REFUSALS
+                | (STEP_REFUSALS - {"story_clear_held_coverage"}))
+    return frozenset()
+
+
+def prelude(row, *, callback_observed=False):
+    from opening_a01_first_actor import SUCCESS, validate_row
+    qualified = validate_row(row,effects=True)
+    if qualified is not None and qualified["status"] == "NOT_RUN":
+        reason = "actor_route_after_callback_unverified" if callback_observed else "actor_endpoint_unverified"
+        return fixed(reason,prelude_stage=qualified["stage"]) or fixed(reason)
+    if not callback_observed and qualified is not None and qualified["stage"] == SUCCESS:
+        effects = qualified["effects"]
+        stage = ("passive_observed_without_callback" if effects["status"] == "OBSERVED" else
+                 "passive_effects_partial" if effects["status"] == "PARTIAL" else
+                 effects.get("reason","passive_effects_unqualified"))
+        return fixed("passive_callback_absent",prelude_stage=stage)
+    return fixed("actor_route_after_callback_unverified" if callback_observed else "actor_endpoint_unverified")
+
+
+def fixed(reason, phase=None, edge=None, *, prelude_stage=None):
     if type(reason) is not str or reason not in REASONS:
         return None
     row = {"reason":reason}
+    if prelude_stage is not None:
+        if (phase is not None or edge is not None or type(prelude_stage) is not str
+                or prelude_stage not in _prelude_stages(reason)):
+            return None
+        row["prelude_stage"] = prelude_stage
     if phase is None:
         return row if edge is None else None
     if type(phase) is not str or phase not in PHASES:
@@ -62,7 +99,8 @@ def fixed(reason, phase=None, edge=None):
 def admitted(row):
     if type(row) is not dict:
         return None
-    normalized = fixed(row.get("reason"),row.get("phase"),row.get("edge"))
+    normalized = fixed(row.get("reason"),row.get("phase"),row.get("edge"),
+                       prelude_stage=row.get("prelude_stage"))
     if normalized != row:
         return None
     return normalized
