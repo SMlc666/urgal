@@ -32,10 +32,11 @@ def verified_game(game):
     return game, game / "SR.exe"
 
 
-def observe(device, cwd, exe, profile, already_exited, *, timeout=100):
+def observe(device, cwd, exe, profile, already_exited, *, timeout=100, progress=lambda _phase: None):
     start = monotonic_ns()
     deadline = monotonic() + timeout
     inbox, overflow, detached, exited = Queue(maxsize=256), Event(), Event(), Event()
+    progress("spawn")
     child = device.spawn([str(exe)], cwd=str(cwd), stdio="pipe")
     session = None
 
@@ -51,17 +52,22 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=100):
         detached.set()
 
     try:
+        progress("attach")
         session = device.attach(child)
         session.on("detached", disconnected)
         scripts = []
-        for provider in (ui, vm):
+        for provider, name in ((ui, "ui"), (vm, "vm")):
+            progress("load_" + name)
             script = session.create_script(provider.SCRIPT.read_text(encoding="utf-8"))
             script.on("message", lambda m, d, p=provider: received(p, m, d))
             script.load()
+            progress("install_" + name)
             if script.exports_sync.install(str(exe)) is not True:
                 return None, "inline_site_unavailable"
             scripts.append(script)
+        progress("resume")
         device.resume(child)
+        progress("wait_title")
         pressed = False
         press_at = None
         while monotonic() < deadline:
@@ -82,19 +88,23 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=100):
                     press_at = (monotonic_ns() - start) // 1000
                     return True
 
+                progress("title_ready")
                 error = tap_owned_client(child, size=(640, 480), point=(103, 48), before_press=arm)
                 if error:
                     return None, error
                 pressed = True
+                progress("wait_script")
             else:
                 selected = normalize_state(profile, "left", row)
                 if selected is not None:
                     if not pressed or press_at is None or t_us < press_at:
                         return None, "inline_unexpected_prior_event"
                     selected["t_us"] = 0
+                    progress("wait_observed")
                     return selected, None
         return None, "inline_wait_timeout" if pressed else "inline_title_timeout"
     finally:
+        progress("stop_child")
         try:
             if not exited.is_set():
                 device.kill(child)
@@ -102,12 +112,15 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=100):
             pass
         finally:
             if session is not None and not session.is_detached:
+                progress("detach")
                 session.detach()
+        progress("closed")
 
 
-def capture(game, profile):
+def capture(game, profile, *, progress=lambda _phase: None):
     if os.name != "nt" or struct.calcsize("P") != 8:
         return None, "native_host_unavailable"
+    progress("verify")
     try:
         cwd, exe = verified_game(game)
     except (OSError, ValueError):
@@ -119,7 +132,9 @@ def capture(game, profile):
     if frida.__version__ != VERSION:
         return None, "inline_dependency_unavailable"
     try:
-        return observe(frida.get_local_device(), cwd, exe, profile, frida.ProcessNotFoundError)
+        progress("provider")
+        return observe(frida.get_local_device(), cwd, exe, profile, frida.ProcessNotFoundError,
+                       progress=progress)
     except vm.DispatchUnavailable as err:
         reason = str(err)
         if reason in ("inline_message_unavailable", "inline_state_unavailable", "inline_context_unavailable"):
@@ -135,7 +150,8 @@ def main():
     parser.add_argument("verified_port_tree")
     args = parser.parse_args()
     p = load_profile(io.BytesIO(json.dumps(bind_port_tree(args.verified_port_tree)).encode()))
-    row, reason = capture(args.game, p)
+    row, reason = capture(args.game, p, progress=lambda phase: print(
+        "HY_NATIVE_PHASE=" + phase, file=sys.stderr, flush=True))
     print(json.dumps({"schema":1, "adapter":vm.ADAPTER, "fingerprint":vm.FINGERPRINT,
                       "status":"ready" if row is not None else "unavailable"}, separators=(",",":")))
     if row is None:
