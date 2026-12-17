@@ -58,7 +58,9 @@ class Device:
 
 class HostTests(unittest.TestCase):
     def drive(self, targets=TARGETS, *, failure_edge=None, payload=MISS, early=False,
-              bypass=False, coincident=False, final_stage="perform_verified"):
+              bypass=False, coincident=False, final_stage="perform_verified",
+              refused_before_hover=None, refused_after_hover=None,
+              detach_before_hover=False, phase_before_press=None):
         device = Device(targets, final_stage)
         pressed, stages = [], []
         stamp = 1000
@@ -75,12 +77,21 @@ class HostTests(unittest.TestCase):
         def tap(pid, *, point, size, before_press, recheck, expected_window):
             nonlocal stamp
             self.assertEqual((pid,size,recheck,expected_window),(41,(640,480),True,99))
-            if point == SELECTOR and early:
-                notify(payload)
+            if point == SELECTOR:
+                if refused_before_hover is not None:
+                    return refused_before_hover
+                if early:
+                    notify(payload)
+                if detach_before_hover:
+                    device.handlers["detached"]("device-lost")
+                if phase_before_press is not None:
+                    device.phase = phase_before_press
             if bypass:
                 return None
             if not before_press():
                 return "native_input_unexpected_prior_event"
+            if point == SELECTOR and refused_after_hover is not None:
+                return refused_after_hover
             pressed.append(point)
             if point == SELECTOR:
                 device.phase = device.final_stage
@@ -118,6 +129,39 @@ class HostTests(unittest.TestCase):
             with self.subTest(args=args):
                 (award, _), _, _ = self.drive(**args)
                 self.assertIsNone(award)
+
+    def test_refused_selector_tap_has_one_fixed_diagnostic_and_no_press(self):
+        cases = (
+            (dict(targets=TARGETS[:3]), "hover_missing"),
+            (dict(targets=TARGETS[:3]+[target(3,"free_play_selector",SELECTOR,False)]), "hover_stale"),
+            (dict(targets=TARGETS[:3]+[target(4,"free_play_selector",SELECTOR,False)]), "hover_not_target"),
+            (dict(targets=TARGETS[:3]+[target(4,"free_play_selector",(620,410),True)]), "hover_geometry_changed"),
+            (dict(early=True), "observer_pending"),
+            (dict(detach_before_hover=True), "observer_unreadable"),
+            (dict(phase_before_press="free_play_entered"), "observer_phase_changed"),
+            (dict(refused_before_hover="native_input_geometry_refused"), "client_geometry"),
+            (dict(refused_before_hover="native_input_foreground_refused"), "foreground_owner"),
+            (dict(refused_before_hover="native_input_target_refused"), "cursor_placement"),
+            (dict(refused_after_hover="native_input_target_refused"), "same_window_recheck"),
+            (dict(refused_after_hover="native_input_down_refused"), "mouse_down"),
+            (dict(refused_after_hover="unexpected internal text"), "other"),
+        )
+        for args, reason in cases:
+            with self.subTest(reason=reason):
+                (award, failure), pressed, stages = self.drive(**args)
+                self.assertEqual((award, failure), (None, "free_play_selector_input_refused"))
+                self.assertEqual(pressed, [TITLE])
+                self.assertEqual([s for s in stages if s.startswith("selector_input_")],
+                                 ["selector_input_" + reason])
+                self.assertNotIn("wait_first_timeout", stages)
+
+    def test_unverified_selector_release_cannot_credit_a_queued_receipt(self):
+        (award, failure), pressed, stages = self.drive(failure_edge=SELECTOR)
+        self.assertEqual((award, failure), (None, "free_play_selector_input_refused"))
+        self.assertEqual(pressed, [TITLE, SELECTOR])
+        self.assertEqual([s for s in stages if s.startswith("selector_input_")],
+                         ["selector_input_mouse_up_or_focus"])
+        self.assertNotIn("wait_first_timeout", stages)
 
     def test_same_clock_tick_does_not_prove_a_later_receipt(self):
         outcome, pressed, _ = self.drive(coincident=True)
