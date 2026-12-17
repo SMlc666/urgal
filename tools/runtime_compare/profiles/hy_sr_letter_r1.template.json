@@ -1,0 +1,120 @@
+{
+  "schema": 1,
+  "id": "hy_sr_letter_r1",
+  "left": {
+    "adapter": "hy_sr_native_v1",
+    "fingerprint": "sha256:2acc9a82f7b766919f6416f69665be12a43723286696c76fc9cb13be8b64337f"
+  },
+  "right": {
+    "adapter": "hy_port_v1",
+    "fingerprint": null
+  },
+  "events": {
+    "dialogue.waiting": {
+      "fields": {
+        "style": "str"
+      }
+    }
+  },
+  "route": [
+    {
+      "expect": "dialogue.waiting",
+      "where": {
+        "style": "letter"
+      }
+    }
+  ],
+  "state_maps": {
+    "left": {
+      "sources": {
+        "hy.vm.dispatch": {
+          "before_alias": "str",
+          "before_script": "int",
+          "before_crc": "int",
+          "before_pc": "int",
+          "before_kind": "int",
+          "before_halted": "bool",
+          "before_pending": "bool",
+          "after_alias": "str",
+          "after_script": "int",
+          "after_crc": "int",
+          "after_pc": "int",
+          "after_kind": "int",
+          "after_halted": "bool",
+          "after_pending": "bool",
+          "avg_before_mode": "int",
+          "avg_mode": "int",
+          "yielded": "bool",
+          "novel_finished": "bool",
+          "novel_controls_known": "bool",
+          "novel_panel_visible": "bool",
+          "novel_text_visible": "bool",
+          "novel_wait_visible": "bool",
+          "message_finished": "bool"
+        }
+      },
+      "rules": [
+        {
+          "source": "hy.vm.dispatch",
+          "where": {
+            "before_alias": "a01",
+            "before_script": 1,
+            "before_crc": 812352995,
+            "before_pc": 132,
+            "before_kind": 0,
+            "before_halted": false,
+            "before_pending": false,
+            "avg_before_mode": 1,
+            "after_alias": "a01",
+            "after_script": 1,
+            "after_crc": 812352995,
+            "after_pc": 134,
+            "after_kind": 1,
+            "after_halted": false,
+            "after_pending": false,
+            "avg_mode": 3,
+            "yielded": true,
+            "novel_finished": true,
+            "novel_controls_known": true,
+            "novel_panel_visible": true,
+            "novel_text_visible": true,
+            "novel_wait_visible": true
+          },
+          "emit": "dialogue.waiting",
+          "values": {
+            "style": "letter"
+          }
+        }
+      ]
+    },
+    "right": {
+      "sources": {
+        "hy.wait.presented": {
+          "alias": "str",
+          "script": "int",
+          "image": "str",
+          "crc": "int",
+          "pc": "int",
+          "presentation": "str"
+        }
+      },
+      "rules": [
+        {
+          "source": "hy.wait.presented",
+          "where": {
+            "alias": "a01",
+            "script": 1,
+            "image": "ac7b07850037480e80204287116ce5bbb35fd7590479c801149d474ca7f3da09",
+            "crc": 812352995,
+            "pc": 134,
+            "presentation": "novel"
+          },
+          "emit": "dialogue.waiting",
+          "values": {
+            "style": "letter"
+          }
+        }
+      ]
+    }
+  }
+}

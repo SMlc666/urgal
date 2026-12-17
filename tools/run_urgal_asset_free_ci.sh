@@ -99,6 +99,7 @@ for test in \
     tests/kogado_hy/test_hy_place_label.gd \
     tests/test_entis_hosted_player.gd \
     tests/test_runtime_trace.gd \
+    tests/kogado_hy/test_hy_profile_letter_trace.gd \
     tests/kogado_hy/test_hy_standalone_entry.gd \
     tests/test_hy_native_text.gd \
     tests/test_hy_vm_resume.gd \

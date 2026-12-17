@@ -6,12 +6,14 @@ extends RefCounted
 ## Gameplay must not read, branch on, or wait for trace records.
 const DIRECTORY_ENV := "URGAL_RUNTIME_TRACE_DIR"
 const BUILD_ENV := "URGAL_RUNTIME_TRACE_BUILD"
+const EVENTS_ENV := "URGAL_RUNTIME_TRACE_EVENTS"
 const BASENAME := "runtime.jsonl"
 const TOKEN_CHARS := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-"
 const HEX := "0123456789abcdef"
 
 var _file: FileAccess
 var _first_event_usec := -1
+var _events := PackedStringArray()
 
 
 static func _token(value: String, alphabet: String, limit: int) -> bool:
@@ -43,6 +45,14 @@ static func begin(adapter: String) -> UrgalRuntimeTrace:
 	if not _is_local_trace_path(directory, OS.has_feature("windows")):
 		push_warning("Runtime trace requires an absolute local directory.")
 		return null
+	var selection := OS.get_environment(EVENTS_ENV)
+	var events := PackedStringArray() if selection.is_empty() else selection.split(",")
+	if events.size() > 32:
+		return null
+	for event in events:
+		if not _token(event, TOKEN_CHARS, 64) or events.count(event) != 1:
+			push_warning("Runtime trace requires unique event tokens.")
+			return null
 	var output := directory.path_join(BASENAME)
 	var folder := DirAccess.open(directory)
 	if folder == null or folder.is_link(BASENAME) or folder.file_exists(BASENAME) or folder.dir_exists(BASENAME):
@@ -54,12 +64,17 @@ static func begin(adapter: String) -> UrgalRuntimeTrace:
 		return null
 	var sink := UrgalRuntimeTrace.new()
 	sink._file = file
+	sink._events = events
 	sink._write({"schema": 1, "adapter": adapter, "fingerprint": build, "status": "ready"})
 	return sink if sink._file != null else null
 
 
+func accepts(event: String) -> bool:
+	return _file != null and (_events.is_empty() or _events.has(event))
+
+
 func record(event: String, fields: Dictionary) -> void:
-	if _file == null or not _token(event, TOKEN_CHARS, 80) or fields.size() > 16:
+	if not accepts(event) or not _token(event, TOKEN_CHARS, 80) or fields.size() > 16:
 		return
 	for key in fields:
 		if not key is String or not _token(key, TOKEN_CHARS, 64):
