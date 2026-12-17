@@ -12,7 +12,7 @@ on:
         description: Original game profile
         type: choice
         required: true
-        options: [entis-yosuga, hy-sr, hy-sr-next, hy-sr-next-ja-jp-compatibility, hy-sr-voiced-ja-jp-compatibility]
+        options: [entis-yosuga, entis-yosuga-config, hy-sr, hy-sr-next, hy-sr-next-ja-jp-compatibility, hy-sr-voiced-ja-jp-compatibility]
 permissions:
   contents: read
 jobs:
@@ -66,7 +66,7 @@ jobs:
             $compat = @('--ja-jp-compatibility')
             Write-Output 'HY_ORIGINAL_EXECUTION=JA_JP_COMPATIBILITY_EXPERIMENT'
           }
-          if ($env:GAME_PROFILE -ceq 'entis-yosuga') {
+          if ($env:GAME_PROFILE -cin @('entis-yosuga', 'entis-yosuga-config')) {
             $id = $env:ENTIS_DRIVE_ID
             $size = 2717528042
             $stage = 'stage_entis_original.py'
@@ -82,7 +82,18 @@ jobs:
           }
           $run = Join-Path $env:RUNNER_TEMP ('urgal-native-' + [Guid]::NewGuid())
           New-Item -ItemType Directory -Path $run | Out-Null
+          $codecRoot = $null
           try {
+            $pairedConfig = $env:GAME_PROFILE -ceq 'entis-yosuga-config'
+            if ($pairedConfig) {
+              $codecRoot = Join-Path $env:RUNNER_TEMP 'entis-codec-smoke'
+              try {
+                ./tools/runtime_compare/windows_entis_codec/prepare.ps1 -Root $codecRoot
+              } catch {
+                Write-Output 'NATIVE_PROFILE=ENTIS_CODEC_UNVERIFIED'
+                exit 2
+              }
+            }
             $zip = Join-Path $run 'source.zip'
             $game = Join-Path $run 'game'
             $url = 'https://drive.usercontent.google.com/download?id=' + $id + '&export=download&confirm=t'
@@ -98,6 +109,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) {
               Write-Output 'NATIVE_PROFILE=INLINE_PROVIDER_UNAVAILABLE'
               exit 2
+            }
+            if ($pairedConfig) {
+              $godot = Join-Path $codecRoot 'godot/Godot_v4.7-stable_win64_console.exe'
+              $codec = Join-Path $codecRoot 'build/Release/yzk_codec.dll'
+              & py -3.12 -B tools/runtime_compare/compare_entis_owned.py "$game" "$godot" "$run" --route config --windows-codec "$codec"
+              exit $LASTEXITCODE
             }
             $godotZip = Join-Path $run 'godot.zip'
             $godotRoot = Join-Path $run 'godot'
@@ -130,11 +147,14 @@ jobs:
             & py -3.12 -B tools/runtime_compare/compare_entis_owned.py "$game" "$godot" "$run"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             # This follow-up emits only the two fixed logical checkpoints.
-            # The port Start route requires the Linux codec, not this Windows title run.
+            # These legacy Start and Config checks are original-only observations.
             & py -3.12 -B tools/runtime_compare/capture_entis_inline.py "$game" --new-game
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & py -3.12 -B tools/runtime_compare/capture_entis_inline.py "$game" --route config
             exit $LASTEXITCODE
           } finally {
             Remove-Item -LiteralPath $run -Recurse -Force
+            if ($codecRoot -and (Test-Path -LiteralPath $codecRoot)) {
+              Remove-Item -LiteralPath $codecRoot -Recurse -Force
+            }
           }

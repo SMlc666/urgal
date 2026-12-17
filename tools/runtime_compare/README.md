@@ -83,6 +83,15 @@ When deliberately testing a new port build, bind a copy of the profile's
 right-side fingerprint to that verified build tree. Do not copy a
 fingerprint from an unverified trace.
 
+The separate `entis-yosuga-config` manual Windows profile runs generated
+codec smoke before fetching the owned resource fixture, then compares
+Title → Config within one Windows job. Each side sends a single ordinary
+click only at its authored title checkpoint. The port locates the enabled
+projected Config control by ID and passes a press/release through the viewport;
+its VM, not the driver, attests Config readiness. A pass covers the two
+logical checkpoints, not pixel parity, audio, timing, or Start Game. The
+existing `entis-yosuga` title profile and original-only probes remain separate.
+
 ## Map engine observations to game checkpoints
 
 An optional state's mapping is scoped to one side of a game profile. In

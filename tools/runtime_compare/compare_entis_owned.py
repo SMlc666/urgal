@@ -1,4 +1,4 @@
-"""Capture and compare the checked-in Entis title route in one owned session."""
+"""Capture and compare a checked-in Entis route in one owned session."""
 import argparse
 import hashlib
 import io
@@ -14,6 +14,10 @@ from compare import compare, load_profile
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
+ROUTE_PROFILES = {
+    "title": "entis_yosuga_title_r1.json",
+    "config": "entis_yosuga_config_r1.template.json",
+}
 
 
 def command(argv, timeout, *, env=None, capture=False, diagnostics=False):
@@ -23,8 +27,14 @@ def command(argv, timeout, *, env=None, capture=False, diagnostics=False):
                           stderr=subprocess.PIPE if diagnostics else subprocess.DEVNULL)
 
 
-def compare_owned(game, godot, run, *, prior_original_trace=None):
-    profile_path = HERE / "profiles" / "entis_yosuga_title_r1.json"
+def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_original_trace=None):
+    if route not in ROUTE_PROFILES:
+        return {"status": "not_run", "first": {"kind": "profile_unavailable"}}, 2
+    if windows_codec is not None and (route != "config" or os.name != "nt"):
+        return {"status": "not_run", "first": {"kind": "unexpected_port_codec"}}, 2
+    if route == "config" and os.name == "nt" and windows_codec is None:
+        return {"status": "not_run", "first": {"kind": "entis_codec_unavailable"}}, 2
+    profile_path = HERE / "profiles" / ROUTE_PROFILES[route]
     with profile_path.open("rb") as f:
         profile = load_profile(f)
     candidate = command(["git", "rev-parse", "HEAD^{tree}"], 10, capture=True)
@@ -40,13 +50,18 @@ def compare_owned(game, godot, run, *, prior_original_trace=None):
         with (game / relative).open("rb") as f:
             if hashlib.file_digest(f, "sha256").hexdigest() != expected:
                 return {"status": "not_run", "first": {"kind": "unsupported_game_build"}}, 2
+    prepare = [sys.executable, str(ROOT / "tools/prepare_entis_player.py")]
+    if route == "config":
+        prepare += ["--windows-codec", str(windows_codec)] if os.name == "nt" else ["--linux-codec"]
+    if command(prepare, 55).returncode:
+        return {"status": "not_run", "first": {"kind": "port_prepare_failed"}}, 2
     trace_dir = run / "port"
     trace_dir.mkdir()
     # The original executable and Godot port start on this exact authored
     # fixture. The original trace contains no memory bytes or game assets.
     if prior_original_trace is None:
         original = command([sys.executable, "-B", str(HERE / "capture_entis_inline.py"),
-                            str(game)], 115, capture=True, diagnostics=True)
+                            str(game), "--route", route], 115, capture=True, diagnostics=True)
         source_trace = original.stdout
     else:
         # Used to cross-check an existing authenticated native receipt on Linux.
@@ -61,8 +76,6 @@ def compare_owned(game, godot, run, *, prior_original_trace=None):
         if outcome["first"] and re.fullmatch(r"(?:native|inline|unsupported)_[a-z0-9_]{1,60}", diagnostic):
             outcome["first"]["native_reason"] = diagnostic
         return outcome, 2
-    if command([sys.executable, str(ROOT / "tools/prepare_entis_player.py")], 55).returncode:
-        return {"status": "not_run", "first": {"kind": "port_prepare_failed"}}, 2
     env = os.environ | {"URGAL_SR_DIR": "", "KOGADO_SR_DIR": "", "YOSUGA_GAME_DIR": ""}
     for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME",
                  "XDG_DATA_HOME", "XDG_CACHE_HOME"):
@@ -73,8 +86,14 @@ def compare_owned(game, godot, run, *, prior_original_trace=None):
     if command(base + ["--editor", "--import", "--quit"], 115, env=env).returncode:
         return {"status": "not_run", "first": {"kind": "port_import_failed"}}, 2
     env |= {"URGAL_RUNTIME_TRACE_DIR": trace_dir.as_posix(), "URGAL_RUNTIME_TRACE_BUILD": tree}
-    port = command(base + ["--max-fps", "90", "--quit-after", "4500", "--",
-                            f"--game-dir={game}"], 85, env=env)
+    if route == "config":
+        env["URGAL_RUNTIME_TRACE_EVENTS"] = "scene.ready"
+        # The driver owns the launch and one viewport press/release. A raw
+        # positional path prevents Launcher._ready from booting a second game.
+        args = ["--script", "res://tools/runtime_compare/drivers/entis_config.gd", "--", str(game)]
+    else:
+        args = ["--quit-after", "4500", "--", f"--game-dir={game}"]
+    port = command(base + ["--max-fps", "90"] + args, 85, env=env)
     if port.returncode or not (trace_dir / "runtime.jsonl").is_file():
         return {"status": "not_run", "first": {"kind": "port_trace_unavailable"}}, 2
     with (trace_dir / "runtime.jsonl").open("rb") as right:
@@ -89,11 +108,14 @@ def main():
     cli.add_argument("game", type=Path)
     cli.add_argument("godot", type=Path)
     cli.add_argument("run", type=Path)
+    cli.add_argument("--route", choices=tuple(ROUTE_PROFILES), default="title")
+    cli.add_argument("--windows-codec", type=Path)
     cli.add_argument("--prior-original-trace", type=Path)
     a = cli.parse_args()
     try:
         summary, rc = compare_owned(a.game.resolve(strict=True), a.godot.resolve(strict=True),
                                     a.run.resolve(strict=True),
+                                    route=a.route, windows_codec=a.windows_codec,
                                     prior_original_trace=a.prior_original_trace)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         summary, rc = {"status": "not_run", "first": {"kind": "capture_unavailable"}}, 2

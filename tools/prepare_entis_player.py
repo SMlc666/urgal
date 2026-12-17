@@ -21,7 +21,17 @@ STATIC = {
 REF = re.compile(r'''(["'])res://((?:scripts|shaders|assets/fonts|platform/android/art)/[^"']+)\1''')
 
 
-def collect(out, linux_codec, android_codec=False):
+def is_win64_dll(data):
+    if len(data) < 64 or data[:2] != b"MZ":
+        return False
+    pe = int.from_bytes(data[60:64], "little")
+    return (64 <= pe <= len(data) - 26
+            and data[pe:pe + 6] == b"PE\0\0\x64\x86"
+            and bool(data[pe + 23] & 0x20)  # IMAGE_FILE_DLL
+            and data[pe + 24:pe + 26] == b"\x0b\x02")  # PE32+
+
+
+def collect(out, linux_codec, android_codec=False, windows_codec=None):
     # Follow the player dependency graph, never the whole project or game directory.
     pending = set(STATIC)
     pending.add("scripts/adv_player.gd")
@@ -91,18 +101,33 @@ def collect(out, linux_codec, android_codec=False):
                     declaration += "\n" + line.replace("res://android/", PREFIX + "android/")
         write("tools/yzk_codec.gdextension", (declaration + "\n").encode("utf-8"))
 
+    if windows_codec is not None:
+        # The runner first loads and exercises this just-built DLL in the
+        # fixture smoke. Stage it only in the hosted project's ignored overlay.
+        data = windows_codec.read_bytes()
+        if not is_win64_dll(data):
+            raise ValueError("Expected an x64 Windows YzkCodec DLL")
+        write("tools/bin/windows/yzk_codec.dll", data)
+        manifest = ('[configuration]\nentry_symbol = "yzk_codec_init"\n'
+                    'compatibility_minimum = "4.1"\n\n[libraries]\n')
+        for mode in ("debug", "release"):
+            manifest += f'windows.{mode}.x86_64 = "{PREFIX}tools/bin/windows/yzk_codec.dll"\n'
+        write("tools/yzk_codec.gdextension", manifest.encode("utf-8"))
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
-    parser.add_argument("--linux-codec", action="store_true", help="stage the built Linux YzkCodec")
-    parser.add_argument("--android-codec", action="store_true",
+    codecs = parser.add_mutually_exclusive_group()
+    codecs.add_argument("--linux-codec", action="store_true", help="stage the built Linux YzkCodec")
+    codecs.add_argument("--android-codec", action="store_true",
                         help="stage both Android ARM64 and Linux editor codecs")
+    codecs.add_argument("--windows-codec", type=Path, help="stage the verified x64 Windows YzkCodec")
     options = parser.parse_args()
     require_local(TARGET)
     with tempfile.TemporaryDirectory(dir=TARGET.parent, prefix=".entis-deps-") as directory:
         build = Path(directory)
-        collect(build, options.linux_codec or options.android_codec, options.android_codec)
+        collect(build, options.linux_codec or options.android_codec, options.android_codec, options.windows_codec)
         stage_tree(build, TARGET, options.check, "Entis player", "prepare_entis_player.py")
 
 
