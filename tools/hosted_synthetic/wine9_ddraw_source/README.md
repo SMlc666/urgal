@@ -366,3 +366,22 @@ DC/bitmap, heap address and the private probe's creation receipt; it does
 not rotate the subresource span with those fields. This explains why a
 span mismatch is plausible but does not establish which check failed on
 run 14, or what the original game's Full presentation did.
+
+Run 15 distinguished the allocation mismatch in both positive sequences:
+`layout_source_allocation_pointer` means the recorded span still matched but
+the creation tag differed from the current texture's aligned address. At
+that boundary, Wine 9.0's no3d present swaps the DC, bitmap and aligned
+`heap_memory`; its separate allocation owner is not swapped here
+(`dlls/wined3d/swapchain.c:1328-1339` in the unmodified Noble source).
+The command stream's post-present `DISCARD` can evict a back texture's only
+system-memory location. The memory DIB retains the address supplied at
+creation rather than querying the texture each time. This explains why
+the live allocation and DIB tag can separate; it does not establish
+which allocation was live at the sample or which pixels reached the copy.
+
+On that exact former pointer refusal, only the selected bitmap and
+`GetObjectW` RGB565 DIB metadata are queried. Fixed suffixes
+`current_heap`, `creation_tag`, `neither`, and `metadata_unavailable`
+describe identity only. Each remains `source_unverified`; none permits
+source pixel reads or relays addresses. No conclusion transfers to the
+original game's Full mode from this generated fixture alone.

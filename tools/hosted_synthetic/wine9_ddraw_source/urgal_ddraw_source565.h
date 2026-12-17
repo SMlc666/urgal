@@ -3,6 +3,7 @@
 #define URGAL_DDRAW_SOURCE565_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 enum urgal_ddraw_source_kind
 {
@@ -11,6 +12,19 @@ enum urgal_ddraw_source_kind
     URGAL_DDRAW_PRIOR_BLACK,
     URGAL_DDRAW_OTHER,
 };
+
+/* Address identities only, never read or released by this helper.
+ * Called only after the strict same-allocation source guard refused. */
+static inline const char *urgal_ddraw_refused_pointer_label(uintptr_t dib, uintptr_t heap, uintptr_t creation)
+{
+    if (!dib || !heap || !creation || heap == creation)
+        return "source_allocation_pointer_metadata_unavailable";
+    if (dib == heap)
+        return "source_allocation_pointer_current_heap";
+    if (dib == creation)
+        return "source_allocation_pointer_creation_tag";
+    return "source_allocation_pointer_neither";
+}
 
 static inline enum urgal_ddraw_source_kind urgal_ddraw_classify565(const void *bits, size_t size, unsigned int pitch)
 {

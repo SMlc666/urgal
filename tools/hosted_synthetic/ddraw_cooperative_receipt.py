@@ -7,7 +7,9 @@ from wine_present_trace import HEADER
 LAYOUT_FAILURES = frozenset((
     "create_subresource", "create_storage", "create_format", "create_extent", "create_span", "creation_unbound",
     "dc_binding", "source_rect", "destination_offset", "source_mapping",
-    "source_allocation_both", "source_allocation_pointer", "source_allocation_span", "source_format",
+    "source_allocation_both", "source_allocation_span", "source_format",
+    "source_allocation_pointer_metadata_unavailable", "source_allocation_pointer_current_heap",
+    "source_allocation_pointer_creation_tag", "source_allocation_pointer_neither",
     "selected_bitmap", "dib_query", "dib_address", "dib_shape", "dib_masks", "scan_span",
 ))
 SOURCE = re.compile(

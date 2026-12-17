@@ -70,6 +70,8 @@ class Receipt(TestCase):
                               b"unverified sysmem_valid 0 layout not_checked"),7),(DEST,7)), "sysmem_invalid"),
             (((SOURCE.replace(b"color_next",b"unverified"),7),(DEST,7)), "marker_invalid"),
             (((SOURCE.replace(b"layout verified",b"layout arbitrary"),7),(DEST,7)), "marker_invalid"),
+            (((SOURCE.replace(b"color_next sysmem_valid 1 layout verified",
+                              b"unverified sysmem_valid 1 layout source_allocation_pointer"),7),(DEST,7)), "marker_invalid"),
             (((SOURCE.replace(b"layout verified",b"layout create_extent"),7),(DEST,7)), "marker_invalid"),
         )
         for rows,reason in cases:
@@ -146,7 +148,7 @@ def collect(child, fixture, profile, sequence, *, detail, private_runtime, coope
         return {"positive":"retained_black","nosync":"next_color"}[profile]
     if profile == "positive":
         if sequence == "baseline":
-            return ("retained_black","source_unverified","layout_create_extent")
+            return ("retained_black","source_unverified","layout_source_allocation_pointer_creation_tag")
         raise bridge.visual.StageError("raw stage message /tmp/private-file")
     return ("next_color","channel_quiet","verified")
 
@@ -161,7 +163,7 @@ with TemporaryDirectory() as work, patch.object(bridge,"private_environment",ret
         self.assertEqual(raw.returncode,1,raw.stderr)
         self.assertNotIn("private-file",raw.stdout + raw.stderr)
         expected = [
-            "SYNTH_CUSTOM_DDRAW_ACTIVE=baseline:positive:retained_black:source_unverified:layout_create_extent",
+            "SYNTH_CUSTOM_DDRAW_ACTIVE=baseline:positive:retained_black:source_unverified:layout_source_allocation_pointer_creation_tag",
             "SYNTH_CUSTOM_DDRAW_ACTIVE=baseline:nosync:next_color:channel_quiet:verified",
             "SYNTH_CUSTOM_DDRAW_ACTIVE=no-withhold:positive:not_observed:source_unverified:internal",
             "SYNTH_CUSTOM_DDRAW_ACTIVE=no-withhold:nosync:next_color:channel_quiet:verified",
@@ -186,6 +188,8 @@ with TemporaryDirectory() as work, patch.object(bridge,"private_environment",ret
         c_labels = set(re.findall(r'^\+ +(?:\*layout|dc_info->urgal_ddraw_source.refused) = "([a-z_]+)";$',
                                   patch_text,re.M))
         c_labels.update(re.findall(r'^\+ +\*layout = .* \? "([a-z_]+)" : "verified";$',patch_text,re.M))
+        header = (folder/"urgal_ddraw_source565.h").read_text()
+        c_labels.update(re.findall(r'^ +return "(source_allocation_pointer_[a-z_]+)";$',header,re.M))
         self.assertEqual(c_labels,LAYOUT_FAILURES)
         line, = (row.strip() for row in (folder/"hosted-build-noble-i386.sh").read_text().splitlines()
                  if "-e 'SYNTH_CUSTOM_DDRAW_ACTIVE=" in row)
