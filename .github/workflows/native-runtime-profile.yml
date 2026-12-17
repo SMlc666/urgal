@@ -12,7 +12,7 @@ on:
         description: Original game profile
         type: choice
         required: true
-        options: [entis-yosuga, hy-sr, hy-sr-next]
+        options: [entis-yosuga, hy-sr, hy-sr-next, hy-sr-next-ja-jp-compatibility]
 permissions:
   contents: read
 jobs:
@@ -47,7 +47,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Provision and preflight the Windows render endpoint
-        if: inputs.profile == 'hy-sr' || inputs.profile == 'hy-sr-next'
+        if: inputs.profile == 'hy-sr' || inputs.profile == 'hy-sr-next' || inputs.profile == 'hy-sr-next-ja-jp-compatibility'
         shell: pwsh
         run: ./tools/runtime_compare/windows_render/run.ps1
       - name: Compare the two owned runtimes through the game profile
@@ -59,11 +59,17 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $id = ''
+          $hyProfiles = @('hy-sr', 'hy-sr-next', 'hy-sr-next-ja-jp-compatibility')
+          $compat = @()
+          if ($env:GAME_PROFILE -ceq 'hy-sr-next-ja-jp-compatibility') {
+            $compat = @('--ja-jp-compatibility')
+            Write-Output 'HY_ORIGINAL_EXECUTION=JA_JP_COMPATIBILITY_EXPERIMENT'
+          }
           if ($env:GAME_PROFILE -ceq 'entis-yosuga') {
             $id = $env:ENTIS_DRIVE_ID
             $size = 2717528042
             $stage = 'stage_entis_original.py'
-          } elseif ($env:GAME_PROFILE -cin @('hy-sr', 'hy-sr-next')) {
+          } elseif ($env:GAME_PROFILE -cin $hyProfiles) {
             $id = $env:HY_DRIVE_ID
             $size = 2460626478
             $stage = 'stage_hy_original.py'
@@ -84,7 +90,7 @@ jobs:
               Write-Output 'NATIVE_PROFILE=SOURCE_DOWNLOAD_UNVERIFIED'
               exit 2
             }
-            & py -3.12 -B "tools/runtime_compare/$stage" "$zip" "$game"
+            & py -3.12 -B "tools/runtime_compare/$stage" "$zip" "$game" @compat
             if ($LASTEXITCODE -ne 0) { exit 2 }
             Remove-Item -LiteralPath $zip
             & py -3.12 -m pip --isolated install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes --index-url https://pypi.org/simple -r tools/runtime_compare/native/windows_inline_requirements.txt
@@ -103,7 +109,7 @@ jobs:
             Expand-Archive -LiteralPath $godotZip -DestinationPath $godotRoot
             Remove-Item -LiteralPath $godotZip
             $godot = Join-Path $godotRoot 'Godot_v4.7-stable_win64_console.exe'
-            if ($env:GAME_PROFILE -cin @('hy-sr', 'hy-sr-next')) {
+            if ($env:GAME_PROFILE -cin $hyProfiles) {
               $build = Join-Path $run 'urgal-native'
               cmake -S native -B "$build" -A x64 -DURGAL_CODEC_USE_HIGHWAY=OFF
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -111,8 +117,10 @@ jobs:
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               $codec = Join-Path $build 'Release/urgal_native.dll'
               $route = @()
-              if ($env:GAME_PROFILE -ceq 'hy-sr-next') { $route = @('--advance-once') }
-              & py -3.12 -B tools/runtime_compare/compare_hy_owned.py "$game" "$godot" "$run" "$codec" @route
+              if ($env:GAME_PROFILE -cin @('hy-sr-next', 'hy-sr-next-ja-jp-compatibility')) {
+                $route = @('--advance-once')
+              }
+              & py -3.12 -B tools/runtime_compare/compare_hy_owned.py "$game" "$godot" "$run" "$codec" @route @compat
               exit $LASTEXITCODE
             }
             & py -3.12 -B tools/runtime_compare/compare_entis_owned.py "$game" "$godot" "$run"

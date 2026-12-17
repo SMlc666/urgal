@@ -15,6 +15,7 @@ from capture_hy_inline import CAPTURE_TIMEOUT
 from compare import compare, load_profile, Refused
 from compare_entis_owned import command, ROOT, HERE
 from normalize_observation import project
+from native.hy_sr_codepage import FLAG
 
 
 def not_run(reason):
@@ -48,18 +49,22 @@ def port_pacing_receipt(path):
     return lines[0] if len(lines) == 1 else None
 
 
-def compare_owned(game, godot, run, codec, *, advance=False):
+def compare_owned(game, godot, run, codec, *, advance=False, adapted=False):
+    if adapted and (not advance or game != run / "game"):
+        return not_run("compatibility_fixture_unverified")
     candidate = command(["git", "rev-parse", "HEAD^{tree}"], 10, capture=True)
     tree = candidate.stdout.strip().decode("ascii", errors="replace")
     if candidate.returncode or not re.fullmatch(r"[0-9a-f]{40}", tree):
         return not_run("unverified_port_tree")
     if command(["git", "diff", "--quiet", "HEAD", "--"], 10).returncode:
         return not_run("unverified_port_tree")
-    profile = load_profile(io.BytesIO(json.dumps(bind_port_tree(tree, advance=advance)).encode()))
+    profile = load_profile(io.BytesIO(json.dumps(bind_port_tree(tree, advance=advance, adapted=adapted)).encode()))
     try:
         argv = [sys.executable, "-B", str(HERE / "capture_hy_inline.py"), str(game), tree]
         if advance:
             argv.append("--advance-once")
+        if adapted:
+            argv.append(FLAG)
         # A terminated Windows capture child is not required to close every
         # descendant's inherited stdout handle before its receipt is readable.
         with tempfile.TemporaryFile(dir=run) as capture_stdout:
@@ -74,7 +79,7 @@ def compare_owned(game, godot, run, codec, *, advance=False):
     if native.returncode:
         # The child prints only a fixed reason and stage markers on stderr.
         return not_run("original_trace_unavailable")
-    print("HY_ORIGINAL_WAIT=OBSERVED", flush=True)
+    print("HY_COMPATIBILITY_WAIT=OBSERVED" if adapted else "HY_ORIGINAL_WAIT=OBSERVED", flush=True)
     if command([sys.executable, str(ROOT / "tools/prepare_entis_player.py")], 55).returncode:
         return not_run("port_prepare_failed")
     prospect = {"HOME": "home", "USERPROFILE": "home", "APPDATA": "appdata",
@@ -111,7 +116,8 @@ def compare_owned(game, godot, run, codec, *, advance=False):
     if advance and outcome["status"] == "pass":
         pacing = port_pacing_receipt(run / "godot.log")
         print(pacing or "HY_PORT_PACING=UNAVAILABLE", flush=True)
-        outcome["settled_wait_gap_ms"] = settled_wait_gap(
+        gap = "compatibility_settled_wait_gap_ms" if adapted else "settled_wait_gap_ms"
+        outcome[gap] = settled_wait_gap(
             [json.loads(line) for line in original_trace.splitlines()], rows)
     outcome["port_tree"] = tree
     return outcome, {"pass":0, "diff":1, "not_run":2}[outcome["status"]]
@@ -122,12 +128,17 @@ def main():
     for name in ("game", "godot", "run", "codec"):
         cli.add_argument(name, type=Path)
     cli.add_argument("--advance-once", action="store_true")
+    cli.add_argument(FLAG, action="store_true")
     a = cli.parse_args()
+    if a.ja_jp_compatibility and not a.advance_once:
+        cli.error("the compatibility experiment requires --advance-once")
     try:
         outcome, code = compare_owned(*(f.resolve(strict=True) for f in (a.game, a.godot, a.run, a.codec)),
-                                      advance=a.advance_once)
+                                      advance=a.advance_once, adapted=a.ja_jp_compatibility)
     except (OSError, ValueError, subprocess.TimeoutExpired, Refused):
         outcome, code = not_run("capture_unavailable")
+    if a.ja_jp_compatibility:
+        outcome["original_execution"] = "ja_jp_compatibility_experiment"
     print(json.dumps(outcome, sort_keys=True, separators=(",",":")))
     return code
 

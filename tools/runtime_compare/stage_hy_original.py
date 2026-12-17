@@ -9,6 +9,7 @@ import sys
 import zipfile
 
 from native.hy_sr_dispatch import EXE_SHA256
+from native.hy_sr_codepage import FLAG, stage_manifest
 
 ZIP_SIZE = 2_460_626_478
 ZIP_SHA256 = "ce1b10491809e2fcf4a27e8cbaf798e0427d3c8344b6e9caf78ff8eceb496dc6"
@@ -57,7 +58,7 @@ def files(z):
     return matches
 
 
-def stage(archive, output):
+def stage(archive, output, *, adapted=False):
     if archive.is_symlink() or archive.stat().st_size != ZIP_SIZE:
         raise ValueError("source_size")
     with archive.open("rb") as f:
@@ -90,14 +91,17 @@ def stage(archive, output):
                 expected = info.file_size - (1 if parts == ["SR.ini"] else 0)
                 if dest.stat().st_size != expected:
                     raise ValueError("source_size")
+            if adapted:
+                stage_manifest(output)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    if sys.argv[3:] not in ([], [FLAG]) or len(sys.argv) < 3:
         raise SystemExit(2)
+    adapted = sys.argv[3:] == [FLAG]
     try:
-        stage(Path(sys.argv[1]), Path(sys.argv[2]))
+        stage(Path(sys.argv[1]), Path(sys.argv[2]), adapted=adapted)
     except (OSError, ValueError, zipfile.BadZipFile):
         print("HY_SOURCE=UNVERIFIED")
         raise SystemExit(2)
-    print("HY_SOURCE=VERIFIED")
+    print("HY_COMPATIBILITY_SOURCE=VERIFIED" if adapted else "HY_SOURCE=VERIFIED")
