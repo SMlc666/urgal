@@ -72,3 +72,8 @@ of zero is meaningful; `-1` means absent or invalid. Native Mes setup at
 `0x43136c` stores zero if the parent MesWin is hidden at entry; this is
 one possible cause, not something a later observation of the skip flag can
 establish. Pacing values are diagnostic only and do not change route matching.
+
+The retained native cell span is the difference between the end and
+previous endpoint of the appended ordinary-message run
+(`TSubWin+0x1ec` minus `+0x1e8`). It counts logical cells, not visible
+ink or paint calls. Logs include only the numeric diagnostic receipt.

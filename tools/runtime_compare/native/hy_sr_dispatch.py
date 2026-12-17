@@ -15,7 +15,7 @@ FIELD_TYPES = {
                            ("pc", "int"), ("kind", "int"), ("halted", "bool"), ("pending", "bool"))},
     "avg_before_mode": "int", "avg_mode": "int", "yielded": "bool",
     "message_finished": "bool", "message_controls_known": "bool",
-    "message_cell_delay_units": "int", "user_delay_percent": "int",
+    "message_added_cells": "int", "message_cell_delay_units": "int", "user_delay_percent": "int",
     "message_skip_at_observation": "bool", "message_panel_visible": "bool", "message_text_visible": "bool", "message_wait_visible": "bool",
     "novel_finished": "bool", "novel_controls_known": "bool",
     "novel_panel_visible": "bool", "novel_text_visible": "bool", "novel_wait_visible": "bool",
@@ -33,6 +33,8 @@ def _valid(name, kind, value):
         return type(value) is bool
     if type(value) is not int:
         return False
+    if name == "message_added_cells":
+        return -1 <= value <= 512
     if name == "message_cell_delay_units":
         return -1 <= value <= 30000
     if name == "user_delay_percent":
@@ -55,7 +57,7 @@ def decode_message(message, data, t_us):
     if payload == "context_unavailable":
         raise DispatchUnavailable("inline_context_unavailable")
     if (type(payload) is not dict or payload.keys() != {"schema", "event", "fields"}
-            or type(payload["schema"]) is not int or payload["schema"] != 3
+            or type(payload["schema"]) is not int or payload["schema"] != 4
             or payload["event"] != RAW_EVENT):
         raise DispatchUnavailable("inline_message_unavailable")
     fields = payload["fields"]

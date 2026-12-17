@@ -132,6 +132,7 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
                             print(
                                 f"HY_ORIGINAL_PACING cell_delay_units={fields['message_cell_delay_units']} "
                                 f"user_delay_percent={fields['user_delay_percent']} "
+                                f"added_cells={fields['message_added_cells']} "
                                 f"skip_at_wait={int(fields['message_skip_at_observation'])}",
                                 file=sys.stderr, flush=True,
                             )

@@ -83,6 +83,10 @@ function controls(avg, fields) {
     // scalar timings/flags, not pointers, text, or presentation timestamps.
     const interval = mesKnown ? s32(sub + 0x1f0) : -1;
     const configured = s32(BASE + 0x1fd10c);
+    const firstCell = mesKnown ? s32(sub + 0x1e8) : -1;
+    const endCell = mesKnown ? s32(sub + 0x1ec) : -1;
+    fields.message_added_cells = firstCell >= 0 && endCell >= firstCell && endCell <= 512
+        ? endCell - firstCell : -1;
     fields.message_cell_delay_units = interval >= 0 && interval <= 30000 ? interval : -1;
     fields.user_delay_percent = configured >= 0 && configured <= 100 ? configured : -1;
     fields.message_skip_at_observation = u8(avg + 0x82) !== 0 || u8(avg + 0x84) !== 0;
@@ -136,7 +140,7 @@ rpc.exports = {
                         return;
                     vmState('after', fields);
                     controls(avg, fields);
-                    send({schema: 3, event: 'hy.vm.dispatch', fields});
+                    send({schema: 4, event: 'hy.vm.dispatch', fields});
                 } catch (_) {
                     refuse();
                 }
