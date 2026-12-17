@@ -78,10 +78,14 @@ public static class UrgalRenderEndpoint
             string label = name.Split('(')[0].Trim();
             label = Regex.Replace(label, @"^\d+\s*-\s*", "");
             label = Regex.Replace(label, @"\s+", " ");
-            if (String.Equals(label, "CABLE In 16 Ch", StringComparison.OrdinalIgnoreCase))
+            if (String.Equals(label, "CABLE In 16 Ch", StringComparison.OrdinalIgnoreCase)) {
                 multichannel++;
-            if (!String.Equals(label, "CABLE Input", StringComparison.OrdinalIgnoreCase))
                 return null;
+            }
+            // Windows renames the standard pin, but the signed driver exposes
+            // exactly two vendor render endpoints on this fresh runner.
+            if (label.IndexOf("CABLE", StringComparison.OrdinalIgnoreCase) < 0 ||
+                Regex.IsMatch(label, @"\b16\s*Ch", RegexOptions.IgnoreCase)) return null;
             standard++;
             if (Bind<Id>(device, 5)(device, out id) != 0 || id == IntPtr.Zero)
                 return null;
@@ -144,6 +148,8 @@ public static class UrgalRenderEndpoint
             }
             counts = String.Format("total={0} active={1} cable_label={2} vendor_adapter={3} standard_label={4} multichannel_label={5}", size, active, labeled, adapterMatched, standard, multichannel);
             if (only == null) return inactive != 0 ? "cable_inactive" : size == 0 ? "no_render_endpoints" : "no_cable_match";
+            if (adapterMatched != 2 || multichannel != 1 || standard != 1)
+                return "unexpected_vendor_endpoint_pair";
             if (OnlyCableIsDefault(enumeration, only)) return "already_default";
             cls = Policy;
             iid = PolicyIid;
