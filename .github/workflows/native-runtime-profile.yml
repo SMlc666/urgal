@@ -43,6 +43,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Provision and preflight the Windows render endpoint
+        if: inputs.profile == 'hy-sr'
+        shell: pwsh
+        run: ./tools/runtime_compare/windows_render/run.ps1
       - name: Compare the two owned runtimes through the game profile
         shell: pwsh
         env:
