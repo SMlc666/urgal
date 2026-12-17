@@ -1065,9 +1065,9 @@ func _advance_script_pause(delta: float, skipping: bool) -> bool:
 		SR01ScriptVM.Pause.MODE_SWITCH:
 			# 4359D6–4359FE: consume the transient confirm or Skip only
 			# on an eligible positive delivery; 436061 releases, not dispatches.
-			var confirm_cut := _mode_switch_confirm_cut()
-			if vm.pause_ticks == 0 or skipping or confirm_cut:
-				if confirm_cut:
+			var cut := skipping or _mode_switch_confirm_cut()
+			if vm.pause_ticks == 0 or cut:
+				if cut:
 					# 435A86 passes the same cut to the moving calendars.
 					# Settle on this delivery, not their independent fraction.
 					surface_renderer.retarget_mode_calendar(build_avg_render_state(), true)
@@ -1348,7 +1348,10 @@ func _process(delta: float) -> void:
 	if surface_renderer.tick_time_separator(delta):
 		avg_dirty = true
 
-	if surface_renderer.tick_calendar(delta, skipping):
+	# A visible 0x46 cut settles both owners in _advance_script_pause.
+	# A carried calendar fraction can reach a tick before the VM phase does.
+	var calendar_skip := skipping and engine.vm.pause_phase != SR01ScriptVM.Pause.MODE_SWITCH
+	if surface_renderer.tick_calendar(delta, calendar_skip):
 		avg_dirty = true
 
 	if avg_place_tick >= 0:

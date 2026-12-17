@@ -705,8 +705,11 @@ latch +81 (`4369B0–4369C3`). Released state 1 clears the modes without
 latching. Only the next unprotected nonzero AVG delivery can use +81
 (`4359C2–4359FE`); its same cut reaches the moving calendars via
 `435A86 → 4329B0` and transitions to state 1 without dispatch
-(`436061–43608A`). The following positive delivery may expose the next
-authored wait without consuming it. MenuWin retains its frozen preview;
+(`436061–43608A`). The same protection and delivery gate applies to a
+late +82/+84 cut. In the port a partial Date/Time donor can keep a
+fractional tick from an earlier slide; that fraction cannot complete
+the cut before the panel releases. The next positive delivery can expose
+the authored wait without consuming it. MenuWin retains its frozen preview;
 the change does not alter overlay capture, other key policies or clocks.
 No native window, handset, or physical timing is verified.
 

@@ -566,6 +566,84 @@ func _confirm_during_handoff(to_novel: bool, protected: bool, mouse: bool, menu:
 	p.free()
 
 
+func _late_skip_calendar_probe(arm: String, protected: bool) -> void:
+	var p := _new_window_player()
+	if p == null:
+		_assert(false, "late skip calendar player attached")
+		return
+	var v := _seed(p, false, true, true, 3, 100)
+	_set_protected_switch(v, true, protected)
+	var r := p.surface_renderer
+	var panels := r._avg_panels()
+	var tag := "late-calendar arm=%s protected=%s" % [arm, protected]
+	v.screen_fx1 = false
+	r.request_calendar("SCREEN_FX1", false, false, p.build_avg_render_state())
+	# An already-visible date donor advances to quarter 3 and keeps 0.8
+	# ticks. The new VM phase has not spent any of its own accumulator.
+	p._process(TICK * 1.8)
+	_assert(is_equal_approx(panels._calendar_fraction, 0.8) and is_zero_approx(p._pause_elapsed)
+		and panels._calendar_slides["DateWin"].level == 3, tag + ": genuine fractional donor")
+	_press(KEY_ENTER)
+	_assert(v.pc == 16 and v.pause_phase == v.Pause.MODE_SWITCH and v.pause_ticks == 5
+		and not v.waiting_click and panels._calendar_mode_delivery, tag + ": initial live switch")
+	if arm == "raw":
+		_key(KEY_CTRL, true)
+	elif arm == "confirm":
+		_press(KEY_ENTER)
+	elif arm == "persistent":
+		for i in range(1, 10):
+			r._surface_cache["SR/Menu%02d" % i] = UrgalSurface.new(180, 120, Color.WHITE)
+		_press(KEY_ESCAPE)
+		Isolation.deliver_menu_phases(p)
+		var menu := p.system_ui_renderer.menu_win
+		var row_at := Vector2i(-1, -1)
+		for row in menu.get_paint_rows():
+			if row.id == "skip" and row.interactive:
+				var box: Rect2i = row.rect
+				row_at = box.get_center()
+		_assert(menu.is_ready() and row_at.x >= 0, tag + ": live Skip row")
+		if row_at.x >= 0:
+			_button(p, MOUSE_BUTTON_LEFT, row_at)
+		Isolation.deliver_menu_phases(p)
+	_assert(not p.avg_menu_open and p._forms.ctrl_skip_held() == (arm == "raw")
+		and v.mode_switch_advance == (arm == "confirm") and p.avg_skip_mode == (arm == "persistent"),
+		tag + ": one independently authenticated input arm")
+	_assert(is_equal_approx(panels._calendar_fraction, 0.8) and is_zero_approx(p._pause_elapsed)
+		and v.pc == 16 and v.pause_ticks == 5, tag + ": no AVG delivery between arm and sample")
+	var before_ink := _late_skip_date_ink(p)
+	var before_submits := p.published
+	_assert(before_ink > 0, tag + ": initial stroke is on the submitted framebuffer")
+	p._process(TICK * 0.3)
+	var after_ink := _late_skip_date_ink(p)
+	print("LATECAL stage=fractional arm=", arm, " protected=", protected, " phase=", v.pause_phase,
+		" ticks=", v.pause_ticks, " ink=", [before_ink, after_ink], " position=", r.subwin_rect("DateWin").position,
+		" submits=", p.published - before_submits, " vm_fraction=", p._pause_elapsed)
+	_assert(v.pc == 16 and v.pause_phase == v.Pause.MODE_SWITCH and v.pause_ticks == 5 and not v.waiting_click,
+		tag + ": VM has no positive tick yet")
+	_assert(after_ink > 0 and panels.tree.visible("DateWin") and panels._calendar_mode_delivery,
+		tag + ": pending cut cannot erase the remaining date stroke before VM release")
+	p._process(TICK * 0.7)
+	var cut := arm != "none" and not protected
+	_assert(v.pc == 16 and not v.waiting_click
+		and v.pause_phase == (v.Pause.MODE_SWITCH_RELEASED if cut else v.Pause.MODE_SWITCH)
+		and v.pause_ticks == (0 if cut else 4), tag + ": real next tick consumes only an eligible cut")
+	_assert(panels.tree.visible("DateWin") != cut, tag + ": calendar target agrees with cut")
+	print("LATECAL stage=positive arm=", arm, " protected=", protected, " phase=", v.pause_phase,
+		" ticks=", v.pause_ticks, " date_visible=", panels.tree.visible("DateWin"))
+	_key(KEY_CTRL, false)
+	p.free()
+
+
+func _late_skip_date_ink(p: Witness) -> int:
+	var area := p.surface_renderer.subwin_rect("DateWin").intersection(Rect2i(Vector2i.ZERO, VIEW))
+	var ink := 0
+	for y in range(area.position.y, area.end.y):
+		for x in range(area.position.x, area.end.x):
+			if p.framebuffer.surface.image.get_pixel(x, y) == DATE:
+				ink += 1
+	return ink
+
+
 func _run() -> void:
 	root.content_scale_size = VIEW
 	root.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
@@ -587,6 +665,9 @@ func _run() -> void:
 			for mouse in [false, true]:
 				_confirm_during_handoff(to_novel, protected, mouse, false)
 		_held_entry_cut(to_novel, false, false)
+	for arm in ["none", "raw", "confirm", "persistent"]:
+		for protected in [false, true]:
+			_late_skip_calendar_probe(arm, protected)
 	_confirm_during_handoff(true, false, false, true)
 	for held in [false, true]:
 		for protected in [false, true]:
