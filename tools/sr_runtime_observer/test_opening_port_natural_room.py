@@ -169,13 +169,29 @@ class RetainedRoom(unittest.TestCase):
 
 class WorkerRoom(unittest.TestCase):
     def test_alternate_unwired_worker_remains_exact_and_passes_no_public_authority(self):
-        with patch.dict(os.environ,{},clear=True),patch.object(hosted,"_capture") as run:
-            with self.assertRaisesRegex(Unobserved,"port_natural_room_scope"):
-                hosted.capture_room(*range(7))
-            run.assert_not_called()
-        with patch.dict(os.environ,hosted.seed.GITHUB_SCOPE,clear=True),patch.object(hosted,"_capture") as run:
-            hosted.capture_room(*range(7))
-            run.assert_called_once_with(*range(7),to_room=True)
+        run=Path("/private/run")
+        godot="/private/godot"
+        args=(None,None,run,godot,run/"game",{},None)
+        env=hosted.seed.GITHUB_SCOPE
+        with patch.object(hosted,"_capture") as execute:
+            with patch.dict(os.environ,env,clear=True):
+                with self.assertRaisesRegex(Unobserved,"port_natural_room_scope"):
+                    hosted.capture_room(*args)
+                admission=hosted.admit_room(os.environ,run,godot)
+            with patch.dict(os.environ,{"DISPLAY":":9","XAUTHORITY":"/owned"},clear=True):
+                self.assertFalse(hosted.authorized_worker(os.environ))
+                with self.assertRaisesRegex(Unobserved,"port_natural_room_scope"):
+                    hosted.admit_room(os.environ,run,godot)
+                for rejected in (dict(stage=hosted.ROOM_OBSERVED),object(),
+                                 hosted.admit_room(env,run/"other",godot),
+                                 hosted.admit_room(env,run,godot+"-foreign")):
+                    with self.assertRaisesRegex(Unobserved,"port_natural_room_scope"):
+                        hosted.capture_room(*args,admission=rejected)
+                execute.assert_not_called()
+                hosted.capture_room(*args,admission=admission)
+                execute.assert_called_once_with(*args,to_room=True)
+                with self.assertRaisesRegex(Unobserved,"port_natural_room_scope"):
+                    hosted.capture_room(*args,admission=admission)
 
     def test_room_and_pc134_public_reducers_do_not_cross_admit(self):
         node=Path(self.enterContext(tempfile.TemporaryDirectory()))/"report"
@@ -190,7 +206,8 @@ class WorkerRoom(unittest.TestCase):
 
     def test_worker_continues_inside_owned_role_once_then_validates_teardown(self):
         for mode,stage in ((None,hosted.ROOM_OBSERVED),("refused","pc790_unverified"),
-                           ("not_first_pause","pc134_unverified"),("lease","owned_teardown_unverified")):
+                           ("not_first_pause","pc134_unverified"),("lease","owned_teardown_unverified"),
+                           ("bad_route","room_last_letter_unverified")):
             with self.subTest(mode=mode),tempfile.TemporaryDirectory() as scratch:
                 run=Path(scratch).resolve()
                 proc=Mock(pid=os.getpid())
@@ -199,11 +216,14 @@ class WorkerRoom(unittest.TestCase):
                 real=pc134._FirstPause(win,object())
                 seen=[]
                 live=False
-                def continuation(pause,checkpoint):
+                def continuation(pause,checkpoint,*,phase_changed):
                     self.assertIs(pause,real)
                     self.assertTrue(live)
                     seen.append("continue")
                     checkpoint()
+                    if mode=="bad_route":
+                        phase_changed("last_letter")
+                        raise IndexError("private arbitrary exception")
                     return mode!="refused"
                 @contextmanager
                 def owned(*args,**kw):
@@ -211,11 +231,13 @@ class WorkerRoom(unittest.TestCase):
                     seen.append("launch")
                     live=True
                     kw["port_prefix_lease"](lambda:live)
-                    with patch.dict(os.environ,DISPLAY=win.display,XAUTHORITY=win.env["XAUTHORITY"]):
-                        yield proc,str(win.xid)
-                    if mode!="lease":
-                        live=False
-                        proc.poll.return_value=0
+                    try:
+                        with patch.dict(os.environ,DISPLAY=win.display,XAUTHORITY=win.env["XAUTHORITY"]):
+                            yield proc,str(win.xid)
+                    finally:
+                        if mode!="lease":
+                            live=False
+                            proc.poll.return_value=0
                 def start(*args,**kw):
                     seen.append("start")
                     return SimpleNamespace(window=win)
@@ -231,8 +253,12 @@ class WorkerRoom(unittest.TestCase):
                       patch.object(hosted,"_source"),patch.object(hosted,"_wipe_port_frames") as cleanup,
                       patch.object(hosted,"PortNaturalStart",return_value=SimpleNamespace(capture_opening=start)),
                       patch.object(hosted,"PortNaturalFirstPause",side_effect=first)):
-                    self.assertEqual(hosted.capture_room(h,obs,run,Path(sys.executable),run/"game",{},buf),2)
+                    godot=Path(sys.executable)
+                    admission=hosted.admit_room(os.environ,run,godot)
+                    self.assertEqual(hosted.capture_room(h,obs,run,godot,run/"game",{},buf,
+                                                         admission=admission),2)
                 self.assertEqual(seen,["launch","start"]+([] if mode=="not_first_pause" else ["continue"]))
                 self.assertEqual(json.loads(buf.getvalue()),hosted.result(stage,room=True))
                 self.assertNotIn(b"/private",buf.getvalue())
+                self.assertNotIn(b"private arbitrary exception",buf.getvalue())
                 cleanup.assert_called_once_with(run)

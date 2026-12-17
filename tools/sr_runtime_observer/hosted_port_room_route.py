@@ -226,7 +226,7 @@ def _bracket(window, projection, phase, *, clock, owner, grab=None):
     return Bracket(acquired, before, after)
 
 
-def _run(window, projection, checkpoint, *, through_956, clock, sleep, owner, grab=None):
+def _run(window, projection, checkpoint, *, through_956, clock, sleep, owner, grab=None, phase_changed=None):
     """Keep one owned X receiver and one state projection for every gate."""
     if grab is not None:
         owner.check()
@@ -244,6 +244,8 @@ def _run(window, projection, checkpoint, *, through_956, clock, sleep, owner, gr
             owner.check()
         return actuate(window, approve, checkpoint, **options)
 
+    if phase_changed is not None:
+        phase_changed("prefix")
     result = prefix._run(lambda: frame("prefix"), click, checkpoint, clock=clock, sleep=sleep,
                          clear_sample=lambda: frame("clear"))
     if result.get("status") != "OBSERVED" or result.get("stage") != "a01_prefix_through_536":
@@ -255,10 +257,14 @@ def _run(window, projection, checkpoint, *, through_956, clock, sleep, owner, gr
             return capture
         return Bracket(capture.acquisition, None, None)
 
+    if phase_changed is not None:
+        phase_changed("last_letter")
     result = last.run(lambda: frame("last"), sample_erase, lambda: frame("timer"), click, checkpoint,
                       clock=clock, sleep=sleep, outer_limit=outer)
     if result.get("status") != "OBSERVED" or result.get("stage") != last.SUCCESS:
         return result
+    if phase_changed is not None:
+        phase_changed("transition")
     result = room._transition(lambda: frame("source"), lambda: frame("handoff"), click, checkpoint,
                               clock=clock, sleep=sleep)
     if result != {"status": "OBSERVED", "stage": room.SUCCESS}:
@@ -269,6 +275,8 @@ def _run(window, projection, checkpoint, *, through_956, clock, sleep, owner, gr
     else:
         # Also corroborate the settled MesWait in the observed port frame.
         # Do not click PC790 in the handoff-only path.
+        if phase_changed is not None:
+            phase_changed("settled_wait")
         start = clock()
         try:
             ordinary._settle(lambda: frame("ordinary"), room.ROOM_PC, checkpoint, outgoing=None,
