@@ -50,3 +50,44 @@ class HyOwnedFlow(unittest.TestCase):
                             {"event":"dialogue.waiting","t_us":0,"fields":{"style":"letter"}},None))
                     else:
                         self.assertEqual((row,reason),(None,"inline_input_anchor_unavailable"))
+
+    def test_normal_intro_has_its_own_budget_before_start(self):
+        profile = host.load_profile(io.BytesIO(json.dumps(host.bind_port_tree("1"*40)).encode()))
+        dev = Mock()
+        dev.spawn.return_value = 123
+        session = dev.attach.return_value
+        session.is_detached = False
+        ui_script, vm_script = Mock(), Mock()
+        session.create_script.side_effect = [ui_script, vm_script]
+        for script in (ui_script, vm_script):
+            script.exports_sync.install.return_value = True
+        now = 0.0
+        title_seen = False
+        click_at = []
+        original_queue = host.Queue
+
+        class ClockedQueue(original_queue):
+            def get(self, timeout):
+                nonlocal now, title_seen
+                now += timeout
+                if not title_seen and now >= 188.95:
+                    title_seen = True
+                    ui_script.on.call_args.args[1]({"type":"send", "payload":{
+                        "schema":1, "event":host.ui.RAW_EVENT,
+                        "fields":{"surface":"title", "start_ready":True},
+                    }}, None)
+                return original_queue.get(self, block=False)
+
+        def click(_pid, *, size, point, before_press):
+            self.assertTrue(before_press())
+            click_at.append(now)
+
+        with (patch.object(host, "Queue", ClockedQueue),
+              patch.object(host, "monotonic", lambda: now),
+              patch.object(host, "observe_owned_window", return_value="foreground_expected"),
+              patch.object(host, "tap_owned_client", side_effect=click)):
+            row, reason = host.observe(dev, Path("hy"), Path("hy/SR.exe"), profile, ProcessLookupError)
+        self.assertEqual((row, reason), (None, "inline_wait_timeout"))
+        self.assertEqual(len(click_at), 1)
+        self.assertGreaterEqual(click_at[0], 188.95)
+        self.assertAlmostEqual(now - click_at[0], 100, places=5)

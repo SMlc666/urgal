@@ -62,3 +62,9 @@ It reports the furthest proof reached: `no_pump`, `pump_seen`, `common_wait`,
 `start_verified` (one full sample), or `ready` (second matching sample).
 No intermediate stage authorizes input. The accessor reads no game
 memory, exposes no native values, and sends no extra callback messages.
+
+The pinned SR executable enters the SROP.mpg playback routine from
+`0x41fbe0` before dispatching the title at `0x41fbfc`. The pinned
+asset's MPEG-1 video stream lasts 188.95 seconds. Leave it unmodified and
+allow 230 seconds for title readiness; the 100-second VM wait starts
+only after the normal Start click. Timeout still never authorizes input.
