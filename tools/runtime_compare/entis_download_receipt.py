@@ -1,4 +1,4 @@
-"""Distinguish an Entis archive candidate from an HTTP interstitial, without printing either."""
+"""Distinguish a pinned original archive candidate from an HTTP interstitial, without printing either."""
 from pathlib import Path
 import sys
 
@@ -23,13 +23,16 @@ def classify(path, expected_size):
 
 
 def main():
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 4):
+        return 2
+    label = sys.argv[3] if len(sys.argv) == 4 else "ENTIS"
+    if label not in ("ENTIS", "HY"):
         return 2
     try:
         kind = classify(Path(sys.argv[1]), int(sys.argv[2]))
     except (OSError, ValueError):
         kind = "unavailable"
-    print("ENTIS_DOWNLOAD_SHAPE=" + kind)
+    print(label + "_DOWNLOAD_SHAPE=" + kind)
     return 0 if kind == "zip_candidate" else 2
 
 

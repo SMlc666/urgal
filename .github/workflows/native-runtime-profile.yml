@@ -13,6 +13,11 @@ on:
         type: choice
         required: true
         options: [entis-yosuga, entis-yosuga-config, hy-sr, hy-sr-next, hy-sr-next-ja-jp-compatibility, hy-sr-voiced-ja-jp-compatibility, hy-sr-rhythm-natural]
+      hy_rhythm_source:
+        description: Original ZIP mirror (Hy rhythm only)
+        type: choice
+        options: [third, alternate, primary]
+        default: third
 permissions:
   contents: read
 jobs:
@@ -57,6 +62,9 @@ jobs:
           GAME_PROFILE: ${{ inputs.profile }}
           ENTIS_DRIVE_ID: ${{ secrets.ENTIS_YOSUGA_TEST_FILE_ID }}
           HY_DRIVE_ID: ${{ secrets.SR_OPENING_THIRD_DRIVE_FILE_ID }}
+          HY_RHYTHM_SOURCE: ${{ inputs.hy_rhythm_source }}
+          HY_PRIMARY_DRIVE_ID: ${{ inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'primary' && secrets.SR_OPENING_DRIVE_FILE_ID || '' }}
+          HY_ALTERNATE_DRIVE_ID: ${{ inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'alternate' && secrets.SR_OPENING_ALTERNATE_DRIVE_FILE_ID || '' }}
         run: |
           $ErrorActionPreference = 'Stop'
           $id = ''
@@ -76,7 +84,17 @@ jobs:
             $size = 2460626478
             $stage = 'stage_hy_original.py'
           }
-          Remove-Item Env:HY_DRIVE_ID, Env:ENTIS_DRIVE_ID -ErrorAction SilentlyContinue
+          $hyRhythm = $env:GAME_PROFILE -ceq 'hy-sr-rhythm-natural'
+          if ($hyRhythm) {
+            switch -CaseSensitive ($env:HY_RHYTHM_SOURCE) {
+              'third' { }
+              'primary' { $id = $env:HY_PRIMARY_DRIVE_ID }
+              'alternate' { $id = $env:HY_ALTERNATE_DRIVE_ID }
+              default { Write-Output 'HY_RHYTHM_SOURCE_SELECTION=UNAVAILABLE'; exit 2 }
+            }
+            Write-Output ('HY_RHYTHM_SOURCE_SELECTION=' + $env:HY_RHYTHM_SOURCE)
+          }
+          Remove-Item Env:HY_DRIVE_ID, Env:ENTIS_DRIVE_ID, Env:HY_PRIMARY_DRIVE_ID, Env:HY_ALTERNATE_DRIVE_ID -ErrorAction SilentlyContinue
           if ($id -cnotmatch '^[A-Za-z0-9_-]{20,100}$') {
             Write-Output 'NATIVE_PROFILE=SOURCE_UNAVAILABLE'
             exit 2
@@ -98,17 +116,18 @@ jobs:
             $zip = Join-Path $run 'source.zip'
             $game = Join-Path $run 'game'
             $url = 'https://drive.usercontent.google.com/download?id=' + $id + '&export=download&confirm=t'
-            if ($pairedConfig) {
+            if ($pairedConfig -or $hyRhythm) {
+              $label = if ($hyRhythm) { 'HY' } else { 'ENTIS' }
               # No headers, URLs, response bodies, or secret IDs in the log.
               $receipt = & curl.exe --silent --fail --proto '=https' --connect-timeout 20 --max-time 720 --max-filesize $size --write-out '%{response_code} %{size_download}' --output "$zip" "$url"
               $downloadExit = $LASTEXITCODE
               if ($receipt -cmatch '^([0-9]{3}) ([0-9]{1,10})$') {
-                Write-Output ('ENTIS_DOWNLOAD http=' + $Matches[1] + ' bytes=' + $Matches[2])
+                Write-Output ($label + '_DOWNLOAD http=' + $Matches[1] + ' bytes=' + $Matches[2])
               } else {
-                Write-Output 'ENTIS_DOWNLOAD=UNOBSERVED'
+                Write-Output ($label + '_DOWNLOAD=UNOBSERVED')
               }
               if ($downloadExit -eq 0 -and (Test-Path -LiteralPath $zip -PathType Leaf)) {
-                & py -3.12 -B tools/runtime_compare/entis_download_receipt.py "$zip" "$size"
+                & py -3.12 -B tools/runtime_compare/entis_download_receipt.py "$zip" "$size" "$label"
                 if ($LASTEXITCODE -ne 0) { exit 2 }
               }
             } else {
