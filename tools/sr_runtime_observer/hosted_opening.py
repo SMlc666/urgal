@@ -871,6 +871,10 @@ def inner(run, godot):
                                 or (run/".seal-enabled").exists()
                                 or pins().get("reference_mode") != "native-calibration")):
         raise ValueError("invalid matched profile worker")
+    room_admission = None
+    if port_natural_room:
+        from hosted_port_natural_pc134 import admit_room
+        room_admission = admit_room(os.environ,run,godot)
     if title_monitor and (
             not godot or matched_nosync or pins().get("reference_mode") != "native-calibration"
             or (run/".seal-enabled").exists()
@@ -1073,7 +1077,7 @@ def inner(run, godot):
                              **({"story_actor_colon": True} if story_actor_colon else {}),
                              **({"story_original_five": True} if story_original_five else {}),
                              **({"port_natural_pc134": True} if port_natural_pc134 else {}),
-                             **({"port_natural_room": True} if port_natural_room else {}))
+                             **({"port_natural_room": True, "room_admission": room_admission} if port_natural_room else {}))
 
 
 @contextlib.contextmanager
@@ -1464,9 +1468,16 @@ def capture_roles(obs, run, godot, game, common, report, *,
                   story_clear=False, story_clear_pair=False, story_late=False, story_clear_hold=False, story_room=False, story_ordinary=False, story_env12=False, story_room_pair=False, story_first_actor=False,
                   story_env12_monitor=False, story_env12_arm="enabled", actor_effects=False,
                   story_ordinary_pair=False, story_port_env12=False, story_actor_pair=False, story_actor_tail=False,
-                  story_actor_colon=False, story_original_five=False, port_natural_pc134=False, port_natural_room=False):
+                  story_actor_colon=False, story_original_five=False, port_natural_pc134=False, port_natural_room=False,
+                  room_admission=None):
     if type(port_natural_room) is not bool or (port_natural_room and port_natural_pc134 is not True):
         raise ValueError("wrong natural port room capture role")
+    if port_natural_room:
+        from hosted_port_natural_pc134 import valid_room_admission
+        if not valid_room_admission(room_admission,run,godot):
+            raise ValueError("wrong natural port room admission")
+    elif room_admission is not None:
+        raise ValueError("unexpected natural port room admission")
     if type(port_natural_pc134) is not bool or (port_natural_pc134 and (
             not (matched_nosync and virtual) or atlas is None or
             game != run/"game" or not original_digest or os.path.lexists(run/".seal-enabled")
@@ -1618,7 +1629,8 @@ def capture_roles(obs, run, godot, game, common, report, *,
         return capture(sys.modules[__name__],obs,run,godot,game,common,report)
     if port_natural_pc134:
         from hosted_port_natural_pc134 import capture, capture_room
-        return (capture_room if port_natural_room else capture)(sys.modules[__name__],obs,run,godot,game,common,report)
+        args = (sys.modules[__name__],obs,run,godot,game,common,report)
+        return capture_room(*args,admission=room_admission) if port_natural_room else capture(*args)
 
     clear_nonce = None
     if story_clear_pair or story_room_pair or story_port_env12 or story_actor_pair:
@@ -2286,12 +2298,15 @@ def main():
                                     sys.executable, "-B", __file__, "_worker", d, str(godot) if godot is not None else ""],
                                    cwd=ROOT, env=env, check=False, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if port_natural_pc134:
+            if port_natural_room:
+                from hosted_port_natural_pc134 import room_worker_result
+                story_details = room_worker_result(child.returncode,run/"report.json",read_report,limit=REPORT_MAX)
+                stage = "port_natural_pc790"
+            elif port_natural_pc134:
                 from hosted_port_natural_pc134 import published
-                story_details = published(child.returncode,run/"report.json",read_report,
-                                          **({"room": True} if port_natural_room else {}))
+                story_details = published(child.returncode,run/"report.json",read_report)
                 if story_details is not None:
-                    stage = "port_natural_pc790" if port_natural_room else "port_natural_pc134"
+                    stage = "port_natural_pc134"
                 elif child.returncode == 2:
                     _, stage = published_status(child.returncode,run/"report.json",
                                                 opening_details=opening_details,matched_nosync=True)

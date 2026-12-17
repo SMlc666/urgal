@@ -163,15 +163,16 @@ class PortNaturalFirstPause:
         return self._observe(proof,checkpoint,clock=time.monotonic_ns,sleep=time.sleep,wall=time.time_ns)
 
 
-    def continue_to_room(self,pause,checkpoint):
+    def continue_to_room(self,pause,checkpoint,*,phase_changed=None):
         """One shot inside the same worker, after the Start recorder closed.
 
         A fresh exact PC134 read still gates route entry, but no prior optical
         frame is replayed and no image/summary is allowed to grant a click.
         """
-        return self._continue_to_room(pause,checkpoint,clock=time.monotonic_ns,sleep=time.sleep)
+        return self._continue_to_room(pause,checkpoint,clock=time.monotonic_ns,sleep=time.sleep,
+                                      phase_changed=phase_changed)
 
-    def _continue_to_room(self,pause,checkpoint,*,clock,sleep):
+    def _continue_to_room(self,pause,checkpoint,*,clock,sleep,phase_changed=None):
         import hosted_port_room_route as room_route
 
         ready=self._room_ready
@@ -201,6 +202,7 @@ class PortNaturalFirstPause:
             bound.check()
             row=room_route._run(window,projection,retained,through_956=False,
                                 clock=clock,sleep=sleep,owner=bound,
-                                grab=lambda: _app_image(owner.view,window))
+                                grab=lambda: _app_image(owner.view,window),
+                                **({"phase_changed":phase_changed} if phase_changed is not None else {}))
             bound.check()
             return type(row) is dict and row == {"status":"OBSERVED","stage":room_route.room.SUCCESS}

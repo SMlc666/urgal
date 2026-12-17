@@ -1,4 +1,5 @@
 """Protected port-only natural Start→PC134 worker, after existing calibration."""
+import io
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,15 @@ STAGES = frozenset((
     "worker_not_run","source_unverified","unverified_calibration","owned_role_unverified",
     "opening_prefix_unverified","pc134_unverified","owned_teardown_unverified","private_cleanup_unverified",
 ))
+ROOM_ROUTE_FAILURES = {
+    "prefix":"room_prefix_unverified", "last_letter":"room_last_letter_unverified",
+    "transition":"room_transition_unverified", "settled_wait":"room_wait_unverified",
+}
+ROOM_WORKER_FAILURES = frozenset((
+    "room_editor_unverified","room_calibration_unverified","room_restore_unverified",
+    "room_worker_timeout","room_worker_untrusted_exit","room_worker_report_missing",
+    "room_worker_report_invalid","room_worker_report_unavailable",
+))
 _IO = (OSError,ValueError,RuntimeError,TypeError,KeyError,AttributeError,SubprocessError)
 
 
@@ -46,9 +56,32 @@ def authorized_worker(env):
                 "PULSE_SERVER","PULSE_SINK","PULSE_SOURCE")))
 
 
+_ROOM_ADMISSION_KEY=object()
+
+
+class _RoomAdmission:
+    __slots__=("key","run","godot","used")
+
+    def __init__(self,run,godot,key):
+        self.key,self.run,self.godot,self.used=key,run,godot,False
+
+
+def admit_room(env,run,godot):
+    """Mint only at the already qualified inner worker entry, before calibration."""
+    if not authorized_worker(env):
+        raise Unobserved("port_natural_room_scope")
+    return _RoomAdmission(run,godot,_ROOM_ADMISSION_KEY)
+
+
+def valid_room_admission(admission,run,godot):
+    return (type(admission) is _RoomAdmission and admission.key is _ROOM_ADMISSION_KEY
+            and admission.run is run and admission.godot==godot and admission.used is False)
+
+
 def result(stage,*,room=False):
     success=ROOM_OBSERVED if room else OBSERVED
-    valid_stages=STAGES | {"pc790_unverified"} if room else STAGES
+    valid_stages=(STAGES | {"pc790_unverified"} | frozenset(ROOM_ROUTE_FAILURES.values())
+                  | ROOM_WORKER_FAILURES) if room else STAGES
     if stage != success and stage not in valid_stages:
         raise ValueError("invalid port pause status")
     row={"profile":ROOM_PROFILE if room else PROFILE,"role":"port",
@@ -65,14 +98,71 @@ def published(rc,path,read_report,*,room=False):
     try:
         with path.open("rb") as stream:
             row=read_report(stream)
-        if type(row) is not dict or type(row.get("stage")) is not str:
-            return None
-        checked=result(row["stage"],room=room)
-        if row==checked and ("start_pairs" not in row or type(row["start_pairs"]) is int):
-            return checked
+        return _published_row(row,room=room)
     except _IO:
         pass
     return None
+
+
+def _published_row(row,*,room):
+    if type(row) is not dict or type(row.get("stage")) is not str:
+        return None
+    checked=result(row["stage"],room=room)
+    if row==checked and ("start_pairs" not in row or type(row["start_pairs"]) is int):
+        return checked
+    return None
+
+
+def room_worker_result(rc,path,read_report,*,limit):
+    """Fixed room-only exit/receipt classification; never reads stderr."""
+    fail=lambda reason: result(reason,room=True)
+    if type(rc) is not int or rc!=2:
+        return fail("room_worker_timeout" if type(rc) is int and rc==124 else "room_worker_untrusted_exit")
+    try:
+        flags=os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(path,flags),"rb") as report:
+            before=os.fstat(report.fileno())
+            if (not stat.S_ISREG(before.st_mode) or before.st_uid!=os.geteuid()
+                    or stat.S_IMODE(before.st_mode)!=0o600 or before.st_nlink!=1):
+                return fail("room_worker_report_invalid")
+            if before.st_size==0:
+                return fail("room_worker_report_missing")
+            if not 0 < before.st_size <= limit:
+                return fail("room_worker_report_invalid")
+            raw=report.read(limit+1)
+            after=os.fstat(report.fileno())
+            if (len(raw)!=before.st_size or before.st_size!=after.st_size
+                    or (before.st_mtime_ns,before.st_ctime_ns)!=(after.st_mtime_ns,after.st_ctime_ns)):
+                return fail("room_worker_report_invalid")
+    except FileNotFoundError:
+        return fail("room_worker_report_missing")
+    except OSError:
+        return fail("room_worker_report_unavailable")
+    try:
+        row=read_report(io.BytesIO(raw))
+        # Compatibility for the existing worker's own startup/calibration/
+        # restore envelopes. Only phase is disclosed, and no success is possible.
+        if row=={"status":"NOT_RUN","first":"driver_startup"}:
+            return fail("room_editor_unverified")
+        if (type(row) is dict and set(row)=={"status","first","opening_phase"}
+                and row["status"]=="NOT_RUN" and type(row["first"]) is str):
+            if row["opening_phase"]=="CALIBRATION":
+                from native_opening_calibration import TERMINALS as CAL_TERMINALS
+                from wine_virtual_desktop import TERMINALS as VIRTUAL_TERMINALS
+                if row["first"] in set(CAL_TERMINALS) | set(VIRTUAL_TERMINALS) | {
+                        "driver_startup","opening_stage_failed","native_wait_invalid",
+                        "opening_child_timeout","opening_child_signalled",
+                        "native_calibration_start_hover_unverified"}:
+                    return fail("room_calibration_unverified")
+            if (row["opening_phase"]=="RESTORE_AFTER_CALIBRATION"
+                    and row["first"] in {"opening_stage_failed","source_diagnostic_nosync_ini_unverified"}):
+                return fail("room_restore_unverified")
+        checked=_published_row(row,room=True)
+        if checked is not None and checked["stage"] not in ROOM_WORKER_FAILURES:
+            return checked
+    except _IO:
+        pass
+    return fail("room_worker_report_invalid")
 
 
 def _private(path, *, dir=True):
@@ -121,14 +211,17 @@ def capture(h,obs,run,godot,game,common,report):
     return _capture(h,obs,run,godot,game,common,report,to_room=False)
 
 
-def capture_room(h,obs,run,godot,game,common,report):
+def capture_room(h,obs,run,godot,game,common,report,*,admission=None):
     """Separate worker entry; no ordinary callback or report can invoke it.
 
     The caller retains exact owner/main, cache-only NoSync and private
     native reference calibration admission before entering it.
     """
-    if not authorized_worker(os.environ):
+    # owned_role deliberately scrubs the host environment for calibration.
+    # Do not restore those variables or allow ambient state to mint authority.
+    if not valid_room_admission(admission,run,godot):
         raise Unobserved("port_natural_room_scope")
+    admission.used=True
     return _capture(h,obs,run,godot,game,common,report,to_room=True)
 
 
@@ -166,6 +259,10 @@ def _capture(h,obs,run,godot,game,common,report,*,to_room):
         _no_seal(run)
         checkpoint()
 
+    def route_phase(phase):
+        nonlocal stage
+        stage=ROOM_ROUTE_FAILURES[phase]
+
     def observe_role():
         nonlocal process,exited_body,stage
         with h.owned_role(obs,run,"port","port",godot,game,common,
@@ -198,7 +295,7 @@ def _capture(h,obs,run,godot,game,common,report,*,to_room):
                 raise Unobserved("port_natural_pause")
             if to_room:
                 stage="pc790_unverified"
-                if first.continue_to_room(pause,step) is not True or role(pause.window) is not epoch:
+                if first.continue_to_room(pause,step,phase_changed=route_phase) is not True or role(pause.window) is not epoch:
                     raise Unobserved("port_natural_room")
                 stage=ROOM_OBSERVED
             else:
@@ -209,8 +306,11 @@ def _capture(h,obs,run,godot,game,common,report,*,to_room):
         observe_role()
         if (display_live is None or display_live() is not False or process is None or process.poll() is None):
             stage="owned_teardown_unverified"
-    except _IO:
-        if exited_body:
+    except Exception as exc:
+        if not to_room and not isinstance(exc,_IO):
+            raise
+        if exited_body or (to_room and process is not None and (
+                process.poll() is None or display_live is None or display_live() is not False)):
             stage="owned_teardown_unverified"
     finally:
         # Preserve the actual first refusal unless teardown itself is

@@ -53,3 +53,19 @@ sequence, summary/duplicate/foreign receipt, lost epoch in a timer bracket,
 partial room status, and a still-live process. They cannot substitute for a real
 hosted PC790 run. The existing hosted generated PC134 graphical check and
 authored PC134 run are separate from these controls.
+
+## Runner admission and failure reporting
+
+The runner must retain its room-only admission in-process from the verified
+inner worker entry. The original reference role intentionally replaces the
+process environment. The room worker uses the previously bound one-shot
+admission after calibration and exact restore; it neither relies on nor
+repopulates GitHub context variables in an owned game process.
+
+The room result distinguishes editor import, original-reference calibration and
+post-calibration restore from the port's owned role, PC134, prefix, last letter,
+room-transition, settled-room and teardown failures. A child exit outside the
+receipt protocol or a missing or invalid private report cannot count as any
+observed endpoint. Stdout and stderr of the child remain suppressed, and no raw
+fields are exported. Route phase labels are in memory only, with no new I/O in
+any timed sample.

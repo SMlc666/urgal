@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -375,8 +376,17 @@ class HostTests(unittest.TestCase):
         cache=next(line for line in lines if line.strip().startswith("SR_OPENING_ORIGINAL_CACHE_MODE:"))
         self.assertIn(excluded,cache)
         self.assertIn("steps.opening_cache_restore.outputs.cache-matched-key == steps.opening_cache_key.outputs.key",cache)
-        self.assertIn(excluded+" || (steps.opening_cache_restore.outputs.cache-hit == 'true' && "
-                      "steps.opening_cache_restore.outputs.cache-matched-key == steps.opening_cache_key.outputs.key)) && (",cache)
+        predicate = re.escape(excluded)
+        hit_and_same_key = re.escape(
+            "(steps.opening_cache_restore.outputs.cache-hit == 'true' && "
+            "steps.opening_cache_restore.outputs.cache-matched-key == steps.opening_cache_key.outputs.key)"
+        )
+        # Grouped cache-only modes can share the same strict exact restore
+        # gate. The original-five exclusion still must be an AND term on
+        # the left of the OR with the complete hit-and-key predicate.
+        term = r"inputs\.mode != '[a-z0-9-]+'"
+        group = r"\(?" + rf"(?:{term} && )*" + predicate + rf"(?: && {term})*" + r"\)?"
+        self.assertRegex(cache, r"\(" + group + r" \|\| " + hit_and_same_key + r"\) && \(")
 
     def test_wrong_private_display_roles_refuse_before_spawn(self):
         for name,side,virt,extra in (("calibration","original",True,{}),("port","port",True,{}),
