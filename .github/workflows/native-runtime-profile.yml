@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Capture the selected owned original game
+      - name: Compare the two owned runtimes through the game profile
         shell: pwsh
         env:
           GAME_PROFILE: ${{ inputs.profile }}
@@ -58,7 +58,18 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 2 }
             Remove-Item -LiteralPath $zip
             Remove-Item Env:ORIGINAL_DRIVE_ID
-            & py -3.12 -B tools/runtime_compare/capture_entis_title.py "$game"
+            $godotZip = Join-Path $run 'godot.zip'
+            $godotRoot = Join-Path $run 'godot'
+            & curl.exe --silent --fail --location --max-redirs 4 --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 150 --max-filesize 83764371 --output "$godotZip" 'https://github.com/godotengine/godot-builds/releases/download/4.7-stable/Godot_v4.7-stable_win64.exe.zip'
+            if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $godotZip).Length -ne 83764371 -or
+                (Get-FileHash -Algorithm SHA256 -LiteralPath $godotZip).Hash -cne '02A5312236F4E0209C78BCB2F52135B1963E6B8888C873C9CEE81459E60BCD71') {
+              Write-Output 'NATIVE_PROFILE=PORT_RUNTIME_UNVERIFIED'
+              exit 2
+            }
+            Expand-Archive -LiteralPath $godotZip -DestinationPath $godotRoot
+            Remove-Item -LiteralPath $godotZip
+            $godot = Join-Path $godotRoot 'Godot_v4.7-stable_win64_console.exe'
+            & py -3.12 -B tools/runtime_compare/compare_entis_owned.py "$game" "$godot" "$run"
             exit $LASTEXITCODE
           } finally {
             Remove-Item -LiteralPath $run -Recurse -Force
