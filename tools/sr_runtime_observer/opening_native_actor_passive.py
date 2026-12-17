@@ -18,7 +18,8 @@ class Endpoint:
 
 
 def passive(endpoint, sample, verify_lease, checkpoint, *, clock, sleep, role="original", classify_static=False,
-            cadence=None, cadence_ready=None, sample_diagnostic=None, lease_diagnostic=None):
+            cadence=None, cadence_ready=None, sample_diagnostic=None, lease_diagnostic=None,
+            verified_cohort=None):
     """Sample only under a caller-owned uninterrupted original acquisition lease.
 
     The callback returns Sample for the same role and independently
@@ -44,7 +45,8 @@ def passive(endpoint, sample, verify_lease, checkpoint, *, clock, sleep, role="o
 
     if (role not in ("original","port") or (classify_static and role != "port")
             or type(endpoint) is not Endpoint or endpoint.scope is None
-            or not valid(endpoint.interval,55) or not callable(sample) or not callable(verify_lease)):
+            or not valid(endpoint.interval,55) or not callable(sample) or not callable(verify_lease)
+            or (verified_cohort is not None and (role != "original" or not callable(verified_cohort)))):
         return lease_failure("actor_effect_endpoint","port_collect_endpoint")
     try:
         prior = endpoint.interval.end
@@ -92,6 +94,11 @@ def passive(endpoint, sample, verify_lease, checkpoint, *, clock, sleep, role="o
                     _verified(ticket,endpoint,take,lambda exact: exact is take)
             except (OSError,ValueError,TypeError,RuntimeError,AttributeError):
                 pass  # An optional cadence refusal cannot erase presence.
-        return evaluate(take,verify_take=lambda candidate: candidate is take,classify_static=classify_static)
+        result = evaluate(take,verify_take=lambda candidate: candidate is take,classify_static=classify_static)
+        if verified_cohort is not None and result["status"] in ("OBSERVED","PARTIAL"):
+            # Both statuses passed the Take time/shape/typed checks and
+            # unchanged controls. Bind identity, not a status supplied by a caller.
+            verified_cohort(endpoint,result)
+        return result
     except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
         return lease_failure("actor_effect_bracket","port_collect_exception")

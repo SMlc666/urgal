@@ -9,7 +9,7 @@ import re
 from subprocess import SubprocessError
 
 import opening_a01_first_actor as actor
-from hosted_story_actor_motion import validate as passive_result
+from hosted_story_actor_motion import redeem_original_five, validate as passive_result
 from opening_a01_actor_tail_bridge import PassiveClose
 from opening_a01_ordinary_batch_ledger import Lease, _outline
 from opening_a01_original_five_arm import WAITS, observe_original_five
@@ -69,6 +69,8 @@ class Attempt:
         self._capture = self._called = self._finished = self._solved = False
         self._lease_lost = False
         self._failure = None
+        self._passive_key = object()
+        self._passive_receipt = None
 
     def _live(self):
         live = self._fixture() is True
@@ -83,15 +85,17 @@ class Attempt:
         self._capture = True
         if not self._live():
             raise Unobserved("original_five_receiver")
-        return actor.capture(obs,run,game,self._process,str(self._expected[1]),effects=True,tail=self._after_close)
+        return actor.capture(obs,run,game,self._process,str(self._expected[1]),effects=True,
+                             original_five_tail=(self._passive_key,self._after_close))
 
-    def _after_close(self, closed, checkpoint, verify_process):
+    def _after_close(self, grant, checkpoint, verify_process):
         if not self._capture or self._called or self._finished:
             self._solved = False
             raise Unobserved("original_five_once")
         self._called = True
         checkpoint()
         try:
+            closed,effects,accepted = redeem_original_five(self._passive_key,grant)
             if type(closed) is not PassiveClose or _receiver(closed.window) != self._expected:
                 raise Unobserved("original_five_receiver")
             plan = deepcopy(self._plan)
@@ -109,6 +113,8 @@ class Attempt:
             row = observe_original_five(closed,plan,checkpoint,verify_plan=lambda p:p is plan and self._plan == p,
                 verify_process=verify_process,verify_fixture=fixture,verify_receiver=receiver)
             self._solved = (type(row) is dict and row == _SEALED and type(row["checked_prefix_edges"]) is int)
+            if self._solved:
+                self._passive_receipt = effects,accepted
         except _IO_FAILURES as exc:
             self._solved = False
             self._failure = refusal(exc)
@@ -141,5 +147,7 @@ class Attempt:
             return False
         if set(row) != {"status","stage","effects"} or (row["status"],row["stage"]) != ("OBSERVED",actor.SUCCESS):
             return False
-        effects = passive_result(row["effects"])
-        return effects is not None and effects["status"] == "OBSERVED"
+        if self._passive_receipt is None:
+            return False
+        exact,accepted = self._passive_receipt
+        return row["effects"] is exact and passive_result(exact) == accepted

@@ -1,4 +1,5 @@
 """Generated handoff controls. No X11, game, private hosted resources or public credit."""
+from copy import deepcopy
 from dataclasses import replace
 import json
 from types import SimpleNamespace
@@ -6,7 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import hosted_original_five_rehearsal as m
-from hosted_story_actor_motion import EFFECTS, NOT_RUN
+from hosted_story_actor_motion import EFFECTS, NOT_RUN, _OriginalFiveGrant, _issue_original_five
 from opening_a01_ordinary_batch_ledger import Lease, Refused
 from opening_a01_actor_tail_diagnostic import prefix
 from opening_escape_stable import Unobserved
@@ -29,13 +30,23 @@ class Harness:
         self.output = m.DETAIL + json.dumps(self.generated.snap.plan).encode("ascii")
         self.attempt = m.Attempt(self.process,self.window,0,self.output,fixture_live=self.fixture,disposed=self.disposed)
 
-    def run(self, closed=None, twice=False):
-        def at_actor(obs,run,game,process,xid,*,effects,tail):
+    def run(self, closed=None, twice=False, *, partial=False, fault=None):
+        motion=deepcopy(OBSERVED["effects"])
+        if partial:
+            motion["status"]="PARTIAL"
+            motion["effects"]["feather"]="NOT_RUN"
+        receipt=self.before if closed is None else closed
+        def at_actor(obs,run,game,process,xid,*,effects,original_five_tail):
             assert process is self.process and xid == str(self.window.xid) and effects is True
-            tail(self.before if closed is None else closed,self.check,self.verify_process)
+            key,tail=original_five_tail
+            deliver=lambda grant:tail(grant,self.check,self.verify_process)
+            if fault=="forged":
+                deliver(_OriginalFiveGrant(key,receipt,motion))
+            else:
+                _issue_original_five((object() if fault=="wrong_key" else key,deliver),receipt,motion)
             if twice:
-                tail(self.before,self.check,self.verify_process)
-            return OBSERVED
+                _issue_original_five((key,deliver),receipt,motion)
+            return {**OBSERVED,"effects":deepcopy(motion) if fault=="copied_row" else motion}
 
         with patch.object(m.actor,"capture",side_effect=at_actor):
             return self.attempt.capture(object(),object(),object())
@@ -70,6 +81,28 @@ class HostedOriginalFiveRehearsalTests(unittest.TestCase):
         self.assertEqual(arm.call_count,1)
         self.assertEqual(h.generated.issued,[KEY_PRESS,KEY_RELEASE]*5)
         self.assertFalse(h.attempt.after_teardown(OBSERVED,h.check))
+
+    def test_bound_partial_runs_exact_five_without_upgrading_any_effect(self):
+        h=Harness()
+        with patch.object(m,"observe_original_five",side_effect=h.local_arm) as arm:
+            row=h.run(partial=True)
+            self.assertEqual(row["effects"]["status"],"PARTIAL")
+            self.assertEqual(row["effects"]["effects"]["feather"],"NOT_RUN")
+            self.assertTrue(h.attempt.after_teardown(row,h.check))
+        arm.assert_called_once()
+        self.assertEqual(h.generated.issued,[KEY_PRESS,KEY_RELEASE]*5)
+
+    def test_forged_wrong_attempt_or_copied_partial_cannot_credit_dialogue(self):
+        for fault in ("forged","wrong_key","copied_row"):
+            h=Harness()
+            with self.subTest(fault=fault),patch.object(m,"observe_original_five",side_effect=h.local_arm) as arm:
+                row=h.run(partial=True,fault=fault)
+                self.assertFalse(h.attempt.after_teardown(row,h.check))
+                if fault=="copied_row":
+                    arm.assert_called_once()  # Valid live grant; final public row did not match.
+                else:
+                    arm.assert_not_called()
+                    self.assertEqual(h.generated.issued,[])
 
     def test_changed_receiver_dead_fixture_and_missing_passive_never_reach_arm(self):
         for fault in ("desktop","dead","no_close"):

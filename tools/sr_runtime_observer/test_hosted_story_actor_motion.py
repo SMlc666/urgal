@@ -1,12 +1,16 @@
 """Generated checks for the PC1162 original-only receiver and opt-in side evidence."""
+from copy import deepcopy
 import io
 import struct
 import unittest
 from unittest.mock import Mock, patch
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 
 import hosted_story_actor_motion as m
 import native_story_trigger as native_story
+import opening_native_actor_passive as collector
+import test_opening_actor_effects as effects_test
+from PIL import Image
 import opening_a01_first_actor as actor
 from opening_escape_stable import Unobserved
 from test_opening_a01_first_actor import Route
@@ -159,6 +163,104 @@ class ActorMotion(unittest.TestCase):
                     {**result,"status":"OBSERVED"}, {**result,"reason":"private"},
                     {**result,"effects":{**result["effects"],"phase":1}}):
             self.assertIsNone(m.validate(bad))
+
+    def test_original_five_grant_requires_verified_cohort_and_closed_final_lease(self):
+        for fault in (None,"legacy","missing_book","binding","incomplete_end","context","invalid",
+                      "forged_cohort","copied_cohort","changed_controls","black"):
+            with self.subTest(fault=fault):
+                self._five_capture(fault)
+
+    def _five_capture(self,fault):
+        route=Route()
+        route.steps=list(actor.WAITS[:-1])
+        route.up=0
+        frame=route.acquire()  # Actor route authority is tested separately.
+
+        class Window:
+            xid=102
+            desktop_binding=(100,101)
+
+        window,native=Window(),Mock()
+        binding=(1,2,3,4,bytes((11,27,18,6)))
+        listen=Mock(context=2,state="ready",error=False,pair=Mock(invalid=False))
+        def finish():
+            listen.state="ready" if fault=="incomplete_end" else "ended"
+            listen.pair.invalid=fault=="invalid"
+        listen.finish.side_effect=finish
+
+        @contextmanager
+        def rec(*args,**kwargs):
+            yield listen
+            if fault!="context":
+                listen.context=0
+
+        with patch.object(effects_test,"REGIONS",collector.REGIONS):
+            take=effects_test.scene(missing="feather",text_flash=fault=="changed_controls")
+        n=0
+        owner=Mock()
+        key=object()
+        admitted=[]
+
+        def grab(_):
+            nonlocal n
+            image=frame.image.copy()
+            for (x,y,r,b),pixels in zip(collector.REGIONS,take.frames[n%len(take.frames)].crops):
+                image.paste(Image.frombytes("RGB",(r-x,b-y),pixels),(x,y))
+            if n and fault=="missing_book":
+                image.paste((0,0,0),m.MES_BOOK)
+            if n and fault=="black":
+                image=Image.new("RGB",frame.image.size)
+            n+=1
+            route.now+=1_000_000
+            return image.tobytes()
+
+        def stamp(_,**kwargs):
+            return None if fault=="binding" and owner.call_count>=2 else binding
+
+        def sample_passive(*args,**kwargs):
+            if fault=="forged_cohort":
+                kwargs.pop("verified_cohort")
+            row=collector.passive(*args,**kwargs)
+            if fault=="changed_controls":
+                self.assertEqual(row["reason"],"changed_control_regions")
+            return deepcopy(row) if fault=="copied_cohort" else row
+
+        def receive(grant):
+            self.assertEqual(listen.context,0)
+            admitted.append(m.redeem_original_five(key,grant))
+            with self.assertRaises(Unobserved):
+                m.redeem_original_five(key,grant)
+
+        legacy=Mock()
+        opt={"after_close":legacy} if fault=="legacy" else {"original_five_close":(key,receive)}
+        with (patch.object(m,"VirtualOpeningWindow",Window),patch.object(m,"recorder",side_effect=rec),
+              patch.object(m,"_bind"),patch.object(m,"Display") as display,
+              patch.object(m,"checked_hierarchy",return_value=False),
+              patch.object(m,"room_art",side_effect=lambda image:image.getbbox() is not None),
+              patch.object(m,"stable_native",side_effect=stamp),patch.object(m,"passive",side_effect=sample_passive)):
+            display.return_value.grab.side_effect=grab
+            out=m.capture_motion(window,native,route.scope,frame,lambda:None,owner,
+                                 clock=lambda:route.now,sleep=lambda _:route.sleep(.032),**opt)
+        legacy.assert_not_called()
+        listen.send.assert_not_called()
+        if fault is None:
+            self.assertEqual(out["status"],"PARTIAL")
+            self.assertEqual(out["effects"]["feather"],"NOT_RUN")
+            (closed,exact,normalized),=admitted
+            self.assertIs(exact,out)
+            self.assertEqual(normalized,out)
+            self.assertIs(closed.terminal,frame)
+            self.assertIs(closed.owner,native)
+            self.assertIs(closed.window,window)
+            self.assertEqual(closed.native_binding,binding)
+        else:
+            self.assertEqual(admitted,[])
+            reasons={"missing_book":"actor_effect_scope","binding":"actor_effect_scope",
+                     "black":"actor_effect_bracket","changed_controls":"actor_effect_bracket"}
+            if fault in reasons:
+                self.assertEqual(out["reason"],reasons[fault])
+            else:
+                self.assertEqual(out["status"],"PARTIAL")
 
     def test_sidecar_requires_owned_uncovered_stable_receiver(self):
         r = Route()

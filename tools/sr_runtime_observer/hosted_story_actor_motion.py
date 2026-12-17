@@ -1,5 +1,7 @@
 """Same-role original PC1162 passive capture. No input, launcher or raw output."""
 import time
+from dataclasses import dataclass
+from weakref import WeakSet
 from struct import unpack
 from subprocess import SubprocessError
 
@@ -212,13 +214,52 @@ class PassiveActorInput(Recorder):
         super().close()
 
 
+@dataclass(frozen=True,eq=False)
+class _OriginalFiveGrant:
+    key: object
+    closed: object
+    effects: dict
+
+
+_ORIGINAL_FIVE_GRANTS = WeakSet()
+
+
+def valid_original_five_close(request):
+    return (type(request) is tuple and len(request) == 2 and type(request[0]) is object
+            and callable(request[1]))
+
+
+def _issue_original_five(request, closed, effects):
+    # Only the passive producer issues this synchronous, scoped grant.
+    grant = _OriginalFiveGrant(request[0],closed,effects)
+    _ORIGINAL_FIVE_GRANTS.add(grant)
+    try:
+        request[1](grant)
+    finally:
+        _ORIGINAL_FIVE_GRANTS.discard(grant)
+
+
+def redeem_original_five(key, grant):
+    if (type(grant) is not _OriginalFiveGrant or grant.key is not key
+            or grant not in _ORIGINAL_FIVE_GRANTS):
+        raise Unobserved("original_five_receiver")
+    _ORIGINAL_FIVE_GRANTS.remove(grant)
+    accepted = validate(grant.effects)
+    if accepted is None or accepted["status"] not in ("OBSERVED","PARTIAL"):
+        raise Unobserved("original_five_receiver")
+    return grant.closed,grant.effects,accepted
+
+
 def capture_motion(window,native,scope,terminal,checkpoint,verify_owner,*,clock=time.monotonic_ns,sleep=time.sleep,
-                   after_close=None,cadence=None):
+                   after_close=None,cadence=None,original_five_close=None):
     """The verified terminal frame is from the actual in-process story route."""
     if cadence is not None and after_close is not None:
         raise ValueError("colon cadence and actor tail are mutually exclusive")
     if (after_close is not None and not callable(after_close)):
         raise TypeError("invalid private actor tail continuation")
+    if original_five_close is not None and (
+            after_close is not None or cadence is not None or not valid_original_five_close(original_five_close)):
+        raise ValueError("invalid original-five passive request")
     if (not isinstance(window,VirtualOpeningWindow) or type(terminal) is not Sample
             or terminal.scope is not scope or terminal.before != WAITS[-1] or terminal.after != WAITS[-1]):
         return refusal("actor_effect_endpoint")
@@ -272,10 +313,13 @@ def capture_motion(window,native,scope,terminal,checkpoint,verify_owner,*,clock=
             anchor = Endpoint(scope,sample().interval)
             if book is not None:
                 book=Book()  # The anchor does not count as sampled liveness.
+            if original_five_close is not None:
+                book_seen = False  # The preceding anchor cannot witness the cohort's book.
             calls = 0
             drained = False
+            final_lease = verified_cohort = None
             def verify_lease(candidate):
-                nonlocal calls,drained
+                nonlocal calls,drained,final_lease
                 if candidate is not anchor or calls >= 2:
                     return False
                 calls += 1
@@ -283,11 +327,23 @@ def capture_motion(window,native,scope,terminal,checkpoint,verify_owner,*,clock=
                     listen.finish()  # Drain through END before evaluating crops.
                     drained = listen.state == "ended" and not listen.error and not listen.pair.invalid
                     verify_owner()
-                    return book_seen and stable_native(native._read) == binding
+                    qualified = book_seen and stable_native(native._read) == binding
+                    if drained and qualified:
+                        final_lease = anchor
+                    return qualified
                 return True
+
+            def qualify_cohort(endpoint, result):
+                nonlocal verified_cohort
+                # Only the collector that actually evaluated the Take
+                # issues this callback, after final lease verification.
+                if endpoint is anchor and final_lease is anchor and verified_cohort is None:
+                    verified_cohort = result
 
             side = ({"cadence":cadence,"cadence_ready":lambda: drained and book is not None and book.live()}
                     if cadence is not None else {})
+            if original_five_close is not None:
+                side["verified_cohort"] = qualify_cohort
             row = passive(anchor,sample,verify_lease,checkpoint,clock=clock,sleep=sleep,**side)
             if calls != 2 and row["status"] != "NOT_RUN":
                 return refusal("actor_effect_scope")
@@ -304,6 +360,12 @@ def capture_motion(window,native,scope,terminal,checkpoint,verify_owner,*,clock=
             and result["status"] == "OBSERVED"):
         from opening_a01_actor_tail_bridge import PassiveClose
         after_close(PassiveClose(window,scope,terminal,clock(),native,native_binding=binding))
+    if (original_five_close is not None and calls == 2 and drained and final_lease is anchor
+            and verified_cohort is row and not listen.context and not listen.error and not listen.pair.invalid
+            and result["status"] in ("OBSERVED","PARTIAL")):
+        from opening_a01_actor_tail_bridge import PassiveClose
+        closed = PassiveClose(window,scope,terminal,clock(),native,native_binding=binding)
+        _issue_original_five(original_five_close,closed,result)
     return result
 
 

@@ -228,7 +228,7 @@ def observe(proof, scope, sample, click, checkpoint, *, clock, sleep, passive_ef
     return {"status":"OBSERVED","stage":SUCCESS,"effects":effects}
 
 
-def capture(obs,run,game,process,xid,*,effects=False,tail=None,cadence=None):
+def capture(obs,run,game,process,xid,*,effects=False,tail=None,cadence=None,original_five_tail=None):
     """Continue only inside the qualified ENV12 role, not from a public row."""
     import subprocess
     import time
@@ -241,6 +241,11 @@ def capture(obs,run,game,process,xid,*,effects=False,tail=None,cadence=None):
         raise ValueError("colon cadence requires the original passive role without actor tail")
     if tail is not None and (effects is not True or not callable(tail)):
         raise ValueError("tail requires the private passive actor route")
+    if original_five_tail is not None:
+        from hosted_story_actor_motion import valid_original_five_close
+        if (effects is not True or tail is not None or cadence is not None
+                or not valid_original_five_close(original_five_tail)):
+            raise ValueError("original-five requires its exclusive private passive actor route")
 
     def continuation(window,native,checkpoint,proof):
         scope = proof.scope
@@ -281,7 +286,10 @@ def capture(obs,run,game,process,xid,*,effects=False,tail=None,cadence=None):
                 passive_callback["passive_effects"] = lambda terminal: capture_motion(
                     window,native,scope,terminal,checkpoint,verify_owner,clock=clock,sleep=time.sleep,
                     **({"after_close":lambda closed:tail(closed,checkpoint,verify_process)} if tail is not None else {}),
-                    **({"cadence":cadence} if cadence is not None else {}))
+                    **({"cadence":cadence} if cadence is not None else {}),
+                    **({"original_five_close":(original_five_tail[0],
+                           lambda grant:original_five_tail[1](grant,checkpoint,verify_process))}
+                       if original_five_tail is not None else {}))
             row = observe(proof,scope,acquire,lambda approve:actuate(window,approve,checkpoint),
                           checkpoint,clock=clock,sleep=time.sleep,**passive_callback)
             record_scope(window)
