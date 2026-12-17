@@ -1,5 +1,5 @@
 # A one-time unmodified vendor package evaluation on an ephemeral CI VM.
-# Never changes kernel signing, trust stores, service startup type, or defaults.
+# Does not change kernel signing, trust stores, or service startup types.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 function Require-Native([string]$Step) {
@@ -55,13 +55,32 @@ try {
     Write-Output 'WINDOWS_RENDER_PHASE=register_device'
     & (Join-Path $build 'Release/register_cable.exe') "$inf"
     Require-Native 'register'
-    $ready = 0
+    $selection = 'pending'
     foreach ($n in 1..24) {
+        $selection = [UrgalRenderEndpoint]::SelectOneActiveCable()
+        if ($selection -notin @('cable_inactive', 'no_render_endpoints', 'no_cable_match')) { break }
+        Start-Sleep -Milliseconds 500
+    }
+    Write-Output "WINDOWS_RENDER_SELECTION=$selection"
+    if ($selection -notin @('selected', 'already_default')) {
+        # Classify the expected media devnode without dumping other device names or IDs.
+        $devices = @(Get-PnpDevice -PresentOnly -Class MEDIA -ErrorAction SilentlyContinue |
+            Where-Object { $_.FriendlyName -eq 'VB-Audio Virtual Cable' })
+        if ($devices.Count -eq 1) {
+            $problem = Get-PnpDeviceProperty -InstanceId $devices[0].InstanceId -KeyName 'DEVPKEY_Device_ProblemCode' -ErrorAction SilentlyContinue
+            if ($null -ne $problem -and ($problem.Data -is [uint32] -or $problem.Data -is [int32])) {
+                Write-Output ('WINDOWS_RENDER_PNP_PROBLEM={0}' -f $problem.Data)
+            }
+        }
+        throw 'windows-render: no verified active default cable'
+    }
+    $ready = 0
+    foreach ($n in 1..12) {
         if ([UrgalRenderEndpoint]::BothDefaultRolesAreCable()) { $ready++ } else { $ready = 0 }
         if ($ready -ge 2) { break }
         Start-Sleep -Milliseconds 500
     }
-    if ($ready -lt 2) { throw 'windows-render: virtual cable did not become the active default render endpoint' }
+    if ($ready -lt 2) { throw 'windows-render: default roles did not settle' }
     Write-Output 'WINDOWS_RENDER_ENDPOINT=PASS roles=console,multimedia device=vendor_cable'
     $wow = Join-Path $env:SystemRoot 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe'
     $probe = Join-Path $PSScriptRoot '../../hosted_windows_directsound/run.ps1'

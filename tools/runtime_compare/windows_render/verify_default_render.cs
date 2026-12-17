@@ -6,6 +6,10 @@ public static class UrgalRenderEndpoint
     private static readonly Guid Enumerator = new Guid("bcde0395-e52f-467c-8e3d-c4579291692e");
     private static readonly Guid EnumeratorIid = new Guid("a95664d2-9614-4f35-a746-de8db63617e6");
     private static readonly Guid FriendlyName = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0");
+    private static readonly Guid InterfaceName = new Guid("026e516e-b814-414b-83cd-856d6fef4822");
+    // Shell's default-device selection COM interface (not a public SDK API).
+    private static readonly Guid Policy = new Guid("870af99c-171d-4f9e-af0d-e63df40c2bc9");
+    private static readonly Guid PolicyIid = new Guid("f8679f50-850a-41cf-9c72-430f290290c8");
     [StructLayout(LayoutKind.Sequential)]
     private struct Key { public Guid Fmt; public uint Id; }
     [StructLayout(LayoutKind.Explicit, Size=24)]
@@ -19,6 +23,14 @@ public static class UrgalRenderEndpoint
     [DllImport("ole32.dll")] private static extern int CoCreateInstance(ref Guid clsid, IntPtr outer,
         uint context, ref Guid id, out IntPtr result);
     [DllImport("ole32.dll")] private static extern int PropVariantClear(ref Value v);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int EnumEndpoints(IntPtr obj, int flow, uint mask, out IntPtr result);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int Count(IntPtr obj, out uint result);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int Item(IntPtr obj, uint index, out IntPtr result);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet=CharSet.Unicode)]
+    private delegate int Select(IntPtr obj, [MarshalAs(UnmanagedType.LPWStr)] string id, int role);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int Endpoint(IntPtr obj, int flow, int role, out IntPtr result);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -36,33 +48,108 @@ public static class UrgalRenderEndpoint
             Marshal.ReadIntPtr(Marshal.ReadIntPtr(obj), method * IntPtr.Size), typeof(T));
     }
 
-    private static string CableId(IntPtr enumeration, int role)
+    private static string Text(IntPtr store, Key key)
     {
-        IntPtr device = IntPtr.Zero, store = IntPtr.Zero, id = IntPtr.Zero;
         Value value = new Value();
         try {
-            if (Bind<Endpoint>(enumeration, 4)(enumeration, 0, role, out device) != 0 || device == IntPtr.Zero)
-                return null;
-            uint state;
-            if (Bind<State>(device, 6)(device, out state) != 0 || state != 1)
-                return null;
+            if (Bind<Read>(store, 5)(store, ref key, out value) != 0 ||
+                value.Kind != 31 || value.Pointer == IntPtr.Zero) return null;
+            return Marshal.PtrToStringUni(value.Pointer);
+        } finally { PropVariantClear(ref value); }
+    }
+
+    private static string ApprovedCable(IntPtr device)
+    {
+        IntPtr store = IntPtr.Zero, id = IntPtr.Zero;
+        try {
             if (Bind<Store>(device, 4)(device, 0, out store) != 0 || store == IntPtr.Zero)
                 return null;
-            Key key = new Key { Fmt=FriendlyName, Id=14 };
-            if (Bind<Read>(store, 5)(store, ref key, out value) != 0 || value.Kind != 31 ||
-                value.Pointer == IntPtr.Zero) return null;
-            string name = Marshal.PtrToStringUni(value.Pointer);
-            if (name == null || !name.StartsWith("CABLE Input", StringComparison.OrdinalIgnoreCase) ||
-                name.IndexOf("VB-Audio", StringComparison.OrdinalIgnoreCase) < 0) return null;
+            var name = Text(store, new Key { Fmt=FriendlyName, Id=14 });
+            var adapter = Text(store, new Key { Fmt=InterfaceName, Id=2 });
+            if (!String.Equals(name, "CABLE Input (VB-Audio Virtual Cable)", StringComparison.OrdinalIgnoreCase)
+                && !(String.Equals(name, "CABLE Input", StringComparison.OrdinalIgnoreCase) &&
+                     (String.Equals(adapter, "VB-Audio Virtual Cable", StringComparison.OrdinalIgnoreCase) ||
+                      String.Equals(adapter, "VB-Audio Point", StringComparison.OrdinalIgnoreCase))))
+                return null;
             if (Bind<Id>(device, 5)(device, out id) != 0 || id == IntPtr.Zero)
                 return null;
             return Marshal.PtrToStringUni(id);
         } finally {
             if (id != IntPtr.Zero) Marshal.FreeCoTaskMem(id);
-            PropVariantClear(ref value);
             if (store != IntPtr.Zero) Marshal.Release(store);
+        }
+    }
+
+    private static string CableId(IntPtr enumeration, int role)
+    {
+        IntPtr device = IntPtr.Zero;
+        try {
+            if (Bind<Endpoint>(enumeration, 4)(enumeration, 0, role, out device) != 0 ||
+                device == IntPtr.Zero) return null;
+            uint state;
+            if (Bind<State>(device, 6)(device, out state) != 0 || state != 1)
+                return null;
+            return ApprovedCable(device);
+        } finally {
             if (device != IntPtr.Zero) Marshal.Release(device);
         }
+    }
+
+    public static string SelectOneActiveCable()
+    {
+        int init = CoInitializeEx(IntPtr.Zero, 0);
+        if (init < 0 && init != unchecked((int)0x80010106u)) return "com_unavailable";
+        IntPtr enumeration = IntPtr.Zero, collection = IntPtr.Zero, policy = IntPtr.Zero;
+        try {
+            Guid cls = Enumerator, iid = EnumeratorIid;
+            if (CoCreateInstance(ref cls, IntPtr.Zero, 1, ref iid, out enumeration) != 0 ||
+                enumeration == IntPtr.Zero) return "enumerator_unavailable";
+            if (Bind<EnumEndpoints>(enumeration, 3)(enumeration, 0, 0xf, out collection) != 0 ||
+                collection == IntPtr.Zero) return "render_collection_unavailable";
+            uint size;
+            if (Bind<Count>(collection, 3)(collection, out size) != 0 || size > 64)
+                return "render_count_unavailable";
+            string only = null;
+            uint inactive = 0;
+            for (uint i=0; i<size; i++) {
+                IntPtr device = IntPtr.Zero;
+                try {
+                    if (Bind<Item>(collection, 4)(collection, i, out device) != 0 || device == IntPtr.Zero)
+                        return "render_device_unavailable";
+                    string port = ApprovedCable(device);
+                    if (String.IsNullOrEmpty(port)) continue;
+                    uint state;
+                    if (Bind<State>(device, 6)(device, out state) != 0) return "render_state_unavailable";
+                    if (state != 1) { inactive++; continue; }
+                    if (only != null) return "cable_ambiguous";
+                    only = port;
+                } finally {
+                    if (device != IntPtr.Zero) Marshal.Release(device);
+                }
+            }
+            if (only == null) return inactive != 0 ? "cable_inactive" : size == 0 ? "no_render_endpoints" : "no_cable_match";
+            if (OnlyCableIsDefault(enumeration, only)) return "already_default";
+            cls = Policy;
+            iid = PolicyIid;
+            if (CoCreateInstance(ref cls, IntPtr.Zero, 1, ref iid, out policy) != 0 || policy == IntPtr.Zero)
+                return "selector_unavailable";
+            // Called only on the one exact, active VB render device in a disposable job.
+            var select = Bind<Select>(policy, 13);
+            if (select(policy, only, 0) < 0) return "select_console_failed";
+            if (select(policy, only, 1) < 0) return "select_multimedia_failed";
+            return "selected";
+        } finally {
+            if (policy != IntPtr.Zero) Marshal.Release(policy);
+            if (collection != IntPtr.Zero) Marshal.Release(collection);
+            if (enumeration != IntPtr.Zero) Marshal.Release(enumeration);
+            if (init >= 0) CoUninitialize();
+        }
+    }
+
+    private static bool OnlyCableIsDefault(IntPtr enumeration, string expected)
+    {
+        return String.Equals(CableId(enumeration, 0), expected, StringComparison.OrdinalIgnoreCase) &&
+               String.Equals(CableId(enumeration, 1), expected, StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool BothDefaultRolesAreCable()

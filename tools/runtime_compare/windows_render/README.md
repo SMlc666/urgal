@@ -13,7 +13,13 @@ trust store import, forced driver rank, security changes, remote audio, or netwo
 audio. The normal Audio and Endpoint Builder services can start only for the job.
 A request to reboot, install failure, or missing default endpoint stops the test.
 
-A real success requires the same active VB-CABLE render endpoint for both
+After registration, enumerate render endpoints through MMDevice. Select only a unique,
+active, identified VB-CABLE input; account defaults are set for Console and Multimedia
+on this disposable runner only. The [Windows shell selection interface](https://github.com/SunshineStream/Sunshine/blob/master/src/platform/windows/PolicyConfig.h)
+is not a documented Windows SDK contract; it is not used to enable, override, or
+fabricate an unavailable endpoint. The official
+[MMDevice default query](https://learn.microsoft.com/en-us/windows/win32/api/mmdeviceapi/nf-mmdeviceapi-immdeviceenumerator-getdefaultaudioendpoint)
+rechecks both roles independently. A real success requires the same active VB-CABLE render endpoint for both
 Core Audio default roles, then a fresh stock WOW64 DirectSound probe passing
 device creation, cooperative level, primary 3D buffer, format, caps and listener.
 Only positive HRESULTs are not enough; the test requires S_OK at all six gates.
