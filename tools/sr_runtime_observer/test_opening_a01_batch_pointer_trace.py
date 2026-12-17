@@ -148,12 +148,13 @@ class FakeServer:
             self.tap.close()
 
     @contextmanager
-    def open(self, pairs=5, *, original_five_scope=None):
+    def open(self, pairs=5, *, original_five_scope=None, port_five_barrier=False):
         with (patch.object(m,"record_connection",side_effect=self.connection) as conn,
               patch.object(m,"record_scope",self.scope)):
             self.conn=conn
             with m.continuous_pointer_trace(self.window,self.r.lease,pairs=pairs,
-                                            verify_fixture=self.fixture,verify_receiver=self.owner,original_five_scope=original_five_scope) as tap:
+                                            verify_fixture=self.fixture,verify_receiver=self.owner,
+                                            original_five_scope=original_five_scope,port_five_barrier=port_five_barrier) as tap:
                 yield tap
 
     def delivery(self,kind):
@@ -251,6 +252,99 @@ class ContinuousTraceTests(unittest.TestCase):
                         tap.receive()
                 self.assertEqual(tap._events,[])
                 h.xt.XTestFakeButtonEvent.assert_not_called()
+
+
+    def test_port_five_release_two_authenticated_markers_through_real_sender_entry(self):
+        from itertools import chain, repeat
+        from opening_a01_original_five_arm import _sender
+        for fault,reason,count in (
+            (None,None,2),
+            ("same_first","batch_trace_order",2),
+            ("before_floor","batch_trace_tick_barrier_stale_delivery",2),
+            ("no_progress","batch_trace_tick_barrier_unobserved",1),
+            ("early","batch_trace_tick_barrier_early_delivery",1),
+            ("wrong_receiver","batch_trace_receiver",2),
+            ("wrong_owner","batch_trace_foreign",2),
+            ("expired","batch_trace_tick_barrier_dispatch",1),
+            ("guard","test_release_guard",1),
+            ("held_too_long","batch_trace_hold",2),
+        ):
+            with self.subTest(fault=fault):
+                h=FakeServer()
+                # W_{down}=100, W2_{down}=101. Then W_{up}=150 and
+                # W2_{up}=152 with one repeated 150 sampled in between.
+                release_w=230 if fault=="held_too_long" else 150
+                h.marker_ticks=(chain((100,101),repeat(release_w)) if fault=="no_progress"
+                                else iter((100,101,release_w,release_w,release_w+2)))
+                h.x.XOpenDisplay.return_value=4
+                h.xt.XTestQueryExtension.return_value=1
+
+                def fake(_display,button,down,delay):
+                    self.assertEqual((button,delay),(1,0))
+                    tick=101 if down else {
+                        "same_first":release_w,"before_floor":release_w+1,"held_too_long":232,
+                    }.get(fault,release_w+2)
+                    h.queue.append(lambda:h.pointer(KEY_PRESS if down else KEY_RELEASE,tick=tick,
+                        xid=h.window.xid+1 if not down and fault=="wrong_receiver" else None,
+                        client=0x800000 if not down and fault=="wrong_owner" else h.tap.owner))
+                    return 1
+
+                def release_guard():
+                    if fault=="guard":
+                        raise Unobserved("test_release_guard")
+
+                h.xt.XTestFakeButtonEvent.side_effect=fake
+                with h.open(port_five_barrier=True) as tap,_sender(tap,lambda:None) as send:
+                    tap.arm(KEY_PRESS)
+                    send(KEY_PRESS,lambda:None)
+                    tap.receive()
+                    self.assertEqual(len(tap._events),1)
+                    h.r.advance(46)
+
+                    def finish():
+                        tap.arm(KEY_RELEASE)
+                        self.assertEqual(tap._expected[2],release_w)
+                        self.assertEqual(tap._dispatch_floor,release_w+2)
+                        if fault=="early":
+                            h.queue.append(lambda:h.pointer(KEY_RELEASE,tick=release_w+2))
+                        elif fault=="expired":
+                            h.r.advance(m.MAX_ACK_MS)
+                        send(KEY_RELEASE,release_guard)
+                        tap.receive()
+
+                    if reason:
+                        with self.assertRaisesRegex(Unobserved,reason):
+                            finish()
+                        self.assertEqual(len(tap._events),1)
+                        self.assertEqual(tap._same_marker_tick,fault=="same_first")
+                    else:
+                        finish()
+                        self.assertEqual(len(tap._events),2)
+                    self.assertEqual(h.xt.XTestFakeButtonEvent.call_count,count)
+                    self.assertIsNone(tap._original_five_scope)
+                    h.scope.assert_called()
+
+    def test_barrier_is_opt_in_for_exact_port_five_and_original_scope_unshared(self):
+        for h,pairs,scope,opt_in in (
+            (FakeServer(),1,None,True),(FakeServer(),4,None,True),
+            (FakeServer(),5,Mock(),True),(self._original(),5,Mock(),True),
+            (FakeServer(),5,None,1),
+        ):
+            with self.subTest(pairs=pairs,role=h.window.role,opt_in=opt_in),\
+                 self.assertRaisesRegex(Unobserved,"batch_trace_fixture"),\
+                 h.open(pairs,original_five_scope=scope,port_five_barrier=opt_in):
+                self.fail("invalid role entered the recorder")
+            h.conn.assert_not_called()
+        for count in (1,5):
+            h=FakeServer()
+            with h.open(count) as tap:
+                # Legacy direct recorder and single-edge still require just W.
+                before=h.seq
+                tap.arm(KEY_PRESS)
+                tap.prepare_dispatch(KEY_PRESS)
+                self.assertEqual(h.seq,before+1)
+                self.assertIsNone(tap._dispatch_floor)
+                self.assertFalse(tap._dispatch_open)
 
     def test_original_scope_route_uses_fresh_external_checks_without_control_markers(self):
         from opening_first_route import VirtualOpeningWindow

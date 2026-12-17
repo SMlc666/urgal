@@ -30,6 +30,7 @@ class Session:
         self.diagnostic=Failure()
 
     def model_event(self,kind,check):
+        self.h.tap.prepare_dispatch(kind)
         if self.fault=="approval" and len(self.sent)==2:
             self.r.advance(200)
         check()
@@ -105,7 +106,7 @@ class Session:
         lease=self.r.lease
         self.rfd,wfd=os.pipe()
         try:
-            with self.h.open(5) as tap,os.fdopen(wfd,"wb",buffering=0) as out:
+            with self.h.open(5,port_five_barrier=True) as tap,os.fdopen(wfd,"wb",buffering=0) as out:
                 if self.fault=="arm":
                     def refuse_arm(_kind):
                         tap._stop("batch_trace_not_ready")

@@ -33,7 +33,7 @@ class PointerTrace(Recorder):
     check_held_focus = Mouse.check_held_focus
 
     def __init__(self,x11,xtst,ctrl,data,window,lease,max_pairs,verify_binding,*,clock=time.monotonic_ns,
-                 original_five_scope=None):
+                 original_five_scope=None, port_five_barrier=False):
         super().__init__(x11,xtst,ctrl,data,window)
         self._epoch,self._max,self._binding,self._clock = lease,max_pairs,verify_binding,clock
         self._context_id,self._control_base = None,None
@@ -42,6 +42,7 @@ class PointerTrace(Recorder):
         self._events,self._issued = [],None
         self._same_marker_tick = False
         self._original_five_scope = original_five_scope
+        self._tick_barrier = original_five_scope is not None or port_five_barrier
         self._dispatch_floor,self._dispatch_open = None,False
 
     def send(self,*_):
@@ -285,15 +286,15 @@ class PointerTrace(Recorder):
                 self._stop("batch_trace_order")
             self._button_ready(kind==KEY_RELEASE)
             began,watermark=self._geometry_marker()
-            if self._original_five_scope is not None:
+            if self._tick_barrier:
                 self._dispatch_floor=self._later_tick(began,watermark)
             self._expected=kind,began,watermark
         except (OSError,ValueError,RuntimeError,TypeError,AttributeError):
             self._stop("batch_trace_not_ready")
 
     def prepare_dispatch(self,kind):
-        """Original-five: fresh owner/physical guard before a separate actuator."""
-        if self._original_five_scope is None:
+        """Scoped five-edge runs verify owner/input immediately before the actuator."""
+        if not self._tick_barrier:
             return
         self._expect_live()
         if (self._expected is None or self._expected[0] != kind or self._dispatch_floor is None
@@ -377,7 +378,8 @@ class PointerTrace(Recorder):
 
 
 @contextmanager
-def continuous_pointer_trace(window, lease, *, pairs, verify_fixture, verify_receiver, original_five_scope=None):
+def continuous_pointer_trace(window, lease, *, pairs, verify_fixture, verify_receiver,
+                             original_five_scope=None, port_five_barrier=False):
     """Private, unwired fixture-only tap. No authority follows from the window's name."""
     if (not isinstance(window,OwnedOpeningWindow) or type(lease) is not Lease or lease.receiver is not window
             or lease.scope is None or lease.recorder is None or lease.role not in ROLES or lease.role != window.role
@@ -385,6 +387,9 @@ def continuous_pointer_trace(window, lease, *, pairs, verify_fixture, verify_rec
             or (window.role == "original") != isinstance(window,VirtualOpeningWindow)
             or type(pairs) is not int or not 1 <= pairs <= MAX_EDGES
             or not callable(verify_fixture) or not callable(verify_receiver)
+            or type(port_five_barrier) is not bool
+            or (port_five_barrier and
+                (window.role != "port" or pairs != 5 or original_five_scope is not None))
             or (original_five_scope is not None and
                 (window.role != "original" or pairs != 5 or not callable(original_five_scope)))):
         raise Unobserved("batch_trace_fixture")
@@ -410,5 +415,7 @@ def continuous_pointer_trace(window, lease, *, pairs, verify_fixture, verify_rec
     else:
         original_five_scope()
     options = {"original_five_scope":original_five_scope} if original_five_scope is not None else {}
+    if port_five_barrier:
+        options["port_five_barrier"] = True
     with record_connection(window.display,lambda *a:PointerTrace(*a,window,lease,pairs,binding,**options)) as tap:
         yield tap

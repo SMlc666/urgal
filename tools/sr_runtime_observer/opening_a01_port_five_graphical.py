@@ -267,7 +267,8 @@ def observe_owned_port_batch(role, outline, verify_plan, armed_cue, target_cue, 
     seed=_source(rows,SOURCE)
     anchor=ClosedActorAperture("port",lease.scope,seed.sample,clock())
     failure.at("record_start")
-    with continuous_pointer_trace(w,lease,pairs=COUNT,verify_fixture=live,verify_receiver=live) as tap, failure.remember(tap):
+    with continuous_pointer_trace(w,lease,pairs=COUNT,verify_fixture=live,verify_receiver=live,
+                                  port_five_barrier=True) as tap, failure.remember(tap):
         ledger=Ledger(outline,lease,verify_plan=verify_plan,verify_owner=live,verify_anchor=lambda a:a is anchor,
                       verify_readback=rows.verifies,verify_trace=tap.verifies,clock=clock)
         wire=BatchWire(app.stdin,binding,tap,lambda stream,b,t:
