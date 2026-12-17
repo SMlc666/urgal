@@ -18,6 +18,7 @@ on:
       - tools/hosted_synthetic/test_a01_seed_private_channel.py
       - tools/sr_runtime_observer/opening_a01_port_seed_transfer.py
       - tools/sr_runtime_observer/opening_a01_batch_pointer_trace.py
+      - tools/sr_runtime_observer/opening_a01_original_five_arm.py
       - tools/sr_runtime_observer/test_opening_a01_batch_pointer_trace.py
       - tools/sr_runtime_observer/opening_a01_ordinary_batch_ledger.py
       - tools/sr_runtime_observer/test_opening_a01_ordinary_batch_ledger.py
@@ -100,6 +101,9 @@ jobs:
           env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
               PYTHONPATH=tools/sr_runtime_observer \
               timeout --kill-after=10s 40s /usr/bin/python3 -B tools/hosted_synthetic/check_original_five_scope.py
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              URGAL_SR_DIR= KOGADO_SR_DIR= YOSUGA_GAME_DIR= \
+              timeout --kill-after=10s 40s /usr/bin/python3 -B tools/hosted_synthetic/check_original_five_scope.py --tick-barrier
       - name: Qualify an owned generated no-input seed handoff
         run: |
           set -euo pipefail

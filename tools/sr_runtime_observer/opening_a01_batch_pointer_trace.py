@@ -19,6 +19,7 @@ ALL_CLIENTS, FROM_CLIENT = 3, 1
 FROM_CLIENT_TIME_AND_SEQUENCE = 2 | 4
 GET_GEOMETRY, FOCUS_OUT, FOCUS_CHANGE_MASK = 14, 10, 1 << 21
 MASK32 = 0xffffffff
+TICK_BARRIER_MS = 8
 SEAL_MS = 120
 MAX_TAPE_MS = 12_000 * MAX_EDGES
 
@@ -41,6 +42,7 @@ class PointerTrace(Recorder):
         self._events,self._issued = [],None
         self._same_marker_tick = False
         self._original_five_scope = original_five_scope
+        self._dispatch_floor,self._dispatch_open = None,False
 
     def send(self,*_):
         raise Unobserved("batch_trace_read_only")
@@ -151,6 +153,9 @@ class PointerTrace(Recorder):
                 or item.data_len != 8 or not item.data or item.client_swapped not in (0,1)):
             self._reject("batch_trace_unexpected")
             return
+        if self._dispatch_floor is not None and not self._dispatch_open:
+            self._reject("batch_trace_tick_barrier_early_delivery")
+            return
         record,_=decode_button(category=item.category,client_base=item.id_base,
                                swapped=bool(item.client_swapped),words=8,raw=c.string_at(item.data,32),
                                owner=self.owner,window=self.window.xid,root=self.root)
@@ -169,6 +174,9 @@ class PointerTrace(Recorder):
                                       or 0 < ((tick-self._last_server_tick) & MASK32) < (1<<31)))
             self._reject("batch_trace_order")
             return
+        if self._dispatch_floor is not None and ((tick-self._dispatch_floor)&MASK32) >= (1<<31):
+            self._reject("batch_trace_tick_barrier_stale_delivery")
+            return
         if kind == KEY_RELEASE:
             down=self._events[-1].interval
             if (not 1 <= ((tick-self._last_server_tick) & MASK32) <= MAX_HELD_MS
@@ -179,6 +187,7 @@ class PointerTrace(Recorder):
             "button1_down" if kind==KEY_PRESS else "button1_up",Interval(began,now)))
         self._last_server_tick=tick
         self._expected=None
+        self._dispatch_floor,self._dispatch_open = None,False
 
     def callback(self,_unused,pointer):
         try:
@@ -205,12 +214,14 @@ class PointerTrace(Recorder):
             if pointer:
                 self.xtst.XRecordFreeData(pointer)
 
-    def _geometry_marker(self):
+    def _geometry_marker(self, *, barrier_deadline=None):
         # Before these operations the fixture is already checked. The
         # wire marker is the exact read-only GetGeometry request issued by
         # our own control client and independently seen on the data stream.
         seq=self.x11.XNextRequest(self.ctrl)
         began=self._clock()
+        if barrier_deadline is not None and began >= barrier_deadline:
+            self._stop("batch_trace_tick_barrier_unobserved")
         # The generated Noble Xvfb/libXtst transport reports this request's
         # sequence (job 153762844267), not the spec's preceding sequence.
         # Accept exactly one relationship, never either value.
@@ -227,12 +238,31 @@ class PointerTrace(Recorder):
         if self.x11.XNextRequest(self.ctrl) != seq+1:
             self._stop("batch_trace_marker_request_count")
         stop=began+MAX_ACK_MS*NS_MS
+        if barrier_deadline is not None:
+            stop=min(stop,barrier_deadline)
         while self._marker is not None and self._clock() < stop:
             self.pump(stop)
         self.pump(self._clock())
         if self._marker is not None or self._watermark is None or self._clock() > stop:
-            self._stop("batch_trace_marker_missing")
+            self._stop("batch_trace_marker_missing" if barrier_deadline is None
+                       else "batch_trace_tick_barrier_unobserved")
         return self._watermark
+
+    def _later_tick(self,began,watermark):
+        # Independently witness a later server tick without replacing the
+        # strict first marker or extending its host acknowledgement window.
+        deadline=min(began+MAX_ACK_MS*NS_MS,self._clock()+TICK_BARRIER_MS*NS_MS)
+        while self._clock() < deadline:
+            _,observed=self._geometry_marker(barrier_deadline=deadline)
+            delta=(observed-watermark)&MASK32
+            if 0 < delta <= MAX_ACK_MS:
+                return observed
+            if delta != 0:
+                self._stop("batch_trace_tick_barrier_unobserved")
+            # A same-tick transport response alone proves no progress.
+            # Poll the existing tap only until a new read-only probe is due.
+            self.pump(min(deadline,self._clock()+NS_MS))
+        self._stop("batch_trace_tick_barrier_unobserved")
 
     def _button_ready(self,held):
         try:
@@ -255,9 +285,26 @@ class PointerTrace(Recorder):
                 self._stop("batch_trace_order")
             self._button_ready(kind==KEY_RELEASE)
             began,watermark=self._geometry_marker()
+            if self._original_five_scope is not None:
+                self._dispatch_floor=self._later_tick(began,watermark)
             self._expected=kind,began,watermark
         except (OSError,ValueError,RuntimeError,TypeError,AttributeError):
             self._stop("batch_trace_not_ready")
+
+    def prepare_dispatch(self,kind):
+        """Original-five: fresh owner/physical guard before a separate actuator."""
+        if self._original_five_scope is None:
+            return
+        self._expect_live()
+        if (self._expected is None or self._expected[0] != kind or self._dispatch_floor is None
+                or self._dispatch_open):
+            self._stop("batch_trace_tick_barrier_dispatch")
+        self._button_ready(kind==KEY_RELEASE)
+        # Any delivery queued before this point is not our requested input.
+        self.pump(self._clock())
+        if not 0 <= self._clock()-self._expected[1] < MAX_ACK_MS*NS_MS:
+            self._stop("batch_trace_tick_barrier_dispatch")
+        self._dispatch_open=True
 
     def receive(self):
         """Await observation of the one already armed delivery, not issuance."""

@@ -44,6 +44,7 @@ class FakeServer:
         self.owner=Mock(return_value=True)
         self.fixture=Mock(return_value=True)
         self.scope=Mock()
+        self.marker_ticks=None
 
     @property
     def server_now(self):
@@ -103,15 +104,18 @@ class FakeServer:
             ptr._obj.value=value
         seq=self.seq
         self.seq+=1
-        tick=self.server_now
+        tick=self.server_now if self.marker_ticks is None else next(self.marker_ticks)
         if self.fault=="foreign_marker":
             self.queue.append(lambda:self.event(m.FROM_CLIENT,client=0x700000,words=2))
         elif self.fault=="wrong_seq":
             self.queue.append(lambda:self.marker(seq+1,tick))
         elif self.fault=="preceding_seq":
             self.queue.append(lambda:self.marker(seq-1,tick))
-        elif self.fault=="wrong_drawable":
+        elif self.fault=="wrong_drawable" or (self.fault=="wrong_barrier_drawable" and seq==91):
             self.queue.append(lambda:self.marker(seq,tick,xid=app+1))
+        elif self.fault=="barrier_early_input" and seq==91:
+            self.queue.append(lambda:self.pointer(KEY_PRESS))
+            self.queue.append(lambda:self.marker(seq,tick))
         elif self.fault=="pre_marker":
             self.queue.append(lambda:self.pointer(KEY_PRESS))
             self.queue.append(lambda:self.marker(seq,tick))
@@ -154,6 +158,7 @@ class FakeServer:
 
     def delivery(self,kind):
         self.tap.arm(kind)
+        self.tap.prepare_dispatch(kind)
         self.queue.append(lambda:self.pointer(kind))
         self.tap.receive()
 
@@ -164,6 +169,89 @@ class FakeServer:
 
 
 class ContinuousTraceTests(unittest.TestCase):
+    def _original(self,fault=None):
+        from opening_first_route import VirtualOpeningWindow
+        h=FakeServer(fault)
+        w=object.__new__(VirtualOpeningWindow)
+        w.__dict__.update(h.window.__dict__)
+        w.role,w.depth,w.desktop_binding="original",16,(h.root,200)
+        h.window=w
+        h.r.lease=Lease("original",h.r.lease.scope,w,h.r.lease.recorder)
+        return h
+
+    def test_new_tick_is_independently_proved_without_moving_strict_old_watermark(self):
+        for first,second in ((100,101),(m.MASK32,0)):
+            for candidate,should_accept in ((first,False),(second,True)):
+                with self.subTest(first=first,second=second,candidate=candidate):
+                    h=self._original()
+                    h.marker_ticks=iter((first,first,second))
+                    with h.open(original_five_scope=Mock()) as tap:
+                        h.r.advance(1)
+                        tap.arm(KEY_PRESS)
+                        self.assertEqual(h.seq,93)
+                        self.assertEqual(tap._expected[2],first)
+                        self.assertEqual(tap._dispatch_floor,second)
+                        tap.prepare_dispatch(KEY_PRESS)
+                        h.queue.append(lambda:h.pointer(KEY_PRESS,tick=candidate))
+                        if should_accept:
+                            tap.receive()
+                            self.assertEqual(len(tap._events),1)
+                        else:
+                            with self.assertRaisesRegex(Unobserved,"batch_trace_order"):
+                                tap.receive()
+                            self.assertTrue(tap._same_marker_tick)
+                            self.assertEqual(tap._events,[])
+
+    def test_frozen_regressed_wrong_target_or_early_input_never_arms(self):
+        from itertools import repeat
+        for fault,ticks,want in (
+            (None,repeat(100),"batch_trace_tick_barrier_unobserved"),
+            (None,iter((100,99)),"batch_trace_marker_clock"),
+            ("wrong_barrier_drawable",iter((100,101)),"batch_trace_marker_target"),
+            ("barrier_early_input",iter((100,101)),"batch_trace_unexpected"),
+        ):
+            h=self._original(fault)
+            h.marker_ticks=ticks
+            with self.subTest(want=want),h.open(original_five_scope=Mock()) as tap:
+                h.r.advance(1)
+                before=h.r.now
+                with self.assertRaisesRegex(Unobserved,want):
+                    tap.arm(KEY_PRESS)
+                self.assertIsNone(tap._expected)
+                self.assertEqual(tap._events,[])
+                if want=="batch_trace_tick_barrier_unobserved":
+                    self.assertLessEqual(h.r.now-before,(m.TICK_BARRIER_MS+1)*NS_MS)
+
+    def test_pre_dispatch_or_stale_floor_delivery_refuses_even_when_positive_to_first_marker(self):
+        for fault,reason in (
+            ("queued_before_send","batch_trace_tick_barrier_early_delivery"),
+            ("too_old_for_second","batch_trace_tick_barrier_stale_delivery"),
+            ("wrong_target","batch_trace_receiver"),
+            ("expired_dispatch","batch_trace_tick_barrier_dispatch"),
+            ("wrong_kind","batch_trace_tick_barrier_dispatch"),
+        ):
+            h=self._original()
+            h.marker_ticks=iter((100,104))
+            with self.subTest(fault=fault),h.open(original_five_scope=Mock()) as tap:
+                h.r.advance(1)
+                tap.arm(KEY_PRESS)
+                with self.assertRaisesRegex(Unobserved,reason):
+                    if fault=="expired_dispatch":
+                        h.r.advance(46)
+                        tap.prepare_dispatch(KEY_PRESS)
+                    elif fault=="wrong_kind":
+                        tap.prepare_dispatch(KEY_RELEASE)
+                    elif fault=="queued_before_send":
+                        h.queue.append(lambda:h.pointer(KEY_PRESS,tick=104))
+                        tap.prepare_dispatch(KEY_PRESS)
+                    else:
+                        tap.prepare_dispatch(KEY_PRESS)
+                        h.queue.append(lambda:h.pointer(KEY_PRESS,tick=103 if fault=="too_old_for_second" else 104,
+                                                        xid=h.window.xid+1 if fault=="wrong_target" else h.window.xid))
+                        tap.receive()
+                self.assertEqual(tap._events,[])
+                h.xt.XTestFakeButtonEvent.assert_not_called()
+
     def test_original_scope_route_uses_fresh_external_checks_without_control_markers(self):
         from opening_first_route import VirtualOpeningWindow
         h=FakeServer()
