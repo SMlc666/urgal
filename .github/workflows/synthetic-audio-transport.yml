@@ -79,6 +79,20 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -O2 tools/hosted_audio_fixture/queue_player.c -o "$work/queue-player" -lpulse
           /usr/bin/python3 -B tools/hosted_audio_fixture/check_queue_clock.py --self-test
           timeout --foreground --kill-after=12s 32s /usr/bin/python3 -B tools/hosted_audio_fixture/check_queue_clock.py "$work/queue-monitor" "$work/queue-player"
+      - name: Verify streaming PCM and independent private queue timing together
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d -- "${RUNNER_TEMP}/urgal-streaming-queue.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          cc -std=c11 -Wall -Wextra -Werror -O2 tools/hosted_audio_fixture/port_queue_monitor.c -o "$work/port-monitor" -lpulse
+          sed 's/^#define SINK_NAME "sr_audio_fixture"$/#define SINK_NAME "sr_probe"/' \
+            tools/hosted_audio_fixture/queue_player.c > "$work/test-player.c"
+          grep -Fxq '#define SINK_NAME "sr_probe"' "$work/test-player.c"
+          cc -std=c11 -Wall -Wextra -Werror -O2 -I tools/hosted_audio_fixture "$work/test-player.c" -o "$work/test-player" -lpulse
+          "$work/port-monitor" --self-test
+          timeout --foreground --kill-after=12s 32s /usr/bin/python3 -B tools/hosted_audio_fixture/check_port_queue_streaming.py "$work/port-monitor" "$work/test-player" | tee "$work/result"
+          grep -Fxq 'SYNTHETIC_PORT_QUEUE_STREAMING=PASS PREACTION_QUIET=PASS QUEUE_ORDER=AFTER GAME_AUDIO_CLOCK=UNMAPPED' "$work/result"
       - name: Verify generated Wine and Godot signals in two private null sinks
         run: |
           set -eu
