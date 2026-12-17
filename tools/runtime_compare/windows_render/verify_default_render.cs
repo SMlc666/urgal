@@ -84,8 +84,9 @@ public static class UrgalRenderEndpoint
             }
             // Windows renames the standard pin, but the signed driver exposes
             // exactly two vendor render endpoints on this fresh runner.
-            if (label.IndexOf("CABLE", StringComparison.OrdinalIgnoreCase) < 0 ||
-                Regex.IsMatch(label, @"\b16\s*Ch", RegexOptions.IgnoreCase)) return null;
+            if (label.Length == 0 ||
+                Regex.IsMatch(label, @"\b16\s*Ch", RegexOptions.IgnoreCase))
+                return null;
             standard++;
             if (Bind<Id>(device, 5)(device, out id) != 0 || id == IntPtr.Zero)
                 return null;
@@ -157,8 +158,10 @@ public static class UrgalRenderEndpoint
                 return "selector_unavailable";
             // Called only on the one exact, active VB render device in a disposable job.
             var select = Bind<Select>(policy, 13);
-            if (select(policy, only, 0) < 0) return "select_console_failed";
-            if (select(policy, only, 1) < 0) return "select_multimedia_failed";
+            int result = select(policy, only, 0);
+            if (result < 0) return "select_console_failed_" + result.ToString("x8");
+            result = select(policy, only, 1);
+            if (result < 0) return "select_multimedia_failed_" + result.ToString("x8");
             return "selected";
         } finally {
             if (policy != IntPtr.Zero) Marshal.Release(policy);
