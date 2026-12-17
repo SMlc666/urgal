@@ -11,6 +11,7 @@ const TITLE_TYPE = BASE + 0x18a4e4, PANEL_TYPE = BASE + 0x1c9d20;
 const BUTTON_TYPE = BASE + 0x1c9e94;
 let listener = null;
 let navigationSnapshot = null, navigationSequence = 0;
+let selectorHyp = null, selectorHover = null;
 const STAGES = [
     'no_pump', 'pump_seen', 'common_wait', 'wait_context',
     'owner_verified', 'title_verified', 'panel_verified', 'menu_verified', 'start_verified', 'ready'
@@ -74,6 +75,24 @@ function matches(site, expected) {
 rpc.exports = {
     progress() { return STAGES[stage]; },
     latestTarget() { return navigationSnapshot; },
+    armSelectorHover(x, y) {
+        const target = navigationSnapshot;
+        if (selectorHover !== null || selectorHyp === null
+            || target === null || target.surface !== 'free_play_selector'
+            || target.point[0] !== x || target.point[1] !== y) return false;
+        // A FIFO record cannot count when the arm starts with a pending
+        // native event. Arming is observation only and never emits input.
+        let queueEligible = false;
+        try { queueEligible = u32(selectorHyp + 0x388) === 0; } catch (_) {}
+        selectorHover = {point: target.point, hyp: selectorHyp, queueEligible,
+            cursor: 'unknown', route: 'unknown', queue: 'unobserved'};
+        return true;
+    },
+    selectorHoverEvidence() {
+        const observed = selectorHover;
+        if (observed === null) return null;
+        return {cursor: observed.cursor, route: observed.route, queue: observed.queue};
+    },
     install(expectedPath, navTag) {
         const module = Process.mainModule;
         const windowsPath = name => name.replace(/^\\\\\?\\/, '').toLowerCase();
@@ -109,8 +128,18 @@ rpc.exports = {
                     if (chartTag !== null) {
                         const ctx = {hyp, owner, ebx: ebx.toUInt32(), returnAddress: WAIT_RETURN};
                         for (const surface of ['title','free_play_selector']) {
-                            const state = hySrFreePlayProbe({u32,u8}, ctx, surface, chartTag);
+                            const observed = selectorHover;
+                            const evidence = surface === 'free_play_selector' && observed !== null
+                                && hyp === observed.hyp ? (point, cursor, route, queue) => {
+                                    if (point[0] !== observed.point[0] || point[1] !== observed.point[1]) return;
+                                    observed.cursor = cursor;
+                                    observed.route = route;
+                                    if (observed.queueEligible && queue !== 'unobserved'
+                                        && observed.queue !== 'exact') observed.queue = queue;
+                                } : null;
+                            const state = hySrFreePlayProbe({u32,u8}, ctx, surface, chartTag, evidence);
                             if (state !== null && navigationSequence < 0xfffffffe) {
+                                if (surface === 'free_play_selector') selectorHyp = hyp;
                                 navigationSnapshot = {observation: ++navigationSequence, surface, ...state};
                                 break;
                             }

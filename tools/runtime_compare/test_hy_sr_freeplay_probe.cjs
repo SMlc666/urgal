@@ -2,7 +2,7 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), vm = requ
 const source = fs.readFileSync(__dirname + '/native/hy_sr_freeplay_probe.js', 'utf8');
 const pump = fs.readFileSync(__dirname + '/native/hy_sr_ui_pump.js', 'utf8');
 const probe = vm.runInNewContext(source + '\nhySrFreePlayProbe');
-const f = (surface, change, hovered = true, viaPump = false) => {
+const f = (surface, change, hovered = true, viaPump = false, diagnose = null) => {
     const title = surface === 'title', hyp = 0x2100000, owner = 0x2101000, form = 0x2102000;
     const root = 0x2103000, panel = 0x2104000, menu = 0x2105000, btn = 0x2106000;
     const rank = 0x2106100, list = 0x2107000, rows = 0x2108000, str = 0x2109000;
@@ -50,6 +50,7 @@ const f = (surface, change, hovered = true, viaPump = false) => {
         context:{eax:ptr(hyp),edx:ptr(owner),ebx:ptr(ctx.ebx)}});
     hook(ctx.returnAddress);
     const a = rpc.exports.latestTarget();
+    if (diagnose) return diagnose(rpc.exports,m,ctx,hook,a);
     hook(ctx.returnAddress);
     const b = rpc.exports.latestTarget();
     hook(0x421e1d);
@@ -100,3 +101,29 @@ assert.deepEqual(f('free_play_selector',null,true,true),
     [{observation:1,surface:'free_play_selector',...select},{observation:2,surface:'free_play_selector',...select}]);
 assert.deepEqual(f('free_play_selector',m=>m.set(m.form+0x70,0),true,true), [null,null]);
 console.log('Hy Free Play typed snapshot: 6 positive / 29 negative; 3 installed-pump controls');
+
+const selectorEvidence = (route, qkind = "empty", existing = false) =>
+    f("free_play_selector",null,true,true,(rpc,m,ctx,hook,a)=>{
+        const [x,y] = a.point, q = 0x2112000;
+        m.set(m.hyp+0x328,4).set(m.hyp+0x32c,x-15).set(m.hyp+0x330,y-15);
+        const pushMove = match => m.set(m.hyp+0x2d8,2).set(m.hyp+0x388,1).set(m.hyp+0x360,q)
+            .set(q,0).set(q+4,match ? x : x+8).set(q+8,y);
+        if (existing) pushMove(true);
+        assert.equal(rpc.armSelectorHover(x+1,y),false);
+        assert.equal(rpc.armSelectorHover(x,y),true);
+        assert.equal(rpc.armSelectorHover(x,y),false);
+        if (route === "root_other") m.set(m.root+0x58,m.btn);
+        if (route === "selector_other") m.set(m.panel+0x58,m.form);
+        if (route === "selector_empty") m.set(m.panel+0x58,0);
+        if (qkind !== "empty") pushMove(qkind === "exact");
+        hook(ctx.returnAddress);
+        const after = rpc.latestTarget();
+        assert.equal(after.hovered,route === "target");
+        assert.deepEqual(after.point,a.point);
+        return JSON.parse(JSON.stringify(rpc.selectorHoverEvidence()));
+    });
+assert.deepEqual(selectorEvidence("root_other"),{cursor:"point",route:"root_other",queue:"unobserved"});
+assert.deepEqual(selectorEvidence("selector_other","exact"),{cursor:"point",route:"selector_other",queue:"exact"});
+assert.deepEqual(selectorEvidence("selector_empty","other"),{cursor:"point",route:"selector_empty",queue:"other"});
+assert.deepEqual(selectorEvidence("selector_empty","exact",true),{cursor:"point",route:"selector_empty",queue:"unobserved"});
+console.log("Hy Free Play selector: fixed cursor/route/FIFO diagnostics in 4 controls");

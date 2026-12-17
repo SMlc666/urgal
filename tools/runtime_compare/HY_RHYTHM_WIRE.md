@@ -132,3 +132,35 @@ Run the generated entry-point and source checks with:
 python -B -m unittest discover -s tools/runtime_compare
 node --test tools/runtime_compare/test_hy_sr_freeplay_probe.cjs tools/runtime_compare/test_hy_sr_rhythm.js
 ```
+
+
+### Selector pointer diagnostics
+
+The opted-in driver may arm one read-only diagnostic for an already-ready
+selector point before moving the owned window's pointer. If the fresh hover
+guard refuses, it reports one `selector_hover_evidence:cursor:route:queue`
+line with fixed categories only:
+
+- `point`, `elsewhere`, or `unknown`: the game's cached client cursor is
+  read from Hypatia +32Ch/+330h. `419680` subtracts 15 px from both axes
+  for cursor sprite indices +328h ≥ 4; this sample reverses that sprite
+  origin. The game refreshes it with GetCursorPos/ScreenToClient before
+  drawing (`419CD6`, `41A695`); it is not proof of a mouse-move dispatch.
+- `target`, `root_empty/root_other`, `selector_empty/selector_other`, or
+  `unknown`: first break in the two active native +58h hit caches.
+  `416D55` dispatches queue type 0 through `4D82E4`, which subtracts each
+  child origin and writes the next selected child at `4D839D`.
+- `exact`, `other`, or `unobserved`: a stable type-0 record at FIFO
+  front (Hypatia +360h, count +388h, 24-byte record) in an enabled input
+  mode, sampled only after an empty FIFO was seen at the arm. A pump can
+  acquire and drain a move internally, so `unobserved` is not proof that
+  a message was never delivered. A positive is a native queued record,
+  not proof of dispatch or of which application generated it.
+
+The pinned selector DFM and CRC-checked Play strip do not support a
+center-hole theory: the authored Play strip has six 100×27 cells, each
+non-transparent at center, and the static sibling rectangles do not
+overlap that point. Runtime routing or host delivery may still differ.
+Neither the diagnostic nor the source-only artwork observation changes
+the point, the 1.5 s budget, required fresh native hover, owned-window
+checks, or one-pair input rule.

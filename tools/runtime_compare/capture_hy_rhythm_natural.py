@@ -149,12 +149,34 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                 # Only fixed stage labels leave the probe: no coordinates,
                 # window handles, exceptions, or unexpected callback text.
                 progress(("selector_input_" if playing else "title_input_") + reason)
+                if playing and reason.startswith("hover_"):
+                    details = None
+                    try:
+                        details = nav.exports_sync.selector_hover_evidence()
+                    except Exception:
+                        pass  # Supplemental receipt cannot alter input outcome.
+                    choices = (
+                        ("cursor", ("point", "elsewhere", "unknown"), "unknown"),
+                        ("route", ("target", "root_empty", "root_other", "selector_empty",
+                                   "selector_other", "unknown"), "unknown"),
+                        ("queue", ("exact", "other", "unobserved"), "unobserved"),
+                    )
+                    values = []
+                    for name, allowed, fallback in choices:
+                        value = details.get(name) if type(details) is dict else None
+                        values.append(value if type(value) is str and value in allowed else fallback)
+                    progress("selector_hover_evidence:" + ":".join(values))
 
             if bound_window is None and not playing:
                 bound_window = foreground_owned_client(child)
             if bound_window is None:
                 report_input_failure("native_input_foreground_refused")
                 return "native_input_foreground_refused"
+            if playing:
+                try:
+                    nav.exports_sync.arm_selector_hover(*point)
+                except Exception:
+                    pass  # Not part of the original readiness or click gate.
             error = tap_owned_client(child, size=(640,480), point=point, before_press=admit,
                                      recheck=True, expected_window=bound_window)
             if error is None:
