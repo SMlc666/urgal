@@ -172,6 +172,8 @@ class HostTests(unittest.TestCase):
         for evidence, expected in (
             (dict(cursor="point",route="selector_other",queue="exact"),
              "selector_hover_evidence:point:selector_other:exact"),
+            (dict(cursor="point",route="target",queue="exact_drained"),
+             "selector_hover_evidence:point:target:exact_drained"),
             (dict(cursor="raw",route="handle",queue="(x,y)"),
              "selector_hover_evidence:unknown:unknown:unobserved"),
             (None,"selector_hover_evidence:unknown:unknown:unobserved"),

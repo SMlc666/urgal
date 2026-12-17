@@ -149,13 +149,27 @@ line with fixed categories only:
 - `target`, `root_empty/root_other`, `selector_empty/selector_other`, or
   `unknown`: first break in the two active native +58h hit caches.
   `416D55` dispatches queue type 0 through `4D82E4`, which subtracts each
-  child origin and writes the next selected child at `4D839D`.
-- `exact`, `other`, or `unobserved`: a stable type-0 record at FIFO
+  child origin and writes the next selected child at `4D839D` when no
+  +54h capture overrides routing. Child order is the reverse of its
+  +34h..+38h vector; `4D7F30` checks +24h/+25h/+27h and half-open
+  bounds. A true `4D7E9C` result is transparent and searches descendants;
+  it is not a direct hit.
+- `exact_drained`, `exact`, `other`, or `unobserved`: a stable type-0 record at FIFO
   front (Hypatia +360h, count +388h, 24-byte record) in an enabled input
   mode, sampled only after an empty FIFO was seen at the arm. A pump can
   acquire and drain a move internally, so `unobserved` is not proof that
   a message was never delivered. A positive is a native queued record,
   not proof of dispatch or of which application generated it.
+  `exact_drained` additionally brackets one invocation of the existing
+  common pump: exactly one matching move was pending at entry, the
+  FIFO is empty at return, the input mode and typed selector identity,
+  readiness and geometry agree, and the cursor/route are from the
+  return-side sample. `4168D7` calls `41B5F8` only after the pump's timing
+  gate; its `416B80` drains mode 2/4, pops type 0 before calling native
+  mouse dispatch, and may drain more than one event. An empty queue
+  at return does not prove this exact record alone changed the route;
+  a subsequent move, capture or leave within the call may intervene.
+  Return-side evidence never publishes a target or grants admission.
 
 The pinned selector DFM and CRC-checked Play strip do not support a
 center-hole theory: the authored Play strip has six 100×27 cells, each

@@ -33,7 +33,7 @@ const f = (surface, change, hovered = true, viaPump = false, diagnose = null) =>
     if (!hovered) write(panel,{0x58:0});
     if (change) change(m,ctx);
     if (!viaPump) return JSON.parse(JSON.stringify(probe(m,ctx,surface,0x31305253)));
-    let enter;
+    let callbacks;
     const code = {
         0x4167e4: [0x55, 0x8b, 0xec, 0x83, 0xc4, 0xd8, 0x53, 0x56, 0x57],
         0x41f11e: [0xe8, 0xc1, 0x76, 0xff, 0xff],
@@ -42,12 +42,17 @@ const f = (surface, change, hovered = true, viaPump = false, diagnose = null) =>
         readByteArray:()=>Uint8Array.from(code[p]), toUInt32:()=>p});
     const path = 'C:\\Fixtures\\SR.exe', rpc = {};
     vm.runInNewContext(source + '\n' + pump, {ptr, rpc, send:()=>assert.fail('streamed target'),
-        Interceptor:{attach(p,c) { assert.equal(p.toUInt32(),0x4167e4); enter=c.onEnter; },flush(){}},
+        Interceptor:{attach(p,c) { assert.equal(p.toUInt32(),0x4167e4); callbacks=c; },flush(){}},
         Process:{platform:'windows',arch:'ia32',mainModule:{base:ptr(0x400000),size:0x251000,path}}});
     assert.equal(rpc.exports.install(path,'SR01'),true);
     assert.equal(rpc.exports.latestTarget(),null);
-    const hook = returnAddress => enter.call({returnAddress:ptr(returnAddress),
-        context:{eax:ptr(hyp),edx:ptr(owner),ebx:ptr(ctx.ebx)}});
+    const hook = (returnAddress, between = null) => {
+        const invocation = {returnAddress:ptr(returnAddress),
+            context:{eax:ptr(hyp),edx:ptr(owner),ebx:ptr(ctx.ebx)}};
+        callbacks.onEnter.call(invocation);
+        if (between) between();
+        callbacks.onLeave.call(invocation);
+    };
     hook(ctx.returnAddress);
     const a = rpc.exports.latestTarget();
     if (diagnose) return diagnose(rpc.exports,m,ctx,hook,a);
@@ -127,3 +132,38 @@ assert.deepEqual(selectorEvidence("selector_other","exact"),{cursor:"point",rout
 assert.deepEqual(selectorEvidence("selector_empty","other"),{cursor:"point",route:"selector_empty",queue:"other"});
 assert.deepEqual(selectorEvidence("selector_empty","exact",true),{cursor:"point",route:"selector_empty",queue:"unobserved"});
 console.log("Hy Free Play selector: fixed cursor/route/FIFO diagnostics in 4 controls");
+
+const bracketed = (variant) =>
+    f("free_play_selector",null,false,true,(rpc,m,ctx,hook,a)=>{
+        const [x,y] = a.point, q = 0x2112000;
+        const queue = (count, dx=0) => m.set(m.hyp+0x2d8,2).set(m.hyp+0x388,count)
+            .set(m.hyp+0x360,q).set(q,0).set(q+4,x+dx).set(q+8,y);
+        m.set(m.hyp+0x32c,x).set(m.hyp+0x330,y);
+        if (variant === "prearm") queue(1);
+        assert.equal(rpc.armSelectorHover(x,y),true);
+        queue(variant === "multiple" ? 2 : 1, variant === "other" ? 2 : 0);
+        hook(variant === "unrelated" ? 0x42198b : ctx.returnAddress, () => {
+            if (variant !== "pending") m.set(m.hyp+0x388,0);
+            if (variant !== "miss") m.set(m.panel+0x58,m.btn);
+            if (variant === "moved") m.set(m.btn+0x68,16);
+            if (variant === "capture") m.set(m.panel+0x54,m.btn);
+            if (variant === "changed_mode") m.set(m.hyp+0x2d8,4);
+        });
+        // The return-side diagnostic never grants admission or publishes a navigation state.
+        assert.equal(rpc.latestTarget()?.hovered ?? false,false);
+        const result = JSON.parse(JSON.stringify(rpc.selectorHoverEvidence()));
+        if (variant === "hit") {
+            m.set(m.panel+0x58,0);
+            hook(ctx.returnAddress);
+            assert.equal(rpc.selectorHoverEvidence().route,"target"); // keep paired result
+        }
+        return result;
+    });
+assert.deepEqual(bracketed("hit"),{cursor:"point",route:"target",queue:"exact_drained"});
+assert.deepEqual(bracketed("miss"),{cursor:"point",route:"selector_empty",queue:"exact_drained"});
+for (const name of ["pending","multiple","moved","capture","changed_mode"])
+    assert.deepEqual(bracketed(name),{cursor:"point",route:"selector_empty",queue:"exact"},name);
+assert.deepEqual(bracketed("other"),{cursor:"point",route:"selector_empty",queue:"other"});
+assert.deepEqual(bracketed("prearm"),{cursor:"point",route:"selector_empty",queue:"unobserved"});
+assert.deepEqual(bracketed("unrelated"),{cursor:"unknown",route:"unknown",queue:"unobserved"});
+console.log("Hy Free Play selector: 10 same-pump before/after diagnostics and admission controls");
