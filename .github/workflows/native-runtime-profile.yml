@@ -102,9 +102,8 @@ jobs:
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               cmake --build "$build" --config Release --target urgal_native --parallel 4
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-              New-Item -ItemType Directory -Path native/bin/windows -Force | Out-Null
-              Copy-Item -LiteralPath (Join-Path $build 'Release/urgal_native.dll') -Destination native/bin/windows/
-              & py -3.12 -B tools/runtime_compare/compare_hy_owned.py "$game" "$godot" "$run"
+              $codec = Join-Path $build 'Release/urgal_native.dll'
+              & py -3.12 -B tools/runtime_compare/compare_hy_owned.py "$game" "$godot" "$run" "$codec"
               exit $LASTEXITCODE
             }
             & py -3.12 -B tools/runtime_compare/compare_entis_owned.py "$game" "$godot" "$run"

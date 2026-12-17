@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -18,7 +19,7 @@ def not_run(reason):
     return {"status":"not_run","first":{"kind":reason}}, 2
 
 
-def compare_owned(game, godot, run):
+def compare_owned(game, godot, run, codec):
     candidate = command(["git", "rev-parse", "HEAD^{tree}"], 10, capture=True)
     tree = candidate.stdout.strip().decode("ascii", errors="replace")
     if candidate.returncode or not re.fullmatch(r"[0-9a-f]{40}", tree):
@@ -47,8 +48,15 @@ def compare_owned(game, godot, run):
         destination.mkdir(exist_ok=True)
         env[key] = destination.as_posix()
     base = [str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(ROOT)]
+    # Keep the native codec out of headless editor import; only the game
+    # process needs it. This also matches the established Linux CI order.
+    installed = ROOT / "native/bin/windows/urgal_native.dll"
+    if codec.name != installed.name or not codec.is_relative_to(run) or installed.exists():
+        return not_run("port_codec_unverified")
     if command(base + ["--editor", "--import", "--quit"], 120, env=env).returncode:
         return not_run("port_import_failed")
+    installed.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(codec, installed)
     driver = HERE / "drivers" / "hy_start_wait.gd"
     port = command(base + ["--log-file", str(run / "godot.log"), "--script", str(driver)],
                    80, env=env)
@@ -64,11 +72,11 @@ def compare_owned(game, godot, run):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    for name in ("game", "godot", "run"):
+    for name in ("game", "godot", "run", "codec"):
         cli.add_argument(name, type=Path)
     a = cli.parse_args()
     try:
-        outcome, code = compare_owned(*(f.resolve(strict=True) for f in (a.game, a.godot, a.run)))
+        outcome, code = compare_owned(*(f.resolve(strict=True) for f in (a.game, a.godot, a.run, a.codec)))
     except (OSError, ValueError, subprocess.TimeoutExpired, Refused):
         outcome, code = not_run("capture_unavailable")
     print(json.dumps(outcome, sort_keys=True, separators=(",",":")))
