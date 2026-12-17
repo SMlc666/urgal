@@ -1,0 +1,53 @@
+# Hy inline input-pump readiness, SR exact build
+
+This is a second typed source beside the generic VM dispatch collector, not a
+new method per route. It does not create input, scan memory, hold the game,
+or claim that pixels reached the screen. Load it only after the existing
+owned-process launcher checks the disk EXE SHA-256. The probe independently
+checks x86 Windows, main module path/base/size and the exact code anchors.
+
+For disk build `2acc9a82…`, `0x4167e4` is the common UI pump. At its entry,
+`0x41f11e` / return `0x41f123` identifies the native blocking UI wrapper. It
+supplies the global Hypatia renderer in EAX, and the waiting supervisor in
+EDX (copied from EBX); the prologue retains the title supervisor in its
+saved EBX and uses a 0x34-byte EBP-to-ESP span at this call. `0x41f0f5` clears
+the completion byte `+0x34`. The supervisor global
+`[0x5dc744] → 0x583954` is bound at `0x4158aa..0x4158b5` to the constructor's
+type (`0x584824`), and dispatch through `0x41eec0` uses that same instance.
+That global must agree with both registers and the saved stack owner. At
+`0x41f123` the wrapper loops only when
+`+0x0c` and `+0x34` remain clear.
+
+For the first enabled surface, its direct wrapper caller return
+`0x41fed0` is after init, transition, panel attachment and input setup, not
+during startup. `0x41febe` clears the supervisor's title-close byte
+`+0x39`. The global at `0x5dc75c` binds the typed TTitleMenu
+(`0x58a4e4`); its initialized byte at `+0xa4` and copied button pointer
+`+0xac` come from `0x442c6c`. Its RTTI field table at `0x58a520` names
+the panel at `+0x50` and BtnStart at `+0x58`. The panel was attached
+to Hypatia's `+0x4d8` root through `0x41bb98 → 0x4d4e4c` and the native
+component parent slot is `+0x2c`. Panel and button must each be enabled
+and visible (component `+0x24/+0x25`). Two consecutive matching identity
+and validity samples reject torn readiness.
+
+A single first admitted callback per launched process reports
+`{"schema":1,"event":"hy.ui.pump","fields":{"surface":"title","start_ready":true}}`.
+Different caller, pending/closing owner, hidden/disabled button or changed
+binding gives no admission. An unreadable admitted context emits one fixed
+`context_unavailable`; host decoder rejects other shapes, injected data,
+and untyped values. Addresses and samples never cross the callback wire.
+The adapter offers a host receipt timestamp only. More surfaces may add
+fixed typed bindings at this same pump; profile data may not supply hook
+addresses, pointers, process IDs, or commands.
+
+## Hosted route
+
+The shared Native runtime profile workflow selects Hy or Entis, each
+with its own pinned original, rules and input/observation adapter. The
+Hy route stages a fresh copy of the verified archive, changes only
+the disposable window-mode setting, and uses the proved menu-pump
+state to admit one ordinary click on the owned 640×480 game window.
+The original stops at the selected VM wait; the Godot side runs the
+same authored asset set independently through its real input path.
+It needs the Hy codec on Windows as well as Linux. The summary exposes
+only the logical checkpoint comparison and fixed failure reasons.

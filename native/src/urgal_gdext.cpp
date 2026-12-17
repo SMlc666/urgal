@@ -746,7 +746,11 @@ void deinitialize_urgal(void* /*userdata*/, GDExtensionInitializationLevel /*lev
 
 extern "C" {
 
+#ifdef _WIN32
+__declspec(dllexport)
+#else
 __attribute__((visibility("default")))
+#endif
 GDExtensionBool urgal_native_init(
     GDExtensionInterfaceGetProcAddress p_get_proc_address,
     GDExtensionClassLibraryPtr p_library,

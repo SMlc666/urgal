@@ -4,24 +4,36 @@ on:
     paths:
       - .github/workflows/native-runtime-profile.yml
       - tools/runtime_compare/**
+      - native/**
+      - urgal.gdextension
   workflow_dispatch:
     inputs:
       profile:
         description: Original game profile
         type: choice
         required: true
-        options: [entis-yosuga]
+        options: [entis-yosuga, hy-sr]
 permissions:
   contents: read
 jobs:
   contract:
     runs-on: windows-2025
-    timeout-minutes: 5
+    timeout-minutes: 9
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - run: py -3.12 -B -m unittest discover -s tools/runtime_compare -q
+      - name: Build the Windows Hy codec
+        shell: pwsh
+        run: |
+          $build = Join-Path $env:RUNNER_TEMP 'urgal-native-contract'
+          cmake -S native -B "$build" -A x64 -DURGAL_CODEC_USE_HIGHWAY=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build "$build" --config Release --target urgal_native test_hy_codec --parallel 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $build 'Release/test_hy_codec.exe')
+          exit $LASTEXITCODE
   capture:
     if: github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     environment: first-opening-approved
@@ -35,11 +47,22 @@ jobs:
         shell: pwsh
         env:
           GAME_PROFILE: ${{ inputs.profile }}
-          ORIGINAL_DRIVE_ID: ${{ secrets.ENTIS_YOSUGA_TEST_FILE_ID }}
+          ENTIS_DRIVE_ID: ${{ secrets.ENTIS_YOSUGA_TEST_FILE_ID }}
+          HY_DRIVE_ID: ${{ secrets.SR_OPENING_THIRD_DRIVE_FILE_ID }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:GAME_PROFILE -cne 'entis-yosuga' -or
-              $env:ORIGINAL_DRIVE_ID -cnotmatch '^[A-Za-z0-9_-]{20,100}$') {
+          $id = ''
+          if ($env:GAME_PROFILE -ceq 'entis-yosuga') {
+            $id = $env:ENTIS_DRIVE_ID
+            $size = 2717528042
+            $stage = 'stage_entis_original.py'
+          } elseif ($env:GAME_PROFILE -ceq 'hy-sr') {
+            $id = $env:HY_DRIVE_ID
+            $size = 2460626478
+            $stage = 'stage_hy_original.py'
+          }
+          Remove-Item Env:HY_DRIVE_ID, Env:ENTIS_DRIVE_ID -ErrorAction SilentlyContinue
+          if ($id -cnotmatch '^[A-Za-z0-9_-]{20,100}$') {
             Write-Output 'NATIVE_PROFILE=SOURCE_UNAVAILABLE'
             exit 2
           }
@@ -48,16 +71,15 @@ jobs:
           try {
             $zip = Join-Path $run 'source.zip'
             $game = Join-Path $run 'game'
-            $url = 'https://drive.usercontent.google.com/download?id=' + $env:ORIGINAL_DRIVE_ID + '&export=download&confirm=t'
-            & curl.exe --silent --fail --proto '=https' --connect-timeout 20 --max-time 720 --max-filesize 2717528042 --output "$zip" "$url"
+            $url = 'https://drive.usercontent.google.com/download?id=' + $id + '&export=download&confirm=t'
+            & curl.exe --silent --fail --proto '=https' --connect-timeout 20 --max-time 720 --max-filesize $size --output "$zip" "$url"
             if ($LASTEXITCODE -ne 0) {
               Write-Output 'NATIVE_PROFILE=SOURCE_DOWNLOAD_UNVERIFIED'
               exit 2
             }
-            & py -3.12 -B tools/runtime_compare/stage_entis_original.py "$zip" "$game"
+            & py -3.12 -B "tools/runtime_compare/$stage" "$zip" "$game"
             if ($LASTEXITCODE -ne 0) { exit 2 }
             Remove-Item -LiteralPath $zip
-            Remove-Item Env:ORIGINAL_DRIVE_ID
             & py -3.12 -m pip --isolated install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes --index-url https://pypi.org/simple -r tools/runtime_compare/native/windows_inline_requirements.txt
             if ($LASTEXITCODE -ne 0) {
               Write-Output 'NATIVE_PROFILE=INLINE_PROVIDER_UNAVAILABLE'
@@ -74,6 +96,16 @@ jobs:
             Expand-Archive -LiteralPath $godotZip -DestinationPath $godotRoot
             Remove-Item -LiteralPath $godotZip
             $godot = Join-Path $godotRoot 'Godot_v4.7-stable_win64_console.exe'
+            if ($env:GAME_PROFILE -ceq 'hy-sr') {
+              $build = Join-Path $run 'urgal-native'
+              cmake -S native -B "$build" -A x64 -DURGAL_CODEC_USE_HIGHWAY=OFF
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              cmake --build "$build" --config Release --target urgal_native --parallel 4
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $codec = Join-Path $build 'Release/urgal_native.dll'
+              & py -3.12 -B tools/runtime_compare/compare_hy_owned.py "$game" "$godot" "$run" "$codec"
+              exit $LASTEXITCODE
+            }
             & py -3.12 -B tools/runtime_compare/compare_entis_owned.py "$game" "$godot" "$run"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             # This follow-up emits only the two fixed logical checkpoints.
