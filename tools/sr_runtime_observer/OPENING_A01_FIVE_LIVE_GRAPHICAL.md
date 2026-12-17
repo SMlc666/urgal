@@ -108,6 +108,15 @@ exact next generation before, inside, or after the inner X11 sampling
 bracket but within its outer file receipt. These are fixed refused
 subtypes, not an observation of stable pixels. A newer generation with
 the same target on every typed read is distinguished from a promotion.
-Any other changed projection remains an unclassified tear. The worker still stops at
-the first tear, emits no further input, and neither resamples nor
-changes the bracket or acceptance policy.
+Any other changed projection remains an unclassified tear. The worker still denies any
+tear except the narrowly proven pending publication below.
+
+A single pending-to-exact-target publication **after** an inner bracket
+that observed pending twice and did not read a drawable may be joined
+before any accepted target sample or SETTLED cue. It carries no pixels
+or timestamps. The next independent brackets must use the exact
+promoted generation, retain room and actor, and corroborate changed
+stable body and the child cue within the original release-based
+deadline. A second tear, different generation, owner/recorder loss,
+unstable optical evidence or missing cue is still a refusal; no pair
+is reissued and the terminal input policy stays unchanged.

@@ -63,6 +63,17 @@ class Session:
             if self.pending_reads==placement:
                 increment=2 if self.fault=="tear_unknown" else 1
                 self.current=(self.current[0]+increment,b"actor batch wait %d"%self.active[1])
+        if self.phase=="pending" and self.active[0]==3 and (self.fault or "").startswith("join_"):
+            self.pending_reads+=1
+            if self.pending_reads==5:
+                self.current=(self.current[0]+1,b"actor batch wait %d"%self.active[1])
+                if self.fault=="join_late":
+                    self.r.advance(g.POST_MS+1)
+            if (self.fault=="join_generation" and self.pending_reads==6
+                    or self.fault=="join_second_tear" and self.pending_reads==8):
+                self.current=(self.current[0]+1,self.current[1])
+            if self.fault=="join_foreign" and self.pending_reads==6:
+                return b"%s %d %s"%(b"c"*32,*self.current)
         if self.phase=="settled" and self.active[0]==4 and self.fault=="tear_target_heartbeat":
             self.settled_reads+=1
             if self.settled_reads==3:
@@ -78,8 +89,10 @@ class Session:
             if self.fault=="approval_age" and self.armed_images==2:
                 self.r.advance(52)
         index=len(self.wire.seen)//2
-        if self.phase in ("pending","armed"):
-            index=index-1 if self.phase=="pending" else index
+        if self.phase=="pending" and self.current[1]==b"other":
+            index-=1
+        if self.fault=="join_old_body" and self.active[0]==3:
+            index=2
         return self.r.pages[index].copy()
 
     def _drain(self,kind):
@@ -108,12 +121,17 @@ class Session:
         return self.marker(b"ARMED",i,src,target,seq)
 
     def target_cue(self):
+        if self.phase=="pending" and self.fault=="join_early_marker" and self.active[0]==3 and self.pending_reads==1:
+            i,target=self.active
+            return self.marker(b"SETTLED",i,self.edges[i-1].source,target,self.current[0]+1)
         if self.phase=="pending" and self.r.now-self.started>=15*NS_MS:
             i,target=self.active
             step=self.edges[i-1]
-            self.current=(self.current[0]+1,b"actor batch wait %d"%target)
+            if self.current[1]==b"other":
+                self.current=(self.current[0]+1,b"actor batch wait %d"%target)
             self.phase="settled"
-            return self.marker(b"SETTLED",i,step.source,target,self.current[0])
+            marker_gen=self.current[0]+int(self.fault=="join_bad_marker" and i==3)
+            return self.marker(b"SETTLED",i,step.source,target,marker_gen)
         return None
 
     def retired_cue(self):
@@ -183,7 +201,6 @@ class PortBatchGraphicalTest(unittest.TestCase):
         for fault,reason in (
             ("tear_before_inner","target_publish_before_inner"),
             ("tear_within_inner","target_publish_within_inner"),
-            ("tear_after_inner","target_publish_after_inner"),
             ("tear_unknown","target_bracket_torn_unclassified"),
             ("tear_target_heartbeat","target_generation_advanced"),
         ):
@@ -199,6 +216,35 @@ class PortBatchGraphicalTest(unittest.TestCase):
                 self.assertEqual(f.diagnostic.detail,parse((f.diagnostic.child_row()+"\n").encode())[1])
                 self.assertEqual((f.diagnostic.detail.phase,f.diagnostic.detail.edge,
                                   f.diagnostic.detail.reason),("target_pixels",4,reason))
+
+    def test_exact_edge_three_pending_publication_can_join_without_input_or_deadline_retry(self):
+        f=Session("join_positive")
+        with f.handle() as run:
+            self.assertEqual(run(),{"status":"OBSERVED","stage":"port_five_retired",
+                                    "verified_pairs":5,"preseed":"MODELED"})
+        self.assertEqual(f.sent,[KEY_PRESS,KEY_RELEASE]*5)
+        self.assertEqual([(kind,i) for kind,i,_ in f.writes],
+                         [(kind,i) for i in range(1,6) for kind in (b"ARM",b"ACK")]+[(b"END",5)])
+        self.assertTrue(f.retired)
+        self.assertIsNone(f.diagnostic.detail)
+
+    def test_join_disagrees_or_cannot_settle_no_fourth_input(self):
+        for fault,why in (
+            ("join_generation","port_batch_target_packet"),
+            ("join_second_tear","port_live_torn"),
+            ("join_foreign","port_live_projection"),
+            ("join_late","port_live_torn"),
+            ("join_old_body","port_batch_target_lost"),
+            ("join_early_marker","port_live_torn"),
+            ("join_bad_marker","port_batch_settled_echo"),
+        ):
+            with self.subTest(fault=fault):
+                f=Session(fault)
+                with f.handle() as run,self.assertRaisesRegex(Unobserved,f"^{why}$"):
+                    run()
+                self.assertEqual(f.sent,[KEY_PRESS,KEY_RELEASE]*3)
+                self.assertEqual(f.writes[-1][:2],(b"ACK",3))
+                self.assertFalse(f.retired)
 
     def test_phase_exact_before_cleanup_and_no_inferred_input(self):
         controls=(
