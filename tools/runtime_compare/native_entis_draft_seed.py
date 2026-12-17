@@ -30,20 +30,19 @@ def _manifest(value):
         release, items = data["release"], data["parts"]
         if type(release) is not int or not 0 < release < 10**16 or type(items) is not list or len(items) != 2:
             raise ValueError()
-        parts = []
+        digests = []
         for item in items:
-            if type(item) is not dict or set(item) != {"id", "sha256"}:
+            if type(item) is not dict or set(item) != {"sha256"}:
                 raise ValueError()
-            asset_id, sha = item["id"], item["sha256"]
-            if (type(asset_id) is not int or not 0 < asset_id < 10**16 or type(sha) is not str
-                    or not re.fullmatch(r"[0-9a-f]{64}", sha)):
+            sha = item["sha256"]
+            if type(sha) is not str or not re.fullmatch(r"[0-9a-f]{64}", sha):
                 raise ValueError()
-            parts.append((asset_id, sha))
-        if parts[0][0] == parts[1][0]:
+            digests.append(sha)
+        if len(set(digests)) != 2:
             raise ValueError()
     except (TypeError, ValueError):
         raise CacheRefused("DRAFT_MANIFEST_UNVERIFIED") from None
-    return release, parts
+    return release, digests
 
 
 def _storage_target(value):
@@ -82,7 +81,7 @@ def _request(host, target, *, token=None, accept="application/octet-stream"):
         conn.close()
 
 
-def _mode_and_sizes(release_id, parts, token):
+def _draft_parts(release_id, digests, token):
     with _request(API_HOST, f"{API_REPO}/{release_id}", token=token, accept="application/vnd.github+json") as response:
         print(f"ENTIS_DRAFT_METADATA=http:{response.status}", flush=True)
         if response.status != 200:
@@ -94,21 +93,22 @@ def _mode_and_sizes(release_id, parts, token):
                 or data.get("draft") is not True or data.get("published_at") is not None
                 or type(data.get("assets")) is not list or len(data["assets"]) != 2):
             raise ValueError()
-        by_id = {item["id"]: item for item in data["assets"]}
-        sizes = []
-        for (asset_id, sha), name in zip(parts, PART_NAMES):
-            item = by_id[asset_id]
-            size = item["size"]
-            if (item["name"] != name or item["state"] != "uploaded" or type(size) is not int
-                    or not 0 < size < PART_CAP or item.get("digest") not in (None, "sha256:" + sha)
+        by_name = {item["name"]: item for item in data["assets"]}
+        parts = []
+        for sha, name in zip(digests, PART_NAMES):
+            item = by_name[name]
+            asset_id, size = item["id"], item["size"]
+            if (type(asset_id) is not int or not 0 < asset_id < 10**16
+                    or item["state"] != "uploaded" or type(size) is not int
+                    or not 0 < size < PART_CAP or item.get("digest") != "sha256:" + sha
                     or item.get("url") != f"https://{API_HOST}{API_REPO}/assets/{asset_id}"):
                 raise ValueError()
-            sizes.append(size)
-        if not ZIP_SIZE < sum(sizes) <= ZIP_SIZE + OVERHEAD:
+            parts.append((asset_id, size, sha))
+        if parts[0][0] == parts[1][0] or not ZIP_SIZE < sum(p[1] for p in parts) <= ZIP_SIZE + OVERHEAD:
             raise ValueError()
     except (KeyError, TypeError, ValueError):
         raise CacheRefused("DRAFT_METADATA_UNVERIFIED") from None
-    return sizes
+    return parts
 
 
 def _read_part(resp, target, size, sha, deadline):
@@ -148,12 +148,12 @@ def _fetch_part(asset, target, size, sha, token, deadline):
 def import_zip(root, archive, value, token, seed_key):
     if not re.fullmatch(r"[A-Za-z0-9_.-]{20,200}", token):
         raise CacheRefused("DRAFT_TOKEN_UNAVAILABLE")
-    release, parts = _manifest(value)
-    sizes = _mode_and_sizes(release, parts, token)
+    release, digests = _manifest(value)
+    parts = _draft_parts(release, digests, token)
     deadline = time.monotonic() + 750
     combined = root / "entis-draft-source.gpg"
     with combined.open("xb") as out:
-        for index, ((asset, sha), size) in enumerate(zip(parts, sizes), 1):
+        for index, (asset, size, sha) in enumerate(parts, 1):
             _fetch_part(asset, out, size, sha, token, deadline)
             print(f"ENTIS_DRAFT_PART={index}:VERIFIED", flush=True)
     decrypt(combined, archive, seed_key, size=ZIP_SIZE, digest=ZIP_SHA256)

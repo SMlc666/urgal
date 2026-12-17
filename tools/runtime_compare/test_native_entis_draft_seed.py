@@ -26,13 +26,13 @@ class DraftSeedTests(unittest.TestCase):
 
     def test_accepts_only_two_distinct_owner_pins(self):
         data = {"release": 7, "parts": [
-            {"id": 8, "sha256": self.pins[0][1]}, {"id": 9, "sha256": self.pins[1][1]},
+            {"sha256": self.pins[0][1]}, {"sha256": self.pins[1][1]},
         ]}
-        self.assertEqual(seed._manifest(json.dumps(data)), (7, list(self.pins)))
+        self.assertEqual(seed._manifest(json.dumps(data)), (7, [x[1] for x in self.pins]))
         for bad in (
             "{}", json.dumps(dict(data, release=True)), json.dumps(dict(data, release="7")),
             json.dumps(dict(data, parts=data["parts"][:1])), json.dumps(dict(data, parts=[data["parts"][0]] * 2)),
-            json.dumps(dict(data, parts=[{"id": 8, "sha256": "/tmp/plain"}, data["parts"][1]])),
+            json.dumps(dict(data, parts=[{"sha256": "/tmp/plain"}, data["parts"][1]])),
         ):
             with self.subTest(bad=bad), self.assertRaisesRegex(CacheRefused, "^DRAFT_MANIFEST_UNVERIFIED$"):
                 seed._manifest(bad)
@@ -45,11 +45,13 @@ class DraftSeedTests(unittest.TestCase):
         ]
         meta = {"id": 7, "draft": True, "published_at": None, "assets": assets}
         for body, expected in (
-            (meta, True), (dict(meta, draft=False), False), (dict(meta, published_at="timestamp"), False),
+            (meta, True), (dict(meta, assets=list(reversed(assets))), True), (dict(meta, draft=False), False), (dict(meta, published_at="timestamp"), False),
             (dict(meta, assets=[assets[0]]), False), (dict(meta, id=37), False),
             (dict(meta, assets=[dict(assets[0], name="wrong"), assets[1]]), False),
             (dict(meta, assets=[dict(assets[0], digest="sha256:" + "0" * 64), assets[1]]), False),
             (dict(meta, assets=[dict(assets[0], size=seed.PART_CAP), assets[1]]), False),
+            (dict(meta, assets=[dict(assets[0], digest=None), assets[1]]), False),
+            (dict(meta, assets=[dict(assets[0], id=9, url=assets[1]["url"]), assets[1]]), False),
         ):
             @contextmanager
             def request(*args, **kwargs):
@@ -57,10 +59,10 @@ class DraftSeedTests(unittest.TestCase):
             with (patch.object(seed, "_request", request), patch.object(seed, "ZIP_SIZE", 7),
                   redirect_stdout(io.StringIO())):
                 if expected:
-                    self.assertEqual(seed._mode_and_sizes(7, self.pins, "fake"), [4, 4])
+                    self.assertEqual(seed._draft_parts(7, [x[1] for x in self.pins], "fake"), [(a, 4, s) for a,s in self.pins])
                 else:
                     with self.assertRaisesRegex(CacheRefused, "^DRAFT_METADATA_UNVERIFIED$"):
-                        seed._mode_and_sizes(7, self.pins, "fake")
+                        seed._draft_parts(7, [x[1] for x in self.pins], "fake")
 
     def test_github_storage_pin_excludes_other_hosts_credentials_and_paths(self):
         host = "release-assets.githubusercontent.com"
