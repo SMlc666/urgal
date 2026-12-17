@@ -29,6 +29,8 @@ class Session:
         self.active=None,None
         self.diagnostic=Failure()
         self.armed_images=0
+        self.pending_reads=0
+        self.settled_reads=0
 
     def model_event(self,kind,check):
         self.h.tap.prepare_dispatch(kind)
@@ -53,6 +55,18 @@ class Session:
             self.current=(seq+1,b"other")
             self.phase="pending"
             self.started=self.r.now
+            self.pending_reads=0
+        if self.phase=="pending" and self.active[0]==4:
+            self.pending_reads+=1
+            placement={"tear_before_inner":3,"tear_within_inner":4,"tear_after_inner":5,
+                       "tear_unknown":5}.get(self.fault)
+            if self.pending_reads==placement:
+                increment=2 if self.fault=="tear_unknown" else 1
+                self.current=(self.current[0]+increment,b"actor batch wait %d"%self.active[1])
+        if self.phase=="settled" and self.active[0]==4 and self.fault=="tear_target_heartbeat":
+            self.settled_reads+=1
+            if self.settled_reads==3:
+                self.current=(self.current[0]+1,self.current[1])
         return b"%s %d %s"%(self.bind.nonce,*self.current)
 
     def image(self):
@@ -163,6 +177,28 @@ class PortBatchGraphicalTest(unittest.TestCase):
                 self.assertEqual(len(f.sent),count)
                 self.assertFalse(any(kind==b"END" for kind,_,_ in f.writes))
                 self.assertFalse(f.retired)
+
+
+    def test_edge_four_projection_promotion_is_never_stable_or_another_click(self):
+        for fault,reason in (
+            ("tear_before_inner","target_publish_before_inner"),
+            ("tear_within_inner","target_publish_within_inner"),
+            ("tear_after_inner","target_publish_after_inner"),
+            ("tear_unknown","target_bracket_torn_unclassified"),
+            ("tear_target_heartbeat","target_generation_advanced"),
+        ):
+            with self.subTest(fault=fault):
+                f=Session(fault)
+                with f.handle() as run,self.assertRaisesRegex(Unobserved,"^port_live_torn$"):
+                    run()
+                self.assertEqual(f.sent,[KEY_PRESS,KEY_RELEASE]*4)
+                self.assertEqual(f.writes[-1][:2],(b"ACK",4))
+                self.assertIs(f.retired,False)
+                self.assertEqual(f.wire.phase,"acknowledged")
+                self.assertEqual(len(f.wire.seen),8)
+                self.assertEqual(f.diagnostic.detail,parse((f.diagnostic.child_row()+"\n").encode())[1])
+                self.assertEqual((f.diagnostic.detail.phase,f.diagnostic.detail.edge,
+                                  f.diagnostic.detail.reason),("target_pixels",4,reason))
 
     def test_phase_exact_before_cleanup_and_no_inferred_input(self):
         controls=(

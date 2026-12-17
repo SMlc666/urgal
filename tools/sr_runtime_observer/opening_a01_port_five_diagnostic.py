@@ -9,6 +9,7 @@ import re
 import subprocess
 
 from opening_a01_ordinary_batch_ledger import Refused
+from opening_escape_stable import Unobserved
 
 
 EDGE_PHASES = frozenset(("source_approval","app_arm_write","app_arm_echo","fresh_approval",
@@ -59,6 +60,8 @@ _GROUPS = {
     "app_refused": ("port_batch_app_refused",),
 }
 BY_TAG = {tag: reason for reason, tags in _GROUPS.items() for tag in tags}
+_TARGET_BRACKET = frozenset(("target_bracket_torn_unclassified","target_publish_before_inner",
+                            "target_publish_within_inner","target_publish_after_inner","target_generation_advanced"))
 _SAMPLE_FRESHNESS = frozenset(("sample_span_unverified","sample_order_unverified","sample_age_unverified"))
 _FRESHNESS = {
     "fresh_authorize": _SAMPLE_FRESHNESS,
@@ -90,7 +93,8 @@ def fixed(tag,phase,edge,reason):
     if tag in _GROUPS["approval_unverified"] and phase in ("down_send","up_send"):
         expected = "permission_before_send"
     scoped_freshness = tag=="readback_stale" and reason in _FRESHNESS.get(phase,())
-    if (reason!=expected and not scoped_freshness and not (tag=="batch_trace_order"
+    scoped_bracket = tag=="port_live_torn" and phase=="target_pixels" and reason in _TARGET_BRACKET
+    if (reason!=expected and not scoped_freshness and not scoped_bracket and not (tag=="batch_trace_order"
             and phase in ("down_receipt","up_receipt") and reason=="trace_same_marker_tick")):
         return None
     return Detail(tag,phase,edge,reason)
@@ -128,6 +132,10 @@ class Failure:
             freshness = getattr(exc,"readback_freshness",None)
             if type(freshness) is str and freshness in _FRESHNESS.get(self.phase,()):
                 reason = freshness
+        if tag=="port_live_torn" and self.phase=="target_pixels" and type(exc) is Unobserved:
+            projection = getattr(exc,"port_batch_projection_detail",None)
+            if type(projection) is str and projection in _TARGET_BRACKET:
+                reason = projection
         if (tag=="batch_trace_order" and self.phase in ("down_receipt","up_receipt")
                 and getattr(tap,"refusal",None)==tag and getattr(tap,"_same_marker_tick",None) is True):
             reason = "trace_same_marker_tick"

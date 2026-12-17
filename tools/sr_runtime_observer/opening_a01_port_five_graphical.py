@@ -48,6 +48,28 @@ class BatchRows(Rows):
             return Wait(self.next)
         raise Unobserved("port_batch_projection")
 
+    def _require_bracket(self,before,after,row):
+        try:
+            super()._require_bracket(before,after,row)
+        except Unobserved as exc:
+            # Identify only the exact expected file advancement. This is
+            # not an optical match; the captured frame stays inadmissible.
+            reason="target_bracket_torn_unclassified"
+            expected=Wait(self.next)
+            target=b"actor batch wait %d"%self.next
+            if (self.pending and (before,after)==((self.gen+1,b"other"),(self.gen+2,target))):
+                if row.before is None and row.after is None:
+                    reason="target_publish_after_inner"
+                elif row.before is None and row.after==expected:
+                    reason="target_publish_within_inner"
+                elif row.before==row.after==expected:
+                    reason="target_publish_before_inner"
+            elif (self.pending and before[1]==after[1]==target
+                    and self.gen+2<=before[0]<after[0] and row.before==row.after==expected):
+                reason="target_generation_advanced"
+            exc.port_batch_projection_detail=reason
+            raise
+
     def see_pending(self):
         row=self.packet()
         if row==self.packet_at_source():

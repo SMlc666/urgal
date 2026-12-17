@@ -108,13 +108,16 @@ class Rows:
         need(getattr(image,"mode",None)=="RGB" and getattr(image,"size",None)==(640,480),"port_live_drawable")
         return hashlib.sha256(image.tobytes()).digest()
 
+    def _require_bracket(self,before,after,row):
+        need(before==after and row.before==row.after,"port_live_torn")
+
     def capture(self):
         self.verify()
         before=self.packet()
         row=_bracket(self.anchor,self.state,self.verify,self.hierarchy,self.image,self.clock)
         after=self.packet()
         self.verify()
-        need(before==after and row.before==row.after,"port_live_torn")
+        self._require_bracket(before,after,row)
         if row.before is None:
             return None
         self.sequence+=1

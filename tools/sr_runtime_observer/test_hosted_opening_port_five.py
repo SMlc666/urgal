@@ -184,6 +184,22 @@ class PortFiveProtectedTest(unittest.TestCase):
                     parts.replace(b"edge=1",b"edge=0")):
             self.assertEqual(five.verified_result(2,row),"five_edges_unverified")
 
+
+    def test_torn_target_detail_keeps_stage_and_requires_target_scope(self):
+        legacy=(b"PORT_A01_FIVE_LIVE=NOT_RUN stage=port_live_torn phase=target_pixels "
+                b"edge=4 reason=readback_unverified\n")
+        self.assertEqual(five.verified_result(2,legacy)[0],"seed_or_target_unverified")
+        row=legacy.replace(b"readback_unverified",b"target_publish_within_inner")
+        stage,detail=five.verified_result(2,row)
+        self.assertEqual(stage,"seed_or_target_unverified")
+        self.assertEqual((detail.phase,detail.edge,detail.reason),
+                         ("target_pixels",4,"target_publish_within_inner"))
+        for bad in (row.replace(b"target_pixels",b"fresh_preflight"),
+                    row.replace(b"port_live_torn",b"port_live_drawable"),
+                    row.replace(b"target_publish_within_inner",b"actor_batch_wait_1240"),
+                    row.replace(b" edge=4",b"")):
+            self.assertEqual(five.verified_result(2,bad),"five_edges_unverified")
+
     def test_child_detail_can_only_escape_after_confirmed_cleanup(self):
         obs=Mock()
         for clean in (True,False):

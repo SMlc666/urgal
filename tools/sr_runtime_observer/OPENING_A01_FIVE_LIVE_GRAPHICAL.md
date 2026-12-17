@@ -102,3 +102,12 @@ The optional stale subtype distinguishes capture span, ordering and age
 at ledger read from the final preflight's approval, sample or settled
 cohort age. If several checks fail, the first existing predicate wins.
 No elapsed number is emitted and no input or timing rule is changed.
+
+A target projection can advance from its exact pending row to its
+exact next generation before, inside, or after the inner X11 sampling
+bracket but within its outer file receipt. These are fixed refused
+subtypes, not an observation of stable pixels. A newer generation with
+the same target on every typed read is distinguished from a promotion.
+Any other changed projection remains an unclassified tear. The worker still stops at
+the first tear, emits no further input, and neither resamples nor
+changes the bracket or acceptance policy.
