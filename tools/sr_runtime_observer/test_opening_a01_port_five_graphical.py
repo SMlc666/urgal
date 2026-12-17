@@ -6,6 +6,7 @@ import unittest
 
 from opening_a01_ordinary_batch_ledger import Ledger, _outline
 from opening_a01_port_batch_wire import BatchWire, Binding
+from opening_a01_port_five_diagnostic import Failure, parse
 import opening_a01_port_five_graphical as g
 from opening_escape_stable import NS_MS, Unobserved
 from test_opening_a01_batch_pointer_trace import FakeServer
@@ -26,15 +27,25 @@ class Session:
         self.fault=fault
         self.edges=_outline(self.r.plan)
         self.active=None,None
+        self.diagnostic=Failure()
 
     def model_event(self,kind,check):
+        if self.fault=="approval" and len(self.sent)==2:
+            self.r.advance(200)
         check()
         self.sent.append(kind)
-        if not (self.fault=="missing" and len(self.sent)==4):
+        if self.fault=="ack_channel" and len(self.sent)==2:
+            self.wire.verify=lambda *_:False
+        if self.fault=="missing" and len(self.sent)==4:
+            return
+        if self.fault in ("same_tick","old_tick") and len(self.sent)==3:
+            delta=0 if self.fault=="same_tick" else -1
+            self.h.queue.append(lambda:self.h.pointer(kind,tick=(self.h.tap._expected[2]+delta)&0xffffffff))
+        else:
             self.h.queue.append(lambda:self.h.pointer(kind))
 
     def read_projection(self):
-        if self.wire.phase=="acknowledged" and self.phase!="pending" and self.phase!="settled":
+        if self.fault!="pending" and self.wire.phase=="acknowledged" and self.phase!="pending" and self.phase!="settled":
             ordinal,src,target,seq=self._drain(b"ACK")
             self.active=(ordinal,target)
             self.current=(seq+1,b"other")
@@ -95,6 +106,10 @@ class Session:
         self.rfd,wfd=os.pipe()
         try:
             with self.h.open(5) as tap,os.fdopen(wfd,"wb",buffering=0) as out:
+                if self.fault=="arm":
+                    def refuse_arm(_kind):
+                        tap._stop("batch_trace_not_ready")
+                    tap.arm=refuse_arm
                 self.wire=BatchWire(out,self.bind,tap,lambda *_:True,lambda:self.r.now)
                 rows=g.BatchRows(lease,self.bind.nonce,self.bind.seed,self.edges,self.read_projection,
                                  lambda:None,lambda:None,self.image,lambda:self.r.now)
@@ -103,7 +118,8 @@ class Session:
                     verify_readback=rows.verifies,verify_trace=tap.verifies,clock=lambda:self.r.now)
                 yield lambda:g.drive(rows,ledger,self.r.anchor,tap,self.wire,self.model_event,
                                       self.arm_cue,self.target_cue,self.retired_cue,lambda:None,
-                                      clock=lambda:self.r.now,sleep=lambda n:self.r.advance(int(n*1000)))
+                                      clock=lambda:self.r.now,sleep=lambda n:self.r.advance(int(n*1000)),
+                                      failure=self.diagnostic)
         finally:
             os.close(self.rfd)
 
@@ -138,6 +154,33 @@ class PortBatchGraphicalTest(unittest.TestCase):
                 self.assertEqual(len(f.sent),count)
                 self.assertFalse(any(kind==b"END" for kind,_,_ in f.writes))
                 self.assertFalse(f.retired)
+
+    def test_phase_exact_before_cleanup_and_no_inferred_input(self):
+        controls=(
+            ("same_tick","down_receipt","trace_same_marker_tick",2,3),
+            ("old_tick","down_receipt","trace_order",2,3),
+            ("approval","down_send","permission_before_send",2,2),
+            ("direction","app_arm_echo","cue_unverified",2,2),
+            ("missing","up_receipt","trace_late",2,4),
+            ("arm","down_arm","trace_not_ready",1,0),
+            ("ack_channel","app_ack","transport_unverified",1,2),
+            ("pending","target_pending","pending_unverified",1,2),
+            ("extra","record_end","trace_order",None,10),
+            ("broken_retire","app_retirement","retirement_unverified",None,10),
+        )
+        for fault,phase,reason,ordinal,sent in controls:
+            with self.subTest(fault=fault):
+                fixture=Session(fault)
+                with fixture.handle() as run,self.assertRaises(ValueError):
+                    run()
+                first=fixture.diagnostic.detail
+                fixture.diagnostic.at("role_teardown")
+                fixture.diagnostic.record(OSError("private cleanup data"))
+                self.assertIs(fixture.diagnostic.detail,first)
+                row=parse((fixture.diagnostic.child_row()+"\n").encode())
+                self.assertEqual(row[1],first)
+                self.assertEqual((first.phase,first.reason,first.edge),(phase,reason,ordinal))
+                self.assertEqual(len(fixture.sent),sent)
 
 
 if __name__=="__main__":

@@ -19,6 +19,7 @@ from opening_a01_original_five_arm import _sender
 from opening_a01_actor_tail import ClosedActorAperture, FRESH_MS, GAP_MS, MAX_HOLD_MS, POST_MS, SOURCE, STABLE_MS, Wait, _preserved, _visible
 from opening_a01_ordinary_batch_ledger import Ledger, _outline
 from opening_a01_port_batch_wire import BatchWire, COUNT, marker, need
+from opening_a01_port_five_diagnostic import Failure
 from opening_a01_port_first_graphical import HOLD_MS, Rows, _wait, inherited_pipe
 from opening_a01_room_ordinary import _body
 from opening_escape_stable import NS_MS, Unobserved
@@ -78,11 +79,13 @@ def _source(rows, wanted):
     return r
 
 
-def _finish_pixels(rows,tap,step,source,last_release,target_marker,checkpoint,*,clock,sleep):
+def _finish_pixels(rows,tap,step,source,last_release,target_marker,checkpoint,at,*,clock,sleep):
+    at("target_pending")
     until=last_release+POST_MS*NS_MS
     while clock()<until and not rows.see_pending():
         _wait(until,tap,checkpoint,clock=clock,sleep=sleep)
     need(rows.pending,"port_batch_pending")
+    at("target_pixels")
     first=None
     mark=None
     old=_body(source.sample.image)
@@ -109,12 +112,18 @@ def _finish_pixels(rows,tap,step,source,last_release,target_marker,checkpoint,*,
 
 
 def drive(rows, ledger, anchor, tap, wire, send, armed_cue, target_cue, retired_cue, checkpoint,
-          *, clock=time.monotonic_ns, sleep=time.sleep):
-    """Five exact attempts; no compensating input or retry after any error.
+          *, clock=time.monotonic_ns, sleep=time.sleep, failure=None):
+    """Five exact attempts. Record refusal before the recorder/role closes."""
+    if failure is None:
+        failure=Failure()
+    failure.at("seed_anchor")
+    with failure.remember(tap):
+        return _drive(rows,ledger,anchor,tap,wire,send,armed_cue,target_cue,retired_cue,checkpoint,
+                      failure,clock=clock,sleep=sleep)
 
-    Caller already owns authenticated app/recorder/sender lifetimes and
-    adopts the true renderer/typed provider. Retire and dispose on error.
-    """
+
+def _drive(rows,ledger,anchor,tap,wire,send,armed_cue,target_cue,retired_cue,checkpoint,
+           failure,*,clock,sleep):
     need(type(wire) is BatchWire and wire.tap is tap and len(rows.edges)==COUNT and
          ledger.admitted_waits()==(SOURCE,*(step.target for step in rows.edges)),"port_batch_route")
     seed=_source(rows,SOURCE)
@@ -125,14 +134,18 @@ def drive(rows, ledger, anchor, tap, wire, send, armed_cue, target_cue, retired_
 
     previous=seed
     for ordinal,step in enumerate(rows.edges,1):
+        failure.at("source_approval",ordinal)
         checkpoint()
         before=_source(rows,step.source)
         need(_body(before.sample.image)==_body(previous.sample.image)
              and _preserved(previous.sample.image,before.sample.image),"port_batch_source_changed")
+        failure.at("app_arm_write",ordinal)
         wire.arm(ordinal,step.source,step.target,rows.gen,tap.prefix())
+        failure.at("app_arm_echo",ordinal)
         wire.armed(armed_cue())  # dedicated bounded private IPC, no hover or input
         # New captures after the child's arm; never spend the prior
         # body sample as the last physical authorization.
+        failure.at("fresh_approval",ordinal)
         r=_source(rows,step.source)
         need(r.sample.interval.begin>=before.sample.interval.end
              and _body(r.sample.image)==_body(before.sample.image)
@@ -143,31 +156,44 @@ def drive(rows, ledger, anchor, tap, wire, send, armed_cue, target_cue, retired_
 
         authorized=clock()
         checkpoint()
+        failure.at("down_arm",ordinal)
         tap.arm(KEY_PRESS)
+        failure.at("down_send",ordinal)
         send(KEY_PRESS,lambda:ledger.confirm_fresh_send(token))
+        failure.at("down_receipt",ordinal)
         held=clock()
         tap.receive()
+        failure.at("hold",ordinal)
         until=held+HOLD_MS*NS_MS
         while clock()<until:
             _wait(until,tap,checkpoint,clock=clock,sleep=sleep)
         checkpoint()
+        failure.at("up_arm",ordinal)
         tap.arm(KEY_RELEASE)
 
         def release_check():
             need(0<=clock()-held<=MAX_HOLD_MS*NS_MS,"port_batch_hold_stale")
 
+        failure.at("up_send",ordinal)
         send(KEY_RELEASE,release_check)
+        failure.at("up_receipt",ordinal)
         tap.receive()
+        failure.at("ack_prefix",ordinal)
         prefix=tap.prefix()
+        failure.at("app_ack",ordinal)
         wire.ack(prefix,authorized)
         a,b,marked=_finish_pixels(rows,tap,step,fresh,prefix.deliveries[-1].interval.end,target_cue,checkpoint,
-                                 clock=clock,sleep=sleep)
+                                 lambda phase:failure.at(phase,ordinal),clock=clock,sleep=sleep)
+        failure.at("target_settle",ordinal)
         ledger.settle(token,a,b,tap.prefix())
+        failure.at("target_echo",ordinal)
         wire.parked(marked,rows.finish_edge())
         previous=b
 
+    failure.at("record_end")
     checkpoint()
     wire.end(tap.seal(),ledger)
+    failure.at("app_retirement")
     rows.verify()
     row=retired_cue()
     rows.verify()
@@ -196,13 +222,16 @@ class Role:
 
 
 def observe_owned_port_batch(role, outline, verify_plan, armed_cue, target_cue, retired_cue,
-                             checkpoint, *, clock=time.monotonic_ns, sleep=time.sleep):
+                             checkpoint, *, clock=time.monotonic_ns, sleep=time.sleep, failure=None):
     """Callable real transport; launcher must own this exact fresh scope.
 
     All cues read only this child's private pipe. Arm cue is bounded;
     target cue polls without blocking. Caller always disposes the role
     and confirms child/display teardown before publishing any status.
     """
+    if failure is None:
+        failure=Failure()
+    failure.at("role_binding")
     need(type(role) is Role and not role._used,"port_batch_role")
     role._used=True
     edges=plan_edges(outline,verify_plan)
@@ -234,13 +263,18 @@ def observe_owned_port_batch(role, outline, verify_plan, armed_cue, target_cue, 
     rows=BatchRows(lease,binding.nonce,binding.seed,edges,lambda:private_bytes(role.path),verify,
                    lambda:_same_window(o.view,o.root,None,w),lambda:_app_image(o.view,w),clock)
     # Private fresh parked source, not inferred passive-cadence coverage.
+    failure.at("seed_anchor")
     seed=_source(rows,SOURCE)
     anchor=ClosedActorAperture("port",lease.scope,seed.sample,clock())
-    with continuous_pointer_trace(w,lease,pairs=COUNT,verify_fixture=live,verify_receiver=live) as tap:
+    failure.at("record_start")
+    with continuous_pointer_trace(w,lease,pairs=COUNT,verify_fixture=live,verify_receiver=live) as tap, failure.remember(tap):
         ledger=Ledger(outline,lease,verify_plan=verify_plan,verify_owner=live,verify_anchor=lambda a:a is anchor,
                       verify_readback=rows.verifies,verify_trace=tap.verifies,clock=clock)
         wire=BatchWire(app.stdin,binding,tap,lambda stream,b,t:
                        stream is app.stdin and b is binding and t is tap and verify() is None,clock)
+        failure.at("sender_open")
         with _sender(tap,verify) as send:
-            return drive(rows,ledger,anchor,tap,wire,send,armed_cue,target_cue,retired_cue,checkpoint,
-                         clock=clock,sleep=sleep)
+            result=drive(rows,ledger,anchor,tap,wire,send,armed_cue,target_cue,retired_cue,checkpoint,
+                         clock=clock,sleep=sleep,failure=failure)
+            failure.at("role_teardown")
+        return result

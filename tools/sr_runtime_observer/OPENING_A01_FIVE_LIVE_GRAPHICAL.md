@@ -73,3 +73,17 @@ A loss of source/setup, delivery, state/pixel or cleanup evidence is
 NOT_RUN with a bounded phase; any generated report or partial prefix
 cannot publish a successful gameplay observation. This mode neither
 credits a real graphical preseed nor pairs any role with the original.
+
+## Protected failure detail
+
+A refused run can append fixed `DETAIL_PHASE`, `DETAIL_REASON` and (only
+within an edge) `DETAIL_EDGE=1..5` to the existing NOT_RUN line. The
+ordinal is the edge being attempted, not a count of delivered inputs.
+`permission_before_send` identifies an existing local check that raised
+before the physical send; a generic sender failure does not prove
+whether the request fired. `trace_same_marker_tick` means the existing
+decoded-receipt test rejected an otherwise eligible device edge at the
+same server tick as its own marker. Other `trace_order` refusals are not
+classified as same-tick. This does not change either admission or input.
+The overall NOT_RUN status and requirement for clean disposal remain;
+no partial parity, timings, private identifiers or capture data escape.
