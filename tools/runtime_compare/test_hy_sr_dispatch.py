@@ -7,7 +7,7 @@ import unittest
 from native import hy_sr_dispatch as hy
 
 BASE, SNAP, DISPATCH, CALLER = 0x400000, 0x5DFFF4, 0x424B14, 0x424A6D
-AVG, SUB, PANEL, TEXT, WAIT, VM = range(0x700000, 0x706000, 0x1000)
+AVG, SUB, PANEL, TEXT, WAIT, VM, MES, MBACK, MTEXT, MWAIT = range(0x700000, 0x70A000, 0x1000)
 _FIXTURE = r"""
 const fs = require('fs'), vm = require('vm');
 const sample = JSON.parse(fs.readFileSync(0, 'utf8'));
@@ -56,6 +56,12 @@ def memory(*, patched=False):
         (0x587AB8, packed(AVG)), (AVG, packed(0x588204)), (AVG + 0x54, [1, 1]),
         (AVG + 0x68, packed(VM)), (AVG + 0x74, packed(SUB)),
         (SUB, packed(0x5875EC)), (SUB + 0xA8, packed(PANEL, TEXT)),
+        (SUB + 0x50, packed(MBACK)), (SUB + 0x58, packed(MTEXT, MWAIT)), (SUB + 0x78, packed(MES)),
+        (MES, packed(0x5C9D20)), (MBACK, packed(0x5C9D20)),
+        (MTEXT, packed(0x5C9D20)), (MWAIT, packed(0x5C9E94)),
+        (MBACK + 0x2C, packed(MES)), (MTEXT + 0x2C, packed(MBACK)),
+        (MES + 0x24, [1, 1]), (MBACK + 0x24, [1, 1]),
+        (MTEXT + 0x24, [1, 1]), (MWAIT + 0x24, [1, 1]),
         (SUB + 0xFC, packed(WAIT)), (SUB + 0x108, [1]), (SUB + 0x238, [1]),
         (PANEL, packed(0x5C9D20)), (TEXT, packed(0x5C9D20)), (WAIT, packed(0x5C9E94)),
         (TEXT + 0x2C, packed(PANEL)), (WAIT + 0x2C, packed(PANEL)),
@@ -117,6 +123,16 @@ class HyDispatchTests(unittest.TestCase):
         r = run(simple, invocation(), simple, timer, invocation(pc=1200))
         self.assertEqual([host_row(p)["fields"]["after_pc"] for p in r["messages"]], [134, 1052, 1202])
         self.assertEqual(host_row(r["messages"][1])["fields"]["after_kind"], 0)
+
+    def test_regular_dialogue_is_reported_from_the_same_vm_site(self):
+        stable = invocation(pc=172, tail=[(WAIT + 0x25, [0])])
+        broken_parent = invocation(pc=172, tail=[(MTEXT + 0x2C, packed(PANEL))])
+        r = run(stable, broken_parent)
+        self.assertEqual(r["sites"], [DISPATCH])
+        a, b = [host_row(p)["fields"] for p in r["messages"]]
+        self.assertEqual((a["message_controls_known"], a["message_text_visible"],
+                          a["message_wait_visible"], a["novel_wait_visible"]), (True, True, True, False))
+        self.assertEqual((b["message_controls_known"], b["message_wait_visible"]), (False, False))
 
     def test_wrong_site_context_and_process_create_no_evidence(self):
         for settings in (dict(patched=True), dict(arch="x64"), dict(size=0x260000), dict(wrong_path=True)):

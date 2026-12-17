@@ -50,7 +50,11 @@
           "novel_panel_visible": "bool",
           "novel_text_visible": "bool",
           "novel_wait_visible": "bool",
-          "message_finished": "bool"
+          "message_finished": "bool",
+          "message_controls_known": "bool",
+          "message_panel_visible": "bool",
+          "message_text_visible": "bool",
+          "message_wait_visible": "bool"
         }
       },
       "rules": [

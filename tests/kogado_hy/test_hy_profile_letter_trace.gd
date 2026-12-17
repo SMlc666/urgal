@@ -87,6 +87,7 @@ func _run() -> void:
 	p._render_current_state()
 	p._render_current_state()
 	vm.pc = 790
+	vm.novel_mode = false
 	p._render_current_state()
 	p._render_current_state()
 	host.stop_game()
@@ -99,6 +100,7 @@ func _run() -> void:
 		_check(rows[1] == {"event": "hy.wait.presented", "t_us": 0.0, "fields": fields},
 			"the first settled wait is a typed state rather than a route result")
 		fields["pc"] = 790.0
+		fields["presentation"] = "message"
 		_check(rows[2].event == "hy.wait.presented" and rows[2].fields == fields,
 			"the second wait uses the same collection site")
 	if failures == 0:

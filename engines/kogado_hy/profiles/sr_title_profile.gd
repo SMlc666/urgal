@@ -96,8 +96,9 @@ func cold_wait_entry_calendar(alias: String, entry_pc: int, wait_pc: int, bg: in
 func runtime_trace_dialogue_style(vm: SR01ScriptVM, tree: TraceControls, authored: bool) -> String:
 	if not authored or not vm.message_visible:
 		return ""
-	if vm.novel_mode and tree.visible("NovelWin") and tree.visible("NovelText") and tree.visible("NovelWait"):
-		return "novel"
+	var prefix := "Novel" if vm.novel_mode else "Mes"
+	if tree.visible(prefix + "Win") and tree.visible(prefix + "Text") and tree.visible(prefix + "Wait"):
+		return "novel" if vm.novel_mode else "message"
 	return ""
 
 

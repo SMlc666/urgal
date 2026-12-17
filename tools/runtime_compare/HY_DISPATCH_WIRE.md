@@ -51,3 +51,11 @@ Projection rejects the wrong adapter/build, missing terminator, or
 nonmonotonic clock. Logical equality here says nothing about visual
 or input latency. Game data, audio, text, pixels and original copies are
 not part of the profile or receipts.
+
+The second authored wait can already be an ordinary message panel rather
+than a Novel panel. The same dispatch hook in observation wire version 2
+adds the typed Message controls. In the pinned TSubWinUnit published
+field table, MesWin is +0x78, MesBack +0x50, MesText +0x58 and MesWait
++0x5c. The authored tree places MesText under MesBack under MesWin; the
+marker is a separate sibling. A wrong parent is not a ready message wait.
+Godot emits both presentation kinds at the same settled-frame boundary.
