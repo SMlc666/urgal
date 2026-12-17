@@ -1,0 +1,75 @@
+# Five ordered graphical port edges
+
+This isolated test-only role has its own opt-in selector and does not
+change the existing seed or one-edge mode. The pre-seed route is the same authored,
+**MODELED** preparation. Fresh port-only GUI after PC1162 is separate.
+Do not relabel modeled preseed as graphical Start-to-PC1162 or treat
+this as an original/port comparison.
+
+The exact pinned executable planner picks the five adjacent A01 waits.
+One writer has the same nonce, receiver/VM/window, path, port role, game
+and ordered generation stream from the old callback fence to terminal
+retirement. The old callback cannot reclaim the file, and a copied prior
+report or closed prior fixture process is not a capability. No
+motion/focus operation occurs after pre-seed admission; a fresh
+disposable Xvfb gets at most its one approved initial focus and hit-test
+pointer placement. This never attaches to another person's display.
+
+After a stable scoped visual/typed source, the host sends one direction-
+and-generation-bound ARM and requires matching ARMED from the same
+application. The host takes new independent typed+app-RGB readbacks
+after the ACK of ARM, then spends the existing ledger's one-use
+preflight before the owned XTest sender is permitted to deliver. A
+separate continuous XRecord context authenticates both deliveries;
+a press-only, stale, wrong-window, reordered or cloned prefix never
+authorizes the application's provisional ACK. The current exact pair is
+added to the same immutable tape as prior approved pairs. Only the
+authenticated ACK allows pending `other` and the one exact derived
+settled target from the retained writer. Typed state and the changed,
+stable body plus preserved room/actor/clock/book are checked independently
+on that app drawable before the next ARM; no missed pending state is
+recovered by reading a later PC.
+
+The fifth target is left unclicked. One real XRecord END over the same
+ten deliveries is mandatory before the host's one END frame and real
+EOF permit the app’s terminal revocation. Publish nothing until the
+role and its dedicated display have been disposed. No asset, location,
+raw output/frame, nonce or input bytes are exported. On refusal the
+role is disposed without recovery click, unqualified release, or retry.
+
+```sh
+PYTHONPATH=tools/sr_runtime_observer python3 -B -m unittest \
+  test_opening_a01_port_five_graphical test_opening_a01_batch_pointer_trace \
+  test_opening_a01_ordinary_batch_ledger
+"$GODOT_BIN" --headless --path . --check-only \
+  --script tests/kogado_hy/prove_hy_a01_five_live_graphical.gd
+python3 -B tools/sr_runtime_observer/check_a01_five_live_graphical.py \
+  --godot "$GODOT_BIN" --game "$ALREADY_AUTHORIZED_PRIVATE_NOSYNC_TREE" --xvfb /usr/bin/Xvfb
+```
+
+The generated tests exercise the actual host chronology, XRecord
+callback decoder, planner schema, body/readback checks and OS pipe
+lifecycle with independent generated events only. Wrong direction,
+wrong generation, stale ARM, missing release and terminal extra event
+all stop before further unauthorized input or END. The dedicated
+graphical command still needs an actual isolated run; neither portable
+tests nor the prior one-edge success count as five live pairs.
+
+## Protected owner/main mode
+
+Select `story-port-five-graphical-virtual` in the existing manual
+opening workflow with `cache_only` and `diagnostic_nosync` both true.
+The shared port job requires an **exact** encrypted CACHE HIT before
+provisioning. Only the fresh authenticated cache materialization and
+pinned Godot/native port setup are used. No alternate locators, fetch,
+Wine, original processes, source exports, screenshots, cache write or
+artifact step are available.
+
+The separate parent verifies the exact fixed port-only five-pair success
+receipt, real final END/EOF/retirement as checked by the scoped child,
+child process-scope drain and private directory disposal before emitting
+`PRESEED=MODELED PORT_GRAPHICAL=OBSERVED VERIFIED_PAIRS=5 TERMINAL_INPUT=NONE`.
+A loss of source/setup, delivery, state/pixel or cleanup evidence is
+NOT_RUN with a bounded phase; any generated report or partial prefix
+cannot publish a successful gameplay observation. This mode neither
+credits a real graphical preseed nor pairs any role with the original.

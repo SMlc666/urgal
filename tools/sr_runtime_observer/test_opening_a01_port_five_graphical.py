@@ -1,0 +1,144 @@
+"""Synthetic receiver and planner, real private Unix pipes, generated XRecord."""
+from contextlib import contextmanager
+import os
+import struct
+import unittest
+
+from opening_a01_ordinary_batch_ledger import Ledger, _outline
+from opening_a01_port_batch_wire import BatchWire, Binding
+import opening_a01_port_five_graphical as g
+from opening_escape_stable import NS_MS, Unobserved
+from test_opening_a01_batch_pointer_trace import FakeServer
+from xrecord_escape import KEY_PRESS, KEY_RELEASE
+
+
+class Session:
+    def __init__(self,fault=None):
+        self.h=FakeServer("late_extra" if fault=="extra" else None)
+        self.r=self.h.r
+        self.bind=Binding(b"a"*32,b"b"*32,19,99,-27,41)
+        self.current=(41,b"actor wait 1162")
+        self.frames=[]
+        self.sent=[]
+        self.writes=[]
+        self.retired=False
+        self.phase=None
+        self.fault=fault
+        self.edges=_outline(self.r.plan)
+        self.active=None,None
+
+    def model_event(self,kind,check):
+        check()
+        self.sent.append(kind)
+        if not (self.fault=="missing" and len(self.sent)==4):
+            self.h.queue.append(lambda:self.h.pointer(kind))
+
+    def read_projection(self):
+        if self.wire.phase=="acknowledged" and self.phase!="pending" and self.phase!="settled":
+            ordinal,src,target,seq=self._drain(b"ACK")
+            self.active=(ordinal,target)
+            self.current=(seq+1,b"other")
+            self.phase="pending"
+            self.started=self.r.now
+        return b"%s %d %s"%(self.bind.nonce,*self.current)
+
+    def image(self):
+        self.r.advance(2)
+        index=len(self.wire.seen)//2
+        if self.phase in ("pending","armed"):
+            index=index-1 if self.phase=="pending" else index
+        return self.r.pages[index].copy()
+
+    def _drain(self,kind):
+        n,=struct.unpack("<I",os.read(self.rfd,4))
+        row=os.read(self.rfd,n).split()
+        assert row[:2]==[b"BA01",kind] and tuple(row[2:4])==(self.bind.challenge,self.bind.nonce),row
+        i,src,target,seq=map(int,row[-4:])
+        self.writes.append((kind,i,seq))
+        return i,src,target,seq
+
+    def marker(self, kind, i,src,target,seq):
+        b=self.bind
+        return b"BA01 %s %s %s %d %d %d %d %d %d %d %d"%(kind,b.challenge,b.nonce,b.pid,b.window,b.vm,b.seed,
+                                                       i,src,target,seq)
+
+    def arm_cue(self):
+        i,src,target,seq=self._drain(b"ARM")
+        self.phase="armed"
+        if self.fault=="direction" and i==2:
+            src,target=target,src
+        if self.fault=="generation" and i==2:
+            seq-=1
+        if self.fault=="stale" and i==2:
+            self.r.advance(1601)
+        return self.marker(b"ARMED",i,src,target,seq)
+
+    def target_cue(self):
+        if self.phase=="pending" and self.r.now-self.started>=15*NS_MS:
+            i,target=self.active
+            step=self.edges[i-1]
+            self.current=(self.current[0]+1,b"actor batch wait %d"%target)
+            self.phase="settled"
+            return self.marker(b"SETTLED",i,step.source,target,self.current[0])
+        return None
+
+    def retired_cue(self):
+        i,src,target,seq=self._drain(b"END")
+        assert os.read(self.rfd,1)==b""
+        self.current=(seq+(2 if self.fault=="broken_retire" else 1),b"other")
+        self.retired=True
+        return self.marker(b"RETIRED",i,src,target,seq+1)
+
+    @contextmanager
+    def handle(self):
+        lease=self.r.lease
+        self.rfd,wfd=os.pipe()
+        try:
+            with self.h.open(5) as tap,os.fdopen(wfd,"wb",buffering=0) as out:
+                self.wire=BatchWire(out,self.bind,tap,lambda *_:True,lambda:self.r.now)
+                rows=g.BatchRows(lease,self.bind.nonce,self.bind.seed,self.edges,self.read_projection,
+                                 lambda:None,lambda:None,self.image,lambda:self.r.now)
+                ledger=Ledger(self.r.plan,lease,verify_plan=lambda p:p is self.r.plan,
+                    verify_owner=lambda e:e is lease,verify_anchor=lambda a:a is self.r.anchor,
+                    verify_readback=rows.verifies,verify_trace=tap.verifies,clock=lambda:self.r.now)
+                yield lambda:g.drive(rows,ledger,self.r.anchor,tap,self.wire,self.model_event,
+                                      self.arm_cue,self.target_cue,self.retired_cue,lambda:None,
+                                      clock=lambda:self.r.now,sleep=lambda n:self.r.advance(int(n*1000)))
+        finally:
+            os.close(self.rfd)
+
+
+class PortBatchGraphicalTest(unittest.TestCase):
+    def test_single_record_context_five_pairs_no_terminal_click_and_one_end_eof(self):
+        f=Session()
+        with f.handle() as run:
+            self.assertEqual(run(),{"status":"OBSERVED","stage":"port_five_retired","verified_pairs":5,"preseed":"MODELED"})
+        self.assertEqual(f.sent,[KEY_PRESS,KEY_RELEASE]*5)
+        self.assertEqual([(kind,ord) for kind,ord,_ in f.writes],
+                         [(kind,i) for i in range(1,6) for kind in (b"ARM",b"ACK")]+[(b"END",5)])
+        self.assertTrue(f.retired)
+        f.h.conn.assert_called_once()
+        f.h.xt.XTestFakeButtonEvent.assert_not_called()
+
+    def test_final_end_plus_inconsistent_private_revocation_is_not_success(self):
+        f=Session("broken_retire")
+        with f.handle() as run,self.assertRaisesRegex(Unobserved,"port_batch_retirement"):
+            run()
+        self.assertEqual(f.sent,[KEY_PRESS,KEY_RELEASE]*5)
+        self.assertEqual(f.writes[-1][:2],(b"END",5))
+
+    def test_wrong_order_stale_and_missing_or_extra_never_retry_or_finish(self):
+        for fault,why,count in (("direction","port_batch_arm_echo",2),("generation","port_batch_arm_echo",2),
+                                ("stale","source_cohort_unverified",2),("missing","batch_trace_late",4),
+                                ("extra","batch_trace_unexpected",10)):
+            with self.subTest(fault=fault):
+                f=Session(fault)
+                with f.handle() as run,self.assertRaisesRegex(ValueError,why):
+                    run()
+                self.assertEqual(len(f.sent),count)
+                self.assertFalse(any(kind==b"END" for kind,_,_ in f.writes))
+                self.assertFalse(f.retired)
+
+
+if __name__=="__main__":
+    unittest.main()
