@@ -99,8 +99,10 @@ the port in the same job. That run did not contact Drive. Cache restoration
 and source verification are separate from codec startup and comparison:
 a cache hit by itself does not prove either game started. A run needs
 `ENTIS_CACHE=AUTHENTICATED`, `ENTIS_SOURCE=VERIFIED`, and a successful Config
-comparison. The encrypted cache can be evicted; a cache-miss seed is a
-different operation. This result does not cover operating a setting or
+comparison. The encrypted cache can be evicted. Select `cache` to restore
+only; an exact miss stops before launching the pair and does not contact
+Drive. Use the separate `warm-cache` option to explicitly seed from the
+approved source. This result does not cover operating a setting or
 returning to the title.
 
 ## Authored checkpoint: Hy/Symphonic Rain Free Play
