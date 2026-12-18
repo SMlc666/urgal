@@ -31,6 +31,10 @@ on:
         description: Return from Config to Title (Entis Config cache only)
         type: boolean
         default: false
+      entis_compare_new_game:
+        description: Compare Title to New Game (Entis Config cache only)
+        type: boolean
+        default: false
       entis_measure_bgm:
         description: Measure original BGM slider submission (Entis Config cache only)
         type: boolean
@@ -148,7 +152,7 @@ jobs:
           key: ${{ steps.keys.outputs.portable }}
           enableCrossOsArchive: true
   entis_cache_seed:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.profile == 'entis-yosuga-config' && (!inputs.entis_measure_bgm || (inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config)) && (inputs.entis_config_source == 'cache' || inputs.entis_config_source == 'warm-cache' || inputs.entis_config_source == 'warm-draft')
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.profile == 'entis-yosuga-config' && (!inputs.entis_measure_bgm || (inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config)) && (!inputs.entis_compare_new_game || (inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) && (inputs.entis_config_source == 'cache' || inputs.entis_config_source == 'warm-cache' || inputs.entis_config_source == 'warm-draft')
     environment: first-opening-approved
     concurrency:
       group: native-entis-yosuga-encrypted-cache
@@ -225,6 +229,7 @@ jobs:
     needs: [hy_cache_relay, entis_cache_seed]
     if: >-
       ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      (!inputs.entis_compare_new_game || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
       (!inputs.entis_measure_bgm || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config)) &&
       (!( inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache' ) || needs.hy_cache_relay.result == 'success') &&
       (!( inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' ) || needs.entis_cache_seed.result == 'success') &&
@@ -286,6 +291,7 @@ jobs:
           GAME_PROFILE: ${{ inputs.profile }}
           ENTIS_DRIVE_ID: ${{ !( inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' ) && secrets.ENTIS_YOSUGA_TEST_FILE_ID || '' }}
           ENTIS_CONFIG_SOURCE: ${{ inputs.entis_config_source }}
+          ENTIS_COMPARE_NEW_GAME: ${{ inputs.entis_compare_new_game }}
           ENTIS_MEASURE_BGM: ${{ inputs.entis_measure_bgm }}
           ENTIS_RETURN_FROM_CONFIG: ${{ inputs.entis_return_from_config }}
           HY_DRIVE_ID: ${{ secrets.SR_OPENING_THIRD_DRIVE_FILE_ID }}
@@ -318,6 +324,11 @@ jobs:
           $entisFromCache = $env:GAME_PROFILE -ceq 'entis-yosuga-config' -and $env:ENTIS_CONFIG_SOURCE -ceq 'cache'
           $returnFromConfig = $env:ENTIS_RETURN_FROM_CONFIG -ceq 'true'
           $measureBgm = $env:ENTIS_MEASURE_BGM -ceq 'true'
+          $compareNewGame = $env:ENTIS_COMPARE_NEW_GAME -ceq 'true'
+          if ($compareNewGame -and (!$entisFromCache -or $returnFromConfig -or $measureBgm)) {
+            Write-Output 'NATIVE_PROFILE=ENTIS_NEW_GAME_REQUIRES_CONFIG_CACHE'
+            exit 2
+          }
           if ($measureBgm -and (!$entisFromCache -or $returnFromConfig)) {
             Write-Output 'NATIVE_PROFILE=ENTIS_BGM_REQUIRES_CONFIG_CACHE'
             exit 2
@@ -418,7 +429,7 @@ jobs:
             if ($pairedConfig) {
               $godot = Join-Path $codecRoot 'godot/Godot_v4.7-stable_win64_console.exe'
               $codec = Join-Path $codecRoot 'build/Release/yzk_codec.dll'
-              $entisRoute = if ($returnFromConfig) { 'config_return' } else { 'config' }
+              $entisRoute = if ($compareNewGame) { 'new_game' } elseif ($returnFromConfig) { 'config_return' } else { 'config' }
               & py -3.12 -B tools/runtime_compare/compare_entis_owned.py "$game" "$godot" "$run" --route "$entisRoute" --windows-codec "$codec"
               exit $LASTEXITCODE
             }

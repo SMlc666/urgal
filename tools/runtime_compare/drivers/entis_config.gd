@@ -1,5 +1,5 @@
 extends SceneTree
-## Input driver only. The hosted Entis player attests both scene boundaries.
+## Drive one authored title action; the hosted player attests the scene boundaries.
 const CHOOSER := preload("res://scenes/urgal_main.tscn")
 
 func _initialize() -> void:
@@ -9,19 +9,19 @@ func _finish(host: UrgalLauncher, status: int) -> void:
 	host.stop_game()
 	quit(status)
 
-func _find_controls(player: Variant, sprites: Array, out: Array[TextureButton]) -> void:
+func _find_controls(player: Variant, sprites: Array, id: String, out: Array[TextureButton]) -> void:
 	for sprite: Variant in sprites:
-		if sprite.is_button and sprite.btn_id == "ID_CONFIG" and player._can_deliver_native_sprite_input(sprite):
+		if sprite.is_button and sprite.btn_id == id and player._can_deliver_native_sprite_input(sprite):
 			var wrapper := player.host_sprite_controls.get(sprite.get_instance_id()) as Control
 			var button := wrapper.get_node_or_null("NativeButton") as TextureButton if wrapper != null else null
 			if button != null and button.is_visible_in_tree() and not button.disabled:
 				out.append(button)
-		_find_controls(player, sprite.children, out)
+		_find_controls(player, sprite.children, id, out)
 
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	if args.is_empty() or args.size() > 2 or args[0].is_empty() \
-			or (args.size() == 2 and args[1] != "--return"):
+			or (args.size() == 2 and args[1] not in ["--return", "--new-game"]):
 		quit(2)
 		return
 	root.size = Vector2i(1280, 800)
@@ -31,7 +31,9 @@ func _run() -> void:
 		_finish(host, 2)
 		return
 	var player: Variant = host.active_player
-	var return_to_title := args.size() == 2
+	var return_to_title := args.size() == 2 and args[1] == "--return"
+	var new_game := args.size() == 2 and args[1] == "--new-game"
+	var control_id := "ID_START" if new_game else "ID_CONFIG"
 	var deadline := Time.get_ticks_msec() + 45_000
 	while Time.get_ticks_msec() < deadline:
 		await process_frame
@@ -44,7 +46,7 @@ func _run() -> void:
 		if window == null or not player._native_window_ready_for_input(window) or player.host.pending_command_count() != 0:
 			break
 		var buttons: Array[TextureButton] = []
-		_find_controls(player, window.root_sprites, buttons)
+		_find_controls(player, window.root_sprites, control_id, buttons)
 		if buttons.size() > 1:
 			break
 		if buttons.is_empty():
@@ -63,6 +65,11 @@ func _run() -> void:
 			await process_frame
 			if not is_instance_valid(player) or host.active_player != player or not player.is_running:
 				break
+			if new_game:
+				if player._runtime_trace_story:
+					_finish(host, 0)
+					return
+				continue
 			if player._runtime_trace_config:
 				if return_to_title:
 					await _return_title(host, player)
