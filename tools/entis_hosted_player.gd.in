@@ -5,8 +5,10 @@ var _runtime_trace: UrgalRuntimeTrace
 var _runtime_trace_title := false
 var _runtime_trace_config := false
 var _runtime_trace_title_return := false
+var _runtime_trace_story := false
 const YOSUGA_TITLE_POLL_RETURN := 0x2702f
 const YOSUGA_CONFIG_POLL_RETURN := 0x37622
+const YOSUGA_NEW_GAME_RETURN := 0x251eb
 
 
 func _uses_android_app_shell() -> bool:
@@ -51,7 +53,10 @@ func _begin_native_application(entry: String, context: String) -> bool:
 
 func _publish_runtime_canvas() -> void:
 	super._publish_runtime_canvas()
-	if _runtime_trace == null or not is_title_mode or _presentation_held:
+	if _runtime_trace == null or _presentation_held:
+		return
+	if not is_title_mode:
+		_note_runtime_trace_story()
 		return
 	if _runtime_trace_title:
 		if _runtime_trace_config:
@@ -68,6 +73,18 @@ func _publish_runtime_canvas() -> void:
 		return
 	_runtime_trace_title = true
 	_runtime_trace.record("scene.ready", {"scene": "title"})
+
+
+func _note_runtime_trace_story() -> void:
+	if not _runtime_trace.accepts("scene.entered") or not _runtime_trace_title or _runtime_trace_story \
+			or not is_running or vm == null or vm.is_halted:
+		return
+	for frame: Variant in vm.call_stack:
+		if frame.name == "ScenarioLoop" and frame.return_ip == YOSUGA_NEW_GAME_RETURN \
+				and frame.get_local("func") == "00_Z000":
+			_runtime_trace_story = true
+			_runtime_trace.record("scene.entered", {"scene": "00_Z000"})
+			return
 
 
 func _note_runtime_trace_config() -> void:

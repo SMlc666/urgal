@@ -159,8 +159,24 @@ branch passes the authored scene ID `00_Z000`; other callers of the same
 ScenarioLoop do not satisfy the continuation. Only the selected marker
 is emitted, in route order and at most once. The second marker proves a
 script transfer, not rendered scene readiness, visual parity or dialogue.
-The new family and new-game route need a Windows re-run; the previous
-single-site original title proof does not stand in for this route.
+The original two-site trace was observed in
+[Windows run 8](https://github.com/SMlc666/urgal/actions/runs/50083552944).
+That job compared only Title on both sides; its New Game receipt was
+original-only.
+
+The opt-in **Compare Title to New Game** action now runs both sides in the
+same Windows job: select `entis-yosuga-config`, `entis_config_source=cache`,
+and leave both Config Return and BGM measurement off. It uses only the
+existing authenticated encrypted cache, exact source staging and codec
+build, with no Drive fallback. The hosted driver submits one viewport press
+and release on the unique interactive authored `ID_START`. It cannot emit
+the checkpoint itself. The hosted player must see the active
+`ScenarioLoop` frame with continuation `0x251eb` and its `func` argument
+`00_Z000` after Title. An identical scene argument on Continue's different
+continuation does not count. The comparison validates exactly the ordered
+`scene.ready(title)` and `scene.entered(00_Z000)` events; it uses the
+current clean tracked port Git tree, not the historical port fingerprint
+in the profile. This is script entry, not rendered readiness or timing.
 
 
 ## Title to Config

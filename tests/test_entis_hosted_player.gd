@@ -3,6 +3,7 @@ extends SceneTree
 ## Synthetic Cotopha container, not an injected vm.image. Exercise the actual
 ## launcher, file loader, prologues, main entry, cooperative wait and teardown.
 const LAUNCHER := preload("res://scenes/urgal_main.tscn")
+const CSX_VM := preload("res://engines/entis_gls/generated/scripts/csx_vm.gd")
 var failures := 0
 
 
@@ -92,6 +93,51 @@ func _exercise_choice(player: Variant, filename: String) -> bool:
 	_check(vm._dispatch_window_method(window, "GetCommand", [cmd, 0]) == 1 \
 		and cmd.get_field("strID") == sprite.btn_id and player.host.pending_command_count() == 0, "Wrong selection")
 	return player.host.save_object_file(filename, cmd, {"ok": true, "has_image": false})
+
+
+func _exercise_new_game_trace(player: Variant, path: String) -> void:
+	var vm: Variant = player.vm
+	var saved_frames: Array = vm.call_stack.duplicate()
+	var saved_trace: Variant = player._runtime_trace
+	var saved_title: bool = player._runtime_trace_title
+	var saved_story: bool = player._runtime_trace_story
+	var trace := UrgalRuntimeTrace.new()
+	trace._file = FileAccess.open(path, FileAccess.WRITE)
+	_check(trace._file != null, "Could not open synthetic Entis trace")
+	player._runtime_trace = trace
+	player._runtime_trace_title = false
+	player._runtime_trace_story = false
+	var fresh := CSX_VM.StackFrame.new("ScenarioLoop", 0x251eb)
+	fresh.add_local("func", "00_Z000")
+	vm.call_stack.assign([fresh])
+	player._note_runtime_trace_story()
+	_check(not player._runtime_trace_story, "New game before title is not a route")
+	player._runtime_trace_title = true
+	var continued := CSX_VM.StackFrame.new("ScenarioLoop", 0x2525f)
+	continued.add_local("func", "00_Z000")
+	vm.call_stack.assign([continued])
+	player._note_runtime_trace_story()
+	_check(not player._runtime_trace_story, "Continue to the exact same scene is not New Game")
+	fresh.set_local("func", "00_Z005")
+	vm.call_stack.assign([fresh])
+	player._note_runtime_trace_story()
+	_check(not player._runtime_trace_story, "The right call site alone is not the authored first scenario")
+	fresh.set_local("func", "00_Z000")
+	player._note_runtime_trace_story()
+	player._note_runtime_trace_story()
+	trace.finish()
+	var records := FileAccess.get_file_as_string(path).split("\n", false)
+	_check(player._runtime_trace_story and records.size() == 2,
+		"Only one committed New Game entry and one terminal record are allowed")
+	if records.size() == 2:
+		var entry = JSON.parse_string(records[0])
+		_check(entry is Dictionary and entry.get("event") == "scene.entered"
+			and entry.get("fields") == {"scene": "00_Z000"}, "Wrong New Game entry")
+	vm.call_stack.assign(saved_frames)
+	player._runtime_trace = saved_trace
+	player._runtime_trace_title = saved_title
+	player._runtime_trace_story = saved_story
+	DirAccess.remove_absolute(path)
 
 
 func _run() -> void:
@@ -187,6 +233,7 @@ func _run() -> void:
 		push_error("Refusing to overwrite an existing save")
 		quit(1)
 		return
+	_exercise_new_game_trace(player, game.path_join("new_game_trace.jsonl"))
 	var saved := _exercise_choice(player, filename)
 	_check(player.vm.ip == 51 and player.vm.executed_instructions == 6, "Host input must not double-step the VM")
 	_check(saved, "Failed to save selected command")
