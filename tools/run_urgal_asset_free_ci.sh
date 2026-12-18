@@ -38,6 +38,7 @@ for test in \
     tests/test_virtual_reader.gd \
     tests/test_urgal_patch_vfs.gd \
     tests/test_urgal_render_ir.gd \
+    tests/test_urgal_core_host.gd \
     tests/test_mobile_launcher.gd \
     tests/test_mobile_fonts.gd \
     tests/test_hy_perf_probe.gd \
@@ -152,6 +153,10 @@ for test in \
     fi
     if [[ "$test" == tests/test_urgal_render_ir.gd ]] && ! grep -q '^PASS urgal_render_ir:' "$log"; then
         echo 'Urgal render IR test exited before completing.' >&2
+        exit 1
+    fi
+    if [[ "$test" == tests/test_urgal_core_host.gd ]] && ! grep -q '^PASS urgal_core_host:' "$log"; then
+        echo 'Urgal core host E2E test exited before completing.' >&2
         exit 1
     fi
     if [[ "$test" == tests/test_hy_portable_save.gd ]] && ! grep -q '^PASS hy_portable_save:' "$log"; then
