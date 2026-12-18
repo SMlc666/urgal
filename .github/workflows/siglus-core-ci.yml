@@ -1,0 +1,90 @@
+name: Siglus Rust Core CI
+
+on:
+  pull_request:
+    paths:
+      - "native/cores/siglus/**"
+      - "native/include/urgal_core_api.h"
+      - "native/include/urgal_core_loader.hpp"
+      - "native/include/urgal_vfs_api.h"
+      - "native/src/urgal_core_loader.cpp"
+      - "native/tests/test_siglus_rust_core_bridge.cpp"
+      - "tools/runtime_compare/render_lockstep_diff.py"
+      - ".github/workflows/siglus-core-ci.yml"
+  push:
+    paths:
+      - "native/cores/siglus/**"
+      - "native/include/urgal_core_api.h"
+      - "native/include/urgal_core_loader.hpp"
+      - "native/include/urgal_vfs_api.h"
+      - "native/src/urgal_core_loader.cpp"
+      - "native/tests/test_siglus_rust_core_bridge.cpp"
+      - "tools/runtime_compare/render_lockstep_diff.py"
+      - ".github/workflows/siglus-core-ci.yml"
+
+jobs:
+  siglus-rust-core:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/cores/siglus
+
+      - name: Check formatting (cargo fmt)
+        run: cargo fmt --manifest-path native/cores/siglus/Cargo.toml -- --check
+
+      - name: Run Clippy lints (fail on warnings)
+        run: cargo clippy --manifest-path native/cores/siglus/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path native/cores/siglus/Cargo.toml
+
+      - name: Build release cdylib
+        run: cargo build --release --manifest-path native/cores/siglus/Cargo.toml
+
+      - name: Verify exported C ABI symbols (only urgal_core_get_api)
+        run: |
+          set -euo pipefail
+          SO_PATH="native/cores/siglus/target/release/liburgal_siglus_core.so"
+          test -f "$SO_PATH"
+          RAW_EXPORTED_FUNCS="$(nm -D --defined-only "$SO_PATH" | awk '$2 == "T" { print $3 }')"
+          echo "All exported dynamic text symbols:"
+          echo "$RAW_EXPORTED_FUNCS"
+          EXPORTED_FUNCS="$(printf '%s\n' "$RAW_EXPORTED_FUNCS" | awk '!/^(_init|_fini|rust_eh_personality)$/ && NF')"
+          echo "Filtered exported dynamic text symbols:"
+          echo "$EXPORTED_FUNCS"
+          if [ "$EXPORTED_FUNCS" != "urgal_core_get_api" ]; then
+            echo "::error::Unexpected exported symbols (expected only urgal_core_get_api): $EXPORTED_FUNCS"
+            exit 1
+          fi
+
+      - name: Build and run C++20 dlopen bridge test (ASan + UBSan) and Stage-1 Lockstep Diff
+        run: |
+          set -euo pipefail
+          SO_PATH="native/cores/siglus/target/release/liburgal_siglus_core.so"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          g++ -std=c++20 \
+            -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Werror \
+            -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Inative/include \
+            native/src/urgal_core_loader.cpp \
+            native/tests/test_siglus_rust_core_bridge.cpp \
+            -ldl -pthread \
+            -o "$TMP_DIR/test_siglus_rust_core_bridge"
+          "$TMP_DIR/test_siglus_rust_core_bridge" \
+            "$SO_PATH" \
+            --dump-ir "$TMP_DIR/ir_ref.json" \
+            --dump-ir-cand "$TMP_DIR/ir_cand.json"
+          python3 tools/runtime_compare/render_lockstep_diff.py stage1 \
+            "$TMP_DIR/ir_ref.json" \
+            "$TMP_DIR/ir_cand.json"

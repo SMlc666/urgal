@@ -1,0 +1,451 @@
+#include "urgal_core_api.h"
+#include "urgal_core_loader.hpp"
+
+#include <cerrno>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <map>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#define URGAL_CHECK(expr)                                                      \
+    do {                                                                       \
+        if (!(expr)) {                                                         \
+            std::fprintf(stderr, "[FAIL] %s:%d: check failed: %s\n",           \
+                         __FILE__, __LINE__, #expr);                           \
+            std::abort();                                                      \
+        }                                                                      \
+    } while (0)
+
+namespace {
+
+struct MemoryVfsState {
+    std::map<std::string, std::vector<uint8_t>> files;
+    std::map<std::pair<std::string, std::string>, std::vector<uint8_t>> archives;
+    size_t open_handles = 0;
+    size_t stat_calls = 0;
+};
+
+struct MemoryFileHandle {
+    std::vector<uint8_t> bytes;
+    size_t pos = 0;
+};
+
+int32_t mem_vfs_stat(void* ctx, const char* path_utf8, UrgalVfsStat* out_stat) {
+    if (!ctx || !path_utf8 || !out_stat) {
+        return -EINVAL;
+    }
+    auto* st = static_cast<MemoryVfsState*>(ctx);
+    ++st->stat_calls;
+    auto it = st->files.find(path_utf8);
+    if (it == st->files.end()) {
+        return -ENOENT;
+    }
+    out_stat->kind = URGAL_VFS_KIND_FILE;
+    out_stat->flags = URGAL_VFS_FLAG_READONLY;
+    out_stat->size_bytes = static_cast<uint64_t>(it->second.size());
+    out_stat->mtime_unix_ms = 0;
+    return 0;
+}
+
+int32_t mem_vfs_read_dir(
+    void* ctx,
+    const char* path_utf8,
+    UrgalVfsDirEntryCb cb,
+    void* cb_user_data
+) {
+    if (!ctx || !path_utf8 || !cb) {
+        return -EINVAL;
+    }
+    auto* st = static_cast<MemoryVfsState*>(ctx);
+    for (const auto& kv : st->files) {
+        const uint32_t name_len = static_cast<uint32_t>(kv.first.size());
+        if (cb(cb_user_data, kv.first.c_str(), name_len, URGAL_VFS_KIND_FILE) != 0) {
+            break;
+        }
+    }
+    return 0;
+}
+
+int32_t mem_vfs_open_read(void* ctx, const char* path_utf8, UrgalVfsFileHandle* out_handle) {
+    if (!ctx || !path_utf8 || !out_handle) {
+        return -EINVAL;
+    }
+    auto* st = static_cast<MemoryVfsState*>(ctx);
+    auto it = st->files.find(path_utf8);
+    if (it == st->files.end()) {
+        return -ENOENT;
+    }
+    auto* fh = new MemoryFileHandle{it->second, 0u};
+    ++st->open_handles;
+    out_handle->opaque = fh;
+    return 0;
+}
+
+int64_t mem_vfs_file_read(void* ctx, UrgalVfsFileHandle handle, uint8_t* dst, size_t len) {
+    (void)ctx;
+    if (!handle.opaque || (!dst && len > 0u)) {
+        return -EBADF;
+    }
+    auto* fh = static_cast<MemoryFileHandle*>(handle.opaque);
+    const size_t remain = (fh->pos < fh->bytes.size()) ? (fh->bytes.size() - fh->pos) : 0u;
+    const size_t to_copy = (remain < len) ? remain : len;
+    if (to_copy > 0u) {
+        std::memcpy(dst, fh->bytes.data() + fh->pos, to_copy);
+        fh->pos += to_copy;
+    }
+    return static_cast<int64_t>(to_copy);
+}
+
+int64_t mem_vfs_file_seek(void* ctx, UrgalVfsFileHandle handle, int64_t offset, uint32_t origin) {
+    (void)ctx;
+    if (!handle.opaque) {
+        return -EBADF;
+    }
+    auto* fh = static_cast<MemoryFileHandle*>(handle.opaque);
+    int64_t base = 0;
+    if (origin == URGAL_VFS_SEEK_SET) {
+        base = 0;
+    } else if (origin == URGAL_VFS_SEEK_CUR) {
+        base = static_cast<int64_t>(fh->pos);
+    } else if (origin == URGAL_VFS_SEEK_END) {
+        base = static_cast<int64_t>(fh->bytes.size());
+    } else {
+        return -EINVAL;
+    }
+    const int64_t target = base + offset;
+    if (target < 0) {
+        return -EINVAL;
+    }
+    const size_t clamped = static_cast<size_t>(target) > fh->bytes.size()
+        ? fh->bytes.size()
+        : static_cast<size_t>(target);
+    fh->pos = clamped;
+    return static_cast<int64_t>(fh->pos);
+}
+
+void mem_vfs_file_close(void* ctx, UrgalVfsFileHandle handle) {
+    auto* st = static_cast<MemoryVfsState*>(ctx);
+    if (handle.opaque) {
+        delete static_cast<MemoryFileHandle*>(handle.opaque);
+        if (st && st->open_handles > 0u) {
+            --st->open_handles;
+        }
+    }
+}
+
+int32_t mem_vfs_read_all(
+    void* ctx,
+    const char* path_utf8,
+    UrgalVfsAllocCb alloc_cb,
+    void* cb_user_data
+) {
+    if (!ctx || !path_utf8 || !alloc_cb) {
+        return -EINVAL;
+    }
+    auto* st = static_cast<MemoryVfsState*>(ctx);
+    auto it = st->files.find(path_utf8);
+    if (it == st->files.end()) {
+        return -ENOENT;
+    }
+    uint8_t* dst = nullptr;
+    const int32_t rc = alloc_cb(cb_user_data, it->second.size(), &dst);
+    if (rc != 0) {
+        return rc;
+    }
+    if (!it->second.empty() && dst != nullptr) {
+        std::memcpy(dst, it->second.data(), it->second.size());
+    }
+    return 0;
+}
+
+int32_t mem_vfs_read_archive_entry(
+    void* ctx,
+    const char* archive_id_utf8,
+    const char* inner_path_utf8,
+    UrgalVfsAllocCb alloc_cb,
+    void* cb_user_data
+) {
+    if (!ctx || !archive_id_utf8 || !inner_path_utf8 || !alloc_cb) {
+        return -EINVAL;
+    }
+    auto* st = static_cast<MemoryVfsState*>(ctx);
+    auto it = st->archives.find({archive_id_utf8, inner_path_utf8});
+    if (it == st->archives.end()) {
+        return -ENOENT;
+    }
+    uint8_t* dst = nullptr;
+    const int32_t rc = alloc_cb(cb_user_data, it->second.size(), &dst);
+    if (rc != 0) {
+        return rc;
+    }
+    if (!it->second.empty() && dst != nullptr) {
+        std::memcpy(dst, it->second.data(), it->second.size());
+    }
+    return 0;
+}
+
+UrgalVfsV1 make_memory_vfs(MemoryVfsState* state) {
+    UrgalVfsV1 vfs{};
+    vfs.abi_version = URGAL_VFS_ABI_VERSION_1;
+    vfs.struct_size = static_cast<uint32_t>(sizeof(UrgalVfsV1));
+    vfs.ctx = state;
+    vfs.stat = mem_vfs_stat;
+    vfs.read_dir = mem_vfs_read_dir;
+    vfs.open_read = mem_vfs_open_read;
+    vfs.file_read = mem_vfs_file_read;
+    vfs.file_seek = mem_vfs_file_seek;
+    vfs.file_close = mem_vfs_file_close;
+    vfs.read_all = mem_vfs_read_all;
+    vfs.read_archive_entry = mem_vfs_read_archive_entry;
+    return vfs;
+}
+
+struct HostState {
+    std::vector<std::string> logs;
+    std::string window_title;
+    bool quit_requested = false;
+    int32_t quit_code = -1;
+};
+
+void host_log_cb(void* user_data, uint32_t level, const char* msg_utf8, size_t msg_len) {
+    (void)level;
+    auto* st = static_cast<HostState*>(user_data);
+    if (st && msg_utf8) {
+        st->logs.emplace_back(msg_utf8, msg_len);
+    }
+}
+
+void host_title_cb(void* user_data, const char* title_utf8, size_t title_len) {
+    auto* st = static_cast<HostState*>(user_data);
+    if (st && title_utf8) {
+        st->window_title.assign(title_utf8, title_len);
+    }
+}
+
+void host_quit_cb(void* user_data, int32_t exit_code) {
+    auto* st = static_cast<HostState*>(user_data);
+    if (st) {
+        st->quit_requested = true;
+        st->quit_code = exit_code;
+    }
+}
+
+std::string run_deterministic_session(
+    const UrgalCoreApiV1* api,
+    const UrgalVfsV1* vfs,
+    HostState* host_state
+) {
+    UrgalHostCallbacksV1 host_cb{};
+    host_cb.struct_size = static_cast<uint32_t>(sizeof(UrgalHostCallbacksV1));
+    host_cb.user_data = host_state;
+    host_cb.log = host_log_cb;
+    host_cb.set_window_title = host_title_cb;
+    host_cb.request_quit = host_quit_cb;
+
+    UrgalCreateDescV1 desc{};
+    desc.struct_size = static_cast<uint32_t>(sizeof(UrgalCreateDescV1));
+    desc.engine_kind = URGAL_ENGINE_SIGLUS;
+    desc.nls = URGAL_NLS_SHIFT_JIS;
+    desc.render_mode = URGAL_RENDER_MODE_HYBRID;
+    desc.viewport_width = 320u;
+    desc.viewport_height = 240u;
+    desc.audio_sample_rate = 48000u;
+    desc.audio_channels = 2u;
+    desc.vfs = vfs;
+    desc.host_callbacks = &host_cb;
+
+    UrgalCoreInstance* inst = nullptr;
+    URGAL_CHECK(api->create(&desc, &inst) == URGAL_CORE_OK);
+    URGAL_CHECK(inst != nullptr);
+    URGAL_CHECK(host_state->window_title.find("Siglus") != std::string::npos);
+
+    // Send logical-coordinate pointer & key events before stepping virtual-clock.
+    URGAL_CHECK(api->on_pointer(
+        inst,
+        URGAL_POINTER_MOVE,
+        120.0f,
+        80.0f,
+        URGAL_MOUSE_BUTTON_LEFT,
+        0.0f,
+        0.0f,
+        URGAL_INPUT_MOD_SHIFT
+    ) == URGAL_CORE_OK);
+    URGAL_CHECK(api->on_key(inst, URGAL_KEY_DOWN, 65u, 30u, 65u, 0u) == URGAL_CORE_OK);
+
+    // Step deterministic virtual clock (3 frames @ 16667 us).
+    for (uint64_t expected_frame = 1u; expected_frame <= 3u; ++expected_frame) {
+        UrgalStepResultV1 step_res{};
+        step_res.struct_size = static_cast<uint32_t>(sizeof(UrgalStepResultV1));
+        URGAL_CHECK(api->step(inst, 16667u, &step_res) == URGAL_CORE_OK);
+        URGAL_CHECK(step_res.frame_index == expected_frame);
+        URGAL_CHECK((step_res.flags & URGAL_STEP_FLAG_FRAME_DIRTY) != 0u);
+        URGAL_CHECK((step_res.flags & URGAL_STEP_FLAG_IR_DIRTY) != 0u);
+        URGAL_CHECK((step_res.flags & URGAL_STEP_FLAG_AUDIO_ACTIVE) != 0u);
+    }
+
+    // Pull interleaved stereo f32 PCM audio and verify bounds + non-silence.
+    constexpr uint32_t kFrames = 256u;
+    constexpr uint32_t kChannels = 2u;
+    std::vector<float> pcm(static_cast<size_t>(kFrames) * kChannels, 0.0f);
+    const int32_t written = api->audio_pull_f32(inst, pcm.data(), kFrames, kChannels);
+    URGAL_CHECK(written == static_cast<int32_t>(kFrames));
+    bool any_nonzero = false;
+    for (float s : pcm) {
+        URGAL_CHECK(std::isfinite(s));
+        URGAL_CHECK(s >= -1.0f && s <= 1.0f);
+        if (std::fabs(s) > 0.001f) {
+            any_nonzero = true;
+        }
+    }
+    URGAL_CHECK(any_nonzero);
+
+    // Reject frame_count > INT32_MAX safely.
+    const uint32_t bad_count =
+        static_cast<uint32_t>(std::numeric_limits<int32_t>::max()) + 1u;
+    URGAL_CHECK(api->audio_pull_f32(inst, pcm.data(), bad_count, kChannels)
+                == URGAL_CORE_ERR_INVALID_ARG);
+
+    // Acquire RGBA8 framebuffer and verify dimensions & pixel buffer.
+    UrgalFramebufferViewV1 fb{};
+    fb.struct_size = static_cast<uint32_t>(sizeof(UrgalFramebufferViewV1));
+    URGAL_CHECK(api->acquire_framebuffer(inst, &fb) == URGAL_CORE_OK);
+    URGAL_CHECK(fb.width == 320u);
+    URGAL_CHECK(fb.height == 240u);
+    URGAL_CHECK(fb.stride_bytes == 320u * 4u);
+    URGAL_CHECK(fb.pixel_format == URGAL_PIXEL_FORMAT_RGBA8888);
+    URGAL_CHECK(fb.pixels != nullptr);
+    URGAL_CHECK(fb.byte_len == static_cast<size_t>(320u) * 240u * 4u);
+    URGAL_CHECK(fb.generation > 0u);
+    api->release_framebuffer(inst, &fb);
+
+    // Acquire Render IR JSON and verify Stage-1 Schema v1 fields.
+    UrgalRenderIrViewV1 ir{};
+    ir.struct_size = static_cast<uint32_t>(sizeof(UrgalRenderIrViewV1));
+    URGAL_CHECK(api->acquire_render_ir(inst, &ir) == URGAL_CORE_OK);
+    URGAL_CHECK(ir.ir_version == 1u);
+    URGAL_CHECK(ir.command_count >= 1u);
+    URGAL_CHECK(ir.texture_count >= 1u);
+    URGAL_CHECK(ir.command_bytes != nullptr);
+    URGAL_CHECK(ir.command_byte_len > 0u);
+    std::string ir_json(
+        reinterpret_cast<const char*>(ir.command_bytes),
+        ir.command_byte_len
+    );
+    URGAL_CHECK(ir_json.find("\"schema_version\":1") != std::string::npos);
+    URGAL_CHECK(ir_json.find("\"logical_size\":[320,240]") != std::string::npos);
+    URGAL_CHECK(ir_json.find("\"passes\":[") != std::string::npos);
+    api->release_render_ir(inst, &ir);
+
+    // Acquire default texture (id=1).
+    UrgalTextureViewV1 tex{};
+    tex.struct_size = static_cast<uint32_t>(sizeof(UrgalTextureViewV1));
+    URGAL_CHECK(api->acquire_texture(inst, 1u, &tex) == URGAL_CORE_OK);
+    URGAL_CHECK(tex.texture_id == 1u);
+    URGAL_CHECK(tex.width == 2u && tex.height == 2u);
+    URGAL_CHECK(tex.pixels != nullptr && tex.byte_len == 16u);
+
+    // Escape key triggers quit callback and URGAL_STEP_FLAG_QUIT_REQUESTED.
+    URGAL_CHECK(api->on_key(inst, URGAL_KEY_DOWN, 27u, 1u, 27u, 0u) == URGAL_CORE_OK);
+    UrgalStepResultV1 quit_step{};
+    quit_step.struct_size = static_cast<uint32_t>(sizeof(UrgalStepResultV1));
+    URGAL_CHECK(api->step(inst, 16667u, &quit_step) == URGAL_CORE_OK);
+    URGAL_CHECK((quit_step.flags & URGAL_STEP_FLAG_QUIT_REQUESTED) != 0u);
+    URGAL_CHECK(host_state->quit_requested);
+    URGAL_CHECK(host_state->quit_code == 0);
+
+    api->destroy(inst);
+    return ir_json;
+}
+
+void write_text_file(const std::string& path, const std::string& content) {
+    std::filesystem::path p(path);
+    if (p.has_parent_path()) {
+        std::filesystem::create_directories(p.parent_path());
+    }
+    std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+    URGAL_CHECK(ofs.is_open());
+    ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
+    URGAL_CHECK(ofs.good());
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    std::string so_path;
+    std::string dump_ir_path;
+    std::string dump_ir_cand_path;
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg(argv[i]);
+        if (arg == "--dump-ir" && i + 1 < argc) {
+            dump_ir_path = argv[++i];
+        } else if (arg == "--dump-ir-cand" && i + 1 < argc) {
+            dump_ir_cand_path = argv[++i];
+        } else if (so_path.empty()) {
+            so_path = std::string(arg);
+        } else if (dump_ir_path.empty()) {
+            dump_ir_path = std::string(arg);
+        }
+    }
+
+    if (so_path.empty()) {
+        const std::string lib_name =
+            urgal::UrgalCoreLoader::platform_library_filename("urgal_siglus_core");
+        so_path = (std::filesystem::path("native") / "cores" / "siglus" / "target" / "release"
+                   / lib_name)
+                      .string();
+    }
+
+    URGAL_CHECK(std::filesystem::is_regular_file(so_path));
+
+    auto& loader = urgal::UrgalCoreLoader::instance();
+    const auto load_res = loader.load(so_path);
+    if (!load_res.ok()) {
+        std::fprintf(stderr, "[FAIL] UrgalCoreLoader::load(%s) failed: %s\n",
+                     so_path.c_str(), load_res.error.c_str());
+        return 1;
+    }
+
+    const UrgalCoreApiV1* api = load_res.api;
+    URGAL_CHECK(urgal_core_validate_api_v1(api) == 1);
+    URGAL_CHECK(api->engine_kind == URGAL_ENGINE_SIGLUS);
+    URGAL_CHECK(std::string_view(api->core_name_utf8) == "urgal_siglus_core");
+    URGAL_CHECK(api->supported_render_modes == URGAL_RENDER_MODE_KNOWN_MASK);
+
+    MemoryVfsState vfs_state{};
+    vfs_state.files["Scene.pck"] = {'S', 'I', 'G', 'L', 'U', 'S'};
+    vfs_state.archives[{"Scene.pck", "boot.ss"}] = {'O', 'K'};
+    const UrgalVfsV1 vfs = make_memory_vfs(&vfs_state);
+    URGAL_CHECK(urgal_vfs_validate_v1(&vfs) == 1);
+
+    HostState host_a{};
+    const std::string ir_a = run_deterministic_session(api, &vfs, &host_a);
+    URGAL_CHECK(vfs_state.stat_calls > 0u);
+    URGAL_CHECK(vfs_state.open_handles == 0u);
+    URGAL_CHECK(!host_a.logs.empty());
+
+    // Run a second independent session to verify deterministic lockstep parity.
+    HostState host_b{};
+    const std::string ir_b = run_deterministic_session(api, &vfs, &host_b);
+    URGAL_CHECK(ir_a == ir_b);
+
+    if (!dump_ir_path.empty()) {
+        write_text_file(dump_ir_path, ir_a);
+    }
+    if (!dump_ir_cand_path.empty()) {
+        write_text_file(dump_ir_cand_path, ir_b);
+    }
+
+    std::printf("[PASS] test_siglus_rust_core_bridge: loaded %s, IR=%zu bytes\n",
+                so_path.c_str(), ir_a.size());
+    return 0;
+}
