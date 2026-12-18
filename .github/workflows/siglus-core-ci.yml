@@ -10,6 +10,9 @@ on:
       - "native/src/urgal_core_loader.cpp"
       - "native/tests/test_siglus_rust_core_bridge.cpp"
       - "tools/runtime_compare/render_lockstep_diff.py"
+      - "tools/runtime_compare/test_render_lockstep_diff.py"
+      - "tools/runtime_compare/verify_siglus_lockstep_e2e.py"
+      - "tools/runtime_compare/test_verify_siglus_lockstep_e2e.py"
       - ".github/workflows/siglus-core-ci.yml"
   push:
     paths:
@@ -20,6 +23,9 @@ on:
       - "native/src/urgal_core_loader.cpp"
       - "native/tests/test_siglus_rust_core_bridge.cpp"
       - "tools/runtime_compare/render_lockstep_diff.py"
+      - "tools/runtime_compare/test_render_lockstep_diff.py"
+      - "tools/runtime_compare/verify_siglus_lockstep_e2e.py"
+      - "tools/runtime_compare/test_verify_siglus_lockstep_e2e.py"
       - ".github/workflows/siglus-core-ci.yml"
 
 jobs:
@@ -67,7 +73,7 @@ jobs:
             exit 1
           fi
 
-      - name: Build and run C++20 dlopen bridge test (ASan + UBSan) and Stage-1 Lockstep Diff
+      - name: Build and run C++20 dlopen bridge test (ASan + UBSan) and Stage-1/2/3 Lockstep E2E
         run: |
           set -euo pipefail
           SO_PATH="native/cores/siglus/target/release/liburgal_siglus_core.so"
@@ -84,7 +90,18 @@ jobs:
           "$TMP_DIR/test_siglus_rust_core_bridge" \
             "$SO_PATH" \
             --dump-ir "$TMP_DIR/ir_ref.json" \
-            --dump-ir-cand "$TMP_DIR/ir_cand.json"
-          python3 tools/runtime_compare/render_lockstep_diff.py stage1 \
+            --dump-ir-cand "$TMP_DIR/ir_cand.json" \
+            --dump-sequence "$TMP_DIR/seq_ref" \
+            --frames 6
+          "$TMP_DIR/test_siglus_rust_core_bridge" \
+            "$SO_PATH" \
+            --dump-sequence "$TMP_DIR/seq_cand" \
+            --frames 6
+          python3 -B tools/runtime_compare/render_lockstep_diff.py stage1 \
             "$TMP_DIR/ir_ref.json" \
             "$TMP_DIR/ir_cand.json"
+          python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
+            "$TMP_DIR/seq_ref" \
+            "$TMP_DIR/seq_cand"
+          PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover \
+            -s tools/runtime_compare -p "test_*lockstep*.py" -q
