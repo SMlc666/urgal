@@ -1,0 +1,22 @@
+[package]
+name = "urgal_siglus_core"
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+description = "Headless MPL-2.0 Siglus/RealLive/AVG32/UK2 dynamic engine core (cdylib) for Urgal"
+publish = false
+
+[lib]
+name = "urgal_siglus_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+
+[lints.clippy]
+wildcard_enum_match_arm = "deny"
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+codegen-units = 1
+opt-level = 3
