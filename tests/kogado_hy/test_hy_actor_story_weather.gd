@@ -8,10 +8,21 @@ extends SceneTree
 
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 const DT := 1.0 / 30
+const BASE_TICKS := 150
+# Starting open at counter 1000, maximum next lead-in yields phases at
+# 159,161,163,165. Those can be beyond the unrelated effects' base window.
+const MAX_EYE_TICKS := 165
+var _reported_failure := false
 var p: KogadoHyMainPlayer
 
 func _initialize() -> void:
 	call_deferred("_run")
+
+func _fail(reason: String) -> bool:
+	if not _reported_failure:
+		_reported_failure = true
+		print("HY_ACTOR_WEATHER_FAILURE=", reason)
+	return false
 
 func key(code: Key) -> void:
 	for pressed in [true, false]:
@@ -93,8 +104,7 @@ func _survey(v: SR01ScriptVM, simple: bool) -> bool:
 			or body == null or mask == null or mask.get_format() != Image.FORMAT_RGBA8 \
 			or r.stage_actors.motion_active() or r.is_transition_active() \
 			or p.config_state.effect_mode != int(simple):
-		printerr("Authored bindings unavailable at target wait")
-		return false
+		return _fail("bindings")
 	var origin := r.StageActors.origin_for(1, Vector2i(body.get_width(), body.get_height()), 480)
 	var clock := subwin.tree.rect("TimeSep")
 	var regions := [Rect2i(origin + slot.eye.origin, slot.eye.cell),
@@ -102,16 +112,13 @@ func _survey(v: SR01ScriptVM, simple: bool) -> bool:
 	var guards := [subwin.tree.rect("Hour1"), subwin.tree.rect("Min2"), Rect2i(460, 150, 40, 45)]
 	for a in range(regions.size()):
 		if not regions[a].has_area() or not Rect2i(0, 0, 640, 480).encloses(regions[a]):
-			printerr("Invalid effect region")
-			return false
+			return _fail("roi_invalid")
 		for b in range(a):
 			if regions[a].intersects(regions[b]):
-				printerr("Effect regions are not independent")
-				return false
+				return _fail("roi_overlap")
 		for guard in guards:
 			if regions[a].intersects(guard):
-				printerr("Guard intersects an effect")
-				return false
+				return _fail("guard_overlap")
 	var img := p.framebuffer.surface.image
 	var old := regions.map(func(roi): return img.get_region(roi).get_data())
 	var stationary := guards.map(func(roi): return img.get_region(roi).get_data())
@@ -123,13 +130,18 @@ func _survey(v: SR01ScriptVM, simple: bool) -> bool:
 	var submitted := func() -> void: submissions[0] += 1
 	p.framebuffer.texture.changed.connect(submitted)
 	var valid := true
-	for _tick in 150:
+	for tick in range(MAX_EYE_TICKS):
+		# Never extend a mismatch after the eye already scheduled four phases.
+		# Clock/rain/feather/Simple retain exactly the original base window.
+		if tick >= BASE_TICKS and (simple or transitions[0] >= 4):
+			break
+		var eye_only := tick >= BASE_TICKS
 		var before_submissions := int(submissions[0])
 		p._process(DT)
 		if p.engine.vm != v or _wait_key(v) != expected or p.app_state != p.AppState.AVG \
 				or r.stage_actors._slots[1] != slot or r._window_weather_mask != mask \
 				or r.is_transition_active() or r.stage_actors.motion_active():
-			printerr("Story wait/surface changed during observation")
+			_fail("wait_changed")
 			valid = false
 			break
 		var new := regions.map(func(roi): return img.get_region(roi).get_data())
@@ -137,20 +149,21 @@ func _survey(v: SR01ScriptVM, simple: bool) -> bool:
 		for a in range(regions.size()):
 			if old[a] != new[a]:
 				if int(submissions[0]) <= before_submissions:
-					printerr("Effect pixels changed without a texture submission")
+					_fail("submission_missing")
 					valid = false
-				changes[a] += 1
+				if not eye_only or a == 0:
+					changes[a] += 1
 				if a == 2 and not _check_rain_mask(old[a], new[a], regions[a], mask):
-					printerr("Rain pixels changed outside authored alpha")
+					_fail("rain_mask_escape")
 					valid = false
 				if a != 2 and active[mini(a, 2)] == previous_logic[mini(a, 2)]:
-					printerr("Pixels changed without their own logical phase")
+					_fail("phase_independence")
 					valid = false
 		for j in range(active.size()):
-			if active[j] != previous_logic[j]:
+			if active[j] != previous_logic[j] and (not eye_only or j == 0):
 				transitions[j] += 1
 		if stationary != guards.map(func(roi): return img.get_region(roi).get_data()):
-			printerr("Stable guard pixels changed")
+			_fail("guard_changed")
 			valid = false
 		old = new
 		previous_logic = active
@@ -158,23 +171,32 @@ func _survey(v: SR01ScriptVM, simple: bool) -> bool:
 			break
 	p.framebuffer.texture.changed.disconnect(submitted)
 	print("ACTOR_WEATHER simple=", simple, " changes=", changes, " phases=", transitions, " submits=", submissions[0])
-	if not valid or changes[3] != 10 or transitions[2] != changes[3]:
+	if not valid:
 		return false
+	if changes[3] != 10 or transitions[2] != changes[3]:
+		return _fail("clock_cadence")
 	if simple:
-		return changes.slice(0, 3) == [0, 0, 0] and transitions.slice(0, 2) == [0, 0]
-	return changes[0] >= 4 and changes[1] >= 60 and changes[2] >= 40 \
-		and transitions[0] >= changes[0] and transitions[1] >= changes[1]
+		return (changes.slice(0, 3) == [0, 0, 0] and transitions.slice(0, 2) == [0, 0]) \
+			or _fail("simple_effect_changed")
+	if changes[0] < 4:
+		return _fail("eye_phases_short" if transitions[0] < 4 else "eye_pixels_short")
+	if changes[1] < 60:
+		return _fail("feather_phases_short" if transitions[1] < 60 else "feather_pixels_short")
+	if changes[2] < 40:
+		return _fail("rain_pixels_short")
+	return (transitions[0] >= changes[0] and transitions[1] >= changes[1]) or _fail("phase_count")
 
 
 func _run() -> void:
 	var game := OS.get_environment("URGAL_SR_DIR")
 	if game.is_empty() or not OS.get_environment("KOGADO_SR_DIR").is_empty():
-		printerr("Set URGAL_SR_DIR to a local original game and leave KOGADO_SR_DIR empty")
+		_fail("fixture_environment")
 		quit(2)
 		return
 	var simple := "--simple" in OS.get_cmdline_user_args()
 	p = KogadoHyMainPlayer.new()
 	if not Isolation.attach(root, p) or p.boot_game(game) != OK:
+		_fail("boot")
 		quit(2)
 		return
 	p.set_process(false)
@@ -183,7 +205,7 @@ func _run() -> void:
 	p.framebuffer.position = Vector2.ZERO
 	await process_frame
 	if simple and not (await _select_simple()):
-		printerr("Couldn't select Simple using authored Option controls")
+		_fail("simple_select")
 		await end(3)
 		return
 	click(p.surface_renderer.title_rect("start").get_center())
@@ -191,6 +213,10 @@ func _run() -> void:
 		if p.app_state == p.AppState.AVG:
 			break
 		p._process(DT)
+	if p.app_state != p.AppState.AVG:
+		_fail("entry")
+		await end(5)
+		return
 	var confirms := 0
 	for tick in range(1400):
 		var v := p.engine.vm
@@ -208,5 +234,5 @@ func _run() -> void:
 		p._process(DT)
 		if tick % 10 == 0:
 			await process_frame
-	printerr("Target wait not reached through ordinary inputs")
+	_fail("target_unavailable")
 	await end(5)
