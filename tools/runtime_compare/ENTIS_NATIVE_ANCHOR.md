@@ -409,3 +409,36 @@ active, VM parked without additional input). Neither side claims a
 particular line rendering, actual prompt visibility, audible sound,
 wall-clock latency, refresh cadence, or all dialogue. No such paired
 original run was performed.
+
+## Separate candidate: authored page submission
+
+[Windows run 148](https://github.com/SMlc666/urgal/actions/runs/50318975505)
+reached Start and rejected the first owned dialogue poll: the latch was
+raised, but its typed sprite vector was empty. This is a non-pass for
+dialogue readiness, not evidence that the game failed to present text.
+
+The existing mode-5 call commit (`0x41aa43 → 0x41aa50`) can witness a
+different milestone. In the exact live `sc00_Z000` frame (entry
+`0xbb543d`, typed return `0x91ff`), its ordered direct calls are:
+
+| Call | Authored origin → continuation | Resolved entry |
+| --- | --- | --- |
+| Talk | `0xbb5503 → 0xbb5515` | `0x28234` |
+| Mess, body | `0xbb5557 → 0xbb5569` | `0x28290` |
+| Mess, suffix | `0xbb5573 → 0xbb5585` | `0x28290` |
+| Hitret | `0xbb5594 → 0xbb55aa` | `0x282d6` |
+
+Use the same authenticated VM and named owning frame throughout; nested
+helper commits are not direct scenario calls. Fresh Start commits
+`ScenarioLoop` with return `0x251eb`; the load path returns at `0x2525f`
+and can commit `EnterLoad` (entry `0x30372`, return `0x2ee0f`). Do not
+certify a clean Start from a late observation or from the scene name.
+The Mess wrappers append through `AdvScreen::mess` (`0xf61e..0xf650`).
+The following Hitret commit proves both direct Mess calls returned. A
+future verifier can compare the bounded typed operands against the pinned
+authored stream locally and emit only a fixed event; no text, hashes,
+lengths or addresses should leave the observer. This is **page
+submission**, not a readback of the composed text. The mode-2
+`MessageFrame.output` call is conditional and outside this hook, and
+submission does not imply pixels, a valid prompt, or user advance.
+No runtime route or Windows proof of this proposed milestone is included.
