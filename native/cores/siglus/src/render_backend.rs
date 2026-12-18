@@ -655,7 +655,7 @@ pub fn translate_siglus_render_frame(
         .saturating_mul(logical_height as usize)
         .saturating_mul(4);
     let mut fb = vec![0u8; byte_len];
-    for px in fb.chunks_exact_mut(4) {
+    for px in fb.as_chunks_mut::<4>().0 {
         px[3] = 255;
     }
 

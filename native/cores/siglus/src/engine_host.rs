@@ -338,7 +338,6 @@ fn map_siglus_key(keycode: u32) -> Option<VmKey> {
         0x28 => Some(VmKey::ArrowDown),
         0x30..=0x39 => Some(VmKey::Digit((keycode - 0x30) as u8)),
         0x41..=0x5A => Some(VmKey::Letter((keycode as u8 as char).to_ascii_uppercase())),
-        0x61..=0x7A => Some(VmKey::Letter((keycode as u8 as char).to_ascii_uppercase())),
         0x70..=0x7B => Some(VmKey::F((keycode - 0x6F) as u8)),
         _ => None,
     }
@@ -540,7 +539,7 @@ impl EngineHost {
                 match Avg32Engine::open(&layout.root, opts) {
                     Ok(engine) => (
                         ActiveRuntime::Avg32(Box::new(engine)),
-                        (AVG32_WIDTH as u32, AVG32_HEIGHT as u32),
+                        (AVG32_WIDTH, AVG32_HEIGHT),
                     ),
                     Err(err) => {
                         host.log(
@@ -719,8 +718,8 @@ impl EngineHost {
             }
             ActiveRuntime::Avg32(engine) => {
                 let rgba = engine.frame_rgba();
-                let w = AVG32_WIDTH as u32;
-                let h = AVG32_HEIGHT as u32;
+                let w = AVG32_WIDTH;
+                let h = AVG32_HEIGHT;
                 let (ir_json, cmd_count) =
                     translate_flat_rgba_frame("avg32", w, h, &rgba, frame_index).map_err(
                         |err| {
