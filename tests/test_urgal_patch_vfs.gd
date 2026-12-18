@@ -154,11 +154,11 @@ path = "arch_overlay"
 	assert(vfs2.read_bytes("game/a.txt").get_string_from_ascii() == "PATCH_A", "Applied manifest file overlay mismatch")
 	assert(vfs2.read_archive_entry("scene.pck", "scripts/sr01.txt").get_string_from_ascii() == "ARCH_PATCH", "Applied manifest archive overlay mismatch")
 
-	var conflict_m := UrgalPatchManifest.parse_toml("schema_version = 1\nid = \"other_chs\"\nengine = \"siglus\"\npriority = 100")["manifest"]
+	var conflict_m: UrgalPatchManifest = UrgalPatchManifest.parse_toml("schema_version = 1\nid = \"other_chs\"\nengine = \"siglus\"\npriority = 100")["manifest"]
 	var res_set := UrgalPatchManifest.resolve_set([m, conflict_m], "siglus")
 	assert(not bool(res_set["ok"]), "Conflicting patches must fail resolve_set")
 
-	var dep_m := UrgalPatchManifest.parse_toml("schema_version = 1\nid = \"addon\"\nengine = \"siglus\"\nrequires = [\"missing_base\"]")["manifest"]
+	var dep_m: UrgalPatchManifest = UrgalPatchManifest.parse_toml("schema_version = 1\nid = \"addon\"\nengine = \"siglus\"\nrequires = [\"missing_base\"]")["manifest"]
 	var dep_res := UrgalPatchManifest.resolve_set([dep_m], "siglus")
 	assert(not bool(dep_res["ok"]), "Missing dependency must fail resolve_set")
 

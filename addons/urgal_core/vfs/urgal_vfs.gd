@@ -327,7 +327,7 @@ static func _norm_mount_point(p: String) -> String:
 	return _norm_path(trimmed)
 
 static func _norm_path(p: String) -> String:
-	if p.contains("\u0000"):
+	if p.to_utf8_buffer().has(0):
 		return ""
 	var s := p.replace("\\", "/").strip_edges()
 	while s.begins_with("/"):

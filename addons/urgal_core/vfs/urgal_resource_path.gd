@@ -20,7 +20,7 @@ static func is_tree(path: String) -> bool:
 
 
 static func is_safe_relative(relative_path: String) -> bool:
-	if relative_path.is_empty() or relative_path.contains("\u0000"):
+	if relative_path.is_empty() or relative_path.to_utf8_buffer().has(0):
 		return false
 	var norm := relative_path.replace("\\", "/")
 	if norm.begins_with("/") or norm.ends_with("/"):
