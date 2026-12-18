@@ -74,8 +74,9 @@ fn run() -> Result<(), String> {
             .map_err(|err| format!("failed to write Siglus fixture: {err}"))?,
         "avg32" => write_avg32_fixture(&dir)
             .map_err(|err| format!("failed to write AVG32 fixture: {err}"))?,
-        "uk2" => write_uk2_fixture(&dir)
-            .map_err(|err| format!("failed to write UK2 fixture: {err}"))?,
+        "uk2" => {
+            write_uk2_fixture(&dir).map_err(|err| format!("failed to write UK2 fixture: {err}"))?
+        }
         other => {
             return Err(format!(
                 "unsupported --engine value '{other}' (expected siglus|avg32|uk2)"

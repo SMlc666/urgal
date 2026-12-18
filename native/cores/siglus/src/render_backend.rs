@@ -524,7 +524,12 @@ fn composite_siglus_sprite(
             if sa == 0 {
                 continue;
             }
-            let src_px = [img.rgba[s_idx], img.rgba[s_idx + 1], img.rgba[s_idx + 2], sa];
+            let src_px = [
+                img.rgba[s_idx],
+                img.rgba[s_idx + 1],
+                img.rgba[s_idx + 2],
+                sa,
+            ];
             let dst_px = [fb[d_idx], fb[d_idx + 1], fb[d_idx + 2], fb[d_idx + 3]];
             let blended = blend_rgba8(dst_px, src_px, sprite.blend);
             fb[d_idx..d_idx + 4].copy_from_slice(&blended);

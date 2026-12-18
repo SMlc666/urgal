@@ -236,10 +236,23 @@ pub fn write_avg32_fixture(dir: &Path) -> io::Result<()> {
     )?;
     // V1 = 40; V1 += 2; quit (0x60:20).
     let mut code = Vec::new();
-    code.extend([0x3b].iter().chain(avg32_num(1).iter()).chain(avg32_num(40).iter()));
-    code.extend([0x3c].iter().chain(avg32_num(1).iter()).chain(avg32_num(2).iter()));
+    code.extend(
+        [0x3b]
+            .iter()
+            .chain(avg32_num(1).iter())
+            .chain(avg32_num(40).iter()),
+    );
+    code.extend(
+        [0x3c]
+            .iter()
+            .chain(avg32_num(1).iter())
+            .chain(avg32_num(2).iter()),
+    );
     code.extend_from_slice(&[0x60, 0x20]);
-    fs::write(dir.join("DAT").join("SEEN001.TXT"), avg32_tpc32_scene(&code))?;
+    fs::write(
+        dir.join("DAT").join("SEEN001.TXT"),
+        avg32_tpc32_scene(&code),
+    )?;
     Ok(())
 }
 

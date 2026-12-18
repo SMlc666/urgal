@@ -796,9 +796,8 @@ impl EngineHost {
                                 engine.input(RealLiveInputEvent::Release(btn));
                             } else if kind == URGAL_POINTER_WHEEL && wheel_delta_y.is_finite() {
                                 if wheel_delta_y > 0.0 {
-                                    engine.input(RealLiveInputEvent::Press(
-                                        RealLiveButton::WheelUp,
-                                    ));
+                                    engine
+                                        .input(RealLiveInputEvent::Press(RealLiveButton::WheelUp));
                                 } else if wheel_delta_y < 0.0 {
                                     engine.input(RealLiveInputEvent::Press(
                                         RealLiveButton::WheelDown,
@@ -987,10 +986,7 @@ impl EngineHost {
 
     pub fn push_input(&mut self, event: InputEvent) -> Result<(), i32> {
         if let InputEvent::Resize { width, height } = event
-            && (width == 0
-                || height == 0
-                || width > MAX_VIEWPORT_DIM
-                || height > MAX_VIEWPORT_DIM)
+            && (width == 0 || height == 0 || width > MAX_VIEWPORT_DIM || height > MAX_VIEWPORT_DIM)
         {
             return Err(URGAL_CORE_ERR_INVALID_ARG);
         }
