@@ -173,3 +173,67 @@ class UncoalescedMoveTests(unittest.TestCase):
                                  * extent // 65536,offset)
         self.assertIsNone(action._absolute_coordinate(-1901,-1900,1920))
         self.assertIsNone(action._absolute_coordinate(20,-1900,1920))
+
+
+class SelectorSpaceTests(unittest.TestCase):
+    class Keyboard(WindowFixture):
+        thread = 17
+        focus = 8
+        active = 8
+        hidden = False
+        flags_state = 0
+        capture = 0
+        menu = 0
+        held = 0
+        accepted = 2
+
+        def IsWindowVisible(self, window): return not self.hidden
+        def GetWindowThreadProcessId(self, window, result):
+            super().GetWindowThreadProcessId(window, result)
+            return self.thread
+        def GetGUIThreadInfo(self, thread, info):
+            assert thread == self.thread
+            g = info._obj
+            assert g.size == C.sizeof(action._GuiThreadInfo)
+            g.active, g.focus, g.flags, g.capture, g.menu = self.active, self.focus, self.flags_state, self.capture, self.menu
+            return 1
+        def GetAsyncKeyState(self, key): return 0x8000 if key == self.held else 0
+        def SendInput(self, n, input_ptr, size):
+            assert size == C.sizeof(action._Input) == C.sizeof(action._KeyboardInput)
+            key_array = C.cast(input_ptr, C.POINTER(action._KeyboardInput))
+            self.flags.append(tuple((key_array[i].type, key_array[i].payload.key.vk,
+                                     key_array[i].payload.key.flags) for i in range(n)))
+            return self.accepted if n == 2 else 1
+
+    def execute(self, f, gate=lambda:17):
+        return action.press_owned_selector_space(33,expected_window=8,before_press=gate,size=(800,600),api=f)
+
+    def test_pair_is_one_atomic_unmodified_space_down_up_without_pointer(self):
+        f = self.Keyboard()
+        self.assertIsNone(self.execute(f))
+        self.assertEqual((f.moves,f.flags),([], [((1,0x20,0),(1,0x20,2))]))
+
+    def test_reject_os_menu_and_focus_changes_before_or_after_native_gate(self):
+        for name, value in (("foreground", 9), ("foreground",50), ("focus",9), ("active",9),
+                            ("hidden",True), ("flags_state",4), ("capture",8), ("menu",8),
+                            ("thread", 19), ("held",0x20), ("held",0x11), ("held",0x12)):
+            for late in (False, True):
+                with self.subTest(name=name, value=value, late=late):
+                    f = self.Keyboard()
+                    if not late:
+                        setattr(f,name,value)
+                    def gate():
+                        if late:
+                            setattr(f,name,value)
+                        return 17
+                    self.assertIsNotNone(self.execute(f,gate))
+                    self.assertEqual((f.moves,f.flags),([],[]))
+
+    def test_no_wrong_native_thread_or_partial_pair_is_a_pass(self):
+        f = self.Keyboard()
+        for blocked in (False, None, 18):
+            self.assertEqual(self.execute(f,lambda:blocked),"selector_key_native_refused")
+        self.assertEqual(f.flags,[])
+        f.accepted = 1
+        self.assertEqual(self.execute(f),"selector_key_pair_unverified")
+        self.assertEqual(f.flags,[((1,0x20,0),(1,0x20,2)), ((1,0x20,2),)])

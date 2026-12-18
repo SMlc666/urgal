@@ -187,13 +187,38 @@ the point, the 1.5 s budget, required fresh native hover, owned-window
 checks, or one-pair input rule.
 
 
-## Optional passive first-key window (no input)
+## Optional passive first-note window (no rhythm input)
 
 `capture_hy_rhythm_natural.py --observe-first-key-window GAME_DIR` uses
-the same launch-owned, pinned stock Windows child, Normal/manual SR01
-profile and two ordinary menu clicks. It sends no keys and will not
-retry the route. The existing default command and natural judgment
-packet stay unchanged.
+the same launch-owned, pinned stock Windows child and Normal/manual SR01
+profile. The normal Title → Free Play click is unchanged. In the selector
+it sends one ordinary unmodified Space down/up instead of the Play mouse
+pair, with no retry or fallback and no note key. The default natural-timeout
+route still uses both original pointer pairs.
+
+The stock SongSelPanel DFM enables KeyControl and binds OnKeyDown to the
+published TSongSelectMenu method at 449390. Space (20h) and Enter (0Dh)
+require the enabled Play (+64h button, +148h enabled) and call the same
+44924C Play handler as the mouse. Escape takes the distinct Exit branch.
+Queue type 6 (416E08) goes through 4D91BC and 4D66D0: recursively pick the
+last visible/enabled child and call the first KeyControl owner on unwind,
+not the mouse hover cache. A child can consume even with no callback.
+Before Space, the existing pump must independently resolve the same
+typed selector/chart, the top keyboard route under the same root, no
+consuming descendant, and SongSelPanel +108h/+10Ch bound to 449390 and
+its own form. Require native input mode 2/4, empty pending game queue,
+and stable repeated reads. The host checks the same title-bound foreground
+client and confirms its GUI thread matches the observing pump thread,
+its focus/active window and no menu/capture/modifiers, before and after
+the native gate. No key is sent if any gate refuses. The Play submission
+is not proof of delivery; the existing post-Play chart observer stays
+independent. This alternate navigation must still be verified on hosted
+Windows with the authenticated stock fixture. The inherited +80h
+selector guard is deliberately unchanged: 448E83 sets it for a valid
+selected row, but SongSelPanelAnime (449358) can clear it through 449350
+after the audio-status check at 418034. It is not tested by the stock
+Space handler itself, and a gate refusal could still occur while Play
+remains legitimately available.
 
 On the exact PE32 image above, the candidate and tier come from chart
 cursor math at `441385..44150C`. Then `4415E3` calls `440E64` to

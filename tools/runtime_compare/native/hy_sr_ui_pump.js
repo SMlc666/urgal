@@ -12,6 +12,7 @@ const BUTTON_TYPE = BASE + 0x1c9e94;
 let listener = null;
 let navigationSnapshot = null, navigationSequence = 0;
 let selectorBinding = null, offeredSelector = null, selectorHover = null;
+let selectorSpaceEnabled = false, selectorSpaceSpent = false;
 const STAGES = [
     'no_pump', 'pump_seen', 'common_wait', 'wait_context',
     'owner_verified', 'title_verified', 'panel_verified', 'menu_verified', 'start_verified', 'ready'
@@ -126,12 +127,31 @@ rpc.exports = {
             return true;
         } catch (_) { return false; }
     },
+    admitSelectorSpace(observation) {
+        if (!selectorSpaceEnabled || selectorSpaceSpent || selectorHover !== null
+            || offeredSelector?.target.observation !== observation || navigationSequence >= 0xfffffffe)
+            return null;
+        selectorSpaceSpent = true;
+        try {
+            const {binding} = offeredSelector;
+            const first = readBoundSelector(binding), thread = binding.ctx.thread;
+            if (!first || selectorBinding === null || !Number.isInteger(thread) || thread <= 0
+                || thread > 0xffffffff || selectorBinding.ctx.thread !== thread
+                || !sameFields(binding.witness, selectorBinding.witness))
+                return null;
+            const {hyp, form, root, panel} = first.selector;
+            const a = hySrSelectorKeyWitness({u32,u8}, hyp, form, root, panel);
+            const b = hySrSelectorKeyWitness({u32,u8}, hyp, form, root, panel);
+            if (!a || !b || !sameFields(a,b) || !readBoundSelector(binding)) return null;
+            return {observation: ++navigationSequence, thread};
+        } catch (_) { return null; }
+    },
     selectorHoverEvidence() {
         const observed = selectorHover;
         if (observed === null) return null;
         return {cursor: observed.cursor, route: observed.route, queue: observed.queue};
     },
-    install(expectedPath, navTag) {
+    install(expectedPath, navTag, useSpace = false) {
         const module = Process.mainModule;
         const windowsPath = name => name.replace(/^\\\\\?\\/, '').toLowerCase();
         if (listener !== null || Process.platform !== 'windows' || Process.arch !== 'ia32'
@@ -145,6 +165,9 @@ rpc.exports = {
             || typeof hySrFreePlayProbe !== 'function')) return false;
         const chartTag = navTag === undefined ? null
             : [...navTag].reduce((n, c, i) => (n | (c.charCodeAt(0) << (8 * i))) >>> 0, 0);
+        if (typeof useSpace !== 'boolean' || (useSpace && (chartTag === null
+            || typeof hySrSelectorKeyWitness !== 'function'))) return false;
+        selectorSpaceEnabled = useSpace;
         let terminal = false;
         listener = Interceptor.attach(ptr(PUMP), {
             onEnter() {
@@ -165,7 +188,7 @@ rpc.exports = {
                         return;
                     reached(3);
                     if (chartTag !== null) {
-                        const ctx = {hyp, owner, ebx: ebx.toUInt32(), returnAddress: WAIT_RETURN};
+                        const ctx = {hyp, owner, ebx: ebx.toUInt32(), returnAddress: WAIT_RETURN, thread: this.threadId};
                         for (const surface of ['title','free_play_selector']) {
                             const observed = selectorHover;
                             const evidence = surface === 'free_play_selector' && observed !== null

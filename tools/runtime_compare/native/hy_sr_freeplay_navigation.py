@@ -20,7 +20,7 @@ class Target:
                 and all(type(v) is int and 0 < v < end for v, end in zip(self.point, (639,479))))
 
 
-def run_free_play_route(await_target, tap, await_perform):
+def run_free_play_route(await_target, tap, await_perform, *, selector_key=None):
     """Call once for one fresh owned child. Return first refusal, never retry.
 
     await_target(surface, after, point) waits for bounded fresh pump receipt;
@@ -28,6 +28,8 @@ def run_free_play_route(await_target, tap, await_perform):
     tap(point, before_press) must check owner/focus/point again immediately after
     before_press returns (not only before it), then issue at most one normal
     down/up pair. Returns a fixed error or None; release on successful down.
+    selector_key=(send_space, admit_space) optionally replaces only the selector tap;
+    admit_space independently proves a fresh keyboard owner and returns its sequence.
     await_perform(after) consumes only the independent typed rhythm adapter's
     actual Musicu phase-3 Free Play join, newer than the last selector witness.
     """
@@ -38,11 +40,19 @@ def run_free_play_route(await_target, tap, await_perform):
             return f"{surface}_target_unavailable"
         sequence = target.observation
         admitted = False
+        keyboard = surface == 'free_play_selector' and selector_key is not None
 
         def before_press():
             nonlocal sequence, admitted
             if admitted:
                 return False
+            if keyboard:
+                fresh = selector_key[1](sequence)
+                if type(fresh) is not int or not sequence < fresh < 2**32:
+                    return False
+                sequence = fresh
+                admitted = True
+                return True
             hovered = await_target(surface, sequence, target.point)
             if (type(hovered) is not Target or not hovered.valid_after(surface, sequence)
                     or not hovered.hovered or hovered.point != target.point):
@@ -51,7 +61,7 @@ def run_free_play_route(await_target, tap, await_perform):
             admitted = True
             return True
 
-        error = tap(target.point, before_press)
+        error = selector_key[0](before_press) if keyboard else tap(target.point, before_press)
         if error is not None:
             return f"{surface}_input_refused"
         if not admitted:

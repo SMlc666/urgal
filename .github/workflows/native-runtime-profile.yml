@@ -19,7 +19,7 @@ on:
         options: [third, alternate, primary, cache]
         default: third
       hy_observe_first_key_window:
-        description: Observe first key window (Hy rhythm only; sends no key)
+        description: Observe first key window (Hy rhythm; Space starts chart, no note keys)
         type: boolean
         default: false
       entis_config_source:

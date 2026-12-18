@@ -11,7 +11,7 @@ class NavigationTests(unittest.TestCase):
         Target(4, 'free_play_selector', SELECTOR, True),
     )
 
-    def drive(self, *, rows=ROWS, error_at=None, perform=True, bypass=False):
+    def drive(self, *, rows=ROWS, error_at=None, perform=True, bypass=False, keyboard_receipt=None):
         receipts = iter(rows)
         pressed, calls = [], []
         def await_target(surface, after, point):
@@ -28,7 +28,19 @@ class NavigationTests(unittest.TestCase):
         def await_perform(after):
             calls.append(("perform", after))
             return perform
-        return run_free_play_route(await_target, tap, await_perform), pressed, calls
+        def key_pair(gate):
+            if bypass:
+                return None
+            if not gate():
+                return "selector_key_native_refused"
+            self.assertFalse(gate())
+            pressed.append("space")
+            return "selector_key_pair_unverified" if error_at == "space" else None
+        def keyboard_gate(after):
+            calls.append(("keyboard_gate", after))
+            return keyboard_receipt
+        key = (key_pair, keyboard_gate) if keyboard_receipt is not None else None
+        return run_free_play_route(await_target, tap, await_perform, selector_key=key), pressed, calls
 
     def test_success_requires_two_fresh_and_verified_pointer_pairs(self):
         self.assertEqual(self.drive(), ("perform", [self.TITLE,self.SELECTOR], [
@@ -59,6 +71,20 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(self.drive(error_at=self.TITLE)[:2], ("title_input_refused",[self.TITLE]))
         self.assertEqual(self.drive(error_at=self.SELECTOR)[:2], ("free_play_selector_input_refused",[self.TITLE,self.SELECTOR]))
         self.assertEqual(self.drive(bypass=True)[:2], ("title_target_unavailable",[]))
+
+    def test_keyboard_changes_only_selector_and_never_creates_perform_evidence(self):
+        for perform in (True,False):
+            self.assertEqual(self.drive(rows=self.ROWS[:3], keyboard_receipt=7, perform=perform),
+                             ("perform" if perform else "perform_unobserved", [self.TITLE,"space"], [
+                                 ("title",0,None),("title",1,self.TITLE),("free_play_selector",2,None),
+                                 ("keyboard_gate",3),("perform",7)]))
+        for not_fresh in (3,True,0,2**32):
+            with self.subTest(not_fresh=not_fresh):
+                outcome, pressed, calls = self.drive(keyboard_receipt=not_fresh)
+                self.assertEqual((outcome, pressed,calls[-1]),
+                                 ("free_play_selector_input_refused",[self.TITLE],("keyboard_gate",3)))
+        self.assertEqual(self.drive(keyboard_receipt=7,error_at="space")[0],
+                         "free_play_selector_input_refused")
 
 
 if __name__ == '__main__':
