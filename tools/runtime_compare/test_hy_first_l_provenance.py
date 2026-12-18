@@ -1,0 +1,89 @@
+import unittest
+from dataclasses import replace
+
+from hy_first_l_provenance import Attempt, Edge, NativeCommit, Poll, certify
+
+
+class FirstLProof(unittest.TestCase):
+    def setUp(self):
+        self.attempt = Attempt(9, 1010, 1040, True, True)
+        self.down, self.up = Edge(0x26, True, 1012, 70), Edge(0x26, False, 1015, 73)
+        self.pre = Poll(9, 21, 0, 1008, 0, ())
+        self.p0 = Poll(9, 22, 0, 1020, 0, (self.down,))
+        self.p1 = Poll(9, 22, 1, 1021, 0, (self.up,))
+        self.p2 = Poll(9, 22, 2, 1022, 0, ())
+        self.polls = (self.pre, self.p0, self.p1, self.p2)
+        self.hit = NativeCommit(9, 22, "buffered_edge", 3, 0, 35, 5, (0, 0, self.down))
+        self.timeout = NativeCommit(9, 22, "timeout", 0, 0, 0, 1)
+
+    def test_same_frame_reused_slot_requires_exact_poll_and_edge(self):
+        hit = certify(self.attempt, self.polls, self.hit)
+        self.assertEqual((hit.delivery, hit.judgment, hit.attributed_hit, hit.score_after,
+                          hit.release_observed, hit.motion),
+                         ("delivered", "buffered_hit", True, 35, True, "unresolved"))
+        for bad_link in ((1, 0, self.down), (1, 0, self.up), (0, 0, self.up), (0, 1, self.down),
+                         (False, False, self.down), (0, 0, replace(self.down, down=1))):
+            with self.subTest(link=bad_link):
+                p = certify(self.attempt, self.polls, replace(self.hit, consumed=bad_link))
+                self.assertEqual((p.delivery, p.judgment, p.attributed_hit, p.score_after),
+                                 ("delivered", "buffered_hit", False, 35))
+
+    def test_real_hit_is_still_not_our_l_with_a_stale_or_boundary_timestamp(self):
+        for stamp in (1009, 1010, 1040, 1041):
+            with self.subTest(stamp=stamp):
+                down = replace(self.down, tick=stamp)
+                polls = (self.pre, replace(self.p0, edges=(down,)), self.p1, self.p2)
+                p = certify(self.attempt, polls, replace(self.hit, consumed=(0, 0, down)))
+                self.assertEqual((p.delivery, p.judgment, p.attributed_hit, p.score_after),
+                                 ("stale_or_ambiguous", "buffered_hit", False, 35))
+
+    def test_tick_and_sequence_wrap_and_nonconsecutive_sequence_are_valid(self):
+        flags = replace(self.attempt, lower_tick=0xfffffffe, upper_tick=0x14)
+        d, u = replace(self.down, tick=0xffffffff, sequence=0xffffffff), replace(self.up, tick=0, sequence=2)
+        polls = (replace(self.pre, tick=0xfffffffc), replace(self.p0, tick=0, edges=(d,)),
+                 replace(self.p1, tick=1, edges=(u,)), replace(self.p2, tick=2))
+        self.assertTrue(certify(flags, polls, replace(self.hit, consumed=(0, 0, d))).attributed_hit)
+        bad = (*polls[:2], replace(polls[2], edges=(replace(u, sequence=0xffffffff),)), polls[3])
+        self.assertEqual(certify(flags, bad, self.hit).delivery, "edge_order_unverified")
+
+    def test_lost_and_overflow_are_not_empty_or_valid_records(self):
+        for hr, reason in ((1, "overflow"), (0x8007001e, "device_lost"), (0x8007000c, "not_acquired")):
+            with self.subTest(hr=hr):
+                polls = (self.pre, replace(self.p0, hresult=hr), self.p1, self.p2)
+                p = certify(self.attempt, polls, self.hit)
+                self.assertEqual((p.judgment, p.delivery, p.attributed_hit), ("buffered_hit", reason, False))
+
+    def test_expiry_remains_timeout_if_later_poll_in_same_frame_sees_l(self):
+        p = certify(self.attempt, self.polls, self.timeout)
+        self.assertEqual((p.delivery, p.judgment, p.attributed_hit), ("delivered", "timeout", False))
+        empty = replace(self.p0, edges=())
+        p = certify(self.attempt, (self.pre, empty), self.timeout)
+        self.assertEqual((p.delivery, p.judgment, p.attributed_hit), ("not_observed", "timeout", False))
+
+    def test_missing_drain_device_change_extra_edge_and_missing_fence_refuse(self):
+        for polls, expected in (
+            (self.polls[:-1], "closing_drain_unverified"),
+            ((self.pre, self.p0, self.p2), "poll_trace_unverified"),
+            ((self.pre, replace(self.p0, generation=10), self.p1, self.p2), "poll_trace_unverified"),
+            ((self.pre, self.p0, replace(self.p1, edges=(self.down,)), self.p2), "foreign_or_extra_edge"),
+        ):
+            with self.subTest(expected=expected):
+                p = certify(self.attempt, polls, self.hit)
+                self.assertEqual((p.delivery, p.attributed_hit), (expected, False))
+        for field in ("owned_one_dose", "qualified_fence"):
+            p = certify(replace(self.attempt, **{field: False}), self.polls, self.hit)
+            self.assertEqual((p.delivery, p.judgment, p.attributed_hit),
+                             ("attempt_unqualified", "buffered_hit", False))
+
+    def test_release_does_not_have_to_appear_in_the_hit_frame(self):
+        polls = (self.pre, self.p0, replace(self.p1, edges=()))
+        p = certify(self.attempt, polls, self.hit)
+        self.assertEqual((p.attributed_hit,p.release_observed), (True,False))
+
+    def test_foreign_commit_and_out_of_bounds_fences_never_credit_a_hit(self):
+        result = certify(self.attempt, self.polls, replace(self.hit, generation=10))
+        self.assertEqual((result.delivery, result.judgment, result.attributed_hit), ("delivered","unverified",False))
+        for fence in (replace(self.attempt, upper_tick=3011), replace(self.attempt, upper_tick=1009)):
+            result = certify(fence, self.polls, self.hit)
+            self.assertEqual((result.delivery, result.judgment, result.attributed_hit),
+                             ("attempt_unqualified","buffered_hit",False))
