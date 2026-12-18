@@ -38,9 +38,13 @@ _DIALOGUE_PROBE_REASONS = {
     "first_complete": "inline_dialogue_first_complete",
     "armed": "inline_dialogue_pending_timeout",
     "first_ready": "inline_dialogue_first_ready",
+    "first_invalid_latch": "inline_dialogue_first_invalid_latch",
     "source_retired": "inline_dialogue_source_retired",
     "owner_retired": "inline_dialogue_owner_retired",
-    "reveal_retired": "inline_dialogue_reveal_retired",
+    "total_retired": "inline_dialogue_total_retired",
+    "regression_retired": "inline_dialogue_regression_retired",
+    "overshoot_retired": "inline_dialogue_overshoot_retired",
+    "early_latch_retired": "inline_dialogue_early_latch_retired",
 }
 _DIALOGUE_POLL_ABSENT = "inline_dialogue_poll_absent"
 DIALOGUE_WITNESS_REASONS = frozenset((*_DIALOGUE_PROBE_REASONS.values(), _DIALOGUE_POLL_ABSENT))
