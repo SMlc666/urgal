@@ -92,6 +92,28 @@ its VM, not the driver, attests Config readiness. A pass covers the two
 logical checkpoints, not pixel parity, audio, timing, or Start Game. The
 existing `entis-yosuga` title profile and original-only probes remain separate.
 
+The [cached Config run](https://github.com/SMlc666/urgal/actions/runs/50223972879)
+verified an exact encrypted cache hit on Windows, authenticated and unpacked
+the owned archive, and compared 2 of 2 logical events from the original and
+the port in the same job. That run did not contact Drive. Cache restoration
+and source verification are separate from codec startup and comparison:
+a cache hit by itself does not prove either game started. A run needs
+`ENTIS_CACHE=AUTHENTICATED`, `ENTIS_SOURCE=VERIFIED`, and a successful Config
+comparison. The encrypted cache can be evicted; a cache-miss seed is a
+different operation. This result does not cover operating a setting or
+returning to the title.
+
+## Authored checkpoint: Hy/Symphonic Rain Free Play
+
+The [Hy rhythm profiles](HY_RHYTHM_PORT.md) compared the first authored SR01
+note's natural timeout on the [Windows original](https://github.com/SMlc666/urgal/actions/runs/50181009665)
+and the Linux Godot port: tier 0 and actual score 0 to 0. A port-only driven
+L test independently measures judgment, score and the first submitted CPU
+glyph movement; removing only the drawing offset still scores but produces
+a stationary first draw. The Windows original's keyed hit and bounce are
+unverified. Neither test compares the full animation, display or audible
+output.
+
 ## Map engine observations to game checkpoints
 
 An optional state's mapping is scoped to one side of a game profile. In
