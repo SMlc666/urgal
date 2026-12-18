@@ -54,14 +54,16 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --manifest-path native/cores/siglus/Cargo.toml
 
-      - name: Build release cdylib
+      - name: Build release cdylib and oracle binaries
         run: cargo build --release --manifest-path native/cores/siglus/Cargo.toml
 
-      - name: Verify exported C ABI symbols (only urgal_core_get_api)
+      - name: Verify exported C ABI symbols (only urgal_core_get_api) and inspect ldd
         run: |
           set -euo pipefail
           SO_PATH="native/cores/siglus/target/release/liburgal_siglus_core.so"
           test -f "$SO_PATH"
+          echo "Dynamic library dependencies (ldd):"
+          ldd "$SO_PATH"
           RAW_EXPORTED_FUNCS="$(nm -D --defined-only "$SO_PATH" | awk '$2 == "T" { print $3 }')"
           echo "All exported dynamic text symbols:"
           echo "$RAW_EXPORTED_FUNCS"
@@ -73,10 +75,15 @@ jobs:
             exit 1
           fi
 
-      - name: Build and run C++20 dlopen bridge test (ASan + UBSan) and Stage-1/2/3 Lockstep E2E
+      - name: Build and run C++20 dlopen bridge test (ASan + UBSan) and cross-implementation Lockstep E2E
         run: |
           set -euo pipefail
-          SO_PATH="native/cores/siglus/target/release/liburgal_siglus_core.so"
+          RELEASE_DIR="native/cores/siglus/target/release"
+          SO_PATH="$RELEASE_DIR/liburgal_siglus_core.so"
+          FIXTURE_GEN="$RELEASE_DIR/siglus_fixture_gen"
+          UPSTREAM_ORACLE="$RELEASE_DIR/siglus_upstream_oracle"
+          test -x "$FIXTURE_GEN"
+          test -x "$UPSTREAM_ORACLE"
           TMP_DIR="$(mktemp -d)"
           trap 'rm -rf "$TMP_DIR"' EXIT
           g++ -std=c++20 \
@@ -87,21 +94,28 @@ jobs:
             native/tests/test_siglus_rust_core_bridge.cpp \
             -ldl -pthread \
             -o "$TMP_DIR/test_siglus_rust_core_bridge"
+          "$FIXTURE_GEN" \
+            --out "$TMP_DIR/siglus_game" \
+            --engine siglus \
+            --width 320 \
+            --height 240
+          "$UPSTREAM_ORACLE" \
+            --game-dir "$TMP_DIR/siglus_game" \
+            --out "$TMP_DIR/seq_oracle" \
+            --frames 6 \
+            --dt-ms 16
           "$TMP_DIR/test_siglus_rust_core_bridge" \
             "$SO_PATH" \
+            --game-dir "$TMP_DIR/siglus_game" \
             --dump-ir "$TMP_DIR/ir_ref.json" \
             --dump-ir-cand "$TMP_DIR/ir_cand.json" \
-            --dump-sequence "$TMP_DIR/seq_ref" \
-            --frames 6
-          "$TMP_DIR/test_siglus_rust_core_bridge" \
-            "$SO_PATH" \
-            --dump-sequence "$TMP_DIR/seq_cand" \
+            --dump-sequence "$TMP_DIR/seq_core" \
             --frames 6
           python3 -B tools/runtime_compare/render_lockstep_diff.py stage1 \
             "$TMP_DIR/ir_ref.json" \
             "$TMP_DIR/ir_cand.json"
           python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
-            "$TMP_DIR/seq_ref" \
-            "$TMP_DIR/seq_cand"
+            "$TMP_DIR/seq_oracle" \
+            "$TMP_DIR/seq_core"
           PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover \
             -s tools/runtime_compare -p "test_*lockstep*.py" -q

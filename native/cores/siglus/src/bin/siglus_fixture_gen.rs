@@ -1,0 +1,101 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+//! Asset-free CLI fixture generator for Siglus / AVG32 / UK2 projects.
+
+use std::env;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use urgal_siglus_core::fixture::{write_avg32_fixture, write_siglus_fixture, write_uk2_fixture};
+
+fn parse_u32(flag: &str, raw: &str) -> Result<u32, String> {
+    let val = raw
+        .parse::<u32>()
+        .map_err(|_| format!("invalid {flag} value: {raw}"))?;
+    if val == 0 || val > 8192 {
+        return Err(format!("{flag} out of range (1..=8192): {val}"));
+    }
+    Ok(val)
+}
+
+fn run() -> Result<(), String> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let mut out_dir: Option<PathBuf> = None;
+    let mut engine = String::from("siglus");
+    let mut width: u32 = 320;
+    let mut height: u32 = 240;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("missing value for --out".to_string());
+                };
+                out_dir = Some(PathBuf::from(val));
+            }
+            "--engine" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("missing value for --engine".to_string());
+                };
+                engine = val.clone();
+            }
+            "--width" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("missing value for --width".to_string());
+                };
+                width = parse_u32("--width", val)?;
+            }
+            "--height" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("missing value for --height".to_string());
+                };
+                height = parse_u32("--height", val)?;
+            }
+            other => {
+                return Err(format!("unknown argument: {other}"));
+            }
+        }
+        i += 1;
+    }
+
+    let Some(dir) = out_dir else {
+        return Err("missing required --out <dir> argument".to_string());
+    };
+
+    match engine.as_str() {
+        "siglus" => write_siglus_fixture(&dir, width, height)
+            .map_err(|err| format!("failed to write Siglus fixture: {err}"))?,
+        "avg32" => write_avg32_fixture(&dir)
+            .map_err(|err| format!("failed to write AVG32 fixture: {err}"))?,
+        "uk2" => write_uk2_fixture(&dir)
+            .map_err(|err| format!("failed to write UK2 fixture: {err}"))?,
+        other => {
+            return Err(format!(
+                "unsupported --engine value '{other}' (expected siglus|avg32|uk2)"
+            ));
+        }
+    }
+
+    println!(
+        "[OK] siglus_fixture_gen: generated engine={engine} at {}",
+        dir.display()
+    );
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(msg) => {
+            eprintln!("[FAIL] siglus_fixture_gen: {msg}");
+            ExitCode::from(2)
+        }
+    }
+}
