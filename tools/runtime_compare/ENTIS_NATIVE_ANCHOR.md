@@ -230,3 +230,28 @@ In local authored runs the setting advanced from 128 to 60 and reopened
 at 60. Keeping the knob change but removing its command, or preserving the
 command and removing only the player gain write, must fail. This does not
 measure audible sound, a new process, or original-Windows value parity.
+
+## Original Windows: observe one BGM slider submission
+
+From the authenticated staged Yosuga fixture, use the original-only
+`capture_entis_inline.py <game-dir> --route config_bgm` entry point in the
+same x64 Windows/Frida environment as `config`. This route also pins
+`system/frame.noa` since it supplies the BGM control geometry. In the 800×600
+client, Config centers the 532×552 backdrop at (400,300) (`create`
+0x34f13..0x350ba); the form puts the unique BGM rail at local (256,83), width
+218, with 13-pixel-high art. The ordinary second click is (446,113), inside
+that original rail, guarded by the already-ready Config and the same
+foreground HWND. The point is not a predicted volume step.
+
+The existing script-call inline observer matches the authored one-Real
+`SetBgmVolume` call (entry 0x21e18, return 0x37b92), excluding the initial
+apply (return 0x3621e). The original executable appends the saved return
+object before publishing the new script PC (0x41aa13..0x41aa4a), so the
+preceding slot must be a typed Real within the current caller frame. The
+reader reports only the exact authored integer step (0..256); it reads no
+arbitrary addresses supplied by the profile. An unavailable/invalid value
+or missing submission is not a successful route.
+
+The final event is `setting.submitted`, not mixer application or persisted
+settings. A generated fixture verifies admission and decoding controls but
+does not prove real Windows pointer delivery, the live value, or port parity.

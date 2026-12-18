@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import struct
 import unittest
 from unittest.mock import Mock, patch
 
@@ -33,6 +34,7 @@ function ptr(address) {
     return {
         toUInt32: () => address,
         readU32: () => read(4).readUInt32LE(),
+        readDouble: () => read(8).readDoubleLE(),
         readByteArray: read
     };
 }
@@ -159,6 +161,75 @@ class YosugaInlineTests(unittest.TestCase):
                               messages=["title", "config", "title_return"], detached=[]))
         self.assertEqual(run(step(), step(), config, config, call, route=return_route)["messages"],
                          ["title", "config"])
+
+        # Exact authored single-Real receipt uses the existing CALL_COMMIT.
+        # The initial Config apply invokes the same callee, from another PC.
+        bgm_rule = {"family": "script.call", "marker": "bgm_submitted",
+                    "where": {"entry": 0x21E18, "continuation": 0x37B92, "value": "bgm_step"}}
+        bgm_route = config_route + [bgm_rule]
+        set_bgm = "530065007400420067006d0056006f006c0075006d006500"
+        caller_bytes = bytes.fromhex("02000500000000000070400c030805010000000c000000" + set_bgm)
+        callee_bytes = bytes.fromhex("040c000000" + set_bgm + "01000000050300000076006f006c00")
+
+        def numeric(value=60 / 256, continuation=0x37B92, fault=None):
+            s = _Snapshot()
+            real, return_value = 0x31000, 0x31100
+            s.words(s.edi + 0xBC, 0x21E18)
+            s.words(s.edi + 0x34, 10)
+            s.words(s.values + 28, 0x31080, real, return_value)
+            # The lower slot is a well-typed but unrelated Real.
+            s.words(0x31080, 0x529D38, 5)
+            s.mem[0x310A0] = struct.pack("<d", 128 / 256)
+            s.words(real, 0x529D38, 5)
+            s.mem[real + 0x20] = struct.pack("<d", value)
+            s.words(return_value, 0x529DA0, 4)
+            s.words(return_value + 0x1C, continuation)
+            call_addr = s.image + 0x37B92 - len(caller_bytes)
+            s.mem[call_addr] = caller_bytes
+            s.mem[s.image + 0x21E18] = callee_bytes
+            if fault == "caller_shape":
+                s.mem[call_addr] = b"\xff" + caller_bytes[1:]
+            elif fault == "callee_shape":
+                s.mem[s.image + 0x21E18] = b"\xff" + callee_bytes[1:]
+            elif fault == "non_real":
+                s.words(real, 0x529D38, 4)
+            elif fault == "wrong_vtable":
+                s.words(real, 0x529DA0, 5)
+            elif fault == "unreadable":
+                del s.mem[real + 0x20]
+            elif fault == "inactive":
+                s.words(s.frame + 0x3C, 9)
+            elif fault == "misaligned":
+                s.words(s.values + 32, real + 1)
+            elif fault == "stale_stack_top":
+                s.words(s.values + 36, 0x31080)
+            return dict(family="script.call", entry=0x21E18, ctx=s.edi,
+                        mem=[(k, list(v)) for k, v in s.mem.items()])
+
+        for step_value in (0, 60, 256):
+            with self.subTest(step_value=step_value):
+                actual = run(numeric(), step(), config,
+                             numeric(continuation=0x3621E), numeric(step_value / 256),
+                             numeric(90 / 256), route=bgm_route)
+                self.assertEqual(actual["installs"], sites)
+                self.assertEqual(actual["messages"], ["title", "config",
+                                                       {"marker": "bgm_submitted", "step": step_value}])
+        self.assertEqual(run(step(), config, numeric(continuation=0x3621E), route=bgm_route)["messages"],
+                         ["title", "config"])
+        for value, fault in [(float("nan"), None), (float("inf"), None), (-1 / 256, None),
+                             (257 / 256, None), (60.5 / 256, None), (-0.0, None)] + [
+                                 (60 / 256, key) for key in (
+                                     "caller_shape", "callee_shape", "non_real", "wrong_vtable",
+                                     "unreadable", "inactive", "misaligned", "stale_stack_top")]:
+            with self.subTest(value=value, fault=fault):
+                self.assertEqual(run(step(), config, numeric(value, fault=fault), numeric(),
+                                     route=bgm_route)["messages"], ["title", "config", "context_unavailable"])
+        for altered in ({"value": "raw_pointer"}, {"continuation": 0x3621E},
+                        {"entry": 0x21E19}, {"stack_slot": 2}):
+            with self.subTest(altered=altered):
+                invalid = dict(bgm_rule, where={**bgm_rule["where"], **altered})
+                self.assertEqual(run(route=config_route + [invalid]),
+                                 dict(ready=False, installs=[], messages=[], detached=[]))
 
     def test_owned_lifecycle(self):
         class AlreadyExited(Exception):
@@ -352,6 +423,72 @@ class YosugaInlineTests(unittest.TestCase):
                     self.assertEqual([(r["event"], r["fields"]["scene"]) for r in rows],
                                      [("scene.ready", "title"), ("scene.ready", "config"),
                                       ("scene.reentered", "title")])
+
+    def test_config_bgm_requires_owned_rail_click_and_typed_receipt(self):
+        movement = {"marker": "bgm_submitted", "step": 60}
+        for name, payload, want in (
+            ("measured", movement, None),
+            ("zero", dict(movement, step=0), None),
+            ("max", dict(movement, step=256), None),
+            ("early", movement, "native_input_unexpected_prior_event"),
+            ("focus_lost", movement, "native_input_foreground_refused"),
+            ("absent", None, "inline_bgm_submission_timeout"),
+            ("typed_content_missing", "bgm_submitted", "inline_message_unavailable"),
+            ("boolean", dict(movement, step=True), "inline_message_unavailable"),
+            ("negative", dict(movement, step=-1), "inline_message_unavailable"),
+            ("over_max", dict(movement, step=257), "inline_message_unavailable"),
+            ("not_integral", dict(movement, step=60.0), "inline_message_unavailable"),
+            ("wrong_marker", dict(movement, marker="config"), "inline_message_unavailable"),
+            ("extra_fields", dict(movement, extra="untrusted"), "inline_message_unavailable"),
+            ("unavailable", "context_unavailable", "inline_context_unavailable"),
+        ):
+            with self.subTest(name=name):
+                exe = Path("fixture") / "yosuga.exe"
+                device = Mock()
+                device.spawn.return_value = 123
+                session = device.attach.return_value
+                session.is_detached = False
+                script = session.create_script.return_value
+                script.exports_sync.install.return_value = True
+                pressed = []
+
+                def send(value):
+                    script.on.call_args.args[1]({"type": "send", "payload": value}, None)
+
+                def tap(pid, *, size, point, before_press, recheck, expected_window):
+                    self.assertEqual((pid, size, recheck, expected_window), (123, (800, 600), True, 91))
+                    pressed.append(point)
+                    if len(pressed) == 1:
+                        self.assertTrue(before_press())
+                        send("config")
+                        if name == "early":
+                            send(payload)
+                        return None
+                    if name == "early":
+                        self.assertFalse(before_press())
+                        return "native_input_unexpected_prior_event"
+                    if name == "focus_lost":
+                        return "native_input_foreground_refused"
+                    self.assertTrue(before_press())
+                    if payload is not None:
+                        send(payload)
+                    return None
+
+                device.resume.side_effect = lambda _: send("title")
+                with patch.object(inline, "foreground_owned_client", return_value=91), \
+                        patch.object(inline, "tap_owned_client", side_effect=tap), \
+                        patch.object(inline, "tap_owned_escape") as escape:
+                    rows, reason = inline._owned(device, exe.parent, exe, .03, ProcessLookupError,
+                                                 route="config_bgm")
+                self.assertEqual(pressed, [(401, 398), (446, 113)])
+                escape.assert_not_called()
+                self.assertEqual(reason, want)
+                if want:
+                    self.assertIsNone(rows)
+                else:
+                    self.assertEqual([(row["event"], row["fields"]) for row in rows], [
+                        ("scene.ready", {"scene": "title"}), ("scene.ready", {"scene": "config"}),
+                        ("setting.submitted", {"name": "bgm", "step": payload["step"]})])
 
     def test_escape_submits_only_the_fixed_pair_and_releases_after_focus_loss(self):
         for mode in ("normal", "focus_lost", "arm_refused", "moved_before_press", "wrong_dimensions"):

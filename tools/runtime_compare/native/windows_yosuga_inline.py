@@ -14,6 +14,13 @@ from native.windows_game_input import foreground_owned_client, tap_owned_client
 from native.windows_yosuga_cancel import tap_owned_escape
 
 FILES = (("yosuga.exe", yosuga.EXE_SHA256), ("system/yosuga.csx", yosuga.CSX_SHA256))
+# This route's physical point belongs to the original frame.noa layout;
+# other routes only need the historical executable and CSX bytecode pins.
+BGM_FORM = ("system/frame.noa", "b6f5ad7bd4067ad65ab764faaf76fb9442e0d01ab5c88807ecb7c6cddf5cf875")
+# ID_PAGE_CONFIG centered at (400,300) on 800x600, backdrop 532x552.
+# ID_VOL_BGM's authored rect starts at (390,107), width 218, art 13 high.
+# This interior rail point makes no claim about OS/engine click-to-step math.
+BGM_RAIL_POINT = (446, 113)
 FRIDA_VERSION = "17.25.2"
 SCRIPT = Path(__file__).with_name("entis_yosuga_title.js")
 RULES = SCRIPT.with_name("entis_yosuga_family_rules.json")
@@ -25,6 +32,7 @@ ROUTES = {
     "new_game": ("entis_yosuga_new_game_r2.json", (401, 336)),
     "config": ("entis_yosuga_config_r1.template.json", (401, 398)),
     "config_return": ("entis_yosuga_config_return_r1.template.json", (401, 398)),
+    "config_bgm": ("entis_yosuga_config_bgm_r1.template.json", (401, 398)),
 }
 TITLE = {"event": "scene.ready", "t_us": 0, "fields": {"scene": "title"}}
 
@@ -33,9 +41,9 @@ class CleanupUnavailable(Exception):
     pass
 
 
-def _verify(game):
+def _verify(game, *, bgm=False):
     base = Path(game).resolve(strict=True)
-    for relative, expected in FILES:
+    for relative, expected in FILES + ((BGM_FORM,) if bgm else ()):
         path = base / relative
         if path.resolve(strict=True) != path or not path.is_file():
             raise ValueError("unsupported_native_build")
@@ -50,7 +58,7 @@ def observe(game, timeout=90, *, route="title"):
     if os.name != "nt" or struct.calcsize("P") != 8:
         return None, "native_host_unavailable"
     try:
-        cwd, exe = _verify(game)
+        cwd, exe = _verify(game, bgm=True) if route == "config_bgm" else _verify(game)
     except (OSError, ValueError):
         return None, "unsupported_native_build"
     try:
@@ -73,7 +81,9 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
         return None, "inline_profile_unavailable"
     profile_name, point = ROUTES[route]
     returning = route == "config_return"
-    expected = (["title", "config", "title_return"] if returning else
+    bgm = route == "config_bgm"
+    expected = (["title", "config", "bgm_submitted"] if bgm else
+                ["title", "config", "title_return"] if returning else
                 ["title"] if profile_name is None else ["title", route])
     catalog = {}
     for rule in json.loads(RULES.read_text(encoding="utf-8")):
@@ -107,22 +117,28 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
         with lock:
             if not settled:
                 settled = True
-                results.put_nowait((None, reason))
+                results.put_nowait((None, None, reason))
 
     def message(event, data):
         nonlocal received, settled
-        marker = event.get("payload") if event.get("type") == "send" and data is None else None
+        payload = event.get("payload") if event.get("type") == "send" and data is None else None
+        scalar = (bgm and type(payload) is dict and payload.keys() == {"marker", "step"}
+                  and payload["marker"] == "bgm_submitted" and type(payload["step"]) is int
+                  and 0 <= payload["step"] <= 256)
+        marker = payload["marker"] if scalar else payload if type(payload) is str else None
+        if marker == "bgm_submitted" and not scalar:
+            marker = None
         with lock:
             if settled:
                 return
             if marker == expected[received] and (received == 0 or armed_for == received):
                 received += 1
                 settled = received == len(expected)
-                results.put_nowait((marker, None))
+                results.put_nowait((marker, payload["step"] if scalar else None, None))
             else:
                 settled = True
                 diagnostic = "inline_context_unavailable" if marker == "context_unavailable" else "inline_message_unavailable"
-                results.put_nowait((None, diagnostic))
+                results.put_nowait((None, None, diagnostic))
 
     # This local, suspended spawn is the only entry to a process in this module.
     pid = device.spawn([str(exe)], cwd=str(cwd), stdio="pipe")
@@ -149,7 +165,7 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
         bound_window = None
         try:
             for marker_expected in expected:
-                marker, reason = results.get(timeout=max(0,until-monotonic()))
+                marker, step, reason = results.get(timeout=max(0,until-monotonic()))
                 if reason or marker != marker_expected:
                     return None, reason or "inline_message_unavailable"
                 if profile is None:
@@ -157,13 +173,17 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
                 tick = monotonic_ns()
                 if first is None:
                     first = tick
-                row = normalize_state(profile,"left",{
-                    "event":"entis.marker","t_us":(tick-first)//1000,"fields":{"name":marker}})
+                source = {"event": "entis.marker", "t_us": (tick-first)//1000,
+                          "fields": {"name": marker}}
+                if step is not None:
+                    source["event"] = "entis.setting"
+                    source["fields"]["step"] = step
+                row = normalize_state(profile, "left", source)
                 if row is None:
                     return None, "inline_profile_unavailable"
                 flow.append(row)
                 if len(flow) == 1:
-                    if returning:
+                    if returning or bgm:
                         bound_window = foreground_owned_client(pid)
                         if bound_window is None:
                             return None, "native_input_foreground_refused"
@@ -175,12 +195,20 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
                                                    before_press=lambda: arm_press(1))
                     if refusal:
                         return None, refusal
+                elif bgm and len(flow) == 2:
+                    refusal = tap_owned_client(pid, size=(800, 600), point=BGM_RAIL_POINT,
+                                               before_press=lambda: arm_press(2), recheck=True,
+                                               expected_window=bound_window)
+                    if refusal:
+                        return None, refusal
                 elif returning and len(flow) == 2:
                     refusal = tap_owned_escape(pid, window=bound_window, before_press=lambda: arm_press(2))
                     if refusal:
                         return None, refusal
             return flow, None
         except Empty:
+            if bgm and len(flow) == 2:
+                return None, "inline_bgm_submission_timeout"
             return None, "inline_route_timeout" if profile is not None else "inline_title_timeout"
     finally:
         # No PID lookup, no fallback. Kill only the child we just created.
