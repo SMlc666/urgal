@@ -29,6 +29,7 @@ DIALOGUE_PHASES = (
     "host_entered", "spawn_begin", "spawned", "attached", "script_created",
     "script_loaded", "installed", "resumed", "title_seen", "start_clicked",
     "start_seen", "dialogue_seen", "cleanup_begin", "child_stopped", "cleanup_done",
+    "provider_close_begin", "provider_closed", "result_flushed",
 )
 _DIALOGUE_RECEIPT_PHASE = {"title": "title_seen", "new_game": "start_seen",
                            "dialogue_ready": "dialogue_seen"}
@@ -68,7 +69,7 @@ def _verify(game, *, route="title"):
     return base, base / FILES[0][0]
 
 
-def observe(game, timeout=90, *, route="title", progress=None):
+def observe(game, timeout=90, *, route="title", progress=None, close_provider=False):
     """Never attaches by an external process id or name; no hardware fallback."""
     if os.name != "nt" or struct.calcsize("P") != 8:
         return None, "native_host_unavailable"
@@ -83,8 +84,33 @@ def observe(game, timeout=90, *, route="title", progress=None):
     if frida.__version__ != FRIDA_VERSION:
         return None, "inline_dependency_unavailable"
     try:
-        return _owned(frida.get_local_device(), cwd, exe, timeout, frida.ProcessNotFoundError,
-                      route=route, progress=progress)
+        if route != "first_dialogue" or not close_provider:
+            return _owned(frida.get_local_device(), cwd, exe, timeout, frida.ProcessNotFoundError,
+                          route=route, progress=progress)
+
+        child_clean = False
+
+        def report(label):
+            nonlocal child_clean
+            if label == "cleanup_done":
+                child_clean = True
+            if progress is not None:
+                progress(label)
+
+        result = _owned(frida.get_local_device(), cwd, exe, timeout, frida.ProcessNotFoundError,
+                        route=route, progress=report)
+        if not child_clean:
+            return result if result[0] is None else (None, "inline_cleanup_unavailable")
+        # The pinned Frida wheel's public shutdown closes its process-global
+        # DeviceManager. Only this dedicated route closes it, after the owned
+        # child has been killed/already exited and its session detached.
+        report("provider_close_begin")
+        try:
+            frida.shutdown()
+        except Exception:
+            return None, "inline_provider_close_unavailable"
+        report("provider_closed")
+        return result
     except CleanupUnavailable:
         return None, "inline_cleanup_unavailable"
     except Exception:  # Frida/RPC/file errors can contain private paths.

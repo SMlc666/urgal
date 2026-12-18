@@ -57,7 +57,8 @@ class EntisOwnedTests(unittest.TestCase):
                                 partial += b"ENTIS_FIRST_DIALOGUE_PHASE=attached"  # No newline: not a receipt.
                             raise subprocess.TimeoutExpired(["private path"], timeout,
                                                             output=b"private output", stderr=partial)
-                        return SimpleNamespace(returncode=0, stdout=b"synthetic native")
+                        stderr = self._phase_wire(*owned.DIALOGUE_PHASES) if stage == "native" else b""
+                        return SimpleNamespace(returncode=0, stdout=b"synthetic native", stderr=stderr)
 
                     with patch.object(owned, "os", SimpleNamespace(name="nt", environ={})), \
                             patch.object(owned, "command", command), \
@@ -84,15 +85,15 @@ class EntisOwnedTests(unittest.TestCase):
         start = wire("host_entered", "spawn_begin", "spawned")
         finish = wire("cleanup_begin", "child_stopped", "cleanup_done")
         for raw, expected in (
-                (None, (None, "")),
-                (b"x" * 4097 + start, (None, "")),
-                (wire("host_entered", "spawned"), (None, "")),
-                (start + wire("spawned", "attached"), (None, "")),
-                (start + b"ENTIS_FIRST_DIALOGUE_PHASE=attached", ("spawned", "")),
+                (None, (None, None, "")),
+                (b"x" * 4097 + start, (None, None, "")),
+                (wire("host_entered", "spawned"), (None, None, "")),
+                (start + wire("spawned", "attached"), (None, None, "")),
+                (start + b"ENTIS_FIRST_DIALOGUE_PHASE=attached", ("spawned", None, "")),
                 (start + finish + b"inline_dialogue_wait_timeout\r\n",
-                 ("cleanup_done", "inline_dialogue_wait_timeout")),
-                (start + finish + b"inline_private_fake_path\n", ("cleanup_done", "")),
-                (start + b"/private/path\n" + wire("attached"), ("attached", ""))):
+                 ("cleanup_done", None, "inline_dialogue_wait_timeout")),
+                (start + finish + b"inline_private_fake_path\n", ("cleanup_done", None, "")),
+                (start + b"/private/path\n" + wire("attached"), ("attached", None, ""))):
             with self.subTest(expected=expected):
                 self.assertEqual(owned.dialogue_diagnostics(raw), expected)
 
@@ -101,8 +102,8 @@ class EntisOwnedTests(unittest.TestCase):
         stub = """
 import sys, time
 import capture_entis_inline as capture
-def hold(_game, *, route, progress):
-    assert route == 'first_dialogue'
+def hold(_game, *, route, progress, close_provider):
+    assert route == 'first_dialogue' and close_provider
     progress('spawn_begin')
     progress('spawned')
     sys.stdout.write('private raw stdout')
@@ -116,7 +117,7 @@ capture.main()
             owned.command([sys.executable, "-c", stub],
                           2, env=owned.os.environ | {"PYTHONPATH": str(owned.HERE)},
                           capture=True, diagnostics=True)
-        self.assertEqual(owned.dialogue_diagnostics(caught.exception.stderr), ("spawned", ""))
+        self.assertEqual(owned.dialogue_diagnostics(caught.exception.stderr), ("spawned", None, ""))
 
     def test_normal_native_failure_keeps_reason_and_phase_without_stderr(self):
         with tempfile.TemporaryDirectory() as scratch:
@@ -126,8 +127,11 @@ capture.main()
             for file in (game / "yosuga.exe", game / "system/yosuga.csx"):
                 file.write_bytes(b"fixture")
             digest = hashlib.sha256(b"fixture").hexdigest()
-            stderr = self._phase_wire(*owned.DIALOGUE_PHASES[:-4], "cleanup_begin", "child_stopped", "cleanup_done")
+            stderr = self._phase_wire(*owned.DIALOGUE_PHASES[:owned.DIALOGUE_PHASES.index("dialogue_seen")],
+                                      "cleanup_begin", "child_stopped", "cleanup_done",
+                                      "provider_close_begin", "provider_closed")
             stderr += b"[unexpected library warning with private path]\ninline_dialogue_wait_timeout\n"
+            stderr += self._phase_wire("result_flushed")
             unavailable = json.dumps(owned.native.header(False)).encode() + b"\n"
             calls = [SimpleNamespace(returncode=0, stdout=b"1" * 40),
                      SimpleNamespace(returncode=0), SimpleNamespace(returncode=0),
@@ -139,9 +143,53 @@ capture.main()
                                                  windows_codec=run / "codec.dll")
             self.assertEqual(rc, 2)
             self.assertEqual(command.call_count, 4)
-            self.assertEqual(result["first"]["native_phase"], "cleanup_done")
+            self.assertEqual(result["first"]["native_phase"], "result_flushed")
+            self.assertEqual(result["first"]["native_observed"], "start_seen")
             self.assertEqual(result["first"]["native_reason"], "inline_dialogue_wait_timeout")
             self.assertNotIn("private", json.dumps(result))
+
+    def test_complete_native_output_must_be_closed_flushed_and_exit_in_time(self):
+        events = [
+            {"event": "scene.ready", "t_us": 0, "fields": {"scene": "title"}},
+            {"event": "scene.entered", "t_us": 1, "fields": {"scene": "00_Z000"}},
+            {"event": "dialogue.ready", "t_us": 2,
+             "fields": {"scene": "00_Z000", "wait": "first_user_advance"}},
+        ]
+        output = trace(owned.native.header(True), events)
+        for ending in ("cleanup_done", "provider_close_begin", "provider_closed", "result_flushed", "expired", "contradictory"):
+            with self.subTest(ending=ending), tempfile.TemporaryDirectory() as scratch:
+                run = Path(scratch)
+                game = run / "game"
+                (game / "system").mkdir(parents=True)
+                for file in (game / "yosuga.exe", game / "system/yosuga.csx"):
+                    file.write_bytes(b"fixture")
+                digest = hashlib.sha256(b"fixture").hexdigest()
+                last = "result_flushed" if ending in ("expired", "contradictory") else ending
+                stderr = self._phase_wire(*owned.DIALOGUE_PHASES[:owned.DIALOGUE_PHASES.index(last) + 1])
+                if ending == "contradictory":
+                    stderr += b"inline_cleanup_unavailable\n"
+                owned_result = (subprocess.TimeoutExpired(["internal argv"], 115, output=output, stderr=stderr)
+                                if ending == "expired" else
+                                SimpleNamespace(returncode=0, stdout=output, stderr=stderr))
+                calls = [SimpleNamespace(returncode=0, stdout=b"1" * 40),
+                         SimpleNamespace(returncode=0), SimpleNamespace(returncode=0), owned_result]
+                if ending == "result_flushed":
+                    # Only a finished native receipt may proceed to Godot import.
+                    calls.append(SimpleNamespace(returncode=1))
+                with patch.object(owned, "os", SimpleNamespace(name="nt", environ={})), \
+                        patch.object(owned, "command", side_effect=calls) as command, \
+                        patch.multiple(owned.native, EXE_SHA256=digest, CSX_SHA256=digest):
+                    report, code = owned.compare_owned(game, run / "godot", run, route="first_dialogue",
+                                                       windows_codec=run / "codec.dll")
+                self.assertEqual(code, 2)
+                if ending == "result_flushed":
+                    self.assertEqual(command.call_count, 5)
+                    self.assertEqual(report["first"]["kind"], "port_import_failed")
+                else:
+                    self.assertEqual(command.call_count, 4)
+                    kind = "native_capture_timeout" if ending == "expired" else "native_receipt_unsealed"
+                    self.assertEqual(report["first"], {"kind": kind, "native_phase": last,
+                                                       "native_observed": "dialogue_seen"})
 
     def test_config_is_explicit_and_stock_title_is_unchanged(self):
         for route, expected in (("title", ["title"]), ("config", ["title", "config"])):

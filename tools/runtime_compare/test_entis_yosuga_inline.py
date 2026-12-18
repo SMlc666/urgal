@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import sys
 import shutil
 import subprocess
 import struct
@@ -525,6 +526,40 @@ class YosugaInlineTests(unittest.TestCase):
                                      [("scene.ready", "title"), ("scene.entered", "00_Z000")])
 
 
+    def test_provider_shutdown_requires_owned_cleanup_and_preserves_normal_exit(self):
+        for case in ("clean", "refused_close", "dirty", "old_route", "first_dialogue_library"):
+            with self.subTest(case=case):
+                phases = []
+                frida = Mock(__version__=inline.FRIDA_VERSION, ProcessNotFoundError=ProcessLookupError)
+
+                def owned(*_, progress, **_options):
+                    if case in ("clean", "refused_close"):
+                        progress("cleanup_done")
+                    return ["fixture receipt"], None
+
+                def shutdown():
+                    self.assertEqual(phases, ["cleanup_done", "provider_close_begin"])
+                    if case == "refused_close":
+                        raise OSError("private provider path")
+
+                frida.shutdown.side_effect = shutdown
+                with patch.dict(sys.modules, {"frida": frida}), patch.object(inline.os, "name", "nt"), \
+                        patch.object(inline, "_verify", return_value=("fixture", "yosuga.exe")), \
+                        patch.object(inline, "_owned", side_effect=owned):
+                    result = inline.observe("fixture", route="new_game" if case == "old_route" else "first_dialogue",
+                                            progress=phases.append,
+                                            close_provider=case != "first_dialogue_library")
+                if case == "refused_close":
+                    self.assertEqual(result, (None, "inline_provider_close_unavailable"))
+                    self.assertEqual(phases[-1], "provider_close_begin")
+                elif case == "dirty":
+                    self.assertEqual(result, (None, "inline_cleanup_unavailable"))
+                else:
+                    self.assertEqual(result, (["fixture receipt"], None))
+                self.assertEqual(frida.shutdown.call_count, int(case in ("clean", "refused_close")))
+                if case == "clean":
+                    self.assertEqual(phases[-1], "provider_closed")
+
     def test_first_dialogue_uses_same_only_start_click(self):
         for phase in ("correct", "premature", "reordered", "title_missing", "start_missing", "missing"):
             with self.subTest(phase=phase):
@@ -575,7 +610,7 @@ class YosugaInlineTests(unittest.TestCase):
                             "premature": ["title_seen"], "reordered": ["title_seen", "start_clicked"],
                             "title_missing": [], "start_missing": ["title_seen", "start_clicked"],
                             "missing": ["title_seen", "start_clicked", "start_seen"]}[phase]
-                self.assertEqual(phases, baseline + observed + list(inline.DIALOGUE_PHASES[-3:]))
+                self.assertEqual(phases, baseline + observed + ["cleanup_begin", "child_stopped", "cleanup_done"])
                 self.assertTrue(budget_reads)
                 self.assertEqual(set(budget_reads), {3})
                 if phase == "title_missing":
