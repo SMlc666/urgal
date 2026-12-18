@@ -368,6 +368,20 @@ than checking a lone prompt flag and intentionally leaves a fast reveal
 unproven if no pending poll was sampled. This is not a general native
 generation ID for other waits or an automation of later clicks.
 
+The first latch does not identify a text generation. At this exact
+`sc00_Z000` wait, the authored Talk/Mess sequence (`0xbb5503..0xbb5585`)
+precedes `Hitret` (`0xbb5594`). The text branch in `AdvScreen::hitret`
+clears the page at `0x1418d` and outputs at `0x144fd`; that branch may be
+skipped at `0x14170` when `fLoadEnd` is set by the load path
+(`0x14014..0x14041`); the local starts at zero for ordinary Start.
+`clearPage` clears the message sprite and resets its
+cursor (`0x2e32a`, `0x2e372`), but does not reset the prompt latch; the
+constructor initializes the latch to zero (`0x2a77b`). Also, the prompt
+condition at `0x16055..0x1611e` tests !pending, not positive vector length,
+so a fresh empty prompt is possible. An empty raised latch cannot prove
+a stale prelude or authorize rearming. The first-latch diagnostic uses
+empty, pending, or overshoot in that order, with no counter disclosure.
+
 The native counters are not inferred from assumed glyph timings.
 `MessageSprite` initializes an empty vector at +0x730, length +0x738, and
 sets +0x74c to 1 (0x47eca3, 0x47edeb); this empty sentinel must not pass.
