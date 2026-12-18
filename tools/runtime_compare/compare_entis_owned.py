@@ -11,6 +11,7 @@ import sys
 
 from adapters import entis_yosuga_native as native
 from compare import compare, load_profile
+from native.windows_yosuga_inline import DIALOGUE_PHASE_PREFIX, DIALOGUE_PHASES
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
@@ -31,6 +32,43 @@ def command(argv, timeout, *, env=None, capture=False, diagnostics=False):
                           stderr=subprocess.PIPE if diagnostics else subprocess.DEVNULL)
 
 
+_DIALOGUE_REASONS = frozenset("""
+    unsupported_native_build native_host_unavailable inline_dependency_unavailable
+    inline_host_unavailable inline_cleanup_unavailable inline_site_unavailable
+    inline_profile_unavailable inline_child_detached inline_context_unavailable
+    inline_message_unavailable inline_dialogue_title_timeout inline_dialogue_start_timeout
+    inline_dialogue_wait_timeout native_input_down_refused native_input_foreground_refused
+    native_input_geometry_refused native_input_move_refused native_input_point_refused
+    native_input_target_refused native_input_unexpected_prior_event native_input_up_unverified
+""".encode("ascii").split())
+
+
+def dialogue_diagnostics(stderr):
+    """Recognize bounded complete breadcrumb lines without returning raw logs."""
+    if not isinstance(stderr, bytes) or len(stderr) > 4096:
+        return None, ""
+    layout = {(DIALOGUE_PHASE_PREFIX + phase).encode("ascii"): i
+              for i, phase in enumerate(DIALOGUE_PHASES)}
+    cleanup = DIALOGUE_PHASES.index("cleanup_begin")
+    reason = b""
+    current = -1
+    valid = True
+    # A killed subprocess can end in the middle of its last line.
+    for raw in stderr.split(b"\n")[:-1]:
+        line = raw.removesuffix(b"\r")
+        index = layout.get(line)
+        reason = line  # Only the child's exact, final known reason can survive.
+        if index is None:
+            continue
+        if index == current + 1 or (index == cleanup and 2 <= current < cleanup):
+            current = index
+        else:
+            valid = False
+    if reason not in _DIALOGUE_REASONS:
+        reason = b""
+    return DIALOGUE_PHASES[current] if valid and current >= 0 else None, reason.decode("ascii")
+
+
 def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_original_trace=None):
     if route not in ROUTE_PROFILES:
         return {"status": "not_run", "first": {"kind": "profile_unavailable"}}, 2
@@ -40,10 +78,10 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
     def attempt(argv, timeout, **kwargs):
         try:
             return command(argv, timeout, **kwargs)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as error:
             if route != "first_dialogue":
                 raise
-            return None
+            return error
 
     needs_codec = route != "title"
     if windows_codec is not None and (not needs_codec or os.name != "nt"):
@@ -70,7 +108,7 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
     if needs_codec:
         prepare += ["--windows-codec", str(windows_codec)] if os.name == "nt" else ["--linux-codec"]
     prepared = attempt(prepare, 55)
-    if prepared is None:
+    if isinstance(prepared, subprocess.TimeoutExpired):
         return {"status": "not_run", "first": {"kind": "port_prepare_timeout"}}, 2
     if prepared.returncode:
         return {"status": "not_run", "first": {"kind": "port_prepare_failed"}}, 2
@@ -81,8 +119,10 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
     if prior_original_trace is None:
         original = attempt([sys.executable, "-B", str(HERE / "capture_entis_inline.py"),
                             str(game), "--route", route], 115, capture=True, diagnostics=True)
-        if original is None:
-            return {"status": "not_run", "first": {"kind": "native_capture_timeout"}}, 2
+        if isinstance(original, subprocess.TimeoutExpired):
+            phase, _ = dialogue_diagnostics(original.stderr)
+            return {"status": "not_run", "first": {"kind": "native_capture_timeout",
+                                                  "native_phase": phase or "unobserved"}}, 2
         source_trace = original.stdout
     else:
         # Used to cross-check an existing authenticated native receipt on Linux.
@@ -93,7 +133,12 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
         original = None
     if original is not None and original.returncode:
         outcome = compare(profile, io.BytesIO(source_trace), io.BytesIO())
-        diagnostic = original.stderr.decode("ascii", errors="replace").strip()
+        if route == "first_dialogue":
+            phase, diagnostic = dialogue_diagnostics(original.stderr)
+            if phase is not None and outcome["first"]:
+                outcome["first"]["native_phase"] = phase
+        else:
+            diagnostic = original.stderr.decode("ascii", errors="replace").strip()
         if outcome["first"] and re.fullmatch(r"(?:native|inline|unsupported)_[a-z0-9_]{1,60}", diagnostic):
             outcome["first"]["native_reason"] = diagnostic
         return outcome, 2
@@ -105,7 +150,7 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
         env[name] = str(location)
     base = [str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(ROOT)]
     imported = attempt(base + ["--editor", "--import", "--quit"], 115, env=env)
-    if imported is None:
+    if isinstance(imported, subprocess.TimeoutExpired):
         return {"status": "not_run", "first": {"kind": "port_import_timeout"}}, 2
     if imported.returncode:
         return {"status": "not_run", "first": {"kind": "port_import_failed"}}, 2
@@ -132,7 +177,7 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
     else:
         args = ["--quit-after", "4500", "--", f"--game-dir={game}"]
     port = attempt(base + ["--max-fps", "90"] + args, 105 if route == "config_return" else 85, env=env)
-    if port is None:
+    if isinstance(port, subprocess.TimeoutExpired):
         return {"status": "not_run", "first": {"kind": "port_trace_timeout"}}, 2
     if port.returncode or not (trace_dir / "runtime.jsonl").is_file():
         return {"status": "not_run", "first": {"kind": "port_trace_unavailable"}}, 2
