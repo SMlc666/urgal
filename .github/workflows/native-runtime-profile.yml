@@ -9,10 +9,10 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: Original game profile
+        description: Game test profile (Hy port authored smoke is exact-cache only)
         type: choice
         required: true
-        options: [entis-yosuga, entis-yosuga-config, hy-sr, hy-sr-next, hy-sr-next-ja-jp-compatibility, hy-sr-voiced-ja-jp-compatibility, hy-sr-rhythm-natural]
+        options: [entis-yosuga, entis-yosuga-config, hy-sr, hy-sr-next, hy-sr-next-ja-jp-compatibility, hy-sr-voiced-ja-jp-compatibility, hy-sr-rhythm-natural, hy-sr-port-authored-smoke]
       hy_rhythm_source:
         description: Original ZIP source (Hy rhythm only)
         type: choice
@@ -107,7 +107,7 @@ jobs:
           & (Join-Path $build 'Release/test_hy_codec.exe')
           exit $LASTEXITCODE
   hy_cache_relay:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache'))
     environment: first-opening-approved
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -130,8 +130,13 @@ jobs:
           key: ${{ steps.keys.outputs.portable }}
           enableCrossOsArchive: true
           lookup-only: true
+      - name: Require existing portable ciphertext for port-only smoke
+        if: inputs.profile == 'hy-sr-port-authored-smoke' && steps.portable.outputs.cache-hit != 'true'
+        run: |
+          echo 'HY_PORT_AUTHORED_SMOKE=EXACT_CACHE_MISS'
+          exit 2
       - name: Restore the existing encrypted Linux cache exactly
-        if: steps.portable.outputs.cache-hit != 'true'
+        if: inputs.profile != 'hy-sr-port-authored-smoke' && steps.portable.outputs.cache-hit != 'true'
         id: original
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         env:
@@ -140,7 +145,7 @@ jobs:
           path: ${{ runner.temp }}/opening-original.zip.gpg
           key: ${{ steps.keys.outputs.legacy }}
       - name: Authenticate and copy only the existing ciphertext
-        if: steps.portable.outputs.cache-hit != 'true'
+        if: inputs.profile != 'hy-sr-port-authored-smoke' && steps.portable.outputs.cache-hit != 'true'
         env:
           CACHE_EXACT: ${{ steps.original.outputs.cache-hit == 'true' && steps.original.outputs.cache-matched-key == steps.keys.outputs.legacy }}
           SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
@@ -149,7 +154,7 @@ jobs:
           umask 077
           python3 -B tools/runtime_compare/native_hy_cache.py relay "$RUNNER_TEMP/opening-original.zip.gpg" .urgal-native-hy-cache/opening-original.zip.gpg
       - name: Save only portable ciphertext
-        if: steps.portable.outputs.cache-hit != 'true'
+        if: inputs.profile != 'hy-sr-port-authored-smoke' && steps.portable.outputs.cache-hit != 'true'
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: .urgal-native-hy-cache/opening-original.zip.gpg
@@ -236,7 +241,7 @@ jobs:
       (!inputs.entis_compare_continue || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_compare_new_game && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
       (!inputs.entis_compare_new_game || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
       (!inputs.entis_measure_bgm || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config)) &&
-      (!( inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache' ) || needs.hy_cache_relay.result == 'success') &&
+      (!(inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache')) || needs.hy_cache_relay.result == 'success') &&
       (!( inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' ) || needs.entis_cache_seed.result == 'success') &&
       !( inputs.profile == 'entis-yosuga-config' && (inputs.entis_config_source == 'warm-cache' || inputs.entis_config_source == 'warm-draft') ) }}
     environment: first-opening-approved
@@ -247,11 +252,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Select bundled Windows cache tools
-        if: (inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache') || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache')
+        if: (inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache')) || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache')
         shell: pwsh
         run: ./tools/runtime_compare/native/windows_cache_tools.ps1
       - name: Restore the exact portable ciphertext
-        if: inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache'
+        if: (inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache'))
         id: hy_cache
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         env:
@@ -261,7 +266,7 @@ jobs:
           key: ${{ needs.hy_cache_relay.outputs.portable_key }}
           enableCrossOsArchive: true
       - name: Refuse a missing or non-exact cache before running the game
-        if: inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache'
+        if: (inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache'))
         env:
           CACHE_EXACT: ${{ steps.hy_cache.outputs.cache-hit == 'true' && steps.hy_cache.outputs.cache-matched-key == needs.hy_cache_relay.outputs.portable_key }}
         shell: pwsh
@@ -294,14 +299,14 @@ jobs:
         shell: pwsh
         env:
           GAME_PROFILE: ${{ inputs.profile }}
-          ENTIS_DRIVE_ID: ${{ !( inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' ) && secrets.ENTIS_YOSUGA_TEST_FILE_ID || '' }}
+          ENTIS_DRIVE_ID: ${{ inputs.profile != 'hy-sr-port-authored-smoke' && !( inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' ) && secrets.ENTIS_YOSUGA_TEST_FILE_ID || '' }}
           ENTIS_CONFIG_SOURCE: ${{ inputs.entis_config_source }}
           ENTIS_COMPARE_CONTINUE: ${{ inputs.entis_compare_continue }}
           ENTIS_COMPARE_NEW_GAME: ${{ inputs.entis_compare_new_game }}
           ENTIS_MEASURE_BGM: ${{ inputs.entis_measure_bgm }}
           ENTIS_RETURN_FROM_CONFIG: ${{ inputs.entis_return_from_config }}
-          HY_DRIVE_ID: ${{ secrets.SR_OPENING_THIRD_DRIVE_FILE_ID }}
-          SR_OPENING_EVIDENCE_PASSPHRASE: ${{ ((inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache') || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache')) && secrets.SR_OPENING_EVIDENCE_PASSPHRASE || '' }}
+          HY_DRIVE_ID: ${{ inputs.profile != 'hy-sr-port-authored-smoke' && secrets.SR_OPENING_THIRD_DRIVE_FILE_ID || '' }}
+          SR_OPENING_EVIDENCE_PASSPHRASE: ${{ ((inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache')) || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache')) && secrets.SR_OPENING_EVIDENCE_PASSPHRASE || '' }}
           HY_RHYTHM_SOURCE: ${{ inputs.hy_rhythm_source }}
           HY_OBSERVE_FIRST_KEY_WINDOW: ${{ inputs.hy_observe_first_key_window }}
           HY_PRIMARY_DRIVE_ID: ${{ inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'primary' && secrets.SR_OPENING_DRIVE_FILE_ID || '' }}
@@ -310,7 +315,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $id = ''
           $compatProfiles = @('hy-sr-next-ja-jp-compatibility', 'hy-sr-voiced-ja-jp-compatibility')
-          $hyProfiles = @('hy-sr', 'hy-sr-next', 'hy-sr-rhythm-natural') + $compatProfiles
+          $hyProfiles = @('hy-sr', 'hy-sr-next', 'hy-sr-rhythm-natural', 'hy-sr-port-authored-smoke') + $compatProfiles
           $compat = @()
           if ($env:GAME_PROFILE -cin $compatProfiles) {
             $compat = @('--ja-jp-compatibility')
@@ -326,7 +331,8 @@ jobs:
             $stage = 'stage_hy_original.py'
           }
           $hyRhythm = $env:GAME_PROFILE -ceq 'hy-sr-rhythm-natural'
-          $fromCache = $hyRhythm -and $env:HY_RHYTHM_SOURCE -ceq 'cache'
+          $hyPortSmoke = $env:GAME_PROFILE -ceq 'hy-sr-port-authored-smoke'
+          $fromCache = $hyPortSmoke -or ($hyRhythm -and $env:HY_RHYTHM_SOURCE -ceq 'cache')
           $entisFromCache = $env:GAME_PROFILE -ceq 'entis-yosuga-config' -and $env:ENTIS_CONFIG_SOURCE -ceq 'cache'
           $returnFromConfig = $env:ENTIS_RETURN_FROM_CONFIG -ceq 'true'
           $measureBgm = $env:ENTIS_MEASURE_BGM -ceq 'true'
@@ -428,10 +434,12 @@ jobs:
             & py -3.12 -B "tools/runtime_compare/$stage" "$zip" "$game" @compat @entisStageOptions
             if ($LASTEXITCODE -ne 0) { exit 2 }
             Remove-Item -LiteralPath $zip
-            & py -3.12 -m pip --isolated install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes --index-url https://pypi.org/simple -r tools/runtime_compare/native/windows_inline_requirements.txt
-            if ($LASTEXITCODE -ne 0) {
-              Write-Output 'NATIVE_PROFILE=INLINE_PROVIDER_UNAVAILABLE'
-              exit 2
+            if (!$hyPortSmoke) {
+              & py -3.12 -m pip --isolated install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes --index-url https://pypi.org/simple -r tools/runtime_compare/native/windows_inline_requirements.txt
+              if ($LASTEXITCODE -ne 0) {
+                Write-Output 'NATIVE_PROFILE=INLINE_PROVIDER_UNAVAILABLE'
+                exit 2
+              }
             }
             if ($measureBgm) {
               & py -3.12 -B tools/runtime_compare/capture_entis_inline.py "$game" --route config_bgm
@@ -470,6 +478,10 @@ jobs:
               cmake --build "$build" --config Release --target urgal_native --parallel 4
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               $codec = Join-Path $build 'Release/urgal_native.dll'
+              if ($hyPortSmoke) {
+                & py -3.12 -B tools/runtime_compare/run_hy_port_authored_smoke.py "$game" "$godot" "$run" "$codec"
+                exit $LASTEXITCODE
+              }
               $route = @()
               if ($env:GAME_PROFILE -cne 'hy-sr') {
                 $route = @('--advance-once')

@@ -1,0 +1,130 @@
+import contextlib
+import hashlib
+import io
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import run_hy_port_authored_smoke as smoke
+
+
+class AuthoredHyPortSmoke(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.scratch = Path(temp.name) / "run"
+        self.scratch.mkdir()
+        self.root = Path(temp.name) / "source"
+        self.root.mkdir()
+        self.game = self.scratch / "game"
+        self.game.mkdir()
+        (self.game / "SR.exe").write_bytes(b"generated fixture")
+        self.codec = self.scratch / "urgal-native/Release/urgal_native.dll"
+        self.codec.parent.mkdir(parents=True)
+        self.codec.write_bytes(b"generated codec")
+        self.godot = self.scratch / "godot/Godot_v4.7-stable_win64_console.exe"
+        self.godot.parent.mkdir()
+        self.godot.write_bytes(b"never execute this")
+        self.installed = self.root / "native/bin/windows/urgal_native.dll"
+        self.log = io.StringIO()
+        self.calls = []
+        self.missing = None
+        self.duplicate = None
+        self.timed_out = None
+        self.receipts = {
+            "hover": b"HY_AUTHORED_TITLE_HOVER=playback_active\nHY_AUTHORED_TITLE_HOVER=playback_muted\n",
+            "title_mix": b"HY_TITLE_SOFTWARE_MIX=pass\r\n",
+            "actor_normal": b"ACTOR_WEATHER simple=false changes=[8, 75, 75, 10] phases=[8, 75, 10]\n",
+            "actor_simple": b"ACTOR_WEATHER simple=true changes=[0, 0, 0, 10] phases=[0, 0, 10]\n",
+        }
+
+    def invoke(self, args, root, run, env, *, timeout, capture=False):
+        self.assertEqual((root, run), (self.root, self.scratch))
+        self.assertTrue(all(Path(env[key]).is_dir() for key in smoke.HOME_KEYS))
+        self.assertTrue(all(Path(env[key]).is_relative_to(run) for key in smoke.HOME_KEYS))
+        self.assertFalse(any(key in env for key in ("SR_OPENING_EVIDENCE_PASSPHRASE", "KOGADO_SR_DIR",
+                                                    "YOSUGA_GAME_DIR", "URGAL_RUNTIME_TRACE_DIR")))
+        phase = Path(env["HOME"]).parent.name
+        self.calls.append((phase, args, env, capture, timeout))
+        if args == ["git", "rev-parse", "HEAD^{tree}"]:
+            return 0, b"d" * 40 + b"\n"
+        self.assertEqual(self.installed.exists(), phase != "port-setup")
+        if phase == "port-setup":
+            return 0, b""
+        if phase == self.timed_out:
+            raise subprocess.TimeoutExpired(args, timeout)
+        if phase == self.missing:
+            return 0, b"private game path from child\n"
+        if phase == self.duplicate:
+            return 0, self.receipts[phase] * 2
+        return 0, self.receipts[phase]
+
+    def exercise(self):
+        fixture_sha = hashlib.sha256((self.game / "SR.exe").read_bytes()).hexdigest()
+        with patch.object(smoke, "EXE_SHA256", fixture_sha), patch.object(smoke, "invoke", self.invoke), \
+                patch.dict(os.environ, {"SR_OPENING_EVIDENCE_PASSPHRASE": "private", "KOGADO_SR_DIR": "ambient",
+                                        "YOSUGA_GAME_DIR": "ambient", "URGAL_RUNTIME_TRACE_DIR": "ambient",
+                                        "URGAL_SR_DIR": "wrong"}), contextlib.redirect_stdout(self.log):
+            result = smoke.outcome(self.game, self.godot, self.scratch, self.codec, root=self.root)
+        self.assertFalse(self.installed.exists())
+        return result
+
+    def test_exact_four_commands_no_original_and_isolated_children(self):
+        self.assertEqual(self.exercise(), ("PASS", 0))
+        self.assertEqual([call[0] for call in self.calls],
+                         ["port-setup"] * 4 + ["hover", "title_mix", "actor_normal", "actor_simple"])
+        self.assertEqual(self.calls[3][1][-3:], ["--editor", "--import", "--quit"])
+        base = [str(self.godot), "--headless", "--audio-driver", "Dummy", "--path", str(self.root)]
+        expect = (
+            ["--script", "res://tests/kogado_hy/test_hy_ui_sounds.gd"],
+            ["--script", "res://tools/runtime_compare/drivers/hy_title_mix.gd", "--", str(self.game)],
+            ["--script", "res://tests/kogado_hy/test_hy_actor_story_weather.gd"],
+            ["--script", "res://tests/kogado_hy/test_hy_actor_story_weather.gd", "--", "--simple"],
+        )
+        for index, (_, args, env, capture, timeout) in enumerate(self.calls[-4:]):
+            self.assertEqual(args, base + expect[index])
+            self.assertEqual(env.get("URGAL_SR_DIR"), None if index == 1 else str(self.game))
+            self.assertTrue(capture)
+            self.assertEqual(timeout, 105)
+        self.assertEqual(len({call[2]["APPDATA"] for call in self.calls[-4:]}), 4)
+        self.assertEqual(self.log.getvalue().splitlines(), [
+            "HY_PORT_AUTHORED_CASE=hover:PASS",
+            "HY_PORT_AUTHORED_CASE=title_mix:PASS",
+            "HY_PORT_AUTHORED_CASE=actor_normal:PASS",
+            "HY_PORT_AUTHORED_CASE=actor_simple:PASS",
+            "HY_PORT_AUTHORED_TREE=" + "d" * 40,
+        ])
+
+    def test_ignored_authored_case_is_not_a_pass_and_private_output_is_not_printed(self):
+        self.missing = "hover"
+        self.assertEqual(self.exercise(), ("HOVER_FAILED", 1))
+        self.assertEqual(self.calls[-1][0], "hover")
+        self.assertEqual(self.log.getvalue(), "")
+
+    def test_duplicate_receipt_and_timeout_are_refusals(self):
+        for name, expected in (("duplicate", ("ACTOR_NORMAL_FAILED", 1)),
+                               ("timed_out", ("ACTOR_NORMAL_TIMEOUT", 2))):
+            with self.subTest(name=name):
+                setattr(self, name, "actor_normal")
+                self.assertEqual(self.exercise(), expected)
+                self.assertEqual(self.calls[-1][0], "actor_normal")
+                self.assertNotIn("actor_simple:PASS", self.log.getvalue())
+                setattr(self, name, None)
+                for folder in ("port-setup", "hover", "title_mix", "actor_normal"):
+                    shutil.rmtree(self.scratch / folder)
+
+    def test_wrong_alternate_source_never_launches(self):
+        claims = self.scratch / "downloaded"
+        claims.mkdir()
+        with patch.object(smoke, "invoke", self.invoke):
+            self.assertEqual(smoke.outcome(claims, self.godot, self.scratch, self.codec, root=self.root),
+                             ("FIXTURE_UNVERIFIED", 2))
+        self.assertEqual(self.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

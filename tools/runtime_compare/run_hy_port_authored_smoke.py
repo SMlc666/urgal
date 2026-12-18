@@ -1,0 +1,116 @@
+"""Run four fixed Hy Godot authoring checks on one authenticated staged fixture."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from native.hy_sr_dispatch import EXE_SHA256
+
+ROOT = Path(__file__).resolve().parents[2]
+MAX_RECEIPT = 64 * 1024
+HOME_KEYS = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME",
+             "XDG_DATA_HOME", "XDG_CACHE_HOME", "TEMP", "TMP", "TMPDIR")
+ACTOR = "res://tests/kogado_hy/test_hy_actor_story_weather.gd"
+CASES = (
+    ("hover", "res://tests/kogado_hy/test_hy_ui_sounds.gd", "env", (), (
+        r"HY_AUTHORED_TITLE_HOVER=playback_active", r"HY_AUTHORED_TITLE_HOVER=playback_muted",
+    )),
+    ("title_mix", "res://tools/runtime_compare/drivers/hy_title_mix.gd", "arg", (), (
+        r"HY_TITLE_SOFTWARE_MIX=pass",
+    )),
+    ("actor_normal", ACTOR, "env", (), (r"ACTOR_WEATHER simple=false changes=[^\r\n]+",)),
+    ("actor_simple", ACTOR, "env", ("--simple",), (r"ACTOR_WEATHER simple=true changes=[^\r\n]+",)),
+)
+
+
+def isolated_env(run, name, fixture=None):
+    # No test/trace selector or cache passphrase reaches the child.
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith(("URGAL_", "KOGADO_", "YOSUGA_", "SR_OPENING_"))}
+    table = run / name
+    table.mkdir()
+    for key in HOME_KEYS:
+        location = table / key.lower()
+        location.mkdir()
+        env[key] = str(location)
+    if fixture is not None:
+        env["URGAL_SR_DIR"] = str(fixture)
+    return env
+
+
+def invoke(args, root, run, env, *, timeout, capture=False):
+    with tempfile.TemporaryFile(dir=run) as receipt:
+        result = subprocess.run(args, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                stdout=receipt if capture else subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=timeout, check=False)
+        receipt.seek(0)
+        return result.returncode, receipt.read(MAX_RECEIPT + 1) if capture else b""
+
+
+def outcome(game, godot, run, codec, *, root=ROOT):
+    installed = root / "native/bin/windows/urgal_native.dll"
+    if (game != run / "game" or godot != run / "godot/Godot_v4.7-stable_win64_console.exe"
+            or codec != run / "urgal-native/Release/urgal_native.dll"
+            or not godot.is_file() or not codec.is_file() or installed.exists()):
+        return "FIXTURE_UNVERIFIED", 2
+    with (game / "SR.exe").open("rb") as exe:
+        if hashlib.file_digest(exe, "sha256").hexdigest() != EXE_SHA256:
+            return "FIXTURE_UNVERIFIED", 2
+    bootstrap = isolated_env(run, "port-setup")
+    code, receipt = invoke(["git", "rev-parse", "HEAD^{tree}"], root, run, bootstrap,
+                           timeout=10, capture=True)
+    tree = receipt.strip().decode("ascii", errors="replace")
+    if (code or re.fullmatch(r"[0-9a-f]{40}", tree) is None or invoke(
+            ["git", "diff", "--quiet", "HEAD", "--"], root, run, bootstrap, timeout=10)[0]):
+        return "PORT_TREE_UNVERIFIED", 2
+    if invoke([sys.executable, str(root / "tools/prepare_entis_player.py")],
+              root, run, bootstrap, timeout=55)[0]:
+        return "PORT_PREPARE_FAILED", 2
+    base = [str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(root)]
+    if invoke(base + ["--editor", "--import", "--quit"], root, run, bootstrap, timeout=120)[0]:
+        return "PORT_IMPORT_FAILED", 2
+    installed.parent.mkdir(parents=True, exist_ok=True)
+    # Delete the test binary on success and failure; the job removes the staged data.
+    try:
+        shutil.copyfile(codec, installed)
+        for name, script, delivery, extras, required in CASES:
+            env = isolated_env(run, name, game if delivery == "env" else None)
+            user_args = (str(game),) if delivery == "arg" else extras
+            argv = base + ["--script", script] + (["--", *user_args] if user_args else [])
+            try:
+                code, receipt = invoke(argv, root, run, env, timeout=105, capture=True)
+            except subprocess.TimeoutExpired:
+                return name.upper() + "_TIMEOUT", 2
+            # Port logs can contain private paths. Publish only literal outcome labels.
+            lines = receipt.decode("utf-8", errors="replace").splitlines()
+            if code or len(receipt) > MAX_RECEIPT or not all(
+                    sum(re.fullmatch(marker, line, re.IGNORECASE) is not None for line in lines) == 1
+                    for marker in required):
+                return name.upper() + "_FAILED", 1
+            print("HY_PORT_AUTHORED_CASE=" + name + ":PASS", flush=True)
+    finally:
+        installed.unlink(missing_ok=True)
+    print("HY_PORT_AUTHORED_TREE=" + tree, flush=True)
+    return "PASS", 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("game", "godot", "run", "codec"):
+        parser.add_argument(name, type=Path)
+    a = parser.parse_args()
+    try:
+        label, code = outcome(*(path.resolve(strict=True) for path in (a.game, a.godot, a.run, a.codec)))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        label, code = "PORT_HOST_UNAVAILABLE", 2
+    print("HY_PORT_AUTHORED_SMOKE=" + label)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
