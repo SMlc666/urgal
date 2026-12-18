@@ -39,6 +39,7 @@ _DIALOGUE_PROBE_REASONS = {
     "armed": "inline_dialogue_pending_timeout",
     "first_ready": "inline_dialogue_first_ready",
     "first_latch_empty": "inline_dialogue_first_latch_empty",
+    "first_latch_empty_after_authored_calls": "inline_dialogue_first_latch_empty_after_authored_calls",
     "first_latch_pending": "inline_dialogue_first_latch_pending",
     "first_latch_overshoot": "inline_dialogue_first_latch_overshoot",
     "source_retired": "inline_dialogue_source_retired",

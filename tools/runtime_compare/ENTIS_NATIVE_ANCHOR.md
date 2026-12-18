@@ -442,3 +442,10 @@ submission**, not a readback of the composed text. The mode-2
 `MessageFrame.output` call is conditional and outside this hook, and
 submission does not imply pixels, a valid prompt, or user advance.
 No runtime route or Windows proof of this proposed milestone is included.
+
+The optional native diagnostic `inline_dialogue_first_latch_empty_after_authored_calls`
+requires these direct commits plus the same scenario frame at the already
+verified empty poll. It reports typed argument roles, not text equality;
+it emits no literal, length, hash or address. If it cannot witness the
+chain, the earlier empty-latch reason still applies. Neither one advances
+the semantic queue or certifies the first dialogue's readiness.
