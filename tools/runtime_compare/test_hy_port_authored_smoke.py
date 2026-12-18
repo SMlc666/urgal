@@ -35,6 +35,7 @@ class AuthoredHyPortSmoke(unittest.TestCase):
         self.missing = None
         self.duplicate = None
         self.timed_out = None
+        self.actor_failure = None
         self.receipts = {
             "hover": b"HY_AUTHORED_TITLE_HOVER=playback_active\nHY_AUTHORED_TITLE_HOVER=playback_muted\n",
             "title_mix": b"HY_TITLE_SOFTWARE_MIX=pass\r\n",
@@ -56,6 +57,8 @@ class AuthoredHyPortSmoke(unittest.TestCase):
         self.assertEqual(self.installed.exists(), phase != "port-setup")
         if phase == "port-setup":
             return 0, b""
+        if phase == "actor_normal" and self.actor_failure is not None:
+            return self.actor_failure
         if phase == self.timed_out:
             raise subprocess.TimeoutExpired(args, timeout)
         if phase == self.missing:
@@ -124,6 +127,24 @@ class AuthoredHyPortSmoke(unittest.TestCase):
         self.receipts["dialogue_crop"] = self.receipts["dialogue_crop"].replace(b"6+6", b"1+1")
         self.assertEqual(self.exercise(), ("DIALOGUE_CROP_FAILED", 1))
         self.assertNotIn("dialogue_crop:PASS", self.log.getvalue())
+
+    def test_actor_failure_publishes_only_allowlisted_fixed_reason(self):
+        self.actor_failure = (4, b"private path from child\nHY_ACTOR_WEATHER_FAILURE=eye_phases_short\n")
+        self.assertEqual(self.exercise(), ("ACTOR_NORMAL_FAILED", 1))
+        self.assertEqual(self.log.getvalue().splitlines(), [
+            "HY_PORT_AUTHORED_CASE=hover:PASS",
+            "HY_PORT_AUTHORED_CASE=title_mix:PASS",
+            "HY_PORT_AUTHORED_ACTOR_DIAG=actor_normal:eye_phases_short",
+        ])
+
+    def test_actor_unrecognized_diagnostic_is_not_echoed_or_false_pass(self):
+        self.actor_failure = (0, self.receipts["actor_normal"] +
+                              b"HY_ACTOR_WEATHER_FAILURE=private path from child\n")
+        self.assertEqual(self.exercise(), ("ACTOR_NORMAL_FAILED", 1))
+        self.assertEqual(self.log.getvalue().splitlines(), [
+            "HY_PORT_AUTHORED_CASE=hover:PASS",
+            "HY_PORT_AUTHORED_CASE=title_mix:PASS",
+        ])
 
     def test_wrong_alternate_source_never_launches(self):
         claims = self.scratch / "downloaded"

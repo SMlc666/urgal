@@ -16,6 +16,14 @@ MAX_RECEIPT = 64 * 1024
 HOME_KEYS = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME",
              "XDG_DATA_HOME", "XDG_CACHE_HOME", "TEMP", "TMP", "TMPDIR")
 ACTOR = "res://tests/kogado_hy/test_hy_actor_story_weather.gd"
+ACTOR_DIAGNOSTIC_PREFIX = "HY_ACTOR_WEATHER_FAILURE="
+ACTOR_DIAGNOSTICS = frozenset({
+    "fixture_environment", "boot", "entry", "target_unavailable", "simple_select", "bindings",
+    "roi_invalid", "roi_overlap", "guard_overlap", "wait_changed", "submission_missing",
+    "rain_mask_escape", "phase_independence", "guard_changed", "clock_cadence",
+    "simple_effect_changed", "eye_phases_short", "eye_pixels_short", "feather_phases_short",
+    "feather_pixels_short", "rain_pixels_short", "phase_count",
+})
 CASES = (
     ("hover", "res://tests/kogado_hy/test_hy_ui_sounds.gd", "env", (), (
         r"HY_AUTHORED_TITLE_HOVER=playback_active", r"HY_AUTHORED_TITLE_HOVER=playback_muted",
@@ -91,9 +99,14 @@ def outcome(game, godot, run, codec, *, root=ROOT):
                 return name.upper() + "_TIMEOUT", 2
             # Port logs can contain private paths. Publish only literal outcome labels.
             lines = receipt.decode("utf-8", errors="replace").splitlines()
-            if code or len(receipt) > MAX_RECEIPT or not all(
+            bounded = len(receipt) <= MAX_RECEIPT
+            diagnostics = [line.removeprefix(ACTOR_DIAGNOSTIC_PREFIX) for line in lines
+                           if script == ACTOR and line.startswith(ACTOR_DIAGNOSTIC_PREFIX)]
+            if code or not bounded or diagnostics or not all(
                     sum(re.fullmatch(marker, line, re.IGNORECASE) is not None for line in lines) == 1
                     for marker in required):
+                if bounded and len(diagnostics) == 1 and diagnostics[0] in ACTOR_DIAGNOSTICS:
+                    print("HY_PORT_AUTHORED_ACTOR_DIAG=" + name + ":" + diagnostics[0], flush=True)
                 return name.upper() + "_FAILED", 1
             print("HY_PORT_AUTHORED_CASE=" + name + ":PASS", flush=True)
     finally:

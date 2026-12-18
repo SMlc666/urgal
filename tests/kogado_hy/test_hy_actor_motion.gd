@@ -1,5 +1,6 @@
 extends SceneTree
 ## Synthetic atlas and ROI checks through the AVG player. No proprietary assets.
+const StageActors := preload("res://engines/kogado_hy/hy_stage_actors.gd")
 const AID := 314
 const ORIGIN := Vector2i(308, 228)
 const EYE := ORIGIN + Vector2i(4, 4)
@@ -128,11 +129,37 @@ func _run() -> void:
 	_ownership(player)
 	_transition(player)
 	_clear_recenter(player)
+	_blink_leadin_bound()
 	player.free()
 	_private_art()
 	print("AVG actors: %d failures" % failures)
 	quit(1 if failures else 0)
 
+
+
+func _blink_leadin_bound() -> void:
+	# Find a deterministic seed for the native-sized maximum 0..59 lead-in.
+	var random := RandomNumberGenerator.new()
+	var witness_seed := -1
+	for n in range(1024):
+		random.seed = n
+		if random.randi_range(0, 59) == 59:
+			witness_seed = n
+			break
+	check(witness_seed >= 0, "a maximum-jitter seed exists")
+	if witness_seed < 0:
+		return
+	var actors := StageActors.new()
+	actors._rng.seed = witness_seed
+	var slot := StageActors.Slot.new()
+	# Exact reachable state just after the first authored blink burst.
+	slot.blink_counter = 1000
+	var phases: Array[int] = []
+	for tick in range(1, 166):
+		if actors._tick_eye(slot):
+			phases.append(tick)
+	check(phases == [159, 161, 163, 165],
+		"the genuine blink clock may need 165 deliveries; 150 can see no phase")
 
 
 func _transition(player: KogadoHyMainPlayer) -> void:
