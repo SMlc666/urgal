@@ -36,6 +36,9 @@ CASES = (
     ("dialogue_crop", "res://tests/kogado_hy/test_hy_meswin_story_x.gd", "env", (), (
         r"MES_X_AUTHORED crop=[^\r\n]+ phases=6\+6 submits=[1-9][0-9]*",
     )),
+    ("a01_skip", "res://tests/kogado_hy/test_hy_authored_skip_live.gd", "env", (), (
+        r"HY_A01_AUTHORED_SKIP=ctrl_release_and_unread",
+    )),
 )
 
 

@@ -1,5 +1,9 @@
 extends RefCounted
 
+const A01_SCRIPT_PAK := "30eee69612687ca0a649660f2ed9521bc682fce2c156c97c380b2784ae945871"
+const A01_IMAGE := "ac7b07850037480e80204287116ce5bbb35fd7590479c801149d474ca7f3da09"
+
+
 ## Test-only. Configure before adding the node: _ready can boot from KOGADO_SR_DIR.
 static func attach(root: Window, player: KogadoHyMainPlayer) -> bool:
 	var profile := DirAccess.create_temp("urgal-hy-test")
@@ -177,3 +181,49 @@ static func advance_unhosted_a01_movie(vm: SR01ScriptVM) -> bool:
 		and not vm.step() and vm.pc == 2472 and vm.run_steps(1, true, false) == 1 \
 		and vm.waiting_media == SR01ScriptVM.Media.NONE and vm.run_steps(16, false, false) == 9 \
 		and vm.pc == 2508 and vm.wait_timer_ms == 2000
+
+
+static func authored_click(player: KogadoHyMainPlayer, logical: Vector2) -> void:
+	var rect := player.framebuffer.get_global_rect()
+	for pressed in [true, false]:
+		var event := InputEventMouseButton.new()
+		event.position = rect.position + logical * rect.size / Vector2(640, 480)
+		event.button_index = MOUSE_BUTTON_LEFT
+		event.pressed = pressed
+		player.get_viewport().push_input(event, true)
+
+
+static func authored_key(player: KogadoHyMainPlayer, code: Key, pressed: bool) -> void:
+	var event := InputEventKey.new()
+	event.keycode = code
+	event.physical_keycode = code
+	event.location = KEY_LOCATION_LEFT if code == KEY_CTRL else KEY_LOCATION_UNSPECIFIED
+	event.pressed = pressed
+	player.get_viewport().push_input(event, true)
+
+
+## One authored Title→A01 room entry shared by the calendar and Skip checks.
+## Optional observer samples VM state before each delivery and may refuse it.
+static func advance_a01_room_wait(player: KogadoHyMainPlayer, observe := Callable()) -> Vector2i:
+	authored_click(player, player.surface_renderer.title_rect("start").get_center())
+	for _tick in range(300):
+		if player.app_state == player.AppState.AVG:
+			break
+		player._process(1.0 / 30.0)
+	var confirms := 0
+	for tick in range(12000):
+		var vm := player.engine.vm
+		if player.app_state != player.AppState.AVG or vm == null or vm.script_id != 1 or vm.pc > 1162:
+			break
+		if observe.is_valid() and not observe.call(vm):
+			break
+		if vm.waiting_click and not vm.revealing_text and vm.pause_phase == vm.Pause.NONE:
+			if vm.pc == 1162:
+				return Vector2i(confirms, tick)
+			authored_key(player, KEY_ENTER, true)
+			authored_key(player, KEY_ENTER, false)
+			confirms += 1
+		player._process(1.0 / 30.0)
+		if tick % 10 == 0:
+			await player.get_tree().process_frame
+	return Vector2i(-1, -1)
