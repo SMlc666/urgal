@@ -15,22 +15,28 @@ def main():
     route.add_argument("--new-game", action="store_true", help=argparse.SUPPRESS)
     args = cli.parse_args()
     selected = "new_game" if args.new_game else args.route
+    last = None
     if selected == "first_dialogue":
         def progress(phase):
+            nonlocal last
+            last = phase
             print(win.DIALOGUE_PHASE_PREFIX + phase, file=sys.stderr, flush=True)
 
         progress("host_entered")
-        row, reason = win.observe(args.game_dir, route=selected, progress=progress)
+        row, reason = win.observe(args.game_dir, route=selected, progress=progress, close_provider=True)
     else:
         row, reason = win.observe(args.game_dir, route=selected)
     print(json.dumps(yosuga.header(row is not None), separators=(",", ":")))
     if row is None:
         print(reason, file=sys.stderr)
-        return 2
-    for item in row if isinstance(row,list) else [row]:
-        print(json.dumps(item, separators=(",", ":")))
-    print('{"end":true}')
-    return 0
+    else:
+        for item in row if isinstance(row, list) else [row]:
+            print(json.dumps(item, separators=(",", ":")))
+        print('{"end":true}')
+    if last == "provider_closed":
+        sys.stdout.flush()
+        progress("result_flushed")
+    return 2 if row is None else 0
 
 
 if __name__ == "__main__":

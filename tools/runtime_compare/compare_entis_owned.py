@@ -34,7 +34,7 @@ def command(argv, timeout, *, env=None, capture=False, diagnostics=False):
 
 _DIALOGUE_REASONS = frozenset("""
     unsupported_native_build native_host_unavailable inline_dependency_unavailable
-    inline_host_unavailable inline_cleanup_unavailable inline_site_unavailable
+    inline_host_unavailable inline_cleanup_unavailable inline_site_unavailable inline_provider_close_unavailable
     inline_profile_unavailable inline_child_detached inline_context_unavailable
     inline_message_unavailable inline_dialogue_title_timeout inline_dialogue_start_timeout
     inline_dialogue_wait_timeout native_input_down_refused native_input_foreground_refused
@@ -46,27 +46,33 @@ _DIALOGUE_REASONS = frozenset("""
 def dialogue_diagnostics(stderr):
     """Recognize bounded complete breadcrumb lines without returning raw logs."""
     if not isinstance(stderr, bytes) or len(stderr) > 4096:
-        return None, ""
+        return None, None, ""
     layout = {(DIALOGUE_PHASE_PREFIX + phase).encode("ascii"): i
               for i, phase in enumerate(DIALOGUE_PHASES)}
     cleanup = DIALOGUE_PHASES.index("cleanup_begin")
     reason = b""
     current = -1
+    observed = None
     valid = True
     # A killed subprocess can end in the middle of its last line.
     for raw in stderr.split(b"\n")[:-1]:
         line = raw.removesuffix(b"\r")
         index = layout.get(line)
-        reason = line  # Only the child's exact, final known reason can survive.
         if index is None:
+            # Ignore later phase markers when preserving a fixed failure code.
+            reason = line
             continue
         if index == current + 1 or (index == cleanup and 2 <= current < cleanup):
             current = index
+            if DIALOGUE_PHASES[current] in ("title_seen", "start_seen", "dialogue_seen"):
+                observed = DIALOGUE_PHASES[current]
         else:
             valid = False
     if reason not in _DIALOGUE_REASONS:
         reason = b""
-    return DIALOGUE_PHASES[current] if valid and current >= 0 else None, reason.decode("ascii")
+    if not valid or current < 0:
+        return None, None, reason.decode("ascii")
+    return DIALOGUE_PHASES[current], observed, reason.decode("ascii")
 
 
 def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_original_trace=None):
@@ -120,10 +126,19 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
         original = attempt([sys.executable, "-B", str(HERE / "capture_entis_inline.py"),
                             str(game), "--route", route], 115, capture=True, diagnostics=True)
         if isinstance(original, subprocess.TimeoutExpired):
-            phase, _ = dialogue_diagnostics(original.stderr)
-            return {"status": "not_run", "first": {"kind": "native_capture_timeout",
-                                                  "native_phase": phase or "unobserved"}}, 2
+            phase, observed, _ = dialogue_diagnostics(original.stderr)
+            first = {"kind": "native_capture_timeout", "native_phase": phase or "unobserved"}
+            if observed is not None:
+                first["native_observed"] = observed
+            return {"status": "not_run", "first": first}, 2
         source_trace = original.stdout
+        if route == "first_dialogue" and not original.returncode:
+            phase, observed, diagnostic = dialogue_diagnostics(original.stderr)
+            if phase != "result_flushed" or observed != "dialogue_seen" or diagnostic:
+                first = {"kind": "native_receipt_unsealed", "native_phase": phase or "unobserved"}
+                if observed is not None:
+                    first["native_observed"] = observed
+                return {"status": "not_run", "first": first}, 2
     else:
         # Used to cross-check an existing authenticated native receipt on Linux.
         with prior_original_trace.open("rb") as f:
@@ -134,9 +149,11 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
     if original is not None and original.returncode:
         outcome = compare(profile, io.BytesIO(source_trace), io.BytesIO())
         if route == "first_dialogue":
-            phase, diagnostic = dialogue_diagnostics(original.stderr)
+            phase, observed, diagnostic = dialogue_diagnostics(original.stderr)
             if phase is not None and outcome["first"]:
                 outcome["first"]["native_phase"] = phase
+                if observed is not None:
+                    outcome["first"]["native_observed"] = observed
         else:
             diagnostic = original.stderr.decode("ascii", errors="replace").strip()
         if outcome["first"] and re.fullmatch(r"(?:native|inline|unsupported)_[a-z0-9_]{1,60}", diagnostic):
