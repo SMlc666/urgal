@@ -24,6 +24,16 @@ class SpyAudio extends HyAudioManager:
 		return null
 
 
+class ObservedAudio extends HyAudioManager:
+	var requests: Array[Dictionary] = []
+	var decoded: AudioStreamWAV
+
+	func play_ui_se(path: String, master: int) -> AudioStreamWAV:
+		requests.append({"path": path, "master": master})
+		decoded = super.play_ui_se(path, master)
+		return decoded
+
+
 class TestProvider extends RefCounted:
 	var read_count := 0
 
@@ -280,10 +290,94 @@ func _live_gain() -> void:
 	p.free()
 
 
+func _authored_motion(p: KogadoHyMainPlayer, pos: Vector2i) -> bool:
+	var motion := InputEventMouseMotion.new()
+	var rect := p.framebuffer.get_global_rect()
+	var scale := minf(rect.size.x / 640.0, rect.size.y / 480.0)
+	if scale <= 0.0:
+		return false
+	motion.position = rect.get_center() + (Vector2(pos) + Vector2(0.5, 0.5) - Vector2(320, 240)) * scale
+	if p.framebuffer.screen_to_logical(motion.position) != pos:
+		return false
+	p.get_viewport().push_input(motion, true)
+	return true
+
+
+func _authored_hover_result(p: KogadoHyMainPlayer, audio: ObservedAudio, master: int) -> String:
+	if p.app_state != p.AppState.TITLE or p.title_hovered != "start":
+		return "hover_not_delivered"
+	if audio.requests.is_empty():
+		return "request_missing"
+	if audio.requests != [{"path": RAIN02, "master": master}]:
+		return "request_wrong"
+	var wav := audio.decoded
+	if wav == null or wav.format != AudioStreamWAV.FORMAT_16_BITS or wav.mix_rate != 44100 \
+			or wav.loop_mode != AudioStreamWAV.LOOP_DISABLED or wav.data.is_empty():
+		return "decode_missing_or_invalid"
+	var nonzero := false
+	for byte: int in wav.data:
+		if byte != 0:
+			nonzero = true
+			break
+	if not nonzero:
+		return "decode_silent"
+	var ui := audio.ui_se_player
+	if ui == null or ui.stream != wav or not ui.playing or ui.get_stream_playback() == null:
+		return "playback_missing"
+	var db := -100.0 if master == 0 else 0.4 * float(master - 100)
+	if not is_equal_approx(ui.volume_db, db):
+		return "gain_wrong"
+	return "playback_muted" if master == 0 else "playback_active"
+
+
+func _authored_title_hover(dir: String) -> void:
+	var p := KogadoHyMainPlayer.new()
+	var audio := ObservedAudio.new()
+	p.audio_mgr.free()
+	p.audio_mgr = audio
+	if not Isolation.attach(root, p):
+		check(false, "isolate real title hover test")
+		p.free()
+		return
+	p.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	if p.boot_game(dir) != OK or not p.is_title_boot_ready():
+		check(false, "launch real title hover fixture")
+		p.free()
+		return
+	await process_frame
+	await process_frame
+	var r := p.surface_renderer
+	var pos := r.title_rect("start").get_center()
+	var neutral := Vector2i(600, 20)
+	if not r.has_touch_title_action("start") or r.title_mouse_enter_event("start", "") != "BtnMouseEnter" \
+			or r.hit_test_title(neutral) != "":
+		check(false, "exact authored Start cue and neutral pointer location")
+		p.free()
+		return
+	for master: int in [100, 0]:
+		p.config_state.se_vol = master
+		p.apply_config()
+		audio.requests.clear()
+		audio.decoded = null
+		check(_authored_motion(p, neutral) and p.title_hovered.is_empty() and audio.requests.is_empty(),
+			"neutral motion must clear hover and request no cue")
+		check(_authored_motion(p, pos), "viewport hover maps to authored Start")
+		var result := _authored_hover_result(p, audio, master)
+		var expected := "playback_muted" if master == 0 else "playback_active"
+		print("HY_AUTHORED_TITLE_HOVER=", result)
+		check(result == expected, "actual title hover failed at " + result)
+		check(_authored_motion(p, pos) and audio.requests.size() == 1,
+			"remaining on the button must not submit another cue")
+	p.free()
+
+
 func _run() -> void:
 	await _forms()
 	_audio_boundary()
 	_live_gain()
+	var dir := OS.get_environment("URGAL_SR_DIR")
+	if not dir.is_empty():
+		await _authored_title_hover(dir)
 	await create_timer(0.08).timeout # Allow Dummy to retire stopped playback objects.
 	if failures == 0:
 		print("[PASS] Hy authored system UI sound timing and separate named channel")
