@@ -239,9 +239,13 @@ def press_owned_selector_space(pid, *, expected_window, before_press, size=(640,
     thread = ready()
     if thread is None:
         return "selector_key_focus_refused"
-    admitted_thread = before_press()
-    if type(admitted_thread) is not int or admitted_thread != thread:
+    provenance = before_press()
+    if (type(provenance) is not tuple or len(provenance) != 2
+            or any(type(v) is not int or not 0 < v < 2**32 for v in provenance)
+            or provenance[0] != expected_window):
         return "selector_key_native_refused"
+    if provenance[1] == thread:
+        return "selector_key_worker_is_gui"
     if ready() != thread or u.GetForegroundWindow() != expected_window:
         return "selector_key_focus_refused"
     down, up = (_KeyboardInput(1, _InputPayload(key=_Key(vk=0x20, flags=flags))) for flags in (0, 2))

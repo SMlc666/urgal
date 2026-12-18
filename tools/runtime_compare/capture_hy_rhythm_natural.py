@@ -17,6 +17,11 @@ from native.hy_sr_freeplay_navigation import Target, run_free_play_route
 from native.windows_game_input import foreground_owned_client, press_owned_selector_space, tap_owned_client
 
 PROFILE = Path(__file__).with_name("profiles") / "hy_sr_rhythm_natural.json"
+SELECTOR_REFUSALS = frozenset({
+    "request", "selector_state", "selector_preview_inactive", "pump_binding", "gui_form",
+    "gui_window", "gui_key_binding", "worker_thread", "keyboard_mode", "queue_nonempty",
+    "keyboard_handler", "root_route", "descendant_route", "witness_changed", "unreadable",
+})
 
 
 def _profile(game):
@@ -198,31 +203,49 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
 
         tap.count = 0
 
-        native_key_thread = None
+        key_provenance = None
+        key_refusal = "unconfirmed"
 
         def admit_space(after):
-            nonlocal native_key_thread
-            if unreadable() or not inbox.empty() or native.exports_sync.progress() != "waiting_free_play":
+            nonlocal key_provenance, key_refusal
+            if unreadable() or not inbox.empty():
+                key_refusal = "observer_busy"
                 return None
-            result = nav.exports_sync.admit_selector_space(after)
-            if (type(result) is not dict or result.keys() != {"observation", "thread"}
-                    or type(result["thread"]) is not int or not 0 < result["thread"] < 2**32):
+            if native.exports_sync.progress() != "waiting_free_play":
+                key_refusal = "observer_phase_changed"
                 return None
-            native_key_thread = result["thread"]
+            result = nav.exports_sync.admit_selector_space(after, bound_window)
+            if type(result) is dict and result.keys() == {"refusal"}:
+                reason = result["refusal"]
+                if type(reason) is str and reason in SELECTOR_REFUSALS:
+                    key_refusal = reason
+                return None
+            if (type(result) is not dict or result.keys() != {"observation", "window", "worker"}
+                    or any(type(result[k]) is not int or not 0 < result[k] < 2**32
+                           for k in ("observation", "window", "worker"))
+                    or result["window"] != bound_window or result["observation"] <= after):
+                key_refusal = "malformed_receipt"
+                return None
+            key_provenance = (result["window"], result["worker"])
             return result["observation"]
 
         def press_space(gate):
-            nonlocal play_arm_ns
+            nonlocal play_arm_ns, key_refusal
 
             def stamped_gate():
-                nonlocal play_arm_ns
-                if not gate() or unreadable() or not inbox.empty():
+                nonlocal play_arm_ns, key_refusal
+                if not gate():
+                    return None
+                if unreadable() or not inbox.empty():
+                    key_refusal = "observer_busy"
                     return None
                 play_arm_ns = monotonic_ns() - start
-                return native_key_thread
+                return key_provenance
 
             error = press_owned_selector_space(child, expected_window=bound_window, before_press=stamped_gate)
             progress("observe_first_key_window" if error is None else error)
+            if error == "selector_key_native_refused":
+                progress("selector_key_admission:" + key_refusal)
             return error
 
         def await_perform(_seq):

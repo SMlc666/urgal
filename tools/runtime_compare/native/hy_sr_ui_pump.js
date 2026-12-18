@@ -127,24 +127,47 @@ rpc.exports = {
             return true;
         } catch (_) { return false; }
     },
-    admitSelectorSpace(observation) {
+    admitSelectorSpace(observation, window) {
+        const refuse = reason => ({refusal: reason});
         if (!selectorSpaceEnabled || selectorSpaceSpent || selectorHover !== null
             || offeredSelector?.target.observation !== observation || navigationSequence >= 0xfffffffe)
-            return null;
+            return refuse('request');
         selectorSpaceSpent = true;
         try {
-            const {binding} = offeredSelector;
-            const first = readBoundSelector(binding), thread = binding.ctx.thread;
-            if (!first || selectorBinding === null || !Number.isInteger(thread) || thread <= 0
-                || thread > 0xffffffff || selectorBinding.ctx.thread !== thread
-                || !sameFields(binding.witness, selectorBinding.witness))
+            const {binding} = offeredSelector, {hyp, owner, thread} = binding.ctx;
+            const first = readBoundSelector(binding);
+            if (!first) {
+                const form = boundGlobal(0x5dc76c, 0x58c624);
+                return refuse(form === binding.form && typed(form, 0x58cbac, 0x85)
+                    && u8(form + 0x70) === 1 && u8(form + 0x80) !== 1
+                    ? 'selector_preview_inactive' : 'selector_state');
+            }
+            if (selectorBinding === null || !sameFields(binding.witness, selectorBinding.witness))
+                return refuse('pump_binding');
+            const guiToWorker = () => {
+                // TGameForm Handle (5138A4) and VCL OnKeyDown pair (5126C8).
+                // The queue consumer is a separate created worker (51F83C).
+                if (!typed(hyp, 0x58369c, 0x508)) return 'gui_form';
+                if (!Number.isInteger(window) || window <= 0 || window > 0xffffffff
+                    || u32(hyp + 0x14c) !== window) return 'gui_window';
+                if (u32(hyp + 0x1b8) !== 0x4170fc || u32(hyp + 0x1bc) !== hyp)
+                    return 'gui_key_binding';
+                if (!Number.isInteger(thread) || thread <= 0 || thread > 0xffffffff
+                    || selectorBinding?.ctx.thread !== thread || u32(owner + 8) !== thread)
+                    return 'worker_thread';
                 return null;
-            const {hyp, form, root, panel} = first.selector;
-            const a = hySrSelectorKeyWitness({u32,u8}, hyp, form, root, panel);
-            const b = hySrSelectorKeyWitness({u32,u8}, hyp, form, root, panel);
-            if (!a || !b || !sameFields(a,b) || !readBoundSelector(binding)) return null;
-            return {observation: ++navigationSequence, thread};
-        } catch (_) { return null; }
+            };
+            const before = guiToWorker();
+            if (before !== null) return refuse(before);
+            const {form, root, panel} = first.selector;
+            const a = hySrSelectorKeyWitness({u32,u8}, hyp, form, root, panel, refuse);
+            if (a.refusal) return a;
+            const b = hySrSelectorKeyWitness({u32,u8}, hyp, form, root, panel, refuse);
+            if (b.refusal) return b;
+            if (!sameFields(a,b) || !readBoundSelector(binding)) return refuse('witness_changed');
+            const after = guiToWorker();
+            return after === null ? {observation: ++navigationSequence, window, worker: thread} : refuse(after);
+        } catch (_) { return refuse('unreadable'); }
     },
     selectorHoverEvidence() {
         const observed = selectorHover;
@@ -206,7 +229,7 @@ rpc.exports = {
                             const state = hySrFreePlayProbe({u32,u8}, ctx, surface, chartTag, evidence, true);
                             if (state !== null && navigationSequence < 0xfffffffe) {
                                 if (surface === 'free_play_selector')
-                                    selectorBinding = {ctx, chartTag, witness: state.witness};
+                                    selectorBinding = {ctx, chartTag, witness: state.witness, form: state.selector.form};
                                 const prior = observed?.binding || offeredSelector?.binding;
                                 if (prior && (surface !== 'free_play_selector'
                                     || !sameFields(state.witness, prior.witness))) {

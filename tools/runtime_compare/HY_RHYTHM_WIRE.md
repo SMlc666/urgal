@@ -207,13 +207,26 @@ Before Space, the existing pump must independently resolve the same
 typed selector/chart, the top keyboard route under the same root, no
 consuming descendant, and SongSelPanel +108h/+10Ch bound to 449390 and
 its own form. Require native input mode 2/4, empty pending game queue,
-and stable repeated reads. The host checks the same title-bound foreground
-client and confirms its GUI thread matches the observing pump thread,
-its focus/active window and no menu/capture/modifiers, before and after
-the native gate. No key is sent if any gate refuses. The Play submission
-is not proof of delivery; the existing post-Play chart observer stays
-independent. This alternate navigation must still be verified on hosted
-Windows with the authenticated stock fixture. The inherited +80h
+and stable repeated reads.
+
+The stock GUI and game loop are separate threads. 51F804 creates the
+worker through CreateThread (52B29C; output ID at owner+8h); the worker's
+41FB8C entry reaches the Free Play pump via 41FC5D, 4220D4 and 41F0E0.
+Require that worker ID to match the observing pump and remain distinct
+from the stable GUI thread. Instead of equating the threads, bind the
+exact typed TGameForm (VMT 58369C) to both sides: its cached HWND at
++14Ch is the handle returned by 5138A4 and passed to ScreenToClient.
+Its DFM OnKeyDown registers code 4170FC with the same form as self
+(VCL callback pair +1B8h/+1BCh, dispatched by 5126C8). That handler
+queues type 6 through 416A44 under the same form's +47Ch lock and
++358h queue drained by the worker's 416B80. Match the native cached HWND
+to the Title-bound foreground window and recheck the owned visible
+640×480 client, active/focused GUI window, stable GUI thread, no
+menu/capture, and no modifiers before and after native admission.
+No key is sent on refusal, and only fixed refusal categories are logged.
+A sent pair remains distinct from accepted Play: the existing post-Play
+chart observer is still independent. Hosted verification is pending.
+The inherited +80h
 selector guard is deliberately unchanged: 448E83 sets it for a valid
 selected row, but SongSelPanelAnime (449358) can clear it through 449350
 after the audio-status check at 418034. It is not tested by the stock

@@ -177,7 +177,7 @@ class UncoalescedMoveTests(unittest.TestCase):
 
 class SelectorSpaceTests(unittest.TestCase):
     class Keyboard(WindowFixture):
-        thread = 17
+        thread = 23
         focus = 8
         active = 8
         hidden = False
@@ -205,7 +205,7 @@ class SelectorSpaceTests(unittest.TestCase):
                                      key_array[i].payload.key.flags) for i in range(n)))
             return self.accepted if n == 2 else 1
 
-    def execute(self, f, gate=lambda:17):
+    def execute(self, f, gate=lambda:(8,17)):
         return action.press_owned_selector_space(33,expected_window=8,before_press=gate,size=(800,600),api=f)
 
     def test_pair_is_one_atomic_unmodified_space_down_up_without_pointer(self):
@@ -216,7 +216,7 @@ class SelectorSpaceTests(unittest.TestCase):
     def test_reject_os_menu_and_focus_changes_before_or_after_native_gate(self):
         for name, value in (("foreground", 9), ("foreground",50), ("focus",9), ("active",9),
                             ("hidden",True), ("flags_state",4), ("capture",8), ("menu",8),
-                            ("thread", 19), ("held",0x20), ("held",0x11), ("held",0x12)):
+                            ("held",0x20), ("held",0x11), ("held",0x12)):
             for late in (False, True):
                 with self.subTest(name=name, value=value, late=late):
                     f = self.Keyboard()
@@ -225,14 +225,23 @@ class SelectorSpaceTests(unittest.TestCase):
                     def gate():
                         if late:
                             setattr(f,name,value)
-                        return 17
+                        return (8,17)
                     self.assertIsNotNone(self.execute(f,gate))
                     self.assertEqual((f.moves,f.flags),([],[]))
 
+    def test_same_window_with_gui_thread_changed_during_native_gate_refuses(self):
+        f = self.Keyboard()
+        def gate():
+            f.thread = 19
+            return (8,17)
+        self.assertEqual(self.execute(f,gate),"selector_key_focus_refused")
+        self.assertEqual(f.flags,[])
+
     def test_no_wrong_native_thread_or_partial_pair_is_a_pass(self):
         f = self.Keyboard()
-        for blocked in (False, None, 18):
+        for blocked in (False, None, 17, (9,17), (8,True), (8,0)):
             self.assertEqual(self.execute(f,lambda:blocked),"selector_key_native_refused")
+        self.assertEqual(self.execute(f,lambda:(8,23)),"selector_key_worker_is_gui")
         self.assertEqual(f.flags,[])
         f.accepted = 1
         self.assertEqual(self.execute(f),"selector_key_pair_unverified")
