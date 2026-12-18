@@ -2,6 +2,7 @@
 #include "urgal_core_loader.hpp"
 
 #include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -13,6 +14,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -239,6 +241,27 @@ void host_quit_cb(void* user_data, int32_t exit_code) {
     }
 }
 
+void write_bytes_file(const std::filesystem::path& p, const void* data, size_t byte_len) {
+    if (p.has_parent_path()) {
+        const std::filesystem::path dir = p.parent_path();
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        URGAL_CHECK(!ec && std::filesystem::is_directory(dir, ec));
+    }
+    std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+    URGAL_CHECK(ofs.is_open());
+    if (byte_len > 0u) {
+        ofs.write(static_cast<const char*>(data), static_cast<std::streamsize>(byte_len));
+    }
+    ofs.flush();
+    ofs.close();
+    URGAL_CHECK(!ofs.fail());
+}
+
+void write_text_file(const std::string& path, const std::string& content) {
+    write_bytes_file(std::filesystem::path(path), content.data(), content.size());
+}
+
 std::string run_deterministic_session(
     const UrgalCoreApiV1* api,
     const UrgalVfsV1* vfs,
@@ -366,15 +389,111 @@ std::string run_deterministic_session(
     return ir_json;
 }
 
-void write_text_file(const std::string& path, const std::string& content) {
-    std::filesystem::path p(path);
-    if (p.has_parent_path()) {
-        std::filesystem::create_directories(p.parent_path());
+void dump_deterministic_sequence(
+    const UrgalCoreApiV1* api,
+    const UrgalVfsV1* vfs,
+    const std::filesystem::path& out_dir,
+    uint32_t frame_count
+) {
+    URGAL_CHECK(frame_count >= 1u && frame_count <= 1024u);
+    std::error_code ec;
+    std::filesystem::create_directories(out_dir, ec);
+    URGAL_CHECK(!ec && std::filesystem::is_directory(out_dir, ec));
+
+    constexpr uint32_t kWidth = 320u;
+    constexpr uint32_t kHeight = 240u;
+
+    HostState host_state{};
+    UrgalHostCallbacksV1 host_cb{};
+    host_cb.struct_size = static_cast<uint32_t>(sizeof(UrgalHostCallbacksV1));
+    host_cb.user_data = &host_state;
+    host_cb.log = host_log_cb;
+    host_cb.set_window_title = host_title_cb;
+    host_cb.request_quit = host_quit_cb;
+
+    UrgalCreateDescV1 desc{};
+    desc.struct_size = static_cast<uint32_t>(sizeof(UrgalCreateDescV1));
+    desc.engine_kind = URGAL_ENGINE_SIGLUS;
+    desc.nls = URGAL_NLS_SHIFT_JIS;
+    desc.render_mode = URGAL_RENDER_MODE_HYBRID;
+    desc.viewport_width = kWidth;
+    desc.viewport_height = kHeight;
+    desc.audio_sample_rate = 48000u;
+    desc.audio_channels = 2u;
+    desc.vfs = vfs;
+    desc.host_callbacks = &host_cb;
+
+    UrgalCoreInstance* inst = nullptr;
+    URGAL_CHECK(api->create(&desc, &inst) == URGAL_CORE_OK);
+    URGAL_CHECK(inst != nullptr);
+
+    std::vector<uint64_t> frame_indices;
+    frame_indices.reserve(frame_count);
+
+    for (uint32_t i = 0u; i < frame_count; ++i) {
+        const float px_x = 120.0f + static_cast<float>(i) * 4.0f;
+        const float px_y = 80.0f + static_cast<float>(i) * 2.0f;
+        const uint32_t keycode = 65u + (i % 26u);
+
+        URGAL_CHECK(api->on_pointer(
+            inst,
+            URGAL_POINTER_MOVE,
+            px_x,
+            px_y,
+            URGAL_MOUSE_BUTTON_LEFT,
+            0.0f,
+            0.0f,
+            URGAL_INPUT_MOD_SHIFT
+        ) == URGAL_CORE_OK);
+        URGAL_CHECK(api->on_key(inst, URGAL_KEY_DOWN, keycode, 30u, keycode, 0u) == URGAL_CORE_OK);
+
+        UrgalStepResultV1 step_res{};
+        step_res.struct_size = static_cast<uint32_t>(sizeof(UrgalStepResultV1));
+        URGAL_CHECK(api->step(inst, 16667u, &step_res) == URGAL_CORE_OK);
+        URGAL_CHECK(step_res.frame_index == static_cast<uint64_t>(i) + 1u);
+        URGAL_CHECK((step_res.flags & URGAL_STEP_FLAG_FRAME_DIRTY) != 0u);
+        URGAL_CHECK((step_res.flags & URGAL_STEP_FLAG_IR_DIRTY) != 0u);
+        frame_indices.push_back(step_res.frame_index);
+
+        UrgalRenderIrViewV1 ir{};
+        ir.struct_size = static_cast<uint32_t>(sizeof(UrgalRenderIrViewV1));
+        URGAL_CHECK(api->acquire_render_ir(inst, &ir) == URGAL_CORE_OK);
+        URGAL_CHECK(ir.ir_version == 1u);
+        URGAL_CHECK(ir.command_bytes != nullptr && ir.command_byte_len > 0u);
+        const std::filesystem::path ir_path =
+            out_dir / ("frame_" + std::to_string(i) + "_ir.json");
+        write_bytes_file(ir_path, ir.command_bytes, ir.command_byte_len);
+        api->release_render_ir(inst, &ir);
+
+        UrgalFramebufferViewV1 fb{};
+        fb.struct_size = static_cast<uint32_t>(sizeof(UrgalFramebufferViewV1));
+        URGAL_CHECK(api->acquire_framebuffer(inst, &fb) == URGAL_CORE_OK);
+        URGAL_CHECK(fb.width == kWidth);
+        URGAL_CHECK(fb.height == kHeight);
+        URGAL_CHECK(fb.pixel_format == URGAL_PIXEL_FORMAT_RGBA8888);
+        URGAL_CHECK(fb.pixels != nullptr);
+        URGAL_CHECK(fb.byte_len == static_cast<size_t>(kWidth) * kHeight * 4u);
+        const std::filesystem::path fb_path =
+            out_dir / ("frame_" + std::to_string(i) + "_fb.rgba");
+        write_bytes_file(fb_path, fb.pixels, fb.byte_len);
+        api->release_framebuffer(inst, &fb);
     }
-    std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
-    URGAL_CHECK(ofs.is_open());
-    ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
-    URGAL_CHECK(ofs.good());
+
+    std::string manifest = "{\n";
+    manifest += "  \"width\": " + std::to_string(kWidth) + ",\n";
+    manifest += "  \"height\": " + std::to_string(kHeight) + ",\n";
+    manifest += "  \"frame_count\": " + std::to_string(frame_count) + ",\n";
+    manifest += "  \"frame_indices\": [";
+    for (size_t idx = 0u; idx < frame_indices.size(); ++idx) {
+        if (idx > 0u) {
+            manifest += ", ";
+        }
+        manifest += std::to_string(frame_indices[idx]);
+    }
+    manifest += "]\n}\n";
+    write_bytes_file(out_dir / "manifest.json", manifest.data(), manifest.size());
+
+    api->destroy(inst);
 }
 
 } // namespace
@@ -383,17 +502,88 @@ int main(int argc, char** argv) {
     std::string so_path;
     std::string dump_ir_path;
     std::string dump_ir_cand_path;
+    std::string dump_sequence_dir;
+    uint32_t sequence_frames = 6u;
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg(argv[i]);
-        if (arg == "--dump-ir" && i + 1 < argc) {
+        if (arg == "--dump-ir") {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "[FAIL] missing value for --dump-ir\n");
+                return 2;
+            }
             dump_ir_path = argv[++i];
-        } else if (arg == "--dump-ir-cand" && i + 1 < argc) {
+        } else if (arg == "--dump-ir-cand") {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "[FAIL] missing value for --dump-ir-cand\n");
+                return 2;
+            }
             dump_ir_cand_path = argv[++i];
+        } else if (arg == "--dump-sequence") {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "[FAIL] missing value for --dump-sequence\n");
+                return 2;
+            }
+            dump_sequence_dir = argv[++i];
+        } else if (arg == "--frames") {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "[FAIL] missing value for --frames\n");
+                return 2;
+            }
+            const std::string_view raw_val(argv[++i]);
+            if (raw_val.empty()) {
+                std::fprintf(stderr, "[FAIL] invalid --frames value: empty\n");
+                return 2;
+            }
+            for (const char ch : raw_val) {
+                if (ch < '0' || ch > '9') {
+                    std::fprintf(
+                        stderr,
+                        "[FAIL] invalid --frames value (digits only): %.*s\n",
+                        static_cast<int>(raw_val.size()),
+                        raw_val.data()
+                    );
+                    return 2;
+                }
+            }
+            uint32_t parsed = 0u;
+            const auto [ptr, ec] = std::from_chars(
+                raw_val.data(),
+                raw_val.data() + raw_val.size(),
+                parsed,
+                10
+            );
+            if (ec != std::errc{} || ptr != raw_val.data() + raw_val.size()
+                || parsed < 1u || parsed > 1024u) {
+                std::fprintf(
+                    stderr,
+                    "[FAIL] invalid --frames value (expected 1..1024): %.*s\n",
+                    static_cast<int>(raw_val.size()),
+                    raw_val.data()
+                );
+                return 2;
+            }
+            sequence_frames = parsed;
+        } else if (!arg.empty() && arg.front() == '-') {
+            std::fprintf(
+                stderr,
+                "[FAIL] unknown option: %.*s\n",
+                static_cast<int>(arg.size()),
+                arg.data()
+            );
+            return 2;
         } else if (so_path.empty()) {
             so_path = std::string(arg);
         } else if (dump_ir_path.empty()) {
             dump_ir_path = std::string(arg);
+        } else {
+            std::fprintf(
+                stderr,
+                "[FAIL] unexpected positional argument: %.*s\n",
+                static_cast<int>(arg.size()),
+                arg.data()
+            );
+            return 2;
         }
     }
 
@@ -443,6 +633,14 @@ int main(int argc, char** argv) {
     }
     if (!dump_ir_cand_path.empty()) {
         write_text_file(dump_ir_cand_path, ir_b);
+    }
+    if (!dump_sequence_dir.empty()) {
+        dump_deterministic_sequence(
+            api,
+            &vfs,
+            std::filesystem::path(dump_sequence_dir),
+            sequence_frames
+        );
     }
 
     std::printf("[PASS] test_siglus_rust_core_bridge: loaded %s, IR=%zu bytes\n",

@@ -363,8 +363,8 @@ def diff_rgba8_buffers(
     """Compare two RGBA8 pixel buffers under 2d_wipe or 3d_emote lockstep gates."""
     if not _is_valid_int(width) or not _is_valid_int(height) or width <= 0 or height <= 0:
         raise ValueError(f"width and height must be positive ints, got ({width!r}, {height!r})")
-    if mode not in ("2d_wipe", "3d_emote"):
-        raise ValueError(f"unsupported pixel diff mode '{mode}' (expected '2d_wipe' or '3d_emote')")
+    if mode not in ("2d_wipe", "2d_exact", "3d_emote"):
+        raise ValueError(f"unsupported pixel diff mode '{mode}' (expected '2d_wipe', '2d_exact', or '3d_emote')")
     if not _is_valid_nonneg_int(max_lsb) or not _is_valid_nonneg_int(interior_max_lsb):
         raise ValueError("max_lsb and interior_max_lsb must be non-negative ints")
     if not _is_valid_nonneg_int(edge_max_lsb) or not _is_valid_nonneg_int(edge_gradient_threshold):
@@ -396,7 +396,7 @@ def diff_rgba8_buffers(
     first_edge_mag_fail_xy: tuple[int, int] | None = None
     first_edge_mismatch_xy: tuple[int, int] | None = None
 
-    strict_gate = max_lsb if mode == "2d_wipe" else interior_max_lsb
+    strict_gate = max_lsb if mode in ("2d_wipe", "2d_exact") else interior_max_lsb
 
     for idx in range(total_pixels):
         p = idx * 4
@@ -435,12 +435,12 @@ def diff_rgba8_buffers(
     ok = True
     reason: str | None = None
     first_fail_xy: tuple[int, int] | None = None
-    if mode == "2d_wipe":
+    if mode in ("2d_wipe", "2d_exact"):
         if max_abs > max_lsb:
             ok = False
             first_fail_xy = first_interior_fail_xy
             reason = (
-                f"2d_wipe gate failed: max_abs_diff={max_abs} > {max_lsb} "
+                f"{mode} gate failed: max_abs_diff={max_abs} > {max_lsb} "
                 f"({mismatch_pixels}/{total_pixels} pixels, first={first_fail_xy})"
             )
     else:
@@ -505,8 +505,8 @@ def write_diagnostic_png(
     """
     if not _is_valid_int(width) or not _is_valid_int(height) or width <= 0 or height <= 0:
         raise ValueError(f"width and height must be positive ints, got ({width!r}, {height!r})")
-    if mode not in ("2d_wipe", "3d_emote"):
-        raise ValueError(f"unsupported pixel diff mode '{mode}' (expected '2d_wipe' or '3d_emote')")
+    if mode not in ("2d_wipe", "2d_exact", "3d_emote"):
+        raise ValueError(f"unsupported pixel diff mode '{mode}' (expected '2d_wipe', '2d_exact', or '3d_emote')")
     if not _is_valid_int(amplify) or amplify < 1:
         raise ValueError(f"amplify must be an int >= 1, got {amplify!r}")
 
@@ -522,7 +522,7 @@ def write_diagnostic_png(
         if mode == "3d_emote"
         else bytearray(total_pixels)
     )
-    strict_gate = max_lsb if mode == "2d_wipe" else interior_max_lsb
+    strict_gate = max_lsb if mode in ("2d_wipe", "2d_exact") else interior_max_lsb
 
     diff_buf = bytearray(expected_len)
     mask_buf = bytearray(expected_len)
@@ -824,7 +824,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p2.add_argument("cand_rgba", type=Path)
     p2.add_argument("--width", type=int, required=True)
     p2.add_argument("--height", type=int, required=True)
-    p2.add_argument("--mode", choices=("2d_wipe", "3d_emote"), default="2d_wipe")
+    p2.add_argument("--mode", choices=("2d_wipe", "2d_exact", "3d_emote"), default="2d_wipe")
     p2.add_argument("--max-lsb", type=int, default=1)
     p2.add_argument("--interior-max-lsb", type=int, default=1)
     p2.add_argument("--edge-max-lsb", type=int, default=32)

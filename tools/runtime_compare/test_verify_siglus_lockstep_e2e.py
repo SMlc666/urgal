@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Unit tests for tools/runtime_compare/verify_siglus_lockstep_e2e.py."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+import render_lockstep_diff as rld  # noqa: E402
+import verify_siglus_lockstep_e2e as e2e  # noqa: E402
+
+
+def _make_ir_frame(width: int, height: int, frame_index: int) -> dict:
+    return {
+        "schema_version": 1,
+        "logical_size": [width, height],
+        "passes": [
+            {
+                "name": "main",
+                "render_target": "swapchain",
+                "clear_color": [0.0, 0.0, 0.0, 1.0],
+                "commands": [
+                    {
+                        "kind": "sprite_2d",
+                        "pass_name": "main",
+                        "render_target": "swapchain",
+                        "scissor_rect": None,
+                        "blend_state": {
+                            "alpha_blend": True,
+                            "alpha_test": False,
+                            "blend": "Normal",
+                            "blend_code": 0,
+                            "culling": False,
+                        },
+                        "depth_state": {"depth_test": False, "depth_write": False},
+                        "texture_keys": {"tex0": "siglus_stage_0"},
+                        "transform": {
+                            "explicit_height": height,
+                            "explicit_width": width,
+                            "x": 0,
+                            "y": 0,
+                            "z": 0.0,
+                        },
+                        "uniforms": {
+                            "alpha": 255,
+                            "frame_index": frame_index,
+                            "mesh_kind": "sprite_quad",
+                            "sorter_layer": 0,
+                            "sorter_order": 0,
+                            "sprite_id": 1,
+                        },
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def _write_sequence(
+    seq_dir: Path,
+    width: int,
+    height: int,
+    frame_count: int,
+    *,
+    pixel_offset_by_frame: dict[int, int] | None = None,
+    ir_x_offset_by_frame: dict[int, int] | None = None,
+) -> None:
+    seq_dir.mkdir(parents=True, exist_ok=True)
+    pixel_offset_by_frame = pixel_offset_by_frame or {}
+    ir_x_offset_by_frame = ir_x_offset_by_frame or {}
+
+    frame_indices = list(range(1, frame_count + 1))
+    manifest = {
+        "width": width,
+        "height": height,
+        "frame_count": frame_count,
+        "frame_indices": frame_indices,
+    }
+    (seq_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    for i in range(frame_count):
+        ir = _make_ir_frame(width, height, frame_indices[i])
+        if i in ir_x_offset_by_frame:
+            ir["passes"][0]["commands"][0]["transform"]["x"] += ir_x_offset_by_frame[i]
+        (seq_dir / f"frame_{i}_ir.json").write_text(json.dumps(ir), encoding="utf-8")
+
+        base_r = (frame_indices[i] * 17 + 65) & 0xFF
+        delta = pixel_offset_by_frame.get(i, 0)
+        r = max(0, min(255, base_r + delta))
+        rgba = bytes([r, 120, 80, 255]) * (width * height)
+        (seq_dir / f"frame_{i}_fb.rgba").write_bytes(rgba)
+
+
+class VerifySiglusLockstepE2ETests(unittest.TestCase):
+    def test_2d_exact_mode_supported_directly(self) -> None:
+        ref = bytes([10, 20, 30, 255]) * 4
+        cand_ok = bytes([11, 20, 30, 255]) * 4
+        cand_bad = bytes([13, 20, 30, 255]) * 4
+        res_ok = rld.diff_rgba8_buffers(ref, cand_ok, 2, 2, mode="2d_exact", max_lsb=1)
+        self.assertTrue(res_ok.ok)
+        self.assertEqual(res_ok.mode, "2d_exact")
+        res_bad = rld.diff_rgba8_buffers(ref, cand_bad, 2, 2, mode="2d_exact", max_lsb=1)
+        self.assertFalse(res_bad.ok)
+        self.assertEqual(res_bad.max_abs_diff, 3)
+
+    def test_matching_6_frame_sequence_passes_all_stages_and_negative_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ref_dir = root / "ref"
+            cand_dir = root / "cand"
+            _write_sequence(ref_dir, 16, 12, 6)
+            _write_sequence(cand_dir, 16, 12, 6)
+
+            report = e2e.verify_lockstep_sequences(ref_dir, cand_dir)
+            self.assertTrue(report["ok"])
+            self.assertTrue(report["stage1_ok"])
+            self.assertTrue(report["stage2_ok"])
+            self.assertTrue(report["stage3_ok"])
+            self.assertEqual(report["frame_count"], 6)
+            neg = report["negative_checks"]
+            self.assertTrue(neg["ok"])
+            self.assertTrue(neg["stage1_ir_perturbation_caught"])
+            self.assertTrue(neg["stage2_pixel_3lsb_caught"])
+            self.assertGreaterEqual(neg["stage2_max_abs_diff"], 3)
+            self.assertTrue(neg["stage3_mid_spike_caught"])
+
+    def test_stage1_ir_divergence_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ref_dir = root / "ref"
+            cand_dir = root / "cand"
+            _write_sequence(ref_dir, 16, 12, 4)
+            _write_sequence(cand_dir, 16, 12, 4, ir_x_offset_by_frame={2: 5})
+
+            report = e2e.verify_lockstep_sequences(ref_dir, cand_dir)
+            self.assertFalse(report["ok"])
+            self.assertFalse(report["stage1_ok"])
+            self.assertFalse(report["stage1"][2]["ok"])
+            self.assertTrue(report["stage2_ok"])
+            self.assertTrue(report["stage3_ok"])
+
+    def test_stage2_3lsb_pixel_error_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ref_dir = root / "ref"
+            cand_dir = root / "cand"
+            _write_sequence(ref_dir, 16, 12, 4)
+            _write_sequence(cand_dir, 16, 12, 4, pixel_offset_by_frame={1: 3})
+
+            report = e2e.verify_lockstep_sequences(ref_dir, cand_dir)
+            self.assertFalse(report["ok"])
+            self.assertTrue(report["stage1_ok"])
+            self.assertFalse(report["stage2_ok"])
+            self.assertFalse(report["stage3_ok"])
+            self.assertEqual(report["stage2"][1]["max_abs_diff"], 3)
+
+    def test_stage3_mid_sequence_drift_fails_even_when_per_frame_stage2_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ref_dir = root / "ref"
+            cand_dir = root / "cand"
+            _write_sequence(ref_dir, 16, 12, 6)
+            # Frame 3 has +1 LSB error (passes Stage-2 max_lsb=1, fails Stage-3 max_max_delta=0).
+            _write_sequence(cand_dir, 16, 12, 6, pixel_offset_by_frame={3: 1})
+
+            report = e2e.verify_lockstep_sequences(ref_dir, cand_dir)
+            self.assertFalse(report["ok"])
+            self.assertTrue(report["stage1_ok"])
+            self.assertTrue(report["stage2_ok"])
+            self.assertFalse(report["stage3_ok"])
+
+    def test_manifest_rejects_non_increasing_or_duplicate_frame_indices(self) -> None:
+        for bad_indices in ([1, 2, 2, 4], [1, 3, 2, 4]):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                ref_dir = root / "ref"
+                cand_dir = root / "cand"
+                _write_sequence(ref_dir, 8, 8, 4)
+                _write_sequence(cand_dir, 8, 8, 4)
+                manifest_path = ref_dir / "manifest.json"
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                manifest["frame_indices"] = bad_indices
+                manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "strictly increasing"):
+                    e2e.verify_lockstep_sequences(ref_dir, cand_dir)
+
+    def test_manifest_mismatch_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ref_dir = root / "ref"
+            cand_dir = root / "cand"
+            _write_sequence(ref_dir, 16, 12, 4)
+            _write_sequence(cand_dir, 16, 12, 3)
+
+            report = e2e.verify_lockstep_sequences(ref_dir, cand_dir)
+            self.assertFalse(report["ok"])
+            self.assertIn("manifest mismatch", report["error"])
+
+    def test_cli_main_exit_codes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ref_dir = root / "ref"
+            cand_dir = root / "cand"
+            _write_sequence(ref_dir, 8, 8, 6)
+            _write_sequence(cand_dir, 8, 8, 6)
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = e2e.main([str(ref_dir), str(cand_dir)])
+            self.assertEqual(rc, 0)
+            parsed = json.loads(buf.getvalue())
+            self.assertTrue(parsed["ok"])
+
+            # Missing directory returns exit code 2
+            buf2 = io.StringIO()
+            with contextlib.redirect_stdout(buf2):
+                rc2 = e2e.main([str(ref_dir), str(root / "does_not_exist")])
+            self.assertEqual(rc2, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

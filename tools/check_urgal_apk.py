@@ -14,6 +14,9 @@ LIBS = {
     "liburgal_native.so": "native/bin/android/arm64-v8a/liburgal_native.so",
     "libyzk_codec.so": "apps/entis/godot_port/android/libs/arm64-v8a/libyzk_codec.so",
 }
+OPTIONAL_LIBS = {
+    "liburgal_siglus_core.so": "native/bin/android/arm64-v8a/liburgal_siglus_core.so",
+}
 EXTENSIONS = ("urgal.gdextension", ENTIS + "tools/yzk_codec.gdextension")
 PROTECTED = (".noa", ".pak", ".bmp", ".csx", ".eri", ".mei", ".mio", ".adp",
              ".exe", ".mpg", ".bgm", ".sav", ".keystore", ".jks", ".zip", ".7z")
@@ -97,9 +100,15 @@ def inspect(path, manifest, template, root=ROOT, *, perf=False):
         if sorted(registrations) != sorted("res://" + item for item in EXTENSIONS):
             raise ValueError(f"Unexpected extension list: {registrations}")
         prefix = "lib/arm64-v8a/"
+        active_optional = {
+            lib: source
+            for lib, source in OPTIONAL_LIBS.items()
+            if (root / source).is_file() or (prefix + lib) in names
+        }
         with ZipFile(template) as official:
             stock = {item for item in official.namelist() if item.startswith(prefix) and item.endswith(".so")}
-            if {item for item in names if item.endswith(".so")} != stock | {prefix + item for item in LIBS}:
+            expected_libs = stock | {prefix + item for item in LIBS} | {prefix + item for item in active_optional}
+            if {item for item in names if item.endswith(".so")} != expected_libs:
                 raise ValueError("Unexpected native library set")
             for item in sorted(stock):
                 binary = apk.read(item)
@@ -111,8 +120,18 @@ def inspect(path, manifest, template, root=ROOT, *, perf=False):
             check_elf(lib, elf)
             if lib == "liburgal_native.so" and b"partial_alpha_rgba\x00" not in elf:
                 raise ValueError("ARM64 Urgal native renderer API is missing")
-            if apk.read("lib/arm64-v8a/" + lib) != elf:
+            if apk.read(prefix + lib) != elf:
                 raise ValueError(f"Packaged library differs from build: {lib}")
+        for lib, source in active_optional.items():
+            build_path = root / source
+            if not build_path.is_file():
+                raise ValueError(f"Optional library packaged in APK but missing build artifact: {source}")
+            elf = build_path.read_bytes()
+            check_elf(lib, elf)
+            if lib == "liburgal_siglus_core.so" and b"urgal_core_get_api\x00" not in elf:
+                raise ValueError("ARM64 Siglus core C ABI entry urgal_core_get_api is missing")
+            if apk.read(prefix + lib) != elf:
+                raise ValueError(f"Packaged optional library differs from build: {lib}")
         print(f"PASS unified APK: {len(names)} entries, both extensions registered")
 
 
