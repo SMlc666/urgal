@@ -3,27 +3,44 @@ extends RefCounted
 
 var _mounts: Array[Dictionary] = []
 var _archive_overlays: Dictionary = {} # normalized archive_id -> Array[Dictionary]
+var _mount_seq: int = 0
 
 func clear() -> void:
 	_mounts.clear()
 	_archive_overlays.clear()
+	_mount_seq = 0
 
 func mount_directory(mount_point: String, physical_dir: String, priority: int = 0, label: String = "") -> void:
+	var clean_dir := _clean_dir(physical_dir)
+	if clean_dir.is_empty():
+		return
+	var norm_mp := _norm_mount_point(mount_point)
+	if not mount_point.strip_edges().is_empty() and norm_mp.is_empty():
+		return
+	_mount_seq += 1
 	_mounts.append({
 		"kind": "dir",
-		"mount_point": _norm_path(mount_point),
-		"physical_dir": physical_dir.rstrip("/"),
+		"mount_point": norm_mp,
+		"physical_dir": clean_dir,
 		"priority": priority,
+		"seq": _mount_seq,
 		"label": label,
 	})
 	_sort_mounts()
 
 func mount_provider(mount_point: String, provider: RefCounted, priority: int = 10, label: String = "") -> void:
+	if provider == null:
+		return
+	var norm_mp := _norm_mount_point(mount_point)
+	if not mount_point.strip_edges().is_empty() and norm_mp.is_empty():
+		return
+	_mount_seq += 1
 	_mounts.append({
 		"kind": "provider",
-		"mount_point": _norm_path(mount_point),
+		"mount_point": norm_mp,
 		"provider": provider,
 		"priority": priority,
+		"seq": _mount_seq,
 		"label": label,
 	})
 	_sort_mounts()
@@ -32,34 +49,41 @@ func mount_archive_overlay(archive_id: String, provider: RefCounted, priority: i
 	var key := _norm_archive_id(archive_id)
 	if key == "" or provider == null:
 		return
+	var norm_ip := _norm_mount_point(inner_prefix)
+	if not inner_prefix.strip_edges().is_empty() and norm_ip.is_empty():
+		return
+	_mount_seq += 1
 	var list: Array = _archive_overlays.get(key, [])
 	list.append({
 		"kind": "provider",
 		"provider": provider,
-		"inner_prefix": _norm_path(inner_prefix),
+		"inner_prefix": norm_ip,
 		"priority": priority,
+		"seq": _mount_seq,
 		"label": label,
 	})
-	list.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-		return int(a["priority"]) > int(b["priority"])
-	)
+	_sort_priority_list(list)
 	_archive_overlays[key] = list
 
 func mount_archive_dir_overlay(archive_id: String, physical_dir: String, priority: int = 100, inner_prefix: String = "", label: String = "") -> void:
 	var key := _norm_archive_id(archive_id)
-	if key == "" or physical_dir.strip_edges().is_empty():
+	var clean_dir := _clean_dir(physical_dir)
+	if key == "" or clean_dir.is_empty():
 		return
+	var norm_ip := _norm_mount_point(inner_prefix)
+	if not inner_prefix.strip_edges().is_empty() and norm_ip.is_empty():
+		return
+	_mount_seq += 1
 	var list: Array = _archive_overlays.get(key, [])
 	list.append({
 		"kind": "dir",
-		"physical_dir": physical_dir.rstrip("/"),
-		"inner_prefix": _norm_path(inner_prefix),
+		"physical_dir": clean_dir,
+		"inner_prefix": norm_ip,
 		"priority": priority,
+		"seq": _mount_seq,
 		"label": label,
 	})
-	list.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-		return int(a["priority"]) > int(b["priority"])
-	)
+	_sort_priority_list(list)
 	_archive_overlays[key] = list
 
 func get_mount_count() -> int:
@@ -87,6 +111,8 @@ func describe_mounts() -> Array[Dictionary]:
 
 func exists(virtual_path: String) -> bool:
 	var norm := _norm_path(virtual_path)
+	if norm.is_empty():
+		return false
 	for m in _mounts:
 		var rel := _strip_prefix(norm, m["mount_point"])
 		if rel == "":
@@ -105,6 +131,8 @@ func read_bytes(virtual_path: String, limit: int = -1) -> PackedByteArray:
 	# A limited probe must not allocate an entire unknown resource, or
 	# silently fall through to a lower-priority copy when rejected.
 	var norm := _norm_path(virtual_path)
+	if norm.is_empty():
+		return PackedByteArray()
 	for m in _mounts:
 		var rel := _strip_prefix(norm, m["mount_point"])
 		if rel == "":
@@ -114,7 +142,7 @@ func read_bytes(virtual_path: String, limit: int = -1) -> PackedByteArray:
 			if not full.is_empty() and FileAccess.file_exists(full):
 				if limit >= 0:
 					var file := FileAccess.open(full, FileAccess.READ)
-					if file == null or file.get_length() <= 0 or file.get_length() > limit:
+					if file == null or file.get_length() < 0 or file.get_length() > limit:
 						return PackedByteArray()
 					return file.get_buffer(file.get_length())
 				return FileAccess.get_file_as_bytes(full)
@@ -162,7 +190,7 @@ func read_archive_entry(archive_id: String, inner_path: String, limit: int = -1)
 			if not full.is_empty() and FileAccess.file_exists(full):
 				if limit >= 0:
 					var file := FileAccess.open(full, FileAccess.READ)
-					if file == null or file.get_length() <= 0 or file.get_length() > limit:
+					if file == null or file.get_length() < 0 or file.get_length() > limit:
 						return PackedByteArray()
 					return file.get_buffer(file.get_length())
 				return FileAccess.get_file_as_bytes(full)
@@ -178,10 +206,12 @@ func read_archive_entry(archive_id: String, inner_path: String, limit: int = -1)
 
 func list_archive_entries(archive_id: String, prefix: String = "") -> PackedStringArray:
 	var key := _norm_archive_id(archive_id)
-	var norm_prefix := _norm_path(prefix)
+	var norm_prefix := _norm_mount_point(prefix)
 	var seen := {}
 	var out := PackedStringArray()
 	if key == "" or not _archive_overlays.has(key):
+		return out
+	if not prefix.strip_edges().is_empty() and norm_prefix.is_empty():
 		return out
 	for ov in (_archive_overlays[key] as Array):
 		var ip: String = str(ov.get("inner_prefix", ""))
@@ -189,49 +219,56 @@ func list_archive_entries(archive_id: String, prefix: String = "") -> PackedStri
 			var prov: RefCounted = ov["provider"]
 			if prov.has_method("list_entries"):
 				for e in prov.call("list_entries"):
-					var full := (ip + "/" + str(e)) if ip != "" else str(e)
-					if norm_prefix == "" or full.begins_with(norm_prefix):
-						if not seen.has(full):
-							seen[full] = true
-							out.append(full)
+					var rel := _norm_path(str(e))
+					if rel.is_empty():
+						continue
+					var full := (ip + "/" + rel) if ip != "" else rel
+					if _matches_prefix(full, norm_prefix) and not seen.has(full):
+						seen[full] = true
+						out.append(full)
 		elif ov["kind"] == "dir":
 			var rel_entries := PackedStringArray()
 			_collect_dir_files(str(ov["physical_dir"]), "", rel_entries)
 			for rel_e in rel_entries:
 				var full := (ip + "/" + rel_e) if ip != "" else rel_e
-				if norm_prefix == "" or full.begins_with(norm_prefix):
-					if not seen.has(full):
-						seen[full] = true
-						out.append(full)
+				if _matches_prefix(full, norm_prefix) and not seen.has(full):
+					seen[full] = true
+					out.append(full)
 	return out
 
 func list_entries(prefix: String = "") -> PackedStringArray:
-	var norm_prefix := _norm_path(prefix)
+	var norm_prefix := _norm_mount_point(prefix)
 	var seen := {}
 	var out := PackedStringArray()
+	if not prefix.strip_edges().is_empty() and norm_prefix.is_empty():
+		return out
 	for m in _mounts:
 		var mp: String = m["mount_point"]
 		if m["kind"] == "provider":
 			var prov: RefCounted = m["provider"]
 			if prov.has_method("list_entries"):
 				for e in prov.call("list_entries"):
-					var full := (mp + "/" + str(e)) if mp != "" else str(e)
-					if norm_prefix == "" or full.begins_with(norm_prefix):
-						if not seen.has(full):
-							seen[full] = true
-							out.append(full)
+					var rel := _norm_path(str(e))
+					if rel.is_empty():
+						continue
+					var full := (mp + "/" + rel) if mp != "" else rel
+					if _matches_prefix(full, norm_prefix) and not seen.has(full):
+						seen[full] = true
+						out.append(full)
 		elif m["kind"] == "dir":
 			var rel_entries := PackedStringArray()
 			_collect_dir_files(str(m["physical_dir"]), "", rel_entries)
 			for rel_e in rel_entries:
 				var full := (mp + "/" + rel_e) if mp != "" else rel_e
-				if norm_prefix == "" or full.begins_with(norm_prefix):
-					if not seen.has(full):
-						seen[full] = true
-						out.append(full)
+				if _matches_prefix(full, norm_prefix) and not seen.has(full):
+					seen[full] = true
+					out.append(full)
 	return out
 
 func _collect_dir_files(root_dir: String, rel_dir: String, out: PackedStringArray) -> void:
+	if UrgalResourcePath.is_saf(root_dir):
+		# Android SAF tree enumeration requires the platform SAF enumerator rather than DirAccess.open.
+		return
 	var target := root_dir if rel_dir == "" else UrgalResourcePath.child(root_dir, rel_dir)
 	if target.is_empty():
 		return
@@ -246,25 +283,67 @@ func _collect_dir_files(root_dir: String, rel_dir: String, out: PackedStringArra
 			if da.current_is_dir():
 				_collect_dir_files(root_dir, child_rel, out)
 			else:
-				out.append(child_rel)
+				var norm := _norm_path(child_rel)
+				if not norm.is_empty():
+					out.append(norm)
 		name = da.get_next()
 	da.list_dir_end()
 
 func _sort_mounts() -> void:
-	_mounts.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-		return int(a["priority"]) > int(b["priority"])
+	_sort_priority_list(_mounts)
+
+static func _sort_priority_list(list: Array) -> void:
+	list.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var pa := int(a["priority"])
+		var pb := int(b["priority"])
+		if pa != pb:
+			return pa > pb
+		return int(a.get("seq", 0)) > int(b.get("seq", 0))
 	)
+
+static func _matches_prefix(full: String, norm_prefix: String) -> bool:
+	if norm_prefix.is_empty():
+		return true
+	return full == norm_prefix or full.begins_with(norm_prefix + "/")
+
+static func _clean_dir(physical_dir: String) -> String:
+	var s := physical_dir.strip_edges()
+	if s.is_empty():
+		return ""
+	if UrgalResourcePath.is_saf(s):
+		return s
+	var norm := s.replace("\\", "/")
+	while norm.length() > 1 and norm.ends_with("/"):
+		norm = norm.substr(0, norm.length() - 1)
+	return norm
 
 static func _norm_archive_id(archive_id: String) -> String:
 	return _norm_path(archive_id).to_lower()
 
+static func _norm_mount_point(p: String) -> String:
+	var trimmed := p.strip_edges()
+	if trimmed.is_empty():
+		return ""
+	return _norm_path(trimmed)
+
 static func _norm_path(p: String) -> String:
+	if p.contains("\u0000"):
+		return ""
 	var s := p.replace("\\", "/").strip_edges()
 	while s.begins_with("/"):
 		s = s.substr(1)
 	while s.ends_with("/"):
 		s = s.substr(0, s.length() - 1)
-	return s
+	if s.is_empty():
+		return ""
+	var out := PackedStringArray()
+	for part: String in s.split("/", true):
+		if part.is_empty():
+			continue
+		if part == "." or part == ".." or part.contains(":"):
+			return ""
+		out.append(part)
+	return "/".join(out)
 
 static func _strip_prefix(path: String, mount_point: String) -> String:
 	if mount_point == "":

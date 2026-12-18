@@ -18,6 +18,9 @@ extern "C" {
  */
 #define URGAL_VFS_ABI_VERSION_1 1u
 
+#define URGAL_VFS_FLAG_READONLY           (1u << 0)
+#define URGAL_VFS_FLAG_FROM_OVERLAY_PATCH (1u << 1)
+
 typedef enum UrgalVfsKind {
     URGAL_VFS_KIND_NONE = 0,
     URGAL_VFS_KIND_FILE = 1,
@@ -32,7 +35,7 @@ typedef enum UrgalVfsSeekOrigin {
 
 typedef struct UrgalVfsStat {
     uint32_t kind;          /* UrgalVfsKind */
-    uint32_t flags;         /* bit0: readonly, bit1: from_overlay_patch */
+    uint32_t flags;         /* bitmask of URGAL_VFS_FLAG_* */
     uint64_t size_bytes;
     int64_t  mtime_unix_ms; /* 0 if unavailable (e.g. Android SAF) */
 } UrgalVfsStat;
@@ -41,7 +44,11 @@ typedef struct UrgalVfsFileHandle {
     void* opaque;
 } UrgalVfsFileHandle;
 
-/* Invoked once per child entry during read_dir; return 0 to continue, non-zero to stop. */
+/*
+ * Invoked once per direct child entry during read_dir.
+ * Return 0 to continue enumeration; return a non-zero value to stop early
+ * (read_dir returns 0 on normal completion or early stop unless an I/O error occurred).
+ */
 typedef int32_t (*UrgalVfsDirEntryCb)(
     void* user_data,
     const char* name_utf8,
@@ -49,7 +56,12 @@ typedef int32_t (*UrgalVfsDirEntryCb)(
     uint32_t kind /* UrgalVfsKind */
 );
 
-/* Host-side buffer allocator callback for zero-copy read_all across allocator boundaries. */
+/*
+ * Host-side buffer allocator callback for zero-copy read_all / read_archive_entry.
+ * On success returns 0 and sets *out_ptr to a writable buffer of at least `len` bytes
+ * (for len == 0, *out_ptr may be NULL and the caller must not dereference it).
+ * Returning a non-zero error code aborts the read and is propagated by read_all.
+ */
 typedef int32_t (*UrgalVfsAllocCb)(
     void* user_data,
     size_t len,
@@ -94,6 +106,17 @@ typedef struct UrgalVfsV1 {
     /* Optional lexical/platform canonicalization (may be NULL). */
     int32_t (*canonicalize)(void* ctx, const char* path_utf8, char* out_buf, size_t out_cap, size_t* out_len);
 } UrgalVfsV1;
+
+static inline int32_t urgal_vfs_validate_v1(const UrgalVfsV1* api) {
+    if (!api) return 0;
+    if (api->abi_version != URGAL_VFS_ABI_VERSION_1) return 0;
+    if (api->struct_size < sizeof(UrgalVfsV1)) return 0;
+    if (!api->stat || !api->read_dir || !api->open_read ||
+        !api->file_read || !api->file_seek || !api->file_close) {
+        return 0;
+    }
+    return 1;
+}
 
 #ifdef __cplusplus
 }

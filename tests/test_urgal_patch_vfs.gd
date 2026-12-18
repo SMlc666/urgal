@@ -19,7 +19,7 @@ class MockProvider:
 		if not _allow_bounded:
 			return PackedByteArray()
 		var data: PackedByteArray = _entries.get(rel, PackedByteArray())
-		if data.size() <= 0 or data.size() > limit:
+		if data.size() < 0 or data.size() > limit:
 			return PackedByteArray()
 		return data
 
@@ -34,37 +34,61 @@ func _initialize() -> void:
 	var root := OS.get_cache_dir() + "/urgal_test_patch_vfs"
 	var base_dir := root + "/base"
 	var patch_dir := root + "/patch"
+	var patch2_dir := root + "/patch2"
+	var backup_dir := root + "/backup"
 	var arch_dir := root + "/arch_overlay"
 	DirAccess.make_dir_recursive_absolute(base_dir + "/sub")
 	DirAccess.make_dir_recursive_absolute(patch_dir + "/sub")
+	DirAccess.make_dir_recursive_absolute(patch2_dir)
+	DirAccess.make_dir_recursive_absolute(backup_dir)
 	DirAccess.make_dir_recursive_absolute(arch_dir + "/scripts")
 
 	_write_text(base_dir + "/a.txt", "BASE_A")
 	_write_text(base_dir + "/sub/b.txt", "BASE_B")
 	_write_text(patch_dir + "/a.txt", "PATCH_A")
 	_write_text(patch_dir + "/c.txt", "PATCH_C")
+	_write_text(patch2_dir + "/a.txt", "PATCH_A_TIEBREAK")
+	_write_text(backup_dir + "/x.txt", "BACKUP_X")
 	_write_text(arch_dir + "/scripts/sr01.txt", "ARCH_PATCH")
 
-	# 1. Directory recursive list_entries() + priority overlay
+	# 1. Directory recursive list_entries(), prefix boundary, traversal guard & equal-priority tiebreak
 	var vfs := UrgalVFS.new()
 	vfs.mount_directory("game", base_dir, 0, "base")
-	vfs.mount_directory("game", patch_dir, 50, "patch")
+	vfs.mount_directory("game", patch_dir, 50, "patch1")
+	vfs.mount_directory("game", patch2_dir, 50, "patch2")
+	vfs.mount_directory("game_backup", backup_dir, 0, "backup")
 	var listed := vfs.list_entries("game")
 	assert(listed.has("game/a.txt"), "Missing game/a.txt in dir list_entries")
 	assert(listed.has("game/sub/b.txt"), "Missing nested game/sub/b.txt in dir list_entries")
 	assert(listed.has("game/c.txt"), "Missing game/c.txt in dir list_entries")
-	assert(listed.size() == 3, "Duplicate entries in list_entries: %s" % [str(listed)])
-	assert(vfs.read_bytes("game/a.txt").get_string_from_ascii() == "PATCH_A", "Priority override failed")
-	print("[PASS] UrgalVFS recursive dir list_entries + priority override OK")
+	assert(not listed.has("game_backup/x.txt"), "Prefix boundary leaked sibling mount game_backup")
+	assert(listed.size() == 3, "Duplicate or leaked entries in list_entries: %s" % [str(listed)])
+	assert(vfs.read_bytes("game/a.txt").get_string_from_ascii() == "PATCH_A_TIEBREAK", "Equal-priority latest mount must win")
+	assert(not vfs.exists("game/../base/a.txt"), "Path traversal must be rejected in exists()")
+	assert(vfs.read_bytes("game/../base/a.txt").is_empty(), "Path traversal must be rejected in read_bytes()")
+	print("[PASS] UrgalVFS recursive dir list_entries, prefix boundary, tiebreak & traversal guard OK")
 
-	# 2. Fail-closed bounded reads
-	var big_prov := MockProvider.new({"a.txt": "0123456789".to_ascii_buffer()}, true)
+	# 2. Android SAF nested #fragment child() & parent_dir()
+	var saf_tree := "content://com.android.externalstorage.documents/tree/primary%3AGames"
+	var saf_sub := UrgalResourcePath.child(saf_tree, "patch/sub")
+	assert(saf_sub == saf_tree + "#patch/sub", "SAF child failed: " + saf_sub)
+	var saf_nested := UrgalResourcePath.child(saf_sub, "a.txt")
+	assert(saf_nested == saf_tree + "#patch/sub/a.txt", "SAF nested #fragment child failed: " + saf_nested)
+	assert(UrgalResourcePath.parent_dir(saf_nested) == saf_sub, "SAF parent_dir nested failed")
+	assert(UrgalResourcePath.parent_dir(saf_tree + "#urgal_patch.toml") == saf_tree, "SAF parent_dir root failed")
+	assert(UrgalResourcePath.child(base_dir, "../escape").is_empty(), "Desktop traversal must fail in UrgalResourcePath.child")
+	print("[PASS] UrgalResourcePath SAF nested fragment & parent_dir OK")
+
+	# 3. Fail-closed bounded reads & provider normalization
+	var big_prov := MockProvider.new({"a.txt": "0123456789".to_ascii_buffer(), "/sub\\b.txt": "NORM".to_ascii_buffer()}, true)
 	vfs.mount_provider("game", big_prov, 100, "big")
 	assert(vfs.read_bytes("game/a.txt", 4).is_empty(), "Bounded read must fail closed and not fall through")
 	assert(vfs.read_bytes("game/a.txt", 10).get_string_from_ascii() == "0123456789", "Bounded read valid limit failed")
-	print("[PASS] UrgalVFS fail-closed bounded read OK")
+	var dedup_list := vfs.list_entries("game")
+	assert(dedup_list.size() == 3, "Provider normalization dedup failed: %s" % [str(dedup_list)])
+	print("[PASS] UrgalVFS fail-closed bounded read & provider dedup OK")
 
-	# 3. Archive-entry overlay (provider + dir + bounded)
+	# 4. Archive-entry overlay (provider + dir + bounded)
 	vfs.mount_archive_dir_overlay("Scene.pck", arch_dir, 50, "", "dir_ov")
 	assert(vfs.has_archive_entry("scene.pck", "scripts/sr01.txt"), "Archive overlay case-insensitive lookup failed")
 	assert(vfs.read_archive_entry("scene.pck", "scripts/sr01.txt").get_string_from_ascii() == "ARCH_PATCH", "Archive dir overlay read failed")
@@ -76,27 +100,27 @@ func _initialize() -> void:
 	assert(arch_list.has("scripts/sr01.txt") and arch_list.size() == 1, "Archive list_entries dedup failed")
 	print("[PASS] UrgalVFS archive-entry overlay OK")
 
-	# 4. Declarative urgal_patch.toml parsing, hash verify, key override, conflict/dep resolution
+	# 5. Declarative urgal_patch.toml parsing, strict validation, literal strings, trailing commas
 	var expected_sha := FileAccess.get_sha256(base_dir + "/a.txt").to_lower()
 	var toml := """
 schema_version = 1
 id = "siglus_chs_demo"
-name = "Siglus CHS Demo"
+name = 'Siglus #1 CHS Demo'
 version = "1.0.0"
 engine = "siglus"
 priority = 200
-target_game_ids = ["demo_game"]
+target_game_ids = ["demo_game",]
 nls_override = "utf8"
 save_profile = "chs_demo"
 key_override_hex = "00112233445566778899aabbccddeeff"
 requires = []
-conflicts_with = ["other_chs"]
+conflicts_with = ["other_chs",]
 
 [target_sha256]
 "a.txt" = "%s"
 
 [font_map]
-"default" = "fonts/noto.otf"
+"default" = 'fonts/noto.otf'
 
 [[file_overlays]]
 mount_point = "game"
@@ -110,15 +134,18 @@ path = "arch_overlay"
 	var parsed := UrgalPatchManifest.parse_toml(toml)
 	assert(bool(parsed["ok"]), "Manifest parse failed: %s" % str(parsed["error"]))
 	var m: UrgalPatchManifest = parsed["manifest"]
-	assert(m.id == "siglus_chs_demo" and m.engine == "siglus", "Manifest metadata mismatch")
+	assert(m.id == "siglus_chs_demo" and m.name == "Siglus #1 CHS Demo", "Manifest literal string mismatch")
 	assert(m.get_key_override_bytes().size() == 16, "Key override bytes mismatch")
 	assert(bool(m.verify_target_hashes(base_dir)["ok"]), "SHA-256 verification failed")
 	assert(not bool(m.verify_target_hashes(patch_dir)["ok"]), "SHA-256 mismatch should fail")
 
-	var bad_schema := UrgalPatchManifest.parse_toml("schema_version = 99\nid = \"bad\"")
-	assert(not bool(bad_schema["ok"]), "Unsupported schema_version must fail")
-	var bad_trav := UrgalPatchManifest.parse_toml("schema_version = 1\nid = \"bad\"\n[[file_overlays]]\nmount_point = \"game\"\npath = \"../escape\"")
-	assert(not bool(bad_trav["ok"]), "Path traversal must be rejected")
+	# Strict negative checks
+	assert(not bool(UrgalPatchManifest.parse_toml("schema_version = 99\nid = \"bad\"")["ok"]), "Unsupported schema_version must fail")
+	assert(not bool(UrgalPatchManifest.parse_toml("schema_version = 1\nid = \"foo\" \"bar\"")["ok"]), "Malformed double-quoted string must fail")
+	assert(not bool(UrgalPatchManifest.parse_toml("schema_version = 1\nid = \"bad\"\n[unknown_sec]\nx = 1")["ok"]), "Unknown section must fail")
+	assert(not bool(UrgalPatchManifest.parse_toml("schema_version = 1\nid = \"bad\"\nrequires = \"not_array\"")["ok"]), "Non-array requires must fail")
+	assert(not bool(UrgalPatchManifest.parse_toml("schema_version = 1\nid = \"bad\"\n[target_sha256]\n\"../secret\" = \"%s\"" % expected_sha)["ok"]), "target_sha256 traversal must fail")
+	assert(not bool(UrgalPatchManifest.parse_toml("schema_version = 1\nid = \"bad\"\n[[file_overlays]]\nmount_point = \"game\"\npath = \"../escape\"")["ok"]), "file_overlays traversal must fail")
 
 	var vfs2 := UrgalVFS.new()
 	vfs2.mount_directory("game", base_dir, 0, "base")
