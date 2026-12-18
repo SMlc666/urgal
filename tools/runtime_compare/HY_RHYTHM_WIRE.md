@@ -169,7 +169,14 @@ line with fixed categories only:
   mouse dispatch, and may drain more than one event. An empty queue
   at return does not prove this exact record alone changed the route;
   a subsequent move, capture or leave within the call may intervene.
-  Return-side evidence never publishes a target or grants admission.
+  Only a verified post bracket with both the cursor at the typed point and
+  the native +58 chain at the typed button may issue a newer one-shot
+  selector navigation receipt. Owner/phase/chart/geometry and object identity
+  must still match the arm and entry. Another (even reentrant) pump
+  invalidates the entry lease; the receipt is consumed by the first read and
+  cannot survive the next pump. The host keeps its existing 1.5 s freshness
+  budget, checks the bound foreground window and cursor again, and sends only
+  the already-authorized Play down/up pair. The title path is unchanged.
 
 The pinned selector DFM and CRC-checked Play strip do not support a
 center-hole theory: the authored Play strip has six 100×27 cells, each

@@ -46,9 +46,9 @@ const f = (surface, change, hovered = true, viaPump = false, diagnose = null) =>
         Process:{platform:'windows',arch:'ia32',mainModule:{base:ptr(0x400000),size:0x251000,path}}});
     assert.equal(rpc.exports.install(path,'SR01'),true);
     assert.equal(rpc.exports.latestTarget(),null);
-    const hook = (returnAddress, between = null) => {
+    const hook = (returnAddress, between = null, contextOwner = owner) => {
         const invocation = {returnAddress:ptr(returnAddress),
-            context:{eax:ptr(hyp),edx:ptr(owner),ebx:ptr(ctx.ebx)}};
+            context:{eax:ptr(hyp),edx:ptr(contextOwner),ebx:ptr(contextOwner === owner ? ctx.ebx : contextOwner)}};
         callbacks.onEnter.call(invocation);
         if (between) between();
         callbacks.onLeave.call(invocation);
@@ -144,13 +144,26 @@ const bracketed = (variant) =>
         queue(variant === "multiple" ? 2 : 1, variant === "other" ? 2 : 0);
         hook(variant === "unrelated" ? 0x42198b : ctx.returnAddress, () => {
             if (variant !== "pending") m.set(m.hyp+0x388,0);
+            if (variant === "wrong_owner") m.set(0x583954,m.form);
+            if (variant === "reenter") hook(ctx.returnAddress);
+            if (variant === "wrong_nested_owner") hook(ctx.returnAddress,null,m.form);
+            if (variant === "cursor_off") m.set(m.hyp+0x32c,x+1);
             if (variant !== "miss") m.set(m.panel+0x58,m.btn);
             if (variant === "moved") m.set(m.btn+0x68,16);
             if (variant === "capture") m.set(m.panel+0x54,m.btn);
             if (variant === "changed_mode") m.set(m.hyp+0x2d8,4);
         });
-        // The return-side diagnostic never grants admission or publishes a navigation state.
-        assert.equal(rpc.latestTarget()?.hovered ?? false,false);
+        if (variant === "invalidated") hook(0x42198b);
+        const receipt = rpc.latestTarget();
+        if (variant === "hit") {
+            assert.deepEqual(JSON.parse(JSON.stringify(receipt)), {
+                observation:a.observation+2,surface:"free_play_selector",point:[x,y],hovered:true
+            });
+            assert.equal(rpc.latestTarget(),null); // The post receipt is one-shot.
+        } else {
+            assert.equal(receipt?.hovered ?? false,false);
+            if (variant === "invalidated") assert.equal(receipt,null);
+        }
         const result = JSON.parse(JSON.stringify(rpc.selectorHoverEvidence()));
         if (variant === "hit") {
             m.set(m.panel+0x58,0);
@@ -166,4 +179,8 @@ for (const name of ["pending","multiple","moved","capture","changed_mode"])
 assert.deepEqual(bracketed("other"),{cursor:"point",route:"selector_empty",queue:"other"});
 assert.deepEqual(bracketed("prearm"),{cursor:"point",route:"selector_empty",queue:"unobserved"});
 assert.deepEqual(bracketed("unrelated"),{cursor:"unknown",route:"unknown",queue:"unobserved"});
-console.log("Hy Free Play selector: 10 same-pump before/after diagnostics and admission controls");
+assert.deepEqual(bracketed("invalidated"),{cursor:"point",route:"target",queue:"exact_drained"});
+assert.deepEqual(bracketed("cursor_off"),{cursor:"elsewhere",route:"target",queue:"exact_drained"});
+for (const name of ["wrong_owner","reenter","wrong_nested_owner"])
+    assert.deepEqual(bracketed(name),{cursor:"point",route:"selector_empty",queue:"exact"},name);
+console.log("Hy Free Play selector: 15 same-pump diagnostics and generation/one-shot admission controls");

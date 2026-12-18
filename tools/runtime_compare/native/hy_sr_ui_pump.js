@@ -11,7 +11,7 @@ const TITLE_TYPE = BASE + 0x18a4e4, PANEL_TYPE = BASE + 0x1c9d20;
 const BUTTON_TYPE = BASE + 0x1c9e94;
 let listener = null;
 let navigationSnapshot = null, navigationSequence = 0;
-let selectorHyp = null, selectorHover = null;
+let selectorHyp = null, selectorOwner = null, selectorHover = null, selectorPost = null;
 const STAGES = [
     'no_pump', 'pump_seen', 'common_wait', 'wait_context',
     'owner_verified', 'title_verified', 'panel_verified', 'menu_verified', 'start_verified', 'ready'
@@ -74,7 +74,15 @@ function matches(site, expected) {
 
 rpc.exports = {
     progress() { return STAGES[stage]; },
-    latestTarget() { return navigationSnapshot; },
+    latestTarget() {
+        const target = navigationSnapshot;
+        if (target !== null && target === selectorPost) {
+            // A completed selector bracket is leased once, only until the
+            // next pump starts. Ordinary title/entry reads are unchanged.
+            selectorPost = navigationSnapshot = null;
+        }
+        return target;
+    },
     armSelectorHover(x, y) {
         const target = navigationSnapshot;
         if (selectorHover !== null || selectorHyp === null
@@ -84,7 +92,7 @@ rpc.exports = {
         // native event. Arming is observation only and never emits input.
         let queueEligible = false;
         try { queueEligible = u32(selectorHyp + 0x388) === 0; } catch (_) {}
-        selectorHover = {point: target.point, hyp: selectorHyp, queueEligible,
+        selectorHover = {point: target.point, hyp: selectorHyp, owner: selectorOwner, queueEligible,
             cursor: 'unknown', route: 'unknown', queue: 'unobserved'};
         return true;
     },
@@ -111,7 +119,7 @@ rpc.exports = {
         listener = Interceptor.attach(ptr(PUMP), {
             onEnter() {
                 if (terminal) return;
-                navigationSnapshot = null;
+                selectorPost = navigationSnapshot = null;
                 reached(1);
                 if (this.returnAddress.toUInt32() !== WAIT_RETURN) return;
                 reached(2);
@@ -130,7 +138,8 @@ rpc.exports = {
                         for (const surface of ['title','free_play_selector']) {
                             const observed = selectorHover;
                             const evidence = surface === 'free_play_selector' && observed !== null
-                                && hyp === observed.hyp ? (point, cursor, route, queue, witness, mode, count, exactSingle) => {
+                                && hyp === observed.hyp && owner === observed.owner
+                                ? (point, cursor, route, queue, witness, mode, count, exactSingle) => {
                                     if (observed.queue === 'exact_drained'
                                         || point[0] !== observed.point[0] || point[1] !== observed.point[1]) return;
                                     observed.cursor = cursor;
@@ -142,8 +151,12 @@ rpc.exports = {
                                 } : null;
                             const state = hySrFreePlayProbe({u32,u8}, ctx, surface, chartTag, evidence);
                             if (state !== null && navigationSequence < 0xfffffffe) {
-                                if (surface === 'free_play_selector') selectorHyp = hyp;
+                                if (surface === 'free_play_selector') {
+                                    selectorHyp = hyp;
+                                    selectorOwner = owner;
+                                }
                                 navigationSnapshot = {observation: ++navigationSequence, surface, ...state};
+                                if (this.selectorDrain) this.selectorDrain.entry = navigationSnapshot;
                                 break;
                             }
                         }
@@ -165,7 +178,8 @@ rpc.exports = {
             onLeave() {
                 const bracket = this.selectorDrain;
                 if (!bracket || terminal || bracket.observed !== selectorHover
-                    || selectorHover.queue === 'exact_drained') return;
+                    || selectorHover.queue === 'exact_drained'
+                    || !bracket.entry || bracket.entry !== navigationSnapshot) return;
                 const {ctx, observed, witness, mode} = bracket;
                 // 4167E4 may schedule 41B5F8 -> 416B80. Only observe the
                 // pending exact move's queue before/after the same pump;
@@ -179,6 +193,13 @@ rpc.exports = {
                         observed.queue = 'exact_drained';
                         observed.cursor = cursor;
                         observed.route = route;
+                        // The real return-side cursor and typed +58 path are
+                        // current even though queue drain alone proves no hit.
+                        if (cursor === 'point' && route === 'target'
+                            && bracket.entry === navigationSnapshot && navigationSequence < 0xfffffffe) {
+                            selectorPost = navigationSnapshot = {observation: ++navigationSequence,
+                                surface: 'free_play_selector', point, hovered: true};
+                        }
                     });
             }
         });

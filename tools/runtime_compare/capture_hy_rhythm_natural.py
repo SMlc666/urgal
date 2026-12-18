@@ -93,6 +93,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
             deadline = now() + budget
             while not unreadable() and inbox.empty() and now() < deadline:
                 row = nav.exports_sync.latest_target()
+                if point is not None and surface == "free_play_selector" and now() >= deadline:
+                    break  # A slow RPC cannot extend the existing selector hover budget.
                 if (type(row) is dict and row.keys() == {"observation","surface","point","hovered"}
                         and type(row["point"]) is list):
                     value = Target(row["observation"], row["surface"], tuple(row["point"]), row["hovered"])

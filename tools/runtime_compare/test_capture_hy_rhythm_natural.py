@@ -63,7 +63,7 @@ class HostTests(unittest.TestCase):
               bypass=False, coincident=False, final_stage="perform_verified",
               refused_before_hover=None, refused_after_hover=None,
               detach_before_hover=False, phase_before_press=None, hover_details=None,
-              mode="natural", wire_event="hy.rhythm.judgment"):
+              mode="natural", wire_event="hy.rhythm.judgment", late_selector_rpc=False):
         device = Device(targets, final_stage)
         pressed, stages = [], []
         stamp = 1000
@@ -77,6 +77,14 @@ class HostTests(unittest.TestCase):
                     return True
                 script.exports_sync.arm_selector_hover = arm
                 script.exports_sync.selector_hover_evidence = lambda: hover_details
+                prior_target = script.exports_sync.latest_target
+                def latest():
+                    nonlocal tick
+                    row = prior_target()
+                    if late_selector_rpc and row and row["surface"] == "free_play_selector" and row["hovered"]:
+                        tick += 2
+                    return row
+                script.exports_sync.latest_target = latest
             return script
 
         device.create_script = create
@@ -140,6 +148,11 @@ class HostTests(unittest.TestCase):
         (award, failure), pressed, stages = self.drive()
         self.assertEqual((award,failure,pressed),(MISS,None,[TITLE,SELECTOR]))
         self.assertEqual(stages,["attach","wait_title","wait_selector","wait_first_timeout","closed"])
+
+    def test_late_selector_rpc_never_sends_play_even_with_valid_hover(self):
+        result, pressed, stages = self.drive(late_selector_rpc=True)
+        self.assertEqual((result, pressed), ((None, "free_play_selector_input_refused"), [TITLE]))
+        self.assertNotIn("wait_first_timeout", stages)
 
     def test_predictive_stage_has_only_two_navigation_clicks_and_no_key(self):
         args = dict(mode="predictive", wire_event="hy.rhythm.key-window")
