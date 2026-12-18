@@ -5,6 +5,9 @@ extends SceneTree
 ## KOGADO_SR_DIR= URGAL_SR_DIR=/path/to/original godot --headless --audio-driver Dummy \
 ##   --script res://tests/kogado_hy/test_hy_meswin_story_x.gd
 ## Selects Simple through Option so weather/actor phases cannot impersonate a crop.
+## Append -- --auto-cadence to compare actual Auto button CPU pixels under
+## 30 Hz nominal deliveries and one coalesced 250 ms logical delivery.
+## This manual clock test does not measure host or device frame pacing.
 
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 const DT := 1.0 / 30
@@ -95,7 +98,8 @@ func _run() -> void:
 				and v.current_scene_alias == "a01" and v.time_hour == 18 and v.time_minute == 30 \
 				and v.date_month == 11 and v.date_day == 27 and v.active_bg == 1260:
 			print("TARGET pc=", v.pc, " deliveries=", tick, " confirms=", confirms)
-			await end(0 if _survey(v) else 4)
+			var ok := _survey_auto(v) if OS.get_cmdline_user_args().has("--auto-cadence") else _survey(v)
+			await end(0 if ok else 4)
 			return
 		if v.waiting_click or (v.revealing_text and not v.dispatch_override and v.pause_phase != v.Pause.RELEASED):
 			key(KEY_ENTER)
@@ -259,3 +263,103 @@ func _survey(v: SR01ScriptVM) -> bool:
 	print("MES_X_AUTHORED crop=", [back.size, frame.size], " phases=6+6 submits=", submissions[0])
 	return _need(advanced != bound and _wait_key(v) == advanced and p.engine.vm == v,
 		"later independent click advances, its release and following delivery do not advance again")
+
+
+# One delivery means one _process invocation, not a physical host/display stall.
+func _auto_set(pos: Vector2i, away: Vector2i, wanted: bool) -> bool:
+	_move(pos)
+	_button(pos, true)
+	if not _need(p.avg_auto_mode != wanted and p.surface_renderer.avg_has_capture(),
+			"Auto changes only on matching release"):
+		return false
+	_button(pos, false)
+	_move(away)
+	return _need(p.avg_auto_mode == wanted and not p.surface_renderer.avg_has_capture()
+		and (not wanted or (p.surface_renderer.has_painted_auto_animation()
+			and int(p.build_avg_render_state().auto_anim_tick) == 0)),
+		"ordinary Auto selection resets its own tile time")
+
+
+func _auto_samples(v: SR01ScriptVM, bound: Array, roi: Rect2i, guard: Rect2i,
+		deltas: Array[float]) -> Dictionary:
+	var static_guard := _img(guard)
+	var pixels: Array[PackedByteArray] = [_img(roi)]
+	var phases := [int(p.build_avg_render_state().auto_anim_tick)]
+	var counts: Array[int] = []
+	var submits := [0]
+	var on_changed := func() -> void: submits[0] += 1
+	p.framebuffer.texture.changed.connect(on_changed)
+	var coherent := true
+	var edges := 0
+	for dt in deltas:
+		var before: int = submits[0]
+		p._process(dt)
+		var n: int = submits[0] - before
+		var actual := _img(roi)
+		var changed: bool = actual != pixels.back()
+		coherent = coherent and _settled_wait(v, bound) and p.avg_auto_mode \
+			and _img(guard) == static_guard and n <= 1 and (not changed or n == 1) \
+			and (dt != 0.0 or (n == 0 and not changed))
+		edges += int(changed)
+		counts.append(n)
+		pixels.append(actual)
+		phases.append(int(p.build_avg_render_state().auto_anim_tick))
+	p.framebuffer.texture.changed.disconnect(on_changed)
+	return {"ok": coherent, "pixels": pixels, "phases": phases, "submits": counts, "edges": edges}
+
+
+func _survey_auto(v: SR01ScriptVM) -> bool:
+	var r := p.surface_renderer
+	var ui := r._avg_panels()
+	var button := r.subwin_rect("MesAuto")
+	var text_box := r.subwin_rect("MesText")
+	var left := maxi(button.position.x, text_box.end.x) if button.intersects(text_box) else button.position.x
+	var roi := Rect2i(Vector2i(left, button.position.y), Vector2i(button.end.x - left, button.size.y))
+	var guard := Rect2i(440, 140, 40, 40)
+	var away := Vector2i(420, 140)
+	var bound := _wait_key(v)
+	var node := ui.tree.node("MesAuto")
+	var props: Dictionary = node.get("props", {})
+	if not _need(ui.authored and int(props.get("PatSelected", 0)) == 3 \
+			and int(props.get("AnimeWait", 0)) == 3 and props.get("AnimeType") == "batRoundtrip" \
+			and roi.has_area() and Rect2i(Vector2i.ZERO, Vector2i(640, 480)).encloses(roi) \
+			and p.avg_mes_visible and not p.avg_auto_mode and not p.avg_skip_mode \
+			and not p.manual_mes_owns_input() and _settled_wait(v, bound) \
+			and p.config_state.effect_mode == 1 and not v.rain_active and not r.is_transition_active() \
+			and not r.stage_actors.motion_active() \
+			and p.avg_auto_accum + 0.8 < p.config_state.get_auto_advance_delay(),
+			"authored Auto geometry and settled wait extend past both measurements"):
+		return false
+	var pos := button.get_center()
+	if not _auto_set(pos, away, true):
+		return false
+	var nominal_deltas: Array[float] = []
+	nominal_deltas.resize(12)
+	nominal_deltas.fill(DT)
+	var nominal := _auto_samples(v, bound, roi, guard, nominal_deltas)
+	var a: PackedByteArray = nominal.pixels[0]
+	var b: PackedByteArray = nominal.pixels[3]
+	var c: PackedByteArray = nominal.pixels[6]
+	if not _need(nominal.ok and nominal.edges == 4 and a != b and b != c and a != c,
+			"nominal Auto pixels show three distinct submitted tiles"):
+		return false
+	for tick in range(13):
+		if not _need(nominal.phases[tick] == tick \
+				and nominal.pixels[tick] == [a, b, c, b, a][int(tick / 3)],
+				"nominal Auto traverses roundtrip without off-boundary changes"):
+			return false
+	if not _auto_set(pos, away, false) or not _auto_set(pos, away, true):
+		return false
+	var stall_deltas: Array[float] = [0.25, 0.0, 0.05, 0.1]
+	var stall := _auto_samples(v, bound, roi, guard, stall_deltas)
+	# The shared fractional clock isn't reset: 250 ms lands at tick 7 or 8, both C.
+	if not _need(stall.ok and stall.edges == 3 and stall.pixels == [a, c, c, b, a] \
+			and stall.phases[0] == 0 and stall.phases[1] in [7, 8] \
+			and stall.phases[2] == stall.phases[1] and stall.phases[3] == 9 \
+			and stall.phases[4] == 12 and stall.submits == [1, 0, 1, 1],
+			"250 ms delivery skips expired B and owes no draw on zero-delta"):
+		return false
+	print("MES_AUTO_AUTHORED nominal_deliveries=12 nominal_roi_edges=4 nominal_order=ABCBA",
+		" stall_deliveries=4 stall_roi_edges=3 stall_order=ACCBA stall_submits=1,0,1,1",
+		" logical_only=1")
+	return true
