@@ -177,6 +177,10 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
                               "inline_message_unavailable")
                 results.put_nowait((None, None, diagnostic))
 
+    # On the first-dialogue route, setup consumes the same receipt budget
+    # as observation. Leave the remaining outer subprocess budget for cleanup.
+    # Synchronous Frida setup/cleanup stalls can still hit that outer limit.
+    until = monotonic() + timeout if first_dialogue else None
     # This local, suspended spawn is the only entry to a process in this module.
     pid = device.spawn([str(exe)], cwd=str(cwd), stdio="pipe")
     session = None
@@ -196,7 +200,8 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
         if script.exports_sync.install(str(exe), rules) is not True:
             return None, "inline_site_unavailable"
         device.resume(pid)
-        until = monotonic()+timeout
+        if until is None:
+            until = monotonic() + timeout
         flow = []
         first = None
         bound_window = None
@@ -248,8 +253,9 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
                 with lock:
                     saw_command = bgm_command_seen
                 return None, "inline_bgm_call_timeout" if saw_command else "inline_bgm_command_timeout"
-            if first_dialogue and len(flow) == 2:
-                return None, "inline_dialogue_wait_timeout"
+            if first_dialogue:
+                return None, ("inline_dialogue_title_timeout", "inline_dialogue_start_timeout",
+                              "inline_dialogue_wait_timeout")[len(flow)]
             return None, "inline_route_timeout" if profile is not None else "inline_title_timeout"
     finally:
         # No PID lookup, no fallback. Kill only the child we just created.

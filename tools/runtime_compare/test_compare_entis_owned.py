@@ -1,5 +1,6 @@
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -19,6 +20,51 @@ class EntisOwnedTests(unittest.TestCase):
             result, status = owned.compare_owned(None, None, None, route="config")
         self.assertEqual((status, result["first"]["kind"]), (2, "entis_codec_unavailable"))
         command.assert_not_called()
+
+    def test_first_dialogue_timeouts_name_only_the_phase_and_stop(self):
+        phases = (("prepare", 55, "port_prepare_timeout"),
+                  ("native", 115, "native_capture_timeout"),
+                  ("import", 115, "port_import_timeout"),
+                  ("port", 85, "port_trace_timeout"))
+        for failing, budget, reason in phases:
+            for route in ("first_dialogue", "new_game"):
+                with self.subTest(phase=failing, route=route), tempfile.TemporaryDirectory() as scratch:
+                    run = Path(scratch)
+                    game = run / "game"
+                    (game / "system").mkdir(parents=True)
+                    fixture = b"generated fixture"
+                    (game / "yosuga.exe").write_bytes(fixture)
+                    (game / "system/yosuga.csx").write_bytes(fixture)
+                    digest = hashlib.sha256(fixture).hexdigest()
+                    reached = []
+
+                    def command(argv, timeout, **_):
+                        if "rev-parse" in argv:
+                            return SimpleNamespace(returncode=0, stdout=b"1" * 40)
+                        if "--quiet" in argv:
+                            return SimpleNamespace(returncode=0)
+                        stage = ("prepare" if Path(argv[1]).name == "prepare_entis_player.py" else
+                                 "native" if Path(argv[2]).name == "capture_entis_inline.py" else
+                                 "import" if "--import" in argv else "port")
+                        reached.append(stage)
+                        if stage == failing:
+                            self.assertEqual(timeout, budget)
+                            raise subprocess.TimeoutExpired(["private path"], timeout,
+                                                            output=b"private output", stderr=b"private log")
+                        return SimpleNamespace(returncode=0, stdout=b"synthetic native")
+
+                    with patch.object(owned, "os", SimpleNamespace(name="nt", environ={})), \
+                            patch.object(owned, "command", command), \
+                            patch.multiple(owned.native, EXE_SHA256=digest, CSX_SHA256=digest):
+                        args = (game, run / "godot", run)
+                        kwargs = {"route": route, "windows_codec": run / "codec.dll"}
+                        if route == "first_dialogue":
+                            self.assertEqual(owned.compare_owned(*args, **kwargs),
+                                             ({"status": "not_run", "first": {"kind": reason}}, 2))
+                        else:
+                            with self.assertRaises(subprocess.TimeoutExpired):
+                                owned.compare_owned(*args, **kwargs)
+                    self.assertEqual(reached, [p[0] for p in phases][:[p[0] for p in phases].index(failing) + 1])
 
     def test_config_is_explicit_and_stock_title_is_unchanged(self):
         for route, expected in (("title", ["title"]), ("config", ["title", "config"])):

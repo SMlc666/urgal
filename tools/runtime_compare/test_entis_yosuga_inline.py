@@ -526,11 +526,20 @@ class YosugaInlineTests(unittest.TestCase):
 
 
     def test_first_dialogue_uses_same_only_start_click(self):
-        for phase in ("correct", "premature", "reordered", "missing"):
+        for phase in ("correct", "premature", "reordered", "title_missing", "start_missing", "missing"):
             with self.subTest(phase=phase):
                 path = Path("fixture") / "yosuga.exe"
                 dev = Mock()
-                dev.spawn.return_value = 123
+                clock = [0]
+                budget_reads = []
+                class RecordingQueue(inline.Queue):
+                    def get(self, *, timeout):
+                        budget_reads.append(timeout)
+                        return super().get(block=False)
+                def spawn(*_, **_options):
+                    clock[0] += 6
+                    return 123
+                dev.spawn.side_effect = spawn
                 session = dev.attach.return_value
                 session.is_detached = False
                 script = session.create_script.return_value
@@ -538,7 +547,8 @@ class YosugaInlineTests(unittest.TestCase):
                 def emit(marker):
                     script.on.call_args.args[1]({"type": "send", "payload": marker}, None)
                 def resume(_):
-                    emit("title")
+                    if phase != "title_missing":
+                        emit("title")
                     if phase == "premature":
                         emit("new_game")
                 def tap(pid, *, size, point, before_press):
@@ -547,16 +557,24 @@ class YosugaInlineTests(unittest.TestCase):
                         return "native_input_unexpected_prior_event"
                     if phase == "reordered":
                         emit("dialogue_ready")
-                    emit("new_game")
+                    if phase != "start_missing":
+                        emit("new_game")
                     if phase == "correct":
                         emit("dialogue_ready")
                     return None
                 dev.resume.side_effect = resume
                 with patch.object(inline, "tap_owned_client", side_effect=tap) as click, \
-                        patch.object(inline, "tap_owned_escape") as escape:
-                    rows, reason = inline._owned(dev, path.parent, path, .03, ProcessLookupError,
+                        patch.object(inline, "tap_owned_escape") as escape, \
+                        patch.object(inline, "Queue", RecordingQueue), \
+                        patch.object(inline, "monotonic", lambda: clock[0]):
+                    rows, reason = inline._owned(dev, path.parent, path, 9, ProcessLookupError,
                                                  route="first_dialogue")
-                click.assert_called_once()
+                self.assertTrue(budget_reads)
+                self.assertEqual(set(budget_reads), {3})
+                if phase == "title_missing":
+                    click.assert_not_called()
+                else:
+                    click.assert_called_once()
                 escape.assert_not_called()
                 if phase == "correct":
                     self.assertIsNone(reason)
@@ -568,6 +586,8 @@ class YosugaInlineTests(unittest.TestCase):
                     self.assertIsNone(rows)
                     self.assertEqual(reason, {"premature": "native_input_unexpected_prior_event",
                                               "reordered": "inline_message_unavailable",
+                                              "title_missing": "inline_dialogue_title_timeout",
+                                              "start_missing": "inline_dialogue_start_timeout",
                                               "missing": "inline_dialogue_wait_timeout"}[phase])
                 rules = script.exports_sync.install.call_args.args[1]
                 self.assertEqual([rule["marker"] for rule in rules], ["title", "new_game", "dialogue_ready"])

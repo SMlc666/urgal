@@ -34,6 +34,17 @@ def command(argv, timeout, *, env=None, capture=False, diagnostics=False):
 def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_original_trace=None):
     if route not in ROUTE_PROFILES:
         return {"status": "not_run", "first": {"kind": "profile_unavailable"}}, 2
+    # Preserve historical timeout behavior for existing profiles. In the
+    # opt-in first-dialogue profile label timeouts at their own subprocess
+    # boundary, without surfacing TimeoutExpired argv, output, or stderr.
+    def attempt(argv, timeout, **kwargs):
+        try:
+            return command(argv, timeout, **kwargs)
+        except subprocess.TimeoutExpired:
+            if route != "first_dialogue":
+                raise
+            return None
+
     needs_codec = route != "title"
     if windows_codec is not None and (not needs_codec or os.name != "nt"):
         return {"status": "not_run", "first": {"kind": "unexpected_port_codec"}}, 2
@@ -58,15 +69,20 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
     prepare = [sys.executable, str(ROOT / "tools/prepare_entis_player.py")]
     if needs_codec:
         prepare += ["--windows-codec", str(windows_codec)] if os.name == "nt" else ["--linux-codec"]
-    if command(prepare, 55).returncode:
+    prepared = attempt(prepare, 55)
+    if prepared is None:
+        return {"status": "not_run", "first": {"kind": "port_prepare_timeout"}}, 2
+    if prepared.returncode:
         return {"status": "not_run", "first": {"kind": "port_prepare_failed"}}, 2
     trace_dir = run / "port"
     trace_dir.mkdir()
     # The original executable and Godot port start on this exact authored
     # fixture. The original trace contains no memory bytes or game assets.
     if prior_original_trace is None:
-        original = command([sys.executable, "-B", str(HERE / "capture_entis_inline.py"),
+        original = attempt([sys.executable, "-B", str(HERE / "capture_entis_inline.py"),
                             str(game), "--route", route], 115, capture=True, diagnostics=True)
+        if original is None:
+            return {"status": "not_run", "first": {"kind": "native_capture_timeout"}}, 2
         source_trace = original.stdout
     else:
         # Used to cross-check an existing authenticated native receipt on Linux.
@@ -88,7 +104,10 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
         location.mkdir()
         env[name] = str(location)
     base = [str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(ROOT)]
-    if command(base + ["--editor", "--import", "--quit"], 115, env=env).returncode:
+    imported = attempt(base + ["--editor", "--import", "--quit"], 115, env=env)
+    if imported is None:
+        return {"status": "not_run", "first": {"kind": "port_import_timeout"}}, 2
+    if imported.returncode:
         return {"status": "not_run", "first": {"kind": "port_import_failed"}}, 2
     env |= {"URGAL_RUNTIME_TRACE_DIR": trace_dir.as_posix(), "URGAL_RUNTIME_TRACE_BUILD": tree}
     if needs_codec:
@@ -112,7 +131,9 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
             args.append("--continue")
     else:
         args = ["--quit-after", "4500", "--", f"--game-dir={game}"]
-    port = command(base + ["--max-fps", "90"] + args, 105 if route == "config_return" else 85, env=env)
+    port = attempt(base + ["--max-fps", "90"] + args, 105 if route == "config_return" else 85, env=env)
+    if port is None:
+        return {"status": "not_run", "first": {"kind": "port_trace_timeout"}}, 2
     if port.returncode or not (trace_dir / "runtime.jsonl").is_file():
         return {"status": "not_run", "first": {"kind": "port_trace_unavailable"}}, 2
     with (trace_dir / "runtime.jsonl").open("rb") as right:
