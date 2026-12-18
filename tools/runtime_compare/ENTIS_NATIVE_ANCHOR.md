@@ -449,3 +449,21 @@ verified empty poll. It reports typed argument roles, not text equality;
 it emits no literal, length, hash or address. If it cannot witness the
 chain, the earlier empty-latch reason still applies. Neither one advances
 the semantic queue or certifies the first dialogue's readiness.
+
+### Inspect current text input separately from glyph entries
+
+The original `MessageSprite` has an embedded wide string at `+0x7d8`
+(vtable `0x529518`, pointer/units/capacity at
+`+0x7dc/+0x7e0/+0x7e4`; initialized empty at `0x47ed3c..0x47ed59`).
+Output appends input to this string (`0x4800ae..0x48010d`) independently
+of successful glyph generation into the `+0x738` vector. A missing
+generated entry or backing bitmap can leave that vector unchanged
+(`0x480281..0x48029b`, `0x480330..0x480339`).
+`ClearMessage` empties both (`0x480fb0..0x4810c8`); save restore also
+populates the string (`0x482344..0x4823a3`). Therefore this is the
+**current input buffer**, not necessarily the first authored page.
+A future typed read at the same owned poll could distinguish input
+present with no glyphs from both empty, by exposing only an enum after
+checking the header and bounds. Neither outcome proves first-page
+identity, a missing font, visual output, or readiness. No new
+observer or actual input-buffer observation was added here.
