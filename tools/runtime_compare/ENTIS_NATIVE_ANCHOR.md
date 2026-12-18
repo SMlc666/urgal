@@ -368,9 +368,26 @@ than checking a lone prompt flag and intentionally leaves a fast reveal
 unproven if no pending poll was sampled. This is not a general native
 generation ID for other waits or an automation of later clicks.
 
-The candidate outputs only the agreed logical marker (`dialogue_ready`
-in the generated fixture), not pointers, counters, raw script/lines, or
-images. The opt-in route maps it to
+The native counters are not inferred from assumed glyph timings.
+`MessageSprite` initializes an empty vector at +0x730, length +0x738, and
+sets +0x74c to 1 (0x47eca3, 0x47edeb); this empty sentinel must not pass.
+Appending a generated entry resizes the vector at 0x4802ab..0x4802d4;
+ClearMessage clears that vector and resets +0x74c to zero
+(0x480ffb..0x481001, 0x48105b), whereas FlushMessage writes the current
+length into +0x74c (0x480f91..0x480f98). The stock pending predicate uses
+an unsigned less-than; it is not evidence that an overshoot on the same
+active nonempty generation is valid. `showBlink` begins the prompt
+activation or writes transparency before setting the authored latch
+(0x2d522 / 0x2d574, then 0x2d5c7); this does not attest scanout.
+
+The observer emits the agreed logical marker (`dialogue_ready` in the
+generated fixture), not pointers, counters, raw script/lines, or images.
+On failure only, a fixed diagnostic can distinguish an invalid first latch
+before a witness from an armed wait that retired. After source and owner
+checks, the armed-wait reasons are ordered by the first failed invariant:
+total changed, reveal regressed, reveal exceeded total, or latch rose
+while pending. They never grant readiness. The opt-in route maps the
+logical marker to
 `dialogue.ready {"scene":"00_Z000","wait":"first_user_advance"}`, paired
 with the established authored Godot witness for this same first manual wait
 (`AdvScreen::hitret` at PC `0x14c54`, fully revealed, authored prompt

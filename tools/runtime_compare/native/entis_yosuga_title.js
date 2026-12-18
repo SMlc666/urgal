@@ -18,7 +18,8 @@ const TITLE_LOAD_RETURN = 0x27233;
 const LOAD_POLL_RETURN = 0x33cba;
 const FIRST_DIALOGUE_POLL = 0x14c9d;
 const DIALOGUE_PROBES = ['owner_missing', 'no_active_text', 'first_complete', 'armed',
-                         'first_ready', 'source_retired', 'owner_retired', 'reveal_retired'];
+                         'first_ready', 'first_invalid_latch', 'source_retired', 'owner_retired',
+                         'total_retired', 'regression_retired', 'overshoot_retired', 'early_latch_retired'];
 const BGM_CONTROL = '490044005f0056004f004c005f00420047004d000000';
 const BGM_ENTRY = 0x21e18;
 const BGM_CONTINUATION = 0x37b92;
@@ -326,7 +327,7 @@ rpc.exports = {
                                 else if (sample?.shown) {
                                     dialogueRetired = true;
                                     dialogueProbe(sample.total > 0 && sample.revealed === sample.total
-                                        ? 'first_ready' : 'reveal_retired');
+                                        ? 'first_ready' : 'first_invalid_latch');
                                 } else if (sample && sample.revealed < sample.total) {
                                     dialogue = sample;
                                     dialogueProbe('armed');
@@ -336,11 +337,13 @@ rpc.exports = {
                                 }
                                 return false;
                             }
+                            // Preserve rejection order; classify the first failed invariant only.
                             const retired = sample === null ? 'source_retired' :
                                 sample === false || dialogue.key !== sample.key ? 'owner_retired' :
-                                dialogue.total !== sample.total || sample.revealed < dialogue.revealed ||
-                                sample.revealed > sample.total || (sample.shown && sample.revealed < sample.total)
-                                    ? 'reveal_retired' : null;
+                                dialogue.total !== sample.total ? 'total_retired' :
+                                sample.revealed < dialogue.revealed ? 'regression_retired' :
+                                sample.revealed > sample.total ? 'overshoot_retired' :
+                                sample.shown && sample.revealed < sample.total ? 'early_latch_retired' : null;
                             if (retired) {
                                 // Cannot reuse a stale prompt or re-arm on another owner/generation.
                                 dialogueRetired = true;
