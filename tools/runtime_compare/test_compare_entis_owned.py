@@ -165,8 +165,8 @@ runpy.run_module('capture_entis_inline', run_name='__main__')
                 if code is None:
                     with self.assertRaises(subprocess.TimeoutExpired) as caught:
                         owned.command(argv, 2, env=env, capture=True, diagnostics=True)
-                    self.assertIn(b"synthetic_atexit_entered\n",
-                                  caught.exception.stderr.replace(b"\\r\n", b"\n"))
+                    self.assertIn(b"synthetic_atexit_entered",
+                                  caught.exception.stderr.splitlines())
                     if case == "dirty":
                         self.assertEqual(owned.dialogue_diagnostics(caught.exception.stderr)[:2],
                                          ("provider_close_begin", "start_seen"))
