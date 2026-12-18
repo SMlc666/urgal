@@ -13,7 +13,7 @@ engine profile. Avoid any song-, first-letter-, or note-specific function.
 | Natural timeout | `4414B2..4414EB` selects tier 0 on a normal unconsumed row (`+14h=0`, `+18h=0`) already behind the grace window. Outer ESI identifies the row, `[EBP-3Ch]` its ordinal. After the score/gauge calls `4414EB` changes the row state to 1. Authored automatic rows and lyric-only rows have separate branches and must not be recorded as a manual key or a natural miss. |
 | Actual score procedure | `4410E8`, EAX unit/EDX tier; independently read signed `unit+2018h` on entry/return. `44115F` actually adds the amount. Natural score call returns to `4414C8`, manual BAD/GOOD/GREAT return to `441920/441954/441977`. There is also a keyed tier-0 return at `4418EB`; it does not establish a natural timeout and the draft reducer deliberately excludes it. Gauge at `+2014h`, streak at `+201Ch`; first fresh 0/20/0 yields 0 for miss/BAD, 8 for GOOD, 35 for GREAT. Score caps at 999999999. |
 | Draw-list association | At `44174B..441792` the updater stores x, y, sprite, lane into the `unit+C00h` record (stride 16), then increments `unit+1C00h`. At the increment, EDI is already advanced 16, ESI still points to the chart row, and `[EBP-3Ch]` is the ordinal; the record for that row is `EDI-10h`. `441641..441667` sets up a fresh list (actual count clear at `441661`). A synchronous paint during list construction must use the row association valid for its exact list generation. |
-| Actual staff composition | `43F17C` receives the same unit in EAX and paints only during phase 3. Read x/y/sprite/lane from its current 16-byte list record in EBX. Actual clip-eligible glyph blit calls: `43F325` (head), `43F451/43F53D` (stem branches). A draw-state write, a submitted list record, or invalidation alone is not a composed note. The invalidation seen at `441746` is **before** that record is written; `4D6344` may call renderer paths synchronously. Do not credit a stale rect or prior row, or infer a complete paint from one clip. Composition is not physical presentation. |
+| Actual staff composition | `43F17C` receives the same unit in EAX and paints only during phase 3. Read x/y/sprite/lane from its current 16-byte list record in EBX. The note/stem blit is `43F325 → 4CCB54` (27×66 source); the letter overlay uses `43F451/43F53D → 4CC9A8` (lane 6 uses `43F53D`). A draw-state write, a submitted list record, or invalidation alone is not a composed note. The invalidation seen at `441746` is **before** that record is written; `4D6344` may call renderer paths synchronously. Do not credit a stale rect or prior row, or infer a complete paint from one clip. Composition is not physical presentation. |
 
 At `4416D9..4416F2`, lane baseline is looked up using lane modulo 10;
 submitted Y is baseline plus `4 * (state-1)` if state is greater than 1,
@@ -35,6 +35,18 @@ and composition. To prove no bounce, observe a qualified paint or explicit
 non-submission throughout the entire four-tick recovery, including both
 ends; missing, coalesced, unavailable and partial paints are unresolved.
 One displaced submit is not a trajectory. Keep raw pointers process-local.
+
+On the pinned SR01 Normal/manual first L (lane 6, sprite class 6), a
+same-generation slot-0 list record may request Y61 against baseline Y45.
+That is a geometry request, not evidence of composition. A renderer-only
+fault can preserve the list and the 0→35 GREAT score while drawing at Y45.
+The installed AVG mask-copy hook (`4D059C`) does not observe the rhythm
+staff. For an independent render witness, qualify a tightly owned staff
+crop of the same note and align baseline, displacement and recovery with
+the attributed native hit and its score. Use a renderer-only flat
+control with unchanged judgment; don't infer placement from invocations,
+refresh rate or capture duration. No keyed original render result is
+established by this source analysis.
 
 `test_hy_rhythm_receipt.py` checks these rules with **generated receipts
 only**; it does not start Free Play or simulate a live sample.
