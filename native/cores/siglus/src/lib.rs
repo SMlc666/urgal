@@ -610,12 +610,24 @@ mod tests {
         assert_eq!(entry, b"SCENE_DATA");
 
         // Path traversal, absolute path, and embedded NUL must be rejected.
-        assert!(matches!(client.read_all("../secret.txt"), Err(VfsError::InvalidPath(_))));
-        assert!(matches!(client.read_all("/etc/passwd"), Err(VfsError::InvalidPath(_))));
-        assert!(matches!(client.read_all("foo\0bar"), Err(VfsError::InvalidPath(_))));
+        assert!(matches!(
+            client.read_all("../secret.txt"),
+            Err(VfsError::InvalidPath(_))
+        ));
+        assert!(matches!(
+            client.read_all("/etc/passwd"),
+            Err(VfsError::InvalidPath(_))
+        ));
+        assert!(matches!(
+            client.read_all("foo\0bar"),
+            Err(VfsError::InvalidPath(_))
+        ));
 
         drop(client);
-        assert_eq!(store.open_handles, 0, "RAII VfsFileGuard must close handles");
+        assert_eq!(
+            store.open_handles, 0,
+            "RAII VfsFileGuard must close handles"
+        );
     }
 
     #[test]
@@ -760,7 +772,10 @@ mod tests {
                 struct_size: size_of::<UrgalStepResultV1>() as u32,
                 ..UrgalStepResultV1::default()
             };
-            assert_eq!((api.step.unwrap())(inst, 16_667, &mut step_res), URGAL_CORE_OK);
+            assert_eq!(
+                (api.step.unwrap())(inst, 16_667, &mut step_res),
+                URGAL_CORE_OK
+            );
             assert_eq!(step_res.frame_index, 1);
             assert_ne!(step_res.flags & URGAL_STEP_FLAG_FRAME_DIRTY, 0);
             assert_ne!(step_res.flags & URGAL_STEP_FLAG_IR_DIRTY, 0);
@@ -777,7 +792,10 @@ mod tests {
                 pixels: core::ptr::null(),
                 byte_len: 0,
             };
-            assert_eq!((api.acquire_framebuffer.unwrap())(inst, &mut fb_view), URGAL_CORE_OK);
+            assert_eq!(
+                (api.acquire_framebuffer.unwrap())(inst, &mut fb_view),
+                URGAL_CORE_OK
+            );
             assert_eq!(fb_view.width, 64);
             assert_eq!(fb_view.height, 48);
             assert_eq!(fb_view.pixel_format, URGAL_PIXEL_FORMAT_RGBA8888);
@@ -794,7 +812,10 @@ mod tests {
                 command_byte_len: 0,
                 textures: core::ptr::null(),
             };
-            assert_eq!((api.acquire_render_ir.unwrap())(inst, &mut ir_view), URGAL_CORE_OK);
+            assert_eq!(
+                (api.acquire_render_ir.unwrap())(inst, &mut ir_view),
+                URGAL_CORE_OK
+            );
             assert_eq!(ir_view.ir_version, 1);
             assert!(ir_view.command_byte_len > 0);
 
@@ -809,7 +830,10 @@ mod tests {
                 pixels: core::ptr::null(),
                 byte_len: 0,
             };
-            assert_eq!((api.acquire_texture.unwrap())(inst, 1, &mut tex_view), URGAL_CORE_OK);
+            assert_eq!(
+                (api.acquire_texture.unwrap())(inst, 1, &mut tex_view),
+                URGAL_CORE_OK
+            );
             assert_eq!(tex_view.width, 2);
             assert_eq!(tex_view.height, 2);
             (api.release_render_ir.unwrap())(inst, &ir_view);

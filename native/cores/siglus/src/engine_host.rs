@@ -547,6 +547,7 @@ impl EngineHost {
 
     pub fn shutdown(&mut self) {
         self.audio.shutdown();
-        self.host.log(URGAL_LOG_INFO, "urgal_siglus_core: instance destroyed");
+        self.host
+            .log(URGAL_LOG_INFO, "urgal_siglus_core: instance destroyed");
     }
 }
