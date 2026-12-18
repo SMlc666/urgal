@@ -45,8 +45,8 @@ class Device:
         nav = self.scripts == 0
         self.scripts += 1
 
-        def install(exe, cfg):
-            self.actions.append(("install", exe, nav))
+        def install(exe, cfg, use_space=False):
+            self.actions.append(("install", exe, nav, use_space))
             return nav and cfg == "SR01" or not nav and cfg["mode"] in ("natural", "predictive")
         return SimpleNamespace(exports_sync=SimpleNamespace(
             install=install, progress=lambda: self.phase,
@@ -64,7 +64,7 @@ class HostTests(unittest.TestCase):
               refused_before_hover=None, refused_after_hover=None,
               detach_before_hover=False, phase_before_press=None, hover_details=None,
               mode="natural", wire_event="hy.rhythm.judgment", late_selector_rpc=False,
-              arm_selector=True):
+              arm_selector=True, space_admission={"observation": 4, "thread": 17}):
         device = Device(targets, final_stage)
         pressed, stages = [], []
         stamp = 1000
@@ -77,6 +77,7 @@ class HostTests(unittest.TestCase):
                     self.assertEqual((x,y), SELECTOR)
                     return arm_selector
                 script.exports_sync.arm_selector_hover = arm
+                script.exports_sync.admit_selector_space = lambda after: space_admission if after == 3 else None
                 script.exports_sync.selector_hover_evidence = lambda: hover_details
                 prior_target = script.exports_sync.latest_target
                 def latest():
@@ -128,6 +129,20 @@ class HostTests(unittest.TestCase):
                 notify(payload)
             return "native_input_up_unverified" if point == failure_edge else None
 
+        def select_key(pid, *, expected_window, before_press):
+            self.assertEqual((pid, expected_window), (41, 99))
+            if early:
+                notify(payload)
+            if before_press() != 17:
+                return "selector_key_native_refused"
+            pressed.append("space")
+            device.phase = device.final_stage
+            nonlocal stamp
+            if not coincident:
+                stamp += 100
+            notify(payload)
+            return "selector_key_pair_unverified" if failure_edge == "space" else None
+
         tick = 0
         def now():
             nonlocal tick
@@ -137,10 +152,12 @@ class HostTests(unittest.TestCase):
         code = json.loads(host.PROFILE.read_text())["observer"]
         code["mode"] = mode
         with (patch.object(host, "tap_owned_client", side_effect=tap),
+              patch.object(host, "press_owned_selector_space", side_effect=select_key),
               patch.object(host, "foreground_owned_client", return_value=99),
               patch.object(host, "monotonic_ns", side_effect=now_ns)):
             value = host.observe(device, Path("/fixture"), Path("/fixture/SR.exe"), code, ValueError,
                                  progress=stages.append, now=now, wait=lambda _:None, timeout=5)
+        self.assertIn(("install", str(Path("/fixture/SR.exe")), True, mode == "predictive"), device.actions)
         self.assertEqual(device.actions[-2:], [("kill",41),("detach",)])
         self.assertEqual(stages[-1], "closed")
         return value, pressed, stages
@@ -161,13 +178,13 @@ class HostTests(unittest.TestCase):
         self.assertEqual((result, pressed), ((None, "free_play_selector_input_refused"), [TITLE]))
         self.assertNotIn("wait_first_timeout", stages)
 
-    def test_predictive_stage_has_only_two_navigation_clicks_and_no_key(self):
+    def test_predictive_stage_has_title_click_and_one_selector_space_but_no_note_key(self):
         args = dict(mode="predictive", wire_event="hy.rhythm.key-window")
         (award, failure), pressed, stages = self.drive(payload=PREDICTIVE, **args)
-        self.assertEqual((award, failure, pressed), (PREDICTIVE, None, [TITLE, SELECTOR]))
+        self.assertEqual((award, failure, pressed), (PREDICTIVE, None, [TITLE, "space"]))
         self.assertIn("observe_first_key_window", stages)
         (award, failure), pressed, _ = self.drive(payload="predictive_input_seen", **args)
-        self.assertEqual((award, failure, pressed), (None, "predictive_input_seen", [TITLE, SELECTOR]))
+        self.assertEqual((award, failure, pressed), (None, "predictive_input_seen", [TITLE, "space"]))
         for bad_wire in (dict(timing="ready"), dict(interior_good_interval=1),
                          dict(best_clean_candidate="bad"), dict(clock_source="wall_clock"), dict(key_sent=1)):
             (award, failure), _, _ = self.drive(payload={**PREDICTIVE, **bad_wire}, **args)
@@ -176,6 +193,17 @@ class HostTests(unittest.TestCase):
                                   ("predictive", "hy.rhythm.judgment", MISS)):
             (award, failure), _, _ = self.drive(mode=mode, payload=wrong, wire_event=wire)
             self.assertEqual((award, failure), (None, "observer_refused"))
+
+    def test_predictive_never_falls_back_to_pointer_or_credits_unverified_space(self):
+        args = dict(mode="predictive", wire_event="hy.rhythm.key-window", payload=PREDICTIVE)
+        for wrong in (None, {"observation": 3, "thread": 17}, {"observation": 4, "thread": 7},
+                      {"observation": 4, "thread": True}, {"observation": 4, "thread": 17, "raw": "private"}):
+            with self.subTest(wrong=wrong):
+                result, pressed, stages = self.drive(**args, space_admission=wrong)
+                self.assertEqual((result, pressed), ((None, "free_play_selector_input_refused"), [TITLE]))
+                self.assertIn("selector_key_native_refused", stages)
+        for extra in (dict(early=True), dict(failure_edge="space"), dict(coincident=True)):
+            self.assertIsNone(self.drive(**args, **extra)[0][0])
 
     def test_early_or_failed_release_prevents_receipt_credit(self):
         cases = (dict(early=True),dict(failure_edge=SELECTOR),dict(failure_edge=TITLE),dict(bypass=True))

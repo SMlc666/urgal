@@ -92,7 +92,8 @@ function hySrFreePlayProbe(m, ctx, surface, chartTag, evidence = null, detail = 
         }
         if (right - left < 3 || bottom - top < 3) return null;
         return { point: [Math.floor((left + right) / 2), Math.floor((top + bottom) / 2)],
-            hovered, hoverRoute, witness };
+            hovered, hoverRoute, witness, selector: surface === 'free_play_selector'
+                ? {hyp, form, root, panel: path[1]} : null };
     };
     try {
         const a = read(), b = read();
@@ -130,4 +131,42 @@ function hySrFreePlayProbe(m, ctx, surface, chartTag, evidence = null, detail = 
     } catch (_) {
         return null;
     }
+}
+
+// 4D91BC -> 4D66D0 selects the last eligible child, independent of the
+// pointer cache. A descendant with KeyControl consumes even without a handler.
+function hySrSelectorKeyWitness({u32,u8}, hyp, form, root, panel) {
+    const data = (p,n) => Number.isInteger(p) && p % 4 === 0 && p >= 0x10000
+        && p <= 0x80000000 - n && (p + n <= 0x400000 || p >= 0x651000);
+    const mode = u8(hyp + 0x2d8);
+    if (!data(panel, 0x110) || (mode !== 2 && mode !== 4) || u32(hyp + 0x388) !== 0
+        || u8(panel + 0x26) !== 1 || u32(panel + 0x108) !== 0x449390
+        || u32(panel + 0x10c) !== form) return null;
+    const witness = [mode, root, panel];
+    const seen = new Set([root]);
+    let p = root;
+    // Stock DFM uses only THyRGBPanel and THyRGBBtn. Unknown or cyclic live
+    // descendants are not admitted, even if their callback appears absent.
+    for (let depth = 0; depth < 8; depth++) {
+        const begin = u32(p + 0x34), end = u32(p + 0x38), len = end - begin;
+        if (len < 0 || len > 64 * 4 || len % 4 || (len > 0 && !data(begin, len))) return null;
+        witness.push(begin, end);
+        let child = 0;
+        for (let slot = end - 4; slot >= begin; slot -= 4) {
+            const candidate = u32(slot);
+            if (!data(candidate, 0x2c)) return null;
+            const enabled = u8(candidate + 0x24), visible = u8(candidate + 0x25);
+            witness.push(candidate, enabled, visible);
+            if (enabled && visible) { child = candidate; break; }
+        }
+        if (!child) return depth ? witness : null;
+        if ((!depth && child !== panel) || seen.has(child) || !data(child, 0x58)
+            || u32(child + 0x2c) !== p || u32(child + 0x54) !== 0) return null;
+        const type = u32(child), keyControl = u8(child + 0x26);
+        if ((type !== 0x5c9d20 && type !== 0x5c9e94) || keyControl !== (depth ? 0 : 1)) return null;
+        witness.push(type, keyControl);
+        seen.add(child);
+        p = child;
+    }
+    return null;
 }

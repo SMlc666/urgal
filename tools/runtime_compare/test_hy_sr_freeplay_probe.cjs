@@ -2,7 +2,7 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), vm = requ
 const source = fs.readFileSync(__dirname + '/native/hy_sr_freeplay_probe.js', 'utf8');
 const pump = fs.readFileSync(__dirname + '/native/hy_sr_ui_pump.js', 'utf8');
 const probe = vm.runInNewContext(source + '\nhySrFreePlayProbe');
-const f = (surface, change, hovered = true, viaPump = false, diagnose = null) => {
+const f = (surface, change, hovered = true, viaPump = false, diagnose = null, keyEnabled = false) => {
     const title = surface === 'title', hyp = 0x2100000, owner = 0x2101000, form = 0x2102000;
     const root = 0x2103000, panel = 0x2104000, menu = 0x2105000, btn = 0x2106000;
     const rank = 0x2106100, list = 0x2107000, rows = 0x2108000, str = 0x2109000;
@@ -44,10 +44,10 @@ const f = (surface, change, hovered = true, viaPump = false, diagnose = null) =>
     vm.runInNewContext(source + '\n' + pump, {ptr, rpc, send:()=>assert.fail('streamed target'),
         Interceptor:{attach(p,c) { assert.equal(p.toUInt32(),0x4167e4); callbacks=c; },flush(){}},
         Process:{platform:'windows',arch:'ia32',mainModule:{base:ptr(0x400000),size:0x251000,path}}});
-    assert.equal(rpc.exports.install(path,'SR01'),true);
+    assert.equal(rpc.exports.install(path,'SR01',keyEnabled),true);
     assert.equal(rpc.exports.latestTarget(),null);
     const hook = (returnAddress, between = null, contextOwner = owner) => {
-        const invocation = {returnAddress:ptr(returnAddress),
+        const invocation = {returnAddress:ptr(returnAddress),threadId:17,
             context:{eax:ptr(hyp),edx:ptr(contextOwner),ebx:ptr(contextOwner === owner ? ctx.ebx : contextOwner)}};
         callbacks.onEnter.call(invocation);
         if (between) between();
@@ -223,3 +223,52 @@ currentControl((m,h,c,x)=>m.set(m.hyp+0x32c,x+1)); // other cursor
 currentControl(m=>{const u=m.u32; let n=0; m.u32=p=>p===m.hyp+0x32c ? u(p)+n++ : u(p);});
 currentControl(m=>{const u=m.u32; m.u32=p=>{if (p===m.btn) throw Error("stale"); return u(p);};},true);
 console.log("Hy Free Play selector: nine fresh-read negative controls");
+
+const selectorKey = (change, keyEnabled=true) =>
+    f('free_play_selector', m=>{
+        const roots = 0x2118000, kids = 0x2119000;
+        m.set(m.root+0x34,roots).set(m.root+0x38,roots+4).set(roots,m.panel);
+        m.set(m.panel+0x34,kids).set(m.panel+0x38,kids+4).set(kids,m.btn);
+        m.set(m.panel+0x26,1).set(m.panel+0x108,0x449390).set(m.panel+0x10c,m.form);
+        m.set(m.hyp+0x2d8,2);
+    }, false, true, (rpc,m,ctx,hook,target)=>{
+        assert.equal(target.hovered,false); // No pointer admission.
+        const changedObservation = change?.(m,hook,ctx,target);
+        const seq = changedObservation ?? target.observation;
+        const receipt = rpc.admitSelectorSpace(seq);
+        if (receipt) {
+            assert.equal(receipt.observation > seq,true);
+            assert.equal(receipt.thread,17);
+        }
+        assert.equal(rpc.admitSelectorSpace(seq),null);
+        return receipt !== null;
+    }, keyEnabled);
+assert.equal(selectorKey(null),true);
+assert.equal(selectorKey(m=>{m.set(m.hyp+0x2d8,4);}),true);
+assert.equal(selectorKey(m=>{
+    // A disabled top sibling cannot take keyboard focus; don't use mouse order.
+    m.set(m.root+0x38,0x2118008).set(0x2118004,m.rank);
+}),true);
+assert.equal(selectorKey(null,false),false);
+[
+    (m,h,c,t)=>t.observation-1,
+    m=>{m.set(m.hyp+0x2d8,1);},
+    m=>{m.set(m.hyp+0x388,1);},
+    m=>{m.set(0x583954,m.form);},
+    m=>{m.set(m.form+0x70,0);},
+    m=>{m.set(m.form+0x80,0);},
+    m=>{m.set(m.btn+0x148,0);},
+    m=>{m.set(m.panel+0x25,0);},
+    m=>{m.set(m.panel+0x26,0);},
+    m=>{m.set(m.panel+0x108,0x4492ec);}, // Exit instead of the KeyDown handler.
+    m=>{m.set(m.panel+0x10c,m.owner);},
+    m=>{m.set(m.btn+0x26,1);}, // A child consumes even with a nil handler.
+    m=>{m.set(m.panel+0x34,0x2119008).set(m.panel+0x38,0x2119004);},
+    m=>{m.set(m.panel+0x38,0x2119000+65*4);},
+    m=>{m.set(m.btn+0x34,0x2119000).set(m.btn+0x38,0x2119004);}, // cycle
+    m=>{m.set(m.root+0x38,0x2118008).set(0x2118004,m.rank)
+        .set(m.rank+0x24,1).set(m.rank+0x25,1);}, // active modal above the selector
+    m=>{let reads=0; const u=m.u32; m.u32=p=>p===0x2119000 && ++reads===2 ? m.rank : u(p);},
+    (m,hook)=>{hook(0x42198b);}, // stale typed state after a different native pump
+].forEach((negative,i)=>assert.equal(selectorKey(negative),false,'Space negative '+i));
+console.log('Hy Free Play selector: stock Space is independently admitted; 19 fail-closed controls');

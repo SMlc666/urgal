@@ -190,3 +190,68 @@ def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_pre
     finally:
         success = send(0x0004)  # Always release a button pressed by this driver.
     return None if success and u.GetForegroundWindow() == window else "native_input_up_unverified"
+
+
+class _GuiThreadInfo(C.Structure):
+    _fields_ = [("size", DWORD), ("flags", DWORD),
+                *[(name, HANDLE) for name in ("active", "focus", "capture", "menu", "move_size", "caret")],
+                ("caret_rect", _Rect)]
+
+
+class _Key(C.Structure):
+    _fields_ = [("vk", C.c_uint16), ("scan", C.c_uint16), ("flags", DWORD),
+                ("time", DWORD), ("extra", C.c_size_t)]
+
+
+class _InputPayload(C.Union):
+    _fields_ = [("mouse", _Mouse), ("key", _Key)]
+
+
+class _KeyboardInput(C.Structure):
+    _fields_ = [("type", DWORD), ("payload", _InputPayload)]
+
+
+def press_owned_selector_space(pid, *, expected_window, before_press, size=(640, 480), api=None):
+    """One normal Space pair on the owned focused chart selector; never retry a down."""
+    u = api if api is not None else _user()
+    if api is None:
+        u.GetGUIThreadInfo.argtypes = [DWORD, C.POINTER(_GuiThreadInfo)]
+        u.GetGUIThreadInfo.restype = C.c_int
+        u.GetAsyncKeyState.argtypes = [C.c_int]
+        u.GetAsyncKeyState.restype = C.c_int16
+
+    def ready():
+        pid_out, rect = DWORD(), _Rect()
+        if not expected_window or u.GetForegroundWindow() != expected_window:
+            return None
+        thread = u.GetWindowThreadProcessId(expected_window, C.byref(pid_out))
+        info = _GuiThreadInfo(size=C.sizeof(_GuiThreadInfo))
+        if (not thread or pid_out.value != pid or not u.IsWindowVisible(expected_window)
+                or not u.GetGUIThreadInfo(thread, C.byref(info))
+                or info.active != expected_window or info.focus != expected_window or info.flags
+                or info.capture or info.menu or info.move_size
+                or not u.GetClientRect(expected_window, C.byref(rect))
+                or (rect.left, rect.top, rect.right, rect.bottom) != (0, 0, *size)
+                or any(u.GetAsyncKeyState(vk) & 0x8000 for vk in (0x20, 0x10, 0x11, 0x12, 0x5b, 0x5c))):
+            return None
+        return thread
+
+    thread = ready()
+    if thread is None:
+        return "selector_key_focus_refused"
+    admitted_thread = before_press()
+    if type(admitted_thread) is not int or admitted_thread != thread:
+        return "selector_key_native_refused"
+    if ready() != thread or u.GetForegroundWindow() != expected_window:
+        return "selector_key_focus_refused"
+    down, up = (_KeyboardInput(1, _InputPayload(key=_Key(vk=0x20, flags=flags))) for flags in (0, 2))
+    pair = (_KeyboardInput * 2)(down, up)
+    length = C.sizeof(_KeyboardInput)
+    if length != C.sizeof(_Input):
+        return "selector_key_layout_refused"
+    count = u.SendInput(2, C.cast(pair, C.POINTER(_Input)), length)
+    if count == 1:  # Cleanup of our down only; no second down and never a pass.
+        u.SendInput(1, C.cast(C.byref(up), C.POINTER(_Input)), length)
+    if count != 2 or u.GetForegroundWindow() != expected_window:
+        return "selector_key_pair_unverified"
+    return None

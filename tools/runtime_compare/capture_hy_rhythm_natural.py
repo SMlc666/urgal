@@ -14,7 +14,7 @@ from capture_hy_inline import TITLE_TIMEOUT, VERSION, verified_game
 from native import hy_sr_rhythm as rhythm, hy_sr_ui_pump as ui
 from native.hy_rhythm_receipt import Row
 from native.hy_sr_freeplay_navigation import Target, run_free_play_route
-from native.windows_game_input import foreground_owned_client, tap_owned_client
+from native.windows_game_input import foreground_owned_client, press_owned_selector_space, tap_owned_client
 
 PROFILE = Path(__file__).with_name("profiles") / "hy_sr_rhythm_natural.json"
 
@@ -72,7 +72,7 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
         native.on("message", receipt)
         nav.load()
         native.load()
-        if (nav.exports_sync.install(str(exe), config["tag"]) is not True
+        if (nav.exports_sync.install(str(exe), config["tag"], predictive) is not True
                 or native.exports_sync.install(str(exe), config) is not True):
             return None, "site_unavailable"
         progress("wait_title")
@@ -198,6 +198,33 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
 
         tap.count = 0
 
+        native_key_thread = None
+
+        def admit_space(after):
+            nonlocal native_key_thread
+            if unreadable() or not inbox.empty() or native.exports_sync.progress() != "waiting_free_play":
+                return None
+            result = nav.exports_sync.admit_selector_space(after)
+            if (type(result) is not dict or result.keys() != {"observation", "thread"}
+                    or type(result["thread"]) is not int or not 0 < result["thread"] < 2**32):
+                return None
+            native_key_thread = result["thread"]
+            return result["observation"]
+
+        def press_space(gate):
+            nonlocal play_arm_ns
+
+            def stamped_gate():
+                nonlocal play_arm_ns
+                if not gate() or unreadable() or not inbox.empty():
+                    return None
+                play_arm_ns = monotonic_ns() - start
+                return native_key_thread
+
+            error = press_owned_selector_space(child, expected_window=bound_window, before_press=stamped_gate)
+            progress("observe_first_key_window" if error is None else error)
+            return error
+
         def await_perform(_seq):
             nonlocal award, observer_failure
             target = config["target"]
@@ -227,7 +254,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                 return not unreadable()
             return False
 
-        outcome = run_free_play_route(await_target, tap, await_perform)
+        outcome = run_free_play_route(await_target, tap, await_perform,
+                                      selector_key=(press_space, admit_space) if predictive else None)
         if outcome != "perform":
             progress_state = native.exports_sync.progress()
             if progress_state in ("waiting_free_play", "free_play_entered", "perform_verified",
@@ -281,7 +309,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game", type=Path)
     parser.add_argument("--observe-first-key-window", action="store_true",
-                        help="observe native poll and chart eligibility only; never sends a key")
+                        help="start selector with Space; observe chart eligibility without rhythm keys")
     args = parser.parse_args()
     closed = False
 
