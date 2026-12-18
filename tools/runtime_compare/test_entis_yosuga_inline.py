@@ -33,6 +33,7 @@ function ptr(address) {
     }
     return {
         toUInt32: () => address,
+        toInt32: () => address | 0,
         readU32: () => read(4).readUInt32LE(),
         readDouble: () => read(8).readDoubleLE(),
         readByteArray: read
@@ -63,7 +64,11 @@ if (output.ready) {
         if (step.family === 'script.call') {
             hooks.get(0x41aa50).call({context: {eax: ptr(step.entry), ebp: ptr(step.ctx)}});
         } else {
-            hooks.get(0x45bcc0).onEnter.call({returnAddress: ptr(step.caller), context: {edi: ptr(step.ctx)}});
+            const listener = hooks.get(0x45bcc0);
+            const invocation = {returnAddress: ptr(step.caller), context: {edi: ptr(step.ctx),
+                ecx: ptr(step.window ?? 0x50100), esp: ptr(step.esp ?? 0x70000)}};
+            listener.onEnter.call(invocation);
+            if (step.retval !== undefined) listener.onLeave.call(invocation, ptr(step.retval));
         }
     }
 }
@@ -224,6 +229,41 @@ class YosugaInlineTests(unittest.TestCase):
             with self.subTest(value=value, fault=fault):
                 self.assertEqual(run(step(), config, numeric(value, fault=fault), numeric(),
                                      route=bgm_route)["messages"], ["title", "config", "context_unavailable"])
+        def command(*, retval=0, ident="ID_VOL_BGM", notification=3, position=60,
+                    window=0x50100, caller=0x448615, wrong_pc=False, wrong_context=False,
+                    invalid_vtable=False):
+            s = _Snapshot()
+            s.words(s.saved + 0x1C, 0x2702F if wrong_pc else 0x37622)
+            s.mem[s.image + 0x37604] = s.mem[s.image + 0x27011]
+            record, string = 0x70300, 0x70400
+            s.words(s.esp + 4, record)
+            s.words(record, 0x52AF20 + int(invalid_vtable))
+            s.words(record + 8, string, len(ident))
+            s.words(record + 0x24, notification, position)
+            s.mem[string] = (ident + "\0").encode("utf-16le")
+            return dict(step(s, caller=caller), retval=retval, window=window,
+                        ctx=s.edi + 4 if wrong_context else s.edi)
+
+        result = run(step(), config, command(position=0xdeadbeef), numeric(), route=bgm_route)
+        self.assertEqual(result["installs"], sites)
+        self.assertEqual(result["messages"], ["title", "config",
+                                             {"marker": "bgm_command", "notification": 3},
+                                             {"marker": "bgm_submitted", "step": 60}])
+        self.assertEqual(run(step(), config, command(notification=5, position=0),
+                             route=bgm_route)["messages"], ["title", "config",
+                                 {"marker": "bgm_command", "notification": 5}])
+        for invalid in (command(retval=4, invalid_vtable=True), command(ident="ID_VOL_SFX"),
+                        command(window=0x50104), command(caller=0x448FF0),
+                        command(wrong_pc=True), command(wrong_context=True)):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(run(step(), config, invalid, route=bgm_route)["messages"],
+                                 ["title", "config"])
+        for invalid in (command(invalid_vtable=True), command(notification=6)):
+            self.assertEqual(run(step(), config, invalid, route=bgm_route)["messages"],
+                             ["title", "config", "bgm_command_context_unavailable"])
+        self.assertEqual(run(step(), config, dict(numeric(), ctx=0x40004), route=bgm_route)["messages"],
+                         ["title", "config"])
+
         for altered in ({"value": "raw_pointer"}, {"continuation": 0x3621E},
                         {"entry": 0x21E19}, {"stack_slot": 2}):
             with self.subTest(altered=altered):
@@ -432,7 +472,14 @@ class YosugaInlineTests(unittest.TestCase):
             ("max", dict(movement, step=256), None),
             ("early", movement, "native_input_unexpected_prior_event"),
             ("focus_lost", movement, "native_input_foreground_refused"),
-            ("absent", None, "inline_bgm_submission_timeout"),
+            ("absent", None, "inline_bgm_command_timeout"),
+            ("command_only", None, "inline_bgm_call_timeout"),
+            ("scalar_only", movement, "inline_bgm_submission_without_command"),
+            ("thumb", movement, "inline_bgm_thumb_release"),
+            ("drag", movement, "inline_bgm_not_rail_action"),
+            ("duplicate", movement, "inline_bgm_command_duplicate"),
+            ("invalid_command", movement, "inline_bgm_command_invalid"),
+            ("early_command", movement, "native_input_unexpected_prior_event"),
             ("typed_content_missing", "bgm_submitted", "inline_message_unavailable"),
             ("boolean", dict(movement, step=True), "inline_message_unavailable"),
             ("negative", dict(movement, step=-1), "inline_message_unavailable"),
@@ -440,6 +487,7 @@ class YosugaInlineTests(unittest.TestCase):
             ("not_integral", dict(movement, step=60.0), "inline_message_unavailable"),
             ("wrong_marker", dict(movement, marker="config"), "inline_message_unavailable"),
             ("extra_fields", dict(movement, extra="untrusted"), "inline_message_unavailable"),
+            ("command_unavailable", "bgm_command_context_unavailable", "inline_bgm_command_context_unavailable"),
             ("unavailable", "context_unavailable", "inline_context_unavailable"),
         ):
             with self.subTest(name=name):
@@ -463,13 +511,24 @@ class YosugaInlineTests(unittest.TestCase):
                         send("config")
                         if name == "early":
                             send(payload)
+                        if name == "early_command":
+                            send({"marker": "bgm_command", "notification": 3})
                         return None
-                    if name == "early":
+                    if name in ("early", "early_command"):
                         self.assertFalse(before_press())
                         return "native_input_unexpected_prior_event"
                     if name == "focus_lost":
                         return "native_input_foreground_refused"
                     self.assertTrue(before_press())
+                    if name in ("measured", "zero", "max", "command_only",
+                                "thumb", "drag", "duplicate", "invalid_command"):
+                        action = 5 if name == "thumb" else 4 if name == "drag" else 3
+                        receipt = {"marker": "bgm_command", "notification": action}
+                        if name == "invalid_command":
+                            receipt["notification"] = True
+                        send(receipt)
+                        if name == "duplicate":
+                            send(receipt)
                     if payload is not None:
                         send(payload)
                     return None
