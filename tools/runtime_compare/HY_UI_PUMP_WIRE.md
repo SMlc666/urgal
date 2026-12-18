@@ -70,3 +70,28 @@ The pinned SR executable enters the SROP.mpg playback routine from
 asset's MPEG-1 video stream lasts 188.95 seconds. Leave it unmodified and
 allow 230 seconds for title readiness; the 100-second VM wait starts
 only after the normal Start click. Timeout still never authorizes input.
+
+## Authored title hover: what input and playback attest
+
+Run `tests/kogado_hy/test_hy_ui_sounds.gd` with Godot, `--headless
+--audio-driver Dummy`, and `URGAL_SR_DIR` pointing to a privately staged
+authored SR fixture. Leave `KOGADO_SR_DIR` unset so the isolated host does
+not launch before the fixture is ready. Without the resource variable this
+entry point still runs the asset-free UI and channel tests.
+
+The authored test sends an ordinary buttonless viewport motion into Start
+after an off-control motion. It verifies one named sound request, nonzero
+decoded 44.1 kHz PCM, and the dedicated software player and configured
+gain. A stationary pointer cannot retrigger it. Zero volume must still
+decode and start transport but leave it at -100 dB. Removing only the
+title-hover request or only the transport Play call yields separate
+`request_missing` and `playback_missing` results.
+
+In the pinned original build, the title mouse-enter handler (0x442e30)
+requests the named system sound before writing the focus tag. The shared
+system-sound routine (0x419280) can report success when its audio owner is
+absent, and it can publish the sample key after a failed buffer Play.
+Neither focus, a named buffer, nor the sample key is playback evidence.
+The existing UI-pump observation therefore cannot make this an original
+audio comparison. The port test does not measure the output waveform,
+speaker playback, timing, or Android.
