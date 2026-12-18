@@ -11,7 +11,7 @@ const TITLE_TYPE = BASE + 0x18a4e4, PANEL_TYPE = BASE + 0x1c9d20;
 const BUTTON_TYPE = BASE + 0x1c9e94;
 let listener = null;
 let navigationSnapshot = null, navigationSequence = 0;
-let selectorHyp = null, selectorOwner = null, selectorHover = null, selectorPost = null;
+let selectorBinding = null, offeredSelector = null, selectorHover = null;
 const STAGES = [
     'no_pump', 'pump_seen', 'common_wait', 'wait_context',
     'owner_verified', 'title_verified', 'panel_verified', 'menu_verified', 'start_verified', 'ready'
@@ -72,29 +72,59 @@ function matches(site, expected) {
     return bytes.length === expected.length && bytes.every((byte, index) => byte === expected[index]);
 }
 
+// Never serve a previously observed hover to the host. The previous
+// pump's diagnostic can remain true after the active route changes.
+function sameFields(a, b) {
+    return a.length === b.length && a.every((value, i) => value === b[i]);
+}
+
+function readBoundSelector(binding) {
+    const state = hySrFreePlayProbe({u32,u8}, binding.ctx, 'free_play_selector', binding.chartTag, null, true);
+    return state && sameFields(state.witness, binding.witness) ? state : null;
+}
+
 rpc.exports = {
     progress() { return STAGES[stage]; },
     latestTarget() {
-        const target = navigationSnapshot;
-        if (target !== null && target === selectorPost) {
-            // A completed selector bracket is leased once, only until the
-            // next pump starts. Ordinary title/entry reads are unchanged.
-            selectorPost = navigationSnapshot = null;
+        const arm = selectorHover;
+        if (arm === null) {
+            if (navigationSnapshot?.surface === 'free_play_selector' && selectorBinding !== null)
+                offeredSelector = {target: navigationSnapshot, binding: selectorBinding};
+            return navigationSnapshot;
         }
-        return target;
+        if (arm.spent || arm.revoked || navigationSequence >= 0xfffffffe) return null;
+        try {
+            const before = hySrSelectorCursor(u32, arm.binding.ctx.hyp);
+            const current = readBoundSelector(arm.binding);
+            const after = hySrSelectorCursor(u32, arm.binding.ctx.hyp);
+            // A changed or unreadable binding must not be reused (even if
+            // the allocator subsequently reuses all old addresses).
+            if (!current) { arm.revoked = true; return null; }
+            if (!current.hovered || !sameFields(current.point, arm.point)
+                || !sameFields(before, arm.point) || !sameFields(after, arm.point))
+                return null;
+            arm.spent = true;
+            return {observation: ++navigationSequence, surface: 'free_play_selector',
+                point: current.point, hovered: true};
+        } catch (_) {
+            arm.revoked = true;
+            return null;
+        }
     },
     armSelectorHover(x, y) {
-        const target = navigationSnapshot;
-        if (selectorHover !== null || selectorHyp === null
-            || target === null || target.surface !== 'free_play_selector'
-            || target.point[0] !== x || target.point[1] !== y) return false;
-        // A FIFO record cannot count when the arm starts with a pending
-        // native event. Arming is observation only and never emits input.
-        let queueEligible = false;
-        try { queueEligible = u32(selectorHyp + 0x388) === 0; } catch (_) {}
-        selectorHover = {point: target.point, hyp: selectorHyp, owner: selectorOwner, queueEligible,
-            cursor: 'unknown', route: 'unknown', queue: 'unobserved'};
-        return true;
+        if (selectorHover !== null || offeredSelector === null) return false;
+        const {target, binding} = offeredSelector;
+        if (target.point[0] !== x || target.point[1] !== y) return false;
+        try {
+            const state = readBoundSelector(binding);
+            if (!state || !sameFields(state.point, target.point)) return false;
+            // The queue is diagnostic only; a preexisting event is
+            // ineligible for that diagnostic, not a current hover read.
+            const queueEligible = u32(binding.ctx.hyp + 0x388) === 0;
+            selectorHover = {point: target.point, binding, queueEligible, spent: false, revoked: false,
+                cursor: 'unknown', route: 'unknown', queue: 'unobserved'};
+            return true;
+        } catch (_) { return false; }
     },
     selectorHoverEvidence() {
         const observed = selectorHover;
@@ -119,7 +149,8 @@ rpc.exports = {
         listener = Interceptor.attach(ptr(PUMP), {
             onEnter() {
                 if (terminal) return;
-                selectorPost = navigationSnapshot = null;
+                navigationSnapshot = null;
+                selectorBinding = null;
                 reached(1);
                 if (this.returnAddress.toUInt32() !== WAIT_RETURN) return;
                 reached(2);
@@ -138,7 +169,7 @@ rpc.exports = {
                         for (const surface of ['title','free_play_selector']) {
                             const observed = selectorHover;
                             const evidence = surface === 'free_play_selector' && observed !== null
-                                && hyp === observed.hyp && owner === observed.owner
+                                && hyp === observed.binding.ctx.hyp && owner === observed.binding.ctx.owner
                                 ? (point, cursor, route, queue, witness, mode, count, exactSingle) => {
                                     if (observed.queue === 'exact_drained'
                                         || point[0] !== observed.point[0] || point[1] !== observed.point[1]) return;
@@ -149,13 +180,18 @@ rpc.exports = {
                                     if (observed.queueEligible && exactSingle)
                                         this.selectorDrain = {ctx, observed, witness, mode};
                                 } : null;
-                            const state = hySrFreePlayProbe({u32,u8}, ctx, surface, chartTag, evidence);
+                            const state = hySrFreePlayProbe({u32,u8}, ctx, surface, chartTag, evidence, true);
                             if (state !== null && navigationSequence < 0xfffffffe) {
-                                if (surface === 'free_play_selector') {
-                                    selectorHyp = hyp;
-                                    selectorOwner = owner;
+                                if (surface === 'free_play_selector')
+                                    selectorBinding = {ctx, chartTag, witness: state.witness};
+                                const prior = observed?.binding || offeredSelector?.binding;
+                                if (prior && (surface !== 'free_play_selector'
+                                    || !sameFields(state.witness, prior.witness))) {
+                                    if (observed) observed.revoked = true;
+                                    offeredSelector = null;
                                 }
-                                navigationSnapshot = {observation: ++navigationSequence, surface, ...state};
+                                navigationSnapshot = {observation: ++navigationSequence, surface,
+                                    point: state.point, hovered: state.hovered};
                                 if (this.selectorDrain) this.selectorDrain.entry = navigationSnapshot;
                                 break;
                             }
@@ -193,13 +229,6 @@ rpc.exports = {
                         observed.queue = 'exact_drained';
                         observed.cursor = cursor;
                         observed.route = route;
-                        // The real return-side cursor and typed +58 path are
-                        // current even though queue drain alone proves no hit.
-                        if (cursor === 'point' && route === 'target'
-                            && bracket.entry === navigationSnapshot && navigationSequence < 0xfffffffe) {
-                            selectorPost = navigationSnapshot = {observation: ++navigationSequence,
-                                surface: 'free_play_selector', point, hovered: true};
-                        }
                     });
             }
         });

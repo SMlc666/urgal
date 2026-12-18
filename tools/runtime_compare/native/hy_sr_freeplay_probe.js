@@ -1,7 +1,14 @@
 'use strict';
 // Profile-only typed state for the digest-pinned Hy SR.exe. No hooks or input.
-// Use from the existing 4167E4 common-wait interceptor, on the game thread.
-function hySrFreePlayProbe(m, ctx, surface, chartTag, evidence = null) {
+// Bind in the existing common-wait interceptor. The owned test driver can
+// re-read the selector during its bounded, one-shot hover check.
+function hySrSelectorCursor(u32, hyp) {
+    // 419680 stores a sprite origin from a sampled client cursor.
+    const shift = (u32(hyp + 0x328) | 0) >= 4 ? 15 : 0;
+    return [(u32(hyp + 0x32c) | 0) + shift, (u32(hyp + 0x330) | 0) + shift];
+}
+
+function hySrFreePlayProbe(m, ctx, surface, chartTag, evidence = null, detail = false) {
     const {u32, u8} = m;
     const {hyp, owner, ebx, returnAddress} = ctx;
     const PANEL = 0x5c9d20, BUTTON = 0x5c9e94;
@@ -99,10 +106,7 @@ function hySrFreePlayProbe(m, ctx, surface, chartTag, evidence = null) {
                 const route = a.hoverRoute === b.hoverRoute ? a.hoverRoute : 'unknown';
                 let cursor = 'unknown', queue = 'unobserved', exactSingle = false;
                 const atPoint = (x, y) => x === a.point[0] && y === a.point[1];
-                // 419680 stores a sprite origin from a sampled client cursor.
-                const spriteShift = (u32(hyp + 0x328) | 0) >= 4 ? 15 : 0;
-                const x = (u32(hyp + 0x32c) | 0) + spriteShift;
-                const y = (u32(hyp + 0x330) | 0) + spriteShift;
+                const [x, y] = hySrSelectorCursor(u32, hyp);
                 cursor = atPoint(x, y) ? 'point' : 'elsewhere';
                 // Move record at FIFO front only. A pump may acquire and drain
                 // a message internally; unread/past events are not evidence.
@@ -122,7 +126,7 @@ function hySrFreePlayProbe(m, ctx, surface, chartTag, evidence = null) {
                 evidence(a.point, cursor, route, queue, a.witness, mode, count, exactSingle);
             } catch (_) { /* optional diagnostic never blocks admission */ }
         }
-        return { point: a.point, hovered: a.hovered };
+        return detail ? a : { point: a.point, hovered: a.hovered };
     } catch (_) {
         return null;
     }

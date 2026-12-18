@@ -181,9 +181,12 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                 return "native_input_foreground_refused"
             if playing:
                 try:
-                    nav.exports_sync.arm_selector_hover(*point)
+                    armed = nav.exports_sync.arm_selector_hover(*point) is True
                 except Exception:
-                    pass  # Not part of the original readiness or click gate.
+                    armed = False
+                if not armed:
+                    progress("selector_input_hover_binding_unavailable")
+                    return "native_input_unexpected_prior_event"
             error = tap_owned_client(child, size=(640,480), point=point, before_press=admit,
                                      recheck=True, expected_window=bound_window, uncoalesced_move=playing)
             if error is None:

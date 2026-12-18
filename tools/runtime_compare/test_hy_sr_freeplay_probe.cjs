@@ -123,8 +123,8 @@ const selectorEvidence = (route, qkind = "empty", existing = false) =>
         if (qkind !== "empty") pushMove(qkind === "exact");
         hook(ctx.returnAddress);
         const after = rpc.latestTarget();
-        assert.equal(after.hovered,route === "target");
-        assert.deepEqual(after.point,a.point);
+        assert.equal(after?.hovered ?? false,route === "target");
+        if (after) assert.deepEqual(after.point,a.point);
         return JSON.parse(JSON.stringify(rpc.selectorHoverEvidence()));
     });
 assert.deepEqual(selectorEvidence("root_other"),{cursor:"point",route:"root_other",queue:"unobserved"});
@@ -153,16 +153,23 @@ const bracketed = (variant) =>
             if (variant === "capture") m.set(m.panel+0x54,m.btn);
             if (variant === "changed_mode") m.set(m.hyp+0x2d8,4);
         });
-        if (variant === "invalidated") hook(0x42198b);
+        if (variant === "invalidated" || variant === "hover_lost") hook(0x42198b);
+        if (variant === "hover_lost") m.set(m.panel+0x58,0);
+        if (variant === "stale_next_entry") {
+            // The next entry clears the earlier lease and observes a
+            // transient empty route; by the RPC the route is current again.
+            m.set(m.panel+0x58,0);
+            hook(ctx.returnAddress,()=>m.set(m.panel+0x58,m.btn));
+        }
         const receipt = rpc.latestTarget();
-        if (variant === "hit") {
-            assert.deepEqual(JSON.parse(JSON.stringify(receipt)), {
-                observation:a.observation+2,surface:"free_play_selector",point:[x,y],hovered:true
-            });
-            assert.equal(rpc.latestTarget(),null); // The post receipt is one-shot.
+        if (["hit","invalidated","pending","multiple","other","prearm","unrelated","changed_mode","reenter",
+             "wrong_nested_owner","stale_next_entry"].includes(variant)) {
+            assert.equal(receipt.observation > a.observation,true,variant);
+            assert.deepEqual(JSON.parse(JSON.stringify(receipt.point)),[x,y],variant);
+            assert.equal(receipt.hovered,true,variant);
+            assert.equal(rpc.latestTarget(),null); // Exactly one current hover credit.
         } else {
-            assert.equal(receipt?.hovered ?? false,false);
-            if (variant === "invalidated") assert.equal(receipt,null);
+            assert.equal(receipt,null,variant);
         }
         const result = JSON.parse(JSON.stringify(rpc.selectorHoverEvidence()));
         if (variant === "hit") {
@@ -183,4 +190,36 @@ assert.deepEqual(bracketed("invalidated"),{cursor:"point",route:"target",queue:"
 assert.deepEqual(bracketed("cursor_off"),{cursor:"elsewhere",route:"target",queue:"exact_drained"});
 for (const name of ["wrong_owner","reenter","wrong_nested_owner"])
     assert.deepEqual(bracketed(name),{cursor:"point",route:"selector_empty",queue:"exact"},name);
-console.log("Hy Free Play selector: 15 same-pump diagnostics and generation/one-shot admission controls");
+assert.deepEqual(bracketed("hover_lost"),{cursor:"point",route:"target",queue:"exact_drained"});
+assert.deepEqual(bracketed("stale_next_entry"),{cursor:"point",route:"target",queue:"exact_drained"});
+console.log("Hy Free Play selector: queue diagnostics and independent current hover controls");
+
+function currentControl(change, recover = false) {
+    return f("free_play_selector",null,false,true,(rpc,m,ctx,hook,a)=>{
+        const [x,y] = a.point;
+        // Lose the ordinary snapshot before arming. The still-current same
+        // typed selector is revalidated; no entry or post receipt is needed.
+        hook(0x42198b);
+        assert.equal(rpc.armSelectorHover(x,y),true);
+        m.set(m.panel+0x58,m.btn).set(m.hyp+0x32c,x).set(m.hyp+0x330,y);
+        const values = [...m], u32 = m.u32;
+        change(m,hook,ctx,x,y);
+        assert.equal(rpc.latestTarget(),null);
+        if (recover) {
+            m.clear();
+            for (const [key,value] of values) m.set(key,value);
+            m.u32 = u32;
+            assert.equal(rpc.latestTarget(),null); // Revoked binding never revives.
+        }
+    });
+}
+currentControl(m=>m.set(0x583954,m.form),true); // active owner changed
+currentControl(m=>m.set(m.form+0x70,0),true); // inactive phase
+currentControl(m=>m.set(m.form+0x64,m.rank),true); // replaced object
+currentControl(m=>m.set(m.str,0x32305253),true); // wrong chart
+currentControl(m=>m.set(m.btn+0x68,21),true); // different point
+currentControl(m=>m.set(m.panel+0x58,0)); // no current hover
+currentControl((m,h,c,x)=>m.set(m.hyp+0x32c,x+1)); // other cursor
+currentControl(m=>{const u=m.u32; let n=0; m.u32=p=>p===m.hyp+0x32c ? u(p)+n++ : u(p);});
+currentControl(m=>{const u=m.u32; m.u32=p=>{if (p===m.btn) throw Error("stale"); return u(p);};},true);
+console.log("Hy Free Play selector: nine fresh-read negative controls");
