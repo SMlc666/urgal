@@ -36,9 +36,11 @@ Expand-Archive -LiteralPath "$zip" -DestinationPath "$godotRoot"
 $godot = Join-Path $godotRoot 'Godot_v4.7-stable_win64_console.exe'
 
 # Only tracked source and generated fixtures; no game, secrets, or artifacts.
-$source = Join-Path $root 'source.tar'
-git archive "--output=$source" HEAD apps/entis/godot_port
-tar.exe -xf "$source" -C "$root"
+$source = Join-Path $root 'source.zip'
+git archive --format=zip "--output=$source" HEAD apps/entis/godot_port
+# Use the same Windows archive API as the pinned Godot ZIP. Git's GNU tar
+# can parse an absolute drive letter as a remote archive host.
+Expand-Archive -LiteralPath "$source" -DestinationPath "$root"
 $project = Join-Path $root 'apps/entis/godot_port'
 $bin = Join-Path $project 'tools/bin/windows'
 New-Item -ItemType Directory -Path "$bin" -Force | Out-Null
