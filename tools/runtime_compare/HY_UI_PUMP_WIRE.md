@@ -95,3 +95,25 @@ Neither focus, a named buffer, nor the sample key is playback evidence.
 The existing UI-pump observation therefore cannot make this an original
 audio comparison. The port test does not measure the output waveform,
 speaker playback, timing, or Android.
+
+### Title music and Load release: captured software mixer frames
+
+Use the same fixture with an isolated Godot project:
+
+```bash
+env -u KOGADO_SR_DIR godot --headless --audio-driver Dummy --path . \
+  --script tools/runtime_compare/drivers/hy_title_mix.gd -- "$URGAL_SR_DIR"
+```
+
+The driver taps separate software mixer buses for the title BGM and system
+UI sound. It requires actual finite mixer frames for both active and quiet
+controls: title music with no click, music muted, no activation on Load
+button down, a live system cue on matching release with continuous music,
+and a muted click whose transport still starts. No slot is selected. The
+driver reports fixed phase labels only, not the captured audio.
+
+In authored runs the probe passed repeatedly. Rerouting only the live title
+music or only the still-playing Load release cue away from its expected
+bus produced separate missing-signal results. This does not establish
+original native playback, output at a speaker, Android behavior, or
+waveform or timing parity.
