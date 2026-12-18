@@ -42,6 +42,7 @@ class AuthoredHyPortSmoke(unittest.TestCase):
             "actor_normal": b"ACTOR_WEATHER simple=false changes=[8, 75, 75, 10] phases=[8, 75, 10]\n",
             "actor_simple": b"ACTOR_WEATHER simple=true changes=[0, 0, 0, 10] phases=[0, 0, 10]\n",
             "dialogue_crop": b"MES_X_AUTHORED crop=[(540, 120), (545, 120)] phases=6+6 submits=16\n",
+            "a01_skip": b"HY_A01_AUTHORED_SKIP=ctrl_release_and_unread\n",
         }
 
     def invoke(self, args, root, run, env, *, timeout, capture=False):
@@ -80,7 +81,8 @@ class AuthoredHyPortSmoke(unittest.TestCase):
     def test_exact_commands_no_original_and_isolated_children(self):
         self.assertEqual(self.exercise(), ("PASS", 0))
         self.assertEqual([call[0] for call in self.calls],
-                         ["port-setup"] * 4 + ["hover", "title_mix", "actor_normal", "actor_simple", "dialogue_crop"])
+                         ["port-setup"] * 4 + ["hover", "title_mix", "actor_normal", "actor_simple", "dialogue_crop",
+                                              "a01_skip"])
         self.assertEqual(self.calls[3][1][-3:], ["--editor", "--import", "--quit"])
         base = [str(self.godot), "--headless", "--audio-driver", "Dummy", "--path", str(self.root)]
         expect = (
@@ -89,19 +91,21 @@ class AuthoredHyPortSmoke(unittest.TestCase):
             ["--script", "res://tests/kogado_hy/test_hy_actor_story_weather.gd"],
             ["--script", "res://tests/kogado_hy/test_hy_actor_story_weather.gd", "--", "--simple"],
             ["--script", "res://tests/kogado_hy/test_hy_meswin_story_x.gd"],
+            ["--script", "res://tests/kogado_hy/test_hy_authored_skip_live.gd"],
         )
-        for index, (_, args, env, capture, timeout) in enumerate(self.calls[-5:]):
+        for index, (_, args, env, capture, timeout) in enumerate(self.calls[-6:]):
             self.assertEqual(args, base + expect[index])
             self.assertEqual(env.get("URGAL_SR_DIR"), None if index == 1 else str(self.game))
             self.assertTrue(capture)
             self.assertEqual(timeout, 105)
-        self.assertEqual(len({call[2]["APPDATA"] for call in self.calls[-5:]}), 5)
+        self.assertEqual(len({call[2]["APPDATA"] for call in self.calls[-6:]}), 6)
         self.assertEqual(self.log.getvalue().splitlines(), [
             "HY_PORT_AUTHORED_CASE=hover:PASS",
             "HY_PORT_AUTHORED_CASE=title_mix:PASS",
             "HY_PORT_AUTHORED_CASE=actor_normal:PASS",
             "HY_PORT_AUTHORED_CASE=actor_simple:PASS",
             "HY_PORT_AUTHORED_CASE=dialogue_crop:PASS",
+            "HY_PORT_AUTHORED_CASE=a01_skip:PASS",
             "HY_PORT_AUTHORED_TREE=" + "d" * 40,
         ])
 
@@ -127,6 +131,13 @@ class AuthoredHyPortSmoke(unittest.TestCase):
         self.receipts["dialogue_crop"] = self.receipts["dialogue_crop"].replace(b"6+6", b"1+1")
         self.assertEqual(self.exercise(), ("DIALOGUE_CROP_FAILED", 1))
         self.assertNotIn("dialogue_crop:PASS", self.log.getvalue())
+
+    def test_skip_release_alone_cannot_certify_unread_and_private_lines_are_not_quoted(self):
+        self.receipts["a01_skip"] = b"HY_A01_AUTHORED_SKIP=ctrl_release\\nprivate child detail\\n"
+        self.assertEqual(self.exercise(), ("A01_SKIP_FAILED", 1))
+        self.assertEqual(self.calls[-1][0], "a01_skip")
+        self.assertNotIn("a01_skip:PASS", self.log.getvalue())
+        self.assertNotIn("private child detail", self.log.getvalue())
 
     def test_actor_failure_publishes_only_allowlisted_fixed_reason(self):
         self.actor_failure = (4, b"private path from child\nHY_ACTOR_WEATHER_FAILURE=eye_phases_short\n")

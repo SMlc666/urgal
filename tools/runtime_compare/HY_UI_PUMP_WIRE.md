@@ -125,10 +125,18 @@ The opt-in path restores only the existing verified encrypted Hy cache; a
 miss stops without a Drive request. It runs the Godot port, never the
 original executable. The cases include authored viewport hover,
 independent title music and release-audio mixing, and room effects in
-Normal and Simple, and six intermediate phases each for closing and reopening
-the dialogue box. The room driver checks separate eye, wing, rain and
+Normal and Simple, six intermediate phases each for closing and reopening
+the dialogue box, and the A01 Ctrl-release and read-only Skip behavior. The room driver checks separate eye, wing, rain and
 clock regions in submitted pixels. Omitting only the eye or wing renderer
 was detected while the respective logical timers and other effects
 continued; Simple intentionally leaves just the clock active in those
 regions. It does not measure live display cadence, device audio or
 cross-implementation agreement.
+
+The A01 Skip case reaches the same authored room wait as the calendar
+regression through Title and ordinary viewport controls. It separates release
+of held Ctrl from the toolbar latch: key-up discards a partly charged wait,
+while a continuously selected toolbar traverses two actually completed
+operands after reloading the saved read ledger and stops at the first unseen
+operand. This is a port-only software-input check, not a measurement of
+physical keyboard delivery or original live timing.
