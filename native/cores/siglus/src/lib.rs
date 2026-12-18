@@ -623,7 +623,7 @@ mod tests {
             Err(VfsError::InvalidPath(_))
         ));
 
-        drop(client);
+        let _ = client;
         assert_eq!(
             store.open_handles, 0,
             "RAII VfsFileGuard must close handles"

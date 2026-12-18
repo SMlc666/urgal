@@ -472,14 +472,10 @@ pub fn validate_core_api_v1(api: &UrgalCoreApiV1) -> bool {
         & (urgal_render_mode_bit(URGAL_RENDER_MODE_RENDER_IR)
             | urgal_render_mode_bit(URGAL_RENDER_MODE_HYBRID)))
         != 0;
-    if needs_ir
+    !(needs_ir
         && (api.acquire_render_ir.is_none()
             || api.release_render_ir.is_none()
-            || api.acquire_texture.is_none())
-    {
-        return false;
-    }
-    true
+            || api.acquire_texture.is_none()))
 }
 
 /// Single exported C ABI entrypoint required by `UrgalCoreLoader`.

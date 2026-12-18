@@ -365,8 +365,11 @@ impl RenderBackend for UrgalRenderIrBackend {
             push_json_vec4(&mut json, pass_clear)?;
             json.push_str(",\"commands\":[");
 
-            let mut cmd_in_pass = 0usize;
-            for (_, sp) in ordered.iter().filter(|(_, s)| s.pass_kind == pass_kind) {
+            for (cmd_in_pass, (_, sp)) in ordered
+                .iter()
+                .filter(|(_, s)| s.pass_kind == pass_kind)
+                .enumerate()
+            {
                 if cmd_in_pass > 0 {
                     json.push(',');
                 }
@@ -422,7 +425,6 @@ impl RenderBackend for UrgalRenderIrBackend {
                     sp.sorter_layer, sp.sorter_order, sp.sprite_id
                 );
 
-                cmd_in_pass += 1;
                 total_cmds = total_cmds.saturating_add(1);
             }
 
@@ -563,7 +565,7 @@ impl RenderBackend for CpuFramebufferBackend {
             float_to_u8(frame.clear_color[2]),
             float_to_u8(frame.clear_color[3]),
         ];
-        for px in self.pixels.chunks_exact_mut(4) {
+        for px in self.pixels.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&clear);
         }
 
