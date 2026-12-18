@@ -1,0 +1,292 @@
+#ifndef URGAL_CORE_API_H
+#define URGAL_CORE_API_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "urgal_vfs_api.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/**
+ * Urgal Dynamic Core C ABI (Layer 2 — On-Demand dlopen Engine Cores)
+ *
+ * Each engine core shared library (e.g. liburgal_siglus_core.so) exports a
+ * single C symbol `urgal_core_get_api` and is loaded selectively on demand
+ * with RTLD_NOW | RTLD_LOCAL (or LoadLibraryExW on Windows).
+ *
+ * All structs are strictly C11 / Rust #[repr(C)] compatible with explicit
+ * `struct_size` fields for forward-compatible ABI validation.
+ */
+#define URGAL_CORE_ABI_VERSION_1 1u
+#define URGAL_CORE_EXPORT_SYMBOL "urgal_core_get_api"
+
+#if defined(_WIN32) || defined(__CYGWIN__)
+#  define URGAL_CORE_API __declspec(dllexport)
+#elif defined(__GNUC__) || defined(__clang__)
+#  define URGAL_CORE_API __attribute__((visibility("default")))
+#else
+#  define URGAL_CORE_API
+#endif
+
+typedef enum UrgalCoreStatus {
+    URGAL_CORE_OK               =  0,
+    URGAL_CORE_ERR_INVALID_ARG  = -1,
+    URGAL_CORE_ERR_UNSUPPORTED  = -2,
+    URGAL_CORE_ERR_NOT_FOUND    = -3,
+    URGAL_CORE_ERR_IO           = -4,
+    URGAL_CORE_ERR_OUT_OF_MEM   = -5,
+    URGAL_CORE_ERR_ABI_MISMATCH = -6,
+    URGAL_CORE_ERR_INTERNAL     = -7
+} UrgalCoreStatus;
+
+typedef enum UrgalEngineKind {
+    URGAL_ENGINE_UNKNOWN   = 0,
+    URGAL_ENGINE_SIGLUS    = 1,
+    URGAL_ENGINE_ENTIS_GLS = 2,
+    URGAL_ENGINE_KOGADO_HY = 3,
+    URGAL_ENGINE_MOCK      = 1000
+} UrgalEngineKind;
+
+typedef enum UrgalNls {
+    URGAL_NLS_SHIFT_JIS    = 0, /* CP932 / Japanese */
+    URGAL_NLS_GBK          = 1, /* CP936 / Simplified Chinese */
+    URGAL_NLS_BIG5         = 2, /* CP950 / Traditional Chinese */
+    URGAL_NLS_EUC_KR       = 3, /* CP949 / Korean */
+    URGAL_NLS_UTF8         = 4,
+    URGAL_NLS_WINDOWS_1252 = 5
+} UrgalNls;
+
+typedef enum UrgalRenderMode {
+    URGAL_RENDER_MODE_CPU_FRAMEBUFFER = 0,
+    URGAL_RENDER_MODE_RENDER_IR       = 1,
+    URGAL_RENDER_MODE_HYBRID          = 2
+} UrgalRenderMode;
+
+#define URGAL_RENDER_MODE_BIT(mode) (1u << (uint32_t)(mode))
+#define URGAL_RENDER_MODE_KNOWN_MASK                           \
+    (URGAL_RENDER_MODE_BIT(URGAL_RENDER_MODE_CPU_FRAMEBUFFER) | \
+     URGAL_RENDER_MODE_BIT(URGAL_RENDER_MODE_RENDER_IR) |       \
+     URGAL_RENDER_MODE_BIT(URGAL_RENDER_MODE_HYBRID))
+
+typedef enum UrgalPixelFormat {
+    URGAL_PIXEL_FORMAT_RGBA8888 = 0,
+    URGAL_PIXEL_FORMAT_BGRA8888 = 1,
+    URGAL_PIXEL_FORMAT_RGB888   = 2,
+    URGAL_PIXEL_FORMAT_R8       = 3
+} UrgalPixelFormat;
+
+typedef enum UrgalLogLevel {
+    URGAL_LOG_TRACE = 0,
+    URGAL_LOG_DEBUG = 1,
+    URGAL_LOG_INFO  = 2,
+    URGAL_LOG_WARN  = 3,
+    URGAL_LOG_ERROR = 4
+} UrgalLogLevel;
+
+typedef enum UrgalPointerEventKind {
+    URGAL_POINTER_MOVE  = 0,
+    URGAL_POINTER_DOWN  = 1,
+    URGAL_POINTER_UP    = 2,
+    URGAL_POINTER_WHEEL = 3
+} UrgalPointerEventKind;
+
+typedef enum UrgalMouseButton {
+    URGAL_MOUSE_BUTTON_NONE   = 0,
+    URGAL_MOUSE_BUTTON_LEFT   = 1,
+    URGAL_MOUSE_BUTTON_RIGHT  = 2,
+    URGAL_MOUSE_BUTTON_MIDDLE = 3
+} UrgalMouseButton;
+
+typedef enum UrgalKeyEventKind {
+    URGAL_KEY_UP     = 0,
+    URGAL_KEY_DOWN   = 1,
+    URGAL_KEY_REPEAT = 2
+} UrgalKeyEventKind;
+
+#define URGAL_INPUT_MOD_SHIFT (1u << 0)
+#define URGAL_INPUT_MOD_CTRL  (1u << 1)
+#define URGAL_INPUT_MOD_ALT   (1u << 2)
+#define URGAL_INPUT_MOD_META  (1u << 3)
+
+#define URGAL_STEP_FLAG_FRAME_DIRTY    (1u << 0)
+#define URGAL_STEP_FLAG_IR_DIRTY       (1u << 1)
+#define URGAL_STEP_FLAG_AUDIO_ACTIVE   (1u << 2)
+#define URGAL_STEP_FLAG_QUIT_REQUESTED (1u << 3)
+
+typedef struct UrgalCoreInstance UrgalCoreInstance;
+
+typedef struct UrgalHostCallbacksV1 {
+    uint32_t struct_size;
+    uint32_t reserved;
+    void*    user_data;
+
+    /* Optional structured log sink. */
+    void (*log)(void* user_data, uint32_t level, const char* msg_utf8, size_t msg_len);
+
+    /* Optional window title update notification. */
+    void (*set_window_title)(void* user_data, const char* title_utf8, size_t title_len);
+
+    /* Optional quit notification from inside the core. */
+    void (*request_quit)(void* user_data, int32_t exit_code);
+
+    /* Optional monotonic clock in microseconds. */
+    uint64_t (*monotonic_time_us)(void* user_data);
+} UrgalHostCallbacksV1;
+
+typedef struct UrgalCreateDescV1 {
+    uint32_t struct_size;
+    uint32_t engine_kind;       /* UrgalEngineKind */
+    uint32_t nls;               /* UrgalNls */
+    uint32_t render_mode;       /* UrgalRenderMode */
+    uint32_t viewport_width;
+    uint32_t viewport_height;
+    uint32_t audio_sample_rate; /* e.g. 44100 or 48000; 0 = core default */
+    uint32_t audio_channels;    /* e.g. 2 (stereo); 0 = core default */
+    const char* game_root_utf8; /* Optional logical VFS root or physical path */
+    const char* save_root_utf8; /* Optional writable save root */
+    const UrgalVfsV1* vfs;      /* Universal Layer-1 VFS callback table */
+    const UrgalHostCallbacksV1* host_callbacks; /* Optional host callbacks */
+} UrgalCreateDescV1;
+
+typedef struct UrgalStepResultV1 {
+    uint32_t struct_size;
+    uint32_t flags;             /* Bitmask of URGAL_STEP_FLAG_* */
+    uint64_t frame_index;
+    uint32_t next_poll_hint_ms; /* Suggested delay before next step (0 = immediate) */
+    int32_t  exit_code;
+} UrgalStepResultV1;
+
+typedef struct UrgalFramebufferViewV1 {
+    uint32_t struct_size;
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride_bytes;
+    uint32_t pixel_format;      /* UrgalPixelFormat */
+    uint32_t reserved;
+    uint64_t generation;
+    const uint8_t* pixels;
+    size_t   byte_len;
+} UrgalFramebufferViewV1;
+
+typedef struct UrgalTextureViewV1 {
+    uint32_t struct_size;
+    uint32_t texture_id;
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride_bytes;
+    uint32_t pixel_format;      /* UrgalPixelFormat */
+    uint64_t generation;
+    const uint8_t* pixels;
+    size_t   byte_len;
+} UrgalTextureViewV1;
+
+typedef struct UrgalRenderIrViewV1 {
+    uint32_t struct_size;
+    uint32_t ir_version;
+    uint32_t command_count;
+    uint32_t texture_count;
+    uint64_t generation;
+    const uint8_t* command_bytes;
+    size_t   command_byte_len;
+    const UrgalTextureViewV1* textures;
+} UrgalRenderIrViewV1;
+
+typedef struct UrgalCoreApiV1 {
+    uint32_t abi_version;            /* Must equal URGAL_CORE_ABI_VERSION_1 */
+    uint32_t struct_size;            /* Must be >= sizeof(UrgalCoreApiV1) */
+    uint32_t engine_kind;            /* UrgalEngineKind */
+    uint32_t supported_render_modes; /* Bitmask of URGAL_RENDER_MODE_BIT(...) */
+    const char* core_name_utf8;
+    const char* core_version_utf8;
+
+    /* Lifecycle (required). */
+    int32_t (*create)(const UrgalCreateDescV1* desc, UrgalCoreInstance** out_instance);
+    void    (*destroy)(UrgalCoreInstance* instance);
+    int32_t (*step)(UrgalCoreInstance* instance, uint64_t dt_us, UrgalStepResultV1* out_result);
+
+    /* CPU framebuffer output (required when CPU_FRAMEBUFFER or HYBRID is supported). */
+    int32_t (*acquire_framebuffer)(UrgalCoreInstance* instance, UrgalFramebufferViewV1* out_view);
+    void    (*release_framebuffer)(UrgalCoreInstance* instance, const UrgalFramebufferViewV1* view);
+
+    /* Render IR + texture output (required when RENDER_IR or HYBRID is supported). */
+    int32_t (*acquire_render_ir)(UrgalCoreInstance* instance, UrgalRenderIrViewV1* out_view);
+    void    (*release_render_ir)(UrgalCoreInstance* instance, const UrgalRenderIrViewV1* view);
+    int32_t (*acquire_texture)(UrgalCoreInstance* instance, uint32_t texture_id, UrgalTextureViewV1* out_view);
+
+    /*
+     * Pull interleaved IEEE-754 float32 PCM audio frames [-1.0, 1.0].
+     * Returns number of frames written (>= 0), or negative UrgalCoreStatus on error.
+     * May be NULL if the core does not produce audio.
+     */
+    int32_t (*audio_pull_f32)(
+        UrgalCoreInstance* instance,
+        float* out_interleaved_pcm,
+        uint32_t frame_count,
+        uint32_t channels
+    );
+
+    /* Input & viewport callbacks (may be NULL if unsupported by a headless core). */
+    int32_t (*on_pointer)(
+        UrgalCoreInstance* instance,
+        uint32_t kind,          /* UrgalPointerEventKind */
+        float x,
+        float y,
+        uint32_t button,        /* UrgalMouseButton */
+        float wheel_delta_x,
+        float wheel_delta_y,
+        uint32_t modifiers      /* Bitmask of URGAL_INPUT_MOD_* */
+    );
+    int32_t (*on_key)(
+        UrgalCoreInstance* instance,
+        uint32_t kind,          /* UrgalKeyEventKind */
+        uint32_t keycode,
+        uint32_t scancode,
+        uint32_t unicode_cp,
+        uint32_t modifiers      /* Bitmask of URGAL_INPUT_MOD_* */
+    );
+    int32_t (*on_resize)(UrgalCoreInstance* instance, uint32_t width, uint32_t height);
+
+    /* Optional thread-local or instance-scoped diagnostic string (UTF-8, NUL-terminated). */
+    const char* (*last_error)(UrgalCoreInstance* instance);
+} UrgalCoreApiV1;
+
+/*
+ * Single exported entrypoint required on every Urgal dynamic core library:
+ *   URGAL_CORE_API const UrgalCoreApiV1* urgal_core_get_api(uint32_t requested_abi_version);
+ *
+ * Returning NULL signals that the requested ABI version is not supported.
+ */
+typedef const UrgalCoreApiV1* (*UrgalCoreGetApiFn)(uint32_t requested_abi_version);
+
+static inline int32_t urgal_core_validate_api_v1(const UrgalCoreApiV1* api) {
+    if (!api) return 0;
+    if (api->abi_version != URGAL_CORE_ABI_VERSION_1) return 0;
+    if (api->struct_size < sizeof(UrgalCoreApiV1)) return 0;
+    if (!api->core_name_utf8 || api->core_name_utf8[0] == '\0') return 0;
+    if (!api->create || !api->destroy || !api->step) return 0;
+
+    if (api->supported_render_modes == 0u) return 0;
+    if ((api->supported_render_modes & ~URGAL_RENDER_MODE_KNOWN_MASK) != 0u) return 0;
+
+    if ((api->supported_render_modes &
+         (URGAL_RENDER_MODE_BIT(URGAL_RENDER_MODE_CPU_FRAMEBUFFER) |
+          URGAL_RENDER_MODE_BIT(URGAL_RENDER_MODE_HYBRID))) != 0u) {
+        if (!api->acquire_framebuffer || !api->release_framebuffer) return 0;
+    }
+    if ((api->supported_render_modes &
+         (URGAL_RENDER_MODE_BIT(URGAL_RENDER_MODE_RENDER_IR) |
+          URGAL_RENDER_MODE_BIT(URGAL_RENDER_MODE_HYBRID))) != 0u) {
+        if (!api->acquire_render_ir || !api->release_render_ir || !api->acquire_texture) return 0;
+    }
+
+    return 1;
+}
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* URGAL_CORE_API_H */
