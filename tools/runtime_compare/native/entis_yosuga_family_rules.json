@@ -4,5 +4,6 @@
   {"family": "window.poll", "where": {"continuation": 226850}, "marker": "config"},
   {"family": "window.poll", "where": {"continuation": 159791}, "marker": "title_return"},
   {"family": "script.call", "where": {"entry": 138776, "continuation": 228242, "value": "bgm_step"}, "marker": "bgm_submitted"},
-  {"family": "window.poll", "where": {"continuation": 212154, "parent_continuation": 160307}, "marker": "continue_load"}
+  {"family": "window.poll", "where": {"continuation": 212154, "parent_continuation": 160307}, "marker": "continue_load"},
+  {"family": "window.poll", "where": {"continuation": 85149, "value": "dialogue_ready"}, "marker": "dialogue_ready"}
 ]

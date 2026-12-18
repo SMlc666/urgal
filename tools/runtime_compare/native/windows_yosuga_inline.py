@@ -32,6 +32,7 @@ PROFILES = SCRIPT.parent.parent / "profiles"
 ROUTES = {
     "title": (None, None),
     "new_game": ("entis_yosuga_new_game_r2.json", (401, 336)),
+    "first_dialogue": ("entis_yosuga_first_dialogue_r1.template.json", (401, 336)),
     # Title moves ID_PAGE_MENU(_FULL) to (313,324); ID_CONTINUE is
     # local (25,31), 127×24, so (401,367) is an opaque interior point.
     "continue_load": ("entis_yosuga_continue_load_r1.template.json", (401, 367)),
@@ -88,8 +89,10 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
     profile_name, point = ROUTES[route]
     returning = route == "config_return"
     bgm = route == "config_bgm"
+    first_dialogue = route == "first_dialogue"
     expected = (["title", "config", "bgm_submitted"] if bgm else
                 ["title", "config", "title_return"] if returning else
+                ["title", "new_game", "dialogue_ready"] if first_dialogue else
                 ["title"] if profile_name is None else ["title", route])
     catalog = {}
     for rule in json.loads(RULES.read_text(encoding="utf-8")):
@@ -160,7 +163,9 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
                 settled = True
                 results.put_nowait((None, None, "inline_bgm_submission_without_command"))
                 return
-            if marker == expected[received] and (received == 0 or armed_for == received):
+            # First dialogue readiness is a consequence of the one Start click.
+            after_start = first_dialogue and received == 2 and armed_for == 1
+            if marker == expected[received] and (received == 0 or armed_for == received or after_start):
                 received += 1
                 settled = received == len(expected)
                 results.put_nowait((marker, payload["step"] if scalar else None, None))
@@ -243,6 +248,8 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
                 with lock:
                     saw_command = bgm_command_seen
                 return None, "inline_bgm_call_timeout" if saw_command else "inline_bgm_command_timeout"
+            if first_dialogue and len(flow) == 2:
+                return None, "inline_dialogue_wait_timeout"
             return None, "inline_route_timeout" if profile is not None else "inline_title_timeout"
     finally:
         # No PID lookup, no fallback. Kill only the child we just created.

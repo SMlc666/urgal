@@ -159,6 +159,116 @@ func _exercise_new_game_trace(player: Variant, path: String) -> void:
 	DirAccess.remove_absolute(path)
 
 
+func _exercise_first_dialogue_trace(player: Variant, path: String) -> void:
+	var vm: Variant = player.vm
+	var host: Variant = player.host
+	var saved_frames: Array = vm.call_stack.duplicate()
+	var saved_ip: int = vm.ip
+	var saved_sleep: int = vm.cooperative_sleep_deadline_usec
+	var saved_yield: bool = vm.cooperative_yield_requested
+	var saved_trace: Variant = player._runtime_trace
+	var saved_story: bool = player._runtime_trace_story
+	var trace := UrgalRuntimeTrace.new()
+	trace._file = FileAccess.open(path, FileAccess.WRITE)
+	player._runtime_trace = trace
+	player._runtime_trace_story = true
+	player.set_process(false)
+
+	var scenario := CSX_VM.StackFrame.new("ScenarioLoop", 0x251eb)
+	scenario.add_local("func", "00_Z000")
+	var script_frame := CSX_VM.StackFrame.new("sc00_Z000", 0x91ff)
+	var hit := CSX_VM.StackFrame.new("Hitret", 0xbb55aa)
+	var screen := CSX_VM.CsxInstance.new("AdvScreen")
+	var message := CSX_VM.CsxInstance.new("MessageFrame")
+	var sprite: Variant = vm.create_object("MessageSprite")
+	_check(sprite.create_message(120, 28) == 1, "Fixture message sprite must be initialized")
+	screen.set_field("msgFrame", message)
+	message.set_field("msprMess", sprite)
+	message.set_field("isShowBlinkHit", 0)
+	var advance := CSX_VM.StackFrame.new("AdvScreen::hitret", 0x28345, screen)
+	vm.call_stack.assign([scenario, script_frame, hit, advance])
+	vm.cooperative_sleep_deadline_usec = 0
+	vm.cooperative_yield_requested = false
+	host.is_waiting_input = true
+	sprite.message_pending = true
+	host.active_messages[sprite.get_instance_id()] = weakref(sprite)
+
+	vm.ip = 0x14c54
+	player._note_runtime_trace_dialogue()
+	_check(player._dialogue_owner.is_empty(), "Broad tracing must not opt into the first dialogue profile")
+	trace._events = PackedStringArray(["dialogue.ready"])
+	vm.ip = 0x14c7f
+	player._note_runtime_trace_dialogue()
+	_check(player._dialogue_owner.is_empty(), "A call to GetCommand is not the parked VM boundary")
+	vm.ip = 0x14c54
+	hit.return_ip = 0xbb55ab
+	player._note_runtime_trace_dialogue()
+	_check(player._dialogue_owner.is_empty(), "Wrong authored Hitret cannot arm the profile")
+	hit.return_ip = 0xbb55aa
+	player._note_runtime_trace_dialogue()
+	_check(not player._dialogue_owner.is_empty() and not player._runtime_trace_dialogue,
+		"Same PC and wait flag while revelation pending must only arm the profile")
+
+	sprite.message_pending = false
+	host.active_messages.clear()
+	message.set_field("isShowBlinkHit", -1)
+	vm._story_idle_poll_frame = weakref(advance)
+	vm._story_idle_reveal_revision = host.message_reveal_revision
+	player._note_runtime_trace_dialogue()
+	_check(player._dialogue_settled_at < 0, "An old prompt without a new completed reveal cannot settle")
+	host.message_reveal_revision += 1
+	vm._story_idle_reveal_revision = host.message_reveal_revision
+	host.advance_requested = true
+	player._note_runtime_trace_dialogue()
+	_check(player._dialogue_retired and not player._runtime_trace_dialogue,
+		"Later input invalidates the passive first-wait witness")
+
+	# A fresh observation profile receives the same genuine two phases.
+	player._dialogue_owner.clear()
+	player._dialogue_retired = false
+	message.set_field("isShowBlinkHit", 0)
+	sprite.message_pending = true
+	host.advance_requested = false
+	host.active_messages[sprite.get_instance_id()] = weakref(sprite)
+	player._note_runtime_trace_dialogue()
+	sprite.message_pending = false
+	host.active_messages.clear()
+	host.message_reveal_revision += 1
+	vm._story_idle_reveal_revision = host.message_reveal_revision
+	player._note_runtime_trace_dialogue()
+	_check(player._dialogue_settled_at < 0, "Completed reveal without the authored prompt is not ready")
+	message.set_field("isShowBlinkHit", -1)
+	vm.cooperative_yield_requested = true
+	player._note_runtime_trace_dialogue()
+	_check(player._dialogue_settled_at < 0, "A cooperative/time wait is not a parked manual wait")
+	vm.cooperative_yield_requested = false
+	player._note_runtime_trace_dialogue()
+	player._note_runtime_trace_dialogue()
+	_check(not player._runtime_trace_dialogue, "Two samples in one frame do not show parked VM")
+	await process_frame
+	player._note_runtime_trace_dialogue()
+	player._note_runtime_trace_dialogue()
+	trace.finish()
+	var lines := FileAccess.get_file_as_string(path).split("\n", false)
+	_check(player._runtime_trace_dialogue and lines.size() == 2, "One logical event and one end record required")
+	if lines.size() == 2:
+		var event = JSON.parse_string(lines[0])
+		_check(event is Dictionary and event.get("event") == "dialogue.ready" \
+			and event.get("fields") == {"scene": "00_Z000", "wait": "first_user_advance"}, "Wrong receipt")
+	vm.call_stack.assign(saved_frames)
+	vm.ip = saved_ip
+	vm.cooperative_sleep_deadline_usec = saved_sleep
+	vm.cooperative_yield_requested = saved_yield
+	vm._story_idle_poll_frame = null
+	vm._story_idle_reveal_revision = -1
+	host.is_waiting_input = false
+	host.message_reveal_revision = 0
+	player._runtime_trace = saved_trace
+	player._runtime_trace_story = saved_story
+	player.set_process(true)
+	DirAccess.remove_absolute(path)
+
+
 func _run() -> void:
 	var game := OS.get_cache_dir().path_join("entis-frame-%d-%d" % [OS.get_process_id(), Time.get_ticks_usec()])
 	var system := game.path_join("system")
@@ -254,6 +364,7 @@ func _run() -> void:
 		return
 	_exercise_continue_load_classifier(player)
 	_exercise_new_game_trace(player, game.path_join("new_game_trace.jsonl"))
+	await _exercise_first_dialogue_trace(player, game.path_join("first_dialogue_trace.jsonl"))
 	var saved := _exercise_choice(player, filename)
 	_check(player.vm.ip == 51 and player.vm.executed_instructions == 6, "Host input must not double-step the VM")
 	_check(saved, "Failed to save selected command")

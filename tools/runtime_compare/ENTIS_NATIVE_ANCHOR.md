@@ -315,3 +315,61 @@ later script argument supplies the tested integer.
 The final event is `setting.submitted`, not mixer application or persisted
 settings. Generated fixtures verify admission and decoding controls but do
 not prove real Windows pointer delivery, the live value, or port parity.
+
+## Candidate: first authored manual dialogue wait
+
+This is a source-backed, **opt-in projection only** for the pinned Entis
+game above. In the existing Native runtime profile workflow, select
+`entis-yosuga-first-dialogue`. This choice requires the exact encrypted
+cache and never falls back to Drive or warming; the Config and Start
+choices still stop at their original checkpoints. No original process
+was launched during development of this projection.
+
+The authored `sc00_Z000` opening outputs its first dialogue before mode-5
+`Hitret` at CSX `0xbb5594 → 0xbb55aa`. `Hitret` forwards to
+`AdvScreen::hitret` (`0x2832f → 0x28345`); `sc00_Z000` itself returns to
+`0x91ff`. The source's anonymous frame in `AdvScreen::hitret` is created at
+`0x14210` and left at `0x147ad`, before the mode-5 `GetCommand`
+`0x14c7f → 0x14c9d`. The latter executes both while text is pending and
+after prompt activation: its polling timeout is **not** a readiness signal.
+
+Within the unchanged native Window.`GetCommand` callback (`0x45bcc0`),
+the candidate requires the already-witnessed Starting VM (`0x8f83`, return
+`0x251eb`) and the *direct* named active frame chain
+`AdvScreen::hitret → Hitret → sc00_Z000` with the typed continuations above.
+No search for a frame below that chain is accepted.
+
+| Bounded read | Pinned native source (PE addresses at base 0x400000) |
+| --- | --- |
+| Current receiver | Enter sets the named frame and working boundary at `0x4a30f2..0x4a3170`. It binds the declared first `this` local at `0x41c0b6..0x41c105`; `0x4a33c0..0x4a3440` records its name in the frame's local vector and its value at the frame boundary. `0x494530` unwraps value tag 1; the candidate accepts a direct owning object or one typed reference (`0x529c68`). |
+| Instance ownership | CSX member loading (`0x41b9cb..0x41b9f4`) resolves current `this`. The script object (`0x52cb58`) contains its class name at `+0x50` (`0x41a4b9..0x41a4cc`); its named member getter (`0x4a1910..0x4a19de`) searches the vector at `+0x20/+0x24` and reads field value at entry `+0x10`. Require `AdvScreen.msgFrame` to be the actual `MessageFrame`, then read only that frame's `isShowBlinkHit` and `msprMess` members. |
+| Prompt latch | The authored `MessageFrame::isShowBlink` reads `isShowBlinkHit`. `showBlink` writes tagged Int -1 at CSX `0x2d5c7`; `hideBlink` writes zero at `0x2d6d4` and is invoked on the next-advance paths (`0x15370`, `0x1618a`). Tagged Int is vtable `0x529da0`, tag 4, payload `+0x1c`. |
+| Same-instance pending | `MessageFrame::isPending` calls `msprMess.IsMessagePending`. Its actual `MessageSprite` vtable is `0x52c5a8` (`0x47ed59`), not the particle vtable. Method table `0x557b48` (`0x5298e8` metadata) resolves this name to index 4 with zero receiver adjustment (`0x48247f`, `0x4824f1`); `0x4828fe..0x482941` computes `U32[sprite+0x74c] < U32[sprite+0x738]` and returns -1 only while pending. The projection does not call it. |
+
+The authored enable path at CSX `0x16055..0x1611e` requires no active prompt,
+no pending reveal and no auto mode before `showBlink`; both outcomes may
+then call the same `FlushJoyButton` and poll again. No new hook is installed
+at `showBlink`: its mode-2 transfer bypasses the generic mode-5 script-call
+commit site.
+
+For the first authored wait on a fresh Start, require both transitions
+during one invocation with no additional input and the same VM, Window,
+owned frames, `AdvScreen`, `MessageFrame` and `MessageSprite`:
+`blink=0, revealed<total` → `blink=-1, revealed==total`, on the same
+positive total and with no reveal regression. An unpaired already-ready
+sample cannot pass. Inconsistent continuation, ownership, reveal progress,
+or an early raised latch retires the witness after it arms. This is stricter
+than checking a lone prompt flag and intentionally leaves a fast reveal
+unproven if no pending poll was sampled. This is not a general native
+generation ID for other waits or an automation of later clicks.
+
+The candidate outputs only the agreed logical marker (`dialogue_ready`
+in the generated fixture), not pointers, counters, raw script/lines, or
+images. The opt-in route maps it to
+`dialogue.ready {"scene":"00_Z000","wait":"first_user_advance"}`, paired
+with the established authored Godot witness for this same first manual wait
+(`AdvScreen::hitret` at PC `0x14c54`, fully revealed, authored prompt
+active, VM parked without additional input). Neither side claims a
+particular line rendering, actual prompt visibility, audible sound,
+wall-clock latency, refresh cadence, or all dialogue. No such paired
+original run was performed.

@@ -17,6 +17,7 @@ HERE = Path(__file__).resolve().parent
 ROUTE_PROFILES = {
     "title": "entis_yosuga_title_r1.json",
     "new_game": "entis_yosuga_new_game_r2.json",
+    "first_dialogue": "entis_yosuga_first_dialogue_r1.template.json",
     "continue_load": "entis_yosuga_continue_load_r1.template.json",
     "config": "entis_yosuga_config_r1.template.json",
     "config_return": "entis_yosuga_config_return_r1.template.json",
@@ -93,6 +94,7 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
     if needs_codec:
         env["URGAL_RUNTIME_TRACE_EVENTS"] = {
             "new_game": "scene.ready,scene.entered",
+            "first_dialogue": "scene.ready,scene.entered,dialogue.ready",
             "continue_load": "scene.ready",
             "config": "scene.ready",
             "config_return": "scene.ready,scene.reentered",
@@ -104,6 +106,8 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
             args.append("--return")
         elif route == "new_game":
             args.append("--new-game")
+        elif route == "first_dialogue":
+            args.append("--first-dialogue")
         elif route == "continue_load":
             args.append("--continue")
     else:

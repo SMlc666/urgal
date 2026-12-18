@@ -21,7 +21,7 @@ func _find_controls(player: Variant, sprites: Array, id: String, out: Array[Text
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	if args.is_empty() or args.size() > 2 or args[0].is_empty() \
-			or (args.size() == 2 and args[1] not in ["--return", "--new-game", "--continue"]):
+			or (args.size() == 2 and args[1] not in ["--return", "--new-game", "--first-dialogue", "--continue"]):
 		quit(2)
 		return
 	root.size = Vector2i(1280, 800)
@@ -32,7 +32,8 @@ func _run() -> void:
 		return
 	var player: Variant = host.active_player
 	var return_to_title := args.size() == 2 and args[1] == "--return"
-	var new_game := args.size() == 2 and args[1] == "--new-game"
+	var first_dialogue := args.size() == 2 and args[1] == "--first-dialogue"
+	var new_game := first_dialogue or (args.size() == 2 and args[1] == "--new-game")
 	var continue_load := args.size() == 2 and args[1] == "--continue"
 	var control_id := "ID_START" if new_game else ("ID_CONTINUE" if continue_load else "ID_CONFIG")
 	var deadline := Time.get_ticks_msec() + 45_000
@@ -67,7 +68,7 @@ func _run() -> void:
 			if not is_instance_valid(player) or host.active_player != player or not player.is_running:
 				break
 			if new_game:
-				if player._runtime_trace_story:
+				if player._runtime_trace_story and (not first_dialogue or player._runtime_trace_dialogue):
 					_finish(host, 0)
 					return
 				continue
