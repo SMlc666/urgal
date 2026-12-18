@@ -145,12 +145,13 @@ rpc.exports = {
             if (selectorBinding === null || !sameFields(binding.witness, selectorBinding.witness))
                 return refuse('pump_binding');
             const guiToWorker = () => {
-                // TGameForm Handle (5138A4) and VCL OnKeyDown pair (5126C8).
+                // TGameForm Handle (5138A4); VCL CM_KEYDOWN (512528) passes
+                // Shift and dispatches the +1B0h/+1B4h OnKeyDown pair.
                 // The queue consumer is a separate created worker (51F83C).
                 if (!typed(hyp, 0x58369c, 0x508)) return 'gui_form';
                 if (!Number.isInteger(window) || window <= 0 || window > 0xffffffff
                     || u32(hyp + 0x14c) !== window) return 'gui_window';
-                if (u32(hyp + 0x1b8) !== 0x4170fc || u32(hyp + 0x1bc) !== hyp)
+                if (u32(hyp + 0x1b0) !== 0x4170fc || u32(hyp + 0x1b4) !== hyp)
                     return 'gui_key_binding';
                 if (!Number.isInteger(thread) || thread <= 0 || thread > 0xffffffff
                     || selectorBinding?.ctx.thread !== thread || u32(owner + 8) !== thread)

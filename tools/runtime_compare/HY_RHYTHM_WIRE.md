@@ -216,8 +216,13 @@ Require that worker ID to match the observing pump and remain distinct
 from the stable GUI thread. Instead of equating the threads, bind the
 exact typed TGameForm (VMT 58369C) to both sides: its cached HWND at
 +14Ch is the handle returned by 5138A4 and passed to ScreenToClient.
-Its DFM OnKeyDown registers code 4170FC with the same form as self
-(VCL callback pair +1B8h/+1BCh, dispatched by 5126C8). That handler
+Its DFM OnKeyDown registers code 4170FC with the same form as self.
+The VCL message table at 50A16E maps WM_KEYDOWN to 5125B8 and
+CM_KEYDOWN to 512528; the latter passes Shift, loads self from +1B4h
+and calls +1B0h. Published RTTI independently gives +1B0h for
+OnKeyDown, versus +1B8h for character OnKeyPress and +1C0h for
+OnKeyUp. Those adjacent pairs are never accepted as KeyDown, even
+if they happen to contain the right address. The KeyDown handler
 queues type 6 through 416A44 under the same form's +47Ch lock and
 +358h queue drained by the worker's 416B80. Match the native cached HWND
 to the Title-bound foreground window and recheck the owned visible
