@@ -98,7 +98,7 @@ class YosugaInlineTests(unittest.TestCase):
             s.words(s.saved + 0x1C, resume)
             return step(s, family="script.call", entry=0x8F83)
 
-        def poll(blink=0, count=1, total=12, *, frame_move=False,
+        def poll(blink=0, count=1, total=12, *, frame_move=False, wrapper_move=False,
                  wrong_parent=False, wrong_class=False, wrong_child=False, wrong_native=False,
                  wrong_continuation=False, wrong_tag=False, window=0x50100, aliases=False,
                  wrong_formal=False):
@@ -125,7 +125,10 @@ class YosugaInlineTests(unittest.TestCase):
                 return where
 
             s.words(s.edi + 0x30, s.values, 26)
-            s.words(s.frame + 0x3C, 24)
+            wrapper = 0x20A00 if wrapper_move else s.frame
+            s.words(s.frames + 12, wrapper)
+            s.words(wrapper, 0x52CC54)
+            s.words(wrapper + 0x3C, 24)
             s.words(s.values + 23 * 4, s.saved)
             cont = 0x37622 if wrong_continuation else 0x14C9D
             s.words(s.saved + 0x1C, cont)
@@ -173,7 +176,10 @@ class YosugaInlineTests(unittest.TestCase):
         title = step(_Snapshot())
         start = starting()
         early, settled = poll(), poll(0xFFFFFFFF, 12)
-        for trace in [(early, settled), (poll(aliases=True), poll(0xFFFFFFFF, 12, aliases=True)),
+        # The logical wait's direct parent chain persists across two distinct
+        # GetCommand invocations even when their temporary frames differ.
+        for trace in [(early, settled), (early, poll(0xFFFFFFFF, 12, wrapper_move=True)),
+                      (poll(aliases=True), poll(0xFFFFFFFF, 12, aliases=True)),
                       (early, poll(count=5), poll(count=12), settled, settled)]:
             result = run(title, start, *trace)
             self.assertEqual(result["installs"], [0x45BCC0, 0x41AA50])
@@ -184,6 +190,7 @@ class YosugaInlineTests(unittest.TestCase):
                       (early, poll(0xFFFFFFFF, 10), settled), (early, poll(0xFFFFFFFF, 8, 8), settled),
                       (early, poll(count=4), poll(count=3), settled),
                       (early, poll(0xFFFFFFFF, 12, frame_move=True), settled),
+                      (early, poll(0xFFFFFFFF, 12, frame_move=True, wrapper_move=True), settled),
                       (early, poll(0xFFFFFFFF, 12, wrong_child=True), settled),
                       (early, poll(0xFFFFFFFF, 12, window=0x50104), settled),
                       (early, poll(0xFFFFFFFF, 12, wrong_parent=True), settled),

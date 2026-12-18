@@ -338,6 +338,11 @@ the candidate requires the already-witnessed Starting VM (`0x8f83`, return
 `0x251eb`) and the *direct* named active frame chain
 `AdvScreen::hitret → Hitret → sc00_Z000` with the typed continuations above.
 No search for a frame below that chain is accepted.
+The GetCommand wrapper is validated at each call, but is not part of
+the persistent wait identity. The loop (`0x16146 → 0x14c54`) enters a
+new wrapper each time; native Enter allocates it at `0x4a30a2` and
+the return destroys it at `0x4a32cb`. Replacing the temporary allocation
+must not invalidate a witness whose actual owning frames remain the same.
 
 | Bounded read | Pinned native source (PE addresses at base 0x400000) |
 | --- | --- |

@@ -174,7 +174,10 @@ function firstDialoguePoll(ctx, window, where) {
     if (u32(blink + 4) !== 4 || (shown !== 0 && shown !== 0xffffffff)) throw new Error();
     // Native IsMessagePending (4828e0) returns -1 iff revealed < total.
     const total = u32(sprite + 0x738), revealed = u32(sprite + 0x74c);
-    return { key: [ctx, window, wrapper, ...owner.flat(), adv, message, sprite].join(':'),
+    // Mode-5 GetCommand enters and destroys its own temporary wrapper every
+    // poll. Validate its boundary above, but do not use its allocation address
+    // as the identity of the persistent dialogue wait.
+    return { key: [ctx, window, ...owner.flat(), adv, message, sprite].join(':'),
              shown: shown !== 0, total, revealed };
 }
 
