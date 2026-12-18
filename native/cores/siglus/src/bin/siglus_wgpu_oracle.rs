@@ -312,9 +312,8 @@ impl OracleApp {
         let mut renderer =
             pollster::block_on(Renderer::new(window)).context("initialize upstream Renderer")?;
         let adapter_name = renderer.adapter_name();
-        renderer.resize_with_logical_viewport(
-            WIDTH, HEIGHT, 1.0, WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT,
-        );
+        renderer
+            .resize_with_logical_viewport(WIDTH, HEIGHT, 1.0, WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT);
 
         let (images, handles, frames) = build_test_suite();
 
