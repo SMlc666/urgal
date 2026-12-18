@@ -27,6 +27,10 @@ on:
         type: choice
         options: [drive, cache, warm-cache, warm-draft]
         default: drive
+      entis_return_from_config:
+        description: Return from Config to Title (Entis Config cache only)
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -277,6 +281,7 @@ jobs:
           GAME_PROFILE: ${{ inputs.profile }}
           ENTIS_DRIVE_ID: ${{ !( inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' ) && secrets.ENTIS_YOSUGA_TEST_FILE_ID || '' }}
           ENTIS_CONFIG_SOURCE: ${{ inputs.entis_config_source }}
+          ENTIS_RETURN_FROM_CONFIG: ${{ inputs.entis_return_from_config }}
           HY_DRIVE_ID: ${{ secrets.SR_OPENING_THIRD_DRIVE_FILE_ID }}
           SR_OPENING_EVIDENCE_PASSPHRASE: ${{ ((inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache') || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache')) && secrets.SR_OPENING_EVIDENCE_PASSPHRASE || '' }}
           HY_RHYTHM_SOURCE: ${{ inputs.hy_rhythm_source }}
@@ -305,6 +310,11 @@ jobs:
           $hyRhythm = $env:GAME_PROFILE -ceq 'hy-sr-rhythm-natural'
           $fromCache = $hyRhythm -and $env:HY_RHYTHM_SOURCE -ceq 'cache'
           $entisFromCache = $env:GAME_PROFILE -ceq 'entis-yosuga-config' -and $env:ENTIS_CONFIG_SOURCE -ceq 'cache'
+          $returnFromConfig = $env:ENTIS_RETURN_FROM_CONFIG -ceq 'true'
+          if ($returnFromConfig -and !$entisFromCache) {
+            Write-Output 'NATIVE_PROFILE=ENTIS_RETURN_REQUIRES_CONFIG_CACHE'
+            exit 2
+          }
           if ($entisFromCache) {
             $entisCacheKey = $env:SR_OPENING_EVIDENCE_PASSPHRASE
             Remove-Item Env:SR_OPENING_EVIDENCE_PASSPHRASE -ErrorAction SilentlyContinue
@@ -380,7 +390,9 @@ jobs:
                 exit 2
               }
             }
-            & py -3.12 -B "tools/runtime_compare/$stage" "$zip" "$game" @compat
+            $entisStageOptions = @()
+            if ($returnFromConfig) { $entisStageOptions += '--include-input-filter' }
+            & py -3.12 -B "tools/runtime_compare/$stage" "$zip" "$game" @compat @entisStageOptions
             if ($LASTEXITCODE -ne 0) { exit 2 }
             Remove-Item -LiteralPath $zip
             & py -3.12 -m pip --isolated install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes --index-url https://pypi.org/simple -r tools/runtime_compare/native/windows_inline_requirements.txt
@@ -391,7 +403,8 @@ jobs:
             if ($pairedConfig) {
               $godot = Join-Path $codecRoot 'godot/Godot_v4.7-stable_win64_console.exe'
               $codec = Join-Path $codecRoot 'build/Release/yzk_codec.dll'
-              & py -3.12 -B tools/runtime_compare/compare_entis_owned.py "$game" "$godot" "$run" --route config --windows-codec "$codec"
+              $entisRoute = if ($returnFromConfig) { 'config_return' } else { 'config' }
+              & py -3.12 -B tools/runtime_compare/compare_entis_owned.py "$game" "$godot" "$run" --route "$entisRoute" --windows-codec "$codec"
               exit $LASTEXITCODE
             }
             if ($env:GAME_PROFILE -ceq 'hy-sr-rhythm-natural') {

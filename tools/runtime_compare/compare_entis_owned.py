@@ -17,6 +17,7 @@ HERE = Path(__file__).resolve().parent
 ROUTE_PROFILES = {
     "title": "entis_yosuga_title_r1.json",
     "config": "entis_yosuga_config_r1.template.json",
+    "config_return": "entis_yosuga_config_return_r1.template.json",
 }
 
 
@@ -30,9 +31,10 @@ def command(argv, timeout, *, env=None, capture=False, diagnostics=False):
 def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_original_trace=None):
     if route not in ROUTE_PROFILES:
         return {"status": "not_run", "first": {"kind": "profile_unavailable"}}, 2
-    if windows_codec is not None and (route != "config" or os.name != "nt"):
+    config_route = route in ("config", "config_return")
+    if windows_codec is not None and (not config_route or os.name != "nt"):
         return {"status": "not_run", "first": {"kind": "unexpected_port_codec"}}, 2
-    if route == "config" and os.name == "nt" and windows_codec is None:
+    if config_route and os.name == "nt" and windows_codec is None:
         return {"status": "not_run", "first": {"kind": "entis_codec_unavailable"}}, 2
     profile_path = HERE / "profiles" / ROUTE_PROFILES[route]
     with profile_path.open("rb") as f:
@@ -51,7 +53,7 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
             if hashlib.file_digest(f, "sha256").hexdigest() != expected:
                 return {"status": "not_run", "first": {"kind": "unsupported_game_build"}}, 2
     prepare = [sys.executable, str(ROOT / "tools/prepare_entis_player.py")]
-    if route == "config":
+    if config_route:
         prepare += ["--windows-codec", str(windows_codec)] if os.name == "nt" else ["--linux-codec"]
     if command(prepare, 55).returncode:
         return {"status": "not_run", "first": {"kind": "port_prepare_failed"}}, 2
@@ -86,14 +88,17 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
     if command(base + ["--editor", "--import", "--quit"], 115, env=env).returncode:
         return {"status": "not_run", "first": {"kind": "port_import_failed"}}, 2
     env |= {"URGAL_RUNTIME_TRACE_DIR": trace_dir.as_posix(), "URGAL_RUNTIME_TRACE_BUILD": tree}
-    if route == "config":
-        env["URGAL_RUNTIME_TRACE_EVENTS"] = "scene.ready"
+    if config_route:
+        env["URGAL_RUNTIME_TRACE_EVENTS"] = ("scene.ready,scene.reentered"
+                                              if route == "config_return" else "scene.ready")
         # The driver owns the launch and one viewport press/release. A raw
         # positional path prevents Launcher._ready from booting a second game.
         args = ["--script", "res://tools/runtime_compare/drivers/entis_config.gd", "--", str(game)]
+        if route == "config_return":
+            args.append("--return")
     else:
         args = ["--quit-after", "4500", "--", f"--game-dir={game}"]
-    port = command(base + ["--max-fps", "90"] + args, 85, env=env)
+    port = command(base + ["--max-fps", "90"] + args, 105 if route == "config_return" else 85, env=env)
     if port.returncode or not (trace_dir / "runtime.jsonl").is_file():
         return {"status": "not_run", "first": {"kind": "port_trace_unavailable"}}, 2
     with (trace_dir / "runtime.jsonl").open("rb") as right:

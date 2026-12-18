@@ -1,5 +1,6 @@
 [
   {"family": "window.poll", "where": {"continuation": 159791}, "marker": "title"},
   {"family": "script.call", "where": {"entry": 36739, "continuation": 152043}, "marker": "new_game"},
-  {"family": "window.poll", "where": {"continuation": 226850}, "marker": "config"}
+  {"family": "window.poll", "where": {"continuation": 226850}, "marker": "config"},
+  {"family": "window.poll", "where": {"continuation": 159791}, "marker": "title_return"}
 ]

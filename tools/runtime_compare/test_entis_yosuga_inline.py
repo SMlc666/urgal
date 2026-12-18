@@ -6,6 +6,10 @@ import unittest
 from unittest.mock import Mock, patch
 
 from native import windows_yosuga_inline as inline
+from native.windows_yosuga_cancel import _KeyInput, tap_owned_escape
+from compare import compare, load_profile, normalize_state
+import ctypes as C
+import io
 from test_entis_yosuga_native import _Snapshot
 
 
@@ -148,6 +152,14 @@ class YosugaInlineTests(unittest.TestCase):
         self.assertEqual(run(step(), step(invalid_config), route=config_route)["messages"],
                          ["title", "context_unavailable"])
 
+        return_route = [rules[0], rules[2], rules[3]]
+        self.assertEqual(run(step(), step(), config, config, call, step(), step(),
+                             route=return_route),
+                         dict(ready=True, installs=sites,
+                              messages=["title", "config", "title_return"], detached=[]))
+        self.assertEqual(run(step(), step(), config, config, call, route=return_route)["messages"],
+                         ["title", "config"])
+
     def test_owned_lifecycle(self):
         class AlreadyExited(Exception):
             pass
@@ -281,6 +293,126 @@ class YosugaInlineTests(unittest.TestCase):
                     self.assertIsNone(rows)
                 else:
                     self.assertEqual([r["fields"] for r in rows], [{"scene":"title"}, {"scene":"config"}])
+
+    def test_config_return_requires_new_owned_input_and_post_cancel_title(self):
+        for mode, wanted in (("valid", None), ("early", "native_input_unexpected_prior_event"),
+                             ("stale_marker", "inline_message_unavailable"),
+                             ("lost_window", "native_input_foreground_refused"),
+                             ("no_return", "inline_route_timeout"),
+                             ("wrong_action", "inline_message_unavailable")):
+            with self.subTest(mode=mode):
+                path = Path("fixture") / "yosuga.exe"
+                device = Mock()
+                device.spawn.return_value = 123
+                session = device.attach.return_value
+                session.is_detached = False
+                script = session.create_script.return_value
+                script.exports_sync.install.return_value = True
+
+                def send(name):
+                    script.on.call_args.args[1]({"type": "send", "payload": name}, None)
+
+                def tap(pid, *, size, point, before_press, recheck, expected_window):
+                    self.assertEqual((pid, size, point, recheck, expected_window),
+                                     (123, (800, 600), (401, 398), True, 91))
+                    self.assertTrue(before_press())
+                    send("config")
+                    if mode == "early":
+                        send("title_return")
+                    return None
+
+                def escape(pid, *, window, before_press):
+                    self.assertEqual((pid, window), (123, 91))
+                    if mode == "early":
+                        self.assertFalse(before_press())
+                        return "native_input_unexpected_prior_event"
+                    if mode == "lost_window":
+                        return "native_input_foreground_refused"
+                    self.assertTrue(before_press())
+                    if mode == "valid":
+                        send("title_return")
+                    if mode == "stale_marker":
+                        send("title")
+                    if mode == "wrong_action":
+                        send("config")
+                    return None
+
+                device.resume.side_effect = lambda _: send("title")
+                with patch.object(inline, "foreground_owned_client", return_value=91), \
+                        patch.object(inline, "tap_owned_client", side_effect=tap) as click, \
+                        patch.object(inline, "tap_owned_escape", side_effect=escape) as cancel:
+                    rows, reason = inline._owned(device, path.parent, path, .03, ProcessLookupError,
+                                                 route="config_return")
+                click.assert_called_once()
+                cancel.assert_called_once()
+                self.assertEqual(reason, wanted)
+                if wanted:
+                    self.assertIsNone(rows)
+                else:
+                    self.assertEqual([(r["event"], r["fields"]["scene"]) for r in rows],
+                                     [("scene.ready", "title"), ("scene.ready", "config"),
+                                      ("scene.reentered", "title")])
+
+    def test_escape_submits_only_the_fixed_pair_and_releases_after_focus_loss(self):
+        for mode in ("normal", "focus_lost", "arm_refused", "moved_before_press", "wrong_dimensions"):
+            with self.subTest(mode=mode):
+                api = Mock()
+                api.GetForegroundWindow.return_value = 91
+                api.IsWindowVisible.return_value = 1
+                seen = []
+
+                def owner(_window, result):
+                    result._obj.value = 123
+                    return 1
+
+                def rect(_window, result):
+                    result._obj.right = 799 if mode == "wrong_dimensions" else 800
+                    result._obj.bottom = 600
+                    return 1
+
+                def send(count, event, size):
+                    key = C.cast(event, C.POINTER(_KeyInput)).contents
+                    self.assertEqual((count, size, key.type, key.payload.key.vk),
+                                     (1, C.sizeof(_KeyInput), 1, 0x1b))
+                    seen.append(key.payload.key.flags)
+                    return 1
+
+                def arm():
+                    if mode == "moved_before_press":
+                        api.GetForegroundWindow.return_value = 17
+                    return mode != "arm_refused"
+
+                def wait(_seconds):
+                    if mode == "focus_lost":
+                        api.GetForegroundWindow.return_value = 17
+
+                api.GetWindowThreadProcessId.side_effect = owner
+                api.GetClientRect.side_effect = rect
+                api.SendInput.side_effect = send
+                self.assertEqual(tap_owned_escape(123, window=91, before_press=arm, api=api, wait=wait), {
+                    "normal": None, "focus_lost": "native_input_up_unverified",
+                    "arm_refused": "native_input_unexpected_prior_event",
+                    "moved_before_press": "native_input_foreground_refused",
+                    "wrong_dimensions": "native_input_foreground_refused",
+                }[mode])
+                self.assertEqual(seen, [0, 2] if mode in ("normal", "focus_lost") else [])
+
+    def test_config_return_profile_keeps_return_separate_from_first_title(self):
+        profile_path = inline.PROFILES / inline.ROUTES["config_return"][0]
+        with profile_path.open("rb") as f:
+            profile = load_profile(f)
+        original = [normalize_state(profile, "left", {
+            "event": "entis.marker", "t_us": i, "fields": {"name": marker}
+        }) for i, marker in enumerate(("title", "config", "title_return"))]
+
+        def tape(side, rows):
+            header = {"schema": 1, "status": "ready", **profile[side]}
+            return io.BytesIO(("\n".join(map(json.dumps, (header, *rows, {"end": True}))) + "\n").encode())
+
+        for right, status in ((original, "pass"), (original[:2], "diff"),
+                              ([*original[:2], dict(original[0], t_us=2)], "diff"),
+                              ([*original, dict(original[2], t_us=3)], "diff")):
+            self.assertEqual(compare(profile, tape("left", original), tape("right", right))["status"], status)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Stage only this test profile's ten approved original files from its pinned ZIP."""
+"""Stage the pinned Entis test fixture and, when requested, its input filter."""
 import hashlib
 from pathlib import Path, PurePosixPath
 import shutil
@@ -12,7 +12,7 @@ MEMBERS = ("yosuga.exe", "system/yosuga.csx", "system/title.noa", "system/frame.
            "system/option.noa", "data1.noa", "data2.noa", "sound.noa", "voice.noa", "opening.mei")
 
 
-def stage(archive, output):
+def stage(archive, output, *, include_input_filter=False):
     if archive.is_symlink() or archive.stat().st_size != ZIP_SIZE:
         raise ValueError("source_size")
     with archive.open("rb") as f:
@@ -26,9 +26,12 @@ def stage(archive, output):
             if len(roots) != 1 or len(table) != 45 or roots[0].is_absolute() or ".." in roots[0].parts:
                 raise ValueError("source_root")
             files = {}
-            for name in MEMBERS:
+            members = MEMBERS + (("system/input.xml",) if include_input_filter else ())
+            for name in members:
                 found = [i for i in table if i.filename == str(roots[0] / name)]
                 if len(found) != 1 or found[0].flag_bits & 1 or stat.S_ISLNK(found[0].external_attr >> 16):
+                    raise ValueError("source_member")
+                if name == "system/input.xml" and not 0 < found[0].file_size <= 65536:
                     raise ValueError("source_member")
                 files[name] = found[0]
             output.mkdir(mode=0o700)
@@ -42,10 +45,10 @@ def stage(archive, output):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != "--include-input-filter"):
         raise SystemExit(2)
     try:
-        stage(Path(sys.argv[1]), Path(sys.argv[2]))
+        stage(Path(sys.argv[1]), Path(sys.argv[2]), include_input_filter=len(sys.argv) == 4)
     except (OSError, ValueError, zipfile.BadZipFile):
         print("ENTIS_SOURCE=UNVERIFIED")
         raise SystemExit(2)
