@@ -62,21 +62,33 @@ jobs:
       - name: Build release cdylib and oracle binaries
         run: cargo build --release --manifest-path native/cores/siglus/Cargo.toml
 
-      - name: Verify exported C ABI symbols (only urgal_core_get_api) and inspect ldd
+      - name: Verify exported C ABI symbols and inspect ldd
         run: |
           set -euo pipefail
           SO_PATH="native/cores/siglus/target/release/liburgal_siglus_core.so"
           test -f "$SO_PATH"
+          LDD_OUT="$(ldd "$SO_PATH")"
           echo "Dynamic library dependencies (ldd):"
-          ldd "$SO_PATH"
+          echo "$LDD_OUT"
+          if printf '%s\n' "$LDD_OUT" | grep -qiE 'lib(vulkan|X11|wayland|EGL|GL\.so)'; then
+            echo "::error::Unexpected GUI/GPU runtime dependency in liburgal_siglus_core.so"
+            exit 1
+          fi
           RAW_EXPORTED_FUNCS="$(nm -D --defined-only "$SO_PATH" | awk '$2 == "T" { print $3 }')"
           echo "All exported dynamic text symbols:"
           echo "$RAW_EXPORTED_FUNCS"
-          EXPORTED_FUNCS="$(printf '%s\n' "$RAW_EXPORTED_FUNCS" | awk '!/^(_init|_fini|rust_eh_personality)$/ && NF')"
-          echo "Filtered exported dynamic text symbols:"
-          echo "$EXPORTED_FUNCS"
-          if [ "$EXPORTED_FUNCS" != "urgal_core_get_api" ]; then
-            echo "::error::Unexpected exported symbols (expected only urgal_core_get_api): $EXPORTED_FUNCS"
+          URGAL_FUNCS="$(printf '%s\n' "$RAW_EXPORTED_FUNCS" | grep '^urgal_' || true)"
+          if [ "$URGAL_FUNCS" != "urgal_core_get_api" ]; then
+            echo "::error::Expected exactly urgal_core_get_api among urgal_* exports, got: $URGAL_FUNCS"
+            exit 1
+          fi
+          # Unmodified upstream siglus_scene_vm (siglus_*) and wmv-decoder (wmv2_decoder_*)
+          # define #[no_mangle] C FFI symbols that rustc re-exports in cdylibs; Urgal isolates
+          # them at runtime via dlopen(..., RTLD_NOW | RTLD_LOCAL). Reject any other exports
+          # (including Rust-mangled _ZN*/_R* symbols).
+          UNEXPECTED_FUNCS="$(printf '%s\n' "$RAW_EXPORTED_FUNCS" | awk '!/^(_init|_fini|rust_eh_personality|urgal_core_get_api|siglus_[a-z0-9_]+|wmv2_decoder_[a-z0-9_]+)$/ && NF')"
+          if [ -n "$UNEXPECTED_FUNCS" ]; then
+            echo "::error::Unexpected exported symbols in liburgal_siglus_core.so: $UNEXPECTED_FUNCS"
             exit 1
           fi
 
