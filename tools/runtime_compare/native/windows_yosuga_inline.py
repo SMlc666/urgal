@@ -103,6 +103,7 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
     received = 0
     settled = False
     armed_for = 0
+    bgm_command_seen = False
 
     def arm_press(stage):
         nonlocal armed_for
@@ -120,7 +121,7 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
                 results.put_nowait((None, None, reason))
 
     def message(event, data):
-        nonlocal received, settled
+        nonlocal received, settled, bgm_command_seen
         payload = event.get("payload") if event.get("type") == "send" and data is None else None
         scalar = (bgm and type(payload) is dict and payload.keys() == {"marker", "step"}
                   and payload["marker"] == "bgm_submitted" and type(payload["step"]) is int
@@ -131,13 +132,38 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
         with lock:
             if settled:
                 return
+            if bgm and type(payload) is dict and payload.get("marker") == "bgm_command":
+                valid = (payload.keys() == {"marker", "notification"}
+                         and type(payload["notification"]) is int and 0 <= payload["notification"] <= 5)
+                if not valid:
+                    diagnostic = "inline_bgm_command_invalid"
+                elif received != 2 or armed_for != 2:
+                    diagnostic = "inline_bgm_command_pre_input"
+                elif bgm_command_seen:
+                    diagnostic = "inline_bgm_command_duplicate"
+                elif payload["notification"] != 3:
+                    diagnostic = ("inline_bgm_thumb_release" if payload["notification"] == 5
+                                  else "inline_bgm_not_rail_action")
+                else:
+                    bgm_command_seen = True
+                    return
+                settled = True
+                results.put_nowait((None, None, diagnostic))
+                return
+            if scalar and received == armed_for == 2 and not bgm_command_seen:
+                settled = True
+                results.put_nowait((None, None, "inline_bgm_submission_without_command"))
+                return
             if marker == expected[received] and (received == 0 or armed_for == received):
                 received += 1
                 settled = received == len(expected)
                 results.put_nowait((marker, payload["step"] if scalar else None, None))
             else:
                 settled = True
-                diagnostic = "inline_context_unavailable" if marker == "context_unavailable" else "inline_message_unavailable"
+                diagnostic = ("inline_bgm_command_context_unavailable"
+                              if bgm and marker == "bgm_command_context_unavailable" else
+                              "inline_context_unavailable" if marker == "context_unavailable" else
+                              "inline_message_unavailable")
                 results.put_nowait((None, None, diagnostic))
 
     # This local, suspended spawn is the only entry to a process in this module.
@@ -208,7 +234,9 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
             return flow, None
         except Empty:
             if bgm and len(flow) == 2:
-                return None, "inline_bgm_submission_timeout"
+                with lock:
+                    saw_command = bgm_command_seen
+                return None, "inline_bgm_call_timeout" if saw_command else "inline_bgm_command_timeout"
             return None, "inline_route_timeout" if profile is not None else "inline_title_timeout"
     finally:
         # No PID lookup, no fallback. Kill only the child we just created.

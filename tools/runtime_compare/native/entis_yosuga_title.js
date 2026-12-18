@@ -10,6 +10,8 @@ const SITES = [[POLL, '518b4424108b54240c'], [CALL_COMMIT, '8b456485c0760f']];
 const GET_COMMAND = '47006500740043006f006d006d0061006e006400';
 // One source-proven call argument: Config's ID_VOL_BGM -> SetBgmVolume.
 // No profile-specified pointer/stack index/range/type layout.
+const CONFIG_POLL_CONTINUATION = 0x37622;
+const BGM_CONTROL = '490044005f0056004f004c005f00420047004d000000';
 const BGM_ENTRY = 0x21e18;
 const BGM_CONTINUATION = 0x37b92;
 const SET_BGM = '530065007400420067006d0056006f006c0075006d006500';
@@ -79,6 +81,17 @@ function windowPoll(ctx, where) {
     return true;
 }
 
+// The two Window.GetCommand callers pass the address of their own typed
+// WndSpriteCmd output at [ESP+4]. 45bcc0 publishes it only on success;
+// 44861b..44865e copies ID, notification and parameter back to the CSX object.
+function bgmCommand(command) {
+    if (!bounded(command, 0x2c) || u32(command) !== BASE + 0x12af20) throw new Error();
+    if (u32(command + 0x0c) !== 10 || !matches(u32(command + 8), BGM_CONTROL)) return null;
+    const notification = u32(command + 0x24);
+    if (notification > 5) throw new Error();
+    return {marker: 'bgm_command', notification};
+}
+
 function bgmStep(ctx, image) {
     // Dividing the authored rail position by 256 precedes the one-argument
     // call; the declaration describes one Real. Verify the same VM image.
@@ -125,7 +138,7 @@ function validRules(rules) {
     const markers = new Set();
     return rules.every(rule => {
         if (!keys(rule, 'family,marker,where') || typeof rule.marker !== 'string' ||
-            !/^[a-z][a-z0-9_]{0,31}$/.test(rule.marker) || rule.marker === 'context_unavailable' ||
+            !/^[a-z][a-z0-9_]{0,31}$/.test(rule.marker) || ['context_unavailable', 'bgm_command_context_unavailable', 'bgm_command'].includes(rule.marker) ||
             markers.has(rule.marker)) return false;
         markers.add(rule.marker);
         if (rule.family === 'window.poll') {
@@ -150,7 +163,11 @@ rpc.exports = {
             module.base.toUInt32() !== BASE || windowsPath(module.path) !== windowsPath(expectedPath) ||
             !validRules(rules) || !SITES.every(([site, bytes]) =>
                 site - BASE + bytes.length / 2 <= module.size && matches(site, bytes))) return false;
-        let next = 0;
+        let next = 0, configWindow = 0, configContext = 0;
+        function unavailable(reason = 'context_unavailable') {
+            next = rules.length;
+            send(reason);
+        }
         function observe(family, match) {
             const rule = rules[next];
             if (rule?.family !== family) return;
@@ -160,25 +177,56 @@ rpc.exports = {
                 next++;
                 send(result === true ? rule.marker : {marker: rule.marker, step: result.step});
             } catch (_) {
-                next = rules.length;
-                send('context_unavailable');
+                unavailable();
             }
         }
         try {
             listeners.push(Interceptor.attach(ptr(POLL), {
                 onEnter() {
+                    const caller = this.returnAddress.toUInt32();
+                    if (caller !== BASE + 0x485d5 && caller !== BASE + 0x48615) return;
+                    const ctx = this.context.edi.toUInt32();
+                    const wantsBgm = rules[next]?.where.value === 'bgm_step';
+                    if (wantsBgm) {
+                        // Reuse only this existing poll callback. An unrelated
+                        // VM, HWND wrapper/sprite window, or poll does not count.
+                        if (ctx !== configContext || this.context.ecx.toUInt32() !== configWindow) return;
+                        try {
+                            if (!windowPoll(ctx, {continuation: CONFIG_POLL_CONTINUATION})) return;
+                            this.commandOrdinal = next;
+                            this.bgmCommand = u32(this.context.esp.toUInt32() + 4);
+                        } catch (_) {
+                            unavailable('bgm_command_context_unavailable');
+                        }
+                        return;
+                    }
                     observe('window.poll', where => {
-                        const caller = this.returnAddress.toUInt32();
-                        if (caller !== BASE + 0x485d5 && caller !== BASE + 0x48615) return false;
-                        return windowPoll(this.context.edi.toUInt32(), where);
+                        if (!windowPoll(ctx, where)) return false;
+                        if (where.continuation === CONFIG_POLL_CONTINUATION &&
+                            rules[next + 1]?.where.value === 'bgm_step') {
+                            configWindow = this.context.ecx.toUInt32();
+                            configContext = ctx;
+                            if (!bounded(configWindow, 4)) throw new Error();
+                        }
+                        return true;
                     });
+                },
+                onLeave(result) {
+                    if (this.commandOrdinal !== next || result.toInt32() !== 0) return;
+                    try {
+                        const receipt = bgmCommand(this.bgmCommand);
+                        if (receipt !== null) send(receipt);
+                    } catch (_) {
+                        unavailable('bgm_command_context_unavailable');
+                    }
                 }
             }));
             // Frida's instruction-probe form: EAX = committed CSX entry and
             // EBP = interpreter. No function-argument or return-address view.
             listeners.push(Interceptor.attach(ptr(CALL_COMMIT), function () {
-                observe('script.call', where =>
-                    scriptCall(this.context.ebp.toUInt32(), this.context.eax.toUInt32(), where));
+                const ctx = this.context.ebp.toUInt32();
+                observe('script.call', where => (where.value !== 'bgm_step' || ctx === configContext) &&
+                    scriptCall(ctx, this.context.eax.toUInt32(), where));
             }));
             Interceptor.flush();
             return true;

@@ -252,6 +252,24 @@ reader reports only the exact authored integer step (0..256); it reads no
 arbitrary addresses supplied by the profile. An unavailable/invalid value
 or missing submission is not a successful route.
 
+The original `EScrollBarSprite` vtable at 0x52dbc8 handles rail and thumb
+separately. A rail click applies the clamped position and posts notification
+3 (0x4c8b91..0x4c8ba7). A captured thumb posts notification 4 only on changed
+drag motion (0x4c87b1..0x4c87d3) and 5 on release (0x4c8bdc..0x4c8c4c).
+The Config script selects the exact `strID` rather than filtering by
+notification (0x37acf..0x37b09); its 33 is a poll timeout, not a mask.
+
+On the **existing** Window.GetCommand hook, wait for a successful
+`WndSpriteCmd` result matched to the same Config VM and receiver, then
+classify the owned BGM control notification after the approved pointer pair.
+The two callers pass their typed output buffer at `[ESP+4]`; 0x45bcff..0x45bdba
+copies command data and 0x44861b..0x44865e copies the ID and notification into
+the CSX object. We report a missing command separately from a command that
+never reaches the typed scalar call, and thumb release separately from rail
+click. Unknown/unreadable context does not count as a missing command.
+The receipt carries no position, pointer or other control data. Only the
+later script argument supplies the tested integer.
+
 The final event is `setting.submitted`, not mixer application or persisted
-settings. A generated fixture verifies admission and decoding controls but
-does not prove real Windows pointer delivery, the live value, or port parity.
+settings. Generated fixtures verify admission and decoding controls but do
+not prove real Windows pointer delivery, the live value, or port parity.
