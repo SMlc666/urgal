@@ -179,6 +179,32 @@ current clean tracked port Git tree, not the historical port fingerprint
 in the profile. This is script entry, not rendered readiness or timing.
 
 
+## Title Continue to Load-ready
+
+The paired `continue_load` route stops at the authored Load menu's active
+command poll. It does not choose a slot, open a save, compare save status,
+or claim rendered or audible parity. Use **Compare Title Continue to Load
+menu** with `entis-yosuga-config` / `cache`, leaving New Game, Config Return
+and BGM measurement off.
+
+The verified `system/title.noa` defines Continue at local (25,31), 127×24,
+for both Title menu variants. Title moves that form to (313,324)
+(`0x26724→0x26754`), so one ordinary pointer pair at the opaque interior
+(401,367) of the same 800×600 client targets Continue. The authored
+`ID_CONTINUE` branch creates the modal with `fLoad=-1` (0x27167), selecting
+`ID_PAGE_LOAD` rather than `ID_PAGE_SAVE`, and calls `LoadSaveWindow::run`
+at 0x27223 with return 0x27233.
+
+The native collector reuses the exact original window poll, GetCommand
+return 0x33cba. It additionally validates the immediately preceding
+typed active modal frame's saved return (0x27233), including the pinned
+Title create and run instructions. A Story Save/Load caller such as
+0x1a0b4 (or a Title return in a deeper unrelated slot) is not this modal.
+The hosted player independently requires live Title, the same exact
+modal and poll, `fLoad=-1`, and an owned input-ready window.
+The result compares `scene.ready(title)` and `scene.ready(load)` only.
+
+
 ## Title to Config
 
 The same window poll recognizes ConfigWindow::run's authored GetCommand.

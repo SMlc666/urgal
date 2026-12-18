@@ -11,6 +11,11 @@ const GET_COMMAND = '47006500740043006f006d006d0061006e006400';
 // One source-proven call argument: Config's ID_VOL_BGM -> SetBgmVolume.
 // No profile-specified pointer/stack index/range/type layout.
 const CONFIG_POLL_CONTINUATION = 0x37622;
+// Continue creates LoadSaveWindow with fLoad=-1, then calls run from Title.
+const TITLE_LOAD_CREATE = '020004ffffffff08020200000006000000630072006500610074006500';
+const TITLE_LOAD_RUN = '0201040a00000008020100000003000000720075006e00';
+const TITLE_LOAD_RETURN = 0x27233;
+const LOAD_POLL_RETURN = 0x33cba;
 const BGM_CONTROL = '490044005f0056004f004c005f00420047004d000000';
 const BGM_ENTRY = 0x21e18;
 const BGM_CONTINUATION = 0x37b92;
@@ -73,11 +78,24 @@ function windowPoll(ctx, where) {
     if (!depth || depth > 128 || !bounded(frames, depth * 4)) throw new Error();
     const frame = u32(frames + (depth - 1) * 4);
     if (!bounded(frame, 0x40) || u32(frame) !== BASE + 0x12cc54) throw new Error();
-    const continuation = typedContinuation(ctx, u32(frame + 0x3c));
+    const boundary = u32(frame + 0x3c);
+    const continuation = typedContinuation(ctx, boundary);
     if (continuation !== where.continuation) return false;
     // The immediate VM caller must be a GetCommand call, not a stale return PC.
     if (continuation < 30 ||
         !matches(image + continuation - 30, '0805020000000a000000' + GET_COMMAND)) throw new Error();
+    if (where.parent_continuation !== undefined) {
+        // GetCommand and LoadSaveWindow::run share code with Story Save.
+        // Only the immediately enclosing frame can witness Title Continue.
+        if (depth < 2) throw new Error();
+        const modal = u32(frames + (depth - 2) * 4);
+        if (!bounded(modal, 0x40) || u32(modal) !== BASE + 0x12cc54) throw new Error();
+        const modalBoundary = u32(modal + 0x3c);
+        if (!modalBoundary || modalBoundary >= boundary) throw new Error();
+        if (typedContinuation(ctx, modalBoundary) !== where.parent_continuation) return false;
+        if (!matches(image + 0x27167, TITLE_LOAD_CREATE) ||
+            !matches(image + TITLE_LOAD_RETURN - TITLE_LOAD_RUN.length / 2, TITLE_LOAD_RUN)) throw new Error();
+    }
     return true;
 }
 
@@ -142,6 +160,10 @@ function validRules(rules) {
             markers.has(rule.marker)) return false;
         markers.add(rule.marker);
         if (rule.family === 'window.poll') {
+            if (keys(rule.where, 'continuation,parent_continuation')) {
+                return rule.where.continuation === LOAD_POLL_RETURN &&
+                    rule.where.parent_continuation === TITLE_LOAD_RETURN;
+            }
             return keys(rule.where, 'continuation') && csxOffset(rule.where.continuation) &&
                 rule.where.continuation >= 30;
         }

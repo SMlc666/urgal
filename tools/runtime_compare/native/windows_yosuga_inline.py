@@ -14,6 +14,8 @@ from native.windows_game_input import foreground_owned_client, tap_owned_client
 from native.windows_yosuga_cancel import tap_owned_escape
 
 FILES = (("yosuga.exe", yosuga.EXE_SHA256), ("system/yosuga.csx", yosuga.CSX_SHA256))
+# The Continue click point uses the pinned original title form.
+TITLE_FORM = ("system/title.noa", "b74f4c62f2dd208393552f3cb9b4287af32121c665c1a27ae57d59b1f713fbbc")
 # This route's physical point belongs to the original frame.noa layout;
 # other routes only need the historical executable and CSX bytecode pins.
 BGM_FORM = ("system/frame.noa", "b6f5ad7bd4067ad65ab764faaf76fb9442e0d01ab5c88807ecb7c6cddf5cf875")
@@ -30,6 +32,9 @@ PROFILES = SCRIPT.parent.parent / "profiles"
 ROUTES = {
     "title": (None, None),
     "new_game": ("entis_yosuga_new_game_r2.json", (401, 336)),
+    # Title moves ID_PAGE_MENU(_FULL) to (313,324); ID_CONTINUE is
+    # local (25,31), 127×24, so (401,367) is an opaque interior point.
+    "continue_load": ("entis_yosuga_continue_load_r1.template.json", (401, 367)),
     "config": ("entis_yosuga_config_r1.template.json", (401, 398)),
     "config_return": ("entis_yosuga_config_return_r1.template.json", (401, 398)),
     "config_bgm": ("entis_yosuga_config_bgm_r1.template.json", (401, 398)),
@@ -41,9 +46,10 @@ class CleanupUnavailable(Exception):
     pass
 
 
-def _verify(game, *, bgm=False):
+def _verify(game, *, route="title"):
     base = Path(game).resolve(strict=True)
-    for relative, expected in FILES + ((BGM_FORM,) if bgm else ()):
+    form = {"config_bgm": BGM_FORM, "continue_load": TITLE_FORM}.get(route)
+    for relative, expected in FILES + ((form,) if form else ()):
         path = base / relative
         if path.resolve(strict=True) != path or not path.is_file():
             raise ValueError("unsupported_native_build")
@@ -58,7 +64,7 @@ def observe(game, timeout=90, *, route="title"):
     if os.name != "nt" or struct.calcsize("P") != 8:
         return None, "native_host_unavailable"
     try:
-        cwd, exe = _verify(game, bgm=True) if route == "config_bgm" else _verify(game)
+        cwd, exe = _verify(game, route=route)
     except (OSError, ValueError):
         return None, "unsupported_native_build"
     try:
