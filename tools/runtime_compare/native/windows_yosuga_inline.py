@@ -10,7 +10,8 @@ from time import monotonic, monotonic_ns
 
 from adapters import entis_yosuga_native as yosuga
 from compare import load_profile, normalize_state
-from native.windows_game_input import tap_owned_client
+from native.windows_game_input import foreground_owned_client, tap_owned_client
+from native.windows_yosuga_cancel import tap_owned_escape
 
 FILES = (("yosuga.exe", yosuga.EXE_SHA256), ("system/yosuga.csx", yosuga.CSX_SHA256))
 FRIDA_VERSION = "17.25.2"
@@ -23,6 +24,7 @@ ROUTES = {
     "title": (None, None),
     "new_game": ("entis_yosuga_new_game_r2.json", (401, 336)),
     "config": ("entis_yosuga_config_r1.template.json", (401, 398)),
+    "config_return": ("entis_yosuga_config_return_r1.template.json", (401, 398)),
 }
 TITLE = {"event": "scene.ready", "t_us": 0, "fields": {"scene": "title"}}
 
@@ -70,7 +72,9 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
     if route not in ROUTES:
         return None, "inline_profile_unavailable"
     profile_name, point = ROUTES[route]
-    expected = ["title"] if profile_name is None else ["title", route]
+    returning = route == "config_return"
+    expected = (["title", "config", "title_return"] if returning else
+                ["title"] if profile_name is None else ["title", route])
     catalog = {}
     for rule in json.loads(RULES.read_text(encoding="utf-8")):
         name = rule["marker"]
@@ -88,13 +92,15 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
     lock = Lock()
     received = 0
     settled = False
-    press_armed = False
+    armed_for = 0
 
-    def arm_press():
-        nonlocal press_armed
+    def arm_press(stage):
+        nonlocal armed_for
         with lock:
-            press_armed = not settled and received == 1
-            return press_armed
+            if settled or received != stage or armed_for >= stage:
+                return False
+            armed_for = stage
+            return True
 
     def offer_error(reason):
         nonlocal settled
@@ -109,7 +115,7 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
         with lock:
             if settled:
                 return
-            if marker == expected[received] and (received == 0 or press_armed):
+            if marker == expected[received] and (received == 0 or armed_for == received):
                 received += 1
                 settled = received == len(expected)
                 results.put_nowait((marker, None))
@@ -140,6 +146,7 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
         until = monotonic()+timeout
         flow = []
         first = None
+        bound_window = None
         try:
             for marker_expected in expected:
                 marker, reason = results.get(timeout=max(0,until-monotonic()))
@@ -156,7 +163,20 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
                     return None, "inline_profile_unavailable"
                 flow.append(row)
                 if len(flow) == 1:
-                    refusal = tap_owned_client(pid, size=(800, 600), point=point, before_press=arm_press)
+                    if returning:
+                        bound_window = foreground_owned_client(pid)
+                        if bound_window is None:
+                            return None, "native_input_foreground_refused"
+                        refusal = tap_owned_client(pid, size=(800, 600), point=point,
+                                                   before_press=lambda: arm_press(1), recheck=True,
+                                                   expected_window=bound_window)
+                    else:
+                        refusal = tap_owned_client(pid, size=(800, 600), point=point,
+                                                   before_press=lambda: arm_press(1))
+                    if refusal:
+                        return None, refusal
+                elif returning and len(flow) == 2:
+                    refusal = tap_owned_escape(pid, window=bound_window, before_press=lambda: arm_press(2))
                     if refusal:
                         return None, refusal
             return flow, None

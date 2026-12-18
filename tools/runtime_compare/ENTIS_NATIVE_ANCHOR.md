@@ -180,3 +180,30 @@ proof that every Config control is implemented or rendered identically.
 The profile template's right fingerprint must be bound to the exact
 candidate tree before a dual-end comparison. Generated controls alone
 are not proof of the new original Windows route.
+
+
+## Title, Config, and return to Title
+
+In the title-owned Config, the Story-only `ID_TITLE` and `ID_END` actions
+are hidden. Config's authored input filter admits Escape (see the owned
+Title player smoke), and the pinned CSX Config loop checks
+`GetJoyButtonPushed`. After the normal Config click, the round-trip route
+uses one ordinary Escape press/release in the same owned 800×600 window;
+no input is sent if focus, geometry, or the expected checkpoint changed.
+The terminal event requires a **new** poll at the authored Title return
+(`0x2702f`) in the same existing window-poll family, rather than repeating
+the initial Title receipt. The Godot driver forwards Escape through the
+active authored filter and checks a separate scene re-entry event from
+the hosted player.
+
+Run against the exact owned authored build with
+`compare_entis_owned.py … --route config_return` (on Windows, also supply
+the same verified x64 codec as for `config`). The route asserts the
+logical sequence Title→Config→Title only, not animation, button visibility,
+or timing parity. The generated positive and failure controls are not a
+substitute for an authored port run or a Windows original run.
+
+The hosted round trip is opt-in on the existing cached Config run. Only this
+route stages the pinned archive's `system/input.xml` so the authenticated
+original and the port receive the authored Escape mapping. The title-only and
+two-checkpoint Config routes keep their previous fixture and defaults.

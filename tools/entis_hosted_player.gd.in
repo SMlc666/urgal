@@ -4,6 +4,8 @@ var entry_baseline := -1
 var _runtime_trace: UrgalRuntimeTrace
 var _runtime_trace_title := false
 var _runtime_trace_config := false
+var _runtime_trace_title_return := false
+const YOSUGA_TITLE_POLL_RETURN := 0x2702f
 const YOSUGA_CONFIG_POLL_RETURN := 0x37622
 
 
@@ -52,7 +54,10 @@ func _publish_runtime_canvas() -> void:
 	if _runtime_trace == null or not is_title_mode or _presentation_held:
 		return
 	if _runtime_trace_title:
-		_note_runtime_trace_config()
+		if _runtime_trace_config:
+			_note_runtime_trace_title_return()
+		else:
+			_note_runtime_trace_config()
 		return
 	# Startup logos and top-level main also use title mode. The authored
 	# Title/GetCommand continuation must own an input-ready host window.
@@ -78,6 +83,21 @@ func _note_runtime_trace_config() -> void:
 		return
 	_runtime_trace_config = true
 	_runtime_trace.record("scene.ready", {"scene": "config"})
+
+
+func _note_runtime_trace_title_return() -> void:
+	if _runtime_trace_title_return or vm.call_stack.size() < 2:
+		return
+	var poll = vm.call_stack.back()
+	var caller = vm.call_stack[-2]
+	if poll.name != "GetCommand" or poll.return_ip != YOSUGA_TITLE_POLL_RETURN \
+			or caller.name != "Title" or _native_stack_contains("ConfigWindow::run"):
+		return
+	var window := vm.native_ui_host_window()
+	if window == null or not _native_window_ready_for_input(window):
+		return
+	_runtime_trace_title_return = true
+	_runtime_trace.record("scene.reentered", {"scene": "title"})
 
 
 func executed_entry_instructions() -> int:

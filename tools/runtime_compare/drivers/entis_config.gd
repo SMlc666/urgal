@@ -20,7 +20,8 @@ func _find_controls(player: Variant, sprites: Array, out: Array[TextureButton]) 
 
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
-	if args.size() != 1 or args[0].is_empty():
+	if args.is_empty() or args.size() > 2 or args[0].is_empty() \
+			or (args.size() == 2 and args[1] != "--return"):
 		quit(2)
 		return
 	root.size = Vector2i(1280, 800)
@@ -30,6 +31,7 @@ func _run() -> void:
 		_finish(host, 2)
 		return
 	var player: Variant = host.active_player
+	var return_to_title := args.size() == 2
 	var deadline := Time.get_ticks_msec() + 45_000
 	while Time.get_ticks_msec() < deadline:
 		await process_frame
@@ -62,7 +64,55 @@ func _run() -> void:
 			if not is_instance_valid(player) or host.active_player != player or not player.is_running:
 				break
 			if player._runtime_trace_config:
-				_finish(host, 0)
+				if return_to_title:
+					await _return_title(host, player)
+				else:
+					_finish(host, 0)
 				return
 		break
+	_finish(host, 2)
+
+
+func _return_title(host: UrgalLauncher, player: Variant) -> void:
+	var key := InputEventKey.new()
+	key.keycode = KEY_ESCAPE
+	key.physical_keycode = KEY_ESCAPE
+	key.pressed = true
+	var modal: Variant
+	var ready := false
+	var ready_deadline := Time.get_ticks_msec() + 12_000
+	while Time.get_ticks_msec() < ready_deadline:
+		if not is_instance_valid(player) or host.active_player != player or not player.is_running \
+				or player._runtime_trace_title_return:
+			break
+		var window: Variant = player.vm.native_ui_host_window()
+		modal = player.vm.front_native_modal_frame()
+		if window != null and player._native_window_ready_for_input(window) and modal != null \
+				and modal.name == "ConfigWindow::run" and modal.authored_input_filter_ref != null \
+				and player.host.pending_command_count() == 0:
+			var filter = modal.authored_input_filter_ref.get_ref()
+			if filter != null and filter.authored_button_index_for_press(key) >= 0:
+				ready = true
+				break
+		await process_frame
+	if not ready:
+		_finish(host, 2)
+		return
+	root.push_input(key, true)
+	var up := key.duplicate() as InputEventKey
+	up.pressed = false
+	root.push_input(up, true)
+	# The actual input path must submit cancellation for this modal, not
+	# merely discover that some other code closed the page.
+	if player._native_cancel_visual_frame == null or player._native_cancel_visual_frame.get_ref() != modal:
+		_finish(host, 2)
+		return
+	var deadline := Time.get_ticks_msec() + 20_000
+	while Time.get_ticks_msec() < deadline:
+		await process_frame
+		if not is_instance_valid(player) or host.active_player != player or not player.is_running:
+			break
+		if player._runtime_trace_title_return:
+			_finish(host, 0)
+			return
 	_finish(host, 2)
