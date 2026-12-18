@@ -231,8 +231,11 @@ const selectorKey = (change, keyEnabled=true, window=99) =>
         m.set(m.panel+0x34,kids).set(m.panel+0x38,kids+4).set(kids,m.btn);
         m.set(m.panel+0x26,1).set(m.panel+0x108,0x449390).set(m.panel+0x10c,m.form);
         m.set(m.hyp+0x2d8,2);
-        m.set(m.hyp,0x58369c).set(m.hyp+0x14c,99).set(m.hyp+0x1b8,0x4170fc)
-            .set(m.hyp+0x1bc,m.hyp).set(m.owner+8,17);
+        m.set(m.hyp,0x58369c).set(m.hyp+0x14c,99)
+            .set(m.hyp+0x1b0,0x4170fc).set(m.hyp+0x1b4,m.hyp) // OnKeyDown
+            .set(m.hyp+0x1b8,0x417184).set(m.hyp+0x1bc,m.hyp) // OnKeyPress
+            .set(m.hyp+0x1c0,0x417140).set(m.hyp+0x1c4,m.hyp) // OnKeyUp
+            .set(m.owner+8,17);
     }, false, true, (rpc,m,ctx,hook,target)=>{
         assert.equal(target.hovered,false); // No pointer admission.
         const changedObservation = change?.(m,hook,ctx,target);
@@ -281,10 +284,14 @@ assert.equal(selectorKey(null,true,98),'gui_window');
     ['gui_window',m=>{m.set(m.hyp+0x14c,0);}],
     ['gui_window',m=>{let reads=0; const u=m.u32;
         m.u32=p=>p===m.hyp+0x14c && ++reads===2 ? 98 : u(p);}], // changed after witness
-    ['gui_key_binding',m=>{m.set(m.hyp+0x1b8,0x417140);}], // KeyUp is not KeyDown
-    ['gui_key_binding',m=>{m.set(m.hyp+0x1bc,m.form);}],
+    ['gui_key_binding',m=>{m.set(m.hyp+0x1b0,0x417140);}], // KeyUp is not KeyDown
+    ['gui_key_binding',m=>{m.set(m.hyp+0x1b0,0x417184);}], // KeyPress is not KeyDown
+    ['gui_key_binding',m=>{m.set(m.hyp+0x1b4,m.form);}],
+    // A stale-looking exact handler in either neighboring slot is not proof.
+    ['gui_key_binding',m=>{m.set(m.hyp+0x1b0,0).set(m.hyp+0x1b8,0x4170fc);}],
+    ['gui_key_binding',m=>{m.set(m.hyp+0x1b0,0).set(m.hyp+0x1c0,0x4170fc);}],
     ['worker_thread',m=>{m.set(m.owner+8,18);}],
     ['worker_thread',m=>{let reads=0; const u=m.u32;
         m.u32=p=>p===m.owner+8 && ++reads===2 ? 18 : u(p);}],
 ].forEach(([reason,negative],i)=>assert.equal(selectorKey(negative),reason,'Space negative '+i));
-console.log('Hy Free Play selector: 3 stock Space ownership positives / 27 fixed refusal controls');
+console.log('Hy Free Play selector: 3 stock Space ownership positives / 30 fixed refusal controls');
