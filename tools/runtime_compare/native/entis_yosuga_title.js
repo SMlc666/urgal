@@ -18,7 +18,8 @@ const TITLE_LOAD_RETURN = 0x27233;
 const LOAD_POLL_RETURN = 0x33cba;
 const FIRST_DIALOGUE_POLL = 0x14c9d;
 const DIALOGUE_PROBES = ['owner_missing', 'no_active_text', 'first_complete', 'armed',
-                         'first_ready', 'first_invalid_latch', 'source_retired', 'owner_retired',
+                         'first_ready', 'first_latch_empty', 'first_latch_pending', 'first_latch_overshoot',
+                         'source_retired', 'owner_retired',
                          'total_retired', 'regression_retired', 'overshoot_retired', 'early_latch_retired'];
 const BGM_CONTROL = '490044005f0056004f004c005f00420047004d000000';
 const BGM_ENTRY = 0x21e18;
@@ -326,8 +327,9 @@ rpc.exports = {
                                 if (sample === false) dialogueProbe('owner_missing');
                                 else if (sample?.shown) {
                                     dialogueRetired = true;
-                                    dialogueProbe(sample.total > 0 && sample.revealed === sample.total
-                                        ? 'first_ready' : 'first_invalid_latch');
+                                    dialogueProbe(sample.total === 0 ? 'first_latch_empty' :
+                                        sample.revealed < sample.total ? 'first_latch_pending' :
+                                        sample.revealed > sample.total ? 'first_latch_overshoot' : 'first_ready');
                                 } else if (sample && sample.revealed < sample.total) {
                                     dialogue = sample;
                                     dialogueProbe('armed');
