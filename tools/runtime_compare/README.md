@@ -105,6 +105,21 @@ Drive. Use the separate `warm-cache` option to explicitly seed from the
 approved source. This result does not cover operating a setting or
 returning to the title.
 
+### Same-run Windows evidence
+
+| Entis route | Verified scope |
+| --- | --- |
+| [Title → Config → ESC → Title](https://github.com/SMlc666/urgal/actions/runs/50230652685) | 3/3 logical checkpoints |
+| [Title → normal Start → `00_Z000`](https://github.com/SMlc666/urgal/actions/runs/50253246973) | 2/2; scene entry only, not the first dialogue |
+| [Title → Continue → Load menu](https://github.com/SMlc666/urgal/actions/runs/50258763837) | 2/2; no slot loaded |
+| [First dialogue wait](https://github.com/SMlc666/urgal/actions/runs/50325404882) | **Not run as a pair**. Original Start was seen and the receipt returned, but the first matching raised latch had an empty message buffer. No authored-call proof was recorded for that sample. |
+
+These use the existing encrypted cache and verify the original archive.
+They compare logical events only. For an empty latch, keep the result
+unverified; it is not a confirmed gameplay mismatch or evidence that
+authored calls did not execute. [Source and failure boundaries](ENTIS_NATIVE_ANCHOR.md)
+separate script submission, the text pipeline, and advance readiness.
+
 ## Authored checkpoint: Hy/Symphonic Rain Free Play
 
 The [Hy rhythm profiles](HY_RHYTHM_PORT.md) compared the first authored SR01
@@ -115,6 +130,21 @@ glyph movement; removing only the drawing offset still scores but produces
 a stationary first draw. The Windows original's keyed hit and bounce are
 unverified. Neither test compares the full animation, display or audible
 output.
+
+The [passive Windows first-window run](https://github.com/SMlc666/urgal/actions/runs/50293158764)
+entered the stock chart and observed an interior GREAT interval without
+sending a note key. This does not guarantee delivery to the next poll.
+The [authored Hy port smoke](https://github.com/SMlc666/urgal/actions/runs/50277014523)
+tests hover/click audio, room animation, dialogue panel close/reopen, and
+skip/release behavior on the port. The [authored Auto test](https://github.com/SMlc666/urgal/pull/451)
+distinguishes CPU texture submissions under regular and coalesced
+logical ticks. These are not evidence of native-original rendering,
+physical output, timing parity, or Android performance.
+
+In [#51](https://github.com/SMlc666/urgal/issues/51), keep comparisons,
+port-only control tests, and unverified outcomes separate. An automatic
+comparison is not a finished end-to-end route just because one checkpoint
+or the cache step succeeds.
 
 ## Map engine observations to game checkpoints
 
