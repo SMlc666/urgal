@@ -2,102 +2,37 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
-//! Exhaustive `RenderBackend` trait, `UrgalRenderIrBackend` (Stage-1 Schema v1
-//! deterministic canonical JSON emitter), and `CpuFramebufferBackend` (RGBA8
-//! software rasterizer for RealLive / AVG32 / UK2 and 2D fallback paths).
+//! Upstream `siglus_scene_vm` render-frame translator and software RGBA8 compositor.
+//!
+//! Exhaustively matches upstream `SpriteBlend`, `SpriteFit`, `SpriteSizeMode`,
+//! and `RenderFrame` (`sprites` + `wipe: Option<WipeRenderPlan>`) without
+//! wildcard enum arms, emitting canonical Schema v1 `UrgalRenderIR` JSON and
+//! compositing decoded RGBA8 textures from `ImageManager` into `framebuffer_rgba`.
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 
-/// All 6 Siglus `SpriteBlend` modes (matching `docs/SIGLUS_RENDER_MATRIX.md` §1.1
-/// and `addons/urgal_core/render/urgal_render_ir.gd`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SpriteBlend {
-    Normal = 0,
-    Add = 1,
-    Sub = 2,
-    Mul = 3,
-    Screen = 4,
-    Overlay = 5,
-}
+use siglus_scene_vm::assets::RgbaImage;
+use siglus_scene_vm::image_manager::{ImageHandle, ImageManager};
+use siglus_scene_vm::layer::{
+    ClipRect, RenderFrame, RenderSprite, Sprite, SpriteBlend, SpriteFit, SpriteSizeMode,
+    WipeRenderPlan,
+};
 
-impl SpriteBlend {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Normal => "Normal",
-            Self::Add => "Add",
-            Self::Sub => "Sub",
-            Self::Mul => "Mul",
-            Self::Screen => "Screen",
-            Self::Overlay => "Overlay",
-        }
-    }
-
-    pub fn code(self) -> u32 {
-        match self {
-            Self::Normal => 0,
-            Self::Add => 1,
-            Self::Sub => 2,
-            Self::Mul => 3,
-            Self::Screen => 4,
-            Self::Overlay => 5,
-        }
-    }
-}
-
-/// All 4 Siglus draw-plan `MeshDrawKind` variants (matching `docs/SIGLUS_RENDER_MATRIX.md` §2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MeshDrawKind {
-    SpriteQuad = 0,
-    StaticMesh = 1,
-    SkinnedMesh = 2,
-    ShadowCaster = 3,
-}
-
-impl MeshDrawKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::SpriteQuad => "sprite_quad",
-            Self::StaticMesh => "static_mesh",
-            Self::SkinnedMesh => "skinned_mesh",
-            Self::ShadowCaster => "shadow_caster",
-        }
-    }
-
-    pub fn command_kind(self) -> &'static str {
-        match self {
-            Self::SpriteQuad => "sprite_2d",
-            Self::StaticMesh | Self::SkinnedMesh => "mesh_3d",
-            Self::ShadowCaster => "shadow_caster",
-        }
-    }
-
-    pub fn is_3d(self) -> bool {
-        match self {
-            Self::SpriteQuad => false,
-            Self::StaticMesh | Self::SkinnedMesh | Self::ShadowCaster => true,
-        }
-    }
-}
-
-/// All 7 Siglus render graph passes (matching `urgal_render_ir.gd` normalized draw-plan passes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RenderPassKind {
-    ShadowMap = 0,
-    EmoteCompose = 1,
-    WipeUnder = 2,
-    WipeCurrent = 3,
-    WipeNext = 4,
-    WipeComposite = 5,
-    Main = 6,
+    WipeUnder = 0,
+    WipeCurrent = 1,
+    WipeNext = 2,
+    WipeComposite = 3,
+    Main = 4,
 }
 
 impl RenderPassKind {
     pub fn pass_name(self) -> &'static str {
         match self {
-            Self::ShadowMap => "shadow_map",
-            Self::EmoteCompose => "emote_compose_0",
             Self::WipeUnder => "wipe_under",
             Self::WipeCurrent => "wipe_current",
             Self::WipeNext => "wipe_next",
@@ -108,8 +43,6 @@ impl RenderPassKind {
 
     pub fn render_target(self) -> &'static str {
         match self {
-            Self::ShadowMap => "rt_shadow_map",
-            Self::EmoteCompose => "emote_rt_0",
             Self::WipeUnder => "rt_under",
             Self::WipeCurrent => "rt_current",
             Self::WipeNext => "rt_next",
@@ -118,55 +51,88 @@ impl RenderPassKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ClipRect {
-    pub left: i32,
-    pub top: i32,
-    pub right: i32,
-    pub bottom: i32,
+pub fn sprite_blend_name(blend: SpriteBlend) -> &'static str {
+    match blend {
+        SpriteBlend::Normal => "Normal",
+        SpriteBlend::Add => "Add",
+        SpriteBlend::Sub => "Sub",
+        SpriteBlend::Mul => "Mul",
+        SpriteBlend::Screen => "Screen",
+        SpriteBlend::Overlay => "Overlay",
+    }
 }
 
-#[derive(Debug, Clone)]
-pub struct RenderSpriteSpec {
-    pub sprite_id: u32,
-    pub pass_kind: RenderPassKind,
-    pub sorter_order: i32,
-    pub sorter_layer: i32,
-    pub visible: bool,
-    pub image_key: Option<String>,
-    pub x: i32,
-    pub y: i32,
-    pub z: f32,
-    pub width: u32,
-    pub height: u32,
-    pub alpha: u8,
-    pub color_rgba: [u8; 4],
-    pub blend: SpriteBlend,
-    pub mesh_kind: MeshDrawKind,
-    pub culling: bool,
-    pub alpha_test: bool,
-    pub alpha_blend: bool,
-    pub dst_clip: Option<ClipRect>,
+pub fn sprite_blend_code(blend: SpriteBlend) -> u32 {
+    match blend {
+        SpriteBlend::Normal => 0,
+        SpriteBlend::Add => 1,
+        SpriteBlend::Sub => 2,
+        SpriteBlend::Mul => 3,
+        SpriteBlend::Screen => 4,
+        SpriteBlend::Overlay => 5,
+    }
 }
 
-#[derive(Debug, Clone)]
-pub struct RenderFrameSpec {
-    pub logical_width: u32,
-    pub logical_height: u32,
-    pub clear_color: [f32; 4],
-    pub frame_index: u64,
-    pub sprites: Vec<RenderSpriteSpec>,
+pub fn sprite_fit_name(fit: SpriteFit) -> &'static str {
+    match fit {
+        SpriteFit::FullScreen => "FullScreen",
+        SpriteFit::PixelRect => "PixelRect",
+    }
 }
 
-/// Target 7-method `RenderBackend` contract (`docs/SIGLUS_RENDER_MATRIX.md` §5.2).
-pub trait RenderBackend {
-    fn adapter_name(&self) -> &str;
-    fn logical_size(&self) -> (u32, u32);
-    fn resize_with_logical_viewport(&mut self, logical_width: u32, logical_height: u32);
-    fn set_wait_display_vsync(&mut self, wait_display_vsync: bool);
-    fn clear_runtime_image_textures(&mut self);
-    fn render_frame(&mut self, frame: &RenderFrameSpec) -> Result<(), String>;
-    fn capture_render_frame(&self) -> &[u8];
+pub fn sprite_size_mode_name(mode: SpriteSizeMode) -> &'static str {
+    match mode {
+        SpriteSizeMode::Intrinsic => "Intrinsic",
+        SpriteSizeMode::Explicit { .. } => "Explicit",
+    }
+}
+
+fn mesh_kind_name(mesh_kind: u8) -> &'static str {
+    match mesh_kind {
+        0 => "sprite_quad",
+        1 => "static_mesh",
+        2 => "billboard_mesh",
+        3 => "skinned_mesh",
+        _ => "unknown_mesh",
+    }
+}
+
+fn mesh_command_kind(mesh_kind: u8) -> &'static str {
+    if mesh_kind == 0 {
+        "sprite_2d"
+    } else {
+        "mesh_3d"
+    }
+}
+
+/// Deterministic 64-bit FNV-1a content hash of an RGBA8 image `(width, height, rgba)`.
+pub fn hash_rgba_image(width: u32, height: u32, rgba: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in width
+        .to_le_bytes()
+        .into_iter()
+        .chain(height.to_le_bytes())
+        .chain(rgba.iter().copied())
+    {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn resolve_sprite_dimensions(
+    sprite: &Sprite,
+    img_size: Option<(u32, u32)>,
+    logical_width: u32,
+    logical_height: u32,
+) -> (u32, u32) {
+    match sprite.fit {
+        SpriteFit::FullScreen => (logical_width, logical_height),
+        SpriteFit::PixelRect => match sprite.size_mode {
+            SpriteSizeMode::Intrinsic => img_size.unwrap_or((0, 0)),
+            SpriteSizeMode::Explicit { width, height } => (width, height),
+        },
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -239,224 +205,189 @@ fn push_json_clip(out: &mut String, clip: Option<ClipRect>) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Backend 1: UrgalRenderIrBackend (Stage-1 Lockstep Schema v1 JSON)
-// ---------------------------------------------------------------------------
-
-pub struct UrgalRenderIrBackend {
+struct TranslateCtx<'a> {
+    images: &'a ImageManager,
     logical_width: u32,
     logical_height: u32,
-    wait_vsync: bool,
-    generation: u64,
-    command_count: u32,
-    ir_json: Vec<u8>,
+    frame_index: u64,
 }
 
-impl UrgalRenderIrBackend {
-    pub fn new(logical_width: u32, logical_height: u32) -> Self {
-        Self {
-            logical_width: logical_width.max(1),
-            logical_height: logical_height.max(1),
-            wait_vsync: true,
-            generation: 0,
-            command_count: 0,
-            ir_json: Vec::new(),
+fn append_siglus_sprite_command(
+    json: &mut String,
+    pass_kind: RenderPassKind,
+    item: &RenderSprite,
+    ctx: &TranslateCtx<'_>,
+) -> Result<(), String> {
+    let sp = &item.sprite;
+    let img = sp.image_id.as_ref().and_then(|h| ctx.images.get(h));
+    let (img_w, img_h, img_hash_str, tex0_key) = match img.as_deref() {
+        Some(im) => {
+            let hash = hash_rgba_image(im.width, im.height, &im.rgba);
+            let h_str = format!("{hash:016x}");
+            let key = format!("img_{h_str}");
+            (im.width, im.height, Some(h_str), Some(key))
         }
-    }
+        None => (0, 0, None, None),
+    };
+    let (explicit_w, explicit_h) = resolve_sprite_dimensions(
+        sp,
+        img.as_deref().map(|im| (im.width, im.height)),
+        ctx.logical_width,
+        ctx.logical_height,
+    );
+    let depth_test = sp.mesh_kind != 0;
+    let depth_write = depth_test
+        && match sp.blend {
+            SpriteBlend::Normal => true,
+            SpriteBlend::Add
+            | SpriteBlend::Sub
+            | SpriteBlend::Mul
+            | SpriteBlend::Screen
+            | SpriteBlend::Overlay => false,
+        };
+    let pass_name = pass_kind.pass_name();
+    let target = pass_kind.render_target();
 
-    pub fn ir_bytes(&self) -> &[u8] {
-        &self.ir_json
-    }
-
-    pub fn command_count(&self) -> u32 {
-        self.command_count
-    }
-
-    pub fn generation(&self) -> u64 {
-        self.generation
-    }
-
-    pub fn wait_display_vsync(&self) -> bool {
-        self.wait_vsync
-    }
+    json.push_str("{\"blend_state\":{\"alpha_blend\":");
+    json.push_str(if sp.alpha_blend { "true" } else { "false" });
+    json.push_str(",\"alpha_test\":");
+    json.push_str(if sp.alpha_test { "true" } else { "false" });
+    json.push_str(",\"blend\":");
+    push_json_escaped(json, sprite_blend_name(sp.blend));
+    let _ = write!(
+        json,
+        ",\"blend_code\":{},\"culling\":{}}},\"depth_state\":{{\"depth_test\":{},\"depth_write\":{}}},\"kind\":",
+        sprite_blend_code(sp.blend),
+        if sp.culling { "true" } else { "false" },
+        if depth_test { "true" } else { "false" },
+        if depth_write { "true" } else { "false" }
+    );
+    push_json_escaped(json, mesh_command_kind(sp.mesh_kind));
+    json.push_str(",\"pass_name\":");
+    push_json_escaped(json, pass_name);
+    json.push_str(",\"render_target\":");
+    push_json_escaped(json, target);
+    json.push_str(",\"scissor_rect\":");
+    push_json_clip(json, sp.dst_clip);
+    json.push_str(",\"src_clip\":");
+    push_json_clip(json, sp.src_clip);
+    json.push_str(",\"texture_keys\":{\"image_hash\":");
+    push_json_opt_str(json, img_hash_str.as_deref());
+    let _ = write!(
+        json,
+        ",\"image_height\":{img_h},\"image_width\":{img_w},\"tex0\":"
+    );
+    push_json_opt_str(json, tex0_key.as_deref());
+    let _ = write!(
+        json,
+        "}},\"transform\":{{\"explicit_height\":{explicit_h},\"explicit_width\":{explicit_w},\"fit\":"
+    );
+    push_json_escaped(json, sprite_fit_name(sp.fit));
+    json.push_str(",\"rotate\":");
+    push_json_f32(json, sp.rotate)?;
+    json.push_str(",\"scale_x\":");
+    push_json_f32(json, sp.scale_x)?;
+    json.push_str(",\"scale_y\":");
+    push_json_f32(json, sp.scale_y)?;
+    json.push_str(",\"size_mode\":");
+    push_json_escaped(json, sprite_size_mode_name(sp.size_mode));
+    let _ = write!(json, ",\"x\":{},\"y\":{},\"z\":", sp.x, sp.y);
+    push_json_f32(json, sp.z)?;
+    let _ = write!(
+        json,
+        "}},\"uniforms\":{{\"alpha\":{},\"bright\":{},\"color_add_b\":{},\"color_add_g\":{},\"color_add_r\":{},\"color_b\":{},\"color_g\":{},\"color_r\":{},\"color_rate\":{},\"dark\":{},\"frame_index\":{},\"mask_mode\":{},\"mesh_kind\":",
+        sp.alpha,
+        sp.bright,
+        sp.color_add_b,
+        sp.color_add_g,
+        sp.color_add_r,
+        sp.color_b,
+        sp.color_g,
+        sp.color_r,
+        sp.color_rate,
+        sp.dark,
+        ctx.frame_index,
+        sp.mask_mode,
+    );
+    push_json_escaped(json, mesh_kind_name(sp.mesh_kind));
+    let _ = write!(
+        json,
+        ",\"mono\":{},\"reverse\":{},\"sorter_layer\":{},\"sorter_order\":{},\"tr\":{},\"wipe_fx_mode\":{}}}}}",
+        sp.mono, sp.reverse, item.sorter_layer, item.sorter_order, sp.tr, sp.wipe_fx_mode
+    );
+    Ok(())
 }
 
-impl RenderBackend for UrgalRenderIrBackend {
-    fn adapter_name(&self) -> &str {
-        "urgal_render_ir_v1"
-    }
+fn append_wipe_composite_command(
+    json: &mut String,
+    wipe: &WipeRenderPlan,
+    ctx: &TranslateCtx<'_>,
+) -> Result<(), String> {
+    let mask_hash = wipe.mask_image_id.as_ref().and_then(|h| {
+        ctx.images
+            .get(h)
+            .map(|im| format!("{:016x}", hash_rgba_image(im.width, im.height, &im.rgba)))
+    });
+    let pass_name = RenderPassKind::WipeComposite.pass_name();
+    let target = RenderPassKind::WipeComposite.render_target();
+    let w = ctx.logical_width;
+    let h = ctx.logical_height;
+    let fi = ctx.frame_index;
+    json.push_str(
+        "{\"blend_state\":{\"alpha_blend\":true,\"alpha_test\":false,\"blend\":\"Normal\",\"blend_code\":0,\"culling\":false},\"depth_state\":{\"depth_test\":false,\"depth_write\":false},\"kind\":\"wipe_composite\",\"pass_name\":",
+    );
+    push_json_escaped(json, pass_name);
+    json.push_str(",\"render_target\":");
+    push_json_escaped(json, target);
+    json.push_str(",\"scissor_rect\":null,\"src_clip\":null,\"texture_keys\":{\"mask_hash\":");
+    push_json_opt_str(json, mask_hash.as_deref());
+    let _ = write!(
+        json,
+        ",\"tex0\":\"rt_current\",\"tex1\":\"rt_next\"}},\"transform\":{{\"explicit_height\":{h},\"explicit_width\":{w},\"fit\":\"FullScreen\",\"rotate\":0.0,\"scale_x\":1.0,\"scale_y\":1.0,\"size_mode\":\"Explicit\",\"x\":0,\"y\":0,\"z\":0.0}},\"uniforms\":{{\"frame_index\":{fi},\"progress\":"
+    );
+    push_json_f32(json, wipe.progress)?;
+    let _ = write!(
+        json,
+        ",\"random_seed\":{},\"wipe_type\":{}}}}}",
+        wipe.random_seed, wipe.wipe_type
+    );
+    Ok(())
+}
 
-    fn logical_size(&self) -> (u32, u32) {
-        (self.logical_width, self.logical_height)
-    }
-
-    fn resize_with_logical_viewport(&mut self, logical_width: u32, logical_height: u32) {
-        self.logical_width = logical_width.max(1);
-        self.logical_height = logical_height.max(1);
-    }
-
-    fn set_wait_display_vsync(&mut self, wait_display_vsync: bool) {
-        self.wait_vsync = wait_display_vsync;
-    }
-
-    fn clear_runtime_image_textures(&mut self) {
-        self.generation = self.generation.saturating_add(1);
-    }
-
-    fn render_frame(&mut self, frame: &RenderFrameSpec) -> Result<(), String> {
-        if frame.logical_width == 0 || frame.logical_height == 0 {
-            return Err("logical dimensions must be positive".to_string());
+fn append_pass_from_sprites(
+    json: &mut String,
+    pass_kind: RenderPassKind,
+    clear_color: [f32; 4],
+    sprites: &[RenderSprite],
+    ctx: &TranslateCtx<'_>,
+    total_cmds: &mut u32,
+) -> Result<(), String> {
+    json.push_str("{\"clear_color\":");
+    push_json_vec4(json, clear_color)?;
+    json.push_str(",\"commands\":[");
+    let mut emitted = 0usize;
+    for item in sprites {
+        if !item.sprite.visible {
+            continue;
         }
-        self.logical_width = frame.logical_width;
-        self.logical_height = frame.logical_height;
-
-        // Partition visible sprites into deterministic pass order, then painter order.
-        let mut ordered: Vec<(usize, &RenderSpriteSpec)> = frame
-            .sprites
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.visible)
-            .collect();
-        ordered.sort_by(|(ia, a), (ib, b)| {
-            a.pass_kind
-                .cmp(&b.pass_kind)
-                .then_with(|| a.sorter_order.cmp(&b.sorter_order))
-                .then_with(|| a.sorter_layer.cmp(&b.sorter_layer))
-                .then_with(|| ia.cmp(ib))
-        });
-
-        // Always emit at least the `Main` pass so Stage-1 schema has deterministic passes.
-        let mut active_passes: Vec<RenderPassKind> = Vec::new();
-        for (_, sp) in &ordered {
-            if !active_passes.contains(&sp.pass_kind) {
-                active_passes.push(sp.pass_kind);
-            }
+        if emitted > 0 {
+            json.push(',');
         }
-        if !active_passes.contains(&RenderPassKind::Main) {
-            active_passes.push(RenderPassKind::Main);
-        }
-        active_passes.sort();
-
-        let mut json = String::with_capacity(512 + ordered.len() * 256);
-        let _ = write!(
-            json,
-            "{{\"logical_size\":[{},{}],\"passes\":[",
-            frame.logical_width, frame.logical_height
-        );
-
-        let mut total_cmds: u32 = 0;
-        for (pass_idx, pass_kind) in active_passes.iter().copied().enumerate() {
-            if pass_idx > 0 {
-                json.push(',');
-            }
-            let pass_name = pass_kind.pass_name();
-            let target = pass_kind.render_target();
-            let pass_clear = match pass_kind {
-                RenderPassKind::ShadowMap => [1.0, 1.0, 1.0, 1.0],
-                RenderPassKind::EmoteCompose
-                | RenderPassKind::WipeCurrent
-                | RenderPassKind::WipeNext => [0.0, 0.0, 0.0, 0.0],
-                RenderPassKind::WipeUnder
-                | RenderPassKind::WipeComposite
-                | RenderPassKind::Main => frame.clear_color,
-            };
-
-            json.push_str("{\"clear_color\":");
-            push_json_vec4(&mut json, pass_clear)?;
-            json.push_str(",\"commands\":[");
-
-            for (cmd_in_pass, (_, sp)) in ordered
-                .iter()
-                .filter(|(_, s)| s.pass_kind == pass_kind)
-                .enumerate()
-            {
-                if cmd_in_pass > 0 {
-                    json.push(',');
-                }
-                let depth_test = sp.mesh_kind.is_3d();
-                let depth_write = sp.mesh_kind.is_3d()
-                    && match sp.blend {
-                        SpriteBlend::Normal => true,
-                        SpriteBlend::Add
-                        | SpriteBlend::Sub
-                        | SpriteBlend::Mul
-                        | SpriteBlend::Screen
-                        | SpriteBlend::Overlay => false,
-                    };
-
-                json.push_str("{\"blend_state\":{\"alpha_blend\":");
-                json.push_str(if sp.alpha_blend { "true" } else { "false" });
-                json.push_str(",\"alpha_test\":");
-                json.push_str(if sp.alpha_test { "true" } else { "false" });
-                json.push_str(",\"blend\":");
-                push_json_escaped(&mut json, sp.blend.as_str());
-                let _ = write!(
-                    json,
-                    ",\"blend_code\":{},\"culling\":{}}},\"depth_state\":{{\"depth_test\":{},\"depth_write\":{}}},\"kind\":",
-                    sp.blend.code(),
-                    if sp.culling { "true" } else { "false" },
-                    if depth_test { "true" } else { "false" },
-                    if depth_write { "true" } else { "false" }
-                );
-                push_json_escaped(&mut json, sp.mesh_kind.command_kind());
-                json.push_str(",\"pass_name\":");
-                push_json_escaped(&mut json, pass_name);
-                json.push_str(",\"render_target\":");
-                push_json_escaped(&mut json, target);
-                json.push_str(",\"scissor_rect\":");
-                push_json_clip(&mut json, sp.dst_clip);
-                json.push_str(",\"texture_keys\":{\"tex0\":");
-                push_json_opt_str(&mut json, sp.image_key.as_deref());
-                let _ = write!(
-                    json,
-                    "}},\"transform\":{{\"explicit_height\":{},\"explicit_width\":{},\"x\":{},\"y\":{},\"z\":",
-                    sp.height, sp.width, sp.x, sp.y
-                );
-                push_json_f32(&mut json, sp.z)?;
-                let _ = write!(
-                    json,
-                    "}},\"uniforms\":{{\"alpha\":{},\"frame_index\":{},\"mesh_kind\":",
-                    sp.alpha, frame.frame_index
-                );
-                push_json_escaped(&mut json, sp.mesh_kind.as_str());
-                let _ = write!(
-                    json,
-                    ",\"sorter_layer\":{},\"sorter_order\":{},\"sprite_id\":{}}}}}",
-                    sp.sorter_layer, sp.sorter_order, sp.sprite_id
-                );
-
-                total_cmds = total_cmds.saturating_add(1);
-            }
-
-            json.push_str("],\"name\":");
-            push_json_escaped(&mut json, pass_name);
-            json.push_str(",\"render_target\":");
-            push_json_escaped(&mut json, target);
-            json.push('}');
-        }
-
-        json.push_str("],\"schema_version\":1}");
-        self.ir_json = json.into_bytes();
-        self.command_count = total_cmds;
-        self.generation = self.generation.saturating_add(1);
-        Ok(())
+        append_siglus_sprite_command(json, pass_kind, item, ctx)?;
+        emitted += 1;
+        *total_cmds = total_cmds.saturating_add(1);
     }
-
-    fn capture_render_frame(&self) -> &[u8] {
-        &self.ir_json
-    }
+    json.push_str("],\"name\":");
+    push_json_escaped(json, pass_kind.pass_name());
+    json.push_str(",\"render_target\":");
+    push_json_escaped(json, pass_kind.render_target());
+    json.push('}');
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
-// Backend 2: CpuFramebufferBackend (Deterministic RGBA8 Software Rasterizer)
+// Software RGBA8 Compositor
 // ---------------------------------------------------------------------------
-
-fn float_to_u8(v: f32) -> u8 {
-    if !v.is_finite() {
-        return 0;
-    }
-    (v.clamp(0.0, 1.0) * 255.0).round() as u8
-}
 
 fn blend_rgba8(dst: [u8; 4], src: [u8; 4], blend: SpriteBlend) -> [u8; 4] {
     let sa = u16::from(src[3]);
@@ -492,147 +423,336 @@ fn blend_rgba8(dst: [u8; 4], src: [u8; 4], blend: SpriteBlend) -> [u8; 4] {
     out
 }
 
-pub struct CpuFramebufferBackend {
-    width: u32,
-    height: u32,
-    wait_vsync: bool,
-    generation: u64,
-    pixels: Vec<u8>,
-}
-
-impl CpuFramebufferBackend {
-    pub fn new(width: u32, height: u32) -> Self {
-        let w = width.max(1);
-        let h = height.max(1);
-        let byte_len = (w as usize).saturating_mul(h as usize).saturating_mul(4);
-        Self {
-            width: w,
-            height: h,
-            wait_vsync: true,
-            generation: 0,
-            pixels: vec![0u8; byte_len],
-        }
+fn composite_siglus_sprite(
+    fb: &mut [u8],
+    fb_w: u32,
+    fb_h: u32,
+    sprite: &Sprite,
+    img: &RgbaImage,
+    opacity_scale: u8,
+) {
+    if !sprite.visible || img.width == 0 || img.height == 0 {
+        return;
+    }
+    let expected_len = (img.width as usize)
+        .saturating_mul(img.height as usize)
+        .saturating_mul(4);
+    if img.rgba.len() < expected_len {
+        return;
+    }
+    let eff_a = ((u32::from(sprite.alpha) * u32::from(sprite.tr) * u32::from(opacity_scale))
+        / (255 * 255)) as u8;
+    if eff_a == 0 {
+        return;
     }
 
-    pub fn generation(&self) -> u64 {
-        self.generation
-    }
-
-    pub fn stride_bytes(&self) -> u32 {
-        self.width.saturating_mul(4)
-    }
-
-    pub fn wait_display_vsync(&self) -> bool {
-        self.wait_vsync
-    }
-}
-
-impl RenderBackend for CpuFramebufferBackend {
-    fn adapter_name(&self) -> &str {
-        "urgal_cpu_rgba8_software"
-    }
-
-    fn logical_size(&self) -> (u32, u32) {
-        (self.width, self.height)
-    }
-
-    fn resize_with_logical_viewport(&mut self, logical_width: u32, logical_height: u32) {
-        self.width = logical_width.max(1);
-        self.height = logical_height.max(1);
-        let needed = (self.width as usize)
-            .saturating_mul(self.height as usize)
-            .saturating_mul(4);
-        self.pixels.resize(needed, 0);
-    }
-
-    fn set_wait_display_vsync(&mut self, wait_display_vsync: bool) {
-        self.wait_vsync = wait_display_vsync;
-    }
-
-    fn clear_runtime_image_textures(&mut self) {
-        self.generation = self.generation.saturating_add(1);
-    }
-
-    fn render_frame(&mut self, frame: &RenderFrameSpec) -> Result<(), String> {
-        if frame.logical_width == 0 || frame.logical_height == 0 {
-            return Err("framebuffer dimensions must be positive".to_string());
-        }
-        self.resize_with_logical_viewport(frame.logical_width, frame.logical_height);
-
-        let clear = [
-            float_to_u8(frame.clear_color[0]),
-            float_to_u8(frame.clear_color[1]),
-            float_to_u8(frame.clear_color[2]),
-            float_to_u8(frame.clear_color[3]),
-        ];
-        for px in self.pixels.as_chunks_mut::<4>().0 {
-            px.copy_from_slice(&clear);
-        }
-
-        let mut ordered: Vec<(usize, &RenderSpriteSpec)> = frame
-            .sprites
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.visible)
-            .collect();
-        ordered.sort_by(|(ia, a), (ib, b)| {
-            a.sorter_order
-                .cmp(&b.sorter_order)
-                .then_with(|| a.sorter_layer.cmp(&b.sorter_layer))
-                .then_with(|| ia.cmp(ib))
-        });
-
-        let fb_w = self.width as i32;
-        let fb_h = self.height as i32;
-
-        for (_, sp) in ordered {
-            let x0 = sp.x.max(0);
-            let y0 = sp.y.max(0);
-            let x1 = sp.x.saturating_add(sp.width as i32).min(fb_w);
-            let y1 = sp.y.saturating_add(sp.height as i32).min(fb_h);
-
-            let (cx0, cy0, cx1, cy1) = match sp.dst_clip {
-                Some(clip) => (
-                    x0.max(clip.left),
-                    y0.max(clip.top),
-                    x1.min(clip.right),
-                    y1.min(clip.bottom),
-                ),
-                None => (x0, y0, x1, y1),
+    let (base_x, base_y, dst_w_u, dst_h_u) = match sprite.fit {
+        SpriteFit::FullScreen => (0i32, 0i32, fb_w, fb_h),
+        SpriteFit::PixelRect => {
+            let (raw_w, raw_h) = match sprite.size_mode {
+                SpriteSizeMode::Intrinsic => (img.width, img.height),
+                SpriteSizeMode::Explicit { width, height } => (width, height),
             };
-            if cx0 >= cx1 || cy0 >= cy1 {
+            let sx = if sprite.scale_x.is_finite() && sprite.scale_x > 0.0 {
+                sprite.scale_x
+            } else {
+                1.0
+            };
+            let sy = if sprite.scale_y.is_finite() && sprite.scale_y > 0.0 {
+                sprite.scale_y
+            } else {
+                1.0
+            };
+            let sw = ((raw_w as f32) * sx).round().max(0.0) as u32;
+            let sh = ((raw_h as f32) * sy).round().max(0.0) as u32;
+            (sprite.x, sprite.y, sw, sh)
+        }
+    };
+    if dst_w_u == 0 || dst_h_u == 0 {
+        return;
+    }
+
+    let (src_l, src_t, src_w, src_h) = match sprite.src_clip {
+        Some(c) => {
+            let l = c.left.clamp(0, img.width as i32) as u32;
+            let t = c.top.clamp(0, img.height as i32) as u32;
+            let r = c.right.clamp(l as i32, img.width as i32) as u32;
+            let b = c.bottom.clamp(t as i32, img.height as i32) as u32;
+            (l, t, r.saturating_sub(l), b.saturating_sub(t))
+        }
+        None => (0, 0, img.width, img.height),
+    };
+    if src_w == 0 || src_h == 0 {
+        return;
+    }
+
+    let x0 = base_x.max(0);
+    let y0 = base_y.max(0);
+    let x1 = base_x.saturating_add(dst_w_u as i32).min(fb_w as i32);
+    let y1 = base_y.saturating_add(dst_h_u as i32).min(fb_h as i32);
+    let (cx0, cy0, cx1, cy1) = match sprite.dst_clip {
+        Some(c) => (
+            x0.max(c.left),
+            y0.max(c.top),
+            x1.min(c.right),
+            y1.min(c.bottom),
+        ),
+        None => (x0, y0, x1, y1),
+    };
+    if cx0 >= cx1 || cy0 >= cy1 {
+        return;
+    }
+
+    let dst_w_f = u64::from(dst_w_u);
+    let dst_h_f = u64::from(dst_h_u);
+    let src_w_u = u64::from(src_w);
+    let src_h_u = u64::from(src_h);
+    let fb_stride = (fb_w as usize) * 4;
+    let img_stride = (img.width as usize) * 4;
+
+    for py in cy0..cy1 {
+        let local_y = (py - base_y) as u64;
+        let sy = src_t + ((local_y * src_h_u) / dst_h_f).min(src_h_u - 1) as u32;
+        let dst_row = (py as usize) * fb_stride;
+        let src_row = (sy as usize) * img_stride;
+        for px in cx0..cx1 {
+            let local_x = (px - base_x) as u64;
+            let sx = src_l + ((local_x * src_w_u) / dst_w_f).min(src_w_u - 1) as u32;
+            let s_idx = src_row + (sx as usize) * 4;
+            let d_idx = dst_row + (px as usize) * 4;
+            let sa = ((u16::from(img.rgba[s_idx + 3]) * u16::from(eff_a)) / 255) as u8;
+            if sa == 0 {
                 continue;
             }
-
-            let effective_a = ((u16::from(sp.color_rgba[3]) * u16::from(sp.alpha)) / 255) as u8;
-            let src = [
-                sp.color_rgba[0],
-                sp.color_rgba[1],
-                sp.color_rgba[2],
-                effective_a,
+            let src_px = [
+                img.rgba[s_idx],
+                img.rgba[s_idx + 1],
+                img.rgba[s_idx + 2],
+                sa,
             ];
+            let dst_px = [fb[d_idx], fb[d_idx + 1], fb[d_idx + 2], fb[d_idx + 3]];
+            let blended = blend_rgba8(dst_px, src_px, sprite.blend);
+            fb[d_idx..d_idx + 4].copy_from_slice(&blended);
+        }
+    }
+}
 
-            for py in cy0..cy1 {
-                let row_off = (py as usize) * (self.width as usize) * 4;
-                for px in cx0..cx1 {
-                    let idx = row_off + (px as usize) * 4;
-                    let dst = [
-                        self.pixels[idx],
-                        self.pixels[idx + 1],
-                        self.pixels[idx + 2],
-                        self.pixels[idx + 3],
-                    ];
-                    let blended = blend_rgba8(dst, src, sp.blend);
-                    self.pixels[idx..idx + 4].copy_from_slice(&blended);
-                }
+fn composite_sprite_slice(
+    fb: &mut [u8],
+    fb_w: u32,
+    fb_h: u32,
+    sprites: &[RenderSprite],
+    images: &ImageManager,
+    opacity_scale: u8,
+) {
+    for item in sprites {
+        if !item.sprite.visible {
+            continue;
+        }
+        if let Some(handle) = &item.sprite.image_id
+            && let Some(img) = images.get(handle)
+        {
+            composite_siglus_sprite(fb, fb_w, fb_h, &item.sprite, &img, opacity_scale);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public Translation & Compositing Entry Points
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct TranslatedRenderOutput {
+    pub logical_width: u32,
+    pub logical_height: u32,
+    pub ir_json: Vec<u8>,
+    pub command_count: u32,
+    pub framebuffer_rgba: Vec<u8>,
+    pub referenced_images: Vec<(u32, Arc<RgbaImage>)>,
+}
+
+/// Translate an upstream `siglus_scene_vm::layer::RenderFrame` and `ImageManager`
+/// into canonical Schema v1 `UrgalRenderIR` JSON and a composited RGBA8 framebuffer.
+pub fn translate_siglus_render_frame(
+    frame: &RenderFrame,
+    images: &ImageManager,
+    logical_width: u32,
+    logical_height: u32,
+    frame_index: u64,
+) -> Result<TranslatedRenderOutput, String> {
+    if logical_width == 0 || logical_height == 0 {
+        return Err("logical dimensions must be positive".to_string());
+    }
+
+    let ctx = TranslateCtx {
+        images,
+        logical_width,
+        logical_height,
+        frame_index,
+    };
+
+    let mut json = String::with_capacity(512 + frame.submitted_sprite_count() * 320);
+    let _ = write!(
+        json,
+        "{{\"logical_size\":[{logical_width},{logical_height}],\"passes\":["
+    );
+
+    let mut total_cmds: u32 = 0;
+    if let Some(wipe) = &frame.wipe {
+        append_pass_from_sprites(
+            &mut json,
+            RenderPassKind::WipeUnder,
+            [0.0, 0.0, 0.0, 1.0],
+            &wipe.under,
+            &ctx,
+            &mut total_cmds,
+        )?;
+        json.push(',');
+        append_pass_from_sprites(
+            &mut json,
+            RenderPassKind::WipeCurrent,
+            [0.0, 0.0, 0.0, 0.0],
+            &wipe.current,
+            &ctx,
+            &mut total_cmds,
+        )?;
+        json.push(',');
+        append_pass_from_sprites(
+            &mut json,
+            RenderPassKind::WipeNext,
+            [0.0, 0.0, 0.0, 0.0],
+            &wipe.next,
+            &ctx,
+            &mut total_cmds,
+        )?;
+        json.push(',');
+        json.push_str("{\"clear_color\":[0.0,0.0,0.0,1.0],\"commands\":[");
+        append_wipe_composite_command(&mut json, wipe, &ctx)?;
+        total_cmds = total_cmds.saturating_add(1);
+        json.push_str("],\"name\":\"wipe_composite\",\"render_target\":\"swapchain\"},");
+        append_pass_from_sprites(
+            &mut json,
+            RenderPassKind::Main,
+            [0.0, 0.0, 0.0, 1.0],
+            &wipe.over,
+            &ctx,
+            &mut total_cmds,
+        )?;
+    } else {
+        append_pass_from_sprites(
+            &mut json,
+            RenderPassKind::Main,
+            [0.0, 0.0, 0.0, 1.0],
+            &frame.sprites,
+            &ctx,
+            &mut total_cmds,
+        )?;
+    }
+    json.push_str("],\"schema_version\":1}");
+
+    // Composite RGBA8 framebuffer from decoded upstream textures.
+    let byte_len = (logical_width as usize)
+        .saturating_mul(logical_height as usize)
+        .saturating_mul(4);
+    let mut fb = vec![0u8; byte_len];
+    for px in fb.as_chunks_mut::<4>().0 {
+        px[3] = 255;
+    }
+
+    if let Some(wipe) = &frame.wipe {
+        let lw = logical_width;
+        let lh = logical_height;
+        composite_sprite_slice(&mut fb, lw, lh, &wipe.under, images, 255);
+        let p = wipe.progress.clamp(0.0, 1.0);
+        let next_a = (p * 255.0).round() as u8;
+        let cur_a = 255u8.saturating_sub(next_a);
+        composite_sprite_slice(&mut fb, lw, lh, &wipe.current, images, cur_a);
+        composite_sprite_slice(&mut fb, lw, lh, &wipe.next, images, next_a);
+        composite_sprite_slice(&mut fb, lw, lh, &wipe.over, images, 255);
+    } else {
+        let lw = logical_width;
+        let lh = logical_height;
+        composite_sprite_slice(&mut fb, lw, lh, &frame.sprites, images, 255);
+    }
+
+    // Collect distinct referenced textures so C ABI `acquire_texture` can expose them.
+    let mut referenced_images: Vec<(u32, Arc<RgbaImage>)> = Vec::new();
+    let mut collect_handle = |handle: &ImageHandle| {
+        let tex_id = handle.key().0.saturating_add(1);
+        if !referenced_images.iter().any(|(id, _)| *id == tex_id)
+            && let Some(img) = images.get(handle)
+        {
+            referenced_images.push((tex_id, img));
+        }
+    };
+    if let Some(wipe) = &frame.wipe {
+        for item in wipe
+            .under
+            .iter()
+            .chain(&wipe.current)
+            .chain(&wipe.next)
+            .chain(&wipe.over)
+        {
+            if let Some(h) = &item.sprite.image_id {
+                collect_handle(h);
             }
         }
-
-        self.generation = self.generation.saturating_add(1);
-        Ok(())
+    } else {
+        for item in &frame.sprites {
+            if let Some(h) = &item.sprite.image_id {
+                collect_handle(h);
+            }
+        }
     }
 
-    fn capture_render_frame(&self) -> &[u8] {
-        &self.pixels
+    Ok(TranslatedRenderOutput {
+        logical_width,
+        logical_height,
+        ir_json: json.into_bytes(),
+        command_count: total_cmds,
+        framebuffer_rgba: fb,
+        referenced_images,
+    })
+}
+
+/// Build canonical Schema v1 `UrgalRenderIR` JSON for a flat RGBA8 surface
+/// produced by upstream `RealLive` or `AVG32`.
+pub fn translate_flat_rgba_frame(
+    engine_tag: &str,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    frame_index: u64,
+) -> Result<(Vec<u8>, u32), String> {
+    if width == 0 || height == 0 {
+        return Err("surface dimensions must be positive".to_string());
     }
+    let expected = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4);
+    if rgba.len() != expected {
+        return Err(format!(
+            "surface byte length mismatch: expected {expected}, got {}",
+            rgba.len()
+        ));
+    }
+    let hash = hash_rgba_image(width, height, rgba);
+    let hash_str = format!("{hash:016x}");
+    let tex0 = format!("{engine_tag}_{hash_str}");
+    let mut json = String::with_capacity(512);
+    let _ = write!(
+        json,
+        "{{\"logical_size\":[{width},{height}],\"passes\":[{{\"clear_color\":[0.0,0.0,0.0,1.0],\"commands\":[{{\"blend_state\":{{\"alpha_blend\":true,\"alpha_test\":false,\"blend\":\"Normal\",\"blend_code\":0,\"culling\":false}},\"depth_state\":{{\"depth_test\":false,\"depth_write\":false}},\"kind\":\"sprite_2d\",\"pass_name\":\"main\",\"render_target\":\"swapchain\",\"scissor_rect\":null,\"src_clip\":null,\"texture_keys\":{{\"image_hash\":"
+    );
+    push_json_escaped(&mut json, &hash_str);
+    let _ = write!(
+        json,
+        ",\"image_height\":{height},\"image_width\":{width},\"tex0\":"
+    );
+    push_json_escaped(&mut json, &tex0);
+    let _ = write!(
+        json,
+        "}},\"transform\":{{\"explicit_height\":{height},\"explicit_width\":{width},\"fit\":\"FullScreen\",\"rotate\":0.0,\"scale_x\":1.0,\"scale_y\":1.0,\"size_mode\":\"Explicit\",\"x\":0,\"y\":0,\"z\":0.0}},\"uniforms\":{{\"alpha\":255,\"bright\":0,\"color_add_b\":0,\"color_add_g\":0,\"color_add_r\":0,\"color_b\":0,\"color_g\":0,\"color_r\":0,\"color_rate\":0,\"dark\":0,\"frame_index\":{frame_index},\"mask_mode\":0,\"mesh_kind\":\"sprite_quad\",\"mono\":0,\"reverse\":0,\"sorter_layer\":0,\"sorter_order\":0,\"tr\":255,\"wipe_fx_mode\":0}}}}],\"name\":\"main\",\"render_target\":\"swapchain\"}}],\"schema_version\":1}}"
+    );
+    Ok((json.into_bytes(), 1))
 }

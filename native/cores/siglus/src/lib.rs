@@ -13,18 +13,19 @@
 pub mod abi;
 pub mod audio_pull;
 pub mod engine_host;
+pub mod fixture;
 pub mod render_backend;
 pub mod vfs_bridge;
 
 use core::ffi::c_char;
 use core::mem::size_of;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::abi::{
+    URGAL_CORE_ABI_VERSION_1, URGAL_CORE_ERR_ABI_MISMATCH, URGAL_CORE_ERR_INTERNAL,
+    URGAL_CORE_ERR_INVALID_ARG, URGAL_CORE_OK, URGAL_ENGINE_SIGLUS, URGAL_RENDER_MODE_KNOWN_MASK,
     UrgalCoreApiV1, UrgalCoreInstance, UrgalCreateDescV1, UrgalFramebufferViewV1,
-    UrgalRenderIrViewV1, UrgalStepResultV1, UrgalTextureViewV1, URGAL_CORE_ABI_VERSION_1,
-    URGAL_CORE_ERR_ABI_MISMATCH, URGAL_CORE_ERR_INTERNAL, URGAL_CORE_ERR_INVALID_ARG,
-    URGAL_CORE_OK, URGAL_ENGINE_SIGLUS, URGAL_RENDER_MODE_KNOWN_MASK,
+    UrgalRenderIrViewV1, UrgalStepResultV1, UrgalTextureViewV1,
 };
 use crate::engine_host::{EngineHost, InputEvent};
 
@@ -350,27 +351,56 @@ unsafe extern "C" fn siglus_last_error(instance: *mut UrgalCoreInstance) -> *con
 
 #[cfg(test)]
 mod tests {
-    use core::ffi::{c_char, c_void, CStr};
+    use core::ffi::{CStr, c_char, c_void};
     use core::mem::size_of;
     use std::collections::BTreeMap;
+    use std::ffi::CString;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use engine_detect::EngineKind;
+    use siglus_scene_vm::image_manager::ImageManager;
+    use siglus_scene_vm::layer::{
+        RenderFrame, RenderSprite, Sprite, SpriteBlend, SpriteFit, SpriteSizeMode, WipeRenderPlan,
+    };
 
     use crate::abi::{
-        urgal_core_get_api, validate_core_api_v1, validate_vfs_v1, UrgalCoreInstance,
+        URGAL_CORE_ABI_VERSION_1, URGAL_CORE_ERR_INVALID_ARG, URGAL_CORE_ERR_UNSUPPORTED,
+        URGAL_CORE_OK, URGAL_ENGINE_SIGLUS, URGAL_NLS_SHIFT_JIS, URGAL_PIXEL_FORMAT_RGBA8888,
+        URGAL_RENDER_MODE_HYBRID, URGAL_STEP_FLAG_FRAME_DIRTY, URGAL_STEP_FLAG_IR_DIRTY,
+        URGAL_VFS_ABI_VERSION_1, URGAL_VFS_FLAG_READONLY, URGAL_VFS_KIND_FILE, UrgalCoreInstance,
         UrgalCreateDescV1, UrgalFramebufferViewV1, UrgalRenderIrViewV1, UrgalStepResultV1,
-        UrgalTextureViewV1, UrgalVfsAllocCb, UrgalVfsDirEntryCb, UrgalVfsFileHandle, UrgalVfsStat,
-        UrgalVfsV1, URGAL_CORE_ABI_VERSION_1, URGAL_CORE_ERR_INVALID_ARG, URGAL_CORE_OK,
-        URGAL_ENGINE_SIGLUS, URGAL_NLS_SHIFT_JIS, URGAL_PIXEL_FORMAT_RGBA8888,
-        URGAL_RENDER_MODE_HYBRID, URGAL_STEP_FLAG_AUDIO_ACTIVE, URGAL_STEP_FLAG_FRAME_DIRTY,
-        URGAL_STEP_FLAG_IR_DIRTY, URGAL_VFS_ABI_VERSION_1, URGAL_VFS_FLAG_READONLY,
-        URGAL_VFS_KIND_FILE,
+        UrgalVfsAllocCb, UrgalVfsDirEntryCb, UrgalVfsFileHandle, UrgalVfsStat, UrgalVfsV1,
+        urgal_core_get_api, validate_core_api_v1, validate_vfs_v1,
     };
     use crate::audio_pull::AudioPullBackend;
-    use crate::engine_host::{DetectedEngine, EngineHost};
-    use crate::render_backend::{
-        CpuFramebufferBackend, MeshDrawKind, RenderBackend, RenderFrameSpec, RenderPassKind,
-        RenderSpriteSpec, SpriteBlend, UrgalRenderIrBackend,
-    };
+    use crate::engine_host::EngineHost;
+    use crate::fixture::{write_avg32_fixture, write_siglus_fixture, write_uk2_fixture};
+    use crate::render_backend::{translate_flat_rgba_frame, translate_siglus_render_frame};
     use crate::vfs_bridge::{UrgalVfsClient, VfsError, VfsKind};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "urgal-siglus-test-{tag}-{}-{}",
+                std::process::id(),
+                COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("create temp test dir");
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     struct MockVfsStore {
         files: BTreeMap<String, Vec<u8>>,
@@ -563,6 +593,23 @@ mod tests {
         }
     }
 
+    fn make_create_desc(game_root: *const c_char) -> UrgalCreateDescV1 {
+        UrgalCreateDescV1 {
+            struct_size: size_of::<UrgalCreateDescV1>() as u32,
+            engine_kind: URGAL_ENGINE_SIGLUS,
+            nls: URGAL_NLS_SHIFT_JIS,
+            render_mode: URGAL_RENDER_MODE_HYBRID,
+            viewport_width: 320,
+            viewport_height: 240,
+            audio_sample_rate: 48_000,
+            audio_channels: 2,
+            game_root_utf8: game_root,
+            save_root_utf8: core::ptr::null(),
+            vfs: core::ptr::null(),
+            host_callbacks: core::ptr::null(),
+        }
+    }
+
     #[test]
     fn abi_export_and_validation() {
         // SAFETY: FFI query function is safe for any u32 version argument.
@@ -609,7 +656,6 @@ mod tests {
             .expect("archive_read_all");
         assert_eq!(entry, b"SCENE_DATA");
 
-        // Path traversal, absolute path, and embedded NUL must be rejected.
         assert!(matches!(
             client.read_all("../secret.txt"),
             Err(VfsError::InvalidPath(_))
@@ -645,7 +691,6 @@ mod tests {
         assert!(buf_a.iter().any(|&s| s.abs() > 0.01));
         assert!(buf_b.iter().all(|&s| s == 0.0));
 
-        // frame_count > i32::MAX must be rejected cleanly.
         let mut tiny = [0.0f32; 4];
         assert_eq!(
             a.pull_interleaved_f32(&mut tiny, (i32::MAX as u32) + 1, 2),
@@ -654,113 +699,100 @@ mod tests {
     }
 
     #[test]
-    fn render_backends_exhaustive_and_canonical_ir() {
-        let mut ir = UrgalRenderIrBackend::new(320, 240);
-        let mut fb = CpuFramebufferBackend::new(320, 240);
-        assert!(ir.wait_display_vsync());
-        assert!(fb.wait_display_vsync());
-        ir.set_wait_display_vsync(false);
-        fb.set_wait_display_vsync(false);
-        assert!(!ir.wait_display_vsync());
-        assert!(!fb.wait_display_vsync());
+    fn render_backend_translates_real_siglus_frame_and_wipe() {
+        let mut images = ImageManager::new(std::env::temp_dir());
+        let red_handle = images.solid_rgba((200, 40, 20, 255));
+        let blue_handle = images.solid_rgba((20, 60, 220, 128));
 
-        let frame = RenderFrameSpec {
-            logical_width: 320,
-            logical_height: 240,
-            clear_color: [0.0, 0.0, 0.0, 1.0],
-            frame_index: 1,
-            sprites: vec![
-                RenderSpriteSpec {
-                    sprite_id: 1,
-                    pass_kind: RenderPassKind::Main,
-                    sorter_order: 0,
-                    sorter_layer: 0,
-                    visible: true,
-                    image_key: Some("bg\"quoted\\key".to_string()),
-                    x: 0,
-                    y: 0,
-                    z: 0.0,
-                    width: 320,
-                    height: 240,
-                    alpha: 255,
-                    color_rgba: [32, 64, 96, 255],
-                    blend: SpriteBlend::Normal,
-                    mesh_kind: MeshDrawKind::SpriteQuad,
-                    culling: false,
-                    alpha_test: false,
-                    alpha_blend: true,
-                    dst_clip: None,
-                },
-                RenderSpriteSpec {
-                    sprite_id: 2,
-                    pass_kind: RenderPassKind::ShadowMap,
-                    sorter_order: 1,
-                    sorter_layer: 0,
-                    visible: true,
-                    image_key: Some("mesh_0".to_string()),
-                    x: 10,
-                    y: 10,
-                    z: 1.5,
-                    width: 16,
-                    height: 16,
-                    alpha: 200,
-                    color_rgba: [255, 128, 64, 255],
-                    blend: SpriteBlend::Add,
-                    mesh_kind: MeshDrawKind::ShadowCaster,
-                    culling: true,
-                    alpha_test: true,
-                    alpha_blend: false,
-                    dst_clip: None,
-                },
-            ],
+        let sp_bg = Sprite {
+            visible: true,
+            fit: SpriteFit::FullScreen,
+            image_id: Some(red_handle),
+            blend: SpriteBlend::Normal,
+            ..Sprite::default()
+        };
+        let sp_fg = Sprite {
+            visible: true,
+            fit: SpriteFit::PixelRect,
+            size_mode: SpriteSizeMode::Explicit {
+                width: 8,
+                height: 8,
+            },
+            x: 4,
+            y: 4,
+            image_id: Some(blue_handle),
+            blend: SpriteBlend::Add,
+            ..Sprite::default()
         };
 
-        ir.render_frame(&frame).expect("ir render");
-        fb.render_frame(&frame).expect("fb render");
+        let frame = RenderFrame {
+            sprites: vec![
+                RenderSprite::with_sorter(None, None, 0, 0, sp_bg.clone()),
+                RenderSprite::with_sorter(None, None, 1, 1, sp_fg),
+            ],
+            wipe: None,
+        };
 
-        let json_str = std::str::from_utf8(ir.ir_bytes()).expect("valid utf8 json");
-        assert!(json_str.contains("\"schema_version\":1"));
-        assert!(json_str.contains("\"logical_size\":[320,240]"));
-        assert!(json_str.contains("\"passes\":["));
-        assert!(json_str.contains("bg\\\"quoted\\\\key"));
-        assert_eq!(fb.capture_render_frame().len(), 320 * 240 * 4);
+        let out = translate_siglus_render_frame(&frame, &images, 32, 24, 1)
+            .expect("translate siglus frame");
+        assert_eq!(out.command_count, 2);
+        assert_eq!(out.framebuffer_rgba.len(), 32 * 24 * 4);
+        assert_eq!(out.referenced_images.len(), 2);
+        let json = std::str::from_utf8(&out.ir_json).expect("valid utf8 json");
+        assert!(json.contains("\"schema_version\":1"));
+        assert!(json.contains("\"logical_size\":[32,24]"));
+        assert!(json.contains("\"blend\":\"Add\""));
+        assert_eq!(out.framebuffer_rgba[0], 200);
+        assert_eq!(out.framebuffer_rgba[1], 40);
+        let idx_fg = (4 * 32 + 4) * 4;
+        assert!(out.framebuffer_rgba[idx_fg + 2] > 20);
 
-        // NaN must fail closed.
+        let wipe_frame = RenderFrame {
+            sprites: Vec::new(),
+            wipe: Some(WipeRenderPlan {
+                under: Vec::new(),
+                current: vec![RenderSprite::with_sorter(None, None, 0, 0, sp_bg)],
+                next: Vec::new(),
+                over: Vec::new(),
+                wipe_type: 0,
+                option: Vec::new(),
+                progress: 0.5,
+                mask_image_id: None,
+                random_seed: 7,
+            }),
+        };
+        let wipe_out = translate_siglus_render_frame(&wipe_frame, &images, 16, 16, 2)
+            .expect("translate wipe frame");
+        let wipe_json = std::str::from_utf8(&wipe_out.ir_json).expect("valid utf8");
+        assert!(wipe_json.contains("\"name\":\"wipe_composite\""));
+
         let mut bad_frame = frame;
-        bad_frame.clear_color[0] = f32::NAN;
-        assert!(ir.render_frame(&bad_frame).is_err());
+        bad_frame.sprites[0].sprite.rotate = f32::NAN;
+        assert!(translate_siglus_render_frame(&bad_frame, &images, 32, 24, 3).is_err());
+
+        let flat_rgba = vec![128u8; 16 * 16 * 4];
+        let (flat_ir, flat_cmds) =
+            translate_flat_rgba_frame("avg32", 16, 16, &flat_rgba, 1).expect("flat ir");
+        assert_eq!(flat_cmds, 1);
+        assert!(
+            std::str::from_utf8(&flat_ir)
+                .unwrap()
+                .contains("\"schema_version\":1")
+        );
     }
 
     #[test]
-    fn engine_host_detection_and_c_abi_lifecycle() {
-        let mut store = MockVfsStore {
-            files: BTreeMap::from([("Seen.txt".to_string(), b"REALLIVE".to_vec())]),
-            archives: BTreeMap::new(),
-            open_handles: 0,
-        };
-        let vfs_table = make_mock_vfs(&mut store);
-        let desc = UrgalCreateDescV1 {
-            struct_size: size_of::<UrgalCreateDescV1>() as u32,
-            engine_kind: URGAL_ENGINE_SIGLUS,
-            nls: URGAL_NLS_SHIFT_JIS,
-            render_mode: URGAL_RENDER_MODE_HYBRID,
-            viewport_width: 64,
-            viewport_height: 48,
-            audio_sample_rate: 48_000,
-            audio_channels: 2,
-            game_root_utf8: core::ptr::null(),
-            save_root_utf8: core::ptr::null(),
-            vfs: &vfs_table,
-            host_callbacks: core::ptr::null(),
-        };
+    fn siglus_compiled_fixture_c_abi_lifecycle() {
+        let dir = TempDir::new("siglus-compiled");
+        write_siglus_fixture(&dir.0, 320, 240).expect("write compiled siglus fixture");
+        let root_cstr = CString::new(dir.0.to_str().expect("utf8 path")).expect("cstr");
+        let desc = make_create_desc(root_cstr.as_ptr());
 
-        // Direct EngineHost detection check.
-        // SAFETY: `desc` and `vfs_table` are valid for the duration of `host`.
-        let host = unsafe { EngineHost::create(&desc) }.expect("create host");
-        assert_eq!(host.detected_engine(), DetectedEngine::RealLive);
+        // SAFETY: `desc` has a valid NUL-terminated game root.
+        let host = unsafe { EngineHost::create(&desc) }.expect("open real compiled siglus");
+        assert_eq!(host.detected_engine(), EngineKind::Siglus);
         drop(host);
 
-        // Full C ABI round-trip.
         // SAFETY: FFI table and pointers are valid within this test scope.
         unsafe {
             let api = &*urgal_core_get_api(URGAL_CORE_ABI_VERSION_1);
@@ -768,18 +800,19 @@ mod tests {
             assert_eq!((api.create.unwrap())(&desc, &mut inst), URGAL_CORE_OK);
             assert!(!inst.is_null());
 
-            let mut step_res = UrgalStepResultV1 {
-                struct_size: size_of::<UrgalStepResultV1>() as u32,
-                ..UrgalStepResultV1::default()
-            };
-            assert_eq!(
-                (api.step.unwrap())(inst, 16_667, &mut step_res),
-                URGAL_CORE_OK
-            );
-            assert_eq!(step_res.frame_index, 1);
-            assert_ne!(step_res.flags & URGAL_STEP_FLAG_FRAME_DIRTY, 0);
-            assert_ne!(step_res.flags & URGAL_STEP_FLAG_IR_DIRTY, 0);
-            assert_ne!(step_res.flags & URGAL_STEP_FLAG_AUDIO_ACTIVE, 0);
+            for expected_frame in 1..=3u64 {
+                let mut step_res = UrgalStepResultV1 {
+                    struct_size: size_of::<UrgalStepResultV1>() as u32,
+                    ..UrgalStepResultV1::default()
+                };
+                assert_eq!(
+                    (api.step.unwrap())(inst, 16_000, &mut step_res),
+                    URGAL_CORE_OK
+                );
+                assert_eq!(step_res.frame_index, expected_frame);
+                assert_ne!(step_res.flags & URGAL_STEP_FLAG_FRAME_DIRTY, 0);
+                assert_ne!(step_res.flags & URGAL_STEP_FLAG_IR_DIRTY, 0);
+            }
 
             let mut fb_view = UrgalFramebufferViewV1 {
                 struct_size: size_of::<UrgalFramebufferViewV1>() as u32,
@@ -796,10 +829,11 @@ mod tests {
                 (api.acquire_framebuffer.unwrap())(inst, &mut fb_view),
                 URGAL_CORE_OK
             );
-            assert_eq!(fb_view.width, 64);
-            assert_eq!(fb_view.height, 48);
+            assert_eq!(fb_view.width, 320);
+            assert_eq!(fb_view.height, 240);
             assert_eq!(fb_view.pixel_format, URGAL_PIXEL_FORMAT_RGBA8888);
-            assert_eq!(fb_view.byte_len, 64 * 48 * 4);
+            assert_eq!(fb_view.byte_len, 320 * 240 * 4);
+            assert!(!fb_view.pixels.is_null());
             (api.release_framebuffer.unwrap())(inst, &fb_view);
 
             let mut ir_view = UrgalRenderIrViewV1 {
@@ -817,28 +851,128 @@ mod tests {
                 URGAL_CORE_OK
             );
             assert_eq!(ir_view.ir_version, 1);
-            assert!(ir_view.command_byte_len > 0);
+            assert!(!ir_view.command_bytes.is_null());
+            let ir_bytes =
+                core::slice::from_raw_parts(ir_view.command_bytes, ir_view.command_byte_len);
+            let ir_str = std::str::from_utf8(ir_bytes).expect("utf8 ir");
+            assert!(ir_str.contains("\"schema_version\":1"));
+            assert!(ir_str.contains("\"logical_size\":[320,240]"));
+            assert!(ir_str.contains("\"passes\":["));
+            (api.release_render_ir.unwrap())(inst, &ir_view);
 
-            let mut tex_view = UrgalTextureViewV1 {
-                struct_size: size_of::<UrgalTextureViewV1>() as u32,
-                texture_id: 0,
+            (api.destroy.unwrap())(inst);
+        }
+    }
+
+    #[test]
+    fn avg32_synthetic_fixture_c_abi_lifecycle() {
+        let dir = TempDir::new("avg32-synthetic");
+        write_avg32_fixture(&dir.0).expect("write avg32 fixture");
+        let root_cstr = CString::new(dir.0.to_str().expect("utf8 path")).expect("cstr");
+        let desc = make_create_desc(root_cstr.as_ptr());
+
+        // SAFETY: `desc` has a valid NUL-terminated game root.
+        let host = unsafe { EngineHost::create(&desc) }.expect("open real avg32 engine");
+        assert_eq!(host.detected_engine(), EngineKind::Avg32);
+        drop(host);
+
+        // SAFETY: FFI table and pointers are valid within this test scope.
+        unsafe {
+            let api = &*urgal_core_get_api(URGAL_CORE_ABI_VERSION_1);
+            let mut inst: *mut UrgalCoreInstance = core::ptr::null_mut();
+            assert_eq!((api.create.unwrap())(&desc, &mut inst), URGAL_CORE_OK);
+            assert!(!inst.is_null());
+
+            let mut step_res = UrgalStepResultV1 {
+                struct_size: size_of::<UrgalStepResultV1>() as u32,
+                ..UrgalStepResultV1::default()
+            };
+            assert_eq!(
+                (api.step.unwrap())(inst, 16_000, &mut step_res),
+                URGAL_CORE_OK
+            );
+            assert_eq!(step_res.frame_index, 1);
+
+            let mut fb_view = UrgalFramebufferViewV1 {
+                struct_size: size_of::<UrgalFramebufferViewV1>() as u32,
                 width: 0,
                 height: 0,
                 stride_bytes: 0,
                 pixel_format: 0,
+                reserved: 0,
                 generation: 0,
                 pixels: core::ptr::null(),
                 byte_len: 0,
             };
             assert_eq!(
-                (api.acquire_texture.unwrap())(inst, 1, &mut tex_view),
+                (api.acquire_framebuffer.unwrap())(inst, &mut fb_view),
                 URGAL_CORE_OK
             );
-            assert_eq!(tex_view.width, 2);
-            assert_eq!(tex_view.height, 2);
+            assert_eq!(fb_view.width, 640);
+            assert_eq!(fb_view.height, 480);
+            assert_eq!(fb_view.byte_len, 640 * 480 * 4);
+            (api.release_framebuffer.unwrap())(inst, &fb_view);
+
+            let mut ir_view = UrgalRenderIrViewV1 {
+                struct_size: size_of::<UrgalRenderIrViewV1>() as u32,
+                ir_version: 0,
+                command_count: 0,
+                texture_count: 0,
+                generation: 0,
+                command_bytes: core::ptr::null(),
+                command_byte_len: 0,
+                textures: core::ptr::null(),
+            };
+            assert_eq!(
+                (api.acquire_render_ir.unwrap())(inst, &mut ir_view),
+                URGAL_CORE_OK
+            );
+            assert_eq!(ir_view.command_count, 1);
+            let ir_bytes =
+                core::slice::from_raw_parts(ir_view.command_bytes, ir_view.command_byte_len);
+            let ir_str = std::str::from_utf8(ir_bytes).expect("utf8 ir");
+            assert!(ir_str.contains("\"logical_size\":[640,480]"));
             (api.release_render_ir.unwrap())(inst, &ir_view);
 
             (api.destroy.unwrap())(inst);
+        }
+    }
+
+    #[test]
+    fn uk2_and_empty_dirs_fail_closed() {
+        let uk2_dir = TempDir::new("uk2-fail-closed");
+        write_uk2_fixture(&uk2_dir.0).expect("write uk2 fixture");
+        let uk2_cstr = CString::new(uk2_dir.0.to_str().expect("utf8 path")).expect("cstr");
+        let uk2_desc = make_create_desc(uk2_cstr.as_ptr());
+
+        let empty_dir = TempDir::new("empty-fail-closed");
+        let empty_cstr = CString::new(empty_dir.0.to_str().expect("utf8 path")).expect("cstr");
+        let empty_desc = make_create_desc(empty_cstr.as_ptr());
+
+        let null_desc = make_create_desc(core::ptr::null());
+
+        // SAFETY: FFI table and pointers are valid within this test scope.
+        unsafe {
+            let api = &*urgal_core_get_api(URGAL_CORE_ABI_VERSION_1);
+            let mut inst: *mut UrgalCoreInstance = core::ptr::null_mut();
+
+            assert_eq!(
+                (api.create.unwrap())(&uk2_desc, &mut inst),
+                URGAL_CORE_ERR_UNSUPPORTED
+            );
+            assert!(inst.is_null());
+
+            assert_eq!(
+                (api.create.unwrap())(&empty_desc, &mut inst),
+                URGAL_CORE_ERR_UNSUPPORTED
+            );
+            assert!(inst.is_null());
+
+            assert_eq!(
+                (api.create.unwrap())(&null_desc, &mut inst),
+                URGAL_CORE_ERR_INVALID_ARG
+            );
+            assert!(inst.is_null());
         }
     }
 }

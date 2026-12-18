@@ -196,16 +196,16 @@ impl AudioPullBackend {
         if !freq_hz.is_finite() || freq_hz <= 0.0 || !gain.is_finite() || duration_frames == 0 {
             return;
         }
-        if let Ok(mut guard) = self.state.lock() {
-            if let Some(mixer) = guard.as_mut() {
-                mixer.voices.push(PullVoice {
-                    source: VoiceSource::SineTone {
-                        freq_hz,
-                        remaining_frames: duration_frames,
-                    },
-                    gain: gain.clamp(0.0, 1.0),
-                });
-            }
+        if let Ok(mut guard) = self.state.lock()
+            && let Some(mixer) = guard.as_mut()
+        {
+            mixer.voices.push(PullVoice {
+                source: VoiceSource::SineTone {
+                    freq_hz,
+                    remaining_frames: duration_frames,
+                },
+                gain: gain.clamp(0.0, 1.0),
+            });
         }
     }
 
@@ -213,17 +213,17 @@ impl AudioPullBackend {
         if samples.is_empty() || channels == 0 || !gain.is_finite() {
             return;
         }
-        if let Ok(mut guard) = self.state.lock() {
-            if let Some(mixer) = guard.as_mut() {
-                mixer.voices.push(PullVoice {
-                    source: VoiceSource::PcmBuffer {
-                        samples,
-                        channels: channels.min(MAX_CHANNELS),
-                        cursor_frame: 0,
-                    },
-                    gain: gain.clamp(0.0, 1.0),
-                });
-            }
+        if let Ok(mut guard) = self.state.lock()
+            && let Some(mixer) = guard.as_mut()
+        {
+            mixer.voices.push(PullVoice {
+                source: VoiceSource::PcmBuffer {
+                    samples,
+                    channels: channels.min(MAX_CHANNELS),
+                    cursor_frame: 0,
+                },
+                gain: gain.clamp(0.0, 1.0),
+            });
         }
     }
 

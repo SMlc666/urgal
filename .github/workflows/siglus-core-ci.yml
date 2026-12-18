@@ -45,6 +45,11 @@ jobs:
         with:
           workspaces: native/cores/siglus
 
+      - name: Install Linux system libraries for upstream siglus_rs crates
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev
+
       - name: Check formatting (cargo fmt)
         run: cargo fmt --manifest-path native/cores/siglus/Cargo.toml -- --check
 
@@ -54,29 +59,48 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --manifest-path native/cores/siglus/Cargo.toml
 
-      - name: Build release cdylib
+      - name: Build release cdylib and oracle binaries
         run: cargo build --release --manifest-path native/cores/siglus/Cargo.toml
 
-      - name: Verify exported C ABI symbols (only urgal_core_get_api)
+      - name: Verify exported C ABI symbols and inspect ldd
         run: |
           set -euo pipefail
           SO_PATH="native/cores/siglus/target/release/liburgal_siglus_core.so"
           test -f "$SO_PATH"
+          LDD_OUT="$(ldd "$SO_PATH")"
+          echo "Dynamic library dependencies (ldd):"
+          echo "$LDD_OUT"
+          if printf '%s\n' "$LDD_OUT" | grep -qiE 'lib(vulkan|X11|wayland|EGL|GL\.so)'; then
+            echo "::error::Unexpected GUI/GPU runtime dependency in liburgal_siglus_core.so"
+            exit 1
+          fi
           RAW_EXPORTED_FUNCS="$(nm -D --defined-only "$SO_PATH" | awk '$2 == "T" { print $3 }')"
           echo "All exported dynamic text symbols:"
           echo "$RAW_EXPORTED_FUNCS"
-          EXPORTED_FUNCS="$(printf '%s\n' "$RAW_EXPORTED_FUNCS" | awk '!/^(_init|_fini|rust_eh_personality)$/ && NF')"
-          echo "Filtered exported dynamic text symbols:"
-          echo "$EXPORTED_FUNCS"
-          if [ "$EXPORTED_FUNCS" != "urgal_core_get_api" ]; then
-            echo "::error::Unexpected exported symbols (expected only urgal_core_get_api): $EXPORTED_FUNCS"
+          URGAL_FUNCS="$(printf '%s\n' "$RAW_EXPORTED_FUNCS" | grep '^urgal_' || true)"
+          if [ "$URGAL_FUNCS" != "urgal_core_get_api" ]; then
+            echo "::error::Expected exactly urgal_core_get_api among urgal_* exports, got: $URGAL_FUNCS"
+            exit 1
+          fi
+          # Unmodified upstream siglus_scene_vm (siglus_*) and wmv-decoder (wmv2_decoder_*)
+          # define #[no_mangle] C FFI symbols that rustc re-exports in cdylibs; Urgal isolates
+          # them at runtime via dlopen(..., RTLD_NOW | RTLD_LOCAL). Reject any other exports
+          # (including Rust-mangled _ZN*/_R* symbols).
+          UNEXPECTED_FUNCS="$(printf '%s\n' "$RAW_EXPORTED_FUNCS" | awk '!/^(_init|_fini|rust_eh_personality|urgal_core_get_api|siglus_[a-z0-9_]+|wmv2_decoder_[a-z0-9_]+)$/ && NF')"
+          if [ -n "$UNEXPECTED_FUNCS" ]; then
+            echo "::error::Unexpected exported symbols in liburgal_siglus_core.so: $UNEXPECTED_FUNCS"
             exit 1
           fi
 
-      - name: Build and run C++20 dlopen bridge test (ASan + UBSan) and Stage-1/2/3 Lockstep E2E
+      - name: Build and run C++20 dlopen bridge test (ASan + UBSan) and cross-implementation Lockstep E2E
         run: |
           set -euo pipefail
-          SO_PATH="native/cores/siglus/target/release/liburgal_siglus_core.so"
+          RELEASE_DIR="native/cores/siglus/target/release"
+          SO_PATH="$RELEASE_DIR/liburgal_siglus_core.so"
+          FIXTURE_GEN="$RELEASE_DIR/siglus_fixture_gen"
+          UPSTREAM_ORACLE="$RELEASE_DIR/siglus_upstream_oracle"
+          test -x "$FIXTURE_GEN"
+          test -x "$UPSTREAM_ORACLE"
           TMP_DIR="$(mktemp -d)"
           trap 'rm -rf "$TMP_DIR"' EXIT
           g++ -std=c++20 \
@@ -87,21 +111,28 @@ jobs:
             native/tests/test_siglus_rust_core_bridge.cpp \
             -ldl -pthread \
             -o "$TMP_DIR/test_siglus_rust_core_bridge"
+          "$FIXTURE_GEN" \
+            --out "$TMP_DIR/siglus_game" \
+            --engine siglus \
+            --width 320 \
+            --height 240
+          "$UPSTREAM_ORACLE" \
+            --game-dir "$TMP_DIR/siglus_game" \
+            --out "$TMP_DIR/seq_oracle" \
+            --frames 6 \
+            --dt-ms 16
           "$TMP_DIR/test_siglus_rust_core_bridge" \
             "$SO_PATH" \
+            --game-dir "$TMP_DIR/siglus_game" \
             --dump-ir "$TMP_DIR/ir_ref.json" \
             --dump-ir-cand "$TMP_DIR/ir_cand.json" \
-            --dump-sequence "$TMP_DIR/seq_ref" \
-            --frames 6
-          "$TMP_DIR/test_siglus_rust_core_bridge" \
-            "$SO_PATH" \
-            --dump-sequence "$TMP_DIR/seq_cand" \
+            --dump-sequence "$TMP_DIR/seq_core" \
             --frames 6
           python3 -B tools/runtime_compare/render_lockstep_diff.py stage1 \
             "$TMP_DIR/ir_ref.json" \
             "$TMP_DIR/ir_cand.json"
           python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
-            "$TMP_DIR/seq_ref" \
-            "$TMP_DIR/seq_cand"
+            "$TMP_DIR/seq_oracle" \
+            "$TMP_DIR/seq_core"
           PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover \
             -s tools/runtime_compare -p "test_*lockstep*.py" -q

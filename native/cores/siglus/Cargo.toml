@@ -1,7 +1,7 @@
 [package]
 name = "urgal_siglus_core"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 license = "MPL-2.0"
 description = "Headless MPL-2.0 Siglus/RealLive/AVG32/UK2 dynamic engine core (cdylib) for Urgal"
 publish = false
@@ -11,6 +11,13 @@ name = "urgal_siglus_core"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+anyhow = "1"
+avg32 = { git = "https://github.com/xmoezzz/siglus_rs.git", rev = "04deac3433ded8b9847eb930cbdcf8249e2e39b5", default-features = false }
+engine-detect = { git = "https://github.com/xmoezzz/siglus_rs.git", rev = "04deac3433ded8b9847eb930cbdcf8249e2e39b5" }
+game_fs = { git = "https://github.com/xmoezzz/siglus_rs.git", rev = "04deac3433ded8b9847eb930cbdcf8249e2e39b5" }
+reallive = { git = "https://github.com/xmoezzz/siglus_rs.git", rev = "04deac3433ded8b9847eb930cbdcf8249e2e39b5", default-features = false }
+siglus_assets = { git = "https://github.com/xmoezzz/siglus_rs.git", rev = "04deac3433ded8b9847eb930cbdcf8249e2e39b5" }
+siglus_scene_vm = { git = "https://github.com/xmoezzz/siglus_rs.git", rev = "04deac3433ded8b9847eb930cbdcf8249e2e39b5", features = ["virtual-clock"] }
 
 [lints.clippy]
 wildcard_enum_match_arm = "deny"

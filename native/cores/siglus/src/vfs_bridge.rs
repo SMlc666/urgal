@@ -10,11 +10,11 @@
 
 use core::ffi::{c_char, c_void};
 use std::ffi::CString;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::abi::{
-    validate_vfs_v1, UrgalVfsFileHandle, UrgalVfsStat, UrgalVfsV1, URGAL_VFS_KIND_DIR,
-    URGAL_VFS_KIND_FILE,
+    URGAL_VFS_KIND_DIR, URGAL_VFS_KIND_FILE, UrgalVfsFileHandle, UrgalVfsStat, UrgalVfsV1,
+    validate_vfs_v1,
 };
 
 const MAX_VFS_READ_BYTES: usize = 256 * 1024 * 1024;

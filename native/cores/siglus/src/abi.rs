@@ -483,7 +483,7 @@ pub fn validate_core_api_v1(api: &UrgalCoreApiV1) -> bool {
 /// # Safety
 /// Pure FFI query returning a pointer to a static immutable `UrgalCoreApiV1` table
 /// when `abi_version == URGAL_CORE_ABI_VERSION_1`, or null otherwise.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn urgal_core_get_api(abi_version: u32) -> *const UrgalCoreApiV1 {
     let result = std::panic::catch_unwind(|| {
         if abi_version != URGAL_CORE_ABI_VERSION_1 {
