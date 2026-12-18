@@ -1,0 +1,6 @@
+{
+  global:
+    urgal_core_get_api;
+  local:
+    *;
+};
