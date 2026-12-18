@@ -31,6 +31,19 @@ DIALOGUE_PHASES = (
     "start_seen", "dialogue_seen", "cleanup_begin", "child_stopped", "cleanup_done",
     "provider_close_begin", "provider_closed", "result_flushed",
 )
+# Internal Frida breadcrumbs, separate from semantic receipts and phase sealing.
+_DIALOGUE_PROBE_REASONS = {
+    "owner_missing": "inline_dialogue_owner_missing",
+    "no_active_text": "inline_dialogue_no_active_text",
+    "first_complete": "inline_dialogue_first_complete",
+    "armed": "inline_dialogue_pending_timeout",
+    "first_ready": "inline_dialogue_first_ready",
+    "source_retired": "inline_dialogue_source_retired",
+    "owner_retired": "inline_dialogue_owner_retired",
+    "reveal_retired": "inline_dialogue_reveal_retired",
+}
+_DIALOGUE_POLL_ABSENT = "inline_dialogue_poll_absent"
+DIALOGUE_WITNESS_REASONS = frozenset((*_DIALOGUE_PROBE_REASONS.values(), _DIALOGUE_POLL_ABSENT))
 _DIALOGUE_RECEIPT_PHASE = {"title": "title_seen", "new_game": "start_seen",
                            "dialogue_ready": "dialogue_seen"}
 SCRIPT = Path(__file__).with_name("entis_yosuga_title.js")
@@ -151,6 +164,7 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress
     settled = False
     armed_for = 0
     bgm_command_seen = False
+    dialogue_wait_reason = _DIALOGUE_POLL_ABSENT
 
     def arm_press(stage):
         nonlocal armed_for
@@ -168,7 +182,7 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress
                 results.put_nowait((None, None, reason))
 
     def message(event, data):
-        nonlocal received, settled, bgm_command_seen
+        nonlocal received, settled, bgm_command_seen, dialogue_wait_reason
         payload = event.get("payload") if event.get("type") == "send" and data is None else None
         scalar = (bgm and type(payload) is dict and payload.keys() == {"marker", "step"}
                   and payload["marker"] == "bgm_submitted" and type(payload["step"]) is int
@@ -203,6 +217,11 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress
                 return
             # First dialogue readiness is a consequence of the one Start click.
             after_start = first_dialogue and received == 2 and armed_for == 1
+            if after_start and type(payload) is dict and payload.keys() == {"dialogue_probe"}:
+                label = payload["dialogue_probe"]
+                if type(label) is str and label in _DIALOGUE_PROBE_REASONS:
+                    dialogue_wait_reason = _DIALOGUE_PROBE_REASONS[label]
+                    return  # Never add this to the results queue or advance received.
             if marker == expected[received] and (received == 0 or armed_for == received or after_start):
                 received += 1
                 settled = received == len(expected)
@@ -302,8 +321,10 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress
                     saw_command = bgm_command_seen
                 return None, "inline_bgm_call_timeout" if saw_command else "inline_bgm_command_timeout"
             if first_dialogue:
-                return None, ("inline_dialogue_title_timeout", "inline_dialogue_start_timeout",
-                              "inline_dialogue_wait_timeout")[len(flow)]
+                if len(flow) == 2:
+                    with lock:
+                        return None, dialogue_wait_reason
+                return None, ("inline_dialogue_title_timeout", "inline_dialogue_start_timeout")[len(flow)]
             return None, "inline_route_timeout" if profile is not None else "inline_title_timeout"
     finally:
         # No PID lookup, no fallback. Kill only the child we just created.

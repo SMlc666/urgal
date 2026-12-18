@@ -171,7 +171,18 @@ class YosugaInlineTests(unittest.TestCase):
             wire = dict(rules=selected, arch="ia32", siteBytes=sites, steps=list(events))
             out = subprocess.run(["node", "-e", _GUM_FIXTURE, str(inline.SCRIPT)],
                                  input=json.dumps(wire), text=True, capture_output=True, check=True)
-            return json.loads(out.stdout)
+            result = json.loads(out.stdout)
+            result["probes"] = []
+            semantic = []
+            for message in result["messages"]:
+                if isinstance(message, dict):
+                    self.assertEqual(set(message), {"dialogue_probe"})
+                    self.assertIs(type(message["dialogue_probe"]), str)
+                    result["probes"].append(message["dialogue_probe"])
+                else:
+                    semantic.append(message)
+            result["messages"] = semantic
+            return result
 
         title = step(_Snapshot())
         start = starting()
@@ -184,6 +195,7 @@ class YosugaInlineTests(unittest.TestCase):
             result = run(title, start, *trace)
             self.assertEqual(result["installs"], [0x45BCC0, 0x41AA50])
             self.assertEqual(result["messages"], ["title", "new_game", "dialogue_ready"])
+            self.assertEqual(result["probes"], ["armed"])
         self.assertEqual(run(title, starting(0x2525F), early, settled)["messages"], ["title"])
         self.assertEqual(run(early, settled, selected=[ready])["messages"], [])
         for trace in [(settled,), (settled, early, settled), (early,), (poll(total=0, count=1), settled),
@@ -196,6 +208,26 @@ class YosugaInlineTests(unittest.TestCase):
                       (early, poll(0xFFFFFFFF, 12, wrong_parent=True), settled),
                       (early, poll(wrong_continuation=True), settled)]:
             self.assertEqual(run(title, start, *trace)["messages"], ["title", "new_game"], trace)
+        for trace, probes in (
+            ((poll(wrong_continuation=True),), []),
+            ((poll(wrong_parent=True), poll(wrong_parent=True)), ["owner_missing"]),
+            ((poll(count=0, total=0),), ["no_active_text"]),
+            ((poll(count=12), poll(count=12)), ["first_complete"]),
+            ((settled, early, settled), ["first_ready"]),
+            ((early, early), ["armed"]),
+            ((early, poll(wrong_continuation=True), settled), ["armed", "source_retired"]),
+            ((early, poll(0xFFFFFFFF, 12, wrong_parent=True), settled), ["armed", "owner_retired"]),
+            ((early, poll(0xFFFFFFFF, 12, frame_move=True), settled), ["armed", "owner_retired"]),
+            ((early, poll(0xFFFFFFFF, 8, 8), settled), ["armed", "reveal_retired"]),
+            ((poll(wrong_parent=True), poll(count=0, total=0), poll(count=12), early),
+             ["owner_missing", "no_active_text", "first_complete", "armed"]),
+        ):
+            measured = run(title, start, *trace)
+            self.assertEqual(measured["probes"], probes)
+            self.assertEqual(measured["messages"], ["title", "new_game"])
+        stock = run(title, start, early, settled, selected=definitions[:2])
+        self.assertEqual(stock["probes"], [])
+        self.assertEqual(stock["messages"], ["title", "new_game"])
         for bad in [poll(wrong_class=True), poll(wrong_native=True), poll(wrong_tag=True),
                     poll(wrong_formal=True)]:
             self.assertEqual(run(title, start, bad, settled)["messages"],
@@ -568,7 +600,20 @@ class YosugaInlineTests(unittest.TestCase):
                     self.assertEqual(phases[-1], "provider_closed")
 
     def test_first_dialogue_uses_same_only_start_click(self):
-        for phase in ("correct", "premature", "reordered", "title_missing", "start_missing", "missing"):
+        probes = {
+            "owner_missing": "inline_dialogue_owner_missing",
+            "no_active_text": "inline_dialogue_no_active_text",
+            "first_complete": "inline_dialogue_first_complete",
+            "armed": "inline_dialogue_pending_timeout",
+            "first_ready": "inline_dialogue_first_ready",
+            "source_retired": "inline_dialogue_source_retired",
+            "owner_retired": "inline_dialogue_owner_retired",
+            "reveal_retired": "inline_dialogue_reveal_retired",
+        }
+        self.assertEqual(inline.DIALOGUE_WITNESS_REASONS,
+                         frozenset((*probes.values(), "inline_dialogue_poll_absent")))
+        for phase in ("correct", "premature", "reordered", "title_missing", "start_missing",
+                      "missing", "unknown_probe", "extra_probe_field", *probes):
             with self.subTest(phase=phase):
                 path = Path("fixture") / "yosuga.exe"
                 dev = Mock()
@@ -602,7 +647,16 @@ class YosugaInlineTests(unittest.TestCase):
                     if phase != "start_missing":
                         emit("new_game")
                     if phase == "correct":
+                        emit({"dialogue_probe": "armed"})
                         emit("dialogue_ready")
+                    if phase in probes:
+                        if phase.endswith("_retired"):
+                            emit({"dialogue_probe": "armed"})
+                        emit({"dialogue_probe": phase})
+                    elif phase == "unknown_probe":
+                        emit({"dialogue_probe": "not_a_native_label"})
+                    elif phase == "extra_probe_field":
+                        emit({"dialogue_probe": "armed", "private": "unused"})
                     return None
                 dev.resume.side_effect = resume
                 phases = []
@@ -616,7 +670,7 @@ class YosugaInlineTests(unittest.TestCase):
                 observed = {"correct": ["title_seen", "start_clicked", "start_seen", "dialogue_seen"],
                             "premature": ["title_seen"], "reordered": ["title_seen", "start_clicked"],
                             "title_missing": [], "start_missing": ["title_seen", "start_clicked"],
-                            "missing": ["title_seen", "start_clicked", "start_seen"]}[phase]
+                            }.get(phase, ["title_seen", "start_clicked", "start_seen"])
                 self.assertEqual(phases, baseline + observed + ["cleanup_begin", "child_stopped", "cleanup_done"])
                 self.assertTrue(budget_reads)
                 self.assertEqual(set(budget_reads), {3})
@@ -637,10 +691,36 @@ class YosugaInlineTests(unittest.TestCase):
                                               "reordered": "inline_message_unavailable",
                                               "title_missing": "inline_dialogue_title_timeout",
                                               "start_missing": "inline_dialogue_start_timeout",
-                                              "missing": "inline_dialogue_wait_timeout"}[phase])
+                                              "missing": "inline_dialogue_poll_absent",
+                                              "unknown_probe": "inline_message_unavailable",
+                                              "extra_probe_field": "inline_message_unavailable",
+                                              **probes}[phase])
                 rules = script.exports_sync.install.call_args.args[1]
                 self.assertEqual([rule["marker"] for rule in rules], ["title", "new_game", "dialogue_ready"])
 
+
+    def test_dialogue_probe_does_not_apply_to_other_routes(self):
+        exe = Path("fixture") / "yosuga.exe"
+        dev = Mock()
+        dev.spawn.return_value = 123
+        session = dev.attach.return_value
+        session.is_detached = False
+        script = session.create_script.return_value
+        script.exports_sync.install.return_value = True
+
+        def emit(marker):
+            script.on.call_args.args[1]({"type": "send", "payload": marker}, None)
+
+        def tap(_pid, *, size, point, before_press):
+            self.assertTrue(before_press())
+            emit({"dialogue_probe": "armed"})
+            emit("new_game")
+            return None
+
+        dev.resume.side_effect = lambda _: emit("title")
+        with patch.object(inline, "tap_owned_client", side_effect=tap):
+            result = inline._owned(dev, exe.parent, exe, 1, ProcessLookupError, route="new_game")
+        self.assertEqual(result, (None, "inline_message_unavailable"))
 
     def test_continue_load_requires_its_owned_click(self):
         for premature in (False, True):

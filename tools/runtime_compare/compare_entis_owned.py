@@ -8,10 +8,12 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 from adapters import entis_yosuga_native as native
 from compare import compare, load_profile
-from native.windows_yosuga_inline import DIALOGUE_PHASE_PREFIX, DIALOGUE_PHASES
+from native.windows_yosuga_inline import (DIALOGUE_PHASE_PREFIX, DIALOGUE_PHASES,
+                                          DIALOGUE_WITNESS_REASONS)
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
@@ -25,7 +27,32 @@ ROUTE_PROFILES = {
 }
 
 
-def command(argv, timeout, *, env=None, capture=False, diagnostics=False):
+NATIVE_RECEIPT_LIMIT = 8192
+NATIVE_DIAGNOSTICS_LIMIT = 4096
+
+
+def _read_native_output(file, limit):
+    file.seek(0)
+    data = file.read(limit + 1)
+    return data if len(data) <= limit else None
+
+
+def command(argv, timeout, *, env=None, capture=False, diagnostics=False, file_capture=False):
+    if file_capture:
+        # An inherited pipe write end can outlive the exact child. Private
+        # regular files make the wait independent of EOF, with the same
+        # owned PID and timeout. On Windows the TemporaryFile aliases use
+        # delete-on-close handles; no log path or artifact is published.
+        with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+            try:
+                result = subprocess.run(argv, cwd=ROOT, env=env, timeout=timeout, check=False,
+                                        stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr)
+            except subprocess.TimeoutExpired as error:
+                error.stderr = _read_native_output(stderr, NATIVE_DIAGNOSTICS_LIMIT)
+                raise
+            result.stdout = _read_native_output(stdout, NATIVE_RECEIPT_LIMIT)
+            result.stderr = _read_native_output(stderr, NATIVE_DIAGNOSTICS_LIMIT)
+            return result
     return subprocess.run(argv, cwd=ROOT, env=env, timeout=timeout, check=False,
                           stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
@@ -40,12 +67,12 @@ _DIALOGUE_REASONS = frozenset("""
     inline_dialogue_wait_timeout native_input_down_refused native_input_foreground_refused
     native_input_geometry_refused native_input_move_refused native_input_point_refused
     native_input_target_refused native_input_unexpected_prior_event native_input_up_unverified
-""".encode("ascii").split())
+""".encode("ascii").split()) | frozenset(reason.encode("ascii") for reason in DIALOGUE_WITNESS_REASONS)
 
 
 def dialogue_diagnostics(stderr):
     """Recognize bounded complete breadcrumb lines without returning raw logs."""
-    if not isinstance(stderr, bytes) or len(stderr) > 4096:
+    if not isinstance(stderr, bytes) or len(stderr) > NATIVE_DIAGNOSTICS_LIMIT:
         return None, None, ""
     layout = {(DIALOGUE_PHASE_PREFIX + phase).encode("ascii"): i
               for i, phase in enumerate(DIALOGUE_PHASES)}
@@ -124,7 +151,8 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
     # fixture. The original trace contains no memory bytes or game assets.
     if prior_original_trace is None:
         original = attempt([sys.executable, "-B", str(HERE / "capture_entis_inline.py"),
-                            str(game), "--route", route], 115, capture=True, diagnostics=True)
+                            str(game), "--route", route], 115, capture=True, diagnostics=True,
+                           file_capture=route == "first_dialogue")
         if isinstance(original, subprocess.TimeoutExpired):
             phase, observed, _ = dialogue_diagnostics(original.stderr)
             first = {"kind": "native_capture_timeout", "native_phase": phase or "unobserved"}
@@ -132,6 +160,8 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
                 first["native_observed"] = observed
             return {"status": "not_run", "first": first}, 2
         source_trace = original.stdout
+        if source_trace is None:
+            return {"status": "not_run", "first": {"kind": "native_trace_too_large"}}, 2
         if route == "first_dialogue" and not original.returncode:
             phase, observed, diagnostic = dialogue_diagnostics(original.stderr)
             if phase != "result_flushed" or observed != "dialogue_seen" or diagnostic:
@@ -142,8 +172,8 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
     else:
         # Used to cross-check an existing authenticated native receipt on Linux.
         with prior_original_trace.open("rb") as f:
-            source_trace = f.read(8193)
-        if len(source_trace) > 8192:
+            source_trace = f.read(NATIVE_RECEIPT_LIMIT + 1)
+        if len(source_trace) > NATIVE_RECEIPT_LIMIT:
             return {"status": "not_run", "first": {"kind": "native_trace_too_large"}}, 2
         original = None
     if original is not None and original.returncode:
