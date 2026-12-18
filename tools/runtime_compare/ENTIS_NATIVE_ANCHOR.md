@@ -207,3 +207,26 @@ The hosted round trip is opt-in on the existing cached Config run. Only this
 route stages the pinned archive's `system/input.xml` so the authenticated
 original and the port receive the authored Escape mapping. The title-only and
 two-checkpoint Config routes keep their previous fixture and defaults.
+
+## Port-only: check that the BGM slider takes effect
+
+Prepare and import the Linux codec-enabled Godot project, then run the
+standalone driver against a privately staged authored Entis fixture
+(`stage_entis_original.py --include-input-filter`). Use fresh XDG save
+locations and a fresh absolute trace directory with `scene.ready,scene.reentered`
+enabled and the verified tree fingerprint. The entry point is
+`res://tools/runtime_compare/drivers/entis_bgm_roundtrip.gd`; pass the
+fixture directory after `--`.
+
+One viewport pointer press/release on the BGM slider must deliver its own
+authored command. Compare the new slider position with the CSX configuration
+value and active decoded BGM player gain, accounting for the separately
+authored category level. After Escape and a second Config click, a newly
+created slider and its projected thumb must reflect the same value. The
+success receipt is `ENTIS_PORT_BGM_ROUNDTRIP=`; a fixed failure label is not
+a pass.
+
+In local authored runs the setting advanced from 128 to 60 and reopened
+at 60. Keeping the knob change but removing its command, or preserving the
+command and removing only the player gain write, must fail. This does not
+measure audible sound, a new process, or original-Windows value parity.
