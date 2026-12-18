@@ -376,7 +376,10 @@ mod tests {
     };
     use crate::audio_pull::AudioPullBackend;
     use crate::engine_host::EngineHost;
-    use crate::fixture::{write_avg32_fixture, write_siglus_fixture, write_uk2_fixture};
+    use crate::fixture::{
+        write_avg32_fixture, write_siglus_fixture, write_synthetic_reallive_fixture,
+        write_uk2_fixture,
+    };
     use crate::render_backend::{translate_flat_rgba_frame, translate_siglus_render_frame};
     use crate::vfs_bridge::{UrgalVfsClient, VfsError, VfsKind};
 
@@ -983,6 +986,11 @@ mod tests {
         let dir_cstr = CString::new(dir.0.to_str().expect("utf8 path")).expect("cstr");
         let desc = make_create_desc(dir_cstr.as_ptr());
 
+        // SAFETY: `desc` has a valid NUL-terminated game root.
+        let host = unsafe { EngineHost::create(&desc) }.expect("open real reallive engine");
+        assert_eq!(host.detected_engine(), EngineKind::RealLive);
+        drop(host);
+
         // SAFETY: FFI table and pointers are valid within this test scope.
         unsafe {
             let api = &*urgal_core_get_api(URGAL_CORE_ABI_VERSION_1);
@@ -990,14 +998,45 @@ mod tests {
             assert_eq!((api.create.unwrap())(&desc, &mut inst), URGAL_CORE_OK);
             assert!(!inst.is_null());
 
-            let step = UrgalCoreStepInput {
-                struct_size: core::mem::size_of::<UrgalCoreStepInput>() as u32,
-                delta_us: 16_666,
-                ..Default::default()
+            let mut step_res = UrgalStepResultV1 {
+                struct_size: size_of::<UrgalStepResultV1>() as u32,
+                ..UrgalStepResultV1::default()
             };
-            assert_eq!((api.step.unwrap())(inst, &step), URGAL_CORE_OK);
+            assert_eq!(
+                (api.step.unwrap())(inst, 16_000, &mut step_res),
+                URGAL_CORE_OK
+            );
+            assert_eq!(step_res.frame_index, 1);
 
-            let mut ir_view = UrgalRenderIrView::default();
+            let mut fb_view = UrgalFramebufferViewV1 {
+                struct_size: size_of::<UrgalFramebufferViewV1>() as u32,
+                width: 0,
+                height: 0,
+                stride_bytes: 0,
+                pixel_format: 0,
+                reserved: 0,
+                generation: 0,
+                pixels: core::ptr::null(),
+                byte_len: 0,
+            };
+            assert_eq!(
+                (api.acquire_framebuffer.unwrap())(inst, &mut fb_view),
+                URGAL_CORE_OK
+            );
+            assert_eq!(fb_view.width, 640);
+            assert_eq!(fb_view.height, 480);
+            assert_eq!(fb_view.byte_len, 640 * 480 * 4);
+            (api.release_framebuffer.unwrap())(inst, &fb_view);
+
+            let mut ir_view = UrgalRenderIrViewV1 {
+                struct_size: size_of::<UrgalRenderIrViewV1>() as u32,
+                schema_version: 0,
+                generation: 0,
+                command_count: 0,
+                reserved: 0,
+                json_utf8: core::ptr::null(),
+                json_len: 0,
+            };
             assert_eq!(
                 (api.acquire_render_ir.unwrap())(inst, &mut ir_view),
                 URGAL_CORE_OK
@@ -1007,16 +1046,6 @@ mod tests {
             assert!(ir_str.contains("\"schema_version\":1"));
             assert!(ir_str.contains("\"logical_size\":[640,480]"));
             (api.release_render_ir.unwrap())(inst, &ir_view);
-
-            let mut fb_view = UrgalFramebufferView::default();
-            assert_eq!(
-                (api.acquire_framebuffer_rgba.unwrap())(inst, &mut fb_view),
-                URGAL_CORE_OK
-            );
-            assert_eq!(fb_view.width, 640);
-            assert_eq!(fb_view.height, 480);
-            assert_eq!(fb_view.byte_len, 640 * 480 * 4);
-            (api.release_framebuffer_rgba.unwrap())(inst, &fb_view);
 
             (api.destroy.unwrap())(inst);
         }

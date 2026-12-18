@@ -15,11 +15,13 @@
 //!   - `frame_{i}_ir.json` (translated via `urgal_siglus_core::render_backend`)
 //!   - `frame_{i}_fb.rgba` (actual upstream `wgpu` GPU-rendered RGBA8 bytes)
 
+use std::cell::RefCell;
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::rc::Rc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use siglus_scene_vm::image_manager::{ImageHandle, ImageManager};
@@ -292,7 +294,7 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<FrameSpec>) {
 
 struct OracleApp {
     out_dir: PathBuf,
-    result: Option<Result<()>>,
+    result: Rc<RefCell<Option<Result<()>>>>,
 }
 
 impl OracleApp {
@@ -417,8 +419,8 @@ impl OracleApp {
 
 impl ApplicationHandler for OracleApp {
     fn can_create_surfaces(&mut self, elwt: &dyn ActiveEventLoop) {
-        if self.result.is_none() {
-            self.result = Some(self.execute_render(elwt));
+        if self.result.borrow().is_none() {
+            *self.result.borrow_mut() = Some(self.execute_render(elwt));
             elwt.exit();
         }
     }
@@ -461,15 +463,17 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let mut app = OracleApp {
+    let result = Rc::new(RefCell::new(None));
+    let app = OracleApp {
         out_dir,
-        result: None,
+        result: Rc::clone(&result),
     };
-    if let Err(err) = event_loop.run_app(&mut app) {
+    if let Err(err) = event_loop.run_app(app) {
         eprintln!("[FAIL] siglus_wgpu_oracle: event loop error: {err:#}");
         return ExitCode::from(2);
     }
-    match app.result {
+    let outcome = result.borrow_mut().take();
+    match outcome {
         Some(Ok(())) => ExitCode::SUCCESS,
         Some(Err(err)) => {
             eprintln!("[FAIL] siglus_wgpu_oracle: {err:#}");
