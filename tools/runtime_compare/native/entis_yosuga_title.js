@@ -16,6 +16,7 @@ const TITLE_LOAD_CREATE = '020004ffffffff080202000000060000006300720065006100740
 const TITLE_LOAD_RUN = '0201040a00000008020100000003000000720075006e00';
 const TITLE_LOAD_RETURN = 0x27233;
 const LOAD_POLL_RETURN = 0x33cba;
+const FIRST_DIALOGUE_POLL = 0x14c9d;
 const BGM_CONTROL = '490044005f0056004f004c005f00420047004d000000';
 const BGM_ENTRY = 0x21e18;
 const BGM_CONTINUATION = 0x37b92;
@@ -99,6 +100,84 @@ function windowPoll(ctx, where) {
     return true;
 }
 
+// A source-pinned projection, not a general guest-memory accessor. Resolve
+// the active CSX `this` formal exactly as the interpreter does: named
+// frame at the top of the live call chain, then its first declared local.
+function namedObject(address, type, size) {
+    if (!bounded(address, size) || u32(address) !== type) throw new Error();
+    return address;
+}
+
+function wideCompare(address, expected) {
+    if (!bounded(address, 0x10) || u32(address) !== 0x529518) throw new Error();
+    const units = u32(address + 8), data = u32(address + 4);
+    if (units > 128 || units > u32(address + 0xc) || (units && !bounded(data, units * 2))) throw new Error();
+    if (!units) return -expected.length;
+    const bytes = new Uint8Array(ptr(data).readByteArray(units * 2));
+    if (bytes.length !== units * 2) throw new Error();
+    for (let i = 0; i < Math.min(units, expected.length); i++) {
+        const delta = (bytes[i * 2] | (bytes[i * 2 + 1] << 8)) - expected.charCodeAt(i);
+        if (delta) return delta;
+    }
+    return units - expected.length;
+}
+
+function objectReference(address, type, size) {
+    if (bounded(address, 0x20) && u32(address) === 0x529c68) {
+        if (u32(address + 4) !== 1) throw new Error();
+        address = u32(address + 0x1c); // exactly one typed Cotopha reference
+    }
+    const object = namedObject(address, type, size);
+    if (u32(object + 4) !== 0) throw new Error();
+    return object;
+}
+
+function member(object, name) {
+    // 4a1910 reads the sorted name/value vector; do not inspect other values.
+    const array = u32(object + 0x20), length = u32(object + 0x24);
+    if (!length || length > 128 || !bounded(array, length * 4)) throw new Error();
+    let lo = 0, hi = length;
+    while (lo < hi) {
+        const mid = (lo + hi) >>> 1, field = u32(array + mid * 4);
+        const order = wideCompare(field, name);
+        if (!order) return u32(field + 0x10);
+        if (order < 0) lo = mid + 1;
+        else hi = mid;
+    }
+    throw new Error();
+}
+
+function firstDialoguePoll(ctx, window, where) {
+    if (!windowPoll(ctx, where)) return null;
+    const depth = u32(ctx + 0x64), frames = u32(ctx + 0x60);
+    if (depth < 4) return null;
+    const wrapper = u32(frames + (depth - 1) * 4);
+    let limit = u32(wrapper + 0x3c);
+    const owner = [];
+    for (const [name, resume] of [['AdvScreen::hitret', 0x28345], ['Hitret', 0xbb55aa], ['sc00_Z000', 0x91ff]]) {
+        const frame = namedObject(u32(frames + (depth - 2 - owner.length) * 4), 0x52cc54, 0x40);
+        const boundary = u32(frame + 0x3c);
+        if (!boundary || boundary >= limit) throw new Error();
+        if (typedContinuation(ctx, boundary) !== resume || wideCompare(frame + 0x2c, name)) return null;
+        owner.push([frame, boundary, limit]);
+        limit = boundary;
+    }
+    const [frame, boundary, next] = owner[0];
+    if (boundary + 3 >= next || u32(frame + 8) < 3 || wideCompare(u32(u32(frame + 4)), 'this')) throw new Error();
+    const adv = objectReference(u32(u32(ctx + 0x30) + boundary * 4), 0x52cb58, 0x60);
+    if (wideCompare(adv + 0x50, 'AdvScreen')) throw new Error();
+    const message = objectReference(member(adv, 'msgFrame'), 0x52cb58, 0x60);
+    if (wideCompare(message + 0x50, 'MessageFrame')) throw new Error();
+    const sprite = objectReference(member(message, 'msprMess'), 0x52c5a8, 0x750);
+    const blink = namedObject(member(message, 'isShowBlinkHit'), 0x529da0, 0x20);
+    const shown = u32(blink + 0x1c);
+    if (u32(blink + 4) !== 4 || (shown !== 0 && shown !== 0xffffffff)) throw new Error();
+    // Native IsMessagePending (4828e0) returns -1 iff revealed < total.
+    const total = u32(sprite + 0x738), revealed = u32(sprite + 0x74c);
+    return { key: [ctx, window, wrapper, ...owner.flat(), adv, message, sprite].join(':'),
+             shown: shown !== 0, total, revealed };
+}
+
 // The two Window.GetCommand callers pass the address of their own typed
 // WndSpriteCmd output at [ESP+4]. 45bcc0 publishes it only on success;
 // 44861b..44865e copies ID, notification and parameter back to the CSX object.
@@ -160,6 +239,9 @@ function validRules(rules) {
             markers.has(rule.marker)) return false;
         markers.add(rule.marker);
         if (rule.family === 'window.poll') {
+            if (keys(rule.where, 'continuation,value')) {
+                return rule.where.value === 'dialogue_ready' && rule.where.continuation === FIRST_DIALOGUE_POLL;
+            }
             if (keys(rule.where, 'continuation,parent_continuation')) {
                 return rule.where.continuation === LOAD_POLL_RETURN &&
                     rule.where.parent_continuation === TITLE_LOAD_RETURN;
@@ -186,6 +268,7 @@ rpc.exports = {
             !validRules(rules) || !SITES.every(([site, bytes]) =>
                 site - BASE + bytes.length / 2 <= module.size && matches(site, bytes))) return false;
         let next = 0, configWindow = 0, configContext = 0;
+        let startContext = 0, dialogue = null, dialogueRetired = false;
         function unavailable(reason = 'context_unavailable') {
             next = rules.length;
             send(reason);
@@ -223,6 +306,24 @@ rpc.exports = {
                         return;
                     }
                     observe('window.poll', where => {
+                        if (where.value === 'dialogue_ready') {
+                            if (dialogueRetired || ctx !== startContext) return false;
+                            const sample = firstDialoguePoll(ctx, this.context.ecx.toUInt32(), where);
+                            if (!dialogue) {
+                                if (sample?.shown) dialogueRetired = true;
+                                else if (sample && sample.revealed < sample.total) dialogue = sample;
+                                return false;
+                            }
+                            if (!sample || dialogue.key !== sample.key || dialogue.total !== sample.total ||
+                                sample.revealed < dialogue.revealed || sample.revealed > sample.total ||
+                                (sample.shown && sample.revealed < sample.total)) {
+                                // Cannot reuse a stale prompt or re-arm on another owner/generation.
+                                dialogueRetired = true;
+                                return false;
+                            }
+                            dialogue = sample;
+                            return sample.shown && sample.revealed === sample.total;
+                        }
                         if (!windowPoll(ctx, where)) return false;
                         if (where.continuation === CONFIG_POLL_CONTINUATION &&
                             rules[next + 1]?.where.value === 'bgm_step') {
@@ -247,8 +348,12 @@ rpc.exports = {
             // EBP = interpreter. No function-argument or return-address view.
             listeners.push(Interceptor.attach(ptr(CALL_COMMIT), function () {
                 const ctx = this.context.ebp.toUInt32();
-                observe('script.call', where => (where.value !== 'bgm_step' || ctx === configContext) &&
-                    scriptCall(ctx, this.context.eax.toUInt32(), where));
+                observe('script.call', where => {
+                    if (where.value === 'bgm_step' && ctx !== configContext) return false;
+                    const result = scriptCall(ctx, this.context.eax.toUInt32(), where);
+                    if (result && where.entry === 0x8f83 && where.continuation === 0x251eb) startContext = ctx;
+                    return result;
+                });
             }));
             Interceptor.flush();
             return true;

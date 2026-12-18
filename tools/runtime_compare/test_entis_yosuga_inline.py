@@ -78,6 +78,124 @@ console.log(JSON.stringify(output));
 
 class YosugaInlineTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node required for generated Gum fixture")
+    def test_first_dialogue_poll_requires_owned_fresh_reveal(self):
+        definitions = json.loads(inline.SCRIPT.with_name("entis_yosuga_family_rules.json").read_text())
+        ready = {"family": "window.poll", "marker": "dialogue_ready",
+                 "where": {"continuation": 0x14C9D, "value": "dialogue_ready"}}
+        route = definitions[:2] + [ready]
+        sites = [[0x45BCC0, list(bytes.fromhex("518b4424108b54240c"))],
+                 [0x41AA50, list(bytes.fromhex("8b456485c0760f"))]]
+
+        def step(s, *, window=0x50100, **kw):
+            return dict(ctx=s.edi, caller=0x448615, window=window,
+                        mem=[[a, list(v)] for a, v in s.mem.items()], **kw)
+
+        def starting(resume=0x251EB):
+            s = _Snapshot()
+            s.words(s.edi + 0xBC, 0x8F83)
+            s.words(s.values + 32, s.saved)
+            s.words(s.saved + 0x1C, resume)
+            return step(s, family="script.call", entry=0x8F83)
+
+        def poll(blink=0, count=1, total=12, *, frame_move=False,
+                 wrong_parent=False, wrong_class=False, wrong_child=False, wrong_native=False,
+                 wrong_continuation=False, wrong_tag=False, window=0x50100, aliases=False,
+                 wrong_formal=False):
+            s = _Snapshot()
+            def wide(where, name):
+                raw = name.encode("utf-16le")
+                buffer = where + 0x20000
+                s.words(where, 0x529518, buffer, len(name), len(name))
+                s.mem[buffer] = raw
+
+            def field(where, name, value):
+                wide(where, name)
+                s.words(where + 0x10, value)
+
+            def cls(addr, name, ary, fields):
+                s.words(addr, 0x52CB58, 0)
+                wide(addr + 0x50, name)
+                s.words(addr + 0x20, ary, len(fields))
+                s.words(ary, *fields)
+
+            def ref(where, obj):
+                s.words(where, 0x529C68, 1)
+                s.words(where + 0x1C, obj)
+                return where
+
+            s.words(s.edi + 0x30, s.values, 26)
+            s.words(s.frame + 0x3C, 24)
+            s.words(s.values + 23 * 4, s.saved)
+            cont = 0x37622 if wrong_continuation else 0x14C9D
+            s.words(s.saved + 0x1C, cont)
+            s.mem[s.image + cont - 30] = s.mem[s.image + 0x27011]
+            owner = 0x20900 if frame_move else 0x20700
+            for i, (address, boundary, resume, name) in enumerate([
+                (0x20500, 3, 0x91FF, "sc00_Z000"),
+                (0x20600, 6, 0xBB55AB if wrong_parent else 0xBB55AA, "Hitret"),
+                (owner, 11, 0x28345, "AdvScreen::hitret"),
+            ]):
+                s.words(s.frames + 4 * i, address)
+                s.words(address, 0x52CC54)
+                wide(address + 0x2C, name)
+                s.words(address + 0x3C, boundary)
+                saved = s.saved + 0x100 * (i + 1)
+                s.words(s.values + (boundary - 1) * 4, saved)
+                s.words(saved, 0x529DA0, 4)
+                s.words(saved + 0x1C, resume)
+
+            s.words(owner + 4, 0x32000, 3)
+            s.words(0x32000, 0x32100)
+            wide(0x32100, "other" if wrong_formal else "this")
+            adv, message, glyphs = 0x80000, 0x81000, 0x82000
+            if wrong_child:
+                message += 0x4000
+            cls(adv, "OtherScreen" if wrong_class else "AdvScreen", 0x88000, [0x88600])
+            cls(message, "MessageFrame", 0x88010, [0x88700, 0x88800])
+            s.words(s.values + 11 * 4, ref(0x88200, adv) if aliases else adv)
+            field(0x88600, "msgFrame", ref(0x88300, message) if aliases else message)
+            field(0x88700, "isShowBlinkHit", 0x88900)
+            field(0x88800, "msprMess", ref(0x88400, glyphs) if aliases else glyphs)
+            s.words(glyphs, 0x52BE20 if wrong_native else 0x52C5A8, 0)
+            s.words(glyphs + 0x738, total)
+            s.words(glyphs + 0x74C, count)
+            s.words(0x88900, 0x529DA0, 5 if wrong_tag else 4)
+            s.words(0x88900 + 0x1C, blink)
+            return step(s, window=window)
+
+        def run(*events, selected=route):
+            wire = dict(rules=selected, arch="ia32", siteBytes=sites, steps=list(events))
+            out = subprocess.run(["node", "-e", _GUM_FIXTURE, str(inline.SCRIPT)],
+                                 input=json.dumps(wire), text=True, capture_output=True, check=True)
+            return json.loads(out.stdout)
+
+        title = step(_Snapshot())
+        start = starting()
+        early, settled = poll(), poll(0xFFFFFFFF, 12)
+        for trace in [(early, settled), (poll(aliases=True), poll(0xFFFFFFFF, 12, aliases=True)),
+                      (early, poll(count=5), poll(count=12), settled, settled)]:
+            result = run(title, start, *trace)
+            self.assertEqual(result["installs"], [0x45BCC0, 0x41AA50])
+            self.assertEqual(result["messages"], ["title", "new_game", "dialogue_ready"])
+        self.assertEqual(run(title, starting(0x2525F), early, settled)["messages"], ["title"])
+        self.assertEqual(run(early, settled, selected=[ready])["messages"], [])
+        for trace in [(settled,), (settled, early, settled), (early,), (poll(total=0, count=1), settled),
+                      (early, poll(0xFFFFFFFF, 10), settled), (early, poll(0xFFFFFFFF, 8, 8), settled),
+                      (early, poll(count=4), poll(count=3), settled),
+                      (early, poll(0xFFFFFFFF, 12, frame_move=True), settled),
+                      (early, poll(0xFFFFFFFF, 12, wrong_child=True), settled),
+                      (early, poll(0xFFFFFFFF, 12, window=0x50104), settled),
+                      (early, poll(0xFFFFFFFF, 12, wrong_parent=True), settled),
+                      (early, poll(wrong_continuation=True), settled)]:
+            self.assertEqual(run(title, start, *trace)["messages"], ["title", "new_game"], trace)
+        for bad in [poll(wrong_class=True), poll(wrong_native=True), poll(wrong_tag=True),
+                    poll(wrong_formal=True)]:
+            self.assertEqual(run(title, start, bad, settled)["messages"],
+                             ["title", "new_game", "context_unavailable"])
+        self.assertFalse(run(selected=[dict(ready, where={"continuation": 0x37622,
+                                                          "value": "dialogue_ready"})])["ready"])
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for generated Gum fixture")
     def test_in_process_checks(self):
         rules = json.loads(inline.SCRIPT.with_name("entis_yosuga_family_rules.json").read_text())
         sites = [0x45BCC0, 0x41AA50]
@@ -405,6 +523,54 @@ class YosugaInlineTests(unittest.TestCase):
                     self.assertIsNone(reason)
                     self.assertEqual([(r["event"], r["fields"]["scene"]) for r in rows],
                                      [("scene.ready", "title"), ("scene.entered", "00_Z000")])
+
+
+    def test_first_dialogue_uses_same_only_start_click(self):
+        for phase in ("correct", "premature", "reordered", "missing"):
+            with self.subTest(phase=phase):
+                path = Path("fixture") / "yosuga.exe"
+                dev = Mock()
+                dev.spawn.return_value = 123
+                session = dev.attach.return_value
+                session.is_detached = False
+                script = session.create_script.return_value
+                script.exports_sync.install.return_value = True
+                def emit(marker):
+                    script.on.call_args.args[1]({"type": "send", "payload": marker}, None)
+                def resume(_):
+                    emit("title")
+                    if phase == "premature":
+                        emit("new_game")
+                def tap(pid, *, size, point, before_press):
+                    self.assertEqual((pid, size, point), (123, (800, 600), (401, 336)))
+                    if not before_press():
+                        return "native_input_unexpected_prior_event"
+                    if phase == "reordered":
+                        emit("dialogue_ready")
+                    emit("new_game")
+                    if phase == "correct":
+                        emit("dialogue_ready")
+                    return None
+                dev.resume.side_effect = resume
+                with patch.object(inline, "tap_owned_client", side_effect=tap) as click, \
+                        patch.object(inline, "tap_owned_escape") as escape:
+                    rows, reason = inline._owned(dev, path.parent, path, .03, ProcessLookupError,
+                                                 route="first_dialogue")
+                click.assert_called_once()
+                escape.assert_not_called()
+                if phase == "correct":
+                    self.assertIsNone(reason)
+                    self.assertEqual([(r["event"], r["fields"]) for r in rows],
+                                     [("scene.ready", {"scene": "title"}),
+                                      ("scene.entered", {"scene": "00_Z000"}),
+                                      ("dialogue.ready", {"scene": "00_Z000", "wait": "first_user_advance"})])
+                else:
+                    self.assertIsNone(rows)
+                    self.assertEqual(reason, {"premature": "native_input_unexpected_prior_event",
+                                              "reordered": "inline_message_unavailable",
+                                              "missing": "inline_dialogue_wait_timeout"}[phase])
+                rules = script.exports_sync.install.call_args.args[1]
+                self.assertEqual([rule["marker"] for rule in rules], ["title", "new_game", "dialogue_ready"])
 
 
     def test_continue_load_requires_its_owned_click(self):
