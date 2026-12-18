@@ -6,9 +6,12 @@ var _runtime_trace_title := false
 var _runtime_trace_config := false
 var _runtime_trace_title_return := false
 var _runtime_trace_story := false
+var _runtime_trace_continue_load := false
 const YOSUGA_TITLE_POLL_RETURN := 0x2702f
 const YOSUGA_CONFIG_POLL_RETURN := 0x37622
 const YOSUGA_NEW_GAME_RETURN := 0x251eb
+const YOSUGA_TITLE_LOAD_RETURN := 0x27233
+const YOSUGA_LOAD_POLL_RETURN := 0x33cba
 
 
 func _uses_android_app_shell() -> bool:
@@ -59,6 +62,7 @@ func _publish_runtime_canvas() -> void:
 		_note_runtime_trace_story()
 		return
 	if _runtime_trace_title:
+		_note_runtime_trace_continue_load()
 		if _runtime_trace_config:
 			_note_runtime_trace_title_return()
 		else:
@@ -85,6 +89,29 @@ func _note_runtime_trace_story() -> void:
 			_runtime_trace_story = true
 			_runtime_trace.record("scene.entered", {"scene": "00_Z000"})
 			return
+
+
+func _is_continue_load_poll(stack: Array) -> bool:
+	if stack.size() < 3:
+		return false
+	var poll: Variant = stack[-1]
+	var modal: Variant = stack[-2]
+	var caller: Variant = stack[-3]
+	return poll.name == "GetCommand" and poll.return_ip == YOSUGA_LOAD_POLL_RETURN \
+		and modal.name == "LoadSaveWindow::run" and modal.return_ip == YOSUGA_TITLE_LOAD_RETURN \
+		and caller.name == "Title" and modal.this_obj is CsxVMReader.CsxInstance \
+		and modal.this_obj.type_name == "LoadSaveWindow" and modal.this_obj.get_field("fLoad") == -1
+
+
+func _note_runtime_trace_continue_load() -> void:
+	if _runtime_trace_continue_load or not _is_continue_load_poll(vm.call_stack):
+		return
+	var window := vm.native_ui_host_window()
+	if window == null or not _native_window_ready_for_input(window) \
+			or vm.front_native_modal_frame() != vm.call_stack[-2]:
+		return
+	_runtime_trace_continue_load = true
+	_runtime_trace.record("scene.ready", {"scene": "load"})
 
 
 func _note_runtime_trace_config() -> void:

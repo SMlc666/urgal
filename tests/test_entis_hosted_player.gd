@@ -95,6 +95,25 @@ func _exercise_choice(player: Variant, filename: String) -> bool:
 	return player.host.save_object_file(filename, cmd, {"ok": true, "has_image": false})
 
 
+func _exercise_continue_load_classifier(player: Variant) -> void:
+	var title := CSX_VM.StackFrame.new("Title", 0x25196)
+	var poll := CSX_VM.StackFrame.new("GetCommand", 0x33cba)
+	var operation := CSX_VM.CsxInstance.new("LoadSaveWindow")
+	operation.set_field("fLoad", -1)
+	var modal := CSX_VM.StackFrame.new("LoadSaveWindow::run", 0x27233, operation)
+	_check(player._is_continue_load_poll([title, modal, poll]), "Continue Load poll must qualify")
+	operation.set_field("fLoad", 0)
+	_check(not player._is_continue_load_poll([title, modal, poll]), "Save mode is not Continue Load")
+	operation.set_field("fLoad", -1)
+	modal.return_ip = 0x1a0b4
+	var story := CSX_VM.StackFrame.new("AdvScreen::callLoadSave", 0x15d00)
+	_check(not player._is_continue_load_poll([title, story, modal, poll]),
+		"Story Save/Load cannot reuse Title provenance")
+	modal.return_ip = 0x27233
+	poll.return_ip = 0x37622
+	_check(not player._is_continue_load_poll([title, modal, poll]), "A different poll cannot qualify")
+
+
 func _exercise_new_game_trace(player: Variant, path: String) -> void:
 	var vm: Variant = player.vm
 	var saved_frames: Array = vm.call_stack.duplicate()
@@ -233,6 +252,7 @@ func _run() -> void:
 		push_error("Refusing to overwrite an existing save")
 		quit(1)
 		return
+	_exercise_continue_load_classifier(player)
 	_exercise_new_game_trace(player, game.path_join("new_game_trace.jsonl"))
 	var saved := _exercise_choice(player, filename)
 	_check(player.vm.ip == 51 and player.vm.executed_instructions == 6, "Host input must not double-step the VM")

@@ -159,6 +159,50 @@ class YosugaInlineTests(unittest.TestCase):
         self.assertEqual(run(step(), step(invalid_config), route=config_route)["messages"],
                          ["title", "context_unavailable"])
 
+        # Same GetCommand used by Story Save, but only the immediate original
+        # Title Continue parent and its load form instruction can qualify.
+        load_rule = next(rule for rule in rules if rule["marker"] == "continue_load")
+        load_route = [rules[0], load_rule]
+
+        def load_poll(parent_return=0x27233, *, wrong_mode=False, same_boundary=False,
+                      lower_decoy=False, wrong_poll=False):
+            snapshot = _Snapshot()
+            parent, parent_saved = 0x20500, 0x30500
+            snapshot.words(snapshot.frames + 8, parent)
+            snapshot.words(parent, 0x52CC54)
+            snapshot.words(parent + 0x3C, 7 if same_boundary else 6)
+            snapshot.words(snapshot.values + 20, parent_saved)
+            snapshot.words(parent_saved, 0x529DA0, 4)
+            snapshot.words(parent_saved + 0x1C, parent_return)
+            snapshot.words(snapshot.saved + 0x1C, 0x37622 if wrong_poll else 0x33CBA)
+            poll = snapshot.mem[snapshot.image + 0x27011]
+            snapshot.mem[snapshot.image + 0x33C9C] = poll
+            snapshot.mem[snapshot.image + 0x37604] = poll
+            mode = "00000000" if wrong_mode else "ffffffff"
+            snapshot.mem[snapshot.image + 0x27167] = bytes.fromhex(
+                "020004" + mode + "08020200000006000000630072006500610074006500")
+            snapshot.mem[snapshot.image + 0x2721C] = bytes.fromhex(
+                "0201040a00000008020100000003000000720075006e00")
+            if lower_decoy:
+                lower, lower_saved = 0x20600, 0x30600
+                snapshot.words(snapshot.frames + 4, lower)
+                snapshot.words(lower, 0x52CC54)
+                snapshot.words(lower + 0x3C, 5)
+                snapshot.words(snapshot.values + 16, lower_saved)
+                snapshot.words(lower_saved, 0x529DA0, 4)
+                snapshot.words(lower_saved + 0x1C, 0x27233)
+            return step(snapshot)
+
+        self.assertEqual(run(load_poll(), step(), load_poll(), load_poll(), route=load_route),
+                         dict(ready=True, installs=sites, messages=["title", "continue_load"], detached=[]))
+        self.assertEqual(run(step(), load_poll(0x1A0B4, lower_decoy=True),
+                             load_poll(wrong_poll=True), route=load_route)["messages"], ["title"])
+        for rejected in (load_poll(wrong_mode=True), load_poll(same_boundary=True)):
+            self.assertEqual(run(step(), rejected, load_poll(), route=load_route)["messages"],
+                             ["title", "context_unavailable"])
+        self.assertFalse(run(route=[rules[0], dict(load_rule, where={
+            **load_rule["where"], "parent_continuation": 0x1A0B4})])["ready"])
+
         return_route = [rules[0], rules[2], rules[3]]
         self.assertEqual(run(step(), step(), config, config, call, step(), step(),
                              route=return_route),
@@ -362,6 +406,46 @@ class YosugaInlineTests(unittest.TestCase):
                     self.assertEqual([(r["event"], r["fields"]["scene"]) for r in rows],
                                      [("scene.ready", "title"), ("scene.entered", "00_Z000")])
 
+
+    def test_continue_load_requires_its_owned_click(self):
+        for premature in (False, True):
+            with self.subTest(premature=premature):
+                path = Path("fixture") / "yosuga.exe"
+                dev = Mock()
+                dev.spawn.return_value = 123
+                session = dev.attach.return_value
+                session.is_detached = False
+                script = session.create_script.return_value
+                script.exports_sync.install.return_value = True
+
+                def emit(marker):
+                    script.on.call_args.args[1]({"type": "send", "payload": marker}, None)
+
+                def resume(_):
+                    emit("title")
+                    if premature:
+                        emit("continue_load")
+
+                def tap(pid, *, size, point, before_press):
+                    self.assertEqual((pid, size, point), (123, (800, 600), (401, 367)))
+                    if not before_press():
+                        return "native_input_unexpected_prior_event"
+                    emit("continue_load")
+                    emit("continue_load")
+                    return None
+
+                dev.resume.side_effect = resume
+                with patch.object(inline, "tap_owned_client", side_effect=tap) as mocked:
+                    rows, reason = inline._owned(
+                        dev, path.parent, path, 1, ProcessLookupError, route="continue_load")
+                mocked.assert_called_once()
+                if premature:
+                    self.assertIsNone(rows)
+                    self.assertEqual(reason, "native_input_unexpected_prior_event")
+                else:
+                    self.assertIsNone(reason)
+                    self.assertEqual([(r["event"], r["fields"]["scene"]) for r in rows],
+                                     [("scene.ready", "title"), ("scene.ready", "load")])
 
     def test_config_requires_owned_title_and_its_normal_click(self):
         path = Path("fixture") / "yosuga.exe"

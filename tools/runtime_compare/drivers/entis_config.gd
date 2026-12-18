@@ -21,7 +21,7 @@ func _find_controls(player: Variant, sprites: Array, id: String, out: Array[Text
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	if args.is_empty() or args.size() > 2 or args[0].is_empty() \
-			or (args.size() == 2 and args[1] not in ["--return", "--new-game"]):
+			or (args.size() == 2 and args[1] not in ["--return", "--new-game", "--continue"]):
 		quit(2)
 		return
 	root.size = Vector2i(1280, 800)
@@ -33,7 +33,8 @@ func _run() -> void:
 	var player: Variant = host.active_player
 	var return_to_title := args.size() == 2 and args[1] == "--return"
 	var new_game := args.size() == 2 and args[1] == "--new-game"
-	var control_id := "ID_START" if new_game else "ID_CONFIG"
+	var continue_load := args.size() == 2 and args[1] == "--continue"
+	var control_id := "ID_START" if new_game else ("ID_CONTINUE" if continue_load else "ID_CONFIG")
 	var deadline := Time.get_ticks_msec() + 45_000
 	while Time.get_ticks_msec() < deadline:
 		await process_frame
@@ -67,6 +68,11 @@ func _run() -> void:
 				break
 			if new_game:
 				if player._runtime_trace_story:
+					_finish(host, 0)
+					return
+				continue
+			if continue_load:
+				if player._runtime_trace_continue_load:
 					_finish(host, 0)
 					return
 				continue
