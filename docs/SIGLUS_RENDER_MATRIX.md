@@ -1,0 +1,146 @@
+# Siglus Rendering Feature Matrix & Dual-Backend Lockstep Verification
+
+Authoritative, evidence-grounded reference for the `siglus_scene_vm` rendering pipeline, the target backend trait boundary, and Urgal's Dual-Backend Lockstep Differential Verification protocol. All enum names, field names, blend equations, and shader stage orders below are verified directly against `crates/siglus_scene_vm/src/`.
+
+---
+
+## 1. Core 2D Sprite & Composition Matrix (`layer.rs`, `render/mod.rs`, `render/shaders/sprite.wgsl`)
+
+### 1.1 `SpriteBlend` (6 modes)
+Defined in `layer.rs` (`SpriteBlend::from_i64` clamps `OBJECT.BLEND` to `0..=4`; `Overlay` is an internal renderer mode):
+
+| Code | Variant | Shader Pre-Mix (`render/shaders/sprite.wgsl`) | Color Blend (`op`, `src`, `dst`) | Alpha Blend (`op`, `src`, `dst`) |
+|---:|---|---|---|---|
+| 0 | `Normal` | none | `Add`, `SrcAlpha`, `OneMinusSrcAlpha` | `Add`, `One`, `One` |
+| 1 | `Add` | none | `Add`, `SrcAlpha`, `One` | `Add`, `One`, `One` |
+| 2 | `Sub` | none | `ReverseSubtract`, `SrcAlpha`, `One` | `Add`, `One`, `One` |
+| 3 | `Mul` | `color = mix(vec4(1.0), color, color_org.a)` | `Add`, `Zero`, `Src` | `Add`, `One`, `One` |
+| 4 | `Screen` | `color = mix(vec4(0.0), color, color_org.a)` | `Add`, `One`, `OneMinusSrc` | `Add`, `One`, `One` |
+| 5 | `Overlay` | Samples backdrop `tex3` at screen UV, computes `overlay_rgb(dst.rgb, color.rgb)`, outputs `vec4(mix(dst.rgb, ov, color.a), 1.0)` | `Add`, `One`, `OneMinusSrcAlpha` | `BlendComponent::OVER` (`Add`, `One`, `OneMinusSrcAlpha`; shader outputs `a = 1.0`) |
+
+### 1.2 Geometry, Sizing & Clipping
+- **`SpriteFit`**: `FullScreen` (stretch to logical framebuffer), `PixelRect` (pixel-space quad using `size_mode`, `object_anchor`, `texture_center_x/y`, `pivot_x/y/z`, `scale_x/y/z`, `rotate/rotate_x/rotate_y`).
+- **`SpriteSizeMode`**: `Intrinsic` (source texture dimensions), `Explicit { width: u32, height: u32 }`.
+- **`ClipRect`**: `{ left: i32, top: i32, right: i32, bottom: i32 }` — applied as `dst_clip` (hardware scissor rect) and `src_clip` (source UV sub-rectangle).
+- **Sorter & Partitioning (`RenderSprite`)**: Painter order uses `(sorter_order: i32, sorter_layer: i32)` (`S_tnm_sorter`); stage wipe range selection uses top-level `(wipe_sorter_order, wipe_sorter_layer)`.
+
+### 1.3 Fragment Color / Tone / Mask Pipeline Order (`render/shaders/sprite.wgsl:fs_common_2d`)
+Every 2D sprite fragment MUST execute these stages in exact order:
+1. **Base / Per-Sprite Wipe FX Sample**: Sample `tex0` (or `wipe_fx_mode` sampling `tex0` + optional `tex3` `wipe_src_image_id`).
+2. **Alpha Modulation**: `color = c * vec4(1.0, 1.0, 1.0, i.alpha * tr)`; snapshot `color_org = color`.
+3. **Sprite Lighting (`light_on`)**: Per-pixel world-space point lighting (`world_pos`, `world_normal`, `single_light_pos_kind`, attenuation `1.0 - dist / 2000.0`) or CPU `light_factor` fallback.
+4. **Fog (`fog_on`)**: Linear depth fog `clamp((depth - fog_near) / max(fog_far - fog_near, 1e-5), 0.0, 1.0)` using optional scrolling `fog_texture_image_id` (`tex4`, `fog_scroll_x`) or `fog_color` fallback.
+5. **Pre-Tonecurve Luminance**: `mono_y = dot(color.rgb, vec3(0.2989, 0.5886, 0.1145))` (computed *before* tonecurve/reverse, matching `shader.cfx`).
+6. **Tonecurve (`has_tonecurve`)**: `apply_tonecurve_from_mono(color.rgb, mono_y, tonecurve_row, tonecurve_sat)` via `tonecurve_image_id`.
+7. **Reverse**: `mix(color.rgb, vec3(1.0) - color.rgb, reverse)`.
+8. **Monochrome**: `mix(color.rgb, vec3(mono_y), mono)`.
+9. **Brightness / Darkness**: `color.rgb + vec3(bright)` then `color.rgb - vec3(dark)`.
+10. **Color Rate Tint**: `mix(color.rgb, color_tgt, color_rate)`.
+11. **Color Add**: `color.rgb + color_add`.
+12. **Blend Pre-Mix & Alpha Restore**: Apply `Mul` (3) or `Screen` (4) RGB premix using `color_org.a`, then restore `color.a = color_org.a`.
+13. **Masking**: Compute `final_gray = dot(color.rgb, vec3(0.2989, 0.5886, 0.1145))`; if `has_mask`, multiply `color *= sample_mask(i.uv_aux)` (`CLAMP` addressing, `mask_offset_x/y`); apply `mask_mode` (`0` = off, `1` = set `color.a = final_gray`, `2` = keep texture alpha).
+14. **Alpha Test**: If `alpha_test` enabled and `color.a < 1.0 / 255.0`, `discard`.
+15. **Overlay Composite**: If `blend_code == 5` (`Overlay`), blend against `tex3` screen backdrop.
+
+---
+
+## 2. 3D Mesh, Lighting, Shadows & Fog (`mesh3d.rs`, `layer.rs`, `render_plan/mod.rs`)
+
+- **Sprite-Level `Sprite::mesh_kind` (`layer.rs`, `0..=3`)**:
+  - `0`: regular 2D sprite or 3D camera-projected quad
+  - `1`: static mesh (`.x` / mesh asset without skinning)
+  - `2`: billboard mesh (camera-facing mesh)
+  - `3`: skinned mesh (4-bone-per-vertex GPU skinning, `MAX_GPU_BONE_PALETTE = 64`; primitives exceeding 64 bones split into multiple draw batches)
+- **Draw-Plan `MeshDrawKind` (`render_plan/mod.rs`)**:
+  - `SpriteQuad`, `StaticMesh`, `SkinnedMesh`, `ShadowCaster` (`vs_shadow_common` depth-only shadow pass)
+- **All 10 `MeshLightingType` Modes (`mesh3d.rs:9-21`)**:
+  - `0` `None`, `1` `Lambert`, `2` `BlinnPhong`, `3` `PerPixelBlinnPhong`, `4` `PerPixelHalfLambert`, `5` `Toon` (1D toon LUT `tex6` or 4-band fallback), `6` `FixedFunction`, `7` `PerPixelFixedFunction`, `8` `Bump` (tangent-space normal map `tex5`), `9` `Parallax` (height-offset UV + normal map `tex5`).
+- **Shading, Rim & Shadows**:
+  - `MeshShadingType`: `None = 0`, `DepthBuffer = 1`.
+  - `MESH_SHADER_OPTION_RIM_LIGHT = 1 << 0`.
+  - `shadow_cast` / `shadow_receive`: dedicated shadow-map pass writing depth to `shadow_tex` (point-sampled with white-border emulation outside `[0,1]`).
+  - `fog_use` / `fog_enabled` / `fog_color` / `fog_near` / `fog_far` / `fog_scroll_x` / `fog_texture_image_id`.
+- **Runtime Lights (`SpriteRuntimeLight`)**:
+  - Fields: `id: i32`, `kind: i32`, `diffuse: [f32; 4]`, `ambient: [f32; 4]`, `specular: [f32; 4]`, `pos: [f32; 4]`, `dir: [f32; 4]`, `atten: [f32; 4]`, `cone: [f32; 4]`.
+  - `VsUniform` packs up to 4 directional, 4 point, and 4 spot lights (`mesh_light_counts`).
+
+---
+
+## 3. E-mote Compositor (`render/emote.rs`, `render_plan/emote.rs`, `render/shaders/emote.wgsl`)
+
+Each E-mote object renders into an offscreen `Rgba8Unorm` target with a `Depth24PlusStencil8` attachment and a persistent `feedback` texture before being drawn as a normal outer Siglus sprite.
+
+- **6 Native Blend Modes** (`low = blend_mode & 0xFF0F`; optional `(blend_mode & 0xF0) == 0x10` doubles RGB clamped to `[0,1]`):
+  - `0` **Normal**: `Add(SrcAlpha, OneMinusSrcAlpha)`, alpha `Add(One, OneMinusSrcAlpha)`.
+  - `1` **Add**: `Add(SrcAlpha, One)`, alpha `Add(Zero, One)`.
+  - `2` **Sub**: `ReverseSubtract(SrcAlpha, One)`, alpha `Add(Zero, One)`.
+  - `3` **Multiply**: shader `rgb *= alpha`, `Add(Dst, OneMinusSrcAlpha)`, alpha `Add(Zero, One)`.
+  - `4` **Screen**: shader `rgb *= alpha`, `Add(OneMinusDst, One)`, alpha `Add(Zero, One)`.
+  - `5` **InvSub**: shader `rgb = 1.0 - rgb`, `ReverseSubtract(SrcAlpha, One)`, alpha `Add(Zero, One)`.
+- **Clip & Alpha Discard (`render/shaders/emote.wgsl`)**: Discards outside `clip_rect` in model space; applies optional `wipe` alpha ramp; discards when `c.a <= 0.003`.
+- **Stencil Passes**: `plan_emote_draws` skips `EmoteDrawPass::MaskGeneration` and `StencilCompositeMask` for color draws and builds `stencil_groups` per sprite (`phase == 1` inner increment, `phase == 2` outer decrement) with `stencil_initial_reference` and `stencil_final_reference`.
+- **Feedback & Alpha Readback**: `EmoteTexture::Feedback` samples the previous rendered target (`feedback_valid`); `packet.alpha_readback` triggers `schedule_alpha_readback` tracked by `alpha_readback_version` for pixel-accurate hit-testing.
+
+---
+
+## 4. Per-Sprite Wipe FX, Full-Screen Wipes & 3D Page Wipe
+
+- **10 Per-Sprite `wipe_fx_mode` Effects (`layer.rs:183-190`, `render/shaders/sprite.wgsl:781-822`)**:
+  - `0`: `none`
+  - Single-source (`tex0`): `1` `mosaic` (`c.a = 1.0`), `2` `raster_h`, `3` `raster_v`, `4` `explosion_blur` (10-tap radial weights `0.19..0.01`, `c.a = 1.0`), `5` `shimi` (luminance `<= threshold`), `6` `shimi_inv` (luminance `>= threshold`).
+  - Dual-source (`tex0` + `tex3` via `wipe_src_image_id`): `10` `cross_mosaic`, `11` `cross_raster_h`, `12` `cross_raster_v`, `13` `cross_explosion_blur` (`c.a = 1.0`).
+- **Full-Screen Two-RT Wipe (`WipeRenderPlan` + `render/shaders/wipe.wgsl`)**:
+  - Partitions scene into `under`, `current`, `next`, `over` sprite lists, with `wipe_type: i32`, `option: Vec<i32>` (16 floats packed into `option0..option3`), `progress: f32`, `mask_image_id: Option<ImageHandle>`, and fixed `random_seed: u32`.
+  - Renders `under` -> `rt_under`, `current` -> `rt_current`, `next` -> `rt_next`; runs fullscreen triangle `render/shaders/wipe.wgsl` binding `under_tex`, `current_tex`, `next_tex`, `mask_tex`, and `WipeUniform`; then draws `over` on top.
+- **3D Page Wipe (`render/shaders/page_wipe.wgsl`)**:
+  - Renders curved/folded 3D page mesh (`clip_position: vec4<f32>`, `uv: vec2<f32>`) sampling `page_tex` with `color.a <= 0.0` discard.
+
+---
+
+## 5. `FrameCaptureBackend` & Target 7-Method `RenderBackend` Abstraction Contract
+
+### 5.1 `FrameCaptureBackend` (`runtime/mod.rs:341-351`)
+```rust
+pub trait FrameCaptureBackend {
+    fn capture_render_frame(
+        &mut self,
+        images: &ImageManager,
+        frame: &RenderFrame,
+        logical_width: u32,
+        logical_height: u32,
+    ) -> Result<RgbaImage>;
+}
+```
+Captures MUST execute the exact same render graph as live presentation so 3D meshes, depth, fog, wipes, and E-mote state are preserved verbatim.
+
+### 5.2 Target 7-Method `RenderBackend` Abstraction Contract
+> **Note**: `RenderBackend` is Urgal's **target abstraction contract**. In `siglus_rs`, `render::Renderer` (wgpu), `render::horizon::Renderer`, and `render::vita::Renderer` currently implement methods 1–6 as inherent backend methods and implement method 7 via `impl FrameCaptureBackend`.
+
+| # | Method | Responsibility |
+|---:|---|---|
+| 1 | `adapter_name(&self) -> String` | Report active GPU/driver identifier (e.g., Lavapipe vs Godot RD Vulkan). |
+| 2 | `logical_size(&self) -> (u32, u32)` | Return current logical canvas dimensions. |
+| 3 | `resize_with_logical_viewport(&mut self, surface_width: u32, surface_height: u32, scale_factor: f32, logical_width: u32, logical_height: u32, viewport_x: u32, viewport_y: u32, viewport_width: u32, viewport_height: u32)` | Update physical surface, DPI scale, logical canvas size, and physical viewport rectangle. |
+| 4 | `set_wait_display_vsync(&mut self, wait_display_vsync: bool)` | Apply Siglus `wait_display_vsync_total` present-mode setting. |
+| 5 | `clear_runtime_image_textures(&mut self)` | Evict cached GPU textures on scene/archive reload. |
+| 6 | `render_frame(&mut self, images: &ImageManager, frame: &RenderFrame) -> Result<()>` | Execute the full frame render graph to the presentation surface. |
+| 7 | `capture_render_frame(&mut self, images: &ImageManager, frame: &RenderFrame, logical_width: u32, logical_height: u32) -> Result<RgbaImage>` | Execute the identical render graph offscreen and return RGBA8 readback (`FrameCaptureBackend`). |
+
+---
+
+## 6. Dual-Backend Lockstep Differential Verification Protocol
+
+To guarantee 100% rendering parity between the **Reference Oracle** (`siglus_scene_vm` headless `wgpu` on Mesa Lavapipe) and the **Target Backend** (Urgal Godot 4.7 `RenderingDevice`), every rendering PR must pass a 3-stage lockstep gate:
+
+1. **Stage 1 — Logic & Command-Graph Diff (`UrgalRenderIR` -> `render_lockstep_diff.py`)**:
+   - Both backends emit a Schema v1 normalized draw-plan JSON (`addons/urgal_core/render/urgal_render_ir.gd` for Godot).
+   - `diff_draw_plans()` compares pass count, pass order, render target switches, scissor rects, transforms, blend/depth flags, texture keys, and uniforms (with explicit float epsilon, strict bool-vs-int typing, and NaN/Inf fail-closed).
+   - Fails immediately with the exact first divergence path (e.g., `passes[1].commands[3].blend_state.blend`).
+2. **Stage 2 — Pixel Diff (`render_lockstep_diff.py`)**:
+   - Compares RGBA8 readbacks from `capture_render_frame()` at identical logical resolution and virtual clock tick.
+   - **`2d_wipe` mode**: Strict `max_abs_diff <= 1` LSB across every RGBA channel of every pixel.
+   - **`3d_emote` mode**: Interior pixels MUST satisfy `max_abs_diff <= 1` LSB; rasterization/MSAA silhouette edge pixels (identified strictly from the Oracle reference frame via gradient + 1px dilation) are bounded by `edge_max_lsb` and `max_edge_mismatch_ratio`.
+   - On failure (or when requested), optionally emits a 4-panel diagnostic PNG (Reference / Candidate / Amplified AbsDiff including Alpha / Gate-Violation Mask) when Pillow is installed.
+3. **Stage 3 — Multi-Frame Feedback Drift Gate (`render_lockstep_diff.py`)**:
+   - Runs virtual-clock `FrameCapture` and E-mote `feedback` loops across `N` frames and evaluates the Stage-2 diff series.
+   - Fails if any frame violates its per-frame gate, carries non-finite/invalid metrics, OR if error drifts upward beyond configured `max_drift_delta` / `max_upward_slope` / `max_max_delta` (including mid-sequence peak spikes), catching subtle rounding accumulation in persistent render targets.
