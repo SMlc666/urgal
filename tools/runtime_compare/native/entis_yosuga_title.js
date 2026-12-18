@@ -17,6 +17,8 @@ const TITLE_LOAD_RUN = '0201040a00000008020100000003000000720075006e00';
 const TITLE_LOAD_RETURN = 0x27233;
 const LOAD_POLL_RETURN = 0x33cba;
 const FIRST_DIALOGUE_POLL = 0x14c9d;
+const DIALOGUE_PROBES = ['owner_missing', 'no_active_text', 'first_complete', 'armed',
+                         'first_ready', 'source_retired', 'owner_retired', 'reveal_retired'];
 const BGM_CONTROL = '490044005f0056004f004c005f00420047004d000000';
 const BGM_ENTRY = 0x21e18;
 const BGM_CONTINUATION = 0x37b92;
@@ -150,7 +152,8 @@ function member(object, name) {
 function firstDialoguePoll(ctx, window, where) {
     if (!windowPoll(ctx, where)) return null;
     const depth = u32(ctx + 0x64), frames = u32(ctx + 0x60);
-    if (depth < 4) return null;
+    // null means no exact source poll; false means that poll lacked the owner.
+    if (depth < 4) return false;
     const wrapper = u32(frames + (depth - 1) * 4);
     let limit = u32(wrapper + 0x3c);
     const owner = [];
@@ -158,7 +161,7 @@ function firstDialoguePoll(ctx, window, where) {
         const frame = namedObject(u32(frames + (depth - 2 - owner.length) * 4), 0x52cc54, 0x40);
         const boundary = u32(frame + 0x3c);
         if (!boundary || boundary >= limit) throw new Error();
-        if (typedContinuation(ctx, boundary) !== resume || wideCompare(frame + 0x2c, name)) return null;
+        if (typedContinuation(ctx, boundary) !== resume || wideCompare(frame + 0x2c, name)) return false;
         owner.push([frame, boundary, limit]);
         limit = boundary;
     }
@@ -271,7 +274,13 @@ rpc.exports = {
             !validRules(rules) || !SITES.every(([site, bytes]) =>
                 site - BASE + bytes.length / 2 <= module.size && matches(site, bytes))) return false;
         let next = 0, configWindow = 0, configContext = 0;
-        let startContext = 0, dialogue = null, dialogueRetired = false;
+        let startContext = 0, dialogue = null, dialogueRetired = false, lastDialogueProbe = -1;
+        function dialogueProbe(label) {
+            const index = DIALOGUE_PROBES.indexOf(label);
+            if (index <= lastDialogueProbe) return;
+            lastDialogueProbe = index;
+            send({dialogue_probe: label});
+        }
         function unavailable(reason = 'context_unavailable') {
             next = rules.length;
             send(reason);
@@ -313,15 +322,29 @@ rpc.exports = {
                             if (dialogueRetired || ctx !== startContext) return false;
                             const sample = firstDialoguePoll(ctx, this.context.ecx.toUInt32(), where);
                             if (!dialogue) {
-                                if (sample?.shown) dialogueRetired = true;
-                                else if (sample && sample.revealed < sample.total) dialogue = sample;
+                                if (sample === false) dialogueProbe('owner_missing');
+                                else if (sample?.shown) {
+                                    dialogueRetired = true;
+                                    dialogueProbe(sample.total > 0 && sample.revealed === sample.total
+                                        ? 'first_ready' : 'reveal_retired');
+                                } else if (sample && sample.revealed < sample.total) {
+                                    dialogue = sample;
+                                    dialogueProbe('armed');
+                                } else if (sample) {
+                                    dialogueProbe(sample.total > 0 && sample.revealed === sample.total
+                                        ? 'first_complete' : 'no_active_text');
+                                }
                                 return false;
                             }
-                            if (!sample || dialogue.key !== sample.key || dialogue.total !== sample.total ||
-                                sample.revealed < dialogue.revealed || sample.revealed > sample.total ||
-                                (sample.shown && sample.revealed < sample.total)) {
+                            const retired = sample === null ? 'source_retired' :
+                                sample === false || dialogue.key !== sample.key ? 'owner_retired' :
+                                dialogue.total !== sample.total || sample.revealed < dialogue.revealed ||
+                                sample.revealed > sample.total || (sample.shown && sample.revealed < sample.total)
+                                    ? 'reveal_retired' : null;
+                            if (retired) {
                                 // Cannot reuse a stale prompt or re-arm on another owner/generation.
                                 dialogueRetired = true;
+                                dialogueProbe(retired);
                                 return false;
                             }
                             dialogue = sample;

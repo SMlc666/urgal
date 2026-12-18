@@ -4,6 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -22,6 +23,77 @@ class EntisOwnedTests(unittest.TestCase):
         self.assertEqual((status, result["first"]["kind"]), (2, "entis_codec_unavailable"))
         command.assert_not_called()
 
+    def test_file_capture_waits_for_primary_not_inherited_pipe_eof(self):
+        primary = """
+import os, pathlib, subprocess, sys, time
+who, directory = sys.argv[1:]
+descendant = '''
+import pathlib, sys, time
+base = pathlib.Path(sys.argv[1])
+(base / "started").touch()
+until = time.monotonic() + 12
+while not (base / "release").exists() and time.monotonic() < until:
+    time.sleep(.01)
+print("descendant retained stdout", flush=True)
+print("descendant retained stderr", file=sys.stderr, flush=True)
+(base / "finished").touch()
+'''
+base = pathlib.Path(directory)
+subprocess.Popen([sys.executable, "-c", descendant, directory], stdin=subprocess.DEVNULL)
+until = time.monotonic() + 5
+while not (base / "started").exists() and time.monotonic() < until:
+    time.sleep(.01)
+assert (base / "started").exists()
+print("owned primary stdout", flush=True)
+print("owned primary stderr", file=sys.stderr, flush=True)
+os._exit(0)
+"""
+        for file_capture in (False, True):
+            with self.subTest(file_capture=file_capture), tempfile.TemporaryDirectory() as scratch:
+                base = Path(scratch)
+                argv = [sys.executable, "-c", primary, "fixture", scratch]
+                process = None
+                try:
+                    if file_capture:
+                        result = owned.command(argv, 6, file_capture=True)
+                        self.assertEqual(result.returncode, 0)
+                        self.assertEqual(result.stdout.splitlines(), [b"owned primary stdout"])
+                        self.assertEqual(result.stderr.splitlines(), [b"owned primary stderr"])
+                    else:
+                        # Paired control: the same child really exited, but
+                        # its descendant prevents communicate() completing.
+                        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
+                                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                        self.assertEqual(process.wait(timeout=6), 0)
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            process.communicate(timeout=.2)
+                    self.assertTrue((base / "started").exists())
+                    self.assertFalse((base / "finished").exists())
+                finally:
+                    (base / "release").touch()
+                    if process is not None:
+                        tail = process.communicate(timeout=6)
+                        self.assertIn(b"descendant retained stdout", tail[0])
+                        self.assertIn(b"descendant retained stderr", tail[1])
+                    until = time.monotonic() + 6
+                    while not (base / "finished").exists() and time.monotonic() < until:
+                        time.sleep(.01)
+                    self.assertTrue((base / "finished").exists())
+
+    def test_file_capture_bounds_output_and_discards_timeout_stdout(self):
+        oversized = ("import sys; sys.stdout.buffer.write(b'x' * %d); "
+                     "sys.stderr.buffer.write(b'y' * %d)")
+        result = owned.command([sys.executable, "-c", oversized % (
+            owned.NATIVE_RECEIPT_LIMIT + 1, owned.NATIVE_DIAGNOSTICS_LIMIT + 1)], 4, file_capture=True)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, None, None))
+        hanging = ("import sys,time; print('not a timely receipt',flush=True); "
+                   "print('ENTIS_FIRST_DIALOGUE_PHASE=host_entered',file=sys.stderr,flush=True); "
+                   "time.sleep(30)")
+        with self.assertRaises(subprocess.TimeoutExpired) as caught:
+            owned.command([sys.executable, "-c", hanging], 2, file_capture=True)
+        self.assertIsNone(caught.exception.stdout)
+        self.assertEqual(owned.dialogue_diagnostics(caught.exception.stderr), ("host_entered", None, ""))
+
     def test_first_dialogue_timeouts_name_only_the_phase_and_stop(self):
         phases = (("prepare", 55, "port_prepare_timeout"),
                   ("native", 115, "native_capture_timeout"),
@@ -39,7 +111,7 @@ class EntisOwnedTests(unittest.TestCase):
                     digest = hashlib.sha256(fixture).hexdigest()
                     reached = []
 
-                    def command(argv, timeout, **_):
+                    def command(argv, timeout, **options):
                         if "rev-parse" in argv:
                             return SimpleNamespace(returncode=0, stdout=b"1" * 40)
                         if "--quiet" in argv:
@@ -48,6 +120,8 @@ class EntisOwnedTests(unittest.TestCase):
                                  "native" if Path(argv[2]).name == "capture_entis_inline.py" else
                                  "import" if "--import" in argv else "port")
                         reached.append(stage)
+                        if stage == "native":
+                            self.assertEqual(options["file_capture"], route == "first_dialogue")
                         if stage == failing:
                             self.assertEqual(timeout, budget)
                             partial = b"private log\n"
