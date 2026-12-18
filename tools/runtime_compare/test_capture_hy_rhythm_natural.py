@@ -64,7 +64,7 @@ class HostTests(unittest.TestCase):
               refused_before_hover=None, refused_after_hover=None,
               detach_before_hover=False, phase_before_press=None, hover_details=None,
               mode="natural", wire_event="hy.rhythm.judgment", late_selector_rpc=False,
-              arm_selector=True, space_admission={"observation": 4, "thread": 17}):
+              arm_selector=True, space_admission={"observation": 4, "window": 99, "worker": 17}):
         device = Device(targets, final_stage)
         pressed, stages = [], []
         stamp = 1000
@@ -77,7 +77,7 @@ class HostTests(unittest.TestCase):
                     self.assertEqual((x,y), SELECTOR)
                     return arm_selector
                 script.exports_sync.arm_selector_hover = arm
-                script.exports_sync.admit_selector_space = lambda after: space_admission if after == 3 else None
+                script.exports_sync.admit_selector_space = lambda after, hwnd: space_admission if (after, hwnd) == (3,99) else None
                 script.exports_sync.selector_hover_evidence = lambda: hover_details
                 prior_target = script.exports_sync.latest_target
                 def latest():
@@ -133,8 +133,13 @@ class HostTests(unittest.TestCase):
             self.assertEqual((pid, expected_window), (41, 99))
             if early:
                 notify(payload)
-            if before_press() != 17:
+            provenance = before_press()
+            if provenance is None:
                 return "selector_key_native_refused"
+            hwnd, worker = provenance
+            self.assertEqual(hwnd, expected_window)
+            if worker == 23:  # distinct native GUI thread in this fixture
+                return "selector_key_worker_is_gui"
             pressed.append("space")
             device.phase = device.final_stage
             nonlocal stamp
@@ -196,12 +201,25 @@ class HostTests(unittest.TestCase):
 
     def test_predictive_never_falls_back_to_pointer_or_credits_unverified_space(self):
         args = dict(mode="predictive", wire_event="hy.rhythm.key-window", payload=PREDICTIVE)
-        for wrong in (None, {"observation": 3, "thread": 17}, {"observation": 4, "thread": 7},
-                      {"observation": 4, "thread": True}, {"observation": 4, "thread": 17, "raw": "private"}):
+        for wrong, reason in (
+            (None,"malformed_receipt"),
+            ({"observation": 3, "window": 99, "worker": 17},"malformed_receipt"),
+            ({"observation": 4, "window": 7, "worker": 17},"malformed_receipt"),
+            ({"observation": 4, "window": 99, "worker": True},"malformed_receipt"),
+            ({"observation": 4, "window": 99, "worker": 17, "raw": "private"},"malformed_receipt"),
+            ({"refusal":"keyboard_handler"},"keyboard_handler"),
+            ({"refusal":"private value"},"unconfirmed"),
+        ):
             with self.subTest(wrong=wrong):
                 result, pressed, stages = self.drive(**args, space_admission=wrong)
                 self.assertEqual((result, pressed), ((None, "free_play_selector_input_refused"), [TITLE]))
                 self.assertIn("selector_key_native_refused", stages)
+                self.assertIn("selector_key_admission:" + reason, stages)
+                self.assertNotIn("selector_key_admission:private value", stages)
+        same_gui_worker = {"observation": 4, "window": 99, "worker": 23}
+        result, pressed, stages = self.drive(**args, space_admission=same_gui_worker)
+        self.assertEqual((result, pressed), ((None, "free_play_selector_input_refused"), [TITLE]))
+        self.assertIn("selector_key_worker_is_gui", stages)
         for extra in (dict(early=True), dict(failure_edge="space"), dict(coincident=True)):
             self.assertIsNone(self.drive(**args, **extra)[0][0])
 
