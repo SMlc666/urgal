@@ -119,6 +119,74 @@ capture.main()
                           capture=True, diagnostics=True)
         self.assertEqual(owned.dialogue_diagnostics(caught.exception.stderr), ("spawned", None, ""))
 
+    def test_only_clean_dedicated_capture_bypasses_hung_atexit_with_exact_status(self):
+        # A real child runs the actual CLI with synthetic native receipts.
+        # This deliberately blocks interpreter exit, not a mock subprocess.
+        stub = """
+import atexit, runpy, sys, time
+from native import windows_yosuga_inline as win
+case = sys.argv[1]
+selected = 'new_game' if case == 'legacy' else 'first_dialogue'
+sys.argv = ['capture_entis_inline.py', 'unused-fixture', '--route', selected]
+def teardown():
+    print('synthetic_atexit_entered', file=sys.stderr, flush=True)
+    time.sleep(30)
+atexit.register(teardown)
+def observe(_game, *, route, progress=None, close_provider=False):
+    assert route == selected
+    if route == 'new_game':
+        assert progress is None and not close_provider
+        return [win.TITLE], None
+    assert close_provider
+    for phase in win.DIALOGUE_PHASES[1:11]:
+        progress(phase)  # Through start_seen, not yet dialogue_seen.
+    if case == 'ready':
+        progress('dialogue_seen')
+    for phase in ('cleanup_begin', 'child_stopped', 'cleanup_done', 'provider_close_begin'):
+        progress(phase)
+    if case == 'dirty':
+        return None, 'inline_provider_close_unavailable'
+    progress('provider_closed')
+    if case != 'ready':
+        return None, 'inline_dialogue_wait_timeout'
+    return [win.TITLE, {'event':'scene.entered', 't_us':1, 'fields':{'scene':'00_Z000'}},
+            {'event':'dialogue.ready', 't_us':2,
+             'fields':{'scene':'00_Z000','wait':'first_user_advance'}}], None
+win.observe = observe
+if case == 'library':
+    import capture_entis_inline
+    sys.exit(capture_entis_inline.main())
+runpy.run_module('capture_entis_inline', run_name='__main__')
+"""
+        for case, code in (("ready", 0), ("negative", 2), ("dirty", None), ("legacy", None), ("library", None)):
+            with self.subTest(case=case):
+                argv = [sys.executable, "-c", stub, case]
+                env = owned.os.environ | {"PYTHONPATH": str(owned.HERE)}
+                if code is None:
+                    with self.assertRaises(subprocess.TimeoutExpired) as caught:
+                        owned.command(argv, 2, env=env, capture=True, diagnostics=True)
+                    self.assertIn(b"synthetic_atexit_entered",
+                                  caught.exception.stderr.splitlines())
+                    if case == "dirty":
+                        self.assertEqual(owned.dialogue_diagnostics(caught.exception.stderr)[:2],
+                                         ("provider_close_begin", "start_seen"))
+                    continue
+                result = owned.command(argv, 4, env=env, capture=True, diagnostics=True)
+                self.assertEqual(result.returncode, code)
+                self.assertNotIn(b"synthetic_atexit_entered", result.stderr)
+                records = [json.loads(line) for line in result.stdout.splitlines()]
+                if case == "ready":
+                    self.assertEqual(owned.dialogue_diagnostics(result.stderr),
+                                     ("result_flushed", "dialogue_seen", ""))
+                    self.assertEqual(records[0], owned.native.header(True))
+                    self.assertEqual([row["event"] for row in records[1:-1]],
+                                     ["scene.ready", "scene.entered", "dialogue.ready"])
+                    self.assertEqual(records[-1], {"end": True})
+                else:
+                    self.assertEqual(owned.dialogue_diagnostics(result.stderr),
+                                     ("result_flushed", "start_seen", "inline_dialogue_wait_timeout"))
+                    self.assertEqual(records, [owned.native.header(False)])
+
     def test_normal_native_failure_keeps_reason_and_phase_without_stderr(self):
         with tempfile.TemporaryDirectory() as scratch:
             run = Path(scratch)

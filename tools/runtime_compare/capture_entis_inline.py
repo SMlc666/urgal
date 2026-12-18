@@ -1,6 +1,7 @@
 """Capture a native inline route from the exact owned Yosuga release."""
 import argparse
 import json
+import os
 import sys
 
 from adapters import entis_yosuga_native as yosuga
@@ -33,10 +34,16 @@ def main():
         for item in row if isinstance(row, list) else [row]:
             print(json.dumps(item, separators=(",", ":")))
         print('{"end":true}')
+    status = 2 if row is None else 0
     if last == "provider_closed":
         sys.stdout.flush()
         progress("result_flushed")
-    return 2 if row is None else 0
+        if __name__ == "__main__":
+            # This dedicated first-dialogue process has already cleaned its
+            # owned child and provider and flushed both output streams. Do
+            # not leave its exit at the mercy of interpreter finalization.
+            os._exit(status)
+    return status
 
 
 if __name__ == "__main__":
