@@ -1,6 +1,7 @@
 import hashlib
 import json
 import subprocess
+import sys
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -49,8 +50,13 @@ class EntisOwnedTests(unittest.TestCase):
                         reached.append(stage)
                         if stage == failing:
                             self.assertEqual(timeout, budget)
+                            partial = b"private log\n"
+                            if stage == "native":
+                                partial += self._phase_wire("host_entered", "spawn_begin", "spawned")
+                                partial += b"ENTIS_FIRST_DIALOGUE_PHASE=attached private path\n"
+                                partial += b"ENTIS_FIRST_DIALOGUE_PHASE=attached"  # No newline: not a receipt.
                             raise subprocess.TimeoutExpired(["private path"], timeout,
-                                                            output=b"private output", stderr=b"private log")
+                                                            output=b"private output", stderr=partial)
                         return SimpleNamespace(returncode=0, stdout=b"synthetic native")
 
                     with patch.object(owned, "os", SimpleNamespace(name="nt", environ={})), \
@@ -59,12 +65,83 @@ class EntisOwnedTests(unittest.TestCase):
                         args = (game, run / "godot", run)
                         kwargs = {"route": route, "windows_codec": run / "codec.dll"}
                         if route == "first_dialogue":
+                            first = {"kind": reason}
+                            if failing == "native":
+                                first["native_phase"] = "spawned"
                             self.assertEqual(owned.compare_owned(*args, **kwargs),
-                                             ({"status": "not_run", "first": {"kind": reason}}, 2))
+                                             ({"status": "not_run", "first": first}, 2))
                         else:
                             with self.assertRaises(subprocess.TimeoutExpired):
                                 owned.compare_owned(*args, **kwargs)
                     self.assertEqual(reached, [p[0] for p in phases][:[p[0] for p in phases].index(failing) + 1])
+
+    @staticmethod
+    def _phase_wire(*phases):
+        return b"".join((owned.DIALOGUE_PHASE_PREFIX + phase + "\r\n").encode() for phase in phases)
+
+    def test_dialogue_phases_require_complete_ordered_bounded_lines(self):
+        wire = self._phase_wire
+        start = wire("host_entered", "spawn_begin", "spawned")
+        finish = wire("cleanup_begin", "child_stopped", "cleanup_done")
+        for raw, expected in (
+                (None, (None, "")),
+                (b"x" * 4097 + start, (None, "")),
+                (wire("host_entered", "spawned"), (None, "")),
+                (start + wire("spawned", "attached"), (None, "")),
+                (start + b"ENTIS_FIRST_DIALOGUE_PHASE=attached", ("spawned", "")),
+                (start + finish + b"inline_dialogue_wait_timeout\r\n",
+                 ("cleanup_done", "inline_dialogue_wait_timeout")),
+                (start + finish + b"inline_private_fake_path\n", ("cleanup_done", "")),
+                (start + b"/private/path\n" + wire("attached"), ("attached", ""))):
+            with self.subTest(expected=expected):
+                self.assertEqual(owned.dialogue_diagnostics(raw), expected)
+
+    def test_flushed_cli_phase_survives_real_wrapper_timeout(self):
+        # Launch only a Python fixture for the existing CLI; no game or Frida.
+        stub = """
+import sys, time
+import capture_entis_inline as capture
+def hold(_game, *, route, progress):
+    assert route == 'first_dialogue'
+    progress('spawn_begin')
+    progress('spawned')
+    sys.stdout.write('private raw stdout')
+    sys.stdout.flush()
+    time.sleep(30)
+capture.win.observe = hold
+sys.argv = ['capture_entis_inline.py', 'unused-fixture', '--route', 'first_dialogue']
+capture.main()
+"""
+        with self.assertRaises(subprocess.TimeoutExpired) as caught:
+            owned.command([sys.executable, "-c", stub],
+                          2, env=owned.os.environ | {"PYTHONPATH": str(owned.HERE)},
+                          capture=True, diagnostics=True)
+        self.assertEqual(owned.dialogue_diagnostics(caught.exception.stderr), ("spawned", ""))
+
+    def test_normal_native_failure_keeps_reason_and_phase_without_stderr(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            run = Path(scratch)
+            game = run / "game"
+            (game / "system").mkdir(parents=True)
+            for file in (game / "yosuga.exe", game / "system/yosuga.csx"):
+                file.write_bytes(b"fixture")
+            digest = hashlib.sha256(b"fixture").hexdigest()
+            stderr = self._phase_wire(*owned.DIALOGUE_PHASES[:-4], "cleanup_begin", "child_stopped", "cleanup_done")
+            stderr += b"[unexpected library warning with private path]\ninline_dialogue_wait_timeout\n"
+            unavailable = json.dumps(owned.native.header(False)).encode() + b"\n"
+            calls = [SimpleNamespace(returncode=0, stdout=b"1" * 40),
+                     SimpleNamespace(returncode=0), SimpleNamespace(returncode=0),
+                     SimpleNamespace(returncode=2, stdout=unavailable, stderr=stderr)]
+            with patch.object(owned, "os", SimpleNamespace(name="nt", environ={})), \
+                    patch.object(owned, "command", side_effect=calls) as command, \
+                    patch.multiple(owned.native, EXE_SHA256=digest, CSX_SHA256=digest):
+                result, rc = owned.compare_owned(game, run / "godot", run, route="first_dialogue",
+                                                 windows_codec=run / "codec.dll")
+            self.assertEqual(rc, 2)
+            self.assertEqual(command.call_count, 4)
+            self.assertEqual(result["first"]["native_phase"], "cleanup_done")
+            self.assertEqual(result["first"]["native_reason"], "inline_dialogue_wait_timeout")
+            self.assertNotIn("private", json.dumps(result))
 
     def test_config_is_explicit_and_stock_title_is_unchanged(self):
         for route, expected in (("title", ["title"]), ("config", ["title", "config"])):

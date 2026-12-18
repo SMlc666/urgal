@@ -563,12 +563,19 @@ class YosugaInlineTests(unittest.TestCase):
                         emit("dialogue_ready")
                     return None
                 dev.resume.side_effect = resume
+                phases = []
                 with patch.object(inline, "tap_owned_client", side_effect=tap) as click, \
                         patch.object(inline, "tap_owned_escape") as escape, \
                         patch.object(inline, "Queue", RecordingQueue), \
                         patch.object(inline, "monotonic", lambda: clock[0]):
                     rows, reason = inline._owned(dev, path.parent, path, 9, ProcessLookupError,
-                                                 route="first_dialogue")
+                                                 route="first_dialogue", progress=phases.append)
+                baseline = list(inline.DIALOGUE_PHASES[1:8])
+                observed = {"correct": ["title_seen", "start_clicked", "start_seen", "dialogue_seen"],
+                            "premature": ["title_seen"], "reordered": ["title_seen", "start_clicked"],
+                            "title_missing": [], "start_missing": ["title_seen", "start_clicked"],
+                            "missing": ["title_seen", "start_clicked", "start_seen"]}[phase]
+                self.assertEqual(phases, baseline + observed + list(inline.DIALOGUE_PHASES[-3:]))
                 self.assertTrue(budget_reads)
                 self.assertEqual(set(budget_reads), {3})
                 if phase == "title_missing":

@@ -14,7 +14,15 @@ def main():
     route.add_argument("--route", choices=tuple(win.ROUTES), default="title")
     route.add_argument("--new-game", action="store_true", help=argparse.SUPPRESS)
     args = cli.parse_args()
-    row, reason = win.observe(args.game_dir, route="new_game" if args.new_game else args.route)
+    selected = "new_game" if args.new_game else args.route
+    if selected == "first_dialogue":
+        def progress(phase):
+            print(win.DIALOGUE_PHASE_PREFIX + phase, file=sys.stderr, flush=True)
+
+        progress("host_entered")
+        row, reason = win.observe(args.game_dir, route=selected, progress=progress)
+    else:
+        row, reason = win.observe(args.game_dir, route=selected)
     print(json.dumps(yosuga.header(row is not None), separators=(",", ":")))
     if row is None:
         print(reason, file=sys.stderr)

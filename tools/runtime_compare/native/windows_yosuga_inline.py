@@ -24,6 +24,14 @@ BGM_FORM = ("system/frame.noa", "b6f5ad7bd4067ad65ab764faaf76fb9442e0d01ab5c8880
 # This interior rail point makes no claim about OS/engine click-to-step math.
 BGM_RAIL_POINT = (446, 113)
 FRIDA_VERSION = "17.25.2"
+DIALOGUE_PHASE_PREFIX = "ENTIS_FIRST_DIALOGUE_PHASE="
+DIALOGUE_PHASES = (
+    "host_entered", "spawn_begin", "spawned", "attached", "script_created",
+    "script_loaded", "installed", "resumed", "title_seen", "start_clicked",
+    "start_seen", "dialogue_seen", "cleanup_begin", "child_stopped", "cleanup_done",
+)
+_DIALOGUE_RECEIPT_PHASE = {"title": "title_seen", "new_game": "start_seen",
+                           "dialogue_ready": "dialogue_seen"}
 SCRIPT = Path(__file__).with_name("entis_yosuga_title.js")
 RULES = SCRIPT.with_name("entis_yosuga_family_rules.json")
 PROFILES = SCRIPT.parent.parent / "profiles"
@@ -60,7 +68,7 @@ def _verify(game, *, route="title"):
     return base, base / FILES[0][0]
 
 
-def observe(game, timeout=90, *, route="title"):
+def observe(game, timeout=90, *, route="title", progress=None):
     """Never attaches by an external process id or name; no hardware fallback."""
     if os.name != "nt" or struct.calcsize("P") != 8:
         return None, "native_host_unavailable"
@@ -76,20 +84,24 @@ def observe(game, timeout=90, *, route="title"):
         return None, "inline_dependency_unavailable"
     try:
         return _owned(frida.get_local_device(), cwd, exe, timeout, frida.ProcessNotFoundError,
-                      route=route)
+                      route=route, progress=progress)
     except CleanupUnavailable:
         return None, "inline_cleanup_unavailable"
     except Exception:  # Frida/RPC/file errors can contain private paths.
         return None, "inline_host_unavailable"
 
 
-def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
+def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress=None):
     if route not in ROUTES:
         return None, "inline_profile_unavailable"
     profile_name, point = ROUTES[route]
     returning = route == "config_return"
     bgm = route == "config_bgm"
     first_dialogue = route == "first_dialogue"
+
+    def phase(label):
+        if first_dialogue and progress is not None:
+            progress(label)
     expected = (["title", "config", "bgm_submitted"] if bgm else
                 ["title", "config", "title_return"] if returning else
                 ["title", "new_game", "dialogue_ready"] if first_dialogue else
@@ -182,7 +194,9 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
     # Synchronous Frida setup/cleanup stalls can still hit that outer limit.
     until = monotonic() + timeout if first_dialogue else None
     # This local, suspended spawn is the only entry to a process in this module.
+    phase("spawn_begin")
     pid = device.spawn([str(exe)], cwd=str(cwd), stdio="pipe")
+    phase("spawned")
     session = None
     child_exited = False
 
@@ -193,13 +207,18 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
 
     try:
         session = device.attach(pid)
+        phase("attached")
         session.on("detached", detached)
         script = session.create_script(SCRIPT.read_text(encoding="utf-8"))
+        phase("script_created")
         script.on("message", message)
         script.load()
+        phase("script_loaded")
         if script.exports_sync.install(str(exe), rules) is not True:
             return None, "inline_site_unavailable"
+        phase("installed")
         device.resume(pid)
+        phase("resumed")
         if until is None:
             until = monotonic() + timeout
         flow = []
@@ -224,6 +243,8 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
                 if row is None:
                     return None, "inline_profile_unavailable"
                 flow.append(row)
+                if first_dialogue:
+                    phase(_DIALOGUE_RECEIPT_PHASE[marker])
                 if len(flow) == 1:
                     if returning or bgm:
                         bound_window = foreground_owned_client(pid)
@@ -237,6 +258,7 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
                                                    before_press=lambda: arm_press(1))
                     if refusal:
                         return None, refusal
+                    phase("start_clicked")
                 elif bgm and len(flow) == 2:
                     refusal = tap_owned_client(pid, size=(800, 600), point=BGM_RAIL_POINT,
                                                before_press=lambda: arm_press(2), recheck=True,
@@ -259,12 +281,14 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
             return None, "inline_route_timeout" if profile is not None else "inline_title_timeout"
     finally:
         # No PID lookup, no fallback. Kill only the child we just created.
+        phase("cleanup_begin")
         try:
             try:
                 if not child_exited:
                     device.kill(pid)
             except already_exited:
                 pass
+            phase("child_stopped")
         except Exception as exc:
             raise CleanupUnavailable() from exc
         finally:
@@ -274,3 +298,4 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
             except Exception as exc:
                 if not session.is_detached:
                     raise CleanupUnavailable() from exc
+        phase("cleanup_done")
