@@ -40,6 +40,7 @@ class AuthoredHyPortSmoke(unittest.TestCase):
             "title_mix": b"HY_TITLE_SOFTWARE_MIX=pass\r\n",
             "actor_normal": b"ACTOR_WEATHER simple=false changes=[8, 75, 75, 10] phases=[8, 75, 10]\n",
             "actor_simple": b"ACTOR_WEATHER simple=true changes=[0, 0, 0, 10] phases=[0, 0, 10]\n",
+            "dialogue_crop": b"MES_X_AUTHORED crop=[(540, 120), (545, 120)] phases=6+6 submits=16\n",
         }
 
     def invoke(self, args, root, run, env, *, timeout, capture=False):
@@ -73,10 +74,10 @@ class AuthoredHyPortSmoke(unittest.TestCase):
         self.assertFalse(self.installed.exists())
         return result
 
-    def test_exact_four_commands_no_original_and_isolated_children(self):
+    def test_exact_commands_no_original_and_isolated_children(self):
         self.assertEqual(self.exercise(), ("PASS", 0))
         self.assertEqual([call[0] for call in self.calls],
-                         ["port-setup"] * 4 + ["hover", "title_mix", "actor_normal", "actor_simple"])
+                         ["port-setup"] * 4 + ["hover", "title_mix", "actor_normal", "actor_simple", "dialogue_crop"])
         self.assertEqual(self.calls[3][1][-3:], ["--editor", "--import", "--quit"])
         base = [str(self.godot), "--headless", "--audio-driver", "Dummy", "--path", str(self.root)]
         expect = (
@@ -84,18 +85,20 @@ class AuthoredHyPortSmoke(unittest.TestCase):
             ["--script", "res://tools/runtime_compare/drivers/hy_title_mix.gd", "--", str(self.game)],
             ["--script", "res://tests/kogado_hy/test_hy_actor_story_weather.gd"],
             ["--script", "res://tests/kogado_hy/test_hy_actor_story_weather.gd", "--", "--simple"],
+            ["--script", "res://tests/kogado_hy/test_hy_meswin_story_x.gd"],
         )
-        for index, (_, args, env, capture, timeout) in enumerate(self.calls[-4:]):
+        for index, (_, args, env, capture, timeout) in enumerate(self.calls[-5:]):
             self.assertEqual(args, base + expect[index])
             self.assertEqual(env.get("URGAL_SR_DIR"), None if index == 1 else str(self.game))
             self.assertTrue(capture)
             self.assertEqual(timeout, 105)
-        self.assertEqual(len({call[2]["APPDATA"] for call in self.calls[-4:]}), 4)
+        self.assertEqual(len({call[2]["APPDATA"] for call in self.calls[-5:]}), 5)
         self.assertEqual(self.log.getvalue().splitlines(), [
             "HY_PORT_AUTHORED_CASE=hover:PASS",
             "HY_PORT_AUTHORED_CASE=title_mix:PASS",
             "HY_PORT_AUTHORED_CASE=actor_normal:PASS",
             "HY_PORT_AUTHORED_CASE=actor_simple:PASS",
+            "HY_PORT_AUTHORED_CASE=dialogue_crop:PASS",
             "HY_PORT_AUTHORED_TREE=" + "d" * 40,
         ])
 
@@ -116,6 +119,11 @@ class AuthoredHyPortSmoke(unittest.TestCase):
                 setattr(self, name, None)
                 for folder in ("port-setup", "hover", "title_mix", "actor_normal"):
                     shutil.rmtree(self.scratch / folder)
+
+    def test_final_state_only_cannot_pass_dialogue_crop(self):
+        self.receipts["dialogue_crop"] = self.receipts["dialogue_crop"].replace(b"6+6", b"1+1")
+        self.assertEqual(self.exercise(), ("DIALOGUE_CROP_FAILED", 1))
+        self.assertNotIn("dialogue_crop:PASS", self.log.getvalue())
 
     def test_wrong_alternate_source_never_launches(self):
         claims = self.scratch / "downloaded"

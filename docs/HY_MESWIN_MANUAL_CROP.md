@@ -46,3 +46,13 @@ DFM/art produced idle/focus/down/selected 0/1/5/2. Feeding regular 30 Hz deltas
 and injecting a 150 ms host delta produced different selected-frame timelines.
 This measures the current scheduler and composition, not native WM_TIMER or
 hardware refresh. No Auto pacing has been changed here.
+
+The authored `test_hy_meswin_story_x.gd` visits the room scene at A01
+PC 1796 using normal input. It freezes unrelated room motion with the
+authored Simple setting, then verifies six distinct CPU-submitted close
+frames, six mirrored reopen frames, stable pixels outside the window, and
+the same script wait until a separate advance. Repeating a hide drawing
+without changing its phase counter and skipping just one reopen submission
+each fail independently. The opt-in `hy-sr-port-authored-smoke` profile
+requires the 6+6 receipt, not just exit status or a final hidden state.
+Any actual scanout cadence or Android stutter remains unmeasured.

@@ -1,4 +1,4 @@
-"""Run four fixed Hy Godot authoring checks on one authenticated staged fixture."""
+"""Run the fixed Hy Godot authoring checks on one authenticated staged fixture."""
 import argparse
 import hashlib
 import os
@@ -25,6 +25,9 @@ CASES = (
     )),
     ("actor_normal", ACTOR, "env", (), (r"ACTOR_WEATHER simple=false changes=[^\r\n]+",)),
     ("actor_simple", ACTOR, "env", ("--simple",), (r"ACTOR_WEATHER simple=true changes=[^\r\n]+",)),
+    ("dialogue_crop", "res://tests/kogado_hy/test_hy_meswin_story_x.gd", "env", (), (
+        r"MES_X_AUTHORED crop=[^\r\n]+ phases=6\+6 submits=[1-9][0-9]*",
+    )),
 )
 
 
