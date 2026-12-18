@@ -975,4 +975,50 @@ mod tests {
             assert!(inst.is_null());
         }
     }
+
+    #[test]
+    fn reallive_synthetic_fixture_c_abi_lifecycle() {
+        let dir = TempDir::new("reallive-lifecycle");
+        write_synthetic_reallive_fixture(&dir.0).expect("write reallive fixture");
+        let dir_cstr = CString::new(dir.0.to_str().expect("utf8 path")).expect("cstr");
+        let desc = make_create_desc(dir_cstr.as_ptr());
+
+        // SAFETY: FFI table and pointers are valid within this test scope.
+        unsafe {
+            let api = &*urgal_core_get_api(URGAL_CORE_ABI_VERSION_1);
+            let mut inst: *mut UrgalCoreInstance = core::ptr::null_mut();
+            assert_eq!((api.create.unwrap())(&desc, &mut inst), URGAL_CORE_OK);
+            assert!(!inst.is_null());
+
+            let step = UrgalCoreStepInput {
+                struct_size: core::mem::size_of::<UrgalCoreStepInput>() as u32,
+                delta_us: 16_666,
+                ..Default::default()
+            };
+            assert_eq!((api.step.unwrap())(inst, &step), URGAL_CORE_OK);
+
+            let mut ir_view = UrgalRenderIrView::default();
+            assert_eq!(
+                (api.acquire_render_ir.unwrap())(inst, &mut ir_view),
+                URGAL_CORE_OK
+            );
+            let ir_bytes = core::slice::from_raw_parts(ir_view.json_utf8, ir_view.json_len);
+            let ir_str = core::str::from_utf8(ir_bytes).expect("valid utf8");
+            assert!(ir_str.contains("\"schema_version\":1"));
+            assert!(ir_str.contains("\"logical_size\":[640,480]"));
+            (api.release_render_ir.unwrap())(inst, &ir_view);
+
+            let mut fb_view = UrgalFramebufferView::default();
+            assert_eq!(
+                (api.acquire_framebuffer_rgba.unwrap())(inst, &mut fb_view),
+                URGAL_CORE_OK
+            );
+            assert_eq!(fb_view.width, 640);
+            assert_eq!(fb_view.height, 480);
+            assert_eq!(fb_view.byte_len, 640 * 480 * 4);
+            (api.release_framebuffer_rgba.unwrap())(inst, &fb_view);
+
+            (api.destroy.unwrap())(inst);
+        }
+    }
 }

@@ -262,3 +262,23 @@ pub fn write_uk2_fixture(dir: &Path) -> io::Result<()> {
     fs::write(dir.join("UK2.CFG"), b"START = start.mes1\n")?;
     Ok(())
 }
+
+/// Write a minimal synthetic RealLive fixture (`Gameexe.ini` + loose `SEEN0000.TXT`)
+/// recognized by `engine_detect::detect_game_root` and opened by `reallive::engine::Engine`.
+pub fn write_synthetic_reallive_fixture(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    fs::write(
+        dir.join("Gameexe.ini"),
+        "#REGNAME = \"UrgalFixture\"\n#CAPTION = \"Urgal RealLive Fixture\"\n#SCREENSIZE_MOD = 0\n#SEEN_START = 0\n",
+    )?;
+    // RealLive scenario header: 0x1d0 bytes, compiler version 10002 (no xor2),
+    // empty kidoku table, empty dramatis personae, 0-byte bytecode at offset 0x1d0.
+    let mut seen = vec![0u8; 0x1d0];
+    seen[0x00..0x04].copy_from_slice(&(0x1d0i32).to_le_bytes());
+    seen[0x04..0x08].copy_from_slice(&(10002i32).to_le_bytes());
+    seen[0x08..0x0c].copy_from_slice(&(0x1d0i32).to_le_bytes());
+    seen[0x14..0x18].copy_from_slice(&(0x1d0i32).to_le_bytes());
+    seen[0x20..0x24].copy_from_slice(&(0x1d0i32).to_le_bytes());
+    fs::write(dir.join("SEEN0000.TXT"), seen)?;
+    Ok(())
+}

@@ -357,13 +357,17 @@ fn append_wipe_composite_command(
 fn append_pass_from_sprites(
     json: &mut String,
     pass_kind: RenderPassKind,
-    clear_color: [f32; 4],
+    clear_color: Option<[f32; 4]>,
     sprites: &[RenderSprite],
     ctx: &TranslateCtx<'_>,
     total_cmds: &mut u32,
 ) -> Result<(), String> {
     json.push_str("{\"clear_color\":");
-    push_json_vec4(json, clear_color)?;
+    if let Some(clear) = clear_color {
+        push_json_vec4(json, clear)?;
+    } else {
+        json.push_str("null");
+    }
     json.push_str(",\"commands\":[");
     let mut emitted = 0usize;
     for item in sprites {
@@ -602,7 +606,7 @@ pub fn translate_siglus_render_frame(
         append_pass_from_sprites(
             &mut json,
             RenderPassKind::WipeUnder,
-            [0.0, 0.0, 0.0, 1.0],
+            Some([0.0, 0.0, 0.0, 1.0]),
             &wipe.under,
             &ctx,
             &mut total_cmds,
@@ -611,7 +615,7 @@ pub fn translate_siglus_render_frame(
         append_pass_from_sprites(
             &mut json,
             RenderPassKind::WipeCurrent,
-            [0.0, 0.0, 0.0, 0.0],
+            Some([0.0, 0.0, 0.0, 0.0]),
             &wipe.current,
             &ctx,
             &mut total_cmds,
@@ -620,7 +624,7 @@ pub fn translate_siglus_render_frame(
         append_pass_from_sprites(
             &mut json,
             RenderPassKind::WipeNext,
-            [0.0, 0.0, 0.0, 0.0],
+            Some([0.0, 0.0, 0.0, 0.0]),
             &wipe.next,
             &ctx,
             &mut total_cmds,
@@ -629,20 +633,23 @@ pub fn translate_siglus_render_frame(
         json.push_str("{\"clear_color\":[0.0,0.0,0.0,1.0],\"commands\":[");
         append_wipe_composite_command(&mut json, wipe, &ctx)?;
         total_cmds = total_cmds.saturating_add(1);
-        json.push_str("],\"name\":\"wipe_composite\",\"render_target\":\"swapchain\"},");
-        append_pass_from_sprites(
-            &mut json,
-            RenderPassKind::Main,
-            [0.0, 0.0, 0.0, 1.0],
-            &wipe.over,
-            &ctx,
-            &mut total_cmds,
-        )?;
+        json.push_str("],\"name\":\"wipe_composite\",\"render_target\":\"swapchain\"}");
+        if !wipe.over.is_empty() {
+            json.push(',');
+            append_pass_from_sprites(
+                &mut json,
+                RenderPassKind::Main,
+                None,
+                &wipe.over,
+                &ctx,
+                &mut total_cmds,
+            )?;
+        }
     } else {
         append_pass_from_sprites(
             &mut json,
             RenderPassKind::Main,
-            [0.0, 0.0, 0.0, 1.0],
+            Some([0.0, 0.0, 0.0, 1.0]),
             &frame.sprites,
             &ctx,
             &mut total_cmds,

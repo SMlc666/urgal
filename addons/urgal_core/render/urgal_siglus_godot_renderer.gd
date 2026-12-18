@@ -280,7 +280,7 @@ static func _apply_color_transforms(r: float, g: float, b: float, uniforms: Dict
 	var mono: int = int(uniforms.get("mono", 0))
 	if mono > 0:
 		var t_mono: float = clampf(float(mono) / 255.0, 0.0, 1.0)
-		var luma: float = 0.299 * out_r + 0.587 * out_g + 0.114 * out_b
+		var luma: float = 0.2989 * out_r + 0.5886 * out_g + 0.1145 * out_b
 		out_r = lerpf(out_r, luma, t_mono)
 		out_g = lerpf(out_g, luma, t_mono)
 		out_b = lerpf(out_b, luma, t_mono)
@@ -307,13 +307,18 @@ static func _apply_color_transforms(r: float, g: float, b: float, uniforms: Dict
 		out_b = lerpf(out_b, 0.0, t_dk)
 
 	var color_rate: int = int(uniforms.get("color_rate", 0))
-	if color_rate > 0 and uniforms.has("color_tgt") and typeof(uniforms["color_tgt"]) == TYPE_ARRAY:
-		var ct: Array = uniforms["color_tgt"]
-		if ct.size() == 3:
-			var t_cr: float = clampf(float(color_rate) / 255.0, 0.0, 1.0)
-			out_r = lerpf(out_r, float(ct[0]) / 255.0, t_cr)
-			out_g = lerpf(out_g, float(ct[1]) / 255.0, t_cr)
-			out_b = lerpf(out_b, float(ct[2]) / 255.0, t_cr)
+	if color_rate > 0:
+		var t_cr: float = clampf(float(color_rate) / 255.0, 0.0, 1.0)
+		if uniforms.has("color_tgt") and typeof(uniforms["color_tgt"]) == TYPE_ARRAY:
+			var ct: Array = uniforms["color_tgt"]
+			if ct.size() == 3:
+				out_r = lerpf(out_r, float(ct[0]) / 255.0, t_cr)
+				out_g = lerpf(out_g, float(ct[1]) / 255.0, t_cr)
+				out_b = lerpf(out_b, float(ct[2]) / 255.0, t_cr)
+		elif uniforms.has("color_r") or uniforms.has("color_g") or uniforms.has("color_b"):
+			out_r = lerpf(out_r, float(int(uniforms.get("color_r", 0))) / 255.0, t_cr)
+			out_g = lerpf(out_g, float(int(uniforms.get("color_g", 0))) / 255.0, t_cr)
+			out_b = lerpf(out_b, float(int(uniforms.get("color_b", 0))) / 255.0, t_cr)
 
 	if uniforms.has("color_add") and typeof(uniforms["color_add"]) == TYPE_ARRAY:
 		var ca: Array = uniforms["color_add"]
@@ -321,6 +326,10 @@ static func _apply_color_transforms(r: float, g: float, b: float, uniforms: Dict
 			out_r = clampf(out_r + float(ca[0]) / 255.0, 0.0, 1.0)
 			out_g = clampf(out_g + float(ca[1]) / 255.0, 0.0, 1.0)
 			out_b = clampf(out_b + float(ca[2]) / 255.0, 0.0, 1.0)
+	elif uniforms.has("color_add_r") or uniforms.has("color_add_g") or uniforms.has("color_add_b"):
+		out_r = clampf(out_r + float(int(uniforms.get("color_add_r", 0))) / 255.0, 0.0, 1.0)
+		out_g = clampf(out_g + float(int(uniforms.get("color_add_g", 0))) / 255.0, 0.0, 1.0)
+		out_b = clampf(out_b + float(int(uniforms.get("color_add_b", 0))) / 255.0, 0.0, 1.0)
 
 	return Vector3(clampf(out_r, 0.0, 1.0), clampf(out_g, 0.0, 1.0), clampf(out_b, 0.0, 1.0))
 
@@ -398,7 +407,7 @@ func _rasterize_sprite_2d(
 	var src_top: int = 0
 	var src_w: int = tex_w if has_tex else draw_w
 	var src_h: int = tex_h if has_tex else draw_h
-	var src_clip_var: Variant = tr_dict.get("src_clip", null)
+	var src_clip_var: Variant = cmd.get("src_clip", tr_dict.get("src_clip", null))
 	if src_clip_var != null:
 		var sc_res: Dictionary = _validate_clip_opt(src_clip_var, "sprite_2d.src_clip")
 		if not bool(sc_res.get("ok", false)):
