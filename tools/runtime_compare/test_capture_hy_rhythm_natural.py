@@ -63,7 +63,8 @@ class HostTests(unittest.TestCase):
               bypass=False, coincident=False, final_stage="perform_verified",
               refused_before_hover=None, refused_after_hover=None,
               detach_before_hover=False, phase_before_press=None, hover_details=None,
-              mode="natural", wire_event="hy.rhythm.judgment", late_selector_rpc=False):
+              mode="natural", wire_event="hy.rhythm.judgment", late_selector_rpc=False,
+              arm_selector=True):
         device = Device(targets, final_stage)
         pressed, stages = [], []
         stamp = 1000
@@ -74,7 +75,7 @@ class HostTests(unittest.TestCase):
             if device.scripts == 1:
                 def arm(x, y):
                     self.assertEqual((x,y), SELECTOR)
-                    return True
+                    return arm_selector
                 script.exports_sync.arm_selector_hover = arm
                 script.exports_sync.selector_hover_evidence = lambda: hover_details
                 prior_target = script.exports_sync.latest_target
@@ -148,6 +149,12 @@ class HostTests(unittest.TestCase):
         (award, failure), pressed, stages = self.drive()
         self.assertEqual((award,failure,pressed),(MISS,None,[TITLE,SELECTOR]))
         self.assertEqual(stages,["attach","wait_title","wait_selector","wait_first_timeout","closed"])
+
+    def test_selector_binding_refusal_never_taps_play(self):
+        result, pressed, stages = self.drive(arm_selector=False)
+        self.assertEqual((result, pressed), ((None, "free_play_selector_input_refused"), [TITLE]))
+        self.assertIn("selector_input_hover_binding_unavailable", stages)
+        self.assertNotIn("wait_first_timeout", stages)
 
     def test_late_selector_rpc_never_sends_play_even_with_valid_hover(self):
         result, pressed, stages = self.drive(late_selector_rpc=True)
