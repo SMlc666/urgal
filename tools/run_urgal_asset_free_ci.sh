@@ -30,6 +30,7 @@ bash native/build_linux.sh
 ./native/build/test_hy_codec
 ./native/build/test_mpeg1_codec
 ./native/build/test_vfs_api
+./native/build/test_core_loader
 
 for test in \
     tests/test_core_contracts.gd \
