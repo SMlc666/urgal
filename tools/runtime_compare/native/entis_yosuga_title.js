@@ -1,5 +1,5 @@
 // Native event families for one authenticated Entis build. Rules match bounded
-// CSX offsets, never memory addresses; callbacks return only route markers.
+// CSX offsets, never memory addresses; callbacks return route markers or one bounded typed value.
 'use strict';
 
 const BASE = 0x400000;
@@ -8,6 +8,13 @@ const CALL_COMMIT = BASE + 0x1aa50;
 const IMAGE_SIZE = 0xc6eb1a;
 const SITES = [[POLL, '518b4424108b54240c'], [CALL_COMMIT, '8b456485c0760f']];
 const GET_COMMAND = '47006500740043006f006d006d0061006e006400';
+// One source-proven call argument: Config's ID_VOL_BGM -> SetBgmVolume.
+// No profile-specified pointer/stack index/range/type layout.
+const BGM_ENTRY = 0x21e18;
+const BGM_CONTINUATION = 0x37b92;
+const SET_BGM = '530065007400420067006d0056006f006c0075006d006500';
+const BGM_CALL = '02000500000000000070400c030805010000000c000000' + SET_BGM;
+const BGM_PARAMETER = '040c000000' + SET_BGM + '01000000050300000076006f006c00';
 let listeners = [];
 
 function bounded(address, size) {
@@ -72,12 +79,40 @@ function windowPoll(ctx, where) {
     return true;
 }
 
+function bgmStep(ctx, image) {
+    // Dividing the authored rail position by 256 precedes the one-argument
+    // call; the declaration describes one Real. Verify the same VM image.
+    if (!matches(image + BGM_CONTINUATION - BGM_CALL.length / 2, BGM_CALL) ||
+        !matches(image + BGM_ENTRY, BGM_PARAMETER)) throw new Error();
+
+    // 41aa43 calls the native stack push (4a3510), appending the typed
+    // return PC after all arguments. 41aa4a commits the callee PC. At our
+    // existing site 41aa50 the top native frame is still the caller, and
+    // the sole argument is at old depth-1, above its saved return boundary.
+    const used = u32(ctx + 0x34), values = u32(ctx + 0x30);
+    const depth = u32(ctx + 0x64), frames = u32(ctx + 0x60);
+    if (used < 3 || used > 4096 || !bounded(values, used * 4) ||
+        !depth || depth > 128 || !bounded(frames, depth * 4)) throw new Error();
+    const frame = u32(frames + (depth - 1) * 4);
+    if (!bounded(frame, 0x40) || u32(frame) !== BASE + 0x12cc54) throw new Error();
+    const boundary = u32(frame + 0x3c);
+    if (!boundary || boundary > used - 2) throw new Error();
+    typedContinuation(ctx, boundary);
+
+    const real = u32(values + (used - 2) * 4);
+    if (!bounded(real, 0x28) || u32(real) !== BASE + 0x129d38 || u32(real + 4) !== 5) throw new Error();
+    const value = ptr(real + 0x20).readDouble();
+    const step = value * 256;
+    if (!Number.isInteger(step) || step < 0 || step > 256 || Object.is(step, -0)) throw new Error();
+    return step;
+}
+
 function scriptCall(ctx, entry, where) {
     if (entry !== where.entry) return false;
     if (contextPc(ctx) !== entry) throw new Error();
     if (typedContinuation(ctx) !== where.continuation) return false;
-    scriptImage(ctx);
-    return true;
+    const image = scriptImage(ctx);
+    return where.value === 'bgm_step' ? {step: bgmStep(ctx, image)} : true;
 }
 
 function keys(object, expected) {
@@ -97,7 +132,12 @@ function validRules(rules) {
             return keys(rule.where, 'continuation') && csxOffset(rule.where.continuation) &&
                 rule.where.continuation >= 30;
         }
-        return rule.family === 'script.call' && keys(rule.where, 'continuation,entry') &&
+        if (rule.family !== 'script.call') return false;
+        if (keys(rule.where, 'continuation,entry,value')) {
+            return rule.where.value === 'bgm_step' && rule.where.continuation === BGM_CONTINUATION &&
+                rule.where.entry === BGM_ENTRY;
+        }
+        return keys(rule.where, 'continuation,entry') &&
             csxOffset(rule.where.continuation) && csxOffset(rule.where.entry);
     });
 }
@@ -115,9 +155,10 @@ rpc.exports = {
             const rule = rules[next];
             if (rule?.family !== family) return;
             try {
-                if (!match(rule.where)) return;
+                const result = match(rule.where);
+                if (!result) return;
                 next++;
-                send(rule.marker);
+                send(result === true ? rule.marker : {marker: rule.marker, step: result.step});
             } catch (_) {
                 next = rules.length;
                 send('context_unavailable');

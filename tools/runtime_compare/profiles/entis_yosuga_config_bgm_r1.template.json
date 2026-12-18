@@ -1,0 +1,95 @@
+{
+  "schema": 1,
+  "id": "entis_yosuga_config_bgm_r1",
+  "left": {
+    "adapter": "entis_yosuga_native_v1",
+    "fingerprint": "sha256:dcfda53443f02fead45a1bee1ae6998e75c2f499cc046f76548dc85614bf4aaf"
+  },
+  "right": {
+    "adapter": "entis_port_v1",
+    "fingerprint": "0000000000000000000000000000000000000000"
+  },
+  "events": {
+    "scene.ready": {
+      "fields": {
+        "scene": "str"
+      }
+    },
+    "setting.submitted": {
+      "fields": {
+        "name": "str",
+        "step": "int"
+      }
+    }
+  },
+  "route": [
+    {
+      "expect": "scene.ready",
+      "where": {
+        "scene": "title"
+      },
+      "then": "select_config"
+    },
+    {
+      "expect": "scene.ready",
+      "where": {
+        "scene": "config"
+      },
+      "then": "select_bgm_rail"
+    },
+    {
+      "expect": "setting.submitted",
+      "where": {
+        "name": "bgm"
+      }
+    }
+  ],
+  "state_maps": {
+    "left": {
+      "sources": {
+        "entis.marker": {
+          "name": "str"
+        },
+        "entis.setting": {
+          "name": "str",
+          "step": "int"
+        }
+      },
+      "rules": [
+        {
+          "source": "entis.marker",
+          "where": {
+            "name": "title"
+          },
+          "emit": "scene.ready",
+          "values": {
+            "scene": "title"
+          }
+        },
+        {
+          "source": "entis.marker",
+          "where": {
+            "name": "config"
+          },
+          "emit": "scene.ready",
+          "values": {
+            "scene": "config"
+          }
+        },
+        {
+          "source": "entis.setting",
+          "where": {
+            "name": "bgm_submitted"
+          },
+          "emit": "setting.submitted",
+          "values": {
+            "name": "bgm"
+          },
+          "copy": {
+            "step": "step"
+          }
+        }
+      ]
+    }
+  }
+}
