@@ -91,17 +91,22 @@ class YosugaInlineTests(unittest.TestCase):
             return dict(ctx=s.edi, caller=0x448615, window=window,
                         mem=[[a, list(v)] for a, v in s.mem.items()], **kw)
 
-        def starting(resume=0x251EB):
+        def script_call_bytes(name, argc):
+            return bytes((8, 5)) + struct.pack("<II", argc, len(name)) + name.encode("utf-16le")
+
+        def starting(resume=0x251EB, *, wrong_start=False):
             s = _Snapshot()
             s.words(s.edi + 0xBC, 0x8F83)
             s.words(s.values + 32, s.saved)
             s.words(s.saved + 0x1C, resume)
+            if not wrong_start:
+                s.mem[s.image + 0x251C9] = script_call_bytes("ScenarioLoop", 1)
             return step(s, family="script.call", entry=0x8F83)
 
         def poll(blink=0, count=1, total=12, *, frame_move=False, wrapper_move=False,
                  wrong_parent=False, wrong_class=False, wrong_child=False, wrong_native=False,
                  wrong_continuation=False, wrong_tag=False, window=0x50100, aliases=False,
-                 wrong_formal=False):
+                 wrong_formal=False, scenario_move=False):
             s = _Snapshot()
             def wide(where, name):
                 raw = name.encode("utf-16le")
@@ -135,7 +140,7 @@ class YosugaInlineTests(unittest.TestCase):
             s.mem[s.image + cont - 30] = s.mem[s.image + 0x27011]
             owner = 0x20900 if frame_move else 0x20700
             for i, (address, boundary, resume, name) in enumerate([
-                (0x20500, 3, 0x91FF, "sc00_Z000"),
+                (0x20800 if scenario_move else 0x20500, 3, 0x91FF, "sc00_Z000"),
                 (0x20600, 6, 0xBB55AB if wrong_parent else 0xBB55AA, "Hitret"),
                 (owner, 11, 0x28345, "AdvScreen::hitret"),
             ]):
@@ -166,6 +171,38 @@ class YosugaInlineTests(unittest.TestCase):
             s.words(0x88900, 0x529DA0, 5 if wrong_tag else 4)
             s.words(0x88900 + 0x1C, blink)
             return step(s, window=window)
+
+        def commit(entry, resume, name=None, roles=(), *, frame=0x20500,
+                   owner="sc00_Z000", parent=0x91FF, wrong_tag=False, wrong_call=False):
+            s = _Snapshot()
+            s.words(s.edi + 0xBC, entry)
+            s.words(s.edi + 0x30, s.values, 8)
+            s.words(s.edi + 0x60, s.frames, 1)
+            s.words(s.frames, frame)
+            s.words(frame, 0x52CC54)
+            s.words(frame + 0x3C, 3)
+            s.words(frame + 0x2C, 0x529518, 0xA0000, len(owner), len(owner))
+            s.mem[0xA0000] = owner.encode("utf-16le")
+            s.words(s.values + 8, 0x30500)
+            s.words(0x30500, 0x529DA0, 4)
+            s.words(0x30500 + 0x1C, parent)
+            s.words(s.values + 28, s.saved)
+            s.words(s.saved + 0x1C, resume)
+            if name:
+                authored = script_call_bytes(name, len(roles))
+                s.mem[s.image + resume - len(authored)] = authored[:1] + bytes([2]) + authored[2:] if wrong_call else authored
+            for i, role in enumerate(roles):
+                value = 0x80200 + 0x100 * i
+                s.words(s.values + (7 - len(roles) + i) * 4, value)
+                if role == "id":
+                    s.words(value, 0x529DA0, 4)
+                    s.words(value + 0x1C, 1)
+                else:
+                    units = int(role == "present")
+                    s.words(value, 0x529B30, 4 if wrong_tag else 6)
+                    # No payload bytes exist in this fixture: the observer may not read them.
+                    s.words(value + 0x1C, 0x529518, 0xA2000 if units else 0, units, units)
+            return step(s, family="script.call", entry=entry)
 
         def run(*events, selected=route):
             wire = dict(rules=selected, arch="ia32", siteBytes=sites, steps=list(events))
@@ -236,6 +273,43 @@ class YosugaInlineTests(unittest.TestCase):
             measured = run(title, start, *trace)
             self.assertEqual(measured["probes"], probes)
             self.assertEqual(measured["messages"], ["title", "new_game"])
+        talk = commit(0x28234, 0xBB5515, "Talk", ("present", "empty"))
+        mess = commit(0x28290, 0xBB5569, "Mess", ("present",))
+        suffix = commit(0x28290, 0xBB5585, "Mess", ("present",))
+        hitret = commit(0x282D6, 0xBB55AA, "Hitret", ("id",))
+        empty = poll(0xFFFFFFFF, 1, 0)
+        expected = ["first_latch_empty_after_authored_calls"]
+        for trace in (
+            (talk, mess, suffix, hitret),
+            (commit(0x28000, 0xBB54EE), talk,
+             commit(0x28336, 0xF650, owner="NestedHelper"), mess, suffix, hitret),
+        ):
+            got = run(title, start, *trace, empty)
+            self.assertEqual(got["probes"], expected)
+            self.assertEqual(got["messages"], ["title", "new_game"])
+        self.assertEqual(run(title, start, talk, mess, suffix, hitret, early, settled)["messages"],
+                         ["title", "new_game", "dialogue_ready"])
+        for begin, trace, latch in (
+            (start, (talk, mess, suffix), empty),
+            (start, (talk, suffix, mess, hitret), empty),
+            (start, (talk, mess, mess, suffix, hitret), empty),
+            (start, (talk, commit(0x28290, 0xBB5569, "Mess", ("present",), wrong_call=True),
+                     suffix, hitret), empty),
+            (start, (talk, commit(0x28290, 0xBB5569, "Mess", ("present",), wrong_tag=True),
+                     suffix, hitret), empty),
+            (start, (talk, commit(0x28290, 0xBB5569, "Mess", ("empty",)), suffix, hitret), empty),
+            (start, (talk, commit(0x28290, 0xBB5569, "Mess", ("present",), frame=0x20800),
+                     suffix, hitret), empty),
+            (start, (talk, mess, suffix, hitret), poll(0xFFFFFFFF, 1, 0, scenario_move=True)),
+            (start, (talk, mess, commit(0x30372, 0x2EE0F), suffix, hitret), empty),
+            (start, (talk, mess, suffix, hitret, commit(0x8F83, 0x2525F)), empty),
+            (starting(wrong_start=True), (talk, mess, suffix, hitret), empty),
+        ):
+            got = run(title, begin, *trace, latch)
+            self.assertEqual(got["probes"], ["first_latch_empty"])
+            self.assertEqual(got["messages"], ["title", "new_game"])
+        got = run(title, commit(0x30372, 0x2EE0F), start, talk, mess, suffix, hitret, empty)
+        self.assertEqual(got["probes"], ["first_latch_empty"])
         stock = run(title, start, early, settled, selected=definitions[:2])
         self.assertEqual(stock["probes"], [])
         self.assertEqual(stock["messages"], ["title", "new_game"])
@@ -618,6 +692,7 @@ class YosugaInlineTests(unittest.TestCase):
             "armed": "inline_dialogue_pending_timeout",
             "first_ready": "inline_dialogue_first_ready",
             "first_latch_empty": "inline_dialogue_first_latch_empty",
+            "first_latch_empty_after_authored_calls": "inline_dialogue_first_latch_empty_after_authored_calls",
             "first_latch_pending": "inline_dialogue_first_latch_pending",
             "first_latch_overshoot": "inline_dialogue_first_latch_overshoot",
             "source_retired": "inline_dialogue_source_retired",
