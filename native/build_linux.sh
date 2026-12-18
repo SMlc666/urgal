@@ -30,7 +30,13 @@ g++ -O3 -std=c++20 -Wall -Wextra \
     "$DIR/codecs/mpeg1/mp2_audio.cpp" \
     "$DIR/codecs/mpeg1/mpeg1_decoder.cpp" \
     "$DIR/tests/test_mpeg1_codec.cpp" \
-    -o "$DIR/build/test_mpeg1_codec"
+    -o "$DIR/build/test_mpeg1_codec" "$DIR/build/test_vfs_api"
+
+echo "[Urgal Native] Compiling test_vfs_api..."
+g++ -O3 -std=c++20 -Wall -Wextra \
+    -I"$DIR/include" \
+    "$DIR/tests/test_vfs_api.cpp" \
+    -o "$DIR/build/test_vfs_api"
 
 echo "[Urgal Native] Build complete:"
 ls -lh "$DIR/bin/linux/liburgal_native.so" "$DIR/build/test_hy_codec" "$DIR/build/test_mpeg1_codec"

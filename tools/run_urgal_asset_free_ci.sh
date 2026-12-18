@@ -29,11 +29,13 @@ timeout --kill-after=5s 120s "$godot" --headless --audio-driver Dummy --editor -
 bash native/build_linux.sh
 ./native/build/test_hy_codec
 ./native/build/test_mpeg1_codec
+./native/build/test_vfs_api
 
 for test in \
     tests/test_core_contracts.gd \
     tests/test_multi_engine_registry.gd \
     tests/test_virtual_reader.gd \
+    tests/test_urgal_patch_vfs.gd \
     tests/test_mobile_launcher.gd \
     tests/test_mobile_fonts.gd \
     tests/test_hy_perf_probe.gd \
@@ -140,6 +142,10 @@ for test in \
     # A hosted player must not quit the entire tree with exit code 0.
     if [[ "$test" == tests/test_entis_hosted_player.gd ]] && ! grep -q '^PASS entis_hosted_player:' "$log"; then
         echo 'Entis test exited before final teardown.' >&2
+        exit 1
+    fi
+    if [[ "$test" == tests/test_urgal_patch_vfs.gd ]] && ! grep -q '^PASS urgal_patch_vfs:' "$log"; then
+        echo 'Urgal patch VFS test exited before completing.' >&2
         exit 1
     fi
     if [[ "$test" == tests/test_hy_portable_save.gd ]] && ! grep -q '^PASS hy_portable_save:' "$log"; then
