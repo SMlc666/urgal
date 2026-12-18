@@ -32,7 +32,7 @@ static func is_safe_relative(relative_path: String) -> bool:
 
 
 static func child(root: String, relative_path: String) -> String:
-	if root.is_empty() or not is_safe_relative(relative_path):
+	if not is_safe_relative(relative_path):
 		return ""
 	var norm_rel := relative_path.replace("\\", "/")
 	if not is_saf(root):
