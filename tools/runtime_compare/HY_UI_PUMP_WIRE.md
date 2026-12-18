@@ -123,9 +123,10 @@ waveform or timing parity.
 Select `hy-sr-port-authored-smoke` in **Native runtime profile** on main.
 The opt-in path restores only the existing verified encrypted Hy cache; a
 miss stops without a Drive request. It runs the Godot port, never the
-original executable. The four cases are authored viewport hover,
+original executable. The cases include authored viewport hover,
 independent title music and release-audio mixing, and room effects in
-Normal and Simple. The room driver checks separate eye, wing, rain and
+Normal and Simple, and six intermediate phases each for closing and reopening
+the dialogue box. The room driver checks separate eye, wing, rain and
 clock regions in submitted pixels. Omitting only the eye or wing renderer
 was detected while the respective logical timers and other effects
 continued; Simple intentionally leaves just the clock active in those
