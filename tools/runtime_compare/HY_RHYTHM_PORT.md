@@ -40,3 +40,27 @@ before and after. Motion remains unresolved; timestamps, images and audio
 are not compared. The comparator does not authenticate manually copied
 receipts. Treat host/backend provenance and exit status as part of the
 run record; generated protocol controls are not gameplay evidence.
+
+## Port-only: first manually judged L and first bounce draw
+
+From the same authored installation and a fresh save directory:
+
+```sh
+godot --headless --max-fps 120 --audio-driver Dummy --path . \
+  --script res://tools/runtime_compare/drivers/hy_rhythm_first_hit.gd
+```
+
+This test drives the real title and Free Play UI, then sends one L down/up
+through the Godot viewport on the live first-row GREAT window. Read the
+single `HY_RHYTHM_PORT_KEY=` receipt. Its award (tier 3, score 0 to 35),
+bounce state, and visible note-glyph displacement in the submitted CPU
+image are independent measurements. Expected stock: `bounced`, 16 pixels
+down on the first draw. An `unresolved` motion is not a pass; neither is
+`stationary_first_draw` for stock. Do not compare this receipt against the
+natural-timeout comparator.
+
+A disposable negative-control copy with only `+ mc.note_visual_y(n)`
+removed from the note renderer produced the same award and bounce state but
+zero displacement (`stationary_first_draw`). The test records software audio
+and CPU image submissions, not OS keyboard input, display scanout, physical
+audio, the entire bounce trajectory, or Windows-original parity.
