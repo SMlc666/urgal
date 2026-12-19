@@ -343,10 +343,6 @@ float edge_fn(vec2 a, vec2 b, vec2 c) {
 	return (c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x);
 }
 
-bool is_top_left_edge(vec2 a, vec2 b) {
-	return (b.y > a.y) || (b.y == a.y && b.x < a.x);
-}
-
 void main() {
 	int fb_w = int(p[0].x);
 	int fb_h = int(p[0].y);
@@ -471,6 +467,10 @@ vec4 sample_tex(int tw, int th, float u, float v) {
 
 float edge_fn(vec2 a, vec2 b, vec2 c) {
 	return (c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x);
+}
+
+bool is_top_left_edge(vec2 a, vec2 b) {
+	return (b.y > a.y) || (b.y == a.y && b.x < a.x);
 }
 
 vec4 native_texture_stage(vec4 input_c, uint blend_mode) {
