@@ -1,4 +1,6 @@
 extends SceneTree
+
+const Forms := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
 ## Synthetic asset resolution / calendar gates, plus optional original A01.
 ## Never write to the original resource directory or an existing player profile.
 var failures := 0
@@ -321,6 +323,7 @@ func _window_weather_pixels() -> void:
 	var after := p.framebuffer.surface.image.get_data()
 	check(after != before, "second native tick invalidates and redraws window rain without mouse or script input")
 	check(mask.image.get_data() == source, "window weather does not mutate its archived color/mask")
+	p.system_ui_renderer.set_subwin_form(Forms.subwin())
 	p._actions.open_menu_win()
 	var frames := sr.frames
 	for i in 30:

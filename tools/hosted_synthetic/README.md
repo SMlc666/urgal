@@ -73,8 +73,14 @@ the crossover without adding a job. To choose an order for an exact revision
 once the dispatch input is present on the default branch, set
 `win32_role_order` on a manual run (or pass `normal-first` or `omit-first`
 as the script's second argument). Each depth still runs both roles on the same
-display and prefix, each with its own process group, nonce, and exact
-checkpoint expectations. The omission flag changes only the phase-three
+display and initialized prefix, each with its own process group, nonce, and exact
+checkpoint expectations. After the first owned group has been reaped, only this
+fixture asks the server for that private prefix to stop and requires a successful
+[wineserver `-w` join](https://github.com/wine-mirror/wine/blob/wine-9.0/server/wineserver.man.in)
+before it starts the second role. The authenticated display and initialized
+registry stay in place. The log's `private Wine server joined` line records this
+barrier, not an extra role execution. A failed join refuses the second role
+rather than retrying. The omission flag changes only the phase-three
 swatches, not the first readiness checkpoint. Compare the recorded depth,
 role order and failing checkpoint with a
 normal-first observation. A failure that moves with the second launch suggests
@@ -94,8 +100,9 @@ handlers record the first cancellation without throwing into teardown; cleanup
 runs to its own bounds before cancellation exits. The outer watchdog signals
 only the supervisor, not its ambient group. SIGKILL, a runner crash, or
 host-level termination cannot run program cleanup.
-Local headless and mocked tests do not run Wine/Xvfb; the first native synthetic
-display result must come from an actual hosted run.
+Local headless and mocked tests do not run Wine/Xvfb. Verifying this handoff on
+Wine requires a hosted run with both roles, the join receipt, and the
+independent omission result at each depth, plus the depth-24 Godot comparison.
 
 ### Optional GDI relay calibration
 

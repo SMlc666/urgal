@@ -285,8 +285,9 @@ func _run() -> void:
 	_avg_pointer(p)
 	menu.set_form({})
 	menu.open(true)
-	_check(not menu.uses_authored_form and _row(menu, "hide")["rect"] == Rect2i(190, 100, 180, 24),
-		"No-EXE fallback uses native geometry, not obsolete 230/114 coordinates")
+	_check(not menu.uses_authored_form and menu.get_paint_rows().is_empty() and not menu.is_ready()
+		and menu.hit_test(Vector2i(190, 100)).is_empty(),
+		"Missing DFM produces neither substitute geometry nor interactive ghost controls")
 	p.free()
 	_modal_frames("")
 	_paused_transition()

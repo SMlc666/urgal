@@ -48,7 +48,29 @@ func _case(name: String, vm_fields: Dictionary, expected: Array, user_hidden: bo
 	p.free()
 
 
+func _missing_forms() -> void:
+	var p := Main.instantiate() as KogadoHyMainPlayer
+	if not Isolation.attach(root, p):
+		_failures += 1
+		return
+	p.engine.vm = SR01ScriptVM.new()
+	p.app_state = p.AppState.AVG
+	p.system_ui_renderer.set_subwin_form({})
+	p.system_ui_renderer.set_config_form({})
+	p.open_backlog()
+	if p.app_state != p.AppState.AVG or not p.ui_feature_error.contains("NovelWin"):
+		_failures += 1
+	p.open_config_menu()
+	if p.app_state != p.AppState.AVG or not p.ui_feature_error.contains("TConfigMenu"):
+		_failures += 1
+	if p.handle_logical_click(Vector2i(320, 240), MOUSE_BUTTON_RIGHT) != "menu_unavailable" \
+			or p.avg_menu_open or not p.ui_feature_error.contains("MenuWin"):
+		_failures += 1
+	p.free()
+
+
 func _run() -> void:
+	_missing_forms()
 	_case("stable ordinary click wait", {"waiting_click": true}, ALL)
 	_case("ready choice is not a timed pause", {
 		"waiting_choice": true, "active_choices": PackedStringArray(["A", "B"]),

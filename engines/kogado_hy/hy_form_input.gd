@@ -782,7 +782,7 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 				# 4377A8: the settled hidden owner can stack MenuWin. The
 				# menu consumes input until its own cancel/close completes.
 				commands.open_menu_win()
-				return "menu_open"
+				return "menu_open" if player.avg_menu_open else "menu_unavailable"
 			if button == MOUSE_BUTTON_LEFT:
 				return "restore_mes" if player.request_manual_mes(true) else ""
 			return ""
@@ -790,7 +790,7 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 			return "open_backlog" if commands.avg_command("backlog") else ""
 		if button == MOUSE_BUTTON_RIGHT:
 			commands.open_menu_win()
-			return "menu_open"
+			return "menu_open" if player.avg_menu_open else "menu_unavailable"
 		if button == MOUSE_BUTTON_LEFT and player.avg_mes_visible and player.mode_switch_owns_input():
 			if not Rect2i(0, 0, 640, 480).has_point(logical_pos):
 				return ""

@@ -10,7 +10,7 @@ trap 'rm -rf "$TMP_SCAN"' EXIT
 echo "=== Verifying entis-gls-godot Urgal Architecture Alignment ==="
 bash "$PORT_DIR/tests/asset_free_checkout_guard.sh" "$REPO_ROOT" "$TMP_SCAN"
 
-echo "--- Running res://tests/urgal_contract_smoke.gd ---"
-timeout 30 "$GODOT_BIN" --headless --audio-driver Dummy --path "$PORT_DIR" --script res://tests/urgal_contract_smoke.gd
+echo "--- Running standalone Android import contract ---"
+timeout 30 "$GODOT_BIN" --headless --audio-driver Dummy --path "$PORT_DIR" --script res://tests/android_import_smoke.gd
 
 echo "=== [100% PASS] entis-gls-godot Urgal Alignment Verified! ==="

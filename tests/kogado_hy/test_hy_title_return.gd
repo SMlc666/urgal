@@ -1,5 +1,7 @@
 extends SceneTree
 
+const Forms := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
+
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 const WAIT_ORIGIN := Vector2i(384, 392)
 const WATCH := [Vector2i(12, 18), Vector2i(250, 200), Vector2i(560, 240), Vector2i(400, 400), Vector2i(500, 440)]
@@ -95,6 +97,7 @@ func _player(game: String, bad_mask := false) -> KogadoHyMainPlayer:
 		var art := Art.new()
 		art.bad_mask = bad_mask
 		p.vfs.mount_provider("SR", art)
+		p.surface_renderer.set_title_form(Forms.title())
 		p.enter_title()
 	elif p.boot_game(game) != OK:
 		p.free()

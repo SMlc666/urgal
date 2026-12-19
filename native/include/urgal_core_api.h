@@ -279,6 +279,10 @@ typedef struct UrgalCoreApiV1 {
  *   URGAL_CORE_API const UrgalCoreApiV1* urgal_core_get_api(uint32_t requested_abi_version);
  *
  * Returning NULL signals that the requested ABI version is not supported.
+ * This query must not create an instance, start runtime threads, or install
+ * callbacks. The returned table, strings and callbacks borrow module storage.
+ * Instance destruction does not authorize unloading: V1 has no module
+ * shutdown or retirement handshake.
  */
 typedef const UrgalCoreApiV1* (*UrgalCoreGetApiFn)(uint32_t requested_abi_version);
 

@@ -1,6 +1,7 @@
 extends SceneTree
 
-const UrgalSiglusGodotRendererScript = preload("res://addons/urgal_core/render/urgal_siglus_godot_renderer.gd")
+const UrgalSiglusGodotRendererScript = preload("res://engines/siglus/render/urgal_siglus_godot_renderer.gd")
+const SiglusReferenceRenderer = preload("res://tests/siglus/siglus_reference_renderer.gd")
 
 ## Godot 4.7 runner for UrgalSiglusGodotRenderer (supports Vulkan RenderingDevice GPU
 ## execution via `--backend rd_vulkan` as well as headless `--backend software`).
@@ -164,7 +165,7 @@ func _initialize() -> void:
 func _run() -> void:
 	var user_args: PackedStringArray = OS.get_cmdline_user_args()
 	var positional: Array[String] = []
-	var backend_mode: String = "auto"
+	var backend_mode: String = "software"
 	var verify_emote_gpu: bool = false
 	var idx: int = 0
 	while idx < user_args.size():
@@ -180,7 +181,7 @@ func _run() -> void:
 			idx += 1
 
 	if positional.size() < 2:
-		_fail_and_quit("usage: godot --path . --script res://tools/runtime_compare/run_godot_siglus_renderer.gd -- [--backend rd_vulkan|software|auto] [--verify-emote-gpu] <oracle_dir> <out_dir>")
+		_fail_and_quit("usage: godot --path . --script res://tools/runtime_compare/run_godot_siglus_renderer.gd -- [--backend rd_vulkan|software] [--verify-emote-gpu] <oracle_dir> <out_dir>")
 		return
 
 	var oracle_dir: String = positional[0]
@@ -209,11 +210,20 @@ func _run() -> void:
 	var tex_manifest: Dictionary = tex_manifest_var
 	var textures: Array = tex_manifest.get("textures", [])
 
-	var renderer: Object = UrgalSiglusGodotRendererScript.new()
-	var mode_res: Dictionary = renderer.set_backend_mode(backend_mode)
-	if not bool(mode_res.get("ok", false)):
-		_fail_and_quit("set_backend_mode(%s) failed: %s" % [backend_mode, String(mode_res.get("error", ""))])
-		return
+	var renderer: Object
+	match backend_mode:
+		"software":
+			renderer = SiglusReferenceRenderer.new()
+		"rd_vulkan":
+			renderer = UrgalSiglusGodotRendererScript.new()
+			var mode_res: Dictionary = renderer.set_backend_mode("rd_vulkan")
+			if not bool(mode_res.get("ok", false)):
+				renderer.dispose_rd()
+				_fail_and_quit("backend init failed: " + String(mode_res.get("error", "")))
+				return
+		_:
+			_fail_and_quit("unknown backend '%s' (expected rd_vulkan or software)" % backend_mode)
+			return
 
 	for entry_var in textures:
 		if typeof(entry_var) != TYPE_DICTIONARY:

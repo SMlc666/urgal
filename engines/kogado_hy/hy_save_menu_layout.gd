@@ -12,24 +12,22 @@ const BUTTONS := {
 const ROOT := "SaveMenuWin"
 var tree := ComponentTree.new()
 var uses_authored_form := false
-var rail := {}
+var rail := {"rect": Rect2i(), "thumb_size": Vector2i()}
 var _load_surface: Callable
 var _rail_allowed := false
 
 
-func _init() -> void:
-	set_form({}, Callable())
-
-
 func set_form(form: Dictionary, load_surface: Callable) -> void:
+	rail = {"rect": Rect2i(), "thumb_size": Vector2i()}
+	_rail_allowed = false
 	_load_surface = load_surface
-	uses_authored_form = form.get("class") == "TSaveMenu" and load_surface.is_valid() and _install(form, true)
+	uses_authored_form = form.get("class") == "TSaveMenu" and load_surface.is_valid() and _install(form)
 	if not uses_authored_form:
-		_install(_fallback(), false)
+		tree.build({}, ROOT, "SR/")
 
 
-func _install(form: Dictionary, authored: bool) -> bool:
-	if not tree.build(form, ROOT, "SR/") or tree.node(ROOT)["class"] != "THyRGBPanel":
+func _install(form: Dictionary) -> bool:
+	if not tree.build(form, ROOT, "SR/") or tree.node(ROOT).get("class") != "THyRGBPanel":
 		return false
 	var occupied: Array[Rect2i] = []
 	for i in range(HyOriginalLayout.SAVE_VISIBLE_ROWS):
@@ -49,7 +47,7 @@ func _install(form: Dictionary, authored: bool) -> bool:
 		for key in ["PatNormal", "PatFocus", "PatDown", "PatDisable"]:
 			if int(n.props.get(key, 1 if key == "PatNormal" else 0)) != 1:
 				return false
-		if authored and not tree.fit_atlas(id, _load_surface):
+		if not tree.fit_atlas(id, _load_surface):
 			return false
 		# Save and Load are mutually exclusive and can share a rectangle.
 		if not _clear(tree.rect(id), occupied):
@@ -58,10 +56,12 @@ func _install(form: Dictionary, authored: bool) -> bool:
 			occupied.append(tree.rect("SaveButton"))
 		if id != "SaveButton":
 			occupied.append(tree.rect(id))
-	if authored and not _complete_form(form, occupied):
-		return false
-	rail = {"rect": tree.rect("ScrollBack"), "thumb_size": tree.rect("ScrollBar").size}
-	_rail_allowed = _clear(rail.rect, occupied) and tree.visible("ScrollBack") and tree.visible("ScrollBar")
+	_rail_allowed = _valid_rail(occupied) and tree.visible("ScrollBack") and tree.visible("ScrollBar")
+	if _rail_allowed:
+		rail = {"rect": tree.rect("ScrollBack"), "thumb_size": tree.rect("ScrollBar").size}
+	else:
+		tree.set_state("ScrollBack", {"visible": false, "mouse": false})
+		tree.set_state("ScrollBar", {"visible": false, "mouse": false})
 	for i in range(1, HyOriginalLayout.SAVE_VISIBLE_ROWS + 1):
 		# Keep the existing bitmap font's insets, relative to authored fields.
 		for prefix in ["SaveInfo", "FileInfo"]:
@@ -74,54 +74,6 @@ func _install(form: Dictionary, authored: bool) -> bool:
 				tree.set_rect(id, bounds)
 				tree.set_state(id, {"font_size": 16 if prefix == "SaveInfo" else 12, "color": Color(0.05, 0.05, 0.08)})
 	return true
-
-
-# Partial dialogs can omit text, highlight, arrows or a valid rail. Project
-# those nodes into the same tree; never draw a second, unpickable overlay.
-func _complete_form(form: Dictionary, occupied: Array[Rect2i]) -> bool:
-	var valid_rail := _valid_rail(occupied)
-	var projected := form.duplicate(true)
-	if not valid_rail:
-		_remove_rail(projected)
-	var changed := false
-	for child in _fallback().children:
-		var id: String = child.name
-		if tree.order.has(id) and (valid_rail or id not in ["ScrollBack", "ScrollBar"]):
-			continue
-		if child.props.Parent == ROOT:
-			child.props.OffsetX -= tree.rect(ROOT).position.x
-			child.props.OffsetY -= tree.rect(ROOT).position.y
-		if id == "MenuLight":
-			# Paint behind the row text even when the row came from the DFM.
-			projected.children.push_front(child)
-		else:
-			projected.children.append(child)
-		changed = true
-	if not changed:
-		return true
-	var sizes := {}
-	for id: String in BUTTONS:
-		if tree.order.has(id):
-			sizes[id] = tree.node(id).local
-	if not tree.build(projected, ROOT, "SR/"):
-		return false
-	for id: String in sizes:
-		tree.set_rect(id, sizes[id])
-	for id in ["UpButton", "DownButton"]:
-		if not sizes.has(id):
-			var clear := _clear(tree.rect(id), occupied)
-			tree.set_state(id, {"visible": clear})
-			if clear:
-				occupied.append(tree.rect(id))
-	return true
-
-
-func _remove_rail(parent: Dictionary) -> void:
-	for child in parent.get("children", []).duplicate():
-		if child.get("name") in ["ScrollBack", "ScrollBar"]:
-			parent.children.erase(child)
-		else:
-			_remove_rail(child)
 
 
 func _clear(bounds: Rect2i, occupied: Array[Rect2i]) -> bool:
@@ -148,7 +100,7 @@ func _valid_rail(occupied: Array[Rect2i]) -> bool:
 
 
 func _has_thumb_art() -> bool:
-	if not _load_surface.is_valid():
+	if not _load_surface.is_valid() or tree.node("ScrollBar").is_empty():
 		return false
 	var src: UrgalSurface = _load_surface.call(tree.node("ScrollBar").state.asset)
 	var size := tree.rect("ScrollBar").size
@@ -269,33 +221,3 @@ func paint(dst: UrgalSurface, font: HyBitmapFont, save: bool, slots: Array[Dicti
 		tree.set_state("SaveInfo%d" % (i + 1), {"visible": true, "text": left})
 		tree.set_state("FileInfo%d" % (i + 1), {"visible": not right.is_empty(), "text": right})
 	tree.paint(dst, _load_surface, font)
-
-
-func _fallback() -> Dictionary:
-	var nodes := [_node(ROOT, "THyRGBPanel", VIEW, "", {}),
-		_node("MenuLight", "THyRGBPanel", Rect2i(0, 0, 282, 20), ROOT, {"MouseControl": false, "Text": "SaveSelect.png"})]
-	for i in range(HyOriginalLayout.SAVE_VISIBLE_ROWS):
-		var row := "SaveData%d" % (i + 1)
-		nodes.append(_node(row, "THyRGBPanel", Rect2i(HyOriginalLayout.SAVE_LIST_X,
-			HyOriginalLayout.SAVE_LIST_Y0 + HyOriginalLayout.SAVE_ROW_H * i, HyOriginalLayout.SAVE_ROW_W,
-			HyOriginalLayout.SAVE_ROW_H), ROOT, {"Tag": i, "OnMouseDown": "SaveDataMouseDown"}))
-		nodes.append(_node("SaveInfo%d" % (i + 1), "THyRGBText", Rect2i(0, 1, 150, 20), row, {"MouseControl": false}))
-		nodes.append(_node("FileInfo%d" % (i + 1), "THyRGBText", Rect2i(154, 5, 128, 16), row, {"MouseControl": false}))
-	for spec in [["SaveButton", HyOriginalLayout.SAVE_ACTION_BTN_RECT, "SaveSaveBtn"],
-			["LoadButton", HyOriginalLayout.SAVE_ACTION_BTN_RECT, "SaveLoadBtn"],
-			["CloseButton", HyOriginalLayout.SAVE_CLOSE_BTN_RECT, "SaveCloseBtn"],
-			["UpButton", HyOriginalLayout.SAVE_UP_RECT, "SaveScrollUp"],
-			["DownButton", HyOriginalLayout.SAVE_DOWN_RECT, "SaveScrollDown"]]:
-		nodes.append(_node(spec[0], "THyRGBBtn", spec[1], ROOT, {"OnClick": spec[0] + "Click",
-			"NumBlock": 4, "PatDown": 1, "PatFocus": 1, "PatDisable": 1, "Text": spec[2] + ".png"}))
-	nodes.append(_node("ScrollBack", "THyRGBPanel", HyOriginalLayout.SAVE_SCROLL_BACK_RECT, ROOT,
-		{"OnMouseDown": "ScrollBackMouseDown", "OnMouseMove": "ScrollBackMouseMove"}))
-	nodes.append(_node("ScrollBar", "THyRGBBtn", Rect2i(0, 0, 16, HyOriginalLayout.SAVE_SCROLL_BAR_H), "ScrollBack",
-		{"OnMouseDown": "ScrollBarMouseDown", "OnMouseMove": "ScrollBarMouseMove",
-		"PatFocus": 1, "NumBlock": 2, "Text": "SaveScrollBar.png"}))
-	return {"children": nodes}
-
-
-func _node(id: String, kind: String, bounds: Rect2i, parent: String, props: Dictionary) -> Dictionary:
-	return {"name": id, "class": kind, "props": props.merged({"Parent": parent,
-		"OffsetX": bounds.position.x, "OffsetY": bounds.position.y, "SizeX": bounds.size.x, "SizeY": bounds.size.y})}

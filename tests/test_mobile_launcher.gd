@@ -7,7 +7,6 @@ const Hy := preload("res://tests/kogado_hy/test_hy_launcher.gd")
 const Entis := preload("res://tests/test_entis_hosted_player.gd")
 const Launcher := preload("res://scenes/urgal_main.tscn")
 const Importer := preload("res://engines/entis_gls/generated/scripts/android_game_import.gd")
-const Probe := preload("res://core/launcher/mobile/probe.gd")
 var failures := 0
 
 
@@ -23,9 +22,6 @@ class Grants:
 
 	func has_read_grant(path: String) -> bool:
 		return path == saved and valid
-
-	func validate_root(path: String) -> String:
-		return Importer.validate_root(path)
 
 	func remember_tree(path: String) -> String:
 		attempts += 1
@@ -142,9 +138,9 @@ func _scene_table(bad_pc: bool) -> PackedByteArray:
 func _check_unlocked(host: UrgalLauncher, grants: Grants, hy: String, tree: String, previous: String, valid_art: Dictionary) -> void:
 	var view: Variant = host.mobile.library
 	var fixture := DirAccess.create_temp("urgal-mobile-side")
-	host.hy_save_root = fixture.get_current_dir()
+	host.save_root = fixture.get_current_dir()
 	var saves := UrgalSaveSandbox.new()
-	saves.configure("symphonic_rain", host.hy_save_root)
+	saves.configure_installation("kogado_hy", "symphonic_rain", tree, host.save_root)
 	var system := HySystemData.new()
 	system.set_global_flag(0x3D, true)
 	var codec: Object = ClassDB.instantiate("UrgalHyCodec")
@@ -253,21 +249,25 @@ func _run() -> void:
 	var locations := {tree: hy, other_tree: entis}
 	var read_root := func(uri: String) -> String: return locations.get(uri, "")
 	view.read_root = read_root
-	Hy._make_fixture(hy)
-	_check(not Probe.inspect_folder(hy, grants).ok, "Missing side archives")
+	Hy._make_fixture(hy, false)
+	_check(not host.registry.inspect_mobile_directory(hy).ok, "Missing side archives")
 	for name in ["EvBG.pak", "EvCG.pak", "EvSE.pak"]:
 		Hy._write_pack(hy.path_join(name), "fixture", PackedByteArray([1]))
 	var layout := FileAccess.open(hy.path_join("SR.exe"), FileAccess.WRITE)
 	layout.store_string("MZ")
 	layout.close()
+	var song_form := preload("res://tests/kogado_hy/fixture_extra_forms.gd").get_form("TSongSelectMenu")
+	var synth_forms := FileAccess.open(hy.path_join("FixtureSong.exe"), FileAccess.WRITE)
+	synth_forms.store_buffer(preload("res://tests/kogado_hy/fixture_title_dfm.gd").serialize(song_form))
+	synth_forms.close()
 	var exe := hy.path_join("SR.exe")
-	_check(not Probe.inspect_folder(hy, grants).ok, "Reject two-byte MZ")
+	_check(not host.registry.inspect_mobile_directory(hy).ok, "Reject two-byte MZ")
 	Pe.write(exe, 0x8664)
-	_check(not Probe.inspect_folder(hy, grants).ok, "Reject x64 rather than Delphi x86")
+	_check(not host.registry.inspect_mobile_directory(hy).ok, "Reject x64 rather than Delphi x86")
 	Pe.write(exe, 0x14c, true, true)
-	_check(not Probe.inspect_folder(hy, grants).ok, "Reject missing resource range")
+	_check(not host.registry.inspect_mobile_directory(hy).ok, "Reject missing resource range")
 	Pe.write(exe, 0x14c, false)
-	_check(not Probe.inspect_folder(hy, grants).ok, "Reject incomplete title bindings")
+	_check(not host.registry.inspect_mobile_directory(hy).ok, "Reject incomplete title bindings")
 	Pe.write(exe)
 	var art := Image.create(200, 100, false, Image.FORMAT_RGBA8)
 	art.fill(Color.CORNFLOWER_BLUE)
@@ -288,9 +288,9 @@ func _run() -> void:
 		player._performance.begin("SR01", true)
 		await process_frame
 		await process_frame
-		var retry := host.mobile.get_node_or_null("Recovery/Retry") as Button
-		var leave := host.mobile.get_node_or_null("Recovery/Return") as Button
-		_check(retry != null and leave != null and not host.mobile.keys.visible, "Offer touch recovery instead of inert typing keys")
+		var retry := host.mobile.overlay.get_node_or_null("Recovery/Retry") as Button
+		var leave := host.mobile.overlay.get_node_or_null("Recovery/Return") as Button
+		_check(retry != null and leave != null and not host.mobile.overlay.keys.visible, "Offer touch recovery instead of inert typing keys")
 		if retry and leave:
 			var old_request: int = player._performance._request
 			_check(retry.is_visible_in_tree() and retry.size.y >= 48 and leave.text == "返回标题", "Accessible retry and correct story action")
@@ -299,7 +299,7 @@ func _run() -> void:
 			await process_frame
 			await process_frame
 			var active_request: int = player._performance._request
-			host.mobile._recover(false, player.get_instance_id(), old_request)
+			host.mobile.overlay._recover(false, player.get_instance_id(), old_request)
 			_check(player._performance._request == active_request and player.app_state == KogadoHyMainPlayer.AppState.MUSICU, "Reject stale return from previous song preparation")
 			_tap(leave)
 			_check(player.app_state == KogadoHyMainPlayer.AppState.TITLE, "Story failure returns to title without fabricating a result")
@@ -309,14 +309,14 @@ func _run() -> void:
 			_check(player.open_song_select(), "Synthetic song should be selectable")
 			player._performance.begin("SR01", false)
 			var pending_request: int = player._performance._request
-			host.mobile._recover(false, player.get_instance_id(), pending_request)
+			host.mobile.overlay._recover(false, player.get_instance_id(), pending_request)
 			_check(player._performance.pending and player._performance._request == pending_request, "Old release must not interrupt a pending preparation")
 			for tick in 120:
 				await process_frame
 				if not player._performance.pending and leave.is_visible_in_tree():
 					break
 			await process_frame
-			_check(leave.is_visible_in_tree() and leave.text == "返回选曲" and not host.mobile.keys.visible, "Free Play failure offers song selection")
+			_check(leave.is_visible_in_tree() and leave.text == "返回选曲" and not host.mobile.overlay.keys.visible, "Free Play failure offers song selection")
 			_tap(leave)
 			_check(player.app_state == KogadoHyMainPlayer.AppState.SONG_SELECT and not player._performance.pending, "Return to Free Play without restarting audio")
 			player.enter_title()
@@ -424,7 +424,8 @@ func _run() -> void:
 	await _wait_ready(view)
 	_check(view.candidate == other_tree and not view.freshly_picked, "Last working game remains available after rejected replacements")
 	await _check_unlocked(host, grants, hy, tree, other_tree, valid_art)
-	var keys: Variant = host.mobile.keys
+	var keys: Variant = preload("res://engines/kogado_hy/mobile/rhythm_keys.gd").new()
+	root.add_child(keys)
 	keys.position = Vector2.ZERO
 	keys.size = Vector2(1000, 300)
 	keys.show()
@@ -437,6 +438,7 @@ func _run() -> void:
 		touch.pressed = true
 		keys._input(touch)
 	_check(seen == ["q", "w"], "Independent fingers, no repeated down")
+	keys.queue_free()
 	host.free()
 	for directory in [hy, entis.path_join("system"), entis, base]:
 		for name in DirAccess.get_files_at(directory):

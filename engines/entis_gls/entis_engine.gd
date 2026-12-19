@@ -6,7 +6,7 @@ extends UrgalEngine
 ## into Urgal's unified SAF-aware VFS, 1280x800 UrgalFramebuffer/UrgalSurface,
 ## SampleAudioClock, InputBus, and SaveSandbox — with zero self-implemented game UI.
 
-const PLAYER_PATH := "res://engines/entis_gls/generated/hosted_player.gd"
+const Profile = preload("res://engines/entis_gls/profiles/yosuga_profile.gd")
 var _player: Control = null
 
 const DEFAULT_WIDTH := 1280
@@ -18,6 +18,43 @@ var detected_csx_files: PackedStringArray = PackedStringArray()
 var has_yzk_codec: bool = false
 
 
+func installation_root(path: String) -> String:
+	return UrgalResourcePath.canonical(Profile.select_root(path))
+
+
+func attach_hosted_player(parent: Control, _detection: Dictionary, _require_touch: bool) -> Error:
+	return attach_player(parent)
+
+
+func configure_hosted_patches(patches: Array[UrgalPatchManifest]) -> Error:
+	if not patches.is_empty():
+		_host_error = "Patches are not yet connected to the Entis player"
+		return ERR_UNAVAILABLE
+	return OK
+
+
+func matches_mobile_directory(path: String) -> bool:
+	return Profile.matches_mobile(path)
+
+
+func validate_mobile_directory(path: String) -> Dictionary:
+	var validator := load("res://engines/entis_gls/generated/scripts/android_game_import.gd") as Script
+	if validator == null:
+		return {"ok": false, "reason": "此安装包缺少 Entis 目录验证组件。"}
+	var reason := String(validator.call("validate_root", path))
+	return {"ok": true, "title": Profile.MOBILE_DISPLAY} if reason.is_empty() else {"ok": false, "reason": reason}
+
+
+func mobile_back() -> void:
+	# AdvPlayer already receives the platform's Back notification.
+	pass
+
+
+func layout_mobile_player(_bounds: Rect2) -> void:
+	# AdvPlayer owns exact safe-area mapping for its authored canvas.
+	pass
+
+
 func get_engine_id() -> String:
 	return "entis_gls"
 
@@ -27,7 +64,7 @@ func get_engine_name() -> String:
 
 
 func get_supported_titles() -> PackedStringArray:
-	return PackedStringArray(["Yosuga no Sora (ヨスガノソラ)", "Haruka na Sora (ハルカナソラ)"])
+	return PackedStringArray([Profile.TITLE])
 
 
 func bind_framebuffer(p_fb: UrgalFramebuffer) -> void:
@@ -36,33 +73,18 @@ func bind_framebuffer(p_fb: UrgalFramebuffer) -> void:
 		framebuffer.configure(DEFAULT_WIDTH, DEFAULT_HEIGHT)
 
 
-static func _game_root(dir_path: String) -> String:
-	var base := dir_path.rstrip("/")
-	# Mirror standalone AdvPlayer for an explicitly selected system/yosuga.csx
-	# folder. Never move above a SAF grant or an unrelated directory.
-	if not UrgalResourcePath.is_saf(base) and base.get_file() == "system" \
-			and FileAccess.file_exists(base.path_join("yosuga.csx")) \
-			and not FileAccess.file_exists(base.path_join("system/yosuga.csx")):
-		var parent := base.get_base_dir()
-		return "." if parent.is_empty() else parent
-	return base
-
-
 func probe_game_dir(dir_path: String) -> Dictionary:
-	var base := _game_root(dir_path)
+	var base := Profile.select_root(dir_path)
 	var noas := PackedStringArray()
 	var csxs := PackedStringArray()
 	if UrgalResourcePath.is_saf(base):
-		for candidate in ["data1.noa", "data2.noa", "sound.noa", "voice.noa",
-				"system/frame.noa", "system/option.noa", "system/title.noa", "system/system.noa", "system.noa"]:
+		for candidate: String in Profile.NOA_MEMBERS:
 			var uri := UrgalResourcePath.child(base, candidate)
 			if not uri.is_empty() and FileAccess.file_exists(uri):
 				noas.append(candidate)
-		for candidate in ["system/yosuga.csx", "yosuga.csx"]:
-			var uri := UrgalResourcePath.child(base, candidate)
-			if not uri.is_empty() and FileAccess.file_exists(uri):
-				csxs.append(candidate)
-				break
+		var entry := Profile.find_script(base)
+		if not entry.is_empty():
+			csxs.append(UrgalResourcePath.logical_path(entry))
 	else:
 		_scan_dir(base, noas, csxs)
 		_scan_dir(base + "/system", noas, csxs)
@@ -90,7 +112,7 @@ func probe_game_dir(dir_path: String) -> Dictionary:
 func boot(p_game_dir: String) -> Error:
 	if is_instance_valid(_player):
 		return ERR_ALREADY_IN_USE
-	game_dir = _game_root(p_game_dir)
+	game_dir = Profile.select_root(p_game_dir)
 	var probe := probe_game_dir(game_dir)
 	detected_noa_files = probe["details"].get("noa_files", PackedStringArray())
 	detected_csx_files = probe["details"].get("csx_files", PackedStringArray())
@@ -122,17 +144,11 @@ func attach_player(parent: Control) -> Error:
 			return ERR_UNAVAILABLE
 		if not ClassDB.class_exists("YzkCodec"):
 			return ERR_UNCONFIGURED
-	if not ResourceLoader.exists(PLAYER_PATH):
+	var entry := Profile.find_script(game_dir)
+	if entry.is_empty():
+		_host_error = "No supported Entis title profile has an entry script in the selected installation"
 		return ERR_UNAVAILABLE
-	var script_found := false
-	for relative in ["system/yosuga.csx", "yosuga.csx"]:
-		var path := UrgalResourcePath.child(game_dir, relative)
-		if not path.is_empty() and FileAccess.file_exists(path):
-			script_found = true
-			break
-	if not script_found:
-		return ERR_UNAVAILABLE
-	var player_script := load(PLAYER_PATH) as Script
+	var player_script := load(Profile.PLAYER) as Script
 	if player_script == null or not player_script.can_instantiate():
 		return ERR_CANT_CREATE
 	_player = player_script.new() as Control
@@ -140,13 +156,16 @@ func attach_player(parent: Control) -> Error:
 		return ERR_CANT_CREATE
 	_player.name = "EntisAdvPlayer"
 	_player.set("game_dir", game_dir)
+	_player.set("resolved_script_path", entry)
 	if save_sandbox != null:
 		_player.set("save_dir_override", save_sandbox.get_game_dir())
 	_player.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	parent.add_child(_player)
 	if not _player.call("initialize_hosted"):
+		_host_error = String(_player.get("runtime_error"))
 		shutdown()
 		return ERR_FILE_CORRUPT
+	_player.connect("exit_requested", request_close)
 	return OK
 
 
@@ -154,13 +173,17 @@ func get_player() -> Control:
 	return _player if is_instance_valid(_player) else null
 
 
+func host_tick(_delta_sec: float) -> Dictionary:
+	var player := get_player()
+	var message := String(player.get("runtime_error")) if player != null else ""
+	return {"error": message}
+
+
 func shutdown() -> void:
 	var player := get_player()
 	_player = null
 	if player != null:
-		if player.get_parent() != null:
-			player.get_parent().remove_child(player)
-		player.queue_free()
+		retire_hosted_player(player)
 	super.shutdown()
 
 

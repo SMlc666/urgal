@@ -1,5 +1,7 @@
 extends SceneTree
 
+const Forms := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
+
 var _failures := 0
 
 
@@ -27,6 +29,8 @@ func _run() -> void:
 		quit(1)
 		return
 	p.engine.profile = SrTitleProfile.new()
+	p.surface_renderer._surface_cache["SR/ExitFrame"] = UrgalSurface.new(208, 108, Color.BLUE)
+	p.surface_renderer.set_title_form(Forms.title())
 	p.enter_title()
 	_check(p.title_hovered.is_empty(), "Fresh title focus must start unassigned")
 	_key(p, KEY_ENTER)
@@ -135,6 +139,9 @@ func _load_modal(game_dir: String) -> void:
 	p.framebuffer.size = Vector2(640, 480)
 	if game_dir.is_empty():
 		p.vfs.mount_provider("SR", LoadArt.new())
+		p.surface_renderer._surface_cache.erase("SR/SaveLoadBtn")
+		p.system_ui_renderer.set_save_form(Forms.save())
+		p.surface_renderer.set_title_form(Forms.title())
 		p.engine.profile = SrTitleProfile.new()
 		p.enter_title()
 	elif p.boot_game(game_dir) != OK:

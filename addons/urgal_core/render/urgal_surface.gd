@@ -133,7 +133,7 @@ func blit_colorkey(src: UrgalSurface, src_rect: Rect2i, dst_pos: Vector2i, key_c
 
 
 func blit_mask_wipe(src: UrgalSurface, mask: UrgalSurface, progress_0_255: int) -> void:
-	## Exact grayscale rule-mask transition (e.g. FadeMask14_Windmill / EntisGLS rule wipe).
+	## Exact grayscale rule-mask transition for image-authored wipes.
 	if not is_valid() or src == null or not src.is_valid() or mask == null or not mask.is_valid():
 		return
 	var w := mini(get_width(), mini(src.get_width(), mask.get_width()))

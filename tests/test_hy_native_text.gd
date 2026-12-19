@@ -134,6 +134,7 @@ func _initialize() -> void:
 		p.surface_renderer.configure(p.vfs, p.framebuffer)
 		p.surface_renderer.font = probe
 		p.system_ui_renderer.configure(p.surface_renderer)
+		p.system_ui_renderer.set_subwin_form(preload("res://tests/kogado_hy/fixture_runtime_forms.gd").subwin())
 		var log_rows: Array[Dictionary] = [{"speaker": "X", "text": "new"}]
 		check(p.system_ui_renderer.render_backlog(log_rows, 1, 4, vm.native_history)
 			and probe.drawn == PackedStringArray(["あい", "", "row-3", "【X】new"]), "render prefix before live dialogue")

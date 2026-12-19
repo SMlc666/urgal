@@ -33,6 +33,7 @@ func player() -> Player:
 	p.framebuffer.configure(640, 480)
 	p.surface_renderer.configure(p.vfs, p.framebuffer)
 	p.extra_ui_renderer.configure(p.surface_renderer)
+	p.extra_ui_renderer.bind_forms(preload("res://tests/kogado_hy/fixture_extra_forms.gd").get_form)
 	p._connect_vm_signals()
 	return p
 

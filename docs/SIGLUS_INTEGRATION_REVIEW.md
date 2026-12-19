@@ -58,3 +58,13 @@ The replay checks SHA-256 before opening the ZIP, extracts within a bounded
 temporary directory, and still compares only a replay of the reference draw
 plans. A checksum calculated from an otherwise unverified mirror alone is
 not an independent source pin.
+
+### Asset-free upstream checkout
+
+From a fresh working tree run `bash tools/checkout_siglus_ci_source.sh` to
+materialize the exact Gitlink in source-only mode. This excludes upstream demo
+screenshots and unused binary fixtures, then safely applies the reviewed vendor
+patch on top of its exact base. Keep Cargo's output and generated saves outside
+the audited tree. The default library uses `--no-default-features --lib`;
+`test-fixtures` or `wgpu-oracle` belongs only to independent fixture/oracle
+builds. The build targets must not overwrite the production artifact.

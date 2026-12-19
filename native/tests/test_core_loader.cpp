@@ -1,7 +1,9 @@
 #include "urgal_core_api.h"
 #include "urgal_core_loader.hpp"
 
+#include <array>
 #include <atomic>
+#include <barrier>
 #include <cerrno>
 #include <cmath>
 #include <condition_variable>
@@ -174,6 +176,70 @@ std::string resolve_mock_library_path(int argc, char** argv) {
     return (std::filesystem::path("native") / "build" / lib_name).string();
 }
 
+void test_residency_limit(urgal::UrgalCoreLoader& loader, const std::string& mock_path,
+                          const std::filesystem::path& fixture_dir, const UrgalCreateDescV1& desc) {
+    constexpr auto limit = urgal::UrgalCoreLoader::kMaxResidentCoreKeys;
+    URGAL_CHECK(limit >= 3u);
+    URGAL_CHECK(loader.cached_count() == 1u);
+    URGAL_CHECK(std::filesystem::is_directory(fixture_dir));
+
+    auto copy_mock = [&](std::size_t i) {
+        const auto name = urgal::UrgalCoreLoader::platform_library_filename("fixture_core_" + std::to_string(i));
+        const auto dst = fixture_dir / name;
+        URGAL_CHECK(std::filesystem::copy_file(mock_path, dst));
+        return dst.string();
+    };
+
+    // Reserve one slot for two competing valid binaries. Both have
+    // different physical paths; no malformed code or game data is used.
+    for (std::size_t i = 2u; i < limit; ++i) {
+        const auto path = copy_mock(i);
+        auto candidate = loader.load(path);
+        URGAL_CHECK(candidate.ok() && !candidate.from_cache);
+        URGAL_CHECK(loader.cached_count() == i);
+    }
+    URGAL_CHECK(loader.cached_count() == limit - 1u);
+    const auto missing_path = fixture_dir /
+        urgal::UrgalCoreLoader::platform_library_filename("absent_fixture");
+    URGAL_CHECK(!loader.load(missing_path.string()).ok());
+    URGAL_CHECK(loader.cached_count() == limit - 1u);
+
+    const std::array<std::string, 2> paths{copy_mock(limit), copy_mock(limit + 1u)};
+    std::array<urgal::CoreLoadResult, 2> results{};
+    std::barrier<> start(3);
+    std::thread first([&] { start.arrive_and_wait(); results[0] = loader.load(paths[0]); });
+    std::thread second([&] { start.arrive_and_wait(); results[1] = loader.load(paths[1]); });
+    start.arrive_and_wait();
+    first.join();
+    second.join();
+    URGAL_CHECK(results[0].ok() != results[1].ok());
+    const std::size_t rejected = results[0].ok() ? 1u : 0u;
+    URGAL_CHECK(results[rejected].api == nullptr);
+    URGAL_CHECK(results[rejected].error.find("capacity") != std::string::npos);
+    URGAL_CHECK(loader.cached_count() == limit);
+    URGAL_CHECK(!loader.is_loaded(paths[rejected]));
+
+    const auto denied = loader.load(paths[rejected]);
+    URGAL_CHECK(!denied.ok() && denied.error.find("restart") != std::string::npos);
+
+    // A caller can retain the published pointer after its load result and
+    // original instance are gone. Capacity pressure must not evict it.
+    const UrgalCoreApiV1* borrowed = [&] {
+        const auto cached = loader.load(mock_path);
+        URGAL_CHECK(cached.ok() && cached.from_cache);
+        return cached.api;
+    }();
+    URGAL_CHECK(std::strcmp(borrowed->core_name_utf8, "urgal_mock_core") == 0);
+    UrgalCoreInstance* game = nullptr;
+    URGAL_CHECK(borrowed->create(&desc, &game) == URGAL_CORE_OK && game);
+    UrgalStepResultV1 frame{};
+    frame.struct_size = sizeof(frame);
+    URGAL_CHECK(borrowed->step(game, 16667u, &frame) == URGAL_CORE_OK && frame.frame_index == 1u);
+    borrowed->destroy(game);
+    URGAL_CHECK(loader.cached_count() == limit);
+    std::puts("[PASS] test_core_loader: bounded concurrent module residency and durable API borrow");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -199,6 +265,9 @@ int main(int argc, char** argv) {
         URGAL_CHECK(bare_res.error.find(bare_soname) != std::string::npos);
         URGAL_CHECK(bare_res.error.find("/" + bare_soname) == std::string::npos);
         URGAL_CHECK(!loader.is_loaded(bare_soname));
+
+        const auto too_long = loader.load(std::string(32769u, 'x'));
+        URGAL_CHECK(!too_long.ok() && too_long.error.find("path size limit") != std::string::npos);
 
         // Embedded NUL in library_path must be rejected.
         std::string nul_path = mock_path;
@@ -488,6 +557,12 @@ int main(int argc, char** argv) {
         api->destroy(cyc_inst);
     }
     URGAL_CHECK(loader.cached_count() == 1u);
+
+    if (argc > 2) {
+        // CTest owns this disposable directory and removes it only after
+        // this process exits (Windows keeps loaded DLL files in use).
+        test_residency_limit(loader, mock_path, argv[2], desc);
+    }
 
     std::puts("[PASS] test_core_loader: dynamic dlopen/RTLD_LOCAL/ABI/concurrency/lifecycle/cache contract verified");
     return 0;

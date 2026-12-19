@@ -3,7 +3,6 @@ extends RefCounted
 
 const SUPPORTED_SCHEMA_VERSION := 1
 const MAX_MANIFEST_BYTES := 1048576 # 1 MiB safety cap
-const KNOWN_ENGINES := ["any", "kogado_hy", "entis_gls", "siglus", "reallive", "avg32", "uk2"]
 const KNOWN_SECTIONS := ["", "target_sha256", "font_map"]
 const KNOWN_ARRAY_TABLES := ["file_overlays", "archive_overlays"]
 
@@ -17,7 +16,7 @@ var target_game_ids: PackedStringArray = PackedStringArray()
 var target_sha256: Dictionary = {} # rel_path -> lower hex sha256
 var nls_override: String = ""
 var font_map: Dictionary = {} # logical_name -> virtual/relative font path
-var key_override_hex: String = "" # optional hex key (e.g. 32 hex chars = 16-byte Siglus key)
+var key_override_hex: String = "" # optional engine-specific hex key
 var save_profile: String = ""
 var requires: PackedStringArray = PackedStringArray()
 var conflicts_with: PackedStringArray = PackedStringArray()
@@ -157,8 +156,11 @@ static func _build_manifest(sections: Dictionary, array_tables: Dictionary) -> D
 	if not (raw_engine is String):
 		return _err("engine must be a string")
 	m.engine = str(raw_engine).strip_edges().to_lower()
-	if not KNOWN_ENGINES.has(m.engine):
-		return _err("Unknown engine id: " + m.engine)
+	if m.engine.is_empty() or m.engine.length() > 64:
+		return _err("engine id must contain 1 to 64 characters")
+	for ch: String in m.engine:
+		if not (ch == "_" or ch == "-" or (ch >= "a" and ch <= "z") or (ch >= "0" and ch <= "9")):
+			return _err("engine id contains an invalid character")
 
 	var prio: Variant = root.get("priority", 100)
 	if not (prio is int):

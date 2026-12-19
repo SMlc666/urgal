@@ -1,6 +1,10 @@
 class_name UrgalEngine
 extends RefCounted
 
+signal close_requested
+
+var _host_error := ""
+
 var vfs: UrgalVFS = null
 var audio_clock: UrgalSampleAudioClock = null
 var compositor: UrgalLayerCompositor = null
@@ -44,6 +48,108 @@ func tick(_delta_sec: float) -> void:
 
 func handle_input(_event_info: Dictionary) -> void:
 	pass
+
+## Hosted adapters own their player and report acceptance explicitly. This
+## contract is shared by the desktop launcher and the mobile library.
+func installation_root(path: String) -> String:
+	return UrgalResourcePath.canonical(path)
+
+
+func patch_target_id(_detection: Dictionary) -> String:
+	return get_engine_id()
+
+
+func configure_hosted_patches(patches: Array[UrgalPatchManifest]) -> Error:
+	if not patches.is_empty():
+		_host_error = "This player does not support hosted patches"
+		return ERR_UNAVAILABLE
+	return OK
+
+
+func start_hosted(path: String, parent: Control, detection: Dictionary,
+		patches: Array[UrgalPatchManifest], require_touch: bool) -> Error:
+	_host_error = ""
+	var error := configure_hosted_patches(patches)
+	if error == OK:
+		error = boot(path)
+	if error == OK:
+		error = attach_hosted_player(parent, detection, require_touch)
+	if error == OK and (not is_booted or not is_instance_valid(get_player()) or not get_player().is_inside_tree()):
+		_host_error = "Engine did not provide a usable hosted player"
+		return ERR_CANT_CREATE
+	return error
+
+
+func attach_hosted_player(_parent: Control, _detection: Dictionary, _require_touch: bool) -> Error:
+	return ERR_UNAVAILABLE
+
+
+func get_player() -> Control:
+	return null
+
+
+func take_over_from(_outgoing: UrgalEngine) -> Error:
+	return OK
+
+
+func host_tick(delta_sec: float) -> Dictionary:
+	tick(delta_sec)
+	return {}
+
+
+func host_input(_event: InputEvent) -> bool:
+	# Node-owned players receive viewport input directly.
+	return false
+
+
+func matches_mobile_directory(_path: String) -> bool:
+	return false
+
+
+func validate_mobile_directory(_path: String) -> Dictionary:
+	return {"ok": false, "reason": "This engine cannot open that folder on mobile."}
+
+
+func install_mobile_library_options(_library: Control) -> void:
+	pass
+
+
+func create_mobile_overlay(_library: Control) -> UrgalMobileOverlay:
+	return null
+
+
+func mobile_back() -> void:
+	request_close()
+
+
+func layout_mobile_player(bounds: Rect2) -> void:
+	var player := get_player()
+	if player != null:
+		player.set_anchors_preset(Control.PRESET_TOP_LEFT)
+		player.position = bounds.position
+		player.size = bounds.size
+
+
+func host_boot_error() -> String:
+	var explicit_error := String(get_runtime_status().get("last_error", ""))
+	return explicit_error if not explicit_error.is_empty() else _host_error
+
+
+func request_close() -> void:
+	close_requested.emit()
+
+
+static func retire_hosted_player(player: Control) -> void:
+	if not is_instance_valid(player):
+		return
+	player.hide()
+	player.process_mode = Node.PROCESS_MODE_DISABLED
+	player.set_process_input(false)
+	player.set_process_unhandled_input(false)
+	player.queue_free()
+	if player.get_parent() != null:
+		player.get_parent().remove_child(player)
+
 
 func get_runtime_status() -> Dictionary:
 	return {"engine_id": get_engine_id(), "booted": is_booted, "game_dir": game_dir}

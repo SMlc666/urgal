@@ -82,7 +82,7 @@ func _run() -> void:
 	HY._make_fixture(hy)
 	_write_entis(entis)
 	var host := LAUNCHER.instantiate() as UrgalLauncher
-	host.hy_save_root = location.path_join("saves")
+	host.save_root = location.path_join("saves")
 	root.add_child(host)
 
 	# A build ID without a local output directory never enables telemetry.

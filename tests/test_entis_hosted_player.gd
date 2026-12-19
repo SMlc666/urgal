@@ -325,6 +325,10 @@ func _run() -> void:
 		_check(launcher.vfs.read_bytes("fixture.txt").get_string_from_utf8() == "sibling" and launcher.vfs.exists("system/yosuga.csx"),
 			"Launcher VFS must share the selected game's root")
 		launcher.stop_game()
+		var expected_install := UrgalSaveSandbox.installation_id("entis_gls", "entis_gls_title", game)
+		_check(launcher.save_sandbox.game_id == expected_install
+			and UrgalSaveSandbox.installation_id("entis_gls", "entis_gls_title", game.path_join("other")) != expected_install,
+			"Selecting system/ must share the real installation, but other roots must not")
 	DirAccess.remove_absolute(loose_path)
 	var result := launcher.boot_game_dir(game)
 	if not result.get("ok", false) or result.get("engine_id") != "entis_gls":

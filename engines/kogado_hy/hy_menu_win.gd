@@ -28,25 +28,17 @@ var _names: Array[String] = []
 var uses_authored_form := false
 
 
-func _init() -> void:
-	set_form({})
-
-
 func set_form(form: Dictionary) -> void:
+	phase = Phase.CLOSED
+	_names.clear()
+	tree = ComponentTree.new()
 	uses_authored_form = form.get("class") == "TSubWinUnit" and _bind(form)
 	if not uses_authored_form:
-		var children := [{"name": "MenuWin", "class": "THyRGBPanel", "props": {"SizeX": 640, "SizeY": 480}}]
-		for i in range(ACTIONS.size()):
-			children.append({"name": "MenuBtn%d" % (i + 1), "class": "THyRGBBtn", "props": {
-				"Parent": "MenuWin", "Tag": i, "OnClick": "MenuBtnClick",
-				"Text": "Menu%02d.png" % (i + 1), "SizeX": 180, "SizeY": 24,
-				"NumBlock": 5, "PatFocus": 3, "PatDisable": 1, "AnimeWait": 4,
-			}})
-		_bind({"children": children})
+		tree = ComponentTree.new()
 
 
 func _bind(form: Dictionary) -> bool:
-	if not tree.build(form, "MenuWin", "SR/") or tree.node("MenuWin")["class"] != "THyRGBPanel":
+	if not tree.build(form, "MenuWin", "SR/") or tree.node("MenuWin").get("class") != "THyRGBPanel":
 		return false
 	# 00430120 binds in Tag order, not Delphi stream order.
 	var by_tag := {}
@@ -77,6 +69,8 @@ func _bind(form: Dictionary) -> bool:
 
 
 func open(immediate: bool = false, runtime_disabled: int = NO_RUNTIME_RESTRICTIONS) -> void:
+	if not uses_authored_form:
+		return
 	cancel_press()
 	_runtime_disabled = runtime_disabled
 	tree.set_state("MenuWin", {"visible": true})

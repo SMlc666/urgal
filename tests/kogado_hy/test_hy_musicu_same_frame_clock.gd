@@ -118,6 +118,7 @@ func _run() -> void:
 	surfaces._surface_cache["SR/SongNote"] = notes
 	var renderer := HyMusicuRenderer.new()
 	renderer.configure(surfaces)
+	renderer.set_musicu_form(preload("res://tests/kogado_hy/fixture_runtime_forms.gd").musicu())
 	var mc := HyMusicuController.new()
 	tap.unit = mc
 	var chart := "%d,0,g,l\n%d,0,g,k" % [FIRST_L, NEIGHBOR_K]

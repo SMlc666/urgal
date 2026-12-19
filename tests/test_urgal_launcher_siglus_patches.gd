@@ -1,12 +1,15 @@
 extends SceneTree
 
 ## Asset-free Godot 4.7 test for PR #6:
-##   1. UrgalLauncher.register_builtin_engines() registers kogado_hy, entis_gls, and siglus.
+##   1. Built-in launcher composition registers kogado_hy, entis_gls, and siglus.
 ##   2. UrgalEngineRegistry auto-detects siglus / reallive / avg32 / uk2 game layouts.
 ##   3. UrgalLauncher.boot_game_dir() auto-scans game_dir/patches/*/urgal_patch.toml,
 ##      resolves dependencies/conflicts via UrgalPatchManifest.resolve_set(), and applies
 ##      universal overlays to shared UrgalVFS across engines (zero overhead when absent).
 
+const AudioRetirement := preload("res://tests/fixture_audio_retirement.gd")
+var _audio_retirement := AudioRetirement.new()
+var _retired_players: Array[WeakRef] = []
 var _tmp_root: String = ""
 
 
@@ -40,8 +43,8 @@ func _remove_dir_recursive(dir_path: String) -> void:
 
 
 func _test_builtin_engines_and_4_family_detection() -> void:
-	var launcher: UrgalLauncher = UrgalLauncher.new()
-	launcher.register_builtin_engines()
+	var launcher: UrgalLauncher = preload("res://engines/builtin_launcher.gd").new()
+	launcher._register_engines()
 	var ids: PackedStringArray = launcher.registry.list_engine_ids()
 	assert(ids.has("kogado_hy"), "Missing builtin engine: kogado_hy")
 	assert(ids.has("entis_gls"), "Missing builtin engine: entis_gls")
@@ -88,6 +91,16 @@ func _test_builtin_engines_and_4_family_detection() -> void:
 
 	launcher.free()
 	print("[PASS] Builtin engines registered & siglus/reallive/avg32/uk2 detected via UrgalEngineRegistry")
+
+
+func _stop_and_observe(launcher: UrgalLauncher, engine: UrgalSiglusEngine) -> bool:
+	var player := launcher.active_player
+	var observed := is_instance_valid(player) and _audio_retirement.watch(engine._audio_player)
+	if is_instance_valid(player):
+		_retired_players.append(weakref(player))
+	launcher.stop_game()
+	return (observed and launcher.active_player == null and player.get_parent() == null
+		and player.is_queued_for_deletion())
 
 
 func _test_universal_patch_stack_in_launcher() -> bool:
@@ -169,8 +182,10 @@ func _test_universal_patch_stack_in_launcher() -> bool:
 	)
 	var rejected: Dictionary = launcher.boot_game_dir(next_dir)
 	assert(not bool(rejected.get("ok", true)) and launcher.active_engine == game and game.is_booted, "Failed launch replaced the previous game")
-	launcher.stop_game()
-	assert(not game.is_booted and launcher.active_player == null, "Launcher stop must close the native core/player")
+	if not _stop_and_observe(launcher, game) or game.is_booted:
+		push_error("Launcher stop must close the native core and detach its real player/mixer")
+		launcher.free()
+		return false
 	launcher.registry.register_engine("siglus", func() -> UrgalEngine:
 		var engine := UrgalSiglusEngine.new()
 		engine.core_library_override = mock
@@ -203,7 +218,10 @@ func _test_universal_patch_stack_in_launcher() -> bool:
 	var unsupported: Dictionary = launcher.boot_game_dir(patched_sig_dir)
 	assert(not bool(unsupported.get("ok", true)) and launcher.active_engine == patched_engine,
 		"Do not report a native patch stack that the host can only partially mount")
-	launcher.stop_game()
+	if not _stop_and_observe(launcher, patched_engine):
+		push_error("Patched native session did not detach its real player/mixer")
+		launcher.free()
+		return false
 
 	# 3. Conflict detection fails closed BEFORE booting engine
 	var conflict_dir: String = _tmp_root.path_join("boot_siglus_conflict")
@@ -285,11 +303,16 @@ func _run() -> void:
 
 	_test_builtin_engines_and_4_family_detection()
 	var passed: bool = _test_universal_patch_stack_in_launcher()
-	if not passed:
+	_remove_dir_recursive(_tmp_root)
+	var retired_audio := await _audio_retirement.wait_for_all(self)
+	await process_frame # Queued player ownership must have ended as well.
+	for player: WeakRef in _retired_players:
+		if player.get_ref() != null:
+			push_error("Old native player was not freed after launcher stop")
+			quit(1)
+			return
+	if not (passed and retired_audio):
 		quit(1)
 		return
-
-	_remove_dir_recursive(_tmp_root)
-	await process_frame
 	print("PASS urgal_launcher_siglus_patches: all checks passed")
 	quit(0)

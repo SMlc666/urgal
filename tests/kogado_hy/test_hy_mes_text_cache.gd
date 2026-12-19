@@ -1,7 +1,7 @@
 extends SceneTree
 
 const SubWin := preload("res://engines/kogado_hy/profiles/sr_subwin.gd")
-const Layout := preload("res://engines/kogado_hy/hy_original_layout.gd")
+const Layout := preload("res://engines/kogado_hy/profiles/sr_original_layout.gd")
 const MESSAGE := "ABCDEFGHIJKLMNOPQRSTUV"
 const BASE := Color8(109, 128, 160, 123)
 const STATE := {"waiting_click": true, "visible_chars": 22, "message": MESSAGE}

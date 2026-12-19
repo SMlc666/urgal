@@ -11,6 +11,8 @@
 namespace urgal {
 
 struct CoreLoadResult {
+    // Borrowed from a successfully published V1 module. Destroying this
+    // result or a core instance does not invalidate the API or its metadata.
     const UrgalCoreApiV1* api = nullptr;
     std::string resolved_path;
     std::string error;
@@ -27,14 +29,20 @@ struct CoreLoadResult {
  * - Uses dlopen(..., RTLD_NOW | RTLD_LOCAL) on POSIX/Linux/Android/macOS and
  *   LoadLibraryExW on Windows to guarantee symbol isolation between co-loaded
  *   engine cores.
- * - Maintains a thread-safe process-lifetime cache and intentionally never
- *   calls dlclose/FreeLibrary on validated cores (Rust cdylib cores hold TLS,
- *   OnceLock, and allocator state that cannot be safely unloaded).
+ * - Keeps successfully published V1 modules resident. The raw API table and
+ *   its pointers are borrowable independently of any instance; V1 has no
+ *   module-retirement protocol. See docs/architecture/core-module-lifetime.md.
+ * - Bounds resident entries and concurrent reservations. Cache hits still
+ *   work at capacity, and failed candidates do not consume a resident slot.
  * - Strictly validates URGAL_CORE_ABI_VERSION_1, struct_size, and required
  *   function pointers before caching or returning any core API table.
  */
 class UrgalCoreLoader {
 public:
+    // Upper bound on direct OS loader references we publish and retain.
+    // Different normalized paths count separately, even if the OS deduplicates.
+    static constexpr std::size_t kMaxResidentCoreKeys = 16;
+
     static UrgalCoreLoader& instance();
 
     /**
@@ -60,6 +68,7 @@ public:
 
     /**
      * Number of validated cores currently held in the process-lifetime cache.
+     * In-flight loads reserve capacity but are not included in this count.
      */
     std::size_t cached_count() const;
 

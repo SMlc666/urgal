@@ -52,6 +52,7 @@ func _run() -> void:
 	p.framebuffer = UrgalFramebuffer.new()
 	p.surface_renderer.configure(p.vfs, p.framebuffer)
 	p.extra_ui_renderer.configure(p.surface_renderer)
+	p.extra_ui_renderer.bind_forms(preload("res://tests/kogado_hy/fixture_extra_forms.gd").get_form)
 	p.vfs.mount_provider("SR", TitleArchive.new())
 	p.vfs.mount_provider("EvBG", EventArchive.new())
 	p.open_album_menu()
@@ -231,7 +232,7 @@ func _pointer_case(game: String) -> void:
 		check(props.ThumbNail01.OnMouseDown == "ThumbNailMouseDown" and props.PicturePanel.OnMouseDown == "PicturePanelMouseDown", "Original Album raw panel handlers")
 	p.framebuffer.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	p.framebuffer.size = Vector2(640, 480)
-	_wave_case(p)
+	_wave_case(p, game.is_empty())
 	_grid_case(p)
 	_button_pixels(p)
 	_resize_pixels(p)
@@ -239,7 +240,7 @@ func _pointer_case(game: String) -> void:
 	p.system_data.unlock_cg(0)
 	p.system_data.unlock_cg(1)
 	p.open_album_menu()
-	check(p.extra_ui_renderer.uses_authored_form("TAlbumMenu") == (not game.is_empty()), "album uses the intended form source")
+	check(p.extra_ui_renderer.uses_authored_form("TAlbumMenu"), "album uses the intended form source")
 	var first := p.extra_ui_renderer.component_rect("TAlbumMenu", "ThumbNail01").get_center()
 	var page := Vector2(p.extra_ui_renderer.component_rect("TAlbumMenu", "PageBtn2").get_center())
 	var leave := Vector2(p.extra_ui_renderer.component_rect("TAlbumMenu", "ExitBtn").get_center())
@@ -354,7 +355,7 @@ func _grid_case(p: KogadoHyMainPlayer) -> void:
 			for i in 20:
 				var bounds := ui.component_rect("TAlbumMenu", "ThumbNail%02d" % (i + 1))
 				var slot := side * 20 + i
-				if stage == "clean" and ui.uses_authored_form("TAlbumMenu"):
+				if stage == "clean" and p.engine.is_booted:
 					check(_has_border(img, bounds) == (slot < 36), "Original frame layout: 20 + 16; slot %d" % slot)
 				var expected := bg.image.get_region(bounds)
 				if stage == "full" or (stage == "partial" and slot == 38):
@@ -407,7 +408,7 @@ func _check_mix(seen: Color, expected: Color, label: String) -> void:
 	check(error <= 2.0 / 255.0, label)
 
 
-func _wave_case(p: KogadoHyMainPlayer) -> void:
+func _wave_case(p: KogadoHyMainPlayer, synthetic: bool) -> void:
 	var ui := p.extra_ui_renderer
 	var img := p.framebuffer.surface.image
 	var first := ui.component_rect("TAlbumMenu", "ThumbNail01").get_center()
@@ -425,7 +426,6 @@ func _wave_case(p: KogadoHyMainPlayer) -> void:
 		if tick == 15:
 			_check_mix(img.get_pixelv(first), bg.get_pixelv(first).lerp(old, 0.5), "Incoming-only half wave")
 	var incoming := p.surface_renderer.load_surface("SR/AlbumEv21").image
-	var synthetic := not ui.uses_authored_form("TAlbumMenu")
 	if synthetic:
 		incoming.set_pixel(54, 40, Color.TRANSPARENT)
 	var next_bg := p.surface_renderer.load_surface("SR/AlbumBG2").image

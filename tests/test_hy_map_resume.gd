@@ -1,4 +1,6 @@
 extends SceneTree
+
+const Forms := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
 ## Asset-free native MAP import: fabricated SR10 bytes, no Urgal companion.
 class Player extends KogadoHyMainPlayer:
 	var draws := 0
@@ -90,6 +92,7 @@ func _run() -> void:
 	p.extra_ui_renderer.configure(p.surface_renderer)
 	p.system_ui_renderer.configure(p.surface_renderer)
 	root.add_child(p)
+	Forms.bind_map_and_system(p)
 	var base := HySaveFormat.build_slot(p.engine.codec, 11, 1, 10, 0, 100, 1, 16, {}, {
 		"script_checksum": 0x13579bdf, "stack": [37], "ret_reg": 73,
 		"bg_id": 42, "pending_bg": 55, "chars": [1, 2, 3], "pending_chars": [4, 5, 6],
@@ -193,7 +196,7 @@ func _foreign_menu(vm: SR01ScriptVM, original: PackedByteArray) -> void:
 	var mask := vm.map_enabled.duplicate()
 	var entry_files := p.saves.list_files()
 	check(p._map_owner_id == 0 and p._map_menu_owner_id == identity, "foreign bare load has presentation but no writer authority")
-	check(p.surface_renderer.prepare_map_exit({}), "foreign Exit test has usable art")
+	check(p.surface_renderer.prepare_map_exit(p.engine.get_dfm_form("TExitUnit")), "foreign Exit test has usable art")
 	_mouse(pin, MOUSE_BUTTON_RIGHT)
 	check(p.avg_menu_open, "validated foreign MAP can open read-only MenuWin")
 	if not p.avg_menu_open:

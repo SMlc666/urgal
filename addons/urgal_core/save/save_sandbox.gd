@@ -9,6 +9,30 @@ func configure(p_game_id: String, p_root_dir: String = "user://urgal_saves") -> 
 	root_dir = p_root_dir.rstrip("/")
 	return DirAccess.make_dir_recursive_absolute(get_game_dir())
 
+## No legacy shared profile is imported implicitly: the contents cannot be
+## attributed to the currently selected installation.
+func configure_installation(engine_id: String, title_id: String, game_root: String,
+		save_root: String = "user://urgal_saves") -> Error:
+	if game_root.is_empty() or (UrgalResourcePath.is_saf(game_root) and not UrgalResourcePath.is_tree(game_root)):
+		return ERR_INVALID_PARAMETER
+	game_id = installation_id(engine_id, title_id, game_root)
+	root_dir = save_root.rstrip("/")
+	if DirAccess.dir_exists_absolute(get_game_dir()):
+		return OK
+	return DirAccess.make_dir_recursive_absolute(get_game_dir())
+
+
+static func installation_id(engine_id: String, title_id: String, game_root: String) -> String:
+	var identity := UrgalResourcePath.canonical(game_root).rstrip("/")
+	if UrgalResourcePath.is_tree(identity):
+		var tree := identity.split("/")
+		identity = "content://%s/tree/%s" % [tree[2].to_lower(), tree[4].uri_decode().uri_encode()]
+	var disc := ("%s
+%s
+%s" % [engine_id, title_id, identity]).sha256_text().left(32)
+	return "%s-%s" % [_sanitize_id(title_id).left(48), disc]
+
+
 func get_game_dir() -> String:
 	return root_dir + "/" + game_id
 

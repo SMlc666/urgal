@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from check_ci_layout import APPROVED_ORIGINAL, BUDGETS, CORE, new_tool_errors, source_errors, workflow_errors
+
+from ci_route import POLICY, glob_matches, selects
+
+
+class CiRoutes(unittest.TestCase):
+    rules = json.loads(POLICY.read_text(encoding="utf-8"))
+
+    def selected(self, group, event, branch="main", paths=(), manual=""):
+        return {
+            lane for lane, rule in self.rules[group].items()
+            if selects(rule, event, branch, paths, manual, lane)
+        }
+
+    def test_single_and_recursive_wildcards_differ(self):
+        self.assertTrue(glob_matches("tools/a.mpg", "tools/*.mpg"))
+        self.assertFalse(glob_matches("tools/demo/a.mpg", "tools/*.mpg"))
+        self.assertTrue(glob_matches("tools/demo/a.mpg", "tools/**"))
+
+    def test_selected_manual_checks_do_not_run_other_lanes(self):
+        self.assertEqual(self.selected("android", "workflow_dispatch", manual="bionic"), {"bionic"})
+        self.assertEqual(self.selected("platform", "workflow_dispatch", manual="win32"), {"win32"})
+
+    def test_save_source_uses_the_windows_godot_contract(self):
+        self.assertEqual(self.selected("platform", "pull_request", paths=["addons/urgal_core/save/save_sandbox.gd"]), {"windows_save"})
+        self.assertEqual(self.selected("platform", "push", paths=["addons/urgal_core/save/save_sandbox.gd"]), set())
+
+    def test_the_windows_lock_lane_tracks_the_numbered_slot_harness(self):
+        for path in ("tests/test_hy_portable_save.gd", "engines/kogado_hy/main_player.gd"):
+            with self.subTest(path=path):
+                self.assertEqual(self.selected("platform", "pull_request", paths=[path]), {"windows_save"})
+        self.assertEqual(self.selected("platform", "workflow_dispatch", manual="windows_save"), {"windows_save"})
+
+    def test_a_general_doc_does_not_trigger_platform_probes(self):
+        for group in self.rules:
+            self.assertEqual(self.selected(group, "pull_request", paths=["docs/GENERAL.md"]), set())
+
+    def test_branch_filters_and_original_triggers_survive(self):
+        paths = ["tools/hosted_synthetic/check_glx_source.py"]
+        self.assertEqual(self.selected("platform", "pull_request", branch="experiment", paths=paths), set())
+        self.assertEqual(self.selected("platform", "pull_request", paths=paths), {"glx", "win32"})
+        self.assertEqual(self.selected("platform", "push", paths=paths), {"win32"})
+        self.assertEqual(self.selected("platform", "workflow_dispatch", manual="hypack"), set())
+
+    def test_missing_history_does_not_skip_selected_main_branches(self):
+        selected = self.selected("platform", "push", paths=None)
+        self.assertEqual(selected, {"hypack", "win32"})
+
+    def test_new_android_guide_is_not_an_apk_trigger(self):
+        self.assertEqual(self.selected("android", "pull_request", paths=["docs/android-host.md"]), set())
+        self.assertEqual(self.selected("android", "pull_request", paths=["engines/kogado_hy/mobile/hy_perf_probe.gd"]), {"urgal"})
+        self.assertEqual(self.selected("android", "pull_request", paths=["apps/entis/godot_port/tools/codec/codec.cpp"]), {"bionic"})
+
+
+class CiBoundaries(unittest.TestCase):
+    def test_required_layout_refuses_permission_escalation_and_moving_refs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directory = root / ".github/workflows"
+            directory.mkdir(parents=True)
+            for name in CORE | APPROVED_ORIGINAL:
+                (directory / name).write_text("permissions:\n  contents: read\n")
+            assert workflow_errors(root) == ([], 0)
+            p = directory / "asset-free-runtime.yml"
+            p.write_text("permissions:\n  contents: read\n  actions: write\n"
+                         "jobs:\n  app:\n    steps:\n      - uses: actions/checkout@v4\n")
+            errors, _ = workflow_errors(root)
+            self.assertTrue(any("top-level contents: read" in e for e in errors))
+            self.assertTrue(any("unpinned" in e for e in errors))
+            (directory / "one-off.yml").write_text("permissions:\n  contents: read\n")
+            self.assertTrue(any("unreviewed standalone" in e for e in workflow_errors(root)[0]))
+
+    def test_pr_tool_gate_requires_an_explicit_admission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def git(*args: str) -> str:
+                return subprocess.check_output(
+                    ["git", "-c", "user.name=CI fixture", "-c", "user.email=ci@example.invalid",
+                     *args], cwd=root, text=True, stderr=subprocess.DEVNULL,
+                ).strip()
+
+            git("init", "-q")
+            (root / "tools").mkdir()
+            (root / "docs").mkdir()
+            guide = root / "docs/CI.md"
+            guide.write_text("# CI notes\n")
+            (root / "tools/existing.py").touch()
+            git("add", ".")
+            git("commit", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+
+            (root / "tools/ad_hoc.py").touch()
+            (root / "tools/notes.md").touch()
+            (root / "tools/existing.py").write_text("# maintained edit\n")
+            git("add", ".")
+            git("commit", "-qm", "added tool")
+            errors = new_tool_errors(root, base)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("tools/ad_hoc.py", errors[0])
+            self.assertIn("cannot verify", new_tool_errors(root, "1" * 40)[0])
+
+            guide.write_text("# CI notes\n\n## Durable tool admissions\n\n"
+                             "- `tools/ad_hoc.py`: registered maintained fixture.\n")
+            git("add", ".")
+            git("commit", "-qm", "admit reviewed tool")
+            self.assertEqual(new_tool_errors(root, base), [])
+
+    def test_generic_identifiers_and_production_fixture_leaks_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for p in BUDGETS:
+                path = root / p
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("extends Node\n")
+            generic = root / "addons/urgal_core/engine/model.gd"
+            generic.parent.mkdir(parents=True)
+            generic.write_text("extends Node\n")
+            rust = root / "native/cores/siglus/src"
+            rust.mkdir(parents=True)
+            gated = '#[cfg(any(test, feature = "test-fixtures"))]\n'
+            (rust / "lib.rs").write_text(gated + "pub mod fixture;\n" + gated + "pub mod synthetic_psb;\n")
+            (rust / "engine_host.rs").touch()
+            self.assertEqual(source_errors(root), [])
+            generic.write_text('const GAME := "symphonic"\n')
+            (rust / "lib.rs").write_text("pub mod fixture;\n" + gated + "pub mod synthetic_psb;\n")
+            (rust / "renderer.rs").write_text('pub(crate) mod synthetic_new;\nconst AUDIO: &str = "music_test.wav";\n')
+            errors = source_errors(root)
+            self.assertTrue(any("engine/game-specific" in e for e in errors))
+            self.assertTrue(any("Rust fixture: " in e for e in errors))
+            self.assertTrue(any("Rust synthetic_new: " in e for e in errors))
+            self.assertTrue(any("test audio filenames" in e for e in errors))
+
+
+if __name__ == "__main__":
+    unittest.main()

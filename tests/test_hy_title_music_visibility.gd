@@ -90,6 +90,7 @@ func _run() -> void:
 		button.set_pixel(i, 0, Color8(20, 211, 99, alphas[i]))
 	_check(button.save_png(dir.path_join("TitleMusic")) == OK, "Cannot write synthetic button")
 	p.vfs.mount_directory("SR", dir)
+	p.surface_renderer.set_title_form(preload("res://tests/kogado_hy/fixture_runtime_forms.gd").title())
 	p.engine.profile = SrTitleProfile.new()
 
 	p.enter_title()

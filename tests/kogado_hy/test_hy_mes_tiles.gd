@@ -29,6 +29,7 @@ func _initialize() -> void:
 	var p := KogadoHyMainPlayer.new()
 	p.framebuffer = UrgalFramebuffer.new()
 	p.surface_renderer.configure(p.vfs, p.framebuffer)
+	p.system_ui_renderer.set_subwin_form(preload("res://tests/kogado_hy/fixture_runtime_forms.gd").subwin())
 	p.vfs.mount_provider("SR", Source.new())
 	p.engine.vm = SR01ScriptVM.new()
 	p.engine.vm.message_visible = true

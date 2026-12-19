@@ -6,7 +6,7 @@ extends RefCounted
 const Curtain := preload("res://engines/kogado_hy/profiles/sr_song_curtain.gd")
 const LyricRaster := preload("res://engines/kogado_hy/hy_musicu_lyric_raster.gd")
 const ComponentTree := preload("res://engines/kogado_hy/hy_component_tree.gd")
-const Binding := preload("res://engines/kogado_hy/hy_musicu_binding.gd")
+const Binding := preload("res://engines/kogado_hy/profiles/sr_musicu_binding.gd")
 var tree := ComponentTree.new()
 var _lyric_raster := LyricRaster.new()
 var uses_authored_form := false
@@ -39,9 +39,10 @@ func configure(p_sr: HySurfaceRenderer) -> void:
 
 
 func set_musicu_form(form: Dictionary) -> bool:
+	tree = ComponentTree.new()
 	uses_authored_form = form.get("class") == "TMusicUnit" and tree.build(form, "MusicPanel")
 	if not uses_authored_form:
-		tree.build(Binding.fallback(), "MusicPanel")
+		return false
 	Binding.initialize(tree, surface_renderer)
 	if surface_renderer != null:
 		tree.fit_atlas("SheetP", surface_renderer.load_surface)
@@ -153,7 +154,7 @@ func capture_musicu_frame(mc: HyMusicuController, anim_tick: int = 0) -> Image:
 
 
 func render_musicu_frame(mc: HyMusicuController, anim_tick: int = 0, publish: bool = true) -> bool:
-	if surface_renderer == null or surface_renderer.framebuffer == null or surface_renderer.framebuffer.surface == null or mc == null:
+	if not uses_authored_form or surface_renderer == null or surface_renderer.framebuffer == null or surface_renderer.framebuffer.surface == null or mc == null:
 		return false
 	var fb := surface_renderer.framebuffer
 	var dst := fb.surface
@@ -178,8 +179,6 @@ func render_musicu_frame(mc: HyMusicuController, anim_tick: int = 0, publish: bo
 					var size := bounds.size.min(song_bg_surface.image.get_size())
 					if size.x > 0 and size.y > 0:
 						dst.blit_rect(song_bg_surface, Rect2i(Vector2i.ZERO, size), bounds.position)
-				elif bounds.has_area():
-					dst.fill_rect(bounds, Color(0.05, 0.08, 0.14, 1.0))
 			"SheetPDraw":
 				if curtain == null:
 					_render_scrolling_notes(mc, tree.rect(id))

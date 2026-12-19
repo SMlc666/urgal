@@ -1,5 +1,8 @@
 extends RefCounted
 
+const Extras := preload("res://tests/kogado_hy/fixture_extra_forms.gd")
+const Forms := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
+
 const A01_SCRIPT_PAK := "30eee69612687ca0a649660f2ed9521bc682fce2c156c97c380b2784ae945871"
 const A01_IMAGE := "ac7b07850037480e80204287116ce5bbb35fd7590479c801149d474ca7f3da09"
 
@@ -13,6 +16,15 @@ static func attach(root: Window, player: KogadoHyMainPlayer) -> bool:
 	# Keep the auto-deleting directory alive for precisely this player's lifetime.
 	player.set_meta("_test_profile", profile)
 	player._ensure_initialized()
+	# Explicit synthetic authoring for tests that drive a player without
+	# booting installed assets. Actual boot overwrites these form bindings.
+	player.surface_renderer.set_title_form(Forms.title())
+	player.extra_ui_renderer.bind_forms(Extras.get_form)
+	player.musicu_renderer.set_musicu_form(Forms.musicu())
+	player.system_ui_renderer.set_subwin_form(Forms.subwin())
+	player.system_ui_renderer.set_config_form(Forms.config())
+	player.vfs.mount_provider("SR", Forms.SaveArt.new(), -100)
+	player.system_ui_renderer.set_save_form(Forms.save())
 	player.saves.configure("symphonic_rain", profile.get_current_dir())
 	root.add_child(player)
 	return true

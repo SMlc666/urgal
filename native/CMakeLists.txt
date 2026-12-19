@@ -109,7 +109,12 @@ if(BUILD_TESTING AND NOT ANDROID)
     add_test(NAME entis_codec COMMAND test_entis_codec)
     add_test(NAME mpeg1_codec COMMAND test_mpeg1_codec)
     add_test(NAME vfs_api COMMAND test_vfs_api)
-    add_test(NAME core_loader COMMAND test_core_loader "$<TARGET_FILE:urgal_mock_core>")
+    add_test(NAME core_loader COMMAND
+        "${CMAKE_COMMAND}"
+        "-DTEST_CORE_LOADER=$<TARGET_FILE:test_core_loader>"
+        "-DTEST_MOCK_CORE=$<TARGET_FILE:urgal_mock_core>"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_core_loader.cmake"
+    )
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         foreach(test_name test_hy_codec test_entis_codec test_mpeg1_codec test_vfs_api)
             target_compile_options(${test_name} PRIVATE -Wall -Wextra)

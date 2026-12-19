@@ -11,15 +11,13 @@ var tree := ComponentTree.new()
 var uses_authored_form := false
 
 
-func _init() -> void:
-	set_form({})
-
-
 func set_form(form: Dictionary) -> void:
+	tree = ComponentTree.new()
 	uses_authored_form = form.get("class") == "TSubWinUnit" and tree.build(form, "NovelWin", "SR/") \
 		and tree.node("NovelText").get("class") == "THyRGBPanel" and tree.node("BacklogPos").get("parent") == "BacklogBar"
 	if not uses_authored_form:
-		tree.build(_fallback(), "NovelWin", "SR/")
+		tree = ComponentTree.new()
+		return
 	# Backlog widgets are hidden at design time, shown only in history mode.
 	for id in ["BacklogUp", "BacklogDown", "BacklogBar"]:
 		tree.set_state(id, {"visible": true})
@@ -70,33 +68,10 @@ func scroll_at_y(y: int, max_scroll: int) -> int:
 
 
 func paint(dst: UrgalSurface, load_surface: Callable, scroll: int, max_scroll: int) -> void:
+	if not uses_authored_form:
+		return
 	# 4321A0 clamps, then truncates. Authored thumb is a child of the bar.
 	var thumb: Rect2i = tree.node("BacklogPos").local
 	thumb.position.y = int(clampi(scroll, 0, max_scroll) * _travel() / maxi(1, max_scroll))
 	tree.set_rect("BacklogPos", thumb)
 	tree.paint(dst, load_surface)
-
-
-func _fallback() -> Dictionary:
-	var nodes := [
-		{"class": "THyRGBPanel", "name": "NovelWin", "props": {"SizeX": 640, "SizeY": 480, "OnMouseDown": "NovelWinMouseDown"}},
-		{"class": "THyRGBBtn", "name": "BacklogPos", "props": {"Parent": "BacklogBar", "MouseControl": false,
-			"OffsetX": 1, "SizeX": HyOriginalLayout.BACKLOG_POS_W, "SizeY": HyOriginalLayout.BACKLOG_POS_H, "Text": "BacklogPos.png"}},
-	]
-	for spec in [["NovelText", HyOriginalLayout.BACKLOG_TEXT_RECT], ["BacklogBar", HyOriginalLayout.BACKLOG_BAR_RECT],
-			["BacklogUp", HyOriginalLayout.BACKLOG_UP_RECT], ["BacklogDown", HyOriginalLayout.BACKLOG_DOWN_RECT]]:
-		var id: String = spec[0]
-		var bounds: Rect2i = spec[1]
-		var props := {"Parent": "NovelWin", "OffsetX": bounds.position.x, "OffsetY": bounds.position.y,
-			"SizeX": bounds.size.x, "SizeY": bounds.size.y}
-		var kind := "THyRGBPanel"
-		if id != "NovelText":
-			props.Text = id + ".png"
-			if id == "BacklogBar":
-				props.OnMouseDown = "BacklogBarMouseDown"
-				props.OnMouseMove = "BacklogBarMouseMove"
-			else:
-				kind = "THyRGBBtn"
-				props.OnClick = id + "Click"
-		nodes.append({"class": kind, "name": id, "props": props})
-	return {"children": nodes}
