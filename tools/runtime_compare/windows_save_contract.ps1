@@ -50,10 +50,22 @@ try {
     }
 
     $build = Join-Path $Scratch 'native'
-    & cmake -S native -B $build -A x64 -DURGAL_CODEC_USE_HIGHWAY=OFF -DBUILD_TESTING=OFF
+    & cmake -S native -B $build -A x64 -DURGAL_CODEC_USE_HIGHWAY=OFF -DBUILD_TESTING=ON
     Require-Success 'Configure Windows native bridge'
-    & cmake --build $build --config Release --target urgal_native --parallel 4
+    & cmake --build $build --config Release --target urgal_native test_entis_codec --parallel 4
     Require-Success 'Build Windows native bridge'
+
+    $env:TEMP = $Scratch
+    $env:TMP = $Scratch
+    $entisTest = Join-Path $build 'Release/test_entis_codec.exe'
+    $readerReceipt = & $entisTest 2>&1
+    Require-Success 'Read and seek on a split-width Windows fixture'
+    $readerReceipt | Write-Output
+    if (-not ($readerReceipt | Where-Object {
+        $_.ToString() -ceq '[PASS] Local Reader sparse-file seek and bounded reads beyond 2 GiB'
+    })) {
+        throw 'The Windows volume did not produce the required sparse Reader receipt.'
+    }
     $bin = Join-Path $workspace 'native/bin/windows'
     New-Item -ItemType Directory -Path $bin -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $build 'Release/urgal_native.dll') -Destination $bin
