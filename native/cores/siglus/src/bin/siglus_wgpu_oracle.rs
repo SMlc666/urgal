@@ -192,7 +192,8 @@ fn make_glyph_bitmap() -> RgbaImage {
 
 fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
     let mesh_project_dir = env::temp_dir().join("urgal_siglus_wgpu_oracle_mesh");
-    let _ = fs::create_dir_all(&mesh_project_dir);
+    let mesh_x_dir = mesh_project_dir.join("x");
+    let _ = fs::create_dir_all(&mesh_x_dir);
     // Perspective-tilted 3D textured quad (CW front-facing in D3D9 LH NDC).
     let quad_3d_obj = concat!(
         "v -42.0 30.0 -20.0\n",
@@ -207,7 +208,7 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
         "f 1/1/1 2/2/1 3/3/1\n",
         "f 1/1/1 3/3/1 4/4/1\n",
     );
-    let _ = fs::write(mesh_project_dir.join("quad_3d.obj"), quad_3d_obj);
+    let _ = fs::write(mesh_x_dir.join("quad_3d.obj"), quad_3d_obj);
     let mut images = ImageManager::new(mesh_project_dir);
     let bg_slate = images.solid_rgba((48, 64, 96, 255));
     let fg_coral = images.solid_rgba((220, 80, 60, 160));
