@@ -561,6 +561,10 @@ jobs:
         timeout-minutes: 1
         shell: cmd
         run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1 -KeyOnly
+      - name: Qualify the owned-window compositor source clock
+        timeout-minutes: 4
+        shell: cmd
+        run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1 -WgcKey
       - name: Install the exact native Windows imaging wheel
         timeout-minutes: 2
         shell: pwsh

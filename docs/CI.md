@@ -96,3 +96,4 @@ Temporary troubleshooting scripts should remain outside the tracked tree.
 - `tools/test_ci_route.py`: Runtime CI tests route and admission policy.
 - `tools/runtime_compare/check_hy_rhythm_port_trajectory.py`: maintained strict reducer for the authored port's first-note motion and matched controls.
 - `tools/runtime_compare/test_check_hy_rhythm_port_trajectory.py`: Runtime CI exercises clean, flat, unowned, and partial first-note evidence.
+- `tools/hosted_windows_desktop/desktop_canary_wgc.cpp`: Platform Probes compiles the owned-window timestamp and fixed-crop helper for the generated keyboard canary.

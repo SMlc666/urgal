@@ -1,16 +1,70 @@
-param([switch] $SelfcheckOnly, [switch] $KeyOnly)
+param([switch] $SelfcheckOnly, [switch] $KeyOnly, [switch] $WgcKey)
 
 $ErrorActionPreference = 'Stop'
 $code = 2
 $controls = 'not_verified'
+$scratch = $null
+$library = $null
+
+function Build-WgcHelper($directory) {
+    if (-not [Environment]::Is64BitProcess) {
+        throw 'x64 PowerShell is required for the WGC helper'
+    }
+    $finder = Join-Path "${env:ProgramFiles(x86)}" 'Microsoft Visual Studio\Installer\vswhere.exe'
+    $location = & $finder -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if (-not $location) { throw 'an installed Visual C++ toolchain is required' }
+    $developer = Join-Path $location 'Common7\Tools\Launch-VsDevShell.ps1'
+    & $developer -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+    $sdk = Join-Path (Join-Path $env:WindowsSdkDir 'Include') $env:WindowsSDKVersion
+    $projection = Join-Path $sdk 'cppwinrt'
+    if (-not (Test-Path -LiteralPath (Join-Path $projection 'winrt\Windows.Graphics.Capture.h'))) {
+        throw 'Windows SDK C++/WinRT headers are required'
+    }
+    $inputFile = Join-Path $PSScriptRoot 'desktop_canary_wgc.cpp'
+    $dll = Join-Path $directory 'urgal_wgc_canary.dll'
+    Push-Location $directory
+    try {
+        # Generated-only helper. No installed dependency, and no writes to the checkout.
+        & cl.exe /nologo /LD /std:c++17 /EHsc /W4 /permissive- /O2 /D_WIN32_WINNT=0x0A00 "/I$projection" $inputFile /link "/OUT:$dll" d3d11.lib runtimeobject.lib user32.lib *> compiler.log
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $dll)) {
+            # Stable compiler diagnostics without private source locations or tool output.
+            $codes = @(Select-String -Path compiler.log -Pattern '\b(?:C|LNK)[0-9]{4}\b' -AllMatches |
+                ForEach-Object { $_.Matches.Value } | Select-Object -Unique -First 8)
+            if ($codes.Count -gt 0) { [Console]::WriteLine('WINDOWS_WGC_BUILD_CODES=' + ($codes -join ',')) }
+            throw 'WGC helper compilation failed'
+        }
+        return $dll
+    } finally {
+        Pop-Location
+    }
+}
+
 try {
+    if ($WgcKey.IsPresent -and $KeyOnly.IsPresent) { throw 'select only one input mode' }
     Add-Type -Path "$PSScriptRoot\desktop_canary.cs" -ReferencedAssemblies @(
         'System.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll'
     )
-    $result = [UrgalDesktopCanary]::Run($SelfcheckOnly.IsPresent, $KeyOnly.IsPresent)
+    if ($WgcKey.IsPresent) {
+        if (-not $SelfcheckOnly.IsPresent) {
+            $scratch = Join-Path ([IO.Path]::GetTempPath()) ('urgal-wgc-' + [Guid]::NewGuid().ToString('N'))
+            [void][IO.Directory]::CreateDirectory($scratch)
+            try { $library = Build-WgcHelper $scratch }
+            catch {
+                [Console]::WriteLine('WINDOWS_DESKTOP_WGC_KEY_CANARY=compiler_unavailable controls_rejected=not_verified scope=synthetic_fixture ORIGINAL_PAIR=NOT_RUN')
+                exit 2
+            }
+        }
+        $result = [UrgalDesktopCanary]::RunWgc($SelfcheckOnly.IsPresent, $library)
+    } else {
+        $result = [UrgalDesktopCanary]::Run($SelfcheckOnly.IsPresent, $KeyOnly.IsPresent)
+    }
     switch ($result.ToString()) {
         'SelfcheckPassed' { $status = 'selfcheck_passed'; $code = 0 }
-        'Verified' { $status = 'screen_and_input_verified'; $controls = 'missing_input,stale_capture'; $code = 0 }
+        'Verified' {
+            $status = if ($WgcKey.IsPresent) { 'source_frame_and_input_verified' } else { 'screen_and_input_verified' }
+            $controls = if ($WgcKey.IsPresent) { 'missing_input,stale_source_stamp,wrong_client_extent' } else { 'missing_input,stale_capture' }
+            $code = 0
+        }
         'NotInteractive' { $status = 'not_interactive' }
         'WindowUnverified' { $status = 'window_unverified' }
         'BaselineUnverified' { $status = 'baseline_unverified' }
@@ -19,12 +73,16 @@ try {
         'InputUnreceived' { $status = 'input_unreceived' }
         'AfterUnverified' { $status = 'after_unverified' }
         'ControlProofFailed' { $status = 'control_proof_failed' }
+        'CaptureUnavailable' { $status = 'capture_unavailable' }
+        'CaptureClockUnverified' { $status = 'capture_clock_unverified' }
         default { $status = 'internal_error' }
     }
 } catch {
     # No raw errors, window identifiers, process information, or media.
     $status = 'internal_error'
+} finally {
+    if ($scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue }
 }
-$label = if ($KeyOnly.IsPresent) { 'WINDOWS_DESKTOP_KEY_CANARY' } else { 'WINDOWS_DESKTOP_CANARY' }
+$label = if ($WgcKey.IsPresent) { 'WINDOWS_DESKTOP_WGC_KEY_CANARY' } elseif ($KeyOnly.IsPresent) { 'WINDOWS_DESKTOP_KEY_CANARY' } else { 'WINDOWS_DESKTOP_CANARY' }
 [Console]::WriteLine("$label=$status controls_rejected=$controls scope=synthetic_fixture ORIGINAL_PAIR=NOT_RUN")
 exit $code

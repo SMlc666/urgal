@@ -23,14 +23,15 @@ public static class UrgalDesktopCanary
     };
     private static readonly int[] Before = { 0xd53943, 0x28a657, 0x315bc8, 0xf2b834 };
     private static readonly int[] After = { 0x713db4, 0x21aeb8, 0xf07d36, 0x416844 };
+    private static readonly int[] AfterSecond = { 0x3a62ad, 0xad7b26, 0x429974, 0xb33f63 };
 
     public enum Result {
         SelfcheckPassed, Verified, NotInteractive, WindowUnverified, BaselineUnverified,
         InputGuardRejected, InputInjectionFailed, InputUnreceived, AfterUnverified,
-        ControlProofFailed, InternalError
+        ControlProofFailed, InternalError, CaptureUnavailable, CaptureClockUnverified
     }
 
-    private enum Marker { Unverified, Before, After }
+    private enum Marker { Unverified, Before, After, AfterSecond }
     private enum Proof { BaselineMissing, InputMissing, InputUnexpected, AfterMissing, Verified }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -107,12 +108,16 @@ public static class UrgalDesktopCanary
     {
         private readonly int token;
         private readonly bool keyOnly;
+        private readonly bool clockWitness;
+        private bool secondPaint;
+        public long Release;
         public bool Armed, Unexpected;
         public int Downs, Ups;
-        public Fixture(Point location, int inputToken, bool keyboard)
+        public Fixture(Point location, int inputToken, bool keyboard, bool wgc)
         {
             token = inputToken;
             keyOnly = keyboard;
+            clockWitness = wgc;
             AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
@@ -126,12 +131,20 @@ public static class UrgalDesktopCanary
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            int[] palette = Ups == 1 ? After : Before;
+            int[] palette = secondPaint ? AfterSecond : Ups == 1 ? After : Before;
             for (int i = 0; i < palette.Length; ++i)
             {
                 using (SolidBrush fill = new SolidBrush(Color.FromArgb(unchecked((int)0xff000000) | palette[i])))
                     e.Graphics.FillRectangle(fill, i % 2 * X, i / 2 * Y, X, Y);
             }
+        }
+
+        public long AdvanceWgcPaint()
+        {
+            long commit = Now100ns();
+            secondPaint = true;
+            Invalidate();
+            return commit;
         }
 
         protected override void WndProc(ref Message m)
@@ -149,6 +162,8 @@ public static class UrgalDesktopCanary
                     ++Downs;
                 else
                 {
+                    if (clockWitness)
+                        Release = Now100ns();
                     ++Ups;
                     Invalidate();
                 }
@@ -248,7 +263,8 @@ public static class UrgalDesktopCanary
     private static Marker Classify(int[] reads)
     {
         return PaintMatches(reads, Before) ? Marker.Before :
-               PaintMatches(reads, After) ? Marker.After : Marker.Unverified;
+               PaintMatches(reads, After) ? Marker.After :
+               PaintMatches(reads, AfterSecond) ? Marker.AfterSecond : Marker.Unverified;
     }
 
     private static Marker ReadScreen(Fixture form, IntPtr hwnd, uint owner, Rectangle placement)
@@ -344,7 +360,194 @@ public static class UrgalDesktopCanary
         } };
     }
 
-    private static Result ScreenAndInput(bool keyOnly)
+    // Fixed-function bridge: the target must be the same UI thread's fixture.
+    private sealed class WgcReader : IDisposable
+    {
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate IntPtr OpenCapture(IntPtr window);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int ReadCapture(IntPtr capture, out long source100ns, out long readQpc,
+                                         [Out] int[] colors, UIntPtr count);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void CloseCapture(IntPtr capture);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern IntPtr LoadLibraryExW(string fullPath, IntPtr file, uint flags);
+        [DllImport("kernel32.dll", CharSet = CharSet.Ansi, ExactSpelling = true)]
+        private static extern IntPtr GetProcAddress(IntPtr module, string name);
+        [DllImport("kernel32.dll")] private static extern bool FreeLibrary(IntPtr module);
+
+        private IntPtr library, handle;
+        private ReadCapture read;
+        private CloseCapture close;
+
+        private Delegate Export(string name, Type type)
+        {
+            IntPtr address = GetProcAddress(library, name);
+            if (address == IntPtr.Zero)
+                throw new InvalidOperationException();
+            return Marshal.GetDelegateForFunctionPointer(address, type);
+        }
+
+        public static WgcReader Open(string path, IntPtr hwnd)
+        {
+            var capture = new WgcReader();
+            try
+            {
+                // Use the uniquely built helper and restrict dependency search.
+                capture.library = LoadLibraryExW(System.IO.Path.GetFullPath(path), IntPtr.Zero, 0x900);
+                if (capture.library != IntPtr.Zero)
+                {
+                    var open = (OpenCapture)capture.Export("UrgalWgcOpen", typeof(OpenCapture));
+                    capture.read = (ReadCapture)capture.Export("UrgalWgcRead", typeof(ReadCapture));
+                    capture.close = (CloseCapture)capture.Export("UrgalWgcClose", typeof(CloseCapture));
+                    capture.handle = open(hwnd);
+                    if (capture.handle != IntPtr.Zero)
+                        return capture;
+                }
+            }
+            catch (Exception) { /* Return a bounded status, not native state. */ }
+            capture.Dispose();
+            return null;
+        }
+
+        public int Read(out WgcFrame frame)
+        {
+            frame = new WgcFrame();
+            var colors = new int[Probes.Length * 9];
+            long source, readQpc;
+            int result = read(handle, out source, out readQpc, colors, new UIntPtr((uint)colors.Length));
+            if (result == 1)
+                frame = new WgcFrame(source, Qpc100ns(readQpc, Stopwatch.Frequency), Classify(colors));
+            return result;
+        }
+
+        public void Dispose()
+        {
+            if (handle != IntPtr.Zero)
+            {
+                close(handle);
+                handle = IntPtr.Zero;
+            }
+            if (library != IntPtr.Zero)
+            {
+                FreeLibrary(library);
+                library = IntPtr.Zero;
+            }
+        }
+    }
+
+    private struct WgcFrame
+    {
+        public readonly long Source, ReadCompleted;
+        public readonly Marker Paint;
+        public WgcFrame(long source, long read, Marker paint)
+        {
+            Source = source;
+            ReadCompleted = read;
+            Paint = paint;
+        }
+    }
+
+    // WGC SystemRelativeTime is QPC time expressed in 100 ns TimeSpan units.
+    // Keep the sample source and the independent native read-complete QPC separate.
+    private static long Qpc100ns(long ticks, long frequency)
+    {
+        if (ticks <= 0 || frequency <= 0)
+            return 0;
+        decimal units = (decimal)ticks * 10000000m / frequency;
+        return units > Int64.MaxValue ? 0 : (long)units;
+    }
+
+    private static long Now100ns()
+    {
+        return Qpc100ns(Stopwatch.GetTimestamp(), Stopwatch.Frequency);
+    }
+
+    // Keep one extra 100 ns unit clear of either endpoint's quantization.
+    private static bool Later(long next, long previous)
+    {
+        return previous >= 0 && next > previous && next - previous >= 2;
+    }
+
+    private static bool Fresh(WgcFrame frame, Marker expected, long after)
+    {
+        return frame.Paint == expected && Later(frame.Source, after) &&
+               Later(frame.ReadCompleted, frame.Source);
+    }
+
+    private static bool WgcOrder(WgcFrame before, long submit, long release, WgcFrame first,
+                                 long secondPaint, WgcFrame second)
+    {
+        return Fresh(before, Marker.Before, 0) && Later(submit, before.ReadCompleted) &&
+               Later(release, submit) && Fresh(first, Marker.After, release) &&
+               Later(secondPaint, first.ReadCompleted) && Fresh(second, Marker.AfterSecond, secondPaint);
+    }
+
+    private static bool WgcPattern(WgcReader capture, Fixture form, IntPtr hwnd, uint owner,
+                                   Rectangle placement, Marker expected, long after, out WgcFrame frame)
+    {
+        var limit = Stopwatch.StartNew();
+        while (limit.ElapsedMilliseconds < 1600)
+        {
+            Application.DoEvents();
+            if (form.IsDisposed || form.Unexpected || !Guard(form, hwnd, owner, placement, true))
+                break;
+            int status = capture.Read(out frame);
+            if (status < 0 || !Guard(form, hwnd, owner, placement, true))
+                break;
+            if (status == 1 && Fresh(frame, expected, after))
+                return true;
+            Thread.Sleep(10);
+        }
+        frame = new WgcFrame();
+        return false;
+    }
+
+    private static bool WgcSelfcheck()
+    {
+        var before = new WgcFrame(20, 24, Marker.Before);
+        var first = new WgcFrame(40, 44, Marker.After);
+        var second = new WgcFrame(60, 64, Marker.AfterSecond);
+        return Qpc100ns(5, 3) == 16666666 && Qpc100ns(0, 3) == 0 && Qpc100ns(5, 0) == 0 &&
+            Qpc100ns(Int64.MaxValue, 1) == 0 && Classify(Expand(AfterSecond)) == Marker.AfterSecond &&
+            WgcOrder(before, 28, 32, first, 52, second) &&
+            !WgcOrder(before, 24, 32, first, 52, second) &&
+            !WgcOrder(before, 28, 0, first, 52, second) &&
+            !WgcOrder(before, 28, 32, new WgcFrame(0, 44, Marker.After), 52, second) &&
+            !WgcOrder(before, 28, 32, new WgcFrame(31, 44, Marker.After), 52, second) &&
+            !WgcOrder(before, 28, 32, new WgcFrame(33, 44, Marker.After), 52, second) &&
+            !WgcOrder(before, 28, 32, new WgcFrame(40, 39, Marker.After), 52, second) &&
+            !WgcOrder(before, 28, 32, first, 52, new WgcFrame(40, 64, Marker.AfterSecond)) &&
+            !WgcOrder(before, 28, 32, first, 52, new WgcFrame(60, 64, Marker.After));
+    }
+
+    private static Result WgcAfter(Fixture form, IntPtr hwnd, uint owner, Rectangle placement,
+                                   WgcReader capture, WgcFrame baseline, long submit)
+    {
+        WgcFrame after1, after2;
+        long release = form.Release;
+        if (!WgcPattern(capture, form, hwnd, owner, placement, Marker.After, release, out after1))
+            return Result.CaptureClockUnverified;
+        // Require a different paint after the first observed capture instead of
+        // counting the same after-colored frame twice.
+        long secondPaint = form.AdvanceWgcPaint();
+        if (!WgcPattern(capture, form, hwnd, owner, placement, Marker.AfterSecond, secondPaint, out after2) ||
+            !WgcOrder(baseline, submit, release, after1, secondPaint, after2))
+            return Result.CaptureClockUnverified;
+
+        // Reject an actual old source stamp even if the age at read completion
+        // and the purported content look like a fresh frame. Also exercise a
+        // wrong client extent against the live owned HWND guard, without reading it.
+        if (WgcOrder(baseline, submit, release, after1, secondPaint,
+                     new WgcFrame(after1.Source, after2.ReadCompleted, Marker.AfterSecond)) ||
+            Guard(form, hwnd, owner, new Rectangle(placement.X, placement.Y, CanvasWidth + 1,
+                                                   CanvasHeight), true))
+            return Result.ControlProofFailed;
+        return Result.Verified;
+    }
+
+    private static Result ScreenAndInput(bool keyOnly, string wgcPath)
     {
         if (!Interactive())
             return Result.NotInteractive;
@@ -368,7 +571,7 @@ public static class UrgalDesktopCanary
                 owner = (uint)p.Id;
             int token = Guid.NewGuid().GetHashCode() & 0x7fffffff;
             token = token != 0 ? token : 1;
-            using (var form = new Fixture(placement.Location, token, keyOnly))
+            using (var form = new Fixture(placement.Location, token, keyOnly, wgcPath != null))
             {
                 if (!Interactive())
                     return Result.NotInteractive;
@@ -382,69 +585,91 @@ public static class UrgalDesktopCanary
                 }
                 if (!Guard(form, hwnd, owner, placement, true))
                     return Result.WindowUnverified;
-                Marker baseline1 = Pattern(form, hwnd, owner, placement, Marker.Before);
-                Thread.Sleep(35);
-                Marker baseline2 = Pattern(form, hwnd, owner, placement, Marker.Before);
-                if (baseline1 != Marker.Before || baseline2 != Marker.Before)
-                    return Result.BaselineUnverified;
-                if (Verify(baseline1, baseline2, form.Downs, form.Ups, form.Unexpected, Marker.After, Marker.After)
-                    != Proof.InputMissing)
-                    return Result.ControlProofFailed;  // Omit input even with a hypothetical matching after image.
-
-                var point = new NativePoint(placement.Left + X, placement.Top + Y);
-                if (keyOnly)
+                if (wgcPath == null)
+                    return CheckGeneratedForm(form, hwnd, owner, placement, keyOnly, token, null);
+                using (var capture = WgcReader.Open(wgcPath, hwnd))
                 {
-                    if (!Guard(form, hwnd, owner, placement, true) || !LReady() ||
-                        !Guard(form, hwnd, owner, placement, true))
-                        return Result.InputGuardRejected;
+                    return capture == null ? Result.CaptureUnavailable :
+                        CheckGeneratedForm(form, hwnd, owner, placement, true, token, capture);
                 }
-                else if (!Guard(form, hwnd, owner, placement, true) || !SetCursorPos(point.X, point.Y) ||
-                    !Guard(form, hwnd, owner, placement, true) || !PointerAt(point) ||
-                    WindowFromPoint(point) != hwnd || GetForegroundWindow() != hwnd || GetFocus() != hwnd)
-                    return Result.InputGuardRejected;
-                form.Armed = true;
-                int size = Marshal.SizeOf(typeof(Input));
-                var pair = keyOnly
-                    ? new Input[] { Keyboard(false, token), Keyboard(true, token) }
-                    : new Input[] { Mouse(LeftDown, token), Mouse(LeftUp, token) };
-                uint sent = SendInput((uint)pair.Length, pair, size);
-                if (sent != pair.Length)
-                {
-                    // Never send a second down. Best-effort release only
-                    // if the first event was inserted and ownership still holds.
-                    if (sent == 1 && (keyOnly || PointerAt(point)) && Guard(form, hwnd, owner, placement, true))
-                        SendInput(1, new Input[] { pair[1] }, size);
-                    return Result.InputInjectionFailed;
-                }
-
-                var inputTime = Stopwatch.StartNew();
-                while (inputTime.ElapsedMilliseconds < 900 && form.Ups == 0 && !form.Unexpected)
-                {
-                    Application.DoEvents();
-                    if (!Guard(form, hwnd, owner, placement, true))
-                        return Result.InputGuardRejected;
-                    Thread.Sleep(20);
-                }
-                form.Armed = false;
-                if (form.Unexpected || form.Downs != 1 || form.Ups != 1)
-                    return Result.InputUnreceived;
-                Marker after1 = Pattern(form, hwnd, owner, placement, Marker.After);
-                Thread.Sleep(35);
-                Marker after2 = Pattern(form, hwnd, owner, placement, Marker.After);
-                if (Verify(baseline1, baseline2, form.Downs, form.Ups, form.Unexpected, after1, after2)
-                    != Proof.Verified)
-                    return Result.AfterUnverified;
-                // Replay of one old *physical* sample must fail, despite the real,
-                // token-tagged click and the other verified fresh after reading.
-                if (Verify(baseline1, baseline2, form.Downs, form.Ups, false, baseline1, after2)
-                    != Proof.AfterMissing ||
-                    Verify(baseline1, baseline2, form.Downs, form.Ups, false, after1, baseline2)
-                    != Proof.AfterMissing)
-                    return Result.ControlProofFailed;
-                return Result.Verified;
             }
         }
         finally { SetThreadDpiAwarenessContext(previousDpi); }
+    }
+
+    private static Result CheckGeneratedForm(Fixture form, IntPtr hwnd, uint owner, Rectangle placement,
+                                             bool keyOnly, int token, WgcReader capture)
+    {
+        Marker baseline1 = Marker.Unverified, baseline2 = Marker.Unverified;
+        WgcFrame baseline = new WgcFrame();
+        if (capture == null)
+        {
+            baseline1 = Pattern(form, hwnd, owner, placement, Marker.Before);
+            Thread.Sleep(35);
+            baseline2 = Pattern(form, hwnd, owner, placement, Marker.Before);
+            if (baseline1 != Marker.Before || baseline2 != Marker.Before)
+                return Result.BaselineUnverified;
+            if (Verify(baseline1, baseline2, form.Downs, form.Ups, form.Unexpected, Marker.After, Marker.After)
+                != Proof.InputMissing)
+                return Result.ControlProofFailed;
+        }
+        else if (!WgcPattern(capture, form, hwnd, owner, placement, Marker.Before, 0, out baseline))
+            return Result.CaptureClockUnverified;
+
+        var point = new NativePoint(placement.Left + X, placement.Top + Y);
+        if (keyOnly)
+        {
+            if (!Guard(form, hwnd, owner, placement, true) || !LReady() ||
+                !Guard(form, hwnd, owner, placement, true))
+                return Result.InputGuardRejected;
+        }
+        else if (!Guard(form, hwnd, owner, placement, true) || !SetCursorPos(point.X, point.Y) ||
+            !Guard(form, hwnd, owner, placement, true) || !PointerAt(point) ||
+            WindowFromPoint(point) != hwnd || GetForegroundWindow() != hwnd || GetFocus() != hwnd)
+            return Result.InputGuardRejected;
+        form.Armed = true;
+        int size = Marshal.SizeOf(typeof(Input));
+        var pair = keyOnly
+            ? new Input[] { Keyboard(false, token), Keyboard(true, token) }
+            : new Input[] { Mouse(LeftDown, token), Mouse(LeftUp, token) };
+        long submit = capture != null ? Now100ns() : 0;
+        uint sent = SendInput((uint)pair.Length, pair, size);
+        if (sent != pair.Length)
+        {
+            // Never send a second down. Best-effort release only
+            // if the first event was inserted and ownership still holds.
+            if (sent == 1 && (keyOnly || PointerAt(point)) && Guard(form, hwnd, owner, placement, true))
+                SendInput(1, new Input[] { pair[1] }, size);
+            return Result.InputInjectionFailed;
+        }
+
+        var inputTime = Stopwatch.StartNew();
+        while (inputTime.ElapsedMilliseconds < 900 && form.Ups == 0 && !form.Unexpected)
+        {
+            Application.DoEvents();
+            if (!Guard(form, hwnd, owner, placement, true))
+                return Result.InputGuardRejected;
+            Thread.Sleep(20);
+        }
+        form.Armed = false;
+        if (form.Unexpected || form.Downs != 1 || form.Ups != 1)
+            return Result.InputUnreceived;
+        if (capture != null)
+            return WgcAfter(form, hwnd, owner, placement, capture, baseline, submit);
+        Marker after1 = Pattern(form, hwnd, owner, placement, Marker.After);
+        Thread.Sleep(35);
+        Marker after2 = Pattern(form, hwnd, owner, placement, Marker.After);
+        if (Verify(baseline1, baseline2, form.Downs, form.Ups, form.Unexpected, after1, after2)
+            != Proof.Verified)
+            return Result.AfterUnverified;
+        // Replay of one old *physical* sample must fail, despite the real,
+        // token-tagged click and the other verified fresh after reading.
+        if (Verify(baseline1, baseline2, form.Downs, form.Ups, false, baseline1, after2)
+            != Proof.AfterMissing ||
+            Verify(baseline1, baseline2, form.Downs, form.Ups, false, after1, baseline2)
+            != Proof.AfterMissing)
+            return Result.ControlProofFailed;
+        return Result.Verified;
     }
 
     private static int[] Expand(int[] src)
@@ -516,11 +741,30 @@ public static class UrgalDesktopCanary
                 return Result.SelfcheckPassed;
             if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
                 return Result.NotInteractive;
-            return ScreenAndInput(keyOnly);
+            return ScreenAndInput(keyOnly, null);
         }
         catch (Exception)
         {
             return Result.InternalError;
         }
     }
+    public static Result RunWgc(bool selfcheckOnly, string library)
+    {
+        try
+        {
+            if (!KeyboardSelfcheck() || !Selfcheck() || !WgcSelfcheck())
+                return Result.ControlProofFailed;
+            if (selfcheckOnly)
+                return Result.SelfcheckPassed;
+            if (!Stopwatch.IsHighResolution || Thread.CurrentThread.GetApartmentState() != ApartmentState.STA ||
+                String.IsNullOrEmpty(library))
+                return Result.CaptureUnavailable;
+            return ScreenAndInput(true, library);
+        }
+        catch (Exception)
+        {
+            return Result.InternalError;
+        }
+    }
+
 }
