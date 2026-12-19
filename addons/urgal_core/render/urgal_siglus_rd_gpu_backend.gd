@@ -443,6 +443,7 @@ layout(set = 0, binding = 0, std430) buffer TargetBuf { uint target_px[]; };
 layout(set = 0, binding = 1, std430) readonly buffer TexBuf { uint tex_px[]; };
 layout(set = 0, binding = 2, std430) readonly buffer VertsBuf { float vdata[]; };
 layout(set = 0, binding = 3, std430) readonly buffer ParamsBuf { vec4 p[2]; };
+layout(set = 0, binding = 4, std430) buffer StencilBuf { uint stencil_px[]; };
 
 """ + _GLSL_COMMON + """
 
@@ -468,6 +469,10 @@ float edge_fn(vec2 a, vec2 b, vec2 c) {
 	return (c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x);
 }
 
+bool is_top_left_edge(vec2 a, vec2 b) {
+	return (b.y > a.y) || (b.y == a.y && b.x < a.x);
+}
+
 vec4 native_texture_stage(vec4 input_c, uint blend_mode) {
 	vec3 rgb = input_c.rgb;
 	float alpha = input_c.a;
@@ -483,6 +488,30 @@ vec4 native_texture_stage(vec4 input_c, uint blend_mode) {
 	return vec4(rgb, alpha);
 }
 
+vec4 native_blend_apply(vec4 dst_c, vec4 c, uint blend_mode) {
+	uint low = blend_mode & 0xFF0Fu;
+	uint mode = (low <= 5u) ? low : 0u;
+	vec3 out_rgb;
+	float out_a;
+	if (mode == 1u) {
+		out_rgb = dst_c.rgb + c.rgb * c.a;
+		out_a = dst_c.a;
+	} else if (mode == 2u || mode == 5u) {
+		out_rgb = dst_c.rgb - c.rgb * c.a;
+		out_a = dst_c.a;
+	} else if (mode == 3u) {
+		out_rgb = c.rgb * dst_c.rgb + dst_c.rgb * (1.0 - c.a);
+		out_a = dst_c.a;
+	} else if (mode == 4u) {
+		out_rgb = c.rgb * (1.0 - dst_c.rgb) + dst_c.rgb;
+		out_a = dst_c.a;
+	} else {
+		out_rgb = c.rgb * c.a + dst_c.rgb * (1.0 - c.a);
+		out_a = c.a + dst_c.a * (1.0 - c.a);
+	}
+	return vec4(clamp(out_rgb, 0.0, 1.0), clamp(out_a, 0.0, 1.0));
+}
+
 void main() {
 	int fb_w = int(p[0].x);
 	int fb_h = int(p[0].y);
@@ -493,27 +522,46 @@ void main() {
 	int tex_w = int(p[0].z);
 	int tex_h = int(p[0].w);
 	int tri_count = int(p[1].x);
-	uint blend_mode = uint(p[1].y + 0.5);
+	uint default_bm = uint(p[1].y + 0.5);
+	int stencil_mode = int(p[1].z + 0.5); // 0=color, 1=mask_inc, 2=mask_dec, 3=stenciled_color
+	uint stencil_ref = uint(p[1].w + 0.5);
 
 	vec2 sample_pt = vec2(float(px) + 0.5, float(py) + 0.5);
 	int didx = py * fb_w + px;
 	vec4 dst_c = unpack_rgba8(target_px[didx]);
+	uint st_val = (stencil_mode != 0) ? stencil_px[didx] : 0u;
+
+	if (stencil_mode == 3 && st_val != stencil_ref) {
+		return;
+	}
 
 	for (int t = 0; t < tri_count; t++) {
-		int b0 = (t * 3 + 0) * 16;
-		int b1 = (t * 3 + 1) * 16;
-		int b2 = (t * 3 + 2) * 16;
+		int b0 = (t * 3 + 0) * 18;
+		int b1 = (t * 3 + 1) * 18;
+		int b2 = (t * 3 + 2) * 18;
 
-		vec2 s0 = vec2((vdata[b0 + 0] * 0.5 + 0.5) * float(fb_w), (0.5 - vdata[b0 + 1] * 0.5) * float(fb_h));
-		vec2 s1 = vec2((vdata[b1 + 0] * 0.5 + 0.5) * float(fb_w), (0.5 - vdata[b1 + 1] * 0.5) * float(fb_h));
-		vec2 s2 = vec2((vdata[b2 + 0] * 0.5 + 0.5) * float(fb_w), (0.5 - vdata[b2 + 1] * 0.5) * float(fb_h));
+		// Snap screen-space vertices to the 8-bit Vulkan/D3D11 subpixel grid (1/256 px)
+		// to match hardware rasterization and prevent float-rounding cracks on shared diagonals/edges.
+		vec2 s0 = round(vec2((vdata[b0 + 0] * 0.5 + 0.5) * float(fb_w), (0.5 - vdata[b0 + 1] * 0.5) * float(fb_h)) * 256.0) / 256.0;
+		vec2 s1 = round(vec2((vdata[b1 + 0] * 0.5 + 0.5) * float(fb_w), (0.5 - vdata[b1 + 1] * 0.5) * float(fb_h)) * 256.0) / 256.0;
+		vec2 s2 = round(vec2((vdata[b2 + 0] * 0.5 + 0.5) * float(fb_w), (0.5 - vdata[b2 + 1] * 0.5) * float(fb_h)) * 256.0) / 256.0;
 
 		float area = edge_fn(s0, s1, s2);
 		if (abs(area) < 1e-6) continue;
+		if (area < 0.0) {
+			vec2 tmp_s = s1; s1 = s2; s2 = tmp_s;
+			int tmp_b = b1; b1 = b2; b2 = tmp_b;
+			area = -area;
+		}
 		float w0 = edge_fn(s1, s2, sample_pt);
 		float w1 = edge_fn(s2, s0, sample_pt);
 		float w2 = edge_fn(s0, s1, sample_pt);
-		bool inside = (area > 0.0) ? (w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0) : (w0 <= 0.0 && w1 <= 0.0 && w2 <= 0.0);
+		bool tl0 = is_top_left_edge(s1, s2);
+		bool tl1 = is_top_left_edge(s2, s0);
+		bool tl2 = is_top_left_edge(s0, s1);
+		bool inside = (tl0 ? (w0 >= 0.0) : (w0 > 0.0))
+			&& (tl1 ? (w1 >= 0.0) : (w1 > 0.0))
+			&& (tl2 ? (w2 >= 0.0) : (w2 > 0.0));
 		if (!inside) continue;
 
 		float l0 = w0 / area;
@@ -521,29 +569,43 @@ void main() {
 		float l2 = w2 / area;
 
 		vec2 mod_pos = l0 * vec2(vdata[b0 + 2], vdata[b0 + 3]) + l1 * vec2(vdata[b1 + 2], vdata[b1 + 3]) + l2 * vec2(vdata[b2 + 2], vdata[b2 + 3]);
-		vec4 clip_rect = vec4(vdata[b0 + 10], vdata[b0 + 11], vdata[b0 + 12], vdata[b0 + 13]);
-		if (mod_pos.x < clip_rect.x || mod_pos.y < clip_rect.y || mod_pos.x > clip_rect.z || mod_pos.y > clip_rect.w) continue;
+		vec4 clip_rect = vec4(vdata[b0 + 11], vdata[b0 + 12], vdata[b0 + 13], vdata[b0 + 14]);
+		if (mod_pos.x < clip_rect.x - 1e-5 || mod_pos.y < clip_rect.y - 1e-5 || mod_pos.x > clip_rect.z + 1e-5 || mod_pos.y > clip_rect.w + 1e-5) continue;
 
 		vec2 uv = l0 * vec2(vdata[b0 + 4], vdata[b0 + 5]) + l1 * vec2(vdata[b1 + 4], vdata[b1 + 5]) + l2 * vec2(vdata[b2 + 4], vdata[b2 + 5]);
 		vec4 vcol = l0 * vec4(vdata[b0 + 6], vdata[b0 + 7], vdata[b0 + 8], vdata[b0 + 9])
 			+ l1 * vec4(vdata[b1 + 6], vdata[b1 + 7], vdata[b1 + 8], vdata[b1 + 9])
 			+ l2 * vec4(vdata[b2 + 6], vdata[b2 + 7], vdata[b2 + 8], vdata[b2 + 9]);
 
-		vec4 c = sample_tex(tex_w, tex_h, uv.x, uv.y) * vcol;
-		if (vdata[b0 + 15] > 0.5) {
-			c.a = clamp(c.a * vdata[b0 + 14], 0.0, 1.0);
+		uint bm = uint(vdata[b0 + 10] + 0.5);
+		if (bm == 0u && default_bm != 0u) {
+			bm = default_bm;
 		}
-		c = native_texture_stage(c, blend_mode);
+		vec4 c = sample_tex(tex_w, tex_h, uv.x, uv.y) * vcol;
+		if (vdata[b0 + 17] > 0.5) {
+			c.a = clamp(c.a * vdata[b0 + 15] + vdata[b0 + 16], 0.0, 1.0);
+		}
+		c = native_texture_stage(c, bm);
 		if (c.a <= 0.003) continue;
 
-		uint low = blend_mode & 0xFF0Fu;
-		if (low == 1u) { // Additive
-			dst_c = vec4(clamp(dst_c.rgb + c.rgb * c.a, 0.0, 1.0), clamp(dst_c.a + c.a, 0.0, 1.0));
+		if (stencil_mode == 1) {
+			if (st_val == stencil_ref) {
+				st_val = min(st_val + 1u, 255u);
+			}
+		} else if (stencil_mode == 2) {
+			if (st_val == stencil_ref) {
+				st_val = (st_val > 0u) ? (st_val - 1u) : 0u;
+			}
 		} else {
-			dst_c = alpha_over_rgba(dst_c, c);
+			dst_c = native_blend_apply(dst_c, c, bm);
 		}
 	}
-	target_px[didx] = pack_rgba8(dst_c);
+
+	if (stencil_mode == 1 || stencil_mode == 2) {
+		stencil_px[didx] = st_val;
+	} else {
+		target_px[didx] = pack_rgba8(dst_c);
+	}
 }
 """
 
@@ -799,6 +861,25 @@ func dispatch_mesh_3d(
 	return {"ok": true}
 
 
+func invalidate_texture(tex_key: String) -> void:
+	if _rd == null or tex_key.is_empty():
+		return
+	if _tex_rids.has(tex_key):
+		var old_rid: RID = _tex_rids[tex_key]
+		if old_rid.is_valid():
+			_rd.free_rid(old_rid)
+		_tex_rids.erase(tex_key)
+
+
+func create_stencil_buffer(fb_w: int, fb_h: int, initial_ref: int) -> RID:
+	var count: int = maxi(1, fb_w * fb_h)
+	var arr := PackedInt32Array()
+	arr.resize(count)
+	arr.fill(initial_ref)
+	var bytes: PackedByteArray = arr.to_byte_array()
+	return _rd.storage_buffer_create(bytes.size(), bytes)
+
+
 func dispatch_emote_sprite(
 	target_rid: RID,
 	fb_w: int,
@@ -806,11 +887,13 @@ func dispatch_emote_sprite(
 	tex_key: String,
 	textures: Dictionary,
 	verts_f32: PackedFloat32Array,
-	params_f32: PackedFloat32Array
+	params_f32: PackedFloat32Array,
+	stencil_rid: RID = RID()
 ) -> Dictionary:
 	if not is_ready():
 		return {"ok": false, "error": "RD backend not initialized"}
 	var tex_rid: RID = _ensure_tex_rid(tex_key, textures)
+	var st_rid: RID = stencil_rid if stencil_rid.is_valid() else _dummy_rid
 	var v_bytes: PackedByteArray = verts_f32.to_byte_array()
 	if v_bytes.is_empty():
 		return {"ok": true}
@@ -822,6 +905,7 @@ func dispatch_emote_sprite(
 		_make_storage_uniform(1, tex_rid),
 		_make_storage_uniform(2, v_rid),
 		_make_storage_uniform(3, p_rid),
+		_make_storage_uniform(4, st_rid),
 	]
 	var uset: RID = _rd.uniform_set_create(uniforms, _emote_shader, 0)
 	var cl: int = _rd.compute_list_begin()

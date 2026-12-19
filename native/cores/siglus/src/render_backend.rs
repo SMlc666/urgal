@@ -11,7 +11,13 @@
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+
+use eluna::{
+    EmoteDrawFrameInfo, EmoteDrawPass, EmoteMeshPatch, EmoteStaticScene, EmoteStaticSprite,
+};
+use siglus_scene_vm::emote::EmoteRenderPacket;
 use std::sync::Arc;
 
 use siglus_scene_vm::assets::RgbaImage;
@@ -250,7 +256,15 @@ fn append_siglus_sprite_command(
             let key = format!("img_{h_str}");
             (im.width, im.height, Some(h_str), Some(key))
         }
-        None => (0, 0, None, None),
+        None => match sp.emote_render.as_deref() {
+            Some(emote) => (
+                emote.width,
+                emote.height,
+                None,
+                Some(format!("rt_emote_{}", emote.render_id)),
+            ),
+            None => (0, 0, None, None),
+        },
     };
     let mask_img = sp.mask_image_id.as_ref().and_then(|h| ctx.images.get(h));
     let (mask_key, mask_center_x, mask_center_y) = match mask_img.as_deref() {
@@ -262,7 +276,9 @@ fn append_siglus_sprite_command(
     };
     let (explicit_w, explicit_h) = resolve_sprite_dimensions(
         sp,
-        img.as_deref().map(|im| (im.width, im.height)),
+        img.as_deref()
+            .map(|im| (im.width, im.height))
+            .or_else(|| sp.emote_render.as_deref().map(|e| (e.width, e.height))),
         ctx.logical_width,
         ctx.logical_height,
     );
@@ -470,6 +486,365 @@ fn append_wipe_composite_command(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum EmoteTexRef {
+    Resource(u32),
+    Feedback,
+}
+
+struct EmoteStencilSourceOut {
+    texture: EmoteTexRef,
+    vertices: Vec<[f32; 18]>,
+}
+
+struct EmoteStencilGroupOut {
+    phase: u32,
+    sources: Vec<EmoteStencilSourceOut>,
+}
+
+struct EmoteDrawOut {
+    texture: EmoteTexRef,
+    vertices: Vec<[f32; 18]>,
+    blend_mode: u32,
+    blend_index: usize,
+    stencil_groups: Vec<EmoteStencilGroupOut>,
+    stencil_initial_reference: u32,
+    stencil_final_reference: u32,
+}
+
+fn emote_native_blend_index(blend_mode: u32) -> usize {
+    match blend_mode & 0xFF0F {
+        0..=5 => (blend_mode & 0xFF0F) as usize,
+        _ => 0,
+    }
+}
+
+fn emote_blend_name(blend_index: usize) -> &'static str {
+    match blend_index {
+        1 => "Add",
+        2 => "Sub",
+        3 => "Multiply",
+        4 => "Screen",
+        5 => "InvSub",
+        _ => "Normal",
+    }
+}
+
+fn emote_native_corner_color(sprite: &EmoteStaticSprite, packed: u32) -> [f32; 4] {
+    let r = ((packed >> 24) & 0xff) as f32 / 255.0;
+    let g = ((packed >> 16) & 0xff) as f32 / 255.0;
+    let b = ((packed >> 8) & 0xff) as f32 / 255.0;
+    let a = (packed & 0xff) as f32 / 255.0;
+    [r, g, b, (a * sprite.opacity).clamp(0.0, 1.0)]
+}
+
+fn emote_bilerp_color(corners: [[f32; 4]; 4], u: f32, v: f32) -> [f32; 4] {
+    let mut out = [0.0; 4];
+    for i in 0..4 {
+        let top = corners[0][i] + (corners[1][i] - corners[0][i]) * u;
+        let bottom = corners[2][i] + (corners[3][i] - corners[2][i]) * u;
+        out[i] = top + (bottom - top) * v;
+    }
+    out
+}
+
+fn emote_transform_point(sprite: &EmoteStaticSprite, point: [f32; 2]) -> [f32; 2] {
+    let sx = if sprite.scale_x.is_finite() {
+        sprite.scale_x
+    } else {
+        1.0
+    };
+    let sy = if sprite.scale_y.is_finite() {
+        sprite.scale_y
+    } else {
+        1.0
+    };
+    let angle = if sprite.rotation_degrees.is_finite() {
+        sprite.rotation_degrees.to_radians()
+    } else {
+        0.0
+    };
+    let (sin, cos) = angle.sin_cos();
+    let dx = (point[0] - sprite.center_x) * sx;
+    let dy = (point[1] - sprite.center_y) * sy;
+    let local = [
+        sprite.center_x + dx * cos - dy * sin,
+        sprite.center_y + dx * sin + dy * cos,
+    ];
+    let m = sprite.world_transform;
+    [
+        m[0] * local[0] + m[1] * local[1] + m[4],
+        m[2] * local[0] + m[3] * local[1] + m[5],
+    ]
+}
+
+fn emote_make_vertex(
+    packet: &EmoteRenderPacket,
+    sprite: &EmoteStaticSprite,
+    model_position: [f32; 2],
+    texcoord: [f32; 2],
+    color: [f32; 4],
+) -> [f32; 18] {
+    let clip_x = 2.0 * (model_position[0] - packet.rep_x - 0.5) / packet.width.max(1) as f32;
+    let clip_y = 2.0 * (0.5 - (model_position[1] + packet.rep_y)) / packet.height.max(1) as f32;
+    let clip_rect = sprite
+        .draw_frame_info
+        .clip_rect
+        .unwrap_or([-1.0e30, -1.0e30, 1.0e30, 1.0e30]);
+    let wipe_enabled = if sprite.draw_frame_info.stencil_wipe_enabled {
+        1.0
+    } else {
+        0.0
+    };
+    [
+        clip_x,
+        clip_y,
+        model_position[0],
+        model_position[1],
+        texcoord[0],
+        texcoord[1],
+        color[0],
+        color[1],
+        color[2],
+        color[3],
+        sprite.blend_mode as f32,
+        clip_rect[0],
+        clip_rect[1],
+        clip_rect[2],
+        clip_rect[3],
+        sprite.draw_frame_info.stencil_wipe_scale,
+        sprite.draw_frame_info.stencil_wipe_bias,
+        wipe_enabled,
+    ]
+}
+
+fn emote_mesh_vertices(
+    packet: &EmoteRenderPacket,
+    sprite: &EmoteStaticSprite,
+    mesh: &EmoteMeshPatch,
+) -> Vec<[f32; 18]> {
+    let div_x = mesh.division_x.max(1) as usize;
+    let div_y = mesh.division_y.max(1) as usize;
+    let left = sprite.left();
+    let top = sprite.top();
+    let corners = [
+        emote_native_corner_color(sprite, sprite.corner_colors[0]),
+        emote_native_corner_color(sprite, sprite.corner_colors[1]),
+        emote_native_corner_color(sprite, sprite.corner_colors[2]),
+        emote_native_corner_color(sprite, sprite.corner_colors[3]),
+    ];
+    let vertex_at = |ix: usize, iy: usize| {
+        let u = ix as f32 / div_x as f32;
+        let v = iy as f32 / div_y as f32;
+        let p = mesh.sample(u, v);
+        let pos = [left + p[0] * sprite.width, top + p[1] * sprite.height];
+        emote_make_vertex(
+            packet,
+            sprite,
+            emote_transform_point(sprite, pos),
+            [
+                sprite.uv_left + (sprite.uv_right - sprite.uv_left) * u,
+                sprite.uv_top + (sprite.uv_bottom - sprite.uv_top) * v,
+            ],
+            emote_bilerp_color(corners, u, v),
+        )
+    };
+    let mut verts = Vec::with_capacity(div_x * div_y * 6);
+    for y in 0..div_y {
+        for x in 0..div_x {
+            let tl = vertex_at(x, y);
+            let bl = vertex_at(x, y + 1);
+            let tr = vertex_at(x + 1, y);
+            let br = vertex_at(x + 1, y + 1);
+            verts.extend_from_slice(&[tl, bl, tr, tr, bl, br]);
+        }
+    }
+    verts
+}
+
+fn emote_sprite_vertices(packet: &EmoteRenderPacket, sprite: &EmoteStaticSprite) -> Vec<[f32; 18]> {
+    if let Some(mesh) = &sprite.mesh {
+        return emote_mesh_vertices(packet, sprite, mesh);
+    }
+    let left = sprite.left();
+    let right = sprite.right();
+    let top = sprite.top();
+    let bottom = sprite.bottom();
+    let tl = emote_native_corner_color(sprite, sprite.corner_colors[0]);
+    let tr = emote_native_corner_color(sprite, sprite.corner_colors[1]);
+    let bl = emote_native_corner_color(sprite, sprite.corner_colors[2]);
+    let br = emote_native_corner_color(sprite, sprite.corner_colors[3]);
+    let make = |pos: [f32; 2], uv: [f32; 2], col: [f32; 4]| {
+        emote_make_vertex(packet, sprite, emote_transform_point(sprite, pos), uv, col)
+    };
+    vec![
+        make([left, top], [sprite.uv_left, sprite.uv_top], tl),
+        make([left, bottom], [sprite.uv_left, sprite.uv_bottom], bl),
+        make([right, top], [sprite.uv_right, sprite.uv_top], tr),
+        make([right, top], [sprite.uv_right, sprite.uv_top], tr),
+        make([left, bottom], [sprite.uv_left, sprite.uv_bottom], bl),
+        make([right, bottom], [sprite.uv_right, sprite.uv_bottom], br),
+    ]
+}
+
+fn emote_stencil_groups(
+    packet: &EmoteRenderPacket,
+    scene: &EmoteStaticScene,
+    key_to_sprite: &HashMap<Vec<u64>, &EmoteStaticSprite>,
+    layer_infos: &HashMap<Vec<u64>, &EmoteDrawFrameInfo>,
+    sprite: &EmoteStaticSprite,
+) -> (Vec<EmoteStencilGroupOut>, u32, u32) {
+    let mut chain = Vec::<&EmoteDrawFrameInfo>::new();
+    let mut cursor = sprite.draw_frame_info.stencil_parent_native_key.as_ref();
+    let mut visited = HashSet::<Vec<u64>>::new();
+    while let Some(key) = cursor {
+        if !visited.insert(key.clone()) {
+            break;
+        }
+        let Some(info) = layer_infos.get(key).copied() else {
+            break;
+        };
+        if matches!(info.stencil_phase, 1 | 2) {
+            chain.push(info);
+        }
+        cursor = info.stencil_parent_native_key.as_ref();
+    }
+    if chain.is_empty() {
+        return (Vec::new(), 0, 0);
+    }
+    let initial_ref: u32 = if chain.iter().any(|info| info.stencil_phase == 2) {
+        1
+    } else {
+        0
+    };
+    let mut final_ref = initial_ref;
+    let mut groups = Vec::new();
+    for phase in [1i64, 2i64] {
+        for info in chain
+            .iter()
+            .copied()
+            .filter(|info| info.stencil_phase == phase)
+        {
+            let source_keys = if (info.stencil_type & 4) != 0 {
+                scene
+                    .composite_mask_sources_by_key
+                    .get(&info.native_draw_key)
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                vec![info.native_draw_key.clone()]
+            };
+            let mut sources = Vec::new();
+            for key in source_keys {
+                let Some(source) = key_to_sprite.get(&key).copied() else {
+                    continue;
+                };
+                if !source.feedback_history
+                    && !packet.textures.contains_key(&source.texture_resource_index)
+                {
+                    continue;
+                }
+                let vertices = emote_sprite_vertices(packet, source);
+                if vertices.is_empty() {
+                    continue;
+                }
+                sources.push(EmoteStencilSourceOut {
+                    texture: if source.feedback_history {
+                        EmoteTexRef::Feedback
+                    } else {
+                        EmoteTexRef::Resource(source.texture_resource_index)
+                    },
+                    vertices,
+                });
+            }
+            groups.push(EmoteStencilGroupOut {
+                phase: phase as u32,
+                sources,
+            });
+            if phase == 1 {
+                final_ref = final_ref.saturating_add(1).min(255);
+            }
+        }
+    }
+    (groups, initial_ref, final_ref)
+}
+
+fn plan_emote_draws_for_ir(packet: &EmoteRenderPacket) -> Vec<EmoteDrawOut> {
+    let scene = packet.scene.as_ref();
+    let visible: Vec<&EmoteStaticSprite> = scene
+        .sprites
+        .iter()
+        .filter(|sprite| sprite.visible && sprite.opacity > 0.0)
+        .collect();
+    let mut key_to_sprite = HashMap::<Vec<u64>, &EmoteStaticSprite>::new();
+    for sprite in &visible {
+        key_to_sprite.insert(sprite.draw_frame_info.native_draw_key.clone(), *sprite);
+    }
+    let layer_infos: HashMap<Vec<u64>, &EmoteDrawFrameInfo> = scene
+        .layer_states
+        .iter()
+        .map(|state| {
+            (
+                state.draw_frame_info.native_draw_key.clone(),
+                &state.draw_frame_info,
+            )
+        })
+        .collect();
+
+    let mut draws = Vec::new();
+    for sprite in visible {
+        if matches!(
+            sprite.draw_frame_info.pass,
+            EmoteDrawPass::MaskGeneration | EmoteDrawPass::StencilCompositeMask
+        ) {
+            continue;
+        }
+        if !sprite.feedback_history && !packet.textures.contains_key(&sprite.texture_resource_index)
+        {
+            continue;
+        }
+        let (stencil_groups, initial_ref, final_ref) =
+            emote_stencil_groups(packet, scene, &key_to_sprite, &layer_infos, sprite);
+        let vertices = emote_sprite_vertices(packet, sprite);
+        if vertices.is_empty() {
+            continue;
+        }
+        draws.push(EmoteDrawOut {
+            texture: if sprite.feedback_history {
+                EmoteTexRef::Feedback
+            } else {
+                EmoteTexRef::Resource(sprite.texture_resource_index)
+            },
+            vertices,
+            blend_mode: sprite.blend_mode,
+            blend_index: emote_native_blend_index(sprite.blend_mode),
+            stencil_groups,
+            stencil_initial_reference: initial_ref,
+            stencil_final_reference: final_ref,
+        });
+    }
+    draws
+}
+
+fn push_emote_vertices_json(json: &mut String, verts: &[[f32; 18]]) {
+    json.push('[');
+    let mut first = true;
+    for v in verts {
+        for &f in v {
+            if !first {
+                json.push(',');
+            }
+            first = false;
+            if f.is_finite() {
+                let _ = write!(json, "{f}");
+            } else {
+                json.push_str("0.0");
+            }
+        }
+    }
+    json.push(']');
+}
+
 fn append_emote_compose_passes(
     json: &mut String,
     sprites: &[RenderSprite],
@@ -494,13 +869,83 @@ fn append_emote_compose_passes(
         }
         let pass_name = format!("emote_compose_{}", emote.render_id);
         let rt_name = format!("rt_emote_{}", emote.render_id);
+        let draws = plan_emote_draws_for_ir(emote);
+        let _ = write!(json, "{{\"clear_color\":[0.0,0.0,0.0,0.0],\"commands\":[");
+        for (di, draw) in draws.iter().enumerate() {
+            if di > 0 {
+                json.push(',');
+            }
+            let rgb_mul_2 = (draw.blend_mode & 0xF0) == 0x10;
+            let (tex0_key, is_feedback) = match draw.texture {
+                EmoteTexRef::Resource(idx) => {
+                    (Some(format!("emote_tex_{}_{idx}", emote.render_id)), false)
+                }
+                EmoteTexRef::Feedback => (None, true),
+            };
+            let stencil_phase = if draw.stencil_groups.is_empty() { 0 } else { 1 };
+            let _ = write!(
+                json,
+                "{{\"blend_state\":{{\"alpha_blend\":true,\"alpha_test\":false,\"blend\":\"{}\",\"blend_code\":{},\"blend_index\":{},\"culling\":false,\"rgb_mul_2\":{}}},\"depth_state\":{{\"depth_test\":false,\"depth_write\":false,\"stencil_final_reference\":{},\"stencil_initial_reference\":{},\"stencil_phase\":{}}},\"kind\":\"emote_sprite\",\"pass_name\":\"{pass_name}\",\"render_target\":\"{rt_name}\",\"scissor_rect\":null,\"texture_keys\":{{\"tex0\":",
+                emote_blend_name(draw.blend_index),
+                draw.blend_mode,
+                draw.blend_index,
+                if rgb_mul_2 { "true" } else { "false" },
+                draw.stencil_final_reference,
+                draw.stencil_initial_reference,
+                stencil_phase,
+            );
+            push_json_opt_str(json, tex0_key.as_deref());
+            let _ = write!(
+                json,
+                "}},\"transform\":{{\"explicit_height\":{},\"explicit_width\":{},\"fit\":\"PixelRect\",\"rotate\":0.0,\"scale_x\":1.0,\"scale_y\":1.0,\"size_mode\":\"Explicit\",\"src_clip\":null,\"x\":0,\"y\":0,\"z\":0.0}},\"uniforms\":{{\"blend_index\":{},\"blend_mode\":{},\"emote_height\":{},\"emote_width\":{},\"frame_index\":{},\"is_feedback\":{},\"render_id\":{},\"stencil_groups\":[",
+                emote.height,
+                emote.width,
+                draw.blend_index,
+                draw.blend_mode,
+                emote.height,
+                emote.width,
+                ctx.frame_index,
+                if is_feedback { "true" } else { "false" },
+                emote.render_id,
+            );
+            for (gi, group) in draw.stencil_groups.iter().enumerate() {
+                if gi > 0 {
+                    json.push(',');
+                }
+                let _ = write!(json, "{{\"phase\":{},\"sources\":[", group.phase);
+                for (si, source) in group.sources.iter().enumerate() {
+                    if si > 0 {
+                        json.push(',');
+                    }
+                    let (src_tex, src_fb) = match source.texture {
+                        EmoteTexRef::Resource(idx) => {
+                            (Some(format!("emote_tex_{}_{idx}", emote.render_id)), false)
+                        }
+                        EmoteTexRef::Feedback => (None, true),
+                    };
+                    let _ = write!(
+                        json,
+                        "{{\"is_feedback\":{},\"tex0\":",
+                        if src_fb { "true" } else { "false" }
+                    );
+                    push_json_opt_str(json, src_tex.as_deref());
+                    json.push_str(",\"vertices\":");
+                    push_emote_vertices_json(json, &source.vertices);
+                    json.push('}');
+                }
+                json.push_str("]}");
+            }
+            let _ = write!(json, "],\"version\":{},\"vertices\":", emote.version);
+            push_emote_vertices_json(json, &draw.vertices);
+            json.push_str("}}");
+            *total_cmds = total_cmds.saturating_add(1);
+        }
         let _ = write!(
             json,
-            "{{\"clear_color\":[0.0,0.0,0.0,0.0],\"commands\":[{{\"blend_state\":{{\"alpha_blend\":true,\"alpha_test\":false,\"blend\":\"Normal\",\"blend_code\":0,\"culling\":false,\"rgb_mul_2\":false}},\"depth_state\":{{\"depth_test\":false,\"depth_write\":false,\"stencil_final_reference\":0,\"stencil_initial_reference\":0,\"stencil_phase\":0}},\"kind\":\"emote_sprite\",\"pass_name\":\"{pass_name}\",\"render_target\":\"{rt_name}\",\"scissor_rect\":null,\"texture_keys\":{{\"tex0\":null}},\"transform\":{{\"explicit_height\":{},\"explicit_width\":{},\"fit\":\"PixelRect\",\"rotate\":0.0,\"scale_x\":1.0,\"scale_y\":1.0,\"size_mode\":\"Explicit\",\"src_clip\":null,\"x\":0,\"y\":0,\"z\":0.0}},\"uniforms\":{{\"frame_index\":{},\"render_id\":{},\"version\":{}}}}}],\"name\":\"{pass_name}\",\"render_target\":\"{rt_name}\"}}",
-            emote.height, emote.width, ctx.frame_index, emote.render_id, emote.version
+            "],\"name\":\"{pass_name}\",\"render_target\":\"{rt_name}\",\"target_size\":[{},{}]}}",
+            emote.width, emote.height
         );
         *emitted_passes += 1;
-        *total_cmds = total_cmds.saturating_add(1);
     }
 }
 

@@ -21,7 +21,9 @@ required-features = ["wgpu-oracle"]
 
 [dependencies]
 anyhow = "1"
+eluna = { package = "eluna_rs", git = "https://github.com/xmoezzz/siglus_rs.git", rev = "04deac3433ded8b9847eb930cbdcf8249e2e39b5" }
 env_logger = { version = "0.11", optional = true }
+flate2 = "1"
 pollster = { version = "0.3", optional = true }
 winit = { version = "=0.31.0-beta.3", optional = true }
 avg32 = { git = "https://github.com/xmoezzz/siglus_rs.git", rev = "04deac3433ded8b9847eb930cbdcf8249e2e39b5", default-features = false }

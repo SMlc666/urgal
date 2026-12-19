@@ -15,6 +15,7 @@ pub mod audio_pull;
 pub mod engine_host;
 pub mod fixture;
 pub mod render_backend;
+pub mod synthetic_psb;
 pub mod vfs_bridge;
 
 use core::ffi::c_char;
