@@ -1030,18 +1030,20 @@ mod tests {
 
             let mut ir_view = UrgalRenderIrViewV1 {
                 struct_size: size_of::<UrgalRenderIrViewV1>() as u32,
-                schema_version: 0,
-                generation: 0,
+                ir_version: 0,
                 command_count: 0,
-                reserved: 0,
-                json_utf8: core::ptr::null(),
-                json_len: 0,
+                texture_count: 0,
+                generation: 0,
+                command_bytes: core::ptr::null(),
+                command_byte_len: 0,
+                textures: core::ptr::null(),
             };
             assert_eq!(
                 (api.acquire_render_ir.unwrap())(inst, &mut ir_view),
                 URGAL_CORE_OK
             );
-            let ir_bytes = core::slice::from_raw_parts(ir_view.json_utf8, ir_view.json_len);
+            let ir_bytes =
+                core::slice::from_raw_parts(ir_view.command_bytes, ir_view.command_byte_len);
             let ir_str = core::str::from_utf8(ir_bytes).expect("valid utf8");
             assert!(ir_str.contains("\"schema_version\":1"));
             assert!(ir_str.contains("\"logical_size\":[640,480]"));
