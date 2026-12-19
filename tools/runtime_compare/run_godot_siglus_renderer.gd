@@ -69,7 +69,7 @@ func _run() -> void:
 	if typeof(manifest_var) != TYPE_DICTIONARY:
 		_fail_and_quit("failed to read manifest.json from %s" % oracle_dir)
 		return
-	var manifest: Dictionary = manifest_var
+	var manifest: Dictionary = _coerce_json_ints(manifest_var)
 	var frame_count: int = int(manifest.get("frame_count", 0))
 	var width: int = int(manifest.get("width", 0))
 	var height: int = int(manifest.get("height", 0))
