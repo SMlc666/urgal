@@ -159,7 +159,8 @@ fn resample_linear(samples: &[f32], channels: u32, src_rate: u32, dst_rate: u32)
     if src_frames <= 1 {
         return samples.to_vec();
     }
-    let dst_frames = ((src_frames as u64) * u64::from(dst_rate) / u64::from(src_rate)).max(1) as usize;
+    let dst_frames =
+        ((src_frames as u64) * u64::from(dst_rate) / u64::from(src_rate)).max(1) as usize;
     let mut out = Vec::with_capacity(dst_frames * ch);
     let ratio = (src_rate as f64) / (dst_rate as f64);
     for df in 0..dst_frames {
@@ -209,7 +210,9 @@ pub fn encode_sine_wav_pcm16(
     let sr = sample_rate.max(1) as f32;
     for f in 0..duration_frames {
         let phase = (f as f32 / sr) * freq_hz * TAU;
-        let val = (phase.sin() * amp * 32767.0).round().clamp(-32768.0, 32767.0) as i16;
+        let val = (phase.sin() * amp * 32767.0)
+            .round()
+            .clamp(-32768.0, 32767.0) as i16;
         for _ in 0..ch {
             out.extend_from_slice(&val.to_le_bytes());
         }

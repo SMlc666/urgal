@@ -999,7 +999,9 @@ impl EngineHost {
                 ..
             } => {
                 if let Some(se) = self.cached_se_wav.as_deref() {
-                    let _ = self.audio.play_wav_bytes(AudioChannelKind::Se, se, 0.85, false);
+                    let _ = self
+                        .audio
+                        .play_wav_bytes(AudioChannelKind::Se, se, 0.85, false);
                 }
             }
             InputEvent::Pointer {
@@ -1007,7 +1009,9 @@ impl EngineHost {
                 ..
             } => {
                 if let Some(se) = self.cached_se_wav.as_deref() {
-                    let _ = self.audio.play_wav_bytes(AudioChannelKind::Se, se, 0.85, false);
+                    let _ = self
+                        .audio
+                        .play_wav_bytes(AudioChannelKind::Se, se, 0.85, false);
                 }
                 if let Some(voice) = self.cached_voice_wav.as_deref() {
                     let _ = self

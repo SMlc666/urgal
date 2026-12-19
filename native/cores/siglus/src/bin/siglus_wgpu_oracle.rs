@@ -390,7 +390,8 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
     sp_atlas_full.scale_x = 1.0;
     sp_atlas_full.scale_y = 1.0;
 
-    let mut sp_atlas_clipped = make_rect_sprite(quad_atlas.clone(), 16, 10, 16, 16, SpriteBlend::Normal);
+    let mut sp_atlas_clipped =
+        make_rect_sprite(quad_atlas.clone(), 16, 10, 16, 16, SpriteBlend::Normal);
     sp_atlas_clipped.src_clip = Some(ClipRect {
         left: 8,
         top: 0,
