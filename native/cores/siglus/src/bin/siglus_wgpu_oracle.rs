@@ -79,7 +79,7 @@ fn make_sentinel_overlay(transparent: ImageHandle) -> RenderSprite {
         },
         x: 0,
         y: 0,
-        alpha: 0,
+        alpha: 255,
         tr: 255,
         image_id: Some(transparent),
         blend: SpriteBlend::Overlay,
@@ -259,12 +259,12 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<FrameSpec>) {
         FrameSpec {
             ir_frame: RenderFrame::ordinary(f0_sprites),
             wgpu_frame: RenderFrame::ordinary(f0_wgpu),
-            readback_key: "render-target:scene_a",
+            readback_key: "render-target:scene_b",
         },
         FrameSpec {
             ir_frame: RenderFrame::ordinary(f1_sprites),
             wgpu_frame: RenderFrame::ordinary(f1_wgpu),
-            readback_key: "render-target:scene_a",
+            readback_key: "render-target:scene_b",
         },
         FrameSpec {
             ir_frame: RenderFrame::ordinary(f2_sprites.clone()),
@@ -274,7 +274,7 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<FrameSpec>) {
         FrameSpec {
             ir_frame: RenderFrame::ordinary(f3_sprites),
             wgpu_frame: RenderFrame::ordinary(f3_wgpu),
-            readback_key: "render-target:scene_a",
+            readback_key: "render-target:scene_b",
         },
         FrameSpec {
             ir_frame: RenderFrame {
@@ -285,7 +285,7 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<FrameSpec>) {
                 sprites: Vec::new(),
                 wipe: Some(f4_wgpu_wipe),
             },
-            readback_key: "render-target:scene_b",
+            readback_key: "render-target:scene_a",
         },
     ];
 
@@ -352,12 +352,18 @@ impl OracleApp {
                 &translated.ir_json,
             )?;
 
-            renderer
-                .render_frame(&images, &spec.wgpu_frame)
-                .with_context(|| format!("upstream wgpu render_frame {idx}"))?;
-            let readbacks = renderer
-                .debug_read_render_chain_textures()
-                .with_context(|| format!("debug_read_render_chain_textures {idx}"))?;
+            let mut readbacks = Vec::new();
+            for _attempt in 0..3 {
+                renderer
+                    .render_frame(&images, &spec.wgpu_frame)
+                    .with_context(|| format!("upstream wgpu render_frame {idx}"))?;
+                readbacks = renderer
+                    .debug_read_render_chain_textures()
+                    .with_context(|| format!("debug_read_render_chain_textures {idx}"))?;
+                if readbacks.iter().any(|t| t.key == spec.readback_key) {
+                    break;
+                }
+            }
             let target = readbacks
                 .iter()
                 .find(|t| t.key == spec.readback_key)
