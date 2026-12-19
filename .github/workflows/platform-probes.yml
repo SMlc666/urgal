@@ -561,10 +561,6 @@ jobs:
         timeout-minutes: 1
         shell: cmd
         run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1 -KeyOnly
-      - name: Qualify the owned-window compositor source clock
-        timeout-minutes: 4
-        shell: cmd
-        run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1 -WgcKey
       - name: Install the exact native Windows imaging wheel
         timeout-minutes: 2
         shell: pwsh
@@ -581,6 +577,10 @@ jobs:
         timeout-minutes: 2
         shell: pwsh
         run: py -3.12 -B -m unittest discover -s tools/sr_runtime_observer -p "test_windows_*.py"
+      - name: Qualify the owned-window compositor source clock
+        timeout-minutes: 4
+        shell: cmd
+        run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1 -WgcKey
 
   endpoint:
     needs: route

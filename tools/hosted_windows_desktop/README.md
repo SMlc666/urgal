@@ -63,7 +63,8 @@ original-game run. A passing receipt must say
 `WINDOWS_DESKTOP_WGC_KEY_CANARY=source_frame_and_input_verified`.
 Compiler, capture and source-clock refusals are nonzero; there is no screen
 capture or downstream timestamp substitute. The regular canary and its
-known-good mouse/key receipts do not depend on the helper.
+known-good mouse/key receipts do not depend on the helper. A failed helper
+build logs up to four primary error messages, without source locations or paths.
 
 The created foreground HWND is the only capture target. The native helper
 copies four fixed internal 3×3 patches on the GPU and maps only those patches.

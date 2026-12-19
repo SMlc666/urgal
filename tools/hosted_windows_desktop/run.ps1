@@ -6,6 +6,27 @@ $controls = 'not_verified'
 $scratch = $null
 $library = $null
 
+function Write-WgcBuildDiagnostics($log) {
+    # Select only primary compiler errors, not source locations, template
+    # traces, or arbitrary tool lines. Redact a path and everything after it
+    # before printing a bounded single-line message from the generated build.
+    $diagnostic = '(?:^|:\s*)(?:fatal\s+)?error\s+((?:C|LNK)\d{4}):\s*(.*)$'
+    $seen = @{}
+    $printed = 0
+    foreach ($line in (Get-Content -LiteralPath $log -TotalCount 256)) {
+        if ($line -notmatch $diagnostic) { continue }
+        $errorCode = $Matches[1]
+        $detail = $Matches[2] -replace '(?:[A-Za-z]:)?[\\/].*$', ' [path omitted]'
+        $detail = ($detail -replace '[^ -~]', ' ' -replace '\s+', ' ').Trim()
+        if ($detail.Length -gt 200) { $detail = $detail.Substring(0, 200) }
+        $entry = $errorCode + ': ' + $detail
+        if ($seen.ContainsKey($entry)) { continue }
+        $seen[$entry] = $true
+        [Console]::WriteLine('WINDOWS_WGC_BUILD_DIAGNOSTIC=' + $entry)
+        if ((++$printed) -ge 4) { break }
+    }
+}
+
 function Build-WgcHelper($directory) {
     if (-not [Environment]::Is64BitProcess) {
         throw 'x64 PowerShell is required for the WGC helper'
@@ -27,10 +48,11 @@ function Build-WgcHelper($directory) {
         # Generated-only helper. No installed dependency, and no writes to the checkout.
         & cl.exe /nologo /LD /std:c++17 /EHsc /W4 /permissive- /O2 /D_WIN32_WINNT=0x0A00 "/I$projection" $inputFile /link "/OUT:$dll" d3d11.lib runtimeobject.lib user32.lib *> compiler.log
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $dll)) {
-            # Stable compiler diagnostics without private source locations or tool output.
+            # Stable error codes and bounded primary errors from this generated build.
             $codes = @(Select-String -Path compiler.log -Pattern '\b(?:C|LNK)[0-9]{4}\b' -AllMatches |
                 ForEach-Object { $_.Matches.Value } | Select-Object -Unique -First 8)
             if ($codes.Count -gt 0) { [Console]::WriteLine('WINDOWS_WGC_BUILD_CODES=' + ($codes -join ',')) }
+            Write-WgcBuildDiagnostics 'compiler.log'
             throw 'WGC helper compilation failed'
         }
         return $dll
