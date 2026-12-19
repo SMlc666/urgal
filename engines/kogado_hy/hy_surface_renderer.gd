@@ -23,6 +23,7 @@ var font: HyBitmapFont = null
 var _surface_cache: Dictionary = {} # virtual_path -> UrgalSurface
 var _subwin: SubWin
 var _title_layers := {}
+var _unbound_title := TitlePanels.new()
 var _dfm_title_root := {}
 var _invalid_title_layers := {}
 var _map_exit: TitlePanels
@@ -85,6 +86,11 @@ func configure(p_vfs: UrgalVFS, p_fb: UrgalFramebuffer) -> void:
 	if framebuffer != null:
 		framebuffer.configure(WIDTH, HEIGHT)
 		framebuffer.surface.partial_alpha_codec = blend_codec
+
+
+func clear_game_asset_cache() -> void:
+	_surface_cache.clear()
+	reset_stage_actor_assets()
 
 
 func reset_stage_actor_assets() -> void:
@@ -161,20 +167,19 @@ func set_title_form(form: Dictionary) -> void:
 			if phase == "":
 				_dfm_title_root = layer.buttons
 		elif not layer.tree.node(TitlePanels.PHASES[phase][0]).is_empty():
-			# An authored but malformed modal may fall back on desktop, but
-			# cannot prove a working touch route for a new mobile selection.
+			# An authored but malformed modal must not acquire input.
 			_invalid_title_layers[phase] = true
 
 
 func _title_layer(phase: String) -> TitlePanels:
-	if not _title_layers.has(phase):
-		var fallback := TitlePanels.new()
-		fallback.bind(TitlePanels.fallback(phase), phase, load_surface, _blit_title_alpha)
-		_title_layers[phase] = fallback
-	var layer: TitlePanels = _title_layers[phase]
+	var layer: TitlePanels = _title_layers.get(phase, _unbound_title)
 	if phase == "":
 		layer.set_music(title_music_visible)
 	return layer
+
+
+func has_authored_title_layer(phase: String) -> bool:
+	return _title_layers.has(phase) and _title_layers[phase].can_paint(load_surface)
 
 
 func title_rect(action: String, modal: String = "") -> Rect2i:
@@ -184,8 +189,8 @@ func title_rect(action: String, modal: String = "") -> Rect2i:
 
 
 func has_touch_title_action(action: String, modal := "", focused := false) -> bool:
-	# Inspect the actual owner (including SideWin's legacy layout where
-	# necessary). Never substitute keyboard focus for a reachable target.
+	# Inspect the actual owner. Never substitute keyboard focus for
+	# a reachable target.
 	if _invalid_title_layers.has(modal) or (modal.is_empty() and not _dfm_title_root.values().has(action)):
 		return false
 	var layer := _title_layer(modal)
@@ -268,11 +273,7 @@ func _parse_map_exit(form: Dictionary) -> Dictionary:
 func prepare_map_exit(form: Dictionary) -> bool:
 	_map_exit = null
 	var layer: TitlePanels = _parse_map_exit(form).get("layer")
-	if layer == null:
-		layer = TitlePanels.new()
-		if not layer.bind(TitlePanels.fallback("map"), "map", load_surface, _blit_title_alpha):
-			return false
-	if not layer.usable_confirmation(load_surface):
+	if layer == null or not layer.usable_confirmation(load_surface):
 		return false
 	_map_exit = layer
 	return true
@@ -373,11 +374,15 @@ func paint_title_base(hovered_id: String = "", pressed_id: String = "") -> bool:
 
 
 func paint_title_base_into(dst: UrgalSurface, hovered_id: String = "", pressed_id: String = "") -> bool:
+	if not has_authored_title_layer(""):
+		return false
 	dst.fill_rect(Rect2i(0, 0, WIDTH, HEIGHT), Color.BLACK)
 	return _title_layer("").draw(dst, load_surface, hovered_id, pressed_id)
 
 
 func render_title_screen(hovered_id: String = "", pressed_id: String = "", modal: String = "") -> bool:
+	if not modal.is_empty() and not has_authored_title_layer(modal):
+		return false
 	if not paint_title_base(hovered_id if modal.is_empty() else "", pressed_id if modal.is_empty() else ""):
 		return false
 	if modal in ["side", "exit"]:

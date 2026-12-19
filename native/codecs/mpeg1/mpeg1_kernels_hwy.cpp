@@ -256,11 +256,7 @@ void Mp2Synth32Hwy(const float* v_buf, const float* d_win, int16_t* pcm_out, int
     }
 
     for (int i = 0; i < 32; ++i) {
-        float s = sums[i] * 32768.0f;
-        int32_t q = static_cast<int32_t>(s >= 0.0f ? s + 0.5f : s - 0.5f);
-        if (q < -32768) q = -32768;
-        if (q > 32767) q = 32767;
-        pcm_out[i * channel_stride] = static_cast<int16_t>(q);
+        pcm_out[i * channel_stride] = detail::quantize_mp2_s16(sums[i]);
     }
 }
 
@@ -427,11 +423,7 @@ void scalar_mp2_synth_32(const float* v_buf, const float* d_win,
             int v_off = (j & 1) ? (j * 64 + 32) : (j * 64);
             sum += v_buf[v_off + i] * d_win[j * 32 + i];
         }
-        float s = sum * 32768.0f;
-        int32_t q = static_cast<int32_t>(s >= 0.0f ? s + 0.5f : s - 0.5f);
-        if (q < -32768) q = -32768;
-        if (q > 32767) q = 32767;
-        pcm_out[i * channel_stride] = static_cast<int16_t>(q);
+        pcm_out[i * channel_stride] = detail::quantize_mp2_s16(sum);
     }
 }
 

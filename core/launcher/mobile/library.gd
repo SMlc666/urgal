@@ -7,8 +7,7 @@ const BG := Color("#f7f5ed")
 const INK := Color("#133d39")
 const SOFT := Color("#496760")
 const INVALID := Color("#9a3921")
-const IMPORT_PATH := "res://engines/entis_gls/generated/scripts/android_game_import.gd"
-const Probe := preload("res://core/launcher/mobile/probe.gd")
+var registry: UrgalEngineRegistry
 var grants: Variant
 var current := ""
 var candidate := ""
@@ -39,8 +38,6 @@ const APPEARANCE := "user://urgal-appearance.cfg"
 
 
 func _ready() -> void:
-	if grants == null and ResourceLoader.exists(IMPORT_PATH):
-		grants = load(IMPORT_PATH)
 	var appearance := ConfigFile.new()
 	if appearance.load(APPEARANCE) == OK:
 		_large = bool(appearance.get_value("library", "large", false))
@@ -50,6 +47,8 @@ func _ready() -> void:
 			theme = Theme.new()
 			theme.default_font = base
 	_build()
+	if registry != null:
+		registry.configure_mobile_library(self)
 	resized.connect(_fit)
 	_fit()
 	reload()
@@ -150,7 +149,7 @@ func _validate(path: String, launch := false, picked := false) -> void:
 	_checking_path = path
 	_checking_picker = picked
 	_launch_after_check = launch
-	if _check.start(Probe.inspect_folder.bind(read_root.call(path), grants)) != OK:
+	if registry == null or _check.start(registry.inspect_mobile_directory.bind(read_root.call(path))) != OK:
 		_error("无法检查文件夹，请重试。")
 
 
@@ -309,8 +308,6 @@ func _fit() -> void:
 static func safe_rect(surface: Control, gestures := Vector4i.ZERO) -> Rect2:
 	var bounds := Rect2(Vector2.ZERO, surface.size)
 	if OS.has_feature("android"):
-		var layout: Variant = load("res://engines/entis_gls/generated/scripts/native_canvas_layout.gd")
-		if layout != null:
-			return layout.safe_rect(bounds, surface.get_screen_transform(), DisplayServer.window_get_size(),
-				DisplayServer.get_display_safe_area(), gestures)
+		return UrgalAndroidSafeArea.safe_rect(bounds, surface.get_screen_transform(), DisplayServer.window_get_size(),
+			DisplayServer.get_display_safe_area(), gestures)
 	return bounds

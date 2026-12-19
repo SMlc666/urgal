@@ -1,0 +1,370 @@
+{
+  "android": {
+    "urgal": {
+      "pull_request": {
+        "branches": [
+          "main"
+        ],
+        "paths": [
+          ".github/workflows/urgal-android-apk.yml",
+          "addons/urgal_core/**",
+          "assets/fonts/NotoSansCJKjp-OFL.txt",
+          "core/launcher/**",
+          "engines/**",
+          "export_presets.cfg",
+          "native/CMakeLists.txt",
+          "native/build_android.sh",
+          "native/include/**",
+          "native/src/**",
+          "project.godot",
+          "tests/test_mobile_fonts.gd",
+          "tools/check_urgal_apk.py",
+          "tools/ci_route.py",
+          "tools/ci_route_policy.json",
+          "tools/prepare_entis_player.py",
+          "tools/stage_android_font.py",
+          "tools/test_ci_route.py",
+          "urgal.gdextension"
+        ]
+      },
+      "workflow_dispatch": true
+    },
+    "entis": {
+      "pull_request": {
+        "paths": [
+          ".github/workflows/urgal-android-apk.yml",
+          "apps/entis/godot_port/tests/check_android_apk.py",
+          "tools/ci_route.py",
+          "tools/ci_route_policy.json",
+          "tools/test_ci_route.py"
+        ]
+      },
+      "workflow_dispatch": true
+    },
+    "bionic": {
+      "pull_request": {
+        "paths": [
+          ".github/workflows/urgal-android-apk.yml",
+          "apps/entis/godot_port/tests/codec_mei_*_test.cc",
+          "apps/entis/godot_port/tests/codec_mei_highway_targets.h",
+          "apps/entis/godot_port/tools/build_android_codec.sh",
+          "apps/entis/godot_port/tools/codec/**",
+          "tools/ci_route.py",
+          "tools/ci_route_policy.json",
+          "tools/test_ci_route.py"
+        ]
+      },
+      "workflow_dispatch": true
+    }
+  },
+  "platform": {
+    "hypack": {
+      "push": {
+        "branches": [
+          "main"
+        ],
+        "paths": [
+          ".github/workflows/platform-probes.yml",
+          "native/codecs/kogado_hy/**",
+          "native/tests/test_hy_codec.cpp",
+          "tools/ci_route.py",
+          "tools/ci_route_policy.json",
+          "tools/test_ci_route.py"
+        ]
+      },
+      "pull_request": {
+        "branches": [
+          "main"
+        ],
+        "paths": [
+          ".github/workflows/platform-probes.yml",
+          "native/codecs/kogado_hy/**",
+          "native/tests/test_hy_codec.cpp",
+          "tools/ci_route.py",
+          "tools/ci_route_policy.json",
+          "tools/test_ci_route.py"
+        ]
+      },
+      "workflow_dispatch": false
+    },
+    "audio": {
+      "pull_request": {
+        "branches": [
+          "main"
+        ],
+        "paths": [
+          ".github/workflows/platform-probes.yml",
+          "tools/ci_route.py",
+          "tools/ci_route_policy.json",
+          "tools/hosted_audio_fixture/**",
+          "tools/hosted_synthetic/observe.py",
+          "tools/test_ci_route.py"
+        ]
+      },
+      "workflow_dispatch": true
+    },
+    "glx": {
+      "pull_request": {
+        "branches": [
+          "main"
+        ],
+        "paths": [
+          ".github/workflows/platform-probes.yml",
+          "tools/ci_route.py",
+          "tools/ci_route_policy.json",
+          "tools/hosted_synthetic/check_glx_source.py",
+          "tools/test_ci_route.py"
+        ]
+      },
+      "workflow_dispatch": true
+    },
+    "win32": {
+      "push": {
+        "branches": [
+          "main"
+        ],
+        "paths": [
+          ".github/workflows/platform-probes.yml",
+          "engines/kogado_hy/hy_stage_transition.gd",
+          "engines/kogado_hy/hy_surface_renderer.gd",
+          "engines/kogado_hy/hy_title_return.gd",
+          "native/codecs/kogado_hy/**",
+          "tests/kogado_hy/test_hy_title_return.gd",
+          "tools/ci_route.py",
+          "tools/ci_route_policy.json",
+          "tools/hosted_synthetic/**",
+          "tools/test_ci_route.py"
+        ]
+      },
+      "pull_request": {
+        "branches": [
+          "main"
+        ],
+        "paths": [
+          ".github/workflows/platform-probes.yml",
+          "engines/kogado_hy/hy_stage_transition.gd",
+          "engines/kogado_hy/hy_surface_renderer.gd",
+          "engines/kogado_hy/hy_title_return.gd",
+          "native/codecs/kogado_hy/**",
+          "tests/kogado_hy/test_hy_title_return.gd",
+          "tools/ci_route.py",
+          "tools/ci_route_policy.json",
+          "tools/hosted_synthetic/**",
+          "tools/test_ci_route.py"
+        ]
+      },
+      "workflow_dispatch": true
+    },
+    "copyarea": {
+      "pull_request": {
+        "branches": [
+          "main"
+        ],
+        "paths": [
+          ".github/workflows/platform-probes.yml",
+          "tools/ci_route.py",
+          "tools/ci_route_policy.json",
+          "tools/hosted_synthetic/check_wine_gdi.py",
+          "tools/hosted_synthetic/check_x11_clock_abi.py",
+          "tools/hosted_synthetic/test_xrecord_wine_transport.py",
+          "tools/hosted_synthetic/wine_gdi_fixture.c",
+          "tools/hosted_synthetic/x11_clock_abi.c",
+          "tools/hosted_synthetic/xrecord_wine_transport.py",
+          "tools/sr_runtime_observer/opening_escape_x11.py",
+          "tools/sr_runtime_observer/test_x11_request_clock.py",
+          "tools/sr_runtime_observer/test_xrecord_copyarea.py",
+          "tools/sr_runtime_observer/test_xrecord_shm.py",
+          "tools/sr_runtime_observer/x11_request_clock.py",
+          "tools/sr_runtime_observer/xrecord_copyarea.py",
+          "tools/sr_runtime_observer/xrecord_shm.py",
+          "tools/sr_runtime_observer/xres_copy_clients.py",
+          "tools/test_ci_route.py"
+        ]
+      },
+      "workflow_dispatch": true
+    },
+    "wine_input": {
+      "pull_request": {
+        "branches": [
+          "main"
+        ],
+        "paths": [
+          ".github/workflows/platform-probes.yml",
+          "tools/ci_route.py",
+          "tools/ci_route_policy.json",
+          "tools/hosted_synthetic/check_escape_x11.py",
+          "tools/hosted_synthetic/check_wine_gdi.py",
+          "tools/hosted_synthetic/check_wine_input.py",
+          "tools/hosted_synthetic/observe.py",
+          "tools/hosted_synthetic/test_wine_gdi_relay.py",
+          "tools/hosted_synthetic/wine_click_fixture.c",
+          "tools/hosted_synthetic/wine_gdi_fixture.c",
+          "tools/hosted_synthetic/wine_gdi_relay.py",
+          "tools/sr_runtime_observer/hosted_album_exit.py",
+          "tools/sr_runtime_observer/native_album_held.py",
+          "tools/sr_runtime_observer/native_input_trace.py",
+          "tools/sr_runtime_observer/opening_album_atlas.py",
+          "tools/sr_runtime_observer/opening_album_exit.py",
+          "tools/sr_runtime_observer/opening_escape_stable.py",
+          "tools/sr_runtime_observer/opening_escape_x11.py",
+          "tools/sr_runtime_observer/opening_letter_route.py",
+          "tools/sr_runtime_observer/opening_letter_x11.py",
+          "tools/sr_runtime_observer/test_native_album_held.py",
+          "tools/sr_runtime_observer/test_opening_album_atlas.py",
+          "tools/sr_runtime_observer/test_opening_album_exit.py",
+          "tools/sr_runtime_observer/test_opening_escape_stable.py",
+          "tools/sr_runtime_observer/test_opening_letter_route.py",
+          "tools/sr_runtime_observer/test_xrecord_escape.py",
+          "tools/sr_runtime_observer/wine_present_trace.py",
+          "tools/sr_runtime_observer/wine_virtual_desktop.py",
+          "tools/sr_runtime_observer/xrecord_escape.py",
+          "tools/sr_runtime_observer/xserver_button.py",
+          "tools/test_ci_route.py"
+        ]
+      },
+      "workflow_dispatch": true
+    },
+    "rgb565": {
+      "pull_request": {
+        "branches": [
+          "main"
+        ],
+        "paths": [
+          ".github/workflows/platform-probes.yml",
+          "tools/ci_route.py",
+          "tools/ci_route_policy.json",
+          "tools/hosted_synthetic/x11_rgb565_source.c",
+          "tools/test_ci_route.py"
+        ]
+      },
+      "workflow_dispatch": true
+    },
+    "xrecord": {
+      "pull_request": {
+        "branches": [
+          "main"
+        ],
+        "paths": [
+          ".github/workflows/platform-probes.yml",
+          "apps/entis/godot_port/tools/install_ci_godot.sh",
+          "tools/asset_free_ci_guard.sh",
+          "tools/ci_route.py",
+          "tools/ci_route_policy.json",
+          "tools/hosted_synthetic/check_a01_seed_private_channel.py",
+          "tools/hosted_synthetic/check_godot_seed_drawable.py",
+          "tools/hosted_synthetic/check_original_five_scope.py",
+          "tools/hosted_synthetic/check_port_natural_start.py",
+          "tools/hosted_synthetic/check_port_pc134_generated.py",
+          "tools/hosted_synthetic/check_xrecord_pointer.py",
+          "tools/hosted_synthetic/generated_key_callback_join.py",
+          "tools/hosted_synthetic/godot_port_natural_start_fixture.gd",
+          "tools/hosted_synthetic/godot_port_pc134_fixture.gd",
+          "tools/hosted_synthetic/godot_seed_draw_fixture.gd",
+          "tools/hosted_synthetic/test_a01_seed_private_channel.py",
+          "tools/hosted_synthetic/test_generated_key_callback_join.py",
+          "tools/sr_runtime_observer/check_a01_godot_seed_process.py",
+          "tools/sr_runtime_observer/opening_a01_batch_pointer_trace.py",
+          "tools/sr_runtime_observer/opening_a01_ordinary_batch_ledger.py",
+          "tools/sr_runtime_observer/opening_a01_original_five_arm.py",
+          "tools/sr_runtime_observer/opening_a01_original_five_scope.py",
+          "tools/sr_runtime_observer/opening_a01_port_seed_transfer.py",
+          "tools/sr_runtime_observer/opening_escape_x11.py",
+          "tools/sr_runtime_observer/opening_first_route.py",
+          "tools/sr_runtime_observer/opening_letter_x11.py",
+          "tools/sr_runtime_observer/opening_port_natural_pc134.py",
+          "tools/sr_runtime_observer/opening_port_natural_start.py",
+          "tools/sr_runtime_observer/test_opening_a01_batch_pointer_trace.py",
+          "tools/sr_runtime_observer/test_opening_a01_ordinary_batch_ledger.py",
+          "tools/sr_runtime_observer/test_opening_a01_original_five_scope.py",
+          "tools/sr_runtime_observer/test_opening_port_natural_pc134.py",
+          "tools/sr_runtime_observer/test_opening_port_natural_start.py",
+          "tools/sr_runtime_observer/xrecord_escape.py",
+          "tools/test_ci_route.py"
+        ]
+      },
+      "workflow_dispatch": true
+    },
+    "directsound": {
+      "pull_request": {
+        "paths": [
+          ".github/workflows/platform-probes.yml",
+          "tools/ci_route.py",
+          "tools/ci_route_policy.json",
+          "tools/hosted_windows_directsound/**",
+          "tools/test_ci_route.py"
+        ]
+      },
+      "workflow_dispatch": true
+    },
+    "windows_desktop": {
+      "pull_request": {
+        "paths": [
+          ".github/workflows/platform-probes.yml",
+          ".github/workflows/windows-original-opening.yml",
+          "tools/ci_route.py",
+          "tools/ci_route_policy.json",
+          "tools/hosted_windows_desktop/**",
+          "tools/sr_runtime_observer/hosted_opening.py",
+          "tools/sr_runtime_observer/test_windows_*.py",
+          "tools/sr_runtime_observer/windows_*.py",
+          "tools/sr_runtime_observer/windows_opening_requirements.txt",
+          "tools/test_ci_route.py"
+        ]
+      },
+      "workflow_dispatch": true
+    },
+    "windows_render": {
+      "pull_request": {
+        "branches": [
+          "main"
+        ],
+        "paths": [
+          ".github/workflows/platform-probes.yml",
+          "tools/ci_route.py",
+          "tools/ci_route_policy.json",
+          "tools/runtime_compare/windows_render/**",
+          "tools/test_ci_route.py"
+        ]
+      },
+      "workflow_dispatch": false
+    },
+    "windows_entis": {
+      "pull_request": {
+        "paths": [
+          ".github/workflows/platform-probes.yml",
+          "apps/entis/godot_port/tests/native_codec_smoke.gd",
+          "apps/entis/godot_port/tools/codec/**",
+          "tools/ci_route.py",
+          "tools/ci_route_policy.json",
+          "tools/runtime_compare/windows_entis_codec/prepare.ps1",
+          "tools/test_ci_route.py"
+        ]
+      },
+      "workflow_dispatch": true
+    },
+    "windows_save": {
+      "pull_request": {
+        "paths": [
+          ".github/workflows/platform-probes.yml",
+          "addons/urgal_core/save/**",
+          "engines/kogado_hy/profiles/sr_save_format.gd",
+          "native/CMakeLists.txt",
+          "native/include/**",
+          "native/src/**",
+          "project.godot",
+          "tests/kogado_hy/test_hy_srsys_flags.gd",
+          "tests/test_urgal_native_local_files.gd",
+          "tools/ci_route.py",
+          "tools/ci_route_policy.json",
+          "tools/runtime_compare/windows_save_contract.ps1",
+          "tools/test_ci_route.py",
+          "urgal.gdextension",
+          "tests/test_hy_portable_save.gd",
+          "engines/kogado_hy/main_player.gd",
+          "tools/prepare_entis_player.py"
+        ]
+      },
+      "workflow_dispatch": true
+    }
+  }
+}

@@ -1,12 +1,13 @@
 extends SceneTree
 
-const _AudioHost = preload("res://addons/urgal_core/audio/urgal_siglus_audio_host.gd")
-const _InputBridge = preload("res://addons/urgal_core/input/urgal_siglus_input_bridge.gd")
-const _Renderer = preload("res://addons/urgal_core/render/urgal_siglus_godot_renderer.gd")
+const _AudioHost = preload("res://engines/siglus/audio/urgal_siglus_audio_host.gd")
+const _InputBridge = preload("res://engines/siglus/input/urgal_siglus_input_bridge.gd")
+const _Renderer = preload("res://engines/siglus/render/urgal_siglus_godot_renderer.gd")
+const _Retirement = preload("res://tests/fixture_audio_retirement.gd")
 
 ## End-to-end Godot 4.7 verification of:
 ## 1. UrgalSiglusInputBridge (InputEventKey / MouseButton / MouseMotion -> UrgalCoreHost.push_input_event)
-## 2. UrgalSiglusAudioHost (AudioStreamGenerator + AudioStreamPlayer + UrgalSampleAudioClock + PCM metrics)
+## 2. UrgalSiglusAudioHost (AudioStreamGenerator + AudioStreamPlayer + consumed sample count + PCM metrics)
 ## 3. UrgalSiglusGodotRenderer Vulkan RenderingDevice execution (when --backend rd_vulkan)
 
 
@@ -94,7 +95,11 @@ func _run() -> void:
 		_fail("unexpected event type codes: %s" % str(core.events))
 		return
 
-	# 2. Audio host test: AudioStreamGenerator + AudioStreamPlayer + UrgalSampleAudioClock
+	# 2. Audio host test: AudioStreamGenerator + AudioStreamPlayer
+	var sanitized := _AudioHost.interleaved_f32_to_stereo_frames(PackedFloat32Array([NAN, INF, -INF, 0.25, 2.0, -2.0]))
+	if sanitized != PackedVector2Array([Vector2.ZERO, Vector2(0.0, 0.25), Vector2(1.0, -1.0)]):
+		_fail("nonfinite PCM must be silenced before limiting finite samples")
+		return
 	var audio_host := _AudioHost.new()
 	audio_host.configure(48000, 0.25)
 	var player := AudioStreamPlayer.new()
@@ -104,6 +109,12 @@ func _run() -> void:
 	await process_frame
 	var playback: AudioStreamGeneratorPlayback = player.get_stream_playback() as AudioStreamGeneratorPlayback
 
+	if playback == null:
+		_fail("generator playback was not bound")
+		return
+	# Queue a single burst without yielding the Dummy software mixer. Queued
+	# frames are not allowed to jump the sample position ahead.
+	var empty_ring_capacity: int = playback.get_frames_available()
 	for _tick in range(4):
 		var stats: Dictionary = audio_host.pump_from_core_host(core, 256, playback)
 		if not bool(stats.get("ok", false)):
@@ -120,8 +131,21 @@ func _run() -> void:
 	if peak <= 0.1 or rms <= 0.05:
 		_fail("audio PCM waveform too quiet or silent: peak=%.4f rms=%.4f" % [peak, rms])
 		return
-	if sample_pos < 1024:
-		_fail("UrgalSampleAudioClock did not advance: sample_pos=%d" % sample_pos)
+	if sample_pos < 0 or sample_pos >= pushed_total:
+		_fail("sample position counted enqueued frames as consumed: %d / %d" % [sample_pos, pushed_total])
+		return
+	# A process timer does not establish that the Dummy mixer has seen
+	# the burst, particularly when rendering context startup is contended.
+	# Observe both the actual playback ring and its published clock.
+	var mix_wait_start: int = Time.get_ticks_msec()
+	while sample_pos != pushed_total and Time.get_ticks_msec() - mix_wait_start < 1000:
+		await process_frame
+		sample_pos = audio_host.get_sample_position()
+	var free_now: int = playback.get_frames_available()
+	if sample_pos != pushed_total or free_now != empty_ring_capacity:
+		_fail("software mixer did not consume the queued burst: %d / %d, ring free %d / %d, active=%s" % [
+			sample_pos, pushed_total, free_now, empty_ring_capacity, playback.is_playing(),
+		])
 		return
 
 	# 3. Real Vulkan RenderingDevice GPU sanity check when requested
@@ -149,12 +173,15 @@ func _run() -> void:
 		print("[OK] rd_vulkan device='%s' verified in audio+input E2E test" % renderer.get_rd_device_name())
 		renderer.dispose_rd()
 
+	var retirement := _Retirement.new()
+	var playback_bound := retirement.watch(player)
 	player.stop()
-	var playback_bound := playback != null
+	player.stream = null
 	playback = null
+	if not playback_bound or not await retirement.wait_for_all(self):
+		_fail("generator playback was not retired after stopping")
+		return
 	player.free()
-	# The audio server owns a playback reference until it processes stop.
-	await create_timer(0.1).timeout
 	print(
 		"[OK] test_urgal_siglus_audio_input_loop: input_events=%d pushed_frames=%d peak=%.4f rms=%.4f sample_pos=%d playback_bound=%s" % [
 			core.events.size(),

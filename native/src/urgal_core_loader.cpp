@@ -4,10 +4,11 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <sstream>
+#include <thread>
 #include <unordered_map>
-#include <unordered_set>
 
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -22,25 +23,27 @@ namespace urgal {
 
 namespace {
 
-struct CachedCoreEntry {
-    void* native_handle = nullptr;
+constexpr std::size_t kMaxCorePathBytes = 32768;
+
+struct CoreEntry {
+    void* resident_handle = nullptr;
     const UrgalCoreApiV1* api = nullptr;
-    std::string resolved_path;
+    std::thread::id loading_thread;
 };
 
 struct LoaderState {
     mutable std::mutex mutex;
     std::condition_variable cv;
-    // Process-lifetime map: handles stored here are intentionally never closed
-    // via dlclose/FreeLibrary because Rust cdylib cores are not unload-safe.
-    std::unordered_map<std::string, CachedCoreEntry> cache;
-    std::unordered_set<std::string> in_flight;
+    // A null API is a reservation. Size bounds native opens in flight as
+    // well as published entries. Dropping metadata at process teardown
+    // does not close a resident module.
+    std::unordered_map<std::string, CoreEntry> entries;
+    std::size_t resident_count = 0;
 };
 
-// Immortal singleton to avoid static destruction order fiasco during process teardown.
 LoaderState& global_state() {
-    static LoaderState* const state = new LoaderState();
-    return *state;
+    static LoaderState state;
+    return state;
 }
 
 bool has_embedded_nul(std::string_view value) noexcept {
@@ -169,7 +172,7 @@ void* open_native_library(const std::string& path, std::string& out_err) {
     return static_cast<void*>(mod);
 }
 
-void close_rejected_library(void* handle) {
+void close_unpublished_library(void* handle) noexcept {
     if (handle != nullptr) {
         FreeLibrary(static_cast<HMODULE>(handle));
     }
@@ -202,9 +205,9 @@ void* open_native_library(const std::string& path, std::string& out_err) {
     return handle;
 }
 
-void close_rejected_library(void* handle) {
-    // Safe only for libraries that failed symbol/ABI validation before any
-    // core instance or runtime state was created.
+void close_unpublished_library(void* handle) noexcept {
+    // Only unpublished candidates reach this function. The V1 API query
+    // does not initialize or publish an instance or any borrower.
     if (handle != nullptr) {
         (void)dlclose(handle);
     }
@@ -282,15 +285,15 @@ std::string describe_abi_failure(const UrgalCoreApiV1* api, const std::string& p
     return oss.str();
 }
 
-struct InFlightGuard {
+struct ReservationGuard {
     LoaderState& state;
     const std::string& key;
-    bool active = true;
+    bool committed = false;
 
-    ~InFlightGuard() {
-        if (active) {
+    ~ReservationGuard() {
+        if (!committed) {
             std::lock_guard<std::mutex> lock(state.mutex);
-            state.in_flight.erase(key);
+            state.entries.erase(key);
             state.cv.notify_all();
         }
     }
@@ -309,73 +312,93 @@ CoreLoadResult UrgalCoreLoader::load(const std::string& library_path) {
         result.error = "cannot load Urgal core: library_path is empty";
         return result;
     }
+    if (library_path.size() > kMaxCorePathBytes) {
+        result.error = "cannot load Urgal core: library_path exceeds the path size limit";
+        return result;
+    }
     if (has_embedded_nul(library_path)) {
         result.error = "cannot load Urgal core: library_path contains embedded NUL";
         return result;
     }
 
-    const std::string key = normalize_cache_key(library_path);
-    LoaderState& state = global_state();
+    std::string key = normalize_cache_key(library_path);
+    if (key.empty() || key.size() > kMaxCorePathBytes) {
+        result.error = "cannot load Urgal core: normalized library path is invalid";
+        return result;
+    }
 
-    // Acquire per-key in-flight ownership under the mutex, then release the
-    // mutex before invoking OS loader / core entrypoints to prevent AB-BA deadlocks.
+    LoaderState& state = global_state();
+    const auto caller = std::this_thread::get_id();
+    CoreEntry* entry = nullptr;
+
+    // Reserve storage before entering the OS loader or core query. Once
+    // the API validated, publication requires no allocations. There is no
+    // OS loader or core call under the cache mutex.
     {
         std::unique_lock<std::mutex> lock(state.mutex);
         for (;;) {
-            auto it = state.cache.find(key);
-            if (it != state.cache.end()) {
-                result.api = it->second.api;
-                result.resolved_path = it->second.resolved_path;
-                result.from_cache = true;
+            auto it = state.entries.find(key);
+            if (it != state.entries.end()) {
+                if (it->second.api) {
+                    result.api = it->second.api;
+                    result.resolved_path = it->first;
+                    result.from_cache = true;
+                    return result;
+                }
+                if (it->second.loading_thread == caller) {
+                    result.error = "cannot load Urgal core: recursive load of a pending library";
+                    return result;
+                }
+                state.cv.wait(lock);
+                continue;
+            }
+            if (state.entries.size() >= kMaxResidentCoreKeys) {
+                result.error = state.resident_count == kMaxResidentCoreKeys
+                    ? "Urgal core capacity reached; restart before loading another library"
+                    : "Urgal core capacity reserved by pending loads; retry when they finish";
                 return result;
             }
-            if (state.in_flight.find(key) == state.in_flight.end()) {
-                state.in_flight.insert(key);
-                break;
-            }
-            state.cv.wait(lock);
+            // Unordered-map rehash preserves pointers to its elements, and
+            // this thread owns the sole reservation which may erase this one.
+            entry = &state.entries.try_emplace(key).first->second;
+            entry->loading_thread = caller;
+            break;
         }
     }
-
-    InFlightGuard guard{state, key};
-
+    ReservationGuard reservation{state, key};
     std::string err;
-    void* handle = open_native_library(key, err);
-    if (!handle) {
+    std::unique_ptr<void, decltype(&close_unpublished_library)> candidate(
+        open_native_library(key, err), close_unpublished_library);
+    if (!candidate) {
         result.error = std::move(err);
         return result;
     }
 
-    UrgalCoreGetApiFn get_api = lookup_get_api_symbol(handle, key, err);
+    UrgalCoreGetApiFn get_api = lookup_get_api_symbol(candidate.get(), key, err);
     if (!get_api) {
-        close_rejected_library(handle);
         result.error = std::move(err);
         return result;
     }
-
     const UrgalCoreApiV1* api = get_api(URGAL_CORE_ABI_VERSION_1);
     if (urgal_core_validate_api_v1(api) == 0) {
-        std::string abi_err = describe_abi_failure(api, key);
-        close_rejected_library(handle);
-        result.error = std::move(abi_err);
+        result.error = describe_abi_failure(api, key);
         return result;
     }
 
     {
         std::lock_guard<std::mutex> lock(state.mutex);
-        CachedCoreEntry entry;
-        entry.native_handle = handle;
-        entry.api = api;
-        entry.resolved_path = key;
-        state.cache.emplace(key, std::move(entry));
-        state.in_flight.erase(key);
-        guard.active = false;
-        state.cv.notify_all();
+        // Published V1 tables never expire; the OS releases the module at
+        // process exit. Do not introduce eviction under capacity pressure.
+        entry->resident_handle = candidate.release();
+        entry->api = api;
+        entry->loading_thread = {};
+        ++state.resident_count;
+        reservation.committed = true;
     }
+    state.cv.notify_all();
 
     result.api = api;
-    result.resolved_path = key;
-    result.from_cache = false;
+    result.resolved_path = std::move(key);
     return result;
 }
 
@@ -416,17 +439,19 @@ CoreLoadResult UrgalCoreLoader::load_from_search_paths(
 }
 
 bool UrgalCoreLoader::is_loaded(const std::string& library_path) const {
-    if (library_path.empty() || has_embedded_nul(library_path)) return false;
+    if (library_path.empty() || library_path.size() > kMaxCorePathBytes ||
+        has_embedded_nul(library_path)) return false;
     const std::string key = normalize_cache_key(library_path);
     const LoaderState& state = global_state();
     std::lock_guard<std::mutex> lock(state.mutex);
-    return state.cache.find(key) != state.cache.end();
+    const auto it = state.entries.find(key);
+    return it != state.entries.end() && it->second.api != nullptr;
 }
 
 std::size_t UrgalCoreLoader::cached_count() const {
     const LoaderState& state = global_state();
     std::lock_guard<std::mutex> lock(state.mutex);
-    return state.cache.size();
+    return state.resident_count;
 }
 
 std::string UrgalCoreLoader::platform_library_filename(std::string_view base_name) {

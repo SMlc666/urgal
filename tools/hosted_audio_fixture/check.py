@@ -2,6 +2,7 @@
 """Asset-free producer-to-private-mixer witness, not a release clock or device test."""
 import array
 import contextlib
+from itertools import groupby
 import json
 import math
 import os
@@ -64,9 +65,34 @@ def stream_on(rows, binding, endpoint, *, optional=False):
 
 
 class SignalMissing(ValueError):
-    def __init__(self, receipt):
+    def __init__(self, receipt, runs, first_half_hz):
         super().__init__("tone_or_quiet_missing")
         self.receipt = receipt
+        self.runs = runs
+        self.first_half_hz = first_half_hz
+        self.prelaunch_frames = None
+
+
+def failure_shape(states, pcm, first, block):
+    # Report timings only in 50 ms sample windows on the synthetic fixture.
+    # Retain the start and end if many short runs occur; no PCM is emitted.
+    runs = [f"{kind}{sum(1 for _ in items)}"
+            for kind, items in groupby(states.upper().replace("?", "U"))]
+    if len(runs) > 80:
+        runs = runs[:40] + ["..."] + runs[-40:]
+    first_half_hz = None
+    if first >= 0:
+        start = first * block * 2
+        frame = pcm[start:start+block*2]
+        mono = [(left + right) / 2 for left, right in zip(frame[::2], frame[1::2])]
+        split = block // 2
+        # Distinguish a steady qualifying tone from a truncated high-frequency
+        # pilot that happens to have the same total crossings in one window.
+        first_half_hz = tuple(
+            round(sum(a <= 0 < b for a, b in zip(half, half[1:])) * RATE / len(half))
+            for half in (mono[:split], mono[split:])
+        )
+    return ",".join(runs), first_half_hz
 
 
 def signal_counts(raw, hz):
@@ -102,10 +128,11 @@ def signal_counts(raw, hz):
     tail = states[last+1:].count("q") if last >= 0 else 0
     run = max((len(x) for x in states.replace("?", "q").split("q")), default=0)
     if first < 0 or run < 12 or lead < 2 or tail < 2:
+        runs, first_half_hz = failure_shape(states, pcm, first, block)
         raise SignalMissing({"frames": len(raw) // 4, "peak_rms": peak_rms,
                              "tone": states.count("t"), "quiet": states.count("q"),
                              "uncertain": states.count("?"), "longest": run,
-                             "quiet_lead": lead, "quiet_tail": tail})
+                             "quiet_lead": lead, "quiet_tail": tail}, runs, first_half_hz)
     return states.count("t"), states.count("q")
 
 
@@ -207,6 +234,9 @@ def capture(root, producer, hz):
         else:
             raise ValueError("monitor_missing")
 
+        # A bound source-output is not necessarily writing PCM yet. Count
+        # what really arrived at the recorder before starting the producer.
+        prelaunch_frames = raw_path.stat().st_size // 4
         with contextlib.ExitStack() as owned:
             stream = launch(producer, output=diag, diagnostic=diag)
             owned.callback(obs.terminate, stream)
@@ -252,7 +282,11 @@ def capture(root, producer, hz):
         if len(data) < MIN_CAPTURE or len(data) % 4:
             print(f"SYNTHETIC_CAPTURE_FRAMES={len(data) // 4} trailing_bytes={len(data) % 4}",
                   flush=True)
-        return signal_counts(data, hz)
+        try:
+            return signal_counts(data, hz)
+        except SignalMissing as err:
+            err.prelaunch_frames = prelaunch_frames
+            raise
 
 
 def run(godot, win_fixture):
@@ -290,7 +324,11 @@ def run(godot, win_fixture):
                 # runs before giving the other independent role a turn.
                 any_failed = True
                 counts = " ".join(f"{k}={v}" for k, v in err.receipt.items())
-                print(f"SYNTHETIC_AUDIO={role}:NOT_RUN reason=tone_or_quiet_missing {counts}", flush=True)
+                halves = ("none" if err.first_half_hz is None
+                          else "/".join(str(hz) for hz in err.first_half_hz))
+                print(f"SYNTHETIC_AUDIO={role}:NOT_RUN reason=tone_or_quiet_missing {counts} "
+                      f"prelaunch_frames={err.prelaunch_frames} runs_50ms={err.runs} "
+                      f"first_tone_halves_hz={halves}", flush=True)
                 continue
             except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as err:
                 fixed = {"sink_count", "source_count", "index", "null_module", "null_topology",

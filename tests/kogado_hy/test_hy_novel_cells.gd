@@ -1,7 +1,7 @@
 extends SceneTree
 
 const SubWin := preload("res://engines/kogado_hy/profiles/sr_subwin.gd")
-const Layout := preload("res://engines/kogado_hy/hy_original_layout.gd")
+const Layout := preload("res://engines/kogado_hy/profiles/sr_original_layout.gd")
 var failures := 0
 var checks := 0
 

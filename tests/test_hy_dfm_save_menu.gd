@@ -1,5 +1,7 @@
 extends SceneTree
 
+const Forms := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
+
 const SAVE := Color(0.9, 0.1, 0.1)
 const LOAD := Color(0.2, 0.9, 0.2)
 const CLOSE := Color(0.2, 0.2, 0.9)
@@ -7,9 +9,11 @@ const HIGHLIGHT := Color(0.9, 0.8, 0.1)
 
 class Pak extends RefCounted:
 	func has_entry(path: String) -> bool:
-		return path in ["FixtureSave", "FixtureLoad", "FixtureClose", "SaveSelect", "FixtureRail"]
+		return path in ["FixtureSave", "FixtureLoad", "FixtureClose", "SaveSelect", "FixtureRail", "SaveSaveScreen", "SaveLoadScreen"]
 
 	func read_entry(path: String) -> PackedByteArray:
+		if path in ["SaveSaveScreen", "SaveLoadScreen"]:
+			return Forms.SaveArt.new().read_entry(path)
 		if path == "FixtureRail":
 			return UrgalSurface.new(16, 180, Color.ORANGE).image.save_png_to_buffer()
 		if path == "SaveSelect":
@@ -49,9 +53,9 @@ func _run() -> void:
 	ui.set_save_form(form)
 	_expect(ui.save_layout.uses_authored_form, "parsed fixture accepted atomically")
 	var tree := ui.save_layout.tree
-	_expect(tree.rect("MenuLight").size == Vector2i(282, 20), "partial dialog retains selection highlight")
+	_expect(tree.rect("MenuLight").size == Vector2i(282, 20), "explicit selection highlight is retained")
 	_expect(tree.node("SaveInfo1").get("parent") == "SaveData1"
-		and tree.node("FileInfo10").get("parent") == "SaveData10", "partial dialog restores row text under its own row")
+		and tree.node("FileInfo10").get("parent") == "SaveData10", "authored text remains under its own row")
 	var partial := _fixture()
 	partial.children.append({"class": "THyRGBBtn", "name": "UpButton", "props": {
 		"Parent": "SaveMenuWin", "OffsetX": 499, "OffsetY": 86, "SizeX": 8, "SizeY": 8,
@@ -60,7 +64,9 @@ func _run() -> void:
 	}})
 	ui.set_save_form(partial)
 	_expect(ui.save_layout.uses_authored_form and ui.save_layout.tree.rect("UpButton") == Rect2i(510, 99, 60, 14),
-		"repairing a missing rail preserves auto-sized authored arrow")
+		"An absent rail does not affect an authored arrow")
+	_expect(not ui.save_layout.rail.rect.has_area() and ui.hit_test_save_load(Vector2i(463, 210), 0).type != "scroll_thumb",
+		"An absent rail contributes no synthesized hit area")
 	ui.set_save_form(form)
 	var save_origin := Vector2i(321, 356)
 	var load_origin := Vector2i(301, 367)
@@ -97,10 +103,13 @@ func _run() -> void:
 	ui.set_save_form(form)
 	_expect(not ui.save_layout.uses_authored_form, "overlapping Save and Close cannot route an ambiguous click")
 	form = _fixture()
-	form.children[3].props.Tag = 0
+	for node: Dictionary in form.children:
+		if node.name == "SaveData3":
+			node.props.Tag = 0
 	ui.set_save_form(form)
-	_expect(not ui.save_layout.uses_authored_form and ui.hit_test_save_load(Vector2i(400, 340), 12).type == "close"
-		and ui.hit_test_save_load(row0, 12).type == "none", "malformed rows restore the complete static fallback")
+	_expect(not ui.save_layout.uses_authored_form and ui.hit_test_save_load(Vector2i(400, 340), 12).type == "none"
+		and ui.hit_test_save_load(row0, 12).type == "none" and not ui.render_save_load(true, meta, 12, 12),
+		"Malformed rows reject the whole dialog and its old hit targets")
 	_translated_rail(ui, player, meta)
 	player.free()
 	var game_dir := OS.get_environment("URGAL_SR_DIR")
@@ -123,6 +132,11 @@ func _fixture() -> Dictionary:
 			"Tag": i, "Parent": "SaveMenuWin", "OffsetX": 84, "OffsetY": 67 + i * 23, "SizeX": 282, "SizeY": 22,
 			"OnMouseDown": "SaveDataMouseDown",
 		}})
+	for node: Dictionary in Forms.save().children:
+		if node.name == "MenuLight":
+			nodes.insert(1, node)
+		elif node.name.begins_with("SaveInfo") or node.name.begins_with("FileInfo"):
+			nodes.append(node)
 	for spec in [
 		["SaveButton", "FixtureSave.png", 310, 343, false],
 		["LoadButton", "FixtureLoad.png", 290, 354, false],
@@ -155,9 +169,9 @@ func _translated_rail(ui: HySystemUiRenderer, fb: UrgalFramebuffer, meta: Array[
 	track.props.OffsetX = 410
 	track.props.OffsetY = 230
 	ui.set_save_form(form)
-	_expect(ui.save_layout.uses_authored_form and ui.save_layout.rail.rect == HyOriginalLayout.SAVE_SCROLL_BACK_RECT
+	_expect(ui.save_layout.uses_authored_form and not ui.save_layout.rail.rect.has_area()
 		and ui.hit_test_save_load(Vector2i(421, 360), 0).type == "close",
-		"overlapping authored track falls back and cannot steal Close")
+		"overlapping rail is disabled and cannot steal Close")
 
 
 func _original(game_dir: String, meta: Array[Dictionary]) -> void:
@@ -174,7 +188,7 @@ func _original(game_dir: String, meta: Array[Dictionary]) -> void:
 	ui.configure(surface)
 	var form := engine.get_dfm_form("TSaveMenu")
 	for is_save_mode in [true, false]:
-		ui.set_save_form({})
+		ui.set_save_form(Forms.save())
 		ui.render_save_load(is_save_mode, meta, 12, 12, "action")
 		var legacy := fb.surface.image.get_data()
 		ui.set_save_form(form)
@@ -182,7 +196,7 @@ func _original(game_dir: String, meta: Array[Dictionary]) -> void:
 		_expect(ui.save_layout.button("action", is_save_mode).rect == Rect2i(318, 333, 60, 14)
 			and ui.save_layout.button("close", is_save_mode).rect == Rect2i(388, 333, 60, 14), "original DFM and actual PNG frame bounds")
 		ui.render_save_load(is_save_mode, meta, 12, 12, "action")
-		_expect(fb.surface.image.get_data() == legacy, "actual geometry preserves original fallback framebuffer")
+		_expect(fb.surface.image.get_data() == legacy, "actual geometry matches the explicitly authored test reference")
 		_expect(ui.hit_test_save_load(Vector2i(377, 346), 12, is_save_mode).type == "action"
 			and ui.hit_test_save_load(Vector2i(447, 346), 12, is_save_mode).type == "close", "original rightmost action/close hit")
 	fb.free()

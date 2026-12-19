@@ -202,16 +202,33 @@ typedef struct UrgalCoreApiV1 {
     const char* core_name_utf8;
     const char* core_version_utf8;
 
-    /* Lifecycle (required). */
+    /*
+     * Lifecycle (required). Except audio_pull_f32, instance calls are made on
+     * the creating thread only. Host callbacks run synchronously during core
+     * operations and must not reenter the core. Stop/join audio callers and
+     * release every successful view before destroy.
+     */
     int32_t (*create)(const UrgalCreateDescV1* desc, UrgalCoreInstance** out_instance);
     void    (*destroy)(UrgalCoreInstance* instance);
     int32_t (*step)(UrgalCoreInstance* instance, uint64_t dt_us, UrgalStepResultV1* out_result);
 
-    /* CPU framebuffer output (required when CPU_FRAMEBUFFER or HYBRID is supported). */
+    /*
+     * CPU framebuffer output (required when CPU_FRAMEBUFFER or HYBRID is
+     * supported). Only one framebuffer lease per instance may be outstanding.
+     * On success, pixels remain immutable until release of that exact view
+     * (including its original pointer and generation); release once. A failed
+     * acquire creates no lease. Copy bytes before releasing the view.
+     */
     int32_t (*acquire_framebuffer)(UrgalCoreInstance* instance, UrgalFramebufferViewV1* out_view);
     void    (*release_framebuffer)(UrgalCoreInstance* instance, const UrgalFramebufferViewV1* view);
 
-    /* Render IR + texture output (required when RENDER_IR or HYBRID is supported). */
+    /*
+     * Render IR output (required for RENDER_IR or HYBRID). Only one IR lease
+     * per instance may be outstanding. As for framebuffer, release the exact
+     * successful view once. Command/texture metadata and pixels remain
+     * immutable until release. Call acquire_texture only while holding that IR
+     * lease; its borrowed pixels have the same lifetime.
+     */
     int32_t (*acquire_render_ir)(UrgalCoreInstance* instance, UrgalRenderIrViewV1* out_view);
     void    (*release_render_ir)(UrgalCoreInstance* instance, const UrgalRenderIrViewV1* view);
     int32_t (*acquire_texture)(UrgalCoreInstance* instance, uint32_t texture_id, UrgalTextureViewV1* out_view);
@@ -219,7 +236,8 @@ typedef struct UrgalCoreApiV1 {
     /*
      * Pull interleaved IEEE-754 float32 PCM audio frames [-1.0, 1.0].
      * Returns number of frames written (>= 0), or negative UrgalCoreStatus on error.
-     * May be NULL if the core does not produce audio.
+     * May be NULL if the core does not produce audio. This is the only instance
+     * entry point permitted off the creating thread. It must not race destroy.
      */
     int32_t (*audio_pull_f32)(
         UrgalCoreInstance* instance,
@@ -249,7 +267,10 @@ typedef struct UrgalCoreApiV1 {
     );
     int32_t (*on_resize)(UrgalCoreInstance* instance, uint32_t width, uint32_t height);
 
-    /* Optional thread-local or instance-scoped diagnostic string (UTF-8, NUL-terminated). */
+    /*
+     * Optional borrowed diagnostic string (UTF-8, NUL-terminated). Copy it
+     * immediately, before another call on this thread or instance destruction.
+     */
     const char* (*last_error)(UrgalCoreInstance* instance);
 } UrgalCoreApiV1;
 
@@ -258,6 +279,10 @@ typedef struct UrgalCoreApiV1 {
  *   URGAL_CORE_API const UrgalCoreApiV1* urgal_core_get_api(uint32_t requested_abi_version);
  *
  * Returning NULL signals that the requested ABI version is not supported.
+ * This query must not create an instance, start runtime threads, or install
+ * callbacks. The returned table, strings and callbacks borrow module storage.
+ * Instance destruction does not authorize unloading: V1 has no module
+ * shutdown or retirement handshake.
  */
 typedef const UrgalCoreApiV1* (*UrgalCoreGetApiFn)(uint32_t requested_abi_version);
 

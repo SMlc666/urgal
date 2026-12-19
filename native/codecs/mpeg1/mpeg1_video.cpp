@@ -368,16 +368,21 @@ bool Mpeg1VideoDecoder::parse_sequence_header(const uint8_t* data, size_t len) {
     return true;
 }
 
-int Mpeg1VideoDecoder::read_vlc_mb_addr_inc(BitReader& br) {
+int Mpeg1VideoDecoder::read_vlc_mb_addr_inc(BitReader& br, int max_increment) {
     int total = 0;
+    if (max_increment <= 0) return -1;
     while (br.bits_left() > 0) {
-        uint32_t p = br.peek_bits(16);
         int len = 0;
-        int val = lookup_vlc(p, VLC_MB_ADDR_INC, len);
-        if (len == 0) return -1;
+        const int val = lookup_vlc(br.peek_bits(16), VLC_MB_ADDR_INC, len);
+        if (len <= 0 || static_cast<size_t>(len) > br.bits_left()) return -1;
         br.skip_bits(len);
-        if (val == 34) continue;      // stuffing
-        if (val == 35) { total += 33; continue; } // escape
+        if (val == 34) continue; // Stuffing.
+        if (val == 35) { // Escape; at least one final macroblock remains.
+            if (max_increment - total <= 33) return -1;
+            total += 33;
+            continue;
+        }
+        if (val <= 0 || val > max_increment - total) return -1;
         return total + val;
     }
     return -1;
@@ -613,7 +618,7 @@ void Mpeg1VideoDecoder::decode_slice(BitReader& br, int slice_row, int picture_t
     };
 
     while (br.bits_left() >= 23 && br.peek_bits(23) != 0) {
-        int inc = read_vlc_mb_addr_inc(br);
+        const int inc = read_vlc_mb_addr_inc(br, total_mbs - mb_addr - 1);
         if (inc <= 0) break;
 
         // Handle skipped macroblocks

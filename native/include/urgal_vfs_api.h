@@ -73,7 +73,14 @@ typedef struct UrgalVfsV1 {
     uint32_t struct_size;
     void*    ctx;
 
-    /* Metadata query: returns 0 on success, negative errno on error. */
+    /*
+     * Paths are logical and relative. The Urgal host reserves the first
+     * component "@save" for the configured save directory. Such reads and
+     * writes do not fall back to game files or patch overlays. Legacy
+     * unscoped write paths still use the configured save directory.
+     *
+     * Metadata query: returns 0 on success, negative errno on error.
+     */
     int32_t (*stat)(void* ctx, const char* path_utf8, UrgalVfsStat* out_stat);
 
     /* Directory enumeration: invokes cb for each direct child entry. */
@@ -97,7 +104,11 @@ typedef struct UrgalVfsV1 {
         void* cb_user_data
     );
 
-    /* Writable overlay / save-dir operations. */
+    /*
+     * Writable overlay / save-dir operations. The physical Urgal host stages
+     * write_all beside the destination and replaces in one operation. Staging
+     * failure leaves the previous destination bytes unchanged.
+     */
     int32_t (*write_all)(void* ctx, const char* path_utf8, const uint8_t* data, size_t len);
     int32_t (*create_dir_all)(void* ctx, const char* path_utf8);
     int32_t (*remove_file)(void* ctx, const char* path_utf8);

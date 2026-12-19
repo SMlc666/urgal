@@ -120,7 +120,7 @@ func exists(virtual_path: String) -> bool:
 		if rel == "":
 			continue
 		if m["kind"] == "dir":
-			var full_p := UrgalResourcePath.child(m["physical_dir"], rel)
+			var full_p := UrgalResourcePath.checked_child(m["physical_dir"], rel)
 			if not full_p.is_empty() and FileAccess.file_exists(full_p):
 				return true
 		elif m["kind"] == "provider":
@@ -140,13 +140,10 @@ func read_bytes(virtual_path: String, limit: int = -1) -> PackedByteArray:
 		if rel == "":
 			continue
 		if m["kind"] == "dir":
-			var full: String = UrgalResourcePath.child(m["physical_dir"], rel)
+			var full: String = UrgalResourcePath.checked_child(m["physical_dir"], rel)
 			if not full.is_empty() and FileAccess.file_exists(full):
 				if limit >= 0:
-					var file := FileAccess.open(full, FileAccess.READ)
-					if file == null or file.get_length() < 0 or file.get_length() > limit:
-						return PackedByteArray()
-					return file.get_buffer(file.get_length())
+					return _read_bounded_file(full, limit)
 				return FileAccess.get_file_as_bytes(full)
 		elif m["kind"] == "provider":
 			var prov: RefCounted = m["provider"]
@@ -168,7 +165,7 @@ func has_archive_entry(archive_id: String, inner_path: String) -> bool:
 		if rel == "":
 			continue
 		if ov["kind"] == "dir":
-			var full_p := UrgalResourcePath.child(ov["physical_dir"], rel)
+			var full_p := UrgalResourcePath.checked_child(ov["physical_dir"], rel)
 			if not full_p.is_empty() and FileAccess.file_exists(full_p):
 				return true
 		elif ov["kind"] == "provider":
@@ -188,13 +185,10 @@ func read_archive_entry(archive_id: String, inner_path: String, limit: int = -1)
 		if rel == "":
 			continue
 		if ov["kind"] == "dir":
-			var full: String = UrgalResourcePath.child(ov["physical_dir"], rel)
+			var full: String = UrgalResourcePath.checked_child(ov["physical_dir"], rel)
 			if not full.is_empty() and FileAccess.file_exists(full):
 				if limit >= 0:
-					var file := FileAccess.open(full, FileAccess.READ)
-					if file == null or file.get_length() < 0 or file.get_length() > limit:
-						return PackedByteArray()
-					return file.get_buffer(file.get_length())
+					return _read_bounded_file(full, limit)
 				return FileAccess.get_file_as_bytes(full)
 		elif ov["kind"] == "provider":
 			var prov: RefCounted = ov["provider"]
@@ -267,11 +261,23 @@ func list_entries(prefix: String = "") -> PackedStringArray:
 					out.append(full)
 	return out
 
+static func _read_bounded_file(path: String, limit: int) -> PackedByteArray:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return PackedByteArray()
+	var length := file.get_length()
+	if length < 0 or length > limit:
+		return PackedByteArray()
+	var data := file.get_buffer(length)
+	return data if data.size() == length else PackedByteArray()
+
+
 func _collect_dir_files(root_dir: String, rel_dir: String, out: PackedStringArray, depth: int = 0) -> void:
 	if depth >= MAX_DIRECTORY_ENUM_DEPTH or UrgalResourcePath.is_saf(root_dir):
 		# Android SAF tree enumeration requires the platform SAF enumerator rather than DirAccess.open.
 		return
-	var target := root_dir if rel_dir == "" else UrgalResourcePath.child(root_dir, rel_dir)
+	var target := UrgalResourcePath.checked_directory(root_dir) if rel_dir == "" \
+		else UrgalResourcePath.checked_child(root_dir, rel_dir)
 	if target.is_empty():
 		return
 	var da := DirAccess.open(target)
@@ -286,7 +292,10 @@ func _collect_dir_files(root_dir: String, rel_dir: String, out: PackedStringArra
 				_collect_dir_files(root_dir, child_rel, out, depth + 1)
 			else:
 				var norm := _norm_path(child_rel)
-				if not norm.is_empty():
+				# Desktop DirAccess checks the link above; Android local
+				# listings need the same native check as actual reads.
+				if not norm.is_empty() and (not OS.has_feature("android") \
+						or not UrgalResourcePath.checked_child(root_dir, child_rel).is_empty()):
 					out.append(norm)
 		name = da.get_next()
 	da.list_dir_end()
@@ -309,15 +318,7 @@ static func _matches_prefix(full: String, norm_prefix: String) -> bool:
 	return full == norm_prefix or full.begins_with(norm_prefix + "/")
 
 static func _clean_dir(physical_dir: String) -> String:
-	var s := physical_dir.strip_edges()
-	if s.is_empty():
-		return ""
-	if UrgalResourcePath.is_saf(s):
-		return s
-	var norm := s.replace("\\", "/")
-	while norm.length() > 1 and norm.ends_with("/"):
-		norm = norm.substr(0, norm.length() - 1)
-	return norm
+	return UrgalResourcePath.checked_directory(physical_dir)
 
 static func _norm_archive_id(archive_id: String) -> String:
 	return _norm_path(archive_id).to_lower()

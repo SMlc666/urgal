@@ -13,6 +13,7 @@ use std::path::Path;
 
 use siglus_scene_vm::formats::keys::GAMEEXE_KEY;
 use siglus_scene_vm::runtime::constants::cd;
+use siglus_scene_vm::runtime::forms::codes;
 
 fn put(out: &mut [u8], word: usize, value: usize) {
     out[word * 4..word * 4 + 4].copy_from_slice(&(value as i32).to_le_bytes());
@@ -149,19 +150,31 @@ impl Code {
 
     /// `element(int args...)` as a void `CD_COMMAND`.
     pub fn command(&mut self, element: &[i32], args: &[i32]) -> &mut Self {
-        const FM_INT: i32 = 10;
-        const FM_VOID: i32 = 0;
+        self.typed_command(
+            element,
+            &args
+                .iter()
+                .map(|&value| (codes::FM_INT, value))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn typed_command(&mut self, element: &[i32], args: &[(i32, i32)]) -> &mut Self {
         self.0.push(cd::ELM_POINT);
-        for &code in element.iter().chain(args) {
+        for &code in element {
             self.0.push(cd::PUSH);
-            self.word(FM_INT).word(code);
+            self.word(codes::FM_INT).word(code);
+        }
+        for &(form, value) in args {
+            self.0.push(cd::PUSH);
+            self.word(form).word(value);
         }
         self.0.push(cd::COMMAND);
         self.word(0).word(args.len() as i32);
-        for _ in args {
-            self.word(FM_INT);
+        for &(form, _) in args {
+            self.word(form);
         }
-        self.word(0).word(FM_VOID)
+        self.word(0).word(codes::FM_VOID)
     }
 
     pub fn eof(&mut self) -> Vec<u8> {
@@ -186,8 +199,29 @@ pub fn write_siglus_fixture(dir: &Path, width: u32, height: u32) -> io::Result<(
         dir.join("Gameexe.dat"),
         gameexe_with_size(width, height, "menu"),
     )?;
-    write_synthetic_audio_assets(dir)?;
     Ok(())
+}
+
+/// An authored scene playing a generated tone through the normal SE opcode.
+pub fn write_siglus_audio_fixture(dir: &Path) -> io::Result<()> {
+    write_siglus_fixture(dir, 320, 240)?;
+    let name = "urgal-test-tone";
+    let start = Code::default()
+        .line(1)
+        .typed_command(
+            &[codes::ELM_GLOBAL_SE, codes::ELM_SE_PLAY_BY_FILE_NAME],
+            &[(codes::FM_STR, 0)],
+        )
+        .eof();
+    fs::write(
+        dir.join("Scene.pck"),
+        scene_pack(&[("start", scene_chunk(&start, &[name]))]),
+    )?;
+    fs::create_dir_all(dir.join("wav"))?;
+    fs::write(
+        dir.join("wav").join(format!("{name}.wav")),
+        encode_sine_wav_pcm16(48_000, 2, 440.0, 0.3, 4800),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -254,7 +288,6 @@ pub fn write_avg32_fixture(dir: &Path) -> io::Result<()> {
         dir.join("DAT").join("SEEN001.TXT"),
         avg32_tpc32_scene(&code),
     )?;
-    write_synthetic_audio_assets(dir)?;
     Ok(())
 }
 
@@ -309,25 +342,49 @@ pub fn write_synthetic_reallive_fixture(dir: &Path) -> io::Result<()> {
     seen.extend_from_slice(&packed);
     fs::write(dir.join("SEEN.TXT"), [])?;
     fs::write(dir.join("SEEN0000.TXT"), seen)?;
-    write_synthetic_audio_assets(dir)?;
     Ok(())
 }
 
-/// Write copyright-free synthetic RIFF WAVE PCM16 fixtures (`BGM/bgm_test.wav`,
-/// `SE/se_click.wav`, `KOE/koe_test.wav`) so audio pull-mode decoding and
-/// multi-track BGM/SE/Voice mixing run end-to-end without commercial assets.
-pub fn write_synthetic_audio_assets(dir: &Path) -> io::Result<()> {
-    let bgm_dir = dir.join("BGM");
-    let se_dir = dir.join("SE");
-    let koe_dir = dir.join("KOE");
-    fs::create_dir_all(&bgm_dir)?;
-    fs::create_dir_all(&se_dir)?;
-    fs::create_dir_all(&koe_dir)?;
-    let bgm_wav = crate::audio_pull::encode_sine_wav_pcm16(48_000, 2, 440.0, 0.30, 4800);
-    let se_wav = crate::audio_pull::encode_sine_wav_pcm16(48_000, 2, 880.0, 0.25, 1200);
-    let koe_wav = crate::audio_pull::encode_sine_wav_pcm16(24_000, 1, 660.0, 0.25, 1200);
-    fs::write(bgm_dir.join("bgm_test.wav"), bgm_wav)?;
-    fs::write(se_dir.join("se_click.wav"), se_wav)?;
-    fs::write(koe_dir.join("koe_test.wav"), koe_wav)?;
-    Ok(())
+/// Encode a deterministic stereo 16-bit PCM RIFF WAVE sine wave (copyright-free
+/// test fixture helper for Kira decode & pull verification).
+pub fn encode_sine_wav_pcm16(
+    sample_rate: u32,
+    channels: u16,
+    freq_hz: f32,
+    amplitude: f32,
+    frames: usize,
+) -> Vec<u8> {
+    let ch = channels.clamp(1, 2);
+    let bits_per_sample: u16 = 16;
+    let block_align = ch * (bits_per_sample / 8);
+    let byte_rate = sample_rate * u32::from(block_align);
+    let data_bytes = (frames * usize::from(block_align)) as u32;
+    let riff_size = 36u32.saturating_add(data_bytes);
+
+    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&ch.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&block_align.to_le_bytes());
+    out.extend_from_slice(&bits_per_sample.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+
+    let amp = amplitude.clamp(0.0, 1.0);
+    for i in 0..frames {
+        let phase = 2.0 * core::f32::consts::PI * freq_hz * (i as f32) / (sample_rate as f32);
+        let sample = (phase.sin() * amp * 32767.0)
+            .round()
+            .clamp(-32768.0, 32767.0) as i16;
+        for _ in 0..ch {
+            out.extend_from_slice(&sample.to_le_bytes());
+        }
+    }
+    out
 }

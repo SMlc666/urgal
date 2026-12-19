@@ -53,7 +53,6 @@ def collect(out, linux_codec, android_codec=False, windows_codec=None):
             continue
         if name not in STATIC and (
             not re.fullmatch(r"scripts/[a-z0-9_]+\.gd|shaders/[a-z0-9_]+\.gdshader(?:inc)?", name)
-            or name == "scripts/entis_urgal_engine.gd"
         ):
             raise ValueError(f"Unsupported Entis dependency: {name}")
         covered.add(name)
@@ -64,7 +63,7 @@ def collect(out, linux_codec, android_codec=False, windows_codec=None):
             data = REF.sub(rewrite, data.decode("utf-8")).encode("utf-8")
         write(name, data)
 
-    wrapper = ROOT / "tools/entis_hosted_player.gd.in"
+    wrapper = ROOT / "engines/entis_gls/hosted_player.gd.in"
     require_local(wrapper)
     write("hosted_player.gd", wrapper.read_text(encoding="utf-8").replace(
         "res://scripts/adv_player.gd", PREFIX + "scripts/adv_player.gd").encode("utf-8"))

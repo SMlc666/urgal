@@ -6,7 +6,6 @@ const State = KogadoHyMainPlayer.AppState
 const UNITS := HyMusicuController.AUDIO_UNITS_PER_SEC
 
 var host: KogadoHyMainPlayer
-var touch_controls := false
 var pending := false
 var error := ""
 var _request := 0
@@ -246,20 +245,10 @@ func draw_status() -> void:
 	if host.musicu_renderer.curtain != null:
 		host.musicu_renderer.render_musicu_frame(host.engine.musicu, host.musicu_anim_tick)
 		return
-	var dst := host.framebuffer.surface
-	if _wait != null and _wait.paint(dst) and pending:
+	# Only an authored Wait page belongs on the game canvas. Preserve the
+	# last presentation otherwise; the host can display/recover the error.
+	if pending and _wait != null and _wait.paint(host.framebuffer.surface):
 		host.framebuffer.present()
-		return
-	dst.fill_rect(Rect2i(56, 191, 528, 98), Color(0.06, 0.08, 0.16))
-	var msg := "Loading audio..."
-	if not error.is_empty():
-		var destination := "Title" if host.musicu_return_to_avg else "Free Play"
-		msg = "%s: %s" % [host.musicu_song_code, error]
-		if not touch_controls:
-			msg += "\nEnter: Retry    Esc: %s" % destination
-	host.surface_renderer.font.draw_text_wrapped(dst, msg, Rect2i(80, 212, 480, 70))
-	host.framebuffer.present()
-
 
 func recover(retry: bool) -> void:
 	if error.is_empty() or host.app_state != State.MUSICU:
@@ -299,7 +288,10 @@ func _mixed_seconds() -> float:
 static func audible_pcm(mixed: float, delay: float, previous: int) -> int:
 	# Mixer chunks may arrive out of order relative to the main thread.
 	# Neither a new latency estimate nor a Timer → Wave switch may rewind.
-	return maxi(previous, roundi(maxf(0.0, mixed - delay) * UNITS))
+	if not is_finite(mixed) or not is_finite(delay) or mixed < 0.0 or delay < 0.0:
+		return previous
+	var units := maxf(0.0, mixed - delay) * UNITS
+	return maxi(previous, roundi(units)) if units < 9223372036854775808.0 else previous
 
 
 func tick(delta: float) -> bool:

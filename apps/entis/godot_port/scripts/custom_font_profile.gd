@@ -1,6 +1,7 @@
 extends RefCounted
 ## External font preferences own only metadata, never a persistent font copy.
 
+const AndroidPermission = preload("res://addons/urgal_core/platform/android_tree_grant.gd")
 const PREFS := "user://entis-font.cfg"
 const MODE_MISSING := "missing"
 const MODE_REPLACE := "replace"
@@ -72,14 +73,7 @@ static func _ensure_loaded() -> void:
 
 
 static func is_document_uri(location: String) -> bool:
-	# A document may be returned below a tree, but a bare tree must never be
-	# selected or persisted here. Android exposes the provider path encoded.
-	if location.length() > MAX_LOCATION or not location.begins_with("content://") or location.contains("?") or location.contains("#"):
-		return false
-	var parts := location.trim_prefix("content://").split("/", true)
-	return not parts[0].is_empty() and (
-		(parts.size() == 3 and parts[1] == "document" and not parts[2].is_empty()) or
-		(parts.size() == 5 and parts[1] == "tree" and not parts[2].is_empty() and parts[3] == "document" and not parts[4].is_empty()))
+	return AndroidPermission.is_document_uri(location)
 
 
 static func _usable_location(location: String) -> bool:

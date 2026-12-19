@@ -84,7 +84,7 @@ func _preferences(face: FontFile) -> void:
 	panel._import(face.data.slice(0, 80))
 	check(panel._save.disabled and Fonts.selected() == null, "Reject truncated document")
 	panel._import(face.data)
-	check(not panel._save.disabled and Fonts.selected() == null and panel._sample.texture != null, "Preview before saving")
+	check(not panel._save.disabled and Fonts.selected() == null and panel._sample.has_theme_font_override("font"), "Preview before saving")
 	panel._back.pressed.emit()
 	check(not FileAccess.file_exists(Fonts._local_path), "Back discards uncommitted bytes")
 	panel.open()

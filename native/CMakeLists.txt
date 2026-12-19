@@ -3,10 +3,12 @@ project(urgal_native LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+include(CTest)
 
 find_package(Threads REQUIRED)
 
-option(URGAL_CODEC_USE_HIGHWAY "Enable Google Highway SIMD dynamic dispatch for MPEG-1/MP2 kernels" ON)
+option(URGAL_CODEC_USE_HIGHWAY "Enable Google Highway SIMD dynamic dispatch for MPEG-1/MP2 kernels" OFF)
 
 set(MPEG1_SOURCES
     codecs/mpeg1/mpeg1_kernels_hwy.cpp
@@ -21,9 +23,18 @@ add_library(urgal_native SHARED
     ${MPEG1_SOURCES}
     src/urgal_core_loader.cpp
     src/urgal_gdext.cpp
+    src/gdext/hy_codec_bindings.cpp
+    src/gdext/entis_codec_bindings.cpp
+    src/gdext/mpeg1_decoder_bindings.cpp
+    src/gdext/core_host_bindings.cpp
+    src/gdext/core_host_vfs.cpp
 )
 target_include_directories(urgal_native PRIVATE include codecs/kogado_hy codecs/entis_gls codecs/mpeg1)
 target_link_libraries(urgal_native PRIVATE Threads::Threads)
+set_target_properties(urgal_native PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(urgal_native PRIVATE -Wall -Wextra)
+endif()
 if(UNIX)
     target_link_libraries(urgal_native PRIVATE ${CMAKE_DL_LIBS})
 endif()
@@ -32,16 +43,17 @@ if(ANDROID)
         message(FATAL_ERROR "Only the arm64-v8a bridge is supported")
     endif()
     set_target_properties(urgal_native PROPERTIES
-        CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/bin/android/${ANDROID_ABI}")
     target_link_options(urgal_native PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,-z,max-page-size=16384")
-else()
+elseif(APPLE)
     set_target_properties(urgal_native PROPERTIES
-        CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/bin/macos")
+elseif(UNIX)
+    set_target_properties(urgal_native PROPERTIES
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/bin/linux")
 endif()
 
-if(NOT ANDROID)
+if(BUILD_TESTING AND NOT ANDROID)
     add_executable(test_hy_codec
         codecs/kogado_hy/hy_codec.cpp
         tests/test_hy_codec.cpp
@@ -53,6 +65,12 @@ if(NOT ANDROID)
         tests/test_mpeg1_codec.cpp
     )
     target_include_directories(test_mpeg1_codec PRIVATE include codecs/mpeg1)
+
+    add_executable(test_entis_codec
+        codecs/entis_gls/entis_codec.cpp
+        tests/test_entis_codec.cpp
+    )
+    target_include_directories(test_entis_codec PRIVATE include codecs/entis_gls)
 
     add_executable(test_vfs_api
         tests/test_vfs_api.cpp
@@ -77,23 +95,42 @@ if(NOT ANDROID)
         target_link_libraries(test_core_loader PRIVATE ${CMAKE_DL_LIBS})
     endif()
     add_dependencies(test_core_loader urgal_mock_core)
+
+    # Release optimizations must not erase the generated coverage: these
+    # fixture executables intentionally use C/C++ assertions as their oracle.
+    foreach(test_name test_hy_codec test_entis_codec test_mpeg1_codec test_vfs_api test_core_loader)
+        if(MSVC)
+            target_compile_options(${test_name} PRIVATE /UNDEBUG)
+        else()
+            target_compile_options(${test_name} PRIVATE -UNDEBUG)
+        endif()
+    endforeach()
+    add_test(NAME hy_codec COMMAND test_hy_codec)
+    add_test(NAME entis_codec COMMAND test_entis_codec)
+    add_test(NAME mpeg1_codec COMMAND test_mpeg1_codec)
+    add_test(NAME vfs_api COMMAND test_vfs_api)
+    add_test(NAME core_loader COMMAND
+        "${CMAKE_COMMAND}"
+        "-DTEST_CORE_LOADER=$<TARGET_FILE:test_core_loader>"
+        "-DTEST_MOCK_CORE=$<TARGET_FILE:urgal_mock_core>"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_core_loader.cmake"
+    )
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        foreach(test_name test_hy_codec test_entis_codec test_mpeg1_codec test_vfs_api)
+            target_compile_options(${test_name} PRIVATE -Wall -Wextra)
+        endforeach()
+        target_compile_options(urgal_mock_core PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        target_compile_options(test_core_loader PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
 endif()
 
 if(URGAL_CODEC_USE_HIGHWAY)
-    find_package(hwy QUIET)
-    target_compile_definitions(urgal_native PRIVATE URGAL_CODEC_USE_HIGHWAY=1)
-    if(TARGET test_mpeg1_codec)
-        target_compile_definitions(test_mpeg1_codec PRIVATE URGAL_CODEC_USE_HIGHWAY=1)
-    endif()
-    if(TARGET hwy::hwy)
-        target_link_libraries(urgal_native PRIVATE hwy::hwy)
-        if(TARGET test_mpeg1_codec)
-            target_link_libraries(test_mpeg1_codec PRIVATE hwy::hwy)
+    # No implicit fallback when an explicit Highway build was requested.
+    find_package(hwy CONFIG REQUIRED)
+    foreach(mpeg_target urgal_native test_mpeg1_codec)
+        if(TARGET ${mpeg_target})
+            target_compile_definitions(${mpeg_target} PRIVATE URGAL_CODEC_USE_HIGHWAY=1)
+            target_link_libraries(${mpeg_target} PRIVATE hwy::hwy)
         endif()
-    else()
-        target_link_libraries(urgal_native PRIVATE hwy)
-        if(TARGET test_mpeg1_codec)
-            target_link_libraries(test_mpeg1_codec PRIVATE hwy)
-        endif()
-    endif()
+    endforeach()
 endif()

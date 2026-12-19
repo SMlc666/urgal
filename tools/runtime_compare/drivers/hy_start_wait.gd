@@ -22,7 +22,7 @@ func _run() -> void:
 		return
 	root.size = Vector2i(640, 480)
 	var host := LAUNCHER.instantiate() as UrgalLauncher
-	host.hy_save_root = saves
+	host.save_root = saves
 	root.add_child(host)
 	if not host.boot_game_dir(game).ok:
 		print("HY_PORT_WAIT=NOT_RUN stage=boot")

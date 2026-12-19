@@ -23,7 +23,11 @@ read keys simply because its name or visible string matches. Missing or
 invalid data is not treated as read. The untagged native-shaped SRSys
 interval table can contain either native authored IDs or old Urgal event
 ordinals. We preserve that table and do not automatically reinterpret
-it. Read history updates alone never write SRSys.sav. Loading a partial
+it. System records still use the stock SR10 representation when every
+interval endpoint fits in an unsigned 16-bit value. A port record with
+any larger endpoint uses an explicit URS1 format with unsigned 32-bit
+pairs. Urgal can read either version; the stock game cannot read URS1.
+Read history updates alone never write SRSys.sav. Loading a partial
 reveal that lacks a proven authored operand doesn't guess the ID, even if
 that reveal later completes. Visiting the authored opcode again earns it.
 

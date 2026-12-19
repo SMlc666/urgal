@@ -1,0 +1,98 @@
+# CI entry points
+
+Use one of the four public, asset-free workflows. A one-time diagnostic belongs
+in an existing lane or a reproducible script, not a new persistent workflow.
+
+| Workflow | What it verifies |
+| --- | --- |
+| [Runtime CI](../.github/workflows/asset-free-runtime.yml) | Shared Urgal/Kogado/Entis Godot runtime, generated MPEG-1/MP2, pixel rendering, codec co-loading and Linux sanitizers. Dispatch quick guards or full regression. |
+| [Platform Probes CI](../.github/workflows/platform-probes.yml) | Generated Windows desktop, DirectSound, render endpoint and Godot saves, Wine/X11/Godot input and display, Entis Windows codec, and native HyPack sanitizers. Dispatch with the named `probe` to run one probe without the others. |
+| [Siglus Rust Core CI](../.github/workflows/siglus-core-ci.yml) | Feature-free release ABI, generated multi-engine fixtures, independent CPU lockstep and Vulkan/Lavapipe oracle. Production and test/oracle builds have separate Cargo targets. |
+| [Android CI](../.github/workflows/urgal-android-apk.yml) | Urgal or Entis debug APK, plus native ARM64 Android/Bionic codec via the `bionic` lane. APK build, signature and virtual tests do not establish handset/device behavior. |
+
+The existing approved workflows `manual-opening-draft.yml`,
+`native-runtime-profile.yml`, `seed-opening-original-cache.yml` and
+`windows-original-opening.yml` retain their own owner/ref/preflight/environment
+boundaries. They are not required for asset-free runs. The native-profile
+workflow also keeps its generated cross-OS cache/contract preflight. Do not
+move original asset, credential, cache-warming or release checks into the
+unprivileged workflows.
+
+The [route policy](../tools/ci_route_policy.json) keeps previous PR/push path
+and branch restrictions. These are job selectors rather than workflow path
+filters: changes outside GitHub's initial file-list slice are still considered.
+New pipeline/route changes select the corresponding lanes; missing Git comparison
+data selects all branch-eligible asset-free checks
+rather than reporting an unsupported skip. Scans do not follow checkout symlinks.
+Re-scanning after a compiler/editor run admits only the named build/cache
+outputs, not arbitrary game fixture filenames. Keep all original-game inputs
+out of the checkout.
+
+For workflow edits run [actionlint](https://github.com/rhysd/actionlint/releases/tag/v1.7.12)
+over all workflow YAML files. The Python layout checks and route tests are
+not a substitute for actual Actions expression context validation.
+
+The Windows save witness builds the actual x64 extension and uses the pinned
+Godot 4.7 binary. A real file handle denies delete sharing on a generated
+save. The test requires the existing bytes to survive the failed replacement
+and a normal replacement to work. It does not use proprietary game data.
+
+## Reproducing replaced workflow routes
+
+Previous configurations (including all commands and versions) remain in Git
+at commit `07b753d4c00105b01dda117cff6df7a17c8293d4`. For example,
+`git show 07b753d:.github/workflows/synthetic-wine-input.yml` retrieves the
+old entry point without reactivating it. An authenticated operator may run
+the new equivalent:
+
+| Former workflow(s) | Current selector |
+| --- | --- |
+| `synthetic-audio-transport`, `synthetic-glx-source`, `synthetic-win32-godot`, `synthetic-wine-copyarea`, `synthetic-wine-input`, `synthetic-x11-rgb565-source`, `synthetic-xrecord-pointer` | Platform Probes: `audio`, `glx`, `win32`, `copyarea`, `wine_input`, `rgb565`, `xrecord` |
+| `windows-directsound-preflight`, `windows-native-desktop-canary`, `windows-entis-codec-smoke` | Platform Probes: `directsound`, `windows_desktop`, `windows_entis` |
+| `urgal-hypack-native`, `windows-render-endpoint-smoke` | Same path-scoped automatic Platform Probes jobs, with no added manual dispatch capability |
+| `urgal_ci`, `tone-pixel-ci` | Runtime CI full regression. Rendered-pixel tests are still the three original isolated invocations; standalone: `apps/entis/godot_port/tests/run_tone_pixel_ci.sh`. |
+| `entis-android-apk`, `codec-arm64-bionic` | Android CI: `entis`, `bionic` |
+
+## Historical tool disposition
+
+A zero in-tree reference count is not evidence that an opt-in reverse
+engineering probe is obsolete. Keep useful probes with their source-backed
+documents, fixture requirements and safety limits. Retire only a specifically
+identified obsolete entry point, recording its former path and the replacement.
+
+- `tools/sync_urgal_core.sh` was only a no-argument alias for
+  `python3 tools/prepare_entis.py`; old wrapper:
+  `git show 07b753d:tools/sync_urgal_core.sh`.
+- `tests/test_hy_map_story_window.gd` is an intentionally opt-in actual
+  story-route check; run the command at the top of the script using authorized
+  resources outside the checkout. It is not part of generated CI.
+
+| Historical entry point or group | Disposition and evidence |
+| --- | --- |
+| `tools/runtime_compare/capture_entis_title.py`, `native/windows_pe32_capture.py`, `test_windows_pe32_capture.py` (all under `tools/runtime_compare/`) | Archived as one disconnected backend. The title-only entry had no caller in a checked-in workflow, script, import or document. Its implementation was called only by that entry and its three backend-specific unittest cases. The active original title route uses the inline provider; original/port pairing still validates title through `compare_entis_owned.py`. Tests for command context, measured image/module identity, ownership/lifecycle and route refusal remain in the inline and adapter suites. The older source, debugger-specific tests and original method can be read at `git show 07b753d:tools/runtime_compare/capture_entis_title.py` (and the two other recorded paths). |
+| `tools/runtime_compare/drivers/entis_bgm_roundtrip.gd`, `drivers/hy_rhythm_first_hit.gd` | Kept: documented manual probes in the [Entis anchor notes](../tools/runtime_compare/ENTIS_NATIVE_ANCHOR.md) and [Hy rhythm evidence](../tools/runtime_compare/HY_RHYTHM_PORT.md). Their lack of automatic dispatch is intentional. |
+| `tools/sr_runtime_observer/test_*.py`, `tools/runtime_compare/test_*.py` | Kept unless tied solely to a retired implementation: the authorized opening rehearsal and the native-profile contract use unittest discovery, which does not need a literal filename mention. |
+| Remaining observation/adaptor scripts | Kept where imports, filenames constructed by a route, dispatch cases, tests, or source evidence still establish a use. Historical evidence is not elevated to a present passing result. |
+
+The disposition check used filename and extensionless module references in
+tracked code, workflow steps, route tables and documents, then reviewed the
+API boundary of each retired implementation. Dynamic discovery and documented
+operator entry points count as reachability. This is not a claim about
+possible local callers outside the repository.
+
+## Durable tool admissions
+
+New files under `tools/` other than documentation and editor UIDs need a
+reviewed entry here describing the persistent caller or maintained contract.
+Temporary troubleshooting scripts should remain outside the tracked tree.
+
+- `tools/check_ci_layout.py`: Runtime CI checks layout, new tools, dependency direction and fixture isolation.
+- `tools/checkout_siglus_ci_source.sh`: Siglus CI retrieves the reviewed source-only gitlink.
+- `tools/ci_route.py`: Platform and Android CI select changed-file routes locally.
+- `tools/ci_route_policy.json`: shared input policy for the grouped workflow selectors.
+- `tools/runtime_compare/siglus_publisher_replay.py`: bounded manual replay for an independently authenticated publisher archive.
+- `tools/runtime_compare/test_siglus_publisher_replay.py`: runtime regression tests for the publisher archive loader.
+- `tools/runtime_compare/windows_save_contract.ps1`: Platform Probes verifies Windows Reader and native save contracts.
+- `tools/test_ci_route.py`: Runtime CI tests route and admission policy.
+- `tools/runtime_compare/check_hy_rhythm_port_trajectory.py`: maintained strict reducer for the authored port's first-note motion and matched controls.
+- `tools/runtime_compare/test_check_hy_rhythm_port_trajectory.py`: Runtime CI exercises clean, flat, unowned, and partial first-note evidence.

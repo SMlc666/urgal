@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage the canonical Urgal plugin and CP932 table into Entis's separate Godot resource root."""
+"""Stage the shared platform dependencies and CP932 table needed by standalone Entis."""
 import argparse
 from contextlib import contextmanager
 import hashlib
@@ -13,6 +13,11 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "addons/urgal_core"
 TARGET = ROOT / "apps/entis/godot_port/addons/urgal_core"
 MARKER = ".urgal-generated.json"
+STANDALONE_CORE = (
+    "platform/android_safe_area.gd",
+    "platform/android_tree_grant.gd",
+    "vfs/urgal_resource_path.gd",
+)
 
 
 def require_local(path):
@@ -45,15 +50,21 @@ def stage(check):
         require_local(directory)
     if not (TARGET.parents[1] / "project.godot").is_file():
         raise ValueError("Entis project not found")
-    if not (SOURCE / "plugin.cfg").is_file():
-        raise ValueError("Canonical Urgal Core not found")
     pages = ROOT / "assets/codepages"
     require_local(pages)
     if set(inventory(pages)) != {"cp932.tbl"}:
         raise ValueError("Expected only cp932.tbl in assets/codepages")
     # Keep the previous plugin until the independent table has also committed.
-    with staged_tree(SOURCE, TARGET, check, "Entis Urgal Core", "prepare_entis.py"):
-        stage_tree(pages, TARGET.parents[1] / "assets/codepages", check, "Entis CP932", "prepare_entis.py")
+    with tempfile.TemporaryDirectory(dir=ROOT, prefix=".shared-platform-") as tmp:
+        subset = Path(tmp)
+        for name in STANDALONE_CORE:
+            source = SOURCE / name
+            require_local(source)
+            destination = subset / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, destination)
+        with staged_tree(subset, TARGET, check, "Entis shared platform files", "prepare_entis.py"):
+            stage_tree(pages, TARGET.parents[1] / "assets/codepages", check, "Entis CP932", "prepare_entis.py")
 
 
 def stage_tree(source, target, check, label, command):
@@ -106,10 +117,24 @@ def staged_tree(source, target, check, label, command):
     print(f"Staged {len(expected)} files for {label}")
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="verify without writing")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--check", action="store_true", help="verify without writing")
+    modes.add_argument("--archive-inputs", action="store_true",
+                       help="list Git archive paths for a clean standalone test checkout")
+    options = parser.parse_args()
+    if options.archive_inputs:
+        # Outside the live checkout, the same preparation command still owns
+        # copying the three platform dependencies and the independent table.
+        print("apps/entis/godot_port", "tools/prepare_entis.py", "assets/codepages/cp932.tbl",
+              *(f"addons/urgal_core/{name}" for name in STANDALONE_CORE), sep="\n")
+        return
+    stage(options.check)
+
+
+if __name__ == "__main__":
     try:
-        stage(parser.parse_args().check)
+        main()
     except (OSError, ValueError) as exc:
         sys.exit(str(exc))

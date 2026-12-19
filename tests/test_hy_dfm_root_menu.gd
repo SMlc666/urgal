@@ -17,7 +17,7 @@ func _check(condition: bool, label: String) -> void:
 
 
 func _fixture_form(complete: bool = true) -> Dictionary:
-	return HyDfmLoader.parse_tpf0_bytes(TitleFixture.form_bytes(complete))
+	return HyDfmLoader.parse_tpf0_bytes(TitleFixture.form_bytes(complete, {}, {"Enabled": true}))
 
 
 func _write_art(path: String, frame_size: Vector2i, colors: Array) -> void:
@@ -88,6 +88,9 @@ func _run() -> void:
 	_write_art(dir.path_join("FixtureButton"), Vector2i(18, 12), [Color.RED, Color.BLUE, Color.GREEN])
 	_write_art(dir.path_join("TitleBack"), Vector2i(640, 480), [Color.BLACK])
 	_write_art(dir.path_join("TitleStart"), Vector2i(147, 24), [Color.RED, Color.BLUE, Color.GREEN])
+	_write_art(dir.path_join("RoutePanel"), Vector2i(188, 108), [Color8(15, 20, 64)])
+	_write_art(dir.path_join("First"), Vector2i(18, 10), [Color.RED, Color.BLUE, Color.GREEN])
+	_write_art(dir.path_join("Second"), Vector2i(18, 10), [Color.RED, Color.BLUE, Color.GREEN])
 	p.vfs.mount_directory("SR", dir)
 	p.engine.profile = SrTitleProfile.new()
 	var renderer := p.surface_renderer
@@ -122,14 +125,12 @@ func _run() -> void:
 	_check(renderer.get_title_action_ids().has("music") and renderer.hit_test_title(Vector2i(117, 32)) == "music",
 		"Runtime Music gate overrides the DFM's initial hidden state")
 	renderer.set_title_form(_fixture_form(false))
-	_check(renderer.hit_test_title(Vector2i(80, 48)) == "start" and renderer.hit_test_title(Vector2i(89, 32)).is_empty(),
-		"Incomplete form must atomically fall back, not mix authored and legacy positions")
-	_check(renderer.render_title_screen() and p.framebuffer.surface.image.get_pixel(0, 0) == Color.BLACK,
-		"Incomplete form must use the legacy background")
+	_check(renderer.hit_test_title(Vector2i(80, 48)).is_empty() and renderer.hit_test_title(Vector2i(89, 32)).is_empty(),
+		"Incomplete form neither keeps stale controls nor installs substitute positions")
+	_check(not renderer.render_title_screen(), "Incomplete form must explicitly refuse to present")
 	renderer.set_title_form({})
-	_check(renderer.hit_test_title(Vector2i(80, 48)) == "start", "No-EXE fallback must remain actionable")
-	_check(renderer.render_title_screen("start", "start") and p.framebuffer.surface.image.get_pixel(30, 36) == Color.GREEN,
-		"No-EXE fallback down also uses frame 2")
+	_check(renderer.hit_test_title(Vector2i(80, 48)).is_empty(), "No-EXE title cannot retain an invisible interaction")
+	_check(not renderer.render_title_screen("start", "start"), "No-EXE cannot draw a substitute frame")
 	# A bound main panel that paints no pixels cannot certify a boot.
 	for unreadable in [{"Visible": false}, {"OffsetX": 1000}]:
 		var invalid := _fixture_form()
@@ -139,9 +140,9 @@ func _run() -> void:
 		renderer.set_title_form(invalid)
 		_check(not renderer.render_title_screen(), "Invisible bound title must not claim presentation")
 	p.free()
-	for asset in ["FixtureBackground", "FixtureButton", "TitleBack", "TitleStart"]:
+	for asset in ["FixtureBackground", "FixtureButton", "TitleBack", "TitleStart", "RoutePanel", "First", "Second"]:
 		DirAccess.remove_absolute(dir.path_join(asset))
 	DirAccess.remove_absolute(dir)
 	if _failures == 0:
-		print("[PASS] Authored root title drives draw, hit, focus and safe fallback")
+		print("[PASS] Authored root title drives draw, hit, focus and missing-form refusal")
 	quit(0 if _failures == 0 else 1)

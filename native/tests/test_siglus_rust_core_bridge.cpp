@@ -388,26 +388,14 @@ std::string run_deterministic_session(
         URGAL_CHECK((step_res.flags & URGAL_STEP_FLAG_IR_DIRTY) != 0u);
     }
 
-    // Pull interleaved stereo f32 PCM audio and verify finite bounds.
+    // The lockstep fixture has no audio cue. A pull still returns a correctly
+    // sized block, and generic input may not manufacture gameplay sound.
     constexpr uint32_t kFrames = 256u;
     constexpr uint32_t kChannels = 2u;
-    std::vector<float> pcm(static_cast<size_t>(kFrames) * kChannels, 0.0f);
+    std::vector<float> pcm(static_cast<size_t>(kFrames) * kChannels, 2.0f);
     const int32_t written = api->audio_pull_f32(inst, pcm.data(), kFrames, kChannels);
     URGAL_CHECK(written == static_cast<int32_t>(kFrames));
-    double energy = 0.0;
-    float peak = 0.0f;
-    for (float s : pcm) {
-        URGAL_CHECK(std::isfinite(s));
-        URGAL_CHECK(s >= -1.0f && s <= 1.0f);
-        energy += static_cast<double>(s) * static_cast<double>(s);
-        if (std::fabs(s) > peak) {
-            peak = std::fabs(s);
-        }
-    }
-    const double rms = std::sqrt(energy / static_cast<double>(pcm.size()));
-    URGAL_CHECK(peak > 0.05f);
-    URGAL_CHECK(rms > 0.01);
-    // Trigger pointer down (SE + Voice WAV mix) and pull another block cleanly.
+    for (const float sample : pcm) URGAL_CHECK(sample == 0.0f);
     URGAL_CHECK(api->on_pointer(
         inst,
         URGAL_POINTER_DOWN,
@@ -420,15 +408,7 @@ std::string run_deterministic_session(
     ) == URGAL_CORE_OK);
     const int32_t written2 = api->audio_pull_f32(inst, pcm.data(), kFrames, kChannels);
     URGAL_CHECK(written2 == static_cast<int32_t>(kFrames));
-    float peak2 = 0.0f;
-    for (float s : pcm) {
-        URGAL_CHECK(std::isfinite(s));
-        URGAL_CHECK(s >= -1.0f && s <= 1.0f);
-        if (std::fabs(s) > peak2) {
-            peak2 = std::fabs(s);
-        }
-    }
-    URGAL_CHECK(peak2 > 0.05f);
+    for (const float sample : pcm) URGAL_CHECK(sample == 0.0f);
 
     // Reject frame_count > INT32_MAX safely.
     const uint32_t bad_count =
@@ -725,7 +705,7 @@ int main(int argc, char** argv) {
     MemoryVfsState vfs_state{};
     // Mirror the entire fixture directory into the in-memory VFS so `game_fs`
     // (engine detection, VM scenario/asset reads, and Kira pull-audio) runs
-    // cleanly through `UrgalVfsV1` -> `UrgalGameFsAdapter` for Siglus/RealLive/AVG32/UK2.
+    // cleanly through `UrgalVfsV1` -> `UrgalGameFsAdapter` for Siglus/RealLive/AVG32.
     for (const auto& entry : std::filesystem::recursive_directory_iterator(game_dir)) {
         const std::string rel =
             std::filesystem::relative(entry.path(), game_dir).generic_string();

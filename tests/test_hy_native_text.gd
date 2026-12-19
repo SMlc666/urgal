@@ -7,8 +7,23 @@ class Player extends KogadoHyMainPlayer:
 
 class Source extends "res://tests/test_hy_map_resume.gd".Source:
 	func read_entry(path: String) -> PackedByteArray:
-		var raw := super.read_entry(path)
-		raw.encode_u16(66, 0x49) # opening WAIT instead of MAP; can checkpoint
+		# Keep the native slot's PC28 at a real EMIT boundary. The first
+		# WAIT still gives fresh games a non-dialogue entry checkpoint.
+		var raw := super.read_entry(path).slice(0, 52 + 28)
+		raw.encode_u16(66, 0x49)
+		raw.append_array(PackedByteArray([0x40, 0, 0x49, 0]))
+		var end := raw.size()
+		var text := ("new\n" + "a".repeat(70)).to_ascii_buffer()
+		text.append(0)
+		raw.encode_u32(32, end - 52)
+		raw.encode_u32(40, end)
+		raw.encode_u32(44, text.size() + 2)
+		raw.encode_u32(48, 1)
+		raw.encode_u32(52, end - 52)
+		raw.encode_u32(60, end - 66)
+		raw.resize(end + 2)
+		raw.encode_u16(end, text.size() + 2)
+		raw.append_array(text)
 		return raw
 
 
@@ -119,6 +134,7 @@ func _initialize() -> void:
 		p.surface_renderer.configure(p.vfs, p.framebuffer)
 		p.surface_renderer.font = probe
 		p.system_ui_renderer.configure(p.surface_renderer)
+		p.system_ui_renderer.set_subwin_form(preload("res://tests/kogado_hy/fixture_runtime_forms.gd").subwin())
 		var log_rows: Array[Dictionary] = [{"speaker": "X", "text": "new"}]
 		check(p.system_ui_renderer.render_backlog(log_rows, 1, 4, vm.native_history)
 			and probe.drawn == PackedStringArray(["あい", "", "row-3", "【X】new"]), "render prefix before live dialogue")
@@ -135,11 +151,8 @@ func _initialize() -> void:
 	vm.resume_click()
 	vm.speaker = "X"
 	vm.pending_voice_id = 89
-	vm.strings.append("new\n" + "a".repeat(70))
 	vm.stack.append(1)
-	vm.code = PackedByteArray([0x40, 0])
-	vm.pc = 0
-	check(vm.step(), "append dialogue to full ring")
+	check(vm.pc == 28 and vm.step(), "append dialogue to full ring from the saved function")
 	p.open_backlog()
 	check(p.backlog_scroll == 992, "prefix and subsequent dialogue share scroll bounds")
 	p._on_vm_scene("scr0001")

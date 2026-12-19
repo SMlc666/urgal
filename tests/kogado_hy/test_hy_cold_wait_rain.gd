@@ -1,5 +1,8 @@
 extends "res://tests/kogado_hy/test_hy_audio_mixer.gd"
 
+const AudioRetirement := preload("res://tests/fixture_audio_retirement.gd")
+var _audio_retirement := AudioRetirement.new()
+
 class FixtureProfile extends SrTitleProfile:
 	var expected: PackedByteArray
 
@@ -70,6 +73,8 @@ func _route(p: KogadoHyMainPlayer, hz: int, prepared: bool, missing: bool, cance
 	if playing:
 		_check(is_equal_approx(mix.rain_player.volume_db, -8.0), "configured Rear 80 gain applies early")
 	var playback := mix.rain_player.get_stream_playback() if mix.rain_player.playing else null
+	if playing:
+		_check(_audio_retirement.watch(mix.rain_player), "the started rain has a real mixer transport")
 	if cancel != 0:
 		if cancel == 1:
 			p.enter_title()
@@ -128,6 +133,8 @@ func _run() -> void:
 		p._cold_title_entry = true
 		p.enter_title()
 		await _route(p, row[0], row[1], row[2], row[3])
+		_audio_retirement.detach_streams(p.audio_mgr)
 		p.free()
+	_check(await _audio_retirement.wait_for_all(self), "fixture rain and title transports retired")
 	print("Cold Wait rain failures=", _failures)
 	quit(1 if _failures else 0)

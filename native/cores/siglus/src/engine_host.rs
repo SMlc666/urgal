@@ -29,6 +29,7 @@ use reallive::input::{
 use siglus_assets::gameexe::{GameexeConfig, decode_gameexe_dat_bytes};
 use siglus_assets::scene_pck::ScenePck;
 use siglus_scene_vm::assets::RgbaImage;
+use siglus_scene_vm::audio::{AudioHub, pull_backend::PullAudioOutput};
 use siglus_scene_vm::platform_time::advance_virtual_clock;
 use siglus_scene_vm::resource::{
     find_initial_gameexe_path, find_scene_pck_path, load_gameexe_decode_options,
@@ -41,20 +42,18 @@ use siglus_scene_vm::vm::{SceneVm, VmConfig};
 
 use crate::abi::{
     URGAL_CORE_ERR_ABI_MISMATCH, URGAL_CORE_ERR_INTERNAL, URGAL_CORE_ERR_INVALID_ARG,
-    URGAL_CORE_ERR_IO, URGAL_CORE_ERR_NOT_FOUND, URGAL_CORE_ERR_UNSUPPORTED, URGAL_KEY_DOWN,
-    URGAL_KEY_REPEAT, URGAL_KEY_UP, URGAL_LOG_ERROR, URGAL_LOG_INFO, URGAL_MOUSE_BUTTON_LEFT,
-    URGAL_MOUSE_BUTTON_MIDDLE, URGAL_MOUSE_BUTTON_RIGHT, URGAL_NLS_BIG5, URGAL_NLS_EUC_KR,
-    URGAL_NLS_GBK, URGAL_NLS_SHIFT_JIS, URGAL_NLS_UTF8, URGAL_NLS_WINDOWS_1252,
-    URGAL_PIXEL_FORMAT_RGBA8888, URGAL_POINTER_DOWN, URGAL_POINTER_MOVE, URGAL_POINTER_UP,
-    URGAL_POINTER_WHEEL, URGAL_RENDER_MODE_CPU_FRAMEBUFFER, URGAL_RENDER_MODE_HYBRID,
-    URGAL_RENDER_MODE_RENDER_IR, URGAL_STEP_FLAG_AUDIO_ACTIVE, URGAL_STEP_FLAG_FRAME_DIRTY,
-    URGAL_STEP_FLAG_IR_DIRTY, URGAL_STEP_FLAG_QUIT_REQUESTED, UrgalCreateDescV1,
-    UrgalFramebufferViewV1, UrgalHostCallbacksV1, UrgalRenderIrViewV1, UrgalStepResultV1,
-    UrgalTextureViewV1,
+    URGAL_CORE_ERR_IO, URGAL_CORE_ERR_UNSUPPORTED, URGAL_KEY_DOWN, URGAL_KEY_REPEAT, URGAL_KEY_UP,
+    URGAL_LOG_ERROR, URGAL_LOG_INFO, URGAL_MOUSE_BUTTON_LEFT, URGAL_MOUSE_BUTTON_MIDDLE,
+    URGAL_MOUSE_BUTTON_RIGHT, URGAL_NLS_BIG5, URGAL_NLS_EUC_KR, URGAL_NLS_GBK, URGAL_NLS_SHIFT_JIS,
+    URGAL_NLS_UTF8, URGAL_NLS_WINDOWS_1252, URGAL_PIXEL_FORMAT_RGBA8888, URGAL_POINTER_DOWN,
+    URGAL_POINTER_MOVE, URGAL_POINTER_UP, URGAL_POINTER_WHEEL, URGAL_RENDER_MODE_CPU_FRAMEBUFFER,
+    URGAL_RENDER_MODE_HYBRID, URGAL_RENDER_MODE_RENDER_IR, URGAL_STEP_FLAG_AUDIO_ACTIVE,
+    URGAL_STEP_FLAG_FRAME_DIRTY, URGAL_STEP_FLAG_IR_DIRTY, URGAL_STEP_FLAG_QUIT_REQUESTED,
+    UrgalCreateDescV1, UrgalFramebufferViewV1, UrgalHostCallbacksV1, UrgalRenderIrViewV1,
+    UrgalStepResultV1, UrgalTextureViewV1,
 };
-use crate::audio_pull::{AudioChannelKind, AudioPullBackend, pull_audio_hub_f32};
 use crate::render_backend::{translate_flat_rgba_frame, translate_siglus_render_frame};
-use crate::vfs_bridge::{UrgalGameFsAdapter, UrgalVfsClient};
+use crate::vfs_bridge::{SAVE_NAMESPACE, UrgalGameFsAdapter, UrgalVfsClient};
 
 const MAX_VIEWPORT_DIM: u32 = 8192;
 const MAX_INPUT_QUEUE: usize = 256;
@@ -243,7 +242,11 @@ struct SiglusRuntime {
 }
 
 impl SiglusRuntime {
-    fn open(project_dir: &Path, fallback_size: (u32, u32)) -> Result<(Self, (u32, u32))> {
+    fn open(
+        project_dir: &Path,
+        fallback_size: (u32, u32),
+        sample_rate: u32,
+    ) -> Result<(Self, (u32, u32))> {
         let initial_size = resolve_initial_size(project_dir, fallback_size);
         let boot = resolve_boot_config(project_dir);
 
@@ -263,6 +266,10 @@ impl SiglusRuntime {
         stream.jump_to_z_label(boot.start_z.max(0) as usize)?;
 
         let mut ctx = CommandContext::new(project_dir.to_path_buf());
+        if sample_rate != ctx.audio.sample_rate() {
+            ctx.audio = AudioHub::new_with_sample_rate(sample_rate);
+        }
+        anyhow::ensure!(ctx.audio.is_enabled(), "upstream audio output unavailable");
         let active_append = ctx.globals.append_dir.clone();
         ctx.install_scene_metadata(&active_append, &pck)?;
         ctx.screen_w = initial_size.0;
@@ -277,77 +284,18 @@ impl SiglusRuntime {
     }
 }
 
-const UK2_WIDTH: u32 = 640;
-const UK2_HEIGHT: u32 = 400;
-
-struct HeadlessUk2Host {
-    game: uk2::Uk2Game,
-    command_count: u64,
-}
-
-impl uk2::Uk2Host for HeadlessUk2Host {
-    fn load_mes(&mut self, name: &[u8]) -> anyhow::Result<uk2::MesProgram> {
-        let name_str = String::from_utf8_lossy(name);
-        self.game.load_mes(name_str.trim_end_matches('\0'))
-    }
-
-    fn command(
-        &mut self,
-        _command: &uk2::ServiceCommand,
-        _memory: &mut uk2::Uk2Memory,
-    ) -> anyhow::Result<u16> {
-        self.command_count = self.command_count.saturating_add(1);
-        Ok(0)
-    }
-}
-
-struct Uk2Runtime {
-    host: HeadlessUk2Host,
-    vm: uk2::Uk2Vm,
-    finished: bool,
-    rgba: Vec<u8>,
-}
-
-impl Uk2Runtime {
-    fn open(root: &Path) -> anyhow::Result<Self> {
-        let game = uk2::Uk2Game::open(root)?;
-        let start = if game.config.start.is_empty() {
-            "start.mes1".to_owned()
+fn with_runtime_io<R>(
+    adapter: &Option<Arc<UrgalGameFsAdapter>>,
+    save_dir: Option<&Path>,
+    f: impl FnOnce() -> R,
+) -> R {
+    with_optional_vfs(adapter, || {
+        if let Some(dir) = save_dir {
+            siglus_scene_vm::original_save::with_host_save_dir(dir, f)
         } else {
-            game.config.start.clone()
-        };
-        let program = game.load_mes(&start)?;
-        let mut vm = uk2::Uk2Vm::new(program);
-        vm.set_instruction_limit(10_000);
-        let rgba = vec![0u8; (UK2_WIDTH * UK2_HEIGHT * 4) as usize];
-        Ok(Self {
-            host: HeadlessUk2Host {
-                game,
-                command_count: 0,
-            },
-            vm,
-            finished: false,
-            rgba,
-        })
-    }
-
-    fn step_tick(&mut self) -> anyhow::Result<()> {
-        if !self.finished {
-            let _status = self.vm.run(&mut self.host)?;
-            self.finished = true;
+            f()
         }
-        // Deterministic PC-98 640x400 RGBA8 surface reflecting VM execution state.
-        let r = ((self.vm.pc() & 0xFF) as u8).saturating_add(16);
-        let g = ((self.host.command_count & 0xFF) as u8).saturating_add(24);
-        let b = if self.finished { 48u8 } else { 32u8 };
-        for px in self.rgba.as_chunks_mut::<4>().0 {
-            px[0] = r;
-            px[1] = g;
-            px[2] = b;
-            px[3] = 255;
-        }
-        Ok(())
-    }
+    })
 }
 
 fn with_optional_vfs<R>(adapter: &Option<Arc<UrgalGameFsAdapter>>, f: impl FnOnce() -> R) -> R {
@@ -364,7 +312,6 @@ enum ActiveRuntime {
     Siglus(Box<SiglusRuntime>),
     RealLive(Box<RealLiveEngine>),
     Avg32(Box<Avg32Engine>),
-    Uk2(Box<Uk2Runtime>),
 }
 
 // ---------------------------------------------------------------------------
@@ -486,6 +433,19 @@ unsafe fn read_cstr_opt(ptr: *const c_char) -> Result<Option<String>, i32> {
 // EngineHost
 // ---------------------------------------------------------------------------
 
+pub(crate) struct FramebufferLease {
+    pub(crate) view: UrgalFramebufferViewV1,
+    _pixels: Arc<Vec<u8>>,
+}
+
+pub(crate) struct RenderIrLease {
+    pub(crate) view: UrgalRenderIrViewV1,
+    pub(crate) textures: Box<[UrgalTextureViewV1]>,
+    _commands: Arc<Vec<u8>>,
+    _flat_pixels: Arc<Vec<u8>>,
+    _images: Vec<(u32, Arc<RgbaImage>)>,
+}
+
 pub struct EngineHost {
     engine_kind: EngineKind,
     runtime: ActiveRuntime,
@@ -496,17 +456,15 @@ pub struct EngineHost {
     clock: VirtualClock,
     vfs: Option<Arc<UrgalVfsClient>>,
     vfs_adapter: Option<Arc<UrgalGameFsAdapter>>,
+    runtime_save_dir: Option<PathBuf>,
     host: HostCallbackSink,
-    audio: AudioPullBackend,
-    cached_se_wav: Option<Vec<u8>>,
-    cached_voice_wav: Option<Vec<u8>>,
     input_queue: VecDeque<InputEvent>,
     quit_requested: bool,
     last_error: CString,
-    ir_json: Vec<u8>,
+    ir_json: Arc<Vec<u8>>,
     ir_command_count: u32,
     ir_generation: u64,
-    framebuffer_rgba: Vec<u8>,
+    framebuffer_rgba: Arc<Vec<u8>>,
     fb_generation: u64,
     retained_images: Vec<(u32, Arc<RgbaImage>)>,
     texture_views: Vec<UrgalTextureViewV1>,
@@ -566,9 +524,19 @@ impl EngineHost {
         // SAFETY: Caller guarantees `save_root_utf8` is NUL-terminated if non-null.
         let save_dir = unsafe { read_cstr_opt(desc.save_root_utf8) }?.unwrap_or_default();
 
-        let vfs_adapter = vfs
-            .as_ref()
-            .map(|client| Arc::new(UrgalGameFsAdapter::new(Arc::clone(client), &game_dir)));
+        let can_save = !save_dir.is_empty();
+        let runtime_save_dir = if vfs.is_some() {
+            Some(PathBuf::from(SAVE_NAMESPACE))
+        } else if can_save {
+            Some(PathBuf::from(&save_dir))
+        } else {
+            None
+        };
+        let vfs_adapter = vfs.as_ref().map(|client| {
+            Arc::new(
+                UrgalGameFsAdapter::new(Arc::clone(client), &game_dir).with_writable_save(can_save),
+            )
+        });
 
         let layout =
             match with_optional_vfs(&vfs_adapter, || detect_game_root(Path::new(&game_dir))) {
@@ -583,113 +551,104 @@ impl EngineHost {
             };
 
         let fallback_size = (desc.viewport_width, desc.viewport_height);
-        let (runtime, (logical_width, logical_height)) = match layout.kind {
-            EngineKind::Siglus => match SiglusRuntime::open(&layout.root, fallback_size) {
-                Ok((rt, sz)) => (ActiveRuntime::Siglus(Box::new(rt)), sz),
-                Err(err) => {
-                    host.log(
-                        URGAL_LOG_ERROR,
-                        &format!("urgal_siglus_core: Siglus open failed: {err:#}"),
-                    );
-                    return Err(URGAL_CORE_ERR_IO);
-                }
-            },
-            EngineKind::RealLive => {
-                let mut opts = RealLiveOptions::headless(&layout.root);
-                opts.nls = Some(map_reallive_nls(desc.nls));
-                opts.virtual_clock = true;
-                opts.audio = false;
-                opts.persist = !save_dir.is_empty();
-                opts.save_dir = if save_dir.is_empty() {
-                    None
-                } else {
-                    Some(PathBuf::from(&save_dir))
-                };
-                match RealLiveEngine::open(opts) {
-                    Ok(mut engine) => {
-                        let surf = engine.render();
-                        let w = u32::try_from(surf.width).unwrap_or(fallback_size.0).max(1);
-                        let h = u32::try_from(surf.height).unwrap_or(fallback_size.1).max(1);
-                        (ActiveRuntime::RealLive(Box::new(engine)), (w, h))
-                    }
-                    Err(err) => {
-                        host.log(
-                            URGAL_LOG_ERROR,
-                            &format!("urgal_siglus_core: RealLive open failed: {err:#}"),
-                        );
-                        return Err(URGAL_CORE_ERR_IO);
-                    }
-                }
-            }
-            EngineKind::Avg32 => {
-                let opts = Avg32Options {
-                    audio: false,
-                    virtual_clock: true,
-                    persist: !save_dir.is_empty(),
-                    nls: map_avg32_nls(desc.nls),
-                };
-                match Avg32Engine::open(&layout.root, opts) {
-                    Ok(engine) => (
-                        ActiveRuntime::Avg32(Box::new(engine)),
-                        (AVG32_WIDTH, AVG32_HEIGHT),
-                    ),
-                    Err(err) => {
-                        host.log(
-                            URGAL_LOG_ERROR,
-                            &format!("urgal_siglus_core: AVG32 open failed: {err:#}"),
-                        );
-                        return Err(URGAL_CORE_ERR_IO);
-                    }
-                }
-            }
-            EngineKind::Uk2 => {
-                match with_optional_vfs(&vfs_adapter, || Uk2Runtime::open(&layout.root)) {
-                    Ok(mut rt) => {
-                        if let Err(err) = with_optional_vfs(&vfs_adapter, || rt.step_tick()) {
-                            host.log(
-                                URGAL_LOG_ERROR,
-                                &format!("urgal_siglus_core: UK2 initial tick failed: {err:#}"),
-                            );
-                            return Err(URGAL_CORE_ERR_INTERNAL);
-                        }
-                        (ActiveRuntime::Uk2(Box::new(rt)), (UK2_WIDTH, UK2_HEIGHT))
-                    }
-                    Err(err) => {
-                        host.log(
-                            URGAL_LOG_ERROR,
-                            &format!("urgal_siglus_core: UK2 open failed: {err:#}"),
-                        );
-                        return Err(URGAL_CORE_ERR_IO);
-                    }
-                }
-            }
-            EngineKind::Unknown => {
-                host.log(
-                    URGAL_LOG_ERROR,
-                    &format!(
-                        "urgal_siglus_core: unrecognized game root {} ({})",
-                        layout.root.display(),
-                        layout.evidence.join("; ")
-                    ),
-                );
-                return Err(URGAL_CORE_ERR_UNSUPPORTED);
-            }
+        let sample_rate = if desc.audio_sample_rate == 0 {
+            48_000
+        } else {
+            desc.audio_sample_rate
         };
-
-        let audio = AudioPullBackend::new(desc.audio_sample_rate, desc.audio_channels);
-        if let Ok(bgm_bytes) = with_optional_vfs(&vfs_adapter, || {
-            game_fs::read(layout.root.join("BGM").join("bgm_test.wav"))
-        }) {
-            let _ = audio.play_wav_bytes(AudioChannelKind::Bgm, &bgm_bytes, 0.75, true);
+        if !(8_000..=192_000).contains(&sample_rate) || desc.audio_channels > 2 {
+            host.log(
+                URGAL_LOG_ERROR,
+                "urgal_siglus_core: unsupported audio format",
+            );
+            return Err(URGAL_CORE_ERR_INVALID_ARG);
         }
-        let cached_se_wav = with_optional_vfs(&vfs_adapter, || {
-            game_fs::read(layout.root.join("SE").join("se_click.wav"))
-        })
-        .ok();
-        let cached_voice_wav = with_optional_vfs(&vfs_adapter, || {
-            game_fs::read(layout.root.join("KOE").join("koe_test.wav"))
-        })
-        .ok();
+        let (runtime, (logical_width, logical_height)) =
+            with_runtime_io(&vfs_adapter, runtime_save_dir.as_deref(), || {
+                let opened = match layout.kind {
+                    EngineKind::Siglus => {
+                        match SiglusRuntime::open(&layout.root, fallback_size, sample_rate) {
+                            Ok((rt, sz)) => (ActiveRuntime::Siglus(Box::new(rt)), sz),
+                            Err(err) => {
+                                host.log(
+                                    URGAL_LOG_ERROR,
+                                    &format!("urgal_siglus_core: Siglus open failed: {err:#}"),
+                                );
+                                return Err(URGAL_CORE_ERR_IO);
+                            }
+                        }
+                    }
+                    EngineKind::RealLive => {
+                        let mut opts = RealLiveOptions::headless(&layout.root);
+                        opts.nls = Some(map_reallive_nls(desc.nls));
+                        opts.virtual_clock = true;
+                        opts.audio = false;
+                        opts.persist = can_save;
+                        opts.save_dir = runtime_save_dir.clone();
+                        match RealLiveEngine::open(opts) {
+                            Ok(mut engine) => {
+                                let surf = engine.render();
+                                let w = u32::try_from(surf.width).unwrap_or(fallback_size.0).max(1);
+                                let h =
+                                    u32::try_from(surf.height).unwrap_or(fallback_size.1).max(1);
+                                (ActiveRuntime::RealLive(Box::new(engine)), (w, h))
+                            }
+                            Err(err) => {
+                                host.log(
+                                    URGAL_LOG_ERROR,
+                                    &format!("urgal_siglus_core: RealLive open failed: {err:#}"),
+                                );
+                                return Err(URGAL_CORE_ERR_IO);
+                            }
+                        }
+                    }
+                    EngineKind::Avg32 => {
+                        let opts = Avg32Options {
+                            audio: false,
+                            virtual_clock: true,
+                            persist: can_save,
+                            nls: map_avg32_nls(desc.nls),
+                        };
+                        match Avg32Engine::open_with_save_dir(
+                            &layout.root,
+                            opts,
+                            runtime_save_dir.as_deref(),
+                        ) {
+                            Ok(engine) => (
+                                ActiveRuntime::Avg32(Box::new(engine)),
+                                (AVG32_WIDTH, AVG32_HEIGHT),
+                            ),
+                            Err(err) => {
+                                host.log(
+                                    URGAL_LOG_ERROR,
+                                    &format!("urgal_siglus_core: AVG32 open failed: {err:#}"),
+                                );
+                                return Err(URGAL_CORE_ERR_IO);
+                            }
+                        }
+                    }
+                    EngineKind::Uk2 => {
+                        host.log(
+                            URGAL_LOG_ERROR,
+                            "urgal_siglus_core: UK2 rendering is unsupported",
+                        );
+                        return Err(URGAL_CORE_ERR_UNSUPPORTED);
+                    }
+                    EngineKind::Unknown => {
+                        host.log(
+                            URGAL_LOG_ERROR,
+                            &format!(
+                                "urgal_siglus_core: unrecognized game root {} ({})",
+                                layout.root.display(),
+                                layout.evidence.join("; ")
+                            ),
+                        );
+                        return Err(URGAL_CORE_ERR_UNSUPPORTED);
+                    }
+                };
+                Ok(opened)
+            })?;
+
         let initial_fb_len = (logical_width as usize)
             .saturating_mul(logical_height as usize)
             .saturating_mul(4);
@@ -703,23 +662,34 @@ impl EngineHost {
             clock: VirtualClock::default(),
             vfs,
             vfs_adapter,
+            runtime_save_dir,
             host,
-            audio,
-            cached_se_wav,
-            cached_voice_wav,
             input_queue: VecDeque::with_capacity(32),
             quit_requested: false,
             last_error: CString::new("").unwrap_or_default(),
-            ir_json: Vec::new(),
+            ir_json: Arc::new(Vec::new()),
             ir_command_count: 0,
             ir_generation: 0,
-            framebuffer_rgba: vec![0u8; initial_fb_len],
+            framebuffer_rgba: Arc::new(vec![0u8; initial_fb_len]),
             fb_generation: 0,
             retained_images: Vec::new(),
             texture_views: Vec::new(),
         };
 
-        instance.capture_current_frame()?;
+        with_runtime_io(
+            &instance.vfs_adapter.clone(),
+            instance.runtime_save_dir.clone().as_deref(),
+            || instance.capture_current_frame(),
+        )?;
+        if matches!(
+            instance.engine_kind,
+            EngineKind::RealLive | EngineKind::Avg32
+        ) {
+            instance.host.log(
+                URGAL_LOG_INFO,
+                "urgal_siglus_core: native audio unsupported for this engine (silent output)",
+            );
+        }
 
         let title = format!("Urgal ({})", instance.engine_kind.name());
         instance.host.set_window_title(&title);
@@ -810,10 +780,10 @@ impl EngineHost {
                 })?;
                 self.logical_width = out.logical_width;
                 self.logical_height = out.logical_height;
-                self.ir_json = out.ir_json;
+                self.ir_json = Arc::new(out.ir_json);
                 self.ir_command_count = out.command_count;
                 self.ir_generation = self.ir_generation.saturating_add(1);
-                self.framebuffer_rgba = out.framebuffer_rgba;
+                self.framebuffer_rgba = Arc::new(out.framebuffer_rgba);
                 self.fb_generation = self.fb_generation.saturating_add(1);
                 self.retained_images = out.referenced_images;
                 self.rebuild_texture_views_from_retained();
@@ -831,10 +801,10 @@ impl EngineHost {
                     )?;
                 self.logical_width = w;
                 self.logical_height = h;
-                self.ir_json = ir_json;
+                self.ir_json = Arc::new(ir_json);
                 self.ir_command_count = cmd_count;
                 self.ir_generation = self.ir_generation.saturating_add(1);
-                self.framebuffer_rgba = surf.rgba;
+                self.framebuffer_rgba = Arc::new(surf.rgba);
                 self.fb_generation = self.fb_generation.saturating_add(1);
                 self.rebuild_texture_view_from_framebuffer();
             }
@@ -851,28 +821,10 @@ impl EngineHost {
                     )?;
                 self.logical_width = w;
                 self.logical_height = h;
-                self.ir_json = ir_json;
+                self.ir_json = Arc::new(ir_json);
                 self.ir_command_count = cmd_count;
                 self.ir_generation = self.ir_generation.saturating_add(1);
-                self.framebuffer_rgba = rgba;
-                self.fb_generation = self.fb_generation.saturating_add(1);
-                self.rebuild_texture_view_from_framebuffer();
-            }
-            ActiveRuntime::Uk2(rt) => {
-                let w = UK2_WIDTH;
-                let h = UK2_HEIGHT;
-                let rgba = rt.rgba.clone();
-                let (ir_json, cmd_count) =
-                    translate_flat_rgba_frame("uk2", w, h, &rgba, frame_index).map_err(|err| {
-                        self.set_error(&err);
-                        URGAL_CORE_ERR_INTERNAL
-                    })?;
-                self.logical_width = w;
-                self.logical_height = h;
-                self.ir_json = ir_json;
-                self.ir_command_count = cmd_count;
-                self.ir_generation = self.ir_generation.saturating_add(1);
-                self.framebuffer_rgba = rgba;
+                self.framebuffer_rgba = Arc::new(rgba);
                 self.fb_generation = self.fb_generation.saturating_add(1);
                 self.rebuild_texture_view_from_framebuffer();
             }
@@ -951,8 +903,14 @@ impl EngineHost {
                             {
                                 engine.mouse_move(ix, iy);
                             }
-                            if kind == URGAL_POINTER_UP {
-                                engine.mouse_up(button == URGAL_MOUSE_BUTTON_RIGHT);
+                            if matches!(button, URGAL_MOUSE_BUTTON_LEFT | URGAL_MOUSE_BUTTON_RIGHT)
+                            {
+                                let right = button == URGAL_MOUSE_BUTTON_RIGHT;
+                                if kind == URGAL_POINTER_DOWN {
+                                    engine.mouse_down(right);
+                                } else if kind == URGAL_POINTER_UP {
+                                    engine.mouse_release_if_pressed(right);
+                                }
                             } else if kind == URGAL_POINTER_WHEEL
                                 && wheel_delta_y.is_finite()
                                 && wheel_delta_y != 0.0
@@ -960,7 +918,6 @@ impl EngineHost {
                                 engine.wheel(wheel_delta_y > 0.0);
                             }
                         }
-                        ActiveRuntime::Uk2(_) => {}
                     }
                 }
                 InputEvent::Key { kind, keycode, .. } => match &mut self.runtime {
@@ -989,7 +946,6 @@ impl EngineHost {
                             engine.key_down(avg_key);
                         }
                     }
-                    ActiveRuntime::Uk2(_) => {}
                 },
                 InputEvent::Resize { width, height } => {
                     if let ActiveRuntime::Siglus(rt) = &mut self.runtime {
@@ -1003,6 +959,12 @@ impl EngineHost {
     }
 
     pub fn step(&mut self, dt_us: u64) -> Result<UrgalStepResultV1, i32> {
+        let adapter = self.vfs_adapter.clone();
+        let save = self.runtime_save_dir.clone();
+        with_runtime_io(&adapter, save.as_deref(), || self.step_scoped(dt_us))
+    }
+
+    fn step_scoped(&mut self, dt_us: u64) -> Result<UrgalStepResultV1, i32> {
         self.drain_input_queue();
         let frame_index = self.clock.advance(dt_us);
         let dt_ms: u32 = ((dt_us.saturating_add(500)) / 1000).min(u64::from(u32::MAX)) as u32;
@@ -1031,21 +993,11 @@ impl EngineHost {
                 }
             }
             ActiveRuntime::Avg32(engine) => {
-                let adapter = self.vfs_adapter.clone();
-                with_optional_vfs(&adapter, || {
-                    engine.advance_clock(u64::from(dt_ms));
-                    engine.tick();
-                });
+                engine.advance_clock(u64::from(dt_ms));
+                engine.tick();
                 if !engine.running() && !self.quit_requested {
                     self.quit_requested = true;
                     self.host.request_quit(0);
-                }
-            }
-            ActiveRuntime::Uk2(rt) => {
-                let adapter = self.vfs_adapter.clone();
-                if let Err(err) = with_optional_vfs(&adapter, || rt.step_tick()) {
-                    self.set_error(&format!("UK2 step_tick error: {err:#}"));
-                    return Err(URGAL_CORE_ERR_INTERNAL);
                 }
             }
         }
@@ -1058,8 +1010,16 @@ impl EngineHost {
             URGAL_RENDER_MODE_HYBRID => URGAL_STEP_FLAG_FRAME_DIRTY | URGAL_STEP_FLAG_IR_DIRTY,
             _ => URGAL_STEP_FLAG_FRAME_DIRTY | URGAL_STEP_FLAG_IR_DIRTY,
         };
-        if self.audio.is_active() {
-            flags |= URGAL_STEP_FLAG_AUDIO_ACTIVE;
+        if let ActiveRuntime::Siglus(rt) = &mut self.runtime {
+            let ctx = &mut rt.vm.ctx;
+            if ctx.audio.is_enabled()
+                && (ctx.bgm.is_playing()
+                    || ctx.se.is_playing_any()
+                    || ctx.pcm.is_playing_any()
+                    || ctx.koe.is_playing_any())
+            {
+                flags |= URGAL_STEP_FLAG_AUDIO_ACTIVE;
+            }
         }
         if self.quit_requested {
             flags |= URGAL_STEP_FLAG_QUIT_REQUESTED;
@@ -1074,7 +1034,7 @@ impl EngineHost {
         })
     }
 
-    pub fn fill_framebuffer_view(&self, out_view: &mut UrgalFramebufferViewV1) -> Result<(), i32> {
+    fn fill_framebuffer_view(&self, out_view: &mut UrgalFramebufferViewV1) -> Result<(), i32> {
         if (out_view.struct_size as usize) < size_of::<UrgalFramebufferViewV1>() {
             return Err(URGAL_CORE_ERR_ABI_MISMATCH);
         }
@@ -1089,7 +1049,7 @@ impl EngineHost {
         Ok(())
     }
 
-    pub fn fill_render_ir_view(&self, out_view: &mut UrgalRenderIrViewV1) -> Result<(), i32> {
+    fn fill_render_ir_view(&self, out_view: &mut UrgalRenderIrViewV1) -> Result<(), i32> {
         if (out_view.struct_size as usize) < size_of::<UrgalRenderIrViewV1>() {
             return Err(URGAL_CORE_ERR_ABI_MISMATCH);
         }
@@ -1107,79 +1067,71 @@ impl EngineHost {
         Ok(())
     }
 
-    pub fn fill_texture_view(
-        &self,
-        texture_id: u32,
-        out_view: &mut UrgalTextureViewV1,
-    ) -> Result<(), i32> {
-        if (out_view.struct_size as usize) < size_of::<UrgalTextureViewV1>() {
-            return Err(URGAL_CORE_ERR_ABI_MISMATCH);
-        }
-        let Some(found) = self
-            .texture_views
-            .iter()
-            .find(|t| t.texture_id == texture_id)
-        else {
-            return Err(URGAL_CORE_ERR_NOT_FOUND);
+    pub(crate) fn framebuffer_lease(&self, generation: u64) -> FramebufferLease {
+        let mut view = UrgalFramebufferViewV1 {
+            struct_size: size_of::<UrgalFramebufferViewV1>() as u32,
+            width: 0,
+            height: 0,
+            stride_bytes: 0,
+            pixel_format: 0,
+            reserved: 0,
+            generation,
+            pixels: core::ptr::null(),
+            byte_len: 0,
         };
-        *out_view = *found;
-        Ok(())
+        self.fill_framebuffer_view(&mut view)
+            .expect("native view size");
+        view.generation = generation;
+        FramebufferLease {
+            view,
+            _pixels: Arc::clone(&self.framebuffer_rgba),
+        }
     }
 
-    pub fn audio_pull_f32(
-        &self,
-        out: &mut [f32],
-        frame_count: u32,
-        channels: u32,
-    ) -> Result<i32, i32> {
-        let frames = self
-            .audio
-            .pull_interleaved_f32(out, frame_count, channels)?;
-        if let ActiveRuntime::Siglus(rt) = &self.runtime {
-            let total = (frame_count as usize).saturating_mul(channels as usize);
-            if total > 0 && out.len() >= total {
-                let mut vm_buf = vec![0.0f32; total];
-                let _ = pull_audio_hub_f32(&rt.vm.ctx.audio, &mut vm_buf, frame_count, channels)?;
-                for (dst, src_s) in out[..total].iter_mut().zip(vm_buf.iter()) {
-                    *dst = (*dst + *src_s).clamp(-1.0, 1.0);
-                }
-            }
+    pub(crate) fn render_ir_lease(&self, generation: u64) -> RenderIrLease {
+        let mut view = UrgalRenderIrViewV1 {
+            struct_size: size_of::<UrgalRenderIrViewV1>() as u32,
+            ir_version: 0,
+            command_count: 0,
+            texture_count: 0,
+            generation,
+            command_bytes: core::ptr::null(),
+            command_byte_len: 0,
+            textures: core::ptr::null(),
+        };
+        self.fill_render_ir_view(&mut view)
+            .expect("native view size");
+        let mut textures = self.texture_views.clone().into_boxed_slice();
+        for tex in &mut textures {
+            tex.generation = generation;
         }
-        Ok(frames)
+        view.generation = generation;
+        view.textures = if textures.is_empty() {
+            core::ptr::null()
+        } else {
+            textures.as_ptr()
+        };
+        RenderIrLease {
+            view,
+            textures,
+            _commands: Arc::clone(&self.ir_json),
+            _flat_pixels: Arc::clone(&self.framebuffer_rgba),
+            _images: self.retained_images.clone(),
+        }
+    }
+
+    pub(crate) fn audio_output(&self) -> Option<PullAudioOutput> {
+        match &self.runtime {
+            ActiveRuntime::Siglus(rt) => Some(rt.vm.ctx.audio.pull_output()),
+            ActiveRuntime::RealLive(_) | ActiveRuntime::Avg32(_) => None,
+        }
     }
 
     pub fn push_input(&mut self, event: InputEvent) -> Result<(), i32> {
-        match event {
-            InputEvent::Key {
-                kind: URGAL_KEY_DOWN,
-                ..
-            } => {
-                if let Some(se) = self.cached_se_wav.as_deref() {
-                    let _ = self
-                        .audio
-                        .play_wav_bytes(AudioChannelKind::Se, se, 0.85, false);
-                }
-            }
-            InputEvent::Pointer {
-                kind: URGAL_POINTER_DOWN,
-                ..
-            } => {
-                if let Some(se) = self.cached_se_wav.as_deref() {
-                    let _ = self
-                        .audio
-                        .play_wav_bytes(AudioChannelKind::Se, se, 0.85, false);
-                }
-                if let Some(voice) = self.cached_voice_wav.as_deref() {
-                    let _ = self
-                        .audio
-                        .play_wav_bytes(AudioChannelKind::Voice, voice, 0.85, false);
-                }
-            }
-            InputEvent::Pointer { .. } | InputEvent::Key { .. } | InputEvent::Resize { .. } => {}
-        }
         if let InputEvent::Resize { width, height } = event
             && (width == 0 || height == 0 || width > MAX_VIEWPORT_DIM || height > MAX_VIEWPORT_DIM)
         {
+            self.set_error("invalid viewport dimensions");
             return Err(URGAL_CORE_ERR_INVALID_ARG);
         }
         if self.input_queue.len() >= MAX_INPUT_QUEUE {
@@ -1189,15 +1141,16 @@ impl EngineHost {
         Ok(())
     }
 
-    pub fn last_error_ptr(&self) -> *const c_char {
-        self.last_error.as_ptr()
+    pub(crate) fn last_error(&self) -> &CStr {
+        &self.last_error
     }
 
     pub fn shutdown(&mut self) {
-        if let ActiveRuntime::Avg32(engine) = &mut self.runtime {
-            engine.shutdown();
-        }
-        self.audio.shutdown();
+        with_runtime_io(&self.vfs_adapter, self.runtime_save_dir.as_deref(), || {
+            if let ActiveRuntime::Avg32(engine) = &mut self.runtime {
+                engine.shutdown();
+            }
+        });
         self.host
             .log(URGAL_LOG_INFO, "urgal_siglus_core: instance destroyed");
     }

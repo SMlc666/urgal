@@ -1,4 +1,6 @@
 extends SceneTree
+
+const Forms := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
 ## Asset-free SR01 dispatch + player gain regression. Optional original-data
 ## checks use the actual player input and script, not direct mixer commands.
 
@@ -102,6 +104,7 @@ func _run() -> void:
 	player.free()
 	await _fade_slots()
 	await _title_bgm()
+	await _worker_and_clock()
 
 	var dir := OS.get_environment("URGAL_SR_DIR")
 	if dir.is_empty():
@@ -113,6 +116,117 @@ func _run() -> void:
 	print("SR01 audio routes: failures=", failures)
 	quit(1 if failures else 0)
 
+
+
+class HeldDecode extends RefCounted:
+	var entered := Semaphore.new()
+	var release := Semaphore.new()
+
+	func run() -> String:
+		entered.post()
+		release.wait()
+		return "cancelled work"
+
+
+class MainCodecCounter extends RefCounted:
+	var calls := 0
+
+	func decode_adp1_pcm(_raw: PackedByteArray) -> PackedByteArray:
+		calls += 1
+		return PackedByteArray()
+
+
+func _await_condition(condition: Callable) -> bool:
+	var timeout := Time.get_ticks_msec() + 5000
+	while not condition.call():
+		if Time.get_ticks_msec() >= timeout:
+			return false
+		await process_frame
+	return true
+
+
+func _worker_and_clock() -> void:
+	var scratch := DirAccess.create_temp("urgal-hy-worker")
+	check(scratch != null and ClassDB.class_exists("UrgalHyCodec"), "native generated audio worker prerequisites")
+	if scratch == null or not ClassDB.class_exists("UrgalHyCodec"):
+		return
+	var adp := "ADP1".to_ascii_buffer()
+	adp.resize(16 + 22050)
+	adp.encode_u32(4, 44100)
+	adp.encode_u32(8, 44100)
+	adp.encode_u32(12, 1)
+	var next := scratch.get_current_dir().path_join("next.adp")
+	var latest := scratch.get_current_dir().path_join("latest.adp")
+	for path in [next, latest]:
+		var file := FileAccess.open(path, FileAccess.WRITE)
+		if file == null:
+			check(false, "prepare native ADP1")
+			return
+		file.store_buffer(adp)
+		file.close()
+	var mixer := HyAudioManager.new()
+	root.add_child(mixer)
+	var main_codec := MainCodecCounter.new()
+	mixer.codec = main_codec
+	var worker := HyAudioJobQueue.create(mixer)
+	mixer._bgm_jobs = worker
+	var blocked := HeldDecode.new()
+	var completed: Array[String] = []
+	worker.submit(blocked.run, func(_result): completed.append("stale"))
+	var entered := await _await_condition(blocked.entered.try_wait)
+	check(entered, "background task reached its blocked gate")
+	mixer._queue_bgm_file(next, true, "next", func(_wav): completed.append("next"), false)
+	mixer._queue_bgm_file(latest, true, "latest", func(wav):
+		completed.append("latest" if wav != null else "failed"), false)
+	await process_frame
+	await process_frame
+	check(completed.is_empty() and mixer.bgm_player.stream == null, "frames proceed while retired decode is still active")
+	blocked.release.post()
+	var observed := await _await_condition(func(): return not completed.is_empty())
+	check(observed and completed == ["latest"] and mixer.last_bgm_path == latest and mixer.bgm_player.playing
+		and mixer.bgm_player.stream.data.size() == 88200 and main_codec.calls == 0,
+		"only latest result starts playback through its own native codec; no calls on main codec")
+	var clock := UrgalSampleAudioClock.new()
+	clock.attach_player(mixer.bgm_player)
+	clock.start()
+	await create_timer(0.05).timeout
+	clock.pause()
+	var hold := clock.get_time_sec()
+	await create_timer(0.05).timeout
+	check(hold == clock.get_time_sec(), "paused live clock does not add elapsed mixer time")
+	clock.resume()
+	check(not mixer.bgm_player.stream_paused, "resume restores the real stream")
+	check(mixer.push_video_pcm_bytes(PackedByteArray([0,0,0,0])) == 0,
+		"absent playback cannot report accepted video samples")
+
+	var valid_wave := "524946462800000057415645666d7420100000000100010044ac00008858010002001000646174610400000000000000".hex_decode()
+	var audible := mixer.decode_riff_wav(valid_wave)
+	check(audible != null and audible.mix_rate == 44100 and audible.data.size() == 4, "bounded PCM remains playable")
+	var no_rate := valid_wave.duplicate()
+	no_rate.encode_u32(24, 0)
+	var truncated := valid_wave.slice(0, valid_wave.size() - 1)
+	check(mixer.decode_riff_wav(no_rate) == null and mixer.decode_riff_wav(truncated) == null,
+		"refuse impossible sample rate and physically short RIFF")
+	check(HyAudioManager._ms_pcm_bytes(9, 10, 1) == 12
+		and HyAudioManager._ms_pcm_bytes(14, 14, 2) == 8
+		and HyAudioManager._ms_pcm_bytes(HyAudioManager.MAX_AUDIO_PCM_BYTES, 65535, 1) == 0,
+		"MS ADPCM validates bounded allocation before decode and accounts for partial blocks")
+
+	var draining := HeldDecode.new()
+	worker.submit(draining.run, func(_result): completed.append("disposed"))
+	check(await _await_condition(draining.entered.try_wait), "second task started before owner release")
+	mixer.queue_free()
+	await process_frame
+	await process_frame
+	check(not is_instance_valid(mixer) and is_instance_valid(worker) and completed == ["latest"],
+		"owner queues free without waiting on an in-flight worker")
+	var worker_ref: WeakRef = weakref(worker)
+	draining.release.post()
+	check(await _await_condition(func(): return worker_ref.get_ref() == null) and completed == ["latest"],
+		"drained worker releases itself without publishing to the disposed owner")
+	# The Dummy backend can be a mix ahead of scene teardown. Allow that
+	# retired playback to be released before this test's SceneTree quits.
+	await create_timer(0.15).timeout
 
 
 func _title_bgm() -> void:
@@ -140,6 +254,7 @@ func _title_bgm() -> void:
 	p.engine.game_dir = game_dir
 	p.engine.profile = SrTitleProfile.new()
 	p.engine.vm = SR01ScriptVM.new()
+	Forms.bind_map_and_system(p)
 	p.engine.vm.bgm_volume_pct = 12
 	p.config_state.bgm_vol = 70
 	p.apply_config()

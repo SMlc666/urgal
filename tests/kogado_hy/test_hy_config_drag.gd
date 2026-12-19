@@ -347,8 +347,8 @@ func _case(game: String) -> void:
 	p.enter_title()
 	_check_page_wipe(p, game.is_empty())
 	var cfg := p.config_state
-	_expect(p.system_ui_renderer.config_layout.uses_authored_form == (not game.is_empty()),
-		"boot binds real Config when available; synthetic path is explicit")
+	_expect(p.system_ui_renderer.config_layout.uses_authored_form,
+		"boot or an explicit test fixture binds Config; absent form cannot synthesize controls")
 	if not game.is_empty():
 		_native_geometry(p)
 	_check_buttons(p)
@@ -465,21 +465,21 @@ func _slider_pixels(p: KogadoHyMainPlayer, original: bool) -> void:
 		cfg.set_slider_value(id, hi / 2)
 		p._render_current_state()
 		var neutral := p.framebuffer.surface.image.get_region(track).get_data()
-		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, original, id + " idle")
+		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, true, id + " idle")
 		_move(p, center)
 		_expect(p.framebuffer.surface.image.get_region(track).get_data() == neutral, id + " idle pointer enter never swaps knob pixels")
 		_mouse(p, center, MOUSE_BUTTON_LEFT)
-		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, original, id + " mouse down")
+		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, true, id + " mouse down")
 		var old_value := cfg.get_slider_value(id)
 		_move(p, shifted + Vector2(0, 16), true)
 		_expect(cfg.get_slider_value(id) < old_value if id == "text_speed" else cfg.get_slider_value(id) > old_value,
 			id + " off-track drag continues updating")
-		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, original, id + " dragged off track")
+		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, true, id + " dragged off track")
 		_mouse(p, shifted, MOUSE_BUTTON_LEFT, false)
 		_move(p, shifted)
-		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, original, id + " released, still under pointer")
+		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, true, id + " released, still under pointer")
 		_move(p, Vector2(-1, -1))
-		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, original, id + " pointer moved out")
+		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, true, id + " pointer moved out")
 		cfg.set_slider_value(id, before)
 	p._render_current_state()
 

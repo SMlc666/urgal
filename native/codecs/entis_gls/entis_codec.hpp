@@ -35,6 +35,7 @@ public:
 
 private:
     std::string path_;
+    uint64_t file_size_ = 0;
     std::vector<NoaEntryInfo> entries_;
 };
 

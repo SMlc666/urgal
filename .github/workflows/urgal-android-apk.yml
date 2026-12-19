@@ -1,44 +1,52 @@
-name: Urgal Preview Android ARM64 debug APK
+name: Android CI
 
 on:
+  pull_request:
   workflow_dispatch:
     inputs:
+      package:
+        description: "Build Urgal APK, Entis APK or run the Android Bionic native codec checks"
+        type: choice
+        options: [urgal, entis, bionic]
+        default: urgal
+        required: true
       perf_probe:
-        description: "Build a separately named APK with the opt-in local Hy performance probe"
-        required: false
+        description: "Urgal only: separately named APK with the opt-in local Hy performance probe"
         type: boolean
         default: false
-  pull_request:
-    branches: [main]
-    paths:
-      - .github/workflows/urgal-android-apk.yml
-      - core/launcher/**
-      - engines/**
-      - addons/urgal_core/**
-      - native/build_android.sh
-      - native/CMakeLists.txt
-      - native/include/urgal_reader.hpp
-      - native/src/urgal_gdext.cpp
-      - tools/prepare_entis_player.py
-      - tools/entis_hosted_player.gd.in
-      - tools/check_urgal_apk.py
-      - tools/stage_android_font.py
-      - assets/fonts/NotoSansCJKjp-OFL.txt
-      - tests/test_mobile_fonts.gd
-      - export_presets.cfg
-      - urgal.gdextension
-      - project.godot
 
 permissions:
   contents: read
 
 concurrency:
-  group: urgal-apk-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.perf_probe == true && '-perf' || '' }}
+  group: android-ci-${{ github.event.pull_request.number || github.ref }}-${{ inputs.package || 'pr' }}${{ inputs.perf_probe == true && '-perf' || '' }}
   cancel-in-progress: true
 
 jobs:
+  route:
+    name: Select asset-free lanes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      urgal: ${{ steps.select.outputs.urgal }}
+      entis: ${{ steps.select.outputs.entis }}
+      bionic: ${{ steps.select.outputs.bionic }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Match changed files and verify the routing policy
+        id: select
+        env:
+          CI_LANE: ${{ inputs.package }}
+        run: |
+          python3 -B -m unittest discover -s tools -p test_ci_route.py
+          python3 -B tools/ci_route.py android
+
   debug-apk:
-    if: github.repository == 'SMlc666/urgal' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+    needs: route
+    if: ${{ needs.route.outputs.urgal == 'true' && (github.repository == 'SMlc666/urgal' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -60,7 +68,6 @@ jobs:
       - name: Check source isolation and stage shared resources
         run: |
           set -euo pipefail
-          apps/entis/godot_port/tests/asset_free_checkout_guard.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
           bash tools/asset_free_ci_guard.sh
           python3 tools/prepare_entis.py
           apps/entis/godot_port/tools/install_ci_godot.sh
@@ -106,7 +113,7 @@ jobs:
           PERF_PROBE: ${{ github.event_name == 'workflow_dispatch' && inputs.perf_probe == true }}
         run: |
           set -euo pipefail
-          apps/entis/godot_port/tests/asset_free_checkout_guard.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          apps/entis/godot_port/tests/asset_free_checkout_guard.sh --after-build "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
           python3 tools/prepare_entis_player.py --android-codec --check
           export XDG_CONFIG_HOME="$RUNNER_TEMP/entis-config" XDG_DATA_HOME="$RUNNER_TEMP/entis-data"
           mkdir -p "$XDG_CONFIG_HOME/godot"
@@ -150,7 +157,7 @@ jobs:
           if [[ "$PERF_PROBE" = "true" ]]; then
             # All generated paths resolve relative to the disposable runner
             # checkout. Change only its export setting, during export only.
-            test -f core/launcher/mobile/hy_perf_probe.gd
+            test -f engines/kogado_hy/mobile/hy_perf_probe.gd
             cp -- export_presets.cfg "$preset_backup"
             python3 - <<'PY'
           from pathlib import Path
@@ -241,3 +248,242 @@ jobs:
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
+
+  entis-debug-apk:
+    needs: route
+    if: ${{ needs.route.outputs.entis == 'true' }}
+    name: Entis Android ARM64 debug APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      YOSUGA_GAME_DIR: ''
+      YOSUGA_BUILD_JOBS: '3'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Check source isolation and stage shared resources
+        run: |
+          set -euo pipefail
+          apps/entis/godot_port/tests/asset_free_checkout_guard.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          python3 tools/prepare_entis.py
+          apps/entis/godot_port/tools/install_ci_godot.sh
+
+      - name: Prepare pinned NDK and official Android debug template
+        run: |
+          set -euo pipefail
+          ndk="$ANDROID_HOME/ndk/28.1.13356709"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -f "$ndk/source.properties" ]]; then
+            "$sdkmanager" --install 'ndk;28.1.13356709'
+          fi
+          if [[ ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]]; then
+            "$sdkmanager" --install 'build-tools;36.0.0'
+          fi
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          archive="$RUNNER_TEMP/templates.tpz"
+          curl -fsSL --retry 3 -o "$archive" \
+            https://github.com/godotengine/godot-builds/releases/download/4.7-stable/Godot_v4.7-stable_export_templates.tpz
+          echo "9714459dc071907c0f3d5f17d608faf69e7cda21331fc5d39c4503ffa4e99eec  $archive" | sha256sum -c -
+          dest="$RUNNER_TEMP/entis-data/godot/export_templates/4.7.stable"
+          mkdir -p "$dest"
+          unzip -p "$archive" templates/android_debug.apk > "$dest/android_debug.apk"
+          unzip -tq "$dest/android_debug.apk"
+
+      - name: Build the editor extension and ARM64 Android GDExtension
+        working-directory: apps/entis/godot_port
+        run: |
+          set -euo pipefail
+          export YOSUGA_REFERENCE_ROOT="$RUNNER_TEMP/entis-reference"
+          ./tools/build_codec_extension.sh
+          YOSUGA_ANDROID_ARM64_ONLY=1 ./tools/build_android_codec.sh
+          (cd android/libs/arm64-v8a && sha256sum --check SHA256SUMS)
+
+      - name: Export, verify ephemeral debug signature and audit actual APK
+        working-directory: apps/entis/godot_port
+        run: |
+          set -euo pipefail
+          ./tests/asset_free_checkout_guard.sh --after-build "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          python3 ../../../tools/prepare_entis.py --check
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/entis-config" XDG_DATA_HOME="$RUNNER_TEMP/entis-data"
+          mkdir -p "$XDG_CONFIG_HOME/godot"
+          tmp="$(mktemp -d "$RUNNER_TEMP/entis-debug.XXXXXXXX")"
+          key="$tmp/debug.keystore"
+          apk="$tmp/Entis-debug.apk"
+          trap 'rm -f -- "$key" "$apk" "$apk.idsig"' EXIT
+          keytool -genkeypair -noprompt -keystore "$key" -storetype JKS \
+            -alias androiddebugkey -storepass android -keypass android -keyalg RSA -keysize 2048 \
+            -validity 2 -dname 'CN=Android Debug,O=Android,C=US'
+          cat > "$XDG_CONFIG_HOME/godot/editor_settings-4.7.tres" <<SETTINGS
+          [gd_resource type="EditorSettings" format=3]
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/debug_keystore = "$key"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          SETTINGS
+          godot() {
+            timeout 240 "$GODOT_BIN" --headless --audio-driver Dummy --path . "$@" 2>&1 | tee "$tmp/godot.log"
+            if grep -Eiq 'ERROR:|Failed to load script' "$tmp/godot.log"; then exit 1; fi
+          }
+          godot --import
+          godot --export-debug "Android ARM64" "$apk"
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$signer" verify --verbose --print-certs "$apk" | tee "$tmp/certs"
+          digest="$(keytool -exportcert -alias androiddebugkey -keystore "$key" -storepass android | sha256sum | cut -d' ' -f1)"
+          grep -Fx "Signer #1 certificate SHA-256 digest: $digest" "$tmp/certs"
+          python3 tests/check_android_apk.py "$apk" android/libs/arm64-v8a/libyzk_codec.so
+          echo "Verified an asset-free debug APK, ephemeral certificate and ARM64 extension. No installation or Android device/SAF test." >> "$GITHUB_STEP_SUMMARY"
+
+  ndk-build:
+    needs: route
+    if: ${{ needs.route.outputs.bionic == 'true' }}
+    defaults:
+      run:
+        working-directory: apps/entis
+    name: Cross-build Android Bionic codec witnesses
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Build public synthetic codec tests using the hosted Android NDK LTS
+        run: |
+          set -euo pipefail
+          ndk="${ANDROID_HOME:?Android SDK must be available}/ndk/27.3.13750724"
+          grep -Eq '^Pkg.Revision[[:space:]]*=[[:space:]]*27\.3\.13750724$' "$ndk/source.properties"
+          arc="$RUNNER_TEMP/codec-android-arc"
+          rev=456834ecf2e5686813802c37efd829310485c57d
+          git init -q "$arc"
+          git -C "$arc" fetch -q --depth=1 https://github.com/vn-tools/arc_unpacker.git "$rev"
+          git -C "$arc" checkout -q --detach FETCH_HEAD
+          [[ "$(git -C "$arc" rev-parse HEAD)" == "$rev" ]]
+          build="$RUNNER_TEMP/codec-android-build"
+          cmake -S godot_port/tools/codec -B "$build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DYZK_BUILD_GDEXTENSION=OFF \
+            -DYZK_CODEC_CORE_TESTS=ON -DYZK_CODEC_USE_HIGHWAY=ON \
+            -DAU_SOURCE_DIR="$arc" -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DCMAKE_EXE_LINKER_FLAGS=-static
+          tests=(codec_decode_test codec_mei_idct_test codec_mei_filter_test codec_mei_prediction_test)
+          cmake --build "$build" --parallel 4 --target "${tests[@]}"
+          out="$RUNNER_TEMP/codec-android-transfer"
+          mkdir "$out"
+          for test in "${tests[@]}"; do
+            install -m 755 "$build/$test" "$out/$test"
+            "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-debug "$out/$test"
+            readelf -h "$out/$test" | grep -E 'Machine:.*AArch64'
+            if readelf -l "$out/$test" | grep -E 'INTERP|DYNAMIC' > /dev/null; then
+              echo "$test unexpectedly requires a platform linker" >&2
+              exit 1
+            fi
+          done
+          (cd "$out" && sha256sum -- "${tests[@]}" > SHA256SUMS)
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-bionic-arm64-codec-witnesses
+          path: ${{ runner.temp }}/codec-android-transfer
+          retention-days: 3
+          if-no-files-found: error
+
+  native-run:
+    needs: [route, ndk-build]
+    if: ${{ needs.route.outputs.bionic == 'true' }}
+    defaults:
+      run:
+        working-directory: apps/entis
+    name: Execute Android Bionic codec on native Linux AArch64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 7
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: android-bionic-arm64-codec-witnesses
+          path: ${{ runner.temp }}/codec-android-transfer
+
+      - name: Execute positive media and verify real Highway vector targets
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == aarch64 ]]
+          cd "$RUNNER_TEMP/codec-android-transfer"
+          sha256sum -c --strict SHA256SUMS
+          tests=(codec_decode_test codec_mei_idct_test codec_mei_filter_test codec_mei_prediction_test)
+          chmod u+x -- "${tests[@]}"
+          for test in "${tests[@]}"; do
+            timeout --kill-after=5s 120s "./$test" | tee "$test.log"
+          done
+          grep -Eq '^Highway target (NEON|SVE)' codec_mei_idct_test.log
+          for test in codec_mei_filter_test codec_mei_prediction_test; do
+            grep -Eq '^MEI byte backend: (NEON|SVE)' "$test.log"
+          done
+          echo 'Android API 24 static Bionic binaries executed directly on native AArch64. This exercises the Android codec ABI/math, not Android UI, mixer, GPU, or device FPS.' >> "$GITHUB_STEP_SUMMARY"
+
+  lot-gdextension:
+    needs: route
+    if: ${{ needs.route.outputs.bionic == 'true' }}
+    defaults:
+      run:
+        working-directory: apps/entis
+    name: LOT GDExtension (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            machine: AArch64
+          - target: android-arm64
+            runner: ubuntu-24.04
+            abi: arm64-v8a
+            machine: AArch64
+          - target: android-arm32
+            runner: ubuntu-24.04
+            abi: armeabi-v7a
+            machine: ARM
+          - target: android-x86_64
+            runner: ubuntu-24.04
+            abi: x86_64
+            machine: Advanced Micro Devices X86-64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Build the default production extension with LOT
+        env:
+          CODEC_TARGET: ${{ matrix.target }}
+          CODEC_ABI: ${{ matrix.abi }}
+          ELF_MACHINE: ${{ matrix.machine }}
+        run: |
+          set -euo pipefail
+          project_dir="$GITHUB_WORKSPACE/apps/entis/godot_port"
+          export YOSUGA_REFERENCE_ROOT="$RUNNER_TEMP/lot-sources"
+          source "$project_dir/tools/codec_build_sources.sh"
+          args=()
+          if [[ -n "$CODEC_ABI" ]]; then
+            ndk="${ANDROID_HOME:?Android SDK must be available}/ndk/27.3.13750724"
+            grep -Eq '^Pkg.Revision[[:space:]]*=[[:space:]]*27\.3\.13750724$' "$ndk/source.properties"
+            args+=(-DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake"
+              -DANDROID_ABI="$CODEC_ABI" -DANDROID_PLATFORM=android-24)
+          else
+            [[ "$(uname -m)" == aarch64 ]]
+          fi
+          build="$RUNNER_TEMP/lot-gdextension"
+          cmake -S "$project_dir/tools/codec" -B "$build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DYZK_BUILD_GDEXTENSION=ON -DYZK_CODEC_USE_HIGHWAY=ON \
+            -DGODOTCPP_TARGET=template_release -DGODOTCPP_API_VERSION=4.7 \
+            -DGODOTCPP_BUILD_PROFILE="$project_dir/tools/codec/godot-bindings.json" \
+            -DAU_SOURCE_DIR="$codec_arc_dir" -DGODOTCPP_SOURCE_DIR="$codec_godot_cpp_dir" "${args[@]}"
+          grep -Fx 'YZK_CODEC_LOT_NATIVE_PREVIEW:BOOL=ON' "$build/CMakeCache.txt"
+          cmake --build "$build" --target yzk_codec --parallel 4
+          readelf -h "$build/libyzk_codec.so" | grep -E "^ *Machine: *${ELF_MACHINE}$"
+          nm -D --defined-only "$build/libyzk_codec.so" | awk '$NF=="yzk_codec_init"{found=1} END{exit !found}'
+          test -s "$build/CMakeFiles/yzk_codec_core_objects.dir/core/lot_movie.cc.o"
+          echo "Default LOT-enabled Godot extension linked for $CODEC_TARGET. Compile/link only; no Android device playback claim." >> "$GITHUB_STEP_SUMMARY"

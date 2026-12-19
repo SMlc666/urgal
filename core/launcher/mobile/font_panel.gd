@@ -5,9 +5,8 @@ const Fonts := preload("res://addons/urgal_core/text/game_fonts.gd")
 const INK := Color("#133d39")
 const SOFT := Color("#496760")
 const LICENSE := "res://assets/fonts/NotoSansCJKjp-OFL.txt"
-const DOCUMENT := "res://engines/entis_gls/generated/scripts/custom_font_profile.gd"
 var _name := Label.new()
-var _sample := TextureRect.new()
+var _sample := Label.new()
 var _info := Label.new()
 var _notice := Label.new()
 var _pick := Button.new()
@@ -24,8 +23,13 @@ func _ready() -> void:
 	_label(Label.new(), "游戏字体", 28)
 	_label(_name, "", 16)
 	_sample.custom_minimum_size = Vector2(0, 68)
-	_sample.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_sample.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_sample.text = Fonts.SAMPLE
+	_sample.accessibility_name = Fonts.SAMPLE
+	_sample.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_sample.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_sample.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_sample.add_theme_color_override("font_color", INK)
+	_sample.add_theme_font_size_override("font_size", 21)
 	add_child(_sample)
 	_label(Label.new(), "适用于对话、选项和记录。图片中的文字不变。其他引擎沿用自己的字体设置。", 15)
 	_label(_info, "", 15)
@@ -98,14 +102,21 @@ func _preview(face: FontFile) -> void:
 	var faces := Fonts.stack(face)
 	var family := "无可用字体" if faces.is_empty() else faces[0].get_font_name().left(50)
 	_name.text = ("默认 · " if face == null else "自选 · ") + family
-	var sample := UrgalSurface.new(244, 60, Color("#e3ece4"))
-	var font := HyBitmapFont.new(20, faces, Fonts.bundled())
-	var line := "クリス。今も、雨が\n降っていますか？"
-	font.draw_text_cells(sample, line, Rect2i(12, 6, 220, 48), Vector2i(20, 24), INK, Color.TRANSPARENT)
-	_sample.texture = ImageTexture.create_from_image(sample.image)
-	_sample.accessibility_name = Fonts.SAMPLE
-	_info.text = "缺少的字会由默认字体补齐。" if font.missing.is_empty() else "预览中有缺字，请换一个含日文的字体。"
-	_save.disabled = not font.missing.is_empty() or (face == Fonts.selected() and Fonts.warning.is_empty())
+	_sample.remove_theme_font_override("font")
+	if not faces.is_empty():
+		var preview := FontVariation.new()
+		preview.base_font = faces[0]
+		var other: Array[Font] = faces.slice(1)
+		preview.fallbacks = other
+		_sample.add_theme_font_override("font", preview)
+	var missing := false
+	for ch in Fonts.SAMPLE:
+		var scalar := ch.unicode_at(0)
+		if not faces.any(func(item: Font) -> bool: return item.has_char(scalar)):
+			missing = true
+			break
+	_info.text = "预览中有缺字，请换一个含日文的字体。" if missing else "缺少的字会由默认字体补齐。"
+	_save.disabled = missing or (face == Fonts.selected() and Fonts.warning.is_empty())
 	_reset.disabled = face == null or Fonts.bundled() == null
 
 
@@ -128,7 +139,7 @@ func _picked(accepted: bool, paths: PackedStringArray, _filter: int) -> void:
 	_pick.disabled = false
 	if not accepted:
 		return
-	if paths.size() != 1 or not ResourceLoader.exists(DOCUMENT) or not load(DOCUMENT).is_document_uri(paths[0]):
+	if paths.size() != 1 or not UrgalAndroidTreeGrant.is_document_uri(paths[0]):
 		_info.text = "请选择单个本机字体文件。"
 		return
 	if _reader.start(Fonts.read_bytes.bind(paths[0])) != OK:

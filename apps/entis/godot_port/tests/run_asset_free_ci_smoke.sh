@@ -117,70 +117,7 @@ fi
 export YOSUGA_GAME_DIR=""
 
 assert_no_original_game_assets() {
-  local marker
-  for marker in \
-    "$project_dir/assets/system/yosuga.csx" \
-    "$project_dir/assets/data1.noa"; do
-    if [[ -e "$marker" ]]; then
-      echo "Refusing asset-free tests with game resource present: $marker" >&2
-      return 1
-    fi
-  done
-
-  local -a protected_files=() checkout_symlinks=()
-  local scan_root="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
-  if ! scan_root="$(realpath -m -- "$scan_root")"; then
-    echo "Unable to resolve the asset-guard temporary directory." >&2
-    return 1
-  fi
-  case "$scan_root/" in
-    "$repo_root/"*)
-      echo "Asset-guard temporary directory must be outside the checkout: $scan_root" >&2
-      return 1
-      ;;
-  esac
-  if [[ ! -d "$scan_root" ]]; then
-    echo "Asset-guard temporary directory does not exist: $scan_root" >&2
-    return 1
-  fi
-  local scan_output
-  if ! scan_output="$(mktemp --tmpdir="$scan_root" yzk2godot-asset-guard.XXXXXX)"; then
-    echo "Unable to create the asset-guard scan file outside the checkout." >&2
-    return 1
-  fi
-
-  local scan_status=0
-  if ! find "$repo_root" -path "$repo_root/.git" -prune -o \
-    \( -type f -o -type l \) \
-    \( -iname '*.noa' -o -iname '*.csx' -o -iname '*.mei' -o -iname '*.eri' -o -iname '*.mio' \) \
-    -print0 > "$scan_output"; then
-    echo "Failed to scan the checkout for protected game resources." >&2
-    scan_status=1
-  else
-    mapfile -d '' -t protected_files < "$scan_output"
-    if ((${#protected_files[@]} > 0)); then
-      printf 'Refusing asset-free tests; protected game resource file(s) found in checkout:\n' >&2
-      printf '  %s\n' "${protected_files[@]}" >&2
-      scan_status=1
-    fi
-  fi
-
-  if ((scan_status == 0)); then
-    if ! find "$repo_root" -path "$repo_root/.git" -prune -o -type l -print0 > "$scan_output"; then
-      echo "Failed to scan the checkout for symlinks." >&2
-      scan_status=1
-    else
-      mapfile -d '' -t checkout_symlinks < "$scan_output"
-      if ((${#checkout_symlinks[@]} > 0)); then
-        printf 'Refusing asset-free tests; checkout symlinks could expose external resources:\n' >&2
-        printf '  %s\n' "${checkout_symlinks[@]}" >&2
-        scan_status=1
-      fi
-    fi
-  fi
-
-  rm -f -- "$scan_output"
-  return "$scan_status"
+  "$script_dir/asset_free_checkout_guard.sh" --after-build "$repo_root" "${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 }
 
 assert_no_original_game_assets

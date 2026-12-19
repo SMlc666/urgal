@@ -51,7 +51,7 @@ func _case(game: String) -> void:
 	_shortcuts(p, vm)
 	p.open_backlog()
 	var ui := p.system_ui_renderer.backlog
-	_check(ui.uses_authored_form == (not game.is_empty()), "Backlog uses intended form source")
+	_check(ui.uses_authored_form, "Backlog uses the parsed or explicitly generated form")
 	var up := ui.tree.rect("BacklogUp").get_center()
 	var down := ui.tree.rect("BacklogDown").get_center()
 	var bar := ui.tree.rect("BacklogBar")

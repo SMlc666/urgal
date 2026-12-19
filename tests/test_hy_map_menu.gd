@@ -80,6 +80,7 @@ func _make(live: bool, profile_dir: String = "") -> KogadoHyMainPlayer:
 		p.vfs.mount_provider("SR", src)
 		check(not p.surface_renderer.prepare_map_exit({}), "missing art refuses invisible exit targets")
 		src.has_exit = true
+		p.engine.dfm_forms["TExitUnit"] = preload("res://tests/kogado_hy/fixture_runtime_forms.gd").map_exit()
 		p.engine.codec = ClassDB.instantiate("UrgalHyCodec")
 		p.engine.vm = SR01ScriptVM.new()
 		p._connect_vm_signals()

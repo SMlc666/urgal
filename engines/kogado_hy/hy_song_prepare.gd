@@ -1,62 +1,31 @@
 extends RefCounted
 
-## One isolated decode at a time. The worker never references the player's
-## scene, VFS, mutable song state or audio players, even after an ESC / retry.
-var _thread: Thread
-var _tree: SceneTree
-var _next: Callable
-var _done: Callable
-var _owner: Node
+## Retiring a player only detaches its callback. The immutable preparation
+## job drains without ever touching the player's renderer or audio manager.
+var _queue: HyAudioJobQueue
 
 
 func enqueue(owner: Node, root: String, code: String, cached: AudioStreamWAV, done: Callable) -> void:
-	_owner = owner
-	_tree = owner.get_tree()
-	_next = _decode.bind(root, code, cached)
-	_done = done
-	if not _tree.process_frame.is_connected(_poll):
-		_tree.process_frame.connect(_poll)
-		owner.tree_exiting.connect(_shutdown)
+	if not is_instance_valid(_queue):
+		_queue = HyAudioJobQueue.create(owner)
+		owner.tree_exiting.connect(_shutdown, CONNECT_ONE_SHOT)
+	_queue.submit(_decode.bind(root, code, cached), _finished.bind(done))
 
 
 func cancel() -> void:
-	_next = Callable()
-	_done = Callable()
+	if is_instance_valid(_queue):
+		_queue.cancel()
 
 
 func _shutdown() -> void:
-	cancel()
-	if _thread != null:
-		_thread.wait_to_finish()
-		_thread = null
-	_tree.process_frame.disconnect(_poll)
-	_owner.tree_exiting.disconnect(_shutdown)
+	if is_instance_valid(_queue):
+		_queue.release()
+	_queue = null
 
 
-func _poll() -> void:
-	if _thread != null:
-		if _thread.is_alive():
-			return
-		var result: Variant = _thread.wait_to_finish()
-		_thread = null
-		if not _next.is_valid() and _done.is_valid():
-			var callback := _done
-			_shutdown()
-			callback.call(result if result is Dictionary else {"error": "Song preparation failed"})
-			return
-	if not _next.is_valid():
-		_shutdown()
-		return
-	# Start on a frame boundary, never finish on the same one. Even cached
-	# preparation presents the retained frame before the chart takes over.
-	_thread = Thread.new()
-	var status := _thread.start(_next)
-	_next = Callable()
-	if status != OK:
-		_thread = null
-		var callback := _done
-		_shutdown()
-		callback.call({"error": "Song preparation unavailable"})
+static func _finished(result: Variant, done: Callable) -> void:
+	if done.is_valid():
+		done.call(result if result is Dictionary else {"error": "Song preparation failed"})
 
 
 # A different song's bank may share a few names. Check the worker-owned
@@ -94,7 +63,7 @@ static func _decode(root: String, code: String, cached: AudioStreamWAV) -> Dicti
 	var wav := cached
 	var path := UrgalResourcePath.child(root, dir + "song.adp")
 	if wav == null and FileAccess.file_exists(path):
-		wav = decoder.decode_audio_bytes(FileAccess.get_file_as_bytes(path))
+		wav = decoder.decode_audio_bytes(HyAudioManager.read_audio_file(path))
 	decoder.free()
 	if wav == null:
 		return {"error": "Audio unavailable"}

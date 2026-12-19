@@ -65,7 +65,11 @@ bool UrgalMpeg1DecoderCore::decode_video_frame_rgba(std::vector<uint8_t>& rgba_o
 
 size_t UrgalMpeg1DecoderCore::decode_audio_pcm(std::vector<int16_t>& pcm_out, size_t min_stereo_samples) {
     pcm_out.clear();
-    while (pcm_out.size() < min_stereo_samples * 2) {
+    // Playback normally requests about one MP2 frame at a time. Bound bulk
+    // requests as well, including the final whole frame decoded below.
+    constexpr size_t max_batch_frames = 256 * 1024;
+    if (min_stereo_samples > max_batch_frames) return 0;
+    while (pcm_out.size() / 2 < min_stereo_samples) {
         if (audio_.decode_frame_pcm(pcm_out)) {
             continue;
         }

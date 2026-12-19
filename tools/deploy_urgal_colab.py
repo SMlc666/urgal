@@ -19,6 +19,7 @@ import stat
 import subprocess
 import sys
 import time
+from typing import NamedTuple
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -29,11 +30,10 @@ import zlib
 ROOT = Path("/content/urgal-sr-private")
 STATE = ".urgal-deploy-v1"
 GAME_TOP = "シンフォニック＝レイン"
-GAME_BYTES = 2_460_626_478
-GAME_MEMBERS = 283
-GAME_EXPANDED = 2_460_565_064
-GAME_SHA = "ce1b10491809e2fcf4a27e8cbaf798e0427d3c8344b6e9caf78ff8eceb496dc6"
-EXE_SHA = "2acc9a82f7b766919f6416f69665be12a43723286696c76fc9cb13be8b64337f"
+GAME_ARCHIVE_CAP = 4 * 1024**3
+GAME_EXPANDED_CAP = 4 * 1024**3
+GAME_ENTRY_CAP = 1024
+PIN_FILE_CAP = 4096
 GODOT_NAME = "Godot_v4.7-stable_linux.x86_64"
 GODOT_ZIP = GODOT_NAME + ".zip"
 GODOT_URL = "https://github.com/godotengine/godot-builds/releases/download/4.7-stable/" + GODOT_ZIP
@@ -160,6 +160,50 @@ def private_open(path, flags):
         os.close(fd)
         raise Blocked("refusing to write an unowned or unsafe state file")
     return fd
+
+
+class GamePins(NamedTuple):
+    archive_bytes: int
+    entries: int
+    expanded_bytes: int
+    archive_sha256: str
+    executable_sha256: str
+
+
+def load_game_pins(path):
+    if path is None or not path.is_absolute():
+        raise Blocked("game stages need an absolute, owner-only --game-manifest from an authorized release")
+    try:
+        with os.fdopen(private_open(path, os.O_RDONLY), "rb") as src:
+            data = src.read(PIN_FILE_CAP + 1)
+    except OSError:
+        raise Blocked("cannot read owner-only game manifest") from None
+    if len(data) > PIN_FILE_CAP:
+        raise Blocked("game manifest exceeds the input size limit")
+
+    def unique_keys(pairs):
+        values = {}
+        for key, value in pairs:
+            if key in values:
+                raise ValueError("duplicate metadata key")
+            values[key] = value
+        return values
+
+    try:
+        values = json.loads(data, object_pairs_hook=unique_keys)
+    except (ValueError, RecursionError):
+        raise Blocked("invalid game manifest JSON") from None
+    if (type(values) is not dict or values.keys() != {"schema", *GamePins._fields}
+            or values["schema"] != "urgal-sr-zip-v1"):
+        raise Blocked("unknown game manifest format")
+    for key, cap in (("archive_bytes", GAME_ARCHIVE_CAP), ("expanded_bytes", GAME_EXPANDED_CAP),
+                     ("entries", GAME_ENTRY_CAP)):
+        if type(values[key]) is not int or not 0 < values[key] <= cap:
+            raise Blocked("game manifest size or entry count outside supported limits")
+    for key in ("archive_sha256", "executable_sha256"):
+        if type(values[key]) is not str or not re.fullmatch(r"[0-9a-f]{64}", values[key]):
+            raise Blocked("game manifest requires lowercase SHA-256 of both release and executable")
+    return GamePins(**{key: values[key] for key in GamePins._fields})
 
 
 @contextlib.contextmanager
@@ -432,11 +476,11 @@ def archive_member(info):
     return parts
 
 
-def game_plan(infos):
+def game_plan(infos, pins):
     planned = {}
     seen = set()
     required = {"SR.exe", "Script.pak", "SR.pak", "EvBG.pak"}
-    if len(infos) > GAME_MEMBERS or sum(i.file_size for i in infos) > GAME_EXPANDED:
+    if len(infos) > pins.entries or sum(i.file_size for i in infos) > pins.expanded_bytes:
         raise Blocked("ZIP exceeds pinned layout limits")
     for info in infos:
         top, *tail = archive_member(info)
@@ -478,13 +522,13 @@ def fs_game_files(root):
             yield path.relative_to(root).as_posix()
 
 
-def extracted_ok(path, info, deadline, archive):
+def extracted_ok(path, info, deadline, archive, pins):
     result = checked(path, private=True, missing=True)
     if result is None or result.st_size != info.file_size:
         return False
     with path.open("rb") as source:
         size, sha, crc = sums(source, deadline, cap=info.file_size)
-    if path.name == "SR.exe" and sha != EXE_SHA:
+    if path.name == "SR.exe" and sha != pins.executable_sha256:
         return False
     if size != info.file_size or crc != info.CRC:
         return False
@@ -532,19 +576,19 @@ def unpack_godot(archive_path, output, deadline):
     return "DONE"
 
 
-def unpack_game(archive_path, root, deadline):
+def unpack_game(archive_path, root, deadline, pins):
     if checked(archive_path, missing=True) is None:
         raise Blocked("run game-fetch first or provide the verified local ZIP")
-    with pinned_zip(archive_path, GAME_BYTES, GAME_SHA, deadline) as (archive, seal):
+    with pinned_zip(archive_path, pins.archive_bytes, pins.archive_sha256, deadline) as (archive, seal):
         dest_top = private_dir(private_dir(root / "material") / GAME_TOP)
         final = dest_top / "SR"
         partial = dest_top / ".SR-urgal-extracting"
-        if len(archive.infolist()) != GAME_MEMBERS:
+        if len(archive.infolist()) != pins.entries:
             raise Blocked("ZIP entry count does not match pinned release")
-        expected = game_plan(archive.infolist())
+        expected = game_plan(archive.infolist(), pins)
         if checked(final, directory=True, private=True, missing=True) is not None:
             if set(fs_game_files(final)) != expected.keys() or not all(
-                    extracted_ok(final / name, info, deadline, archive) for name, info in expected.items()):
+                    extracted_ok(final / name, info, deadline, archive, pins) for name, info in expected.items()):
                 raise Blocked("existing game directory differs from pinned inventory; not modified")
             seal()
             return "SKIP"
@@ -552,7 +596,7 @@ def unpack_game(archive_path, root, deadline):
         missing = set(expected.keys())
         for name in fs_game_files(partial):
             if name in expected:
-                if not extracted_ok(partial / name, expected[name], deadline, archive):
+                if not extracted_ok(partial / name, expected[name], deadline, archive, pins):
                     raise Blocked("unexpected completed member in staging directory")
                 missing.remove(name)
             elif not name.endswith(".extract-part") or name.removesuffix(".extract-part") not in expected:
@@ -566,7 +610,7 @@ def unpack_game(archive_path, root, deadline):
             for component in name.split("/")[:-1]:
                 p = private_dir(p / component)
             extract_one(archive, info, partial / name, deadline,
-                        pinned_sha=EXE_SHA if name == "SR.exe" else None, seal=seal)
+                        pinned_sha=pins.executable_sha256 if name == "SR.exe" else None, seal=seal)
         if set(fs_game_files(partial)) != expected.keys():
             raise Blocked("staging directory contains unexpected files")
         for current, directories, _ in os.walk(partial, topdown=False):
@@ -704,17 +748,18 @@ def step(args, work, deadline):
         if current == "godot-fetch":
             return fetch(artifact, GODOT_ZIP_BYTES, GODOT_ZIP_SHA, GODOT_URL, deadline, godot=True), {}
         return unpack_godot(artifact, private_dir(tools_dir) / GODOT_NAME, deadline), {}
+    pins = args.game_pins
     artifact = args.local_zip or (work / "release.zip")
     if args.local_zip is not None and not args.local_zip.is_absolute():
         raise Blocked("local ZIP requires an absolute path inside the existing runtime")
     if current == "game-fetch":
         if args.local_zip is not None:
-            if not verified(artifact, GAME_BYTES, GAME_SHA, deadline):
+            if not verified(artifact, pins.archive_bytes, pins.archive_sha256, deadline):
                 raise Blocked("local ZIP not found; no copy attempted")
             return "SKIP", {}
-        return fetch(artifact, GAME_BYTES, GAME_SHA, os.environ.get("URGAL_SR_ZIP_URL"), deadline,
+        return fetch(artifact, pins.archive_bytes, pins.archive_sha256, os.environ.get("URGAL_SR_ZIP_URL"), deadline,
                      require_origin=True, approved_origin=args.trusted_origin), {}
-    return unpack_game(artifact, ROOT, deadline), {}
+    return unpack_game(artifact, ROOT, deadline, pins), {}
 
 
 def main(argv=None):
@@ -725,6 +770,8 @@ def main(argv=None):
                         help="copy from doctor on the already selected runtime")
     parser.add_argument("--seconds", type=int, choices=range(5, 71), action="append",
                         metavar="5..70", help="per-process budget; downloads cap each pass at 128 MiB")
+    parser.add_argument("--game-manifest", type=Path, action="append",
+                        help="owner-only authorized archive identity; required for both game stages")
     parser.add_argument("--local-zip", type=Path, action="append",
                         help="authorized local original package; never copied")
     parser.add_argument("--trusted-origin", action="append",
@@ -732,13 +779,18 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if (args.apply or 0) > 1:
         parser.error("duplicate --apply")
-    for key in ("step", "expect_boot_id", "seconds", "local_zip", "trusted_origin"):
+    for key in ("step", "expect_boot_id", "seconds", "local_zip", "trusted_origin", "game_manifest"):
         values = getattr(args, key)
         if values is not None and len(values) != 1:
             parser.error("duplicate --" + key.replace("_", "-"))
         setattr(args, key, values[0] if values else (55 if key == "seconds" else None))
     if args.apply and not args.step:
         parser.error("--apply requires exactly one --step")
+    game_step = args.step in ("game-fetch", "game-unpack")
+    if args.game_manifest is not None and not game_step:
+        parser.error("--game-manifest applies only to game steps")
+    if args.apply and game_step and args.game_manifest is None:
+        parser.error("--game-manifest is required to apply a game step")
     if args.local_zip is not None and args.step not in ("game-fetch", "game-unpack"):
         parser.error("--local-zip applies only to game steps")
     if args.trusted_origin is not None and (args.step != "game-fetch" or args.local_zip is not None):
@@ -753,6 +805,7 @@ def main(argv=None):
         if (not supported or os.geteuid() != 0
                 or not args.expect_boot_id or args.expect_boot_id != boot):
             raise Blocked("unsupported runtime or boot ID mismatch; run doctor on the intended session")
+        args.game_pins = load_game_pins(args.game_manifest) if game_step else None
         deadline = Deadline(args.seconds)
         os.umask(0o077)
         with locked(private_dir(ROOT)) as work:

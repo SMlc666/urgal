@@ -55,6 +55,71 @@ class ShutdownTests(unittest.TestCase):
                 self.assertTrue(all(c.kwargs["env"]["WINEPREFIX"] == str(prefix)
                                     for c in run.call_args_list))
 
+    def test_role_handoff_stops_then_joins_only_the_live_owned_prefix(self):
+        with tempfile.TemporaryDirectory() as temp:
+            prefix = Path(temp) / "private-prefix"
+            prefix.mkdir(mode=0o700)
+            registry = prefix / "system.reg"
+            expected = b"WINE REGISTRY Version 2\n;; fake\n\n#arch=win32\n"
+            registry.write_bytes(expected)
+            stamp = prefix.stat(follow_symlinks=False)
+            for stop_rc, wait_rc in ((0, 0), (1, 0), (0, 1)):
+                with self.subTest(stop=stop_rc, wait=wait_rc), \
+                        patch.dict(obs.os.environ, {"WINEPREFIX": str(prefix)}), \
+                        patch.object(obs.subprocess, "run", side_effect=[
+                            subprocess.CompletedProcess(["wineserver", "-k"], stop_rc),
+                            subprocess.CompletedProcess(["wineserver", "-w"], wait_rc),
+                        ]) as run:
+                    if wait_rc:
+                        with self.assertRaisesRegex(RuntimeError, "handoff failed"):
+                            obs.join_wine_role_server(prefix, stamp)
+                    else:
+                        obs.join_wine_role_server(prefix, stamp)
+                    self.assertEqual([c.args[0] for c in run.call_args_list],
+                                     [["wineserver", "-k"], ["wineserver", "-w"]])
+                    for command in run.call_args_list:
+                        self.assertEqual(command.kwargs["env"]["WINEPREFIX"], str(prefix))
+                        self.assertEqual(command.kwargs["timeout"], 10)
+                    self.assertEqual(registry.read_bytes(), expected)
+
+    def test_role_handoff_rejects_ambient_replaced_and_lost_prefix(self):
+        with tempfile.TemporaryDirectory() as temp:
+            prefix = Path(temp) / "private-prefix"
+            prefix.mkdir(mode=0o700)
+            stamp = prefix.stat(follow_symlinks=False)
+            with patch.dict(obs.os.environ, {"WINEPREFIX": str(Path(temp) / "ambient")}), \
+                    patch.object(obs, "wine_cleanup") as stop:
+                with self.assertRaisesRegex(RuntimeError, "active prefix"):
+                    obs.join_wine_role_server(prefix, stamp)
+            stop.assert_not_called()
+            with patch.dict(obs.os.environ, {"WINEPREFIX": str(prefix)}), \
+                    patch.object(obs, "wine_cleanup") as stop:
+                with self.assertRaisesRegex(RuntimeError, "lost the committed"):
+                    obs.join_wine_role_server(prefix, stamp)
+                stop.assert_not_called()
+                prefix.rename(Path(temp) / "old-prefix")
+                prefix.mkdir(mode=0o700)
+                with self.assertRaisesRegex(RuntimeError, "original owned private directory"):
+                    obs.join_wine_role_server(prefix, stamp)
+                stop.assert_not_called()
+
+    def test_role_handoff_revalidates_the_registry_after_join(self):
+        with tempfile.TemporaryDirectory() as temp:
+            prefix = Path(temp)
+            registry = prefix / "system.reg"
+            registry.write_bytes(b"WINE REGISTRY Version 2\n;; fake\n\n#arch=win32\n")
+            stamp = prefix.stat(follow_symlinks=False)
+
+            def lose_registry(selected):
+                self.assertEqual(selected, prefix)
+                registry.unlink()
+                return []
+
+            with patch.dict(obs.os.environ, {"WINEPREFIX": str(prefix)}), \
+                    patch.object(obs, "wine_cleanup", side_effect=lose_registry):
+                with self.assertRaisesRegex(RuntimeError, "lost the committed"):
+                    obs.join_wine_role_server(prefix, stamp)
+
     def test_cleanup_fault_fails_success_but_preserves_primary_fault(self):
         auth = Path("/synthetic/private-auth")
         process = Mock()
@@ -93,7 +158,7 @@ class ShutdownTests(unittest.TestCase):
 
     def test_failed_cleanup_cannot_emit_a_success_witness(self):
         @contextlib.contextmanager
-        def bad_cleanup(*args):
+        def bad_cleanup(*args, **kwargs):
             yield
             raise RuntimeError("failed cleanup")
 
@@ -113,11 +178,19 @@ class Win32RoleOrderTests(unittest.TestCase):
         for order, roles in (("normal-first", ["win32", "win32-omit"]),
                              ("omit-first", ["win32-omit", "win32"])):
             for depth in (16, 24):
+                events = []
+
+                def collect_sample(*args):
+                    events.append(args[-1])
+                    return args[3]
+
                 with self.subTest(order=order, depth=depth), \
                         patch.object(obs, "enable_subreaper") as subreaper, \
-                        patch.object(obs, "collect", side_effect=lambda *args: args[3]) as collect, \
+                        patch.object(obs, "collect", side_effect=collect_sample) as collect, \
                         contextlib.redirect_stdout(io.StringIO()) as log:
-                    lines = obs.sample(depth, "godot", "probe", "fixture", run, order)
+                    lines = obs.sample(depth, "godot", "probe", "fixture", run, order,
+                                       handoff=lambda: events.append("joined"))
+                self.assertEqual(events, [roles[0], "joined", roles[1]] + (["godot"] if depth == 24 else []))
                 self.assertEqual([c.args[-1] for c in collect.call_args_list],
                                  roles + (["godot"] if depth == 24 else []))
                 for c in collect.call_args_list[:2]:
@@ -133,7 +206,9 @@ class Win32RoleOrderTests(unittest.TestCase):
                 self.assertEqual(lines[:3], [f"depth={depth}", f"win32={obs.EXPECTED}",
                                              f"win32_omit={obs.OMITTED}"])
                 self.assertEqual(lines[3:], [f"godot={obs.EXPECTED}"] if depth == 24 else [])
-                self.assertEqual(log.getvalue(), f"depth{depth}: Win32 role order {' then '.join(roles)}\n")
+                self.assertEqual(log.getvalue().splitlines(),
+                                 [f"depth{depth}: Win32 role order {' then '.join(roles)}",
+                                  f"depth{depth}: private Wine server joined after {roles[0]} before {roles[1]}"])
                 subreaper.assert_called_once_with()
 
     def test_order_cannot_admit_an_omission_that_paints_the_wipe(self):
@@ -143,7 +218,7 @@ class Win32RoleOrderTests(unittest.TestCase):
                     patch.object(obs, "collect", return_value=obs.EXPECTED) as collect, \
                     contextlib.redirect_stdout(io.StringIO()):
                 with self.assertRaisesRegex(RuntimeError, "did not independently isolate"):
-                    obs.sample(24, "godot", "probe", "fixture", Path("synthetic"), order)
+                    obs.sample(24, "godot", "probe", "fixture", Path("synthetic"), order, handoff=lambda: None)
             self.assertEqual(collect.call_count, 2)  # Godot cannot legitimize the failed native oracle.
 
     def test_bad_order_cannot_start_a_display_fixture_or_supervisor(self):
@@ -158,6 +233,26 @@ class Win32RoleOrderTests(unittest.TestCase):
             subreaper.assert_not_called()
             collect.assert_not_called()
 
+    def test_no_handoff_or_a_failed_join_cannot_run_the_second_role(self):
+        blocked = RuntimeError("old Wine server did not join")
+        for order in obs.WIN32_ROLE_ORDERS:
+            first = obs.WIN32_ROLE_ORDERS[order][0]
+            with self.subTest(order=order), \
+                    patch.object(obs, "enable_subreaper") as subreaper, \
+                    patch.object(obs, "collect", side_effect=lambda *args: args[3]) as collect, \
+                    contextlib.redirect_stdout(io.StringIO()) as log:
+                with self.assertRaisesRegex(ValueError, "missing private Wine role handoff"):
+                    obs.sample(24, "godot", "probe", "fixture", Path("synthetic"), order)
+                subreaper.assert_not_called()
+                collect.assert_not_called()
+                handoff = Mock(side_effect=blocked)
+                with self.assertRaises(RuntimeError) as raised:
+                    obs.sample(24, "godot", "probe", "fixture", Path("synthetic"), order, handoff=handoff)
+                self.assertIs(raised.exception, blocked)
+                handoff.assert_called_once_with()
+                self.assertEqual([call.args[-1] for call in collect.call_args_list], [first])
+                self.assertNotIn("Wine server joined", log.getvalue())
+
     def test_either_role_failure_reaps_actual_owned_child_and_cannot_publish(self):
         real_popen = subprocess.Popen
         for order, first in (("normal-first", "win32"), ("omit-first", "win32-omit")):
@@ -169,10 +264,10 @@ class Win32RoleOrderTests(unittest.TestCase):
                     wanted = [first] if failed_role == 1 else list(obs.WIN32_ROLE_ORDERS[order])
 
                     @contextlib.contextmanager
-                    def display(*args):
+                    def display(*args, **kwargs):
                         events.append("enter")
                         try:
-                            yield
+                            yield lambda: events.append("joined")
                         finally:
                             events.append("cleaned")
                             self.assertTrue(all(p.returncode is not None for p in children))
@@ -205,7 +300,7 @@ class Win32RoleOrderTests(unittest.TestCase):
                     self.assertEqual(len(children), 1)
                     with self.assertRaises(ChildProcessError):
                         os.waitid(os.P_PID, children[0].pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-                    self.assertEqual(events, ["enter", "cleaned"])
+                    self.assertEqual(events, ["enter"] + (["joined"] if failed_role == 2 else []) + ["cleaned"])
                     self.assertFalse(result.exists())
                     self.assertEqual([c.args for c in alarm.call_args_list], [(86,), (0,)])
 
@@ -344,7 +439,7 @@ class CancellationTests(unittest.TestCase):
             return []
 
         @contextlib.contextmanager
-        def fake_display(*args):
+        def fake_display(*args, **kwargs):
             try:
                 yield
             finally:

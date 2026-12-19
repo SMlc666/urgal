@@ -359,25 +359,31 @@ func _activate_title_action(action: String) -> String:
 		"start":
 			if not player.title_opens_selector():
 				return "start_dacapo" if player.submit_title_side("dacapo") else "start_failed"
+			if not player.surface_renderer.has_authored_title_layer("side"):
+				player.missing_ui("TTitleMenu/SideWin")
+				return "side_unavailable"
 			player.title_modal = "side"
 			player.title_hovered = "dacapo"
 			player.surface_renderer.render_title_screen(player.title_hovered, "", player.title_modal)
 			return "open_side"
 		"load":
 			player.open_load_menu(AppState.TITLE)
-			return "open_load"
+			return "open_load" if player.app_state == AppState.LOAD_MENU else "load_unavailable"
 		"album":
 			player.open_album_menu()
-			return "open_album"
+			return "open_album" if player.app_state == AppState.ALBUM_MENU else "album_unavailable"
 		"music":
 			player.open_music_mode()
-			return "open_music"
+			return "open_music" if player.app_state == AppState.MUSIC_MODE else "music_unavailable"
 		"free_play":
 			return "open_song_select" if player.submit_free_play() else "ssel_unavailable"
 		"config":
 			player.open_config_menu(AppState.TITLE)
-			return "open_config"
+			return "open_config" if player.app_state == AppState.CONFIG_MENU else "config_unavailable"
 		"exit":
+			if not player.surface_renderer.has_authored_title_layer("exit"):
+				player.missing_ui("TTitleMenu/ExitWin")
+				return "exit_unavailable"
 			player.title_modal = "exit"
 			player.title_hovered = "no"
 			player.surface_renderer.render_title_screen(player.title_hovered, "", player.title_modal)
@@ -419,6 +425,9 @@ func try_open_map_menu() -> bool:
 
 
 func open_menu_win() -> void:
+	if not player.system_ui_renderer.menu_win.uses_authored_form:
+		player.missing_ui("TSubWinUnit/MenuWin")
+		return
 	player.surface_renderer.cancel_avg_press()
 	var disabled := _menu_win_runtime_disabled()
 	var vm := player.engine.vm

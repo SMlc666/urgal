@@ -105,6 +105,14 @@ Drive. Use the separate `warm-cache` option to explicitly seed from the
 approved source. This result does not cover operating a setting or
 returning to the title.
 
+Current title capture uses the same inline driver as the other
+native Entis routes (the [Native runtime profile CI](../../.github/workflows/native-runtime-profile.yml)
+title lane). The previous title-only hardware-breakpoint recorder and its
+backend-specific tests are archived in Git; see the
+[historical probe disposition](../../docs/CI.md#historical-tool-disposition).
+The old title receipt remains evidence for the recorded run and method,
+not pixel/audio or gameplay coverage.
+
 ### Same-run Windows evidence
 
 | Entis route | Verified scope |

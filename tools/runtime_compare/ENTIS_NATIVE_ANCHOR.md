@@ -91,6 +91,11 @@ the third native caller, wrong image bytes, and broken/truncated layouts.
 
 ## Minimal native host, evidence still needed
 
+The hardware-breakpoint method below is a historical title-only record, not a
+supported current route. Its source and debugger-specific tests remain in the
+audit baseline; the maintained comparison uses the [inline routes](README.md).
+
+
 `adapters/entis_yosuga_native.py` is just the typed reducer. The trusted
 Windows capture runner should first verify the two supplied file hashes and
 the mapped executable of its own launched process. Use a single x86

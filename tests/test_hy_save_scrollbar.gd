@@ -99,8 +99,8 @@ func _exercise(p: Player, live: bool) -> void:
 	p.open_save_menu(p.AppState.TITLE)
 	p.save_selected_slot = 2
 	var layout := p.system_ui_renderer.save_layout
-	check(layout.uses_authored_form == live and layout.rail.rect == Rect2i(456, 119, 16, 181),
-		"native or explicit fallback rail geometry")
+	check(layout.uses_authored_form and layout.rail.rect == Rect2i(456, 119, 16, 181),
+		"original or explicitly generated authored rail geometry")
 	check(p.system_ui_renderer.hit_test_save_load(Vector2i(463, 160), 0).type == "scroll_thumb"
 		and p.system_ui_renderer.hit_test_save_load(Vector2i(TRACK), 0).type == "scroll_track", "shared thumb and track hit")
 	_move(p, TRACK)

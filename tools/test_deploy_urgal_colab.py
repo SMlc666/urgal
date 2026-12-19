@@ -162,6 +162,31 @@ class PolicyTests(unittest.TestCase):
 
 
 class ArchiveTests(unittest.TestCase):
+    pins = m.GamePins(20000, 283, 10000, "a" * 64, "b" * 64)
+
+    def test_game_pins_are_supplied_and_hard_capped(self):
+        source = Path("/approved/pins.json")
+        values = dict(self.pins._asdict(), schema="urgal-sr-zip-v1")
+        def load(data):
+            with patch.object(m, "private_open", return_value=123), \
+                    patch.object(m.os, "fdopen", return_value=io.BytesIO(data)):
+                return m.load_game_pins(source)
+        self.assertEqual(load(m.json.dumps(values).encode()), self.pins)
+        invalid = (
+            dict(values, entries=True),
+            dict(values, archive_bytes=m.GAME_ARCHIVE_CAP + 1),
+            dict(values, archive_sha256="test"),
+            dict(values, approved_url="unexpected"),
+        )
+        for item in invalid:
+            with self.assertRaises(m.Blocked):
+                load(m.json.dumps(item).encode())
+        with self.assertRaisesRegex(m.Blocked, "exceeds"):
+            load(b" " * (m.PIN_FILE_CAP + 1))
+        with self.assertRaisesRegex(m.Blocked, "invalid"):
+            load(b'{"schema":"urgal-sr-zip-v1","schema":"urgal-sr-zip-v1"}')
+        with self.assertRaisesRegex(m.Blocked, "absolute"):
+            m.load_game_pins(Path("local.json"))
     def valid_entries(self):
         return [zipfile.ZipInfo(f"{m.GAME_TOP}/SR/{name}") for name in
                 ("SR.exe", "SR.pak", "Script.pak", "EvBG.pak", "Voice/srev123.PAK")]
@@ -169,8 +194,8 @@ class ArchiveTests(unittest.TestCase):
     def test_exact_extract_allowlist_no_installer_metadata(self):
         entries = self.valid_entries()
         entries.append(zipfile.ZipInfo(f"{m.GAME_TOP}/Autoexec.exe"))
-        self.assertEqual(len(m.game_plan(entries)), 5)
-        self.assertNotIn("Autoexec.exe", m.game_plan(entries))
+        self.assertEqual(len(m.game_plan(entries, self.pins)), 5)
+        self.assertNotIn("Autoexec.exe", m.game_plan(entries, self.pins))
 
     def test_absolute_traversal_external_links_aliases_and_private_data_fail(self):
         base = self.valid_entries()
@@ -179,19 +204,20 @@ class ArchiveTests(unittest.TestCase):
                      f"{prefix}/Save00.sav", f"{prefix}/user/key.json", base[0].filename,
                      base[-1].filename.casefold(), f"{prefix}/Voice/unlisted.bin"):
             with self.subTest(name=name), self.assertRaises(m.Blocked):
-                m.game_plan(base + [zipfile.ZipInfo(name)])
+                m.game_plan(base + [zipfile.ZipInfo(name)], self.pins)
         link = zipfile.ZipInfo(f"{prefix}/SR.ini")
         link.create_system = 3
         link.external_attr = (stat.S_IFLNK | 0o777) << 16
         with self.assertRaises(m.Blocked):
-            m.game_plan(base + [link])
+            m.game_plan(base + [link], self.pins)
 
     def test_private_game_data_missing_non_destructive(self):
         with self.assertRaisesRegex(m.Blocked, "required"):
-            m.game_plan(self.valid_entries()[1:])
+            m.game_plan(self.valid_entries()[1:], self.pins)
 
     def test_game_resume_promotes_once_and_never_rewrites_existing(self):
         entries, written, finalized = self.valid_entries(), set(), False
+        pins = self.pins._replace(entries=len(entries))
         root = Path("/private")
         fake = types.SimpleNamespace(infolist=lambda: entries)
         open_zip = lambda *_a, **_k: contextlib.nullcontext((fake, lambda: None))
@@ -206,7 +232,7 @@ class ArchiveTests(unittest.TestCase):
                 order.append("interruption")
                 raise m.Pending("interruption")
             self.assertNotIn(name, written)
-            self.assertEqual(kwargs.get("pinned_sha"), m.EXE_SHA if name == "SR.exe" else None)
+            self.assertEqual(kwargs.get("pinned_sha"), pins.executable_sha256 if name == "SR.exe" else None)
             written.add(name)
             order.append(name)
         def promote(a, b):
@@ -217,16 +243,16 @@ class ArchiveTests(unittest.TestCase):
             finalized = True
         with patch.object(m, "pinned_zip", side_effect=open_zip), patch.object(m, "checked", side_effect=found), \
                 patch.object(m, "private_dir", side_effect=lambda path: path), \
-                patch.object(m, "GAME_MEMBERS", len(entries)), patch.object(m, "fs_game_files", side_effect=file_list), \
+                patch.object(m, "fs_game_files", side_effect=file_list), \
                 patch.object(m, "extracted_ok", return_value=True), patch.object(m, "check_space"), \
                 patch.object(m, "extract_one", side_effect=extract), patch.object(m, "sync_dir"), \
                 patch.object(m.os, "walk", return_value=[]), patch.object(m.os, "chmod"), \
                 patch.object(m, "publish_new", side_effect=promote) as rename:
             with self.assertRaises(m.Pending):
-                m.unpack_game(root / "stub.zip", root, m.Deadline(5))
+                m.unpack_game(root / "stub.zip", root, m.Deadline(5), pins)
             self.assertEqual(written, {"SR.exe", "SR.pak"})
-            self.assertEqual(m.unpack_game(root / "stub.zip", root, m.Deadline(5)), "DONE")
-            self.assertEqual(m.unpack_game(root / "stub.zip", root, m.Deadline(5)), "SKIP")
+            self.assertEqual(m.unpack_game(root / "stub.zip", root, m.Deadline(5), pins), "DONE")
+            self.assertEqual(m.unpack_game(root / "stub.zip", root, m.Deadline(5), pins), "SKIP")
             rename.assert_called_once()
         self.assertEqual(len(order), len(entries) + 1)
 
@@ -270,9 +296,9 @@ class ArchiveTests(unittest.TestCase):
 
     def test_zip_limits_without_reading_member(self):
         base = self.valid_entries()
-        base[0].file_size = m.GAME_EXPANDED + 1
+        base[0].file_size = self.pins.expanded_bytes + 1
         with self.assertRaisesRegex(m.Blocked, "limits"):
-            m.game_plan(base)
+            m.game_plan(base, self.pins)
 
 
 class Stream(io.BytesIO):

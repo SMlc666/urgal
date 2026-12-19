@@ -13,10 +13,19 @@ joined before measuring and decoding the PCM snapshot.
 The witness requires a reciprocal sink/monitor linked to the same module,
 one recorder bound to that monitor, and observations of at most one
 producer stream bound to that sink. It also needs enough correctly
-formatted PCM, the expected tone and a sampled quiet tail. Extra, muted
+formatted PCM, the expected tone and sampled quiet before and after it. Extra, muted
 or unbound streams and missing, changed or truncated evidence cannot
 satisfy the generated fixture. The checks are sampled and are not a proof
 that every render sample was captured.
+
+A failed complete snapshot keeps its `NOT_RUN` result and includes a
+bounded sequence of 50 ms windows (`T` qualifies as tone, `Q` is quiet,
+`U` is unclassified), approximate crossing frequencies for the two
+halves of the first qualifying window, and the number of frames already
+written before launching the producer. These distinguish a truly absent
+quiet lead from an early transient that superficially looks like the
+expected tone. None changes thresholds, capture timing, evidence
+requirements, or the result. No PCM leaves the test.
 
 The recorder is not a clock witness. Pipe arrival cannot establish
 the monotonic origin of PCM samples. A real-game timing adapter still needs

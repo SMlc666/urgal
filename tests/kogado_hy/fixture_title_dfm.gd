@@ -76,3 +76,16 @@ static func form_bytes(complete: bool = true, start_props := {}, side := {}) -> 
 	var data := "TPF0".to_ascii_buffer()
 	data.append_array(_node("TTitleMenu", "TitleMenu", {}, children))
 	return data
+
+
+static func serialize(form: Dictionary) -> PackedByteArray:
+	# Every generated descriptor goes through the same TPF0 decoder as the
+	# installed executable. Do not teach runtime code a second fixture path.
+	return "TPF0".to_ascii_buffer() + _encode_descriptor(form)
+
+
+static func _encode_descriptor(form: Dictionary) -> PackedByteArray:
+	var children: Array = []
+	for child: Dictionary in form.get("children", []):
+		children.append(_encode_descriptor(child))
+	return _node(form.get("class", ""), form.get("name", "Fixture"), form.get("props", {}), children)

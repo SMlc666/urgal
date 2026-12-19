@@ -61,18 +61,30 @@ func _test_urgal_core_host() -> void:
 	DirAccess.make_dir_recursive_absolute(game_dir)
 	DirAccess.make_dir_recursive_absolute(save_dir)
 	_write_text(overlay_dir.path_join("game/boot.txt"), "overlay_boot_marker")
+	_write_text(overlay_dir.path_join("slot.txt"), "P")
+	_write_text(save_dir.path_join("slot.txt"), "S")
 
 	host.call("set_overlay_dir", overlay_dir)
 	var ok_create: bool = bool(host.call("create_instance", game_dir, save_dir, 0, 64, 48))
 	assert(ok_create, "create_instance failed: " + String(host.call("get_last_error")))
 	assert(bool(host.call("is_instance_active")), "Instance should be active")
 
-	# Push pointer & key events
+	# Push pointer & key events. Reject values outside the narrower C ABI,
+	# then verify ordinary inputs still reach the same active instance.
+	assert(not bool(host.call("push_input_event", 0, 1, 1e300, 12.0, 0)), "Out-of-range coordinate should be rejected")
+	assert(not bool(host.call("push_input_event", 3, 0x100000000, 0.0, 0.0, 1)), "Out-of-range key should be rejected")
 	assert(bool(host.call("push_input_event", 0, 1, 24.0, 12.0, 0)), "Pointer move failed")
 	assert(bool(host.call("push_input_event", 1, 1, 24.0, 12.0, 1)), "Pointer down failed")
 	assert(bool(host.call("push_input_event", 3, 65, 0.0, 0.0, 1)), "Key down failed")
 
-	# Step virtual clock
+	# Reject invalid millisecond-to-microsecond conversions before stepping
+	# the core; both paths leave frame ownership untouched.
+	var clock_limit := 0x7FFFFFFFFFFFFFFF
+	assert(int(host.call("step", clock_limit, 0)) == -1, "Invalid dt was forwarded to the core")
+	assert(int(host.call("step", 16, clock_limit)) == -1, "Invalid time was forwarded to the core")
+	assert(int(host.call("get_frame_index")) == 0, "Invalid clock arguments should not step")
+	assert(int(host.call("step", 0, 0)) >= 0, "Zero is a valid virtual clock")
+	assert(String(host.call("get_last_error")).is_empty(), "Successful step should clear host diagnostic")
 	var flags: int = int(host.call("step", 16, 1016))
 	assert(flags >= 0, "step failed with status %d" % flags)
 	assert((flags & 1) != 0, "Expected URGAL_STEP_FLAG_FRAME_DIRTY bit")
@@ -93,6 +105,9 @@ func _test_urgal_core_host() -> void:
 	assert(int(host.call("get_framebuffer_height")) == 48, "Expected fb height 48")
 	assert(fb.size() == 64 * 48 * 4, "Unexpected fb byte size: %d" % fb.size())
 	assert(fb[3] == 0xFF, "Expected overlay game/boot.txt to be visible through host VFS (alpha=0xFF)")
+	assert(fb[8] == 0xC3, "Expected a scoped save read/write to select the save root, not the patch")
+	assert(FileAccess.get_file_as_string(save_dir.path_join("slot.txt")) == "New", "Staged save was not published")
+	assert(FileAccess.get_file_as_string(overlay_dir.path_join("slot.txt")) == "P", "Save modified the patch overlay")
 
 	# Render IR JSON & message_box checks (mock core is CPU_FRAMEBUFFER-only)
 	var ir_json: String = String(host.call("acquire_render_ir_json"))
@@ -102,12 +117,72 @@ func _test_urgal_core_host() -> void:
 	# Destroy instance
 	host.call("destroy_instance")
 	assert(not bool(host.call("is_instance_active")), "Instance should be inactive after destroy_instance")
+	assert(int(host.call("get_frame_index")) == 0, "Destroyed instance should not retain the old clock/frame")
+	assert((host.call("acquire_framebuffer_rgba8") as PackedByteArray).is_empty(), "No frame is owned after destroy")
 	_passed_sections += 1
 	print("[PASS] UrgalCoreHost lifecycle, VFS overlay, step, input, audio, framebuffer, IR, destroy")
 
 
+class _StepCore extends RefCounted:
+	var payload := ""
+	var flags := UrgalSiglusEngine.IR_DIRTY | UrgalSiglusEngine.FRAME_DIRTY
+	var cpu_reads := 0
+
+	func is_instance_active() -> bool:
+		return true
+
+	func step(_delta_ms: int, _now_ms: int) -> int:
+		return flags
+
+	func acquire_render_ir_json() -> String:
+		return payload
+
+	func acquire_framebuffer_rgba8() -> PackedByteArray:
+		cpu_reads += 1
+		return PackedByteArray([15, 25, 35, 255])
+
+	func get_framebuffer_width() -> int:
+		return 1
+
+	func get_framebuffer_height() -> int:
+		return 1
+
+
+class _RefusingRenderer extends UrgalSiglusGodotRenderer:
+	var calls := 0
+
+	func execute_draw_plan(_plan: Variant, _target_fb: Variant = null) -> Dictionary:
+		calls += 1
+		return {"ok": false, "error": "Renderer cannot present this command"}
+
+
+func _test_ir_step_has_no_fallback() -> void:
+	var engine := UrgalSiglusEngine.new()
+	var mock := _StepCore.new()
+	var refusing := _RefusingRenderer.new()
+	engine.is_booted = true
+	engine.core_host = mock
+	engine.renderer = refusing
+	for payload: String in ["", "{no}", "{}", JSON.stringify({
+		"schema_version": 1, "logical_width": 4, "logical_height": 4, "sprites": [],
+	})]:
+		mock.payload = payload
+		engine.tick(0.016)
+		assert(engine.last_step_flags < 0 and not engine.last_error.is_empty() and mock.cpu_reads == 0,
+			"Missing, invalid or refused IR must not be reported as a successful CPU fallback")
+	assert(refusing.calls == 1, "Valid JSON integers should get as far as the renderer")
+	mock.flags = UrgalSiglusEngine.FRAME_DIRTY
+	engine.tick(0.016)
+	assert(engine.last_step_flags == mock.flags and engine.last_error.is_empty() and mock.cpu_reads == 1,
+		"An explicitly selected native CPU frame remains legal")
+	assert(not UrgalSiglusGodotRenderer.new().set_backend_mode("software").ok,
+		"The production renderer cannot opt into scalar test rendering")
+	_passed_sections += 1
+	print("[PASS] Siglus IR missing, malformed, normalization failure, and render refusal stop the step; CPU mode remains usable")
+
+
 func _test_renderer_2d_blends_clip_wipe_and_fail_closed() -> void:
-	var r: UrgalSiglusGodotRenderer = UrgalSiglusGodotRenderer.new()
+	var r := preload("res://tests/siglus/siglus_reference_renderer.gd").new()
 	r.register_solid_texture("bg_gray", 8, 8, Color(0.5, 0.5, 0.5, 1.0))
 	r.register_solid_texture("fg_half", 4, 4, Color(0.4, 0.2, 0.8, 1.0))
 	r.register_solid_texture("wipe_a", 8, 8, Color(1.0, 0.0, 0.0, 1.0))
@@ -351,11 +426,12 @@ func _initialize() -> void:
 	DirAccess.make_dir_recursive_absolute(_tmp_root)
 
 	_test_urgal_core_host()
+	_test_ir_step_has_no_fallback()
 	_test_renderer_2d_blends_clip_wipe_and_fail_closed()
 	_test_siglus_engine_and_patch_vfs()
 
 	_remove_dir_recursive(_tmp_root)
-	if _passed_sections != 3:
+	if _passed_sections != 4:
 		printerr("Core host regression stopped before all assertions completed")
 		quit(1)
 		return

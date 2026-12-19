@@ -167,24 +167,28 @@ func _check_manifests(hy: Object, entis: Object) -> bool:
 	if noa == null:
 		return false
 	var header := "456e7469731a0000".hex_decode()
+	header.resize(16)
+	header.encode_u32(8, 0x02000400)
+	header.append_array("ERISA-Archive file".to_ascii_buffer())
 	header.resize(64)
 	noa.store_buffer(header)
 	noa.store_string("DirEntry")
 	var entries := PackedByteArray()
-	entries.resize(52)
+	entries.resize(48)
 	entries.encode_u32(0, 1)
-	entries.encode_u64(4, 0x100000001)
-	entries.encode_u32(12, 0xffffffff)
-	entries.encode_u32(16, 5)
-	entries.encode_u64(20, 0x200000002)
-	entries.encode_u32(44, 4)
-	entries.encode_u32(48, 0x00636261) # "abc" + NUL
+	entries.encode_u64(4, 3)
+	entries.encode_u64(20, 16 + entries.size()) # Relative to the DirEntry header.
+	entries.encode_u32(40, 4)
+	entries.encode_u32(44, 0x00636261) # "abc" + NUL
 	noa.store_64(entries.size())
 	noa.store_buffer(entries)
+	noa.store_string("filedata")
+	noa.store_64(3)
+	noa.store_buffer("abc".to_ascii_buffer())
 	noa.close()
 	var actual_noa: String = entis.call("noa_list_tsv", base + ".noa")
 	DirAccess.remove_absolute(base + ".noa")
-	return actual_noa == "abc\t8589934594\t4294967297\t4294967295\t5\n"
+	return actual_noa == "abc\t128\t3\t0\t0\n"
 
 func _qualified_names(codec: Object, sr_dir: String) -> bool:
 	var temp := DirAccess.create_temp("hy-qualified")

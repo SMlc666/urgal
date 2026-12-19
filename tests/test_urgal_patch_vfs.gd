@@ -64,6 +64,9 @@ func _initialize() -> void:
 	assert(not listed.has("game_backup/x.txt"), "Prefix boundary leaked sibling mount game_backup")
 	assert(listed.size() == 3, "Duplicate or leaked entries in list_entries: %s" % [str(listed)])
 	assert(vfs.read_bytes("game/a.txt").get_string_from_ascii() == "PATCH_A_TIEBREAK", "Equal-priority latest mount must win")
+	assert(vfs.read_bytes("game/sub/b.txt", 5).is_empty(), "Bounded directory read must respect its byte limit")
+	assert(vfs.read_bytes("game/sub/b.txt", 6).get_string_from_ascii() == "BASE_B",
+		"A directory resource exactly at the byte limit remains readable")
 	assert(not vfs.exists("game/../base/a.txt"), "Path traversal must be rejected in exists()")
 	assert(vfs.read_bytes("game/../base/a.txt").is_empty(), "Path traversal must be rejected in read_bytes()")
 	if OS.get_name() == "Linux":
@@ -71,6 +74,13 @@ func _initialize() -> void:
 		assert(dir.create_link(base_dir, base_dir.path_join("loop")) == OK, "Could not create generated directory cycle")
 		assert(vfs.list_entries("game").size() == 3, "Directory enumeration followed a symlink")
 		assert(DirAccess.remove_absolute(base_dir.path_join("loop")) == OK, "Could not remove generated symlink")
+		var alias := base_dir.path_join("alias.txt")
+		assert(dir.create_link(base_dir.path_join("a.txt"), alias) == OK, "Could not create generated internal alias")
+		assert(UrgalResourcePath.checked_file(alias).is_empty(), "Local file aliases are not accepted")
+		assert(UrgalResourcePath.checked_child(base_dir, "alias.txt").is_empty(), "Checked join must reject file aliases")
+		assert(DirAccess.remove_absolute(alias) == OK, "Could not remove generated alias")
+		assert(UrgalResourcePath.checked_child(base_dir, "sub/b.txt") == base_dir.path_join("sub/b.txt"),
+			"Existing ordinary subdirectory remains readable")
 	print("[PASS] UrgalVFS recursive dir list_entries, prefix boundary, tiebreak, cycle and traversal guards OK")
 
 	# 2. Android SAF nested #fragment child() & parent_dir()
@@ -82,6 +92,14 @@ func _initialize() -> void:
 	assert(UrgalResourcePath.parent_dir(saf_nested) == saf_sub, "SAF parent_dir nested failed")
 	assert(UrgalResourcePath.parent_dir(saf_tree + "#urgal_patch.toml") == saf_tree, "SAF parent_dir root failed")
 	assert(UrgalResourcePath.child(base_dir, "../escape").is_empty(), "Desktop traversal must fail in UrgalResourcePath.child")
+	var encoded_name := saf_tree + "#%e9%9f%b3+menu/100%25.txt"
+	var decoded_name := "音+menu/100%.txt"
+	assert(UrgalResourcePath.logical_path(encoded_name) == decoded_name, "A literal plus is part of a SAF file name")
+	assert(UrgalResourcePath.canonical(encoded_name) == UrgalResourcePath.child(saf_tree, decoded_name),
+		"SAF canonicalization and checked join must produce the same Unicode URI")
+	assert(UrgalResourcePath.is_tree(saf_tree) and not UrgalResourcePath.is_tree(saf_sub),
+		"Grant URI and relative SAF address have separate contracts")
+	assert(UrgalResourcePath.canonical(saf_tree + "#name%GG.txt").is_empty(), "Malformed URI escaping is invalid")
 	print("[PASS] UrgalResourcePath SAF nested fragment & parent_dir OK")
 
 	# 3. Fail-closed bounded reads & provider normalization

@@ -3,7 +3,7 @@
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 //! `urgal_siglus_core`: Standalone MPL-2.0 headless Rust `cdylib` dynamic engine core
-//! for Urgal (Siglus / RealLive / AVG32 / UK2).
+//! for Urgal (Siglus / RealLive / AVG32).
 //!
 //! All `extern "C"` entrypoints are wrapped in `std::panic::catch_unwind` so a Rust
 //! panic never unwinds across the C ABI boundary.
@@ -11,24 +11,31 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod abi;
-pub mod audio_pull;
 pub mod engine_host;
+#[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixture;
 pub mod render_backend;
+#[cfg(any(test, feature = "test-fixtures"))]
 pub mod synthetic_psb;
 pub mod vfs_bridge;
 
 use core::ffi::c_char;
 use core::mem::size_of;
+use std::cell::RefCell;
+use std::ffi::CString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::thread::{self, ThreadId};
+
+use siglus_scene_vm::audio::pull_backend::PullAudioOutput;
 
 use crate::abi::{
     URGAL_CORE_ABI_VERSION_1, URGAL_CORE_ERR_ABI_MISMATCH, URGAL_CORE_ERR_INTERNAL,
-    URGAL_CORE_ERR_INVALID_ARG, URGAL_CORE_OK, URGAL_ENGINE_SIGLUS, URGAL_RENDER_MODE_KNOWN_MASK,
-    UrgalCoreApiV1, UrgalCoreInstance, UrgalCreateDescV1, UrgalFramebufferViewV1,
-    UrgalRenderIrViewV1, UrgalStepResultV1, UrgalTextureViewV1,
+    URGAL_CORE_ERR_INVALID_ARG, URGAL_CORE_ERR_NOT_FOUND, URGAL_CORE_OK, URGAL_ENGINE_SIGLUS,
+    URGAL_RENDER_MODE_KNOWN_MASK, UrgalCoreApiV1, UrgalCoreInstance, UrgalCreateDescV1,
+    UrgalFramebufferViewV1, UrgalRenderIrViewV1, UrgalStepResultV1, UrgalTextureViewV1,
 };
-use crate::engine_host::{EngineHost, InputEvent};
+use crate::engine_host::{EngineHost, FramebufferLease, InputEvent, RenderIrLease};
 
 const CORE_NAME_CSTR: &[u8] = b"urgal_siglus_core\0";
 const CORE_VERSION_CSTR: &[u8] = b"0.1.0\0";
@@ -60,20 +67,93 @@ pub fn core_api_v1() -> &'static UrgalCoreApiV1 {
     &SIGLUS_CORE_API_V1
 }
 
-unsafe fn cast_instance<'a>(instance: *mut UrgalCoreInstance) -> Option<&'a EngineHost> {
-    if instance.is_null() {
-        return None;
-    }
-    // SAFETY: Caller guarantees `instance` came from `siglus_create` and is valid for shared read.
-    Some(unsafe { &*(instance.cast::<EngineHost>()) })
+struct CoreInstance {
+    owner: ThreadId,
+    state: Mutex<OwnerState>,
+    // Immutable, independently synchronized; the audio callback does not
+    // create a reference to the VM or to the whole CoreInstance.
+    audio: AudioOutput,
 }
 
-unsafe fn cast_instance_mut<'a>(instance: *mut UrgalCoreInstance) -> Option<&'a mut EngineHost> {
-    if instance.is_null() {
-        return None;
+struct AudioOutput {
+    channels: u32,
+    output: Option<PullAudioOutput>,
+}
+
+// The only field shared by a foreign thread must satisfy the same trait
+// bounds Rust would require if the callback were not an extern "C" call.
+const _: fn() = || {
+    fn require_send_sync<T: Send + Sync>() {}
+    require_send_sync::<AudioOutput>();
+};
+
+struct OwnerState {
+    host: EngineHost,
+    framebuffer: Option<FramebufferLease>,
+    ir: Option<RenderIrLease>,
+    lease_generation: u64,
+}
+
+impl OwnerState {
+    fn next_lease(&mut self) -> Result<u64, i32> {
+        self.lease_generation = self
+            .lease_generation
+            .checked_add(1)
+            .ok_or(URGAL_CORE_ERR_INTERNAL)?;
+        Ok(self.lease_generation)
     }
-    // SAFETY: Caller guarantees `instance` came from `siglus_create` with exclusive access.
-    Some(unsafe { &mut *(instance.cast::<EngineHost>()) })
+}
+
+thread_local! {
+    static ERROR_SNAPSHOT: RefCell<CString> = RefCell::new(CString::default());
+}
+
+unsafe fn owner_state<'a>(
+    instance: *mut UrgalCoreInstance,
+    cleanup: bool,
+) -> Result<MutexGuard<'a, OwnerState>, i32> {
+    if instance.is_null() {
+        return Err(URGAL_CORE_ERR_INVALID_ARG);
+    }
+    let raw = instance.cast::<CoreInstance>();
+    // SAFETY: Caller keeps the create-owned allocation alive for this call.
+    // Read only the immutable owner field until thread identity is verified.
+    if *unsafe { &*core::ptr::addr_of!((*raw).owner) } != thread::current().id() {
+        return Err(URGAL_CORE_ERR_INVALID_ARG);
+    }
+    // SAFETY: The owner thread alone accesses this field. The callback
+    // may re-enter from a host call, so never wait for an already-held lock.
+    match unsafe { &*core::ptr::addr_of!((*raw).state) }.try_lock() {
+        Ok(state) => Ok(state),
+        Err(TryLockError::Poisoned(poisoned)) if cleanup => Ok(poisoned.into_inner()),
+        Err(TryLockError::Poisoned(_)) => Err(URGAL_CORE_ERR_INTERNAL),
+        Err(TryLockError::WouldBlock) => Err(URGAL_CORE_ERR_INVALID_ARG),
+    }
+}
+
+unsafe fn owner_call(
+    instance: *mut UrgalCoreInstance,
+    f: impl FnOnce(&mut OwnerState) -> Result<(), i32>,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: FFI callers must keep a live, create-owned instance.
+        let mut state = unsafe { owner_state(instance, false) }?;
+        f(&mut state)
+    }))
+    .unwrap_or(Err(URGAL_CORE_ERR_INTERNAL))
+    .map_or_else(|code| code, |_| URGAL_CORE_OK)
+}
+
+unsafe fn check_struct<T>(ptr: *const T) -> Result<(), i32> {
+    if ptr.is_null() {
+        return Err(URGAL_CORE_ERR_INVALID_ARG);
+    }
+    // SAFETY: All structs passed here have an initialized leading u32
+    // struct_size. Do not form a reference into potentially uninitialized output.
+    if (unsafe { ptr.cast::<u32>().read() } as usize) < size_of::<T>() {
+        return Err(URGAL_CORE_ERR_ABI_MISMATCH);
+    }
+    Ok(())
 }
 
 unsafe extern "C" fn siglus_create(
@@ -81,20 +161,37 @@ unsafe extern "C" fn siglus_create(
     out_instance: *mut *mut UrgalCoreInstance,
 ) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {
-        if desc.is_null() || out_instance.is_null() {
+        if out_instance.is_null() {
             return URGAL_CORE_ERR_INVALID_ARG;
         }
-        // SAFETY: `desc` was checked non-null; read only the leading `struct_size` field first.
-        let struct_size = unsafe { core::ptr::addr_of!((*desc).struct_size).read() };
-        if (struct_size as usize) < size_of::<UrgalCreateDescV1>() {
-            return URGAL_CORE_ERR_ABI_MISMATCH;
+        // SAFETY: The caller provides a writable out pointer and readable size prefix.
+        unsafe { out_instance.write(core::ptr::null_mut()) };
+        if let Err(code) = unsafe { check_struct(desc) } {
+            return code;
         }
         // SAFETY: `struct_size` covers the full `UrgalCreateDescV1`.
         let desc_ref = unsafe { &*desc };
         // SAFETY: Host guarantees callback tables outlive the returned instance.
         match unsafe { EngineHost::create(desc_ref) } {
             Ok(host) => {
-                let boxed = Box::new(host);
+                let audio = AudioOutput {
+                    channels: if desc_ref.audio_channels == 0 {
+                        2
+                    } else {
+                        desc_ref.audio_channels
+                    },
+                    output: host.audio_output(),
+                };
+                let boxed = Box::new(CoreInstance {
+                    owner: thread::current().id(),
+                    state: Mutex::new(OwnerState {
+                        host,
+                        framebuffer: None,
+                        ir: None,
+                        lease_generation: 0,
+                    }),
+                    audio,
+                });
                 // SAFETY: `out_instance` was checked non-null.
                 unsafe {
                     *out_instance = Box::into_raw(boxed).cast::<UrgalCoreInstance>();
@@ -109,12 +206,18 @@ unsafe extern "C" fn siglus_create(
 
 unsafe extern "C" fn siglus_destroy(instance: *mut UrgalCoreInstance) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        if instance.is_null() {
+        // SAFETY: Caller must stop/drain audio calls and release leases before
+        // destroying on the creator thread.
+        let Ok(mut state) = (unsafe { owner_state(instance, true) }) else {
+            return;
+        };
+        if state.framebuffer.is_some() || state.ir.is_some() {
             return;
         }
-        // SAFETY: `instance` was allocated by `Box::into_raw` in `siglus_create`.
-        let mut boxed = unsafe { Box::from_raw(instance.cast::<EngineHost>()) };
-        boxed.shutdown();
+        let _ = catch_unwind(AssertUnwindSafe(|| state.host.shutdown()));
+        drop(state);
+        // SAFETY: No owner call, audio pull or lease can outlive the allocation.
+        drop(unsafe { Box::from_raw(instance.cast::<CoreInstance>()) });
     }));
 }
 
@@ -123,88 +226,95 @@ unsafe extern "C" fn siglus_step(
     dt_us: u64,
     out_result: *mut UrgalStepResultV1,
 ) -> i32 {
-    catch_unwind(AssertUnwindSafe(|| {
-        if out_result.is_null() {
-            return URGAL_CORE_ERR_INVALID_ARG;
-        }
-        // SAFETY: `out_result` was checked non-null; read leading `struct_size` first.
-        let struct_size = unsafe { core::ptr::addr_of!((*out_result).struct_size).read() };
-        if (struct_size as usize) < size_of::<UrgalStepResultV1>() {
-            return URGAL_CORE_ERR_ABI_MISMATCH;
-        }
-        // SAFETY: `struct_size` covers the full `UrgalStepResultV1`.
-        let out_ref = unsafe { &mut *out_result };
-        // SAFETY: `instance` is owned by the host until `siglus_destroy`.
-        let Some(host) = (unsafe { cast_instance_mut(instance) }) else {
-            return URGAL_CORE_ERR_INVALID_ARG;
-        };
-        match host.step(dt_us) {
-            Ok(res) => {
-                *out_ref = res;
-                URGAL_CORE_OK
-            }
-            Err(code) => code,
-        }
-    }))
-    .unwrap_or(URGAL_CORE_ERR_INTERNAL)
+    // SAFETY: Caller owns the instance and output; only the size field is read.
+    unsafe {
+        owner_call(instance, |state| {
+            check_struct(out_result)?;
+            out_result.write(state.host.step(dt_us)?);
+            Ok(())
+        })
+    }
 }
 
 unsafe extern "C" fn siglus_acquire_framebuffer(
     instance: *mut UrgalCoreInstance,
     out_view: *mut UrgalFramebufferViewV1,
 ) -> i32 {
-    catch_unwind(AssertUnwindSafe(|| {
-        if out_view.is_null() {
-            return URGAL_CORE_ERR_INVALID_ARG;
-        }
-        // SAFETY: `instance` is valid for the duration of the call.
-        let Some(host) = (unsafe { cast_instance(instance) }) else {
-            return URGAL_CORE_ERR_INVALID_ARG;
-        };
-        // SAFETY: `out_view` was checked non-null.
-        let out_ref = unsafe { &mut *out_view };
-        match host.fill_framebuffer_view(out_ref) {
-            Ok(()) => URGAL_CORE_OK,
-            Err(code) => code,
-        }
-    }))
-    .unwrap_or(URGAL_CORE_ERR_INTERNAL)
+    // SAFETY: Caller owns the instance and output; only the size field is read.
+    unsafe {
+        owner_call(instance, |state| {
+            check_struct(out_view)?;
+            if state.framebuffer.is_some() {
+                return Err(URGAL_CORE_ERR_INVALID_ARG);
+            }
+            let generation = state.next_lease()?;
+            let lease = state.host.framebuffer_lease(generation);
+            out_view.write(lease.view);
+            state.framebuffer = Some(lease);
+            Ok(())
+        })
+    }
 }
 
 unsafe extern "C" fn siglus_release_framebuffer(
-    _instance: *mut UrgalCoreInstance,
-    _view: *const UrgalFramebufferViewV1,
+    instance: *mut UrgalCoreInstance,
+    view: *const UrgalFramebufferViewV1,
 ) {
-    let _ = catch_unwind(AssertUnwindSafe(|| {}));
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: Caller provides the descriptor returned by acquire on this instance.
+        let Ok(mut state) = (unsafe { owner_state(instance, true) }) else {
+            return;
+        };
+        if unsafe { check_struct(view) }.is_ok() {
+            let view = unsafe { view.read() };
+            if state.framebuffer.as_ref().is_some_and(|lease| {
+                lease.view.generation == view.generation && lease.view.pixels == view.pixels
+            }) {
+                state.framebuffer = None;
+            }
+        }
+    }));
 }
 
 unsafe extern "C" fn siglus_acquire_render_ir(
     instance: *mut UrgalCoreInstance,
     out_view: *mut UrgalRenderIrViewV1,
 ) -> i32 {
-    catch_unwind(AssertUnwindSafe(|| {
-        if out_view.is_null() {
-            return URGAL_CORE_ERR_INVALID_ARG;
-        }
-        // SAFETY: `instance` is valid for the duration of the call.
-        let Some(host) = (unsafe { cast_instance(instance) }) else {
-            return URGAL_CORE_ERR_INVALID_ARG;
-        };
-        // SAFETY: `out_view` was checked non-null.
-        let out_ref = unsafe { &mut *out_view };
-        match host.fill_render_ir_view(out_ref) {
-            Ok(()) => URGAL_CORE_OK,
-            Err(code) => code,
-        }
-    }))
-    .unwrap_or(URGAL_CORE_ERR_INTERNAL)
+    // SAFETY: Caller owns the instance and output; only the size field is read.
+    unsafe {
+        owner_call(instance, |state| {
+            check_struct(out_view)?;
+            if state.ir.is_some() {
+                return Err(URGAL_CORE_ERR_INVALID_ARG);
+            }
+            let generation = state.next_lease()?;
+            let lease = state.host.render_ir_lease(generation);
+            out_view.write(lease.view);
+            state.ir = Some(lease);
+            Ok(())
+        })
+    }
 }
 
 unsafe extern "C" fn siglus_release_render_ir(
-    _instance: *mut UrgalCoreInstance,
-    _view: *const UrgalRenderIrViewV1,
+    instance: *mut UrgalCoreInstance,
+    view: *const UrgalRenderIrViewV1,
 ) {
-    let _ = catch_unwind(AssertUnwindSafe(|| {}));
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: Caller provides the descriptor returned by acquire on this instance.
+        let Ok(mut state) = (unsafe { owner_state(instance, true) }) else {
+            return;
+        };
+        if unsafe { check_struct(view) }.is_ok() {
+            let view = unsafe { view.read() };
+            if state.ir.as_ref().is_some_and(|lease| {
+                lease.view.generation == view.generation
+                    && lease.view.command_bytes == view.command_bytes
+            }) {
+                state.ir = None;
+            }
+        }
+    }));
 }
 
 unsafe extern "C" fn siglus_acquire_texture(
@@ -212,22 +322,20 @@ unsafe extern "C" fn siglus_acquire_texture(
     texture_id: u32,
     out_view: *mut UrgalTextureViewV1,
 ) -> i32 {
-    catch_unwind(AssertUnwindSafe(|| {
-        if out_view.is_null() {
-            return URGAL_CORE_ERR_INVALID_ARG;
-        }
-        // SAFETY: `instance` is valid for the duration of the call.
-        let Some(host) = (unsafe { cast_instance(instance) }) else {
-            return URGAL_CORE_ERR_INVALID_ARG;
-        };
-        // SAFETY: `out_view` was checked non-null.
-        let out_ref = unsafe { &mut *out_view };
-        match host.fill_texture_view(texture_id, out_ref) {
-            Ok(()) => URGAL_CORE_OK,
-            Err(code) => code,
-        }
-    }))
-    .unwrap_or(URGAL_CORE_ERR_INTERNAL)
+    // SAFETY: Caller owns the instance and output; only the size field is read.
+    unsafe {
+        owner_call(instance, |state| {
+            check_struct(out_view)?;
+            let ir = state.ir.as_ref().ok_or(URGAL_CORE_ERR_INVALID_ARG)?;
+            let tex = ir
+                .textures
+                .iter()
+                .find(|t| t.texture_id == texture_id)
+                .ok_or(URGAL_CORE_ERR_NOT_FOUND)?;
+            out_view.write(*tex);
+            Ok(())
+        })
+    }
 }
 
 unsafe extern "C" fn siglus_audio_pull_f32(
@@ -237,27 +345,37 @@ unsafe extern "C" fn siglus_audio_pull_f32(
     channels: u32,
 ) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {
-        if out_interleaved_pcm.is_null() || channels == 0 {
+        if instance.is_null() || out_interleaved_pcm.is_null() {
             return URGAL_CORE_ERR_INVALID_ARG;
         }
-        if frame_count == 0 {
-            return 0;
+        let raw = instance.cast::<CoreInstance>();
+        // SAFETY: The host keeps the allocation alive (join all audio pulls
+        // before destroy). We reference only the independent immutable field.
+        let audio = unsafe { &*core::ptr::addr_of!((*raw).audio) };
+        let Ok(frames) = i32::try_from(frame_count) else {
+            return URGAL_CORE_ERR_INVALID_ARG;
+        };
+        if channels != audio.channels {
+            return URGAL_CORE_ERR_INVALID_ARG;
         }
         let Some(total_samples) = (frame_count as usize).checked_mul(channels as usize) else {
             return URGAL_CORE_ERR_INVALID_ARG;
         };
-        if i32::try_from(frame_count).is_err() {
+        if total_samples > (isize::MAX as usize) / size_of::<f32>() {
             return URGAL_CORE_ERR_INVALID_ARG;
         }
-        // SAFETY: `instance` is valid for the duration of the call.
-        let Some(host) = (unsafe { cast_instance(instance) }) else {
-            return URGAL_CORE_ERR_INVALID_ARG;
-        };
-        // SAFETY: Caller guarantees `out_interleaved_pcm` has capacity `frame_count * channels`.
-        let slice = unsafe { core::slice::from_raw_parts_mut(out_interleaved_pcm, total_samples) };
-        match host.audio_pull_f32(slice, frame_count, channels) {
-            Ok(written) => written,
-            Err(code) => code,
+        if frames == 0 {
+            return 0;
+        }
+        // SAFETY: Caller guarantees writable storage for exactly this format.
+        let out = unsafe { core::slice::from_raw_parts_mut(out_interleaved_pcm, total_samples) };
+        if let Some(output) = &audio.output {
+            let rendered = output.pull_f32(out, channels);
+            i32::try_from(rendered).unwrap_or(URGAL_CORE_ERR_INTERNAL)
+        } else {
+            // RealLive/AVG32 explicitly do not offer native mixer output yet.
+            out.fill(0.0);
+            frames
         }
     }))
     .unwrap_or(URGAL_CORE_ERR_INTERNAL)
@@ -273,25 +391,20 @@ unsafe extern "C" fn siglus_on_pointer(
     wheel_delta_y: f32,
     modifiers: u32,
 ) -> i32 {
-    catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: `instance` is valid for the duration of the call.
-        let Some(host) = (unsafe { cast_instance_mut(instance) }) else {
-            return URGAL_CORE_ERR_INVALID_ARG;
-        };
-        match host.push_input(InputEvent::Pointer {
-            kind,
-            x,
-            y,
-            button,
-            wheel_delta_x,
-            wheel_delta_y,
-            modifiers,
-        }) {
-            Ok(()) => URGAL_CORE_OK,
-            Err(code) => code,
-        }
-    }))
-    .unwrap_or(URGAL_CORE_ERR_INTERNAL)
+    // SAFETY: Caller keeps the instance alive.
+    unsafe {
+        owner_call(instance, |state| {
+            state.host.push_input(InputEvent::Pointer {
+                kind,
+                x,
+                y,
+                button,
+                wheel_delta_x,
+                wheel_delta_y,
+                modifiers,
+            })
+        })
+    }
 }
 
 unsafe extern "C" fn siglus_on_key(
@@ -302,23 +415,18 @@ unsafe extern "C" fn siglus_on_key(
     unicode_cp: u32,
     modifiers: u32,
 ) -> i32 {
-    catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: `instance` is valid for the duration of the call.
-        let Some(host) = (unsafe { cast_instance_mut(instance) }) else {
-            return URGAL_CORE_ERR_INVALID_ARG;
-        };
-        match host.push_input(InputEvent::Key {
-            kind,
-            keycode,
-            scancode,
-            unicode_cp,
-            modifiers,
-        }) {
-            Ok(()) => URGAL_CORE_OK,
-            Err(code) => code,
-        }
-    }))
-    .unwrap_or(URGAL_CORE_ERR_INTERNAL)
+    // SAFETY: Caller keeps the instance alive.
+    unsafe {
+        owner_call(instance, |state| {
+            state.host.push_input(InputEvent::Key {
+                kind,
+                keycode,
+                scancode,
+                unicode_cp,
+                modifiers,
+            })
+        })
+    }
 }
 
 unsafe extern "C" fn siglus_on_resize(
@@ -326,28 +434,31 @@ unsafe extern "C" fn siglus_on_resize(
     width: u32,
     height: u32,
 ) -> i32 {
-    catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: `instance` is valid for the duration of the call.
-        let Some(host) = (unsafe { cast_instance_mut(instance) }) else {
-            return URGAL_CORE_ERR_INVALID_ARG;
-        };
-        match host.push_input(InputEvent::Resize { width, height }) {
-            Ok(()) => URGAL_CORE_OK,
-            Err(code) => code,
-        }
-    }))
-    .unwrap_or(URGAL_CORE_ERR_INTERNAL)
+    // SAFETY: Caller keeps the instance alive.
+    unsafe {
+        owner_call(instance, |state| {
+            state.host.push_input(InputEvent::Resize { width, height })
+        })
+    }
 }
 
 unsafe extern "C" fn siglus_last_error(instance: *mut UrgalCoreInstance) -> *const c_char {
+    let empty = EMPTY_ERROR_CSTR.as_ptr().cast::<c_char>();
     catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: `instance` is valid for the duration of the call (or null).
-        let Some(host) = (unsafe { cast_instance(instance) }) else {
-            return EMPTY_ERROR_CSTR.as_ptr().cast::<c_char>();
+        // SAFETY: The caller keeps the instance alive. The returned pointer
+        // owns a copy on this thread, independent of later step or destruction.
+        let Ok(state) = (unsafe { owner_state(instance, true) }) else {
+            return empty;
         };
-        host.last_error_ptr()
+        ERROR_SNAPSHOT.with(|snapshot| {
+            let Ok(mut snapshot) = snapshot.try_borrow_mut() else {
+                return empty;
+            };
+            *snapshot = state.host.last_error().to_owned();
+            snapshot.as_ptr()
+        })
     }))
-    .unwrap_or(EMPTY_ERROR_CSTR.as_ptr().cast::<c_char>())
+    .unwrap_or(empty)
 }
 
 #[cfg(test)]
@@ -357,6 +468,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::ffi::CString;
     use std::fs;
+    use std::io::{Read, Seek, SeekFrom};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -370,19 +482,18 @@ mod tests {
         URGAL_CORE_ABI_VERSION_1, URGAL_CORE_ERR_INVALID_ARG, URGAL_CORE_ERR_UNSUPPORTED,
         URGAL_CORE_OK, URGAL_ENGINE_SIGLUS, URGAL_NLS_SHIFT_JIS, URGAL_PIXEL_FORMAT_RGBA8888,
         URGAL_RENDER_MODE_HYBRID, URGAL_STEP_FLAG_FRAME_DIRTY, URGAL_STEP_FLAG_IR_DIRTY,
-        URGAL_VFS_ABI_VERSION_1, URGAL_VFS_FLAG_READONLY, URGAL_VFS_KIND_FILE, UrgalCoreInstance,
-        UrgalCreateDescV1, UrgalFramebufferViewV1, UrgalRenderIrViewV1, UrgalStepResultV1,
-        UrgalVfsAllocCb, UrgalVfsDirEntryCb, UrgalVfsFileHandle, UrgalVfsStat, UrgalVfsV1,
-        urgal_core_get_api, validate_core_api_v1, validate_vfs_v1,
+        URGAL_VFS_ABI_VERSION_1, URGAL_VFS_FLAG_READONLY, URGAL_VFS_KIND_DIR, URGAL_VFS_KIND_FILE,
+        UrgalCoreInstance, UrgalCreateDescV1, UrgalFramebufferViewV1, UrgalRenderIrViewV1,
+        UrgalStepResultV1, UrgalVfsAllocCb, UrgalVfsDirEntryCb, UrgalVfsFileHandle, UrgalVfsStat,
+        UrgalVfsV1, urgal_core_get_api, validate_core_api_v1, validate_vfs_v1,
     };
-    use crate::audio_pull::AudioPullBackend;
     use crate::engine_host::EngineHost;
     use crate::fixture::{
-        write_avg32_fixture, write_siglus_fixture, write_synthetic_reallive_fixture,
-        write_uk2_fixture,
+        write_avg32_fixture, write_siglus_audio_fixture, write_siglus_fixture,
+        write_synthetic_reallive_fixture, write_uk2_fixture,
     };
     use crate::render_backend::{translate_flat_rgba_frame, translate_siglus_render_frame};
-    use crate::vfs_bridge::{UrgalVfsClient, VfsError, VfsKind};
+    use crate::vfs_bridge::{UrgalGameFsAdapter, UrgalVfsClient, VfsError, VfsKind};
 
     struct TempDir(PathBuf);
 
@@ -406,10 +517,14 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
     struct MockVfsStore {
         files: BTreeMap<String, Vec<u8>>,
         archives: BTreeMap<(String, String), Vec<u8>>,
         open_handles: usize,
+        streamed_bytes: usize,
+        read_paths: Vec<String>,
+        mkdir_paths: Vec<String>,
     }
 
     struct MockHandleState {
@@ -422,47 +537,69 @@ mod tests {
         path_utf8: *const c_char,
         out_stat: *mut UrgalVfsStat,
     ) -> i32 {
-        // SAFETY: Test fixture pointers are valid.
-        let store = unsafe { &*(ctx.cast::<MockVfsStore>()) };
-        // SAFETY: Test path is NUL-terminated UTF-8.
+        // SAFETY: Test context, path and output remain valid for the call.
+        let store = unsafe { &*ctx.cast::<MockVfsStore>() };
         let path = unsafe { CStr::from_ptr(path_utf8) }.to_string_lossy();
-        if let Some(bytes) = store.files.get(path.as_ref()) {
-            // SAFETY: `out_stat` is valid.
-            unsafe {
-                *out_stat = UrgalVfsStat {
-                    kind: URGAL_VFS_KIND_FILE,
-                    flags: URGAL_VFS_FLAG_READONLY,
-                    size_bytes: bytes.len() as u64,
-                    mtime_unix_ms: 0,
-                };
-            }
-            return 0;
+        let exact = store.files.get(path.as_ref());
+        let directory = path.is_empty()
+            || store
+                .files
+                .keys()
+                .any(|name| name.starts_with(&format!("{path}/")));
+        if exact.is_none() && !directory {
+            return -2;
         }
-        -2
+        unsafe {
+            *out_stat = UrgalVfsStat {
+                kind: if exact.is_some() {
+                    URGAL_VFS_KIND_FILE
+                } else {
+                    URGAL_VFS_KIND_DIR
+                },
+                flags: URGAL_VFS_FLAG_READONLY,
+                size_bytes: exact.map_or(0, |bytes| bytes.len() as u64),
+                mtime_unix_ms: 0,
+            }
+        };
+        0
     }
 
     unsafe extern "C" fn mock_read_dir(
         ctx: *mut c_void,
-        _path_utf8: *const c_char,
+        path_utf8: *const c_char,
         cb: Option<UrgalVfsDirEntryCb>,
         cb_user_data: *mut c_void,
     ) -> i32 {
-        let Some(callback) = cb else {
-            return -22;
+        let Some(callback) = cb else { return -22 };
+        // SAFETY: Test callback context and path remain valid during the call.
+        let store = unsafe { &*ctx.cast::<MockVfsStore>() };
+        let path = unsafe { CStr::from_ptr(path_utf8) }.to_string_lossy();
+        let prefix = if path.is_empty() {
+            String::new()
+        } else {
+            format!("{path}/")
         };
-        // SAFETY: Test fixture pointer is valid.
-        let store = unsafe { &*(ctx.cast::<MockVfsStore>()) };
+        let mut children = BTreeMap::new();
         for name in store.files.keys() {
-            // SAFETY: Test callback is valid.
-            let stop = unsafe {
+            if let Some(child) = name.strip_prefix(&prefix) {
+                let (name, kind) = match child.split_once('/') {
+                    Some((directory, _)) => (directory, URGAL_VFS_KIND_DIR),
+                    None => (child, URGAL_VFS_KIND_FILE),
+                };
+                children.insert(name, kind);
+            }
+        }
+        for (name, kind) in children {
+            // SAFETY: Test callback receives a valid UTF-8 name for the call.
+            if unsafe {
                 callback(
                     cb_user_data,
                     name.as_ptr().cast::<c_char>(),
                     name.len() as u32,
-                    URGAL_VFS_KIND_FILE,
+                    kind,
                 )
-            };
-            if stop != 0 {
+            } != 0
+            {
                 break;
             }
         }
@@ -486,6 +623,7 @@ mod tests {
             pos: 0,
         });
         store.open_handles += 1;
+        store.read_paths.push(path.into_owned());
         // SAFETY: `out_handle` is valid.
         unsafe {
             *out_handle = UrgalVfsFileHandle {
@@ -496,7 +634,7 @@ mod tests {
     }
 
     unsafe extern "C" fn mock_file_read(
-        _ctx: *mut c_void,
+        ctx: *mut c_void,
         handle: UrgalVfsFileHandle,
         dst: *mut u8,
         len: usize,
@@ -511,6 +649,7 @@ mod tests {
                 core::ptr::copy_nonoverlapping(state.data.as_ptr().add(state.pos), dst, to_copy);
             }
             state.pos += to_copy;
+            unsafe { &mut *ctx.cast::<MockVfsStore>() }.streamed_bytes += to_copy;
         }
         to_copy as i64
     }
@@ -519,13 +658,24 @@ mod tests {
         _ctx: *mut c_void,
         handle: UrgalVfsFileHandle,
         offset: i64,
-        _origin: u32,
+        origin: u32,
     ) -> i64 {
         // SAFETY: `handle.opaque` was created in `mock_open_read`.
         let state = unsafe { &mut *(handle.opaque.cast::<MockHandleState>()) };
-        let new_pos = usize::try_from(offset).unwrap_or(0).min(state.data.len());
-        state.pos = new_pos;
-        new_pos as i64
+        let base = match origin {
+            crate::abi::URGAL_VFS_SEEK_SET => 0,
+            crate::abi::URGAL_VFS_SEEK_CUR => state.pos as i64,
+            crate::abi::URGAL_VFS_SEEK_END => state.data.len() as i64,
+            _ => return -22,
+        };
+        let Some(pos) = base
+            .checked_add(offset)
+            .filter(|&p| p >= 0 && p <= state.data.len() as i64)
+        else {
+            return -22;
+        };
+        state.pos = pos as usize;
+        pos
     }
 
     unsafe extern "C" fn mock_file_close(ctx: *mut c_void, handle: UrgalVfsFileHandle) {
@@ -576,6 +726,33 @@ mod tests {
         0
     }
 
+    unsafe extern "C" fn mock_write(
+        ctx: *mut c_void,
+        path: *const c_char,
+        data: *const u8,
+        len: usize,
+    ) -> i32 {
+        // SAFETY: Test store, path and data are valid for this call.
+        let store = unsafe { &mut *ctx.cast::<MockVfsStore>() };
+        let path = unsafe { CStr::from_ptr(path) }
+            .to_string_lossy()
+            .into_owned();
+        let bytes = unsafe { core::slice::from_raw_parts(data, len) };
+        store.files.insert(path, bytes.to_vec());
+        0
+    }
+
+    unsafe extern "C" fn mock_mkdir(ctx: *mut c_void, path: *const c_char) -> i32 {
+        // SAFETY: Test store and path are valid for this call.
+        let store = unsafe { &mut *ctx.cast::<MockVfsStore>() };
+        store.mkdir_paths.push(
+            unsafe { CStr::from_ptr(path) }
+                .to_string_lossy()
+                .into_owned(),
+        );
+        0
+    }
+
     fn make_mock_vfs(store: &mut MockVfsStore) -> UrgalVfsV1 {
         UrgalVfsV1 {
             abi_version: URGAL_VFS_ABI_VERSION_1,
@@ -589,8 +766,8 @@ mod tests {
             file_close: Some(mock_file_close),
             read_all: None,
             read_archive_entry: Some(mock_read_archive_entry),
-            write_all: None,
-            create_dir_all: None,
+            write_all: Some(mock_write),
+            create_dir_all: Some(mock_mkdir),
             remove_file: None,
             remove_dir_all: None,
             canonicalize: None,
@@ -636,7 +813,7 @@ mod tests {
                 ("Scene.pck".to_string(), "boot.ss".to_string()),
                 b"SCENE_DATA".to_vec(),
             )]),
-            open_handles: 0,
+            ..Default::default()
         };
         let vfs_table = make_mock_vfs(&mut store);
         assert!(validate_vfs_v1(&vfs_table));
@@ -654,7 +831,6 @@ mod tests {
         assert_eq!(entries[0].name, "Scene.pck");
         assert_eq!(entries[0].kind, VfsKind::File);
 
-        assert!(client.archive_exists("Scene.pck", "boot.ss"));
         let entry = client
             .archive_read_all("Scene.pck", "boot.ss")
             .expect("archive_read_all");
@@ -681,25 +857,374 @@ mod tests {
     }
 
     #[test]
-    fn audio_pull_isolated_and_safe() {
-        let a = AudioPullBackend::new(48_000, 2);
-        let b = AudioPullBackend::new(48_000, 2);
-        a.trigger_tone(440.0, 0.5, 128);
-
-        let mut buf_a = vec![0.0f32; 256];
-        let mut buf_b = vec![0.0f32; 256];
-        let frames_a = a.pull_interleaved_f32(&mut buf_a, 128, 2).expect("pull a");
-        let frames_b = b.pull_interleaved_f32(&mut buf_b, 128, 2).expect("pull b");
-        assert_eq!(frames_a, 128);
-        assert_eq!(frames_b, 128);
-        assert!(buf_a.iter().any(|&s| s.abs() > 0.01));
-        assert!(buf_b.iter().all(|&s| s == 0.0));
-
-        let mut tiny = [0.0f32; 4];
+    fn scoped_vfs_streams_and_routes_save_operations() {
+        use game_fs::GameFsProvider as _;
+        let mut store = MockVfsStore {
+            files: BTreeMap::from([("asset.bin".into(), b"0123456789".to_vec())]),
+            ..Default::default()
+        };
+        let table = make_mock_vfs(&mut store);
+        let client = std::sync::Arc::new(unsafe { UrgalVfsClient::from_raw(&table) }.unwrap());
+        let root = std::path::Path::new("content://test.example/tree/fixtures");
+        let adapter =
+            UrgalGameFsAdapter::new(client, root.to_str().unwrap()).with_writable_save(true);
+        {
+            let mut reader = adapter.open(&root.join("asset.bin")).unwrap();
+            assert_eq!(store.open_handles, 1);
+            assert_eq!(store.streamed_bytes, 0);
+            let mut prefix = [0u8; 3];
+            reader.read_exact(&mut prefix).unwrap();
+            assert_eq!(&prefix, b"012");
+            assert_eq!(store.streamed_bytes, 3);
+            assert_eq!(reader.seek(SeekFrom::End(-2)).unwrap(), 8);
+            reader.read_exact(&mut prefix[..2]).unwrap();
+            assert_eq!(&prefix[..2], b"89");
+        }
+        assert_eq!(store.open_handles, 0);
+        assert_eq!(store.streamed_bytes, 5);
+        let save_root = std::path::Path::new("@save");
+        adapter.create_dir_all(save_root).unwrap();
+        adapter
+            .write(&save_root.join("data"), b"profile state")
+            .unwrap();
         assert_eq!(
-            a.pull_interleaved_f32(&mut tiny, (i32::MAX as u32) + 1, 2),
-            Err(URGAL_CORE_ERR_INVALID_ARG)
+            adapter.read(&save_root.join("data")).unwrap(),
+            b"profile state"
         );
+        assert_eq!(store.mkdir_paths, ["@save"]);
+        assert!(
+            adapter
+                .write(&root.join("asset.bin"), b"not allowed")
+                .is_err()
+        );
+        assert_eq!(&store.files["asset.bin"], b"0123456789");
+    }
+
+    #[test]
+    fn supported_engines_boot_and_step_from_vfs_without_native_game_files() {
+        fn collect(root: &std::path::Path, dir: &std::path::Path, store: &mut MockVfsStore) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                if entry.file_type().unwrap().is_dir() {
+                    collect(root, &path, store);
+                } else {
+                    let rel = path
+                        .strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    store.files.insert(rel, fs::read(path).unwrap());
+                }
+            }
+        }
+
+        for kind in [EngineKind::Siglus, EngineKind::RealLive, EngineKind::Avg32] {
+            let assets = TempDir::new(kind.name());
+            match kind {
+                EngineKind::Siglus => write_siglus_audio_fixture(&assets.0).unwrap(),
+                EngineKind::RealLive => write_synthetic_reallive_fixture(&assets.0).unwrap(),
+                EngineKind::Avg32 => write_avg32_fixture(&assets.0).unwrap(),
+                EngineKind::Uk2 | EngineKind::Unknown => unreachable!(),
+            }
+            let mut store = MockVfsStore::default();
+            collect(&assets.0, &assets.0, &mut store);
+            drop(assets);
+            let table = make_mock_vfs(&mut store);
+            let virtual_root =
+                CString::new(format!("content://example.test/tree/{}", kind.name())).unwrap();
+            let trusted_save = CString::new("unused-by-in-memory-vfs").unwrap();
+            let mut desc = make_create_desc(virtual_root.as_ptr());
+            desc.save_root_utf8 = trusted_save.as_ptr();
+            desc.vfs = &table;
+            let api = super::core_api_v1();
+            // SAFETY: All input buffers, callbacks and context outlive inst.
+            unsafe {
+                let mut inst = core::ptr::null_mut();
+                assert_eq!(
+                    (api.create.unwrap())(&desc, &mut inst),
+                    URGAL_CORE_OK,
+                    "boot {kind:?}"
+                );
+                assert!(
+                    !store.read_paths.is_empty(),
+                    "{kind:?}: no provider reads at boot"
+                );
+                let mut step = UrgalStepResultV1 {
+                    struct_size: size_of::<UrgalStepResultV1>() as u32,
+                    ..Default::default()
+                };
+                assert_eq!(
+                    (api.step.unwrap())(inst, 16_000, &mut step),
+                    URGAL_CORE_OK,
+                    "step {kind:?}"
+                );
+                let mut pcm = [0.0; 512];
+                assert_eq!(
+                    (api.audio_pull_f32.unwrap())(inst, pcm.as_mut_ptr(), 256, 2),
+                    256
+                );
+                if kind == EngineKind::Siglus {
+                    assert!(
+                        store
+                            .read_paths
+                            .iter()
+                            .any(|path| path.ends_with("urgal-test-tone.wav"))
+                    );
+                    assert!(pcm.iter().any(|&sample| sample.abs() > 0.05));
+                } else {
+                    assert_eq!(step.flags & crate::abi::URGAL_STEP_FLAG_AUDIO_ACTIVE, 0);
+                    assert!(pcm.iter().all(|&sample| sample == 0.0));
+                }
+                (api.destroy.unwrap())(inst);
+            }
+            assert_eq!(store.open_handles, 0);
+            if kind == EngineKind::Avg32 {
+                assert!(
+                    store.files.contains_key("@save/SAVE.INI"),
+                    "AVG32 shutdown save did not reach @save"
+                );
+                assert!(!store.files.contains_key("SAVE.INI"));
+            }
+        }
+    }
+
+    #[test]
+    fn render_leases_and_error_outlive_steps_until_released() {
+        let assets = TempDir::new("view-lease");
+        write_synthetic_reallive_fixture(&assets.0).unwrap();
+        let root = CString::new(assets.0.to_str().unwrap()).unwrap();
+        let desc = make_create_desc(root.as_ptr());
+        // SAFETY: Only the owner calls the live ABI and every lease is released.
+        unsafe {
+            let api = super::core_api_v1();
+            let mut inst = core::ptr::null_mut();
+            assert_eq!((api.create.unwrap())(&desc, &mut inst), URGAL_CORE_OK);
+            let mut step = UrgalStepResultV1 {
+                struct_size: size_of::<UrgalStepResultV1>() as u32,
+                ..Default::default()
+            };
+            let mut fb = UrgalFramebufferViewV1 {
+                struct_size: size_of::<UrgalFramebufferViewV1>() as u32,
+                width: 0,
+                height: 0,
+                stride_bytes: 0,
+                pixel_format: 0,
+                reserved: 0,
+                generation: 0,
+                pixels: core::ptr::null(),
+                byte_len: 0,
+            };
+            let mut ir = UrgalRenderIrViewV1 {
+                struct_size: size_of::<UrgalRenderIrViewV1>() as u32,
+                ir_version: 0,
+                command_count: 0,
+                texture_count: 0,
+                generation: 0,
+                command_bytes: core::ptr::null(),
+                command_byte_len: 0,
+                textures: core::ptr::null(),
+            };
+            let mut tex = crate::abi::UrgalTextureViewV1 {
+                struct_size: size_of::<crate::abi::UrgalTextureViewV1>() as u32,
+                texture_id: 0,
+                width: 0,
+                height: 0,
+                stride_bytes: 0,
+                pixel_format: 0,
+                generation: 0,
+                pixels: core::ptr::null(),
+                byte_len: 0,
+            };
+            assert_eq!(
+                (api.acquire_texture.unwrap())(inst, 1, &mut tex),
+                URGAL_CORE_ERR_INVALID_ARG
+            );
+            assert_eq!(
+                (api.acquire_framebuffer.unwrap())(inst, &mut fb),
+                URGAL_CORE_OK
+            );
+            assert_eq!(
+                (api.acquire_render_ir.unwrap())(inst, &mut ir),
+                URGAL_CORE_OK
+            );
+            assert_eq!(
+                (api.acquire_texture.unwrap())(inst, 1, &mut tex),
+                URGAL_CORE_OK
+            );
+            assert_eq!(tex.generation, ir.generation);
+            let framebuffer = core::slice::from_raw_parts(fb.pixels, fb.byte_len).to_vec();
+            let commands =
+                core::slice::from_raw_parts(ir.command_bytes, ir.command_byte_len).to_vec();
+            assert_eq!(
+                (api.on_resize.unwrap())(inst, 0, 240),
+                URGAL_CORE_ERR_INVALID_ARG
+            );
+            let diagnostic = (api.last_error.unwrap())(inst);
+            assert_eq!(
+                CStr::from_ptr(diagnostic).to_bytes(),
+                b"invalid viewport dimensions"
+            );
+            assert_eq!((api.step.unwrap())(inst, 16_000, &mut step), URGAL_CORE_OK);
+            assert_eq!(
+                (api.on_resize.unwrap())(inst, 320, 0),
+                URGAL_CORE_ERR_INVALID_ARG
+            );
+            assert_eq!(
+                CStr::from_ptr(diagnostic).to_bytes(),
+                b"invalid viewport dimensions"
+            );
+            assert_eq!(
+                core::slice::from_raw_parts(fb.pixels, fb.byte_len),
+                &framebuffer
+            );
+            assert_eq!(
+                core::slice::from_raw_parts(tex.pixels, tex.byte_len),
+                &framebuffer
+            );
+            assert_eq!(
+                core::slice::from_raw_parts(ir.command_bytes, ir.command_byte_len),
+                &commands
+            );
+
+            let mut fresh_fb = fb;
+            assert_eq!(
+                (api.acquire_framebuffer.unwrap())(inst, &mut fresh_fb),
+                URGAL_CORE_ERR_INVALID_ARG
+            );
+            (api.release_framebuffer.unwrap())(inst, &fb);
+            assert_eq!(
+                (api.acquire_framebuffer.unwrap())(inst, &mut fresh_fb),
+                URGAL_CORE_OK
+            );
+            assert_ne!(fresh_fb.generation, fb.generation);
+            (api.release_framebuffer.unwrap())(inst, &fresh_fb);
+
+            let mut fresh_ir = ir;
+            assert_eq!(
+                (api.acquire_render_ir.unwrap())(inst, &mut fresh_ir),
+                URGAL_CORE_ERR_INVALID_ARG
+            );
+            (api.release_render_ir.unwrap())(inst, &ir);
+            assert_eq!(
+                (api.acquire_texture.unwrap())(inst, 1, &mut tex),
+                URGAL_CORE_ERR_INVALID_ARG
+            );
+            assert_eq!(
+                (api.acquire_render_ir.unwrap())(inst, &mut fresh_ir),
+                URGAL_CORE_OK
+            );
+            assert_ne!(fresh_ir.generation, ir.generation);
+            (api.release_render_ir.unwrap())(inst, &fresh_ir);
+            (api.destroy.unwrap())(inst);
+            assert_eq!(
+                CStr::from_ptr(diagnostic).to_bytes(),
+                b"invalid viewport dimensions"
+            );
+        }
+    }
+
+    #[test]
+    fn avg32_press_is_held_and_click_commits_only_once_on_release() {
+        let assets = TempDir::new("avg32-mouse");
+        write_avg32_fixture(&assets.0).unwrap();
+        let mut engine = avg32::Avg32Engine::open(
+            &assets.0,
+            avg32::EngineOptions {
+                audio: false,
+                virtual_clock: true,
+                persist: false,
+                nls: avg32::Nls::default(),
+            },
+        )
+        .unwrap();
+        engine.mouse_move(24, 35);
+        engine.mouse_release_if_pressed(false);
+        assert_eq!(engine.system_mut().mouse.state(0), (24, 35, -1));
+        engine.mouse_down(false);
+        assert!(engine.system().mouse.pressed(false));
+        assert_eq!(engine.system_mut().mouse.state(0), (24, 35, -1));
+        engine.mouse_release_if_pressed(false);
+        assert!(!engine.system().mouse.pressed(false));
+        assert_eq!(engine.system_mut().mouse.state(0), (24, 35, 0));
+        engine.advance_clock(201);
+        engine.mouse_release_if_pressed(false);
+        assert_eq!(engine.system_mut().mouse.state(201), (24, 35, -1));
+    }
+
+    #[test]
+    fn authored_siglus_audio_isolated_from_silent_instance_and_owner_step() {
+        let audible = TempDir::new("authored-audio");
+        write_siglus_audio_fixture(&audible.0).expect("authored Siglus cue");
+        let silent = TempDir::new("silent-audio");
+        write_siglus_fixture(&silent.0, 320, 240).expect("silent Siglus scene");
+        let audible_root = CString::new(audible.0.to_str().unwrap()).unwrap();
+        let silent_root = CString::new(silent.0.to_str().unwrap()).unwrap();
+        let a = make_create_desc(audible_root.as_ptr());
+        let b = make_create_desc(silent_root.as_ptr());
+        // SAFETY: Both owned fixtures and descriptors outlive the two instances.
+        unsafe {
+            let api = super::core_api_v1();
+            let (mut audible, mut silent) = (core::ptr::null_mut(), core::ptr::null_mut());
+            assert_eq!((api.create.unwrap())(&a, &mut audible), URGAL_CORE_OK);
+            assert_eq!((api.create.unwrap())(&b, &mut silent), URGAL_CORE_OK);
+            let new_step = || UrgalStepResultV1 {
+                struct_size: size_of::<UrgalStepResultV1>() as u32,
+                ..Default::default()
+            };
+            let mut step = new_step();
+            let pull = api.audio_pull_f32.unwrap();
+            let mut pcm = [0.0; 512];
+            assert_eq!(pull(audible, pcm.as_mut_ptr(), 256, 2), 256);
+            assert!(pcm.iter().all(|&v| v == 0.0));
+
+            // A regular key before step is not itself a sound command.
+            assert_eq!(
+                (api.on_key.unwrap())(silent, crate::abi::URGAL_KEY_DOWN, 65, 30, 65, 0),
+                URGAL_CORE_OK
+            );
+            assert_eq!(
+                (api.step.unwrap())(silent, 16_000, &mut step),
+                URGAL_CORE_OK
+            );
+            assert_eq!(step.flags & crate::abi::URGAL_STEP_FLAG_AUDIO_ACTIVE, 0);
+            assert_eq!(pull(silent, pcm.as_mut_ptr(), 256, 2), 256);
+            assert!(pcm.iter().all(|&v| v == 0.0));
+
+            assert_eq!(
+                (api.step.unwrap())(audible, 16_000, &mut step),
+                URGAL_CORE_OK
+            );
+            assert_ne!(step.flags & crate::abi::URGAL_STEP_FLAG_AUDIO_ACTIVE, 0);
+            let addr = audible.expose_provenance();
+            std::thread::scope(|scope| {
+                let worker = scope.spawn(move || {
+                    let ptr = core::ptr::with_exposed_provenance_mut(addr);
+                    let mut wrong_thread_step = new_step();
+                    assert_eq!(
+                        (api.step.unwrap())(ptr, 16_000, &mut wrong_thread_step),
+                        URGAL_CORE_ERR_INVALID_ARG
+                    );
+                    let mut block = [0.0; 512];
+                    assert_eq!(pull(ptr, block.as_mut_ptr(), 256, 2), 256);
+                    assert!(block.iter().all(|&v| v.is_finite() && v.abs() <= 1.0));
+                    assert!(block.iter().any(|&v| v.abs() > 0.05));
+                });
+                for _ in 0..3 {
+                    assert_eq!(
+                        (api.step.unwrap())(audible, 1_000, &mut step),
+                        URGAL_CORE_OK
+                    );
+                }
+                worker.join().unwrap();
+            });
+            assert_eq!(
+                pull(audible, pcm.as_mut_ptr(), (i32::MAX as u32) + 1, 2),
+                URGAL_CORE_ERR_INVALID_ARG
+            );
+            (api.destroy.unwrap())(audible);
+            (api.destroy.unwrap())(silent);
+        }
     }
 
     #[test]
@@ -943,7 +1468,7 @@ mod tests {
     }
 
     #[test]
-    fn uk2_boots_and_empty_dirs_fail_closed() {
+    fn uk2_and_empty_dirs_fail_closed() {
         let uk2_dir = TempDir::new("uk2-boot");
         write_uk2_fixture(&uk2_dir.0).expect("write uk2 fixture");
         let uk2_cstr = CString::new(uk2_dir.0.to_str().expect("utf8 path")).expect("cstr");
@@ -960,33 +1485,11 @@ mod tests {
             let api = &*urgal_core_get_api(URGAL_CORE_ABI_VERSION_1);
             let mut inst: *mut UrgalCoreInstance = core::ptr::null_mut();
 
-            assert_eq!((api.create.unwrap())(&uk2_desc, &mut inst), URGAL_CORE_OK);
-            assert!(!inst.is_null());
-            let mut step = UrgalStepResultV1 {
-                struct_size: size_of::<UrgalStepResultV1>() as u32,
-                ..UrgalStepResultV1::default()
-            };
-            assert_eq!((api.step.unwrap())(inst, 16_667, &mut step), URGAL_CORE_OK);
-            assert_eq!(step.frame_index, 1);
-            let mut fb = UrgalFramebufferViewV1 {
-                struct_size: size_of::<UrgalFramebufferViewV1>() as u32,
-                width: 0,
-                height: 0,
-                stride_bytes: 0,
-                pixel_format: 0,
-                reserved: 0,
-                generation: 0,
-                pixels: core::ptr::null(),
-                byte_len: 0,
-            };
             assert_eq!(
-                (api.acquire_framebuffer.unwrap())(inst, &mut fb),
-                URGAL_CORE_OK
+                (api.create.unwrap())(&uk2_desc, &mut inst),
+                URGAL_CORE_ERR_UNSUPPORTED
             );
-            assert_eq!(fb.width, 640);
-            assert_eq!(fb.height, 400);
-            (api.destroy.unwrap())(inst);
-            inst = core::ptr::null_mut();
+            assert!(inst.is_null());
 
             assert_eq!(
                 (api.create.unwrap())(&empty_desc, &mut inst),
@@ -1003,7 +1506,7 @@ mod tests {
     }
 
     #[test]
-    fn saf_virtual_vfs_injects_into_upstream_game_fs_and_uk2() {
+    fn saf_virtual_vfs_detects_and_refuses_uk2() {
         // Pure in-memory Android SAF URI with ZERO files on local OS disk.
         let mut mes = Vec::with_capacity(24);
         mes.extend_from_slice(b"<< UK2 TEXT Ver1.00 >>\0");
@@ -1011,7 +1514,7 @@ mod tests {
         let mut store = MockVfsStore {
             files: BTreeMap::new(),
             archives: BTreeMap::new(),
-            open_handles: 0,
+            ..Default::default()
         };
         store.files.insert(
             "UK2.CFG".to_owned(),
@@ -1031,15 +1534,11 @@ mod tests {
         unsafe {
             let api = &*urgal_core_get_api(URGAL_CORE_ABI_VERSION_1);
             let mut inst: *mut UrgalCoreInstance = core::ptr::null_mut();
-            assert_eq!((api.create.unwrap())(&desc, &mut inst), URGAL_CORE_OK);
-            assert!(!inst.is_null());
-            let mut step = UrgalStepResultV1 {
-                struct_size: size_of::<UrgalStepResultV1>() as u32,
-                ..UrgalStepResultV1::default()
-            };
-            assert_eq!((api.step.unwrap())(inst, 16_667, &mut step), URGAL_CORE_OK);
-            assert_eq!(step.frame_index, 1);
-            (api.destroy.unwrap())(inst);
+            assert_eq!(
+                (api.create.unwrap())(&desc, &mut inst),
+                URGAL_CORE_ERR_UNSUPPORTED
+            );
+            assert!(inst.is_null());
         }
     }
 

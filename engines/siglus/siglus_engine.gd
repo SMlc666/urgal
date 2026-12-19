@@ -16,6 +16,7 @@ const RENDER_MODE_HYBRID: int = 2
 # UrgalStepResultV1 flags.
 const FRAME_DIRTY := 1 << 0
 const IR_DIRTY := 1 << 1
+const AUDIO_ACTIVE := 1 << 2
 const QUIT_REQUESTED := 1 << 3
 
 var framebuffer: UrgalFramebuffer = null
@@ -39,6 +40,31 @@ var _input_bridge := UrgalSiglusInputBridge.new()
 var _audio_host := UrgalSiglusAudioHost.new()
 var _audio_player: AudioStreamPlayer
 var _sub_ms := 0.0
+
+
+func patch_target_id(detection: Dictionary) -> String:
+	var details: Dictionary = detection.get("details", {})
+	return String(details.get("family", get_engine_id()))
+
+
+func configure_hosted_patches(patches: Array[UrgalPatchManifest]) -> Error:
+	resolved_launch_patches = patches
+	return OK
+
+
+func attach_hosted_player(parent: Control, _detection: Dictionary, _require_touch: bool) -> Error:
+	return attach_player(parent)
+
+
+func host_tick(delta_sec: float) -> Dictionary:
+	tick(delta_sec)
+	if last_step_flags < 0:
+		return {"error": last_error if not last_error.is_empty() else "Native core step failed"}
+	return {"quit": (last_step_flags & QUIT_REQUESTED) != 0}
+
+
+func host_input(event: InputEvent) -> bool:
+	return forward_viewport_input(event)
 
 
 func get_engine_id() -> String:
@@ -222,15 +248,9 @@ func scan_and_apply_patches(p_game_dir: String, engine_family: String) -> Dictio
 		ordered = resolved_launch_patches
 		resolved_launch_patches = null
 	else:
-		var discovered: Array = []
-		for path: String in _discover_patch_manifests(p_game_dir):
-			var loaded := UrgalPatchManifest.load_from_file(path)
-			if not bool(loaded["ok"]):
-				return {"ok": false, "error": String(loaded["error"])}
-			discovered.append(loaded["manifest"])
-		var resolved := UrgalPatchManifest.resolve_for_game(discovered, target_engine, target_engine + "_title", p_game_dir)
+		var resolved := UrgalPatchCatalog.resolve(p_game_dir, target_engine, target_engine + "_title")
 		if not bool(resolved["ok"]):
-			return {"ok": false, "error": "; ".join(PackedStringArray(resolved["errors"]))}
+			return resolved
 		ordered = resolved["ordered"]
 
 	# The native host only receives one root overlay. Never mark an overlay
@@ -356,7 +376,10 @@ func get_player() -> Control:
 
 
 func tick(delta_sec: float) -> void:
-	if not is_booted or core_host == null or not bool(core_host.call("is_instance_active")):
+	if not is_booted:
+		return
+	if core_host == null or not bool(core_host.call("is_instance_active")):
+		_fail_step("Native core stopped without a quit receipt")
 		return
 	# Carry fractional ms between callbacks instead of turning 60 Hz into
 	# 60 * 17 ms on the original game's integer-ms clock.
@@ -369,42 +392,52 @@ func tick(delta_sec: float) -> void:
 		last_error = String(core_host.call("get_last_error"))
 		return
 
-	if _audio_player != null and _audio_player.playing:
-		var playback := _audio_player.get_stream_playback() as AudioStreamGeneratorPlayback
-		if playback != null:
-			_audio_host.pump_from_core_host(core_host, playback.get_frames_available(), playback)
 
-	# Check Render IR path first if core produced an IR payload.
+	last_error = ""
+	# The producer explicitly chose IR for this frame. A refusal is not a
+	# successful frame and must not fall through to an older CPU readback.
 	if (last_step_flags & IR_DIRTY) != 0:
 		var ir_json: String = String(core_host.call("acquire_render_ir_json"))
-		if not ir_json.is_empty():
-			var parsed: Variant = JSON.parse_string(ir_json)
-			if typeof(parsed) == TYPE_DICTIONARY:
-				var norm: Dictionary = UrgalRenderIR.normalize_draw_plan(parsed)
-				if bool(norm.get("ok", false)):
-					var exec_res: Dictionary = renderer.execute_draw_plan(norm["plan"], framebuffer)
-					if not bool(exec_res.get("ok", false)):
-						last_error = String(exec_res.get("error", ""))
-				else:
-					last_error = String(norm.get("error", ""))
-			else:
-				last_error = "acquire_render_ir_json: malformed Render IR JSON (expected Dictionary)"
+		if ir_json.is_empty():
+			_fail_step("Native core marked Render IR dirty without providing a frame")
 			return
-
-	# CPU framebuffer upload path.
-	if (last_step_flags & FRAME_DIRTY) != 0 and framebuffer != null:
+		var norm := UrgalRenderIR.normalize_json_draw_plan(ir_json)
+		if not bool(norm.get("ok", false)):
+			_fail_step(String(norm.get("error", "Invalid Render IR frame")))
+			return
+		var exec_res: Dictionary = renderer.execute_draw_plan(norm["plan"], framebuffer)
+		if not bool(exec_res.get("ok", false)):
+			_fail_step(String(exec_res.get("error", "RenderingDevice refused Render IR")))
+			return
+	elif (last_step_flags & FRAME_DIRTY) != 0:
 		var rgba: PackedByteArray = core_host.call("acquire_framebuffer_rgba8")
 		var fbw: int = int(core_host.call("get_framebuffer_width"))
 		var fbh: int = int(core_host.call("get_framebuffer_height"))
-		if fbw > 0 and fbh > 0 and rgba.size() == fbw * fbh * 4:
+		if fbw < 1 or fbh < 1 or fbw > 16384 or fbh > 16384 or rgba.size() != fbw * fbh * 4:
+			_fail_step("Native core produced an invalid RGBA framebuffer")
+			return
+		if framebuffer != null:
 			if framebuffer.logical_size.x != fbw or framebuffer.logical_size.y != fbh or framebuffer.surface == null:
 				framebuffer.configure(fbw, fbh)
-			if framebuffer.surface != null and framebuffer.surface.image != null:
-				framebuffer.surface.image.set_data(fbw, fbh, false, Image.FORMAT_RGBA8, rgba)
-				framebuffer.present()
-		else:
-			last_step_flags = -1
-			last_error = "Native core produced an invalid RGBA framebuffer"
+			if framebuffer.surface == null or framebuffer.surface.image == null:
+				_fail_step("Unable to bind the native frame to its presentation surface")
+				return
+			framebuffer.surface.image.set_data(fbw, fbh, false, Image.FORMAT_RGBA8, rgba)
+			framebuffer.present()
+
+	if (last_step_flags & AUDIO_ACTIVE) != 0 and is_instance_valid(_audio_player):
+		var playback := _audio_player.get_stream_playback() as AudioStreamGeneratorPlayback
+		if playback == null:
+			_fail_step("Native core produced audio but playback could not start")
+			return
+		var pump := _audio_host.pump_from_core_host(core_host, playback.get_frames_available(), playback)
+		if not bool(pump.get("ok", false)):
+			_fail_step(String(pump.get("error", "Unable to deliver native audio")))
+
+
+func _fail_step(message: String) -> void:
+	last_step_flags = -1
+	last_error = message
 
 
 func forward_viewport_input(event: InputEvent) -> bool:
@@ -429,8 +462,9 @@ func get_runtime_status() -> Dictionary:
 	base["last_step_flags"] = last_step_flags
 	base["last_error"] = last_error
 	base["software_audio_frames"] = _audio_host.get_total_frames_pushed()
+	base["software_audio_consumed_frames"] = _audio_host.get_sample_position()
 	base["software_audio_peak"] = _audio_host.get_last_peak()
-	base["running"] = is_booted and active and is_instance_valid(_player)
+	base["running"] = is_booted and active and last_step_flags >= 0 and is_instance_valid(_player)
 	return base
 
 
@@ -439,8 +473,7 @@ func shutdown() -> void:
 		_audio_player.stop()
 	_audio_player = null
 	framebuffer = null
-	if is_instance_valid(_player):
-		_player.free()
+	retire_hosted_player(_player)
 	_player = null
 	renderer.dispose_rd()
 	_input_bridge = UrgalSiglusInputBridge.new()
@@ -466,35 +499,4 @@ func _resolve_core_search_dirs() -> PackedStringArray:
 			"Windows": out.append(proj_root.path_join("native/bin/windows"))
 			"macOS": out.append(proj_root.path_join("native/bin/macos"))
 		out.append(proj_root.path_join("native/build"))
-	return out
-
-
-static func _discover_patch_manifests(p_game_dir: String) -> PackedStringArray:
-	var out: PackedStringArray = PackedStringArray()
-	if p_game_dir.is_empty() or UrgalResourcePath.is_saf(p_game_dir):
-		return out
-	var root_manifest: String = p_game_dir.path_join("urgal_patch.toml")
-	if FileAccess.file_exists(root_manifest):
-		out.append(root_manifest)
-	for sub: String in ["patches", "patch"]:
-		var patches_dir: String = p_game_dir.path_join(sub)
-		var da: DirAccess = DirAccess.open(patches_dir)
-		if da == null:
-			continue
-		da.list_dir_begin()
-		while true:
-			var name: String = da.get_next()
-			if name.is_empty():
-				break
-			if name == "." or name == "..":
-				continue
-			var full: String = patches_dir.path_join(name)
-			if da.current_is_dir():
-				var nested: String = full.path_join("urgal_patch.toml")
-				if FileAccess.file_exists(nested):
-					out.append(nested)
-			elif name.to_lower().ends_with(".toml"):
-				out.append(full)
-		da.list_dir_end()
-	out.sort()
 	return out

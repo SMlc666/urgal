@@ -17,6 +17,116 @@ var musicu: HyMusicuController = null
 var mounted_paks: PackedStringArray = PackedStringArray()
 
 
+var _hosted_player: KogadoHyMainPlayer
+
+
+func start_hosted(path: String, parent: Control, detection: Dictionary,
+		patches: Array[UrgalPatchManifest], require_touch: bool) -> Error:
+	_host_error = ""
+	if detection.get("game_id") != SrTitleProfile.new().get_game_id():
+		_host_error = "No authored player for this HyPack profile"
+		return ERR_UNAVAILABLE
+	if is_instance_valid(_hosted_player):
+		return ERR_ALREADY_IN_USE
+	var scene := load("res://scenes/main.tscn") as PackedScene
+	if scene == null:
+		return ERR_CANT_CREATE
+	_hosted_player = scene.instantiate() as KogadoHyMainPlayer
+	if _hosted_player == null:
+		return ERR_CANT_CREATE
+	_hosted_player.hosted_by_launcher = true
+	_hosted_player.engine = self
+	_hosted_player.vfs = vfs
+	_hosted_player.clock = audio_clock
+	_hosted_player.input_bus = input_bus
+	_hosted_player.saves = save_sandbox
+	parent.add_child(_hosted_player)
+	var err := _hosted_player.boot_game(path, patches)
+	if err == OK and not _hosted_player.is_title_boot_ready(require_touch):
+		_host_error = "Could not load the authored title or entry script"
+		err = ERR_FILE_CORRUPT
+	if err == OK:
+		_hosted_player.exit_requested.connect(request_close)
+	return err
+
+
+func get_player() -> Control:
+	return _hosted_player if is_instance_valid(_hosted_player) else null
+
+
+func take_over_from(outgoing: UrgalEngine) -> Error:
+	var previous := outgoing.get_player() as KogadoHyMainPlayer if outgoing is UrgalKogadoHyEngine else null
+	if previous != null and previous.system_data.authored_reads.dirty \
+			and previous.system_data.authored_reads.is_same_profile(save_sandbox):
+		var err := previous.flush_authored_reads()
+		if err == OK:
+			err = _hosted_player.system_data.authored_reads.refresh_from(save_sandbox)
+		if err != OK:
+			_host_error = "Could not transfer dialogue-read history; the previous game stays open"
+			return err
+	return OK
+
+
+func shutdown() -> void:
+	var player := _hosted_player
+	_hosted_player = null
+	if is_instance_valid(player):
+		player.stop_opening_mpeg()
+		player.audio_mgr.stop_all()
+		# Trigger the authored read/tree cleanup before the successor may write
+		# again. Destruction itself remains deferred.
+		retire_hosted_player(player)
+	super.shutdown()
+
+
+func matches_mobile_directory(path: String) -> bool:
+	return FileAccess.file_exists(UrgalResourcePath.child(path, "Script.pak")) \
+		or FileAccess.file_exists(UrgalResourcePath.child(path, "SR.pak"))
+
+
+func validate_mobile_directory(path: String) -> Dictionary:
+	for pair in SrTitleProfile.new().get_archive_mounts():
+		var name: String = pair[1]
+		var file := FileAccess.open(UrgalResourcePath.child(path, name), FileAccess.READ)
+		if file == null:
+			return _mobile_failure("无法读取 %s。请检查游戏是否完整，并重新选择文件夹。" % name)
+		var length := file.get_length()
+		if length < 64 or file.get_buffer(6).get_string_from_ascii() != "HyPack" or file.get_16() not in [3, 0x300]:
+			return _mobile_failure("文件格式不匹配：%s。请选择完整的原版游戏目录。" % name)
+		var offset := 16 + file.get_32()
+		var count := file.get_32()
+		if count < 1 or count > 1000000 or offset + count * 48 > length:
+			return _mobile_failure("文件不完整：%s。请先解压全部文件。" % name)
+		file.seek(length - 1)
+		if file.get_position() != length - 1 or file.get_buffer(1).size() != 1:
+			return _mobile_failure("无法跳转读取 %s，请先将游戏保存到本机存储。" % name)
+		file.seek(0)
+		if file.get_buffer(6).get_string_from_ascii() != "HyPack":
+			return _mobile_failure("无法重新读取 %s，请先将游戏保存到本机存储。" % name)
+		file.close()
+	if SrTitleProfile.mobile_forms(path).is_empty():
+		return _mobile_failure("未找到可用的 SR.exe 界面资源，请选择完整的游戏目录。")
+	return {"ok": true, "title": "交响乐之雨"}
+
+
+static func _mobile_failure(reason: String) -> Dictionary:
+	return {"ok": false, "reason": reason}
+
+
+func install_mobile_library_options(library: Control) -> void:
+	if OS.has_feature("android") and OS.has_feature("debug") and OS.has_feature("urgal_perf_probe"):
+		var probe: Variant = load("res://engines/kogado_hy/mobile/hy_perf_probe.gd").new()
+		probe.install(library)
+		library.set_meta("hy_perf_probe", probe)
+
+
+func create_mobile_overlay(library: Control) -> UrgalMobileOverlay:
+	var overlay_script := load("res://engines/kogado_hy/mobile/overlay.gd") as Script
+	var overlay: UrgalMobileOverlay = overlay_script.new()
+	overlay.call("bind_player", _hosted_player, self, library.get_meta("hy_perf_probe", null) if library.has_meta("hy_perf_probe") else null)
+	return overlay
+
+
 func get_engine_id() -> String:
 	return "kogado_hy"
 
@@ -328,6 +438,9 @@ func get_dfm_component_rect(form_class: String, comp_name: String) -> Rect2i:
 
 func get_runtime_status() -> Dictionary:
 	var base := super.get_runtime_status()
+	base["running"] = is_booted and is_instance_valid(_hosted_player)
+	base["ui_feature_error"] = _hosted_player.ui_feature_error if is_instance_valid(_hosted_player) else ""
+	base["last_error"] = patch_boot_error if not patch_boot_error.is_empty() else _host_error
 	base["game_id"] = profile.get_game_id() if profile != null else "generic_kogado_hy"
 	base["mounted_paks"] = mounted_paks
 	base["scene_table_entries"] = scene_table.size()

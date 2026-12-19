@@ -1,4 +1,7 @@
 extends SceneTree
+
+const Forms := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
+const AudioRetirement := preload("res://tests/fixture_audio_retirement.gd")
 ## Synthetic title/GUI pointer and dedicated system SE slot regression.
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 const TitleFixture := preload("res://tests/kogado_hy/fixture_title_dfm.gd")
@@ -11,6 +14,7 @@ const CLICK05 := "SR/SysSEClick05.adp"
 const CLICK03 := "SR/SysSEClick03.adp"
 const CLICK06 := "SR/SysSEClick06.adp"
 var failures := 0
+var _audio_retirement := AudioRetirement.new()
 
 
 class SpyAudio extends HyAudioManager:
@@ -112,7 +116,8 @@ func _forms() -> void:
 	var r := p.surface_renderer
 	r._surface_cache["SR/FixtureBackground"] = UrgalSurface.new(200, 100, Color.BLACK)
 	r._surface_cache["SR/FixtureButton"] = UrgalSurface.new(18, 36, Color.WHITE)
-	r.set_title_form(form)
+	Forms.supply_title_modal_art(p)
+	r.set_title_form(Forms.with_title_modals(form))
 	p.system_data.set_global_flag(0x3D)
 	p.enter_title()
 	var a := Vector2i(60, 33)
@@ -284,9 +289,7 @@ func _live_gain() -> void:
 			and audio.bgm_player.stream == unrelated and audio.bgm_player.get_stream_playback() == bgm_transport
 			and is_equal_approx(audio.bgm_player.volume_db, bgm_db),
 			"live SystemSE update leaves the independent rear VM SE and BGM sources unchanged")
-	for active in [player, audio.se_player, audio.bgm_player]:
-		active.stop()
-		active.stream = null
+	check(_audio_retirement.detach_streams(audio) == 3, "all three tested mixer transports were detached")
 	p.free()
 
 
@@ -366,8 +369,11 @@ func _authored_title_hover(dir: String) -> void:
 		var expected := "playback_muted" if master == 0 else "playback_active"
 		print("HY_AUTHORED_TITLE_HOVER=", result)
 		check(result == expected, "actual title hover failed at " + result)
+		if result == expected:
+			check(_audio_retirement.watch(audio.ui_se_player), "authored cue has a real mixer transport")
 		check(_authored_motion(p, pos) and audio.requests.size() == 1,
 			"remaining on the button must not submit another cue")
+	_audio_retirement.detach_streams(audio)
 	p.free()
 
 
@@ -378,7 +384,7 @@ func _run() -> void:
 	var dir := OS.get_environment("URGAL_SR_DIR")
 	if not dir.is_empty():
 		await _authored_title_hover(dir)
-	await create_timer(0.08).timeout # Allow Dummy to retire stopped playback objects.
+	check(await _audio_retirement.wait_for_all(self), "fixture UI/VM/BGM transports retired")
 	if failures == 0:
 		print("[PASS] Hy authored system UI sound timing and separate named channel")
 	quit(1 if failures > 0 else 0)

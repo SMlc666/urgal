@@ -129,9 +129,9 @@ func _verify_authored_title(player: KogadoHyMainPlayer) -> void:
 			assert(renderer.render_title_screen(state[0], state[1]), "Render authored title")
 			var pixels := player.framebuffer.surface.image.get_data()
 			var actions := renderer.get_title_action_ids()
-			renderer.set_title_form({})
-			assert(renderer.render_title_screen(state[0], state[1]), "Render legacy fallback title")
-			assert(player.framebuffer.surface.image.get_data() == pixels, "Authored title and fallback diverged pixel-by-pixel")
+			renderer.set_title_form(preload("res://tests/kogado_hy/fixture_runtime_forms.gd").title())
+			assert(renderer.render_title_screen(state[0], state[1]), "Render explicitly generated reference title")
+			assert(player.framebuffer.surface.image.get_data() == pixels, "Authored title and test reference diverged pixel-by-pixel")
 			assert(actions == renderer.get_title_action_ids(), "Authored focus order changed")
 	renderer.title_music_visible = music_before
 	renderer.set_title_form(form)
@@ -139,4 +139,4 @@ func _verify_authored_title(player: KogadoHyMainPlayer) -> void:
 	assert(player.handle_logical_click(player.surface_renderer.title_rect("net_rank").get_center()) == "net_rank", "Internet Ranking entry must not be dropped")
 	assert(player.app_state == KogadoHyMainPlayer.AppState.TITLE and player.title_modal.is_empty(),
 		"Unimplemented ranking routes must not change screen or acquire side effects")
-	print("[PASS] Original assets: eight authored title frames equal the legacy fallback; ranking labels and actions retained")
+	print("[PASS] Original assets: eight authored title frames equal the explicit test reference; ranking labels and actions retained")

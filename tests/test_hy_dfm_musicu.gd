@@ -110,7 +110,10 @@ func _initialize() -> void:
 	r.render_musicu_frame(mc)
 	_check(im.get_pixelv(origin + parent + units) == Color.BLACK, "Parent visibility suppresses score")
 	_check(not r.set_musicu_form({"class": "TMusicSelMenu", "children": form.children})
-		and r.tree.rect("SheetP").position == HyOriginalLayout.MUSIC_SHEET_POS, "Jukebox cannot bind as rhythm form")
+		and not r.tree.rect("SheetP").has_area() and not r.render_musicu_frame(mc),
+		"Jukebox cannot bind as rhythm form or synthesize a rhythm frame")
+	_check(r.set_musicu_form(preload("res://tests/kogado_hy/fixture_runtime_forms.gd").musicu()),
+		"Gauge uses explicitly authored synthetic panels")
 	_check_gauge(r, mc)
 	_check_decoration(r, sr, mc)
 	fb.free()

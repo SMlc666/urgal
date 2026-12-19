@@ -2,7 +2,7 @@ extends RefCounted
 ## SR's event vocabulary and runtime panel assignments. The same component
 ## tree supplies focus order, hit geometry, inherited state and sprite crops.
 const Components := preload("../hy_component_tree.gd")
-const Layout := preload("../hy_original_layout.gd")
+const Layout := preload("sr_original_layout.gd")
 const ROOT := {
 	"BtnStartClick": "start", "BtnLoadClick": "load", "BtnAlbumClick": "album",
 	"BtnMusicClick": "music", "BtnFreePlayClick": "free_play", "BtnRankingClick": "ranking",
@@ -115,7 +115,16 @@ func _blend_panel(art: Image, src: Rect2i, pos: Vector2i) -> void:
 		_alpha_blit.call(art, src, pos, _draw_destination)
 
 
+func can_paint(load_surface: Callable) -> bool:
+	if panel.is_empty() or not tree.visible(panel) or not tree.rect(panel).has_area():
+		return false
+	var bg: UrgalSurface = load_surface.call(tree.node(panel).state.asset)
+	return bg != null and bg.is_valid()
+
+
 func draw(dst: UrgalSurface, load_surface: Callable, hover: String, pressed: String) -> bool:
+	if not can_paint(load_surface):
+		return false
 	if panel == "TitleMenu":
 		if not tree.visible(panel):
 			return false
@@ -138,38 +147,3 @@ func draw(dst: UrgalSurface, load_surface: Callable, hover: String, pressed: Str
 		tree.paint_node(id, dst, load_surface)
 	_draw_destination = null
 	return true
-
-
-# No-EXE installations use the same runtime, with a synthetic form instead
-# of a parallel renderer/hit-test implementation.
-static func fallback(phase: String) -> Dictionary:
-	var spec: Array = PHASES[phase]
-	var entries := Layout.TITLE_BUTTONS
-	var origin := Vector2i.ZERO
-	var asset := Layout.TITLE_BG
-	var size := Vector2i(Layout.SCREEN_W, Layout.SCREEN_H)
-	if phase == "side":
-		entries = Layout.SIDE_BUTTONS
-		origin = Layout.SIDE_FRAME_POS
-		asset = Layout.SIDE_FRAME_RES
-		size = Vector2i(188, 108)
-	elif phase != "":
-		entries = Layout.EXIT_BUTTONS
-		origin = Layout.EXIT_FRAME_POS
-		asset = Layout.EXIT_FRAME_RES
-		size = Vector2i(208, 108)
-	var children := [
-		{"class": "THyRGBPanel", "name": spec[0]},
-		{"class": "THyRGBPanel", "name": spec[1], "props": {"Parent": spec[0],
-			"OffsetX": origin.x, "OffsetY": origin.y, "SizeX": size.x, "SizeY": size.y,
-			"Text": asset.get_file() + ".png", "AutoSize": phase == "side" or phase == "exit"}},
-	]
-	for entry in entries:
-		var file := String(entry.res).get_file()
-		var enter := "BtnMouseEnter" if phase == "" else ("SideBtnMouseEnter" if phase == "side" else "")
-		children.append({"class": "THyRGBBtn", "name": file, "props": {
-			"Parent": spec[1], "OnClick": spec[2].find_key(entry.id), "OnMouseEnter": enter,
-			"Text": file + ".png",
-			"OffsetX": entry.x - origin.x, "OffsetY": entry.y - origin.y, "SizeX": 46, "SizeY": 22,
-			"AutoSize": phase != "map", "NumBlock": entry.blocks, "PatFocus": 1, "PatDown": 1}})
-	return {"children": children}

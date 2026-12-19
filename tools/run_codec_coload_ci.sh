@@ -21,7 +21,7 @@ cleanup() {
 trap cleanup EXIT
 export HOME="$run/home" XDG_DATA_HOME="$run/data" XDG_CACHE_HOME="$run/cache" XDG_CONFIG_HOME="$run/config"
 mkdir -p "$HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME"
-bash tools/asset_free_ci_guard.sh
+bash tools/asset_free_ci_guard.sh --after-build
 codec=apps/entis/godot_port/tools/bin/linux/libyzk_codec.so
 exported="$(nm -D --defined-only --format=posix "$codec" | awk '{print $1}')"
 if [[ "$exported" != yzk_codec_init ]]; then

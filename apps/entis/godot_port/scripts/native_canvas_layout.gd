@@ -1,6 +1,7 @@
 extends RefCounted
 ## One mapping between the Entis 800x600 canvas and the current viewport.
 ## Visual projection and script-visible cursor queries use the same transform.
+const SafeArea = preload("res://addons/urgal_core/platform/android_safe_area.gd")
 const Geometry = preload("res://scripts/native_render_geometry.gd")
 const LOGICAL_SIZE := Vector2(800.0, 600.0)
 
@@ -19,21 +20,7 @@ static func fit_rect(bounds: Rect2) -> Transform2D:
 
 static func safe_rect(viewport: Rect2, window_from_viewport: Transform2D,
 		window_size: Vector2i, display_safe: Rect2i, gestures: Vector4i) -> Rect2:
-	if not viewport.is_finite() or not viewport.has_area():
-		return Rect2()
-	var inverse: Variant = Geometry.inverse_or_null(window_from_viewport)
-	if inverse == null or window_size.x <= 0 or window_size.y <= 0:
-		return viewport
-	var full := Rect2i(Vector2i.ZERO, window_size)
-	var safe := full.intersection(display_safe) if display_safe.has_area() else full
-	# Cutouts and gesture margins can overlap. Intersect rather than add.
-	var start := Vector2i(maxi(0, gestures.x), maxi(0, gestures.y))
-	var end := window_size - Vector2i(maxi(0, gestures.z), maxi(0, gestures.w))
-	if end.x > start.x and end.y > start.y:
-		safe = safe.intersection(Rect2i(start, end - start))
-	var result := viewport.intersection(inverse * Rect2(safe)) if safe.has_area() else Rect2()
-	# Insets can briefly describe the old orientation during a surface resize.
-	return result if result.has_area() else viewport
+	return SafeArea.safe_rect(viewport, window_from_viewport, window_size, display_safe, gestures)
 
 
 static func logical_cursor(viewport_size: Vector2, viewport_point: Vector2) -> Vector2i:
