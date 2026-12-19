@@ -1,9 +1,11 @@
 class_name UrgalSiglusGodotRenderer
 extends RefCounted
 
+const _RenderIR = preload("res://addons/urgal_core/render/urgal_render_ir.gd")
+
 ## Exhaustive fail-closed Siglus / Urgal Render IR executor & Godot RD pass builder.
 ##
-## Consumes normalized Draw Plans produced by UrgalRenderIR.normalize_draw_plan(...)
+## Consumes normalized Draw Plans produced by _RenderIR.normalize_draw_plan(...)
 ## and dispatches all 7 pass kinds (shadow_map, emote_stencil, emote_compose,
 ## main_scene, wipe_composite, page_wipe_300, page_wipe_301) and all 6 SpriteBlend
 ## modes (Normal/Alpha, Add, Sub, Mul, Screen, Overlay) with zero silent fallbacks.
@@ -117,10 +119,10 @@ static func _resolve_emote_blend_state(blend_state: Dictionary, path: String) ->
 	var resolved_name: String = ""
 	if has_name:
 		var raw_name: Variant = blend_state["blend"]
-		if typeof(raw_name) != TYPE_STRING or not UrgalRenderIR.EMOTE_BLEND_MODES.has(String(raw_name)):
+		if typeof(raw_name) != TYPE_STRING or not _RenderIR.EMOTE_BLEND_MODES.has(String(raw_name)):
 			return _fail("%s.blend: unknown EmoteBlend '%s'" % [path, str(raw_name)])
 		resolved_name = String(raw_name)
-		name_base_code = int(UrgalRenderIR.EMOTE_BLEND_MODES[resolved_name])
+		name_base_code = int(_RenderIR.EMOTE_BLEND_MODES[resolved_name])
 
 	if has_code:
 		var raw_code_var: Variant = blend_state["blend_code"]
@@ -133,7 +135,7 @@ static func _resolve_emote_blend_state(blend_state: Dictionary, path: String) ->
 		if high_nibble != 0 and high_nibble != 0x10:
 			return _fail("%s.blend_code: unsupported high flag 0x%x" % [path, high_nibble])
 		var low_code: int = raw_code & 0x0F
-		if not UrgalRenderIR.EMOTE_BLEND_BY_CODE.has(low_code):
+		if not _RenderIR.EMOTE_BLEND_BY_CODE.has(low_code):
 			return _fail("%s.blend_code: unknown EmoteBlend base code %d" % [path, low_code])
 		var code_mul2: bool = high_nibble == 0x10
 		if has_name and low_code != name_base_code:
@@ -143,7 +145,7 @@ static func _resolve_emote_blend_state(blend_state: Dictionary, path: String) ->
 		return {
 			"ok": true,
 			"code": raw_code,
-			"name": String(UrgalRenderIR.EMOTE_BLEND_BY_CODE[low_code]),
+			"name": String(_RenderIR.EMOTE_BLEND_BY_CODE[low_code]),
 			"rgb_mul_2": code_mul2,
 		}
 
@@ -222,7 +224,7 @@ static func _validate_plan_structure(plan: Variant) -> Dictionary:
 	if typeof(plan) != TYPE_DICTIONARY:
 		return _fail("plan: expected Dictionary")
 	var plan_dict: Dictionary = plan
-	if not plan_dict.has("schema_version") or typeof(plan_dict["schema_version"]) != TYPE_INT or int(plan_dict["schema_version"]) != UrgalRenderIR.SCHEMA_VERSION:
+	if not plan_dict.has("schema_version") or typeof(plan_dict["schema_version"]) != TYPE_INT or int(plan_dict["schema_version"]) != _RenderIR.SCHEMA_VERSION:
 		return _fail("plan.schema_version: unsupported or missing schema_version")
 	if not plan_dict.has("logical_size") or typeof(plan_dict["logical_size"]) != TYPE_ARRAY:
 		return _fail("plan.logical_size: expected [width, height]")
@@ -241,7 +243,7 @@ static func _validate_plan_structure(plan: Variant) -> Dictionary:
 static func _validate_clip_opt(clip_var: Variant, path: String) -> Dictionary:
 	if clip_var == null:
 		return {"ok": true, "clip": null}
-	var vr: Dictionary = UrgalRenderIR.validate_clip_rect(clip_var, path)
+	var vr: Dictionary = _RenderIR.validate_clip_rect(clip_var, path)
 	if not bool(vr.get("ok", false)):
 		return vr
 	return {"ok": true, "clip": vr["value"]}
@@ -273,17 +275,12 @@ static func _clear_rgba8_buffer(width: int, height: int, clear_color_var: Varian
 
 
 static func _apply_color_transforms(r: float, g: float, b: float, uniforms: Dictionary) -> Vector3:
+	# Matches upstream siglus_scene_vm/src/render/shaders/sprite.wgsl (shader.cfx):
+	# mono_y is captured before reverse, bright is additive (+bright), dark is subtractive (-dark).
 	var out_r: float = r
 	var out_g: float = g
 	var out_b: float = b
-
-	var mono: int = int(uniforms.get("mono", 0))
-	if mono > 0:
-		var t_mono: float = clampf(float(mono) / 255.0, 0.0, 1.0)
-		var luma: float = 0.299 * out_r + 0.587 * out_g + 0.114 * out_b
-		out_r = lerpf(out_r, luma, t_mono)
-		out_g = lerpf(out_g, luma, t_mono)
-		out_b = lerpf(out_b, luma, t_mono)
+	var mono_y: float = 0.2989 * out_r + 0.5886 * out_g + 0.1145 * out_b
 
 	var rev: int = int(uniforms.get("reverse", 0))
 	if rev > 0:
@@ -292,35 +289,51 @@ static func _apply_color_transforms(r: float, g: float, b: float, uniforms: Dict
 		out_g = lerpf(out_g, 1.0 - out_g, t_rev)
 		out_b = lerpf(out_b, 1.0 - out_b, t_rev)
 
+	var mono: int = int(uniforms.get("mono", 0))
+	if mono > 0:
+		var t_mono: float = clampf(float(mono) / 255.0, 0.0, 1.0)
+		out_r = lerpf(out_r, mono_y, t_mono)
+		out_g = lerpf(out_g, mono_y, t_mono)
+		out_b = lerpf(out_b, mono_y, t_mono)
+
 	var bright: int = int(uniforms.get("bright", 0))
 	if bright > 0:
 		var t_br: float = clampf(float(bright) / 255.0, 0.0, 1.0)
-		out_r = lerpf(out_r, 1.0, t_br)
-		out_g = lerpf(out_g, 1.0, t_br)
-		out_b = lerpf(out_b, 1.0, t_br)
+		out_r += t_br
+		out_g += t_br
+		out_b += t_br
 
 	var dark: int = int(uniforms.get("dark", 0))
 	if dark > 0:
 		var t_dk: float = clampf(float(dark) / 255.0, 0.0, 1.0)
-		out_r = lerpf(out_r, 0.0, t_dk)
-		out_g = lerpf(out_g, 0.0, t_dk)
-		out_b = lerpf(out_b, 0.0, t_dk)
+		out_r -= t_dk
+		out_g -= t_dk
+		out_b -= t_dk
 
 	var color_rate: int = int(uniforms.get("color_rate", 0))
-	if color_rate > 0 and uniforms.has("color_tgt") and typeof(uniforms["color_tgt"]) == TYPE_ARRAY:
-		var ct: Array = uniforms["color_tgt"]
-		if ct.size() == 3:
-			var t_cr: float = clampf(float(color_rate) / 255.0, 0.0, 1.0)
-			out_r = lerpf(out_r, float(ct[0]) / 255.0, t_cr)
-			out_g = lerpf(out_g, float(ct[1]) / 255.0, t_cr)
-			out_b = lerpf(out_b, float(ct[2]) / 255.0, t_cr)
+	if color_rate > 0:
+		var t_cr: float = clampf(float(color_rate) / 255.0, 0.0, 1.0)
+		if uniforms.has("color_tgt") and typeof(uniforms["color_tgt"]) == TYPE_ARRAY:
+			var ct: Array = uniforms["color_tgt"]
+			if ct.size() == 3:
+				out_r = lerpf(out_r, float(ct[0]) / 255.0, t_cr)
+				out_g = lerpf(out_g, float(ct[1]) / 255.0, t_cr)
+				out_b = lerpf(out_b, float(ct[2]) / 255.0, t_cr)
+		elif uniforms.has("color_r") or uniforms.has("color_g") or uniforms.has("color_b"):
+			out_r = lerpf(out_r, float(int(uniforms.get("color_r", 0))) / 255.0, t_cr)
+			out_g = lerpf(out_g, float(int(uniforms.get("color_g", 0))) / 255.0, t_cr)
+			out_b = lerpf(out_b, float(int(uniforms.get("color_b", 0))) / 255.0, t_cr)
 
 	if uniforms.has("color_add") and typeof(uniforms["color_add"]) == TYPE_ARRAY:
 		var ca: Array = uniforms["color_add"]
 		if ca.size() == 3:
-			out_r = clampf(out_r + float(ca[0]) / 255.0, 0.0, 1.0)
-			out_g = clampf(out_g + float(ca[1]) / 255.0, 0.0, 1.0)
-			out_b = clampf(out_b + float(ca[2]) / 255.0, 0.0, 1.0)
+			out_r += float(ca[0]) / 255.0
+			out_g += float(ca[1]) / 255.0
+			out_b += float(ca[2]) / 255.0
+	elif uniforms.has("color_add_r") or uniforms.has("color_add_g") or uniforms.has("color_add_b"):
+		out_r += float(int(uniforms.get("color_add_r", 0))) / 255.0
+		out_g += float(int(uniforms.get("color_add_g", 0))) / 255.0
+		out_b += float(int(uniforms.get("color_add_b", 0))) / 255.0
 
 	return Vector3(clampf(out_r, 0.0, 1.0), clampf(out_g, 0.0, 1.0), clampf(out_b, 0.0, 1.0))
 
@@ -398,7 +411,7 @@ func _rasterize_sprite_2d(
 	var src_top: int = 0
 	var src_w: int = tex_w if has_tex else draw_w
 	var src_h: int = tex_h if has_tex else draw_h
-	var src_clip_var: Variant = tr_dict.get("src_clip", null)
+	var src_clip_var: Variant = cmd.get("src_clip", tr_dict.get("src_clip", null))
 	if src_clip_var != null:
 		var sc_res: Dictionary = _validate_clip_opt(src_clip_var, "sprite_2d.src_clip")
 		if not bool(sc_res.get("ok", false)):
@@ -616,7 +629,7 @@ func build_rd_pass_descriptors(plan: Variant) -> Dictionary:
 		for ci in range(cmds.size()):
 			var c_var: Variant = cmds[ci]
 			var cpath: String = "%s.commands[%d]" % [ppath, ci]
-			var vcmd: Dictionary = UrgalRenderIR.validate_draw_command(c_var, cpath)
+			var vcmd: Dictionary = _RenderIR.validate_draw_command(c_var, cpath)
 			if not bool(vcmd.get("ok", false)):
 				return vcmd
 			var c_dict: Dictionary = c_var
@@ -714,7 +727,7 @@ func build_rd_pass_descriptors(plan: Variant) -> Dictionary:
 	}
 
 
-func execute_draw_plan(plan: Variant, target_fb: UrgalFramebuffer = null) -> Dictionary:
+func execute_draw_plan(plan: Variant, target_fb: Variant = null) -> Dictionary:
 	var rd_res: Dictionary = build_rd_pass_descriptors(plan)
 	if not bool(rd_res.get("ok", false)):
 		return rd_res

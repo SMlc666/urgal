@@ -269,8 +269,6 @@ fn append_siglus_sprite_command(
     push_json_escaped(json, target);
     json.push_str(",\"scissor_rect\":");
     push_json_clip(json, sp.dst_clip);
-    json.push_str(",\"src_clip\":");
-    push_json_clip(json, sp.src_clip);
     json.push_str(",\"texture_keys\":{\"image_hash\":");
     push_json_opt_str(json, img_hash_str.as_deref());
     let _ = write!(
@@ -291,6 +289,8 @@ fn append_siglus_sprite_command(
     push_json_f32(json, sp.scale_y)?;
     json.push_str(",\"size_mode\":");
     push_json_escaped(json, sprite_size_mode_name(sp.size_mode));
+    json.push_str(",\"src_clip\":");
+    push_json_clip(json, sp.src_clip);
     let _ = write!(json, ",\"x\":{},\"y\":{},\"z\":", sp.x, sp.y);
     push_json_f32(json, sp.z)?;
     let _ = write!(
@@ -339,11 +339,12 @@ fn append_wipe_composite_command(
     push_json_escaped(json, pass_name);
     json.push_str(",\"render_target\":");
     push_json_escaped(json, target);
-    json.push_str(",\"scissor_rect\":null,\"src_clip\":null,\"texture_keys\":{\"mask_hash\":");
-    push_json_opt_str(json, mask_hash.as_deref());
+    let mask_key = mask_hash.as_deref().map(|mh| format!("img_{mh}"));
+    json.push_str(",\"scissor_rect\":null,\"texture_keys\":{\"current\":\"rt_current\",\"mask\":");
+    push_json_opt_str(json, mask_key.as_deref());
     let _ = write!(
         json,
-        ",\"tex0\":\"rt_current\",\"tex1\":\"rt_next\"}},\"transform\":{{\"explicit_height\":{h},\"explicit_width\":{w},\"fit\":\"FullScreen\",\"rotate\":0.0,\"scale_x\":1.0,\"scale_y\":1.0,\"size_mode\":\"Explicit\",\"x\":0,\"y\":0,\"z\":0.0}},\"uniforms\":{{\"frame_index\":{fi},\"progress\":"
+        ",\"next\":\"rt_next\",\"under\":\"rt_under\"}},\"transform\":{{\"explicit_height\":{h},\"explicit_width\":{w},\"fit\":\"FullScreen\",\"rotate\":0.0,\"scale_x\":1.0,\"scale_y\":1.0,\"size_mode\":\"Explicit\",\"src_clip\":null,\"x\":0,\"y\":0,\"z\":0.0}},\"uniforms\":{{\"frame_index\":{fi},\"progress\":"
     );
     push_json_f32(json, wipe.progress)?;
     let _ = write!(
@@ -357,13 +358,17 @@ fn append_wipe_composite_command(
 fn append_pass_from_sprites(
     json: &mut String,
     pass_kind: RenderPassKind,
-    clear_color: [f32; 4],
+    clear_color: Option<[f32; 4]>,
     sprites: &[RenderSprite],
     ctx: &TranslateCtx<'_>,
     total_cmds: &mut u32,
 ) -> Result<(), String> {
     json.push_str("{\"clear_color\":");
-    push_json_vec4(json, clear_color)?;
+    if let Some(clear) = clear_color {
+        push_json_vec4(json, clear)?;
+    } else {
+        json.push_str("null");
+    }
     json.push_str(",\"commands\":[");
     let mut emitted = 0usize;
     for item in sprites {
@@ -602,7 +607,7 @@ pub fn translate_siglus_render_frame(
         append_pass_from_sprites(
             &mut json,
             RenderPassKind::WipeUnder,
-            [0.0, 0.0, 0.0, 1.0],
+            Some([0.0, 0.0, 0.0, 1.0]),
             &wipe.under,
             &ctx,
             &mut total_cmds,
@@ -611,7 +616,7 @@ pub fn translate_siglus_render_frame(
         append_pass_from_sprites(
             &mut json,
             RenderPassKind::WipeCurrent,
-            [0.0, 0.0, 0.0, 0.0],
+            Some([0.0, 0.0, 0.0, 0.0]),
             &wipe.current,
             &ctx,
             &mut total_cmds,
@@ -620,7 +625,7 @@ pub fn translate_siglus_render_frame(
         append_pass_from_sprites(
             &mut json,
             RenderPassKind::WipeNext,
-            [0.0, 0.0, 0.0, 0.0],
+            Some([0.0, 0.0, 0.0, 0.0]),
             &wipe.next,
             &ctx,
             &mut total_cmds,
@@ -629,20 +634,23 @@ pub fn translate_siglus_render_frame(
         json.push_str("{\"clear_color\":[0.0,0.0,0.0,1.0],\"commands\":[");
         append_wipe_composite_command(&mut json, wipe, &ctx)?;
         total_cmds = total_cmds.saturating_add(1);
-        json.push_str("],\"name\":\"wipe_composite\",\"render_target\":\"swapchain\"},");
-        append_pass_from_sprites(
-            &mut json,
-            RenderPassKind::Main,
-            [0.0, 0.0, 0.0, 1.0],
-            &wipe.over,
-            &ctx,
-            &mut total_cmds,
-        )?;
+        json.push_str("],\"name\":\"wipe_composite\",\"render_target\":\"swapchain\"}");
+        if !wipe.over.is_empty() {
+            json.push(',');
+            append_pass_from_sprites(
+                &mut json,
+                RenderPassKind::Main,
+                None,
+                &wipe.over,
+                &ctx,
+                &mut total_cmds,
+            )?;
+        }
     } else {
         append_pass_from_sprites(
             &mut json,
             RenderPassKind::Main,
-            [0.0, 0.0, 0.0, 1.0],
+            Some([0.0, 0.0, 0.0, 1.0]),
             &frame.sprites,
             &ctx,
             &mut total_cmds,
@@ -742,7 +750,7 @@ pub fn translate_flat_rgba_frame(
     let mut json = String::with_capacity(512);
     let _ = write!(
         json,
-        "{{\"logical_size\":[{width},{height}],\"passes\":[{{\"clear_color\":[0.0,0.0,0.0,1.0],\"commands\":[{{\"blend_state\":{{\"alpha_blend\":true,\"alpha_test\":false,\"blend\":\"Normal\",\"blend_code\":0,\"culling\":false}},\"depth_state\":{{\"depth_test\":false,\"depth_write\":false}},\"kind\":\"sprite_2d\",\"pass_name\":\"main\",\"render_target\":\"swapchain\",\"scissor_rect\":null,\"src_clip\":null,\"texture_keys\":{{\"image_hash\":"
+        "{{\"logical_size\":[{width},{height}],\"passes\":[{{\"clear_color\":[0.0,0.0,0.0,1.0],\"commands\":[{{\"blend_state\":{{\"alpha_blend\":true,\"alpha_test\":false,\"blend\":\"Normal\",\"blend_code\":0,\"culling\":false}},\"depth_state\":{{\"depth_test\":false,\"depth_write\":false}},\"kind\":\"sprite_2d\",\"pass_name\":\"main\",\"render_target\":\"swapchain\",\"scissor_rect\":null,\"texture_keys\":{{\"image_hash\":"
     );
     push_json_escaped(&mut json, &hash_str);
     let _ = write!(
@@ -752,7 +760,7 @@ pub fn translate_flat_rgba_frame(
     push_json_escaped(&mut json, &tex0);
     let _ = write!(
         json,
-        "}},\"transform\":{{\"explicit_height\":{height},\"explicit_width\":{width},\"fit\":\"FullScreen\",\"rotate\":0.0,\"scale_x\":1.0,\"scale_y\":1.0,\"size_mode\":\"Explicit\",\"x\":0,\"y\":0,\"z\":0.0}},\"uniforms\":{{\"alpha\":255,\"bright\":0,\"color_add_b\":0,\"color_add_g\":0,\"color_add_r\":0,\"color_b\":0,\"color_g\":0,\"color_r\":0,\"color_rate\":0,\"dark\":0,\"frame_index\":{frame_index},\"mask_mode\":0,\"mesh_kind\":\"sprite_quad\",\"mono\":0,\"reverse\":0,\"sorter_layer\":0,\"sorter_order\":0,\"tr\":255,\"wipe_fx_mode\":0}}}}],\"name\":\"main\",\"render_target\":\"swapchain\"}}],\"schema_version\":1}}"
+        "}},\"transform\":{{\"explicit_height\":{height},\"explicit_width\":{width},\"fit\":\"FullScreen\",\"rotate\":0.0,\"scale_x\":1.0,\"scale_y\":1.0,\"size_mode\":\"Explicit\",\"src_clip\":null,\"x\":0,\"y\":0,\"z\":0.0}},\"uniforms\":{{\"alpha\":255,\"bright\":0,\"color_add_b\":0,\"color_add_g\":0,\"color_add_r\":0,\"color_b\":0,\"color_g\":0,\"color_r\":0,\"color_rate\":0,\"dark\":0,\"frame_index\":{frame_index},\"mask_mode\":0,\"mesh_kind\":\"sprite_quad\",\"mono\":0,\"reverse\":0,\"sorter_layer\":0,\"sorter_order\":0,\"tr\":255,\"wipe_fx_mode\":0}}}}],\"name\":\"main\",\"render_target\":\"swapchain\"}}],\"schema_version\":1}}"
     );
     Ok((json.into_bytes(), 1))
 }

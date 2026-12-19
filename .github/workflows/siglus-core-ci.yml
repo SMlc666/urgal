@@ -13,6 +13,8 @@ on:
       - "tools/runtime_compare/test_render_lockstep_diff.py"
       - "tools/runtime_compare/verify_siglus_lockstep_e2e.py"
       - "tools/runtime_compare/test_verify_siglus_lockstep_e2e.py"
+      - "tools/runtime_compare/run_godot_siglus_renderer.gd"
+      - "addons/urgal_core/render/**"
       - ".github/workflows/siglus-core-ci.yml"
   push:
     paths:
@@ -26,6 +28,8 @@ on:
       - "tools/runtime_compare/test_render_lockstep_diff.py"
       - "tools/runtime_compare/verify_siglus_lockstep_e2e.py"
       - "tools/runtime_compare/test_verify_siglus_lockstep_e2e.py"
+      - "tools/runtime_compare/run_godot_siglus_renderer.gd"
+      - "addons/urgal_core/render/**"
       - ".github/workflows/siglus-core-ci.yml"
 
 jobs:
@@ -136,3 +140,77 @@ jobs:
             "$TMP_DIR/seq_core"
           PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover \
             -s tools/runtime_compare -p "test_*lockstep*.py" -q
+
+  siglus-wgpu-godot-diff:
+    name: Upstream wgpu Oracle vs Godot 4.7 Renderer Diff
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/cores/siglus
+
+      - name: Install Xvfb, Lavapipe (Mesa Vulkan), and audio dev libs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev \
+            xvfb xauth libx11-6 libx11-xcb1 libxcb-dri3-0 libxcb-present0 \
+            libxkbcommon-x11-0 libxkbcommon0 \
+            libvulkan1 mesa-vulkan-drivers vulkan-tools \
+            libegl1 libgles2 libgl1-mesa-dri libglx-mesa0 \
+            unzip curl
+
+      - name: Restore pinned Godot 4.7 archive cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/yzk2godot-godot-4.7
+          key: godot-4.7-linux-x86_64-0b1a6c54c2c619c12e169fe9241edda4b81080b519451cec2984bf0d2c6cb73c
+
+      - name: Install pinned official Godot 4.7
+        working-directory: apps/entis
+        run: ./godot_port/tools/install_ci_godot.sh
+
+      - name: Check formatting and Clippy with wgpu-oracle feature
+        run: |
+          cargo fmt --manifest-path native/cores/siglus/Cargo.toml -- --check
+          cargo clippy --manifest-path native/cores/siglus/Cargo.toml --features wgpu-oracle --all-targets -- -D warnings
+
+      - name: Build upstream wgpu Oracle binary
+        run: cargo build --release --manifest-path native/cores/siglus/Cargo.toml --features wgpu-oracle --bin siglus_wgpu_oracle
+
+      - name: Run upstream wgpu Oracle (Lavapipe) vs Godot 4.7 UrgalSiglusGodotRenderer diff
+        run: |
+          set -euo pipefail
+          ORACLE_BIN="native/cores/siglus/target/release/siglus_wgpu_oracle"
+          test -x "$ORACLE_BIN"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          ls -la /usr/share/vulkan/icd.d/
+          LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
+          echo "Using Lavapipe ICD: $LVP_ICD"
+          export VK_ICD_FILENAMES="$LVP_ICD"
+          export VK_DRIVER_FILES="$LVP_ICD"
+          export LIBGL_ALWAYS_SOFTWARE=1
+          xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            vulkaninfo --summary || true
+          timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            "$ORACLE_BIN" --out "$TMP_DIR/wgpu_oracle"
+          cat "$TMP_DIR/wgpu_oracle/manifest.json"
+          timeout 120 "$GODOT_BIN" --headless --path . \
+            --script res://tools/runtime_compare/run_godot_siglus_renderer.gd \
+            -- "$TMP_DIR/wgpu_oracle" "$TMP_DIR/godot_out"
+          python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
+            "$TMP_DIR/wgpu_oracle" \
+            "$TMP_DIR/godot_out"
