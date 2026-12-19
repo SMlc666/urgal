@@ -1,5 +1,6 @@
 """Single normal pointer pair for the trusted, launch-owned Windows game."""
 import ctypes as C
+import ntpath
 import time
 
 LONG, DWORD, HANDLE = C.c_int32, C.c_uint32, C.c_void_p
@@ -196,6 +197,129 @@ class _GuiThreadInfo(C.Structure):
     _fields_ = [("size", DWORD), ("flags", DWORD),
                 *[(name, HANDLE) for name in ("active", "focus", "capture", "menu", "move_size", "caret")],
                 ("caret_rect", _Rect)]
+
+
+# Read-only access to a known suspended child, never discovery or escalation.
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_SYNCHRONIZE, _WAIT_TIMEOUT = 0x00100000, 258
+
+
+class _FileTime(C.Structure):
+    _fields_ = [("low", DWORD), ("high", DWORD)]
+
+
+def _passive_apis():
+    k = C.WinDLL("kernel32", use_last_error=True)
+    u = _user()
+    file_time = C.POINTER(_FileTime)
+    text = C.POINTER(C.c_wchar)
+    for dll, definitions in (
+        (k, {
+            "OpenProcess": ([DWORD, C.c_int, DWORD], HANDLE),
+            "CloseHandle": ([HANDLE], C.c_int),
+            "QueryFullProcessImageNameW": ([HANDLE, DWORD, text, C.POINTER(DWORD)], C.c_int),
+            "GetProcessId": ([HANDLE], DWORD),
+            "GetProcessTimes": ([HANDLE, file_time, file_time, file_time, file_time], C.c_int),
+            "WaitForSingleObject": ([HANDLE, DWORD], DWORD),
+        }),
+        (u, {
+            "GetAncestor": ([HANDLE, DWORD], HANDLE),
+            "GetGUIThreadInfo": ([DWORD, C.POINTER(_GuiThreadInfo)], C.c_int),
+            "GetWindowTextW": ([HANDLE, text, C.c_int], C.c_int),
+            "IsIconic": ([HANDLE], C.c_int),
+        }),
+    ):
+        for name, (args, result) in definitions.items():
+            function = getattr(dll, name)
+            function.argtypes, function.restype = args, result
+    return k, u
+
+
+class _PassiveLaunch:
+    """Private held identity for this route's already-verified launch.
+
+    The caller supplies only the suspended PID it just spawned from its
+    verified fixture. This checks the OS's actual image path, not the file
+    hash again. No process/window identity, caption, or raw handle is logged.
+    """
+
+    @classmethod
+    def open(cls, pid, verified_exe, *, apis=None):
+        image = str(verified_exe)
+        drive, _ = ntpath.splitdrive(image)
+        if (type(pid) is not int or not 0 < pid < 2**32 or len(drive) != 2 or drive[1] != ":"
+                or not ntpath.isabs(image) or ntpath.normpath(image) != image
+                or ntpath.basename(image).casefold() != "sr.exe"):
+            return None
+        kernel, user = _passive_apis() if apis is None else apis
+        handle = kernel.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION | _SYNCHRONIZE, False, pid)
+        if not handle:
+            return None
+        lease = cls()
+        lease._kernel, lease._user, lease._handle = kernel, user, handle
+        lease._pid, lease._image = pid, image
+        lease._title, lease._creation = None, 0
+        try:
+            lease._creation = lease._process_creation()
+            if lease._creation:
+                return lease
+        finally:
+            if not lease._creation:
+                lease.close()
+        return None
+
+    def _process_creation(self):
+        k, h = self._kernel, self._handle
+        if not h or k.GetProcessId(h) != self._pid or k.WaitForSingleObject(h, 0) != _WAIT_TIMEOUT:
+            return None
+        born, exit_stamp, kernel, user = (_FileTime() for _ in range(4))
+        # QueryFullProcessImageNameW with flags=0 returns the Win32 spelling.
+        image = C.create_unicode_buffer(32768)
+        size = DWORD(len(image))
+        if (not k.GetProcessTimes(h, C.byref(born), C.byref(exit_stamp), C.byref(kernel), C.byref(user))
+                or not k.QueryFullProcessImageNameW(h, 0, image, C.byref(size))
+                or not 0 < size.value < len(image) or image.value != self._image
+                or k.WaitForSingleObject(h, 0) != _WAIT_TIMEOUT):
+            return None
+        return (born.high << 32) | born.low
+
+    def _focused_title(self, window):
+        u = self._user
+        if not window or self._process_creation() != self._creation or u.GetForegroundWindow() != window:
+            return None
+        pid, rect = DWORD(), _Rect()
+        thread = u.GetWindowThreadProcessId(window, C.byref(pid))
+        info = _GuiThreadInfo(size=C.sizeof(_GuiThreadInfo))
+        title = C.create_unicode_buffer(256)
+        if (not thread or pid.value != self._pid or u.GetAncestor(window, 2) != window  # GA_ROOT
+                or not u.IsWindowVisible(window) or u.IsIconic(window)
+                or not u.GetGUIThreadInfo(thread, C.byref(info))
+                or info.active != window or info.focus != window or info.flags
+                or info.capture or info.menu or info.move_size
+                or not u.GetClientRect(window, C.byref(rect))
+                or (rect.left, rect.top, rect.right, rect.bottom) != (0, 0, 640, 480)
+                or not 0 < u.GetWindowTextW(window, title, len(title)) < len(title) - 1
+                or not title.value or u.GetForegroundWindow() != window
+                or u.GetWindowThreadProcessId(window, C.byref(pid)) != thread or pid.value != self._pid
+                or self._kernel.WaitForSingleObject(self._handle, 0) != _WAIT_TIMEOUT):
+            return None
+        return window, thread, title.value
+
+    def bind_title(self, window):
+        # Only call with the existing route's checked foreground Title HWND.
+        if self._title is not None:
+            return False
+        self._title = self._focused_title(window)
+        return self._title is not None
+
+    def revalidate(self):
+        return self._title is not None and self._focused_title(self._title[0]) == self._title
+
+    def close(self):
+        handle, self._handle = self._handle, None
+        self._title = None
+        if handle:
+            self._kernel.CloseHandle(handle)
 
 
 class _Key(C.Structure):

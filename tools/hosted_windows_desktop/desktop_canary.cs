@@ -35,7 +35,7 @@ public static class UrgalDesktopCanary
         ChildCaptureOwnershipLost, ChildCaptureReadRefused,
         // Increasing progress through an otherwise readable post-key sample.
         ChildCaptureNoFrame, ChildCapturePaintUnverified,
-        ChildCaptureSourceStale, ChildCaptureReadOrderUnverified
+        ChildCaptureSourceStale, ChildCaptureReadOrderUnverified, ChildCaptureFixedCropsUnverified
     }
 
     private enum Marker { Unverified, Before, After, AfterSecond }
@@ -83,6 +83,8 @@ public static class UrgalDesktopCanary
     private struct UserObjectFlags { public int Inherit, Reserved; public uint Flags; }
 
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
     [DllImport("kernel32.dll")] private static extern bool GetProcessTimes(
         IntPtr process, out long creation, out long exit, out long kernel, out long user);
     [DllImport("user32.dll")] private static extern IntPtr GetProcessWindowStation();
@@ -142,7 +144,15 @@ public static class UrgalDesktopCanary
         protected override void OnPaint(PaintEventArgs e)
         {
             int[] palette = secondPaint ? AfterSecond : Ups == 1 ? After : Before;
-            if (captioned) e.Graphics.Clear(Color.FromArgb(16, 16, 16));
+            if (captioned)
+            {
+                e.Graphics.Clear(Color.FromArgb(16, 16, 16));
+                // Independent fixture coordinates; the shifted +1 column stays dark.
+                using (var score = new SolidBrush(Color.FromArgb(unchecked((int)0xff000000) | palette[0])))
+                    e.Graphics.FillRectangle(score, 97, 360, 38, 20);
+                using (var staff = new SolidBrush(Color.FromArgb(unchecked((int)0xff000000) | palette[1])))
+                    e.Graphics.FillRectangle(staff, 190, 345, 118, 82);
+            }
             for (int i = 0; i < palette.Length; ++i)
             {
                 using (SolidBrush fill = new SolidBrush(Color.FromArgb(unchecked((int)0xff000000) | palette[i])))
@@ -450,8 +460,9 @@ public static class UrgalDesktopCanary
             var colors = new int[childOwned == null ? n : n * 2];
             long source, readQpc;
             int result = read(handle, out source, out readQpc, colors, new UIntPtr((uint)colors.Length));
-            if (result == 1)
+            if (result > 0)
             {
+                if ((result & ~6) != 1 || (childOwned == null && result != 1)) return -1;
                 var patch = colors;
                 if (childOwned != null)
                 {
@@ -463,7 +474,9 @@ public static class UrgalDesktopCanary
                 {
                     Array.Copy(colors, n, patch, 0, n);
                     frame.Shifted = Classify(patch);
+                    frame.FixedCropsVerified = result == 7; // both rectangles match and both +1 shifts fail
                 }
+                return 1;
             }
             return result;
         }
@@ -488,12 +501,14 @@ public static class UrgalDesktopCanary
         public readonly long Source, ReadCompleted;
         public readonly Marker Paint;
         public Marker Shifted;
+        public bool FixedCropsVerified;
         public WgcFrame(long source, long read, Marker paint)
         {
             Source = source;
             ReadCompleted = read;
             Paint = paint;
             Shifted = Marker.Unverified;
+            FixedCropsVerified = false;
         }
     }
 
@@ -879,10 +894,20 @@ public static class UrgalDesktopCanary
 
     private static Result ChildProof(Process child, string library, int token, string title)
     {
-        IntPtr process = child.Handle, hwnd = IntPtr.Zero;
         long born, exit, kernel, user;
-        if (!GetProcessTimes(process, out born, out exit, out kernel, out user) || born <= 0)
+        if (!GetProcessTimes(child.Handle, out born, out exit, out kernel, out user) || born <= 0)
             return Result.WindowUnverified;
+        // Match the passive observer's least-access, non-inheritable capture handle.
+        IntPtr process = OpenProcess(0x00101000u, false, (uint)child.Id); // QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+        if (process == IntPtr.Zero) return Result.WindowUnverified;
+        try { return ChildProofHeld(child, process, born, library, token, title); }
+        finally { CloseHandle(process); }
+    }
+
+    private static Result ChildProofHeld(Process child, IntPtr process, long born,
+                                         string library, int token, string title)
+    {
+        IntPtr hwnd = IntPtr.Zero;
         uint gui = 0;
         var startup = Stopwatch.StartNew();
         while (!child.HasExited && startup.ElapsedMilliseconds < 3000)
@@ -944,7 +969,11 @@ public static class UrgalDesktopCanary
             if (code == 1)
             {
                 Result sample = CheckCaptureSample(frame, expected, after);
-                if (sample == Result.Verified) return sample;
+                if (sample == Result.Verified)
+                {
+                    if (frame.FixedCropsVerified) return sample;
+                    sample = Result.ChildCaptureFixedCropsUnverified;
+                }
                 // Keep the furthest observed qualification, not the last empty read.
                 if ((int)sample > (int)progress) progress = sample;
             }

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import capture_hy_rhythm_natural as host
+from native.windows_game_input import _PassiveLaunch
 
 
 MISS = dict(trigger="timeout", tier=0, score_before=0, score_after=0, motion="unresolved")
@@ -64,7 +65,8 @@ class HostTests(unittest.TestCase):
               refused_before_hover=None, refused_after_hover=None,
               detach_before_hover=False, phase_before_press=None, hover_details=None,
               mode="natural", wire_event="hy.rhythm.judgment", late_selector_rpc=False,
-              arm_selector=True, space_admission={"observation": 4, "window": 99, "worker": 17}):
+              arm_selector=True, space_admission={"observation": 4, "window": 99, "worker": 17},
+              passive=None):
         device = Device(targets, final_stage)
         pressed, stages = [], []
         stamp = 1000
@@ -154,16 +156,46 @@ class HostTests(unittest.TestCase):
             tick += .2
             return tick
 
+        def hold(pid, exe):
+            self.assertEqual((pid, exe.name), (41, "SR.exe"))
+            self.assertEqual(device.actions[-1][0], "spawn")  # still suspended
+            device.actions.append(("held",))
+            if passive == "launch":
+                return None
+
+            def bind(window):
+                self.assertEqual(window, 99)
+                self.assertEqual(pressed, [])
+                device.actions.append(("bound_title",))
+                return passive != "title"
+
+            def revalidate():
+                device.actions.append(("revalidate",))
+                return passive != "terminal"
+
+            return SimpleNamespace(bind_title=bind, revalidate=revalidate,
+                                   close=lambda: device.actions.append(("released",)))
+
         code = json.loads(host.PROFILE.read_text())["observer"]
         code["mode"] = mode
         with (patch.object(host, "tap_owned_client", side_effect=tap),
               patch.object(host, "press_owned_selector_space", side_effect=select_key),
               patch.object(host, "foreground_owned_client", return_value=99),
+              patch.object(host._PassiveLaunch, "open", side_effect=hold) as opened,
               patch.object(host, "monotonic_ns", side_effect=now_ns)):
             value = host.observe(device, Path("/fixture"), Path("/fixture/SR.exe"), code, ValueError,
-                                 progress=stages.append, now=now, wait=lambda _:None, timeout=5)
-        self.assertIn(("install", str(Path("/fixture/SR.exe")), True, mode == "predictive"), device.actions)
-        self.assertEqual(device.actions[-2:], [("kill",41),("detach",)])
+                                 progress=stages.append, now=now, wait=lambda _:None, timeout=5,
+                                 hold_passive_window=passive is not None)
+        if passive is None:
+            opened.assert_not_called()
+        else:
+            opened.assert_called_once()
+        if passive == "launch":
+            self.assertEqual([a[0] for a in device.actions], ["spawn", "held", "kill"])
+        else:
+            self.assertIn(("install", str(Path("/fixture/SR.exe")), True, mode == "predictive"), device.actions)
+            cleanup = [("kill",41),("detach",)] + ([("released",)] if passive is not None else [])
+            self.assertEqual(device.actions[-len(cleanup):], cleanup)
         self.assertEqual(stages[-1], "closed")
         return value, pressed, stages
 
@@ -171,6 +203,15 @@ class HostTests(unittest.TestCase):
         (award, failure), pressed, stages = self.drive()
         self.assertEqual((award,failure,pressed),(MISS,None,[TITLE,SELECTOR]))
         self.assertEqual(stages,["attach","wait_title","wait_selector","wait_first_timeout","closed"])
+
+    def test_opt_in_holds_before_resume_binds_verified_title_and_refuses_identity_loss(self):
+        self.assertEqual(self.drive(passive="available")[:2], ((MISS, None), [TITLE, SELECTOR]))
+        self.assertEqual(self.drive(passive="launch")[:2], ((None, "passive_launch_identity_unverified"), []))
+        result, pressed, stages = self.drive(passive="title")
+        self.assertEqual((result, pressed), ((None, "title_input_refused"), []))
+        self.assertIn("title_input_passive_window_identity", stages)
+        self.assertEqual(self.drive(passive="terminal")[:2],
+                         ((None, "passive_window_identity_unverified"), [TITLE, SELECTOR]))
 
     def test_selector_binding_refusal_never_taps_play(self):
         result, pressed, stages = self.drive(arm_selector=False)
@@ -309,3 +350,131 @@ class HostTests(unittest.TestCase):
         name, value = output.getvalue().split("=",1)
         self.assertEqual(name,"HY_RHYTHM_NATURAL")
         self.assertEqual(json.loads(value),MISS)
+
+
+# Generated Win32 launch/foreground witness; no real Windows APIs.
+IMAGE = r"D:\fixture\SR.exe"
+
+
+class Win32:
+    def __init__(self):
+        self.process, self.pid, self.creation = 79, 41, 0x13500000123
+        self.closed, self.opened = [], []
+        self.live, self.foreground, self.image = True, 99, IMAGE
+        self.window_pid, self.thread, self.focus = 41, 72, 99
+        self.title, self.client, self.visible = "generated", (0, 0, 640, 480), True
+
+    def OpenProcess(self, mode, inherit, pid):
+        self.opened.append((mode, inherit, pid))
+        return self.process
+
+    def CloseHandle(self, handle):
+        self.closed.append(handle)
+        return 1
+
+    def GetProcessId(self, _handle):
+        return self.pid
+
+    def GetProcessTimes(self, _handle, born, *_):
+        born._obj.low = self.creation & 0xffffffff
+        born._obj.high = self.creation >> 32
+        return 1
+
+    def QueryFullProcessImageNameW(self, _handle, flags, output, length):
+        assert flags == 0
+        output.value = self.image
+        length._obj.value = len(self.image)
+        return 1
+
+    def WaitForSingleObject(self, _handle, millis):
+        assert millis == 0
+        return 258 if self.live else 0
+
+    def GetForegroundWindow(self):
+        return self.foreground
+
+    def GetWindowThreadProcessId(self, _window, pid):
+        pid._obj.value = self.window_pid
+        return self.thread
+
+    def GetAncestor(self, window, _flag):
+        return window
+
+    def IsWindowVisible(self, _window):
+        return self.visible
+
+    def IsIconic(self, _window):
+        return 0
+
+    def GetGUIThreadInfo(self, _tid, info):
+        info._obj.active, info._obj.focus = self.foreground, self.focus
+        return 1
+
+    def GetClientRect(self, _window, rect):
+        rect._obj.left, rect._obj.top, rect._obj.right, rect._obj.bottom = self.client
+        return 1
+
+    def GetWindowTextW(self, _window, title, length):
+        title.value = self.title[:length - 1]
+        return len(title.value)
+
+
+class PassiveWindowsLaunchTests(unittest.TestCase):
+    def test_minimum_read_only_access_checks_binding_and_closes_once(self):
+        api = Win32()
+        lease = _PassiveLaunch.open(41, IMAGE, apis=(api, api))
+        self.assertEqual(api.opened, [(0x00101000, False, 41)])
+        self.assertFalse(lease.revalidate())
+        self.assertTrue(lease.bind_title(99))
+        self.assertFalse(lease.bind_title(99))
+        self.assertTrue(lease.revalidate())
+        lease.close()
+        lease.close()
+        self.assertEqual(api.closed, [79])
+        self.assertFalse(lease.revalidate())
+
+    def test_failed_open_releases_every_acquired_handle(self):
+        for field, value, closed in (
+            ("process", None, []), ("pid", 42, [79]), ("live", False, [79]),
+            ("creation", 0, [79]), ("image", r"D:\alt\SR.exe", [79]),
+            ("image", r"D:\fixture\sr.exe", [79]),
+        ):
+            with self.subTest(field=field, value=value):
+                api = Win32()
+                setattr(api, field, value)
+                self.assertIsNone(_PassiveLaunch.open(41, IMAGE, apis=(api, api)))
+                self.assertEqual(api.closed, closed)
+
+    def test_malformed_launch_never_opens_a_process(self):
+        for pid, image in ((True, IMAGE), (0, IMAGE), (2**32, IMAGE),
+                           (41, r"\fixture\SR.exe"), (41, r"D:\fixture\..\SR.exe"),
+                           (41, r"D:\fixture\other.exe")):
+            with self.subTest(pid=pid, image=image):
+                api = Win32()
+                self.assertIsNone(_PassiveLaunch.open(pid, image, apis=(api, api)))
+                self.assertEqual(api.opened, [])
+
+    def test_same_foreground_root_focus_and_size_are_required_at_binding(self):
+        for field, value in (("foreground", 100), ("window_pid", 42), ("thread", 0),
+                             ("focus", 100), ("visible", False), ("client", (0, 0, 639, 480)),
+                             ("title", ""), ("title", "x" * 255)):
+            with self.subTest(field=field):
+                api = Win32()
+                lease = _PassiveLaunch.open(41, IMAGE, apis=(api, api))
+                self.addCleanup(lease.close)
+                setattr(api, field, value)
+                self.assertFalse(lease.bind_title(99))
+
+    def test_revalidation_refuses_changed_lifetime_path_caption_geometry_or_gui_thread(self):
+        for field, value in (
+            ("pid", 42), ("live", False), ("creation", 0x13500000124),
+            ("image", r"D:\mirror\SR.exe"), ("foreground", 100), ("window_pid", 42),
+            ("focus", None), ("thread", 73), ("client", (0, 0, 640, 481)), ("title", "other"),
+        ):
+            with self.subTest(field=field):
+                api = Win32()
+                lease = _PassiveLaunch.open(41, IMAGE, apis=(api, api))
+                self.addCleanup(lease.close)
+                self.assertTrue(lease.bind_title(99))
+                setattr(api, field, value)
+                self.assertFalse(lease.revalidate())

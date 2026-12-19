@@ -101,7 +101,7 @@ try {
         'SelfcheckPassed' { $status = 'selfcheck_passed'; $code = 0 }
         'Verified' {
             $status = if ($wgc) { 'source_frame_and_input_verified' } else { 'screen_and_input_verified' }
-            $controls = if ($WgcChild.IsPresent) { 'wrong_child_title,shifted_client_crop,stale_source_stamp' } elseif ($wgc) { 'missing_input,stale_source_stamp,wrong_client_extent' } else { 'missing_input,stale_capture' }
+            $controls = if ($WgcChild.IsPresent) { 'wrong_child_title,shifted_client_crop,stale_source_stamp,shifted_fixed_score_staff_crops' } elseif ($wgc) { 'missing_input,stale_source_stamp,wrong_client_extent' } else { 'missing_input,stale_capture' }
             $code = 0
         }
         'NotInteractive' { $status = 'not_interactive' }
@@ -120,6 +120,7 @@ try {
         'ChildCapturePaintUnverified' { $status = 'after_paint_unverified' }
         'ChildCaptureSourceStale' { $status = 'after_source_stale' }
         'ChildCaptureReadOrderUnverified' { $status = 'after_read_order_unverified' }
+        'ChildCaptureFixedCropsUnverified' { $status = 'after_fixed_crops_unverified' }
         default { $status = 'internal_error' }
     }
 } catch {

@@ -11,13 +11,105 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Capture.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
+#include <cstddef>
 #include <cstdint>
 #include <cwchar>
+#include <limits>
 #include <string>
 #include <memory>
-#include "owned_client_crop.h"
+#include <optional>
 
 namespace {
+namespace urgal_wgc {
+struct Box { std::int32_t left, top, right, bottom; }; // Right/bottom exclusive.
+struct Point { std::int32_t x, y; };
+constexpr std::int32_t client_width = 640, client_height = 480;
+
+// The captioned-window binding has already verified HWND, process, DPI,
+// exact 640x480 client size and stable DWM physical geometry. This does not
+// acquire a window: it only translates client pixels into that bound frame.
+constexpr std::optional<Box> frame_crop(Box visible, Point origin, Box crop) noexcept
+{
+    using I = std::int64_t;
+    const I width = I(visible.right) - visible.left, height = I(visible.bottom) - visible.top;
+    const I x = I(origin.x) - visible.left, y = I(origin.y) - visible.top;
+    if (x < 0 || y < 0 || x + client_width > width || y + client_height > height ||
+        width > client_width + 256 || height > client_height + 256 ||
+        crop.left < 0 || crop.top < 0 || crop.left >= crop.right || crop.top >= crop.bottom ||
+        crop.right > client_width || crop.bottom > client_height)
+        return std::nullopt;
+    return Box{std::int32_t(x + crop.left), std::int32_t(y + crop.top),
+        std::int32_t(x + crop.right), std::int32_t(y + crop.bottom)};
+}
+
+// Fixed SR01 A04 shapes, not a general capture profile. The score contains
+// the existing three 12x20 digit tiles. The staff covers LOCAL_X origins
+// 190..281, 27x66 artwork and 345 + [0,16] vertical origins. These bounds
+// are deliberately insufficient to establish the old full-frame context.
+constexpr Box first_l_score{97, 360, 135, 380};
+constexpr Box first_l_staff{190, 345, 308, 427};
+
+constexpr std::uint32_t rgb(const std::uint8_t* bgra) noexcept
+{
+    return (std::uint32_t(bgra[2]) << 16) | (std::uint32_t(bgra[1]) << 8) | bgra[0];
+}
+
+// Only the generated fixture expects a flat palette. Readback itself is
+// shared two-region geometry, not a decoder for stock pixels.
+constexpr bool generated_color(const std::uint8_t* bgra, std::size_t pitch, Box crop,
+                               std::uint32_t expected) noexcept
+{
+    for (auto y = 0; y < crop.bottom - crop.top; ++y)
+        for (auto x = 0; x < crop.right - crop.left; ++x)
+            if (rgb(bgra + std::size_t(y) * pitch + std::size_t(x) * 4) != expected)
+                return false;
+    return true;
+}
+
+// Deliberately include negative desktop screen positions and a real caption inset.
+constexpr Box frame{-62, -82, 600, 438};
+constexpr Point client{-55, -51};
+
+constexpr bool maps(Box bounds, Point origin, Box crop, Box expected)
+{
+    const auto b = frame_crop(bounds, origin, crop);
+    return b && b->left == expected.left && b->top == expected.top &&
+        b->right == expected.right && b->bottom == expected.bottom;
+}
+
+static_assert(maps(frame, client, first_l_score, {104, 391, 142, 411}));
+static_assert(maps(frame, client, first_l_staff, {197, 376, 315, 458}));
+static_assert(maps(frame, client, {63, 63, 67, 66}, {70, 94, 74, 97})); // existing +1 control column
+static_assert(maps({0, 0, 640, 480}, {0, 0}, {575, 415, 578, 418}, {575, 415, 578, 418}));
+static_assert(!maps(frame, client, first_l_score, {105, 391, 143, 411}));
+static_assert(!frame_crop(frame, {-63, -51}, first_l_score));
+static_assert(!frame_crop(frame, {-55, -41}, first_l_score)); // client bottom outside the frame
+static_assert(!frame_crop({-300, -300, 600, 438}, client, first_l_staff));
+static_assert(!frame_crop(frame, client, {0, 0, 1, 0}));
+static_assert(!frame_crop(frame, client, {639, 479, 641, 480}));
+static_assert(!frame_crop(frame, client, {-1, 0, 1, 1}));
+static_assert(!frame_crop(frame, {std::numeric_limits<std::int32_t>::max(), -51}, first_l_staff));
+static_assert(maps(frame, client, {639, 479, 640, 480}, {646, 510, 647, 511}));
+
+constexpr bool generated_region_controls()
+{
+    constexpr Box sample{97, 360, 100, 362};
+    constexpr std::size_t pitch = 20; // three pixels + shifted column + padding
+    std::uint8_t colors[2 * pitch]{};
+    for (std::size_t row = 0; row < 2; ++row)
+        for (std::size_t x = 0; x < 3; ++x) {
+            auto p = colors + row * pitch + x * 4;
+            p[0] = 0x33; p[1] = 0x22; p[2] = 0x11;
+        }
+    if (!generated_color(colors, pitch, sample, 0x112233) ||
+        generated_color(colors + 4, pitch, sample, 0x112233) ||
+        generated_color(colors, pitch, sample, 0x332211)) return false;
+    colors[pitch + 8] ^= 1; // a changed far-corner pixel must fail
+    return !generated_color(colors, pitch, sample, 0x112233);
+}
+static_assert(generated_region_controls());
+}
+
 using namespace winrt::Windows::Graphics::Capture;
 using namespace winrt::Windows::Graphics::DirectX;
 using namespace winrt::Windows::Graphics::DirectX::Direct3D11;
@@ -26,6 +118,14 @@ constexpr LONG width = urgal_wgc::client_width, height = urgal_wgc::client_heigh
 constexpr UINT patch = 3, probe_count = 4;
 constexpr POINT probes[] = {{64, 64}, {576, 64}, {64, 416}, {576, 416}};
 constexpr std::size_t sample_count = probe_count * patch * patch;
+using urgal_wgc::Box;
+using urgal_wgc::first_l_score;
+using urgal_wgc::first_l_staff;
+constexpr UINT score_column = (patch + 1) * probe_count;
+constexpr UINT staff_column = score_column + (first_l_score.right - first_l_score.left) + 1;
+constexpr UINT child_staging_width = staff_column + (first_l_staff.right - first_l_staff.left) + 1;
+constexpr UINT child_staging_height = first_l_staff.bottom - first_l_staff.top;
+static_assert(child_staging_height >= UINT(first_l_score.bottom - first_l_score.top));
 
 bool owns_canvas(HWND window) noexcept
 {
@@ -155,8 +255,8 @@ struct Capture {
         auto device = projected.as<IDirect3DDevice>();
 
         D3D11_TEXTURE2D_DESC descriptor{};
-        descriptor.Width = (patch + (child ? 1u : 0u)) * probe_count;
-        descriptor.Height = patch;
+        descriptor.Width = child ? child_staging_width : patch * probe_count;
+        descriptor.Height = child ? child_staging_height : patch;
         descriptor.MipLevels = descriptor.ArraySize = descriptor.SampleDesc.Count = 1;
         descriptor.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
         descriptor.Usage = D3D11_USAGE_STAGING;
@@ -191,24 +291,32 @@ struct Capture {
             descriptor.Height != static_cast<UINT>(capture_height()) ||
             descriptor.Format != DXGI_FORMAT_B8G8R8A8_UNORM || descriptor.SampleDesc.Count != 1) return -1;
 
-        const auto physical = child ?
-            urgal_wgc::Box{visible.left, visible.top, visible.right, visible.bottom} :
-            urgal_wgc::Box{0, 0, width, height};
+        const auto physical = child ? Box{visible.left, visible.top, visible.right, visible.bottom} :
+            Box{0, 0, width, height};
         const auto anchor = child ? urgal_wgc::Point{origin.x, origin.y} : urgal_wgc::Point{0, 0};
-        const UINT stride = patch + (child ? 1u : 0u); // one extra column for intentional +1 crop
+        const UINT stride = patch + (child ? 1u : 0u);
+        const UINT stg_width = child ? child_staging_width : stride * probe_count;
+        const UINT stg_height = child ? child_staging_height : patch;
+        const auto copy_crop = [&](Box crop, UINT column, bool shifted_control) {
+            if (shifted_control) ++crop.right; // one extra source column for the +1 control
+            const auto b = urgal_wgc::frame_crop(physical, anchor, crop);
+            if (!b || column >= stg_width || UINT(b->right - b->left) > stg_width - column ||
+                UINT(b->bottom - b->top) > stg_height) return false;
+            const D3D11_BOX roi{UINT(b->left), UINT(b->top), 0, UINT(b->right), UINT(b->bottom), 1};
+            context->CopySubresourceRegion(staging.get(), 0, column, 0, 0, texture.get(), 0, &roi);
+            return true;
+        };
         for (UINT i = 0; i < probe_count; ++i) {
             const LONG x = probes[i].x - 1, y = probes[i].y - 1;
-            const auto translated = urgal_wgc::frame_crop(physical, anchor,
-                {x, y, x + static_cast<LONG>(stride), y + static_cast<LONG>(patch)});
-            if (!translated) return -1;
-            const D3D11_BOX roi{UINT(translated->left), UINT(translated->top), 0,
-                UINT(translated->right), UINT(translated->bottom), 1};
-            context->CopySubresourceRegion(staging.get(), 0, i * stride, 0, 0, texture.get(), 0, &roi);
+            if (!copy_crop({x, y, x + LONG(patch), y + LONG(patch)}, i * stride, child != nullptr))
+                return -1;
         }
+        if (child && (!copy_crop(first_l_score, score_column, true) ||
+                      !copy_crop(first_l_staff, staff_column, true))) return -1;
         D3D11_MAPPED_SUBRESOURCE mapping{};
         winrt::check_hresult(context->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapping));
         auto bytes = static_cast<const std::uint8_t*>(mapping.pData);
-        if (!bytes || mapping.RowPitch < stride * probe_count * 4) {
+        if (!bytes || mapping.RowPitch < stg_width * 4) {
             context->Unmap(staging.get(), 0);
             return -1;
         }
@@ -217,17 +325,28 @@ struct Capture {
                 for (UINT x = 0; x < patch; ++x) {
                     const auto p = bytes + y * mapping.RowPitch + (i * stride + x) * 4;
                     const auto pos = (i * patch + y) * patch + x;
-                    colors[pos] = (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[1]) << 8) | p[0];
-                    if (child)
-                        colors[sample_count + pos] =
-                            (std::uint32_t(p[6]) << 16) | (std::uint32_t(p[5]) << 8) | p[4];
+                    colors[pos] = urgal_wgc::rgb(p);
+                    if (child) colors[sample_count + pos] = urgal_wgc::rgb(p + 4);
                 }
+        int status = 1;
+        if (child) {
+            // The fixture paints independent score/staff rectangles with the
+            // first two known marker colors. No color from these rectangles crosses the ABI.
+            const auto matches = [&](Box shape, UINT column, std::uint32_t color) {
+                return urgal_wgc::generated_color(bytes + 4 * column, mapping.RowPitch, shape, color);
+            };
+            const auto score = colors[0], staff = colors[patch * patch];
+            if (matches(first_l_score, score_column, score) && matches(first_l_staff, staff_column, staff))
+                status |= 2;
+            if (!matches(first_l_score, score_column + 1, score) && !matches(first_l_staff, staff_column + 1, staff))
+                status |= 4;
+        }
         context->Unmap(staging.get(), 0);
         LARGE_INTEGER completed{};
         if (!QueryPerformanceCounter(&completed) || !owns_target()) return -1;
         *source100ns = source;
         *readQpc = completed.QuadPart;
-        return 1;
+        return status;
     }
 };
 } // namespace

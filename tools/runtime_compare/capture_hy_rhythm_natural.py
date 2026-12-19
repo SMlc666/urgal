@@ -14,7 +14,7 @@ from capture_hy_inline import TITLE_TIMEOUT, VERSION, verified_game
 from native import hy_sr_rhythm as rhythm, hy_sr_ui_pump as ui
 from native.hy_rhythm_receipt import Row
 from native.hy_sr_freeplay_navigation import Target, run_free_play_route
-from native.windows_game_input import foreground_owned_client, press_owned_selector_space, tap_owned_client
+from native.windows_game_input import _PassiveLaunch, foreground_owned_client, press_owned_selector_space, tap_owned_client
 
 PROFILE = Path(__file__).with_name("profiles") / "hy_sr_rhythm_natural.json"
 SELECTOR_REFUSALS = frozenset({
@@ -42,7 +42,10 @@ def _profile(game):
 
 
 def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
-            wait=sleep, timeout=TITLE_TIMEOUT):
+            wait=sleep, timeout=TITLE_TIMEOUT, hold_passive_window=False):
+    # This internal, opt-in guard is not a capture or an additional input path.
+    if type(hold_passive_window) is not bool:
+        return None, "passive_launch_identity_unverified"
     mode = config["mode"]
     if mode not in ("natural", "predictive"):
         return None, "stock_fixture_unverified"
@@ -50,6 +53,7 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
     inbox, overflow, detached, dead = Queue(maxsize=2), Event(), Event(), Event()
     start = monotonic_ns()
     session = None
+    passive = None
     award = None
     child = device.spawn([str(exe)], cwd=str(cwd), stdio="pipe")
 
@@ -68,6 +72,10 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
         detached.set()
 
     try:
+        if hold_passive_window:
+            passive = _PassiveLaunch.open(child, exe)
+            if passive is None:
+                return None, "passive_launch_identity_unverified"
         progress("attach")
         session = device.attach(child)
         session.on("detached", disconnected)
@@ -137,6 +145,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                     refusal = "observer_pending"
                 elif native.exports_sync.progress() != "waiting_free_play":
                     refusal = "observer_phase_changed"
+                elif passive is not None and not playing and not passive.bind_title(bound_window):
+                    refusal = "passive_window_identity"
                 else:
                     if playing:
                         play_arm_ns = monotonic_ns() - start
@@ -273,6 +283,9 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                                         else "predictive_input_seen" if predictive and label == "predictive_input_seen"
                                         else "observer_refused")
                     return False
+                if passive is not None and not passive.revalidate():
+                    observer_failure = "passive_window_identity_unverified"
+                    return False
                 award = dict(message["payload"]["fields"])
                 return not unreadable()
             return False
@@ -302,8 +315,12 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
         except exited_error:
             pass
         finally:
-            if session is not None and not session.is_detached:
-                session.detach()
+            try:
+                if session is not None and not session.is_detached:
+                    session.detach()
+            finally:
+                if passive is not None:
+                    passive.close()
         progress("closed")
 
 
