@@ -661,6 +661,31 @@ def registry_ready(directory):
         os.close(fd)
 
 
+def join_wine_role_server(prefix, created):
+    # Wine can retain a server after all of this role's clients leave. That
+    # is separate from collect()'s successful child-process group cleanup.
+    # Reuse the initialized prefix and display, not the previous Wine server.
+    def verify():
+        if not prefix.is_absolute() or os.environ.get("WINEPREFIX") != str(prefix):
+            raise RuntimeError("Wine role handoff does not own the active prefix")
+        fd = os.open(prefix, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            validate_prefix_identity(os.fstat(fd), created)
+            validate_prefix_identity(prefix.stat(follow_symlinks=False), created)
+            if not registry_ready(fd):
+                raise RuntimeError("Wine role handoff lost the committed Win32 registry")
+        finally:
+            os.close(fd)
+
+    STOP.checkpoint()
+    verify()
+    errors = wine_cleanup(prefix)
+    if errors:
+        raise RuntimeError("private Wine role handoff failed: " + "; ".join(errors))
+    verify()
+    STOP.checkpoint()
+
+
 def await_win32_registry(prefix, created, seconds=35):
     # wineboot updates the in-memory registry. Wine 9 wineserver publishes
     # the regular file atomically on idle exit or its periodic flush. Probe
@@ -795,7 +820,7 @@ class _DisplayLease:
 
 @contextlib.contextmanager
 def isolated_display(run, depth, *, size=(640, 480), no_mit_shm=False, private_lease=None,
-                     port_private_lease=None):
+                     port_private_lease=None, role_handoff=False):
     if private_lease is not None and (not callable(private_lease)
                                      or (size, depth, no_mit_shm) != ((640, 480), 16, False)):
         raise ValueError("invalid private display lease")
@@ -814,6 +839,15 @@ def isolated_display(run, depth, *, size=(640, 480), no_mit_shm=False, private_l
     wine_prefix = None
     primary = None
     lease = None
+    handoff_pending = role_handoff
+
+    def handoff():
+        nonlocal handoff_pending
+        if not handoff_pending:
+            raise RuntimeError("private Wine role handoff is unavailable")
+        handoff_pending = False
+        join_wine_role_server(prefix, prefix_identity)
+
     try:
         cookie, empty_cookie = auth_dir / "cookie", auth_dir / "no-cookie"
         cookie.touch(mode=0o600, exist_ok=False)
@@ -870,12 +904,13 @@ def isolated_display(run, depth, *, size=(640, 480), no_mit_shm=False, private_l
                 raise RuntimeError("owned display lease was lost during bootstrap")
             deliver_lease(lease.live)
             STOP.checkpoint()
-        yield
+        yield handoff if role_handoff else None
         STOP.checkpoint()
     except BaseException as exc:
         primary = exc
         raise
     finally:
+        handoff_pending = False
         if lease is not None:
             lease._revoke()
         finish_display(primary, process, number, auth_dir, wine_prefix)
@@ -896,13 +931,13 @@ def main(out, depth, godot, xprobe, fixture, win32_order="normal-first"):
     # predicate before and after fixture traffic, without a second Wine boot.
     display_checks = []
     options = {"private_lease": display_checks.append} if depth == 16 else {}
-    with isolated_display(result.parent, depth, **options):
+    with isolated_display(result.parent, depth, role_handoff=True, **options) as handoff:
         if depth == 16 and (len(display_checks) != 1 or not display_checks[0]()):
             raise RuntimeError("generated private display lease was not live at entry")
         signal.signal(signal.SIGALRM, observe_deadline)
         signal.alarm(86)
         try:
-            output = sample(depth, godot, xprobe, fixture, result.parent, win32_order)
+            output = sample(depth, godot, xprobe, fixture, result.parent, win32_order, handoff=handoff)
             if depth == 16 and not display_checks[0]():
                 raise RuntimeError("generated private display lease was lost in fixture")
             STOP.checkpoint()
@@ -918,17 +953,21 @@ def main(out, depth, godot, xprobe, fixture, win32_order="normal-first"):
     print(f"depth{depth}: synthetic fixtures observed; owned Wine/Xvfb/authority cleanup verified")
 
 
-def sample(depth, godot, xprobe, fixture, run, win32_order="normal-first"):
+def sample(depth, godot, xprobe, fixture, run, win32_order="normal-first", *, handoff=None):
     roles = WIN32_ROLE_ORDERS.get(win32_order)
     if roles is None:
         raise ValueError("unsupported synthetic Win32 role order")
+    if not callable(handoff):
+        raise ValueError("missing private Wine role handoff")
     enable_subreaper()
-    # Both roles share the same authorized display and prefix. A manual
-    # crossover changes only launch order, never the role's observations
-    # or which fixture must fail the independent wipe comparison.
+    # Keep the display, Win32 prefix and comparison identical across orders.
+    # Each role runs once; a certified server join precedes the second launch.
     print(f"depth{depth}: Win32 role order {' then '.join(roles)}", flush=True)
     win32 = {}
-    for role in roles:
+    for i, role in enumerate(roles):
+        if i:
+            handoff()
+            print(f"depth{depth}: private Wine server joined after {roles[0]} before {role}", flush=True)
         omit = role == "win32-omit"
         args = ["wine", fixture, "omit-reveal"] if omit else ["wine", fixture]
         win32[role] = collect(args, "Urgal Synthetic Win32", xprobe,

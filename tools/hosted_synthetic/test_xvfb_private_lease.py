@@ -82,19 +82,24 @@ class GeneratedLeaseReceiptTest(unittest.TestCase):
         live = {"value": False}
         lines = io.StringIO()
 
+        def expected_handoff():
+            return None
+
         @contextmanager
-        def display(run, depth, *, private_lease):
+        def display(run, depth, *, private_lease, role_handoff):
             self.assertEqual((run, depth), (output.parent, 16))
+            self.assertTrue(role_handoff)
             live["value"] = True
             private_lease(lambda: live["value"])
             try:
-                yield
+                yield expected_handoff
             finally:
                 live["value"] = mode == "survives_teardown"
             if mode == "cleanup_failed":
                 raise RuntimeError("cleanup failed")
 
-        def sample(*args):
+        def sample(*args, handoff):
+            self.assertIs(handoff, expected_handoff)
             if mode == "lost_during_sample":
                 live["value"] = False
             return ("fixed generated row",)
