@@ -20,15 +20,17 @@
 //!   - Frame 10: Fixed FRONT wipe (`wipe_type = 1`) + `wipe.over` overlay
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use siglus_scene_vm::assets::RgbaImage;
+use siglus_scene_vm::emote::SiglusEmoteRuntime;
 use siglus_scene_vm::image_manager::{ImageHandle, ImageManager};
 use siglus_scene_vm::layer::{
     ClipRect, RenderFrame, RenderSprite, Sprite, SpriteBlend, SpriteFit, SpriteSizeMode,
@@ -36,9 +38,7 @@ use siglus_scene_vm::layer::{
 };
 use siglus_scene_vm::render::Renderer;
 use siglus_scene_vm::runtime::FrameCaptureBackend;
-use std::collections::BTreeMap;
-
-use siglus_scene_vm::emote::SiglusEmoteRuntime;
+use siglus_scene_vm::text_render::{PositionedTextGlyph, TextRenderer, TextStyle};
 use urgal_siglus_core::render_backend::{hash_rgba_image, translate_siglus_render_frame};
 use urgal_siglus_core::synthetic_psb::{
     build_emote_feature_matrix_packets, build_synthetic_emote_psb_mdf,
@@ -192,7 +192,7 @@ fn make_video_yuv420_frame(width: u32, height: u32) -> RgbaImage {
         }
     }
 
-    let mut img = RgbaImage::new(width, height);
+    let mut rgba = vec![0u8; w * h * 4];
     for py in 0..h {
         for px in 0..w {
             let y = f32::from(y_plane[py * w + px]) - 16.0;
@@ -203,10 +203,17 @@ fn make_video_yuv420_frame(width: u32, height: u32) -> RgbaImage {
                 .round()
                 .clamp(0.0, 255.0) as u8;
             let b = (1.164 * y + 2.017 * u).round().clamp(0.0, 255.0) as u8;
-            img.put_pixel(px as u32, py as u32, Rgba([r, g, b, 255]));
+            let idx = (py * w + px) * 4;
+            rgba[idx..idx + 4].copy_from_slice(&[r, g, b, 255]);
         }
     }
-    img
+    RgbaImage {
+        width,
+        height,
+        center_x: 0,
+        center_y: 0,
+        rgba,
+    }
 }
 
 /// Rasterize real TrueType base text + Ruby (furigana) annotations through upstream
@@ -391,7 +398,7 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
     let sp_mask = images.insert_image(make_sprite_mask(24, 24));
     let glyph_a = images.insert_image(make_glyph_bitmap());
 
-    let handles = vec![
+    let mut handles = vec![
         bg_slate.clone(),
         fg_coral.clone(),
         fg_mint.clone(),

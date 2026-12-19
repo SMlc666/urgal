@@ -258,7 +258,9 @@ snapshot_tracked_hashes() {
   (
     cd "$repo_root"
     while IFS= read -r -d '' path; do
-      sha256sum -- "$path"
+      if [ -f "$path" ]; then
+        sha256sum -- "$path"
+      fi
     done < <(git ls-files -z)
   )
 }
