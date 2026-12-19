@@ -5,12 +5,15 @@
 #include <windows.h>
 #include <roapi.h>
 #include <d3d11.h>
+#include <dwmapi.h>
 #include <windows.graphics.capture.interop.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Capture.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 #include <cstdint>
+#include <cwchar>
+#include <string>
 #include <memory>
 
 namespace {
@@ -38,6 +41,12 @@ bool owns_canvas(HWND window) noexcept
 struct Capture {
     HWND window{};
     bool apartment{};
+    HANDLE child{};  // Borrowed solely from the coordinator's generated launch.
+    DWORD gui{};
+    std::uint64_t creation{};
+    std::wstring title;
+    RECT visible{};
+    POINT origin{};
     winrt::com_ptr<ID3D11DeviceContext> context;
     winrt::com_ptr<ID3D11Texture2D> staging;
     GraphicsCaptureItem item{nullptr};
@@ -54,10 +63,70 @@ struct Capture {
         if (apartment) RoUninitialize();
     }
 
+    bool child_bounds(RECT& frame, POINT& client_origin) const noexcept
+    {
+        DWORD owner{}, here{}, there{}, hidden{};
+        FILETIME born{}, exit{}, kernel{}, user{};
+        GUITHREADINFO info{};
+        info.cbSize = sizeof(info);
+        wchar_t actual[64]{};
+        RECT client{};
+        POINT edge{width, height};
+        const auto pid = GetProcessId(child);
+        return pid && pid != GetCurrentProcessId() && gui &&
+            WaitForSingleObject(child, 0) == WAIT_TIMEOUT &&
+            GetProcessTimes(child, &born, &exit, &kernel, &user) &&
+            ((std::uint64_t(born.dwHighDateTime) << 32) | born.dwLowDateTime) == creation &&
+            ProcessIdToSessionId(pid, &there) && there &&
+            ProcessIdToSessionId(GetCurrentProcessId(), &here) && here == there &&
+            GetForegroundWindow() == window && GetWindowThreadProcessId(window, &owner) == gui && owner == pid &&
+            IsWindowVisible(window) && !IsIconic(window) && GetAncestor(window, GA_ROOT) == window &&
+            (GetWindowLongPtrW(window, GWL_STYLE) & WS_CAPTION) &&
+            GetGUIThreadInfo(gui, &info) && info.hwndActive == window && info.hwndFocus == window &&
+            !info.flags && !info.hwndCapture &&
+            GetWindowTextW(window, actual, ARRAYSIZE(actual)) && title == actual &&
+            SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &hidden, sizeof(hidden))) && !hidden &&
+            SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame))) &&
+            GetClientRect(window, &client) && !client.left && !client.top &&
+            client.right == width && client.bottom == height &&
+            ClientToScreen(window, &client_origin) && ClientToScreen(window, &edge) &&
+            edge.x - client_origin.x == width && edge.y - client_origin.y == height &&
+            client_origin.x >= frame.left && client_origin.y > frame.top && edge.x <= frame.right &&
+            edge.y <= frame.bottom && frame.right - frame.left <= width + 256 &&
+            frame.bottom - frame.top <= height + 256 && GetForegroundWindow() == window;
+    }
+
+    bool owns_target() const noexcept
+    {
+        if (!child) return owns_canvas(window);
+        RECT frame{};
+        POINT client{};
+        return child_bounds(frame, client) && EqualRect(&frame, &visible) &&
+            client.x == origin.x && client.y == origin.y;
+    }
+
+    LONG capture_width() const noexcept { return child ? visible.right - visible.left : width; }
+    LONG capture_height() const noexcept { return child ? visible.bottom - visible.top : height; }
+
+    bool start_child(HANDLE process, std::uint64_t born, HWND target, DWORD thread, const wchar_t* caption)
+    {
+        constexpr wchar_t prefix[] = L"Urgal WGC child ";
+        constexpr auto n = ARRAYSIZE(prefix) - 1;
+        if (!process || !born || !target || !caption || std::wcslen(caption) != n + 32 ||
+            std::wcsncmp(caption, prefix, n) || std::wcsspn(caption + n, L"0123456789abcdef") != 32)
+            return false;
+        child = process;
+        creation = born;
+        window = target;
+        gui = thread;
+        title = caption;
+        return child_bounds(visible, origin) && start(target);
+    }
+
     bool start(HWND target)
     {
         window = target;
-        if (!owns_canvas(window)) return false;
+        if (!owns_target()) return false;
         winrt::check_hresult(RoInitialize(RO_INIT_SINGLETHREADED));
         apartment = true;
         if (!GraphicsCaptureSession::IsSupported()) return false;
@@ -66,7 +135,7 @@ struct Capture {
         winrt::check_hresult(interop->CreateForWindow(window,
             winrt::guid_of<IGraphicsCaptureItem>(), reinterpret_cast<void**>(winrt::put_abi(item))));
         auto size = item.Size();
-        if (size.Width != width || size.Height != height) return false;
+        if (size.Width != capture_width() || size.Height != capture_height()) return false;
 
         winrt::com_ptr<ID3D11Device> d3d;
         auto flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
@@ -85,7 +154,7 @@ struct Capture {
         auto device = projected.as<IDirect3DDevice>();
 
         D3D11_TEXTURE2D_DESC descriptor{};
-        descriptor.Width = patch * probe_count;
+        descriptor.Width = (patch + (child ? 1u : 0u)) * probe_count;
         descriptor.Height = patch;
         descriptor.MipLevels = descriptor.ArraySize = descriptor.SampleDesc.Count = 1;
         descriptor.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -105,44 +174,51 @@ struct Capture {
 
     int read(std::int64_t* source100ns, std::int64_t* readQpc, std::uint32_t* colors)
     {
-        if (!owns_canvas(window)) return -1;
+        if (!owns_target()) return -1;
         auto frame = pool.TryGetNextFrame();
         if (!frame) return 0;
         auto size = frame.ContentSize();
         const auto source = frame.SystemRelativeTime().count();
-        if (size.Width != width || size.Height != height || source <= 0) return -1;
+        if (size.Width != capture_width() || size.Height != capture_height() || source <= 0) return -1;
         using Access = ::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess;
         auto access = frame.Surface().as<Access>();
         winrt::com_ptr<ID3D11Texture2D> texture;
         winrt::check_hresult(access->GetInterface(__uuidof(ID3D11Texture2D), texture.put_void()));
         D3D11_TEXTURE2D_DESC descriptor{};
         texture->GetDesc(&descriptor);
-        if (descriptor.Width != width || descriptor.Height != height ||
+        if (descriptor.Width != static_cast<UINT>(capture_width()) ||
+            descriptor.Height != static_cast<UINT>(capture_height()) ||
             descriptor.Format != DXGI_FORMAT_B8G8R8A8_UNORM || descriptor.SampleDesc.Count != 1) return -1;
 
+        const LONG ox = child ? origin.x - visible.left : 0;
+        const LONG oy = child ? origin.y - visible.top : 0;
+        const UINT stride = patch + (child ? 1u : 0u); // one extra column for intentional +1 crop
         for (UINT i = 0; i < probe_count; ++i) {
-            const auto x = static_cast<UINT>(probes[i].x - 1);
-            const auto y = static_cast<UINT>(probes[i].y - 1);
-            D3D11_BOX roi{x, y, 0, x + patch, y + patch, 1};
-            context->CopySubresourceRegion(staging.get(), 0, i * patch, 0, 0, texture.get(), 0, &roi);
+            const auto x = static_cast<UINT>(ox + probes[i].x - 1);
+            const auto y = static_cast<UINT>(oy + probes[i].y - 1);
+            D3D11_BOX roi{x, y, 0, x + stride, y + patch, 1};
+            context->CopySubresourceRegion(staging.get(), 0, i * stride, 0, 0, texture.get(), 0, &roi);
         }
         D3D11_MAPPED_SUBRESOURCE mapping{};
         winrt::check_hresult(context->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapping));
         auto bytes = static_cast<const std::uint8_t*>(mapping.pData);
-        if (!bytes || mapping.RowPitch < patch * probe_count * 4) {
+        if (!bytes || mapping.RowPitch < stride * probe_count * 4) {
             context->Unmap(staging.get(), 0);
             return -1;
         }
         for (UINT i = 0; i < probe_count; ++i)
             for (UINT y = 0; y < patch; ++y)
                 for (UINT x = 0; x < patch; ++x) {
-                    const auto p = bytes + y * mapping.RowPitch + (i * patch + x) * 4;
-                    colors[(i * patch + y) * patch + x] =
-                        (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[1]) << 8) | p[0];
+                    const auto p = bytes + y * mapping.RowPitch + (i * stride + x) * 4;
+                    const auto pos = (i * patch + y) * patch + x;
+                    colors[pos] = (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[1]) << 8) | p[0];
+                    if (child)
+                        colors[sample_count + pos] =
+                            (std::uint32_t(p[6]) << 16) | (std::uint32_t(p[5]) << 8) | p[4];
                 }
         context->Unmap(staging.get(), 0);
         LARGE_INTEGER completed{};
-        if (!QueryPerformanceCounter(&completed) || !owns_canvas(window)) return -1;
+        if (!QueryPerformanceCounter(&completed) || !owns_target()) return -1;
         *source100ns = source;
         *readQpc = completed.QuadPart;
         return 1;
@@ -158,11 +234,25 @@ extern "C" __declspec(dllexport) Capture* __cdecl UrgalWgcOpen(HWND window) noex
     } catch (...) { return nullptr; }
 }
 
+extern "C" __declspec(dllexport) Capture* __cdecl UrgalWgcOpenChild(
+    HANDLE child, std::uint64_t born, HWND target, DWORD thread, const wchar_t* title) noexcept
+{
+    try {
+        auto capture = std::make_unique<Capture>();
+        return capture->start_child(child, born, target, thread, title) ? capture.release() : nullptr;
+    } catch (...) { return nullptr; }
+}
+
+extern "C" __declspec(dllexport) int __cdecl UrgalWgcChildOwned(Capture* capture) noexcept
+{
+    return capture && capture->child && capture->owns_target();
+}
+
 extern "C" __declspec(dllexport) int __cdecl UrgalWgcRead(
     Capture* capture, std::int64_t* source100ns, std::int64_t* readQpc,
     std::uint32_t* colors, std::size_t count) noexcept
 {
-    if (!capture || !source100ns || !readQpc || !colors || count != sample_count) return -1;
+    if (!capture || !source100ns || !readQpc || !colors || count != sample_count * (capture->child ? 2 : 1)) return -1;
     try { return capture->read(source100ns, readQpc, colors); }
     catch (...) { return -1; }
 }

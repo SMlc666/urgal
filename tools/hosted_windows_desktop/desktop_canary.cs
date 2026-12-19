@@ -2,6 +2,8 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Globalization;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -10,6 +12,7 @@ using System.Windows.Forms;
 // No assets, arbitrary targets, display switches, or emitted screen contents.
 public static class UrgalDesktopCanary
 {
+    private const string ChildTitle = "Urgal WGC child ";
     private const int CanvasWidth = 640, CanvasHeight = 480;
     private const int X = CanvasWidth / 2, Y = CanvasHeight / 2;
     private const uint LeftDown = 0x0002, LeftUp = 0x0004;
@@ -76,6 +79,8 @@ public static class UrgalDesktopCanary
     private struct UserObjectFlags { public int Inherit, Reserved; public uint Flags; }
 
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("kernel32.dll")] private static extern bool GetProcessTimes(
+        IntPtr process, out long creation, out long exit, out long kernel, out long user);
     [DllImport("user32.dll")] private static extern IntPtr GetProcessWindowStation();
     [DllImport("user32.dll")] private static extern IntPtr GetThreadDesktop(uint id);
     [DllImport("user32.dll")] private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
@@ -108,21 +113,22 @@ public static class UrgalDesktopCanary
     {
         private readonly int token;
         private readonly bool keyOnly;
-        private readonly bool clockWitness;
+        private readonly bool clockWitness, captioned;
         private bool secondPaint;
         public long Release;
         public bool Armed, Unexpected;
         public int Downs, Ups;
-        public Fixture(Point location, int inputToken, bool keyboard, bool wgc)
+        public Fixture(Point location, int inputToken, bool keyboard, bool wgc, string title = null)
         {
             token = inputToken;
             keyOnly = keyboard;
             clockWitness = wgc;
             AutoScaleMode = AutoScaleMode.None;
-            FormBorderStyle = FormBorderStyle.None;
+            captioned = title != null;
+            FormBorderStyle = captioned ? FormBorderStyle.FixedSingle : FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             ShowInTaskbar = false;
-            Text = "Urgal synthetic desktop canary";
+            Text = title ?? "Urgal synthetic desktop canary";
             ClientSize = new Size(CanvasWidth, CanvasHeight);
             Location = location;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
@@ -132,10 +138,12 @@ public static class UrgalDesktopCanary
         protected override void OnPaint(PaintEventArgs e)
         {
             int[] palette = secondPaint ? AfterSecond : Ups == 1 ? After : Before;
+            if (captioned) e.Graphics.Clear(Color.FromArgb(16, 16, 16));
             for (int i = 0; i < palette.Length; ++i)
             {
                 using (SolidBrush fill = new SolidBrush(Color.FromArgb(unchecked((int)0xff000000) | palette[i])))
-                    e.Graphics.FillRectangle(fill, i % 2 * X, i / 2 * Y, X, Y);
+                    if (captioned) e.Graphics.FillRectangle(fill, Probes[i].X - 1, Probes[i].Y - 1, 3, 3);
+                    else e.Graphics.FillRectangle(fill, i % 2 * X, i / 2 * Y, X, Y);
             }
         }
 
@@ -191,7 +199,7 @@ public static class UrgalDesktopCanary
         }
     }
 
-    private static bool Interactive()
+    private static bool Interactive(uint gui = 0)
     {
         const int UoiFlags = 1, UoiName = 2;
         const uint WsfVisible = 1, DesktopReadObjects = 1;
@@ -216,7 +224,9 @@ public static class UrgalDesktopCanary
             var b = new StringBuilder(128);
             return DesktopName(thread, UoiName, a, 256, out needed) &&
                    DesktopName(input, UoiName, b, 256, out needed) &&
-                   a.Length != 0 && String.Equals(a.ToString(), b.ToString(), StringComparison.Ordinal);
+                   a.Length != 0 && String.Equals(a.ToString(), b.ToString(), StringComparison.Ordinal) &&
+                   (gui == 0 || (DesktopName(GetThreadDesktop(gui), UoiName, b, 256, out needed) &&
+                                String.Equals(a.ToString(), b.ToString(), StringComparison.Ordinal)));
         }
         finally { CloseDesktop(input); }
     }
@@ -360,11 +370,16 @@ public static class UrgalDesktopCanary
         } };
     }
 
-    // Fixed-function bridge: the target must be the same UI thread's fixture.
+    // Fixed-function bridge for the fixture or its single generated sibling launch.
     private sealed class WgcReader : IDisposable
     {
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate IntPtr OpenCapture(IntPtr window);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+        private delegate IntPtr OpenChild(IntPtr process, long born, IntPtr window, uint gui,
+                                          [MarshalAs(UnmanagedType.LPWStr)] string title);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int OwnedChild(IntPtr capture);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int ReadCapture(IntPtr capture, out long source100ns, out long readQpc,
                                          [Out] int[] colors, UIntPtr count);
@@ -380,6 +395,7 @@ public static class UrgalDesktopCanary
         private IntPtr library, handle;
         private ReadCapture read;
         private CloseCapture close;
+        private OwnedChild childOwned;
 
         private Delegate Export(string name, Type type)
         {
@@ -389,7 +405,8 @@ public static class UrgalDesktopCanary
             return Marshal.GetDelegateForFunctionPointer(address, type);
         }
 
-        public static WgcReader Open(string path, IntPtr hwnd)
+        public static WgcReader Open(string path, IntPtr hwnd, IntPtr process = default(IntPtr),
+                                     long born = 0, uint gui = 0, string title = null)
         {
             var capture = new WgcReader();
             try
@@ -398,10 +415,16 @@ public static class UrgalDesktopCanary
                 capture.library = LoadLibraryExW(System.IO.Path.GetFullPath(path), IntPtr.Zero, 0x900);
                 if (capture.library != IntPtr.Zero)
                 {
-                    var open = (OpenCapture)capture.Export("UrgalWgcOpen", typeof(OpenCapture));
                     capture.read = (ReadCapture)capture.Export("UrgalWgcRead", typeof(ReadCapture));
                     capture.close = (CloseCapture)capture.Export("UrgalWgcClose", typeof(CloseCapture));
-                    capture.handle = open(hwnd);
+                    if (process == IntPtr.Zero)
+                        capture.handle = ((OpenCapture)capture.Export("UrgalWgcOpen", typeof(OpenCapture)))(hwnd);
+                    else
+                    {
+                        capture.childOwned = (OwnedChild)capture.Export("UrgalWgcChildOwned", typeof(OwnedChild));
+                        capture.handle = ((OpenChild)capture.Export("UrgalWgcOpenChild", typeof(OpenChild)))(
+                            process, born, hwnd, gui, title);
+                    }
                     if (capture.handle != IntPtr.Zero)
                         return capture;
                 }
@@ -411,14 +434,33 @@ public static class UrgalDesktopCanary
             return null;
         }
 
+        public bool ChildOwned(uint gui)
+        {
+            return childOwned != null && Interactive(gui) && childOwned(handle) == 1;
+        }
+
         public int Read(out WgcFrame frame)
         {
             frame = new WgcFrame();
-            var colors = new int[Probes.Length * 9];
+            int n = Probes.Length * 9;
+            var colors = new int[childOwned == null ? n : n * 2];
             long source, readQpc;
             int result = read(handle, out source, out readQpc, colors, new UIntPtr((uint)colors.Length));
             if (result == 1)
-                frame = new WgcFrame(source, Qpc100ns(readQpc, Stopwatch.Frequency), Classify(colors));
+            {
+                var patch = colors;
+                if (childOwned != null)
+                {
+                    patch = new int[n];
+                    Array.Copy(colors, patch, n);
+                }
+                frame = new WgcFrame(source, Qpc100ns(readQpc, Stopwatch.Frequency), Classify(patch));
+                if (childOwned != null)
+                {
+                    Array.Copy(colors, n, patch, 0, n);
+                    frame.Shifted = Classify(patch);
+                }
+            }
             return result;
         }
 
@@ -441,11 +483,13 @@ public static class UrgalDesktopCanary
     {
         public readonly long Source, ReadCompleted;
         public readonly Marker Paint;
+        public Marker Shifted;
         public WgcFrame(long source, long read, Marker paint)
         {
             Source = source;
             ReadCompleted = read;
             Paint = paint;
+            Shifted = Marker.Unverified;
         }
     }
 
@@ -748,6 +792,140 @@ public static class UrgalDesktopCanary
             return Result.InternalError;
         }
     }
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        if (!Interactive()) return 2;
+        IntPtr previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        if (previous == IntPtr.Zero) return 2;
+        try
+        {
+            if (args.Length == 1 && args[0] == "--coordinate")
+            {
+                Console.WriteLine(ChildTest());
+                return 0; // Wrapper maps only the fixed enum to a successful run.
+            }
+            Guid nonce;
+            int token;
+            if (args.Length != 2 || !Guid.TryParseExact(args[0], "N", out nonce) ||
+                !Int32.TryParse(args[1], NumberStyles.None, CultureInfo.InvariantCulture, out token) || token <= 0)
+                return 2;
+            Screen primary = Screen.PrimaryScreen;
+            if (primary == null) return 2;
+            Rectangle area = primary.WorkingArea;
+            if (area.Width < CanvasWidth + 128 || area.Height < CanvasHeight + 128) return 2;
+            var point = new Point(area.Left + (area.Width - CanvasWidth) / 2,
+                                  area.Top + (area.Height - CanvasHeight) / 2);
+            using (var form = new Fixture(point, token, true, true, ChildTitle + nonce.ToString("N")))
+            {
+                form.Show(); // No forced focus, desktop or elevation.
+                form.Armed = true;
+                var timer = Stopwatch.StartNew();
+                bool reported = false;
+                while (!form.IsDisposed && !form.Unexpected && timer.ElapsedMilliseconds < 12000)
+                {
+                    Application.DoEvents();
+                    if (!reported && !form.Unexpected && form.Downs == 1 && form.Ups == 1)
+                    {
+                        long release = form.Release;
+                        Console.WriteLine(release.ToString(CultureInfo.InvariantCulture));
+                        reported = true;
+                    }
+                    Thread.Sleep(5);
+                }
+                return 2; // Only the coordinator can issue a passing result.
+            }
+        }
+        catch (Exception) { return 2; }
+        finally { SetThreadDpiAwarenessContext(previous); }
+    }
+
+    private static Result ChildTest()
+    {
+        if (RunWgc(true, null) != Result.SelfcheckPassed || !Stopwatch.IsHighResolution)
+            return Result.ControlProofFailed;
+        string executable = typeof(UrgalDesktopCanary).Assembly.Location;
+        string library = Path.Combine(Path.GetDirectoryName(executable), "urgal_wgc_canary.dll");
+        string nonce = Guid.NewGuid().ToString("N");
+        int token = Math.Max(1, Guid.NewGuid().GetHashCode() & 0x7fffffff);
+        using (Process child = Process.Start(new ProcessStartInfo(executable,
+            nonce + " " + token.ToString(CultureInfo.InvariantCulture)) {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true }))
+        {
+            try { return ChildProof(child, library, token, ChildTitle + nonce); }
+            finally
+            {
+                if (!child.HasExited) child.Kill();
+                child.WaitForExit(1000);
+            }
+        }
+    }
+
+    private static Result ChildProof(Process child, string library, int token, string title)
+    {
+        IntPtr process = child.Handle, hwnd = IntPtr.Zero;
+        long born, exit, kernel, user;
+        if (!GetProcessTimes(process, out born, out exit, out kernel, out user) || born <= 0)
+            return Result.WindowUnverified;
+        uint gui = 0;
+        var startup = Stopwatch.StartNew();
+        while (!child.HasExited && startup.ElapsedMilliseconds < 3000)
+        {
+            uint owner;
+            hwnd = GetForegroundWindow();
+            gui = GetWindowThreadProcessId(hwnd, out owner);
+            if (gui != 0 && owner == (uint)child.Id) break;
+            gui = 0;
+            Thread.Sleep(20);
+        }
+        if (gui == 0 || !Interactive(gui)) return Result.WindowUnverified;
+        string other = title.Substring(0, title.Length - 1) + (title.EndsWith("a", StringComparison.Ordinal) ? "b" : "a");
+        using (var wrong = WgcReader.Open(library, hwnd, process, born, gui, other))
+            if (wrong != null) return Result.ControlProofFailed;
+        using (var capture = WgcReader.Open(library, hwnd, process, born, gui, title))
+        {
+            if (capture == null) return Result.CaptureUnavailable;
+            WgcFrame baseline, after;
+            if (!ChildFrame(capture, gui, Marker.Before, 0, out baseline)) return Result.BaselineUnverified;
+            if (!LReady() || !capture.ChildOwned(gui)) return Result.InputGuardRejected;
+            var pair = new[] { Keyboard(false, token), Keyboard(true, token) };
+            int size = Marshal.SizeOf(typeof(Input));
+            long submit = Now100ns();
+            uint sent = SendInput(2, pair, size);
+            if (sent != 2)
+            {
+                if (sent == 1 && capture.ChildOwned(gui)) SendInput(1, new[] { pair[1] }, size);
+                return Result.InputInjectionFailed;
+            }
+            // This is the child's accepted key-up timestamp, not the pipe receipt time.
+            var line = child.StandardOutput.ReadLineAsync();
+            long release;
+            if (!line.Wait(1200) ||
+                !Int64.TryParse(line.Result, NumberStyles.None, CultureInfo.InvariantCulture, out release) ||
+                !Later(release, submit) || !Later(submit, baseline.ReadCompleted))
+                return Result.InputUnreceived;
+            if (!ChildFrame(capture, gui, Marker.After, release, out after)) return Result.CaptureClockUnverified;
+            if (baseline.Shifted != Marker.Unverified || after.Shifted != Marker.Unverified ||
+                Fresh(new WgcFrame(baseline.Source, after.ReadCompleted, Marker.After), Marker.After, release))
+                return Result.ControlProofFailed;
+            return Result.Verified;
+        }
+    }
+
+    private static bool ChildFrame(WgcReader capture, uint gui, Marker expected, long after, out WgcFrame frame)
+    {
+        var limit = Stopwatch.StartNew();
+        while (limit.ElapsedMilliseconds < 1800 && capture.ChildOwned(gui))
+        {
+            int code = capture.Read(out frame);
+            if (code < 0 || !capture.ChildOwned(gui)) break;
+            if (code == 1 && Fresh(frame, expected, after)) return true;
+            Thread.Sleep(8);
+        }
+        frame = new WgcFrame();
+        return false;
+    }
+
     public static Result RunWgc(bool selfcheckOnly, string library)
     {
         try

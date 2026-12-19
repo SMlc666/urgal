@@ -581,6 +581,10 @@ jobs:
         timeout-minutes: 4
         shell: cmd
         run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1 -WgcKey
+      - name: Qualify compositor capture of one captioned generated child
+        timeout-minutes: 4
+        shell: cmd
+        run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1 -WgcChild
 
   endpoint:
     needs: route

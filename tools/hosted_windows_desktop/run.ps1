@@ -1,4 +1,4 @@
-param([switch] $SelfcheckOnly, [switch] $KeyOnly, [switch] $WgcKey)
+param([switch] $SelfcheckOnly, [switch] $KeyOnly, [switch] $WgcKey, [switch] $WgcChild)
 
 $ErrorActionPreference = 'Stop'
 $code = 2
@@ -10,7 +10,7 @@ function Write-WgcBuildDiagnostics($log) {
     # Select only primary compiler errors, not source locations, template
     # traces, or arbitrary tool lines. Redact a path and everything after it
     # before printing a bounded single-line message from the generated build.
-    $diagnostic = '(?:^|:\s*)(?:fatal\s+)?error\s+((?:C|LNK)\d{4}):\s*(.*)$'
+    $diagnostic = '(?:^|:\s*)(?:fatal\s+)?error\s+((?:CS?|LNK)\d{4}):\s*(.*)$'
     $seen = @{}
     $printed = 0
     foreach ($line in (Get-Content -LiteralPath $log -TotalCount 256)) {
@@ -48,10 +48,10 @@ function Build-WgcHelper($directory) {
         # C++20 uses standard coroutines rather than MSVC's removed experimental headers.
         # Link the SDK's WinRT umbrella and the OLE error/string ABI explicitly.
         # Generated-only helper. No installed dependency, and no writes to the checkout.
-        & cl.exe /nologo /LD /std:c++20 /EHsc /W4 /permissive- /O2 /D_WIN32_WINNT=0x0A00 "/I$projection" $inputFile /link "/OUT:$dll" d3d11.lib windowsapp.lib oleaut32.lib user32.lib *> compiler.log
+        & cl.exe /nologo /LD /std:c++20 /EHsc /W4 /permissive- /O2 /D_WIN32_WINNT=0x0A00 "/I$projection" $inputFile /link "/OUT:$dll" d3d11.lib windowsapp.lib oleaut32.lib user32.lib dwmapi.lib *> compiler.log
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $dll)) {
             # Stable error codes and bounded primary errors from this generated build.
-            $codes = @(Select-String -Path compiler.log -Pattern '\b(?:C|LNK)[0-9]{4}\b' -AllMatches |
+            $codes = @(Select-String -Path compiler.log -Pattern '\b(?:CS?|LNK)[0-9]{4}\b' -AllMatches |
                 ForEach-Object { $_.Matches.Value } | Select-Object -Unique -First 8)
             if ($codes.Count -gt 0) { [Console]::WriteLine('WINDOWS_WGC_BUILD_CODES=' + ($codes -join ',')) }
             Write-WgcBuildDiagnostics 'compiler.log'
@@ -63,30 +63,45 @@ function Build-WgcHelper($directory) {
     }
 }
 
+$wgc = $WgcKey.IsPresent -or $WgcChild.IsPresent
+$label = if ($WgcChild.IsPresent) { 'WINDOWS_DESKTOP_WGC_CHILD_CANARY' } elseif ($WgcKey.IsPresent) { 'WINDOWS_DESKTOP_WGC_KEY_CANARY' } elseif ($KeyOnly.IsPresent) { 'WINDOWS_DESKTOP_KEY_CANARY' } else { 'WINDOWS_DESKTOP_CANARY' }
 try {
-    if ($WgcKey.IsPresent -and $KeyOnly.IsPresent) { throw 'select only one input mode' }
-    Add-Type -Path "$PSScriptRoot\desktop_canary.cs" -ReferencedAssemblies @(
-        'System.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll'
-    )
-    if ($WgcKey.IsPresent) {
-        if (-not $SelfcheckOnly.IsPresent) {
-            $scratch = Join-Path ([IO.Path]::GetTempPath()) ('urgal-wgc-' + [Guid]::NewGuid().ToString('N'))
-            [void][IO.Directory]::CreateDirectory($scratch)
-            try { $library = Build-WgcHelper $scratch }
-            catch {
-                [Console]::WriteLine('WINDOWS_DESKTOP_WGC_KEY_CANARY=compiler_unavailable controls_rejected=not_verified scope=synthetic_fixture ORIGINAL_PAIR=NOT_RUN')
-                exit 2
+    if (([int]$WgcKey.IsPresent + [int]$WgcChild.IsPresent + [int]$KeyOnly.IsPresent) -gt 1) { throw 'select only one input mode' }
+    $source = Join-Path $PSScriptRoot 'desktop_canary.cs'
+    if ($wgc -and !$SelfcheckOnly.IsPresent) {
+        $scratch = Join-Path ([IO.Path]::GetTempPath()) ('urgal-wgc-' + [Guid]::NewGuid().ToString('N'))
+        [void][IO.Directory]::CreateDirectory($scratch)
+        try {
+            $library = Build-WgcHelper $scratch
+            if ($WgcChild.IsPresent) {
+                $child = Join-Path $scratch 'urgal_wgc_fixture.exe'
+                $csc = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
+                $compileLog = Join-Path $scratch 'fixture-compiler.log'
+                & $csc /nologo /platform:x64 /target:exe /langversion:5 /warnaserror "/out:$child" /r:System.Drawing.dll /r:System.Windows.Forms.dll $source *> $compileLog
+                if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $child)) {
+                    Write-WgcBuildDiagnostics $compileLog
+                    throw 'fixture compilation failed'
+                }
             }
+        } catch {
+            [Console]::WriteLine("$label=compiler_unavailable controls_rejected=not_verified scope=synthetic_fixture ORIGINAL_PAIR=NOT_RUN")
+            exit 2
         }
-        $result = [UrgalDesktopCanary]::RunWgc($SelfcheckOnly.IsPresent, $library)
+    }
+    if ($WgcChild.IsPresent -and !$SelfcheckOnly.IsPresent) {
+        $result = & $child --coordinate
+        if ($LASTEXITCODE -ne 0 -or $result -isnot [string]) { throw 'fixture coordinator unavailable' }
     } else {
-        $result = [UrgalDesktopCanary]::Run($SelfcheckOnly.IsPresent, $KeyOnly.IsPresent)
+        Add-Type -Path $source -ReferencedAssemblies @('System.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll')
+        $result = if ($wgc) { [UrgalDesktopCanary]::RunWgc($SelfcheckOnly.IsPresent, $library) } else {
+            [UrgalDesktopCanary]::Run($SelfcheckOnly.IsPresent, $KeyOnly.IsPresent)
+        }
     }
     switch ($result.ToString()) {
         'SelfcheckPassed' { $status = 'selfcheck_passed'; $code = 0 }
         'Verified' {
-            $status = if ($WgcKey.IsPresent) { 'source_frame_and_input_verified' } else { 'screen_and_input_verified' }
-            $controls = if ($WgcKey.IsPresent) { 'missing_input,stale_source_stamp,wrong_client_extent' } else { 'missing_input,stale_capture' }
+            $status = if ($wgc) { 'source_frame_and_input_verified' } else { 'screen_and_input_verified' }
+            $controls = if ($WgcChild.IsPresent) { 'wrong_child_title,shifted_client_crop,stale_source_stamp' } elseif ($wgc) { 'missing_input,stale_source_stamp,wrong_client_extent' } else { 'missing_input,stale_capture' }
             $code = 0
         }
         'NotInteractive' { $status = 'not_interactive' }
@@ -107,6 +122,5 @@ try {
 } finally {
     if ($scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue }
 }
-$label = if ($WgcKey.IsPresent) { 'WINDOWS_DESKTOP_WGC_KEY_CANARY' } elseif ($KeyOnly.IsPresent) { 'WINDOWS_DESKTOP_KEY_CANARY' } else { 'WINDOWS_DESKTOP_CANARY' }
 [Console]::WriteLine("$label=$status controls_rejected=$controls scope=synthetic_fixture ORIGINAL_PAIR=NOT_RUN")
 exit $code

@@ -78,6 +78,17 @@ No RGB values, window identifiers, frame bytes, or pixels are logged. This
 is a synthesized qualification of the capture and timing boundary, not proof
 of a stock game's logical ticks or a physical scanout.
 
+The optional \`-WgcChild\` case uses the same generated Windows lane. One
+freshly compiled fixture launches one copy of itself, captioned, receives
+one ordinary L pair and reports the accepted release clock over stdout.
+The coordinator pins the live launch handle/creation time and the exact
+title/foreground HWND/GUI thread in the same desktop. It translates client
+coordinates using the physical visible frame bounds, then reads only four
+tiny regions. Both baseline and after must reject the same-frame one-pixel
+shift (one extra column per crop). This qualifies a generated captioned
+child only, not the original window or game. A pass is
+\`WINDOWS_DESKTOP_WGC_CHILD_CANARY=source_frame_and_input_verified\`.
+
 References: [owned HWND interop](https://learn.microsoft.com/en-us/windows/win32/api/windows.graphics.capture.interop/nf-windows-graphics-capture-interop-igraphicscaptureiteminterop-createforwindow),
 [manual capture and QPC time base](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture),
 and [compositor source timestamp](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.direct3d11captureframe.systemrelativetime?view=winrt-26100).
