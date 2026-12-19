@@ -15,13 +15,14 @@
 #include <cwchar>
 #include <string>
 #include <memory>
+#include "owned_client_crop.h"
 
 namespace {
 using namespace winrt::Windows::Graphics::Capture;
 using namespace winrt::Windows::Graphics::DirectX;
 using namespace winrt::Windows::Graphics::DirectX::Direct3D11;
 
-constexpr LONG width = 640, height = 480;
+constexpr LONG width = urgal_wgc::client_width, height = urgal_wgc::client_height;
 constexpr UINT patch = 3, probe_count = 4;
 constexpr POINT probes[] = {{64, 64}, {576, 64}, {64, 416}, {576, 416}};
 constexpr std::size_t sample_count = probe_count * patch * patch;
@@ -190,13 +191,18 @@ struct Capture {
             descriptor.Height != static_cast<UINT>(capture_height()) ||
             descriptor.Format != DXGI_FORMAT_B8G8R8A8_UNORM || descriptor.SampleDesc.Count != 1) return -1;
 
-        const LONG ox = child ? origin.x - visible.left : 0;
-        const LONG oy = child ? origin.y - visible.top : 0;
+        const auto physical = child ?
+            urgal_wgc::Box{visible.left, visible.top, visible.right, visible.bottom} :
+            urgal_wgc::Box{0, 0, width, height};
+        const auto anchor = child ? urgal_wgc::Point{origin.x, origin.y} : urgal_wgc::Point{0, 0};
         const UINT stride = patch + (child ? 1u : 0u); // one extra column for intentional +1 crop
         for (UINT i = 0; i < probe_count; ++i) {
-            const auto x = static_cast<UINT>(ox + probes[i].x - 1);
-            const auto y = static_cast<UINT>(oy + probes[i].y - 1);
-            D3D11_BOX roi{x, y, 0, x + stride, y + patch, 1};
+            const LONG x = probes[i].x - 1, y = probes[i].y - 1;
+            const auto translated = urgal_wgc::frame_crop(physical, anchor,
+                {x, y, x + static_cast<LONG>(stride), y + static_cast<LONG>(patch)});
+            if (!translated) return -1;
+            const D3D11_BOX roi{UINT(translated->left), UINT(translated->top), 0,
+                UINT(translated->right), UINT(translated->bottom), 1};
             context->CopySubresourceRegion(staging.get(), 0, i * stride, 0, 0, texture.get(), 0, &roi);
         }
         D3D11_MAPPED_SUBRESOURCE mapping{};
