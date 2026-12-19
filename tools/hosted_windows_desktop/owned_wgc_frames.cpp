@@ -34,6 +34,12 @@ constexpr unsigned char pin[] = {
 #endif
 static_assert(sizeof(pin) == 32);
 
+// Wire values only: never publish native diagnostics, identities or timing data.
+enum class Probe : int {
+    pair = 2, sample = 1, no_pair = 0, owner = -1, geometry = -2,
+    winrt = -3, capture = -4, frame = -5, source_clock = -6, read_clock = -7, internal = -8
+};
+
 constexpr bool clears(std::int64_t newer, std::int64_t older) noexcept
 {
     return older > 0 && newer > older && newer - older >= 2;
@@ -130,7 +136,7 @@ struct Session {
         if (old_dpi) SetThreadDpiAwarenessContext(old_dpi);
     }
 
-    bool bounds(RECT& frame, POINT& point) const noexcept
+    Probe bounds(RECT& frame, POINT& point) const noexcept
     {
         DWORD pid{}, here{}, there{}, hidden{};
         GUITHREADINFO gui{};
@@ -142,7 +148,7 @@ struct Session {
             const int n = GetWindowTextW(hwnd, caption, ARRAYSIZE(caption));
             return n > 0 && n < int(ARRAYSIZE(caption) - 1) && title == caption;
         };
-        return launch.live() && hwnd == GetForegroundWindow() && thread &&
+        const bool identity = launch.live() && hwnd == GetForegroundWindow() && thread &&
             GetWindowThreadProcessId(hwnd, &pid) == thread && pid == launch.pid &&
             ProcessIdToSessionId(pid, &there) && there &&
             ProcessIdToSessionId(GetCurrentProcessId(), &here) && here == there &&
@@ -150,22 +156,28 @@ struct Session {
             (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) &&
             GetGUIThreadInfo(thread, &gui) && gui.hwndActive == hwnd && gui.hwndFocus == hwnd &&
             !gui.flags && !gui.hwndCapture && read_title() &&
-            SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &hidden, sizeof(hidden))) && !hidden &&
+            SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &hidden, sizeof(hidden))) && !hidden;
+        if (!identity) return Probe::owner;
+        const bool physical =
             SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame))) &&
             GetClientRect(hwnd, &client) && !client.left && !client.top &&
             client.right == 640 && client.bottom == 480 &&
             ClientToScreen(hwnd, &point) && ClientToScreen(hwnd, &end) &&
             end.x - point.x == 640 && end.y - point.y == 480 &&
             point.x >= frame.left && point.y > frame.top && end.x <= frame.right && end.y <= frame.bottom &&
-            frame.right - frame.left <= 896 && frame.bottom - frame.top <= 736 &&
-            hwnd == GetForegroundWindow();
+            frame.right - frame.left <= 896 && frame.bottom - frame.top <= 736;
+        if (!physical) return Probe::geometry;
+        return hwnd == GetForegroundWindow() ? Probe::sample : Probe::owner;
     }
 
-    bool owned() const noexcept
+    Probe current() const noexcept
     {
         RECT frame{};
         POINT point{};
-        return bounds(frame, point) && EqualRect(&frame, &visible) && point.x == origin.x && point.y == origin.y;
+        const auto binding = bounds(frame, point);
+        if (binding != Probe::sample) return binding;
+        return EqualRect(&frame, &visible) && point.x == origin.x && point.y == origin.y ?
+            Probe::sample : Probe::geometry;
     }
 
     bool same_size(winrt::Windows::Graphics::SizeInt32 size) const noexcept
@@ -173,31 +185,37 @@ struct Session {
         return size.Width == visible.right - visible.left && size.Height == visible.bottom - visible.top;
     }
 
-    bool start(HWND target)
+    Probe start(HWND target)
     {
-        if (!target || target != GetForegroundWindow() || !launch.live()) return false;
+        if (!target || target != GetForegroundWindow() || !launch.live()) return Probe::owner;
         old_dpi = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        if (!old_dpi) return false;
+        if (!old_dpi) return Probe::geometry;
         DWORD pid{};
         hwnd = target;
         thread = GetWindowThreadProcessId(hwnd, &pid);
         wchar_t caption[64]{};
-        if (!thread || pid != launch.pid) return false;
+        if (!thread || pid != launch.pid) return Probe::owner;
         const int n = GetWindowTextW(hwnd, caption, ARRAYSIZE(caption));
-        if (n <= 0 || n >= int(ARRAYSIZE(caption) - 1)) return false;
+        if (n <= 0 || n >= int(ARRAYSIZE(caption) - 1)) return Probe::owner;
         title = caption;
 #ifdef URGAL_WGC_GENERATED
-        if (title != L"Urgal generated WGC title") return false;
+        if (title != L"Urgal generated WGC title") return Probe::owner;
 #endif
-        if (!bounds(visible, origin)) return false;
-        winrt::check_hresult(RoInitialize(RO_INIT_SINGLETHREADED));
+        const auto binding = bounds(visible, origin);
+        if (binding != Probe::sample) return binding;
+        if (FAILED(RoInitialize(RO_INIT_SINGLETHREADED))) return Probe::winrt;
         apartment = true;
-        if (!GraphicsCaptureSession::IsSupported()) return false;
+        try { return open_capture(); } catch (...) { return Probe::capture; }
+    }
+
+    Probe open_capture()
+    {
+        if (!GraphicsCaptureSession::IsSupported()) return Probe::capture;
         auto interop = winrt::get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
         winrt::check_hresult(interop->CreateForWindow(hwnd, winrt::guid_of<IGraphicsCaptureItem>(),
             reinterpret_cast<void**>(winrt::put_abi(item))));
         const auto size = item.Size();
-        if (!same_size(size)) return false;
+        if (!same_size(size)) return Probe::geometry;
 
         winrt::com_ptr<ID3D11Device> d3d;
         auto create = [&](D3D_DRIVER_TYPE driver) {
@@ -216,19 +234,25 @@ struct Session {
         capture = pool.CreateCaptureSession(item);
         capture.IsCursorCaptureEnabled(false);
         capture.StartCapture();
-        return owned();
+        return current();
     }
 
-    int next(std::int64_t lower, Sample& sample)
+    Probe next(std::int64_t lower, Sample& sample)
     {
-        if (!owned()) return -1;
-        auto frame = pool.TryGetNextFrame();
-        if (!frame) return 0;
-        const auto source = frame.SystemRelativeTime().count();
-        if (!same_size(frame.ContentSize()) || !frame.Surface() || !clears(source, lower) ||
-            !clears(qpc100ns(), source) || !owned()) return -1;
-        sample = {std::move(frame), source}; // Lifetime ends with the local consumer, not the session.
-        return 1;
+        const auto before = current();
+        if (before != Probe::sample) return before;
+        try {
+            auto frame = pool.TryGetNextFrame();
+            if (!frame) return Probe::no_pair;
+            const auto source = frame.SystemRelativeTime().count();
+            if (!same_size(frame.ContentSize()) || !frame.Surface()) return Probe::frame;
+            if (!clears(source, lower)) return Probe::source_clock;
+            if (!clears(qpc100ns(), source)) return Probe::read_clock;
+            const auto after = current();
+            if (after != Probe::sample) return after;
+            sample = {std::move(frame), source};
+            return Probe::sample;
+        } catch (...) { return Probe::frame; }
     }
 };
 }
@@ -244,22 +268,24 @@ extern "C" __declspec(dllexport) Launch* __cdecl UrgalWgcHoldTitle(DWORD pid, co
 extern "C" __declspec(dllexport) int __cdecl UrgalWgcTitleFrames(const Launch* launch, HWND title) noexcept
 {
     try {
-        if (!launch) return -1;
+        if (!launch) return int(Probe::owner);
         auto prior = qpc100ns();
+        if (!prior) return int(Probe::read_clock);
         const auto started = GetTickCount64();
         Session session(*launch);
-        if (!prior || !session.start(title)) return -1;
+        const auto startup = session.start(title);
+        if (startup != Probe::sample) return int(startup);
         int count = 0;
         while (GetTickCount64() - started < 1600) {
             Sample frame;
             const auto status = session.next(prior, frame);
-            if (status < 0) return -1;
-            if (!status) { Sleep(8); continue; }
+            if (status == Probe::no_pair) { Sleep(8); continue; }
+            if (status != Probe::sample) return int(status);
             prior = frame.source;
             if (++count == 2) break;
         }
-        return GetTickCount64() - started < 1600 && count == 2 ? 2 : 0;
-    } catch (...) { return -1; }
+        return int(GetTickCount64() - started < 1600 && count == 2 ? Probe::pair : Probe::no_pair);
+    } catch (...) { return int(Probe::internal); }
 }
 
 extern "C" __declspec(dllexport) void __cdecl UrgalWgcReleaseTitle(Launch* launch) noexcept { delete launch; }

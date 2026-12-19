@@ -557,10 +557,6 @@ jobs:
         timeout-minutes: 1
         shell: cmd
         run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1
-      - name: Qualify owned title compositor source with no injected input
-        timeout-minutes: 2
-        shell: cmd
-        run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools/hosted_windows_desktop/run.ps1 -WgcTitleGenerated
       - name: Install the exact native Windows imaging wheel
         timeout-minutes: 2
         shell: pwsh
@@ -577,6 +573,11 @@ jobs:
         timeout-minutes: 2
         shell: pwsh
         run: py -3.12 -B -m unittest discover -s tools/sr_runtime_observer -p "test_windows_*.py"
+      - name: Qualify owned title compositor source with no injected input
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        shell: cmd
+        run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools/hosted_windows_desktop/run.ps1 -WgcTitleGenerated
 
   endpoint:
     needs: route

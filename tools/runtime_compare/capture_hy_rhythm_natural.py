@@ -42,6 +42,20 @@ def _profile(game):
     return config
 
 
+def _title_wgc_status(status):
+    return {
+        0: "title_wgc_no_pair",
+        -1: "title_wgc_owner_unverified",
+        -2: "title_wgc_geometry_unverified",
+        -3: "title_wgc_winrt_unavailable",
+        -4: "title_wgc_capture_unavailable",
+        -5: "title_wgc_frame_unverified",
+        -6: "title_wgc_source_clock_unverified",
+        -7: "title_wgc_read_clock_unverified",
+        -8: "title_wgc_internal_unverified",
+    }.get(status, "title_wgc_unverified")
+
+
 class _TitleWgc:
     """Native scalar ABI; no frame or timestamp leaves the helper."""
     def __init__(self, library):
@@ -149,7 +163,7 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
             result = title_wgc.frames(held_title, window)
             if result == 2 and not unreadable():
                 return {"scope": "title_readiness", "fresh_frames": 2}, None
-            return None, ("title_wgc_no_pair" if result == 0 else "title_wgc_unverified")
+            return None, _title_wgc_status(result)
 
         def tap(point, gate):
             # Counts requested pairs, not game actions. Failure stops the route.

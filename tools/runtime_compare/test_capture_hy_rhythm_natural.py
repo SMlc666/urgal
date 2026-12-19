@@ -303,8 +303,17 @@ class HostTests(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertEqual(self.drive(**args)[0],(None,expected))
 
+    def test_title_wgc_native_diagnostics_are_bounded_categories(self):
+        self.assertEqual([host._title_wgc_status(i) for i in range(0, -9, -1)], [
+            "title_wgc_no_pair", "title_wgc_owner_unverified", "title_wgc_geometry_unverified",
+            "title_wgc_winrt_unavailable", "title_wgc_capture_unavailable", "title_wgc_frame_unverified",
+            "title_wgc_source_clock_unverified", "title_wgc_read_clock_unverified",
+            "title_wgc_internal_unverified",
+        ])
+        self.assertEqual(host._title_wgc_status(-0x1234567), "title_wgc_unverified")
+
     def test_title_only_route_binds_after_native_title_without_any_input(self):
-        for native_frames in (2, 0, -1):
+        for native_frames in (2, 0, -1, -2, -3, -4, -5, -6, -7, -8, -99):
             with self.subTest(native_frames=native_frames):
                 device = Device(TARGETS[:1], "waiting_free_play")
                 def hold(pid, path):
@@ -325,7 +334,7 @@ class HostTests(unittest.TestCase):
                     result = host.observe(device, Path("/fixture"), Path("/fixture/SR.exe"), code,
                                           ValueError, progress=lambda _: None, title_wgc=probe, timeout=0.5)
                 expected = ({"scope": "title_readiness", "fresh_frames": 2}, None) if native_frames == 2 else (
-                    None, "title_wgc_no_pair" if native_frames == 0 else "title_wgc_unverified")
+                    None, host._title_wgc_status(native_frames))
                 self.assertEqual(result, expected)
                 self.assertEqual(device.actions[-3:], [("kill", 41), ("detach",), ("close", 7)])
 
@@ -360,7 +369,8 @@ class GeneratedTitleWgc(unittest.TestCase):
             self.assertTrue(window is not None)
             self.assertEqual(probe.frames(hold, 0), -1)
             # Timer painting is local to the generated fixture; this driver sends nothing.
-            self.assertEqual(probe.frames(hold, window), 2)
+            result = probe.frames(hold, window)
+            self.assertTrue(result == 2, host._title_wgc_status(result))
             child.terminate()
             child.wait(timeout=2)
             self.assertEqual(probe.frames(hold, window), -1)
