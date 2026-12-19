@@ -450,7 +450,7 @@ fn run_uk2(
     let h = 400u32;
     let mut rgba = vec![0u8; (w * h * 4) as usize];
     let r = ((vm.pc() & 0xFF) as u8).saturating_add(16);
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         px[0] = r;
         px[1] = 24;
         px[2] = 48;

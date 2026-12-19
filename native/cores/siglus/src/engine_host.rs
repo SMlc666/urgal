@@ -340,7 +340,7 @@ impl Uk2Runtime {
         let r = ((self.vm.pc() & 0xFF) as u8).saturating_add(16);
         let g = ((self.host.command_count & 0xFF) as u8).saturating_add(24);
         let b = if self.finished { 48u8 } else { 32u8 };
-        for px in self.rgba.chunks_exact_mut(4) {
+        for px in self.rgba.as_chunks_mut::<4>().0 {
             px[0] = r;
             px[1] = g;
             px[2] = b;
