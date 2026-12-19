@@ -117,10 +117,24 @@ def staged_tree(source, target, check, label, command):
     print(f"Staged {len(expected)} files for {label}")
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="verify without writing")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--check", action="store_true", help="verify without writing")
+    modes.add_argument("--archive-inputs", action="store_true",
+                       help="list Git archive paths for a clean standalone test checkout")
+    options = parser.parse_args()
+    if options.archive_inputs:
+        # Outside the live checkout, the same preparation command still owns
+        # copying the three platform dependencies and the independent table.
+        print("apps/entis/godot_port", "tools/prepare_entis.py", "assets/codepages/cp932.tbl",
+              *(f"addons/urgal_core/{name}" for name in STANDALONE_CORE), sep="\n")
+        return
+    stage(options.check)
+
+
+if __name__ == "__main__":
     try:
-        stage(parser.parse_args().check)
+        main()
     except (OSError, ValueError) as exc:
         sys.exit(str(exc))

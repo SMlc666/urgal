@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 
@@ -20,7 +21,7 @@ class PrepareEntis(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        base = Path(tmp.name) / "repo with spaces"
+        base = self.root = Path(tmp.name) / "repo with spaces"
         self.script = base / "tools/prepare_entis.py"
         self.script.parent.mkdir(parents=True)
         shutil.copyfile(Path(__file__).resolve().parents[1] / "tools/prepare_entis.py", self.script)
@@ -45,6 +46,36 @@ class PrepareEntis(unittest.TestCase):
     def prepare(self, *args, success=True):
         p = subprocess.run([sys.executable, self.script, *args], capture_output=True, text=True)
         self.assertEqual(p.returncode == 0, success, p.stderr)
+
+    def test_archive_stages_the_same_exact_dependencies(self):
+        def run(*args, cwd=self.root):
+            return subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True)
+
+        inventory = run(sys.executable, self.script, "--archive-inputs").stdout.splitlines()
+        self.assertCountEqual(inventory, [
+            "apps/entis/godot_port", "tools/prepare_entis.py", "assets/codepages/cp932.tbl",
+            *(f"addons/urgal_core/{name}" for name in self._dependencies),
+        ])
+        run("git", "init", "--quiet")
+        run("git", "add", ".")
+        run("git", "-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture",
+            "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Fixture source")
+        archive = self.root.parent / "standalone.zip"
+        extracted = self.root.parent / "separate checkout"
+        run("git", "archive", "--format=zip", f"--output={archive}", "HEAD", "--", *inventory)
+        with zipfile.ZipFile(archive) as bundle:
+            self.assertNotIn("addons/urgal_core/plugin.cfg", bundle.namelist())
+            bundle.extractall(extracted)
+
+        port = extracted / self.port.relative_to(self.root)
+        generated = port / "addons/urgal_core"
+        self.assertFalse(generated.exists())
+        stage = extracted / self.script.relative_to(self.root)
+        run(sys.executable, stage, cwd=extracted)
+        run(sys.executable, stage, "--check", cwd=extracted)
+        self.assertCountEqual((p.relative_to(generated).as_posix() for p in generated.rglob("*.gd")),
+                              self._dependencies)
+        self.assertEqual((port / "assets/codepages/cp932.tbl").read_bytes(), b"first")
 
     def test_refresh_and_prune(self):
         self.prepare("--check", success=False)

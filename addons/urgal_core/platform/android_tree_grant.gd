@@ -3,6 +3,8 @@ extends RefCounted
 
 ## Stores only the last selected tree, and keeps its grant until the
 ## replacement's permission and metadata have both been committed.
+# The standalone asset-free entry points run without an editor class cache.
+const ResourcePath := preload("res://addons/urgal_core/vfs/urgal_resource_path.gd")
 const READ_GRANT := 1 # Android Intent.FLAG_GRANT_READ_URI_PERMISSION
 var path: String
 
@@ -33,11 +35,11 @@ func selected_root() -> String:
 	if length <= 0 or length > 16384 or metadata.load(path) != OK:
 		return ""
 	var uri := str(metadata.get_value("game", "tree", ""))
-	return uri if UrgalResourcePath.is_tree(uri) else ""
+	return uri if ResourcePath.is_tree(uri) else ""
 
 
 func store_root(uri: String) -> bool:
-	if not UrgalResourcePath.is_tree(uri):
+	if not ResourcePath.is_tree(uri):
 		return false
 	var metadata := ConfigFile.new()
 	metadata.set_value("game", "tree", uri)
@@ -55,7 +57,7 @@ static func _resolver() -> Variant:
 
 
 static func _java_uri(uri: String) -> Variant:
-	if not UrgalResourcePath.is_tree(uri) or not Engine.has_singleton("JavaClassWrapper"):
+	if not ResourcePath.is_tree(uri) or not Engine.has_singleton("JavaClassWrapper"):
 		return null
 	var uri_class: Variant = Engine.get_singleton("JavaClassWrapper").wrap("android.net.Uri")
 	return uri_class.parse(uri) if uri_class != null else null
@@ -79,7 +81,7 @@ static func _already_persisted(resolver: Variant, uri: String) -> bool:
 
 func has_read_grant(uri: String) -> bool:
 	var resolver: Variant = _resolver()
-	return resolver != null and UrgalResourcePath.is_tree(uri) and _already_persisted(resolver, uri)
+	return resolver != null and ResourcePath.is_tree(uri) and _already_persisted(resolver, uri)
 
 
 func remember_tree(uri: String) -> String:

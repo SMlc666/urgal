@@ -14,9 +14,13 @@ def inspect(path):
         names = set(pack.namelist())
         required = {
             TABLE, "project.binary", ".godot/extension_list.cfg", "tools/yzk_codec.gdextension",
-            "addons/urgal_core/encoding/cp932_decoder.gdc", "scenes/adv_player.tscn.remap",
-            "scripts/adv_player.gdc", "scripts/android_game_import.gdc",
-            "scripts/android_import_screen.gdc", "assets/fonts/OFL.txt", "assets/fonts/NOTICE.txt",
+            "addons/urgal_core/platform/android_safe_area.gdc",
+            "addons/urgal_core/platform/android_tree_grant.gdc",
+            "addons/urgal_core/vfs/urgal_resource_path.gdc",
+            "scenes/adv_player.tscn.remap", "scripts/adv_player.gdc",
+            "scripts/android_game_import.gdc", "scripts/android_import_screen.gdc",
+            "scripts/cp932_decoder.gdc", "scripts/custom_font_profile.gdc",
+            "scripts/native_android_insets.gdc", "assets/fonts/OFL.txt", "assets/fonts/NOTICE.txt",
         }
         if required - names:
             raise ValueError(f"Missing Android resources: {sorted(required - names)}")

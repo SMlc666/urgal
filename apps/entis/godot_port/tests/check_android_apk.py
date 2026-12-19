@@ -22,8 +22,13 @@ def inspect(path, extension):
             raise ValueError("Damaged or duplicate APK entries")
         required = {"AndroidManifest.xml", "classes.dex", "assets/project.binary",
                     "assets/.godot/extension_list.cfg", "assets/tools/yzk_codec.gdextension",
+                    "assets/addons/urgal_core/platform/android_safe_area.gdc",
+                    "assets/addons/urgal_core/platform/android_tree_grant.gdc",
+                    "assets/addons/urgal_core/vfs/urgal_resource_path.gdc",
                     "assets/scripts/android_game_import.gdc", "assets/scripts/adv_player.gdc",
-                    "assets/assets.sparsepck", "assets/" + TABLE, LIB, "lib/arm64-v8a/libgodot_android.so"}
+                    "assets/scripts/cp932_decoder.gdc", "assets/scripts/custom_font_profile.gdc",
+                    "assets/scripts/native_android_insets.gdc", "assets/assets.sparsepck",
+                    "assets/" + TABLE, LIB, "lib/arm64-v8a/libgodot_android.so"}
         if required - names:
             raise ValueError(f"Missing APK entries: {sorted(required - names)}")
         for name in names:

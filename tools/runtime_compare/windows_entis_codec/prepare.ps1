@@ -37,10 +37,14 @@ $godot = Join-Path $godotRoot 'Godot_v4.7-stable_win64_console.exe'
 
 # Only tracked source and generated fixtures; no game, secrets, or artifacts.
 $source = Join-Path $root 'source.zip'
-git archive --format=zip "--output=$source" HEAD apps/entis/godot_port
+$archiveInputs = & py -3 -B tools/prepare_entis.py --archive-inputs
+git archive --format=zip "--output=$source" HEAD -- @archiveInputs
 # Use the same Windows archive API as the pinned Godot ZIP. Git's GNU tar
 # can parse an absolute drive letter as a remote archive host.
 Expand-Archive -LiteralPath "$source" -DestinationPath "$root"
+$prepare = Join-Path $root 'tools/prepare_entis.py'
+& py -3 -B "$prepare"
+& py -3 -B "$prepare" --check
 $project = Join-Path $root 'apps/entis/godot_port'
 $bin = Join-Path $project 'tools/bin/windows'
 New-Item -ItemType Directory -Path "$bin" -Force | Out-Null
@@ -49,9 +53,14 @@ Add-Content -LiteralPath (Join-Path $project 'tools/yzk_codec.gdextension') -Val
   'windows.debug.x86_64 = "res://tools/bin/windows/yzk_codec.dll"'
   'windows.release.x86_64 = "res://tools/bin/windows/yzk_codec.dll"'
 )
-& "$godot" --headless --path "$project" --editor --import
-$result = & "$godot" --headless --path "$project" --script res://tests/native_codec_smoke.gd
+$editorResult = & "$godot" --headless --path "$project" --editor --import 2>&1
+$editorResult | Write-Output
+$scriptError = 'SCRIPT ERROR|Parse Error|Failed to load script'
+if ($editorResult -match $scriptError) {
+  throw 'Standalone Entis editor import failed'
+}
+$result = & "$godot" --headless --path "$project" --script res://tests/native_codec_smoke.gd 2>&1
 $result | Write-Output
-if ($result -cnotcontains 'PASS generated ERI, MIO, MEI frame and filter contracts, async open/playback and packed PCM') {
+if ($result -match $scriptError -or $result -cnotcontains 'PASS generated ERI, MIO, MEI frame and filter contracts, async open/playback and packed PCM') {
   throw 'The generated native decoder contract did not finish'
 }

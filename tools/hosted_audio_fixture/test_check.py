@@ -91,5 +91,42 @@ class AudioFixtureTests(unittest.TestCase):
                 check.signal_counts(bad, 440)
 
 
+    def test_identical_failure_totals_can_describe_different_phase_orders(self):
+        # Both in-memory controls match the overall failed Wine counts. They
+        # intentionally differ in whether the long test tone had a quiet lead.
+        # Neither is claimed to be the capture from the hosted job.
+        block = check.RATE // 20
+        half = block // 2
+        clipped_pilot = [(0, half), (880, block - half)]
+        pilot = [(880, 6 * block)]
+        separating_quiet = [(0, 9 * block)]
+        sustained_tone = [(440, 39 * block)]
+        tail = [(0, 15 * block + (156086 - 70 * block))]
+        before = clipped_pilot + pilot + separating_quiet + sustained_tone + tail
+        after = pilot + sustained_tone + separating_quiet + clipped_pilot + tail
+        for recipe, runs, halves in (
+                (before, "T1,U6,Q9,T39,Q15", (0, 880)),
+                (after, "U6,T39,Q9,T1,Q15", (440, 440))):
+            with self.subTest(runs=runs):
+                samples = array.array("h")
+                for hz, count in recipe:
+                    for i in range(count):
+                        value = 0 if hz == 0 else int(9000 * math.sin(2 * math.pi * hz * i / check.RATE))
+                        samples.extend((value, value))
+                if sys.byteorder != "little":
+                    samples.byteswap()
+                with self.assertRaises(check.SignalMissing) as captured:
+                    check.signal_counts(samples.tobytes(), 440)
+                failure = captured.exception
+                totals = {k: v for k, v in failure.receipt.items() if k != "peak_rms"}
+                self.assertEqual(totals,
+                                 {"frames": 156086, "tone": 40, "quiet": 24,
+                                  "uncertain": 6, "longest": 39, "quiet_lead": 0, "quiet_tail": 15})
+                self.assertAlmostEqual(failure.receipt["peak_rms"], 6375, delta=20)
+                self.assertEqual(failure.runs, runs)
+                for measured, expected in zip(failure.first_half_hz, halves):
+                    self.assertAlmostEqual(measured, expected, delta=2)
+
+
 if __name__ == "__main__":
     unittest.main()
