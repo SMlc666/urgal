@@ -622,11 +622,96 @@ fn make_synthetic_emote_root(include_talk_motion: bool) -> PsbValue {
         motions.push(("talk", talk_motion));
     }
 
+    let mut timelines = vec![obj(vec![
+        ("label", s("idle")),
+        ("loopBegin", PsbValue::Float(0.0)),
+        ("loopEnd", PsbValue::Float(60.0)),
+        ("lastTime", PsbValue::Float(60.0)),
+        (
+            "variableList",
+            PsbValue::List(vec![obj(vec![
+                ("label", s("face_talk")),
+                (
+                    "frameList",
+                    PsbValue::List(vec![obj(vec![
+                        ("time", PsbValue::Float(0.0)),
+                        ("type", PsbValue::Int(1)),
+                        (
+                            "content",
+                            obj(vec![
+                                ("value", PsbValue::Float(0.0)),
+                                ("easing", PsbValue::Float(0.0)),
+                            ]),
+                        ),
+                    ])]),
+                ),
+            ])]),
+        ),
+    ])];
+    if include_talk_motion {
+        timelines.push(obj(vec![
+            ("label", s("talk")),
+            ("loopBegin", PsbValue::Float(-1.0)),
+            ("loopEnd", PsbValue::Float(30.0)),
+            ("lastTime", PsbValue::Float(30.0)),
+            (
+                "variableList",
+                PsbValue::List(vec![obj(vec![
+                    ("label", s("face_talk")),
+                    (
+                        "frameList",
+                        PsbValue::List(vec![
+                            obj(vec![
+                                ("time", PsbValue::Float(0.0)),
+                                ("type", PsbValue::Int(1)),
+                                (
+                                    "content",
+                                    obj(vec![
+                                        ("value", PsbValue::Float(0.0)),
+                                        ("easing", PsbValue::Float(0.0)),
+                                    ]),
+                                ),
+                            ]),
+                            obj(vec![
+                                ("time", PsbValue::Float(15.0)),
+                                ("type", PsbValue::Int(1)),
+                                (
+                                    "content",
+                                    obj(vec![
+                                        ("value", PsbValue::Float(1.0)),
+                                        ("easing", PsbValue::Float(0.0)),
+                                    ]),
+                                ),
+                            ]),
+                            obj(vec![
+                                ("time", PsbValue::Float(30.0)),
+                                ("type", PsbValue::Int(1)),
+                                (
+                                    "content",
+                                    obj(vec![
+                                        ("value", PsbValue::Float(0.0)),
+                                        ("easing", PsbValue::Float(0.0)),
+                                    ]),
+                                ),
+                            ]),
+                        ]),
+                    ),
+                ])]),
+            ),
+        ]));
+    }
+
     obj(vec![
         ("spec", s("COMMON")),
         (
             "metadata",
-            obj(vec![("base", obj(vec![("chara", s("all_parts"))]))]),
+            obj(vec![
+                (
+                    "base",
+                    obj(vec![("chara", s("all_parts")), ("motion", s("idle"))]),
+                ),
+                ("timelineControl", PsbValue::List(timelines)),
+            ]),
         ),
         ("source", source),
         (
