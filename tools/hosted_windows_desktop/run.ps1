@@ -45,8 +45,9 @@ function Build-WgcHelper($directory) {
     $dll = Join-Path $directory 'urgal_wgc_canary.dll'
     Push-Location $directory
     try {
+        # C++20 uses standard coroutines rather than MSVC's removed experimental headers.
         # Generated-only helper. No installed dependency, and no writes to the checkout.
-        & cl.exe /nologo /LD /std:c++17 /EHsc /W4 /permissive- /O2 /D_WIN32_WINNT=0x0A00 "/I$projection" $inputFile /link "/OUT:$dll" d3d11.lib runtimeobject.lib user32.lib *> compiler.log
+        & cl.exe /nologo /LD /std:c++20 /EHsc /W4 /permissive- /O2 /D_WIN32_WINNT=0x0A00 "/I$projection" $inputFile /link "/OUT:$dll" d3d11.lib runtimeobject.lib user32.lib *> compiler.log
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $dll)) {
             # Stable error codes and bounded primary errors from this generated build.
             $codes = @(Select-String -Path compiler.log -Pattern '\b(?:C|LNK)[0-9]{4}\b' -AllMatches |
