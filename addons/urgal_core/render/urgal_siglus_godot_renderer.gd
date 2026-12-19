@@ -725,7 +725,7 @@ func build_rd_pass_descriptors(plan: Variant) -> Dictionary:
 	}
 
 
-func execute_draw_plan(plan: Variant, target_fb: UrgalFramebuffer = null) -> Dictionary:
+func execute_draw_plan(plan: Variant, target_fb: Variant = null) -> Dictionary:
 	var rd_res: Dictionary = build_rd_pass_descriptors(plan)
 	if not bool(rd_res.get("ok", false)):
 		return rd_res
