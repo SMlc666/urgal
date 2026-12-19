@@ -320,7 +320,8 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
         RenderSprite::with_sorter(None, None, 6, 6, sp_cadd),
     ];
 
-    // Frame 4: Asymmetric WipeRenderPlan crossfade (progress = 0.25) + wipe.over badge.
+    // Frame 4: Asymmetric WipeRenderPlan crossfade (progress = 0.32) + wipe.over badge.
+    // Uses 0.32 rather than 0.25 to avoid landing all 3 RGB channels on exact .5 UNORM8 tie-breaks.
     let curr_bg = Sprite {
         visible: true,
         fit: SpriteFit::FullScreen,
@@ -349,7 +350,7 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
         )],
         wipe_type: 0,
         option: Vec::new(),
-        progress: 0.25,
+        progress: 0.32,
         mask_image_id: None,
         random_seed: 1,
     };
