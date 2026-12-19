@@ -280,10 +280,23 @@ pub fn write_synthetic_reallive_fixture(dir: &Path) -> io::Result<()> {
         dir.join("Gameexe.ini"),
         "#REGNAME = \"UrgalFixture\"\n#CAPTION = \"Urgal RealLive Fixture\"\n#SCREENSIZE_MOD = 0\n#SEEN_START = 0\n",
     )?;
-    // RealLive scenario header: 0x1d0 bytes, compiler version 10002 (no xor2),
-    // empty kidoku table, empty dramatis personae, and a 1-byte separator (`0x00`)
-    // encoded with RealLive's XOR-masked LZ77 literal stream.
-    let raw_code = [0x00u8];
+    // An authored, one-second full-screen color cue blocks until it is
+    // finished. A separator-only fixture halts on the first actual launcher
+    // tick and the headless reference can misleadingly render idle frames
+    // afterwards. Use a noticeable CPU frame without importing any artwork.
+    let mut raw_code = reallive::bytecode::asm::command(
+        reallive::bytecode::Opcode {
+            modtype: 1,
+            module: 41,
+            opcode: 0,
+            overload: 0,
+        },
+        4,
+        &[48, 96, 144, 1000].map(reallive::expr::encode::int),
+    );
+    // Keep the return IP inside the script while the timed operation is
+    // active; advancing directly to EOF marks RealLive halted on frame one.
+    raw_code.push(0x00);
     let packed = reallive::compression::compress_literal(&raw_code);
     let mut seen = vec![0u8; 0x1d0];
     seen[0x00..0x04].copy_from_slice(&(0x1d0i32).to_le_bytes());

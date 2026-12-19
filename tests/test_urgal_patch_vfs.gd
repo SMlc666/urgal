@@ -31,7 +31,7 @@ class MockProvider:
 
 func _initialize() -> void:
 	print("=== Urgal Universal Patch VFS & Manifest Test ===")
-	var root := OS.get_cache_dir() + "/urgal_test_patch_vfs"
+	var root := OS.get_cache_dir() + "/urgal_test_patch_vfs_%d" % OS.get_process_id()
 	var base_dir := root + "/base"
 	var patch_dir := root + "/patch"
 	var patch2_dir := root + "/patch2"
@@ -66,7 +66,12 @@ func _initialize() -> void:
 	assert(vfs.read_bytes("game/a.txt").get_string_from_ascii() == "PATCH_A_TIEBREAK", "Equal-priority latest mount must win")
 	assert(not vfs.exists("game/../base/a.txt"), "Path traversal must be rejected in exists()")
 	assert(vfs.read_bytes("game/../base/a.txt").is_empty(), "Path traversal must be rejected in read_bytes()")
-	print("[PASS] UrgalVFS recursive dir list_entries, prefix boundary, tiebreak & traversal guard OK")
+	if OS.get_name() == "Linux":
+		var dir := DirAccess.open(base_dir)
+		assert(dir.create_link(base_dir, base_dir.path_join("loop")) == OK, "Could not create generated directory cycle")
+		assert(vfs.list_entries("game").size() == 3, "Directory enumeration followed a symlink")
+		assert(DirAccess.remove_absolute(base_dir.path_join("loop")) == OK, "Could not remove generated symlink")
+	print("[PASS] UrgalVFS recursive dir list_entries, prefix boundary, tiebreak, cycle and traversal guards OK")
 
 	# 2. Android SAF nested #fragment child() & parent_dir()
 	var saf_tree := "content://com.android.externalstorage.documents/tree/primary%3AGames"
@@ -147,12 +152,26 @@ path = "arch_overlay"
 	assert(not bool(UrgalPatchManifest.parse_toml("schema_version = 1\nid = \"bad\"\n[target_sha256]\n\"../secret\" = \"%s\"" % expected_sha)["ok"]), "target_sha256 traversal must fail")
 	assert(not bool(UrgalPatchManifest.parse_toml("schema_version = 1\nid = \"bad\"\n[[file_overlays]]\nmount_point = \"game\"\npath = \"../escape\"")["ok"]), "file_overlays traversal must fail")
 
+	assert(not bool(UrgalPatchManifest.parse_toml("id = 'demo'\npriority = 1\npriority = 2")["ok"]), "Duplicate keys must fail")
+	assert(not bool(UrgalPatchManifest.parse_toml("id = 'demo'\ntarget_games_ids = ['demo_game']")["ok"]), "Misspelled targeting field must fail")
+	assert(not bool(UrgalPatchManifest.parse_toml("id = 'demo'\nrequires = [['dep']]")["ok"]), "Nested arrays must fail")
+	assert(bool(UrgalPatchManifest.resolve_for_game([m], "siglus", "demo_game", base_dir)["ok"]), "Exact manifest target must match")
+	assert(not bool(UrgalPatchManifest.resolve_for_game([m], "siglus", "different_game", base_dir)["ok"]), "Wrong game target must fail")
+	assert(not bool(UrgalPatchManifest.resolve_for_game([m], "siglus", "demo_game", patch_dir)["ok"]), "Wrong game build must fail")
+	assert(bool(UrgalPatchManifest.resolve_for_game([m], "entis_gls", "different_game", patch_dir)["ok"]), "Other engine manifests must not block a game")
+
 	var vfs2 := UrgalVFS.new()
 	vfs2.mount_directory("game", base_dir, 0, "base")
 	var apply_res := m.apply_to_vfs(vfs2, "siglus", root)
 	assert(bool(apply_res["ok"]) and int(apply_res["applied"]) == 2, "apply_to_vfs failed")
 	assert(vfs2.read_bytes("game/a.txt").get_string_from_ascii() == "PATCH_A", "Applied manifest file overlay mismatch")
 	assert(vfs2.read_archive_entry("scene.pck", "scripts/sr01.txt").get_string_from_ascii() == "ARCH_PATCH", "Applied manifest archive overlay mismatch")
+
+	var incomplete: UrgalPatchManifest = UrgalPatchManifest.parse_toml(
+		"id = 'incomplete'\n[[file_overlays]]\npath = 'patch2'\nmount_point = 'game'\npriority = 900\n[[archive_overlays]]\narchive_id = 'Scene.pck'\npath = 'missing'"
+	)["manifest"]
+	assert(not bool(incomplete.apply_to_vfs(vfs2, "siglus", root)["ok"]), "Missing overlay must fail")
+	assert(vfs2.read_bytes("game/a.txt").get_string_from_ascii() == "PATCH_A", "Failed patch left a partially mounted overlay")
 
 	var conflict_m: UrgalPatchManifest = UrgalPatchManifest.parse_toml("schema_version = 1\nid = \"other_chs\"\nengine = \"siglus\"\npriority = 100")["manifest"]
 	var res_set := UrgalPatchManifest.resolve_set([m, conflict_m], "siglus")

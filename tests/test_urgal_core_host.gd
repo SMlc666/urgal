@@ -7,6 +7,7 @@ extends SceneTree
 ##   3. UrgalSiglusEngine 4-family detection (siglus/reallive/avg32/uk2) & UrgalVFS patch mounting
 
 var _tmp_root: String = ""
+var _passed_sections := 0
 
 
 func _write_text(path: String, text: String) -> void:
@@ -101,6 +102,7 @@ func _test_urgal_core_host() -> void:
 	# Destroy instance
 	host.call("destroy_instance")
 	assert(not bool(host.call("is_instance_active")), "Instance should be inactive after destroy_instance")
+	_passed_sections += 1
 	print("[PASS] UrgalCoreHost lifecycle, VFS overlay, step, input, audio, framebuffer, IR, destroy")
 
 
@@ -278,6 +280,7 @@ func _test_renderer_2d_blends_clip_wipe_and_fail_closed() -> void:
 		],
 	}
 	assert(not bool(r.execute_draw_plan(bad_cmd_plan).get("ok", false)), "Must reject unknown command kind")
+	_passed_sections += 1
 	print("[PASS] UrgalSiglusGodotRenderer 6 blends, ClipRect, Wipe, PageWipe, FrameCapture, RD descriptors, fail-closed")
 
 
@@ -314,27 +317,31 @@ func _test_siglus_engine_and_patch_vfs() -> void:
 
 	# 2. RealLive detection
 	var rl_dir: String = _tmp_root.path_join("fam_reallive")
-	_write_text(rl_dir.path_join("SEEN.TXT"), "RL")
+	_write_text(rl_dir.path_join("SEEN.TXT"), "")
 	_write_text(rl_dir.path_join("Gameexe.ini"), "INI")
+	var seen := FileAccess.open(rl_dir.path_join("SEEN0000.TXT"), FileAccess.WRITE)
+	seen.store_32(0x1d0)
+	seen.close()
 	var det_rl: Dictionary = eng.probe_game_dir(rl_dir)
 	var rl_details: Dictionary = det_rl["details"]
 	assert(bool(det_rl["matched"]) and String(rl_details["family"]) == "reallive", "Failed to detect reallive")
 
 	# 3. AVG32 detection
 	var avg_dir: String = _tmp_root.path_join("fam_avg32")
-	_write_text(avg_dir.path_join("SEEN0001.TXT"), "AVG")
-	_write_text(avg_dir.path_join("AVG32"), "AVG32")
+	_write_text(avg_dir.path_join("DAT/SEEN001.TXT"), "TPC32")
+	_write_text(avg_dir.path_join("Gameexe.ini"), "INI")
 	var det_avg: Dictionary = eng.probe_game_dir(avg_dir)
 	var avg_details: Dictionary = det_avg["details"]
 	assert(bool(det_avg["matched"]) and String(avg_details["family"]) == "avg32", "Failed to detect avg32")
 
 	# 4. UK2 detection
 	var uk2_dir: String = _tmp_root.path_join("fam_uk2")
-	_write_text(uk2_dir.path_join("script.uk2"), "UK2")
+	_write_text(uk2_dir.path_join("UK2.CFG"), "START=start.mes1")
 	var det_uk2: Dictionary = eng.probe_game_dir(uk2_dir)
 	var uk2_details: Dictionary = det_uk2["details"]
 	assert(bool(det_uk2["matched"]) and String(uk2_details["family"]) == "uk2", "Failed to detect uk2")
 
+	_passed_sections += 1
 	print("[PASS] UrgalSiglusEngine 4-family detection & UrgalVFS patch mount")
 
 
@@ -348,5 +355,9 @@ func _initialize() -> void:
 	_test_siglus_engine_and_patch_vfs()
 
 	_remove_dir_recursive(_tmp_root)
+	if _passed_sections != 3:
+		printerr("Core host regression stopped before all assertions completed")
+		quit(1)
+		return
 	print("PASS urgal_core_host: all checks passed")
 	quit(0)

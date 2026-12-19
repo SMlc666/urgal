@@ -98,16 +98,9 @@ func pump_from_pcm(pcm: PackedFloat32Array, playback: AudioStreamGeneratorPlayba
 	var pushed: int = count
 	if playback != null:
 		var avail: int = playback.get_frames_available()
-		if avail <= 0:
+		pushed = mini(avail, count)
+		if pushed > 0 and not playback.push_buffer(frames.slice(0, pushed) if pushed < count else frames):
 			pushed = 0
-		else:
-			if avail < count:
-				var sliced: PackedVector2Array = frames.slice(0, avail)
-				playback.push_buffer(sliced)
-				pushed = avail
-			else:
-				playback.push_buffer(frames)
-				pushed = count
 
 	_total_frames_pushed += pushed
 	clock.advance_manual(float(pushed) / float(sample_rate))
@@ -121,9 +114,14 @@ func pump_from_pcm(pcm: PackedFloat32Array, playback: AudioStreamGeneratorPlayba
 
 
 func pump_from_core_host(core_host: Object, frame_count: int = 512, playback: AudioStreamGeneratorPlayback = null) -> Dictionary:
-	if core_host == null or not core_host.has_method("pull_audio_pcm"):
-		return {"ok": false, "error": "core_host missing pull_audio_pcm"}
-	var pcm_var: Variant = core_host.call("pull_audio_pcm", maxi(1, frame_count))
-	if not (pcm_var is PackedFloat32Array):
-		return {"ok": false, "error": "pull_audio_pcm did not return PackedFloat32Array"}
-	return pump_from_pcm(pcm_var as PackedFloat32Array, playback)
+	if core_host == null or not core_host.has_method("pull_audio_f32_bytes"):
+		return {"ok": false, "error": "Core is missing pull_audio_f32_bytes"}
+	var requested := maxi(0, frame_count)
+	if playback != null:
+		requested = mini(requested, playback.get_frames_available())
+	if requested == 0:
+		return {"ok": true, "frames_pushed": 0}
+	var raw: Variant = core_host.call("pull_audio_f32_bytes", requested)
+	if not (raw is PackedByteArray) or raw.size() % 8 != 0 or raw.size() > requested * 8:
+		return {"ok": false, "error": "Core did not return interleaved stereo float32 audio"}
+	return pump_from_pcm((raw as PackedByteArray).to_float32_array(), playback)

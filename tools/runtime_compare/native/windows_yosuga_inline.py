@@ -24,6 +24,35 @@ BGM_FORM = ("system/frame.noa", "b6f5ad7bd4067ad65ab764faaf76fb9442e0d01ab5c8880
 # This interior rail point makes no claim about OS/engine click-to-step math.
 BGM_RAIL_POINT = (446, 113)
 FRIDA_VERSION = "17.25.2"
+DIALOGUE_PHASE_PREFIX = "ENTIS_FIRST_DIALOGUE_PHASE="
+DIALOGUE_PHASES = (
+    "host_entered", "spawn_begin", "spawned", "attached", "script_created",
+    "script_loaded", "installed", "resumed", "title_seen", "start_clicked",
+    "start_seen", "dialogue_seen", "cleanup_begin", "child_stopped", "cleanup_done",
+    "provider_close_begin", "provider_closed", "result_flushed",
+)
+# Internal Frida breadcrumbs, separate from semantic receipts and phase sealing.
+_DIALOGUE_PROBE_REASONS = {
+    "owner_missing": "inline_dialogue_owner_missing",
+    "no_active_text": "inline_dialogue_no_active_text",
+    "first_complete": "inline_dialogue_first_complete",
+    "armed": "inline_dialogue_pending_timeout",
+    "first_ready": "inline_dialogue_first_ready",
+    "first_latch_empty": "inline_dialogue_first_latch_empty",
+    "first_latch_empty_after_authored_calls": "inline_dialogue_first_latch_empty_after_authored_calls",
+    "first_latch_pending": "inline_dialogue_first_latch_pending",
+    "first_latch_overshoot": "inline_dialogue_first_latch_overshoot",
+    "source_retired": "inline_dialogue_source_retired",
+    "owner_retired": "inline_dialogue_owner_retired",
+    "total_retired": "inline_dialogue_total_retired",
+    "regression_retired": "inline_dialogue_regression_retired",
+    "overshoot_retired": "inline_dialogue_overshoot_retired",
+    "early_latch_retired": "inline_dialogue_early_latch_retired",
+}
+_DIALOGUE_POLL_ABSENT = "inline_dialogue_poll_absent"
+DIALOGUE_WITNESS_REASONS = frozenset((*_DIALOGUE_PROBE_REASONS.values(), _DIALOGUE_POLL_ABSENT))
+_DIALOGUE_RECEIPT_PHASE = {"title": "title_seen", "new_game": "start_seen",
+                           "dialogue_ready": "dialogue_seen"}
 SCRIPT = Path(__file__).with_name("entis_yosuga_title.js")
 RULES = SCRIPT.with_name("entis_yosuga_family_rules.json")
 PROFILES = SCRIPT.parent.parent / "profiles"
@@ -32,6 +61,7 @@ PROFILES = SCRIPT.parent.parent / "profiles"
 ROUTES = {
     "title": (None, None),
     "new_game": ("entis_yosuga_new_game_r2.json", (401, 336)),
+    "first_dialogue": ("entis_yosuga_first_dialogue_r1.template.json", (401, 336)),
     # Title moves ID_PAGE_MENU(_FULL) to (313,324); ID_CONTINUE is
     # local (25,31), 127×24, so (401,367) is an opaque interior point.
     "continue_load": ("entis_yosuga_continue_load_r1.template.json", (401, 367)),
@@ -59,7 +89,7 @@ def _verify(game, *, route="title"):
     return base, base / FILES[0][0]
 
 
-def observe(game, timeout=90, *, route="title"):
+def observe(game, timeout=90, *, route="title", progress=None, close_provider=False):
     """Never attaches by an external process id or name; no hardware fallback."""
     if os.name != "nt" or struct.calcsize("P") != 8:
         return None, "native_host_unavailable"
@@ -74,22 +104,53 @@ def observe(game, timeout=90, *, route="title"):
     if frida.__version__ != FRIDA_VERSION:
         return None, "inline_dependency_unavailable"
     try:
-        return _owned(frida.get_local_device(), cwd, exe, timeout, frida.ProcessNotFoundError,
-                      route=route)
+        if route != "first_dialogue" or not close_provider:
+            return _owned(frida.get_local_device(), cwd, exe, timeout, frida.ProcessNotFoundError,
+                          route=route, progress=progress)
+
+        child_clean = False
+
+        def report(label):
+            nonlocal child_clean
+            if label == "cleanup_done":
+                child_clean = True
+            if progress is not None:
+                progress(label)
+
+        result = _owned(frida.get_local_device(), cwd, exe, timeout, frida.ProcessNotFoundError,
+                        route=route, progress=report)
+        if not child_clean:
+            return result if result[0] is None else (None, "inline_cleanup_unavailable")
+        # The pinned Frida wheel's public shutdown closes its process-global
+        # DeviceManager. Only this dedicated route closes it, after the owned
+        # child has been killed/already exited and its session detached.
+        report("provider_close_begin")
+        try:
+            frida.shutdown()
+        except Exception:
+            return None, "inline_provider_close_unavailable"
+        report("provider_closed")
+        return result
     except CleanupUnavailable:
         return None, "inline_cleanup_unavailable"
     except Exception:  # Frida/RPC/file errors can contain private paths.
         return None, "inline_host_unavailable"
 
 
-def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
+def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress=None):
     if route not in ROUTES:
         return None, "inline_profile_unavailable"
     profile_name, point = ROUTES[route]
     returning = route == "config_return"
     bgm = route == "config_bgm"
+    first_dialogue = route == "first_dialogue"
+
+    def phase(label):
+        if first_dialogue and progress is not None:
+            progress(label)
     expected = (["title", "config", "bgm_submitted"] if bgm else
                 ["title", "config", "title_return"] if returning else
+                ["title", "new_game", "dialogue_ready"] if first_dialogue else
                 ["title"] if profile_name is None else ["title", route])
     catalog = {}
     for rule in json.loads(RULES.read_text(encoding="utf-8")):
@@ -110,6 +171,7 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
     settled = False
     armed_for = 0
     bgm_command_seen = False
+    dialogue_wait_reason = _DIALOGUE_POLL_ABSENT
 
     def arm_press(stage):
         nonlocal armed_for
@@ -127,7 +189,7 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
                 results.put_nowait((None, None, reason))
 
     def message(event, data):
-        nonlocal received, settled, bgm_command_seen
+        nonlocal received, settled, bgm_command_seen, dialogue_wait_reason
         payload = event.get("payload") if event.get("type") == "send" and data is None else None
         scalar = (bgm and type(payload) is dict and payload.keys() == {"marker", "step"}
                   and payload["marker"] == "bgm_submitted" and type(payload["step"]) is int
@@ -160,7 +222,14 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
                 settled = True
                 results.put_nowait((None, None, "inline_bgm_submission_without_command"))
                 return
-            if marker == expected[received] and (received == 0 or armed_for == received):
+            # First dialogue readiness is a consequence of the one Start click.
+            after_start = first_dialogue and received == 2 and armed_for == 1
+            if after_start and type(payload) is dict and payload.keys() == {"dialogue_probe"}:
+                label = payload["dialogue_probe"]
+                if type(label) is str and label in _DIALOGUE_PROBE_REASONS:
+                    dialogue_wait_reason = _DIALOGUE_PROBE_REASONS[label]
+                    return  # Never add this to the results queue or advance received.
+            if marker == expected[received] and (received == 0 or armed_for == received or after_start):
                 received += 1
                 settled = received == len(expected)
                 results.put_nowait((marker, payload["step"] if scalar else None, None))
@@ -172,8 +241,14 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
                               "inline_message_unavailable")
                 results.put_nowait((None, None, diagnostic))
 
+    # On the first-dialogue route, setup consumes the same receipt budget
+    # as observation. Leave the remaining outer subprocess budget for cleanup.
+    # Synchronous Frida setup/cleanup stalls can still hit that outer limit.
+    until = monotonic() + timeout if first_dialogue else None
     # This local, suspended spawn is the only entry to a process in this module.
+    phase("spawn_begin")
     pid = device.spawn([str(exe)], cwd=str(cwd), stdio="pipe")
+    phase("spawned")
     session = None
     child_exited = False
 
@@ -184,14 +259,20 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
 
     try:
         session = device.attach(pid)
+        phase("attached")
         session.on("detached", detached)
         script = session.create_script(SCRIPT.read_text(encoding="utf-8"))
+        phase("script_created")
         script.on("message", message)
         script.load()
+        phase("script_loaded")
         if script.exports_sync.install(str(exe), rules) is not True:
             return None, "inline_site_unavailable"
+        phase("installed")
         device.resume(pid)
-        until = monotonic()+timeout
+        phase("resumed")
+        if until is None:
+            until = monotonic() + timeout
         flow = []
         first = None
         bound_window = None
@@ -214,6 +295,8 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
                 if row is None:
                     return None, "inline_profile_unavailable"
                 flow.append(row)
+                if first_dialogue:
+                    phase(_DIALOGUE_RECEIPT_PHASE[marker])
                 if len(flow) == 1:
                     if returning or bgm:
                         bound_window = foreground_owned_client(pid)
@@ -227,6 +310,7 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
                                                    before_press=lambda: arm_press(1))
                     if refusal:
                         return None, refusal
+                    phase("start_clicked")
                 elif bgm and len(flow) == 2:
                     refusal = tap_owned_client(pid, size=(800, 600), point=BGM_RAIL_POINT,
                                                before_press=lambda: arm_press(2), recheck=True,
@@ -243,15 +327,22 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
                 with lock:
                     saw_command = bgm_command_seen
                 return None, "inline_bgm_call_timeout" if saw_command else "inline_bgm_command_timeout"
+            if first_dialogue:
+                if len(flow) == 2:
+                    with lock:
+                        return None, dialogue_wait_reason
+                return None, ("inline_dialogue_title_timeout", "inline_dialogue_start_timeout")[len(flow)]
             return None, "inline_route_timeout" if profile is not None else "inline_title_timeout"
     finally:
         # No PID lookup, no fallback. Kill only the child we just created.
+        phase("cleanup_begin")
         try:
             try:
                 if not child_exited:
                     device.kill(pid)
             except already_exited:
                 pass
+            phase("child_stopped")
         except Exception as exc:
             raise CleanupUnavailable() from exc
         finally:
@@ -261,3 +352,4 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title"):
             except Exception as exc:
                 if not session.is_detached:
                     raise CleanupUnavailable() from exc
+        phase("cleanup_done")

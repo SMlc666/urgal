@@ -73,6 +73,10 @@ func accepts(event: String) -> bool:
 	return _file != null and (_events.is_empty() or _events.has(event))
 
 
+func accepts_explicit(event: String) -> bool:
+	return _file != null and _events.has(event)
+
+
 func record(event: String, fields: Dictionary) -> void:
 	if not accepts(event) or not _token(event, TOKEN_CHARS, 80) or fields.size() > 16:
 		return

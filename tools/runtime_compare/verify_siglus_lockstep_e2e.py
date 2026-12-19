@@ -162,13 +162,19 @@ def verify_lockstep_sequences(
     max_upward_slope: float = 0.05,
     max_max_delta: int = 0,
     run_negative_checks: bool = True,
+    expect_launcher: bool = False,
+    require_draw_omission: bool = False,
 ) -> dict[str, Any]:
     """Run Stage-1, Stage-2, Stage-3, and fail-closed negative verification."""
     ref_path = Path(ref_dir)
     cand_path = Path(cand_dir)
+    if ref_path.resolve() == cand_path.resolve():
+        raise ValueError("reference and candidate must be different captures")
 
     ref_manifest, ref_irs, ref_fbs = _load_sequence(ref_path)
     cand_manifest, cand_irs, cand_fbs = _load_sequence(cand_path)
+    if expect_launcher and cand_manifest.get("capture_origin") != "urgal_launcher_cpu":
+        raise ValueError("candidate did not come from the production Urgal launcher")
 
     for key in ("width", "height", "frame_count", "frame_indices"):
         if ref_manifest[key] != cand_manifest[key]:
@@ -328,6 +334,22 @@ def verify_lockstep_sequences(
             "stage3_reason": neg_s3.reason,
         }
 
+    if require_draw_omission:
+        # An actual candidate draw is necessary; changing a metadata field on a
+        # clear-only fixture is not a useful dropped-draw negative control.
+        omission = {"ok": False, "reason": "no candidate draw command"}
+        for i, candidate in enumerate(cand_irs):
+            mutant = copy.deepcopy(candidate)
+            draw_pass = next((p for p in mutant.get("passes", ()) if p.get("commands")), None)
+            if draw_pass is not None:
+                draw_pass["commands"].pop(0)
+                caught = diff_draw_plans(ref_irs[i], mutant, float_eps=float_eps)
+                omission = {"ok": not caught.ok, "frame": i, "path": caught.first_divergence_path}
+                break
+        negative_checks["dropped_candidate_draw"] = omission
+        negative_ok = negative_ok and omission["ok"]
+        negative_checks["ok"] = negative_ok
+
     overall_ok = stage1_ok and stage2_ok and stage3_ok and negative_ok
     return {
         "ok": overall_ok,
@@ -357,6 +379,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--max-upward-slope", type=float, default=0.05)
     parser.add_argument("--max-max-delta", type=int, default=0)
     parser.add_argument("--skip-negative-checks", action="store_true")
+    parser.add_argument("--expect-launcher", action="store_true")
+    parser.add_argument("--require-draw-omission", action="store_true")
     args = parser.parse_args(argv)
 
     try:
@@ -369,6 +393,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_upward_slope=args.max_upward_slope,
             max_max_delta=args.max_max_delta,
             run_negative_checks=not args.skip_negative_checks,
+            expect_launcher=args.expect_launcher,
+            require_draw_omission=args.require_draw_omission,
         )
     except (ValueError, KeyError, json.JSONDecodeError, OSError) as exc:
         print(

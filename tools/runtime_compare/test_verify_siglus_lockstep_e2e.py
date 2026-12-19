@@ -205,6 +205,42 @@ class VerifySiglusLockstepE2ETests(unittest.TestCase):
             self.assertFalse(report["ok"])
             self.assertIn("manifest mismatch", report["error"])
 
+    def test_launcher_provenance_and_missing_draw_are_not_self_comparisons(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ref_dir = root / "ref"
+            cand_dir = root / "cand"
+            _write_sequence(ref_dir, 8, 8, 3)
+            _write_sequence(cand_dir, 8, 8, 3)
+            with self.assertRaisesRegex(ValueError, "different captures"):
+                e2e.verify_lockstep_sequences(ref_dir, ref_dir)
+            manifest_path = cand_dir / "manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["capture_origin"] = "reference_plan_replay"
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "production Urgal launcher"):
+                e2e.verify_lockstep_sequences(ref_dir, cand_dir, expect_launcher=True)
+            manifest["capture_origin"] = "urgal_launcher_cpu"
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            report = e2e.verify_lockstep_sequences(ref_dir, cand_dir, expect_launcher=True, require_draw_omission=True)
+            self.assertTrue(report["ok"])
+            self.assertTrue(report["negative_checks"]["dropped_candidate_draw"]["ok"])
+
+            # Two receipt sets from clear-only scenes can be equal, but that
+            # cannot prove a missing command would have been caught.
+            for sequence in (ref_dir, cand_dir):
+                for i in range(3):
+                    path = sequence / f"frame_{i}_ir.json"
+                    ir = json.loads(path.read_text(encoding="utf-8"))
+                    ir["passes"][0]["commands"] = []
+                    path.write_text(json.dumps(ir), encoding="utf-8")
+            report = e2e.verify_lockstep_sequences(
+                ref_dir, cand_dir, expect_launcher=True, require_draw_omission=True, run_negative_checks=False
+            )
+            self.assertTrue(report["stage1_ok"])
+            self.assertFalse(report["ok"])
+            self.assertEqual(report["negative_checks"]["dropped_candidate_draw"]["reason"], "no candidate draw command")
+
     def test_cli_main_exit_codes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -37,7 +37,11 @@ static func load_from_file(manifest_path: String) -> Dictionary:
 		return _err("Patch manifest exceeds size limit (%d bytes): %s" % [MAX_MANIFEST_BYTES, manifest_path])
 	var raw := file.get_buffer(length)
 	file.close()
+	if raw.size() != length or raw.has(0):
+		return _err("Patch manifest is truncated or not text: " + manifest_path)
 	var text := raw.get_string_from_utf8()
+	if text.to_utf8_buffer() != raw:
+		return _err("Patch manifest is not valid UTF-8: " + manifest_path)
 	var res := parse_toml(text)
 	if not bool(res.get("ok", false)):
 		return res
@@ -82,8 +86,9 @@ static func parse_toml(text: String) -> Dictionary:
 				return _err("Empty section header at line %d" % (i + 1))
 			if not KNOWN_SECTIONS.has(sec_name):
 				return _err("Unknown section [%s] at line %d" % [sec_name, i + 1])
-			if not sections.has(sec_name):
-				sections[sec_name] = {}
+			if sections.has(sec_name):
+				return _err("Duplicate section [%s] at line %d" % [sec_name, i + 1])
+			sections[sec_name] = {}
 			current_section = sec_name
 			current_array_table = ""
 			continue
@@ -102,16 +107,24 @@ static func parse_toml(text: String) -> Dictionary:
 		if not bool(parsed.get("ok", false)):
 			return _err("Line %d (%s): %s" % [i + 1, key, str(parsed.get("error", "invalid value"))])
 
+		var table: Dictionary
 		if not current_array_table.is_empty():
 			var arr: Array = array_tables[current_array_table]
-			(arr[arr.size() - 1] as Dictionary)[key] = parsed["value"]
+			table = arr[arr.size() - 1]
 		else:
-			(sections[current_section] as Dictionary)[key] = parsed["value"]
+			table = sections[current_section]
+		if table.has(key):
+			return _err("Duplicate key '%s' at line %d" % [key, i + 1])
+		table[key] = parsed["value"]
 
 	return _build_manifest(sections, array_tables)
 
 static func _build_manifest(sections: Dictionary, array_tables: Dictionary) -> Dictionary:
 	var root: Dictionary = sections.get("", {})
+	for key in root:
+		if not ["schema_version", "id", "name", "version", "engine", "priority", "nls_override",
+				"save_profile", "key_override_hex", "target_game_ids", "requires", "conflicts_with"].has(key):
+			return _err("Unknown manifest field: " + str(key))
 	var m := UrgalPatchManifest.new()
 
 	var sv: Variant = root.get("schema_version", SUPPORTED_SCHEMA_VERSION)
@@ -207,6 +220,9 @@ static func _build_manifest(sections: Dictionary, array_tables: Dictionary) -> D
 
 	for ov in (array_tables.get("file_overlays", []) as Array):
 		var d: Dictionary = ov
+		for key in d:
+			if not ["path", "mount_point", "priority"].has(key):
+				return _err("Unknown file_overlays field: " + str(key))
 		var raw_p: Variant = d.get("path", "")
 		var raw_mp: Variant = d.get("mount_point", "")
 		var raw_pr: Variant = d.get("priority", m.priority)
@@ -226,6 +242,9 @@ static func _build_manifest(sections: Dictionary, array_tables: Dictionary) -> D
 
 	for aov in (array_tables.get("archive_overlays", []) as Array):
 		var d: Dictionary = aov
+		for key in d:
+			if not ["archive_id", "inner_prefix", "path", "priority"].has(key):
+				return _err("Unknown archive_overlays field: " + str(key))
 		var raw_aid: Variant = d.get("archive_id", "")
 		var raw_ip: Variant = d.get("inner_prefix", "")
 		var raw_p: Variant = d.get("path", "")
@@ -281,20 +300,62 @@ func apply_to_vfs(vfs: UrgalVFS, engine_id: String = "", root_override: String =
 	var root := root_override if not root_override.is_empty() else patch_root
 	if root.is_empty():
 		return {"ok": false, "error": "Patch root directory is empty", "applied": 0}
-	var applied := 0
+	# Validate every directory before mutating the destination. A typo in the
+	# second mount must not leave an apparently enabled half-patch.
+	var file_paths := PackedStringArray()
+	var archive_paths := PackedStringArray()
 	for ov in file_overlays:
-		var full := UrgalResourcePath.child(root, str(ov["path"]))
+		var full := _overlay_dir(root, str(ov["path"]))
 		if full.is_empty():
-			return {"ok": false, "error": "Invalid resolved overlay path: " + str(ov["path"]), "applied": applied}
-		vfs.mount_directory(str(ov["mount_point"]), full, int(ov["priority"]), "patch:" + id)
-		applied += 1
-	for aov in archive_overlays:
-		var full := UrgalResourcePath.child(root, str(aov["path"]))
+			return {"ok": false, "error": "Missing or invalid overlay directory: " + str(ov["path"]), "applied": 0}
+		file_paths.append(full)
+	for ov in archive_overlays:
+		var full := _overlay_dir(root, str(ov["path"]))
 		if full.is_empty():
-			return {"ok": false, "error": "Invalid resolved archive overlay path: " + str(aov["path"]), "applied": applied}
-		vfs.mount_archive_dir_overlay(str(aov["archive_id"]), full, int(aov["priority"]), str(aov["inner_prefix"]), "patch:" + id)
-		applied += 1
-	return {"ok": true, "error": "", "applied": applied}
+			return {"ok": false, "error": "Missing or invalid archive overlay directory: " + str(ov["path"]), "applied": 0}
+		archive_paths.append(full)
+	for i in file_overlays.size():
+		var ov: Dictionary = file_overlays[i]
+		vfs.mount_directory(str(ov["mount_point"]), file_paths[i], int(ov["priority"]), "patch:" + id)
+	for i in archive_overlays.size():
+		var ov: Dictionary = archive_overlays[i]
+		vfs.mount_archive_dir_overlay(str(ov["archive_id"]), archive_paths[i], int(ov["priority"]), str(ov["inner_prefix"]), "patch:" + id)
+	return {"ok": true, "error": "", "applied": file_paths.size() + archive_paths.size()}
+
+
+static func _overlay_dir(root: String, relative: String) -> String:
+	var full := UrgalResourcePath.child(root, relative)
+	if full.is_empty() or UrgalResourcePath.is_saf(full):
+		# SAF path syntax is validated by child(); its provider supplies I/O.
+		return full
+	var current := root
+	for component: String in relative.replace("\\", "/").split("/"):
+		var dir := DirAccess.open(current)
+		if dir == null or dir.is_link(component) or not dir.dir_exists(component):
+			return ""
+		current = current.path_join(component)
+	return full
+
+
+static func resolve_for_game(manifests: Array, engine_id: String, game_id: String, game_dir: String) -> Dictionary:
+	## Actual launch entry point. Engine-only resolve_set() is for editing and
+	## conflict inspection; it does not authorize mounting a patch on a game.
+	var out := resolve_set(manifests, engine_id)
+	if not bool(out["ok"]):
+		return out
+	var errors: Array[String] = []
+	for item in out["ordered"]:
+		var manifest: UrgalPatchManifest = item
+		if not manifest.target_game_ids.is_empty() and not manifest.target_game_ids.has(game_id):
+			errors.append("Patch '%s' does not target game '%s'" % [manifest.id, game_id])
+			continue
+		var verified := manifest.verify_target_hashes(game_dir)
+		if not bool(verified["ok"]):
+			errors.append("Patch '%s' does not match this game build: %s" % [manifest.id, ", ".join(verified["mismatches"])])
+	if not errors.is_empty():
+		return {"ok": false, "errors": errors, "ordered": []}
+	return out
+
 
 static func resolve_set(manifests: Array, engine_id: String) -> Dictionary:
 	var active: Array[UrgalPatchManifest] = []
@@ -438,7 +499,7 @@ static func _parse_literal_string(s: String) -> Dictionary:
 		return _err("Unterminated or trailing characters after literal string")
 	return {"ok": true, "value": s.substr(1, close_idx - 1)}
 
-static func _parse_value(val_str: String) -> Dictionary:
+static func _parse_value(val_str: String, allow_array: bool = true) -> Dictionary:
 	if val_str.is_empty():
 		return _err("Empty value")
 	if val_str.begins_with("\""):
@@ -452,6 +513,8 @@ static func _parse_value(val_str: String) -> Dictionary:
 	if val_str.is_valid_int():
 		return {"ok": true, "value": val_str.to_int()}
 	if val_str.begins_with("[") and val_str.ends_with("]"):
+		if not allow_array:
+			return _err("Nested arrays are not part of the patch manifest schema")
 		var body := val_str.substr(1, val_str.length() - 2).strip_edges()
 		var out: Array = []
 		if body.is_empty():
@@ -462,7 +525,7 @@ static func _parse_value(val_str: String) -> Dictionary:
 			# Allow valid TOML trailing comma
 			if piece.is_empty() and idx == parts.size() - 1:
 				continue
-			var pv := _parse_value(piece)
+			var pv := _parse_value(piece, false)
 			if not bool(pv.get("ok", false)):
 				return pv
 			out.append(pv["value"])

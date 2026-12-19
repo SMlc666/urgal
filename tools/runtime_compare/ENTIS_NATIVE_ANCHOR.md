@@ -315,3 +315,155 @@ later script argument supplies the tested integer.
 The final event is `setting.submitted`, not mixer application or persisted
 settings. Generated fixtures verify admission and decoding controls but do
 not prove real Windows pointer delivery, the live value, or port parity.
+
+## Candidate: first authored manual dialogue wait
+
+This is a source-backed, **opt-in projection only** for the pinned Entis
+game above. In the existing Native runtime profile workflow, select
+`entis-yosuga-first-dialogue`. This choice requires the exact encrypted
+cache and never falls back to Drive or warming; the Config and Start
+choices still stop at their original checkpoints. No original process
+was launched during development of this projection.
+
+The authored `sc00_Z000` opening outputs its first dialogue before mode-5
+`Hitret` at CSX `0xbb5594 → 0xbb55aa`. `Hitret` forwards to
+`AdvScreen::hitret` (`0x2832f → 0x28345`); `sc00_Z000` itself returns to
+`0x91ff`. The source's anonymous frame in `AdvScreen::hitret` is created at
+`0x14210` and left at `0x147ad`, before the mode-5 `GetCommand`
+`0x14c7f → 0x14c9d`. The latter executes both while text is pending and
+after prompt activation: its polling timeout is **not** a readiness signal.
+
+Within the unchanged native Window.`GetCommand` callback (`0x45bcc0`),
+the candidate requires the already-witnessed Starting VM (`0x8f83`, return
+`0x251eb`) and the *direct* named active frame chain
+`AdvScreen::hitret → Hitret → sc00_Z000` with the typed continuations above.
+No search for a frame below that chain is accepted.
+The GetCommand wrapper is validated at each call, but is not part of
+the persistent wait identity. The loop (`0x16146 → 0x14c54`) enters a
+new wrapper each time; native Enter allocates it at `0x4a30a2` and
+the return destroys it at `0x4a32cb`. Replacing the temporary allocation
+must not invalidate a witness whose actual owning frames remain the same.
+
+| Bounded read | Pinned native source (PE addresses at base 0x400000) |
+| --- | --- |
+| Current receiver | Enter sets the named frame and working boundary at `0x4a30f2..0x4a3170`. It binds the declared first `this` local at `0x41c0b6..0x41c105`; `0x4a33c0..0x4a3440` records its name in the frame's local vector and its value at the frame boundary. `0x494530` unwraps value tag 1; the candidate accepts a direct owning object or one typed reference (`0x529c68`). |
+| Instance ownership | CSX member loading (`0x41b9cb..0x41b9f4`) resolves current `this`. The script object (`0x52cb58`) contains its class name at `+0x50` (`0x41a4b9..0x41a4cc`); its named member getter (`0x4a1910..0x4a19de`) searches the vector at `+0x20/+0x24` and reads field value at entry `+0x10`. Require `AdvScreen.msgFrame` to be the actual `MessageFrame`, then read only that frame's `isShowBlinkHit` and `msprMess` members. |
+| Prompt latch | The authored `MessageFrame::isShowBlink` reads `isShowBlinkHit`. `showBlink` writes tagged Int -1 at CSX `0x2d5c7`; `hideBlink` writes zero at `0x2d6d4` and is invoked on the next-advance paths (`0x15370`, `0x1618a`). Tagged Int is vtable `0x529da0`, tag 4, payload `+0x1c`. |
+| Same-instance pending | `MessageFrame::isPending` calls `msprMess.IsMessagePending`. Its actual `MessageSprite` vtable is `0x52c5a8` (`0x47ed59`), not the particle vtable. Method table `0x557b48` (`0x5298e8` metadata) resolves this name to index 4 with zero receiver adjustment (`0x48247f`, `0x4824f1`); `0x4828fe..0x482941` computes `U32[sprite+0x74c] < U32[sprite+0x738]` and returns -1 only while pending. The projection does not call it. |
+
+The authored enable path at CSX `0x16055..0x1611e` requires no active prompt,
+no pending reveal and no auto mode before `showBlink`; both outcomes may
+then call the same `FlushJoyButton` and poll again. No new hook is installed
+at `showBlink`: its mode-2 transfer bypasses the generic mode-5 script-call
+commit site.
+
+For the first authored wait on a fresh Start, require both transitions
+during one invocation with no additional input and the same VM, Window,
+owned frames, `AdvScreen`, `MessageFrame` and `MessageSprite`:
+`blink=0, revealed<total` → `blink=-1, revealed==total`, on the same
+positive total and with no reveal regression. An unpaired already-ready
+sample cannot pass. Inconsistent continuation, ownership, reveal progress,
+or an early raised latch retires the witness after it arms. This is stricter
+than checking a lone prompt flag and intentionally leaves a fast reveal
+unproven if no pending poll was sampled. This is not a general native
+generation ID for other waits or an automation of later clicks.
+
+The first latch does not identify a text generation. At this exact
+`sc00_Z000` wait, the authored Talk/Mess sequence (`0xbb5503..0xbb5585`)
+precedes `Hitret` (`0xbb5594`). The text branch in `AdvScreen::hitret`
+clears the page at `0x1418d` and outputs at `0x144fd`; that branch may be
+skipped at `0x14170` when `fLoadEnd` is set by the load path
+(`0x14014..0x14041`); the local starts at zero for ordinary Start.
+`clearPage` clears the message sprite and resets its
+cursor (`0x2e32a`, `0x2e372`), but does not reset the prompt latch; the
+constructor initializes the latch to zero (`0x2a77b`). Also, the prompt
+condition at `0x16055..0x1611e` tests !pending, not positive vector length,
+so a fresh empty prompt is possible. An empty raised latch cannot prove
+a stale prelude or authorize rearming. The first-latch diagnostic uses
+empty, pending, or overshoot in that order, with no counter disclosure.
+
+The native counters are not inferred from assumed glyph timings.
+`MessageSprite` initializes an empty vector at +0x730, length +0x738, and
+sets +0x74c to 1 (0x47eca3, 0x47edeb); this empty sentinel must not pass.
+Appending a generated entry resizes the vector at 0x4802ab..0x4802d4;
+ClearMessage clears that vector and resets +0x74c to zero
+(0x480ffb..0x481001, 0x48105b), whereas FlushMessage writes the current
+length into +0x74c (0x480f91..0x480f98). The stock pending predicate uses
+an unsigned less-than; it is not evidence that an overshoot on the same
+active nonempty generation is valid. `showBlink` begins the prompt
+activation or writes transparency before setting the authored latch
+(0x2d522 / 0x2d574, then 0x2d5c7); this does not attest scanout.
+
+The observer emits the agreed logical marker (`dialogue_ready` in the
+generated fixture), not pointers, counters, raw script/lines, or images.
+On failure only, a fixed diagnostic can distinguish an invalid first latch
+before a witness from an armed wait that retired. After source and owner
+checks, the armed-wait reasons are ordered by the first failed invariant:
+total changed, reveal regressed, reveal exceeded total, or latch rose
+while pending. They never grant readiness. The opt-in route maps the
+logical marker to
+`dialogue.ready {"scene":"00_Z000","wait":"first_user_advance"}`, paired
+with the established authored Godot witness for this same first manual wait
+(`AdvScreen::hitret` at PC `0x14c54`, fully revealed, authored prompt
+active, VM parked without additional input). Neither side claims a
+particular line rendering, actual prompt visibility, audible sound,
+wall-clock latency, refresh cadence, or all dialogue. No such paired
+original run was performed.
+
+## Separate candidate: authored page submission
+
+[Windows run 148](https://github.com/SMlc666/urgal/actions/runs/50318975505)
+reached Start and rejected the first owned dialogue poll: the latch was
+raised, but its typed sprite vector was empty. This is a non-pass for
+dialogue readiness, not evidence that the game failed to present text.
+
+The existing mode-5 call commit (`0x41aa43 → 0x41aa50`) can witness a
+different milestone. In the exact live `sc00_Z000` frame (entry
+`0xbb543d`, typed return `0x91ff`), its ordered direct calls are:
+
+| Call | Authored origin → continuation | Resolved entry |
+| --- | --- | --- |
+| Talk | `0xbb5503 → 0xbb5515` | `0x28234` |
+| Mess, body | `0xbb5557 → 0xbb5569` | `0x28290` |
+| Mess, suffix | `0xbb5573 → 0xbb5585` | `0x28290` |
+| Hitret | `0xbb5594 → 0xbb55aa` | `0x282d6` |
+
+Use the same authenticated VM and named owning frame throughout; nested
+helper commits are not direct scenario calls. Fresh Start commits
+`ScenarioLoop` with return `0x251eb`; the load path returns at `0x2525f`
+and can commit `EnterLoad` (entry `0x30372`, return `0x2ee0f`). Do not
+certify a clean Start from a late observation or from the scene name.
+The Mess wrappers append through `AdvScreen::mess` (`0xf61e..0xf650`).
+The following Hitret commit proves both direct Mess calls returned. A
+future verifier can compare the bounded typed operands against the pinned
+authored stream locally and emit only a fixed event; no text, hashes,
+lengths or addresses should leave the observer. This is **page
+submission**, not a readback of the composed text. The mode-2
+`MessageFrame.output` call is conditional and outside this hook, and
+submission does not imply pixels, a valid prompt, or user advance.
+No runtime route or Windows proof of this proposed milestone is included.
+
+The optional native diagnostic `inline_dialogue_first_latch_empty_after_authored_calls`
+requires these direct commits plus the same scenario frame at the already
+verified empty poll. It reports typed argument roles, not text equality;
+it emits no literal, length, hash or address. If it cannot witness the
+chain, the earlier empty-latch reason still applies. Neither one advances
+the semantic queue or certifies the first dialogue's readiness.
+
+### Inspect current text input separately from glyph entries
+
+The original `MessageSprite` has an embedded wide string at `+0x7d8`
+(vtable `0x529518`, pointer/units/capacity at
+`+0x7dc/+0x7e0/+0x7e4`; initialized empty at `0x47ed3c..0x47ed59`).
+Output appends input to this string (`0x4800ae..0x48010d`) independently
+of successful glyph generation into the `+0x738` vector. A missing
+generated entry or backing bitmap can leave that vector unchanged
+(`0x480281..0x48029b`, `0x480330..0x480339`).
+`ClearMessage` empties both (`0x480fb0..0x4810c8`); save restore also
+populates the string (`0x482344..0x4823a3`). Therefore this is the
+**current input buffer**, not necessarily the first authored page.
+A future typed read at the same owned poll could distinguish input
+present with no glyphs from both empty, by exposing only an enum after
+checking the header and bounds. Neither outcome proves first-page
+identity, a missing font, visual output, or readiness. No new
+observer or actual input-buffer observation was added here.

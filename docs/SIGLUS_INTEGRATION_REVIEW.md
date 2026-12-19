@@ -1,0 +1,38 @@
+# Siglus integration: what is verified
+
+Reviewed the #435 stack from #439 through #460 (head 04bd8bd) together with
+main d3207aa and the separate #117/#132 patch proposal. #51/#53 are not part
+of this lane. The stack should not be merged as a twelve-PR chain or advertised
+as four playable engines.
+
+| Layer | Status / next acceptance criterion |
+| --- | --- |
+| #439 VFS | Retain the shared data-only manifest and resolver. Reject duplicate or unknown fields and invalid game/build targets. Validate directory mounts before replacing any. Generated cases exercise target, priority, fallback, incomplete overlay and link-cycle cases. |
+| #443 native loader | Versioned C ABI, process-resident verified libraries and instance lifetimes are useful foundations. Linux native tests do not establish packaging or ABI parity for Windows, macOS or Android. |
+| #444 / #447 render contract and host | Keep the command schema and the renderer-only differential lane. Production launcher boot now requires a real active core, publishes its CPU surface, and uses the production input and PCM callbacks. The native Godot binding still does not supply the textures referenced by the IR path; a directly driven renderer comparison is not evidence of the app taking that path. |
+| #448 / #454 / #455 runtime and packaging | Preserve pinned upstream VM use, not the superseded scaffold. A launcher-owned CPU comparison and a software-mixer check are separate. An optional file/ELF check is not an APK including a usable ARM64 core or a test of the Android picker. |
+| #456–#459 Vulkan and E-mote | Useful isolated feature and shader tests. The Godot renderer consumes the **reference** draw plan in this lane; matching stage-1 output is not independently generated VM/bridge evidence. The existing synthetic PSB, video frame and Ruby fixtures do not certify commercial assets, movie playback, device timing or performance. |
+| #460 integration | The fork is checked out at the gitlink pin, not the moving branch. A release build still pulls CPAL/ALSA and desktop crates despite the pull-mode adapter; the built Linux core links libasound.so.2. UK2 is recognized but not presented as playable by this launcher: the current integration supplies a PC-derived placeholder frame and does not forward game controls to UK2. |
+| #117/#132 | The audited production path can mount a supported loose Hy overlay before the first title/entry asset read, and passes one physical root overlay to the Siglus C host before create (verified by a native mock). The real VM does not yet consistently use that VFS during open and step. Entis uses a separate hosted asset path; archive-entry overlays and Android SAF are not connected to this native frontend. Keep one manifest/resolver and reuse picker/grant UI from #132 only where it can feed that resolver. This is not full translation or device acceptance. |
+
+## Independent launcher lane
+
+The generated RealLive route contains a visible color cue. The six-frame local run matched all three comparison stages, including identical nonblank CPU pixels. The reference is a
+separately opened upstream VM instance. The candidate uses the shipped
+`urgal_main.tscn`, game-folder entry, actual shared library, viewport input,
+normal launcher ticks, the native frame index, and the CPU surface actually
+submitted by the Godot node. It never reads the reference plan, pixels or
+manifest. The two sides do share the native IR translation helper: this can
+catch launcher/delivery drift but cannot prove that shared translation correct.
+
+Require a real command in the completed candidate and verify that omitting one
+from the candidate trace is detected by the comparator. That is a comparator
+negative control, not proof of a physical missing frame on a display. The
+synthetic color fixture also avoids a vacuous black-vs-black pixel pass.
+
+The Chihaya CI run remains useful as **renderer-only** playback of real-source
+draw plans. Its Godot script marks that origin explicitly, so it cannot be used
+in the production-launcher gate. Before making a shipped Siglus/GPU parity
+claim, connect native textures/render-IR, compare both actual entry points on a
+visible publisher-authored route, and measure frame/PCM delivery and Android SAF
+separately.

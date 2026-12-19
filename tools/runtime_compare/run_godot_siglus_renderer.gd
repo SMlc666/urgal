@@ -281,10 +281,13 @@ func _run() -> void:
 			return
 		print("[OK] emote GPU pass verified on %s (interior_rgb=%s)" % [renderer.get_last_execution_backend(), str(em_res.get("interior_rgb", []))])
 
+	# This isolated renderer consumes the reference's plan on purpose; its
+	# pixel diff is useful, but its JSON output is not an independent trace.
 	var out_manifest_dict: Dictionary = {
 		"width": width,
 		"height": height,
 		"frame_count": frame_count,
+		"capture_origin": "reference_plan_replay",
 		"frame_indices": manifest.get("frame_indices", []),
 		"execution_backend": renderer.get_last_execution_backend(),
 		"rd_device_name": renderer.get_rd_device_name(),

@@ -946,5 +946,7 @@ func dispose() -> void:
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_PREDELETE:
-		dispose()
+	if what == NOTIFICATION_PREDELETE and _rd != null:
+		# Normal owners dispose explicitly. A failed headless init must not
+		# call another instance method while this script is being destroyed.
+		_rd.free()

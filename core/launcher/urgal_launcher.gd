@@ -86,14 +86,18 @@ func boot_game_dir(game_dir: String) -> Dictionary:
 
 	var eid: String = String(det["engine_id"])
 	var patch_engine_id: String = _resolve_patch_engine_id(eid, det)
-	var patch_plan: Dictionary = resolve_game_patches(game_dir, patch_engine_id)
+	var patch_plan: Dictionary = resolve_game_patches(game_dir, patch_engine_id, String(det["game_id"]))
 	if not bool(patch_plan.get("ok", false)):
 		var patch_err: String = String(patch_plan.get("error", "Patch resolution failed."))
 		return _boot_failure(det, ERR_INVALID_DATA, "Patch resolution failed for %s: %s" % [eid, patch_err])
 	var resolved_patches: Array[UrgalPatchManifest] = _extract_manifest_list(patch_plan)
 
 	if eid == "kogado_hy":
-		return _boot_hy(game_dir, det, resolved_patches, patch_engine_id)
+		return _boot_hy(game_dir, det, resolved_patches)
+	if eid == "entis_gls" and not resolved_patches.is_empty():
+		# The hosted AdvPlayer currently opens its own VFS; mounting the
+		# launcher's VFS after boot never affected its resources.
+		return _boot_failure(det, ERR_UNAVAILABLE, "Patches are not yet connected to the Entis player")
 
 	var eng: UrgalEngine = registry.create_engine(eid)
 	if eng == null:
@@ -101,16 +105,17 @@ func boot_game_dir(game_dir: String) -> Dictionary:
 
 	var next_vfs: UrgalVFS = UrgalVFS.new()
 	var next_saves: UrgalSaveSandbox = UrgalSaveSandbox.new()
-	next_saves.configure(String(det["game_id"]))
+	var save_id := String(det["game_id"])
+	if eid == "siglus":
+		# Detection currently identifies a family, not a unique game. Do not let
+		# two unrelated roots share one game's writable save sandbox.
+		var root_id := ProjectSettings.globalize_path(game_dir).simplify_path().rstrip("/")
+		save_id += "_" + root_id.sha256_text().left(20)
+	next_saves.configure(save_id)
 	eng.bind_core(next_vfs, UrgalSampleAudioClock.new(), compositor, UrgalInputBus.new(), next_saves)
+	if eng is UrgalSiglusEngine:
+		(eng as UrgalSiglusEngine).resolved_launch_patches = resolved_patches
 	var err: Error = eng.boot(game_dir)
-	# Apply validated universal patches onto the shared VFS once after boot() for
-	# engines that do not load manifests themselves (siglus loads them during boot()).
-	if err == OK and not resolved_patches.is_empty() and eid != "siglus":
-		var post_apply: Dictionary = apply_resolved_patches(eng.vfs, resolved_patches, patch_engine_id)
-		if not bool(post_apply.get("ok", false)):
-			eng.shutdown()
-			return _boot_failure(det, ERR_INVALID_DATA, "Could not apply patches for %s: %s" % [eid, String(post_apply.get("error", ""))])
 
 	var player: Control = null
 	if err == OK and eng.has_method("attach_player"):
@@ -120,16 +125,16 @@ func boot_game_dir(game_dir: String) -> Dictionary:
 			if player == null:
 				err = ERR_CANT_CREATE
 	if err != OK:
+		var detail := String(eng.get_runtime_status().get("last_error", ""))
 		eng.shutdown()
-		return _boot_failure(det, err, "Could not start %s: %s" % [eid, error_string(err)])
+		return _boot_failure(det, err, "Could not start %s: %s" % [eid, detail if not detail.is_empty() else error_string(err)])
 	return _activate(eng, player, det, resolved_patches)
 
 
 func _boot_hy(
 	game_dir: String,
 	det: Dictionary,
-	resolved_patches: Array[UrgalPatchManifest] = [],
-	patch_engine_id: String = "kogado_hy"
+	resolved_patches: Array[UrgalPatchManifest] = []
 ) -> Dictionary:
 	# Detection alone does not mean an arbitrary HyPack title is playable.
 	if String(det["game_id"]) != "symphonic_rain":
@@ -137,23 +142,20 @@ func _boot_hy(
 	# Do not boot a second registry instance. The shared scene owns its engine,
 	# signals, renderers and Godot input. Its embedded _ready does not auto-boot.
 	var player := HY_SCENE.instantiate() as KogadoHyMainPlayer
+	player.hosted_by_launcher = true
 	add_child(player)
 	player.saves.configure(String(det["game_id"]), hy_save_root)
-	var err := player.boot_game(game_dir)
-	if err == OK and not resolved_patches.is_empty():
-		var patch_apply: Dictionary = apply_resolved_patches(player.vfs, resolved_patches, patch_engine_id)
-		if not bool(patch_apply.get("ok", false)):
-			player.engine.shutdown()
-			player.free()
-			return _boot_failure(det, ERR_INVALID_DATA, "Could not apply patches for kogado_hy: %s" % String(patch_apply.get("error", "")))
+	var err := player.boot_game(game_dir, resolved_patches)
+
 	# Keep keyboard-only desktop titles usable. A touch-first host cannot
 	# commit a grant for a title with no reachable, painted Start button.
 	if err == OK and not player.is_title_boot_ready(mobile != null):
 		err = ERR_FILE_CORRUPT
 	if err != OK:
+		var message := player.engine.patch_boot_error
 		player.engine.shutdown()
 		player.free()
-		return _boot_failure(det, err, "Could not load the Hy title or entry script.")
+		return _boot_failure(det, err, message if not message.is_empty() else "Could not load the Hy title or entry script.")
 	var previous := active_player as KogadoHyMainPlayer
 	if previous != null and previous.system_data.authored_reads.dirty \
 			and previous.system_data.authored_reads.is_same_profile(player.saves):
@@ -248,6 +250,17 @@ func stop_game() -> void:
 func _process(delta: float) -> void:
 	# Hy's node drives its VM/Musicu; its engine.tick only drives the shared
 	# sample clock. Do not manually call the node's _process a second time.
+	if active_engine is UrgalSiglusEngine:
+		var siglus := active_engine as UrgalSiglusEngine
+		siglus.tick(delta)
+		if siglus.last_step_flags < 0:
+			var problem := siglus.last_error
+			stop_game()
+			if status_label != null:
+				status_label.text = problem
+		elif (siglus.last_step_flags & UrgalSiglusEngine.QUIT_REQUESTED) != 0:
+			stop_game()
+		return
 	if active_player != null and not active_player is KogadoHyMainPlayer:
 		return
 	if active_engine != null and active_engine.is_booted:
@@ -255,6 +268,10 @@ func _process(delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if active_engine is UrgalSiglusEngine:
+		if (active_engine as UrgalSiglusEngine).forward_viewport_input(event):
+			get_viewport().set_input_as_handled()
+		return
 	if active_player != null:
 		return
 	if active_engine != null and active_engine.is_booted:
@@ -263,7 +280,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			active_engine.handle_input(ev)
 
 
-static func resolve_game_patches(game_dir: String, engine_id: String) -> Dictionary:
+static func resolve_game_patches(game_dir: String, engine_id: String, game_id: String = "") -> Dictionary:
 	var manifest_paths: PackedStringArray = _discover_patches_dir_manifests(game_dir)
 	if manifest_paths.is_empty():
 		return {"ok": true, "error": "", "ordered": []}
@@ -280,7 +297,7 @@ static func resolve_game_patches(game_dir: String, engine_id: String) -> Diction
 		var manifest: UrgalPatchManifest = load_res["manifest"]
 		manifests.append(manifest)
 
-	var resolved: Dictionary = UrgalPatchManifest.resolve_set(manifests, engine_id)
+	var resolved: Dictionary = UrgalPatchManifest.resolve_for_game(manifests, engine_id, game_id, game_dir)
 	if not bool(resolved.get("ok", false)):
 		var errs: Array = resolved.get("errors", [])
 		var err_parts: PackedStringArray = PackedStringArray()

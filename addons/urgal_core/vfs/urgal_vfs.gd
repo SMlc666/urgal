@@ -1,6 +1,8 @@
 class_name UrgalVFS
 extends RefCounted
 
+const MAX_DIRECTORY_ENUM_DEPTH := 64
+
 var _mounts: Array[Dictionary] = []
 var _archive_overlays: Dictionary = {} # normalized archive_id -> Array[Dictionary]
 var _mount_seq: int = 0
@@ -265,8 +267,8 @@ func list_entries(prefix: String = "") -> PackedStringArray:
 					out.append(full)
 	return out
 
-func _collect_dir_files(root_dir: String, rel_dir: String, out: PackedStringArray) -> void:
-	if UrgalResourcePath.is_saf(root_dir):
+func _collect_dir_files(root_dir: String, rel_dir: String, out: PackedStringArray, depth: int = 0) -> void:
+	if depth >= MAX_DIRECTORY_ENUM_DEPTH or UrgalResourcePath.is_saf(root_dir):
 		# Android SAF tree enumeration requires the platform SAF enumerator rather than DirAccess.open.
 		return
 	var target := root_dir if rel_dir == "" else UrgalResourcePath.child(root_dir, rel_dir)
@@ -278,10 +280,10 @@ func _collect_dir_files(root_dir: String, rel_dir: String, out: PackedStringArra
 	da.list_dir_begin()
 	var name := da.get_next()
 	while name != "":
-		if name != "." and name != "..":
+		if name != "." and name != ".." and not da.is_link(name):
 			var child_rel := name if rel_dir == "" else (rel_dir + "/" + name)
 			if da.current_is_dir():
-				_collect_dir_files(root_dir, child_rel, out)
+				_collect_dir_files(root_dir, child_rel, out, depth + 1)
 			else:
 				var norm := _norm_path(child_rel)
 				if not norm.is_empty():

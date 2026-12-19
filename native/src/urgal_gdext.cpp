@@ -740,6 +740,7 @@ struct UrgalCoreHostInstance {
     std::deque<std::string> message_boxes;
     uint32_t fb_width = 0;
     uint32_t fb_height = 0;
+    uint64_t frame_index = 0;
     std::atomic<uint64_t> virtual_clock_us{0};
 
     ~UrgalCoreHostInstance() {
@@ -753,6 +754,7 @@ struct UrgalCoreHostInstance {
         core_instance = nullptr;
         fb_width = 0;
         fb_height = 0;
+        frame_index = 0;
         virtual_clock_us.store(0u, std::memory_order_relaxed);
         {
             std::lock_guard<std::mutex> lk(msg_mutex);
@@ -1361,7 +1363,13 @@ void call_core_host_step(void*, GDExtensionClassInstancePtr instance, const GDEx
         set_return_int(r_ret, rc);
         return;
     }
+    inst->frame_index = res.frame_index;
     set_return_int(r_ret, static_cast<int64_t>(res.flags));
+}
+
+void call_core_host_get_frame_index(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    const auto* inst = static_cast<const UrgalCoreHostInstance*>(instance);
+    set_return_int(r_ret, static_cast<int64_t>(inst->frame_index));
 }
 
 // push_input_event(kind, code, x, y, pressed):
@@ -1756,6 +1764,7 @@ void initialize_urgal(void* /*userdata*/, GDExtensionInitializationLevel level) 
         register_method(hcls.ptr(), "is_instance_active", call_core_host_is_instance_active, GDEXTENSION_VARIANT_TYPE_BOOL, {});
         register_method(hcls.ptr(), "step", call_core_host_step, GDEXTENSION_VARIANT_TYPE_INT,
             {{"dt_ms", GDEXTENSION_VARIANT_TYPE_INT}, {"virtual_clock_ms", GDEXTENSION_VARIANT_TYPE_INT}});
+        register_method(hcls.ptr(), "get_frame_index", call_core_host_get_frame_index, GDEXTENSION_VARIANT_TYPE_INT, {});
         register_method(hcls.ptr(), "push_input_event", call_core_host_push_input_event, GDEXTENSION_VARIANT_TYPE_BOOL,
             {{"kind", GDEXTENSION_VARIANT_TYPE_INT}, {"code", GDEXTENSION_VARIANT_TYPE_INT},
              {"x", GDEXTENSION_VARIANT_TYPE_FLOAT}, {"y", GDEXTENSION_VARIANT_TYPE_FLOAT},

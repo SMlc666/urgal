@@ -16,6 +16,11 @@ on:
       - "tools/runtime_compare/verify_siglus_lockstep_e2e.py"
       - "tools/runtime_compare/test_verify_siglus_lockstep_e2e.py"
       - "tools/runtime_compare/run_godot_siglus_renderer.gd"
+      - "tools/runtime_compare/run_urgal_siglus_launcher.gd"
+      - "core/launcher/urgal_launcher.gd"
+      - "engines/siglus/**"
+      - "native/src/urgal_gdext.cpp"
+      - "addons/urgal_core/vfs/**"
       - "addons/urgal_core/render/**"
       - "addons/urgal_core/audio/**"
       - "addons/urgal_core/input/**"
@@ -36,6 +41,11 @@ on:
       - "tools/runtime_compare/verify_siglus_lockstep_e2e.py"
       - "tools/runtime_compare/test_verify_siglus_lockstep_e2e.py"
       - "tools/runtime_compare/run_godot_siglus_renderer.gd"
+      - "tools/runtime_compare/run_urgal_siglus_launcher.gd"
+      - "core/launcher/urgal_launcher.gd"
+      - "engines/siglus/**"
+      - "native/src/urgal_gdext.cpp"
+      - "addons/urgal_core/vfs/**"
       - "addons/urgal_core/render/**"
       - "addons/urgal_core/audio/**"
       - "addons/urgal_core/input/**"
@@ -204,7 +214,7 @@ jobs:
           cargo clippy --manifest-path native/cores/siglus/Cargo.toml --features wgpu-oracle --all-targets -- -D warnings
 
       - name: Build upstream wgpu Oracle and multi-engine oracle binaries
-        run: cargo build --release --manifest-path native/cores/siglus/Cargo.toml --features wgpu-oracle --bin siglus_wgpu_oracle --bin siglus_fixture_gen --bin siglus_upstream_oracle
+        run: cargo build --release --manifest-path native/cores/siglus/Cargo.toml --features wgpu-oracle --lib --bin siglus_wgpu_oracle --bin siglus_fixture_gen --bin siglus_upstream_oracle
 
       - name: Run upstream wgpu Oracle (Lavapipe) vs Godot 4.7 UrgalSiglusGodotRenderer diff
         run: |
@@ -255,13 +265,42 @@ jobs:
             --script res://tests/test_urgal_siglus_audio_input_loop.gd \
             -- --backend rd_vulkan
 
+      - name: Compare generated RealLive through the production Urgal launcher (CPU surface)
+        run: |
+          set -euo pipefail
+          RELEASE_DIR="native/cores/siglus/target/release"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          export XDG_CACHE_HOME="$TMP_DIR/cache" XDG_DATA_HOME="$TMP_DIR/data" XDG_CONFIG_HOME="$TMP_DIR/config"
+          python3 tools/prepare_entis_player.py
+          "$GODOT_BIN" --headless --path . --editor --import --quit
+          bash native/build_linux.sh
+          install -m 755 "$RELEASE_DIR/liburgal_siglus_core.so" native/bin/linux/
+          "$RELEASE_DIR/siglus_fixture_gen" --out "$TMP_DIR/game" --engine reallive
+          "$RELEASE_DIR/siglus_upstream_oracle" --game-dir "$TMP_DIR/game" --out "$TMP_DIR/reference" --frames 6 --dt-ms 16
+          timeout 90 "$GODOT_BIN" --headless --audio-driver Dummy --path . \
+            --script res://tools/runtime_compare/run_urgal_siglus_launcher.gd -- \
+            --game-dir="$TMP_DIR/game" --capture-dir="$TMP_DIR/candidate" --expect-family=reallive
+          python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
+            "$TMP_DIR/reference" "$TMP_DIR/candidate" --expect-launcher --require-draw-omission
+          python3 - "$TMP_DIR" <<'PYEOF'
+          from pathlib import Path
+          import sys
+
+          root = Path(sys.argv[1])
+          for role in ("reference", "candidate"):
+              with (root / role / "frame_0_fb.rgba").open("rb") as frame:
+                  if frame.read(4) != bytes((48, 96, 144, 255)):
+                      raise SystemExit(f"Generated RealLive color cue not presented by {role}")
+          PYEOF
+
       - name: Restore Chihaya Rolling WE Ver1.10 free official benchmark cache
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/chihaya_cache
           key: chihaya-rolling-we-v110-392c6a91dfed87a8537ba94a60e3672d
 
-      - name: Run Chihaya Rolling WE Ver1.10 real Siglus replay (upstream Oracle vs Godot 4.7 Vulkan RD)
+      - name: Replay Chihaya Rolling WE reference draw plans in Godot Vulkan RD (renderer only)
         run: |
           set -euo pipefail
           CACHE_DIR="${{ runner.temp }}/chihaya_cache"

@@ -9,10 +9,10 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: Game test profile (Hy port authored smoke is exact-cache only)
+        description: Game test profile (Entis first dialogue and Hy port authored smoke are exact-cache only)
         type: choice
         required: true
-        options: [entis-yosuga, entis-yosuga-config, hy-sr, hy-sr-next, hy-sr-next-ja-jp-compatibility, hy-sr-voiced-ja-jp-compatibility, hy-sr-rhythm-natural, hy-sr-port-authored-smoke]
+        options: [entis-yosuga, entis-yosuga-config, entis-yosuga-first-dialogue, hy-sr, hy-sr-next, hy-sr-next-ja-jp-compatibility, hy-sr-voiced-ja-jp-compatibility, hy-sr-rhythm-natural, hy-sr-port-authored-smoke]
       hy_rhythm_source:
         description: Original ZIP source (Hy rhythm only)
         type: choice
@@ -161,7 +161,7 @@ jobs:
           key: ${{ steps.keys.outputs.portable }}
           enableCrossOsArchive: true
   entis_cache_seed:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.profile == 'entis-yosuga-config' && (!inputs.entis_measure_bgm || (inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config)) && (!inputs.entis_compare_continue || (inputs.entis_config_source == 'cache' && !inputs.entis_compare_new_game && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) && (!inputs.entis_compare_new_game || (inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) && (inputs.entis_config_source == 'cache' || inputs.entis_config_source == 'warm-cache' || inputs.entis_config_source == 'warm-draft')
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && ((inputs.profile == 'entis-yosuga-first-dialogue' && !inputs.entis_compare_continue && !inputs.entis_compare_new_game && !inputs.entis_return_from_config && !inputs.entis_measure_bgm) || (inputs.profile == 'entis-yosuga-config' && (!inputs.entis_measure_bgm || (inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config)) && (!inputs.entis_compare_continue || (inputs.entis_config_source == 'cache' && !inputs.entis_compare_new_game && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) && (!inputs.entis_compare_new_game || (inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) && (inputs.entis_config_source == 'cache' || inputs.entis_config_source == 'warm-cache' || inputs.entis_config_source == 'warm-draft')))
     environment: first-opening-approved
     concurrency:
       group: native-entis-yosuga-encrypted-cache
@@ -188,7 +188,7 @@ jobs:
           enableCrossOsArchive: true
           lookup-only: true
       - name: Warm the Entis cache explicitly from the alternate ZIP
-        if: inputs.entis_config_source == 'warm-cache' && (steps.portable.outputs.cache-hit != 'true' || steps.portable.outputs.cache-matched-key != steps.keys.outputs.portable)
+        if: inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'warm-cache' && (steps.portable.outputs.cache-hit != 'true' || steps.portable.outputs.cache-matched-key != steps.keys.outputs.portable)
         env:
           ENTIS_YOSUGA_ALTERNATE_FILE_ID: ${{ secrets.ENTIS_YOSUGA_ALTERNATE_FILE_ID }}
           SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
@@ -196,7 +196,7 @@ jobs:
           umask 077
           python3 -B tools/runtime_compare/native_entis_cache.py seed .urgal-native-entis-cache/yosuga-original.zip.gpg
       - name: Import only the exact draft ciphertext on cache miss
-        if: inputs.entis_config_source == 'warm-draft' && (steps.portable.outputs.cache-hit != 'true' || steps.portable.outputs.cache-matched-key != steps.keys.outputs.portable)
+        if: inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'warm-draft' && (steps.portable.outputs.cache-hit != 'true' || steps.portable.outputs.cache-matched-key != steps.keys.outputs.portable)
         env:
           ENTIS_YOSUGA_SEED_MANIFEST: ${{ secrets.ENTIS_YOSUGA_SEED_MANIFEST }}
           ENTIS_YOSUGA_SEED_PASSPHRASE: ${{ secrets.ENTIS_YOSUGA_SEED_PASSPHRASE }}
@@ -206,14 +206,14 @@ jobs:
           umask 077
           python3 -B tools/runtime_compare/native_entis_cache.py seed-draft .urgal-native-entis-cache/yosuga-original.zip.gpg
       - name: Save only authenticated portable Entis ciphertext
-        if: inputs.entis_config_source != 'cache' && (steps.portable.outputs.cache-hit != 'true' || steps.portable.outputs.cache-matched-key != steps.keys.outputs.portable)
+        if: inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source != 'cache' && (steps.portable.outputs.cache-hit != 'true' || steps.portable.outputs.cache-matched-key != steps.keys.outputs.portable)
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: .urgal-native-entis-cache/yosuga-original.zip.gpg
           key: ${{ steps.keys.outputs.portable }}
           enableCrossOsArchive: true
       - name: Verify the saved cache through an exact lookup
-        if: inputs.entis_config_source != 'cache' && (steps.portable.outputs.cache-hit != 'true' || steps.portable.outputs.cache-matched-key != steps.keys.outputs.portable)
+        if: inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source != 'cache' && (steps.portable.outputs.cache-hit != 'true' || steps.portable.outputs.cache-matched-key != steps.keys.outputs.portable)
         id: persisted
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
@@ -242,7 +242,7 @@ jobs:
       (!inputs.entis_compare_new_game || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
       (!inputs.entis_measure_bgm || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config)) &&
       (!(inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache')) || needs.hy_cache_relay.result == 'success') &&
-      (!( inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' ) || needs.entis_cache_seed.result == 'success') &&
+      (!(inputs.profile == 'entis-yosuga-first-dialogue' || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache')) || needs.entis_cache_seed.result == 'success') &&
       !( inputs.profile == 'entis-yosuga-config' && (inputs.entis_config_source == 'warm-cache' || inputs.entis_config_source == 'warm-draft') ) }}
     environment: first-opening-approved
     runs-on: windows-2025
@@ -252,7 +252,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Select bundled Windows cache tools
-        if: (inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache')) || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache')
+        if: (inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache')) || (inputs.profile == 'entis-yosuga-first-dialogue' || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache'))
         shell: pwsh
         run: ./tools/runtime_compare/native/windows_cache_tools.ps1
       - name: Restore the exact portable ciphertext
@@ -274,7 +274,7 @@ jobs:
           if ($env:CACHE_EXACT -cne 'true') { Write-Output 'HY_CACHE=PORTABLE_MISS'; exit 2 }
           Write-Output 'HY_CACHE=EXACT_HIT'
       - name: Restore the exact portable Entis ciphertext
-        if: inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache'
+        if: (inputs.profile == 'entis-yosuga-first-dialogue' || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache'))
         id: entis_cache
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         env:
@@ -284,7 +284,7 @@ jobs:
           key: ${{ needs.entis_cache_seed.outputs.portable_key }}
           enableCrossOsArchive: true
       - name: Refuse a missing or non-exact Entis cache before running the game
-        if: inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache'
+        if: (inputs.profile == 'entis-yosuga-first-dialogue' || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache'))
         env:
           CACHE_EXACT: ${{ steps.entis_cache.outputs.cache-hit == 'true' && steps.entis_cache.outputs.cache-matched-key == needs.entis_cache_seed.outputs.portable_key }}
         shell: pwsh
@@ -299,14 +299,14 @@ jobs:
         shell: pwsh
         env:
           GAME_PROFILE: ${{ inputs.profile }}
-          ENTIS_DRIVE_ID: ${{ inputs.profile != 'hy-sr-port-authored-smoke' && !( inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' ) && secrets.ENTIS_YOSUGA_TEST_FILE_ID || '' }}
-          ENTIS_CONFIG_SOURCE: ${{ inputs.entis_config_source }}
+          ENTIS_DRIVE_ID: ${{ inputs.profile != 'hy-sr-port-authored-smoke' && !(inputs.profile == 'entis-yosuga-first-dialogue' || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache')) && secrets.ENTIS_YOSUGA_TEST_FILE_ID || '' }}
+          ENTIS_CONFIG_SOURCE: ${{ inputs.profile == 'entis-yosuga-first-dialogue' && 'cache' || inputs.entis_config_source }}
           ENTIS_COMPARE_CONTINUE: ${{ inputs.entis_compare_continue }}
           ENTIS_COMPARE_NEW_GAME: ${{ inputs.entis_compare_new_game }}
           ENTIS_MEASURE_BGM: ${{ inputs.entis_measure_bgm }}
           ENTIS_RETURN_FROM_CONFIG: ${{ inputs.entis_return_from_config }}
-          HY_DRIVE_ID: ${{ inputs.profile != 'hy-sr-port-authored-smoke' && secrets.SR_OPENING_THIRD_DRIVE_FILE_ID || '' }}
-          SR_OPENING_EVIDENCE_PASSPHRASE: ${{ ((inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache')) || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache')) && secrets.SR_OPENING_EVIDENCE_PASSPHRASE || '' }}
+          HY_DRIVE_ID: ${{ inputs.profile != 'hy-sr-port-authored-smoke' && !(inputs.profile == 'entis-yosuga-first-dialogue') && secrets.SR_OPENING_THIRD_DRIVE_FILE_ID || '' }}
+          SR_OPENING_EVIDENCE_PASSPHRASE: ${{ ((inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache')) || (inputs.profile == 'entis-yosuga-first-dialogue' || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache'))) && secrets.SR_OPENING_EVIDENCE_PASSPHRASE || '' }}
           HY_RHYTHM_SOURCE: ${{ inputs.hy_rhythm_source }}
           HY_OBSERVE_FIRST_KEY_WINDOW: ${{ inputs.hy_observe_first_key_window }}
           HY_PRIMARY_DRIVE_ID: ${{ inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'primary' && secrets.SR_OPENING_DRIVE_FILE_ID || '' }}
@@ -321,7 +321,7 @@ jobs:
             $compat = @('--ja-jp-compatibility')
             Write-Output 'HY_ORIGINAL_EXECUTION=JA_JP_COMPATIBILITY_EXPERIMENT'
           }
-          if ($env:GAME_PROFILE -cin @('entis-yosuga', 'entis-yosuga-config')) {
+          if ($env:GAME_PROFILE -cin @('entis-yosuga', 'entis-yosuga-config', 'entis-yosuga-first-dialogue')) {
             $id = $env:ENTIS_DRIVE_ID
             $size = 2717528042
             $stage = 'stage_entis_original.py'
@@ -333,11 +333,16 @@ jobs:
           $hyRhythm = $env:GAME_PROFILE -ceq 'hy-sr-rhythm-natural'
           $hyPortSmoke = $env:GAME_PROFILE -ceq 'hy-sr-port-authored-smoke'
           $fromCache = $hyPortSmoke -or ($hyRhythm -and $env:HY_RHYTHM_SOURCE -ceq 'cache')
-          $entisFromCache = $env:GAME_PROFILE -ceq 'entis-yosuga-config' -and $env:ENTIS_CONFIG_SOURCE -ceq 'cache'
+          $firstDialogue = $env:GAME_PROFILE -ceq 'entis-yosuga-first-dialogue'
+          $entisFromCache = ($firstDialogue -or $env:GAME_PROFILE -ceq 'entis-yosuga-config') -and $env:ENTIS_CONFIG_SOURCE -ceq 'cache'
           $returnFromConfig = $env:ENTIS_RETURN_FROM_CONFIG -ceq 'true'
           $measureBgm = $env:ENTIS_MEASURE_BGM -ceq 'true'
           $compareNewGame = $env:ENTIS_COMPARE_NEW_GAME -ceq 'true'
           $compareContinue = $env:ENTIS_COMPARE_CONTINUE -ceq 'true'
+          if ($firstDialogue -and (!$entisFromCache -or $compareContinue -or $compareNewGame -or $returnFromConfig -or $measureBgm)) {
+            Write-Output 'NATIVE_PROFILE=ENTIS_FIRST_DIALOGUE_REQUIRES_EXACT_CACHE'
+            exit 2
+          }
           if ($compareContinue -and (!$entisFromCache -or $compareNewGame -or $returnFromConfig -or $measureBgm)) {
             Write-Output 'NATIVE_PROFILE=ENTIS_CONTINUE_REQUIRES_CONFIG_CACHE'
             exit 2
@@ -377,7 +382,7 @@ jobs:
           New-Item -ItemType Directory -Path $run | Out-Null
           $codecRoot = $null
           try {
-            $pairedConfig = ($env:GAME_PROFILE -ceq 'entis-yosuga-config') -and !$measureBgm
+            $pairedConfig = ($firstDialogue -or $env:GAME_PROFILE -ceq 'entis-yosuga-config') -and !$measureBgm
             if ($pairedConfig) {
               $codecRoot = Join-Path $env:RUNNER_TEMP 'entis-codec-smoke'
               try {
@@ -448,7 +453,7 @@ jobs:
             if ($pairedConfig) {
               $godot = Join-Path $codecRoot 'godot/Godot_v4.7-stable_win64_console.exe'
               $codec = Join-Path $codecRoot 'build/Release/yzk_codec.dll'
-              $entisRoute = if ($compareContinue) { 'continue_load' } elseif ($compareNewGame) { 'new_game' } elseif ($returnFromConfig) { 'config_return' } else { 'config' }
+              $entisRoute = if ($firstDialogue) { 'first_dialogue' } elseif ($compareContinue) { 'continue_load' } elseif ($compareNewGame) { 'new_game' } elseif ($returnFromConfig) { 'config_return' } else { 'config' }
               & py -3.12 -B tools/runtime_compare/compare_entis_owned.py "$game" "$godot" "$run" --route "$entisRoute" --windows-codec "$codec"
               exit $LASTEXITCODE
             }

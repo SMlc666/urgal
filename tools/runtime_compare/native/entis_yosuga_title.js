@@ -16,6 +16,20 @@ const TITLE_LOAD_CREATE = '020004ffffffff080202000000060000006300720065006100740
 const TITLE_LOAD_RUN = '0201040a00000008020100000003000000720075006e00';
 const TITLE_LOAD_RETURN = 0x27233;
 const LOAD_POLL_RETURN = 0x33cba;
+const FIRST_DIALOGUE_POLL = 0x14c9d;
+// Only the direct commits from the fixed first-page caller; nested calls do not count.
+const FIRST_PAGE_CALLS = [
+    [0x28234, 0xbb5515, '08050200000004000000540061006c006b00', [true, false]],
+    [0x28290, 0xbb5569, '080501000000040000004d00650073007300', [true]],
+    [0x28290, 0xbb5585, '080501000000040000004d00650073007300', [true]],
+    [0x282d6, 0xbb55aa, '08050100000006000000480069007400720065007400', null]
+];
+const FIRST_PAGE_PREAMBLE = [0xbb547c, 0xbb54bc, 0xbb54ee];
+const START_CALL = '0805010000000c0000005300630065006e006100720069006f004c006f006f007000';
+const DIALOGUE_PROBES = ['owner_missing', 'no_active_text', 'first_complete', 'armed',
+                         'first_ready', 'first_latch_empty', 'first_latch_empty_after_authored_calls', 'first_latch_pending', 'first_latch_overshoot',
+                         'source_retired', 'owner_retired',
+                         'total_retired', 'regression_retired', 'overshoot_retired', 'early_latch_retired'];
 const BGM_CONTROL = '490044005f0056004f004c005f00420047004d000000';
 const BGM_ENTRY = 0x21e18;
 const BGM_CONTINUATION = 0x37b92;
@@ -99,6 +113,88 @@ function windowPoll(ctx, where) {
     return true;
 }
 
+// A source-pinned projection, not a general guest-memory accessor. Resolve
+// the active CSX `this` formal exactly as the interpreter does: named
+// frame at the top of the live call chain, then its first declared local.
+function namedObject(address, type, size) {
+    if (!bounded(address, size) || u32(address) !== type) throw new Error();
+    return address;
+}
+
+function wideCompare(address, expected) {
+    if (!bounded(address, 0x10) || u32(address) !== 0x529518) throw new Error();
+    const units = u32(address + 8), data = u32(address + 4);
+    if (units > 128 || units > u32(address + 0xc) || (units && !bounded(data, units * 2))) throw new Error();
+    if (!units) return -expected.length;
+    const bytes = new Uint8Array(ptr(data).readByteArray(units * 2));
+    if (bytes.length !== units * 2) throw new Error();
+    for (let i = 0; i < Math.min(units, expected.length); i++) {
+        const delta = (bytes[i * 2] | (bytes[i * 2 + 1] << 8)) - expected.charCodeAt(i);
+        if (delta) return delta;
+    }
+    return units - expected.length;
+}
+
+function objectReference(address, type, size) {
+    if (bounded(address, 0x20) && u32(address) === 0x529c68) {
+        if (u32(address + 4) !== 1) throw new Error();
+        address = u32(address + 0x1c); // exactly one typed Cotopha reference
+    }
+    const object = namedObject(address, type, size);
+    if (u32(object + 4) !== 0) throw new Error();
+    return object;
+}
+
+function member(object, name) {
+    // 4a1910 reads the sorted name/value vector; do not inspect other values.
+    const array = u32(object + 0x20), length = u32(object + 0x24);
+    if (!length || length > 128 || !bounded(array, length * 4)) throw new Error();
+    let lo = 0, hi = length;
+    while (lo < hi) {
+        const mid = (lo + hi) >>> 1, field = u32(array + mid * 4);
+        const order = wideCompare(field, name);
+        if (!order) return u32(field + 0x10);
+        if (order < 0) lo = mid + 1;
+        else hi = mid;
+    }
+    throw new Error();
+}
+
+function firstDialoguePoll(ctx, window, where) {
+    if (!windowPoll(ctx, where)) return null;
+    const depth = u32(ctx + 0x64), frames = u32(ctx + 0x60);
+    // null means no exact source poll; false means that poll lacked the owner.
+    if (depth < 4) return false;
+    const wrapper = u32(frames + (depth - 1) * 4);
+    let limit = u32(wrapper + 0x3c);
+    const owner = [];
+    for (const [name, resume] of [['AdvScreen::hitret', 0x28345], ['Hitret', 0xbb55aa], ['sc00_Z000', 0x91ff]]) {
+        const frame = namedObject(u32(frames + (depth - 2 - owner.length) * 4), 0x52cc54, 0x40);
+        const boundary = u32(frame + 0x3c);
+        if (!boundary || boundary >= limit) throw new Error();
+        if (typedContinuation(ctx, boundary) !== resume || wideCompare(frame + 0x2c, name)) return false;
+        owner.push([frame, boundary, limit]);
+        limit = boundary;
+    }
+    const [frame, boundary, next] = owner[0];
+    if (boundary + 3 >= next || u32(frame + 8) < 3 || wideCompare(u32(u32(frame + 4)), 'this')) throw new Error();
+    const adv = objectReference(u32(u32(ctx + 0x30) + boundary * 4), 0x52cb58, 0x60);
+    if (wideCompare(adv + 0x50, 'AdvScreen')) throw new Error();
+    const message = objectReference(member(adv, 'msgFrame'), 0x52cb58, 0x60);
+    if (wideCompare(message + 0x50, 'MessageFrame')) throw new Error();
+    const sprite = objectReference(member(message, 'msprMess'), 0x52c5a8, 0x750);
+    const blink = namedObject(member(message, 'isShowBlinkHit'), 0x529da0, 0x20);
+    const shown = u32(blink + 0x1c);
+    if (u32(blink + 4) !== 4 || (shown !== 0 && shown !== 0xffffffff)) throw new Error();
+    // Native IsMessagePending (4828e0) returns -1 iff revealed < total.
+    const total = u32(sprite + 0x738), revealed = u32(sprite + 0x74c);
+    // Mode-5 GetCommand enters and destroys its own temporary wrapper every
+    // poll. Validate its boundary above, but do not use its allocation address
+    // as the identity of the persistent dialogue wait.
+    return { key: [ctx, window, ...owner.flat(), adv, message, sprite].join(':'),
+             scenario: owner[2].slice(0, 2).join(':'), shown: shown !== 0, total, revealed };
+}
+
 // The two Window.GetCommand callers pass the address of their own typed
 // WndSpriteCmd output at [ESP+4]. 45bcc0 publishes it only on success;
 // 44861b..44865e copies ID, notification and parameter back to the CSX object.
@@ -146,6 +242,47 @@ function scriptCall(ctx, entry, where) {
     return where.value === 'bgm_step' ? {step: bgmStep(ctx, image)} : true;
 }
 
+// This is a diagnostic state only. Never send a receipt or use it to admit readiness.
+// Pinned Start uses return 251eb; load enters at 30372/2ee0f, or takes 2525f.
+function firstPageCommit(page, ctx, entry) {
+    if (contextPc(ctx) !== entry) throw new Error();
+    const resume = typedContinuation(ctx);
+    if ((entry === 0x30372 && resume === 0x2ee0f) ||
+        (entry === 0x8f83 && resume === 0x2525f)) throw new Error();
+    if (!page.started) return;
+
+    const depth = u32(ctx + 0x64), frames = u32(ctx + 0x60);
+    if (!depth || depth > 128 || !bounded(frames, depth * 4)) throw new Error();
+    const frame = namedObject(u32(frames + (depth - 1) * 4), 0x52cc54, 0x40);
+    if (wideCompare(frame + 0x2c, 'sc00_Z000')) return;
+    const boundary = u32(frame + 0x3c), owner = [frame, boundary].join(':');
+    if (typedContinuation(ctx, boundary) !== 0x91ff || (page.owner && page.owner !== owner)) throw new Error();
+    page.owner = owner;
+    if (!page.next && FIRST_PAGE_PREAMBLE.includes(resume)) return;
+
+    const call = FIRST_PAGE_CALLS[page.next];
+    if (!call || entry !== call[0] || resume !== call[1] ||
+        !matches(scriptImage(ctx) + resume - call[2].length / 2, call[2])) throw new Error();
+    const used = u32(ctx + 0x34), values = u32(ctx + 0x30);
+    const args = call[3];
+    if (boundary >= used - (args?.length ?? 1)) throw new Error();
+    if (args) {
+        for (let i = 0; i < args.length; i++) {
+            // The typed arguments precede the continuation (41aa43). Read
+            // their roles only, never the game string or any of its bytes.
+            const string = namedObject(u32(values + (used - 1 - args.length + i) * 4), 0x529b30, 0x2c);
+            if (u32(string + 4) !== 6 || u32(string + 0x1c) !== 0x529518) throw new Error();
+            const units = u32(string + 0x24);
+            if (Boolean(units) !== args[i] || units > 128 || units > u32(string + 0x28) ||
+                (units && !bounded(u32(string + 0x20), units * 2))) throw new Error();
+        }
+    } else {
+        const id = namedObject(u32(values + (used - 2) * 4), 0x529da0, 0x20);
+        if (u32(id + 4) !== 4 || u32(id + 0x1c) !== 1) throw new Error();
+    }
+    page.next++;
+}
+
 function keys(object, expected) {
     return object !== null && typeof object === 'object' && !Array.isArray(object) &&
         Object.keys(object).sort().join(',') === expected;
@@ -160,6 +297,9 @@ function validRules(rules) {
             markers.has(rule.marker)) return false;
         markers.add(rule.marker);
         if (rule.family === 'window.poll') {
+            if (keys(rule.where, 'continuation,value')) {
+                return rule.where.value === 'dialogue_ready' && rule.where.continuation === FIRST_DIALOGUE_POLL;
+            }
             if (keys(rule.where, 'continuation,parent_continuation')) {
                 return rule.where.continuation === LOAD_POLL_RETURN &&
                     rule.where.parent_continuation === TITLE_LOAD_RETURN;
@@ -186,6 +326,17 @@ rpc.exports = {
             !validRules(rules) || !SITES.every(([site, bytes]) =>
                 site - BASE + bytes.length / 2 <= module.size && matches(site, bytes))) return false;
         let next = 0, configWindow = 0, configContext = 0;
+        let startContext = 0, dialogue = null, dialogueRetired = false, lastDialogueProbe = -1, page = null;
+        const observePage = rules.length === 3 && rules[0].marker === 'title' &&
+            rules[0].where.continuation === 0x2702f && rules[1].marker === 'new_game' &&
+            rules[1].where.entry === 0x8f83 && rules[1].where.continuation === 0x251eb &&
+            rules[2].where.value === 'dialogue_ready';
+        function dialogueProbe(label) {
+            const index = DIALOGUE_PROBES.indexOf(label);
+            if (index <= lastDialogueProbe) return;
+            lastDialogueProbe = index;
+            send({dialogue_probe: label});
+        }
         function unavailable(reason = 'context_unavailable') {
             next = rules.length;
             send(reason);
@@ -223,7 +374,45 @@ rpc.exports = {
                         return;
                     }
                     observe('window.poll', where => {
+                        if (where.value === 'dialogue_ready') {
+                            if (dialogueRetired || ctx !== startContext) return false;
+                            const sample = firstDialoguePoll(ctx, this.context.ecx.toUInt32(), where);
+                            if (!dialogue) {
+                                if (sample === false) dialogueProbe('owner_missing');
+                                else if (sample?.shown) {
+                                    dialogueRetired = true;
+                                    dialogueProbe(sample.total === 0 ?
+                                        (page?.next === FIRST_PAGE_CALLS.length && page.owner === sample.scenario
+                                            ? 'first_latch_empty_after_authored_calls' : 'first_latch_empty') :
+                                        sample.revealed < sample.total ? 'first_latch_pending' :
+                                        sample.revealed > sample.total ? 'first_latch_overshoot' : 'first_ready');
+                                } else if (sample && sample.revealed < sample.total) {
+                                    dialogue = sample;
+                                    dialogueProbe('armed');
+                                } else if (sample) {
+                                    dialogueProbe(sample.total > 0 && sample.revealed === sample.total
+                                        ? 'first_complete' : 'no_active_text');
+                                }
+                                return false;
+                            }
+                            // Preserve rejection order; classify the first failed invariant only.
+                            const retired = sample === null ? 'source_retired' :
+                                sample === false || dialogue.key !== sample.key ? 'owner_retired' :
+                                dialogue.total !== sample.total ? 'total_retired' :
+                                sample.revealed < dialogue.revealed ? 'regression_retired' :
+                                sample.revealed > sample.total ? 'overshoot_retired' :
+                                sample.shown && sample.revealed < sample.total ? 'early_latch_retired' : null;
+                            if (retired) {
+                                // Cannot reuse a stale prompt or re-arm on another owner/generation.
+                                dialogueRetired = true;
+                                dialogueProbe(retired);
+                                return false;
+                            }
+                            dialogue = sample;
+                            return sample.shown && sample.revealed === sample.total;
+                        }
                         if (!windowPoll(ctx, where)) return false;
+                        if (observePage && next === 0) page = {ctx, started: false, next: 0, owner: null};
                         if (where.continuation === CONFIG_POLL_CONTINUATION &&
                             rules[next + 1]?.where.value === 'bgm_step') {
                             configWindow = this.context.ecx.toUInt32();
@@ -246,9 +435,24 @@ rpc.exports = {
             // Frida's instruction-probe form: EAX = committed CSX entry and
             // EBP = interpreter. No function-argument or return-address view.
             listeners.push(Interceptor.attach(ptr(CALL_COMMIT), function () {
-                const ctx = this.context.ebp.toUInt32();
-                observe('script.call', where => (where.value !== 'bgm_step' || ctx === configContext) &&
-                    scriptCall(ctx, this.context.eax.toUInt32(), where));
+                const ctx = this.context.ebp.toUInt32(), entry = this.context.eax.toUInt32();
+                if (page?.ctx === ctx) {
+                    // Optional evidence may fail closed; it cannot break the existing route.
+                    try { firstPageCommit(page, ctx, entry); } catch (_) { page = null; }
+                }
+                observe('script.call', where => {
+                    if (where.value === 'bgm_step' && ctx !== configContext) return false;
+                    const result = scriptCall(ctx, entry, where);
+                    if (result && where.entry === 0x8f83 && where.continuation === 0x251eb) {
+                        startContext = ctx;
+                        if (page?.ctx === ctx) {
+                            try {
+                                page.started = matches(scriptImage(ctx) + 0x251c9, START_CALL);
+                            } catch (_) { page = null; }
+                        }
+                    }
+                    return result;
+                });
             }));
             Interceptor.flush();
             return true;

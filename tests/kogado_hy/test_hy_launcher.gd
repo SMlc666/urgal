@@ -111,6 +111,45 @@ func _check_bound_title_readiness(host: UrgalLauncher, root_path: String) -> voi
 
 
 
+func _check_startup_patch(host: UrgalLauncher) -> void:
+	var fixture := DirAccess.create_temp("urgal-hy-startup-patch")
+	var game_dir := fixture.get_current_dir()
+	_make_fixture(game_dir)
+	var manifest := game_dir.path_join("urgal_patch.toml")
+	var overlay := game_dir.path_join("overlay/SR")
+	DirAccess.make_dir_recursive_absolute(overlay)
+	var image := Image.create(640, 480, false, Image.FORMAT_RGBA8)
+	image.fill(Color.RED)
+	var patched := FileAccess.open(overlay.path_join("TitleBack"), FileAccess.WRITE)
+	patched.store_buffer(image.save_png_to_buffer())
+	patched.close()
+
+	var sha := FileAccess.get_sha256(game_dir.path_join("SR.pak"))
+	var config := "id = 'title_test'\nengine = 'kogado_hy'\ntarget_game_ids = ['symphonic_rain']\n[target_sha256]\n'SR.pak' = '%s'\n[[file_overlays]]\npath = 'overlay'\n"
+	var f := FileAccess.open(manifest, FileAccess.WRITE)
+	f.store_string(config % sha)
+	f.close()
+	host.hy_save_root = game_dir.path_join("saves")
+	var accepted := host.boot_game_dir(game_dir)
+	var player := host.active_player as KogadoHyMainPlayer
+	_check(accepted.ok and player != null and int(accepted.get("patch_count", 0)) == 1, "Launcher did not apply the checked Hy patch")
+	if player != null:
+		_check(player.framebuffer.surface.image.get_pixel(0, 0).to_rgba32() == Color.RED.to_rgba32(),
+			"The first visible title must use the overlay rather than paint the base game then mount")
+	var bad := FileAccess.open(manifest, FileAccess.WRITE)
+	bad.store_string(config % "0".repeat(64))
+	bad.close()
+	var refused := host.boot_game_dir(game_dir)
+	_check(not refused.ok and host.active_player == player, "Wrong-build patch must not replace the running game")
+	host.stop_game()
+	DirAccess.remove_absolute(manifest)
+	var reset := host.boot_game_dir(game_dir)
+	var original := host.active_player as KogadoHyMainPlayer
+	_check(reset.ok and original != null and original.framebuffer.surface.image.get_pixel(0, 0).to_rgba32() == Color.CORNFLOWER_BLUE.to_rgba32(),
+		"Removing the overlay must restore the first original title frame")
+	host.stop_game()
+
+
 func _check_read_handoff(host: UrgalLauncher, fixture: String) -> void:
 	host.hy_save_root = fixture.path_join("read-handoff")
 	_make_fixture(fixture)
@@ -259,6 +298,7 @@ func _run() -> void:
 	for file in ["SR.pak", "Script.pak"]:
 		DirAccess.remove_absolute(fixture.path_join(file))
 	_check_bound_title_readiness(host, fixture)
+	_check_startup_patch(host)
 
 	var sr := OS.get_environment("URGAL_SR_DIR")
 	if sr.is_empty():

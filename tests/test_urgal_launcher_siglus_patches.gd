@@ -59,8 +59,11 @@ func _test_builtin_engines_and_4_family_detection() -> void:
 
 	# 2. RealLive layout
 	var rl_dir: String = _tmp_root.path_join("detect_reallive")
-	_write_text(rl_dir.path_join("SEEN.TXT"), "RL")
+	_write_text(rl_dir.path_join("SEEN.TXT"), "")
 	_write_text(rl_dir.path_join("Gameexe.ini"), "INI")
+	var seen := FileAccess.open(rl_dir.path_join("SEEN0000.TXT"), FileAccess.WRITE)
+	seen.store_32(0x1d0)
+	seen.close()
 	var det_rl: Dictionary = launcher.registry.detect_game(rl_dir)
 	var det_rl_details: Dictionary = det_rl["details"]
 	assert(bool(det_rl["matched"]) and String(det_rl["engine_id"]) == "siglus", "Failed to detect reallive via siglus engine")
@@ -68,8 +71,8 @@ func _test_builtin_engines_and_4_family_detection() -> void:
 
 	# 3. AVG32 layout
 	var avg_dir: String = _tmp_root.path_join("detect_avg32")
-	_write_text(avg_dir.path_join("SEEN0001.TXT"), "AVG")
-	_write_text(avg_dir.path_join("AVG32"), "AVG32")
+	_write_text(avg_dir.path_join("DAT/SEEN001.TXT"), "TPC32")
+	_write_text(avg_dir.path_join("Gameexe.ini"), "INI")
 	var det_avg: Dictionary = launcher.registry.detect_game(avg_dir)
 	var det_avg_details: Dictionary = det_avg["details"]
 	assert(bool(det_avg["matched"]) and String(det_avg["engine_id"]) == "siglus", "Failed to detect avg32 via siglus engine")
@@ -77,7 +80,7 @@ func _test_builtin_engines_and_4_family_detection() -> void:
 
 	# 4. UK2 layout
 	var uk2_dir: String = _tmp_root.path_join("detect_uk2")
-	_write_text(uk2_dir.path_join("script.uk2"), "UK2")
+	_write_text(uk2_dir.path_join("UK2.CFG"), "START=start.mes1")
 	var det_uk2: Dictionary = launcher.registry.detect_game(uk2_dir)
 	var det_uk2_details: Dictionary = det_uk2["details"]
 	assert(bool(det_uk2["matched"]) and String(det_uk2["engine_id"]) == "siglus", "Failed to detect uk2 via siglus engine")
@@ -87,7 +90,7 @@ func _test_builtin_engines_and_4_family_detection() -> void:
 	print("[PASS] Builtin engines registered & siglus/reallive/avg32/uk2 detected via UrgalEngineRegistry")
 
 
-func _test_universal_patch_stack_in_launcher() -> void:
+func _test_universal_patch_stack_in_launcher() -> bool:
 	var main_packed: PackedScene = load("res://scenes/urgal_main.tscn") as PackedScene
 	assert(main_packed != null, "Failed to load res://scenes/urgal_main.tscn")
 	var launcher: UrgalLauncher = main_packed.instantiate() as UrgalLauncher
@@ -99,11 +102,80 @@ func _test_universal_patch_stack_in_launcher() -> void:
 	_write_text(clean_sig_dir.path_join("Scene.pck"), "PCK")
 	_write_text(clean_sig_dir.path_join("Gameexe.dat"), "DAT")
 	_write_text(clean_sig_dir.path_join("script/hello.txt"), "base_siglus")
+	var res_missing: Dictionary = launcher.boot_game_dir(clean_sig_dir)
+	assert(not bool(res_missing.get("ok", true)), "Missing core must leave launcher idle; marker filenames do not mean the game booted")
+	assert(launcher.active_engine == null and launcher.active_player == null, "Missing core must not create a session")
+	assert(not String(res_missing.get("message", "")).is_empty(), "Missing core must give a launch diagnostic")
+
+	# Exercise the real Launcher -> GDExtension -> C ABI with a generated core.
+	# Its pixels encode viewport coordinates and native keyboard transition,
+	# so a fake boot or a four-argument adapter cannot satisfy this test.
+	var mock: String = ProjectSettings.globalize_path("res://native/build/liburgal_mock_core.so")
+	assert(FileAccess.file_exists(mock), "Missing generated mock core")
+	launcher.registry.register_engine("siglus", func() -> UrgalEngine:
+		var engine := UrgalSiglusEngine.new()
+		engine.core_library_override = mock
+		return engine
+	)
 	var res_clean: Dictionary = launcher.boot_game_dir(clean_sig_dir)
-	assert(bool(res_clean.get("ok", false)), "Clean siglus boot failed: " + String(res_clean.get("message", "")))
+	assert(bool(res_clean.get("ok", false)), "Clean mock-core launch failed: " + String(res_clean.get("message", "")))
 	assert(int(res_clean.get("patch_count", -1)) == 0, "Expected 0 active patches for clean dir")
 	assert(launcher.vfs.read_bytes("script/hello.txt").get_string_from_utf8() == "base_siglus", "Clean VFS read mismatch")
+	var game: UrgalSiglusEngine = launcher.active_engine as UrgalSiglusEngine
+	assert(bool(game.get_runtime_status()["core_active"]), "Launcher must have a live native core")
+	assert(launcher.active_player != null and game.framebuffer != null, "No visible framebuffer bound by the real launcher")
+	assert(not launcher.get_node("VBox").visible and game.framebuffer.is_visible_in_tree(), "Game surface did not replace the picker")
+	launcher.active_player.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	game.framebuffer.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	game.framebuffer.position = Vector2.ZERO
+	game.framebuffer.size = Vector2(1280, 800) # Letterboxed y=40..759.
+	var outside := InputEventMouseButton.new()
+	outside.button_index = MOUSE_BUTTON_LEFT
+	outside.pressed = true
+	outside.position = Vector2(100, 10)
+	launcher._unhandled_input(outside)
+	launcher._process(0.016)
+	var held_px := game.framebuffer.surface.image.get_pixel(0, 0)
+	assert(held_px.g8 == 0, "A click in the black bar must not reach the core")
+	var left := InputEventMouseButton.new()
+	left.button_index = MOUSE_BUTTON_LEFT
+	left.pressed = true
+	left.position = Vector2(100, 90)
+	launcher._unhandled_input(left)
+	var enter := InputEventKey.new()
+	enter.keycode = KEY_ENTER
+	enter.pressed = true
+	launcher._unhandled_input(enter)
+	launcher._process(0.016)
+	var fb := game.framebuffer.surface.image
+	assert(fb.get_pixel(0, 0).g8 == 119, "Native core missed pointer x=100 / left click")
+	assert(fb.get_pixel(0, 0).b8 == 13, "Native core missed Enter(VK_RETURN)")
+	assert(fb.get_pixel(1, 0).b8 == 1, "Native core missed key down")
+	enter.pressed = false
+	launcher._unhandled_input(enter)
+	launcher._process(0.016)
+	assert(fb.get_pixel(1, 0).b8 == 0, "Native core missed key up")
+	var status := game.get_runtime_status()
+	assert(int(status["software_audio_frames"]) > 0 and float(status["software_audio_peak"]) > 0.1, "No native PCM reached Godot playback")
+
+	# Replacement failure must not destroy the previous live game.
+	var next_dir: String = _tmp_root.path_join("wrong_core")
+	_write_text(next_dir.path_join("Scene.pck"), "PCK")
+	_write_text(next_dir.path_join("Gameexe.dat"), "DAT")
+	launcher.registry.register_engine("siglus", func() -> UrgalEngine:
+		var engine := UrgalSiglusEngine.new()
+		engine.core_library_override = mock + ".absent"
+		return engine
+	)
+	var rejected: Dictionary = launcher.boot_game_dir(next_dir)
+	assert(not bool(rejected.get("ok", true)) and launcher.active_engine == game and game.is_booted, "Failed launch replaced the previous game")
 	launcher.stop_game()
+	assert(not game.is_booted and launcher.active_player == null, "Launcher stop must close the native core/player")
+	launcher.registry.register_engine("siglus", func() -> UrgalEngine:
+		var engine := UrgalSiglusEngine.new()
+		engine.core_library_override = mock
+		return engine
+	)
 
 	# 2. Siglus boot with universal game_dir/patches/<id>/urgal_patch.toml
 	var patched_sig_dir: String = _tmp_root.path_join("boot_siglus_patched")
@@ -111,6 +183,7 @@ func _test_universal_patch_stack_in_launcher() -> void:
 	_write_text(patched_sig_dir.path_join("Gameexe.dat"), "DAT")
 	_write_text(patched_sig_dir.path_join("script/hello.txt"), "base_siglus")
 	_write_text(patched_sig_dir.path_join("patches/chs_pack/overlay/script/hello.txt"), "patched_siglus_chs")
+	_write_text(patched_sig_dir.path_join("patches/chs_pack/overlay/game/boot.txt"), "native overlay receipt")
 	_write_text(
 		patched_sig_dir.path_join("patches/chs_pack/urgal_patch.toml"),
 		"schema_version = 1\nid = \"chs_pack\"\nengine = \"siglus\"\npriority = 200\n\n[[file_overlays]]\nmount_point = \"\"\npath = \"overlay\"\npriority = 200\n"
@@ -119,6 +192,17 @@ func _test_universal_patch_stack_in_launcher() -> void:
 	assert(bool(res_sig.get("ok", false)), "Patched siglus boot failed: " + String(res_sig.get("message", "")))
 	assert(int(res_sig.get("patch_count", 0)) == 1, "Expected 1 active patch for siglus")
 	assert(launcher.vfs.read_bytes("script/hello.txt").get_string_from_utf8() == "patched_siglus_chs", "Siglus patch overlay not applied")
+	launcher._process(0.016)
+	var patched_engine := launcher.active_engine as UrgalSiglusEngine
+	assert(patched_engine.framebuffer.surface.image.get_pixel(0, 0).a8 == 255, "Native core did not see the overlay during its create callback")
+	_write_text(
+		patched_sig_dir.path_join("patches/unavailable/urgal_patch.toml"),
+		"id = 'second'\nengine = 'siglus'\n[[file_overlays]]\npath = 'second'\n"
+	)
+	_write_text(patched_sig_dir.path_join("patches/unavailable/second/file.txt"), "another overlay")
+	var unsupported: Dictionary = launcher.boot_game_dir(patched_sig_dir)
+	assert(not bool(unsupported.get("ok", true)) and launcher.active_engine == patched_engine,
+		"Do not report a native patch stack that the host can only partially mount")
 	launcher.stop_game()
 
 	# 3. Conflict detection fails closed BEFORE booting engine
@@ -187,16 +271,25 @@ func _test_universal_patch_stack_in_launcher() -> void:
 	root.remove_child(launcher)
 	launcher.free()
 	print("[PASS] Universal UrgalPatchManifest stack verified across engines and fail-closed conflict/dep gates")
+	return true
 
 
 func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
 	print("=== Urgal Launcher Siglus & Universal Patch Integration Test ===")
 	_tmp_root = OS.get_cache_dir().path_join("urgal_launcher_siglus_patches_%d" % OS.get_process_id())
 	DirAccess.make_dir_recursive_absolute(_tmp_root)
 
 	_test_builtin_engines_and_4_family_detection()
-	_test_universal_patch_stack_in_launcher()
+	var passed: bool = _test_universal_patch_stack_in_launcher()
+	if not passed:
+		quit(1)
+		return
 
 	_remove_dir_recursive(_tmp_root)
+	await process_frame
 	print("PASS urgal_launcher_siglus_patches: all checks passed")
 	quit(0)

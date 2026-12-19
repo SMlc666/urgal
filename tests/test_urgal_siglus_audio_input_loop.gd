@@ -17,13 +17,13 @@ class _MockSiglusCoreHost:
 	var phase: float = 0.0
 	var se_boost_frames: int = 0
 
-	func push_input_event(ev_type: int, x: float, y: float, code: int) -> bool:
-		events.append({"type": ev_type, "x": x, "y": y, "code": code})
-		if ev_type == 1 or ev_type == 4: # POINTER_DOWN or KEY_DOWN
+	func push_input_event(kind: int, code: int, x: float, y: float, pressed: int) -> bool:
+		events.append({"type": kind, "x": x, "y": y, "code": code, "pressed": pressed})
+		if pressed == 1 and (kind == 1 or kind == 3): # POINTER_DOWN or KEY_DOWN
 			se_boost_frames = 512
 		return true
 
-	func pull_audio_pcm(frame_count: int) -> PackedFloat32Array:
+	func pull_audio_f32_bytes(frame_count: int) -> PackedByteArray:
 		var out := PackedFloat32Array()
 		out.resize(frame_count * 2)
 		var sample_rate: float = 48000.0
@@ -35,7 +35,7 @@ class _MockSiglusCoreHost:
 			out[i * 2] = clampf(s, -1.0, 1.0)
 			out[i * 2 + 1] = clampf(s, -1.0, 1.0)
 			phase += 1.0
-		return out
+		return out.to_byte_array()
 
 
 func _fail(msg: String) -> void:
@@ -89,7 +89,8 @@ func _run() -> void:
 	if absf(float(core.events[0]["x"]) - 160.0) > 0.01 or absf(float(core.events[0]["y"]) - 120.0) > 0.01:
 		_fail("viewport->logical coordinate scaling mismatch: %s" % str(core.events[0]))
 		return
-	if int(core.events[1]["type"]) != 1 or int(core.events[2]["type"]) != 4:
+	if int(core.events[1]["type"]) != 1 or int(core.events[1]["pressed"]) != 1 \
+			or int(core.events[2]["type"]) != 3 or int(core.events[2]["pressed"]) != 1 or int(core.events[2]["code"]) != 13:
 		_fail("unexpected event type codes: %s" % str(core.events))
 		return
 
@@ -100,6 +101,7 @@ func _run() -> void:
 	player.stream = audio_host.stream
 	root.add_child(player)
 	player.play()
+	await process_frame
 	var playback: AudioStreamGeneratorPlayback = player.get_stream_playback() as AudioStreamGeneratorPlayback
 
 	for _tick in range(4):
@@ -148,7 +150,11 @@ func _run() -> void:
 		renderer.dispose_rd()
 
 	player.stop()
-	player.queue_free()
+	var playback_bound := playback != null
+	playback = null
+	player.free()
+	# The audio server owns a playback reference until it processes stop.
+	await create_timer(0.1).timeout
 	print(
 		"[OK] test_urgal_siglus_audio_input_loop: input_events=%d pushed_frames=%d peak=%.4f rms=%.4f sample_pos=%d playback_bound=%s" % [
 			core.events.size(),
@@ -156,7 +162,7 @@ func _run() -> void:
 			peak,
 			rms,
 			sample_pos,
-			str(playback != null),
+			str(playback_bound),
 		]
 	)
 	quit(0)
