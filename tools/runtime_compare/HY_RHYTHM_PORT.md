@@ -91,3 +91,20 @@ The asset-free Musicu integration test in CI separately drives an ordinary
 key through a generated chart. The exact-tick variant checks the five
 fresh submitted pixel positions as a renderer regression; it does not prove
 that an authored stock run delivers those five frames at real-time cadence.
+
+### Authored SR01 result, 2026-12-19 (port only)
+
+Godot 4.7, Linux headless, Dummy software audio, chart and ADP pins verified,
+and independent empty save directories. Each keyed trial reached the real
+title, Free Play, and PLAY controls, then sent one ordinary viewport L
+down/up on the first note. Both trials scored 0→35 and independently read
+five fresh CPU submissions with displacements `16,12,8,4,0`. The separate
+no-key route timed out at tier 0, score 0→0. In the disposable renderer-only
+control the same hit still scored 0→35, but five fresh visible glyphs stayed
+at `0,0,0,0,0`: `--expect-flat` passed and the stock comparator exited 1.
+
+The unmodified candidate also passed the clean asset-free suite (207 Python
+tests, 94 Godot script invocations and native tests). These are port software
+observations, not Windows original frames or physical scanout/audio. The
+separate stock Windows selector/first-note check currently supplies natural
+timeout or a passive window, not a live keyed original bounce.
