@@ -943,8 +943,8 @@ mod tests {
     }
 
     #[test]
-    fn uk2_and_empty_dirs_fail_closed() {
-        let uk2_dir = TempDir::new("uk2-fail-closed");
+    fn uk2_boots_and_empty_dirs_fail_closed() {
+        let uk2_dir = TempDir::new("uk2-boot");
         write_uk2_fixture(&uk2_dir.0).expect("write uk2 fixture");
         let uk2_cstr = CString::new(uk2_dir.0.to_str().expect("utf8 path")).expect("cstr");
         let uk2_desc = make_create_desc(uk2_cstr.as_ptr());
@@ -960,11 +960,33 @@ mod tests {
             let api = &*urgal_core_get_api(URGAL_CORE_ABI_VERSION_1);
             let mut inst: *mut UrgalCoreInstance = core::ptr::null_mut();
 
+            assert_eq!((api.create.unwrap())(&uk2_desc, &mut inst), URGAL_CORE_OK);
+            assert!(!inst.is_null());
+            let mut step = UrgalStepResultV1 {
+                struct_size: size_of::<UrgalStepResultV1>() as u32,
+                ..UrgalStepResultV1::default()
+            };
+            assert_eq!((api.step.unwrap())(inst, 16_667, &mut step), URGAL_CORE_OK);
+            assert_eq!(step.frame_index, 1);
+            let mut fb = UrgalFramebufferViewV1 {
+                struct_size: size_of::<UrgalFramebufferViewV1>() as u32,
+                width: 0,
+                height: 0,
+                stride_bytes: 0,
+                pixel_format: 0,
+                reserved: 0,
+                generation: 0,
+                pixels: core::ptr::null(),
+                byte_len: 0,
+            };
             assert_eq!(
-                (api.create.unwrap())(&uk2_desc, &mut inst),
-                URGAL_CORE_ERR_UNSUPPORTED
+                (api.acquire_framebuffer.unwrap())(inst, &mut fb),
+                URGAL_CORE_OK
             );
-            assert!(inst.is_null());
+            assert_eq!(fb.width, 640);
+            assert_eq!(fb.height, 400);
+            (api.destroy.unwrap())(inst);
+            inst = core::ptr::null_mut();
 
             assert_eq!(
                 (api.create.unwrap())(&empty_desc, &mut inst),
@@ -977,6 +999,47 @@ mod tests {
                 URGAL_CORE_ERR_INVALID_ARG
             );
             assert!(inst.is_null());
+        }
+    }
+
+    #[test]
+    fn saf_virtual_vfs_injects_into_upstream_game_fs_and_uk2() {
+        // Pure in-memory Android SAF URI with ZERO files on local OS disk.
+        let mut mes = Vec::with_capacity(24);
+        mes.extend_from_slice(b"<< UK2 TEXT Ver1.00 >>\0");
+        mes.push(0x00);
+        let mut store = MockVfsStore {
+            files: BTreeMap::new(),
+            archives: BTreeMap::new(),
+            open_handles: 0,
+        };
+        store.files.insert(
+            "UK2.CFG".to_owned(),
+            b"MIDI_EXT=MMD\nFM_EXT=MMM\nLIB=OFF\nSTART=start.mes1\n".to_vec(),
+        );
+        store.files.insert("START.MES".to_owned(), mes);
+        let vfs_table = make_mock_vfs(&mut store);
+
+        let saf_uri = CString::new(
+            "content://com.android.externalstorage.documents/tree/primary%3AGames%2Fuk2_saf_demo",
+        )
+        .expect("cstr");
+        let mut desc = make_create_desc(saf_uri.as_ptr());
+        desc.vfs = &vfs_table as *const UrgalVfsV1;
+
+        // SAFETY: `desc` and `vfs_table` remain valid for the duration of this test.
+        unsafe {
+            let api = &*urgal_core_get_api(URGAL_CORE_ABI_VERSION_1);
+            let mut inst: *mut UrgalCoreInstance = core::ptr::null_mut();
+            assert_eq!((api.create.unwrap())(&desc, &mut inst), URGAL_CORE_OK);
+            assert!(!inst.is_null());
+            let mut step = UrgalStepResultV1 {
+                struct_size: size_of::<UrgalStepResultV1>() as u32,
+                ..UrgalStepResultV1::default()
+            };
+            assert_eq!((api.step.unwrap())(inst, 16_667, &mut step), URGAL_CORE_OK);
+            assert_eq!(step.frame_index, 1);
+            (api.destroy.unwrap())(inst);
         }
     }
 

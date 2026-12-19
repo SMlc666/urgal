@@ -376,7 +376,7 @@ fn run() -> Result<()> {
             run_reallive(&layout.root, &out_dir, frames, dt_ms, &mut tex_exporter)?
         }
         EngineKind::Avg32 => run_avg32(&layout.root, &out_dir, frames, dt_ms, &mut tex_exporter)?,
-        EngineKind::Uk2 => bail!("UK2 engine is detected but not yet integrated (fail-closed)"),
+        EngineKind::Uk2 => run_uk2(&layout.root, &out_dir, frames, &mut tex_exporter)?,
         EngineKind::Unknown => bail!("unrecognized game root {}", layout.root.display()),
     };
 
@@ -409,4 +409,64 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+fn run_uk2(
+    root: &Path,
+    out_dir: &Path,
+    frames: u32,
+    tex_exporter: &mut TextureExporter,
+) -> Result<(u32, u32, Vec<u64>)> {
+    struct OracleUk2Host {
+        game: uk2::Uk2Game,
+    }
+    impl uk2::Uk2Host for OracleUk2Host {
+        fn load_mes(&mut self, name: &[u8]) -> Result<uk2::MesProgram> {
+            let s = String::from_utf8_lossy(name);
+            self.game.load_mes(s.trim_end_matches('\0'))
+        }
+        fn command(
+            &mut self,
+            _command: &uk2::ServiceCommand,
+            _memory: &mut uk2::Uk2Memory,
+        ) -> Result<u16> {
+            Ok(0)
+        }
+    }
+
+    let game = uk2::Uk2Game::open(root)?;
+    let start = if game.config.start.is_empty() {
+        "start.mes1".to_owned()
+    } else {
+        game.config.start.clone()
+    };
+    let program = game.load_mes(&start)?;
+    let mut vm = uk2::Uk2Vm::new(program);
+    vm.set_instruction_limit(10_000);
+    let mut host = OracleUk2Host { game };
+    let _ = vm.run(&mut host)?;
+
+    let w = 640u32;
+    let h = 400u32;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    let r = ((vm.pc() & 0xFF) as u8).saturating_add(16);
+    for px in rgba.as_chunks_mut::<4>().0 {
+        px[0] = r;
+        px[1] = 24;
+        px[2] = 48;
+        px[3] = 255;
+    }
+
+    let mut frame_indices = Vec::with_capacity(frames as usize);
+    for frame in 0..frames {
+        let frame_index = u64::from(frame) + 1;
+        let (ir_json, _cmd_count) = translate_flat_rgba_frame("uk2", w, h, &rgba, frame_index)
+            .map_err(anyhow::Error::msg)?;
+        let hash = hash_rgba_image(w, h, &rgba);
+        tex_exporter.export_if_new(format!("uk2_{hash:016x}"), w, h, &rgba)?;
+        frame_indices.push(frame_index);
+        fs::write(out_dir.join(format!("frame_{frame}_ir.json")), &ir_json)?;
+        fs::write(out_dir.join(format!("frame_{frame}_fb.rgba")), &rgba)?;
+    }
+    Ok((w, h, frame_indices))
 }

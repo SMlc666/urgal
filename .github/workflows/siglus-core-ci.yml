@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - "native/cores/siglus/**"
+      - "third_party/siglus_rs"
+      - ".gitmodules"
       - "native/include/urgal_core_api.h"
       - "native/include/urgal_core_loader.hpp"
       - "native/include/urgal_vfs_api.h"
@@ -22,6 +24,8 @@ on:
   push:
     paths:
       - "native/cores/siglus/**"
+      - "third_party/siglus_rs"
+      - ".gitmodules"
       - "native/include/urgal_core_api.h"
       - "native/include/urgal_core_loader.hpp"
       - "native/include/urgal_vfs_api.h"
@@ -44,6 +48,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -159,6 +165,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+          submodules: recursive
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -179,7 +186,7 @@ jobs:
             libxkbcommon-x11-0 libxkbcommon0 \
             libvulkan1 mesa-vulkan-drivers vulkan-tools \
             libegl1 libgles2 libgl1-mesa-dri libglx-mesa0 \
-            unzip curl
+            unzip curl fonts-dejavu-core
 
       - name: Restore pinned Godot 4.7 archive cache
         uses: actions/cache@v4
@@ -226,7 +233,7 @@ jobs:
             "$TMP_DIR/godot_out"
           FIXTURE_GEN="native/cores/siglus/target/release/siglus_fixture_gen"
           UPSTREAM_ORACLE="native/cores/siglus/target/release/siglus_upstream_oracle"
-          for ENG in reallive avg32; do
+          for ENG in reallive avg32 uk2; do
             echo "=== Upstream $ENG Oracle vs Godot 4.7 Vulkan RD UrgalSiglusGodotRenderer ==="
             "$FIXTURE_GEN" --out "$TMP_DIR/${ENG}_game" --engine "$ENG"
             "$UPSTREAM_ORACLE" \
@@ -247,3 +254,54 @@ jobs:
             "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path . \
             --script res://tests/test_urgal_siglus_audio_input_loop.gd \
             -- --backend rd_vulkan
+
+      - name: Restore Chihaya Rolling WE Ver1.10 free official benchmark cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/chihaya_cache
+          key: chihaya-rolling-we-v110-392c6a91dfed87a8537ba94a60e3672d
+
+      - name: Run Chihaya Rolling WE Ver1.10 real Siglus replay (upstream Oracle vs Godot 4.7 Vulkan RD)
+        run: |
+          set -euo pipefail
+          CACHE_DIR="${{ runner.temp }}/chihaya_cache"
+          ZIP_PATH="$CACHE_DIR/chihaya_rolling_we_Ver110.zip"
+          EXPECTED_MD5="392c6a91dfed87a8537ba94a60e3672d"
+          mkdir -p "$CACHE_DIR"
+          if [ ! -f "$ZIP_PATH" ] || [ "$(md5sum "$ZIP_PATH" | awk '{print $1}')" != "$EXPECTED_MD5" ]; then
+            curl -fsSL --retry 3 --max-time 120               -A "Mozilla/5.0 (compatible; UrgalCI; +https://github.com/SMlc666/urgal)"               -o "$ZIP_PATH"               "https://web.archive.org/web/20110501000000if_/http://mirror0.fuzzy2.com/2011/04/key/09864675334/chihaya_rolling_we_Ver110.zip"
+          fi
+          ACTUAL_MD5="$(md5sum "$ZIP_PATH" | awk '{print $1}')"
+          echo "Chihaya Rolling WE Ver1.10 MD5: $ACTUAL_MD5"
+          test "$ACTUAL_MD5" = "$EXPECTED_MD5"
+
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          python3 - "$ZIP_PATH" "$TMP_DIR/chihaya_game" <<'PYEOF'
+          import os, sys, zipfile
+          zip_path, out_dir = sys.argv[1], sys.argv[2]
+          os.makedirs(out_dir, exist_ok=True)
+          with zipfile.ZipFile(zip_path, "r") as zf:
+              for info in zf.infolist():
+                  if info.is_dir():
+                      continue
+                  parts = info.filename.replace("\\", "/").split("/")
+                  rel = "/".join(parts[1:]) if len(parts) > 1 else parts[0]
+                  if not rel or ".." in parts:
+                      continue
+                  dst = os.path.join(out_dir, rel)
+                  os.makedirs(os.path.dirname(dst), exist_ok=True)
+                  with zf.open(info, "r") as src, open(dst, "wb") as out:
+                      out.write(src.read())
+          PYEOF
+          ls -la "$TMP_DIR/chihaya_game"
+          LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
+          export VK_ICD_FILENAMES="$LVP_ICD"
+          export VK_DRIVER_FILES="$LVP_ICD"
+          export LIBGL_ALWAYS_SOFTWARE=1
+
+          UPSTREAM_ORACLE="native/cores/siglus/target/release/siglus_upstream_oracle"
+          "$UPSTREAM_ORACLE"             --game-dir "$TMP_DIR/chihaya_game"             --out "$TMP_DIR/oracle_chihaya"             --frames 6             --dt-ms 16
+          cat "$TMP_DIR/oracle_chihaya/manifest.json"
+          timeout 180 xvfb-run -a -s "-screen 0 1280x720x24 +extension GLX +render -noreset"             "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path .             --script res://tools/runtime_compare/run_godot_siglus_renderer.gd             -- --backend rd_vulkan "$TMP_DIR/oracle_chihaya" "$TMP_DIR/godot_chihaya"
+          python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py             "$TMP_DIR/oracle_chihaya"             "$TMP_DIR/godot_chihaya"

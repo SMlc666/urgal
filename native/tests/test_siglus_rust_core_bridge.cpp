@@ -10,8 +10,10 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -31,10 +33,30 @@ namespace {
 
 struct MemoryVfsState {
     std::map<std::string, std::vector<uint8_t>> files;
+    std::set<std::string> dirs;
     std::map<std::pair<std::string, std::string>, std::vector<uint8_t>> archives;
     size_t open_handles = 0;
     size_t stat_calls = 0;
 };
+
+std::string normalize_mem_vfs_path(const char* path_utf8) {
+    std::string p = path_utf8 ? std::string(path_utf8) : std::string();
+    for (char& ch : p) {
+        if (ch == '\\') {
+            ch = '/';
+        }
+    }
+    while (!p.empty() && p.front() == '/') {
+        p.erase(p.begin());
+    }
+    while (!p.empty() && p.back() == '/') {
+        p.pop_back();
+    }
+    if (p == ".") {
+        p.clear();
+    }
+    return p;
+}
 
 struct MemoryFileHandle {
     std::vector<uint8_t> bytes;
@@ -47,7 +69,15 @@ int32_t mem_vfs_stat(void* ctx, const char* path_utf8, UrgalVfsStat* out_stat) {
     }
     auto* st = static_cast<MemoryVfsState*>(ctx);
     ++st->stat_calls;
-    auto it = st->files.find(path_utf8);
+    const std::string norm = normalize_mem_vfs_path(path_utf8);
+    if (norm.empty() || st->dirs.find(norm) != st->dirs.end()) {
+        out_stat->kind = URGAL_VFS_KIND_DIR;
+        out_stat->flags = URGAL_VFS_FLAG_READONLY;
+        out_stat->size_bytes = 0u;
+        out_stat->mtime_unix_ms = 0;
+        return 0;
+    }
+    auto it = st->files.find(norm);
     if (it == st->files.end()) {
         return -ENOENT;
     }
@@ -68,10 +98,35 @@ int32_t mem_vfs_read_dir(
         return -EINVAL;
     }
     auto* st = static_cast<MemoryVfsState*>(ctx);
+    const std::string norm = normalize_mem_vfs_path(path_utf8);
+    if (!norm.empty() && st->dirs.find(norm) == st->dirs.end()) {
+        return -ENOENT;
+    }
+    const std::string prefix = norm.empty() ? std::string() : (norm + "/");
+    for (const auto& dir_path : st->dirs) {
+        if (dir_path.size() <= prefix.size() || dir_path.compare(0, prefix.size(), prefix) != 0) {
+            continue;
+        }
+        const std::string child = dir_path.substr(prefix.size());
+        if (child.empty() || child.find('/') != std::string::npos) {
+            continue;
+        }
+        const uint32_t name_len = static_cast<uint32_t>(child.size());
+        if (cb(cb_user_data, child.c_str(), name_len, URGAL_VFS_KIND_DIR) != 0) {
+            return 0;
+        }
+    }
     for (const auto& kv : st->files) {
-        const uint32_t name_len = static_cast<uint32_t>(kv.first.size());
-        if (cb(cb_user_data, kv.first.c_str(), name_len, URGAL_VFS_KIND_FILE) != 0) {
-            break;
+        if (kv.first.size() <= prefix.size() || kv.first.compare(0, prefix.size(), prefix) != 0) {
+            continue;
+        }
+        const std::string child = kv.first.substr(prefix.size());
+        if (child.empty() || child.find('/') != std::string::npos) {
+            continue;
+        }
+        const uint32_t name_len = static_cast<uint32_t>(child.size());
+        if (cb(cb_user_data, child.c_str(), name_len, URGAL_VFS_KIND_FILE) != 0) {
+            return 0;
         }
     }
     return 0;
@@ -668,7 +723,34 @@ int main(int argc, char** argv) {
     URGAL_CHECK(api->supported_render_modes == URGAL_RENDER_MODE_KNOWN_MASK);
 
     MemoryVfsState vfs_state{};
-    vfs_state.files["Scene.pck"] = {'S', 'I', 'G', 'L', 'U', 'S'};
+    // Mirror the entire fixture directory into the in-memory VFS so `game_fs`
+    // (engine detection, VM scenario/asset reads, and Kira pull-audio) runs
+    // cleanly through `UrgalVfsV1` -> `UrgalGameFsAdapter` for Siglus/RealLive/AVG32/UK2.
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(game_dir)) {
+        const std::string rel =
+            std::filesystem::relative(entry.path(), game_dir).generic_string();
+        if (entry.is_directory()) {
+            if (!rel.empty() && rel != ".") {
+                vfs_state.dirs.insert(rel);
+            }
+            continue;
+        }
+        if (!entry.is_regular_file()) {
+            continue;
+        }
+        std::filesystem::path parent = std::filesystem::path(rel).parent_path();
+        while (!parent.empty() && parent != ".") {
+            vfs_state.dirs.insert(parent.generic_string());
+            parent = parent.parent_path();
+        }
+        std::ifstream in(entry.path(), std::ios::binary);
+        URGAL_CHECK(static_cast<bool>(in));
+        std::vector<uint8_t> bytes(
+            (std::istreambuf_iterator<char>(in)),
+            std::istreambuf_iterator<char>()
+        );
+        vfs_state.files[rel] = std::move(bytes);
+    }
     vfs_state.archives[{"Scene.pck", "boot.ss"}] = {'O', 'K'};
     const UrgalVfsV1 vfs = make_memory_vfs(&vfs_state);
     URGAL_CHECK(urgal_vfs_validate_v1(&vfs) == 1);

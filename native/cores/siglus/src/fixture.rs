@@ -258,10 +258,17 @@ pub fn write_avg32_fixture(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Write a minimal UK2 marker directory (`UK2.CFG`) for fail-closed tests.
+/// Write a minimal asset-free UK2 directory (`UK2.CFG` + `START.MES`) for UK2 VM tests.
 pub fn write_uk2_fixture(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
-    fs::write(dir.join("UK2.CFG"), b"START = start.mes1\n")?;
+    fs::write(
+        dir.join("UK2.CFG"),
+        b"MIDI_EXT=MMD\nFM_EXT=MMM\nLIB=OFF\nSTART=start.mes1\n",
+    )?;
+    let mut mes = Vec::with_capacity(24);
+    mes.extend_from_slice(b"<< UK2 TEXT Ver1.00 >>\0");
+    mes.push(0x00); // SingleOpcode::End
+    fs::write(dir.join("START.MES"), mes)?;
     Ok(())
 }
 
