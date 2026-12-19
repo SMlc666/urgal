@@ -174,6 +174,18 @@ for test in \
             echo 'Musicu visual probes did not complete all three strict checks.' >&2
             exit 1
         fi
+        trajectory_log="$run/hy-musicu-note-trajectory.log"
+        if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
+            --script "res://$test" -- --require-note-trajectory > "$trajectory_log" 2>&1; then
+            cat "$trajectory_log"
+            exit 1
+        fi
+        cat "$trajectory_log"
+        if ! grep -Fxq 'Musicu measured PASS: fresh submitted note pixels are 16,12,8,4,0' "$trajectory_log" ||
+                grep -Eq 'SCRIPT ERROR|Parse Error' "$trajectory_log"; then
+            echo 'Musicu note trajectory did not preserve all five generated submissions.' >&2
+            exit 1
+        fi
     fi
     if [[ "$test" == tests/kogado_hy/test_hy_musicu_lyric_quality.gd ]] && \
             { ! grep -Fxq 'Musicu lyric quality: failures=0' "$log" || grep -Eq 'SCRIPT ERROR|Parse Error' "$log"; }; then

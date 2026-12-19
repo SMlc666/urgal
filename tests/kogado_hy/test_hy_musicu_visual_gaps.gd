@@ -157,7 +157,7 @@ func _wait_track(p: KogadoHyMainPlayer) -> bool:
 	return p.app_state == p.AppState.MUSICU and p._performance.error.is_empty() and p.engine.musicu.is_playing
 
 
-func _motion(p: KogadoHyMainPlayer, early := true) -> Dictionary:
+func _motion(p: KogadoHyMainPlayer, early := true, exact_ticks := false) -> Dictionary:
 	var mc := p.engine.musicu
 	var image := p.framebuffer.surface.image
 	# 'd' is the first authored key. Its stem marker starts at sheet start
@@ -177,6 +177,7 @@ func _motion(p: KogadoHyMainPlayer, early := true) -> Dictionary:
 	var staff_before := image.get_region(Rect2i(0, 300, 640, 180)).get_data()
 	_need(mc.score == 0 and not mc.notes[0].judged and "key1" not in p.audio_mgr._keysound_ids,
 		"pre-key negative control: no award or queued key sound")
+	var before_key_submit := p.framebuffer.perf_submit_sequence
 	_key(KEY_D)
 	var staff_at_hit := image.get_region(Rect2i(0, 300, 640, 180)).get_data()
 	var key1 := p.audio_mgr.get_keysound_stream("key1")
@@ -188,19 +189,32 @@ func _motion(p: KogadoHyMainPlayer, early := true) -> Dictionary:
 	var hit_clef := _count_color(image, clef, CLEF_INK)
 	var moved := image.get_pixel(x, y - 16) == NOTE_INK or image.get_pixel(x, y + 16) == NOTE_INK
 	var frames := [moved]
+	var initial_level := -99
+	var at_origin := image.get_pixel(x, y) == NOTE_INK
+	var at_displacement := image.get_pixel(x, y + 16) == NOTE_INK
+	if p.framebuffer.perf_submit_sequence == before_key_submit + 1 and at_origin != at_displacement:
+		initial_level = 16 if at_displacement else 0
+	var submitted_levels: Array[int] = [initial_level]
+	var hit_tick := mc._visual_tick
+	var submit := p.framebuffer.perf_submit_sequence
 	for i in 8:
-		p._process(0.05)
+		p._process(1.0 / 30.0 if exact_ticks else 0.05)
 		x = 154 + 84 + 4 - int(mc.current_pcm_pos / 441)
 		var painted_levels: Array[int] = []
 		for dy in range(-18, 19):
 			if image.get_pixel(x, y + dy) == NOTE_INK:
 				painted_levels.append(dy)
 		frames.append(painted_levels)
+		if exact_ticks and i < 4:
+			var qualified := (mc._visual_tick - hit_tick == i + 1
+				and p.framebuffer.perf_submit_sequence == submit + i + 1
+				and not painted_levels.is_empty())
+			submitted_levels.append(painted_levels.front() if qualified else -99)
 	return {"visibility":note_was_visible, "judged":mc.notes[0].judged,
 		"score":mc.score, "hit":mc.notes[0].judgment, "moved16": moved, "samples":frames,
 		"clef_changed":clef_bytes != before_clef, "clef_grew":hit_clef > clean_clef,
 		"clef_shrank":hit_clef < clean_clef, "key1_voice":one_key_voice,
-		"cursor_at_key":cursor, "gauge":mc.gauge, "streak":mc.streak, "counts":mc.counts.duplicate(),
+		"cursor_at_key":cursor, "submitted_levels":submitted_levels, "gauge":mc.gauge, "streak":mc.streak, "counts":mc.counts.duplicate(),
 		"staff_before":staff_before, "staff_at_hit":staff_at_hit}
 
 
@@ -236,6 +250,7 @@ func _count_color(img: Image, rect: Rect2i, color: Color) -> int:
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	var strict := "--require-native-visuals" in args
+	var exact_ticks := "--require-note-trajectory" in args
 	if not ClassDB.class_exists("UrgalHyCodec") or not _make_suite():
 		_need(false, "asset-free Musicu needs the built official native codec and the fixture directory")
 		quit(1)
@@ -279,7 +294,8 @@ func _run() -> void:
 			and (glyphs > 0 if story else glyphs == 0),
 			"actual Config lyrics propagate to timed state and real program raster (story=%s, pixels=%d)" % [story, glyphs])
 		var chart: Array = p.engine.musicu.notes.duplicate(true)
-		var role := _motion(p, story)
+		p.framebuffer.perf_sample = exact_ticks
+		var role := _motion(p, story, exact_ticks)
 		role.bg = bg
 		_need(image.get_pixelv(BG_SAMPLE) == bg, "generated static above-staff art remains unchanged at hit and playback")
 		role.chart = chart
@@ -305,6 +321,9 @@ func _run() -> void:
 		_contract("story Event2 background distinct from same chart Free Play", story.bg == STORY_BG, strict or "--require-story-bg" in args)
 		_contract("judged hit note remains visible at ±16 px and visits at least one other nonzero local offset",
 			story.moved16 and _has_other_nonzero(story.samples), strict or "--require-note-bounce" in args)
+		if exact_ticks:
+			_contract("fresh submitted note pixels are 16,12,8,4,0",
+				story.submitted_levels == [16, 12, 8, 4, 0], true)
 		_contract("GClef GREAT expands and BAD shrinks on actual key route",
 			story.clef_changed and story.clef_grew and free.clef_changed and free.clef_shrank,
 			strict or "--require-clef-motion" in args)

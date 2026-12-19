@@ -61,6 +61,33 @@ natural-timeout comparator.
 
 A disposable negative-control copy with only `+ mc.note_visual_y(n)`
 removed from the note renderer produced the same award and bounce state but
-zero displacement (`stationary_first_draw`). The test records software audio
-and CPU image submissions, not OS keyboard input, display scanout, physical
-audio, the entire bounce trajectory, or Windows-original parity.
+zero displacement (`stationary_first_draw`). The first-draw result alone does not prove a full trajectory. This driver
+records software audio and CPU image submissions, not OS keyboard input,
+display scanout, physical audio, or Windows-original parity.
+
+### Port-only: follow the note through recovery
+
+The same first-hit driver now attempts to follow the independently matched
+glyph on fresh, same-session CPU submissions. It aligns horizontal scrolling
+from the current cursor before finding each vertical displacement. A missing
+or ambiguous glyph is not evidence of non-submission. A coalesced first
+submission, failed alignment, continued motion without a return, or a missing
+logical tick cannot pass the full five-frame gate:
+
+```sh
+grep '^HY_RHYTHM_PORT_KEY=' port.log > port-key.result
+python3 -B tools/runtime_compare/check_hy_rhythm_port_trajectory.py port-key.result
+```
+
+The checker keeps the first shift, intermediate progress, observed return with
+gaps, and exact `16,12,8,4,0` distinct. Run `--expect-flat` only on a
+disposable render-only negative control that still scores the same keyed hit.
+A complete stationary draw must fail the stock criterion; a partial sample
+does not count as that control. The trace does not qualify native Windows,
+GPU presentation, or physical audio. Do not substitute a port result for one
+from the original or combine it with the natural-timeout schema.
+
+The asset-free Musicu integration test in CI separately drives an ordinary
+key through a generated chart. The exact-tick variant checks the five
+fresh submitted pixel positions as a renderer regression; it does not prove
+that an authored stock run delivers those five frames at real-time cadence.
