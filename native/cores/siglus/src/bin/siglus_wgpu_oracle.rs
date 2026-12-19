@@ -6,14 +6,18 @@
 //!
 //! Instantiates unmodified upstream `siglus_scene_vm::render::Renderer` on a
 //! `winit` window (e.g., under `xvfb-run` + Vulkan lavapipe in CI), renders a
-//! deterministic 5-frame suite covering Normal/Alpha + ClipRect, Add/Sub/Mul/
-//! Screen, Overlay, color transforms (mono/reverse/bright/dark/color_rate/
-//! color_add), and WipeRenderPlan crossfade, reads back the GPU-rendered RGBA8
-//! framebuffer via `FrameCaptureBackend::capture_render_frame`, and writes:
-//!   - `manifest.json` (with `adapter_name`, `width`, `height`, `frame_count`)
-//!   - `textures_manifest.json` + `tex_{i}.rgba` (exact `tex0` keys for Godot)
-//!   - `frame_{i}_ir.json` (translated via `urgal_siglus_core::render_backend`)
-//!   - `frame_{i}_fb.rgba` (actual upstream `wgpu` GPU-rendered RGBA8 bytes)
+//! deterministic 11-frame suite covering:
+//!   - Frame 0: Opaque BG + Alpha FG + `ClipRect` (`dst_clip`)
+//!   - Frame 1: `Add`, `Sub`, `Mul`, `Screen` blend modes
+//!   - Frame 2: `Overlay` blend mode
+//!   - Frame 3: Color transforms (`mono`, `reverse`, `bright`, `dark`, `color_rate`, `color_add`)
+//!   - Frame 4: `WipeRenderPlan` crossfade (`wipe_type = 0`, asymmetric `progress = 0.25`) + `over`
+//!   - Frame 5: `WipeRenderPlan` soft gradient mask wipe (`wipe_type = 900`, `option = [1]`, `progress = 0.5`)
+//!   - Frame 6: 4-quadrant atlas + `src_clip` UV sub-rect + `scale_x` / `scale_y`
+//!   - Frame 7: Per-sprite `mask_image_id` + `mask_mode = 1` + `alpha_test`
+//!   - Frame 8: Anti-aliased bitmap font/glyph alpha texture + `color_rate` + `tr` + `dst_clip`
+//!   - Frame 9: Hard-edge mask wipe (`wipe_type = 900`, `option = [0]`, `progress = 0.35`)
+//!   - Frame 10: Fixed FRONT wipe (`wipe_type = 1`) + `wipe.over` overlay
 
 use std::cell::RefCell;
 use std::env;
@@ -24,6 +28,7 @@ use std::process::ExitCode;
 use std::rc::Rc;
 
 use anyhow::{Context, Result, anyhow, bail};
+use siglus_scene_vm::assets::RgbaImage;
 use siglus_scene_vm::image_manager::{ImageHandle, ImageManager};
 use siglus_scene_vm::layer::{
     ClipRect, RenderFrame, RenderSprite, Sprite, SpriteBlend, SpriteFit, SpriteSizeMode,
@@ -64,6 +69,127 @@ fn make_rect_sprite(
     }
 }
 
+fn make_horizontal_gradient_mask(w: u32, h: u32) -> RgbaImage {
+    let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let v = if w > 1 {
+                ((x * 255) / (w - 1)) as u8
+            } else {
+                255
+            };
+            let idx = ((y * w + x) as usize) * 4;
+            rgba[idx] = v;
+            rgba[idx + 1] = v;
+            rgba[idx + 2] = v;
+            rgba[idx + 3] = 255;
+        }
+    }
+    RgbaImage {
+        width: w,
+        height: h,
+        center_x: 0,
+        center_y: 0,
+        rgba,
+    }
+}
+
+fn make_quadrant_atlas(w: u32, h: u32) -> RgbaImage {
+    let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+    let hw = w / 2;
+    let hh = h / 2;
+    for y in 0..h {
+        for x in 0..w {
+            let px: [u8; 4] = match (x < hw, y < hh) {
+                (true, true) => [220, 40, 40, 255],
+                (false, true) => [40, 210, 80, 255],
+                (true, false) => [50, 90, 230, 255],
+                (false, false) => [235, 200, 45, 255],
+            };
+            let idx = ((y * w + x) as usize) * 4;
+            rgba[idx..idx + 4].copy_from_slice(&px);
+        }
+    }
+    RgbaImage {
+        width: w,
+        height: h,
+        center_x: 0,
+        center_y: 0,
+        rgba,
+    }
+}
+
+fn make_sprite_mask(w: u32, h: u32) -> RgbaImage {
+    let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+    let third = w / 3;
+    for y in 0..h {
+        for x in 0..w {
+            let px: [u8; 4] = if x < third {
+                [255, 255, 255, 255]
+            } else if x < third * 2 {
+                [180, 180, 180, 140]
+            } else {
+                [0, 0, 0, 0]
+            };
+            let idx = ((y * w + x) as usize) * 4;
+            rgba[idx..idx + 4].copy_from_slice(&px);
+        }
+    }
+    RgbaImage {
+        width: w,
+        height: h,
+        center_x: 0,
+        center_y: 0,
+        rgba,
+    }
+}
+
+fn make_glyph_bitmap() -> RgbaImage {
+    const GW: u32 = 16;
+    const GH: u32 = 16;
+    // Deterministic 16x16 anti-aliased glyph bitmap ('A'-like stroke with 4 alpha levels).
+    let rows: [&str; 16] = [
+        "................",
+        "......+##+......",
+        ".....+#++#+.....",
+        "....+#+..+#+....",
+        "...+#+....+#+...",
+        "...+#+....+#+...",
+        "..+#+......+#+..",
+        "..+#++++++++#+..",
+        "..+#++++++++#+..",
+        "..+#+......+#+..",
+        "..+#+......+#+..",
+        "..+#+......+#+..",
+        "..+#+......+#+..",
+        "..+#+......+#+..",
+        "................",
+        "................",
+    ];
+    let mut rgba = vec![0u8; (GW as usize) * (GH as usize) * 4];
+    for (y, row) in rows.iter().enumerate() {
+        for (x, ch) in row.bytes().enumerate() {
+            let a: u8 = match ch {
+                b'#' => 255,
+                b'+' => 160,
+                _ => 0,
+            };
+            let idx = (y * (GW as usize) + x) * 4;
+            rgba[idx] = 255;
+            rgba[idx + 1] = 255;
+            rgba[idx + 2] = 255;
+            rgba[idx + 3] = a;
+        }
+    }
+    RgbaImage {
+        width: GW,
+        height: GH,
+        center_x: 0,
+        center_y: 0,
+        rgba,
+    }
+}
+
 fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
     let mut images = ImageManager::new(env::temp_dir());
     let bg_slate = images.solid_rgba((48, 64, 96, 255));
@@ -73,6 +199,10 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
     let fg_violet = images.solid_rgba((150, 90, 210, 200));
     let fg_cyan = images.solid_rgba((80, 180, 220, 255));
     let fg_warm = images.solid_rgba((210, 130, 70, 255));
+    let grad_mask = images.insert_image(make_horizontal_gradient_mask(WIDTH, HEIGHT));
+    let quad_atlas = images.insert_image(make_quadrant_atlas(16, 16));
+    let sp_mask = images.insert_image(make_sprite_mask(24, 24));
+    let glyph_a = images.insert_image(make_glyph_bitmap());
 
     let handles = vec![
         bg_slate.clone(),
@@ -82,6 +212,10 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
         fg_violet.clone(),
         fg_cyan.clone(),
         fg_warm.clone(),
+        grad_mask.clone(),
+        quad_atlas.clone(),
+        sp_mask.clone(),
+        glyph_a.clone(),
     ];
 
     let full_bg = Sprite {
@@ -113,7 +247,7 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
             None,
             1,
             1,
-            make_rect_sprite(fg_coral, 4, 4, 24, 18, SpriteBlend::Add),
+            make_rect_sprite(fg_coral.clone(), 4, 4, 24, 18, SpriteBlend::Add),
         ),
         RenderSprite::with_sorter(
             None,
@@ -162,16 +296,16 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
     sp_mono.mono = 255;
     let mut sp_rev = make_rect_sprite(fg_cyan.clone(), 24, 4, 16, 18, SpriteBlend::Normal);
     sp_rev.reverse = 255;
-    let mut sp_bright = make_rect_sprite(fg_mint, 44, 4, 16, 18, SpriteBlend::Normal);
+    let mut sp_bright = make_rect_sprite(fg_mint.clone(), 44, 4, 16, 18, SpriteBlend::Normal);
     sp_bright.bright = 128;
-    let mut sp_dark = make_rect_sprite(fg_gold, 4, 26, 16, 18, SpriteBlend::Normal);
+    let mut sp_dark = make_rect_sprite(fg_gold.clone(), 4, 26, 16, 18, SpriteBlend::Normal);
     sp_dark.dark = 128;
-    let mut sp_crate = make_rect_sprite(fg_violet, 24, 26, 16, 18, SpriteBlend::Normal);
+    let mut sp_crate = make_rect_sprite(fg_violet.clone(), 24, 26, 16, 18, SpriteBlend::Normal);
     sp_crate.color_rate = 128;
     sp_crate.color_r = 255;
     sp_crate.color_g = 64;
     sp_crate.color_b = 32;
-    let mut sp_cadd = make_rect_sprite(bg_slate, 44, 26, 16, 18, SpriteBlend::Normal);
+    let mut sp_cadd = make_rect_sprite(bg_slate.clone(), 44, 26, 16, 18, SpriteBlend::Normal);
     sp_cadd.color_add_r = 80;
     sp_cadd.color_add_g = 40;
     sp_cadd.color_add_b = 20;
@@ -186,31 +320,141 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
         RenderSprite::with_sorter(None, None, 6, 6, sp_cadd),
     ];
 
-    // Frame 4: WipeRenderPlan crossfade (progress = 0.5).
+    // Frame 4: Asymmetric WipeRenderPlan crossfade (progress = 0.25) + wipe.over badge.
     let curr_bg = Sprite {
         visible: true,
         fit: SpriteFit::FullScreen,
-        image_id: Some(fg_warm),
+        image_id: Some(fg_warm.clone()),
         blend: SpriteBlend::Normal,
         ..Sprite::default()
     };
     let next_bg = Sprite {
         visible: true,
         fit: SpriteFit::FullScreen,
-        image_id: Some(fg_cyan),
+        image_id: Some(fg_cyan.clone()),
         blend: SpriteBlend::Normal,
         ..Sprite::default()
     };
+    let over_badge = make_rect_sprite(fg_coral.clone(), 44, 30, 14, 12, SpriteBlend::Normal);
     let f4_wipe = WipeRenderPlan {
+        under: vec![RenderSprite::with_sorter(None, None, 0, 0, full_bg.clone())],
+        current: vec![RenderSprite::with_sorter(None, None, 0, 0, curr_bg.clone())],
+        next: vec![RenderSprite::with_sorter(None, None, 0, 0, next_bg.clone())],
+        over: vec![RenderSprite::with_sorter(
+            None,
+            None,
+            10,
+            10,
+            over_badge.clone(),
+        )],
+        wipe_type: 0,
+        option: Vec::new(),
+        progress: 0.25,
+        mask_image_id: None,
+        random_seed: 1,
+    };
+
+    // Frame 5: Soft gradient mask wipe (wipe_type = 900, option = [1] -> fade=0.5, progress = 0.5).
+    let f5_wipe = WipeRenderPlan {
+        under: vec![RenderSprite::with_sorter(None, None, 0, 0, full_bg.clone())],
+        current: vec![RenderSprite::with_sorter(None, None, 0, 0, curr_bg.clone())],
+        next: vec![RenderSprite::with_sorter(None, None, 0, 0, next_bg.clone())],
+        over: vec![RenderSprite::with_sorter(None, None, 10, 10, over_badge)],
+        wipe_type: 900,
+        option: vec![1],
+        progress: 0.5,
+        mask_image_id: Some(grad_mask.clone()),
+        random_seed: 2,
+    };
+
+    // Frame 6: 4-quadrant atlas + src_clip UV sub-rect + scale_x / scale_y.
+    let mut sp_atlas_full = make_rect_sprite(quad_atlas.clone(), 4, 4, 16, 16, SpriteBlend::Normal);
+    sp_atlas_full.scale_x = 1.0;
+    sp_atlas_full.scale_y = 1.0;
+
+    let mut sp_atlas_clipped = make_rect_sprite(quad_atlas, 16, 10, 16, 16, SpriteBlend::Normal);
+    sp_atlas_clipped.src_clip = Some(ClipRect {
+        left: 8,
+        top: 0,
+        right: 16,
+        bottom: 16,
+    });
+    sp_atlas_clipped.scale_x = 2.0;
+    sp_atlas_clipped.scale_y = 1.5;
+
+    let f6_sprites = vec![
+        RenderSprite::with_sorter(None, None, 0, 0, full_bg.clone()),
+        RenderSprite::with_sorter(None, None, 1, 1, sp_atlas_full),
+        RenderSprite::with_sorter(None, None, 2, 2, sp_atlas_clipped),
+    ];
+
+    // Frame 7: Per-sprite mask_image_id + mask_mode = 1 + alpha_test.
+    let mut sp_masked = make_rect_sprite(fg_warm.clone(), 12, 8, 24, 24, SpriteBlend::Normal);
+    sp_masked.mask_image_id = Some(sp_mask);
+    sp_masked.mask_offset_x = 12;
+    sp_masked.mask_offset_y = 8;
+    sp_masked.alpha_test = true;
+
+    let mut sp_luma_alpha = make_rect_sprite(fg_gold, 40, 12, 18, 20, SpriteBlend::Normal);
+    sp_luma_alpha.mask_mode = 1;
+
+    let f7_sprites = vec![
+        RenderSprite::with_sorter(None, None, 0, 0, full_bg.clone()),
+        RenderSprite::with_sorter(None, None, 1, 1, sp_masked),
+        RenderSprite::with_sorter(None, None, 2, 2, sp_luma_alpha),
+    ];
+
+    // Frame 8: Bitmap font/glyph alpha texture + color_rate tint + tr + dst_clip text box.
+    let mut glyph_1 = make_rect_sprite(glyph_a.clone(), 8, 12, 16, 16, SpriteBlend::Normal);
+    glyph_1.color_rate = 255;
+    glyph_1.color_r = 255;
+    glyph_1.color_g = 220;
+    glyph_1.color_b = 90;
+
+    let mut glyph_2 = make_rect_sprite(glyph_a, 28, 12, 16, 16, SpriteBlend::Normal);
+    glyph_2.color_rate = 255;
+    glyph_2.color_r = 120;
+    glyph_2.color_g = 240;
+    glyph_2.color_b = 255;
+    glyph_2.tr = 192;
+    glyph_2.dst_clip = Some(ClipRect {
+        left: 28,
+        top: 12,
+        right: 38,
+        bottom: 24,
+    });
+
+    let f8_sprites = vec![
+        RenderSprite::with_sorter(None, None, 0, 0, full_bg.clone()),
+        RenderSprite::with_sorter(None, None, 1, 1, glyph_1),
+        RenderSprite::with_sorter(None, None, 2, 2, glyph_2),
+    ];
+
+    // Frame 9: Hard-edge mask wipe (wipe_type = 900, option = [0] -> fade=0.0, progress = 0.35).
+    let f9_wipe = WipeRenderPlan {
+        under: vec![RenderSprite::with_sorter(None, None, 0, 0, full_bg.clone())],
+        current: vec![RenderSprite::with_sorter(None, None, 0, 0, curr_bg.clone())],
+        next: vec![RenderSprite::with_sorter(None, None, 0, 0, next_bg.clone())],
+        over: Vec::new(),
+        wipe_type: 900,
+        option: vec![0],
+        progress: 0.35,
+        mask_image_id: Some(grad_mask),
+        random_seed: 3,
+    };
+
+    // Frame 10: Fixed FRONT wipe (wipe_type = 1) with wipe.over.
+    let over_mint = make_rect_sprite(fg_mint, 6, 6, 16, 12, SpriteBlend::Normal);
+    let f10_wipe = WipeRenderPlan {
         under: vec![RenderSprite::with_sorter(None, None, 0, 0, full_bg)],
         current: vec![RenderSprite::with_sorter(None, None, 0, 0, curr_bg)],
         next: vec![RenderSprite::with_sorter(None, None, 0, 0, next_bg)],
-        over: Vec::new(),
-        wipe_type: 0,
+        over: vec![RenderSprite::with_sorter(None, None, 5, 5, over_mint)],
+        wipe_type: 1,
         option: Vec::new(),
         progress: 0.5,
         mask_image_id: None,
-        random_seed: 1,
+        random_seed: 4,
     };
 
     let frames = vec![
@@ -221,6 +465,21 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
         RenderFrame {
             sprites: Vec::new(),
             wipe: Some(f4_wipe),
+        },
+        RenderFrame {
+            sprites: Vec::new(),
+            wipe: Some(f5_wipe),
+        },
+        RenderFrame::ordinary(f6_sprites),
+        RenderFrame::ordinary(f7_sprites),
+        RenderFrame::ordinary(f8_sprites),
+        RenderFrame {
+            sprites: Vec::new(),
+            wipe: Some(f9_wipe),
+        },
+        RenderFrame {
+            sprites: Vec::new(),
+            wipe: Some(f10_wipe),
         },
     ];
 

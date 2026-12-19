@@ -355,6 +355,78 @@ static func _blend_channel(dst: float, src: float, sa: float, blend_code: int) -
 	return dst * (1.0 - sa) + ov * sa
 
 
+static func _sample_bilinear_clamp(buf: PackedByteArray, w: int, h: int, u: float, v: float) -> Color:
+	var cu: float = clampf(u, 0.0, 1.0)
+	var cv: float = clampf(v, 0.0, 1.0)
+	var fx: float = cu * float(w) - 0.5
+	var fy: float = cv * float(h) - 0.5
+	var ix0: int = int(floor(fx))
+	var iy0: int = int(floor(fy))
+	var tx: float = fx - float(ix0)
+	var ty: float = fy - float(iy0)
+	var x0: int = clampi(ix0, 0, maxi(0, w - 1))
+	var y0: int = clampi(iy0, 0, maxi(0, h - 1))
+	var x1: int = clampi(ix0 + 1, 0, maxi(0, w - 1))
+	var y1: int = clampi(iy0 + 1, 0, maxi(0, h - 1))
+	var i00: int = (y0 * w + x0) * 4
+	var i10: int = (y0 * w + x1) * 4
+	var i01: int = (y1 * w + x0) * 4
+	var i11: int = (y1 * w + x1) * 4
+	var r0: float = lerpf(float(buf[i00]), float(buf[i10]), tx)
+	var g0: float = lerpf(float(buf[i00 + 1]), float(buf[i10 + 1]), tx)
+	var b0: float = lerpf(float(buf[i00 + 2]), float(buf[i10 + 2]), tx)
+	var a0: float = lerpf(float(buf[i00 + 3]), float(buf[i10 + 3]), tx)
+	var r1: float = lerpf(float(buf[i01]), float(buf[i11]), tx)
+	var g1: float = lerpf(float(buf[i01 + 1]), float(buf[i11 + 1]), tx)
+	var b1: float = lerpf(float(buf[i01 + 2]), float(buf[i11 + 2]), tx)
+	var a1: float = lerpf(float(buf[i01 + 3]), float(buf[i11 + 3]), tx)
+	return Color(
+		lerpf(r0, r1, ty) / 255.0,
+		lerpf(g0, g1, ty) / 255.0,
+		lerpf(b0, b1, ty) / 255.0,
+		lerpf(a0, a1, ty) / 255.0
+	)
+
+
+static func _mask_fade(mode: int) -> float:
+	if mode == 0:
+		return 0.0
+	if mode == 1:
+		return 0.5
+	if mode == 2:
+		return 0.75
+	if mode == 3:
+		return 0.875
+	if mode == 4:
+		return 0.9375
+	if mode == 5:
+		return 0.96875
+	if mode == 6:
+		return 0.984375
+	if mode == 7:
+		return 0.9921875
+	return 1.0
+
+
+static func _mask_reveal(progress: float, threshold: float, fade: float) -> float:
+	if fade <= 0.000001:
+		return 1.0 if progress >= threshold else 0.0
+	return clampf((progress - threshold * (1.0 - fade)) / fade, 0.0, 1.0)
+
+
+static func _alpha_over(dst: Color, src: Color) -> Color:
+	var out_a: float = src.a + dst.a * (1.0 - src.a)
+	if out_a <= 0.000001:
+		return Color(0.0, 0.0, 0.0, 0.0)
+	var inv_a: float = 1.0 - src.a
+	return Color(
+		(src.r * src.a + dst.r * dst.a * inv_a) / out_a,
+		(src.g * src.a + dst.g * dst.a * inv_a) / out_a,
+		(src.b * src.a + dst.b * dst.a * inv_a) / out_a,
+		out_a
+	)
+
+
 func _rasterize_sprite_2d(
 	target_buf: PackedByteArray,
 	target_w: int,
@@ -382,47 +454,78 @@ func _rasterize_sprite_2d(
 		tex_h = int(tex_entry["height"])
 		tex_bytes = tex_entry["rgba8"]
 
+	var has_mask: bool = false
+	var mask_w: int = 0
+	var mask_h: int = 0
+	var mask_bytes: PackedByteArray = PackedByteArray()
+	var mask_var: Variant = tex_keys.get("mask", null)
+	if mask_var != null and typeof(mask_var) == TYPE_STRING and _textures.has(String(mask_var)):
+		var mask_entry: Dictionary = _textures[String(mask_var)]
+		has_mask = true
+		mask_w = int(mask_entry["width"])
+		mask_h = int(mask_entry["height"])
+		mask_bytes = mask_entry["rgba8"]
+	var mask_offset_x: float = float(int(uniforms.get("mask_offset_x", 0)))
+	var mask_offset_y: float = float(int(uniforms.get("mask_offset_y", 0)))
+	var mask_center_x: float = float(int(uniforms.get("mask_center_x", 0)))
+	var mask_center_y: float = float(int(uniforms.get("mask_center_y", 0)))
+
 	var fit_str: String = String(tr_dict.get("fit", "PixelRect"))
 	var size_mode: String = String(tr_dict.get("size_mode", "Intrinsic"))
-	var dst_x: int = int(tr_dict.get("x", 0))
-	var dst_y: int = int(tr_dict.get("y", 0))
-	var draw_w: int = target_w
-	var draw_h: int = target_h
+	var dst_x: float = float(int(tr_dict.get("x", 0)))
+	var dst_y: float = float(int(tr_dict.get("y", 0)))
+	var scale_x: float = float(tr_dict.get("scale_x", 1.0))
+	var scale_y: float = float(tr_dict.get("scale_y", 1.0))
+	if scale_x <= 0.0:
+		scale_x = 1.0
+	if scale_y <= 0.0:
+		scale_y = 1.0
 
+	var logical_w: float = float(target_w)
+	var logical_h: float = float(target_h)
 	if fit_str == "FullScreen":
-		dst_x = 0
-		dst_y = 0
-		draw_w = target_w
-		draw_h = target_h
+		dst_x = 0.0
+		dst_y = 0.0
+		scale_x = 1.0
+		scale_y = 1.0
+		logical_w = float(target_w)
+		logical_h = float(target_h)
 	elif size_mode == "Explicit":
-		draw_w = int(tr_dict.get("explicit_width", 0))
-		draw_h = int(tr_dict.get("explicit_height", 0))
+		logical_w = float(int(tr_dict.get("explicit_width", 0)))
+		logical_h = float(int(tr_dict.get("explicit_height", 0)))
 	elif has_tex:
-		draw_w = tex_w
-		draw_h = tex_h
+		logical_w = float(tex_w)
+		logical_h = float(tex_h)
 	else:
-		draw_w = int(tr_dict.get("explicit_width", target_w))
-		draw_h = int(tr_dict.get("explicit_height", target_h))
+		logical_w = float(int(tr_dict.get("explicit_width", target_w)))
+		logical_h = float(int(tr_dict.get("explicit_height", target_h)))
 
-	if draw_w <= 0 or draw_h <= 0:
+	if logical_w <= 0.0 or logical_h <= 0.0:
 		return {"ok": true}
 
-	var src_left: int = 0
-	var src_top: int = 0
-	var src_w: int = tex_w if has_tex else draw_w
-	var src_h: int = tex_h if has_tex else draw_h
+	# Match upstream render_plan::tona_src_clip_local_rect for PixelRect.
+	var local_left: float = 0.0
+	var local_top: float = 0.0
+	var local_right: float = logical_w
+	var local_bottom: float = logical_h
 	var src_clip_var: Variant = cmd.get("src_clip", tr_dict.get("src_clip", null))
 	if src_clip_var != null:
 		var sc_res: Dictionary = _validate_clip_opt(src_clip_var, "sprite_2d.src_clip")
 		if not bool(sc_res.get("ok", false)):
 			return sc_res
 		var sc_dict: Dictionary = sc_res["clip"]
-		src_left = int(sc_dict["left"])
-		src_top = int(sc_dict["top"])
-		src_w = maxi(0, int(sc_dict["right"]) - src_left)
-		src_h = maxi(0, int(sc_dict["bottom"]) - src_top)
-		if src_w == 0 or src_h == 0:
-			return {"ok": true}
+		if fit_str == "PixelRect":
+			local_left = maxf(0.0, float(int(sc_dict["left"])))
+			local_top = maxf(0.0, float(int(sc_dict["top"])))
+			local_right = minf(logical_w, float(int(sc_dict["right"])))
+			local_bottom = minf(logical_h, float(int(sc_dict["bottom"])))
+			if local_right <= local_left or local_bottom <= local_top:
+				return {"ok": true}
+
+	var quad_x0: float = dst_x + local_left * scale_x
+	var quad_y0: float = dst_y + local_top * scale_y
+	var quad_x1: float = dst_x + local_right * scale_x
+	var quad_y1: float = dst_y + local_bottom * scale_y
 
 	var clip_l: int = 0
 	var clip_t: int = 0
@@ -435,10 +538,10 @@ func _rasterize_sprite_2d(
 		clip_r = mini(clip_r, int(c_dict["right"]))
 		clip_b = mini(clip_b, int(c_dict["bottom"]))
 
-	var x0: int = maxi(dst_x, clip_l)
-	var y0: int = maxi(dst_y, clip_t)
-	var x1: int = mini(dst_x + draw_w, clip_r)
-	var y1: int = mini(dst_y + draw_h, clip_b)
+	var x0: int = maxi(int(floor(quad_x0)), clip_l)
+	var y0: int = maxi(int(floor(quad_y0)), clip_t)
+	var x1: int = mini(int(ceil(quad_x1)), clip_r)
+	var y1: int = mini(int(ceil(quad_y1)), clip_b)
 	if x0 >= x1 or y0 >= y1:
 		return {"ok": true}
 
@@ -450,6 +553,8 @@ func _rasterize_sprite_2d(
 
 	var blend_state: Dictionary = cmd["blend_state"]
 	var alpha_blend_enabled: bool = bool(blend_state.get("alpha_blend", true))
+	var alpha_test_enabled: bool = bool(blend_state.get("alpha_test", false))
+	var mask_mode: int = int(uniforms.get("mask_mode", 0))
 
 	var solid_r: float = 1.0
 	var solid_g: float = 1.0
@@ -462,26 +567,42 @@ func _rasterize_sprite_2d(
 			solid_b = float(ct[2]) / 255.0
 
 	for py in range(y0, y1):
-		var local_y: int = py - dst_y
-		var sy: int = src_top + int(floor(float(local_y) * float(src_h) / float(draw_h)))
-		sy = clampi(sy, 0, maxi(0, tex_h - 1))
+		var cy: float = float(py) + 0.5
+		if cy < quad_y0 or cy >= quad_y1:
+			continue
+		var v: float = ((cy - dst_y) / scale_y) / logical_h
 		for px in range(x0, x1):
-			var local_x: int = px - dst_x
+			var cx: float = float(px) + 0.5
+			if cx < quad_x0 or cx >= quad_x1:
+				continue
+			var u: float = ((cx - dst_x) / scale_x) / logical_w
 			var sr: float = solid_r
 			var sg: float = solid_g
 			var sb: float = solid_b
 			var sa_tex: float = 1.0
 			if has_tex:
-				var sx: int = src_left + int(floor(float(local_x) * float(src_w) / float(draw_w)))
-				sx = clampi(sx, 0, maxi(0, tex_w - 1))
-				var sidx: int = (sy * tex_w + sx) * 4
-				sr = float(tex_bytes[sidx]) / 255.0
-				sg = float(tex_bytes[sidx + 1]) / 255.0
-				sb = float(tex_bytes[sidx + 2]) / 255.0
-				sa_tex = float(tex_bytes[sidx + 3]) / 255.0
+				var tex_c: Color = _sample_bilinear_clamp(tex_bytes, tex_w, tex_h, u, v)
+				sr = tex_c.r
+				sg = tex_c.g
+				sb = tex_c.b
+				sa_tex = tex_c.a
 
 			var sa: float = sa_tex * eff_alpha_scale
 			var c_xf: Vector3 = _apply_color_transforms(sr, sg, sb, uniforms)
+			var final_gray: float = 0.2989 * c_xf.x + 0.5886 * c_xf.y + 0.1145 * c_xf.z
+			if has_mask:
+				var mu: float = (cx - mask_offset_x + mask_center_x) / float(maxi(1, mask_w))
+				var mv: float = (cy - mask_offset_y + mask_center_y) / float(maxi(1, mask_h))
+				var mc: Color = _sample_bilinear_clamp(mask_bytes, mask_w, mask_h, mu, mv)
+				c_xf.x *= mc.r
+				c_xf.y *= mc.g
+				c_xf.z *= mc.b
+				sa *= mc.a
+			if mask_mode == 1:
+				sa = final_gray
+			if alpha_test_enabled and sa < (1.0 / 255.0):
+				continue
+
 			var didx: int = (py * target_w + px) * 4
 			if not alpha_blend_enabled:
 				target_buf[didx] = clampi(int(round(c_xf.x * 255.0)), 0, 255)
@@ -516,6 +637,13 @@ func _rasterize_wipe_composite(
 	var uniforms: Dictionary = cmd["uniforms"]
 	var tex_keys: Dictionary = cmd["texture_keys"]
 	var progress: float = clampf(float(uniforms.get("progress", 0.0)), 0.0, 1.0)
+	var wipe_type: int = int(uniforms.get("wipe_type", 0))
+	var option_var: Variant = uniforms.get("option", [])
+	var opt0: int = 0
+	if typeof(option_var) == TYPE_ARRAY:
+		var opt_arr: Array = option_var
+		if opt_arr.size() > 0:
+			opt0 = int(opt_arr[0])
 
 	var under_key: String = String(tex_keys.get("under", "rt_under"))
 	var curr_key: String = String(tex_keys.get("current", "rt_current"))
@@ -538,56 +666,73 @@ func _rasterize_wipe_composite(
 		mask_h = int(me["height"])
 		mask_buf = me["rgba8"]
 
+	var fade_val: float = _mask_fade(opt0)
+
 	for py in range(target_h):
+		var uv_y: float = (float(py) + 0.5) / float(maxi(1, target_h))
 		for px in range(target_w):
+			var uv_x: float = (float(px) + 0.5) / float(maxi(1, target_w))
 			var idx: int = (py * target_w + px) * 4
-			var ur: float = float(under_buf[idx]) / 255.0 if under_buf.size() == expected_len else 0.0
-			var ug: float = float(under_buf[idx + 1]) / 255.0 if under_buf.size() == expected_len else 0.0
-			var ub: float = float(under_buf[idx + 2]) / 255.0 if under_buf.size() == expected_len else 0.0
+			var under_c: Color = Color(
+				float(under_buf[idx]) / 255.0 if under_buf.size() == expected_len else 0.0,
+				float(under_buf[idx + 1]) / 255.0 if under_buf.size() == expected_len else 0.0,
+				float(under_buf[idx + 2]) / 255.0 if under_buf.size() == expected_len else 0.0,
+				float(under_buf[idx + 3]) / 255.0 if under_buf.size() == expected_len else 1.0
+			)
+			var curr_c: Color = Color(
+				float(curr_buf[idx]) / 255.0 if curr_buf.size() == expected_len else under_c.r,
+				float(curr_buf[idx + 1]) / 255.0 if curr_buf.size() == expected_len else under_c.g,
+				float(curr_buf[idx + 2]) / 255.0 if curr_buf.size() == expected_len else under_c.b,
+				float(curr_buf[idx + 3]) / 255.0 if curr_buf.size() == expected_len else 0.0
+			)
+			var next_c: Color = Color(
+				float(next_buf[idx]) / 255.0 if next_buf.size() == expected_len else under_c.r,
+				float(next_buf[idx + 1]) / 255.0 if next_buf.size() == expected_len else under_c.g,
+				float(next_buf[idx + 2]) / 255.0 if next_buf.size() == expected_len else under_c.b,
+				float(next_buf[idx + 3]) / 255.0 if next_buf.size() == expected_len else 0.0
+			)
 
-			var cr: float = float(curr_buf[idx]) / 255.0 if curr_buf.size() == expected_len else ur
-			var cg: float = float(curr_buf[idx + 1]) / 255.0 if curr_buf.size() == expected_len else ug
-			var cb: float = float(curr_buf[idx + 2]) / 255.0 if curr_buf.size() == expected_len else ub
-			var ca: float = float(curr_buf[idx + 3]) / 255.0 if curr_buf.size() == expected_len else 0.0
-
-			var nr: float = float(next_buf[idx]) / 255.0 if next_buf.size() == expected_len else ur
-			var ng: float = float(next_buf[idx + 1]) / 255.0 if next_buf.size() == expected_len else ug
-			var nb: float = float(next_buf[idx + 2]) / 255.0 if next_buf.size() == expected_len else ub
-			var na: float = float(next_buf[idx + 3]) / 255.0 if next_buf.size() == expected_len else 0.0
-
-			# Pre-composite current & next over under when semi-transparent
-			var c_eff_r: float = lerpf(ur, cr, ca)
-			var c_eff_g: float = lerpf(ug, cg, ca)
-			var c_eff_b: float = lerpf(ub, cb, ca)
-			var n_eff_r: float = lerpf(ur, nr, na)
-			var n_eff_g: float = lerpf(ug, ng, na)
-			var n_eff_b: float = lerpf(ub, nb, na)
-
-			var mix_t: float = progress
+			var out_c: Color
 			if pass_kind == "page_wipe_300":
 				var norm_x: float = float(px) / float(maxi(1, target_w))
-				mix_t = 1.0 if norm_x < progress else 0.0
+				out_c = next_c if norm_x < progress else curr_c
 			elif pass_kind == "page_wipe_301":
 				var norm_y: float = float(py) / float(maxi(1, target_h))
-				mix_t = 1.0 if norm_y < progress else 0.0
-			elif has_mask:
-				if progress <= 0.0:
-					mix_t = 0.0
-				elif progress >= 1.0:
-					mix_t = 1.0
-				else:
-					var mx: int = clampi(int(floor(float(px) * float(mask_w) / float(target_w))), 0, maxi(0, mask_w - 1))
-					var my: int = clampi(int(floor(float(py) * float(mask_h) / float(target_h))), 0, maxi(0, mask_h - 1))
-					var mv: float = float(mask_buf[(my * mask_w + mx) * 4]) / 255.0
-					mix_t = 1.0 if mv <= progress else 0.0
+				out_c = next_c if norm_y < progress else curr_c
+			elif wipe_type == 0 or wipe_type == 1 or wipe_type == 2:
+				# Matches upstream wipe.wgsl fs_main (kind 0/1/2): mix(next, current, t).
+				var t: float = 1.0 if wipe_type == 1 else (0.0 if wipe_type == 2 else progress)
+				out_c = Color(
+					lerpf(next_c.r, curr_c.r, t),
+					lerpf(next_c.g, curr_c.g, t),
+					lerpf(next_c.b, curr_c.b, t),
+					lerpf(next_c.a, curr_c.a, t)
+				)
+			elif has_mask and (wipe_type == 900 or (wipe_type >= 5 and wipe_type < 200)):
+				# Matches upstream wipe.wgsl affected_color + fs_main for mask wipes.
+				var mc: Color = _sample_bilinear_clamp(mask_buf, mask_w, mask_h, uv_x, uv_y)
+				var mask_luma: float = (0.299 * mc.r + 0.587 * mc.g + 0.114 * mc.b) * mc.a
+				var reveal: float = _mask_reveal(progress, 1.0 - mask_luma, fade_val)
+				var affected: Color = Color(
+					lerpf(next_c.r, curr_c.r, reveal),
+					lerpf(next_c.g, curr_c.g, reveal),
+					lerpf(next_c.b, curr_c.b, reveal),
+					lerpf(next_c.a, curr_c.a, reveal)
+				)
+				out_c = _alpha_over(under_c, affected)
+			else:
+				var fallback: Color = Color(
+					lerpf(curr_c.r, next_c.r, progress),
+					lerpf(curr_c.g, next_c.g, progress),
+					lerpf(curr_c.b, next_c.b, progress),
+					lerpf(curr_c.a, next_c.a, progress)
+				)
+				out_c = _alpha_over(under_c, fallback)
 
-			var out_r: float = lerpf(c_eff_r, n_eff_r, mix_t)
-			var out_g: float = lerpf(c_eff_g, n_eff_g, mix_t)
-			var out_b: float = lerpf(c_eff_b, n_eff_b, mix_t)
-			target_buf[idx] = clampi(int(round(out_r * 255.0)), 0, 255)
-			target_buf[idx + 1] = clampi(int(round(out_g * 255.0)), 0, 255)
-			target_buf[idx + 2] = clampi(int(round(out_b * 255.0)), 0, 255)
-			target_buf[idx + 3] = 255
+			target_buf[idx] = clampi(int(round(out_c.r * 255.0)), 0, 255)
+			target_buf[idx + 1] = clampi(int(round(out_c.g * 255.0)), 0, 255)
+			target_buf[idx + 2] = clampi(int(round(out_c.b * 255.0)), 0, 255)
+			target_buf[idx + 3] = clampi(int(round(out_c.a * 255.0)), 0, 255)
 
 	return {"ok": true}
 
