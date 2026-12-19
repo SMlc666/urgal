@@ -315,11 +315,67 @@ class _PassiveLaunch:
     def revalidate(self):
         return self._title is not None and self._focused_title(self._title[0]) == self._title
 
+    def fixed_sr01_crops(self, library):
+        """One in-process, scalar-only WGC probe; no additional input."""
+        if not self.revalidate():
+            return False
+        # Borrow the exact title binding on this thread throughout open/read/close.
+        window, thread, title = self._title
+        native = C.CDLL(str(library), winmode=0x900)
+        begin, read, close = (native.UrgalWgcOpenPinnedSr01, native.UrgalWgcReadPinnedSr01,
+                              native.UrgalWgcClose)
+        ticks = C.POINTER(C.c_int64)
+        begin.argtypes, begin.restype = [HANDLE, C.c_uint64, HANDLE, DWORD, C.c_wchar_p], HANDLE
+        read.argtypes, read.restype = [HANDLE, ticks, ticks], C.c_int
+        close.argtypes, close.restype = [HANDLE], None
+        k = self._kernel
+        for clock in (k.QueryPerformanceCounter, k.QueryPerformanceFrequency):
+            clock.argtypes, clock.restype = [ticks], C.c_int
+
+        def counter(clock):
+            value = C.c_int64()
+            return value.value if clock(C.byref(value)) else 0
+
+        before, rate = counter(k.QueryPerformanceCounter), counter(k.QueryPerformanceFrequency)
+        if min(before, rate) <= 0:
+            return False
+        deadline = time.monotonic() + 1.6
+        capture = begin(self._handle, self._creation, window, thread, title)
+        if not capture:
+            return False
+        try:
+            def sample():
+                source, finished = C.c_int64(), C.c_int64()
+                verdict = read(capture, C.byref(source), C.byref(finished))
+                return verdict, source.value, finished.value
+            return _two_fixed_crops(sample, before, rate, deadline) and self.revalidate()
+        finally:
+            close(capture)
+
     def close(self):
         handle, self._handle = self._handle, None
         self._title = None
         if handle:
             self._kernel.CloseHandle(handle)
+
+
+def _two_fixed_crops(read, before, rate, deadline, *, now=time.monotonic, wait=time.sleep):
+    # Source is WGC compositor QPC in 100 ns units, not the call time.
+    units = lambda ticks: ticks * 10_000_000 // rate
+    last, good = units(before), 0
+    while now() < deadline:
+        result, source, finished = read()
+        if result == 0:
+            wait(.008)
+            continue
+        if result not in (1, 3, 5, 7) or source - last < 2 or units(finished) - source < 2:
+            return False
+        last = source
+        if result == 7:
+            good += 1
+            if good == 2:
+                return now() < deadline
+    return False
 
 
 class _Key(C.Structure):

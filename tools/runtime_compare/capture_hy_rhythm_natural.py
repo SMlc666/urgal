@@ -42,7 +42,7 @@ def _profile(game):
 
 
 def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
-            wait=sleep, timeout=TITLE_TIMEOUT, hold_passive_window=False):
+            wait=sleep, timeout=TITLE_TIMEOUT, hold_passive_window=False, fixed_crops=None):
     # This internal, opt-in guard is not a capture or an additional input path.
     if type(hold_passive_window) is not bool:
         return None, "passive_launch_identity_unverified"
@@ -50,6 +50,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
     if mode not in ("natural", "predictive"):
         return None, "stock_fixture_unverified"
     predictive = mode == "predictive"
+    if fixed_crops is not None and (not predictive or not hold_passive_window):
+        return None, "passive_fixed_crops_unavailable"
     inbox, overflow, detached, dead = Queue(maxsize=2), Event(), Event(), Event()
     start = monotonic_ns()
     session = None
@@ -286,6 +288,15 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                 if passive is not None and not passive.revalidate():
                     observer_failure = "passive_window_identity_unverified"
                     return False
+                if fixed_crops is not None:
+                    try:
+                        observed = passive.fixed_sr01_crops(fixed_crops)
+                    except (OSError, AttributeError, ValueError):
+                        observed = False
+                    if not observed:
+                        observer_failure = "passive_fixed_crops_unverified"
+                        return False
+                    progress("passive_fixed_crops_two_frames")
                 award = dict(message["payload"]["fields"])
                 return not unreadable()
             return False
@@ -324,9 +335,41 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
         progress("closed")
 
 
+def _protected_fixed_crops(env):
+    # This is additional to the workflow's real owner/ref/environment gate.
+    repo = "SMlc666/urgal"
+    needed = {
+        "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REPOSITORY": repo, "GITHUB_REF": "refs/heads/main",
+        "GITHUB_WORKFLOW_REF": repo + "/.github/workflows/native-runtime-profile.yml@refs/heads/main",
+        "GITHUB_ACTOR": "SMlc666", "GITHUB_TRIGGERING_ACTOR": "SMlc666",
+        "GAME_PROFILE": "hy-sr-rhythm-natural", "HY_RHYTHM_SOURCE": "cache",
+        "HY_OBSERVE_FIRST_KEY_WINDOW": "true",
+    }
+    library, temp = env.get("URGAL_FIXED_CROP_DLL"), env.get("RUNNER_TEMP")
+    if not library or not temp or any(env.get(k) != v for k, v in needed.items()):
+        return None
+    path, root = Path(library), Path(temp)
+    if (not path.is_absolute() or not root.is_absolute()
+            or path.name != "urgal_wgc_canary.dll" or path.parent.parent.parent != root
+            or path.parent.name != "wgc" or not path.parent.parent.name.startswith("urgal-native-")
+            or path.resolve(strict=True) != path or not path.is_file()):
+        return None
+    return path
+
+
 def capture(game, progress, *, predictive=False):
     if os.name != "nt" or struct.calcsize("P") != 8:
         return None, "host_unavailable"
+    fixed_crops = None
+    if os.environ.get("HY_PASSIVE_FIXED_CROPS") == "true":
+        try:
+            if predictive:
+                fixed_crops = _protected_fixed_crops(os.environ)
+        except (OSError, RuntimeError, ValueError):
+            pass
+        if fixed_crops is None:
+            return None, "passive_fixed_crops_unavailable"
     try:
         cwd, exe = verified_game(game, adapted=False)
         config = _profile(cwd)
@@ -338,7 +381,8 @@ def capture(game, progress, *, predictive=False):
         import frida
         if frida.__version__ != VERSION:
             return None, "provider_unavailable"
-        return observe(frida.get_local_device(), cwd, exe, config, frida.ProcessNotFoundError, progress=progress)
+        return observe(frida.get_local_device(), cwd, exe, config, frida.ProcessNotFoundError,
+                       progress=progress, hold_passive_window=fixed_crops is not None, fixed_crops=fixed_crops)
     except ImportError:
         return None, "provider_unavailable"
     except Exception:

@@ -3,6 +3,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <bcrypt.h>
 #include <roapi.h>
 #include <d3d11.h>
 #include <dwmapi.h>
@@ -13,6 +14,7 @@
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <cwchar>
 #include <limits>
 #include <string>
@@ -139,10 +141,39 @@ bool owns_canvas(HWND window) noexcept
         outer.right - outer.left == width && outer.bottom - outer.top == height;
 }
 
+// Narrow native opener for the fixed stock profile. The held process
+// supplies its own image name; no requested path, PID or crop shape is accepted.
+bool pinned_sr01_image(HANDLE process)
+{
+    constexpr unsigned char pin[] = {
+        0x2a,0xcc,0x9a,0x82,0xf7,0xb7,0x66,0x91,0x9f,0x64,0x16,0xf6,0x96,0x65,0xbe,0x12,
+        0xa4,0x37,0x23,0x28,0x66,0x96,0xc7,0x6f,0xc9,0xcb,0x13,0xbe,0x8b,0x64,0x33,0x7f
+    }; // capture_hy_inline.verified_game / native.hy_sr_rhythm.EXE_SHA256
+    wchar_t path[1024]{};
+    DWORD length = ARRAYSIZE(path);
+    if (!process || !QueryFullProcessImageNameW(process, 0, path, &length) ||
+        length <= 7 || length >= ARRAYSIZE(path) || _wcsicmp(path + length - 7, LR"(\SR.exe)")) return false;
+    auto raw = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (raw == INVALID_HANDLE_VALUE) return false;
+    const std::unique_ptr<void, decltype(&CloseHandle)> file(raw, CloseHandle);
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(file.get(), &size) || size.QuadPart <= 0 || size.QuadPart > 16 * 1024 * 1024)
+        return false;
+    const auto count = static_cast<DWORD>(size.QuadPart);
+    auto image = std::make_unique<unsigned char[]>(count);
+    DWORD read{};
+    unsigned char digest[sizeof(pin)]{};
+    return ReadFile(file.get(), image.get(), count, &read, nullptr) && read == count &&
+        BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, image.get(), count, digest, sizeof(digest)) == 0 &&
+        std::memcmp(digest, pin, sizeof(pin)) == 0;
+}
+
 struct Capture {
     HWND window{};
-    bool apartment{};
-    HANDLE child{};  // Borrowed solely from the coordinator's generated launch.
+    bool apartment{}, stock{};
+    DPI_AWARENESS_CONTEXT old_dpi{};
+    HANDLE child{};  // Borrowed; the launching verifier retains ownership.
     DWORD gui{};
     std::uint64_t creation{};
     std::wstring title;
@@ -162,6 +193,7 @@ struct Capture {
         pool = nullptr;
         item = nullptr;
         if (apartment) RoUninitialize();
+        if (old_dpi) SetThreadDpiAwarenessContext(old_dpi);
     }
 
     bool child_bounds(RECT& frame, POINT& client_origin) const noexcept
@@ -174,6 +206,10 @@ struct Capture {
         RECT client{};
         POINT edge{width, height};
         const auto pid = GetProcessId(child);
+        const auto exact_caption = [&] {
+            const int n = GetWindowTextW(window, actual, ARRAYSIZE(actual));
+            return n > 0 && n < int(ARRAYSIZE(actual) - 1) && title == actual;
+        };
         return pid && pid != GetCurrentProcessId() && gui &&
             WaitForSingleObject(child, 0) == WAIT_TIMEOUT &&
             GetProcessTimes(child, &born, &exit, &kernel, &user) &&
@@ -185,7 +221,7 @@ struct Capture {
             (GetWindowLongPtrW(window, GWL_STYLE) & WS_CAPTION) &&
             GetGUIThreadInfo(gui, &info) && info.hwndActive == window && info.hwndFocus == window &&
             !info.flags && !info.hwndCapture &&
-            GetWindowTextW(window, actual, ARRAYSIZE(actual)) && title == actual &&
+            exact_caption() &&
             SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &hidden, sizeof(hidden))) && !hidden &&
             SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame))) &&
             GetClientRect(window, &client) && !client.left && !client.top &&
@@ -209,19 +245,25 @@ struct Capture {
     LONG capture_width() const noexcept { return child ? visible.right - visible.left : width; }
     LONG capture_height() const noexcept { return child ? visible.bottom - visible.top : height; }
 
-    bool start_child(HANDLE process, std::uint64_t born, HWND target, DWORD thread, const wchar_t* caption)
+    bool start_child(HANDLE process, std::uint64_t born, HWND target, DWORD thread,
+                     const wchar_t* caption, bool pinned = false)
     {
         constexpr wchar_t prefix[] = L"Urgal WGC child ";
         constexpr auto n = ARRAYSIZE(prefix) - 1;
-        if (!process || !born || !target || !caption || std::wcslen(caption) != n + 32 ||
-            std::wcsncmp(caption, prefix, n) || std::wcsspn(caption + n, L"0123456789abcdef") != 32)
+        if (!process || !born || !target || !caption) return false;
+        const auto length = std::wcslen(caption);
+        if (pinned ? (!length || length >= 63) :
+            (length != n + 32 || std::wcsncmp(caption, prefix, n) ||
+             std::wcsspn(caption + n, L"0123456789abcdef") != 32)) return false;
+        if (pinned && !(old_dpi = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)))
             return false;
+        stock = pinned;
         child = process;
         creation = born;
         window = target;
         gui = thread;
         title = caption;
-        return child_bounds(visible, origin) && start(target);
+        return child_bounds(visible, origin) && (!pinned || pinned_sr01_image(process)) && start(target);
     }
 
     bool start(HWND target)
@@ -306,13 +348,13 @@ struct Capture {
             context->CopySubresourceRegion(staging.get(), 0, column, 0, 0, texture.get(), 0, &roi);
             return true;
         };
-        for (UINT i = 0; i < probe_count; ++i) {
+        for (UINT i = 0; !stock && i < probe_count; ++i) {
             const LONG x = probes[i].x - 1, y = probes[i].y - 1;
             if (!copy_crop({x, y, x + LONG(patch), y + LONG(patch)}, i * stride, child != nullptr))
                 return -1;
         }
-        if (child && (!copy_crop(first_l_score, score_column, true) ||
-                      !copy_crop(first_l_staff, staff_column, true))) return -1;
+        if (child && (!copy_crop(first_l_score, score_column, !stock) ||
+                      !copy_crop(first_l_staff, staff_column, !stock))) return -1;
         D3D11_MAPPED_SUBRESOURCE mapping{};
         winrt::check_hresult(context->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapping));
         auto bytes = static_cast<const std::uint8_t*>(mapping.pData);
@@ -320,7 +362,7 @@ struct Capture {
             context->Unmap(staging.get(), 0);
             return -1;
         }
-        for (UINT i = 0; i < probe_count; ++i)
+        for (UINT i = 0; !stock && i < probe_count; ++i)
             for (UINT y = 0; y < patch; ++y)
                 for (UINT x = 0; x < patch; ++x) {
                     const auto p = bytes + y * mapping.RowPitch + (i * stride + x) * 4;
@@ -329,7 +371,15 @@ struct Capture {
                     if (child) colors[sample_count + pos] = urgal_wgc::rgb(p + 4);
                 }
         int status = 1;
-        if (child) {
+        if (stock) {
+            // Reject a blank/flat sample. This is not score or note recognition.
+            const auto varied = [&](Box shape, UINT column) {
+                const auto p = bytes + column * 4;
+                return !urgal_wgc::generated_color(p, mapping.RowPitch, shape, urgal_wgc::rgb(p));
+            };
+            if (varied(first_l_score, score_column)) status |= 2;
+            if (varied(first_l_staff, staff_column)) status |= 4;
+        } else if (child) {
             // The fixture paints independent score/staff rectangles with the
             // first two known marker colors. No color from these rectangles crosses the ABI.
             const auto matches = [&](Box shape, UINT column, std::uint32_t color) {
@@ -377,8 +427,26 @@ extern "C" __declspec(dllexport) int __cdecl UrgalWgcRead(
     Capture* capture, std::int64_t* source100ns, std::int64_t* readQpc,
     std::uint32_t* colors, std::size_t count) noexcept
 {
-    if (!capture || !source100ns || !readQpc || !colors || count != sample_count * (capture->child ? 2 : 1)) return -1;
+    if (!capture || capture->stock || !source100ns || !readQpc || !colors ||
+        count != sample_count * (capture->child ? 2 : 1)) return -1;
     try { return capture->read(source100ns, readQpc, colors); }
+    catch (...) { return -1; }
+}
+
+extern "C" __declspec(dllexport) Capture* __cdecl UrgalWgcOpenPinnedSr01(
+    HANDLE child, std::uint64_t born, HWND target, DWORD thread, const wchar_t* title) noexcept
+{
+    try {
+        auto capture = std::make_unique<Capture>();
+        return capture->start_child(child, born, target, thread, title, true) ? capture.release() : nullptr;
+    } catch (...) { return nullptr; }
+}
+
+extern "C" __declspec(dllexport) int __cdecl UrgalWgcReadPinnedSr01(
+    Capture* capture, std::int64_t* source100ns, std::int64_t* readQpc) noexcept
+{
+    if (!capture || !capture->stock || !source100ns || !readQpc) return -1;
+    try { return capture->read(source100ns, readQpc, nullptr); }
     catch (...) { return -1; }
 }
 

@@ -398,6 +398,8 @@ public static class UrgalDesktopCanary
         private delegate int ReadCapture(IntPtr capture, out long source100ns, out long readQpc,
                                          [Out] int[] colors, UIntPtr count);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int ReadPinned(IntPtr capture, out long source100ns, out long readQpc);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void CloseCapture(IntPtr capture);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
@@ -446,6 +448,20 @@ public static class UrgalDesktopCanary
             catch (Exception) { /* Return a bounded status, not native state. */ }
             capture.Dispose();
             return null;
+        }
+
+        public bool RefusesGeneratedAsStock(IntPtr hwnd, IntPtr process, long born, uint gui, string title)
+        {
+            var stockOpen = (OpenChild)Export("UrgalWgcOpenPinnedSr01", typeof(OpenChild));
+            var stockRead = (ReadPinned)Export("UrgalWgcReadPinnedSr01", typeof(ReadPinned));
+            IntPtr wrong = stockOpen(process, born, hwnd, gui, title);
+            if (wrong != IntPtr.Zero)
+            {
+                close(wrong);
+                return false;
+            }
+            long source, readDone;
+            return stockRead(handle, out source, out readDone) == -1;
         }
 
         public bool ChildOwned(uint gui)
@@ -926,6 +942,7 @@ public static class UrgalDesktopCanary
         using (var capture = WgcReader.Open(library, hwnd, process, born, gui, title))
         {
             if (capture == null) return Result.CaptureUnavailable;
+            if (!capture.RefusesGeneratedAsStock(hwnd, process, born, gui, title)) return Result.ControlProofFailed;
             WgcFrame baseline, after;
             if (ChildFrame(capture, gui, Marker.Before, 0, out baseline) != Result.Verified)
                 return Result.BaselineUnverified;

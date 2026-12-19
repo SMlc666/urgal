@@ -1,13 +1,15 @@
 import contextlib
 import io
 import json
+import re
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import capture_hy_rhythm_natural as host
-from native.windows_game_input import _PassiveLaunch
+from native.windows_game_input import _PassiveLaunch, _two_fixed_crops
 
 
 MISS = dict(trigger="timeout", tier=0, score_before=0, score_after=0, motion="unresolved")
@@ -66,7 +68,7 @@ class HostTests(unittest.TestCase):
               detach_before_hover=False, phase_before_press=None, hover_details=None,
               mode="natural", wire_event="hy.rhythm.judgment", late_selector_rpc=False,
               arm_selector=True, space_admission={"observation": 4, "window": 99, "worker": 17},
-              passive=None):
+              passive=None, fixed_crops=None):
         device = Device(targets, final_stage)
         pressed, stages = [], []
         stamp = 1000
@@ -173,7 +175,13 @@ class HostTests(unittest.TestCase):
                 device.actions.append(("revalidate",))
                 return passive != "terminal"
 
-            return SimpleNamespace(bind_title=bind, revalidate=revalidate,
+            def crop(library):
+                self.assertEqual(library, fixed_crops)
+                self.assertEqual(pressed, [TITLE, "space"])
+                device.actions.append(("crop",))
+                return passive != "crops"
+
+            return SimpleNamespace(bind_title=bind, revalidate=revalidate, fixed_sr01_crops=crop,
                                    close=lambda: device.actions.append(("released",)))
 
         code = json.loads(host.PROFILE.read_text())["observer"]
@@ -185,7 +193,7 @@ class HostTests(unittest.TestCase):
               patch.object(host, "monotonic_ns", side_effect=now_ns)):
             value = host.observe(device, Path("/fixture"), Path("/fixture/SR.exe"), code, ValueError,
                                  progress=stages.append, now=now, wait=lambda _:None, timeout=5,
-                                 hold_passive_window=passive is not None)
+                                 hold_passive_window=passive is not None, fixed_crops=fixed_crops)
         if passive is None:
             opened.assert_not_called()
         else:
@@ -212,6 +220,16 @@ class HostTests(unittest.TestCase):
         self.assertIn("title_input_passive_window_identity", stages)
         self.assertEqual(self.drive(passive="terminal")[:2],
                          ((None, "passive_window_identity_unverified"), [TITLE, SELECTOR]))
+
+    def test_fixed_crops_only_after_independent_passive_receipt_and_no_note_action(self):
+        args = dict(mode="predictive", wire_event="hy.rhythm.key-window", payload=PREDICTIVE,
+                    fixed_crops="generated.dll")
+        verdict, pressed, stages = self.drive(passive="available", **args)
+        self.assertEqual((verdict, pressed), ((PREDICTIVE, None), [TITLE, "space"]))
+        self.assertIn("passive_fixed_crops_two_frames", stages)
+        verdict, pressed, stages = self.drive(passive="crops", **args)
+        self.assertEqual((verdict, pressed), ((None, "passive_fixed_crops_unverified"), [TITLE, "space"]))
+        self.assertNotIn("passive_fixed_crops_two_frames", stages)
 
     def test_selector_binding_refusal_never_taps_play(self):
         result, pressed, stages = self.drive(arm_selector=False)
@@ -350,6 +368,53 @@ class HostTests(unittest.TestCase):
         name, value = output.getvalue().split("=",1)
         self.assertEqual(name,"HY_RHYTHM_NATURAL")
         self.assertEqual(json.loads(value),MISS)
+
+
+class FixedCropGates(unittest.TestCase):
+    def test_exact_protected_lane_and_local_built_helper_only(self):
+        repo = "SMlc666/urgal"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            helper = root / "urgal-native-generated" / "wgc" / "urgal_wgc_canary.dll"
+            helper.parent.mkdir(parents=True)
+            helper.touch()
+            env = {
+                "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+                "GITHUB_REPOSITORY": repo, "GITHUB_REF": "refs/heads/main",
+                "GITHUB_WORKFLOW_REF": repo + "/.github/workflows/native-runtime-profile.yml@refs/heads/main",
+                "GITHUB_ACTOR": "SMlc666", "GITHUB_TRIGGERING_ACTOR": "SMlc666",
+                "GAME_PROFILE": "hy-sr-rhythm-natural", "HY_RHYTHM_SOURCE": "cache",
+                "HY_OBSERVE_FIRST_KEY_WINDOW": "true", "RUNNER_TEMP": str(root),
+                "URGAL_FIXED_CROP_DLL": str(helper),
+            }
+            self.assertEqual(host._protected_fixed_crops(env), helper)
+            for key in env:
+                with self.subTest(key=key):
+                    self.assertIsNone(host._protected_fixed_crops({**env, key: "unverified"}))
+
+    def test_native_pin_is_the_already_verified_fixture_digest(self):
+        native = Path(host.__file__).parents[1] / "hosted_windows_desktop" / "desktop_canary_wgc.cpp"
+        text = native.read_text(encoding="utf-8")
+        pin = text.split("constexpr unsigned char pin[] = {", 1)[1].split("};", 1)[0]
+        self.assertEqual("".join(re.findall(r"0x([0-9a-f]{2})", pin)), host.rhythm.EXE_SHA256)
+
+    def test_both_regions_in_two_advancing_compositor_frames_or_refuse(self):
+        def verify(records):
+            samples = iter(records)
+            current = iter((0, .1, .2, .3, 2))
+            return _two_fixed_crops(lambda: next(samples, (0, 0, 0)), 1000, 10_000_000, 1.6,
+                                    now=lambda: next(current), wait=lambda _: None)
+        self.assertTrue(verify([(7, 1002, 1004), (7, 1030, 1040)]))
+        for records in (
+            [(7, 1001, 1004), (7, 1030, 1040)],        # stale or quantization-edge source
+            [(7, 1002, 1004), (7, 1002, 1040)],        # late read cannot freshen repeated source
+            [(7, 1002, 1003), (7, 1030, 1040)],        # ambiguous read ordering
+            [(3, 1002, 1004), (7, 1030, 1040)],        # only one frame has both regions
+            [(7, 1002, 1004), (-1, 0, 0)],            # moved/lost window
+            [(0, 0, 0)] * 4,                          # bounded wait with no frames
+        ):
+            with self.subTest(records=records):
+                self.assertFalse(verify(records))
 
 
 # Generated Win32 launch/foreground witness; no real Windows APIs.

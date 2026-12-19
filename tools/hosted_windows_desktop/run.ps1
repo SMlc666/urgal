@@ -1,4 +1,4 @@
-param([switch] $SelfcheckOnly, [switch] $KeyOnly, [switch] $WgcKey, [switch] $WgcChild)
+param([switch] $SelfcheckOnly, [switch] $KeyOnly, [switch] $WgcKey, [switch] $WgcChild, [string] $BuildPinnedHy)
 
 $ErrorActionPreference = 'Stop'
 $code = 2
@@ -47,8 +47,8 @@ function Build-WgcHelper($directory) {
     try {
         # C++20 uses standard coroutines rather than MSVC's removed experimental headers.
         # Link the SDK's WinRT umbrella and the OLE error/string ABI explicitly.
-        # Generated-only helper. No installed dependency, and no writes to the checkout.
-        & cl.exe /nologo /LD /std:c++20 /EHsc /W4 /permissive- /O2 /D_WIN32_WINNT=0x0A00 "/I$projection" $inputFile /link "/OUT:$dll" d3d11.lib windowsapp.lib oleaut32.lib user32.lib dwmapi.lib *> compiler.log
+        # No installed dependency, and no writes to the checkout.
+        & cl.exe /nologo /LD /std:c++20 /EHsc /W4 /permissive- /O2 /D_WIN32_WINNT=0x0A00 "/I$projection" $inputFile /link "/OUT:$dll" d3d11.lib windowsapp.lib oleaut32.lib user32.lib dwmapi.lib bcrypt.lib *> compiler.log
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $dll)) {
             # Stable error codes and bounded primary errors from this generated build.
             $codes = @(Select-String -Path compiler.log -Pattern '\b(?:CS?|LNK)[0-9]{4}\b' -AllMatches |
@@ -63,6 +63,15 @@ function Build-WgcHelper($directory) {
     }
 }
 
+if ($BuildPinnedHy) {
+    # Existing protected profile uses a fresh scratch under its own run directory.
+    if ($SelfcheckOnly -or $KeyOnly -or $WgcKey -or $WgcChild -or
+        $env:GITHUB_WORKFLOW_REF -cne 'SMlc666/urgal/.github/workflows/native-runtime-profile.yml@refs/heads/main' -or
+        $env:GITHUB_ACTOR -cne 'SMlc666' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'SMlc666' -or
+        $env:HY_PASSIVE_FIXED_CROPS -cne 'true' -or !(Test-Path -LiteralPath $BuildPinnedHy -PathType Container)) { exit 2 }
+    try { Build-WgcHelper $BuildPinnedHy | Out-Null; exit 0 }
+    catch { exit 2 }
+}
 $wgc = $WgcKey.IsPresent -or $WgcChild.IsPresent
 $label = if ($WgcChild.IsPresent) { 'WINDOWS_DESKTOP_WGC_CHILD_CANARY' } elseif ($WgcKey.IsPresent) { 'WINDOWS_DESKTOP_WGC_KEY_CANARY' } elseif ($KeyOnly.IsPresent) { 'WINDOWS_DESKTOP_KEY_CANARY' } else { 'WINDOWS_DESKTOP_CANARY' }
 try {
@@ -74,7 +83,8 @@ try {
         try {
             $library = Build-WgcHelper $scratch
             if ($WgcChild.IsPresent) {
-                $child = Join-Path $scratch 'urgal_wgc_fixture.exe'
+                # This freshly compiled C# fixture shares only the basename, not the pinned image.
+                $child = Join-Path $scratch 'SR.exe'
                 $csc = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
                 $compileLog = Join-Path $scratch 'fixture-compiler.log'
                 & $csc /nologo /platform:x64 /target:exe /langversion:5 /warnaserror "/out:$child" /r:System.Drawing.dll /r:System.Windows.Forms.dll $source *> $compileLog
@@ -101,7 +111,7 @@ try {
         'SelfcheckPassed' { $status = 'selfcheck_passed'; $code = 0 }
         'Verified' {
             $status = if ($wgc) { 'source_frame_and_input_verified' } else { 'screen_and_input_verified' }
-            $controls = if ($WgcChild.IsPresent) { 'wrong_child_title,shifted_client_crop,stale_source_stamp,shifted_fixed_score_staff_crops' } elseif ($wgc) { 'missing_input,stale_source_stamp,wrong_client_extent' } else { 'missing_input,stale_capture' }
+            $controls = if ($WgcChild.IsPresent) { 'wrong_child_title,shifted_client_crop,stale_source_stamp,shifted_fixed_score_staff_crops,foreign_stock_image,generated_stock_scalar' } elseif ($wgc) { 'missing_input,stale_source_stamp,wrong_client_extent' } else { 'missing_input,stale_capture' }
             $code = 0
         }
         'NotInteractive' { $status = 'not_interactive' }
