@@ -272,13 +272,19 @@ pub fn write_synthetic_reallive_fixture(dir: &Path) -> io::Result<()> {
         "#REGNAME = \"UrgalFixture\"\n#CAPTION = \"Urgal RealLive Fixture\"\n#SCREENSIZE_MOD = 0\n#SEEN_START = 0\n",
     )?;
     // RealLive scenario header: 0x1d0 bytes, compiler version 10002 (no xor2),
-    // empty kidoku table, empty dramatis personae, 0-byte bytecode at offset 0x1d0.
+    // empty kidoku table, empty dramatis personae, and a 1-byte separator (`0x00`)
+    // encoded with RealLive's XOR-masked LZ77 literal stream.
+    let raw_code = [0x00u8];
+    let packed = reallive::compression::compress_literal(&raw_code);
     let mut seen = vec![0u8; 0x1d0];
     seen[0x00..0x04].copy_from_slice(&(0x1d0i32).to_le_bytes());
     seen[0x04..0x08].copy_from_slice(&(10002i32).to_le_bytes());
     seen[0x08..0x0c].copy_from_slice(&(0x1d0i32).to_le_bytes());
     seen[0x14..0x18].copy_from_slice(&(0x1d0i32).to_le_bytes());
     seen[0x20..0x24].copy_from_slice(&(0x1d0i32).to_le_bytes());
+    seen[0x24..0x28].copy_from_slice(&(raw_code.len() as i32).to_le_bytes());
+    seen[0x28..0x2c].copy_from_slice(&(packed.len() as i32).to_le_bytes());
+    seen.extend_from_slice(&packed);
     fs::write(dir.join("SEEN.TXT"), [])?;
     fs::write(dir.join("SEEN0000.TXT"), seen)?;
     Ok(())

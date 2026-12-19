@@ -449,6 +449,10 @@ fn parse_out_dir() -> Result<PathBuf> {
 }
 
 fn main() -> ExitCode {
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("wgpu_hal=info,wgpu_core=warn"),
+    )
+    .init();
     let out_dir = match parse_out_dir() {
         Ok(dir) => dir,
         Err(err) => {
