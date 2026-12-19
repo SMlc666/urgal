@@ -27,6 +27,10 @@ func _read_json_file(path: String) -> Variant:
 
 
 func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
 	var user_args: PackedStringArray = OS.get_cmdline_user_args()
 	if user_args.size() < 2:
 		_fail_and_quit("usage: godot --headless --path . --script res://tools/runtime_compare/run_godot_siglus_renderer.gd -- <oracle_dir> <out_dir>")

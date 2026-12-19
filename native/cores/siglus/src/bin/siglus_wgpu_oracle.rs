@@ -38,8 +38,8 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowAttributes, WindowId};
 
-const WIDTH: u32 = 320;
-const HEIGHT: u32 = 240;
+const WIDTH: u32 = 64;
+const HEIGHT: u32 = 48;
 
 fn make_rect_sprite(
     img: ImageHandle,
@@ -93,12 +93,12 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
     };
 
     // Frame 0: Opaque BG + Alpha-blended FG + ClipRect.
-    let mut clipped_fg = make_rect_sprite(fg_coral.clone(), 40, 30, 160, 120, SpriteBlend::Normal);
+    let mut clipped_fg = make_rect_sprite(fg_coral.clone(), 8, 6, 32, 24, SpriteBlend::Normal);
     clipped_fg.dst_clip = Some(ClipRect {
-        left: 60,
-        top: 50,
-        right: 180,
-        bottom: 130,
+        left: 12,
+        top: 10,
+        right: 36,
+        bottom: 26,
     });
     let f0_sprites = vec![
         RenderSprite::with_sorter(None, None, 0, 0, full_bg.clone()),
@@ -113,28 +113,28 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
             None,
             1,
             1,
-            make_rect_sprite(fg_coral, 20, 20, 120, 90, SpriteBlend::Add),
+            make_rect_sprite(fg_coral, 4, 4, 24, 18, SpriteBlend::Add),
         ),
         RenderSprite::with_sorter(
             None,
             None,
             2,
             2,
-            make_rect_sprite(fg_mint.clone(), 160, 20, 120, 90, SpriteBlend::Sub),
+            make_rect_sprite(fg_mint.clone(), 32, 4, 24, 18, SpriteBlend::Sub),
         ),
         RenderSprite::with_sorter(
             None,
             None,
             3,
             3,
-            make_rect_sprite(fg_gold.clone(), 20, 130, 120, 90, SpriteBlend::Mul),
+            make_rect_sprite(fg_gold.clone(), 4, 26, 24, 18, SpriteBlend::Mul),
         ),
         RenderSprite::with_sorter(
             None,
             None,
             4,
             4,
-            make_rect_sprite(fg_violet.clone(), 160, 130, 120, 90, SpriteBlend::Screen),
+            make_rect_sprite(fg_violet.clone(), 32, 26, 24, 18, SpriteBlend::Screen),
         ),
     ];
 
@@ -146,32 +146,32 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
             None,
             1,
             1,
-            make_rect_sprite(fg_cyan.clone(), 50, 40, 220, 160, SpriteBlend::Normal),
+            make_rect_sprite(fg_cyan.clone(), 10, 8, 44, 32, SpriteBlend::Normal),
         ),
         RenderSprite::with_sorter(
             None,
             None,
             2,
             2,
-            make_rect_sprite(fg_gold.clone(), 90, 60, 140, 120, SpriteBlend::Overlay),
+            make_rect_sprite(fg_gold.clone(), 18, 12, 28, 24, SpriteBlend::Overlay),
         ),
     ];
 
     // Frame 3: Color transforms (mono, reverse, bright, dark, color_rate, color_add).
-    let mut sp_mono = make_rect_sprite(fg_warm.clone(), 16, 20, 88, 90, SpriteBlend::Normal);
+    let mut sp_mono = make_rect_sprite(fg_warm.clone(), 4, 4, 16, 18, SpriteBlend::Normal);
     sp_mono.mono = 255;
-    let mut sp_rev = make_rect_sprite(fg_cyan.clone(), 116, 20, 88, 90, SpriteBlend::Normal);
+    let mut sp_rev = make_rect_sprite(fg_cyan.clone(), 24, 4, 16, 18, SpriteBlend::Normal);
     sp_rev.reverse = 255;
-    let mut sp_bright = make_rect_sprite(fg_mint, 216, 20, 88, 90, SpriteBlend::Normal);
+    let mut sp_bright = make_rect_sprite(fg_mint, 44, 4, 16, 18, SpriteBlend::Normal);
     sp_bright.bright = 128;
-    let mut sp_dark = make_rect_sprite(fg_gold, 16, 130, 88, 90, SpriteBlend::Normal);
+    let mut sp_dark = make_rect_sprite(fg_gold, 4, 26, 16, 18, SpriteBlend::Normal);
     sp_dark.dark = 128;
-    let mut sp_crate = make_rect_sprite(fg_violet, 116, 130, 88, 90, SpriteBlend::Normal);
+    let mut sp_crate = make_rect_sprite(fg_violet, 24, 26, 16, 18, SpriteBlend::Normal);
     sp_crate.color_rate = 128;
     sp_crate.color_r = 255;
     sp_crate.color_g = 64;
     sp_crate.color_b = 32;
-    let mut sp_cadd = make_rect_sprite(bg_slate, 216, 130, 88, 90, SpriteBlend::Normal);
+    let mut sp_cadd = make_rect_sprite(bg_slate, 44, 26, 16, 18, SpriteBlend::Normal);
     sp_cadd.color_add_r = 80;
     sp_cadd.color_add_g = 40;
     sp_cadd.color_add_b = 20;

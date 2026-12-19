@@ -144,6 +144,7 @@ jobs:
   siglus-wgpu-godot-diff:
     name: Upstream wgpu Oracle vs Godot 4.7 Renderer Diff
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -204,10 +205,10 @@ jobs:
           export LIBGL_ALWAYS_SOFTWARE=1
           xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
             vulkaninfo --summary || true
-          xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+          timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
             "$ORACLE_BIN" --out "$TMP_DIR/wgpu_oracle"
           cat "$TMP_DIR/wgpu_oracle/manifest.json"
-          "$GODOT_BIN" --headless --path . \
+          timeout 120 "$GODOT_BIN" --headless --path . \
             --script res://tools/runtime_compare/run_godot_siglus_renderer.gd \
             -- "$TMP_DIR/wgpu_oracle" "$TMP_DIR/godot_out"
           python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
