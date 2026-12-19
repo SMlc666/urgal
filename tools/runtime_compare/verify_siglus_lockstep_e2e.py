@@ -200,13 +200,17 @@ def verify_lockstep_sequences(
 
         is_3d_emote = _frame_uses_3d_or_emote(ref_irs[i]) or _frame_uses_3d_or_emote(cand_irs[i])
         if is_3d_emote:
+            # Multi-pass E-mote offscreen Rgba8Unorm bilinear filtering + feedback_history
+            # re-sampling can accumulate up to 3 LSB vs Lavapipe fixed-point bilinear.
+            # Keep 2d_exact strictly at max_lsb (1 LSB).
+            emote_interior_lsb = max(max_lsb, 3)
             s2 = diff_rgba8_buffers(
                 ref_fbs[i],
                 cand_fbs[i],
                 width,
                 height,
                 mode="3d_emote",
-                interior_max_lsb=max_lsb,
+                interior_max_lsb=emote_interior_lsb,
                 edge_max_lsb=64,
                 max_edge_mismatch_ratio=0.06,
             )
