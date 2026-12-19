@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Asset-free regression checks for the two-project Urgal Core layout."""
+import hashlib
+import json
 import shutil
 import subprocess
 import sys
@@ -9,6 +11,12 @@ from pathlib import Path
 
 
 class PrepareEntis(unittest.TestCase):
+    _dependencies = (
+        "platform/android_safe_area.gd",
+        "platform/android_tree_grant.gd",
+        "vfs/urgal_resource_path.gd",
+    )
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -18,7 +26,13 @@ class PrepareEntis(unittest.TestCase):
         shutil.copyfile(Path(__file__).resolve().parents[1] / "tools/prepare_entis.py", self.script)
         self.source = base / "addons/urgal_core"
         self.source.mkdir(parents=True)
-        (self.source / "plugin.cfg").write_text("v1")
+        for name in self._dependencies:
+            file = self.source / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("v1")
+        (self.source / "plugin.cfg").write_text("legacy")
+        self.managed = self._dependencies[0]
+
         self.port = base / "apps/entis/godot_port"
         self.port.mkdir(parents=True)
         (self.port / "project.godot").touch()
@@ -35,20 +49,27 @@ class PrepareEntis(unittest.TestCase):
     def test_refresh_and_prune(self):
         self.prepare("--check", success=False)
         self.assertFalse(self.target.exists())
-        (self.source / "old.gd").touch()
-        (self.source / "old.gd.uid").touch()
+        self.target.mkdir(parents=True)
+        (self.target / "old.gd").write_text("removed")
+        old_fingerprint = hashlib.sha256(b"removed").hexdigest()
+        (self.target / ".urgal-generated.json").write_text(json.dumps({"old.gd": old_fingerprint}))
+        (self.source / (self.managed + ".uid")).touch()
         self.prepare()
-        self.assertFalse((self.target / "old.gd.uid").exists())
-        sidecar = self.target / "old.gd.uid"
+        self.assertFalse((self.target / "old.gd").exists())
+        self.assertFalse((self.target / "plugin.cfg").exists())
+        self.assertEqual(
+            sorted(p.relative_to(self.target).as_posix() for p in self.target.rglob("*.gd")),
+            sorted(self._dependencies),
+        )
+        sidecar = self.target / (self.managed + ".uid")
+        self.assertFalse(sidecar.exists())
         sidecar.write_text("editor")
         self.prepare()
         self.assertEqual(sidecar.read_text(), "editor")
-        (self.source / "old.gd").unlink()
-        (self.source / "plugin.cfg").write_text("v2")
+        (self.source / self.managed).write_text("v2")
         self.prepare("--check", success=False)
         self.prepare()
-        self.assertFalse((self.target / "old.gd").exists())
-        self.assertEqual((self.target / "plugin.cfg").read_text(), "v2")
+        self.assertEqual((self.target / self.managed).read_text(), "v2")
         self.prepare("--check")
 
     def test_preserve_unmanaged_and_edited_files(self):
@@ -56,9 +77,9 @@ class PrepareEntis(unittest.TestCase):
         self.prepare(success=False)
         self.target.rmdir()
         self.prepare()
-        (self.target / "plugin.cfg").write_text("edit")
+        (self.target / self.managed).write_text("edit")
         self.prepare(success=False)
-        self.assertEqual((self.target / "plugin.cfg").read_text(), "edit")
+        self.assertEqual((self.target / self.managed).read_text(), "edit")
 
     def test_table_refresh_and_transaction_rollback(self):
         self.prepare()
@@ -69,10 +90,10 @@ class PrepareEntis(unittest.TestCase):
         self.prepare()
         self.assertEqual(self.copy.read_bytes(), b"second")
         self.copy.write_bytes(b"local")
-        (self.source / "plugin.cfg").write_text("v2")
+        (self.source / self.managed).write_text("v2")
         self.prepare(success=False)
         self.assertEqual(self.copy.read_bytes(), b"local")
-        self.assertEqual((self.target / "plugin.cfg").read_text(), "v1")
+        self.assertEqual((self.target / self.managed).read_text(), "v1")
 
     def test_refuse_unexpected_codepages_and_links(self):
         extra = self.table.with_name("extra.bin")
@@ -90,7 +111,8 @@ class PrepareEntis(unittest.TestCase):
         self.prepare(success=False)
         self.assertFalse((self.source / "urgal_core").exists())
         (self.port / "addons").unlink()
-        (self.source / "alias.gd").symlink_to(self.source / "plugin.cfg")
+        (self.source / self.managed).unlink()
+        (self.source / self.managed).symlink_to(self.source / "plugin.cfg")
         self.prepare(success=False)
         self.assertFalse(self.target.exists())
 
