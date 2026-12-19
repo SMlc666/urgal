@@ -304,16 +304,17 @@ class HostTests(unittest.TestCase):
                 self.assertEqual(self.drive(**args)[0],(None,expected))
 
     def test_title_wgc_native_diagnostics_are_bounded_categories(self):
-        self.assertEqual([host._title_wgc_status(i) for i in range(0, -9, -1)], [
+        self.assertEqual([host._title_wgc_status(i) for i in range(0, -11, -1)], [
             "title_wgc_no_pair", "title_wgc_owner_unverified", "title_wgc_geometry_unverified",
             "title_wgc_winrt_unavailable", "title_wgc_capture_unavailable", "title_wgc_frame_unverified",
-            "title_wgc_source_clock_unverified", "title_wgc_read_clock_unverified",
-            "title_wgc_internal_unverified",
+            "title_wgc_source_clock_unverified", "title_wgc_read_clock_unavailable",
+            "title_wgc_internal_unverified", "title_wgc_read_clock_future",
+            "title_wgc_read_clock_clearance_unverified",
         ])
         self.assertEqual(host._title_wgc_status(-0x1234567), "title_wgc_unverified")
 
     def test_title_only_route_binds_after_native_title_without_any_input(self):
-        for native_frames in (2, 0, -1, -2, -3, -4, -5, -6, -7, -8, -99):
+        for native_frames in (2, 0, -1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -99):
             with self.subTest(native_frames=native_frames):
                 device = Device(TARGETS[:1], "waiting_free_play")
                 def hold(pid, path):

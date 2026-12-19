@@ -37,7 +37,8 @@ static_assert(sizeof(pin) == 32);
 // Wire values only: never publish native diagnostics, identities or timing data.
 enum class Probe : int {
     pair = 2, sample = 1, no_pair = 0, owner = -1, geometry = -2,
-    winrt = -3, capture = -4, frame = -5, source_clock = -6, read_clock = -7, internal = -8
+    winrt = -3, capture = -4, frame = -5, source_clock = -6, read_clock = -7,
+    internal = -8, read_clock_future = -9, read_clock_clearance = -10
 };
 
 constexpr bool clears(std::int64_t newer, std::int64_t older) noexcept
@@ -45,6 +46,44 @@ constexpr bool clears(std::int64_t newer, std::int64_t older) noexcept
     return older > 0 && newer > older && newer - older >= 2;
 }
 static_assert(clears(102, 100) && !clears(101, 100) && !clears(100, 100) && !clears(99, 100));
+
+// Wait only on ambiguous equality/one-unit clearance for this retained frame.
+constexpr Probe qualify_read(std::int64_t source, auto read, auto owned, auto yield)
+{
+    const auto first = read();
+    if (first <= 0) return Probe::read_clock;
+    if (first < source) return Probe::read_clock_future;
+    if (clears(first, source)) return Probe::sample;
+    auto last = first;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        const auto guard = owned();
+        if (guard != Probe::sample) return guard;
+        yield();
+        const auto later = read();
+        if (later < last) return Probe::read_clock;
+        if (later - first >= 40'000) return Probe::read_clock_clearance; // strict 4 ms
+        if (clears(later, source)) return Probe::sample;
+        last = later;
+    }
+    return Probe::read_clock_clearance;
+}
+
+constexpr Probe read_control(std::int64_t first, std::int64_t subsequent, Probe guard = Probe::sample)
+{
+    bool started = false;
+    return qualify_read(100, [&] { return started ? subsequent : (started = true, first); },
+        [&] { return guard; }, [] {});
+}
+static_assert(read_control(102, 0) == Probe::sample);
+static_assert(read_control(100, 102) == Probe::sample);
+static_assert(read_control(101, 103) == Probe::sample);
+static_assert(read_control(99, 102) == Probe::read_clock_future); // never wait a future frame into validity
+static_assert(read_control(0, 102) == Probe::read_clock);
+static_assert(read_control(100, 0) == Probe::read_clock);
+static_assert(read_control(101, 100) == Probe::read_clock); // clock regressed
+static_assert(read_control(100, 101) == Probe::read_clock_clearance);
+static_assert(read_control(100, 40'100) == Probe::read_clock_clearance);
+static_assert(read_control(100, 102, Probe::owner) == Probe::owner);
 
 std::int64_t qpc100ns() noexcept
 {
@@ -247,7 +286,8 @@ struct Session {
             const auto source = frame.SystemRelativeTime().count();
             if (!same_size(frame.ContentSize()) || !frame.Surface()) return Probe::frame;
             if (!clears(source, lower)) return Probe::source_clock;
-            if (!clears(qpc100ns(), source)) return Probe::read_clock;
+            const auto read = qualify_read(source, qpc100ns, [&] { return current(); }, [] { Sleep(0); });
+            if (read != Probe::sample) return read;
             const auto after = current();
             if (after != Probe::sample) return after;
             sample = {std::move(frame), source};

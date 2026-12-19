@@ -51,8 +51,10 @@ def _title_wgc_status(status):
         -4: "title_wgc_capture_unavailable",
         -5: "title_wgc_frame_unverified",
         -6: "title_wgc_source_clock_unverified",
-        -7: "title_wgc_read_clock_unverified",
+        -7: "title_wgc_read_clock_unavailable",
         -8: "title_wgc_internal_unverified",
+        -9: "title_wgc_read_clock_future",
+        -10: "title_wgc_read_clock_clearance_unverified",
     }.get(status, "title_wgc_unverified")
 
 
