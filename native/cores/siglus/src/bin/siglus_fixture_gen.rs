@@ -2,13 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
-//! Asset-free CLI fixture generator for Siglus / AVG32 / UK2 projects.
+//! Asset-free CLI fixture generator for Siglus / RealLive / AVG32 / UK2 projects.
 
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use urgal_siglus_core::fixture::{write_avg32_fixture, write_siglus_fixture, write_uk2_fixture};
+use urgal_siglus_core::fixture::{
+    write_avg32_fixture, write_siglus_fixture, write_synthetic_reallive_fixture, write_uk2_fixture,
+};
 
 fn parse_u32(flag: &str, raw: &str) -> Result<u32, String> {
     let val = raw
@@ -72,6 +74,8 @@ fn run() -> Result<(), String> {
     match engine.as_str() {
         "siglus" => write_siglus_fixture(&dir, width, height)
             .map_err(|err| format!("failed to write Siglus fixture: {err}"))?,
+        "reallive" => write_synthetic_reallive_fixture(&dir)
+            .map_err(|err| format!("failed to write RealLive fixture: {err}"))?,
         "avg32" => write_avg32_fixture(&dir)
             .map_err(|err| format!("failed to write AVG32 fixture: {err}"))?,
         "uk2" => {
@@ -79,7 +83,7 @@ fn run() -> Result<(), String> {
         }
         other => {
             return Err(format!(
-                "unsupported --engine value '{other}' (expected siglus|avg32|uk2)"
+                "unsupported --engine value '{other}' (expected siglus|reallive|avg32|uk2)"
             ));
         }
     }

@@ -115,29 +115,32 @@ jobs:
             native/tests/test_siglus_rust_core_bridge.cpp \
             -ldl -pthread \
             -o "$TMP_DIR/test_siglus_rust_core_bridge"
-          "$FIXTURE_GEN" \
-            --out "$TMP_DIR/siglus_game" \
-            --engine siglus \
-            --width 320 \
-            --height 240
-          "$UPSTREAM_ORACLE" \
-            --game-dir "$TMP_DIR/siglus_game" \
-            --out "$TMP_DIR/seq_oracle" \
-            --frames 6 \
-            --dt-ms 16
-          "$TMP_DIR/test_siglus_rust_core_bridge" \
-            "$SO_PATH" \
-            --game-dir "$TMP_DIR/siglus_game" \
-            --dump-ir "$TMP_DIR/ir_ref.json" \
-            --dump-ir-cand "$TMP_DIR/ir_cand.json" \
-            --dump-sequence "$TMP_DIR/seq_core" \
-            --frames 6
-          python3 -B tools/runtime_compare/render_lockstep_diff.py stage1 \
-            "$TMP_DIR/ir_ref.json" \
-            "$TMP_DIR/ir_cand.json"
-          python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
-            "$TMP_DIR/seq_oracle" \
-            "$TMP_DIR/seq_core"
+          for ENG in siglus reallive avg32; do
+            echo "=== Multi-engine Lockstep E2E: $ENG ==="
+            "$FIXTURE_GEN" \
+              --out "$TMP_DIR/${ENG}_game" \
+              --engine "$ENG" \
+              --width 320 \
+              --height 240
+            "$UPSTREAM_ORACLE" \
+              --game-dir "$TMP_DIR/${ENG}_game" \
+              --out "$TMP_DIR/seq_oracle_${ENG}" \
+              --frames 6 \
+              --dt-ms 16
+            "$TMP_DIR/test_siglus_rust_core_bridge" \
+              "$SO_PATH" \
+              --game-dir "$TMP_DIR/${ENG}_game" \
+              --dump-ir "$TMP_DIR/ir_ref_${ENG}.json" \
+              --dump-ir-cand "$TMP_DIR/ir_cand_${ENG}.json" \
+              --dump-sequence "$TMP_DIR/seq_core_${ENG}" \
+              --frames 6
+            python3 -B tools/runtime_compare/render_lockstep_diff.py stage1 \
+              "$TMP_DIR/ir_ref_${ENG}.json" \
+              "$TMP_DIR/ir_cand_${ENG}.json"
+            python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
+              "$TMP_DIR/seq_oracle_${ENG}" \
+              "$TMP_DIR/seq_core_${ENG}"
+          done
           PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover \
             -s tools/runtime_compare -p "test_*lockstep*.py" -q
 
@@ -187,8 +190,8 @@ jobs:
           cargo fmt --manifest-path native/cores/siglus/Cargo.toml -- --check
           cargo clippy --manifest-path native/cores/siglus/Cargo.toml --features wgpu-oracle --all-targets -- -D warnings
 
-      - name: Build upstream wgpu Oracle binary
-        run: cargo build --release --manifest-path native/cores/siglus/Cargo.toml --features wgpu-oracle --bin siglus_wgpu_oracle
+      - name: Build upstream wgpu Oracle and multi-engine oracle binaries
+        run: cargo build --release --manifest-path native/cores/siglus/Cargo.toml --features wgpu-oracle --bin siglus_wgpu_oracle --bin siglus_fixture_gen --bin siglus_upstream_oracle
 
       - name: Run upstream wgpu Oracle (Lavapipe) vs Godot 4.7 UrgalSiglusGodotRenderer diff
         run: |
@@ -214,3 +217,20 @@ jobs:
           python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
             "$TMP_DIR/wgpu_oracle" \
             "$TMP_DIR/godot_out"
+          FIXTURE_GEN="native/cores/siglus/target/release/siglus_fixture_gen"
+          UPSTREAM_ORACLE="native/cores/siglus/target/release/siglus_upstream_oracle"
+          for ENG in reallive avg32; do
+            echo "=== Upstream $ENG Oracle vs Godot 4.7 UrgalSiglusGodotRenderer ==="
+            "$FIXTURE_GEN" --out "$TMP_DIR/${ENG}_game" --engine "$ENG"
+            "$UPSTREAM_ORACLE" \
+              --game-dir "$TMP_DIR/${ENG}_game" \
+              --out "$TMP_DIR/oracle_${ENG}" \
+              --frames 4 \
+              --dt-ms 16
+            timeout 120 "$GODOT_BIN" --headless --path . \
+              --script res://tools/runtime_compare/run_godot_siglus_renderer.gd \
+              -- "$TMP_DIR/oracle_${ENG}" "$TMP_DIR/godot_${ENG}"
+            python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
+              "$TMP_DIR/oracle_${ENG}" \
+              "$TMP_DIR/godot_${ENG}"
+          done

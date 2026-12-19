@@ -172,13 +172,13 @@ func _test_renderer_2d_blends_clip_wipe_and_fail_closed() -> void:
 		assert(int(cap["width"]) == 8 and int(cap["height"]) == 8, "FrameCapture dimensions mismatch")
 		assert(String(cap["sha256"]).length() == 64, "FrameCapture sha256 missing")
 
-	# 2. Dual-source Wipe composite (progress = 0.5 -> purple (128, 0, 128))
+	# 2. Dual-source Wipe composite (wipe_type = 0 crossfade, progress = 0.5 -> purple (128, 0, 128))
 	var wipe_frame: Dictionary = {
 		"schema_version": 1,
 		"logical_width": 8,
 		"logical_height": 8,
 		"wipe": {
-			"wipe_type": 1,
+			"wipe_type": 0,
 			"progress": 0.5,
 			"current": [{"visible": true, "image_key": "wipe_a", "fit": "FullScreen"}],
 			"next": [{"visible": true, "image_key": "wipe_b", "fit": "FullScreen"}],
