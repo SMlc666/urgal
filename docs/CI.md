@@ -87,6 +87,7 @@ reviewed entry here describing the persistent caller or maintained contract.
 Temporary troubleshooting scripts should remain outside the tracked tree.
 
 - `tools/check_ci_layout.py`: Runtime CI checks layout, new tools, dependency direction and fixture isolation.
+- `tools/hosted_windows_desktop/owned_wgc_frames.cpp`: Platform Probes qualifies owned title compositor frame sources; the existing protected native profile can opt in to the same scalar initializer.
 - `tools/checkout_siglus_ci_source.sh`: Siglus CI retrieves the reviewed source-only gitlink.
 - `tools/ci_route.py`: Platform and Android CI select changed-file routes locally.
 - `tools/ci_route_policy.json`: shared input policy for the grouped workflow selectors.

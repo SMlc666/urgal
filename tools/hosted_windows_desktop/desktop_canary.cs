@@ -391,6 +391,36 @@ public static class UrgalDesktopCanary
                Verify(start, start, 1, 1, true, end, end) == Proof.InputUnexpected;
     }
 
+    // Only the separate generated WGC executable calls Main; the old Run is unchanged.
+    [STAThread]
+    public static void Main()
+    {
+        var previousDpi = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        if (previousDpi == IntPtr.Zero) return;
+        try
+        {
+            using (var form = new Form())
+            using (var change = new System.Windows.Forms.Timer())
+            {
+                form.Text = "Urgal generated WGC title";
+                form.AutoScaleMode = AutoScaleMode.None;
+                form.FormBorderStyle = FormBorderStyle.FixedSingle;
+                form.StartPosition = FormStartPosition.CenterScreen;
+                form.ShowInTaskbar = false;
+                form.ClientSize = new Size(640, 480);
+                change.Interval = 40;
+                int tick = 0;
+                change.Tick += delegate {
+                    form.BackColor = (++tick & 1) == 0 ? Color.Navy : Color.Maroon;
+                    if (tick >= 175) form.Close();
+                };
+                change.Start();
+                Application.Run(form);
+            }
+        }
+        finally { SetThreadDpiAwarenessContext(previousDpi); }
+    }
+
     public static Result Run(bool selfcheckOnly)
     {
         try

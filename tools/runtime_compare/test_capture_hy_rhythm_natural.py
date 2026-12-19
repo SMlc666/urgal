@@ -1,6 +1,9 @@
 import contextlib
 import io
 import json
+import os
+import subprocess
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -300,6 +303,32 @@ class HostTests(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertEqual(self.drive(**args)[0],(None,expected))
 
+    def test_title_only_route_binds_after_native_title_without_any_input(self):
+        for native_frames in (2, 0, -1):
+            with self.subTest(native_frames=native_frames):
+                device = Device(TARGETS[:1], "waiting_free_play")
+                def hold(pid, path):
+                    self.assertEqual((pid, Path(path).name), (41, "SR.exe"))
+                    self.assertEqual(device.actions[-1][0], "spawn")
+                    return 7
+                def frames(held, window):
+                    self.assertEqual((held, window), (7, 99))
+                    self.assertEqual(device.actions[-1], ("resume", 41))
+                    self.assertEqual(device.scripts, 1)
+                    return native_frames
+                probe = SimpleNamespace(hold=hold, frames=frames,
+                                        close=lambda h: device.actions.append(("close", h)))
+                code = json.loads(host.PROFILE.read_text())["observer"]
+                with (patch.object(host, "foreground_owned_client", return_value=99),
+                      patch.object(host, "tap_owned_client", side_effect=AssertionError("input")),
+                      patch.object(host, "press_owned_selector_space", side_effect=AssertionError("input"))):
+                    result = host.observe(device, Path("/fixture"), Path("/fixture/SR.exe"), code,
+                                          ValueError, progress=lambda _: None, title_wgc=probe, timeout=0.5)
+                expected = ({"scope": "title_readiness", "fresh_frames": 2}, None) if native_frames == 2 else (
+                    None, "title_wgc_no_pair" if native_frames == 0 else "title_wgc_unverified")
+                self.assertEqual(result, expected)
+                self.assertEqual(device.actions[-3:], [("kill", 41), ("detach",), ("close", 7)])
+
     def test_main_serializes_only_validated_scalars(self):
         output = io.StringIO()
         with (patch.object(host,"capture",return_value=(MISS,None)),
@@ -309,3 +338,36 @@ class HostTests(unittest.TestCase):
         name, value = output.getvalue().split("=",1)
         self.assertEqual(name,"HY_RHYTHM_NATURAL")
         self.assertEqual(json.loads(value),MISS)
+
+@unittest.skipUnless(os.name == "nt" and os.environ.get("URGAL_GENERATED_TITLE_DLL")
+                     and os.environ.get("URGAL_GENERATED_TITLE_EXE"), "native generated WGC lane only")
+class GeneratedTitleWgc(unittest.TestCase):
+    def test_owned_no_input_compositor_and_wrong_binding(self):
+        exe = Path(os.environ["URGAL_GENERATED_TITLE_EXE"]).resolve(strict=True)
+        probe = host._TitleWgc(Path(os.environ["URGAL_GENERATED_TITLE_DLL"]).resolve(strict=True))
+        child = subprocess.Popen([str(exe)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        hold = None
+        try:
+            hold = probe.hold(child.pid, str(exe))
+            self.assertTrue(hold is not None)
+            self.assertIsNone(probe.hold(child.pid, str(exe.parent / "wrong-build" / exe.name)))
+            deadline, window = time.monotonic() + 3, None
+            while time.monotonic() < deadline and child.poll() is None:
+                window = host.foreground_owned_client(child.pid)
+                if window:
+                    break
+                time.sleep(.02)
+            self.assertTrue(window is not None)
+            self.assertEqual(probe.frames(hold, 0), -1)
+            # Timer painting is local to the generated fixture; this driver sends nothing.
+            self.assertEqual(probe.frames(hold, window), 2)
+            child.terminate()
+            child.wait(timeout=2)
+            self.assertEqual(probe.frames(hold, window), -1)
+            print("WINDOWS_TITLE_WGC=generated_two_fresh_frames controls_rejected=wrong_image,wrong_window,dead_child scope=title_readiness")
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                child.wait(timeout=2)
+            if hold:
+                probe.close(hold)

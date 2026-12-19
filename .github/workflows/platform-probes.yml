@@ -557,6 +557,10 @@ jobs:
         timeout-minutes: 1
         shell: cmd
         run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1
+      - name: Qualify owned title compositor source with no injected input
+        timeout-minutes: 2
+        shell: cmd
+        run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools/hosted_windows_desktop/run.ps1 -WgcTitleGenerated
       - name: Install the exact native Windows imaging wheel
         timeout-minutes: 2
         shell: pwsh

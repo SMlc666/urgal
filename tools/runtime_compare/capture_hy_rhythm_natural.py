@@ -1,5 +1,6 @@
 """Observe a natural timeout or passive key window in a fresh, owned Windows SR.exe child."""
 import argparse
+import ctypes as C
 import hashlib
 import json
 import os
@@ -41,15 +42,28 @@ def _profile(game):
     return config
 
 
+class _TitleWgc:
+    """Native scalar ABI; no frame or timestamp leaves the helper."""
+    def __init__(self, library):
+        self._dll = dll = C.CDLL(str(library), winmode=0x900)
+        self.hold, self.frames, self.close = dll.UrgalWgcHoldTitle, dll.UrgalWgcTitleFrames, dll.UrgalWgcReleaseTitle
+        self.hold.argtypes, self.hold.restype = [C.c_uint32, C.c_wchar_p], C.c_void_p
+        self.frames.argtypes, self.frames.restype = [C.c_void_p, C.c_void_p], C.c_int
+        self.close.argtypes, self.close.restype = [C.c_void_p], None
+
+
 def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
-            wait=sleep, timeout=TITLE_TIMEOUT):
+            wait=sleep, timeout=TITLE_TIMEOUT, title_wgc=None):
     mode = config["mode"]
     if mode not in ("natural", "predictive"):
         return None, "stock_fixture_unverified"
     predictive = mode == "predictive"
+    if title_wgc is not None and predictive:
+        return None, "title_wgc_scope_unavailable"
     inbox, overflow, detached, dead = Queue(maxsize=2), Event(), Event(), Event()
     start = monotonic_ns()
     session = None
+    held_title = None
     award = None
     child = device.spawn([str(exe)], cwd=str(cwd), stdio="pipe")
 
@@ -68,17 +82,24 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
         detached.set()
 
     try:
+        if title_wgc is not None:
+            held_title = title_wgc.hold(child, str(exe))
+            if not held_title:
+                return None, "title_wgc_image_unverified"
         progress("attach")
         session = device.attach(child)
         session.on("detached", disconnected)
         probe = ui.SCRIPT.with_name("hy_sr_freeplay_probe.js").read_text(encoding="utf-8")
         nav = session.create_script(probe + "\n" + ui.SCRIPT.read_text(encoding="utf-8"))
-        native = session.create_script(rhythm.SCRIPT.read_text(encoding="utf-8"))
-        native.on("message", receipt)
+        native = None
+        if title_wgc is None:
+            native = session.create_script(rhythm.SCRIPT.read_text(encoding="utf-8"))
+            native.on("message", receipt)
         nav.load()
-        native.load()
+        if native is not None:
+            native.load()
         if (nav.exports_sync.install(str(exe), config["tag"], predictive) is not True
-                or native.exports_sync.install(str(exe), config) is not True):
+                or (native is not None and native.exports_sync.install(str(exe), config) is not True)):
             return None, "site_unavailable"
         progress("wait_title")
         device.resume(child)
@@ -118,6 +139,17 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                 elif not inbox.empty():
                     hover_refusal = "observer_pending"
             return None
+
+        if title_wgc is not None:
+            if await_target("title", 0, None) is None or unreadable():
+                return None, "title_wgc_title_unverified"
+            window = foreground_owned_client(child)
+            if not window:
+                return None, "title_wgc_title_unverified"
+            result = title_wgc.frames(held_title, window)
+            if result == 2 and not unreadable():
+                return {"scope": "title_readiness", "fresh_frames": 2}, None
+            return None, ("title_wgc_no_pair" if result == 0 else "title_wgc_unverified")
 
         def tap(point, gate):
             # Counts requested pairs, not game actions. Failure stops the route.
@@ -302,17 +334,52 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
         except exited_error:
             pass
         finally:
-            if session is not None and not session.is_detached:
-                session.detach()
+            try:
+                if session is not None and not session.is_detached:
+                    session.detach()
+            finally:
+                if held_title:
+                    title_wgc.close(held_title)
         progress("closed")
+
+
+def _protected_title_wgc(env):
+    repo = "SMlc666/urgal"
+    needed = {
+        "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REPOSITORY": repo, "GITHUB_REF": "refs/heads/main",
+        "GITHUB_WORKFLOW_REF": repo + "/.github/workflows/native-runtime-profile.yml@refs/heads/main",
+        "GITHUB_ACTOR": "SMlc666", "GITHUB_TRIGGERING_ACTOR": "SMlc666",
+        "GAME_PROFILE": "hy-sr-rhythm-natural", "HY_RHYTHM_SOURCE": "cache",
+    }
+    library, temp = env.get("URGAL_TITLE_WGC_DLL"), env.get("RUNNER_TEMP")
+    if (not library or not temp or env.get("HY_OBSERVE_FIRST_KEY_WINDOW") == "true" or
+            any(env.get(key) != value for key, value in needed.items())):
+        return None
+    path, root = Path(library), Path(temp)
+    if (path.is_absolute() and root.is_absolute() and path.name == "urgal_title_wgc.dll" and
+            path.parent.name == "wgc" and path.parent.parent.name.startswith("urgal-native-") and
+            path.parent.parent.parent == root and path.resolve(strict=True) == path and path.is_file()):
+        return path
+    return None
 
 
 def capture(game, progress, *, predictive=False):
     if os.name != "nt" or struct.calcsize("P") != 8:
         return None, "host_unavailable"
+    title_wgc = None
+    if os.environ.get("HY_OBSERVE_TITLE_WGC") == "true":
+        try:
+            helper = None if predictive else _protected_title_wgc(os.environ)
+            if helper is not None:
+                title_wgc = _TitleWgc(helper)
+        except (OSError, RuntimeError, ValueError, AttributeError):
+            pass
+        if title_wgc is None:
+            return None, "title_wgc_scope_unavailable"
     try:
         cwd, exe = verified_game(game, adapted=False)
-        config = _profile(cwd)
+        config = _profile(cwd) if title_wgc is None else {"mode": "natural", "tag": "SR01"}
         if predictive:
             config = {**config, "mode": "predictive"}
     except (OSError, ValueError, KeyError):
@@ -321,7 +388,8 @@ def capture(game, progress, *, predictive=False):
         import frida
         if frida.__version__ != VERSION:
             return None, "provider_unavailable"
-        return observe(frida.get_local_device(), cwd, exe, config, frida.ProcessNotFoundError, progress=progress)
+        return observe(frida.get_local_device(), cwd, exe, config, frida.ProcessNotFoundError,
+                       progress=progress, title_wgc=title_wgc)
     except ImportError:
         return None, "provider_unavailable"
     except Exception:
@@ -347,7 +415,7 @@ def main():
         label = "HY_RHYTHM_KEY_WINDOW="
     else:
         verdict, failure = capture(args.game, progress)
-        label = "HY_RHYTHM_NATURAL="
+        label = "HY_TITLE_WGC=" if os.environ.get("HY_OBSERVE_TITLE_WGC") == "true" else "HY_RHYTHM_NATURAL="
     print(label + (failure if verdict is None else json.dumps(verdict, separators=(",",":"))), flush=True)
     code = 2 if verdict is None else 0
     if closed and os.name == "nt":
