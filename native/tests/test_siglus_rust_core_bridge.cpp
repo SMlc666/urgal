@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <string>
@@ -670,6 +671,21 @@ int main(int argc, char** argv) {
     MemoryVfsState vfs_state{};
     vfs_state.files["Scene.pck"] = {'S', 'I', 'G', 'L', 'U', 'S'};
     vfs_state.archives[{"Scene.pck", "boot.ss"}] = {'O', 'K'};
+    // Mirror generated fixture audio assets into the in-memory VFS so `game_fs::read`
+    // resolves them through `UrgalVfsV1` -> `UrgalGameFsAdapter` -> Kira pull-audio.
+    for (const char* rel : {"BGM/bgm_test.wav", "SE/se_click.wav", "KOE/koe_test.wav"}) {
+        const std::filesystem::path full = std::filesystem::path(game_dir) / rel;
+        if (std::filesystem::is_regular_file(full)) {
+            std::ifstream in(full, std::ios::binary);
+            URGAL_CHECK(static_cast<bool>(in));
+            std::vector<uint8_t> bytes(
+                (std::istreambuf_iterator<char>(in)),
+                std::istreambuf_iterator<char>()
+            );
+            URGAL_CHECK(!bytes.empty());
+            vfs_state.files[rel] = std::move(bytes);
+        }
+    }
     const UrgalVfsV1 vfs = make_memory_vfs(&vfs_state);
     URGAL_CHECK(urgal_vfs_validate_v1(&vfs) == 1);
 
