@@ -343,6 +343,10 @@ float edge_fn(vec2 a, vec2 b, vec2 c) {
 	return (c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x);
 }
 
+bool is_top_left_edge(vec2 a, vec2 b) {
+	return (b.y > a.y) || (b.y == a.y && b.x < a.x);
+}
+
 void main() {
 	int fb_w = int(p[0].x);
 	int fb_h = int(p[0].y);
@@ -542,10 +546,20 @@ void main() {
 
 		float area = edge_fn(s0, s1, s2);
 		if (abs(area) < 1e-6) continue;
+		if (area < 0.0) {
+			vec2 tmp_s = s1; s1 = s2; s2 = tmp_s;
+			int tmp_b = b1; b1 = b2; b2 = tmp_b;
+			area = -area;
+		}
 		float w0 = edge_fn(s1, s2, sample_pt);
 		float w1 = edge_fn(s2, s0, sample_pt);
 		float w2 = edge_fn(s0, s1, sample_pt);
-		bool inside = (area > 0.0) ? (w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0) : (w0 <= 0.0 && w1 <= 0.0 && w2 <= 0.0);
+		bool tl0 = is_top_left_edge(s1, s2);
+		bool tl1 = is_top_left_edge(s2, s0);
+		bool tl2 = is_top_left_edge(s0, s1);
+		bool inside = (tl0 ? (w0 >= 0.0) : (w0 > 0.0))
+			&& (tl1 ? (w1 >= 0.0) : (w1 > 0.0))
+			&& (tl2 ? (w2 >= 0.0) : (w2 > 0.0));
 		if (!inside) continue;
 
 		float l0 = w0 / area;
