@@ -1019,7 +1019,7 @@ impl EngineHost {
                         .play_wav_bytes(AudioChannelKind::Voice, voice, 0.85, false);
                 }
             }
-            _ => {}
+            InputEvent::Pointer { .. } | InputEvent::Key { .. } | InputEvent::Resize { .. } => {}
         }
         if let InputEvent::Resize { width, height } = event
             && (width == 0 || height == 0 || width > MAX_VIEWPORT_DIM || height > MAX_VIEWPORT_DIM)
