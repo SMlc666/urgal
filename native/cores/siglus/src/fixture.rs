@@ -279,6 +279,7 @@ pub fn write_synthetic_reallive_fixture(dir: &Path) -> io::Result<()> {
     seen[0x08..0x0c].copy_from_slice(&(0x1d0i32).to_le_bytes());
     seen[0x14..0x18].copy_from_slice(&(0x1d0i32).to_le_bytes());
     seen[0x20..0x24].copy_from_slice(&(0x1d0i32).to_le_bytes());
+    fs::write(dir.join("SEEN.TXT"), [])?;
     fs::write(dir.join("SEEN0000.TXT"), seen)?;
     Ok(())
 }
