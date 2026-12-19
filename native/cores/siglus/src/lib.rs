@@ -962,7 +962,10 @@ mod tests {
 
             assert_eq!((api.create.unwrap())(&uk2_desc, &mut inst), URGAL_CORE_OK);
             assert!(!inst.is_null());
-            let mut step = UrgalStepResultV1::default();
+            let mut step = UrgalStepResultV1 {
+                struct_size: size_of::<UrgalStepResultV1>() as u32,
+                ..UrgalStepResultV1::default()
+            };
             assert_eq!((api.step.unwrap())(inst, 16_667, &mut step), URGAL_CORE_OK);
             assert_eq!(step.frame_index, 1);
             let mut fb = UrgalFramebufferViewV1 {
@@ -1030,7 +1033,10 @@ mod tests {
             let mut inst: *mut UrgalCoreInstance = core::ptr::null_mut();
             assert_eq!((api.create.unwrap())(&desc, &mut inst), URGAL_CORE_OK);
             assert!(!inst.is_null());
-            let mut step = UrgalStepResultV1::default();
+            let mut step = UrgalStepResultV1 {
+                struct_size: size_of::<UrgalStepResultV1>() as u32,
+                ..UrgalStepResultV1::default()
+            };
             assert_eq!((api.step.unwrap())(inst, 16_667, &mut step), URGAL_CORE_OK);
             assert_eq!(step.frame_index, 1);
             (api.destroy.unwrap())(inst);
