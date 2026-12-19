@@ -1,19 +1,42 @@
 extends SceneTree
 
-const UrgalRenderIRScript = preload("res://addons/urgal_core/render/urgal_render_ir.gd")
 const UrgalSiglusGodotRendererScript = preload("res://addons/urgal_core/render/urgal_siglus_godot_renderer.gd")
 
 ## Headless Godot 4.7 runner for UrgalSiglusGodotRenderer.
 ##
 ## Consumes `manifest.json`, `textures_manifest.json`, `tex_*.rgba`, and
-## `frame_{i}_ir.json` produced by `siglus_wgpu_oracle`, executes
-## `UrgalSiglusGodotRenderer.execute_draw_plan(...)` on every frame, and writes
-## Godot's rendered `frame_{i}_fb.rgba`, `frame_{i}_ir.json`, and `manifest.json`
-## to the target output directory for Stage-1/2/3 comparison against upstream wgpu.
+## `frame_{i}_ir.json` (Schema v1 Draw Plan) produced by `siglus_wgpu_oracle`,
+## executes `UrgalSiglusGodotRenderer.execute_draw_plan(...)` on every frame,
+## and writes Godot's rendered `frame_{i}_fb.rgba`, `frame_{i}_ir.json`, and
+## `manifest.json` to the target output directory for Stage-1/2/3 comparison
+## against upstream wgpu.
 
 func _fail_and_quit(msg: String) -> void:
 	printerr("[FAIL] run_godot_siglus_renderer: %s" % msg)
 	quit(2)
+
+
+static func _coerce_json_ints(v: Variant) -> Variant:
+	var t: int = typeof(v)
+	if t == TYPE_FLOAT:
+		var f: float = float(v)
+		if not is_nan(f) and not is_inf(f) and floor(f) == f and abs(f) <= 9007199254740991.0:
+			return int(f)
+		return f
+	if t == TYPE_ARRAY:
+		var arr: Array = v
+		var out_arr: Array = []
+		out_arr.resize(arr.size())
+		for i in range(arr.size()):
+			out_arr[i] = _coerce_json_ints(arr[i])
+		return out_arr
+	if t == TYPE_DICTIONARY:
+		var d: Dictionary = v
+		var out_dict: Dictionary = {}
+		for k in d.keys():
+			out_dict[k] = _coerce_json_ints(d[k])
+		return out_dict
+	return v
 
 
 func _read_json_file(path: String) -> Variant:
@@ -22,8 +45,7 @@ func _read_json_file(path: String) -> Variant:
 		return null
 	var text: String = f.get_as_text()
 	f.close()
-	var parsed: Variant = JSON.parse_string(text)
-	return parsed
+	return JSON.parse_string(text)
 
 
 func _initialize() -> void:
@@ -89,12 +111,8 @@ func _run() -> void:
 			_fail_and_quit("invalid IR json at %s" % ir_path)
 			return
 
-		var norm_res: Dictionary = UrgalRenderIRScript.normalize_draw_plan(raw_ir)
-		if not bool(norm_res.get("ok", false)):
-			_fail_and_quit("frame %d normalize_draw_plan failed: %s" % [i, String(norm_res.get("error", ""))])
-			return
-
-		var exec_res: Dictionary = renderer.execute_draw_plan(norm_res["plan"])
+		var plan: Dictionary = _coerce_json_ints(raw_ir)
+		var exec_res: Dictionary = renderer.execute_draw_plan(plan)
 		if not bool(exec_res.get("ok", false)):
 			_fail_and_quit("frame %d execute_draw_plan failed: %s" % [i, String(exec_res.get("error", ""))])
 			return
