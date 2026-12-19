@@ -45,11 +45,19 @@ static func _write_pack_entries(path: String, entries: Dictionary) -> void:
 	f.close()
 
 
-static func _make_fixture(path: String) -> void:
+static func _make_fixture(path: String, authored := true) -> void:
 	DirAccess.make_dir_recursive_absolute(path)
 	var img := Image.create(640, 480, false, Image.FORMAT_RGBA8)
 	img.fill(Color.CORNFLOWER_BLUE)
-	_write_pack(path.path_join("SR.pak"), "TitleBack", img.save_png_to_buffer())
+	var modal := UrgalSurface.new(188, 108, Color8(15, 20, 64)).image.save_png_to_buffer()
+	var button := UrgalSurface.new(46, 66, Color.AQUA).image.save_png_to_buffer()
+	_write_pack_entries(path.path_join("SR.pak"), {"TitleBack": img.save_png_to_buffer(),
+		"TitleSidewind": modal, "TitleDacapo": button, "TitleAlfine": button})
+	if authored:
+		var forms := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
+		var stream := FileAccess.open(path.path_join("FixtureRuntime.exe"), FileAccess.WRITE)
+		stream.store_buffer(TitleFixture.serialize(forms.title()))
+		stream.close()
 	# One function "main", containing only HALT. Resolve through the
 	# documented alias fallback so the fixture needs no external scene index.
 	var data := "SR01".to_ascii_buffer()
@@ -72,7 +80,7 @@ func _check_bound_title_readiness(host: UrgalLauncher, root_path: String) -> voi
 	var good := root_path.path_join("renamed")
 	var bad := root_path.path_join("broken")
 	for directory in [good, bad]:
-		_make_fixture(directory)
+		_make_fixture(directory, false)
 		# The loader scans embedded TPF0; this file has no executable code.
 		var form := FileAccess.open(directory.path_join("FixtureLayout.exe"), FileAccess.WRITE)
 		form.store_buffer(TitleFixture.form_bytes())
@@ -84,7 +92,7 @@ func _check_bound_title_readiness(host: UrgalLauncher, root_path: String) -> voi
 		"FixtureBackground": PackedByteArray([1, 2, 3]),
 		"TitleBack": authored.save_png_to_buffer(),
 	})
-	host.hy_save_root = root_path.path_join("bound-title-saves")
+	host.save_root = root_path.path_join("bound-title-saves")
 	var renamed := host.boot_game_dir(good)
 	var previous := host.active_player as KogadoHyMainPlayer
 	_check(renamed.ok and previous != null and not previous.vfs.exists("SR/TitleBack") \
@@ -129,7 +137,7 @@ func _check_startup_patch(host: UrgalLauncher) -> void:
 	var f := FileAccess.open(manifest, FileAccess.WRITE)
 	f.store_string(config % sha)
 	f.close()
-	host.hy_save_root = game_dir.path_join("saves")
+	host.save_root = game_dir.path_join("saves")
 	var accepted := host.boot_game_dir(game_dir)
 	var player := host.active_player as KogadoHyMainPlayer
 	_check(accepted.ok and player != null and int(accepted.get("patch_count", 0)) == 1, "Launcher did not apply the checked Hy patch")
@@ -151,7 +159,7 @@ func _check_startup_patch(host: UrgalLauncher) -> void:
 
 
 func _check_read_handoff(host: UrgalLauncher, fixture: String) -> void:
-	host.hy_save_root = fixture.path_join("read-handoff")
+	host.save_root = fixture.path_join("read-handoff")
 	_make_fixture(fixture)
 	var initial := host.boot_game_dir(fixture)
 	var first := host.active_player as KogadoHyMainPlayer
@@ -178,7 +186,8 @@ func _check_read_handoff(host: UrgalLauncher, fixture: String) -> void:
 		_check(DirAccess.remove_absolute(lock) == OK, "remove test-owned lock")
 	var replacement := host.boot_game_dir(fixture)
 	var second := host.active_player as KogadoHyMainPlayer
-	_check(replacement.ok and second != null and not is_instance_valid(first),
+	_check(replacement.ok and second != null and is_instance_valid(first) and first.is_queued_for_deletion()
+		and first.get_parent() == null,
 		"same-project launcher really switches to a new Hy player")
 	if second == null:
 		return
@@ -188,7 +197,7 @@ func _check_read_handoff(host: UrgalLauncher, fixture: String) -> void:
 	next.mark_key(c)
 	var reopen := host.boot_game_dir(fixture)
 	var third := host.active_player as KogadoHyMainPlayer
-	_check(reopen.ok and third != null and not is_instance_valid(second),
+	_check(reopen.ok and third != null and second.is_queued_for_deletion() and second.get_parent() == null,
 		"second same-project handoff succeeds")
 	if third != null:
 		var persisted := third.system_data.authored_reads
@@ -227,9 +236,13 @@ func _run() -> void:
 		push_error("Refusing to reuse an existing test directory")
 		quit(1)
 		return
-	_check(host.hy_save_root == "user://urgal_launcher_saves", "Standalone saves must stay separate")
-	host.hy_save_root = fixture.path_join("fresh")
+	_check(host.save_root == "user://urgal_launcher_saves", "Standalone saves must stay separate")
+	host.save_root = fixture.path_join("fresh")
 	_make_fixture(fixture)
+	var shared_legacy := UrgalSaveSandbox.new()
+	shared_legacy.configure("symphonic_rain", host.save_root)
+	var marker := "Legacy fixture cannot be attributed to this installation".to_utf8_buffer()
+	_check(shared_legacy.write_bytes_atomic("manual-recovery.txt", marker) == OK, "Seed unrelated legacy fixture")
 	var choose := host.get_node("VBox/ChooseFolder") as Button
 	choose.pressed.emit()
 	var dialog := host.get_node("GameFolder") as FileDialog
@@ -241,7 +254,8 @@ func _run() -> void:
 		_check(host.active_engine == p.engine and host.vfs == p.vfs and host.input_bus == p.input_bus \
 			and host.audio_clock == p.clock and host.save_sandbox == p.saves, "Launcher must use player's services")
 		_check(not host.get_node("VBox").visible and not host.compositor.visible, "Launcher obscures player")
-		_check(p.saves.get_game_dir() == fixture.path_join("fresh/symphonic_rain") and p.saves.list_files().is_empty() \
+		_check(p.saves.get_game_dir() == host.save_root.path_join(UrgalSaveSandbox.installation_id("kogado_hy", "symphonic_rain", fixture)) \
+			and shared_legacy.read_bytes("manual-recovery.txt") == marker and p.saves.list_files().is_empty() \
 			and not p.system_data.has_global_flag(0x3D), "Synthetic fresh profile must start empty")
 		_check(p.framebuffer.surface.image.get_pixel(0, 0).to_rgba32() == Color.CORNFLOWER_BLUE.to_rgba32(), "Title not drawn")
 		p.clock.enable_manual_mode()
@@ -263,8 +277,8 @@ func _run() -> void:
 			"Fresh focused Start must load the synthetic a01 without showing SideWin")
 		# Prepare a separate SRSys and verify a new player loads it at boot.
 		var prepared := UrgalSaveSandbox.new()
-		host.hy_save_root = fixture.path_join("prepared")
-		prepared.configure("symphonic_rain", host.hy_save_root)
+		host.save_root = fixture.path_join("prepared")
+		prepared.configure_installation("kogado_hy", "symphonic_rain", fixture, host.save_root)
 		var unlocked := HySystemData.new()
 		unlocked.set_global_flag(0x3D, true)
 		_check(unlocked.save_to_sandbox(p.engine.codec, prepared) == OK, "Failed to stage SRSys")
@@ -295,7 +309,7 @@ func _run() -> void:
 		_check(not previous.is_booted and not is_instance_valid(p) and host.active_engine == null \
 			and host.get_node("VBox").visible, "Teardown must release the player and restore the chooser")
 	_check_read_handoff(host, fixture)
-	for file in ["SR.pak", "Script.pak"]:
+	for file in ["SR.pak", "Script.pak", "FixtureRuntime.exe"]:
 		DirAccess.remove_absolute(fixture.path_join(file))
 	_check_bound_title_readiness(host, fixture)
 	_check_startup_patch(host)
@@ -305,7 +319,7 @@ func _run() -> void:
 		sr = OS.get_environment("KOGADO_SR_DIR")
 	if not sr.is_empty():
 		for cycle in range(2):
-			host.hy_save_root = fixture.path_join("live-%d" % cycle)
+			host.save_root = fixture.path_join("live-%d" % cycle)
 			if cycle == 0:
 				choose.pressed.emit()
 				dialog.current_dir = sr
@@ -318,7 +332,7 @@ func _run() -> void:
 			if p != null:
 				await process_frame
 				_check(p.engine.game_dir == sr.rstrip("/") and p.app_state == KogadoHyMainPlayer.AppState.TITLE, "Wrong title selection")
-				_check(p.saves.get_game_dir() == host.hy_save_root.path_join("symphonic_rain") \
+				_check(p.saves.get_game_dir() == host.save_root.path_join(UrgalSaveSandbox.installation_id("kogado_hy", "symphonic_rain", sr)) \
 					and p.saves.list_files().is_empty() and not p.system_data.has_global_flag(0x3D),
 					"Real boot must not inherit synthetic or previous live saves")
 				_click(p.framebuffer, Vector2(p.surface_renderer.title_rect("start").get_center()))
@@ -342,6 +356,7 @@ func _run() -> void:
 					_button(p.framebuffer, Vector2(p.surface_renderer.title_rect("yes", "exit").get_center()), false)
 					await process_frame
 					_check(host.get_node("VBox").visible, "Real confirmation returns to the chooser")
+				await process_frame
 				_check(not is_instance_valid(p) and host.active_player == null and host.active_engine == null,
 					"Live handoff %d left a player attached" % cycle)
 		# The audio thread retires stopped WAV playback asynchronously.
@@ -351,11 +366,12 @@ func _run() -> void:
 	host.free()
 	for profile in ["fresh", "prepared", "read-handoff", "bound-title-saves", "live-0", "live-1"]:
 		var profile_root := fixture.path_join(profile)
-		var game := profile_root.path_join("symphonic_rain")
-		if DirAccess.dir_exists_absolute(game):
-			for file in DirAccess.get_files_at(game):
-				DirAccess.remove_absolute(game.path_join(file))
-			DirAccess.remove_absolute(game)
+		if DirAccess.dir_exists_absolute(profile_root):
+			for profile_id: String in DirAccess.get_directories_at(profile_root):
+				var game := profile_root.path_join(profile_id)
+				for file in DirAccess.get_files_at(game):
+					DirAccess.remove_absolute(game.path_join(file))
+				DirAccess.remove_absolute(game)
 			DirAccess.remove_absolute(profile_root)
 	_check(DirAccess.remove_absolute(fixture) == OK, "Fixture cleanup failed")
 	print("[Urgal] Launcher/Hy handoff failures=", failures)

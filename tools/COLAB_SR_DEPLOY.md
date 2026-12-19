@@ -46,6 +46,17 @@ locally. `locale` generates `ja_JP.UTF-8` only when not present. `godot-fetch` a
 ZIP and separately pin its ELF. A verified owner-only Godot binary already in the
 canonical private location is reused without another ZIP copy.
 
+Both game steps require `--game-manifest /absolute/private/approved-release.json`.
+Keep that small, mode-0600 JSON on the already selected runtime, separate from the
+deployment source and any download link. Its schema is `urgal-sr-zip-v1`. The
+required keys are `schema`, `archive_bytes`, `entries`, `expanded_bytes`,
+`archive_sha256`, and `executable_sha256`. Record exact sizes/count and lowercase
+SHA-256 pins from an independently authorized original distribution. Do not create
+pins from a download you are trying to authenticate. For an existing deployment,
+the prior explicit reference pins remain recoverable via
+`git show 07b753d:tools/deploy_urgal_colab.py`. Other installer stages and doctor
+do not read or require the manifest.
+
 For the original distribution, prefer the same existing authorized local ZIP
 for both game stages: add `--local-zip /absolute/private/path.zip`. This validates
 the pinned file in place and copies neither the ZIP nor its parent data. If a

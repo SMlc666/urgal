@@ -1,0 +1,44 @@
+# Hosted engine boundary
+
+The app scene supplies adapter factories in `engines/builtin_launcher.gd`.
+A launcher selects an adapter through registry detection, resolves patch
+manifests for its declared patch target, and binds fresh core services.
+`UrgalEngine.start_hosted` must supply its actual player; detection or a
+successful filesystem mount alone is not a successful launch. Adapters own
+input, clock/VM scheduling, optional mobile presentation and cleanup.
+
+A candidate can load resources before a session is replaced. On a real
+startup or save-handoff failure the old session remains active. Stopping
+retires its input and makes its player invisible immediately, then defers
+destruction. A deferred exit is bound to the originating engine instance and
+cannot stop a newer one.
+
+Launcher save namespaces include the engine, title and normalized installation
+root; Android uses the persisted tree identity instead of an internal read
+path. Existing shared legacy directories are left unchanged. They cannot
+be attributed to one installation, so no records are automatically imported.
+A desktop move or a different Android tree selection creates a new namespace.
+
+
+## Authored presentation only
+
+Title/confirmation, MenuWin, Backlog, Configuration, Save/Load, Musicu,
+Song Select, Album, Map and Jukebox require the original component forms.
+Incomplete resource sets no longer acquire substitute hit rectangles.
+An absent optional Save/Load rail stays absent instead of being fabricated;
+valid authored arrows and rows remain usable. Unsupported entries keep
+their current screen and report the missing form/resource. Explicitly
+generated DFM fixtures live in `tests/kogado_hy` and are not release resources.
+
+Siglus native CPU frames and Godot Render IR are distinct presentation paths.
+A dirty IR frame must normalize and present or fail, even if the producer
+also marks its CPU buffer dirty. The scalar reference renderer belongs to
+the comparison harness only. Audio telemetry distinguishes frames accepted
+into the software mixer queue from frames consumed; neither is a physical
+speaker measurement.
+
+
+The SR-specific save codec, original layout and ending timeline live in
+`engines/kogado_hy/profiles`. Save formats and the `HySaveFormat`,
+`HyOriginalLayout` and `HyEndingTimeline` script-class names remain
+unchanged; only their ownership and source paths changed.

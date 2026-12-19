@@ -1,5 +1,5 @@
 extends SceneTree
-const Probe := preload("res://core/launcher/mobile/hy_perf_probe.gd")
+const Probe := preload("res://engines/kogado_hy/mobile/hy_perf_probe.gd")
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 var failed := 0
 

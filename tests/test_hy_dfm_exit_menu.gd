@@ -85,6 +85,10 @@ func _run() -> void:
 	]))
 	var form := HyDfmLoader.parse_tpf0_bytes(bytes)
 	_expect(form.get("class", "") == "TTitleMenu", "Failed to parse synthetic TPF0")
+	var title := preload("res://tests/kogado_hy/fixture_runtime_forms.gd").title()
+	for node: Dictionary in title.children:
+		if node.name in ["TitleMenuPanel", "TitleMenu"] or node.get("props", {}).get("Parent") == "TitleMenu":
+			form.children.append(node)
 	var dir := ProjectSettings.globalize_path("user://dfm_exit_fixture")
 	_expect(DirAccess.make_dir_recursive_absolute(dir) == OK, "Failed to create fixture directory")
 	_write_art(dir + "/TitleBack", Vector2i(640, 480), [Color.BLACK])
@@ -128,8 +132,8 @@ func _run() -> void:
 	_expect(renderer.hit_test_title(Vector2i(300, 220), "side").is_empty(), "Static side geometry does not leak into DFM mode")
 
 	renderer.set_title_form({})
-	_expect(renderer.hit_test_title(Vector2i(300, 220), "side") == "dacapo", "Missing SideWin retains the legacy fallback")
-	_expect(renderer.hit_test_title(Vector2i(300, 250), "exit") == "yes", "Missing form uses the legacy fallback")
+	_expect(renderer.hit_test_title(Vector2i(300, 220), "side").is_empty(), "Missing SideWin has no substitute target")
+	_expect(renderer.hit_test_title(Vector2i(300, 250), "exit").is_empty() and not renderer.render_title_screen("yes", "", "exit"), "Missing ExitWin rejects input and drawing")
 	_expect(renderer.hit_test_title(Vector2i(24, 20), "exit").is_empty(), "Clearing DFM must not retain stale geometry")
 	framebuffer.free()
 	_check_pointer(form, dir)
@@ -234,6 +238,10 @@ func _check_pointer(form: Dictionary, dir: String) -> void:
 func _check_title_entry() -> void:
 	var p := ModalSpy.new()
 	p._ensure_initialized()
+	for asset in ["TitleBack", "TitleSidewind", "TitleDacapo", "TitleAlfine"]:
+		var size := Vector2i(640, 480) if asset == "TitleBack" else Vector2i(188, 108)
+		p.surface_renderer._surface_cache["SR/" + asset] = UrgalSurface.new(size.x, size.y, Color.WHITE)
+	p.surface_renderer.set_title_form(preload("res://tests/kogado_hy/fixture_runtime_forms.gd").title())
 	var atlas := UrgalSurface.new(240, 352, Color.WHITE)
 	atlas.image.set_pixel(0, 72, Color.GREEN)
 	p.surface_renderer._surface_cache["SR/Wait"] = atlas

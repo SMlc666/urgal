@@ -51,11 +51,16 @@ func _geometry() -> void:
 		_dfm_node("NamesPanel", "THyRGBPanel", Rect2i(7, 25, 200, 300))]
 	var actions := ["BtnEnd", "BtnIxBack", "BtnIxPlay", "BtnStop", "BtnIxFwd", "BtnRepeat", "BtnLoop"]
 	for i in range(actions.size()):
-		nodes.append(_dfm_node(actions[i], "THyRGBBtn", Rect2i(30 + i * 32, 432, 24, 18)))
+		var button := _dfm_node(actions[i], "THyRGBBtn", Rect2i(30 + i * 32, 432, 24, 18))
+		button.props.OnClick = actions[i] + "Click"
+		nodes.append(button)
 	for display in ["NumTrack10", "NumTrack1", "NumMin", "NumSec"]:
 		nodes.append(_dfm_node(display, "THyRGBNum", Rect2i(50, 390, 16, 14)))
 	for i in range(20):
-		nodes.append(_dfm_node("BtnSelBgm%d" % i, "THyRGBBtn", Rect2i(8, 10 + i * 18, 90, 12)))
+		var row := _dfm_node("BtnSelBgm%d" % i, "THyRGBBtn", Rect2i(8, 10 + i * 18, 90, 12))
+		if i == 0:
+			row.props.OnClick = "BtnSelBgm0Click"
+		nodes.append(row)
 	var form := {"class": "TMusicSelMenu", "children": nodes}
 	r.set_music_form(form)
 	check(r.hit_test_music_sel(Vector2i(52, 448)).get("id") == "exit", "DFM action uses its full runtime bounds")
@@ -63,10 +68,11 @@ func _geometry() -> void:
 	check(r.hit_test_music_sel(Vector2i(20, 335)).get("index") == 18, "authored row selected at relocated position")
 	check(r.hit_test_music_sel(Vector2i(20, 353)).type == "none", "twentieth DFM component stays inert")
 	check(r._music_row_rect(18).position == Vector2i(8, 334), "highlight uses same authored row origin as input")
-	check(r._music_display_pos("names", Vector2i.ZERO) == Vector2i(7, 25), "names panel uses runtime offsets")
+	check(r.component_rect("TMusicSelMenu", "NamesPanel").position == Vector2i(7, 25), "names panel uses runtime offsets")
 	nodes[2].props.Parent = "UnexpectedParent"
 	r.set_music_form(form)
-	check(r.hit_test_music_sel(Vector2i(553, 424)).get("id") == "exit", "invalid form uses coherent native fallback")
+	check(not r.uses_authored_form("TMusicSelMenu") and r.hit_test_music_sel(Vector2i(553, 424)).type == "none",
+		"invalid form does not install substitute transport hit regions")
 
 
 func _mouse(p: KogadoHyMainPlayer, pos: Vector2i, down: bool, canceled: bool = false, button: int = MOUSE_BUTTON_LEFT) -> void:
@@ -195,6 +201,7 @@ func _run() -> void:
 	var mixer := Mixer.new()
 	p.audio_mgr = mixer
 	p._ensure_initialized()
+	p.extra_ui_renderer.bind_forms(preload("res://tests/kogado_hy/fixture_extra_forms.gd").get_form)
 	p.open_music_mode()
 	var play := HyOriginalLayout.MSEL_BTN_PLAY_RECT.get_center()
 	var stop := HyOriginalLayout.MSEL_BTN_STOP_RECT.get_center()

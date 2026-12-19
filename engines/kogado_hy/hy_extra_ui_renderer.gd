@@ -19,7 +19,11 @@ var _album_table: Array = []          # parsed verbatim from SR/AlbumTbl.csv
 
 const HyTree := preload("res://engines/kogado_hy/hy_component_tree.gd")
 const SONG_FOCUS_FRAME_TICKS := 4
-const Layout := preload("res://engines/kogado_hy/hy_extra_layout.gd")
+const MUSIC_ACTIONS := {
+	"BtnEnd": "exit", "BtnIxBack": "prev", "BtnIxPlay": "play", "BtnStop": "stop",
+	"BtnIxFwd": "next", "BtnRepeat": "repeat_one", "BtnLoop": "repeat_all",
+}
+const SONG_ACTIONS := {"BtnBack": "back", "BtnNext": "next", "BtnPlay": "play", "BtnExit": "exit"}
 var _music := HyTree.new()
 var _album := HyTree.new()
 var album_wave := preload("res://engines/kogado_hy/hy_album_wave.gd").new()
@@ -42,10 +46,6 @@ var _music_rects: Dictionary: # Legacy geometry probe, not a second source of tr
 		return out
 
 
-func _init() -> void:
-	bind_forms(Callable())
-
-
 func bind_forms(get_form: Callable) -> void:
 	_credit_strips.clear()
 	_album_table.clear()
@@ -53,15 +53,15 @@ func bind_forms(get_form: Callable) -> void:
 	_song_title_cache.clear()
 	_song_info_cache.clear()
 	set_music_form(get_form.call("TMusicSelMenu") if get_form.is_valid() else {})
-	_bind(_song, "TSongSelectMenu", "SongSelPanel", get_form, Layout.song)
-	_song_actions = _actions(_song, Layout.SONG)
-	_bind(_album, "TAlbumMenu", "AlbumPanel", get_form, Layout.album)
+	_bind(_song, "TSongSelectMenu", "SongSelPanel", get_form)
+	_song_actions = _actions(_song, SONG_ACTIONS)
+	_bind(_album, "TAlbumMenu", "AlbumPanel", get_form)
 	# 4528E4 explicitly hides the unused third page.
 	_album.set_state("PageBtn3", {"visible": false})
 	_thumbs = _tags(_album, "OnMouseDown", "ThumbNailMouseDown", HyOriginalLayout.ALBUM_PER_PAGE)
 	for id in ["GoodEndNum", "GoodEndMax", "BadEndNum", "BadEndMax"]:
 		_album.set_state(id, {"asset": "SR/AlbumNum"})
-	_bind(_town, "TMapUnit", "MapWin", get_form, Layout.town)
+	_bind(_town, "TMapUnit", "MapWin", get_form)
 	_town.set_state("MapWin", {"visible": true, "asset": "SR/MapFrame"})
 	_town.set_state("TNPanel", {"asset": "SR/MapTN"})
 	_pins = _tags(_town, "OnClick", "MapBtnClick", HyOriginalLayout.MAP_POINTS.size())
@@ -76,11 +76,11 @@ func bind_forms(get_form: Callable) -> void:
 			_town.fit_atlas(id, surface_renderer.load_surface)
 
 
-func _bind(tree: HyTree, kind: String, root: String, get_form: Callable, fallback: Callable) -> void:
+func _bind(tree: HyTree, kind: String, root: String, get_form: Callable) -> void:
 	var form: Dictionary = get_form.call(kind) if get_form.is_valid() else {}
 	_authored[kind] = form.get("class") == kind and _build(tree, form, root)
 	if not _authored[kind]:
-		tree.build(fallback.call(), root, "SR/")
+		tree.build({}, root, "SR/")
 
 
 func _build(tree: HyTree, form: Dictionary, root: String) -> bool:
@@ -100,7 +100,7 @@ func _actions(tree: HyTree, specs: Dictionary) -> Dictionary:
 		var callback := tree.event_name(id, "OnClick")
 		for key: String in specs:
 			if callback == key + "Click":
-				actions[specs[key][0]] = id
+				actions[specs[key]] = id
 				break
 	return actions
 
@@ -178,7 +178,7 @@ class MapPreview:
 
 
 func render_map(mask: int, hovered_place: int, pressed: int, preview: MapPreview) -> bool:
-	if surface_renderer == null or surface_renderer.framebuffer == null:
+	if surface_renderer == null or surface_renderer.framebuffer == null or not uses_authored_form("TMapUnit"):
 		return false
 	var dst := surface_renderer.framebuffer.surface
 	# Existing approximation: native BG 997 resolves base 010 with scene modifiers.
@@ -284,7 +284,7 @@ func _load_song_card(game_dir: String, codec: Object, song_code: String) -> void
 
 func render_song_select(game_dir: String, codec: Object, code: String, hovered_id := "",
 		anim_tick := 0, pressed_id := "", publish := true) -> bool:
-	if surface_renderer == null or surface_renderer.framebuffer == null:
+	if surface_renderer == null or surface_renderer.framebuffer == null or not uses_authored_form("TSongSelectMenu"):
 		return false
 	var dst := surface_renderer.framebuffer.surface
 	_backdrop(dst, Color(0.12, 0.16, 0.24))
@@ -416,7 +416,7 @@ func get_album_unlocked_variants(slot_idx: int, unlocked_cgs: Array) -> Array[in
 
 
 func render_album(page_idx: int, hovered_slot: int = -1, viewing_cg_idx: int = -1, good_ends: int = 0, bad_ends: int = 0, unlocked_cgs: Array = [], viewing_variant_idx: int = 0) -> bool:
-	if surface_renderer == null or surface_renderer.framebuffer == null:
+	if surface_renderer == null or surface_renderer.framebuffer == null or not uses_authored_form("TAlbumMenu"):
 		return false
 	var dst := surface_renderer.framebuffer.surface
 
@@ -549,24 +549,15 @@ func release_album(pos: Vector2i, page_idx: int) -> Dictionary:
 
 func set_music_form(form: Dictionary) -> void:
 	_music_authored = form.get("class") == "TMusicSelMenu" and _build(_music, form, "MusicSelPanel")
-	if _music_authored:
-		# Geometry-only callers supply no events. Never substitute actions for
-		# unknown callbacks, or for removed handlers on an authored form.
-		var geometry_only := surface_renderer == null
-		for id in _music.order:
-			if not _music.event_name(id, "OnClick").is_empty():
-				geometry_only = false
-				break
-		if geometry_only:
-			for id: String in Layout.MUSIC:
-				_music.set_state(id, {"OnClick": id + "Click"})
-	else:
-		_music.build(Layout.music(), "MusicSelPanel", "SR/")
-	# 451694 assigns the first row's OnClick to 19 rows, not the 20th placeholder.
-	for i in HyOriginalLayout.MSEL_TOTAL_TRACKS:
-		_music.set_state("BtnSelBgm%d" % i, {"OnClick": "BtnSelBgm0Click"})
+	if not _music_authored:
+		_music.build({}, "MusicSelPanel", "SR/")
+	# Native 451694 shares the authored first row's callback, not another
+	# command selected from geometry or an unrecognized callback.
+	if _music.event_name("BtnSelBgm0", "OnClick") == "BtnSelBgm0Click":
+		for i in HyOriginalLayout.MSEL_TOTAL_TRACKS:
+			_music.set_state("BtnSelBgm%d" % i, {"OnClick": "BtnSelBgm0Click"})
 	_music.set_state("BtnSelBgm19", {"visible": false})
-	_music_actions = _actions(_music, Layout.MUSIC)
+	_music_actions = _actions(_music, MUSIC_ACTIONS)
 	for id in ["NumTrack10", "NumTrack1", "NumMin", "NumSec"]:
 		_music.set_state(id, {"asset": "SR/MusicTimeNum", "zero_pad": true})
 
@@ -579,14 +570,8 @@ func _music_action_rect(id: String) -> Rect2i:
 	return _music.rect(_music_actions.get(id, ""))
 
 
-func _music_display_pos(id: String, fallback: Vector2i) -> Vector2i:
-	var names := {"names": "NamesPanel", "track10": "NumTrack10", "track1": "NumTrack1", "min": "NumMin", "sec": "NumSec"}
-	var rect := _music.rect(names.get(id, ""))
-	return rect.position if rect.has_area() else fallback
-
-
 func render_music_sel(selected_track: int, is_playing: bool, repeat_one: bool, repeat_all: bool, elapsed_sec: float = 0.0, hovered_id: String = "", pressed_id: String = "") -> bool:
-	if surface_renderer == null or surface_renderer.framebuffer == null:
+	if surface_renderer == null or surface_renderer.framebuffer == null or not uses_authored_form("TMusicSelMenu"):
 		return false
 	var dst := surface_renderer.framebuffer.surface
 	_backdrop(dst, Color(0.10, 0.14, 0.22))

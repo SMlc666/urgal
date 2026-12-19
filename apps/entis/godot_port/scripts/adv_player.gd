@@ -75,7 +75,7 @@ var adv_temp_layer: Control
 var adv_temp_canvas: Control
 var adv_temp_controls: Dictionary[int, TextureRect] = {}
 var adv_temp_materials: Dictionary[int, ShaderMaterial] = {}
-var message_label: RichTextLabel
+var runtime_error := ""
 var title_label: Label
 
 # Legacy per-character audio state (independent of modal projection).
@@ -344,10 +344,8 @@ const FontSettings = preload("res://scripts/platform_font_settings.gd")
 const FontProfile = preload("res://scripts/custom_font_profile.gd")
 const AndroidFontShortcut = preload("res://scripts/android_font_shortcut.gd")
 var _font_settings_screen: FontSettings
-var _font_settings_entry: Button
 var _font_revision_on_open := -1
 var _font_settings_pending := false
-var _font_entry_touch_claim := false
 
 
 func _ready() -> void:
@@ -394,7 +392,7 @@ func _android_boot() -> void:
 
 
 func _show_android_import(status: String = "") -> void:
-	message_label.hide()
+
 	if _android_import_screen == null:
 		_android_import_screen = AndroidImportScreen.new()
 		_android_import_screen.name = "AndroidImport"
@@ -436,8 +434,6 @@ func _open_platform_fonts() -> void:
 	_font_revision_on_open = FontProfile.revision()
 	if _android_import_screen != null:
 		_android_import_screen.hide()
-	if _font_settings_entry != null:
-		_font_settings_entry.hide()
 	_font_settings_screen = FontSettings.new()
 	_font_settings_screen.name = "PlatformFonts"
 	_font_settings_screen.z_index = 100
@@ -479,37 +475,10 @@ func _poll_font_shortcut() -> void:
 		_open_platform_fonts()
 
 
-func _sync_platform_font_entry() -> void:
-	if not OS.has_feature("android"):
-		return
+func _service_platform_font_request() -> void:
+	# Only explicit platform shortcuts/settings can open this utility.
 	if _font_settings_pending and _can_open_platform_fonts():
 		_open_platform_fonts.call_deferred()
-	if not _can_open_platform_fonts() or vm == null or _font_settings_screen != null:
-		if _font_settings_entry != null:
-			_font_settings_entry.hide()
-		return
-	var safe := _native_canvas_safe_rect()
-	var layout := _native_canvas_layout()
-	var frame := Rect2(layout.origin, NativeCanvasLayout.LOGICAL_SIZE * layout.x.x)
-	var gutter := frame.position.x - safe.position.x
-	# Screen chrome is drawn only outside the original game canvas.
-	if gutter < 62.0 or safe.size.y < 62.0:
-		if _font_settings_entry != null:
-			_font_settings_entry.hide()
-		return
-	if _font_settings_entry == null:
-		_font_settings_entry = Button.new()
-		_font_settings_entry.name = "PlatformFontsEntry"
-		_font_settings_entry.text = "字体"
-		_font_settings_entry.focus_mode = Control.FOCUS_NONE
-		_font_settings_entry.pressed.connect(func() -> void:
-			if not _native_pointer_commit_canceled:
-				_open_platform_fonts())
-		add_child(_font_settings_entry)
-	_font_settings_entry.position = Vector2(safe.position.x + (gutter - 54.0) * 0.5, safe.end.y - 54.0)
-	_font_settings_entry.size = Vector2(54.0, 44.0)
-	_font_settings_entry.show()
-
 
 func _launch_android_main(imported_root: String) -> void:
 	if runtime_shutdown or not is_inside_tree():
@@ -654,16 +623,7 @@ func _build_ui() -> void:
 		bustup_rects.append(b_rect)
 
 	# Diagnostics are platform status only; never paint gameplay text or controls here.
-	message_label = RichTextLabel.new()
-	message_label.name = "RuntimeStatus"
-	message_label.text = "正在启动剧情引擎，请稍候..."
-	message_label.bbcode_enabled = true
-	message_label.scroll_active = false
-	message_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	message_label.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-	message_label.offset_bottom = 64.0
-	message_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(message_label)
+
 
 	# 5. Video Player Layer
 	_build_mei_player()
@@ -736,23 +696,20 @@ func _object_has_property(target: Object, property_name: String) -> bool:
 	return false
 
 
+func _report_runtime_error(message: String, fatal := false) -> void:
+	# Errors are diagnostics, not invented elements over the authored canvas.
+	if fatal:
+		runtime_error = message
+	push_error("[AdvPlayer] " + message)
+
+
 func _start_engine() -> void:
 	if runtime_shutdown or not is_inside_tree() or host != null or vm != null:
 		return
 	var game_files := _resolve_game_script()
 	csx_script_path = str(game_files.get("script_path", ""))
 	if csx_script_path.is_empty():
-		var checked_paths: Array = game_files.get("attempted_paths", [])
-		var paths_text := ""
-		for path in checked_paths:
-			paths_text += ("\n" if not paths_text.is_empty() else "") + str(path)
-		message_label.text = (
-			"[color=#e06c75]未找到原版脚本 yosuga.csx，播放器未启动。[/color]\n\n"
-			+ "请将游戏资源目录作为命令行参数传入，或设置环境变量 YOSUGA_GAME_DIR。"
-			+ "也可将资源放入 res://assets 或 user://game。\n\n"
-			+ "已检查位置：\n" + paths_text
-		)
-		push_error("[AdvPlayer] yosuga.csx not found; refusing to start the game runtime.")
+		_report_runtime_error("未找到原版脚本，无法启动播放器。", true)
 		return
 	game_dir = str(game_files.get("game_dir", ""))
 	print("[AdvPlayer] Using game resources from: %s" % game_dir)
@@ -767,9 +724,7 @@ func _start_engine() -> void:
 		if use_cotomi_game_saves:
 			var recovery := CsxHostClass.NativeFileCommit.recover(host.save_dir)
 			if not recovery.get("ok", false):
-				message_label.show()
-				message_label.text = "Cotomi 存档恢复失败：%s" % recovery.get("error", "")
-				push_error(message_label.text)
+				_report_runtime_error("Cotomi 存档恢复失败：%s" % recovery.get("error", ""), true)
 				return
 	host.bgm_player = bgm_player
 	if _object_has_property(host, "system_player"):
@@ -796,18 +751,14 @@ func _start_engine() -> void:
 	vm = CsxVMReader.new(host)
 
 	var csx_path := csx_script_path
-	message_label.text = "正在加载脚本: %s ..." % csx_path
 	var load_res := vm.load_csx(csx_path)
 	if not load_res.get("ok", false):
-		message_label.show()
-		message_label.text = "[color=#e06c75]加载脚本失败: %s[/color]" % load_res.get("error", "")
+		_report_runtime_error("加载脚本失败: %s" % load_res.get("error", ""), true)
 		return
 
-	message_label.text = "正在执行脚本初始化..."
 	var pro_res := vm.execute_prologues()
 	if not pro_res.get("ok", false):
-		message_label.show()
-		message_label.text = "[color=#e06c75]Prologue 执行失败: %s[/color]" % pro_res.get("error", "")
+		_report_runtime_error("Prologue 执行失败: %s" % pro_res.get("error", ""), true)
 		return
 
 	# A player launch runs the authored top-level application. Its CSX
@@ -815,31 +766,28 @@ func _start_engine() -> void:
 	if start_in_title:
 		if _begin_native_application("main", "native-application"):
 			is_initialized = true
-			message_label.hide()
+
 		return
 
 	var init_res := vm.call_function_sync("Initialize", [], 500_000)
 	if not init_res.get("ok", false):
-		message_label.show()
-		message_label.text = "[color=#e06c75]Initialize() 失败: %s[/color]" % init_res.get("error", "")
+		_report_runtime_error("Initialize() 失败: %s" % init_res.get("error", ""), true)
 		return
 
 	var setup_res := vm.call_function_sync("SetupAdvScreen", [], 100_000)
 	if not setup_res.get("ok", false):
-		message_label.show()
-		message_label.text = "[color=#e06c75]SetupAdvScreen() 失败: %s[/color]" % setup_res.get("error", "")
+		_report_runtime_error("SetupAdvScreen() 失败: %s" % setup_res.get("error", ""), true)
 		return
 
 	# Shared volumes come from native config; project mute is a separate mixer overlay.
 	_sync_fallback_audio_from_native()
 	_apply_config_state()
 	is_initialized = true
-	message_label.hide()
+
 
 
 	if not _activate_runtime_entry("ScenarioLoop", [start_scenario], "runtime-start"):
-		message_label.show()
-		message_label.text = "[color=#e06c75]无法启动主剧情循环: %s[/color]" % vm.last_error
+		_report_runtime_error("无法启动主剧情循环: %s" % vm.last_error, true)
 		return
 
 	is_running = true
@@ -848,7 +796,7 @@ func _start_engine() -> void:
 
 func _process(delta: float) -> void:
 	run_runtime_frame(delta, Time.get_ticks_usec(), STORY_VM_WORK_USEC)
-	_sync_platform_font_entry()
+	_service_platform_font_request()
 
 
 ## Godot supplies ticks in production. Headless replay can supply the same
@@ -896,7 +844,7 @@ func _run_runtime_frame(delta: float, now_usec: int, work_usec: int) -> void:
 		# subsequent story bytecode before the movie scheduler yields.
 		if vm != null and (not vm.resume_completed_movie_seek() or not vm.resume_completed_movie_transport()):
 			is_running = false
-			push_error(vm.last_error)
+			_report_runtime_error(vm.last_error, true)
 		return
 	if _runtime_is_in_title():
 		if not is_running:
@@ -912,8 +860,7 @@ func _run_runtime_frame(delta: float, now_usec: int, work_usec: int) -> void:
 	var slice := runtime_kernel.run_slice(vm, host, now_usec, steps_per_frame, true, Callable(), Callable(), work_usec)
 	if slice.reason == NativeRuntimeKernel.Stop.ERROR:
 		is_running = false
-		message_label.show()
-		message_label.text = "[color=#e06c75]VM 执行中断: %s[/color]" % vm.last_error
+		_report_runtime_error("VM 执行中断: %s" % vm.last_error, true)
 		print("[AdvPlayer] VM halted with error: ", vm.last_error)
 		return
 	# With the frontend acting as the outer game loop, a normal return from
@@ -1093,17 +1040,6 @@ func _input(event: InputEvent) -> void:
 	if _native_pointer_commit_canceled:
 		_clear_native_pointer_cancel.call_deferred()
 	if event is InputEventMouse and event.device == InputEvent.DEVICE_ID_EMULATION:
-		# A platform gutter button is outside the authored canvas. Its
-		# gesture belongs to Godot GUI, never to the Story touch lease.
-		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
-			if event.pressed:
-				_font_entry_touch_claim = _font_settings_entry != null and _font_settings_entry.is_visible_in_tree() \
-					and _font_settings_entry.get_global_rect().has_point(event.position)
-			elif _font_entry_touch_claim:
-				_font_entry_touch_claim = false
-				return
-		if _font_entry_touch_claim:
-			return
 		last_host_input_was_pointer = true
 		if event is InputEventMouseButton and event.pressed:
 			_native_cancel_visual_frame = null
@@ -1263,7 +1199,6 @@ func _abort_native_touch_capture() -> void:
 
 
 func _clear_native_physical_input() -> void:
-	_font_entry_touch_claim = false
 	_abort_native_touch_capture()
 	if host != null:
 		host.clear_platform_input()
@@ -3465,9 +3400,7 @@ func _begin_native_application(entry: String, context: String) -> bool:
 		_native_application_running = false
 		is_running = false
 		is_title_mode = false
-		if message_label != null:
-			message_label.show()
-			message_label.text = "Entis 兼容性错误：无法启动原版入口 %s。" % entry
+		_report_runtime_error("Entis 兼容性错误：无法启动原版入口 %s。" % entry, true)
 		return false
 	_native_application_running = true
 	is_running = true
@@ -3529,8 +3462,7 @@ func _process_native_application_menu(now_usec: int) -> void:
 	var slice := runtime_kernel.run_slice(vm, host, now_usec, NATIVE_TITLE_STEPS_PER_FRAME, false)
 	if slice.reason == NativeRuntimeKernel.Stop.ERROR:
 		is_running = false
-		message_label.show()
-		message_label.text = "[color=#e06c75]原版入口执行中断: %s[/color]" % vm.last_error
+		_report_runtime_error("原版入口执行中断: %s" % vm.last_error, true)
 		var frames: Array[String] = []
 		for frame: Variant in vm.call_stack:
 			frames.append(str(frame.name))
@@ -5041,9 +4973,7 @@ func _resume_loaded_scenario_from_current_state(context_id: String) -> bool:
 	if vm == null or host == null or not vm.functions.has("ScenarioLoop"):
 		var error_text := "读档后未找到 ScenarioLoop，无法恢复剧情。"
 		push_error("[AdvPlayer] " + error_text)
-		if message_label != null:
-			message_label.show()
-			message_label.text = "[color=#e06c75]%s[/color]" % error_text
+		_report_runtime_error("%s" % error_text, true)
 		is_running = false
 		return false
 	var sc_obj: Variant = vm.globals_by_name.get("scObj", null)
@@ -5052,9 +4982,7 @@ func _resume_loaded_scenario_from_current_state(context_id: String) -> bool:
 	if saved_scenario_call.is_empty():
 		var error_text := "读档未恢复有效的 scObj.scenarioCall，无法继续原存档剧情。"
 		push_error("[AdvPlayer] " + error_text)
-		if message_label != null:
-			message_label.show()
-			message_label.text = "[color=#e06c75]%s[/color]" % error_text
+		_report_runtime_error("%s" % error_text, true)
 		is_running = false
 		return false
 	var current_sc: String = saved_scenario_call
@@ -5062,9 +4990,7 @@ func _resume_loaded_scenario_from_current_state(context_id: String) -> bool:
 	if not _activate_runtime_entry("ScenarioLoop", [current_sc], context_id):
 		var error_text := "读档后无法启动 ScenarioLoop: %s" % vm.last_error
 		push_error("[AdvPlayer] " + error_text)
-		if message_label != null:
-			message_label.show()
-			message_label.text = "[color=#e06c75]%s[/color]" % error_text
+		_report_runtime_error("%s" % error_text, true)
 		is_running = false
 		return false
 	if is_title_mode:
@@ -5138,8 +5064,7 @@ func save_to_slot(slot: int) -> bool:
 		if not _is_valid_save_document(save_path):
 			error_text = "目标存档不存在或内容无效" if error_text.is_empty() else error_text + "；目标存档不存在或内容无效"
 		print("[AdvPlayer] Save to Slot %02d failed: %s" % [slot, error_text])
-		message_label.show()
-		message_label.text = "[color=#e06c75]存档失败: %s[/color]" % error_text
+		_report_runtime_error("存档失败: %s" % error_text)
 		return false
 
 
@@ -5151,8 +5076,7 @@ func load_from_slot(slot: int) -> bool:
 	if _readable_slot_path(slot).is_empty():
 		var error_text := "存档不存在或内容无效: %s" % save_path
 		print("[AdvPlayer] Load from Slot %02d failed: %s" % [slot, error_text])
-		message_label.show()
-		message_label.text = "[color=#e06c75]读档失败: %s[/color]" % error_text
+		_report_runtime_error("读档失败: %s" % error_text)
 		return false
 
 	var res: Dictionary
@@ -5164,8 +5088,7 @@ func load_from_slot(slot: int) -> bool:
 	if not _is_csx_operation_success(res):
 		var error_text := _csx_operation_error(res)
 		print("[AdvPlayer] Load from Slot %02d failed: %s" % [slot, error_text])
-		message_label.show()
-		message_label.text = "[color=#e06c75]读档失败: %s[/color]" % error_text
+		_report_runtime_error("读档失败: %s" % error_text)
 		return false
 
 	print("[AdvPlayer] Successfully loaded from Slot %02d" % slot)

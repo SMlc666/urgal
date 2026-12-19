@@ -131,6 +131,7 @@ func test_panel() -> void:
 	p.vfs.mount_provider("SR", Source.new())
 	p.surface_renderer.configure(p.vfs, p.framebuffer)
 	p.extra_ui_renderer.configure(p.surface_renderer)
+	p.extra_ui_renderer.bind_forms(preload("res://tests/kogado_hy/fixture_extra_forms.gd").get_form)
 	p.engine.vm = held(9)
 	p.open_map_select()
 	check(p.save_slot(0) == ERR_UNAVAILABLE, "map checkpoint still unavailable")

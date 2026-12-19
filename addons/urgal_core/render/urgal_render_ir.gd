@@ -2,7 +2,7 @@ class_name UrgalRenderIR
 extends RefCounted
 
 ## Strict, versioned Render IR validator and deterministic draw-plan normalizer
-## for Stage-1 lockstep differential verification (Siglus wgpu Oracle vs Godot RD).
+## for renderer lockstep verification with a native reference.
 ##
 ## Fail-closed contract: unknown schema versions, unknown fields, unknown enum
 ## names/codes, non-finite floats, and out-of-range values MUST return
@@ -1262,6 +1262,31 @@ static func _sprites_to_pass(sprites: Array, pass_name: String, target: String, 
 		"name": pass_name,
 		"render_target": target,
 	}
+
+
+## JSON uses a float for all numbers in Godot; normalize exact integers
+## before validating the same schema as an in-process dictionary.
+static func normalize_json_draw_plan(json: String) -> Dictionary:
+	var parser := JSON.new()
+	if parser.parse(json) != OK:
+		return _fail("Native core supplied malformed Render IR JSON")
+	return normalize_draw_plan(_exact_json_numbers(parser.data))
+
+
+static func _exact_json_numbers(value: Variant) -> Variant:
+	if value is float and absf(value) < 9007199254740992.0 and value == floorf(value):
+		return int(value)
+	if value is Array:
+		var result: Array = []
+		for item: Variant in value:
+			result.append(_exact_json_numbers(item))
+		return result
+	if value is Dictionary:
+		var result: Dictionary = {}
+		for key: String in value:
+			result[key] = _exact_json_numbers(value[key])
+		return result
+	return value
 
 
 static func normalize_draw_plan(frame: Variant) -> Dictionary:

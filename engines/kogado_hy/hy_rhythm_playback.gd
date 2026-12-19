@@ -6,7 +6,6 @@ const State = KogadoHyMainPlayer.AppState
 const UNITS := HyMusicuController.AUDIO_UNITS_PER_SEC
 
 var host: KogadoHyMainPlayer
-var touch_controls := false
 var pending := false
 var error := ""
 var _request := 0

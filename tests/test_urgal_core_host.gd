@@ -123,8 +123,66 @@ func _test_urgal_core_host() -> void:
 	print("[PASS] UrgalCoreHost lifecycle, VFS overlay, step, input, audio, framebuffer, IR, destroy")
 
 
+class _StepCore extends RefCounted:
+	var payload := ""
+	var flags := UrgalSiglusEngine.IR_DIRTY | UrgalSiglusEngine.FRAME_DIRTY
+	var cpu_reads := 0
+
+	func is_instance_active() -> bool:
+		return true
+
+	func step(_delta_ms: int, _now_ms: int) -> int:
+		return flags
+
+	func acquire_render_ir_json() -> String:
+		return payload
+
+	func acquire_framebuffer_rgba8() -> PackedByteArray:
+		cpu_reads += 1
+		return PackedByteArray([15, 25, 35, 255])
+
+	func get_framebuffer_width() -> int:
+		return 1
+
+	func get_framebuffer_height() -> int:
+		return 1
+
+
+class _RefusingRenderer extends UrgalSiglusGodotRenderer:
+	var calls := 0
+
+	func execute_draw_plan(_plan: Variant, _target_fb: Variant = null) -> Dictionary:
+		calls += 1
+		return {"ok": false, "error": "Renderer cannot present this command"}
+
+
+func _test_ir_step_has_no_fallback() -> void:
+	var engine := UrgalSiglusEngine.new()
+	var mock := _StepCore.new()
+	var refusing := _RefusingRenderer.new()
+	engine.is_booted = true
+	engine.core_host = mock
+	engine.renderer = refusing
+	for payload: String in ["", "{no}", "{}", JSON.stringify({
+		"schema_version": 1, "logical_width": 4, "logical_height": 4, "sprites": [],
+	})]:
+		mock.payload = payload
+		engine.tick(0.016)
+		assert(engine.last_step_flags < 0 and not engine.last_error.is_empty() and mock.cpu_reads == 0,
+			"Missing, invalid or refused IR must not be reported as a successful CPU fallback")
+	assert(refusing.calls == 1, "Valid JSON integers should get as far as the renderer")
+	mock.flags = UrgalSiglusEngine.FRAME_DIRTY
+	engine.tick(0.016)
+	assert(engine.last_step_flags == mock.flags and engine.last_error.is_empty() and mock.cpu_reads == 1,
+		"An explicitly selected native CPU frame remains legal")
+	assert(not UrgalSiglusGodotRenderer.new().set_backend_mode("software").ok,
+		"The production renderer cannot opt into scalar test rendering")
+	_passed_sections += 1
+	print("[PASS] Siglus IR missing, malformed, normalization failure, and render refusal stop the step; CPU mode remains usable")
+
+
 func _test_renderer_2d_blends_clip_wipe_and_fail_closed() -> void:
-	var r: UrgalSiglusGodotRenderer = UrgalSiglusGodotRenderer.new()
+	var r := preload("res://tests/siglus/siglus_reference_renderer.gd").new()
 	r.register_solid_texture("bg_gray", 8, 8, Color(0.5, 0.5, 0.5, 1.0))
 	r.register_solid_texture("fg_half", 4, 4, Color(0.4, 0.2, 0.8, 1.0))
 	r.register_solid_texture("wipe_a", 8, 8, Color(1.0, 0.0, 0.0, 1.0))
@@ -368,11 +426,12 @@ func _initialize() -> void:
 	DirAccess.make_dir_recursive_absolute(_tmp_root)
 
 	_test_urgal_core_host()
+	_test_ir_step_has_no_fallback()
 	_test_renderer_2d_blends_clip_wipe_and_fail_closed()
 	_test_siglus_engine_and_patch_vfs()
 
 	_remove_dir_recursive(_tmp_root)
-	if _passed_sections != 3:
+	if _passed_sections != 4:
 		printerr("Core host regression stopped before all assertions completed")
 		quit(1)
 		return

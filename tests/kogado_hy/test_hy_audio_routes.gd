@@ -1,4 +1,6 @@
 extends SceneTree
+
+const Forms := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
 ## Asset-free SR01 dispatch + player gain regression. Optional original-data
 ## checks use the actual player input and script, not direct mixer commands.
 
@@ -252,6 +254,7 @@ func _title_bgm() -> void:
 	p.engine.game_dir = game_dir
 	p.engine.profile = SrTitleProfile.new()
 	p.engine.vm = SR01ScriptVM.new()
+	Forms.bind_map_and_system(p)
 	p.engine.vm.bgm_volume_pct = 12
 	p.config_state.bgm_vol = 70
 	p.apply_config()

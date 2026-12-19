@@ -1,0 +1,618 @@
+name: Platform Probes CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      probe:
+        description: "Select one generated input, display, codec or save check"
+        type: choice
+        options: [audio, glx, win32, copyarea, wine_input, rgb565, xrecord, directsound, windows_desktop, windows_entis, windows_save]
+        default: win32
+        required: true
+      win32_role_order:
+        description: "Win32 launch order (both roles are still required)"
+        type: choice
+        default: normal-first
+        options: [normal-first, omit-first]
+      wine_gdi_relay:
+        description: "Run the additional Wine GDI relay check"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  route:
+    name: Select asset-free lanes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      hypack: ${{ steps.select.outputs.hypack }}
+      audio: ${{ steps.select.outputs.audio }}
+      glx: ${{ steps.select.outputs.glx }}
+      win32: ${{ steps.select.outputs.win32 }}
+      copyarea: ${{ steps.select.outputs.copyarea }}
+      wine_input: ${{ steps.select.outputs.wine_input }}
+      rgb565: ${{ steps.select.outputs.rgb565 }}
+      xrecord: ${{ steps.select.outputs.xrecord }}
+      directsound: ${{ steps.select.outputs.directsound }}
+      windows_desktop: ${{ steps.select.outputs.windows_desktop }}
+      windows_render: ${{ steps.select.outputs.windows_render }}
+      windows_entis: ${{ steps.select.outputs.windows_entis }}
+      windows_save: ${{ steps.select.outputs.windows_save }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Match changed files and verify the routing policy
+        id: select
+        env:
+          CI_LANE: ${{ inputs.probe }}
+        run: |
+          python3 -B -m unittest discover -s tools -p test_ci_route.py
+          python3 -B tools/ci_route.py platform
+
+  hy-native:
+    needs: route
+    if: ${{ needs.route.outputs.hypack == 'true' }}
+    name: HyPack ASan and UBSan (${{ matrix.machine }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            machine: x86_64
+          - runner: ubuntu-24.04-arm
+            machine: aarch64
+    env:
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build and run the asset-free native Hy codec tests
+        env:
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$EXPECTED_MACHINE"
+          c++ -std=c++20 -O1 -g -Wall -Wextra -fno-omit-frame-pointer \
+            -fno-pie -no-pie -fsanitize=address,undefined -fno-sanitize-recover=all \
+            -Inative/include -Inative/codecs/kogado_hy \
+            native/codecs/kogado_hy/hy_codec.cpp native/tests/test_hy_codec.cpp \
+            -o "$RUNNER_TEMP/test_hy_codec_sanitized"
+          timeout --kill-after=5s 60s "$RUNNER_TEMP/test_hy_codec_sanitized"
+
+  virtual-mixer:
+    needs: route
+    if: ${{ needs.route.outputs.audio == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate topology and PCM refusal controls
+        run: |
+          bash tools/asset_free_ci_guard.sh
+          /usr/bin/python3 -B tools/hosted_audio_fixture/test_check.py
+          /usr/bin/python3 -B tools/hosted_audio_fixture/queue_clock_probe.py --self-test
+      - name: Install signed Ubuntu Wine32, virtual audio and X11 dependencies
+        run: |
+          set -euo pipefail
+          sudo dpkg --add-architecture i386
+          sources="$(mktemp -- "${RUNNER_TEMP}/urgal-noble.XXXXXXXX.sources")"
+          trap 'rm -f -- "$sources"' EXIT
+          # Use Ubuntu's canonical mirror for this job only. Keep the
+          # runner's existing suite, components, and signing keyrings.
+          sed -E 's#https?://azure\.archive\.ubuntu\.com/ubuntu(/)?([[:space:]]|$)#https://archive.ubuntu.com/ubuntu/\2#g' \
+            /etc/apt/sources.list.d/ubuntu.sources > "$sources"
+          test -s "$sources"
+          chmod 644 "$sources"
+          apt_sources=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-
+                       -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          packages=(wine wine32:i386 libpulse0:i386 gcc-mingw-w64-i686-win32 pulseaudio pulseaudio-utils libpulse-dev
+                    xvfb xauth x11-utils xdotool libgl1-mesa-dri libglx-mesa0)
+          sudo timeout --kill-after=10s 90s apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update -qq
+          for attempt in 1 2; do
+            echo "Synthetic audio dependencies: download attempt $attempt/2."
+            if sudo timeout --kill-after=10s 165s apt-get "${apt_sources[@]}" install --download-only \
+                  -y --no-install-recommends "${packages[@]}"; then
+              break
+            else
+              status=$?
+              case "$attempt:$status" in
+                1:100|1:124|1:137) continue ;;
+                *) exit "$status" ;;
+              esac
+            fi
+          done
+          sudo apt-get "${apt_sources[@]}" install --no-download -y --no-install-recommends "${packages[@]}"
+          test "$(dpkg-query -W -f='${Architecture}:${db:Status-Abbrev}' wine32:i386)" = 'i386:ii '
+      - name: Install and verify pinned Godot
+        run: bash apps/entis/godot_port/tools/install_ci_godot.sh
+      - name: Distinguish emitted quiet frames from missing sample data
+        run: |
+          set -eu
+          umask 077
+          work="$(mktemp -d -- "${RUNNER_TEMP}/urgal-quiet-monitor.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          cc -std=c11 -Wall -Wextra -Werror -O2 tools/hosted_audio_fixture/monitor.c -o "$work/monitor" -lpulse
+          "$work/monitor" --self-test
+          /usr/bin/python3 -B tools/hosted_audio_fixture/check_quiet.py --self-test
+          timeout --foreground --kill-after=12s 30s /usr/bin/python3 -B tools/hosted_audio_fixture/check_quiet.py "$work/monitor"
+      - name: Bracket accepted queue positions around an independent generated action
+        run: |
+          set -eu
+          umask 077
+          work="$(mktemp -d -- "${RUNNER_TEMP}/urgal-queue-clock.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          cc -std=c11 -Wall -Wextra -Werror -O2 tools/hosted_audio_fixture/queue_monitor.c -o "$work/queue-monitor" -lpulse
+          cc -std=c11 -Wall -Wextra -Werror -O2 tools/hosted_audio_fixture/queue_player.c -o "$work/queue-player" -lpulse
+          /usr/bin/python3 -B tools/hosted_audio_fixture/check_queue_clock.py --self-test
+          timeout --foreground --kill-after=12s 32s /usr/bin/python3 -B tools/hosted_audio_fixture/check_queue_clock.py "$work/queue-monitor" "$work/queue-player"
+      - name: Verify generated Wine and Godot signals in two private null sinks
+        run: |
+          set -eu
+          umask 077
+          work="$(mktemp -d -- "${RUNNER_TEMP}/urgal-gen-audio.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 \
+            tools/hosted_audio_fixture/fixture.c -o "$work/audio-fixture.exe" -lwinmm -lm
+          file "$work/audio-fixture.exe" | grep -Eq 'PE32 executable .*Intel 80386'
+          timeout --foreground --kill-after=30s 175s /usr/bin/python3 -B tools/hosted_audio_fixture/check.py \
+            "$GODOT_BIN" "$work/audio-fixture.exe"
+
+  synthetic-glx:
+    needs: route
+    if: ${{ needs.route.outputs.glx == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify asset-free checkout and install X11 software renderer
+        run: |
+          bash tools/asset_free_ci_guard.sh
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth libx11-6 libgl1 libglx-mesa0 libgl1-mesa-dri
+      - name: Match current GL back buffer to two independent X11 window reads
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d -- "${RUNNER_TEMP}/urgal-synth-glx.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          export HOME="$work" TMPDIR="$work" XDG_CACHE_HOME="$work" XDG_CONFIG_HOME="$work"
+          export LIBGL_ALWAYS_SOFTWARE=1 LC_ALL=C.UTF-8
+          unset DISPLAY XAUTHORITY WAYLAND_DISPLAY
+          timeout --foreground --kill-after=5s 25s xvfb-run -a -s '-screen 0 640x480x24 +extension GLX -nolisten tcp' \
+            python3 -B tools/hosted_synthetic/check_glx_source.py --generated-only
+
+  synthetic:
+    needs: route
+    if: ${{ needs.route.outputs.win32 == 'true' }}
+    concurrency:
+      group: synthetic-win32-godot-${{ github.ref }}
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify asset-free checkout
+        run: bash tools/asset_free_ci_guard.sh
+      - name: Install real i386 Wine and isolated X11 tools from Ubuntu Noble
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            wine wine32:i386 gcc-mingw-w64-i686-win32 xvfb xauth x11-utils \
+            xdotool libx11-dev libgl1-mesa-dri libglx-mesa0
+          test "$(dpkg-query -W -f='${Architecture}:${db:Status-Abbrev}' wine32:i386)" = 'i386:ii '
+      - name: Install and verify pinned official Godot 4.7
+        run: bash apps/entis/godot_port/tools/install_ci_godot.sh
+      - name: Build and observe the public synthetic fixtures
+        env:
+          SYNTHETIC_WIN32_ROLE_ORDER: ${{ inputs.win32_role_order || (github.event_name == 'pull_request' && 'omit-first' || 'normal-first') }}
+        run: bash tools/hosted_synthetic/run.sh "$GODOT_BIN" "$SYNTHETIC_WIN32_ROLE_ORDER"
+
+  copyarea:
+    needs: route
+    if: ${{ needs.route.outputs.copyarea == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify asset-free checkout and install the qualified Noble Wine revision
+        run: |
+          bash tools/asset_free_ci_guard.sh
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wine=9.0~repack-4build3 wine32:i386=9.0~repack-4build3 libwine:i386=9.0~repack-4build3 gcc-mingw-w64-i686-win32 xvfb xauth x11-utils xdotool libgl1-mesa-dri libglx-mesa0 python3-pil python3-numpy libxtst6 libxres1 libx11-dev libxext-dev
+      - name: Verify the actual generated Wine transfer route and independently read both windows
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d -- "${RUNNER_TEMP}/urgal-copyarea.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          export HOME="$work/home" TMPDIR="$work/tmp" XDG_CACHE_HOME="$work/cache" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" XDG_STATE_HOME="$work/state"
+          mkdir -p -- "$HOME" "$TMPDIR" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
+          export URGAL_SR_DIR='' KOGADO_SR_DIR='' YOSUGA_GAME_DIR=''
+          export LIBGL_ALWAYS_SOFTWARE=1 WINEARCH=win32 WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml=' LC_ALL=C.UTF-8
+          unset DISPLAY XAUTHORITY WAYLAND_DISPLAY
+          cc -std=c11 -Wall -Wextra -Werror -O2 -o "$work/x11-clock-abi" tools/hosted_synthetic/x11_clock_abi.c -lX11 -lXext
+          timeout --foreground --kill-after=5s 10s xvfb-run -a -s '-screen 0 640x480x16 -nolisten tcp'             python3 -X faulthandler -B tools/hosted_synthetic/check_x11_clock_abi.py --smoke "$work/x11-clock-abi"
+          PYTHONPATH=tools/sr_runtime_observer python3 -B -m unittest test_xrecord_copyarea test_xrecord_shm test_x11_request_clock
+          PYTHONPATH=tools/sr_runtime_observer python3 -B tools/hosted_synthetic/test_xrecord_wine_transport.py
+          i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 -mwindows -DSYNTH_COPYAREA -o "$work/wine-gdi.exe" tools/hosted_synthetic/wine_gdi_fixture.c -luser32 -lgdi32
+          file "$work/wine-gdi.exe" | grep -Eq 'PE32 executable .*Intel 80386'
+          timeout --foreground --kill-after=25s 90s python3 -X faulthandler -B tools/hosted_synthetic/check_wine_gdi.py --copyarea "$work"
+
+  synthetic-input:
+    needs: route
+    if: ${{ needs.route.outputs.wine_input == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify asset-free checkout
+        run: bash tools/asset_free_ci_guard.sh
+      - name: Install Ubuntu Wine32 and isolated X11 utilities
+        id: install_wine
+        run: |
+          sudo dpkg --add-architecture i386
+          # Match the qualified Ubuntu 24.04 Wine build used by the other
+          # generated observers. The previous explicit mirror selector stalled
+          # before package transfer; use the runner's normal apt sources.
+          apt_limits=(-o Acquire::Retries=1 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25)
+          packages=(-y --no-install-recommends wine=9.0~repack-4build3 wine32:i386=9.0~repack-4build3 libwine:i386=9.0~repack-4build3 gcc-mingw-w64-i686-win32 xvfb xauth x11-utils xdotool libgl1-mesa-dri libglx-mesa0 python3-pil python3-numpy libxtst6)
+          sudo timeout --kill-after=5s 70s apt-get "${apt_limits[@]}" -o APT::Update::Error-Mode=any update -qq
+          for attempt in 1 2; do
+            echo "Wine input dependencies: download attempt $attempt/2."
+            if sudo timeout --kill-after=5s 115s apt-get "${apt_limits[@]}" install --download-only "${packages[@]}"; then
+              break
+            else
+              status=$?
+              case "$attempt:$status" in
+                1:100|1:124|1:137) continue ;;
+                *) echo 'Wine input dependencies: download failed; no install attempted.' >&2; exit "$status" ;;
+              esac
+            fi
+          done
+          sudo apt-get "${apt_limits[@]}" install --no-download "${packages[@]}"
+          test "$(dpkg-query -W -f='${Architecture}:${db:Status-Abbrev}:${Version}' wine32:i386)" = 'i386:ii :9.0~repack-4build3'
+      - name: Independently check Win32 receipt and the Wine trace
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d -- "${RUNNER_TEMP}/urgal-synth-click.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          export HOME="$work/home" TMPDIR="$work/tmp" XDG_CACHE_HOME="$work/cache" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" XDG_STATE_HOME="$work/state"
+          mkdir -p -- "$HOME" "$TMPDIR" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
+          export URGAL_SR_DIR='' KOGADO_SR_DIR='' YOSUGA_GAME_DIR=''
+          export LIBGL_ALWAYS_SOFTWARE=1 WINEARCH=win32 WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml='
+          export LC_ALL=C.UTF-8
+          unset DISPLAY XAUTHORITY WAYLAND_DISPLAY
+          i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 -mwindows -o "$work/wine-click.exe" tools/hosted_synthetic/wine_click_fixture.c -luser32 -lgdi32
+          file "$work/wine-click.exe" | grep -Eq 'PE32 executable .*Intel 80386'
+          wine --version
+          timeout --foreground --kill-after=35s 165s python3 -B tools/hosted_synthetic/check_wine_input.py "$work"
+      - name: Verify routed Escape and a stable generated panel on private Xvfb
+        if: ${{ !cancelled() && steps.install_wine.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d -- "${RUNNER_TEMP}/urgal-synth-escape.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          export HOME="$work/home" TMPDIR="$work/tmp" XDG_CACHE_HOME="$work/cache" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" XDG_STATE_HOME="$work/state"
+          mkdir -p -- "$HOME" "$TMPDIR" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
+          export URGAL_SR_DIR='' KOGADO_SR_DIR='' YOSUGA_GAME_DIR=''
+          export LIBGL_ALWAYS_SOFTWARE=1 WINEARCH=win32 WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml='
+          export LC_ALL=C.UTF-8
+          unset DISPLAY XAUTHORITY WAYLAND_DISPLAY
+          PYTHONPATH=tools/sr_runtime_observer /usr/bin/python3 -B -m unittest test_xrecord_escape test_opening_escape_stable
+          timeout --foreground --kill-after=30s 100s /usr/bin/python3 -B tools/hosted_synthetic/check_escape_x11.py "$work"
+          mkdir -m 700 -- "$work/letter"
+          PYTHONPATH=tools/sr_runtime_observer /usr/bin/python3 -B -m unittest test_opening_letter_route
+          timeout --foreground --kill-after=30s 100s /usr/bin/python3 -B tools/hosted_synthetic/check_escape_x11.py "$work/letter" mouse
+          PYTHONPATH=tools/sr_runtime_observer /usr/bin/python3 -B -m unittest test_opening_album_exit test_opening_album_atlas test_native_album_held
+          for arm in album-entry album-exit album-exit-focus-loss; do
+            mkdir -m 700 -- "$work/$arm"
+            timeout --foreground --kill-after=30s 100s /usr/bin/python3 -B tools/hosted_synthetic/check_escape_x11.py "$work/$arm" "$arm"
+          done
+      - name: Check the Win32 GDI API result against two independently bound X11 windows
+        if: ${{ !cancelled() && steps.install_wine.outcome == 'success' }}
+        env:
+          SYNTH_GDI_RELAY: >-
+            ${{ inputs.wine_gdi_relay == true ||
+                (github.event_name == 'pull_request' &&
+                 github.event.pull_request.head.repo.full_name == github.repository &&
+                 startsWith(github.head_ref, 'ci/wine-relay-')) }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d -- "${RUNNER_TEMP}/urgal-synth-gdi.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          export HOME="$work/home" TMPDIR="$work/tmp" XDG_CACHE_HOME="$work/cache" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" XDG_STATE_HOME="$work/state"
+          mkdir -p -- "$HOME" "$TMPDIR" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
+          export URGAL_SR_DIR='' KOGADO_SR_DIR='' YOSUGA_GAME_DIR=''
+          export LIBGL_ALWAYS_SOFTWARE=1 WINEARCH=win32 WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml='
+          export LC_ALL=C.UTF-8
+          unset DISPLAY XAUTHORITY WAYLAND_DISPLAY
+          python3 -B tools/hosted_synthetic/check_wine_gdi.py --self-test
+          python3 -B tools/hosted_synthetic/test_wine_gdi_relay.py
+          i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 -mwindows -o "$work/wine-gdi.exe" tools/hosted_synthetic/wine_gdi_fixture.c -luser32 -lgdi32
+          file "$work/wine-gdi.exe" | grep -Eq 'PE32 executable .*Intel 80386'
+          if [[ "$SYNTH_GDI_RELAY" == true ]]; then
+            timeout --foreground --kill-after=35s 95s python3 -B tools/hosted_synthetic/check_wine_gdi.py --relay "$work"
+          else
+            timeout --foreground --kill-after=35s 80s python3 -B tools/hosted_synthetic/check_wine_gdi.py "$work"
+          fi
+
+  rgb565-source:
+    needs: route
+    if: ${{ needs.route.outputs.rgb565 == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify asset-free checkout and install X11 fixtures
+        run: |
+          bash tools/asset_free_ci_guard.sh
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential libx11-dev xvfb xauth x11-utils
+      - name: Verify layout and complete versus unjoined generated source submissions
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d -- "$RUNNER_TEMP/urgal-rgb565.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          export HOME="$work" TMPDIR="$work" LC_ALL=C.UTF-8
+          unset DISPLAY XAUTHORITY WAYLAND_DISPLAY
+          cc -std=c11 -Wall -Wextra -Werror -O2 -pthread tools/hosted_synthetic/x11_rgb565_source.c -lX11 -o "$work/witness"
+          "$work/witness" --self-test
+          touch "$work/empty"
+          timeout --foreground --kill-after=5s 25s xvfb-run -a -s '-screen 0 640x480x16 -nolisten tcp -extension MIT-SHM'             bash -euc '
+              rc=0
+              XAUTHORITY="$1/empty" xdpyinfo >/dev/null 2>&1 || rc=$?
+              test "$rc" = 1
+              "$1/witness" --generated-xvfb
+            ' bash "$work"
+
+  synthetic-pointer:
+    needs: route
+    if: ${{ needs.route.outputs.xrecord == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify asset-free checkout
+        run: bash tools/asset_free_ci_guard.sh
+      - name: Install X11 utilities from the signed Ubuntu Noble archive
+        run: |
+          set -euo pipefail
+          test "$(dpkg --print-architecture)" = amd64
+          . /etc/os-release
+          test "$ID:$VERSION_CODENAME" = ubuntu:noble
+          test -s /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          sources="$(mktemp --suffix=.sources)"
+          trap 'rm -f -- "$sources"' EXIT
+          cat >"$sources" <<'SOURCES'
+          Types: deb
+          URIs: https://archive.ubuntu.com/ubuntu
+          Suites: noble noble-updates
+          Components: main universe
+          Architectures: amd64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+          Types: deb
+          URIs: https://security.ubuntu.com/ubuntu
+          Suites: noble-security
+          Components: main universe
+          Architectures: amd64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          SOURCES
+          chmod 644 "$sources"
+          limits=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-
+                  -o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false
+                  -o APT::Get::AllowUnauthenticated=false -o Acquire::Check-Valid-Until=true
+                  -o Acquire::Retries=1 -o Acquire::https::Timeout=20 -o Acquire::Languages=none)
+          sudo timeout --kill-after=5s 80s apt-get "${limits[@]}" -o APT::Update::Error-Mode=any update -qq
+          # No Wine, emulator or game assets.
+          packages=(-y --no-install-recommends xvfb xauth xdotool x11-utils libx11-6 libxtst6 python3-pil python3-numpy libglx-mesa0 libgl1-mesa-dri)
+          sudo timeout --kill-after=5s 80s apt-get "${limits[@]}" install --download-only "${packages[@]}"
+          sudo timeout --kill-after=5s 35s apt-get "${limits[@]}" install --no-download "${packages[@]}"
+      - name: Verify same-stream XRecord barrier and generated receiver edges
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d -- "${RUNNER_TEMP}/urgal-synthetic-pointer.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -m 700 -- "$work/home" "$work/tmp"
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              URGAL_SR_DIR= KOGADO_SR_DIR= YOSUGA_GAME_DIR= PYTHONPATH=tools/sr_runtime_observer \
+              /usr/bin/python3 -B -m unittest test_opening_a01_batch_pointer_trace
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              URGAL_SR_DIR= KOGADO_SR_DIR= YOSUGA_GAME_DIR= \
+              timeout --kill-after=10s 40s /usr/bin/python3 -B tools/hosted_synthetic/check_xrecord_pointer.py
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              URGAL_SR_DIR= KOGADO_SR_DIR= YOSUGA_GAME_DIR= PYTHONPATH=tools/sr_runtime_observer \
+              /usr/bin/python3 -B -m unittest discover -s tools/hosted_synthetic -p test_generated_key_callback_join.py
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              URGAL_SR_DIR= KOGADO_SR_DIR= YOSUGA_GAME_DIR= \
+              timeout --kill-after=10s 40s /usr/bin/python3 -B tools/hosted_synthetic/check_xrecord_pointer.py --key-callback
+      - name: Compare original-five X11 ownership checks without game data
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d -- "${RUNNER_TEMP}/urgal-synthetic-original-five.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -m 700 -- "$work/home" "$work/tmp"
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              PYTHONPATH=tools/sr_runtime_observer \
+              /usr/bin/python3 -B -m unittest test_opening_a01_original_five_scope
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              PYTHONPATH=tools/sr_runtime_observer \
+              timeout --kill-after=10s 40s /usr/bin/python3 -B tools/hosted_synthetic/check_original_five_scope.py
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              URGAL_SR_DIR= KOGADO_SR_DIR= YOSUGA_GAME_DIR= \
+              timeout --kill-after=10s 40s /usr/bin/python3 -B tools/hosted_synthetic/check_original_five_scope.py --tick-barrier
+      - name: Qualify an owned generated no-input seed handoff
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d -- "${RUNNER_TEMP}/urgal-synthetic-seed.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -m 700 -- "$work/home" "$work/tmp"
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              URGAL_SR_DIR= KOGADO_SR_DIR= YOSUGA_GAME_DIR= \
+              timeout --kill-after=10s 40s /usr/bin/python3 -B -m unittest discover \
+              -s tools/hosted_synthetic -p test_a01_seed_private_channel.py
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              URGAL_SR_DIR= KOGADO_SR_DIR= YOSUGA_GAME_DIR= \
+              timeout --kill-after=10s 40s /usr/bin/python3 -B tools/hosted_synthetic/check_a01_seed_private_channel.py \
+              --fixture-x11 /usr/bin/Xvfb
+      - name: Install and verify pinned official Godot 4.7
+        run: bash apps/entis/godot_port/tools/install_ci_godot.sh
+      - name: Observe actual generated Godot app pixels while the seed pipe waits
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d -- "${RUNNER_TEMP}/urgal-synthetic-godot-seed.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -m 700 -- "$work/home" "$work/tmp"
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              /usr/bin/python3 -B tools/hosted_synthetic/check_godot_seed_drawable.py --self-test
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              timeout --kill-after=10s 45s /usr/bin/python3 -B tools/hosted_synthetic/check_godot_seed_drawable.py \
+              --godot "$GODOT_BIN" --xvfb /usr/bin/Xvfb
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              timeout --kill-after=10s 75s /usr/bin/python3 -B tools/hosted_synthetic/check_godot_seed_drawable.py \
+              --godot "$GODOT_BIN" --xvfb /usr/bin/Xvfb --custody
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              /usr/bin/python3 -B tools/hosted_synthetic/check_port_natural_start.py --self-test
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              timeout --kill-after=10s 40s /usr/bin/python3 -B tools/hosted_synthetic/check_port_natural_start.py \
+              --godot "$GODOT_BIN" --xvfb /usr/bin/Xvfb
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              /usr/bin/python3 -B tools/hosted_synthetic/check_port_pc134_generated.py --self-test
+          env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LC_ALL=C.UTF-8 \
+              timeout --kill-after=10s 55s /usr/bin/python3 -B tools/hosted_synthetic/check_port_pc134_generated.py \
+              --godot "$GODOT_BIN" --xvfb /usr/bin/Xvfb
+
+  diagnostic:
+    needs: route
+    if: ${{ needs.route.outputs.directsound == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify x86 ABI and run the nonplaying DirectSound API probe
+        timeout-minutes: 2
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $wowShell = Join-Path $env:WINDIR 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe'
+          & $wowShell -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_directsound\run.ps1
+          exit $LASTEXITCODE
+
+  canary:
+    needs: route
+    if: ${{ needs.route.outputs.windows_desktop == 'true' }}
+    runs-on: windows-2025
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile the fixture and check synthetic rejection cases
+        timeout-minutes: 1
+        shell: cmd
+        run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1 -SelfcheckOnly
+      - name: Verify the runner's native screen and one owned click
+        timeout-minutes: 1
+        shell: cmd
+        run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1
+      - name: Install the exact native Windows imaging wheel
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          py -3.12 -c 'import struct; assert struct.calcsize("P") == 8'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          py -3.12 -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r tools/sr_runtime_observer/windows_opening_requirements.txt
+      - name: Verify the Python opening adapter on the native desktop
+        timeout-minutes: 1
+        shell: pwsh
+        run: py -3.12 -B tools/sr_runtime_observer/windows_opening_desktop_smoke.py
+      - name: Validate generated opening and cache fixtures
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        shell: pwsh
+        run: py -3.12 -B -m unittest discover -s tools/sr_runtime_observer -p "test_windows_*.py"
+
+  endpoint:
+    needs: route
+    if: ${{ needs.route.outputs.windows_render == 'true' }}
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify a driver-backed endpoint and stock DirectSound
+        shell: pwsh
+        run: ./tools/runtime_compare/windows_render/run.ps1
+
+  codec:
+    needs: route
+    if: ${{ needs.route.outputs.windows_entis == 'true' }}
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build the x64 codec and decode generated media in Godot
+        shell: pwsh
+        run: ./tools/runtime_compare/windows_entis_codec/prepare.ps1 -Root (Join-Path $env:RUNNER_TEMP 'entis-codec-smoke')
+
+  windows-save:
+    needs: route
+    if: ${{ needs.route.outputs.windows_save == 'true' }}
+    name: Windows Godot 4.7 native save replacement (asset-free)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check the source tree before native builds
+        shell: bash
+        run: RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")" bash tools/asset_free_ci_guard.sh
+      - name: Verify protected old bytes and successful native replacement
+        shell: pwsh
+        run: ./tools/runtime_compare/windows_save_contract.ps1 -Scratch (Join-Path $env:RUNNER_TEMP 'urgal-save-contract')

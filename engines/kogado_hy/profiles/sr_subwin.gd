@@ -2,7 +2,7 @@ extends RefCounted
 ## SR's AVG presentation policy. MenuWin and backlog have separate lifetimes;
 ## neither receives events nor paints during an AVG frame.
 const Components := preload("../hy_component_tree.gd")
-const Layout := preload("../hy_original_layout.gd")
+const Layout := preload("sr_original_layout.gd")
 const ACTIONS := {"MesLookClick": "hide", "MesAutoClick": "auto", "MesSkipClick": "skip"}
 const DATE := ["Month1", "Month2", "Day1", "Day2", "DateSep", "Week"]
 const TIME := ["Hour1", "Hour2", "Min1", "Min2", "TimeSep"]

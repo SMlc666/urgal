@@ -1,5 +1,7 @@
 extends SceneTree
 
+const Forms := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
+
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 const ManualWipe := preload("res://tests/kogado_hy/manual_page_wipe.gd")
 const WINDMILL := "SR/FadeMask14_Windmill.bmp"
@@ -181,6 +183,7 @@ func _fixture(p: KogadoHyMainPlayer) -> void:
 	mask.image.fill_rect(Rect2i(400, 0, 240, 480), Color.BLACK)
 	cache[WINDMILL] = mask
 	cache["SR/FadeMask11_Star"] = UrgalSurface.new(640, 480, Color.BLACK)
+	p.surface_renderer.set_title_form(Forms.title())
 	p.enter_title()
 
 

@@ -1,5 +1,7 @@
 extends SceneTree
 
+const Forms := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
+
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 var failures := 0
 
@@ -33,6 +35,8 @@ func _case(game: String) -> void:
 	if game.is_empty():
 		p.engine.profile = SrTitleProfile.new()
 		p.surface_renderer._surface_cache["SR/Cap_Logo"] = UrgalSurface.new(32, 16, Color.WHITE)
+		p.surface_renderer._surface_cache["SR/TitleBack"] = UrgalSurface.new(640, 480, Color8(16, 23, 45))
+		p.surface_renderer.set_title_form(Forms.title())
 		p.enter_title()
 	elif p.boot_game(game) != OK:
 		_check(false, "original boot")

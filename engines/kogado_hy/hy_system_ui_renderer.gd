@@ -36,7 +36,7 @@ func set_subwin_form(form: Dictionary) -> void:
 
 
 func render_menu_win(over_map := false) -> bool:
-	if surface_renderer == null or surface_renderer.framebuffer == null:
+	if surface_renderer == null or surface_renderer.framebuffer == null or not menu_win.uses_authored_form:
 		return false
 	var dst := surface_renderer.framebuffer.surface
 	# AVG MenuWin slides its buttons over the paused scene without darkening
@@ -76,15 +76,14 @@ func title_load_backdrop() -> UrgalSurface:
 
 
 func render_save_load(is_save_mode: bool, slots_meta: Array[Dictionary], scroll_top: int, selected_slot: int, hovered_id: String = "", pressed_id: String = "", backdrop: UrgalSurface = null) -> bool:
-	if surface_renderer == null or surface_renderer.framebuffer == null:
+	if surface_renderer == null or surface_renderer.framebuffer == null or not save_layout.uses_authored_form:
 		return false
 	var dst := surface_renderer.framebuffer.surface
 	var bg_path := "SR/SaveSaveScreen" if is_save_mode else "SR/SaveLoadScreen"
 	var bg := backdrop if not is_save_mode and backdrop != null else surface_renderer.load_surface(bg_path)
-	if bg != null and bg.is_valid():
-		dst.blit_rect(bg, Rect2i(0, 0, mini(640, bg.get_width()), mini(480, bg.get_height())), Vector2i.ZERO)
-	else:
-		dst.fill_rect(Rect2i(0, 0, 640, 480), Color(0.92, 0.94, 0.96, 1.0))
+	if bg == null or not bg.is_valid():
+		return false
+	dst.blit_rect(bg, Rect2i(0, 0, mini(640, bg.get_width()), mini(480, bg.get_height())), Vector2i.ZERO)
 
 	save_layout.paint(dst, surface_renderer.font, is_save_mode, slots_meta, scroll_top, selected_slot, hovered_id, pressed_id)
 	surface_renderer.framebuffer.present()
@@ -104,7 +103,7 @@ func set_config_form(form: Dictionary) -> void:
 
 
 func render_config(cfg: HyConfigState, hovered_id: String = "", publish: bool = true) -> bool:
-	if surface_renderer == null or surface_renderer.framebuffer == null or cfg == null:
+	if surface_renderer == null or surface_renderer.framebuffer == null or cfg == null or not config_layout.uses_authored_form:
 		return false
 	var dst := surface_renderer.framebuffer.surface
 	dst.fill_rect(Rect2i(0, 0, 640, 480), Color(0.95, 0.95, 0.96, 1.0))
@@ -128,7 +127,7 @@ func config_slider_value_at(id: String, logical_x: int) -> int:
 
 func render_backlog(dialogue_log: Array[Dictionary], scroll_offset: int, visible_lines: int = 8,
 		native_history: PackedStringArray = PackedStringArray()) -> bool:
-	if surface_renderer == null or surface_renderer.framebuffer == null:
+	if surface_renderer == null or surface_renderer.framebuffer == null or not backlog.uses_authored_form:
 		return false
 	var dst := surface_renderer.framebuffer.surface
 	# Dark translucent full-screen NovelWin backdrop

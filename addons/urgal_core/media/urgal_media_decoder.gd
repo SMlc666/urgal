@@ -2,7 +2,7 @@ class_name UrgalMediaDecoder
 extends RefCounted
 
 ## Unified cross-engine image & audio container sniffer / decoder for Urgal.
-## Dispatches BMP, PNG, JPEG, WebP, TGA, ERI (Entis), and ADP1 (OKI MSM6258) streams.
+## Handles shared image containers and PCM buffers; game-native formats belong to adapters.
 
 static func detect_format(bytes: PackedByteArray) -> String:
 	if bytes.size() < 4:
@@ -17,10 +17,6 @@ static func detect_format(bytes: PackedByteArray) -> String:
 		if bytes.slice(8, 12).get_string_from_ascii() == "WEBP":
 			return "webp"
 		return "wav"
-	if bytes.size() >= 8 and bytes.slice(0, 5).get_string_from_ascii() == "Entis":
-		return "eri"
-	if bytes.slice(0, 4).get_string_from_ascii() == "ADP1":
-		return "adp1"
 	if bytes.slice(0, 4).get_string_from_ascii() == "OggS":
 		return "ogg"
 	return "unknown"

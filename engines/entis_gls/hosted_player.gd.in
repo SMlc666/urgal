@@ -1,0 +1,50 @@
+extends "res://scripts/adv_player.gd"
+
+## The shared host owns launch and termination, not script layout or tracing.
+signal exit_requested
+
+var resolved_script_path: String
+var entry_baseline := -1
+
+
+func _uses_android_app_shell() -> bool:
+	return false # The application launcher owns file selection.
+
+
+func _parse_arguments() -> void:
+	start_in_title = true # Boot the authored application, not debug scenario execution.
+
+
+func initialize_hosted() -> bool:
+	# The deferred _ready() start also runs on standalone; its host/VM
+	# guard makes a second hosted invocation a no-op.
+	if OS.has_feature("android"):
+		var layout := preload("res://engines/entis_gls/generated/scripts/native_text_layout.gd")
+		layout.host_fallback = preload("res://addons/urgal_core/text/game_fonts.gd").bundled()
+	_start_engine()
+	return is_initialized and is_running and entry_baseline >= 0
+
+
+func _resolve_game_script() -> Dictionary:
+	if resolved_script_path.is_empty() or not FileAccess.file_exists(resolved_script_path):
+		return {}
+	return {"game_dir": game_dir, "script_path": resolved_script_path}
+
+
+func _begin_native_application(entry: String, context: String) -> bool:
+	if not super._begin_native_application(entry, context):
+		return false
+	entry_baseline = vm.executed_instructions
+	return true
+
+
+func executed_entry_instructions() -> int:
+	if runtime_shutdown or vm == null or entry_baseline < 0:
+		return 0
+	return maxi(0, vm.executed_instructions - entry_baseline)
+
+
+func _finish_native_application() -> void:
+	is_running = false
+	if vm.last_error.is_empty():
+		exit_requested.emit()

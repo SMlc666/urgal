@@ -243,9 +243,9 @@ func _ensure_initialized() -> void:
 	add_child(inspector)
 	add_child(audio_mgr)
 	audio_mgr.placement_changed.connect(_apply_vm_channel_gains)
-	saves.configure("symphonic_rain", "user://urgal_saves")
 	tree_exiting.connect(flush_authored_reads)
-	engine.bind_core(vfs, clock, null, input_bus, saves)
+	if not hosted_by_launcher:
+		engine.bind_core(vfs, clock, null, input_bus, saves)
 	surface_renderer.configure(vfs, framebuffer)
 	musicu_renderer.configure(surface_renderer)
 	system_ui_renderer.configure(surface_renderer)
@@ -255,6 +255,7 @@ func _ensure_initialized() -> void:
 
 
 var hosted_by_launcher := false
+var _standalone_install_save_id := ""
 
 
 func _ready() -> void:
@@ -270,6 +271,11 @@ func boot_game(sr_dir: String, patches: Array[UrgalPatchManifest] = []) -> Error
 		_runtime_trace = UrgalRuntimeTrace.begin("hy_port_v1")
 		if _runtime_trace != null:
 			tree_exiting.connect(_runtime_trace.finish, CONNECT_ONE_SHOT)
+	if not hosted_by_launcher and (saves.game_id == "default" or saves.game_id == _standalone_install_save_id):
+		var save_error := saves.configure_installation(engine.get_engine_id(), SrTitleProfile.new().get_game_id(), sr_dir, saves.root_dir)
+		if save_error != OK:
+			return save_error
+		_standalone_install_save_id = saves.game_id
 	_title_presented = false
 	engine.startup_patches = patches
 	var err := engine.boot(sr_dir)
@@ -277,7 +283,7 @@ func boot_game(sr_dir: String, patches: Array[UrgalPatchManifest] = []) -> Error
 		return err
 	_cold_title_entry = true
 	audio_mgr.stop_title_bgm(false) # A successful remount opens a distinct title session.
-	surface_renderer.reset_stage_actor_assets()
+	surface_renderer.clear_game_asset_cache()
 	surface_renderer.blend_codec = engine.codec
 	surface_renderer.set_title_form(engine.get_dfm_form("TTitleMenu"))
 	var subwin := engine.get_dfm_form("TSubWinUnit")
@@ -732,6 +738,9 @@ func _enter_slot_picker(target: AppState, from_state: AppState) -> void:
 
 
 func open_save_menu(from_state: int = AppState.AVG) -> void:
+	if not system_ui_renderer.save_layout.uses_authored_form or surface_renderer.load_surface("SR/SaveSaveScreen") == null:
+		missing_ui("TSaveMenu")
+		return
 	if from_state == AppState.MAP_SELECT:
 		if app_state != AppState.MAP_SELECT or engine.vm == null or not _can_checkpoint_map(engine.vm):
 			return
@@ -749,6 +758,9 @@ func open_save_menu(from_state: int = AppState.AVG) -> void:
 
 
 func open_load_menu(from_state: int = AppState.TITLE) -> void:
+	if not system_ui_renderer.save_layout.uses_authored_form or surface_renderer.load_surface("SR/SaveLoadScreen") == null:
+		missing_ui("TSaveMenu")
+		return
 	if from_state == AppState.MAP_SELECT and (app_state != AppState.MAP_SELECT
 			or avg_menu_open or not _owns_map_menu_wait(engine.vm)):
 		return
@@ -768,7 +780,19 @@ func open_load_menu(from_state: int = AppState.TITLE) -> void:
 	_render_current_state()
 
 
+var ui_feature_error := ""
+
+
+func missing_ui(form: String) -> bool:
+	ui_feature_error = "Unavailable game UI: " + form + " requires the original form resources"
+	push_warning("[HyPlayer] " + ui_feature_error)
+	return false
+
+
 func open_config_menu(from_state: int = AppState.TITLE) -> void:
+	if not system_ui_renderer.config_layout.uses_authored_form:
+		missing_ui("TConfigMenu")
+		return
 	if from_state == AppState.MAP_SELECT and (app_state != AppState.MAP_SELECT
 			or avg_menu_open or not _owns_map_menu_wait(engine.vm)):
 		return
@@ -795,6 +819,9 @@ func _backlog_count() -> int:
 
 
 func open_backlog() -> void:
+	if not system_ui_renderer.backlog.uses_authored_form:
+		missing_ui("TSubWinUnit/NovelWin")
+		return
 	sys_return_state = AppState.AVG
 	avg_menu_open = false
 	var total := _backlog_count()
@@ -819,6 +846,9 @@ func _reset_map_interaction() -> void:
 
 
 func open_map_select() -> void:
+	if not extra_ui_renderer.uses_authored_form("TMapUnit"):
+		missing_ui("TMapUnit")
+		return
 	avg_menu_open = false
 	_reset_map_interaction()
 	app_state = AppState.MAP_SELECT
@@ -847,6 +877,8 @@ func open_song_select(resume_code := "") -> bool:
 
 
 func _open_song_select(resume_code: String, entry_rule: String) -> bool:
+	if not extra_ui_renderer.uses_authored_form("TSongSelectMenu"):
+		return missing_ui("TSongSelectMenu")
 	_forms.clear_song_select_pointer()
 	song_sel_codes = free_play_songs()
 	song_sel_index = maxi(0, song_sel_codes.find(resume_code))
@@ -872,6 +904,9 @@ func _paint_song_selector(publish: bool) -> bool:
 
 
 func open_album_menu() -> void:
+	if not extra_ui_renderer.uses_authored_form("TAlbumMenu"):
+		missing_ui("TAlbumMenu")
+		return
 	extra_ui_renderer.cancel_extra_presses()
 	extra_ui_renderer.clear_album_button_hover()
 	extra_ui_renderer.album_wave.begin(true)
@@ -885,6 +920,9 @@ func open_album_menu() -> void:
 
 
 func open_music_mode() -> void:
+	if not extra_ui_renderer.uses_authored_form("TMusicSelMenu"):
+		missing_ui("TMusicSelMenu")
+		return
 	audio_mgr.stop_title_bgm(true) # 45158E..451590: fade before the idle transport.
 	# 45156C initializes the cursor, repeat mode and transport independently.
 	music_sel_track = 0
@@ -1008,6 +1046,8 @@ func refresh_save_slots_meta() -> void:
 
 
 func start_musicu_session(song_code: String = "SR01", return_to_avg: bool = false) -> bool:
+	if not musicu_renderer.uses_authored_form:
+		return missing_ui("TMusicUnit")
 	# Only a live, matching story wait can select an Event archive. Keep
 	# the same dispatch entry point for host overrides and ordinary PLAY.
 	var mode := 0

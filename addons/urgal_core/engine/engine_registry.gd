@@ -40,3 +40,24 @@ func detect_game(game_dir: String) -> Dictionary:
 			best["details"] = res.get("details", {})
 	best["candidates"] = candidates
 	return best
+
+
+func inspect_mobile_directory(path: String) -> Dictionary:
+	var matched: UrgalEngine
+	for eid: String in list_engine_ids():
+		var candidate := create_engine(eid)
+		if candidate == null or not candidate.matches_mobile_directory(path):
+			continue
+		if matched != null:
+			return {"ok": false, "reason": "这个文件夹中有多款游戏。请单独选择其中一款游戏的目录。"}
+		matched = candidate
+	if matched == null:
+		return {"ok": false, "reason": "没有找到可在移动端打开的游戏。请确认文件已解压，并选择游戏的主目录。"}
+	return matched.validate_mobile_directory(path)
+
+
+func configure_mobile_library(library: Control) -> void:
+	for eid: String in list_engine_ids():
+		var engine := create_engine(eid)
+		if engine != null:
+			engine.install_mobile_library_options(library)

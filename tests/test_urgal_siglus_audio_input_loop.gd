@@ -1,12 +1,12 @@
 extends SceneTree
 
-const _AudioHost = preload("res://addons/urgal_core/audio/urgal_siglus_audio_host.gd")
-const _InputBridge = preload("res://addons/urgal_core/input/urgal_siglus_input_bridge.gd")
-const _Renderer = preload("res://addons/urgal_core/render/urgal_siglus_godot_renderer.gd")
+const _AudioHost = preload("res://engines/siglus/audio/urgal_siglus_audio_host.gd")
+const _InputBridge = preload("res://engines/siglus/input/urgal_siglus_input_bridge.gd")
+const _Renderer = preload("res://engines/siglus/render/urgal_siglus_godot_renderer.gd")
 
 ## End-to-end Godot 4.7 verification of:
 ## 1. UrgalSiglusInputBridge (InputEventKey / MouseButton / MouseMotion -> UrgalCoreHost.push_input_event)
-## 2. UrgalSiglusAudioHost (AudioStreamGenerator + AudioStreamPlayer + UrgalSampleAudioClock + PCM metrics)
+## 2. UrgalSiglusAudioHost (AudioStreamGenerator + AudioStreamPlayer + consumed sample count + PCM metrics)
 ## 3. UrgalSiglusGodotRenderer Vulkan RenderingDevice execution (when --backend rd_vulkan)
 
 
@@ -94,7 +94,11 @@ func _run() -> void:
 		_fail("unexpected event type codes: %s" % str(core.events))
 		return
 
-	# 2. Audio host test: AudioStreamGenerator + AudioStreamPlayer + UrgalSampleAudioClock
+	# 2. Audio host test: AudioStreamGenerator + AudioStreamPlayer
+	var sanitized := _AudioHost.interleaved_f32_to_stereo_frames(PackedFloat32Array([NAN, INF, -INF, 0.25, 2.0, -2.0]))
+	if sanitized != PackedVector2Array([Vector2.ZERO, Vector2(0.0, 0.25), Vector2(1.0, -1.0)]):
+		_fail("nonfinite PCM must be silenced before limiting finite samples")
+		return
 	var audio_host := _AudioHost.new()
 	audio_host.configure(48000, 0.25)
 	var player := AudioStreamPlayer.new()
@@ -104,6 +108,11 @@ func _run() -> void:
 	await process_frame
 	var playback: AudioStreamGeneratorPlayback = player.get_stream_playback() as AudioStreamGeneratorPlayback
 
+	if playback == null:
+		_fail("generator playback was not bound")
+		return
+	# Queue a single burst without yielding the Dummy software mixer. Queued
+	# frames are not allowed to jump the sample position ahead.
 	for _tick in range(4):
 		var stats: Dictionary = audio_host.pump_from_core_host(core, 256, playback)
 		if not bool(stats.get("ok", false)):
@@ -120,8 +129,13 @@ func _run() -> void:
 	if peak <= 0.1 or rms <= 0.05:
 		_fail("audio PCM waveform too quiet or silent: peak=%.4f rms=%.4f" % [peak, rms])
 		return
-	if sample_pos < 1024:
-		_fail("UrgalSampleAudioClock did not advance: sample_pos=%d" % sample_pos)
+	if sample_pos < 0 or sample_pos >= pushed_total:
+		_fail("sample position counted enqueued frames as consumed: %d / %d" % [sample_pos, pushed_total])
+		return
+	await create_timer(0.15).timeout
+	sample_pos = audio_host.get_sample_position()
+	if sample_pos != pushed_total:
+		_fail("software mixer did not consume the queued burst: %d / %d" % [sample_pos, pushed_total])
 		return
 
 	# 3. Real Vulkan RenderingDevice GPU sanity check when requested

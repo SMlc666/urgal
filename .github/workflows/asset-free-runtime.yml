@@ -41,6 +41,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Reject unreviewed new tools
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 -B ../../tools/check_ci_layout.py --compare-base "$PR_BASE_SHA"
+
       - name: Select quick guards and full regression
         id: select
         env:
@@ -66,6 +72,11 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
+
+      - name: Require pinned actions and shared architecture boundaries
+        run: |
+          python3 -B ../../tools/check_ci_layout.py
+          python3 -B -m unittest discover -s ../../tools -p test_ci_route.py
 
       - name: Test canonical Entis Core staging
         run: python3 ../../tests/test_prepare_entis.py
@@ -397,3 +408,52 @@ jobs:
           if [[ "$RUN_CODEC_SANITIZERS" == true ]]; then
             echo 'Codec ASan/UBSan and native ARM64 comparisons passed.'
           fi
+
+  build-and-test:
+    if: ${{ github.event_name == 'push' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'workflow_dispatch' && inputs.regression_mode == 'full-regression') }}
+    defaults:
+      run:
+        working-directory: .
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify asset-free checkout
+        run: bash tools/asset_free_ci_guard.sh
+      - name: Restore pinned Godot 4.7 archive cache
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/yzk2godot-godot-4.7
+          key: godot-4.7-linux-x86_64-0b1a6c54c2c619c12e169fe9241edda4b81080b519451cec2984bf0d2c6cb73c
+      - name: Install and verify pinned official Godot 4.7
+        run: bash apps/entis/godot_port/tools/install_ci_godot.sh
+      - name: Test the private comparison tool with synthetic media
+        run: |
+          # All fixture dependencies come from the signed Ubuntu archives.
+          # Do not query preinstalled vendor feeds for this job.
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${apt_sources[@]}" update -qq
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends build-essential cmake python3-pil python3-numpy ffmpeg xvfb xauth libgl1-mesa-dri libglx-mesa0
+          /usr/bin/python3 -m unittest discover -s tests -p test_compare_checkpoints.py
+          /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_opening_audio_replay.py
+          /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_hosted_opening.py
+          /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_opening_c10_phase.py
+          /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_opening_a01_port_five_graphical.py
+          /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_hosted_opening_port_five.py
+          /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_opening_free_play_passive_l.py
+          /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_hosted_free_play_passive_l.py
+          timeout 15s /usr/bin/python3 -B tools/sr_runtime_observer/test_owned_surface_epoch_stop.py
+          /usr/bin/python3 -B apps/entis/godot_port/tests/compare_render_pixels_test.py
+      - name: Build native code and run Urgal and Kogado asset-free checks
+        run: bash tools/run_urgal_asset_free_ci.sh "$GODOT_BIN"
+      - name: Verify Hy title mouse ownership on the X11 display backend
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          HY_REQUIRE_DISPLAY: "1"
+        run: |
+          timeout --kill-after=5s 60s xvfb-run -a --server-args="-screen 0 1280x960x24" \
+            "$GODOT_BIN" --display-driver x11 --audio-driver Dummy --path . \
+            --script res://tests/test_hy_title_music_visibility.gd

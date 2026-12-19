@@ -1,7 +1,7 @@
 extends SceneTree
 ## Probe the SR initializer boundary using the same mutations against recovered
 ## forms and, optionally, private forms scanned by the actual player.
-const Layout := preload("res://engines/kogado_hy/hy_extra_layout.gd")
+const Layout := preload("res://tests/kogado_hy/fixture_extra_forms.gd")
 var failures := 0
 var forms := {}
 
@@ -96,6 +96,9 @@ func _run() -> void:
 	_check(r.press_map(overlap, mask, 8) == 8 and r.release_map(overlap, mask, -1) == 8, "Transparent release inside captured bounds")
 	r.press_map(overlap, mask, 8)
 	_check(r.release_map(overlap, 1 << 5, 8) == -1, "Mask deactivation invalidates capture")
+	r.bind_forms(Callable())
+	_check(not r.uses_authored_form("TSongSelectMenu") and r.hit_test_song_select(moved.get_center()).is_empty()
+		and not r.render_song_select(game, player.engine.codec, "SR01"), "Absent forms neither pick nor paint old or synthetic controls")
 	player.free()
 	print("Hy Extra tree failures=", failures)
 	quit(int(failures != 0))

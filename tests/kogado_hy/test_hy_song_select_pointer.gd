@@ -80,7 +80,7 @@ func _case(game: String) -> void:
 	_expect(p.system_data.unlocked_bgm == [1], "fresh SRSys grants SR01 and nothing else")
 	p.open_song_select()
 	var renderer := p.extra_ui_renderer
-	_expect(renderer.uses_authored_form("TSongSelectMenu") == live, "song input uses the intended form source")
+	_expect(renderer.uses_authored_form("TSongSelectMenu"), "song input uses the intended form source")
 	var next_point := Vector2(renderer.component_rect("TSongSelectMenu", "BtnNext").get_center())
 	var back_point := Vector2(renderer.component_rect("TSongSelectMenu", "BtnBack").get_center())
 	var play_point := Vector2(renderer.component_rect("TSongSelectMenu", "BtnPlay").get_center())

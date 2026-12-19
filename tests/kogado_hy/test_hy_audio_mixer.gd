@@ -1,4 +1,6 @@
 extends SceneTree
+
+const Forms := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
 ## AudioEffectCapture observes the real Godot mix, not playback calls or stream
 ## metadata. The four independent fixture tones are generated at the mixer rate.
 ## This tests the headless software mixer, not sound hardware or latency.
@@ -154,7 +156,8 @@ func _player(base: String) -> KogadoHyMainPlayer:
 	p.vfs.mount_provider("SR", Art.new())
 	p.vfs.mount_directory("EvSE", base.path_join("EvSE"))
 	p.vfs.mount_directory("Script", base.path_join("Script"))
-	p.surface_renderer.set_title_form(HyDfmLoader.parse_tpf0_bytes(TitleFixture.form_bytes()))
+	Forms.supply_title_modal_art(p)
+	p.surface_renderer.set_title_form(Forms.with_title_modals(HyDfmLoader.parse_tpf0_bytes(TitleFixture.form_bytes())))
 	p.config_state.bgm_vol = 100
 	p.apply_config()
 	return p

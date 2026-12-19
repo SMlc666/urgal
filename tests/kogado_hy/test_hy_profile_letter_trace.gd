@@ -42,7 +42,7 @@ func _run() -> void:
 	var path := folder.path_join("sr")
 	FIXTURE._make_fixture(path)
 	var host := LAUNCHER.instantiate() as UrgalLauncher
-	host.hy_save_root = folder.path_join("saves")
+	host.save_root = folder.path_join("saves")
 	root.add_child(host)
 	if not host.boot_game_dir(path).ok:
 		quit(1)

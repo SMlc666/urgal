@@ -1,7 +1,7 @@
 extends SceneTree
 
 const S = KogadoHyMainPlayer.AppState
-const MD := preload("res://engines/kogado_hy/hy_musicu_binding.gd")
+const Form := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
 const WAIT_ATLAS := Color8(64, 77, 88)
 const PROGRAM := Color8(200, 100, 60)
 const KEYED := Color8(130, 40, 80)
@@ -55,11 +55,11 @@ func key(p: KogadoHyMainPlayer, value: Key) -> void:
 
 func _form() -> Dictionary:
 	return {"class":"TMusicUnit", "children":[
-		MD._panel("MusicPanel", Vector2i.ZERO, Vector2i(640, 480), ""),
-		MD._panel("BGPanel", Vector2i.ZERO, Vector2i(640, 480), "MusicPanel", 1, "BGPanelDraw"),
-		MD._panel("Curtain00", Vector2i(0, 35), Vector2i(6, 4), "MusicPanel", 3),
-		MD._panel("TitleP", Vector2i(500, 25), Vector2i(7, 5)),
-		MD._panel("FrameTop", Vector2i(10, 10), Vector2i(12, 12)),
+		Form._panel("MusicPanel", Vector2i.ZERO, Vector2i(640, 480), ""),
+		Form._panel("BGPanel", Vector2i.ZERO, Vector2i(640, 480), "MusicPanel", 1, "BGPanelDraw"),
+		Form._panel("Curtain00", Vector2i(0, 35), Vector2i(6, 4), "MusicPanel", 3),
+		Form._panel("TitleP", Vector2i(500, 25), Vector2i(7, 5)),
+		Form._panel("FrameTop", Vector2i(10, 10), Vector2i(12, 12)),
 	]}
 
 

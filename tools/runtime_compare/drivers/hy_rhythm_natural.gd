@@ -36,7 +36,7 @@ func _run() -> void:
 
 	root.size = Vector2i(640, 480)
 	_host = LAUNCHER.instantiate() as UrgalLauncher
-	_host.hy_save_root = saves
+	_host.save_root = saves
 	root.add_child(_host)
 	if not _host.boot_game_dir(game).ok or not _host.active_player is KogadoHyMainPlayer:
 		_end("boot")
