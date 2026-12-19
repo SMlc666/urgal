@@ -13,7 +13,7 @@ const UrgalSampleAudioClockScript = preload("res://addons/urgal_core/audio/sampl
 var sample_rate: int = 48000
 var buffer_length_sec: float = 0.25
 var stream: AudioStreamGenerator = null
-var clock: UrgalSampleAudioClock = null
+var clock: RefCounted = null
 
 var _total_frames_pushed: int = 0
 var _last_peak: float = 0.0
@@ -50,6 +50,10 @@ func get_last_rms() -> float:
 
 func get_underrun_count() -> int:
 	return _underrun_count
+
+
+func get_sample_position() -> int:
+	return int(clock.get_sample_position()) if clock != null else 0
 
 
 static func interleaved_f32_to_stereo_frames(pcm: PackedFloat32Array) -> PackedVector2Array:

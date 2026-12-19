@@ -13,7 +13,7 @@ const EVENT_TYPE_POINTER_WHEEL: int = 3
 const EVENT_TYPE_KEY_DOWN: int = 4
 const EVENT_TYPE_KEY_UP: int = 5
 
-var input_bus: UrgalInputBus = null
+var input_bus: RefCounted = null
 var logical_width: float = 640.0
 var logical_height: float = 480.0
 var viewport_width: float = 640.0

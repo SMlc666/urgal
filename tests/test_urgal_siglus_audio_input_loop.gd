@@ -111,7 +111,7 @@ func _run() -> void:
 	var pushed_total: int = audio_host.get_total_frames_pushed()
 	var peak: float = audio_host.get_last_peak()
 	var rms: float = audio_host.get_last_rms()
-	var sample_pos: int = audio_host.clock.get_sample_position()
+	var sample_pos: int = audio_host.get_sample_position()
 	if pushed_total < 1024:
 		_fail("expected >= 1024 pushed audio frames, got %d" % pushed_total)
 		return
