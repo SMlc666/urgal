@@ -150,6 +150,170 @@ fn make_sprite_mask(w: u32, h: u32) -> RgbaImage {
     }
 }
 
+
+/// Decode a deterministic 64x48 YUV420p (I420) SMPTE-style video frame into BT.601 RGBA8,
+/// matching Siglus OMV / Theora movie frame upload into `ImageManager`.
+fn make_video_yuv420_frame(width: u32, height: u32) -> RgbaImage {
+    let w = width as usize;
+    let h = height as usize;
+    let uv_w = w / 2;
+    let uv_h = h / 2;
+    let mut y_plane = vec![16u8; w * h];
+    let mut u_plane = vec![128u8; uv_w * uv_h];
+    let mut v_plane = vec![128u8; uv_w * uv_h];
+
+    // 4 vertical color bars + bottom luminance ramp in YUV420p.
+    let bars: [(u8, u8, u8); 4] = [
+        (210, 128, 128), // light gray
+        (180, 44, 142),  // yellow
+        (145, 166, 44),  // cyan
+        (107, 84, 212),  // crimson
+    ];
+    for py in 0..h {
+        for px in 0..w {
+            let idx = (px * 4 / w).min(3);
+            let y_val = if py >= h * 3 / 4 {
+                (16 + (px * 219 / w.max(1))) as u8
+            } else {
+                bars[idx].0
+            };
+            y_plane[py * w + px] = y_val;
+        }
+    }
+    for uy in 0..uv_h {
+        for ux in 0..uv_w {
+            let idx = (ux * 4 / uv_w.max(1)).min(3);
+            let (u_val, v_val) = if uy >= uv_h * 3 / 4 {
+                (128, 128)
+            } else {
+                (bars[idx].1, bars[idx].2)
+            };
+            u_plane[uy * uv_w + ux] = u_val;
+            v_plane[uy * uv_w + ux] = v_val;
+        }
+    }
+
+    let mut img = RgbaImage::new(width, height);
+    for py in 0..h {
+        for px in 0..w {
+            let y = f32::from(y_plane[py * w + px]) - 16.0;
+            let u = f32::from(u_plane[(py / 2) * uv_w + (px / 2)]) - 128.0;
+            let v = f32::from(v_plane[(py / 2) * uv_w + (px / 2)]) - 128.0;
+            let r = (1.164 * y + 1.596 * v).round().clamp(0.0, 255.0) as u8;
+            let g = (1.164 * y - 0.392 * u - 0.813 * v)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let b = (1.164 * y + 2.017 * u).round().clamp(0.0, 255.0) as u8;
+            img.put_pixel(px as u32, py as u32, Rgba([r, g, b, 255]));
+        }
+    }
+    img
+}
+
+/// Rasterize real TrueType base text + Ruby (furigana) annotations through upstream
+/// `siglus_scene_vm::text_render::TextRenderer::render_positioned_glyphs_into`.
+fn build_real_ruby_text_image(images: &mut ImageManager) -> ImageHandle {
+    let font_candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    ];
+    for candidate in font_candidates {
+        if Path::new(candidate).is_file() {
+            let _ = game_fs::add_host_font_path(candidate);
+            break;
+        }
+    }
+    let mut renderer = TextRenderer::new();
+    let _loaded = renderer.load_for_project(Path::new("."));
+
+    let base_style = TextStyle {
+        color: (255, 255, 255),
+        shadow_color: (16, 16, 24),
+        fuchi_color: (0, 0, 0),
+        shadow_mode: 3,
+        shadow: true,
+        fuchi: true,
+        bold: false,
+    };
+    let ruby_style = TextStyle {
+        color: (255, 224, 96),
+        shadow_color: (0, 0, 0),
+        fuchi_color: (24, 16, 0),
+        shadow_mode: 2,
+        shadow: false,
+        fuchi: true,
+        bold: false,
+    };
+
+    let glyphs = vec![
+        // Ruby (furigana) row centered directly above base characters
+        PositionedTextGlyph {
+            ch: 'r',
+            x: 8,
+            y: 6,
+            size: 9.0,
+            vertical: false,
+            style: ruby_style,
+        },
+        PositionedTextGlyph {
+            ch: 'u',
+            x: 16,
+            y: 6,
+            size: 9.0,
+            vertical: false,
+            style: ruby_style,
+        },
+        PositionedTextGlyph {
+            ch: 'b',
+            x: 24,
+            y: 6,
+            size: 9.0,
+            vertical: false,
+            style: ruby_style,
+        },
+        PositionedTextGlyph {
+            ch: 'y',
+            x: 32,
+            y: 6,
+            size: 9.0,
+            vertical: false,
+            style: ruby_style,
+        },
+        // Base text row with outline (fuchi) + shadow
+        PositionedTextGlyph {
+            ch: 'A',
+            x: 6,
+            y: 18,
+            size: 18.0,
+            vertical: false,
+            style: base_style,
+        },
+        PositionedTextGlyph {
+            ch: 'B',
+            x: 22,
+            y: 18,
+            size: 18.0,
+            vertical: false,
+            style: base_style,
+        },
+        PositionedTextGlyph {
+            ch: 'C',
+            x: 38,
+            y: 18,
+            size: 18.0,
+            vertical: false,
+            style: base_style,
+        },
+    ];
+
+    if let Some(rendered) = renderer.render_positioned_glyphs_into(images, None, &glyphs, 60, 42) {
+        rendered.image
+    } else {
+        images.insert_image(make_glyph_bitmap())
+    }
+}
+
 fn make_glyph_bitmap() -> RgbaImage {
     const GW: u32 = 16;
     const GH: u32 = 16;
@@ -596,8 +760,57 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
     };
     emote_sp_b.alpha_blend = true;
     let f15_sprites = vec![
-        RenderSprite::with_sorter(None, None, 0, 0, full_bg),
+        RenderSprite::with_sorter(None, None, 0, 0, full_bg.clone()),
         RenderSprite::with_sorter(None, None, 1, 1, emote_sp_b),
+    ];
+
+    // Frame 16: YUV420p -> BT.601 RGBA8 movie video frame + translucent HUD subtitle overlay.
+    let video_handle = images.insert_image(make_video_yuv420_frame(WIDTH, HEIGHT));
+    handles.push(video_handle.clone());
+    let video_bg = Sprite {
+        visible: true,
+        fit: SpriteFit::FullScreen,
+        image_id: Some(video_handle),
+        blend: SpriteBlend::Normal,
+        ..Sprite::default()
+    };
+    let mut subtitle_bar = make_rect_sprite(
+        images.solid_rgba((12, 18, 36, 255)),
+        4,
+        34,
+        56,
+        10,
+        SpriteBlend::Normal,
+    );
+    subtitle_bar.tr = 200;
+    subtitle_bar.dst_clip = Some(ClipRect {
+        left: 6,
+        top: 34,
+        right: 58,
+        bottom: 44,
+    });
+    if let Some(id) = subtitle_bar.image_id.clone() {
+        handles.push(id);
+    }
+    let f16_sprites = vec![
+        RenderSprite::with_sorter(None, None, 0, 0, video_bg),
+        RenderSprite::with_sorter(None, None, 1, 1, subtitle_bar),
+    ];
+
+    // Frame 17: Real upstream TextRenderer (TrueType) base glyphs + Ruby (furigana) layout.
+    let ruby_handle = build_real_ruby_text_image(&mut images);
+    handles.push(ruby_handle.clone());
+    let mut ruby_sp = make_rect_sprite(ruby_handle, 2, 3, 60, 42, SpriteBlend::Normal);
+    ruby_sp.tr = 255;
+    ruby_sp.dst_clip = Some(ClipRect {
+        left: 2,
+        top: 3,
+        right: 62,
+        bottom: 45,
+    });
+    let f17_sprites = vec![
+        RenderSprite::with_sorter(None, None, 0, 0, full_bg),
+        RenderSprite::with_sorter(None, None, 1, 1, ruby_sp),
     ];
 
     let frames = vec![
@@ -629,6 +842,8 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
         RenderFrame::ordinary(f13_sprites),
         RenderFrame::ordinary(f14_sprites),
         RenderFrame::ordinary(f15_sprites),
+        RenderFrame::ordinary(f16_sprites),
+        RenderFrame::ordinary(f17_sprites),
     ];
 
     (images, handles, frames)

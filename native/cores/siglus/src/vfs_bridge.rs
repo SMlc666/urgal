@@ -183,6 +183,11 @@ pub struct UrgalVfsClient {
     table: UrgalVfsV1,
 }
 
+// SAFETY: `UrgalVfsV1` function pointers and `ctx` are host-provided callbacks
+// synchronized by the owning `UrgalCoreInstance` mutex.
+unsafe impl Send for UrgalVfsClient {}
+unsafe impl Sync for UrgalVfsClient {}
+
 impl UrgalVfsClient {
     /// Construct a validated VFS client from a raw `UrgalVfsV1` pointer.
     ///
@@ -378,5 +383,176 @@ impl UrgalVfsClient {
             return Err(VfsError::Io(rc));
         }
         Ok(())
+    }
+}
+
+
+impl UrgalVfsClient {
+    pub fn write_all(&self, rel_path: &str, bytes: &[u8]) -> Result<(), VfsError> {
+        let c_path = sanitize_rel_path(rel_path, false)?;
+        let write_fn = self.table.write_all.ok_or(VfsError::Unsupported)?;
+        // SAFETY: `c_path` is NUL-terminated and `bytes` is readable for `bytes.len()`.
+        let rc = unsafe { write_fn(self.table.ctx, c_path.as_ptr(), bytes.as_ptr(), bytes.len()) };
+        if rc != 0 {
+            return Err(VfsError::Io(rc));
+        }
+        Ok(())
+    }
+}
+
+/// Bridges `UrgalVfsClient` (including Android SAF `content://` virtual roots)
+/// directly into upstream `game_fs::GameFsProvider`.
+pub struct UrgalGameFsAdapter {
+    client: std::sync::Arc<UrgalVfsClient>,
+    virtual_root: String,
+}
+
+impl UrgalGameFsAdapter {
+    pub fn new(client: std::sync::Arc<UrgalVfsClient>, virtual_root: impl Into<String>) -> Self {
+        let root = virtual_root
+            .into()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_owned();
+        Self {
+            client,
+            virtual_root: root,
+        }
+    }
+
+    fn to_rel_path(&self, path: &std::path::Path) -> Result<String, std::io::Error> {
+        let raw = path.to_string_lossy().replace('\\', "/");
+        let trimmed = raw.trim_end_matches('/');
+        if trimmed == self.virtual_root || trimmed.is_empty() || trimmed == "." {
+            return Ok(String::new());
+        }
+        if !self.virtual_root.is_empty()
+            && let Some(rest) = trimmed.strip_prefix(&self.virtual_root)
+        {
+            if rest.is_empty() {
+                return Ok(String::new());
+            }
+            if let Some(rel) = rest.strip_prefix('/') {
+                return Ok(rel.to_owned());
+            }
+        }
+        Ok(trimmed.trim_start_matches('/').to_owned())
+    }
+
+    fn vfs_err_to_io(err: VfsError) -> std::io::Error {
+        match err {
+            VfsError::InvalidPath(msg) => {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, msg)
+            }
+            VfsError::InvalidAbi => {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid VFS ABI")
+            }
+            VfsError::Unsupported => {
+                std::io::Error::new(std::io::ErrorKind::Unsupported, "VFS operation unsupported")
+            }
+            VfsError::TooLarge => {
+                std::io::Error::new(std::io::ErrorKind::FileTooLarge, "VFS file too large")
+            }
+            VfsError::Io(code) => {
+                std::io::Error::new(std::io::ErrorKind::NotFound, format!("VFS io error {code}"))
+            }
+        }
+    }
+}
+
+impl game_fs::GameFsProvider for UrgalGameFsAdapter {
+    fn read(&self, path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+        let rel = self.to_rel_path(path)?;
+        self.client.read_all(&rel).map_err(Self::vfs_err_to_io)
+    }
+
+    fn write(&self, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+        let rel = self.to_rel_path(path)?;
+        self.client.write_all(&rel, bytes).map_err(Self::vfs_err_to_io)
+    }
+
+    fn create_dir_all(&self, _path: &std::path::Path) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn remove_file(&self, _path: &std::path::Path) -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "remove_file unsupported on UrgalVfsV1",
+        ))
+    }
+
+    fn remove_dir_all(&self, _path: &std::path::Path) -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "remove_dir_all unsupported on UrgalVfsV1",
+        ))
+    }
+
+    fn read_dir(&self, path: &std::path::Path) -> std::io::Result<game_fs::ReadDir> {
+        let rel = self.to_rel_path(path)?;
+        let entries = self.client.list_dir(&rel).map_err(Self::vfs_err_to_io)?;
+        let base = if self.virtual_root.is_empty() {
+            std::path::PathBuf::from(&rel)
+        } else if rel.is_empty() {
+            std::path::PathBuf::from(&self.virtual_root)
+        } else {
+            std::path::PathBuf::from(format!("{}/{rel}", self.virtual_root))
+        };
+        let out: Vec<std::io::Result<game_fs::DirEntry>> = entries
+            .into_iter()
+            .map(|e| {
+                let child_path = base.join(&e.name);
+                Ok(game_fs::DirEntry::new(
+                    child_path,
+                    e.name,
+                    e.kind == VfsKind::Dir,
+                ))
+            })
+            .collect();
+        Ok(out.into_iter())
+    }
+
+    fn is_file(&self, path: &std::path::Path) -> bool {
+        let Ok(rel) = self.to_rel_path(path) else {
+            return false;
+        };
+        self.client.file_exists(&rel)
+    }
+
+    fn is_dir(&self, path: &std::path::Path) -> bool {
+        let Ok(rel) = self.to_rel_path(path) else {
+            return false;
+        };
+        if rel.is_empty() {
+            return true;
+        }
+        matches!(
+            self.client.stat(&rel).map(|st| VfsKind::from_raw(st.kind)),
+            Ok(VfsKind::Dir)
+        )
+    }
+
+    fn file_len(&self, path: &std::path::Path) -> std::io::Result<u64> {
+        let rel = self.to_rel_path(path)?;
+        let st = self.client.stat(&rel).map_err(Self::vfs_err_to_io)?;
+        Ok(st.size_bytes)
+    }
+
+    fn open(&self, path: &std::path::Path) -> std::io::Result<Box<dyn game_fs::ReadSeek>> {
+        let bytes = self.read(path)?;
+        Ok(Box::new(std::io::Cursor::new(bytes)))
+    }
+
+    fn canonicalize(&self, path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+        let rel = self.to_rel_path(path)?;
+        if rel.is_empty() {
+            return Ok(std::path::PathBuf::from(&self.virtual_root));
+        }
+        if self.virtual_root.is_empty() {
+            Ok(std::path::PathBuf::from(rel))
+        } else {
+            Ok(std::path::PathBuf::from(format!("{}/{rel}", self.virtual_root)))
+        }
     }
 }

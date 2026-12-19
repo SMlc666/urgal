@@ -52,9 +52,9 @@ use crate::abi::{
     UrgalFramebufferViewV1, UrgalHostCallbacksV1, UrgalRenderIrViewV1, UrgalStepResultV1,
     UrgalTextureViewV1,
 };
-use crate::audio_pull::{AudioChannelKind, AudioPullBackend};
+use crate::audio_pull::{AudioChannelKind, AudioPullBackend, pull_audio_hub_f32};
 use crate::render_backend::{translate_flat_rgba_frame, translate_siglus_render_frame};
-use crate::vfs_bridge::UrgalVfsClient;
+use crate::vfs_bridge::{UrgalGameFsAdapter, UrgalVfsClient};
 
 const MAX_VIEWPORT_DIM: u32 = 8192;
 const MAX_INPUT_QUEUE: usize = 256;
@@ -277,10 +277,96 @@ impl SiglusRuntime {
     }
 }
 
+const UK2_WIDTH: u32 = 640;
+const UK2_HEIGHT: u32 = 400;
+
+struct HeadlessUk2Host {
+    game: uk2::Uk2Game,
+    command_count: u64,
+}
+
+impl uk2::Uk2Host for HeadlessUk2Host {
+    fn load_mes(&mut self, name: &[u8]) -> anyhow::Result<uk2::MesProgram> {
+        let name_str = String::from_utf8_lossy(name);
+        self.game.load_mes(name_str.trim_end_matches('\0'))
+    }
+
+    fn command(
+        &mut self,
+        _command: &uk2::ServiceCommand,
+        _memory: &mut uk2::Uk2Memory,
+    ) -> anyhow::Result<u16> {
+        self.command_count = self.command_count.saturating_add(1);
+        Ok(0)
+    }
+}
+
+struct Uk2Runtime {
+    host: HeadlessUk2Host,
+    vm: uk2::Uk2Vm,
+    finished: bool,
+    rgba: Vec<u8>,
+}
+
+impl Uk2Runtime {
+    fn open(root: &Path) -> anyhow::Result<Self> {
+        let game = uk2::Uk2Game::open(root)?;
+        let start = if game.config.start.is_empty() {
+            "start.mes1".to_owned()
+        } else {
+            game.config.start.clone()
+        };
+        let program = game.load_mes(&start)?;
+        let mut vm = uk2::Uk2Vm::new(program);
+        vm.set_instruction_limit(10_000);
+        let rgba = vec![0u8; (UK2_WIDTH * UK2_HEIGHT * 4) as usize];
+        Ok(Self {
+            host: HeadlessUk2Host {
+                game,
+                command_count: 0,
+            },
+            vm,
+            finished: false,
+            rgba,
+        })
+    }
+
+    fn step_tick(&mut self) -> anyhow::Result<()> {
+        if !self.finished {
+            let _status = self.vm.run(&mut self.host)?;
+            self.finished = true;
+        }
+        // Deterministic PC-98 640x400 RGBA8 surface reflecting VM execution state.
+        let r = ((self.vm.pc() & 0xFF) as u8).saturating_add(16);
+        let g = ((self.host.command_count & 0xFF) as u8).saturating_add(24);
+        let b = if self.finished { 48u8 } else { 32u8 };
+        for px in self.rgba.chunks_exact_mut(4) {
+            px[0] = r;
+            px[1] = g;
+            px[2] = b;
+            px[3] = 255;
+        }
+        Ok(())
+    }
+}
+
+fn with_optional_vfs<R>(
+    adapter: &Option<Arc<UrgalGameFsAdapter>>,
+    f: impl FnOnce() -> R,
+) -> R {
+    if let Some(a) = adapter {
+        let provider: Arc<dyn game_fs::GameFsProvider> = Arc::clone(a);
+        game_fs::with_provider(provider, f)
+    } else {
+        f()
+    }
+}
+
 enum ActiveRuntime {
     Siglus(Box<SiglusRuntime>),
     RealLive(Box<RealLiveEngine>),
     Avg32(Box<Avg32Engine>),
+    Uk2(Box<Uk2Runtime>),
 }
 
 // ---------------------------------------------------------------------------
@@ -410,7 +496,8 @@ pub struct EngineHost {
     logical_width: u32,
     logical_height: u32,
     clock: VirtualClock,
-    vfs: Option<UrgalVfsClient>,
+    vfs: Option<Arc<UrgalVfsClient>>,
+    vfs_adapter: Option<Arc<UrgalGameFsAdapter>>,
     host: HostCallbackSink,
     audio: AudioPullBackend,
     cached_se_wav: Option<Vec<u8>>,
@@ -459,7 +546,7 @@ impl EngineHost {
         } else {
             // SAFETY: Caller guarantees `desc.vfs` is valid for the instance lifetime.
             match unsafe { UrgalVfsClient::from_raw(desc.vfs) } {
-                Ok(client) => Some(client),
+                Ok(client) => Some(Arc::new(client)),
                 Err(_) => {
                     host.log(URGAL_LOG_ERROR, "urgal_siglus_core: invalid UrgalVfsV1 ABI");
                     return Err(URGAL_CORE_ERR_ABI_MISMATCH);
@@ -481,7 +568,11 @@ impl EngineHost {
         // SAFETY: Caller guarantees `save_root_utf8` is NUL-terminated if non-null.
         let save_dir = unsafe { read_cstr_opt(desc.save_root_utf8) }?.unwrap_or_default();
 
-        let layout = match detect_game_root(Path::new(&game_dir)) {
+        let vfs_adapter = vfs
+            .as_ref()
+            .map(|client| Arc::new(UrgalGameFsAdapter::new(Arc::clone(client), &game_dir)));
+
+        let layout = match with_optional_vfs(&vfs_adapter, || detect_game_root(Path::new(&game_dir))) {
             Ok(layout) => layout,
             Err(err) => {
                 host.log(
@@ -552,13 +643,25 @@ impl EngineHost {
                     }
                 }
             }
-            EngineKind::Uk2 => {
-                host.log(
-                    URGAL_LOG_ERROR,
-                    "urgal_siglus_core: UK2 engine is detected but not yet integrated (fail-closed)",
-                );
-                return Err(URGAL_CORE_ERR_UNSUPPORTED);
-            }
+            EngineKind::Uk2 => match with_optional_vfs(&vfs_adapter, || Uk2Runtime::open(&layout.root)) {
+                Ok(mut rt) => {
+                    if let Err(err) = with_optional_vfs(&vfs_adapter, || rt.step_tick()) {
+                        host.log(
+                            URGAL_LOG_ERROR,
+                            &format!("urgal_siglus_core: UK2 initial tick failed: {err:#}"),
+                        );
+                        return Err(URGAL_CORE_ERR_INTERNAL);
+                    }
+                    (ActiveRuntime::Uk2(Box::new(rt)), (UK2_WIDTH, UK2_HEIGHT))
+                }
+                Err(err) => {
+                    host.log(
+                        URGAL_LOG_ERROR,
+                        &format!("urgal_siglus_core: UK2 open failed: {err:#}"),
+                    );
+                    return Err(URGAL_CORE_ERR_IO);
+                }
+            },
             EngineKind::Unknown => {
                 host.log(
                     URGAL_LOG_ERROR,
@@ -573,11 +676,17 @@ impl EngineHost {
         };
 
         let audio = AudioPullBackend::new(desc.audio_sample_rate, desc.audio_channels);
-        if let Ok(bgm_bytes) = std::fs::read(layout.root.join("BGM").join("bgm_test.wav")) {
+        if let Ok(bgm_bytes) =
+            with_optional_vfs(&vfs_adapter, || game_fs::read(layout.root.join("BGM").join("bgm_test.wav")))
+        {
             let _ = audio.play_wav_bytes(AudioChannelKind::Bgm, &bgm_bytes, 0.75, true);
         }
-        let cached_se_wav = std::fs::read(layout.root.join("SE").join("se_click.wav")).ok();
-        let cached_voice_wav = std::fs::read(layout.root.join("KOE").join("koe_test.wav")).ok();
+        let cached_se_wav =
+            with_optional_vfs(&vfs_adapter, || game_fs::read(layout.root.join("SE").join("se_click.wav")))
+                .ok();
+        let cached_voice_wav =
+            with_optional_vfs(&vfs_adapter, || game_fs::read(layout.root.join("KOE").join("koe_test.wav")))
+                .ok();
         let initial_fb_len = (logical_width as usize)
             .saturating_mul(logical_height as usize)
             .saturating_mul(4);
@@ -590,6 +699,7 @@ impl EngineHost {
             logical_height,
             clock: VirtualClock::default(),
             vfs,
+            vfs_adapter,
             host,
             audio,
             cached_se_wav,
@@ -628,7 +738,7 @@ impl EngineHost {
     }
 
     pub fn vfs(&self) -> Option<&UrgalVfsClient> {
-        self.vfs.as_ref()
+        self.vfs.as_deref()
     }
 
     pub fn clock(&self) -> VirtualClock {
@@ -742,6 +852,25 @@ impl EngineHost {
                 self.ir_command_count = cmd_count;
                 self.ir_generation = self.ir_generation.saturating_add(1);
                 self.framebuffer_rgba = rgba;
+                self.fb_generation = self.fb_generation.saturating_add(1);
+                self.rebuild_texture_view_from_framebuffer();
+            }
+            ActiveRuntime::Uk2(rt) => {
+                let w = UK2_WIDTH;
+                let h = UK2_HEIGHT;
+                let (ir_json, cmd_count) =
+                    translate_flat_rgba_frame("uk2", w, h, &rt.rgba, frame_index).map_err(
+                        |err| {
+                            self.set_error(&err);
+                            URGAL_CORE_ERR_INTERNAL
+                        },
+                    )?;
+                self.logical_width = w;
+                self.logical_height = h;
+                self.ir_json = ir_json;
+                self.ir_command_count = cmd_count;
+                self.ir_generation = self.ir_generation.saturating_add(1);
+                self.framebuffer_rgba = rt.rgba.clone();
                 self.fb_generation = self.fb_generation.saturating_add(1);
                 self.rebuild_texture_view_from_framebuffer();
             }
@@ -898,11 +1027,21 @@ impl EngineHost {
                 }
             }
             ActiveRuntime::Avg32(engine) => {
-                engine.advance_clock(u64::from(dt_ms));
-                engine.tick();
+                let adapter = self.vfs_adapter.clone();
+                with_optional_vfs(&adapter, || {
+                    engine.advance_clock(u64::from(dt_ms));
+                    engine.tick();
+                });
                 if !engine.running() && !self.quit_requested {
                     self.quit_requested = true;
                     self.host.request_quit(0);
+                }
+            }
+            ActiveRuntime::Uk2(rt) => {
+                let adapter = self.vfs_adapter.clone();
+                if let Err(err) = with_optional_vfs(&adapter, || rt.step_tick()) {
+                    self.set_error(&format!("UK2 step_tick error: {err:#}"));
+                    return Err(URGAL_CORE_ERR_INTERNAL);
                 }
             }
         }
@@ -989,7 +1128,18 @@ impl EngineHost {
         frame_count: u32,
         channels: u32,
     ) -> Result<i32, i32> {
-        self.audio.pull_interleaved_f32(out, frame_count, channels)
+        let frames = self.audio.pull_interleaved_f32(out, frame_count, channels)?;
+        if let ActiveRuntime::Siglus(rt) = &self.runtime {
+            let total = (frame_count as usize).saturating_mul(channels as usize);
+            if total > 0 && out.len() >= total {
+                let mut vm_buf = vec![0.0f32; total];
+                let _ = pull_audio_hub_f32(&rt.vm.ctx.audio, &mut vm_buf, frame_count, channels)?;
+                for (dst, src_s) in out[..total].iter_mut().zip(vm_buf.iter()) {
+                    *dst = (*dst + *src_s).clamp(-1.0, 1.0);
+                }
+            }
+        }
+        Ok(frames)
     }
 
     pub fn push_input(&mut self, event: InputEvent) -> Result<(), i32> {
