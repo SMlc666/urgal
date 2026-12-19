@@ -13,9 +13,15 @@ while IFS= read -r -d '' entry; do
     mode="${entry%% *}"
     path="${entry#*$'\t'}"
     case "$mode" in
-        120000|160000)
-            printf '[FAIL] Symlink or gitlink in asset-free index: %q\n' "$path" >&2
+        120000)
+            printf '[FAIL] Symlink in asset-free index: %q\n' "$path" >&2
             status=1
+            ;;
+        160000)
+            if [[ "$path" != "third_party/siglus_rs" ]]; then
+                printf '[FAIL] Unexpected gitlink in asset-free index: %q\n' "$path" >&2
+                status=1
+            fi
             ;;
     esac
     case "${path,,}" in

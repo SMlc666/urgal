@@ -38,7 +38,7 @@ use siglus_scene_vm::layer::{
 };
 use siglus_scene_vm::render::Renderer;
 use siglus_scene_vm::runtime::FrameCaptureBackend;
-use siglus_scene_vm::text_render::{PositionedTextGlyph, TextRenderer, TextStyle};
+use siglus_scene_vm::text_render::{FontCache, PositionedTextGlyph, TextStyle};
 use urgal_siglus_core::render_backend::{hash_rgba_image, translate_siglus_render_frame};
 use urgal_siglus_core::synthetic_psb::{
     build_emote_feature_matrix_packets, build_synthetic_emote_psb_mdf,
@@ -230,7 +230,7 @@ fn build_real_ruby_text_image(images: &mut ImageManager) -> ImageHandle {
             break;
         }
     }
-    let mut renderer = TextRenderer::new();
+    let mut renderer = FontCache::new();
     let _loaded = renderer.load_for_project(Path::new("."));
 
     let base_style = TextStyle {

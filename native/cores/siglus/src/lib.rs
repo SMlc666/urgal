@@ -1012,7 +1012,7 @@ mod tests {
         };
         store
             .files
-            .insert("UK2.CFG".to_owned(), b"START = start.mes1\n".to_vec());
+            .insert("UK2.CFG".to_owned(), b"MIDI_EXT=MMD\nFM_EXT=MMM\nLIB=OFF\nSTART=start.mes1\n".to_vec());
         store.files.insert("START.MES".to_owned(), mes);
         let vfs_table = make_mock_vfs(&mut store);
 
