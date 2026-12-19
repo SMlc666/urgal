@@ -382,27 +382,28 @@ fn append_siglus_sprite_command(
             && let Ok(asset) =
                 siglus_scene_vm::mesh3d::load_mesh_asset(ctx.images.project_dir(), "", fname)
         {
+            let verts = if asset.vertices.is_empty() {
+                asset.sample_vertices(0.0)
+            } else {
+                asset.vertices.clone()
+            };
             json.push_str("\"mesh_triangles\":[");
-            let mut first_v = true;
-            for prim in &asset.primitives {
-                for v in &prim.vertices {
-                    if !first_v {
-                        json.push(',');
-                    }
-                    first_v = false;
-                    let _ = write!(
-                        json,
-                        "[{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}]",
-                        v.pos[0],
-                        v.pos[1],
-                        v.pos[2],
-                        v.uv[0],
-                        v.uv[1],
-                        v.normal[0],
-                        v.normal[1],
-                        v.normal[2]
-                    );
+            for (idx, v) in verts.iter().enumerate() {
+                if idx > 0 {
+                    json.push(',');
                 }
+                let _ = write!(
+                    json,
+                    "[{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}]",
+                    v.pos[0],
+                    v.pos[1],
+                    v.pos[2],
+                    v.uv[0],
+                    v.uv[1],
+                    v.normal[0],
+                    v.normal[1],
+                    v.normal[2]
+                );
             }
             json.push_str("],");
         }
