@@ -9,7 +9,7 @@
 //! deterministic 5-frame suite covering Normal/Alpha + ClipRect, Add/Sub/Mul/
 //! Screen, Overlay, color transforms (mono/reverse/bright/dark/color_rate/
 //! color_add), and WipeRenderPlan crossfade, reads back the GPU-rendered RGBA8
-//! framebuffer via `Renderer::debug_read_render_chain_textures()`, and writes:
+//! framebuffer via `FrameCaptureBackend::capture_render_frame`, and writes:
 //!   - `manifest.json` (with `adapter_name`, `width`, `height`, `frame_count`)
 //!   - `textures_manifest.json` + `tex_{i}.rgba` (exact `tex0` keys for Godot)
 //!   - `frame_{i}_ir.json` (translated via `urgal_siglus_core::render_backend`)
@@ -30,6 +30,7 @@ use siglus_scene_vm::layer::{
     WipeRenderPlan,
 };
 use siglus_scene_vm::render::Renderer;
+use siglus_scene_vm::runtime::FrameCaptureBackend;
 use urgal_siglus_core::render_backend::{hash_rgba_image, translate_siglus_render_frame};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -39,12 +40,6 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 240;
-
-struct FrameSpec {
-    ir_frame: RenderFrame,
-    wgpu_frame: RenderFrame,
-    readback_key: &'static str,
-}
 
 fn make_rect_sprite(
     img: ImageHandle,
@@ -69,26 +64,7 @@ fn make_rect_sprite(
     }
 }
 
-fn make_sentinel_overlay(transparent: ImageHandle) -> RenderSprite {
-    let sp = Sprite {
-        visible: true,
-        fit: SpriteFit::PixelRect,
-        size_mode: SpriteSizeMode::Explicit {
-            width: 1,
-            height: 1,
-        },
-        x: 0,
-        y: 0,
-        alpha: 255,
-        tr: 255,
-        image_id: Some(transparent),
-        blend: SpriteBlend::Overlay,
-        ..Sprite::default()
-    };
-    RenderSprite::with_sorter(None, None, 999, 999, sp)
-}
-
-fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<FrameSpec>) {
+fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
     let mut images = ImageManager::new(env::temp_dir());
     let bg_slate = images.solid_rgba((48, 64, 96, 255));
     let fg_coral = images.solid_rgba((220, 80, 60, 160));
@@ -97,7 +73,6 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<FrameSpec>) {
     let fg_violet = images.solid_rgba((150, 90, 210, 200));
     let fg_cyan = images.solid_rgba((80, 180, 220, 255));
     let fg_warm = images.solid_rgba((210, 130, 70, 255));
-    let transparent = images.solid_rgba((0, 0, 0, 0));
 
     let handles = vec![
         bg_slate.clone(),
@@ -129,8 +104,6 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<FrameSpec>) {
         RenderSprite::with_sorter(None, None, 0, 0, full_bg.clone()),
         RenderSprite::with_sorter(None, None, 1, 1, clipped_fg),
     ];
-    let mut f0_wgpu = f0_sprites.clone();
-    f0_wgpu.push(make_sentinel_overlay(transparent.clone()));
 
     // Frame 1: Add, Sub, Mul, Screen blend modes.
     let f1_sprites = vec![
@@ -140,7 +113,7 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<FrameSpec>) {
             None,
             1,
             1,
-            make_rect_sprite(fg_coral.clone(), 20, 20, 120, 90, SpriteBlend::Add),
+            make_rect_sprite(fg_coral, 20, 20, 120, 90, SpriteBlend::Add),
         ),
         RenderSprite::with_sorter(
             None,
@@ -164,8 +137,6 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<FrameSpec>) {
             make_rect_sprite(fg_violet.clone(), 160, 130, 120, 90, SpriteBlend::Screen),
         ),
     ];
-    let mut f1_wgpu = f1_sprites.clone();
-    f1_wgpu.push(make_sentinel_overlay(transparent.clone()));
 
     // Frame 2: Real Overlay blend mode.
     let f2_sprites = vec![
@@ -191,16 +162,16 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<FrameSpec>) {
     sp_mono.mono = 255;
     let mut sp_rev = make_rect_sprite(fg_cyan.clone(), 116, 20, 88, 90, SpriteBlend::Normal);
     sp_rev.reverse = 255;
-    let mut sp_bright = make_rect_sprite(fg_mint.clone(), 216, 20, 88, 90, SpriteBlend::Normal);
+    let mut sp_bright = make_rect_sprite(fg_mint, 216, 20, 88, 90, SpriteBlend::Normal);
     sp_bright.bright = 128;
-    let mut sp_dark = make_rect_sprite(fg_gold.clone(), 16, 130, 88, 90, SpriteBlend::Normal);
+    let mut sp_dark = make_rect_sprite(fg_gold, 16, 130, 88, 90, SpriteBlend::Normal);
     sp_dark.dark = 128;
-    let mut sp_crate = make_rect_sprite(fg_violet.clone(), 116, 130, 88, 90, SpriteBlend::Normal);
+    let mut sp_crate = make_rect_sprite(fg_violet, 116, 130, 88, 90, SpriteBlend::Normal);
     sp_crate.color_rate = 128;
     sp_crate.color_r = 255;
     sp_crate.color_g = 64;
     sp_crate.color_b = 32;
-    let mut sp_cadd = make_rect_sprite(bg_slate.clone(), 216, 130, 88, 90, SpriteBlend::Normal);
+    let mut sp_cadd = make_rect_sprite(bg_slate, 216, 130, 88, 90, SpriteBlend::Normal);
     sp_cadd.color_add_r = 80;
     sp_cadd.color_add_g = 40;
     sp_cadd.color_add_b = 20;
@@ -214,8 +185,6 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<FrameSpec>) {
         RenderSprite::with_sorter(None, None, 5, 5, sp_crate),
         RenderSprite::with_sorter(None, None, 6, 6, sp_cadd),
     ];
-    let mut f3_wgpu = f3_sprites.clone();
-    f3_wgpu.push(make_sentinel_overlay(transparent.clone()));
 
     // Frame 4: WipeRenderPlan crossfade (progress = 0.5).
     let curr_bg = Sprite {
@@ -232,22 +201,11 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<FrameSpec>) {
         blend: SpriteBlend::Normal,
         ..Sprite::default()
     };
-    let f4_ir_wipe = WipeRenderPlan {
-        under: vec![RenderSprite::with_sorter(None, None, 0, 0, full_bg.clone())],
-        current: vec![RenderSprite::with_sorter(None, None, 0, 0, curr_bg.clone())],
-        next: vec![RenderSprite::with_sorter(None, None, 0, 0, next_bg.clone())],
-        over: Vec::new(),
-        wipe_type: 0,
-        option: Vec::new(),
-        progress: 0.5,
-        mask_image_id: None,
-        random_seed: 1,
-    };
-    let f4_wgpu_wipe = WipeRenderPlan {
+    let f4_wipe = WipeRenderPlan {
         under: vec![RenderSprite::with_sorter(None, None, 0, 0, full_bg)],
         current: vec![RenderSprite::with_sorter(None, None, 0, 0, curr_bg)],
         next: vec![RenderSprite::with_sorter(None, None, 0, 0, next_bg)],
-        over: vec![make_sentinel_overlay(transparent)],
+        over: Vec::new(),
         wipe_type: 0,
         option: Vec::new(),
         progress: 0.5,
@@ -256,36 +214,13 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<FrameSpec>) {
     };
 
     let frames = vec![
-        FrameSpec {
-            ir_frame: RenderFrame::ordinary(f0_sprites),
-            wgpu_frame: RenderFrame::ordinary(f0_wgpu),
-            readback_key: "render-target:scene_b",
-        },
-        FrameSpec {
-            ir_frame: RenderFrame::ordinary(f1_sprites),
-            wgpu_frame: RenderFrame::ordinary(f1_wgpu),
-            readback_key: "render-target:scene_b",
-        },
-        FrameSpec {
-            ir_frame: RenderFrame::ordinary(f2_sprites.clone()),
-            wgpu_frame: RenderFrame::ordinary(f2_sprites),
-            readback_key: "render-target:scene_b",
-        },
-        FrameSpec {
-            ir_frame: RenderFrame::ordinary(f3_sprites),
-            wgpu_frame: RenderFrame::ordinary(f3_wgpu),
-            readback_key: "render-target:scene_b",
-        },
-        FrameSpec {
-            ir_frame: RenderFrame {
-                sprites: Vec::new(),
-                wipe: Some(f4_ir_wipe),
-            },
-            wgpu_frame: RenderFrame {
-                sprites: Vec::new(),
-                wipe: Some(f4_wgpu_wipe),
-            },
-            readback_key: "render-target:scene_a",
+        RenderFrame::ordinary(f0_sprites),
+        RenderFrame::ordinary(f1_sprites),
+        RenderFrame::ordinary(f2_sprites),
+        RenderFrame::ordinary(f3_sprites),
+        RenderFrame {
+            sprites: Vec::new(),
+            wipe: Some(f4_wipe),
         },
     ];
 
@@ -342,62 +277,39 @@ impl OracleApp {
         fs::write(self.out_dir.join("textures_manifest.json"), tex_manifest)?;
 
         let mut frame_indices = Vec::with_capacity(frames.len());
-        for (idx, spec) in frames.iter().enumerate() {
+        for (idx, frame) in frames.iter().enumerate() {
             let frame_index = (idx as u64) + 1;
             let translated =
-                translate_siglus_render_frame(&spec.ir_frame, &images, WIDTH, HEIGHT, frame_index)
+                translate_siglus_render_frame(frame, &images, WIDTH, HEIGHT, frame_index)
                     .map_err(anyhow::Error::msg)?;
             fs::write(
                 self.out_dir.join(format!("frame_{idx}_ir.json")),
                 &translated.ir_json,
             )?;
 
-            let mut readbacks = Vec::new();
-            for _attempt in 0..3 {
-                renderer
-                    .render_frame(&images, &spec.wgpu_frame)
-                    .with_context(|| format!("upstream wgpu render_frame {idx}"))?;
-                readbacks = renderer
-                    .debug_read_render_chain_textures()
-                    .with_context(|| format!("debug_read_render_chain_textures {idx}"))?;
-                if readbacks.iter().any(|t| t.key == spec.readback_key) {
-                    break;
-                }
-            }
-            let target = readbacks
-                .iter()
-                .find(|t| t.key == spec.readback_key)
-                .or_else(|| readbacks.iter().find(|t| t.key == "render-target:scene_b"))
-                .or_else(|| readbacks.iter().find(|t| t.key == "render-target:scene_a"))
-                .ok_or_else(|| {
-                    let keys: Vec<&str> = readbacks.iter().map(|t| t.key.as_str()).collect();
-                    anyhow!(
-                        "frame {idx}: missing {} in wgpu readback (got {:?})",
-                        spec.readback_key,
-                        keys
-                    )
-                })?;
-
-            if target.width != WIDTH || target.height != HEIGHT {
+            let captured = renderer
+                .capture_render_frame(&images, frame, WIDTH, HEIGHT)
+                .with_context(|| format!("upstream wgpu capture_render_frame {idx}"))?;
+            if captured.width != WIDTH || captured.height != HEIGHT {
                 bail!(
-                    "frame {idx}: wgpu readback size {}x{} != expected {}x{}",
-                    target.width,
-                    target.height,
+                    "frame {idx}: wgpu capture size {}x{} != expected {}x{}",
+                    captured.width,
+                    captured.height,
                     WIDTH,
                     HEIGHT
                 );
             }
             let expected_len = (WIDTH as usize) * (HEIGHT as usize) * 4;
-            if target.rgba.len() != expected_len {
+            if captured.rgba.len() != expected_len {
                 bail!(
-                    "frame {idx}: wgpu readback len {} != expected {}",
-                    target.rgba.len(),
+                    "frame {idx}: wgpu capture len {} != expected {}",
+                    captured.rgba.len(),
                     expected_len
                 );
             }
             fs::write(
                 self.out_dir.join(format!("frame_{idx}_fb.rgba")),
-                &target.rgba,
+                &captured.rgba,
             )?;
             frame_indices.push(frame_index);
         }
