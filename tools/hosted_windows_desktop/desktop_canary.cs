@@ -31,7 +31,11 @@ public static class UrgalDesktopCanary
     public enum Result {
         SelfcheckPassed, Verified, NotInteractive, WindowUnverified, BaselineUnverified,
         InputGuardRejected, InputInjectionFailed, InputUnreceived, AfterUnverified,
-        ControlProofFailed, InternalError, CaptureUnavailable, CaptureClockUnverified
+        ControlProofFailed, InternalError, CaptureUnavailable, CaptureClockUnverified,
+        ChildCaptureOwnershipLost, ChildCaptureReadRefused,
+        // Increasing progress through an otherwise readable post-key sample.
+        ChildCaptureNoFrame, ChildCapturePaintUnverified,
+        ChildCaptureSourceStale, ChildCaptureReadOrderUnverified
     }
 
     private enum Marker { Unverified, Before, After, AfterSecond }
@@ -514,10 +518,17 @@ public static class UrgalDesktopCanary
         return previous >= 0 && next > previous && next - previous >= 2;
     }
 
+    private static Result CheckCaptureSample(WgcFrame frame, Marker expected, long after)
+    {
+        if (frame.Paint != expected) return Result.ChildCapturePaintUnverified;
+        if (!Later(frame.Source, after)) return Result.ChildCaptureSourceStale;
+        if (!Later(frame.ReadCompleted, frame.Source)) return Result.ChildCaptureReadOrderUnverified;
+        return Result.Verified;
+    }
+
     private static bool Fresh(WgcFrame frame, Marker expected, long after)
     {
-        return frame.Paint == expected && Later(frame.Source, after) &&
-               Later(frame.ReadCompleted, frame.Source);
+        return CheckCaptureSample(frame, expected, after) == Result.Verified;
     }
 
     private static bool WgcOrder(WgcFrame before, long submit, long release, WgcFrame first,
@@ -555,6 +566,11 @@ public static class UrgalDesktopCanary
         var second = new WgcFrame(60, 64, Marker.AfterSecond);
         return Qpc100ns(5, 3) == 16666666 && Qpc100ns(0, 3) == 0 && Qpc100ns(5, 0) == 0 &&
             Qpc100ns(Int64.MaxValue, 1) == 0 && Classify(Expand(AfterSecond)) == Marker.AfterSecond &&
+            CheckCaptureSample(first, Marker.After, 32) == Result.Verified &&
+            CheckCaptureSample(before, Marker.After, 32) == Result.ChildCapturePaintUnverified &&
+            CheckCaptureSample(first, Marker.After, 39) == Result.ChildCaptureSourceStale &&
+            CheckCaptureSample(new WgcFrame(40, 41, Marker.After), Marker.After, 32) ==
+                Result.ChildCaptureReadOrderUnverified &&
             WgcOrder(before, 28, 32, first, 52, second) &&
             !WgcOrder(before, 24, 32, first, 52, second) &&
             !WgcOrder(before, 28, 0, first, 52, second) &&
@@ -886,7 +902,8 @@ public static class UrgalDesktopCanary
         {
             if (capture == null) return Result.CaptureUnavailable;
             WgcFrame baseline, after;
-            if (!ChildFrame(capture, gui, Marker.Before, 0, out baseline)) return Result.BaselineUnverified;
+            if (ChildFrame(capture, gui, Marker.Before, 0, out baseline) != Result.Verified)
+                return Result.BaselineUnverified;
             if (!LReady() || !capture.ChildOwned(gui)) return Result.InputGuardRejected;
             var pair = new[] { Keyboard(false, token), Keyboard(true, token) };
             int size = Marshal.SizeOf(typeof(Input));
@@ -904,7 +921,8 @@ public static class UrgalDesktopCanary
                 !Int64.TryParse(line.Result, NumberStyles.None, CultureInfo.InvariantCulture, out release) ||
                 !Later(release, submit) || !Later(submit, baseline.ReadCompleted))
                 return Result.InputUnreceived;
-            if (!ChildFrame(capture, gui, Marker.After, release, out after)) return Result.CaptureClockUnverified;
+            Result afterStatus = ChildFrame(capture, gui, Marker.After, release, out after);
+            if (afterStatus != Result.Verified) return afterStatus;
             if (baseline.Shifted != Marker.Unverified || after.Shifted != Marker.Unverified ||
                 Fresh(new WgcFrame(baseline.Source, after.ReadCompleted, Marker.After), Marker.After, release))
                 return Result.ControlProofFailed;
@@ -912,18 +930,27 @@ public static class UrgalDesktopCanary
         }
     }
 
-    private static bool ChildFrame(WgcReader capture, uint gui, Marker expected, long after, out WgcFrame frame)
+    private static Result ChildFrame(WgcReader capture, uint gui, Marker expected, long after, out WgcFrame frame)
     {
+        frame = new WgcFrame();
+        Result progress = Result.ChildCaptureNoFrame;
         var limit = Stopwatch.StartNew();
-        while (limit.ElapsedMilliseconds < 1800 && capture.ChildOwned(gui))
+        while (limit.ElapsedMilliseconds < 1800)
         {
+            if (!capture.ChildOwned(gui)) return Result.ChildCaptureOwnershipLost;
             int code = capture.Read(out frame);
-            if (code < 0 || !capture.ChildOwned(gui)) break;
-            if (code == 1 && Fresh(frame, expected, after)) return true;
+            if (!capture.ChildOwned(gui)) return Result.ChildCaptureOwnershipLost;
+            if (code < 0) return Result.ChildCaptureReadRefused;
+            if (code == 1)
+            {
+                Result sample = CheckCaptureSample(frame, expected, after);
+                if (sample == Result.Verified) return sample;
+                // Keep the furthest observed qualification, not the last empty read.
+                if ((int)sample > (int)progress) progress = sample;
+            }
             Thread.Sleep(8);
         }
-        frame = new WgcFrame();
-        return false;
+        return progress;
     }
 
     public static Result RunWgc(bool selfcheckOnly, string library)

@@ -114,6 +114,12 @@ try {
         'ControlProofFailed' { $status = 'control_proof_failed' }
         'CaptureUnavailable' { $status = 'capture_unavailable' }
         'CaptureClockUnverified' { $status = 'capture_clock_unverified' }
+        'ChildCaptureOwnershipLost' { $status = 'after_ownership_lost' }
+        'ChildCaptureReadRefused' { $status = 'after_native_read_refused' }
+        'ChildCaptureNoFrame' { $status = 'after_no_frame' }
+        'ChildCapturePaintUnverified' { $status = 'after_paint_unverified' }
+        'ChildCaptureSourceStale' { $status = 'after_source_stale' }
+        'ChildCaptureReadOrderUnverified' { $status = 'after_read_order_unverified' }
         default { $status = 'internal_error' }
     }
 } catch {
