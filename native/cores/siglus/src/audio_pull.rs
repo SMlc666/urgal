@@ -48,14 +48,15 @@ struct KiraPullState {
 /// Encode a deterministic stereo 16-bit PCM RIFF WAVE sine wave (copyright-free
 /// test fixture helper for Kira decode & pull verification).
 pub fn encode_sine_wav_pcm16(
-    freq_hz: f32,
     sample_rate: u32,
-    frames: usize,
+    channels: u16,
+    freq_hz: f32,
     amplitude: f32,
+    frames: usize,
 ) -> Vec<u8> {
-    let channels: u16 = 2;
+    let ch = channels.clamp(1, 2);
     let bits_per_sample: u16 = 16;
-    let block_align = channels * (bits_per_sample / 8);
+    let block_align = ch * (bits_per_sample / 8);
     let byte_rate = sample_rate * u32::from(block_align);
     let data_bytes = (frames * usize::from(block_align)) as u32;
     let riff_size = 36u32.saturating_add(data_bytes);
@@ -67,7 +68,7 @@ pub fn encode_sine_wav_pcm16(
     out.extend_from_slice(b"fmt ");
     out.extend_from_slice(&16u32.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&ch.to_le_bytes());
     out.extend_from_slice(&sample_rate.to_le_bytes());
     out.extend_from_slice(&byte_rate.to_le_bytes());
     out.extend_from_slice(&block_align.to_le_bytes());
@@ -81,8 +82,9 @@ pub fn encode_sine_wav_pcm16(
         let sample = (phase.sin() * amp * 32767.0)
             .round()
             .clamp(-32768.0, 32767.0) as i16;
-        out.extend_from_slice(&sample.to_le_bytes());
-        out.extend_from_slice(&sample.to_le_bytes());
+        for _ in 0..ch {
+            out.extend_from_slice(&sample.to_le_bytes());
+        }
     }
     out
 }
@@ -233,7 +235,7 @@ impl AudioPullBackend {
 
     /// Trigger a short deterministic sine tone decoded and mixed by Kira.
     pub fn trigger_tone(&self, freq_hz: f32, gain: f32, frames: usize) {
-        let wav = encode_sine_wav_pcm16(freq_hz, self.sample_rate, frames.max(64), gain);
+        let wav = encode_sine_wav_pcm16(self.sample_rate, 2, freq_hz, gain, frames.max(64));
         let _ = self.play_wav_bytes(AudioChannelKind::Se, &wav, 1.0, false);
     }
 

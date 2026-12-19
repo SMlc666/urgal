@@ -352,7 +352,8 @@ impl Uk2Runtime {
 
 fn with_optional_vfs<R>(adapter: &Option<Arc<UrgalGameFsAdapter>>, f: impl FnOnce() -> R) -> R {
     if let Some(a) = adapter {
-        let provider: Arc<dyn game_fs::GameFsProvider> = Arc::clone(a);
+        let cloned = Arc::clone(a);
+        let provider: Arc<dyn game_fs::GameFsProvider> = cloned;
         game_fs::with_provider(provider, f)
     } else {
         f()
@@ -860,19 +861,18 @@ impl EngineHost {
             ActiveRuntime::Uk2(rt) => {
                 let w = UK2_WIDTH;
                 let h = UK2_HEIGHT;
+                let rgba = rt.rgba.clone();
                 let (ir_json, cmd_count) =
-                    translate_flat_rgba_frame("uk2", w, h, &rt.rgba, frame_index).map_err(
-                        |err| {
-                            self.set_error(&err);
-                            URGAL_CORE_ERR_INTERNAL
-                        },
-                    )?;
+                    translate_flat_rgba_frame("uk2", w, h, &rgba, frame_index).map_err(|err| {
+                        self.set_error(&err);
+                        URGAL_CORE_ERR_INTERNAL
+                    })?;
                 self.logical_width = w;
                 self.logical_height = h;
                 self.ir_json = ir_json;
                 self.ir_command_count = cmd_count;
                 self.ir_generation = self.ir_generation.saturating_add(1);
-                self.framebuffer_rgba = rt.rgba.clone();
+                self.framebuffer_rgba = rgba;
                 self.fb_generation = self.fb_generation.saturating_add(1);
                 self.rebuild_texture_view_from_framebuffer();
             }
@@ -960,6 +960,7 @@ impl EngineHost {
                                 engine.wheel(wheel_delta_y > 0.0);
                             }
                         }
+                        ActiveRuntime::Uk2(_) => {}
                     }
                 }
                 InputEvent::Key { kind, keycode, .. } => match &mut self.runtime {
@@ -988,6 +989,7 @@ impl EngineHost {
                             engine.key_down(avg_key);
                         }
                     }
+                    ActiveRuntime::Uk2(_) => {}
                 },
                 InputEvent::Resize { width, height } => {
                     if let ActiveRuntime::Siglus(rt) = &mut self.runtime {

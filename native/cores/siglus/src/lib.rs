@@ -967,7 +967,14 @@ mod tests {
             assert_eq!(step.frame_index, 1);
             let mut fb = UrgalFramebufferViewV1 {
                 struct_size: size_of::<UrgalFramebufferViewV1>() as u32,
-                ..Default::default()
+                width: 0,
+                height: 0,
+                stride_bytes: 0,
+                pixel_format: 0,
+                reserved: 0,
+                generation: 0,
+                pixels: core::ptr::null(),
+                byte_len: 0,
             };
             assert_eq!(
                 (api.acquire_framebuffer.unwrap())(inst, &mut fb),
@@ -998,7 +1005,11 @@ mod tests {
         let mut mes = Vec::with_capacity(24);
         mes.extend_from_slice(b"<< UK2 TEXT Ver1.00 >>\0");
         mes.push(0x00);
-        let mut store = MockVfsStore::default();
+        let mut store = MockVfsStore {
+            files: BTreeMap::new(),
+            archives: BTreeMap::new(),
+            open_handles: 0,
+        };
         store
             .files
             .insert("UK2.CFG".to_owned(), b"START = start.mes1\n".to_vec());

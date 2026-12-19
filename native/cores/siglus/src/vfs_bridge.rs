@@ -386,19 +386,6 @@ impl UrgalVfsClient {
     }
 }
 
-impl UrgalVfsClient {
-    pub fn write_all(&self, rel_path: &str, bytes: &[u8]) -> Result<(), VfsError> {
-        let c_path = sanitize_rel_path(rel_path, false)?;
-        let write_fn = self.table.write_all.ok_or(VfsError::Unsupported)?;
-        // SAFETY: `c_path` is NUL-terminated and `bytes` is readable for `bytes.len()`.
-        let rc = unsafe { write_fn(self.table.ctx, c_path.as_ptr(), bytes.as_ptr(), bytes.len()) };
-        if rc != 0 {
-            return Err(VfsError::Io(rc));
-        }
-        Ok(())
-    }
-}
-
 /// Bridges `UrgalVfsClient` (including Android SAF `content://` virtual roots)
 /// directly into upstream `game_fs::GameFsProvider`.
 pub struct UrgalGameFsAdapter {
