@@ -91,6 +91,7 @@ class TimedCommit:
     frequency: int
     lower: int
     upper: int
+    edge: tuple[int, int] | None = None  # Observer-local (poll ordinal, slot); not a host edge receipt.
 
 
 class TimedCommitDecoder:
@@ -101,8 +102,9 @@ class TimedCommitDecoder:
     No process operations, input attribution or visual claim happen here.
     """
 
-    def __init__(self, *, trial: str, target: Row, frequency: int, fence: tuple[int, int]):
-        if (type(trial) is not str or not _TRIAL.fullmatch(trial) or trial == "0" * 32
+    def __init__(self, *, trial: str, target: Row, frequency: int, fence: tuple[int, int],
+                 match_buffered_edge: bool = False):
+        if (type(match_buffered_edge) is not bool or type(trial) is not str or not _TRIAL.fullmatch(trial) or trial == "0" * 32
                 or type(target) is not Row or any(type(v) is not int for v in
                     (target.chart, target.index, target.clock, target.lane))
                 or target.chart != 1 or not 0 <= target.index < 65536
@@ -114,6 +116,7 @@ class TimedCommitDecoder:
             raise RhythmUnavailable("rhythm_commit_context")
         self._trial, self._row, self._frequency, self._fence = trial, target, frequency, fence
         self._consumed = False
+        self._match_buffered_edge = match_buffered_edge
 
     def decode(self, message, data):
         if self._consumed:
@@ -122,12 +125,16 @@ class TimedCommitDecoder:
             raise RhythmUnavailable("rhythm_commit_message")
         payload = message.get("payload")
         if (type(payload) is not dict or payload.keys() != {"schema", "event", "fields"}
-                or type(payload["schema"]) is not int or payload["schema"] != 2
+                or type(payload["schema"]) is not int
+                or payload["schema"] != (3 if self._match_buffered_edge else 2)
                 or payload["event"] != "hy.rhythm.key-commit"):
             raise RhythmUnavailable("rhythm_commit_message")
         fields = payload["fields"]
         judgment = {"trigger", "tier", "score_before", "score_after", "motion"}
-        if (type(fields) is not dict or fields.keys() != judgment | {"trial", "generation", "frame", "target", "clock"}
+        required = judgment | {"trial", "generation", "frame", "target", "clock"}
+        if self._match_buffered_edge:
+            required.add("edge")
+        if (type(fields) is not dict or fields.keys() != required
                 or type(fields["trial"]) is not str or fields["trial"] != self._trial
                 or type(fields["generation"]) is not int or fields["generation"] != self._row.chart
                 or type(fields["frame"]) is not int or not 0 < fields["frame"] <= 0x7fffffff):
@@ -146,8 +153,16 @@ class TimedCommitDecoder:
         if (frequency != self._frequency or not self._fence[0] < lower < upper < self._fence[1]
                 or (upper - lower) * 1000 > frequency * _MAX_COMMIT_MS):
             raise RhythmUnavailable("rhythm_commit_clock")
+        edge = None
+        if self._match_buffered_edge:
+            source = fields["edge"]
+            if (type(source) is not dict or source.keys() != {"poll", "slot"}
+                    or any(type(v) is not int for v in source.values())
+                    or not 0 <= source["poll"] <= 63 or source["slot"] != 0):
+                raise RhythmUnavailable("rhythm_commit_edge")
+            edge = (source["poll"], source["slot"])
         result = decode_message({"type": "send", "payload": {
             "schema": 1, "event": "hy.rhythm.judgment", "fields": {k: fields[k] for k in judgment}
         }}, None, target=self._row, mode="keyboard")
         self._consumed = True
-        return TimedCommit(self._row, fields["frame"], result, frequency, lower, upper)
+        return TimedCommit(self._row, fields["frame"], result, frequency, lower, upper, edge)

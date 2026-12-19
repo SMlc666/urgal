@@ -103,6 +103,25 @@ class TimedNativeCommit(unittest.TestCase):
             with self.subTest(clock=clock), self.assertRaisesRegex(RhythmUnavailable, "^rhythm_commit_clock$"):
                 self.decoder().decode(self.packet(clock=clock), None)
 
+    def test_schema3_is_explicit_and_proves_only_private_observer_slot(self):
+        packet = self.packet(outer={"schema": 3}, fields={"edge": {"poll": 2, "slot": 0}})
+        receiver = self.decoder(match_buffered_edge=True)
+        with self.assertRaises(RhythmUnavailable):
+            receiver.decode(self.packet(), None)
+        got = receiver.decode(packet, None)
+        self.assertEqual(got.edge, (2, 0))
+        self.assertIsNone(self.decoder().decode(self.packet(), None).edge)
+        with self.assertRaises(RhythmUnavailable):
+            self.decoder().decode(packet, None)
+        with self.assertRaisesRegex(RhythmUnavailable, "^rhythm_commit_duplicate$"):
+            receiver.decode(packet, None)
+        for edge in ({"poll": False, "slot": 0}, {"poll": 64, "slot": 0}, {"poll": 0, "slot": 1}, {"poll": 0, "slot": 32},
+                     {"poll": 0, "slot": 0, "tick": 1}, {"poll": 0, "slot": 0, "sequence": 1},
+                     {"poll": 0, "slot": 0, "down": True}, {"poll": 0, "slot": 0, "scan": 38}):
+            with self.subTest(edge=edge), self.assertRaisesRegex(RhythmUnavailable, "^rhythm_commit_edge$"):
+                self.decoder(match_buffered_edge=True).decode(
+                    self.packet(outer={"schema": 3}, fields={"edge": edge}), None)
+
     def test_authenticated_fence_context_required(self):
         for args in ({"trial": "0" * 32}, {"frequency": True}, {"fence": (0, 1)},
                      {"fence": (self.now, self.now)}, {"target": Row(2, 0, 869395, 6)}):

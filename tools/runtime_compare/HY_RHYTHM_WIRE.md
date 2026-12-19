@@ -109,6 +109,20 @@ and repeats cannot qualify. The receipt does not prove that the host's
 specific L reached the process, the timing of a future native poll, or note
 motion. No default receipt changes or raw local stamps in public output.
 
+The pinned PE32 wrapper requests 16-byte records from its system keyboard
+device into the unit input buffer, with flags zero and a wrapper-local count
+initialized to 32. At the existing return boundary the raw HRESULT and
+result count remain available. With a valid timed-keyboard nonce and an
+explicit fourth install argument, an observer may match the sole admitted
+L-down from the latest successful poll of that frame to the checked key and
+score commit. The driver accepts a down followed by an up in the same
+buffer; it does not need a later poll to identify down. It refuses a failed
+HRESULT, ambiguous buffer, repeated down, or words changed between polling
+and consumption. It exports only schema 3's frame-relative poll/slot, never
+the DirectInput words. This is same-record native observation, **not**
+proof of host input attribution, release, event age, or a contiguous trace.
+No additional interception site, default output change or hosted route.
+
 Generated checks:
 ```sh
 python3 -B -m unittest discover -s tools/runtime_compare -p 'test_hy*rhythm*.py'

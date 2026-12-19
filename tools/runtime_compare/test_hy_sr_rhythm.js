@@ -32,7 +32,7 @@ function setup(overrides = {}, alter = () => {}) {
     const START = 0x421be4, FRAME = 0x441200, KEY = 0x44183c, SCORE = 0x4410e8;
     const PATH = 'C:\\test\\SR.exe';
     const UNIT = 0x10010000, CHART = 0x10020000, EBP = 0x10030000;
-    const SLICE = UNIT + 0x1d08, lane = 4, scan = 0x24, clock = 100000;
+    const SLICE = UNIT + 0x1d08, lane = 4, scan = overrides.scan ?? 0x24, clock = 100000;
     const role = {mode:'keyboard', count:2, tag:'FAKE', scan,
         target:{index:0, clock,lane}, next:{index:1,clock:clock+20000,lane:5}, ...overrides};
     const pcode = [
@@ -59,7 +59,7 @@ function setup(overrides = {}, alter = () => {}) {
     const nonce = '0123456789abcdef'.repeat(2);
     const calls = [];
     const mutation = {Process: PROCESS, installPath: PATH, byte, word, role,
-        timedTrial: undefined, qpf: 10000000n, samples: [9007199254740993n, 9007199254741003n]};
+        timedTrial: undefined, matchBufferedEdge: false, qpf: 10000000n, samples: [9007199254740993n, 9007199254741003n]};
     PROCESS.getModuleByName = name => {
         assert.equal(name, 'kernel32.dll');
         return {getExportByName: name => name};
@@ -85,7 +85,7 @@ function setup(overrides = {}, alter = () => {}) {
                      flush() {}},
         send: x => results.push(JSON.parse(JSON.stringify(x)))};
     vm.runInNewContext(source,v);
-    const installed = v.rpc.exports.install(mutation.installPath, role, mutation.timedTrial);
+    const installed = v.rpc.exports.install(mutation.installPath, role, mutation.timedTrial, mutation.matchBufferedEdge);
     word(0x5dc750,0x5882d0); word(0x5882d0,UNIT); word(UNIT,0x589a78);
     byte(UNIT+0x135,3); byte(UNIT+0x224,0); byte(UNIT+0x225,0); word(UNIT+0x238,0);
     word(UNIT+0xbe0,CHART); word(UNIT+0xbe4,2); word(UNIT+0x229,0x454b4146);
@@ -105,6 +105,7 @@ function setup(overrides = {}, alter = () => {}) {
         word(UNIT+0xbf0, clock-12000);
         word(UNIT+0x1c8c+lane*4,tier);
         const endFrame = frame();
+        if (options.beforeKey) options.beforeKey();
         word(EBP-0x44, options.count ?? 1);
         const endKey = enter(KEY,options.ret || 0x4415d2,{eax:UNIT,edx:lane,
             esi:options.data ?? SLICE,ebp:EBP,edi:options.index ?? 0});
@@ -115,7 +116,12 @@ function setup(overrides = {}, alter = () => {}) {
         endScore();
         word(UNIT+0x1c8c+lane*4,-1);
         endKey();
+        if (options.afterKey) options.afterKey();
         endFrame();
+    }
+    function edgeRecord(slot, {code=scan,data=0x80,tick=10,sequence=20}={}) {
+        const at = SLICE + 16 * slot;
+        word(at-4,code); word(at,data); word(at+4,tick); word(at+8,sequence);
     }
     function poll({result=0,count=0,ret=0x4415e8,tid=11}={}) {
         word(EBP - 0xb8, count); word(EBP - 0xb8 + 8, ret);
@@ -151,7 +157,7 @@ function setup(overrides = {}, alter = () => {}) {
         endFrame();
     }
     return {start,frame,enter,key,miss,results,word,byte,prerun,installed,progress:v.rpc.exports.progress,
-        UNIT, EBP, CHART, SLICE,lane,clock,observeFrame,observeWindow,finishWindow,calls,nonce};
+        UNIT, EBP, CHART, SLICE,lane,clock,observeFrame,observeWindow,finishWindow,calls,nonce,poll,edgeRecord};
 }
 
 const verdict = (trigger,tier,score_after) => ({schema:1,event:'hy.rhythm.judgment',
@@ -359,4 +365,65 @@ test('timed missing, reversed or tied QPC refuses rather than sending a wall-clo
     normal.prerun(); normal.key(3);
     assert.deepEqual(normal.results, [verdict('buffered_edge',3,35)]);
     assert.deepEqual(normal.calls, []); // schema 1 never touches the clock.
+});
+
+
+const edgeFixture = (overrides={}) => setup({scan:0x26, ...overrides}, m => {
+    m.timedTrial = '0123456789abcdef'.repeat(2); m.matchBufferedEdge = true;
+});
+
+test('one native buffered L down+up in the same poll, with multiple calls in its frame', () => {
+    const f = edgeFixture();
+    assert.equal(f.installed,true);
+    f.prerun();
+    f.key(3,{count:2,beforeKey:() => {
+        f.edgeRecord(0,{data:0,tick:8,sequence:19}); f.poll({count:1});
+        f.edgeRecord(0); f.edgeRecord(1,{data:0,tick:11,sequence:21}); f.poll({count:2});
+    },afterKey:() => f.poll()}); // A later empty poll cannot erase the already matched KEY.
+    assert.equal(f.results.length,1);
+    assert.equal(f.results[0].schema,3);
+    assert.deepEqual(f.results[0].fields.edge,{poll:1,slot:0});
+    assert.deepEqual(Object.keys(f.results[0].fields.edge).sort(),['poll','slot']);
+    assert.equal(f.results[0].fields.score_after,35);
+    assert.equal(f.results[0].fields.motion,'unresolved');
+});
+
+test('a lone admitted down is enough for native identity, not for release', () => {
+    const f = edgeFixture();
+    f.prerun(); f.key(3,{beforeKey:() => {f.edgeRecord(0); f.poll({count:1});}});
+    assert.deepEqual(f.results[0].fields.edge,{poll:0,slot:0});
+    assert.equal(f.results[0].fields.release_observed,undefined);
+});
+
+test('refuse stale or different event, foreign keys, duplicates, or bad HRESULT', () => {
+    const controls = [
+        f => f.edgeRecord(0), // no qualified poll
+        f => {f.edgeRecord(0); f.poll({count:1}); f.poll();}, // overwritten poll generation
+        f => {f.edgeRecord(0); f.poll({count:1}); f.edgeRecord(0,{tick:11});},
+        f => {f.edgeRecord(0); f.poll({count:1}); f.edgeRecord(0,{sequence:21});},
+        f => {f.edgeRecord(0); f.poll({count:1}); f.edgeRecord(0,{data:0x81});},
+        f => {f.edgeRecord(0); f.edgeRecord(1,{code:0x25,data:0}); f.poll({count:2});},
+        f => {f.edgeRecord(0); f.edgeRecord(1,{sequence:21}); f.poll({count:2});},
+        f => {f.edgeRecord(0,{data:0}); f.edgeRecord(1); f.poll({count:2});},
+        f => {f.edgeRecord(0); f.poll({count:1}); f.poll({count:1});}, // exact replay
+        f => {f.edgeRecord(0); f.poll({count:1,result:1});}, // overflow
+        f => {f.edgeRecord(0); f.poll({count:1,result:0x8007001e});}, // device lost
+    ];
+    for (let i=0; i<controls.length; i++) {
+        const f = edgeFixture();
+        f.prerun(); f.key(3,{count:i>=5 && i<=7?2:1,beforeKey:() => controls[i](f)});
+        assert.deepEqual(f.results,['context_unavailable'],'control '+i);
+    }
+    const extra = edgeFixture();
+    extra.prerun(); extra.key(3,{beforeKey:() => {extra.edgeRecord(0); extra.poll({count:1});},
+        afterKey:() => {extra.edgeRecord(0,{code:0x25}); extra.poll({count:1});}});
+    assert.deepEqual(extra.results,['context_unavailable']);
+});
+
+test('edge opt-in requires typed L and a timed keyboard nonce', () => {
+    for (const f of [edgeFixture({mode:'natural'}),edgeFixture({scan:0x25}),
+        setup({scan:0x26},m => { m.matchBufferedEdge = true; })]) {
+        assert.equal(f.installed,false);
+        assert.deepEqual(f.results,[]);
+    }
 });

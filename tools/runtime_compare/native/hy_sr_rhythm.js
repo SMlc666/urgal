@@ -87,13 +87,15 @@ function commitClock() {
     return {hz, now: () => sample(counter)};
 }
 
-function install(path, config, timedTrial = null) {
+function install(path, config, timedTrial = null, matchBufferedEdge = false) {
     const module = Process.mainModule;
     const winPath = s => s.replace(/^\\\\\?\\/, '').toLowerCase();
     if (stage !== 'not_installed' || Process.platform !== 'windows' || Process.arch !== 'ia32'
         || Process.pointerSize !== 4 || module.base.toUInt32() !== BASE || module.size !== SIZE
         || typeof path !== 'string' || !/^[a-z]:\\.+\\sr\.exe$/i.test(winPath(path))
         || winPath(path) !== winPath(module.path) || !valid(config)
+        || typeof matchBufferedEdge !== 'boolean'
+        || (matchBufferedEdge && (timedTrial === null || config.scan !== 0x26))
         || (timedTrial !== null && (config.mode !== 'keyboard' || typeof timedTrial !== 'string'
             || timedTrial.length !== 32 || !/^[0-9a-f]{32}$/.test(timedTrial) || /^0+$/.test(timedTrial))))
         return false;
@@ -137,13 +139,62 @@ function install(path, config, timedTrial = null) {
     }
     const tierFor = d => d <= 1764 ? 3 : d <= 7056 ? 2 : d <= 14112 ? 1 : 0;
 
-    // Only passive. This is after GetDeviceData returned, not the next poll.
+    function pollDevice(frame) {
+        const device = u32(frame.unit + 0x248);
+        invariant(storage(device, 4));
+        const vtable = u32(device);
+        invariant(integer(vtable, 0x10000, 0x7fffffd4) && (vtable & 3) === 0);
+        const entry = u32(vtable + 0x28);
+        const module = Process.findModuleByAddress(ptr(entry));
+        invariant(module && /^dinput8?\.dll$/i.test(module.name)
+            && /[\\/](?:syswow64|system32)[\\/]dinput8?\.dll$/i.test(module.path));
+        return [device, vtable, entry];
+    }
+
+    const sameWords = (a, b) => a && b && a.every((word, i) => word === b[i]);
+    const edgeWords = data => Object.freeze([u32(data - 4), u32(data), u32(data + 4), u32(data + 8)]);
+
+    function observeBufferedEdge(frame, c, esp) {
+        // This is the checked return site. Non-OK may contain arbitrary output;
+        // refuse without touching count or payload (including buffer overflow).
+        invariant(reg(c, 'eax') === 0 && frame.key === null && sameFrame(frame));
+        const count = u32(esp);
+        const ordinal = frame.edgePoll ? frame.edgePoll.ordinal + 1 : 0;
+        invariant(integer(count, 0, 32) && integer(ordinal, 0, 63));
+        const device = pollDevice(frame);
+        if (session.edgeDevice) invariant(sameWords(device, session.edgeDevice));
+        else session.edgeDevice = device;
+
+        // One down, optionally followed by its up in this same buffer. Keep
+        // only the down copy. A new return invalidates a previous poll's slots.
+        let edge = null, slot = -1, admitted = count <= 2;
+        for (let i = 0; i < count; ++i) {
+            const data = frame.unit + 0x1d08 + 16 * i;
+            if (u32(data - 4) !== scan) admitted = false;
+            else if (u8(data) & 0x80) {
+                const copy = edgeWords(data);
+                if (frame.downSeen || sameWords(copy, session.lastDown)) admitted = false;
+                frame.downSeen = true;
+                session.lastDown = copy;
+                edge = copy;
+                slot = i;
+            } else if (i !== count - 1) admitted = false;
+        }
+        if (!admitted) frame.edgeAmbiguous = true;
+        frame.edgePoll = {ordinal, count, slot, edge: admitted ? edge : null};
+    }
+
+    // This is after GetDeviceData returned, not the next poll.
     function observePoll() {
         const frame = context(this);
         const c = this.context, esp = reg(c, 'esp');
         if (!frame || esp !== frame.ebp - 0xb8 || u32(esp + 8) !== PERFORM_POLL) return;
-        invariant(reg(c, 'ebp') === frame.ebp && reg(c, 'ebx') === frame.unit
-            && sameFrame(frame) && frame.poll === undefined && frame.award?.trigger !== 'buffered_edge');
+        invariant(reg(c, 'ebp') === frame.ebp && reg(c, 'ebx') === frame.unit && sameFrame(frame));
+        if (matchBufferedEdge) {
+            observeBufferedEdge(frame, c, esp);
+            return;
+        }
+        invariant(frame.poll === undefined && frame.award?.trigger !== 'buffered_edge');
         const current = u32(frame.ebp - 0x30);
         const tier = tierFor(distanceFor(frame, current));
         const mode = u8(frame.unit + 0x218), stream = u32(frame.unit + 0xbec);
@@ -171,14 +222,7 @@ function install(path, config, timedTrial = null) {
             return;
         invariant(rowState(frame.row) === 0 && fresh(frame.unit)
             && s32(frame.unit + 0x1c8c + target.lane * 4) === tier);
-        const device = u32(frame.unit + 0x248);
-        invariant(storage(device, 4));
-        const vtable = u32(device);
-        invariant(integer(vtable, 0x10000, 0x7fffffd4) && (vtable & 3) === 0);
-        const entry = u32(vtable + 0x28);
-        const module = Process.findModuleByAddress(ptr(entry));
-        invariant(module && /^dinput8?\.dll$/i.test(module.name)
-            && /[\\/](?:syswow64|system32)[\\/]dinput8?\.dll$/i.test(module.path));
+        pollDevice(frame);
         forecast.best = Math.max(forecast.best, tier);
         // A coarse update spanning the entire GOOD window may still generate
         // GREAT by interval geometry, but is not a measured interior interval.
@@ -198,7 +242,7 @@ function install(path, config, timedTrial = null) {
             || ![MISS, ...SCORERS].every(ret => isCall(ret, SCORE))
             || s32(0x57dc7c + scan * 4) !== target.lane)
             return false;
-        if (predictive && (!isCall(PERFORM_POLL, POLL)
+        if ((predictive || matchBufferedEdge) && (!isCall(PERFORM_POLL, POLL)
             || !matches(POLL, [0x53,0x51,0x8b,0xd8,0xc7,0x04,0x24,0x20,0,0,0])
             || !matches(POLL_RETURN-3, [0xff,0x50,0x28,0x3d,0x1e,0,0x07,0x80,0x74,0x07])
             || !matches(0x441819, [0x8b,0x4d,0xd0,0x89,0x8b,0xf0,0x0b,0,0])
@@ -206,7 +250,7 @@ function install(path, config, timedTrial = null) {
             || !matches(0x5cd720, KEYBOARD_GUID)))
             return false;
         if (timedTrial !== null) clock = commitClock();
-        if (predictive) registered.push(Interceptor.attach(ptr(POLL_RETURN), guarded(observePoll)));
+        if (predictive || matchBufferedEdge) registered.push(Interceptor.attach(ptr(POLL_RETURN), guarded(observePoll)));
         hook(START, function() {
             if (ra(this) !== FREE_PLAY || reg(this.context, 'edx') !== 1) return;
             invariant(session === null);
@@ -276,10 +320,12 @@ function install(path, config, timedTrial = null) {
                 score_after: a.after, motion: 'unresolved'};
             if (clock) {
                 invariant(a.keyCommitted && a.lower && a.upper);
-                finish({schema: 2, event: 'hy.rhythm.key-commit', fields: {
-                    ...fields, trial: timedTrial, generation: 1, frame: frame.serial, target,
-                    clock: {domain: 'windows.qpc', frequency: clock.hz, lower: a.lower, upper: a.upper}
-                }});
+                const commit = {...fields, trial: timedTrial, generation: 1, frame: frame.serial, target,
+                    clock: {domain: 'windows.qpc', frequency: clock.hz, lower: a.lower, upper: a.upper}};
+                if (matchBufferedEdge) {
+                    invariant(a.edge && !frame.edgeAmbiguous);
+                    finish({schema: 3, event: 'hy.rhythm.key-commit', fields: {...commit, edge: a.edge}});
+                } else finish({schema: 2, event: 'hy.rhythm.key-commit', fields: commit});
             } else finish({schema: 1, event: 'hy.rhythm.judgment', fields});
         });
         hook(KEY, function() {
@@ -301,7 +347,14 @@ function install(path, config, timedTrial = null) {
             const distance = timing(frame, reg(c, 'ebp'));
             invariant(tier === tierFor(distance)
                 && integer(tier, 1, 3));
-            frame.key = this.key = {tier};
+            let edge;
+            if (matchBufferedEdge) {
+                const poll = frame.edgePoll;
+                invariant(!frame.edgeAmbiguous && poll && poll.edge && poll.count === count && poll.slot === recordIndex
+                    && sameWords(poll.edge, edgeWords(data)));
+                edge = {poll: poll.ordinal, slot: poll.slot};
+            }
+            frame.key = this.key = {tier, edge};
         }, function() {
             if (!this.key) return;
             const frame = context(this);
@@ -315,6 +368,7 @@ function install(path, config, timedTrial = null) {
                 a.upper = clock.now();
                 invariant(BigInt(a.upper) > BigInt(a.lower));
             }
+            if (matchBufferedEdge) frame.award.edge = this.key.edge;
             frame.key = null;
             frame.award.keyCommitted = true;
         });
