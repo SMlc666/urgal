@@ -3,11 +3,10 @@ extends SceneTree
 const Fixture := preload("res://tests/test_hy_map_resume.gd")
 
 class Player extends KogadoHyMainPlayer:
-	var fail_suffix := ""
-	func _replace_checkpoint_file(tmp: String, path: String) -> Error:
-		if not fail_suffix.is_empty() and path.ends_with(fail_suffix):
-			return ERR_FILE_CANT_WRITE
-		return super._replace_checkpoint_file(tmp, path)
+	var failing_writer := preload("res://tests/failing_save_sandbox.gd").new()
+
+	func _init() -> void:
+		saves = failing_writer
 
 
 var errors := 0
@@ -107,10 +106,10 @@ func probe(p: Player) -> void:
 	var meta := p.save_slots_meta[2]
 	check(meta.exists and meta.month == 11 and meta.day == 28 and meta.hour == 18 and meta.minute == 15 and meta.script_id == 1, "slot metadata")
 	p.engine.vm.ret_reg = 81
-	p.fail_suffix = ".sav"
+	p.failing_writer.fail_suffix = ".sav"
 	check(p.save_slot(2) != OK and p.saves.read_bytes(file) == slot
 		and DirAccess.get_files_at(ProjectSettings.globalize_path(p.saves.get_game_dir())).size() == 1, "failed write preserves single checkpoint")
-	p.fail_suffix = ""
+	p.failing_writer.fail_suffix = ""
 	var q := player()
 	var prior := q.engine.vm
 	for pair in [["version", 1], ["kind", 2], ["digest", PackedByteArray()], ["hover", 8], ["tick", NAN],
@@ -130,9 +129,9 @@ func probe(p: Player) -> void:
 		check(vm.pc == 16 and vm.event_log.is_empty() and vm.ret_reg == 73 and vm.stack == [37] and vm.waiting_map
 			and vm.flags[2] == 17 and vm.vars[110] == -76 and vm.str_vars[3] == "test" and vm.message_buffer == "paused", "native and port state without replay")
 		check(vm.active_bg == 42 and vm.pending_bg == 55 and vm.active_chars == [1, 2, 3] and vm.pending_chars == [4, 5, 6], "caller layers remain independent")
-		q.fail_suffix = ".sav"
+		q.failing_writer.fail_suffix = ".sav"
 		check(q.save_slot(2) != OK and q.saves.read_bytes(file) == slot, "failed refresh with identical raw bytes preserves checkpoint")
-		q.fail_suffix = ""
+		q.failing_writer.fail_suffix = ""
 		check(q.save_slot(2) == OK and HySaveFormat.unpack_checkpoint(q.saves.read_bytes(file)).native_slot == raw and q.saves.read_bytes(file) != slot, "same native bytes refresh presentation atomically")
 		check(q.handle_logical_click(Vector2i(539, 117)) == "map_place_9" and vm.stack == [37, 9, 4]
 			and not vm.submit_map_choice(9), "caller consumes exactly one raw answer")

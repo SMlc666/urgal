@@ -1,9 +1,22 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
 namespace urgal::mpeg1 {
+
+namespace detail {
+// Both synthesis backends use the same total PCM conversion. Saturate in
+// float before narrowing; silence is deterministic if a sum is NaN.
+inline int16_t quantize_mp2_s16(float sum) {
+    if (std::isnan(sum)) return 0;
+    const float scaled = std::clamp(sum, -1.0f, 32767.0f / 32768.0f) * 32768.0f;
+    const float rounded = scaled >= 0.0f ? scaled + 0.5f : scaled - 0.5f;
+    return static_cast<int16_t>(static_cast<int32_t>(rounded));
+}
+} // namespace detail
 
 // Runtime SIMD dispatch info (returns e.g. "AVX2", "SSE4", "SSE2", "NEON", or "Scalar")
 const char* active_simd_target_name();

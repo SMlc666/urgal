@@ -90,7 +90,7 @@ private:
                              int mb_x, int mb_y, int mv_x, int mv_y, bool avg);
     void copy_macroblock(PlaneFrame& dst, const PlaneFrame& ref, int mb_x, int mb_y);
 
-    int read_vlc_mb_addr_inc(BitReader& br);
+    int read_vlc_mb_addr_inc(BitReader& br, int max_increment);
     int read_vlc_mb_type(BitReader& br, int pic_type);
     int read_vlc_motion_code(BitReader& br);
     int read_vlc_cbp(BitReader& br);

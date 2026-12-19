@@ -187,7 +187,7 @@ func _flush_locked() -> Error:
 	file.flush()
 	err = file.get_error()
 	file.close()
-	if not stored and err == OK:
+	if err == OK and (not stored or FileAccess.get_size(tmp) != body.size()):
 		err = ERR_FILE_CANT_WRITE
 	if err == OK:
 		# Cooperating writers cannot change the file under our lock. This
@@ -198,7 +198,7 @@ func _flush_locked() -> Error:
 		if err == OK and (before.present != disk.present or before.raw != disk.raw):
 			err = ERR_BUSY
 	if err == OK:
-		err = DirAccess.rename_absolute(tmp, target)
+		err = UrgalSaveSandbox.replace_prepared_file(tmp, target)
 	if err == OK:
 		_adopt(union, true)
 	else:

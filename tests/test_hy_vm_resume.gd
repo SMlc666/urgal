@@ -2,11 +2,11 @@ extends SceneTree
 ## Asset-free player-boundary regression. The synthetic script pauses twice.
 ## The second pause is inside a call; load into a fresh VM must not replay the first pause.
 class TestPlayer extends KogadoHyMainPlayer:
-	var fail_suffix := ""
-	func _replace_checkpoint_file(tmp: String, path: String) -> Error:
-		if not fail_suffix.is_empty() and path.ends_with(fail_suffix):
-			return ERR_FILE_CANT_WRITE
-		return super._replace_checkpoint_file(tmp, path)
+	var failing_writer := preload("res://tests/failing_save_sandbox.gd").new()
+
+	func _init() -> void:
+		saves = failing_writer
+
 	func _render_current_state() -> void:
 		pass # Render does not participate in this checkpoint.
 
@@ -60,6 +60,12 @@ func make_script() -> PackedByteArray:
 	return data
 
 func _initialize() -> void:
+	# The mixer substitutes for media decoding but uses the real path resolver.
+	var game_dir := DirAccess.create_temp("urgal-hy-vm-resume")
+	if game_dir == null or game_dir.make_dir("BGM") != OK:
+		push_error("could not prepare the isolated resume-audio fixture")
+		quit(1)
+		return
 	var p := TestPlayer.new()
 	p.audio_mgr.free()
 	var mixer := ResumeMixer.new()
@@ -91,7 +97,7 @@ func _initialize() -> void:
 	vm.active_chars[1] = 15
 	vm.message_visible = true
 	vm.novel_mode = false
-	p.engine.game_dir = "user://fixture"
+	p.engine.game_dir = game_dir.get_current_dir()
 	vm.text_speed = 1234
 	vm.looping_bgm_id = 13
 	vm.bgm_volume_pct = 37
@@ -234,9 +240,9 @@ func _initialize() -> void:
 	var before := p.saves.read_bytes("SR03.sav")
 	p.engine.vm.message_buffer = "not published"
 	p.engine.vm.rain_intensity = 111
-	p.fail_suffix = ".sav"
+	p.failing_writer.fail_suffix = ".sav"
 	check(p.save_slot(3) != OK and p.saves.read_bytes("SR03.sav") == before and p.load_slot(3) and p.engine.vm.message_buffer == "stable", "failed checkpoint write preserves old slot")
-	p.fail_suffix = ""
+	p.failing_writer.fail_suffix = ""
 	for name in p.saves.list_files():
 		DirAccess.remove_absolute(p.saves.get_file_path(name))
 	DirAccess.remove_absolute(p.saves.get_game_dir())

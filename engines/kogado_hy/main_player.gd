@@ -218,6 +218,7 @@ var opening_mpeg_active: bool = false
 var opening_frame_accum: float = 0.0
 var opening_frame_interval: float = 1.0 / 30.0
 var opening_frames_decoded: int = 0
+var opening_audio_samples_decoded: int = 0
 var opening_audio_samples_pushed: int = 0
 var opening_simd_target: String = ""
 var ending_elapsed: float = 0.0
@@ -409,8 +410,8 @@ func _step_opening_mpeg_frame() -> bool:
 	opening_frames_decoded += 1
 	var pcm: PackedByteArray = opening_decoder.call("decode_audio_pcm", 1470)
 	if not pcm.is_empty():
-		audio_mgr.push_video_pcm_bytes(pcm)
-		opening_audio_samples_pushed += pcm.size() / 4
+		opening_audio_samples_decoded += pcm.size() >> 2
+		opening_audio_samples_pushed += audio_mgr.push_video_pcm_bytes(pcm)
 	opening_last_step = OpeningStep.FRAME
 	return true
 
@@ -425,6 +426,7 @@ func start_opening() -> void:
 	opening_elapsed = 0.0
 	opening_frame_accum = 0.0
 	opening_frames_decoded = 0
+	opening_audio_samples_decoded = 0
 	opening_audio_samples_pushed = 0
 	opening_simd_target = ""
 	app_state = AppState.OPENING
@@ -2141,8 +2143,8 @@ func save_slot(slot_idx: int) -> Error:
 	var checkpoint := HySaveFormat.pack_checkpoint(packed, var_to_bytes(state))
 	if checkpoint.is_empty():
 		return ERR_INVALID_DATA
-	var previous := saves.read_bytes(fname) if saves.has_file(fname) else PackedByteArray()
-	var err := _write_checkpoint_file(fname, checkpoint)
+	var previous := saves.read_bytes(fname, HySaveFormat.MAX_NATIVE_SLOT_SIZE) if saves.has_file(fname) else PackedByteArray()
+	var err := saves.write_bytes_atomic(fname, checkpoint)
 	if err == OK:
 		flush_authored_reads()
 	if err == OK and previous.slice(0, 4) == HySaveFormat.SAVE_MAGIC.to_ascii_buffer():
@@ -2156,35 +2158,10 @@ static func _companion_name(fname: String, raw: PackedByteArray) -> String:
 	return fname + "." + HySaveFormat.slot_digest(raw).hex_encode() + ".urgal"
 
 
-func _write_checkpoint_file(fname: String, packed: PackedByteArray) -> Error:
-	# Never fall back to truncating an existing slot if replacement fails.
-	var path := saves.get_file_path(fname)
-	# Concurrent players must not truncate one another's staging file.
-	var tmp := "%s.%d.%d.%d.tmp" % [path, OS.get_process_id(), get_instance_id(), Time.get_ticks_usec()]
-	var file := FileAccess.open(tmp, FileAccess.WRITE)
-	if file == null:
-		return FileAccess.get_open_error()
-	var stored := file.store_buffer(packed)
-	file.flush()
-	var err := file.get_error()
-	file.close()
-	if stored and err == OK:
-		err = _replace_checkpoint_file(tmp, path)
-	elif err == OK:
-		err = ERR_FILE_CANT_WRITE
-	if err != OK:
-		DirAccess.remove_absolute(tmp)
-	return err
-
-
-func _replace_checkpoint_file(tmp: String, path: String) -> Error:
-	return DirAccess.rename_absolute(tmp, path)
-
-
 static func _valid_resume_pc(vm: SR01ScriptVM, target: int) -> bool:
 	for fn in vm.functions:
 		var pos := int(fn.entry_pc)
-		var end := mini(int(fn.end_pc), vm.code.size())
+		var end := mini(pos + int(fn.code_len), vm.code.size())
 		if target < pos or target >= end:
 			continue
 		while pos + 2 <= end:
@@ -2321,7 +2298,7 @@ func _prepare_slot(slot_idx: int, meta: Dictionary, images: Dictionary, checked:
 	if not saves.has_file(fname):
 		return {}
 	meta.reason = "Bad file"
-	var raw := saves.read_bytes(fname)
+	var raw := saves.read_bytes(fname, HySaveFormat.MAX_CHECKPOINT_SIZE)
 	meta.fingerprint = HySaveFormat.slot_digest(raw).hex_encode() if not raw.is_empty() else ""
 	var encoded := PackedByteArray()
 	var bare := false
@@ -2330,7 +2307,7 @@ func _prepare_slot(slot_idx: int, meta: Dictionary, images: Dictionary, checked:
 		var companion: String = fname + "." + meta.fingerprint + ".urgal"
 		bare = not saves.has_file(companion)
 		if not bare:
-			encoded = saves.read_bytes(companion)
+			encoded = saves.read_bytes(companion, HySaveFormat.MAX_STATE_SIZE)
 			meta.fingerprint += ":"
 			if not encoded.is_empty():
 				meta.fingerprint += HySaveFormat.slot_digest(encoded).hex_encode()

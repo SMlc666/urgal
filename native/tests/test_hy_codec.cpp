@@ -129,7 +129,55 @@ static bool actor_rgba_domain() {
         && result == back;
 }
 
+static bool bounded_codecs() {
+    for (size_t n = 1; n <= 65; ++n) {
+        std::vector<uint8_t> raw(n);
+        for (size_t i = 0; i < n; ++i) raw[i] = static_cast<uint8_t>(n * 31 + i * 143);
+        auto encoded = range_encode(raw.data(), raw.size());
+        if (range_decode(encoded.data(), encoded.size(), n) != raw ||
+            !range_decode(encoded.data(), encoded.size(), n + 1).empty()) {
+            return false;
+        }
+        encoded.pop_back();
+        if (!range_decode(encoded.data(), encoded.size(), n).empty()) return false;
+    }
+
+    // Stored Cocotte block: inverse MTF gives a zero BWT index and "AAA".
+    constexpr uint8_t stored[]{9, 0, 3, 0, 0, 0, 'A', 0, 0};
+    if (cocotte_decode(stored, sizeof(stored), 3) != std::vector<uint8_t>(3, 'A') ||
+        !cocotte_decode(stored, sizeof(stored) - 1, 3).empty()) {
+        return false;
+    }
+    // An encoded block using the same independently constructed MTF stream.
+    std::array<uint8_t, 66> transformed{};
+    transformed[2] = 'A';
+    const auto compressed = range_encode(transformed.data(), transformed.size());
+    const size_t len = compressed.size() + 4;
+    if (len >= 70) return false;
+    std::vector<uint8_t> packed{static_cast<uint8_t>(len), 0, 64, 0};
+    packed.insert(packed.end(), compressed.begin(), compressed.end());
+    if (cocotte_decode(packed.data(), packed.size(), 64) != std::vector<uint8_t>(64, 'A')) return false;
+
+    // The last storage nibble and an extra padded byte are not PCM frames.
+    std::array<uint8_t, 19> adp{'A', 'D', 'P', '1', 3, 0, 0, 0, 0x44, 0xac, 0, 0,
+                                1, 0, 0, 0, 0x11, 0x22, 0xff};
+    const auto mono = decode_adp1(adp.data(), adp.size());
+    const auto prefix = decode_adp1(adp.data(), 17);
+    if (mono.pcm != std::vector<int16_t>{96, 192, 352} ||
+        prefix.pcm != std::vector<int16_t>{96, 192}) {
+        return false;
+    }
+    adp[4] = 2;
+    adp[12] = 2;
+    return decode_adp1(adp.data(), adp.size()).pcm == std::vector<int16_t>{96, 96, 256, 256};
+}
+
 int main(int argc, char** argv) {
+    if (!bounded_codecs()) {
+        std::cerr << "[FAIL] Hy range stream, Cocotte, or ADP1 frame bounds\n";
+        return 1;
+    }
+    std::cout << "[PASS] 65 Hy range frames, strict end markers, Cocotte bounds, and ADP1 padding\n";
     if (!actor_rgba_domain()) {
         std::cerr << "[FAIL] actor RGB8 Q7 opacity/alpha domain\n";
         return 1;

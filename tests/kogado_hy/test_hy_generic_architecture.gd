@@ -128,6 +128,29 @@ func _init() -> void:
 	_assert(vm.rain_intensity == 150 and vm.rain_level == 3, "0x91/0x95 rain_intensity=150, tier=3")
 	_assert(vm.stack.size() == 3 and vm.stack[0] == 5 and vm.stack[1] == 150 and vm.stack[2] == 3, "0x77/0x92/0x94 stack pushes exact [5, 150, 3]")
 	_assert(vm.unimplemented_opcodes.has(0xFF), "Unknown opcode 0xFF explicitly tracked")
+	_assert(vm.halted and vm.code.decode_u16(vm.pc) == 0xFF and not vm.step(),
+		"Unsupported code halts at the fault and never consumes its following opcode")
+
+	var loaded_pc := vm.pc
+	var loaded_code := vm.code.duplicate()
+	for row in [[36, 65537], [52, 0], [60, 0xffffff], [48, 1]]:
+		var invalid := _build_synthetic_sr01(PackedByteArray([0x0F, 0]))
+		invalid.encode_u32(row[0], row[1])
+		_assert(not vm.load_script(invalid) and vm.pc == loaded_pc and vm.code == loaded_code,
+			"Bad function or string metadata keeps the previous script intact: %s" % str(row))
+	var runaway := SR01ScriptVM.new()
+	var recursive := _build_synthetic_sr01(PackedByteArray([0x06, 0, 0, 0, 0, 0, 0x0F, 0]))
+	_assert(runaway.load_script(recursive), "Load bounded call fixture")
+	var reasons: Array[String] = []
+	runaway.vm_halted.connect(func(reason: String): reasons.append(reason))
+	_assert(runaway.run_steps(100, false, false) == HySaveFormat.FRAME_LIMIT
+		and runaway.call_frames.size() == HySaveFormat.FRAME_LIMIT
+		and runaway.call_stack.size() == HySaveFormat.FRAME_LIMIT and reasons == ["CALL_STACK_LIMIT"],
+		"Relative calls halt at the same frame limit as portable saves")
+	var text_vm := SR01ScriptVM.new()
+	text_vm.str_vars = {1: "$s12", 12: "literal", 0: "zero"}
+	_assert(text_vm._interpolate("$s1+$s12/$s123($s0)$s001") == "$s12+literal/$s123(zero)$s001",
+		"Interpolate exact source tokens once, without interpreting inserted values")
 
 	# 4. Sreffect Exact Rain Particle Loop (HyRainEffect)
 	var expected_counts := [12, 25, 38, 51, 64]

@@ -1,0 +1,607 @@
+#include "godot_bindings.hpp"
+#include "core_host_state.hpp"
+#include "urgal_core_loader.hpp"
+#include "urgal_local_file_io.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <new>
+
+namespace urgal::gdext {
+
+UrgalCoreHostInstance::~UrgalCoreHostInstance() {
+    try { destroy_instance(); } catch (...) {}
+}
+
+void UrgalCoreHostInstance::destroy_instance() {
+    auto* old = std::exchange(core_instance, nullptr);
+    fb_width = 0;
+    fb_height = 0;
+    frame_index = 0;
+    virtual_clock_us.store(core_host::kNoVirtualClock, std::memory_order_relaxed);
+    core_host::ScopeGuard clear_messages([&] {
+        std::lock_guard<std::mutex> lk(msg_mutex);
+        message_boxes.clear();
+    });
+    if (old && api && api->destroy) api->destroy(old);
+}
+
+namespace {
+
+namespace fs = std::filesystem;
+using core_host::init_host_tables;
+using core_host::kNoVirtualClock;
+using core_host::ScopeGuard;
+using urgal::local_vfs::CheckedPath;
+using urgal::local_vfs::checked_absolute;
+using urgal::local_vfs::checked_child;
+using urgal::local_vfs::sanitize_relative_path;
+
+constexpr uint32_t kMaxAudioFramesPerPull = 1048576u;
+constexpr uint32_t kMaxFramebufferDim = 16384u;
+constexpr size_t kMaxRenderIrBytes = 64u * 1024u * 1024u;
+
+bool ms_to_us(int64_t ms, uint64_t& out) noexcept {
+    constexpr uint64_t scale = 1000;
+    if (ms < 0 || static_cast<uint64_t>(ms) > std::numeric_limits<uint64_t>::max() / scale)
+        return false;
+    out = static_cast<uint64_t>(ms) * scale;
+    return true;
+}
+
+bool has_embedded_nul(const std::string& s) noexcept {
+    return s.find('\0') != std::string::npos;
+}
+
+GDExtensionObjectPtr core_host_create(void*) noexcept {
+    return create_refcounted<UrgalCoreHostInstance>("UrgalCoreHost", init_host_tables);
+}
+
+void call_core_host_load_core(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 1) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    std::string path = variant_to_std_string(args[0]);
+    if (path.empty() || has_embedded_nul(path)) {
+        inst->last_error = "load_core: invalid library path";
+        set_return_bool(r_ret, false);
+        return;
+    }
+    auto res = urgal::UrgalCoreLoader::instance().load(path);
+    if (!res.ok()) {
+        inst->last_error = res.error;
+        set_return_bool(r_ret, false);
+        return;
+    }
+    if (inst->api != res.api) {
+        inst->destroy_instance();
+        inst->api = res.api;
+    }
+    inst->last_error.clear();
+    set_return_bool(r_ret, true);
+}
+
+void call_core_host_load_core_from_dirs(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 2) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    std::string base_name = variant_to_std_string(args[0]);
+    std::string csv = variant_to_std_string(args[1]);
+    if (base_name.empty() || has_embedded_nul(base_name) || has_embedded_nul(csv)) {
+        inst->last_error = "load_core_from_dirs: invalid base_name or search_dirs_csv";
+        set_return_bool(r_ret, false);
+        return;
+    }
+    std::vector<std::string> dirs;
+    size_t pos = 0;
+    while (pos <= csv.size()) {
+        size_t comma = csv.find(',', pos);
+        std::string item = (comma == std::string::npos) ? csv.substr(pos) : csv.substr(pos, comma - pos);
+        size_t b = item.find_first_not_of(" \t\r\n");
+        size_t e = item.find_last_not_of(" \t\r\n");
+        if (b != std::string::npos && e != std::string::npos) {
+            dirs.push_back(item.substr(b, e - b + 1));
+        }
+        if (comma == std::string::npos) break;
+        pos = comma + 1;
+    }
+    auto res = urgal::UrgalCoreLoader::instance().load_from_search_paths(base_name, dirs);
+    if (!res.ok()) {
+        inst->last_error = res.error;
+        set_return_bool(r_ret, false);
+        return;
+    }
+    if (inst->api != res.api) {
+        inst->destroy_instance();
+        inst->api = res.api;
+    }
+    inst->last_error.clear();
+    set_return_bool(r_ret, true);
+}
+
+void call_core_host_get_last_error(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    if (!inst->last_error.empty()) {
+        set_return_string(r_ret, inst->last_error);
+        return;
+    }
+    if (inst->core_instance && inst->api && inst->api->last_error) {
+        const char* core_err = inst->api->last_error(inst->core_instance);
+        if (core_err && core_err[0] != '\0') {
+            const std::string snapshot(core_err);
+            set_return_string(r_ret, snapshot);
+            return;
+        }
+    }
+    set_return_string(r_ret, "");
+}
+
+void call_core_host_get_core_name(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    set_return_string(r_ret, (inst->api && inst->api->core_name_utf8) ? inst->api->core_name_utf8 : "");
+}
+
+void call_core_host_get_supported_render_modes(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    set_return_int(r_ret, inst->api ? static_cast<int64_t>(inst->api->supported_render_modes) : 0);
+}
+
+void call_core_host_set_overlay_dir(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr, GDExtensionCallError* err) {
+    if (argc < 1) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    std::string dir = variant_to_std_string(args[0]);
+    // Keep the requested overlay even if invalid: its filesystem errors
+    // must remain visible to the caller, not silently select base content.
+    if (has_embedded_nul(dir)) {
+        inst->last_error = "set_overlay_dir: path contains embedded NUL";
+    }
+    inst->overlay_dir = std::move(dir);
+}
+
+void call_core_host_validate_local_child(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    const auto root = variant_to_std_string(args[0]);
+    const auto raw_relative = variant_to_std_string(args[1]);
+    std::string normalized;
+    CheckedPath out;
+    set_return_bool(r_ret,
+        sanitize_relative_path(raw_relative, normalized, true) &&
+        checked_child(root, normalized, false, true, out) == 0);
+}
+
+void call_core_host_replace_file_same_fs(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    // Godot 4.7 core/error/error_list.h. This extension deliberately does
+    // not depend on the Godot C++ SDK.
+    constexpr int64_t godot_ok = 0;
+    constexpr int64_t godot_err_file_not_found = 7;
+    constexpr int64_t godot_err_file_no_permission = 10;
+    constexpr int64_t godot_err_file_cant_write = 13;
+    constexpr int64_t godot_err_invalid_parameter = 31;
+
+    CheckedPath source, target;
+    const int32_t source_rc = checked_absolute(variant_to_std_string(args[0]), false, source);
+    const int32_t target_rc = checked_absolute(variant_to_std_string(args[1]), true, target);
+    if (source_rc == -ENOENT) {
+        set_return_int(r_ret, godot_err_file_not_found);
+        return;
+    }
+    if (source_rc == -EACCES || target_rc == -EACCES) {
+        set_return_int(r_ret, godot_err_file_no_permission);
+        return;
+    }
+    if (source_rc != 0 || target_rc != 0 || !fs::is_regular_file(source.status) ||
+        (fs::exists(target.status) && !fs::is_regular_file(target.status)) ||
+        source.path == target.path || source.path.parent_path() != target.path.parent_path()) {
+        set_return_int(r_ret, godot_err_invalid_parameter);
+        return;
+    }
+
+    const auto rc = urgal::local_vfs::replace_sibling(source.path, target.path);
+    set_return_int(r_ret, rc == 0 ? godot_ok : godot_err_file_cant_write);
+}
+
+void call_core_host_create_instance(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 5) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    if (!inst->api) {
+        inst->last_error = "create_instance: no core library loaded";
+        set_return_bool(r_ret, false);
+        return;
+    }
+
+    std::string game_dir = variant_to_std_string(args[0]);
+    std::string save_dir = variant_to_std_string(args[1]);
+    int64_t render_mode = variant_to_int64(args[2]);
+    int64_t logical_w = variant_to_int64(args[3]);
+    int64_t logical_h = variant_to_int64(args[4]);
+
+    if (has_embedded_nul(game_dir) || has_embedded_nul(save_dir)) {
+        inst->last_error = "create_instance: path contains embedded NUL";
+        set_return_bool(r_ret, false);
+        return;
+    }
+    if (render_mode < 0 || render_mode > 2) {
+        inst->last_error = "create_instance: invalid render_mode";
+        set_return_bool(r_ret, false);
+        return;
+    }
+    if (logical_w <= 0 || logical_h <= 0 ||
+        logical_w > static_cast<int64_t>(kMaxFramebufferDim) ||
+        logical_h > static_cast<int64_t>(kMaxFramebufferDim)) {
+        inst->last_error = "create_instance: invalid logical dimensions";
+        set_return_bool(r_ret, false);
+        return;
+    }
+
+    CheckedPath root;
+    if ((!game_dir.empty() && (checked_absolute(game_dir, false, root) != 0 ||
+                               !fs::is_directory(root.status))) ||
+        (!inst->overlay_dir.empty() && (checked_absolute(inst->overlay_dir, false, root) != 0 ||
+                                        !fs::is_directory(root.status))) ||
+        (!save_dir.empty() && (checked_absolute(save_dir, true, root) != 0 ||
+                               (fs::exists(root.status) && !fs::is_directory(root.status))))) {
+        inst->last_error = "create_instance: root must be an absolute, non-linked physical directory";
+        set_return_bool(r_ret, false);
+        return;
+    }
+
+    inst->destroy_instance();
+    inst->game_dir = std::move(game_dir);
+    inst->save_dir = std::move(save_dir);
+    init_host_tables(inst);
+
+    UrgalCreateDescV1 desc{};
+    desc.struct_size = static_cast<uint32_t>(sizeof(UrgalCreateDescV1));
+    desc.engine_kind = inst->api->engine_kind;
+    desc.nls = static_cast<uint32_t>(URGAL_NLS_SHIFT_JIS);
+    desc.render_mode = static_cast<uint32_t>(render_mode);
+    desc.viewport_width = static_cast<uint32_t>(logical_w);
+    desc.viewport_height = static_cast<uint32_t>(logical_h);
+    desc.audio_sample_rate = 48000u;
+    desc.audio_channels = 2u;
+    desc.game_root_utf8 = inst->game_dir.empty() ? nullptr : inst->game_dir.c_str();
+    desc.save_root_utf8 = inst->save_dir.empty() ? nullptr : inst->save_dir.c_str();
+    desc.vfs = &inst->vfs;
+    desc.host_callbacks = &inst->host_cb;
+
+    UrgalCoreInstance* created = nullptr;
+    ScopeGuard release_failed_create([&] {
+        if (created && inst->api->destroy) inst->api->destroy(created);
+    });
+    int32_t rc = inst->api->create(&desc, &created);
+    if (rc != URGAL_CORE_OK || !created) {
+        inst->last_error = "create_instance: core create failed with status " + std::to_string(rc);
+        set_return_bool(r_ret, false);
+        return;
+    }
+
+    inst->core_instance = std::exchange(created, nullptr);
+    inst->fb_width = static_cast<uint32_t>(logical_w);
+    inst->fb_height = static_cast<uint32_t>(logical_h);
+    inst->last_error.clear();
+    set_return_bool(r_ret, true);
+}
+
+void call_core_host_destroy_instance(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    inst->destroy_instance();
+}
+
+void call_core_host_is_instance_active(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    set_return_bool(r_ret, inst->core_instance != nullptr);
+}
+
+void call_core_host_step(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 2) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    if (!inst->core_instance || !inst->api || !inst->api->step) {
+        inst->last_error = "step: no active core instance";
+        set_return_int(r_ret, URGAL_CORE_ERR_INVALID_ARG);
+        return;
+    }
+
+    int64_t dt_ms = variant_to_int64(args[0]);
+    int64_t virtual_clock_ms = variant_to_int64(args[1]);
+    uint64_t dt_us = 0, next_clock_us = 0;
+    if (!ms_to_us(dt_ms, dt_us) ||
+        (virtual_clock_ms >= 0 && !ms_to_us(virtual_clock_ms, next_clock_us))) {
+        inst->last_error = "step: invalid or overflowing milliseconds";
+        set_return_int(r_ret, URGAL_CORE_ERR_INVALID_ARG);
+        return;
+    }
+    const uint64_t old_clock_us = inst->virtual_clock_us.load(std::memory_order_relaxed);
+    bool committed = false;
+    ScopeGuard restore_clock([&] {
+        if (!committed) inst->virtual_clock_us.store(old_clock_us, std::memory_order_relaxed);
+    });
+    if (virtual_clock_ms >= 0) inst->virtual_clock_us.store(next_clock_us, std::memory_order_relaxed);
+
+    UrgalStepResultV1 res{};
+    res.struct_size = static_cast<uint32_t>(sizeof(UrgalStepResultV1));
+    int32_t rc = inst->api->step(inst->core_instance, dt_us, &res);
+    if (rc != URGAL_CORE_OK) {
+        inst->last_error = "step: core step failed with status " + std::to_string(rc);
+        set_return_int(r_ret, rc);
+        return;
+    }
+    if (!std::in_range<int64_t>(res.frame_index)) {
+        inst->last_error = "step: core frame index exceeds Godot int range";
+        set_return_int(r_ret, URGAL_CORE_ERR_INTERNAL);
+        return;
+    }
+    inst->frame_index = res.frame_index;
+    inst->last_error.clear();
+    committed = true;
+    set_return_int(r_ret, static_cast<int64_t>(res.flags));
+}
+
+void call_core_host_get_frame_index(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    const auto* inst = static_cast<const UrgalCoreHostInstance*>(instance);
+    set_return_int(r_ret, static_cast<int64_t>(inst->frame_index));
+}
+
+// push_input_event(kind, code, x, y, pressed):
+//   kind 0: pointer move   (x, y, button=code)
+//   kind 1: pointer button (pressed ? DOWN : UP, x, y, button=code)
+//   kind 2: pointer wheel  (wheel_dx=x, wheel_dy=y)
+//   kind 3: key event      (pressed > 1 ? REPEAT : (pressed ? DOWN : UP), keycode=code)
+void call_core_host_push_input_event(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 5) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    if (!inst->core_instance || !inst->api) {
+        inst->last_error = "push_input_event: no active core instance";
+        set_return_bool(r_ret, false);
+        return;
+    }
+
+    const int64_t kind = variant_to_int64(args[0]);
+    const int64_t raw_code = std::max<int64_t>(0, variant_to_int64(args[1]));
+    const double raw_x = variant_to_float(args[2]);
+    const double raw_y = variant_to_float(args[3]);
+    const int64_t pressed = variant_to_int64(args[4]);
+    constexpr double max_coord = std::numeric_limits<float>::max();
+    if (!std::in_range<uint32_t>(raw_code) || !std::isfinite(raw_x) || !std::isfinite(raw_y) ||
+        std::abs(raw_x) > max_coord || std::abs(raw_y) > max_coord) {
+        inst->last_error = "push_input_event: input is outside the native range";
+        set_return_bool(r_ret, false);
+        return;
+    }
+    const auto code = static_cast<uint32_t>(raw_code);
+    const auto x = static_cast<float>(raw_x);
+    const auto y = static_cast<float>(raw_y);
+
+    int32_t rc = URGAL_CORE_ERR_UNSUPPORTED;
+    if (kind == 0 || kind == 1 || kind == 2) {
+        if (!inst->api->on_pointer) {
+            inst->last_error = "push_input_event: core does not implement on_pointer";
+            set_return_bool(r_ret, false);
+            return;
+        }
+        if (kind == 0) {
+            rc = inst->api->on_pointer(inst->core_instance, URGAL_POINTER_MOVE, x, y, code, 0.0f, 0.0f, 0u);
+        } else if (kind == 1) {
+            uint32_t pkind = pressed != 0 ? URGAL_POINTER_DOWN : URGAL_POINTER_UP;
+            rc = inst->api->on_pointer(inst->core_instance, pkind, x, y, code, 0.0f, 0.0f, 0u);
+        } else {
+            rc = inst->api->on_pointer(inst->core_instance, URGAL_POINTER_WHEEL, 0.0f, 0.0f, URGAL_MOUSE_BUTTON_NONE, x, y, 0u);
+        }
+    } else if (kind == 3) {
+        if (!inst->api->on_key) {
+            inst->last_error = "push_input_event: core does not implement on_key";
+            set_return_bool(r_ret, false);
+            return;
+        }
+        uint32_t kkind = pressed > 1 ? URGAL_KEY_REPEAT : (pressed != 0 ? URGAL_KEY_DOWN : URGAL_KEY_UP);
+        rc = inst->api->on_key(inst->core_instance, kkind, code, 0u, 0u, 0u);
+    } else {
+        inst->last_error = "push_input_event: unknown input kind " + std::to_string(kind);
+        set_return_bool(r_ret, false);
+        return;
+    }
+
+    if (rc != URGAL_CORE_OK) {
+        inst->last_error = "push_input_event: core returned status " + std::to_string(rc);
+        set_return_bool(r_ret, false);
+        return;
+    }
+    inst->last_error.clear();
+    set_return_bool(r_ret, true);
+}
+
+void call_core_host_pull_audio_f32_bytes(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 1) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    int64_t frame_count = variant_to_int64(args[0]);
+    if (!inst->core_instance || !inst->api || !inst->api->audio_pull_f32 || frame_count <= 0) {
+        set_return_raw_bytes(r_ret, nullptr, 0);
+        return;
+    }
+    uint32_t clamped = frame_count > static_cast<int64_t>(kMaxAudioFramesPerPull)
+        ? kMaxAudioFramesPerPull
+        : static_cast<uint32_t>(frame_count);
+
+    std::vector<float> pcm(static_cast<size_t>(clamped) * 2u, 0.0f);
+    int32_t got = inst->api->audio_pull_f32(inst->core_instance, pcm.data(), clamped, 2u);
+    if (got <= 0) {
+        set_return_raw_bytes(r_ret, nullptr, 0);
+        return;
+    }
+    uint32_t out_frames = static_cast<uint32_t>(got) > clamped ? clamped : static_cast<uint32_t>(got);
+    set_return_raw_bytes(r_ret, reinterpret_cast<const uint8_t*>(pcm.data()), static_cast<size_t>(out_frames) * 2u * sizeof(float));
+}
+
+void call_core_host_acquire_framebuffer_rgba8(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    if (!inst || !inst->core_instance || !inst->api || !inst->api->acquire_framebuffer || !inst->api->release_framebuffer) {
+        set_return_raw_bytes(r_ret, nullptr, 0);
+        return;
+    }
+    UrgalFramebufferViewV1 view{};
+    view.struct_size = static_cast<uint32_t>(sizeof(UrgalFramebufferViewV1));
+    int32_t rc = inst->api->acquire_framebuffer(inst->core_instance, &view);
+    if (rc != URGAL_CORE_OK) {
+        set_return_raw_bytes(r_ret, nullptr, 0);
+        return;
+    }
+
+    std::vector<uint8_t> out;
+    try {
+        ScopeGuard release_guard([&] {
+            inst->api->release_framebuffer(inst->core_instance, &view);
+        });
+
+        if (view.pixels && view.width > 0u && view.height > 0u &&
+            view.width <= kMaxFramebufferDim && view.height <= kMaxFramebufferDim &&
+            (view.pixel_format == URGAL_PIXEL_FORMAT_RGBA8888 || view.pixel_format == URGAL_PIXEL_FORMAT_BGRA8888)) {
+            const uint64_t row_bytes64 = static_cast<uint64_t>(view.width) * 4u;
+            const bool valid_stride = (view.stride_bytes == 0u) || (static_cast<uint64_t>(view.stride_bytes) >= row_bytes64);
+            if (valid_stride) {
+                const uint64_t stride64 = (view.stride_bytes == 0u) ? row_bytes64 : static_cast<uint64_t>(view.stride_bytes);
+                const uint64_t rows_minus_one = static_cast<uint64_t>(view.height - 1u);
+                const uint64_t max_u64 = std::numeric_limits<uint64_t>::max();
+                bool overflow = false;
+                uint64_t prefix = 0u;
+                if (rows_minus_one > 0u && stride64 > max_u64 / rows_minus_one) {
+                    overflow = true;
+                } else {
+                    prefix = stride64 * rows_minus_one;
+                }
+                uint64_t needed64 = 0u;
+                if (!overflow) {
+                    if (prefix > max_u64 - row_bytes64) {
+                        overflow = true;
+                    } else {
+                        needed64 = prefix + row_bytes64;
+                    }
+                }
+                const uint64_t total_out64 = row_bytes64 * static_cast<uint64_t>(view.height);
+                if (!overflow &&
+                    needed64 <= static_cast<uint64_t>(view.byte_len) &&
+                    total_out64 <= static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
+                    const size_t row_bytes = static_cast<size_t>(row_bytes64);
+                    const size_t stride = static_cast<size_t>(stride64);
+                    out.resize(static_cast<size_t>(total_out64));
+                    for (uint32_t y = 0u; y < view.height; ++y) {
+                        const uint8_t* src_row = view.pixels + static_cast<size_t>(y) * stride;
+                        uint8_t* dst_row = out.data() + static_cast<size_t>(y) * row_bytes;
+                        if (view.pixel_format == URGAL_PIXEL_FORMAT_RGBA8888) {
+                            std::memcpy(dst_row, src_row, row_bytes);
+                        } else {
+                            for (uint32_t x = 0u; x < view.width; ++x) {
+                                dst_row[x * 4u + 0u] = src_row[x * 4u + 2u];
+                                dst_row[x * 4u + 1u] = src_row[x * 4u + 1u];
+                                dst_row[x * 4u + 2u] = src_row[x * 4u + 0u];
+                                dst_row[x * 4u + 3u] = src_row[x * 4u + 3u];
+                            }
+                        }
+                    }
+                    inst->fb_width = view.width;
+                    inst->fb_height = view.height;
+                }
+            }
+        }
+    } catch (const std::bad_alloc&) {
+        out.clear();
+        inst->last_error = "acquire_framebuffer_rgba8: out of memory";
+    }
+    set_return_bytes(r_ret, out);
+}
+
+void call_core_host_get_framebuffer_width(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    set_return_int(r_ret, static_cast<int64_t>(static_cast<UrgalCoreHostInstance*>(instance)->fb_width));
+}
+
+void call_core_host_get_framebuffer_height(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    set_return_int(r_ret, static_cast<int64_t>(static_cast<UrgalCoreHostInstance*>(instance)->fb_height));
+}
+
+void call_core_host_acquire_render_ir_json(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    if (!inst || !inst->core_instance || !inst->api || !inst->api->acquire_render_ir || !inst->api->release_render_ir) {
+        set_return_string(r_ret, "");
+        return;
+    }
+    UrgalRenderIrViewV1 view{};
+    view.struct_size = static_cast<uint32_t>(sizeof(UrgalRenderIrViewV1));
+    int32_t rc = inst->api->acquire_render_ir(inst->core_instance, &view);
+    if (rc != URGAL_CORE_OK) {
+        set_return_string(r_ret, "");
+        return;
+    }
+    std::string out;
+    try {
+        ScopeGuard release_guard([&] {
+            inst->api->release_render_ir(inst->core_instance, &view);
+        });
+        if (view.command_bytes && view.command_byte_len > 0u) {
+            if (view.command_byte_len > kMaxRenderIrBytes) {
+                inst->last_error = "acquire_render_ir_json: payload exceeds 64 MiB limit";
+            } else {
+                out.assign(reinterpret_cast<const char*>(view.command_bytes), view.command_byte_len);
+            }
+        }
+    } catch (const std::bad_alloc&) {
+        out.clear();
+        inst->last_error = "acquire_render_ir_json: out of memory";
+    }
+    set_return_string(r_ret, out);
+}
+
+void call_core_host_pop_message_box(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    if (!inst) {
+        set_return_string(r_ret, "");
+        return;
+    }
+    std::string msg;
+    {
+        std::lock_guard<std::mutex> lk(inst->msg_mutex);
+        if (!inst->message_boxes.empty()) {
+            msg = std::move(inst->message_boxes.front());
+            inst->message_boxes.pop_front();
+        }
+    }
+    set_return_string(r_ret, msg);
+}
+
+} // namespace
+
+void register_core_host_bindings() {
+    register_refcounted_class("UrgalCoreHost", core_host_create, free_refcounted<UrgalCoreHostInstance>,
+                              [](GDExtensionStringNamePtr cls) {
+        register_method(cls, "load_core", call_core_host_load_core, GDEXTENSION_VARIANT_TYPE_BOOL,
+            {{"path_or_soname", GDEXTENSION_VARIANT_TYPE_STRING}});
+        register_method(cls, "load_core_from_dirs", call_core_host_load_core_from_dirs, GDEXTENSION_VARIANT_TYPE_BOOL,
+            {{"base_name", GDEXTENSION_VARIANT_TYPE_STRING}, {"search_dirs_csv", GDEXTENSION_VARIANT_TYPE_STRING}});
+        register_method(cls, "get_last_error", call_core_host_get_last_error, GDEXTENSION_VARIANT_TYPE_STRING, {});
+        register_method(cls, "get_core_name", call_core_host_get_core_name, GDEXTENSION_VARIANT_TYPE_STRING, {});
+        register_method(cls, "get_supported_render_modes", call_core_host_get_supported_render_modes, GDEXTENSION_VARIANT_TYPE_INT, {});
+        register_method(cls, "set_overlay_dir", call_core_host_set_overlay_dir, GDEXTENSION_VARIANT_TYPE_NIL,
+            {{"overlay_dir", GDEXTENSION_VARIANT_TYPE_STRING}});
+        register_method(cls, "validate_local_child", call_core_host_validate_local_child, GDEXTENSION_VARIANT_TYPE_BOOL,
+            {{"root", GDEXTENSION_VARIANT_TYPE_STRING}, {"relative", GDEXTENSION_VARIANT_TYPE_STRING}}, true);
+        register_method(cls, "replace_file_same_fs", call_core_host_replace_file_same_fs, GDEXTENSION_VARIANT_TYPE_INT,
+            {{"from_absolute", GDEXTENSION_VARIANT_TYPE_STRING}, {"to_absolute", GDEXTENSION_VARIANT_TYPE_STRING}}, true);
+        register_method(cls, "create_instance", call_core_host_create_instance, GDEXTENSION_VARIANT_TYPE_BOOL,
+            {{"game_dir", GDEXTENSION_VARIANT_TYPE_STRING}, {"save_dir", GDEXTENSION_VARIANT_TYPE_STRING},
+             {"render_mode", GDEXTENSION_VARIANT_TYPE_INT}, {"logical_w", GDEXTENSION_VARIANT_TYPE_INT},
+             {"logical_h", GDEXTENSION_VARIANT_TYPE_INT}});
+        register_method(cls, "destroy_instance", call_core_host_destroy_instance, GDEXTENSION_VARIANT_TYPE_NIL, {});
+        register_method(cls, "is_instance_active", call_core_host_is_instance_active, GDEXTENSION_VARIANT_TYPE_BOOL, {});
+        register_method(cls, "step", call_core_host_step, GDEXTENSION_VARIANT_TYPE_INT,
+            {{"dt_ms", GDEXTENSION_VARIANT_TYPE_INT}, {"virtual_clock_ms", GDEXTENSION_VARIANT_TYPE_INT}});
+        register_method(cls, "get_frame_index", call_core_host_get_frame_index, GDEXTENSION_VARIANT_TYPE_INT, {});
+        register_method(cls, "push_input_event", call_core_host_push_input_event, GDEXTENSION_VARIANT_TYPE_BOOL,
+            {{"kind", GDEXTENSION_VARIANT_TYPE_INT}, {"code", GDEXTENSION_VARIANT_TYPE_INT},
+             {"x", GDEXTENSION_VARIANT_TYPE_FLOAT}, {"y", GDEXTENSION_VARIANT_TYPE_FLOAT},
+             {"pressed", GDEXTENSION_VARIANT_TYPE_INT}});
+        register_method(cls, "pull_audio_f32_bytes", call_core_host_pull_audio_f32_bytes, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
+            {{"frame_count", GDEXTENSION_VARIANT_TYPE_INT}});
+        register_method(cls, "acquire_framebuffer_rgba8", call_core_host_acquire_framebuffer_rgba8, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY, {});
+        register_method(cls, "get_framebuffer_width", call_core_host_get_framebuffer_width, GDEXTENSION_VARIANT_TYPE_INT, {});
+        register_method(cls, "get_framebuffer_height", call_core_host_get_framebuffer_height, GDEXTENSION_VARIANT_TYPE_INT, {});
+        register_method(cls, "acquire_render_ir_json", call_core_host_acquire_render_ir_json, GDEXTENSION_VARIANT_TYPE_STRING, {});
+        register_method(cls, "pop_message_box", call_core_host_pop_message_box, GDEXTENSION_VARIANT_TYPE_STRING, {});
+    });
+}
+
+} // namespace urgal::gdext

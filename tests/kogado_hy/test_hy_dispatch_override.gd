@@ -98,9 +98,18 @@ func _initialize() -> void:
 	p.avg_skip_mode = false
 	p._on_vm_audio("VOICE_PLAY", [9])
 	check(spy.played == [7, 8, 9], "ordinary playback resumes after skip")
-	vm.reset_execution()
-	vm.pc = 0
-	vm.code = PackedByteArray([0x4a, 0, 0x4a, 0])
+	# The direct dispatch probe is still a valid SR01 function. Reusing
+	# the old function table with four unrelated raw bytes would correctly
+	# fail before an opcode could read the supplied operands.
+	var override_only := data.slice(0, 66)
+	override_only.encode_u32(32, 18)
+	override_only.encode_u32(40, 0)
+	override_only.encode_u32(44, 0)
+	override_only.encode_u32(48, 0)
+	override_only.encode_u32(52, 18)
+	override_only.encode_u32(60, 4)
+	override_only.append_array(PackedByteArray([0x4a, 0, 0x4a, 0]))
+	check(vm.load_script(override_only), "standalone override function parses")
 	vm.stack.assign([0, -1])
 	vm.step()
 	check(vm.dispatch_override, "negative nonzero operand also enables override")

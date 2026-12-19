@@ -36,3 +36,25 @@ in the production-launcher gate. Before making a shipped Siglus/GPU parity
 claim, connect native textures/render-IR, compare both actual entry points on a
 visible publisher-authored route, and measure frame/PCM delivery and Android SAF
 separately.
+
+### Optional publisher benchmark
+
+Required CI uses generated scenes. Its success is not a Chihaya result. Key's
+[publisher page](https://key.visualarts.gr.jp/rewrite/download.html) does not
+provide a SHA-256 pin, so CI does not download the archive from a mirror or
+treat the publisher benchmark as passed. After independently authenticating
+a locally available Ver1.10 archive and its SHA-256, a maintainer can opt in:
+
+```sh
+python3 -B tools/runtime_compare/siglus_publisher_replay.py \
+  --archive /private/ChihayaRollingWE.zip --sha256 <verified-sha256> \
+  --godot /path/to/Godot-4.7 \
+  --oracle native/cores/siglus/target/release/siglus_upstream_oracle
+```
+
+Keep the archive and all results outside the checkout. Use Xvfb and your
+reviewed Vulkan ICD (e.g. Mesa Lavapipe) as in the generated renderer lane.
+The replay checks SHA-256 before opening the ZIP, extracts within a bounded
+temporary directory, and still compares only a replay of the reference draw
+plans. A checksum calculated from an otherwise unverified mirror alone is
+not an independent source pin.

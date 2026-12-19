@@ -19,6 +19,8 @@ on:
       - native/CMakeLists.txt
       - native/include/urgal_reader.hpp
       - native/src/urgal_gdext.cpp
+      - native/src/gdext/**
+      - native/include/urgal_local_*.hpp
       - tools/prepare_entis_player.py
       - tools/entis_hosted_player.gd.in
       - tools/check_urgal_apk.py
@@ -60,7 +62,6 @@ jobs:
       - name: Check source isolation and stage shared resources
         run: |
           set -euo pipefail
-          apps/entis/godot_port/tests/asset_free_checkout_guard.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
           bash tools/asset_free_ci_guard.sh
           python3 tools/prepare_entis.py
           apps/entis/godot_port/tools/install_ci_godot.sh
@@ -106,7 +107,7 @@ jobs:
           PERF_PROBE: ${{ github.event_name == 'workflow_dispatch' && inputs.perf_probe == true }}
         run: |
           set -euo pipefail
-          apps/entis/godot_port/tests/asset_free_checkout_guard.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          apps/entis/godot_port/tests/asset_free_checkout_guard.sh --after-build "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
           python3 tools/prepare_entis_player.py --android-codec --check
           export XDG_CONFIG_HOME="$RUNNER_TEMP/entis-config" XDG_DATA_HOME="$RUNNER_TEMP/entis-data"
           mkdir -p "$XDG_CONFIG_HOME/godot"

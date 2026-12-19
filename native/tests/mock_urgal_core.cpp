@@ -34,6 +34,7 @@ struct UrgalCoreInstance {
     UrgalHostCallbacksV1 host_cb{};
     bool has_host_cb = false;
     bool vfs_boot_seen = false;
+    bool vfs_save_seen = false;
 };
 
 namespace {
@@ -82,6 +83,8 @@ void paint_framebuffer(UrgalCoreInstance* inst) {
         inst->framebuffer[6u] = static_cast<uint8_t>(inst->last_key_kind & 0xFFu);
         inst->framebuffer[7u] = 0xFFu;
     }
+    if (total_bytes >= 12u)
+        inst->framebuffer[8u] = inst->vfs_save_seen ? 0xC3u : r;
     ++inst->fb_generation;
 }
 
@@ -111,6 +114,20 @@ int32_t mock_create(const UrgalCreateDescV1* desc, UrgalCoreInstance** out_insta
         UrgalVfsStat st{};
         if (desc->vfs->stat(desc->vfs->ctx, "game/boot.txt", &st) == 0 && st.kind == URGAL_VFS_KIND_FILE) {
             inst->vfs_boot_seen = true;
+        }
+        // Synthetic fixture: two normal files with the same logical leaf
+        // exist in different mount scopes. A save read must select save.
+        const auto* vfs = desc->vfs;
+        UrgalVfsFileHandle handle{};
+        if (vfs->open_read(vfs->ctx, "@save/slot.txt", &handle) == 0) {
+            uint8_t marker = 0;
+            inst->vfs_save_seen = vfs->file_read(vfs->ctx, handle, &marker, 1) == 1 && marker == 'S';
+            vfs->file_close(vfs->ctx, handle);
+            if (inst->vfs_save_seen && vfs->write_all) {
+                constexpr uint8_t committed[] = {'N', 'e', 'w'};
+                inst->vfs_save_seen =
+                    vfs->write_all(vfs->ctx, "@save/slot.txt", committed, sizeof(committed)) == 0;
+            }
         }
     }
 

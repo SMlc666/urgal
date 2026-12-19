@@ -4,7 +4,8 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 repo_root="$(cd "$script_dir/../.." && pwd -P)"
 scan_root_input="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
-"$script_dir/asset_free_checkout_guard.sh" "$repo_root" "$scan_root_input"
+checkout="$(git -C "$repo_root" rev-parse --show-toplevel 2>/dev/null || printf '%s\n' "$repo_root")"
+"$script_dir/asset_free_checkout_guard.sh" --after-build "$checkout" "$scan_root_input"
 export YOSUGA_GAME_DIR=""
 
 godot_bin="${GODOT_BIN:-godot}"
@@ -62,4 +63,4 @@ for run in 1 2 3; do
   run_pixel_smoke "$run" native_glyph_fallback "PASS per-codepoint glyph fallback with fullwidth spacing, private-use marker and CPU readback" -- --require-render
 done
 
-"$script_dir/asset_free_checkout_guard.sh" "$repo_root" "$scan_root_input"
+"$script_dir/asset_free_checkout_guard.sh" --after-build "$checkout" "$scan_root_input"

@@ -7,6 +7,17 @@ on:
       - tools/runtime_compare/windows_entis_codec/prepare.ps1
       - apps/entis/godot_port/tools/codec/**
       - apps/entis/godot_port/tests/native_codec_smoke.gd
+      - tools/runtime_compare/windows_save_contract.ps1
+      - addons/urgal_core/save/**
+      - engines/kogado_hy/hy_save_format.gd
+      - tests/kogado_hy/test_hy_srsys_flags.gd
+      - tests/test_hy_portable_save.gd
+      - tests/test_urgal_native_local_files.gd
+      - native/CMakeLists.txt
+      - native/src/**
+      - native/include/**
+      - urgal.gdextension
+      - project.godot
 
 permissions:
   contents: read
@@ -22,3 +33,18 @@ jobs:
       - name: Build the x64 codec and decode generated media in Godot
         shell: pwsh
         run: ./tools/runtime_compare/windows_entis_codec/prepare.ps1 -Root (Join-Path $env:RUNNER_TEMP 'entis-codec-smoke')
+
+  windows-save:
+    name: Windows Godot 4.7 native save replacement (asset-free)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check the source tree before native builds
+        shell: bash
+        run: RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")" bash tools/asset_free_ci_guard.sh
+      - name: Verify protected old bytes and successful native replacement
+        shell: pwsh
+        run: ./tools/runtime_compare/windows_save_contract.ps1 -Scratch (Join-Path $env:RUNNER_TEMP 'urgal-save-contract')

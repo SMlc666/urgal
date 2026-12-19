@@ -181,6 +181,16 @@ func _run() -> void:
 		_pointer(pointer_player, false)
 	pointer_player.free()
 	var p := Player.new()
+	# A mocked mixer does not need media bytes, but the real resolver still
+	# requires a configured game root and an existing BGM directory.
+	var game_root := OS.get_cache_dir().path_join("urgal-music-rows-%d-%d" % [OS.get_process_id(), Time.get_ticks_usec()])
+	var bgm_dir := game_root.path_join("BGM")
+	if DirAccess.make_dir_recursive_absolute(bgm_dir) != OK:
+		p.free()
+		check(false, "could not prepare the isolated music game root")
+		quit(1)
+		return
+	p.engine.game_dir = game_root
 	p.audio_mgr.free()
 	var mixer := Mixer.new()
 	p.audio_mgr = mixer
@@ -268,6 +278,8 @@ func _run() -> void:
 	mixer.bgm_player.finished.emit()
 	check(mixer.starts.size() == count and not p.music_sel_playing, "new mixer generation rejects retired completion")
 	p.free()
+	DirAccess.remove_absolute(bgm_dir)
+	DirAccess.remove_absolute(game_root)
 	var dir := OS.get_environment("URGAL_SR_DIR")
 	if not dir.is_empty():
 		await _real(dir)

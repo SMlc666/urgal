@@ -22,7 +22,91 @@ func _fixture(codec: Object, bits: Array) -> PackedByteArray:
 	return out
 
 
+func _check_atomic_writes(sandbox: UrgalSaveSandbox) -> void:
+	var first := "original save".to_ascii_buffer()
+	var next := "new save".to_ascii_buffer()
+	var tmp := sandbox.get_file_path("atomic.sav.tmp")
+	var old_temp := FileAccess.open(tmp, FileAccess.WRITE)
+	if old_temp == null:
+		_check(false, "legacy temporary placeholder")
+		return
+	old_temp.store_buffer(first)
+	old_temp.close()
+	_check(sandbox.write_bytes_atomic("atomic.sav", first) == OK
+		and sandbox.write_bytes_atomic("atomic.sav", next) == OK
+		and sandbox.read_bytes("atomic.sav") == next, "write and replace one closed file")
+	_check(FileAccess.get_file_as_bytes(tmp) == first, "never reuse a predictable temporary file")
+	var blocked := sandbox.get_file_path("blocked.sav")
+	_check(DirAccess.make_dir_absolute(blocked) == OK, "prepare unreplaceable directory")
+	var sentinel_path := blocked.path_join("keep")
+	var sentinel := FileAccess.open(sentinel_path, FileAccess.WRITE)
+	if sentinel == null:
+		_check(false, "prepare owned sentinel")
+		return
+	sentinel.store_buffer(first)
+	sentinel.close()
+	_check(sandbox.write_bytes_atomic("blocked.sav", next) != OK
+		and FileAccess.get_file_as_bytes(sentinel_path) == first
+		and sandbox.read_bytes("atomic.sav") == next, "failed replacement never erases existing data")
+	_check(sandbox.read_bytes("atomic.sav", next.size()) == next
+		and sandbox.read_bytes("atomic.sav", next.size() - 1).is_empty(),
+		"reject an over-budget file before reading any payload")
+	_check(sandbox.write_bytes_atomic("", next) == ERR_INVALID_PARAMETER, "reject empty save filename")
+	for folder in DirAccess.get_directories_at(sandbox.get_game_dir()):
+		_check(not folder.begins_with(".urgal-save-"), "clean this writer's staging")
+
+
+func _check_format_bounds(codec: Object, sandbox: UrgalSaveSandbox) -> void:
+	var fresh := HySystemData.new()
+	fresh.read_intervals = {90: [[0, 20], [0xfffe, 0xffff]]}
+	_check(fresh.save_to_sandbox(codec, sandbox) == OK, "native-width intervals persist")
+	var native := sandbox.read_bytes("SRSys.sav")
+	_check(native.slice(0, 4).get_string_from_ascii() == "SR10", "normal saves keep legacy format")
+	var raw: PackedByteArray = codec.call("range_decode", native.slice(8), native.decode_u32(4))
+	if raw.size() == 0x3470 + 28:
+		_check(raw.decode_u16(0x3470 + 24) == 0xfffe and raw.decode_u16(0x3470 + 26) == 0xffff,
+			"native pairs are still exactly two little-endian u16 values")
+	else:
+		_check(false, "native table size")
+	var cold := HySystemData.new()
+	_check(cold.load_from_sandbox(codec, sandbox) and cold.read_intervals == fresh.read_intervals,
+		"legacy intervals round trip")
+	fresh.read_intervals = {90: [[0xffff, 0x10000], [0x10001, 0x1000a], [0xffffffff, 0xffffffff]]}
+	_check(fresh.save_to_sandbox(codec, sandbox) == OK, "wide intervals persist")
+	var wide := sandbox.read_bytes("SRSys.sav")
+	_check(wide.slice(0, 4).get_string_from_ascii() == "URS1"
+		and cold.load_from_sandbox(codec, sandbox) and cold.read_intervals == fresh.read_intervals,
+		"wide-interval profile cold reloads without wrap at either boundary")
+	fresh.read_intervals = {90: [[0x10000, 0xffff]]}
+	fresh.dirty = true
+	_check(fresh.save_to_sandbox(codec, sandbox) == ERR_INVALID_DATA and fresh.dirty
+		and sandbox.read_bytes("SRSys.sav") == wide, "invalid state does not overwrite an existing save")
+	var oversized := wide.duplicate()
+	oversized.encode_u32(4, HySaveFormat.MAX_SYSTEM_RAW_SIZE + 1)
+	_check(not HySaveFormat.parse_srsys(null, oversized).get("ok", false),
+		"reject impossible declared size before decoder")
+	_check(not HySaveFormat.parse_srsys(codec, native.slice(0, native.size() - 1)).get("ok", false),
+		"reject a truncated system save")
+
+
+func _check_locked_profile(root_path: String) -> void:
+	var sandbox := UrgalSaveSandbox.new()
+	_check(sandbox.configure("locked", root_path) == OK, "lease test sandbox")
+	var original := sandbox.read_bytes("record.sav")
+	_check(not original.is_empty(), "the runner created and locked a nonempty save")
+	var err := sandbox.write_bytes_atomic("record.sav", "replacement".to_ascii_buffer())
+	_check(err == ERR_FILE_CANT_WRITE and sandbox.read_bytes("record.sav") == original,
+		"native Windows replacement must preserve the leased original and return a real error")
+	if failures == 0:
+		print("[PASS] locked profile replacement refused; original unchanged")
+	quit(1 if failures else 0)
+
+
 func _initialize() -> void:
+	var args := OS.get_cmdline_user_args()
+	if args.size() == 2 and args[0] == "protected-save":
+		_check_locked_profile(args[1])
+		return
 	var profile := DirAccess.create_temp("urgal-hy-srsys")
 	if profile == null or not ClassDB.class_exists("UrgalHyCodec"):
 		push_error("SRSys test needs a temp profile and codec")
@@ -30,7 +114,9 @@ func _initialize() -> void:
 		return
 	var codec: Object = ClassDB.instantiate("UrgalHyCodec")
 	var sandbox := UrgalSaveSandbox.new()
-	sandbox.configure("symphonic_rain", profile.get_current_dir())
+	_check(sandbox.configure("symphonic_rain", profile.get_current_dir()) == OK, "save sandbox configured")
+	_check_atomic_writes(sandbox)
+	_check_format_bounds(codec, sandbox)
 	var data := HySystemData.new()
 	# These are the actual nine checks in TAlbumMenu, not route ordinals.
 	var good := [0x3C, 0x3B, 0x3A, 0x38, 0x36, 0x34]
@@ -102,7 +188,7 @@ func _initialize() -> void:
 	player.audio_mgr.free()
 	player.free()
 	if failures == 0:
-		print("[PASS] SRSys: 64 independent bit roundtrips, 6+3 Album counters, VM/profile synchronization")
+		print("[PASS] SRSys: 64 independent bit roundtrips, native/wide intervals, failed replace, 6+3 Album counters, VM/profile synchronization")
 	quit(1 if failures else 0)
 
 

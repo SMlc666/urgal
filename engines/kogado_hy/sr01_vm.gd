@@ -24,7 +24,13 @@ const IMM32_OPCODES: Array[int] = [0x01, 0x03, 0x04, 0x05, 0x06]
 # Native 4052DC reads signed month offsets at 57DDB4 (one-based).
 # This authored calendar is not derived from a Gregorian year.
 const WEEKDAY_MONTH_OFFSETS: PackedInt32Array = [61, 92, 130, 161, 191, 222, 252, 283, 314, 334, 0, 30]
-const DAYS_IN_MONTH := HyScriptCalendar.DAYS
+const MAX_SCRIPT_BYTES := 32 * 1024 * 1024
+const MAX_FUNCTIONS := 65536
+const MAX_STRINGS := 65536
+const MAX_INTERPOLATED_CHARS := 262144
+# Only operations that can add an operand without consuming one first.
+const GROWING_STACK_OPS: Array[int] = [0x01, 0x08, 0x0a, 0x2b, 0x6e, 0x6f, 0x70, 0x71,
+	0x73, 0x74, 0x75, 0x77, 0x92, 0x94]
 
 var script_id: int = 0
 var script_checksum: int = 0
@@ -142,68 +148,83 @@ func _init() -> void:
 
 
 func load_script(data: PackedByteArray) -> bool:
-	if data.size() < 52:
+	const HEADER_BYTES := 52
+	const FUNCTION_HEADER_BYTES := 12
+	if data.size() < HEADER_BYTES or data.size() > MAX_SCRIPT_BYTES \
+			or data.decode_u32(0) != 0x31305253: # SR01
 		return false
-	if data.slice(0, 4).get_string_from_ascii() != "SR01":
-		return false
-
-	script_id = data.decode_u32(8)
-	script_checksum = data.decode_u32(12)
-	authored_image_sha = HySaveFormat.slot_digest(data)
 	var code_off := data.decode_u32(28)
 	var code_size := data.decode_u32(32)
 	var func_cnt := data.decode_u32(36)
 	var str_off := data.decode_u32(40)
 	var str_size := data.decode_u32(44)
 	var str_cnt := data.decode_u32(48)
+	@warning_ignore("integer_division")
+	if code_off < HEADER_BYTES or code_size > data.size() - code_off \
+			or func_cnt < 1 or func_cnt > MAX_FUNCTIONS or func_cnt > code_size / FUNCTION_HEADER_BYTES:
+		return false
+	if str_cnt > MAX_STRINGS or str_cnt > (str_size >> 1):
+		return false
+	if str_size > 0 and (str_off < HEADER_BYTES or str_size > data.size() - str_off \
+			or (str_off < code_off + code_size and code_off < str_off + str_size)):
+		return false
 
-	code = data.slice(code_off, code_off + code_size)
-
-	# Parse 1-based Shift-JIS string table via UrgalCp932Decoder
-	strings.clear()
-	strings.append("")
-	_authored_text_units = PackedInt32Array([0])
-	if str_size > 0 and str_off + str_size <= data.size():
-		var pos := str_off
-		for _i in range(str_cnt):
-			if pos + 2 > str_off + str_size:
-				break
-			var slen := data.decode_u16(pos)
-			if slen < 2 or pos + slen > str_off + str_size:
-				break
-			var raw_s := data.slice(pos + 2, pos + slen)
-			var nul := raw_s.find(0)
-			if nul >= 0:
-				raw_s = raw_s.slice(0, nul)
-			strings.append(UrgalCp932Decoder.decode(raw_s))
-			_authored_text_units.append(HyScriptCalendar.text_units(raw_s))
-			pos += slen
-
-	# Parse function headers inside code section
-	functions.clear()
-	var fpos := 0
-	for _i in range(func_cnt):
-		if fpos + 12 > code.size():
-			break
-		var ftotal := code.decode_u32(fpos)
-		var fnlen := code.decode_u16(fpos + 4)
-		var fcodelen := code.decode_u32(fpos + 8)
-		var raw_fn := code.slice(fpos + 12, fpos + 12 + fnlen)
-		var nul := raw_fn.find(0)
+	var next_functions: Array[Dictionary] = []
+	var function_pos := code_off
+	var code_end := code_off + code_size
+	for _i in func_cnt:
+		if function_pos > code_end - FUNCTION_HEADER_BYTES:
+			return false
+		var ftotal := data.decode_u32(function_pos)
+		var fnlen := data.decode_u16(function_pos + 4)
+		var fcodelen := data.decode_u32(function_pos + 8)
+		if ftotal < FUNCTION_HEADER_BYTES or ftotal > code_end - function_pos \
+				or fnlen > ftotal - FUNCTION_HEADER_BYTES or fcodelen > ftotal - FUNCTION_HEADER_BYTES - fnlen:
+			return false
+		var body_pos := function_pos + FUNCTION_HEADER_BYTES + fnlen
+		var raw_name := data.slice(function_pos + FUNCTION_HEADER_BYTES, body_pos)
+		var nul := raw_name.find(0)
 		if nul >= 0:
-			raw_fn = raw_fn.slice(0, nul)
-		var fname := UrgalCp932Decoder.decode(raw_fn)
-		functions.append({
-			"name": fname,
-			"header_pc": fpos,
-			"entry_pc": fpos + 12 + fnlen,
-			"end_pc": fpos + ftotal,
+			raw_name = raw_name.slice(0, nul)
+		next_functions.append({
+			"name": UrgalCp932Decoder.decode(raw_name),
+			"header_pc": function_pos - code_off,
+			"entry_pc": body_pos - code_off,
+			"end_pc": function_pos - code_off + ftotal,
 			"code_len": fcodelen,
 		})
-		fpos += ftotal
+		function_pos += ftotal
+	if next_functions[0].code_len < 2:
+		return false
 
+	# A malformed table must not replace any portion of a live script.
+	var next_strings := PackedStringArray([""])
+	var next_units := PackedInt32Array([0])
+	var pos := str_off
+	var str_end := str_off + str_size
+	for _i in str_cnt:
+		if pos > str_end - 2:
+			return false
+		var slen := data.decode_u16(pos)
+		if slen < 2 or slen > str_end - pos:
+			return false
+		var raw_s := data.slice(pos + 2, pos + slen)
+		var nul := raw_s.find(0)
+		if nul >= 0:
+			raw_s = raw_s.slice(0, nul)
+		next_strings.append(UrgalCp932Decoder.decode(raw_s))
+		next_units.append(HyScriptCalendar.text_units(raw_s))
+		pos += slen
+
+	script_id = data.decode_u32(8)
+	script_checksum = data.decode_u32(12)
+	authored_image_sha = HySaveFormat.slot_digest(data)
+	code = data.slice(code_off, code_end)
+	strings = next_strings
+	_authored_text_units = next_units
+	functions = next_functions
 	reset_execution(0)
-	return not functions.is_empty()
+	return true
 
 
 func reset_execution(func_index: int = 0) -> void:
@@ -336,7 +357,8 @@ func _use_image(image: Dictionary) -> void:
 
 func _call_named(return_pc: int) -> bool:
 	# 004255c0: the string index is part of the caller's saved operand depth.
-	if stack.size() <= stack_base or call_frames.size() >= 64 or stack.size() > 256:
+	if stack.size() <= stack_base or call_frames.size() >= HySaveFormat.FRAME_LIMIT \
+			or call_stack.size() >= HySaveFormat.FRAME_LIMIT or stack.size() >= HySaveFormat.STACK_LIMIT:
 		return false
 	var index := int(stack.back())
 	var target := String(str_vars.get(index & 0x7fffffff, "")) if (index & 0x80000000) else _get_str(index)
@@ -421,12 +443,45 @@ func _position_text(x: int, y: int) -> void:
 
 
 func _interpolate(s: String) -> String:
-	if not s.contains("$"):
+	if str_vars.is_empty():
 		return s
-	var out := s
-	for k in str_vars.keys():
-		out = out.replace("$s%d" % int(k), String(str_vars[k]))
-	return out
+	var start := s.find("$s")
+	if start < 0:
+		return s
+	var pieces := PackedStringArray()
+	var copied := 0
+	var scheduled := 0
+	while start >= 0:
+		var key_start := start + 2
+		var cursor := key_start
+		if cursor < s.length() and s[cursor] == "-":
+			cursor += 1
+		var digit_start := cursor
+		while cursor < s.length():
+			var cp := s.unicode_at(cursor)
+			if cp < 48 or cp > 57:
+				break
+			cursor += 1
+		if cursor > digit_start and cursor - key_start <= 20:
+			var key := s.substr(key_start, cursor - key_start)
+			var index := key.to_int()
+			# Match the complete canonical token, never a prefix of a longer
+			# ID; replacement text is data, not a new template.
+			if str(index) == key and str_vars.has(index):
+				var replacement := String(str_vars[index])
+				scheduled += start - copied + replacement.length()
+				if scheduled > MAX_INTERPOLATED_CHARS:
+					# A pathological replacement cannot amplify one bounded
+					# string into an unbounded allocation or dispatch target.
+					return s
+				pieces.append(s.substr(copied, start - copied))
+				pieces.append(replacement)
+				copied = cursor
+		start = s.find("$s", cursor)
+	if copied == 0:
+		return s
+	pieces.append(s.substr(copied))
+	return "".join(pieces)
 
 
 # 433224: slot zero is the default; extra slots require non-empty text.
@@ -501,20 +556,11 @@ func tick_wait(delta_ms: int) -> void:
 func _add_days(delta_days: int) -> void:
 	if delta_days == 0 or date_month < 1 or date_month > 12:
 		return
-	var m := date_month
-	var d := date_day + delta_days
-	while d > DAYS_IN_MONTH[m]:
-		d -= DAYS_IN_MONTH[m]
-		m += 1
-		if m > 12:
-			m = 1
-	while d < 1:
-		m -= 1
-		if m < 1:
-			m = 12
-		d += DAYS_IN_MONTH[m]
-	date_month = m
-	date_day = d
+	var index := posmod(HyScriptCalendar.day_index(date_month, date_day)
+		+ posmod(delta_days, HyScriptCalendar.YEAR_DAYS), HyScriptCalendar.YEAR_DAYS)
+	var date := HyScriptCalendar.day_from_index(index)
+	date_month = date.x
+	date_day = date.y
 
 
 func _calendar_now() -> Vector4i:
@@ -540,37 +586,48 @@ func _clamp_calendar_limit() -> void:
 func _add_minutes(delta_minutes: int) -> void:
 	if delta_minutes == 0 or not _at_or_before_calendar_limit():
 		return
-	var total := time_hour * 60 + time_minute + delta_minutes
-	var day_carry := 0
-	while total >= 1440:
-		total -= 1440
-		day_carry += 1
-	while total < 0:
-		total += 1440
-		day_carry -= 1
-	time_hour = int(total / 60)
-	time_minute = total % 60
-	if day_carry != 0:
-		_add_days(day_carry)
+	# Split the signed delta before adding it, including INT64 endpoints.
+	@warning_ignore("integer_division")
+	var carry := delta_minutes / 1440 + time_hour / 24 + time_minute / 1440
+	var total := (time_hour % 24) * 60 + time_minute % 1440 + delta_minutes % 1440
+	var within_day := posmod(total, 1440)
+	@warning_ignore("integer_division")
+	carry += (total - within_day) / 1440
+	@warning_ignore("integer_division")
+	time_hour = within_day / 60
+	time_minute = within_day % 60
+	if carry != 0:
+		_add_days(carry)
 	_clamp_calendar_limit()
 
 
 func _add_script_time(ms: int) -> void:
-	# 405708 operates on signed native milliseconds, not AVG tick delivery.
+	# 405708 wraps signed native milliseconds then normalizes minutes.
 	if ms == 0 or not _at_or_before_calendar_limit():
 		return
-	var total := calendar_remainder_ms + ms
-	if total > 2147483647:
-		total -= 4294967296
-	calendar_remainder_ms = total
-	# Native normalizes one minute at a time; the first cap crossing
-	# clears the live remainder and terminates the carry loop.
-	while calendar_remainder_ms < 0:
-		calendar_remainder_ms += HyScriptCalendar.MINUTE_MS
-		_add_minutes(-1)
-	while calendar_remainder_ms >= HyScriptCalendar.MINUTE_MS:
-		calendar_remainder_ms -= HyScriptCalendar.MINUTE_MS
-		_add_minutes(1)
+	var total := ((ms & 0xffffffff) + calendar_remainder_ms) & 0xffffffff
+	if total > 0x7fffffff:
+		total -= 0x100000000
+	var remainder := posmod(total, HyScriptCalendar.MINUTE_MS)
+	@warning_ignore("integer_division")
+	var minutes := (total - remainder) / HyScriptCalendar.MINUTE_MS
+	var date := _calendar_now()
+	if minutes != 0 and HyScriptCalendar.valid_limit(calendar_limit) and HyScriptCalendar.valid_limit(date):
+		# The native loop stops on the FIRST disallowed minute, not on
+		# the final folded date. Stepping backwards can wrap Nov→Oct;
+		# a year ending exactly at the cap has no disallowed minute.
+		var current := HyScriptCalendar.cycle_minute(date)
+		var ceiling := HyScriptCalendar.cycle_minute(calendar_limit)
+		if ceiling < HyScriptCalendar.YEAR_MINUTES - 1 \
+				and (minutes > ceiling - current or minutes < -current):
+			date_month = calendar_limit.x
+			date_day = calendar_limit.y
+			time_hour = calendar_limit.z
+			time_minute = calendar_limit.w
+			calendar_remainder_ms = 0
+			return
+	calendar_remainder_ms = remainder
+	_add_minutes(minutes)
 
 
 func _script_text_time(index: int) -> int:
@@ -732,42 +789,79 @@ func _begin_novel_panel(show: bool) -> void:
 	pause_ticks = 5
 
 
+func _instruction_end(at: int) -> int:
+	if at < 0 or at > code.size() - 2:
+		return -1
+	if functions.is_empty():
+		return code.size()
+	# Functions are strictly ordered and non-overlapping in load_script().
+	var lo := 0
+	var hi := functions.size()
+	while lo < hi:
+		var mid := (lo + hi) >> 1
+		if int(functions[mid].entry_pc) <= at:
+			lo = mid + 1
+		else:
+			hi = mid
+	if lo == 0:
+		return -1
+	var fn := functions[lo - 1]
+	var end := mini(code.size(), int(fn.entry_pc) + int(fn.code_len))
+	return end if at <= end - 2 else -1
+
+
+func _fault(at: int, reason: String) -> bool:
+	pc = at
+	halted = true
+	vm_halted.emit(reason)
+	return false
+
+
 func step(hosted := false) -> bool:
 	if pause_phase != Pause.NONE:
 		return false
-	if halted or waiting_stage or waiting_media != Media.NONE or revealing_text or waiting_click or waiting_choice or waiting_rhythm or wait_timer_ms > 0 or pc < 0 or pc + 2 > code.size():
+	if halted or waiting_stage or waiting_media != Media.NONE or revealing_text or waiting_click or waiting_choice or waiting_rhythm or wait_timer_ms > 0:
 		return false
+	var instruction_end := _instruction_end(pc)
+	if instruction_end < 0:
+		return _fault(pc, "INVALID_PC")
 
 	visibility_yield = false
 	var op := code.decode_u16(pc)
 	var imm := 0
 	var next_pc := pc + 2
 	if op in IMM32_OPCODES:
-		if pc + 6 > code.size():
-			halted = true
-			return false
+		if pc > instruction_end - 6:
+			return _fault(pc, "TRUNCATED_IMMEDIATE")
 		imm = code.decode_s32(pc + 2)
 		next_pc = pc + 6
 
-	executed_insns += 1
 	var cur_pc := pc
+	if op in GROWING_STACK_OPS and stack.size() >= HySaveFormat.STACK_LIMIT:
+		return _fault(cur_pc, "OPERAND_STACK_LIMIT")
+	if op == 0x06 and (call_stack.size() >= HySaveFormat.FRAME_LIMIT \
+			or call_frames.size() >= HySaveFormat.FRAME_LIMIT or stack.size() > HySaveFormat.STACK_LIMIT):
+		return _fault(cur_pc, "CALL_STACK_LIMIT")
+	executed_insns += 1
 	pc = next_pc
 
 	match op:
 		0x00: pass # NOP
 		0x01: stack.append(imm) # PUSH
 		0x02: _pop() # POP
-		0x03: pc = cur_pc + imm # JMP
-		0x04:
-			if _pop() == 0:
-				pc = cur_pc + imm # JZ
-		0x05:
-			if _pop() != 0:
-				pc = cur_pc + imm # JNZ
+		0x03, 0x04, 0x05: # JMP, JZ, JNZ
+			if op == 0x03 or (_pop() == 0) == (op == 0x04):
+				var target := cur_pc + imm
+				if _instruction_end(target) < 0:
+					return _fault(cur_pc, "INVALID_JUMP_TARGET")
+				pc = target
 		0x06:
+			var target := cur_pc + imm
+			if _instruction_end(target) < 0:
+				return _fault(cur_pc, "INVALID_CALL_TARGET")
 			call_frames.append(PackedInt32Array([script_id, script_checksum, next_pc, stack_base, stack.size(), ret_reg]))
 			call_stack.append(next_pc)
-			pc = cur_pc + imm # CALL_REL
+			pc = target # CALL_REL
 		0x07:
 			if not _call_named(next_pc):
 				halted = true
@@ -1198,6 +1292,7 @@ func step(hosted := false) -> bool:
 		_:
 			unimplemented_opcodes.append(op)
 			push_warning("[HyVM] UNIMPLEMENTED opcode 0x%02X @ pc=%d (script_id=%d)" % [op, cur_pc, script_id])
+			return _fault(cur_pc, "UNIMPLEMENTED_OPCODE")
 	return true
 
 
