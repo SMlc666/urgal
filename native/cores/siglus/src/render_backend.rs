@@ -14,7 +14,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-use eluna::{EmoteDrawFrameInfo, EmoteDrawPass, EmoteMeshPatch, EmoteStaticScene, EmoteStaticSprite};
+use eluna::{
+    EmoteDrawFrameInfo, EmoteDrawPass, EmoteMeshPatch, EmoteStaticScene, EmoteStaticSprite,
+};
 use siglus_scene_vm::emote::EmoteRenderPacket;
 use std::sync::Arc;
 
@@ -660,10 +662,7 @@ fn emote_mesh_vertices(
     verts
 }
 
-fn emote_sprite_vertices(
-    packet: &EmoteRenderPacket,
-    sprite: &EmoteStaticSprite,
-) -> Vec<[f32; 18]> {
+fn emote_sprite_vertices(packet: &EmoteRenderPacket, sprite: &EmoteStaticSprite) -> Vec<[f32; 18]> {
     if let Some(mesh) = &sprite.mesh {
         return emote_mesh_vertices(packet, sprite, mesh);
     }
@@ -721,7 +720,11 @@ fn emote_stencil_groups(
     let mut final_ref = initial_ref;
     let mut groups = Vec::new();
     for phase in [1i64, 2i64] {
-        for info in chain.iter().copied().filter(|info| info.stencil_phase == phase) {
+        for info in chain
+            .iter()
+            .copied()
+            .filter(|info| info.stencil_phase == phase)
+        {
             let source_keys = if (info.stencil_type & 4) != 0 {
                 scene
                     .composite_mask_sources_by_key
@@ -796,8 +799,7 @@ fn plan_emote_draws_for_ir(packet: &EmoteRenderPacket) -> Vec<EmoteDrawOut> {
         ) {
             continue;
         }
-        if !sprite.feedback_history
-            && !packet.textures.contains_key(&sprite.texture_resource_index)
+        if !sprite.feedback_history && !packet.textures.contains_key(&sprite.texture_resource_index)
         {
             continue;
         }
@@ -868,20 +870,16 @@ fn append_emote_compose_passes(
         let pass_name = format!("emote_compose_{}", emote.render_id);
         let rt_name = format!("rt_emote_{}", emote.render_id);
         let draws = plan_emote_draws_for_ir(emote);
-        let _ = write!(
-            json,
-            "{{\"clear_color\":[0.0,0.0,0.0,0.0],\"commands\":["
-        );
+        let _ = write!(json, "{{\"clear_color\":[0.0,0.0,0.0,0.0],\"commands\":[");
         for (di, draw) in draws.iter().enumerate() {
             if di > 0 {
                 json.push(',');
             }
             let rgb_mul_2 = (draw.blend_mode & 0xF0) == 0x10;
             let (tex0_key, is_feedback) = match draw.texture {
-                EmoteTexRef::Resource(idx) => (
-                    Some(format!("emote_tex_{}_{idx}", emote.render_id)),
-                    false,
-                ),
+                EmoteTexRef::Resource(idx) => {
+                    (Some(format!("emote_tex_{}_{idx}", emote.render_id)), false)
+                }
                 EmoteTexRef::Feedback => (None, true),
             };
             let stencil_phase = if draw.stencil_groups.is_empty() { 0 } else { 1 };
@@ -920,10 +918,9 @@ fn append_emote_compose_passes(
                         json.push(',');
                     }
                     let (src_tex, src_fb) = match source.texture {
-                        EmoteTexRef::Resource(idx) => (
-                            Some(format!("emote_tex_{}_{idx}", emote.render_id)),
-                            false,
-                        ),
+                        EmoteTexRef::Resource(idx) => {
+                            (Some(format!("emote_tex_{}_{idx}", emote.render_id)), false)
+                        }
                         EmoteTexRef::Feedback => (None, true),
                     };
                     let _ = write!(

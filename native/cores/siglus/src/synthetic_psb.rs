@@ -344,12 +344,7 @@ pub fn wrap_mdf(plain_psb: &[u8]) -> Vec<u8> {
 }
 
 fn obj(fields: Vec<(&str, PsbValue)>) -> PsbValue {
-    PsbValue::Object(
-        fields
-            .into_iter()
-            .map(|(k, v)| (k.to_owned(), v))
-            .collect(),
-    )
+    PsbValue::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
 fn s(val: &str) -> PsbValue {
@@ -821,11 +816,61 @@ pub fn build_emote_feature_matrix_packets(
     );
     let textures = Arc::new(textures);
 
-    let info_base = make_dfi(&template_dfi, vec![1], 0, EmoteDrawPass::Normal, 0, 0, None, None, None);
-    let info_add = make_dfi(&template_dfi, vec![2], 1, EmoteDrawPass::Normal, 0, 0, None, None, None);
-    let info_sub = make_dfi(&template_dfi, vec![3], 2, EmoteDrawPass::Normal, 0, 0, None, None, None);
-    let info_mul = make_dfi(&template_dfi, vec![4], 3, EmoteDrawPass::Normal, 0, 0, None, None, None);
-    let info_scr = make_dfi(&template_dfi, vec![5], 4, EmoteDrawPass::Normal, 0, 0, None, None, None);
+    let info_base = make_dfi(
+        &template_dfi,
+        vec![1],
+        0,
+        EmoteDrawPass::Normal,
+        0,
+        0,
+        None,
+        None,
+        None,
+    );
+    let info_add = make_dfi(
+        &template_dfi,
+        vec![2],
+        1,
+        EmoteDrawPass::Normal,
+        0,
+        0,
+        None,
+        None,
+        None,
+    );
+    let info_sub = make_dfi(
+        &template_dfi,
+        vec![3],
+        2,
+        EmoteDrawPass::Normal,
+        0,
+        0,
+        None,
+        None,
+        None,
+    );
+    let info_mul = make_dfi(
+        &template_dfi,
+        vec![4],
+        3,
+        EmoteDrawPass::Normal,
+        0,
+        0,
+        None,
+        None,
+        None,
+    );
+    let info_scr = make_dfi(
+        &template_dfi,
+        vec![5],
+        4,
+        EmoteDrawPass::Normal,
+        0,
+        0,
+        None,
+        None,
+        None,
+    );
     let info_mul2_clip = make_dfi(
         &template_dfi,
         vec![6],
@@ -885,15 +930,114 @@ pub fn build_emote_feature_matrix_packets(
 
     let mut scene_a = base_scene.clone();
     scene_a.sprites = vec![
-        make_sprite(0, false, 0.0, 0.0, 60.0, 44.0, 1.0, 0, 0xFFFF_FFFF, info_base),
-        make_sprite(1, false, -19.0, -11.0, 14.0, 14.0, 0.75, 1, 0xFFFF_FFFF, info_add),
-        make_sprite(1, false, -1.0, -11.0, 14.0, 14.0, 0.60, 2, 0xFFFF_FFFF, info_sub),
-        make_sprite(1, false, 17.0, -11.0, 14.0, 14.0, 0.85, 3, 0xFFFF_FFFF, info_mul),
-        make_sprite(1, false, -19.0, 9.0, 14.0, 14.0, 0.70, 4, 0xFFFF_FFFF, info_scr),
-        make_sprite(1, false, -12.0, -7.0, 32.0, 26.0, 0.65, 0x10, 0x8080_80FF, info_mul2_clip),
-        make_sprite(2, false, 13.0, 11.0, 22.0, 22.0, 1.0, 0, 0xFFFF_FFFF, info_inner_mask),
-        make_sprite(2, false, 16.0, 12.0, 10.0, 10.0, 1.0, 0, 0xFFFF_FFFF, info_outer_mask),
-        make_sprite(1, false, 13.0, 10.0, 26.0, 24.0, 1.0, 0, 0xE0C0_FFFF, info_stenciled),
+        make_sprite(
+            0,
+            false,
+            0.0,
+            0.0,
+            60.0,
+            44.0,
+            1.0,
+            0,
+            0xFFFF_FFFF,
+            info_base,
+        ),
+        make_sprite(
+            1,
+            false,
+            -19.0,
+            -11.0,
+            14.0,
+            14.0,
+            0.75,
+            1,
+            0xFFFF_FFFF,
+            info_add,
+        ),
+        make_sprite(
+            1,
+            false,
+            -1.0,
+            -11.0,
+            14.0,
+            14.0,
+            0.60,
+            2,
+            0xFFFF_FFFF,
+            info_sub,
+        ),
+        make_sprite(
+            1,
+            false,
+            17.0,
+            -11.0,
+            14.0,
+            14.0,
+            0.85,
+            3,
+            0xFFFF_FFFF,
+            info_mul,
+        ),
+        make_sprite(
+            1,
+            false,
+            -19.0,
+            9.0,
+            14.0,
+            14.0,
+            0.70,
+            4,
+            0xFFFF_FFFF,
+            info_scr,
+        ),
+        make_sprite(
+            1,
+            false,
+            -12.0,
+            -7.0,
+            32.0,
+            26.0,
+            0.65,
+            0x10,
+            0x8080_80FF,
+            info_mul2_clip,
+        ),
+        make_sprite(
+            2,
+            false,
+            13.0,
+            11.0,
+            22.0,
+            22.0,
+            1.0,
+            0,
+            0xFFFF_FFFF,
+            info_inner_mask,
+        ),
+        make_sprite(
+            2,
+            false,
+            16.0,
+            12.0,
+            10.0,
+            10.0,
+            1.0,
+            0,
+            0xFFFF_FFFF,
+            info_outer_mask,
+        ),
+        make_sprite(
+            1,
+            false,
+            13.0,
+            10.0,
+            26.0,
+            24.0,
+            1.0,
+            0,
+            0xE0C0_FFFF,
+            info_stenciled,
+        ),
     ];
     scene_a.layer_states = infos_a
         .iter()
@@ -918,14 +1062,56 @@ pub fn build_emote_feature_matrix_packets(
     packet_a.textures = Arc::clone(&textures);
 
     // Packet B: feedback_history = true sampling Packet A's output + blend_mode 5 (Invert)
-    let info_fb = make_dfi(&template_dfi, vec![10], 0, EmoteDrawPass::Normal, 0, 0, None, None, None);
-    let info_inv = make_dfi(&template_dfi, vec![11], 1, EmoteDrawPass::Normal, 0, 0, None, None, None);
+    let info_fb = make_dfi(
+        &template_dfi,
+        vec![10],
+        0,
+        EmoteDrawPass::Normal,
+        0,
+        0,
+        None,
+        None,
+        None,
+    );
+    let info_inv = make_dfi(
+        &template_dfi,
+        vec![11],
+        1,
+        EmoteDrawPass::Normal,
+        0,
+        0,
+        None,
+        None,
+        None,
+    );
     let infos_b = vec![info_fb.clone(), info_inv.clone()];
 
     let mut scene_b = base_scene.clone();
     scene_b.sprites = vec![
-        make_sprite(0, true, 0.0, 0.0, width as f32, height as f32, 1.0, 0, 0xFFFF_FFFF, info_fb),
-        make_sprite(1, false, 0.0, 0.0, 20.0, 16.0, 0.50, 5, 0xFFFF_FFFF, info_inv),
+        make_sprite(
+            0,
+            true,
+            0.0,
+            0.0,
+            width as f32,
+            height as f32,
+            1.0,
+            0,
+            0xFFFF_FFFF,
+            info_fb,
+        ),
+        make_sprite(
+            1,
+            false,
+            0.0,
+            0.0,
+            20.0,
+            16.0,
+            0.50,
+            5,
+            0xFFFF_FFFF,
+            info_inv,
+        ),
     ];
     scene_b.layer_states = infos_b
         .iter()
@@ -971,7 +1157,8 @@ mod tests {
             p0.scene.sprites[0].world_transform[4],
         );
 
-        rt.progress_ms(250).expect("progress_ms must advance timeline");
+        rt.progress_ms(250)
+            .expect("progress_ms must advance timeline");
         let p1 = rt.packet(64, 48, 0, 0, false);
         assert!(p1.version > p0.version);
         let pos1 = (
