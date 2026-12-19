@@ -693,14 +693,12 @@ impl OracleApp {
                 }
             }
         }
-        let mut manifest_count = handles.len();
-        for (key, (tw, th, rgba)) in emote_tex_entries {
+        for (idx, (key, (tw, th, rgba))) in emote_tex_entries.into_iter().enumerate() {
             let filename = format!("{key}.rgba");
             fs::write(self.out_dir.join(&filename), &rgba)?;
-            if manifest_count > 0 {
+            if handles.len() + idx > 0 {
                 tex_manifest.push_str(",\n");
             }
-            manifest_count += 1;
             let _ = write!(
                 tex_manifest,
                 "    {{\"key\": \"{key}\", \"width\": {tw}, \"height\": {th}, \"file\": \"{filename}\"}}"

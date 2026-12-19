@@ -466,7 +466,7 @@ fn make_synthetic_emote_root(include_talk_motion: bool) -> PsbValue {
             PsbValue::List(vec![
                 obj(vec![
                     ("label", s("body_base")),
-                    ("type", PsbValue::Int(2)),
+                    ("type", PsbValue::Int(0)),
                     (
                         "frameList",
                         PsbValue::List(vec![
@@ -513,7 +513,7 @@ fn make_synthetic_emote_root(include_talk_motion: bool) -> PsbValue {
                 ]),
                 obj(vec![
                     ("label", s("accent_overlay")),
-                    ("type", PsbValue::Int(2)),
+                    ("type", PsbValue::Int(0)),
                     (
                         "frameList",
                         PsbValue::List(vec![
@@ -572,7 +572,7 @@ fn make_synthetic_emote_root(include_talk_motion: bool) -> PsbValue {
                 "layer",
                 PsbValue::List(vec![obj(vec![
                     ("label", s("body_talk")),
-                    ("type", PsbValue::Int(2)),
+                    ("type", PsbValue::Int(0)),
                     (
                         "frameList",
                         PsbValue::List(vec![
@@ -654,11 +654,68 @@ pub fn build_synthetic_emote_psb_sources() -> (Vec<u8>, Vec<u8>) {
     let tex1 = make_gradient_rgba(16, 16, 40, 120, 140);
     let base_psb = encode_psb_v3(&base_root, &[tex0, tex1]);
 
+    let extra_timeline = obj(vec![
+        ("label", s("extra_nod")),
+        ("loopBegin", PsbValue::Float(-1.0)),
+        ("loopEnd", PsbValue::Float(20.0)),
+        ("lastTime", PsbValue::Float(20.0)),
+        (
+            "variableList",
+            PsbValue::List(vec![obj(vec![
+                ("label", s("face_talk")),
+                (
+                    "frameList",
+                    PsbValue::List(vec![
+                        obj(vec![
+                            ("time", PsbValue::Float(0.0)),
+                            ("type", PsbValue::Int(1)),
+                            (
+                                "content",
+                                obj(vec![
+                                    ("value", PsbValue::Float(0.0)),
+                                    ("easing", PsbValue::Float(0.0)),
+                                ]),
+                            ),
+                        ]),
+                        obj(vec![
+                            ("time", PsbValue::Float(10.0)),
+                            ("type", PsbValue::Int(1)),
+                            (
+                                "content",
+                                obj(vec![
+                                    ("value", PsbValue::Float(1.0)),
+                                    ("easing", PsbValue::Float(0.0)),
+                                ]),
+                            ),
+                        ]),
+                        obj(vec![
+                            ("time", PsbValue::Float(20.0)),
+                            ("type", PsbValue::Int(1)),
+                            (
+                                "content",
+                                obj(vec![
+                                    ("value", PsbValue::Float(0.0)),
+                                    ("easing", PsbValue::Float(0.0)),
+                                ]),
+                            ),
+                        ]),
+                    ]),
+                ),
+            ])]),
+        ),
+    ]);
+
     let extra_root = obj(vec![
         ("spec", s("COMMON")),
         (
             "metadata",
-            obj(vec![("base", obj(vec![("chara", s("all_parts"))]))]),
+            obj(vec![
+                (
+                    "base",
+                    obj(vec![("chara", s("all_parts")), ("motion", s("idle"))]),
+                ),
+                ("timelineControl", PsbValue::List(vec![extra_timeline])),
+            ]),
         ),
         ("source", obj(vec![])),
         (
