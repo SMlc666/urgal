@@ -275,17 +275,12 @@ static func _clear_rgba8_buffer(width: int, height: int, clear_color_var: Varian
 
 
 static func _apply_color_transforms(r: float, g: float, b: float, uniforms: Dictionary) -> Vector3:
+	# Matches upstream siglus_scene_vm/src/render/shaders/sprite.wgsl (shader.cfx):
+	# mono_y is captured before reverse, bright is additive (+bright), dark is subtractive (-dark).
 	var out_r: float = r
 	var out_g: float = g
 	var out_b: float = b
-
-	var mono: int = int(uniforms.get("mono", 0))
-	if mono > 0:
-		var t_mono: float = clampf(float(mono) / 255.0, 0.0, 1.0)
-		var luma: float = 0.2989 * out_r + 0.5886 * out_g + 0.1145 * out_b
-		out_r = lerpf(out_r, luma, t_mono)
-		out_g = lerpf(out_g, luma, t_mono)
-		out_b = lerpf(out_b, luma, t_mono)
+	var mono_y: float = 0.2989 * out_r + 0.5886 * out_g + 0.1145 * out_b
 
 	var rev: int = int(uniforms.get("reverse", 0))
 	if rev > 0:
@@ -294,19 +289,26 @@ static func _apply_color_transforms(r: float, g: float, b: float, uniforms: Dict
 		out_g = lerpf(out_g, 1.0 - out_g, t_rev)
 		out_b = lerpf(out_b, 1.0 - out_b, t_rev)
 
+	var mono: int = int(uniforms.get("mono", 0))
+	if mono > 0:
+		var t_mono: float = clampf(float(mono) / 255.0, 0.0, 1.0)
+		out_r = lerpf(out_r, mono_y, t_mono)
+		out_g = lerpf(out_g, mono_y, t_mono)
+		out_b = lerpf(out_b, mono_y, t_mono)
+
 	var bright: int = int(uniforms.get("bright", 0))
 	if bright > 0:
 		var t_br: float = clampf(float(bright) / 255.0, 0.0, 1.0)
-		out_r = lerpf(out_r, 1.0, t_br)
-		out_g = lerpf(out_g, 1.0, t_br)
-		out_b = lerpf(out_b, 1.0, t_br)
+		out_r += t_br
+		out_g += t_br
+		out_b += t_br
 
 	var dark: int = int(uniforms.get("dark", 0))
 	if dark > 0:
 		var t_dk: float = clampf(float(dark) / 255.0, 0.0, 1.0)
-		out_r = lerpf(out_r, 0.0, t_dk)
-		out_g = lerpf(out_g, 0.0, t_dk)
-		out_b = lerpf(out_b, 0.0, t_dk)
+		out_r -= t_dk
+		out_g -= t_dk
+		out_b -= t_dk
 
 	var color_rate: int = int(uniforms.get("color_rate", 0))
 	if color_rate > 0:
@@ -325,13 +327,13 @@ static func _apply_color_transforms(r: float, g: float, b: float, uniforms: Dict
 	if uniforms.has("color_add") and typeof(uniforms["color_add"]) == TYPE_ARRAY:
 		var ca: Array = uniforms["color_add"]
 		if ca.size() == 3:
-			out_r = clampf(out_r + float(ca[0]) / 255.0, 0.0, 1.0)
-			out_g = clampf(out_g + float(ca[1]) / 255.0, 0.0, 1.0)
-			out_b = clampf(out_b + float(ca[2]) / 255.0, 0.0, 1.0)
+			out_r += float(ca[0]) / 255.0
+			out_g += float(ca[1]) / 255.0
+			out_b += float(ca[2]) / 255.0
 	elif uniforms.has("color_add_r") or uniforms.has("color_add_g") or uniforms.has("color_add_b"):
-		out_r = clampf(out_r + float(int(uniforms.get("color_add_r", 0))) / 255.0, 0.0, 1.0)
-		out_g = clampf(out_g + float(int(uniforms.get("color_add_g", 0))) / 255.0, 0.0, 1.0)
-		out_b = clampf(out_b + float(int(uniforms.get("color_add_b", 0))) / 255.0, 0.0, 1.0)
+		out_r += float(int(uniforms.get("color_add_r", 0))) / 255.0
+		out_g += float(int(uniforms.get("color_add_g", 0))) / 255.0
+		out_b += float(int(uniforms.get("color_add_b", 0))) / 255.0
 
 	return Vector3(clampf(out_r, 0.0, 1.0), clampf(out_g, 0.0, 1.0), clampf(out_b, 0.0, 1.0))
 
