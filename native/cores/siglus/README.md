@@ -6,18 +6,16 @@ placeholder frames or synthetic player audio are produced.
 
 ## Build from the pinned upstream source
 
-Fetch the declared public submodule at its checked-in gitlink, then apply the
-reviewed Urgal overlay once (from the Urgal repository root):
+Fetch the reviewed public submodule at its checked-in gitlink (from the Urgal
+repository root). CI uses the same revision with a source-only sparse checkout.
 
     git submodule update --init third_party/siglus_rs
-    git -C third_party/siglus_rs apply --check "$PWD/native/cores/siglus/patches/d9454dc-source.patch"
-    git -C third_party/siglus_rs apply "$PWD/native/cores/siglus/patches/d9454dc-source.patch"
     cargo build --locked --release --lib --manifest-path native/cores/siglus/Cargo.toml
     cargo test --locked --release --lib --manifest-path native/cores/siglus/Cargo.toml
 
-The overlay is based on public Siglus revision
-d9454dc6f58e1ca821a1e7fa64b01571147a704a. It keeps device audio available for
-the standalone players but disables it for this embedded core. Fixture modules
+The fork keeps device audio and the bundled window icon enabled for standalone
+desktop players, but neither feature is selected for this embedded core.
+Fixture modules
 require unit-test compilation or the opt-in test-fixtures feature. Build
 siglus_fixture_gen with that feature and siglus_wgpu_oracle with wgpu-oracle
 in a separate Cargo target directory from the production library.

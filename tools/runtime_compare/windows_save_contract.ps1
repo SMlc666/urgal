@@ -71,9 +71,12 @@ try {
     Copy-Item -LiteralPath (Join-Path $build 'Release/urgal_native.dll') -Destination $bin
 
     function Run-Suite([string]$Script, [string]$PassPrefix, [string[]]$Tail=@()) {
+        # Always print the child receipt, even when its exit code is nonzero.
+        $PSNativeCommandUseErrorActionPreference = $false
         $receipt = & $godot --headless --audio-driver Dummy --path $workspace --script $Script @Tail 2>&1
-        Require-Success "Run $Script"
-        $receipt | Write-Output
+        $code = $LASTEXITCODE
+        $receipt | ForEach-Object { Write-Output ([string]$_) }
+        if ($code -ne 0) { throw "Run $Script exited with code $code" }
         if ($receipt -match 'SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' -or
             -not ($receipt | Where-Object { $_.ToString().StartsWith($PassPrefix, [StringComparison]::Ordinal) })) {
             throw "Windows Godot suite failed to emit $PassPrefix"
@@ -88,18 +91,19 @@ try {
     [byte[]]$before = 3, 17, 117, 243, 8, 21
     [System.IO.File]::WriteAllBytes($target, $before)
     $oldHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash
-    # FileShare.ReadWrite lets metadata/read/write permission checks proceed,
-    # but withholds Delete sharing (required to replace the destination), the Windows failure mode that truncated saves.
+    # Preserve metadata and read/write sharing, but withhold Delete
+    # sharing: the actual destination cannot be replaced during this lease.
     $held = [System.IO.File]::Open($target, [System.IO.FileMode]::Open,
         [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
     try {
         Run-Suite 'res://tests/kogado_hy/test_hy_srsys_flags.gd' '[PASS] locked profile replacement refused; original unchanged' @('--', 'protected-save', $saveRoot)
     } finally {
         $held.Dispose()
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash -cne $oldHash) {
+            throw 'Windows protected destination did not keep its original bytes'
+        }
     }
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash -cne $oldHash) {
-        throw 'Windows protected destination did not keep its original bytes'
-    }
+    Run-Suite 'res://tests/kogado_hy/test_hy_srsys_flags.gd' '[PASS] same profile replaced after releasing the file lease' @('--', 'unprotected-save', $saveRoot)
     Run-Suite 'res://tests/kogado_hy/test_hy_srsys_flags.gd' '[PASS] SRSys: 64 independent bit roundtrips, native/wide intervals, failed replace'
     Run-Suite 'res://tests/test_hy_portable_save.gd' 'PASS hy_portable_save: cold resume and uniform native slot truncation rejection'
     Write-Output 'WINDOWS_HY_SAVES=PASS LOCKED_DESTINATION=PRESERVED REAL_REPLACEMENT=PASSED ORIGINAL_DATA=NOT_RUN'

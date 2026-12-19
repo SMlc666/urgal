@@ -89,23 +89,36 @@ func _check_format_bounds(codec: Object, sandbox: UrgalSaveSandbox) -> void:
 		"reject a truncated system save")
 
 
-func _check_locked_profile(root_path: String) -> void:
+func _check_profile_replacement(root_path: String, is_leased: bool) -> void:
 	var sandbox := UrgalSaveSandbox.new()
-	_check(sandbox.configure("locked", root_path) == OK, "lease test sandbox")
+	var init := sandbox.configure("locked", root_path)
+	_check(init == OK, "lease test sandbox returned %d (%s)" % [init, error_string(init)])
 	var original := sandbox.read_bytes("record.sav")
-	_check(not original.is_empty(), "the runner created and locked a nonempty save")
-	var err := sandbox.write_bytes_atomic("record.sav", "replacement".to_ascii_buffer())
-	_check(err == ERR_FILE_CANT_WRITE and sandbox.read_bytes("record.sav") == original,
-		"native Windows replacement must preserve the leased original and return a real error")
-	if failures == 0:
-		print("[PASS] locked profile replacement refused; original unchanged")
+	_check(not original.is_empty(), "the runner prepared a readable, nonempty save")
+	var incoming := "replacement".to_ascii_buffer()
+	var err := sandbox.write_bytes_atomic("record.sav", incoming)
+	var after := sandbox.read_bytes("record.sav")
+	if is_leased:
+		_check(err == ERR_FILE_CANT_WRITE and after == original,
+			"locked native replacement: got %d (%s), expected ERR_FILE_CANT_WRITE; original unchanged=%s"
+			% [err, error_string(err), str(after == original)])
+		if failures == 0:
+			print("[PASS] locked profile replacement refused; original unchanged")
+	else:
+		_check(err == OK and after == incoming, "released profile replacement returned %d (%s)" % [err, error_string(err)])
+		if failures == 0:
+			print("[PASS] same profile replaced after releasing the file lease")
 	quit(1 if failures else 0)
 
 
 func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
-	if args.size() == 2 and args[0] == "protected-save":
-		_check_locked_profile(args[1])
+	if not args.is_empty():
+		if args.size() != 2 or args[0] not in ["protected-save", "unprotected-save"]:
+			push_error("save contract expects -- [protected-save|unprotected-save] <profile root>")
+			quit(1)
+			return
+		_check_profile_replacement(args[1], args[0] == "protected-save")
 		return
 	var profile := DirAccess.create_temp("urgal-hy-srsys")
 	if profile == null or not ClassDB.class_exists("UrgalHyCodec"):

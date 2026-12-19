@@ -18,10 +18,9 @@ namespace urgal::local_vfs {
 
 inline int32_t last_errno() noexcept { return errno > 0 ? -errno : -EIO; }
 
-// One directory entry operation. No removal of the destination and no
-// cross-volume copy is allowed. The caller owns/flushes the staged file.
-inline int32_t replace_sibling(const fs::path& stage, const fs::path& target) {
-    if (stage.parent_path() != target.parent_path()) return -EXDEV;
+// One rename; no removal of the destination and no cross-volume copy.
+// The caller validates scope and owns and flushes the staged file.
+inline int32_t replace_same_filesystem(const fs::path& stage, const fs::path& target) {
     if (stage == target) return -EINVAL;
 #if defined(_WIN32)
     if (MoveFileExW(stage.c_str(), target.c_str(),
@@ -32,6 +31,25 @@ inline int32_t replace_sibling(const fs::path& stage, const fs::path& target) {
     fs::rename(stage, target, ec);
     return map_fs_error(ec);
 #endif
+}
+
+inline int32_t replace_sibling(const fs::path& stage, const fs::path& target) {
+    if (stage.parent_path() != target.parent_path()) return -EXDEV;
+    return replace_same_filesystem(stage, target);
+}
+
+// Numbered and system saves reserve an exclusive direct child directory
+// before using Godot FileAccess. Keep the same directory-only policy for
+// normal callers, allowing only this precise scoped staging layout.
+inline bool valid_save_staging_source(const fs::path& stage, const fs::path& target) {
+    const auto staged_parent = stage.parent_path();
+    const auto target_parent = target.parent_path();
+    if (staged_parent == target_parent) return true;
+    constexpr std::string_view stage_prefix = ".urgal-save-";
+    const auto name = to_utf8(staged_parent.filename());
+    return staged_parent.parent_path() == target_parent &&
+           (name.size() > stage_prefix.size()) && name.starts_with(stage_prefix) &&
+           to_utf8(stage.filename()) == "payload.tmp";
 }
 
 inline int close_stage_fd(int fd) noexcept {

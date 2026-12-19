@@ -64,10 +64,37 @@ func _initialize() -> void:
 	_check(FileAccess.get_file_as_string(target) == "new fixture" and not FileAccess.file_exists(staged),
 		"replacement publishes the staged bytes and removes the staging name")
 
+	# Exercise the exact parent/child relationship used by SaveSandbox,
+	# not just the simple sibling operation used by the native writer.
+	var stage_folder := scope.path_join(".urgal-save-12-34-56-0")
+	var stage_payload := stage_folder.path_join("payload.tmp")
+	var sibling_folder := scope.path_join("other-profile")
+	var sibling_payload := sibling_folder.path_join("payload.tmp")
+	_check(DirAccess.make_dir_absolute(stage_folder) == OK and _write(stage_payload, "staged profile save"),
+		"exclusive direct save stage")
+	_check(DirAccess.make_dir_absolute(sibling_folder) == OK and _write(sibling_payload, "other profile"),
+		"unrelated directory control")
+	_check(int(ClassDB.class_call_static("UrgalCoreHost", "replace_file_same_fs", sibling_payload, target))
+		== ERR_INVALID_PARAMETER and FileAccess.get_file_as_string(target) == "new fixture"
+		and FileAccess.get_file_as_string(sibling_payload) == "other profile",
+		"unrelated directory cannot replace the destination")
+	_check(int(ClassDB.class_call_static("UrgalCoreHost", "replace_file_same_fs", stage_payload, target))
+		== OK and FileAccess.get_file_as_string(target) == "staged profile save"
+		and not FileAccess.file_exists(stage_payload), "actual SaveSandbox stage layout replaces an existing file")
+	_check(_write(stage_payload, "new numbered slot"), "new staging payload")
+	var untouched := scope.path_join("first.sav")
+	_check(int(ClassDB.class_call_static("UrgalCoreHost", "replace_file_same_fs", stage_payload, untouched))
+		== OK and FileAccess.get_file_as_string(untouched) == "new numbered slot",
+		"actual SaveSandbox stage layout can publish a first save")
+	DirAccess.remove_absolute(stage_payload)
+	DirAccess.remove_absolute(stage_folder)
+	DirAccess.remove_absolute(sibling_payload)
+	DirAccess.remove_absolute(sibling_folder)
+	DirAccess.remove_absolute(untouched)
 	DirAccess.remove_absolute(staged)
 	DirAccess.remove_absolute(target)
 	DirAccess.remove_absolute(scope)
 	DirAccess.remove_absolute(sandbox)
 	if failures == 0:
-		print("PASS urgal_native_local_files: physical scope, no links, one-operation replacement")
+		print("PASS urgal_native_local_files: physical scope, no links, real save staging and one-operation replacement")
 	quit(1 if failures else 0)

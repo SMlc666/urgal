@@ -36,8 +36,9 @@ func write_bytes_atomic(filename: String, data: PackedByteArray) -> Error:
 	var err := DirAccess.make_dir_recursive_absolute(folder)
 	if err != OK:
 		return err
-	# Reserve an exclusive directory on the target filesystem. Opening a
-	# predictable .tmp with WRITE would silently truncate another writer.
+	# Reserve an exclusive direct child directory on the target filesystem.
+	# Native replacement also checks the .urgal-save-*/payload.tmp scope.
+	# Opening a predictable .tmp with WRITE could truncate another writer.
 	var staging := ""
 	for attempt in range(8):
 		var candidate := folder.path_join(".urgal-save-%d-%d-%d-%d" % [

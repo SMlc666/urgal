@@ -189,12 +189,12 @@ void call_core_host_replace_file_same_fs(void*, GDExtensionClassInstancePtr, con
     }
     if (source_rc != 0 || target_rc != 0 || !fs::is_regular_file(source.status) ||
         (fs::exists(target.status) && !fs::is_regular_file(target.status)) ||
-        source.path == target.path || source.path.parent_path() != target.path.parent_path()) {
+        source.path == target.path || !urgal::local_vfs::valid_save_staging_source(source.path, target.path)) {
         set_return_int(r_ret, godot_err_invalid_parameter);
         return;
     }
 
-    const auto rc = urgal::local_vfs::replace_sibling(source.path, target.path);
+    const auto rc = urgal::local_vfs::replace_same_filesystem(source.path, target.path);
     set_return_int(r_ret, rc == 0 ? godot_ok : godot_err_file_cant_write);
 }
 
