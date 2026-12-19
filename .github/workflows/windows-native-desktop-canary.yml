@@ -28,6 +28,10 @@ jobs:
         timeout-minutes: 1
         shell: cmd
         run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1
+      - name: Verify one owned L pair and generated post-key pixels
+        timeout-minutes: 1
+        shell: cmd
+        run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1 -KeyOnly
       - name: Install the exact native Windows imaging wheel
         timeout-minutes: 2
         shell: pwsh

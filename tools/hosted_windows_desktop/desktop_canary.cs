@@ -13,6 +13,10 @@ public static class UrgalDesktopCanary
     private const int CanvasWidth = 640, CanvasHeight = 480;
     private const int X = CanvasWidth / 2, Y = CanvasHeight / 2;
     private const uint LeftDown = 0x0002, LeftUp = 0x0004;
+    private const int WmKeyDown = 0x0100, WmKeyUp = 0x0101, WmSysKeyDown = 0x0104, WmSysKeyUp = 0x0105;
+    private const ushort ScanL = 0x26;
+    private const int VirtualL = 0x4c;
+    private const uint ScanCode = 0x0008, ReleaseKey = 0x0002;
     private static readonly Point[] Probes = {
         new Point(64, 64), new Point(576, 64),
         new Point(64, 416), new Point(576, 416)
@@ -50,7 +54,22 @@ public static class UrgalDesktopCanary
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct Input { public uint Type; public MouseInput Mouse; }
+    private struct KeyboardInput
+    {
+        public ushort VirtualKey, Scan;
+        public uint Flags, Time;
+        public UIntPtr Extra;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputPayload
+    {
+        [FieldOffset(0)] public MouseInput Mouse;
+        [FieldOffset(0)] public KeyboardInput Keyboard;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Input { public uint Type; public InputPayload Payload; }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct UserObjectFlags { public int Inherit, Reserved; public uint Flags; }
@@ -79,16 +98,21 @@ public static class UrgalDesktopCanary
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out NativePoint point);
     [DllImport("user32.dll")] private static extern IntPtr GetMessageExtraInfo();
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int virtualKey);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint MapVirtualKeyW(uint code, uint mapType);
     [DllImport("user32.dll")] private static extern uint SendInput(uint count, Input[] inputs, int elementBytes);
 
     private sealed class Fixture : Form
     {
         private readonly int token;
+        private readonly bool keyOnly;
         public bool Armed, Unexpected;
         public int Downs, Ups;
-        public Fixture(Point location, int inputToken)
+        public Fixture(Point location, int inputToken, bool keyboard)
         {
             token = inputToken;
+            keyOnly = keyboard;
             AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
@@ -113,7 +137,26 @@ public static class UrgalDesktopCanary
         protected override void WndProc(ref Message m)
         {
             const int MouseDown = 0x0201, MouseUp = 0x0202;
-            if (m.Msg == MouseDown || m.Msg == MouseUp)
+            if (keyOnly && (m.Msg == WmKeyDown || m.Msg == WmKeyUp || m.Msg == WmSysKeyDown || m.Msg == WmSysKeyUp))
+            {
+                bool down = m.Msg == WmKeyDown;
+                bool match = Armed && GetForegroundWindow() == Handle && GetFocus() == Handle &&
+                             ExpectedL(m.Msg, m.WParam.ToInt64(), unchecked((uint)m.LParam.ToInt64()),
+                                       GetMessageExtraInfo().ToInt64(), token);
+                if (!match || (down ? Downs != 0 || Ups != 0 : Downs != 1 || Ups != 0))
+                    Unexpected = true;
+                else if (down)
+                    ++Downs;
+                else
+                {
+                    ++Ups;
+                    Invalidate();
+                }
+            }
+            else if (keyOnly && ((m.Msg == 0x0008 && (Armed || Downs != 0)) ||
+                                m.Msg == MouseDown || m.Msg == MouseUp))
+                Unexpected = true;  // Lost focus or unexpected mouse input in the key-only fixture.
+            else if (m.Msg == MouseDown || m.Msg == MouseUp)
             {
                 long xy = m.LParam.ToInt64();
                 bool match = Armed && GetMessageExtraInfo().ToInt64() == token &&
@@ -267,10 +310,41 @@ public static class UrgalDesktopCanary
 
     private static Input Mouse(uint flags, int token)
     {
-        return new Input { Type = 0, Mouse = new MouseInput { Flags = flags, Extra = new UIntPtr((uint)token) } };
+        return new Input { Type = 0, Payload = new InputPayload {
+            Mouse = new MouseInput { Flags = flags, Extra = new UIntPtr((uint)token) }
+        } };
     }
 
-    private static Result ScreenAndInput()
+    private static bool ExpectedL(int message, long vk, uint bits, long packetToken, int token)
+    {
+        if ((message != WmKeyDown && message != WmKeyUp) || vk != VirtualL || packetToken != token)
+            return false;
+        uint expected = 1u | ((uint)ScanL << 16);
+        if (message == WmKeyUp)
+            expected |= 0xc0000000u;  // Previous state and transition bits.
+        return (bits & 0xe1ffffffu) == expected;
+    }
+
+    private static bool LReady()
+    {
+        // Do not change layout or release an unrelated held key.
+        if (MapVirtualKeyW(ScanL, 1u) != VirtualL)  // MAPVK_VSC_TO_VK
+            return false;
+        foreach (int key in new int[] { VirtualL, 0x10, 0x11, 0x12, 0x5b, 0x5c })
+            if ((GetAsyncKeyState(key) & 0x8000) != 0)
+                return false;
+        return true;
+    }
+
+    private static Input Keyboard(bool up, int token)
+    {
+        return new Input { Type = 1, Payload = new InputPayload {
+            Keyboard = new KeyboardInput { Scan = ScanL, Flags = ScanCode | (up ? ReleaseKey : 0u),
+                Extra = new UIntPtr((uint)token) }
+        } };
+    }
+
+    private static Result ScreenAndInput(bool keyOnly)
     {
         if (!Interactive())
             return Result.NotInteractive;
@@ -294,7 +368,7 @@ public static class UrgalDesktopCanary
                 owner = (uint)p.Id;
             int token = Guid.NewGuid().GetHashCode() & 0x7fffffff;
             token = token != 0 ? token : 1;
-            using (var form = new Fixture(placement.Location, token))
+            using (var form = new Fixture(placement.Location, token, keyOnly))
             {
                 if (!Interactive())
                     return Result.NotInteractive;
@@ -318,20 +392,28 @@ public static class UrgalDesktopCanary
                     return Result.ControlProofFailed;  // Omit input even with a hypothetical matching after image.
 
                 var point = new NativePoint(placement.Left + X, placement.Top + Y);
-                if (!Guard(form, hwnd, owner, placement, true) || !SetCursorPos(point.X, point.Y) ||
+                if (keyOnly)
+                {
+                    if (!Guard(form, hwnd, owner, placement, true) || !LReady() ||
+                        !Guard(form, hwnd, owner, placement, true))
+                        return Result.InputGuardRejected;
+                }
+                else if (!Guard(form, hwnd, owner, placement, true) || !SetCursorPos(point.X, point.Y) ||
                     !Guard(form, hwnd, owner, placement, true) || !PointerAt(point) ||
                     WindowFromPoint(point) != hwnd || GetForegroundWindow() != hwnd || GetFocus() != hwnd)
                     return Result.InputGuardRejected;
                 form.Armed = true;
                 int size = Marshal.SizeOf(typeof(Input));
-                var click = new Input[] { Mouse(LeftDown, token), Mouse(LeftUp, token) };
-                uint sent = SendInput((uint)click.Length, click, size);
-                if (sent != click.Length)
+                var pair = keyOnly
+                    ? new Input[] { Keyboard(false, token), Keyboard(true, token) }
+                    : new Input[] { Mouse(LeftDown, token), Mouse(LeftUp, token) };
+                uint sent = SendInput((uint)pair.Length, pair, size);
+                if (sent != pair.Length)
                 {
                     // Never send a second down. Best-effort release only
                     // if the first event was inserted and ownership still holds.
-                    if (sent == 1 && PointerAt(point) && Guard(form, hwnd, owner, placement, true))
-                        SendInput(1, new Input[] { click[1] }, size);
+                    if (sent == 1 && (keyOnly || PointerAt(point)) && Guard(form, hwnd, owner, placement, true))
+                        SendInput(1, new Input[] { pair[1] }, size);
                     return Result.InputInjectionFailed;
                 }
 
@@ -391,17 +473,50 @@ public static class UrgalDesktopCanary
                Verify(start, start, 1, 1, true, end, end) == Proof.InputUnexpected;
     }
 
+    private static bool KeyboardSelfcheck()
+    {
+        if (IntPtr.Size != 4 && IntPtr.Size != 8)
+            return false;
+        bool x64 = IntPtr.Size == 8;
+        uint press = 1u | ((uint)ScanL << 16);
+        return Marshal.SizeOf(typeof(Input)) == (x64 ? 40 : 28) &&
+               Marshal.SizeOf(typeof(InputPayload)) == (x64 ? 32 : 24) &&
+               Marshal.OffsetOf(typeof(Input), "Payload").ToInt32() == (x64 ? 8 : 4) &&
+               Marshal.OffsetOf(typeof(InputPayload), "Mouse").ToInt32() == 0 &&
+               Marshal.OffsetOf(typeof(InputPayload), "Keyboard").ToInt32() == 0 &&
+               Marshal.SizeOf(typeof(MouseInput)) == (x64 ? 32 : 24) &&
+               Marshal.OffsetOf(typeof(MouseInput), "Extra").ToInt32() == (x64 ? 24 : 20) &&
+               Marshal.SizeOf(typeof(KeyboardInput)) == (x64 ? 24 : 16) &&
+               Marshal.OffsetOf(typeof(KeyboardInput), "Flags").ToInt32() == 4 &&
+               Marshal.OffsetOf(typeof(KeyboardInput), "Time").ToInt32() == 8 &&
+               Marshal.OffsetOf(typeof(KeyboardInput), "Extra").ToInt32() == (x64 ? 16 : 12) &&
+               ExpectedL(WmKeyDown, VirtualL, press, 7, 7) &&
+               ExpectedL(WmKeyUp, VirtualL, press | 0xc0000000u, 7, 7) &&
+               !ExpectedL(WmKeyDown, VirtualL + 1, press, 7, 7) &&
+               !ExpectedL(WmKeyDown, VirtualL, press, 8, 7) &&
+               !ExpectedL(WmKeyDown, VirtualL, press + 1u, 7, 7) &&
+               !ExpectedL(WmKeyDown, VirtualL, press | 0x01000000u, 7, 7) &&
+               !ExpectedL(WmKeyDown, VirtualL, press | 0x40000000u, 7, 7) &&
+               !ExpectedL(WmKeyUp, VirtualL, press, 7, 7) &&
+               !ExpectedL(WmSysKeyDown, VirtualL, press, 7, 7);
+    }
+
     public static Result Run(bool selfcheckOnly)
+    {
+        return Run(selfcheckOnly, false);
+    }
+
+    public static Result Run(bool selfcheckOnly, bool keyOnly)
     {
         try
         {
-            if (!Selfcheck())
+            if (!Selfcheck() || (keyOnly && !KeyboardSelfcheck()))
                 return Result.ControlProofFailed;
             if (selfcheckOnly)
                 return Result.SelfcheckPassed;
             if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
                 return Result.NotInteractive;
-            return ScreenAndInput();
+            return ScreenAndInput(keyOnly);
         }
         catch (Exception)
         {
