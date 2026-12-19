@@ -54,6 +54,15 @@ var _textures: Dictionary = {} # key -> {"width": int, "height": int, "rgba8": P
 var _last_capture: Dictionary = {}
 
 
+static func _quantize_unorm8(v: float) -> int:
+	var scaled: float = clampf(v, 0.0, 1.0) * 255.0
+	var lo: int = int(floor(scaled))
+	var frac: float = scaled - float(lo)
+	if absf(frac - 0.5) < 1e-5:
+		return clampi(lo + 1 if (lo & 1) == 1 else lo, 0, 255)
+	return clampi(int(round(scaled)), 0, 255)
+
+
 static func _fail(msg: String) -> Dictionary:
 	return {"ok": false, "error": msg}
 
@@ -83,10 +92,10 @@ func register_solid_texture(key: String, width: int, height: int, color: Color) 
 		return _fail("register_solid_texture: invalid dimensions %dx%d" % [width, height])
 	var buf: PackedByteArray = PackedByteArray()
 	buf.resize(width * height * 4)
-	var r8: int = clampi(int(round(color.r * 255.0)), 0, 255)
-	var g8: int = clampi(int(round(color.g * 255.0)), 0, 255)
-	var b8: int = clampi(int(round(color.b * 255.0)), 0, 255)
-	var a8: int = clampi(int(round(color.a * 255.0)), 0, 255)
+	var r8: int = _quantize_unorm8(color.r)
+	var g8: int = _quantize_unorm8(color.g)
+	var b8: int = _quantize_unorm8(color.b)
+	var a8: int = _quantize_unorm8(color.a)
 	var i: int = 0
 	var total: int = buf.size()
 	while i < total:
@@ -259,10 +268,10 @@ static func _clear_rgba8_buffer(width: int, height: int, clear_color_var: Varian
 	if typeof(clear_color_var) == TYPE_ARRAY:
 		var cc: Array = clear_color_var
 		if cc.size() == 4:
-			r8 = clampi(int(round(float(cc[0]) * 255.0)), 0, 255)
-			g8 = clampi(int(round(float(cc[1]) * 255.0)), 0, 255)
-			b8 = clampi(int(round(float(cc[2]) * 255.0)), 0, 255)
-			a8 = clampi(int(round(float(cc[3]) * 255.0)), 0, 255)
+			r8 = _quantize_unorm8(float(cc[0]))
+			g8 = _quantize_unorm8(float(cc[1]))
+			b8 = _quantize_unorm8(float(cc[2]))
+			a8 = _quantize_unorm8(float(cc[3]))
 	var i: int = 0
 	var total: int = buf.size()
 	while i < total:
@@ -605,10 +614,10 @@ func _rasterize_sprite_2d(
 
 			var didx: int = (py * target_w + px) * 4
 			if not alpha_blend_enabled:
-				target_buf[didx] = clampi(int(round(c_xf.x * 255.0)), 0, 255)
-				target_buf[didx + 1] = clampi(int(round(c_xf.y * 255.0)), 0, 255)
-				target_buf[didx + 2] = clampi(int(round(c_xf.z * 255.0)), 0, 255)
-				target_buf[didx + 3] = clampi(int(round(sa * 255.0)), 0, 255)
+				target_buf[didx] = _quantize_unorm8(c_xf.x)
+				target_buf[didx + 1] = _quantize_unorm8(c_xf.y)
+				target_buf[didx + 2] = _quantize_unorm8(c_xf.z)
+				target_buf[didx + 3] = _quantize_unorm8(sa)
 			else:
 				var dr: float = float(target_buf[didx]) / 255.0
 				var dg: float = float(target_buf[didx + 1]) / 255.0
@@ -618,10 +627,10 @@ func _rasterize_sprite_2d(
 				var ng: float = _blend_channel(dg, c_xf.y, sa, blend_code)
 				var nb: float = _blend_channel(db, c_xf.z, sa, blend_code)
 				var na: float = clampf(sa + da * (1.0 - sa), 0.0, 1.0)
-				target_buf[didx] = clampi(int(round(nr * 255.0)), 0, 255)
-				target_buf[didx + 1] = clampi(int(round(ng * 255.0)), 0, 255)
-				target_buf[didx + 2] = clampi(int(round(nb * 255.0)), 0, 255)
-				target_buf[didx + 3] = clampi(int(round(na * 255.0)), 0, 255)
+				target_buf[didx] = _quantize_unorm8(nr)
+				target_buf[didx + 1] = _quantize_unorm8(ng)
+				target_buf[didx + 2] = _quantize_unorm8(nb)
+				target_buf[didx + 3] = _quantize_unorm8(na)
 
 	return {"ok": true}
 
@@ -729,10 +738,10 @@ func _rasterize_wipe_composite(
 				)
 				out_c = _alpha_over(under_c, fallback)
 
-			target_buf[idx] = clampi(int(round(out_c.r * 255.0)), 0, 255)
-			target_buf[idx + 1] = clampi(int(round(out_c.g * 255.0)), 0, 255)
-			target_buf[idx + 2] = clampi(int(round(out_c.b * 255.0)), 0, 255)
-			target_buf[idx + 3] = clampi(int(round(out_c.a * 255.0)), 0, 255)
+			target_buf[idx] = _quantize_unorm8(out_c.r)
+			target_buf[idx + 1] = _quantize_unorm8(out_c.g)
+			target_buf[idx + 2] = _quantize_unorm8(out_c.b)
+			target_buf[idx + 3] = _quantize_unorm8(out_c.a)
 
 	return {"ok": true}
 
