@@ -969,7 +969,10 @@ mod tests {
                 struct_size: size_of::<UrgalFramebufferViewV1>() as u32,
                 ..Default::default()
             };
-            assert_eq!((api.acquire_framebuffer.unwrap())(inst, &mut fb), URGAL_CORE_OK);
+            assert_eq!(
+                (api.acquire_framebuffer.unwrap())(inst, &mut fb),
+                URGAL_CORE_OK
+            );
             assert_eq!(fb.width, 640);
             assert_eq!(fb.height, 400);
             (api.destroy.unwrap())(inst);

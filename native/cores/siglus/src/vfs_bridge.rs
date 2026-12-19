@@ -386,7 +386,6 @@ impl UrgalVfsClient {
     }
 }
 
-
 impl UrgalVfsClient {
     pub fn write_all(&self, rel_path: &str, bytes: &[u8]) -> Result<(), VfsError> {
         let c_path = sanitize_rel_path(rel_path, false)?;
@@ -468,7 +467,9 @@ impl game_fs::GameFsProvider for UrgalGameFsAdapter {
 
     fn write(&self, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
         let rel = self.to_rel_path(path)?;
-        self.client.write_all(&rel, bytes).map_err(Self::vfs_err_to_io)
+        self.client
+            .write_all(&rel, bytes)
+            .map_err(Self::vfs_err_to_io)
     }
 
     fn create_dir_all(&self, _path: &std::path::Path) -> std::io::Result<()> {
@@ -552,7 +553,10 @@ impl game_fs::GameFsProvider for UrgalGameFsAdapter {
         if self.virtual_root.is_empty() {
             Ok(std::path::PathBuf::from(rel))
         } else {
-            Ok(std::path::PathBuf::from(format!("{}/{rel}", self.virtual_root)))
+            Ok(std::path::PathBuf::from(format!(
+                "{}/{rel}",
+                self.virtual_root
+            )))
         }
     }
 }

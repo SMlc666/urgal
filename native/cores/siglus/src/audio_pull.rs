@@ -78,7 +78,9 @@ pub fn encode_sine_wav_pcm16(
     let amp = amplitude.clamp(0.0, 1.0);
     for i in 0..frames {
         let phase = 2.0 * core::f32::consts::PI * freq_hz * (i as f32) / (sample_rate as f32);
-        let sample = (phase.sin() * amp * 32767.0).round().clamp(-32768.0, 32767.0) as i16;
+        let sample = (phase.sin() * amp * 32767.0)
+            .round()
+            .clamp(-32768.0, 32767.0) as i16;
         out.extend_from_slice(&sample.to_le_bytes());
         out.extend_from_slice(&sample.to_le_bytes());
     }

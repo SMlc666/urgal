@@ -150,7 +150,6 @@ fn make_sprite_mask(w: u32, h: u32) -> RgbaImage {
     }
 }
 
-
 /// Decode a deterministic 64x48 YUV420p (I420) SMPTE-style video frame into BT.601 RGBA8,
 /// matching Siglus OMV / Theora movie frame upload into `ImageManager`.
 fn make_video_yuv420_frame(width: u32, height: u32) -> RgbaImage {

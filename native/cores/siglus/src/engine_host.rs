@@ -350,10 +350,7 @@ impl Uk2Runtime {
     }
 }
 
-fn with_optional_vfs<R>(
-    adapter: &Option<Arc<UrgalGameFsAdapter>>,
-    f: impl FnOnce() -> R,
-) -> R {
+fn with_optional_vfs<R>(adapter: &Option<Arc<UrgalGameFsAdapter>>, f: impl FnOnce() -> R) -> R {
     if let Some(a) = adapter {
         let provider: Arc<dyn game_fs::GameFsProvider> = Arc::clone(a);
         game_fs::with_provider(provider, f)
@@ -572,16 +569,17 @@ impl EngineHost {
             .as_ref()
             .map(|client| Arc::new(UrgalGameFsAdapter::new(Arc::clone(client), &game_dir)));
 
-        let layout = match with_optional_vfs(&vfs_adapter, || detect_game_root(Path::new(&game_dir))) {
-            Ok(layout) => layout,
-            Err(err) => {
-                host.log(
-                    URGAL_LOG_ERROR,
-                    &format!("urgal_siglus_core: detect_game_root({game_dir}) failed: {err}"),
-                );
-                return Err(URGAL_CORE_ERR_INVALID_ARG);
-            }
-        };
+        let layout =
+            match with_optional_vfs(&vfs_adapter, || detect_game_root(Path::new(&game_dir))) {
+                Ok(layout) => layout,
+                Err(err) => {
+                    host.log(
+                        URGAL_LOG_ERROR,
+                        &format!("urgal_siglus_core: detect_game_root({game_dir}) failed: {err}"),
+                    );
+                    return Err(URGAL_CORE_ERR_INVALID_ARG);
+                }
+            };
 
         let fallback_size = (desc.viewport_width, desc.viewport_height);
         let (runtime, (logical_width, logical_height)) = match layout.kind {
@@ -643,25 +641,27 @@ impl EngineHost {
                     }
                 }
             }
-            EngineKind::Uk2 => match with_optional_vfs(&vfs_adapter, || Uk2Runtime::open(&layout.root)) {
-                Ok(mut rt) => {
-                    if let Err(err) = with_optional_vfs(&vfs_adapter, || rt.step_tick()) {
+            EngineKind::Uk2 => {
+                match with_optional_vfs(&vfs_adapter, || Uk2Runtime::open(&layout.root)) {
+                    Ok(mut rt) => {
+                        if let Err(err) = with_optional_vfs(&vfs_adapter, || rt.step_tick()) {
+                            host.log(
+                                URGAL_LOG_ERROR,
+                                &format!("urgal_siglus_core: UK2 initial tick failed: {err:#}"),
+                            );
+                            return Err(URGAL_CORE_ERR_INTERNAL);
+                        }
+                        (ActiveRuntime::Uk2(Box::new(rt)), (UK2_WIDTH, UK2_HEIGHT))
+                    }
+                    Err(err) => {
                         host.log(
                             URGAL_LOG_ERROR,
-                            &format!("urgal_siglus_core: UK2 initial tick failed: {err:#}"),
+                            &format!("urgal_siglus_core: UK2 open failed: {err:#}"),
                         );
-                        return Err(URGAL_CORE_ERR_INTERNAL);
+                        return Err(URGAL_CORE_ERR_IO);
                     }
-                    (ActiveRuntime::Uk2(Box::new(rt)), (UK2_WIDTH, UK2_HEIGHT))
                 }
-                Err(err) => {
-                    host.log(
-                        URGAL_LOG_ERROR,
-                        &format!("urgal_siglus_core: UK2 open failed: {err:#}"),
-                    );
-                    return Err(URGAL_CORE_ERR_IO);
-                }
-            },
+            }
             EngineKind::Unknown => {
                 host.log(
                     URGAL_LOG_ERROR,
@@ -676,17 +676,19 @@ impl EngineHost {
         };
 
         let audio = AudioPullBackend::new(desc.audio_sample_rate, desc.audio_channels);
-        if let Ok(bgm_bytes) =
-            with_optional_vfs(&vfs_adapter, || game_fs::read(layout.root.join("BGM").join("bgm_test.wav")))
-        {
+        if let Ok(bgm_bytes) = with_optional_vfs(&vfs_adapter, || {
+            game_fs::read(layout.root.join("BGM").join("bgm_test.wav"))
+        }) {
             let _ = audio.play_wav_bytes(AudioChannelKind::Bgm, &bgm_bytes, 0.75, true);
         }
-        let cached_se_wav =
-            with_optional_vfs(&vfs_adapter, || game_fs::read(layout.root.join("SE").join("se_click.wav")))
-                .ok();
-        let cached_voice_wav =
-            with_optional_vfs(&vfs_adapter, || game_fs::read(layout.root.join("KOE").join("koe_test.wav")))
-                .ok();
+        let cached_se_wav = with_optional_vfs(&vfs_adapter, || {
+            game_fs::read(layout.root.join("SE").join("se_click.wav"))
+        })
+        .ok();
+        let cached_voice_wav = with_optional_vfs(&vfs_adapter, || {
+            game_fs::read(layout.root.join("KOE").join("koe_test.wav"))
+        })
+        .ok();
         let initial_fb_len = (logical_width as usize)
             .saturating_mul(logical_height as usize)
             .saturating_mul(4);
@@ -1128,7 +1130,9 @@ impl EngineHost {
         frame_count: u32,
         channels: u32,
     ) -> Result<i32, i32> {
-        let frames = self.audio.pull_interleaved_f32(out, frame_count, channels)?;
+        let frames = self
+            .audio
+            .pull_interleaved_f32(out, frame_count, channels)?;
         if let ActiveRuntime::Siglus(rt) = &self.runtime {
             let total = (frame_count as usize).saturating_mul(channels as usize);
             if total > 0 && out.len() >= total {
