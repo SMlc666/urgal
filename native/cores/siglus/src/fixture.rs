@@ -186,6 +186,7 @@ pub fn write_siglus_fixture(dir: &Path, width: u32, height: u32) -> io::Result<(
         dir.join("Gameexe.dat"),
         gameexe_with_size(width, height, "menu"),
     )?;
+    write_synthetic_audio_assets(dir)?;
     Ok(())
 }
 
@@ -253,6 +254,7 @@ pub fn write_avg32_fixture(dir: &Path) -> io::Result<()> {
         dir.join("DAT").join("SEEN001.TXT"),
         avg32_tpc32_scene(&code),
     )?;
+    write_synthetic_audio_assets(dir)?;
     Ok(())
 }
 
@@ -287,5 +289,25 @@ pub fn write_synthetic_reallive_fixture(dir: &Path) -> io::Result<()> {
     seen.extend_from_slice(&packed);
     fs::write(dir.join("SEEN.TXT"), [])?;
     fs::write(dir.join("SEEN0000.TXT"), seen)?;
+    write_synthetic_audio_assets(dir)?;
+    Ok(())
+}
+
+/// Write copyright-free synthetic RIFF WAVE PCM16 fixtures (`BGM/bgm_test.wav`,
+/// `SE/se_click.wav`, `KOE/koe_test.wav`) so audio pull-mode decoding and
+/// multi-track BGM/SE/Voice mixing run end-to-end without commercial assets.
+pub fn write_synthetic_audio_assets(dir: &Path) -> io::Result<()> {
+    let bgm_dir = dir.join("BGM");
+    let se_dir = dir.join("SE");
+    let koe_dir = dir.join("KOE");
+    fs::create_dir_all(&bgm_dir)?;
+    fs::create_dir_all(&se_dir)?;
+    fs::create_dir_all(&koe_dir)?;
+    let bgm_wav = crate::audio_pull::encode_sine_wav_pcm16(48_000, 2, 440.0, 0.30, 4800);
+    let se_wav = crate::audio_pull::encode_sine_wav_pcm16(48_000, 2, 880.0, 0.25, 1200);
+    let koe_wav = crate::audio_pull::encode_sine_wav_pcm16(24_000, 1, 660.0, 0.25, 1200);
+    fs::write(bgm_dir.join("bgm_test.wav"), bgm_wav)?;
+    fs::write(se_dir.join("se_click.wav"), se_wav)?;
+    fs::write(koe_dir.join("koe_test.wav"), koe_wav)?;
     Ok(())
 }

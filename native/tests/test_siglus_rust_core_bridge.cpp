@@ -339,10 +339,41 @@ std::string run_deterministic_session(
     std::vector<float> pcm(static_cast<size_t>(kFrames) * kChannels, 0.0f);
     const int32_t written = api->audio_pull_f32(inst, pcm.data(), kFrames, kChannels);
     URGAL_CHECK(written == static_cast<int32_t>(kFrames));
+    double energy = 0.0;
+    float peak = 0.0f;
     for (float s : pcm) {
         URGAL_CHECK(std::isfinite(s));
         URGAL_CHECK(s >= -1.0f && s <= 1.0f);
+        energy += static_cast<double>(s) * static_cast<double>(s);
+        if (std::fabs(s) > peak) {
+            peak = std::fabs(s);
+        }
     }
+    const double rms = std::sqrt(energy / static_cast<double>(pcm.size()));
+    URGAL_CHECK(peak > 0.05f);
+    URGAL_CHECK(rms > 0.01);
+    // Trigger pointer down (SE + Voice WAV mix) and pull another block cleanly.
+    URGAL_CHECK(api->on_pointer(
+        inst,
+        URGAL_POINTER_DOWN,
+        120.0f,
+        80.0f,
+        URGAL_MOUSE_BUTTON_LEFT,
+        0.0f,
+        0.0f,
+        0u
+    ) == URGAL_CORE_OK);
+    const int32_t written2 = api->audio_pull_f32(inst, pcm.data(), kFrames, kChannels);
+    URGAL_CHECK(written2 == static_cast<int32_t>(kFrames));
+    float peak2 = 0.0f;
+    for (float s : pcm) {
+        URGAL_CHECK(std::isfinite(s));
+        URGAL_CHECK(s >= -1.0f && s <= 1.0f);
+        if (std::fabs(s) > peak2) {
+            peak2 = std::fabs(s);
+        }
+    }
+    URGAL_CHECK(peak2 > 0.05f);
 
     // Reject frame_count > INT32_MAX safely.
     const uint32_t bad_count =
