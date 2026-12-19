@@ -15,6 +15,9 @@ on:
       - "tools/runtime_compare/test_verify_siglus_lockstep_e2e.py"
       - "tools/runtime_compare/run_godot_siglus_renderer.gd"
       - "addons/urgal_core/render/**"
+      - "addons/urgal_core/audio/**"
+      - "addons/urgal_core/input/**"
+      - "tests/test_urgal_siglus_audio_input_loop.gd"
       - ".github/workflows/siglus-core-ci.yml"
   push:
     paths:
@@ -30,6 +33,9 @@ on:
       - "tools/runtime_compare/test_verify_siglus_lockstep_e2e.py"
       - "tools/runtime_compare/run_godot_siglus_renderer.gd"
       - "addons/urgal_core/render/**"
+      - "addons/urgal_core/audio/**"
+      - "addons/urgal_core/input/**"
+      - "tests/test_urgal_siglus_audio_input_loop.gd"
       - ".github/workflows/siglus-core-ci.yml"
 
 jobs:
@@ -211,26 +217,33 @@ jobs:
           timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
             "$ORACLE_BIN" --out "$TMP_DIR/wgpu_oracle"
           cat "$TMP_DIR/wgpu_oracle/manifest.json"
-          timeout 120 "$GODOT_BIN" --headless --path . \
+          timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path . \
             --script res://tools/runtime_compare/run_godot_siglus_renderer.gd \
-            -- "$TMP_DIR/wgpu_oracle" "$TMP_DIR/godot_out"
+            -- --backend rd_vulkan --verify-emote-gpu "$TMP_DIR/wgpu_oracle" "$TMP_DIR/godot_out"
           python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
             "$TMP_DIR/wgpu_oracle" \
             "$TMP_DIR/godot_out"
           FIXTURE_GEN="native/cores/siglus/target/release/siglus_fixture_gen"
           UPSTREAM_ORACLE="native/cores/siglus/target/release/siglus_upstream_oracle"
           for ENG in reallive avg32; do
-            echo "=== Upstream $ENG Oracle vs Godot 4.7 UrgalSiglusGodotRenderer ==="
+            echo "=== Upstream $ENG Oracle vs Godot 4.7 Vulkan RD UrgalSiglusGodotRenderer ==="
             "$FIXTURE_GEN" --out "$TMP_DIR/${ENG}_game" --engine "$ENG"
             "$UPSTREAM_ORACLE" \
               --game-dir "$TMP_DIR/${ENG}_game" \
               --out "$TMP_DIR/oracle_${ENG}" \
               --frames 4 \
               --dt-ms 16
-            timeout 120 "$GODOT_BIN" --headless --path . \
+            timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+              "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path . \
               --script res://tools/runtime_compare/run_godot_siglus_renderer.gd \
-              -- "$TMP_DIR/oracle_${ENG}" "$TMP_DIR/godot_${ENG}"
+              -- --backend rd_vulkan "$TMP_DIR/oracle_${ENG}" "$TMP_DIR/godot_${ENG}"
             python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
               "$TMP_DIR/oracle_${ENG}" \
               "$TMP_DIR/godot_${ENG}"
           done
+          echo "=== Godot 4.7 AudioStreamGenerator + InputBridge + Vulkan RD E2E ==="
+          timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path . \
+            --script res://tests/test_urgal_siglus_audio_input_loop.gd \
+            -- --backend rd_vulkan

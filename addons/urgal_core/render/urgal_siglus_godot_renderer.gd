@@ -2,6 +2,7 @@ class_name UrgalSiglusGodotRenderer
 extends RefCounted
 
 const _RenderIR = preload("res://addons/urgal_core/render/urgal_render_ir.gd")
+const _RdGpuBackend = preload("res://addons/urgal_core/render/urgal_siglus_rd_gpu_backend.gd")
 
 ## Exhaustive fail-closed Siglus / Urgal Render IR executor & Godot RD pass builder.
 ##
@@ -52,14 +53,56 @@ const BLEND_CODE_TO_NAME: Dictionary = {
 
 var _textures: Dictionary = {} # key -> {"width": int, "height": int, "rgba8": PackedByteArray}
 var _last_capture: Dictionary = {}
+var _backend_mode: String = "auto" # "auto" | "rd_vulkan" | "software"
+var _last_execution_backend: String = "software"
+var _rd_backend: Object = null
 
 
 static func _fail(msg: String) -> Dictionary:
 	return {"ok": false, "error": msg}
 
 
+func set_backend_mode(mode: String) -> Dictionary:
+	if mode != "auto" and mode != "rd_vulkan" and mode != "software":
+		return _fail("set_backend_mode: unsupported mode '%s' (expected auto|rd_vulkan|software)" % mode)
+	_backend_mode = mode
+	if mode == "rd_vulkan":
+		var init_res: Dictionary = _ensure_rd_backend()
+		if not bool(init_res.get("ok", false)):
+			return init_res
+	return {"ok": true, "mode": _backend_mode, "rd_device_name": get_rd_device_name()}
+
+
+func get_backend_mode() -> String:
+	return _backend_mode
+
+
+func get_last_execution_backend() -> String:
+	return _last_execution_backend
+
+
+func get_rd_device_name() -> String:
+	if _rd_backend != null:
+		return String(_rd_backend.get_device_name())
+	return ""
+
+
+func dispose_rd() -> void:
+	if _rd_backend != null:
+		_rd_backend.dispose()
+		_rd_backend = null
+
+
+func _ensure_rd_backend() -> Dictionary:
+	if _rd_backend == null:
+		_rd_backend = _RdGpuBackend.new()
+	return _rd_backend.initialize()
+
+
 func clear_textures() -> void:
 	_textures.clear()
+	if _rd_backend != null:
+		_rd_backend.clear_textures()
 
 
 func register_texture(key: String, width: int, height: int, rgba8: PackedByteArray) -> Dictionary:
@@ -70,11 +113,14 @@ func register_texture(key: String, width: int, height: int, rgba8: PackedByteArr
 	var expected: int = width * height * 4
 	if rgba8.size() != expected:
 		return _fail("register_texture: byte size %d != expected %d" % [rgba8.size(), expected])
+	var dup_bytes: PackedByteArray = rgba8.duplicate()
 	_textures[key] = {
 		"width": width,
 		"height": height,
-		"rgba8": rgba8.duplicate(),
+		"rgba8": dup_bytes,
 	}
+	if _rd_backend != null and bool(_rd_backend.is_ready()):
+		_rd_backend.upload_texture(key, dup_bytes)
 	return {"ok": true}
 
 
@@ -872,6 +918,517 @@ func build_rd_pass_descriptors(plan: Variant) -> Dictionary:
 	}
 
 
+
+static func _pack_sprite_2d_rd_params(
+	target_w: int,
+	target_h: int,
+	cmd: Dictionary,
+	blend_code: int,
+	clip_opt: Variant,
+	textures: Dictionary
+) -> Dictionary:
+	var transform_var: Variant = cmd.get("transform", {})
+	if typeof(transform_var) != TYPE_DICTIONARY:
+		return _fail("sprite_2d: transform must be Dictionary")
+	var tr_dict: Dictionary = transform_var
+	var uniforms: Dictionary = cmd["uniforms"]
+	var tex_keys: Dictionary = cmd["texture_keys"]
+	var tex0_var: Variant = tex_keys.get("tex0", null)
+
+	var has_tex: bool = false
+	var tex_key: String = ""
+	var tex_w: int = 1
+	var tex_h: int = 1
+	if tex0_var != null and typeof(tex0_var) == TYPE_STRING and textures.has(String(tex0_var)):
+		tex_key = String(tex0_var)
+		var te: Dictionary = textures[tex_key]
+		has_tex = true
+		tex_w = maxi(1, int(te["width"]))
+		tex_h = maxi(1, int(te["height"]))
+
+	var has_mask: bool = false
+	var mask_key: String = ""
+	var mask_w: int = 1
+	var mask_h: int = 1
+	var mask_var: Variant = tex_keys.get("mask", null)
+	if mask_var != null and typeof(mask_var) == TYPE_STRING and textures.has(String(mask_var)):
+		mask_key = String(mask_var)
+		var me: Dictionary = textures[mask_key]
+		has_mask = true
+		mask_w = maxi(1, int(me["width"]))
+		mask_h = maxi(1, int(me["height"]))
+
+	var fit_str: String = String(tr_dict.get("fit", "PixelRect"))
+	var size_mode: String = String(tr_dict.get("size_mode", "Intrinsic"))
+	var dst_x: float = float(int(tr_dict.get("x", 0)))
+	var dst_y: float = float(int(tr_dict.get("y", 0)))
+	var scale_x: float = float(tr_dict.get("scale_x", 1.0))
+	var scale_y: float = float(tr_dict.get("scale_y", 1.0))
+	if scale_x <= 0.0:
+		scale_x = 1.0
+	if scale_y <= 0.0:
+		scale_y = 1.0
+
+	var logical_w: float = float(target_w)
+	var logical_h: float = float(target_h)
+	if fit_str == "FullScreen":
+		dst_x = 0.0
+		dst_y = 0.0
+		scale_x = 1.0
+		scale_y = 1.0
+		logical_w = float(target_w)
+		logical_h = float(target_h)
+	elif size_mode == "Explicit":
+		logical_w = float(int(tr_dict.get("explicit_width", 0)))
+		logical_h = float(int(tr_dict.get("explicit_height", 0)))
+	elif has_tex:
+		logical_w = float(tex_w)
+		logical_h = float(tex_h)
+	else:
+		logical_w = float(int(tr_dict.get("explicit_width", target_w)))
+		logical_h = float(int(tr_dict.get("explicit_height", target_h)))
+
+	if logical_w <= 0.0 or logical_h <= 0.0:
+		return {"ok": true, "skip": true}
+
+	var local_left: float = 0.0
+	var local_top: float = 0.0
+	var local_right: float = logical_w
+	var local_bottom: float = logical_h
+	var src_clip_var: Variant = cmd.get("src_clip", tr_dict.get("src_clip", null))
+	if src_clip_var != null:
+		var sc_res: Dictionary = _validate_clip_opt(src_clip_var, "sprite_2d.src_clip")
+		if not bool(sc_res.get("ok", false)):
+			return sc_res
+		var sc_dict: Dictionary = sc_res["clip"]
+		if fit_str == "PixelRect":
+			local_left = maxf(0.0, float(int(sc_dict["left"])))
+			local_top = maxf(0.0, float(int(sc_dict["top"])))
+			local_right = minf(logical_w, float(int(sc_dict["right"])))
+			local_bottom = minf(logical_h, float(int(sc_dict["bottom"])))
+			if local_right <= local_left or local_bottom <= local_top:
+				return {"ok": true, "skip": true}
+
+	var quad_x0: float = dst_x + local_left * scale_x
+	var quad_y0: float = dst_y + local_top * scale_y
+	var quad_w: float = (local_right - local_left) * scale_x
+	var quad_h: float = (local_bottom - local_top) * scale_y
+	if quad_w <= 0.0 or quad_h <= 0.0:
+		return {"ok": true, "skip": true}
+
+	var uv_u0: float = local_left / logical_w
+	var uv_v0: float = local_top / logical_h
+	var uv_u1: float = local_right / logical_w
+	var uv_v1: float = local_bottom / logical_h
+
+	var clip_l: int = 0
+	var clip_t: int = 0
+	var clip_r: int = target_w
+	var clip_b: int = target_h
+	if clip_opt != null:
+		var c_dict: Dictionary = clip_opt
+		clip_l = maxi(clip_l, int(c_dict["left"]))
+		clip_t = maxi(clip_t, int(c_dict["top"]))
+		clip_r = mini(clip_r, int(c_dict["right"]))
+		clip_b = mini(clip_b, int(c_dict["bottom"]))
+	if clip_l >= clip_r or clip_t >= clip_b:
+		return {"ok": true, "skip": true}
+
+	var u_alpha: float = clampf(float(int(uniforms.get("alpha", 255))) / 255.0, 0.0, 1.0)
+	var u_tr: float = clampf(float(int(uniforms.get("tr", 255))) / 255.0, 0.0, 1.0)
+	var eff_alpha: float = u_alpha * u_tr
+	if eff_alpha <= 0.0:
+		return {"ok": true, "skip": true}
+
+	var tint_r: float = 0.0
+	var tint_g: float = 0.0
+	var tint_b: float = 0.0
+	if uniforms.has("color_tgt") and typeof(uniforms["color_tgt"]) == TYPE_ARRAY:
+		var ct: Array = uniforms["color_tgt"]
+		if ct.size() == 3:
+			tint_r = float(ct[0]) / 255.0
+			tint_g = float(ct[1]) / 255.0
+			tint_b = float(ct[2]) / 255.0
+	elif uniforms.has("color_r") or uniforms.has("color_g") or uniforms.has("color_b"):
+		tint_r = float(int(uniforms.get("color_r", 0))) / 255.0
+		tint_g = float(int(uniforms.get("color_g", 0))) / 255.0
+		tint_b = float(int(uniforms.get("color_b", 0))) / 255.0
+
+	var add_r: float = 0.0
+	var add_g: float = 0.0
+	var add_b: float = 0.0
+	if uniforms.has("color_add") and typeof(uniforms["color_add"]) == TYPE_ARRAY:
+		var ca: Array = uniforms["color_add"]
+		if ca.size() == 3:
+			add_r = float(ca[0]) / 255.0
+			add_g = float(ca[1]) / 255.0
+			add_b = float(ca[2]) / 255.0
+	elif uniforms.has("color_add_r") or uniforms.has("color_add_g") or uniforms.has("color_add_b"):
+		add_r = float(int(uniforms.get("color_add_r", 0))) / 255.0
+		add_g = float(int(uniforms.get("color_add_g", 0))) / 255.0
+		add_b = float(int(uniforms.get("color_add_b", 0))) / 255.0
+
+	var solid_r: float = 1.0
+	var solid_g: float = 1.0
+	var solid_b: float = 1.0
+	if not has_tex and uniforms.has("color_tgt") and typeof(uniforms["color_tgt"]) == TYPE_ARRAY:
+		var sct: Array = uniforms["color_tgt"]
+		if sct.size() == 3:
+			solid_r = float(sct[0]) / 255.0
+			solid_g = float(sct[1]) / 255.0
+			solid_b = float(sct[2]) / 255.0
+
+	var blend_state: Dictionary = cmd["blend_state"]
+	var alpha_blend: float = 1.0 if bool(blend_state.get("alpha_blend", true)) else 0.0
+	var alpha_test: float = 1.0 if bool(blend_state.get("alpha_test", false)) else 0.0
+
+	var params := PackedFloat32Array([
+		# p[0]
+		float(target_w), float(target_h), float(tex_w), float(tex_h),
+		# p[1]
+		float(clip_l), float(clip_t), float(clip_r), float(clip_b),
+		# p[2]
+		quad_x0, quad_y0, quad_w, quad_h,
+		# p[3]
+		uv_u0, uv_v0, uv_u1, uv_v1,
+		# p[4]
+		eff_alpha,
+		clampf(float(int(uniforms.get("mono", 0))) / 255.0, 0.0, 1.0),
+		clampf(float(int(uniforms.get("reverse", 0))) / 255.0, 0.0, 1.0),
+		clampf(float(int(uniforms.get("bright", 0))) / 255.0, 0.0, 1.0),
+		# p[5]
+		clampf(float(int(uniforms.get("dark", 0))) / 255.0, 0.0, 1.0),
+		clampf(float(int(uniforms.get("color_rate", 0))) / 255.0, 0.0, 1.0),
+		tint_r, tint_g,
+		# p[6]
+		tint_b, add_r, add_g, add_b,
+		# p[7]
+		float(int(uniforms.get("mask_mode", 0))), alpha_test, 1.0 if has_mask else 0.0, alpha_blend,
+		# p[8]
+		float(blend_code), float(mask_w), float(mask_h), 1.0 if has_tex else 0.0,
+		# p[9]
+		float(int(uniforms.get("mask_offset_x", 0))), float(int(uniforms.get("mask_offset_y", 0))), solid_r, solid_g,
+		# p[10]
+		solid_b, float(int(uniforms.get("mask_center_x", 0))), float(int(uniforms.get("mask_center_y", 0))), 0.0,
+	])
+	return {"ok": true, "skip": false, "tex_key": tex_key, "mask_key": mask_key, "params": params}
+
+
+static func _pack_mesh_3d_rd_params(
+	target_w: int,
+	target_h: int,
+	cmd: Dictionary,
+	textures: Dictionary
+) -> Dictionary:
+	var uniforms: Dictionary = cmd["uniforms"]
+	var raw_tris: Variant = uniforms.get("mesh_triangles", [])
+	if typeof(raw_tris) != TYPE_ARRAY:
+		return {"ok": true, "skip": true}
+	var tris_arr: Array = raw_tris
+	var tri_count: int = tris_arr.size() / 3
+	if tri_count <= 0:
+		return {"ok": true, "skip": true}
+
+	var verts := PackedFloat32Array()
+	verts.resize(tri_count * 3 * 8)
+	for vi in range(tri_count * 3):
+		var v: Array = tris_arr[vi]
+		var base: int = vi * 8
+		for k in range(8):
+			verts[base + k] = float(v[k])
+
+	var tex_keys: Dictionary = cmd["texture_keys"]
+	var tex0_var: Variant = tex_keys.get("tex0", null)
+	var tex_key: String = ""
+	var tex_w: int = 1
+	var tex_h: int = 1
+	if tex0_var != null and typeof(tex0_var) == TYPE_STRING and textures.has(String(tex0_var)):
+		tex_key = String(tex0_var)
+		var te: Dictionary = textures[tex_key]
+		tex_w = maxi(1, int(te["width"]))
+		tex_h = maxi(1, int(te["height"]))
+
+	var tr_dict: Dictionary = cmd.get("transform", {})
+	var eye_arr: Array = tr_dict.get("camera_eye", [0.0, 0.0, -1000.0])
+	var tgt_arr: Array = tr_dict.get("camera_target", [0.0, 0.0, 0.0])
+	var up_arr: Array = tr_dict.get("camera_up", [0.0, 1.0, 0.0])
+	var cam_eye := Vector3(float(eye_arr[0]), float(eye_arr[1]), float(eye_arr[2]))
+	var cam_tgt := Vector3(float(tgt_arr[0]), float(tgt_arr[1]), float(tgt_arr[2]))
+	var cam_up_in := Vector3(float(up_arr[0]), float(up_arr[1]), float(up_arr[2]))
+
+	# D3D9 left-handed camera basis matching upstream siglus_scene_vm sprite_camera_basis
+	var fwd: Vector3 = (cam_tgt - cam_eye).normalized()
+	if fwd.length_squared() < 1e-8:
+		fwd = Vector3(0.0, 0.0, 1.0)
+	var right: Vector3 = cam_up_in.cross(fwd).normalized()
+	if right.length_squared() < 1e-8:
+		right = Vector3(1.0, 0.0, 0.0)
+	var up2: Vector3 = fwd.cross(right).normalized()
+
+	var fov_deg: float = clampf(float(tr_dict.get("view_angle_deg", 45.0)), 1.0, 179.0)
+	var tan_half_v: float = tan(deg_to_rad(fov_deg * 0.5))
+	var aspect: float = float(target_w) / float(maxi(1, target_h))
+	var tan_half_h: float = tan_half_v * aspect
+
+	var ldir_arr: Array = uniforms.get("light_dir", [0.0, 0.0, 1.0])
+	var ldiff_arr: Array = uniforms.get("light_diffuse", [1.0, 1.0, 1.0, 1.0])
+	var lamb_arr: Array = uniforms.get("light_ambient", [0.2, 0.2, 0.2, 1.0])
+	var u_alpha: float = clampf(float(int(uniforms.get("alpha", 255))) / 255.0, 0.0, 1.0)
+	var u_tr: float = clampf(float(int(uniforms.get("tr", 255))) / 255.0, 0.0, 1.0)
+
+	var params := PackedFloat32Array([
+		# p[0]
+		float(target_w), float(target_h), float(tex_w), float(tex_h),
+		# p[1]
+		float(tri_count), 1.0 if bool(uniforms.get("light_enabled", false)) else 0.0, u_alpha * u_tr, 0.0,
+		# p[2]
+		cam_eye.x, cam_eye.y, cam_eye.z, 0.0,
+		# p[3]
+		right.x, right.y, right.z, 0.0,
+		# p[4]
+		up2.x, up2.y, up2.z, 0.0,
+		# p[5]
+		fwd.x, fwd.y, fwd.z, 0.0,
+		# p[6]
+		tan_half_h, tan_half_v, 0.0, 0.0,
+		# p[7]
+		float(ldir_arr[0]), float(ldir_arr[1]), float(ldir_arr[2]), 0.0,
+		# p[8]
+		float(ldiff_arr[0]), float(ldiff_arr[1]), float(ldiff_arr[2]), 0.0,
+		# p[9]
+		float(lamb_arr[0]), float(lamb_arr[1]), float(lamb_arr[2]), 0.0,
+	])
+	return {"ok": true, "skip": false, "tex_key": tex_key, "verts": verts, "params": params}
+
+
+static func _pack_emote_sprite_rd_params(
+	target_w: int,
+	target_h: int,
+	cmd: Dictionary,
+	blend_code: int,
+	textures: Dictionary
+) -> Dictionary:
+	var uniforms: Dictionary = cmd["uniforms"]
+	var raw_verts: Variant = uniforms.get("emote_vertices", [])
+	if typeof(raw_verts) != TYPE_ARRAY:
+		return {"ok": true, "skip": true}
+	var varr: Array = raw_verts
+	var tri_count: int = varr.size() / 3
+	if tri_count <= 0:
+		return {"ok": true, "skip": true}
+
+	var verts := PackedFloat32Array()
+	verts.resize(tri_count * 3 * 16)
+	for vi in range(tri_count * 3):
+		var v: Array = varr[vi]
+		var base: int = vi * 16
+		for k in range(16):
+			verts[base + k] = float(v[k])
+
+	var tex_keys: Dictionary = cmd["texture_keys"]
+	var tex0_var: Variant = tex_keys.get("tex0", null)
+	var tex_key: String = ""
+	var tex_w: int = 1
+	var tex_h: int = 1
+	if tex0_var != null and typeof(tex0_var) == TYPE_STRING and textures.has(String(tex0_var)):
+		tex_key = String(tex0_var)
+		var te: Dictionary = textures[tex_key]
+		tex_w = maxi(1, int(te["width"]))
+		tex_h = maxi(1, int(te["height"]))
+
+	var params := PackedFloat32Array([
+		float(target_w), float(target_h), float(tex_w), float(tex_h),
+		float(tri_count), float(blend_code), 0.0, 0.0,
+	])
+	return {"ok": true, "skip": false, "tex_key": tex_key, "verts": verts, "params": params}
+
+
+func _execute_draw_plan_rd_vulkan(
+	lw: int,
+	lh: int,
+	passes: Array,
+	rd_res: Dictionary,
+	target_fb: Variant
+) -> Dictionary:
+	var rt_rids: Dictionary = {} # rt_name -> RID
+	var executed_passes: PackedStringArray = PackedStringArray()
+	var err_out: String = ""
+
+	for pi in range(passes.size()):
+		var p_dict: Dictionary = passes[pi]
+		var ppath: String = "plan.passes[%d]" % pi
+		var cls: Dictionary = _classify_pass(p_dict, ppath)
+		if not bool(cls.get("ok", false)):
+			err_out = String(cls.get("error", "classify failed"))
+			break
+		var pass_kind: String = String(cls["pass_kind"])
+		var rt_name: String = String(p_dict.get("render_target", "swapchain"))
+		var clear_var: Variant = p_dict.get("clear_color", null)
+
+		if not rt_rids.has(rt_name) or clear_var != null:
+			if rt_rids.has(rt_name):
+				_rd_backend.free_rt_buffer(rt_rids[rt_name])
+			var init_bytes: PackedByteArray = _clear_rgba8_buffer(lw, lh, clear_var)
+			rt_rids[rt_name] = _rd_backend.create_rt_buffer(init_bytes)
+		var target_rid: RID = rt_rids[rt_name]
+
+		var cmds: Array = p_dict["commands"]
+		for ci in range(cmds.size()):
+			var c_dict: Dictionary = cmds[ci]
+			var cpath: String = "%s.commands[%d]" % [ppath, ci]
+			var ckind: String = String(c_dict["kind"])
+			var clip_res: Dictionary = _validate_clip_opt(c_dict.get("scissor_rect", null), "%s.scissor_rect" % cpath)
+			if not bool(clip_res.get("ok", false)):
+				err_out = String(clip_res.get("error", "invalid scissor_rect"))
+				break
+
+			if ckind == "clear":
+				var u_clear: Dictionary = c_dict["uniforms"]
+				_rd_backend.free_rt_buffer(target_rid)
+				target_rid = _rd_backend.create_rt_buffer(_clear_rgba8_buffer(lw, lh, u_clear.get("clear_color", clear_var)))
+				rt_rids[rt_name] = target_rid
+			elif ckind == "sprite_2d":
+				var b_res: Dictionary = _resolve_blend_code(c_dict["blend_state"], "%s.blend_state" % cpath)
+				if not bool(b_res.get("ok", false)):
+					err_out = String(b_res.get("error", "invalid blend"))
+					break
+				var packed: Dictionary = _pack_sprite_2d_rd_params(lw, lh, c_dict, int(b_res["code"]), clip_res["clip"], _textures)
+				if not bool(packed.get("ok", false)):
+					err_out = String(packed.get("error", "pack sprite_2d failed"))
+					break
+				if not bool(packed.get("skip", false)):
+					var d_res: Dictionary = _rd_backend.dispatch_sprite_2d(
+						target_rid, lw, lh,
+						String(packed["tex_key"]), String(packed["mask_key"]),
+						_textures, packed["params"]
+					)
+					if not bool(d_res.get("ok", false)):
+						err_out = String(d_res.get("error", "dispatch_sprite_2d failed"))
+						break
+			elif ckind == "wipe_composite" or ckind == "page_wipe":
+				var uniforms: Dictionary = c_dict["uniforms"]
+				var tex_keys: Dictionary = c_dict["texture_keys"]
+				var under_key: String = String(tex_keys.get("under", "rt_under"))
+				var curr_key: String = String(tex_keys.get("current", "rt_current"))
+				var next_key: String = String(tex_keys.get("next", "rt_next"))
+				if not rt_rids.has(under_key):
+					rt_rids[under_key] = _rd_backend.create_rt_buffer(_clear_rgba8_buffer(lw, lh, [0.0, 0.0, 0.0, 1.0]))
+				if not rt_rids.has(curr_key):
+					rt_rids[curr_key] = _rd_backend.create_rt_buffer(_clear_rgba8_buffer(lw, lh, [0.0, 0.0, 0.0, 0.0]))
+				if not rt_rids.has(next_key):
+					rt_rids[next_key] = _rd_backend.create_rt_buffer(_clear_rgba8_buffer(lw, lh, [0.0, 0.0, 0.0, 0.0]))
+				var mask_key: String = ""
+				var mask_w: int = 1
+				var mask_h: int = 1
+				var has_mask: float = 0.0
+				var mv: Variant = tex_keys.get("mask", null)
+				if mv != null and typeof(mv) == TYPE_STRING and _textures.has(String(mv)):
+					mask_key = String(mv)
+					var me: Dictionary = _textures[mask_key]
+					mask_w = maxi(1, int(me["width"]))
+					mask_h = maxi(1, int(me["height"]))
+					has_mask = 1.0
+				var opt0: int = 0
+				var opt_var: Variant = uniforms.get("option", [])
+				if typeof(opt_var) == TYPE_ARRAY and (opt_var as Array).size() > 0:
+					opt0 = int((opt_var as Array)[0])
+				var wt: int = int(uniforms.get("wipe_type", 0))
+				if pass_kind == "page_wipe_300":
+					wt = 300
+				elif pass_kind == "page_wipe_301":
+					wt = 301
+				var w_params := PackedFloat32Array([
+					float(lw), float(lh), float(wt), clampf(float(uniforms.get("progress", 0.0)), 0.0, 1.0),
+					has_mask, float(mask_w), float(mask_h), float(opt0),
+					0.0, 0.0, 0.0, 0.0,
+				])
+				var wd_res: Dictionary = _rd_backend.dispatch_wipe_composite(
+					target_rid, rt_rids[under_key], rt_rids[curr_key], rt_rids[next_key],
+					lw, lh, mask_key, _textures, w_params
+				)
+				if not bool(wd_res.get("ok", false)):
+					err_out = String(wd_res.get("error", "dispatch_wipe_composite failed"))
+					break
+			elif ckind == "mesh_3d":
+				var mp: Dictionary = _pack_mesh_3d_rd_params(lw, lh, c_dict, _textures)
+				if not bool(mp.get("ok", false)):
+					err_out = String(mp.get("error", "pack mesh_3d failed"))
+					break
+				if not bool(mp.get("skip", false)):
+					var md_res: Dictionary = _rd_backend.dispatch_mesh_3d(
+						target_rid, lw, lh, String(mp["tex_key"]), _textures, mp["verts"], mp["params"]
+					)
+					if not bool(md_res.get("ok", false)):
+						err_out = String(md_res.get("error", "dispatch_mesh_3d failed"))
+						break
+			elif ckind == "emote_sprite":
+				var eb_res: Dictionary = _resolve_emote_blend_state(c_dict["blend_state"], "%s.blend_state" % cpath)
+				if not bool(eb_res.get("ok", false)):
+					err_out = String(eb_res.get("error", "invalid emote blend"))
+					break
+				var ep: Dictionary = _pack_emote_sprite_rd_params(lw, lh, c_dict, int(eb_res["code"]), _textures)
+				if not bool(ep.get("ok", false)):
+					err_out = String(ep.get("error", "pack emote_sprite failed"))
+					break
+				if not bool(ep.get("skip", false)):
+					var ed_res: Dictionary = _rd_backend.dispatch_emote_sprite(
+						target_rid, lw, lh, String(ep["tex_key"]), _textures, ep["verts"], ep["params"]
+					)
+					if not bool(ed_res.get("ok", false)):
+						err_out = String(ed_res.get("error", "dispatch_emote_sprite failed"))
+						break
+			elif ckind == "shadow_caster" or ckind == "emote_stencil":
+				pass
+			else:
+				err_out = "%s: unhandled command kind '%s'" % [cpath, ckind]
+				break
+
+		if not err_out.is_empty():
+			break
+		executed_passes.append(pass_kind)
+
+	var final_rgba: PackedByteArray = PackedByteArray()
+	if err_out.is_empty():
+		if rt_rids.has("swapchain"):
+			final_rgba = _rd_backend.readback_rt_buffer(rt_rids["swapchain"])
+		else:
+			final_rgba = _clear_rgba8_buffer(lw, lh, [0.0, 0.0, 0.0, 1.0])
+
+	for k in rt_rids.keys():
+		_rd_backend.free_rt_buffer(rt_rids[k])
+
+	if not err_out.is_empty():
+		return _fail(err_out)
+
+	_last_execution_backend = "rd_vulkan"
+	if target_fb != null:
+		if target_fb.logical_size.x != lw or target_fb.logical_size.y != lh or target_fb.surface == null:
+			target_fb.configure(lw, lh)
+		if target_fb.surface != null and target_fb.surface.image != null:
+			target_fb.surface.image.set_data(lw, lh, false, Image.FORMAT_RGBA8, final_rgba)
+			target_fb.present()
+
+	_last_capture = {
+		"width": lw,
+		"height": lh,
+		"format": "RGBA8",
+		"byte_len": final_rgba.size(),
+		"rgba8": final_rgba,
+		"sha256": _compute_sha256(final_rgba),
+	}
+	return {
+		"ok": true,
+		"width": lw,
+		"height": lh,
+		"rgba8": final_rgba,
+		"frame_capture": _last_capture,
+		"executed_passes": executed_passes,
+		"rd_passes": rd_res["rd_passes"],
+		"execution_backend": "rd_vulkan",
+		"rd_device_name": get_rd_device_name(),
+	}
+
+
 func execute_draw_plan(plan: Variant, target_fb: Variant = null) -> Dictionary:
 	var rd_res: Dictionary = build_rd_pass_descriptors(plan)
 	if not bool(rd_res.get("ok", false)):
@@ -881,6 +1438,18 @@ func execute_draw_plan(plan: Variant, target_fb: Variant = null) -> Dictionary:
 	var lw: int = int(st["width"])
 	var lh: int = int(st["height"])
 	var passes: Array = st["passes"]
+
+	if _backend_mode == "rd_vulkan":
+		var rd_init: Dictionary = _ensure_rd_backend()
+		if not bool(rd_init.get("ok", false)):
+			return rd_init
+		return _execute_draw_plan_rd_vulkan(lw, lh, passes, rd_res, target_fb)
+	elif _backend_mode == "auto":
+		var auto_init: Dictionary = _ensure_rd_backend()
+		if bool(auto_init.get("ok", false)):
+			return _execute_draw_plan_rd_vulkan(lw, lh, passes, rd_res, target_fb)
+
+	_last_execution_backend = "software"
 	var targets: Dictionary = {}
 	var executed_passes: PackedStringArray = PackedStringArray()
 
@@ -956,4 +1525,6 @@ func execute_draw_plan(plan: Variant, target_fb: Variant = null) -> Dictionary:
 		"frame_capture": _last_capture,
 		"executed_passes": executed_passes,
 		"rd_passes": rd_res["rd_passes"],
+		"execution_backend": "software",
+		"rd_device_name": "",
 	}

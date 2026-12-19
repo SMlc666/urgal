@@ -362,11 +362,51 @@ fn append_siglus_sprite_command(
     if sp.mesh_kind != 0 {
         let _ = write!(
             json,
-            "\"light_enabled\":{},\"light_factor\":",
+            "\"light_ambient\":[{},{},{},{}],\"light_diffuse\":[{},{},{},{}],\"light_dir\":[{},{},{}],\"light_enabled\":{},\"light_factor\":",
+            sp.light_ambient[0],
+            sp.light_ambient[1],
+            sp.light_ambient[2],
+            sp.light_ambient[3],
+            sp.light_diffuse[0],
+            sp.light_diffuse[1],
+            sp.light_diffuse[2],
+            sp.light_diffuse[3],
+            sp.light_dir[0],
+            sp.light_dir[1],
+            sp.light_dir[2],
             if sp.light_enabled { "true" } else { "false" }
         );
         push_json_f32(json, sp.light_factor)?;
         json.push(',');
+        if let Some(fname) = sp.mesh_file_name.as_deref()
+            && let Ok(asset) =
+                siglus_scene_vm::mesh3d::load_mesh_asset(ctx.images.project_dir(), "", fname)
+        {
+            let verts = if asset.vertices.is_empty() {
+                asset.sample_vertices(0.0)
+            } else {
+                asset.vertices.clone()
+            };
+            json.push_str("\"mesh_triangles\":[");
+            for (idx, v) in verts.iter().enumerate() {
+                if idx > 0 {
+                    json.push(',');
+                }
+                let _ = write!(
+                    json,
+                    "[{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}]",
+                    v.pos[0],
+                    v.pos[1],
+                    v.pos[2],
+                    v.uv[0],
+                    v.uv[1],
+                    v.normal[0],
+                    v.normal[1],
+                    v.normal[2]
+                );
+            }
+            json.push_str("],");
+        }
     }
     let _ = write!(
         json,

@@ -191,7 +191,25 @@ fn make_glyph_bitmap() -> RgbaImage {
 }
 
 fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
-    let mut images = ImageManager::new(env::temp_dir());
+    let mesh_project_dir = env::temp_dir().join("urgal_siglus_wgpu_oracle_mesh");
+    let mesh_x_dir = mesh_project_dir.join("x");
+    let _ = fs::create_dir_all(&mesh_x_dir);
+    // Perspective-tilted 3D textured quad (CW front-facing in D3D9 LH NDC).
+    let quad_3d_obj = concat!(
+        "v -42.0 30.0 -20.0\n",
+        "v 42.0 30.0 -20.0\n",
+        "v 34.0 -28.0 35.0\n",
+        "v -34.0 -28.0 35.0\n",
+        "vt 0.0 1.0\n",
+        "vt 1.0 1.0\n",
+        "vt 1.0 0.0\n",
+        "vt 0.0 0.0\n",
+        "vn 0.0 0.0 -1.0\n",
+        "f 1/1/1 2/2/1 3/3/1\n",
+        "f 1/1/1 3/3/1 4/4/1\n",
+    );
+    let _ = fs::write(mesh_x_dir.join("quad_3d.obj"), quad_3d_obj);
+    let mut images = ImageManager::new(mesh_project_dir);
     let bg_slate = images.solid_rgba((48, 64, 96, 255));
     let fg_coral = images.solid_rgba((220, 80, 60, 160));
     let fg_mint = images.solid_rgba((60, 200, 140, 192));
@@ -373,7 +391,8 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
     sp_atlas_full.scale_x = 1.0;
     sp_atlas_full.scale_y = 1.0;
 
-    let mut sp_atlas_clipped = make_rect_sprite(quad_atlas, 16, 10, 16, 16, SpriteBlend::Normal);
+    let mut sp_atlas_clipped =
+        make_rect_sprite(quad_atlas.clone(), 16, 10, 16, 16, SpriteBlend::Normal);
     sp_atlas_clipped.src_clip = Some(ClipRect {
         left: 8,
         top: 0,
@@ -447,7 +466,7 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
     // Frame 10: Fixed FRONT wipe (wipe_type = 1) with wipe.over.
     let over_mint = make_rect_sprite(fg_mint, 6, 6, 16, 12, SpriteBlend::Normal);
     let f10_wipe = WipeRenderPlan {
-        under: vec![RenderSprite::with_sorter(None, None, 0, 0, full_bg)],
+        under: vec![RenderSprite::with_sorter(None, None, 0, 0, full_bg.clone())],
         current: vec![RenderSprite::with_sorter(None, None, 0, 0, curr_bg)],
         next: vec![RenderSprite::with_sorter(None, None, 0, 0, next_bg)],
         over: vec![RenderSprite::with_sorter(None, None, 5, 5, over_mint)],
@@ -457,6 +476,32 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
         mask_image_id: None,
         random_seed: 4,
     };
+
+    // Frame 11: Real 3D perspective-tilted mesh (.obj) rendered via upstream wgpu sprite.wgsl.
+    let mut mesh_sp = Sprite {
+        visible: true,
+        fit: SpriteFit::PixelRect,
+        size_mode: SpriteSizeMode::Explicit {
+            width: WIDTH,
+            height: HEIGHT,
+        },
+        image_id: Some(quad_atlas),
+        blend: SpriteBlend::Normal,
+        mesh_kind: 1,
+        mesh_file_name: Some("quad_3d.obj".to_string()),
+        camera_enabled: true,
+        camera_eye: [0.0, 0.0, -200.0],
+        camera_target: [0.0, 0.0, 0.0],
+        camera_up: [0.0, 1.0, 0.0],
+        camera_view_angle_deg: 45.0,
+        light_enabled: false,
+        ..Sprite::default()
+    };
+    mesh_sp.alpha_blend = false;
+    let f11_sprites = vec![
+        RenderSprite::with_sorter(None, None, 0, 0, full_bg),
+        RenderSprite::with_sorter(None, None, 1, 1, mesh_sp),
+    ];
 
     let frames = vec![
         RenderFrame::ordinary(f0_sprites),
@@ -482,6 +527,7 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
             sprites: Vec::new(),
             wipe: Some(f10_wipe),
         },
+        RenderFrame::ordinary(f11_sprites),
     ];
 
     (images, handles, frames)

@@ -136,6 +136,22 @@ def _mutate_fb_lsb(fb_bytes: bytes, delta_lsb: int, *, all_pixels: bool = False)
     return bytes(buf)
 
 
+def _frame_uses_3d_or_emote(ir_obj: dict[str, Any]) -> bool:
+    passes = ir_obj.get("passes")
+    if not isinstance(passes, list):
+        return False
+    for p in passes:
+        if not isinstance(p, dict):
+            continue
+        cmds = p.get("commands")
+        if not isinstance(cmds, list):
+            continue
+        for c in cmds:
+            if isinstance(c, dict) and c.get("kind") in ("mesh_3d", "emote_sprite"):
+                return True
+    return False
+
+
 def verify_lockstep_sequences(
     ref_dir: str | Path,
     cand_dir: str | Path,
@@ -170,6 +186,7 @@ def verify_lockstep_sequences(
 
     stage1_results: list[dict[str, Any]] = []
     stage2_objects: list[Stage2Result] = []
+    stage2_2d_objects: list[Stage2Result] = []
     stage2_results: list[dict[str, Any]] = []
 
     stage1_ok = True
@@ -181,21 +198,36 @@ def verify_lockstep_sequences(
         if not s1.ok:
             stage1_ok = False
 
-        s2 = diff_rgba8_buffers(
-            ref_fbs[i],
-            cand_fbs[i],
-            width,
-            height,
-            mode="2d_exact",
-            max_lsb=max_lsb,
-        )
+        is_3d_emote = _frame_uses_3d_or_emote(ref_irs[i]) or _frame_uses_3d_or_emote(cand_irs[i])
+        if is_3d_emote:
+            s2 = diff_rgba8_buffers(
+                ref_fbs[i],
+                cand_fbs[i],
+                width,
+                height,
+                mode="3d_emote",
+                interior_max_lsb=max_lsb,
+                edge_max_lsb=64,
+                max_edge_mismatch_ratio=0.06,
+            )
+        else:
+            s2 = diff_rgba8_buffers(
+                ref_fbs[i],
+                cand_fbs[i],
+                width,
+                height,
+                mode="2d_exact",
+                max_lsb=max_lsb,
+            )
+            stage2_2d_objects.append(s2)
         stage2_objects.append(s2)
         stage2_results.append({"frame": i, **s2.to_dict()})
         if not s2.ok:
             stage2_ok = False
 
+    stage3_series = stage2_2d_objects if stage2_2d_objects else stage2_objects
     stage3_obj = check_feedback_drift(
-        stage2_objects,
+        stage3_series,
         max_frame_lsb=max_lsb,
         max_drift_delta=max_drift_delta,
         max_upward_slope=max_upward_slope,

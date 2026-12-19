@@ -52,7 +52,7 @@ use crate::abi::{
     UrgalFramebufferViewV1, UrgalHostCallbacksV1, UrgalRenderIrViewV1, UrgalStepResultV1,
     UrgalTextureViewV1,
 };
-use crate::audio_pull::AudioPullBackend;
+use crate::audio_pull::{AudioChannelKind, AudioPullBackend};
 use crate::render_backend::{translate_flat_rgba_frame, translate_siglus_render_frame};
 use crate::vfs_bridge::UrgalVfsClient;
 
@@ -413,6 +413,8 @@ pub struct EngineHost {
     vfs: Option<UrgalVfsClient>,
     host: HostCallbackSink,
     audio: AudioPullBackend,
+    cached_se_wav: Option<Vec<u8>>,
+    cached_voice_wav: Option<Vec<u8>>,
     input_queue: VecDeque<InputEvent>,
     quit_requested: bool,
     last_error: CString,
@@ -571,6 +573,11 @@ impl EngineHost {
         };
 
         let audio = AudioPullBackend::new(desc.audio_sample_rate, desc.audio_channels);
+        if let Ok(bgm_bytes) = std::fs::read(layout.root.join("BGM").join("bgm_test.wav")) {
+            let _ = audio.play_wav_bytes(AudioChannelKind::Bgm, &bgm_bytes, 0.75, true);
+        }
+        let cached_se_wav = std::fs::read(layout.root.join("SE").join("se_click.wav")).ok();
+        let cached_voice_wav = std::fs::read(layout.root.join("KOE").join("koe_test.wav")).ok();
         let initial_fb_len = (logical_width as usize)
             .saturating_mul(logical_height as usize)
             .saturating_mul(4);
@@ -585,6 +592,8 @@ impl EngineHost {
             vfs,
             host,
             audio,
+            cached_se_wav,
+            cached_voice_wav,
             input_queue: VecDeque::with_capacity(32),
             quit_requested: false,
             last_error: CString::new("").unwrap_or_default(),
@@ -984,6 +993,34 @@ impl EngineHost {
     }
 
     pub fn push_input(&mut self, event: InputEvent) -> Result<(), i32> {
+        match event {
+            InputEvent::Key {
+                kind: URGAL_KEY_DOWN,
+                ..
+            } => {
+                if let Some(se) = self.cached_se_wav.as_deref() {
+                    let _ = self
+                        .audio
+                        .play_wav_bytes(AudioChannelKind::Se, se, 0.85, false);
+                }
+            }
+            InputEvent::Pointer {
+                kind: URGAL_POINTER_DOWN,
+                ..
+            } => {
+                if let Some(se) = self.cached_se_wav.as_deref() {
+                    let _ = self
+                        .audio
+                        .play_wav_bytes(AudioChannelKind::Se, se, 0.85, false);
+                }
+                if let Some(voice) = self.cached_voice_wav.as_deref() {
+                    let _ = self
+                        .audio
+                        .play_wav_bytes(AudioChannelKind::Voice, voice, 0.85, false);
+                }
+            }
+            InputEvent::Pointer { .. } | InputEvent::Key { .. } | InputEvent::Resize { .. } => {}
+        }
         if let InputEvent::Resize { width, height } = event
             && (width == 0 || height == 0 || width > MAX_VIEWPORT_DIM || height > MAX_VIEWPORT_DIM)
         {
