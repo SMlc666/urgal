@@ -1,5 +1,8 @@
 extends SceneTree
 
+const UrgalRenderIRScript = preload("res://addons/urgal_core/render/urgal_render_ir.gd")
+const UrgalSiglusGodotRendererScript = preload("res://addons/urgal_core/render/urgal_siglus_godot_renderer.gd")
+
 ## Headless Godot 4.7 runner for UrgalSiglusGodotRenderer.
 ##
 ## Consumes `manifest.json`, `textures_manifest.json`, `tex_*.rgba`, and
@@ -55,7 +58,7 @@ func _initialize() -> void:
 	var tex_manifest: Dictionary = tex_manifest_var
 	var textures: Array = tex_manifest.get("textures", [])
 
-	var renderer: UrgalSiglusGodotRenderer = UrgalSiglusGodotRenderer.new()
+	var renderer: Object = UrgalSiglusGodotRendererScript.new()
 	for entry_var in textures:
 		if typeof(entry_var) != TYPE_DICTIONARY:
 			_fail_and_quit("invalid texture manifest entry")
@@ -82,7 +85,7 @@ func _initialize() -> void:
 			_fail_and_quit("invalid IR json at %s" % ir_path)
 			return
 
-		var norm_res: Dictionary = UrgalRenderIR.normalize_draw_plan(raw_ir)
+		var norm_res: Dictionary = UrgalRenderIRScript.normalize_draw_plan(raw_ir)
 		if not bool(norm_res.get("ok", false)):
 			_fail_and_quit("frame %d normalize_draw_plan failed: %s" % [i, String(norm_res.get("error", ""))])
 			return

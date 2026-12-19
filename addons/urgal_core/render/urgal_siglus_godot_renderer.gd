@@ -1,9 +1,11 @@
 class_name UrgalSiglusGodotRenderer
 extends RefCounted
 
+const _RenderIR = preload("res://addons/urgal_core/render/urgal_render_ir.gd")
+
 ## Exhaustive fail-closed Siglus / Urgal Render IR executor & Godot RD pass builder.
 ##
-## Consumes normalized Draw Plans produced by UrgalRenderIR.normalize_draw_plan(...)
+## Consumes normalized Draw Plans produced by _RenderIR.normalize_draw_plan(...)
 ## and dispatches all 7 pass kinds (shadow_map, emote_stencil, emote_compose,
 ## main_scene, wipe_composite, page_wipe_300, page_wipe_301) and all 6 SpriteBlend
 ## modes (Normal/Alpha, Add, Sub, Mul, Screen, Overlay) with zero silent fallbacks.
@@ -117,10 +119,10 @@ static func _resolve_emote_blend_state(blend_state: Dictionary, path: String) ->
 	var resolved_name: String = ""
 	if has_name:
 		var raw_name: Variant = blend_state["blend"]
-		if typeof(raw_name) != TYPE_STRING or not UrgalRenderIR.EMOTE_BLEND_MODES.has(String(raw_name)):
+		if typeof(raw_name) != TYPE_STRING or not _RenderIR.EMOTE_BLEND_MODES.has(String(raw_name)):
 			return _fail("%s.blend: unknown EmoteBlend '%s'" % [path, str(raw_name)])
 		resolved_name = String(raw_name)
-		name_base_code = int(UrgalRenderIR.EMOTE_BLEND_MODES[resolved_name])
+		name_base_code = int(_RenderIR.EMOTE_BLEND_MODES[resolved_name])
 
 	if has_code:
 		var raw_code_var: Variant = blend_state["blend_code"]
@@ -133,7 +135,7 @@ static func _resolve_emote_blend_state(blend_state: Dictionary, path: String) ->
 		if high_nibble != 0 and high_nibble != 0x10:
 			return _fail("%s.blend_code: unsupported high flag 0x%x" % [path, high_nibble])
 		var low_code: int = raw_code & 0x0F
-		if not UrgalRenderIR.EMOTE_BLEND_BY_CODE.has(low_code):
+		if not _RenderIR.EMOTE_BLEND_BY_CODE.has(low_code):
 			return _fail("%s.blend_code: unknown EmoteBlend base code %d" % [path, low_code])
 		var code_mul2: bool = high_nibble == 0x10
 		if has_name and low_code != name_base_code:
@@ -143,7 +145,7 @@ static func _resolve_emote_blend_state(blend_state: Dictionary, path: String) ->
 		return {
 			"ok": true,
 			"code": raw_code,
-			"name": String(UrgalRenderIR.EMOTE_BLEND_BY_CODE[low_code]),
+			"name": String(_RenderIR.EMOTE_BLEND_BY_CODE[low_code]),
 			"rgb_mul_2": code_mul2,
 		}
 
@@ -222,7 +224,7 @@ static func _validate_plan_structure(plan: Variant) -> Dictionary:
 	if typeof(plan) != TYPE_DICTIONARY:
 		return _fail("plan: expected Dictionary")
 	var plan_dict: Dictionary = plan
-	if not plan_dict.has("schema_version") or typeof(plan_dict["schema_version"]) != TYPE_INT or int(plan_dict["schema_version"]) != UrgalRenderIR.SCHEMA_VERSION:
+	if not plan_dict.has("schema_version") or typeof(plan_dict["schema_version"]) != TYPE_INT or int(plan_dict["schema_version"]) != _RenderIR.SCHEMA_VERSION:
 		return _fail("plan.schema_version: unsupported or missing schema_version")
 	if not plan_dict.has("logical_size") or typeof(plan_dict["logical_size"]) != TYPE_ARRAY:
 		return _fail("plan.logical_size: expected [width, height]")
@@ -241,7 +243,7 @@ static func _validate_plan_structure(plan: Variant) -> Dictionary:
 static func _validate_clip_opt(clip_var: Variant, path: String) -> Dictionary:
 	if clip_var == null:
 		return {"ok": true, "clip": null}
-	var vr: Dictionary = UrgalRenderIR.validate_clip_rect(clip_var, path)
+	var vr: Dictionary = _RenderIR.validate_clip_rect(clip_var, path)
 	if not bool(vr.get("ok", false)):
 		return vr
 	return {"ok": true, "clip": vr["value"]}
@@ -625,7 +627,7 @@ func build_rd_pass_descriptors(plan: Variant) -> Dictionary:
 		for ci in range(cmds.size()):
 			var c_var: Variant = cmds[ci]
 			var cpath: String = "%s.commands[%d]" % [ppath, ci]
-			var vcmd: Dictionary = UrgalRenderIR.validate_draw_command(c_var, cpath)
+			var vcmd: Dictionary = _RenderIR.validate_draw_command(c_var, cpath)
 			if not bool(vcmd.get("ok", false)):
 				return vcmd
 			var c_dict: Dictionary = c_var
