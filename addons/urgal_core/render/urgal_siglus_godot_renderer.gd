@@ -1201,46 +1201,93 @@ static func _pack_mesh_3d_rd_params(
 	return {"ok": true, "skip": false, "tex_key": tex_key, "verts": verts, "params": params}
 
 
+static func _pack_emote_verts_array(raw_verts: Variant, default_blend_code: int) -> Dictionary:
+	if typeof(raw_verts) != TYPE_ARRAY:
+		return {"tri_count": 0, "verts": PackedFloat32Array()}
+	var varr: Array = raw_verts
+	if varr.is_empty():
+		return {"tri_count": 0, "verts": PackedFloat32Array()}
+	# New flat 18-float-per-vertex format from render_backend.rs
+	if typeof(varr[0]) != TYPE_ARRAY:
+		var vcount: int = varr.size() / 18
+		var tri_count: int = vcount / 3
+		if tri_count <= 0:
+			return {"tri_count": 0, "verts": PackedFloat32Array()}
+		var verts := PackedFloat32Array()
+		verts.resize(tri_count * 3 * 18)
+		for i in range(tri_count * 3 * 18):
+			verts[i] = float(varr[i])
+		return {"tri_count": tri_count, "verts": verts}
+	# Legacy nested 16-float-per-vertex format (--verify-emote-gpu)
+	var tri_count: int = varr.size() / 3
+	if tri_count <= 0:
+		return {"tri_count": 0, "verts": PackedFloat32Array()}
+	var verts := PackedFloat32Array()
+	verts.resize(tri_count * 3 * 18)
+	for vi in range(tri_count * 3):
+		var v: Array = varr[vi]
+		var base: int = vi * 18
+		for k in range(10):
+			verts[base + k] = float(v[k])
+		verts[base + 10] = float(default_blend_code)
+		verts[base + 11] = float(v[10])
+		verts[base + 12] = float(v[11])
+		verts[base + 13] = float(v[12])
+		verts[base + 14] = float(v[13])
+		verts[base + 15] = float(v[14])
+		verts[base + 16] = 0.0
+		verts[base + 17] = float(v[15])
+	return {"tri_count": tri_count, "verts": verts}
+
+
 static func _pack_emote_sprite_rd_params(
 	target_w: int,
 	target_h: int,
 	cmd: Dictionary,
 	blend_code: int,
-	textures: Dictionary
+	textures: Dictionary,
+	rt_name: String = ""
 ) -> Dictionary:
 	var uniforms: Dictionary = cmd["uniforms"]
-	var raw_verts: Variant = uniforms.get("emote_vertices", [])
-	if typeof(raw_verts) != TYPE_ARRAY:
-		return {"ok": true, "skip": true}
-	var varr: Array = raw_verts
-	var tri_count: int = varr.size() / 3
+	var raw_verts: Variant = uniforms.get("vertices", uniforms.get("emote_vertices", []))
+	var vp: Dictionary = _pack_emote_verts_array(raw_verts, blend_code)
+	var tri_count: int = int(vp["tri_count"])
 	if tri_count <= 0:
 		return {"ok": true, "skip": true}
 
-	var verts := PackedFloat32Array()
-	verts.resize(tri_count * 3 * 16)
-	for vi in range(tri_count * 3):
-		var v: Array = varr[vi]
-		var base: int = vi * 16
-		for k in range(16):
-			verts[base + k] = float(v[k])
-
-	var tex_keys: Dictionary = cmd["texture_keys"]
-	var tex0_var: Variant = tex_keys.get("tex0", null)
+	var is_fb: bool = bool(uniforms.get("is_feedback", false))
 	var tex_key: String = ""
 	var tex_w: int = 1
 	var tex_h: int = 1
-	if tex0_var != null and typeof(tex0_var) == TYPE_STRING and textures.has(String(tex0_var)):
-		tex_key = String(tex0_var)
-		var te: Dictionary = textures[tex_key]
-		tex_w = maxi(1, int(te["width"]))
-		tex_h = maxi(1, int(te["height"]))
+	if is_fb:
+		var fb_key: String = "__emote_feedback_%s" % rt_name
+		if not textures.has(fb_key):
+			return {"ok": true, "skip": true}
+		tex_key = fb_key
+		var fbe: Dictionary = textures[fb_key]
+		tex_w = maxi(1, int(fbe["width"]))
+		tex_h = maxi(1, int(fbe["height"]))
+	else:
+		var tex_keys: Dictionary = cmd["texture_keys"]
+		var tex0_var: Variant = tex_keys.get("tex0", null)
+		if tex0_var != null and typeof(tex0_var) == TYPE_STRING and textures.has(String(tex0_var)):
+			tex_key = String(tex0_var)
+			var te: Dictionary = textures[tex_key]
+			tex_w = maxi(1, int(te["width"]))
+			tex_h = maxi(1, int(te["height"]))
 
 	var params := PackedFloat32Array([
 		float(target_w), float(target_h), float(tex_w), float(tex_h),
 		float(tri_count), float(blend_code), 0.0, 0.0,
 	])
-	return {"ok": true, "skip": false, "tex_key": tex_key, "verts": verts, "params": params}
+	return {
+		"ok": true,
+		"skip": false,
+		"tex_key": tex_key,
+		"verts": vp["verts"],
+		"params": params,
+		"stencil_groups": uniforms.get("stencil_groups", []),
+	}
 
 
 func _execute_draw_plan_rd_vulkan(
@@ -1264,11 +1311,17 @@ func _execute_draw_plan_rd_vulkan(
 		var pass_kind: String = String(cls["pass_kind"])
 		var rt_name: String = String(p_dict.get("render_target", "swapchain"))
 		var clear_var: Variant = p_dict.get("clear_color", null)
+		var rt_w: int = lw
+		var rt_h: int = lh
+		var tsize_var: Variant = p_dict.get("target_size", null)
+		if typeof(tsize_var) == TYPE_ARRAY and (tsize_var as Array).size() == 2:
+			rt_w = maxi(1, int((tsize_var as Array)[0]))
+			rt_h = maxi(1, int((tsize_var as Array)[1]))
 
 		if not rt_rids.has(rt_name) or clear_var != null:
 			if rt_rids.has(rt_name):
 				_rd_backend.free_rt_buffer(rt_rids[rt_name])
-			var init_bytes: PackedByteArray = _clear_rgba8_buffer(lw, lh, clear_var)
+			var init_bytes: PackedByteArray = _clear_rgba8_buffer(rt_w, rt_h, clear_var)
 			rt_rids[rt_name] = _rd_backend.create_rt_buffer(init_bytes)
 		var target_rid: RID = rt_rids[rt_name]
 
@@ -1366,17 +1419,94 @@ func _execute_draw_plan_rd_vulkan(
 				if not bool(eb_res.get("ok", false)):
 					err_out = String(eb_res.get("error", "invalid emote blend"))
 					break
-				var ep: Dictionary = _pack_emote_sprite_rd_params(lw, lh, c_dict, int(eb_res["code"]), _textures)
+				var ep: Dictionary = _pack_emote_sprite_rd_params(rt_w, rt_h, c_dict, int(eb_res["code"]), _textures, rt_name)
 				if not bool(ep.get("ok", false)):
 					err_out = String(ep.get("error", "pack emote_sprite failed"))
 					break
 				if not bool(ep.get("skip", false)):
-					var ed_res: Dictionary = _rd_backend.dispatch_emote_sprite(
-						target_rid, lw, lh, String(ep["tex_key"]), _textures, ep["verts"], ep["params"]
-					)
-					if not bool(ed_res.get("ok", false)):
-						err_out = String(ed_res.get("error", "dispatch_emote_sprite failed"))
-						break
+					var st_groups_var: Variant = ep.get("stencil_groups", [])
+					var st_groups: Array = st_groups_var if typeof(st_groups_var) == TYPE_ARRAY else []
+					if st_groups.is_empty():
+						var ed_res: Dictionary = _rd_backend.dispatch_emote_sprite(
+							target_rid, rt_w, rt_h, String(ep["tex_key"]), _textures, ep["verts"], ep["params"]
+						)
+						if not bool(ed_res.get("ok", false)):
+							err_out = String(ed_res.get("error", "dispatch_emote_sprite failed"))
+							break
+					else:
+						var dstate: Dictionary = c_dict.get("depth_state", {})
+						var init_ref: int = int(dstate.get("stencil_initial_reference", 0))
+						var final_ref: int = int(dstate.get("stencil_final_reference", 0))
+						var st_rid: RID = _rd_backend.create_stencil_buffer(rt_w, rt_h, init_ref)
+						var cur_ref: int = init_ref
+						for g_var in st_groups:
+							var g: Dictionary = g_var
+							if int(g.get("phase", 0)) != 1:
+								continue
+							for s_var in g.get("sources", []):
+								var s_dict: Dictionary = s_var
+								var svp: Dictionary = _pack_emote_verts_array(s_dict.get("vertices", []), 0)
+								var st_tris: int = int(svp["tri_count"])
+								if st_tris <= 0:
+									continue
+								var s_fb: bool = bool(s_dict.get("is_feedback", false))
+								var s_tkey: String = ("__emote_feedback_%s" % rt_name) if s_fb else String(s_dict.get("tex0", ""))
+								if not _textures.has(s_tkey):
+									continue
+								var ste: Dictionary = _textures[s_tkey]
+								var sparms := PackedFloat32Array([
+									float(rt_w), float(rt_h), float(maxi(1, int(ste["width"]))), float(maxi(1, int(ste["height"]))),
+									float(st_tris), 0.0, 1.0, float(cur_ref),
+								])
+								var sr: Dictionary = _rd_backend.dispatch_emote_sprite(
+									target_rid, rt_w, rt_h, s_tkey, _textures, svp["verts"], sparms, st_rid
+								)
+								if not bool(sr.get("ok", false)):
+									err_out = String(sr.get("error", "dispatch_emote_sprite phase1 failed"))
+									break
+							if not err_out.is_empty():
+								break
+							cur_ref = mini(cur_ref + 1, 255)
+						if err_out.is_empty():
+							for g_var in st_groups:
+								var g: Dictionary = g_var
+								if int(g.get("phase", 0)) != 2:
+									continue
+								for s_var in g.get("sources", []):
+									var s_dict: Dictionary = s_var
+									var svp: Dictionary = _pack_emote_verts_array(s_dict.get("vertices", []), 0)
+									var st_tris: int = int(svp["tri_count"])
+									if st_tris <= 0:
+										continue
+									var s_fb: bool = bool(s_dict.get("is_feedback", false))
+									var s_tkey: String = ("__emote_feedback_%s" % rt_name) if s_fb else String(s_dict.get("tex0", ""))
+									if not _textures.has(s_tkey):
+										continue
+									var ste: Dictionary = _textures[s_tkey]
+									var sparms := PackedFloat32Array([
+										float(rt_w), float(rt_h), float(maxi(1, int(ste["width"]))), float(maxi(1, int(ste["height"]))),
+										float(st_tris), 0.0, 2.0, float(final_ref),
+									])
+									var sr: Dictionary = _rd_backend.dispatch_emote_sprite(
+										target_rid, rt_w, rt_h, s_tkey, _textures, svp["verts"], sparms, st_rid
+									)
+									if not bool(sr.get("ok", false)):
+										err_out = String(sr.get("error", "dispatch_emote_sprite phase2 failed"))
+										break
+								if not err_out.is_empty():
+									break
+						if err_out.is_empty():
+							var cparams: PackedFloat32Array = ep["params"]
+							cparams[6] = 3.0
+							cparams[7] = float(final_ref)
+							var ed_res: Dictionary = _rd_backend.dispatch_emote_sprite(
+								target_rid, rt_w, rt_h, String(ep["tex_key"]), _textures, ep["verts"], cparams, st_rid
+							)
+							if not bool(ed_res.get("ok", false)):
+								err_out = String(ed_res.get("error", "dispatch_emote_sprite stenciled color failed"))
+						_rd_backend.free_rt_buffer(st_rid)
+						if not err_out.is_empty():
+							break
 			elif ckind == "shadow_caster" or ckind == "emote_stencil":
 				pass
 			else:
@@ -1385,6 +1515,11 @@ func _execute_draw_plan_rd_vulkan(
 
 		if not err_out.is_empty():
 			break
+		if pass_kind == "emote_compose" and rt_rids.has(rt_name):
+			var emote_rgba: PackedByteArray = _rd_backend.readback_rt_buffer(rt_rids[rt_name])
+			if emote_rgba.size() == rt_w * rt_h * 4:
+				register_texture(rt_name, rt_w, rt_h, emote_rgba)
+				register_texture("__emote_feedback_%s" % rt_name, rt_w, rt_h, emote_rgba)
 		executed_passes.append(pass_kind)
 
 	var final_rgba: PackedByteArray = PackedByteArray()

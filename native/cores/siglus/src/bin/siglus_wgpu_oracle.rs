@@ -36,7 +36,13 @@ use siglus_scene_vm::layer::{
 };
 use siglus_scene_vm::render::Renderer;
 use siglus_scene_vm::runtime::FrameCaptureBackend;
+use std::collections::BTreeMap;
+
+use siglus_scene_vm::emote::SiglusEmoteRuntime;
 use urgal_siglus_core::render_backend::{hash_rgba_image, translate_siglus_render_frame};
+use urgal_siglus_core::synthetic_psb::{
+    build_emote_feature_matrix_packets, build_synthetic_emote_psb_mdf,
+};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::WindowEvent;
@@ -499,8 +505,99 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
     };
     mesh_sp.alpha_blend = false;
     let f11_sprites = vec![
-        RenderSprite::with_sorter(None, None, 0, 0, full_bg),
+        RenderSprite::with_sorter(None, None, 0, 0, full_bg.clone()),
         RenderSprite::with_sorter(None, None, 1, 1, mesh_sp),
+    ];
+
+    // Frame 12 & 13: Synthetic MDF-wrapped PSB v3 loaded through unmodified upstream
+    // SiglusEmoteRuntime::from_psb_bytes -> EmoteRenderPacket -> upstream wgpu EmoteCompositor.
+    let synthetic_psb_mdf = build_synthetic_emote_psb_mdf();
+    let mut emote_rt = SiglusEmoteRuntime::from_psb_bytes(&synthetic_psb_mdf, None)
+        .expect("synthetic MDF PSB must load in upstream SiglusEmoteRuntime");
+    let emote_pkt_0 = emote_rt.packet(i64::from(WIDTH), i64::from(HEIGHT), 0, 0, false);
+    let mut emote_sp_0 = Sprite {
+        visible: true,
+        fit: SpriteFit::PixelRect,
+        size_mode: SpriteSizeMode::Explicit {
+            width: WIDTH,
+            height: HEIGHT,
+        },
+        blend: SpriteBlend::Normal,
+        emote_render: Some(emote_pkt_0),
+        ..Sprite::default()
+    };
+    emote_sp_0.alpha_blend = true;
+    let f12_sprites = vec![
+        RenderSprite::with_sorter(None, None, 0, 0, full_bg.clone()),
+        RenderSprite::with_sorter(None, None, 1, 1, emote_sp_0),
+    ];
+
+    emote_rt
+        .progress_ms(250)
+        .expect("emote progress_ms(250) must succeed");
+    emote_rt
+        .play_timeline("talk", 0)
+        .expect("emote play_timeline(talk) must succeed");
+    emote_rt
+        .set_face_talk(0.75)
+        .expect("emote set_face_talk(0.75) must succeed");
+    emote_rt
+        .progress_ms(125)
+        .expect("emote progress_ms(125) must succeed");
+    let emote_pkt_1 = emote_rt.packet(i64::from(WIDTH), i64::from(HEIGHT), 0, 0, false);
+    let mut emote_sp_1 = Sprite {
+        visible: true,
+        fit: SpriteFit::PixelRect,
+        size_mode: SpriteSizeMode::Explicit {
+            width: WIDTH,
+            height: HEIGHT,
+        },
+        blend: SpriteBlend::Normal,
+        emote_render: Some(emote_pkt_1),
+        ..Sprite::default()
+    };
+    emote_sp_1.alpha_blend = true;
+    let f13_sprites = vec![
+        RenderSprite::with_sorter(None, None, 0, 0, full_bg.clone()),
+        RenderSprite::with_sorter(None, None, 1, 1, emote_sp_1),
+    ];
+
+    // Frame 14 & 15: High-order E-mote feature matrix (all 6 native blend modes 0..=5,
+    // rgb_mul_2 + clip_rect, nested inner+outer stencil + wipe, and Frame 15 feedback_history).
+    let (matrix_pkt_a, matrix_pkt_b) = build_emote_feature_matrix_packets(WIDTH, HEIGHT)
+        .expect("emote feature matrix packets must build");
+    let mut emote_sp_a = Sprite {
+        visible: true,
+        fit: SpriteFit::PixelRect,
+        size_mode: SpriteSizeMode::Explicit {
+            width: WIDTH,
+            height: HEIGHT,
+        },
+        blend: SpriteBlend::Normal,
+        emote_render: Some(matrix_pkt_a),
+        ..Sprite::default()
+    };
+    emote_sp_a.alpha_blend = true;
+    let f14_sprites = vec![
+        RenderSprite::with_sorter(None, None, 0, 0, full_bg.clone()),
+        RenderSprite::with_sorter(None, None, 1, 1, emote_sp_a),
+    ];
+
+    let mut emote_sp_b = Sprite {
+        visible: true,
+        fit: SpriteFit::PixelRect,
+        size_mode: SpriteSizeMode::Explicit {
+            width: WIDTH,
+            height: HEIGHT,
+        },
+        blend: SpriteBlend::Normal,
+        emote_render: Some(matrix_pkt_b),
+        ..Sprite::default()
+    };
+    emote_sp_b.alpha_blend = true;
+    let f15_sprites = vec![
+        RenderSprite::with_sorter(None, None, 0, 0, full_bg),
+        RenderSprite::with_sorter(None, None, 1, 1, emote_sp_b),
     ];
 
     let frames = vec![
@@ -528,6 +625,10 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
             wipe: Some(f10_wipe),
         },
         RenderFrame::ordinary(f11_sprites),
+        RenderFrame::ordinary(f12_sprites),
+        RenderFrame::ordinary(f13_sprites),
+        RenderFrame::ordinary(f14_sprites),
+        RenderFrame::ordinary(f15_sprites),
     ];
 
     (images, handles, frames)
@@ -577,6 +678,32 @@ impl OracleApp {
                 tex_manifest,
                 "    {{\"key\": \"{key}\", \"width\": {}, \"height\": {}, \"file\": \"{filename}\"}}",
                 img.width, img.height
+            );
+        }
+        let mut emote_tex_entries: BTreeMap<String, (u32, u32, Vec<u8>)> = BTreeMap::new();
+        for frame in &frames {
+            for item in &frame.sprites {
+                if let Some(emote) = &item.sprite.emote_render {
+                    for (&res_idx, tex) in emote.textures.as_ref() {
+                        let key = format!("emote_tex_{}_{res_idx}", emote.render_id);
+                        emote_tex_entries
+                            .entry(key)
+                            .or_insert_with(|| (tex.width, tex.height, tex.rgba.as_ref().clone()));
+                    }
+                }
+            }
+        }
+        let mut manifest_count = handles.len();
+        for (key, (tw, th, rgba)) in emote_tex_entries {
+            let filename = format!("{key}.rgba");
+            fs::write(self.out_dir.join(&filename), &rgba)?;
+            if manifest_count > 0 {
+                tex_manifest.push_str(",\n");
+            }
+            manifest_count += 1;
+            let _ = write!(
+                tex_manifest,
+                "    {{\"key\": \"{key}\", \"width\": {tw}, \"height\": {th}, \"file\": \"{filename}\"}}"
             );
         }
         tex_manifest.push_str("\n  ]\n}\n");
