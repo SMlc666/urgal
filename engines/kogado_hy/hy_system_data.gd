@@ -2,7 +2,7 @@ class_name HySystemData
 extends RefCounted
 
 ## Persistent Symphonic Rain Global System Data (SRSys.sav).
-## Wraps HySaveFormat.build_srsys / parse_srsys for bit-exact SR10 persistence:
+## Preserves native SR10 persistence when intervals fit, and uses URS1 for wider PCs:
 ## - 64-bit global flags bitfield (bytes 0..7, FUN_00403bec, e.g. bit 0x3C = Music visibility and one Good End)
 ## - CG Album unlock bitmask (0..127)
 ## - Album ending counts are projections of those global flags, not another field.
@@ -36,7 +36,7 @@ func load_from_sandbox(codec: Object, saves: UrgalSaveSandbox) -> bool:
 	authored_reads.load_from(saves)
 	if codec == null or saves == null or not saves.has_file(SRSYS_FILENAME):
 		return false
-	var raw := saves.read_bytes(SRSYS_FILENAME)
+	var raw := saves.read_bytes(SRSYS_FILENAME, HySaveFormat.MAX_SYSTEM_FILE_SIZE)
 	var parsed := HySaveFormat.parse_srsys(codec, raw)
 	if not bool(parsed.get("ok", false)):
 		return false
@@ -67,6 +67,8 @@ func save_to_sandbox(codec: Object, saves: UrgalSaveSandbox) -> Error:
 	if codec == null or saves == null:
 		return ERR_INVALID_PARAMETER
 	var packed := HySaveFormat.build_srsys(codec, unlocked_cgs, sys_global_flags, read_intervals, unlocked_bgm, high_scores)
+	if packed.is_empty():
+		return ERR_INVALID_DATA
 	var err := saves.write_bytes_atomic(SRSYS_FILENAME, packed)
 	if err == OK:
 		dirty = false

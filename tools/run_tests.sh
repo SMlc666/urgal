@@ -12,8 +12,8 @@ resources="$(cd -- "$resources" && pwd -P)"
 case "$resources/" in
     "$root/"*) echo 'Keep original game files outside the checkout.' >&2; exit 2 ;;
 esac
+env -u URGAL_SR_DIR -u KOGADO_SR_DIR bash "$root/tools/asset_free_ci_guard.sh" --after-build
 export URGAL_SR_DIR="$resources" KOGADO_SR_DIR="$resources"
-bash "$root/tools/asset_free_ci_guard.sh"
 
 run="$(mktemp -d -- "${TMPDIR:-/tmp}/urgal-private-tests.XXXXXXXX")"
 trap 'rm -rf -- "$run"' EXIT

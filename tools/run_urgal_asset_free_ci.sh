@@ -18,6 +18,15 @@ trap 'rm -rf -- "$run"' EXIT
 export HOME="$run/home" XDG_CACHE_HOME="$run/cache" XDG_CONFIG_HOME="$run/config"
 export XDG_DATA_HOME="$run/data" XDG_STATE_HOME="$run/state"
 mkdir -p "$HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
+# Authored from mathematical input generators, not a game/movie download.
+# Name it as the engine expects, under the external disposable test root.
+command -v ffmpeg >/dev/null || { echo "ffmpeg is required for generated MPEG-1/MP2 coverage." >&2; exit 2; }
+timeout --kill-after=5s 30s ffmpeg -v error -nostdin \
+    -f lavfi -i 'testsrc2=size=160x120:rate=30' \
+    -f lavfi -i 'sine=frequency=641:sample_rate=44100' \
+    -t 2 -c:v mpeg1video -pix_fmt yuv420p -g 1 -bf 0 -threads 1 \
+    -c:a mp2 -b:a 128k -ac 2 -f mpeg "$run/SROP.mpg"
+
 
 # The current headless editor can abort on shutdown with this extension loaded.
 # A stale native extension before import means this is not the clean CI path.
@@ -27,15 +36,13 @@ if [[ -e native/bin/linux/liburgal_native.so ]]; then
 fi
 timeout --kill-after=5s 120s "$godot" --headless --audio-driver Dummy --editor --path "$root" --quit
 bash native/build_linux.sh
-./native/build/test_hy_codec
-./native/build/test_mpeg1_codec
-./native/build/test_vfs_api
-./native/build/test_core_loader
+ctest --test-dir native/build --no-tests=error --output-on-failure
 
 for test in \
     tests/test_core_contracts.gd \
     tests/test_multi_engine_registry.gd \
     tests/test_virtual_reader.gd \
+    tests/test_urgal_native_local_files.gd \
     tests/test_urgal_patch_vfs.gd \
     tests/test_urgal_render_ir.gd \
     tests/test_urgal_core_host.gd \
@@ -133,6 +140,9 @@ for test in \
     if [[ "$test" == tests/kogado_hy/test_hy_musicu_visual_gaps.gd ]]; then
         script_args=(-- --require-native-visuals)
     fi
+    if [[ "$test" == tests/kogado_hy/test_slice_g_mpeg1_srop.gd ]]; then
+        script_args=(-- --generated "$run/SROP.mpg")
+    fi
     if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
         --script "res://$test" "${script_args[@]}" > "$log" 2>&1; then
         cat "$log"
@@ -146,6 +156,10 @@ for test in \
     # A hosted player must not quit the entire tree with exit code 0.
     if [[ "$test" == tests/test_entis_hosted_player.gd ]] && ! grep -q '^PASS entis_hosted_player:' "$log"; then
         echo 'Entis test exited before final teardown.' >&2
+        exit 1
+    fi
+    if [[ "$test" == tests/test_urgal_native_local_files.gd ]] && ! grep -q '^PASS urgal_native_local_files:' "$log"; then
+        echo 'Native file contract did not complete.' >&2
         exit 1
     fi
     if [[ "$test" == tests/test_urgal_patch_vfs.gd ]] && ! grep -q '^PASS urgal_patch_vfs:' "$log"; then
@@ -203,6 +217,12 @@ for test in \
     if [[ "$test" == tests/kogado_hy/prove_hy_a01_live_event_order.gd ]] &&
             ! grep -Fxq 'PORT_A01_LIVE_EVENT_ORDER=PASS' "$log"; then
         echo 'Hy A01 live event parser did not finish the generated controls.' >&2
+        exit 1
+    fi
+    if [[ "$test" == tests/kogado_hy/test_slice_g_mpeg1_srop.gd ]] &&
+            { ! grep -Fxq 'PASS slice_g_mpeg1 generated: CPU_FRAME=CHANGED MP2_PCM=NONZERO SOFTWARE_MIXER=RAN MOUSE_SKIP=RELEASED ORIGINAL=NOT_RUN' "$log" ||
+              grep -Eq 'ObjectDB.*leaked|Leaked instance:' "$log"; }; then
+        echo 'Slice G did not actually decode generated MPEG-1/MP2, submit a changed framebuffer, and finish teardown without leaks.' >&2
         exit 1
     fi
     # Godot may log a script failure without returning a nonzero process code.

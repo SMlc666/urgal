@@ -9,12 +9,16 @@
 //! handle closure and buffer ownership without memory leaks.
 
 use core::ffi::{c_char, c_void};
+use std::borrow::Borrow;
 use std::ffi::CString;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::thread::{self, ThreadId};
 
 use crate::abi::{
-    URGAL_VFS_KIND_DIR, URGAL_VFS_KIND_FILE, UrgalVfsFileHandle, UrgalVfsStat, UrgalVfsV1,
-    validate_vfs_v1,
+    URGAL_VFS_KIND_DIR, URGAL_VFS_KIND_FILE, URGAL_VFS_SEEK_CUR, URGAL_VFS_SEEK_END,
+    URGAL_VFS_SEEK_SET, UrgalVfsFileHandle, UrgalVfsStat, UrgalVfsV1, validate_vfs_v1,
 };
 
 const MAX_VFS_READ_BYTES: usize = 256 * 1024 * 1024;
@@ -48,6 +52,7 @@ pub enum VfsError {
     InvalidPath(&'static str),
     InvalidAbi,
     Unsupported,
+    WrongThread,
     Io(i32),
     TooLarge,
 }
@@ -75,6 +80,11 @@ fn sanitize_rel_path(path: &str, allow_root: bool) -> Result<CString, VfsError> 
         if part.is_empty() || part == "." {
             continue;
         }
+        if part.contains(':') {
+            return Err(VfsError::InvalidPath(
+                "drive or stream separator not allowed",
+            ));
+        }
         if part == ".." {
             return Err(VfsError::InvalidPath("parent traversal '..' not allowed"));
         }
@@ -89,18 +99,71 @@ fn sanitize_rel_path(path: &str, allow_root: bool) -> Result<CString, VfsError> 
     CString::new(normalized).map_err(|_| VfsError::InvalidPath("embedded NUL byte"))
 }
 
-struct VfsFileGuard<'a> {
-    vfs: &'a UrgalVfsV1,
+/// Ownership includes the core's callback table. The opaque handle keeps this
+/// reader !Send: only its owner thread may issue host callbacks or close it.
+struct VfsReader<C: Borrow<UrgalVfsClient>> {
+    client: C,
     handle: UrgalVfsFileHandle,
 }
 
-impl Drop for VfsFileGuard<'_> {
+impl<C: Borrow<UrgalVfsClient>> VfsReader<C> {
+    fn read_chunk(&self, buf: &mut [u8]) -> Result<usize, VfsError> {
+        let client = self.client.borrow();
+        client.check_owner()?;
+        let read = client.table.file_read.ok_or(VfsError::InvalidAbi)?;
+        let req = buf.len().min(STREAM_CHUNK_BYTES);
+        if req == 0 {
+            return Ok(0);
+        }
+        // SAFETY: This reader owns the open handle and buf holds req writable bytes.
+        let count = unsafe { read(client.table.ctx, self.handle, buf.as_mut_ptr(), req) };
+        if count < 0 {
+            return Err(VfsError::Io(i32::try_from(count).unwrap_or(-5)));
+        }
+        usize::try_from(count)
+            .ok()
+            .filter(|&n| n <= req)
+            .ok_or(VfsError::Io(-5))
+    }
+}
+
+impl<C: Borrow<UrgalVfsClient>> Read for VfsReader<C> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.read_chunk(buf).map_err(vfs_err_to_io)
+    }
+}
+
+impl<C: Borrow<UrgalVfsClient>> Seek for VfsReader<C> {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        let client = self.client.borrow();
+        client.check_owner().map_err(vfs_err_to_io)?;
+        let seek = client
+            .table
+            .file_seek
+            .ok_or(VfsError::InvalidAbi)
+            .map_err(vfs_err_to_io)?;
+        let (offset, origin) = match from {
+            SeekFrom::Start(pos) => (
+                i64::try_from(pos).map_err(|_| io::ErrorKind::InvalidInput)?,
+                URGAL_VFS_SEEK_SET,
+            ),
+            SeekFrom::Current(pos) => (pos, URGAL_VFS_SEEK_CUR),
+            SeekFrom::End(pos) => (pos, URGAL_VFS_SEEK_END),
+        };
+        // SAFETY: This reader owns the open handle for the lifetime of the call.
+        let pos = unsafe { seek(client.table.ctx, self.handle, offset, origin) };
+        u64::try_from(pos)
+            .map_err(|_| vfs_err_to_io(VfsError::Io(i32::try_from(pos).unwrap_or(-5))))
+    }
+}
+
+impl<C: Borrow<UrgalVfsClient>> Drop for VfsReader<C> {
     fn drop(&mut self) {
-        if let Some(close_fn) = self.vfs.file_close {
-            // SAFETY: `handle` was obtained from `open_read` on the same `vfs` table.
-            unsafe {
-                close_fn(self.vfs.ctx, self.handle);
-            }
+        let client = self.client.borrow();
+        debug_assert_eq!(thread::current().id(), client.owner);
+        if let Some(close) = client.table.file_close {
+            // SAFETY: This reader solely owns the live handle from the same table.
+            unsafe { close(client.table.ctx, self.handle) };
         }
     }
 }
@@ -152,6 +215,7 @@ unsafe extern "C" fn rust_vfs_alloc_cb(
 
 struct DirCollector {
     entries: Vec<VfsDirEntry>,
+    invalid: bool,
 }
 
 unsafe extern "C" fn rust_vfs_dir_entry_cb(
@@ -169,7 +233,20 @@ unsafe extern "C" fn rust_vfs_dir_entry_cb(
         let len = name_len as usize;
         // SAFETY: Host guarantees `name_utf8` points to at least `name_len` readable bytes.
         let slice = unsafe { core::slice::from_raw_parts(name_utf8.cast::<u8>(), len) };
-        let name = String::from_utf8_lossy(slice).into_owned();
+        let Ok(name) = core::str::from_utf8(slice) else {
+            collector.invalid = true;
+            return 1;
+        };
+        if name.is_empty()
+            || name == "."
+            || name == ".."
+            || name.contains(['/', '\\', ':', '\0'])
+            || matches!(VfsKind::from_raw(kind), VfsKind::None)
+        {
+            collector.invalid = true;
+            return 1;
+        }
+        let name = name.to_owned();
         collector.entries.push(VfsDirEntry {
             name,
             kind: VfsKind::from_raw(kind),
@@ -181,10 +258,13 @@ unsafe extern "C" fn rust_vfs_dir_entry_cb(
 
 pub struct UrgalVfsClient {
     table: UrgalVfsV1,
+    owner: ThreadId,
 }
 
-// SAFETY: `UrgalVfsV1` function pointers and `ctx` are host-provided callbacks
-// synchronized by the owning `UrgalCoreInstance` mutex.
+// SAFETY: The table is immutable and all host callbacks are admitted only
+// on the creator thread (including streams, which cannot cross threads).
+// A provider reference may be shared for game_fs, but its ctx never is used
+// by foreign threads.
 unsafe impl Send for UrgalVfsClient {}
 unsafe impl Sync for UrgalVfsClient {}
 
@@ -198,15 +278,46 @@ impl UrgalVfsClient {
         if raw.is_null() {
             return Err(VfsError::InvalidAbi);
         }
-        // SAFETY: Caller guarantees `raw` is valid to read.
-        let table = unsafe { *raw };
+        // SAFETY: Caller guarantees that the V1 size prefix is readable.
+        let size = unsafe { core::ptr::addr_of!((*raw).struct_size).read() };
+        if (size as usize) < core::mem::size_of::<UrgalVfsV1>() {
+            return Err(VfsError::InvalidAbi);
+        }
+        // SAFETY: The prefix covers the full callback table.
+        let table = unsafe { raw.read() };
         if !validate_vfs_v1(&table) {
             return Err(VfsError::InvalidAbi);
         }
-        Ok(Self { table })
+        Ok(Self {
+            table,
+            owner: thread::current().id(),
+        })
+    }
+
+    fn check_owner(&self) -> Result<(), VfsError> {
+        if thread::current().id() != self.owner {
+            return Err(VfsError::WrongThread);
+        }
+        Ok(())
+    }
+
+    fn open_handle(&self, rel: &CString) -> Result<UrgalVfsFileHandle, VfsError> {
+        self.check_owner()?;
+        let open = self.table.open_read.ok_or(VfsError::InvalidAbi)?;
+        let mut handle = UrgalVfsFileHandle::default();
+        // SAFETY: Both arguments are valid for the synchronous call.
+        let status = unsafe { open(self.table.ctx, rel.as_ptr(), &mut handle) };
+        if status != 0 {
+            return Err(VfsError::Io(status));
+        }
+        if handle.opaque.is_null() {
+            return Err(VfsError::Io(-5));
+        }
+        Ok(handle)
     }
 
     pub fn stat(&self, rel_path: &str) -> Result<UrgalVfsStat, VfsError> {
+        self.check_owner()?;
         let c_path = sanitize_rel_path(rel_path, true)?;
         let stat_fn = self.table.stat.ok_or(VfsError::InvalidAbi)?;
         let mut out = UrgalVfsStat::default();
@@ -239,6 +350,7 @@ impl UrgalVfsClient {
     }
 
     pub fn read_all(&self, rel_path: &str) -> Result<Vec<u8>, VfsError> {
+        self.check_owner()?;
         let c_path = sanitize_rel_path(rel_path, false)?;
 
         if let Some(read_all_fn) = self.table.read_all {
@@ -268,56 +380,41 @@ impl UrgalVfsClient {
             return Ok(collector.buf);
         }
 
-        // Streaming fallback using open_read + file_read + RAII VfsFileGuard (auto file_close).
-        let open_fn = self.table.open_read.ok_or(VfsError::InvalidAbi)?;
-        let read_fn = self.table.file_read.ok_or(VfsError::InvalidAbi)?;
-        let mut handle = UrgalVfsFileHandle::default();
-        // SAFETY: `c_path` is NUL-terminated and `handle` is writable.
-        let rc = unsafe { open_fn(self.table.ctx, c_path.as_ptr(), &mut handle) };
-        if rc != 0 {
-            return Err(VfsError::Io(rc));
-        }
-        let guard = VfsFileGuard {
-            vfs: &self.table,
-            handle,
+        let reader = VfsReader {
+            client: self,
+            handle: self.open_handle(&c_path)?,
         };
-
         let mut out = Vec::new();
         let mut chunk = vec![0u8; STREAM_CHUNK_BYTES];
         loop {
-            // SAFETY: `guard.handle` is open and `chunk` is a valid writable buffer.
-            let n = unsafe {
-                read_fn(
-                    self.table.ctx,
-                    guard.handle,
-                    chunk.as_mut_ptr(),
-                    chunk.len(),
-                )
-            };
-            if n < 0 {
-                let err_code = i32::try_from(n).unwrap_or(-1);
-                return Err(VfsError::Io(err_code));
-            }
-            if n == 0 {
+            let count = reader.read_chunk(&mut chunk)?;
+            if count == 0 {
                 break;
             }
-            let read_len = usize::try_from(n).map_err(|_| VfsError::TooLarge)?;
-            if read_len > chunk.len() {
-                return Err(VfsError::Io(-1));
-            }
-            if out.len().saturating_add(read_len) > MAX_VFS_READ_BYTES {
+            if out.len().saturating_add(count) > MAX_VFS_READ_BYTES {
                 return Err(VfsError::TooLarge);
             }
-            out.extend_from_slice(&chunk[..read_len]);
+            out.try_reserve(count).map_err(|_| VfsError::Io(-12))?;
+            out.extend_from_slice(&chunk[..count]);
         }
         Ok(out)
     }
 
+    fn open(self: &Arc<Self>, rel: &str) -> Result<VfsReader<Arc<Self>>, VfsError> {
+        let c_path = sanitize_rel_path(rel, false)?;
+        Ok(VfsReader {
+            client: Arc::clone(self),
+            handle: self.open_handle(&c_path)?,
+        })
+    }
+
     pub fn list_dir(&self, rel_path: &str) -> Result<Vec<VfsDirEntry>, VfsError> {
+        self.check_owner()?;
         let c_path = sanitize_rel_path(rel_path, true)?;
         let read_dir_fn = self.table.read_dir.ok_or(VfsError::InvalidAbi)?;
         let mut collector = DirCollector {
             entries: Vec::new(),
+            invalid: false,
         };
         // SAFETY: `collector` lives for the entire synchronous `read_dir_fn` call.
         let rc = unsafe {
@@ -331,12 +428,11 @@ impl UrgalVfsClient {
         if rc != 0 {
             return Err(VfsError::Io(rc));
         }
+        if collector.invalid {
+            return Err(VfsError::Io(-5));
+        }
         collector.entries.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(collector.entries)
-    }
-
-    pub fn archive_exists(&self, archive_id: &str, inner_path: &str) -> bool {
-        self.archive_read_all(archive_id, inner_path).is_ok()
     }
 
     pub fn archive_read_all(
@@ -344,6 +440,7 @@ impl UrgalVfsClient {
         archive_id: &str,
         inner_path: &str,
     ) -> Result<Vec<u8>, VfsError> {
+        self.check_owner()?;
         let c_archive = sanitize_rel_path(archive_id, false)?;
         let c_inner = sanitize_rel_path(inner_path, false)?;
         let archive_fn = self.table.read_archive_entry.ok_or(VfsError::Unsupported)?;
@@ -375,6 +472,7 @@ impl UrgalVfsClient {
     }
 
     pub fn write_all(&self, rel_path: &str, data: &[u8]) -> Result<(), VfsError> {
+        self.check_owner()?;
         let c_path = sanitize_rel_path(rel_path, false)?;
         let write_fn = self.table.write_all.ok_or(VfsError::Unsupported)?;
         // SAFETY: `c_path` is NUL-terminated and `data` is readable for `data.len()` bytes.
@@ -386,107 +484,183 @@ impl UrgalVfsClient {
     }
 }
 
-/// Bridges `UrgalVfsClient` (including Android SAF `content://` virtual roots)
+fn vfs_err_to_io(error: VfsError) -> io::Error {
+    use io::ErrorKind as Kind;
+    match error {
+        VfsError::InvalidPath(reason) => io::Error::new(Kind::InvalidInput, reason),
+        VfsError::InvalidAbi => io::Error::new(Kind::InvalidInput, "invalid VFS ABI"),
+        VfsError::Unsupported => io::Error::new(Kind::Unsupported, "VFS operation unsupported"),
+        VfsError::WrongThread => {
+            io::Error::new(Kind::PermissionDenied, "VFS callback off owner thread")
+        }
+        VfsError::TooLarge => io::Error::new(Kind::FileTooLarge, "VFS file too large"),
+        VfsError::Io(code) => {
+            let kind = match code {
+                -2 => Kind::NotFound,
+                -13 | -1 => Kind::PermissionDenied,
+                -17 => Kind::AlreadyExists,
+                -20 => Kind::NotADirectory,
+                -21 => Kind::IsADirectory,
+                -22 => Kind::InvalidInput,
+                -28 => Kind::StorageFull,
+                -30 => Kind::ReadOnlyFilesystem,
+                _ => Kind::Other,
+            };
+            io::Error::new(kind, format!("VFS operation failed: {code}"))
+        }
+    }
+}
+
+/// Reserved relative namespace for the save capability supplied by the host.
+pub(crate) const SAVE_NAMESPACE: &str = "@save";
+
+fn is_save_relative(path: &str) -> bool {
+    path == SAVE_NAMESPACE
+        || path
+            .strip_prefix(SAVE_NAMESPACE)
+            .is_some_and(|p| p.starts_with('/'))
+}
+
+/// Bridges the host VFS (including Android documents)
 /// directly into upstream `game_fs::GameFsProvider`.
 pub struct UrgalGameFsAdapter {
-    client: std::sync::Arc<UrgalVfsClient>,
+    client: Arc<UrgalVfsClient>,
     virtual_root: String,
+    writable: bool,
 }
 
 impl UrgalGameFsAdapter {
-    pub fn new(client: std::sync::Arc<UrgalVfsClient>, virtual_root: impl Into<String>) -> Self {
-        let root = virtual_root
-            .into()
-            .replace('\\', "/")
-            .trim_end_matches('/')
-            .to_owned();
+    pub fn new(client: Arc<UrgalVfsClient>, virtual_root: impl Into<String>) -> Self {
+        let root = virtual_root.into().replace('\\', "/");
+        let virtual_root = if root == "/" {
+            root
+        } else {
+            root.trim_end_matches('/').to_owned()
+        };
         Self {
             client,
-            virtual_root: root,
+            virtual_root,
+            writable: false,
         }
     }
 
-    fn to_rel_path(&self, path: &std::path::Path) -> Result<String, std::io::Error> {
-        let raw = path.to_string_lossy().replace('\\', "/");
+    pub(crate) fn with_writable_save(mut self, writable: bool) -> Self {
+        self.writable = writable;
+        self
+    }
+
+    fn to_rel_path(&self, path: &std::path::Path) -> io::Result<String> {
+        let raw = path
+            .to_str()
+            .ok_or(io::ErrorKind::InvalidInput)?
+            .replace('\\', "/");
         let trimmed = raw.trim_end_matches('/');
-        if trimmed == self.virtual_root || trimmed.is_empty() || trimmed == "." {
+        if is_save_relative(trimmed) {
+            if !self.writable {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            return sanitized_string(trimmed);
+        }
+        if trimmed == self.virtual_root
+            || raw == self.virtual_root
+            || raw.is_empty()
+            || trimmed == "."
+        {
             return Ok(String::new());
         }
-        if !self.virtual_root.is_empty()
-            && let Some(rest) = trimmed.strip_prefix(&self.virtual_root)
-        {
-            if rest.is_empty() {
-                return Ok(String::new());
+        let within = if self.virtual_root == "/" {
+            trimmed.strip_prefix('/')
+        } else {
+            trimmed
+                .strip_prefix(&self.virtual_root)
+                .and_then(|rest| rest.strip_prefix('/'))
+        };
+        let (source, rooted) = match within {
+            Some(rel) => (rel, true),
+            None if path.is_absolute() || trimmed.starts_with('/') || trimmed.contains(':') => {
+                return Err(io::ErrorKind::PermissionDenied.into());
             }
-            if let Some(rel) = rest.strip_prefix('/') {
-                return Ok(rel.to_owned());
-            }
+            None => (trimmed, false),
+        };
+        let rel = sanitized_string(source)?;
+        // Only a logical save-root path itself carries save authority. A
+        // resource path beginning with the reserved name may not alias it.
+        if is_save_relative(&rel) && (rooted || !is_save_relative(trimmed)) {
+            return Err(io::ErrorKind::PermissionDenied.into());
         }
-        Ok(trimmed.trim_start_matches('/').to_owned())
+        Ok(rel)
     }
 
-    fn vfs_err_to_io(err: VfsError) -> std::io::Error {
-        match err {
-            VfsError::InvalidPath(msg) => {
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, msg)
-            }
-            VfsError::InvalidAbi => {
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid VFS ABI")
-            }
-            VfsError::Unsupported => {
-                std::io::Error::new(std::io::ErrorKind::Unsupported, "VFS operation unsupported")
-            }
-            VfsError::TooLarge => {
-                std::io::Error::new(std::io::ErrorKind::FileTooLarge, "VFS file too large")
-            }
-            VfsError::Io(code) => {
-                std::io::Error::new(std::io::ErrorKind::NotFound, format!("VFS io error {code}"))
-            }
+    fn writable_path(&self, path: &std::path::Path) -> io::Result<String> {
+        let rel = self.to_rel_path(path)?;
+        if !self.writable || !is_save_relative(&rel) {
+            return Err(io::ErrorKind::PermissionDenied.into());
         }
+        Ok(rel)
     }
+
+    fn path_operation(
+        &self,
+        rel: &str,
+        callback: Option<unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>,
+    ) -> io::Result<()> {
+        self.client.check_owner().map_err(vfs_err_to_io)?;
+        let op = callback.ok_or_else(|| vfs_err_to_io(VfsError::Unsupported))?;
+        let path = sanitize_rel_path(rel, false).map_err(vfs_err_to_io)?;
+        // SAFETY: The callback table belongs to this owner and path is NUL-terminated.
+        let status = unsafe { op(self.client.table.ctx, path.as_ptr()) };
+        if status != 0 {
+            return Err(vfs_err_to_io(VfsError::Io(status)));
+        }
+        Ok(())
+    }
+
+    fn display_path(&self, rel: &str) -> std::path::PathBuf {
+        if is_save_relative(rel) || self.virtual_root.is_empty() {
+            return rel.into();
+        }
+        std::path::Path::new(&self.virtual_root).join(rel)
+    }
+}
+
+fn sanitized_string(path: &str) -> io::Result<String> {
+    sanitize_rel_path(path, true)
+        .map_err(vfs_err_to_io)?
+        .into_string()
+        .map_err(|_| io::ErrorKind::InvalidInput.into())
 }
 
 impl game_fs::GameFsProvider for UrgalGameFsAdapter {
     fn read(&self, path: &std::path::Path) -> std::io::Result<Vec<u8>> {
         let rel = self.to_rel_path(path)?;
-        self.client.read_all(&rel).map_err(Self::vfs_err_to_io)
+        self.client.read_all(&rel).map_err(vfs_err_to_io)
     }
 
     fn write(&self, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-        let rel = self.to_rel_path(path)?;
-        self.client
-            .write_all(&rel, bytes)
-            .map_err(Self::vfs_err_to_io)
+        let rel = self.writable_path(path)?;
+        self.client.write_all(&rel, bytes).map_err(vfs_err_to_io)
     }
 
-    fn create_dir_all(&self, _path: &std::path::Path) -> std::io::Result<()> {
-        Ok(())
+    fn create_dir_all(&self, path: &std::path::Path) -> io::Result<()> {
+        self.path_operation(&self.writable_path(path)?, self.client.table.create_dir_all)
     }
 
-    fn remove_file(&self, _path: &std::path::Path) -> std::io::Result<()> {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "remove_file unsupported on UrgalVfsV1",
-        ))
+    fn remove_file(&self, path: &std::path::Path) -> io::Result<()> {
+        self.path_operation(&self.writable_path(path)?, self.client.table.remove_file)
     }
 
-    fn remove_dir_all(&self, _path: &std::path::Path) -> std::io::Result<()> {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "remove_dir_all unsupported on UrgalVfsV1",
-        ))
+    fn remove_dir_all(&self, path: &std::path::Path) -> io::Result<()> {
+        let rel = self.writable_path(path)?;
+        if rel == SAVE_NAMESPACE {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.path_operation(&rel, self.client.table.remove_dir_all)
     }
 
     fn read_dir(&self, path: &std::path::Path) -> std::io::Result<game_fs::ReadDir> {
         let rel = self.to_rel_path(path)?;
-        let entries = self.client.list_dir(&rel).map_err(Self::vfs_err_to_io)?;
-        let base = if self.virtual_root.is_empty() {
-            std::path::PathBuf::from(&rel)
-        } else if rel.is_empty() {
-            std::path::PathBuf::from(&self.virtual_root)
-        } else {
-            std::path::PathBuf::from(format!("{}/{rel}", self.virtual_root))
-        };
+        let entries = self.client.list_dir(&rel).map_err(vfs_err_to_io)?;
+        let base = self.display_path(&rel);
         let out: Vec<std::io::Result<game_fs::DirEntry>> = entries
             .into_iter()
             .map(|e| {
@@ -512,9 +686,6 @@ impl game_fs::GameFsProvider for UrgalGameFsAdapter {
         let Ok(rel) = self.to_rel_path(path) else {
             return false;
         };
-        if rel.is_empty() {
-            return true;
-        }
         matches!(
             self.client.stat(&rel).map(|st| VfsKind::from_raw(st.kind)),
             Ok(VfsKind::Dir)
@@ -523,27 +694,20 @@ impl game_fs::GameFsProvider for UrgalGameFsAdapter {
 
     fn file_len(&self, path: &std::path::Path) -> std::io::Result<u64> {
         let rel = self.to_rel_path(path)?;
-        let st = self.client.stat(&rel).map_err(Self::vfs_err_to_io)?;
+        let st = self.client.stat(&rel).map_err(vfs_err_to_io)?;
         Ok(st.size_bytes)
     }
 
     fn open(&self, path: &std::path::Path) -> std::io::Result<Box<dyn game_fs::ReadSeek>> {
-        let bytes = self.read(path)?;
-        Ok(Box::new(std::io::Cursor::new(bytes)))
+        let rel = self.to_rel_path(path)?;
+        self.client
+            .open(&rel)
+            .map(|reader| Box::new(reader) as Box<dyn game_fs::ReadSeek>)
+            .map_err(vfs_err_to_io)
     }
 
     fn canonicalize(&self, path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
         let rel = self.to_rel_path(path)?;
-        if rel.is_empty() {
-            return Ok(std::path::PathBuf::from(&self.virtual_root));
-        }
-        if self.virtual_root.is_empty() {
-            Ok(std::path::PathBuf::from(rel))
-        } else {
-            Ok(std::path::PathBuf::from(format!(
-                "{}/{rel}",
-                self.virtual_root
-            )))
-        }
+        Ok(self.display_path(&rel))
     }
 }

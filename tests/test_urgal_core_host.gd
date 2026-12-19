@@ -61,18 +61,30 @@ func _test_urgal_core_host() -> void:
 	DirAccess.make_dir_recursive_absolute(game_dir)
 	DirAccess.make_dir_recursive_absolute(save_dir)
 	_write_text(overlay_dir.path_join("game/boot.txt"), "overlay_boot_marker")
+	_write_text(overlay_dir.path_join("slot.txt"), "P")
+	_write_text(save_dir.path_join("slot.txt"), "S")
 
 	host.call("set_overlay_dir", overlay_dir)
 	var ok_create: bool = bool(host.call("create_instance", game_dir, save_dir, 0, 64, 48))
 	assert(ok_create, "create_instance failed: " + String(host.call("get_last_error")))
 	assert(bool(host.call("is_instance_active")), "Instance should be active")
 
-	# Push pointer & key events
+	# Push pointer & key events. Reject values outside the narrower C ABI,
+	# then verify ordinary inputs still reach the same active instance.
+	assert(not bool(host.call("push_input_event", 0, 1, 1e300, 12.0, 0)), "Out-of-range coordinate should be rejected")
+	assert(not bool(host.call("push_input_event", 3, 0x100000000, 0.0, 0.0, 1)), "Out-of-range key should be rejected")
 	assert(bool(host.call("push_input_event", 0, 1, 24.0, 12.0, 0)), "Pointer move failed")
 	assert(bool(host.call("push_input_event", 1, 1, 24.0, 12.0, 1)), "Pointer down failed")
 	assert(bool(host.call("push_input_event", 3, 65, 0.0, 0.0, 1)), "Key down failed")
 
-	# Step virtual clock
+	# Reject invalid millisecond-to-microsecond conversions before stepping
+	# the core; both paths leave frame ownership untouched.
+	var clock_limit := 0x7FFFFFFFFFFFFFFF
+	assert(int(host.call("step", clock_limit, 0)) == -1, "Invalid dt was forwarded to the core")
+	assert(int(host.call("step", 16, clock_limit)) == -1, "Invalid time was forwarded to the core")
+	assert(int(host.call("get_frame_index")) == 0, "Invalid clock arguments should not step")
+	assert(int(host.call("step", 0, 0)) >= 0, "Zero is a valid virtual clock")
+	assert(String(host.call("get_last_error")).is_empty(), "Successful step should clear host diagnostic")
 	var flags: int = int(host.call("step", 16, 1016))
 	assert(flags >= 0, "step failed with status %d" % flags)
 	assert((flags & 1) != 0, "Expected URGAL_STEP_FLAG_FRAME_DIRTY bit")
@@ -93,6 +105,9 @@ func _test_urgal_core_host() -> void:
 	assert(int(host.call("get_framebuffer_height")) == 48, "Expected fb height 48")
 	assert(fb.size() == 64 * 48 * 4, "Unexpected fb byte size: %d" % fb.size())
 	assert(fb[3] == 0xFF, "Expected overlay game/boot.txt to be visible through host VFS (alpha=0xFF)")
+	assert(fb[8] == 0xC3, "Expected a scoped save read/write to select the save root, not the patch")
+	assert(FileAccess.get_file_as_string(save_dir.path_join("slot.txt")) == "New", "Staged save was not published")
+	assert(FileAccess.get_file_as_string(overlay_dir.path_join("slot.txt")) == "P", "Save modified the patch overlay")
 
 	# Render IR JSON & message_box checks (mock core is CPU_FRAMEBUFFER-only)
 	var ir_json: String = String(host.call("acquire_render_ir_json"))
@@ -102,6 +117,8 @@ func _test_urgal_core_host() -> void:
 	# Destroy instance
 	host.call("destroy_instance")
 	assert(not bool(host.call("is_instance_active")), "Instance should be inactive after destroy_instance")
+	assert(int(host.call("get_frame_index")) == 0, "Destroyed instance should not retain the old clock/frame")
+	assert((host.call("acquire_framebuffer_rgba8") as PackedByteArray).is_empty(), "No frame is owned after destroy")
 	_passed_sections += 1
 	print("[PASS] UrgalCoreHost lifecycle, VFS overlay, step, input, audio, framebuffer, IR, destroy")
 

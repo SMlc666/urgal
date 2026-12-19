@@ -5,6 +5,23 @@ extends RefCounted
 const MINUTE_MS := 60000
 const DAYS: PackedInt32Array = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 
+const YEAR_DAYS := 366
+const YEAR_MINUTES := YEAR_DAYS * 1440
+const MONTH_START: PackedInt32Array = [0, 0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335]
+
+static func day_index(month: int, day: int) -> int:
+	return MONTH_START[month] + day - 1
+
+static func day_from_index(index: int) -> Vector2i:
+	for month in range(12, 0, -1):
+		if index >= MONTH_START[month]:
+			return Vector2i(month, index - MONTH_START[month] + 1)
+	return Vector2i(1, 1)
+
+static func cycle_minute(date: Vector4i) -> int:
+	var day := posmod(day_index(date.x, date.y) - MONTH_START[11], YEAR_DAYS)
+	return day * 1440 + date.z * 60 + date.w
+
 static func valid_limit(limit: Vector4i) -> bool:
 	return limit.x >= 1 and limit.x <= 12 and limit.y >= 1 and limit.y <= DAYS[limit.x] \
 		and limit.z >= 0 and limit.z < 24 and limit.w >= 0 and limit.w < 60

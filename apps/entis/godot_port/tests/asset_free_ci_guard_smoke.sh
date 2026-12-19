@@ -25,7 +25,7 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$repo/godot_port/tests"
-cp -- "$runner_source" "$repo/godot_port/tests/run_asset_free_ci_smoke.sh"
+cp -- "$runner_source" "$script_dir/asset_free_checkout_guard.sh" "$repo/godot_port/tests/"
 chmod +x "$repo/godot_port/tests/run_asset_free_ci_smoke.sh"
 git -C "$repo" init -q
 git -C "$repo" config user.name "Asset-free guard smoke"
@@ -111,4 +111,32 @@ expect_guard_rejection \
   "Asset-guard temporary directory must be outside the checkout:" \
   RUNNER_TEMP="$repo"
 
-printf 'PASS asset-free CI guard failure smoke (5 cases)\n'
+: > "$repo/staged-audio.bgm"
+git -C "$repo" add -f staged-audio.bgm
+rm -- "$repo/staged-audio.bgm"
+expect_guard_rejection "index-only protected resource" "Protected game asset suffix in index"
+git -C "$repo" rm --cached -q staged-audio.bgm
+
+mkdir -p "$repo/third_party/siglus_rs" "$repo/native/bin/linux"
+for suffix in bgm pck png mp4 bin so; do
+  marker="$repo/third_party/siglus_rs/generated.$suffix"
+  : > "$marker"
+  expect_guard_rejection "materialized vendor .$suffix" "protected game resource file(s)"
+  rm -- "$marker"
+done
+
+expect_guard_rejection "external original directory" "URGAL_SR_DIR must be empty" URGAL_SR_DIR=/games/sr
+library="$repo/native/bin/linux/liburgal_native.so"
+: > "$library"
+guard="$repo/godot_port/tests/asset_free_checkout_guard.sh"
+if "$guard" "$repo" "$tmp_root" >/dev/null 2>&1; then
+  echo "FAIL source guard accepted an existing native library" >&2
+  exit 1
+fi
+"$guard" --after-build "$repo" "$tmp_root"
+git -C "$repo" add -f native/bin/linux/liburgal_native.so
+expect_guard_rejection "staged native output despite post-build mode" "Protected game asset suffix in index"
+rm -- "$library"
+git -C "$repo" rm --cached -q native/bin/linux/liburgal_native.so
+
+printf 'PASS asset-free CI guard failure smoke (15 cases)\n'

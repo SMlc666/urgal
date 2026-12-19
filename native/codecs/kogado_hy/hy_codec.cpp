@@ -12,6 +12,9 @@ namespace urgal::hy {
 
 namespace {
 
+// Bound single decoded assets and the temporary buffers built from them.
+constexpr size_t MAX_DECODE_BYTES = 128u * 1024u * 1024u;
+
 // Exact 257-entry initial frequency table from SR.exe .data @ 0x005c5320 (sum == 4096)
 constexpr std::array<uint16_t, 257> COCOTTE_INIT_FREQ = {
     1400, 640, 320, 240, 160, 120, 80, 64, 48, 40, 32, 24, 20, 20, 20, 20,
@@ -191,6 +194,7 @@ static std::string to_lower_ascii(const std::string& s) {
 } // namespace
 
 uint16_t crc16(const uint8_t* data, size_t len, uint16_t init) {
+    if (!data) return init;
     uint16_t crc = init;
     for (size_t i = 0; i < len; ++i) {
         crc = static_cast<uint16_t>(CRC_TABLE[(crc ^ data[i]) & 0xFFu] ^ (crc >> 8));
@@ -199,6 +203,7 @@ uint16_t crc16(const uint8_t* data, size_t len, uint16_t init) {
 }
 
 std::vector<uint8_t> not_coding(const uint8_t* src, size_t len) {
+    if (!src || len > MAX_DECODE_BYTES) return {};
     std::vector<uint8_t> out(len);
     for (size_t i = 0; i < len; ++i) {
         out[i] = static_cast<uint8_t>(src[i] ^ 0xFFu);
@@ -208,7 +213,7 @@ std::vector<uint8_t> not_coding(const uint8_t* src, size_t len) {
 
 std::vector<uint8_t> cocotte_decode(const uint8_t* data, size_t total_in, size_t expected_size) {
     std::vector<uint8_t> out;
-    if (!data || total_in == 0 || expected_size == 0) {
+    if (!data || total_in == 0 || expected_size == 0 || expected_size > MAX_DECODE_BYTES) {
         return out;
     }
     out.reserve(expected_size);
@@ -221,11 +226,12 @@ std::vector<uint8_t> cocotte_decode(const uint8_t* data, size_t total_in, size_t
     std::vector<uint32_t> T;
     size_t pos = 0;
 
-    while (pos + 4 <= total_in && out.size() < expected_size) {
+    while (total_in - pos >= 4 && out.size() < expected_size) {
         uint16_t blk_len = read_u16_le(data + pos);
         uint16_t orig_len = read_u16_le(data + pos + 2);
-        if (blk_len < 4 || pos + blk_len > total_in) {
-            break;
+        if (blk_len < 4 || blk_len > total_in - pos || orig_len == 0 ||
+            orig_len > expected_size - out.size()) {
+            return {};
         }
         const uint8_t* blk = data + pos;
         pos += blk_len;
@@ -240,7 +246,7 @@ std::vector<uint8_t> cocotte_decode(const uint8_t* data, size_t total_in, size_t
         } else {
             const uint8_t* src = blk + 4;
             const size_t src_len = blk_len - 4;
-            if (src_len < 2) break;
+            if (src_len < 2) return {};
 
             size_t spos = 2;
             uint8_t buf_byte = src[1];
@@ -282,7 +288,7 @@ std::vector<uint8_t> cocotte_decode(const uint8_t* data, size_t total_in, size_t
             }
         }
 
-        if (buf.size() < 2) break;
+        if (buf.size() != stage1_len) return {};
 
         // Stage 2: Persistent Inverse MTF
         for (size_t i = 0; i < buf.size(); ++i) {
@@ -299,7 +305,7 @@ std::vector<uint8_t> cocotte_decode(const uint8_t* data, size_t total_in, size_t
         uint16_t primary = read_u16_le(buf.data());
         const uint8_t* L = buf.data() + 2;
         const size_t n = buf.size() - 2;
-        if (primary >= n) break;
+        if (primary >= n) return {};
 
         std::array<uint32_t, 256> counts{};
         for (size_t i = 0; i < n; ++i) counts[L[i]]++;
@@ -317,20 +323,20 @@ std::vector<uint8_t> cocotte_decode(const uint8_t* data, size_t total_in, size_t
             T[--cum[b]] = static_cast<uint32_t>(i);
         }
 
-        const size_t need = std::min<size_t>(orig_len, expected_size - out.size());
         uint32_t idx = T[primary];
-        for (size_t i = 0; i < need; ++i) {
+        for (size_t i = 0; i < orig_len; ++i) {
             out.push_back(L[idx]);
             idx = T[idx];
         }
     }
 
+    if (out.size() != expected_size) return {};
     return out;
 }
 
 std::vector<uint8_t> mariel_decode(const uint8_t* src, size_t n, size_t expected_size) {
     std::vector<uint8_t> out;
-    if (!src || expected_size == 0) return out;
+    if (!src || expected_size == 0 || expected_size > MAX_DECODE_BYTES) return out;
     out.reserve(expected_size);
 
     size_t pos = 0;
@@ -340,7 +346,7 @@ std::vector<uint8_t> mariel_decode(const uint8_t* src, size_t n, size_t expected
 
     while (out.size() < expected_size && pos < n) {
         if (bit_idx == 0) {
-            if (pos + 4 > n) break;
+            if (n - pos < 4) break;
             flags = read_u32_le(src + pos);
             pos += 4;
             mask = 0x80000000u;
@@ -356,7 +362,7 @@ std::vector<uint8_t> mariel_decode(const uint8_t* src, size_t n, size_t expected
 
             uint32_t length = 0;
             if (len_nib == 0x0Fu) {
-                if (pos + 2 > n) break;
+                if (n - pos < 2) break;
                 length = read_u16_le(src + pos);
                 pos += 2;
             } else if (len_nib == 0x0Eu) {
@@ -539,34 +545,39 @@ std::vector<uint8_t> range_encode(const uint8_t* data, size_t len) {
 
 std::vector<uint8_t> range_decode(const uint8_t* src, size_t n, size_t expected_size) {
     constexpr uint32_t BOTTOM_VALUE = 0x00800000u;
+    constexpr size_t MAX_FRAMED_INPUT = 0xffffffu; // 24-bit byte-count footer.
+    if (!src || n < 5 || n > MAX_FRAMED_INPUT || expected_size == 0 || expected_size > MAX_DECODE_BYTES)
+        return {};
+    const size_t framed_size = (size_t(src[n - 3]) << 16) | (size_t(src[n - 2]) << 8) | src[n - 1];
+    if (framed_size != n) return {};
+
     std::vector<uint8_t> out;
-    if (!src || n < 2 || expected_size == 0) return out;
     out.reserve(expected_size);
-
     QsModel qsm;
-    // Skip leading init byte emitted by SR.exe start_encoding (matches cocotte_decode).
-    size_t pos = 1;
-    auto next_byte = [&]() -> uint8_t {
-        return (pos < n) ? src[pos++] : 0;
-    };
-
-    uint8_t buf = next_byte();
+    // Skip the leading byte emitted by start_encoding. Actual input bytes,
+    // including the bounded format footer, are available during renormalization.
+    size_t pos = 2;
+    uint8_t buf = src[1];
     uint32_t low = buf >> 1;
     uint32_t rng = 0x80u;
 
-    while (out.size() < expected_size) {
+    while (true) {
         while (rng <= BOTTOM_VALUE) {
+            if (pos == n) return {}; // Truncated range stream. Never synthesize bytes.
             low = (low << 8) | ((static_cast<uint32_t>(buf) << 7) & 0xFFu);
-            buf = next_byte();
+            buf = src[pos++];
             low |= (buf >> 1);
             rng <<= 8;
         }
-        uint32_t r = rng >> 12;
-        if (r == 0) break;
-        uint32_t tmp = low / r;
-        uint32_t cf = (tmp >= 0x1000u) ? 0xFFFu : tmp;
-        int sym = qsm.get_sym(cf);
-        if (sym == 0x100) break;
+        const uint32_t r = rng >> 12;
+        if (r == 0) return {};
+        const uint32_t cf = std::min(low / r, 0xFFFu);
+        const int sym = qsm.get_sym(cf);
+        if (sym == 0x100) {
+            if (out.size() != expected_size) return {};
+            return out;
+        }
+        if (out.size() == expected_size) return {};
         out.push_back(static_cast<uint8_t>(sym));
         uint32_t sy_f = 0, lt_f = 0;
         qsm.get_freq(sym, sy_f, lt_f);
@@ -578,7 +589,6 @@ std::vector<uint8_t> range_decode(const uint8_t* src, size_t n, size_t expected_
         }
         qsm.update(sym);
     }
-    return out;
 }
 
 // Fast equivalent of HyAudioManager's mono WAVE_FORMAT_ADPCM loop.
@@ -633,24 +643,31 @@ Adp1Result decode_adp1(const uint8_t* data, size_t len) {
     res.sample_rate = read_u32_le(data + 8);
     res.channels = read_u32_le(data + 12);
     const uint8_t* payload = data + 16;
-    const size_t payload_len = len - 16;
+    if (res.channels != 1 && res.channels != 2) return res;
+    // The ADP1 count is frames per channel. Keep legal prefix reads while
+    // ignoring storage padding and the unused high nibble of odd mono data.
+    const uint64_t input_needed = res.channels == 1 ? (uint64_t(res.num_samples) + 1) / 2 : res.num_samples;
+    const size_t payload_len = static_cast<size_t>(std::min<uint64_t>(len - 16, input_needed));
+    if (payload_len > MAX_DECODE_BYTES / 2 / sizeof(int16_t)) return res;
+    const size_t sample_count = static_cast<size_t>(std::min<uint64_t>(
+        uint64_t(res.num_samples) * res.channels, payload_len * 2));
+    res.pcm.reserve(sample_count);
 
     if (res.channels == 1) {
-        res.pcm.reserve(payload_len * 2);
         int32_t pred = 0;
         int32_t idx = 0;
         for (size_t i = 0; i < payload_len; ++i) {
             uint8_t b = payload[i];
             int nibs[2] = { b & 0x0F, (b >> 4) & 0x0F };
             for (int nib : nibs) {
+                if (res.pcm.size() == sample_count) break;
                 pred += MSM6258_STEP_TABLE[idx] * MSM6258_DELTA_MUL[nib];
                 pred = std::clamp(pred, -32768, 32767);
                 idx = std::clamp(idx + MSM6258_INDEX_DELTA[nib], 0, 48);
                 res.pcm.push_back(static_cast<int16_t>(pred));
             }
         }
-    } else if (res.channels == 2) {
-        res.pcm.reserve(payload_len * 2);
+    } else {
         int32_t p0 = 0, p1 = 0;
         int32_t i0 = 0, i1 = 0;
         for (size_t i = 0; i < payload_len; ++i) {
@@ -767,8 +784,12 @@ std::vector<uint8_t> HyPackArchive::read_entry(const HyPackEntry& entry, bool ve
         if (err_out) *err_out = "Failed to reopen archive";
         return {};
     }
-    if (entry.offset > f->length || entry.psize > f->length - entry.offset ||
-        !f->seek(entry.offset)) return {};
+    if (entry.psize > MAX_DECODE_BYTES || entry.usize > MAX_DECODE_BYTES ||
+        entry.offset > f->length || entry.psize > f->length - entry.offset ||
+        !f->seek(entry.offset)) {
+        if (err_out) *err_out = "HyPack entry exceeds archive or decode bounds";
+        return {};
+    }
     std::vector<uint8_t> raw(entry.psize);
     if (f->read(raw.data(), raw.size()) != raw.size()) {
         if (err_out) *err_out = "Truncated entry payload";
@@ -840,6 +861,7 @@ size_t urgal_hy_mariel_decode(const uint8_t* src, size_t src_len, uint8_t* dst, 
 }
 
 void urgal_hy_not_coding(const uint8_t* src, size_t len, uint8_t* dst) {
+    if (!src || !dst) return;
     for (size_t i = 0; i < len; ++i) dst[i] = static_cast<uint8_t>(src[i] ^ 0xFFu);
 }
 

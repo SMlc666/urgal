@@ -4,10 +4,10 @@ extends RefCounted
 var root_dir: String = "user://urgal_saves"
 var game_id: String = "default"
 
-func configure(p_game_id: String, p_root_dir: String = "user://urgal_saves") -> void:
+func configure(p_game_id: String, p_root_dir: String = "user://urgal_saves") -> Error:
 	game_id = _sanitize_id(p_game_id)
 	root_dir = p_root_dir.rstrip("/")
-	DirAccess.make_dir_recursive_absolute(get_game_dir())
+	return DirAccess.make_dir_recursive_absolute(get_game_dir())
 
 func get_game_dir() -> String:
 	return root_dir + "/" + game_id
@@ -15,32 +15,77 @@ func get_game_dir() -> String:
 func get_file_path(filename: String) -> String:
 	return get_game_dir() + "/" + filename.get_file()
 
+## Replace a fully written file without ever removing the destination first.
+## Windows Godot 4.7 DirAccess.rename removes the destination before MoveFileW.
+## The native operation must therefore replace in one move, or fail closed.
+static func replace_prepared_file(from: String, to: String) -> Error:
+	if OS.get_name() != "Windows":
+		return DirAccess.rename_absolute(from, to)
+	if not ClassDB.class_exists("UrgalCoreHost") \
+			or not ClassDB.class_has_method("UrgalCoreHost", "replace_file_same_fs"):
+		return ERR_UNAVAILABLE
+	return ClassDB.class_call_static("UrgalCoreHost", "replace_file_same_fs", ProjectSettings.globalize_path(from),
+		ProjectSettings.globalize_path(to))
+
+
 func write_bytes_atomic(filename: String, data: PackedByteArray) -> Error:
-	DirAccess.make_dir_recursive_absolute(get_game_dir())
-	var target := get_file_path(filename)
-	var tmp := target + ".tmp"
+	if filename.is_empty() or filename != filename.get_file() or filename in [".", ".."] \
+			or filename.contains("\\"):
+		return ERR_INVALID_PARAMETER
+	var folder := get_game_dir()
+	var err := DirAccess.make_dir_recursive_absolute(folder)
+	if err != OK:
+		return err
+	# Reserve an exclusive direct child directory on the target filesystem.
+	# Native replacement also checks the .urgal-save-*/payload.tmp scope.
+	# Opening a predictable .tmp with WRITE could truncate another writer.
+	var staging := ""
+	for attempt in range(8):
+		var candidate := folder.path_join(".urgal-save-%d-%d-%d-%d" % [
+			OS.get_process_id(), get_instance_id(), Time.get_ticks_usec(), attempt])
+		err = DirAccess.make_dir_absolute(candidate)
+		if err == OK:
+			staging = candidate
+			break
+		if err != ERR_ALREADY_EXISTS:
+			return err
+	if staging.is_empty():
+		return ERR_CANT_CREATE
+	var tmp := staging.path_join("payload.tmp")
 	var f := FileAccess.open(tmp, FileAccess.WRITE)
 	if f == null:
-		return FileAccess.get_open_error()
-	f.store_buffer(data)
-	f.flush()
-	f.close()
-	var err := DirAccess.rename_absolute(tmp, target)
-	if err != OK:
-		var f2 := FileAccess.open(target, FileAccess.WRITE)
-		if f2 == null:
-			return FileAccess.get_open_error()
-		f2.store_buffer(data)
-		f2.flush()
-		f2.close()
-		DirAccess.remove_absolute(tmp)
-	return OK
+		err = FileAccess.get_open_error()
+		if err == OK:
+			err = ERR_CANT_OPEN
+	else:
+		var stored := f.store_buffer(data)
+		f.flush()
+		err = f.get_error()
+		f.close()
+		# Godot flush/close return void. Check the closed file as well, since
+		# an OS short write can show up only when the buffer gets flushed.
+		if err == OK and (not stored or FileAccess.get_size(tmp) != data.size()):
+			err = ERR_FILE_CANT_WRITE
+	if err == OK:
+		err = replace_prepared_file(tmp, get_file_path(filename))
+	if FileAccess.file_exists(tmp) and DirAccess.remove_absolute(tmp) != OK:
+		push_warning("Could not remove an uncommitted save payload")
+	if DirAccess.remove_absolute(staging) != OK:
+		push_warning("Could not remove an empty save staging directory")
+	return err
 
-func read_bytes(filename: String) -> PackedByteArray:
-	var target := get_file_path(filename)
-	if not FileAccess.file_exists(target):
+
+func read_bytes(filename: String, max_bytes: int = -1) -> PackedByteArray:
+	var f := FileAccess.open(get_file_path(filename), FileAccess.READ)
+	if f == null:
 		return PackedByteArray()
-	return FileAccess.get_file_as_bytes(target)
+	var length := f.get_length()
+	if max_bytes >= 0 and length > max_bytes:
+		f.close()
+		return PackedByteArray()
+	var bytes := f.get_buffer(length)
+	f.close()
+	return bytes if bytes.size() == length else PackedByteArray()
 
 func has_file(filename: String) -> bool:
 	return FileAccess.file_exists(get_file_path(filename))

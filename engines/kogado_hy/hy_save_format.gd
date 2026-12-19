@@ -11,6 +11,15 @@ extends RefCounted
 ## - Urgal SR%02d.sav: URHY envelope containing the native slot and VM resume state.
 
 const SAVE_MAGIC := "SR10"
+# Same system state, but a distinct/versioned port envelope for wide PCs.
+# Stock SR10 readers only understand four-byte (u16, u16) interval pairs.
+const WIDE_SYSTEM_MAGIC := "URS1"
+const MAX_SYSTEM_RAW_SIZE := 8 * 1024 * 1024
+const MAX_RANGE_BYTES := 0xffffff
+const MAX_SYSTEM_FILE_SIZE := 8 + MAX_RANGE_BYTES
+const MAX_NATIVE_SLOT_SIZE := 4 + MAX_RANGE_BYTES
+const MAX_READ_SCRIPTS := 65536
+const MAX_READ_INTERVALS := 262144
 const SYS_STRUCT_SIZE := 0x3470
 const SNAPSHOT_SIZE := 0xE888
 const SLOT_RAW_SIZE := 0x1D110
@@ -63,13 +72,17 @@ static func build_srsys(
 			sys_buf[0x3458 + tid] = 1
 
 	var rt := _serialize_read_intervals(read_intervals)
+	if rt.is_empty():
+		return PackedByteArray()
 	var raw := PackedByteArray()
 	raw.append_array(sys_buf)
-	raw.append_array(rt)
+	raw.append_array(rt.bytes)
 
 	var comp: PackedByteArray = codec.call("range_encode", raw)
+	if not _valid_range_payload(comp, 0):
+		return PackedByteArray()
 	var out := PackedByteArray()
-	out.append_array(SAVE_MAGIC.to_ascii_buffer())
+	out.append_array((WIDE_SYSTEM_MAGIC if rt.wide else SAVE_MAGIC).to_ascii_buffer())
 	var sz_hdr := PackedByteArray()
 	sz_hdr.resize(4)
 	sz_hdr.encode_u32(0, raw.size())
@@ -79,13 +92,19 @@ static func build_srsys(
 
 
 static func parse_srsys(codec: Object, blob: PackedByteArray) -> Dictionary:
-	if blob.size() < 8 or blob.slice(0, 4).get_string_from_ascii() != SAVE_MAGIC:
+	if blob.size() < 8:
+		return {"ok": false}
+	var magic := blob.slice(0, 4).get_string_from_ascii()
+	if magic not in [SAVE_MAGIC, WIDE_SYSTEM_MAGIC] or not _valid_range_payload(blob, 8):
 		return {"ok": false}
 	var raw_size := blob.decode_u32(4)
-	if raw_size < SYS_STRUCT_SIZE:
+	if raw_size < SYS_STRUCT_SIZE or raw_size > MAX_SYSTEM_RAW_SIZE:
 		return {"ok": false}
 	var raw: PackedByteArray = codec.call("range_decode", blob.slice(8), raw_size)
 	if raw.size() != raw_size:
+		return {"ok": false}
+	var rt := _parse_read_intervals(raw.slice(SYS_STRUCT_SIZE), magic == WIDE_SYSTEM_MAGIC)
+	if not rt.ok:
 		return {"ok": false}
 
 	var sys_global_flags: Dictionary = {}
@@ -116,7 +135,6 @@ static func parse_srsys(codec: Object, blob: PackedByteArray) -> Dictionary:
 	for tid in range(1, 21):
 		if 0x3458 + tid < raw.size() and raw[0x3458 + tid] != 0:
 			unlocked_bgm.append(tid)
-	var rt := _parse_read_intervals(raw.slice(SYS_STRUCT_SIZE))
 	return {
 		"ok": true,
 		"raw_size": raw_size,
@@ -125,7 +143,7 @@ static func parse_srsys(codec: Object, blob: PackedByteArray) -> Dictionary:
 		"cg_ids": cg_ids,
 		"unlocked_bgm": unlocked_bgm,
 		"high_scores": high_scores,
-		"read_intervals": rt,
+		"read_intervals": rt.intervals,
 	}
 
 
@@ -380,6 +398,7 @@ const CHECKPOINT_VERSION := 1
 const HEADER_SIZE := 16
 const DIGEST_SIZE := 32
 const MAX_STATE_SIZE := 16 * 1024 * 1024
+const MAX_CHECKPOINT_SIZE := HEADER_SIZE + MAX_NATIVE_SLOT_SIZE + MAX_STATE_SIZE + DIGEST_SIZE
 
 
 static func slot_digest(raw: PackedByteArray) -> PackedByteArray:
@@ -391,15 +410,21 @@ static func slot_digest(raw: PackedByteArray) -> PackedByteArray:
 
 static func _valid_payload_sizes(native_size: int, state_size: int) -> bool:
 	# The native range stream ends with a 24-bit encoded byte count.
-	return native_size >= 7 and native_size <= 4 + 0xffffff and state_size > 0 and state_size <= MAX_STATE_SIZE
+	return native_size >= 7 and native_size <= MAX_NATIVE_SLOT_SIZE and state_size > 0 and state_size <= MAX_STATE_SIZE
+
+
+static func _valid_range_payload(blob: PackedByteArray, prefix_size: int) -> bool:
+	# The encoder writes the total compressed byte count in its final three
+	# bytes. Reject incomplete framing before copying its payload or allocating
+	# a decoded buffer; the native decoder also verifies the EOS symbol.
+	var n := blob.size()
+	var count := n - prefix_size
+	return count >= 3 and count <= MAX_RANGE_BYTES \
+		and (blob[n - 3] << 16 | blob[n - 2] << 8 | blob[n - 1]) == count
 
 
 static func _valid_native_payload(slot: PackedByteArray) -> bool:
-	# range_decode zero-fills past EOF. An intact outer digest alone does
-	# not prove that the inner stream was complete when it was packed.
-	var n := slot.size()
-	return n >= 7 and slot.slice(0, 4) == SAVE_MAGIC.to_ascii_buffer() \
-		and (slot[n - 3] << 16 | slot[n - 2] << 8 | slot[n - 1]) == n - 4
+	return slot.slice(0, 4) == SAVE_MAGIC.to_ascii_buffer() and _valid_range_payload(slot, 4)
 
 
 static func pack_checkpoint(native_slot: PackedByteArray, state: PackedByteArray) -> PackedByteArray:
@@ -437,7 +462,7 @@ static func parse_slot(codec: Object, blob: PackedByteArray, with_text: bool = f
 		if checkpoint.is_empty():
 			return {"ok": false}
 		blob = checkpoint.native_slot
-	if blob.size() < 4 or blob.slice(0, 4).get_string_from_ascii() != SAVE_MAGIC:
+	if not _valid_native_payload(blob):
 		return {"ok": false}
 	var raw: PackedByteArray = codec.call("range_decode", blob.slice(4), SLOT_RAW_SIZE)
 	if raw.size() != SLOT_RAW_SIZE:
@@ -451,11 +476,8 @@ static func parse_slot(codec: Object, blob: PackedByteArray, with_text: bool = f
 		return {"ok": false}
 	var choices := PackedStringArray()
 	var map_enabled: Array[bool] = []
-	if with_text or raw[0] in [ResumeKind.CHOICE, ResumeKind.MAP]:
-		# 4BFA30 writes a 24-bit compressed length. range_decode otherwise
-		# supplies zeros after EOF and can return a full-size truncated slot.
-		if not _valid_native_payload(blob) or raw[0xDB1] > 1:
-			return {"ok": false}
+	if raw[0xDB1] > 1:
+		return {"ok": false}
 	if raw[0] == ResumeKind.MAP:
 		# 405904/405914: caller's 76/77 register, not the requested map tag.
 		if raw.decode_s32(0x13B8) < 0 or raw.decode_s32(0x13B8) > 5:
@@ -544,52 +566,88 @@ static func parse_slot(codec: Object, blob: PackedByteArray, with_text: bool = f
 	}
 
 
-static func _serialize_read_intervals(scripts_dict: Dictionary) -> PackedByteArray:
-	var body := PackedByteArray()
+static func _serialize_read_intervals(scripts_dict: Dictionary) -> Dictionary:
+	if scripts_dict.size() > MAX_READ_SCRIPTS:
+		return {}
+	var wide := false
+	var pairs := 0
+	for sid in scripts_dict:
+		if not sid is int or sid < 0 or sid > 0xffffffff or not scripts_dict[sid] is Array:
+			return {}
+		var ivs: Array = scripts_dict[sid]
+		if ivs.size() > MAX_READ_INTERVALS - pairs:
+			return {}
+		pairs += ivs.size()
+		for iv in ivs:
+			if not iv is Array or iv.size() != 2 or not iv[0] is int or not iv[1] is int \
+					or iv[0] < 0 or iv[1] < iv[0] or iv[1] > 0xffffffff:
+				return {}
+			wide = wide or iv[1] > 0xffff
+	var stride := 8 if wide else 4
+	var total := 8 + scripts_dict.size() * 12 + pairs * stride
+	if total > MAX_SYSTEM_RAW_SIZE - SYS_STRUCT_SIZE:
+		return {}
+	var out := PackedByteArray()
+	if out.resize(total) != OK:
+		return {}
+	out.encode_u32(0, total)
+	out.encode_u32(4, scripts_dict.size())
+	var off := 8
 	var keys := scripts_dict.keys()
 	keys.sort()
 	for sid in keys:
 		var ivs: Array = scripts_dict[sid]
-		var hdr := PackedByteArray()
-		hdr.resize(12)
-		hdr.encode_u32(0, ivs.size() * 4)
-		hdr.encode_u32(4, int(sid))
-		hdr.encode_u32(8, 0)
-		body.append_array(hdr)
+		out.encode_u32(off, ivs.size() * stride)
+		out.encode_u32(off + 4, sid)
+		out.encode_u32(off + 8, 0)
+		off += 12
 		for iv in ivs:
-			var pair := PackedByteArray()
-			pair.resize(4)
-			pair.encode_u16(0, int(iv[0]))
-			pair.encode_u16(2, int(iv[1]))
-			body.append_array(pair)
-	var out := PackedByteArray()
-	out.resize(8)
-	out.encode_u32(0, 8 + body.size())
-	out.encode_u32(4, keys.size())
-	out.append_array(body)
-	return out
+			if wide:
+				out.encode_u32(off, iv[0])
+				out.encode_u32(off + 4, iv[1])
+			else:
+				out.encode_u16(off, iv[0])
+				out.encode_u16(off + 2, iv[1])
+			off += stride
+	return {"bytes": out, "wide": wide}
 
 
-static func _parse_read_intervals(data: PackedByteArray) -> Dictionary:
+static func _parse_read_intervals(data: PackedByteArray, wide: bool) -> Dictionary:
 	var out := {}
-	if data.size() < 8:
-		return out
+	if data.is_empty() and not wide:
+		return {"ok": true, "intervals": out}
+	if data.size() < 8 or data.decode_u32(0) != data.size():
+		return {"ok": false}
 	var script_cnt := data.decode_u32(4)
+	@warning_ignore("integer_division")
+	if script_cnt > MAX_READ_SCRIPTS or script_cnt > (data.size() - 8) / 12:
+		return {"ok": false}
+	var stride := 8 if wide else 4
 	var off := 8
-	for _i in range(script_cnt):
-		if off + 12 > data.size():
-			break
+	var pair_count := 0
+	for _i in script_cnt:
+		if off > data.size() - 12:
+			return {"ok": false}
 		var ibytes := data.decode_u32(off)
 		var sid := data.decode_u32(off + 4)
 		off += 12
+		if ibytes % stride != 0 or ibytes > data.size() - off or out.has(sid):
+			return {"ok": false}
+		@warning_ignore("integer_division")
+		var count := ibytes / stride
+		if count > MAX_READ_INTERVALS - pair_count:
+			return {"ok": false}
+		pair_count += count
 		var ivs: Array = []
-		for _j in range(ibytes / 4):
-			if off + 4 > data.size():
-				break
-			ivs.append([data.decode_u16(off), data.decode_u16(off + 2)])
-			off += 4
+		for _j in count:
+			var first := data.decode_u32(off) if wide else data.decode_u16(off)
+			var last := data.decode_u32(off + 4) if wide else data.decode_u16(off + 2)
+			if last < first:
+				return {"ok": false}
+			ivs.append([first, last])
+			off += stride
 		out[sid] = ivs
-	return out
+	return {"ok": off == data.size(), "intervals": out}
 
 
 static func _calendar_remainder(raw: PackedByteArray) -> int:

@@ -143,6 +143,21 @@ func legacy(p: KogadoHyMainPlayer, profile: String) -> void:
 		and p.engine.vm.message_buffer.is_empty(), "native click does not invent Urgal fields")
 
 
+func check_native_truncation(codec: Object) -> void:
+	var raw := HySaveFormat._build_default_snapshot()
+	raw.append_array(HySaveFormat._build_default_snapshot())
+	for kind in [HySaveFormat.ResumeKind.CLICK, HySaveFormat.ResumeKind.CHOICE,
+			HySaveFormat.ResumeKind.MAP, HySaveFormat.ResumeKind.RHYTHM_RETURN]:
+		raw[0] = kind
+		raw[0xDB0] = 0
+		var slot := "SR10".to_ascii_buffer()
+		slot.append_array(codec.call("range_encode", raw))
+		check(HySaveFormat.parse_slot(codec, slot, true).get("ok", false),
+			"complete kind %d is accepted" % kind)
+		check(not HySaveFormat.parse_slot(codec, slot.slice(0, slot.size() - 1)).get("ok", false),
+			"uniform truncation rejection for kind %d" % kind)
+
+
 func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
 	if args.size() == 2 and args[0] == "cold":
@@ -178,8 +193,9 @@ func _initialize() -> void:
 	clean(p.saves)
 	p.saves.configure(id + "_old", "user://regression")
 	legacy(p, id + "_migrated")
+	check_native_truncation(p.engine.codec)
 	clean(p.saves)
 	dispose(p)
 	if failures == 0:
-		print("PASS hy_portable_save: new and migrated slots each resumed cold from one file")
+		print("PASS hy_portable_save: cold resume and uniform native slot truncation rejection")
 	quit(1 if failures else 0)

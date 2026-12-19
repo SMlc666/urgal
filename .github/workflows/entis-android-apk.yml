@@ -22,7 +22,7 @@ jobs:
       YOSUGA_GAME_DIR: ''
       YOSUGA_BUILD_JOBS: '3'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
 
@@ -67,7 +67,7 @@ jobs:
         working-directory: apps/entis/godot_port
         run: |
           set -euo pipefail
-          ./tests/asset_free_checkout_guard.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          ./tests/asset_free_checkout_guard.sh --after-build "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
           python3 ../../../tools/prepare_entis.py --check
           export XDG_CONFIG_HOME="$RUNNER_TEMP/entis-config" XDG_DATA_HOME="$RUNNER_TEMP/entis-data"
           mkdir -p "$XDG_CONFIG_HOME/godot"

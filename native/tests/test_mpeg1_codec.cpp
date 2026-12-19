@@ -1,11 +1,14 @@
 #include "../codecs/mpeg1/mpeg1_decoder.hpp"
 #include "../codecs/mpeg1/mpeg1_kernels.hpp"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -172,8 +175,31 @@ static double compute_psnr_rgba(const uint8_t* a, const uint8_t* b, size_t pixel
     return 10.0 * std::log10((255.0 * 255.0) / mse);
 }
 
+static bool test_mp2_saturation() {
+    std::array<float, 1024> signal{};
+    std::array<float, 512> window{};
+    std::fill_n(window.begin(), 32, 1.0f);
+    signal[0] = std::numeric_limits<float>::infinity();
+    signal[1] = -std::numeric_limits<float>::infinity();
+    signal[2] = std::numeric_limits<float>::quiet_NaN();
+    signal[3] = 1.5f;
+    signal[4] = -1.5f;
+    signal[5] = 0.5f / 32768.0f;
+    signal[6] = -0.5f / 32768.0f;
+    constexpr std::array<int16_t, 7> expected{32767, -32768, 0, 32767, -32768, 1, -1};
+    std::array<int16_t, 32> scalar{}, dispatched{};
+    scalar_mp2_synth_32(signal.data(), window.data(), scalar.data(), 1);
+    mp2_synth_32(signal.data(), window.data(), dispatched.data(), 1);
+    if (scalar != dispatched || !std::equal(expected.begin(), expected.end(), scalar.begin())) {
+        std::fprintf(stderr, "[FAIL] MP2 saturating float-to-PCM conversion\n");
+        return false;
+    }
+    std::printf("[PASS] MP2 finite saturation, non-finite policy and signed half rounding\n");
+    return true;
+}
+
 int main(int argc, char** argv) {
-    if (test_kernel_parity() != 0 || test_mp2_impulse() != 0) return 1;
+    if (test_kernel_parity() != 0 || test_mp2_impulse() != 0 || !test_mp2_saturation()) return 1;
 
     if (argc < 2) {
         std::printf("No SROP.mpg path given; kernel parity passed.\n");

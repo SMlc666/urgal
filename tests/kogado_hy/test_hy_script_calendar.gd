@@ -205,6 +205,37 @@ func _pure() -> void:
 		_expect(vm._calendar_now()==Vector4i(1,1,row[1],row[2]) and vm.calendar_remainder_ms==0,
 			"absolute TIME %d independently applies legal components and does not touch date" % row[0])
 
+	var civil := SR01ScriptVM.new()
+	civil.date_month = 11
+	civil.date_day = 1
+	civil._add_days(HyScriptCalendar.YEAR_DAYS * 1000000000 + 1)
+	_expect(civil._calendar_now() == Vector4i(11, 2, 0, 0), "huge day deltas fold in the authored year")
+	civil._add_minutes(-HyScriptCalendar.YEAR_MINUTES * 1000000000 - 1)
+	_expect(civil._calendar_now() == Vector4i(11, 1, 23, 59), "signed huge minute carry is exact")
+	civil.set_calendar_time(0, 0)
+	civil.calendar_limit = Vector4i(11, 2, 12, 0)
+	civil._add_script_time(-1)
+	_expect(civil._calendar_now() == civil.calendar_limit and civil.calendar_remainder_ms == 0,
+		"backward November wrap reaches the first forbidden minute and clears the remainder")
+	civil.date_month = 10
+	civil.date_day = 31
+	civil.set_calendar_time(23, 59)
+	civil.calendar_limit = Vector4i(10, 31, 23, 59)
+	civil._add_script_time(60001)
+	_expect(civil._calendar_now() == Vector4i(11, 1, 0, 0) and civil.calendar_remainder_ms == 1,
+		"no minute is forbidden at the inclusive cycle-end cap")
+
+	civil.calendar_limit = Vector4i.ZERO
+	civil.date_month = 2
+	civil.date_day = 28
+	civil._add_days(1)
+	_expect(civil._calendar_now() == Vector4i(2, 29, 0, 0), "authored February includes leap day")
+	civil._add_days(1)
+	_expect(civil._calendar_now() == Vector4i(3, 1, 0, 0), "leap day rolls into March")
+	civil._add_days(-1)
+	_expect(civil._calendar_now() == Vector4i(2, 29, 0, 0), "negative carry restores the leap day")
+
+
 func _run() -> void:
 	_pure()
 	var authored := PackedByteArray([0x81,0x40,0x81,0x40,0x81,0x40])
@@ -296,6 +327,8 @@ func _run() -> void:
 	for name in p.saves.list_files():
 		DirAccess.remove_absolute(p.saves.get_file_path(name))
 	DirAccess.remove_absolute(p.saves.get_game_dir())
+	if p.audio_mgr.get_parent() == null:
+		p.audio_mgr.free()
 	p.free()
 	print("SCRIPT_CALENDAR failures=",failures)
 	quit(1 if failures else 0)
