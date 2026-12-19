@@ -56,14 +56,36 @@ function setup(overrides = {}, alter = () => {}) {
         platform:'windows',arch:'ia32',pointerSize:4,
         findModuleByAddress: p => p.toUInt32() === 0x1200ac44 ?
             {name:'dinput.dll',path:'C:\\Windows\\SysWOW64\\dinput.dll'} : null};
-    const mutation = {Process: PROCESS, installPath: PATH, byte, word, role};
+    const nonce = '0123456789abcdef'.repeat(2);
+    const calls = [];
+    const mutation = {Process: PROCESS, installPath: PATH, byte, word, role,
+        timedTrial: undefined, qpf: 10000000n, samples: [9007199254740993n, 9007199254741003n]};
+    PROCESS.getModuleByName = name => {
+        assert.equal(name, 'kernel32.dll');
+        return {getExportByName: name => name};
+    };
     alter(mutation);
     const v = {Process:mutation.Process, ptr, rpc:{},
+        Memory: {alloc(n) { assert.equal(n, 8); return {readS64() { return this.value; }}; }},
+        NativeFunction: function(address, result, args, options) {
+            assert.equal(result, 'int'); assert.deepEqual([...args], ['pointer']);
+            assert.equal(options.abi, 'stdcall');
+            assert.equal(options.scheduling, 'exclusive');
+            assert.equal(options.traps, 'none');
+            if (address === 'QueryPerformanceFrequency')
+                return slot => { calls.push('frequency'); slot.value = mutation.qpf; return +!mutation.qpfFailure; };
+            assert.equal(address, 'QueryPerformanceCounter');
+            return slot => {
+                calls.push([num(UNIT + 0x2018), num(CHART + 0x18), num(UNIT + 0x1c8c + lane * 4)]);
+                slot.value = mutation.samples.shift();
+                return +(slot.value !== undefined);
+            };
+        },
         Interceptor:{attach(p, h) { hooks.set(p.toUInt32(),h); return {detach:() => hooks.delete(p.toUInt32())}; },
                      flush() {}},
         send: x => results.push(JSON.parse(JSON.stringify(x)))};
     vm.runInNewContext(source,v);
-    const installed = v.rpc.exports.install(mutation.installPath, role);
+    const installed = v.rpc.exports.install(mutation.installPath, role, mutation.timedTrial);
     word(0x5dc750,0x5882d0); word(0x5882d0,UNIT); word(UNIT,0x589a78);
     byte(UNIT+0x135,3); byte(UNIT+0x224,0); byte(UNIT+0x225,0); word(UNIT+0x238,0);
     word(UNIT+0xbe0,CHART); word(UNIT+0xbe4,2); word(UNIT+0x229,0x454b4146);
@@ -129,7 +151,7 @@ function setup(overrides = {}, alter = () => {}) {
         endFrame();
     }
     return {start,frame,enter,key,miss,results,word,byte,prerun,installed,progress:v.rpc.exports.progress,
-        UNIT, EBP, CHART, SLICE,lane,clock,observeFrame,observeWindow,finishWindow};
+        UNIT, EBP, CHART, SLICE,lane,clock,observeFrame,observeWindow,finishWindow,calls,nonce};
 }
 
 const verdict = (trigger,tier,score_after) => ({schema:1,event:'hy.rhythm.judgment',
@@ -294,4 +316,47 @@ test('passive-only instruction signatures and keyboard GUID are checked', () => 
         assert.equal(setup({mode:'predictive'},change).installed,false);
         assert.equal(setup({mode:'natural'},change).installed,true);
     }
+});
+
+
+test('timed keyboard receipt samples native QPC around the score and key commit exactly once', () => {
+    const fixture = setup({}, m => { m.timedTrial = '0123456789abcdef'.repeat(2); });
+    assert.equal(fixture.installed, true);
+    fixture.prerun();
+    fixture.key(3);
+    // Before score write (row armed); after score and tier have committed.
+    assert.deepEqual(fixture.calls, ['frequency', [0,5,3], [35,5,-1]]);
+    assert.deepEqual(fixture.results,[{schema:2,event:'hy.rhythm.key-commit',fields:{
+        trigger:'buffered_edge',tier:3,score_before:0,score_after:35,motion:'unresolved',
+        trial:fixture.nonce,generation:1,frame:2,target:{index:0,clock:fixture.clock,lane:fixture.lane},
+        clock:{domain:'windows.qpc',frequency:'10000000',lower:'9007199254740993',upper:'9007199254741003'}
+    }}]);
+    fixture.key(3);
+    assert.equal(fixture.calls.length, 3);
+    assert.equal(fixture.results.length, 1);
+});
+
+test('timed install rejects non-keyboard, invalid nonce, failed QPF, and absent clock export', () => {
+    for (const change of [
+        m => { m.role.mode = 'natural'; }, m => { m.role.mode = 'predictive'; },
+        m => { m.timedTrial += '\n'; }, m => { m.timedTrial = '0'.repeat(32); },
+        m => { m.qpfFailure = true; }, m => { m.qpf = 0n; },
+        m => { delete m.Process.getModuleByName; },
+    ]) {
+        const f = setup({}, m => { m.timedTrial = '0123456789abcdef'.repeat(2); change(m); });
+        assert.equal(f.installed, false);
+        assert.deepEqual(f.results, []);
+    }
+});
+
+test('timed missing, reversed or tied QPC refuses rather than sending a wall-clock substitute', () => {
+    for (const samples of [[10n], [10n, 9n], [10n, 10n], [0n, 10n]]) {
+        const f = setup({}, m => { m.timedTrial = '0123456789abcdef'.repeat(2); m.samples = samples; });
+        f.prerun(); f.key(3);
+        assert.deepEqual(f.results, ['context_unavailable']);
+    }
+    const normal = setup();
+    normal.prerun(); normal.key(3);
+    assert.deepEqual(normal.results, [verdict('buffered_edge',3,35)]);
+    assert.deepEqual(normal.calls, []); // schema 1 never touches the clock.
 });

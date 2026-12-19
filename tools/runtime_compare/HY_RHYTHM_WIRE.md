@@ -94,6 +94,21 @@ raw bytes, or detailed exception content leave the observer. `motion`
 is always `unresolved` here. No compositor or screen parity, sound,
 hardware display, key release, or actual Windows result is implied.
 
+For a future authenticated host, optionally provide a per-launch 128-bit hex
+nonce as the third install argument in keyboard mode only. This does not
+enable a hosted path or send a key. Schema 2 brackets the score write with
+Windows QPC: immediately before the checked score procedure executes, then
+after the matching key returns with confirmed row/score and cleared tier.
+The upper bound is a post-commit observation, not the exact write time,
+Python delivery, or a physical presentation timestamp. The raw signed-positive
+64-bit tick values and QPF are exact decimal strings. Use the same system's
+QPF and a separate host QPC fence; the one-shot decoder binds the launch
+nonce, chart generation, first/target row, and native frame. Changed rows,
+wrong frequency, chronology that touches the fence, overly broad intervals,
+and repeats cannot qualify. The receipt does not prove that the host's
+specific L reached the process, the timing of a future native poll, or note
+motion. No default receipt changes or raw local stamps in public output.
+
 Generated checks:
 ```sh
 python3 -B -m unittest discover -s tools/runtime_compare -p 'test_hy*rhythm*.py'

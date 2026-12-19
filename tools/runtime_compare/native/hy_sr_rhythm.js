@@ -68,19 +68,40 @@ const rowState = p => s32(p + 0x18);
 const fresh = unit => s32(unit + 0x2018) === 0 && s32(unit + 0x2014) === 20
     && s32(unit + 0x201c) === 0;
 
-function install(path, config) {
+// Existing checked hooks bracket the score write; no clock is sampled on
+// the host's receipt-arrival path. QPC values cross JSON as exact decimals.
+function commitClock() {
+    const kernel = Process.getModuleByName('kernel32.dll');
+    const options = {abi: 'stdcall', scheduling: 'exclusive', traps: 'none'};
+    const bind = name => new NativeFunction(kernel.getExportByName(name), 'int', ['pointer'], options);
+    const counter = bind('QueryPerformanceCounter');
+    const frequency = bind('QueryPerformanceFrequency');
+    const storage = Memory.alloc(8);
+    const sample = f => {
+        invariant(f(storage) !== 0);
+        const value = storage.readS64().toString();
+        invariant(BigInt(value) > 0n);
+        return value;
+    };
+    const hz = sample(frequency);
+    return {hz, now: () => sample(counter)};
+}
+
+function install(path, config, timedTrial = null) {
     const module = Process.mainModule;
     const winPath = s => s.replace(/^\\\\\?\\/, '').toLowerCase();
     if (stage !== 'not_installed' || Process.platform !== 'windows' || Process.arch !== 'ia32'
         || Process.pointerSize !== 4 || module.base.toUInt32() !== BASE || module.size !== SIZE
         || typeof path !== 'string' || !/^[a-z]:\\.+\\sr\.exe$/i.test(winPath(path))
-        || winPath(path) !== winPath(module.path) || !valid(config))
+        || winPath(path) !== winPath(module.path) || !valid(config)
+        || (timedTrial !== null && (config.mode !== 'keyboard' || typeof timedTrial !== 'string'
+            || timedTrial.length !== 32 || !/^[0-9a-f]{32}$/.test(timedTrial) || /^0+$/.test(timedTrial))))
         return false;
     const tag = chartTag(config.tag);
     const {target, next, count, scan, mode} = config;
     const predictive = mode === 'predictive';
     const forecast = {best: 0, inside_good: false, device_refused: false};
-    let session = null;
+    let session = null, clock = null;
     function finish(value) {
         if (!terminal) {
             stage = typeof value === 'string' ? value : 'complete';
@@ -184,11 +205,12 @@ function install(path, config) {
             || !matches(0x43a6d5, [0x6a,0,0x8d,0x93,0x48,0x02,0,0,0x52,0x68,0xc0,0xd7,0x5c,0,0x68,0x20,0xd7,0x5c,0])
             || !matches(0x5cd720, KEYBOARD_GUID)))
             return false;
+        if (timedTrial !== null) clock = commitClock();
         if (predictive) registered.push(Interceptor.attach(ptr(POLL_RETURN), guarded(observePoll)));
         hook(START, function() {
             if (ra(this) !== FREE_PLAY || reg(this.context, 'edx') !== 1) return;
             invariant(session === null);
-            session = {thread: this.threadId, first: true, frame: null};
+            session = {thread: this.threadId, first: true, frame: null, serial: 0};
             this.session = session;
             stage = 'free_play_entered';
         }, function() {
@@ -215,6 +237,10 @@ function install(path, config) {
             }
             invariant(unit === session.unit && chart === session.chart && rowState(frame.row) === 0);
             if (predictive) invariant(session.committed === undefined || session.committed === frame.previous);
+            if (clock) {
+                frame.serial = ++session.serial;
+                invariant(integer(frame.serial, 1, 0x7fffffff));
+            }
             session.frame = this.frame = frame;
         }, function() {
             const frame = context(this);
@@ -246,10 +272,15 @@ function install(path, config) {
                 finish('trial_mismatch');
                 return;
             }
-            finish({schema: 1, event: 'hy.rhythm.judgment', fields: {
-                trigger: a.trigger, tier: a.tier, score_before: a.before,
-                score_after: a.after, motion: 'unresolved'
-            }});
+            const fields = {trigger: a.trigger, tier: a.tier, score_before: a.before,
+                score_after: a.after, motion: 'unresolved'};
+            if (clock) {
+                invariant(a.keyCommitted && a.lower && a.upper);
+                finish({schema: 2, event: 'hy.rhythm.key-commit', fields: {
+                    ...fields, trial: timedTrial, generation: 1, frame: frame.serial, target,
+                    clock: {domain: 'windows.qpc', frequency: clock.hz, lower: a.lower, upper: a.upper}
+                }});
+            } else finish({schema: 1, event: 'hy.rhythm.judgment', fields});
         });
         hook(KEY, function() {
             const frame = context(this), ret = ra(this);
@@ -276,6 +307,14 @@ function install(path, config) {
             const frame = context(this);
             invariant(frame && frame.key === this.key && frame.award && frame.award.trigger === 'buffered_edge'
                 && rowState(frame.row) === 5 && s32(frame.unit + 0x1c8c + 4 * target.lane) === -1);
+            if (clock) {
+                const a = frame.award;
+                // KEY return has committed row state/cleared tier; reread the
+                // closed same-row score before taking the conservative bound.
+                invariant(a.lower && sameFrame(frame) && s32(frame.unit + 0x2018) === a.after);
+                a.upper = clock.now();
+                invariant(BigInt(a.upper) > BigInt(a.lower));
+            }
             frame.key = null;
             frame.award.keyCommitted = true;
         });
@@ -302,6 +341,7 @@ function install(path, config) {
                 this.award = {trigger: 'buffered_edge', tier, before: s32(frame.unit + 0x2018)};
             }
             invariant(fresh(frame.unit));
+            if (clock && this.award.trigger === 'buffered_edge') this.award.lower = clock.now();
             this.frame = frame;
         }, function() {
             if (!this.award) return;

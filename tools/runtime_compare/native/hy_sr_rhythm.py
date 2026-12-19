@@ -1,5 +1,7 @@
 """Scalar wire for the owned, pinned Hy observer. Does not launch/attach."""
+from dataclasses import dataclass
 from pathlib import Path
+import re
 
 from .hy_rhythm_receipt import Judgment, Result, Row, Score, Tier, Trigger, reduce_note
 
@@ -67,3 +69,85 @@ def decode_key_window(message, data):
             or (fields["interior_good_interval"] and fields["best_clean_candidate"] not in ("good", "great"))):
         raise RhythmUnavailable("rhythm_state_unavailable")
     return dict(fields)
+
+
+_QPC_INT_MAX = (1 << 63) - 1
+_TRIAL = re.compile(r"[0-9a-f]{32}")
+_QPC = re.compile(r"[1-9][0-9]{0,18}")
+_MAX_COMMIT_MS = 55  # Same conservative observation budget as the existing first-L reducer.
+
+
+def _qpc_integer(value):
+    if type(value) is not str or not _QPC.fullmatch(value) or int(value) > _QPC_INT_MAX:
+        raise RhythmUnavailable("rhythm_commit_clock")
+    return int(value)
+
+
+@dataclass(frozen=True)
+class TimedCommit:
+    row: Row
+    frame: int
+    result: Result
+    frequency: int
+    lower: int
+    upper: int
+
+
+class TimedCommitDecoder:
+    """One receipt for a caller-authenticated launch and strict raw-QPC fence.
+
+    A caller must obtain its own host QPF and fence on this Windows system and
+    bind the nonce to its verified child. Packet fields are not authentication.
+    No process operations, input attribution or visual claim happen here.
+    """
+
+    def __init__(self, *, trial: str, target: Row, frequency: int, fence: tuple[int, int]):
+        if (type(trial) is not str or not _TRIAL.fullmatch(trial) or trial == "0" * 32
+                or type(target) is not Row or any(type(v) is not int for v in
+                    (target.chart, target.index, target.clock, target.lane))
+                or target.chart != 1 or not 0 <= target.index < 65536
+                or not 0 < target.clock <= 0x7fffffff or not 0 <= target.lane <= 7
+                or type(frequency) is not int or not 0 < frequency <= _QPC_INT_MAX
+                or type(fence) is not tuple or len(fence) != 2
+                or any(type(v) is not int for v in fence)
+                or not 0 < fence[0] < fence[1] <= _QPC_INT_MAX):
+            raise RhythmUnavailable("rhythm_commit_context")
+        self._trial, self._row, self._frequency, self._fence = trial, target, frequency, fence
+        self._consumed = False
+
+    def decode(self, message, data):
+        if self._consumed:
+            raise RhythmUnavailable("rhythm_commit_duplicate")
+        if type(message) is not dict or message.get("type") != "send" or data is not None:
+            raise RhythmUnavailable("rhythm_commit_message")
+        payload = message.get("payload")
+        if (type(payload) is not dict or payload.keys() != {"schema", "event", "fields"}
+                or type(payload["schema"]) is not int or payload["schema"] != 2
+                or payload["event"] != "hy.rhythm.key-commit"):
+            raise RhythmUnavailable("rhythm_commit_message")
+        fields = payload["fields"]
+        judgment = {"trigger", "tier", "score_before", "score_after", "motion"}
+        if (type(fields) is not dict or fields.keys() != judgment | {"trial", "generation", "frame", "target", "clock"}
+                or type(fields["trial"]) is not str or fields["trial"] != self._trial
+                or type(fields["generation"]) is not int or fields["generation"] != self._row.chart
+                or type(fields["frame"]) is not int or not 0 < fields["frame"] <= 0x7fffffff):
+            raise RhythmUnavailable("rhythm_commit_context")
+        target = fields["target"]
+        if (type(target) is not dict or target.keys() != {"index", "clock", "lane"}
+                or any(type(v) is not int for v in target.values())
+                or (target["index"], target["clock"], target["lane"]) !=
+                    (self._row.index, self._row.clock, self._row.lane)):
+            raise RhythmUnavailable("rhythm_commit_context")
+        clock = fields["clock"]
+        if (type(clock) is not dict or clock.keys() != {"domain", "frequency", "lower", "upper"}
+                or clock["domain"] != "windows.qpc"):
+            raise RhythmUnavailable("rhythm_commit_clock")
+        frequency, lower, upper = (_qpc_integer(clock[k]) for k in ("frequency", "lower", "upper"))
+        if (frequency != self._frequency or not self._fence[0] < lower < upper < self._fence[1]
+                or (upper - lower) * 1000 > frequency * _MAX_COMMIT_MS):
+            raise RhythmUnavailable("rhythm_commit_clock")
+        result = decode_message({"type": "send", "payload": {
+            "schema": 1, "event": "hy.rhythm.judgment", "fields": {k: fields[k] for k in judgment}
+        }}, None, target=self._row, mode="keyboard")
+        self._consumed = True
+        return TimedCommit(self._row, fields["frame"], result, frequency, lower, upper)
