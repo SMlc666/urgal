@@ -1,0 +1,442 @@
+#include "urgal_core_loader.hpp"
+
+#include <condition_variable>
+#include <cstring>
+#include <filesystem>
+#include <limits>
+#include <mutex>
+#include <sstream>
+#include <unordered_map>
+#include <unordered_set>
+
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#else
+#  include <dlfcn.h>
+#endif
+
+namespace urgal {
+
+namespace {
+
+struct CachedCoreEntry {
+    void* native_handle = nullptr;
+    const UrgalCoreApiV1* api = nullptr;
+    std::string resolved_path;
+};
+
+struct LoaderState {
+    mutable std::mutex mutex;
+    std::condition_variable cv;
+    // Process-lifetime map: handles stored here are intentionally never closed
+    // via dlclose/FreeLibrary because Rust cdylib cores are not unload-safe.
+    std::unordered_map<std::string, CachedCoreEntry> cache;
+    std::unordered_set<std::string> in_flight;
+};
+
+// Immortal singleton to avoid static destruction order fiasco during process teardown.
+LoaderState& global_state() {
+    static LoaderState* const state = new LoaderState();
+    return *state;
+}
+
+bool has_embedded_nul(std::string_view value) noexcept {
+    return value.find('\0') != std::string_view::npos;
+}
+
+bool is_bare_library_name(std::string_view raw_path) noexcept {
+    return raw_path.find_first_of("/\\:") == std::string_view::npos;
+}
+
+bool is_valid_base_name(std::string_view base_name) noexcept {
+    if (base_name.empty()) return false;
+    if (has_embedded_nul(base_name)) return false;
+    if (base_name.find_first_of("/\\:") != std::string_view::npos) return false;
+    if (base_name == "." || base_name.find("..") != std::string_view::npos) return false;
+    return true;
+}
+
+std::string normalize_cache_key(const std::string& raw_path) {
+    // Preserve bare sonames / DLL names (no path separators or drive colons)
+    // so the OS dynamic linker performs its standard search without prepending CWD.
+    if (is_bare_library_name(raw_path)) {
+        return raw_path;
+    }
+
+    std::error_code ec;
+    std::filesystem::path p(raw_path);
+    std::filesystem::path canon = std::filesystem::canonical(p, ec);
+    if (!ec && !canon.empty()) {
+        return canon.string();
+    }
+    ec.clear();
+    std::filesystem::path weak = std::filesystem::weakly_canonical(p, ec);
+    if (!ec && !weak.empty()) {
+        return weak.string();
+    }
+    return p.lexically_normal().string();
+}
+
+#if defined(_WIN32)
+std::string format_win32_error(DWORD code) {
+    LPSTR buf = nullptr;
+    DWORD flags = FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
+                  FORMAT_MESSAGE_IGNORE_INSERTS;
+    DWORD len = FormatMessageA(
+        flags,
+        nullptr,
+        code,
+        MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
+        reinterpret_cast<LPSTR>(&buf),
+        0,
+        nullptr
+    );
+    std::string msg;
+    if (len > 0 && buf != nullptr) {
+        msg.assign(buf, len);
+        while (!msg.empty() && (msg.back() == '\r' || msg.back() == '\n' || msg.back() == ' ')) {
+            msg.pop_back();
+        }
+    } else {
+        std::ostringstream oss;
+        oss << "Win32 error " << code;
+        msg = oss.str();
+    }
+    if (buf != nullptr) {
+        LocalFree(buf);
+    }
+    return msg;
+}
+
+bool utf8_to_wide(const std::string& utf8, std::wstring& out_wide, std::string& out_err) {
+    if (utf8.empty()) {
+        out_err = "library path is empty";
+        return false;
+    }
+    if (has_embedded_nul(utf8)) {
+        out_err = "library path contains embedded NUL";
+        return false;
+    }
+    if (utf8.size() > static_cast<std::size_t>((std::numeric_limits<int>::max)())) {
+        out_err = "library path exceeds maximum Win32 UTF-8 length";
+        return false;
+    }
+    const int utf8_len = static_cast<int>(utf8.size());
+    int needed = MultiByteToWideChar(
+        CP_UTF8,
+        MB_ERR_INVALID_CHARS,
+        utf8.data(),
+        utf8_len,
+        nullptr,
+        0
+    );
+    if (needed <= 0) {
+        out_err = "invalid UTF-8 library path: " + format_win32_error(GetLastError());
+        return false;
+    }
+    out_wide.resize(static_cast<std::size_t>(needed));
+    int written = MultiByteToWideChar(
+        CP_UTF8,
+        MB_ERR_INVALID_CHARS,
+        utf8.data(),
+        utf8_len,
+        out_wide.data(),
+        needed
+    );
+    if (written != needed) {
+        out_err = "failed to convert library path to UTF-16: " + format_win32_error(GetLastError());
+        return false;
+    }
+    return true;
+}
+
+void* open_native_library(const std::string& path, std::string& out_err) {
+    std::wstring wide_path;
+    if (!utf8_to_wide(path, wide_path, out_err)) {
+        return nullptr;
+    }
+    const DWORD search_flags = is_bare_library_name(path)
+        ? LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
+        : (LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    HMODULE mod = LoadLibraryExW(wide_path.c_str(), nullptr, search_flags);
+    if (!mod) {
+        out_err = "LoadLibraryExW('" + path + "') failed: " + format_win32_error(GetLastError());
+        return nullptr;
+    }
+    return static_cast<void*>(mod);
+}
+
+void close_rejected_library(void* handle) {
+    if (handle != nullptr) {
+        FreeLibrary(static_cast<HMODULE>(handle));
+    }
+}
+
+UrgalCoreGetApiFn lookup_get_api_symbol(void* handle, const std::string& path, std::string& out_err) {
+    FARPROC proc = GetProcAddress(static_cast<HMODULE>(handle), URGAL_CORE_EXPORT_SYMBOL);
+    if (!proc) {
+        out_err = "library '" + path + "' is missing exported symbol '" +
+                  std::string(URGAL_CORE_EXPORT_SYMBOL) + "': " +
+                  format_win32_error(GetLastError());
+        return nullptr;
+    }
+    UrgalCoreGetApiFn fn = nullptr;
+    static_assert(sizeof(fn) == sizeof(proc), "function pointer size mismatch");
+    std::memcpy(&fn, &proc, sizeof(fn));
+    return fn;
+}
+#else
+void* open_native_library(const std::string& path, std::string& out_err) {
+    // Clear any stale dlerror state before dlopen.
+    (void)dlerror();
+    void* handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!handle) {
+        const char* err = dlerror();
+        out_err = "dlopen('" + path + "', RTLD_NOW | RTLD_LOCAL) failed: " +
+                  std::string(err ? err : "unknown dlopen error");
+        return nullptr;
+    }
+    return handle;
+}
+
+void close_rejected_library(void* handle) {
+    // Safe only for libraries that failed symbol/ABI validation before any
+    // core instance or runtime state was created.
+    if (handle != nullptr) {
+        (void)dlclose(handle);
+    }
+}
+
+UrgalCoreGetApiFn lookup_get_api_symbol(void* handle, const std::string& path, std::string& out_err) {
+    (void)dlerror();
+    void* sym = dlsym(handle, URGAL_CORE_EXPORT_SYMBOL);
+    const char* err = dlerror();
+    if (err != nullptr || sym == nullptr) {
+        out_err = "library '" + path + "' is missing exported symbol '" +
+                  std::string(URGAL_CORE_EXPORT_SYMBOL) + "'";
+        if (err != nullptr) {
+            out_err += ": ";
+            out_err += err;
+        }
+        return nullptr;
+    }
+    UrgalCoreGetApiFn fn = nullptr;
+    static_assert(sizeof(fn) == sizeof(sym), "function pointer size mismatch");
+    std::memcpy(&fn, &sym, sizeof(fn));
+    return fn;
+}
+#endif
+
+std::string describe_abi_failure(const UrgalCoreApiV1* api, const std::string& path) {
+    if (!api) {
+        return "library '" + path + "' returned NULL from " +
+               std::string(URGAL_CORE_EXPORT_SYMBOL) + "(1)";
+    }
+    std::ostringstream oss;
+    oss << "library '" << path << "' failed UrgalCoreApiV1 validation: ";
+    if (api->abi_version != URGAL_CORE_ABI_VERSION_1) {
+        oss << "abi_version=" << api->abi_version
+            << " (expected " << URGAL_CORE_ABI_VERSION_1 << ")";
+        return oss.str();
+    }
+    if (api->struct_size < sizeof(UrgalCoreApiV1)) {
+        oss << "struct_size=" << api->struct_size
+            << " (minimum required " << sizeof(UrgalCoreApiV1) << ")";
+        return oss.str();
+    }
+    if (!api->core_name_utf8 || api->core_name_utf8[0] == '\0') {
+        oss << "core_name_utf8 is null or empty";
+        return oss.str();
+    }
+    if (!api->create || !api->destroy || !api->step) {
+        oss << "missing required lifecycle callbacks (create/destroy/step)";
+        return oss.str();
+    }
+    if (api->supported_render_modes == 0u) {
+        oss << "supported_render_modes is 0";
+        return oss.str();
+    }
+    if ((api->supported_render_modes & ~URGAL_RENDER_MODE_KNOWN_MASK) != 0u) {
+        oss << "supported_render_modes=0x" << std::hex << api->supported_render_modes
+            << " contains unknown bits";
+        return oss.str();
+    }
+    if ((api->supported_render_modes &
+         (URGAL_RENDER_MODE_BIT(URGAL_RENDER_MODE_CPU_FRAMEBUFFER) |
+          URGAL_RENDER_MODE_BIT(URGAL_RENDER_MODE_HYBRID))) != 0u &&
+        (!api->acquire_framebuffer || !api->release_framebuffer)) {
+        oss << "declares CPU_FRAMEBUFFER/HYBRID render mode but acquire_framebuffer or release_framebuffer is NULL";
+        return oss.str();
+    }
+    if ((api->supported_render_modes &
+         (URGAL_RENDER_MODE_BIT(URGAL_RENDER_MODE_RENDER_IR) |
+          URGAL_RENDER_MODE_BIT(URGAL_RENDER_MODE_HYBRID))) != 0u &&
+        (!api->acquire_render_ir || !api->release_render_ir || !api->acquire_texture)) {
+        oss << "declares RENDER_IR/HYBRID render mode but acquire_render_ir, release_render_ir, or acquire_texture is NULL";
+        return oss.str();
+    }
+    oss << "unknown validation error";
+    return oss.str();
+}
+
+struct InFlightGuard {
+    LoaderState& state;
+    const std::string& key;
+    bool active = true;
+
+    ~InFlightGuard() {
+        if (active) {
+            std::lock_guard<std::mutex> lock(state.mutex);
+            state.in_flight.erase(key);
+            state.cv.notify_all();
+        }
+    }
+};
+
+} // namespace
+
+UrgalCoreLoader& UrgalCoreLoader::instance() {
+    static UrgalCoreLoader loader;
+    return loader;
+}
+
+CoreLoadResult UrgalCoreLoader::load(const std::string& library_path) {
+    CoreLoadResult result;
+    if (library_path.empty()) {
+        result.error = "cannot load Urgal core: library_path is empty";
+        return result;
+    }
+    if (has_embedded_nul(library_path)) {
+        result.error = "cannot load Urgal core: library_path contains embedded NUL";
+        return result;
+    }
+
+    const std::string key = normalize_cache_key(library_path);
+    LoaderState& state = global_state();
+
+    // Acquire per-key in-flight ownership under the mutex, then release the
+    // mutex before invoking OS loader / core entrypoints to prevent AB-BA deadlocks.
+    {
+        std::unique_lock<std::mutex> lock(state.mutex);
+        for (;;) {
+            auto it = state.cache.find(key);
+            if (it != state.cache.end()) {
+                result.api = it->second.api;
+                result.resolved_path = it->second.resolved_path;
+                result.from_cache = true;
+                return result;
+            }
+            if (state.in_flight.find(key) == state.in_flight.end()) {
+                state.in_flight.insert(key);
+                break;
+            }
+            state.cv.wait(lock);
+        }
+    }
+
+    InFlightGuard guard{state, key};
+
+    std::string err;
+    void* handle = open_native_library(key, err);
+    if (!handle) {
+        result.error = std::move(err);
+        return result;
+    }
+
+    UrgalCoreGetApiFn get_api = lookup_get_api_symbol(handle, key, err);
+    if (!get_api) {
+        close_rejected_library(handle);
+        result.error = std::move(err);
+        return result;
+    }
+
+    const UrgalCoreApiV1* api = get_api(URGAL_CORE_ABI_VERSION_1);
+    if (urgal_core_validate_api_v1(api) == 0) {
+        std::string abi_err = describe_abi_failure(api, key);
+        close_rejected_library(handle);
+        result.error = std::move(abi_err);
+        return result;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        CachedCoreEntry entry;
+        entry.native_handle = handle;
+        entry.api = api;
+        entry.resolved_path = key;
+        state.cache.emplace(key, std::move(entry));
+        state.in_flight.erase(key);
+        guard.active = false;
+        state.cv.notify_all();
+    }
+
+    result.api = api;
+    result.resolved_path = key;
+    result.from_cache = false;
+    return result;
+}
+
+CoreLoadResult UrgalCoreLoader::load_from_search_paths(
+    std::string_view base_name,
+    const std::vector<std::string>& search_dirs
+) {
+    CoreLoadResult result;
+    if (base_name.empty()) {
+        result.error = "cannot load Urgal core: base_name is empty";
+        return result;
+    }
+    if (!is_valid_base_name(base_name)) {
+        result.error = "cannot load Urgal core: base_name contains forbidden path characters or NUL";
+        return result;
+    }
+
+    const std::string filename = platform_library_filename(base_name);
+    std::ostringstream tried;
+    bool first = true;
+    for (const std::string& dir : search_dirs) {
+        if (has_embedded_nul(dir)) {
+            result.error = "cannot load Urgal core: search_dirs entry contains embedded NUL";
+            return result;
+        }
+        std::filesystem::path candidate = std::filesystem::path(dir) / filename;
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(candidate, ec)) {
+            return load(candidate.string());
+        }
+        if (!first) tried << ", ";
+        tried << candidate.string();
+        first = false;
+    }
+
+    result.error = "Urgal core '" + filename + "' not found in search paths: [" + tried.str() + "]";
+    return result;
+}
+
+bool UrgalCoreLoader::is_loaded(const std::string& library_path) const {
+    if (library_path.empty() || has_embedded_nul(library_path)) return false;
+    const std::string key = normalize_cache_key(library_path);
+    const LoaderState& state = global_state();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    return state.cache.find(key) != state.cache.end();
+}
+
+std::size_t UrgalCoreLoader::cached_count() const {
+    const LoaderState& state = global_state();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    return state.cache.size();
+}
+
+std::string UrgalCoreLoader::platform_library_filename(std::string_view base_name) {
+#if defined(_WIN32)
+    return std::string(base_name) + ".dll";
+#elif defined(__APPLE__)
+    return "lib" + std::string(base_name) + ".dylib";
+#else
+    return "lib" + std::string(base_name) + ".so";
+#endif
+}
+
+} // namespace urgal

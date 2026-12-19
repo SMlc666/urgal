@@ -1,0 +1,45 @@
+[package]
+name = "urgal_siglus_core"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "Headless MPL-2.0 Siglus/RealLive/AVG32/UK2 dynamic engine core (cdylib) for Urgal"
+publish = false
+
+[lib]
+name = "urgal_siglus_core"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+wgpu-oracle = ["dep:winit", "dep:pollster", "dep:env_logger"]
+
+[[bin]]
+name = "siglus_wgpu_oracle"
+path = "src/bin/siglus_wgpu_oracle.rs"
+required-features = ["wgpu-oracle"]
+
+[dependencies]
+anyhow = "1"
+eluna = { package = "eluna_rs", path = "../../../third_party/siglus_rs/vendor/eluna_rs" }
+env_logger = { version = "0.11", optional = true }
+flate2 = "1"
+kira = { version = "0.9", default-features = false, features = ["mp3", "ogg", "flac", "wav"] }
+pollster = { version = "0.3", optional = true }
+winit = { version = "=0.31.0-beta.3", optional = true }
+avg32 = { path = "../../../third_party/siglus_rs/crates/avg32", default-features = false }
+engine-detect = { path = "../../../third_party/siglus_rs/crates/engine-detect" }
+game_fs = { path = "../../../third_party/siglus_rs/crates/game_fs" }
+reallive = { path = "../../../third_party/siglus_rs/crates/reallive", default-features = false }
+siglus_assets = { path = "../../../third_party/siglus_rs/crates/siglus_assets" }
+siglus_scene_vm = { path = "../../../third_party/siglus_rs/crates/siglus_scene_vm", features = ["virtual-clock", "pull-audio"] }
+uk2 = { path = "../../../third_party/siglus_rs/crates/uk2" }
+
+[lints.clippy]
+wildcard_enum_match_arm = "deny"
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+codegen-units = 1
+opt-level = 3

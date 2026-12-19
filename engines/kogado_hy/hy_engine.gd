@@ -105,7 +105,14 @@ func probe_game_dir(dir_path: String) -> Dictionary:
 	}
 
 
+var startup_patches: Array[UrgalPatchManifest] = []
+var patch_boot_error := ""
+
+
 func boot(p_game_dir: String) -> Error:
+	var patches := startup_patches
+	startup_patches = []
+	patch_boot_error = ""
 	game_dir = p_game_dir.rstrip("/")
 	codec = ClassDB.instantiate("UrgalHyCodec")
 	if codec == null:
@@ -142,6 +149,20 @@ func boot(p_game_dir: String) -> Error:
 				vfs.mount_provider(stem, prov, 15)
 				mounted_paks.append(pak_name)
 				mounted_lower[pak_name.to_lower()] = true
+
+	# Overlay paths in the shared VFS must be installed before loading Scene
+	# or the entry script and before the player binds/presents title assets.
+	for patch in patches:
+		if not patch.archive_overlays.is_empty():
+			patch_boot_error = "Hy patch '%s' needs archive-entry support; use a loose virtual overlay for now." % patch.id
+			return ERR_UNAVAILABLE
+		if not patch.font_map.is_empty() or not patch.nls_override.is_empty() or not patch.save_profile.is_empty():
+			patch_boot_error = "Hy patch '%s' requests settings not yet consumed by the player." % patch.id
+			return ERR_UNAVAILABLE
+		var result := patch.apply_to_vfs(vfs, "kogado_hy")
+		if not bool(result["ok"]):
+			patch_boot_error = "Hy patch '%s': %s" % [patch.id, String(result["error"])]
+			return ERR_INVALID_DATA
 
 	scene_table.clear()
 	if vfs != null and vfs.exists("Script/Scene"):

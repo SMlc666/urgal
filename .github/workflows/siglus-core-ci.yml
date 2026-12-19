@@ -1,0 +1,346 @@
+name: Siglus Rust Core CI
+
+on:
+  pull_request:
+    paths:
+      - "native/cores/siglus/**"
+      - "third_party/siglus_rs"
+      - ".gitmodules"
+      - "native/include/urgal_core_api.h"
+      - "native/include/urgal_core_loader.hpp"
+      - "native/include/urgal_vfs_api.h"
+      - "native/src/urgal_core_loader.cpp"
+      - "native/tests/test_siglus_rust_core_bridge.cpp"
+      - "tools/runtime_compare/render_lockstep_diff.py"
+      - "tools/runtime_compare/test_render_lockstep_diff.py"
+      - "tools/runtime_compare/verify_siglus_lockstep_e2e.py"
+      - "tools/runtime_compare/test_verify_siglus_lockstep_e2e.py"
+      - "tools/runtime_compare/run_godot_siglus_renderer.gd"
+      - "tools/runtime_compare/run_urgal_siglus_launcher.gd"
+      - "core/launcher/urgal_launcher.gd"
+      - "engines/siglus/**"
+      - "native/src/urgal_gdext.cpp"
+      - "addons/urgal_core/vfs/**"
+      - "addons/urgal_core/render/**"
+      - "addons/urgal_core/audio/**"
+      - "addons/urgal_core/input/**"
+      - "tests/test_urgal_siglus_audio_input_loop.gd"
+      - ".github/workflows/siglus-core-ci.yml"
+  push:
+    paths:
+      - "native/cores/siglus/**"
+      - "third_party/siglus_rs"
+      - ".gitmodules"
+      - "native/include/urgal_core_api.h"
+      - "native/include/urgal_core_loader.hpp"
+      - "native/include/urgal_vfs_api.h"
+      - "native/src/urgal_core_loader.cpp"
+      - "native/tests/test_siglus_rust_core_bridge.cpp"
+      - "tools/runtime_compare/render_lockstep_diff.py"
+      - "tools/runtime_compare/test_render_lockstep_diff.py"
+      - "tools/runtime_compare/verify_siglus_lockstep_e2e.py"
+      - "tools/runtime_compare/test_verify_siglus_lockstep_e2e.py"
+      - "tools/runtime_compare/run_godot_siglus_renderer.gd"
+      - "tools/runtime_compare/run_urgal_siglus_launcher.gd"
+      - "core/launcher/urgal_launcher.gd"
+      - "engines/siglus/**"
+      - "native/src/urgal_gdext.cpp"
+      - "addons/urgal_core/vfs/**"
+      - "addons/urgal_core/render/**"
+      - "addons/urgal_core/audio/**"
+      - "addons/urgal_core/input/**"
+      - "tests/test_urgal_siglus_audio_input_loop.gd"
+      - ".github/workflows/siglus-core-ci.yml"
+
+jobs:
+  siglus-rust-core:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/cores/siglus
+
+      - name: Install Linux system libraries for upstream siglus_rs crates
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev
+
+      - name: Check formatting (cargo fmt)
+        run: cargo fmt --manifest-path native/cores/siglus/Cargo.toml -- --check
+
+      - name: Run Clippy lints (fail on warnings)
+        run: cargo clippy --manifest-path native/cores/siglus/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path native/cores/siglus/Cargo.toml
+
+      - name: Build release cdylib and oracle binaries
+        run: cargo build --release --manifest-path native/cores/siglus/Cargo.toml
+
+      - name: Verify exported C ABI symbols and inspect ldd
+        run: |
+          set -euo pipefail
+          SO_PATH="native/cores/siglus/target/release/liburgal_siglus_core.so"
+          test -f "$SO_PATH"
+          LDD_OUT="$(ldd "$SO_PATH")"
+          echo "Dynamic library dependencies (ldd):"
+          echo "$LDD_OUT"
+          if printf '%s\n' "$LDD_OUT" | grep -qiE 'lib(vulkan|X11|wayland|EGL|GL\.so)'; then
+            echo "::error::Unexpected GUI/GPU runtime dependency in liburgal_siglus_core.so"
+            exit 1
+          fi
+          RAW_EXPORTED_FUNCS="$(nm -D --defined-only "$SO_PATH" | awk '$2 == "T" { print $3 }')"
+          echo "All exported dynamic text symbols:"
+          echo "$RAW_EXPORTED_FUNCS"
+          URGAL_FUNCS="$(printf '%s\n' "$RAW_EXPORTED_FUNCS" | grep '^urgal_' || true)"
+          if [ "$URGAL_FUNCS" != "urgal_core_get_api" ]; then
+            echo "::error::Expected exactly urgal_core_get_api among urgal_* exports, got: $URGAL_FUNCS"
+            exit 1
+          fi
+          # Unmodified upstream siglus_scene_vm (siglus_*) and wmv-decoder (wmv2_decoder_*)
+          # define #[no_mangle] C FFI symbols that rustc re-exports in cdylibs; Urgal isolates
+          # them at runtime via dlopen(..., RTLD_NOW | RTLD_LOCAL). Reject any other exports
+          # (including Rust-mangled _ZN*/_R* symbols).
+          UNEXPECTED_FUNCS="$(printf '%s\n' "$RAW_EXPORTED_FUNCS" | awk '!/^(_init|_fini|rust_eh_personality|urgal_core_get_api|siglus_[a-z0-9_]+|wmv2_decoder_[a-z0-9_]+)$/ && NF')"
+          if [ -n "$UNEXPECTED_FUNCS" ]; then
+            echo "::error::Unexpected exported symbols in liburgal_siglus_core.so: $UNEXPECTED_FUNCS"
+            exit 1
+          fi
+
+      - name: Build and run C++20 dlopen bridge test (ASan + UBSan) and cross-implementation Lockstep E2E
+        run: |
+          set -euo pipefail
+          RELEASE_DIR="native/cores/siglus/target/release"
+          SO_PATH="$RELEASE_DIR/liburgal_siglus_core.so"
+          FIXTURE_GEN="$RELEASE_DIR/siglus_fixture_gen"
+          UPSTREAM_ORACLE="$RELEASE_DIR/siglus_upstream_oracle"
+          test -x "$FIXTURE_GEN"
+          test -x "$UPSTREAM_ORACLE"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          g++ -std=c++20 \
+            -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Werror \
+            -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Inative/include \
+            native/src/urgal_core_loader.cpp \
+            native/tests/test_siglus_rust_core_bridge.cpp \
+            -ldl -pthread \
+            -o "$TMP_DIR/test_siglus_rust_core_bridge"
+          for ENG in siglus reallive avg32; do
+            echo "=== Multi-engine Lockstep E2E: $ENG ==="
+            "$FIXTURE_GEN" \
+              --out "$TMP_DIR/${ENG}_game" \
+              --engine "$ENG" \
+              --width 320 \
+              --height 240
+            "$UPSTREAM_ORACLE" \
+              --game-dir "$TMP_DIR/${ENG}_game" \
+              --out "$TMP_DIR/seq_oracle_${ENG}" \
+              --frames 6 \
+              --dt-ms 16
+            "$TMP_DIR/test_siglus_rust_core_bridge" \
+              "$SO_PATH" \
+              --game-dir "$TMP_DIR/${ENG}_game" \
+              --dump-ir "$TMP_DIR/ir_ref_${ENG}.json" \
+              --dump-ir-cand "$TMP_DIR/ir_cand_${ENG}.json" \
+              --dump-sequence "$TMP_DIR/seq_core_${ENG}" \
+              --frames 6
+            python3 -B tools/runtime_compare/render_lockstep_diff.py stage1 \
+              "$TMP_DIR/ir_ref_${ENG}.json" \
+              "$TMP_DIR/ir_cand_${ENG}.json"
+            python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
+              "$TMP_DIR/seq_oracle_${ENG}" \
+              "$TMP_DIR/seq_core_${ENG}"
+          done
+          PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover \
+            -s tools/runtime_compare -p "test_*lockstep*.py" -q
+
+  siglus-wgpu-godot-diff:
+    name: Upstream wgpu Oracle vs Godot 4.7 Renderer Diff
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/cores/siglus
+
+      - name: Install Xvfb, Lavapipe (Mesa Vulkan), and audio dev libs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev \
+            xvfb xauth libx11-6 libx11-xcb1 libxcb-dri3-0 libxcb-present0 \
+            libxkbcommon-x11-0 libxkbcommon0 \
+            libvulkan1 mesa-vulkan-drivers vulkan-tools \
+            libegl1 libgles2 libgl1-mesa-dri libglx-mesa0 \
+            unzip curl fonts-dejavu-core
+
+      - name: Restore pinned Godot 4.7 archive cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/yzk2godot-godot-4.7
+          key: godot-4.7-linux-x86_64-0b1a6c54c2c619c12e169fe9241edda4b81080b519451cec2984bf0d2c6cb73c
+
+      - name: Install pinned official Godot 4.7
+        working-directory: apps/entis
+        run: ./godot_port/tools/install_ci_godot.sh
+
+      - name: Check formatting and Clippy with wgpu-oracle feature
+        run: |
+          cargo fmt --manifest-path native/cores/siglus/Cargo.toml -- --check
+          cargo clippy --manifest-path native/cores/siglus/Cargo.toml --features wgpu-oracle --all-targets -- -D warnings
+
+      - name: Build upstream wgpu Oracle and multi-engine oracle binaries
+        run: cargo build --release --manifest-path native/cores/siglus/Cargo.toml --features wgpu-oracle --lib --bin siglus_wgpu_oracle --bin siglus_fixture_gen --bin siglus_upstream_oracle
+
+      - name: Run upstream wgpu Oracle (Lavapipe) vs Godot 4.7 UrgalSiglusGodotRenderer diff
+        run: |
+          set -euo pipefail
+          ORACLE_BIN="native/cores/siglus/target/release/siglus_wgpu_oracle"
+          test -x "$ORACLE_BIN"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          ls -la /usr/share/vulkan/icd.d/
+          LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
+          echo "Using Lavapipe ICD: $LVP_ICD"
+          export VK_ICD_FILENAMES="$LVP_ICD"
+          export VK_DRIVER_FILES="$LVP_ICD"
+          export LIBGL_ALWAYS_SOFTWARE=1
+          xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            vulkaninfo --summary || true
+          timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            "$ORACLE_BIN" --out "$TMP_DIR/wgpu_oracle"
+          cat "$TMP_DIR/wgpu_oracle/manifest.json"
+          timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path . \
+            --script res://tools/runtime_compare/run_godot_siglus_renderer.gd \
+            -- --backend rd_vulkan --verify-emote-gpu "$TMP_DIR/wgpu_oracle" "$TMP_DIR/godot_out"
+          python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
+            "$TMP_DIR/wgpu_oracle" \
+            "$TMP_DIR/godot_out"
+          FIXTURE_GEN="native/cores/siglus/target/release/siglus_fixture_gen"
+          UPSTREAM_ORACLE="native/cores/siglus/target/release/siglus_upstream_oracle"
+          for ENG in reallive avg32 uk2; do
+            echo "=== Upstream $ENG Oracle vs Godot 4.7 Vulkan RD UrgalSiglusGodotRenderer ==="
+            "$FIXTURE_GEN" --out "$TMP_DIR/${ENG}_game" --engine "$ENG"
+            "$UPSTREAM_ORACLE" \
+              --game-dir "$TMP_DIR/${ENG}_game" \
+              --out "$TMP_DIR/oracle_${ENG}" \
+              --frames 4 \
+              --dt-ms 16
+            timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+              "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path . \
+              --script res://tools/runtime_compare/run_godot_siglus_renderer.gd \
+              -- --backend rd_vulkan "$TMP_DIR/oracle_${ENG}" "$TMP_DIR/godot_${ENG}"
+            python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
+              "$TMP_DIR/oracle_${ENG}" \
+              "$TMP_DIR/godot_${ENG}"
+          done
+          echo "=== Godot 4.7 AudioStreamGenerator + InputBridge + Vulkan RD E2E ==="
+          timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path . \
+            --script res://tests/test_urgal_siglus_audio_input_loop.gd \
+            -- --backend rd_vulkan
+
+      - name: Compare generated RealLive through the production Urgal launcher (CPU surface)
+        run: |
+          set -euo pipefail
+          RELEASE_DIR="native/cores/siglus/target/release"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          export XDG_CACHE_HOME="$TMP_DIR/cache" XDG_DATA_HOME="$TMP_DIR/data" XDG_CONFIG_HOME="$TMP_DIR/config"
+          python3 tools/prepare_entis_player.py
+          "$GODOT_BIN" --headless --path . --editor --import --quit
+          bash native/build_linux.sh
+          install -m 755 "$RELEASE_DIR/liburgal_siglus_core.so" native/bin/linux/
+          "$RELEASE_DIR/siglus_fixture_gen" --out "$TMP_DIR/game" --engine reallive
+          "$RELEASE_DIR/siglus_upstream_oracle" --game-dir "$TMP_DIR/game" --out "$TMP_DIR/reference" --frames 6 --dt-ms 16
+          timeout 90 "$GODOT_BIN" --headless --audio-driver Dummy --path . \
+            --script res://tools/runtime_compare/run_urgal_siglus_launcher.gd -- \
+            --game-dir="$TMP_DIR/game" --capture-dir="$TMP_DIR/candidate" --expect-family=reallive
+          python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
+            "$TMP_DIR/reference" "$TMP_DIR/candidate" --expect-launcher --require-draw-omission
+          python3 - "$TMP_DIR" <<'PYEOF'
+          from pathlib import Path
+          import sys
+
+          root = Path(sys.argv[1])
+          for role in ("reference", "candidate"):
+              with (root / role / "frame_0_fb.rgba").open("rb") as frame:
+                  if frame.read(4) != bytes((48, 96, 144, 255)):
+                      raise SystemExit(f"Generated RealLive color cue not presented by {role}")
+          PYEOF
+
+      - name: Restore Chihaya Rolling WE Ver1.10 free official benchmark cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/chihaya_cache
+          key: chihaya-rolling-we-v110-392c6a91dfed87a8537ba94a60e3672d
+
+      - name: Replay Chihaya Rolling WE reference draw plans in Godot Vulkan RD (renderer only)
+        run: |
+          set -euo pipefail
+          CACHE_DIR="${{ runner.temp }}/chihaya_cache"
+          ZIP_PATH="$CACHE_DIR/chihaya_rolling_we_Ver110.zip"
+          EXPECTED_MD5="392c6a91dfed87a8537ba94a60e3672d"
+          mkdir -p "$CACHE_DIR"
+          if [ ! -f "$ZIP_PATH" ] || [ "$(md5sum "$ZIP_PATH" | awk '{print $1}')" != "$EXPECTED_MD5" ]; then
+            curl -fsSL --retry 3 --max-time 120               -A "Mozilla/5.0 (compatible; UrgalCI; +https://github.com/SMlc666/urgal)"               -o "$ZIP_PATH"               "https://web.archive.org/web/20110501000000if_/http://mirror0.fuzzy2.com/2011/04/key/09864675334/chihaya_rolling_we_Ver110.zip"
+          fi
+          ACTUAL_MD5="$(md5sum "$ZIP_PATH" | awk '{print $1}')"
+          echo "Chihaya Rolling WE Ver1.10 MD5: $ACTUAL_MD5"
+          test "$ACTUAL_MD5" = "$EXPECTED_MD5"
+
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          python3 - "$ZIP_PATH" "$TMP_DIR/chihaya_game" <<'PYEOF'
+          import os, sys, zipfile
+          zip_path, out_dir = sys.argv[1], sys.argv[2]
+          os.makedirs(out_dir, exist_ok=True)
+          with zipfile.ZipFile(zip_path, "r") as zf:
+              for info in zf.infolist():
+                  if info.is_dir():
+                      continue
+                  parts = info.filename.replace("\\", "/").split("/")
+                  rel = "/".join(parts[1:]) if len(parts) > 1 else parts[0]
+                  if not rel or ".." in parts:
+                      continue
+                  dst = os.path.join(out_dir, rel)
+                  os.makedirs(os.path.dirname(dst), exist_ok=True)
+                  with zf.open(info, "r") as src, open(dst, "wb") as out:
+                      out.write(src.read())
+          PYEOF
+          ls -la "$TMP_DIR/chihaya_game"
+          LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
+          export VK_ICD_FILENAMES="$LVP_ICD"
+          export VK_DRIVER_FILES="$LVP_ICD"
+          export LIBGL_ALWAYS_SOFTWARE=1
+
+          UPSTREAM_ORACLE="native/cores/siglus/target/release/siglus_upstream_oracle"
+          "$UPSTREAM_ORACLE"             --game-dir "$TMP_DIR/chihaya_game"             --out "$TMP_DIR/oracle_chihaya"             --frames 6             --dt-ms 16
+          cat "$TMP_DIR/oracle_chihaya/manifest.json"
+          timeout 180 xvfb-run -a -s "-screen 0 1280x720x24 +extension GLX +render -noreset"             "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path .             --script res://tools/runtime_compare/run_godot_siglus_renderer.gd             -- --backend rd_vulkan "$TMP_DIR/oracle_chihaya" "$TMP_DIR/godot_chihaya"
+          python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py             "$TMP_DIR/oracle_chihaya"             "$TMP_DIR/godot_chihaya"

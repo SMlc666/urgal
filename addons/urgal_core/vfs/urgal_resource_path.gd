@@ -19,17 +19,61 @@ static func is_tree(path: String) -> bool:
 	return parts.size() == 3 and not parts[0].is_empty() and parts[1] == "tree" and not parts[2].is_empty()
 
 
-static func child(root: String, relative_path: String) -> String:
-	if not is_saf(root):
-		return root.path_join(relative_path)
-	if not is_tree(root):
-		return ""
-	var encoded := PackedStringArray()
-	for component: String in relative_path.replace("\\", "/").split("/", true):
+static func is_safe_relative(relative_path: String) -> bool:
+	if relative_path.is_empty() or relative_path.to_utf8_buffer().has(0):
+		return false
+	var norm := relative_path.replace("\\", "/")
+	if norm.begins_with("/") or norm.ends_with("/"):
+		return false
+	for component: String in norm.split("/", true):
 		if component.is_empty() or component == "." or component == ".." or component.contains(":"):
+			return false
+	return true
+
+
+static func child(root: String, relative_path: String) -> String:
+	if not is_safe_relative(relative_path):
+		return ""
+	var norm_rel := relative_path.replace("\\", "/")
+	if not is_saf(root):
+		return root.path_join(norm_rel)
+
+	var base := root
+	var existing_fragment := ""
+	var hash_idx := root.find("#")
+	if hash_idx >= 0:
+		base = root.substr(0, hash_idx)
+		existing_fragment = root.substr(hash_idx + 1)
+		if existing_fragment.is_empty() or existing_fragment.contains("#"):
 			return ""
+	if not is_tree(base):
+		return ""
+
+	var encoded := PackedStringArray()
+	if not existing_fragment.is_empty():
+		for seg: String in existing_fragment.split("/", true):
+			if seg.is_empty() or seg == "." or seg == "..":
+				return ""
+			encoded.append(seg)
+	for component: String in norm_rel.split("/", true):
 		encoded.append(component.uri_encode())
-	return root + "#" + "/".join(encoded)
+	return base + "#" + "/".join(encoded)
+
+
+static func parent_dir(path: String) -> String:
+	if path.is_empty():
+		return ""
+	if not is_saf(path):
+		return path.get_base_dir()
+	var hash_idx := path.find("#")
+	if hash_idx < 0:
+		return path
+	var base := path.substr(0, hash_idx)
+	var frag := path.substr(hash_idx + 1)
+	var slash_idx := frag.rfind("/")
+	if slash_idx <= 0:
+		return base
+	return base + "#" + frag.substr(0, slash_idx)
 
 
 static func canonical(path: String) -> String:

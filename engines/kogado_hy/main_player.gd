@@ -253,20 +253,24 @@ func _ensure_initialized() -> void:
 	inspector.attach_engine(engine)
 
 
+var hosted_by_launcher := false
+
+
 func _ready() -> void:
 	_ensure_initialized()
 	var sr_dir := OS.get_environment("KOGADO_SR_DIR")
-	if sr_dir != "" and not engine.is_booted:
+	if not hosted_by_launcher and sr_dir != "" and not engine.is_booted:
 		boot_game(sr_dir)
 
 
-func boot_game(sr_dir: String) -> Error:
+func boot_game(sr_dir: String, patches: Array[UrgalPatchManifest] = []) -> Error:
 	_ensure_initialized()
 	if _runtime_trace == null and is_inside_tree():
 		_runtime_trace = UrgalRuntimeTrace.begin("hy_port_v1")
 		if _runtime_trace != null:
 			tree_exiting.connect(_runtime_trace.finish, CONNECT_ONE_SHOT)
 	_title_presented = false
+	engine.startup_patches = patches
 	var err := engine.boot(sr_dir)
 	if err != OK:
 		return err

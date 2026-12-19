@@ -1,0 +1,333 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+//! Asset-free runtime fixture generators for Siglus, AVG32, and UK2.
+//!
+//! Formats match upstream `xmoezzz/siglus_rs` (`scene_fixture.rs` and
+//! `avg32/tests/synthetic.rs`) with zero copyrighted resources.
+
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use siglus_scene_vm::formats::keys::GAMEEXE_KEY;
+use siglus_scene_vm::runtime::constants::cd;
+
+fn put(out: &mut [u8], word: usize, value: usize) {
+    out[word * 4..word * 4 + 4].copy_from_slice(&(value as i32).to_le_bytes());
+}
+
+fn put_at(out: &mut [u8], offset: usize, value: usize) {
+    out[offset..offset + 4].copy_from_slice(&(value as i32).to_le_bytes());
+}
+
+/// Native LZSS container holding only literal runs.
+pub fn literals(raw: &[u8]) -> Vec<u8> {
+    let mut out = vec![0; 8];
+    for chunk in raw.chunks(8) {
+        out.push(((1u16 << chunk.len()) - 1) as u8);
+        out.extend_from_slice(chunk);
+    }
+    let len = out.len();
+    put(&mut out, 0, len);
+    put(&mut out, 1, raw.len());
+    out
+}
+
+/// Encrypted native `Gameexe.dat` with the given screen dimensions and menu scene.
+pub fn gameexe_with_size(width: u32, height: u32, menu: &str) -> Vec<u8> {
+    let text = format!(
+        "#SCREEN_SIZE={width},{height}\r\n#START_SCENE=\"start\",0\r\n#MENU_SCENE=\"{menu}\",0\r\n"
+    );
+    let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let packed = literals(&utf16);
+    let mut out = vec![0; 8]; // native header version=0, exe-key mode=0
+    out.extend(
+        packed
+            .iter()
+            .enumerate()
+            .map(|(i, b)| b ^ GAMEEXE_KEY[i % 256]),
+    );
+    out
+}
+
+/// One compiled Siglus scene: `code` starts at z-label 0; strings use the native XOR codec.
+pub fn scene_chunk(code: &[u8], strings: &[&str]) -> Vec<u8> {
+    let index = 132 + code.len();
+    let string_base = index + strings.len() * 8;
+    let mut out = vec![0; string_base];
+    out[132..index].copy_from_slice(code);
+    let mut units = 0;
+    for (id, text) in strings.iter().enumerate() {
+        let chars: Vec<u16> = text.encode_utf16().collect();
+        put_at(&mut out, index + id * 8, units);
+        put_at(&mut out, index + id * 8 + 4, chars.len());
+        for ch in &chars {
+            out.extend_from_slice(&(ch ^ (28807u32.wrapping_mul(id as u32) as u16)).to_le_bytes());
+        }
+        units += chars.len();
+    }
+    let flags = out.len();
+    out.extend_from_slice(&42i32.to_le_bytes());
+    let labels = out.len();
+    out.extend_from_slice(&0i32.to_le_bytes());
+    let end = out.len();
+    for word in [3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31] {
+        put(&mut out, word, end);
+    }
+    put(&mut out, 0, 132);
+    put(&mut out, 1, 132);
+    put(&mut out, 2, code.len());
+    put(&mut out, 3, index);
+    put(&mut out, 4, strings.len());
+    put(&mut out, 5, string_base);
+    put(&mut out, 6, strings.len());
+    put(&mut out, 7, labels);
+    put(&mut out, 8, 1);
+    put(&mut out, 9, labels);
+    put(&mut out, 10, 1);
+    put(&mut out, 31, flags);
+    put(&mut out, 32, 1);
+    out
+}
+
+/// Uncompressed easy-link `Scene.pck` containing the named scene chunks in order.
+pub fn scene_pack(scenes: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let name_index = 92;
+    let name_data = name_index + scenes.len() * 8;
+    let mut out = vec![0; name_data];
+    let mut units = 0;
+    for (i, (name, _)) in scenes.iter().enumerate() {
+        put(&mut out, name_index / 4 + i * 2, units);
+        put(&mut out, name_index / 4 + i * 2 + 1, name.len());
+        for ch in name.encode_utf16() {
+            out.extend_from_slice(&ch.to_le_bytes());
+        }
+        units += name.len();
+    }
+    let data_index = out.len();
+    out.resize(data_index + scenes.len() * 8, 0);
+    let data_base = out.len();
+    for (i, (_, chunk)) in scenes.iter().enumerate() {
+        let offset = out.len() - data_base;
+        out[data_index + i * 8..data_index + i * 8 + 4]
+            .copy_from_slice(&(offset as i32).to_le_bytes());
+        out[data_index + i * 8 + 4..data_index + i * 8 + 8]
+            .copy_from_slice(&(chunk.len() as i32).to_le_bytes());
+        out.extend_from_slice(chunk);
+    }
+    put(&mut out, 0, 92);
+    for word in [1, 3, 5, 7, 9, 11] {
+        put(&mut out, word, 92);
+    }
+    put(&mut out, 13, name_index);
+    put(&mut out, 14, scenes.len());
+    put(&mut out, 15, name_data);
+    put(&mut out, 16, scenes.len());
+    put(&mut out, 17, data_index);
+    put(&mut out, 18, scenes.len());
+    put(&mut out, 19, data_base);
+    put(&mut out, 20, scenes.len());
+    out
+}
+
+/// Minimal Siglus bytecode assembler matching upstream `scene_fixture::Code`.
+#[derive(Default)]
+pub struct Code(pub Vec<u8>);
+
+impl Code {
+    fn word(&mut self, value: i32) -> &mut Self {
+        self.0.extend_from_slice(&value.to_le_bytes());
+        self
+    }
+
+    pub fn line(&mut self, line: i32) -> &mut Self {
+        self.0.push(cd::NL);
+        self.word(line)
+    }
+
+    /// `element(int args...)` as a void `CD_COMMAND`.
+    pub fn command(&mut self, element: &[i32], args: &[i32]) -> &mut Self {
+        const FM_INT: i32 = 10;
+        const FM_VOID: i32 = 0;
+        self.0.push(cd::ELM_POINT);
+        for &code in element.iter().chain(args) {
+            self.0.push(cd::PUSH);
+            self.word(FM_INT).word(code);
+        }
+        self.0.push(cd::COMMAND);
+        self.word(0).word(args.len() as i32);
+        for _ in args {
+            self.word(FM_INT);
+        }
+        self.word(0).word(FM_VOID)
+    }
+
+    pub fn eof(&mut self) -> Vec<u8> {
+        self.0.push(cd::EOF);
+        std::mem::take(&mut self.0)
+    }
+}
+
+/// Write a real compiled asset-free Siglus project (`Gameexe.dat` + `Scene.pck`).
+pub fn write_siglus_fixture(dir: &Path, width: u32, height: u32) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let start = Code::default().line(1).eof();
+    let menu = Code::default().line(7).eof();
+    fs::write(
+        dir.join("Scene.pck"),
+        scene_pack(&[
+            ("start", scene_chunk(&start, &[])),
+            ("menu", scene_chunk(&menu, &[])),
+        ]),
+    )?;
+    fs::write(
+        dir.join("Gameexe.dat"),
+        gameexe_with_size(width, height, "menu"),
+    )?;
+    write_synthetic_audio_assets(dir)?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// AVG32 & UK2 Minimal Synthetic Fixtures (matching upstream `avg32/tests/synthetic.rs`)
+// ---------------------------------------------------------------------------
+
+fn avg32_encode(value: u32, variable: bool) -> Vec<u8> {
+    let mut length = 1;
+    while length < 5 && (value >> 4) >> (8 * (length - 1)) != 0 {
+        length += 1;
+    }
+    let mut out =
+        vec![((length as u8) << 4) | (value & 0x0f) as u8 | if variable { 0x80 } else { 0 }];
+    for byte in 0..length - 1 {
+        out.push(((value >> 4) >> (8 * byte)) as u8);
+    }
+    out
+}
+
+fn avg32_num(value: i32) -> Vec<u8> {
+    avg32_encode(value as u32, false)
+}
+
+fn avg32_tpc32_scene(code: &[u8]) -> Vec<u8> {
+    let mut bytes = b"TPC32".to_vec();
+    bytes.extend_from_slice(&[0; 0x13]);
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    let mut fixed = [0u8; 0x30];
+    fixed[0x08..0x0c].copy_from_slice(&1u32.to_le_bytes());
+    bytes.extend_from_slice(&fixed);
+    let mut trailer = [0u8; 0x13];
+    trailer[0x0f..0x13].copy_from_slice(&1u32.to_le_bytes());
+    bytes.extend_from_slice(&trailer);
+    bytes.extend_from_slice(code);
+    bytes
+}
+
+/// Write a minimal valid AVG32 project (`GAMEEXE.INI` + `DAT/SEEN001.TXT` `TPC32`).
+pub fn write_avg32_fixture(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir.join("DAT"))?;
+    fs::create_dir_all(dir.join("PDT"))?;
+    fs::write(
+        dir.join("GAMEEXE.INI"),
+        "#SEEN_START=001\n#DIRC.TXT=\"DAT\" =N\n#DIRC.PDT=\"PDT\" =N\n#MESSAGE_SIZE=020,003\n\
+#MSG_MOJI_SIZE=012,024\n#WINDOW_MSG_POS=020,340\n#SEL_BLINK_COUNT=000\n#SEL_BLINK_SPEED=000\n",
+    )?;
+    // V1 = 40; V1 += 2; quit (0x60:20).
+    let mut code = Vec::new();
+    code.extend(
+        [0x3b]
+            .iter()
+            .chain(avg32_num(1).iter())
+            .chain(avg32_num(40).iter()),
+    );
+    code.extend(
+        [0x3c]
+            .iter()
+            .chain(avg32_num(1).iter())
+            .chain(avg32_num(2).iter()),
+    );
+    code.extend_from_slice(&[0x60, 0x20]);
+    fs::write(
+        dir.join("DAT").join("SEEN001.TXT"),
+        avg32_tpc32_scene(&code),
+    )?;
+    write_synthetic_audio_assets(dir)?;
+    Ok(())
+}
+
+/// Write a minimal asset-free UK2 directory (`UK2.CFG` + `START.MES`) for UK2 VM tests.
+pub fn write_uk2_fixture(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    fs::write(
+        dir.join("UK2.CFG"),
+        b"MIDI_EXT=MMD\nFM_EXT=MMM\nLIB=OFF\nSTART=start.mes1\n",
+    )?;
+    let mut mes = Vec::with_capacity(24);
+    mes.extend_from_slice(b"<< UK2 TEXT Ver1.00 >>\0");
+    mes.push(0x00); // SingleOpcode::End
+    fs::write(dir.join("START.MES"), mes)?;
+    Ok(())
+}
+
+/// Write a minimal synthetic RealLive fixture (`Gameexe.ini` + loose `SEEN0000.TXT`)
+/// recognized by `engine_detect::detect_game_root` and opened by `reallive::engine::Engine`.
+pub fn write_synthetic_reallive_fixture(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    fs::write(
+        dir.join("Gameexe.ini"),
+        "#REGNAME = \"UrgalFixture\"\n#CAPTION = \"Urgal RealLive Fixture\"\n#SCREENSIZE_MOD = 0\n#SEEN_START = 0\n",
+    )?;
+    // An authored, one-second full-screen color cue blocks until it is
+    // finished. A separator-only fixture halts on the first actual launcher
+    // tick and the headless reference can misleadingly render idle frames
+    // afterwards. Use a noticeable CPU frame without importing any artwork.
+    let mut raw_code = reallive::bytecode::asm::command(
+        reallive::bytecode::Opcode {
+            modtype: 1,
+            module: 41,
+            opcode: 0,
+            overload: 0,
+        },
+        4,
+        &[48, 96, 144, 1000].map(reallive::expr::encode::int),
+    );
+    // Keep the return IP inside the script while the timed operation is
+    // active; advancing directly to EOF marks RealLive halted on frame one.
+    raw_code.push(0x00);
+    let packed = reallive::compression::compress_literal(&raw_code);
+    let mut seen = vec![0u8; 0x1d0];
+    seen[0x00..0x04].copy_from_slice(&(0x1d0i32).to_le_bytes());
+    seen[0x04..0x08].copy_from_slice(&(10002i32).to_le_bytes());
+    seen[0x08..0x0c].copy_from_slice(&(0x1d0i32).to_le_bytes());
+    seen[0x14..0x18].copy_from_slice(&(0x1d0i32).to_le_bytes());
+    seen[0x20..0x24].copy_from_slice(&(0x1d0i32).to_le_bytes());
+    seen[0x24..0x28].copy_from_slice(&(raw_code.len() as i32).to_le_bytes());
+    seen[0x28..0x2c].copy_from_slice(&(packed.len() as i32).to_le_bytes());
+    seen.extend_from_slice(&packed);
+    fs::write(dir.join("SEEN.TXT"), [])?;
+    fs::write(dir.join("SEEN0000.TXT"), seen)?;
+    write_synthetic_audio_assets(dir)?;
+    Ok(())
+}
+
+/// Write copyright-free synthetic RIFF WAVE PCM16 fixtures (`BGM/bgm_test.wav`,
+/// `SE/se_click.wav`, `KOE/koe_test.wav`) so audio pull-mode decoding and
+/// multi-track BGM/SE/Voice mixing run end-to-end without commercial assets.
+pub fn write_synthetic_audio_assets(dir: &Path) -> io::Result<()> {
+    let bgm_dir = dir.join("BGM");
+    let se_dir = dir.join("SE");
+    let koe_dir = dir.join("KOE");
+    fs::create_dir_all(&bgm_dir)?;
+    fs::create_dir_all(&se_dir)?;
+    fs::create_dir_all(&koe_dir)?;
+    let bgm_wav = crate::audio_pull::encode_sine_wav_pcm16(48_000, 2, 440.0, 0.30, 4800);
+    let se_wav = crate::audio_pull::encode_sine_wav_pcm16(48_000, 2, 880.0, 0.25, 1200);
+    let koe_wav = crate::audio_pull::encode_sine_wav_pcm16(24_000, 1, 660.0, 0.25, 1200);
+    fs::write(bgm_dir.join("bgm_test.wav"), bgm_wav)?;
+    fs::write(se_dir.join("se_click.wav"), se_wav)?;
+    fs::write(koe_dir.join("koe_test.wav"), koe_wav)?;
+    Ok(())
+}

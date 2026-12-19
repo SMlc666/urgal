@@ -29,11 +29,17 @@ timeout --kill-after=5s 120s "$godot" --headless --audio-driver Dummy --editor -
 bash native/build_linux.sh
 ./native/build/test_hy_codec
 ./native/build/test_mpeg1_codec
+./native/build/test_vfs_api
+./native/build/test_core_loader
 
 for test in \
     tests/test_core_contracts.gd \
     tests/test_multi_engine_registry.gd \
     tests/test_virtual_reader.gd \
+    tests/test_urgal_patch_vfs.gd \
+    tests/test_urgal_render_ir.gd \
+    tests/test_urgal_core_host.gd \
+    tests/test_urgal_launcher_siglus_patches.gd \
     tests/test_mobile_launcher.gd \
     tests/test_mobile_fonts.gd \
     tests/test_hy_perf_probe.gd \
@@ -140,6 +146,22 @@ for test in \
     # A hosted player must not quit the entire tree with exit code 0.
     if [[ "$test" == tests/test_entis_hosted_player.gd ]] && ! grep -q '^PASS entis_hosted_player:' "$log"; then
         echo 'Entis test exited before final teardown.' >&2
+        exit 1
+    fi
+    if [[ "$test" == tests/test_urgal_patch_vfs.gd ]] && ! grep -q '^PASS urgal_patch_vfs:' "$log"; then
+        echo 'Urgal patch VFS test exited before completing.' >&2
+        exit 1
+    fi
+    if [[ "$test" == tests/test_urgal_render_ir.gd ]] && ! grep -q '^PASS urgal_render_ir:' "$log"; then
+        echo 'Urgal render IR test exited before completing.' >&2
+        exit 1
+    fi
+    if [[ "$test" == tests/test_urgal_core_host.gd ]] && ! grep -q '^PASS urgal_core_host:' "$log"; then
+        echo 'Urgal core host E2E test exited before completing.' >&2
+        exit 1
+    fi
+    if [[ "$test" == tests/test_urgal_launcher_siglus_patches.gd ]] && ! grep -q '^PASS urgal_launcher_siglus_patches:' "$log"; then
+        echo 'Urgal launcher siglus patches test exited before completing.' >&2
         exit 1
     fi
     if [[ "$test" == tests/test_hy_portable_save.gd ]] && ! grep -q '^PASS hy_portable_save:' "$log"; then

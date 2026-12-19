@@ -1,0 +1,500 @@
+class_name UrgalSiglusEngine
+extends UrgalEngine
+
+## Siglus / RealLive / AVG32 / UK2 Engine Family Adapter for Urgal (Pure HAL).
+## Integrates UrgalVFS + UrgalPatchManifest + UrgalCoreHost (on-demand dlopen of
+## liburgal_siglus_core) + UrgalSiglusGodotRenderer with zero self-implemented game UI.
+
+const DEFAULT_WIDTH: int = 1280
+const DEFAULT_HEIGHT: int = 720
+const DEFAULT_CORE_BASE_NAME: String = "urgal_siglus_core"
+
+const RENDER_MODE_CPU_FRAMEBUFFER: int = 0
+const RENDER_MODE_RENDER_IR: int = 1
+const RENDER_MODE_HYBRID: int = 2
+
+# UrgalStepResultV1 flags.
+const FRAME_DIRTY := 1 << 0
+const IR_DIRTY := 1 << 1
+const QUIT_REQUESTED := 1 << 3
+
+var framebuffer: UrgalFramebuffer = null
+var core_host: Object = null
+var renderer: UrgalSiglusGodotRenderer = UrgalSiglusGodotRenderer.new()
+var detected_family: String = ""
+var detected_markers: PackedStringArray = PackedStringArray()
+var active_patches: Array[UrgalPatchManifest] = []
+var resolved_launch_patches: Variant = null
+var core_library_override: String = ""
+var core_search_dirs: PackedStringArray = PackedStringArray()
+var logical_width: int = DEFAULT_WIDTH
+var logical_height: int = DEFAULT_HEIGHT
+var render_mode: int = RENDER_MODE_CPU_FRAMEBUFFER
+var virtual_clock_ms: int = 0
+var last_step_flags: int = 0
+var last_error: String = ""
+
+var _player: Control
+var _input_bridge := UrgalSiglusInputBridge.new()
+var _audio_host := UrgalSiglusAudioHost.new()
+var _audio_player: AudioStreamPlayer
+var _sub_ms := 0.0
+
+
+func get_engine_id() -> String:
+	return "siglus"
+
+
+func get_engine_name() -> String:
+	return "Siglus / RealLive / AVG32 / UK2 Engine (siglus_rs)"
+
+
+func get_supported_titles() -> PackedStringArray:
+	return PackedStringArray([
+		"SiglusEngine Titles (Scene.pck / Gameexe.dat)",
+		"RealLive Titles (SEEN.TXT / Gameexe.ini)",
+		"AVG32 Titles (SEEN*.TXT / AVG32)",
+		"UK2 layout detection (playback not yet supported)",
+	])
+
+
+func bind_framebuffer(p_fb: UrgalFramebuffer) -> void:
+	framebuffer = p_fb
+	if framebuffer != null:
+		framebuffer.configure(logical_width, logical_height)
+
+
+func probe_game_dir(dir_path: String) -> Dictionary:
+	var base := dir_path.rstrip("/")
+	var family := ""
+	var confidence := 0.0
+	var markers := PackedStringArray()
+	var root_files := _files_by_lowercase(base)
+	for name in ["scene.pck", "gameexe.dat"]:
+		var matched := String(root_files.get(name, ""))
+		# The native host cannot open SAF yet, but report known layouts to
+		# callers that use this probe and show the actual transport error.
+		if matched.is_empty() and UrgalResourcePath.is_tree(base):
+			var filename := "Scene.pck" if name == "scene.pck" else "Gameexe.dat"
+			var uri := UrgalResourcePath.child(base, filename)
+			if not uri.is_empty() and FileAccess.file_exists(uri):
+				matched = filename
+		if not matched.is_empty():
+			markers.append(matched)
+	if not markers.is_empty():
+		family = "siglus"
+		confidence = 1.0 if markers.size() == 2 else 0.70
+	elif root_files.has("uk2.cfg"):
+		family = "uk2"
+		confidence = 0.95
+		markers.append(String(root_files["uk2.cfg"]))
+	else:
+		for name: String in root_files:
+			var actual := String(root_files[name])
+			if name.ends_with(".mes") and _first_bytes(base.path_join(actual), "<< UK2 TEXT Ver1.00 >>".length()).get_string_from_ascii() == "<< UK2 TEXT Ver1.00 >>":
+				family = "uk2"
+				confidence = 0.90
+				markers.append(actual)
+				break
+
+	if family.is_empty() and root_files.has("gameexe.ini"):
+		var ini := String(root_files["gameexe.ini"])
+		var locations := _scenario_locations(base, ini)
+		for item: Array in locations:
+			var directory := String(item[0])
+			var archive_name := String(item[1]).to_lower()
+			var contents := _files_by_lowercase(directory)
+			var archive := String(contents.get(archive_name, ""))
+			if not archive.is_empty():
+				family = _classify_seen_archive(directory.path_join(archive))
+				if not family.is_empty():
+					markers = PackedStringArray([ini, archive])
+					break
+			for name: String in contents:
+				if not name.begins_with("seen") or not name.ends_with(".txt") or name.length() <= 8:
+					continue
+				var number := name.substr(4, name.length() - 8)
+				if not number.is_valid_int() or number.contains("-") or number.contains("+"):
+					continue
+				var actual := String(contents[name])
+				var head := _first_bytes(directory.path_join(actual), 5)
+				if head.get_string_from_ascii() == "TPC32":
+					family = "avg32"
+				elif head.size() >= 4 and head.decode_u32(0) in [0x1d0, 0x1cc]:
+					family = "reallive"
+				if not family.is_empty():
+					markers = PackedStringArray([ini, actual])
+					break
+			if not family.is_empty():
+				break
+		if not family.is_empty():
+			confidence = 0.95
+
+	var title := String({"siglus": "SiglusEngine Title", "reallive": "RealLive Title", "avg32": "AVG32 Title", "uk2": "UK2 Title"}.get(family, ""))
+	return {
+		"matched": not family.is_empty(),
+		"confidence": confidence,
+		"game_id": family + "_title" if not family.is_empty() else "",
+		"title": title,
+		"details": {"family": family, "markers": markers},
+	}
+
+
+static func _files_by_lowercase(path: String) -> Dictionary:
+	var out: Dictionary = {}
+	if path.is_empty() or UrgalResourcePath.is_saf(path):
+		return out
+	for file: String in DirAccess.get_files_at(path):
+		var lower := file.to_lower()
+		if not out.has(lower):
+			out[lower] = file
+	return out
+
+
+static func _first_bytes(path: String, limit: int) -> PackedByteArray:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return PackedByteArray()
+	return file.get_buffer(mini(file.get_length(), limit))
+
+
+static func _scenario_locations(base: String, ini: String) -> Array:
+	# Match the pinned upstream's explicit folder/archive preference, then
+	# DAT and the root. Only scan validated relative config paths.
+	var out: Array = []
+	var dirs := DirAccess.get_directories_at(base)
+	for raw in _first_bytes(base.path_join(ini), 65536).get_string_from_ascii().split("\n"):
+		var line := raw.strip_edges()
+		if not line.to_upper().begins_with("#FOLDNAME.TXT"):
+			continue
+		var fields := line.split('"', true, 4)
+		if fields.size() >= 3:
+			var folder := fields[1]
+			var archive := fields[3] if fields.size() >= 5 and not fields[3].is_empty() else "SEEN.TXT"
+			if UrgalResourcePath.is_safe_relative(archive) and not archive.contains("/") and not archive.contains("\\"):
+				if UrgalResourcePath.is_safe_relative(folder):
+					var dir := base.path_join(folder)
+					if DirAccess.dir_exists_absolute(dir):
+						out.append([dir, archive])
+				out.append([base, archive])
+		break
+	for dir in dirs:
+		if dir.to_lower() == "dat":
+			out.append([base.path_join(dir), "SEEN.TXT"])
+			break
+	out.append([base, "SEEN.TXT"])
+	return out
+
+
+static func _classify_seen_archive(path: String) -> String:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null or file.get_length() < 4:
+		return ""
+	if file.get_buffer(4).get_string_from_ascii() == "PACL":
+		return "avg32"
+	const REALLIVE_TOC_SIZE := 10000 * 8
+	if file.get_length() < REALLIVE_TOC_SIZE:
+		return ""
+	file.seek(0)
+	var toc := file.get_buffer(REALLIVE_TOC_SIZE)
+	if toc.size() != REALLIVE_TOC_SIZE:
+		return ""
+	var valid := 0
+	for i in range(0, REALLIVE_TOC_SIZE, 8):
+		var offset := toc.decode_u32(i)
+		var length := toc.decode_u32(i + 4)
+		if offset == 0 or length < 4 or offset + length > file.get_length():
+			continue
+		file.seek(offset)
+		if file.get_32() not in [0x1d0, 0x1cc]:
+			return ""
+		valid += 1
+		if valid == 4:
+			break
+	return "reallive" if valid > 0 else ""
+
+
+func scan_and_apply_patches(p_game_dir: String, engine_family: String) -> Dictionary:
+	active_patches.clear()
+	var target_engine: String = engine_family if not engine_family.is_empty() else "siglus"
+	var ordered: Array = []
+	if resolved_launch_patches is Array:
+		ordered = resolved_launch_patches
+		resolved_launch_patches = null
+	else:
+		var discovered: Array = []
+		for path: String in _discover_patch_manifests(p_game_dir):
+			var loaded := UrgalPatchManifest.load_from_file(path)
+			if not bool(loaded["ok"]):
+				return {"ok": false, "error": String(loaded["error"])}
+			discovered.append(loaded["manifest"])
+		var resolved := UrgalPatchManifest.resolve_for_game(discovered, target_engine, target_engine + "_title", p_game_dir)
+		if not bool(resolved["ok"]):
+			return {"ok": false, "error": "; ".join(PackedStringArray(resolved["errors"]))}
+		ordered = resolved["ordered"]
+
+	# The native host only receives one root overlay. Never mark an overlay
+	# stack, archive entry, or other unapplied metadata active.
+	var primary_overlay_dir := ""
+	for item: Variant in ordered:
+		var patch: UrgalPatchManifest = item
+		if not patch.archive_overlays.is_empty() or not patch.font_map.is_empty() or not patch.nls_override.is_empty() or not patch.save_profile.is_empty():
+			return {"ok": false, "error": "Siglus patch '%s' requests a feature its native host cannot apply" % patch.id}
+		for overlay in patch.file_overlays:
+			if not primary_overlay_dir.is_empty() or String(overlay["mount_point"]) != "" or int(overlay["priority"]) < 0:
+				return {"ok": false, "error": "The Siglus host supports only one nonnegative-priority root file overlay"}
+			primary_overlay_dir = UrgalResourcePath.child(patch.patch_root, String(overlay["path"]))
+			if primary_overlay_dir.is_empty():
+				return {"ok": false, "error": "Invalid Siglus overlay directory"}
+
+	var total_applied := 0
+	for item: Variant in ordered:
+		var patch: UrgalPatchManifest = item
+		var applied := patch.apply_to_vfs(vfs, target_engine)
+		if not bool(applied["ok"]):
+			return {"ok": false, "error": String(applied["error"])}
+		active_patches.append(patch)
+		total_applied += int(applied["applied"])
+	return {"ok": true, "applied_count": total_applied, "overlay_dir": primary_overlay_dir}
+
+
+func boot(p_game_dir: String) -> Error:
+	if is_booted:
+		return ERR_ALREADY_IN_USE
+	last_error = ""
+	game_dir = p_game_dir.rstrip("/")
+	var probe: Dictionary = probe_game_dir(game_dir)
+	if not bool(probe.get("matched", false)):
+		last_error = "No matching Siglus-family layout"
+		return ERR_FILE_UNRECOGNIZED
+	var details: Dictionary = probe["details"]
+	detected_family = String(details.get("family", ""))
+	detected_markers = details.get("markers", PackedStringArray())
+	if detected_family == "uk2":
+		last_error = "UK2 layout detected; its input and presentation are not implemented in the launcher"
+		return ERR_UNAVAILABLE
+
+	# The current production host uses native filesystem callbacks. Rust's
+	# injected memory-VFS test is not an Android SAF provider.
+	if UrgalResourcePath.is_saf(game_dir):
+		last_error = "Siglus core cannot yet open a folder through Android SAF"
+		return ERR_UNAVAILABLE
+
+	if vfs != null:
+		vfs.clear()
+		vfs.mount_directory("", game_dir, 0, "base_game_dir")
+
+	var patch_res: Dictionary = scan_and_apply_patches(game_dir, detected_family)
+	if not bool(patch_res.get("ok", false)):
+		last_error = String(patch_res.get("error", "patch mount failed"))
+		return ERR_INVALID_DATA
+	if not ClassDB.class_exists("UrgalCoreHost"):
+		last_error = "The Urgal native core host is not installed"
+		return ERR_UNAVAILABLE
+	core_host = ClassDB.instantiate("UrgalCoreHost")
+	if core_host == null:
+		last_error = "Could not create UrgalCoreHost"
+		return ERR_CANT_CREATE
+
+	var overlay_dir: String = String(patch_res.get("overlay_dir", ""))
+	if not overlay_dir.is_empty():
+		core_host.call("set_overlay_dir", overlay_dir)
+	var loaded: bool
+	if not core_library_override.is_empty():
+		loaded = bool(core_host.call("load_core", core_library_override))
+	else:
+		var dirs: PackedStringArray = _resolve_core_search_dirs()
+		loaded = bool(core_host.call("load_core_from_dirs", DEFAULT_CORE_BASE_NAME, ",".join(dirs)))
+	if not loaded:
+		last_error = String(core_host.call("get_last_error"))
+		core_host = null
+		return ERR_CANT_OPEN
+
+	var raw_save_dir: String = save_sandbox.get_game_dir() if save_sandbox != null else ""
+	var save_dir: String = ProjectSettings.globalize_path(raw_save_dir).rstrip("/") if not raw_save_dir.is_empty() else ""
+	var created: bool = bool(core_host.call("create_instance", game_dir, save_dir, render_mode, logical_width, logical_height))
+	if not created or not bool(core_host.call("is_instance_active")):
+		last_error = String(core_host.call("get_last_error"))
+		core_host = null
+		return ERR_INVALID_DATA
+
+	virtual_clock_ms = 0
+	last_step_flags = 0
+	_sub_ms = 0.0
+	if audio_clock != null:
+		audio_clock.configure(48000, 48000, 0.0)
+	is_booted = true
+	return OK
+
+
+func attach_player(parent: Control) -> Error:
+	if not is_booted or not is_instance_valid(parent) or not parent.is_inside_tree():
+		return ERR_UNCONFIGURED
+	if is_instance_valid(_player):
+		return ERR_ALREADY_IN_USE
+	_player = Control.new()
+	_player.name = "SiglusPlayer"
+	_player.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_player.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	parent.add_child(_player)
+	var display := UrgalFramebuffer.new()
+	display.name = "Framebuffer"
+	display.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_player.add_child(display)
+	bind_framebuffer(display)
+
+	_audio_host.configure(48000, 0.05)
+	_audio_player = AudioStreamPlayer.new()
+	_audio_player.stream = _audio_host.stream
+	_player.add_child(_audio_player)
+	_audio_player.play()
+	return OK
+
+
+func get_player() -> Control:
+	return _player
+
+
+func tick(delta_sec: float) -> void:
+	if not is_booted or core_host == null or not bool(core_host.call("is_instance_active")):
+		return
+	# Carry fractional ms between callbacks instead of turning 60 Hz into
+	# 60 * 17 ms on the original game's integer-ms clock.
+	_sub_ms += maxf(0.0, delta_sec) * 1000.0
+	var dt_ms: int = floori(_sub_ms + 0.000001)
+	_sub_ms = maxf(0.0, _sub_ms - float(dt_ms))
+	virtual_clock_ms += dt_ms
+	last_step_flags = int(core_host.call("step", dt_ms, virtual_clock_ms))
+	if last_step_flags < 0:
+		last_error = String(core_host.call("get_last_error"))
+		return
+
+	if _audio_player != null and _audio_player.playing:
+		var playback := _audio_player.get_stream_playback() as AudioStreamGeneratorPlayback
+		if playback != null:
+			_audio_host.pump_from_core_host(core_host, playback.get_frames_available(), playback)
+
+	# Check Render IR path first if core produced an IR payload.
+	if (last_step_flags & IR_DIRTY) != 0:
+		var ir_json: String = String(core_host.call("acquire_render_ir_json"))
+		if not ir_json.is_empty():
+			var parsed: Variant = JSON.parse_string(ir_json)
+			if typeof(parsed) == TYPE_DICTIONARY:
+				var norm: Dictionary = UrgalRenderIR.normalize_draw_plan(parsed)
+				if bool(norm.get("ok", false)):
+					var exec_res: Dictionary = renderer.execute_draw_plan(norm["plan"], framebuffer)
+					if not bool(exec_res.get("ok", false)):
+						last_error = String(exec_res.get("error", ""))
+				else:
+					last_error = String(norm.get("error", ""))
+			else:
+				last_error = "acquire_render_ir_json: malformed Render IR JSON (expected Dictionary)"
+			return
+
+	# CPU framebuffer upload path.
+	if (last_step_flags & FRAME_DIRTY) != 0 and framebuffer != null:
+		var rgba: PackedByteArray = core_host.call("acquire_framebuffer_rgba8")
+		var fbw: int = int(core_host.call("get_framebuffer_width"))
+		var fbh: int = int(core_host.call("get_framebuffer_height"))
+		if fbw > 0 and fbh > 0 and rgba.size() == fbw * fbh * 4:
+			if framebuffer.logical_size.x != fbw or framebuffer.logical_size.y != fbh or framebuffer.surface == null:
+				framebuffer.configure(fbw, fbh)
+			if framebuffer.surface != null and framebuffer.surface.image != null:
+				framebuffer.surface.image.set_data(fbw, fbh, false, Image.FORMAT_RGBA8, rgba)
+				framebuffer.present()
+		else:
+			last_step_flags = -1
+			last_error = "Native core produced an invalid RGBA framebuffer"
+
+
+func forward_viewport_input(event: InputEvent) -> bool:
+	if not is_booted or core_host == null or framebuffer == null:
+		return false
+	var result := _input_bridge.forward_event(event, core_host, framebuffer.screen_to_logical)
+	if not bool(result.get("ok", false)):
+		last_error = String(result.get("error", "Input was not accepted by the native core"))
+	return bool(result.get("forwarded", false))
+
+
+func get_runtime_status() -> Dictionary:
+	var base: Dictionary = super.get_runtime_status()
+	var active: bool = core_host != null and bool(core_host.call("is_instance_active"))
+	base["family"] = detected_family
+	base["markers"] = detected_markers
+	base["patch_count"] = active_patches.size()
+	base["core_active"] = active
+	base["core_name"] = String(core_host.call("get_core_name")) if core_host != null else ""
+	base["resolution"] = Vector2i(logical_width, logical_height)
+	base["virtual_clock_ms"] = virtual_clock_ms
+	base["last_step_flags"] = last_step_flags
+	base["last_error"] = last_error
+	base["software_audio_frames"] = _audio_host.get_total_frames_pushed()
+	base["software_audio_peak"] = _audio_host.get_last_peak()
+	base["running"] = is_booted and active and is_instance_valid(_player)
+	return base
+
+
+func shutdown() -> void:
+	if is_instance_valid(_audio_player):
+		_audio_player.stop()
+	_audio_player = null
+	framebuffer = null
+	if is_instance_valid(_player):
+		_player.free()
+	_player = null
+	renderer.dispose_rd()
+	_input_bridge = UrgalSiglusInputBridge.new()
+	if core_host != null:
+		core_host.call("destroy_instance")
+		core_host = null
+	active_patches.clear()
+	super.shutdown()
+
+
+func _resolve_core_search_dirs() -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	for d: String in core_search_dirs:
+		if not d.is_empty():
+			out.append(d)
+	var exe_dir: String = OS.get_executable_path().get_base_dir()
+	if not exe_dir.is_empty():
+		out.append(exe_dir)
+	var proj_root: String = ProjectSettings.globalize_path("res://").rstrip("/")
+	if not proj_root.is_empty():
+		match OS.get_name():
+			"Linux": out.append(proj_root.path_join("native/bin/linux"))
+			"Windows": out.append(proj_root.path_join("native/bin/windows"))
+			"macOS": out.append(proj_root.path_join("native/bin/macos"))
+		out.append(proj_root.path_join("native/build"))
+	return out
+
+
+static func _discover_patch_manifests(p_game_dir: String) -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	if p_game_dir.is_empty() or UrgalResourcePath.is_saf(p_game_dir):
+		return out
+	var root_manifest: String = p_game_dir.path_join("urgal_patch.toml")
+	if FileAccess.file_exists(root_manifest):
+		out.append(root_manifest)
+	for sub: String in ["patches", "patch"]:
+		var patches_dir: String = p_game_dir.path_join(sub)
+		var da: DirAccess = DirAccess.open(patches_dir)
+		if da == null:
+			continue
+		da.list_dir_begin()
+		while true:
+			var name: String = da.get_next()
+			if name.is_empty():
+				break
+			if name == "." or name == "..":
+				continue
+			var full: String = patches_dir.path_join(name)
+			if da.current_is_dir():
+				var nested: String = full.path_join("urgal_patch.toml")
+				if FileAccess.file_exists(nested):
+					out.append(nested)
+			elif name.to_lower().ends_with(".toml"):
+				out.append(full)
+		da.list_dir_end()
+	out.sort()
+	return out
