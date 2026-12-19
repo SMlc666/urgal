@@ -669,23 +669,24 @@ int main(int argc, char** argv) {
     URGAL_CHECK(api->supported_render_modes == URGAL_RENDER_MODE_KNOWN_MASK);
 
     MemoryVfsState vfs_state{};
-    vfs_state.files["Scene.pck"] = {'S', 'I', 'G', 'L', 'U', 'S'};
-    vfs_state.archives[{"Scene.pck", "boot.ss"}] = {'O', 'K'};
-    // Mirror generated fixture audio assets into the in-memory VFS so `game_fs::read`
-    // resolves them through `UrgalVfsV1` -> `UrgalGameFsAdapter` -> Kira pull-audio.
-    for (const char* rel : {"BGM/bgm_test.wav", "SE/se_click.wav", "KOE/koe_test.wav"}) {
-        const std::filesystem::path full = std::filesystem::path(game_dir) / rel;
-        if (std::filesystem::is_regular_file(full)) {
-            std::ifstream in(full, std::ios::binary);
-            URGAL_CHECK(static_cast<bool>(in));
-            std::vector<uint8_t> bytes(
-                (std::istreambuf_iterator<char>(in)),
-                std::istreambuf_iterator<char>()
-            );
-            URGAL_CHECK(!bytes.empty());
-            vfs_state.files[rel] = std::move(bytes);
+    // Mirror the entire fixture directory into the in-memory VFS so `game_fs`
+    // (engine detection, VM scenario/asset reads, and Kira pull-audio) runs
+    // cleanly through `UrgalVfsV1` -> `UrgalGameFsAdapter` for Siglus/RealLive/AVG32/UK2.
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(game_dir)) {
+        if (!entry.is_regular_file()) {
+            continue;
         }
+        const std::string rel =
+            std::filesystem::relative(entry.path(), game_dir).generic_string();
+        std::ifstream in(entry.path(), std::ios::binary);
+        URGAL_CHECK(static_cast<bool>(in));
+        std::vector<uint8_t> bytes(
+            (std::istreambuf_iterator<char>(in)),
+            std::istreambuf_iterator<char>()
+        );
+        vfs_state.files[rel] = std::move(bytes);
     }
+    vfs_state.archives[{"Scene.pck", "boot.ss"}] = {'O', 'K'};
     const UrgalVfsV1 vfs = make_memory_vfs(&vfs_state);
     URGAL_CHECK(urgal_vfs_validate_v1(&vfs) == 1);
 
