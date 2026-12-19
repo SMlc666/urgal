@@ -224,6 +224,19 @@ def verify_lockstep_sequences(
         stage2_results.append({"frame": i, **s2.to_dict()})
         if not s2.ok:
             stage2_ok = False
+            samples = []
+            for py in range(height):
+                for px in range(width):
+                    off = (py * width + px) * 4
+                    rr = tuple(ref_fbs[i][off:off+4])
+                    cc = tuple(cand_fbs[i][off:off+4])
+                    d = max(abs(rr[k] - cc[k]) for k in range(4))
+                    if d > max_lsb:
+                        samples.append((d, px, py, rr, cc))
+            samples.sort(key=lambda item: (-item[0], item[2], item[1]))
+            print(f"[DIAG] frame {i} top mismatches (total>{max_lsb}: {len(samples)}):", file=sys.stderr)
+            for d, px, py, rr, cc in samples[:12]:
+                print(f"  ({px},{py}) ref={rr} cand={cc} max_diff={d}", file=sys.stderr)
 
     stage3_series = stage2_2d_objects if stage2_2d_objects else stage2_objects
     stage3_obj = check_feedback_drift(
