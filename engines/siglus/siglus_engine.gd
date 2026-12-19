@@ -410,7 +410,7 @@ func tick(delta_sec: float) -> void:
 func forward_viewport_input(event: InputEvent) -> bool:
 	if not is_booted or core_host == null or framebuffer == null:
 		return false
-	var result := _input_bridge.forward_event(event, core_host, framebuffer)
+	var result := _input_bridge.forward_event(event, core_host, framebuffer.screen_to_logical)
 	if not bool(result.get("ok", false)):
 		last_error = String(result.get("error", "Input was not accepted by the native core"))
 	return bool(result.get("forwarded", false))

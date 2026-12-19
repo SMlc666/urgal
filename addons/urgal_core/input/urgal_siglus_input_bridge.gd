@@ -33,8 +33,8 @@ func map_to_logical(pos: Vector2) -> Vector2:
 	return Vector2(pos.x * logical_width / viewport_width, pos.y * logical_height / viewport_height)
 
 
-func _logical(pos: Vector2, framebuffer: UrgalFramebuffer) -> Vector2:
-	return Vector2(framebuffer.screen_to_logical(pos)) if framebuffer != null else map_to_logical(pos)
+func _logical(pos: Vector2, screen_to_logical: Callable) -> Vector2:
+	return Vector2(screen_to_logical.call(pos)) if screen_to_logical.is_valid() else map_to_logical(pos)
 
 
 static func _virtual_key(keycode: int) -> int:
@@ -64,7 +64,9 @@ static func _virtual_key(keycode: int) -> int:
 	return 0
 
 
-func forward_event(event: InputEvent, core_host: Object, framebuffer: UrgalFramebuffer = null) -> Dictionary:
+# Keep this bridge usable before the editor builds its script-class cache.
+# The hosted player supplies its exact letterbox mapping when it has a display.
+func forward_event(event: InputEvent, core_host: Object, screen_to_logical: Callable = Callable()) -> Dictionary:
 	if core_host == null or not core_host.has_method("push_input_event"):
 		return {"ok": false, "forwarded": false, "error": "Core is missing push_input_event"}
 
@@ -80,10 +82,10 @@ func forward_event(event: InputEvent, core_host: Object, framebuffer: UrgalFrame
 			pressed = (2 if ke.echo else 1) if ke.pressed else 0
 	elif event is InputEventMouseMotion:
 		kind = POINTER_MOVE
-		pos = _logical((event as InputEventMouseMotion).position, framebuffer)
+		pos = _logical((event as InputEventMouseMotion).position, screen_to_logical)
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
-		pos = _logical(mb.position, framebuffer)
+		pos = _logical(mb.position, screen_to_logical)
 		match mb.button_index:
 			MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN, MOUSE_BUTTON_WHEEL_LEFT, MOUSE_BUTTON_WHEEL_RIGHT:
 				if mb.pressed and pos.x >= 0.0:
