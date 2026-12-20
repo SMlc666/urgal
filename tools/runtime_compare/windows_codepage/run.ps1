@@ -1,3 +1,5 @@
+param([switch] $FirstLBufferedFixture)
+
 $ErrorActionPreference = 'Stop'
 $root = Join-Path $env:RUNNER_TEMP ('urgal-codepage-' + [Guid]::NewGuid())
 $build = Join-Path $root 'build'
@@ -16,8 +18,20 @@ function Write-Receipt([string] $Mode, [string] $Exe) {
 try {
     cmake -S "$PSScriptRoot" -B "$build" -A Win32
     if ($LASTEXITCODE -ne 0) { throw 'Could not configure the Win32 code-page canary' }
-    cmake --build "$build" --config Release --target codepage_probe
-    if ($LASTEXITCODE -ne 0) { throw 'Could not build the Win32 code-page canary' }
+    $target = if ($FirstLBufferedFixture) { 'first_l_buffered_fixture' } else { 'codepage_probe' }
+    cmake --build "$build" --config Release --target $target
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build the selected Win32 canary' }
+    if ($FirstLBufferedFixture) {
+        $probe = Join-Path $build 'Release/first_l_buffered_fixture.exe'
+        $line = @(& $probe)
+        $code = $LASTEXITCODE
+        if ($line.Count -ne 1 -or $line[0] -cnotmatch '^result=(both_observed|not_interactive|clock_unavailable|owner_unavailable|device_unavailable|baseline_unverified|pre_submit_refused|submit_zero|submit_partial|submission_unverified|ownership_or_message_refused|poll_refused|buffer_order_refused|directinput_pair_only|win32_pair_only|receipt_unobserved) old_clock=(within|refused|unobserved) di_vs_precise=(earlier|equal|later|unobserved) di_vs_winmm=(earlier|equal|later|unobserved) di_win32_time=(equal|different|unobserved)$' -or
+            ($code -eq 0) -ne $line[0].StartsWith('result=both_observed ')) {
+            throw 'Unexpected generated buffered-input receipt'
+        }
+        Write-Output ('HY_WINDOWS_FIRST_L_BUFFERED ' + $line[0] + ' ORIGINAL_PAIR=NOT_RUN')
+        exit $code
+    }
     New-Item -ItemType Directory -Path $plainDir, $localDir | Out-Null
     $source = Join-Path $build 'Release/codepage_probe.exe'
     $plain = Join-Path $plainDir 'codepage_probe.exe'

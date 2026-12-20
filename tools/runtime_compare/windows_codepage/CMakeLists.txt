@@ -10,3 +10,8 @@ target_compile_features(codepage_probe PRIVATE cxx_std_17)
 target_link_libraries(codepage_probe PRIVATE user32 gdi32)
 # The two runs must differ only in the external manifest loaded by Windows.
 target_link_options(codepage_probe PRIVATE /MANIFEST:NO)
+
+# Interactive and opt-in; the ordinary no-input code-page build never runs it.
+add_executable(first_l_buffered_fixture EXCLUDE_FROM_ALL first_l_buffered_fixture.cpp)
+target_compile_features(first_l_buffered_fixture PRIVATE cxx_std_17)
+target_link_libraries(first_l_buffered_fixture PRIVATE user32 dinput8 dxguid winmm)
