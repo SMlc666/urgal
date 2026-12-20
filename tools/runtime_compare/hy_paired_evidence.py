@@ -16,12 +16,13 @@ from compare_hy_first_l_frames import TraceError, _obj, validate
 TRACE_PREFIX = b"HY_COMPOSITE_TRACE="
 SIDES = ("original", "godot")
 KINDS = ("stdout", "stderr")
+PREPARATION = ("port_overlay_stage", "port_editor_import")
 MAX_STREAM = 128 * 1024
 MAX_PHASES = 1024
 MAX_MEMBER = 256 * 1024
 CATEGORIES = {
     "logs": frozenset({"manifest.json", "outcome.json", "phases.json"}
-                      | {f"{side}.{kind}" for side in SIDES for kind in KINDS}),
+                      | {f"{side}.{kind}" for side in SIDES + PREPARATION for kind in KINDS}),
     "traces": frozenset(f"{side}.json" for side in SIDES),
 }
 
@@ -44,7 +45,7 @@ class BoundedStream:
         self.limit = limit
         self.done = Event()
         self._lock = Lock()
-        self._bytes = bytearray()
+        self._head, self._tail = bytearray(), bytearray()
         self._observed = self._routed = self._omitted = 0
         self._trace_line = self._eof = False
 
@@ -58,7 +59,12 @@ class BoundedStream:
                 self._trace_line = not line.endswith(b"\n")
                 self._omitted += len(line)
                 return
-            self._bytes.extend(line[:self.limit - len(self._bytes)])
+            cut = min(len(line), self.limit // 2 - len(self._head))
+            self._head.extend(line[:cut])
+            if cut < len(line):
+                tail_limit = self.limit - self.limit // 2
+                self._tail.extend(line[cut:][-tail_limit:])
+                del self._tail[:max(0, len(self._tail) - tail_limit)]
 
     def finish(self, eof):
         with self._lock:
@@ -80,9 +86,11 @@ class BoundedStream:
     def snapshot(self):
         self.done.wait(timeout=.2)
         with self._lock:
-            data = bytes(self._bytes)
+            data = bytes(self._head + self._tail)
             status = {"observed_bytes": self._observed, "retained_bytes": len(data),
                       "trace_lines_routed": self._routed, "trace_bytes_routed": self._omitted,
+                      "middle_bytes_omitted": self._observed - self._omitted - len(data),
+                      "head_bytes": len(self._head),
                       "truncated": len(data) != self._observed - self._omitted,
                       "eof": self._eof}
             return data, status
@@ -94,14 +102,14 @@ class PairEvidence:
             raise ValueError("unverified_evidence_path")
         root.mkdir(mode=0o700)
         self.root = root
-        self.streams, self.traces, self._phases = {}, {}, []
+        self.streams, self.traces, self.exits, self._phases = {}, {}, {}, []
         self._start = monotonic_ns()
         self._lock = Lock()
         self._lost_phases = 0
 
     def stream(self, side, kind):
         name = f"{side}.{kind}"
-        if side not in SIDES or kind not in KINDS or name in self.streams:
+        if side not in SIDES + PREPARATION or kind not in KINDS or name in self.streams:
             raise ValueError("unverified_evidence_stream")
         self.streams[name] = BoundedStream()
         return self.streams[name]
@@ -128,7 +136,7 @@ class PairEvidence:
             data, info = stream.snapshot()
             (logs / name).write_bytes(data)
             status[name] = info
-        _record_json(logs / "outcome.json", {"exit_code": code, "result": result})
+        _record_json(logs / "outcome.json", {"exit_code": code, "result": result, "process_exits": self.exits})
         with self._lock:
             _record_json(logs / "phases.json", {"milestones": self._phases, "omitted": self._lost_phases})
         _record_json(logs / "manifest.json", {"schema": 1, "category": "logs", "streams": status})
