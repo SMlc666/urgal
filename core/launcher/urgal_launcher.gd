@@ -9,7 +9,10 @@ var vfs: UrgalVFS = UrgalVFS.new()
 var audio_clock: UrgalSampleAudioClock = UrgalSampleAudioClock.new()
 var input_bus: UrgalInputBus = UrgalInputBus.new()
 var save_sandbox: UrgalSaveSandbox = UrgalSaveSandbox.new()
+const PostFilterHost := preload("res://addons/urgal_core/render/filters/post_filter_host.gd")
+
 var compositor: UrgalLayerCompositor = null
+var post_filter_host: PostFilterHost = null
 var active_engine: UrgalEngine = null
 var active_player: Control = null
 var active_patches: Array[UrgalPatchManifest] = []
@@ -24,6 +27,10 @@ func _ready() -> void:
 	compositor = UrgalLayerCompositor.new()
 	compositor.name = "LayerCompositor"
 	add_child(compositor)
+
+	post_filter_host = PostFilterHost.new()
+	post_filter_host.name = "PostFilterHost"
+	add_child(post_filter_host)
 
 	_register_engines()
 
@@ -162,6 +169,7 @@ func _activate(
 func stop_game() -> void:
 	if active_engine == null:
 		return
+	detach_post_filters()
 	var ending := active_engine
 	active_engine = null
 	active_player = null
@@ -197,6 +205,26 @@ func _process(delta: float) -> void:
 			status_label.text = problem
 	elif bool(step.get("quit", false)):
 		stop_game()
+
+
+func configure_post_filters(chain_config: Array, bounds: Rect2) -> Dictionary:
+	if post_filter_host == null or active_engine == null or not is_instance_valid(active_player):
+		return {"has_active_filters": false, "bypassed": true, "skipped_nodes": [], "active_nodes": PackedStringArray(), "pass_count": 0}
+	return post_filter_host.attach(active_engine, active_player, self, chain_config, bounds)
+
+
+func layout_post_filters(bounds: Rect2) -> void:
+	if active_engine == null:
+		return
+	if post_filter_host != null and not post_filter_host.is_bypassed():
+		post_filter_host.layout_bounds(bounds)
+	else:
+		active_engine.layout_mobile_player(bounds)
+
+
+func detach_post_filters() -> void:
+	if post_filter_host != null:
+		post_filter_host.detach()
 
 
 func _unhandled_input(event: InputEvent) -> void:

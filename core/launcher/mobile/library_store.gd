@@ -8,6 +8,7 @@ const DEFAULT_PATH := "user://urgal-library.cfg"
 const LEGACY_APPEARANCE := "user://urgal-appearance.cfg"
 const VALID_THEMES := ["light", "dark", "system"]
 const VALID_CUTOUTS := ["safe_area", "centered_full"]
+const FilterCatalog := preload("res://addons/urgal_core/render/filters/filter_catalog.gd")
 
 var path: String
 var legacy_appearance_path: String
@@ -75,6 +76,8 @@ func load_store() -> void:
 			"extra_patch_dirs": _to_packed_strings(cfg.get_value(section, "extra_patch_dirs", PackedStringArray())),
 			"cover_path": str(cfg.get_value(section, "cover_path", "")),
 			"cover_source": str(cfg.get_value(section, "cover_source", "")),
+			"filter_preset": str(cfg.get_value(section, "filter_preset", FilterCatalog.PRESET_PASSTHROUGH)),
+			"filter_chain": _decode_filter_chain(str(cfg.get_value(section, "filter_chain_json", "[]"))),
 		}
 
 
@@ -105,6 +108,8 @@ func save_store() -> bool:
 		cfg.set_value(section, "extra_patch_dirs", _to_packed_strings(entry.get("extra_patch_dirs", PackedStringArray())))
 		cfg.set_value(section, "cover_path", String(entry.get("cover_path", "")))
 		cfg.set_value(section, "cover_source", String(entry.get("cover_source", "")))
+		cfg.set_value(section, "filter_preset", String(entry.get("filter_preset", FilterCatalog.PRESET_PASSTHROUGH)))
+		cfg.set_value(section, "filter_chain_json", JSON.stringify(FilterCatalog.normalize_chain(entry.get("filter_chain", []))))
 
 	var temp := path + ".new"
 	if cfg.save(temp) != OK:
@@ -144,6 +149,8 @@ func upsert_game(
 		"extra_patch_dirs": PackedStringArray(),
 		"cover_path": "",
 		"cover_source": "",
+		"filter_preset": FilterCatalog.PRESET_PASSTHROUGH,
+		"filter_chain": [],
 	})
 	if not title.is_empty():
 		entry["title"] = title
@@ -165,6 +172,10 @@ func upsert_game(
 		entry["cover_path"] = ""
 	if not entry.has("cover_source"):
 		entry["cover_source"] = ""
+	if not entry.has("filter_preset"):
+		entry["filter_preset"] = FilterCatalog.PRESET_PASSTHROUGH
+	if not entry.has("filter_chain"):
+		entry["filter_chain"] = []
 	games[uri] = entry
 	save_store()
 	return entry
@@ -187,6 +198,8 @@ func record_play_session(uri: String, elapsed_seconds: int, now_unix := -1) -> D
 		"extra_patch_dirs": PackedStringArray(),
 		"cover_path": "",
 		"cover_source": "",
+		"filter_preset": FilterCatalog.PRESET_PASSTHROUGH,
+		"filter_chain": [],
 	})
 	entry["play_seconds"] = maxi(0, int(entry.get("play_seconds", 0))) + maxi(0, elapsed_seconds)
 	entry["last_played_unix"] = stamp
@@ -365,6 +378,63 @@ func is_patch_dir_referenced_elsewhere(exclude_uri: String, dir_uri: String) -> 
 		if extras.has(dir_uri):
 			return true
 	return false
+
+
+func get_filter_config(uri: String) -> Dictionary:
+	var entry := get_game(uri)
+	var preset := String(entry.get("filter_preset", FilterCatalog.PRESET_PASSTHROUGH))
+	if preset.is_empty():
+		preset = FilterCatalog.PRESET_PASSTHROUGH
+	var chain := FilterCatalog.normalize_chain(entry.get("filter_chain", []))
+	if chain.is_empty() and preset != FilterCatalog.PRESET_PASSTHROUGH and preset != FilterCatalog.PRESET_CUSTOM:
+		chain = FilterCatalog.preset_chain(preset)
+	return {
+		"preset": preset,
+		"chain": chain,
+	}
+
+
+func get_effective_filter_chain(uri: String) -> Array[Dictionary]:
+	var cfg := get_filter_config(uri)
+	var raw: Variant = cfg.get("chain", [])
+	var out: Array[Dictionary] = []
+	if raw is Array:
+		for item: Variant in raw:
+			if item is Dictionary:
+				out.append((item as Dictionary).duplicate(true))
+	return out
+
+
+func set_game_filter_preset(uri: String, preset_id: String) -> bool:
+	if not games.has(uri):
+		return false
+	var p := FilterCatalog.get_preset(preset_id)
+	var resolved_id := String(p.get("id", FilterCatalog.PRESET_PASSTHROUGH))
+	return set_game_filter_chain(uri, FilterCatalog.preset_chain(resolved_id), resolved_id)
+
+
+func set_game_filter_chain(uri: String, chain: Array, preset_id := FilterCatalog.PRESET_CUSTOM) -> bool:
+	if not games.has(uri):
+		return false
+	var entry: Dictionary = games[uri]
+	var prev_preset := String(entry.get("filter_preset", FilterCatalog.PRESET_PASSTHROUGH))
+	var prev_chain: Variant = entry.get("filter_chain", [])
+	var prev_chain_copy: Array = (prev_chain as Array).duplicate(true) if prev_chain is Array else []
+	var normalized := FilterCatalog.normalize_chain(chain)
+	entry["filter_preset"] = preset_id if not preset_id.is_empty() else FilterCatalog.PRESET_CUSTOM
+	entry["filter_chain"] = normalized
+	if not save_store():
+		entry["filter_preset"] = prev_preset
+		entry["filter_chain"] = prev_chain_copy
+		return false
+	return true
+
+
+static func _decode_filter_chain(raw_json: String) -> Array[Dictionary]:
+	if raw_json.strip_edges().is_empty():
+		return []
+	var parsed: Variant = JSON.parse_string(raw_json)
+	return FilterCatalog.normalize_chain(parsed)
 
 
 func ordered_games() -> Array[Dictionary]:

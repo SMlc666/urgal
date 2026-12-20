@@ -188,6 +188,8 @@ func _play(path: String) -> void:
 	library.freshly_picked = false
 	library.hide()
 	_orientation(true)
+	var init_bounds := _compute_game_bounds()
+	host.configure_post_filters(library.store.get_effective_filter_chain(path), init_bounds)
 	_fit_game()
 
 
@@ -254,15 +256,19 @@ func returned() -> void:
 		library.reload()
 
 
-func _fit_game() -> void:
-	_position_toast()
-	if not is_instance_valid(host) or host.active_engine == null:
-		return
+func _compute_game_bounds() -> Rect2:
 	var bounds := Rect2(Vector2.ZERO, size) if library.store.cutout_mode == "centered_full" \
 		else Library.safe_rect(self, library.gesture_insets)
 	if overlay != null:
 		bounds = overlay.adjust_game_bounds(bounds)
-	host.active_engine.layout_mobile_player(bounds)
+	return bounds
+
+
+func _fit_game() -> void:
+	_position_toast()
+	if not is_instance_valid(host) or host.active_engine == null:
+		return
+	host.layout_post_filters(_compute_game_bounds())
 
 
 func _notification(what: int) -> void:
@@ -280,6 +286,8 @@ func _notification(what: int) -> void:
 				library._font_panel.cancel()
 			elif library._settings_panel.visible:
 				library._settings_panel.cancel()
+			elif library._filter_panel.visible:
+				library._filter_panel.cancel()
 			elif library._manage_panel.visible:
 				library._manage_panel.cancel()
 			else:

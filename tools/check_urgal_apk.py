@@ -91,6 +91,16 @@ def inspect(path, manifest, template, root=ROOT, *, perf=False):
         required.update(("assets/" + FILE, "assets/" + LICENSE, "assets/core/launcher/mobile/font_panel.gdc",
                          "assets/core/launcher/mobile/cover_cache.gdc",
                          "assets/core/launcher/mobile/cover_search.gdc",
+                         "assets/core/launcher/mobile/filter_panel.gdc",
+                         "assets/addons/urgal_core/render/filters/filter_catalog.gdc",
+                         "assets/addons/urgal_core/render/filters/mpv_hook_parser.gdc",
+                         "assets/addons/urgal_core/render/filters/mpv_hook_transpiler.gdc",
+                         "assets/addons/urgal_core/render/filters/post_filter_chain.gdc",
+                         "assets/addons/urgal_core/render/filters/post_filter_host.gdc",
+                         "assets/addons/urgal_core/render/filters/shaders/vnsr/vnsr-c08-x2.glsl",
+                         "assets/addons/urgal_core/render/filters/shaders/vnsr/LICENSE.txt",
+                         "assets/addons/urgal_core/render/filters/shaders/anime4k/Anime4K_Clamp_Highlights.glsl",
+                         "assets/addons/urgal_core/render/filters/shaders/anime4k/LICENSE.txt",
                          "assets/addons/urgal_core/text/game_fonts.gdc"))
         required.update("assets/" + item for item in EXTENSIONS)
         required.update("lib/arm64-v8a/" + item for item in LIBS)
