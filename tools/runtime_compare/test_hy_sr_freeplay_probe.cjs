@@ -229,6 +229,7 @@ f("free_play_selector",null,false,true,(rpc,m,ctx,hook,initial)=>{
     let hoverReads = 0;
     m.u32 = p => p === m.panel+0x58 && ++hoverReads === 1 ? 0 : read(p);
     assert.equal(rpc.latestTarget(),null); // Two reads disagreed only about hover.
+    assert.equal(rpc.selectorHoverEvidence(true).probe, 'hover_transition');
     m.u32 = read;
     hook(ctx.returnAddress);
     assert.deepEqual(JSON.parse(JSON.stringify(rpc.selectorHoverEvidence())),
@@ -238,6 +239,7 @@ f("free_play_selector",null,false,true,(rpc,m,ctx,hook,initial)=>{
     assert.deepEqual(Array.from(receipt.point), [x,y]);
     assert.equal(receipt.hovered,true);
     assert.ok(receipt.observation > initial.observation);
+    assert.equal(rpc.selectorHoverEvidence(true).probe, 'issued');
     assert.equal(rpc.latestTarget(),null); // One shot even through a transition.
 });
 currentControl(m=>{
@@ -256,7 +258,7 @@ for (const [status, hit, change] of [
         hook(ctx.returnAddress);
         assert.equal(rpc.latestTarget(),null);
     }],
-    ['unverified_read','same_binding',(rpc,m,ctx,hook)=>{
+    ['read_selector_preview','same_binding',(rpc,m,ctx,hook)=>{
         m.set(m.form+0x80,0);
         assert.equal(rpc.latestTarget(),null);
         m.set(m.form+0x80,1);
@@ -282,6 +284,72 @@ for (const [status, hit, change] of [
             {...legacy,probe:status,hit});
     });
 }
+
+
+function refusedRead(reason, change) {
+    f('free_play_selector',null,false,true,(rpc,m,ctx,hook,initial)=>{
+        const [x,y] = initial.point;
+        assert.equal(rpc.armSelectorHover(x,y),true);
+        m.set(m.panel+0x58,m.btn).set(m.hyp+0x32c,x).set(m.hyp+0x330,y);
+        const saved = [...m], {u8,u32} = m;
+        change(m);
+        assert.equal(rpc.latestTarget(),null,reason);
+        m.clear();
+        for (const [key, value] of saved) m.set(key,value);
+        Object.assign(m,{u8,u32});
+        hook(ctx.returnAddress);
+        assert.equal(rpc.latestTarget(),null,reason); // Real typed hit never revives a revoked arm.
+        assert.deepEqual(JSON.parse(JSON.stringify(rpc.selectorHoverEvidence(true))),
+            {cursor:'point',route:'target',queue:'unobserved',probe:reason,hit:'same_binding'});
+    });
+}
+
+for (const [gate, mutate] of [
+    ['hyp_binding', m=>m.set(0x58155c,0)], ['owner_binding', m=>m.set(0x583954,0)],
+    ['owner_type', m=>m.set(m.owner,0)], ['owner_flag_a', m=>m.set(m.owner+0xc,1)],
+    ['owner_flag_b', m=>m.set(m.owner+0x34,1)], ['selector_form', m=>m.set(m.form,0)],
+    ['selector_active', m=>m.set(m.form+0x70,0)], ['selector_preview', m=>m.set(m.form+0x80,0)],
+    ['selector_index', m=>m.set(m.form+0x7c,1)], ['difficulty', m=>m.set(0x5fd120,1)],
+    ['autoplay', m=>m.set(0x5fd121,1)], ['forced_autoplay', m=>m.set(0x57dd6e,1)],
+    ['chart_list', m=>m.set(m.list,0)], ['chart_count', m=>m.set(m.list+0x10,2)],
+    ['chart_rows', m=>m.set(m.list+0xc,0)], ['chart_string', m=>m.set(m.rows,0)],
+    ['chart_length', m=>m.set(m.str-4,5)], ['chart_tag', m=>m.set(m.str,0)],
+    ['component_alias', m=>m.set(m.form+0x50,m.root)],
+    ['play_callback', m=>m.set(m.btn+0xb0,0)], ['play_callback_owner', m=>m.set(m.btn+0xb4,0)],
+    ['play_click_enabled', m=>m.set(m.btn+0x148,0)],
+    ['root_geometry', m=>m.set(m.root+0x70,639)], ['clip', m=>m.set(m.btn+0x68,630)],
+]) refusedRead('read_'+gate, mutate);
+
+for (const [component, field] of [['root','root'],['panel','panel'],['play','btn']]) {
+    for (const [gate, off, value] of [
+        ['type',0,0], ['enabled',0x24,0], ['visible',0x25,0], ['hit_test',0x27,0],
+        ['capture',0x54,1], ['parent',0x2c,1], ['position',0x68,641], ['size',0x70,0],
+    ]) refusedRead('read_'+component+'_'+gate, m=>m.set(m[field]+off,value));
+}
+
+for (const failingRead of [1,2]) refusedRead('read_flip_selector_preview', m=>{
+    const read=m.u8; let n=0;
+    m.u8=p=>p===m.form+0x80 && ++n===failingRead ? 0 : read(p);
+});
+refusedRead('read_guard_changed', m=>{
+    const read=m.u8; let n=0;
+    m.u8=p=>p===m.form+0x80 && ++n===1 ? 0 : p===0x5fd120 ? 1 : read(p);
+});
+refusedRead('read_witness_changed', m=>{
+    const read=m.u32; let n=0;
+    m.set(m.rows+0x400,m.str);
+    m.u32=p=>p===m.list+0xc && ++n===2 ? m.rows+0x400 : read(p);
+});
+refusedRead('different_binding', m=>m.set(m.list+0xc,m.rows+0x400).set(m.rows+0x400,m.str));
+refusedRead('read_body_exception', m=>{
+    const read=m.u32;
+    m.u32=p=>{if (p===m.form+0x78) throw Error('fixture read'); return read(p);};
+});
+refusedRead('read_exception', m=>{
+    const read=m.u32;
+    m.u32=p=>{if (p===m.hyp+0x32c) throw Error('fixture cursor read'); return read(p);};
+});
+console.log("Hy Free Play selector: 48 exact predicate fixtures and 7 read-pattern/refusal controls");
 
 const selectorKey = (change, keyEnabled=true, window=99) =>
     f('free_play_selector', m=>{
