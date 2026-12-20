@@ -68,7 +68,7 @@ class HostTests(unittest.TestCase):
               detach_before_hover=False, phase_before_press=None, hover_details=None,
               mode="natural", wire_event="hy.rhythm.judgment", late_selector_rpc=False,
               arm_selector=True, space_admission={"observation": 4, "window": 99, "worker": 17},
-              canvas=None):
+              canvas=None, paired_hover_probe=None, hover_evidence_reads=None):
         device = Device(targets, final_stage)
         pressed, stages = [], []
         stamp = 1000
@@ -82,7 +82,15 @@ class HostTests(unittest.TestCase):
                     return arm_selector
                 script.exports_sync.arm_selector_hover = arm
                 script.exports_sync.admit_selector_space = lambda after, hwnd: space_admission if (after, hwnd) == (3,99) else None
-                script.exports_sync.selector_hover_evidence = lambda: hover_details
+                def evidence(*args):
+                    if hover_evidence_reads is not None:
+                        hover_evidence_reads.append(args)
+                    if args == (True,):
+                        if isinstance(paired_hover_probe, Exception):
+                            raise paired_hover_probe
+                        return {**(hover_details or {}), **(paired_hover_probe or {})}
+                    return hover_details
+                script.exports_sync.selector_hover_evidence = evidence
                 prior_target = script.exports_sync.latest_target
                 def latest():
                     nonlocal tick
@@ -174,7 +182,8 @@ class HostTests(unittest.TestCase):
               patch.object(host, "foreground_owned_client", return_value=99),
               patch.object(host, "monotonic_ns", side_effect=now_ns)):
             value = host.observe(device, Path("/fixture"), Path("/fixture/SR.exe"), code, ValueError,
-                                 progress=stages.append, now=now, wait=lambda _:None, timeout=5, canvas=canvas)
+                                 progress=stages.append, now=now, wait=lambda _:None, timeout=5, canvas=canvas,
+                                 paired_start=(lambda: True) if paired_hover_probe is not None else None)
         if canvas is not None:
             self.assertIn(("install",str(Path("/fixture/SR.exe")),False,True), device.actions)
         self.assertIn(("install", str(Path("/fixture/SR.exe")), True, mode == "predictive"), device.actions)
@@ -205,6 +214,44 @@ class HostTests(unittest.TestCase):
         result, pressed, stages = self.drive(late_selector_rpc=True)
         self.assertEqual((result, pressed), ((None, "free_play_selector_input_refused"), [TITLE]))
         self.assertNotIn("wait_first_timeout", stages)
+
+    def test_paired_hover_probe_classifies_only_bounded_failure_and_does_not_press(self):
+        evidence = dict(cursor="point", route="target", queue="unobserved")
+        for opts, native, classification in (
+            (dict(late_selector_rpc=True), dict(probe="issued", hit="same_binding"),
+             "issued:same_binding:receipt_after_deadline"),
+            (dict(targets=TARGETS[:3]), dict(probe="pump_revoked", hit="different_binding"),
+             "pump_revoked:different_binding:no_late_receipt"),
+            (dict(targets=TARGETS[:3]), dict(probe="raw:bad", hit=["not a category"]),
+             "unknown:unknown:no_late_receipt"),
+        ):
+            with self.subTest(classification=classification):
+                reads = []
+                result, pressed, stages = self.drive(**opts, hover_details=evidence,
+                                                    paired_hover_probe=native, hover_evidence_reads=reads)
+                self.assertEqual(reads, [(True,)])
+                self.assertEqual((result, pressed), ((None, "free_play_selector_input_refused"), [TITLE]))
+                self.assertIn("selector_input_hover_missing", stages)
+                self.assertIn("selector_hover_evidence:point:target:unobserved", stages)
+                self.assertEqual([s for s in stages if s.startswith("selector_hover_probe:")],
+                                 ["selector_hover_probe:" + classification])
+        reads = []
+        _, _, stages = self.drive(late_selector_rpc=True, hover_details=evidence, hover_evidence_reads=reads)
+        self.assertEqual(reads, [()])
+        self.assertFalse(any(s.startswith("selector_hover_probe:") for s in stages))
+
+        reads.clear()
+        result, pressed, stages = self.drive(targets=TARGETS[:3], paired_hover_probe=ValueError("mock"),
+                                            hover_evidence_reads=reads)
+        self.assertEqual(reads, [(True,)])
+        self.assertEqual((result, pressed), ((None, "free_play_selector_input_refused"), [TITLE]))
+        self.assertIn("selector_hover_evidence:unknown:unknown:unobserved", stages)
+        self.assertIn("selector_hover_probe:unknown:unknown:no_late_receipt", stages)
+
+        reads.clear()
+        result, pressed, stages = self.drive(paired_hover_probe={}, hover_evidence_reads=reads)
+        self.assertEqual((result, pressed, reads), ((MISS, None), [TITLE, SELECTOR], []))
+        self.assertFalse(any(s.startswith("selector_hover_probe:") for s in stages))
 
     def test_predictive_stage_has_title_click_and_one_selector_space_but_no_note_key(self):
         args = dict(mode="predictive", wire_event="hy.rhythm.key-window")

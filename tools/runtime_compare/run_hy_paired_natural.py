@@ -18,7 +18,8 @@ import zipfile
 
 from compare_hy_first_l_frames import TraceError, compare, validate, _obj
 from hy_paired_evidence import PairEvidence, TRACE_PREFIX
-from native.hy_sr_freeplay_navigation import SELECTOR_HOVER_REFUSALS, selector_diagnostic
+from native.hy_sr_freeplay_navigation import (
+    SELECTOR_HOVER_REFUSALS, is_selector_hover_probe_phase, selector_diagnostic)
 from run_hy_port_authored_smoke import HOME_KEYS, isolated_env
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -416,7 +417,10 @@ def _mark(name):
 
 
 def _child_phase(category):
-    if type(category) is str and (category in CHILD_PHASES or selector_diagnostic(category) is not None):
+    if type(category) is str and (category in CHILD_PHASES or selector_diagnostic(category) is not None
+                                  or is_selector_hover_probe_phase(category)):
+        # Probe classifications end here (bounded private child stdout).
+        # The public paired outcome only parses CHILD_PHASES and selector_diagnostic().
         print(CHILD_PHASE.decode("ascii") + category, flush=True)
 
 

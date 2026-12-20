@@ -102,7 +102,7 @@ function hySrFreePlayProbe(m, ctx, surface, chartTag, evidence = null, detail = 
         if (a.hovered !== b.hovered) {
             // The fully typed binding survived both reads but the hover
             // itself was changing. Do not issue a receipt for this read.
-            return detail && allowHoverTransition ? {...a, hovered: false} : null;
+            return detail && allowHoverTransition ? {...a, hovered: false, hoverTransition: true} : null;
         }
         // Diagnostics do not affect target eligibility, and no new source
         // bytes, pointers or coordinates are sent from the child.

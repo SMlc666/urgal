@@ -79,10 +79,19 @@ function sameFields(a, b) {
     return a.length === b.length && a.every((value, i) => value === b[i]);
 }
 
-function readBoundSelector(binding, allowHoverTransition = false) {
+function readBoundSelector(binding, allowHoverTransition = false, diagnosticArm = null) {
     const state = hySrFreePlayProbe({u32,u8}, binding.ctx, 'free_play_selector',
         binding.chartTag, null, true, allowHoverTransition);
-    return state && sameFields(state.witness, binding.witness) ? state : null;
+    if (state && sameFields(state.witness, binding.witness)) return state;
+    if (diagnosticArm !== null) diagnosticArm.probe = state ? 'different_binding' : 'unverified_read';
+    return null;
+}
+
+function rememberSelectorHit(arm, cursor, route, witness) {
+    if (cursor !== 'point' || route !== 'target') return;
+    const hit = sameFields(witness, arm.binding.witness) ? 'same_binding' : 'different_binding';
+    if (arm.hit === 'unobserved') arm.hit = hit;
+    else if (arm.hit !== hit) arm.hit = 'both';
 }
 
 rpc.exports = {
@@ -97,18 +106,26 @@ rpc.exports = {
         if (arm.spent || arm.revoked || navigationSequence >= 0xfffffffe) return null;
         try {
             const before = hySrSelectorCursor(u32, arm.binding.ctx.hyp);
-            const current = readBoundSelector(arm.binding, true);
+            const current = readBoundSelector(arm.binding, true, arm);
             const after = hySrSelectorCursor(u32, arm.binding.ctx.hyp);
             // A changed or unreadable binding must not be reused (even if
             // the allocator subsequently reuses all old addresses).
             if (!current) { arm.revoked = true; return null; }
-            if (!current.hovered || !sameFields(current.point, arm.point)
-                || !sameFields(before, arm.point) || !sameFields(after, arm.point))
+            if (!current.hovered) {
+                arm.probe = current.hoverTransition ? 'hover_transition' : 'not_hovered';
                 return null;
+            }
+            if (!sameFields(current.point, arm.point)
+                || !sameFields(before, arm.point) || !sameFields(after, arm.point)) {
+                arm.probe = 'cursor_or_point_mismatch';
+                return null;
+            }
+            arm.probe = 'issued';
             arm.spent = true;
             return {observation: ++navigationSequence, surface: 'free_play_selector',
                 point: current.point, hovered: true};
         } catch (_) {
+            arm.probe = 'read_exception';
             arm.revoked = true;
             return null;
         }
@@ -124,7 +141,8 @@ rpc.exports = {
             // ineligible for that diagnostic, not a current hover read.
             const queueEligible = u32(binding.ctx.hyp + 0x388) === 0;
             selectorHover = {point: target.point, binding, queueEligible, spent: false, revoked: false,
-                cursor: 'unknown', route: 'unknown', queue: 'unobserved'};
+                cursor: 'unknown', route: 'unknown', queue: 'unobserved',
+                probe: 'not_polled', hit: 'unobserved'};
             return true;
         } catch (_) { return false; }
     },
@@ -171,10 +189,11 @@ rpc.exports = {
             return after === null ? {observation: ++navigationSequence, window, worker: thread} : refuse(after);
         } catch (_) { return refuse('unreadable'); }
     },
-    selectorHoverEvidence() {
+    selectorHoverEvidence(includeProbe = false) {
         const observed = selectorHover;
         if (observed === null) return null;
-        return {cursor: observed.cursor, route: observed.route, queue: observed.queue};
+        const evidence = {cursor: observed.cursor, route: observed.route, queue: observed.queue};
+        return includeProbe === true ? {...evidence, probe: observed.probe, hit: observed.hit} : evidence;
     },
     install(expectedPath, navTag, useSpace = false) {
         const module = Process.mainModule;
@@ -223,6 +242,7 @@ rpc.exports = {
                                         || point[0] !== observed.point[0] || point[1] !== observed.point[1]) return;
                                     observed.cursor = cursor;
                                     observed.route = route;
+                                    rememberSelectorHit(observed, cursor, route, witness);
                                     if (observed.queueEligible && queue !== 'unobserved'
                                         && observed.queue !== 'exact') observed.queue = queue;
                                     if (observed.queueEligible && exactSingle)
@@ -235,7 +255,10 @@ rpc.exports = {
                                 const prior = observed?.binding || offeredSelector?.binding;
                                 if (prior && (surface !== 'free_play_selector'
                                     || !sameFields(state.witness, prior.witness))) {
-                                    if (observed) observed.revoked = true;
+                                    if (observed) {
+                                        if (!observed.revoked && !observed.spent) observed.probe = 'pump_revoked';
+                                        observed.revoked = true;
+                                    }
                                     offeredSelector = null;
                                 }
                                 navigationSnapshot = {observation: ++navigationSequence, surface,
@@ -277,6 +300,7 @@ rpc.exports = {
                         observed.queue = 'exact_drained';
                         observed.cursor = cursor;
                         observed.route = route;
+                        rememberSelectorHit(observed, cursor, route, after);
                     });
             }
         });

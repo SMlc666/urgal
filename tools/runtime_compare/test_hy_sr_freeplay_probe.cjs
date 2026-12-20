@@ -247,6 +247,42 @@ currentControl(m=>{
 },true); // An inconsistent binding still revokes and never revives.
 console.log("Hy Free Play selector: ten fresh-read negative controls and one recoverable hover transition");
 
+
+// Same outward diagnostic from independent causes, with no added input.
+for (const [status, hit, change] of [
+    ['pump_revoked', 'different_binding', (rpc,m,ctx,hook)=>{
+        const rows=m.rows+0x400;
+        m.set(m.list+0xc,rows).set(rows,m.str);
+        hook(ctx.returnAddress);
+        assert.equal(rpc.latestTarget(),null);
+    }],
+    ['unverified_read','same_binding',(rpc,m,ctx,hook)=>{
+        m.set(m.form+0x80,0);
+        assert.equal(rpc.latestTarget(),null);
+        m.set(m.form+0x80,1);
+        hook(ctx.returnAddress);
+        assert.equal(rpc.latestTarget(),null);
+    }],
+    ['cursor_or_point_mismatch','same_binding',(rpc,m,ctx,hook,initial)=>{
+        const read=m.u32; let samples=0;
+        hook(ctx.returnAddress);
+        m.u32=p=>p===m.hyp+0x32c && ++samples===2 ? initial.point[0]+1 : read(p);
+        assert.equal(rpc.latestTarget(),null);
+    }],
+]) {
+    f('free_play_selector',null,false,true,(rpc,m,ctx,hook,initial)=>{
+        const [x,y]=initial.point;
+        assert.equal(rpc.armSelectorHover(x,y),true);
+        m.set(m.panel+0x58,m.btn).set(m.hyp+0x32c,x).set(m.hyp+0x330,y);
+        change(rpc,m,ctx,hook,initial);
+        const legacy = {cursor:'point',route:'target',queue:'unobserved'};
+        assert.deepEqual(JSON.parse(JSON.stringify(rpc.selectorHoverEvidence())),legacy);
+        assert.deepEqual(JSON.parse(JSON.stringify(rpc.selectorHoverEvidence('true'))),legacy);
+        assert.deepEqual(JSON.parse(JSON.stringify(rpc.selectorHoverEvidence(true))),
+            {...legacy,probe:status,hit});
+    });
+}
+
 const selectorKey = (change, keyEnabled=true, window=99) =>
     f('free_play_selector', m=>{
         const roots = 0x2118000, kids = 0x2119000;
