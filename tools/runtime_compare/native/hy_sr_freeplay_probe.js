@@ -8,7 +8,7 @@ function hySrSelectorCursor(u32, hyp) {
     return [(u32(hyp + 0x32c) | 0) + shift, (u32(hyp + 0x330) | 0) + shift];
 }
 
-function hySrFreePlayProbe(m, ctx, surface, chartTag, evidence = null, detail = false) {
+function hySrFreePlayProbe(m, ctx, surface, chartTag, evidence = null, detail = false, allowHoverTransition = false) {
     const {u32, u8} = m;
     const {hyp, owner, ebx, returnAddress} = ctx;
     const PANEL = 0x5c9d20, BUTTON = 0x5c9e94;
@@ -97,9 +97,13 @@ function hySrFreePlayProbe(m, ctx, surface, chartTag, evidence = null, detail = 
     };
     try {
         const a = read(), b = read();
-        if (!a || !b || a.hovered !== b.hovered
-            || a.witness.some((v, i) => v !== b.witness[i]))
+        if (!a || !b || a.witness.some((v, i) => v !== b.witness[i]))
             return null;
+        if (a.hovered !== b.hovered) {
+            // The fully typed binding survived both reads but the hover
+            // itself was changing. Do not issue a receipt for this read.
+            return detail && allowHoverTransition ? {...a, hovered: false} : null;
+        }
         // Diagnostics do not affect target eligibility, and no new source
         // bytes, pointers or coordinates are sent from the child.
         if (surface === 'free_play_selector' && evidence) {
