@@ -79,8 +79,9 @@ function sameFields(a, b) {
     return a.length === b.length && a.every((value, i) => value === b[i]);
 }
 
-function readBoundSelector(binding) {
-    const state = hySrFreePlayProbe({u32,u8}, binding.ctx, 'free_play_selector', binding.chartTag, null, true);
+function readBoundSelector(binding, allowHoverTransition = false) {
+    const state = hySrFreePlayProbe({u32,u8}, binding.ctx, 'free_play_selector',
+        binding.chartTag, null, true, allowHoverTransition);
     return state && sameFields(state.witness, binding.witness) ? state : null;
 }
 
@@ -96,7 +97,7 @@ rpc.exports = {
         if (arm.spent || arm.revoked || navigationSequence >= 0xfffffffe) return null;
         try {
             const before = hySrSelectorCursor(u32, arm.binding.ctx.hyp);
-            const current = readBoundSelector(arm.binding);
+            const current = readBoundSelector(arm.binding, true);
             const after = hySrSelectorCursor(u32, arm.binding.ctx.hyp);
             // A changed or unreadable binding must not be reused (even if
             // the allocator subsequently reuses all old addresses).
