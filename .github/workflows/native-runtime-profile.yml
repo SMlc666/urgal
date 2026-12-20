@@ -683,6 +683,15 @@ jobs:
               'route': {'target', 'root_empty', 'root_other', 'selector_empty', 'selector_other', 'unknown'},
               'queue': {'exact', 'exact_drained', 'other', 'unobserved'},
           }
+          OPTICS_PREFIX = b'HY_PAIR_ORIGINAL_OPTICS='
+          OPTICS_STATES = {
+              'no_crop', 'no_cursor', 'left_of_aperture', 'right_of_aperture',
+              'unmatched_clef_envelope', 'unmatched_outside_clef_envelope', 'matched_zero', 'matched_displaced',
+          }
+          COMPLETE_NATURAL_EXITS = {
+              'no_resolved_difference_observed': 0, 'observed_difference': 1,
+              'observed_timing_difference': 1, 'natural_judgment_agrees_visual_unverified': 3,
+          }
           PROBE_PREFIX = b'HY_PAIR_CHILD=selector_hover_probe:'
           # The protected reader does not check out producer code. The fixture
           # checks this bounded vocabulary against the native and Python writer.
@@ -886,6 +895,53 @@ jobs:
               return (type(value) is dict and set(value) == set(BUCKETS)
                       and all(type(value[k]) is str and value[k] in BUCKETS[k] for k in BUCKETS))
 
+          def original_optics(entries, streams, outcome, phases):
+              # Diagnostics are optional even for an authenticated log bundle.
+              # Never turn unqualified stderr into a result or hide old summaries.
+              stream = entries.get('original.stderr', b'')
+              info = streams.get('original.stderr', {})
+              if not (stream.endswith(b'\n') and stream.count(OPTICS_PREFIX) == 1
+                      and exact_number(info.get('retained_bytes'), len(stream))
+                      and info.get('eof') is True and info.get('truncated') is False
+                      and phases['omitted'] == 0
+                      and sum(row['scope'] == 'coordinator' and row['phase'] == 'paired_traces_verified'
+                              for row in phases['milestones']) == 1):
+                  return None
+              result = outcome['result']
+              status = result.get('status')
+              scores = result.get('scores')
+              exits = outcome.get('process_exits')
+              overlap = result.get('host_receipt_overlap_us')
+              if not (type(status) is str and status in COMPLETE_NATURAL_EXITS
+                      and exact_number(outcome.get('exit_code'), COMPLETE_NATURAL_EXITS[status])
+                      and type(overlap) is int and 0 < overlap < 2**63
+                      and type(scores) is dict and set(scores) == set(TRACE_SIDES)
+                      and all(exact_number(value, 0) for value in scores.values())
+                      and type(exits) is dict and set(exits) == set(TRACE_SIDES)
+                      and all(type(row) is dict and set(row) == {'before_cleanup', 'after_cleanup'}
+                              and all(exact_number(value, 0) for value in row.values())
+                              for row in exits.values())):
+                  return None
+              line = next((row.removesuffix(b'\r') for row in stream.split(b'\n')
+                           if row.startswith(OPTICS_PREFIX)), b'')
+              if not line or len(line) > 512:
+                  return None
+              try:
+                  marker = parse(line[len(OPTICS_PREFIX):])
+              except (Refusal, ValueError, RecursionError):
+                  return None
+              if type(marker) is not dict or set(marker) != {'schema', 'last_pre', 'post_total', 'post'}:
+                  return None
+              last, total, post = (marker[key] for key in ('last_pre', 'post_total', 'post'))
+              if not (exact_number(marker['schema'], 1) and type(last) is str
+                      and (last == 'no_pre_frame' or last in OPTICS_STATES)
+                      and type(total) is int and 1 <= total <= 256 and type(post) is dict
+                      and set(post) <= OPTICS_STATES
+                      and all(type(count) is int and 1 <= count <= 256 for count in post.values())
+                      and sum(post.values()) == total):
+                  return None
+              return {'schema': 1, 'last_pre': last, 'post_total': total, 'post': post}
+
           def summarize(plaintext):
               entries = read_zip(plaintext, REQUIRED, STREAMS, MAX_MEMBER)
               manifest = parse(entries['manifest.json'])
@@ -948,6 +1004,7 @@ jobs:
                           probe = dict(zip(('read', 'binding', 'timing'), buckets))
               return {'status': 'verified', 'selector': selector, 'phase_counts': dict(counts),
                       'omitted_phases': p['omitted'], 'original_hover_probe': probe, 'original_marker_counts': dict(raw),
+                      'original_optics': original_optics(entries, manifest['streams'], o, p),
                       'original_stdout': {'eof': original['eof'], 'truncated': original['truncated']}
                           if original is not None else None}
 

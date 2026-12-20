@@ -109,6 +109,60 @@ class CanvasWireTests(unittest.TestCase):
             self.assertEqual(trial["motion"],wanted, schedule)
             self.assertEqual(trial["native_outcome"],"keyed_score" if score else "natural_miss")
 
+    def test_optics_diagnostic_reports_last_real_predecessor_and_post_buckets_only(self):
+        from test_hy_first_l_optics import canvas, models, sample, LETTER, STEM
+
+        def collect(enabled, finish):
+            c = CanvasCollector(models(), optics_diagnostics=enabled)
+            def capture(seq, t_us, x=None, pose=None, *, no_crop=False, changes=None):
+                layout = None if no_crop else "bgr24"
+                m = message("frame", t_us, layout, seq=seq)
+                if x is not None:
+                    m["payload"]["pcm_cursor"] = sample(x)
+                c.accept(m, None if no_crop else canvas(layout, [pose] if pose else [], changes=changes))
+
+            capture(0, 10, 242, (242, 0, LETTER, STEM))
+            capture(1, 20, no_crop=True)
+            capture(2, 30)  # Valid crop without cursor, equal to judgment, not a predecessor.
+            c.accept(anchor("judgment", 30, score_delta=0), None)
+            capture(3, 40, 239)  # In-range, outside the conservative clef envelope.
+            capture(4, 50, 214, (214, 0, LETTER, STEM))
+            capture(5, 60, 206, (206, 0, LETTER, STEM), changes={(207, 345): (255, 0, 0)})
+            capture(6, 70, 202, (202, 4, LETTER, STEM))
+            capture(7, 80, 189)
+            capture(8, 90, no_crop=True)
+            if finish == "complete":
+                c.accept(anchor("window_end", 90), None)
+            elif finish == "gap":
+                c.accept(message("capture_gap", 90), None)
+            return c
+
+        enabled = collect(True, "complete")
+        disabled = collect(False, "complete")
+        self.assertEqual(enabled.packet(), disabled.packet())
+        self.assertEqual(enabled.summary(), disabled.summary())
+        self.assertEqual(enabled.optics_diagnostic(), {
+            "schema": 1, "last_pre": "no_crop", "post_total": 7,
+            "post": {state: 1 for state in ("no_cursor", "unmatched_outside_clef_envelope",
+                                            "matched_zero", "unmatched_clef_envelope",
+                                            "matched_displaced", "left_of_aperture", "no_crop")},
+        })
+        for collector in (disabled, collect(True, "gap"), collect(True, "incomplete")):
+            self.assertIsNone(collector.optics_diagnostic())
+
+    def test_optics_diagnostic_never_invents_a_predecessor_or_a_reference(self):
+        from test_hy_first_l_optics import models
+        for optics in (models(), None):
+            c = CanvasCollector(optics, optics_diagnostics=True)
+            packet = message("frame", 20, "bgr24", seq=0)
+            packet["payload"]["pcm_cursor"] = 850247
+            c.accept(anchor("judgment", 10, score_delta=0), None)
+            c.accept(packet, b"\0" * ROI_PIXELS * 3)
+            c.accept(anchor("window_end", 20), None)
+            self.assertEqual(c.optics_diagnostic(),
+                             {"schema": 1, "last_pre": "no_pre_frame", "post_total": 1,
+                              "post": {"right_of_aperture": 1}} if optics is not None else None)
+
     def test_bad_cursor_is_a_gap_not_a_flat_sample(self):
         c = CanvasCollector()
         for seq, cursor in ((0,10000),(1,9000)):

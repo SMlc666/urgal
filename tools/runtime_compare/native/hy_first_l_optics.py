@@ -11,6 +11,7 @@ BPP = {"rgb565le": 2, "rgb555le": 2, "bgr24": 3, "bgrx32": 4}
 TOLERANCE = {"rgb565le": (8, 4, 8), "rgb555le": (8, 8, 8),
              "bgr24": (3, 3, 3), "bgrx32": (3, 3, 3)}
 FIRST_PCM, X_AT_TARGET, BASE_Y = 869395, 238, 345
+NOTE_CELL_W = 27
 # The full note must fit the captured ROI. An unsupported shift is unknown.
 DY_MAX = ROI[3] - 66
 PACK_SIZE = 13277394
@@ -20,6 +21,10 @@ IMAGES = (
     (53912, (135, 132), "8ca0125cd8de3b0b8bdde34b7ca0ff391ebf20028dfa4a998ffd6f9ea2f8a8f2"),
     (262856, (486, 180), "787650c47c1cd1ceafbcf2f7f9047a3248014c66da5a90dbb8a45dffdaa08859"),
 )
+
+
+def projected_note_x(cursor):
+    return X_AT_TARGET + FIRST_PCM//441 - cursor//441
 
 
 def _rgb(data, p, layout):
@@ -121,8 +126,8 @@ class FirstLOptics:
         bpp = BPP[layout]
         if len(data) != rw * rh * bpp:
             return None
-        x = X_AT_TARGET + FIRST_PCM//441 - cursor//441
-        if not rx <= x <= rx + rw - 27:
+        x = projected_note_x(cursor)
+        if not rx <= x <= rx + rw - NOTE_CELL_W:
             return None
         tol = TOLERANCE[layout]
 
@@ -154,7 +159,7 @@ class FirstLOptics:
             return None
         # A second matching L in the captured region makes this assignment
         # ambiguous even if one candidate sits at the expected chart X.
-        if any(matches(other_x, dy) for other_x in range(rx, rx + rw - 26) if other_x != x
+        if any(matches(other_x, dy) for other_x in range(rx, rx + rw - NOTE_CELL_W + 1) if other_x != x
                for dy in range(DY_MAX + 1)):
             return None
         return hits[0]

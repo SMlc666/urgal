@@ -1,6 +1,7 @@
 """Generated pixels, no original game assets used in the portable tests."""
 import struct
 import unittest
+from unittest.mock import patch
 from native.hy_first_l_optics import BgrBitmap, BPP, FIRST_PCM, FirstLOptics, ROI, X_AT_TARGET
 
 
@@ -93,6 +94,28 @@ class AtlasOpticsTests(unittest.TestCase):
         data = canvas("bgr24",[(238,0,LETTER,STEM)])
         self.assertIsNone(optics.displacement("bgr24",data[:-3],sample(238)))
         self.assertIsNone(optics.displacement("rgba8",data,sample(238)))
+
+    def test_late_in_bounds_overlap_is_not_the_left_crop_limit(self):
+        optics = models()
+        layout = "bgr24"
+
+        # A generated pixel within the source-backed GClef rectangle, not
+        # original clef art. It reaches a transparent staff cell as L moves
+        # from x214 to x206, without replacing the L letter or stem.
+        overlay = {(207, 345): (255, 0, 0)}
+        early = [(214, 0, LETTER, STEM)]
+        late = [(206, 0, LETTER, STEM)]
+        self.assertEqual(optics.displacement(layout, canvas(layout, early, changes=overlay), sample(214)), 0)
+        self.assertEqual(optics.displacement(layout, canvas(layout, late), 883507), 0)
+        self.assertIsNone(optics.displacement(layout, canvas(layout, late, changes=overlay), 883507))
+
+        last_left = canvas(layout, [(190, 0, LETTER, STEM)])
+        first_right = canvas(layout, [(281, 0, LETTER, STEM)])
+        self.assertEqual(optics.displacement(layout, last_left, 890819), 0)
+        self.assertEqual(optics.displacement(layout, first_right, 850248), 0)
+        with patch("native.hy_first_l_optics._rgb", side_effect=AssertionError("crop bound must precede matching")):
+            self.assertIsNone(optics.displacement(layout, last_left, 890820))  # x189
+            self.assertIsNone(optics.displacement(layout, first_right, 850247))  # x282
 
     def test_bmp_bottom_up_bgr_stride_not_rgba(self):
         # Two 24-bit pixels per row plus nonzero padding, bottom row first.

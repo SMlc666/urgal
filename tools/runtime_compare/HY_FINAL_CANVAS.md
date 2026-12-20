@@ -185,6 +185,20 @@ only the exact .zip.gpg file for each ready category is uploaded.
   If no workers started, this category can still contain coordinator
   phases and the failed outcome. The workflow's existing preflight/build
   log is unchanged.
+  The opted-in paired original records one schema-1
+  `HY_PAIR_ORIGINAL_OPTICS=` JSON line in **original stderr** after a
+  complete natural packet. `last_pre` means the last handoff strictly
+  before native judgment, or `no_pre_frame`. `post` contains sparse positive
+  counts at or after judgment, summing to `post_total` (1–256).
+  The fixed categories are `no_crop`, `no_cursor`, `left_of_aperture`,
+  `right_of_aperture`, `unmatched_clef_envelope`,
+  `unmatched_outside_clef_envelope`, `matched_zero`, and
+  `matched_displaced`. The GClef split uses only the authored maximum
+  bounding envelope; it does not infer actual drawn pixels or a cause.
+  No canvas data, cursor, coordinates, or sample timestamps are in the
+  marker. The ordinary paired stdout, comparison, and score are unchanged;
+  a sealed reader should accept only one complete marker in a verified,
+  untruncated original stderr. An absent or invalid marker is unresolved.
 - **Traces** contains only the independently validated scalar
   final-canvas packets that actually arrived; one side on its own is not
   a paired result. Missing or invalid packets are not archived as a

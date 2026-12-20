@@ -29,6 +29,7 @@ PREFIX = TRACE_PREFIX
 EVENTS = tuple(b"HY_PAIR_WINDOW=" + label for label in (b"ready", b"open", b"closed"))
 CHILD_PHASE = b"HY_PAIR_CHILD="
 GODOT_RESULT = b"HY_RHYTHM_PORT="
+OPTICS_DIAGNOSTIC_ENV = "URGAL_HY_PAIR_OPTICS_DIAGNOSTIC"
 CHILD_PHASES = frozenset({
     "worker_job_refused", "worker_launch_gate_timeout", "worker_launch_admitted",
     "godot_start", "godot_launch_unavailable", "canvas_references_verified",
@@ -424,7 +425,7 @@ def _child_phase(category):
         print(CHILD_PHASE.decode("ascii") + category, flush=True)
 
 
-def _original(gate, game, reader, api, job):
+def _original(gate, game, reader, api, job, *, optics_diagnostics=False):
     from capture_hy_rhythm_natural import capture
     from native.hy_sr_canvas import CanvasCollector
 
@@ -445,7 +446,7 @@ def _original(gate, game, reader, api, job):
         _mark("ready")
         return _wait(gate, "go", PAIR_TIMEOUT)
 
-    canvas = PairedCanvas()
+    canvas = PairedCanvas(optics_diagnostics=optics_diagnostics)
     verdict, failure = capture(game, _child_phase, canvas=canvas, canvas_reader=reader,
                                paired_start=paired_start, own_child=lambda pid: _assign(api, job, pid))
     packet = canvas.packet() if verdict is not None else None
@@ -454,6 +455,15 @@ def _original(gate, game, reader, api, job):
                      "canvas_packet_unavailable" if verdict is not None else "capture_refused")
         return 2
     print(PREFIX.decode("ascii") + json.dumps(packet, separators=(",", ":")), flush=True)
+    if (optics_diagnostics and sys.stderr is not None
+            and (diagnostic := canvas.optics_diagnostic()) is not None):
+        try:
+            # Only the coordinator with private evidence enables this; stderr
+            # goes to the existing bounded sealed stream, not the verdict.
+            sys.stderr.write("HY_PAIR_ORIGINAL_OPTICS=" + json.dumps(diagnostic, separators=(",", ":")) + "\n")
+            sys.stderr.flush()
+        except (OSError, ValueError):
+            pass  # An unavailable diagnostic cannot invalidate the captured trace.
     return 0
 
 
@@ -475,7 +485,8 @@ def _worker(role, gate, thing, reader):
         return 2
     _child_phase("worker_launch_admitted")
     if role == "original":
-        return _original(gate, thing, reader, api, job)
+        return _original(gate, thing, reader, api, job,
+                         optics_diagnostics=os.environ.get(OPTICS_DIAGNOSTIC_ENV) == "1")
     base = [str(thing), "--headless", "--audio-driver", "Dummy", "--max-fps", "120", "--path", str(reader)]
     _child_phase("godot_start")
     try:
@@ -617,6 +628,8 @@ def _profile(a, progress, evidence=None):
             return {k: v for k, v in isolated_env(run, role).items() if k.upper() in WORKER_ENV}
 
         original, port = _at("scratch_env", lambda: (profile_env("original"), profile_env("godot")))
+        if evidence is not None:
+            original[OPTICS_DIAGNOSTIC_ENV] = "1"
         error = _prepare(game, godot, codec, run, port, progress, evidence)
         if error:
             return _unavailable(error)

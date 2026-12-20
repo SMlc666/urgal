@@ -2,13 +2,33 @@
 from pathlib import Path
 from threading import Event, Lock
 
-from .hy_first_l_optics import BPP, ROI
+from .hy_first_l_optics import BPP, NOTE_CELL_W, ROI, projected_note_x
 
 
 SCRIPT = Path(__file__).with_suffix(".js")
 ROI_PIXELS = ROI[2] * ROI[3]
 HEADER = {"schema": 1, "profile": "hy_sr01_first_l", "source": "original",
           "surface": "final_game_canvas", "clock": "monotonic_us"}
+
+# Authored maximum GClef bounding rectangle (see extract_free_play_first_hit).
+# The aperture starts inside its horizontal range and the note Y range
+# intersects it. This only labels possible overlap, never actual clef pixels.
+CLEF_ENVELOPE_RIGHT = 236
+
+
+def _frame_optics(data, cursor, dy):
+    if data is None:
+        return "no_crop"
+    if cursor is None:
+        return "no_cursor"
+    if dy is not None:
+        return "matched_zero" if dy == 0 else "matched_displaced"
+    x = projected_note_x(cursor)
+    if x < ROI[0]:
+        return "left_of_aperture"
+    if x > ROI[0] + ROI[2] - NOTE_CELL_W:
+        return "right_of_aperture"
+    return "unmatched_clef_envelope" if x < CLEF_ENVELOPE_RIGHT else "unmatched_outside_clef_envelope"
 
 
 class CanvasCollector:
@@ -18,10 +38,11 @@ class CanvasCollector:
     and a private chart cursor. It never reads native draw geometry.
     """
 
-    def __init__(self, optics=None):
+    def __init__(self, optics=None, *, optics_diagnostics=False):
         self.done = Event()
         self._lock = Lock()
         self._rows = []
+        self._optics_states = [] if optics_diagnostics else None
         self._seq = self._fresh = self._identified = 0
         self._last_cursor = None
         self.optics = optics
@@ -76,11 +97,14 @@ class CanvasCollector:
                     return True
                 self._fresh += int(data is not None)
                 self._seq += 1
+                dy = None
                 if data is not None and cursor is not None and self.optics is not None:
                     dy = self.optics.displacement(layout, data, cursor)
                     if dy is not None:
                         row = {**row, "note_dy": dy}
                         self._identified += 1
+                if self._optics_states is not None and self.optics is not None:
+                    self._optics_states.append((row["t_us"], _frame_optics(data, cursor, dy)))
             elif kind == "anchor":
                 name = row.get("name")
                 expected = {"kind", "name", "t_us", "action_id"}
@@ -114,6 +138,8 @@ class CanvasCollector:
     def _fail(self, reason):
         self._failure = reason
         self._rows.clear()
+        if self._optics_states is not None:
+            self._optics_states.clear()
         self.done.set()
 
     def packet(self):
@@ -122,6 +148,23 @@ class CanvasCollector:
             if self._failure or not self._ended:
                 return None
             return {**HEADER, "records": [dict(record) for record in self._rows]}
+
+    def optics_diagnostic(self):
+        """For the private paired-natural stderr only; never put this in a trace."""
+        with self._lock:
+            if (self._failure or not self._ended or self._anchors != ["judgment", "window_end"]
+                    or self._optics_states is None or len(self._optics_states) != self._seq):
+                return None
+            judged = next(row["t_us"] for row in self._rows if row.get("name") == "judgment")
+            last_pre, post = "no_pre_frame", {}
+            for t_us, state in self._optics_states:
+                if t_us < judged:
+                    last_pre = state
+                else:
+                    post[state] = post.get(state, 0) + 1
+            if not post:
+                return None
+            return {"schema": 1, "last_pre": last_pre, "post_total": sum(post.values()), "post": post}
 
     def summary(self):
         with self._lock:
