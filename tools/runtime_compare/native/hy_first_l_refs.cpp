@@ -40,3 +40,32 @@ extern "C" HY_OPTICS_EXPORT int UrgalHyFirstLRefs(
         return 0;
     }
 }
+
+// Separately optional, never extends the original three-BMP ABI. Python
+// independently verifies the returned raw clef digest and the bitmap layout.
+extern "C" HY_OPTICS_EXPORT std::size_t UrgalHyFirstLClef(
+    const char* pack_path, std::uint8_t* output, std::size_t capacity) noexcept {
+    constexpr std::size_t limit = 64 * 1024;
+    if (!pack_path || !output || capacity == 0 || capacity > limit) return 0;
+    try {
+        urgal::hy::HyPackArchive archive;
+        if (!archive.open(pack_path) || archive.version() != 0x0300) return 0;
+        const urgal::hy::HyPackEntry* entry = nullptr;
+        for (const auto& item : archive.entries()) {
+            if (item.filename != "SongGclef.bmp") continue;
+            if (entry) return 0; // No ambiguous exact entry.
+            entry = &item;
+        }
+        if (!entry || !entry->crc_flag || entry->usize == 0 || entry->usize > capacity ||
+            entry->psize == 0 || entry->psize > limit) {
+            return 0;
+        }
+        auto data = archive.read_entry(*entry, true);
+        const auto length = data.size() == entry->usize ? data.size() : 0;
+        if (length) std::memcpy(output, data.data(), length);
+        for (auto& byte : data) static_cast<volatile std::uint8_t&>(byte) = 0;
+        return length;
+    } catch (...) {
+        return 0;
+    }
+}

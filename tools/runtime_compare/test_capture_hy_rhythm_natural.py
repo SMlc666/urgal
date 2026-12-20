@@ -405,8 +405,8 @@ class HostTests(unittest.TestCase):
             retained = []
             if frame_dy is not None:
                 original = canvas.packet
-                def packet():
-                    packet = original()
+                def packet(**scope):
+                    packet = original(**scope)
                     anchors = [r for r in packet["records"] if r["kind"] == "anchor"]
                     frames = [dict(kind="frame",seq=i,t_us=t,note_dy=dy) for i,(t,dy)
                               in enumerate(zip((1000000,1033280,1063280,1103280,1143280,1183280,1213280),
