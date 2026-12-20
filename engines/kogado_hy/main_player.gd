@@ -2011,7 +2011,11 @@ func _on_vm_audio(cmd: String, args: Array) -> void:
 		"VOICE_PLAY":
 			if not args.is_empty():
 				var sid := engine.vm.script_id if engine.vm != null else 1
-				audio_mgr.play_voice_id(int(args[0]), engine.game_dir, sid, null, _audio_position_arg(args, 1))
+				var voice_id := int(args[0])
+				var measured := int(perf_probe.begin_voice(self, voice_id)) if perf_probe != null else -1
+				var stream := audio_mgr.play_voice_id(voice_id, engine.game_dir, sid, null, _audio_position_arg(args, 1))
+				if measured >= 0:
+					perf_probe.end_voice(measured, stream != null)
 		"VOICE_STOP":
 			audio_mgr.stop_voice()
 		"ENV_PLAY":

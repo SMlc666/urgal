@@ -9,6 +9,18 @@ class TouchSink extends Node:
 		if event is InputEventMouseButton and event.is_pressed() and event.device == InputEvent.DEVICE_ID_EMULATION:
 			emulated = event
 
+class VoiceFixture extends HyAudioManager:
+	var delay := 0
+	var stream_available := false
+	var calls := 0
+	func play_voice_id(_id: int, _dir: String, _sid: int = 1, _profile: HyTitleProfile = null,
+			_pair: Vector2i = Vector2i.ZERO) -> AudioStreamWAV:
+		calls += 1
+		if delay > 0:
+			OS.delay_msec(delay)
+		return AudioStreamWAV.new() if stream_available else null
+
+
 func _initialize() -> void:
 	call_deferred("_run")
 
@@ -17,8 +29,11 @@ func need(ok: bool, label: String) -> void:
 		failed += 1
 		printerr("FAIL ", label)
 
-func _player() -> KogadoHyMainPlayer:
+func _player(voice: HyAudioManager = null) -> KogadoHyMainPlayer:
 	var p := KogadoHyMainPlayer.new()
+	if voice != null:
+		p.audio_mgr.free()
+		p.audio_mgr = voice
 	if not Isolation.attach(root, p):
 		p.free()
 		return null
@@ -93,23 +108,31 @@ func _mouse() -> InputEventMouseButton:
 	e.device = InputEvent.DEVICE_ID_EMULATION
 	return e
 
-func _tap(instant: bool = false) -> void:
-	var p := _player()
+func _tap(instant: bool = false, modified: bool = false) -> void:
+	var voice := VoiceFixture.new()
+	voice.delay = 25 if not instant else 0
+	voice.stream_available = not instant
+	var p := _player(voice)
 	need(p != null, "tap fixture")
 	if p == null:
 		return
 	var vm := p.engine.vm
 	vm.script_id = 1
-	vm.authored_image_sha = Probe.A01_SHA.hex_decode() # Generated, not an authored script.
-	vm.script_checksum = 0x306b85e3
+	vm.authored_image_sha = ("12".repeat(32) if modified else Probe.A01_SHA).hex_decode() # Generated.
+	vm.script_checksum = 12 if modified else 0x306b85e3
 	vm.code.resize(254)
+	vm.code.encode_u16(228, 0x49)
 	vm.code.encode_u16(230, 0x41)
+	vm.code.encode_u16(232, 0x41)
+	vm.code.encode_u16(234, 0x01)
+	vm.code.encode_s32(236, 1004)
+	vm.code.encode_u16(240, 0x4b)
 	vm.code.encode_u16(242, 0x01)
 	vm.code.encode_s32(244, 1)
 	vm.code.encode_u16(248, 0x40)
 	vm.code.encode_u16(250, 0x49)
-	vm.strings = PackedStringArray(["", "【つづき】" if instant else "つづき"])
-	vm.message_buffer = "しょ"
+	vm.strings = PackedStringArray(["", "下一句" if modified else ("【つづき】" if instant else "つづき")])
+	vm.message_buffer = "上一" if modified else "しょ"
 	p.avg_visible_chars = 2
 	vm.pc = 230
 	vm.novel_mode = true
@@ -117,8 +140,23 @@ func _tap(instant: bool = false) -> void:
 	p.config_state.set_slider_value("text_speed", 100)
 	p._render_current_state()
 	var probe := Probe.new()
-	probe.arm = true
+	probe._toggle(modified)
 	probe.bind_player(p)
+	if modified:
+		probe._allow_modified = false
+		probe.route_in(p, _mouse(), 123)
+		need(probe._route == Probe.NONE, "authored mode refuses a changed image")
+		probe._allow_modified = true
+		var saved := vm.code.duplicate()
+		for offset in [228, 230, 232, 234, 236, 240, 242, 244, 248]:
+			vm.code[offset] = vm.code[offset] ^ 1
+			probe.route_in(p, _mouse(), 123)
+			need(probe._route == Probe.NONE, "modified edge rejects changed opcode/operand at %d" % offset)
+			vm.code = saved.duplicate()
+		vm.code.resize(249)
+		probe.route_in(p, _mouse(), 123)
+		need(probe._route == Probe.NONE, "modified edge rejects truncated TEXT")
+		vm.code = saved
 	var reject := _mouse()
 	reject.device = 0
 	probe.route_in(p, reject, 123)
@@ -155,7 +193,19 @@ func _tap(instant: bool = false) -> void:
 		var logical := int(fields[4].get_slice("=", 1))
 		var submitted := int(fields[5].get_slice("=", 1))
 		need(submitted >= logical and logical >= 0, "ordered marks")
-	need(probe._prefix == Probe.NONE and probe._route == Probe.NONE, "timing state released")
+		var accepted := int(fields[1].get_slice("=", 1))
+		var text_at := int(fields[2].get_slice("=", 1))
+		var update_call := int(fields[6].get_slice("=", 1))
+		var compose := int(fields[7].get_slice("=", 1))
+		var voice_call := int(fields[9].get_slice("=", 1))
+		need(fields[8] == ("source=modified_a01_edge" if modified else "source=authored_a01"),
+			"modified edge cannot report exact original scope")
+		need(voice.calls == 1 and voice_call >= voice.delay * 1000 and text_at - accepted >= voice_call,
+			"controlled synchronous voice time is in pre-TEXT dispatch")
+		need(fields[10] == ("voice=no_stream" if instant else "voice=stream_returned")
+			and compose >= 0 and update_call >= 0, "voice outcome and both CPU submission stages")
+	need(probe._prefix == Probe.NONE and probe._route == Probe.NONE and probe._voice_us == Probe.NONE,
+		"timing state released")
 	e = e.duplicate() as InputEventScreenTouch
 	e.pressed = false
 	Input.parse_input_event(e)
@@ -170,5 +220,6 @@ func _run() -> void:
 	_room()
 	_tap()
 	_tap(true)
+	_tap(false, true)
 	print("HyPerf generated failures=", failed)
 	quit(0 if failed == 0 else 1)
