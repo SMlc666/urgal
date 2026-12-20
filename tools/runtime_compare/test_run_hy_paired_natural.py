@@ -371,6 +371,46 @@ class ConcurrentNaturalTests(unittest.TestCase):
             self.assertTrue(capture.call_args.kwargs["first_l_keyed_observation"])
             self.assertEqual(wire.getvalue(), "HY_PAIR_CHILD=first_l_receipt_unverified\n")
 
+    def test_original_keyed_worker_and_coordinator_consume_deferred_crops_at_most_once(self):
+        from unittest.mock import Mock
+        from run_hy_paired_natural import _original, ORIGINAL_GREAT
+        from test_hy_sr_canvas import ROI_PIXELS, anchor, message
+
+        for keyed, observed in ((False, False), (True, False), (True, True)):
+            with self.subTest(keyed=keyed, observed=observed):
+                optics = Mock()
+                optics.displacement.return_value = 0
+
+                def generated(_game, _progress, *, canvas, **opts):
+                    self.assertEqual(bool(opts.get("first_l_keyed")), keyed)
+                    self.assertEqual(bool(opts.get("first_l_keyed_observation")), observed)
+                    canvas.optics = optics
+                    crop = message("frame", 10, layout="bgr24", seq=0)
+                    crop["payload"]["pcm_cursor"] = 868000
+                    canvas.accept(crop, b"\0"*ROI_PIXELS*3)
+                    if keyed:
+                        canvas.accept(anchor("input_received", 15), None)
+                    canvas.accept(anchor("judgment", 20, score_delta=35 if keyed else 0), None)
+                    canvas.accept(message("frame", 200020, seq=1), None)
+                    canvas.accept(anchor("window_end", 200020), None)
+                    self.assertEqual(optics.displacement.call_count, 0 if keyed else 1)
+                    if keyed:  # Model post-native keyed capture before returning to _original.
+                        self.assertEqual(canvas.packet()["records"][0]["note_dy"], 0)
+                        self.assertEqual(canvas._pending_optics, [])
+                    if observed:
+                        return None, "first_l_receipt_unverified"
+                    return (ORIGINAL_GREAT if keyed else {"trigger":"timeout"}), None
+
+                with (patch("capture_hy_rhythm_natural.capture", side_effect=generated),
+                      io.StringIO() as wire, redirect_stdout(wire)):
+                    code = _original(None, None, None, None, None, keyed=keyed, observational=observed)
+                    text = wire.getvalue()
+                self.assertEqual(code, 2 if observed else 0)
+                self.assertEqual(optics.displacement.call_count, 1)
+                self.assertEqual("HY_PAIR_FIRST_L_RECEIPT=" in text, keyed and not observed)
+                self.assertNotIn("pcm_cursor", text)
+                self.assertNotIn("bgr24", text)
+
     def test_original_optics_marker_is_opt_in_and_only_on_private_stderr(self):
         from run_hy_paired_natural import _original
         from test_hy_sr_canvas import anchor, message

@@ -514,7 +514,7 @@ def _original(gate, game, reader, api, job, *, optics_diagnostics=False,
         _mark("ready")
         return _wait(gate, "go", PAIR_TIMEOUT)
 
-    canvas = PairedCanvas(optics_diagnostics=optics_diagnostics)
+    canvas = PairedCanvas(optics_diagnostics=optics_diagnostics, defer_optics=keyed)
     keyed_options = {"first_l_keyed": True} if keyed else {}
     if observational:
         if not keyed:
@@ -524,6 +524,8 @@ def _original(gate, game, reader, api, job, *, optics_diagnostics=False,
     verdict, failure = capture(game, _child_phase, canvas=canvas, canvas_reader=reader,
                                paired_start=paired_start, own_child=lambda pid: _assign(api, job, pid),
                                first_l_opportunity=first_l_opportunity, **keyed_options)
+    if keyed and (verdict is None or observational):
+        canvas.cancel_deferred_optics()
     if observational and verdict is not None:
         _child_phase("first_l_receipt_unverified")
         return 2  # Never let an observed-only worker emit a strict key receipt.
