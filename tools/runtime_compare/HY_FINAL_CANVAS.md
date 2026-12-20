@@ -116,7 +116,21 @@ collector windows are not a simultaneous result. Natural score agreement
 with insufficient optical coverage is distinct from visual PASS. Both
 actors' monotonic trace anchors remain independent.
 
-This is an explicit local runner, not a new workflow or permission. The
-existing owner/main exact-cache dispatch still uses its normal scalar-only
-output unless changed separately. Generated stand-ins prove the launcher
-contract, not Windows graphics, audio, or stock behavior.
+On reviewed main, the existing owner-dispatched **Native runtime profile**
+workflow can select `hy-sr-paired-natural` with `hy_rhythm_source=cache`
+and all three Hy observer switches off. It requires the existing exact
+portable ciphertext; no Drive, legacy relay, cache creation, or extra
+credentials are enabled for this selection. Original-only `hy-sr-rhythm-natural`
+and its explicitly chosen observation modes are unchanged. The protected
+job reuses the pinned Godot install and builds its existing x64 codec and
+the paired reference reader in one CMake build.
+
+Paired exit 0 means no resolved difference in a qualified visual window,
+not overall parity. Exit 1 means an observed difference. Exit 2 means the
+paired run or verification was unavailable or inconclusive (including
+invalid traces and non-overlapping observations). Exit 3 means both
+authenticated natural judgments scored 0 and the pair completed, but its
+visual evidence is unverified. This remains a non-green parity result; the
+protected job records that precise diagnosis in its summary. Generated
+stand-ins prove the launcher contract, not Windows graphics, audio, or
+stock behavior.

@@ -206,7 +206,8 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT):
                   "motion": {side: verdict[side]["motion"] for side in outputs},
                   "issues": {side: verdict[side]["issues"] for side in outputs}}
         return result, {"no_resolved_difference_observed": 0, "observed_difference": 1,
-                        "observed_timing_difference": 1}.get(relation, 2)
+                        "observed_timing_difference": 1,
+                        "natural_judgment_agrees_visual_unverified": 3}.get(relation, 2)
     finally:
         try:
             if job is not None:

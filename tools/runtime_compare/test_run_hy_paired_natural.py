@@ -1,6 +1,8 @@
+import ast
 import hashlib
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -61,6 +63,11 @@ def anchor(name, t, **extra):
     return {'kind': 'anchor', 'name': name, 'action_id':'first_l', 't_us': t+offset, **extra}
 rows = [frame(0, 0), anchor('judgment', 20000, score_delta=0), frame(1, 30000),
         frame(2, 60000), anchor('window_end', 61000)]
+if case in ('flat', 'move'):
+    rows = rows[:2]
+    rows += [frame(i, i * 30000) for i in range(1, 8)]
+    rows += [anchor('window_end', 215000)]
+    if case == 'move': rows[2]['note_dy'] = 16
 if case == 'malformed': rows = []
 if case == 'foreign_source': side = peer
 print('HY_COMPOSITE_TRACE=' + json.dumps({
@@ -106,7 +113,13 @@ class ConcurrentNaturalTests(unittest.TestCase):
         self.assertGreater(result["host_receipt_overlap_us"], 10_000)
         self.assertEqual(result["scores"], {"original": 0, "godot": 0})
         self.assertEqual(result["status"], "natural_judgment_agrees_visual_unverified")
-        self.assertEqual(code, 2)
+        self.assertEqual(code, 3)
+
+    def test_qualified_agreement_and_visual_difference_keep_existing_codes(self):
+        agreement, code = self.pair("flat", "flat")
+        self.assertEqual((agreement["status"], code), ("no_resolved_difference_observed", 0))
+        difference, code = self.pair("move", "flat")
+        self.assertEqual((difference["status"], code), ("observed_difference", 1))
 
     def test_same_script_with_disjoint_observation_is_not_concurrent(self):
         result, code = self.pair("end_early", "start_after_peer")
@@ -131,6 +144,108 @@ class ConcurrentNaturalTests(unittest.TestCase):
     def test_output_overrun_fails_closed(self):
         result, code = self.pair("normal", "overflow")
         self.assertEqual((result, code), ({"status": "not_run", "reason": "godot_output_unverified"}, 2))
+
+
+WORKFLOW = (Path(__file__).resolve().parents[2] / ".github/workflows/native-runtime-profile.yml").read_text()
+AUTH = {"event_name": "workflow_dispatch", "repository": "SMlc666/urgal", "ref": "refs/heads/main",
+        "actor": "SMlc666", "triggering_actor": "SMlc666", "repository_owner": "SMlc666"}
+INPUTS = {"profile": "hy-sr-paired-natural", "hy_rhythm_source": "cache",
+          **{key: False for key in ("hy_observe_first_key_window", "hy_observe_title_wgc",
+             "hy_observe_final_canvas", "entis_compare_continue", "entis_compare_new_game",
+             "entis_return_from_config", "entis_measure_bgm")},
+          "entis_config_source": "drive"}
+
+
+def gh(source, **state):
+    """Small interpreter for the boolean expression subset at this gate."""
+    source = re.sub(r"!(?!=)", " not ", source.replace("&&", " and ").replace("||", " or "))
+    source = source.replace(".cache-hit", ".cache_hit").replace(".cache-matched-key", ".cache_matched_key")
+    tree = ast.parse(" ".join(source.split()), mode="eval")
+
+    def visit(node):
+        if isinstance(node, ast.Constant):
+            return node.value
+        if isinstance(node, ast.Name) and node.id in state:
+            return state[node.id]
+        if isinstance(node, ast.Attribute):
+            return visit(node.value)[node.attr]
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return not visit(node.operand)
+        if isinstance(node, ast.BoolOp):
+            for part in node.values:
+                value = visit(part)
+                if isinstance(node.op, ast.And) and not value or isinstance(node.op, ast.Or) and value:
+                    return value
+            return value
+        if isinstance(node, ast.Compare) and len(node.ops) == 1:
+            eq = visit(node.left) == visit(node.comparators[0])
+            if isinstance(node.ops[0], ast.Eq):
+                return eq
+            if isinstance(node.ops[0], ast.NotEq):
+                return not eq
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "cancelled"
+                and not (node.args or node.keywords)):
+            return state.get("cancelled", False)
+        raise AssertionError(ast.dump(node))
+
+    return visit(tree.body)
+
+
+class ProtectedPairedRouteTests(unittest.TestCase):
+    def gate(self, job, *, auth=None, settings=None, relay="success", cancelled=False):
+        job_yaml = WORKFLOW.split(f"\n  {job}:\n", 1)[1].split("\n    environment:", 1)[0]
+        expr = job_yaml.split("${{", 1)[1].split("}}", 1)[0]
+        return gh(expr, github={**AUTH, **(auth or {})}, inputs={**INPUTS, **(settings or {})},
+                  needs={"hy_cache_relay": {"result": relay}, "entis_cache_seed": {"result": "skipped"}},
+                  cancelled=cancelled)
+
+    def test_only_owner_main_exact_cache_without_conflicting_modes(self):
+        for job in ("hy_cache_relay", "capture"):
+            with self.subTest(job=job):
+                self.assertTrue(self.gate(job))
+                for auth in ({"event_name": "pull_request"}, {"ref": "refs/heads/draft"},
+                             {"repository": "fork/urgal"}, {"actor": "someone"},
+                             {"triggering_actor": "someone"}):
+                    self.assertFalse(self.gate(job, auth=auth), auth)
+                for settings in ({"hy_rhythm_source": "third"}, {"hy_rhythm_source": "alternate"},
+                                 {"hy_rhythm_source": "primary"}, {"hy_observe_title_wgc": True},
+                                 {"hy_observe_final_canvas": True}, {"hy_observe_first_key_window": True}):
+                    self.assertFalse(self.gate(job, settings=settings), settings)
+        self.assertFalse(self.gate("capture", relay="failure"))
+        self.assertFalse(self.gate("capture", relay="skipped"))
+        self.assertFalse(self.gate("capture", cancelled=True))
+
+    def test_existing_standalone_modes_still_admit_normal_inputs(self):
+        base = {"profile": "hy-sr-rhythm-natural"}
+        for extra in ({}, {"hy_observe_final_canvas": True}, {"hy_observe_title_wgc": True},
+                      {"hy_observe_first_key_window": True}):
+            self.assertTrue(self.gate("capture", settings={**base, **extra}))
+            self.assertTrue(self.gate("hy_cache_relay", settings={**base, **extra}))
+        direct = {**base, "hy_rhythm_source": "third"}
+        self.assertTrue(self.gate("capture", settings=direct, relay="skipped"))
+        self.assertFalse(self.gate("hy_cache_relay", settings=direct))
+
+    def test_pair_cannot_fallback_or_get_drive_secret(self):
+        steps = {"portable": {"outputs": {"cache_hit": "false", "cache_matched_key": "wrong"}},
+                 "keys": {"outputs": {"portable": "pinned"}}}
+        names = ("Restore the existing encrypted Linux cache exactly",
+                 "Authenticate and copy only the existing ciphertext", "Save only portable ciphertext")
+        for name in names:
+            expr = WORKFLOW.split(f"- name: {name}\n        if: ", 1)[1].splitlines()[0]
+            self.assertFalse(gh(expr, inputs=INPUTS, steps=steps))
+            self.assertTrue(gh(expr, inputs={**INPUTS, "profile": "hy-sr-rhythm-natural"}, steps=steps))
+        guard = WORKFLOW.split("- name: Require existing exact portable ciphertext for paired natural miss\n        if: ", 1)[1].splitlines()[0]
+        self.assertTrue(gh(guard, inputs=INPUTS, steps=steps))
+        for key, val in (("cache_hit", "true"), ("cache_matched_key", "pinned")):
+            steps["portable"]["outputs"][key] = val
+            self.assertEqual(gh(guard, inputs=INPUTS, steps=steps), key == "cache_hit")
+        for env in ("ENTIS_DRIVE_ID", "HY_DRIVE_ID", "HY_PRIMARY_DRIVE_ID", "HY_ALTERNATE_DRIVE_ID"):
+            expr = WORKFLOW.split(f"          {env}: ${{{{ ", 1)[1].split(" }}", 1)[0]
+            self.assertEqual(gh(expr, inputs=INPUTS, secrets={}), "")
+        self.assertEqual(WORKFLOW.count("tools/runtime_compare/run_hy_paired_natural.py"), 1)
+        self.assertIn("exit $pairedExit", WORKFLOW)
+        self.assertIn("no parity verdict. This is a completed diagnostic, not a timeout.", WORKFLOW)
+        self.assertNotIn("continue-on-error:", WORKFLOW)
 
 
 if __name__ == "__main__":
