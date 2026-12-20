@@ -14,6 +14,10 @@ HEADER = {"schema": 1, "profile": "hy_sr01_first_l", "source": "original",
 # The aperture starts inside its horizontal range and the note Y range
 # intersects it. This only labels possible overlap, never actual clef pixels.
 CLEF_ENVELOPE_RIGHT = 236
+KEYED_OPTICS_WITNESSES = frozenset({
+    "no_crop", "no_cursor", "left_of_aperture", "right_of_aperture", "projected_x_mismatch",
+    "transparent_underlay_changed", "opaque_unmatched_in_scope", "ambiguous_pose",
+})
 
 
 def _frame_optics(data, cursor, dy):
@@ -38,7 +42,8 @@ class CanvasCollector:
     and a private chart cursor. It never reads native draw geometry.
     """
 
-    def __init__(self, optics=None, *, optics_diagnostics=False, defer_optics=False):
+    def __init__(self, optics=None, *, optics_diagnostics=False, defer_optics=False,
+                 keyed_optics_diagnostics=False):
         self.done = Event()
         self._lock = Lock()
         self._rows = []
@@ -46,7 +51,9 @@ class CanvasCollector:
         # 256 * 118 * 82 * 4 bytes), never an original surface or log data.
         self._pending_optics = [] if defer_optics else None
         self._matching = False
-        self._optics_states = [] if optics_diagnostics else None
+        self._keyed_optics_pending = bool(keyed_optics_diagnostics and defer_optics)
+        self._keyed_first_unknown = None
+        self._optics_states = [] if optics_diagnostics or self._keyed_optics_pending else None
         self._seq = self._fresh = self._identified = 0
         self._last_cursor = None
         self.optics = optics
@@ -145,6 +152,7 @@ class CanvasCollector:
 
     def _fail(self, reason):
         self._failure = reason
+        self._keyed_first_unknown = None
         self._rows.clear()
         if self._pending_optics is not None:
             self._pending_optics.clear()
@@ -163,7 +171,7 @@ class CanvasCollector:
         with self._lock:
             if self._failure or not self._ended or self._matching:
                 return None
-            if not self._pending_optics:
+            if not self._pending_optics and not self._keyed_optics_pending:
                 return {**HEADER, "records": [dict(record) for record in self._rows]}
             pending, self._pending_optics = self._pending_optics, []
             self._matching = True
@@ -183,10 +191,17 @@ class CanvasCollector:
             with self._lock:
                 self._fail("canvas_optics")
 
+        # There is no second matcher pass on recognized or unrelated frames.
+        try:
+            witness = self._first_unknown_witness(pending, matches) if self._keyed_optics_pending else None
+        except Exception:
+            witness = None  # A one-frame diagnosis cannot change any admitted trace.
         with self._lock:
-            self._matching = False
+            self._matching = self._keyed_optics_pending = False
             if self._failure:
                 return None
+            self._keyed_first_unknown = (
+                witness if type(witness) is str and witness in KEYED_OPTICS_WITNESSES else None)
             for index, diagnostic, dy in matches:
                 row = self._rows[index]
                 row["note_dy"] = dy
@@ -195,6 +210,33 @@ class CanvasCollector:
                         row["t_us"], "matched_zero" if dy == 0 else "matched_displaced")
             self._identified += len(matches)
             return {**HEADER, "records": [dict(record) for record in self._rows]}
+
+    def _first_unknown_witness(self, pending, matches):
+        # Follow the keyed aligner's exact last-pre-input baseline and first hole.
+        if (self._anchors != ["input_received", "judgment", "window_end"]
+                or len(self._optics_states) != self._seq):
+            return None
+        start = next(row["t_us"] for row in self._rows if row.get("name") == "input_received")
+        frames = [(i, r) for i, r in enumerate(self._rows) if r["kind"] == "frame"]
+        baseline = next((i for i in range(len(frames) - 1, -1, -1) if frames[i][1]["t_us"] < start), None)
+        if baseline is None:
+            return None
+        matched = {i for i, _, _ in matches}
+        unknown = next(((i, r) for i, r in frames[baseline:] if i not in matched), None)
+        if unknown is None:
+            return None
+        index, row = unknown
+        state = self._optics_states[row["seq"]][1]
+        if state in KEYED_OPTICS_WITNESSES:
+            return state
+        for i, _, optics, layout, data, cursor in pending:
+            if i == index:
+                return optics.unmatched_witness(layout, data, cursor)
+        return None
+
+    def keyed_optics_diagnostic(self):
+        with self._lock:
+            return self._keyed_first_unknown if self._ended and not self._failure else None
 
     def optics_diagnostic(self):
         """For the private paired-natural stderr only; never put this in a trace."""

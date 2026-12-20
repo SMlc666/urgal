@@ -109,6 +109,43 @@ class CanvasWireTests(unittest.TestCase):
             self.assertEqual(trial["motion"],wanted, schedule)
             self.assertEqual(trial["native_outcome"],"keyed_score" if score else "natural_miss")
 
+    def test_keyed_witness_is_one_first_unknown_after_matching_and_never_in_packet(self):
+        from unittest.mock import patch
+        from test_hy_first_l_optics import canvas, models, sample, LETTER, STEM
+        for kind, expected in (("underlay", "transparent_underlay_changed"), ("missing", "no_crop"),
+                              ("clipped", "left_of_aperture"), ("disabled", None), ("diagnostic_fault", None)):
+            with self.subTest(kind=kind):
+                optics = models()
+                c = CanvasCollector(optics, defer_optics=True, keyed_optics_diagnostics=kind != "disabled")
+                for seq, x, t, dy in ((0,242,0,0),(1,238,10000,16),(2,233,20000,12),(3,180,40000,0)):
+                    if seq == 2 and kind == "clipped":
+                        x = 189
+                    if seq == 2 and kind == "missing":
+                        m, data = message("frame", t, seq=seq), None
+                    else:
+                        m = message("frame", t, "bgr24", seq=seq)
+                        m["payload"]["pcm_cursor"] = sample(x)
+                        data = canvas("bgr24", [(x,dy,LETTER,STEM)],
+                                      changes={(x, 345+dy): (255, 0, 0)} if seq == 2 else None)
+                    c.accept(m, data)
+                    if seq == 0:
+                        c.accept(anchor("input_received",7), None)
+                        c.accept(anchor("judgment",10,score_delta=35), None)
+                c.accept(anchor("window_end",40000), None)
+                self.assertIsNone(c.keyed_optics_diagnostic())
+                with patch.object(optics, "unmatched_witness",
+                                  side_effect=ValueError("test-only private") if kind == "diagnostic_fault" else
+                                  optics.unmatched_witness) as witness:
+                    packet = c.packet()
+                    self.assertEqual(witness.call_count, int(kind in ("underlay", "diagnostic_fault")))
+                self.assertEqual(c.keyed_optics_diagnostic(), expected)
+                frames = [r.get("note_dy") for r in packet["records"] if r["kind"] == "frame"]
+                self.assertEqual(frames, [0,16,None,None])
+                self.assertNotIn("pcm_cursor", json.dumps(packet))
+                self.assertNotIn("transparent_underlay_changed", json.dumps(packet))
+                c.cancel_deferred_optics()
+                self.assertIsNone(c.keyed_optics_diagnostic())
+
     def test_deferred_and_synchronous_final_packets_are_byte_equivalent(self):
         from types import SimpleNamespace
         from test_hy_first_l_optics import canvas, models, sample, LETTER, STEM

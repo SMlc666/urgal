@@ -196,9 +196,17 @@ only the exact .zip.gpg file for each ready category is uploaded.
   `matched_displaced`. The GClef split uses only the authored maximum
   bounding envelope; it does not infer actual drawn pixels or a cause.
   No canvas data, cursor, coordinates, or sample timestamps are in the
-  marker. The ordinary paired stdout, comparison, and score are unchanged;
-  a sealed reader should accept only one complete marker in a verified,
-  untruncated original stderr. An absent or invalid marker is unresolved.
+  marker. The ordinary natural stdout, comparison, and score are unchanged;
+  the sealed reader accepts only one complete marker in verified,
+  untruncated original stderr. An absent or invalid natural marker is unresolved.
+  Separately, an admitted keyed trace can carry one categorical witness for
+  the first unidentified sample, on the existing routed internal stdout
+  protocol (not in stream logs). Only the coordinator's allowlisted
+  `original_first_unknown_optics` scalar is public. It classifies no crop
+  or cursor, outside aperture, ambiguous or unmatched pose, changed
+  transparent underlay, or a recognized pose at another x. The latter two
+  are not proof of clef pixels or a stale cursor. Neither changes the match,
+  attribution, or comparison.
 - **Traces** contains only the independently validated scalar
   final-canvas packets that actually arrived; one side on its own is not
   a paired result. Missing or invalid packets are not archived as a
