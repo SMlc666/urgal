@@ -400,7 +400,7 @@ class HostTests(unittest.TestCase):
         row = host.Row(1,0,869395,6)
 
         def drive(*, native=receipt, cue=offer, action=dispatch, expected="motion_unverified",
-                  frame_dy=None, **opts):
+                  frame_dy=None, join_stage="judgment_join_refused", **opts):
             canvas = host.canvas_wire.CanvasCollector()
             retained = []
             if frame_dy is not None:
@@ -424,8 +424,8 @@ class HostTests(unittest.TestCase):
             label = "unobserved:unobserved" if expected is None else "offered:unattributed_great_" + expected
             crumb = "keyed_admission:delivered_fresh:" + label + ":submitted:returned_full"
             if expected is None:
-                crumb += ":post_join_scope_refused" if opts.get("late_focus") else ":judgment_join_refused"
-            self.assertIn(crumb, stages)
+                crumb += ":" + ("post_join_scope_refused" if opts.get("late_focus") else join_stage)
+            self.assertEqual([s for s in stages if s.startswith(host.rhythm.KEYED_ADMISSION_PREFIX)], [crumb])
             self.assertNotIn("returned_full:buffered_edge", repr(stages))
 
         drive()
@@ -440,21 +440,40 @@ class HostTests(unittest.TestCase):
                    "fields":{**greatest,"keyed_receipt":same_ms}}}
         with self.assertRaises(host.rhythm.RhythmUnavailable):
             host.rhythm.decode_keyed(message, None, target=row, offer=offer, dispatch=dispatch)
-        for mutate in (
-            lambda r: r["polls"][1].__setitem__(3,1003200),  # Fetched before the request even began.
-            lambda r: r["polls"][1].__setitem__(0,4),  # Missed poll.
-            lambda r: r["polls"][1][4][0].__setitem__(0,0x27),
-            lambda r: r["polls"][1][4][1].__setitem__(1,True),  # Duplicate down.
-            lambda r: r["polls"][1][4].pop(),  # No actual up.
-            lambda r: r["polls"][1][4][0].__setitem__(2,999),  # Before the native clean predecessor.
-            lambda r: r["consumed"].__setitem__(2,1),  # Different immutable slot.
-            lambda r: r.pop("clock"),
-            lambda r: r.pop("worker"),
-            lambda r: r.__setitem__("worker",17),
+        with self.assertRaises(host.rhythm.ObservationJoinRefused) as missing_dispatch:
+            host.rhythm.decode_keyed_observation(message, None, target=row, offer=offer, dispatch=None)
+        self.assertEqual(missing_dispatch.exception.stage, "judgment_join_dispatch_unavailable")
+        # Same game-shaped judgment and immutable down copy in both cases:
+        # an up at the next nonempty drain qualifies only the observation,
+        # while an empty drain immediately after down never proves release.
+        split = deepcopy(receipt)
+        split_up = split["polls"][1][4].pop()
+        split["polls"].insert(2, [3,1,1000,1013290,[split_up]])
+        split["polls"][3][1] = 2
+        drive(native=split)
+        no_up = deepcopy(receipt)
+        no_up["polls"][1][4].pop()
+        drive(native=no_up, expected=None, join_stage="judgment_join_release_unobserved")
+        def skip_frame(r):
+            r["polls"][1][0] = r["polls"][2][0] = r["consumed"][0] = 4
+
+        for reason, mutate in (
+            ("qpc_unverified", lambda r: r["polls"][1].__setitem__(3,1003200)),
+            ("qpc_unverified", lambda r: r.__setitem__("judgment_us",1053251)),
+            ("buffer_unverified", skip_frame),
+            ("buffer_unverified", lambda r: r["polls"][1][4][1].__setitem__(1,True)),
+            ("edge_order_unverified", lambda r: r["polls"][1][4][1].__setitem__(3,70)),
+            ("edge_tick_unverified", lambda r: r["polls"][1][4][0].__setitem__(2,999)),
+            ("consumed_copy_unverified", lambda r: r["consumed"].__setitem__(2,1)),
+            ("refused", lambda r: r["polls"][1][4][0].__setitem__(0,0x27)),
+            ("refused", lambda r: r.pop("clock")),
+            ("refused", lambda r: r.pop("worker")),
+            ("refused", lambda r: r.__setitem__("worker",17)),
         ):
-            corrupted = deepcopy(receipt)
-            mutate(corrupted)
-            drive(native=corrupted, expected=None)
+            with self.subTest(reason=reason):
+                corrupted = deepcopy(receipt)
+                mutate(corrupted)
+                drive(native=corrupted, expected=None, join_stage="judgment_join_" + reason)
         drive(late_focus=True, expected=None)
 
         # Sample the existing host path without waiting for real inbox timeouts.
@@ -469,7 +488,7 @@ class HostTests(unittest.TestCase):
             (None, "perform_verified", False, "terminal_not_read"),
             (None, "complete", False, "producer_complete_not_read"),
             ("test-only-private-text", "complete", False, "terminal_payload_refused"),
-            ({**greatest,"keyed_receipt":unjoined}, "complete", False, "judgment_join_refused"),
+            ({**greatest,"keyed_receipt":unjoined}, "complete", False, "judgment_join_qpc_unverified"),
             ({**greatest,"keyed_receipt":receipt}, "complete", True, "post_join_scope_refused"),
         ):
             with self.subTest(stage=stage), patch.object(host, "Queue", ImmediateQueue):

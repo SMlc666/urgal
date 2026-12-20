@@ -12,6 +12,10 @@ _U32 = 0xffffffff
 _HALF = 0x80000000
 _MAX_WINDOW_MS = 2_000
 _MAX_POLLS = 256
+BUFFERED_GREAT_REFUSALS = frozenset({
+    "buffer_unverified", "consumed_copy_unverified", "edge_order_unverified",
+    "edge_tick_unverified", "release_unobserved",
+})
 
 
 @dataclass(frozen=True)
@@ -101,12 +105,21 @@ def certify(attempt: Attempt, polls: tuple[Poll, ...], commit: NativeCommit) -> 
     return _poll_evidence(attempt, polls, commit, observed=False)
 
 
+def buffered_great_refusal(polls: tuple[Poll, ...], commit: NativeCommit) -> str | None:
+    """Fixed refusal for the observed buffer/row join, never a request identity."""
+    if _native_result(commit) != ("buffered_hit", 35):
+        return "buffer_unverified"
+    evidence = _poll_evidence(None, polls, commit, observed=True)
+    if evidence.delivery == "buffered_observed":
+        return None if evidence.release_observed else "release_unobserved"
+    return {"commit_unverified": "consumed_copy_unverified",
+            "edge_order_unverified": "edge_order_unverified",
+            "stale_or_ambiguous": "edge_tick_unverified"}.get(evidence.delivery, "buffer_unverified")
+
+
 def buffered_great_observed(polls: tuple[Poll, ...], commit: NativeCommit) -> bool:
     """Same native row consumed a real L and gained 35; no request identity."""
-    if _native_result(commit) != ("buffered_hit", 35):
-        return False
-    evidence = _poll_evidence(None, polls, commit, observed=True)
-    return evidence.delivery == "buffered_observed" and evidence.release_observed
+    return buffered_great_refusal(polls, commit) is None
 
 
 def _poll_evidence(attempt, polls, commit, *, observed):

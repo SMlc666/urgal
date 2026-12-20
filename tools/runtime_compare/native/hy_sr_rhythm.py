@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from hy_first_l_provenance import (
-    Attempt, Edge, NativeCommit, Poll, buffered_great_observed, certify)
+    BUFFERED_GREAT_REFUSALS, Attempt, Edge, NativeCommit, Poll, buffered_great_refusal, certify)
 from .windows_game_input import FIRST_L_SUBMISSIONS, FirstLDispatch, FirstLObservedDispatch
 from .hy_rhythm_receipt import Judgment, Result, Row, Score, Tier, Trigger, reduce_note
 
@@ -14,10 +14,12 @@ OPPORTUNITY_EVENT = "hy.rhythm.first-l-opportunity"
 OPPORTUNITY_STATES = frozenset({"delivered_fresh", "missing", "transport_missing", "stale",
                                 "refused", "cadence_noncomparable"})
 KEYED_ADMISSION_PREFIX = "keyed_admission:"
-KEYED_RECEIPT_STAGES = frozenset({
+_OBSERVATION_JOIN_STAGES = frozenset(
+    f"judgment_join_{reason}" for reason in BUFFERED_GREAT_REFUSALS | {"dispatch_unavailable", "qpc_unverified"})
+KEYED_RECEIPT_STAGES = _OBSERVATION_JOIN_STAGES | {
     "terminal_not_read", "producer_complete_not_read", "terminal_payload_refused",
     "judgment_join_refused", "post_join_scope_refused",
-})
+}
 KEYED_FRESHNESS_REFUSALS = frozenset({"freshness_refused", "freshness_clock_unavailable", "freshness_sample_ahead",
                                       "freshness_trial_expired", "freshness_budget_exceeded"})
 KEYED_HOST = KEYED_FRESHNESS_REFUSALS | {"no_callback", "decode_refused", "state_refused", "arming_refused",
@@ -40,6 +42,15 @@ KEYED_SUBMISSION = frozenset({"unobserved", *FIRST_L_SUBMISSIONS})
 
 class RhythmUnavailable(ValueError):
     """Only emits fixed diagnostics; native exception content is never forwarded."""
+
+
+class ObservationJoinRefused(RhythmUnavailable):
+    """Typed refinement of the already-refused observation, never a result."""
+
+    def __init__(self, reason):
+        super().__init__("first_l_receipt_unverified")
+        stage = "judgment_join_" + reason
+        self.stage = stage if stage in _OBSERVATION_JOIN_STAGES else "judgment_join_refused"
 
 
 def decode_message(message, data, *, target: Row, mode: str, opportunity=False, keyed=False) -> Result:
@@ -208,19 +219,28 @@ def _decode_keyed(message, data, target, offer, dispatch, *, observational):
     fields = message["payload"]["fields"]
     r = fields.get("keyed_receipt")
     receipt_keys = {"worker", "window", "polls", "consumed", "input_us", "judgment_us"}
-    if (score.tier is not Tier.GREAT or score.score_delta != 35
-            or type(dispatch) is not (FirstLObservedDispatch if observational else FirstLDispatch)
-            or not all(_integer(n, 2**53 - 1) for n in (dispatch.start_us, dispatch.end_us))
+
+    def refuse(reason):
+        if observational:
+            raise ObservationJoinRefused(reason)
+        raise RhythmUnavailable("first_l_receipt_unverified")
+
+    if score.tier is not Tier.GREAT or score.score_delta != 35:
+        raise RhythmUnavailable("first_l_receipt_unverified")
+    if type(dispatch) is not (FirstLObservedDispatch if observational else FirstLDispatch):
+        refuse("dispatch_unavailable")
+    if (not all(_integer(n, 2**53 - 1) for n in (dispatch.start_us, dispatch.end_us))
             or type(offer) is not dict
             or not all(_integer(offer.get(k)) for k in ("worker", "window", "sequence", "tick"))
             or not _integer(offer.get("sampled_us"), 2**53 - 1)
             or type(r) is not dict or r.keys() != (receipt_keys | {"clock"} if observational else receipt_keys)
             or not all(_integer(r[k]) and r[k] == offer[k] for k in ("worker", "window"))
-            or not all(_integer(r[k], 2**53 - 1) for k in ("input_us", "judgment_us"))
-            or not dispatch.start_us < r["input_us"] < r["judgment_us"] <= dispatch.start_us + 50_000
+            or not all(_integer(r[k], 2**53 - 1) for k in ("input_us", "judgment_us"))):
+        raise RhythmUnavailable("first_l_receipt_unverified")
+    if (not dispatch.start_us < r["input_us"] < r["judgment_us"] <= dispatch.start_us + 50_000
             or not 0 <= dispatch.start_us - offer["sampled_us"] <= 8000
             or not 0 <= dispatch.end_us - dispatch.start_us <= 8000):
-        raise RhythmUnavailable("first_l_receipt_unverified")
+        refuse("qpc_unverified")
     if observational:
         if r["clock"] != "winmm" or offer.get("clock") != "winmm":
             raise RhythmUnavailable("first_l_receipt_unverified")
@@ -234,9 +254,10 @@ def _decode_keyed(message, data, target, offer, dispatch, *, observational):
     polls, matching_stamp, last_us = [], None, offer["sampled_us"]
     for row in rows:
         if (type(row) is not list or len(row) != 5 or not all(_integer(x) for x in row[:3])
-                or not _integer(row[3], 2**53 - 1) or not last_us <= row[3] <= dispatch.start_us + 50_000
-                or type(row[4]) is not list or len(row[4]) > 2):
+                or not _integer(row[3], 2**53 - 1) or type(row[4]) is not list or len(row[4]) > 2):
             raise RhythmUnavailable("first_l_receipt_unverified")
+        if not last_us <= row[3] <= dispatch.start_us + 50_000:
+            refuse("qpc_unverified")
         frame, ordinal, tick, last_us, edges = row
         if not observational:
             # Preserve the original strict-mode clock check.
@@ -246,23 +267,23 @@ def _decode_keyed(message, data, target, offer, dispatch, *, observational):
         polls.append(Poll(1, frame, ordinal, tick, 0, tuple(_edge(e) for e in edges)))
         if [frame, ordinal] == consumed[:2]:
             matching_stamp = last_us
-    if (rows[0] != [offer["sequence"], 0, offer["tick"], offer["sampled_us"], []]
-            or matching_stamp is None or not dispatch.start_us < matching_stamp <= r["input_us"]
-            or r["judgment_us"] > last_us):
+    if rows[0] != [offer["sequence"], 0, offer["tick"], offer["sampled_us"], []] or matching_stamp is None:
         raise RhythmUnavailable("first_l_receipt_unverified")
+    if not dispatch.start_us < matching_stamp <= r["input_us"] or r["judgment_us"] > last_us:
+        refuse("qpc_unverified")
     frame, ordinal, slot, edge = consumed
     commit = NativeCommit(1, frame, "buffered_edge", 3, 0, 35, 5, (ordinal, slot, _edge(edge)))
     if observational:
         # Native ticks only sanity-check the actual buffer sequence, not the host request.
-        verified = buffered_great_observed(tuple(polls), commit)
+        if reason := buffered_great_refusal(tuple(polls), commit):
+            refuse(reason)
     else:
         # The last successful drain closes the strict fence. The actual
         # request's timestamp bucket stays inconclusive.
         result = certify(Attempt(1, dispatch.lower_tick, (polls[-1].tick + 1) & 0xffffffff, True, True),
                          tuple(polls), commit)
-        verified = result.attributed_hit
-    if not verified:
-        raise RhythmUnavailable("first_l_receipt_unverified")
+        if not result.attributed_hit:
+            raise RhythmUnavailable("first_l_receipt_unverified")
     return fields, (r["input_us"], r["judgment_us"])
 
 
