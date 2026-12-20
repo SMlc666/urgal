@@ -75,7 +75,7 @@ class HostTests(unittest.TestCase):
               arm_selector=True, space_admission={"observation": 4, "window": 99, "worker": 17},
               canvas=None, paired_hover_probe=None, hover_evidence_reads=None,
               ended_preview=False, owned_mouse=None, opportunity=None, keyed=False,
-              key_dispatch=None, key_submission="unobserved",
+              key_dispatch=None, key_submission="unobserved", keyed_observation=False,
               canvas_judgment_delta=35, canvas_input_us=1013261, late_focus=False):
         device = Device(targets, final_stage)
         pressed, stages = [], []
@@ -210,8 +210,8 @@ class HostTests(unittest.TestCase):
             notify(payload)
             return "selector_key_pair_unverified" if failure_edge == "space" else None
 
-        def own_l(pid, *, expected_window, before_press, qpc_us, event_tick, submission):
-            self.assertEqual((pid, expected_window), (41,99))
+        def own_l(pid, *, expected_window, before_press, qpc_us, event_tick, submission, observational):
+            self.assertEqual((pid, expected_window, observational), (41,99,keyed_observation))
             spent = False
             def act():
                 nonlocal spent
@@ -248,13 +248,15 @@ class HostTests(unittest.TestCase):
                                  paired_start=(lambda: True) if paired else None,
                                  own_child=(lambda pid: pid == 41) if opportunity is not None else None,
                                  opportunity_clock=(lambda: qpc_us) if opportunity is not None else None,
-                                 keyed_event_clock=(lambda: 1003) if keyed else None)
+                                 keyed_event_clock=(lambda: 1003) if keyed else None,
+                                 first_l_keyed_observation=keyed_observation)
         if canvas is not None:
             self.assertIn(("install",str(Path("/fixture/SR.exe")),False,True), device.actions)
         self.assertIn(("install", str(Path("/fixture/SR.exe")), True, mode == "predictive"), device.actions)
         self.assertEqual(device.paired, (True,) if paired else ())
         if opportunity is not None:
-            self.assertEqual(device.rhythm_options, (True, True, True) if keyed else (True, True))
+            self.assertEqual(device.rhythm_options, (True, True, True, True) if keyed_observation
+                             else (True, True, True) if keyed else (True, True))
         self.assertEqual(device.actions[-2:], [("kill",41),("detach",)])
         self.assertEqual(stages[-1], "closed")
         return value, pressed, stages
@@ -347,6 +349,78 @@ class HostTests(unittest.TestCase):
             corrupt = deepcopy(receipt)
             mutate(corrupt)
             drive(native=corrupt)
+
+    def test_scored_observation_is_never_a_strict_receipt_even_with_usable_motion(self):
+        offer = dict(worker=11, sequence=2, window=99, tick=1000, clock="winmm", sampled_us=1000000,
+                     previous=867795, current=868795)
+        greatest = dict(trigger="buffered_edge", tier=3, score_before=0, score_after=35, motion="unresolved")
+        # WinMM plateaus. DI can use a finer stamp without proving whether
+        # the event was generated before or after the host submitted.
+        down, up = [0x26, True, 1007, 70], [0x26, False, 1007, 72]
+        receipt = dict(worker=11, window=99, input_us=1013261, judgment_us=1013280, clock="winmm",
+                       consumed=[3,0,0,down], polls=[[2,0,1000,1000000,[]],
+                       [3,0,1000,1013250,[down,up]],[3,1,1000,1013300,[]]])
+        dispatch = host.FirstLObservedDispatch(1003250,1003500,1000,1000)
+        row = host.Row(1,0,869395,6)
+
+        def drive(*, native=receipt, cue=offer, action=dispatch, expected="motion_unverified",
+                  frame_dy=None, **opts):
+            canvas = host.canvas_wire.CanvasCollector()
+            if frame_dy is not None:
+                original = canvas.packet
+                def packet():
+                    packet = original()
+                    anchors = [r for r in packet["records"] if r["kind"] == "anchor"]
+                    frames = [dict(kind="frame",seq=i,t_us=t,note_dy=dy) for i,(t,dy)
+                              in enumerate(zip((1000000,1033280,1063280,1103280,1143280,1183280,1213280),
+                                               frame_dy, strict=True))]
+                    return {**packet, "records":sorted(frames + anchors, key=lambda r:r["t_us"])}
+                canvas.packet = packet
+            (award, failure), pressed, stages = self.drive(mode="keyboard", keyed=True, keyed_observation=True,
+                canvas=canvas, payload={**greatest,"keyed_receipt":native},
+                opportunity=(("before_timeout",200,cue),), key_dispatch=action, **opts)
+            self.assertEqual((award,failure,pressed),(None,"first_l_receipt_unverified",[TITLE,SELECTOR,"L"]))
+            label = "unobserved:unobserved" if expected is None else "offered:unattributed_great_" + expected
+            self.assertIn("keyed_admission:delivered_fresh:" + label + ":submitted:returned_full", stages)
+            self.assertNotIn("returned_full:buffered_edge", repr(stages))
+
+        drive()
+        drive(frame_dy=[0,16,8,0,0,0,0], expected="bounce_observed")
+        drive(frame_dy=[0,0,0,0,0,0,0], expected="flat_observed")
+        drive(canvas_judgment_delta=8, expected="canvas_unverified")
+        # Same-ms DI can be observed without ever becoming an attributable key.
+        same_ms = deepcopy(receipt)
+        same_ms["polls"][1][4][0][2] = same_ms["consumed"][3][2] = 1000
+        drive(native=same_ms)
+        message = {"type":"send","payload":{"schema":1,"event":"hy.rhythm.judgment",
+                   "fields":{**greatest,"keyed_receipt":same_ms}}}
+        with self.assertRaises(host.rhythm.RhythmUnavailable):
+            host.rhythm.decode_keyed(message, None, target=row, offer=offer, dispatch=dispatch)
+        for mutate in (
+            lambda r: r["polls"][1].__setitem__(3,1003200),  # Fetched before the request even began.
+            lambda r: r["polls"][1].__setitem__(0,4),  # Missed poll.
+            lambda r: r["polls"][1][4][0].__setitem__(0,0x27),
+            lambda r: r["polls"][1][4][1].__setitem__(1,True),  # Duplicate down.
+            lambda r: r["polls"][1][4].pop(),  # No actual up.
+            lambda r: r["polls"][1][4][0].__setitem__(2,999),  # Before the native clean predecessor.
+            lambda r: r["consumed"].__setitem__(2,1),  # Different immutable slot.
+            lambda r: r.pop("clock"),
+        ):
+            corrupted = deepcopy(receipt)
+            mutate(corrupted)
+            drive(native=corrupted, expected=None)
+        drive(late_focus=True, expected=None)
+
+        # Ordinary 32-bit rollover in the same clock, never a guessed offset.
+        wrapped = deepcopy(receipt)
+        wrapped["polls"][0][2] = 0xfffffff8
+        wrapped["polls"][1][2], wrapped["polls"][2][2] = 1, 5
+        wrapped["polls"][1][4][0][2] = wrapped["consumed"][3][2] = 0xffffffff
+        wrapped["polls"][1][4][1][2] = 0
+        drive(native=wrapped, cue={**offer,"tick":0xfffffff8},
+              action=host.FirstLObservedDispatch(1003250,1003500,0xfffffffc,2))
+        self.assertIsNone(host.rhythm.keyed_admission(
+            "keyed_admission:delivered_fresh:offered:unattributed_great_bounce_observed:first_l_clock_refused:pre_submit"))
 
     def test_keyed_failure_keeps_host_admission_separate_from_typed_native_terminal(self):
         value = dict(worker=11, sequence=2, window=99, tick=1000, sampled_us=1000000,

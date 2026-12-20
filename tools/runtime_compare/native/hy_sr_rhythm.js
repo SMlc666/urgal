@@ -68,7 +68,7 @@ const rowState = p => s32(p + 0x18);
 const fresh = unit => s32(unit + 0x2018) === 0 && s32(unit + 0x2014) === 20
     && s32(unit + 0x201c) === 0;
 
-function install(path, config, captureCanvas = false, firstLOpportunity = false, firstLKeyed = false) {
+function install(path, config, captureCanvas = false, firstLOpportunity = false, firstLKeyed = false, observed = false) {
     const module = Process.mainModule;
     const winPath = s => s.replace(/^\\\\\?\\/, '').toLowerCase();
     if (stage !== 'not_installed' || Process.platform !== 'windows' || Process.arch !== 'ia32'
@@ -84,6 +84,7 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
             || config.target.clock !== 869395 || config.next.index !== 1
             || config.next.clock !== 888294 || config.next.lane !== 5))) return false;
     if (typeof firstLOpportunity !== 'boolean' || typeof firstLKeyed !== 'boolean'
+        || typeof observed !== 'boolean' || (observed && !firstLKeyed)
         || (firstLKeyed && !firstLOpportunity)
         || (firstLOpportunity && (!captureCanvas || config.mode !== (firstLKeyed ? 'keyboard' : 'natural'))))
         return false;
@@ -169,9 +170,10 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
         const kernel = Process.getModuleByName('kernel32.dll');
         const load = bind(kernel.getExportByName('LoadLibraryExW'), 'pointer', ['pointer','pointer','uint']);
         const resolve = bind(kernel.getExportByName('GetProcAddress'), 'pointer', ['pointer','pointer']);
-        const api = load(Memory.allocUtf16String('api-ms-win-core-realtime-l1-1-1.dll'), ptr(0), 0x800);
+        const dll = observed ? 'winmm.dll' : 'api-ms-win-core-realtime-l1-1-1.dll';
+        const api = load(Memory.allocUtf16String(dll), ptr(0), 0x800);
         invariant(!api.isNull()); // LOAD_LIBRARY_SEARCH_SYSTEM32, no application-path fallback.
-        const address = resolve(api, Memory.allocUtf8String('QueryInterruptTimePrecise'));
+        const address = resolve(api, Memory.allocUtf8String(observed ? 'timeGetTime' : 'QueryInterruptTimePrecise'));
         invariant(!address.isNull());
         const path = p => p.replace(/\\/g, '/').replace(/^\/\/\?\//, '').toLowerCase();
         const root = /^(.+)\/(?:system32|syswow64)\/kernel32\.dll$/.exec(path(kernel.path))?.[1];
@@ -179,14 +181,18 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
         const file = backing && path(backing.path);
         invariant(root && file && file.startsWith(root + '/')
             && /^(?:system32|syswow64)\/[^/]+\.dll$/.test(file.slice(root.length + 1)));
-        const clock = bind(address, 'void', ['pointer']);
-        const slot = Memory.alloc(8);
         foreground = bind(Process.getModuleByName('user32.dll').getExportByName('GetForegroundWindow'),
             'pointer', []);
-        uptime = () => {
-            clock(slot);
-            return Number(BigInt(slot.readU64().toString()) / 10000n & 0xffffffffn);
-        };
+        if (observed) {
+            uptime = bind(address, 'uint32', []);
+        } else {
+            const clock = bind(address, 'void', ['pointer']);
+            const slot = Memory.alloc(8);
+            uptime = () => {
+                clock(slot);
+                return Number(BigInt(slot.readU64().toString()) / 10000n & 0xffffffffn);
+            };
+        }
     }
 
     // Existing read-only site after GetDeviceData returned, not the next poll.
@@ -294,6 +300,7 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
                     keyed = {device,vtable,entry,window,current,closed:false,
                         polls:[[frame.sequence,0,tick,sampled_us,[]]]};
                     Object.assign(fields,{window,tick});
+                    if (observed) fields.clock = 'winmm';
                 }
                 send({schema:1, event:'hy.rhythm.first-l-opportunity', fields});
                 if (firstLKeyed) keyedOfferSent = true;
@@ -433,6 +440,7 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
                     && sameKeyboard(frame.unit, keyed));
                 fields.keyed_receipt = {worker:session.thread, window:keyed.window,
                     polls:keyed.polls, consumed:a.edge, input_us:a.inputUs, judgment_us:a.timeUs};
+                if (observed) fields.keyed_receipt.clock = 'winmm';
             } else if (firstLOpportunity) {
                 fields.opportunity = opportunity || (coarse ? 'cadence_noncomparable' : 'missing');
             }

@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = readFileSync(join(__dirname, 'native/hy_sr_rhythm.js'), 'utf8');
 
-function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportunity = false, keyed = false, clockFailure = ''} = {}) {
+function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportunity = false, keyed = false, observed = false, clockFailure = ''} = {}) {
     const mem = new Map(), hooks = new Map(), results = [];
     const byte = (p, v) => { mem.set(p, v & 255); };
     const read = p => {
@@ -66,26 +66,32 @@ function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportu
     let qpc = 1000000, hwnd = 99;
     if (keyed) {
         const address = 0x13000000, lookup = mutation.Process.findModuleByAddress;
+        const backing = observed ? 'winmm.dll' : 'KernelBase.dll';
         mutation.Process.findModuleByAddress = p => p.toUInt32() === address ?
-            {path:clockFailure === 'foreign' ? 'D:/fake/System32/KernelBase.dll' : 'C:/Windows/SysWOW64/KernelBase.dll'}
+            {path:(clockFailure === 'foreign' ? 'D:/fake/System32/' : 'C:/Windows/SysWOW64/') + backing}
             : lookup(p);
         mutation.Process.getModuleByName = dll => ({
             path:'C:/Windows/System32/' + dll, getExportByName:name => name
         });
         v.Memory = {alloc:() => ({readU64:() => BigInt(qpc) * 10n}), allocUtf16String:s => s, allocUtf8String:s => s};
-        v.NativeFunction = function(name) {
+        v.NativeFunction = function(name, result, args, opts) {
             if (name === 'LoadLibraryExW') return (dll, file, flags) => {
-                assert.equal(dll, 'api-ms-win-core-realtime-l1-1-1.dll');
+                assert.equal(dll, observed ? 'winmm.dll' : 'api-ms-win-core-realtime-l1-1-1.dll');
                 assert.equal(file.toUInt32(), 0);
                 assert.equal(flags, 0x800);
                 return ptr(clockFailure === 'module' ? 0 : 0x14000000);
             };
             if (name === 'GetProcAddress') return (dll, symbol) => {
                 assert.equal(dll.toUInt32(), 0x14000000);
-                assert.equal(symbol, 'QueryInterruptTimePrecise');
+                assert.equal(symbol, observed ? 'timeGetTime' : 'QueryInterruptTimePrecise');
                 return ptr(clockFailure === 'symbol' ? 0 : address);
             };
-            if (typeof name === 'object' && name.toUInt32() === address) return () => {};
+            if (typeof name === 'object' && name.toUInt32() === address) {
+                assert.equal(opts.abi, 'stdcall');
+                assert.equal(result, observed ? 'uint32' : 'void');
+                assert.equal(args.join(','), observed ? '' : 'pointer');
+                return observed ? () => 1000 : () => {};
+            }
             if (name === 'GetForegroundWindow') return () => ptr(hwnd);
             throw new Error('unmodeled native API');
         };
@@ -96,7 +102,7 @@ function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportu
         v.hySrCanvas = () => () => []; // Generated context: no native drawing or input.
     }
     vm.runInNewContext(source,v);
-    const installed = v.rpc.exports.install(mutation.installPath, role, captureCanvas, opportunity, keyed);
+    const installed = v.rpc.exports.install(mutation.installPath, role, captureCanvas, opportunity, keyed, observed);
     word(0x5dc750,0x5882d0); word(0x5882d0,UNIT); word(UNIT,0x589a78);
     byte(UNIT+0x135,3); byte(UNIT+0x224,0); byte(UNIT+0x225,0); word(UNIT+0x238,0);
     const tag = [...role.tag].reduce((n, ch, i) => n | ch.charCodeAt(0) << (8*i), 0);
@@ -474,6 +480,25 @@ test('only the system realtime API-set binding enables a keyed candidate', () =>
         assert.deepEqual(f.results,[keyedTerminal('first_l_observer_clock_unavailable','unobserved')]);
         assert.deepEqual(f.judgments,[]);
     }
+});
+
+test('explicit observation uses the separate real-API clock shape without creating a strict source receipt', () => {
+    assert.equal(setup({}, undefined, {captureCanvas:true, observed:true}).installed, false);
+    const options = {captureCanvas:true, opportunity:true, keyed:true, observed:true};
+    const f = setup({}, undefined, options);
+    assert.equal(f.installed, true);
+    f.start(); f.observeFrame(f.clock-1600,3);
+    f.observeFrame(f.clock-600,3,{commitDelayUs:250});
+    assert.equal(candidate(f)[0].fields.clock, 'winmm');
+    assert.equal(candidate(f)[0].fields.tick, 1000);
+    f.playedL();
+    const proof = f.results.at(-1).fields.keyed_receipt;
+    assert.equal(proof.clock, 'winmm');
+    assert.deepEqual(proof.polls.map(poll => poll[2]), [1000,1000,1000]);
+    assert.deepEqual(proof.consumed,[3,0,0,[0x26,true,1007,70]]);
+    const wrong = setup({}, undefined, {...options, clockFailure:'foreign'});
+    wrong.start();
+    assert.deepEqual(wrong.results,[keyedTerminal('first_l_observer_clock_unavailable','unobserved')]);
 });
 
 test('keyed pilot reads one exact buffered poll, actual consumption, score and closing drain', () => {

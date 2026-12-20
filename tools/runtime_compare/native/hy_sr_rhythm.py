@@ -1,8 +1,9 @@
 """Scalar wire for the owned, pinned Hy observer. Does not launch/attach."""
 from pathlib import Path
 
-from hy_first_l_provenance import Attempt, Edge, NativeCommit, Poll, certify
-from .windows_game_input import FIRST_L_SUBMISSIONS, FirstLDispatch
+from hy_first_l_provenance import (
+    Attempt, Edge, NativeCommit, Poll, buffered_great_observed, certify, plausible_observed_tick)
+from .windows_game_input import FIRST_L_SUBMISSIONS, FirstLDispatch, FirstLObservedDispatch
 from .hy_rhythm_receipt import Judgment, Result, Row, Score, Tier, Trigger, reduce_note
 
 SCRIPT = Path(__file__).with_name("hy_sr_rhythm.js")
@@ -19,6 +20,12 @@ KEYED_SOURCE = frozenset({"unobserved", "missing", "offered", "refused", "stale"
                           "cadence_noncomparable", "foreground_refused"})
 KEYED_NATIVE = frozenset({"unobserved", "native_timeout", "context_unavailable",
                           "phase_unobserved", "trial_unobserved", "first_l_observer_clock_unavailable"})
+KEYED_OBSERVED = {
+    "no_canvas": "unattributed_great_canvas_unverified",
+    "inconclusive": "unattributed_great_motion_unverified",
+    "observed_flat": "unattributed_great_flat_observed",
+    "observed_excursion_return": "unattributed_great_bounce_observed",
+}
 KEYED_PRE_SUBMIT = frozenset({"first_l_focus_refused", "first_l_native_refused", "first_l_worker_is_gui",
                               "first_l_layout_refused", "first_l_opportunity_stale", "first_l_clock_refused"})
 KEYED_OTHER_DISPATCH = frozenset({"first_l_pair_unverified", "first_l_attempt_used", "dispatch_unobserved"})
@@ -63,7 +70,7 @@ def decode_message(message, data, *, target: Row, mode: str, opportunity=False, 
         raise RhythmUnavailable("rhythm_state_unavailable") from None
 
 
-def decode_opportunity(message, data, *, keyed=False):
+def decode_opportunity(message, data, *, keyed=False, observational=False):
     """Validate the pinned SR01 sample, keeping keyed proof strictly local."""
     if type(message) is not dict or message.get("type") != "send" or data is not None:
         raise RhythmUnavailable("rhythm_message_unavailable")
@@ -73,8 +80,13 @@ def decode_opportunity(message, data, *, keyed=False):
         raise RhythmUnavailable("rhythm_message_unavailable")
     f = p["fields"]
     keys = {"worker", "sequence", "sampled_us", "previous", "current"}
-    if (type(f) is not dict or f.keys() != (keys | {"window", "tick"} if keyed else keys)
-            or any(type(v) is not int for v in f.values())
+    if keyed:
+        keys |= {"window", "tick"}
+    if observational:
+        keys |= {"clock"}
+    if (type(f) is not dict or f.keys() != keys
+            or (observational and (not keyed or f["clock"] != "winmm"))
+            or any(type(f[k]) is not int for k in keys - {"clock"})
             or not all(0 < f[k] < 2**32 for k in ("worker", "sequence"))
             or not 0 <= f["sampled_us"] < 2**53
             or not 869395 - 1764 <= f["previous"] < f["current"] <= 869395):
@@ -113,7 +125,7 @@ def keyed_dispatch(result, submission):
     """Retain known request results without equating OS insertion to delivery."""
     if result is None:
         return "not_requested", "not_reached"
-    if type(result) is FirstLDispatch:
+    if type(result) in (FirstLDispatch, FirstLObservedDispatch):
         return "submitted", "returned_full"
     if type(result) is str and result in KEYED_PRE_SUBMIT:
         return result, "pre_submit"
@@ -133,10 +145,13 @@ def keyed_admission(phase):
         (dispatch, submission) in (("not_requested", "not_reached"), ("submitted", "returned_full"))
         or (dispatch in KEYED_PRE_SUBMIT and submission == "pre_submit")
         or (dispatch in KEYED_OTHER_DISPATCH and submission in KEYED_SUBMISSION))
-    if (host in KEYED_HOST and _keyed_disposition(source, native) and qualified_submission
+    if native in KEYED_OBSERVED.values():
+        if (host, source, dispatch, submission) != ("delivered_fresh", "offered", "submitted", "returned_full"):
+            return None
+    elif not (host in KEYED_HOST and _keyed_disposition(source, native) and qualified_submission
             and (host != "no_callback" or dispatch == "not_requested")):
-        return {"host":host, "source":source, "native":native, "dispatch":dispatch, "submission":submission}
-    return None
+        return None
+    return {"host":host, "source":source, "native":native, "dispatch":dispatch, "submission":submission}
 
 
 def _integer(value, maximum=0xffffffff):
@@ -152,22 +167,41 @@ def _edge(value):
 
 
 def decode_keyed(message, data, *, target, offer, dispatch):
-    """Join the typed local native record to our bounded one-dose dispatch."""
+    """Join the typed local native record to the strict one-dose fence."""
+    fields, times = _decode_keyed(message, data, target, offer, dispatch, observational=False)
+    return {k: v for k, v in fields.items() if k != "keyed_receipt"}, times
+
+
+def decode_keyed_observation(message, data, *, target, offer, dispatch):
+    """Return anchor times only; not an attributable award."""
+    _, times = _decode_keyed(message, data, target, offer, dispatch, observational=True)
+    return times
+
+
+def _decode_keyed(message, data, target, offer, dispatch, *, observational):
     score = decode_message(message, data, target=target, mode="keyboard", keyed=True)
     fields = message["payload"]["fields"]
     r = fields.get("keyed_receipt")
-    if (score.tier is not Tier.GREAT or score.score_delta != 35 or type(dispatch) is not FirstLDispatch
+    receipt_keys = {"worker", "window", "polls", "consumed", "input_us", "judgment_us"}
+    if (score.tier is not Tier.GREAT or score.score_delta != 35
+            or type(dispatch) is not (FirstLObservedDispatch if observational else FirstLDispatch)
             or not all(_integer(n, 2**53 - 1) for n in (dispatch.start_us, dispatch.end_us))
-            or not _integer(dispatch.lower_tick) or type(offer) is not dict
+            or type(offer) is not dict
             or not all(_integer(offer.get(k)) for k in ("worker", "window", "sequence", "tick"))
             or not _integer(offer.get("sampled_us"), 2**53 - 1)
-            or type(r) is not dict or r.keys() !=
-            {"worker", "window", "polls", "consumed", "input_us", "judgment_us"}
+            or type(r) is not dict or r.keys() != (receipt_keys | {"clock"} if observational else receipt_keys)
             or not all(_integer(r[k]) and r[k] == offer[k] for k in ("worker", "window"))
             or not all(_integer(r[k], 2**53 - 1) for k in ("input_us", "judgment_us"))
             or not dispatch.start_us < r["input_us"] < r["judgment_us"] <= dispatch.start_us + 50_000
             or not 0 <= dispatch.start_us - offer["sampled_us"] <= 8000
             or not 0 <= dispatch.end_us - dispatch.start_us <= 8000):
+        raise RhythmUnavailable("first_l_receipt_unverified")
+    if observational:
+        if (r["clock"] != "winmm" or offer.get("clock") != "winmm"
+                or not plausible_observed_tick(dispatch.before_tick, offer["tick"])
+                or not plausible_observed_tick(dispatch.after_tick, dispatch.before_tick)):
+            raise RhythmUnavailable("first_l_receipt_unverified")
+    elif "clock" in offer or not _integer(dispatch.lower_tick):
         raise RhythmUnavailable("first_l_receipt_unverified")
     rows, consumed = r["polls"], r["consumed"]
     if (type(rows) is not list or not 3 <= len(rows) <= 12
@@ -181,10 +215,11 @@ def decode_keyed(message, data, *, target, offer, dispatch):
                 or type(row[4]) is not list or len(row[4]) > 2):
             raise RhythmUnavailable("first_l_receipt_unverified")
         frame, ordinal, tick, last_us, edges = row
-        # Guard coherence of the two independently sampled clock families.
-        elapsed_ms = (tick - offer["tick"]) & 0xffffffff
-        if abs(elapsed_ms * 1000 - (last_us - offer["sampled_us"])) > 2500:
-            raise RhythmUnavailable("first_l_receipt_unverified")
+        if not observational:
+            # Preserve the original strict-mode clock check.
+            elapsed_ms = (tick - offer["tick"]) & 0xffffffff
+            if abs(elapsed_ms * 1000 - (last_us - offer["sampled_us"])) > 2500:
+                raise RhythmUnavailable("first_l_receipt_unverified")
         polls.append(Poll(1, frame, ordinal, tick, 0, tuple(_edge(e) for e in edges)))
         if [frame, ordinal] == consumed[:2]:
             matching_stamp = last_us
@@ -193,16 +228,19 @@ def decode_keyed(message, data, *, target, offer, dispatch):
             or r["judgment_us"] > last_us):
         raise RhythmUnavailable("first_l_receipt_unverified")
     frame, ordinal, slot, edge = consumed
-    # The last successful drain is observed after the real event. This
-    # closes the interval, without guessing delivery latency or adding a tick
-    # to the game's event. Equality at the actual request stays inconclusive.
-    result = certify(Attempt(1, dispatch.lower_tick, (polls[-1].tick + 1) & 0xffffffff, True, True),
-                     tuple(polls), NativeCommit(1, frame, "buffered_edge", 3, 0, 35, 5,
-                                                 (ordinal, slot, _edge(edge))))
-    if not result.attributed_hit:
+    commit = NativeCommit(1, frame, "buffered_edge", 3, 0, 35, 5, (ordinal, slot, _edge(edge)))
+    if observational:
+        verified = (plausible_observed_tick(dispatch.after_tick, offer["tick"])
+                    and buffered_great_observed(tuple(polls), commit))
+    else:
+        # The last successful drain closes the strict fence. The actual
+        # request's timestamp bucket stays inconclusive.
+        result = certify(Attempt(1, dispatch.lower_tick, (polls[-1].tick + 1) & 0xffffffff, True, True),
+                         tuple(polls), commit)
+        verified = result.attributed_hit
+    if not verified:
         raise RhythmUnavailable("first_l_receipt_unverified")
-    return ({k: v for k, v in fields.items() if k != "keyed_receipt"},
-            (r["input_us"], r["judgment_us"]))
+    return fields, (r["input_us"], r["judgment_us"])
 
 
 def opportunity_result(source, receipt):

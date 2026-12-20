@@ -43,6 +43,10 @@ on:
         description: Send one timed L request per side in the protected exact-cache SR01 pair
         type: boolean
         default: false
+      hy_paired_first_l_observation:
+        description: Observe original buffered hit and motion without claiming request attribution (requires paired timed L)
+        type: boolean
+        default: false
       hy_observe_first_l_opportunity:
         description: Observe SR01 first-L early-GREAT delivery in paired natural miss; no note key
         type: boolean
@@ -136,6 +140,7 @@ jobs:
       ${{ github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
       (inputs.profile == 'hy-sr-port-authored-smoke' || ((inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural') && inputs.hy_rhythm_source == 'cache')) &&
       (!inputs.hy_paired_first_l_great || (inputs.profile == 'hy-sr-paired-natural' && !inputs.hy_observe_first_l_opportunity)) &&
+      (!inputs.hy_paired_first_l_observation || inputs.hy_paired_first_l_great) &&
       (inputs.profile != 'hy-sr-paired-natural' || (inputs.hy_rhythm_source == 'cache' && !inputs.hy_observe_first_key_window && !inputs.hy_observe_title_wgc && !inputs.hy_observe_final_canvas)) }}
     environment: first-opening-approved
     runs-on: ubuntu-24.04
@@ -275,6 +280,7 @@ jobs:
       inputs.profile != 'hy-sr-inspect-sealed-logs' &&
       (inputs.profile != 'hy-sr-paired-natural' || (inputs.hy_rhythm_source == 'cache' && !inputs.hy_observe_first_key_window && !inputs.hy_observe_title_wgc && !inputs.hy_observe_final_canvas)) &&
       (!inputs.hy_paired_first_l_great || (inputs.profile == 'hy-sr-paired-natural' && !inputs.hy_observe_first_l_opportunity)) &&
+      (!inputs.hy_paired_first_l_observation || inputs.hy_paired_first_l_great) &&
       (!inputs.hy_observe_first_l_opportunity || inputs.profile == 'hy-sr-paired-natural') &&
       (!inputs.hy_observe_final_canvas || (inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache' && !inputs.hy_observe_title_wgc && !inputs.hy_observe_first_key_window)) &&
       (!inputs.entis_compare_continue || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_compare_new_game && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
@@ -352,6 +358,7 @@ jobs:
           HY_OBSERVE_TITLE_WGC: ${{ inputs.hy_observe_title_wgc }}
           HY_OBSERVE_FINAL_CANVAS: ${{ inputs.hy_observe_final_canvas }}
           HY_PAIRED_FIRST_L_GREAT: ${{ inputs.hy_paired_first_l_great }}
+          HY_PAIRED_FIRST_L_OBSERVATION: ${{ inputs.hy_paired_first_l_observation }}
           HY_OBSERVE_FIRST_L_OPPORTUNITY: ${{ inputs.hy_observe_first_l_opportunity }}
           HY_PRIMARY_DRIVE_ID: ${{ inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'primary' && secrets.SR_OPENING_DRIVE_FILE_ID || '' }}
           HY_ALTERNATE_DRIVE_ID: ${{ inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'alternate' && secrets.SR_OPENING_ALTERNATE_DRIVE_FILE_ID || '' }}
@@ -377,6 +384,10 @@ jobs:
           $hyRhythm = $env:GAME_PROFILE -ceq 'hy-sr-rhythm-natural'
           $hyPairedNatural = $env:GAME_PROFILE -ceq 'hy-sr-paired-natural'
           $hyPairedGreat = $env:HY_PAIRED_FIRST_L_GREAT -ceq 'true'
+          if ($env:HY_PAIRED_FIRST_L_OBSERVATION -ceq 'true' -and !$hyPairedGreat) {
+            Write-Output 'HY_PAIRED_GREAT=OBSERVATION_REQUIRES_PAIRED_TIMED_L'
+            exit 2
+          }
           if ($hyPairedGreat -and (!$hyPairedNatural -or $env:HY_OBSERVE_FIRST_L_OPPORTUNITY -ceq 'true')) {
             Write-Output 'HY_PAIRED_GREAT=EXACT_CACHE_PAIR_ONLY'
             exit 2
