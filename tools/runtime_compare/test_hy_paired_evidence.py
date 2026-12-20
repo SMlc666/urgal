@@ -381,6 +381,87 @@ class SealedReaderTests(unittest.TestCase):
             with self.assertRaises(self.reader["Refusal"]):
                 summarize(blob)
 
+    def test_original_optics_requires_clean_single_original_stderr_and_complete_natural_receipts(self):
+        prefix = b"HY_PAIR_ORIGINAL_OPTICS="
+        base = {"schema": 1, "last_pre": "no_pre_frame", "post_total": 1, "post": {"no_crop": 1}}
+        complete = {"status": "natural_judgment_agrees_visual_unverified",
+                    "host_receipt_overlap_us": 218000, "scores": {"original": 0, "godot": 0}}
+        normal = {"before_cleanup": 0, "after_cleanup": 0}
+        coordinator = {"scope": "coordinator", "phase": "paired_traces_verified"}
+        def marker(packet):
+            return prefix + json.dumps(packet, separators=(",", ":")).encode("ascii") + b"\n"
+        def bundle(raw, *, stream="original.stderr", eof=True, truncated=False, receipt=complete,
+                   phases=(coordinator,), omitted=0, code=3, original_exit=normal, retained=None):
+            outcome = {"exit_code": code, "result": receipt,
+                       "process_exits": {"original": original_exit, "godot": normal}}
+            info = {"eof": eof, "truncated": truncated, "retained_bytes": len(raw) if retained is None else retained}
+            members = {"manifest": {"schema": 1, "category": "logs", "streams": {stream: info}},
+                       "outcome": outcome, "phases": {"milestones": list(phases), "omitted": omitted}}
+            out = io.BytesIO()
+            with zipfile.ZipFile(out, mode="w") as z:
+                z.writestr(stream, raw)
+                for name, body in members.items():
+                    z.writestr(name + ".json", json.dumps(body))
+            return out.getvalue()
+        event = marker(base)
+        summarize = self.reader["summarize"]
+        good = summarize(bundle(b"fixture-only private line\r\n" + event.replace(b"\n", b"\r\n") + b"later\n"))
+        self.assertEqual(good["original_optics"], base)
+        self.assertNotIn("fixture-only", json.dumps(good))
+        self.assertEqual(good["phase_counts"], {})  # old summary surface is unchanged
+        for status, code in (("no_resolved_difference_observed", 0), ("observed_difference", 1),
+                             ("observed_timing_difference", 1)):
+            with self.subTest(status=status):
+                self.assertEqual(summarize(bundle(event, receipt={**complete, "status": status},
+                                                  code=code))["original_optics"], base)
+        limit = {**base, "last_pre": "matched_displaced", "post_total": 256,
+                 "post": {"no_cursor": 2, "matched_zero": 254}}
+        self.assertEqual(summarize(bundle(marker(limit)))["original_optics"], limit)
+        old = summarize(bundle(b"fixture-only private line\n"))
+        self.assertEqual(old, {**good, "original_optics": None})
+        for case, raw, alters in (
+                ("wrong stderr", event, {"stream": "godot.stderr"}),
+                ("wrong stdout", event, {"stream": "original.stdout"}),
+                ("duplicate", event * 2, {}),
+                ("partial", event.rstrip(b"\n"), {}),
+                ("not EOF", event, {"eof": False}),
+                ("truncated", event, {"truncated": True}),
+                ("inline marker", b"prefix " + event, {}),
+                ("not a JSON record", prefix + b"{fixture-only private raw}\n", {}),
+                ("line oversized", prefix + b" " * 513 + event[len(prefix):], {}),
+                ("duplicate top-level JSON key", event.replace(b'"schema":1', b'"schema":1,"schema":1'), {}),
+                ("duplicate post JSON key", event.replace(b'"no_crop":1', b'"no_crop":1,"no_crop":1'), {}),
+                ("wrong coordinator", event, {"phases": ({**coordinator, "scope": "godot"},)}),
+                ("duplicate phase", event, {"phases": (coordinator, coordinator)}),
+                ("omitted phases", event, {"omitted": 1}),
+                ("absent phase", event, {"phases": ()}),
+                ("wrong path", event, {"receipt": {**complete, "status": "not_run"}, "code": 2}),
+                ("no overlap", event, {"receipt": {**complete, "host_receipt_overlap_us": 0}}),
+                ("wrong score", event, {"receipt": {**complete, "scores": {"original": 35, "godot": 0}}}),
+                ("false score", event, {"receipt": {**complete, "scores": {"original": False, "godot": 0}}}),
+                ("wrong exit code", event, {"code": 2}),
+                ("failed cleanup", event, {"original_exit": {**normal, "after_cleanup": 2}}),
+                ("unknown initial state", marker({**base, "last_pre": "fixture-only"}), {}),
+                ("invalid initial type", marker({**base, "last_pre": []}), {}),
+                ("unknown post state", marker({**base, "post": {"fixture-only": 1}}), {}),
+                ("pre-only post state", marker({**base, "post": {"no_pre_frame": 1}}), {}),
+                ("wrong sum", marker({**base, "post_total": 2}), {}),
+                ("zero counter", marker({**base, "post": {"no_crop": 1, "matched_zero": 0}}), {}),
+                ("negative counter", marker({**base, "post": {"no_crop": 2, "matched_zero": -1}}), {}),
+                ("counter too large", marker({**base, "post_total": 257, "post": {"no_crop": 257}}), {}),
+                ("boolean schema", marker({**base, "schema": True}), {}),
+                ("boolean total", marker({**base, "post_total": True}), {}),
+                ("boolean count", marker({**base, "post": {"no_crop": True}}), {}),
+                ("floating count", marker({**base, "post": {"no_crop": 1.0}}), {}),
+                ("extra key", marker({**base, "detail": "fixture-only"}), {})):
+            with self.subTest(case=case):
+                summary = summarize(bundle(raw, **alters))
+                self.assertIsNone(summary["original_optics"])
+                self.assertEqual(summary["status"], "verified")
+                self.assertNotIn("fixture-only", json.dumps(summary))
+        with self.assertRaises(self.reader["Refusal"]):
+            summarize(bundle(event, retained=len(event) - 1))
+
     def test_classification_requires_single_valid_original_probe(self):
         prefix = b"HY_PAIR_CHILD="
         previous = (prefix + b"selector_input_hover_missing\n"

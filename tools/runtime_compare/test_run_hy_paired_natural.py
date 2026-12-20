@@ -1,5 +1,5 @@
 import ast
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import io
 import os
@@ -205,6 +205,33 @@ class ConcurrentNaturalTests(unittest.TestCase):
         self.assertEqual((result, code), ({"status": "not_run", "reason": "original_child_failed",
                                           "last_child_phase": {"original": "wait_title"}}, 2))
 
+
+    def test_original_optics_marker_is_opt_in_and_only_on_private_stderr(self):
+        from run_hy_paired_natural import _original
+        from test_hy_sr_canvas import anchor, message
+        from test_hy_first_l_optics import models
+
+        def generated(_game, _progress, *, canvas, **_):
+            canvas.optics = models()
+            canvas.accept(message("frame", 10, seq=0), None)
+            canvas.accept(anchor("judgment", 20, score_delta=0), None)
+            canvas.accept(message("frame", 200020, seq=1), None)
+            canvas.accept(anchor("window_end", 200020), None)
+            return {"trigger": "timeout"}, None
+
+        def collect(enabled):
+            out, err = io.StringIO(), io.StringIO()
+            with (patch("capture_hy_rhythm_natural.capture", side_effect=generated),
+                  redirect_stdout(out), redirect_stderr(err)):
+                self.assertEqual(_original(None, None, None, None, None, optics_diagnostics=enabled), 0)
+            return out.getvalue(), err.getvalue()
+
+        out, err = collect(False)
+        enabled_out, enabled_err = collect(True)
+        self.assertEqual(enabled_out, out)
+        self.assertEqual(err, "")
+        self.assertEqual(enabled_err, 'HY_PAIR_ORIGINAL_OPTICS={"schema":1,"last_pre":"no_crop",'
+                                    '"post_total":1,"post":{"no_crop":1}}\n')
 
     def test_worker_forwards_only_exact_probe_categories_and_no_payload_text(self):
         with io.StringIO() as wire, redirect_stdout(wire):
