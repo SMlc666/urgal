@@ -557,6 +557,10 @@ jobs:
         timeout-minutes: 1
         shell: cmd
         run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1
+      - name: Verify one generated buffered keyboard receipt
+        timeout-minutes: 2
+        shell: pwsh
+        run: ./tools/runtime_compare/windows_codepage/run.ps1 -FirstLBufferedFixture
       - name: Install the exact native Windows imaging wheel
         timeout-minutes: 2
         shell: pwsh

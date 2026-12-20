@@ -99,3 +99,24 @@ before the authenticated Godot mouse-down injection. These are not scanout,
 screen frame time, matched input transport, original audio, or Android
 measurements. An unavailable boundary is not a route failure and must not
 be replaced by the time when the next whole wait settles.
+
+## Optional generated DirectInput input-clock receipt
+
+On a disposable interactive Windows runner only, explicitly add
+`-FirstLBufferedFixture` to the command above. This builds a separate
+asset-free x86 executable; the ordinary ABI/code-page canary stays
+no-input. The fixture calls system DirectInput's legacy 16-byte foreground
+keyboard ABI on its own window. It fails closed if it cannot establish an
+interactive desktop, own focus, an empty device buffer, or a complete
+owned poll/receipt. It does not change focus, timer resolution, event
+timestamps or any game state. It requests one ordinary L scan-code pair.
+
+The fixture's Win32 messages carry a local marker; DirectInput does not
+carry it. Require the marked window pair and independently the expected
+ordered buffered pair with a closing empty poll. Only then classify the
+old WinMM/precise preflight bracket and receipt clock relations,
+without logging times, IDs, event records or the marker. An equal time
+is not an identity join. This host receipt is not stock gameplay proof,
+nor authority to loosen the production gate. No-input, partial, wrong
+owner, duplicate/foreign events or a single verified channel cannot
+produce the two-channel receipt.

@@ -304,6 +304,7 @@
           "tools/ci_route.py",
           "tools/ci_route_policy.json",
           "tools/hosted_windows_desktop/**",
+          "tools/runtime_compare/windows_codepage/**",
           "tools/sr_runtime_observer/hosted_opening.py",
           "tools/sr_runtime_observer/test_windows_*.py",
           "tools/sr_runtime_observer/windows_*.py",
