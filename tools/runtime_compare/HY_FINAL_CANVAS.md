@@ -150,3 +150,48 @@ without claiming a score.
 When diagnosing hosted runs, distinguish this Python receipt from the
 outer PowerShell/Actions step exit. A wrapper's reported exit alone does
 not establish the underlying launcher failure or authenticate evidence.
+
+
+A paired failure at the original Free Play selector may also report
+original_selector alongside the generic child failure. It preserves the
+original's refusal category received after the paired Play release across
+later cleanup and terminal summaries. Foreground and client geometry are pre-input checks;
+hover categories describe native admission; same_window_recheck means
+admission succeeded but the final client/target check refused before a
+down; mouse_down and mouse_up_or_focus are dispatch-side categories. They
+do not establish a more specific underlying Windows cause. For hover
+refusals only, an optional witness records fixed cursor, route, and queue
+buckets. Only completely drained, bounded output can qualify. Conflicting
+receipts, unknown text, other phases, or data from the Godot child cannot
+become original selector evidence. This is diagnostic
+only and does not retry or relax input admission.
+
+
+The protected paired profile offers separate two-day ciphertext downloads
+after either a completed comparison or a failed capture. The existing
+evidence passphrase is passed only to the sealing step, never to either
+child. Public packaging output lists category states (ready, absent or
+failed), not evidence bytes. The existing authenticated AES256 ZIP
+sealing path verifies a round trip before a category becomes uploadable;
+only the exact .zip.gpg file for each ready category is uploaded.
+
+- **Logs** has the bounded original/Godot worker stdout and stderr,
+  coordinator and accepted worker phase timeline, and terminal result.
+  Per-stream readers retain up to 128 KiB and record both truncation and
+  whether EOF was verified. Scalar trace protocol lines are routed out
+  of those logs and accounted for in the manifest, not duplicated there.
+  If no workers started, this category can still contain coordinator
+  phases and the failed outcome. The workflow's existing preflight/build
+  log is unchanged.
+- **Traces** contains only the independently validated scalar
+  final-canvas packets that actually arrived; one side on its own is not
+  a paired result. Missing or invalid packets are not archived as a
+  substitute trace.
+- **Screenshots** is absent for this profile: it does not acquire desktop
+  screenshots or retain raw frame pixels for export.
+
+Download only the category you need and authenticate/decrypt its
+ZIP ciphertext with GnuPG before opening it. Do not pass the evidence
+passphrase as a command-line argument or place the decrypted material in
+the repository. A packaging or upload failure does not change the
+capture's earlier score, diagnosis or typed exit.
