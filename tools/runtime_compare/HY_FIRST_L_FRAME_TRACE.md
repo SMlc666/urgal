@@ -62,7 +62,18 @@ reporting floor, also used for native input→judgment. A one-microsecond shift
 in observation time is not by itself a visual timing regression.
 Brackets show sampling uncertainty, not exact display submit time.
 
-Exit 0: no structural or resolved timing difference observed. Exit 1: a
-structural or measured timing difference. Exit 2: invalid or inconclusive
-visual evidence; the report still separates any independently verified
-score. There is no whole-game parity result.
+A difference between the sampled shapes (including motion versus flat) is
+a resolved displacement difference only if qualified samples disagree at
+an exact shared elapsed time after judgment. Different sampling cadences
+can otherwise explain the mismatch; the per-side peak and changes are
+reported, but the sampler neither interpolates nor assumes an unseen
+shape. This limits what an unaligned pair can conclude, without weakening
+the separately bracketed timing comparison.
+
+Exit 0: no resolved difference observed within a qualified visual window.
+An unobserved tail or two scored-but-flat traces cannot produce exit 0.
+A completed excursion prefix remains in the report; an aligned discrepancy
+already observed in that prefix can still produce exit 1. Exit 1 is a
+resolved difference. Exit 2 is invalid or inconclusive visual evidence; the
+report still separates any independently verified score. There is no
+whole-game parity result.

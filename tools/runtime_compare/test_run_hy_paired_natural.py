@@ -91,11 +91,12 @@ def anchor(name, t, **extra):
     return {'kind': 'anchor', 'name': name, 'action_id':'first_l', 't_us': t+offset, **extra}
 rows = [frame(0, 0), anchor('judgment', 20000, score_delta=0), frame(1, 30000),
         frame(2, 60000), anchor('window_end', 61000)]
-if case in ('flat', 'move'):
+if case in ('flat', 'move', 'partial_return'):
     rows = rows[:2]
     rows += [frame(i, i * 30000) for i in range(1, 8)]
     rows += [anchor('window_end', 215000)]
-    if case == 'move': rows[2]['note_dy'] = 16
+    if case != 'flat': rows[2]['note_dy'] = 16
+    if case == 'partial_return': del rows[6]['note_dy']
 if case == 'malformed': rows = []
 if case == 'foreign_source': side = peer
 print('HY_COMPOSITE_TRACE=' + json.dumps({
@@ -149,6 +150,13 @@ class ConcurrentNaturalTests(unittest.TestCase):
         self.assertEqual((agreement["status"], code), ("no_resolved_difference_observed", 0))
         difference, code = self.pair("move", "flat")
         self.assertEqual((difference["status"], code), ("observed_difference", 1))
+
+    def test_original_missing_tail_reports_agreed_natural_score_without_visual_pass(self):
+        result, code = self.pair("partial_return", "move")
+        self.assertEqual((result["status"], code), ("natural_judgment_agrees_visual_unverified", 3))
+        self.assertEqual(result["scores"], {"original": 0, "godot": 0})
+        self.assertEqual(result["motion"]["original"], "observed_excursion_return")
+        self.assertEqual(result["visual_limits"], ["visual_tail_unobserved"])
 
     def test_same_script_with_disjoint_observation_is_not_concurrent(self):
         result, code = self.pair("end_early", "start_after_peer")

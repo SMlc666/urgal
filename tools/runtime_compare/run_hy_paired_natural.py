@@ -395,6 +395,8 @@ def _collect_pair(specs, gate, timeout, job, procs, outputs, progress, evidence)
               "scores": {side: verdict[side]["score_delta"] for side in outputs},
               "motion": {side: verdict[side]["motion"] for side in outputs},
               "issues": {side: verdict[side]["issues"] for side in outputs}}
+    if verdict["visual_limits"]:
+        result["visual_limits"] = verdict["visual_limits"]
     return result, {"no_resolved_difference_observed": 0, "observed_difference": 1,
                     "observed_timing_difference": 1,
                     "natural_judgment_agrees_visual_unverified": 3}.get(relation, 2)
