@@ -26,8 +26,14 @@ const FIRST_PAGE_CALLS = [
 ];
 const FIRST_PAGE_PREAMBLE = [0xbb547c, 0xbb54bc, 0xbb54ee];
 const START_CALL = '0805010000000c0000005300630065006e006100720069006f004c006f006f007000';
+const EMPTY_LATCH_PROBES = {
+    unverified: ['first_latch_empty', 'first_latch_empty_after_authored_calls'],
+    empty: ['first_latch_empty_input_empty', 'first_latch_empty_authored_input_empty'],
+    present: ['first_latch_empty_input_present', 'first_latch_empty_authored_input_present'],
+};
 const DIALOGUE_PROBES = ['owner_missing', 'no_active_text', 'first_complete', 'armed',
-                         'first_ready', 'first_latch_empty', 'first_latch_empty_after_authored_calls', 'first_latch_pending', 'first_latch_overshoot',
+                         'first_ready', ...Object.values(EMPTY_LATCH_PROBES).flat(),
+                         'first_latch_pending', 'first_latch_overshoot',
                          'source_retired', 'owner_retired',
                          'total_retired', 'regression_retired', 'overshoot_retired', 'early_latch_retired'];
 const BGM_CONTROL = '490044005f0056004f004c005f00420047004d000000';
@@ -192,7 +198,32 @@ function firstDialoguePoll(ctx, window, where) {
     // poll. Validate its boundary above, but do not use its allocation address
     // as the identity of the persistent dialogue wait.
     return { key: [ctx, window, ...owner.flat(), adv, message, sprite].join(':'),
-             scenario: owner[2].slice(0, 2).join(':'), shown: shown !== 0, total, revealed };
+             scenario: owner[2].slice(0, 2).join(':'), sprite, shown: shown !== 0, total, revealed };
+}
+
+// This descriptor is embedded in that same typed MessageSprite (47ed3c..47ed59).
+// Only inspect it on the retiring empty-latch poll. Never read the UTF-16
+// allocation: the header does not prove its contents or rendered output.
+function dialogueInputBuffer(sprite) {
+    const header = sprite + 0x7d8;
+    try {
+        if (!bounded(header, 0x10)) return 'unverified';
+        const bytes = new Uint8Array(ptr(header).readByteArray(0x10));
+        if (bytes.byteLength !== 0x10) return 'unverified';
+        const words = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        if (words.getUint32(0, true) !== 0x529518) return 'unverified';
+        const data = words.getUint32(4, true), units = words.getUint32(8, true);
+        const capacity = words.getUint32(12, true);
+        // Cap the descriptor's plausible extent for this diagnostic only.
+        // The arithmetic checks do not attest allocation ownership or bytes.
+        if (units > capacity || capacity > 0x10000 ||
+            (data ? ((data & 1) !== 0 || !bounded(data, Math.max(2, capacity * 2))) : capacity !== 0)) {
+            return 'unverified';
+        }
+        return units ? 'present' : 'empty';
+    } catch (_) {
+        return 'unverified';
+    }
 }
 
 // The two Window.GetCommand callers pass the address of their own typed
@@ -381,11 +412,13 @@ rpc.exports = {
                                 if (sample === false) dialogueProbe('owner_missing');
                                 else if (sample?.shown) {
                                     dialogueRetired = true;
-                                    dialogueProbe(sample.total === 0 ?
-                                        (page?.next === FIRST_PAGE_CALLS.length && page.owner === sample.scenario
-                                            ? 'first_latch_empty_after_authored_calls' : 'first_latch_empty') :
-                                        sample.revealed < sample.total ? 'first_latch_pending' :
-                                        sample.revealed > sample.total ? 'first_latch_overshoot' : 'first_ready');
+                                    if (sample.total === 0) {
+                                        const authored = page?.next === FIRST_PAGE_CALLS.length && page.owner === sample.scenario;
+                                        dialogueProbe(EMPTY_LATCH_PROBES[dialogueInputBuffer(sample.sprite)][authored ? 1 : 0]);
+                                    } else {
+                                        dialogueProbe(sample.revealed < sample.total ? 'first_latch_pending' :
+                                            sample.revealed > sample.total ? 'first_latch_overshoot' : 'first_ready');
+                                    }
                                 } else if (sample && sample.revealed < sample.total) {
                                     dialogue = sample;
                                     dialogueProbe('armed');

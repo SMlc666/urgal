@@ -12,8 +12,8 @@ import tempfile
 
 from adapters import entis_yosuga_native as native
 from compare import Refused, _mismatch, compare, load_profile, read_trace
-from native.windows_yosuga_inline import (DIALOGUE_PHASE_PREFIX, DIALOGUE_PHASES,
-                                          DIALOGUE_WITNESS_REASONS)
+from native.windows_yosuga_inline import (DIALOGUE_EMPTY_LATCH_REASONS, DIALOGUE_PHASE_PREFIX,
+                                          DIALOGUE_PHASES, DIALOGUE_WITNESS_REASONS)
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
@@ -110,8 +110,6 @@ _FIRST_DIALOGUE_RUN_SCOPE = {
     "GITHUB_WORKFLOW_REF": "SMlc666/urgal/.github/workflows/native-runtime-profile.yml@refs/heads/main",
     "GAME_PROFILE": "entis-yosuga-first-dialogue", "ENTIS_CONFIG_SOURCE": "cache",
 }
-_EMPTY_DIALOGUE_REASONS = frozenset({"inline_dialogue_first_latch_empty",
-                                     "inline_dialogue_first_latch_empty_after_authored_calls"})
 
 
 def _isolated_dialogue_port_allowed(original, outcome, env):
@@ -124,7 +122,7 @@ def _isolated_dialogue_port_allowed(original, outcome, env):
     reason = first.get("native_reason")
     if (first.get("kind") != "adapter_unavailable" or first.get("side") != "left"
             or first.get("native_phase") != "result_flushed" or first.get("native_observed") != "start_seen"
-            or reason not in _EMPTY_DIALOGUE_REASONS):
+            or reason not in DIALOGUE_EMPTY_LATCH_REASONS):
         return False
     # The breadcrumb reader is intentionally tolerant for historic reports.
     # Acting on this receipt requires full ordered cleanup and one final
