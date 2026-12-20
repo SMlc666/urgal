@@ -47,3 +47,20 @@ API references: [OpenInputDesktop](https://learn.microsoft.com/en-us/windows/win
 [GetMessageExtraInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmessageextrainfo),
 [SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput),
 and [CopyFromScreen](https://learn.microsoft.com/en-us/dotnet/api/system.drawing.graphics.copyfromscreen?view=netframework-4.8.1).
+
+The separate title-only WGC qualifier does not inject input. The generated
+window repaints on its own, and the holder admits only the checked process
+image and exact owned foreground client. It requires two fresh compositor
+source stamps in order, with positive QPC clearance and stable identity in
+a 1.6-second qualification budget. If the first read clock is equal to the
+source or only one 100 ns unit later, recheck the same retained frame at
+most three times within 4 ms, revalidating ownership. A future source,
+unavailable or regressing clock, or timeout fails closed. No replacement
+frame, pixel buffer or raw timestamp leaves the helper. No pair is
+unresolved, especially for a static title.
+The stock switch is off by default and only exists in the protected
+owner/main exact-cache route. It stops before title navigation.
+
+A future in-process crop consumer may use the `Sample.frame` surface while
+that sample owns it, then compare ownership again after GPU readback.
+Do not keep the surface after sample destruction or expand the scalar ABI.

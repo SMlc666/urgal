@@ -22,6 +22,10 @@ on:
         description: Observe first key window (Hy rhythm; Space starts chart, no note keys)
         type: boolean
         default: false
+      hy_observe_title_wgc:
+        description: Observe two fresh WGC frames at verified Hy Title, exact cache, absolutely no input
+        type: boolean
+        default: false
       entis_config_source:
         description: Original ZIP source (Entis Config only)
         type: choice
@@ -309,6 +313,7 @@ jobs:
           SR_OPENING_EVIDENCE_PASSPHRASE: ${{ ((inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache')) || (inputs.profile == 'entis-yosuga-first-dialogue' || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache'))) && secrets.SR_OPENING_EVIDENCE_PASSPHRASE || '' }}
           HY_RHYTHM_SOURCE: ${{ inputs.hy_rhythm_source }}
           HY_OBSERVE_FIRST_KEY_WINDOW: ${{ inputs.hy_observe_first_key_window }}
+          HY_OBSERVE_TITLE_WGC: ${{ inputs.hy_observe_title_wgc }}
           HY_PRIMARY_DRIVE_ID: ${{ inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'primary' && secrets.SR_OPENING_DRIVE_FILE_ID || '' }}
           HY_ALTERNATE_DRIVE_ID: ${{ inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'alternate' && secrets.SR_OPENING_ALTERNATE_DRIVE_FILE_ID || '' }}
         run: |
@@ -331,6 +336,11 @@ jobs:
             $stage = 'stage_hy_original.py'
           }
           $hyRhythm = $env:GAME_PROFILE -ceq 'hy-sr-rhythm-natural'
+          $observeTitleWgc = $env:HY_OBSERVE_TITLE_WGC -ceq 'true'
+          if ($observeTitleWgc -and (!$hyRhythm -or $env:HY_RHYTHM_SOURCE -cne 'cache' -or $env:HY_OBSERVE_FIRST_KEY_WINDOW -ceq 'true')) {
+            Write-Output 'HY_TITLE_WGC=EXACT_CACHE_TITLE_ONLY_REQUIRED'
+            exit 2
+          }
           $hyPortSmoke = $env:GAME_PROFILE -ceq 'hy-sr-port-authored-smoke'
           $fromCache = $hyPortSmoke -or ($hyRhythm -and $env:HY_RHYTHM_SOURCE -ceq 'cache')
           $firstDialogue = $env:GAME_PROFILE -ceq 'entis-yosuga-first-dialogue'
@@ -461,6 +471,13 @@ jobs:
               $rhythmArgs = @()
               if ($env:HY_OBSERVE_FIRST_KEY_WINDOW -ceq 'true') {
                 $rhythmArgs += '--observe-first-key-window'
+              }
+              if ($observeTitleWgc) {
+                $wgcDir = Join-Path $run 'wgc'
+                New-Item -ItemType Directory -Path $wgcDir | Out-Null
+                & powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools/hosted_windows_desktop/run.ps1 -BuildProtectedTitleWgc "$wgcDir" *> $null
+                if ($LASTEXITCODE -ne 0) { Write-Output 'HY_TITLE_WGC=COMPILER_UNAVAILABLE'; exit 2 }
+                $env:URGAL_TITLE_WGC_DLL = Join-Path $wgcDir 'urgal_title_wgc.dll'
               }
               & py -3.12 -B tools/runtime_compare/capture_hy_rhythm_natural.py "$game" @rhythmArgs
               exit $LASTEXITCODE
