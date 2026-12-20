@@ -77,7 +77,8 @@ class HostTests(unittest.TestCase):
               canvas=None, paired_hover_probe=None, hover_evidence_reads=None,
               ended_preview=False, owned_mouse=None, opportunity=None, keyed=False,
               key_dispatch=None, key_submission="unobserved", keyed_observation=False,
-              canvas_judgment_delta=35, canvas_input_us=1013261, late_focus=False, before_key_offer=None):
+              canvas_judgment_delta=35, canvas_input_us=1013261, late_focus=False, before_key_offer=None,
+              retain_observed_trace=None):
         device = Device(targets, final_stage)
         pressed, stages = [], []
         stamp, qpc_us = 1000, 900000
@@ -258,7 +259,8 @@ class HostTests(unittest.TestCase):
                                  own_child=(lambda pid: pid == 41) if opportunity is not None else None,
                                  opportunity_clock=(lambda: qpc_us) if opportunity is not None else None,
                                  keyed_event_clock=(lambda: 1003) if keyed and not keyed_observation else None,
-                                 first_l_keyed_observation=keyed_observation)
+                                 first_l_keyed_observation=keyed_observation,
+                                 retain_observed_trace=retain_observed_trace)
         if canvas is not None:
             self.assertIn(("install",str(Path("/fixture/SR.exe")),False,True), device.actions)
         self.assertIn(("install", str(Path("/fixture/SR.exe")), True, mode == "predictive"), device.actions)
@@ -400,6 +402,7 @@ class HostTests(unittest.TestCase):
         def drive(*, native=receipt, cue=offer, action=dispatch, expected="motion_unverified",
                   frame_dy=None, **opts):
             canvas = host.canvas_wire.CanvasCollector()
+            retained = []
             if frame_dy is not None:
                 original = canvas.packet
                 def packet():
@@ -412,7 +415,11 @@ class HostTests(unittest.TestCase):
                 canvas.packet = packet
             (award, failure), pressed, stages = self.drive(mode="keyboard", keyed=True, keyed_observation=True,
                 canvas=canvas, payload={**greatest,"keyed_receipt":native},
-                opportunity=(("before_timeout",200,cue),), key_dispatch=action, **opts)
+                opportunity=(("before_timeout",200,cue),), key_dispatch=action,
+                retain_observed_trace=retained.append, **opts)
+            self.assertEqual(len(retained), 0 if expected in (None, "canvas_unverified") else 1)
+            if retained:
+                self.assertEqual(retained[0], canvas.packet())
             self.assertEqual((award,failure,pressed),(None,"first_l_receipt_unverified",[TITLE,SELECTOR,"L"]))
             label = "unobserved:unobserved" if expected is None else "offered:unattributed_great_" + expected
             self.assertIn("keyed_admission:delivered_fresh:" + label + ":submitted:returned_full", stages)
@@ -439,6 +446,8 @@ class HostTests(unittest.TestCase):
             lambda r: r["polls"][1][4][0].__setitem__(2,999),  # Before the native clean predecessor.
             lambda r: r["consumed"].__setitem__(2,1),  # Different immutable slot.
             lambda r: r.pop("clock"),
+            lambda r: r.pop("worker"),
+            lambda r: r.__setitem__("worker",17),
         ):
             corrupted = deepcopy(receipt)
             mutate(corrupted)
