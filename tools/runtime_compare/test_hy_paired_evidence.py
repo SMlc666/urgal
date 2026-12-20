@@ -387,13 +387,16 @@ class SealedReaderTests(unittest.TestCase):
         complete = {"status": "natural_judgment_agrees_visual_unverified",
                     "host_receipt_overlap_us": 218000, "scores": {"original": 0, "godot": 0}}
         normal = {"before_cleanup": 0, "after_cleanup": 0}
+        preparation = {"state": "exited", "exit_code": 0}
+        prepared = {"port_overlay_stage": preparation, "port_editor_import": preparation}
         coordinator = {"scope": "coordinator", "phase": "paired_traces_verified"}
         def marker(packet):
             return prefix + json.dumps(packet, separators=(",", ":")).encode("ascii") + b"\n"
         def bundle(raw, *, stream="original.stderr", eof=True, truncated=False, receipt=complete,
-                   phases=(coordinator,), omitted=0, code=3, original_exit=normal, retained=None):
+                   phases=(coordinator,), omitted=0, code=3, original_exit=normal, retained=None,
+                   prep_exits=prepared):
             outcome = {"exit_code": code, "result": receipt,
-                       "process_exits": {"original": original_exit, "godot": normal}}
+                       "process_exits": {"original": original_exit, "godot": normal, **prep_exits}}
             info = {"eof": eof, "truncated": truncated, "retained_bytes": len(raw) if retained is None else retained}
             members = {"manifest": {"schema": 1, "category": "logs", "streams": {stream: info}},
                        "outcome": outcome, "phases": {"milestones": list(phases), "omitted": omitted}}
@@ -441,6 +444,18 @@ class SealedReaderTests(unittest.TestCase):
                 ("false score", event, {"receipt": {**complete, "scores": {"original": False, "godot": 0}}}),
                 ("wrong exit code", event, {"code": 2}),
                 ("failed cleanup", event, {"original_exit": {**normal, "after_cleanup": 2}}),
+                ("fixture-only worker receipts", event, {"prep_exits": {}}),
+                ("missing editor receipt", event, {"prep_exits": {"port_overlay_stage": preparation}}),
+                ("swapped preparation receipt shape", event,
+                 {"prep_exits": {**prepared, "port_editor_import": normal}}),
+                ("unrecognized extra receipt", event,
+                 {"prep_exits": {**prepared, "different_stage": preparation}}),
+                ("failed overlay receipt", event,
+                 {"prep_exits": {**prepared, "port_overlay_stage": {**preparation, "exit_code": 1}}}),
+                ("boolean editor exit", event,
+                 {"prep_exits": {**prepared, "port_editor_import": {**preparation, "exit_code": False}}}),
+                ("timed-out editor receipt", event,
+                 {"prep_exits": {**prepared, "port_editor_import": {"state": "timed_out", "exit_code": None}}}),
                 ("unknown initial state", marker({**base, "last_pre": "fixture-only"}), {}),
                 ("invalid initial type", marker({**base, "last_pre": []}), {}),
                 ("unknown post state", marker({**base, "post": {"fixture-only": 1}}), {}),

@@ -911,16 +911,21 @@ jobs:
               status = result.get('status')
               scores = result.get('scores')
               exits = outcome.get('process_exits')
+              # PairEvidence shares one exit table between preflight tools and the workers.
+              preparation = ('port_overlay_stage', 'port_editor_import')
               overlap = result.get('host_receipt_overlap_us')
               if not (type(status) is str and status in COMPLETE_NATURAL_EXITS
                       and exact_number(outcome.get('exit_code'), COMPLETE_NATURAL_EXITS[status])
                       and type(overlap) is int and 0 < overlap < 2**63
                       and type(scores) is dict and set(scores) == set(TRACE_SIDES)
                       and all(exact_number(value, 0) for value in scores.values())
-                      and type(exits) is dict and set(exits) == set(TRACE_SIDES)
+                      and type(exits) is dict and set(exits) == {*TRACE_SIDES, *preparation}
                       and all(type(row) is dict and set(row) == {'before_cleanup', 'after_cleanup'}
                               and all(exact_number(value, 0) for value in row.values())
-                              for row in exits.values())):
+                              for side in TRACE_SIDES for row in (exits[side],))
+                      and all(type(row) is dict and set(row) == {'state', 'exit_code'}
+                              and row['state'] == 'exited' and exact_number(row['exit_code'], 0)
+                              for stage in preparation for row in (exits[stage],))):
                   return None
               line = next((row.removesuffix(b'\r') for row in stream.split(b'\n')
                            if row.startswith(OPTICS_PREFIX)), b'')
