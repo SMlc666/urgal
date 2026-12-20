@@ -48,8 +48,10 @@ class Device:
         nav = self.scripts == 0
         self.scripts += 1
 
-        def install(exe, cfg, use_space=False):
+        def install(exe, cfg, use_space=False, *paired):
             self.actions.append(("install", exe, nav, use_space))
+            if nav:
+                self.paired = paired
             return nav and cfg == "SR01" or not nav and cfg["mode"] in ("natural", "predictive")
         return SimpleNamespace(exports_sync=SimpleNamespace(
             install=install, progress=lambda: self.phase,
@@ -68,11 +70,13 @@ class HostTests(unittest.TestCase):
               detach_before_hover=False, phase_before_press=None, hover_details=None,
               mode="natural", wire_event="hy.rhythm.judgment", late_selector_rpc=False,
               arm_selector=True, space_admission={"observation": 4, "window": 99, "worker": 17},
-              canvas=None, paired_hover_probe=None, hover_evidence_reads=None):
+              canvas=None, paired_hover_probe=None, hover_evidence_reads=None,
+              ended_preview=False, owned_mouse=None):
         device = Device(targets, final_stage)
         pressed, stages = [], []
         stamp = 1000
         original_create = device.create_script
+        real_tap = host.tap_owned_client
 
         def create(text):
             script = original_create(text)
@@ -95,8 +99,11 @@ class HostTests(unittest.TestCase):
                 def latest():
                     nonlocal tick
                     row = prior_target()
-                    if late_selector_rpc and row and row["surface"] == "free_play_selector" and row["hovered"]:
-                        tick += 2
+                    if row and row["surface"] == "free_play_selector" and row["hovered"]:
+                        if ended_preview and device.paired != (True,):
+                            return None  # Model the legacy refused receipt; JS tests exercise real probe logic.
+                        if late_selector_rpc:
+                            tick += 2
                     return row
                 script.exports_sync.latest_target = latest
             return script
@@ -127,8 +134,15 @@ class HostTests(unittest.TestCase):
                     device.phase = phase_before_press
             if bypass:
                 return None
-            if not before_press():
-                return "native_input_unexpected_prior_event"
+            if owned_mouse is None:
+                if not before_press():
+                    return "native_input_unexpected_prior_event"
+            else:
+                error = real_tap(pid, point=point, size=size, before_press=before_press, recheck=recheck,
+                                 expected_window=expected_window, uncoalesced_move=uncoalesced_move,
+                                 api=owned_mouse, sleep=lambda _: None)
+                if error is not None:
+                    return error
             if point == SELECTOR and refused_after_hover is not None:
                 return refused_after_hover
             pressed.append(point)
@@ -187,6 +201,7 @@ class HostTests(unittest.TestCase):
         if canvas is not None:
             self.assertIn(("install",str(Path("/fixture/SR.exe")),False,True), device.actions)
         self.assertIn(("install", str(Path("/fixture/SR.exe")), True, mode == "predictive"), device.actions)
+        self.assertEqual(device.paired, (True,) if paired_hover_probe is not None else ())
         self.assertEqual(device.actions[-2:], [("kill",41),("detach",)])
         self.assertEqual(stages[-1], "closed")
         return value, pressed, stages
@@ -195,6 +210,38 @@ class HostTests(unittest.TestCase):
         (award, failure), pressed, stages = self.drive()
         self.assertEqual((award,failure,pressed),(MISS,None,[TITLE,SELECTOR]))
         self.assertEqual(stages,["attach","wait_title","wait_selector","wait_first_timeout","closed"])
+
+    def test_ended_preview_uses_only_the_paired_owned_click_before_deadline(self):
+        from test_windows_game_input import UncoalescedMoveTests
+
+        class Mouse(UncoalescedMoveTests.Motion):
+            def __init__(self):
+                super().__init__()
+                self.foreground = 99
+
+            def GetWindowThreadProcessId(self, window, result):
+                result._obj.value = 41 if window in (99, 100) else 50
+                return 1
+
+            def GetClientRect(self, _window, rect):
+                rect._obj.right, rect._obj.bottom = 640, 480
+                return 1
+
+            def WindowFromPoint(self, point):
+                return 100 if -100 <= point.x < 540 and 40 <= point.y < 520 else 50
+
+        for paired, late in ((False, False), (True, False), (True, True)):
+            with self.subTest(paired=paired, late=late):
+                mouse = Mouse()
+                outcome, pressed, stages = self.drive(
+                    ended_preview=True, paired_hover_probe={} if paired else None,
+                    late_selector_rpc=late, owned_mouse=mouse)
+                accepted = paired and not late
+                self.assertEqual(mouse.flags, [2, 4, 0xe001] + ([2, 4] if accepted else []))
+                self.assertEqual(pressed, [TITLE, SELECTOR] if accepted else [TITLE])
+                self.assertEqual(outcome, (MISS, None) if accepted else (None, "free_play_selector_input_refused"))
+                if late:
+                    self.assertIn("selector_hover_probe:unknown:unknown:receipt_after_deadline", stages)
 
     def test_opt_in_final_canvas_is_local_and_does_not_send_a_rhythm_key(self):
         canvas = host.canvas_wire.CanvasCollector()

@@ -201,6 +201,28 @@ line with fixed categories only:
   host keeps its 1.5 s budget and owned-window and cursor recheck before
   its one Play down/up pair. No change to the title path or hook sites.
 
+The paired natural selector does not require the song preview to keep playing.
+In the digest-pinned PE, GameForm's published `FormMouseUp` (`417034`)
+queues type 2; `416DAA → 4D8800` follows native capture, checks the released
+control and bounds, and dispatches the button's Click virtual method.
+`THyRGBBtn` resolves that method to `4DC0B4`: it checks the button's
+`+148h` state and uses the actual OnClick method/self pair through `4D4B20`.
+The authored BtnPlay has no MouseDown/MouseUp callbacks and binds OnClick
+to `44924C`. That complete handler plays the UI cue independently of the
+preview, copies the selected list/index key to `+81h`, and submits event 0;
+its normal supervisor leg consumes that key and calls `421BE4` for Free Play.
+It does not branch on the preview flag. In contrast, `449358` checks the
+preview buffer's audio status via `418034`, and `449350` only clears the
+preview byte `+80h`. These are static checks for the pinned original, not
+physical playback evidence.
+
+Only the paired natural SR01 installation accepts preview byte 0 or 1.
+Unexpected values and failed reads still refuse; standalone and key-window
+profiles retain their original preview rule. Active selector, pinned
+Normal/manual chart, typed owner/controls, native capture and current hover,
+owned-window recheck, existing deadline, and independent Perform judgment
+remain required.
+
 The pinned selector DFM and CRC-checked Play strip do not support a
 center-hole theory: the authored Play strip has six 100×27 cells, each
 non-transparent at center, and the static sibling rectangles do not
@@ -255,7 +277,7 @@ No key is sent on refusal, and only fixed refusal categories are logged.
 A sent pair remains distinct from accepted Play: the existing post-Play
 chart observer is still independent. Hosted verification is pending.
 The inherited +80h
-selector guard is deliberately unchanged: 448E83 sets it for a valid
+selector guard is unchanged for this optional keyboard route: 448E83 sets it for a valid
 selected row, but SongSelPanelAnime (449358) can clear it through 449350
 after the audio-status check at 418034. It is not tested by the stock
 Space handler itself, and a gate refusal could still occur while Play

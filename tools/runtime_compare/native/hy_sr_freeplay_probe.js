@@ -11,7 +11,7 @@ function hySrSelectorCursor(u32, hyp) {
 function hySrFreePlayProbe(m, ctx, surface, chartTag, evidence = null, detail = false,
                             allowHoverTransition = false, readNote = null) {
     const {u32, u8} = m;
-    const {hyp, owner, ebx, returnAddress} = ctx;
+    const {hyp, owner, ebx, returnAddress, allowEndedPreview} = ctx;
     const PANEL = 0x5c9d20, BUTTON = 0x5c9e94;
     const data = (p, n) => Number.isInteger(p) && p % 4 === 0 && p >= 0x10000
         && p <= 0x80000000 - n && (p + n <= 0x400000 || p >= 0x651000);
@@ -41,7 +41,10 @@ function hySrFreePlayProbe(m, ctx, surface, chartTag, evidence = null, detail = 
             form = global(0x5dc76c, 0x58c624);
             if (!typed(form, 0x58cbac, 0x85)) return 'selector_form';
             if (u8(form + 0x70) !== 1) return 'selector_active';
-            if (u8(form + 0x80) !== 1) return 'selector_preview';
+            // Preview playback can end without disabling the stock Play button.
+            // Only the exact paired natural lane accepts a known inactive state.
+            const preview = u8(form + 0x80);
+            if (preview !== 1 && !(allowEndedPreview === true && preview === 0)) return 'selector_preview';
             if (u32(form + 0x7c) !== 0) return 'selector_index';
             if (u8(0x5fd120) !== 0) return 'difficulty';
             if (u8(0x5fd121) !== 0) return 'autoplay';

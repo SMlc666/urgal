@@ -128,7 +128,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
         if native is not None:
             native.load()
         extras = (True,) if canvas is not None else ()
-        if (nav.exports_sync.install(str(exe), config["tag"], predictive) is not True
+        paired = (True,) if paired_start is not None else ()
+        if (nav.exports_sync.install(str(exe), config["tag"], predictive, *paired) is not True
                 or (native is not None and native.exports_sync.install(str(exe), config, *extras) is not True)):
             return None, "site_unavailable"
         progress("wait_title")
