@@ -112,6 +112,8 @@ func boot_game_dir(game_dir: String, source_identity := "") -> Dictionary:
 
 func _close_session(engine_id: int) -> void:
 	if active_engine != null and active_engine.get_instance_id() == engine_id:
+		if mobile != null and mobile.has_method("should_close_session") and not bool(mobile.call("should_close_session", active_engine)):
+			return
 		stop_game()
 
 

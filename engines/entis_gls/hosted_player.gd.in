@@ -5,6 +5,7 @@ signal exit_requested
 
 var resolved_script_path: String
 var entry_baseline := -1
+var _host_layout_bounds := Rect2()
 
 
 func _uses_android_app_shell() -> bool:
@@ -22,7 +23,41 @@ func initialize_hosted() -> bool:
 		var layout := preload("res://engines/entis_gls/generated/scripts/native_text_layout.gd")
 		layout.host_fallback = preload("res://addons/urgal_core/text/game_fonts.gd").bundled()
 	_start_engine()
+	if _host_layout_bounds.has_area():
+		_apply_host_layout_bounds()
 	return is_initialized and is_running and entry_baseline >= 0
+
+
+func set_host_layout_bounds(bounds: Rect2) -> void:
+	_host_layout_bounds = bounds if bounds.has_area() else Rect2()
+	_apply_host_layout_bounds()
+
+
+func _native_canvas_safe_rect() -> Rect2:
+	if _host_layout_bounds.has_area():
+		return _host_layout_bounds
+	return super._native_canvas_safe_rect()
+
+
+func _apply_host_layout_bounds() -> void:
+	if not is_inside_tree():
+		return
+	var bounds := _native_canvas_safe_rect()
+	_update_host_window_layout()
+	if is_instance_valid(mei_video_rect):
+		mei_video_rect.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+		mei_video_rect.position = bounds.position
+		mei_video_rect.size = bounds.size
+	_layout_platform_fonts()
+	android_safe_area_changed.emit()
+
+
+func _apply_android_insets(gestures: Vector4i) -> void:
+	if _host_layout_bounds.has_area():
+		_android_gesture_insets = gestures
+		_apply_host_layout_bounds()
+		return
+	super._apply_android_insets(gestures)
 
 
 func _resolve_game_script() -> Dictionary:
