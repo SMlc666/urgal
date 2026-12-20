@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import subprocess
 import sys
@@ -384,3 +385,130 @@ runpy.run_module('capture_entis_inline', run_name='__main__')
                 self.assertEqual(result["original"], "owned_windows_inline")
                 self.assertEqual(Path(calls[2][1]).name, "prepare_entis_player.py")
                 self.assertEqual(calls[2][2:], ["--windows-codec", str(windows_codec)] if windows_codec else [])
+
+    def test_owned_clean_empty_dialogue_keeps_independently_verified_port_receipt(self):
+        class MemoryPath:
+            def __init__(self, name):
+                self.name = name
+
+            def __truediv__(self, member):
+                return MemoryPath(self.name + "/" + member)
+
+            def __str__(self):
+                return self.name
+
+            def mkdir(self):
+                pass
+
+            def is_file(self):
+                return self.name in files
+
+            def open(self, mode):
+                self_check.assertEqual(mode, "rb")
+                if self.name not in files:
+                    raise OSError("fixture has no file")
+                return io.BytesIO(files[self.name])
+
+            def as_posix(self):
+                return self.name
+
+        self_check = self
+        tree = "1" * 40
+        exe = csx = b"owned generated source"
+        digest = hashlib.sha256(exe).hexdigest()
+        unavailable = json.dumps(owned.native.header(False)).encode() + b"\n"
+        reasons = ("inline_dialogue_first_latch_empty", "inline_dialogue_first_latch_empty_after_authored_calls")
+        before = [phase for phase in owned.DIALOGUE_PHASES[:-1] if phase != "dialogue_seen"]
+
+        def wire(reason=reasons[0], *, phases=before):
+            return self._phase_wire(*phases) + reason.encode() + b"\r\n" + self._phase_wire("result_flushed")
+
+        port_header = {"schema": 1, "adapter": "entis_port_v1", "fingerprint": tree, "status": "ready"}
+        ready = [{"event": event, "t_us": i, "fields": fields} for i, (event, fields) in enumerate((
+            ("scene.ready", {"scene": "title"}),
+            ("scene.entered", {"scene": "00_Z000"}),
+            ("dialogue.ready", {"scene": "00_Z000", "wait": "first_user_advance"}),
+        ))]
+        source = trace(port_header, ready)
+        scoped_env = dict(owned._FIRST_DIALOGUE_RUN_SCOPE)
+
+        for label, options, want in (
+            ("exact empty", {}, "logical_wait_observed"),
+            ("authored empty", {"stderr": wire(reasons[1])}, "logical_wait_observed"),
+            ("wrong source fingerprint", {"stdout": json.dumps({**owned.native.header(False),
+                                                                  "fingerprint": "sha256:wrong"}).encode()+b"\n"}, None),
+            ("source extra records", {"stdout": unavailable + b'{"end":true}\n'}, None),
+            ("wrong return code", {"exit": 3}, None),
+            ("other route", {"route": "new_game"}, None),
+            ("vague negative", {"stderr": wire("inline_dialogue_wait_timeout")}, None),
+            ("contradictory negative", {"stderr": wire().replace(reasons[0].encode(), b"inline_cleanup_unavailable\r\n"
+                                                                  + reasons[0].encode())}, None),
+            ("no Start", {"stderr": wire(phases=before[:10] + before[11:])}, None),
+            ("early cleanup", {"stderr": wire(phases=before[:9] + before[11:])}, None),
+            ("unsealed phase", {"stderr": wire().removesuffix(self._phase_wire("result_flushed"))}, None),
+            ("partial line", {"stderr": wire().removesuffix(b"\r\n")}, None),
+            ("after terminal", {"stderr": wire() + reasons[1].encode() + b"\r\n"}, None),
+            ("native deadline", {"deadline": True}, None),
+            ("right wrong profile", {"port": trace({**port_header, "adapter": "different"}, ready)}, "port_trace_unverified"),
+            ("right wrong wait", {"port": trace(port_header, ready[:2] + [
+                {**ready[2], "fields": {**ready[2]["fields"], "wait": "different_wait"}}])}, "port_trace_unverified"),
+            ("right wrong route order", {"port": trace(port_header, [ready[0], {**ready[2], "t_us": 1},
+                                                                        {**ready[1], "t_us": 2}])}, "port_trace_unverified"),
+            ("right missing", {"port": trace(port_header, ready[:2])}, "port_trace_unverified"),
+            ("right extra", {"port": trace(port_header, ready + [ready[2]])}, "port_trace_unverified"),
+            ("right unavailable", {"port": None}, "port_trace_unavailable"),
+            ("right import deadline", {"right_failure": "import_timeout"}, "port_import_timeout"),
+            ("right execution deadline", {"right_failure": "trace_timeout"}, "port_trace_timeout"),
+            *((f"scope {key}", {"env": {**scoped_env, key: "different"}}, None) for key in scoped_env),
+        ):
+            with self.subTest(case=label):
+                calls = []
+                files = {"game/yosuga.exe": exe, "game/system/yosuga.csx": csx}
+
+                def command(argv, timeout, **args):
+                    if "rev-parse" in argv:
+                        return SimpleNamespace(returncode=0, stdout=tree.encode())
+                    if "--quiet" in argv or "prepare_entis_player.py" in argv[1]:
+                        return SimpleNamespace(returncode=0)
+                    if "capture_entis_inline.py" in argv[2]:
+                        calls.append("original")
+                        self.assertEqual(argv[-2:], ["--route", options.get("route", "first_dialogue")])
+                        stderr = options.get("stderr", wire())
+                        if options.get("deadline"):
+                            raise subprocess.TimeoutExpired(argv, timeout, stderr=stderr)
+                        return SimpleNamespace(returncode=options.get("exit", 2), stderr=stderr,
+                                               stdout=options.get("stdout", unavailable))
+                    if "--import" in argv:
+                        calls.append("import")
+                        if options.get("right_failure") == "import_timeout":
+                            raise subprocess.TimeoutExpired(argv, timeout)
+                        return SimpleNamespace(returncode=0)
+                    calls.append("godot")
+                    self.assertEqual(argv[-3:], ["--", "game", "--first-dialogue"])
+                    self.assertEqual(args["env"]["URGAL_RUNTIME_TRACE_EVENTS"],
+                                     "scene.ready,scene.entered,dialogue.ready")
+                    if options.get("right_failure") == "trace_timeout":
+                        raise subprocess.TimeoutExpired(argv, timeout)
+                    if (packet := options.get("port", source)) is not None:
+                        files["run/port/runtime.jsonl"] = packet
+                    return SimpleNamespace(returncode=0)
+
+                with patch.object(owned, "os", SimpleNamespace(name="nt", environ=options.get("env", scoped_env))), \
+                        patch.object(owned, "command", command), \
+                        patch.multiple(owned.native, EXE_SHA256=digest, CSX_SHA256=digest):
+                    outcome, code = owned.compare_owned(MemoryPath("game"), MemoryPath("godot"), MemoryPath("run"),
+                                                        route=options.get("route", "first_dialogue"),
+                                                        windows_codec=MemoryPath("codec"))
+                self.assertEqual((outcome["status"], code), ("not_run", 2))
+                self.assertNotIn("dialogue.ready", json.dumps(outcome))
+                if want is None:
+                    self.assertEqual(calls, ["original"])
+                    self.assertNotIn("port_dialogue", outcome)
+                else:
+                    self.assertEqual(outcome.get("port_dialogue"), want)
+                    self.assertEqual(outcome["first"], {"kind": "adapter_unavailable", "side": "left",
+                                                       "native_phase": "result_flushed", "native_observed": "start_seen",
+                                                       "native_reason": reasons[1] if label == "authored empty" else reasons[0]})
+                    self.assertEqual(outcome["counts"], {"expected": 3, "left": None, "right": None, "compared": 0})
+                    self.assertEqual(calls, ["original", "import"] +
+                                     ([] if want == "port_import_timeout" else ["godot"]))
